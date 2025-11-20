@@ -21,6 +21,7 @@ import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
 import org.slackerdb.dbserver.message.request.AdminClientRequest;
 import org.slackerdb.dbserver.sql.SQLReplacer;
+import org.slackerdb.dbserver.sql.SqlCommentStripper;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
@@ -437,7 +438,7 @@ public class DBInstance {
         Statement stmt = backendSysConnection.createStatement();
         List<String> sqlItems = SQLReplacer.splitSQLWithSemicolon(sqlFileContents);
         for (String sqlItem : sqlItems) {
-            String sql = SQLReplacer.removeSQLComments(sqlItem);
+            String sql = SqlCommentStripper.stripComments(sqlItem);
             if (!sql.trim().isEmpty()) {
                 try {
                     logger.debug("[SERVER][STARTUP    ]   Executing sql: {} ;", sql);
