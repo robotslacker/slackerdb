@@ -27,6 +27,11 @@
             <artifactId>slackerdb-plsql</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-plugin</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- DuckDB 数据库驱动 -->
         <dependency>
             <groupId>org.duckdb</groupId>
