@@ -4,7 +4,7 @@
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-plugin-example</artifactId>
-    <version>0.1.7</version>
+    <version>0.1.8</version>
     <packaging>jar</packaging>
 
     <dependencies>
@@ -38,7 +38,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plugin</artifactId>
-            <version>0.1.7</version>
+            <version>0.1.8</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
