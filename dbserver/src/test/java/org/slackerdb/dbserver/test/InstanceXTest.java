@@ -190,4 +190,104 @@ public class InstanceXTest {
         {"affectedRows":1,"columnNames":["col1","col2","col3"],"columnTypes":["INTEGER","INTEGER","VARCHAR"],"dataset":[[1,2,"中国"]]}
         """.trim());
     }
+
+    @Test
+    void testSqlReplExec() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+
+        // 1. 创建会话
+        HttpRequest startReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/start"))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> startResp = client.send(startReq, HttpResponse.BodyHandlers.ofString());
+        System.out.println("START RESPONSE: " + startResp.statusCode() + " " + startResp.body());
+        assert startResp.statusCode() == 200;
+        JSONObject startJson = JSONObject.parseObject(startResp.body());
+        String sessionId = startJson.getString("sessionId");
+        assert sessionId != null && !sessionId.isEmpty();
+
+        // 2. 执行SQL
+        JSONObject execBody = new JSONObject();
+        execBody.put("sessionId", sessionId);
+        execBody.put("sql", "SELECT 1 as col");
+        HttpRequest execReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/exec"))
+                .POST(HttpRequest.BodyPublishers.ofString(execBody.toString()))
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> execResp = client.send(execReq, HttpResponse.BodyHandlers.ofString());
+        System.out.println("EXEC RESPONSE: " + execResp.statusCode() + " " + execResp.body());
+        assert execResp.statusCode() == 200;
+        JSONObject execJson = JSONObject.parseObject(execResp.body());
+        if (execJson == null) {
+            throw new RuntimeException("Failed to parse JSON, body: " + execResp.body());
+        }
+        // 验证结果结构
+        assert execJson.containsKey("columns");
+        assert execJson.containsKey("rows");
+        assert execJson.getJSONArray("columns").contains("col");
+        assert execJson.getJSONArray("rows").size() == 1;
+        assert execJson.getJSONArray("rows").getJSONObject(0).getInteger("col") == 1;
+
+        // 3. 关闭会话
+        JSONObject closeBody = new JSONObject();
+        closeBody.put("sessionId", sessionId);
+        HttpRequest closeReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/close"))
+                .POST(HttpRequest.BodyPublishers.ofString(closeBody.toString()))
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> closeResp = client.send(closeReq, HttpResponse.BodyHandlers.ofString());
+        System.out.println("CLOSE RESPONSE: " + closeResp.statusCode() + " " + closeResp.body());
+        assert closeResp.statusCode() == 200;
+        JSONObject closeJson = JSONObject.parseObject(closeResp.body());
+        assert "closed".equals(closeJson.getString("status"));
+    }
+
+    @Test
+    void testSqlReplCancel() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+
+        // 1. 创建会话
+        HttpRequest startReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/start"))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> startResp = client.send(startReq, HttpResponse.BodyHandlers.ofString());
+        assert startResp.statusCode() == 200;
+        JSONObject startJson = JSONObject.parseObject(startResp.body());
+        String sessionId = startJson.getString("sessionId");
+        assert sessionId != null && !sessionId.isEmpty();
+
+        // 立即发送取消请求
+        JSONObject cancelBody = new JSONObject();
+        cancelBody.put("sessionId", sessionId);
+        HttpRequest cancelReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/cancel"))
+                .POST(HttpRequest.BodyPublishers.ofString(cancelBody.toString()))
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> cancelResp = client.send(cancelReq, HttpResponse.BodyHandlers.ofString());
+        assert cancelResp.statusCode() == 200;
+        JSONObject cancelJson = JSONObject.parseObject(cancelResp.body());
+        // 取消可能成功或没有运行语句，两者都可接受
+        String status = cancelJson.getString("status");
+        assert "canceled".equals(status) || "no-running-statement".equals(status);
+
+        // 3. 关闭会话
+        JSONObject closeBody = new JSONObject();
+        closeBody.put("sessionId", sessionId);
+        HttpRequest closeReq = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/close"))
+                .POST(HttpRequest.BodyPublishers.ofString(closeBody.toString()))
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> closeResp = client.send(closeReq, HttpResponse.BodyHandlers.ofString());
+        assert closeResp.statusCode() == 200;
+        JSONObject closeJson = JSONObject.parseObject(closeResp.body());
+        assert "closed".equals(closeJson.getString("status"));
+    }
 }
