@@ -202,7 +202,6 @@ public class InstanceXTest {
                 .header("Content-Type", "application/json")
                 .build();
         HttpResponse<String> startResp = client.send(startReq, HttpResponse.BodyHandlers.ofString());
-        System.out.println("START RESPONSE: " + startResp.statusCode() + " " + startResp.body());
         assert startResp.statusCode() == 200;
         JSONObject startJson = JSONObject.parseObject(startResp.body());
         String sessionId = startJson.getString("sessionId");
@@ -218,7 +217,6 @@ public class InstanceXTest {
                 .header("Content-Type", "application/json")
                 .build();
         HttpResponse<String> execResp = client.send(execReq, HttpResponse.BodyHandlers.ofString());
-        System.out.println("EXEC RESPONSE: " + execResp.statusCode() + " " + execResp.body());
         assert execResp.statusCode() == 200;
         JSONObject execJson = JSONObject.parseObject(execResp.body());
         if (execJson == null) {
@@ -240,7 +238,6 @@ public class InstanceXTest {
                 .header("Content-Type", "application/json")
                 .build();
         HttpResponse<String> closeResp = client.send(closeReq, HttpResponse.BodyHandlers.ofString());
-        System.out.println("CLOSE RESPONSE: " + closeResp.statusCode() + " " + closeResp.body());
         assert closeResp.statusCode() == 200;
         JSONObject closeJson = JSONObject.parseObject(closeResp.body());
         assert "closed".equals(closeJson.getString("status"));
