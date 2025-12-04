@@ -622,36 +622,84 @@ Success response (200)
 
 ==== SQL REPL Server
 
-SQL REPL Server provides an asynchronous HTTP interface for executing SQL queries and fetching results in pages.
-It is useful for long-running queries where you want to avoid blocking the client.
+SQL REPL Server provides an asynchronous WebSocket interface for executing SQL queries and fetching results in pages.
+It is useful for long-running queries where you want to avoid blocking the client, and aligns with the MCP (Model Context Protocol) philosophy of using WebSocket for bidirectional communication.
 
 To use it, ensure the data service API port (port_x) is enabled in server configuration.
+
+===== WebSocket Endpoint
+
+Connect to the WebSocket endpoint:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |WebSocket (ws:// or wss://)
+|Path |`+/sql/ws+`
+|===
+
+Once connected, you can send JSON messages with the following general format:
+
+....
+{
+  "id": "unique-request-id",   // used to match responses
+  "type": "message-type",      // one of: start, exec, fetch, cancel, close
+  "data": { ... }              // payload specific to the message type
+}
+....
+
+The server will respond with a JSON message that mirrors the request `id` and includes a `retCode` (0 for success, non‑zero for error) and relevant data.
+
+===== Session Management
+
+A session is created by sending a `start` message. The server returns a `sessionId` that must be included in subsequent messages for the same session.
+
+Start message:
+
+....
+{
+  "id": "1",
+  "type": "start",
+  "data": {}
+}
+....
+
+Response:
+
+....
+{
+  "id": "1",
+  "retCode": 0,
+  "retMsg": "Session created",
+  "sessionId": "session-123"
+}
+....
+
+All further messages for this session must include `"sessionId": "session-123"` in their `data` field.
 
 ===== Execute SQL (async)
 
 Submits a SQL statement for asynchronous execution. Returns a task ID that can be used to fetch results later.
 
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/sql/exec+`
-|===
-
-Request body (JSON):
+Message:
 
 ....
 {
-  "sql": "SELECT * FROM large_table",
-  "maxRows": 1000   // optional, default is 1000
+  "id": "2",
+  "type": "exec",
+  "data": {
+    "sessionId": "session-123",
+    "sql": "SELECT * FROM large_table",
+    "maxRows": 1000   // optional, default is 1000
+  }
 }
 ....
 
-Response example (200):
+Response:
 
 ....
 {
+  "id": "2",
   "retCode": 0,
   "retMsg": "Task submitted",
   "taskId": "550e8400-e29b-41d4-a716-446655440000",
@@ -665,27 +713,25 @@ If the SQL execution fails immediately (e.g., syntax error), the response will c
 
 Retrieves a page of results for a given task ID. The endpoint returns a fixed number of rows (up to `maxRows` specified in execute) and indicates whether more rows are available.
 
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/sql/fetch+`
-|===
-
-Request body (JSON):
+Message:
 
 ....
 {
-  "taskId": "550e8400-e29b-41d4-a716-446655440000",
-  "maxRows": 100   // optional, overrides the default page size
+  "id": "3",
+  "type": "fetch",
+  "data": {
+    "sessionId": "session-123",
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "maxRows": 100   // optional, overrides the default page size
+  }
 }
 ....
 
-Response example (200):
+Response:
 
 ....
 {
+  "id": "3",
   "retCode": 0,
   "retMsg": "Success",
   "taskId": "550e8400-e29b-41d4-a716-446655440000",
@@ -704,78 +750,144 @@ If the task is still running (status = "running"), `dataset` may be empty and `h
 If the task has completed and all rows have been fetched, `status` becomes "completed" and `hasMore` false.
 If an error occurs during execution, `status` becomes "error" and `retMsg` contains the error details.
 
-You can call `/sql/fetch` multiple times until `hasMore` becomes false. Each call returns the next page of rows.
+You can send multiple `fetch` messages until `hasMore` becomes false. Each call returns the next page of rows.
 
 ===== Cancel Task
 
 Cancels an ongoing SQL task. If no taskId is provided, cancels the current session's active task.
 
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/sql/cancel+`
-|===
-
-Request body (JSON, optional):
+Message:
 
 ....
 {
-  "taskId": "550e8400-e29b-41d4-a716-446655440000"
+  "id": "4",
+  "type": "cancel",
+  "data": {
+    "sessionId": "session-123",
+    "taskId": "550e8400-e29b-41d4-a716-446655440000"   // optional, omit to cancel the session's active task
+  }
 }
-....
-
-If `taskId` is omitted, the server will cancel the most recent task in the current session.
-
-Response example (200):
-
-....
-{
-  "retCode": 0,
-  "retMsg": "Task cancelled"
-}
-....
-
-===== Example Workflow
-
-1. Execute a long query:
-
-....
-curl -X POST http://localhost:8080/sql/exec \
-  -H "Content-Type: application/json" \
-  -d '{"sql": "SELECT * FROM huge_table", "maxRows": 500}'
 ....
 
 Response:
 
 ....
-{"retCode":0,"retMsg":"Task submitted","taskId":"abc123","status":"running"}
+{
+  "id": "4",
+  "retCode": 0,
+  "retMsg": "Task cancelled"
+}
 ....
 
-2. Fetch first page:
+===== Close Session
+
+Closes the session and releases all associated resources (including any pending tasks).
+
+Message:
 
 ....
-curl -X POST http://localhost:8080/sql/fetch \
-  -H "Content-Type: application/json" \
-  -d '{"taskId":"abc123","maxRows":100}'
+{
+  "id": "5",
+  "type": "close",
+  "data": {
+    "sessionId": "session-123"
+  }
+}
 ....
 
-Response (partial):
+Response:
 
 ....
-{"retCode":0,"taskId":"abc123","status":"running","hasMore":true,"columnNames":[...],"dataset":[...]}
+{
+  "id": "5",
+  "retCode": 0,
+  "retMsg": "Session closed"
+}
 ....
 
-3. Fetch subsequent pages until `hasMore` becomes false.
+After closing, the session ID is no longer valid.
 
-4. Optionally cancel if needed:
+===== Example Workflow (using JavaScript/Node.js)
 
-....
-curl -X POST http://localhost:8080/sql/cancel \
-  -H "Content-Type: application/json" \
-  -d '{"taskId":"abc123"}'
-....
+1. Connect to WebSocket endpoint:
+
+[source,javascript]
+----
+const WebSocket = require('ws');
+const ws = new WebSocket('ws://localhost:8080/sql/ws');
+----
+
+2. Create a session:
+
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "1",
+  type: "start",
+  data: {}
+}));
+----
+
+3. Execute a long query:
+
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "2",
+  type: "exec",
+  data: {
+    sessionId: "session-123",
+    sql: "SELECT * FROM huge_table",
+    maxRows: 500
+  }
+}));
+----
+
+4. Fetch first page:
+
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "3",
+  type: "fetch",
+  data: {
+    sessionId: "session-123",
+    taskId: "abc123",
+    maxRows: 100
+  }
+}));
+----
+
+5. Fetch subsequent pages until `hasMore` becomes false.
+
+6. Optionally cancel if needed:
+
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "4",
+  type: "cancel",
+  data: {
+    sessionId: "session-123",
+    taskId: "abc123"
+  }
+}));
+----
+
+7. Close the session when done:
+
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "5",
+  type: "close",
+  data: {
+    sessionId: "session-123"
+  }
+}));
+----
+
+*Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.
 ==== Embed the db server in your code
 
 ....
