@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SlackerDB SQL Shell</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: 'Courier New', monospace;
+            background: #1e1e1e;
+            color: #f0f0f0;
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        .header {
+            background: #2d2d2d;
+            padding: 10px 20px;
+            border-bottom: 1px solid #444;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .header h1 {
+            font-size: 1.2rem;
+            color: #4fc3f7;
+        }
+        .database-name {
+            font-size: 0.9rem;
+            color: #aaa;
+            margin-left: 10px;
+            font-style: italic;
+        }
+        .status {
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+        }
+        .status-indicator {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+        .connected {
+            background: #4caf50;
+        }
+        .disconnected {
+            background: #f44336;
+        }
+        .container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 20px;
+            overflow: hidden;
+        }
+        .output {
+            flex: 1;
+            overflow-y: auto;
+            background: #252525;
+            border: 1px solid #444;
+            border-radius: 4px;
+            padding: 15px;
+            margin-bottom: 15px;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            line-height: 1.4;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        .output .prompt {
+            color: #4fc3f7;
+            font-weight: bold;
+        }
+        .output .command {
+            color: #ffffff;
+        }
+        .output .error {
+            color: #ff6b6b;
+        }
+        .output .success {
+            color: #66bb6a;
+        }
+        .output table {
+            border-collapse: collapse;
+            margin: 10px 0;
+            width: 100%;
+            background: #2d2d2d;
+            border: 1px solid #444;
+        }
+        .output th, .output td {
+            border: 1px solid #444;
+            padding: 8px 12px;
+            text-align: left;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+        }
+        .output th {
+            background: #3d3d3d;
+            color: #bb86fc;
+        }
+        .output td {
+            color: #e0e0e0;
+        }
+        .output .message {
+            color: #aaaaaa;
+            font-style: italic;
+        }
+        .input-line {
+            display: flex;
+            align-items: center;
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 4px;
+            padding: 10px;
+        }
+        .prompt-sign {
+            color: #4fc3f7;
+            font-weight: bold;
+            margin-right: 10px;
+            user-select: none;
+        }
+        #commandInput {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: #ffffff;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            outline: none;
+            caret-color: #4fc3f7;
+        }
+        #commandInput::placeholder {
+            color: #666;
+        }
+        .help {
+            margin-top: 10px;
+            font-size: 0.8rem;
+            color: #888;
+            text-align: center;
+        }
+        .help kbd {
+            background: #444;
+            padding: 2px 6px;
+            border-radius: 3px;
+            border: 1px solid #666;
+        }
+        .footer {
+            padding: 10px;
+            text-align: center;
+            color: #666;
+            font-size: 0.8rem;
+            border-top: 1px solid #444;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>SlackerDB SQL Shell</h1>
+            <span class="database-name" id="databaseName">Loading...</span>
+        </div>
+        <div class="status">
+            <div class="status-indicator disconnected" id="statusIndicator"></div>
+            <span id="statusText">Disconnected</span>
+        </div>
+    </div>
+    <div class="container">
+        <div class="output" id="output">
+            <div class="message">Connecting to server...</div>
+        </div>
+        <div class="input-line">
+            <span class="prompt-sign">slacker></span>
+            <label for="commandInput"></label><input type="text" id="commandInput" placeholder="Enter SQL statement (press Enter to execute, Shift+Enter for new line)" autofocus>
+        </div>
+        <div class="help">
+            <kbd>Enter</kbd> Execute &nbsp;|&nbsp;
+            <kbd>Shift+Enter</kbd> New line &nbsp;|&nbsp;
+            <kbd>↑↓</kbd> History &nbsp;|&nbsp;
+            <kbd>Ctrl+C</kbd> Cancel query
+        </div>
+    </div>
+    <div class="footer">
+        Powered by SlackerDB & WebSocket | Type 'help' for basic commands
+    </div>
+
+    <script>
+        // WebSocket and state
+        let ws = null;
+        let sessionId = null;
+        let currentTaskId = null;
+        let commandHistory = [];
+        let historyIndex = -1;
+        let tempInput = '';
+
+        // DOM elements
+        const outputEl = document.getElementById('output');
+        const commandInput = document.getElementById('commandInput');
+        const statusIndicator = document.getElementById('statusIndicator');
+        const statusText = document.getElementById('statusText');
+        const databaseNameEl = document.getElementById('databaseName');
+
+        // Helper to append a line to output
+        function output(line, className = '') {
+            const div = document.createElement('div');
+            if (className) div.className = className;
+            div.textContent = line;
+            outputEl.appendChild(div);
+            outputEl.scrollTop = outputEl.scrollHeight;
+        }
+
+        // Helper to append a prompt + command
+        function outputCommand(cmd) {
+            const div = document.createElement('div');
+            div.innerHTML = `<span class="prompt">slacker></span> <span class="command">${escapeHtml(cmd)}</span>`;
+            outputEl.appendChild(div);
+            outputEl.scrollTop = outputEl.scrollHeight;
+        }
+
+        // Helper to append a table
+        function outputTable(columns, rows) {
+            const table = document.createElement('table');
+            const thead = document.createElement('thead');
+            const tbody = document.createElement('tbody');
+            const headerRow = document.createElement('tr');
+            columns.forEach(col => {
+                const th = document.createElement('th');
+                th.textContent = col;
+                headerRow.appendChild(th);
+            });
+            thead.appendChild(headerRow);
+            rows.forEach(row => {
+                const tr = document.createElement('tr');
+                columns.forEach(col => {
+                    const td = document.createElement('td');
+                    td.textContent = row[col] !== null && row[col] !== undefined ? String(row[col]) : 'NULL';
+                    tr.appendChild(td);
+                });
+                tbody.appendChild(tr);
+            });
+            table.appendChild(thead);
+            table.appendChild(tbody);
+            outputEl.appendChild(table);
+            outputEl.scrollTop = outputEl.scrollHeight;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Update connection status
+        function updateStatus(connected) {
+            statusIndicator.className = 'status-indicator ' + (connected ? 'connected' : 'disconnected');
+            statusText.textContent = connected ? 'Connected' : 'Disconnected';
+        }
+
+        // Connect WebSocket
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/sql/ws`;
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                updateStatus(true);
+                output('Connected to server.', 'success');
+                startSession();
+                // Fetch database name from status endpoint
+                fetch('/status')
+                    .then(response => response.json())
+                    .then(data => {
+                        console.log('Status response:', data);
+                        let dbName = 'unknown';
+                        const params = data.parameters;
+                        if (params) {
+                            if (params.data && params.data !== '') {
+                                dbName = params.data;
+                            } else if (params.dataDir && params.dataDir === ':memory:') {
+                                dbName = 'memory';
+                            } else if (params.dataDir && params.dataDir !== '') {
+                                // 从路径提取最后一个部分作为数据库名称
+                                const parts = params.dataDir.split(/[/\\]/);
+                                dbName = parts[parts.length - 1] || 'file';
+                            }
+                        }
+                        databaseNameEl.textContent = `Database: ${dbName}`;
+                    })
+                    .catch(err => {
+                        console.error('Failed to fetch status:', err);
+                        databaseNameEl.textContent = 'Database: error';
+                    });
+            };
+
+            ws.onclose = () => {
+                updateStatus(false);
+                output('Disconnected from server.', 'error');
+                setTimeout(connectWebSocket, 3000);
+            };
+
+            ws.onerror = (err) => {
+                // 过滤掉连接空闲超时错误，避免干扰用户
+                const errStr = err.toString();
+                if (!errStr.includes('Connection Idle Timeout') && !errStr.includes('WebSocketTimeoutException')) {
+                    output('WebSocket error: ' + err, 'error');
+                }
+            };
+
+            ws.onmessage = (event) => {
+                try {
+                    const msg = JSON.parse(event.data);
+                    handleMessage(msg);
+                } catch (e) {
+                    output('Invalid message: ' + e, 'error');
+                }
+            };
+        }
+
+        // Start a new session
+        function startSession() {
+            sendMessage({
+                id: generateId(),
+                type: 'start',
+                data: {}
+            });
+        }
+
+        // Send a message to WebSocket
+        function sendMessage(msg) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(msg));
+            } else {
+                output('WebSocket not ready', 'error');
+            }
+        }
+
+        function generateId() {
+            return Date.now() + '-' + Math.random().toString(36).substr(2, 9);
+        }
+
+        // Handle incoming messages
+        function handleMessage(msg) {
+            const { id, type, data, error } = msg;
+            if (error) {
+                output('Error: ' + error, 'error');
+                return;
+            }
+            switch (type) {
+                case 'start':
+                    sessionId = data.sessionId;
+                    output('Session started. Type SQL to execute.', 'success');
+                    break;
+                case 'exec':
+                    currentTaskId = data.taskId;
+                    output('Query executing...', 'message');
+                    // Poll for completion
+                    setTimeout(() => fetchResult(), 100);
+                    break;
+                case 'fetch':
+                    if (data.status === 'running') {
+                        setTimeout(() => fetchResult(), 200);
+                    } else if (data.status === 'error') {
+                        output('Query failed: ' + data.error, 'error');
+                        resetTask();
+                    } else if (data.status === 'completed') {
+                        if (data.updateCount !== undefined) {
+                            output(`Query completed. ${data.updateCount} row(s) affected.`, 'success');
+                            resetTask();
+                        } else {
+                            // Result set
+                            const columns = data.columns || [];
+                            const rows = data.rows || [];
+                            if (columns.length > 0) {
+                                outputTable(columns, rows);
+                                output(`Fetched ${rows.length} rows.`, 'message');
+                            } else {
+                                output('No rows returned.', 'message');
+                            }
+                            if (data.hasMore) {
+                                output('More rows available. Fetching...', 'message');
+                                setTimeout(() => fetchResult(), 0);
+                            } else {
+                                resetTask();
+                            }
+                        }
+                    }
+                    break;
+                case 'cancel':
+                    output('Query canceled.', 'message');
+                    resetTask();
+                    break;
+                case 'close':
+                    output('Session closed.', 'message');
+                    sessionId = null;
+                    break;
+                default:
+                    output('Unknown message type: ' + type, 'error');
+            }
+        }
+
+        // Execute SQL command
+        function executeCommand(sql) {
+            if (!sql.trim()) return;
+            if (!sessionId) {
+                output('No active session.', 'error');
+                return;
+            }
+            outputCommand(sql);
+            commandHistory.push(sql);
+            historyIndex = commandHistory.length;
+            sendMessage({
+                id: generateId(),
+                type: 'exec',
+                data: {
+                    sessionId: sessionId,
+                    sql: sql,
+                    fetchSize: 100
+                }
+            });
+        }
+
+        // Fetch result for current task
+        function fetchResult() {
+            if (!sessionId || !currentTaskId) return;
+            sendMessage({
+                id: generateId(),
+                type: 'fetch',
+                data: {
+                    sessionId: sessionId,
+                    taskId: currentTaskId,
+                    maxRows: 100
+                }
+            });
+        }
+
+        // Reset task state
+        function resetTask() {
+            currentTaskId = null;
+        }
+
+        // Cancel current query
+        function cancelQuery() {
+            if (!sessionId) return;
+            sendMessage({
+                id: generateId(),
+                type: 'cancel',
+                data: { sessionId: sessionId }
+            });
+        }
+
+        // Input handling
+        commandInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                if (e.shiftKey) {
+                    // Insert new line (not supported in input, but we can switch to textarea)
+                    // For simplicity, we'll just ignore and keep as single line.
+                } else {
+                    e.preventDefault();
+                    const cmd = commandInput.value.trim();
+                    if (cmd) {
+                        executeCommand(cmd);
+                        commandInput.value = '';
+                    }
+                }
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (commandHistory.length > 0) {
+                    if (historyIndex === -1) {
+                        tempInput = commandInput.value;
+                        historyIndex = commandHistory.length;
+                    }
+                    historyIndex = Math.max(0, historyIndex - 1);
+                    commandInput.value = commandHistory[historyIndex];
+                }
+            } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (commandHistory.length > 0) {
+                    if (historyIndex < commandHistory.length - 1) {
+                        historyIndex++;
+                        commandInput.value = commandHistory[historyIndex];
+                    } else {
+                        historyIndex = commandHistory.length;
+                        commandInput.value = tempInput;
+                    }
+                }
+            } else if (e.key === 'c' && e.ctrlKey) {
+                e.preventDefault();
+                cancelQuery();
+                output('^C', 'message');
+            }
+        });
+
+        // Focus input on click anywhere
+        document.addEventListener('click', () => {
+            commandInput.focus();
+        });
+
+        // Initialize
+        connectWebSocket();
+    </script>
+</body>
+</html>

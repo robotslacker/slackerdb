@@ -1,5 +1,6 @@
 package org.slackerdb.dbserver.server.repl;
 
+import ch.qos.logback.classic.Logger;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.javalin.Javalin;
@@ -15,6 +16,11 @@ public class SqlReplServer {
     private static final Map<String, SqlSession> sessions = new ConcurrentHashMap<>();
     private static final ExecutorService sqlExecutor = Executors.newCachedThreadPool();
     private static final ObjectMapper mapper = new ObjectMapper();
+    private final Logger logger;
+
+    public SqlReplServer(Logger logger) {
+        this.logger = logger;
+    }
 
     public void run(Javalin app, Connection conn) throws Exception {
         // 只注册 WebSocket 端点
@@ -49,8 +55,14 @@ public class SqlReplServer {
             });
 
             ws.onError(ctx -> {
-                // 记录错误
-                System.err.println("WebSocket error: " + ctx.error());
+                // 记录错误，但过滤连接中断
+                Throwable error = ctx.error();
+                if (isConnectionInterruption(error)) {
+                    // 连接中断是正常现象，不记录为错误
+                    logger.debug("WebSocket connection interrupted: {}", error.getMessage());
+                } else {
+                    logger.error("WebSocket error", error);
+                }
             });
         });
     }
@@ -450,5 +462,22 @@ public class SqlReplServer {
         } catch (Exception e) {
             // 忽略
         }
+    }
+
+    private boolean isConnectionInterruption(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        String msg = error.getMessage();
+        if (msg == null) {
+            return false;
+        }
+        msg = msg.toLowerCase();
+        return msg.contains("connection reset") ||
+               msg.contains("closed") ||
+               msg.contains("interrupted") ||
+               msg.contains("broken pipe") ||
+               msg.contains("connection abort") ||
+               msg.contains("stream closed");
     }
 }

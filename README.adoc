@@ -888,6 +888,117 @@ ws.send(JSON.stringify({
 ----
 
 *Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.
+==== Management Console Endpoints
+
+The management console provides several HTTP endpoints for administrative tasks such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available on the data service API port (port_x) when enabled.
+
+===== /backup (POST)
+
+Performs a database backup. The backup file is saved in the `backup/` directory with the naming pattern `{database}_{backupTag}.db`.
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "backupTag": "mybackup"
+}
+----
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Successful. Backup file has placed to [C:\\Work\\slackerdb\\backup\\mydb_mybackup.db]."
+}
+----
+
+===== /download (GET)
+
+Downloads a file from the server's working directory.
+
+.Query parameters:
+* `filename` (required) – relative path to the file.
+
+.Example:
+ GET /download?filename=logs/slackerdb.log
+
+The endpoint supports Range requests for partial downloads.
+
+===== /upload (POST)
+
+Uploads a file to the server's working directory.
+
+.Query parameters:
+* `filename` (required) – target file path.
+
+.Form data:
+* `file` (required) – the file to upload.
+
+.Example using curl:
+[source,bash]
+----
+curl -X POST -F "file=@local.txt" "http://localhost:8080/upload?filename=uploads/remote.txt"
+----
+
+.Response:
+[source,json]
+----
+"uploaded: C:\\Work\\slackerdb\\uploads\\remote.txt"
+----
+
+===== /viewLog (GET)
+
+Retrieves the last N lines of a log file.
+
+.Query parameters:
+* `filename` (required) – path to the log file.
+* `lines` (optional) – number of lines to return (default 100, max 10000).
+
+.Example:
+ GET /viewLog?filename=logs/slackerdb.log&lines=50
+
+.Response (JSON array of strings):
+[source,json]
+----
+[
+  "2025-12-04 10:00:00 INFO  Server started",
+  "2025-12-04 10:00:01 INFO  Listening on port 8080"
+]
+----
+
+===== /status (GET)
+
+Returns comprehensive server status information, including server details, database metrics, configuration parameters, usage statistics, installed extensions, and active sessions.
+
+.Example:
+ GET /status
+
+.Response (abbreviated):
+[source,json]
+----
+{
+  "server": {
+    "status": "RUNNING",
+    "version": "0.1.8",
+    "build": "2025-12-04 10:00:00.000 UTC",
+    "pid": 12345,
+    "now": "2025-12-04 15:20:00",
+    "bootTime": "2025-12-04 10:00:00",
+    "runTime": "5 hours, 20 minutes, 0 seconds"
+  },
+  "database": {
+    "version": "v1.0.0",
+    "size": "1.2 GB",
+    "memoryUsage": "256 MB",
+    "walSize": "0 B"
+  },
+  "parameters": { ... },
+  "usage": { ... },
+  "extensions": [ ... ],
+  "sessions": [ ... ]
+}
+----
 ==== Embed the db server in your code
 
 ....

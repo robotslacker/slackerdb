@@ -350,9 +350,16 @@ public class DBInstanceX {
                 }
         );
 
+        // 控制台页面
+        ClassPathResource consoleResource = new ClassPathResource("web/console.html");
+        this.managementApp.get("/console", ctx -> {
+            ctx.contentType("text/html");
+            ctx.result(Files.readString(Path.of(consoleResource.getURI())));
+        });
+
         // 初始化SQLREPL服务
         try {
-            SqlReplServer sqlReplServer = new SqlReplServer();
+            SqlReplServer sqlReplServer = new SqlReplServer(this.logger);
             sqlReplServer.run(this.managementApp, dbInstance.backendSysConnection);
         } catch (Exception e) {
             this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init ws service. ", e);
