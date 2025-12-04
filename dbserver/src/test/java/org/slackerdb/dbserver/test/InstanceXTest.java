@@ -207,7 +207,7 @@ public class InstanceXTest {
         String sessionId = startJson.getString("sessionId");
         assert sessionId != null && !sessionId.isEmpty();
 
-        // 2. 执行SQL
+        // 2. 执行SQL（异步）
         JSONObject execBody = new JSONObject();
         execBody.put("sessionId", sessionId);
         execBody.put("sql", "SELECT 1 as col");
@@ -219,17 +219,41 @@ public class InstanceXTest {
         HttpResponse<String> execResp = client.send(execReq, HttpResponse.BodyHandlers.ofString());
         assert execResp.statusCode() == 200;
         JSONObject execJson = JSONObject.parseObject(execResp.body());
-        if (execJson == null) {
-            throw new RuntimeException("Failed to parse JSON, body: " + execResp.body());
-        }
-        // 验证结果结构
-        assert execJson.containsKey("columns");
-        assert execJson.containsKey("rows");
-        assert execJson.getJSONArray("columns").contains("col");
-        assert execJson.getJSONArray("rows").size() == 1;
-        assert execJson.getJSONArray("rows").getJSONObject(0).getInteger("col") == 1;
+        assert execJson != null;
+        String taskId = execJson.getString("taskId");
+        assert taskId != null && !taskId.isEmpty();
+        String status = execJson.getString("status");
+        assert "running".equals(status) || "completed".equals(status);
 
-        // 3. 关闭会话
+        // 3. 获取结果（轮询直到完成）
+        JSONObject fetchBody = new JSONObject();
+        fetchBody.put("sessionId", sessionId);
+        fetchBody.put("taskId", taskId);
+        fetchBody.put("maxRows", 100);
+        HttpResponse<String> fetchResp;
+        JSONObject fetchJson = null;
+        for (int i = 0; i < 10; i++) {
+            HttpRequest fetchReq = HttpRequest.newBuilder()
+                    .uri(new URI("http://127.0.0.1:" + dbPortX + "/sql/fetch"))
+                    .POST(HttpRequest.BodyPublishers.ofString(fetchBody.toString()))
+                    .header("Content-Type", "application/json")
+                    .build();
+            fetchResp = client.send(fetchReq, HttpResponse.BodyHandlers.ofString());
+            assert fetchResp.statusCode() == 200;
+            fetchJson = JSONObject.parseObject(fetchResp.body());
+            if (!"running".equals(fetchJson.getString("status"))) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        assert "completed".equals(fetchJson.getString("status"));
+        assert fetchJson.containsKey("columns");
+        assert fetchJson.containsKey("rows");
+        assert fetchJson.getJSONArray("columns").contains("col");
+        assert fetchJson.getJSONArray("rows").size() == 1;
+        assert fetchJson.getJSONArray("rows").getJSONObject(0).getInteger("col") == 1;
+
+        // 4. 关闭会话
         JSONObject closeBody = new JSONObject();
         closeBody.put("sessionId", sessionId);
         HttpRequest closeReq = HttpRequest.newBuilder()

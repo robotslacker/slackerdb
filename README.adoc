@@ -620,6 +620,162 @@ Success response (200)
   }
 ....
 
+==== SQL REPL Server
+
+SQL REPL Server provides an asynchronous HTTP interface for executing SQL queries and fetching results in pages.
+It is useful for long-running queries where you want to avoid blocking the client.
+
+To use it, ensure the data service API port (port_x) is enabled in server configuration.
+
+===== Execute SQL (async)
+
+Submits a SQL statement for asynchronous execution. Returns a task ID that can be used to fetch results later.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/sql/exec+`
+|===
+
+Request body (JSON):
+
+....
+{
+  "sql": "SELECT * FROM large_table",
+  "maxRows": 1000   // optional, default is 1000
+}
+....
+
+Response example (200):
+
+....
+{
+  "retCode": 0,
+  "retMsg": "Task submitted",
+  "taskId": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "running"   // or "completed" if result fits in first page
+}
+....
+
+If the SQL execution fails immediately (e.g., syntax error), the response will contain `retCode` != 0 and an error message.
+
+===== Fetch Results
+
+Retrieves a page of results for a given task ID. The endpoint returns a fixed number of rows (up to `maxRows` specified in execute) and indicates whether more rows are available.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/sql/fetch+`
+|===
+
+Request body (JSON):
+
+....
+{
+  "taskId": "550e8400-e29b-41d4-a716-446655440000",
+  "maxRows": 100   // optional, overrides the default page size
+}
+....
+
+Response example (200):
+
+....
+{
+  "retCode": 0,
+  "retMsg": "Success",
+  "taskId": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "completed",   // "running", "completed", or "error"
+  "hasMore": false,        // true if there are more rows to fetch
+  "columnNames": ["id", "name"],
+  "columnTypes": ["INTEGER", "VARCHAR"],
+  "dataset": [
+    [1, "Alice"],
+    [2, "Bob"]
+  ]
+}
+....
+
+If the task is still running (status = "running"), `dataset` may be empty and `hasMore` will be true.
+If the task has completed and all rows have been fetched, `status` becomes "completed" and `hasMore` false.
+If an error occurs during execution, `status` becomes "error" and `retMsg` contains the error details.
+
+You can call `/sql/fetch` multiple times until `hasMore` becomes false. Each call returns the next page of rows.
+
+===== Cancel Task
+
+Cancels an ongoing SQL task. If no taskId is provided, cancels the current session's active task.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/sql/cancel+`
+|===
+
+Request body (JSON, optional):
+
+....
+{
+  "taskId": "550e8400-e29b-41d4-a716-446655440000"
+}
+....
+
+If `taskId` is omitted, the server will cancel the most recent task in the current session.
+
+Response example (200):
+
+....
+{
+  "retCode": 0,
+  "retMsg": "Task cancelled"
+}
+....
+
+===== Example Workflow
+
+1. Execute a long query:
+
+....
+curl -X POST http://localhost:8080/sql/exec \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT * FROM huge_table", "maxRows": 500}'
+....
+
+Response:
+
+....
+{"retCode":0,"retMsg":"Task submitted","taskId":"abc123","status":"running"}
+....
+
+2. Fetch first page:
+
+....
+curl -X POST http://localhost:8080/sql/fetch \
+  -H "Content-Type: application/json" \
+  -d '{"taskId":"abc123","maxRows":100}'
+....
+
+Response (partial):
+
+....
+{"retCode":0,"taskId":"abc123","status":"running","hasMore":true,"columnNames":[...],"dataset":[...]}
+....
+
+3. Fetch subsequent pages until `hasMore` becomes false.
+
+4. Optionally cancel if needed:
+
+....
+curl -X POST http://localhost:8080/sql/cancel \
+  -H "Content-Type: application/json" \
+  -d '{"taskId":"abc123"}'
+....
 ==== Embed the db server in your code
 
 ....
