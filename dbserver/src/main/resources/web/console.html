@@ -265,6 +265,9 @@
         .sidebar-btn:hover {
             background: #4d4d4d;
         }
+        .sidebar-btn:active {
+            background: #2d2d2d;
+        }
         .sidebar-btn.active {
             background: #4fc3f7;
             color: #1e1e1e;
@@ -305,6 +308,261 @@
         .sidebar.collapsed + #sidebarCollapseIcon {
             display: block;
         }
+
+        /* Status Modal */
+        .status-modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 2000;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s, visibility 0.3s;
+        }
+        .status-modal-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+        .status-modal {
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 8px;
+            width: 90%;
+            max-width: 1000px;
+            max-height: 85vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        }
+        .status-modal-header {
+            background: #3d3d3d;
+            padding: 20px;
+            border-bottom: 1px solid #444;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .status-modal-header h2 {
+            font-size: 1.5rem;
+            color: #4fc3f7;
+            margin: 0;
+        }
+        .status-modal-close {
+            background: transparent;
+            border: none;
+            color: #aaa;
+            font-size: 1.5rem;
+            cursor: pointer;
+            line-height: 1;
+            padding: 0;
+            width: 30px;
+            height: 30px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 4px;
+        }
+        .status-modal-close:hover {
+            background: #444;
+            color: #fff;
+        }
+        .status-modal-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            color: #e0e0e0;
+        }
+        .status-section {
+            margin-bottom: 25px;
+            border: 1px solid #444;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        .status-section-header {
+            background: #3d3d3d;
+            padding: 12px 20px;
+            cursor: pointer;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            user-select: none;
+        }
+        .status-section-header h3 {
+            font-size: 1.1rem;
+            color: #bb86fc;
+            margin: 0;
+        }
+        .status-section-header .toggle-icon {
+            color: #aaa;
+            transition: transform 0.3s;
+        }
+        .status-section-header.collapsed .toggle-icon {
+            transform: rotate(-90deg);
+        }
+        .status-section-content {
+            padding: 20px;
+            background: #252525;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 15px;
+        }
+        .status-item {
+            display: flex;
+            flex-direction: column;
+            padding: 10px;
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 4px;
+        }
+        .status-item-label {
+            font-size: 0.9rem;
+            color: #aaa;
+            margin-bottom: 5px;
+        }
+        .status-item-value {
+            font-size: 1rem;
+            color: #f0f0f0;
+            word-break: break-all;
+        }
+        .status-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+        }
+        .status-table th,
+        .status-table td {
+            border: 1px solid #444;
+            padding: 10px;
+            text-align: left;
+        }
+        .status-table th {
+            background: #3d3d3d;
+            color: #bb86fc;
+        }
+        .status-table td {
+            background: #2d2d2d;
+        }
+        .status-badge {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+        .status-badge.running {
+            background: #4caf50;
+            color: #000;
+        }
+        .status-badge.idle {
+            background: #ff9800;
+            color: #000;
+        }
+        .status-badge.error {
+            background: #f44336;
+            color: #fff;
+        }
+
+        /* Log Modal */
+        .log-modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 2000;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s, visibility 0.3s;
+        }
+        .log-modal-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+        .log-modal {
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 8px;
+            width: 90%;
+            max-width: 1000px;
+            max-height: 85vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        }
+        .log-modal-header {
+            background: #3d3d3d;
+            padding: 20px;
+            border-bottom: 1px solid #444;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .log-modal-header h2 {
+            font-size: 1.5rem;
+            color: #4fc3f7;
+            margin: 0;
+        }
+        .log-modal-close {
+            background: transparent;
+            border: none;
+            color: #aaa;
+            font-size: 1.5rem;
+            cursor: pointer;
+            line-height: 1;
+            padding: 0;
+            width: 30px;
+            height: 30px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 4px;
+        }
+        .log-modal-close:hover {
+            background: #444;
+            color: #fff;
+        }
+        .log-modal-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            color: #e0e0e0;
+        }
+        .log-textarea {
+            width: 100%;
+            height: 60vh;
+            background: #252525;
+            border: 1px solid #444;
+            border-radius: 4px;
+            color: #f0f0f0;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            line-height: 1.4;
+            padding: 15px;
+            resize: none;
+            overflow-y: auto;
+            white-space: pre;
+            word-wrap: normal;
+        }
+        .log-textarea:focus {
+            outline: none;
+            border-color: #4fc3f7;
+        }
     </style>
 </head>
 <body>
@@ -340,12 +598,12 @@
             </div>
             <div class="sidebar-content">
                 <div class="sidebar-buttons">
-                    <button class="sidebar-btn active" data-panel="status">Status</button>
+                    <button class="sidebar-btn" data-panel="status">Status</button>
                     <button class="sidebar-btn" data-panel="backup">Backup</button>
                     <button class="sidebar-btn" data-panel="download">Download</button>
                     <button class="sidebar-btn" data-panel="logs">Log Viewer</button>
                 </div>
-                <div class="sidebar-panel active" id="panel-status">
+                <div class="sidebar-panel" id="panel-status">
                     <h3>Server Status</h3>
                     <p>Connection status: <span id="panelStatusText">Unknown</span></p>
                     <p>Database: <span id="panelDbName">Unknown</span></p>
@@ -354,14 +612,14 @@
                 <div class="sidebar-panel" id="panel-backup">
                     <h3>Backup Database</h3>
                     <p>Enter backup path:</p>
-                    <input type="text" id="backupPath" placeholder="/path/to/backup.db" style="width:100%; padding:5px; margin-bottom:10px;">
+                    <label for="backupPath"></label><input type="text" id="backupPath" placeholder="/path/to/backup.db" style="width:100%; padding:5px; margin-bottom:10px;">
                     <button id="backupBtn" class="sidebar-btn">Start Backup</button>
                     <div id="backupResult"></div>
                 </div>
                 <div class="sidebar-panel" id="panel-download">
                     <h3>Download File</h3>
                     <p>Enter file path:</p>
-                    <input type="text" id="downloadPath" placeholder="/path/to/file" style="width:100%; padding:5px; margin-bottom:10px;">
+                    <label for="downloadPath"></label><input type="text" id="downloadPath" placeholder="/path/to/file" style="width:100%; padding:5px; margin-bottom:10px;">
                     <button id="downloadBtn" class="sidebar-btn">Download</button>
                     <div id="downloadResult"></div>
                 </div>
@@ -377,7 +635,7 @@
         <button id="sidebarCollapseIcon" title="Expand sidebar">▶</button>
     </div>
     <div class="footer">
-        Powered by SlackerDB & WebSocket | Type 'help' for basic commands
+        Powered by RobotSlacker
     </div>
 
     <script>
@@ -831,7 +1089,7 @@
         function refreshLogs() {
             const logContent = document.getElementById('logContent');
             logContent.textContent = 'Loading...';
-            fetch('/api/logs')
+            fetch('/logfile')
             .then(response => response.text())
             .then(text => {
                 logContent.textContent = text;
@@ -850,6 +1108,254 @@
 
         // Initialize
         connectWebSocket();
+
+        // Status Modal functionality
+        const statusModalOverlay = document.createElement('div');
+        statusModalOverlay.className = 'status-modal-overlay';
+        statusModalOverlay.innerHTML = `
+            <div class="status-modal">
+                <div class="status-modal-header">
+                    <h2>Server Status Details</h2>
+                    <button class="status-modal-close" title="Close">×</button>
+                </div>
+                <div class="status-modal-content" id="statusModalContent">
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Server</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="server-section"></div>
+                    </div>
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Database</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="database-section"></div>
+                    </div>
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Parameters</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="parameters-section"></div>
+                    </div>
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Usage</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="usage-section"></div>
+                    </div>
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Extensions</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="extensions-section"></div>
+                    </div>
+                    <div class="status-section">
+                        <div class="status-section-header">
+                            <h3>Sessions</h3>
+                            <span class="toggle-icon">▼</span>
+                        </div>
+                        <div class="status-section-content" id="sessions-section"></div>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(statusModalOverlay);
+
+        const modalCloseBtn = statusModalOverlay.querySelector('.status-modal-close');
+        const sectionHeaders = statusModalOverlay.querySelectorAll('.status-section-header');
+
+        // Toggle section collapse/expand
+        sectionHeaders.forEach(header => {
+            header.addEventListener('click', () => {
+                header.classList.toggle('collapsed');
+                const content = header.nextElementSibling;
+                if (header.classList.contains('collapsed')) {
+                    content.style.display = 'none';
+                } else {
+                    content.style.display = 'grid';
+                }
+            });
+        });
+
+        // Close modal
+        modalCloseBtn.addEventListener('click', () => {
+            statusModalOverlay.classList.remove('active');
+        });
+        statusModalOverlay.addEventListener('click', (e) => {
+            if (e.target === statusModalOverlay) {
+                statusModalOverlay.classList.remove('active');
+            }
+        });
+
+        // Function to open status modal and fetch data
+        function openStatusModal() {
+            statusModalOverlay.classList.add('active');
+            fetch('/status')
+                .then(response => response.json())
+                .then(data => {
+                    renderStatusData(data);
+                })
+                .catch(err => {
+                    console.error('Failed to fetch status:', err);
+                    output('Failed to load status details.', 'error');
+                });
+        }
+
+        // Render status data into sections
+        function renderStatusData(data) {
+            renderSection('server', data.server);
+            renderSection('database', data.database);
+            renderSection('parameters', data.parameters);
+            renderSection('usage', data.usage);
+            renderListSection('extensions', data.extensions);
+            renderSessionsSection('sessions', data.sessions);
+        }
+
+        function renderSection(sectionId, obj) {
+            const container = document.getElementById(`${sectionId}-section`);
+            if (!container) return;
+            if (!obj || Object.keys(obj).length === 0) {
+                container.innerHTML = '<div class="status-item"><span class="status-item-label">No data</span></div>';
+                return;
+            }
+            let html = '';
+            for (const [key, value] of Object.entries(obj)) {
+                html += `
+                    <div class="status-item">
+                        <span class="status-item-label">${escapeHtml(key)}</span>
+                        <span class="status-item-value">${escapeHtml(String(value))}</span>
+                    </div>
+                `;
+            }
+            container.innerHTML = html;
+        }
+
+        function renderListSection(sectionId, array) {
+            const container = document.getElementById(`${sectionId}-section`);
+            if (!container) return;
+            if (!array || array.length === 0) {
+                container.innerHTML = '<div class="status-item"><span class="status-item-label">None</span></div>';
+                return;
+            }
+            let html = '';
+            array.forEach(item => {
+                html += `
+                    <div class="status-item">
+                        <span class="status-item-value">${escapeHtml(item)}</span>
+                    </div>
+                `;
+            });
+            container.innerHTML = html;
+        }
+
+        function renderSessionsSection(sectionId, sessions) {
+            const container = document.getElementById(`${sectionId}-section`);
+            if (!container) return;
+            if (!sessions || sessions.length === 0) {
+                container.innerHTML = '<div class="status-item"><span class="status-item-label">No active sessions</span></div>';
+                return;
+            }
+            // Create a table
+            let html = '<table class="status-table"><thead><tr><th>ID</th><th>Client IP</th><th>Connected Time</th><th>Status</th><th>Executing SQL</th></tr></thead><tbody>';
+            sessions.forEach(session => {
+                const statusClass = session.status === 'RUNNING' ? 'running' : (session.status === 'IDLE' ? 'idle' : 'error');
+                html += `
+                    <tr>
+                        <td>${escapeHtml(session.id)}</td>
+                        <td>${escapeHtml(session.clientIp || '')}</td>
+                        <td>${escapeHtml(session.connectedTime || '')}</td>
+                        <td><span class="status-badge ${statusClass}">${escapeHtml(session.status)}</span></td>
+                        <td>${escapeHtml(session.executingSql || '')}</td>
+                    </tr>
+                `;
+            });
+            html += '</tbody></table>';
+            container.innerHTML = html;
+        }
+
+        // Log Modal functionality
+        const logModalOverlay = document.createElement('div');
+        logModalOverlay.className = 'log-modal-overlay';
+        logModalOverlay.innerHTML = `
+            <div class="log-modal">
+                <div class="log-modal-header">
+                    <h2>Server Logs</h2>
+                    <button class="log-modal-close" title="Close">×</button>
+                </div>
+                <div class="log-modal-content">
+                    <textarea class="log-textarea" id="logTextarea" readonly></textarea>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(logModalOverlay);
+
+        const logModalCloseBtn = logModalOverlay.querySelector('.log-modal-close');
+        const logTextarea = logModalOverlay.querySelector('#logTextarea');
+
+        // Close log modal
+        logModalCloseBtn.addEventListener('click', () => {
+            logModalOverlay.classList.remove('active');
+        });
+        logModalOverlay.addEventListener('click', (e) => {
+            if (e.target === logModalOverlay) {
+                logModalOverlay.classList.remove('active');
+            }
+        });
+
+        // Function to open log modal and fetch logs
+        function openLogModal() {
+            logModalOverlay.classList.add('active');
+            logTextarea.value = 'Loading logs...';
+            fetch('/logfile')
+                .then(response => response.text())
+                .then(text => {
+                    logTextarea.value = text;
+                    // Auto-scroll to bottom
+                    logTextarea.scrollTop = logTextarea.scrollHeight;
+                })
+                .catch(err => {
+                    logTextarea.value = 'Failed to load logs: ' + err;
+                });
+        }
+
+        // Override Log Viewer button click to open modal instead of panel
+        const logsButton = document.querySelector('.sidebar-btn[data-panel="logs"]');
+        if (logsButton) {
+            // Remove existing click handler by replacing with new one
+            const newLogsButton = logsButton.cloneNode(true);
+            logsButton.parentNode.replaceChild(newLogsButton, logsButton);
+            newLogsButton.addEventListener('click', (e) => {
+                e.preventDefault();
+                openLogModal();
+                // Update active button (optional)
+                document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+                newLogsButton.classList.add('active');
+                // Hide other panels
+                document.querySelectorAll('.sidebar-panel').forEach(p => p.classList.remove('active'));
+            });
+        }
+
+        // Override Status button click to open modal instead of panel
+        const statusButton = document.querySelector('.sidebar-btn[data-panel="status"]');
+        if (statusButton) {
+            // Remove existing click handler by replacing with new one
+            const newStatusButton = statusButton.cloneNode(true);
+            statusButton.parentNode.replaceChild(newStatusButton, statusButton);
+            newStatusButton.addEventListener('click', (e) => {
+                e.preventDefault();
+                openStatusModal();
+                // Update active button (optional)
+                document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+                newStatusButton.classList.add('active');
+                // Hide other panels
+                document.querySelectorAll('.sidebar-panel').forEach(p => p.classList.remove('active'));
+            });
+        }
     </script>
 </body>
 </html>

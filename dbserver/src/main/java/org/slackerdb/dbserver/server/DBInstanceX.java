@@ -432,6 +432,37 @@ public class DBInstanceX {
         // 查看日志服务
         this.managementApp.get("/viewLog", FileHandlerHelper::handleFileView);
 
+        // 日志文件服务（返回纯文本）
+        this.managementApp.get("/logfile", ctx -> {
+            String logConfig = this.dbInstance.serverConfiguration.getLog();
+            // 分割逗号分隔的配置
+            String[] parts = logConfig.split(",");
+            String filePath = null;
+            for (String part : parts) {
+                String trimmed = part.trim();
+                if (!trimmed.equalsIgnoreCase("CONSOLE") && !trimmed.isEmpty()) {
+                    filePath = trimmed;
+                    break;
+                }
+            }
+            if (filePath == null) {
+                ctx.result("Logging to console, no log file.");
+                return;
+            }
+            Path file = Path.of(filePath).toAbsolutePath();
+            if (!Files.exists(file) || !Files.isRegularFile(file)) {
+                ctx.status(404).result("Log file not found: " + filePath);
+                return;
+            }
+            try {
+                String content = Files.readString(file);
+                ctx.result(content);
+            } catch (IOException e) {
+                logger.error("Failed to read log file", e);
+                ctx.status(500).result("Failed to read log file: " + e.getMessage());
+            }
+        });
+
         // 状态服务
         this.managementApp.get("/status", ctx -> ctx.json(getStatusJson()));
 
