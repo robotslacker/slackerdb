@@ -11,11 +11,15 @@ import java.sql.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SqlReplServer {
-    private static final Map<String, SqlSession> sessions = new ConcurrentHashMap<>();
-    private static final ExecutorService sqlExecutor = Executors.newCachedThreadPool();
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private final Map<String, SqlSession> sessions = new ConcurrentHashMap<>();
+    private final ExecutorService sqlExecutor = Executors.newCachedThreadPool();
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final Map<WsContext, Long> activeConnections = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final AtomicBoolean heartbeatStarted = new AtomicBoolean(false);
     private final Logger logger;
 
     public SqlReplServer(Logger logger) {
@@ -26,11 +30,18 @@ public class SqlReplServer {
         // 只注册 WebSocket 端点
         app.ws("/sql/ws", ws -> {
             ws.onConnect(ctx -> {
-                // 连接建立时不做任何事，等待客户端发送 start 消息
+                activeConnections.put(ctx, System.currentTimeMillis());
+                startHeartbeatIfNeeded();
             });
 
             ws.onMessage(ctx -> {
                 try {
+                    // 发送心跳链接
+                    if (ctx.message().equals("ping")) {
+                        ctx.send("pong");
+                        return;
+                    }
+
                     Map<String, Object> msg = mapper.readValue(
                             ctx.message(),
                             new TypeReference<>() {}
@@ -41,7 +52,9 @@ public class SqlReplServer {
                 }
             });
 
+
             ws.onClose(ctx -> {
+                activeConnections.remove(ctx);
                 // 清理与该连接关联的会话
                 String sessionId = ctx.attribute("sessionId");
                 if (sessionId != null) {
@@ -55,6 +68,7 @@ public class SqlReplServer {
             });
 
             ws.onError(ctx -> {
+                activeConnections.remove(ctx);
                 // 记录错误，但过滤连接中断
                 Throwable error = ctx.error();
                 if (isConnectionInterruption(error)) {
@@ -473,11 +487,33 @@ public class SqlReplServer {
             return false;
         }
         msg = msg.toLowerCase();
-        return msg.contains("connection reset") ||
-               msg.contains("closed") ||
-               msg.contains("interrupted") ||
-               msg.contains("broken pipe") ||
-               msg.contains("connection abort") ||
-               msg.contains("stream closed");
+        return  msg.contains("connection reset") ||
+                msg.contains("closed") ||
+                msg.contains("interrupted") ||
+                msg.contains("broken pipe") ||
+                msg.contains("connection abort") ||
+                msg.contains("stream closed") ||
+                msg.contains("connection idle timeout") ;
+    }
+
+    private void startHeartbeatIfNeeded() {
+        if (heartbeatStarted.compareAndSet(false, true)) {
+            heartbeatExecutor.scheduleAtFixedRate(this::sendHeartbeat, 10, 10, TimeUnit.SECONDS);
+            logger.trace("WebSocket heartbeat started (interval 10s)");
+        }
+    }
+
+    private void sendHeartbeat() {
+        Iterator<Map.Entry<WsContext, Long>> it = activeConnections.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<WsContext, Long> entry = it.next();
+            WsContext ctx = entry.getKey();
+            try {
+                ctx.sendPing();
+            } catch (Exception e) {
+                // 发送失败，连接可能已关闭，从映射中移除
+                it.remove();
+            }
+        }
     }
 }

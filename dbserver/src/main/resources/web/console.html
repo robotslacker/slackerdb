@@ -74,6 +74,31 @@
             line-height: 1.4;
             white-space: pre-wrap;
             word-wrap: break-word;
+            user-select: text;
+            -webkit-user-select: text;
+            -moz-user-select: text;
+            -ms-user-select: text;
+            cursor: text;
+        }
+        .output ::selection {
+            background-color: #4fc3f7;
+            color: #000;
+        }
+        .output ::-moz-selection {
+            background-color: #4fc3f7;
+            color: #000;
+        }
+        .output * {
+            user-select: text;
+            -webkit-user-select: text;
+            -moz-user-select: text;
+            -ms-user-select: text;
+        }
+        .output .prompt {
+            user-select: none;
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
         }
         .output .prompt {
             color: #4fc3f7;
@@ -159,6 +184,127 @@
             font-size: 0.8rem;
             border-top: 1px solid #444;
         }
+        /* Sidebar styles */
+        .main-wrapper {
+            flex: 1;
+            display: flex;
+            overflow: hidden;
+        }
+        .container {
+            flex: 4;
+            display: flex;
+            flex-direction: column;
+            padding: 20px;
+            overflow: hidden;
+            transition: flex 0.3s ease;
+        }
+        .sidebar {
+            flex: 1;
+            background: #2d2d2d;
+            border-left: 1px solid #444;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: flex 0.3s ease, width 0.3s ease;
+            min-width: 0;
+        }
+        .sidebar.collapsed {
+            flex: 0;
+            width: 0;
+            min-width: 0;
+            border-left: none;
+        }
+        .sidebar-header {
+            padding: 15px;
+            background: #3d3d3d;
+            border-bottom: 1px solid #444;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .sidebar-header h2 {
+            font-size: 1rem;
+            color: #4fc3f7;
+            margin: 0;
+        }
+        .toggle-btn {
+            background: #4fc3f7;
+            color: #1e1e1e;
+            border: none;
+            border-radius: 4px;
+            padding: 5px 10px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+        .toggle-btn:hover {
+            background: #29b6f6;
+        }
+        .sidebar-content {
+            flex: 1;
+            padding: 15px;
+            overflow-y: auto;
+        }
+        .sidebar-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .sidebar-btn {
+            background: #3d3d3d;
+            border: 1px solid #444;
+            border-radius: 4px;
+            color: #f0f0f0;
+            padding: 12px 15px;
+            font-size: 0.9rem;
+            font-weight: bold;
+            cursor: pointer;
+            text-align: left;
+            transition: background 0.2s;
+        }
+        .sidebar-btn:hover {
+            background: #4d4d4d;
+        }
+        .sidebar-btn.active {
+            background: #4fc3f7;
+            color: #1e1e1e;
+        }
+        .sidebar-panel {
+            display: none;
+            padding: 15px;
+            color: #ccc;
+            font-size: 0.9rem;
+        }
+        .sidebar-panel.active {
+            display: block;
+        }
+        /* Collapse/expand icon */
+        .main-wrapper {
+            position: relative;
+        }
+        #sidebarCollapseIcon {
+            position: absolute;
+            right: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            background: #4fc3f7;
+            color: #1e1e1e;
+            border: none;
+            border-radius: 4px 0 0 4px;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            font-weight: bold;
+            display: none;
+            z-index: 1000;
+            box-shadow: -2px 0 5px rgba(0,0,0,0.5);
+        }
+        #sidebarCollapseIcon:hover {
+            background: #29b6f6;
+        }
+        .sidebar.collapsed + #sidebarCollapseIcon {
+            display: block;
+        }
     </style>
 </head>
 <body>
@@ -172,20 +318,63 @@
             <span id="statusText">Disconnected</span>
         </div>
     </div>
-    <div class="container">
-        <div class="output" id="output">
-            <div class="message">Connecting to server...</div>
+    <div class="main-wrapper">
+        <div class="container">
+            <div class="output" id="output">
+                <div class="message">Connecting to server...</div>
+            </div>
+            <div class="input-line">
+                <span class="prompt-sign">slacker></span>
+                <label for="commandInput"></label><input type="text" id="commandInput" placeholder="Enter SQL statement (press Enter to execute, Shift+Enter for new line)" autofocus>
+            </div>
+            <div class="help">
+                <kbd>Enter</kbd> Execute &nbsp;|&nbsp;
+                <kbd>Shift+Enter</kbd> New line &nbsp;|&nbsp;
+                <kbd>↑↓</kbd> History
+            </div>
         </div>
-        <div class="input-line">
-            <span class="prompt-sign">slacker></span>
-            <label for="commandInput"></label><input type="text" id="commandInput" placeholder="Enter SQL statement (press Enter to execute, Shift+Enter for new line)" autofocus>
+        <div class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <h2>Tools Panel</h2>
+                <button class="toggle-btn" id="sidebarToggle">Collapse</button>
+            </div>
+            <div class="sidebar-content">
+                <div class="sidebar-buttons">
+                    <button class="sidebar-btn active" data-panel="status">Status</button>
+                    <button class="sidebar-btn" data-panel="backup">Backup</button>
+                    <button class="sidebar-btn" data-panel="download">Download</button>
+                    <button class="sidebar-btn" data-panel="logs">Log Viewer</button>
+                </div>
+                <div class="sidebar-panel active" id="panel-status">
+                    <h3>Server Status</h3>
+                    <p>Connection status: <span id="panelStatusText">Unknown</span></p>
+                    <p>Database: <span id="panelDbName">Unknown</span></p>
+                    <p>Active sessions: <span id="panelActiveSessions">0</span></p>
+                </div>
+                <div class="sidebar-panel" id="panel-backup">
+                    <h3>Backup Database</h3>
+                    <p>Enter backup path:</p>
+                    <input type="text" id="backupPath" placeholder="/path/to/backup.db" style="width:100%; padding:5px; margin-bottom:10px;">
+                    <button id="backupBtn" class="sidebar-btn">Start Backup</button>
+                    <div id="backupResult"></div>
+                </div>
+                <div class="sidebar-panel" id="panel-download">
+                    <h3>Download File</h3>
+                    <p>Enter file path:</p>
+                    <input type="text" id="downloadPath" placeholder="/path/to/file" style="width:100%; padding:5px; margin-bottom:10px;">
+                    <button id="downloadBtn" class="sidebar-btn">Download</button>
+                    <div id="downloadResult"></div>
+                </div>
+                <div class="sidebar-panel" id="panel-logs">
+                    <h3>Server Logs</h3>
+                    <div id="logContent" style="background:#252525; padding:10px; border-radius:4px; max-height:300px; overflow-y:auto; font-family:monospace; font-size:12px;">
+                         Loading...
+                    </div>
+                    <button id="refreshLogs" class="sidebar-btn" style="margin-top:10px;">Refresh Logs</button>
+                </div>
+            </div>
         </div>
-        <div class="help">
-            <kbd>Enter</kbd> Execute &nbsp;|&nbsp;
-            <kbd>Shift+Enter</kbd> New line &nbsp;|&nbsp;
-            <kbd>↑↓</kbd> History &nbsp;|&nbsp;
-            <kbd>Ctrl+C</kbd> Cancel query
-        </div>
+        <button id="sidebarCollapseIcon" title="Expand sidebar">▶</button>
     </div>
     <div class="footer">
         Powered by SlackerDB & WebSocket | Type 'help' for basic commands
@@ -199,6 +388,7 @@
         let commandHistory = [];
         let historyIndex = -1;
         let tempInput = '';
+        let heartbeatInterval = null;
 
         // DOM elements
         const outputEl = document.getElementById('output');
@@ -273,6 +463,13 @@
                 updateStatus(true);
                 output('Connected to server.', 'success');
                 startSession();
+                // Start heartbeat to keep connection alive
+                if (heartbeatInterval) clearInterval(heartbeatInterval);
+                heartbeatInterval = setInterval(() => {
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send("ping");
+                    }
+                }, 20000);
                 // Fetch database name from status endpoint
                 fetch('/status')
                     .then(response => response.json())
@@ -286,7 +483,7 @@
                             } else if (params.dataDir && params.dataDir === ':memory:') {
                                 dbName = 'memory';
                             } else if (params.dataDir && params.dataDir !== '') {
-                                // 从路径提取最后一个部分作为数据库名称
+                                // Extract the last part of the path as database name
                                 const parts = params.dataDir.split(/[/\\]/);
                                 dbName = parts[parts.length - 1] || 'file';
                             }
@@ -302,20 +499,47 @@
             ws.onclose = () => {
                 updateStatus(false);
                 output('Disconnected from server.', 'error');
+                // Clear heartbeat interval
+                if (heartbeatInterval) {
+                    clearInterval(heartbeatInterval);
+                    heartbeatInterval = null;
+                }
                 setTimeout(connectWebSocket, 3000);
             };
 
             ws.onerror = (err) => {
-                // 过滤掉连接空闲超时错误，避免干扰用户
-                const errStr = err.toString();
-                if (!errStr.includes('Connection Idle Timeout') && !errStr.includes('WebSocketTimeoutException')) {
-                    output('WebSocket error: ' + err, 'error');
+                // Extract error message from event
+                let errMsg = '';
+                if (err instanceof Error) {
+                    errMsg = err.message;
+                } else if (err.type) {
+                    errMsg = `type: ${err.type}`;
+                } else if (err.target && err.target.readyState === WebSocket.CLOSED) {
+                    errMsg = 'WebSocket closed';
+                } else {
+                    errMsg = String(err);
+                    // If it's the generic [object Event], try to get more info
+                    if (errMsg === '[object Event]') {
+                        errMsg = 'WebSocket error event';
+                    }
+                }
+                // Filter out connection idle timeout errors to avoid disturbing the user
+                const lower = errMsg.toLowerCase();
+                if (!lower.includes('connection idle timeout') && !lower.includes('websockettimeoutexception')) {
+                    // Output a user-friendly error message
+                    output('WebSocket error: ' + errMsg, 'error');
                 }
             };
 
             ws.onmessage = (event) => {
+                const data = event.data;
+                // Handle heartbeat "pong" response
+                if (data === 'pong' || data === '"pong"') {
+                    // Silently ignore, no need to log
+                    return;
+                }
                 try {
-                    const msg = JSON.parse(event.data);
+                    const msg = JSON.parse(data);
                     handleMessage(msg);
                 } catch (e) {
                     output('Invalid message: ' + e, 'error');
@@ -490,17 +714,139 @@
                         commandInput.value = tempInput;
                     }
                 }
-            } else if (e.key === 'c' && e.ctrlKey) {
-                e.preventDefault();
-                cancelQuery();
-                output('^C', 'message');
             }
         });
 
-        // Focus input on click anywhere
-        document.addEventListener('click', () => {
-            commandInput.focus();
+        // Focus input on click anywhere except output area
+        document.addEventListener('click', (event) => {
+            const outputEl = document.getElementById('output');
+            if (!outputEl.contains(event.target)) {
+                commandInput.focus();
+            }
         });
+
+        // Sidebar functionality
+        const sidebar = document.getElementById('sidebar');
+        const sidebarToggle = document.getElementById('sidebarToggle');
+        const sidebarButtons = document.querySelectorAll('.sidebar-btn');
+        const panels = document.querySelectorAll('.sidebar-panel');
+
+        // Toggle sidebar collapse/expand
+        sidebarToggle.addEventListener('click', () => {
+            sidebar.classList.toggle('collapsed');
+            if (sidebar.classList.contains('collapsed')) {
+                sidebarToggle.textContent = 'Expand';
+            } else {
+                sidebarToggle.textContent = 'Collapse';
+            }
+        });
+
+        // Expand sidebar via collapse icon
+        document.getElementById('sidebarCollapseIcon').addEventListener('click', () => {
+            sidebar.classList.remove('collapsed');
+            sidebarToggle.textContent = 'Collapse';
+        });
+
+        // Switch panels
+        sidebarButtons.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const panelId = btn.getAttribute('data-panel');
+                // Update active button
+                sidebarButtons.forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                // Show corresponding panel
+                panels.forEach(p => p.classList.remove('active'));
+                document.getElementById(`panel-${panelId}`).classList.add('active');
+            });
+        });
+
+        // Update status panel with current connection info
+        function updateStatusPanel() {
+            const panelStatusText = document.getElementById('panelStatusText');
+            const panelDbName = document.getElementById('panelDbName');
+            panelStatusText.textContent = statusText.textContent;
+            panelDbName.textContent = databaseNameEl.textContent.replace('Database: ', '');
+            // TODO: fetch active sessions via API
+        }
+
+        // Backup button
+        document.getElementById('backupBtn').addEventListener('click', () => {
+            const path = document.getElementById('backupPath').value.trim();
+            if (!path) {
+                document.getElementById('backupResult').innerHTML = '<span style="color:#ff6b6b">Please enter backup path</span>';
+                return;
+            }
+            document.getElementById('backupResult').innerHTML = '<span style="color:#aaa">Backup in progress...</span>';
+            fetch('/api/backup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: path })
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    document.getElementById('backupResult').innerHTML = '<span style="color:#66bb6a">Backup successful</span>';
+                } else {
+                    document.getElementById('backupResult').innerHTML = `<span style="color:#ff6b6b">Failed: ${data.error}</span>`;
+                }
+            })
+            .catch(err => {
+                document.getElementById('backupResult').innerHTML = `<span style="color:#ff6b6b">Request error: ${err}</span>`;
+            });
+        });
+
+        // Download button
+        document.getElementById('downloadBtn').addEventListener('click', () => {
+            const path = document.getElementById('downloadPath').value.trim();
+            if (!path) {
+                document.getElementById('downloadResult').innerHTML = '<span style="color:#ff6b6b">Please enter file path</span>';
+                return;
+            }
+            document.getElementById('downloadResult').innerHTML = '<span style="color:#aaa">Downloading...</span>';
+            fetch(`/api/download?path=${encodeURIComponent(path)}`)
+            .then(response => {
+                if (response.ok) {
+                    return response.blob();
+                } else {
+                    throw new Error('Download failed');
+                }
+            })
+            .then(blob => {
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = path.split('/').pop() || 'download';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+                document.getElementById('downloadResult').innerHTML = '<span style="color:#66bb6a">Download completed</span>';
+            })
+            .catch(err => {
+                document.getElementById('downloadResult').innerHTML = `<span style="color:#ff6b6b">Error: ${err}</span>`;
+            });
+        });
+
+        // Logs refresh
+        function refreshLogs() {
+            const logContent = document.getElementById('logContent');
+            logContent.textContent = 'Loading...';
+            fetch('/api/logs')
+            .then(response => response.text())
+            .then(text => {
+                logContent.textContent = text;
+            })
+            .catch(err => {
+                logContent.textContent = 'Failed to load logs: ' + err;
+            });
+        }
+        document.getElementById('refreshLogs').addEventListener('click', refreshLogs);
+        // Load logs initially
+        refreshLogs();
+
+        // Update status panel periodically
+        setInterval(updateStatusPanel, 5000);
+        updateStatusPanel();
 
         // Initialize
         connectWebSocket();
