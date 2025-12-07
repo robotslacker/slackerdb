@@ -894,7 +894,7 @@ The management console provides several HTTP endpoints for administrative tasks 
 
 ===== /backup (POST)
 
-Performs a database backup. The backup file is saved in the `backup/` directory with the naming pattern `{database}_{backupTag}.db`.
+Performs a database backup.The backup file is saved in the `backup/` directory with the naming pattern `{database}_{backupTag}.db`.
 
 .Request body (JSON):
 [source,json]
@@ -993,12 +993,39 @@ Returns comprehensive server status information, including server details, datab
     "memoryUsage": "256 MB",
     "walSize": "0 B"
   },
-  "parameters": { ... },
-  "usage": { ... },
-  "extensions": [ ... ],
-  "sessions": [ ... ]
+  "parameters": {},
+  "usage": {},
+  "extensions": [],
+  "sessions": []
 }
 ----
+==== Web-based SQL Console
+
+SlackerDB includes a web-based SQL console that provides an interactive interface for executing SQL queries, viewing results, and performing administrative tasks directly from your browser.
+
+*Access:* After starting the server with data service API port (port_x) enabled, open `http://<server>:<port_x>/console.html` in a modern browser.
+
+*Features:*
+
+* **Interactive SQL Shell:** Type SQL statements at the prompt and execute them with Enter. Command history is available with up/down arrows.
+* **WebSocket Connection:** The console automatically connects to the SQL REPL server via WebSocket (`/sql/ws`) and manages sessions.
+* **Tabular Results:** Query results are displayed as formatted tables with column names and types.
+* **Sidebar Tools Panel:** Provides quick access to:
+** *Server Status* – detailed modal with server metrics, database parameters, usage statistics, extensions, and active sessions.
+** *Backup Database* – modal to create a backup with optional download of the resulting file.
+** *Log Viewer* – modal to inspect server logs in real time.
+* **Connection Indicator:** Visual indicator shows whether the console is connected to the server.
+* **Asynchronous Execution:** Long-running queries are executed asynchronously; results can be fetched in pages.
+
+*Usage:*
+
+1. Ensure the server is running with `port_x` configured (e.g., `port_x=8080`).
+2. Navigate to `http://localhost:8080/console.html`.
+3. The console will attempt to connect automatically. Once connected, you can start typing SQL.
+4. Use the sidebar buttons to open status, backup, or log modals.
+
+The console is built with plain HTML/JavaScript and requires no additional installation. It is intended for development and administrative purposes in trusted environments.
+
 ==== Embed the db server in your code
 
 ....
