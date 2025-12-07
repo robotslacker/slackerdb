@@ -374,7 +374,9 @@ public class DBInstanceX {
             } catch (JSONException ignored) {
                 ctx.json(Map.of(
                         "retCode", -1,
-                        "retMsg", "Rejected. Incomplete or format error in backup request.")
+                        "retMsg", "Rejected. Incomplete or format error in backup request.",
+                        "success", false,
+                        "error", "Rejected. Incomplete or format error in backup request.")
                 );
                 return;
             }
@@ -382,45 +384,94 @@ public class DBInstanceX {
             {
                 ctx.json(Map.of(
                         "retCode", -1,
-                        "retMsg", "Rejected. Incomplete or format error in backup request. missing backupTag.")
+                        "retMsg", "Rejected. Incomplete or format error in backup request. missing backupTag.",
+                        "success", false,
+                        "error", "Rejected. Incomplete or format error in backup request. missing backupTag.")
                 );
                 return;
             }
             String backupTag = bodyObject.getString("backupTag");
+            // Validate backup tag
+            if (backupTag == null || backupTag.trim().isEmpty()) {
+                ctx.json(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. Backup tag is empty.",
+                        "success", false,
+                        "error", "Rejected. Backup tag is empty.")
+                );
+                return;
+            }
+            // Disallow path symbols and dots (same as frontend validation)
+            if (backupTag.matches(".*[<>:\"|?*\\\\/.].*")) {
+                ctx.json(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. Backup tag contains invalid characters (path symbols or dots).",
+                        "success", false,
+                        "error", "Rejected. Backup tag contains invalid characters (path symbols or dots).")
+                );
+                return;
+            }
             File backupDir = new File("backup");
             if (!backupDir.exists())
             {
                 var ignored = backupDir.mkdirs();
             }
-            String backupDbFile = String.valueOf(
-                    Path.of(backupDir.toString(), this.dbInstance.serverConfiguration.getData() + "_" + backupTag + ".db"));
+            // 生成文件名，确保以 .db 结尾
+            String filename = backupTag;
+            if (!filename.toLowerCase().endsWith(".db")) {
+                filename = filename + ".db";
+            }
+            String backupDbFile = String.valueOf(Path.of(backupDir.toString(), filename));
             if (new File(backupDbFile).exists())
             {
                 // 如果之前有文件，就先删除该文件
                 var ignored = new File(backupDbFile).delete();
             }
-            Connection backupConnection = ((DuckDBConnection)backendSysConnection).duplicate();
-            String currentDatabaseName;
-            if (this.dbInstance.serverConfiguration.getData_Dir().equalsIgnoreCase(":memory:"))
-            {
-                currentDatabaseName = "memory";
+            try {
+                Connection backupConnection = ((DuckDBConnection)backendSysConnection).duplicate();
+                String currentDatabaseName;
+                if (this.dbInstance.serverConfiguration.getData_Dir().equalsIgnoreCase(":memory:"))
+                {
+                    currentDatabaseName = "memory";
+                }
+                else
+                {
+                    currentDatabaseName = this.dbInstance.serverConfiguration.getData();
+                }
+                String backupDBName = "backup_" + backupTag;
+                Statement statement = backupConnection.createStatement();
+                statement.execute("DETACH DATABASE IF EXISTS " + backupDBName);
+                statement.execute("ATTACH '" + backupDbFile + "' as " + backupDBName);
+                statement.execute("COPY FROM DATABASE \"" + currentDatabaseName + "\" TO " + backupDBName);
+                statement.execute("DETACH DATABASE " + backupDBName);
+                statement.close();
+
+                backupConnection.commit();
+                backupConnection.close();
+                JSONObject result = new JSONObject();
+                result.put("retCode", 0);
+                result.put("retMsg", "Successful. Backup file has placed to [" + new File(backupDbFile).getAbsolutePath() + "].");
+                result.put("success", true);
+                result.put("error", null);
+                result.put("filename", "backup/" + filename);
+                ctx.json(result);
+            } catch (SQLException e) {
+                logger.error("Backup failed due to SQL error", e);
+                ctx.json(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Backup failed: " + e.getMessage(),
+                        "success", false,
+                        "error", "Backup failed: " + e.getMessage()
+                ));
+            } catch (Exception e) {
+                logger.error("Backup failed due to unexpected error", e);
+                ctx.json(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Backup failed: " + e.getMessage(),
+                        "success", false,
+                        "error", "Backup failed: " + e.getMessage()
+                ));
             }
-            else
-            {
-                currentDatabaseName = this.dbInstance.serverConfiguration.getData();
-            }
-            String backupDBName = "backup_" + backupTag;
-            Statement statement = backendSysConnection.createStatement();
-            statement.execute("DETACH DATABASE IF EXISTS " + backupDBName);
-            statement.execute("ATTACH '" + backupDbFile + "' as " + backupDBName);
-            statement.execute("COPY FROM DATABASE \"" + currentDatabaseName + "\" TO " + backupDBName);
-            statement.execute("DETACH DATABASE " + backupDBName);
-            statement.close();
-            backupConnection.close();
-            ctx.json(Map.of(
-                    "retCode", 0,
-                    "retMsg", "Successful. Backup file has placed to [" + new File(backupDbFile).getAbsolutePath() + "].")
-            );
         });
 
         // 文件下载服务
