@@ -13,7 +13,8 @@ import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.BoundedQueue;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.entity.APIHistoryRecord;
-import org.slackerdb.dbserver.server.repl.SqlReplServer;
+import org.slackerdb.dbserver.repl.SqlReplServer;
+import org.slackerdb.dbserver.mcp.McpServer;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 
@@ -357,9 +358,12 @@ public class DBInstanceX {
             ctx.result(Files.readString(Path.of(consoleResource.getURI())));
         });
 
-        // 初始化SQLREPL服务
+        // 初始化SQLREPL服务,MCP服务
         try {
             SqlReplServer sqlReplServer = new SqlReplServer(this.logger);
+            McpServer mcpServer = new McpServer(this.logger);
+
+            mcpServer.run(this.managementApp, dbInstance.backendSysConnection);
             sqlReplServer.run(this.managementApp, dbInstance.backendSysConnection);
         } catch (Exception e) {
             this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init ws service. ", e);

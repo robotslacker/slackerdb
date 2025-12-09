@@ -1,4 +1,4 @@
-package org.slackerdb.dbserver.server.repl;
+package org.slackerdb.dbserver.repl;
 
 import ch.qos.logback.classic.Logger;
 import com.fasterxml.jackson.databind.ObjectMapper;

@@ -1,4 +1,4 @@
-package org.slackerdb.dbserver.server.repl;
+package org.slackerdb.dbserver.repl;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
