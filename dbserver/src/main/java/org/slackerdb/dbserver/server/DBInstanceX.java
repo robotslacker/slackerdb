@@ -651,6 +651,8 @@ public class DBInstanceX {
             parameters.put("locale", config.getLocale());
             parameters.put("clientTimeout", config.getClient_timeout());
             parameters.put("queryResultCacheSize", org.slackerdb.common.utils.Utils.formatBytes(config.getQuery_result_cache_size()));
+            parameters.put("dataServiceSchema", config.getData_service_schema());
+            parameters.put("mcpConfig", config.getMcpConfig());
             status.put("parameters", parameters);
 
             // 构建 usage 对象
