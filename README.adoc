@@ -888,9 +888,9 @@ ws.send(JSON.stringify({
 ----
 
 *Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.
-==== 基础服务 (Basic Services)
 
-以下HTTP端点提供独立于SQL REPL Server的基础管理功能，如备份、文件上传/下载、日志查看和状态监控。这些端点在数据服务API端口（port_x）启用时可用。
+==== Basic Services
+The following HTTP endpoints provide basic administrative functions, such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available when the Data Services API port (port_x) is enabled.
 
 ===== /backup (POST)
 
