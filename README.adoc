@@ -1,5 +1,5 @@
-.机器人小懒
-image::robotslacker.jpg[机器人小懒]
+.RobotSlacker
+image::robotslacker.jpg[RobotSlacker]
 
 == SlackerDB (DuckDB Postgres proxy)
 
@@ -810,7 +810,7 @@ After closing, the session ID is no longer valid.
 ===== Example Workflow (using JavaScript/Node.js)
 
 1. Connect to WebSocket endpoint:
-
++
 [source,javascript]
 ----
 const WebSocket = require('ws');
@@ -818,7 +818,7 @@ const ws = new WebSocket('ws://localhost:8080/sql/ws');
 ----
 
 2. Create a session:
-
++
 [source,javascript]
 ----
 ws.send(JSON.stringify({
@@ -829,7 +829,7 @@ ws.send(JSON.stringify({
 ----
 
 3. Execute a long query:
-
++
 [source,javascript]
 ----
 ws.send(JSON.stringify({
@@ -844,7 +844,7 @@ ws.send(JSON.stringify({
 ----
 
 4. Fetch first page:
-
++
 [source,javascript]
 ----
 ws.send(JSON.stringify({
@@ -861,7 +861,7 @@ ws.send(JSON.stringify({
 5. Fetch subsequent pages until `hasMore` becomes false.
 
 6. Optionally cancel if needed:
-
++
 [source,javascript]
 ----
 ws.send(JSON.stringify({
@@ -875,7 +875,7 @@ ws.send(JSON.stringify({
 ----
 
 7. Close the session when done:
-
++
 [source,javascript]
 ----
 ws.send(JSON.stringify({
@@ -888,13 +888,13 @@ ws.send(JSON.stringify({
 ----
 
 *Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.
-==== Management Console Endpoints
+==== 基础服务 (Basic Services)
 
-The management console provides several HTTP endpoints for administrative tasks such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available on the data service API port (port_x) when enabled.
+以下HTTP端点提供独立于SQL REPL Server的基础管理功能，如备份、文件上传/下载、日志查看和状态监控。这些端点在数据服务API端口（port_x）启用时可用。
 
 ===== /backup (POST)
 
-Performs a database backup.The backup file is saved in the `backup/` directory with the naming pattern `{database}_{backupTag}.db`.
+Performs a database backup. The backup file is saved in the `backup/` directory with the naming pattern `\{database\}_\{backupTag\}.db`.
 
 .Request body (JSON):
 [source,json]
@@ -1000,6 +1000,8 @@ Returns comprehensive server status information, including server details, datab
 }
 ----
 ==== Web-based SQL Console
+
+image::imgs/console.png[Console]
 
 SlackerDB includes a web-based SQL console that provides an interactive interface for executing SQL queries, viewing results, and performing administrative tasks directly from your browser.
 
@@ -1114,7 +1116,6 @@ Based on DuckDB's secure encryption mechanism, we support data encryption.
 To use this feature, you need to:
 
 1. Set the parameter data_encrypt to true.
-
 2. Set the database key through any of the following three methods:
      . Environment variable: SLACKERDB_<dbName>_KEY (where <dbName> is replaced with the name of your database instance).
      . Java property: Specify it when starting the program as -DSLACKERDB_<dbName>_KEY=....
