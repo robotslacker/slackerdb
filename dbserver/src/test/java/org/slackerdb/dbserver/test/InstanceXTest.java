@@ -15,9 +15,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
+import java.nio.file.Paths;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.sql.Statement;
+import java.sql.SQLException;
+import java.sql.ResultSet;
 
 public class InstanceXTest {
     static int dbPort;
@@ -36,6 +40,8 @@ public class InstanceXTest {
         serverConfiguration.setData("mem");
         serverConfiguration.setLog_level("INFO");
         serverConfiguration.setSqlHistory("OFF");
+        System.err.println(Paths.get(".").toAbsolutePath());
+        serverConfiguration.setDataServiceSchema("conf/data_service_example.service");
         serverConfiguration.setDataServiceHistory("ON");
         dbPort = serverConfiguration.getPort();
         dbPortX  = serverConfiguration.getPortX();
@@ -43,6 +49,23 @@ public class InstanceXTest {
         // 初始化数据库
         dbInstance = new DBInstance(serverConfiguration);
         dbInstance.start();
+
+        // 创建public模式（如果不存在），因为data_service_example.service中使用了searchPath "public"
+        try {
+            Statement stmt = dbInstance.backendSysConnection.createStatement();
+            stmt.execute("CREATE SCHEMA IF NOT EXISTS public");
+            // 验证模式是否存在
+            ResultSet rs = stmt.executeQuery("SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'public'");
+            if (rs.next()) {
+                System.out.println("TEST:: Public schema exists.");
+            } else {
+                System.out.println("TEST:: Public schema not found after creation.");
+            }
+            rs.close();
+            stmt.close();
+        } catch (SQLException e) {
+            throw new ServerException("Failed to create public schema", e);
+        }
 
         assert dbInstance.instanceState.equalsIgnoreCase("RUNNING");
         System.out.println("TEST:: Server started successful ...");
@@ -348,5 +371,29 @@ public class InstanceXTest {
         assert "closed".equals(closeJson.getJSONObject("data").getString("status"));
 
         client.close();
+    }
+
+    @Test
+    void testDataServiceExample() throws Exception
+    {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(new URI("http://127.0.0.1:" + dbPortX + "/api/v1/getUsers/"))
+                .GET()
+                .header("Content-Type", "application/json")
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        JSONObject fullResponse = JSONObject.parseObject(response.body());
+        if (fullResponse.containsKey("data")) {
+            JSONObject responseObj = fullResponse.getJSONObject("data");
+            responseObj.remove("timestamp");
+            assert JSON.toJSONString(responseObj, JSONWriter.Feature.MapSortField).equals("""
+                    {"affectedRows":1,"columnNames":["42"],"columnTypes":["INTEGER"],"dataset":[[42]]}
+                    """.trim());
+        } else {
+            // Service not found, maybe wrong path or service not loaded
+            throw new AssertionError("Service not found or error: " + fullResponse);
+        }
     }
 }

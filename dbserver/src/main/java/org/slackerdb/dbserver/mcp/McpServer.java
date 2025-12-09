@@ -8,13 +8,19 @@ import io.javalin.Javalin;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
+import org.slackerdb.common.utils.Sleeper;
 
 /**
  * A minimal MCP (Model Context Protocol) server implementation.
@@ -27,12 +33,26 @@ public class McpServer {
     private final ObjectMapper mapper = new ObjectMapper();
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Logger logger;
+    private final String mcpConfigPath;
+    private MCPServerMonitorThread monitorThread;
 
     public McpServer(Logger logger) {
+        this(logger, "");
+    }
+
+    public McpServer(Logger logger, String mcpConfigPath) {
         this.logger = logger;
+        this.mcpConfigPath = mcpConfigPath;
     }
 
     public void run(Javalin app, Connection conn) throws Exception {
+        // 启动监控线程（如果配置了mcp_config路径）
+        if (mcpConfigPath != null && !mcpConfigPath.isEmpty() && monitorThread == null) {
+            monitorThread = new MCPServerMonitorThread(mcpConfigPath);
+            monitorThread.start();
+            logger.info("[MCP] Started monitoring mcp_config at {}", mcpConfigPath);
+        }
+
         // Example tool: Echo
         ObjectMapper localMapper = new ObjectMapper();
         addTool("echo", "Echo back the input text",
@@ -149,6 +169,80 @@ public class McpServer {
 
     public void addResource(String uri, String name, String description, String mimeType, Object contents) {
         resources.put(uri, new Resource(uri, name, description, mimeType, contents));
+    }
+
+    private class MCPServerMonitorThread extends Thread {
+        private final Map<String, Long> lastModifiedMap = new HashMap<>();
+        private final String mcpConfigPath;
+
+        MCPServerMonitorThread(String mcpConfigPath) {
+            this.mcpConfigPath = mcpConfigPath;
+        }
+
+        private boolean hasChanged(String path) {
+            if (path == null || path.isEmpty()) {
+                return false;
+            }
+            Path filePath = Path.of(path);
+            if (!Files.exists(filePath)) {
+                // 路径不存在，无法监视
+                return false;
+            }
+            long lastModified;
+            try {
+                if (Files.isDirectory(filePath)) {
+                    // 获取目录及其所有子目录中任何文件的最后修改时间
+                    try (var stream = Files.walk(filePath)) {
+                        lastModified = stream
+                                .filter(Files::isRegularFile)
+                                .mapToLong(p -> {
+                                    try {
+                                        return Files.getLastModifiedTime(p).toMillis();
+                                    } catch (IOException e) {
+                                        return 0L;
+                                    }
+                                })
+                                .max()
+                                .orElse(0L);
+                    }
+                } else {
+                    lastModified = Files.getLastModifiedTime(filePath).toMillis();
+                }
+            } catch (IOException e) {
+                logger.warn("[MCP] Failed to check modification time for {}: {}", path, e.getMessage());
+                return false;
+            }
+            Long previous = lastModifiedMap.get(path);
+            if (previous == null) {
+                // 第一次看到，存储并返回false（无变化）
+                lastModifiedMap.put(path, lastModified);
+                return false;
+            }
+            if (!Objects.equals(previous, lastModified)) {
+                lastModifiedMap.put(path, lastModified);
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public void run() {
+            // 设置线程名称
+            setName("MCP-Monitor");
+
+            // 每10秒钟检测一次变化
+            while (!isInterrupted()) {
+                if (hasChanged(mcpConfigPath)) {
+                    logger.info("[MCP] mcp_config got changed");
+                    // 可以触发重新加载配置的逻辑
+                }
+                try {
+                    Sleeper.sleep(10 * 1000);
+                } catch (InterruptedException e) {
+                    this.interrupt();
+                }
+            }
+        }
     }
 
     private static class Tool {

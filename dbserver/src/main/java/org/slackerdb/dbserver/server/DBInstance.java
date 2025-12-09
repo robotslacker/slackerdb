@@ -223,15 +223,6 @@ public class DBInstance {
                     }
                 }
 
-                // 监视data_service_schema和mcp_config文件变化
-                String dataServiceSchema = serverConfiguration.getData_service_schema();
-                if (hasChanged(dataServiceSchema)) {
-                    logger.info("[SERVER] data_service_schema got changed");
-                }
-                String mcpConfig = serverConfiguration.getMcpConfig();
-                if (hasChanged(mcpConfig)) {
-                    logger.info("[SERVER] mcp_config got changed");
-                }
 
                 // 每10秒钟循环一次
                 try {
