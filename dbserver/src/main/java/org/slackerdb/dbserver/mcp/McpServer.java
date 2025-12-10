@@ -8,19 +8,13 @@ import io.javalin.Javalin;
 
 import java.sql.Connection;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.io.IOException;
-import org.slackerdb.common.utils.Sleeper;
 
 /**
  * A minimal MCP (Model Context Protocol) server implementation.
@@ -34,7 +28,6 @@ public class McpServer {
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Logger logger;
     private final String mcpConfigPath;
-    private MCPServerMonitorThread monitorThread;
 
     public McpServer(Logger logger) {
         this(logger, "");
@@ -46,12 +39,6 @@ public class McpServer {
     }
 
     public void run(Javalin app, Connection conn) throws Exception {
-        // 启动监控线程（如果配置了mcp_config路径）
-        if (mcpConfigPath != null && !mcpConfigPath.isEmpty() && monitorThread == null) {
-            monitorThread = new MCPServerMonitorThread(mcpConfigPath);
-            monitorThread.start();
-            logger.info("[MCP] Started monitoring mcp_config at {}", mcpConfigPath);
-        }
 
         // Example tool: Echo
         ObjectMapper localMapper = new ObjectMapper();
@@ -161,6 +148,192 @@ public class McpServer {
                 )));
             }
         });
+
+        // Register MCP Tool endpoint
+        app.post("/mcp/registerTool", ctx -> {
+            try {
+                JsonNode body = mapper.readTree(ctx.body());
+                String name = body.get("name").asText();
+                String description = body.get("description").asText();
+                JsonNode inputSchema = body.get("inputSchema");
+                if (name == null || name.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. name is missed."
+                    )));
+                    return;
+                }
+                if (description == null || description.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. description is missed."
+                    )));
+                    return;
+                }
+                if (inputSchema == null || inputSchema.isNull()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. inputSchema is missed."
+                    )));
+                    return;
+                }
+                if (tools.containsKey(name)) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. [" + name + "] is already registered."
+                    )));
+                    return;
+                }
+                // For simplicity, we create a dummy handler that returns the input arguments
+                Function<Map<String, Object>, Object> handler = arguments -> Map.of(
+                    "status", "registered",
+                    "tool", name,
+                    "arguments", arguments
+                );
+                addTool(name, description, inputSchema, handler);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", 0,
+                    "retMsg", "Tool registered successfully"
+                )));
+            } catch (Exception e) {
+                logger.error("[MCP] Failed to register tool", e);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", -1,
+                    "retMsg", "Failed to register tool: " + e.getMessage()
+                )));
+            }
+        });
+
+        // Unregister MCP Tool endpoint
+        app.post("/mcp/unregisterTool", ctx -> {
+            try {
+                JsonNode body = mapper.readTree(ctx.body());
+                String name = body.get("name").asText();
+                if (name == null || name.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. name is missed."
+                    )));
+                    return;
+                }
+                if (tools.containsKey(name)) {
+                    tools.remove(name);
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", 0,
+                        "retMsg", "Tool unregistered successfully"
+                    )));
+                } else {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. [" + name + "] is not registered."
+                    )));
+                }
+            } catch (Exception e) {
+                logger.error("[MCP] Failed to unregister tool", e);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", -1,
+                    "retMsg", "Failed to unregister tool: " + e.getMessage()
+                )));
+            }
+        });
+
+        // Register MCP Resource endpoint
+        app.post("/mcp/registerResource", ctx -> {
+            try {
+                JsonNode body = mapper.readTree(ctx.body());
+                String uri = body.get("uri").asText();
+                String name = body.get("name").asText();
+                String description = body.get("description").asText();
+                String mimeType = body.get("mimeType").asText();
+                Object contents = body.get("contents");
+                if (uri == null || uri.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. uri is missed."
+                    )));
+                    return;
+                }
+                if (name == null || name.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. name is missed."
+                    )));
+                    return;
+                }
+                if (description == null || description.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. description is missed."
+                    )));
+                    return;
+                }
+                if (mimeType == null || mimeType.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. mimeType is missed."
+                    )));
+                    return;
+                }
+                if (contents == null) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. contents is missed."
+                    )));
+                    return;
+                }
+                if (resources.containsKey(uri)) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. [" + uri + "] is already registered."
+                    )));
+                    return;
+                }
+                addResource(uri, name, description, mimeType, contents);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", 0,
+                    "retMsg", "Resource registered successfully"
+                )));
+            } catch (Exception e) {
+                logger.error("[MCP] Failed to register resource", e);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", -1,
+                    "retMsg", "Failed to register resource: " + e.getMessage()
+                )));
+            }
+        });
+
+        // Unregister MCP Resource endpoint
+        app.post("/mcp/unregisterResource", ctx -> {
+            try {
+                JsonNode body = mapper.readTree(ctx.body());
+                String uri = body.get("uri").asText();
+                if (uri == null || uri.trim().isEmpty()) {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. uri is missed."
+                    )));
+                    return;
+                }
+                if (resources.containsKey(uri)) {
+                    resources.remove(uri);
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", 0,
+                        "retMsg", "Resource unregistered successfully"
+                    )));
+                } else {
+                    ctx.result(mapper.writeValueAsString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. [" + uri + "] is not registered."
+                    )));
+                }
+            } catch (Exception e) {
+                logger.error("[MCP] Failed to unregister resource", e);
+                ctx.result(mapper.writeValueAsString(Map.of(
+                    "retCode", -1,
+                    "retMsg", "Failed to unregister resource: " + e.getMessage()
+                )));
+            }
+        });
     }
 
     public void addTool(String name, String description, JsonNode inputSchema, Function<Map<String,Object>, Object> handler) {
@@ -171,79 +344,6 @@ public class McpServer {
         resources.put(uri, new Resource(uri, name, description, mimeType, contents));
     }
 
-    private class MCPServerMonitorThread extends Thread {
-        private final Map<String, Long> lastModifiedMap = new HashMap<>();
-        private final String mcpConfigPath;
-
-        MCPServerMonitorThread(String mcpConfigPath) {
-            this.mcpConfigPath = mcpConfigPath;
-        }
-
-        private boolean hasChanged(String path) {
-            if (path == null || path.isEmpty()) {
-                return false;
-            }
-            Path filePath = Path.of(path);
-            if (!Files.exists(filePath)) {
-                // 路径不存在，无法监视
-                return false;
-            }
-            long lastModified;
-            try {
-                if (Files.isDirectory(filePath)) {
-                    // 获取目录及其所有子目录中任何文件的最后修改时间
-                    try (var stream = Files.walk(filePath)) {
-                        lastModified = stream
-                                .filter(Files::isRegularFile)
-                                .mapToLong(p -> {
-                                    try {
-                                        return Files.getLastModifiedTime(p).toMillis();
-                                    } catch (IOException e) {
-                                        return 0L;
-                                    }
-                                })
-                                .max()
-                                .orElse(0L);
-                    }
-                } else {
-                    lastModified = Files.getLastModifiedTime(filePath).toMillis();
-                }
-            } catch (IOException e) {
-                logger.warn("[MCP] Failed to check modification time for {}: {}", path, e.getMessage());
-                return false;
-            }
-            Long previous = lastModifiedMap.get(path);
-            if (previous == null) {
-                // 第一次看到，存储并返回false（无变化）
-                lastModifiedMap.put(path, lastModified);
-                return false;
-            }
-            if (!Objects.equals(previous, lastModified)) {
-                lastModifiedMap.put(path, lastModified);
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public void run() {
-            // 设置线程名称
-            setName("MCP-Monitor");
-
-            // 每10秒钟检测一次变化
-            while (!isInterrupted()) {
-                if (hasChanged(mcpConfigPath)) {
-                    logger.info("[MCP] mcp_config got changed");
-                    // 可以触发重新加载配置的逻辑
-                }
-                try {
-                    Sleeper.sleep(10 * 1000);
-                } catch (InterruptedException e) {
-                    this.interrupt();
-                }
-            }
-        }
-    }
 
     private static class Tool {
         final String name;

@@ -149,6 +149,7 @@
                         <include>**/MCPTest.java</include>
                         <include>**/MultiDBInstanceTest.java</include>
                         <include>**/DatabaseStabilityTest.java</include>
+                        <include>**/DatabaseStabilityWSTest.java</include>
                     </includes>
                     <parallel>none</parallel> <!-- Disable parallel execution -->
                     <forkCount>1</forkCount>  <!-- Execute tests in a single process -->

@@ -12,7 +12,6 @@ import io.javalin.Javalin;
 import io.javalin.http.Context;
 import net.jodah.expiringmap.ExpirationPolicy;
 import net.jodah.expiringmap.ExpiringMap;
-import org.slackerdb.common.utils.Sleeper;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.File;
@@ -44,9 +43,6 @@ public class APIService {
 
     private final ConcurrentHashMap<String, DBServiceDefinition> registeredDBService = new ConcurrentHashMap<>();
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private APIServiceMonitorThread apiServiceMonitorThread = null;
-    private volatile boolean hasReloaded = false;
-    private volatile boolean hasManualRegistration = false;
 
     private static void handleSqlQuery(
             Context ctx,
@@ -443,10 +439,6 @@ public class APIService {
                 ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. serviceType or sql is missed. SQL is only supported serviceType at this time."));
                 return;
             }
-            if (hasReloaded) {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. Cannot register service after reload."));
-                return;
-            }
             if (registeredDBService.containsKey((serviceType + "#" + serviceName + "#" + serviceVersion).toUpperCase()))
             {
                 // 如果已经注册，则不再容许重复注册
@@ -486,7 +478,6 @@ public class APIService {
                 }
             }
             registeredDBService.put(serviceType.toUpperCase() + "#" + serviceName + "#" + serviceVersion, dbService);
-            hasManualRegistration = true;
 
             ctx.json(Map.of("retCode", 0, "retMsg", "successful."));
         });
@@ -513,16 +504,11 @@ public class APIService {
                 ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. serviceType missed. GET/POST is only two supported serviceType at this time."));
                 return;
             }
-            if (hasReloaded) {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. Cannot unregister service after reload."));
-                return;
-            }
             if (registeredDBService.containsKey((serviceType.toUpperCase() + "#" + serviceName + "#" + serviceVersion)))
             {
                 // 删除之前的注册
                 registeredDBService.remove(serviceType.toUpperCase() + "#" + serviceName + "#" + serviceVersion);
             }
-            hasManualRegistration = true;
             ctx.json(Map.of("retCode", 0, "retMsg", "successful."));
         });
 
@@ -546,6 +532,20 @@ public class APIService {
                     ctx.json(ret);
                 }
         );
+
+        // 导出注册服务到文件（直接下载）
+        managementApp.post("/api/dumpRegisteredService", ctx -> {
+            try {
+                String json = dumpRegisteredServiceAsJson();
+                ctx.header("Content-Type", "application/json");
+                ctx.header("Content-Disposition", "attachment; filename=\"services.json\"");
+                ctx.result(json);
+                logger.info("[SERVER-API] Dumped {} registered services for download", registeredDBService.size());
+            } catch (Exception e) {
+                logger.error("[SERVER-API] Failed to generate registered services JSON: {}", e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to generate JSON: " + e.getMessage()));
+            }
+        });
 
         // API的GET请求
         managementApp.get("/api/{apiVersion}/{apiName}", ctx -> {
@@ -589,130 +589,59 @@ public class APIService {
             }
         });
 
-        // 启动API服务监控线程
-        if (this.dbInstance.serverConfiguration.getData_service_schema() != null &&
-                !this.dbInstance.serverConfiguration.getData_service_schema().trim().isEmpty()) {
-            apiServiceMonitorThread = new APIServiceMonitorThread();
-            apiServiceMonitorThread.start();
-            logger.info("[SERVER-API] API service monitor thread started.");
-        }
     }
 
     public void stop()
     {
-        if (apiServiceMonitorThread != null)
-        {
-            apiServiceMonitorThread.interrupt();
-        }
+        // 不再有监控线程需要停止
     }
-    class APIServiceMonitorThread extends Thread {
-        private final Map<String, Long> lastModifiedMap = new HashMap<>();
 
-        // 检查文件或目录变化
-        private boolean hasChanged(String path) {
-            if (path == null || path.isEmpty()) {
-                return false;
-            }
-            Path filePath = Path.of(path);
-            if (!Files.exists(filePath)) {
-                // 路径不存在，无法监视
-                return false;
-            }
-            long lastModified;
-            try {
-                if (Files.isDirectory(filePath)) {
-                    // 获取目录及其所有子目录中任何文件的最后修改时间
-                    try (var stream = Files.walk(filePath)) {
-                        lastModified = stream
-                                .filter(Files::isRegularFile)
-                                .mapToLong(p -> {
-                                    try {
-                                        return Files.getLastModifiedTime(p).toMillis();
-                                    } catch (IOException e) {
-                                        return 0L;
-                                    }
-                                })
-                                .max()
-                                .orElse(0L);
-                    }
-                } else {
-                    lastModified = Files.getLastModifiedTime(filePath).toMillis();
-                }
-            } catch (IOException e) {
-                logger.warn("[SERVER-API] Failed to check modification time for {}: {}", path, e.getMessage());
-                return false;
-            }
-            Long previous = lastModifiedMap.get(path);
-            if (previous == null) {
-                // 第一次看到，存储并返回false（无变化）
-                lastModifiedMap.put(path, lastModified);
-                return false;
-            }
-            if (!Objects.equals(previous, lastModified)) {
-                lastModifiedMap.put(path, lastModified);
-                return true;
-            }
-            return false;
-        }
-
-        // 重新加载服务定义
-        private void reloadServices() {
-            if (hasManualRegistration) {
-                logger.warn("[SERVER-API] Cannot reload services because manual registration has been performed.");
-                return;
-            }
-            String dataServiceSchema = dbInstance.serverConfiguration.getData_service_schema();
-            if (dataServiceSchema == null || dataServiceSchema.trim().isEmpty()) {
-                return;
-            }
-            List<String> serviceDefinitionFiles = new ArrayList<>();
-            if (new File(dataServiceSchema).isFile()) {
-                serviceDefinitionFiles.add(new File(dataServiceSchema).getAbsolutePath());
-            } else if (new File(dataServiceSchema).isDirectory()) {
-                File[] files = new File(dataServiceSchema).listFiles();
-                if (files != null) {
-                    for (File file : files) {
-                        if (file.isFile() && file.getName().endsWith(".service")) {
-                            serviceDefinitionFiles.add(file.getAbsolutePath());
-                        }
-                    }
-                }
+    /**
+     * 生成当前注册的服务定义的JSON数组。
+     * @return JSONArray 包含所有服务定义
+     */
+    private JSONArray generateRegisteredServiceJsonArray() {
+        JSONArray serviceArray = new JSONArray();
+        for (DBServiceDefinition dbService : registeredDBService.values()) {
+            JSONObject serviceObj = new JSONObject();
+            serviceObj.put("serviceName", dbService.serviceName);
+            serviceObj.put("serviceVersion", dbService.serviceVersion);
+            serviceObj.put("serviceType", dbService.serviceType);
+            serviceObj.put("sql", dbService.sql);
+            serviceObj.put("description", dbService.description);
+            if (dbService.searchPath != null && !dbService.searchPath.isEmpty()) {
+                serviceObj.put("searchPath", dbService.searchPath);
             } else {
-                logger.warn("[SERVER-API] API services definition file(s) [{}] does not exist!", dataServiceSchema);
-                return;
+                serviceObj.put("searchPath", "");
             }
-            // 清空当前注册的服务
-            registeredDBService.clear();
-            // 重新加载文件
-            Collections.sort(serviceDefinitionFiles);
-            for (String serviceDefinitionFile : serviceDefinitionFiles) {
-                try {
-                    registerServiceDefinitionFromFile(serviceDefinitionFile);
-                    logger.info("[SERVER-API] API services definition file [{}] reload successful.", serviceDefinitionFile);
-                } catch (Exception exception) {
-                    logger.error("[SERVER-API] API services definition file {} reload failed.", serviceDefinitionFile, exception);
-                }
+            // 将snapshotLimit从毫秒转换为人类可读字符串
+            long seconds = dbService.snapshotLimit / 1000;
+            serviceObj.put("snapshotLimit", Utils.convertSecondsToHumanTime(seconds));
+            // 转换parameters Map为JSON数组
+            JSONArray paramArray = new JSONArray();
+            for (Map.Entry<String, String> entry : dbService.parameter.entrySet()) {
+                JSONObject paramObj = new JSONObject();
+                paramObj.put("name", entry.getKey());
+                paramObj.put("defaultValue", entry.getValue());
+                paramArray.add(paramObj);
             }
-            hasReloaded = true;
+            if (!paramArray.isEmpty()) {
+                serviceObj.put("parameters", paramArray);
+            } else {
+                serviceObj.put("parameters", new JSONArray());
+            }
+            serviceArray.add(serviceObj);
         }
-
-        @Override
-        public void run() {
-            setName("API-Service-Monitor");
-            while (!isInterrupted()) {
-                // 检查data_service_schema变化
-                String dataServiceSchema = dbInstance.serverConfiguration.getData_service_schema();
-                if (hasChanged(dataServiceSchema)) {
-                    logger.info("[SERVER-API] data_service_schema got changed, reloading services...");
-                    reloadServices();
-                }
-                // 每10秒钟循环一次
-                try {
-                    Sleeper.sleep(10 * 1000);
-                } catch (InterruptedException interruptedException) {
-                    this.interrupt();
-                }
-            }
-        }
+        return serviceArray;
     }
+
+    /**
+     * 将当前注册的服务定义导出为JSON字符串，用于直接下载。
+     * @return JSON字符串
+     */
+    public String dumpRegisteredServiceAsJson() {
+        JSONArray serviceArray = generateRegisteredServiceJsonArray();
+        return serviceArray.toJSONString();
+    }
+
 }
