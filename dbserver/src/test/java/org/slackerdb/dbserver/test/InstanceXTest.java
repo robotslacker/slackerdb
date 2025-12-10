@@ -40,7 +40,6 @@ public class InstanceXTest {
         serverConfiguration.setData("mem");
         serverConfiguration.setLog_level("INFO");
         serverConfiguration.setSqlHistory("OFF");
-        System.err.println(Paths.get(".").toAbsolutePath());
         serverConfiguration.setDataServiceSchema("conf/data_service_example.service");
         serverConfiguration.setDataServiceHistory("ON");
         dbPort = serverConfiguration.getPort();
