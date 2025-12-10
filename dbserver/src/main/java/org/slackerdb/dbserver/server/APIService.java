@@ -41,11 +41,10 @@ public class APIService {
     }
     private final Logger logger;
     private final DBInstance dbInstance;
-    private final Javalin managementApp;
 
     private final ConcurrentHashMap<String, DBServiceDefinition> registeredDBService = new ConcurrentHashMap<>();
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private APIServiceMonitorThread apiServiceMonitorThread;
+    private APIServiceMonitorThread apiServiceMonitorThread = null;
     private volatile boolean hasReloaded = false;
     private volatile boolean hasManualRegistration = false;
 
@@ -308,7 +307,6 @@ public class APIService {
     {
         this.logger = logger;
         this.dbInstance = dbInstance;
-        this.managementApp = managementApp;
 
         // 初始化查询结果缓存
         if (this.dbInstance.serverConfiguration.getQuery_result_cache_size() > 0) {
@@ -353,7 +351,7 @@ public class APIService {
         }
 
         // 用户登录
-        this.managementApp.post("/api/login", ctx -> {
+        managementApp.post("/api/login", ctx -> {
             // 保存用户的Token
             String userToken = UUID.randomUUID().toString();
             userToken = Base64.getUrlEncoder()
@@ -364,7 +362,7 @@ public class APIService {
         });
 
         // 用户登出
-        this.managementApp.post("/api/logout", ctx -> {
+        managementApp.post("/api/logout", ctx -> {
             String token = ctx.header("Authorization");
             if ((token == null) || !sessionContextMap.containsKey(token))
             {
@@ -376,7 +374,7 @@ public class APIService {
         });
 
         // 设置用户的会话信息
-        this.managementApp.post("/api/setContext", ctx -> {
+        managementApp.post("/api/setContext", ctx -> {
             String token = ctx.header("Authorization");
             if ((token == null) || !sessionContextMap.containsKey(token))
             {
@@ -395,7 +393,7 @@ public class APIService {
         });
 
         // 设置用户的会话信息
-        this.managementApp.post("/api/removeContext", ctx -> {
+        managementApp.post("/api/removeContext", ctx -> {
             String token = ctx.header("Authorization");
             if ((token == null) || !sessionContextMap.containsKey(token))
             {
@@ -418,7 +416,7 @@ public class APIService {
         });
 
         // 注册服务
-        this.managementApp.post("/api/registerService", ctx -> {
+        managementApp.post("/api/registerService", ctx -> {
             JSONObject bodyObject;
             try {
                 bodyObject = JSONObject.parseObject(ctx.body());
@@ -494,7 +492,7 @@ public class APIService {
         });
 
         // 取消服务注册
-        this.managementApp.post("/api/unRegisterService", ctx -> {
+        managementApp.post("/api/unRegisterService", ctx -> {
             JSONObject bodyObject;
             try {
                 bodyObject = JSONObject.parseObject(ctx.body());
@@ -529,7 +527,7 @@ public class APIService {
         });
 
         // 导出所有的注册信息, 不包含retCode等信息
-        this.managementApp.get("/api/listRegisteredService",
+        managementApp.get("/api/listRegisteredService",
                 ctx->{
                     JSONArray ret = new JSONArray();
                     for (DBServiceDefinition dbServiceDefinition : registeredDBService.values())
@@ -550,7 +548,7 @@ public class APIService {
         );
 
         // API的GET请求
-        this.managementApp.get("/api/{apiVersion}/{apiName}", ctx -> {
+        managementApp.get("/api/{apiVersion}/{apiName}", ctx -> {
             String apiName = ctx.pathParam("apiName");
             String apiVersion = ctx.pathParam("apiVersion");
             if (!registeredDBService.containsKey(("GET#" + apiName + "#" + apiVersion)))
@@ -571,7 +569,7 @@ public class APIService {
         });
 
         // API的POST请求
-        this.managementApp.post("/api/{apiVersion}/{apiName}", ctx -> {
+        managementApp.post("/api/{apiVersion}/{apiName}", ctx -> {
             String apiVersion = ctx.pathParam("apiVersion");
             String apiName = ctx.pathParam("apiName");
             if (!registeredDBService.containsKey(("POST#" + apiName + "#" + apiVersion)))
@@ -600,6 +598,13 @@ public class APIService {
         }
     }
 
+    public void stop()
+    {
+        if (apiServiceMonitorThread != null)
+        {
+            apiServiceMonitorThread.interrupt();
+        }
+    }
     class APIServiceMonitorThread extends Thread {
         private final Map<String, Long> lastModifiedMap = new HashMap<>();
 
