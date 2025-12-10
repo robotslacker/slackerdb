@@ -1,10 +1,7 @@
 package org.slackerdb.dbserver.test;
 
-import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
-import com.alibaba.fastjson2.JSONWriter;
 import org.junit.jupiter.api.Test;
-import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.Sleeper;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
@@ -12,9 +9,6 @@ import org.slackerdb.dbserver.server.DBInstance;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
-import java.nio.ByteBuffer;
-import java.sql.DriverManager;
-import java.sql.SQLException;
 import java.util.TimeZone;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -130,11 +124,6 @@ public class DatabaseStabilityWSTest {
                 }
                 Thread.sleep(100);
             }
-            if (fetchJson == null) {
-                System.err.println(threadName + ": Fetch polling failed");
-                errorCount.incrementAndGet();
-                return -1;
-            }
             String status = fetchJson.getJSONObject("data").getString("status");
             if ("error".equals(status)) {
                 System.err.println(threadName + ": SQL error: " + fetchJson.getJSONObject("data").getString("error"));
@@ -239,8 +228,6 @@ public class DatabaseStabilityWSTest {
                             int result = executeSqlViaWebSocket(client, sessionId, createSQL, errorCount, threadName);
                             if (result >= 0) {
                                 tableCreated = true;
-                            } else {
-                                // 错误已记录，继续尝试
                             }
                         }
 
