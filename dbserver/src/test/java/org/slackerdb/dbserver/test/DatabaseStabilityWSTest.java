@@ -19,13 +19,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * 仿效 DatabaseStabilityTest，但通过 WebSocket 执行 SQL 操作。
  */
 public class DatabaseStabilityWSTest {
-    private int dbPort;
     private int dbPortX;
 
     // 从 InstanceXTest 复制的 WebSocket 客户端辅助类
     static class WebSocketTestClient {
         private final WebSocket ws;
         private final LinkedBlockingQueue<String> responseQueue = new LinkedBlockingQueue<>();
+        private StringBuilder currentMessage = new StringBuilder();
 
         public WebSocketTestClient(String url) throws Exception {
             HttpClient client = HttpClient.newHttpClient();
@@ -33,7 +33,11 @@ public class DatabaseStabilityWSTest {
                     .buildAsync(URI.create(url), new WebSocket.Listener() {
                         @Override
                         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                            responseQueue.offer(data.toString());
+                            currentMessage.append(data);
+                            if (last) {
+                                responseQueue.offer(currentMessage.toString());
+                                currentMessage = new StringBuilder();
+                            }
                             return WebSocket.Listener.super.onText(webSocket, data, last);
                         }
 
@@ -49,6 +53,7 @@ public class DatabaseStabilityWSTest {
 
         public String sendAndReceive(String message) throws Exception {
             responseQueue.clear(); // 清除之前的响应
+            currentMessage = new StringBuilder(); // 重置累积器，以防残留片段
             ws.sendText(message, true);
             // 等待响应，超时时间为5秒
             String response = responseQueue.poll(5, TimeUnit.SECONDS);
@@ -80,6 +85,7 @@ public class DatabaseStabilityWSTest {
             execMsg.put("type", "exec");
             execMsg.put("data", execData);
             String execResp = client.sendAndReceive(execMsg.toString());
+//            System.err.println(execResp);
             JSONObject execJson = JSONObject.parseObject(execResp);
             // 检查错误响应
             if (execJson.containsKey("error")) {
@@ -193,7 +199,6 @@ public class DatabaseStabilityWSTest {
         serverConfiguration.setData("mem");
         serverConfiguration.setLog_level("INFO");
         serverConfiguration.setSqlHistory("OFF");
-        dbPort = serverConfiguration.getPort();
         dbPortX = serverConfiguration.getPortX();
 
         DBInstance dbInstance = new DBInstance(serverConfiguration);

@@ -15,7 +15,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
-import java.nio.file.Paths;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -220,6 +219,7 @@ public class InstanceXTest {
     static class WebSocketTestClient {
         private final WebSocket ws;
         private final java.util.concurrent.LinkedBlockingQueue<String> responseQueue = new java.util.concurrent.LinkedBlockingQueue<>();
+        private StringBuilder currentMessage = new StringBuilder();
 
         public WebSocketTestClient(String url) throws Exception {
             HttpClient client = HttpClient.newHttpClient();
@@ -227,7 +227,11 @@ public class InstanceXTest {
                     .buildAsync(URI.create(url), new WebSocket.Listener() {
                         @Override
                         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                            responseQueue.offer(data.toString());
+                            currentMessage.append(data);
+                            if (last) {
+                                responseQueue.offer(currentMessage.toString());
+                                currentMessage = new StringBuilder();
+                            }
                             return WebSocket.Listener.super.onText(webSocket, data, last);
                         }
 
@@ -243,6 +247,7 @@ public class InstanceXTest {
 
         public String sendAndReceive(String message) throws Exception {
             responseQueue.clear(); // 清除之前的响应
+            currentMessage = new StringBuilder(); // 重置累积器，以防残留片段
             ws.sendText(message, true);
             // 等待响应，超时时间为5秒
             String response = responseQueue.poll(5, java.util.concurrent.TimeUnit.SECONDS);
