@@ -150,7 +150,7 @@ public class McpServer {
         });
 
         // Register MCP Tool endpoint
-        app.post("/mcp/registerTool", ctx -> {
+        app.post("/mcp/registerMCPTool", ctx -> {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
                 String name = body.get("name").asText();
@@ -205,7 +205,7 @@ public class McpServer {
         });
 
         // Unregister MCP Tool endpoint
-        app.post("/mcp/unregisterTool", ctx -> {
+        app.post("/mcp/unregisterMCPTool", ctx -> {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
                 String name = body.get("name").asText();
@@ -238,7 +238,7 @@ public class McpServer {
         });
 
         // Register MCP Resource endpoint
-        app.post("/mcp/registerResource", ctx -> {
+        app.post("/mcp/registerMCPResource", ctx -> {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
                 String uri = body.get("uri").asText();
@@ -303,7 +303,7 @@ public class McpServer {
         });
 
         // Unregister MCP Resource endpoint
-        app.post("/mcp/unregisterResource", ctx -> {
+        app.post("/mcp/unregisterMCPResource", ctx -> {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
                 String uri = body.get("uri").asText();
