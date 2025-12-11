@@ -198,6 +198,22 @@
             overflow: hidden;
             transition: flex 0.3s ease;
         }
+        .left-sidebar {
+            flex: 1;
+            background: #2d2d2d;
+            border-right: 1px solid #444;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: flex 0.3s ease, width 0.3s ease;
+            min-width: 0;
+        }
+        .left-sidebar.collapsed {
+            flex: 0;
+            width: 0;
+            min-width: 0;
+            border-right: none;
+        }
         .sidebar {
             flex: 1;
             background: #2d2d2d;
@@ -306,6 +322,29 @@
             background: #29b6f6;
         }
         .sidebar.collapsed + #sidebarCollapseIcon {
+            display: block;
+        }
+        #leftSidebarCollapseIcon {
+            position: absolute;
+            left: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            background: #4fc3f7;
+            color: #1e1e1e;
+            border: none;
+            border-radius: 0 4px 4px 0;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            font-weight: bold;
+            display: none;
+            z-index: 1000;
+            box-shadow: 2px 0 5px rgba(0,0,0,0.5);
+        }
+        #leftSidebarCollapseIcon:hover {
+            background: #29b6f6;
+        }
+        .left-sidebar.collapsed + #leftSidebarCollapseIcon {
             display: block;
         }
 
@@ -715,6 +754,118 @@
         .backup-btn.cancel:hover {
             background: #d32f2f;
         }
+
+        /* Data Service Panel Styles */
+        .data-service-controls {
+            margin-bottom: 15px;
+        }
+        .button-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .data-service-btn {
+            background: #bb86fc;
+            color: #1e1e1e;
+            border: none;
+            border-radius: 4px;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: bold;
+            transition: background 0.2s;
+            flex: 1;
+            min-width: 80px;
+            text-align: center;
+        }
+        .data-service-btn:hover {
+            background: #9c6de8;
+        }
+        .data-service-btn:active {
+            background: #7e57c2;
+        }
+        .data-service-btn.refresh {
+            background: #66bb6a;
+        }
+        .data-service-btn.refresh:hover {
+            background: #4caf50;
+        }
+        .refresh-row {
+            display: flex;
+            justify-content: flex-start;
+            align-items: center;
+            margin-top: 5px;
+        }
+        #serviceCount {
+            font-size: 0.9rem;
+            color: #aaa;
+        }
+        .service-list-container {
+            background: #252525;
+            border: 1px solid #444;
+            border-radius: 4px;
+            overflow: hidden;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        #serviceTable {
+            width: 100%;
+            border-collapse: collapse;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+        }
+        #serviceTable thead {
+            background: #3d3d3d;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        #serviceTable th {
+            padding: 10px 8px;
+            text-align: left;
+            color: #bb86fc;
+            border-bottom: 1px solid #444;
+            border-right: 1px solid #444;
+        }
+        #serviceTable th:last-child {
+            border-right: none;
+        }
+        #serviceTable td {
+            padding: 8px;
+            border-bottom: 1px solid #444;
+            border-right: 1px solid #444;
+            color: #e0e0e0;
+        }
+        #serviceTable td:last-child {
+            border-right: none;
+        }
+        #serviceTable tbody tr:hover {
+            background: #3d3d3d;
+        }
+        #serviceTable input[type="checkbox"] {
+            margin: 0;
+            cursor: pointer;
+        }
+        #serviceListMessage {
+            padding: 15px;
+            text-align: center;
+            color: #aaa;
+            font-style: italic;
+        }
+        /* Data Service Main Container */
+        #data-service-main {
+            margin-top: 15px;
+            padding: 15px;
+            background: #252525;
+            border: 1px solid #444;
+            border-radius: 4px;
+        }
+        #data-service-main h3 {
+            margin-bottom: 15px;
+            color: #4fc3f7;
+            font-size: 1.2rem;
+        }
     </style>
 </head>
 <body>
@@ -729,6 +880,26 @@
         </div>
     </div>
     <div class="main-wrapper">
+        <div class="left-sidebar" id="leftSidebar">
+            <div class="sidebar-header">
+                <h2>Navigation</h2>
+                <button class="toggle-btn" id="leftSidebarToggle">Collapse</button>
+            </div>
+            <div class="sidebar-content">
+                <div class="sidebar-buttons">
+                    <button class="sidebar-btn active" data-panel="console">Console</button>
+                    <button class="sidebar-btn" data-panel="data-service">Data Service</button>
+                </div>
+                <div class="sidebar-panel" id="panel-console">
+                    <h3>SQL Console</h3>
+                    <p>Execute SQL commands interactively.</p>
+                </div>
+                <div class="sidebar-panel" id="panel-data-service">
+                    <h3>Data Service Management</h3>
+                </div>
+            </div>
+        </div>
+        <button id="leftSidebarCollapseIcon" title="Expand left sidebar">◀</button>
         <div class="container">
             <div class="output" id="output">
                 <div class="message">Connecting to server...</div>
@@ -741,6 +912,39 @@
                 <kbd>Enter</kbd> Execute &nbsp;|&nbsp;
                 <kbd>Shift+Enter</kbd> New line &nbsp;|&nbsp;
                 <kbd>↑↓</kbd> History
+            </div>
+            <div id="data-service-main" style="display: none;">
+                <div class="service-list-container">
+                    <table id="serviceTable">
+                        <thead>
+                            <tr>
+                                <th><input type="checkbox" id="selectAllCheckbox"></th>
+                                <th>Service Name</th>
+                                <th>Version</th>
+                                <th>Type</th>
+                                <th>Description</th>
+                                <th>Snapshot Limit</th>
+                                <th>Parameters</th>
+                            </tr>
+                        </thead>
+                        <tbody id="serviceTableBody">
+                            <!-- Rows will be populated by JavaScript -->
+                        </tbody>
+                    </table>
+                    <div id="serviceListMessage">Loading services...</div>
+                </div>
+                <div class="data-service-controls">
+                    <div class="button-row">
+                        <button id="loadServiceBtn" class="data-service-btn">Load</button>
+                        <button id="saveServiceBtn" class="data-service-btn">Save</button>
+                        <button id="downloadServiceBtn" class="data-service-btn">Download</button>
+                        <button id="registerServiceBtn" class="data-service-btn">Register</button>
+                        <button id="unregisterServiceBtn" class="data-service-btn">Unregister</button>
+                    </div>
+                    <div class="refresh-row">
+                        <span id="serviceCount">0 services</span>
+                    </div>
+                </div>
             </div>
         </div>
         <div class="sidebar" id="sidebar">
@@ -1165,6 +1369,68 @@
                 document.getElementById(`panel-${panelId}`).classList.add('active');
             });
         });
+
+        // Left sidebar functionality
+        const leftSidebar = document.getElementById('leftSidebar');
+        const leftSidebarToggle = document.getElementById('leftSidebarToggle');
+        const leftSidebarButtons = document.querySelectorAll('#leftSidebar .sidebar-btn');
+        const leftPanels = document.querySelectorAll('#leftSidebar .sidebar-panel');
+
+        // Toggle left sidebar collapse/expand
+        leftSidebarToggle.addEventListener('click', () => {
+            leftSidebar.classList.toggle('collapsed');
+            if (leftSidebar.classList.contains('collapsed')) {
+                leftSidebarToggle.textContent = 'Expand';
+            } else {
+                leftSidebarToggle.textContent = 'Collapse';
+            }
+        });
+
+        // Expand left sidebar via collapse icon
+        document.getElementById('leftSidebarCollapseIcon').addEventListener('click', () => {
+            leftSidebar.classList.remove('collapsed');
+            leftSidebarToggle.textContent = 'Collapse';
+        });
+
+        // Switch left sidebar panels and main view
+        leftSidebarButtons.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const panelId = btn.getAttribute('data-panel');
+                // Update active button
+                leftSidebarButtons.forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                // Show corresponding panel
+                leftPanels.forEach(p => p.classList.remove('active'));
+                document.getElementById(`panel-${panelId}`).classList.add('active');
+                // Switch main view
+                switchMainView(panelId);
+            });
+        });
+
+        // Function to switch main view between Console and Data Service
+        function switchMainView(panelId) {
+            const outputEl = document.getElementById('output');
+            const inputLine = document.querySelector('.input-line');
+            const help = document.querySelector('.help');
+            const dataServiceMain = document.getElementById('data-service-main');
+            if (panelId === 'console') {
+                // Show SQL console elements
+                outputEl.style.display = 'block';
+                inputLine.style.display = 'flex';
+                help.style.display = 'block';
+                dataServiceMain.style.display = 'none';
+                // Focus input
+                document.getElementById('commandInput').focus();
+            } else if (panelId === 'data-service') {
+                // Show Data Service elements
+                outputEl.style.display = 'none';
+                inputLine.style.display = 'none';
+                help.style.display = 'none';
+                dataServiceMain.style.display = 'block';
+                // Load service list if not already loaded
+                loadServiceList();
+            }
+        }
 
         // Update status panel with current connection info
         function updateStatusPanel() {
@@ -1700,6 +1966,442 @@
                 e.preventDefault();
                 openBackupModal();
             });
+        }
+
+        // Register Service Modal functionality
+        const registerModalOverlay = document.createElement('div');
+        registerModalOverlay.className = 'backup-modal-overlay'; // reuse same styling
+        registerModalOverlay.innerHTML = `
+            <div class="backup-modal">
+                <div class="backup-modal-header">
+                    <h2>Register New Service</h2>
+                    <button class="backup-modal-close" title="Close">×</button>
+                </div>
+                <div class="backup-modal-content">
+                    <div class="backup-input-group">
+                        <label for="registerServiceName">Service Name *</label>
+                        <input type="text" id="registerServiceName" placeholder="e.g., getUsers" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerServiceVersion">Service Version *</label>
+                        <input type="text" id="registerServiceVersion" placeholder="e.g., v1" maxlength="50">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerServiceType">Service Type *</label>
+                        <select id="registerServiceType">
+                            <option value="GET">GET</option>
+                            <option value="POST">POST</option>
+                        </select>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerSql">SQL Query *</label>
+                        <textarea id="registerSql" rows="4" placeholder="SELECT * FROM users WHERE id = \${userId}" style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerDescription">Description</label>
+                        <textarea id="registerDescription" rows="2" placeholder="Optional description" style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerSearchPath">Search Path (optional)</label>
+                        <input type="text" id="registerSearchPath" placeholder="e.g., public" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerSnapshotLimit">Snapshot Limit (optional, e.g., 5m, 1h)</label>
+                        <input type="text" id="registerSnapshotLimit" placeholder="e.g., 5m" maxlength="20">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="registerParameters">Parameters (JSON array, optional)</label>
+                        <textarea id="registerParameters" rows="3" placeholder='[{"name":"userId","defaultValue":"1"}]' style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-status" id="registerStatus"></div>
+                    <div class="backup-actions">
+                        <button class="backup-btn" id="registerSubmitBtn">Register</button>
+                        <button class="backup-btn cancel" id="registerCancelBtn">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(registerModalOverlay);
+
+        const registerModalCloseBtn = registerModalOverlay.querySelector('.backup-modal-close');
+        const registerCancelBtn = registerModalOverlay.querySelector('#registerCancelBtn');
+        const registerSubmitBtn = registerModalOverlay.querySelector('#registerSubmitBtn');
+        const registerStatus = registerModalOverlay.querySelector('#registerStatus');
+
+        // Close register modal
+        registerModalCloseBtn.addEventListener('click', () => {
+            registerModalOverlay.classList.remove('active');
+        });
+        registerCancelBtn.addEventListener('click', () => {
+            registerModalOverlay.classList.remove('active');
+        });
+        registerModalOverlay.addEventListener('click', (e) => {
+            if (e.target === registerModalOverlay) {
+                registerModalOverlay.classList.remove('active');
+            }
+        });
+
+        // Function to open register modal
+        function openRegisterModal() {
+            registerModalOverlay.classList.add('active');
+            // Clear previous inputs
+            document.getElementById('registerServiceName').value = '';
+            document.getElementById('registerServiceVersion').value = '';
+            document.getElementById('registerServiceType').value = 'GET';
+            document.getElementById('registerSql').value = '';
+            document.getElementById('registerDescription').value = '';
+            document.getElementById('registerSearchPath').value = '';
+            document.getElementById('registerSnapshotLimit').value = '';
+            document.getElementById('registerParameters').value = '';
+            registerStatus.textContent = '';
+            // Focus first input
+            setTimeout(() => {
+                document.getElementById('registerServiceName').focus();
+            }, 10);
+        }
+
+        // Submit registration
+        registerSubmitBtn.addEventListener('click', () => {
+            const serviceName = document.getElementById('registerServiceName').value.trim();
+            const serviceVersion = document.getElementById('registerServiceVersion').value.trim();
+            const serviceType = document.getElementById('registerServiceType').value;
+            const sql = document.getElementById('registerSql').value.trim();
+            const description = document.getElementById('registerDescription').value.trim();
+            const searchPath = document.getElementById('registerSearchPath').value.trim();
+            const snapshotLimit = document.getElementById('registerSnapshotLimit').value.trim();
+            const parametersStr = document.getElementById('registerParameters').value.trim();
+
+            if (!serviceName || !serviceVersion || !serviceType || !sql) {
+                registerStatus.textContent = 'Please fill in required fields (Name, Version, Type, SQL).';
+                registerStatus.style.color = '#ff6b6b';
+                return;
+            }
+
+            // Validate parameters JSON
+            let parameters = [];
+            if (parametersStr) {
+                try {
+                    parameters = JSON.parse(parametersStr);
+                    if (!Array.isArray(parameters)) {
+                        throw new Error('Parameters must be a JSON array');
+                    }
+                } catch (e) {
+                    registerStatus.textContent = 'Invalid parameters JSON: ' + e.message;
+                    registerStatus.style.color = '#ff6b6b';
+                    return;
+                }
+            }
+
+            // Build service definition object
+            const serviceDef = {
+                serviceName,
+                serviceVersion,
+                serviceType,
+                sql,
+                description: description || 'NO DESCRIPTION.',
+                searchPath: searchPath || '',
+                snapshotLimit: snapshotLimit || '',
+                parameters: parameters
+            };
+
+            registerStatus.textContent = 'Registering...';
+            registerStatus.style.color = '#4fc3f7';
+            registerSubmitBtn.disabled = true;
+
+            fetch('/api/registerService', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(serviceDef)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.retCode === 0) {
+                    registerStatus.textContent = 'Service registered successfully.';
+                    registerStatus.style.color = '#66bb6a';
+                    setTimeout(() => {
+                        registerModalOverlay.classList.remove('active');
+                        output('Service registered successfully.', 'success');
+                        loadServiceList();
+                    }, 1500);
+                } else {
+                    registerStatus.textContent = 'Registration failed: ' + data.retMsg;
+                    registerStatus.style.color = '#ff6b6b';
+                }
+            })
+            .catch(err => {
+                registerStatus.textContent = 'Error: ' + err.message;
+                registerStatus.style.color = '#ff6b6b';
+            })
+            .finally(() => {
+                registerSubmitBtn.disabled = false;
+            });
+        });
+
+        // ==================== Data Service Management ====================
+        // Global state for selected services
+        let selectedServices = new Set(); // stores service names (or IDs)
+
+        // Load service list from API
+        function loadServiceList() {
+            const tbody = document.getElementById('serviceTableBody');
+            const messageEl = document.getElementById('serviceListMessage');
+            const countEl = document.getElementById('serviceCount');
+            tbody.innerHTML = '';
+            messageEl.textContent = 'Loading services...';
+            fetch('/api/listRegisteredService')
+                .then(response => response.json())
+                .then(data => {
+                    if (data.success && Array.isArray(data.services)) {
+                        const services = data.services;
+                        if (services.length === 0) {
+                            messageEl.textContent = 'No registered services found.';
+                            countEl.textContent = '0 services';
+                            return;
+                        }
+                        messageEl.textContent = '';
+                        services.forEach(service => {
+                            const row = document.createElement('tr');
+                            row.dataset.serviceName = service.serviceName;
+                            row.dataset.serviceVersion = service.serviceVersion;
+                            // Checkbox cell
+                            const checkboxCell = document.createElement('td');
+                            const checkbox = document.createElement('input');
+                            checkbox.type = 'checkbox';
+                            checkbox.className = 'service-checkbox';
+                            checkbox.dataset.serviceName = service.serviceName;
+                            checkbox.dataset.serviceVersion = service.serviceVersion;
+                            checkbox.addEventListener('change', (e) => {
+                                const checked = e.target.checked;
+                                const serviceKey = `${service.serviceName}@${service.serviceVersion}`;
+                                if (checked) {
+                                    selectedServices.add(serviceKey);
+                                } else {
+                                    selectedServices.delete(serviceKey);
+                                }
+                                updateSelectAllCheckbox();
+                            });
+                            checkboxCell.appendChild(checkbox);
+                            row.appendChild(checkboxCell);
+                            // Service Name
+                            const nameCell = document.createElement('td');
+                            nameCell.textContent = service.serviceName;
+                            row.appendChild(nameCell);
+                            // Version
+                            const versionCell = document.createElement('td');
+                            versionCell.textContent = service.serviceVersion;
+                            row.appendChild(versionCell);
+                            // Type
+                            const typeCell = document.createElement('td');
+                            typeCell.textContent = service.serviceType || '';
+                            row.appendChild(typeCell);
+                            // Description
+                            const descCell = document.createElement('td');
+                            descCell.textContent = service.description || '';
+                            row.appendChild(descCell);
+                            // Snapshot Limit
+                            const limitCell = document.createElement('td');
+                            limitCell.textContent = service.snapshotLimit || '';
+                            row.appendChild(limitCell);
+                            // Parameters
+                            const paramsCell = document.createElement('td');
+                            paramsCell.textContent = service.parameters ? JSON.stringify(service.parameters) : '';
+                            row.appendChild(paramsCell);
+                            tbody.appendChild(row);
+                        });
+                        countEl.textContent = `${services.length} service(s)`;
+                        updateSelectAllCheckbox();
+                    } else {
+                        messageEl.textContent = 'Failed to load services: ' + (data.error || 'Unknown error');
+                    }
+                })
+                .catch(err => {
+                    console.error('Error loading services:', err);
+                    messageEl.textContent = 'Error loading services: ' + err.message;
+                });
+        }
+
+        // Update "Select All" checkbox state
+        function updateSelectAllCheckbox() {
+            const selectAll = document.getElementById('selectAllCheckbox');
+            const checkboxes = document.querySelectorAll('.service-checkbox');
+            if (checkboxes.length === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+                return;
+            }
+            const checkedCount = Array.from(checkboxes).filter(cb => cb.checked).length;
+            if (checkedCount === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+            } else if (checkedCount === checkboxes.length) {
+                selectAll.checked = true;
+                selectAll.indeterminate = false;
+            } else {
+                selectAll.checked = false;
+                selectAll.indeterminate = true;
+            }
+        }
+
+        // Select all / deselect all
+        document.getElementById('selectAllCheckbox').addEventListener('change', function(e) {
+            const checked = e.target.checked;
+            const checkboxes = document.querySelectorAll('.service-checkbox');
+            selectedServices.clear();
+            checkboxes.forEach(cb => {
+                cb.checked = checked;
+                if (checked) {
+                    const serviceKey = `${cb.dataset.serviceName}@${cb.dataset.serviceVersion}`;
+                    selectedServices.add(serviceKey);
+                }
+            });
+        });
+
+        // Refresh button
+        const refreshBtn = document.getElementById('refreshServiceBtn');
+        if (refreshBtn) refreshBtn.addEventListener('click', loadServiceList);
+
+        // Load button (load from file)
+        document.getElementById('loadServiceBtn').addEventListener('click', function() {
+            // For simplicity, we'll use a file input dialog
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.service,.json';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const content = event.target.result;
+                    // Send raw content as request body (as the API expects)
+                    fetch('/api/loadRegisterService', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: content
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.retCode === 0) {
+                            output('Service loaded successfully.', 'success');
+                            loadServiceList();
+                        } else {
+                            output('Failed to load service: ' + data.retMsg, 'error');
+                        }
+                    })
+                    .catch(err => {
+                        output('Error loading service: ' + err.message, 'error');
+                    });
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        });
+
+        // Save button (save to file)
+        document.getElementById('saveServiceBtn').addEventListener('click', function() {
+            output('Saving all registered services to file...', 'message');
+            fetch('/api/saveRegisterService', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})  // no parameters needed
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    output('All services saved successfully. Saved path: ' + (data.savedPath || 'unknown'), 'success');
+                } else {
+                    output('Failed to save services: ' + data.error, 'error');
+                }
+            })
+            .catch(err => {
+                output('Error saving services: ' + err.message, 'error');
+            });
+        });
+
+        // Download button (download service definition)
+        document.getElementById('downloadServiceBtn').addEventListener('click', function() {
+            output('Downloading all registered services as JSON file...', 'message');
+            fetch('/api/downloadRegisteredService', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})  // no parameters needed
+            })
+                .then(response => {
+                    if (!response.ok) throw new Error('Download failed: ' + response.status);
+                    return response.blob();
+                })
+                .then(blob => {
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'services.json';
+                    document.body.appendChild(a);
+                    a.click();
+                    window.URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                    output('All services downloaded successfully.', 'success');
+                })
+                .catch(err => {
+                    output('Error downloading services: ' + err.message, 'error');
+                });
+        });
+
+        // Register button (open registration dialog)
+        document.getElementById('registerServiceBtn').addEventListener('click', function() {
+            openRegisterModal();
+        });
+
+        // Unregister button (unregister selected services)
+        document.getElementById('unregisterServiceBtn').addEventListener('click', function() {
+            if (selectedServices.size === 0) {
+                output('Please select at least one service to unregister.', 'error');
+                return;
+            }
+            if (!confirm(`Are you sure you want to unregister ${selectedServices.size} service(s)?`)) {
+                return;
+            }
+            const promises = [];
+            selectedServices.forEach(serviceKey => {
+                const [serviceName, serviceVersion] = serviceKey.split('@');
+                promises.push(
+                    fetch('/api/unRegisterService', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ serviceName, serviceVersion })
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (!data.success) {
+                            throw new Error(`Failed to unregister ${serviceKey}: ${data.error}`);
+                        }
+                    })
+                );
+            });
+            Promise.all(promises)
+                .then(() => {
+                    output(`Successfully unregistered ${selectedServices.size} service(s).`, 'success');
+                    selectedServices.clear();
+                    loadServiceList();
+                })
+                .catch(err => {
+                    output('Error during unregister: ' + err.message, 'error');
+                });
+        });
+
+        // Registration Modal is now defined elsewhere (after backup modal)
+        // The function openRegisterModal() opens a proper form dialog.
+
+        // Load service list when data service panel becomes active
+        const dataServiceBtn = document.querySelector('.sidebar-btn[data-panel="data-service"]');
+        if (dataServiceBtn) {
+            dataServiceBtn.addEventListener('click', () => {
+                // Small delay to ensure panel is visible
+                setTimeout(loadServiceList, 100);
+            });
+        }
+
+        // Initial load if panel is already active (if user navigates directly)
+        if (document.getElementById('panel-data-service').classList.contains('active')) {
+            loadServiceList();
         }
     </script>
 </body>
