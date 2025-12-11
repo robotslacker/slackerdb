@@ -16,6 +16,7 @@ import org.slackerdb.common.utils.Utils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
@@ -290,8 +291,14 @@ public class APIService {
                     }
                 }
             }
-            registeredDBService.put(dbService.serviceType.toUpperCase() + "#" +
-                    dbService.serviceName + "#" + dbService.serviceVersion, dbService);
+            String key = dbService.serviceType.toUpperCase() + "#" + dbService.serviceName + "#" + dbService.serviceVersion;
+            if (registeredDBService.containsKey(key)) {
+                logger.warn("[SERVER][STARTUP    ] Duplicate service definition ignored: {} (serviceName={}, serviceVersion={}, serviceType={}) from file {}",
+                        key, dbService.serviceName, dbService.serviceVersion, dbService.serviceType, serviceDefinitionFile);
+                // 忽略，不注册
+                continue;
+            }
+            registeredDBService.put(key, dbService);
         }
     }
 
@@ -316,10 +323,11 @@ public class APIService {
         // 加载注册服务的预定义文件
         List<String> serviceDefinitionFiles = new ArrayList<>();
         if (!this.dbInstance.serverConfiguration.getData_service_schema().trim().isEmpty()) {
-            if (new File(this.dbInstance.serverConfiguration.getData_service_schema()).isFile()) {
-                serviceDefinitionFiles.add(new File(this.dbInstance.serverConfiguration.getData_service_schema()).getAbsolutePath());
-            } else if (new File(this.dbInstance.serverConfiguration.getData_service_schema()).isDirectory()) {
-                File[] files = new File(this.dbInstance.serverConfiguration.getData_service_schema()).listFiles();
+            File schemaFile = new File(this.dbInstance.serverConfiguration.getData_service_schema());
+            if (schemaFile.isFile()) {
+                serviceDefinitionFiles.add(schemaFile.getAbsolutePath());
+            } else if (schemaFile.isDirectory()) {
+                File[] files = schemaFile.listFiles();
                 if (files != null) {
                     for (File file : files) {
                         if (file.isFile() && file.getName().endsWith(".service")) {
@@ -544,6 +552,64 @@ public class APIService {
             } catch (Exception e) {
                 logger.error("[SERVER-API] Failed to generate registered services JSON: {}", e.getMessage());
                 ctx.json(Map.of("retCode", -1, "retMsg", "Failed to generate JSON: " + e.getMessage()));
+            }
+        });
+
+        // 下载注册服务文件（HTTP文件流，类似InstanceX中的download函数）
+        managementApp.post("/api/downloadRegisteredService", ctx -> {
+            try {
+                String json = dumpRegisteredServiceAsJson();
+                // 创建临时文件
+                Path tempDir = Files.createTempDirectory("slackerdb_services");
+                Path tempFile = tempDir.resolve("services.json");
+                Files.write(tempFile, json.getBytes());
+                // 设置响应头
+                ctx.header("Content-Type", "application/json");
+                ctx.header("Content-Disposition", "attachment; filename=\"services.json\"");
+                ctx.header("Content-Length", String.valueOf(Files.size(tempFile)));
+                // 使用文件流传输（使用FileHandlerHelper的流式传输）
+                try (InputStream is = Files.newInputStream(tempFile)) {
+                    ctx.result(is);
+                }
+                // 删除临时文件
+                Files.deleteIfExists(tempFile);
+                Files.deleteIfExists(tempDir);
+                logger.info("[SERVER-API] Downloaded {} registered services via file stream", registeredDBService.size());
+            } catch (Exception e) {
+                logger.error("[SERVER-API] Failed to generate or stream registered services JSON: {}", e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to generate or stream JSON: " + e.getMessage()));
+            }
+        });
+
+        // 保存注册服务到文件（根据data_service_schema配置）
+        managementApp.post("/api/saveRegisterService", ctx -> {
+            String schemaPath = this.dbInstance.serverConfiguration.getData_service_schema();
+            if (schemaPath == null || schemaPath.trim().isEmpty()) {
+                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema parameter is not configured."));
+                return;
+            }
+            File schemaFile = new File(schemaPath);
+            File targetFile;
+            if (schemaFile.isFile()) {
+                targetFile = schemaFile;
+            } else if (schemaFile.isDirectory()) {
+                String instanceName = this.dbInstance.instanceName;
+                String fileName = "0_autosave_" + instanceName + ".service";
+                targetFile = new File(schemaFile, fileName);
+            } else {
+                // 路径不存在，尝试创建目录（如果是目录）或文件？
+                // 根据需求，如果路径不存在，我们可能应该拒绝。
+                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema path does not exist."));
+                return;
+            }
+            try {
+                String json = dumpRegisteredServiceAsJson();
+                Files.write(targetFile.toPath(), json.getBytes());
+                logger.info("[SERVER-API] Saved {} registered services to {}", registeredDBService.size(), targetFile.getAbsolutePath());
+                ctx.json(Map.of("retCode", 0, "retMsg", "Successful", "savedPath", targetFile.getAbsolutePath()));
+            } catch (Exception e) {
+                logger.error("[SERVER-API] Failed to save registered services to {}: {}", targetFile.getAbsolutePath(), e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
             }
         });
 
