@@ -251,7 +251,12 @@ public class APIService {
     {
         // 从文件中读取所有内容到字符串
         String serviceContents = new String(Files.readAllBytes(Path.of(serviceDefinitionFile)));
+        registerServiceDefinitionFromJsonString(serviceContents, "file:" + serviceDefinitionFile);
+    }
 
+    // 从JSON字符串加载服务定义
+    private void registerServiceDefinitionFromJsonString(String serviceContents, String source) throws JSONException
+    {
         JSONArray serviceDefinitionList = new JSONArray();
         try {
             JSONObject serviceDefinitionObj = JSONObject.parseObject(serviceContents);
@@ -293,8 +298,8 @@ public class APIService {
             }
             String key = dbService.serviceType.toUpperCase() + "#" + dbService.serviceName + "#" + dbService.serviceVersion;
             if (registeredDBService.containsKey(key)) {
-                logger.warn("[SERVER][STARTUP    ] Duplicate service definition ignored: {} (serviceName={}, serviceVersion={}, serviceType={}) from file {}",
-                        key, dbService.serviceName, dbService.serviceVersion, dbService.serviceType, serviceDefinitionFile);
+                logger.warn("[SERVER][LOAD       ] Duplicate service definition ignored: {} (serviceName={}, serviceVersion={}, serviceType={}) from {}",
+                        key, dbService.serviceName, dbService.serviceVersion, dbService.serviceType, source);
                 // 忽略，不注册
                 continue;
             }
@@ -610,6 +615,26 @@ public class APIService {
             } catch (Exception e) {
                 logger.error("[SERVER-API] Failed to save registered services to {}: {}", targetFile.getAbsolutePath(), e.getMessage());
                 ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
+            }
+        });
+
+        // 加载注册服务定义（从JSON内容）
+        managementApp.post("/api/loadRegisterService", ctx -> {
+            String serviceContents = ctx.body();
+            if (serviceContents == null || serviceContents.trim().isEmpty()) {
+                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. Request body is empty."));
+                return;
+            }
+            try {
+                registerServiceDefinitionFromJsonString(serviceContents, "upload");
+                logger.info("[SERVER-API] Loaded service definitions from upload");
+                ctx.json(Map.of("retCode", 0, "retMsg", "Successful"));
+            } catch (JSONException e) {
+                logger.error("[SERVER-API] Failed to parse service definition JSON: {}", e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to parse JSON: " + e.getMessage()));
+            } catch (Exception e) {
+                logger.error("[SERVER-API] Failed to load service definitions: {}", e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to load: " + e.getMessage()));
             }
         });
 
