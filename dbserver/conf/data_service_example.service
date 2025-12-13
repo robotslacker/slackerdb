@@ -1,6 +1,7 @@
 [
     {
       "serviceName": "getUsers",
+      "category": "data_service_example",
       "serviceVersion": "v1",
       "serviceType": "GET",
       "sql": "SELECT 42",

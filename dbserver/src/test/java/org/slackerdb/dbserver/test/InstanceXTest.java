@@ -89,6 +89,7 @@ public class InstanceXTest {
         registerTestObj.put("serviceVersion", "1.0");
         registerTestObj.put("serviceType", "GET");
         registerTestObj.put("sql", "SELECT 1");
+        registerTestObj.put("category", "test");
 
         HttpClient client = HttpClient.newHttpClient();
         HttpRequest request = HttpRequest.newBuilder()
@@ -119,6 +120,7 @@ public class InstanceXTest {
         registerTestObj.put("serviceName", "testApiQueryWithContext");
         registerTestObj.put("serviceVersion", "1.0");
         registerTestObj.put("serviceType", "GET");
+        registerTestObj.put("category", "test");
         registerTestObj.put("sql", "SELECT '${context1}' as col1, 2 as col2");
 
         HttpClient client = HttpClient.newHttpClient();
@@ -169,6 +171,7 @@ public class InstanceXTest {
         registerTestObj.put("serviceName", "testApiQueryWithSnapshot");
         registerTestObj.put("serviceVersion", "1.0");
         registerTestObj.put("serviceType", "GET");
+        registerTestObj.put("category", "test");
         registerTestObj.put("sql", "SELECT 1 as col1, 2 as col2, '中国' as col3");
 
         HttpClient client = HttpClient.newHttpClient();
@@ -415,6 +418,7 @@ public class InstanceXTest {
         // 服务A
         JSONObject serviceA = new JSONObject();
         serviceA.put("serviceName", "serviceA");
+        serviceA.put("category", "test");
         serviceA.put("serviceVersion", "v1");
         serviceA.put("serviceType", "GET");
         serviceA.put("sql", "SELECT 1 as col");
@@ -425,6 +429,7 @@ public class InstanceXTest {
         // 服务B
         JSONObject serviceB = new JSONObject();
         serviceB.put("serviceName", "serviceB");
+        serviceB.put("category", "test");
         serviceB.put("serviceVersion", "v1");
         serviceB.put("serviceType", "POST");
         serviceB.put("sql", "SELECT 2 as col");
@@ -478,6 +483,7 @@ public class InstanceXTest {
         // 4. 注册两个新服务（serviceC 和 serviceD）
         JSONObject registerC = new JSONObject();
         registerC.put("serviceName", "serviceC");
+        registerC.put("category", "test");
         registerC.put("serviceVersion", "v1");
         registerC.put("serviceType", "GET");
         registerC.put("sql", "SELECT 3 as col");
@@ -493,6 +499,7 @@ public class InstanceXTest {
 
         JSONObject registerD = new JSONObject();
         registerD.put("serviceName", "serviceD");
+        registerD.put("category", "test");
         registerD.put("serviceVersion", "v2");
         registerD.put("serviceType", "POST");
         registerD.put("sql", "SELECT 4 as col");

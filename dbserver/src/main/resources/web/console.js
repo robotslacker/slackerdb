@@ -1029,6 +1029,10 @@
                         <input type="text" id="registerServiceVersion" placeholder="e.g., v1" maxlength="50">
                     </div>
                     <div class="backup-input-group">
+                        <label for="registerCategory">Category *</label>
+                        <input type="text" id="registerCategory" placeholder="e.g., analytics" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
                         <label for="registerServiceType">Service Type *</label>
                         <select id="registerServiceType">
                             <option value="GET">GET</option>
@@ -1089,6 +1093,7 @@
             // Clear previous inputs
             document.getElementById('registerServiceName').value = '';
             document.getElementById('registerServiceVersion').value = '';
+            document.getElementById('registerCategory').value = '';
             document.getElementById('registerServiceType').value = 'GET';
             document.getElementById('registerSql').value = '';
             document.getElementById('registerDescription').value = '';
@@ -1106,6 +1111,7 @@
         registerSubmitBtn.addEventListener('click', () => {
             const serviceName = document.getElementById('registerServiceName').value.trim();
             const serviceVersion = document.getElementById('registerServiceVersion').value.trim();
+            const category = document.getElementById('registerCategory').value.trim();
             const serviceType = document.getElementById('registerServiceType').value;
             const sql = document.getElementById('registerSql').value.trim();
             const description = document.getElementById('registerDescription').value.trim();
@@ -1113,8 +1119,8 @@
             const snapshotLimit = document.getElementById('registerSnapshotLimit').value.trim();
             const parametersStr = document.getElementById('registerParameters').value.trim();
 
-            if (!serviceName || !serviceVersion || !serviceType || !sql) {
-                registerStatus.textContent = 'Please fill in required fields (Name, Version, Type, SQL).';
+            if (!serviceName || !serviceVersion || !category || !serviceType || !sql) {
+                registerStatus.textContent = 'Please fill in required fields (Name, Version, Category, Type, SQL).';
                 registerStatus.style.color = '#ff6b6b';
                 return;
             }
@@ -1138,6 +1144,7 @@
             const serviceDef = {
                 serviceName,
                 serviceVersion,
+                category: category || '',
                 serviceType,
                 sql,
                 description: description || 'NO DESCRIPTION.',
@@ -1264,6 +1271,10 @@
                         const versionCell = document.createElement('td');
                         versionCell.textContent = service.serviceVersion;
                         row.appendChild(versionCell);
+                        // Category
+                        const categoryCell = document.createElement('td');
+                        categoryCell.textContent = service.category || '';
+                        row.appendChild(categoryCell);
                         // Type
                         const typeCell = document.createElement('td');
                         typeCell.textContent = service.serviceType || '';
