@@ -1,4 +1,4 @@
-package org.slackerdb.dbserver.server;
+package org.slackerdb.dbserver.dataservice;
 
 import ch.qos.logback.classic.Logger;
 import com.alibaba.fastjson2.JSONArray;
@@ -13,6 +13,8 @@ import io.javalin.http.Context;
 import net.jodah.expiringmap.ExpirationPolicy;
 import net.jodah.expiringmap.ExpiringMap;
 import org.slackerdb.common.utils.Utils;
+import org.slackerdb.dbserver.server.DBDataSourcePool;
+import org.slackerdb.dbserver.server.DBInstance;
 
 import java.io.File;
 import java.io.IOException;

@@ -47,6 +47,21 @@
         .disconnected {
             background: #f44336;
         }
+        .help-link {
+            color: #4fc3f7;
+            text-decoration: none;
+            margin-left: 10px;
+            font-size: 0.9rem;
+            cursor: pointer;
+            border-bottom: 1px dotted #4fc3f7;
+            padding-bottom: 1px;
+            transition: color 0.2s, border-bottom-color 0.2s;
+        }
+        .help-link:hover {
+            color: #29b6f6;
+            border-bottom-color: #29b6f6;
+            text-decoration: none;
+        }
         .container {
             flex: 1;
             display: flex;
@@ -840,6 +855,45 @@
             margin: 0;
             cursor: pointer;
         }
+        /* MCP Tool and Resource tables share same styling as service table */
+        .service-list-container table {
+            width: 100%;
+            border-collapse: collapse;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+        }
+        .service-list-container table thead {
+            background: #3d3d3d;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        .service-list-container table th {
+            padding: 10px 8px;
+            text-align: left;
+            color: #bb86fc;
+            border-bottom: 1px solid #444;
+            border-right: 1px solid #444;
+        }
+        .service-list-container table th:last-child {
+            border-right: none;
+        }
+        .service-list-container table td {
+            padding: 8px;
+            border-bottom: 1px solid #444;
+            border-right: 1px solid #444;
+            color: #e0e0e0;
+        }
+        .service-list-container table td:last-child {
+            border-right: none;
+        }
+        .service-list-container table tbody tr:hover {
+            background: #3d3d3d;
+        }
+        .service-list-container table input[type="checkbox"] {
+            margin: 0;
+            cursor: pointer;
+        }
         #serviceListMessage {
             padding: 15px;
             text-align: center;
@@ -886,3 +940,4 @@
         .toast.error {
             background: #f44336;
         }
+

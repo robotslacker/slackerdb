@@ -15,6 +15,7 @@
         <div class="status">
             <div class="status-indicator disconnected" id="statusIndicator"></div>
             <span id="statusText">Disconnected</span>
+            <a href="README.html" target="_blank" class="help-link" id="helpLink">Help</a>
         </div>
     </div>
     <div class="main-wrapper">
@@ -27,6 +28,8 @@
                 <div class="sidebar-buttons">
                     <button class="sidebar-btn active" data-panel="console">Console</button>
                     <button class="sidebar-btn" data-panel="data-service">Data Service</button>
+                    <button class="sidebar-btn" data-panel="mcp-tool">MCP Tool</button>
+                    <button class="sidebar-btn" data-panel="mcp-resource">MCP Resource</button>
                 </div>
                 <div class="sidebar-panel" id="panel-console">
                     <h3>SQL Console</h3>
@@ -34,6 +37,12 @@
                 </div>
                 <div class="sidebar-panel" id="panel-data-service">
                     <h3>Data Service Management</h3>
+                </div>
+                <div class="sidebar-panel" id="panel-mcp-tool">
+                    <h3>MCP Tool Management</h3>
+                </div>
+                <div class="sidebar-panel" id="panel-mcp-resource">
+                    <h3>MCP Resource Management</h3>
                 </div>
             </div>
         </div>
@@ -82,6 +91,69 @@
                     </div>
                     <div class="refresh-row">
                         <span id="serviceCount">0 services</span>
+                    </div>
+                </div>
+            </div>
+            <div id="mcp-tool-main" style="display: none;">
+                <div class="service-list-container">
+                    <table id="mcpToolTable">
+                        <thead>
+                            <tr>
+                                <th><label for="selectAllMCPToolCheckbox"></label><input type="checkbox" id="selectAllMCPToolCheckbox"></th>
+                                <th>Tool Name</th>
+                                <th>Description</th>
+                                <th>Category</th>
+                                <th>Input Schema</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mcpToolTableBody">
+                            <!-- Rows will be populated by JavaScript -->
+                        </tbody>
+                    </table>
+                    <div id="mcpToolListMessage">Loading MCP Tools...</div>
+                </div>
+                <div class="data-service-controls">
+                    <div class="button-row">
+                        <button id="loadMCPToolBtn" class="data-service-btn">Load</button>
+                        <button id="saveMCPToolBtn" class="data-service-btn">Save</button>
+                        <button id="downloadMCPToolBtn" class="data-service-btn">Download</button>
+                        <button id="registerMCPToolBtn" class="data-service-btn">Register</button>
+                        <button id="unregisterMCPToolBtn" class="data-service-btn">Unregister</button>
+                    </div>
+                    <div class="refresh-row">
+                        <span id="mcpToolCount">0 tools</span>
+                    </div>
+                </div>
+            </div>
+            <div id="mcp-resource-main" style="display: none;">
+                <div class="service-list-container">
+                    <table id="mcpResourceTable">
+                        <thead>
+                            <tr>
+                                <th><label for="selectAllMCPResourceCheckbox"></label><input type="checkbox" id="selectAllMCPResourceCheckbox"></th>
+                                <th>URI</th>
+                                <th>Name</th>
+                                <th>Description</th>
+                                <th>MIME Type</th>
+                                <th>Category</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mcpResourceTableBody">
+                            <!-- Rows will be populated by JavaScript -->
+                        </tbody>
+                    </table>
+                    <div id="mcpResourceListMessage">Loading MCP Resources...</div>
+                </div>
+                <div class="data-service-controls">
+                    <div class="button-row">
+                        <button id="loadMCPResourceBtn" class="data-service-btn">Load</button>
+                        <button id="saveMCPResourceBtn" class="data-service-btn">Save</button>
+                        <button id="downloadMCPResourceBtn" class="data-service-btn">Download</button>
+                        <button id="registerMCPResourceBtn" class="data-service-btn">Register</button>
+                        <button id="unregisterMCPResourceBtn" class="data-service-btn">Unregister</button>
+                    </div>
+                    <div class="refresh-row">
+                        <span id="mcpResourceCount">0 resources</span>
                     </div>
                 </div>
             </div>

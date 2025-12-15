@@ -47,6 +47,45 @@
             }, 3000);
         }
 
+        // Helper to save a blob with file picker dialog (or fallback to anchor download)
+        async function saveFileWithPicker(blob, defaultName) {
+            // Use the File System Access API if available (modern browsers)
+            if ('showSaveFilePicker' in window) {
+                try {
+                    const options = {
+                        suggestedName: defaultName,
+                        types: [
+                            {
+                                description: 'JSON Files',
+                                accept: { 'application/json': ['.json'] },
+                            },
+                        ],
+                    };
+                    const fileHandle = await window.showSaveFilePicker(options);
+                    const writable = await fileHandle.createWritable();
+                    await writable.write(blob);
+                    await writable.close();
+                    return true;
+                } catch (err) {
+                    // User cancelled the picker or an error occurred
+                    if (err.name !== 'AbortError') {
+                        console.error('File picker error:', err);
+                    }
+                    // Fallback to anchor download
+                }
+            }
+            // Fallback: create a download link and trigger click
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = defaultName;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+            return false;
+        }
+
         // Helper to append a prompt + command
         function outputCommand(cmd) {
             const div = document.createElement('div');
@@ -447,30 +486,45 @@
             });
         });
 
-        // Function to switch main view between Console and Data Service
+        // Function to switch main view between Console, Data Service, MCP Tool, and MCP Resource
         function switchMainView(panelId) {
             const outputEl = document.getElementById('output');
             const inputLine = document.querySelector('.input-line');
             const help = document.querySelector('.help');
             const dataServiceMain = document.getElementById('data-service-main');
+            const mcpToolMain = document.getElementById('mcp-tool-main');
+            const mcpResourceMain = document.getElementById('mcp-resource-main');
+            // Hide all main views first
+            outputEl.style.display = 'none';
+            inputLine.style.display = 'none';
+            help.style.display = 'none';
+            dataServiceMain.style.display = 'none';
+            mcpToolMain.style.display = 'none';
+            mcpResourceMain.style.display = 'none';
             if (panelId === 'console') {
                 // Show SQL console elements
                 outputEl.style.display = 'block';
                 inputLine.style.display = 'flex';
                 help.style.display = 'block';
-                dataServiceMain.style.display = 'none';
                 // Focus input
                 document.getElementById('commandInput').focus();
             } else if (panelId === 'data-service') {
                 // Show Data Service elements
-                outputEl.style.display = 'none';
-                inputLine.style.display = 'none';
-                help.style.display = 'none';
                 dataServiceMain.style.display = 'block';
                 // Load service list if not already loaded
                 loadServiceList();
                 // Update Save button state based on stored schema
                 updateSaveButtonState(currentDataServiceSchema);
+            } else if (panelId === 'mcp-tool') {
+                // Show MCP Tool elements
+                mcpToolMain.style.display = 'block';
+                // Load MCP Tool list if not already loaded
+                loadMCPToolList();
+            } else if (panelId === 'mcp-resource') {
+                // Show MCP Resource elements
+                mcpResourceMain.style.display = 'block';
+                // Load MCP Resource list if not already loaded
+                loadMCPResourceList();
             }
         }
 
@@ -1415,15 +1469,14 @@
                     return response.blob();
                 })
                 .then(blob => {
-                    const url = window.URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'services.json';
-                    document.body.appendChild(a);
-                    a.click();
-                    window.URL.revokeObjectURL(url);
-                    document.body.removeChild(a);
-                    output('All services downloaded successfully.', 'success');
+                    // Use file picker dialog (or fallback)
+                    saveFileWithPicker(blob, 'services.json')
+                        .then(() => {
+                            // Success: no message displayed
+                        })
+                        .catch(err => {
+                            output('Error saving file: ' + err.message, 'error');
+                        });
                 })
                 .catch(err => {
                     output('Error downloading services: ' + err.message, 'error');
@@ -1490,3 +1543,801 @@
         if (document.getElementById('panel-data-service').classList.contains('active')) {
             loadServiceList();
         }
+
+        // ==================== MCP Tool Management ====================
+        // Global state for selected MCP tools
+        let selectedMCPTools = new Set(); // stores tool names
+
+        // Load MCP Tool list from API
+        function loadMCPToolList() {
+            const tbody = document.getElementById('mcpToolTableBody');
+            const messageEl = document.getElementById('mcpToolListMessage');
+            const countEl = document.getElementById('mcpToolCount');
+            tbody.innerHTML = '';
+            messageEl.textContent = 'Loading MCP Tools...';
+            console.log('Loading MCP tools...');
+            // Use JSON-RPC endpoint /jsonrpc with method "tools/list"
+            fetch('/jsonrpc', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/list',
+                    params: {}
+                })
+            })
+                .then(response => response.json())
+                .then(data => {
+                    console.log('MCP tools response:', data);
+                    if (data.error) {
+                        messageEl.textContent = 'Error: ' + data.error.message;
+                        return;
+                    }
+                    const tools = data.result.tools || [];
+                    console.log('Found tools:', tools);
+                    if (tools.length === 0) {
+                        messageEl.textContent = 'No MCP tools found.';
+                        countEl.textContent = '0 tools';
+                        return;
+                    }
+                    messageEl.textContent = '';
+                    tools.forEach(tool => {
+                        const row = document.createElement('tr');
+                        row.dataset.toolName = tool.name;
+                        // Checkbox cell
+                        const checkboxCell = document.createElement('td');
+                        const checkbox = document.createElement('input');
+                        checkbox.type = 'checkbox';
+                        checkbox.className = 'mcp-tool-checkbox';
+                        checkbox.dataset.toolName = tool.name;
+                        checkbox.addEventListener('change', (e) => {
+                            const checked = e.target.checked;
+                            if (checked) {
+                                selectedMCPTools.add(tool.name);
+                            } else {
+                                selectedMCPTools.delete(tool.name);
+                            }
+                            updateSelectAllMCPToolCheckbox();
+                        });
+                        checkboxCell.appendChild(checkbox);
+                        row.appendChild(checkboxCell);
+                        // Tool Name
+                        const nameCell = document.createElement('td');
+                        nameCell.textContent = tool.name;
+                        row.appendChild(nameCell);
+                        // Description
+                        const descCell = document.createElement('td');
+                        descCell.textContent = tool.description || '';
+                        row.appendChild(descCell);
+                        // Category
+                        const categoryCell = document.createElement('td');
+                        categoryCell.textContent = tool.category || '';
+                        row.appendChild(categoryCell);
+                        // Input Schema (shortened)
+                        const schemaCell = document.createElement('td');
+                        schemaCell.textContent = tool.inputSchema ? JSON.stringify(tool.inputSchema).substring(0, 50) + '...' : '';
+                        row.appendChild(schemaCell);
+                        tbody.appendChild(row);
+                    });
+                    console.log('Appended', tools.length, 'rows to table');
+                    countEl.textContent = `${tools.length} tool(s)`;
+                    updateSelectAllMCPToolCheckbox();
+                })
+                .catch(err => {
+                    console.error('Error loading MCP tools:', err);
+                    messageEl.textContent = 'Error loading MCP tools: ' + err.message;
+                });
+        }
+
+        // Update "Select All" checkbox state for MCP tools
+        function updateSelectAllMCPToolCheckbox() {
+            const selectAll = document.getElementById('selectAllMCPToolCheckbox');
+            const checkboxes = document.querySelectorAll('.mcp-tool-checkbox');
+            if (checkboxes.length === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+                return;
+            }
+            const checkedCount = Array.from(checkboxes).filter(cb => cb.checked).length;
+            if (checkedCount === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+            } else if (checkedCount === checkboxes.length) {
+                selectAll.checked = true;
+                selectAll.indeterminate = false;
+            } else {
+                selectAll.checked = false;
+                selectAll.indeterminate = true;
+            }
+        }
+
+        // Select all / deselect all for MCP tools
+        document.getElementById('selectAllMCPToolCheckbox').addEventListener('change', function(e) {
+            const checked = e.target.checked;
+            const checkboxes = document.querySelectorAll('.mcp-tool-checkbox');
+            selectedMCPTools.clear();
+            checkboxes.forEach(cb => {
+                cb.checked = checked;
+                if (checked) {
+                    selectedMCPTools.add(cb.dataset.toolName);
+                }
+            });
+        });
+
+        // Load MCP Tool button
+        document.getElementById('loadMCPToolBtn').addEventListener('click', function() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json,.tool';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const content = event.target.result;
+                    fetch('/mcp/loadMCPTool', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: content
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.retCode === 0) {
+                            output('MCP Tools loaded successfully.', 'success');
+                            loadMCPToolList();
+                        } else {
+                            output('Failed to load MCP Tools: ' + data.retMsg, 'error');
+                        }
+                    })
+                    .catch(err => {
+                        output('Error loading MCP Tools: ' + err.message, 'error');
+                    });
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        });
+
+        // Save MCP Tool button
+        document.getElementById('saveMCPToolBtn').addEventListener('click', function() {
+            output('Saving MCP Tools to file...', 'message');
+            fetch('/mcp/saveMCPTool', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.retCode === 0) {
+                    output('MCP Tools saved successfully. Saved path: ' + (data.savedPath || 'unknown'), 'success');
+                    showToast('Save successful');
+                } else {
+                    output('Failed to save MCP Tools: ' + data.retMsg, 'error');
+                    showToast('Save failed: ' + data.retMsg, true);
+                }
+            })
+            .catch(err => {
+                output('Error saving MCP Tools: ' + err.message, 'error');
+                showToast('Save error: ' + err.message, true);
+            });
+        });
+
+        // Download MCP Tool button
+        document.getElementById('downloadMCPToolBtn').addEventListener('click', function() {
+            output('Downloading MCP Tools as JSON file...', 'message');
+            fetch('/mcp/dumpMCPTool', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+                .then(response => {
+                    if (!response.ok) throw new Error('Download failed: ' + response.status);
+                    return response.blob();
+                })
+                .then(blob => {
+                    // Use file picker dialog (or fallback)
+                    saveFileWithPicker(blob, 'mcp_tools.json')
+                        .then(() => {
+                            // Success: no message displayed
+                        })
+                        .catch(err => {
+                            output('Error saving file: ' + err.message, 'error');
+                        });
+                })
+                .catch(err => {
+                    output('Error downloading MCP Tools: ' + err.message, 'error');
+                });
+        });
+
+        // Register MCP Tool button (open modal)
+        document.getElementById('registerMCPToolBtn').addEventListener('click', function() {
+            openMCPToolModal();
+        });
+
+        // Unregister MCP Tool button
+        document.getElementById('unregisterMCPToolBtn').addEventListener('click', function() {
+            if (selectedMCPTools.size === 0) {
+                output('No MCP tool selected.', 'error');
+                showToast('No MCP tool selected', true);
+                return;
+            }
+            if (!confirm(`Are you sure you want to unregister ${selectedMCPTools.size} MCP tool(s)?`)) {
+                return;
+            }
+            const promises = [];
+            selectedMCPTools.forEach(toolName => {
+                promises.push(
+                    fetch('/mcp/unregisterMCPTool', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: toolName })
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.retCode !== 0) {
+                            throw new Error(`Failed to unregister ${toolName}: ${data.retMsg}`);
+                        }
+                    })
+                );
+            });
+            Promise.all(promises)
+                .then(() => {
+                    output(`Successfully unregistered ${selectedMCPTools.size} MCP tool(s).`, 'success');
+                    showToast(`Successfully unregistered ${selectedMCPTools.size} MCP tool(s)`);
+                    selectedMCPTools.clear();
+                    loadMCPToolList();
+                })
+                .catch(err => {
+                    output('Error during unregister: ' + err.message, 'error');
+                });
+        });
+
+        // Load MCP Tool list when panel becomes active
+        const mcpToolBtn = document.querySelector('.sidebar-btn[data-panel="mcp-tool"]');
+        if (mcpToolBtn) {
+            mcpToolBtn.addEventListener('click', () => {
+                setTimeout(loadMCPToolList, 100);
+            });
+        }
+
+        // ==================== MCP Tool Registration Modal ====================
+        const mcpToolModalOverlay = document.createElement('div');
+        mcpToolModalOverlay.className = 'backup-modal-overlay'; // reuse same styling
+        mcpToolModalOverlay.innerHTML = `
+            <div class="backup-modal">
+                <div class="backup-modal-header">
+                    <h2>Register New MCP Tool</h2>
+                    <button class="backup-modal-close" title="Close">×</button>
+                </div>
+                <div class="backup-modal-content">
+                    <div class="backup-input-group">
+                        <label for="mcpToolName">Tool Name *</label>
+                        <input type="text" id="mcpToolName" placeholder="e.g., get_weather" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpToolDescription">Description *</label>
+                        <textarea id="mcpToolDescription" rows="2" placeholder="Description of the tool" style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpToolInputSchema">Input Schema (JSON) *</label>
+                        <textarea id="mcpToolInputSchema" rows="4" placeholder='{"type": "object", "properties": {"city": {"type": "string"}}}' style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpToolCategory">Category *</label>
+                        <input type="text" id="mcpToolCategory" placeholder="e.g., weather" maxlength="100">
+                    </div>
+                    <div class="backup-status" id="mcpToolStatus"></div>
+                    <div class="backup-actions">
+                        <button class="backup-btn" id="mcpToolSubmitBtn">Register</button>
+                        <button class="backup-btn cancel" id="mcpToolCancelBtn">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(mcpToolModalOverlay);
+
+        const mcpToolModalCloseBtn = mcpToolModalOverlay.querySelector('.backup-modal-close');
+        const mcpToolCancelBtn = mcpToolModalOverlay.querySelector('#mcpToolCancelBtn');
+        const mcpToolSubmitBtn = mcpToolModalOverlay.querySelector('#mcpToolSubmitBtn');
+        const mcpToolStatus = mcpToolModalOverlay.querySelector('#mcpToolStatus');
+
+        // Close modal
+        mcpToolModalCloseBtn.addEventListener('click', () => {
+            mcpToolModalOverlay.classList.remove('active');
+        });
+        mcpToolCancelBtn.addEventListener('click', () => {
+            mcpToolModalOverlay.classList.remove('active');
+        });
+        mcpToolModalOverlay.addEventListener('click', (e) => {
+            if (e.target === mcpToolModalOverlay) {
+                mcpToolModalOverlay.classList.remove('active');
+            }
+        });
+
+        // Function to open MCP Tool registration modal
+        function openMCPToolModal() {
+            mcpToolModalOverlay.classList.add('active');
+            // Clear previous inputs
+            document.getElementById('mcpToolName').value = '';
+            document.getElementById('mcpToolDescription').value = '';
+            document.getElementById('mcpToolInputSchema').value = '';
+            document.getElementById('mcpToolCategory').value = '';
+            mcpToolStatus.textContent = '';
+            // Focus first input
+            setTimeout(() => {
+                document.getElementById('mcpToolName').focus();
+            }, 10);
+        }
+
+        // Submit registration
+        mcpToolSubmitBtn.addEventListener('click', () => {
+            const name = document.getElementById('mcpToolName').value.trim();
+            const description = document.getElementById('mcpToolDescription').value.trim();
+            const inputSchemaStr = document.getElementById('mcpToolInputSchema').value.trim();
+            const category = document.getElementById('mcpToolCategory').value.trim();
+
+            if (!name || !description || !inputSchemaStr || !category) {
+                mcpToolStatus.textContent = 'Please fill in required fields (Name, Description, Input Schema, Category).';
+                mcpToolStatus.style.color = '#ff6b6b';
+                return;
+            }
+
+            // Validate input schema JSON
+            let inputSchema;
+            try {
+                inputSchema = JSON.parse(inputSchemaStr);
+                if (typeof inputSchema !== 'object' || inputSchema === null) {
+                    throw new Error('Input schema must be a JSON object');
+                }
+            } catch (e) {
+                mcpToolStatus.textContent = 'Invalid input schema JSON: ' + e.message;
+                mcpToolStatus.style.color = '#ff6b6b';
+                return;
+            }
+
+            // Build tool definition object
+            const toolDef = {
+                name,
+                description,
+                inputSchema,
+                category: category || ''
+            };
+
+            mcpToolStatus.textContent = 'Registering...';
+            mcpToolStatus.style.color = '#4fc3f7';
+            mcpToolSubmitBtn.disabled = true;
+
+            fetch('/mcp/registerMCPTool', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(toolDef)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.retCode === 0) {
+                    mcpToolStatus.textContent = 'MCP Tool registered successfully.';
+                    mcpToolStatus.style.color = '#66bb6a';
+                    setTimeout(() => {
+                        mcpToolModalOverlay.classList.remove('active');
+                        output('MCP Tool registered successfully.', 'success');
+                        loadMCPToolList();
+                    }, 1500);
+                } else {
+                    mcpToolStatus.textContent = 'Registration failed: ' + data.retMsg;
+                    mcpToolStatus.style.color = '#ff6b6b';
+                }
+            })
+            .catch(err => {
+                mcpToolStatus.textContent = 'Error: ' + err.message;
+                mcpToolStatus.style.color = '#ff6b6b';
+            })
+            .finally(() => {
+                mcpToolSubmitBtn.disabled = false;
+            });
+        });
+
+        // ==================== MCP Resource Management ====================
+        // Global state for selected MCP resources
+        let selectedMCPResources = new Set(); // stores resource URIs
+
+        // Load MCP Resource list from API
+        function loadMCPResourceList() {
+            const tbody = document.getElementById('mcpResourceTableBody');
+            const messageEl = document.getElementById('mcpResourceListMessage');
+            const countEl = document.getElementById('mcpResourceCount');
+            tbody.innerHTML = '';
+            messageEl.textContent = 'Loading MCP Resources...';
+            // Use JSON-RPC endpoint /jsonrpc with method "resources/list"
+            fetch('/jsonrpc', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'resources/list',
+                    params: {}
+                })
+            })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.error) {
+                        messageEl.textContent = 'Error: ' + data.error.message;
+                        return;
+                    }
+                    const resources = data.result.resources || [];
+                    if (resources.length === 0) {
+                        messageEl.textContent = 'No MCP resources found.';
+                        countEl.textContent = '0 resources';
+                        return;
+                    }
+                    messageEl.textContent = '';
+                    resources.forEach(res => {
+                        const row = document.createElement('tr');
+                        row.dataset.resourceUri = res.uri;
+                        // Checkbox cell
+                        const checkboxCell = document.createElement('td');
+                        const checkbox = document.createElement('input');
+                        checkbox.type = 'checkbox';
+                        checkbox.className = 'mcp-resource-checkbox';
+                        checkbox.dataset.resourceUri = res.uri;
+                        checkbox.addEventListener('change', (e) => {
+                            const checked = e.target.checked;
+                            if (checked) {
+                                selectedMCPResources.add(res.uri);
+                            } else {
+                                selectedMCPResources.delete(res.uri);
+                            }
+                            updateSelectAllMCPResourceCheckbox();
+                        });
+                        checkboxCell.appendChild(checkbox);
+                        row.appendChild(checkboxCell);
+                        // URI
+                        const uriCell = document.createElement('td');
+                        uriCell.textContent = res.uri;
+                        row.appendChild(uriCell);
+                        // Name
+                        const nameCell = document.createElement('td');
+                        nameCell.textContent = res.name || '';
+                        row.appendChild(nameCell);
+                        // Description
+                        const descCell = document.createElement('td');
+                        descCell.textContent = res.description || '';
+                        row.appendChild(descCell);
+                        // MIME Type
+                        const mimeCell = document.createElement('td');
+                        mimeCell.textContent = res.mimeType || '';
+                        row.appendChild(mimeCell);
+                        // Category
+                        const categoryCell = document.createElement('td');
+                        categoryCell.textContent = res.category || '';
+                        row.appendChild(categoryCell);
+                        tbody.appendChild(row);
+                    });
+                    countEl.textContent = `${resources.length} resource(s)`;
+                    updateSelectAllMCPResourceCheckbox();
+                })
+                .catch(err => {
+                    console.error('Error loading MCP resources:', err);
+                    messageEl.textContent = 'Error loading MCP resources: ' + err.message;
+                });
+        }
+
+        // Update "Select All" checkbox state for MCP resources
+        function updateSelectAllMCPResourceCheckbox() {
+            const selectAll = document.getElementById('selectAllMCPResourceCheckbox');
+            const checkboxes = document.querySelectorAll('.mcp-resource-checkbox');
+            if (checkboxes.length === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+                return;
+            }
+            const checkedCount = Array.from(checkboxes).filter(cb => cb.checked).length;
+            if (checkedCount === 0) {
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
+            } else if (checkedCount === checkboxes.length) {
+                selectAll.checked = true;
+                selectAll.indeterminate = false;
+            } else {
+                selectAll.checked = false;
+                selectAll.indeterminate = true;
+            }
+        }
+
+        // Select all / deselect all for MCP resources
+        document.getElementById('selectAllMCPResourceCheckbox').addEventListener('change', function(e) {
+            const checked = e.target.checked;
+            const checkboxes = document.querySelectorAll('.mcp-resource-checkbox');
+            selectedMCPResources.clear();
+            checkboxes.forEach(cb => {
+                cb.checked = checked;
+                if (checked) {
+                    selectedMCPResources.add(cb.dataset.resourceUri);
+                }
+            });
+        });
+
+        // Load MCP Resource button
+        document.getElementById('loadMCPResourceBtn').addEventListener('click', function() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json,.resource';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const content = event.target.result;
+                    fetch('/mcp/loadMCPResource', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: content
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.retCode === 0) {
+                            output('MCP Resources loaded successfully.', 'success');
+                            loadMCPResourceList();
+                        } else {
+                            output('Failed to load MCP Resources: ' + data.retMsg, 'error');
+                        }
+                    })
+                    .catch(err => {
+                        output('Error loading MCP Resources: ' + err.message, 'error');
+                    });
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        });
+
+        // Save MCP Resource button
+        document.getElementById('saveMCPResourceBtn').addEventListener('click', function() {
+            output('Saving MCP Resources to file...', 'message');
+            fetch('/mcp/saveMCPSource', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.retCode === 0) {
+                    output('MCP Resources saved successfully. Saved path: ' + (data.savedPath || 'unknown'), 'success');
+                    showToast('Save successful');
+                } else {
+                    output('Failed to save MCP Resources: ' + data.retMsg, 'error');
+                    showToast('Save failed: ' + data.retMsg, true);
+                }
+            })
+            .catch(err => {
+                output('Error saving MCP Resources: ' + err.message, 'error');
+                showToast('Save error: ' + err.message, true);
+            });
+        });
+
+        // Download MCP Resource button
+        document.getElementById('downloadMCPResourceBtn').addEventListener('click', function() {
+            output('Downloading MCP Resources as JSON file...', 'message');
+            fetch('/mcp/dumpMCPSource', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+                .then(response => {
+                    if (!response.ok) throw new Error('Download failed: ' + response.status);
+                    return response.blob();
+                })
+                .then(blob => {
+                    // Use file picker dialog (or fallback)
+                    saveFileWithPicker(blob, 'mcp_resources.json')
+                        .then(() => {
+                            // Success: no message displayed
+                        })
+                        .catch(err => {
+                            output('Error saving file: ' + err.message, 'error');
+                        });
+                })
+                .catch(err => {
+                    output('Error downloading MCP Resources: ' + err.message, 'error');
+                });
+        });
+
+        // Register MCP Resource button (open modal)
+        document.getElementById('registerMCPResourceBtn').addEventListener('click', function() {
+            openMCPResourceModal();
+        });
+
+        // Unregister MCP Resource button
+        document.getElementById('unregisterMCPResourceBtn').addEventListener('click', function() {
+            if (selectedMCPResources.size === 0) {
+                output('No MCP resource selected.', 'error');
+                showToast('No MCP resource selected', true);
+                return;
+            }
+            if (!confirm(`Are you sure you want to unregister ${selectedMCPResources.size} MCP resource(s)?`)) {
+                return;
+            }
+            const promises = [];
+            selectedMCPResources.forEach(resourceUri => {
+                promises.push(
+                    fetch('/mcp/unregisterMCPSource', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ uri: resourceUri })
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.retCode !== 0) {
+                            throw new Error(`Failed to unregister ${resourceUri}: ${data.retMsg}`);
+                        }
+                    })
+                );
+            });
+            Promise.all(promises)
+                .then(() => {
+                    output(`Successfully unregistered ${selectedMCPResources.size} MCP resource(s).`, 'success');
+                    showToast(`Successfully unregistered ${selectedMCPResources.size} MCP resource(s)`);
+                    selectedMCPResources.clear();
+                    loadMCPResourceList();
+                })
+                .catch(err => {
+                    output('Error during unregister: ' + err.message, 'error');
+                });
+        });
+
+        // Load MCP Resource list when panel becomes active
+        const mcpResourceBtn = document.querySelector('.sidebar-btn[data-panel="mcp-resource"]');
+        if (mcpResourceBtn) {
+            mcpResourceBtn.addEventListener('click', () => {
+                setTimeout(loadMCPResourceList, 100);
+            });
+        }
+
+        // ==================== MCP Resource Registration Modal ====================
+        const mcpResourceModalOverlay = document.createElement('div');
+        mcpResourceModalOverlay.className = 'backup-modal-overlay'; // reuse same styling
+        mcpResourceModalOverlay.innerHTML = `
+            <div class="backup-modal">
+                <div class="backup-modal-header">
+                    <h2>Register New MCP Resource</h2>
+                    <button class="backup-modal-close" title="Close">×</button>
+                </div>
+                <div class="backup-modal-content">
+                    <div class="backup-input-group">
+                        <label for="mcpResourceUri">Resource URI *</label>
+                        <input type="text" id="mcpResourceUri" placeholder="e.g., file:///data/example.json" maxlength="500">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpResourceName">Name *</label>
+                        <input type="text" id="mcpResourceName" placeholder="e.g., Example Data" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpResourceDescription">Description *</label>
+                        <textarea id="mcpResourceDescription" rows="2" placeholder="Description of the resource" style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpResourceMimeType">MIME Type *</label>
+                        <input type="text" id="mcpResourceMimeType" placeholder="e.g., application/json" maxlength="100">
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpResourceContents">Contents (JSON) *</label>
+                        <textarea id="mcpResourceContents" rows="4" placeholder='{"key": "value"}' style="width:100%; padding:10px; background:#252525; border:1px solid #444; border-radius:4px; color:#f0f0f0; font-family:'Courier New', monospace; font-size:14px;"></textarea>
+                    </div>
+                    <div class="backup-input-group">
+                        <label for="mcpResourceCategory">Category *</label>
+                        <input type="text" id="mcpResourceCategory" placeholder="e.g., data" maxlength="100">
+                    </div>
+                    <div class="backup-status" id="mcpResourceStatus"></div>
+                    <div class="backup-actions">
+                        <button class="backup-btn" id="mcpResourceSubmitBtn">Register</button>
+                        <button class="backup-btn cancel" id="mcpResourceCancelBtn">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(mcpResourceModalOverlay);
+
+        const mcpResourceModalCloseBtn = mcpResourceModalOverlay.querySelector('.backup-modal-close');
+        const mcpResourceCancelBtn = mcpResourceModalOverlay.querySelector('#mcpResourceCancelBtn');
+        const mcpResourceSubmitBtn = mcpResourceModalOverlay.querySelector('#mcpResourceSubmitBtn');
+        const mcpResourceStatus = mcpResourceModalOverlay.querySelector('#mcpResourceStatus');
+
+        // Close modal
+        mcpResourceModalCloseBtn.addEventListener('click', () => {
+            mcpResourceModalOverlay.classList.remove('active');
+        });
+        mcpResourceCancelBtn.addEventListener('click', () => {
+            mcpResourceModalOverlay.classList.remove('active');
+        });
+        mcpResourceModalOverlay.addEventListener('click', (e) => {
+            if (e.target === mcpResourceModalOverlay) {
+                mcpResourceModalOverlay.classList.remove('active');
+            }
+        });
+
+        // Function to open MCP Resource registration modal
+        function openMCPResourceModal() {
+            mcpResourceModalOverlay.classList.add('active');
+            // Clear previous inputs
+            document.getElementById('mcpResourceUri').value = '';
+            document.getElementById('mcpResourceName').value = '';
+            document.getElementById('mcpResourceDescription').value = '';
+            document.getElementById('mcpResourceMimeType').value = '';
+            document.getElementById('mcpResourceContents').value = '';
+            document.getElementById('mcpResourceCategory').value = '';
+            mcpResourceStatus.textContent = '';
+            // Focus first input
+            setTimeout(() => {
+                document.getElementById('mcpResourceUri').focus();
+            }, 10);
+        }
+
+        // Submit registration
+        mcpResourceSubmitBtn.addEventListener('click', () => {
+            const uri = document.getElementById('mcpResourceUri').value.trim();
+            const name = document.getElementById('mcpResourceName').value.trim();
+            const description = document.getElementById('mcpResourceDescription').value.trim();
+            const mimeType = document.getElementById('mcpResourceMimeType').value.trim();
+            const contentsStr = document.getElementById('mcpResourceContents').value.trim();
+            const category = document.getElementById('mcpResourceCategory').value.trim();
+
+            if (!uri || !name || !description || !mimeType || !contentsStr || !category) {
+                mcpResourceStatus.textContent = 'Please fill in required fields (URI, Name, Description, MIME Type, Contents, Category).';
+                mcpResourceStatus.style.color = '#ff6b6b';
+                return;
+            }
+
+            // Validate contents JSON
+            let contents;
+            try {
+                contents = JSON.parse(contentsStr);
+                // contents can be any JSON value (string, number, object, array)
+            } catch (e) {
+                mcpResourceStatus.textContent = 'Invalid contents JSON: ' + e.message;
+                mcpResourceStatus.style.color = '#ff6b6b';
+                return;
+            }
+
+            // Build resource definition object
+            const resourceDef = {
+                uri,
+                name,
+                description,
+                mimeType,
+                contents,
+                category: category || ''
+            };
+
+            mcpResourceStatus.textContent = 'Registering...';
+            mcpResourceStatus.style.color = '#4fc3f7';
+            mcpResourceSubmitBtn.disabled = true;
+
+            fetch('/mcp/registerMCPResource', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(resourceDef)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.retCode === 0) {
+                    mcpResourceStatus.textContent = 'MCP Resource registered successfully.';
+                    mcpResourceStatus.style.color = '#66bb6a';
+                    setTimeout(() => {
+                        mcpResourceModalOverlay.classList.remove('active');
+                        output('MCP Resource registered successfully.', 'success');
+                        loadMCPResourceList();
+                    }, 1500);
+                } else {
+                    mcpResourceStatus.textContent = 'Registration failed: ' + data.retMsg;
+                    mcpResourceStatus.style.color = '#ff6b6b';
+                }
+            })
+            .catch(err => {
+                mcpResourceStatus.textContent = 'Error: ' + err.message;
+                mcpResourceStatus.style.color = '#ff6b6b';
+            })
+            .finally(() => {
+                mcpResourceSubmitBtn.disabled = false;
+            });
+        });
