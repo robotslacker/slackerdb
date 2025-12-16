@@ -747,7 +747,7 @@ Message:
   "data": {
     "sessionId": "session-123",
     "sql": "SELECT * FROM large_table",
-    "maxRows": 1000   // optional, default is 1000
+    "fetchSize": 1000   // optional, default is 1000
   }
 }
 ....
@@ -768,7 +768,7 @@ If the SQL execution fails immediately (e.g., syntax error), the response will c
 
 ===== Fetch Results
 
-Retrieves a page of results for a given task ID. The endpoint returns a fixed number of rows (up to `maxRows` specified in execute) and indicates whether more rows are available.
+Retrieves a page of results for a given task ID. The endpoint returns a fixed number of rows (up to `fetchSize` specified in execute) and indicates whether more rows are available.
 
 Message:
 
@@ -794,16 +794,16 @@ Response:
   "taskId": "550e8400-e29b-41d4-a716-446655440000",
   "status": "completed",   // "running", "completed", or "error"
   "hasMore": false,        // true if there are more rows to fetch
-  "columnNames": ["id", "name"],
-  "columnTypes": ["INTEGER", "VARCHAR"],
-  "dataset": [
-    [1, "Alice"],
-    [2, "Bob"]
-  ]
+  "columns": ["id", "name"],
+  "rows": [
+    {"id": 1, "name": "Alice"},
+    {"id": 2, "name": "Bob"}
+  ],
+  "fetched": 2
 }
 ....
 
-If the task is still running (status = "running"), `dataset` may be empty and `hasMore` will be true.
+If the task is still running (status = "running"), `rows` may be empty and `hasMore` will be true.
 If the task has completed and all rows have been fetched, `status` becomes "completed" and `hasMore` false.
 If an error occurs during execution, `status` becomes "error" and `retMsg` contains the error details.
 
@@ -895,7 +895,7 @@ ws.send(JSON.stringify({
   data: {
     sessionId: "session-123",
     sql: "SELECT * FROM huge_table",
-    maxRows: 500
+    fetchSize: 500
   }
 }));
 ----

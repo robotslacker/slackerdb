@@ -359,6 +359,15 @@ public class SqlReplServer {
                 int fetched = 0;
                 boolean more;
                 try {
+                    // 如果有缓冲行，先处理缓冲行
+                    if (session.hasPendingRow && session.pendingRow != null) {
+                        rows.add(session.pendingRow);
+                        fetched++;
+                        session.fetchedRowCount.incrementAndGet();
+                        session.hasPendingRow = false;
+                        session.pendingRow = null;
+                    }
+                    // 继续读取直到达到 maxRows 或结果集耗尽
                     while (rs.next() && fetched < maxRows) {
                         Map<String, Object> row = new LinkedHashMap<>();
                         for (String c : columns) {
@@ -369,7 +378,25 @@ public class SqlReplServer {
                         session.fetchedRowCount.incrementAndGet();
                     }
                     // 判断是否还有更多行
-                    more = fetched == maxRows;
+                    if (fetched == maxRows) {
+                        // 尝试再读一行，探测是否还有更多数据
+                        if (rs.next()) {
+                            // 还有一行，缓冲起来
+                            Map<String, Object> pendingRow = new LinkedHashMap<>();
+                            for (String c : columns) {
+                                pendingRow.put(c, rs.getObject(c));
+                            }
+                            session.pendingRow = pendingRow;
+                            session.hasPendingRow = true;
+                            more = true;
+                        } else {
+                            // 没有更多行
+                            more = false;
+                        }
+                    } else {
+                        // 读取的行数不足 maxRows，说明结果集已耗尽
+                        more = false;
+                    }
                 } catch (SQLException e) {
                     sendError(ctx, "Failed to fetch rows: " + e.getMessage());
                     return;
