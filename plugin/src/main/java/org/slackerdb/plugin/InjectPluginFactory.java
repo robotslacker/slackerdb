@@ -14,14 +14,14 @@ public class InjectPluginFactory extends DefaultPluginFactory {
         Plugin plugin = super.create(wrapper);
 
         // 手动注入 PluginManager
-        inject(plugin, PluginManager.class, wrapper.getPluginManager());
+        inject(plugin, wrapper.getPluginManager());
 
         return plugin;
     }
 
-    private void inject(Object plugin, Class<?> type, Object value) {
+    private void inject(Object plugin, Object value) {
         for (Field f : plugin.getClass().getDeclaredFields()) {
-            if (f.getType().isAssignableFrom(type)) {
+            if (f.getType().isAssignableFrom(PluginManager.class)) {
                 f.setAccessible(true);
                 try {
                     f.set(plugin, value);

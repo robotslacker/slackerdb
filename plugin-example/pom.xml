@@ -34,6 +34,22 @@
             <scope>provided</scope>
         </dependency>
 
+        <!-- DuckDB 数据库驱动 -->
+        <dependency>
+            <groupId>org.duckdb</groupId>
+            <artifactId>duckdb_jdbc</artifactId>
+            <version>1.4.3.0</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- JavaLin -->
+        <dependency>
+            <groupId>io.javalin</groupId>
+            <artifactId>javalin-bundle</artifactId>
+            <version>6.6.0</version>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- PF4J 插件 -->
         <dependency>
             <groupId>org.pf4j</groupId>
@@ -50,7 +66,7 @@
     </dependencies>
 
     <build>
-        <finalName>slackerdb-plugin-${project.version}-example</finalName>
+        <finalName>${project.artifactId}-${project.version}</finalName>
         <resources>
             <resource>
                 <directory>src/main/resources</directory>

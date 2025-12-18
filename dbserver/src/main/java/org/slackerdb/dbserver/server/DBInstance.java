@@ -878,13 +878,6 @@ public class DBInstance {
         if (!this.logger.getLevel().equals(Level.TRACE)) {
             pf4jLogger.setLevel(Level.OFF);
         }
-        // 加载数据库插件, 但是不要启动
-        if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().exists())
-        {
-            this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()));
-            dbPluginManager.setContextValue("Connection", this.backendSysConnection);
-            dbPluginManager.loadPlugins();
-        }
 
         // 打开数据库
         this.attachDatabase(null);
@@ -1008,6 +1001,32 @@ public class DBInstance {
         else
         {
             logger.info("[SERVER][STARTUP    ] Management server listener has been disabled.");
+        }
+
+        // 加载数据库插件, 但是不要启动
+        if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().exists())
+        {
+            logger.info("[SERVER][PLUGIN     ] Will scan directory [{}] for plugin ...", Path.of(serverConfiguration.getPlugins_dir()));
+            this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()));
+            dbPluginManager.setContextValue("Connection", this.backendSysConnection);
+            dbPluginManager.setContextValue("Logger", this.logger);
+            if (this.dbInstanceX != null) {
+                dbPluginManager.setContextValue("JavalinApp", this.dbInstanceX.getManagementApp());
+            }
+            else
+            {
+                dbPluginManager.setContextValue("JavalinApp", null);
+            }
+            dbPluginManager.loadPlugins();
+            for (int i=0; i< dbPluginManager.getPlugins().size(); i++)
+            {
+                logger.info("[SERVER][PLUGIN     ] Load plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
+            }
+            for (int i=0; i< dbPluginManager.getPlugins().size(); i++)
+            {
+                logger.info("[SERVER][PLUGIN     ] start plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
+                dbPluginManager.startPlugin(dbPluginManager.getPlugins().get(i).getPluginId());
+            }
         }
 
         // 标记服务已经启动完成
