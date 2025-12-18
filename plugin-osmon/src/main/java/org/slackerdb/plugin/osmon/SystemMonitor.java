@@ -4,6 +4,8 @@ import io.javalin.Javalin;
 import org.duckdb.DuckDBConnection;
 import org.pf4j.Plugin;
 import org.pf4j.PluginManager;
+import org.pf4j.PluginWrapper;
+import org.slackerdb.plugin.DBPlugin;
 import org.slackerdb.plugin.DBPluginManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,17 +14,17 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 
-public class SystemMonitor extends Plugin {
-    // pluginManager is injected from DBInstance, so, please do not remove or rename it.
-    private PluginManager pluginManager;
-    private Connection backendConn = null;
+public class SystemMonitor extends DBPlugin {
+    private Connection dbConn = null;
     private Javalin    app = null;
     private Logger     logger = null;
 
     private MonitorThread monitorThread = null;
 
-    public SystemMonitor()
+    public SystemMonitor(PluginWrapper wrapper)
     {
+        super(wrapper);
+
         // 禁用OSHI的日志信息
         ch.qos.logback.classic.Logger oshiLogger;
         oshiLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("oshi.software.os.windows.WindowsOperatingSystem");
@@ -37,10 +39,10 @@ public class SystemMonitor extends Plugin {
         @Override
         public void run()
         {
-            Connection dbConn = null;
             try {
+                logger.error("DDDDD");
                 // 获取数据库连接
-                dbConn = ((DuckDBConnection) backendConn).duplicate();
+                dbConn = getDbConnection();
                 // 处理Web端口注册
                 while (true) {
                     try {
@@ -68,33 +70,26 @@ public class SystemMonitor extends Plugin {
     }
 
     @Override
-    public void start()  {
-        DBPluginManager mgr = (DBPluginManager) pluginManager;
-        this.backendConn = (Connection) mgr.getContextValue("Connection");
-        this.app = (Javalin) mgr.getContextValue("JavalinApp");
-        this.logger = (Logger) mgr.getContextValue("Logger");
-
-        // 连接到数据库上，建立数据库表
+    public void onStart()  {
+        this.logger = getLogger();
         if (monitorThread == null)
         {
             this.monitorThread = new MonitorThread();
             this.monitorThread.start();
 
         }
-//        String sql;
-//        Statement stmt;
-//        sql = "CREATE SCHEMA IF NOT EXISTS osmon";
-//        stmt = conn.createStatement();
-//
-//        System.out.println("[PluginExample] Using DB => " + conn);
     }
 
-    @Override
-    public void stop() {
-        if (this.monitorThread != null)
-        {
-            this.monitorThread.interrupt();
-            this.monitorThread = null;
-        }
+    public void afterStart() {
+        System.err.println("after start");
+//        if (this.conn != null)
+//        {
+//            try {
+//                this.conn.close();
+//            }
+//            catch (SQLException ignored) {}
+//        }
+//        System.out.println("[PluginExample] Stopped.");
     }
+
 }
