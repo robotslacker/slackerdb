@@ -248,4 +248,184 @@ public class MCPTest {
         assertEquals(-32601, resp.get("error").get("code").asInt());
         assertEquals("Method not found", resp.get("error").get("message").asText());
     }
+
+    @Test
+    void testServicesList() throws Exception {
+        String requestBody = mapper.writeValueAsString(Map.of(
+                "jsonrpc", "2.0",
+                "id", 7,
+                "method", "services/list"
+        ));
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/jsonrpc"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+
+        JsonNode resp = mapper.readTree(response.body());
+        assertEquals("2.0", resp.get("jsonrpc").asText());
+        assertEquals(7, resp.get("id").asInt());
+        assertTrue(resp.has("result"));
+        JsonNode services = resp.get("result").get("services");
+        assertTrue(services.isArray());
+        
+        // Check for the example query_inventory service
+        boolean foundQueryInventory = false;
+        for (JsonNode service : services) {
+            if ("query_inventory".equals(service.get("name").asText())) {
+                foundQueryInventory = true;
+                assertEquals("查询仓库库存水平，可以按仓库ID和产品ID过滤", service.get("description").asText());
+                assertEquals("database", service.get("category").asText());
+                
+                // Check capabilities
+                JsonNode capabilities = service.get("capabilities");
+                assertTrue(capabilities.isArray());
+                assertEquals(4, capabilities.size());
+                
+                // Check parameters
+                JsonNode parameters = service.get("parameters");
+                assertTrue(parameters.isArray());
+                assertEquals(2, parameters.size());
+                
+                // Check examples
+                JsonNode examples = service.get("examples");
+                assertTrue(examples.isArray());
+                assertEquals(2, examples.size());
+                break;
+            }
+        }
+        assertTrue(foundQueryInventory, "query_inventory service not found in services/list");
+    }
+
+    @Test
+    void testRegisterMCPService() throws Exception {
+        // Register a new service via HTTP API
+        Map<String, Object> serviceDef = Map.of(
+            "name", "test_service",
+            "description", "A test service for unit testing",
+            "category", "test",
+            "capabilities", java.util.List.of("test capability 1", "test capability 2"),
+            "use_cases", java.util.List.of("test use case 1", "test use case 2"),
+            "parameters", java.util.List.of(
+                Map.of("name", "param1", "type", "string", "required", true, "description", "First parameter"),
+                Map.of("name", "param2", "type", "number", "required", false, "description", "Second parameter")
+            ),
+            "examples", java.util.List.of(
+                Map.of("user_query", "How to use test service?", "parameters", Map.of("param1", "value1"))
+            )
+        );
+
+        String requestBody = mapper.writeValueAsString(serviceDef);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+
+        JsonNode resp = mapper.readTree(response.body());
+        assertEquals(0, resp.get("retCode").asInt());
+        assertEquals("Service registered successfully", resp.get("retMsg").asText());
+
+        // Verify the service is now listed
+        String listRequestBody = mapper.writeValueAsString(Map.of(
+                "jsonrpc", "2.0",
+                "id", 8,
+                "method", "services/list"
+        ));
+
+        HttpRequest listRequest = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/jsonrpc"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(listRequestBody))
+                .build();
+
+        HttpResponse<String> listResponse = client.send(listRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, listResponse.statusCode());
+
+        JsonNode listResp = mapper.readTree(listResponse.body());
+        JsonNode services = listResp.get("result").get("services");
+        boolean foundTestService = false;
+        for (JsonNode service : services) {
+            if ("test_service".equals(service.get("name").asText())) {
+                foundTestService = true;
+                assertEquals("A test service for unit testing", service.get("description").asText());
+                assertEquals("test", service.get("category").asText());
+                break;
+            }
+        }
+        assertTrue(foundTestService, "test_service not found after registration");
+    }
+
+    @Test
+    void testUnregisterMCPService() throws Exception {
+        // First register a service
+        Map<String, Object> serviceDef = Map.of(
+            "name", "temp_service",
+            "description", "Temporary service for unregister test",
+            "category", "temp",
+            "capabilities", java.util.List.of("temp capability"),
+            "use_cases", java.util.List.of("temp use case"),
+            "parameters", java.util.List.of(),
+            "examples", java.util.List.of()
+        );
+
+        String registerBody = mapper.writeValueAsString(serviceDef);
+        HttpRequest registerRequest = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(registerBody))
+                .build();
+
+        HttpResponse<String> registerResponse = client.send(registerRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, registerResponse.statusCode());
+
+        // Now unregister it
+        String unregisterBody = mapper.writeValueAsString(Map.of("name", "temp_service"));
+        HttpRequest unregisterRequest = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/unregisterMCPService"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(unregisterBody))
+                .build();
+
+        HttpResponse<String> unregisterResponse = client.send(unregisterRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, unregisterResponse.statusCode());
+
+        JsonNode unregisterResp = mapper.readTree(unregisterResponse.body());
+        assertEquals(0, unregisterResp.get("retCode").asInt());
+        assertEquals("Service unregistered successfully", unregisterResp.get("retMsg").asText());
+
+        // Verify the service is no longer listed
+        String listRequestBody = mapper.writeValueAsString(Map.of(
+                "jsonrpc", "2.0",
+                "id", 9,
+                "method", "services/list"
+        ));
+
+        HttpRequest listRequest = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/jsonrpc"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(listRequestBody))
+                .build();
+
+        HttpResponse<String> listResponse = client.send(listRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, listResponse.statusCode());
+
+        JsonNode listResp = mapper.readTree(listResponse.body());
+        JsonNode services = listResp.get("result").get("services");
+        boolean foundTempService = false;
+        for (JsonNode service : services) {
+            if ("temp_service".equals(service.get("name").asText())) {
+                foundTempService = true;
+                break;
+            }
+        }
+        assertTrue(!foundTempService, "temp_service should not be found after unregistration");
+    }
 }
