@@ -677,6 +677,187 @@ Success response (200)
   }
 ....
 
+==== MCP Service
+
+MCP (Model Context Protocol) Service provides a way to register, manage, and invoke services through the MCP protocol. These services can be used by AI assistants and other clients that support MCP.
+
+===== registerMCPService
+
+Register an MCP service.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/mcp/registerMCPService+`
+|===
+
+request body:
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|Attribute |Value
+|name |service name (required)
+
+|version |service version (required)
+
+|method |service method, GET/POST (required)
+
+|description |service description (required)
+
+|category |service category (optional)
+
+|capabilities |list of capabilities (optional array)
+
+|use_cases |list of use cases (optional array)
+
+|parameters |list of parameters (optional array of objects with name, type, required, description)
+
+|examples |list of examples (optional array of objects with user_query, parameters)
+|===
+
+Request example:
+
+....
+  {
+    "name": "queryCustomer",
+    "version": "1.0",
+    "method": "GET",
+    "description": "Query customer information",
+    "category": "database",
+    "capabilities": ["query", "filter"],
+    "use_cases": ["customer lookup", "data analysis"],
+    "parameters": [
+      {
+        "name": "customer_id",
+        "type": "integer",
+        "required": true,
+        "description": "Customer ID to query"
+      }
+    ],
+    "examples": [
+      {
+        "user_query": "Get customer with ID 123",
+        "parameters": {"customer_id": 123}
+      }
+    ]
+  }
+....
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Service registered successfully"
+  }
+....
+
+===== unregisterMCPService
+
+Unregister an MCP service.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/mcp/unregisterMCPService+`
+|===
+
+request body:
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|Attribute |Value
+|name |service name (required)
+|===
+
+Request example:
+
+....
+  {
+    "name": "queryCustomer"
+  }
+....
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Service unregistered successfully"
+  }
+....
+
+===== loadMCPService
+
+Load MCP service definitions from JSON.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/mcp/loadMCPService+`
+|===
+
+request body: JSON array of service definitions or a single service definition object.
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Services loaded successfully"
+  }
+....
+
+===== saveMCPService
+
+Save MCP service definitions to configuration file.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/mcp/saveMCPService+`
+|===
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Services saved successfully",
+    "savedPath": "/path/to/config/file"
+  }
+....
+
+===== dumpMCPService
+
+Dump MCP service definitions as JSON for download.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/mcp/dumpMCPService+`
+|===
+
+Response: JSON file download with Content-Disposition header.
+
 ==== SQL REPL Server
 
 SQL REPL Server provides an asynchronous WebSocket interface for executing SQL queries and fetching results in pages.

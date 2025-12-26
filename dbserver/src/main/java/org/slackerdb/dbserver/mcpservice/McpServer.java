@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.javalin.Javalin;
 import io.javalin.websocket.WsContext;
 import org.slackerdb.dbserver.server.DBInstance;
-import org.eclipse.jetty.websocket.api.exceptions.WebSocketTimeoutException;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
@@ -40,12 +40,19 @@ public class McpServer {
     private final String mcpLlmServer;
     private final Javalin managementApp;
     private final Object saveLock = new Object();
+    private final int portX;
+    private final String bindHost;
     
     // Conversation history management
     private final Map<String, ConversationSession> conversationSessions = new ConcurrentHashMap<>();
     private static final int MAX_HISTORY_MESSAGES = 20; // Maximum number of messages to keep in history
     private static final long SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes session timeout
-
+    
+    // WebSocket heartbeat support for keeping connections alive
+    private final Map<io.javalin.websocket.WsContext, Long> activeChatConnections = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ScheduledExecutorService heartbeatExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean heartbeatStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
+    
     public McpServer(
             DBInstance dbInstance,
             Javalin managementApp,
@@ -55,58 +62,65 @@ public class McpServer {
         this.managementApp = managementApp;
         this.mcpConfigPath = dbInstance.serverConfiguration.getMcpConfig();
         this.mcpLlmServer = dbInstance.serverConfiguration.getMcpLlmServer();
+        this.portX = dbInstance.serverConfiguration.getPortX();
+        this.bindHost = dbInstance.serverConfiguration.getBindHost();
     }
 
     public void run() throws Exception {
-        // Example tool: Echo
-        ObjectMapper localMapper = new ObjectMapper();
-        addTool("echo", "Echo back the input text",
-                localMapper.createObjectNode().put("type", "object").set("properties",
-                        localMapper.createObjectNode().set("text", localMapper.createObjectNode().put("type", "string"))),
-                arguments -> Map.of("echo", arguments.get("text")),
-                "example");
-
-        // Example resource: a simple text file
-        addResource("file:///example.txt", "Example File",
-                "A simple text file for demonstration", "text/plain",
-                "Hello, MCP!", "example");
-
-        // Example service: query_inventory (as provided in the task)
-        addService("query_inventory", "查询仓库库存水平，可以按仓库ID和产品ID过滤",
-                "database",
-                Arrays.asList(
-                    "获取实时库存数据",
-                    "按仓库查询库存",
-                    "按产品查询库存",
-                    "生成库存报表"
-                ),
-                Arrays.asList(
-                    "用户想知道某个仓库的库存情况",
-                    "用户需要检查特定产品的库存量",
-                    "用户要生成库存统计报告"
-                ),
-                Arrays.asList(
-                    new ServiceParameter("warehouseId", "string", true, "仓库标识符，如 'WH001'、'WH002'"),
-                    new ServiceParameter("productId", "string", false, "产品标识符，用于过滤特定产品")
-                ),
-                Arrays.asList(
-                    new ServiceExample("仓库WH001的库存情况如何？", Map.of("warehouseId", "WH001")),
-                    new ServiceExample("产品P123在主要仓库的库存量是多少？", Map.of("productId", "P123", "warehouseId", "main"))
-                ));
-
         // SSE endpoint for MCP protocol
         this.managementApp.sse("/sse", client -> {
             try {
-                client.sendEvent("message", mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", 1,
-                    "result", Map.of(
-                        "protocolVersion", "2024-11-05",
-                        "capabilities", Map.of()
-                    )
-                )));
+                Map<String, Object> capabilities = new HashMap<>();
+                // 主流扩展：补充list/describe操作，更符合MCP标准
+                capabilities.put("tools", Map.of(
+                        "list", true,          // 列出所有可用工具
+                        "listChanged", true,   // 列出变更的工具
+                        "describe", true,      // 描述工具的参数/返回值
+                        "call", true           // 调用工具
+                ));
+
+                // 主流扩展：补充list/write操作，覆盖完整的资源读写能力
+                capabilities.put("resources", Map.of(
+                        "list", true,
+                        "listChanged", true,
+                        "read", true,
+                        "write", true,         // 支持写入/修改资源
+                        "describe", true
+                ));
+
+                // 主流扩展：补充list/invoke操作，完善服务调用能力
+                capabilities.put("services", Map.of(
+                        "list", true,
+                        "listChanged", true,
+                        "invoke", true         // 通用的服务调用（替代仅listChanged）
+                ));
+
+                if (mcpLlmServer != null && !mcpLlmServer.trim().isEmpty()) {
+                    Map<String, Object> experimental = new HashMap<>();
+                    experimental.put("aiChat", true);
+                    capabilities.put("experimental", experimental);
+                }
+
+                client.sendEvent(
+                        "message",
+                        mapper.writeValueAsString(
+                                Map.of(
+                                "jsonrpc", "2.0",
+                                "id", 1,
+                                "result",
+                                        Map.of(
+                                                "protocolVersion", "2024-11-05",
+                                                "capabilities", capabilities,
+                                                "serverInfo", Map.of(
+                                                        "name", "SlackerDB-MCP-Server",
+                                                        "version", "1.0.0"
+                                                )
+                                        )
+                                )
+                        )
+                );
             } catch (Exception e) {
-                logger.warn("SSE error: ", e);
+                logger.error("[SERVER][MCP] SSE error: ", e);
             }
         });
 
@@ -829,6 +843,8 @@ public class McpServer {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
                 String name = body.get("name").asText();
+                String version = body.get("version").asText();
+                String method = body.get("method").asText();
                 String description = body.get("description").asText();
                 String category = body.has("category") ? body.get("category").asText() : null;
                 
@@ -857,7 +873,7 @@ public class McpServer {
                     for (JsonNode param : parametersNode) {
                         String paramName = param.get("name").asText();
                         String paramType = param.get("type").asText();
-                        boolean paramRequired = param.has("required") ? param.get("required").asBoolean() : false;
+                        boolean paramRequired = param.has("required") && param.get("required").asBoolean();
                         String paramDescription = param.has("description") ? param.get("description").asText() : "";
                         parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                     }
@@ -869,34 +885,13 @@ public class McpServer {
                 if (examplesNode != null && examplesNode.isArray()) {
                     for (JsonNode ex : examplesNode) {
                         String userQuery = ex.get("user_query").asText();
-                        Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<Map<String, Object>>() {});
+                        Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                        });
                         examples.add(new ServiceExample(userQuery, params));
                     }
                 }
                 
-                if (name == null || name.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. name is missed."
-                    )));
-                    return;
-                }
-                if (description == null || description.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. description is missed."
-                    )));
-                    return;
-                }
-                if (services.containsKey(name)) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. [" + name + "] is already registered."
-                    )));
-                    return;
-                }
-                
-                addService(name, description, category, capabilities, useCases, parameters, examples);
+                addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
                 ctx.result(mapper.writeValueAsString(Map.of(
                     "retCode", 0,
                     "retMsg", "Service registered successfully"
@@ -950,6 +945,8 @@ public class McpServer {
                 if (body.isArray()) {
                     for (JsonNode serviceDef : body) {
                         String name = serviceDef.get("name").asText();
+                        String version = serviceDef.get("version").asText();
+                        String method = body.get("method").asText();
                         String description = serviceDef.get("description").asText();
                         String category = serviceDef.has("category") ? serviceDef.get("category").asText() : null;
                         
@@ -978,7 +975,7 @@ public class McpServer {
                             for (JsonNode param : parametersNode) {
                                 String paramName = param.get("name").asText();
                                 String paramType = param.get("type").asText();
-                                boolean paramRequired = param.has("required") ? param.get("required").asBoolean() : false;
+                                boolean paramRequired = param.has("required") && param.get("required").asBoolean();
                                 String paramDescription = param.has("description") ? param.get("description").asText() : "";
                                 parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                             }
@@ -990,7 +987,8 @@ public class McpServer {
                         if (examplesNode != null && examplesNode.isArray()) {
                             for (JsonNode ex : examplesNode) {
                                 String userQuery = ex.get("user_query").asText();
-                                Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<Map<String, Object>>() {});
+                                Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                                });
                                 examples.add(new ServiceExample(userQuery, params));
                             }
                         }
@@ -1004,11 +1002,13 @@ public class McpServer {
                             continue;
                         }
                         
-                        addService(name, description, category, capabilities, useCases, parameters, examples);
+                        addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
                     }
                 } else {
                     // Single object
                     String name = body.get("name").asText();
+                    String version = body.get("version").asText();
+                    String method = body.get("method").asText();
                     String description = body.get("description").asText();
                     String category = body.has("category") ? body.get("category").asText() : null;
                     
@@ -1037,7 +1037,7 @@ public class McpServer {
                         for (JsonNode param : parametersNode) {
                             String paramName = param.get("name").asText();
                             String paramType = param.get("type").asText();
-                            boolean paramRequired = param.has("required") ? param.get("required").asBoolean() : false;
+                            boolean paramRequired = param.has("required") && param.get("required").asBoolean();
                             String paramDescription = param.has("description") ? param.get("description").asText() : "";
                             parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                         }
@@ -1049,7 +1049,8 @@ public class McpServer {
                     if (examplesNode != null && examplesNode.isArray()) {
                         for (JsonNode ex : examplesNode) {
                             String userQuery = ex.get("user_query").asText();
-                            Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<Map<String, Object>>() {});
+                            Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                            });
                             examples.add(new ServiceExample(userQuery, params));
                         }
                     }
@@ -1069,7 +1070,7 @@ public class McpServer {
                         return;
                     }
                     
-                    addService(name, description, category, capabilities, useCases, parameters, examples);
+                    addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
                 }
                 ctx.result(mapper.writeValueAsString(Map.of(
                     "retCode", 0,
@@ -1179,78 +1180,125 @@ public class McpServer {
 
         // WebSocket AI Chat endpoint - only enabled when mcp_llm_server is configured
         if (mcpLlmServer != null && !mcpLlmServer.trim().isEmpty()) {
-            logger.info("[MCP] AI Chat WebSocket endpoint enabled at /aichat, LLM server: {}", mcpLlmServer);
+            logger.info("[SERVER][AI CHAT    ] Chat server listening on websocket /aichat. ");
+            logger.info("[SERVER][AI CHAT    ] Chat llm server: {}", mcpLlmServer);
+
             this.managementApp.ws("/aichat", ws -> {
                 ws.onConnect(ctx -> {
                     String sid = UUID.randomUUID().toString();
                     ctx.attribute("sessionId", sid);
-                    logger.debug("[MCP] AI Chat WebSocket connected: {}", sid);
-                    ctx.send("{\"type\": \"connected\", \"message\": \"AI Chat WebSocket connected. Send your messages in JSON format.\"}");
+                    activeChatConnections.put(ctx, System.currentTimeMillis());
+                    startHeartbeatIfNeeded();
+                    logger.trace("[SERVER][AI CHAT    ] AI Chat WebSocket connected: {}", sid);
+                    ctx.send(
+                            """
+                                {
+                                    "type": "connected",
+                                    "message": "AI Chat WebSocket connected. Send your messages in JSON format."
+                                }"
+                            """
+                    );
                 });
 
                 ws.onMessage(ctx -> {
                     try {
-                        String sessionId = (String) ctx.attribute("sessionId");
+                        // 处理ping/pong心跳消息
+                        if (ctx.message().equals("ping")) {
+                            ctx.send("pong");
+                            return;
+                        }
+                        
+                        String sessionId = ctx.attribute("sessionId");
                         if (sessionId == null) {
                             sessionId = UUID.randomUUID().toString();
                             ctx.attribute("sessionId", sessionId);
                         }
                         
                         String message = ctx.message();
-                        logger.debug("[MCP] AI Chat received message from session {}: {}", sessionId, message);
+                        logger.trace(
+                                "[SERVER][AI CHAT    ] AI Chat received message from session {}: {}",
+                                sessionId, message);
                         
                         // Parse the incoming message
                         JsonNode messageNode = mapper.readTree(message);
                         String messageType = messageNode.has("type") ? messageNode.get("type").asText() : "chat";
                         String content = messageNode.has("content") ? messageNode.get("content").asText() : "";
-                        
+
+                        // 对话的消息类型可以是 chat, clear_history, get_history
                         if ("chat".equals(messageType) && !content.trim().isEmpty()) {
-                            // Add user message to conversation history
-                            addMessageToHistory(sessionId, "user", content);
-                            
-                            // Process the chat message with LLM
+                            // 处理会话消息
                             processChatMessage(ctx, sessionId, content);
-                        } else if ("clear_history".equals(messageType)) {
-                            // Clear conversation history for this session
+                        }
+                        else if ("clear_history".equals(messageType)) {
+                            // 清空历史会话
                             clearConversationHistory(sessionId);
-                            ctx.send("{\"type\": \"info\", \"message\": \"Conversation history cleared.\"}");
-                        } else if ("get_history".equals(messageType)) {
-                            // Return current conversation history
+                            ctx.send(
+                                    """
+                                        {
+                                            "type": "info",
+                                            "message": "Conversation history cleaned."
+                                        }"
+                                    """
+                            );
+                        }
+                        else if ("get_history".equals(messageType)) {
+                            // 返回之前的历史会话信息
                             List<Map<String, String>> history = getConversationHistory(sessionId);
-                            ctx.send(mapper.writeValueAsString(Map.of(
+                            ctx.send(
+                                    mapper.writeValueAsString(
+                                            Map.of(
+
                                 "type", "history",
                                 "history", history,
                                 "sessionId", sessionId
                             )));
                         } else {
-                            ctx.send("{\"type\": \"error\", \"message\": \"Invalid message format. Supported types: 'chat', 'clear_history', 'get_history'\"}");
+                            ctx.send(
+                                    """
+                                        {
+                                            "type": "error",
+                                            "message": "Invalid message format. Supported types: 'chat', 'clear_history', 'get_history'"
+                                        }"
+                                    """
+                            );
                         }
                     } catch (Exception e) {
-                        logger.error("[MCP] AI Chat message processing error", e);
+                        logger.error("[SERVER][AI CHAT    ] AI Chat message processing error", e);
                         try {
-                            ctx.send("{\"type\": \"error\", \"message\": \"Failed to process message: " + e.getMessage() + "\"}");
+                            ctx.send(
+                                    """
+                                        {
+                                            "type": "error",
+                                            "message": "Failed to process message: ${message}"
+                                        }"
+                                    """.replace("${message}", e.getMessage())
+                            );
                         } catch (Exception ignored) {}
                     }
                 });
 
-                ws.onClose(ctx ->
-                        logger.debug("[MCP] AI Chat WebSocket disconnected: {}",
-                        Objects.requireNonNull(ctx.attribute("sessionId")).toString()));
+                ws.onClose(ctx -> {
+                    activeChatConnections.remove(ctx);
+                    logger.trace("[SERVER][AI CHAT    ] AI Chat WebSocket disconnected: {}",
+                            Objects.requireNonNull(ctx.attribute("sessionId")).toString());
+                });
 
                 ws.onError(ctx -> {
+                    activeChatConnections.remove(ctx);
                     Throwable error = ctx.error();
                     // 检查是否是WebSocket空闲超时错误
                     if (error instanceof org.eclipse.jetty.websocket.api.exceptions.WebSocketTimeoutException) {
                         // 如果是空闲超时错误，记录为调试信息而不是错误
-                        logger.debug("[MCP] AI Chat WebSocket idle timeout (connection closed due to inactivity): {}", error.getMessage());
+                        logger.trace("[SERVER][AI CHAT    ] AI Chat WebSocket idle timeout (connection closed due to inactivity): {}", error.getMessage());
+                    } else if (isConnectionInterruption(error)) {
+                        // 连接中断是正常现象，不记录为错误
+                        logger.trace("[SERVER][AI CHAT    ] AI Chat WebSocket connection interrupted: {}", error.getMessage());
                     } else {
                         // 其他错误仍然记录为错误
                         logger.error("[MCP] AI Chat WebSocket error:", error);
                     }
                 });
             });
-        } else {
-            logger.info("[MCP] AI Chat WebSocket endpoint disabled (no mcp_llm_server configured)");
         }
     }
 
@@ -1364,6 +1412,8 @@ public class McpServer {
         for (Service service : services.values()) {
             Map<String, Object> serviceObj = new HashMap<>();
             serviceObj.put("name", service.name);
+            serviceObj.put("version", service.version);
+            serviceObj.put("method", service.method);
             serviceObj.put("description", service.description);
             if (service.category != null) {
                 serviceObj.put("category", service.category);
@@ -1567,52 +1617,121 @@ public class McpServer {
         resources.put(uri, new Resource(uri, name, description, mimeType, contents, category));
     }
 
-    public void addService(String name, String description, String category, List<String> capabilities,
+    public void addService(String name, String version, String method, String description, String category, List<String> capabilities,
                            List<String> useCases, List<ServiceParameter> parameters, List<ServiceExample> examples) {
-        services.put(name, new Service(name, description, category, capabilities, useCases, parameters, examples));
+        services.put(name, new Service(name, version, method, description, category, capabilities, useCases, parameters, examples));
     }
 
     /**
-     * Process chat message by calling the configured LLM server with conversation history.
+     * 处理用户会话消息
      */
     private void processChatMessage(WsContext ctx, String sessionId, String userMessage) {
         CompletableFuture.runAsync(() -> {
             try {
-                // Parse mcp_llm_server configuration: <service>:<ip>:<port>:<model>
-                // Model name may contain colons (e.g., "qwen2.5:1.5b"), so we split only first three colons
+                // 解析 mcp_llm_server 配置: <service>:<ip>:<port>:<model>
                 String[] parts = mcpLlmServer.split(":", 4);
                 if (parts.length < 4) {
-                    ctx.send("{\"type\": \"error\", \"message\": \"Invalid mcp_llm_server configuration format. Expected <service>:<ip>:<port>:<model>\"}");
+                    ctx.send(
+                            """
+                                {
+                                    "type": "error",
+                                    "message": "Invalid mcp_llm_server configuration format. Expected <service>:<ip>:<port>:<model>"}"
+                            """);
                     return;
                 }
-                
                 String service = parts[0];
                 String host = parts[1];
                 String port = parts[2];
                 String model = parts[3];
-                
-                logger.debug("[MCP] Calling LLM server for session {}: {}://{}:{}, model: {}",
-                            sessionId, service, host, port, model);
-                
-                // Get conversation history for context
+
+                // 获取用户会话历史
                 List<Map<String, String>> conversationHistory = getConversationHistory(sessionId);
-                
-                // For now, we'll implement a simple HTTP-based LLM call
-                // This is a placeholder implementation that should be adapted based on the actual LLM API
-                String llmResponse = callLlmApiWithHistory(service, host, port, model, userMessage, conversationHistory);
-                
-                // Add AI response to conversation history
-                addMessageToHistory(sessionId, "assistant", llmResponse);
-                
-                // Send response back to client
+
+                // 大模型调用
+                String llmResponse;
+                if (conversationHistory.isEmpty()) {
+                    // 首次调用
+                    llmResponse = callLlmApi(service, host, port, model, userMessage);
+                } else {
+                    // 考虑上下文以及历史信息
+                    llmResponse = callLlmApiWithHistory(service, host, port, model, userMessage, conversationHistory);
+                }
+
+                // 解析LLM响应，判断决策类型
+                String finalResponse;
+                boolean shouldRecordToHistory = true;
+
+                try {
+                    JsonNode llmResponseJson = mapper.readTree(llmResponse);
+                    String decision = llmResponseJson.has("decision") ? llmResponseJson.get("decision").asText() : "";
+
+                    if ("call_service".equals(decision)) {
+                        // 调用服务API
+                        String serviceName = llmResponseJson.has("service_name") ? llmResponseJson.get("service_name").asText() : "";
+                        String serviceVersion = llmResponseJson.has("service_version") ? llmResponseJson.get("service_version").asText() : "";
+                        String serviceMethod = llmResponseJson.has("service_method") ? llmResponseJson.get("service_method").asText() : "";
+                        JsonNode parametersNode = llmResponseJson.get("parameters");
+                        Map<String, Object> parameters = mapper.convertValue(parametersNode, new TypeReference<>() {});
+
+                        // 调用服务
+                        logger.trace("[SERVER][AI CHAT    ] Invoking service: {} with parameters: {}", serviceName, parameters);
+
+                        try {
+                            // 调用指定的API Service: http://<bindHost>:<portX>/api/<apiVersion>/<serviceName>
+                            String serviceResult = callServiceApi(serviceName, serviceVersion, serviceMethod, parameters);
+
+                            // 根据serviceResult，发送给LLM，要求它进行自然语言的整理
+                            try {
+                                finalResponse = summarizeServiceResult(userMessage, serviceResult);
+                            } catch (Exception e) {
+                                logger.warn("[SERVER][AI CHAT    ] Failed to summarize service result, using raw result: {}", e.getMessage());
+                                finalResponse = serviceResult;
+                            }
+                        } catch (Exception e) {
+                            logger.error("[SERVER][AI CHAT    ] Failed to call service API: {}",
+                                    e.getMessage(), e);
+                            finalResponse = "Failed to call service '" + serviceName + "': " + e.getMessage();
+                        }
+                    } else if ("need_clarification".equals(decision)) {
+                        // 需要澄清，直接返回澄清问题
+                        finalResponse = llmResponseJson.has("direct_answer") ? llmResponseJson.get("direct_answer").asText() : llmResponse;
+                    } else if ("direct_answer".equals(decision)) {
+                        // 直接回答，不记录后续的setSummarizedHistory
+                        finalResponse = llmResponseJson.has("direct_answer") ? llmResponseJson.get("direct_answer").asText() : llmResponse;
+
+                        // 不记录后续的setSummarizedHistory
+                        shouldRecordToHistory = false;
+                    } else {
+                        // 未知决策类型，直接返回原始响应
+                        finalResponse = llmResponse;
+                    }
+                } catch (Exception e) {
+                    // 如果解析失败，直接返回原始响应
+                    logger.warn("[MCP] Failed to parse LLM response as JSON, using raw response: {}", e.getMessage());
+                    finalResponse = llmResponse;
+                }
+
+                // 将本轮会话信息加入到历史信息中
+                addMessageToHistory(sessionId, "user", userMessage);
+                addMessageToHistory(sessionId, "assistant", finalResponse);
+
+                // 整理每一轮的会话，作为下次会话的上下文
+                if (shouldRecordToHistory) {
+                    String summarizedHistory = summarizeConversationHistory(sessionId, userMessage, finalResponse);
+                    ConversationSession session = conversationSessions.get(sessionId);
+                    if (session != null) {
+                        session.setSummarizedHistory(summarizedHistory);
+                    }
+                }
+
+                // 为用户做出回答
                 String responseJson = mapper.writeValueAsString(Map.of(
                     "type", "response",
-                    "content", llmResponse,
+                    "content", finalResponse,
                     "timestamp", System.currentTimeMillis(),
                     "sessionId", sessionId
                 ));
                 ctx.send(responseJson);
-                
             } catch (Exception e) {
                 // Check if this is a ClosedChannelException (connection closed during send)
                 Throwable cause = e;
@@ -1624,12 +1743,12 @@ public class McpServer {
                     }
                     cause = cause.getCause();
                 }
-                
+
                 if (isClosedChannel) {
                     // Just log at debug level, don't send error to client (connection already closed)
-                    logger.debug("[MCP] Connection closed while sending response to AI chat for session {}", sessionId);
+                    logger.trace("[SERVER][AI CHAT    ] Connection closed while sending response to AI chat for session {}", sessionId);
                 } else {
-                    logger.error("[MCP] Failed to process chat message for session {}", sessionId, e);
+                    logger.error("[SERVER][AI CHAT    ] Failed to process chat message for session {}", sessionId, e);
                     try {
                         ctx.send("{\"type\": \"error\", \"message\": \"Failed to get response from AI: " + e.getMessage() + "\"}");
                     } catch (Exception ignored) {}
@@ -1637,171 +1756,310 @@ public class McpServer {
             }
         }, executor);
     }
-    
-    /**
-     * Generate service information string for the prompt.
-     */
-    private String generateServicesInfo() {
-        if (services.isEmpty()) {
-            return "No services available.";
-        }
-        
-        StringBuilder sb = new StringBuilder();
-        for (Service service : services.values()) {
-            sb.append("- ").append(service.name()).append(": ").append(service.description()).append("\n");
-            sb.append("  Capabilities: ").append(String.join(", ", service.capabilities())).append("\n");
-            sb.append("  Use cases: ").append(String.join(", ", service.useCases())).append("\n");
-            
-            // Add parameters
-            if (!service.parameters().isEmpty()) {
-                sb.append("  Parameters:\n");
-                for (ServiceParameter param : service.parameters()) {
-                    sb.append("    * ").append(param.name()).append(" (").append(param.type()).append(")");
-                    if (param.required()) {
-                        sb.append(" [required]");
-                    }
-                    sb.append(": ").append(param.description()).append("\n");
-                }
-            }
-            
-            // Add examples
-            if (!service.examples().isEmpty()) {
-                sb.append("  Examples:\n");
-                for (ServiceExample ex : service.examples()) {
-                    sb.append("    * User query: \"").append(ex.userQuery()).append("\"\n");
-                    sb.append("      Parameters: ").append(ex.parameters()).append("\n");
-                }
-            }
-            sb.append("\n");
-        }
-        return sb.toString();
-    }
-    
+
     /**
      * Generate the system prompt with service information.
      */
-    private String generateSystemPrompt(String servicesInfo, String language, String userQuery) {
-        return String.format(
-            "You are an intelligent service routing decision-maker. Based on the user query and available service information, decide whether to call a service.\n\n" +
-            "Available service information:\n" +
-            "%s\n" +
-            "Answer language: %s\n" +
-            "User query: \"%s\"\n\n" +
-            "1. What is the user's query intent?\n\n" +
-            "2. Is there a service that can meet this need?\n\n" +
-            "3. If a service needs to be called, which service? What are the parameters?\n\n" +
-            "4. If no service needs to be called, what is the direct answer?\n\n" +
-            "Please return the decision result in JSON format:\n" +
-            "{\n" +
-            "\t\"decision\": \"call_service\" | \"direct_answer\" | \"need_clarification\",\n" +
-            "\t\"reasoning\": \"Decision reasoning and analysis process\",\n" +
-            "\t\"service_name\": \"Service name if a service needs to be called\",\n" +
-            "\t\"parameters\": {\"param1\": \"value1\", ...},\n" +
-            "\t\"confidence\": Confidence level between 0.0 and 1.0,\n" +
-            "\t\"direct_answer\": \"The answer content if given directly\"\n" +
-            "}\n\n" +
-            "Note:\n" +
-            "- The service is invoked only when it can accurately provide the information the user needs.\n" +
-            "- For greetings, small talk, and general knowledge questions, answer directly.\n" +
-            "- If information is insufficient to determine the answer, request clarification from the user.\n" +
-            "- Answer strictly according to the language requirements in the prompt.",
-            servicesInfo, language, userQuery
-        );
+    private String generateSystemPrompt(String servicesInfo, String userQuery) {
+        String prompt =
+                """
+                        You are a service routing decision engine.
+
+                        You are given a list of available services ("serviceInfo"). Each service describes:
+                            - its purpose and usage conditions (description),
+                            - the specific actions it can perform (capabilities),
+                            - the situations where it should be used (use_cases),
+                            - service name, service version and service method
+                            - required and optional parameters,
+                            - and example user queries that justify calling the service.
+
+                        Your task is to analyze the user query and the available services, and decide whether:
+                            - to call a service,
+                            - to ask the user for clarification,
+                            - or to answer directly.
+
+                        How to interpret serviceInfo:
+                            - A service should be considered ONLY if the user's intent clearly matches the service description and use_cases.
+                            - Capabilities indicate what the service can do, not what it should always be used for.
+                            - Examples illustrate valid routing scenarios; if the user's query is semantically similar, the service may be applicable.
+                            - Do NOT call a service if the user's request can be answered using general knowledge, reasoning, or conversation.
+                            - Do NOT infer or fabricate missing parameters. If required parameters are missing or ambiguous, request clarification instead.
+
+                        Available services:
+                            ${servicesInfo}
+                
+                        User query:
+                            "${userQuery}"
+
+                        Language rule:
+                            - The output language MUST follow the user's input language.
+                            - If the user asks in Chinese, respond in Chinese.
+                            - If the user asks in English, respond in English.
+                            - Do NOT mix languages.
+
+                        Decision rules:
+                            1. Determine the user's intent.
+                            2. Decide whether any available service can accurately fulfill this intent.
+                            3. Call a service ONLY if:
+                               - the service clearly matches the intent, and
+                               - all required parameters can be confidently inferred from the user query.
+                            4. If required parameters are missing or ambiguous, request clarification.
+                            5. For greetings, small talk, or general knowledge questions, answer directly without calling any service.
+                
+                        Output format:
+                            You MUST return a single valid JSON object and NOTHING ELSE.
+
+                        JSON schema:
+                        {
+                          "decision": "call_service | need_clarification | direct_answer",
+                          "direct_answer": "",
+                          "service_name": "",
+                          "service_version": "",
+                          "service_method": "GET",
+                          "parameters": {"parameter1":"value1","parameter2":"value2",...}
+                        }
+                
+                        Field rules:
+                        - If decision = "direct_answer":
+                          - direct_answer MUST be non-empty
+                          - service_name MUST be empty
+                          - service_version MUST be empty
+                          - service_method MUST be empty
+                          - parameters MUST be empty
+                        - If decision = "call_service":
+                          - service_name MUST be non-empty
+                          - service_version MUST be non-empty
+                          - service_method MUST be non-empty
+                          - parameters MUST contain all required parameters
+                          - direct_answer MUST be empty
+                        - If decision = "need_clarification":
+                          - direct_answer MUST contain a clarification question to ask the user
+                          - service_name MUST be empty
+                          - service_version MUST be empty
+                          - service_version MUST be empty
+                          - parameters MUST be empty
+
+                        Important:
+                        - Do NOT explain your reasoning.
+                        - Do NOT include markdown.
+                        - Do NOT output anything other than the JSON object.
+
+                """;
+        prompt = prompt.replace("${servicesInfo}", servicesInfo);
+        prompt = prompt.replace("${userQuery}", userQuery);
+        return prompt;
     }
     
     /**
      * Generate the system prompt with service information and conversation history context.
      * This enhanced prompt includes conversation history to provide better context for multi-turn conversations.
      */
-    private String generateSystemPromptWithHistory(String servicesInfo, String language, String userQuery,
-                                                   List<Map<String, String>> conversationHistory) {
-        // Build conversation history context
+    private String generateSystemPromptWithHistory(List<Map<String, String>> conversationHistory) {
+        // Build structured history context in the required format
         StringBuilder historyContext = new StringBuilder();
+        
         if (conversationHistory != null && !conversationHistory.isEmpty()) {
-            historyContext.append("Previous conversation history (most recent first):\n");
-            // Show recent history (last 5 exchanges for context)
-            int startIdx = Math.max(0, conversationHistory.size() - 10); // Show up to 10 messages (5 exchanges)
-            for (int i = startIdx; i < conversationHistory.size(); i++) {
-                Map<String, String> msg = conversationHistory.get(i);
+            // Extract structured information from conversation history
+            List<String> confirmedFacts = new ArrayList<>();
+            List<String> openContext = new ArrayList<>();
+            String currentStatus = "No action has been executed yet.";
+            
+            // Analyze conversation history to extract structured information
+            for (Map<String, String> msg : conversationHistory) {
                 String role = msg.get("role");
                 String content = msg.get("content");
-                // Truncate long messages for readability
-                String displayContent = content.length() > 200 ? content.substring(0, 200) + "..." : content;
-                historyContext.append(String.format("- %s: %s\n", role.equals("user") ? "User" : "Assistant", displayContent));
+                
+                if ("user".equals(role)) {
+                    // Extract potential facts from user messages
+                    extractInformationFromUserMessage(content, confirmedFacts, openContext);
+                } else if ("assistant".equals(role)) {
+                    // Extract status from assistant responses
+                    if (content.contains("executed") || content.contains("query") || content.contains("result")) {
+                        currentStatus = "Previous action has been executed. Check the response for details.";
+                    }
+                }
             }
-            historyContext.append("\n");
+            
+            // Build the structured history context
+            historyContext.append("Conversation history context (structured format):\n\n");
+            
+            // Confirmed facts section
+            if (!confirmedFacts.isEmpty()) {
+                historyContext.append("Confirmed facts:\n");
+                for (String fact : confirmedFacts) {
+                    historyContext.append("- ").append(fact).append("\n");
+                }
+                historyContext.append("\n");
+            } else {
+                historyContext.append("Confirmed facts: None confirmed yet.\n\n");
+            }
+            
+            // Open context section
+            if (!openContext.isEmpty()) {
+                historyContext.append("Open context:\n");
+                for (String context : openContext) {
+                    historyContext.append("- ").append(context).append("\n");
+                }
+                historyContext.append("\n");
+            } else {
+                historyContext.append("Open context: No open context identified.\n\n");
+            }
+            
+            // Status section
+            historyContext.append("Current status: ").append(currentStatus).append("\n\n");
+            
         } else {
-            historyContext.append("No previous conversation history.\n\n");
+            historyContext.append("Conversation history context (structured format):\n\n");
+            historyContext.append("Confirmed facts: No previous conversation.\n\n");
+            historyContext.append("Open context: No open context.\n\n");
+            historyContext.append("Current status: New conversation started.\n\n");
+        }
+
+        String prompt = """
+            You are a service routing decision engine.
+            
+            Your responsibility is to decide whether to:
+            - call a service,
+            - ask the user for clarification,
+            - or answer directly.
+            
+            You must follow all rules strictly.
+            
+            Global rules:
+            - You MUST output a single valid JSON object and nothing else.
+            - You MUST NOT explain your reasoning.
+            - You MUST NOT include markdown or extra text.
+            - The output language MUST follow the user's latest input language.
+            - Do NOT mix languages.
+            
+            Decision rules:
+            1. Identify the user's intent.
+            2. Determine whether any available service can accurately fulfill the intent.
+            3. Call a service ONLY if:
+               - the service clearly matches the intent, and
+               - all required parameters can be confidently inferred.
+            4. If required parameters are missing or ambiguous, request clarification.
+            5. For greetings, small talk, or general knowledge, answer directly.
+            
+            ────────────────────
+            CONVERSATION HISTORY CONTEXT (READ-ONLY):
+            The following information is provided in a structured format for context.
+            Use it to understand what has been discussed and what needs to be done.
+            
+            ${historyContext}
+            ────────────────────
+            
+            Current task:
+            Based on the user's latest query and the available services,
+            make a decision and produce the JSON output.
+            
+            Important: When analyzing the conversation history context:
+            - "Confirmed facts" are things that have been explicitly stated or agreed upon
+            - "Open context" represents user preferences or intentions that haven't been acted upon
+            - "Current status" indicates whether previous actions have been executed
+            
+            Use this structured context to make better decisions about whether to:
+            - Use confirmed facts as parameters for service calls
+            - Address open context in your response
+            - Check current status to avoid repeating completed actions
+            """;
+        prompt = prompt.replace("${historyContext}", historyContext);
+        return prompt;
+    }
+    
+    /**
+     * Extract structured information from user messages.
+     * This is a simplified implementation that should be enhanced based on actual use cases.
+     */
+    private void extractInformationFromUserMessage(String content, List<String> confirmedFacts, List<String> openContext) {
+        // Simple pattern matching for demonstration
+        // In a real implementation, this would use NLP or more sophisticated parsing
+        
+        // Convert to lowercase for case-insensitive matching
+        String lowerContent = content.toLowerCase();
+        
+        // Look for table names - improved pattern matching
+        // Pattern: "from the X table" or "from X table" or "table X"
+        if (lowerContent.matches(".*from\\s+(?:the\\s+)?(\\w+)\\s+table.*")) {
+            String tableMatch = content.replaceAll("(?i).*from\\s+(?:the\\s+)?(\\w+)\\s+table.*", "$1");
+            if (tableMatch.length() > 1 && !tableMatch.equalsIgnoreCase("the")) {
+                confirmedFacts.add("Table name: " + tableMatch);
+            }
+        } else if (lowerContent.matches(".*table\\s+(\\w+).*")) {
+            String tableMatch = content.replaceAll("(?i).*table\\s+(\\w+).*", "$1");
+            if (tableMatch.length() > 1) {
+                confirmedFacts.add("Table name: " + tableMatch);
+            }
         }
         
-        return String.format(
-            "You are an intelligent service routing decision-maker with conversation history awareness. " +
-            "You are having a multi-turn conversation with the user. Consider the conversation history when making decisions.\n\n" +
-            "Available service information:\n" +
-            "%s\n" +
-            "Answer language: %s\n" +
-            "%s" + // Conversation history context
-            "Current user query: \"%s\"\n\n" +
-            "Analysis steps:\n" +
-            "1. Review the conversation history to understand the context and user's intent.\n" +
-            "2. Analyze the current user query in the context of the conversation history.\n" +
-            "3. Determine if there is a service that can meet this need, considering the conversation context.\n" +
-            "4. If a service needs to be called, which service? What are the parameters?\n" +
-            "5. If no service needs to be called, provide a direct answer that continues the conversation naturally.\n" +
-            "6. If information is insufficient, ask clarifying questions that reference previous conversation context.\n\n" +
-            "Please return the decision result in JSON format:\n" +
-            "{\n" +
-            "\t\"decision\": \"call_service\" | \"direct_answer\" | \"need_clarification\",\n" +
-            "\t\"reasoning\": \"Decision reasoning and analysis process, including how conversation history influenced the decision\",\n" +
-            "\t\"service_name\": \"Service name if a service needs to be called\",\n" +
-            "\t\"parameters\": {\"param1\": \"value1\", ...},\n" +
-            "\t\"confidence\": Confidence level between 0.0 and 1.0,\n" +
-            "\t\"direct_answer\": \"The answer content if given directly\",\n" +
-            "\t\"clarification_question\": \"Question to ask if more information is needed\"\n" +
-            "}\n\n" +
-            "Important considerations for multi-turn conversations:\n" +
-            "- Maintain consistency with previous responses.\n" +
-            "- Reference relevant information from conversation history when appropriate.\n" +
-            "- If the user is continuing a previous topic, use the context to provide better responses.\n" +
-            "- For follow-up questions, understand what was discussed earlier.\n" +
-            "- The service should be invoked only when it can accurately provide the information the user needs.\n" +
-            "- For greetings, small talk, and general knowledge questions, answer directly.\n" +
-            "- If information is insufficient to determine the answer, request clarification from the user.\n" +
-            "- Answer strictly according to the language requirements in the prompt.",
-            servicesInfo, language, historyContext.toString(), userQuery
-        );
-    }
-    
-    /**
-     * Detect language from user query (simplified detection).
-     */
-    private String detectLanguage(String userQuery) {
-        // Simple detection: if contains Chinese characters, use Chinese, otherwise English
-        for (char c : userQuery.toCharArray()) {
-            if (Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN) {
-                return "zh-CN";
+        // Look for row limits - improved pattern matching
+        // Pattern: "last X" or "limit X" or "show X" or "get X"
+        if (lowerContent.matches(".*last\\s+(\\d+).*")) {
+            String limitMatch = content.replaceAll("(?i).*last\\s+(\\d+).*", "$1");
+            confirmedFacts.add("Row limit: " + limitMatch);
+        } else if (lowerContent.matches(".*limit\\s+(\\d+).*")) {
+            String limitMatch = content.replaceAll("(?i).*limit\\s+(\\d+).*", "$1");
+            confirmedFacts.add("Row limit: " + limitMatch);
+        } else if (lowerContent.matches(".*show\\s+(\\d+).*")) {
+            String limitMatch = content.replaceAll("(?i).*show\\s+(\\d+).*", "$1");
+            confirmedFacts.add("Row limit: " + limitMatch);
+        } else if (lowerContent.matches(".*get\\s+(\\d+).*")) {
+            String limitMatch = content.replaceAll("(?i).*get\\s+(\\d+).*", "$1");
+            confirmedFacts.add("Row limit: " + limitMatch);
+        }
+        
+        // Look for ordering preferences
+        if (lowerContent.matches(".*order.*by.*(desc|descending).*")) {
+            openContext.add("The user wants the result ordered by time descending");
+        } else if (lowerContent.matches(".*order.*by.*(asc|ascending).*")) {
+            openContext.add("The user wants the result ordered by time ascending");
+        } else if (lowerContent.contains("descending") || lowerContent.contains("latest") ||
+                   lowerContent.contains("recent") || lowerContent.contains("newest")) {
+            openContext.add("The user wants the result ordered by time descending");
+        } else if (lowerContent.contains("ascending") || lowerContent.contains("oldest")) {
+            openContext.add("The user wants the result ordered by time ascending");
+        }
+        
+        // Look for general preferences
+        if (lowerContent.contains("want") && lowerContent.contains("result")) {
+            openContext.add("The user wants to see results");
+        }
+        
+        // If no specific patterns matched, add a generic context
+        if (openContext.isEmpty() && content.length() > 10) {
+            // Extract key phrases for context
+            String[] words = content.split("\\s+");
+            if (words.length > 3) {
+                String intent = String.join(" ", Arrays.copyOfRange(words, 0, Math.min(5, words.length)));
+                openContext.add("User intent: " + intent + (words.length > 5 ? "..." : ""));
+            } else {
+                openContext.add("User intent: " + content);
             }
         }
-        return "en";
+        
+        // Remove duplicates
+        Set<String> factsSet = new LinkedHashSet<>(confirmedFacts);
+        confirmedFacts.clear();
+        confirmedFacts.addAll(factsSet);
+        
+        Set<String> contextSet = new LinkedHashSet<>(openContext);
+        openContext.clear();
+        openContext.addAll(contextSet);
     }
     
     /**
-     * Call LLM API based on service type with conversation history.
-     * This method builds a complete message history including system prompt, conversation history, and current user message.
+     * 根据会话历史来调用大模型服务
      */
     private String callLlmApiWithHistory(String service, String host, String port, String model,
                                          String userMessage, List<Map<String, String>> conversationHistory)
                                          throws IOException, InterruptedException {
-        // Default implementation for OpenAI-compatible APIs
-        // Support both "local" and "localhost" as service types
-        if ("openai".equalsIgnoreCase(service) || "local".equalsIgnoreCase(service) || "localhost".equalsIgnoreCase(service)) {
+        // LLM实现, 当前只支持ollama
+        if ("ollama".equalsIgnoreCase(service)) {
             // Construct URL
             String url = "http://" + host + ":" + port + "/v1/chat/completions";
             
             // Generate services info and system prompt
-            String servicesInfo = generateServicesInfo();
-            String language = detectLanguage(userMessage);
-            String systemPrompt = generateSystemPromptWithHistory(servicesInfo, language, userMessage, conversationHistory);
+            String systemPrompt = generateSystemPromptWithHistory(conversationHistory);
             
             // Build messages list with system prompt, conversation history, and current user message
             List<Map<String, String>> messages = new ArrayList<>();
@@ -1859,28 +2117,34 @@ public class McpServer {
     }
     
     /**
-     * Call LLM API based on service type.
-     * This is a simplified implementation that should be extended based on actual LLM API requirements.
+     * 调用大模型服务（第一次调用，用户历史不存在时）
      */
-    private String callLlmApi(String service, String host, String port, String model, String userMessage) throws IOException, InterruptedException {
-        // Default implementation for OpenAI-compatible APIs
-        // Support both "local" and "localhost" as service types
-        if ("openai".equalsIgnoreCase(service) || "local".equalsIgnoreCase(service) || "localhost".equalsIgnoreCase(service)) {
+    private String callLlmApi(String service, String host, String port, String model,
+                              String userMessage) throws IOException, InterruptedException {
+        // LLM实现, 当前只支持ollama
+        if ("ollama".equalsIgnoreCase(service)) {
             // Construct URL
             String url = "http://" + host + ":" + port + "/v1/chat/completions";
             
-            // Generate services info and system prompt
-            String servicesInfo = generateServicesInfo();
-            String language = detectLanguage(userMessage);
-            String systemPrompt = generateSystemPrompt(servicesInfo, language, userMessage);
+            // Generate services info
+            String servicesInfo = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(generateServiceDefinitionsJsonArray());
+
+            // Generate system prompt using generateSystemPrompt method
+            String systemPrompt = generateSystemPrompt(servicesInfo, userMessage);
+
+            // Build messages list with system prompt and current user message
+            List<Map<String, String>> messages = new ArrayList<>();
             
-            // Prepare request body with system prompt and user message
+            // Add system prompt
+            messages.add(Map.of("role", "system", "content", systemPrompt));
+            
+            // Add current user message
+            messages.add(Map.of("role", "user", "content", userMessage));
+            
+            // Prepare request body
             Map<String, Object> requestBody = new HashMap<>();
             requestBody.put("model", model);
-            requestBody.put("messages", List.of(
-                Map.of("role", "system", "content", systemPrompt),
-                Map.of("role", "user", "content", userMessage)
-            ));
+            requestBody.put("messages", messages);
             requestBody.put("max_tokens", 2000); // Increased for longer responses
             requestBody.put("temperature", 0.3); // Lower temperature for more deterministic routing decisions
             
@@ -1914,7 +2178,113 @@ public class McpServer {
             return "LLM service '" + service + "' is configured but not yet implemented. User message: " + userMessage;
         }
     }
-
+    
+    /**
+     * 调用指定的API服务
+     * @param serviceName 服务名称
+     * @param parameters 服务参数
+     * @return 服务调用结果
+     */
+    private String callServiceApi(String serviceName, String serviceVersion, String serviceMethod,
+                                  Map<String, Object> parameters) throws IOException, InterruptedException {
+        // 构建基础API URL: http://<bindHost>:<portX>/api/<serviceVersion>/<serviceName>
+        String baseUrl = "http://" + bindHost + ":" + portX + "/api/" + serviceVersion + "/" + serviceName;
+        
+        logger.trace("[SERVER][AI CHAT    ] Calling service API: {} with method: {} and parameters: {}",
+                     baseUrl, serviceMethod, parameters);
+        
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request;
+        
+        // 根据serviceMethod决定请求方式
+        if ("GET".equalsIgnoreCase(serviceMethod)) {
+            // GET请求：参数作为路径的一部分
+            String urlWithParams = buildUrlWithParameters(baseUrl, parameters);
+            request = HttpRequest.newBuilder()
+                .uri(URI.create(urlWithParams))
+                .header("Content-Type", "application/json")
+                .GET()
+                .build();
+        } else {
+            // 默认使用POST请求：参数作为请求体
+            // 准备请求体
+            Map<String, Object> requestBody = new HashMap<>();
+            requestBody.put("service", serviceName);
+            requestBody.put("version", serviceVersion);
+            requestBody.put("parameters", parameters);
+            requestBody.put("timestamp", System.currentTimeMillis());
+            
+            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            
+            request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBodyJson))
+                .build();
+        }
+        
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        
+        if (response.statusCode() == 200) {
+            // 尝试解析响应为JSON
+            try {
+                JsonNode responseJson = mapper.readTree(response.body());
+                // 如果响应包含"result"字段，返回该字段的值
+                if (responseJson.has("result")) {
+                    return responseJson.get("result").asText();
+                }
+                // 否则返回整个响应体
+                return response.body();
+            } catch (Exception e) {
+                // 如果解析失败，返回原始响应
+                logger.warn("[SERVER][AI CHAT    ] Failed to parse service API response as JSON: {}", e.getMessage());
+                return response.body();
+            }
+        } else {
+            logger.error("[SERVER][AI CHAT    ] Service API [{}] request failed with status: {}, body: {}",
+                    baseUrl, response.statusCode(), response.body());
+            throw new IOException("Service API request failed with status: " + response.statusCode() + ", body: " + response.body());
+        }
+    }
+    
+    /**
+     * 为GET请求构建包含参数的URL
+     * @param baseUrl 基础URL
+     * @param parameters 参数映射
+     * @return 包含参数的完整URL
+     */
+    private String buildUrlWithParameters(String baseUrl, Map<String, Object> parameters) {
+        if (parameters == null || parameters.isEmpty()) {
+            return baseUrl;
+        }
+        
+        StringBuilder urlBuilder = new StringBuilder(baseUrl);
+        
+        // 检查URL是否已经包含查询参数
+        boolean hasQuery = baseUrl.contains("?");
+        
+        for (Map.Entry<String, Object> entry : parameters.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            
+            if (value != null) {
+                if (!hasQuery) {
+                    urlBuilder.append("?");
+                    hasQuery = true;
+                } else {
+                    urlBuilder.append("&");
+                }
+                
+                // URL编码参数
+                String encodedKey = java.net.URLEncoder.encode(key, java.nio.charset.StandardCharsets.UTF_8);
+                String encodedValue = java.net.URLEncoder.encode(value.toString(), java.nio.charset.StandardCharsets.UTF_8);
+                urlBuilder.append(encodedKey).append("=").append(encodedValue);
+            }
+        }
+        
+        return urlBuilder.toString();
+    }
+    
     public void shutdown() {
         executor.shutdown();
         // Clean up expired sessions
@@ -1937,13 +2307,13 @@ public class McpServer {
     }
     
     /**
-     * Get or create a conversation session for the given session ID.
+     * 创建新的用户会话
      */
     private ConversationSession getOrCreateSession(String sessionId) {
         return conversationSessions.compute(sessionId, (key, existing) -> {
             if (existing == null || System.currentTimeMillis() - existing.getLastActivityTime() > SESSION_TIMEOUT_MS) {
-                logger.debug("[MCP] Creating new conversation session: {}", sessionId);
-                return new ConversationSession(sessionId);
+                logger.debug("[SERVER][AI CHAT    ] Creating new conversation session: {}", sessionId);
+                return new ConversationSession();
             }
             existing.updateActivityTime();
             return existing;
@@ -1951,17 +2321,17 @@ public class McpServer {
     }
     
     /**
-     * Add a message to the conversation history.
+     * 记录消息的回答历史
      */
     private void addMessageToHistory(String sessionId, String role, String content) {
         ConversationSession session = getOrCreateSession(sessionId);
         session.addMessage(role, content);
-        logger.debug("[MCP] Added message to session {}: {}: {}", sessionId, role,
+        logger.trace("[SERVER][AI CHAT    ] Added message to session {}: {}: {}", sessionId, role,
                      content.length() > 50 ? content.substring(0, 50) + "..." : content);
     }
     
     /**
-     * Get conversation history for a session.
+     * 查询用户会话历史
      */
     private List<Map<String, String>> getConversationHistory(String sessionId) {
         ConversationSession session = conversationSessions.get(sessionId);
@@ -1972,11 +2342,274 @@ public class McpServer {
     }
     
     /**
-     * Clear conversation history for a session.
+     * 清空用户会话历史
      */
     private void clearConversationHistory(String sessionId) {
         conversationSessions.remove(sessionId);
-        logger.debug("[MCP] Cleared conversation history for session: {}", sessionId);
+        logger.trace("[SERVER][AI CHAT    ] Cleared conversation history for session: {}", sessionId);
+    }
+    
+    /**
+     * 总结会话历史
+     * 返回新的历史总结信息
+     */
+    private String summarizeConversationHistory(String sessionId, String latestUserInput, String latestAssistantResponse) throws Exception {
+        ConversationSession session = conversationSessions.get(sessionId);
+        String previousHistoryContext = session.getSummarizedHistory();
+        if (previousHistoryContext == null || previousHistoryContext.trim().isEmpty()) {
+            previousHistoryContext = "No previous history context.";
+        }
+
+        // 构建总结prompt
+        String prompt = """
+                You are a conversation state summarization engine.
+        
+                Your task is to update the conversation history context based on:
+                1. The previous history context
+                2. The latest user input
+                3. The latest assistant response
+        
+                The goal is to produce a concise, factual, and structured history context
+                that can be used safely in future decision-making.
+        
+                ────────────────────
+                Previous history context:
+                ${previousHistoryContext}
+                ────────────────────
+        
+                Latest user input:
+                "${latestUserInput}"
+        
+                Latest assistant response:
+                ${latestAssistantResponse}
+        
+                ────────────────────
+                Rules (CRITICAL):
+                - The history context represents FACTS and STATE, not dialogue.
+                - ONLY include information that is explicitly stated or clearly confirmed.
+                - DO NOT infer or assume execution unless it is explicitly stated as completed.
+                - DO NOT describe intentions, plans, or future actions unless they are still pending.
+                - DO NOT invent results, parameters, or outcomes.
+                - If execution failed, was cancelled, or is unclear, state it explicitly.
+                - If information is ambiguous, omit it rather than guessing.
+        
+                Formatting rules:
+                - Use clear sections such as:
+                  - Confirmed facts
+                  - Completed actions
+                  - Last result summary
+                  - Open context
+                  - Current state
+                - Omit empty sections.
+                - Be concise and avoid repetition.
+                - Do NOT include timestamps, IDs, or conversational phrasing.
+        
+                Output rules:
+                - Output ONLY the updated history context.
+                - Do NOT include explanations, markdown, or extra text.
+                """
+            .replace("${previousHistoryContext}", previousHistoryContext)
+            .replace("${latestUserInput}", latestUserInput)
+            .replace("${latestAssistantResponse}", latestAssistantResponse);
+
+        // 解析大模型服务器配置
+        String[] parts = this.mcpLlmServer.split(":", 4);
+        String service = parts[0];
+        String host = parts[1];
+        String port = parts[2];
+        String model = parts[3];
+
+        if ("ollama".equalsIgnoreCase(service)) {
+            String url = "http://" + host + ":" + port + "/v1/chat/completions";
+
+            // 构建请求
+            List<Map<String, String>> messages = new ArrayList<>();
+            messages.add(Map.of("role", "system", "content", "You are a conversation state summarization engine. Follow the user's instructions precisely."));
+            messages.add(Map.of("role", "user", "content", prompt));
+
+            Map<String, Object> requestBody = new HashMap<>();
+            requestBody.put("model", model);
+            requestBody.put("messages", messages);
+            requestBody.put("max_tokens", 1000);
+            requestBody.put("temperature", 0.1); // 低温度以获得更确定性的总结
+
+            String requestBodyJson = mapper.writeValueAsString(requestBody);
+
+            // 发送HTTP请求
+            HttpClient client = HttpClient.newHttpClient();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(requestBodyJson))
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() == 200) {
+                JsonNode responseJson = mapper.readTree(response.body());
+                JsonNode choices = responseJson.get("choices");
+                if (choices != null && choices.isArray() && !choices.isEmpty()) {
+                    JsonNode message = choices.get(0).get("message");
+                    if (message != null && message.has("content")) {
+                        String content = message.get("content").asText();
+                        content = content.trim();
+                        return content;
+                    }
+                }
+                throw new IOException("[SERVER][AI CHAT    ] Summarization API request failed. unexpected message: " + response.body());
+            } else {
+                throw new IOException("[SERVER][AI CHAT    ] Summarization API request failed with status: " + response.statusCode());
+            }
+        }
+        return previousHistoryContext;
+    }
+    
+    /**
+     * 启动心跳调度（如果需要）
+     */
+    private void startHeartbeatIfNeeded() {
+        if (heartbeatStarted.compareAndSet(false, true)) {
+            heartbeatExecutor.scheduleAtFixedRate(this::sendHeartbeat, 10, 10, TimeUnit.SECONDS);
+            logger.trace("[SERVER][AI CHAT    ] WebSocket heartbeat started (interval 10s)");
+        }
+    }
+    
+    /**
+     * 发送心跳ping到所有活动连接
+     */
+    private void sendHeartbeat() {
+        Iterator<Map.Entry<io.javalin.websocket.WsContext, Long>> it = activeChatConnections.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<io.javalin.websocket.WsContext, Long> entry = it.next();
+            io.javalin.websocket.WsContext ctx = entry.getKey();
+            try {
+                ctx.sendPing();
+            } catch (Exception e) {
+                // 发送失败，连接可能已关闭，从映射中移除
+                it.remove();
+            }
+        }
+    }
+    
+    /**
+     * 检查是否为连接中断异常
+     */
+    private boolean isConnectionInterruption(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        // 检查异常类型是否为常见的连接中断异常
+        if (error instanceof java.nio.channels.ClosedChannelException || error instanceof java.io.EOFException) {
+            return true;
+        }
+        // 检查 SocketException 且消息包含 closed 或 reset
+        if (error instanceof java.net.SocketException) {
+            String msg = error.getMessage();
+            if (msg != null) {
+                msg = msg.toLowerCase();
+                if (msg.contains("closed") || msg.contains("reset") || msg.contains("broken pipe")) {
+                    return true;
+                }
+            }
+        }
+        String msg = error.getMessage();
+        if (msg == null) {
+            return false;
+        }
+        msg = msg.toLowerCase();
+        return  msg.contains("connection reset") ||
+                msg.contains("closed") ||
+                msg.contains("interrupted") ||
+                msg.contains("broken pipe") ||
+                msg.contains("connection abort") ||
+                msg.contains("stream closed") ||
+                msg.contains("connection idle timeout") ;
+    }
+
+    /**
+     * 将服务执行结果转换为自然语言响应
+     * @param userQuery 用户的原始查询
+     * @param serviceResult 服务执行结果（JSON格式）
+     * @return 自然语言响应
+     */
+    private String summarizeServiceResult(String userQuery, String serviceResult) throws IOException, InterruptedException {
+        // 解析大模型服务器配置
+        String[] parts = this.mcpLlmServer.split(":", 4);
+        String service = parts[0];
+        String host = parts[1];
+        String port = parts[2];
+        String model = parts[3];
+
+        // 如果不支持的服务，返回原始结果
+        if ("ollama".equalsIgnoreCase(service)) {
+            String url = "http://" + host + ":" + port + "/v1/chat/completions";
+            
+            // 构建提示词
+            String prompt = """
+                    You are a response generator.
+
+                    Your task is to convert structured service execution results into a natural language response for the end user.
+
+                    User query:
+                    "${userQuery}"
+
+                    Service execution result (JSON):
+                    ${serviceResult}
+
+                    Rules:
+                    - Use ONLY the information explicitly present in the provided result data.
+                    - Do NOT add, infer, or assume any information that is not in the data.
+                    - If the dataset is empty, clearly state that no results were found.
+                    - If multiple rows exist, summarize them clearly.
+                    - The response must be concise, clear, and user-friendly.
+                    - Respond in the same language as the user's original query.
+                    """
+                .replace("${userQuery}", userQuery)
+                .replace("${serviceResult}", serviceResult);
+            
+            // 构建请求消息
+            List<Map<String, String>> messages = new ArrayList<>();
+            messages.add(Map.of("role", "system", "content", "You are a response generator. Convert structured service execution results into natural language responses."));
+            messages.add(Map.of("role", "user", "content", prompt));
+            
+            Map<String, Object> requestBody = new HashMap<>();
+            requestBody.put("model", model);
+            requestBody.put("messages", messages);
+            requestBody.put("max_tokens", 2000);
+            requestBody.put("temperature", 0.3);
+            
+            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            
+            // 发送HTTP请求
+            HttpClient client = HttpClient.newHttpClient();
+            HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBodyJson))
+                .build();
+            
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            // 如果API调用失败，返回原始结果
+            if (response.statusCode() == 200) {
+                JsonNode responseJson = mapper.readTree(response.body());
+                JsonNode choices = responseJson.get("choices");
+                if (choices != null && choices.isArray() && !choices.isEmpty()) {
+                    JsonNode message = choices.get(0).get("message");
+                    if (message != null && message.has("content")) {
+                        String content = message.get("content").asText();
+                        content = content.trim();
+                        return content;
+                    }
+                }
+                logger.warn("[SERVER][AI CHAT    ] Failed to extract content from LLM response for service result summarization");
+            } else {
+                logger.error("[SERVER][AI CHAT    ] Service result summarization API request failed with status: {}, body: {}",
+                    response.statusCode(), response.body());
+            }
+        } else {
+            logger.warn("[SERVER][AI CHAT    ] LLM service '{}' is not supported for service result summarization", service);
+        }
+        return serviceResult; // 如果无法提取内容，返回原始结果
     }
 
     private record Tool(String name, String description, JsonNode inputSchema,
@@ -1987,27 +2620,38 @@ public class McpServer {
                             String category) {
     }
 
-    private record Service(String name, String description, String category, List<String> capabilities,
-                           List<String> useCases, List<ServiceParameter> parameters, List<ServiceExample> examples) {
-    }
+    private record Service(
+            String name,
+            String version,
+            String method,
+            String description,
+            String category,
+            List<String> capabilities,
+            List<String> useCases,
+            List<ServiceParameter> parameters,
+            List<ServiceExample> examples
+    ) {}
 
-    private record ServiceParameter(String name, String type, boolean required, String description) {
-    }
+    public record ServiceParameter(
+            String name,
+            String type,
+            boolean required,
+            String description
+    ) {}
 
-    private record ServiceExample(String userQuery, Map<String, Object> parameters) {
-    }
+    public record ServiceExample(String userQuery, Map<String, Object> parameters) {}
     
     /**
      * Represents a conversation session with message history.
      */
     private static class ConversationSession {
-        private final String sessionId;
         private final List<Map<String, String>> messages;
+        private String summarizedHistory;
         private long lastActivityTime;
         
-        public ConversationSession(String sessionId) {
-            this.sessionId = sessionId;
+        public ConversationSession() {
             this.messages = new ArrayList<>();
+            this.summarizedHistory = "";
             this.lastActivityTime = System.currentTimeMillis();
         }
         
@@ -2024,16 +2668,21 @@ public class McpServer {
             return new ArrayList<>(messages); // Return a copy
         }
         
+        public String getSummarizedHistory() {
+            return summarizedHistory;
+        }
+        
+        public void setSummarizedHistory(String summarizedHistory) {
+            this.summarizedHistory = summarizedHistory;
+            updateActivityTime();
+        }
+        
         public void updateActivityTime() {
             this.lastActivityTime = System.currentTimeMillis();
         }
         
         public long getLastActivityTime() {
             return lastActivityTime;
-        }
-        
-        public String getSessionId() {
-            return sessionId;
         }
     }
 }

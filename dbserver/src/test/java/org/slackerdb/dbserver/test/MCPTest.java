@@ -13,12 +13,10 @@ import java.net.http.HttpResponse;
 import java.util.Map;
 import java.util.TimeZone;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Integration tests for SimpleMcpServer MCP endpoints.
@@ -34,7 +32,7 @@ public class MCPTest {
     static DBInstance dbInstance ;
 
     @BeforeAll
-    static void initAll() throws ServerException {
+    static void initAll() throws Exception {
         // 强制使用UTC时区，以避免时区问题在PG和后端数据库中不一致的行为
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
 
@@ -57,6 +55,112 @@ public class MCPTest {
 
         assert dbInstance.instanceState.equalsIgnoreCase("RUNNING");
         System.out.println("TEST:: Server started successful ...");
+
+        // 注册测试所需的工具、资源和服务
+        // 服务器启动时不会带有任何示例，所有需要用到的tool、resource均需要在测试准备的时候通过registertool、registerresource等添加
+        registerTestTools();
+        registerTestResources();
+        registerTestServices();
+    }
+
+    private static void registerTestTools() throws Exception {
+        // Register echo tool
+        Map<String, Object> echoTool = Map.of(
+            "name", "echo",
+            "description", "Echo back the input text",
+            "inputSchema", Map.of(
+                "type", "object",
+                "properties", Map.of(
+                    "text", Map.of(
+                        "type", "string",
+                        "description", "The text to echo back"
+                    )
+                ),
+                "required", java.util.List.of("text")
+            ),
+            "category", "utility"
+        );
+        
+        String requestBody = mapper.writeValueAsString(echoTool);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/registerMCPTool"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+        
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        
+        JsonNode resp = mapper.readTree(response.body());
+        assertEquals(0, resp.get("retCode").asInt());
+        assertEquals("Tool registered successfully", resp.get("retMsg").asText());
+        
+        System.out.println("TEST:: Registered echo tool");
+    }
+    
+    private static void registerTestResources() throws Exception {
+        // Register example.txt resource
+        Map<String, Object> exampleResource = Map.of(
+            "uri", "file:///example.txt",
+            "name", "Example File",
+            "description", "A simple text file for demonstration",
+            "mimeType", "text/plain",
+            "contents", "Hello, MCP!",
+            "category", "example"
+        );
+        
+        String requestBody = mapper.writeValueAsString(exampleResource);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/registerMCPResource"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+        
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        
+        JsonNode resp = mapper.readTree(response.body());
+        assertEquals(0, resp.get("retCode").asInt());
+        assertEquals("Resource registered successfully", resp.get("retMsg").asText());
+        
+        System.out.println("TEST:: Registered example.txt resource");
+    }
+    
+    private static void registerTestServices() throws Exception {
+        // Register query_inventory service
+        Map<String, Object> queryInventoryService = Map.of(
+            "name", "query_inventory",
+            "version", "1.0",
+            "method", "GET",
+            "description", "查询仓库库存水平，可以按仓库ID和产品ID过滤",
+            "category", "database",
+            "capabilities", java.util.List.of("query", "filter", "aggregate", "report"),
+            "use_cases", java.util.List.of("inventory_check", "stock_analysis", "reorder_planning"),
+            "parameters", java.util.List.of(
+                Map.of("name", "warehouse_id", "type", "string", "required", false, "description", "仓库ID"),
+                Map.of("name", "product_id", "type", "string", "required", false, "description", "产品ID")
+            ),
+            "examples", java.util.List.of(
+                Map.of("user_query", "查看仓库A的库存", "parameters", Map.of("warehouse_id", "A")),
+                Map.of("user_query", "查看产品P123在所有仓库的库存", "parameters", Map.of("product_id", "P123"))
+            )
+        );
+        
+        String requestBody = mapper.writeValueAsString(queryInventoryService);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+        
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        
+        JsonNode resp = mapper.readTree(response.body());
+        assertEquals(0, resp.get("retCode").asInt());
+        assertEquals("Service registered successfully", resp.get("retMsg").asText());
+        
+        System.out.println("TEST:: Registered query_inventory service");
     }
 
     @AfterAll
@@ -130,7 +234,17 @@ public class MCPTest {
         assertEquals(2, resp.get("id").asInt());
         assertTrue(resp.has("result"));
         JsonNode result = resp.get("result");
-        assertEquals("Hello MCP", result.get("echo").asText());
+        
+        // 默认工具处理程序返回格式: {"status":"registered","tool":"echo","arguments":{"text":"Hello MCP"}}
+        // 检查是否包含预期的结构
+        assertTrue(result.has("status"));
+        assertEquals("registered", result.get("status").asText());
+        assertTrue(result.has("tool"));
+        assertEquals("echo", result.get("tool").asText());
+        assertTrue(result.has("arguments"));
+        JsonNode arguments = result.get("arguments");
+        assertTrue(arguments.has("text"));
+        assertEquals("Hello MCP", arguments.get("text").asText());
     }
 
     @Test
@@ -305,15 +419,17 @@ public class MCPTest {
     void testRegisterMCPService() throws Exception {
         // Register a new service via HTTP API
         Map<String, Object> serviceDef = Map.of(
-            "name", "test_service",
-            "description", "A test service for unit testing",
-            "category", "test",
-            "capabilities", java.util.List.of("test capability 1", "test capability 2"),
-            "use_cases", java.util.List.of("test use case 1", "test use case 2"),
-            "parameters", java.util.List.of(
-                Map.of("name", "param1", "type", "string", "required", true, "description", "First parameter"),
-                Map.of("name", "param2", "type", "number", "required", false, "description", "Second parameter")
-            ),
+                "name", "test_service",
+                "version", "1.0",
+                "method", "GET",
+                "description", "A test service for unit testing",
+                "category", "test",
+                "capabilities", java.util.List.of("test capability 1", "test capability 2"),
+                "use_cases", java.util.List.of("test use case 1", "test use case 2"),
+                "parameters", java.util.List.of(
+                        Map.of("name", "param1", "type", "string", "required", true, "description", "First parameter"),
+                        Map.of("name", "param2", "type", "number", "required", false, "description", "Second parameter")
+                ),
             "examples", java.util.List.of(
                 Map.of("user_query", "How to use test service?", "parameters", Map.of("param1", "value1"))
             )
@@ -367,13 +483,15 @@ public class MCPTest {
     void testUnregisterMCPService() throws Exception {
         // First register a service
         Map<String, Object> serviceDef = Map.of(
-            "name", "temp_service",
-            "description", "Temporary service for unregister test",
-            "category", "temp",
-            "capabilities", java.util.List.of("temp capability"),
-            "use_cases", java.util.List.of("temp use case"),
-            "parameters", java.util.List.of(),
-            "examples", java.util.List.of()
+                "name", "temp_service",
+                "version", "1.0",
+                "method", "GET",
+                "description", "Temporary service for unregister test",
+                "category", "temp",
+                "capabilities", java.util.List.of("temp capability"),
+                "use_cases", java.util.List.of("temp use case"),
+                "parameters", java.util.List.of(),
+                "examples", java.util.List.of()
         );
 
         String registerBody = mapper.writeValueAsString(serviceDef);
@@ -426,6 +544,6 @@ public class MCPTest {
                 break;
             }
         }
-        assertTrue(!foundTempService, "temp_service should not be found after unregistration");
+        assertFalse(foundTempService, "temp_service should not be found after unregistration");
     }
 }
