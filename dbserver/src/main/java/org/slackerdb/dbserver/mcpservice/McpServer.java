@@ -1195,7 +1195,7 @@ public class McpServer {
                                 {
                                     "type": "connected",
                                     "message": "AI Chat WebSocket connected. Send your messages in JSON format."
-                                }"
+                                }
                             """
                     );
                 });
@@ -1237,7 +1237,7 @@ public class McpServer {
                                         {
                                             "type": "info",
                                             "message": "Conversation history cleaned."
-                                        }"
+                                        }
                                     """
                             );
                         }
@@ -1258,7 +1258,7 @@ public class McpServer {
                                         {
                                             "type": "error",
                                             "message": "Invalid message format. Supported types: 'chat', 'clear_history', 'get_history'"
-                                        }"
+                                        }
                                     """
                             );
                         }
@@ -1270,7 +1270,7 @@ public class McpServer {
                                         {
                                             "type": "error",
                                             "message": "Failed to process message: ${message}"
-                                        }"
+                                        }
                                     """.replace("${message}", e.getMessage())
                             );
                         } catch (Exception ignored) {}
@@ -1635,7 +1635,8 @@ public class McpServer {
                             """
                                 {
                                     "type": "error",
-                                    "message": "Invalid mcp_llm_server configuration format. Expected <service>:<ip>:<port>:<model>"}"
+                                    "message": "Invalid mcp_llm_server configuration format. Expected <service>:<ip>:<port>:<model>"
+                                }
                             """);
                     return;
                 }

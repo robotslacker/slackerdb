@@ -142,7 +142,7 @@ public class CustomerEndToEndTest {
         // 修改默认的db启动端口
         ServerConfiguration serverConfiguration = new ServerConfiguration();
         serverConfiguration.setPort(4309);
-        serverConfiguration.setPortX(0);
+        serverConfiguration.setPortX(43090);
         serverConfiguration.setData("mem");
         serverConfiguration.setLog_level("INFO");
         serverConfiguration.setSqlHistory("OFF");
@@ -468,7 +468,7 @@ public class CustomerEndToEndTest {
 
             assert false;
         }
-        
+
         // 清理资源
         pgConn.close();
         

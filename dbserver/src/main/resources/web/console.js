@@ -2883,6 +2883,12 @@
             };
 
             aiChatWs.onmessage = (event) => {
+                const data = event.data;
+                // Handle heartbeat "pong" response
+                if (data === 'pong' || data === '"pong"') {
+                    // Silently ignore, no need to log
+                    return;
+                }
                 try {
                     const data = JSON.parse(event.data);
                     handleAIChatMessage(data);
