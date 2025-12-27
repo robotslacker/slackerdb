@@ -1,7 +1,8 @@
 package org.slackerdb.dbserver.test;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * Starts an embedded server on a random port before all tests.
  */
 public class MCPTest {
-    private static final ObjectMapper mapper = new ObjectMapper();
     private static final HttpClient client = HttpClient.newHttpClient();
 
     static int dbPort;
@@ -81,7 +81,7 @@ public class MCPTest {
             "category", "utility"
         );
         
-        String requestBody = mapper.writeValueAsString(echoTool);
+        String requestBody = JSON.toJSONString(echoTool);
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPTool"))
                 .header("Content-Type", "application/json")
@@ -91,9 +91,9 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
         
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals(0, resp.get("retCode").asInt());
-        assertEquals("Tool registered successfully", resp.get("retMsg").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals(0, resp.getInteger("retCode"));
+        assertEquals("Tool registered successfully", resp.getString("retMsg"));
         
         System.out.println("TEST:: Registered echo tool");
     }
@@ -109,7 +109,7 @@ public class MCPTest {
             "category", "example"
         );
         
-        String requestBody = mapper.writeValueAsString(exampleResource);
+        String requestBody = JSON.toJSONString(exampleResource);
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPResource"))
                 .header("Content-Type", "application/json")
@@ -119,9 +119,9 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
         
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals(0, resp.get("retCode").asInt());
-        assertEquals("Resource registered successfully", resp.get("retMsg").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals(0, resp.getInteger("retCode"));
+        assertEquals("Resource registered successfully", resp.getString("retMsg"));
         
         System.out.println("TEST:: Registered example.txt resource");
     }
@@ -129,12 +129,13 @@ public class MCPTest {
     private static void registerTestServices() throws Exception {
         // Register query_inventory service
         Map<String, Object> queryInventoryService = Map.of(
-            "name", "query_inventory",
-            "version", "1.0",
-            "method", "GET",
-            "description", "查询仓库库存水平，可以按仓库ID和产品ID过滤",
-            "category", "database",
-            "capabilities", java.util.List.of("query", "filter", "aggregate", "report"),
+                "name", "query_inventory",
+                "apiName", "query_inventory",
+                "version", "1.0",
+                "method", "GET",
+                "description", "查询仓库库存水平，可以按仓库ID和产品ID过滤",
+                "category", "database",
+                "capabilities", java.util.List.of("query", "filter", "aggregate", "report"),
             "use_cases", java.util.List.of("inventory_check", "stock_analysis", "reorder_planning"),
             "parameters", java.util.List.of(
                 Map.of("name", "warehouse_id", "type", "string", "required", false, "description", "仓库ID"),
@@ -146,7 +147,7 @@ public class MCPTest {
             )
         );
         
-        String requestBody = mapper.writeValueAsString(queryInventoryService);
+        String requestBody = JSON.toJSONString(queryInventoryService);
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
                 .header("Content-Type", "application/json")
@@ -156,9 +157,9 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
         
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals(0, resp.get("retCode").asInt());
-        assertEquals("Service registered successfully", resp.get("retMsg").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals(0, resp.getInteger("retCode"));
+        assertEquals("Service registered successfully", resp.getString("retMsg"));
         
         System.out.println("TEST:: Registered query_inventory service");
     }
@@ -174,7 +175,7 @@ public class MCPTest {
 
     @Test
     void testToolsList() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 1,
                 "method", "tools/list"
@@ -189,19 +190,20 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(1, resp.get("id").asInt());
-        assertTrue(resp.has("result"));
-        JsonNode tools = resp.get("result").get("tools");
-        assertTrue(tools.isArray());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(1, resp.getInteger("id"));
+        assertTrue(resp.containsKey("result"));
+        JSONArray tools = resp.getJSONObject("result").getJSONArray("tools");
+        assertTrue(tools != null && !tools.isEmpty());
         // At least the echo tool should be present
         boolean foundEcho = false;
-        for (JsonNode tool : tools) {
-            if ("echo".equals(tool.get("name").asText())) {
+        for (int i = 0; i < tools.size(); i++) {
+            JSONObject tool = tools.getJSONObject(i);
+            if ("echo".equals(tool.getString("name"))) {
                 foundEcho = true;
-                assertEquals("Echo back the input text", tool.get("description").asText());
-                assertTrue(tool.has("inputSchema"));
+                assertEquals("Echo back the input text", tool.getString("description"));
+                assertTrue(tool.containsKey("inputSchema"));
                 break;
             }
         }
@@ -210,7 +212,7 @@ public class MCPTest {
 
     @Test
     void testToolsCall() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 2,
                 "method", "tools/call",
@@ -229,27 +231,27 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(2, resp.get("id").asInt());
-        assertTrue(resp.has("result"));
-        JsonNode result = resp.get("result");
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(2, resp.getInteger("id"));
+        assertTrue(resp.containsKey("result"));
+        JSONObject result = resp.getJSONObject("result");
         
         // 默认工具处理程序返回格式: {"status":"registered","tool":"echo","arguments":{"text":"Hello MCP"}}
         // 检查是否包含预期的结构
-        assertTrue(result.has("status"));
-        assertEquals("registered", result.get("status").asText());
-        assertTrue(result.has("tool"));
-        assertEquals("echo", result.get("tool").asText());
-        assertTrue(result.has("arguments"));
-        JsonNode arguments = result.get("arguments");
-        assertTrue(arguments.has("text"));
-        assertEquals("Hello MCP", arguments.get("text").asText());
+        assertTrue(result.containsKey("status"));
+        assertEquals("registered", result.getString("status"));
+        assertTrue(result.containsKey("tool"));
+        assertEquals("echo", result.getString("tool"));
+        assertTrue(result.containsKey("arguments"));
+        JSONObject arguments = result.getJSONObject("arguments");
+        assertTrue(arguments.containsKey("text"));
+        assertEquals("Hello MCP", arguments.getString("text"));
     }
 
     @Test
     void testResourcesList() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 3,
                 "method", "resources/list"
@@ -264,19 +266,20 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(3, resp.get("id").asInt());
-        assertTrue(resp.has("result"));
-        JsonNode resources = resp.get("result").get("resources");
-        assertTrue(resources.isArray());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(3, resp.getInteger("id"));
+        assertTrue(resp.containsKey("result"));
+        JSONArray resources = resp.getJSONObject("result").getJSONArray("resources");
+        assertTrue(resources != null && !resources.isEmpty());
         boolean foundExample = false;
-        for (JsonNode res : resources) {
-            if ("file:///example.txt".equals(res.get("uri").asText())) {
+        for (int i = 0; i < resources.size(); i++) {
+            JSONObject res = resources.getJSONObject(i);
+            if ("file:///example.txt".equals(res.getString("uri"))) {
                 foundExample = true;
-                assertEquals("Example File", res.get("name").asText());
-                assertEquals("A simple text file for demonstration", res.get("description").asText());
-                assertEquals("text/plain", res.get("mimeType").asText());
+                assertEquals("Example File", res.getString("name"));
+                assertEquals("A simple text file for demonstration", res.getString("description"));
+                assertEquals("text/plain", res.getString("mimeType"));
                 break;
             }
         }
@@ -285,7 +288,7 @@ public class MCPTest {
 
     @Test
     void testResourcesRead() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 4,
                 "method", "resources/read",
@@ -301,17 +304,17 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(4, resp.get("id").asInt());
-        assertTrue(resp.has("result"));
-        JsonNode contents = resp.get("result").get("contents");
-        assertEquals("Hello, MCP!", contents.asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(4, resp.getInteger("id"));
+        assertTrue(resp.containsKey("result"));
+        String contents = resp.getJSONObject("result").getString("contents");
+        assertEquals("Hello, MCP!", contents);
     }
 
     @Test
     void testInvalidToolCall() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 5,
                 "method", "tools/call",
@@ -330,17 +333,17 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode()); // JSON-RPC error still returns 200
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(5, resp.get("id").asInt());
-        assertTrue(resp.has("error"));
-        assertEquals(-32601, resp.get("error").get("code").asInt());
-        assertEquals("Tool not found", resp.get("error").get("message").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(5, resp.getInteger("id"));
+        assertTrue(resp.containsKey("error"));
+        assertEquals(-32601, resp.getJSONObject("error").getInteger("code"));
+        assertEquals("Tool not found", resp.getJSONObject("error").getString("message"));
     }
 
     @Test
     void testInvalidMethod() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 6,
                 "method", "unknown.method"
@@ -355,17 +358,17 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(6, resp.get("id").asInt());
-        assertTrue(resp.has("error"));
-        assertEquals(-32601, resp.get("error").get("code").asInt());
-        assertEquals("Method not found", resp.get("error").get("message").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(6, resp.getInteger("id"));
+        assertTrue(resp.containsKey("error"));
+        assertEquals(-32601, resp.getJSONObject("error").getInteger("code"));
+        assertEquals("Method not found", resp.getJSONObject("error").getString("message"));
     }
 
     @Test
     void testServicesList() throws Exception {
-        String requestBody = mapper.writeValueAsString(Map.of(
+        String requestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 7,
                 "method", "services/list"
@@ -380,34 +383,35 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals("2.0", resp.get("jsonrpc").asText());
-        assertEquals(7, resp.get("id").asInt());
-        assertTrue(resp.has("result"));
-        JsonNode services = resp.get("result").get("services");
-        assertTrue(services.isArray());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals("2.0", resp.getString("jsonrpc"));
+        assertEquals(7, resp.getInteger("id"));
+        assertTrue(resp.containsKey("result"));
+        JSONArray services = resp.getJSONObject("result").getJSONArray("services");
+        assertTrue(services != null && !services.isEmpty());
         
         // Check for the example query_inventory service
         boolean foundQueryInventory = false;
-        for (JsonNode service : services) {
-            if ("query_inventory".equals(service.get("name").asText())) {
+        for (int i = 0; i < services.size(); i++) {
+            JSONObject service = services.getJSONObject(i);
+            if ("query_inventory".equals(service.getString("name"))) {
                 foundQueryInventory = true;
-                assertEquals("查询仓库库存水平，可以按仓库ID和产品ID过滤", service.get("description").asText());
-                assertEquals("database", service.get("category").asText());
+                assertEquals("查询仓库库存水平，可以按仓库ID和产品ID过滤", service.getString("description"));
+                assertEquals("database", service.getString("category"));
                 
                 // Check capabilities
-                JsonNode capabilities = service.get("capabilities");
-                assertTrue(capabilities.isArray());
+                JSONArray capabilities = service.getJSONArray("capabilities");
+                assertTrue(capabilities != null && !capabilities.isEmpty());
                 assertEquals(4, capabilities.size());
                 
                 // Check parameters
-                JsonNode parameters = service.get("parameters");
-                assertTrue(parameters.isArray());
+                JSONArray parameters = service.getJSONArray("parameters");
+                assertTrue(parameters != null && !parameters.isEmpty());
                 assertEquals(2, parameters.size());
                 
                 // Check examples
-                JsonNode examples = service.get("examples");
-                assertTrue(examples.isArray());
+                JSONArray examples = service.getJSONArray("examples");
+                assertTrue(examples != null && !examples.isEmpty());
                 assertEquals(2, examples.size());
                 break;
             }
@@ -420,6 +424,7 @@ public class MCPTest {
         // Register a new service via HTTP API
         Map<String, Object> serviceDef = Map.of(
                 "name", "test_service",
+                "apiName", "test_service",
                 "version", "1.0",
                 "method", "GET",
                 "description", "A test service for unit testing",
@@ -435,7 +440,7 @@ public class MCPTest {
             )
         );
 
-        String requestBody = mapper.writeValueAsString(serviceDef);
+        String requestBody = JSON.toJSONString(serviceDef);
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
                 .header("Content-Type", "application/json")
@@ -445,12 +450,12 @@ public class MCPTest {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
 
-        JsonNode resp = mapper.readTree(response.body());
-        assertEquals(0, resp.get("retCode").asInt());
-        assertEquals("Service registered successfully", resp.get("retMsg").asText());
+        JSONObject resp = JSON.parseObject(response.body());
+        assertEquals(0, resp.getInteger("retCode"));
+        assertEquals("Service registered successfully", resp.getString("retMsg"));
 
         // Verify the service is now listed
-        String listRequestBody = mapper.writeValueAsString(Map.of(
+        String listRequestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 8,
                 "method", "services/list"
@@ -465,14 +470,15 @@ public class MCPTest {
         HttpResponse<String> listResponse = client.send(listRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, listResponse.statusCode());
 
-        JsonNode listResp = mapper.readTree(listResponse.body());
-        JsonNode services = listResp.get("result").get("services");
+        JSONObject listResp = JSON.parseObject(listResponse.body());
+        JSONArray services = listResp.getJSONObject("result").getJSONArray("services");
         boolean foundTestService = false;
-        for (JsonNode service : services) {
-            if ("test_service".equals(service.get("name").asText())) {
+        for (int i = 0; i < services.size(); i++) {
+            JSONObject service = services.getJSONObject(i);
+            if ("test_service".equals(service.getString("name"))) {
                 foundTestService = true;
-                assertEquals("A test service for unit testing", service.get("description").asText());
-                assertEquals("test", service.get("category").asText());
+                assertEquals("A test service for unit testing", service.getString("description"));
+                assertEquals("test", service.getString("category"));
                 break;
             }
         }
@@ -484,6 +490,7 @@ public class MCPTest {
         // First register a service
         Map<String, Object> serviceDef = Map.of(
                 "name", "temp_service",
+                "apiName", "temp_service",
                 "version", "1.0",
                 "method", "GET",
                 "description", "Temporary service for unregister test",
@@ -494,7 +501,7 @@ public class MCPTest {
                 "examples", java.util.List.of()
         );
 
-        String registerBody = mapper.writeValueAsString(serviceDef);
+        String registerBody = JSON.toJSONString(serviceDef);
         HttpRequest registerRequest = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
                 .header("Content-Type", "application/json")
@@ -505,7 +512,7 @@ public class MCPTest {
         assertEquals(200, registerResponse.statusCode());
 
         // Now unregister it
-        String unregisterBody = mapper.writeValueAsString(Map.of("name", "temp_service"));
+        String unregisterBody = JSON.toJSONString(Map.of("name", "temp_service"));
         HttpRequest unregisterRequest = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/unregisterMCPService"))
                 .header("Content-Type", "application/json")
@@ -515,12 +522,12 @@ public class MCPTest {
         HttpResponse<String> unregisterResponse = client.send(unregisterRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, unregisterResponse.statusCode());
 
-        JsonNode unregisterResp = mapper.readTree(unregisterResponse.body());
-        assertEquals(0, unregisterResp.get("retCode").asInt());
-        assertEquals("Service unregistered successfully", unregisterResp.get("retMsg").asText());
+        JSONObject unregisterResp = JSON.parseObject(unregisterResponse.body());
+        assertEquals(0, unregisterResp.getInteger("retCode"));
+        assertEquals("Service unregistered successfully", unregisterResp.getString("retMsg"));
 
         // Verify the service is no longer listed
-        String listRequestBody = mapper.writeValueAsString(Map.of(
+        String listRequestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 9,
                 "method", "services/list"
@@ -535,11 +542,12 @@ public class MCPTest {
         HttpResponse<String> listResponse = client.send(listRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, listResponse.statusCode());
 
-        JsonNode listResp = mapper.readTree(listResponse.body());
-        JsonNode services = listResp.get("result").get("services");
+        JSONObject listResp = JSON.parseObject(listResponse.body());
+        JSONArray services = listResp.getJSONObject("result").getJSONArray("services");
         boolean foundTempService = false;
-        for (JsonNode service : services) {
-            if ("temp_service".equals(service.get("name").asText())) {
+        for (int i = 0; i < services.size(); i++) {
+            JSONObject service = services.getJSONObject(i);
+            if ("temp_service".equals(service.getString("name"))) {
                 foundTempService = true;
                 break;
             }

@@ -54,6 +54,7 @@
   "services": [
     {
       "name": "database_query_service",
+      "apiName": "database_query_service",
       "version": "1.0",
       "method": "GET",
       "description": "Service for executing database queries with parameter validation",

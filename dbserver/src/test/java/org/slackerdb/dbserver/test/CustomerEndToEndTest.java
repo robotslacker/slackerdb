@@ -1,7 +1,8 @@
 package org.slackerdb.dbserver.test;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,7 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 4. 调用大模型，提供名称，要求其回应性别年龄信息
  */
 public class CustomerEndToEndTest {
-    private static final ObjectMapper mapper = new ObjectMapper();
     private static final HttpClient client = HttpClient.newHttpClient();
 
     static int dbPort;
@@ -227,7 +227,7 @@ public class CustomerEndToEndTest {
         );
 
         try {
-            String unregisterRequest = mapper.writeValueAsString(unregisterBody);
+            String unregisterRequest = JSON.toJSONString(unregisterBody);
             HttpRequest unregisterReq = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/api/unRegisterService"))
                     .header("Content-Type", "application/json")
@@ -251,7 +251,7 @@ public class CustomerEndToEndTest {
                 )
         );
 
-        String requestBody = mapper.writeValueAsString(serviceDef);
+        String requestBody = JSON.toJSONString(serviceDef);
         HttpRequest registerRequest = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/api/registerService"))
                 .header("Content-Type", "application/json")
@@ -261,14 +261,14 @@ public class CustomerEndToEndTest {
         HttpResponse<String> registerResponse = client.send(registerRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, registerResponse.statusCode(), "API服务注册应该返回200");
 
-        JsonNode registerResp = mapper.readTree(registerResponse.body());
-        assertTrue(registerResp.has("retCode"), "响应应该包含retCode字段");
+        JSONObject registerResp = JSON.parseObject(registerResponse.body());
+        assertTrue(registerResp.containsKey("retCode"), "响应应该包含retCode字段");
 
-        int retCode = registerResp.get("retCode").asInt();
+        int retCode = registerResp.getInteger("retCode");
         if (retCode == 0) {
             System.out.println("  API服务注册成功");
         } else {
-            System.out.println("  API服务注册返回: " + registerResp.get("retMsg").asText());
+            System.out.println("  API服务注册返回: " + registerResp.getString("retMsg"));
             // 即使返回-1（服务已存在），我们也可以继续测试
         }
 
@@ -286,9 +286,9 @@ public class CustomerEndToEndTest {
         String responseBody = apiResponse.body();
         System.out.println("  API响应: " + responseBody);
 
-        JsonNode apiResp = mapper.readTree(responseBody);
-        int apiRetCode = apiResp.get("retCode").asInt();
-        String apiRetMsg = apiResp.get("retMsg").asText();
+        JSONObject apiResp = JSON.parseObject(responseBody);
+        int apiRetCode = apiResp.getInteger("retCode");
+        String apiRetMsg = apiResp.getString("retMsg");
 
         // 声明变量，用于后续测试
         String name = "张三";
@@ -299,15 +299,15 @@ public class CustomerEndToEndTest {
             assertEquals("Successful", apiRetMsg, "API调用消息应该是Successful");
 
             // 验证返回的数据
-            JsonNode data = apiResp.get("data");
-            JsonNode dataset = data.get("dataset");
-            assertTrue(dataset.isArray(), "数据集应该是数组");
+            JSONObject data = apiResp.getJSONObject("data");
+            JSONArray dataset = data.getJSONArray("dataset");
+            assertTrue(dataset != null && !dataset.isEmpty(), "数据集应该是数组");
             assertEquals(1, dataset.size(), "应该返回1条记录");
 
-            JsonNode firstRow = dataset.get(0);
-            name = firstRow.get(0).asText();
-            gender = firstRow.get(1).asText();
-            age = firstRow.get(2).asInt();
+            JSONArray firstRow = dataset.getJSONArray(0);
+            name = firstRow.getString(0);
+            gender = firstRow.getString(1);
+            age = firstRow.getInteger(2);
             
             assertEquals("张三", name, "姓名应该是张三");
             assertEquals("男", gender, "性别应该是男");
@@ -324,24 +324,25 @@ public class CustomerEndToEndTest {
         System.out.println("步骤4: 注册MCP服务");
         
         Map<String, Object> mcpServiceDef = Map.of(
-            "name", "get_customer_info",
-            "version", "1.0",
-            "method", "GET",
-            "description", "查询客户信息，根据姓名返回性别和年龄",
-            "category", "customer",
-            "capabilities", List.of("customer_query", "data_retrieval"),
-            "use_cases", List.of("客户信息查询", "数据分析"),
-            "parameters", List.of(
-                Map.of("name", "name", "type", "string", "required", true, 
-                       "description", "客户姓名")
-            ),
-            "examples", List.of(
-                Map.of("user_query", "查询张三的性别和年龄", 
-                       "parameters", Map.of("name", "张三"))
+                "name", "get_customer_info",
+                "apiName", "get_customer_info",
+                "version", "1.0",
+                "method", "GET",
+                "description", "查询客户信息，根据姓名返回性别和年龄",
+                "category", "customer",
+                "capabilities", List.of("customer_query", "data_retrieval"),
+                "use_cases", List.of("客户信息查询", "数据分析"),
+                "parameters", List.of(
+                        Map.of("name", "name", "type", "string", "required", true,
+                        "description", "客户姓名")
+                ),
+                "examples", List.of(
+                        Map.of("user_query", "查询张三的性别和年龄",
+                        "parameters", Map.of("name", "张三"))
             )
         );
 
-        String mcpRequestBody = mapper.writeValueAsString(mcpServiceDef);
+        String mcpRequestBody = JSON.toJSONString(mcpServiceDef);
         HttpRequest mcpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
                 .header("Content-Type", "application/json")
@@ -351,18 +352,18 @@ public class CustomerEndToEndTest {
         HttpResponse<String> mcpResponse = client.send(mcpRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, mcpResponse.statusCode(), "MCP服务注册应该返回200");
 
-        JsonNode mcpResp = mapper.readTree(mcpResponse.body());
-        int mcpRetCode = mcpResp.get("retCode").asInt();
+        JSONObject mcpResp = JSON.parseObject(mcpResponse.body());
+        int mcpRetCode = mcpResp.getInteger("retCode");
         if (mcpRetCode == 0) {
             System.out.println("  MCP服务注册成功");
         } else {
-            System.out.println("  MCP服务注册返回: " + mcpResp.get("retMsg").asText());
+            System.out.println("  MCP服务注册返回: " + mcpResp.getString("retMsg"));
             // 即使返回-1，我们也可以继续测试
         }
 
         // 验证MCP服务在列表中
         System.out.println("步骤5: 验证MCP服务列表");
-        String listRequestBody = mapper.writeValueAsString(Map.of(
+        String listRequestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 1,
                 "method", "services/list"
@@ -377,16 +378,17 @@ public class CustomerEndToEndTest {
         HttpResponse<String> listResponse = client.send(listRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, listResponse.statusCode(), "服务列表查询应该返回200");
 
-        JsonNode listResp = mapper.readTree(listResponse.body());
-        assertEquals("2.0", listResp.get("jsonrpc").asText(), "JSON-RPC版本应该是2.0");
-        assertTrue(listResp.has("result"), "应该有result字段");
+        JSONObject listResp = JSON.parseObject(listResponse.body());
+        assertEquals("2.0", listResp.getString("jsonrpc"), "JSON-RPC版本应该是2.0");
+        assertTrue(listResp.containsKey("result"), "应该有result字段");
 
-        JsonNode services = listResp.get("result").get("services");
-        assertTrue(services.isArray(), "服务列表应该是数组");
+        JSONArray services = listResp.getJSONObject("result").getJSONArray("services");
+        assertTrue(services != null && !services.isEmpty(), "服务列表应该是数组");
         
         boolean foundCustomerService = false;
-        for (JsonNode service : services) {
-            if ("query_customer".equals(service.get("name").asText())) {
+        for (int i = 0; i < services.size(); i++) {
+            JSONObject service = services.getJSONObject(i);
+            if ("query_customer".equals(service.getString("name"))) {
                 foundCustomerService = true;
                 System.out.println("  在MCP服务列表中找到query_customer服务");
                 break;
@@ -425,18 +427,18 @@ public class CustomerEndToEndTest {
                     "type", "chat",
                     "content", prompt
                 );
-                String chatMessageJson = mapper.writeValueAsString(chatMessage);
+                String chatMessageJson = JSON.toJSONString(chatMessage);
                 System.out.println("  发送WebSocket消息: " + chatMessageJson);
                 
                 String response = wsClient.sendAndReceive(chatMessageJson);
                 System.out.println("  收到WebSocket响应: " + response);
                 
                 // 解析响应
-                JsonNode responseJson = mapper.readTree(response);
-                String responseType = responseJson.get("type").asText();
+                JSONObject responseJson = JSON.parseObject(response);
+                String responseType = responseJson.getString("type");
                 
                 if ("response".equals(responseType)) {
-                    llmResponse = responseJson.get("content").asText();
+                    llmResponse = responseJson.getString("content");
                     System.out.println("  大模型调用成功");
                     System.out.println("  大模型生成的自然语言描述: " + llmResponse);
                     
@@ -448,8 +450,8 @@ public class CustomerEndToEndTest {
                     assertTrue(llmResponse.contains(String.valueOf(age)) || llmResponse.contains("25") || llmResponse.contains("二十") || llmResponse.contains("二十五") || llmResponse.contains("岁"),
                               "大模型响应应包含客户年龄或相关信息");
                 } else if ("error".equals(responseType)) {
-                    System.out.println("  大模型调用返回错误: " + responseJson.get("message").asText());
-                    throw new RuntimeException("AI Chat error: " + responseJson.get("message").asText());
+                    System.out.println("  大模型调用返回错误: " + responseJson.getString("message"));
+                    throw new RuntimeException("AI Chat error: " + responseJson.getString("message"));
                 } else {
                     System.out.println("  未知响应类型: " + responseType);
                     throw new RuntimeException("Unexpected response type: " + responseType);

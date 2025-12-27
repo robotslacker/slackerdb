@@ -1,10 +1,10 @@
 package org.slackerdb.dbserver.mcpservice;
 
 import ch.qos.logback.classic.Logger;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.alibaba.fastjson2.TypeReference;
+import com.alibaba.fastjson2.JSONObject;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSON;
 import io.javalin.Javalin;
 import io.javalin.websocket.WsContext;
 import org.slackerdb.dbserver.server.DBInstance;
@@ -33,7 +33,6 @@ public class McpServer {
     private final Map<String, Tool> tools = new ConcurrentHashMap<>();
     private final Map<String, Resource> resources = new ConcurrentHashMap<>();
     private final Map<String, Service> services = new ConcurrentHashMap<>();
-    private final ObjectMapper mapper = new ObjectMapper();
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Logger logger;
     private final String mcpConfigPath;
@@ -103,7 +102,7 @@ public class McpServer {
 
                 client.sendEvent(
                         "message",
-                        mapper.writeValueAsString(
+                        JSON.toJSONString(
                                 Map.of(
                                 "jsonrpc", "2.0",
                                 "id", 1,
@@ -126,12 +125,12 @@ public class McpServer {
 
         // JSON-RPC over HTTP endpoint for MCP
         this.managementApp.post("/jsonrpc", ctx -> {
-            JsonNode request;
+            JSONObject request;
             try {
-                request = mapper.readTree(ctx.body());
+                request = JSON.parseObject(ctx.body());
             } catch (Exception e) {
                 // Parse error
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "jsonrpc", "2.0",
                     "error", Map.of("code", -32700, "message", "Parse error: " + e.getMessage())
                 )));
@@ -139,9 +138,9 @@ public class McpServer {
             }
 
             // Validate jsonrpc version
-            JsonNode jsonrpcNode = request.get("jsonrpc");
-            if (jsonrpcNode == null || !"2.0".equals(jsonrpcNode.asText())) {
-                ctx.result(mapper.writeValueAsString(Map.of(
+            String jsonrpcValue = request.getString("jsonrpc");
+            if (!"2.0".equals(jsonrpcValue)) {
+                ctx.result(JSON.toJSONString(Map.of(
                     "jsonrpc", "2.0",
                     "error", Map.of("code", -32600, "message", "Invalid Request: jsonrpc must be exactly '2.0'")
                 )));
@@ -149,192 +148,195 @@ public class McpServer {
             }
 
             // Validate method
-            JsonNode methodNode = request.get("method");
-            if (methodNode == null || !methodNode.isTextual()) {
-                ctx.result(mapper.writeValueAsString(Map.of(
+            String method = request.getString("method");
+            if (method == null) {
+                ctx.result(JSON.toJSONString(Map.of(
                     "jsonrpc", "2.0",
                     "error", Map.of("code", -32600, "message", "Invalid Request: method must be a string")
                 )));
                 return;
             }
-            String method = methodNode.asText();
 
-            JsonNode params = request.get("params");
-            JsonNode id = request.get("id"); // may be null, number, string, etc.
+            JSONObject params = request.getJSONObject("params");
+            Object id = request.get("id"); // may be null, number, string, etc.
 
-            if ("tools/list".equals(method)) {
-                List<Map<String, Object>> toolList = new ArrayList<>();
-                for (Tool tool : tools.values()) {
-                    toolList.add(Map.of(
-                        "name", tool.name,
-                        "description", tool.description,
-                        "inputSchema", tool.inputSchema,
-                        "category", tool.category
-                    ));
-                }
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "result", Map.of("tools", toolList)
-                )));
-            } else if ("tools/call".equals(method)) {
-                // Validate params
-                if (params == null || !params.isObject()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32600, "message", "Invalid Request: params must be an object")
-                    )));
-                    return;
-                }
-                JsonNode nameNode = params.get("name");
-                JsonNode argumentsNode = params.get("arguments");
-                if (nameNode == null || !nameNode.isTextual()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32600, "message", "Invalid Request: params.name must be a string")
-                    )));
-                    return;
-                }
-                String toolName = nameNode.asText();
-                Tool tool = tools.get(toolName);
-                if (tool == null) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32601, "message", "Tool not found")
-                    )));
-                    return;
-                }
-                Map<String, Object> argsMap;
-                if (argumentsNode == null || argumentsNode.isNull()) {
-                    argsMap = Map.of();
-                } else {
-                    try {
-                        argsMap = mapper.convertValue(argumentsNode, new TypeReference<>() {});
-                    } catch (Exception e) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+            switch (method) {
+                case "tools/list" -> {
+                    List<Map<String, Object>> toolList = new ArrayList<>();
+                    for (Tool tool : tools.values()) {
+                        toolList.add(Map.of(
+                                "name", tool.name,
+                                "description", tool.description,
+                                "inputSchema", tool.inputSchema,
+                                "category", tool.category
+                        ));
+                    }
+                    ctx.result(JSON.toJSONString(Map.of(
                             "jsonrpc", "2.0",
                             "id", id,
-                            "error", Map.of("code", -32602, "message", "Invalid params: arguments must be a valid object")
+                            "result", Map.of("tools", toolList)
+                    )));
+                }
+                case "tools/call" -> {
+                    // Validate params
+                    if (params == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32600, "message", "Invalid Request: params must be an object")
                         )));
                         return;
                     }
-                }
-                CompletableFuture<Object> future = CompletableFuture.supplyAsync(() -> tool.handler.apply(argsMap), executor);
-                Object result;
-                try {
-                    result = future.get();
-                } catch (Exception e) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32603, "message", "Internal error: " + e.getMessage())
-                    )));
-                    return;
-                }
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "result", result
-                )));
-            } else if ("resources/list".equals(method)) {
-                List<Map<String, Object>> resourceList = new ArrayList<>();
-                for (Resource res : resources.values()) {
-                    resourceList.add(Map.of(
-                        "uri", res.uri,
-                        "name", res.name,
-                        "description", res.description,
-                        "mimeType", res.mimeType,
-                        "category", res.category
-                    ));
-                }
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "result", Map.of("resources", resourceList)
-                )));
-            } else if ("resources/read".equals(method)) {
-                // Validate params
-                if (params == null || !params.isObject()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32600, "message", "Invalid Request: params must be an object")
-                    )));
-                    return;
-                }
-                JsonNode uriNode = params.get("uri");
-                if (uriNode == null || !uriNode.isTextual()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32600, "message", "Invalid Request: params.uri must be a string")
-                    )));
-                    return;
-                }
-                String uri = uriNode.asText();
-                Resource res = resources.get(uri);
-                if (res == null) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
-                        "jsonrpc", "2.0",
-                        "id", id,
-                        "error", Map.of("code", -32601, "message", "Resource not found")
-                    )));
-                    return;
-                }
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "result", Map.of("contents", res.contents)
-                )));
-            } else if ("services/list".equals(method)) {
-                List<Map<String, Object>> serviceList = new ArrayList<>();
-                for (Service service : services.values()) {
-                    Map<String, Object> serviceObj = new HashMap<>();
-                    serviceObj.put("name", service.name);
-                    serviceObj.put("description", service.description);
-                    if (service.category != null) {
-                        serviceObj.put("category", service.category);
+                    String toolName = params.getString("name");
+                    JSONObject argumentsNode = params.getJSONObject("arguments");
+                    if (toolName == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32600, "message", "Invalid Request: params.name must be a string")
+                        )));
+                        return;
                     }
-                    serviceObj.put("capabilities", service.capabilities);
-                    serviceObj.put("use_cases", service.useCases);
-                    
-                    // Convert parameters
-                    List<Map<String, Object>> paramList = new ArrayList<>();
-                    for (ServiceParameter param : service.parameters) {
-                        Map<String, Object> paramObj = new HashMap<>();
-                        paramObj.put("name", param.name);
-                        paramObj.put("type", param.type);
-                        paramObj.put("required", param.required);
-                        paramObj.put("description", param.description);
-                        paramList.add(paramObj);
+                    Tool tool = tools.get(toolName);
+                    if (tool == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32601, "message", "Tool not found")
+                        )));
+                        return;
                     }
-                    serviceObj.put("parameters", paramList);
-                    
-                    // Convert examples
-                    List<Map<String, Object>> exampleList = new ArrayList<>();
-                    for (ServiceExample ex : service.examples) {
-                        Map<String, Object> exampleObj = new HashMap<>();
-                        exampleObj.put("user_query", ex.userQuery);
-                        exampleObj.put("parameters", ex.parameters);
-                        exampleList.add(exampleObj);
+                    Map<String, Object> argsMap;
+                    if (argumentsNode == null) {
+                        argsMap = Map.of();
+                    } else {
+                        try {
+                            argsMap = JSON.parseObject(argumentsNode.toJSONString(), new TypeReference<>() {
+                            });
+                        } catch (Exception e) {
+                            ctx.result(JSON.toJSONString(Map.of(
+                                    "jsonrpc", "2.0",
+                                    "id", id,
+                                    "error", Map.of("code", -32602, "message", "Invalid params: arguments must be a valid object")
+                            )));
+                            return;
+                        }
                     }
-                    serviceObj.put("examples", exampleList);
-                    
-                    serviceList.add(serviceObj);
+                    CompletableFuture<Object> future = CompletableFuture.supplyAsync(() -> tool.handler.apply(argsMap), executor);
+                    Object result;
+                    try {
+                        result = future.get();
+                    } catch (Exception e) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32603, "message", "Internal error: " + e.getMessage())
+                        )));
+                        return;
+                    }
+                    ctx.result(JSON.toJSONString(Map.of(
+                            "jsonrpc", "2.0",
+                            "id", id,
+                            "result", result
+                    )));
                 }
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "result", Map.of("services", serviceList)
-                )));
-            } else {
-                ctx.result(mapper.writeValueAsString(Map.of(
-                    "jsonrpc", "2.0",
-                    "id", id,
-                    "error", Map.of("code", -32601, "message", "Method not found")
+                case "resources/list" -> {
+                    List<Map<String, Object>> resourceList = new ArrayList<>();
+                    for (Resource res : resources.values()) {
+                        resourceList.add(Map.of(
+                                "uri", res.uri,
+                                "name", res.name,
+                                "description", res.description,
+                                "mimeType", res.mimeType,
+                                "category", res.category
+                        ));
+                    }
+                    ctx.result(JSON.toJSONString(Map.of(
+                            "jsonrpc", "2.0",
+                            "id", id,
+                            "result", Map.of("resources", resourceList)
+                    )));
+                }
+                case "resources/read" -> {
+                    // Validate params
+                    if (params == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32600, "message", "Invalid Request: params must be an object")
+                        )));
+                        return;
+                    }
+                    String uri = params.getString("uri");
+                    if (uri == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32600, "message", "Invalid Request: params.uri must be a string")
+                        )));
+                        return;
+                    }
+                    Resource res = resources.get(uri);
+                    if (res == null) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", id,
+                                "error", Map.of("code", -32601, "message", "Resource not found")
+                        )));
+                        return;
+                    }
+                    ctx.result(JSON.toJSONString(Map.of(
+                            "jsonrpc", "2.0",
+                            "id", id,
+                            "result", Map.of("contents", res.contents)
+                    )));
+                }
+                case "services/list" -> {
+                    List<Map<String, Object>> serviceList = new ArrayList<>();
+                    for (Service service : services.values()) {
+                        Map<String, Object> serviceObj = new HashMap<>();
+                        serviceObj.put("name", service.name);
+                        serviceObj.put("description", service.description);
+                        if (service.category != null) {
+                            serviceObj.put("category", service.category);
+                        }
+                        serviceObj.put("capabilities", service.capabilities);
+                        serviceObj.put("use_cases", service.useCases);
+
+                        // Convert parameters
+                        List<Map<String, Object>> paramList = new ArrayList<>();
+                        for (ServiceParameter param : service.parameters) {
+                            Map<String, Object> paramObj = new HashMap<>();
+                            paramObj.put("name", param.name);
+                            paramObj.put("type", param.type);
+                            paramObj.put("required", param.required);
+                            paramObj.put("description", param.description);
+                            paramList.add(paramObj);
+                        }
+                        serviceObj.put("parameters", paramList);
+
+                        // Convert examples
+                        List<Map<String, Object>> exampleList = new ArrayList<>();
+                        for (ServiceExample ex : service.examples) {
+                            Map<String, Object> exampleObj = new HashMap<>();
+                            exampleObj.put("user_query", ex.userQuery);
+                            exampleObj.put("parameters", ex.parameters);
+                            exampleList.add(exampleObj);
+                        }
+                        serviceObj.put("examples", exampleList);
+
+                        serviceList.add(serviceObj);
+                    }
+                    ctx.result(JSON.toJSONString(Map.of(
+                            "jsonrpc", "2.0",
+                            "id", id,
+                            "result", Map.of("services", serviceList)
+                    )));
+                }
+                default -> ctx.result(JSON.toJSONString(Map.of(
+                        "jsonrpc", "2.0",
+                        "id", id,
+                        "error", Map.of("code", -32601, "message", "Method not found")
                 )));
             }
         });
@@ -342,34 +344,34 @@ public class McpServer {
         // Register MCP Tool endpoint
         this.managementApp.post("/mcp/registerMCPTool", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String name = body.get("name").asText();
-                String description = body.get("description").asText();
-                JsonNode inputSchema = body.get("inputSchema");
-                String category = body.has("category") ? body.get("category").asText() : null;
+                JSONObject body = JSON.parseObject(ctx.body());
+                String name = body.getString("name");
+                String description = body.getString("description");
+                JSONObject inputSchema = body.getJSONObject("inputSchema");
+                String category = body.containsKey("category") ? body.getString("category") : null;
                 if (name == null || name.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. name is missed."
                     )));
                     return;
                 }
                 if (description == null || description.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. description is missed."
                     )));
                     return;
                 }
-                if (inputSchema == null || inputSchema.isNull()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                if (inputSchema == null) {
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. inputSchema is missed."
                     )));
                     return;
                 }
                 if (tools.containsKey(name)) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. [" + name + "] is already registered."
                     )));
@@ -382,13 +384,13 @@ public class McpServer {
                     "arguments", arguments
                 );
                 addTool(name, description, inputSchema, handler, category);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Tool registered successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to register tool", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to register tool: " + e.getMessage()
                 )));
@@ -398,10 +400,10 @@ public class McpServer {
         // Unregister MCP Tool endpoint
         this.managementApp.post("/mcp/unregisterMCPTool", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String name = body.get("name").asText();
+                JSONObject body = JSON.parseObject(ctx.body());
+                String name = body.getString("name");
                 if (name == null || name.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. name is missed."
                     )));
@@ -409,19 +411,19 @@ public class McpServer {
                 }
                 if (tools.containsKey(name)) {
                     tools.remove(name);
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Tool unregistered successfully"
                     )));
                 } else {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. [" + name + "] is not registered."
                     )));
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to unregister tool", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to unregister tool: " + e.getMessage()
                 )));
@@ -431,63 +433,63 @@ public class McpServer {
         // Register MCP Resource endpoint
         this.managementApp.post("/mcp/registerMCPResource", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String uri = body.get("uri").asText();
-                String name = body.get("name").asText();
-                String description = body.get("description").asText();
-                String mimeType = body.get("mimeType").asText();
+                JSONObject body = JSON.parseObject(ctx.body());
+                String uri = body.getString("uri");
+                String name = body.getString("name");
+                String description = body.getString("description");
+                String mimeType = body.getString("mimeType");
                 Object contents = body.get("contents");
-                String category = body.has("category") ? body.get("category").asText() : null;
+                String category = body.containsKey("category") ? body.getString("category") : null;
                 if (uri == null || uri.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. uri is missed."
                     )));
                     return;
                 }
                 if (name == null || name.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. name is missed."
                     )));
                     return;
                 }
                 if (description == null || description.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. description is missed."
                     )));
                     return;
                 }
                 if (mimeType == null || mimeType.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mimeType is missed."
                     )));
                     return;
                 }
                 if (contents == null) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. contents is missed."
                     )));
                     return;
                 }
                 if (resources.containsKey(uri)) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. [" + uri + "] is already registered."
                     )));
                     return;
                 }
                 addResource(uri, name, description, mimeType, contents, category);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Resource registered successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to register resource", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to register resource: " + e.getMessage()
                 )));
@@ -497,10 +499,10 @@ public class McpServer {
         // Unregister MCP Resource endpoint
         this.managementApp.post("/mcp/unregisterMCPResource", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String uri = body.get("uri").asText();
+                JSONObject body = JSON.parseObject(ctx.body());
+                String uri = body.getString("uri");
                 if (uri == null || uri.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. uri is missed."
                     )));
@@ -508,19 +510,19 @@ public class McpServer {
                 }
                 if (resources.containsKey(uri)) {
                     resources.remove(uri);
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Resource unregistered successfully"
                     )));
                 } else {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. [" + uri + "] is not registered."
                     )));
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to unregister resource", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to unregister resource: " + e.getMessage()
                 )));
@@ -530,13 +532,14 @@ public class McpServer {
         // Load MCP Tool definitions from JSON
         this.managementApp.post("/mcp/loadMCPTool", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                if (body.isArray()) {
-                    for (JsonNode toolDef : body) {
-                        String name = toolDef.get("name").asText();
-                        String description = toolDef.get("description").asText();
-                        JsonNode inputSchema = toolDef.get("inputSchema");
-                        String category = toolDef.has("category") ? toolDef.get("category").asText() : null;
+                Object parsed = JSON.parse(ctx.body());
+                if (parsed instanceof JSONArray bodyArray) {
+                    for (int i = 0; i < bodyArray.size(); i++) {
+                        JSONObject toolDef = bodyArray.getJSONObject(i);
+                        String name = toolDef.getString("name");
+                        String description = toolDef.getString("description");
+                        JSONObject inputSchema = toolDef.getJSONObject("inputSchema");
+                        String category = toolDef.containsKey("category") ? toolDef.getString("category") : null;
                         if (name == null || name.trim().isEmpty() || description == null || description.trim().isEmpty() || inputSchema == null) {
                             logger.warn("[MCP] Skipping invalid tool definition: missing required fields");
                             continue;
@@ -553,21 +556,21 @@ public class McpServer {
                         );
                         addTool(name, description, inputSchema, handler, category);
                     }
-                } else {
+                } else if (parsed instanceof JSONObject body) {
                     // Single object
-                    String name = body.get("name").asText();
-                    String description = body.get("description").asText();
-                    JsonNode inputSchema = body.get("inputSchema");
-                    String category = body.has("category") ? body.get("category").asText() : null;
+                    String name = body.getString("name");
+                    String description = body.getString("description");
+                    JSONObject inputSchema = body.getJSONObject("inputSchema");
+                    String category = body.containsKey("category") ? body.getString("category") : null;
                     if (name == null || name.trim().isEmpty() || description == null || description.trim().isEmpty() || inputSchema == null) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. Missing required fields."
                         )));
                         return;
                     }
                     if (tools.containsKey(name)) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. [" + name + "] is already registered."
                         )));
@@ -579,14 +582,20 @@ public class McpServer {
                         "arguments", arguments
                     );
                     addTool(name, description, inputSchema, handler, category);
+                } else {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. Invalid JSON format."
+                    )));
+                    return;
                 }
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Tools loaded successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to load tools", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to load tools: " + e.getMessage()
                 )));
@@ -597,7 +606,7 @@ public class McpServer {
         this.managementApp.post("/mcp/saveMCPTool", ctx -> {
             try {
                 if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mcpConfigPath is not configured."
                     )));
@@ -607,34 +616,33 @@ public class McpServer {
                 if (configFile.isFile()) {
                     // Single file: read existing config, update tools, keep resources
                     synchronized (saveLock) {
-                        JsonNode config = readConfigFile(configFile);
-                        ObjectNode configObj = (ObjectNode) config;
-                        configObj.set("tools", generateToolDefinitionsJsonArray());
+                        JSONObject config = readConfigFile(configFile);
+                        config.put("tools", generateToolDefinitionsJsonArray());
                         // keep existing resources if any
-                        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                        String json = JSON.toJSONString(config, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                         Files.write(configFile.toPath(), json.getBytes());
                         logger.info("[MCP] Saved {} tools to {}", tools.size(), configFile.getAbsolutePath());
                     }
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Tools saved successfully",
                         "savedPath", configFile.getAbsolutePath()
                     )));
                 } else if (configFile.isDirectory()) {
                     // Directory: group by category, each category a file named <category>.service
-                    Map<String, JsonNode> byCategory = generateToolDefinitionsByCategory();
+                    Map<String, JSONArray> byCategory = generateToolDefinitionsByCategory();
                     int totalFiles = 0;
                     int totalTools = 0;
-                    for (Map.Entry<String, JsonNode> entry : byCategory.entrySet()) {
+                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
                         String category = entry.getKey();
-                        JsonNode toolsArray = entry.getValue();
+                        JSONArray toolsArray = entry.getValue();
                         updateToolsInCategoryFile(configFile, category, toolsArray);
                         totalFiles++;
                         totalTools += toolsArray.size();
                         logger.debug("[MCP] Updated tools in category '{}' with {} tools", category, toolsArray.size());
                     }
                     logger.info("[MCP] Saved {} tools ({} categories) to directory {}", totalTools, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Tools saved successfully",
                         "savedPath", configFile.getAbsolutePath(),
@@ -647,13 +655,13 @@ public class McpServer {
                         var ignored = configFile.getParentFile().mkdirs();
                     }
                     // New file: write both tools and empty resources
-                    ObjectNode configObj = mapper.createObjectNode();
-                    configObj.set("tools", generateToolDefinitionsJsonArray());
-                    configObj.set("resources", mapper.createArrayNode());
-                    String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                    JSONObject configObj = new JSONObject();
+                    configObj.put("tools", generateToolDefinitionsJsonArray());
+                    configObj.put("resources", new JSONArray());
+                    String json = JSON.toJSONString(configObj, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                     Files.write(configFile.toPath(), json.getBytes());
                     logger.info("[MCP] Created new file and saved {} tools to {}", tools.size(), configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Tools saved successfully (new file created)",
                         "savedPath", configFile.getAbsolutePath()
@@ -661,7 +669,7 @@ public class McpServer {
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to save tools", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to save tools: " + e.getMessage()
                 )));
@@ -671,14 +679,14 @@ public class McpServer {
         // Dump MCP Tool definitions as JSON (download)
         this.managementApp.post("/mcp/dumpMCPTool", ctx -> {
             try {
-                String json = dumpToolsAsJson();
+                String json = JSON.toJSONString(generateToolDefinitionsJsonArray(), com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                 ctx.header("Content-Type", "application/json");
                 ctx.header("Content-Disposition", "attachment; filename=\"mcp_tools.json\"");
                 ctx.result(json);
                 logger.info("[MCP] Dumped {} tools for download", tools.size());
             } catch (Exception e) {
                 logger.error("[MCP] Failed to dump tools", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to generate JSON: " + e.getMessage()
                 )));
@@ -688,15 +696,16 @@ public class McpServer {
         // Load MCP Resource definitions from JSON
         this.managementApp.post("/mcp/loadMCPResource", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                if (body.isArray()) {
-                    for (JsonNode resDef : body) {
-                        String uri = resDef.get("uri").asText();
-                        String name = resDef.get("name").asText();
-                        String description = resDef.get("description").asText();
-                        String mimeType = resDef.get("mimeType").asText();
+                Object parsed = JSON.parse(ctx.body());
+                if (parsed instanceof JSONArray bodyArray) {
+                    for (int i = 0; i < bodyArray.size(); i++) {
+                        JSONObject resDef = bodyArray.getJSONObject(i);
+                        String uri = resDef.getString("uri");
+                        String name = resDef.getString("name");
+                        String description = resDef.getString("description");
+                        String mimeType = resDef.getString("mimeType");
                         Object contents = resDef.get("contents");
-                        String category = resDef.has("category") ? resDef.get("category").asText() : null;
+                        String category = resDef.containsKey("category") ? resDef.getString("category") : null;
                         if (uri == null || uri.trim().isEmpty() || name == null || name.trim().isEmpty() ||
                                 description == null || description.trim().isEmpty() || mimeType == null || mimeType.trim().isEmpty() || contents == null) {
                             logger.warn("[MCP] Skipping invalid resource definition: missing required fields");
@@ -708,38 +717,44 @@ public class McpServer {
                         }
                         addResource(uri, name, description, mimeType, contents, category);
                     }
-                } else {
+                } else if (parsed instanceof JSONObject body) {
                     // Single object
-                    String uri = body.get("uri").asText();
-                    String name = body.get("name").asText();
-                    String description = body.get("description").asText();
-                    String mimeType = body.get("mimeType").asText();
+                    String uri = body.getString("uri");
+                    String name = body.getString("name");
+                    String description = body.getString("description");
+                    String mimeType = body.getString("mimeType");
                     Object contents = body.get("contents");
-                    String category = body.has("category") ? body.get("category").asText() : null;
+                    String category = body.containsKey("category") ? body.getString("category") : null;
                     if (uri == null || uri.trim().isEmpty() || name == null || name.trim().isEmpty() ||
                             description == null || description.trim().isEmpty() || mimeType == null || mimeType.trim().isEmpty() || contents == null) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. Missing required fields."
                         )));
                         return;
                     }
                     if (resources.containsKey(uri)) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. [" + uri + "] is already registered."
                         )));
                         return;
                     }
                     addResource(uri, name, description, mimeType, contents, category);
+                } else {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. Invalid JSON format."
+                    )));
+                    return;
                 }
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Resources loaded successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to load resources", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to load resources: " + e.getMessage()
                 )));
@@ -750,7 +765,7 @@ public class McpServer {
         this.managementApp.post("/mcp/saveMCPSource", ctx -> {
             try {
                 if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mcpConfigPath is not configured."
                     )));
@@ -760,34 +775,33 @@ public class McpServer {
                 if (configFile.isFile()) {
                     // Single file: read existing config, update resources, keep tools
                     synchronized (saveLock) {
-                        JsonNode config = readConfigFile(configFile);
-                        ObjectNode configObj = (ObjectNode) config;
-                        configObj.set("resources", generateResourceDefinitionsJsonArray());
+                        JSONObject config = readConfigFile(configFile);
+                        config.put("resources", generateResourceDefinitionsJsonArray());
                         // keep existing tools if any
-                        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                        String json = JSON.toJSONString(config, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                         Files.write(configFile.toPath(), json.getBytes());
                         logger.info("[MCP] Saved {} resources to {}", resources.size(), configFile.getAbsolutePath());
                     }
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Resources saved successfully",
                         "savedPath", configFile.getAbsolutePath()
                     )));
                 } else if (configFile.isDirectory()) {
                     // Directory: group by category, each category a file named <category>.service
-                    Map<String, JsonNode> byCategory = generateResourceDefinitionsByCategory();
+                    Map<String, JSONArray> byCategory = generateResourceDefinitionsByCategory();
                     int totalFiles = 0;
                     int totalResources = 0;
-                    for (Map.Entry<String, JsonNode> entry : byCategory.entrySet()) {
+                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
                         String category = entry.getKey();
-                        JsonNode resourcesArray = entry.getValue();
+                        JSONArray resourcesArray = entry.getValue();
                         updateResourcesInCategoryFile(configFile, category, resourcesArray);
                         totalFiles++;
                         totalResources += resourcesArray.size();
                         logger.debug("[MCP] Updated resources in category '{}' with {} resources", category, resourcesArray.size());
                     }
                     logger.info("[MCP] Saved {} resources ({} categories) to directory {}", totalResources, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Resources saved successfully",
                         "savedPath", configFile.getAbsolutePath(),
@@ -800,13 +814,13 @@ public class McpServer {
                         var ignored = configFile.getParentFile().mkdirs();
                     }
                     // New file: write both resources and empty tools
-                    ObjectNode configObj = mapper.createObjectNode();
-                    configObj.set("tools", mapper.createArrayNode());
-                    configObj.set("resources", generateResourceDefinitionsJsonArray());
-                    String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                    JSONObject configObj = new JSONObject();
+                    configObj.put("tools", new JSONArray());
+                    configObj.put("resources", generateResourceDefinitionsJsonArray());
+                    String json = JSON.toJSONString(configObj, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                     Files.write(configFile.toPath(), json.getBytes());
                     logger.info("[MCP] Created new file and saved {} resources to {}", resources.size(), configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Resources saved successfully (new file created)",
                         "savedPath", configFile.getAbsolutePath()
@@ -814,7 +828,7 @@ public class McpServer {
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to save resources", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to save resources: " + e.getMessage()
                 )));
@@ -824,14 +838,14 @@ public class McpServer {
         // Dump MCP Resource definitions as JSON (dumpMCPSource)
         this.managementApp.post("/mcp/dumpMCPSource", ctx -> {
             try {
-                String json = dumpResourcesAsJson();
+                String json = JSON.toJSONString(generateResourceDefinitionsJsonArray(), com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                 ctx.header("Content-Type", "application/json");
                 ctx.header("Content-Disposition", "attachment; filename=\"mcp_resources.json\"");
                 ctx.result(json);
                 logger.info("[MCP] Dumped {} resources for download", resources.size());
             } catch (Exception e) {
                 logger.error("[MCP] Failed to dump resources", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to generate JSON: " + e.getMessage()
                 )));
@@ -841,64 +855,67 @@ public class McpServer {
         // Register MCP Service endpoint
         this.managementApp.post("/mcp/registerMCPService", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String name = body.get("name").asText();
-                String version = body.get("version").asText();
-                String method = body.get("method").asText();
-                String description = body.get("description").asText();
-                String category = body.has("category") ? body.get("category").asText() : null;
+                JSONObject body = JSON.parseObject(ctx.body());
+                String name = body.getString("name");
+                String apiName = body.getString("apiName");
+                String version = body.getString("version");
+                String method = body.getString("method");
+                String description = body.getString("description");
+                String category = body.containsKey("category") ? body.getString("category") : null;
                 
                 // Parse capabilities
                 List<String> capabilities = new ArrayList<>();
-                JsonNode capabilitiesNode = body.get("capabilities");
-                if (capabilitiesNode != null && capabilitiesNode.isArray()) {
-                    for (JsonNode cap : capabilitiesNode) {
-                        capabilities.add(cap.asText());
+                JSONArray capabilitiesNode = body.getJSONArray("capabilities");
+                if (capabilitiesNode != null) {
+                    for (int i = 0; i < capabilitiesNode.size(); i++) {
+                        capabilities.add(capabilitiesNode.getString(i));
                     }
                 }
                 
                 // Parse use cases
                 List<String> useCases = new ArrayList<>();
-                JsonNode useCasesNode = body.get("use_cases");
-                if (useCasesNode != null && useCasesNode.isArray()) {
-                    for (JsonNode uc : useCasesNode) {
-                        useCases.add(uc.asText());
+                JSONArray useCasesNode = body.getJSONArray("use_cases");
+                if (useCasesNode != null) {
+                    for (int i = 0; i < useCasesNode.size(); i++) {
+                        useCases.add(useCasesNode.getString(i));
                     }
                 }
                 
                 // Parse parameters
                 List<ServiceParameter> parameters = new ArrayList<>();
-                JsonNode parametersNode = body.get("parameters");
-                if (parametersNode != null && parametersNode.isArray()) {
-                    for (JsonNode param : parametersNode) {
-                        String paramName = param.get("name").asText();
-                        String paramType = param.get("type").asText();
-                        boolean paramRequired = param.has("required") && param.get("required").asBoolean();
-                        String paramDescription = param.has("description") ? param.get("description").asText() : "";
+                JSONArray parametersNode = body.getJSONArray("parameters");
+                if (parametersNode != null) {
+                    for (int i = 0; i < parametersNode.size(); i++) {
+                        JSONObject param = parametersNode.getJSONObject(i);
+                        String paramName = param.getString("name");
+                        String paramType = param.getString("type");
+                        boolean paramRequired = param.containsKey("required") && param.getBoolean("required");
+                        String paramDescription = param.containsKey("description") ? param.getString("description") : "";
                         parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                     }
                 }
                 
                 // Parse examples
                 List<ServiceExample> examples = new ArrayList<>();
-                JsonNode examplesNode = body.get("examples");
-                if (examplesNode != null && examplesNode.isArray()) {
-                    for (JsonNode ex : examplesNode) {
-                        String userQuery = ex.get("user_query").asText();
-                        Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                JSONArray examplesNode = body.getJSONArray("examples");
+                if (examplesNode != null) {
+                    for (int i = 0; i < examplesNode.size(); i++) {
+                        JSONObject ex = examplesNode.getJSONObject(i);
+                        String userQuery = ex.getString("user_query");
+                        Map<String, Object> params = JSON.parseObject(JSON.toJSONString(ex.get("parameters")), new TypeReference<>() {
                         });
                         examples.add(new ServiceExample(userQuery, params));
                     }
                 }
                 
-                addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                addService(name, apiName, version, method, description, category, capabilities, useCases, parameters, examples);
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Service registered successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to register service", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to register service: " + e.getMessage()
                 )));
@@ -908,10 +925,10 @@ public class McpServer {
         // Unregister MCP Service endpoint
         this.managementApp.post("/mcp/unregisterMCPService", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                String name = body.get("name").asText();
+                JSONObject body = JSON.parseObject(ctx.body());
+                String name = body.getString("name");
                 if (name == null || name.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. name is missed."
                     )));
@@ -919,19 +936,19 @@ public class McpServer {
                 }
                 if (services.containsKey(name)) {
                     services.remove(name);
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Service unregistered successfully"
                     )));
                 } else {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. [" + name + "] is not registered."
                     )));
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to unregister service", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to unregister service: " + e.getMessage()
                 )));
@@ -941,53 +958,57 @@ public class McpServer {
         // Load MCP Service definitions from JSON
         this.managementApp.post("/mcp/loadMCPService", ctx -> {
             try {
-                JsonNode body = mapper.readTree(ctx.body());
-                if (body.isArray()) {
-                    for (JsonNode serviceDef : body) {
-                        String name = serviceDef.get("name").asText();
-                        String version = serviceDef.get("version").asText();
-                        String method = body.get("method").asText();
-                        String description = serviceDef.get("description").asText();
-                        String category = serviceDef.has("category") ? serviceDef.get("category").asText() : null;
+                Object parsed = JSON.parse(ctx.body());
+                if (parsed instanceof JSONArray bodyArray) {
+                    for (int i = 0; i < bodyArray.size(); i++) {
+                        JSONObject serviceDef = bodyArray.getJSONObject(i);
+                        String name = serviceDef.getString("name");
+                        String apiName = serviceDef.getString("apiName");
+                        String version = serviceDef.getString("version");
+                        String method = serviceDef.getString("method");
+                        String description = serviceDef.getString("description");
+                        String category = serviceDef.containsKey("category") ? serviceDef.getString("category") : null;
                         
                         // Parse capabilities
                         List<String> capabilities = new ArrayList<>();
-                        JsonNode capabilitiesNode = serviceDef.get("capabilities");
-                        if (capabilitiesNode != null && capabilitiesNode.isArray()) {
-                            for (JsonNode cap : capabilitiesNode) {
-                                capabilities.add(cap.asText());
+                        JSONArray capabilitiesNode = serviceDef.getJSONArray("capabilities");
+                        if (capabilitiesNode != null) {
+                            for (int j = 0; j < capabilitiesNode.size(); j++) {
+                                capabilities.add(capabilitiesNode.getString(j));
                             }
                         }
                         
                         // Parse use cases
                         List<String> useCases = new ArrayList<>();
-                        JsonNode useCasesNode = serviceDef.get("use_cases");
-                        if (useCasesNode != null && useCasesNode.isArray()) {
-                            for (JsonNode uc : useCasesNode) {
-                                useCases.add(uc.asText());
+                        JSONArray useCasesNode = serviceDef.getJSONArray("use_cases");
+                        if (useCasesNode != null) {
+                            for (int j = 0; j < useCasesNode.size(); j++) {
+                                useCases.add(useCasesNode.getString(j));
                             }
                         }
                         
                         // Parse parameters
                         List<ServiceParameter> parameters = new ArrayList<>();
-                        JsonNode parametersNode = serviceDef.get("parameters");
-                        if (parametersNode != null && parametersNode.isArray()) {
-                            for (JsonNode param : parametersNode) {
-                                String paramName = param.get("name").asText();
-                                String paramType = param.get("type").asText();
-                                boolean paramRequired = param.has("required") && param.get("required").asBoolean();
-                                String paramDescription = param.has("description") ? param.get("description").asText() : "";
+                        JSONArray parametersNode = serviceDef.getJSONArray("parameters");
+                        if (parametersNode != null) {
+                            for (int j = 0; j < parametersNode.size(); j++) {
+                                JSONObject param = parametersNode.getJSONObject(j);
+                                String paramName = param.getString("name");
+                                String paramType = param.getString("type");
+                                boolean paramRequired = param.containsKey("required") && param.getBoolean("required");
+                                String paramDescription = param.containsKey("description") ? param.getString("description") : "";
                                 parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                             }
                         }
                         
                         // Parse examples
                         List<ServiceExample> examples = new ArrayList<>();
-                        JsonNode examplesNode = serviceDef.get("examples");
-                        if (examplesNode != null && examplesNode.isArray()) {
-                            for (JsonNode ex : examplesNode) {
-                                String userQuery = ex.get("user_query").asText();
-                                Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                        JSONArray examplesNode = serviceDef.getJSONArray("examples");
+                        if (examplesNode != null) {
+                            for (int j = 0; j < examplesNode.size(); j++) {
+                                JSONObject ex = examplesNode.getJSONObject(j);
+                                String userQuery = ex.getString("user_query");
+                                Map<String, Object> params = JSON.parseObject(JSON.toJSONString(ex.get("parameters")), new TypeReference<>() {
                                 });
                                 examples.add(new ServiceExample(userQuery, params));
                             }
@@ -1002,83 +1023,92 @@ public class McpServer {
                             continue;
                         }
                         
-                        addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
+                        addService(name, apiName, version, method, description, category, capabilities, useCases, parameters, examples);
                     }
-                } else {
+                } else if (parsed instanceof JSONObject body) {
                     // Single object
-                    String name = body.get("name").asText();
-                    String version = body.get("version").asText();
-                    String method = body.get("method").asText();
-                    String description = body.get("description").asText();
-                    String category = body.has("category") ? body.get("category").asText() : null;
+                    String name = body.getString("name");
+                    String apiName = body.getString("apiName");
+                    String version = body.getString("version");
+                    String method = body.getString("method");
+                    String description = body.getString("description");
+                    String category = body.containsKey("category") ? body.getString("category") : null;
                     
                     // Parse capabilities
                     List<String> capabilities = new ArrayList<>();
-                    JsonNode capabilitiesNode = body.get("capabilities");
-                    if (capabilitiesNode != null && capabilitiesNode.isArray()) {
-                        for (JsonNode cap : capabilitiesNode) {
-                            capabilities.add(cap.asText());
+                    JSONArray capabilitiesNode = body.getJSONArray("capabilities");
+                    if (capabilitiesNode != null) {
+                        for (int i = 0; i < capabilitiesNode.size(); i++) {
+                            capabilities.add(capabilitiesNode.getString(i));
                         }
                     }
                     
                     // Parse use cases
                     List<String> useCases = new ArrayList<>();
-                    JsonNode useCasesNode = body.get("use_cases");
-                    if (useCasesNode != null && useCasesNode.isArray()) {
-                        for (JsonNode uc : useCasesNode) {
-                            useCases.add(uc.asText());
+                    JSONArray useCasesNode = body.getJSONArray("use_cases");
+                    if (useCasesNode != null) {
+                        for (int i = 0; i < useCasesNode.size(); i++) {
+                            useCases.add(useCasesNode.getString(i));
                         }
                     }
                     
                     // Parse parameters
                     List<ServiceParameter> parameters = new ArrayList<>();
-                    JsonNode parametersNode = body.get("parameters");
-                    if (parametersNode != null && parametersNode.isArray()) {
-                        for (JsonNode param : parametersNode) {
-                            String paramName = param.get("name").asText();
-                            String paramType = param.get("type").asText();
-                            boolean paramRequired = param.has("required") && param.get("required").asBoolean();
-                            String paramDescription = param.has("description") ? param.get("description").asText() : "";
+                    JSONArray parametersNode = body.getJSONArray("parameters");
+                    if (parametersNode != null) {
+                        for (int i = 0; i < parametersNode.size(); i++) {
+                            JSONObject param = parametersNode.getJSONObject(i);
+                            String paramName = param.getString("name");
+                            String paramType = param.getString("type");
+                            boolean paramRequired = param.containsKey("required") && param.getBoolean("required");
+                            String paramDescription = param.containsKey("description") ? param.getString("description") : "";
                             parameters.add(new ServiceParameter(paramName, paramType, paramRequired, paramDescription));
                         }
                     }
                     
                     // Parse examples
                     List<ServiceExample> examples = new ArrayList<>();
-                    JsonNode examplesNode = body.get("examples");
-                    if (examplesNode != null && examplesNode.isArray()) {
-                        for (JsonNode ex : examplesNode) {
-                            String userQuery = ex.get("user_query").asText();
-                            Map<String, Object> params = mapper.convertValue(ex.get("parameters"), new TypeReference<>() {
+                    JSONArray examplesNode = body.getJSONArray("examples");
+                    if (examplesNode != null) {
+                        for (int i = 0; i < examplesNode.size(); i++) {
+                            JSONObject ex = examplesNode.getJSONObject(i);
+                            String userQuery = ex.getString("user_query");
+                            Map<String, Object> params = JSON.parseObject(JSON.toJSONString(ex.get("parameters")), new TypeReference<>() {
                             });
                             examples.add(new ServiceExample(userQuery, params));
                         }
                     }
                     
                     if (name == null || name.trim().isEmpty() || description == null || description.trim().isEmpty()) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. Missing required fields."
                         )));
                         return;
                     }
                     if (services.containsKey(name)) {
-                        ctx.result(mapper.writeValueAsString(Map.of(
+                        ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. [" + name + "] is already registered."
                         )));
                         return;
                     }
                     
-                    addService(name, version, method, description, category, capabilities, useCases, parameters, examples);
+                    addService(name, apiName, version, method, description, category, capabilities, useCases, parameters, examples);
+                } else {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. Invalid JSON format."
+                    )));
+                    return;
                 }
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", 0,
                     "retMsg", "Services loaded successfully"
                 )));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to load services", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to load services: " + e.getMessage()
                 )));
@@ -1089,7 +1119,7 @@ public class McpServer {
         this.managementApp.post("/mcp/saveMCPService", ctx -> {
             try {
                 if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mcpConfigPath is not configured."
                     )));
@@ -1099,34 +1129,33 @@ public class McpServer {
                 if (configFile.isFile()) {
                     // Single file: read existing config, update services, keep tools and resources
                     synchronized (saveLock) {
-                        JsonNode config = readConfigFile(configFile);
-                        ObjectNode configObj = (ObjectNode) config;
-                        configObj.set("services", generateServiceDefinitionsJsonArray());
+                        JSONObject config = readConfigFile(configFile);
+                        config.put("services", generateServiceDefinitionsJsonArray());
                         // keep existing tools and resources if any
-                        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                        String json = JSON.toJSONString(config, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                         Files.write(configFile.toPath(), json.getBytes());
                         logger.info("[MCP] Saved {} services to {}", services.size(), configFile.getAbsolutePath());
                     }
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Services saved successfully",
                         "savedPath", configFile.getAbsolutePath()
                     )));
                 } else if (configFile.isDirectory()) {
                     // Directory: group by category, each category a file named <category>.service
-                    Map<String, JsonNode> byCategory = generateServiceDefinitionsByCategory();
+                    Map<String, JSONArray> byCategory = generateServiceDefinitionsByCategory();
                     int totalFiles = 0;
                     int totalServices = 0;
-                    for (Map.Entry<String, JsonNode> entry : byCategory.entrySet()) {
+                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
                         String category = entry.getKey();
-                        JsonNode servicesArray = entry.getValue();
+                        JSONArray servicesArray = entry.getValue();
                         updateServicesInCategoryFile(configFile, category, servicesArray);
                         totalFiles++;
                         totalServices += servicesArray.size();
                         logger.debug("[MCP] Updated services in category '{}' with {} services", category, servicesArray.size());
                     }
                     logger.info("[MCP] Saved {} services ({} categories) to directory {}", totalServices, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Services saved successfully",
                         "savedPath", configFile.getAbsolutePath(),
@@ -1139,14 +1168,14 @@ public class McpServer {
                         var ignored = configFile.getParentFile().mkdirs();
                     }
                     // New file: write services, empty tools and resources
-                    ObjectNode configObj = mapper.createObjectNode();
-                    configObj.set("tools", mapper.createArrayNode());
-                    configObj.set("resources", mapper.createArrayNode());
-                    configObj.set("services", generateServiceDefinitionsJsonArray());
-                    String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(configObj);
+                    JSONObject configObj = new JSONObject();
+                    configObj.put("tools", new JSONArray());
+                    configObj.put("resources", new JSONArray());
+                    configObj.put("services", generateServiceDefinitionsJsonArray());
+                    String json = JSON.toJSONString(configObj, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
                     Files.write(configFile.toPath(), json.getBytes());
                     logger.info("[MCP] Created new file and saved {} services to {}", services.size(), configFile.getAbsolutePath());
-                    ctx.result(mapper.writeValueAsString(Map.of(
+                    ctx.result(JSON.toJSONString(Map.of(
                         "retCode", 0,
                         "retMsg", "Services saved successfully (new file created)",
                         "savedPath", configFile.getAbsolutePath()
@@ -1154,7 +1183,7 @@ public class McpServer {
                 }
             } catch (Exception e) {
                 logger.error("[MCP] Failed to save services", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to save services: " + e.getMessage()
                 )));
@@ -1171,7 +1200,7 @@ public class McpServer {
                 logger.info("[MCP] Dumped {} services for download", services.size());
             } catch (Exception e) {
                 logger.error("[MCP] Failed to dump services", e);
-                ctx.result(mapper.writeValueAsString(Map.of(
+                ctx.result(JSON.toJSONString(Map.of(
                     "retCode", -1,
                     "retMsg", "Failed to generate JSON: " + e.getMessage()
                 )));
@@ -1220,9 +1249,9 @@ public class McpServer {
                                 sessionId, message);
                         
                         // Parse the incoming message
-                        JsonNode messageNode = mapper.readTree(message);
-                        String messageType = messageNode.has("type") ? messageNode.get("type").asText() : "chat";
-                        String content = messageNode.has("content") ? messageNode.get("content").asText() : "";
+                        JSONObject messageNode = JSON.parseObject(message);
+                        String messageType = messageNode.containsKey("type") ? messageNode.getString("type") : "chat";
+                        String content = messageNode.containsKey("content") ? messageNode.getString("content") : "";
 
                         // 对话的消息类型可以是 chat, clear_history, get_history
                         if ("chat".equals(messageType) && !content.trim().isEmpty()) {
@@ -1245,7 +1274,7 @@ public class McpServer {
                             // 返回之前的历史会话信息
                             List<Map<String, String>> history = getConversationHistory(sessionId);
                             ctx.send(
-                                    mapper.writeValueAsString(
+                                    JSON.toJSONString(
                                             Map.of(
 
                                 "type", "history",
@@ -1305,59 +1334,49 @@ public class McpServer {
     /**
      * Generate a JSON array of all registered tool definitions.
      */
-    private JsonNode generateToolDefinitionsJsonArray() {
-        List<Map<String, Object>> toolList = new ArrayList<>();
+    private JSONArray generateToolDefinitionsJsonArray() {
+        JSONArray toolArray = new JSONArray();
         for (Tool tool : tools.values()) {
-            Map<String, Object> toolObj = new HashMap<>();
+            JSONObject toolObj = new JSONObject();
             toolObj.put("name", tool.name);
             toolObj.put("description", tool.description);
             toolObj.put("inputSchema", tool.inputSchema);
             if (tool.category != null) {
                 toolObj.put("category", tool.category);
             }
-            toolList.add(toolObj);
+            toolArray.add(toolObj);
         }
-        return mapper.valueToTree(toolList);
+        return toolArray;
     }
 
     /**
      * Group tool definitions by category.
      * @return Map where key is category (or "uncategorized" if null), value is JSON array of tools in that category.
      */
-    private Map<String, JsonNode> generateToolDefinitionsByCategory() {
-        Map<String, List<Map<String, Object>>> grouped = new HashMap<>();
+    private Map<String, JSONArray> generateToolDefinitionsByCategory() {
+        Map<String, JSONArray> grouped = new HashMap<>();
         for (Tool tool : tools.values()) {
             String category = tool.category != null ? tool.category : "uncategorized";
-            Map<String, Object> toolObj = new HashMap<>();
+            JSONObject toolObj = new JSONObject();
             toolObj.put("name", tool.name);
             toolObj.put("description", tool.description);
             toolObj.put("inputSchema", tool.inputSchema);
             if (tool.category != null) {
                 toolObj.put("category", tool.category);
             }
-            grouped.computeIfAbsent(category, k -> new ArrayList<>()).add(toolObj);
+            JSONArray categoryArray = grouped.computeIfAbsent(category, k -> new JSONArray());
+            categoryArray.add(toolObj);
         }
-        Map<String, JsonNode> result = new HashMap<>();
-        for (Map.Entry<String, List<Map<String, Object>>> entry : grouped.entrySet()) {
-            result.put(entry.getKey(), mapper.valueToTree(entry.getValue()));
-        }
-        return result;
-    }
-
-    /**
-     * Dump all tools as a JSON string.
-     */
-    private String dumpToolsAsJson() throws IOException {
-        return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(generateToolDefinitionsJsonArray());
+        return grouped;
     }
 
     /**
      * Generate a JSON array of all registered resource definitions.
      */
-    private JsonNode generateResourceDefinitionsJsonArray() {
-        List<Map<String, Object>> resourceList = new ArrayList<>();
+    private JSONArray generateResourceDefinitionsJsonArray() {
+        JSONArray resourceArray = new JSONArray();
         for (Resource res : resources.values()) {
-            Map<String, Object> resObj = new HashMap<>();
+            JSONObject resObj = new JSONObject();
             resObj.put("uri", res.uri);
             resObj.put("name", res.name);
             resObj.put("description", res.description);
@@ -1366,20 +1385,20 @@ public class McpServer {
             if (res.category != null) {
                 resObj.put("category", res.category);
             }
-            resourceList.add(resObj);
+            resourceArray.add(resObj);
         }
-        return mapper.valueToTree(resourceList);
+        return resourceArray;
     }
 
     /**
      * Group resource definitions by category.
      * @return Map where key is category (or "uncategorized" if null), value is JSON array of resources in that category.
      */
-    private Map<String, JsonNode> generateResourceDefinitionsByCategory() {
-        Map<String, List<Map<String, Object>>> grouped = new HashMap<>();
+    private Map<String, JSONArray> generateResourceDefinitionsByCategory() {
+        Map<String, JSONArray> grouped = new HashMap<>();
         for (Resource res : resources.values()) {
             String category = res.category != null ? res.category : "uncategorized";
-            Map<String, Object> resObj = new HashMap<>();
+            JSONObject resObj = new JSONObject();
             resObj.put("uri", res.uri);
             resObj.put("name", res.name);
             resObj.put("description", res.description);
@@ -1388,29 +1407,18 @@ public class McpServer {
             if (res.category != null) {
                 resObj.put("category", res.category);
             }
-            grouped.computeIfAbsent(category, k -> new ArrayList<>()).add(resObj);
+            JSONArray categoryArray = grouped.computeIfAbsent(category, k -> new JSONArray());
+            categoryArray.add(resObj);
         }
-        Map<String, JsonNode> result = new HashMap<>();
-        for (Map.Entry<String, List<Map<String, Object>>> entry : grouped.entrySet()) {
-            result.put(entry.getKey(), mapper.valueToTree(entry.getValue()));
-        }
-        return result;
+        return grouped;
     }
-
-    /**
-     * Dump all resources as a JSON string.
-     */
-    private String dumpResourcesAsJson() throws IOException {
-        return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(generateResourceDefinitionsJsonArray());
-    }
-
     /**
      * Generate a JSON array of all registered service definitions.
      */
-    private JsonNode generateServiceDefinitionsJsonArray() {
-        List<Map<String, Object>> serviceList = new ArrayList<>();
+    private JSONArray generateServiceDefinitionsJsonArray() {
+        JSONArray serviceArray = new JSONArray();
         for (Service service : services.values()) {
-            Map<String, Object> serviceObj = new HashMap<>();
+            JSONObject serviceObj = new JSONObject();
             serviceObj.put("name", service.name);
             serviceObj.put("version", service.version);
             serviceObj.put("method", service.method);
@@ -1422,41 +1430,41 @@ public class McpServer {
             serviceObj.put("use_cases", service.useCases);
             
             // Convert parameters
-            List<Map<String, Object>> paramList = new ArrayList<>();
+            JSONArray paramArray = new JSONArray();
             for (ServiceParameter param : service.parameters) {
-                Map<String, Object> paramObj = new HashMap<>();
+                JSONObject paramObj = new JSONObject();
                 paramObj.put("name", param.name);
                 paramObj.put("type", param.type);
                 paramObj.put("required", param.required);
                 paramObj.put("description", param.description);
-                paramList.add(paramObj);
+                paramArray.add(paramObj);
             }
-            serviceObj.put("parameters", paramList);
+            serviceObj.put("parameters", paramArray);
             
             // Convert examples
-            List<Map<String, Object>> exampleList = new ArrayList<>();
+            JSONArray exampleArray = new JSONArray();
             for (ServiceExample ex : service.examples) {
-                Map<String, Object> exampleObj = new HashMap<>();
+                JSONObject exampleObj = new JSONObject();
                 exampleObj.put("user_query", ex.userQuery);
                 exampleObj.put("parameters", ex.parameters);
-                exampleList.add(exampleObj);
+                exampleArray.add(exampleObj);
             }
-            serviceObj.put("examples", exampleList);
+            serviceObj.put("examples", exampleArray);
             
-            serviceList.add(serviceObj);
+            serviceArray.add(serviceObj);
         }
-        return mapper.valueToTree(serviceList);
+        return serviceArray;
     }
 
     /**
      * Group service definitions by category.
      * @return Map where key is category (or "uncategorized" if null), value is JSON array of services in that category.
      */
-    private Map<String, JsonNode> generateServiceDefinitionsByCategory() {
-        Map<String, List<Map<String, Object>>> grouped = new HashMap<>();
+    private Map<String, JSONArray> generateServiceDefinitionsByCategory() {
+        Map<String, JSONArray> grouped = new HashMap<>();
         for (Service service : services.values()) {
             String category = service.category != null ? service.category : "uncategorized";
-            Map<String, Object> serviceObj = new HashMap<>();
+            JSONObject serviceObj = new JSONObject();
             serviceObj.put("name", service.name);
             serviceObj.put("description", service.description);
             if (service.category != null) {
@@ -1466,69 +1474,68 @@ public class McpServer {
             serviceObj.put("use_cases", service.useCases);
             
             // Convert parameters
-            List<Map<String, Object>> paramList = new ArrayList<>();
+            JSONArray paramArray = new JSONArray();
             for (ServiceParameter param : service.parameters) {
-                Map<String, Object> paramObj = new HashMap<>();
+                JSONObject paramObj = new JSONObject();
                 paramObj.put("name", param.name);
                 paramObj.put("type", param.type);
                 paramObj.put("required", param.required);
                 paramObj.put("description", param.description);
-                paramList.add(paramObj);
+                paramArray.add(paramObj);
             }
-            serviceObj.put("parameters", paramList);
+            serviceObj.put("parameters", paramArray);
             
             // Convert examples
-            List<Map<String, Object>> exampleList = new ArrayList<>();
+            JSONArray exampleArray = new JSONArray();
             for (ServiceExample ex : service.examples) {
-                Map<String, Object> exampleObj = new HashMap<>();
+                JSONObject exampleObj = new JSONObject();
                 exampleObj.put("user_query", ex.userQuery);
                 exampleObj.put("parameters", ex.parameters);
-                exampleList.add(exampleObj);
+                exampleArray.add(exampleObj);
             }
-            serviceObj.put("examples", exampleList);
+            serviceObj.put("examples", exampleArray);
             
-            grouped.computeIfAbsent(category, k -> new ArrayList<>()).add(serviceObj);
+            JSONArray categoryArray = grouped.computeIfAbsent(category, k -> new JSONArray());
+            categoryArray.add(serviceObj);
         }
-        Map<String, JsonNode> result = new HashMap<>();
-        for (Map.Entry<String, List<Map<String, Object>>> entry : grouped.entrySet()) {
-            result.put(entry.getKey(), mapper.valueToTree(entry.getValue()));
-        }
-        return result;
+        return grouped;
     }
 
     /**
      * Dump all services as a JSON string.
      */
-    private String dumpServicesAsJson() throws IOException {
-        return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(generateServiceDefinitionsJsonArray());
+    private String dumpServicesAsJson() {
+        return JSON.toJSONString(generateServiceDefinitionsJsonArray(), com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
     }
 
     /**
-     * Read existing config file (if exists) and return a JsonNode representing the whole config.
+     * Read existing config file (if exists) and return a JSONObject representing the whole config.
      * The config is expected to be a JSON object with optional "tools" and "resources" fields.
      * If the file does not exist or is invalid, returns an empty object.
      */
-    private JsonNode readConfigFile(File configFile) {
+    private JSONObject readConfigFile(File configFile) {
         if (!configFile.exists() || configFile.length() == 0) {
-            return mapper.createObjectNode();
+            return new JSONObject();
         }
         try {
-            JsonNode root = mapper.readTree(configFile);
-            if (root.isObject()) {
-                return root;
-            } else if (root.isArray()) {
+            // Read file content as string
+            String content = Files.readString(configFile.toPath());
+            Object parsed = JSON.parse(content);
+            if (parsed instanceof JSONObject) {
+                return (JSONObject) parsed;
+            } else if (parsed instanceof JSONArray) {
                 // Legacy format: assume it's an array of tools (or resources?)
                 // We'll treat it as tools array and wrap into an object.
-                ObjectNode obj = mapper.createObjectNode();
-                obj.set("tools", root);
+                JSONObject obj = new JSONObject();
+                obj.put("tools", parsed);
                 return obj;
             } else {
                 logger.warn("[MCP] Config file has unexpected format, treating as empty");
-                return mapper.createObjectNode();
+                return new JSONObject();
             }
         } catch (Exception e) {
             logger.warn("[MCP] Failed to parse config file, treating as empty", e);
-            return mapper.createObjectNode();
+            return new JSONObject();
         }
     }
 
@@ -1537,24 +1544,17 @@ public class McpServer {
      * Reads existing file (if any), merges tools, keeps resources unchanged.
      * Writes back as a JSON object with "tools" and "resources" fields.
      */
-    private void updateToolsInCategoryFile(File configDir, String category, JsonNode newTools) throws IOException {
+    private void updateToolsInCategoryFile(File configDir, String category, JSONArray newTools) throws IOException {
         String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
         String fileName = safeCategory + ".service";
         File targetFile = new File(configDir, fileName);
-        JsonNode root = readConfigFile(targetFile);
-        ObjectNode rootObj;
-        if (root.isObject()) {
-            rootObj = (ObjectNode) root;
-        } else {
-            // If root is array or something else, treat as empty object
-            rootObj = mapper.createObjectNode();
-        }
-        rootObj.set("tools", newTools);
+        JSONObject root = readConfigFile(targetFile);
+        root.put("tools", newTools);
         // Ensure resources field exists (if missing, create empty array)
-        if (!rootObj.has("resources")) {
-            rootObj.set("resources", mapper.createArrayNode());
+        if (!root.containsKey("resources")) {
+            root.put("resources", new JSONArray());
         }
-        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootObj);
+        String json = JSON.toJSONString(root, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
         Files.write(targetFile.toPath(), json.getBytes());
         logger.debug("[MCP] Updated tools in category '{}' to {}", category, targetFile.getAbsolutePath());
     }
@@ -1562,22 +1562,16 @@ public class McpServer {
     /**
      * Update the resources section in a category .service file.
      */
-    private void updateResourcesInCategoryFile(File configDir, String category, JsonNode newResources) throws IOException {
+    private void updateResourcesInCategoryFile(File configDir, String category, JSONArray newResources) throws IOException {
         String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
         String fileName = safeCategory + ".service";
         File targetFile = new File(configDir, fileName);
-        JsonNode root = readConfigFile(targetFile);
-        ObjectNode rootObj;
-        if (root.isObject()) {
-            rootObj = (ObjectNode) root;
-        } else {
-            rootObj = mapper.createObjectNode();
+        JSONObject root = readConfigFile(targetFile);
+        root.put("resources", newResources);
+        if (!root.containsKey("tools")) {
+            root.put("tools", new JSONArray());
         }
-        rootObj.set("resources", newResources);
-        if (!rootObj.has("tools")) {
-            rootObj.set("tools", mapper.createArrayNode());
-        }
-        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootObj);
+        String json = JSON.toJSONString(root, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
         Files.write(targetFile.toPath(), json.getBytes());
         logger.debug("[MCP] Updated resources in category '{}' to {}", category, targetFile.getAbsolutePath());
     }
@@ -1585,31 +1579,25 @@ public class McpServer {
     /**
      * Update the services section in a category .service file.
      */
-    private void updateServicesInCategoryFile(File configDir, String category, JsonNode newServices) throws IOException {
+    private void updateServicesInCategoryFile(File configDir, String category, JSONArray newServices) throws IOException {
         String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
         String fileName = safeCategory + ".service";
         File targetFile = new File(configDir, fileName);
-        JsonNode root = readConfigFile(targetFile);
-        ObjectNode rootObj;
-        if (root.isObject()) {
-            rootObj = (ObjectNode) root;
-        } else {
-            rootObj = mapper.createObjectNode();
-        }
-        rootObj.set("services", newServices);
+        JSONObject root = readConfigFile(targetFile);
+        root.put("services", newServices);
         // Ensure tools and resources fields exist
-        if (!rootObj.has("tools")) {
-            rootObj.set("tools", mapper.createArrayNode());
+        if (!root.containsKey("tools")) {
+            root.put("tools", new JSONArray());
         }
-        if (!rootObj.has("resources")) {
-            rootObj.set("resources", mapper.createArrayNode());
+        if (!root.containsKey("resources")) {
+            root.put("resources", new JSONArray());
         }
-        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootObj);
+        String json = JSON.toJSONString(root, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
         Files.write(targetFile.toPath(), json.getBytes());
         logger.debug("[MCP] Updated services in category '{}' to {}", category, targetFile.getAbsolutePath());
     }
 
-    public void addTool(String name, String description, JsonNode inputSchema, Function<Map<String,Object>, Object> handler, String category) {
+    public void addTool(String name, String description, JSONObject inputSchema, Function<Map<String,Object>, Object> handler, String category) {
         tools.put(name, new Tool(name, description, inputSchema, handler, category));
     }
 
@@ -1617,9 +1605,9 @@ public class McpServer {
         resources.put(uri, new Resource(uri, name, description, mimeType, contents, category));
     }
 
-    public void addService(String name, String version, String method, String description, String category, List<String> capabilities,
+    public void addService(String name, String apiName, String version, String method, String description, String category, List<String> capabilities,
                            List<String> useCases, List<ServiceParameter> parameters, List<ServiceExample> examples) {
-        services.put(name, new Service(name, version, method, description, category, capabilities, useCases, parameters, examples));
+        services.put(name, new Service(name, apiName, version, method, description, category, capabilities, useCases, parameters, examples));
     }
 
     /**
@@ -1663,23 +1651,25 @@ public class McpServer {
                 boolean shouldRecordToHistory = true;
 
                 try {
-                    JsonNode llmResponseJson = mapper.readTree(llmResponse);
-                    String decision = llmResponseJson.has("decision") ? llmResponseJson.get("decision").asText() : "";
-
+                    JSONObject llmResponseJson = JSON.parseObject(llmResponse);
+                    String decision = llmResponseJson.containsKey("decision") ? llmResponseJson.getString("decision") : "";
+                    logger.trace(JSON.toJSONString(llmResponseJson, com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat));
                     if ("call_service".equals(decision)) {
                         // 调用服务API
-                        String serviceName = llmResponseJson.has("service_name") ? llmResponseJson.get("service_name").asText() : "";
-                        String serviceVersion = llmResponseJson.has("service_version") ? llmResponseJson.get("service_version").asText() : "";
-                        String serviceMethod = llmResponseJson.has("service_method") ? llmResponseJson.get("service_method").asText() : "";
-                        JsonNode parametersNode = llmResponseJson.get("parameters");
-                        Map<String, Object> parameters = mapper.convertValue(parametersNode, new TypeReference<>() {});
+                        String serviceName = llmResponseJson.containsKey("service_name") ? llmResponseJson.getString("service_name") : "";
+                        String apiName = llmResponseJson.containsKey("api_name") ? llmResponseJson.getString("api_name") : "";
+                        String serviceVersion = llmResponseJson.containsKey("service_version") ? llmResponseJson.getString("service_version") : "";
+                        String serviceMethod = llmResponseJson.containsKey("service_method") ? llmResponseJson.getString("service_method") : "";
+                        JSONObject parametersNode = llmResponseJson.getJSONObject("parameters");
+                        Map<String, Object> parameters = JSON.parseObject(JSON.toJSONString(parametersNode), new TypeReference<>() {
+                        });
 
                         // 调用服务
-                        logger.trace("[SERVER][AI CHAT    ] Invoking service: {} with parameters: {}", serviceName, parameters);
+                        logger.trace("[SERVER][AI CHAT    ] Invoking service: {} with parameters: {}", apiName, parameters);
 
                         try {
                             // 调用指定的API Service: http://<bindHost>:<portX>/api/<apiVersion>/<serviceName>
-                            String serviceResult = callServiceApi(serviceName, serviceVersion, serviceMethod, parameters);
+                            String serviceResult = callServiceApi(apiName, serviceVersion, serviceMethod, parameters);
 
                             // 根据serviceResult，发送给LLM，要求它进行自然语言的整理
                             try {
@@ -1695,10 +1685,10 @@ public class McpServer {
                         }
                     } else if ("need_clarification".equals(decision)) {
                         // 需要澄清，直接返回澄清问题
-                        finalResponse = llmResponseJson.has("direct_answer") ? llmResponseJson.get("direct_answer").asText() : llmResponse;
+                        finalResponse = llmResponseJson.containsKey("direct_answer") ? llmResponseJson.getString("direct_answer") : llmResponse;
                     } else if ("direct_answer".equals(decision)) {
                         // 直接回答，不记录后续的setSummarizedHistory
-                        finalResponse = llmResponseJson.has("direct_answer") ? llmResponseJson.get("direct_answer").asText() : llmResponse;
+                        finalResponse = llmResponseJson.containsKey("direct_answer") ? llmResponseJson.getString("direct_answer") : llmResponse;
 
                         // 不记录后续的setSummarizedHistory
                         shouldRecordToHistory = false;
@@ -1726,7 +1716,7 @@ public class McpServer {
                 }
 
                 // 为用户做出回答
-                String responseJson = mapper.writeValueAsString(Map.of(
+                String responseJson = JSON.toJSONString(Map.of(
                     "type", "response",
                     "content", finalResponse,
                     "timestamp", System.currentTimeMillis(),
@@ -1815,6 +1805,7 @@ public class McpServer {
                           "decision": "call_service | need_clarification | direct_answer",
                           "direct_answer": "",
                           "service_name": "",
+                          "api_name" : "",
                           "service_version": "",
                           "service_method": "GET",
                           "parameters": {"parameter1":"value1","parameter2":"value2",...}
@@ -1824,11 +1815,13 @@ public class McpServer {
                         - If decision = "direct_answer":
                           - direct_answer MUST be non-empty
                           - service_name MUST be empty
+                          - api_name MUST be empty
                           - service_version MUST be empty
                           - service_method MUST be empty
                           - parameters MUST be empty
                         - If decision = "call_service":
                           - service_name MUST be non-empty
+                          - api_name MUST be non-empty
                           - service_version MUST be non-empty
                           - service_method MUST be non-empty
                           - parameters MUST contain all required parameters
@@ -1836,6 +1829,7 @@ public class McpServer {
                         - If decision = "need_clarification":
                           - direct_answer MUST contain a clarification question to ask the user
                           - service_name MUST be empty
+                          - api_name MUST be non-empty
                           - service_version MUST be empty
                           - service_version MUST be empty
                           - parameters MUST be empty
@@ -2086,7 +2080,7 @@ public class McpServer {
             requestBody.put("max_tokens", 2000); // Increased for longer responses
             requestBody.put("temperature", 0.3); // Lower temperature for more deterministic routing decisions
             
-            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            String requestBodyJson = JSON.toJSONString(requestBody);
             
             // Create HTTP client and request
             HttpClient client = HttpClient.newHttpClient();
@@ -2099,12 +2093,12 @@ public class McpServer {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             
             if (response.statusCode() == 200) {
-                JsonNode responseJson = mapper.readTree(response.body());
-                JsonNode choices = responseJson.get("choices");
-                if (choices != null && choices.isArray() && !choices.isEmpty()) {
-                    JsonNode message = choices.get(0).get("message");
-                    if (message != null && message.has("content")) {
-                        return message.get("content").asText();
+                JSONObject responseJson = JSON.parseObject(response.body());
+                JSONArray choices = responseJson.getJSONArray("choices");
+                if (choices != null && !choices.isEmpty()) {
+                    JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+                    if (message != null && message.containsKey("content")) {
+                        return message.getString("content");
                     }
                 }
                 return "No response content found in LLM response";
@@ -2128,7 +2122,7 @@ public class McpServer {
             String url = "http://" + host + ":" + port + "/v1/chat/completions";
             
             // Generate services info
-            String servicesInfo = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(generateServiceDefinitionsJsonArray());
+            String servicesInfo = JSON.toJSONString(generateServiceDefinitionsJsonArray(), com.alibaba.fastjson2.JSONWriter.Feature.PrettyFormat);
 
             // Generate system prompt using generateSystemPrompt method
             String systemPrompt = generateSystemPrompt(servicesInfo, userMessage);
@@ -2149,7 +2143,7 @@ public class McpServer {
             requestBody.put("max_tokens", 2000); // Increased for longer responses
             requestBody.put("temperature", 0.3); // Lower temperature for more deterministic routing decisions
             
-            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            String requestBodyJson = JSON.toJSONString(requestBody);
             
             // Create HTTP client and request
             HttpClient client = HttpClient.newHttpClient();
@@ -2162,12 +2156,12 @@ public class McpServer {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             
             if (response.statusCode() == 200) {
-                JsonNode responseJson = mapper.readTree(response.body());
-                JsonNode choices = responseJson.get("choices");
-                if (choices != null && choices.isArray() && !choices.isEmpty()) {
-                    JsonNode message = choices.get(0).get("message");
-                    if (message != null && message.has("content")) {
-                        return message.get("content").asText();
+                JSONObject responseJson = JSON.parseObject(response.body());
+                JSONArray choices = responseJson.getJSONArray("choices");
+                if (choices != null && !choices.isEmpty()) {
+                    JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+                    if (message != null && message.containsKey("content")) {
+                        return message.getString("content");
                     }
                 }
                 return "No response content found in LLM response";
@@ -2182,14 +2176,14 @@ public class McpServer {
     
     /**
      * 调用指定的API服务
-     * @param serviceName 服务名称
+     * @param apiName 服务名称
      * @param parameters 服务参数
      * @return 服务调用结果
      */
-    private String callServiceApi(String serviceName, String serviceVersion, String serviceMethod,
+    private String callServiceApi(String apiName, String serviceVersion, String serviceMethod,
                                   Map<String, Object> parameters) throws IOException, InterruptedException {
         // 构建基础API URL: http://<bindHost>:<portX>/api/<serviceVersion>/<serviceName>
-        String baseUrl = "http://" + bindHost + ":" + portX + "/api/" + serviceVersion + "/" + serviceName;
+        String baseUrl = "http://" + bindHost + ":" + portX + "/api/" + serviceVersion + "/" + apiName;
         
         logger.trace("[SERVER][AI CHAT    ] Calling service API: {} with method: {} and parameters: {}",
                      baseUrl, serviceMethod, parameters);
@@ -2208,15 +2202,8 @@ public class McpServer {
                 .build();
         } else {
             // 默认使用POST请求：参数作为请求体
-            // 准备请求体
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put("service", serviceName);
-            requestBody.put("version", serviceVersion);
-            requestBody.put("parameters", parameters);
-            requestBody.put("timestamp", System.currentTimeMillis());
-            
-            String requestBodyJson = mapper.writeValueAsString(requestBody);
-            
+            String requestBodyJson = JSON.toJSONString(parameters);
+
             request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl))
                 .header("Content-Type", "application/json")
@@ -2229,10 +2216,10 @@ public class McpServer {
         if (response.statusCode() == 200) {
             // 尝试解析响应为JSON
             try {
-                JsonNode responseJson = mapper.readTree(response.body());
+                JSONObject responseJson = JSON.parseObject(response.body());
                 // 如果响应包含"result"字段，返回该字段的值
-                if (responseJson.has("result")) {
-                    return responseJson.get("result").asText();
+                if (responseJson.containsKey("result")) {
+                    return responseJson.getString("result");
                 }
                 // 否则返回整个响应体
                 return response.body();
@@ -2434,7 +2421,7 @@ public class McpServer {
             requestBody.put("max_tokens", 1000);
             requestBody.put("temperature", 0.1); // 低温度以获得更确定性的总结
 
-            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            String requestBodyJson = JSON.toJSONString(requestBody);
 
             // 发送HTTP请求
             HttpClient client = HttpClient.newHttpClient();
@@ -2446,12 +2433,12 @@ public class McpServer {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
 
             if (response.statusCode() == 200) {
-                JsonNode responseJson = mapper.readTree(response.body());
-                JsonNode choices = responseJson.get("choices");
-                if (choices != null && choices.isArray() && !choices.isEmpty()) {
-                    JsonNode message = choices.get(0).get("message");
-                    if (message != null && message.has("content")) {
-                        String content = message.get("content").asText();
+                JSONObject responseJson = JSON.parseObject(response.body());
+                JSONArray choices = responseJson.getJSONArray("choices");
+                if (choices != null && !choices.isEmpty()) {
+                    JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+                    if (message != null && message.containsKey("content")) {
+                        String content = message.getString("content");
                         content = content.trim();
                         return content;
                     }
@@ -2578,7 +2565,7 @@ public class McpServer {
             requestBody.put("max_tokens", 2000);
             requestBody.put("temperature", 0.3);
             
-            String requestBodyJson = mapper.writeValueAsString(requestBody);
+            String requestBodyJson = JSON.toJSONString(requestBody);
             
             // 发送HTTP请求
             HttpClient client = HttpClient.newHttpClient();
@@ -2592,12 +2579,12 @@ public class McpServer {
 
             // 如果API调用失败，返回原始结果
             if (response.statusCode() == 200) {
-                JsonNode responseJson = mapper.readTree(response.body());
-                JsonNode choices = responseJson.get("choices");
-                if (choices != null && choices.isArray() && !choices.isEmpty()) {
-                    JsonNode message = choices.get(0).get("message");
-                    if (message != null && message.has("content")) {
-                        String content = message.get("content").asText();
+                JSONObject responseJson = JSON.parseObject(response.body());
+                JSONArray choices = responseJson.getJSONArray("choices");
+                if (choices != null && !choices.isEmpty()) {
+                    JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+                    if (message != null && message.containsKey("content")) {
+                        String content = message.getString("content");
                         content = content.trim();
                         return content;
                     }
@@ -2613,7 +2600,7 @@ public class McpServer {
         return serviceResult; // 如果无法提取内容，返回原始结果
     }
 
-    private record Tool(String name, String description, JsonNode inputSchema,
+    private record Tool(String name, String description, JSONObject inputSchema,
                         Function<Map<String, Object>, Object> handler, String category) {
     }
 
@@ -2623,6 +2610,7 @@ public class McpServer {
 
     private record Service(
             String name,
+            String apiName,
             String version,
             String method,
             String description,
