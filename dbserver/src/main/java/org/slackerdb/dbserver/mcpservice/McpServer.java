@@ -1617,19 +1617,14 @@ public class McpServer {
                 userPrompt.put("previousCandidateService", Objects.requireNonNullElse(previousCandidateService, ""));
 
                 // 大模型调用
-                String llmResponse = null;
-                JSONObject llmResponseJson = null;
+                String llmResponse;
+                JSONObject llmResponseJson;
 
-                // 大模型幻觉，需要多测试几次
-                for (int i=0; i<5; i++) {
-                    llmResponse = callLlmApi(service, host, port, model, generateSystemPrompt(), userPrompt.toJSONString());
-                    // 如果回应中包含了serviceName，则记录到Context中
-                    llmResponseJson = JSON.parseObject(llmResponse);
-                    if (llmResponseJson.containsKey("service_name") && !llmResponseJson.getString("service_name").isEmpty()) {
-                        break;
-                    }
-                }
+                llmResponse = callLlmApi(service, host, port, model, generateSystemPrompt(), userPrompt.toJSONString());
+                // 如果回应中包含了serviceName，则记录到Context中
+                llmResponseJson = JSON.parseObject(llmResponse);
 
+                // 判断API是否已经就绪
                 boolean apiServiceReady = true;
                 if (llmResponseJson.containsKey("service_name") && !llmResponseJson.getString("service_name").isEmpty())
                 {
