@@ -404,7 +404,7 @@ public class CustomerEndToEndTest {
         System.out.println("  大模型服务: ollama:127.0.0.1:11434:qwen2.5:1.5b");
         
         // 通过/aichat WebSocket端点调用大模型
-        String prompt = "查询客户张三的基本情况";
+        String prompt = "检索客户信息。 姓名：张三";
         System.out.println("  发送给大模型的提示: " + prompt);
         
         String llmResponse;
@@ -488,7 +488,7 @@ public class CustomerEndToEndTest {
      * 这个测试用例验证系统能够处理简单的天气查询并返回直接答案
      */
     @Test
-    void testWeatherQueryDirectAnswer() throws Exception {
+    void testWeatherQueryDirectAnswer() {
         System.out.println("=== 开始天气查询测试（direct_answer） ===");
         
         // 通过/aichat WebSocket端点调用大模型查询天气
@@ -535,43 +535,34 @@ public class CustomerEndToEndTest {
                               "大模型响应不应为空");
                     
                     // 检查是否包含天气相关词汇（中文）
-                    boolean containsWeatherTerms = llmResponse.contains("天气") ||
-                                                  llmResponse.contains("温度") ||
-                                                  llmResponse.contains("℃") ||
-                                                  llmResponse.contains("度") ||
-                                                  llmResponse.contains("晴") ||
-                                                  llmResponse.contains("雨") ||
-                                                  llmResponse.contains("云") ||
-                                                  llmResponse.contains("北京") ||
-                                                  llmResponse.contains("今天");
-                    
-                    // 如果响应不包含天气相关词汇，可能是direct_answer格式不同
                     // 我们只记录警告，不使测试失败，因为实际响应取决于MCP服务
-                    if (!containsWeatherTerms) {
-                        System.out.println("  警告: 响应可能不包含典型的天气词汇，但可能是direct_answer格式");
+                    if (llmResponse.contains("需要补充")) {
+                        System.out.println("测试成功。收到需要补充的提示");
                     }
-                    
-                    System.out.println("  天气查询测试通过 - 收到有效响应");
+                    else
+                    {
+                        assert false;
+                    }
                 } else if ("error".equals(responseType)) {
                     System.out.println("  大模型调用返回错误: " + responseJson.getString("message"));
-                    // 由于MCP服务可能不完善，我们只记录错误而不使测试失败
-                    System.out.println("  注意: 天气查询返回错误，这可能是因为MCP服务未配置天气服务");
+                    assert false;
                 } else {
                     System.out.println("  未知响应类型: " + responseType);
                     // 同样，不使测试失败，只记录
+                    assert false;
                 }
-                
                 wsClient.close();
-                
             } catch (Exception e) {
                 wsClient.close();
                 // 由于MCP服务可能不完善，我们只记录异常而不使测试失败
                 System.out.println("  WebSocket调用异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
+                e.printStackTrace();
             }
             
         } catch (Exception e) {
             System.out.println("  连接异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
             // 不使测试失败，只记录
+            e.printStackTrace();
         }
         
         System.out.println("=== 天气查询测试完成 ===");
@@ -582,7 +573,7 @@ public class CustomerEndToEndTest {
      * 这个测试用例验证系统能够识别不完整的查询并请求更多信息
      */
     @Test
-    void testIncompleteQueryNeedsMoreInfo() throws Exception {
+    void testIncompleteQueryNeedsMoreInfo() {
         System.out.println("=== 开始需要补充信息的测试 ===");
         
         // 发送一个不完整的查询，期望系统请求更多信息
@@ -669,10 +660,14 @@ public class CustomerEndToEndTest {
                 wsClient.close();
                 // 由于MCP服务可能不完善，我们只记录异常而不使测试失败
                 System.out.println("  WebSocket调用异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
+                e.printStackTrace();
+                assert false;
             }
             
         } catch (Exception e) {
             System.out.println("  连接异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
+            e.printStackTrace();
+            assert false;
             // 不使测试失败，只记录
         }
         

@@ -1631,7 +1631,7 @@ public class McpServer {
                 }
 
                 boolean apiServiceReady = true;
-                if (llmResponseJson.containsKey("service_name"))
+                if (llmResponseJson.containsKey("service_name") && !llmResponseJson.getString("service_name").isEmpty())
                 {
                     ctx.attribute("previousCandidateService", llmResponseJson.getString("service_name"));
                 }
@@ -1670,24 +1670,32 @@ public class McpServer {
                         feedback = """
                                     你可能需要补充信息来进行下一步操作.
                                 
-                                    计划服务： {service_name}
-                                
-                                    当前参数： {parameters}
+                                    当前已经确认的消息：
+                                        候选服务： ${service_name}
+                                        已知参数： ${parameters}
                                 """;
+                        feedback = feedback.replace("${service_name}", "\"" + llmResponseJson.getString("service_name") + "\"");
+                        feedback = feedback.replace("${parameters}", llmResponseJson.getString("parameters"));
+                        feedback = feedback.replace("\"\"", "\"缺失，待补充\"");
                     }
                     else
                     {
                         feedback = """
-                                    You must input more information to continue ...
+                                    You may need to provide additional information to continue ...
                                 
-                                    candidate service： {service_name}
-                                
-                                    parameters： {parameters}
+                                    Currently confirmed message:
+                                        Candidate service: ${service_name}
+                                        parameters： {parameters}
                                 """;
+                        feedback = feedback.replace("${service_name}", "\"" + llmResponseJson.getString("service_name") + "\"");
+                        feedback = feedback.replace("${parameters}", llmResponseJson.getString("parameters"));
+                        feedback = feedback.replace("\"\"", "\"Missing, to be added\"");
                     }
-                    feedback = feedback.replace("${service_name}", llmResponseJson.getString("service_name"));
-                    feedback = feedback.replace("${parameters}", llmResponseJson.getString("parameters"));
-                    ctx.send(feedback);
+                    JSONObject feedbackJsonObj = new JSONObject();
+                    feedbackJsonObj.put("type", "response");
+                    feedbackJsonObj.put("content", feedback);
+                    feedbackJsonObj.put("timestamp", System.currentTimeMillis());
+                    ctx.send(feedbackJsonObj.toJSONString());
                     return;
                 }
 
@@ -1836,7 +1844,7 @@ Output format (JSON):
   "summary": true|false,
   "userLanguage": "Chinese"|"English"
 }
-                """;
+    """;
         prompt = prompt.replace("${servicesInfo}", JSON.toJSONString(generateServiceDefinitionsJsonArray(), JSONWriter.Feature.PrettyFormat));
         return prompt;
     }
@@ -1872,7 +1880,7 @@ Output format (JSON):
             requestBody.put("messages", messages);
             requestBody.put("max_tokens", 2000);        // Increased for longer responses
             requestBody.put("top_p", 1);                // 保证概率分布不被截断，避免模型“放弃生成”
-            requestBody.put("temperature", 0.2);        // 较低的温度有利于更确定性的路径选择
+            requestBody.put("temperature", 0.3);        // 较低的温度有利于更确定性的路径选择
             
             String requestBodyJson = JSON.toJSONString(requestBody);
             
