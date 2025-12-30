@@ -243,10 +243,6 @@ public class ProxyInstanceX {
                     ctx.method(), ctx.path(), this.getClientIp(ctx), ctx.status(), duration);
         });
 
-        // 定义API服务
-        // API服务处理
-        new APIService(this.proxyInstance, this.managementApp);
-
         // 自定义404假面
         this.managementApp.error(404, ctx -> ctx.html(Files.readString(Path.of(page404Resource.getURI()))));
 
