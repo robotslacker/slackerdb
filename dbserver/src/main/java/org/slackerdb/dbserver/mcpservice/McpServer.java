@@ -1804,14 +1804,11 @@ Rules:
    - If a parameter cannot be confidently determined, leave it empty.
    - Do NOT modify confirmedInfo.
 
-5. Final answer:
-   - Do NOT call any service or provide a final answer.
-
-6. Language:
+5. Language:
    - Follow the user's input language exactly (Chinese input → Chinese output; English input → English output).
    - Do NOT mix languages.
 
-7. Output:
+6. Output:
    - Return strictly as a single JSON object, no explanations or markdown.
    - The output MUST include:
       1. A boolean field "summary" (true or false), following "summaryPreference" from User Prompt.
@@ -1888,7 +1885,7 @@ Output format (JSON):
                 .build();
             
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            
+
             if (response.statusCode() == 200) {
                 JSONObject responseJson = JSON.parseObject(response.body());
                 JSONArray choices = responseJson.getJSONArray("choices");
