@@ -1623,7 +1623,15 @@ public class McpServer {
                 llmResponse = callLlmApi(service, host, port, model, generateSystemPrompt(), userPrompt.toJSONString());
                 // 如果回应中包含了serviceName，则记录到Context中
                 llmResponseJson = JSON.parseObject(llmResponse);
-
+                if (llmResponseJson.containsKey("type") && llmResponseJson.getString("type").equals("error"))
+                {
+                    JSONObject feedbackJsonObj = new JSONObject();
+                    feedbackJsonObj.put("type", "response");
+                    feedbackJsonObj.put("content", llmResponseJson.getString("message"));
+                    feedbackJsonObj.put("timestamp", System.currentTimeMillis());
+                    ctx.send(feedbackJsonObj.toJSONString());
+                    return;
+                }
                 // 判断API是否已经就绪
                 boolean apiServiceReady = true;
                 if (llmResponseJson.containsKey("service_name") && !llmResponseJson.getString("service_name").isEmpty())
@@ -1895,13 +1903,23 @@ Output format (JSON):
                         return message.getString("content");
                     }
                 }
-                return "No response content found in LLM response";
+                return """
+                            {
+                            "type": "error",
+                            "message": "No response content found in LLM response"
+                            }
+                        """;
             } else {
                 throw new IOException("LLM API request failed with status: " + response.statusCode() + ", body: " + response.body());
             }
         } else {
             // For other services, return a placeholder response
-            return "LLM service '" + service + "' is configured but not yet implemented. User message: " + userMessage;
+            return """
+                            {
+                            "type": "error",
+                            "message": "LLM service ${service} is configured but not yet implemented. "
+                            }
+                        """.replace("${service}", service);
         }
     }
     

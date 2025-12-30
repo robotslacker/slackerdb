@@ -2973,12 +2973,17 @@
 
         // Handle incoming AI Chat messages
         function handleAIChatMessage(data) {
-            if (data.type === 'chat' || data.type === 'response') {
+            if (data.type === 'connected') {
+                addAIChatMessage('system', data.message || 'Connected to AI Chat server.');
+                updateAIChatStatus('Connected', true);
+            } else if (data.type === 'response') {
                 addAIChatMessage('assistant', data.content);
             } else if (data.type === 'error') {
-                addAIChatMessage('error', data.content || 'Unknown error');
-            } else if (data.type === 'status') {
-                updateAIChatStatus(data.content, true);
+                addAIChatMessage('error', data.message || 'Unknown error');
+            } else if (data.type === 'info') {
+                addAIChatMessage('system', data.message || '');
+            } else {
+                console.warn('Unknown AI Chat message type:', data.type);
             }
         }
 
@@ -3058,9 +3063,16 @@
             if (aiChatMessages.length === 0) return;
             
             if (confirm('Clear all chat messages?')) {
+                // Send clear_history message to server
+                if (aiChatConnected && aiChatWs && aiChatWs.readyState === WebSocket.OPEN) {
+                    aiChatWs.send(JSON.stringify({
+                        type: 'clear_history'
+                    }));
+                }
+                // Clear local messages immediately
                 aiChatMessages = [];
                 renderAIChatMessages();
-                addAIChatMessage('system', 'Chat cleared.');
+                addAIChatMessage('system', 'Chat cleared. Sending clear request to server...');
             }
         }
 
