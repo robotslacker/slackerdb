@@ -169,6 +169,8 @@
                             }
                         }
                         databaseNameEl.textContent = `Database: ${dbName}`;
+                        // Update page title with database name
+                        document.title = `SQL shell - ${dbName}`;
                         // Update Save button state based on data_service_schema parameter
                         if (params) {
                             currentDataServiceSchema = params.dataServiceSchema;
@@ -178,6 +180,8 @@
                     .catch(err => {
                         console.error('Failed to fetch status:', err);
                         databaseNameEl.textContent = 'Database: error';
+                        // Also update title to indicate error
+                        document.title = `SQL shell - Error`;
                     });
             };
 
