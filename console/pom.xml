@@ -80,6 +80,13 @@
             <artifactId>javafx-web</artifactId>
             <version>17.0.17</version>
         </dependency>
+
+        <!-- Maven plugin for javaFX runtime -->
+        <dependency>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-jlink-plugin</artifactId>
+            <version>3.2.0</version>
+        </dependency>
     </dependencies>
 
     <build>
