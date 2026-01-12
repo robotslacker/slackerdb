@@ -1758,7 +1758,7 @@ public class MyPlugin extends DBPlugin {
     private Javalin app;
     private Logger logger;
 
-    protected MyPlugin(PluginWrapper wrapper) {
+    public MyPlugin(PluginWrapper wrapper) {
         super(wrapper);
     }
 
