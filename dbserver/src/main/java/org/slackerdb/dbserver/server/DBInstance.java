@@ -958,19 +958,20 @@ public class DBInstance {
         }
 
         // 加载数据库插件, 但是不要启动
+        DBPluginContext dbPluginContext = new DBPluginContext();
+        dbPluginContext.setDbBackendConn(this.backendSysConnection);
+        dbPluginContext.setLogger(this.logger);
+        if (this.dbInstanceX != null) {
+            dbPluginContext.setJavalin(this.dbInstanceX.getManagementApp());
+        }
+        else
+        {
+            dbPluginContext.setJavalin(null);
+        }
+        logger.info("[SERVER][PLUGIN     ] Plugin manager started ...");
         if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().exists())
         {
             logger.info("[SERVER][PLUGIN     ] Will scan directory [{}] for plugin ...", Path.of(serverConfiguration.getPlugins_dir()));
-            DBPluginContext dbPluginContext = new DBPluginContext();
-            dbPluginContext.setDbBackendConn(this.backendSysConnection);
-            dbPluginContext.setLogger(this.logger);
-            if (this.dbInstanceX != null) {
-                dbPluginContext.setJavalin(this.dbInstanceX.getManagementApp());
-            }
-            else
-            {
-                dbPluginContext.setJavalin(null);
-            }
             this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()), dbPluginContext);
 
             dbPluginManager.loadPlugins();
@@ -983,6 +984,10 @@ public class DBInstance {
                 logger.info("[SERVER][PLUGIN     ] start plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
                 dbPluginManager.startPlugin(dbPluginManager.getPlugins().get(i).getPluginId());
             }
+        }
+        else
+        {
+            this.dbPluginManager = new DBPluginManager(dbPluginContext);
         }
 
         // 标记服务已经启动完成
@@ -1131,5 +1136,11 @@ public class DBInstance {
     public void setExclusiveMode(boolean exclusiveMode)
     {
         this.exclusiveMode = exclusiveMode;
+    }
+
+    // 获取插件管理器
+    public PluginManager getPluginManager()
+    {
+        return this.dbPluginManager;
     }
 }
