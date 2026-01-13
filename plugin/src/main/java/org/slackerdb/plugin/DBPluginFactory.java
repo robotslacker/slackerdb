@@ -42,6 +42,11 @@ public class DBPluginFactory extends DefaultPluginFactory {
         if (plugin instanceof IDBPluginContext) {
             ((IDBPluginContext) plugin)
                     .setDBPluginContext(manager.getContext());
+            
+            // 如果是DBPlugin实例，设置挂载时间
+            if (plugin instanceof DBPlugin) {
+                ((DBPlugin) plugin).setMountTime(System.currentTimeMillis());
+            }
         }
         return plugin;
     }

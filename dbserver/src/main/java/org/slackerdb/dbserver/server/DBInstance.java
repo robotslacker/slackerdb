@@ -746,6 +746,19 @@ public class DBInstance {
                 serverConfiguration.getLog_level().levelStr,
                 serverConfiguration.getLog());
 
+        // 禁用OSHI的日志信息
+        ch.qos.logback.classic.Logger oshiLogger;
+        oshiLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("oshi.software.os.windows.WindowsOperatingSystem");
+        oshiLogger.setLevel(ch.qos.logback.classic.Level.OFF);
+        oshiLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("oshi.util.platform.windows.PerfCounterQuery");
+        oshiLogger.setLevel(ch.qos.logback.classic.Level.OFF);
+
+        // 关闭pf4j的日志, 如果不是在trace下
+        Logger pf4jLogger = (Logger) LoggerFactory.getLogger("org.pf4j");
+        if (!this.logger.getLevel().equals(Level.TRACE)) {
+            pf4jLogger.setLevel(Level.OFF);
+        }
+
         // 只有在停止的状态下才能启动
         if (!this.instanceState.equalsIgnoreCase("IDLE"))
         {
@@ -826,12 +839,6 @@ public class DBInstance {
             throw new ServerException("Init backend connection error. ", sqlException);
         }
         logger.info("[SERVER][STARTUP    ] Instance started successful.");
-
-        // 关闭pf4j的日志, 如果不是在trace下
-        Logger pf4jLogger = (Logger) LoggerFactory.getLogger("org.pf4j");
-        if (!this.logger.getLevel().equals(Level.TRACE)) {
-            pf4jLogger.setLevel(Level.OFF);
-        }
 
         // 打开数据库
         this.attachDatabase(null);

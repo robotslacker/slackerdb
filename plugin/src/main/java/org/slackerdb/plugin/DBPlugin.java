@@ -8,6 +8,10 @@ import org.slf4j.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 
 /**
  * 抽象数据库插件基类，继承自 PF4J 的 Plugin 类并实现 IDBPluginContext 接口。
@@ -28,6 +32,9 @@ public abstract class DBPlugin extends Plugin
 {
     /** 插件上下文对象，包含数据库连接、日志记录器和 Javalin 应用实例 */
     private DBPluginContext ctx;
+    
+    /** 插件挂载时间（加载时间），单位为毫秒 */
+    private long mountTime = 0L;
 
     /**
      * 获取数据库连接。
@@ -60,6 +67,41 @@ public abstract class DBPlugin extends Plugin
     protected Javalin getJavalinApp()
     {
         return ctx.getJavalin();
+    }
+
+    /**
+     * 设置插件挂载时间。
+     * 此方法由插件管理器在插件加载时调用。
+     *
+     * @param mountTime 挂载时间（毫秒时间戳）
+     */
+    public void setMountTime(long mountTime) {
+        this.mountTime = mountTime;
+    }
+
+    /**
+     * 获取插件挂载时间。
+     *
+     * @return 挂载时间（毫秒时间戳），如果未设置则返回0
+     */
+    public long getMountTime() {
+        return mountTime;
+    }
+
+    /**
+     * 获取格式化后的挂载时间字符串。
+     *
+     * @return 格式化的挂载时间字符串（yyyy-MM-dd HH:mm:ss），如果未设置则返回空字符串
+     */
+    public String getMountTimeFormatted() {
+        if (mountTime <= 0) {
+            return "";
+        }
+        LocalDateTime dateTime = LocalDateTime.ofInstant(
+            Instant.ofEpochMilli(mountTime),
+            ZoneId.systemDefault()
+        );
+        return dateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
     }
 
     /**
@@ -179,4 +221,45 @@ public abstract class DBPlugin extends Plugin
      * 在 onDelete() 之后执行，子类可选择重写。
      */
     protected void afterDelete() {}
+
+    // ========== 独立运行支持 ==========
+
+    /**
+     * 独立运行插件的支持类。
+     * 提供创建不依赖 PF4J 插件管理器的插件实例的方法。
+     */
+    public static class Standalone {
+        /**
+         * 简化的 PluginWrapper 实现，用于独立运行环境。
+         */
+        private static class SimplePluginWrapper extends PluginWrapper {
+            public SimplePluginWrapper() {
+                super(new SimplePluginManager(),
+                      new org.pf4j.DefaultPluginDescriptor("standalone-plugin", "Standalone Plugin", "1.0.0", "", "", "", ""),
+                      java.nio.file.Paths.get("."),
+                      DBPlugin.class.getClassLoader());
+            }
+        }
+
+        /**
+         * 简化的 PluginManager 实现，仅提供必要的方法。
+         */
+        private static class SimplePluginManager extends org.pf4j.DefaultPluginManager {
+            // 使用默认的 PluginDescriptorFinder
+        }
+
+        /**
+         * 创建独立运行的插件实例。
+         * 此方法返回一个已配置好模拟 PluginWrapper 的插件实例，可用于测试和独立运行。
+         *
+         * @param pluginClass 插件类的 Class 对象
+         * @param <T> 插件类型
+         * @return 插件实例
+         * @throws Exception 如果创建失败
+         */
+        public static <T extends DBPlugin> T createInstance(Class<T> pluginClass) throws Exception {
+            SimplePluginWrapper wrapper = new SimplePluginWrapper();
+            return pluginClass.getDeclaredConstructor(PluginWrapper.class).newInstance(wrapper);
+        }
+    }
 }

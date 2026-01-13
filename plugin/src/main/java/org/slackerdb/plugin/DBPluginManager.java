@@ -34,6 +34,7 @@ public class DBPluginManager extends DefaultPluginManager {
      * @param ctx 插件上下文对象
      */
     public DBPluginManager(DBPluginContext ctx) {
+        super();
         this.ctx = ctx;
     }
 

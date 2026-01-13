@@ -145,4 +145,18 @@ public class PluginExample extends DBPlugin {
     protected void afterDelete() {
         // Example: Delete backup temporary files
     }
+
+    // ========== 独立运行支持 ==========
+
+    /**
+     * 创建独立运行的插件实例。
+     * 此方法返回一个已配置好模拟 PluginWrapper 的插件实例，可用于测试和独立运行。
+     * 用户需要手动设置 DBPluginContext 并调用 start() 方法。
+     *
+     * @return 独立运行的插件实例
+     * @throws Exception 如果创建失败
+     */
+    public static PluginExample standAloneInstance() throws Exception {
+        return DBPlugin.Standalone.createInstance(PluginExample.class);
+    }
 }
