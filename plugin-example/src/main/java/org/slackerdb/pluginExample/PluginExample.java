@@ -146,15 +146,15 @@ public class PluginExample extends DBPlugin {
         // Example: Delete backup temporary files
     }
 
-    // ========== 独立运行支持 ==========
+    // ========== Standalone Running Support ==========
 
     /**
-     * 创建独立运行的插件实例。
-     * 此方法返回一个已配置好模拟 PluginWrapper 的插件实例，可用于测试和独立运行。
-     * 用户需要手动设置 DBPluginContext 并调用 start() 方法。
+     * Create standalone plugin instance.
+     * This method returns a plugin instance configured with a simulated PluginWrapper, suitable for testing and standalone execution.
+     * Users need to manually set DBPluginContext and call start() method.
      *
-     * @return 独立运行的插件实例
-     * @throws Exception 如果创建失败
+     * @return Standalone plugin instance
+     * @throws Exception if creation fails
      */
     public static PluginExample standAloneInstance() throws Exception {
         return DBPlugin.Standalone.createInstance(PluginExample.class);

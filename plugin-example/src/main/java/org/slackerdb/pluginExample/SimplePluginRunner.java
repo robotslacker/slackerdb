@@ -9,100 +9,78 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 
 /**
- * 简单的插件运行器示例。
- * 展示如何直接使用插件类，而不依赖 PF4J 复杂机制。
- * 
- * <p>本示例通过以下步骤演示：
+ * Simple plugin runner example.
+ * Demonstrates how to directly use plugin classes without relying on PF4J complex mechanisms.
+ *
+ * <p>This example demonstrates through the following steps:
  * <ol>
- *   <li>创建数据库连接、Javalin 实例和日志记录器</li>
- *   <li>创建 DBPluginContext 并注入资源</li>
- *   <li>创建一个简单的插件实例（通过继承 DBPlugin）</li>
- *   <li>手动调用插件的生命周期方法</li>
+ *   <li>Create database connection, Javalin instance, and logger</li>
+ *   <li>Create DBPluginContext and inject resources</li>
+ *   <li>Create a simple plugin instance (by extending DBPlugin)</li>
+ *   <li>Manually call plugin lifecycle methods</li>
  * </ol>
  * </p>
- * 
- * <p>注意：这种方法仅适用于测试和演示目的，实际生产环境应使用完整的插件管理器。</p>
+ *
+ * <p>Note: This approach is only suitable for testing and demonstration purposes; actual production environments should use the complete plugin manager.</p>
  */
 public class SimplePluginRunner {
     
     private static final Logger LOG = LoggerFactory.getLogger(SimplePluginRunner.class);
     
-    /**
-     * 简单的插件包装器，仅用于满足构造函数要求。
-     * 不实际执行任何 PF4J 功能。
-     */
-    private static class SimplePluginWrapper extends org.pf4j.PluginWrapper {
-        public SimplePluginWrapper() {
-            // 使用最简单的参数，避免复杂依赖
-            super(new SimplePluginManager(), 
-                  new org.pf4j.DefaultPluginDescriptor("test-plugin", "Test Plugin", "1.0.0", "", "", "", ""),
-                  java.nio.file.Paths.get("."), 
-                  SimplePluginRunner.class.getClassLoader());
-        }
-    }
-    
-    /**
-     * 简单的插件管理器，仅提供空实现。
-     */
-    private static class SimplePluginManager extends org.pf4j.DefaultPluginManager {
-        // 使用默认实现即可
-    }
-    
     public static void main(String[] args) throws Exception {
-        LOG.info("开始简单插件运行示例...");
+        LOG.info("Starting simple plugin runner example...");
         
-        // 1. 创建数据库连接（使用 DuckDB 内存数据库）
+        // 1. Create database connection (using DuckDB in-memory database)
         Connection conn = createDuckDBConnection();
-        LOG.info("数据库连接创建成功");
+        LOG.info("Database connection created successfully");
         
-        // 2. 创建 Javalin 应用实例
+        // 2. Create Javalin application instance
         Javalin javalin = Javalin.create();
-        LOG.info("Javalin 应用实例创建成功");
+        LOG.info("Javalin application instance created successfully");
         
-        // 3. 创建日志记录器
+        // 3. Create logger
         Logger pluginLogger = LoggerFactory.getLogger(PluginExample.class);
         
-        // 4. 创建 DBPluginContext 并注入资源
+        // 4. Create DBPluginContext and inject resources
         DBPluginContext ctx = new DBPluginContext();
         ctx.setDbBackendConn(conn);
         ctx.setLogger(pluginLogger);
         ctx.setJavalin(javalin);
-        LOG.info("DBPluginContext 创建并配置完成");
+        LOG.info("DBPluginContext created and configured");
         
-        // 5. 创建插件实例（使用独立运行支持）
+        // 5. Create plugin instance (using standalone support)
         PluginExample plugin = PluginExample.standAloneInstance();
         
-        // 6. 注入上下文
+        // 6. Inject context
         plugin.setDBPluginContext(ctx);
         
-        // 7. 直接调用插件的 onStart 方法（通过 start() 方法间接调用）
-        LOG.info("调用插件 start() 方法...");
+        // 7. Directly call plugin's onStart method (indirectly via start() method)
+        LOG.info("Calling plugin start() method...");
         plugin.start();
-        LOG.info("插件 start() 方法执行完成");
+        LOG.info("Plugin start() method execution completed");
         
-        // 8. 等待一段时间后停止插件
+        // 8. Wait for a while then stop the plugin
         Thread.sleep(1000);
         
-        LOG.info("调用插件 stop() 方法...");
+        LOG.info("Calling plugin stop() method...");
         plugin.stop();
-        LOG.info("插件 stop() 方法执行完成");
+        LOG.info("Plugin stop() method execution completed");
         
-        // 9. 清理资源
+        // 9. Clean up resources
         conn.close();
-        LOG.info("数据库连接已关闭");
+        LOG.info("Database connection closed");
         
-        LOG.info("简单插件运行示例执行完毕");
+        LOG.info("Simple plugin runner example execution completed");
     }
     
     /**
-     * 创建 DuckDB 内存数据库连接。
+     * Create DuckDB in-memory database connection.
      */
     private static Connection createDuckDBConnection() throws Exception {
-        Class.forName("org.duckdb.DuckDBDriver");
         Connection conn = DriverManager.getConnection("jdbc:duckdb:memory:");
-        // 简单的初始化
+        // Simple initialization
         conn.createStatement().execute("CREATE TABLE IF NOT EXISTS demo (id INT, name VARCHAR)");
-        conn.createStatement().execute("INSERT INTO demo VALUES (1, '测试数据')");
+        conn.createStatement().execute("INSERT INTO demo VALUES (1, 'test data')");
         return conn;
     }
 }

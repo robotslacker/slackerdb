@@ -14,7 +14,7 @@
     <packaging>jar</packaging>
 
     <dependencies>
-        <!-- 日志组件 -->
+        <!-- Logging components -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-core</artifactId>
@@ -34,7 +34,7 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- DuckDB 数据库驱动 -->
+        <!-- DuckDB database driver -->
         <dependency>
             <groupId>org.duckdb</groupId>
             <artifactId>duckdb_jdbc</artifactId>
@@ -42,7 +42,7 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- JavaLin -->
+        <!-- Javalin -->
         <dependency>
             <groupId>io.javalin</groupId>
             <artifactId>javalin-bundle</artifactId>
@@ -50,7 +50,7 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- PF4J 插件 -->
+        <!-- PF4J plugin framework -->
         <dependency>
             <groupId>org.pf4j</groupId>
             <artifactId>pf4j</artifactId>
@@ -76,7 +76,7 @@
             </resource>
         </resources>
         <plugins>
-            <!-- 插件必须包含 plugin.properties -->
+            <!-- Plugin must include plugin.properties -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
@@ -100,7 +100,7 @@
                 </configuration>
             </plugin>
 
-            <!-- PF4J 官方推荐方式：jar + MANIFEST.MF -->
+            <!-- PF4J official recommended approach: jar + MANIFEST.MF -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
@@ -127,12 +127,17 @@
                         </goals>
                         <configuration>
                             <classifier>sources</classifier>
+                            <includes>
+                                <include>**/*.java</include>
+                                <include>**/*.adoc</include>
+                                <include>**/plugin.properties</include>
+                            </includes>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
             
-            <!-- 用于直接运行 SimplePluginRunner 的插件配置 -->
+            <!-- Plugin configuration for directly running SimplePluginRunner -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
@@ -153,7 +158,7 @@
                 </property>
             </activation>
             <dependencies>
-                <!-- 覆盖依赖的scope为compile，用于独立运行 -->
+                <!-- Override dependency scope to compile for standalone execution -->
                 <dependency>
                     <groupId>ch.qos.logback</groupId>
                     <artifactId>logback-core</artifactId>
@@ -199,7 +204,7 @@
             </dependencies>
             <build>
                 <plugins>
-                    <!-- 生成带standalone分类器的jar -->
+                    <!-- Generate jar with standalone classifier -->
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-jar-plugin</artifactId>
