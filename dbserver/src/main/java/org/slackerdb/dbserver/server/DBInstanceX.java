@@ -12,11 +12,11 @@ import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.BoundedQueue;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
-import org.slackerdb.dbserver.dataservice.APIService;
-import org.slackerdb.dbserver.dataservice.PluginService;
+import org.slackerdb.dbserver.service.APIService;
+import org.slackerdb.dbserver.service.PluginService;
 import org.slackerdb.dbserver.entity.APIHistoryRecord;
 import org.slackerdb.dbserver.repl.SqlReplServer;
-import org.slackerdb.dbserver.mcpservice.McpServer;
+import org.slackerdb.dbserver.service.McpServer;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 
@@ -712,8 +712,7 @@ public class DBInstanceX {
                     
                     // 挂载时间 - 从DBPlugin实例获取
                     String mountTime = "";
-                    if (plugin.getPlugin() instanceof org.slackerdb.plugin.DBPlugin) {
-                        org.slackerdb.plugin.DBPlugin dbPlugin = (org.slackerdb.plugin.DBPlugin) plugin.getPlugin();
+                    if (plugin.getPlugin() instanceof org.slackerdb.plugin.DBPlugin dbPlugin) {
                         mountTime = dbPlugin.getMountTimeFormatted();
                     }
                     pluginInfo.put("mountTime", mountTime);

@@ -1,4 +1,4 @@
-package org.slackerdb.dbserver.mcpservice;
+package org.slackerdb.dbserver.service;
 
 import ch.qos.logback.classic.Logger;
 import com.alibaba.fastjson2.*;

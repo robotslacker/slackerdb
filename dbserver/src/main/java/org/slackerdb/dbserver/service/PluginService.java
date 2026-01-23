@@ -1,4 +1,4 @@
-package org.slackerdb.dbserver.dataservice;
+package org.slackerdb.dbserver.service;
 
 import ch.qos.logback.classic.Logger;
 import com.alibaba.fastjson2.JSONException;
@@ -288,8 +288,7 @@ public class PluginService {
                         info.put("description", plugin.getDescriptor().getPluginDescription());
                         
                         // 获取挂载时间（如果插件是DBPlugin实例）
-                        if (plugin.getPlugin() instanceof org.slackerdb.plugin.DBPlugin) {
-                            org.slackerdb.plugin.DBPlugin dbPlugin = (org.slackerdb.plugin.DBPlugin) plugin.getPlugin();
+                        if (plugin.getPlugin() instanceof org.slackerdb.plugin.DBPlugin dbPlugin) {
                             info.put("mountTime", dbPlugin.getMountTime());
                             info.put("mountTimeFormatted", dbPlugin.getMountTimeFormatted());
                         } else {

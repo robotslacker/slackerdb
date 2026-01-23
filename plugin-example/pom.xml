@@ -49,6 +49,19 @@
             <version>6.6.0</version>
             <scope>provided</scope>
         </dependency>
+        <!-- Jetty modules required for Javalin (version aligned with javalin-bundle 6.6.0) -->
+        <dependency>
+            <groupId>org.eclipse.jetty</groupId>
+            <artifactId>jetty-security</artifactId>
+            <version>11.0.25</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty</groupId>
+            <artifactId>jetty-util</artifactId>
+            <version>11.0.25</version>
+            <scope>provided</scope>
+        </dependency>
 
         <!-- PF4J plugin framework -->
         <dependency>
@@ -187,6 +200,19 @@
                     <groupId>io.javalin</groupId>
                     <artifactId>javalin-bundle</artifactId>
                     <version>6.6.0</version>
+                    <scope>compile</scope>
+                </dependency>
+                <!-- Jetty modules required for Javalin (version aligned with javalin-bundle 6.6.0) -->
+                <dependency>
+                    <groupId>org.eclipse.jetty</groupId>
+                    <artifactId>jetty-security</artifactId>
+                    <version>11.0.25</version>
+                    <scope>compile</scope>
+                </dependency>
+                <dependency>
+                    <groupId>org.eclipse.jetty</groupId>
+                    <artifactId>jetty-util</artifactId>
+                    <version>11.0.25</version>
                     <scope>compile</scope>
                 </dependency>
                 <dependency>

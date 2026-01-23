@@ -1090,6 +1090,15 @@ public class DBInstance {
         // 数据库强制进行检查点操作
         forceCheckPoint();
 
+        // 关闭数据库的系统链接
+        try {
+            this.backendSysConnection.close();
+        }
+        catch (SQLException sqlException)
+        {
+            logger.warn("[SERVER] Try shutdown database sys connection failed.", sqlException);
+        }
+
         // 删除PID文件
         if (pidRandomAccessFile != null )
         {
