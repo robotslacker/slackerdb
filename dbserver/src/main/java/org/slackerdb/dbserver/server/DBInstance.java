@@ -1056,19 +1056,6 @@ public class DBInstance {
             dbInstanceSQLHistoryThread = null;
         }
 
-        try {
-            // 关闭数据库连接池
-            if (this.dbDataSourcePool != null) {
-                this.dbDataSourcePool.shutdown();
-            }
-
-            // 关闭BackendSysConnection
-            backendSysConnection.close();
-        }
-        catch (SQLException e) {
-            logger.error("[SERVER][STARTUP    ] Close backend connection error. ", e);
-        }
-
         // 停止数据库对外网络服务
         if (protocolServer != null) {
             protocolServer.stop();
@@ -1087,16 +1074,29 @@ public class DBInstance {
             }
         }
 
-        // 数据库强制进行检查点操作
-        forceCheckPoint();
-
-        // 关闭数据库的系统链接
-        try {
-            this.backendSysConnection.close();
+        // 关闭数据库连接池
+        if (this.dbDataSourcePool != null) {
+            this.dbDataSourcePool.shutdown();
         }
-        catch (SQLException sqlException)
-        {
-            logger.warn("[SERVER] Try shutdown database sys connection failed.", sqlException);
+
+        try {
+            if (backendSysConnection != null && !backendSysConnection.isClosed() && !backendSysConnection.isReadOnly()) {
+                // 推出前回滚所有事务
+                try { backendSysConnection.rollback();} catch (SQLException ignored) {}
+
+                // 数据库强制进行检查点操作
+                Statement stmt = backendSysConnection.createStatement();
+                stmt.execute("FORCE CHECKPOINT");
+                stmt.close();
+            }
+
+            // 关闭BackendSysConnection
+            if (backendSysConnection != null && !backendSysConnection.isClosed()) {
+                backendSysConnection.close();
+            }
+        }
+        catch (SQLException e) {
+            logger.error("Force checkpoint failed.", e);
         }
 
         // 删除PID文件
@@ -1146,22 +1146,6 @@ public class DBInstance {
     public DBSession getSession(int sessionId)
     {
         return dbSessions.get(sessionId);
-    }
-
-    // 强制执行检查点
-    // 用来在退出时候同步完成所有的WAL文件
-    public void forceCheckPoint()
-    {
-        try {
-            if (backendSysConnection != null && !backendSysConnection.isClosed() && !backendSysConnection.isReadOnly()) {
-                Statement stmt = backendSysConnection.createStatement();
-                stmt.execute("FORCE CHECKPOINT");
-                stmt.close();
-            }
-        }
-        catch (SQLException e) {
-            logger.error("Force checkpoint failed.", e);
-        }
     }
 
     // 返回程序为独占模式
