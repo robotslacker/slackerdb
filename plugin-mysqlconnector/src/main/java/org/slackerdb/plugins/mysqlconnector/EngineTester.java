@@ -14,14 +14,17 @@ import com.alibaba.fastjson2.JSON;
  * 演示如何使用 DuckdbMysqlConnector 插件的 HTTP API
  * 插件提供以下端点：
  * 1. GET  /plugin/syncer/status - 查看所有同步配置状态
- * 2. GET  /plugin/syncer/{rule_name}/status - 查看指定配置状态
- * 3. POST /plugin/syncer/create - 创建新的同步配置
- * 4. POST /plugin/syncer/{rule_name}/delete - 删除指定同步配置
- * 5. POST /plugin/syncer/{rule_name}/set - 更新同步配置
+ * 2. GET  /plugin/syncer/{rule_name}/status - 查看指定规则状态
+ * 3. POST /plugin/syncer/create - 创建新的同步器配置
+ * 4. POST /plugin/syncer/{syncer_name}/delete - 删除指定同步器配置
+ * 5. POST /plugin/syncer/{syncer_name}/set - 更新同步器配置
  * 6. POST /plugin/syncer/start - 启动所有 auto=true 的配置
- * 7. POST /plugin/syncer/{rule_name}/start - 启动指定配置
+ * 7. POST /plugin/syncer/{rule_name}/start - 启动指定规则
  * 8. POST /plugin/syncer/stop - 停止所有运行中的配置
- * 9. POST /plugin/syncer/{rule_name}/stop - 停止指定配置
+ * 9. POST /plugin/syncer/{rule_name}/stop - 停止指定规则
+ * 10. POST /plugin/syncer/{syncer_name}/role/createrole - 创建同步规则
+ * 11. POST /plugin/syncer/{syncer_name}/role/{rule_name}/delete - 删除同步规则
+ * 12. POST /plugin/syncer/{syncer_name}/role/{rule_name}/set - 更新同步规则
  *
  * 注意：现在可以通过 API 直接创建、删除、更新配置，无需直接操作数据库
  */
@@ -173,7 +176,7 @@ public class EngineTester {
      * 测试：启动指定配置
      * 端点：POST /plugin/syncer/{rule_name}/start
      *
-     * 注意：配置必须在 sysaux.syncer_offsets 表中存在且 auto=true
+     * 注意：规则必须在 sysaux.v$dbsyncer_rule 表中存在且 auto=true
      */
     private static void testStartSpecificConfig(String ruleName) throws Exception {
         // 注意：此端点不需要请求体
@@ -240,10 +243,11 @@ public class EngineTester {
         // 准备配置数据
         Map<String, Object> config = new HashMap<>();
         config.put("syncer_type", "MYSQL");
-        config.put("rule_name", "test_sync_config");
-        config.put("rule_source", "{\"hostname\":\"localhost\",\"port\":\"3306\",\"user\":\"root\",\"password\":\"123456\",\"serverId\":\"1001\",\"database\":\"test_db\",\"topic.prefix\":\"test_sync_config\"}");
-        config.put("rule_pattern", "");
+        config.put("syncer_name", "test_sync_config");
+        config.put("syncer_source", "{\"hostname\":\"localhost\",\"port\":\"3306\",\"user\":\"root\",\"password\":\"123456\",\"serverId\":\"1001\",\"database\":\"test_db\",\"topic.prefix\":\"test_sync_config\"}");
         config.put("auto", true);
+        config.put("enabled", true);
+        config.put("status", "CREATED");
 
         String jsonBody = JSON.toJSONString(config);
 
@@ -274,16 +278,16 @@ public class EngineTester {
      * 测试：更新同步配置
      * 端点：POST /plugin/syncer/{rule_name}/set
      */
-    private static void testUpdateConfig(String ruleName) throws Exception {
+    private static void testUpdateConfig(String syncerName) throws Exception {
         // 准备更新数据（只更新部分字段）
         Map<String, Object> updates = new HashMap<>();
         updates.put("auto", false);
-        updates.put("rule_pattern", "updated_pattern");
+        updates.put("enabled", true);
 
         String jsonBody = JSON.toJSONString(updates);
 
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/plugin/syncer/" + ruleName + "/set"))
+                .uri(URI.create(BASE_URL + "/plugin/syncer/" + syncerName + "/set"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
@@ -298,7 +302,7 @@ public class EngineTester {
             Map<String, Object> result = JSON.parseObject(response.body());
             Integer retCode = (Integer) result.get("retCode");
             if (retCode != null && retCode == 0) {
-                System.out.println("   结果: 成功更新配置 '" + ruleName + "'");
+                System.out.println("   结果: 成功更新配置 '" + syncerName + "'");
             } else {
                 System.out.println("   结果: 更新失败 - " + result.get("retMsg"));
             }
@@ -307,11 +311,11 @@ public class EngineTester {
 
     /**
      * 测试：删除同步配置
-     * 端点：POST /plugin/syncer/{rule_name}/delete
+     * 端点：POST /plugin/syncer/{syncer_name}/delete
      */
-    private static void testDeleteConfig(String ruleName) throws Exception {
+    private static void testDeleteConfig(String syncerName) throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/plugin/syncer/" + ruleName + "/delete"))
+                .uri(URI.create(BASE_URL + "/plugin/syncer/" + syncerName + "/delete"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build();
@@ -326,7 +330,7 @@ public class EngineTester {
             Map<String, Object> result = JSON.parseObject(response.body());
             Integer retCode = (Integer) result.get("retCode");
             if (retCode != null && retCode == 0) {
-                System.out.println("   结果: 成功删除配置 '" + ruleName + "'");
+                System.out.println("   结果: 成功删除配置 '" + syncerName + "'");
             } else {
                 System.out.println("   结果: 删除失败 - " + result.get("retMsg"));
             }
@@ -371,45 +375,78 @@ public class EngineTester {
      *    POST /plugin/syncer/create
      *    Body: {
      *      "syncer_type": "MYSQL",
-     *      "rule_name": "mysql_sync_1",
-     *      "rule_source": "{\"hostname\":\"localhost\",\"port\":\"3306\",\"user\":\"root\",\"password\":\"123456\",\"serverId\":\"1001\",\"database\":\"test_db\",\"topic.prefix\":\"mysql_sync_1\"}",
-     *      "rule_pattern": "",
-     *      "auto": true
+     *      "syncer_name": "mysql_sync_1",
+     *      "syncer_source": "{\"hostname\":\"localhost\",\"port\":\"3306\",\"user\":\"root\",\"password\":\"123456\",\"serverId\":\"1001\",\"database\":\"test_db\",\"topic.prefix\":\"mysql_sync_1\"}",
+     *      "auto": true,
+     *      "enabled": true,
+     *      "status": "CREATED"
      *    }
      *
-     * 2. 直接操作数据库 (旧方式):
-     *    INSERT INTO sysaux.syncer_offsets
-     *      (syncer_type, rule_name, rule_source, rule_pattern, auto, offset_data, status, create_time, update_time)
+     * 2. 直接操作数据库 (新方式):
+     *    -- 创建同步器配置
+     *    INSERT INTO sysaux.v$dbsyncer
+     *      (syncer_type, syncer_name, syncer_source, auto, enabled, status, create_time, update_time)
      *    VALUES
      *      (
      *        'MYSQL',
      *        'mysql_sync_1',
      *        '{"hostname":"localhost","port":"3306","user":"root","password":"123456","serverId":"1001","database":"test_db","topic.prefix":"mysql_sync_1"}',
-     *        '',  -- rule_pattern (可选)
      *        true, -- auto (是否自动启动)
-     *        NULL, -- offset_data (初始为空)
+     *        true, -- enabled (是否启用)
      *        'CREATED',
      *        CURRENT_TIMESTAMP,
      *        CURRENT_TIMESTAMP
      *      );
      *
-     * rule_source 字段是 JSON 格式，包含 MySQL 连接信息
+     *    -- 创建同步规则（可选）
+     *    INSERT INTO sysaux.v$dbsyncer_rule
+     *      (syncer_name, rule_name, source_pattern, target_pattern, enabled, status, offset_data, create_time, update_time)
+     *    VALUES
+     *      (
+     *        'mysql_sync_1',
+     *        'rule_1',
+     *        '.*',  -- source_pattern (正则表达式匹配源表)
+     *        'target_table', -- target_pattern (目标表名)
+     *        true, -- enabled (是否启用)
+     *        'CREATED',
+     *        NULL, -- offset_data (初始为空)
+     *        CURRENT_TIMESTAMP,
+     *        CURRENT_TIMESTAMP
+     *      );
+     *
+     * syncer_source 字段是 JSON 格式，包含数据库连接信息
      */
     private static void printConfigExample() {
         System.out.println("\n=== 同步配置示例 ===");
-        System.out.println("需要在 sysaux.syncer_offsets 表中创建配置，示例SQL：");
+        System.out.println("需要在 sysaux.v$dbsyncer 和 sysaux.v$dbsyncer_rule 表中创建配置，示例SQL：");
         System.out.println();
-        System.out.println("INSERT INTO sysaux.syncer_offsets ");
-        System.out.println("  (syncer_type, rule_name, rule_source, rule_pattern, auto, offset_data, status, create_time, update_time)");
+        System.out.println("-- 创建同步器配置");
+        System.out.println("INSERT INTO sysaux.v$dbsyncer ");
+        System.out.println("  (syncer_type, syncer_name, syncer_source, auto, enabled, status, create_time, update_time)");
         System.out.println("VALUES ");
         System.out.println("  (");
         System.out.println("    'MYSQL',");
         System.out.println("    'mysql_sync_1',");
         System.out.println("    '{\"hostname\":\"localhost\",\"port\":\"3306\",\"user\":\"root\",\"password\":\"123456\",\"serverId\":\"1001\",\"database\":\"test_db\",\"topic.prefix\":\"mysql_sync_1\"}',");
-        System.out.println("    '',");
         System.out.println("    true,");
-        System.out.println("    NULL,");
+        System.out.println("    true,");
         System.out.println("    'CREATED',");
+        System.out.println("    CURRENT_TIMESTAMP,");
+        System.out.println("    CURRENT_TIMESTAMP");
+        System.out.println("  );");
+        System.out.println();
+        System.out.println("-- 创建同步规则（可选）");
+        System.out.println("INSERT INTO sysaux.v$dbsyncer_rule ");
+        System.out.println("  (syncer_name, rule_name, source_pattern, target_pattern, enabled, status, offset_data, create_time, update_time)");
+        System.out.println("VALUES ");
+        System.out.println("  (");
+        System.out.println("    'mysql_sync_1',");
+        System.out.println("    'rule_1',");
+        System.out.println("    '.*',");
+        System.out.println("    'target_table',");
+        System.out.println("    true,");
+        System.out.println("    'CREATED',");
+        System.out.println("    NULL,");
         System.out.println("    CURRENT_TIMESTAMP,");
         System.out.println("    CURRENT_TIMESTAMP");
         System.out.println("  );");

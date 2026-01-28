@@ -14,12 +14,17 @@ import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import java.util.List;
+
 public class SyncEngineManager {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private DebeziumEngine<ChangeEvent<String, String>> engine;
     private final RingBuffer<BinlogEvent> ringBuffer;
     private Disruptor<BinlogEvent> disruptor = null;
     private StartEngineRequest startEngineRequest;
+    private List<StartEngineRequest.RuleInfo> rules;
+    private String syncerName;
+    private String offsetFilePath;
 
     public SyncEngineManager(RingBuffer<BinlogEvent> ringBuffer) {
         this.ringBuffer = ringBuffer;
@@ -38,6 +43,10 @@ public class SyncEngineManager {
                             BinlogEvent event = ringBuffer.get(sequence);
                             // 获取具体的 JSON 内容
                             event.setValue(record.value());
+                            // 设置同步器名称用于后续规则匹配
+                            if (this.syncerName != null) {
+                                event.setSyncerName(this.syncerName);
+                            }
                         } finally {
                             ringBuffer.publish(sequence);
                         }
@@ -78,5 +87,30 @@ public class SyncEngineManager {
     public void setStartEngineRequest(StartEngineRequest startEngineRequest)
     {
         this.startEngineRequest = startEngineRequest;
+        this.rules = startEngineRequest.rules;
+        if (startEngineRequest != null) {
+            this.syncerName = startEngineRequest.syncer_name != null ?
+                             startEngineRequest.syncer_name : startEngineRequest.rule_name;
+        }
+    }
+
+    public List<StartEngineRequest.RuleInfo> getRules() {
+        return rules;
+    }
+
+    public void setRules(List<StartEngineRequest.RuleInfo> rules) {
+        this.rules = rules;
+    }
+
+    public String getOffsetFilePath() {
+        return offsetFilePath;
+    }
+
+    public void setOffsetFilePath(String offsetFilePath) {
+        this.offsetFilePath = offsetFilePath;
+    }
+
+    public String getSyncerName() {
+        return syncerName;
     }
 }
