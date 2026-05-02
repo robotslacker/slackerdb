@@ -1158,25 +1158,25 @@ public class DBSyncer extends DBPlugin {
             Javalin    app = this.getJavalinApp();
 
             // 状态查询
-            app.get("/plugin/syncer/status", this::processSyncerStatus);
-            app.get("/plugin/syncer/{syncer_name}/status", this::processSyncerStatus);
+            app.unsafe.routes.get("/plugin/syncer/status", this::processSyncerStatus);
+            app.unsafe.routes.get("/plugin/syncer/{syncer_name}/status", this::processSyncerStatus);
 
             // 启动
-            app.post("/plugin/syncer/start", this::processSyncerStart);
-            app.post("/plugin/syncer/{syncer_name}/start", this::processSyncerStart);
+            app.unsafe.routes.post("/plugin/syncer/start", this::processSyncerStart);
+            app.unsafe.routes.post("/plugin/syncer/{syncer_name}/start", this::processSyncerStart);
 
             // 停止
-            app.post("/plugin/syncer/stop", this::processSyncerStop);
-            app.post("/plugin/syncer/{syncer_name}/stop", this::processSyncerStop);
+            app.unsafe.routes.post("/plugin/syncer/stop", this::processSyncerStop);
+            app.unsafe.routes.post("/plugin/syncer/{syncer_name}/stop", this::processSyncerStop);
 
             // 规则查看
-            app.post("/plugin/syncer/list", this::processSyncerList);
-            app.post("/plugin/syncer/{syncer_name}/list", this::processSyncerRuleList);
+            app.unsafe.routes.post("/plugin/syncer/list", this::processSyncerList);
+            app.unsafe.routes.post("/plugin/syncer/{syncer_name}/list", this::processSyncerRuleList);
 
             // 创建、删除、设�?
-            app.post("/plugin/syncer/create", this::processSyncerCreate);
-            app.post("/plugin/syncer/{syncer_name}/delete", this::processSyncerDelete);
-            app.post("/plugin/syncer/{syncer_name}/set", this::processSyncerSet);
+            app.unsafe.routes.post("/plugin/syncer/create", this::processSyncerCreate);
+            app.unsafe.routes.post("/plugin/syncer/{syncer_name}/delete", this::processSyncerDelete);
+            app.unsafe.routes.post("/plugin/syncer/{syncer_name}/set", this::processSyncerSet);
 
             // 从数据库中检索需要自动同步的信息，随后依次调用startEngine
             sql = """
