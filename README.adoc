@@ -254,6 +254,12 @@ mcp_llm_server=
 # Example: sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # Default: empty (no API key)
 mcp_llm_key=
+
+# Unix Domain Socket file path
+# Used for UDS (Unix Domain Socket) connections instead of TCP
+# Default: empty (UDS disabled, use TCP)
+# Note: Only supported on Linux/macOS. Ignored on Windows.
+socket=
 ....
 
 ==== Proxy configuration file template
@@ -367,6 +373,55 @@ Database -> Driver Manager -> New
 
 *ODBC and Python*
 SlackerDB also supports ODBC and Python connections via the same PostgreSQL wire protocol. Refer to the respective client documentation for setup details.
+
+==== Unix Domain Socket (UDS) Support
+
+SlackerDB supports Unix Domain Socket (UDS) connections for local inter-process communication. UDS provides lower latency and higher throughput compared to TCP loopback connections, making it ideal for local client-server communication on the same machine.
+
+NOTE: UDS is only supported on Linux and macOS. On Windows, the `socket` parameter is ignored and a log message is printed.
+
+===== Server Configuration
+
+You can enable UDS by setting the `socket` parameter in the server configuration file:
+
+....
+# dbserver/conf/dbserver.conf
+socket=/tmp/.s.slackerdb.4309
+....
+
+Alternatively, use the `--socket` command-line parameter:
+
+....
+java -jar dbserver/target/slackerdb-dbserver-0.2.0-standalone.jar start --socket /tmp/.s.slackerdb.4309
+....
+
+When `socket` is configured, the server listens on both the TCP port and the UDS socket simultaneously. Clients can connect via either method.
+
+===== JDBC Connection via UDS
+
+To connect to SlackerDB via UDS using the SlackerDB JDBC driver, use the `jdbc:slackerdb://` protocol with the `socketFactory` and `socketFactoryArg` connection parameters:
+
+....
+// SlackerDB JDBC driver with UDS
+String url = "jdbc:slackerdb:///mem";
+Properties props = new Properties();
+props.setProperty("user", "");
+props.setProperty("password", "");
+props.setProperty("socketFactory",
+        "org.slackerdb.jdbc.UnixDomainSocketFactory");
+props.setProperty("socketFactoryArg", "/tmp/.s.slackerdb.4309");
+
+Connection conn = DriverManager.getConnection(url, props);
+conn.setAutoCommit(false);
+....
+
+The [`UnixDomainSocketFactory`](dbdriver/src/main/java/org/slackerdb/jdbc/UnixDomainSocketFactory.java) is included in the SlackerDB JDBC driver and uses Java's built-in `UnixDomainSocketAddress` API (Java 16+) to establish UDS connections.
+
+Key points:
+* The `socketFactory` parameter must be set to `org.slackerdb.jdbc.UnixDomainSocketFactory`
+* The `socketFactoryArg` parameter specifies the UDS socket file path
+* The `jdbc:slackerdb://` protocol is used (not `jdbc:postgresql://`)
+* The host portion of the URL is ignored when using UDS; use `///database` format
 
 ==== Basic Services
 The following HTTP endpoints provide basic administrative functions, such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available when the Data Services API port (port_x) is enabled.

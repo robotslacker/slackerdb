@@ -934,10 +934,12 @@ public class DBInstance {
         this.instanceState = "MOUNTED";
 
         // 启动PG的协议处理程序
-        if (serverConfiguration.getPort() != -1) {
+        String socketPath = serverConfiguration.getSocket();
+        if (serverConfiguration.getPort() != -1 || (socketPath != null && !socketPath.isEmpty())) {
             protocolServer = new PostgresServer();
             protocolServer.setLogger(logger);
             protocolServer.setBindHostAndPort(serverConfiguration.getBindHost(), serverConfiguration.getPort());
+            protocolServer.setSocketPath(socketPath);
             protocolServer.setServerTimeout(serverConfiguration.getClient_timeout(), serverConfiguration.getClient_timeout(), serverConfiguration.getClient_timeout());
             protocolServer.setNioEventThreads(serverConfiguration.getMax_Workers());
             protocolServer.setDBInstance(this);
@@ -951,8 +953,13 @@ public class DBInstance {
                     throw new ServerException("Server terminated due to user cancelled.");
                 }
             }
-            logger.info("[SERVER][STARTUP    ] Instance opened at {}:{} successful.",
-                    serverConfiguration.getBindHost(), serverConfiguration.getPort());
+            if (serverConfiguration.getPort() != -1) {
+                logger.info("[SERVER][STARTUP    ] Instance opened at {}:{} successful.",
+                        serverConfiguration.getBindHost(), serverConfiguration.getPort());
+            }
+            if (socketPath != null && !socketPath.isEmpty()) {
+                logger.info("[SERVER][STARTUP    ] Instance opened UDS at {} successful.", socketPath);
+            }
         }
         else
         {

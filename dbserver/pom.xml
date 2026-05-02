@@ -22,6 +22,13 @@
             <artifactId>slackerdb-common</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- slackerdb JDBC 驱动（test scope，用于 UDS 测试） -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-dbdriver</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plsql</artifactId>
@@ -178,6 +185,7 @@
                         <include>**/DatabaseStabilityTest.java</include>
                         <include>**/DatabaseStabilityWSTest.java</include>
                         <include>**/SpringBootDBTest.java</include>
+                        <include>**/UdsTest.java</include>
                     </includes>
                     <parallel>none</parallel> <!-- Disable parallel execution -->
                     <forkCount>1</forkCount>  <!-- Execute tests in a single process -->
