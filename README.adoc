@@ -59,37 +59,37 @@ SlackerDB combines DuckDB's analytical prowess with network connectivity, making
 ==== Start db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.1.9-standalone.jar start
+    java -jar dbserver/target/slackerdb-dbserver-0.2.0-standalone.jar start
 ....
 
 ==== Stop db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.1.9-standalone.jar stop
+    java -jar dbserver/target/slackerdb-dbserver-0.2.0-standalone.jar stop
 ....
 
 ==== Check db status
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.1.9-standalone.jar status
+    java -jar dbserver/target/slackerdb-dbserver-0.2.0-standalone.jar status
 ....
 
 ==== Start db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.1.9-standalone.jar start
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.0-standalone.jar start
 ....
 
 ==== Stop db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.1.9-standalone.jar stop
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.0-standalone.jar stop
 ....
 
 ==== Check proxy status
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.1.9-standalone.jar status
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.0-standalone.jar status
 ....
 
 ==== Server configuration file template
@@ -459,7 +459,7 @@ Returns comprehensive server status information, including server details, datab
 {
   "server": {
     "status": "RUNNING",
-    "version": "0.1.9",
+    "version": "0.2.0",
     "build": "2025-12-04 10:00:00.000 UTC",
     "pid": 12345,
     "now": "2025-12-04 15:20:00",
@@ -1782,7 +1782,7 @@ The plugin project needs to depend on the `slackerdb‑plugin` module. Add the f
 <dependency>
     <groupId>org.slackerdb</groupId>
     <artifactId>slackerdb-plugin</artifactId>
-    <version>0.1.9</version>
+    <version>0.2.0</version>
     <scope>provided</scope>
 </dependency>
 ----
@@ -1979,7 +1979,7 @@ cd plugin-example
 mvn clean package
 ----
 +
-The resulting JAR file (`plugin‑example‑0.1.9.jar`) will be placed in the `target` directory.
+The resulting JAR file (`plugin‑example‑0.2.0.jar`) will be placed in the `target` directory.
 
 2. *Deploy to a SlackerDB server*:
    - Copy the JAR file to the server's plugin directory (configured via `plugins_dir` parameter).
@@ -2014,7 +2014,7 @@ The `src/main/resources/plugin.properties` file contains the plugin metadata:
 ----
 plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.1.9
+plugin.version=0.2.0
 plugin.requires=*
 ----
 

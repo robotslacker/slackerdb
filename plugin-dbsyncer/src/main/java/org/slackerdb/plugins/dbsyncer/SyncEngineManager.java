@@ -1,6 +1,5 @@
-package org.slackerdb.plugins.mysqlconnector;
+package org.slackerdb.plugins.dbsyncer;
 
-import com.alibaba.fastjson2.JSON;
 import com.lmax.disruptor.dsl.Disruptor;
 import io.debezium.engine.ChangeEvent;
 import io.debezium.engine.DebeziumEngine;
@@ -9,24 +8,32 @@ import com.lmax.disruptor.RingBuffer;
 
 import java.sql.Connection;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import java.util.List;
-
 public class SyncEngineManager {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private DebeziumEngine<ChangeEvent<String, String>> engine;
-    private final RingBuffer<BinlogEvent> ringBuffer;
-    private Disruptor<BinlogEvent> disruptor = null;
+    private final RingBuffer<DebeziumEvent> ringBuffer;
+    private Disruptor<DebeziumEvent> disruptor = null;
     private StartEngineRequest startEngineRequest;
-    private List<StartEngineRequest.RuleInfo> rules;
+    private List<SyncerRuleInfo> rules;
     private String syncerName;
     private String offsetFilePath;
+    private Connection dbConnection;
 
-    public SyncEngineManager(RingBuffer<BinlogEvent> ringBuffer) {
+    public Connection getDbConnection()
+    {
+        return this.dbConnection;
+    }
+
+    public void setDbConnection(Connection connection)
+    {
+        this.dbConnection = connection;
+    }
+
+    public SyncEngineManager(RingBuffer<DebeziumEvent> ringBuffer) {
         this.ringBuffer = ringBuffer;
     }
 
@@ -40,7 +47,7 @@ public class SyncEngineManager {
                     for (ChangeEvent<String, String> record : records) {
                         long sequence = ringBuffer.next();
                         try {
-                            BinlogEvent event = ringBuffer.get(sequence);
+                            DebeziumEvent event = ringBuffer.get(sequence);
                             // 获取具体的 JSON 内容
                             event.setValue(record.value());
                             // 设置同步器名称用于后续规则匹配
@@ -74,31 +81,24 @@ public class SyncEngineManager {
         return engine != null;
     }
 
-    public synchronized  void setDisruptor(Disruptor<BinlogEvent> disruptor)
+    public synchronized  void setDisruptor(Disruptor<DebeziumEvent> disruptor)
     {
         this.disruptor = disruptor;
-    }
-
-    public StartEngineRequest getStartEngineRequest()
-    {
-        return this.startEngineRequest;
     }
 
     public void setStartEngineRequest(StartEngineRequest startEngineRequest)
     {
         this.startEngineRequest = startEngineRequest;
         this.rules = startEngineRequest.rules;
-        if (startEngineRequest != null) {
-            this.syncerName = startEngineRequest.syncer_name != null ?
-                             startEngineRequest.syncer_name : startEngineRequest.rule_name;
-        }
+        this.syncerName = startEngineRequest.syncer_name != null ?
+                startEngineRequest.syncer_name : startEngineRequest.rule_name;
     }
 
-    public List<StartEngineRequest.RuleInfo> getRules() {
+    public List<SyncerRuleInfo> getRules() {
         return rules;
     }
 
-    public void setRules(List<StartEngineRequest.RuleInfo> rules) {
+    public void setRules(List<SyncerRuleInfo> rules) {
         this.rules = rules;
     }
 
@@ -112,5 +112,9 @@ public class SyncEngineManager {
 
     public String getSyncerName() {
         return syncerName;
+    }
+
+    public StartEngineRequest getStartEngineRequest() {
+        return startEngineRequest;
     }
 }

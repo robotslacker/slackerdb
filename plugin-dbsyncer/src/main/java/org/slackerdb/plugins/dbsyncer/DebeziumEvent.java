@@ -1,6 +1,6 @@
-package org.slackerdb.plugins.mysqlconnector;
+package org.slackerdb.plugins.dbsyncer;
 
-public class BinlogEvent {
+public class DebeziumEvent {
     private String value; // 存放 Debezium 的原始 JSON 字符串
     private String syncerName; // 同步器名称
 

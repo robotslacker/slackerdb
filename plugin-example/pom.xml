@@ -10,7 +10,7 @@
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-plugin-example</artifactId>
-    <version>0.1.9</version>
+    <version>0.2.0</version>
     <packaging>jar</packaging>
 
     <dependencies>
@@ -38,7 +38,7 @@
         <dependency>
             <groupId>org.duckdb</groupId>
             <artifactId>duckdb_jdbc</artifactId>
-            <version>1.4.3.0</version>
+            <version>1.5.2.0</version>
             <scope>provided</scope>
         </dependency>
 
@@ -73,7 +73,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plugin</artifactId>
-            <version>0.1.9</version>
+            <version>0.2.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
@@ -193,7 +193,7 @@
                 <dependency>
                     <groupId>org.duckdb</groupId>
                     <artifactId>duckdb_jdbc</artifactId>
-                    <version>1.4.3.0</version>
+                    <version>1.5.2.0</version>
                     <scope>compile</scope>
                 </dependency>
                 <dependency>
@@ -224,7 +224,7 @@
                 <dependency>
                     <groupId>org.robotslacker</groupId>
                     <artifactId>slackerdb-plugin</artifactId>
-                    <version>0.1.9</version>
+                    <version>0.2.0</version>
                     <scope>compile</scope>
                 </dependency>
             </dependencies>
