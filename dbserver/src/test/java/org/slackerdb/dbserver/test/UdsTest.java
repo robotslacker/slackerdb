@@ -128,8 +128,6 @@ public class UdsTest {
         Properties props = new Properties();
         props.setProperty("user", "");
         props.setProperty("password", "");
-        props.setProperty("socketFactory",
-                "org.slackerdb.jdbc.UnixDomainSocketFactory");
         props.setProperty("socketFactoryArg", SOCKET_PATH);
 
         Connection conn = DriverManager.getConnection(url, props);
