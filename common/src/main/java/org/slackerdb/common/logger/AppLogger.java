@@ -73,7 +73,7 @@ public class AppLogger {
             logger.setLevel(log_level);
         }
         else {
-            logger.warn("[LOGGER] Invalid log level parameter [{0}]. Fallback to INFO.");
+            logger.warn("[LOGGER] Invalid log level parameter. Fallback to INFO.");
             logger.setLevel(Level.INFO);
         }
 
