@@ -10,7 +10,7 @@
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-plugin-dbsyncer</artifactId>
-    <version>0.2.0</version>
+    <version>0.2.1</version>
     <packaging>jar</packaging>
 
     <dependencies>
@@ -68,7 +68,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plugin</artifactId>
-            <version>0.2.0</version>
+            <version>0.2.1</version>
             <scope>provided</scope>
         </dependency>
 
