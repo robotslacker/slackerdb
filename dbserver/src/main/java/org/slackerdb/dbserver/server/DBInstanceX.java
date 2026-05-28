@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONException;
 import com.alibaba.fastjson2.JSONObject;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+import io.javalin.plugin.bundled.CorsPluginConfig;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.BoundedQueue;
@@ -46,7 +47,6 @@ public class DBInstanceX {
     private final Connection backendSysConnection;
     private final DBInstance dbInstance;
     private final AtomicLong backendApiHistoryId = new AtomicLong(1);
-    private final SchedulerService schedulerService;
     private final APIService apiService;
     private final PluginService pluginService;
     private final McpServer mcpServer;
@@ -260,9 +260,7 @@ public class DBInstanceX {
                             });
                             // 支持跨域
                             config.bundledPlugins.enableCors(
-                                    cors -> cors.addRule(corsConfig -> {
-                                        corsConfig.anyHost();
-                                    }));
+                                    cors -> cors.addRule(CorsPluginConfig.CorsRule::anyHost));
                         }
                 )
                 .start(
@@ -540,10 +538,6 @@ public class DBInstanceX {
         // Plugin服务处理
         this.pluginService = new PluginService(dbInstance, this.managementApp, dbInstance.logger);
 
-        // 调度服务
-        this.schedulerService =
-                new SchedulerService(dbInstance, this.managementApp, dbInstance.logger);
-
         // 异常处理
         this.managementApp.unsafe.routes.exception(Exception.class, (e, ctx) -> {
             logger.error("Error occurred while processing request: {} {} - {}", ctx.method(), ctx.path(), e.getMessage(), e);
@@ -760,9 +754,6 @@ public class DBInstanceX {
     {
         // 关闭服务器
         this.managementApp.stop();
-
-        // 关闭调度作业
-        this.schedulerService.stop();
 
         // 关闭API历史记录
         if (this.dbInstanceXAPIHistoryThread != null && this.dbInstanceXAPIHistoryThread.isAlive())
