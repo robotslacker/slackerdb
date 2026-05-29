@@ -555,6 +555,8 @@ public class DBInstanceX {
     private JSONObject getStatusJson() {
         JSONObject status = new JSONObject();
         Connection conn = null;
+        Statement stmt = null;
+        ResultSet rs = null;
         try {
             conn = ((org.duckdb.DuckDBConnection) this.backendSysConnection).duplicate();
 
@@ -565,8 +567,8 @@ public class DBInstanceX {
             String memory_usage = "";
             String wal_size = "";
             String database_version = "";
-            Statement stmt = conn.createStatement();
-            ResultSet rs = stmt.executeQuery(
+            stmt = conn.createStatement();
+            rs = stmt.executeQuery(
                     "select  version() as version,* " +
                             "from    pragma_database_size() " +
                             "where   database_name = current_database()");
@@ -576,8 +578,6 @@ public class DBInstanceX {
                 database_version = rs.getString("version");
                 wal_size = rs.getString("wal_size");
             }
-            rs.close();
-            stmt.close();
 
             // 从资源信息中读取系统的版本号
             String version, localBuildDate;
@@ -741,6 +741,16 @@ public class DBInstanceX {
         } catch (SQLException se) {
             status.put("error", "Failed to get database info: " + se.getMessage());
         } finally {
+            try {
+                if (rs != null && !rs.isClosed()) {
+                    rs.close();
+                }
+            } catch (SQLException ignored) {}
+            try {
+                if (stmt != null && !stmt.isClosed()) {
+                    stmt.close();
+                }
+            } catch (SQLException ignored) {}
             try {
                 if (conn != null && !conn.isClosed()) {
                     conn.close();

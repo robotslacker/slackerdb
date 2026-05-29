@@ -469,6 +469,8 @@ public class DBInstance {
     {
         // 如果数据库开启了加密，但是没有设置环境变量，则不要进行Attach
         // 如果指定了Data，则需要Attach到指定的数据库上
+        Statement stmt = null;
+        ResultSet rs = null;
         try {
             // 虚构一些PG的数据字典，以满足后续各种工具对数据字典的查找
             SlackerCatalog.createFakeCatalog(this, backendSysConnection);
@@ -479,7 +481,6 @@ public class DBInstance {
 
             // 校验数据库参数
             String instanceName = this.serverConfiguration.getData();
-            Statement stmt;
             if (instanceName.isEmpty())
             {
                 // 没有数据库名，则不需要Attach操作，直接跳过
@@ -597,6 +598,7 @@ public class DBInstance {
             stmt = backendSysConnection.createStatement();
             stmt.execute(attachString + " " + attachOptions);
             stmt.close();
+            stmt = null;
             if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
                 if (this.serverConfiguration.getDataEncrypt())
                 {
@@ -689,11 +691,12 @@ public class DBInstance {
                     logger.info("[SERVER][STARTUP    ] Copy template database [{}] in ...", templateFile.getAbsolutePath());
                     stmt = backendSysConnection.createStatement();
                     stmt.execute("ATTACH '" + templateFile.getAbsolutePath() + "' AS _imp_db (READ_ONLY)");
-                    ResultSet rs = stmt.executeQuery("SELECT current_catalog()");
+                    rs = stmt.executeQuery("SELECT current_catalog()");
                     rs.next();
                     stmt.execute("COPY FROM DATABASE _imp_db TO " + rs.getString(1));
                     stmt.execute("DETACH DATABASE _imp_db");
                     stmt.close();
+                    stmt = null;
                     logger.info("[SERVER][STARTUP    ] Copy template database completed.");
                 }
             }
@@ -701,6 +704,17 @@ public class DBInstance {
         catch (SQLException | IOException exception)
         {
             throw new ServerException("Init backend connection error. Attach failed.", exception);
+        } finally {
+            if (rs != null) {
+                try {
+                    rs.close();
+                } catch (SQLException ignored) {}
+            }
+            if (stmt != null) {
+                try {
+                    stmt.close();
+                } catch (SQLException ignored) {}
+            }
         }
     }
 
