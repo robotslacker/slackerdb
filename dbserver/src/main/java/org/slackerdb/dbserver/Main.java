@@ -81,6 +81,7 @@ public class Main {
         System.out.println("  --mcp-config                Specify MCP configuration file path. Default: empty.");
         System.out.println("  --mcp-llm-server            Specify MCP LLM server configuration. Format: <service>:<ip>:<port>:<model>. Default: empty.");
         System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections. Default: empty (TCP mode).");
+        System.out.println("  --quack_addr                Specify Quack remote server address. Format: IP:PORT. Default: none.");
 
     }
 
@@ -401,6 +402,10 @@ public class Main {
             if (appOptions.containsKey("socket"))
             {
                 serverConfiguration.setSocket(appOptions.get("socket"));
+            }
+            if (appOptions.containsKey("quack_addr"))
+            {
+                serverConfiguration.setQuackAddr(appOptions.get("quack_addr"));
             }
 
             // 初始化日志服务

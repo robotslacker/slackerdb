@@ -864,6 +864,19 @@ public class DBInstance {
             stmt.execute("set autoinstall_known_extensions to false");
             // 程序关闭的时候确保进行WAL回收
             stmt.execute("PRAGMA enable_checkpoint_on_shutdown");
+            // 如果启用了quack，则打开quack
+            if (serverConfiguration.getQuackAddr() != null)
+            {
+                logger.info("[SERVER] Enable quack remote server on {}.", serverConfiguration.getQuackAddr());
+                ResultSet rs =
+                        stmt.executeQuery("CALL quack_serve('quack:" + serverConfiguration.getQuackAddr() + "', allow_other_hostname => true);");
+                if (rs.next())
+                {
+                    String authToken = rs.getString("auth_token");
+                    logger.info("[SERVER] Quack auth token [{}].", authToken);
+                }
+                rs.close();
+            }
             stmt.close();
         }
         catch (SQLException sqlException)
@@ -1127,11 +1140,17 @@ public class DBInstance {
 
         try {
             if (backendSysConnection != null && !backendSysConnection.isClosed() && !backendSysConnection.isReadOnly()) {
-                // 推出前回滚所有事务
+                // 退出前回滚所有事务
                 try { backendSysConnection.rollback();} catch (SQLException ignored) {}
 
-                // 数据库强制进行检查点操作
                 Statement stmt = backendSysConnection.createStatement();
+
+                // 如果quack服务在运行，需要停止
+                if (serverConfiguration.getQuackAddr() != null)
+                {
+                    stmt.execute("CALL quack_stop('quack:" + serverConfiguration.getQuackAddr() + "')");
+                }
+                // 数据库强制进行检查点操作
                 stmt.execute("FORCE CHECKPOINT");
                 stmt.close();
             }

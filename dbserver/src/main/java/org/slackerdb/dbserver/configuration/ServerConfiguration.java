@@ -102,6 +102,9 @@ public class ServerConfiguration {
     // 默认的Unix Domain Socket文件路径（空表示不启用UDS）
     private final String default_socket = "";
 
+    // Quack remote server addr（空表示不启用Quack）
+    private final String default_quack_addr = null;
+
     private String   data;
 
     private String   data_dir;
@@ -140,6 +143,7 @@ public class ServerConfiguration {
     private String mcp_llm_server;
     private String mcp_llm_key;
     private String socket;
+    private String quack_addr;
 
     public ServerConfiguration() throws ServerException
     {
@@ -180,6 +184,7 @@ public class ServerConfiguration {
         plugins_dir = default_plugins_dir;
         auto_workload_threshold = default_auto_workload_threshold;
         socket = default_socket;
+        quack_addr = default_quack_addr;
 
         // 初始化默认一个系统的临时端口
         try (ServerSocket socket = new ServerSocket(0)) {
@@ -470,6 +475,13 @@ public class ServerConfiguration {
                         socket = this.default_socket;
                     } else {
                         setSocket(entry.getValue().toString().trim());
+                    }
+                }
+                case "QUACK_ADDR" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        quack_addr = this.default_quack_addr;
+                    } else {
+                        setQuackAddr(entry.getValue().toString().trim());
                     }
                 }
                 default ->
@@ -1117,5 +1129,13 @@ public class ServerConfiguration {
 
     public void setSocket(String socket) {
         this.socket = socket;
+    }
+
+    public String getQuackAddr() {
+        return quack_addr;
+    }
+
+    public void setQuackAddr(String quack_addr) {
+        this.quack_addr = quack_addr;
     }
 }
