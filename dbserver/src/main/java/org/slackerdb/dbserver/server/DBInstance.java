@@ -862,6 +862,8 @@ public class DBInstance {
             stmt.execute("set allocator_background_threads to true");
             // 禁用插件的自动安装机制，减少不必要的外网访问
             stmt.execute("set autoinstall_known_extensions to false");
+            // 程序关闭的时候确保进行WAL回收
+            stmt.execute("PRAGMA enable_checkpoint_on_shutdown");
             stmt.close();
         }
         catch (SQLException sqlException)
