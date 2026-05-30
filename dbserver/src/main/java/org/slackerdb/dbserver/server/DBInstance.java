@@ -1020,6 +1020,7 @@ public class DBInstance {
         DBPluginContext dbPluginContext = new DBPluginContext();
         dbPluginContext.setDbBackendConn(this.backendSysConnection);
         dbPluginContext.setLogger(this.logger);
+        dbPluginContext.setPluginProperties(serverConfiguration.getPluginProperties());
         if (this.dbInstanceX != null) {
             dbPluginContext.setJavalin(this.dbInstanceX.getManagementApp());
         }
@@ -1028,16 +1029,12 @@ public class DBInstance {
             dbPluginContext.setJavalin(null);
         }
         logger.info("[SERVER][PLUGIN     ] Plugin manager started ...");
-        if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().exists())
+        if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().isDirectory())
         {
             logger.info("[SERVER][PLUGIN     ] Will scan directory [{}] for plugin ...", Path.of(serverConfiguration.getPlugins_dir()));
             this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()), dbPluginContext);
 
             dbPluginManager.loadPlugins();
-            for (int i=0; i< dbPluginManager.getPlugins().size(); i++)
-            {
-                logger.info("[SERVER][PLUGIN     ] Load plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
-            }
             for (int i=0; i< dbPluginManager.getPlugins().size(); i++)
             {
                 logger.info("[SERVER][PLUGIN     ] start plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
