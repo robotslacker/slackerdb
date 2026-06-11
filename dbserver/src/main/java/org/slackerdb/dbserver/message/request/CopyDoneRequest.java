@@ -168,7 +168,7 @@ public class CopyDoneRequest extends PostgresRequest {
 
                                 // 获取DB的数据类型
                                 String columnType = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType.get(i);
-
+                                String columnName = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnName.get(i);
                                 if (cell == null)
                                 {
                                     duckDBAppender.appendNull();
@@ -178,8 +178,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 2) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 2 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 2 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -194,8 +194,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 4) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -210,8 +210,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 8) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -232,8 +232,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 4) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -249,8 +249,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 8) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -271,8 +271,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 8) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
@@ -289,8 +289,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     if (((byte[]) cell).length != 1) {
                                         ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                                         errorResponse.setErrorResponse("SLACKER-0099",
-                                                "Binary Copy data type mismatch: column type is " + columnType +
-                                                " but data length is " + ((byte[]) cell).length + " bytes (expected 1 byte).");
+                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
+                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 1 byte).");
                                         errorResponse.process(ctx, request, out);
                                         PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
                                         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);

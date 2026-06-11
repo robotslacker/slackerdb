@@ -188,6 +188,7 @@ public class QueryRequest  extends PostgresRequest {
                 // 获取表名的实际表名，DUCK并不支持部分字段的Appender操作。所以要追加列表中不存在的相关信息
                 List<Integer> copyTableDbColumnMapPos = new ArrayList<>();
                 List<String> copyTableDbColumnType = new ArrayList<>();
+                List<String> copyTableDbColumnName = new ArrayList<>();
                 String executeSql;
                 if (targetSchemaName.isEmpty()) {
                     executeSql = "SELECT * FROM " + targetTableName + " LIMIT 0";
@@ -208,6 +209,7 @@ public class QueryRequest  extends PostgresRequest {
                         copyTableDbColumnMapPos.add(i);
                     }
                     copyTableDbColumnType.add(rs.getMetaData().getColumnTypeName(i+1));
+                    copyTableDbColumnName.add(rs.getMetaData().getColumnName(i+1));
                 }
 
                 rs.close();
@@ -216,6 +218,7 @@ public class QueryRequest  extends PostgresRequest {
                 // 将解析信息记录到Session会话中
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos = copyTableDbColumnMapPos;
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType = copyTableDbColumnType;
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnName = copyTableDbColumnName;
 
                 // 发送CopyInResponse
                 CopyInResponse copyInResponse = new CopyInResponse(this.dbInstance);
