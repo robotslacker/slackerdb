@@ -157,7 +157,8 @@ public class CopyDoneRequest extends PostgresRequest {
                     List<Integer> copyTableDbColumnMapPos = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos;
                     for (Object[] row : data) {
                         duckDBAppender.beginRow();
-                        for (Integer nPos : copyTableDbColumnMapPos) {
+                        for (int i=0; i<copyTableDbColumnMapPos.size(); i++) {
+                            int nPos = copyTableDbColumnMapPos.get(i);
                             if (nPos == -1) {
                                 duckDBAppender.appendDefault();
                             } else
@@ -165,8 +166,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                 // 数据内容
                                 Object cell = row[nPos];
 
-                                // 数据类型
-                                String columnType = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType.get(nPos);
+                                // 获取DB的数据类型
+                                String columnType = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType.get(i);
 
                                 if (cell == null)
                                 {

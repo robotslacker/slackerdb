@@ -1320,6 +1320,52 @@ public class Sanity01Test {
     }
 
     @Test
+    void testBinaryCopy6() throws Exception
+    {
+        List<Object[]> data = new ArrayList<>();
+        for (int i=0; i<10000;i++)
+        {
+            // 传输内容要超过65K
+            Object[] row =
+                    new Object[]
+                            {
+                                    "1", (long)i, "SEND", "DD", "DD", "DD"
+                            };
+            data.add(row);
+        }
+        byte[] binaryCopyData = PostgresSQLUtil.convertPGRowToByte(data);
+
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        String sql = """
+            CREATE OR REPLACE TABLE test_binary_copy6 (
+                id BIGINT,
+                create_time TIMESTAMP default CURRENT_TIMESTAMP,
+                CNT VARCHAR,
+                EVENT_TYPE VARCHAR,
+                SRC_TABLE_UNIQUE_ID VARCHAR,
+                TIME VARCHAR
+            )
+            """;
+        pgConn1.createStatement().execute(sql);
+
+        CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
+        try (InputStream binaryStream = new ByteArrayInputStream(binaryCopyData)) {
+            copyManager.copyIn("COPY test_binary_copy6(CNT, ID, EVENT_TYPE, SRC_TABLE_UNIQUE_ID, START_TIME, TIME)  FROM STDIN WITH (FORMAT BINARY)", binaryStream);
+        }
+
+        try (Statement stmt = pgConn1.createStatement(); ResultSet rs = stmt.executeQuery("SELECT COUNT(*), SUM(ID) FROM test_binary_copy6")) {
+            rs.next();
+            assert rs.getInt(1) == 10000;
+            assert rs.getInt(2) == 49995000;
+        }
+        pgConn1.close();
+    }
+
+    @Test
     void testTimeInterval() throws Exception {
         String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
         Connection pgConn1 = DriverManager.getConnection(

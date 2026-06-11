@@ -197,22 +197,16 @@ public class QueryRequest  extends PostgresRequest {
                 PreparedStatement ps = conn.prepareStatement(executeSql);
                 ResultSet rs = ps.executeQuery();
                 rs.next();
-                if (!targetColumnMap.isEmpty()) {
-                    // 指定了字段类型，则其余字段填空
-                    for (int i = 0; i < rs.getMetaData().getColumnCount(); i++) {
+                for (int i = 0; i < rs.getMetaData().getColumnCount(); i++) {
+                    if (!targetColumnMap.isEmpty()) {
+                        // 指定了字段名称，则其余字段填-1
                         copyTableDbColumnMapPos.add(targetColumnMap.getOrDefault(
                                 rs.getMetaData().getColumnName(i + 1).toUpperCase(), -1));
                     }
-                }
-                else
-                {
-                    // 没有指定任何列名，则认为所有列都需要写入
-                    for (int i = 0; i < rs.getMetaData().getColumnCount(); i++) {
+                    else
+                    {
                         copyTableDbColumnMapPos.add(i);
                     }
-                }
-                // 记住列的字段类型，作为Binary插入的需要
-                for (int i = 0; i < rs.getMetaData().getColumnCount(); i++) {
                     copyTableDbColumnType.add(rs.getMetaData().getColumnTypeName(i+1));
                 }
 
