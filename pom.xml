@@ -24,6 +24,7 @@
         <module>plugin</module>
         <module>plugin-example</module>
         <module>plugin-dbsyncer</module>
+        <module>plugin-scheduler</module>
         <module>build</module>
     </modules>
 
@@ -123,6 +124,25 @@
             <scope>provided</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.13.0</version>
+                    <configuration>
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.pf4j</groupId>
+                                <artifactId>pf4j</artifactId>
+                                <version>3.13.0</version>
+                            </path>
+                        </annotationProcessorPaths>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
 </project>
-
-
