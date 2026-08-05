@@ -2,16 +2,16 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
     <modelVersion>4.0.0</modelVersion>
 
+    <groupId>org.robotslacker</groupId>
+    <artifactId>slackerdb-plugin-example</artifactId>
+    <version>0.2.1</version>
+    <packaging>jar</packaging>
+
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
     </properties>
-
-    <groupId>org.robotslacker</groupId>
-    <artifactId>slackerdb-plugin-example</artifactId>
-    <version>0.2.1</version>
-    <packaging>jar</packaging>
 
     <dependencies>
         <!-- Logging components -->
@@ -156,7 +156,7 @@
                     </execution>
                 </executions>
             </plugin>
-            
+
             <!-- Plugin configuration for directly running SimplePluginRunner -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
