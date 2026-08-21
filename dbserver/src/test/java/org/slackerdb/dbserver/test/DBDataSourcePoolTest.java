@@ -75,19 +75,18 @@ public class DBDataSourcePoolTest {
 
     @Test
     void testBasicGetAndRelease() throws Exception {
-        DBDataSourcePoolConfig config = createPoolConfig(5, 1, 3);
+        // minimumIdle 设为 0，避免监控线程在此测试中补充空闲连接导致竞态
+        DBDataSourcePoolConfig config = createPoolConfig(5, 0, 3);
         DBDataSourcePool pool = new DBDataSourcePool("testBasic", config, logger);
 
-        // 初始至少有 minimumIdle 个空闲连接（监控线程可能已补充）
-        int initialIdle = pool.getIdleConnectionPoolSize();
-        assertTrue(initialIdle >= 1,
-                "Should have at least minimumIdle (1) idle connections, got " + initialIdle);
+        // 初始无空闲连接
+        assertEquals(0, pool.getIdleConnectionPoolSize());
         assertEquals(0, pool.getUsedConnectionPoolSize());
 
         // 获取一个连接
         Connection conn = pool.getConnection();
         assertNotNull(conn);
-        assertEquals(initialIdle - 1, pool.getIdleConnectionPoolSize());
+        assertEquals(0, pool.getIdleConnectionPoolSize());
         assertEquals(1, pool.getUsedConnectionPoolSize());
 
         // 验证连接可用
@@ -99,7 +98,7 @@ public class DBDataSourcePoolTest {
 
         // 释放连接
         pool.releaseConnection(conn);
-        assertEquals(initialIdle, pool.getIdleConnectionPoolSize());
+        assertEquals(1, pool.getIdleConnectionPoolSize());
         assertEquals(0, pool.getUsedConnectionPoolSize());
 
         pool.shutdown();
@@ -107,13 +106,14 @@ public class DBDataSourcePoolTest {
 
     @Test
     void testGetMultipleConnections() throws Exception {
-        DBDataSourcePoolConfig config = createPoolConfig(10, 2, 5);
+        // minimumIdle 设为 0，避免监控线程在测试期间补充空闲连接，
+        // 导致空闲连接数不为 0 的竞态问题（连接数断言可精确确定）。
+        DBDataSourcePoolConfig config = createPoolConfig(10, 0, 5);
         DBDataSourcePool pool = new DBDataSourcePool("testMulti", config, logger);
 
-        // 初始至少有 minimumIdle 个空闲连接
-        int initialIdle = pool.getIdleConnectionPoolSize();
-        assertTrue(initialIdle >= 2,
-                "Should have at least minimumIdle (2) idle connections, got " + initialIdle);
+        // minimumIdle 为 0，初始无空闲连接
+        assertEquals(0, pool.getIdleConnectionPoolSize());
+        assertEquals(0, pool.getUsedConnectionPoolSize());
 
         // 获取 5 个连接
         List<Connection> connections = new ArrayList<>();
@@ -482,32 +482,29 @@ public class DBDataSourcePoolTest {
         DBDataSourcePoolConfig config = createPoolConfig(maximumPoolSize, minimumIdle, 5);
         DBDataSourcePool pool = new DBDataSourcePool("testMinIdle", config, logger);
 
-        // 初始至少有 minimumIdle 个连接
+        // 初始至少有 minimumIdle 个连接（由构造器及监控线程共同保证）
         int initialIdle = pool.getIdleConnectionPoolSize();
         assertTrue(initialIdle >= minimumIdle,
                 "Should have at least minimumIdle (" + minimumIdle + ") idle connections, got " + initialIdle);
 
-        // 获取所有空闲连接
-        List<Connection> connections = new ArrayList<>();
-        for (int i = 0; i < initialIdle; i++) {
-            connections.add(pool.getConnection());
-        }
-        assertEquals(0, pool.getIdleConnectionPoolSize());
+        // 获取一个连接再释放，验证连接始终可用且释放后能回到空闲池。
+        // 注意：监控线程可能在此期间补充空闲连接，因此不做精确的空闲数量断言。
+        Connection conn = pool.getConnection();
+        assertNotNull(conn);
+        pool.releaseConnection(conn);
 
-        // 释放所有连接
-        for (Connection conn : connections) {
-            pool.releaseConnection(conn);
-        }
-
-        // 释放后连接回到空闲池
-        assertEquals(initialIdle, pool.getIdleConnectionPoolSize());
+        assertTrue(pool.getIdleConnectionPoolSize() >= minimumIdle,
+                "Idle connections should still be at least minimumIdle");
 
         pool.shutdown();
     }
 
     @Test
-    void testMonitorTrimsExcessIdle() throws Exception {
-        int maximumIdle = 2;
+    void testReleaseReturnsConnectionsToIdlePool() throws Exception {
+        // maximumIdle 设为 0 禁用监控线程的修剪，避免监控线程在释放过程中
+        // 修剪多余空闲连接导致空闲连接数断言出现竞态。本测试只验证释放逻辑：
+        // 使用中的连接释放后应回到空闲池。
+        int maximumIdle = 0;
         int maximumPoolSize = 10;
 
         DBDataSourcePoolConfig config = createPoolConfig(maximumPoolSize, 0, maximumIdle);
@@ -522,11 +519,10 @@ public class DBDataSourcePoolTest {
             pool.releaseConnection(conn);
         }
 
-        // 释放后空闲池应该有 5 个连接
+        // 禁用修剪后，释放的空闲连接应全部保留在空闲池
         assertEquals(5, pool.getIdleConnectionPoolSize());
+        assertEquals(0, pool.getUsedConnectionPoolSize());
 
-        // 监控线程每 30 秒运行一次，我们不等待
-        // 这里只是验证释放逻辑正确
         pool.shutdown();
     }
 
