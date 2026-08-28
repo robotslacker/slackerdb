@@ -1467,7 +1467,6 @@ public class Sanity01Test {
         pgConn1.close();
     }
 
-
     @Test
     void testCurrentSchema() throws Exception {
         String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem?currentSchema=main";
@@ -1484,6 +1483,38 @@ public class Sanity01Test {
         {
             assert rs.getString(1).equalsIgnoreCase("mem");
             assert rs.getString(2).equalsIgnoreCase("main");
+        }
+        else
+        {
+            assert false;
+        }
+        rs.close();
+        stmt.close();
+        pgConn1.close();
+    }
+
+    @Test
+    void testTime() throws Exception {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem?currentSchema=main";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        String sql = """
+                create or replace table testTime(id int, col1 time);
+                insert into testTime values(1, '02:14:34');
+            """;
+        Statement stmt = pgConn1.createStatement();
+        stmt.execute(sql);
+        stmt.close();
+        pgConn1.commit();
+        sql = "Select id, COL1 from testTime";
+        stmt = pgConn1.createStatement();
+        ResultSet rs = stmt.executeQuery(sql);
+        if (rs.next())
+        {
+            assert rs.getInt(1) == 1;
+            assert rs.getTime(2).toString().equalsIgnoreCase("02:14:34");
         }
         else
         {
