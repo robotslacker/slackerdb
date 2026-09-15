@@ -41,6 +41,8 @@ public class DBSession {
     public DuckDBAppender copyTableAppender = null;
     // 记录这个目标表在数据库的实际列名
     public List<Integer> copyTableDbColumnMapPos;
+    // 记录当前COPY数据中每行的字段数量(没有指定列的时候，就是目标表的列数量)
+    public int copyColumnCount = 0;
     // 上次由于不完整而没有复制的Copy剩余命令
     public ByteArrayOutputStream copyLastRemained = new ByteArrayOutputStream();
 

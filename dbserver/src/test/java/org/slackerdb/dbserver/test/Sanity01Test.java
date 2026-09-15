@@ -1329,7 +1329,7 @@ public class Sanity01Test {
             Object[] row =
                     new Object[]
                             {
-                                    "1", (long)i, "SEND", "DD", "DD", "DD"
+                                    "1", (long)i, "SEND", "DD", "DD"
                             };
             data.add(row);
         }
@@ -1354,7 +1354,8 @@ public class Sanity01Test {
 
         CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
         try (InputStream binaryStream = new ByteArrayInputStream(binaryCopyData)) {
-            copyManager.copyIn("COPY test_binary_copy6(CNT, ID, EVENT_TYPE, SRC_TABLE_UNIQUE_ID, START_TIME, TIME)  FROM STDIN WITH (FORMAT BINARY)", binaryStream);
+            // 只指定部分列，没有指定的列(create_time)使用默认值
+            copyManager.copyIn("COPY test_binary_copy6(CNT, ID, EVENT_TYPE, SRC_TABLE_UNIQUE_ID, TIME)  FROM STDIN WITH (FORMAT BINARY)", binaryStream);
         }
 
         try (Statement stmt = pgConn1.createStatement(); ResultSet rs = stmt.executeQuery("SELECT COUNT(*), SUM(ID) FROM test_binary_copy6")) {
@@ -1362,6 +1363,66 @@ public class Sanity01Test {
             assert rs.getInt(1) == 10000;
             assert rs.getInt(2) == 49995000;
         }
+        pgConn1.close();
+    }
+
+
+    @Test
+    void testBinaryCopy7() throws Exception
+    {
+        List<Object[]> data = new ArrayList<>();
+        for (int i=0; i<2;i++)
+        {
+            // 传输内容要超过65K
+            Object[] row =
+                    new Object[]
+                            {
+                                    "1", (long)i, "SEND", "DD", "DD", "DD"
+                            };
+            data.add(row);
+        }
+        byte[] binaryCopyData = PostgresSQLUtil.convertPGRowToByte(data);
+
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        String sql = """
+            CREATE OR REPLACE TABLE test_binary_copy7 (
+                id BIGINT,
+                create_time TIMESTAMP default CURRENT_TIMESTAMP,
+                CNT VARCHAR,
+                SRC_TABLE_UNIQUE_ID VARCHAR,
+                TIME VARCHAR
+            )
+            """;
+        pgConn1.createStatement().execute(sql);
+
+        CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
+        boolean errorCaught = false;
+        try (InputStream binaryStream = new ByteArrayInputStream(binaryCopyData)) {
+            try {
+                // test_binary_copy7中根本没有EVENT_TYPE字段，这里应该报错
+                copyManager.copyIn("COPY test_binary_copy7(CNT, ID, EVENT_TYPE, SRC_TABLE_UNIQUE_ID, START_TIME, TIME)  FROM STDIN WITH (FORMAT BINARY)", binaryStream);
+            }
+            catch (SQLException sqlException)
+            {
+                errorCaught = true;
+                assert sqlException.getMessage().toLowerCase().contains("event_type");
+                assert sqlException.getMessage().contains("does not exist");
+            }
+        }
+
+        // 确认找到了错误
+        assert errorCaught;
+
+        // 因为列不存在，所以整个Copy应该被拒绝，表中不应该有任何数据
+        try (Statement stmt = pgConn1.createStatement(); ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM test_binary_copy7")) {
+            rs.next();
+            assert rs.getInt(1) == 0;
+        }
+
         pgConn1.close();
     }
 

@@ -59,13 +59,15 @@ public class CopyDoneRequest extends PostgresRequest {
                     Iterable<CSVRecord> parsedRecords = CSVFormat.DEFAULT.parse(new StringReader(sourceStr));
                     DuckDBAppender duckDBAppender = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableAppender;
                     List<Integer> copyTableDbColumnMapPos = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos;
+                    // COPY数据中每行的字段数量应该和COPY语句中指定的列数量保持一致
+                    int expectedColumnCount = this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount;
                     for (CSVRecord csvRecord : parsedRecords) {
-                        if (csvRecord.size() != copyTableDbColumnMapPos.size()) {
+                        if (csvRecord.size() != expectedColumnCount) {
                             // CSV字节数量不对等
                             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                             errorResponse.setErrorResponse("SLACKER-0099",
                                     "CSV Format error (column size not match." +
-                                            " [" + csvRecord.size() + "] vs [" + copyTableDbColumnMapPos.size() + "])." +
+                                            " [" + csvRecord.size() + "] vs [" + expectedColumnCount + "])." +
                                             " [" + csvRecord + "].");
                             errorResponse.process(ctx, request, out);
 

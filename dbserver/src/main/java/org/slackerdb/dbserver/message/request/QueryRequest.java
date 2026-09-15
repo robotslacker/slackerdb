@@ -116,6 +116,7 @@ public class QueryRequest  extends PostgresRequest {
                             "SLACKER-0099",
                             "Feature not supported. Only support COPY .. FROM STDIN");
                     errorResponse.setErrorSeverity("ERROR");
+                    errorResponse.process(ctx, request, out);
 
                     // 发送并刷新返回消息
                     PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
@@ -166,6 +167,7 @@ public class QueryRequest  extends PostgresRequest {
                             "SLACKER-0099",
                             "Feature not supported. Only support FORMAT CSV|BINARY");
                     errorResponse.setErrorSeverity("ERROR");
+                    errorResponse.process(ctx, request, out);
 
                     // 发送并刷新返回消息
                     PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
@@ -181,9 +183,6 @@ public class QueryRequest  extends PostgresRequest {
                 }
 
                 DuckDBConnection conn = (DuckDBConnection) this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection;
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableFormat = copyTableFormat;
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyLastRemained.reset();
 
                 // 获取表名的实际表名，DUCK并不支持部分字段的Appender操作。所以要追加列表中不存在的相关信息
                 List<Integer> copyTableDbColumnMapPos = new ArrayList<>();
@@ -215,14 +214,72 @@ public class QueryRequest  extends PostgresRequest {
                 rs.close();
                 ps.close();
 
+                // 校验COPY语句中指定的列必须存在于目标表中，并且不能被重复指定(与PostgreSQL的行为保持一致)。
+                // 如果不做校验，那么不存在的列会被静默忽略，客户端无法感知到数据导入出现了错误。
+                if (columnsJson != null && !columnsJson.isEmpty())
+                {
+                    Set<String> tableColumnNames = new HashSet<>();
+                    for (String dbColumnName : copyTableDbColumnName) {
+                        tableColumnNames.add(dbColumnName.toUpperCase());
+                    }
+
+                    Set<String> parsedColumnNames = new HashSet<>();
+                    String   columnErrorMessage = null;
+                    for (Object o : columnsJson) {
+                        String copyColumnName = o.toString().trim();
+                        if (!tableColumnNames.contains(copyColumnName.toUpperCase())) {
+                            // 例如: column "EVENT_TYPE" of relation "test_binary_copy7" does not exist
+                            columnErrorMessage = "column \"" + copyColumnName + "\" of relation \"" +
+                                    targetTableName + "\" does not exist";
+                            break;
+                        }
+                        if (!parsedColumnNames.add(copyColumnName.toUpperCase())) {
+                            // 例如: column "ID" specified more than once
+                            columnErrorMessage = "column \"" + copyColumnName + "\" specified more than once";
+                            break;
+                        }
+                    }
+
+                    if (columnErrorMessage != null)
+                    {
+                        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+                        errorResponse.setErrorResponse("SLACKER-0099", columnErrorMessage);
+                        errorResponse.setErrorSeverity("ERROR");
+                        errorResponse.process(ctx, request, out);
+
+                        // 发送并刷新返回消息
+                        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+                        // 发送ReadyForQuery
+                        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
+                        readyForQuery.process(ctx, request, out);
+
+                        // 发送并刷新返回消息
+                        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                        return;
+                    }
+                }
+
                 // 将解析信息记录到Session会话中
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableFormat = copyTableFormat;
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyLastRemained.reset();
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos = copyTableDbColumnMapPos;
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType = copyTableDbColumnType;
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnName = copyTableDbColumnName;
+                // 记录COPY数据中每行的字段数量(没有指定列的时候，就是目标表的列数量)
+                if (targetColumnMap.isEmpty()) {
+                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount = copyTableDbColumnName.size();
+                }
+                else
+                {
+                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount = columnsJson.size();
+                }
 
                 // 发送CopyInResponse
                 CopyInResponse copyInResponse = new CopyInResponse(this.dbInstance);
-                copyInResponse.copyColumnCount = (short) targetColumnMap.size();
+                copyInResponse.copyColumnCount = (short) this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount;
                 copyInResponse.process(ctx, request, out);
 
                 // 发送并刷新返回消息
