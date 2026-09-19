@@ -862,6 +862,60 @@ public class Sanity01Test {
         assert nRows == 0;
     }
 
+    // COPY语句中指定的列顺序与表定义的列顺序不一致时(包括完全逆序、部分列、乱序)，
+    // 数据必须按 COPY 语句中列的顺序被解释，并写入对应的目标列。
+    @Test
+    void testCopyReorderedColumnCsv() throws SQLException, IOException {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
+
+        // 1) 完全逆序: COPY(score, first_name, id) vs 表(id, first_name, score)
+        pgConn1.createStatement().execute(
+                "create or replace table testCopyOrderCsv(id int, first_name varchar(20), score double)");
+        long n1 = copyManager.copyIn(
+                "COPY testCopyOrderCsv (score, first_name, id) FROM STDIN WITH (FORMAT csv)",
+                new StringReader("9.5,John,1\n"));
+        PreparedStatement ps1 = pgConn1.prepareStatement("select id, first_name, score from testCopyOrderCsv");
+        ResultSet rs1 = ps1.executeQuery();
+        boolean row1 = false;
+        while (rs1.next()) {
+            assert rs1.getInt("id") == 1;
+            assert rs1.getString("first_name").equals("John");
+            assert rs1.getDouble("score") == 9.5;
+            row1 = true;
+        }
+        rs1.close();
+        ps1.close();
+
+        // 2) 部分列 + 顺序不一致: 只指定 (first_name, id)，score 走默认值
+        pgConn1.createStatement().execute(
+                "create or replace table testCopyOrderCsv2(id int, first_name varchar(20), score double default 7.5)");
+        long n2 = copyManager.copyIn(
+                "COPY testCopyOrderCsv2 (first_name, id) FROM STDIN WITH (FORMAT csv)",
+                new StringReader("Ann,3\n"));
+        PreparedStatement ps2 = pgConn1.prepareStatement("select id, first_name, score from testCopyOrderCsv2");
+        ResultSet rs2 = ps2.executeQuery();
+        boolean row2 = false;
+        while (rs2.next()) {
+            assert rs2.getInt("id") == 3;
+            assert rs2.getString("first_name").equals("Ann");
+            assert rs2.getDouble("score") == 7.5;
+            row2 = true;
+        }
+        rs2.close();
+        ps2.close();
+        pgConn1.close();
+
+        assert n1 == 1;
+        assert n2 == 1;
+        assert row1;
+        assert row2;
+    }
+
     @Test
     void testSetTimeStamp() throws SQLException
     {

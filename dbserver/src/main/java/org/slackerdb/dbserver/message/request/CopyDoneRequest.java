@@ -95,6 +95,22 @@ public class CopyDoneRequest extends PostgresRequest {
         PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
     }
 
+    /**
+     * 构造BINARY格式下的数据校验失败信息。
+     *
+     * @param columnName    被校验的数据所对应的表列名
+     * @param columnType    该表列的类型
+     * @param actualBytes   实际字节数
+     * @param expectedBytes 期望字节数描述(例如 "4 bytes" 或 "1 byte")
+     */
+    private static String binaryMismatchMessage(String columnName, String columnType,
+                                                int actualBytes, String expectedBytes)
+    {
+        return "Binary Copy data type mismatch: Column [" + columnName
+                + "], column type is " + columnType
+                + ", but data length is " + actualBytes + " bytes (expected " + expectedBytes + ").";
+    }
+
     //  CopyDone (F & B)
     //    Byte1('c')
     //      Identifies the message as a COPY-complete indicator.
@@ -136,7 +152,9 @@ public class CopyDoneRequest extends PostgresRequest {
                     for (int i = 0; i < copyTableDbColumnMapPos.size(); i++) {
                         int nPos = copyTableDbColumnMapPos.get(i);
                         if (nPos != -1) {
-                            String columnType = copyTableDbColumnType.get(nPos);
+                            // 循环变量 i 是"该列在表中的位置"，所以类型/名称按 i 取值；
+                            // 取值时用 nPos 去 COPY 的数据里找对应的那一列(见下面的 csvRecord.get(nPos))。
+                            String columnType = copyTableDbColumnType.get(i);
                             columnTypeNames[i] = columnType;
                             columnTypeCodes[i] = columnTypeCode(columnType);
                         }
@@ -253,7 +271,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                 // 数据内容
                                 Object cell = row[nPos];
 
-                                // 获取DB的数据类型(已预先取出)
+                                // 列名/类型都按"表列位置"取值。注意: nPos 是该数据在 COPY 数据流(即 row)中的下标，
+                                // 也就是"来源列序号"；i 才是表列位置。
                                 String columnType = copyTableDbColumnType.get(i);
                                 String columnName = copyTableDbColumnName.get(i);
                                 int columnTypeCode = columnTypeCode(columnType);
@@ -265,8 +284,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // SMALLINT 期望 2 字节数据
                                     if (((byte[]) cell).length != 2) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 2 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "2 bytes"));
                                         return;
                                     }
                                     duckDBAppender.append(Utils.bytesToInt16((byte[]) cell));
@@ -275,8 +294,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // INTEGER 期望 4 字节数据
                                     if (((byte[]) cell).length != 4) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "4 bytes"));
                                         return;
                                     }
                                     duckDBAppender.append(Utils.bytesToInt32((byte[]) cell));
@@ -285,8 +304,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // BIGINT 期望 8 字节数据
                                     if (((byte[]) cell).length != 8) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "8 bytes"));
                                         return;
                                     }
                                     duckDBAppender.append(BigInteger.valueOf(Utils.bytesToInt64((byte[]) cell)).longValue());
@@ -301,8 +320,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // FLOAT 期望 4 字节数据
                                     if (((byte[]) cell).length != 4) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 4 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "4 bytes"));
                                         return;
                                     }
                                     duckDBAppender.append(Utils.byteToFloat((byte [])cell));
@@ -312,8 +331,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // DOUBLE 期望 8 字节数据
                                     if (((byte[]) cell).length != 8) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "8 bytes"));
                                         return;
                                     }
                                     duckDBAppender.append(Utils.byteToDouble((byte [])cell));
@@ -328,8 +347,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // TIMESTAMP 期望 8 字节数据
                                     if (((byte[]) cell).length != 8) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 8 bytes).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "8 bytes"));
                                         return;
                                     }
                                     long epochMilli = Utils.bytesToInt64((byte[]) cell) / 1000;
@@ -340,8 +359,8 @@ public class CopyDoneRequest extends PostgresRequest {
                                     // BOOLEAN 期望 1 字节数据
                                     if (((byte[]) cell).length != 1) {
                                         sendErrorAndReady(ctx, request, out,
-                                                "Binary Copy data type mismatch: Column [" + columnName + "], column type is " + columnType +
-                                                ", but data length is " + ((byte[]) cell).length + " bytes (expected 1 byte).");
+                                                binaryMismatchMessage(columnName, columnType,
+                                                        ((byte[]) cell).length, "1 byte"));
                                         return;
                                     }
                                     duckDBAppender.append(((byte[]) cell)[0] == 0x01);
