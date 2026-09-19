@@ -243,21 +243,34 @@ public class PostgresSQLUtil {
         return output.toByteArray();
     }
 
-    public static List<Object[]> convertPGByteToRow(byte[] buf) throws BufferUnderflowException
+    /**
+     * 把 PG BINARY COPY 字节流解析成行数据。
+     * <p>
+     * 数据流不完整时(缺少固定头、行数据被截断、缺少行尾的 -1 结束标志等)抛出带明确说明的
+     * {@link IllegalArgumentException}，便于上层回给客户端可读的错误信息，
+     * 而不是让裸的 {@link BufferUnderflowException} 逃逸出去。
+     * </p>
+     */
+    public static List<Object[]> convertPGByteToRow(byte[] buf)
     {
         // 返回的结果中并不可能知道数据类型，需要根据目标表的数据结构进行隐式插入
         List<Object[]> ret = new ArrayList<>();
         ByteBuffer buffer = ByteBuffer.wrap(buf);
 
-        // 记录最后一次成功读取的记录位置
-        if (buffer.remaining() >= 19) {
-            // 前19个字节为PG的固定格式信息，包括文件头和标志位
-            buffer.position(buffer.position() + 19);
-        } else {
-            // 处理字节不足的情况
-            throw new BufferUnderflowException();
+        // 前19个字节为PG的固定格式信息，包括文件头和标志位
+        if (buffer.remaining() < 19) {
+            throw new IllegalArgumentException("invalid binary COPY data: stream truncated in header ("
+                    + buffer.remaining() + " bytes available, 19 bytes expected)");
         }
+        buffer.position(buffer.position() + 19);
+
+        long rowIndex = 0;
         while (true) {
+            // 行头：2字节列数
+            if (buffer.remaining() < 2) {
+                throw new IllegalArgumentException("invalid binary COPY data: stream truncated at row " + rowIndex
+                        + " (missing column count, " + buffer.remaining() + " bytes left)");
+            }
             short colCount = buffer.getShort();
             if (colCount == -1) {
                 // 读取到COPY的末尾，退出
@@ -266,16 +279,26 @@ public class PostgresSQLUtil {
             Object[] rows = new Object[colCount];
             for (int i = 0; i < colCount; i++) {
                 // 每个列都是一个长度和内容构建
+                if (buffer.remaining() < 4) {
+                    throw new IllegalArgumentException("invalid binary COPY data: stream truncated at row " + rowIndex
+                            + " column " + i + " (missing column length, " + buffer.remaining() + " bytes left)");
+                }
                 int colLength = buffer.getInt();
                 if (colLength == -1) {
                     rows[i] = null;
                 } else {
+                    if (colLength < 0 || buffer.remaining() < colLength) {
+                        throw new IllegalArgumentException("invalid binary COPY data: stream truncated at row " + rowIndex
+                                + " column " + i + " (need " + colLength + " bytes, but only "
+                                + buffer.remaining() + " bytes left)");
+                    }
                     byte[] cellValue = new byte[colLength];
                     buffer.get(cellValue);
                     rows[i] = cellValue;
                 }
             }
             ret.add(rows);
+            rowIndex++;
         }
         return ret;
     }

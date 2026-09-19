@@ -378,11 +378,18 @@ public class CopyDoneRequest extends PostgresRequest {
                     }
                 } // BINARY
             }
-            catch (SQLException se)
+            catch (SQLException | RuntimeException ex)
             {
+                // SQL异常: 用错误码作为返回码。
+                // RuntimeException: 例如BINARY数据流不完整时 convertPGByteToRow 抛出的
+                // IllegalArgumentException(缺少固定头/行数据被截断/缺少行尾结束标志)，
+                // 以及CSV解析异常。这类异常必须在这里消化掉并回应客户端，
+                // 否则会一路逃逸到Netty，客户端永远收不到响应(表现为copyIn永久挂起，且该会话不可再用)。
+                String errorCode = (ex instanceof SQLException sqlEx)
+                        ? String.valueOf(sqlEx.getErrorCode()) : "SLACKER-0099";
                 // 生成一个错误消息
                 ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                errorResponse.setErrorResponse(String.valueOf(se.getErrorCode()), se.getMessage());
+                errorResponse.setErrorResponse(errorCode, ex.getMessage());
                 errorResponse.process(ctx, request, out);
 
                 // 发送并刷新返回消息

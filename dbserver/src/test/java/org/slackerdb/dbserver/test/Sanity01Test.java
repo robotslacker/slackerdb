@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Sanity01Test {
     static int dbPort=4309;
@@ -914,6 +916,68 @@ public class Sanity01Test {
         assert n2 == 1;
         assert row1;
         assert row2;
+    }
+
+    /**
+     * 构造一段 PG BINARY COPY 数据: 19字节固定头 + 一行(1列 INTEGER) [+ 可选的行尾 -1 结束标志]。
+     */
+    private static byte[] buildBinaryCopyPayload(boolean withTrailer) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        // 11字节签名 + 4字节标志位 + 4字节头部扩展区长度
+        out.writeBytes(new byte[]{0x50, 0x47, 0x43, 0x4F, 0x50, 0x59, 0x0A, (byte) 0xFF, 0x0D, 0x0A, 0x00,
+                0, 0, 0, 0, 0, 0, 0, 0});
+        out.write(0); out.write(1);                             // 列数 = 1
+        out.write(0); out.write(0); out.write(0); out.write(4); // 列长度 = 4
+        out.write(0); out.write(0); out.write(0); out.write(1); // 值 = 1
+        if (withTrailer) {
+            out.write(0xFF); out.write(0xFF);                   // (short)-1
+        }
+        return out.toByteArray();
+    }
+
+    // BINARY COPY 数据流不完整时(缺少行尾的 -1 结束标志)，服务端必须回明确错误，
+    // 而不是让 BufferUnderflowException 逃逸到Netty(那样客户端会永久挂起且会话不可再用)。
+    @Test
+    void testBinaryCopyTruncatedStream() throws Exception {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+        // 兜底: 万一回归(服务端不响应)，客户端在60秒后报错而不是把整个测试挂死
+        ExecutorService timeoutExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "copy-truncated-timeout");
+            t.setDaemon(true);
+            return t;
+        });
+        pgConn1.setNetworkTimeout(timeoutExecutor, 60000);
+
+        pgConn1.createStatement().execute("create or replace table test_truncated_copy(id integer)");
+
+        CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
+        boolean errorCaught = false;
+        try (InputStream binaryStream = new ByteArrayInputStream(buildBinaryCopyPayload(false))) {
+            try {
+                copyManager.copyIn("COPY test_truncated_copy (id) FROM STDIN WITH (FORMAT BINARY)", binaryStream);
+            } catch (SQLException sqlException) {
+                errorCaught = true;
+                assert sqlException.getMessage().contains("invalid binary COPY data");
+                assert sqlException.getMessage().contains("truncated");
+            }
+        }
+
+        // 出错之后同一条连接必须仍然可用
+        PreparedStatement pstmt = pgConn1.prepareStatement("select count(*) from test_truncated_copy");
+        ResultSet rs = pstmt.executeQuery();
+        rs.next();
+        int nRows = rs.getInt(1);
+        rs.close();
+        pstmt.close();
+        pgConn1.close();
+        timeoutExecutor.shutdownNow();
+
+        assert errorCaught;
+        // 不完整的数据流不应该写入任何数据
+        assert nRows == 0;
     }
 
     @Test
