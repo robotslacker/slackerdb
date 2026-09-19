@@ -832,6 +832,36 @@ public class Sanity01Test {
         assert nRows == expectedResult;
     }
 
+    // 客户端以0字节的COPY数据流执行COPY ... FROM STDIN时(驱动只发送CopyDone，不发送任何CopyData)，
+    // 服务端也必须关闭Appender并回应CommandComplete，否则驱动无法确认COPY结束(copyIn返回-1)。
+    @Test
+    void testEmptyCopy() throws SQLException, IOException {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(
+                connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        pgConn1.createStatement().execute("create or replace table testEmptyCopy(id int, first_name varchar(20), last_name varchar(20))");
+
+        // 使用BaseConnection以便于进行COPY操作
+        CopyManager copyManager = new CopyManager((BaseConnection) pgConn1);
+
+        // 执行COPY FROM STDIN操作(0字节数据流)
+        String copySql = "COPY testEmptyCopy FROM STDIN WITH (FORMAT csv)";
+        long nCopiedRows = copyManager.copyIn(copySql, new StringReader(""));
+
+        PreparedStatement pstmt = pgConn1.prepareStatement("select count(*) FROM testEmptyCopy");
+        ResultSet rs = pstmt.executeQuery();
+        rs.next();
+        int nRows = rs.getInt(1);
+        rs.close();
+        pstmt.close();
+        pgConn1.close();
+
+        assert nCopiedRows == 0;
+        assert nRows == 0;
+    }
+
     @Test
     void testSetTimeStamp() throws SQLException
     {
