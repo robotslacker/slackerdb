@@ -3,7 +3,6 @@ package org.slackerdb.dbserver.server;
 import ch.qos.logback.classic.Level;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.*;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.epoll.EpollEventLoopGroup;
@@ -493,8 +492,13 @@ public class PostgresServer {
                 // 开启Netty TCP服务
                 tcpBootstrap.group(bossGroup, workerGroup)
                         .channel(NioServerSocketChannel.class)
-                        // 禁用堆外内存的池化以求获得更高的内存使用率
-                        .option(ChannelOption.ALLOCATOR, UnpooledByteBufAllocator.DEFAULT)
+                        // 这里**不要**用 option(ChannelOption.ALLOCATOR, ...)：option() 只作用于监听 socket，
+                        // 对 accept 出来的客户端连接无效（客户端连接的选项必须用 childOption）。
+                        // 历史上这里写的是 option(ALLOCATOR, UnpooledByteBufAllocator.DEFAULT)，声称"禁用池化以
+                        // 提高内存使用率"，但它既没作用到连接上，对监听 socket 也没有意义（监听 socket 不承载数据缓冲），
+                        // 只会让人误以为连接用的是非池化分配器。
+                        // 客户端连接实际使用 Netty 默认的 ByteBufAllocator.DEFAULT，在 Netty 4.1 上即池化的
+                        // PooledByteBufAllocator —— 对"按 64KB 阈值批量刷出 + 大结果集"的场景这是更合适的选择。
                         // 接收缓冲区大小
                         .option(ChannelOption.SO_RCVBUF, 65536)
                         // 允许绑定处于 TIME_WAIT 状态的端口，快速重启服务
@@ -554,7 +558,8 @@ public class PostgresServer {
 
                     udsBootstrap.group(udsBossGroup, udsWorkerGroup)
                             .channel(EpollServerDomainSocketChannel.class)
-                            .option(ChannelOption.ALLOCATOR, UnpooledByteBufAllocator.DEFAULT)
+                            // 同 TCP：不在此处设置 ALLOCATOR。option() 只作用于监听 socket，
+                            // 客户端连接的分配器由 childOption 决定，未设置时即 Netty 默认的池化分配器。
                             .option(ChannelOption.SO_BACKLOG, 1024)
                             .childHandler(new ChannelInitializer<DomainSocketChannel>() {
                                 @Override

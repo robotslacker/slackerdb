@@ -1,8 +1,6 @@
 package org.slackerdb.dbserver.message.request;
 
 import io.netty.channel.ChannelHandlerContext;
-import org.apache.commons.csv.CSVFormat;
-import org.apache.commons.csv.CSVRecord;
 import org.duckdb.DuckDBAppender;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.message.PostgresRequest;
@@ -12,11 +10,11 @@ import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.message.response.ReadyForQuery;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.sql.CopyCsvReader;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +38,10 @@ public class CopyDoneRequest extends PostgresRequest {
     private static final int TYPE_DECIMAL     = 7;
     private static final int TYPE_TIMESTAMP   = 8;
     private static final int TYPE_BOOLEAN     = 9;
+
+    // CSV COPY 的时间戳格式。原来是每个单元格 new 一次（与已修的 H2 同类问题），这里提为常量。
+    private static final DateTimeFormatter COPY_TIMESTAMP_FORMATTER =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /** 把列类型名称解析为类型编码，未支持的类型返回 {@link #TYPE_UNSUPPORTED}。 */
     private static int columnTypeCode(String columnType)
@@ -72,6 +74,143 @@ public class CopyDoneRequest extends PostgresRequest {
             return TYPE_BOOLEAN;
         }
         return TYPE_UNSUPPORTED;
+    }
+
+    /** 列数不符时用于立即停止解析（不是错误，由调用方统一报错）。 */
+    private static final class StopParsing extends RuntimeException {
+        StopParsing() {
+            super(null, null, false, false);
+        }
+    }
+
+    /**
+     * 把 {@link CopyCsvReader} 产出的字段视图逐行写入 {@link DuckDBAppender}。
+     *
+     * <p>字段视图是"指向解析缓冲的 (off,len)"，因此本类不做任何复制；只有文本列需要
+     * {@code new String(...)}（Appender 只接受 String），数值列直接从字节解析。</p>
+     *
+     * <p>空值语义按 PG：<b>未加引号的空字段 = NULL</b>（{@code appendNull()}），
+     * 加了引号的空字段是空字符串。这与改造前（commons-csv 无法区分，且空数值字段会抛
+     * NumberFormatException）不同，属于已确认的行为变更。</p>
+     */
+    private static final class CsvRowSink implements CopyCsvReader.FieldSink {
+        private final CopyCsvReader reader;
+        private final DuckDBAppender appender;
+        private final int[] columnMapPos;      // 表列 i -> COPY 数据中的列号，-1 表示该列不在 COPY 列表里
+        private final int[] columnTypeCodes;
+        private final int expectedColumnCount;
+
+        private int[] offsets = new int[8];
+        private int[] lengths = new int[8];
+        private boolean[] quoted = new boolean[8];
+        private int fieldCount;
+
+        /** 列数不符时记录实际列数与该行内容（只记第一次），供调用方报错 */
+        int mismatchActualCount = -1;
+        String mismatchRowText = null;
+
+        CsvRowSink(CopyCsvReader reader, DuckDBAppender appender, List<Integer> columnMapPos,
+                   int[] columnTypeCodes, int expectedColumnCount) {
+            this.reader = reader;
+            this.appender = appender;
+            this.columnMapPos = new int[columnMapPos.size()];
+            for (int i = 0; i < columnMapPos.size(); i++) {
+                this.columnMapPos[i] = columnMapPos.get(i);
+            }
+            this.columnTypeCodes = columnTypeCodes;
+            this.expectedColumnCount = expectedColumnCount;
+        }
+
+        @Override
+        public void field(int off, int len, boolean isQuoted) {
+            if (fieldCount == offsets.length) {
+                int newLen = offsets.length * 2;
+                offsets = java.util.Arrays.copyOf(offsets, newLen);
+                lengths = java.util.Arrays.copyOf(lengths, newLen);
+                quoted = java.util.Arrays.copyOf(quoted, newLen);
+            }
+            offsets[fieldCount] = off;
+            lengths[fieldCount] = len;
+            quoted[fieldCount] = isQuoted;
+            fieldCount++;
+        }
+
+        @Override
+        public void endRow() {
+            try {
+                if (fieldCount != expectedColumnCount) {
+                    mismatchActualCount = fieldCount;
+                    mismatchRowText = rowText();
+                    throw new StopParsing();
+                }
+                appender.beginRow();
+                for (int i = 0; i < columnMapPos.length; i++) {
+                    int nPos = columnMapPos[i];
+                    if (nPos == -1) {
+                        // 该列不在 COPY 列表里：用表默认值
+                        appender.appendDefault();
+                        continue;
+                    }
+                    int off = offsets[nPos];
+                    int len = lengths[nPos];
+                    if (len == 0 && !quoted[nPos]) {
+                        // PG 语义：未加引号的空字段是 NULL（加引号的空串不是）
+                        appender.appendNull();
+                        continue;
+                    }
+                    appendValue(columnTypeCodes[i], off, len);
+                }
+                appender.endRow();
+            } catch (SQLException sqlException) {
+                // 还原给调用方，保持与改造前一致的 SQLException 处理路径
+                throw new RuntimeException(sqlException);
+            } finally {
+                fieldCount = 0;
+            }
+        }
+
+        /** 直接从字节区间取值写入 Appender（数值不经过中间 String）。 */
+        private void appendValue(int typeCode, int off, int len) throws SQLException {
+            byte[] buf = reader.buffer();
+            switch (typeCode) {
+                case TYPE_SMALLINT -> appender.append(CopyCsvReader.parseShort(buf, off, len));
+                case TYPE_INTEGER -> appender.append(CopyCsvReader.parseInt(buf, off, len));
+                case TYPE_BIGINT -> appender.append(CopyCsvReader.parseLong(buf, off, len));
+                case TYPE_VARCHAR ->
+                        appender.append(new String(buf, off, len, StandardCharsets.UTF_8));
+                case TYPE_FLOAT ->
+                        appender.append(Float.parseFloat(text(buf, off, len)));
+                case TYPE_DOUBLE ->
+                        appender.append(Double.parseDouble(text(buf, off, len)));
+                case TYPE_DECIMAL ->
+                        appender.append(new BigDecimal(text(buf, off, len)));
+                case TYPE_TIMESTAMP ->
+                        appender.append(LocalDateTime.parse(text(buf, off, len), COPY_TIMESTAMP_FORMATTER));
+                case TYPE_BOOLEAN ->
+                        appender.append(Boolean.parseBoolean(text(buf, off, len)));
+                default -> throw new IllegalStateException("unsupported column type code " + typeCode);
+            }
+        }
+
+        private static String text(byte[] buf, int off, int len) {
+            return new String(buf, off, len, StandardCharsets.US_ASCII);
+        }
+
+        /** 用于列数不符时的错误信息（把该行各字段拼出来）。 */
+        private String rowText() {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < fieldCount; i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                if (lengths[i] == 0 && !quoted[i]) {
+                    sb.append("<null>");
+                } else {
+                    sb.append(new String(reader.buffer(), offsets[i], lengths[i], StandardCharsets.UTF_8));
+                }
+            }
+            return sb.toString();
+        }
     }
 
     public CopyDoneRequest(DBInstance pDbInstance) {
@@ -137,119 +276,76 @@ public class CopyDoneRequest extends PostgresRequest {
         if (session.copyLastRemained.size() != 0) {
             try {
                 if (session.copyTableFormat.equalsIgnoreCase("CSV")) {
-                    String sourceStr = session.copyLastRemained.toString();
+                    // 用字节级解析器替换 commons-csv：不再把整段载荷 toString()、不再为每行构造
+                    // CSVRecord/String[]、不再为数值字段生成中间 String。
+                    // 注意 CopyCsvReader(byte[],int) 是"接管"语义（会就地展开 "" 转义），
+                    // 而 toByteArray() 返回的是新数组，因此这里安全。
+                    byte[] payload = session.copyLastRemained.toByteArray();
                     session.copyLastRemained.reset();
-                    // 解析CSV内容
-                    Iterable<CSVRecord> parsedRecords = CSVFormat.DEFAULT.parse(new StringReader(sourceStr));
+
                     DuckDBAppender duckDBAppender = session.copyTableAppender;
                     List<Integer> copyTableDbColumnMapPos = session.copyTableDbColumnMapPos;
                     // COPY数据中每行的字段数量应该和COPY语句中指定的列数量保持一致
                     int expectedColumnCount = session.copyColumnCount;
                     // 每一列的列类型只解析一次，逐单元格循环里不再查询会话、不再做字符串比较
                     List<String> copyTableDbColumnType = session.copyTableDbColumnType;
-                    int[] columnTypeCodes = new int[copyTableDbColumnMapPos.size()];
-                    String[] columnTypeNames = new String[copyTableDbColumnMapPos.size()];
-                    for (int i = 0; i < copyTableDbColumnMapPos.size(); i++) {
+                    int mappedColumnCount = copyTableDbColumnMapPos.size();
+                    int[] columnTypeCodes = new int[mappedColumnCount];
+                    for (int i = 0; i < mappedColumnCount; i++) {
                         int nPos = copyTableDbColumnMapPos.get(i);
                         if (nPos != -1) {
-                            // 循环变量 i 是"该列在表中的位置"，所以类型/名称按 i 取值；
-                            // 取值时用 nPos 去 COPY 的数据里找对应的那一列(见下面的 csvRecord.get(nPos))。
+                            // 循环变量 i 是"该列在表中的位置"，所以类型按 i 取值；
+                            // 取值时用 nPos 去 COPY 的数据里找对应的那一列。
                             String columnType = copyTableDbColumnType.get(i);
-                            columnTypeNames[i] = columnType;
-                            columnTypeCodes[i] = columnTypeCode(columnType);
+                            int typeCode = columnTypeCode(columnType);
+                            if (typeCode == TYPE_UNSUPPORTED) {
+                                // 快速失败：不支持的列类型在任何数据到达之前就报错，
+                                // 而不是解析到第 N 行该列时才失败（此时 Appender 已写入部分行）。
+                                sendErrorAndReady(ctx, request, out,
+                                        "CSV Format error (column type not support) . " + columnType);
+                                return;
+                            }
+                            columnTypeCodes[i] = typeCode;
                         }
                     }
 
-                    for (CSVRecord csvRecord : parsedRecords) {
-                        if (csvRecord.size() != expectedColumnCount) {
-                            // CSV字节数量不对等
-                            ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                            errorResponse.setErrorResponse("SLACKER-0099",
-                                    "CSV Format error (column size not match." +
-                                            " [" + csvRecord.size() + "] vs [" + expectedColumnCount + "])." +
-                                            " [" + csvRecord + "].");
-                            errorResponse.process(ctx, request, out);
-
-                            // 发送并刷新返回消息
-                            PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                            // 发送ReadyForQuery
-                            ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                            readyForQuery.process(ctx, request, out);
-
-                            // 发送并刷新返回消息
-                            PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
-                            return;
+                    CopyCsvReader reader = new CopyCsvReader(payload, payload.length);
+                    reader.markEof();
+                    CsvRowSink sink = new CsvRowSink(reader, duckDBAppender, copyTableDbColumnMapPos,
+                            columnTypeCodes, expectedColumnCount);
+                    try {
+                        while (reader.nextRow(sink)) {
+                            nCopiedRows++;
                         }
-                        duckDBAppender.beginRow();
-                        for (int i = 0; i < copyTableDbColumnMapPos.size(); i++) {
-                            int nPos = copyTableDbColumnMapPos.get(i);
-                            if (nPos == -1) {
-                                duckDBAppender.appendDefault();
-                            } else {
-                                // 数据类型(已预先解析为编码)
-                                int columnTypeCode = columnTypeCodes[i];
-                                if (columnTypeCode == TYPE_SMALLINT) {
-                                    duckDBAppender.append(Short.parseShort(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_INTEGER) {
-                                    duckDBAppender.append(Integer.parseInt(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_BIGINT) {
-                                    duckDBAppender.append(Long.parseLong(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_VARCHAR)
-                                {
-                                    duckDBAppender.append(csvRecord.get(nPos));
-                                }
-                                else if (columnTypeCode == TYPE_FLOAT)
-                                {
-                                    duckDBAppender.append(Float.parseFloat(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_DOUBLE)
-                                {
-                                    duckDBAppender.append(Double.parseDouble(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_DECIMAL)
-                                {
-                                    duckDBAppender.append(new BigDecimal(csvRecord.get(nPos)));
-                                }
-                                else if (columnTypeCode == TYPE_TIMESTAMP)
-                                {
-                                    duckDBAppender.append(
-                                            LocalDateTime.parse(
-                                                    csvRecord.get(nPos),
-                                                    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                                    );
-                                }
-                                else if (columnTypeCode == TYPE_BOOLEAN)
-                                {
-                                    duckDBAppender.append(Boolean.parseBoolean(csvRecord.get(nPos)));
-                                }
-                                else
-                                {
-                                    ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                                    errorResponse.setErrorResponse("SLACKER-0099",
-                                            "Binary Format error (column type not support) . " + columnTypeNames[i]);
-                                    errorResponse.process(ctx, request, out);
-
-                                    // 发送并刷新返回消息
-                                    PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                                    // 发送ReadyForQuery
-                                    ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                                    readyForQuery.process(ctx, request, out);
-
-                                    // 发送并刷新返回消息
-                                    PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
-                                    return;
-                                }
-                            }
+                    } catch (StopParsing stopParsing) {
+                        // 列数不符，由下面统一报错
+                    } catch (RuntimeException runtimeException) {
+                        // 把 sink 里包装过的 SQLException 还原出来，保持与改造前一致的错误处理路径
+                        if (runtimeException.getCause() instanceof SQLException sqlException) {
+                            throw sqlException;
                         }
-                        duckDBAppender.endRow();
-                        nCopiedRows++;
+                        throw runtimeException;
+                    }
+                    if (sink.mismatchActualCount != -1) {
+                        // CSV字段数量不对等
+                        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+                        errorResponse.setErrorResponse("SLACKER-0099",
+                                "CSV Format error (column size not match." +
+                                        " [" + sink.mismatchActualCount + "] vs [" + expectedColumnCount + "])." +
+                                        " [" + sink.mismatchRowText + "].");
+                        errorResponse.process(ctx, request, out);
+
+                        // 发送并刷新返回消息
+                        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+                        // 发送ReadyForQuery
+                        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
+                        readyForQuery.process(ctx, request, out);
+
+                        // 发送并刷新返回消息
+                        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                        return;
                     }
                 } // CSV
                 else if (session.copyTableFormat.equalsIgnoreCase("BINARY")) {
