@@ -2,6 +2,7 @@ package org.slackerdb.dbserver.message.request;
 
 import io.netty.channel.ChannelHandlerContext;
 import org.duckdb.DuckDBAppender;
+import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.PostgresMessage;
@@ -19,6 +20,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -217,6 +219,39 @@ public class CopyDoneRequest extends PostgresRequest {
         super(pDbInstance);
     }
 
+    /** 复位会话上与本次 COPY 相关的执行状态（提前 return 的分支原本会漏掉这一步）。 */
+    private void resetSessionExecutionState(ChannelHandlerContext ctx) {
+        DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
+        session.executingFunction = "";
+        session.executingTime = null;
+    }
+
+    /**
+     * 错误路径的统一收尾：先丢弃未提交的部分写入，再回 ErrorResponse 与 ReadyForQuery。
+     *
+     * <p>调用方通常紧接着 {@code return}，不会走到 {@code process()} 尾部的收尾逻辑，
+     * 因此这里必须自己把全部收尾动作做完（丢弃部分写入 + 复位会话 + 发 E 和 Z）。</p>
+     */
+    private void sendErrorAndReady(ChannelHandlerContext ctx, Object request, ByteArrayOutputStream out,
+                                   String errorCode, String message)
+            throws IOException
+    {
+        // 先丢弃部分写入，再告诉客户端失败：不能让客户端以为失败的同时数据还留在表里
+        this.dbInstance.getSession(getCurrentSessionId(ctx)).discardUncommittedCopy();
+        resetSessionExecutionState(ctx);
+
+        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+        errorResponse.setErrorResponse(errorCode, message);
+        errorResponse.process(ctx, request, out);
+        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
+        readyForQuery.process(ctx, request, out);
+        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+        out.close();
+    }
+
     /**
      * 发送错误响应以及ReadyForQuery。
      * BINARY分支中各类型的数据长度校验失败、以及列类型不支持时，收尾动作完全相同，统一由此方法处理。
@@ -224,14 +259,7 @@ public class CopyDoneRequest extends PostgresRequest {
     private void sendErrorAndReady(ChannelHandlerContext ctx, Object request, ByteArrayOutputStream out, String message)
             throws IOException
     {
-        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-        errorResponse.setErrorResponse("SLACKER-0099", message);
-        errorResponse.process(ctx, request, out);
-        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-        readyForQuery.process(ctx, request, out);
-        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+        sendErrorAndReady(ctx, request, out, "SLACKER-0099", message);
     }
 
     /**
@@ -273,6 +301,11 @@ public class CopyDoneRequest extends PostgresRequest {
         DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
 
         long nCopiedRows = 0;
+        // 本次 COPY 是否已经失败。PG 协议里 CommandComplete 与 ErrorResponse 互斥：
+        // 失败时既要跳过 CommandComplete，又要把本次已写入的部分行整体丢弃（否则留下"半截数据"）。
+        boolean copyFailed = false;
+        String errorCode = "SLACKER-0099";
+        String errorMessage = null;
         if (session.copyLastRemained.size() != 0) {
             try {
                 if (session.copyTableFormat.equalsIgnoreCase("CSV")) {
@@ -327,24 +360,14 @@ public class CopyDoneRequest extends PostgresRequest {
                         throw runtimeException;
                     }
                     if (sink.mismatchActualCount != -1) {
-                        // CSV字段数量不对等
-                        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                        errorResponse.setErrorResponse("SLACKER-0099",
+                        // CSV字段数量不对等。
+                        // 必须走 sendErrorAndReady：它会先丢弃本次 COPY 已写入的部分行再回错误。
+                        // （不能在这里就地拼一个 ErrorResponse 后直接 return——那样前面已 append
+                        //   的行会被 Appender 的 close() 提交，留下"半截数据"。）
+                        sendErrorAndReady(ctx, request, out, "SLACKER-0099",
                                 "CSV Format error (column size not match." +
                                         " [" + sink.mismatchActualCount + "] vs [" + expectedColumnCount + "])." +
                                         " [" + sink.mismatchRowText + "].");
-                        errorResponse.process(ctx, request, out);
-
-                        // 发送并刷新返回消息
-                        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                        // 发送ReadyForQuery
-                        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                        readyForQuery.process(ctx, request, out);
-
-                        // 发送并刷新返回消息
-                        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
                         return;
                     }
                 } // CSV
@@ -481,21 +504,20 @@ public class CopyDoneRequest extends PostgresRequest {
                 // IllegalArgumentException(缺少固定头/行数据被截断/缺少行尾结束标志)，
                 // 以及CSV解析异常。这类异常必须在这里消化掉并回应客户端，
                 // 否则会一路逃逸到Netty，客户端永远收不到响应(表现为copyIn永久挂起，且该会话不可再用)。
-                String errorCode = (ex instanceof SQLException sqlEx)
+                // 这里只登记失败原因，不在这里回包也不回滚。
+                // 统一的收尾（丢弃已写入的部分行 → 回 ErrorResponse/CommandComplete → ReadyForQuery）
+                // 放在方法尾部，保证"告诉客户端失败"与"数据不落库"这两件事一起发生。
+                copyFailed = true;
+                errorCode = (ex instanceof SQLException sqlEx)
                         ? String.valueOf(sqlEx.getErrorCode()) : "SLACKER-0099";
-                // 生成一个错误消息
-                ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                errorResponse.setErrorResponse(errorCode, ex.getMessage());
-                errorResponse.process(ctx, request, out);
-
-                // 发送并刷新返回消息
-                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+                errorMessage = ex.getMessage();
             }
         }
 
-        // 无论本次COPY是否携带数据，都需要关闭Appender并回应CommandComplete。
-        // 否则客户端(如PG JDBC驱动)拿不到CommandComplete，无法确认COPY结束。
-        // 提交消息
+        // 无论本次COPY是否携带数据、是否已经出错，都必须关闭Appender释放资源，
+        // 否则会话将不可再用（成功时客户端才能拿到下面的CommandComplete）。
+        // 注意：此时数据仍在本事务内 —— 事务外的 close() 会立即提交，这里因为 QueryRequest
+        // 已经 BEGIN 过，close() 只是把数据留在事务里，真正的提交/回滚在下面显式完成。
         try {
             if (session.copyTableAppender != null) {
                 session.copyTableAppender.close();
@@ -504,29 +526,61 @@ public class CopyDoneRequest extends PostgresRequest {
             }
         }
         catch (SQLException se) {
+            copyFailed = true;
+            errorCode = String.valueOf(se.getErrorCode());
+            errorMessage = se.getMessage();
+        }
+
+        // 提交或回滚服务端自有的 COPY 事务。
+        // 只有在 COMMIT 成功之后才敢回 CommandComplete，避免"报了成功但数据没落库"。
+        if (session.copyOwnTransaction) {
+            session.copyOwnTransaction = false;
+            try (Statement finishStatement =
+                         ((DuckDBConnection) session.dbConnection).createStatement()) {
+                finishStatement.execute(copyFailed ? "ROLLBACK" : "COMMIT");
+            }
+            catch (SQLException se) {
+                this.dbInstance.logger.warn("[SERVER] Finish COPY transaction failed.", se);
+                if (!copyFailed) {
+                    copyFailed = true;
+                    errorCode = String.valueOf(se.getErrorCode());
+                    errorMessage = se.getMessage();
+                }
+                // COMMIT 失败时事务可能仍是打开/已中止状态，尽力回滚，
+                // 避免一个脏事务一直挂在会话上影响后续语句。
+                try (Statement rollbackStatement =
+                             ((DuckDBConnection) session.dbConnection).createStatement()) {
+                    rollbackStatement.execute("ROLLBACK");
+                }
+                catch (SQLException ignored) {
+                    // 已经没有活动事务时 ROLLBACK 会报错，忽略即可
+                }
+            }
+        }
+
+        // 发送CommandComplete —— 仅在成功时发出。
+        // 协议规定后端结束 copy-in 后「要么 CommandComplete（成功），要么 ErrorResponse（失败）」，
+        // 两者互斥；失败时已经（或将要在下面）发出 ErrorResponse，再补一个 C 会让客户端把失败当成功。
+        if (copyFailed) {
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-            errorResponse.setErrorResponse(String.valueOf(se.getErrorCode()), se.getMessage());
+            errorResponse.setErrorResponse(errorCode, errorMessage);
             errorResponse.process(ctx, request, out);
             PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
         }
+        else {
+            CommandComplete commandComplete = new CommandComplete(this.dbInstance);
+            commandComplete.setCommandResult("COPY " + nCopiedRows);
+            commandComplete.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+        }
 
-        // 发送CommandComplete
-        CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-        commandComplete.setCommandResult("COPY " + nCopiedRows);
-        commandComplete.process(ctx, request, out);
-        PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
-
-        // 发送ReadyForQuery
+        // 发送ReadyForQuery —— 无论成败都必须发出，且只发一次。
         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
         readyForQuery.process(ctx, request, out);
         PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
 
-        // 发送并刷新返回消息
-        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
         // 取消会话的开始时间，以及业务类型
-        this.dbInstance.getSession(getCurrentSessionId(ctx)).executingFunction = "";
-        this.dbInstance.getSession(getCurrentSessionId(ctx)).executingTime = null;
+        resetSessionExecutionState(ctx);
         out.close();
     }
 }

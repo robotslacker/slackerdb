@@ -178,6 +178,10 @@
                         <include>**/SpringBootDBTest.java</include>
                         <include>**/UdsTest.java</include>
                         <include>**/DBDataSourcePoolTest.java</include>
+                        <!-- 以下三个此前漏登记在 includes 里，导致 mvn test 默认不会执行它们 -->
+                        <include>**/CopyFailureAtomicityTest.java</include>
+                        <include>**/CopyCsvSemanticsTest.java</include>
+                        <include>**/SqlReplacerCacheTest.java</include>
                     </includes>
                     <parallel>none</parallel> <!-- Disable parallel execution -->
                     <forkCount>1</forkCount>  <!-- Execute tests in a single process -->

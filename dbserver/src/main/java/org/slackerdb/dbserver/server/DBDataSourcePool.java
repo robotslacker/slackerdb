@@ -116,8 +116,13 @@ public class DBDataSourcePool {
     }
 
     /**
-     * 锁内进行的最小补给逻辑：当空闲连接少于 minimumIdle 且总连接未达上限时，
-     * 在锁外创建物理连接后在锁内注册并入空闲池。
+     * 最小空闲连接补给：当空闲连接少于 minimumIdle 且总连接未达上限时，
+     * 在锁外创建物理连接，再回到锁内注册并放入空闲池。
+     *
+     * <p>方法存在两个提前返回点（已补足 / 池已关闭、以及本次创建的连接被放弃）。
+     * 两处都在未持有 poolLock 的情况下自行调用 {@link #closePendingConnections()} 收尾，
+     * 因此登记进 {@code pendingCloseConnections} 的连接不会依赖调用方后续的批次关闭，
+     * 也不会把物理 close 拖到调用方的下一轮定时任务。</p>
      */
     private void ensureMinimumIdle() throws SQLException {
         int minimumIdle = this.dbDataSourcePoolConfig.getMinimumIdle();
@@ -134,12 +139,17 @@ public class DBDataSourcePool {
                 poolLock.unlock();
             }
             if (!needCreate || this.closed.get()) {
+                // 提前返回：补给结束，但队列里可能仍有待关闭连接（例如 maximumIdle 裁剪登记的连接），
+                // 这里就地清空，不依赖调用方的批次收尾。
+                closePendingConnections();
                 return;
             }
 
             // 锁外创建物理连接，避免持锁 IO
             Connection connection = createPhysicalConnection();
 
+            // 本次创建的连接是否成功注册进池。未注册说明被放弃，需要在锁外立即物理关闭。
+            boolean registered = false;
             poolLock.lock();
             try {
                 if (this.closed.get()
@@ -147,13 +157,20 @@ public class DBDataSourcePool {
                         || this.connectionMetaDataMap.size() >= maximumPoolSize) {
                     // 池已关闭或并发下已满足条件，放弃刚创建的连接（延迟到锁外关闭）
                     this.pendingCloseConnections.add(connection);
-                    return;
+                } else {
+                    registerNewConnection(connection);
+                    this.idleConnectionPool.add(connection);
+                    this.connectionAvailable.signal();
+                    registered = true;
                 }
-                registerNewConnection(connection);
-                this.idleConnectionPool.add(connection);
-                this.connectionAvailable.signal();
             } finally {
                 poolLock.unlock();
+            }
+
+            if (!registered) {
+                // 提前返回：锁外立即关闭被放弃的连接，不把物理 close 推迟到调用方的下一轮批次
+                closePendingConnections();
+                return;
             }
         }
     }

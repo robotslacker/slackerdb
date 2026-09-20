@@ -2,12 +2,14 @@ package org.slackerdb.dbserver.server;
 
 import io.netty.channel.Channel;
 import org.duckdb.DuckDBAppender;
+import org.duckdb.DuckDBConnection;
 import org.slackerdb.dbserver.entity.ParsedStatement;
 
 import java.io.ByteArrayOutputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,13 @@ public class DBSession {
     public DuckDBAppender copyTableAppender = null;
     // 记录这个目标表在数据库的实际列名
     public List<Integer> copyTableDbColumnMapPos;
+    // 本次 COPY 是否由服务端自己开了一个显式事务。
+    //
+    // DuckDBAppender 在事务之外 close() 会立即提交，只要后续某一行出错就会留下"半截数据"；
+    // 放进服务端自己的显式事务后，失败时可以整体 ROLLBACK（实测 JDBC 的
+    // setAutoCommit(false) + rollback() 对 appender 无效，必须用显式事务）。
+    // 客户端已经处于事务块中时不另开事务，此时该标志为 false，数据留在客户端事务里由客户端决定。
+    public boolean copyOwnTransaction = false;
     // 记录当前COPY数据中每行的字段数量(没有指定列的时候，就是目标表的列数量)
     public int copyColumnCount = 0;
     // 上次由于不完整而没有复制的Copy剩余命令
@@ -81,6 +90,42 @@ public class DBSession {
 
     public ParsedStatement getParsedStatement(String portalName) {
         return parsedStatements.get(portalName);
+    }
+
+    /**
+     * 丢弃本次 COPY 尚未提交的写入：关闭 Appender 并回滚服务端自有的 COPY 事务。
+     *
+     * <p>为什么需要它：{@link DuckDBAppender} 在事务之外 {@code close()} 会<b>立即提交</b>，
+     * 因此只要第 N 行出错，前 N-1 行就成了"半截数据"（PG 语义下失败的 COPY 应当整体不生效）。
+     * 服务端在 QueryRequest 里用显式事务包裹了本次 COPY（见 {@link #copyOwnTransaction}），
+     * 这里负责把它整体回滚。</p>
+     *
+     * <p>可重复调用（失败分支、提前返回、以及"上一个 COPY 没正常收尾"的防御性清理都可能走到），
+     * 第二次调用是空操作。</p>
+     */
+    public void discardUncommittedCopy() {
+        if (copyTableAppender != null) {
+            try {
+                copyTableAppender.close();
+            }
+            catch (SQLException se) {
+                dbInstance.logger.warn("[SERVER] Close appender while discarding COPY failed.", se);
+            }
+            copyTableAppender = null;
+        }
+        copyLastRemained.reset();
+
+        // 客户端自己开的事务不归我们管：只有 copyOwnTransaction 才回滚，
+        // 否则会把客户端事务里先前的工作一起抹掉。
+        if (copyOwnTransaction) {
+            copyOwnTransaction = false;
+            try (Statement rollbackStatement = ((DuckDBConnection) dbConnection).createStatement()) {
+                rollbackStatement.execute("ROLLBACK");
+            }
+            catch (SQLException se) {
+                dbInstance.logger.warn("[SERVER] Rollback for failed COPY failed.", se);
+            }
+        }
     }
 
     /**
@@ -137,13 +182,24 @@ public class DBSession {
         if (copyTableAppender != null)
         {
             copyTableAppender.close();
+            copyTableAppender = null;
         }
         if (dbConnection != null && !dbConnection.isClosed())
         {
             if (!dbConnection.isReadOnly())
             {
+                // 若会话结束时仍存在服务端为 COPY 开的事务，说明这次 COPY 从未正常收尾
+                //（例如客户端没发 CopyDone 就断开、或直接发了别的语句），此时必须回滚而不是提交，
+                // 否则已经 append 的"半截数据"会被 closeSession 落库。
+                boolean rollbackOwnedCopy = copyOwnTransaction;
+                copyOwnTransaction = false;
                 try {
-                    dbConnection.commit();
+                    if (rollbackOwnedCopy) {
+                        dbConnection.rollback();
+                    }
+                    else {
+                        dbConnection.commit();
+                    }
                 }
                 catch (SQLException e) {
                     if (!e.getMessage().contains("no transaction is active"))
@@ -174,6 +230,7 @@ public class DBSession {
         if (copyTableAppender != null)
         {
             copyTableAppender.close();
+            copyTableAppender = null;
         }
         if (dbConnection != null && !dbConnection.isClosed())
         {
@@ -189,6 +246,7 @@ public class DBSession {
                     }
                 }
             }
+            copyOwnTransaction = false;
             dbInstance.dbDataSourcePool.releaseConnection(dbConnection);
         }
     }

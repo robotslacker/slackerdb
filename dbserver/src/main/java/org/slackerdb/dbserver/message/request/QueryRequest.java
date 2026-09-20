@@ -243,6 +243,25 @@ public class QueryRequest  extends PostgresRequest {
 
                 // 将解析信息记录到Session会话中
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableFormat = copyTableFormat;
+
+                // 防御：上一个 COPY 若没有正常收尾（客户端没发 CopyDone 就直接发了别的语句），
+                // 这里先丢弃它的未提交数据并回滚自己开的事务。否则遗留的 Appender 会泄漏，
+                // 且下面的 BEGIN 会在已有事务中再次开启事务而报错。
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).discardUncommittedCopy();
+
+                // 用服务端自己的显式事务包裹本次 COPY。
+                // 原因：DuckDBAppender 在事务之外 close() 会立刻提交，只要后续某一行出错，
+                // 已经 append 的行就成了"半截数据"（PG 语义下失败的 COPY 应当整体不生效）。
+                // 放进显式事务后失败可整体 ROLLBACK；注意 JDBC 的 setAutoCommit(false)+rollback()
+                // 对 appender 无效，必须走显式 BEGIN/COMMIT/ROLLBACK。
+                // 客户端已经处于事务块中时不另开事务：数据留在客户端事务里，由客户端自行提交/回滚。
+                if (!this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction) {
+                    try (Statement beginStatement = conn.createStatement()) {
+                        beginStatement.execute("BEGIN TRANSACTION");
+                    }
+                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyOwnTransaction = true;
+                }
+
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyLastRemained.reset();
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos = copyTableDbColumnMapPos;
