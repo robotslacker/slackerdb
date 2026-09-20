@@ -1733,5 +1733,123 @@ public class Sanity01Test {
         stmt.close();
         pgConn1.close();
     }
+
+    /**
+     * 结果集批量刷出（H1）回归测试。
+     *
+     * <p>构造一个编码后远大于 {@code PostgresMessage.FLUSH_THRESHOLD_BYTES}(64KB) 的结果集，
+     * 使得数据行的发送过程必然跨越多次 flush。用于验证：</p>
+     * <ul>
+     *   <li>扩展协议路径（PreparedStatement）在一次 Execute 内多次 flush 时，行数与内容都完整正确；</li>
+     *   <li>简单查询路径（Statement，逐行 write + 阈值 flush）同样完整；</li>
+     *   <li>Portal 分批（setFetchSize）路径在 flush 与 PortalSuspended 混用时不丢行、不串行。</li>
+     * </ul>
+     */
+    @Test
+    void testLargeResultSetBatchedFlush() throws SQLException {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        // 2000 行 x 约 60 字节 name，加上协议头，编码后总量约 150KB 以上，必然多次跨越 64KB 阈值
+        final int rowCount = 2000;
+        final String pad = "0123456789".repeat(6);
+        Statement stmt = pgConn1.createStatement();
+        stmt.execute("CREATE OR REPLACE TABLE testBatchedFlush (id INTEGER, name VARCHAR)");
+        stmt.close();
+
+        PreparedStatement insertStmt = pgConn1.prepareStatement(
+                "INSERT INTO testBatchedFlush (id, name) VALUES (?, ?)");
+        for (int i = 1; i <= rowCount; i++) {
+            insertStmt.setInt(1, i);
+            insertStmt.setString(2, i + "-" + pad);
+            insertStmt.addBatch();
+        }
+        insertStmt.executeBatch();
+        insertStmt.close();
+        pgConn1.commit();
+
+        // 1) 扩展协议：一次 Execute 返回全部行，期间会多次 flush
+        PreparedStatement pStmt = pgConn1.prepareStatement("SELECT id, name FROM testBatchedFlush ORDER BY id");
+        ResultSet rs = pStmt.executeQuery();
+        int seen = 0;
+        while (rs.next()) {
+            seen = seen + 1;
+            assert rs.getInt(1) == seen;
+            assert rs.getString(2).equals(seen + "-" + pad);
+        }
+        assert seen == rowCount;
+        rs.close();
+        pStmt.close();
+
+        // 2) 简单查询路径：逐行 write + 阈值 flush
+        stmt = pgConn1.createStatement();
+        rs = stmt.executeQuery("SELECT id, name FROM testBatchedFlush ORDER BY id");
+        seen = 0;
+        while (rs.next()) {
+            seen = seen + 1;
+            assert rs.getInt(1) == seen;
+            assert rs.getString(2).equals(seen + "-" + pad);
+        }
+        assert seen == rowCount;
+        rs.close();
+        stmt.close();
+
+        // 3) Portal 分批路径：每次只取 7 行，会在 flush 阈值与 PortalSuspended 之间交替
+        pStmt = pgConn1.prepareStatement("SELECT id, name FROM testBatchedFlush ORDER BY id");
+        pStmt.setFetchSize(7);
+        rs = pStmt.executeQuery();
+        seen = 0;
+        while (rs.next()) {
+            seen = seen + 1;
+            assert rs.getInt(1) == seen;
+            assert rs.getString(2).equals(seen + "-" + pad);
+        }
+        assert seen == rowCount;
+        rs.close();
+        pStmt.close();
+
+        stmt = pgConn1.createStatement();
+        stmt.execute("DROP TABLE testBatchedFlush");
+        stmt.close();
+        pgConn1.commit();
+        pgConn1.close();
+    }
+
+    /**
+     * 空结果集与单行结果集在批量刷出改造后仍应正常收尾（CommandComplete / ReadyForQuery 不丢）。
+     */
+    @Test
+    void testEmptyAndSingleRowResultSet() throws SQLException {
+        String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
+        Connection pgConn1 = DriverManager.getConnection(connectURL, "", "");
+        pgConn1.setAutoCommit(false);
+
+        // 空结果集
+        PreparedStatement pStmt = pgConn1.prepareStatement("SELECT x FROM (SELECT 42 AS x) t WHERE x = 0");
+        ResultSet rs = pStmt.executeQuery();
+        assert !rs.next();
+        rs.close();
+        pStmt.close();
+
+        // 单行结果集
+        pStmt = pgConn1.prepareStatement("SELECT x FROM (SELECT 42 AS x) t");
+        rs = pStmt.executeQuery();
+        assert rs.next();
+        assert rs.getInt(1) == 42;
+        assert !rs.next();
+        rs.close();
+        pStmt.close();
+
+        // 空结果集之后连接仍然可用（验证 CommandComplete/ReadyForQuery 已正确刷出）
+        pStmt = pgConn1.prepareStatement("SELECT x FROM (SELECT 7 AS x) t");
+        rs = pStmt.executeQuery();
+        assert rs.next();
+        assert rs.getInt(1) == 7;
+        rs.close();
+        pStmt.close();
+
+        pgConn1.close();
+    }
 }
 

@@ -4,12 +4,10 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import io.netty.channel.ChannelHandlerContext;
 import org.duckdb.DuckDBConnection;
-import org.slackerdb.dbserver.entity.Column;
-import org.slackerdb.dbserver.entity.Field;
-import org.slackerdb.dbserver.entity.PostgresTypeOids;
 import org.slackerdb.dbserver.message.PostgresRequest;
-import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.message.PostgresMessage;
+import org.slackerdb.dbserver.message.response.*;
+import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
@@ -71,24 +69,6 @@ public class QueryRequest  extends PostgresRequest {
         sql = new String(data, StandardCharsets.UTF_8);
 
         super.decode(data);
-    }
-
-    private List<Column> processRow(ResultSet rs, ResultSetMetaData rsmd) throws SQLException
-    {
-        List<Column> columns = new ArrayList<>();
-        for (int i = 1; i <= rsmd.getColumnCount(); i++) {
-            Column column = new Column();
-            if (rs.getObject(i) == null) {
-                column.columnLength = -1;
-            } else
-            {
-                byte[] columnBytes = rs.getString(i).getBytes(StandardCharsets.UTF_8);
-                column.columnLength = columnBytes.length;
-                column.columnValue = columnBytes;
-            }
-            columns.add(column);
-        }
-        return columns;
     }
 
     @Override
@@ -329,26 +309,13 @@ public class QueryRequest  extends PostgresRequest {
                 }
             }
             if (isResultSet) {
-                List<Field> fields = new ArrayList<>();
+                ResultSet rs = preparedStatement.getResultSet();
 
-                // 获取返回的结构信息
-                ResultSetMetaData resultSetMetaData = preparedStatement.getMetaData();
-                for (int i = 1; i <= resultSetMetaData.getColumnCount(); i++) {
-                    String columnTypeName = resultSetMetaData.getColumnTypeName(i);
-                    Field field = new Field();
-                    field.name = resultSetMetaData.getColumnName(i);
-                    field.objectIdOfTable = 0;
-                    field.attributeNumberOfColumn = 0;
-                    field.dataTypeId = PostgresTypeOids.getTypeOidFromTypeName(columnTypeName);
-                    field.dataTypeSize = (short) 2147483647;
-                    field.dataTypeModifier = -1;
-                    // 一律文本返回
-                    field.formatCode = 0;
-                    fields.add(field);
-                }
+                // 列级元数据只解析一次；simple query 路径一律文本返回（binaryAllowed = false）
+                RowEncoder encoder = new RowEncoder(rs.getMetaData(), false, this.dbInstance.logger);
 
                 RowDescription rowDescription = new RowDescription(this.dbInstance);
-                rowDescription.setFields(fields);
+                rowDescription.setFields(encoder.describe());
                 rowDescription.process(ctx, request, out);
                 rowDescription.setFields(null);
 
@@ -356,20 +323,25 @@ public class QueryRequest  extends PostgresRequest {
                 PostgresMessage.writeAndFlush(ctx, RowDescription.class.getSimpleName(), out, this.dbInstance.logger);
 
                 DataRow dataRow = new DataRow(this.dbInstance);
-                ResultSet rs = preparedStatement.getResultSet();
-                ResultSetMetaData rsmd = rs.getMetaData();
+                // 累计尚未刷出的数据行字节数，达到阈值后再 flush
+                int pendingBytes = 0;
                 while (rs.next()) {
                     // 绑定列的信息
-                    dataRow.setColumns(processRow(rs, rsmd));
+                    dataRow.setColumns(encoder.encode(rs));
                     dataRow.process(ctx, request, out);
                     dataRow.setColumns(null);
 
                     nAffectedRows ++;
-                    // 批量写入数据行（仅 write，不 flush），减少 TCP 系统调用
-                    PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
+                    // 批量写入数据行（仅 write，不 flush），累计达到阈值后再一次性刷出，
+                    // 避免整个结果集都堆在 Netty 出站缓冲区里
+                    pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
+                    if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                        ctx.flush();
+                        pendingBytes = 0;
+                    }
                 }
                 rs.close();
-                // 批量刷新所有缓存的数据行，一次性发送到客户端
+                // 刷出剩余尚未发送的数据行
                 ctx.flush();
             }
             else
