@@ -1,5 +1,6 @@
 package org.slackerdb.dbserver.test;
 
+import ch.qos.logback.classic.Level;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -106,6 +107,15 @@ public class HistoryQueueTest {
     /**
      * 历史写入失败时消费线程必须存活并在后端恢复后继续落库。
      * 改造前该线程会直接退出，测试中的线程存活断言会失败。
+     *
+     * <p><b>本用例会故意制造一次写入失败</b>：{@link #breakHistoryTable} 把 {@code sysaux.SQL_HISTORY}
+     * 换成只有 {@code ID} 一列的残缺表，历史消费线程随即抛出
+     * <pre>Binder Error: Table "SQL_HISTORY" does not have a column with name "ServerID"</pre>
+     * 这正是被验证的容错路径（{@code DBInstance.DBInstanceSQLHistoryThread} 捕获异常、回滚、
+     * 退避 5 秒后重连重试），并非真实故障。</p>
+     *
+     * <p>为了不让这段"意料之中的报错"出现在构建日志里造成误解，故障窗口内会把该实例的 logger
+     * 临时关闭（见 {@link #silenceExpectedFailureLogs}），测试结束后恢复。</p>
      */
     @Test
     void historyThreadSurvivesBackendFailureAndRecovers() throws Exception {
@@ -120,7 +130,63 @@ public class HistoryQueueTest {
         }
         awaitTrue(() -> historyRowCount() > 0, 20_000, "历史记录未能正常落库");
 
-        // 2) 破坏历史表结构，使后续历史写入必然失败（列不匹配 -> prepare/execute 抛异常）
+        int n = 0;
+        boolean restoreLogging = false;
+        try {
+            // 2) 破坏历史表结构，使后续历史写入必然失败（列不匹配 -> prepare/execute 抛异常）。
+            //    这是预期内的失败，先静音日志再动手，避免 ERROR 堆栈干扰阅读。
+            silenceExpectedFailureLogs();
+            restoreLogging = true;
+            breakHistoryTable();
+
+            // 3) 持续产生历史记录，让消费线程真实撞上写入失败，并跨过多个重试周期
+            long deadline = System.currentTimeMillis() + 8_000;
+            try (Connection conn = connect()) {
+                conn.setAutoCommit(false);
+                while (System.currentTimeMillis() < deadline) {
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.execute("INSERT INTO histProbe VALUES (" + (++n) + ")");
+                    }
+                    conn.commit();
+                    Thread.sleep(50);
+                }
+            }
+
+            // 关键断言：消费线程没有因为写库失败而退出
+            assert historyThreadAlive() : "历史消费线程在后端写入失败后不应退出";
+        }
+        finally {
+            // 4) 无论断言是否通过都要恢复表结构和日志级别，避免影响后续用例
+            restoreHistoryTable();
+            if (restoreLogging) {
+                restoreFailureLogs();
+            }
+        }
+
+        // 残缺表期间的历史记录全部丢失，因此这里必然是 0；
+        // 后面只要能重新落库，就证明消费线程真的自愈了，而不是靠残留数据碰巧达标。
+        long rowsBeforeRestore = historyRowCount();
+        assert rowsBeforeRestore == 0
+                : "残缺表期间不应有任何历史记录落库，实际 " + rowsBeforeRestore + " 条";
+
+        long recoveredDeadline = System.currentTimeMillis() + 30_000;
+        while (System.currentTimeMillis() < recoveredDeadline && historyRowCount() == 0) {
+            try (Connection conn = connect()) {
+                conn.setAutoCommit(false);
+                try (Statement stmt = conn.createStatement()) {
+                    stmt.execute("INSERT INTO histProbe VALUES (" + (++n) + ")");
+                }
+                conn.commit();
+            }
+            Thread.sleep(200);
+        }
+
+        assert historyRowCount() > 0 : "后端恢复后历史记录应能继续落库";
+        assert historyThreadAlive() : "历史消费线程应持续存活";
+    }
+
+    /** 故意把历史表换成缺少 ServerID 等列的残缺结构，用来触发写入失败。 */
+    private static void breakHistoryTable() throws Exception {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
@@ -129,25 +195,10 @@ public class HistoryQueueTest {
             }
             conn.commit();
         }
+    }
 
-        // 3) 持续产生历史记录，让消费线程真实撞上写入失败，并跨过多个重试周期
-        long deadline = System.currentTimeMillis() + 8_000;
-        int n = 0;
-        try (Connection conn = connect()) {
-            conn.setAutoCommit(false);
-            while (System.currentTimeMillis() < deadline) {
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("INSERT INTO histProbe VALUES (" + (++n) + ")");
-                }
-                conn.commit();
-                Thread.sleep(50);
-            }
-        }
-
-        // 关键断言：消费线程没有因为写库失败而退出
-        assert historyThreadAlive() : "历史消费线程在后端写入失败后不应退出";
-
-        // 4) 恢复表结构，验证消费线程能够自动重连并继续落库
+    /** 恢复历史表的正常结构，让消费线程可以重新落库。 */
+    private static void restoreHistoryTable() throws Exception {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
@@ -156,24 +207,6 @@ public class HistoryQueueTest {
             }
             conn.commit();
         }
-
-        long recoveredDeadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < recoveredDeadline) {
-            try (Connection conn = connect()) {
-                conn.setAutoCommit(false);
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("INSERT INTO histProbe VALUES (" + (++n) + ")");
-                }
-                conn.commit();
-            }
-            if (historyRowCount() > 0) {
-                break;
-            }
-            Thread.sleep(200);
-        }
-
-        assert historyRowCount() > 0 : "后端恢复后历史记录应能继续落库";
-        assert historyThreadAlive() : "历史消费线程应持续存活";
     }
 
     private static long historyRowCount() {
@@ -192,6 +225,19 @@ public class HistoryQueueTest {
     private static boolean historyThreadAlive() {
         return Thread.getAllStackTraces().keySet().stream()
                 .anyMatch(t -> "Session-SQLHistory".equals(t.getName()) && t.isAlive());
+    }
+
+    /**
+     * 临时关闭本实例的日志，让"故意制造的写入失败"不再往构建日志里打 ERROR 堆栈。
+     * 历史消费线程与 DBInstance 共用同一个 logback logger 实例，因此改级别即刻生效。
+     */
+    private static void silenceExpectedFailureLogs() {
+        ((ch.qos.logback.classic.Logger) dbInstance.logger).setLevel(Level.OFF);
+    }
+
+    /** 恢复日志级别，避免影响同一 JVM 中的其它用例。 */
+    private static void restoreFailureLogs() {
+        ((ch.qos.logback.classic.Logger) dbInstance.logger).setLevel(Level.INFO);
     }
 
     private static void awaitTrue(BooleanSupplier condition, long timeoutMs, String message)
