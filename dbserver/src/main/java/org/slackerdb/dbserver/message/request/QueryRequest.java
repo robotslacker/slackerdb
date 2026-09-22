@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
+import org.slackerdb.dbserver.sql.SqlCommentStripper;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
@@ -65,6 +66,22 @@ public class QueryRequest  extends PostgresRequest {
      *
      * @param data 原始消息字节数据
      */
+    /**
+     * 判断语句是否为"结束事务块"的语句（COMMIT / ROLLBACK / ABORT / END）。
+     *
+     * <p>处于失败事务块时，只有这类语句仍应被允许执行——它们用于把会话从事务块中解救出来。</p>
+     */
+    static boolean isTransactionEndStatement(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        String normalized = SqlCommentStripper.stripComments(sql).trim().toUpperCase();
+        return normalized.startsWith("COMMIT")
+                || normalized.startsWith("ROLLBACK")
+                || normalized.startsWith("ABORT")
+                || normalized.startsWith("END");
+    }
+
     @Override
     public void decode(byte[] data) {
         sql = new String(data, StandardCharsets.UTF_8);
@@ -256,7 +273,7 @@ public class QueryRequest  extends PostgresRequest {
                 // 放进显式事务后失败可整体 ROLLBACK；注意 JDBC 的 setAutoCommit(false)+rollback()
                 // 对 appender 无效，必须走显式 BEGIN/COMMIT/ROLLBACK。
                 // 客户端已经处于事务块中时不另开事务：数据留在客户端事务里，由客户端自行提交/回滚。
-                if (!this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction) {
+                if (!this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction()) {
                     try (Statement beginStatement = conn.createStatement()) {
                         beginStatement.execute("BEGIN TRANSACTION");
                     }
@@ -292,6 +309,27 @@ public class QueryRequest  extends PostgresRequest {
 
             // 在执行之前需要做替换
             sql = SQLReplacer.replaceSQL(this.dbInstance, sql);
+
+            // 事务块处于失败状态时，除 COMMIT/ROLLBACK/ABORT（用于结束事务块）之外的语句一律拒绝。
+            // 这是 PG 的语义（SQLSTATE 25P02），也是 ReadyForQuery 上报 'E' 的配套行为：
+            // 只上报状态而不拒绝后续语句，客户端仍会拿到 DuckDB 层面的晦涩错误。
+            DBSession currentSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            if (currentSession.getTransactionState() == DBSession.TransactionState.FAILED
+                    && !isTransactionEndStatement(sql)) {
+                ErrorResponse failedTxError = new ErrorResponse(this.dbInstance);
+                failedTxError.setErrorResponse("25P02",
+                        "current transaction is aborted, commands ignored until end of transaction block");
+                failedTxError.setErrorSeverity("ERROR");
+                failedTxError.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+                ReadyForQuery failedTxReady = new ReadyForQuery(this.dbInstance);
+                failedTxReady.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                out.close();
+                break tryBlock;
+            }
 
             // 取出上次解析的SQL，如果为空语句，则直接返回
             if (sql.isEmpty()) {
@@ -398,17 +436,18 @@ public class QueryRequest  extends PostgresRequest {
                 }
             }
 
-            // 设置语句的事务级别
-            if (sql.toUpperCase().startsWith("BEGIN")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = true;
-            } else if (sql.toUpperCase().startsWith("END")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (sql.toUpperCase().startsWith("COMMIT")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (sql.toUpperCase().startsWith("ROLLBACK")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (sql.toUpperCase().startsWith("ABORT")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
+            // 执行完成后更新事务状态机。
+            // 注意：这里必须放在"错误分支"之外判断失败——事务块内任何语句失败都会
+            // 走 catch (SQLException) 分支，由那里调用 markTransactionFailed()。
+            DBSession querySession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            String upperSql = sql.toUpperCase();
+            if (upperSql.startsWith("BEGIN") || upperSql.startsWith("START TRANSACTION")) {
+                querySession.beginTransaction();
+            } else if (upperSql.startsWith("END")
+                    || upperSql.startsWith("COMMIT")
+                    || upperSql.startsWith("ROLLBACK")
+                    || upperSql.startsWith("ABORT")) {
+                querySession.endTransaction();
             }
 
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
@@ -443,6 +482,10 @@ public class QueryRequest  extends PostgresRequest {
             // 发送并刷新返回消息
             PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
         } catch (SQLException se) {
+            // 事务块中的语句失败 → 事务进入 aborted 状态，ReadyForQuery 之后要回 'E'（BUG-15）。
+            // 自动提交模式下（不在事务块中）标记是空操作。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
             StackTraceElement[] stackTrace = se.getStackTrace();
 
             // 生成一个错误消息

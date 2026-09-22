@@ -552,33 +552,57 @@ public class Sanity01Test {
         assert expectedResult == actualResult;
     }
 
+    /**
+     * 客户端在事务块中关闭连接（pgjdbc 会发送 Terminate 报文）时，未提交的改动必须被<b>回滚</b>。
+     *
+     * <p>PG 语义：没有显式 COMMIT 就等于没有提交，与连接是否优雅关闭无关。</p>
+     *
+     * <p>注意：改造前服务端的 {@code closeSession()} 对非 COPY 场景执行的是 commit，
+     * 本用例原本名为 {@code testConnectionAutoCommitOnClose} 并断言"关闭时会提交"（recCount == 1），
+     * 那正是 BUG-7 本身。现已按 PG 语义改为断言回滚。</p>
+     */
     @Test
-    void testConnectionAutoCommitOnClose() throws SQLException
+    void testConnectionRollbackOnClose() throws SQLException
     {
         String  connectURL = "jdbc:" + protocol + "://127.0.0.1:" + dbPort + "/mem";
         Connection pgConn1 = DriverManager.getConnection(
                 connectURL, "", "");
         pgConn1.setAutoCommit(false);
 
-        pgConn1.createStatement().execute("Create TABLE testConnectionAutoCommitOnClose (id int)");
+        pgConn1.createStatement().execute("Create TABLE testConnectionRollbackOnClose (id int)");
         pgConn1.commit();
 
-        pgConn1.createStatement().execute("insert into testConnectionAutoCommitOnClose values(3)");
+        // 这条 INSERT 处于事务中且从未提交
+        pgConn1.createStatement().execute("insert into testConnectionRollbackOnClose values(3)");
         pgConn1.close();
 
         Connection pgConn2 = DriverManager.getConnection(connectURL, "", "");
         pgConn2.setAutoCommit(false);
 
-        ResultSet rs = pgConn2.createStatement().executeQuery("SELECT * from testConnectionAutoCommitOnClose");
+        ResultSet rs = pgConn2.createStatement().executeQuery("SELECT * from testConnectionRollbackOnClose");
         int recCount = 0;
         while (rs.next()) {
             recCount++;
-            assert rs.getInt(1) == 3;
         }
-        assert recCount == 1;
+        // 未提交的数据必须被丢弃
+        assert recCount == 0 : "事务中未提交的数据在连接关闭后被保留了，实际行数=" + recCount;
         rs.close();
+
+        // 反向确认：显式提交之后关闭，数据必须保留（防止"一刀切全回滚"的过度修复）
+        pgConn2.createStatement().execute("insert into testConnectionRollbackOnClose values(4)");
+        pgConn2.commit();
         pgConn2.close();
 
+        Connection pgConn3 = DriverManager.getConnection(connectURL, "", "");
+        ResultSet rs2 = pgConn3.createStatement().executeQuery("SELECT * from testConnectionRollbackOnClose");
+        int committedCount = 0;
+        while (rs2.next()) {
+            assert rs2.getInt(1) == 4;
+            committedCount++;
+        }
+        assert committedCount == 1 : "已提交的数据在连接关闭后丢失，实际行数=" + committedCount;
+        rs2.close();
+        pgConn3.close();
     }
 
     @Test

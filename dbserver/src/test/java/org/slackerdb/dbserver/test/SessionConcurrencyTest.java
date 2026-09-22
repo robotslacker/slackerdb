@@ -179,7 +179,7 @@ public class SessionConcurrencyTest {
      * 确认跨线程取消不会破坏服务端，且后续连接照常可用。
      *
      * <p><b>注意本用例的定位</b>：它验证的是"并发取消下的线程安全"，<b>不</b>验证"取消是否真的
-     * 生效"——后者由 {@link CancelProtocolEndToEndTest} 用可观测的长查询负责。
+     * 生效"——后者由 {@link CancelRequestTest} 用可观测的长查询负责。
      * 这里刻意不再无差别吞掉所有 SQLException：只放行"目标语句被取消"这一类异常，
      * 其他 SQLException（连接被误关、协议错误等）一律计入失败，否则会再次掩盖故障。</p>
      */

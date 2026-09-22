@@ -4,7 +4,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.PGConnection;
+import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
+import org.slackerdb.dbserver.message.response.BackendKeyData;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 
@@ -16,25 +18,28 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * CancelRequest 的端到端验收测试：走真实 TCP + 真实 PG 线协议。
+ * CancelRequest 的统一验收测试（帧格式契约 + 端到端行为）。
  *
- * <p><b>本用例的存在理由</b>：改造前 dbserver 的解码器只把首 8 字节与 SSLRequest /
- * AdminClient 两种前导报文比较，取消码 80877102 没有任何分支，于是真实客户端在新连接上
- * 发出的 16 字节 CancelRequest 会被回退成 StartupMessage 解析、因缺少 {@code database}
+ * <p><b>被测缺陷</b>：改造前 dbserver 的解码器只把首 8 字节与 SSLRequest /
+ * AdminClient 两种前导报文比较，取消码 80877102 没有任何分支。于是真实客户端在新连接上
+ * 发出的 16 字节 CancelRequest 被回退成 StartupMessage 解析、因缺少 {@code database}
  * 参数而被拒绝并关闭连接 —— <b>取消功能整体失效，而被取消的查询会一直跑到底</b>。</p>
  *
- * <p>为了能真正抓到这个问题，本用例刻意不使用"服务端仍然健康"这种弱判据，而是：</p>
+ * <p>修复分两处：① 解码器新增"取消前导报文"分支（本文件的行为用例覆盖）；
+ * ② 简单查询路径此前从不登记可取消句柄，需要一并登记（覆盖"简单查询可取消"用例）。</p>
+ *
+ * <p><b>判据设计</b>：不使用"服务端仍然健康"这种弱判据，而是：</p>
  * <ol>
  *   <li>用一条自然耗时约 11 秒的查询作为取消目标（尺寸经实测标定）；</li>
- *   <li>断言取消失败时的行为与成功时的行为在<b>时间上可区分</b>：取消后必须在 5 秒内结束，
- *       而自然跑完需要约 11 秒；</li>
+ *   <li>断言取消失败与成功在<b>时间上可区分</b>：取消后必须 5 秒内结束，自然跑完需约 11 秒；</li>
  *   <li>断言抛出的异常确实是"语句被取消"，而不是超时或连接断开。</li>
  * </ol>
  */
-public class CancelProtocolEndToEndTest {
+public class CancelRequestTest {
 
     /** 目标查询的自然耗时约 11 秒（本机实测），取消必须在 5 秒内完成 —— 两者可区分。 */
     private static final long CANCEL_BUDGET_MS = 5_000;
@@ -59,6 +64,8 @@ public class CancelProtocolEndToEndTest {
     static void tearDownAll() {
         dbInstance.stop();
     }
+
+    // ------------------------------------------------------------------ 公共辅助
 
     private static Connection connect() throws SQLException {
         Connection conn = DriverManager.getConnection(
@@ -88,11 +95,89 @@ public class CancelProtocolEndToEndTest {
         return lower.contains("cancel") || lower.contains("interrupt");
     }
 
+    /** 构造 16 字节取消前导报文：Int32(16) | Int32(80877102) | Int32(pid) | Int32(secret)。 */
+    static byte[] cancelFrame(int processId, int secretKey) {
+        byte[] frame = new byte[16];
+        System.arraycopy(Utils.int32ToBytes(16), 0, frame, 0, 4);
+        System.arraycopy(Utils.int32ToBytes(80877102), 0, frame, 4, 4);
+        System.arraycopy(Utils.int32ToBytes(processId), 0, frame, 8, 4);
+        System.arraycopy(Utils.int32ToBytes(secretKey), 0, frame, 12, 4);
+        return frame;
+    }
+
+    /** 发送一个裸取消报文，并断言服务端不回任何字节。 */
+    private static void sendRawCancelFrame(int processId) throws Exception {
+        byte[] frame = cancelFrame(processId, BackendKeyData.FIXED_SECRET);
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", dbPort), 5_000);
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(frame);
+            socket.getOutputStream().flush();
+            assert socket.getInputStream().read() == -1
+                    : "取消报文（pid=" + processId + "）不应该收到任何响应字节";
+        }
+    }
+
+    /** 等取消产生的临时会话全部结算完毕。 */
+    private static void assertSessionsSettle(int baseline, String scene) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline && sessionCount() > baseline) {
+            Thread.sleep(50);
+        }
+        assert sessionCount() == baseline
+                : scene + " 留下了残留会话：baseline=" + baseline + " current=" + sessionCount();
+    }
+
+    // ------------------------------------------------------------------ 帧格式契约
+
+    /**
+     * 取消前导报文的固定首 8 字节必须与协议一致（长度 16 + 取消码 80877102）。
+     * 这个常量是解码器分支的判据，写错就会静默退回原来的 bug。
+     */
+    @Test
+    void cancelRequestHeaderMatchesProtocol() {
+        byte[] expectedHeader = new byte[8];
+        System.arraycopy(Utils.int32ToBytes(16), 0, expectedHeader, 0, 4);
+        System.arraycopy(Utils.int32ToBytes(80877102), 0, expectedHeader, 4, 4);
+
+        org.slackerdb.dbserver.message.request.CancelRequest request =
+                new org.slackerdb.dbserver.message.request.CancelRequest(null);
+
+        assert Arrays.equals(expectedHeader,
+                org.slackerdb.dbserver.message.request.CancelRequest.CancelRequestHeader)
+                : "CancelRequestHeader 与协议字节不一致";
+        assert Arrays.equals(expectedHeader, Arrays.copyOf(cancelFrame(1, 2), 8))
+                : "CancelRequestHeader 与测试构造的真实报文首 8 字节不一致";
+
+        // decodeTail 必须从尾 8 字节正确取出 pid 与 secret
+        request.decodeTail(Arrays.copyOfRange(cancelFrame(100001, BackendKeyData.FIXED_SECRET), 8, 16));
+        assert request.processId == 100001 : "processId 解析错误：" + request.processId;
+        assert request.secretKey == BackendKeyData.FIXED_SECRET
+                : "secretKey 解析错误：" + request.secretKey;
+    }
+
+    /** pid/secret 为负数边界值时也必须按 32 位有符号整数解析（不能抛异常）。 */
+    @Test
+    void decodeTailHandlesNegativeValues() {
+        byte[] tail = new byte[8];
+        System.arraycopy(Utils.int32ToBytes(-1), 0, tail, 0, 4);
+        System.arraycopy(Utils.int32ToBytes(Integer.MIN_VALUE), 0, tail, 4, 4);
+
+        org.slackerdb.dbserver.message.request.CancelRequest request =
+                new org.slackerdb.dbserver.message.request.CancelRequest(null);
+        request.decodeTail(tail);
+
+        assert request.processId == -1;
+        assert request.secretKey == Integer.MIN_VALUE;
+    }
+
+    // ------------------------------------------------------------------ 端到端行为
+
     /**
      * 核心用例：目标查询必须真的被 CancelRequest 中断（简单查询路径 / 消息 'Q'）。
      *
      * <p>取消用 {@link Statement#cancel()} 驱动：pgjdbc 会在<b>另一条线程</b>上新建连接、
-     * 发送 16 字节取消前导报文，因此走的正是本次修复的解码分支。</p>
+     * 发送 16 字节取消前导报文，因此走的正是修复后的解码分支。</p>
      *
      * <p>注意不要用另一个连接的 {@code PGConnection.cancelQuery()}：按接口语义它只取消
      * "本连接"的查询（驱动内部用的就是本连接的 pid/secret），跨连接取消在客户端侧不成立。</p>
@@ -146,7 +231,6 @@ public class CancelProtocolEndToEndTest {
             }
         }
 
-        // 取消连接是临时会话，处理完必须完全摘除
         assertSessionsSettle(baseline, "简单查询取消");
     }
 
@@ -283,7 +367,7 @@ public class CancelProtocolEndToEndTest {
             Thread.sleep(1_500);
             assert queryThread.isAlive() : "目标查询结束太快，用例无效";
 
-            byte[] frame = CancelRequestFrameTest.cancelFrame(targetPid, 5678);
+            byte[] frame = cancelFrame(targetPid, BackendKeyData.FIXED_SECRET);
             assert frame.length == 16;
 
             try (Socket socket = new Socket()) {
@@ -348,7 +432,6 @@ public class CancelProtocolEndToEndTest {
         int baseline = sessionCount();
 
         try (Connection alive = connect()) {
-            // 直接构造一个指向不存在会话的取消报文
             sendRawCancelFrame(999_999);
 
             // 其他会话必须不受影响
@@ -359,28 +442,5 @@ public class CancelProtocolEndToEndTest {
         }
 
         assertSessionsSettle(baseline, "取消不存在的 pid");
-    }
-
-    /** 发送一个裸取消报文，并断言服务端不回任何字节。 */
-    private static void sendRawCancelFrame(int processId) throws Exception {
-        byte[] frame = CancelRequestFrameTest.cancelFrame(processId, 5678);
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", dbPort), 5_000);
-            socket.setSoTimeout(10_000);
-            socket.getOutputStream().write(frame);
-            socket.getOutputStream().flush();
-            assert socket.getInputStream().read() == -1
-                    : "取消报文（pid=" + processId + "）不应该收到任何响应字节";
-        }
-    }
-
-    /** 等取消产生的临时会话全部结算完毕。 */
-    private static void assertSessionsSettle(int baseline, String scene) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline && sessionCount() > baseline) {
-            Thread.sleep(50);
-        }
-        assert sessionCount() == baseline
-                : scene + " 留下了残留会话：baseline=" + baseline + " current=" + sessionCount();
     }
 }

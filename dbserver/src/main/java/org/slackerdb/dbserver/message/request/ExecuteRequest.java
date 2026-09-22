@@ -202,6 +202,22 @@ public class ExecuteRequest extends PostgresRequest {
                 out.close();
                 break tryBlock;
             }
+
+            // 事务块处于失败状态时，除 COMMIT/ROLLBACK/ABORT 之外的语句一律拒绝（SQLSTATE 25P02）。
+            // 与 QueryRequest 路径保持一致：ReadyForQuery 上报 'E' 之后必须真的拒绝后续语句。
+            DBSession executeSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            if (executeSession.getTransactionState() == DBSession.TransactionState.FAILED
+                    && !QueryRequest.isTransactionEndStatement(executeSQL)) {
+                ErrorResponse failedTxError = new ErrorResponse(this.dbInstance);
+                failedTxError.setErrorResponse("25P02",
+                        "current transaction is aborted, commands ignored until end of transaction block");
+                failedTxError.setErrorSeverity("ERROR");
+                failedTxError.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+                out.close();
+                break tryBlock;
+            }
             this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = executeSQL;
             // 之前有缓存记录
             if (parsedStatement.resultSet != null)
@@ -373,16 +389,15 @@ public class ExecuteRequest extends PostgresRequest {
             }
 
             // 设置语句的事务级别
-            if (executeSQL.toUpperCase().startsWith("BEGIN")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = true;
-            } else if (executeSQL.toUpperCase().startsWith("END")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (executeSQL.toUpperCase().startsWith("COMMIT")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (executeSQL.toUpperCase().startsWith("ROLLBACK")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
-            } else if (executeSQL.toUpperCase().startsWith("ABORT")) {
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction = false;
+            // 更新事务状态机
+            String upperExecuteSql = executeSQL.toUpperCase();
+            if (upperExecuteSql.startsWith("BEGIN") || upperExecuteSql.startsWith("START TRANSACTION")) {
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).beginTransaction();
+            } else if (upperExecuteSql.startsWith("END")
+                    || upperExecuteSql.startsWith("COMMIT")
+                    || upperExecuteSql.startsWith("ROLLBACK")
+                    || upperExecuteSql.startsWith("ABORT")) {
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).endTransaction();
             }
 
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
@@ -434,6 +449,9 @@ public class ExecuteRequest extends PostgresRequest {
             }
         }
         catch (SQLException e) {
+            // 事务块中的语句失败 → 事务进入 aborted 状态，ReadyForQuery 之后要回 'E'（BUG-15）
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
             // 生成一个错误消息
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
             errorResponse.setErrorFile("ExecuteRequest");
