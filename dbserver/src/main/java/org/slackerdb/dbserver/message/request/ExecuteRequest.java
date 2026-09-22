@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.plsql.ParseSQLException;
 import org.slackerdb.plsql.PlSqlVisitor;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.ByteArrayOutputStream;
@@ -111,6 +112,8 @@ public class ExecuteRequest extends PostgresRequest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         long  nRowsAffected = 0;
         long  nSqlHistoryId = -1;
+        // 本次执行登记到会话"正在执行"注册表的句柄 id；0 表示本次没有登记
+        long  runningHandleId = 0;
 
         tryBlock:
         try {
@@ -257,6 +260,10 @@ public class ExecuteRequest extends PostgresRequest {
                 // 记录一个新的SqlID, 和当前正在执行的句柄（便于取消）
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSqlId.incrementAndGet();
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).executingPreparedStatement = parsedStatement.preparedStatement;
+                // 同时登记到统一的"正在执行"注册表：让取消逻辑只依赖注册表一处，
+                // 不必再区分"扩展协议靠 parsedStatements、简单查询靠注册表"两套来源。
+                runningHandleId = this.dbInstance.getSession(getCurrentSessionId(ctx))
+                        .registerRunningStatement(parsedStatement.preparedStatement);
 
                 // 记录到SQL历史中
                 nSqlHistoryId = insertSqlHistory(ctx);
@@ -443,6 +450,14 @@ public class ExecuteRequest extends PostgresRequest {
             }
         }
         finally {
+            // 无论正常结束、分批挂起（PortalSuspended）还是出错，都要摘掉"正在执行"的句柄。
+            // 放在 finally 里是为了覆盖所有 break tryBlock / 异常退出路径；
+            // 挂起后下一次 Execute 会重新登记，因此这里摘掉不会影响 portal 续取。
+            // 会话可能已被并发摘除，这里必须容忍 null（否则会在 finally 里抛出 NPE 掩盖原始异常）。
+            DBSession executingSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            if (executingSession != null) {
+                executingSession.unregisterRunningStatement(runningHandleId);
+            }
             out.close();
         }
 

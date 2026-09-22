@@ -10,6 +10,7 @@ import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
 
 import java.io.ByteArrayOutputStream;
@@ -314,66 +315,88 @@ public class QueryRequest  extends PostgresRequest {
 
             // 理解为简单查询
             long nAffectedRows = 0;
+            DBSession simpleQuerySession = this.dbInstance.getSession(getCurrentSessionId(ctx));
             PreparedStatement preparedStatement =
-                    this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection.prepareStatement(sql);
+                    simpleQuerySession.dbConnection.prepareStatement(sql);
+            // 登记"正在执行"的句柄，让 CancelRequest / KILL SESSION 能真正取消简单查询。
+            // 改造前这里不登记任何句柄（parsedStatements 只服务于扩展协议），
+            // 导致简单查询路径（psql、JDBC 的 Statement.execute）无法被取消。
+            long runningHandleId = simpleQuerySession.registerRunningStatement(preparedStatement);
+            simpleQuerySession.executingPreparedStatement = preparedStatement;
             boolean isResultSet = false;
             try {
-                isResultSet = preparedStatement.execute();
-            }
-            catch (SQLException e) {
-                if (!e.getMessage().contains("no transaction is active"))
-                {
-                    preparedStatement.close();
-                    throw e;
+                try {
+                    isResultSet = preparedStatement.execute();
                 }
-            }
-            if (isResultSet) {
-                ResultSet rs = preparedStatement.getResultSet();
-
-                // 列级元数据只解析一次；simple query 路径一律文本返回（binaryAllowed = false）
-                RowEncoder encoder = new RowEncoder(rs.getMetaData(), false, this.dbInstance.logger);
-
-                RowDescription rowDescription = new RowDescription(this.dbInstance);
-                rowDescription.setFields(encoder.describe());
-                rowDescription.process(ctx, request, out);
-                rowDescription.setFields(null);
-
-                // 发送并刷新RowsDescription消息
-                PostgresMessage.writeAndFlush(ctx, RowDescription.class.getSimpleName(), out, this.dbInstance.logger);
-
-                DataRow dataRow = new DataRow(this.dbInstance);
-                // 累计尚未刷出的数据行字节数，达到阈值后再 flush
-                int pendingBytes = 0;
-                while (rs.next()) {
-                    // 绑定列的信息
-                    dataRow.setColumns(encoder.encode(rs));
-                    dataRow.process(ctx, request, out);
-                    dataRow.setColumns(null);
-
-                    nAffectedRows ++;
-                    // 批量写入数据行（仅 write，不 flush），累计达到阈值后再一次性刷出，
-                    // 避免整个结果集都堆在 Netty 出站缓冲区里
-                    pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
-                    if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                        ctx.flush();
-                        pendingBytes = 0;
+                catch (SQLException e) {
+                    if (!e.getMessage().contains("no transaction is active"))
+                    {
+                        preparedStatement.close();
+                        throw e;
                     }
                 }
-                rs.close();
-                // 刷出剩余尚未发送的数据行
-                ctx.flush();
-            }
-            else
-            {
-                if (preparedStatement.isClosed()) {
-                    nAffectedRows = -1;
+                if (isResultSet) {
+                    ResultSet rs = preparedStatement.getResultSet();
+
+                    // 列级元数据只解析一次；simple query 路径一律文本返回（binaryAllowed = false）
+                    RowEncoder encoder = new RowEncoder(rs.getMetaData(), false, this.dbInstance.logger);
+
+                    RowDescription rowDescription = new RowDescription(this.dbInstance);
+                    rowDescription.setFields(encoder.describe());
+                    rowDescription.process(ctx, request, out);
+                    rowDescription.setFields(null);
+
+                    // 发送并刷新RowsDescription消息
+                    PostgresMessage.writeAndFlush(ctx, RowDescription.class.getSimpleName(), out, this.dbInstance.logger);
+
+                    DataRow dataRow = new DataRow(this.dbInstance);
+                    // 累计尚未刷出的数据行字节数，达到阈值后再 flush
+                    int pendingBytes = 0;
+                    while (rs.next()) {
+                        // 绑定列的信息
+                        dataRow.setColumns(encoder.encode(rs));
+                        dataRow.process(ctx, request, out);
+                        dataRow.setColumns(null);
+
+                        nAffectedRows ++;
+                        // 批量写入数据行（仅 write，不 flush），累计达到阈值后再一次性刷出，
+                        // 避免整个结果集都堆在 Netty 出站缓冲区里
+                        pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
+                        if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                            ctx.flush();
+                            pendingBytes = 0;
+                        }
+                    }
+                    rs.close();
+                    // 刷出剩余尚未发送的数据行
+                    ctx.flush();
                 }
                 else
                 {
-                    nAffectedRows = preparedStatement.getUpdateCount();
+                    if (preparedStatement.isClosed()) {
+                        nAffectedRows = -1;
+                    }
+                    else
+                    {
+                        nAffectedRows = preparedStatement.getUpdateCount();
+                    }
                 }
             }
-            preparedStatement.close();
+            finally {
+                // 语句已结束（正常或异常），先摘掉句柄再关闭。
+                // 顺序很重要：先注销，避免取消请求拿到一个正在被关闭的句柄。
+                simpleQuerySession.unregisterRunningStatement(runningHandleId);
+                simpleQuerySession.executingPreparedStatement = null;
+                try {
+                    preparedStatement.close();
+                }
+                catch (SQLException closeException) {
+                    // 关闭失败不应掩盖真正的执行异常（例如"语句被取消"）
+                    this.dbInstance.logger.warn(
+                            "[SERVER] Close prepared statement after simple query failed. {}",
+                            closeException.getMessage());
+                }
+            }
 
             // 设置语句的事务级别
             if (sql.toUpperCase().startsWith("BEGIN")) {

@@ -77,6 +77,21 @@ public class DBSession {
     // SqlId, 考虑到SQL的分批执行情况，这里用SqlId来表示对应的信息
     public final AtomicLong executingSqlId = new AtomicLong();
 
+    // 本会话**此刻正在执行**的语句句柄。
+    //
+    // 为什么需要它（而不是复用 parsedStatements）：
+    // parsedStatements 是扩展协议的语句/portal 缓存，里面既可能有"从未执行过"的语句，
+    // 也可能残留"早已执行完"的句柄；而 **简单查询路径（QueryRequest，走 Q 消息）压根不会
+    // 往 parsedStatements 里放任何东西**，导致取消请求遍历不到它、简单查询永远取消不掉。
+    // 这里只登记"正在跑"的句柄，取消时只碰它们。
+    //
+    // 并发约定（与 parsedStatements 一致，不能随意改）：
+    //   * 容器必须是并发的：CancelRequest / KILL SESSION 会从别的线程遍历；
+    //   * 取消方只调用 PreparedStatement.cancel()，绝不直接改本会话的其他字段；
+    //   * 登记/注销只在会话自己的线程上发生。
+    public final Map<Long, PreparedStatement> runningStatements = new ConcurrentHashMap<>();
+    private final AtomicLong runningStatementSeq = new AtomicLong();
+
     // 本会话绑定的客户端连接。
     // 用于让**其它线程**安全地终止本会话：Netty 的 Channel.close() 是线程安全的，
     // 关闭后会在本会话自己的线程上触发 channelInactive -> abortSession()，
@@ -129,25 +144,65 @@ public class DBSession {
     }
 
     /**
+     * 登记一个"正在执行"的语句句柄，返回稍后用于注销的句柄 id。
+     *
+     * <p>只应由执行该语句的会话线程调用。必须在 {@code try} 中登记、在 {@code finally}
+     * 中注销，否则取消请求会一直拿着已经执行完的句柄（对已关闭的语句调用 cancel 是无害的，
+     * 但会掩盖"到底谁在跑"的事实）。</p>
+     */
+    public long registerRunningStatement(PreparedStatement preparedStatement) {
+        long handleId = runningStatementSeq.incrementAndGet();
+        runningStatements.put(handleId, preparedStatement);
+        return handleId;
+    }
+
+    /**
+     * 注销一个正在执行的语句句柄。
+     *
+     * <p>幂等：允许重复调用，也允许句柄已被关闭（{@link ConcurrentHashMap#remove} 本身是安全的）。</p>
+     */
+    public void unregisterRunningStatement(long handleId) {
+        if (handleId > 0) {
+            runningStatements.remove(handleId);
+        }
+    }
+
+    /**
      * 取消本会话当前正在执行的语句。
      *
      * <p>允许被其它线程调用（CancelRequest 与 KILL SESSION 都是跨会话操作）。
-     * {@link #parsedStatements} 是并发容器，这里的遍历是弱一致的快照语义，不会抛
+     * 两个容器都是并发容器，遍历是弱一致的快照语义，不会抛
      * {@code ConcurrentModificationException}；若语句恰好正在被本会话关闭，
      * 则由 try/catch 兜住。</p>
+     *
+     * <p>先处理 {@link #runningStatements}（精确覆盖简单查询与扩展查询两条路径），
+     * 再兼容性地处理 {@link #parsedStatements}（历史行为，避免既有调用方回归）。</p>
      */
     public void cancelRunningStatements() {
+        for (PreparedStatement preparedStatement : runningStatements.values()) {
+            cancelStatementQuietly(preparedStatement);
+        }
         for (ParsedStatement parsedStatement : parsedStatements.values()) {
-            PreparedStatement preparedStatement = parsedStatement.preparedStatement;
-            if (preparedStatement != null) {
-                try {
-                    if (!preparedStatement.isClosed()) {
-                        preparedStatement.cancel();
-                    }
-                }
-                catch (SQLException ignored) {
-                }
+            if (parsedStatement != null) {
+                cancelStatementQuietly(parsedStatement.preparedStatement);
             }
+        }
+    }
+
+    /**
+     * 尽最大努力取消一个语句：允许 {@code null}、允许已关闭、吞掉底层异常。
+     * 取消是"尽力而为"的操作，任何失败都不应影响发起取消的那条连接。
+     */
+    private static void cancelStatementQuietly(PreparedStatement preparedStatement) {
+        if (preparedStatement == null) {
+            return;
+        }
+        try {
+            if (!preparedStatement.isClosed()) {
+                preparedStatement.cancel();
+            }
+        }
+        catch (SQLException ignored) {
         }
     }
 
@@ -178,6 +233,9 @@ public class DBSession {
             }
         }
         parsedStatements.clear();
+        // 注销所有"正在执行"的句柄，避免会话回收后残留引用
+        runningStatements.clear();
+        executingPreparedStatement = null;
 
         if (copyTableAppender != null)
         {
@@ -227,6 +285,11 @@ public class DBSession {
                 }
             }
         }
+        // 注销所有"正在执行"的句柄，避免会话回收后残留引用。
+        // 注意：这里刻意**不去 close()** 这些句柄——会话线程正在使用它们，
+        // 跨线程关闭语句违反 JDBC 的线程安全约定，清理交给那条线程自己的 finally。
+        runningStatements.clear();
+        executingPreparedStatement = null;
         if (copyTableAppender != null)
         {
             copyTableAppender.close();
