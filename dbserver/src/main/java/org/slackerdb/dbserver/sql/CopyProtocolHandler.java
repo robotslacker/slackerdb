@@ -127,7 +127,7 @@ public final class CopyProtocolHandler {
         if (!"FROM".equals(parseObject.getString("copyDirection"))
                 || !"STDIN".equals(parseObject.getString("copyFilePath"))
                 || !"table".equals(parseObject.getString("copyType"))) {
-            sendErrorAndReady(request, ctx, out, "SLACKER-0099",
+            sendErrorAndReady(request, ctx, out, "0A000",
                     "Feature not supported. Only support COPY .. FROM STDIN");
             return Result.REJECTED;
         }
@@ -161,7 +161,7 @@ public final class CopyProtocolHandler {
             copyDialect = CopyDialect.fromOptions(copyOptions);
         }
         catch (CopyDialect.InvalidOptionException e) {
-            sendErrorAndReady(request, ctx, out, "SLACKER-0099", e.getMessage());
+            sendErrorAndReady(request, ctx, out, "22023", e.getMessage());
             return Result.REJECTED;
         }
         copyTableFormat = copyDialect.format;
@@ -171,7 +171,7 @@ public final class CopyProtocolHandler {
         }
 
         if (!(session.dbConnection instanceof DuckDBConnection conn)) {
-            sendErrorAndReady(request, ctx, out, "SLACKER-0099",
+            sendErrorAndReady(request, ctx, out, "0A000",
                     "COPY is not available on the current connection");
             return Result.REJECTED;
         }
@@ -197,7 +197,8 @@ public final class CopyProtocolHandler {
                 copyTableDbColumnName.add(rs.getMetaData().getColumnName(i + 1));
             }
         } catch (Exception e) {
-            sendErrorAndReady(request, ctx, out, "SLACKER-0099",
+            // 目标表读不到列信息：表/库不存在 → 42P01（undefined_table）
+            sendErrorAndReady(request, ctx, out, "42P01",
                     "COPY target table [" + targetTableName + "] is not available: " + e.getMessage());
             return Result.REJECTED;
         }
@@ -212,21 +213,24 @@ public final class CopyProtocolHandler {
 
             Set<String> parsedColumnNames = new HashSet<>();
             String columnErrorMessage = null;
+            String columnErrorState = null;
             for (Object o : columnsJson) {
                 String copyColumnName = o.toString().trim();
                 if (!tableColumnNames.contains(copyColumnName.toUpperCase())) {
                     columnErrorMessage = "column \"" + copyColumnName + "\" of relation \""
                             + targetTableName + "\" does not exist";
+                    columnErrorState = "42703";   // undefined_column
                     break;
                 }
                 if (!parsedColumnNames.add(copyColumnName.toUpperCase())) {
                     columnErrorMessage = "column \"" + copyColumnName + "\" specified more than once";
+                    columnErrorState = "42701";   // duplicate_column
                     break;
                 }
             }
 
             if (columnErrorMessage != null) {
-                sendErrorAndReady(request, ctx, out, "SLACKER-0099", columnErrorMessage);
+                sendErrorAndReady(request, ctx, out, columnErrorState, columnErrorMessage);
                 return Result.REJECTED;
             }
         }
@@ -255,7 +259,7 @@ public final class CopyProtocolHandler {
 
             session.copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
         } catch (Exception e) {
-            sendErrorAndReady(request, ctx, out, "SLACKER-0099",
+            sendErrorAndReady(request, ctx, out, "XX000",
                     "Unable to start COPY into [" + targetTableName + "]: " + e.getMessage());
             return Result.REJECTED;
         }

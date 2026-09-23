@@ -13,6 +13,7 @@ import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.CopyCsvReader;
 import org.slackerdb.dbserver.sql.CopyDialect;
+import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
 
 import java.io.ByteArrayOutputStream;
@@ -268,11 +269,14 @@ public class CopyDoneRequest extends PostgresRequest {
     /**
      * 发送错误响应以及ReadyForQuery。
      * BINARY分支中各类型的数据长度校验失败、以及列类型不支持时，收尾动作完全相同，统一由此方法处理。
+     *
+     * <p>默认给 {@code 22P04}（bad_copy_file_format）：这些调用点都是"数据流本身不合规"
+     * （二进制长度不符、列数不符、列类型不支持）。</p>
      */
     private void sendErrorAndReady(ChannelHandlerContext ctx, Object request, ByteArrayOutputStream out, String message)
             throws IOException
     {
-        sendErrorAndReady(ctx, request, out, "SLACKER-0099", message);
+        sendErrorAndReady(ctx, request, out, "22P04", message);
     }
 
     /**
@@ -376,7 +380,7 @@ public class CopyDoneRequest extends PostgresRequest {
         // 本次 COPY 是否已经失败。PG 协议里 CommandComplete 与 ErrorResponse 互斥：
         // 失败时既要跳过 CommandComplete，又要把本次已写入的部分行整体丢弃（否则留下"半截数据"）。
         boolean copyFailed = false;
-        String errorCode = "SLACKER-0099";
+        String errorCode = SqlStateMapper.INTERNAL_ERROR;
         String errorMessage = null;
         if (session.copyLastRemained.size() != 0) {
             try {
@@ -412,7 +416,7 @@ public class CopyDoneRequest extends PostgresRequest {
                             if (typeCode == TYPE_UNSUPPORTED) {
                                 // 快速失败：不支持的列类型在任何数据到达之前就报错，
                                 // 而不是解析到第 N 行该列时才失败（此时 Appender 已写入部分行）。
-                                sendErrorAndReady(ctx, request, out,
+                                sendErrorAndReady(ctx, request, out, "0A000",
                                         formatName + " Format error (column type not support) . " + columnType);
                                 return;
                             }
@@ -443,7 +447,7 @@ public class CopyDoneRequest extends PostgresRequest {
                         // 必须走 sendErrorAndReady：它会先丢弃本次 COPY 已写入的部分行再回错误。
                         // （不能在这里就地拼一个 ErrorResponse 后直接 return——那样前面已 append
                         //   的行会被 Appender 的 close() 提交，留下"半截数据"。）
-                        sendErrorAndReady(ctx, request, out, "SLACKER-0099",
+                        sendErrorAndReady(ctx, request, out, "22P04",
                                 formatName + " Format error (column size not match." +
                                         " [" + sink.mismatchActualCount + "] vs [" + expectedColumnCount + "])." +
                                         " [" + sink.mismatchRowText + "].");
@@ -578,7 +582,7 @@ public class CopyDoneRequest extends PostgresRequest {
                                 }
                                 else
                                 {
-                                    sendErrorAndReady(ctx, request, out,
+                                    sendErrorAndReady(ctx, request, out, "0A000",
                                             "Binary Format error (column type not support) . " + columnType);
                                     return;
                                 }
@@ -603,11 +607,12 @@ public class CopyDoneRequest extends PostgresRequest {
                 copyFailed = true;
                 if (ex instanceof SQLException sqlEx) {
                     // 数据库/Appender 报出的写入错误同样走统一的信息整理(不按错误类型特判)
-                    errorCode = String.valueOf(sqlEx.getErrorCode());
+                    errorCode = SqlStateMapper.fromException(sqlEx);
                     errorMessage = copyWriteErrorMessage(sqlEx.getMessage());
                 } else {
-                    // 解析类异常(数据流被截断、CSV畸形等)的信息本来就是自解释的，原样返回
-                    errorCode = "SLACKER-0099";
+                    // 解析类异常(数据流被截断、CSV畸形等)：属于"COPY 数据格式不对"，
+                    // 用 22P04（bad_copy_file_format），而不是 XX000（那意味着服务端自身出错）
+                    errorCode = "22P04";
                     errorMessage = ex.getMessage();
                 }
             }
@@ -641,7 +646,7 @@ public class CopyDoneRequest extends PostgresRequest {
         }
         catch (SQLException se) {
             copyFailed = true;
-            errorCode = String.valueOf(se.getErrorCode());
+            errorCode = SqlStateMapper.fromException(se);
             errorMessage = copyWriteErrorMessage(se.getMessage());
             // flush 已经失败，Appender 不再可用，这里只做资源释放（close() 会再次吞掉错误）
             if (session.copyTableAppender != null) {
@@ -668,7 +673,7 @@ public class CopyDoneRequest extends PostgresRequest {
                 this.dbInstance.logger.warn("[SERVER] Finish COPY transaction failed.", se);
                 if (!copyFailed) {
                     copyFailed = true;
-                    errorCode = String.valueOf(se.getErrorCode());
+                    errorCode = SqlStateMapper.fromException(se);
                     errorMessage = se.getMessage();
                 }
                 // COMMIT 失败时事务可能仍是打开/已中止状态，尽力回滚，

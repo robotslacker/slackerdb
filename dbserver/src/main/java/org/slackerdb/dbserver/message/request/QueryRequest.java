@@ -13,6 +13,7 @@ import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.sql.SqlCommentStripper;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
 
@@ -293,7 +294,7 @@ public class QueryRequest  extends PostgresRequest {
 
             // 生成一个错误消息
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-            errorResponse.setErrorResponse(String.valueOf(se.getErrorCode()), se.getMessage());
+            errorResponse.setErrorResponse(SqlStateMapper.fromException(se), se.getMessage());
             errorResponse.setErrorSeverity("ERROR");
             errorResponse.setErrorFile(stackTrace[0].getFileName());
             errorResponse.setErrorLine(String.valueOf(stackTrace[0].getLineNumber()));

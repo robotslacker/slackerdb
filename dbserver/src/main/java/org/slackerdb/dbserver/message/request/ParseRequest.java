@@ -10,6 +10,7 @@ import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.message.response.ParseComplete;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.ByteArrayOutputStream;
@@ -101,7 +102,8 @@ public class ParseRequest extends PostgresRequest {
                     // 生成一个错误消息
                     ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                     errorResponse.setErrorFile("ParseRequest");
-                    errorResponse.setErrorResponse("Encrypt-Error", "Encrypted database [" + alterDatabaseName + "] dose not exist!");
+                    // SQLSTATE 也用标准码：这个分支的语义就是"这个库不存在"
+                    errorResponse.setErrorResponse("3D000", "Encrypted database [" + alterDatabaseName + "] dose not exist!");
                     errorResponse.process(ctx, request, out);
 
                     // 即使是空语句，也要更新缓存中记录的语句信息
@@ -248,7 +250,7 @@ public class ParseRequest extends PostgresRequest {
             // 生成一个错误消息
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
             errorResponse.setErrorFile("ParseRequest");
-            errorResponse.setErrorResponse(String.valueOf(e.getErrorCode()), e.getMessage());
+            errorResponse.setErrorResponse(SqlStateMapper.fromException(e), e.getMessage());
             errorResponse.process(ctx, request, out);
 
             // 发送并刷新返回消息

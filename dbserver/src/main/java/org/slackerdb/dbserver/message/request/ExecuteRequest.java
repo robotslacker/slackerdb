@@ -11,6 +11,7 @@ import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.plsql.ParseSQLException;
 import org.slackerdb.plsql.PlSqlVisitor;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.common.utils.Utils;
 
@@ -435,10 +436,11 @@ public class ExecuteRequest extends PostgresRequest {
         }
         catch (ParseSQLException e)
         {
-            // 生成一个错误消息
+            // PL/SQL 块**解析**失败 = 语法错误，用 42601（syntax_error）。
+            // （用户代码里 RAISE 出来的错误不会走这里，它是执行期异常，由下面的 catch 走消息映射。）
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
             errorResponse.setErrorFile("ExecuteRequest");
-            errorResponse.setErrorResponse("PLSQL-ERROR: -1", e.getMessage());
+            errorResponse.setErrorResponse("42601", e.getMessage());
             errorResponse.process(ctx, request, out);
 
             // 发送并刷新返回消息
@@ -457,7 +459,7 @@ public class ExecuteRequest extends PostgresRequest {
             // 生成一个错误消息
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
             errorResponse.setErrorFile("ExecuteRequest");
-            errorResponse.setErrorResponse(String.valueOf(e.getErrorCode()), e.getMessage());
+            errorResponse.setErrorResponse(SqlStateMapper.fromException(e), e.getMessage());
             errorResponse.process(ctx, request, out);
 
             // 发送并刷新返回消息
