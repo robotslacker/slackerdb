@@ -37,27 +37,35 @@ import java.util.Locale;
  * <p>{@link #encode(ResultSet)} 返回的 {@link Column} 列表与内部对象<b>是复用的</b>，
  * 调用方必须在写出这一行之后才能再调用一次 {@code encode}（现有的两处调用点都是
  * {@code dataRow.process(...)} 之后立刻写出，符合该约定）。</p>
+ *
+ * <p><b>不变量（必须一直保持）</b>：每个列在 {@code RowDescription} 里声明的 format code
+ * 必须与 {@code DataRow} 里实际发出去的字节一致 —— 声明 0 就必须是文本，声明 1 就必须是
+ * 对应宽度的二进制。客户端（psql / libpq / 各种驱动）就是按这个声明去解码的。
+ * 定长类型（int2/int4/int8/bool/float4/float8/date）此前是<b>无条件</b>按二进制写的，
+ * 于是简单查询路径（声明全文本）把它们发成了二进制：{@code getInt()} 直接报
+ * "Bad value for type int"，而 {@code SELECT TRUE} 更糟 —— 不报错、静默读成 {@code false}。
+ * 现在这 7 个类型与 {@code T_BYTEA} 一样，按 {@link #isBinary(int)} 分支编码。</p>
  */
 public final class RowEncoder {
 
     // ---- 内部列类型编码：避免在热路径上做字符串比较 ----
     /** 未识别的类型，按文本（UTF-8）返回，并在构造阶段告警一次 */
     public static final int T_UNKNOWN = 0;
-    /** TINYINT / SMALLINT，二进制 2 字节 */
+    /** TINYINT / SMALLINT：二进制 2 字节 / 文本十进制 */
     public static final int T_SMALLINT = 1;
-    /** INTEGER，二进制 4 字节 */
+    /** INTEGER：二进制 4 字节 / 文本十进制 */
     public static final int T_INTEGER = 2;
-    /** BIGINT，二进制 8 字节 */
+    /** BIGINT：二进制 8 字节 / 文本十进制 */
     public static final int T_BIGINT = 3;
     /** VARCHAR / INTERVAL，文本 UTF-8 */
     public static final int T_VARCHAR = 4;
-    /** DATE，二进制 4 字节（距 2000-01-01 的天数） */
+    /** DATE：二进制 4 字节（距 2000-01-01 的天数）/ 文本 ISO yyyy-MM-dd */
     public static final int T_DATE = 5;
-    /** BOOLEAN，二进制 1 字节 */
+    /** BOOLEAN：二进制 1 字节 / 文本 't' | 'f' */
     public static final int T_BOOLEAN = 6;
-    /** FLOAT，二进制 4 字节 */
+    /** FLOAT：二进制 4 字节 / 文本（Float.toString） */
     public static final int T_FLOAT = 7;
-    /** DOUBLE，二进制 8 字节 */
+    /** DOUBLE：二进制 8 字节 / 文本（Double.toString） */
     public static final int T_DOUBLE = 8;
     /** TIMESTAMP，文本 "yyyy-MM-dd HH:mm:ss.SSS" */
     public static final int T_TIMESTAMP = 9;
@@ -186,57 +194,73 @@ public final class RowEncoder {
                 short value = rs.getShort(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, Utils.int16ToBytes(value));
+                } else {
+                    setValue(column, text(String.valueOf(value)));
                 }
             }
             case T_INTEGER -> {
                 int value = rs.getInt(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, Utils.int32ToBytes(value));
+                } else {
+                    setValue(column, text(String.valueOf(value)));
                 }
             }
             case T_BIGINT -> {
                 long value = rs.getLong(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, Utils.int64ToBytes(value));
+                } else {
+                    setValue(column, text(String.valueOf(value)));
                 }
             }
             case T_BOOLEAN -> {
                 boolean value = rs.getBoolean(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, new byte[]{value ? (byte) 0x01 : (byte) 0x00});
+                } else {
+                    // PG 的 bool 文本形式就是 't' / 'f'
+                    setValue(column, text(value ? "t" : "f"));
                 }
             }
             case T_FLOAT -> {
                 float value = rs.getFloat(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, Utils.int32ToBytes(Float.floatToIntBits(value)));
+                } else {
+                    setValue(column, text(Float.toString(value)));
                 }
             }
             case T_DOUBLE -> {
                 double value = rs.getDouble(columnIndex);
                 if (rs.wasNull()) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     setValue(column, Utils.int64ToBytes(Double.doubleToLongBits(value)));
+                } else {
+                    setValue(column, text(Double.toString(value)));
                 }
             }
             case T_DATE -> {
                 Date value = rs.getDate(columnIndex);
                 if (value == null) {
                     setNull(column);
-                } else {
+                } else if (isBinary(columnIndex - 1)) {
                     long days = ChronoUnit.DAYS.between(PG_EPOCH_DATE, value.toLocalDate());
                     setValue(column, Utils.int32ToBytes((int) days));
+                } else {
+                    // PG 的 date 文本形式是 ISO 的 yyyy-MM-dd
+                    setValue(column, text(value.toLocalDate().toString()));
                 }
             }
             case T_TIMESTAMP -> {
@@ -344,6 +368,11 @@ public final class RowEncoder {
     private static void setNull(Column column) {
         column.columnLength = -1;
         column.columnValue = null;
+    }
+
+    /** 文本格式的列值（数字 / 布尔 / 日期都是 ASCII）。 */
+    private static byte[] text(String value) {
+        return value.getBytes(StandardCharsets.US_ASCII);
     }
 
     private static void setValue(Column column, byte[] value) {

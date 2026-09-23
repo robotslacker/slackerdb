@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.sql.CopyDialect;
 import java.io.ByteArrayOutputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDateTime;
@@ -419,15 +420,47 @@ public class DBSession {
         parsedStatements.put(portalName, parsedPrepareStatement);
     }
 
+    /**
+     * 关闭并摘除一个语句（{@code PreparedStatement-<名字>}）缓存项。
+     *
+     * <p>除了 {@link PreparedStatement}，还必须关闭 {@link ParsedStatement#resultSet}：
+     * 门户被挂起（收到过 PortalSuspended）时结果集是<b>开着</b>的，
+     * 只关语句会让它在会话结束前一直占着资源（驱动关闭语句时就会走到这里）。</p>
+     */
     public void clearParsedStatement(String portalName) throws SQLException
     {
-        if (parsedStatements.containsKey(portalName))
-        {
-            PreparedStatement preparedStatement = parsedStatements.get(portalName).preparedStatement;
-            if (preparedStatement != null && !preparedStatement.isClosed()) {
-                preparedStatement.close();
-            }
-            parsedStatements.remove(portalName);
+        ParsedStatement parsedStatement = parsedStatements.remove(portalName);
+        if (parsedStatement == null) {
+            return;
+        }
+        closeResultSet(parsedStatement.resultSet);
+        PreparedStatement preparedStatement = parsedStatement.preparedStatement;
+        if (preparedStatement != null && !preparedStatement.isClosed()) {
+            preparedStatement.close();
+        }
+    }
+
+    /**
+     * 关闭并摘除一个门户（{@code Portal-<名字>}）缓存项。
+     *
+     * <p>与 {@link #clearParsedStatement(String)} 的区别：<b>不关闭</b>底层的
+     * {@link PreparedStatement}。门户与语句共享同一个句柄（见 {@code BindRequest}，
+     * 门户对象直接复用语句对象里的引用），按 PG 语义关闭门户也不应牵连语句 ——
+     * 否则对同名语句的下一次 Bind/Execute 会直接打在已关闭的句柄上。</p>
+     */
+    public void closePortal(String portalName) throws SQLException
+    {
+        ParsedStatement parsedStatement = parsedStatements.remove(portalName);
+        if (parsedStatement == null) {
+            return;
+        }
+        closeResultSet(parsedStatement.resultSet);
+    }
+
+    private static void closeResultSet(ResultSet resultSet) throws SQLException
+    {
+        if (resultSet != null && !resultSet.isClosed()) {
+            resultSet.close();
         }
     }
 
