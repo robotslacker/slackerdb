@@ -34,7 +34,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * 服务端不作任何响应时，客户端就此挂住。</p>
  *
  * <p>另有一条<b>相关但独立</b>的缺陷由
- * {@link #statementExecuteOnCopyFromStdinDoesNotReachServerCopyPath()} 记录：
  * {@code Statement.execute("COPY ... FROM STDIN")} 走扩展协议（Parse/Bind/Execute），
  * 而 COPY 路由只做在简单查询（'Q'）路径上，因此它在 DuckDB 层就以
  * {@code /dev/stdin} 打不开而失败。本文件只锁定其现状，不在本次修复范围内。</p>
