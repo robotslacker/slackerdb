@@ -450,6 +450,27 @@ public class PostgresServer {
                         lastRequestCommand = CancelRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
                     }
+                    case 'f' -> {
+                        // CopyFail：客户端在 COPY IN 期间放弃本次导入。
+                        // 必须回 ErrorResponse（随后由客户端的 Sync 触发 ReadyForQuery），
+                        // 否则客户端会一直等一个永不到来的报文。
+                        CopyFailRequest copyFailRequest = new CopyFailRequest(dbInstance);
+                        copyFailRequest.decode(data);
+
+                        // 处理消息
+                        pushMsgObject(out, copyFailRequest);
+
+                        // 标记当前步骤
+                        lastRequestCommand = CopyFailRequest.class.getSimpleName();
+                        ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
+                    }
+                    case 'H' -> {
+                        // Flush：只把已缓冲的输出推出去，不产生任何响应报文，
+                        // 也不推进协议阶段（因此不更新 SessionLastRequestCommand）。
+                        FlushRequest flushRequest = new FlushRequest(dbInstance);
+                        flushRequest.decode(data);
+                        pushMsgObject(out, flushRequest);
+                    }
                     case '!' -> {
                         AdminClientRequest adminClientRequest = new AdminClientRequest(dbInstance);
                         adminClientRequest.decode(data);
@@ -461,7 +482,17 @@ public class PostgresServer {
                         lastRequestCommand = AdminClientRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
                     }
-                    default -> logger.error("[SERVER] Unknown message type: {}", messageType);
+                    default -> {
+                        // 未识别的消息类型：绝不静默丢弃。
+                        // 静默丢弃会让客户端等一条永不到来的报文，最终挂到空闲超时（默认 600s），
+                        // 这是最难排查的一类故障。这里统一"回错误 + 关闭连接"：
+                        // 能走到 default 说明客户端与服务端的协议状态机已经脱节，重连是唯一安全的恢复方式。
+                        logger.warn("[SERVER] Unsupported message type '{}' (0x{}), closing connection. "
+                                        + "The protocol state machine is out of sync.",
+                                messageType, Integer.toHexString(messageType));
+                        pushMsgObject(out, new UnsupportedMessageRequest(dbInstance,
+                                "Unsupported frontend message type '" + messageType + "'"));
+                    }
                 }
             }
         }
