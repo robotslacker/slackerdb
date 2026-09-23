@@ -4,6 +4,7 @@ import io.netty.channel.Channel;
 import org.duckdb.DuckDBAppender;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.dbserver.entity.ParsedStatement;
+import org.slackerdb.dbserver.sql.CopyDialect;
 
 import java.io.ByteArrayOutputStream;
 import java.sql.Connection;
@@ -100,11 +101,11 @@ public class DBSession {
     // 必须是并发容器：CancelRequest 与 KILL SESSION 会从**别的线程**遍历它
     // （取消请求走的是新建连接，与目标会话不在同一个线程上）。
     public final Map<String, ParsedStatement> parsedStatements = new ConcurrentHashMap<>();
-    // 标记客户端是否请求了描述信息（如果请求需要返回RowDescription, 反之不返回)
-    public boolean hasDescribeRequest = false;
 
-    // 记录当前COPY的文件格式
+    // 记录当前COPY的文件格式（TEXT / CSV / BINARY）
     public String copyTableFormat = "";
+    // 记录当前COPY的格式与选项（分隔符/引号/转义/NULL 串/表头），由 COPY 语句解析得到
+    public CopyDialect copyDialect = null;
     // 记录当前COPY的Appender
     public DuckDBAppender copyTableAppender = null;
     // 记录这个目标表在数据库的实际列名
@@ -120,6 +121,13 @@ public class DBSession {
     public int copyColumnCount = 0;
     // 上次由于不完整而没有复制的Copy剩余命令
     public ByteArrayOutputStream copyLastRemained = new ByteArrayOutputStream();
+    /**
+     * 本次 COPY IN 是否已被判定失败（例如缓冲超过上限）。
+     *
+     * <p>PG 的错误语义是"报错后丢弃到同步点"：失败一旦发出，后续的 CopyData 必须被忽略，
+     * 否则那些字节会被当成下一次 COPY 的数据，或者让 CopyDone 误报成功（{@code COPY 0}）。</p>
+     */
+    public boolean copyAborted = false;
 
     // Binary模式进行Copy的时候需要知道目标表结构, 包括列字段名称，列字段类型
     public List<String> copyTableDbColumnType = null;
@@ -201,6 +209,26 @@ public class DBSession {
             catch (SQLException se) {
                 dbInstance.logger.warn("[SERVER] Rollback for failed COPY failed.", se);
             }
+        }
+    }
+
+    /**
+     * 清除与本次 COPY 相关的全部会话状态（COPY 正常收尾、失败、被中止时都走这里）。
+     *
+     * <p>必须在 {@link #discardUncommittedCopy()} <b>之后</b>调用：丢弃动作依赖
+     * {@code copyTableAppender} 与 {@code copyOwnTransaction}。</p>
+     */
+    public void resetCopyState() {
+        copyTableFormat = "";
+        copyDialect = null;
+        copyColumnCount = 0;
+        copyTableDbColumnMapPos = null;
+        copyTableDbColumnType = null;
+        copyTableDbColumnName = null;
+        copyOwnTransaction = false;
+        copyAborted = false;
+        if (copyLastRemained != null) {
+            copyLastRemained.reset();
         }
     }
 

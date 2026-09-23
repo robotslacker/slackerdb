@@ -29,8 +29,8 @@ columns: '(' column (',' column)* ')';
 // 文件路径和格式选项（保持原有定义）
 filePath: STRING_LITERAL | STDIN | STDOUT;
 option:
-    key=IDENTIFIER '=' value=literal   // 带等号的键值对（如 FORMAT = 'csv'）
-    | key=IDENTIFIER value=literal     // 省略等号的键值对（如 FORMAT csv）
+    key=IDENTIFIER '='? value=literal  // 带值的键值对（= 可省略，如 FORMAT csv / FORMAT = 'csv'）
+    | key=IDENTIFIER                   // 裸开关（如 HEADER，等价于 HEADER true）
     ;
 options: '(' option (',' option)* ')';
 literal: STRING_LITERAL | NUMBER | BOOLEAN | IDENTIFIER    ;

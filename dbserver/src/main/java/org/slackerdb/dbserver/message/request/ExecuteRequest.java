@@ -5,6 +5,8 @@ import org.slackerdb.dbserver.entity.*;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.*;
+import org.slackerdb.dbserver.sql.CommandTag;
+import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.plsql.ParseSQLException;
 import org.slackerdb.plsql.PlSqlVisitor;
@@ -114,6 +116,8 @@ public class ExecuteRequest extends PostgresRequest {
         long  nSqlHistoryId = -1;
         // 本次执行登记到会话"正在执行"注册表的句柄 id；0 表示本次没有登记
         long  runningHandleId = 0;
+        // 本次执行是否产出了结果集（供 CommandTag 判断"无法归类时按查询还是按命令处理"）
+        boolean statementReturnedRows = false;
 
         tryBlock:
         try {
@@ -135,8 +139,10 @@ public class ExecuteRequest extends PostgresRequest {
                     this.dbInstance.instanceSuspendForSecretKey = false;
 
                     // 返回任务完成的消息
+                    // 这是 "ALTER DATABASE ... SET ENCRYPT KEY"：按 PG 语义回 "ALTER DATABASE"
+                    // （DDL 类命令标签不带行数），而不是 "UPDATE 0"
                     CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-                    commandComplete.setCommandResult("UPDATE 0");
+                    commandComplete.setCommandResult("ALTER DATABASE");
                     commandComplete.process(ctx, request, out);
 
                     // 发送并刷新返回消息
@@ -164,8 +170,9 @@ public class ExecuteRequest extends PostgresRequest {
                 }
 
                 // 返回任务完成的消息
+                // PL/SQL 块按 PG 语义回 "DO"（工具类命令标签不带行数），而不是 "UPDATE 0"
                 CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-                commandComplete.setCommandResult("UPDATE 0");
+                commandComplete.setCommandResult("DO");
                 commandComplete.process(ctx, request, out);
 
                 // 发送并刷新返回消息
@@ -177,6 +184,36 @@ public class ExecuteRequest extends PostgresRequest {
 
                 break tryBlock;
             }
+            // COPY ... FROM STDIN：扩展协议路径也必须进入 COPY 子协议。
+            //
+            // 这段检查必须放在"preparedStatement 为空就回空 CommandComplete"的兜底之前：
+            // COPY 语句在 Parse 阶段刻意**不**创建 PreparedStatement（DuckDB 不认识 "FROM STDIN"），
+            // 所以 preparedStatement 必定为 null，若先走兜底就永远到不了这里。
+            //
+            // 修复前 COPY 识别只做在简单查询（QueryRequest）里，于是
+            // Statement.execute("COPY ... FROM STDIN")（默认 preferQueryMode=extended）
+            // 会把语句直接丢给 DuckDB 并报 /dev/stdin 打不开；而 CopyManager 走简单查询却正常。
+            // 两条路径现在共用 CopyProtocolHandler，行为一致。
+            if (parsedStatement != null
+                    && parsedStatement.resultSet == null
+                    && parsedStatement.sql != null
+                    && !parsedStatement.sql.isEmpty()) {
+                CopyProtocolHandler.Result copyResult =
+                        CopyProtocolHandler.beginCopyIn(this, ctx, parsedStatement.sql);
+                if (copyResult == CopyProtocolHandler.Result.COPY_STARTED) {
+                    // 已发出 CopyInResponse：本回合到此结束。
+                    // 后续由客户端发 CopyData/CopyDone（或 CopyFail）收尾，
+                    // 那时才由 CopyDoneRequest 发 CommandComplete/ErrorResponse 与 ReadyForQuery。
+                    out.close();
+                    break tryBlock;
+                }
+                if (copyResult == CopyProtocolHandler.Result.REJECTED) {
+                    // CopyProtocolHandler 已经发过错误与 ReadyForQuery
+                    out.close();
+                    break tryBlock;
+                }
+            }
+
             if (parsedStatement == null || parsedStatement.preparedStatement == null || parsedStatement.preparedStatement.isClosed())
             {
                 // 即使没有数据，也要返回一个空的CommandComplete
@@ -219,6 +256,7 @@ public class ExecuteRequest extends PostgresRequest {
                 break tryBlock;
             }
             this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = executeSQL;
+
             // 之前有缓存记录
             if (parsedStatement.resultSet != null)
             {
@@ -296,33 +334,22 @@ public class ExecuteRequest extends PostgresRequest {
                 }
 
                 int rowsReturned = 0;
-                // 是否之前发送过DescribeRequest
-                boolean describeRequestExist = this.dbInstance.getSession(getCurrentSessionId(ctx)).hasDescribeRequest;
                 if (isResultSet) {
+                    statementReturnedRows = true;
                     // 处理有结果集的情况
                     DataRow dataRow = new DataRow(this.dbInstance);
 
                     ResultSet rs = parsedStatement.preparedStatement.getResultSet();
                     parsedStatement.resultSet = rs;
 
-                    // 列级元数据只解析一次：类型码、formatCode、RowDescription 字段都由它统一产出，
+                    // 列级元数据只解析一次：类型码、formatCode 都由它统一产出，
                     // 行循环里不再做 getColumnTypeName / toUpperCase / 格式化器构造等重复工作。
                     ResultSetMetaData rsmd = rs.getMetaData();
                     RowEncoder encoder = new RowEncoder(rsmd, true, this.dbInstance.logger);
 
-                    // 之前发送过describeRequest，需要返回RowDescription
-                    if (describeRequestExist) {
-                        // 每个describeRequest， 对应一个返回
-                        this.dbInstance.getSession(getCurrentSessionId(ctx)).hasDescribeRequest = false;
-
-                        RowDescription rowDescription = new RowDescription(this.dbInstance);
-                        rowDescription.setFields(encoder.describe());
-                        rowDescription.process(ctx, request, out);
-                        rowDescription.setFields(null);
-
-                        // 发送并刷新RowsDescription消息
-                        PostgresMessage.writeAndFlush(ctx, RowDescription.class.getSimpleName(), out, this.dbInstance.logger);
-                    }
+                    // 注意：这里**不**发 RowDescription —— 描述信息已经由 Describe 报文
+                    // 即时应答（见 DescribeHandler）。改造前把 RowDescription 推迟到这里发，
+                    // 一旦客户端只 Describe 不 Execute 就永远收不到回应（BUG-8）。
 
                     // 累计尚未刷出的数据行字节数，达到阈值后再 flush
                     int pendingBytes = 0;
@@ -366,17 +393,7 @@ public class ExecuteRequest extends PostgresRequest {
                 }
                 else
                 {
-                    this.dbInstance.getSession(getCurrentSessionId(ctx)).hasDescribeRequest = false;
-
-                    // 之前没有发送过describeRequest，需要返回NO_DATA
-                    if (describeRequestExist) {
-                        NoData noData = new NoData(this.dbInstance);
-                        noData.process(ctx, request, out);
-
-                        // 发送并刷新RowsDescription消息
-                        PostgresMessage.writeAndFlush(ctx, NoData.class.getSimpleName(), out, this.dbInstance.logger);
-                    }
-
+                    // 无结果集：NoData 同样已由 Describe 即时应答，这里不重复发送。
                     // 记录更新的行数
                     if (parsedStatement.preparedStatement.isClosed())
                     {
@@ -401,25 +418,10 @@ public class ExecuteRequest extends PostgresRequest {
             }
 
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-            if (executeSQL.toUpperCase().startsWith("BEGIN")) {
-                commandComplete.setCommandResult("BEGIN");
-            } else if (executeSQL.toUpperCase().startsWith("END")) {
-                commandComplete.setCommandResult("COMMIT");
-            } else if (executeSQL.toUpperCase().startsWith("SELECT")) {
-                commandComplete.setCommandResult("SELECT " + nRowsAffected);
-            } else if (executeSQL.toUpperCase().startsWith("INSERT")) {
-                commandComplete.setCommandResult("INSERT 0 " + nRowsAffected);
-            } else if (executeSQL.toUpperCase().startsWith("COMMIT")) {
-                commandComplete.setCommandResult("COMMIT");
-            } else if (executeSQL.toUpperCase().startsWith("ROLLBACK")) {
-                commandComplete.setCommandResult("ROLLBACK");
-            } else if (executeSQL.toUpperCase().startsWith("ABORT")) {
-                    commandComplete.setCommandResult("ROLLBACK");
-            }
-            else
-            {
-                commandComplete.setCommandResult("UPDATE " + nRowsAffected);
-            }
+            // 命令标签由 CommandTag 统一生成（与 QueryRequest 共用一份规则）。
+            // 改造前这里靠字符串前缀猜，DELETE/DDL/SET/WITH..SELECT 全被误报成 "UPDATE <n>"，
+            // 空语句还会发出非法空标签。
+            commandComplete.setCommandResult(CommandTag.of(executeSQL, nRowsAffected, statementReturnedRows));
             commandComplete.process(ctx, request, out);
 
             // 发送并刷新返回消息

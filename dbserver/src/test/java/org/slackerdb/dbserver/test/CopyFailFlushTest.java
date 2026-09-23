@@ -378,43 +378,203 @@ public class CopyFailFlushTest {
     }
 
     // ================================================================
-    // 三、相关但独立的缺陷（仅记录与回归，不在本次修复范围）
+    // 三、扩展协议路径（BUG-17）
     // ================================================================
 
     /**
-     * {@code Statement.execute("COPY ... FROM STDIN")} 走的是<b>扩展协议</b>
-     * （Parse/Bind/Execute），而 COPY 路由只做在简单查询（'Q'）路径上，
-     * 因此它在 DuckDB 层就以 {@code /dev/stdin} 打不开而失败。
+     * 扩展协议下进入 COPY 子协议后，CopyFail 必须同样被正确处理。
      *
-     * <p>本用例锁定当前行为（快速失败、不挂住），避免以后修路由时无声改变；
-     * 真正修好它需要把 COPY 检测同时做进 Parse/Execute 路径（另一个任务）。</p>
+     * <p>修复前 COPY 只在简单查询路径建立子协议，扩展协议下根本到不了 COPY 状态，
+     * 因此这个组合是"两处缺陷叠加"：既进不了子协议（BUG-17），也处理不了 'f'（BUG-10）。
+     * 本用例锁定修复后的组合行为：<b>能进子协议、能中途放弃、放弃后不挂住且不残留数据</b>。</p>
+     *
+     * <p>用裸 socket 而不是 JDBC：驱动在 {@code Statement} 上执行 COPY 时会自己发 CopyFail，
+     * 但走哪条分支取决于语句缓存与一次性调用的判定，行为不稳定；线协议层的契约是确定的。</p>
      */
     @Test
-    void statementExecuteOnCopyFromStdinDoesNotReachServerCopyPath() throws Exception {
-        try (Connection conn = connect()) {
-            exec(conn, "CREATE TABLE t_stmt(id INT)");
+    void copyFailWorksInsideExtendedProtocolCopy() throws Exception {
+        try (Connection seed = connect()) {
+            exec(seed, "CREATE TABLE t_ext_fail(id INT)");
+        }
 
-            long startedAt = System.currentTimeMillis();
-            boolean failedAsExpected = false;
-            try (Statement st = conn.createStatement()) {
-                st.execute("COPY t_stmt FROM STDIN (FORMAT csv)");
-            }
-            catch (Exception e) {
-                failedAsExpected = true;
-                assert e.getMessage() != null && e.getMessage().contains("stdin")
-                        : "期望是 [扩展协议未路由 COPY] 导致的失败，实际：" + e.getMessage();
-            }
-            long elapsed = System.currentTimeMillis() - startedAt;
+        try (ExtendedRawClient client = new ExtendedRawClient()) {
+            client.sendParse("", "COPY t_ext_fail FROM STDIN (FORMAT csv)");
+            client.sendBind("", "");
+            client.sendExecute("");
 
-            assert failedAsExpected : "该形式本应在 DuckDB 层失败（扩展协议未路由 COPY）";
-            assert elapsed < RESPONSE_BUDGET_MS
-                    : "该形式不应挂住，实际耗时 " + elapsed + "ms";
+            // 必须进入 COPY 子协议
+            client.readUntilType('G');
 
-            // 失败后连接仍可用
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT 1")) {
-                assert rs.next() && rs.getInt(1) == 1 : "失败之后连接不可用";
+            // 中途放弃：发 CopyFail（'f' + 原因），随后发 Sync
+            client.sendCopyFail("client aborted the extended copy");
+            client.sendSync();
+
+            String types = client.readUntilReadyForQuery();
+            assert types.indexOf('E') >= 0
+                    : "扩展协议下的 CopyFail 应收到 ErrorResponse('E')，实际序列=" + types;
+
+            // 放弃之后连接仍然可用
+            client.sendQuery("SELECT 1");
+            assert client.readUntilReadyForQuery().endsWith("Z") : "CopyFail 之后会话不可用";
+        }
+
+        // 被放弃的 COPY 不得留下数据
+        try (Connection verify = connect()) {
+            assert countRows(verify, "t_ext_fail") == 0
+                    : "被放弃的扩展协议 COPY 留下了数据：" + countRows(verify, "t_ext_fail");
+        }
+    }
+
+    /** 极简的扩展协议客户端（只覆盖本文件需要的报文）。 */
+    private static final class ExtendedRawClient implements AutoCloseable {
+        private final Socket socket;
+        private final InputStream in;
+
+        ExtendedRawClient() throws Exception {
+            socket = new Socket();
+            socket.connect(new InetSocketAddress("127.0.0.1", dbPort), 5_000);
+            socket.setSoTimeout((int) RESPONSE_BUDGET_MS);
+            in = socket.getInputStream();
+
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.writeBytes(Utils.int32ToBytes(196608));
+            writeCString(body, "user");
+            writeCString(body, "test");
+            writeCString(body, "database");
+            writeCString(body, "copyfail");
+            body.write(0);
+            byte[] bb = body.toByteArray();
+            ByteArrayOutputStream pkt = new ByteArrayOutputStream();
+            pkt.writeBytes(Utils.int32ToBytes(bb.length + 4));
+            pkt.writeBytes(bb);
+            write(pkt.toByteArray());
+            readUntilReadyForQuery();
+        }
+
+        void sendParse(String statementName, String sql) throws Exception {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            writeCString(body, statementName);
+            writeCString(body, sql);
+            body.writeBytes(new byte[]{0, 0});
+            writeFrame('P', body.toByteArray());
+        }
+
+        void sendBind(String portal, String statement) throws Exception {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            writeCString(body, portal);
+            writeCString(body, statement);
+            body.writeBytes(new byte[]{0, 0});
+            body.writeBytes(new byte[]{0, 0});
+            body.writeBytes(new byte[]{0, 0});
+            writeFrame('B', body.toByteArray());
+        }
+
+        void sendExecute(String portal) throws Exception {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            writeCString(body, portal);
+            body.writeBytes(Utils.int32ToBytes(0));
+            writeFrame('E', body.toByteArray());
+        }
+
+        void sendSync() throws Exception {
+            writeFrame('S', new byte[0]);
+        }
+
+        void sendQuery(String sql) throws Exception {
+            byte[] sb = sql.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.writeBytes(sb);
+            body.write(0);
+            writeFrame('Q', body.toByteArray());
+        }
+
+        void sendCopyFail(String reason) throws Exception {
+            byte[] rb = reason.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.writeBytes(rb);
+            body.write(0);
+            writeFrame('f', body.toByteArray());
+        }
+
+        private void writeFrame(char type, byte[] body) throws Exception {
+            ByteArrayOutputStream frame = new ByteArrayOutputStream();
+            frame.write(type);
+            frame.writeBytes(Utils.int32ToBytes(4 + body.length));
+            frame.writeBytes(body);
+            write(frame.toByteArray());
+        }
+
+        private void write(byte[] data) throws Exception {
+            socket.getOutputStream().write(data);
+            socket.getOutputStream().flush();
+        }
+
+        byte[] readFrame() throws Exception {
+            int type = in.read();
+            if (type == -1) {
+                return null;
             }
+            byte[] lenBytes = readFully(4);
+            int len = Utils.bytesToInt32(lenBytes);
+            byte[] body = readFully(len - 4);
+            byte[] frame = new byte[1 + len];
+            frame[0] = (byte) type;
+            System.arraycopy(lenBytes, 0, frame, 1, 4);
+            System.arraycopy(body, 0, frame, 5, body.length);
+            return frame;
+        }
+
+        char readUntilType(char expected) throws Exception {
+            StringBuilder seen = new StringBuilder();
+            while (true) {
+                byte[] frame = readFrame();
+                if (frame == null) {
+                    throw new IllegalStateException("连接在收到 '" + expected + "' 之前被关闭，已收到：" + seen);
+                }
+                char type = (char) (frame[0] & 0xFF);
+                if (type == expected) {
+                    return type;
+                }
+                seen.append(type);
+            }
+        }
+
+        String readUntilReadyForQuery() throws Exception {
+            StringBuilder types = new StringBuilder();
+            while (true) {
+                byte[] frame = readFrame();
+                if (frame == null) {
+                    throw new IllegalStateException("连接在 ReadyForQuery 之前被关闭，已收到：" + types);
+                }
+                char type = (char) (frame[0] & 0xFF);
+                types.append(type);
+                if (type == 'Z') {
+                    return types.toString();
+                }
+            }
+        }
+
+        private static void writeCString(ByteArrayOutputStream out, String value) {
+            out.writeBytes(value.getBytes(StandardCharsets.UTF_8));
+            out.write(0);
+        }
+
+        private byte[] readFully(int length) throws Exception {
+            byte[] buffer = new byte[length];
+            int offset = 0;
+            while (offset < length) {
+                int read = in.read(buffer, offset, length - offset);
+                if (read == -1) {
+                    throw new IllegalStateException("连接提前关闭");
+                }
+                offset += read;
+            }
+            return buffer;
+        }
+
+        @Override
+        public void close() throws Exception {
+            socket.close();
         }
     }
 }

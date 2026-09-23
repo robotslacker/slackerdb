@@ -2,6 +2,7 @@ package org.slackerdb.dbserver.message.request;
 
 import io.netty.channel.ChannelHandlerContext;
 import org.slackerdb.dbserver.entity.ParsedStatement;
+import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
@@ -127,6 +128,25 @@ public class ParseRequest extends PostgresRequest {
 
                 return;
             }
+        }
+
+        // 处理 COPY ... FROM STDIN 语句。
+        // 与 PLSQL 同样的处理方式：这类语句不能交给 JDBC 的 prepareStatement ——
+        // DuckDB 不认识 PG 的 "FROM STDIN"，会把 STDIN 当文件路径，直接报
+        // "IO Error: No files found that match the pattern \"/dev/stdin\""。
+        // 因此这里只记录语句文本并回 ParseComplete，真正的 COPY 子协议在 Execute 阶段
+        // 由 CopyProtocolHandler 建立（见 ExecuteRequest）。
+        if (CopyProtocolHandler.isCopyFromStdin(sql)) {
+            ParseComplete parseComplete = new ParseComplete(this.dbInstance);
+            parseComplete.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ParseComplete.class.getSimpleName(), out, this.dbInstance.logger);
+            out.close();
+
+            ParsedStatement parsedCopyStatement = new ParsedStatement();
+            parsedCopyStatement.sql = sql.trim();
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
+                    "PreparedStatement" + "-" + preparedStmtName, parsedCopyStatement);
+            return;
         }
 
         // 处理PLSQL语句

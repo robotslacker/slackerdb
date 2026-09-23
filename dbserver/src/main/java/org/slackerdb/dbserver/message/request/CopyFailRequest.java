@@ -70,8 +70,8 @@ public class CopyFailRequest extends PostgresRequest {
             // 丢弃本次 COPY 已经写入但尚未提交的部分（幂等：没有进行中的 COPY 时是空操作）
             session.discardUncommittedCopy();
 
-            // 清掉会话上残留的 COPY 状态，避免影响下一条语句
-            resetCopyState(session);
+            // 清掉会话上残留的 COPY 状态（含"已判失败"标记），避免影响下一条语句
+            session.resetCopyState();
 
             session.executingFunction = "";
             session.executingTime = null;
@@ -104,18 +104,5 @@ public class CopyFailRequest extends PostgresRequest {
         PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
 
         out.close();
-    }
-
-    /** 清除与本次 COPY 相关的会话状态。 */
-    private void resetCopyState(DBSession session) {
-        session.copyTableFormat = "";
-        session.copyColumnCount = 0;
-        session.copyTableDbColumnMapPos = null;
-        session.copyTableDbColumnType = null;
-        session.copyTableDbColumnName = null;
-        session.copyOwnTransaction = false;
-        if (session.copyLastRemained != null) {
-            session.copyLastRemained.reset();
-        }
     }
 }

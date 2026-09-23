@@ -12,6 +12,7 @@ import org.slackerdb.dbserver.message.response.ReadyForQuery;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.CopyCsvReader;
+import org.slackerdb.dbserver.sql.CopyDialect;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
 
 import java.io.ByteArrayOutputStream;
@@ -91,11 +92,14 @@ public class CopyDoneRequest extends PostgresRequest {
      * <p>字段视图是"指向解析缓冲的 (off,len)"，因此本类不做任何复制；只有文本列需要
      * {@code new String(...)}（Appender 只接受 String），数值列直接从字节解析。</p>
      *
-     * <p>空值语义按 PG：<b>未加引号的空字段 = NULL</b>（{@code appendNull()}），
-     * 加了引号的空字段是空字符串。这与改造前（commons-csv 无法区分，且空数值字段会抛
-     * NumberFormatException）不同，属于已确认的行为变更。</p>
+     * <p>NULL 由解析器按方言判定后通过 {@code isNull} 传入：CSV 是"未加引号的空字段"
+     * （或未加引号且等于 NULL 串的字段），TEXT 是"等于 NULL 串的字段"（默认 {@code \N}）。
+     * 因此这里不再自行推导，避免两处对 NULL 的理解漂移。</p>
+     *
+     * <p>{@code HEADER} 选项要求跳过第一条记录（表头）：表头不写入 Appender，
+     * 也不计入 {@code COPY n} 的行数。</p>
      */
-    private static final class CsvRowSink implements CopyCsvReader.FieldSink {
+    private static final class CopyRowSink implements CopyCsvReader.FieldSink {
         private final CopyCsvReader reader;
         private final DuckDBAppender appender;
         private final int[] columnMapPos;      // 表列 i -> COPY 数据中的列号，-1 表示该列不在 COPY 列表里
@@ -104,15 +108,20 @@ public class CopyDoneRequest extends PostgresRequest {
 
         private int[] offsets = new int[8];
         private int[] lengths = new int[8];
-        private boolean[] quoted = new boolean[8];
+        private boolean[] nulls = new boolean[8];
         private int fieldCount;
+
+        /** 还需要跳过的表头行数（HEADER 选项） */
+        private int headerRowsToSkip;
+        /** 实际写入的行数（表头行不计入） */
+        long writtenRows;
 
         /** 列数不符时记录实际列数与该行内容（只记第一次），供调用方报错 */
         int mismatchActualCount = -1;
         String mismatchRowText = null;
 
-        CsvRowSink(CopyCsvReader reader, DuckDBAppender appender, List<Integer> columnMapPos,
-                   int[] columnTypeCodes, int expectedColumnCount) {
+        CopyRowSink(CopyCsvReader reader, DuckDBAppender appender, List<Integer> columnMapPos,
+                    int[] columnTypeCodes, int expectedColumnCount, int headerRowsToSkip) {
             this.reader = reader;
             this.appender = appender;
             this.columnMapPos = new int[columnMapPos.size()];
@@ -121,25 +130,31 @@ public class CopyDoneRequest extends PostgresRequest {
             }
             this.columnTypeCodes = columnTypeCodes;
             this.expectedColumnCount = expectedColumnCount;
+            this.headerRowsToSkip = headerRowsToSkip;
         }
 
         @Override
-        public void field(int off, int len, boolean isQuoted) {
+        public void field(int off, int len, boolean isNull) {
             if (fieldCount == offsets.length) {
                 int newLen = offsets.length * 2;
                 offsets = java.util.Arrays.copyOf(offsets, newLen);
                 lengths = java.util.Arrays.copyOf(lengths, newLen);
-                quoted = java.util.Arrays.copyOf(quoted, newLen);
+                nulls = java.util.Arrays.copyOf(nulls, newLen);
             }
             offsets[fieldCount] = off;
             lengths[fieldCount] = len;
-            quoted[fieldCount] = isQuoted;
+            nulls[fieldCount] = isNull;
             fieldCount++;
         }
 
         @Override
         public void endRow() {
             try {
+                if (headerRowsToSkip > 0) {
+                    // HEADER：第一条记录是表头，直接丢弃（不校验列数，与 PG 一致）
+                    headerRowsToSkip--;
+                    return;
+                }
                 if (fieldCount != expectedColumnCount) {
                     mismatchActualCount = fieldCount;
                     mismatchRowText = rowText();
@@ -153,16 +168,14 @@ public class CopyDoneRequest extends PostgresRequest {
                         appender.appendDefault();
                         continue;
                     }
-                    int off = offsets[nPos];
-                    int len = lengths[nPos];
-                    if (len == 0 && !quoted[nPos]) {
-                        // PG 语义：未加引号的空字段是 NULL（加引号的空串不是）
+                    if (nulls[nPos]) {
                         appender.appendNull();
                         continue;
                     }
-                    appendValue(columnTypeCodes[i], off, len);
+                    appendValue(columnTypeCodes[i], offsets[nPos], lengths[nPos]);
                 }
                 appender.endRow();
+                writtenRows++;
             } catch (SQLException sqlException) {
                 // 还原给调用方，保持与改造前一致的 SQLException 处理路径
                 throw new RuntimeException(sqlException);
@@ -205,7 +218,7 @@ public class CopyDoneRequest extends PostgresRequest {
                 if (i > 0) {
                     sb.append(',');
                 }
-                if (lengths[i] == 0 && !quoted[i]) {
+                if (nulls[i]) {
                     sb.append("<null>");
                 } else {
                     sb.append(new String(reader.buffer(), offsets[i], lengths[i], StandardCharsets.UTF_8));
@@ -346,6 +359,19 @@ public class CopyDoneRequest extends PostgresRequest {
         // 避免在内层循环里为每个单元格反复查找会话。
         DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
 
+        // 本次 COPY 已经判失败（例如缓冲超过 CopyProtocolHandler.maxPayloadBytes）：
+        // 错误与 ReadyForQuery 当时就发过了，这里只做清理，**绝不**能回 CommandComplete ——
+        // 那会让客户端看到 "COPY 0" 的"成功"，把失败当成功。
+        if (session.copyAborted) {
+            session.discardUncommittedCopy();
+            session.resetCopyState();
+            this.dbInstance.logger.debug(
+                    "[SERVER][COPY       ] CopyDone after an aborted COPY is ignored (no CommandComplete).");
+            resetSessionExecutionState(ctx);
+            out.close();
+            return;
+        }
+
         long nCopiedRows = 0;
         // 本次 COPY 是否已经失败。PG 协议里 CommandComplete 与 ErrorResponse 互斥：
         // 失败时既要跳过 CommandComplete，又要把本次已写入的部分行整体丢弃（否则留下"半截数据"）。
@@ -354,10 +380,16 @@ public class CopyDoneRequest extends PostgresRequest {
         String errorMessage = null;
         if (session.copyLastRemained.size() != 0) {
             try {
-                if (session.copyTableFormat.equalsIgnoreCase("CSV")) {
+                // 文本类格式（TEXT / CSV）共用同一个解析器，方言（分隔符/引号/转义/NULL 串/表头）
+                // 来自 COPY 语句的选项。改造前只认 CSV，且分隔符/引号/NULL 全是硬编码，
+                // 连 "FORMAT text"（PG 默认格式）都进不来。
+                CopyDialect dialect = session.copyDialect;
+                String formatName = (dialect == null) ? session.copyTableFormat
+                        : dialect.format;
+                if (dialect != null && dialect.isRowBased()) {
                     // 用字节级解析器替换 commons-csv：不再把整段载荷 toString()、不再为每行构造
                     // CSVRecord/String[]、不再为数值字段生成中间 String。
-                    // 注意 CopyCsvReader(byte[],int) 是"接管"语义（会就地展开 "" 转义），
+                    // 注意 CopyCsvReader(byte[],int,dialect) 是"接管"语义（会就地展开转义），
                     // 而 toByteArray() 返回的是新数组，因此这里安全。
                     byte[] payload = session.copyLastRemained.toByteArray();
                     session.copyLastRemained.reset();
@@ -381,20 +413,20 @@ public class CopyDoneRequest extends PostgresRequest {
                                 // 快速失败：不支持的列类型在任何数据到达之前就报错，
                                 // 而不是解析到第 N 行该列时才失败（此时 Appender 已写入部分行）。
                                 sendErrorAndReady(ctx, request, out,
-                                        "CSV Format error (column type not support) . " + columnType);
+                                        formatName + " Format error (column type not support) . " + columnType);
                                 return;
                             }
                             columnTypeCodes[i] = typeCode;
                         }
                     }
 
-                    CopyCsvReader reader = new CopyCsvReader(payload, payload.length);
+                    CopyCsvReader reader = new CopyCsvReader(payload, payload.length, dialect);
                     reader.markEof();
-                    CsvRowSink sink = new CsvRowSink(reader, duckDBAppender, copyTableDbColumnMapPos,
-                            columnTypeCodes, expectedColumnCount);
+                    CopyRowSink sink = new CopyRowSink(reader, duckDBAppender, copyTableDbColumnMapPos,
+                            columnTypeCodes, expectedColumnCount, dialect.header ? 1 : 0);
                     try {
                         while (reader.nextRow(sink)) {
-                            nCopiedRows++;
+                            // 行数由 sink 统计：HEADER 跳过的表头不计入
                         }
                     } catch (StopParsing stopParsing) {
                         // 列数不符，由下面统一报错
@@ -405,18 +437,19 @@ public class CopyDoneRequest extends PostgresRequest {
                         }
                         throw runtimeException;
                     }
+                    nCopiedRows = sink.writtenRows;
                     if (sink.mismatchActualCount != -1) {
-                        // CSV字段数量不对等。
+                        // 字段数量不对等。
                         // 必须走 sendErrorAndReady：它会先丢弃本次 COPY 已写入的部分行再回错误。
                         // （不能在这里就地拼一个 ErrorResponse 后直接 return——那样前面已 append
                         //   的行会被 Appender 的 close() 提交，留下"半截数据"。）
                         sendErrorAndReady(ctx, request, out, "SLACKER-0099",
-                                "CSV Format error (column size not match." +
+                                formatName + " Format error (column size not match." +
                                         " [" + sink.mismatchActualCount + "] vs [" + expectedColumnCount + "])." +
                                         " [" + sink.mismatchRowText + "].");
                         return;
                     }
-                } // CSV
+                } // TEXT / CSV
                 else if (session.copyTableFormat.equalsIgnoreCase("BINARY")) {
                     List<Object[]> data = PostgresSQLUtil.convertPGByteToRow(session.copyLastRemained.toByteArray());
                     session.copyLastRemained.reset();

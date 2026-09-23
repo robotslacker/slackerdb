@@ -7,6 +7,8 @@ import org.duckdb.DuckDBConnection;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.response.*;
+import org.slackerdb.dbserver.sql.CommandTag;
+import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.sql.SqlCommentStripper;
@@ -100,212 +102,24 @@ public class QueryRequest  extends PostgresRequest {
 
         tryBlock:
         try {
-            JSONObject parseObject = CopyVisitor.parseCopyStatement(sql);
-            if (parseObject.getInteger("errorCode") == 0)
-            {
-                // 这次一个Copy语句
-                if (!parseObject.getString("copyDirection").equals("FROM") ||
-                        !parseObject.getString("copyFilePath").equals("STDIN") ||
-                        !parseObject.getString("copyType").equals("table")
-                )
-                {
-                    ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                    errorResponse.setErrorResponse(
-                            "SLACKER-0099",
-                            "Feature not supported. Only support COPY .. FROM STDIN");
-                    errorResponse.setErrorSeverity("ERROR");
-                    errorResponse.process(ctx, request, out);
-
-                    // 发送并刷新返回消息
-                    PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                    // 发送ReadyForQuery
-                    ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                    readyForQuery.process(ctx, request, out);
-
-                    // 发送并刷新返回消息
-                    PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
-                    return;
-                }
-                // 获取导入的用户表和表名
-                String copyTableName = parseObject.getString("table");
-                String targetTableName;
-                String targetSchemaName;
-                if (copyTableName.split("\\.").length > 1) {
-                    targetSchemaName = copyTableName.split("\\.")[0];
-                    targetTableName = copyTableName.split("\\.")[1];
-                } else {
-                    targetSchemaName = "";
-                    targetTableName = copyTableName;
-                }
-
-                // 获取需要导入的列名
-                Map<String, Integer> targetColumnMap = new HashMap<>();
-                JSONArray columnsJson = parseObject.getJSONArray("columns");
-                if (columnsJson != null) {
-                    for (int i = 0; i < columnsJson.size(); i++) {
-                        targetColumnMap.put(columnsJson.get(i).toString().trim().toUpperCase(), i);
-                    }
-                }
-
-                // 获取COPY的文件类型
-                JSONObject copyOptions = parseObject.getJSONObject("options");
-                String copyTableFormat = null;
-                if (copyOptions != null && copyOptions.containsKey("FORMAT"))
-                {
-                    copyTableFormat = copyOptions.getString("FORMAT").toUpperCase();
-                }
-                if (copyTableFormat == null ||
-                        (!copyTableFormat.equals("CSV") && !copyTableFormat.equals("BINARY") )
-                )
-                {
-                    ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                    errorResponse.setErrorResponse(
-                            "SLACKER-0099",
-                            "Feature not supported. Only support FORMAT CSV|BINARY");
-                    errorResponse.setErrorSeverity("ERROR");
-                    errorResponse.process(ctx, request, out);
-
-                    // 发送并刷新返回消息
-                    PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                    // 发送ReadyForQuery
-                    ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                    readyForQuery.process(ctx, request, out);
-
-                    // 发送并刷新返回消息
-                    PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
-                    return;
-                }
-
-                DuckDBConnection conn = (DuckDBConnection) this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection;
-
-                // 获取表名的实际表名，DUCK并不支持部分字段的Appender操作。所以要追加列表中不存在的相关信息
-                List<Integer> copyTableDbColumnMapPos = new ArrayList<>();
-                List<String> copyTableDbColumnType = new ArrayList<>();
-                List<String> copyTableDbColumnName = new ArrayList<>();
-                String executeSql;
-                if (targetSchemaName.isEmpty()) {
-                    executeSql = "SELECT * FROM " + targetTableName + " LIMIT 0";
-                } else {
-                    executeSql = "SELECT * FROM " + targetSchemaName + "." + targetTableName + " LIMIT 0";
-                }
-                PreparedStatement ps = conn.prepareStatement(executeSql);
-                ResultSet rs = ps.executeQuery();
-                rs.next();
-                for (int i = 0; i < rs.getMetaData().getColumnCount(); i++) {
-                    if (!targetColumnMap.isEmpty()) {
-                        // 指定了字段名称，则其余字段填-1
-                        copyTableDbColumnMapPos.add(targetColumnMap.getOrDefault(
-                                rs.getMetaData().getColumnName(i + 1).toUpperCase(), -1));
-                    }
-                    else
-                    {
-                        copyTableDbColumnMapPos.add(i);
-                    }
-                    copyTableDbColumnType.add(rs.getMetaData().getColumnTypeName(i+1));
-                    copyTableDbColumnName.add(rs.getMetaData().getColumnName(i+1));
-                }
-
-                rs.close();
-                ps.close();
-
-                // 校验COPY语句中指定的列必须存在于目标表中，并且不能被重复指定(与PostgreSQL的行为保持一致)。
-                // 如果不做校验，那么不存在的列会被静默忽略，客户端无法感知到数据导入出现了错误。
-                if (columnsJson != null && !columnsJson.isEmpty())
-                {
-                    Set<String> tableColumnNames = new HashSet<>();
-                    for (String dbColumnName : copyTableDbColumnName) {
-                        tableColumnNames.add(dbColumnName.toUpperCase());
-                    }
-
-                    Set<String> parsedColumnNames = new HashSet<>();
-                    String   columnErrorMessage = null;
-                    for (Object o : columnsJson) {
-                        String copyColumnName = o.toString().trim();
-                        if (!tableColumnNames.contains(copyColumnName.toUpperCase())) {
-                            // 例如: column "EVENT_TYPE" of relation "test_binary_copy7" does not exist
-                            columnErrorMessage = "column \"" + copyColumnName + "\" of relation \"" +
-                                    targetTableName + "\" does not exist";
-                            break;
-                        }
-                        if (!parsedColumnNames.add(copyColumnName.toUpperCase())) {
-                            // 例如: column "ID" specified more than once
-                            columnErrorMessage = "column \"" + copyColumnName + "\" specified more than once";
-                            break;
-                        }
-                    }
-
-                    if (columnErrorMessage != null)
-                    {
-                        ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                        errorResponse.setErrorResponse("SLACKER-0099", columnErrorMessage);
-                        errorResponse.setErrorSeverity("ERROR");
-                        errorResponse.process(ctx, request, out);
-
-                        // 发送并刷新返回消息
-                        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
-                        // 发送ReadyForQuery
-                        ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
-                        readyForQuery.process(ctx, request, out);
-
-                        // 发送并刷新返回消息
-                        PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
-
-                        return;
-                    }
-                }
-
-                // 将解析信息记录到Session会话中
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableFormat = copyTableFormat;
-
-                // 防御：上一个 COPY 若没有正常收尾（客户端没发 CopyDone 就直接发了别的语句），
-                // 这里先丢弃它的未提交数据并回滚自己开的事务。否则遗留的 Appender 会泄漏，
-                // 且下面的 BEGIN 会在已有事务中再次开启事务而报错。
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).discardUncommittedCopy();
-
-                // 用服务端自己的显式事务包裹本次 COPY。
-                // 原因：DuckDBAppender 在事务之外 close() 会立刻提交，只要后续某一行出错，
-                // 已经 append 的行就成了"半截数据"（PG 语义下失败的 COPY 应当整体不生效）。
-                // 放进显式事务后失败可整体 ROLLBACK；注意 JDBC 的 setAutoCommit(false)+rollback()
-                // 对 appender 无效，必须走显式 BEGIN/COMMIT/ROLLBACK。
-                // 客户端已经处于事务块中时不另开事务：数据留在客户端事务里，由客户端自行提交/回滚。
-                if (!this.dbInstance.getSession(getCurrentSessionId(ctx)).inTransaction()) {
-                    try (Statement beginStatement = conn.createStatement()) {
-                        beginStatement.execute("BEGIN TRANSACTION");
-                    }
-                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyOwnTransaction = true;
-                }
-
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyLastRemained.reset();
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnMapPos = copyTableDbColumnMapPos;
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnType = copyTableDbColumnType;
-                this.dbInstance.getSession(getCurrentSessionId(ctx)).copyTableDbColumnName = copyTableDbColumnName;
-                // 记录COPY数据中每行的字段数量(没有指定列的时候，就是目标表的列数量)
-                if (targetColumnMap.isEmpty()) {
-                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount = copyTableDbColumnName.size();
-                }
-                else
-                {
-                    this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount = columnsJson.size();
-                }
-
-                // 发送CopyInResponse
-                CopyInResponse copyInResponse = new CopyInResponse(this.dbInstance);
-                copyInResponse.copyColumnCount = (short) this.dbInstance.getSession(getCurrentSessionId(ctx)).copyColumnCount;
-                copyInResponse.process(ctx, request, out);
-
-                // 发送并刷新返回消息
-                PostgresMessage.writeAndFlush(ctx, CopyInResponse.class.getSimpleName(), out, this.dbInstance.logger);
-
+            // COPY ... FROM STDIN：简单查询路径。
+            // 与扩展协议（ExecuteRequest）共用 CopyProtocolHandler，避免两条路径行为分叉。
+            CopyProtocolHandler.Result copyResult = CopyProtocolHandler.beginCopyIn(this, ctx, sql);
+            if (copyResult == CopyProtocolHandler.Result.COPY_STARTED) {
+                // 已发出 CopyInResponse：本回合到此结束，后续由 CopyData/CopyDone 收尾
                 out.close();
                 break tryBlock;
-
             }
+            if (copyResult == CopyProtocolHandler.Result.REJECTED) {
+                // CopyProtocolHandler 已经发过错误与 ReadyForQuery
+                out.close();
+                break tryBlock;
+            }
+
+            // 命令标签必须基于**客户端原文**判断，而不是 SQLReplacer 改写后的 SQL。
+            // 原因：SET/SHOW 这类语句会被 SQLReplacer 改写（SET 被改写成空串、SHOW 被改写成
+            // 等价的 SELECT），改写后就再也认不出原始命令了，标签会退化成 "SELECT 0"。
+            String originalSql = sql;
 
             // 在执行之前需要做替换
             sql = SQLReplacer.replaceSQL(this.dbInstance, sql);
@@ -334,6 +148,10 @@ public class QueryRequest  extends PostgresRequest {
             // 取出上次解析的SQL，如果为空语句，则直接返回
             if (sql.isEmpty()) {
                 CommandComplete commandComplete = new CommandComplete(this.dbInstance);
+                // 空标签在协议上非法（客户端无法解析），统一回一个可解析的标签。
+                // 注意用客户端原文判断：SET/RESET 等被 SQLReplacer 改写成空串，
+                // 此时标签应当是 "SET" 而不是 "SELECT 0"。
+                commandComplete.setCommandResult(CommandTag.of(originalSql, 0, false));
                 commandComplete.process(ctx, request, out);
 
                 // 发送并刷新返回消息
@@ -451,25 +269,10 @@ public class QueryRequest  extends PostgresRequest {
             }
 
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-            if (sql.toUpperCase().startsWith("BEGIN")) {
-                commandComplete.setCommandResult("BEGIN");
-            } else if (sql.toUpperCase().startsWith("END")) {
-                commandComplete.setCommandResult("COMMIT");
-            } else if (sql.toUpperCase().startsWith("SELECT")) {
-                commandComplete.setCommandResult("SELECT " + nAffectedRows);
-            } else if (sql.toUpperCase().startsWith("INSERT")) {
-                commandComplete.setCommandResult("INSERT 0 " + nAffectedRows);
-            } else if (sql.toUpperCase().startsWith("COMMIT")) {
-                commandComplete.setCommandResult("COMMIT");
-            } else if (sql.toUpperCase().startsWith("ROLLBACK")) {
-                commandComplete.setCommandResult("ROLLBACK");
-            } else if (sql.toUpperCase().startsWith("ABORT")) {
-                commandComplete.setCommandResult("ROLLBACK");
-            }
-            else
-            {
-                commandComplete.setCommandResult("UPDATE " + nAffectedRows);
-            }
+            // 命令标签由 CommandTag 统一生成：只有 DML/查询系列带行数，
+            // DDL 与工具类命令回命令名本身。改造前这里靠字符串前缀猜，
+            // DELETE/DDL/SET/WITH..SELECT 全部被误报成 "UPDATE <n>"。
+            commandComplete.setCommandResult(CommandTag.of(originalSql, nAffectedRows, isResultSet));
             commandComplete.process(ctx, request, out);
 
             // 发送并刷新返回消息

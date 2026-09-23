@@ -31,6 +31,12 @@ public abstract class PostgresRequest {
         this.dbInstance = pDbInstance;
     }
 
+    /** 当前请求所属的数据库实例（供协议辅助类使用）。 */
+    public DBInstance getDbInstance()
+    {
+        return this.dbInstance;
+    }
+
     public String getMessage(String code, Object... contents) {
         StringBuilder content;
         String pattern;

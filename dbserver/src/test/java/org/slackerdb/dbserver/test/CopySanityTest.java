@@ -1735,8 +1735,9 @@ public class CopySanityTest {
     private static void drain(CopyCsvReader reader, List<String> out) {
         while (reader.nextRow(new CopyCsvReader.FieldSink() {
             @Override
-            public void field(int off, int len, boolean quoted) {
-                if (len == 0 && !quoted) {
+            public void field(int off, int len, boolean isNull) {
+                // isNull 由解析器按方言判定（CSV：未加引号的空字段；TEXT：等于 NULL 串的字段）
+                if (isNull) {
                     out.add("<NULL>");
                 } else {
                     out.add(new String(reader.buffer(), off, len, StandardCharsets.UTF_8));
