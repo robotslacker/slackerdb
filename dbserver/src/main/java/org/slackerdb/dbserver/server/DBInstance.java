@@ -322,7 +322,6 @@ public class DBInstance {
                     // 单次失败不能让消费线程退出，否则队列永远不会被排空
                     logger.error("[SQLHistory] Save sql history failed. Will reconnect and retry.", historyException);
                     rollbackQuietly(sqlHistoryConn);
-                    nProcessedRows = 0;
                 }
                 finally {
                     closeQuietly(historyInsertStmt);
@@ -1393,7 +1392,7 @@ public class DBInstance {
 
         // 检查是否需要执行磁盘空间检查
         if (currentTime - lastDiskCheckTime > DISK_CHECK_INTERVAL) {
-            long requiredFreeSpace = 128L * 1024 * 1024; // 128MB
+            long requiredFreeSpace = (long) 1024 * 1024 * 1024; // 1GB
             long freeSpace = OSUtil.getFreeDiskSpace(serverConfiguration.getData_Dir());
             diskSpaceValid = (freeSpace >= requiredFreeSpace);
             lastDiskCheckTime = currentTime;
@@ -1404,10 +1403,5 @@ public class DBInstance {
                         serverConfiguration.getData_Dir(), freeSpaceMB);
             }
         }
-    }
-
-    // 获取磁盘空间是否有效
-    public boolean isDiskSpaceValid() {
-        return diskSpaceValid;
     }
 }
