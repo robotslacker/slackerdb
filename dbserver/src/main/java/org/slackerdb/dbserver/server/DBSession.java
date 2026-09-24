@@ -4,6 +4,7 @@ import io.netty.channel.Channel;
 import org.duckdb.DuckDBAppender;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.dbserver.entity.ParsedStatement;
+import org.slackerdb.dbserver.entity.SQLHistoryRecord;
 import org.slackerdb.dbserver.sql.CopyDialect;
 
 import java.io.ByteArrayOutputStream;
@@ -130,6 +131,49 @@ public class DBSession {
      */
     public boolean copyAborted = false;
 
+    /**
+     * 进行中的 COPY 在 SQL 历史表里的记录 ID（{@code <= 0} 表示没有登记的 COPY）。
+     *
+     * <p>COPY 是一条横跨多个报文的语句（CopyInResponse → 若干 CopyData → CopyDone/CopyFail），
+     * 所以它的审计记录在 {@code CopyProtocolHandler.beginCopyIn} 里开，
+     * 在 {@link #closeCopySqlHistory(long, String)} 里收尾 —— 由 CopyDone / CopyFail / 会话清理调用。
+     * 三条协议路径（简单查询、扩展协议、COPY）共用同一份历史实现，保证审计口径一致。</p>
+     */
+    public volatile long copySqlHistoryId = -1;
+
+    /**
+     * 收尾进行中的 COPY 审计记录（把结果写回 SQL 历史表）。
+     *
+     * <p>幂等：正常收尾与防御性清理都会调用，只有第一次生效。</p>
+     *
+     * @param affectedRows 成功时的写入行数（失败传 0）
+     * @param errorMsg     失败原因（成功传 {@code null}）；建议带上 SQLSTATE 前缀
+     */
+    public void closeCopySqlHistory(long affectedRows, String errorMsg) {
+        long historyId = copySqlHistoryId;
+        if (historyId <= 0) {
+            return;
+        }
+        copySqlHistoryId = -1;
+        if (dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY")
+                || !dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+            return;
+        }
+        dbInstance.sqlHistoryList.offer(new SQLHistoryRecord(
+                "UPDATE",
+                historyId,
+                0,
+                0,
+                null,
+                null,
+                0,
+                null,
+                LocalDateTime.now(),
+                0,
+                affectedRows,
+                errorMsg));
+    }
+
     // Binary模式进行Copy的时候需要知道目标表结构, 包括列字段名称，列字段类型
     public List<String> copyTableDbColumnType = null;
     public List<String> copyTableDbColumnName = null;
@@ -189,6 +233,9 @@ public class DBSession {
      * 第二次调用是空操作。</p>
      */
     public void discardUncommittedCopy() {
+        // 被放弃的 COPY 也要在审计里收尾，否则那条记录会永远停在"进行中"
+        closeCopySqlHistory(0, "COPY did not complete: uncommitted data was discarded");
+
         if (copyTableAppender != null) {
             try {
                 copyTableAppender.close();
@@ -340,6 +387,9 @@ public class DBSession {
         runningStatements.clear();
         executingPreparedStatement = null;
 
+        // COPY 若没等到 CopyDone 就断开，审计记录也要收尾
+        closeCopySqlHistory(0, "COPY did not complete: session closed before CopyDone");
+
         if (copyTableAppender != null)
         {
             copyTableAppender.close();
@@ -388,6 +438,8 @@ public class DBSession {
         // 跨线程关闭语句违反 JDBC 的线程安全约定，清理交给那条线程自己的 finally。
         runningStatements.clear();
         executingPreparedStatement = null;
+        // COPY 若没等到 CopyDone 就断开，审计记录也要收尾
+        closeCopySqlHistory(0, "COPY did not complete: session aborted before CopyDone");
         if (copyTableAppender != null)
         {
             copyTableAppender.close();

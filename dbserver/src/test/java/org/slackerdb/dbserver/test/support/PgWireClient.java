@@ -142,6 +142,39 @@ public class PgWireClient implements AutoCloseable {
         writeFrame('P', body.toByteArray());
     }
 
+    /**
+     * Parse，并显式声明一个参数类型（服务端据此决定 Bind 时如何解码）。
+     *
+     * @param parameterTypeOid 参数的类型 OID（例如 23 = int4、20 = int8）
+     */
+    public void sendParse(String statementName, String sql, int parameterTypeOid) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeCString(body, statementName);
+        writeCString(body, sql);
+        writeInt16(body, 1);                       // 声明 1 个参数类型
+        writeInt32(body, parameterTypeOid);
+        writeFrame('P', body.toByteArray());
+    }
+
+    /**
+     * Bind，并带一个<b>二进制格式</b>的参数。
+     *
+     * <p>用于验证绑定阶段的类型/长度校验（例如按 int4 声明却只发 3 字节，服务端应回 22P03）。</p>
+     */
+    public void sendBindWithBinaryParam(String portalName, String statementName, byte[] payload)
+            throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeCString(body, portalName);
+        writeCString(body, statementName);
+        writeInt16(body, 1);                       // 参数格式码个数 = 1
+        writeInt16(body, 1);                       // 1 = 二进制
+        writeInt16(body, 1);                       // 参数个数 = 1
+        writeInt32(body, payload.length);
+        body.writeBytes(payload);
+        writeInt16(body, 0);                       // 结果格式码个数 = 0
+        writeFrame('B', body.toByteArray());
+    }
+
     public void sendBind(String portalName, String statementName) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeCString(body, portalName);
@@ -242,6 +275,48 @@ public class PgWireClient implements AutoCloseable {
     }
 
     // ------------------------------------------------------------------ 结果集解析
+
+    /**
+     * {@code ReadyForQuery('Z')} 里的事务状态字节：{@code 'I'}（空闲）/ {@code 'T'}（事务块中）/
+     * {@code 'E'}（事务块已被中止）。
+     */
+    public static char readyStatus(List<Frame> frames) {
+        for (int i = frames.size() - 1; i >= 0; i--) {
+            Frame frame = frames.get(i);
+            if (frame.type == 'Z' && frame.body.length > 0) {
+                return (char) (frame.body[0] & 0xFF);
+            }
+        }
+        throw new IllegalArgumentException("报文序列里没有 ReadyForQuery: " + types(frames));
+    }
+
+    /**
+     * 取第一个 {@code ErrorResponse('E')} 里某个字段的值。
+     *
+     * @param wanted 字段类型：{@code 'C'} = SQLSTATE，{@code 'M'} = 消息
+     * @return 字段值；没有 ErrorResponse、或没有该字段时返回 {@code null}
+     */
+    public static String errorField(List<Frame> frames, char wanted) {
+        for (Frame frame : frames) {
+            if (frame.type != 'E') {
+                continue;
+            }
+            int pos = 0;
+            while (pos < frame.body.length && frame.body[pos] != 0) {
+                char fieldType = (char) (frame.body[pos] & 0xFF);
+                pos++;
+                int end = pos;
+                while (end < frame.body.length && frame.body[end] != 0) {
+                    end++;
+                }
+                if (fieldType == wanted) {
+                    return new String(frame.body, pos, end - pos, StandardCharsets.UTF_8);
+                }
+                pos = end + 1;
+            }
+        }
+        return null;
+    }
 
     /**
      * {@code RowDescription('T')} 里的一列。

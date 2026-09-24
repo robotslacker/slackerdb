@@ -361,6 +361,8 @@ public class BindRequest extends PostgresRequest {
                     // 因此这里与原来的 null 语义一致。
                     ParsedStatement emptyPortal = new ParsedStatement();
                     emptyPortal.sql = "";
+                    // 透传客户端原文：审计靠它，否则历史里只剩一条空语句
+                    emptyPortal.originalSql = parsedStatement.originalSql;
                     emptyPortal.preparedStatement = null;
                     this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                             "Portal" + "-" + portalName, emptyPortal);
@@ -374,6 +376,7 @@ public class BindRequest extends PostgresRequest {
                     // 记录Bind后的PreparedStatement, 无需解析，无需绑定
                     ParsedStatement parsedBindPreparedStatement = new ParsedStatement();
                     parsedBindPreparedStatement.sql = parsedStatement.sql;
+                    parsedBindPreparedStatement.originalSql = parsedStatement.originalSql;
                     parsedBindPreparedStatement.isPlSql = true;
                     parsedBindPreparedStatement.preparedStatement = null;
                     this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
@@ -430,6 +433,7 @@ public class BindRequest extends PostgresRequest {
                     // 记录Bind后的PreparedStatement
                     ParsedStatement parsedBindPreparedStatement = new ParsedStatement();
                     parsedBindPreparedStatement.sql = executeSQL;
+                    parsedBindPreparedStatement.originalSql = parsedStatement.originalSql;
                     parsedBindPreparedStatement.preparedStatement = preparedStatement;
                     this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                             "Portal" + "-" + portalName, parsedBindPreparedStatement);
@@ -442,6 +446,11 @@ public class BindRequest extends PostgresRequest {
             PostgresMessage.writeAndFlush(ctx, BindComplete.class.getSimpleName(), out, this.dbInstance.logger);
         }
         catch (SQLException e) {
+            // 事务块内的语句失败必须让事务块进入 aborted 状态（PG 语义），
+            // 与 QueryRequest / ExecuteRequest / ParseRequest 保持一致：
+            // Bind 阶段失败的语句（例如二进制参数长度不匹配）同样中止事务块。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
             if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
                     this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
                 SQLHistoryRecord sqlHistoryRecord =

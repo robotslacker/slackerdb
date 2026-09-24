@@ -688,6 +688,12 @@ public class CopyDoneRequest extends PostgresRequest {
             }
         }
 
+        // 审计收尾：把 COPY 的最终结果写回历史表（成功记行数，失败记 SQLSTATE + 原因）。
+        // 必须放在发送 CommandComplete/ErrorResponse 之前，且在任何 discardUncommittedCopy() 之前，
+        // 否则会被那条更笼统的收尾路径抢先（closeCopySqlHistory 是幂等的）。
+        session.closeCopySqlHistory(copyFailed ? 0 : nCopiedRows,
+                copyFailed ? (errorCode + ":" + errorMessage) : null);
+
         // 发送CommandComplete —— 仅在成功时发出。
         // 协议规定后端结束 copy-in 后「要么 CommandComplete（成功），要么 ErrorResponse（失败）」，
         // 两者互斥；失败时已经（或将要在下面）发出 ErrorResponse，再补一个 C 会让客户端把失败当成功。

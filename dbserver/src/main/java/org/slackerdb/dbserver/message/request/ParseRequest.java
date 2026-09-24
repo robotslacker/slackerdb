@@ -146,6 +146,7 @@ public class ParseRequest extends PostgresRequest {
 
             ParsedStatement parsedCopyStatement = new ParsedStatement();
             parsedCopyStatement.sql = sql.trim();
+            parsedCopyStatement.originalSql = parseRequest.sql;
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                     "PreparedStatement" + "-" + preparedStmtName, parsedCopyStatement);
             return;
@@ -167,6 +168,7 @@ public class ParseRequest extends PostgresRequest {
             ParsedStatement parsedPrepareStatement = new ParsedStatement();
             // 前面三个部分可能是注释、DO，也可能是空白换行
             parsedPrepareStatement.sql = matcher.group(4).trim();
+            parsedPrepareStatement.originalSql = parseRequest.sql;
             parsedPrepareStatement.isPlSql = true;
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                     "PreparedStatement" + "-" + preparedStmtName, parsedPrepareStatement);
@@ -189,6 +191,8 @@ public class ParseRequest extends PostgresRequest {
             // 一些第三方工具用发送空语句解析来检测数据库状态
             ParsedStatement parsedPrepareStatement = new ParsedStatement();
             parsedPrepareStatement.sql = "";
+            // 改写后为空（SET/SHOW 等）：审计只能靠原文，否则历史表里只剩一条空语句
+            parsedPrepareStatement.originalSql = parseRequest.sql;
             parsedPrepareStatement.isPlSql = false;
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                     "PreparedStatement" + "-" + preparedStmtName, parsedPrepareStatement);
@@ -210,6 +214,7 @@ public class ParseRequest extends PostgresRequest {
             // 记录PreparedStatement,以及对应的参数类型
             ParsedStatement parsedPrepareStatement = new ParsedStatement();
             parsedPrepareStatement.sql = executeSQL.trim();
+            parsedPrepareStatement.originalSql = parseRequest.sql;
             parsedPrepareStatement.preparedStatement = preparedStatement;
             parsedPrepareStatement.parameterDataTypeIds = parameterDataTypeIds;
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
@@ -218,6 +223,13 @@ public class ParseRequest extends PostgresRequest {
             PostgresMessage.writeAndFlush(ctx, ParseComplete.class.getSimpleName(), out, this.dbInstance.logger);
         }
         catch (SQLException e) {
+            // 事务块内的语句失败必须让事务块进入 aborted 状态（PG 语义），
+            // 与 QueryRequest / ExecuteRequest 的处理保持一致。
+            // 改造前只有后两条路径会标记，于是"在 Parse 阶段就失败"的语句（例如表不存在 ——
+            // DuckDB 在 prepare 时就报错）不会中止事务块：ReadyForQuery 仍报 'T'，
+            // 后续语句也不会被 25P02 拒绝，而是照常执行。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
             // 清空PreparedStatement
             try {
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).clearParsedStatement(

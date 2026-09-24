@@ -281,6 +281,13 @@ public final class CopyProtocolHandler {
         dbInstance.logger.debug("[SERVER][COPY       ] COPY IN started: table=[{}] format=[{}] columns={} dialect=[{}]",
                 targetTableName, copyTableFormat, session.copyColumnCount, copyDialect.describe());
 
+        // 审计：COPY 也是一条语句，必须进历史表。
+        // 这里用语句原文登记（扩展协议路径此时 executingSQL 还是上一条语句，不能复用），
+        // 记录 ID 挂在会话上，由 CopyDone / CopyFail / 会话清理收尾。
+        session.executingSQL = sql;
+        session.executingSqlId.incrementAndGet();
+        session.copySqlHistoryId = request.insertSqlHistory(ctx);
+
         return Result.COPY_STARTED;
     }
 

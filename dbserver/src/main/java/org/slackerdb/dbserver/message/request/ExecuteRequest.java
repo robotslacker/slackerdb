@@ -55,55 +55,22 @@ public class ExecuteRequest extends PostgresRequest {
         super.decode(data);
     }
 
-    public long insertSqlHistory(ChannelHandlerContext ctx)
-    {
-        // 插入SQL执行历史
-        long sqlHistoryId = 0;
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
-            sqlHistoryId = this.dbInstance.backendSqlHistoryId.incrementAndGet();
-            SQLHistoryRecord sqlHistoryRecord =
-                    new SQLHistoryRecord(
-                            "INSERT",
-                            sqlHistoryId,
-                            ProcessHandle.current().pid(),
-                            getCurrentSessionId(ctx),
-                            this.dbInstance.getSession(getCurrentSessionId(ctx)).clientAddress,
-                            this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL,
-                            this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSqlId.get(),
-                            LocalDateTime.now(),
-                            null,
-                            0,
-                            0,
-                            null
-                    );
-            this.dbInstance.sqlHistoryList.offer(sqlHistoryRecord);
-        }
-        return sqlHistoryId;
-    }
-
-    public void updateSqlHistory(long sqlHistoryId, int sqlCode, long affectedRows, String errorMsg)
-    {
-        // 更新SQL执行历史
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
-            SQLHistoryRecord sqlHistoryRecord =
-                    new SQLHistoryRecord(
-                            "UPDATE",
-                            sqlHistoryId,
-                            0,
-                            0,
-                            null,
-                            null,
-                            0,
-                            null,
-                            LocalDateTime.now(),
-                            sqlCode,
-                            affectedRows,
-                            errorMsg
-                    );
-            this.dbInstance.sqlHistoryList.offer(sqlHistoryRecord);
-        }
+    /**
+     * 为"改写后 SQL 为空"或"被拒绝执行"的语句登记审计。
+     *
+     * <p>这两类分支拿不到改写后的 SQL 文本（空语句的 {@code parsedStatement.sql} 是空串），
+     * 因此回退到 Parse 阶段保存的<b>客户端原文</b> —— 审计必须能看出客户端到底发了什么。</p>
+     *
+     * @return 历史记录 ID（调用方用 {@link #updateSqlHistory} 收尾）
+     */
+    private long openAuditForRewrittenStatement(ChannelHandlerContext ctx, ParsedStatement parsedStatement) {
+        String originalSql = (parsedStatement.originalSql != null && !parsedStatement.originalSql.isEmpty())
+                ? parsedStatement.originalSql
+                : parsedStatement.sql;
+        DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
+        session.executingSQL = originalSql == null ? "" : originalSql;
+        session.executingSqlId.incrementAndGet();
+        return insertSqlHistory(ctx);
     }
 
     @Override
@@ -232,6 +199,11 @@ public class ExecuteRequest extends PostgresRequest {
             // 取出上次解析的SQL，如果为空语句，则直接返回
             String executeSQL = this.dbInstance.getSession(getCurrentSessionId(ctx)).getParsedStatement("Portal" + "-" + portalName).sql;
             if (executeSQL.isEmpty()) {
+                // 空语句（客户端发的空串，或被 SQLReplacer 改写掉的 SET/SHOW）也要进审计。
+                // 改写后的 SQL 是空串，所以要用 Parse 时留下的客户端原文，否则审计里什么都看不到。
+                long historyId = openAuditForRewrittenStatement(ctx, parsedStatement);
+                updateSqlHistory(historyId, 0, 0, null);
+
                 CommandComplete commandComplete = new CommandComplete(this.dbInstance);
                 commandComplete.process(ctx, request, out);
 
@@ -246,6 +218,11 @@ public class ExecuteRequest extends PostgresRequest {
             DBSession executeSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
             if (executeSession.getTransactionState() == DBSession.TransactionState.FAILED
                     && !QueryRequest.isTransactionEndStatement(executeSQL)) {
+                // 被拒绝的语句同样要进审计（客户端确实发过，只是没执行）
+                long historyId = openAuditForRewrittenStatement(ctx, parsedStatement);
+                updateSqlHistory(historyId, 0, 0,
+                        "25P02: current transaction is aborted, commands ignored until end of transaction block");
+
                 ErrorResponse failedTxError = new ErrorResponse(this.dbInstance);
                 failedTxError.setErrorResponse("25P02",
                         "current transaction is aborted, commands ignored until end of transaction block");

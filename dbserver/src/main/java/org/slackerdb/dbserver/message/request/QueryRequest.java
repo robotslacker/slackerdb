@@ -101,6 +101,10 @@ public class QueryRequest  extends PostgresRequest {
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
+        // 本次语句在 SQL 历史表里的记录 ID：-1 = 还没登记。
+        // 声明在 try 之外，这样异常分支也能把它收尾（否则失败的语句会永远停在"进行中"）。
+        long sqlHistoryId = -1;
+
         tryBlock:
         try {
             // COPY ... FROM STDIN：简单查询路径。
@@ -131,6 +135,11 @@ public class QueryRequest  extends PostgresRequest {
             DBSession currentSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
             if (currentSession.getTransactionState() == DBSession.TransactionState.FAILED
                     && !isTransactionEndStatement(sql)) {
+                // 被拒绝的语句同样要进审计：客户端确实发过这条语句，只是没执行
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0,
+                        "25P02: current transaction is aborted, commands ignored until end of transaction block");
+
                 ErrorResponse failedTxError = new ErrorResponse(this.dbInstance);
                 failedTxError.setErrorResponse("25P02",
                         "current transaction is aborted, commands ignored until end of transaction block");
@@ -148,6 +157,11 @@ public class QueryRequest  extends PostgresRequest {
 
             // 取出上次解析的SQL，如果为空语句，则直接返回
             if (sql.isEmpty()) {
+                // 空语句（客户端发的空串，或被 SQLReplacer 改写掉的 SET/SHOW）也要进审计：
+                // 审计记录的是**客户端原文**，所以这里仍然能看出到底发了什么。
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0, null);
+
                 CommandComplete commandComplete = new CommandComplete(this.dbInstance);
                 // 空标签在协议上非法（客户端无法解析），统一回一个可解析的标签。
                 // 注意用客户端原文判断：SET/RESET 等被 SQLReplacer 改写成空串，
@@ -173,6 +187,11 @@ public class QueryRequest  extends PostgresRequest {
             // 理解为简单查询
             long nAffectedRows = 0;
             DBSession simpleQuerySession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            // 每条简单查询都算一个新语句：SqlId 递增后，历史记录才能唯一标识这次执行
+            simpleQuerySession.executingSqlId.incrementAndGet();
+            // 先登记再 prepare/execute：prepare 阶段就可能失败（语法错误），
+            // 登记放在前面才能保证"失败的语句也进历史"，并且会被 catch 分支收尾。
+            sqlHistoryId = insertSqlHistory(ctx);
             PreparedStatement preparedStatement =
                     simpleQuerySession.dbConnection.prepareStatement(sql);
             // 登记"正在执行"的句柄，让 CancelRequest / KILL SESSION 能真正取消简单查询。
@@ -269,6 +288,9 @@ public class QueryRequest  extends PostgresRequest {
                 querySession.endTransaction();
             }
 
+            // 语句执行完毕（成功），用最终行数收尾审计
+            updateSqlHistory(sqlHistoryId, 0, nAffectedRows, null);
+
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
             // 命令标签由 CommandTag 统一生成：只有 DML/查询系列带行数，
             // DDL 与工具类命令回命令名本身。改造前这里靠字符串前缀猜，
@@ -289,6 +311,12 @@ public class QueryRequest  extends PostgresRequest {
             // 事务块中的语句失败 → 事务进入 aborted 状态，ReadyForQuery 之后要回 'E'（BUG-15）。
             // 自动提交模式下（不在事务块中）标记是空操作。
             this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
+            // 失败的语句同样要收尾审计（sqlHistoryId == -1 表示异常发生在登记之前）
+            if (sqlHistoryId != -1) {
+                updateSqlHistory(sqlHistoryId, se.getErrorCode(), 0,
+                        SqlStateMapper.fromException(se) + ":" + se.getMessage());
+            }
 
             StackTraceElement[] stackTrace = se.getStackTrace();
 
