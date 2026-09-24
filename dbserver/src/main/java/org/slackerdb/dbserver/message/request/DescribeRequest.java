@@ -24,18 +24,6 @@ import java.nio.charset.StandardCharsets;
  *   <li>{@code 'S'} → {@code ParameterDescription('t')} + RowDescription('T') / NoData('n')</li>
  *   <li>{@code 'P'} → RowDescription('T') / NoData('n')</li>
  * </ul>
- *
- * <p><b>改造前</b>这里只置了一个 {@code hasDescribeRequest} 标记，把应答推迟到 Execute，
- * 并且从不发送 ParameterDescription。于是"只 Describe 不 Execute"（协议合法）的客户端
- * 永远等不到回应，驱动也拿不到参数类型。现在由 {@link DescribeHandler} 立即应答。</p>
- *
- * <p><b>名称字段的结尾 0 必须吃掉</b>：PG 的 {@code String} 是 NUL 结尾的，
- * pgjdbc 发 Describe 时会显式写出这个 0（{@code pgStream.sendChar(0)}）。
- * 改造前 {@code decode} 把整段报文体当成 {@code "'S'/'P' + 名称"}，
- * 于是真实驱动下的门户名变成 {@code "C_1\0"}，按 {@code "Portal-C_1\0"} 查不到门户
- * （Parse/Bind 存的是 {@code "Portal-C_1"}），Describe 只能回 NoData；
- * 驱动收到 DataRow 却没有字段结构，抛
- * {@code IllegalStateException: Received resultset tuples, but no field structure for them}。</p>
  */
 public class DescribeRequest extends PostgresRequest {
 

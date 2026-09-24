@@ -18,12 +18,6 @@ import java.io.IOException;
  *   Int32[N] 每个参数的 PG 类型 OID
  * </pre>
  *
- * <p>协议要求：{@code Describe('S')} 必须先回本报文，再回 RowDescription/NoData。
- * 驱动的 {@code getParameterMetaData()} 与参数绑定类型推断都依赖它
- * （见 {@code dbdriver/.../QueryExecutorImpl.java:2190-2218}：收到 't' 后用其中的 OID
- * 去 {@code params.setResolvedType(i, typeOid)}）。</p>
- *
- * <p>改造前服务端从不发送该报文（全仓没有对应类），导致驱动拿不到参数类型。</p>
  */
 public class ParameterDescription extends PostgresMessage {
 

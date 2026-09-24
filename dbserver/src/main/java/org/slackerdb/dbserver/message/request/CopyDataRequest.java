@@ -23,8 +23,7 @@ import java.time.LocalDateTime;
  * 真正的解析发生在 CopyDone。因此必须有一个硬上限（{@link CopyProtocolHandler#maxPayloadBytes}，
  * 2 GiB），超过就<b>立刻判定本次 COPY 失败</b>：丢弃已缓冲数据、回滚服务端自开的 COPY 事务、
  * 回 ErrorResponse + ReadyForQuery，而不是让 JVM 去分配一个注定失败的数组
- * （实测 {@code OutOfMemoryError: Requested array size exceeds VM limit} 会一路逃逸到 Netty，
- * 客户端拿不到错误、会话也一起废掉）。</p>
+ * </p>
  *
  * <p>失败之后的 CopyData 按 PG 的"报错后丢弃到同步点"语义一律忽略 —— 既不再占内存，
  * 也不会被当成下一次 COPY 的数据。</p>

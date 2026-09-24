@@ -21,19 +21,6 @@ import java.nio.charset.StandardCharsets;
  *   String  客户端给出的失败原因（CString）
  * </pre>
  *
- * <p><b>为什么必须有这个类</b>：改造前 'f' 落进解码器的 {@code default} 分支，只记一条
- * "Unknown message type" 日志 —— <b>既不回应答也不关闭连接</b>。而客户端（含本仓库的驱动，
- * 见 {@code dbdriver/.../QueryExecutorImpl.java:1027-1057}）在 COPY IN 期间放弃时正是发 'f'，
- * 然后等待一个 ErrorResponse，于是只能挂到空闲超时（默认 600s）。</p>
- *
- * <p><b>收尾要点</b>：</p>
- * <ol>
- *   <li>必须先 {@link DBSession#discardUncommittedCopy()} 丢弃已写入的部分 ——
- *       失败的 COPY 必须整体不生效（复用既有实现，它已区分"客户端事务"与"服务端自开事务"）；</li>
- *   <li>回 {@code ErrorResponse}（SQLSTATE 57014，与 PostgreSQL 处理 CopyFail 的做法一致）；</li>
- *   <li><b>不回 ReadyForQuery</b>：客户端随后会发 Sync，由 {@code SyncRequest} 回一个 Z。
- *       这里若多回一个 Z，驱动的 {@code skipMessage()} 会把真正的 Z 吃掉，导致协议错位。</li>
- * </ol>
  */
 public class CopyFailRequest extends PostgresRequest {
     /** 客户端给出的失败原因（可能为空串）。 */

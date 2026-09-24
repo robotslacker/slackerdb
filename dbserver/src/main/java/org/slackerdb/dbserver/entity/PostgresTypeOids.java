@@ -56,8 +56,6 @@ public class PostgresTypeOids {
 
         postgresTypeAndOid.put("VARCHAR", 1043);
 
-        // 二进制参数/结果需要认得这些类型（改造前 BYTEA/TEXT/JSON/JSONB 都不在表里，
-        // 于是 BindRequest 连"这是哪种类型"都翻译不出来，只能走 default 静默丢参数）
         postgresTypeAndOid.put("BYTEA", 17);
         postgresTypeAndOid.put("BLOB", 17);
         postgresTypeAndOid.put("TEXT", 25);
@@ -137,8 +135,6 @@ public class PostgresTypeOids {
      *
      * <p>RowDescription 的 {@code typeSize} 就是这个值；<b>不在表里的类型一律按变长处理（-1）</b>
      * —— text/varchar/numeric/bytea/json/bit/数组/复合类型在 PG 里都是变长。
-     * 改造前 {@code RowEncoder} 对所有类型都填 {@code (short) 2147483647}（线上即 0xFFFF/-1），
-     * 变长类型碰巧对了，定长类型（bool/int2/int4/int8/float/date/time/uuid…）全错。</p>
      */
     private static final Map<Integer, Short> postgresOidAndTypeSize = new HashMap<>();
 
