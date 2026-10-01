@@ -32,12 +32,29 @@ public class PostgresTypeOids {
 
         postgresTypeAndOid.put("BOOLEAN", 16);
 
-        postgresTypeAndOid.put("BIT", 1563);
+        // PG 的 bit(1560) 是变长类型（varbit 系列），typlen = -1。
+        // 此前写的是 1563（= PG 的 _varbit，**数组** OID）：客户端按数组解析，
+        // getColumnTypeName 得到 "_varbit"、getObject 得到 PgArray，与 BIT 语义不符。
+        postgresTypeAndOid.put("BIT", 1560);
 
         postgresTypeAndOid.put("DATE", 1082);
 
         postgresTypeAndOid.put("DECIMAL", 1700);
 
+        // INTERVAL 声明成 PG 的 interval(1186)，值按文本发（RowEncoder 把它算作 T_VARCHAR）。
+        //
+        // 这里曾经降级成 1043，因为客户端拿这个 OID 时 getPGType(1186) 返回 null，
+        // 在 PgResultSet.initSqlType() 的 castNonNull 上直接抛，整列连 getColumnTypeName() 都不可用。
+        // 根因不在这个 OID，而在服务端 fake catalog：客户端"按 OID 取类型名"的兜底查询
+        //   SELECT ... FROM pg_type t JOIN pg_namespace n ON t.typnamespace = n.oid WHERE t.oid = ?
+        // 打不通。而且这不是某一种客户端的问题 —— 官方 pgjdbc 42.7.2 与本项目 dbdriver 的
+        // 内置类型表里都没有 interval，两边都走这条兜底查询，所以"只给某一个客户端补内置类型"
+        // 解决不了（会救了一个、漏了标准驱动）。
+        // 现在修在服务端（SlackerCatalog 的 pg_namespace 以 pg_type.typnamespace 为准），
+        // 声明回真实类型：两个驱动各自拿到 PGInterval，其它 PG 客户端也不再被降级。
+        //
+        // 硬规则（新增类型映射时必须遵守）：服务端声明的 OID 必须能被客户端解析 ——
+        // 要么在客户端内置类型表里，要么 fake catalog 的兜底查询查得到。
         postgresTypeAndOid.put("INTERVAL", 1186);
 
         postgresTypeAndOid.put("FLOAT", 700);
@@ -82,6 +99,12 @@ public class PostgresTypeOids {
 
         postgresOidAndType.put(1082, "DATE");
 
+        // 入参方向：客户端显式声明这些 OID 时仍按对应类型解码。
+        // 1560 = bit、1562 = varbit、1563 = _varbit（本服务端曾用它声明 BIT，旧客户端还会发）：
+        // 三者在 PG 里的二进制载荷格式相同（int4 位长 + 字节），统一按位串解码。
+        // 1186 = interval：列与入参两个方向都是 interval（客户端已登记该 OID）。
+        postgresOidAndType.put(1560, "BIT");
+        postgresOidAndType.put(1562, "BIT");
         postgresOidAndType.put(1563, "BIT");
 
         postgresOidAndType.put(1700, "DECIMAL");

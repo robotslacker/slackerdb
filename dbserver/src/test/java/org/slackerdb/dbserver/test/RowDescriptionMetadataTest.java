@@ -6,10 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.jdbc.util.PGInterval;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -70,6 +70,8 @@ public class RowDescriptionMetadataTest {
                     + " c_iv INTERVAL, c_uuid UUID,"
                     + " c_varchar VARCHAR, c_text VARCHAR,"
                     + " c_blob BLOB, c_bit BIT, c_json JSON)");
+            st.execute("CREATE OR REPLACE TABLE rd_readable(iv INTERVAL, b BIT)");
+            st.execute("INSERT INTO rd_readable VALUES (INTERVAL '1 day 02:03:04', '1010'::BIT)");
         }
     }
 
@@ -96,17 +98,19 @@ public class RowDescriptionMetadataTest {
         EXPECTED.put("c_f8", new Object[]{701, (short) 8, -1});
         // numeric 是变长类型；typmod = ((p << 16) | s) + 4
         EXPECTED.put("c_dec", new Object[]{1700, VAR, ((18 << 16) | 4) + 4});
-        EXPECTED.put("c_dec38", new Object[]{1700, VAR, ((38 << 16) | 0) + 4});
+        EXPECTED.put("c_dec38", new Object[]{1700, VAR, ((38 << 16)) + 4});
         EXPECTED.put("c_date", new Object[]{1082, (short) 4, -1});
         EXPECTED.put("c_time", new Object[]{1083, (short) 8, -1});
         EXPECTED.put("c_ts", new Object[]{1114, (short) 8, -1});
         EXPECTED.put("c_tstz", new Object[]{1184, (short) 8, -1});
+        // INTERVAL 声明成 PG 的 interval(1186)，typlen = 16（定长）
         EXPECTED.put("c_iv", new Object[]{1186, (short) 16, -1});
         EXPECTED.put("c_uuid", new Object[]{2950, (short) 16, -1});
         EXPECTED.put("c_varchar", new Object[]{1043, VAR, -1});
         EXPECTED.put("c_text", new Object[]{1043, VAR, -1});
         EXPECTED.put("c_blob", new Object[]{17, VAR, -1});
-        EXPECTED.put("c_bit", new Object[]{1563, VAR, -1});
+        // BIT 声明成 PG 的 bit(1560)：此前写 1563（= _varbit，数组 OID）会被客户端当数组读
+        EXPECTED.put("c_bit", new Object[]{1560, VAR, -1});
         EXPECTED.put("c_json", new Object[]{114, VAR, -1});
     }
 
@@ -196,6 +200,86 @@ public class RowDescriptionMetadataTest {
             assert md.getPrecision(3) > 1000
                     : "VARCHAR（无声明长度）的 precision 应是 pgjdbc 的未知长度哨兵，实际 "
                     + md.getPrecision(3);
+        }
+    }
+
+    // ================================================================
+    // 三、INTERVAL / BIT 必须能被客户端正常读出
+    // ================================================================
+
+    /**
+     * 读路径契约（<b>标准 PG 驱动</b>）：客户端完全可能是官方 pgjdbc —— 它的内置类型表里同样
+     * 没有 interval，所以它和 dbdriver 一样依赖服务端 fake catalog 的"按 OID 取类型名"兜底查询。
+     * 这正是"只给某一个驱动补内置类型"救不了标准驱动、必须修服务端的原因。
+     */
+    @Test
+    void intervalAndBitColumnsAreReadable() throws Exception {
+        try (Connection conn = connect()) {
+            assertIntervalAndBitReadable(conn, "标准 pgjdbc", org.postgresql.util.PGInterval.class);
+        }
+    }
+
+    /** 同一契约对项目自带的 dbdriver 也必须成立（它走的是同一个 fake catalog）。 */
+    @Test
+    void intervalIsReadableThroughProjectDriverToo() throws Exception {
+        try (Connection conn = DriverManager.getConnection(
+                "jdbc:slackerdb://127.0.0.1:" + dbPort + "/rowdesc", "", "")) {
+            assertIntervalAndBitReadable(conn, "dbdriver", PGInterval.class);
+        }
+    }
+
+    /**
+     * INTERVAL 与 BIT 两列的读契约：元数据类型名、{@code java.sql.Types}、值（文本 + 解析后的对象）都要对。
+     *
+     * <p>历史缺陷：INTERVAL 声明 1186 时，两个驱动的内置类型表里都没有 interval，
+     * 而兜底查询（{@code pg_type JOIN pg_namespace}）在服务端返回 0 行 →
+     * {@code getPGType(1186)} 为 null → {@code initSqlType} 的 {@code castNonNull} 直接抛，
+     * 整列连 {@code getColumnTypeName()} 都不可用；BIT 曾经声明成 1563（{@code _varbit} 数组 OID），
+     * 客户端按数组解析。</p>
+     *
+     * @param expectedIntervalClass 该驱动自己的 {@code PGInterval} 实现（官方驱动与 dbdriver 各有一份）
+     */
+    private void assertIntervalAndBitReadable(Connection conn, String clientName,
+                                              Class<?> expectedIntervalClass) throws Exception {
+        String expectedInterval;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT CAST(INTERVAL '1 day 02:03:04' AS VARCHAR)")) {
+            rs.next();
+            expectedInterval = rs.getString(1);
+        }
+
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT iv, b FROM rd_readable")) {
+            ResultSetMetaData md = rs.getMetaData();
+            assert "interval".equals(md.getColumnTypeName(1))
+                    : "[" + clientName + "] INTERVAL 列应按 interval 交付，实际 " + md.getColumnTypeName(1);
+            assert md.getColumnType(1) == java.sql.Types.OTHER
+                    : "[" + clientName + "] INTERVAL 列的 java.sql.Types 应为 OTHER，实际 " + md.getColumnType(1);
+            assert "bit".equals(md.getColumnTypeName(2))
+                    : "[" + clientName + "] BIT 列应按 bit 交付，实际 " + md.getColumnTypeName(2);
+            assert md.getColumnType(2) == java.sql.Types.BIT
+                    : "[" + clientName + "] BIT 列的 java.sql.Types 应为 BIT，实际 " + md.getColumnType(2);
+
+            assert rs.next() : "[" + clientName + "] 应当查到一行";
+            assert expectedInterval.equals(rs.getString(1))
+                    : "[" + clientName + "] INTERVAL 读回应为 " + expectedInterval
+                    + "，实际 " + rs.getString(1);
+            Object interval = rs.getObject(1);
+            assert expectedIntervalClass.isInstance(interval)
+                    : "[" + clientName + "] INTERVAL 的 getObject 应为 " + expectedIntervalClass.getName()
+                    + "，实际 " + (interval == null ? "null" : interval.getClass().getName());
+            // 不只是"拿到了对象"：值也必须真的解析对了（两个驱动各有自己的 PGInterval，用反射取字段）
+            assert 1 == (int) interval.getClass().getMethod("getDays").invoke(interval)
+                    && 2 == (int) interval.getClass().getMethod("getHours").invoke(interval)
+                    && 3 == (int) interval.getClass().getMethod("getMinutes").invoke(interval)
+                    && 4.0 == (double) interval.getClass().getMethod("getSeconds").invoke(interval)
+                    : "[" + clientName + "] PGInterval 应从 '" + expectedInterval
+                    + "' 解析出 1 day 02:03:04";
+            assert "1010".equals(rs.getString(2))
+                    : "[" + clientName + "] BIT 读回应为 1010，实际 " + rs.getString(2);
+            // 关键回归点：BIT 不能再被当成数组交付
+            assert !(rs.getObject(2) instanceof java.sql.Array)
+                    : "[" + clientName + "] BIT 的 getObject 不应是 java.sql.Array（1563 是 _varbit 数组 OID）";
         }
     }
 

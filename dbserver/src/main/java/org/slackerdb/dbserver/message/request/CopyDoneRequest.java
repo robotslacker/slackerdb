@@ -13,12 +13,12 @@ import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.CopyCsvReader;
 import org.slackerdb.dbserver.sql.CopyDialect;
+import org.slackerdb.dbserver.sql.CopyValueWriters;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -26,30 +26,28 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 public class CopyDoneRequest extends PostgresRequest {
-    // 列类型编码：在进入逐行/逐单元格循环之前，把列类型名称解析成整数编码，
-    // 避免在内层循环中对每个单元格重复做多次字符串比较。
+
+    // ================= BINARY COPY 专用的列类型编码 =================
+    // 只服务 PG 二进制载荷的解码（与 CSV 的文本解析是两套东西）。
+    // CSV 路径按 DuckDB 类型名构造 CopyValueWriters.ColumnWriter，不再用这些编码。
     private static final int TYPE_UNSUPPORTED = 0;
-    private static final int TYPE_SMALLINT    = 1;
-    private static final int TYPE_INTEGER     = 2;
-    private static final int TYPE_BIGINT      = 3;
-    private static final int TYPE_VARCHAR     = 4;
-    private static final int TYPE_FLOAT       = 5;
-    private static final int TYPE_DOUBLE      = 6;
-    private static final int TYPE_DECIMAL     = 7;
-    private static final int TYPE_TIMESTAMP   = 8;
-    private static final int TYPE_BOOLEAN     = 9;
+    private static final int TYPE_SMALLINT = 1;
+    private static final int TYPE_INTEGER = 2;
+    private static final int TYPE_BIGINT = 3;
+    private static final int TYPE_VARCHAR = 4;
+    private static final int TYPE_FLOAT = 5;
+    private static final int TYPE_DOUBLE = 6;
+    private static final int TYPE_DECIMAL = 7;
+    private static final int TYPE_TIMESTAMP = 8;
+    private static final int TYPE_BOOLEAN = 9;
 
-    // CSV COPY 的时间戳格式。原来是每个单元格 new 一次（与已修的 H2 同类问题），这里提为常量。
-    private static final DateTimeFormatter COPY_TIMESTAMP_FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
-    /** 把列类型名称解析为类型编码，未支持的类型返回 {@link #TYPE_UNSUPPORTED}。 */
-    private static int columnTypeCode(String columnType)
-    {
+    /**
+     * 把列类型名称解析为 PG 二进制载荷解码用的类型编码，未支持的类型返回 {@link #TYPE_UNSUPPORTED}。
+     */
+    private static int columnTypeCode(String columnType) {
         if ("SMALLINT".equals(columnType)) {
             return TYPE_SMALLINT;
         }
@@ -79,32 +77,32 @@ public class CopyDoneRequest extends PostgresRequest {
         }
         return TYPE_UNSUPPORTED;
     }
-
     /** 列数不符时用于立即停止解析（不是错误，由调用方统一报错）。 */
     private static final class StopParsing extends RuntimeException {
         StopParsing() {
+            // 控制流异常：关掉栈回溯的开销（列数不符时每行都会走到这里）
             super(null, null, false, false);
         }
     }
 
     /**
-     * 把 {@link CopyCsvReader} 产出的字段视图逐行写入 {@link DuckDBAppender}。
+     * 把 {@link CopyCsvReader} 产出的字段视图逐行写进 {@link DuckDBAppender}。
      *
-     * <p>字段视图是"指向解析缓冲的 (off,len)"，因此本类不做任何复制；只有文本列需要
-     * {@code new String(...)}（Appender 只接受 String），数值列直接从字节解析。</p>
+     * <p>字段视图是"指向解析缓冲的 (off,len)"，因此这里不做无谓的复制：每个列的写入器
+     * （{@link CopyValueWriters.ColumnWriter}，按 DuckDB 列类型名构造一次）自己决定怎么解析。</p>
      *
      * <p>NULL 由解析器按方言判定后通过 {@code isNull} 传入：CSV 是"未加引号的空字段"
      * （或未加引号且等于 NULL 串的字段），TEXT 是"等于 NULL 串的字段"（默认 {@code \N}）。
      * 因此这里不再自行推导，避免两处对 NULL 的理解漂移。</p>
      *
-     * <p>{@code HEADER} 选项要求跳过第一条记录（表头）：表头不写入 Appender，
+     * <p>{@code HEADER} 选项要求跳过第一条记录（表头）：表头不写库，
      * 也不计入 {@code COPY n} 的行数。</p>
      */
     private static final class CopyRowSink implements CopyCsvReader.FieldSink {
         private final CopyCsvReader reader;
         private final DuckDBAppender appender;
+        private final CopyValueWriters.ColumnWriter[] columnWriters;
         private final int[] columnMapPos;      // 表列 i -> COPY 数据中的列号，-1 表示该列不在 COPY 列表里
-        private final int[] columnTypeCodes;
         private final int expectedColumnCount;
 
         private int[] offsets = new int[8];
@@ -121,15 +119,16 @@ public class CopyDoneRequest extends PostgresRequest {
         int mismatchActualCount = -1;
         String mismatchRowText = null;
 
-        CopyRowSink(CopyCsvReader reader, DuckDBAppender appender, List<Integer> columnMapPos,
-                    int[] columnTypeCodes, int expectedColumnCount, int headerRowsToSkip) {
+        CopyRowSink(CopyCsvReader reader, DuckDBAppender appender,
+                    CopyValueWriters.ColumnWriter[] columnWriters, List<Integer> columnMapPos,
+                    int expectedColumnCount, int headerRowsToSkip) {
             this.reader = reader;
             this.appender = appender;
+            this.columnWriters = columnWriters;
             this.columnMapPos = new int[columnMapPos.size()];
             for (int i = 0; i < columnMapPos.size(); i++) {
                 this.columnMapPos[i] = columnMapPos.get(i);
             }
-            this.columnTypeCodes = columnTypeCodes;
             this.expectedColumnCount = expectedColumnCount;
             this.headerRowsToSkip = headerRowsToSkip;
         }
@@ -173,7 +172,7 @@ public class CopyDoneRequest extends PostgresRequest {
                         appender.appendNull();
                         continue;
                     }
-                    appendValue(columnTypeCodes[i], offsets[nPos], lengths[nPos]);
+                    columnWriters[i].write(appender, reader.buffer(), offsets[nPos], lengths[nPos]);
                 }
                 appender.endRow();
                 writtenRows++;
@@ -183,33 +182,6 @@ public class CopyDoneRequest extends PostgresRequest {
             } finally {
                 fieldCount = 0;
             }
-        }
-
-        /** 直接从字节区间取值写入 Appender（数值不经过中间 String）。 */
-        private void appendValue(int typeCode, int off, int len) throws SQLException {
-            byte[] buf = reader.buffer();
-            switch (typeCode) {
-                case TYPE_SMALLINT -> appender.append(CopyCsvReader.parseShort(buf, off, len));
-                case TYPE_INTEGER -> appender.append(CopyCsvReader.parseInt(buf, off, len));
-                case TYPE_BIGINT -> appender.append(CopyCsvReader.parseLong(buf, off, len));
-                case TYPE_VARCHAR ->
-                        appender.append(new String(buf, off, len, StandardCharsets.UTF_8));
-                case TYPE_FLOAT ->
-                        appender.append(Float.parseFloat(text(buf, off, len)));
-                case TYPE_DOUBLE ->
-                        appender.append(Double.parseDouble(text(buf, off, len)));
-                case TYPE_DECIMAL ->
-                        appender.append(new BigDecimal(text(buf, off, len)));
-                case TYPE_TIMESTAMP ->
-                        appender.append(LocalDateTime.parse(text(buf, off, len), COPY_TIMESTAMP_FORMATTER));
-                case TYPE_BOOLEAN ->
-                        appender.append(Boolean.parseBoolean(text(buf, off, len)));
-                default -> throw new IllegalStateException("unsupported column type code " + typeCode);
-            }
-        }
-
-        private static String text(byte[] buf, int off, int len) {
-            return new String(buf, off, len, StandardCharsets.US_ASCII);
         }
 
         /** 用于列数不符时的错误信息（把该行各字段拼出来）。 */
@@ -402,32 +374,29 @@ public class CopyDoneRequest extends PostgresRequest {
                     List<Integer> copyTableDbColumnMapPos = session.copyTableDbColumnMapPos;
                     // COPY数据中每行的字段数量应该和COPY语句中指定的列数量保持一致
                     int expectedColumnCount = session.copyColumnCount;
-                    // 每一列的列类型只解析一次，逐单元格循环里不再查询会话、不再做字符串比较
+                    // 每个表列一个写入器：按 DuckDB 列类型名构造一次，逐行复用。
+                    // 块 Appender 不做隐式转换，文本 -> Java 值的解析全部由写入器负责。
                     List<String> copyTableDbColumnType = session.copyTableDbColumnType;
                     int mappedColumnCount = copyTableDbColumnMapPos.size();
-                    int[] columnTypeCodes = new int[mappedColumnCount];
+                    CopyValueWriters.ColumnWriter[] columnWriters =
+                            new CopyValueWriters.ColumnWriter[mappedColumnCount];
                     for (int i = 0; i < mappedColumnCount; i++) {
-                        int nPos = copyTableDbColumnMapPos.get(i);
-                        if (nPos != -1) {
-                            // 循环变量 i 是"该列在表中的位置"，所以类型按 i 取值；
-                            // 取值时用 nPos 去 COPY 的数据里找对应的那一列。
-                            String columnType = copyTableDbColumnType.get(i);
-                            int typeCode = columnTypeCode(columnType);
-                            if (typeCode == TYPE_UNSUPPORTED) {
-                                // 快速失败：不支持的列类型在任何数据到达之前就报错，
-                                // 而不是解析到第 N 行该列时才失败（此时 Appender 已写入部分行）。
-                                sendErrorAndReady(ctx, request, out, "0A000",
-                                        formatName + " Format error (column type not support) . " + columnType);
+                        if (copyTableDbColumnMapPos.get(i) != -1) {
+                            try {
+                                columnWriters[i] = CopyValueWriters.writer(copyTableDbColumnType.get(i));
+                            }
+                            catch (SQLException unsupportedType) {
+                                // 类型名识别不了（例如需要扩展的类型）：在任何数据写入之前快速失败
+                                sendErrorAndReady(ctx, request, out, "0A000", unsupportedType.getMessage());
                                 return;
                             }
-                            columnTypeCodes[i] = typeCode;
                         }
                     }
 
                     CopyCsvReader reader = new CopyCsvReader(payload, payload.length, dialect);
                     reader.markEof();
-                    CopyRowSink sink = new CopyRowSink(reader, duckDBAppender, copyTableDbColumnMapPos,
-                            columnTypeCodes, expectedColumnCount, dialect.header ? 1 : 0);
+                    CopyRowSink sink = new CopyRowSink(reader, duckDBAppender, columnWriters,
+                            copyTableDbColumnMapPos, expectedColumnCount, dialect.header ? 1 : 0);
                     try {
                         while (reader.nextRow(sink)) {
                             // 行数由 sink 统计：HEADER 跳过的表头不计入
@@ -455,6 +424,7 @@ public class CopyDoneRequest extends PostgresRequest {
                     }
                 } // TEXT / CSV
                 else if (session.copyTableFormat.equalsIgnoreCase("BINARY")) {
+                    // BINARY 通道按 PG 二进制逐类型解码（与 CSV 的文本解析是两回事，见 columnTypeCode）
                     List<Object[]> data = PostgresSQLUtil.convertPGByteToRow(session.copyLastRemained.toByteArray());
                     session.copyLastRemained.reset();
                     DuckDBAppender duckDBAppender = session.copyTableAppender;

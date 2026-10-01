@@ -151,7 +151,7 @@ public final class CopyProtocolHandler {
             }
         }
 
-        String copyTableFormat = null;
+        String copyTableFormat;
         JSONObject copyOptions = parseObject.getJSONObject("options");
         // 选项 → 实际解析参数（默认格式 text、单字符校验、组合校验都在 CopyDialect 里）。
         // 改造前这里只比 FORMAT 一个键，导致 `FORMAT 'csv'`（带引号）、
@@ -235,6 +235,19 @@ public final class CopyProtocolHandler {
             }
         }
 
+        // ============ 列类型检查：块 Appender 建不起来的类型提前明确拒绝 ============
+        // DuckDBAppender 是按"表的物理列类型"校验的：BIT/INTERVAL/TIME_NS/BIGNUM/VARIANT
+        // 这几类列只要出现在目标表里，连 createAppender() 都会失败（unsupported C API type），
+        // 所以必须按整表检查 —— 哪怕本次 COPY 根本不写那一列。
+        for (int i = 0; i < copyTableDbColumnType.size(); i++) {
+            String columnType = copyTableDbColumnType.get(i);
+            if (CopyColumnTypes.isAppenderUnsupported(columnType)) {
+                sendErrorAndReady(request, ctx, out, "0A000",
+                        CopyColumnTypes.unsupportedMessage(copyTableDbColumnName.get(i), columnType));
+                return Result.REJECTED;
+            }
+        }
+
         session.copyTableFormat = copyTableFormat;
         session.copyDialect = copyDialect;
 
@@ -257,6 +270,7 @@ public final class CopyProtocolHandler {
                 session.copyOwnTransaction = true;
             }
 
+            // 唯一的写入通道：块 Appender（字段文本由 CopyValueWriters 解析成精确的 Java 类型）
             session.copyTableAppender = conn.createAppender(targetSchemaName, targetTableName);
         } catch (Exception e) {
             sendErrorAndReady(request, ctx, out, "XX000",
