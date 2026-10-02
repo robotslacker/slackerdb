@@ -17,6 +17,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class DBSession {
@@ -305,6 +306,22 @@ public class DBSession {
     }
 
     /**
+     * 本会话是否已收到取消请求。
+     *
+     * <p>为什么除了 {@link #runningStatements} 还需要它：PL/SQL 块内部会执行成百上千条小语句，
+     * 而 {@code PreparedStatement.cancel()} 只能命中"此刻正在执行的那一条"。
+     * 引擎在每条语句前与每次循环回边轮询本标志，长循环才能被真正打断。</p>
+     *
+     * <p>由取消方（跨线程）置位，由执行方在开始新请求时清零。</p>
+     */
+    public final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+
+    /** 执行方在开始处理新请求前清零取消标志。 */
+    public void clearCancelRequested() {
+        cancelRequested.set(false);
+    }
+
+    /**
      * 取消本会话当前正在执行的语句。
      *
      * <p>允许被其它线程调用（CancelRequest 与 KILL SESSION 都是跨会话操作）。
@@ -316,6 +333,8 @@ public class DBSession {
      * 再兼容性地处理 {@link #parsedStatements}（历史行为，避免既有调用方回归）。</p>
      */
     public void cancelRunningStatements() {
+        // 置会话级标志：PL/SQL 之类的"语句序列"执行器靠它退出（单条语句的 cancel() 命中不了循环）
+        cancelRequested.set(true);
         for (PreparedStatement preparedStatement : runningStatements.values()) {
             cancelStatementQuietly(preparedStatement);
         }

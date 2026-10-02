@@ -12,6 +12,8 @@ import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.common.utils.Utils;
+import org.slackerdb.plsql.detect.PlSqlDetector;
+import org.slackerdb.plsql.detect.PlSqlScript;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -26,8 +28,6 @@ public class ParseRequest extends PostgresRequest {
     private String      preparedStmtName = "";
     private String      sql = "";
     private int[]       parameterDataTypeIds;
-    private static final Pattern plsqlPattern =
-            Pattern.compile("(.*)(DO)?(\\s+)?\\$\\$(.*)\\$\\$.*",Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
 
     public ParseRequest(DBInstance pDbInstance) {
         super(pDbInstance);
@@ -152,11 +152,38 @@ public class ParseRequest extends PostgresRequest {
             return;
         }
 
-        // 处理PLSQL语句
-        Matcher matcher = plsqlPattern.matcher(parseRequest.sql);
-        if (matcher.matches())
-        {
-            // 这是一个PLSQL语句，不再解析，直接返回，等待Execute执行
+        // 统一检测：PL/SQL 匿名块、多语句脚本，或普通 SQL（取代历史正则）
+        PlSqlScript plsqlScript = PlSqlDetector.analyze(parseRequest.sql);
+
+        if (plsqlScript.hasError()) {
+            // 词法层面的错误（未闭合字符串/注释/$$ 等）在这里就能定性，不必等数据库报错
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+            ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+            errorResponse.setErrorFile("ParseRequest");
+            errorResponse.setErrorResponse("42601", plsqlScript.error());
+            errorResponse.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+            out.close();
+            return;
+        }
+
+        if (plsqlScript.isEmpty()) {
+            // 空脚本 / 只有注释：与"改写后为空"同样处理
+            ParseComplete parseComplete = new ParseComplete(this.dbInstance);
+            parseComplete.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ParseComplete.class.getSimpleName(), out, this.dbInstance.logger);
+            out.close();
+
+            ParsedStatement emptyStatement = new ParsedStatement();
+            emptyStatement.sql = "";
+            emptyStatement.originalSql = parseRequest.sql;
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
+                    "PreparedStatement" + "-" + preparedStmtName, emptyStatement);
+            return;
+        }
+
+        if (plsqlScript.isSingleBlock() || plsqlScript.isScript()) {
+            // 匿名块 / 多语句脚本：不交给数据库 prepare，等 Execute 阶段执行
             ParseComplete parseComplete = new ParseComplete(this.dbInstance);
             parseComplete.process(ctx, request, out);
 
@@ -166,10 +193,15 @@ public class ParseRequest extends PostgresRequest {
 
             // 记录SQL语句
             ParsedStatement parsedPrepareStatement = new ParsedStatement();
-            // 前面三个部分可能是注释、DO，也可能是空白换行
-            parsedPrepareStatement.sql = matcher.group(4).trim();
+            parsedPrepareStatement.sql = plsqlScript.isSingleBlock()
+                    ? plsqlScript.first().body()
+                    : parseRequest.sql.trim();
             parsedPrepareStatement.originalSql = parseRequest.sql;
             parsedPrepareStatement.isPlSql = true;
+            if (plsqlScript.isScript()) {
+                // 多语句脚本：携带完整语句列表，Execute 阶段顺序执行（旧实现会丢掉包装外的语句）
+                parsedPrepareStatement.plSqlScript = plsqlScript.statements();
+            }
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                     "PreparedStatement" + "-" + preparedStmtName, parsedPrepareStatement);
             return;

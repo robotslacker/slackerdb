@@ -7,9 +7,12 @@ import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.sql.CommandTag;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
+import org.slackerdb.dbserver.sql.PlSqlHostImpl;
 import org.slackerdb.dbserver.sql.RowEncoder;
-import org.slackerdb.plsql.ParseSQLException;
-import org.slackerdb.plsql.PlSqlVisitor;
+import org.slackerdb.dbserver.sql.SQLReplacer;
+import org.slackerdb.plsql.PlSqlEngine;
+import org.slackerdb.plsql.PlSqlException;
+import org.slackerdb.plsql.detect.PlSqlStatement;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
@@ -126,21 +129,34 @@ public class ExecuteRequest extends PostgresRequest {
             if (parsedStatement != null && parsedStatement.isPlSql)
             {
                 // PLSQL处理
-                Connection conn = this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection;
+                DBSession plsqlSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
 
                 // 运行PLSQL代码
                 this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = parsedStatement.sql;
                 nSqlHistoryId = insertSqlHistory(ctx);
 
-                PlSqlVisitor.runPlSql(conn, parsedStatement.sql);
+                // 走 SPI 门面：引擎与数据库之间只有 PlSqlHostImpl 这一条通道，
+                // 内部语句因此被登记到 runningStatements（可取消）、可观测、资源不泄漏。
+                plsqlSession.clearCancelRequested();
+                PlSqlHostImpl plsqlHost = new PlSqlHostImpl(this.dbInstance, plsqlSession);
+
+                String commandTag;
+                if (parsedStatement.plSqlScript != null) {
+                    // 多语句脚本：按顺序执行（SQL 与匿名块混合），返回最后一条语句的命令标签
+                    commandTag = executeScriptStatements(plsqlSession, plsqlHost, parsedStatement.plSqlScript);
+                } else {
+                    PlSqlEngine.execute(plsqlHost, parsedStatement.sql);
+                    commandTag = "DO";
+                }
+
                 if (nSqlHistoryId != -1) {
                     updateSqlHistory(nSqlHistoryId, 0, -1, "");
                 }
 
                 // 返回任务完成的消息
-                // PL/SQL 块按 PG 语义回 "DO"（工具类命令标签不带行数），而不是 "UPDATE 0"
+                // 单块按 PG 语义回 "DO"；脚本回最后一条语句的标签
                 CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-                commandComplete.setCommandResult("DO");
+                commandComplete.setCommandResult(commandTag);
                 commandComplete.process(ctx, request, out);
 
                 // 发送并刷新返回消息
@@ -411,13 +427,17 @@ public class ExecuteRequest extends PostgresRequest {
                 updateSqlHistory(nSqlHistoryId, 0, nRowsAffected, "");
             }
         }
-        catch (ParseSQLException e)
+        catch (PlSqlException e)
         {
-            // PL/SQL 块**解析**失败 = 语法错误，用 42601（syntax_error）。
-            // （用户代码里 RAISE 出来的错误不会走这里，它是执行期异常，由下面的 catch 走消息映射。）
+            // PL/SQL 的结构化错误：SQLSTATE 由引擎给出（42601 语法 / 57014 取消 / P0001 用户 RAISE ...）。
+            // 取消与失败都会让事务进入 aborted 状态（PG 语义），与 SQLException 分支保持一致。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
+            String message = e.getMessage() + e.positionSuffix();
+
             ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
             errorResponse.setErrorFile("ExecuteRequest");
-            errorResponse.setErrorResponse("42601", e.getMessage());
+            errorResponse.setErrorResponse(e.getSqlState(), message);
             errorResponse.process(ctx, request, out);
 
             // 发送并刷新返回消息
@@ -426,7 +446,7 @@ public class ExecuteRequest extends PostgresRequest {
             // 更新SQL历史信息
             if (nSqlHistoryId != -1)
             {
-                updateSqlHistory(nSqlHistoryId, -1, nRowsAffected, e.getMessage());
+                updateSqlHistory(nSqlHistoryId, -1, nRowsAffected, message);
             }
         }
         catch (SQLException e) {
@@ -464,5 +484,85 @@ public class ExecuteRequest extends PostgresRequest {
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingFunction = "";
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = "";
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingTime = null;
+    }
+
+    /**
+     * 执行多语句脚本（SQL 与匿名块混合）。
+     *
+     * <p>由 {@code ParsedStatement.plSqlScript} 携带的语句列表驱动；每条语句都登记
+     * "正在执行"句柄，因此脚本中途也能被 {@code CancelRequest} 打断。</p>
+     *
+     * <p>结果集不返回给客户端：扩展协议里一次 Execute 只能对应一个响应。
+     * 需要结果集请拆成多条语句执行（简单查询协议路径支持逐条返回，见 {@code QueryRequest}）。</p>
+     *
+     * @return 最后一条语句的命令标签（块为 {@code DO}）
+     */
+    private String executeScriptStatements(DBSession session, PlSqlHostImpl host,
+                                           List<PlSqlStatement> statements) throws SQLException {
+        String lastTag = "DO";
+        for (PlSqlStatement statement : statements) {
+            session.clearCancelRequested();
+            session.executingSqlId.incrementAndGet();
+
+            if (statement.isBlock()) {
+                session.executingSQL = statement.body();
+                PlSqlEngine.execute(host, statement.body());
+                lastTag = "DO";
+                continue;
+            }
+
+            // 脚本中的 SQL 与单语句路径一致：同样经过 SQLReplacer
+            String statementSql = SQLReplacer.replaceSQL(this.dbInstance, statement.sql());
+            if (statementSql.isEmpty()) {
+                lastTag = CommandTag.of(statement.sql(), 0, false);
+                continue;
+            }
+            session.executingSQL = statementSql;
+
+            try (PreparedStatement scriptStatement = session.dbConnection.prepareStatement(statementSql)) {
+                long handleId = session.registerRunningStatement(scriptStatement);
+                try {
+                    boolean hasResultSet;
+                    try {
+                        hasResultSet = scriptStatement.execute();
+                    }
+                    catch (SQLException e) {
+                        if (!e.getMessage().contains("no transaction is active")) {
+                            throw e;
+                        }
+                        hasResultSet = false;
+                    }
+
+                    long affectedRows = -1;
+                    if (hasResultSet) {
+                        // 必须消费掉结果集，否则下一条语句可能在 DuckDB 侧被挂住
+                        ResultSet resultSet = scriptStatement.getResultSet();
+                        long rows = 0;
+                        while (resultSet.next()) {
+                            rows++;
+                        }
+                        resultSet.close();
+                        affectedRows = rows;
+                    }
+                    else if (!scriptStatement.isClosed()) {
+                        affectedRows = scriptStatement.getUpdateCount();
+                    }
+                    lastTag = CommandTag.of(statement.sql(), affectedRows, hasResultSet);
+                }
+                finally {
+                    session.unregisterRunningStatement(handleId);
+                }
+            }
+
+            // 事务状态机：与单语句路径保持一致的判定
+            String upperSql = statementSql.toUpperCase();
+            if (upperSql.startsWith("BEGIN") || upperSql.startsWith("START TRANSACTION")) {
+                session.beginTransaction();
+            } else if (upperSql.startsWith("END") || upperSql.startsWith("COMMIT")
+                    || upperSql.startsWith("ROLLBACK") || upperSql.startsWith("ABORT")) {
+                session.endTransaction();
+            }
+        }
+        return lastTag;
     }
 }

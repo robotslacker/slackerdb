@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.sql.CommandTag;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
+import org.slackerdb.dbserver.sql.PlSqlHostImpl;
 import org.slackerdb.dbserver.sql.RowEncoder;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.sql.SqlCommentStripper;
@@ -16,6 +17,11 @@ import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
+import org.slackerdb.plsql.PlSqlEngine;
+import org.slackerdb.plsql.PlSqlException;
+import org.slackerdb.plsql.detect.PlSqlDetector;
+import org.slackerdb.plsql.detect.PlSqlScript;
+import org.slackerdb.plsql.detect.PlSqlStatement;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -89,6 +95,17 @@ public class QueryRequest  extends PostgresRequest {
     public void decode(byte[] data) {
         sql = new String(data, StandardCharsets.UTF_8);
 
+        // 简单查询消息的 SQL 是 NUL 结尾的字符串：这里必须把结尾的 NUL 去掉，
+        // 否则 "BEGIN\0" 这类文本会带着不可见字节进入后续解析（历史上它会让
+        // PL/SQL 检测误判成匿名块，并把 NUL 交给 SQL 层）。
+        int end = sql.length();
+        while (end > 0 && sql.charAt(end - 1) == '\0') {
+            end--;
+        }
+        if (end != sql.length()) {
+            sql = sql.substring(0, end);
+        }
+
         super.decode(data);
     }
 
@@ -125,6 +142,47 @@ public class QueryRequest  extends PostgresRequest {
             // 原因：SET/SHOW 这类语句会被 SQLReplacer 改写（SET 被改写成空串、SHOW 被改写成
             // 等价的 SELECT），改写后就再也认不出原始命令了，标签会退化成 "SELECT 0"。
             String originalSql = sql;
+
+            // PL/SQL 检测：简单查询协议下也必须支持匿名块与多语句脚本。
+            // 历史实现完全没有这条分支，`DO $$...$$` 会被原样丢给 DuckDB 并报错。
+            PlSqlScript plsqlScript = PlSqlDetector.analyze(sql);
+            if (plsqlScript.hasError()) {
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0, "42601: " + plsqlScript.error());
+
+                ErrorResponse lexicalError = new ErrorResponse(this.dbInstance);
+                lexicalError.setErrorFile("QueryRequest");
+                lexicalError.setErrorResponse("42601", plsqlScript.error());
+                lexicalError.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+                ReadyForQuery lexicalReady = new ReadyForQuery(this.dbInstance);
+                lexicalReady.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                out.close();
+                break tryBlock;
+            }
+
+            if (plsqlScript.isSingleBlock() || plsqlScript.isScript()) {
+                // 匿名块 / 多语句脚本：逐条执行并逐条回 CommandComplete（PG 简单查询语义）
+                sqlHistoryId = insertSqlHistory(ctx);
+                long scriptRows = executePlSqlScript(ctx, request, out, plsqlScript);
+                updateSqlHistory(sqlHistoryId, 0, scriptRows, null);
+
+                ReadyForQuery scriptReady = new ReadyForQuery(this.dbInstance);
+                scriptReady.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                out.close();
+                break tryBlock;
+            }
+
+            if (plsqlScript.isEmpty()) {
+                // 空脚本 / 只有注释：走下面的空语句分支（避免把纯注释丢给 DuckDB）
+                sql = "";
+            }
 
             // 在执行之前需要做替换
             sql = SQLReplacer.replaceSQL(this.dbInstance, sql);
@@ -307,6 +365,25 @@ public class QueryRequest  extends PostgresRequest {
 
             // 发送并刷新返回消息
             PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+        } catch (PlSqlException pe) {
+            // PL/SQL 结构化错误：SQLSTATE 由引擎给出（42601 / 57014 / P0001 ...）
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
+            String message = pe.getMessage() + pe.positionSuffix();
+            if (sqlHistoryId != -1) {
+                updateSqlHistory(sqlHistoryId, -1, 0, pe.getSqlState() + ":" + message);
+            }
+
+            ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+            errorResponse.setErrorFile("QueryRequest");
+            errorResponse.setErrorResponse(pe.getSqlState(), message);
+            errorResponse.setErrorSeverity("ERROR");
+            errorResponse.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+            ReadyForQuery plsqlReady = new ReadyForQuery(this.dbInstance);
+            plsqlReady.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
         } catch (SQLException se) {
             // 事务块中的语句失败 → 事务进入 aborted 状态，ReadyForQuery 之后要回 'E'（BUG-15）。
             // 自动提交模式下（不在事务块中）标记是空操作。
@@ -345,5 +422,116 @@ public class QueryRequest  extends PostgresRequest {
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingFunction = "";
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = "";
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingTime = null;
+    }
+
+    /**
+     * 简单查询协议下逐条执行脚本（匿名块与 SQL 混合），并逐条回 {@code CommandComplete}。
+     *
+     * <p>这是 {@code psql} / {@code Statement.execute} 发多语句脚本的路径：
+     * 历史实现把整串文本丢给 DuckDB prepare，必然失败；PL/SQL 块更是完全没有分支。</p>
+     *
+     * @return 所有语句返回的结果行数之和（用于审计收尾）
+     */
+    private long executePlSqlScript(ChannelHandlerContext ctx, Object request, ByteArrayOutputStream out,
+                                    PlSqlScript script) throws IOException, SQLException {
+        DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
+        PlSqlHostImpl host = new PlSqlHostImpl(this.dbInstance, session);
+        long totalRows = 0;
+        int pendingBytes = 0;
+
+        for (PlSqlStatement statement : script.statements()) {
+            session.clearCancelRequested();
+            session.executingSqlId.incrementAndGet();
+
+            if (statement.isBlock()) {
+                session.executingSQL = statement.body();
+                PlSqlEngine.execute(host, statement.body());
+
+                CommandComplete blockComplete = new CommandComplete(this.dbInstance);
+                blockComplete.setCommandResult("DO");
+                blockComplete.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+                continue;
+            }
+
+            String statementSql = SQLReplacer.replaceSQL(this.dbInstance, statement.sql());
+            if (statementSql.isEmpty()) {
+                CommandComplete emptyComplete = new CommandComplete(this.dbInstance);
+                emptyComplete.setCommandResult(CommandTag.of(statement.sql(), 0, false));
+                emptyComplete.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+                continue;
+            }
+            session.executingSQL = statementSql;
+
+            long affectedRows = -1;
+            boolean returnedRows = false;
+            try (PreparedStatement preparedStatement = session.dbConnection.prepareStatement(statementSql)) {
+                long handleId = session.registerRunningStatement(preparedStatement);
+                try {
+                    boolean hasResultSet;
+                    try {
+                        hasResultSet = preparedStatement.execute();
+                    }
+                    catch (SQLException e) {
+                        if (!e.getMessage().contains("no transaction is active")) {
+                            throw e;
+                        }
+                        hasResultSet = false;
+                    }
+
+                    if (hasResultSet) {
+                        returnedRows = true;
+                        ResultSet resultSet = preparedStatement.getResultSet();
+                        RowEncoder encoder = new RowEncoder(resultSet.getMetaData(), false, this.dbInstance.logger);
+
+                        RowDescription rowDescription = new RowDescription(this.dbInstance);
+                        rowDescription.setFields(encoder.describe());
+                        rowDescription.process(ctx, request, out);
+                        PostgresMessage.writeAndFlush(ctx, RowDescription.class.getSimpleName(), out, this.dbInstance.logger);
+                        rowDescription.setFields(null);
+
+                        DataRow dataRow = new DataRow(this.dbInstance);
+                        long rows = 0;
+                        while (resultSet.next()) {
+                            dataRow.setColumns(encoder.encode(resultSet));
+                            dataRow.process(ctx, request, out);
+                            dataRow.setColumns(null);
+                            rows++;
+                            pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
+                            if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                                ctx.flush();
+                                pendingBytes = 0;
+                            }
+                        }
+                        resultSet.close();
+                        ctx.flush();
+                        affectedRows = rows;
+                        totalRows += rows;
+                    }
+                    else if (!preparedStatement.isClosed()) {
+                        affectedRows = preparedStatement.getUpdateCount();
+                    }
+                }
+                finally {
+                    session.unregisterRunningStatement(handleId);
+                }
+            }
+
+            // 事务状态机：与单语句路径保持一致的判定
+            String upperSql = statementSql.toUpperCase();
+            if (upperSql.startsWith("BEGIN") || upperSql.startsWith("START TRANSACTION")) {
+                session.beginTransaction();
+            } else if (upperSql.startsWith("END") || upperSql.startsWith("COMMIT")
+                    || upperSql.startsWith("ROLLBACK") || upperSql.startsWith("ABORT")) {
+                session.endTransaction();
+            }
+
+            CommandComplete commandComplete = new CommandComplete(this.dbInstance);
+            commandComplete.setCommandResult(CommandTag.of(statement.sql(), affectedRows, returnedRows));
+            commandComplete.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+        }
+        return totalRows;
     }
 }

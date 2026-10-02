@@ -134,6 +134,36 @@
             </resource>
         </resources>
         <plugins>
+            <!--
+                COPY 语句文法（CopyStatement.g4）的生成：
+                源在 src/main/antlr4 下，官方插件在 generate-sources 阶段生成到
+                target/generated-sources/antlr4/（自动注册为源码根），包名与手写类
+                （CopyVisitor / ParserErrorListener / ParseSQLException）一致，
+                因此调用方与手写类都无需改动；mvn clean 天然清掉，git 也看不到生成物。
+            -->
+            <plugin>
+                <groupId>org.antlr</groupId>
+                <artifactId>antlr4-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>antlr-generate-copy-statement</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>antlr4</goal>
+                        </goals>
+                        <configuration>
+                            <sourceDirectory>${project.basedir}/src/main/antlr4</sourceDirectory>
+                            <outputDirectory>${project.build.directory}/generated-sources/antlr4</outputDirectory>
+                            <visitor>true</visitor>
+                            <listener>false</listener>
+                            <arguments>
+                                <argument>-package</argument>
+                                <argument>org.slackerdb.dbserver.sql.antlr</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-deploy-plugin</artifactId>
