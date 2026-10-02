@@ -196,6 +196,8 @@ public final class Interpreter {
                 executeSql(sql.sql(), scope, sql.line());
             } else if (statement instanceof PlSqlAst.SelectInto selectInto) {
                 executeSelectInto(selectInto, scope);
+            } else if (statement instanceof PlSqlAst.ExecuteImmediate dynamic) {
+                executeImmediate(dynamic, scope);
             } else if (statement instanceof PlSqlAst.Assign assign) {
                 executeAssign(assign, scope);
             } else if (statement instanceof PlSqlAst.If ifStmt) {
@@ -418,31 +420,77 @@ public final class Interpreter {
         StatementHandle handle = null;
         try {
             handle = host.execute(bound.sql(), bound.values());
-            if (handle.columnCount() != selectInto.targets().size()) {
-                throw new PlSqlException("SELECT INTO target count does not match column count",
-                        PlSqlException.INVALID_CURSOR_STATE, selectInto.line(), 1, null, null);
-            }
-            if (!handle.next()) {
-                throw new PlSqlException("no data found", PlSqlException.NO_DATA_FOUND,
-                        selectInto.line(), 1, null, null);
-            }
-            List<Object> row = new ArrayList<>();
-            for (int i = 1; i <= handle.columnCount(); i++) {
-                row.add(handle.get(i));
-            }
-            if (handle.next()) {
-                throw new PlSqlException("too many rows", PlSqlException.TOO_MANY_ROWS,
-                        selectInto.line(), 1, null, null);
-            }
-            for (int i = 0; i < selectInto.targets().size(); i++) {
-                assign(scope, selectInto.targets().get(i), row.get(i), selectInto.line());
-            }
+            assignSingleRow(handle, selectInto.targets(), scope, selectInto.line(), "SELECT INTO");
         } catch (SQLException e) {
             throw wrapSqlException(e);
         } finally {
             if (handle != null) {
                 handle.close();
             }
+        }
+    }
+
+    /**
+     * 动态 SQL：{@code EXECUTE IMMEDIATE <sql> [INTO ...] [USING ...]}。
+     *
+     * <p>SQL 文本在运行期求值（字面量/变量/{@code ||} 拼接），{@code USING} 的值按出现顺序绑定到
+     * 文本里的占位符（{@code ?} / {@code :1} / {@code :name}）。带 {@code INTO} 时按单行语义处理
+     * （0 行 {@code P0002}、多行 {@code P0003}、列数不符 {@code 24000}）；不带 {@code INTO} 时
+     * 结果集直接丢弃（语句本身已执行）。动态 SQL 自身的错误由后端给出，可被 {@code EXCEPTION} 段捕获。</p>
+     */
+    private void executeImmediate(PlSqlAst.ExecuteImmediate dynamic, Scope scope) {
+        Object raw = evaluate(dynamic.sql());
+        if (raw == null) {
+            throw new PlSqlException("EXECUTE IMMEDIATE: dynamic SQL text is NULL",
+                    PlSqlTypeException.NULL_NOT_ALLOWED, dynamic.line(), 1, null, null);
+        }
+        String text = raw instanceof String string ? string : String.valueOf(raw);
+
+        List<Object> using = new ArrayList<>();
+        for (Expr value : dynamic.using()) {
+            using.add(evaluate(value));
+        }
+        SqlBinder.Bound bound = SqlBinder.bindDynamic(text, using, scope, dynamic.line());
+
+        StatementHandle handle = null;
+        try {
+            handle = host.execute(bound.sql(), bound.values());
+            if (dynamic.targets().isEmpty()) {
+                return;
+            }
+            assignSingleRow(handle, dynamic.targets(), scope, dynamic.line(), "EXECUTE IMMEDIATE INTO");
+        } catch (SQLException e) {
+            throw wrapSqlException(e);
+        } finally {
+            if (handle != null) {
+                handle.close();
+            }
+        }
+    }
+
+    /**
+     * 单行结果写入变量：{@code SELECT INTO} 与 {@code EXECUTE IMMEDIATE ... INTO} 共用。
+     *
+     * @param what 用于错误消息的语句名
+     */
+    private void assignSingleRow(StatementHandle handle, List<String> targets, Scope scope, int line, String what)
+            throws SQLException {
+        if (handle.columnCount() != targets.size()) {
+            throw new PlSqlException(what + " target count does not match column count",
+                    PlSqlException.INVALID_CURSOR_STATE, line, 1, null, null);
+        }
+        if (!handle.next()) {
+            throw new PlSqlException("no data found", PlSqlException.NO_DATA_FOUND, line, 1, null, null);
+        }
+        List<Object> row = new ArrayList<>();
+        for (int i = 1; i <= handle.columnCount(); i++) {
+            row.add(handle.get(i));
+        }
+        if (handle.next()) {
+            throw new PlSqlException("too many rows", PlSqlException.TOO_MANY_ROWS, line, 1, null, null);
+        }
+        for (int i = 0; i < targets.size(); i++) {
+            assign(scope, targets.get(i), row.get(i), line);
         }
     }
 

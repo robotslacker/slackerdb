@@ -39,6 +39,8 @@ public class PlSqlException extends RuntimeException {
     public static final String INTERNAL_ERROR = "XX000";
     /** 功能不支持。 */
     public static final String FEATURE_NOT_SUPPORTED = "0A000";
+    /** EXECUTE IMMEDIATE：USING 的个数与动态 SQL 占位符不匹配。 */
+    public static final String INVALID_BIND_COUNT = "07001";
 
     private static final Pattern POSITION =
             Pattern.compile("line\\s+(\\d+)\\s*:\\s*(\\d+)", Pattern.CASE_INSENSITIVE);

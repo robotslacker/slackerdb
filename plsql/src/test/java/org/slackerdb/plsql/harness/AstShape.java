@@ -61,6 +61,11 @@ final class AstShape {
         if (stmt instanceof PlSqlAst.SelectInto selectInto) {
             return "into:" + selectInto.targets().size();
         }
+        if (stmt instanceof PlSqlAst.ExecuteImmediate dynamic) {
+            return "executeImmediate"
+                    + (dynamic.targets().isEmpty() ? "" : ":into" + dynamic.targets().size())
+                    + (dynamic.using().isEmpty() ? "" : ":using" + dynamic.using().size());
+        }
         if (stmt instanceof PlSqlAst.Assign assign) {
             return assign.legacyLet() ? "let:" + assign.target() : "assign:" + assign.target();
         }

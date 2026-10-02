@@ -70,6 +70,17 @@ final class SemanticChecker {
             }
             return;
         }
+        if (statement instanceof PlSqlAst.ExecuteImmediate dynamic) {
+            // SQL 文本表达式与 USING 值都是普通表达式；INTO 目标必须是已声明变量
+            expression(dynamic.sql());
+            for (String target : dynamic.targets()) {
+                requireVariable(target, dynamic.line());
+            }
+            for (Expr value : dynamic.using()) {
+                expression(value);
+            }
+            return;
+        }
         if (statement instanceof PlSqlAst.Assign assign) {
             requireVariable(assign.target(), assign.line());
             expression(assign.value());

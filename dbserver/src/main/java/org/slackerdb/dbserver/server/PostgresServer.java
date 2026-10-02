@@ -43,7 +43,8 @@ public class PostgresServer {
     private EventLoopGroup workerGroup;
     private EventLoopGroup udsBossGroup;
     private EventLoopGroup udsWorkerGroup;
-    // 业务处理线程组。为 null 时业务处理跑在 I/O 线程上（旧行为，见 businessThreads=0）
+    // 业务处理线程组：把业务处理从 Netty I/O 线程上摘下来。
+    // 恒不为 null —— 业务线程数由配置解析而来，最小也会取到 1（见 resolveBusiness_threads）。
     private EventExecutorGroup businessGroup;
 
     private Logger logger;
@@ -90,7 +91,9 @@ public class PostgresServer {
     }
 
     /**
-     * 设置业务处理线程数。&lt;= 0 表示不使用业务线程组（业务处理跑在 I/O 线程上，即旧行为）。
+     * 设置业务处理线程数，取值必须 &gt; 0。
+     * 配置里的 0 表示"自动跟随 max_connections"，应由
+     * {@link org.slackerdb.dbserver.configuration.ServerConfiguration#resolveBusiness_threads()} 解析后再传入。
      */
     public void setBusinessThreads(int pBusinessThreads)
     {
@@ -98,7 +101,7 @@ public class PostgresServer {
     }
 
     /**
-     * 把 PostgresServerHandler 挂到业务线程组上（如果启用了的话）。
+     * 把 PostgresServerHandler 挂到业务线程组上。
      *
      * <p>Netty 会为每个 channel 从这个组里固定分配一个 executor，因此
      * <b>同一连接内的消息仍然串行有序</b>（这也是不自己做排队的原因），
@@ -107,11 +110,7 @@ public class PostgresServer {
      */
     private void addBusinessHandler(ChannelPipeline pipeline)
     {
-        if (businessGroup != null) {
-            pipeline.addLast(businessGroup, new PostgresServerHandler(dbInstance, logger));
-        } else {
-            pipeline.addLast(new PostgresServerHandler(dbInstance, logger));
-        }
+        pipeline.addLast(businessGroup, new PostgresServerHandler(dbInstance, logger));
     }
 
     public void setDBInstance(DBInstance pDbInstance)
@@ -533,14 +532,9 @@ public class PostgresServer {
         // 业务处理线程组：把 JDBC 调用从 I/O 线程上摘下来。
         // Netty 的线程是首次派发任务时才真正创建，因此实际线程数约等于并发连接数，而非配置值。
         // 另外 Netty 会关闭这些线程上的 FastThreadLocal，无需额外维护。
-        if (businessThreads > 0) {
-            businessGroup = new DefaultEventExecutorGroup(businessThreads, new DefaultThreadFactory("pg-biz"));
-            logger.info("[SERVER] Business executor enabled with {} threads. " +
-                    "Connection requests will be processed off the I/O threads.", businessThreads);
-        } else {
-            businessGroup = null;
-            logger.info("[SERVER] Business executor disabled. Connection requests run on I/O threads.");
-        }
+        businessGroup = new DefaultEventExecutorGroup(businessThreads, new DefaultThreadFactory("pg-biz"));
+        logger.info("[SERVER] Business executor enabled with {} threads. " +
+                "Connection requests will be processed off the I/O threads.", businessThreads);
 
         try {
             // 启动TCP服务（如果端口不为-1）

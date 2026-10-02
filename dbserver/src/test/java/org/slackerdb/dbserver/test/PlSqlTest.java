@@ -194,4 +194,79 @@ public class PlSqlTest {
             }
         }
     }
+
+    /** 动态 SQL：{@code EXECUTE IMMEDIATE}（DDL/DML、USING、INTO）经扩展协议端到端可用。 */
+    @Test
+    void executeImmediateRunsDynamicSql() throws SQLException {
+        try (Connection pgConn = connect(); Statement stmt = pgConn.createStatement()) {
+            stmt.execute("create or replace table dyn_t(i int, s text)");
+            pgConn.commit();
+
+            stmt.execute("""
+                    DO $$
+                    declare
+                      n int;
+                      who text := 'bob';
+                    begin
+                      execute immediate 'insert into dyn_t values (?, ?)' using 1, who;
+                      execute immediate 'select count(*) from dyn_t' into n;
+                      execute immediate 'insert into dyn_t values (:1, ''x'')' using n + 1;
+                    end;
+                    $$
+                    """);
+
+            try (ResultSet rs = stmt.executeQuery("select i, s from dyn_t order by i")) {
+                assert rs.next();
+                assert rs.getInt(1) == 1 && "bob".equals(rs.getString(2));
+                assert rs.next();
+                assert rs.getInt(1) == 2 && "x".equals(rs.getString(2));
+                assert !rs.next();
+            }
+        }
+    }
+
+    /** 动态 SQL：占位符个数不匹配可被 EXCEPTION 捕获；未捕获的后端错误照常回给客户端。 */
+    @Test
+    void executeImmediateErrorsAreCatchable() throws SQLException {
+        try (Connection pgConn = connect(); Statement stmt = pgConn.createStatement()) {
+            stmt.execute("create or replace table dyn_err(i int)");
+            pgConn.commit();
+
+            stmt.execute("""
+                    DO $$
+                    declare
+                      m int := 0;
+                    begin
+                      begin
+                        execute immediate 'insert into dyn_err values (?)';
+                      exception
+                        when others then
+                          m := 7;
+                      end;
+                      insert into dyn_err values(:m);
+                    end;
+                    $$
+                    """);
+
+            try (ResultSet rs = stmt.executeQuery("select i from dyn_err")) {
+                assert rs.next();
+                assert rs.getInt(1) == 7 : "USING 个数不匹配必须可被 EXCEPTION 捕获";
+                assert !rs.next();
+            }
+
+            SQLException error = null;
+            try {
+                stmt.execute("""
+                        DO $$
+                        begin
+                          execute immediate 'select * from no_such_table_dyn';
+                        end;
+                        $$;
+                        """);
+            } catch (SQLException e) {
+                error = e;
+            }
+            assert error != null : "未捕获的动态 SQL 错误必须返回给客户端";
+        }
+    }
 }

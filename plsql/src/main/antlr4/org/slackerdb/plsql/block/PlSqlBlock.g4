@@ -75,6 +75,11 @@ ISOPEN    : 'ISOPEN' ;
 TRUE      : 'TRUE' ;
 FALSE     : 'FALSE' ;
 
+// 动态 SQL：EXECUTE IMMEDIATE <sql 文本> [INTO 变量...] [USING 值...]
+EXECUTE   : 'EXECUTE' ;
+IMMEDIATE : 'IMMEDIATE' ;
+USING     : 'USING' ;
+
 // ---------- 词法：运算符与标点 ----------
 ASSIGN    : ':=' ;
 RANGE     : '..' ;
@@ -138,6 +143,7 @@ exception_name   : OTHERS | IDENTIFIER ;
 statement
     : sql_stmt
     | select_into_stmt
+    | execute_immediate_stmt
     | assignment
     | if_stmt
     | loop_stmt
@@ -158,6 +164,10 @@ statement
 
 sql_stmt         : SQL_SEGMENT+ SEMICOLON ;
 select_into_stmt : SQL_SEGMENT+ INTO target_list SQL_SEGMENT* SEMICOLON ;
+// 动态 SQL：第一个 expr 是 SQL 文本（字面量或变量），USING 的值按出现顺序绑定到
+// 动态 SQL 里的占位符（? / :1 / :name），INTO 为单行结果的目标变量。
+execute_immediate_stmt
+                 : EXECUTE IMMEDIATE expr (INTO target_list)? (USING expr_list)? SEMICOLON ;
 assignment       : name_ref ASSIGN expr SEMICOLON
                  | LET name_ref EQ expr SEMICOLON ;
 if_stmt          : IF expr THEN statement* elsif_branch* else_branch? (END IF | ENDIF) SEMICOLON ;

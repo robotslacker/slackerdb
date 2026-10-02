@@ -886,7 +886,7 @@ conn.setAutoCommit(false);</pre>
 </div>
 <div class="paragraph">
 <p>You can connect to SlackerDB from database tools DBeaver. (For other tools, we have not verified it.)<br>
-<strong>Use Postgresl driver</strong><br>
+<strong>Use PostgreSQL driver</strong><br>
 Download postgresql server and connect database like a pg.</p>
 </div>
 <div class="paragraph">
@@ -1152,7 +1152,7 @@ cursors, fetch into variables and handle exceptions — all on top of DuckDB.</p
 <div class="content">
 <pre class="highlight"><code class="language-sql" data-lang="sql">DO $$
 DECLARE
-    cur    CURSOR IS SELECT id, name FROM users WHERE active = true;
+    CURSOR cur IS SELECT id, name FROM users WHERE active = true;
     v_id   BIGINT;
     v_name TEXT;
     total  INTEGER := 0;
@@ -1165,9 +1165,9 @@ BEGIN
         IF v_name IS NULL THEN
             CONTINUE;
         ELSIF length(v_name) &gt; 20 THEN
-            UPDATE users SET name = substr(v_name, 1, 20) WHERE id = v_id;
+            UPDATE users SET name = substr(:v_name, 1, 20) WHERE id = :v_id;
         ELSE
-            INSERT INTO audit(user_id, note) VALUES (v_id, 'ok: ' || v_name);
+            INSERT INTO audit(user_id, note) VALUES (:v_id, 'ok: ' || :v_name);
         END IF;
 
         total := total + 1;
@@ -1188,6 +1188,147 @@ $$;</code></pre>
 <p>Supported wrappers: <code>DO  ... </code>, <code>DO $tag$ &#8230;&#8203; $tag$</code>, bare <code> ... </code>, and unwrapped
 <code>DECLARE &#8230;&#8203; BEGIN &#8230;&#8203; END;</code> scripts (the latter needs a client that does not split statements —
 see <strong>Client notes</strong> below). One query string may contain several statements; they run in order.</p>
+</div>
+</div>
+<div class="sect4">
+<h5 id="_typical_examples">Typical examples</h5>
+<div class="paragraph">
+<p>The four blocks below are <strong>self-contained</strong>: each one creates its own tables, so you can paste any
+of them into a client and run it as is. Two conventions to keep in mind: in the structural part
+(<code>IF</code>, <code>WHILE</code>, <code>FETCH INTO</code>, assignments) variables can be written bare; while <strong>variables inside
+embedded SQL must be written as <code>:name</code></strong> (bind parameters).</p>
+</div>
+<div class="paragraph">
+<p><strong>Variables, <code>IF</code>/<code>ELSIF</code> branching and a <code>WHILE</code> loop</strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-sql" data-lang="sql">DO $$
+DECLARE
+    i     INTEGER := 1;
+    total INTEGER := 0;
+BEGIN
+    CREATE OR REPLACE TABLE demo_numbers(n INTEGER, kind TEXT);
+
+    WHILE i &lt;= 6 LOOP
+        IF i % 2 = 0 THEN
+            INSERT INTO demo_numbers VALUES (:i, 'even');
+        ELSIF i % 3 = 0 THEN
+            INSERT INTO demo_numbers VALUES (:i, 'multiple of 3');
+        ELSE
+            INSERT INTO demo_numbers VALUES (:i, 'other');
+        END IF;
+        total := total + i;
+        i := i + 1;
+    END LOOP;
+
+    INSERT INTO demo_numbers VALUES (:total, 'sum');
+END;
+$$;</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Result: <code>demo_numbers</code> holds six classified rows (<code>other</code> / <code>even</code> / <code>multiple of 3</code>) plus the
+summary row <code>(21, 'sum')</code>.</p>
+</div>
+<div class="paragraph">
+<p><strong>Walking a cursor with <code>%NOTFOUND</code>, plus an exception handler</strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-sql" data-lang="sql">DO $$
+DECLARE
+    CURSOR cur IS SELECT id, name FROM demo_emp ORDER BY id;
+    v_id    INTEGER;
+    v_name  TEXT;
+    v_total INTEGER := 0;
+BEGIN
+    CREATE OR REPLACE TABLE demo_emp(id INTEGER, name TEXT);
+    INSERT INTO demo_emp VALUES (1, 'alice'), (2, 'bob'), (3, 'carol');
+    CREATE OR REPLACE TABLE demo_audit(id INTEGER, note TEXT);
+
+    OPEN cur;
+    LOOP
+        FETCH cur INTO v_id, v_name;
+        EXIT WHEN cur%NOTFOUND;
+
+        IF v_name IS NULL THEN
+            CONTINUE;
+        END IF;
+
+        INSERT INTO demo_audit VALUES (:v_id, 'ok: ' || :v_name);
+        v_total := v_total + 1;
+    END LOOP;
+    CLOSE cur;
+
+    INSERT INTO demo_audit VALUES (0, 'count = ' || CAST(:v_total AS TEXT));
+EXCEPTION
+    WHEN OTHERS THEN
+        INSERT INTO demo_audit VALUES (-1, 'failed');
+END;
+$$;</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Result: <code>demo_audit</code> receives three <code>ok: &lt;name&gt;</code> rows for ids <code>1/2/3</code>, plus <code>(0, 'count = 3')</code>.</p>
+</div>
+<div class="paragraph">
+<p><strong><code>SELECT &#8230;&#8203; INTO</code> with an exception handler that branches on the error code</strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-sql" data-lang="sql">DO $$
+DECLARE
+    v_name TEXT;
+    v_cnt  INTEGER;
+BEGIN
+    CREATE OR REPLACE TABLE demo_dept(id INTEGER, name TEXT);
+    INSERT INTO demo_dept VALUES (1, 'sales'), (2, 'hr');
+
+    SELECT count(*) INTO v_cnt FROM demo_dept;
+
+    BEGIN
+        SELECT name INTO v_name FROM demo_dept WHERE id = 99;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            v_name := '(not found)';
+        WHEN TOO_MANY_ROWS THEN
+            v_name := '(too many rows)';
+    END;
+
+    CREATE OR REPLACE TABLE demo_result(cnt INTEGER, name TEXT);
+    INSERT INTO demo_result VALUES (:v_cnt, :v_name);
+END;
+$$;</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Result: <code>demo_result</code> holds <code>(2, '(not found)')</code> — when the query matches no row, <code>SELECT INTO</code>
+raises <code>NO_DATA_FOUND</code>, which the inner block catches.</p>
+</div>
+<div class="paragraph">
+<p><strong>Dynamic SQL: <code>EXECUTE IMMEDIATE</code> with <code>USING</code> and <code>INTO</code></strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-sql" data-lang="sql">DO $$
+DECLARE
+    v_table TEXT := 'demo_dyn';
+    v_id    INTEGER := 7;
+    v_cnt   INTEGER;
+BEGIN
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE TABLE ' || v_table || '(id INTEGER)';
+    EXECUTE IMMEDIATE 'INSERT INTO ' || v_table || ' VALUES (?)' USING v_id;
+    EXECUTE IMMEDIATE 'SELECT count(*) FROM ' || v_table INTO v_cnt;
+    EXECUTE IMMEDIATE 'INSERT INTO ' || v_table || ' VALUES (?)' USING v_cnt * 10;
+END;
+$$;</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Result: <code>demo_dyn</code> holds the two rows <code>7</code> and <code>10</code>; <code>USING</code> values bind to the placeholders in the
+order they appear (<code>?</code>, <code>:1</code> and <code>:name</code> all work, and <code>:name</code> also resolves from the current scope
+when there is no <code>USING</code> clause).</p>
 </div>
 </div>
 <div class="sect4">
@@ -1227,6 +1368,10 @@ see <strong>Client notes</strong> below). One query string may contain several s
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Queries</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>SELECT &#8230;&#8203; INTO v1[, v2]</code> (exactly one row), any DuckDB SQL statement, <code>:name</code> bind variables in SQL text</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Dynamic SQL</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>EXECUTE IMMEDIATE &lt;SQL text&gt; [INTO targets&#8230;&#8203;] [USING values&#8230;&#8203;]</code>: the SQL text is evaluated at run time (build it with <code>||</code>), placeholders may be <code>?</code> / <code>:1</code> / <code>:name</code>, and <code>USING</code> binds them in order of appearance; without <code>INTO</code> a result set is discarded, with <code>INTO</code> single-row semantics apply (<code>NO_DATA_FOUND</code> / <code>TOO_MANY_ROWS</code> / <code>24000</code>), and a placeholder/<code>USING</code> count mismatch raises <code>07001</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Exceptions</p></td>
@@ -1671,47 +1816,11 @@ statements (ordinary queries) or write into tables for output.</p>
 </div>
 </div>
 <div class="sect4">
-<h5 id="_embedding_the_engine">Embedding the engine</h5>
-<div class="paragraph">
-<p>The engine talks to the database only through a small host interface, so it can be embedded with a
-plain JDBC connection:</p>
-</div>
-<div class="listingblock">
-<div class="content">
-<pre class="highlight"><code class="language-java" data-lang="java">PlSqlHost host = new DefaultJdbcHost(connection);   // org.slackerdb.plsql.spi
-PlSqlEngine.execute(host, """
-    begin
-      insert into t values (:x);
-    end;""");</code></pre>
-</div>
-</div>
-<div class="paragraph">
-<p>An implementation provides two methods for execution, one expression evaluator and a cancellation
-checkpoint:</p>
-</div>
-<div class="listingblock">
-<div class="content">
-<pre class="highlight"><code class="language-java" data-lang="java">public interface PlSqlHost {
-    StatementHandle execute(String sql, List&lt;Object&gt; binds) throws SQLException;
-    Object evaluate(String sqlExpression, List&lt;Object&gt; binds) throws SQLException;
-    void checkInterrupted() throws PlSqlCanceledException;
-    default void notice(String message) { }
-    default void debug(String format, Object... args) { }
-}</code></pre>
-</div>
-</div>
-<div class="paragraph">
-<p>The server-side implementation registers every inner statement for cancellation, keeps the session
-<code>executingSQL</code> up to date and closes handles on every path; the engine never touches JDBC types
-directly (that is what keeps it testable without a server).</p>
-</div>
-</div>
-<div class="sect4">
 <h5 id="_limitations_and_known_gaps">Limitations and known gaps</h5>
 <div class="paragraph">
-<p>Stored procedures, functions, triggers, packages, records/<code>%ROWTYPE</code>, collections, dynamic SQL
-(<code>EXECUTE IMMEDIATE</code>), cursor <code>FOR</code> loops and <code>GOTO</code> are <strong>not</strong> supported. Unsupported constructs
-fail with an explicit error instead of being silently ignored.</p>
+<p>Stored procedures, functions, triggers, packages, records/<code>%ROWTYPE</code>, collections, cursor <code>FOR</code>
+loops and <code>GOTO</code> are <strong>not</strong> supported. Unsupported constructs fail with an explicit error instead
+of being silently ignored.</p>
 </div>
 <div class="ulist">
 <ul>
@@ -1924,7 +2033,7 @@ Put it simplify, the token is currently used as the user ID.</p>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/api/setContxt</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/api/setContext</code></p></td>
 </tr>
 </tbody>
 </table>
@@ -2030,7 +2139,7 @@ key-value pairs by calling setContext multiple times.</p>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/api/removeContxt</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/api/removeContext</code></p></td>
 </tr>
 </tbody>
 </table>
@@ -2191,7 +2300,7 @@ value</p></td>
     "serviceName": "queryTest1",
     "serviceVersion": "1.0",
     "serviceType": "GET",
-    "sql", "SELECT 1"
+    "sql": "SELECT 1"
   }</pre>
 </div>
 </div>
@@ -2277,7 +2386,7 @@ value</p></td>
 <pre>  {
     "serviceName": "queryTest1",
     "serviceVersion": "1.0",
-    "serviceType": "GET",
+    "serviceType": "GET"
   }</pre>
 </div>
 </div>
@@ -2335,12 +2444,12 @@ value</p></td>
 
   {
     "retCode": 0,
-    "retMsg": "Successful."
+    "retMsg": "Successful.",
     "services":
       {
         "Query1":
         {
-          "seviceName" : "Query1",
+          "serviceName" : "Query1",
           "serviceType" : "GET",
           ....
         }
@@ -2442,8 +2551,8 @@ snapshotLimit format: 3 hours / 30 minutes / 45 seconds</p>
 
   {
     "retCode": 0,
-    "retMsg": "Successful."
-    "description" "test 1",
+    "retMsg": "Successful.",
+    "description": "test 1",
     "cached": false,
     "timestamp": 17777700,
     "data":
@@ -3051,7 +3160,7 @@ snapshotLimit format: 3 hours / 30 minutes / 45 seconds</p>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/mcp/saveMCPResource</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/mcp/saveMCPSource</code></p></td>
 </tr>
 </tbody>
 </table>
@@ -3097,7 +3206,7 @@ snapshotLimit format: 3 hours / 30 minutes / 45 seconds</p>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/mcp/dumpMCPResource</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>/mcp/dumpMCPSource</code></p></td>
 </tr>
 </tbody>
 </table>
@@ -3492,14 +3601,29 @@ It is useful for long-running queries where you want to avoid blocking the clien
 <div class="literalblock">
 <div class="content">
 <pre>{
-  "id": "unique-request-id",   // used to match responses
+  "id": "unique-request-id",   // used to match responses, echoed back unchanged
   "type": "message-type",      // one of: start, exec, fetch, cancel, close
-  "data": { ... }              // payload specific to the message type
+  "data": { ... }              // payload specific to the message type; defaults to {}
 }</pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The server will respond with a JSON message that mirrors the request <code>id</code> and includes a <code>retCode</code> (0 for success, non‑zero for error) and relevant data.</p>
+<p>The server replies with the same three fields: <code>id</code>, <code>type</code> (same as the request) and <code>data</code>.
+There is <strong>no</strong> <code>retCode</code> / <code>retMsg</code> — success or failure is reported by <code>data.status</code>.
+When a message fails validation or refers to an unknown session, the server replies with an error
+object that carries neither <code>id</code> nor <code>type</code>:</p>
+</div>
+<div class="literalblock">
+<div class="content">
+<pre>{ "error": "Field 'sessionId' must be a string" }</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Validation errors you may see: <code>Field 'id' must be a string</code>, <code>Field 'type' must be a string</code>,
+<code>Field 'data' must be an object</code>, <code>Unknown type: &lt;type&gt;</code>, <code>Field 'sessionId' must be a string</code>,
+<code>Field 'sql' must be a string</code>, <code>Field 'fetchSize' must be a number</code>,
+<code>Field 'maxRows' must be a number</code>, <code>Invalid session</code>, <code>Invalid taskId</code>,
+<code>Another SQL is already running</code>.</p>
 </div>
 </div>
 <div class="sect4">
@@ -3526,14 +3650,17 @@ It is useful for long-running queries where you want to avoid blocking the clien
 <div class="content">
 <pre>{
   "id": "1",
-  "retCode": 0,
-  "retMsg": "Session created",
-  "sessionId": "session-123"
+  "type": "start",
+  "data": { "sessionId": "session-123" }
 }</pre>
 </div>
 </div>
 <div class="paragraph">
 <p>All further messages for this session must include <code>"sessionId": "session-123"</code> in their <code>data</code> field.</p>
+</div>
+<div class="paragraph">
+<p>A session owns its own backend connection and can run <strong>one task at a time</strong>; sending <code>exec</code> while a
+task is still running answers <code>{"error": "Another SQL is already running"}</code>.</p>
 </div>
 </div>
 <div class="sect4">
@@ -3552,27 +3679,30 @@ It is useful for long-running queries where you want to avoid blocking the clien
   "data": {
     "sessionId": "session-123",
     "sql": "SELECT * FROM large_table",
-    "fetchSize": 1000   // optional, default is 1000
+    "fetchSize": 100   // optional, default 100; applied to the underlying Statement
   }
 }</pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Response:</p>
+<p>Response (returned as soon as the task is accepted, while it is still running):</p>
 </div>
 <div class="literalblock">
 <div class="content">
 <pre>{
   "id": "2",
-  "retCode": 0,
-  "retMsg": "Task submitted",
-  "taskId": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "running"   // or "completed" if result fits in first page
+  "type": "exec",
+  "data": {
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "status": "running"
+  }
 }</pre>
 </div>
 </div>
 <div class="paragraph">
-<p>If the SQL execution fails immediately (e.g., syntax error), the response will contain <code>retCode</code> != 0 and an error message.</p>
+<p>If the SQL fails while executing, the task status becomes <code>error</code> and <code>fetch</code> reports it as
+<code>data.status = "error"</code> with the message in <code>data.error</code> (the <code>exec</code> response itself only means the
+task was accepted).</p>
 </div>
 </div>
 <div class="sect4">
@@ -3603,24 +3733,45 @@ It is useful for long-running queries where you want to avoid blocking the clien
 <div class="content">
 <pre>{
   "id": "3",
-  "retCode": 0,
-  "retMsg": "Success",
-  "taskId": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "completed",   // "running", "completed", or "error"
-  "hasMore": false,        // true if there are more rows to fetch
-  "columns": ["id", "name"],
-  "rows": [
-    {"id": 1, "name": "Alice"},
-    {"id": 2, "name": "Bob"}
-  ],
-  "fetched": 2
+  "type": "fetch",
+  "data": {
+    "status": "completed",
+    "columns": ["id", "name"],
+    "rows": [
+      {"id": 1, "name": "Alice"},
+      {"id": 2, "name": "Bob"}
+    ],
+    "hasMore": false,     // true while there are more rows
+    "fetched": 2          // rows read so far for this task
+  }
 }</pre>
 </div>
 </div>
 <div class="paragraph">
-<p>If the task is still running (status = "running"), <code>rows</code> may be empty and <code>hasMore</code> will be true.
-If the task has completed and all rows have been fetched, <code>status</code> becomes "completed" and <code>hasMore</code> false.
-If an error occurs during execution, <code>status</code> becomes "error" and <code>retMsg</code> contains the error details.</p>
+<p>The values of <code>data.status</code> and the payload that comes with them:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>running</code> — the task is still executing; the payload is <strong>only</strong> <code>{"status": "running"}</code>
+(there are no <code>rows</code> / <code>hasMore</code> yet);</p>
+</li>
+<li>
+<p><code>error</code> — execution failed: <code>{"status": "error", "error": "&lt;message&gt;"}</code>;</p>
+</li>
+<li>
+<p><code>completed</code> with a result set — <code>columns</code>, <code>rows</code>, <code>hasMore</code> and <code>fetched</code>; keep calling <code>fetch</code>
+while <code>hasMore</code> is true;</p>
+</li>
+<li>
+<p><code>completed</code> without a result set (INSERT/UPDATE/DDL) — <code>{"status": "completed", "updateCount": &lt;n&gt;}</code>,
+with no <code>rows</code>;</p>
+</li>
+<li>
+<p><code>idle</code> — the task has finished and its result set/statement have been closed (all rows consumed);
+a later <code>fetch</code> answers with this status.</p>
+</li>
+</ul>
 </div>
 <div class="paragraph">
 <p>You can send multiple <code>fetch</code> messages until <code>hasMore</code> becomes false. Each call returns the next page of rows.</p>
@@ -3629,7 +3780,9 @@ If an error occurs during execution, <code>status</code> becomes "error" and <co
 <div class="sect4">
 <h5 id="_cancel_task">Cancel Task</h5>
 <div class="paragraph">
-<p>Cancels an ongoing SQL task. If no taskId is provided, cancels the current session&#8217;s active task.</p>
+<p>Cancels the task that is currently running in the session. Only <code>sessionId</code> is read — <code>taskId</code> is
+ignored (a session has at most one running task): the server interrupts the executing thread and
+calls <code>Statement.cancel()</code>.</p>
 </div>
 <div class="paragraph">
 <p>Message:</p>
@@ -3640,8 +3793,7 @@ If an error occurs during execution, <code>status</code> becomes "error" and <co
   "id": "4",
   "type": "cancel",
   "data": {
-    "sessionId": "session-123",
-    "taskId": "550e8400-e29b-41d4-a716-446655440000"   // optional, omit to cancel the session's active task
+    "sessionId": "session-123"
   }
 }</pre>
 </div>
@@ -3653,10 +3805,19 @@ If an error occurs during execution, <code>status</code> becomes "error" and <co
 <div class="content">
 <pre>{
   "id": "4",
-  "retCode": 0,
-  "retMsg": "Task cancelled"
+  "type": "cancel",
+  "data": {
+    "status": "canceled",   // "no-running-statement" when there was nothing to cancel
+    "detail": "statement canceled"
+  }
 }</pre>
 </div>
+</div>
+<div class="paragraph">
+<p>When <code>status</code> is <code>canceled</code>, <code>detail</code> is either <code>"future canceled"</code> (the executing thread was
+interrupted) or <code>"statement canceled"</code> (the running statement was cancelled); when there was nothing
+to cancel, <code>status</code> is <code>no-running-statement</code> and <code>detail</code> is an empty string. A successful cancel
+resets the task, so a later <code>fetch</code> with the old <code>taskId</code> answers <code>Invalid taskId</code>.</p>
 </div>
 </div>
 <div class="sect4">
@@ -3685,8 +3846,10 @@ If an error occurs during execution, <code>status</code> becomes "error" and <co
 <div class="content">
 <pre>{
   "id": "5",
-  "retCode": 0,
-  "retMsg": "Session closed"
+  "type": "close",
+  "data": {
+    "status": "closed"
+  }
 }</pre>
 </div>
 </div>
@@ -3755,15 +3918,14 @@ const ws = new WebSocket('ws://localhost:8080/sql/ws');</code></pre>
 <p>Fetch subsequent pages until <code>hasMore</code> becomes false.</p>
 </li>
 <li>
-<p>Optionally cancel if needed:</p>
+<p>Optionally cancel (only <code>sessionId</code> is read — it cancels the session&#8217;s current task):</p>
 <div class="listingblock">
 <div class="content">
 <pre class="highlight"><code class="language-javascript" data-lang="javascript">ws.send(JSON.stringify({
   id: "4",
   type: "cancel",
   data: {
-    sessionId: "session-123",
-    taskId: "abc123"
+    sessionId: "session-123"
   }
 }));</code></pre>
 </div>
@@ -3907,14 +4069,14 @@ const ws = new WebSocket('ws://localhost:8080/sql/ws');</code></pre>
 <div class="content">
 <pre>  // create configuration,  and update as your need
   ServerConfiguration serverConfiguration = new ServerConfiguration();
-  serverConfiguration1.setPort(4309);
-  serverConfiguration1.setData("data1");
+  serverConfiguration.setPort(4309);
+  serverConfiguration.setData("data1");
 
   // init database
-  DBInstance dbInstance= new DBInstance(serverConfiguration1);
+  DBInstance dbInstance = new DBInstance(serverConfiguration);
 
   // startup database
-  dbInstance1.start();
+  dbInstance.start();
 
   // shutdown database
   dbInstance.stop();
@@ -4433,7 +4595,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 
 public class SimplePluginRunner {
-    static void main(String[] args) throws Exception {
+    public static void main(String[] args) throws Exception {
         // 1. Create database connection
         Connection conn = DriverManager.getConnection("jdbc:duckdb:memory:");
 
@@ -4702,7 +4864,7 @@ public class SimplePluginRunner {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-10-02 15:46:55 +0800
+Last updated 2026-10-03 00:56:30 +0800
 </div>
 </div>
 </body>

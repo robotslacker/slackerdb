@@ -37,8 +37,8 @@ public final class PlSqlAst {
     }
 
     // ---------- 语句 ----------
-    public sealed interface Stmt permits Sql, SelectInto, Assign, If, Loop, While, For, Exit, Continue,
-            Fetch, OpenCursor, CloseCursor, Raise, Return, Commit, Rollback, Null, Nested {
+    public sealed interface Stmt permits Sql, SelectInto, ExecuteImmediate, Assign, If, Loop, While, For, Exit,
+            Continue, Fetch, OpenCursor, CloseCursor, Raise, Return, Commit, Rollback, Null, Nested {
     }
 
     /** 内嵌 SQL（已由遮罩层抽取原文）。 */
@@ -47,6 +47,15 @@ public final class PlSqlAst {
 
     /** {@code SELECT ... INTO v1, v2 ...}：拆成 INTO 前后的 SQL 片段 + 目标列表。 */
     public record SelectInto(String sqlBefore, List<String> targets, String sqlAfter, int line) implements Stmt {
+    }
+
+    /**
+     * 动态 SQL：{@code EXECUTE IMMEDIATE <sql> [INTO 目标...] [USING 值...]}。
+     *
+     * <p>{@code sql} 是求值为 SQL 文本的表达式（字面量、变量或 {@code ||} 拼接）；
+     * {@code targets} 为空表示不接收结果集；{@code using} 按出现顺序绑定动态 SQL 的占位符。</p>
+     */
+    public record ExecuteImmediate(Expr sql, List<String> targets, List<Expr> using, int line) implements Stmt {
     }
 
     /** 赋值：{@code x := expr;} / {@code LET x = expr;}（legacyLet 标记兼容写法）。 */

@@ -188,6 +188,14 @@ public final class PlSqlSourcePreparer {
                         state = State.DECLARATION;
                         break;
                     }
+                    if (upper.equals("EXECUTE") && isExecuteImmediate(script, pos + word.length())) {
+                        // 动态 SQL：整条语句逐字保留（其 SQL 文本是字符串表达式，不参与内嵌 SQL 遮罩）。
+                        // 只有 EXECUTE 后紧跟 IMMEDIATE 才算；否则仍按内嵌 SQL 交给后端。
+                        out.append(word);
+                        pos += word.length();
+                        state = State.STMT_BODY;
+                        break;
+                    }
                     if (!STATEMENT_KEYWORDS.contains(upper)) {
                         // 可能是赋值（name := ...）或内嵌 SQL
                         if (isAssignmentStart(script, pos + word.length())) {
@@ -324,6 +332,13 @@ public final class PlSqlSourcePreparer {
     private static boolean isAssignmentStart(String script, int index) {
         int next = SqlStatementSplitter.skipNoise(script, index);
         return script.startsWith(":=", next);
+    }
+
+    /** {@code EXECUTE} 之后紧跟 {@code IMMEDIATE} 才是动态 SQL 语句（见 grammar 的 execute_immediate_stmt）。 */
+    private static boolean isExecuteImmediate(String script, int index) {
+        int next = SqlStatementSplitter.skipNoise(script, index);
+        String word = SqlStatementSplitter.wordAt(script, next);
+        return word != null && word.equalsIgnoreCase("IMMEDIATE");
     }
 
     /**

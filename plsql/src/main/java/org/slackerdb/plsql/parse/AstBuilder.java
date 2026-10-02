@@ -111,6 +111,19 @@ final class AstBuilder {
             String after = segments.size() > 1 ? sqlText(segments.subList(1, segments.size())) : "";
             return new PlSqlAst.SelectInto(before, targets(selectInto.target_list()), after, line(ctx));
         }
+        if (ctx.execute_immediate_stmt() != null) {
+            PlSqlBlockParser.Execute_immediate_stmtContext execute = ctx.execute_immediate_stmt();
+            List<Expr> using = new ArrayList<>();
+            if (execute.expr_list() != null) {
+                for (PlSqlBlockParser.ExprContext value : execute.expr_list().expr()) {
+                    using.add(expr(value));
+                }
+            }
+            List<String> intoTargets = execute.target_list() == null
+                    ? List.of()
+                    : targets(execute.target_list());
+            return new PlSqlAst.ExecuteImmediate(expr(execute.expr()), intoTargets, using, line(ctx));
+        }
         if (ctx.assignment() != null) {
             PlSqlBlockParser.AssignmentContext assignment = ctx.assignment();
             boolean legacyLet = assignment.LET() != null;
