@@ -3,10 +3,6 @@ image::robotslacker.jpg[RobotSlacker]
 
 == SlackerDB（DuckDB PostgreSQL 代理）
 
-=== 快速说明
-
-这是一个敏捷的 DuckDB 扩展，提供基于 Java 的连接能力，支持网络访问与多进程。
-
 ==== 什么是 SlackerDB？
 
 SlackerDB 是一个强大的、基于 Java 的 DuckDB 扩展，它把 DuckDB 从一个本地的、单进程数据库

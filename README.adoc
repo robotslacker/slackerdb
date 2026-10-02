@@ -3,11 +3,6 @@ image::robotslacker.jpg[RobotSlacker]
 
 == SlackerDB (DuckDB Postgres proxy)
 
-=== Quick Note
-
-This is an agile DuckDB extension that provides Java-based connectivity
-with network access and multiprocess support.
-
 ==== What is SlackerDB?
 
 SlackerDB is a powerful, Java‑based extension that transforms DuckDB from a local, single‑process database into a fully networked, multi‑process data service platform. It bridges the gap between DuckDB's exceptional analytical performance and the connectivity requirements of modern applications.
