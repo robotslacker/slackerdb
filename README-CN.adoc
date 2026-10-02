@@ -1076,7 +1076,7 @@ END LOOP outer_loop;
 
 |description |描述（可选，缺省为 `NO DESCRIPTION.`）
 
-|category |服务分类（可选，用于按分类分组保存；不能包含 `\ / : * ? " < > |` 等字符）
+|category |服务分类（可选，用于按分类分组保存；不能包含 `\ / : * ? " < > \|` 等字符）
 
 |snapshotLimit |查询结果缓存时长（可选），例如 `3 hours` / `30 minutes` / `45 seconds`
 

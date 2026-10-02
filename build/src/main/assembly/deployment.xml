@@ -20,6 +20,7 @@
             <outputDirectory>/</outputDirectory>
             <includes>
                 <include>README.pdf</include>
+                <include>README-CN.pdf</include>
             </includes>
         </fileSet>
         <fileSet>
