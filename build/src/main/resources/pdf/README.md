@@ -44,5 +44,25 @@ font.save("NotoSansSC-Regular.ttf")
 sha256 `429f4e784d072f2eb8dcda498e7a8860c2c7db552c3f1285507dd0848da5c764`，
 sfnt 版本 `0x00010000`（TrueType/glyf）、无 `fvar`/`CFF ` 表，name 表为 "Noto Sans SC"/"Regular"。
 
+## 为什么要把中文正文改成左对齐（`base.text_align: left`）
+
+`default-theme.yml` 里 `base: text_align: justify`（两端对齐）。拉丁文一行里有大量空格，两端对齐
+是把富余量摊到这些空格上，观感正常；但中文行内几乎没有空格，富余量只能全部挤进拉丁词（`DuckDB`、
+`Java`、`TCP/IP`）两侧那几个空格里，于是排成
+
+```
+网络化的        DuckDB        ——        突破        DuckDB        仅限本地的限制
+```
+
+这种大洞。所以中文主题里把正文对齐改成左对齐（ragged right），行内恢复成正常单空格：
+
+```yaml
+base:
+  text_align: left
+```
+
+英文 PDF（`README.adoc`）继续用默认主题的 justify，不受影响——`build/pom.xml` 里两个
+asciidoctor 执行各自指定主题，EN 那份没有 `<pdf-theme>`。
+
 需要换字体（例如换更小的子集、或补一份 Bold）时，重复上面这一步，然后把新文件放进本目录并改
 `README-CN-theme.yml` 里的文件名即可。

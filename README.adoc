@@ -3,11 +3,11 @@ image::robotslacker.jpg[RobotSlacker]
 
 == SlackerDB (DuckDB Postgres proxy)
 
-==== What is SlackerDB?
+=== What is SlackerDB?
 
 SlackerDB is a powerful, Java‑based extension that transforms DuckDB from a local, single‑process database into a fully networked, multi‑process data service platform. It bridges the gap between DuckDB's exceptional analytical performance and the connectivity requirements of modern applications.
 
-===== Capabilities
+==== Capabilities
 
 * *Network‑Enabled DuckDB* – Breaks DuckDB's local‑only limitation by providing full TCP/IP network access, allowing remote clients to connect via standard PostgreSQL wire protocol.
 * *Multi‑Process Support* – Enables concurrent access from multiple processes and applications, overcoming DuckDB's single‑process restriction.
@@ -19,14 +19,14 @@ SlackerDB is a powerful, Java‑based extension that transforms DuckDB from a lo
 * *Plugin System* – Extensible PF4J‑based plugin framework for custom functionality, HTTP endpoints, and integration with external systems.
 * *Data Encryption* – Leverages DuckDB's native encryption for secure data‑at‑rest protection.
 
-===== Data Service Platform
+==== Data Service Platform
 
 * *RESTful Data APIs* – Exposes database operations through comprehensive REST APIs, enabling integration with web applications, microservices, and serverless architectures.
 * *Self‑Managed Services* – Allows dynamic registration and management of data services at runtime without server restarts.
 * *SQL‑as‑a‑Service* – Transform SQL queries into reusable, parameterized API endpoints with built‑in caching and security controls.
 
 
-===== Use Cases
+==== Use Cases
 
 * *Analytical Application Backends* – Serve as the data engine for BI tools, dashboards, and reporting applications.
 * *Edge Computing* – Lightweight, embeddable database for edge devices and IoT OLAP applications.

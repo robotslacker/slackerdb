@@ -16,6 +16,14 @@
 # 「主题文件所在目录 + gem 自带的 GEM_FONTS_DIR」里找字体（见 asciidoctor-pdf converter.rb
 # 的 register_fonts 调用），所以下面直接写裸文件名即可，无需再配 pdf-fontsdir。
 extends: default-with-font-fallbacks
+
+# 中文正文改用左对齐（ragged right）：默认主题是 base.text_align: justify，
+# 而中文行内几乎没有空格——两端对齐会把每一行的富余量全部塞进拉丁词两侧那几个空格里，
+# 渲染出「网络化的        DuckDB        ——        突破        DuckDB」这种大洞。
+# 英文 PDF 继续用默认主题的 justify（拉丁文两端对齐观感正常，且与既有产物一致）。
+base:
+  text_align: left
+
 font:
   catalog:
     merge: true
