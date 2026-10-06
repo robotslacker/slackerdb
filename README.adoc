@@ -45,10 +45,15 @@ SlackerDB combines DuckDB's analytical prowess with network connectivity, making
     cd slackerdb
     mvn clean compile package -Dmaven.test.skip=true
 
-    # All compiled results will be placed in the dist directory.
-    #    compiled Jar packages,
-    #    source jar packages
-    #    default configuration files.
+    # All compiled results will be placed in the dist directory:
+    #    slackerdb-dist_0.2.1.zip
+    #        distribution package - standalone jar packages, plugin jar,
+    #        default configuration files and start/stop scripts.
+    #    slackerdb-src_0.2.1.zip
+    #        source package - the complete multi-module Maven project, the same
+    #        content a shallow clone would give you (no git history, no build
+    #        output). Unzip it and run the very same maven command inside to
+    #        rebuild everything from source.
 ....
 
 ==== Start db server
