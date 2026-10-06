@@ -1165,11 +1165,22 @@ public class DBInstance {
             logger.info("[SERVER][PLUGIN     ] Will scan directory [{}] for plugin ...", Path.of(serverConfiguration.getPlugins_dir()));
             this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()), dbPluginContext);
 
-            dbPluginManager.loadPlugins();
+            try {
+                dbPluginManager.loadPlugins();
+            } catch (Exception e) {
+                logger.error("[SERVER][PLUGIN     ] load plugins failed: {}", e.getMessage(), e);
+            }
             for (int i=0; i< dbPluginManager.getPlugins().size(); i++)
             {
-                logger.info("[SERVER][PLUGIN     ] start plugin [{}] ...", dbPluginManager.getPlugins().get(i).getPluginId());
-                dbPluginManager.startPlugin(dbPluginManager.getPlugins().get(i).getPluginId());
+                String pluginId = dbPluginManager.getPlugins().get(i).getPluginId();
+                logger.info("[SERVER][PLUGIN     ] start plugin [{}] ...", pluginId);
+                try {
+                    dbPluginManager.startPlugin(pluginId);
+                } catch (Exception e) {
+                    // 插件启动失败（依赖缺失、配置错误等）由插件自己负责，
+                    // 不应连带把数据库服务器本身拖垮
+                    logger.error("[SERVER][PLUGIN     ] start plugin [{}] failed: {}", pluginId, e.getMessage(), e);
+                }
             }
         }
         else
