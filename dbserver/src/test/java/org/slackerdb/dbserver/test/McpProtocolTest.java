@@ -336,6 +336,156 @@ public class McpProtocolTest {
     }
 
     @Test
+    @DisplayName("list_tables returns the tables array its outputSchema declares")
+    void listTablesMatchesDeclaredShape() throws Exception {
+        // 曾经返回的是通用结果网格（columns/rows/…），而 outputSchema 声明的是
+        // tables 数组，于是按 schema 读 structuredContent.tables 只会拿到 undefined。
+        JSONObject structured = callTool("list_tables", new JSONObject()).getJSONObject("structuredContent");
+        JSONArray tables = structured.getJSONArray("tables");
+        assertNotNull(tables, "list_tables must return the declared 'tables' array: " + structured);
+        assertTrue(tables.size() > 0, "list_tables must find the tables this test created");
+
+        boolean foundProbe = false;
+        for (int i = 0; i < tables.size(); i++) {
+            JSONObject table = tables.getJSONObject(i);
+            assertNotNull(table.getString("schema"), "each entry must carry schema: " + table);
+            assertNotNull(table.getString("name"), "each entry must carry name: " + table);
+            assertNotNull(table.getString("type"), "each entry must carry type: " + table);
+            if ("mcp_probe".equalsIgnoreCase(table.getString("name"))) {
+                foundProbe = true;
+            }
+        }
+        assertTrue(foundProbe, "mcp_probe must appear in list_tables: " + tables);
+    }
+
+    @Test
+    @DisplayName("Every tool's structuredContent satisfies its declared outputSchema")
+    void structuredContentMatchesDeclaredOutputSchema() throws Exception {
+        // outputSchema 声明 additionalProperties: false，而客户端（例如官方 MCP SDK）
+        // 会在 tools/list 之后据此校验 structuredContent：多一个未声明字段就会让调用
+        // 以 InvalidParams 失败。这里用同一条契约把每个内置工具的载荷钉住。
+        JSONArray tools = rpc("tools/list", new JSONObject(), true).getJSONObject("result").getJSONArray("tools");
+        Map<String, JSONObject> schemas = new HashMap<>();
+        for (int i = 0; i < tools.size(); i++) {
+            JSONObject tool = tools.getJSONObject(i);
+            JSONObject outputSchema = tool.getJSONObject("outputSchema");
+            if (outputSchema != null) {
+                schemas.put(tool.getString("name"), outputSchema);
+            }
+        }
+
+        JSONObject noArgs = new JSONObject();
+        callAndAssertSchema(schemas, "list_tables", noArgs);
+        callAndAssertSchema(schemas, "list_services", noArgs);
+
+        JSONObject opened = callTool("open_session", new JSONObject());
+        assertSchema(schemas.get("open_session"), opened.getJSONObject("structuredContent"), "open_session");
+
+        callAndAssertSchema(schemas, "run_sql", sqlArgs("select 1 as one, 'x' as two"));
+        callAndAssertSchema(schemas, "describe_table", tableArgs("mcp_probe"));
+        callAndAssertSchema(schemas, "sample_rows", tableArgs("mcp_probe"));
+
+        // 没有结果集的分支（写语句）必须返回同一组字段，否则又会出现"声明与实际不一致"。
+        // 写操作需要显式可写会话，用完即关。
+        JSONObject writable = callTool("open_session", readOnlyArgs(false));
+        assertSchema(schemas.get("open_session"), writable.getJSONObject("structuredContent"),
+                "open_session(read_only=false)");
+        callAndAssertSchema(schemas, "run_sql", writableSqlArgs(writable.getJSONObject("structuredContent")
+                .getString("handle")));
+
+        callAndAssertSchema(schemas, "close_session", handleArgs(
+                opened.getJSONObject("structuredContent").getString("handle")));
+        JSONObject closed = callTool("close_session", handleArgs(
+                writable.getJSONObject("structuredContent").getString("handle")));
+        assertSchema(schemas.get("close_session"), closed.getJSONObject("structuredContent"), "close_session");
+    }
+
+    /** 调用一个工具，并把它的 structuredContent 与声明的 outputSchema 对账。 */
+    private void callAndAssertSchema(Map<String, JSONObject> schemas, String tool, JSONObject arguments)
+            throws Exception {
+        JSONObject result = callTool(tool, arguments);
+        JSONObject declared = schemas.get(tool);
+        if (declared == null) {
+            return;
+        }
+        assertSchema(declared, result.getJSONObject("structuredContent"), tool);
+    }
+
+    /**
+     * 按 outputSchema 校验一个结构化结果。
+     *
+     * <p>只覆盖本服务端实际使用的词汇：type/required/additionalProperties/properties/enum。
+     * 非对象或缺少 schema 的结果由调用方先行判定。</p>
+     */
+    private static void assertSchema(JSONObject schema, Object payload, String tool) {
+        assertNotNull(schema, tool + " must declare an outputSchema");
+        if (!(payload instanceof JSONObject)) {
+            assertTrue(scalarTypeMatches("object", payload),
+                    tool + ": outputSchema says object, payload is " + describeType(payload));
+            return;
+        }
+        JSONObject object = (JSONObject) payload;
+        JSONObject properties = schema.getJSONObject("properties");
+        JSONArray required = schema.getJSONArray("required");
+        if (required != null) {
+            for (int i = 0; i < required.size(); i++) {
+                String name = required.getString(i);
+                assertTrue(object.containsKey(name),
+                        tool + ": required field '" + name + "' is missing from " + object.keySet());
+            }
+        }
+        if (schema.getBooleanValue("additionalProperties", true) == false && properties != null) {
+            for (String name : object.keySet()) {
+                assertTrue(properties.containsKey(name),
+                        tool + ": field '" + name + "' is not declared in outputSchema "
+                                + properties.keySet());
+            }
+        }
+        if (properties != null) {
+            for (String name : object.keySet()) {
+                JSONObject property = properties.getJSONObject(name);
+                if (property != null) {
+                    assertProperty(property, object.get(name), tool + "." + name);
+                }
+            }
+        }
+    }
+
+    private static void assertProperty(JSONObject property, Object value, String path) {
+        if (value == null) {
+            return;
+        }
+        String type = property.getString("type");
+        if (type != null) {
+            assertTrue(scalarTypeMatches(type, value),
+                    path + ": expected " + type + " but was " + describeType(value) + " (" + value + ")");
+        }
+        JSONArray allowed = property.getJSONArray("enum");
+        if (allowed != null) {
+            assertTrue(allowed.contains(value),
+                    path + ": value '" + value + "' is outside the declared enum " + allowed);
+        }
+    }
+
+    private static boolean scalarTypeMatches(String type, Object value) {
+        return switch (type) {
+            case "object" -> value instanceof JSONObject;
+            case "array" -> value instanceof JSONArray || value instanceof java.util.List;
+            case "string" -> value instanceof String;
+            case "integer" -> value instanceof Byte || value instanceof Short
+                    || value instanceof Integer || value instanceof Long
+                    || value instanceof java.math.BigInteger;
+            case "number" -> value instanceof Number;
+            case "boolean" -> value instanceof Boolean;
+            default -> true;
+        };
+    }
+
+    private static String describeType(Object value) {
+        return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
+    @Test
     @DisplayName("resources/read returns a spec-shaped contents array")
     void resourcesReadShape() throws Exception {
         JSONObject params = new JSONObject();
@@ -458,6 +608,26 @@ public class McpProtocolTest {
     private static JSONObject handleArgs(String handle) {
         JSONObject args = new JSONObject();
         args.put("handle", handle);
+        return args;
+    }
+
+    private static JSONObject tableArgs(String table) {
+        JSONObject args = new JSONObject();
+        args.put("table", table);
+        return args;
+    }
+
+    private static JSONObject readOnlyArgs(boolean readOnly) {
+        JSONObject args = new JSONObject();
+        args.put("read_only", readOnly);
+        return args;
+    }
+
+    /** 在可写会话里执行一条没有结果集的语句，用于覆盖 run_sql 的 update 分支。 */
+    private static JSONObject writableSqlArgs(String handle) {
+        JSONObject args = new JSONObject();
+        args.put("handle", handle);
+        args.put("sql", "create temp table mcp_schema_probe as select 1 as x");
         return args;
     }
 

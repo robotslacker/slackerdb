@@ -656,18 +656,20 @@ public class McpServer {
 
         JSONObject body;
         String mimeType = "application/json";
-        boolean builtin = uri.startsWith("slackerdb://");
-        if (builtin) {
-            body = toolkit.readResource(uri);
-        } else {
-            Resource res = resources.get(uri);
-            if (res == null) {
-                // 规范把"资源不存在"归到 -32602（旧的 -32002 已不再用于此）
-                throw new McpProtocol.McpParamException("Resource not found: " + uri);
-            }
+        // 先查已注册（配置/管理端点注册）的资源，再回退到内置命名空间。
+        // 顺序不能反过来：内置读取器只认识 slackerdb:// 下的固定几个 URI，
+        // 先按前缀路由会让"配置里声明了 slackerdb:// 资源"这种情况在列表里可见、
+        // 一读却报 Unknown resource URI。
+        Resource res = resources.get(uri);
+        if (res != null) {
             mimeType = res.mimeType == null ? "text/plain" : res.mimeType;
             body = new JSONObject();
             body.put("value", res.contents);
+        } else if (uri.startsWith("slackerdb://")) {
+            body = toolkit.readResource(uri);
+        } else {
+            // 规范把"资源不存在"归到 -32602（旧的 -32002 已不再用于此）
+            throw new McpProtocol.McpParamException("Resource not found: " + uri);
         }
 
         Map<String, Object> content = new LinkedHashMap<>();

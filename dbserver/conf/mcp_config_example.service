@@ -13,8 +13,7 @@
         },
         "required": ["text"]
       },
-      "category": "utility",
-      "handler": "builtin:echo"
+      "category": "utility"
     },
     {
       "name": "query",

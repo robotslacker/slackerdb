@@ -1346,9 +1346,12 @@ than being silently accepted. The `GET /sse` endpoint is gone; log level is per-
 `run_sql` to keep temporary tables, transactions and session settings across calls. Sessions expire when
 idle and are closed by `close_session`.
 |`close_session` |Closes a session and releases its connection immediately.
-|`run_sql` |Runs read-only SQL and returns at most `max_rows` rows, with `truncated` reported.
-|`list_tables` |Lists tables and views, optionally filtered by schema.
-|`describe_table` |Column definitions (name, type, nullable, default) for one table or view.
+|`run_sql` |Runs read-only SQL and returns at most `max_rows` rows, with `truncated` reported. The result
+also carries `read_only`, `statement_type` (`query`/`update`) and `elapsed_ms`.
+|`list_tables` |Lists tables and views as a `tables` array of `{schema, name, type}`, optionally filtered by
+schema.
+|`describe_table` |Column definitions (name, type, nullable, default) for one table or view, as a `columns`
+result grid plus the resolved `schema`/`table`.
 |`sample_rows` |A small sample of real values from a table.
 |`list_services` |The registered data services (see *Data Service*), so an agent prefers curated, cached,
 versioned services over ad-hoc SQL. Each entry carries the endpoint and its parameters; service SQL text is
@@ -1409,12 +1412,66 @@ A tool entry may bind to a built-in implementation instead of being an echo stub
 ----
 
 Recognised `builtin:` handlers are `run_sql`, `list_tables`, `describe_table`, `sample_rows`,
-`list_services`, `open_session` and `close_session`. A tool without `handler` keeps the legacy behaviour of
-echoing its arguments, and is registered with a description that says so.
+`list_services`, `open_session` and `close_session`; the legacy aliases `query`, `sql`, `runquery`,
+`tables`, `show_tables`, `describe` and `sample` are mapped onto them. A tool without `handler` keeps the
+legacy behaviour of echoing its arguments, and is registered with a description that says so.
 
 The optional `mcp_llm_server` / `mcp_llm_key` settings enable the private `/aichat` WebSocket endpoint,
 which routes natural-language questions to registered data services (`<service>:<ip>:<port>:<model>`;
 `ollama` and `openai` are supported). It is independent of the MCP protocol surface.
+
+===== Connecting an MCP client (DeepSeek Harness example)
+
+The endpoint lives on the **management** port, so the management interface must be enabled (`port_x` /
+`--portx`; the default `-1` disables it) and the port has to be explicit — leaving it empty assigns a random
+port that a client configuration cannot address.
+
+**1. Start the server with MCP enabled.**
+
+[source,shell]
+----
+java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
+  --port 15432 --portx 18080 --mcp-config conf/mcp.service start
+----
+
+`--mcp-config` is optional: the built-in tools exist without it, and it only declares your own extra tools
+and resources.
+
+**2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. For the DeepSeek
+Harness, add one row to the profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
+
+[source,yaml]
+----
+- insert:
+    - id: mcp-slacker
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: slacker
+        transport: streamable-http
+        url: 'http://127.0.0.1:18080/mcp'
+----
+
+Use a unique `serverName` per server; the namespace is local configuration and never taken from the
+server's advertised name.
+
+**3. Verify by asking a question in the client.** Server tools reach the model as
+`mcp__<serverName>__<tool>`, and naming the tool is the most reliable form:
+
+[source,text]
+----
+Run SELECT 42 AS answer with mcp__slacker__run_sql and tell me the result.
+----
+
+The model calls `mcp__slacker__run_sql` and gets back `rows = [[42]]`. Naming no tool also works
+("query SELECT 42 AS answer with SlackerDB's MCP tools"), but naming it makes the hit certain.
+
+Two things to keep in mind:
+
+* **Start the server before the client.** The client connects once at start-up: with the server absent it
+  retries a few times, then gives up and unregisters every tool, and only a client restart brings them back
+  (restarting the server alone does not).
+* **Resources do not reach the model through this kind of bridge.** Clients that carry tools only cannot see
+  the `slackerdb://` resources, though the resources stay readable over HTTP.
 
 ==== MCP Tool administration
 

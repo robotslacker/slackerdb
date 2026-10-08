@@ -1309,8 +1309,10 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 `close_session` 关闭。
 |`close_session` |关闭会话并立即释放其连接。
 |`run_sql` |执行只读 SQL，最多返回 `max_rows` 行，并通过 `truncated` 报告是否被截断。
-|`list_tables` |列出表与视图，可按 schema 过滤。
-|`describe_table` |某个表或视图的列定义（名称、类型、是否可空、默认值）。
+结果里还带 `read_only`、`statement_type`（`query`/`update`）与 `elapsed_ms`。
+|`list_tables` |以 `tables` 数组返回表与视图，每项为 `{schema, name, type}`，可按 schema 过滤。
+|`describe_table` |某个表或视图的列定义（名称、类型、是否可空、默认值），以 `columns` 结果网格返回，
+并带上解析后的 `schema`/`table`。
 |`sample_rows` |从表中取少量真实数据样本。
 |`list_services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、可缓存、
 带版本的服务，而不是随手写 ad-hoc SQL。每条都会给出调用端点与其参数；服务的 SQL 文本刻意不下发。
@@ -1367,12 +1369,62 @@ mcp_config=conf/mcp_config_example.service
 ----
 
 可识别的 `builtin:` handler 有 `run_sql`、`list_tables`、`describe_table`、`sample_rows`、
-`open_session`、`close_session` 与 `list_services`。未指定 `handler` 的工具保留回显入参的旧行为，
+`open_session`、`close_session` 与 `list_services`；旧别名 `query`、`sql`、`runquery`、`tables`、
+`show_tables`、`describe` 与 `sample` 会映射到对应实现。未指定 `handler` 的工具保留回显入参的旧行为，
 并在注册时的描述里写明这一点。
 
 可选的 `mcp_llm_server` / `mcp_llm_key` 用于启用私有的 `/aichat` WebSocket 端点，
 它把自然语言问题路由到已注册的数据服务（`<service>:<ip>:<port>:<model>`；
 支持 `ollama` 与 `openai`）。它与 MCP 协议面相互独立。
+
+===== 接入 MCP 客户端（以 DeepSeek Harness 为例）
+
+端点在**管理端口**上，因此要启用管理接口（配置项 `port_x` / 命令行 `--portx`，默认 `-1` 表示关闭），
+并把端口写死——留空会随机分配，客户端配置无法指向它。
+
+**1. 带 MCP 启动服务端。**
+
+[source,shell]
+----
+java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
+  --port 15432 --portx 18080 --mcp-config conf/mcp.service start
+----
+
+`--mcp-config` 可以省略：内置工具无需任何配置即可使用，它只是用来额外声明自己的工具与资源。
+
+**2. 让客户端连到 `http://<host>:18080/mcp`**，传输方式选 Streamable HTTP。以 DeepSeek Harness 为例，
+在 profile 补丁（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）里加一行：
+
+[source,yaml]
+----
+- insert:
+    - id: mcp-slacker
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: slacker
+        transport: streamable-http
+        url: 'http://127.0.0.1:18080/mcp'
+----
+
+每台服务器要用不同的 `serverName`；该命名空间属于本地配置，不采用服务端自称的名字。
+
+**3. 在客户端里提问验证。** 服务器上的工具会以 `mcp__<serverName>__<工具名>` 的形式交给模型，
+直接点名工具最省事：
+
+[source,text]
+----
+用 mcp__slacker__run_sql 执行 SELECT 42 AS answer，把结果告诉我。
+----
+
+模型会调用 `mcp__slacker__run_sql`，拿到 `rows = [[42]]`。不点名也能用
+（"用 SlackerDB 的 MCP 工具查一下 SELECT 42 AS answer"），但把工具名写出来命中率最稳。
+
+两点使用提醒：
+
+* **先起服务端，再起客户端。** 客户端只在启动时连接一次：服务端缺席会让它重试若干次后放弃并注销全部
+  工具，这时必须重启客户端才能恢复（只重启服务端不够）。
+* **资源不会随这类桥接进入模型上下文。** 只承载 tools 的客户端看不到 `slackerdb://` 资源，
+  资源本身仍可通过 HTTP 读取。
 
 ==== MCP 工具管理
 

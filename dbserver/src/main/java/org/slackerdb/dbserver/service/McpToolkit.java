@@ -109,8 +109,10 @@ final class McpToolkit {
         ), List.of());
         JSONObject output = schema(Map.of(
                 "handle", prop("string", "Opaque server-minted session handle."),
-                "read_only", prop("boolean", "Whether the session rejects write statements.")
-        ), List.of("handle", "read_only"));
+                "read_only", prop("boolean", "Whether the session rejects write statements."),
+                "idle_expiry_ms", prop("integer", "Idle time after which the session is reclaimed."),
+                "note", prop("string", "Present when the server's access_mode made the request read-only.")
+        ), List.of("handle", "read_only", "idle_expiry_ms"));
         return new ToolSpec("open_session",
                 "Open a stateful SQL session and return a handle. Pass that handle to run_sql to keep "
                         + "temporary tables, transactions and session settings across calls. "
@@ -140,13 +142,19 @@ final class McpToolkit {
                 "timeout_ms", prop("integer", "Statement timeout in milliseconds. Default "
                         + config.statementTimeoutMillis() + ", hard ceiling " + config.maxStatementTimeoutMillis() + ".")
         ), List.of("sql"));
+        // 声明的字段必须与 execute() 实际返回的完全一致：客户端会在 tools/list 之后
+        // 用 outputSchema 校验 structuredContent，多一个未声明字段就会被判为
+        // InvalidParams（additionalProperties=false），调用直接失败。
         JSONObject output = schema(Map.of(
                 "columns", arrayOf(prop("string", "Column name")),
                 "rows", Map.of("type", "array", "description", "Result rows, each an array of column values."),
                 "row_count", prop("integer", "Rows returned."),
                 "truncated", prop("boolean", "True if more rows existed than max_rows allowed."),
-                "read_only", prop("boolean", "Whether the enforcement mode was read-only.")
-        ), List.of("columns", "rows", "row_count", "truncated"));
+                "read_only", prop("boolean", "Whether the enforcement mode was read-only."),
+                "statement_type", enumProp(List.of("query", "update"),
+                        "'query' for a statement that produced a result set, 'update' otherwise."),
+                "elapsed_ms", prop("integer", "Server-side execution time in milliseconds.")
+        ), List.of("columns", "rows", "row_count", "truncated", "read_only", "statement_type", "elapsed_ms"));
         return new ToolSpec("run_sql",
                 "Run read-only SQL against this DuckDB instance and return at most max_rows rows. "
                         + "This server enforces read-only by parsing the statement, so write statements are "
@@ -161,8 +169,13 @@ final class McpToolkit {
                 "max_rows", prop("integer", "Maximum rows to return.")
         ), List.of());
         JSONObject output = schema(Map.of(
-                "tables", Map.of("type", "array", "description", "Objects with schema, name, type."),
-                "row_count", prop("integer", "Rows returned.")
+                "tables", arrayOf(Map.of(
+                        "type", "object",
+                        "description", "One table or view.",
+                        "properties", tableProperties(),
+                        "required", List.of("schema", "name", "type"),
+                        "additionalProperties", false)),
+                "row_count", prop("integer", "Number of tables returned.")
         ), List.of("tables", "row_count"));
         return new ToolSpec("list_tables",
                 "List tables and views available in this database, optionally filtered by schema.",
@@ -193,8 +206,9 @@ final class McpToolkit {
         JSONObject output = schema(Map.of(
                 "columns", arrayOf(prop("string", "Column name")),
                 "rows", Map.of("type", "array", "description", "Sampled rows."),
-                "row_count", prop("integer", "Rows returned.")
-        ), List.of("columns", "rows", "row_count"));
+                "row_count", prop("integer", "Rows returned."),
+                "truncated", prop("boolean", "True if more rows existed than the limit allowed.")
+        ), List.of("columns", "rows", "row_count", "truncated"));
         return new ToolSpec("sample_rows",
                 "Return a small sample of rows from a table so you can see real values before writing a query.",
                 input, output);
@@ -216,7 +230,8 @@ final class McpToolkit {
         JSONObject output = schema(Map.of(
                 "services", Map.of("type", "array", "description",
                         "Registered services with name, version, method, description and parameters."),
-                "row_count", prop("integer", "Number of services returned.")
+                "row_count", prop("integer", "Number of services returned."),
+                "hint", prop("string", "How to call a matching service (advisory, optional).")
         ), List.of("services", "row_count"));
         return new ToolSpec("list_services",
                 "List the registered data services: parameterized SQL exposed as named, cached, versioned "
@@ -334,6 +349,7 @@ final class McpToolkit {
                     result.put("row_count", affected < 0 ? 0 : affected);
                     result.put("truncated", false);
                     result.put("statement_type", "update");
+                    result.put("elapsed_ms", System.currentTimeMillis() - started);
                     return result;
                 }
                 try (ResultSet rs = statement.getResultSet()) {
@@ -387,12 +403,30 @@ final class McpToolkit {
             sql.append("where table_schema = ? ");
         }
         sql.append("order by table_schema, table_name");
-        JSONObject result;
+        JSONObject executed;
         try (Connection connection = sessions.borrow()) {
             // 用一次性只读会话执行，确保与其它工具同一条执行路径
-            result = (JSONObject) runWithParams(connection, sql.toString(),
+            executed = (JSONObject) runWithParams(connection, sql.toString(),
                     schemaFilter == null ? List.of() : List.of(schemaFilter), maxRows);
         }
+        // runWithParams 回的是通用结果网格，而本工具的 outputSchema 声明的是
+        // tables 数组（含 schema/name/type）。这里显式投影成声明的形状，
+        // 否则模型按 schema 读 structuredContent.tables 只会拿到 undefined。
+        JSONArray grid = executed.getJSONArray("rows");
+        JSONArray tables = new JSONArray();
+        if (grid != null) {
+            for (int i = 0; i < grid.size(); i++) {
+                JSONArray row = grid.getJSONArray(i);
+                JSONObject table = new JSONObject();
+                table.put("schema", row.getString(0));
+                table.put("name", row.getString(1));
+                table.put("type", row.getString(2));
+                tables.add(table);
+            }
+        }
+        JSONObject result = new JSONObject();
+        result.put("tables", tables);
+        result.put("row_count", tables.size());
         return result;
     }
 
@@ -512,6 +546,24 @@ final class McpToolkit {
         p.put("type", type);
         p.put("description", description);
         return p;
+    }
+
+    /** 取值受限于枚举的属性（例如 statement_type）。 */
+    private static Map<String, Object> enumProp(List<String> values, String description) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("type", "string");
+        p.put("description", description);
+        p.put("enum", new ArrayList<>(values));
+        return p;
+    }
+
+    /** {@code list_tables} 中单个表/视图对象的属性。 */
+    private static Map<String, Object> tableProperties() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("schema", prop("string", "Schema the table or view lives in."));
+        properties.put("name", prop("string", "Table or view name."));
+        properties.put("type", prop("string", "'BASE TABLE' or 'VIEW'."));
+        return properties;
     }
 
     private static Map<String, Object> arrayOf(Map<String, Object> items) {

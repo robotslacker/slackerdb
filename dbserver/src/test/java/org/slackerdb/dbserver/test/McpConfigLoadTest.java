@@ -72,6 +72,13 @@ public class McpConfigLoadTest {
                       "description": "Loaded from mcp_config at startup",
                       "mimeType": "text/plain",
                       "contents": "configured-at-startup"
+                    },
+                    {
+                      "uri": "slackerdb://configured/reserved-prefix",
+                      "name": "Configured resource in the reserved namespace",
+                      "description": "Must stay readable even though slackerdb:// routes to builtin readers",
+                      "mimeType": "text/plain",
+                      "contents": "configured-reserved-prefix"
                     }
                   ]
                 }
@@ -182,5 +189,33 @@ public class McpConfigLoadTest {
         JSONObject structured = envelope.getJSONObject("result").getJSONObject("structuredContent");
         assertEquals(1, structured.getIntValue("row_count"));
         assertEquals(7, structured.getJSONArray("rows").getJSONArray(0).getIntValue(0));
+    }
+
+    @Test
+    @DisplayName("Registered resources are readable, including under the reserved slackerdb:// namespace")
+    void registeredResourcesAreReadable() throws Exception {
+        assertReadableResource("file:///configured.txt", "configured-at-startup");
+        // 曾经 slackerdb:// 一律先路由到内置读取器，配置里声明的该命名空间资源
+        // 在列表里可见、一读却报 Unknown resource URI。
+        assertReadableResource("slackerdb://configured/reserved-prefix", "configured-reserved-prefix");
+        // 内置资源必须仍然可读，不能被上面的优先级压掉
+        JSONObject builtin = rpc("resources/read", uriParams("slackerdb://services"));
+        assertTrue(builtin.get("error") == null, "builtin resource must stay readable: " + builtin);
+    }
+
+    private void assertReadableResource(String uri, String expectedText) throws Exception {
+        JSONObject envelope = rpc("resources/read", uriParams(uri));
+        assertTrue(envelope.get("error") == null, "resource " + uri + " must be readable: " + envelope);
+        JSONArray contents = envelope.getJSONObject("result").getJSONArray("contents");
+        assertNotNull(contents, uri + " must return a contents array");
+        assertEquals(1, contents.size());
+        assertTrue(contents.getJSONObject(0).getString("text").contains(expectedText),
+                "resource " + uri + " must return its configured contents: " + contents);
+    }
+
+    private static JSONObject uriParams(String uri) {
+        JSONObject params = new JSONObject();
+        params.put("uri", uri);
+        return params;
     }
 }
