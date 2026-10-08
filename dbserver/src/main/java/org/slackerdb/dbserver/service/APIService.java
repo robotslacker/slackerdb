@@ -807,6 +807,48 @@ public class APIService {
     }
 
     /**
+     * 已注册数据服务的只读视图（供 MCP 工具面复用）。
+     *
+     * <p>MCP 侧不再维护第二份服务注册表：语义层只有一份真相，
+     * agent 看到的服务清单与 HTTP 数据服务始终一致。</p>
+     *
+     * <p>刻意<b>不</b>暴露 {@code sql}：模型不需要看到实现，
+     * 也就不可能被诱导去改写它。它只需要知道"有哪些服务、要什么参数"。</p>
+     *
+     * @return 每个服务的名字、版本、方法、描述、参数与分类
+     */
+    public List<Map<String, Object>> describeRegisteredServices() {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (DBServiceDefinition service : registeredDBService.values()) {
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("name", service.serviceName);
+            item.put("version", service.serviceVersion);
+            item.put("method", service.serviceType);
+            item.put("description", service.description);
+            if (service.category != null && !service.category.isBlank()) {
+                item.put("category", service.category);
+            }
+            if (service.searchPath != null && !service.searchPath.isBlank()) {
+                item.put("search_path", service.searchPath);
+            }
+            if (service.parameter != null && !service.parameter.isEmpty()) {
+                List<Map<String, Object>> params = new ArrayList<>();
+                for (Map.Entry<String, String> entry : service.parameter.entrySet()) {
+                    params.add(Map.of(
+                            "name", entry.getKey(),
+                            "default", entry.getValue() == null ? "" : entry.getValue()));
+                }
+                item.put("parameters", params);
+            }
+            // 调用方式：让模型知道该发哪个 HTTP 请求，而不是猜
+            item.put("endpoint", "/api/" + service.serviceVersion + "/" + service.serviceName);
+            result.add(item);
+        }
+        result.sort((a, b) -> String.valueOf(a.get("name")).compareTo(String.valueOf(b.get("name"))));
+        return result;
+    }
+
+    /**
      * 生成当前注册的服务定义的JSON数组。
      * @return JSONArray 包含所有服务定义
      */

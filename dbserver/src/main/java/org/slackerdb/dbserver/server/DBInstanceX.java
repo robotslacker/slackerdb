@@ -435,10 +435,18 @@ public class DBInstanceX {
                 }
         );
 
+        /*
+          顺序要求：APIService 必须在 McpServer 之前构造。
+          MCP 的工具面复用语义层那一份服务注册表（不建第二份），因此它需要
+          在 run() 时就能拿到 APIService 的只读视图。
+        */
+        this.apiService = new APIService(dbInstance, this.managementApp, dbInstance.logger);
+
         // 初始化SQLREPL服务,MCP服务
         try {
             SqlReplServer sqlReplServer = new SqlReplServer(dbInstance, this.managementApp, dbInstance.logger);
             this.mcpServer = new McpServer(dbInstance, this.managementApp, dbInstance.logger);
+            this.mcpServer.setServiceSupplier(this.apiService::describeRegisteredServices);
 
             mcpServer.run();
             sqlReplServer.run();
@@ -610,8 +618,7 @@ public class DBInstanceX {
             }
         });
 
-        // API服务处理
-        this.apiService = new APIService(dbInstance, this.managementApp, dbInstance.logger);
+        // API服务已在上面提前构造（MCP 的工具面要复用它的服务注册表）
 
         // Plugin服务处理
         this.pluginService = new PluginService(dbInstance, this.managementApp, dbInstance.logger);

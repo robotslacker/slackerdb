@@ -5,36 +5,35 @@ image::robotslacker.jpg[RobotSlacker]
 
 === 什么是 SlackerDB？
 
-SlackerDB 是一个强大的、基于 Java 的 DuckDB 扩展，它把 DuckDB 从一个本地的、单进程数据库
-转变为一个支持网络访问、可多进程连接的数据服务平台。它弥合了 DuckDB 卓越的分析性能
-与现代应用连接性需求之间的差距。
+SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。它说 PostgreSQL 线路协议，
+因此标准的 PostgreSQL 客户端无需任何专用驱动即可连接；同时它让多个客户端能够共用同一份
+DuckDB 库 —— 这是单进程的 DuckDB 做不到的。在此之上，它还提供了一层注册式 SQL，
+把查询变成可缓存的 HTTP 端点，以及一条用于装载数据的批量 COPY 通道。
+
+它既可以作为独立服务器（`dbserver`）运行，也可以直接嵌入 Java 应用。
 
 ==== 能力
 
-* *网络化的 DuckDB* —— 突破 DuckDB 仅限本地的限制，提供完整的 TCP/IP 网络访问，允许远程客户端通过标准的 PostgreSQL 线路协议连接。
-* *多进程支持* —— 支持来自多个进程和应用的并发访问，克服 DuckDB 的单进程限制。
-* *PostgreSQL 协议兼容* —— 实现 PostgreSQL 线路协议，使 DuckDB 可以通过任何兼容 PostgreSQL 的客户端（JDBC、ODBC、libpq、psql 等）访问。
-* *高性能数据导入* —— 支持 PostgreSQL COPY 语法进行批量数据加载，性能可与 DuckDB 原生导入相媲美。
-* *双层架构* —— 同时提供直接数据库服务器（`dbserver`）和连接代理（`dbproxy`）：前者对外提供数据库服务，后者按会话别名把客户端连接转发到后端服务器。
-* *可嵌入设计* —— 可以作为库直接嵌入 Java 应用，也可以作为独立服务器运行。
-* *灵活部署* —— 支持多种部署模式：独立服务器、嵌入式库。
-* *插件系统* —— 基于 PF4J 的可扩展插件框架，用于自定义功能、HTTP 端点以及与外部系统的集成。
+* *PostgreSQL 线路协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python，以及 DBeaver 这类数据库工具。系统目录兼容层（`pg_catalog` 仿真）保证第三方客户端的元数据查询可用。
+* *多会话访问* —— 一份 DuckDB 库同时服务多个并发客户端会话，具备连接池、会话级状态，SQL 在网络 I/O 线程之外执行。
+* *查询取消* —— 客户端取消与 `KILL SESSION` 能命中真正正在执行的那条语句。
+* *高性能数据导入* —— 支持 PostgreSQL `COPY … FROM STDIN` 的 CSV 与 BINARY 两种形式，流式解码路径实测约 0.6–2.3 百万行/秒（视数据形态而定）。
+* *注册式 SQL 服务* —— 在运行时把参数化 SQL 注册为具名 HTTP 端点，自带结果缓存、服务版本与按服务设定的搜索路径。
+* *服务器管理接口* —— 管理端口提供状态与指标、数据库备份、日志查看与文件上传下载。
+* *WebSocket 异步 SQL* —— 异步执行 SQL 并分页取回结果，适用于单次请求装不下或太慢的查询。
+* *可嵌入设计* —— 既可独立进程运行，也可嵌入 Java 代码；多个实例可在不同端口上并行运行。
+* *插件系统* —— 基于 PF4J 的可扩展插件框架，用于自定义功能、HTTP 端点与后台任务，支持运行时加载/启动/停止/卸载。
 * *数据加密* —— 利用 DuckDB 原生加密实现静态数据保护。
-
-==== 数据服务平台
-
-* *RESTful 数据 API* —— 通过全面的 REST API 暴露数据库操作，可与 Web 应用、微服务和无服务器架构集成。
-* *自管理服务* —— 允许在运行时动态注册和管理数据服务，而无需重启服务器。
-* *SQL 即服务* —— 将 SQL 查询转变为可复用、参数化的 API 端点，内置缓存和安全控制。
-
 
 ==== 使用场景
 
-* *分析型应用后端* —— 作为 BI 工具、仪表盘和报表应用的数据引擎。
-* *边缘计算* —— 面向边缘设备和 IoT OLAP 应用的轻量级、可嵌入数据库。
+* *分析型应用后端* —— 作为期待 PostgreSQL 连接的 BI 工具、仪表盘和报表应用的数据引擎。
+* *共享内部数据集* —— 把已有的 `.duckdb` 文件装载一次，让多个团队与工具并发查询，无需搬迁或更换平台。
+* *本地化数据处理* —— 在单机上完成批量导入、变换与查询，不必再起一套独立的数据库系统。
+* *Java 内嵌服务* —— 在 Java 应用内部提供一个可联网的分析型存储，并可用插件框架提供应用专属端点。
 
-SlackerDB 将 DuckDB 的分析能力与网络连接性结合在一起，使其成为既需要高性能
-又需要灵活访问模式的现代数据驱动应用的理想解决方案。
+SlackerDB 面向的是这样一类团队：想要 DuckDB 的分析性能，但需要它能通过网络访问、
+能被现有的 PostgreSQL 工具链使用、并且能在多个并发客户端之间共享。
 
 === 使用方式
 
@@ -245,12 +244,14 @@ data_service_history=
 # - Schema 文件应包含 JSON 格式的服务定义
 data_service_schema=
 
-# MCP 配置文件/路径
-# 指定用于动态加载工具/资源的 Model Context Protocol 配置文件。
+# 启动时加载的 MCP 定义
 # - 接受：
 #   * JSON 文件路径（单个配置）
-#   * 目录路径（加载所有 *.mcp 文件）
-# 默认：空（无 MCP 配置）
+#   * 目录路径（按名字顺序加载所有 *.mcp 与 *.service 文件）
+# - 每个工具条目可设置 "handler": "builtin:<名称>" 以绑定到真实实现
+#   （run_sql、list_tables、describe_table、sample_rows、list_services、
+#    open_session、close_session）。未设置 "handler" 的工具只会回显入参。
+# 默认：空（不加载 MCP 定义；内置工具始终可用）
 mcp_config=
 
 # MCP LLM 服务器配置
@@ -1265,9 +1266,118 @@ POST 请求示例：
   }
 ....
 
-==== MCP 工具
+==== MCP 服务器
 
-MCP（Model Context Protocol，模型上下文协议）工具提供了通过 MCP 协议注册、管理和调用工具的方式。这些工具可供 AI 助手和其他支持 MCP 的客户端使用，以执行特定操作或查询。
+SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下文协议，MCP）服务器，
+让 AI 助手与其他 MCP 客户端能够查看和查询数据库。
+
+本实现以规范的 **`2026-07-28`** 修订版为目标，同时接受更早的修订版（双代兼容），
+因为已安装的客户端普遍滞后于规范。
+
+===== 协议面
+
+[cols="1,3",options="header",]
+|===
+|项 |行为
+
+|传输 |Streamable HTTP：所有消息都是对 `/mcp` 的 `POST`（`/jsonrpc` 保留为兼容别名）。
+|会话 |**协议层面没有会话。** `initialize` 握手与 `Mcp-Session-Id` 已在 `2026-07-28` 中移除。
+每个请求都在 `params._meta` 里自带协议版本与客户端能力
+（`io.modelcontextprotocol/protocolVersion`、`.../clientCapabilities`）。
+版本不匹配返回 `UnsupportedProtocolVersionError`（`-32020`）。
+|`server/discover` |已按规范强制要求实现。公布支持的协议版本、能力、服务器身份与使用说明。
+以普通 `POST` 发送。
+|GET 请求 |返回 `405 Method Not Allowed`（并带 `Allow: POST`）。规范已移除 GET 端点，
+而已安装的客户端会探测它来判断服务端是否提供 SSE 流——405 正是文档规定的"不提供"答复，
+因此这样能让较旧的 SDK 客户端正常连上。
+|结果信封 |所有结果都带 `resultType`（`complete` 或 `input_required`）。
+|缓存 |`tools/list`、`prompts/list`、`resources/list`、`resources/read` 与
+`resources/templates/list` 都带 `ttlMs` 与 `cacheScope`。
+|`tools/list` |确定性顺序（按名字排序），以保证客户端缓存与 LLM 提示词缓存持续生效。
+|已移除的方法 |`ping` 与 `logging/setLevel` 会明确返回"已在 2026-07-28 移除"的错误，
+而不是被静默接受。`GET /sse` 端点已删除；日志级别改为按请求通过 `_meta` 指定。
+|===
+
+===== 内置工具
+
+[cols="1,3",options="header",]
+|===
+|工具 |说明
+
+|`open_session` |打开一个有状态的 SQL 会话并返回**服务端铸造的 handle**。把该 handle 传给
+`run_sql`，即可让临时表、事务与会话设置在多次调用之间存活。会话空闲后过期，也可由
+`close_session` 关闭。
+|`close_session` |关闭会话并立即释放其连接。
+|`run_sql` |执行只读 SQL，最多返回 `max_rows` 行，并通过 `truncated` 报告是否被截断。
+|`list_tables` |列出表与视图，可按 schema 过滤。
+|`describe_table` |某个表或视图的列定义（名称、类型、是否可空、默认值）。
+|`sample_rows` |从表中取少量真实数据样本。
+|`list_services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、可缓存、
+带版本的服务，而不是随手写 ad-hoc SQL。每条都会给出调用端点与其参数；服务的 SQL 文本刻意不下发。
+同一份清单也可以作为资源 `slackerdb://services` 读取，因为并非所有 MCP 客户端都会消费资源。
+|===
+
+由于协议级会话已不存在，跨调用状态按规范规定的方式表达：作为普通工具参数传递的**显式 handle**
+（规范自己的指导里举的动机案例就是"一个数据库事务"）。
+
+===== 强制策略：默认只读、行数上限、语句超时
+
+* **默认只读。** 写语句在**解析层**被拒绝，而不是靠把查询包进只读事务——`BEGIN TRANSACTION READ ONLY`
+  可以被 `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x` 这类语句轻易绕过，所以判定发生在语句
+  进入引擎之前，并且默认拒绝。写权限需要显式开启会话：`open_session(read_only=false)`。
+  当服务器本身以 `access_mode=READ_ONLY` 运行时，该 opt-out 会被拒绝，因此 MCP 不会成为绕过
+  `access_mode` 的旁路。
+* **行数上限。** `run_sql` 最多返回 `max_rows` 行（默认 100，上限 5000），并报告 `truncated`。
+* **语句超时。** 每条语句都在超时约束下运行（默认 30 秒，上限 300 秒），在应用层强制，
+  因为 DuckDB 没有 per-query 超时。
+* **与其它入口同一条执行路径。** 工具调用从 dbserver 的普通连接池取连接，
+  因此连接数上限与会话处理对 agent 的作用与对其它客户端完全一致。
+
+===== 资源与提示词
+
+[cols="1,2",options="header",]
+|===
+|URI / 名称 |内容
+
+|`slackerdb://schema/tables` |所有表与视图及其 schema 和类型。
+|`slackerdb://schema/table/{table}` |某个表的列定义（资源模板）。
+|`slackerdb://services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、
+可缓存、带版本的服务，而不是随手写 ad-hoc SQL。服务的 SQL 文本刻意不下发。
+|`answer_with_services`（提示词）|一条"优先使用服务"的作答策略，可直接交给模型。
+|===
+
+===== 配置
+
+定义可以在启动时从 `mcp_config` 加载（单个 JSON 文件，或一个包含 `*.mcp` / `*.service` 文件的目录）：
+
+[source,properties]
+----
+mcp_config=conf/mcp_config_example.service
+----
+
+工具条目可以绑定到内置实现，而不是挂一个回显桩：
+
+[source,json]
+----
+{
+  "name": "query",
+  "description": "Execute a read-only SQL query",
+  "handler": "builtin:run_sql"
+}
+----
+
+可识别的 `builtin:` handler 有 `run_sql`、`list_tables`、`describe_table`、`sample_rows`、
+`open_session`、`close_session` 与 `list_services`。未指定 `handler` 的工具保留回显入参的旧行为，
+并在注册时的描述里写明这一点。
+
+可选的 `mcp_llm_server` / `mcp_llm_key` 用于启用私有的 `/aichat` WebSocket 端点，
+它把自然语言问题路由到已注册的数据服务（`<service>:<ip>:<port>:<model>`；
+支持 `ollama` 与 `openai`）。它与 MCP 协议面相互独立。
+
+==== MCP 工具管理
+
+本节中的端点用于在运行时注册和管理 MCP 工具定义。它们是供脚本与 Web 控制台使用的管理操作，
+不属于 *MCP 服务器* 所描述的 MCP 协议面。
 
 ===== registerMCPTool
 
@@ -1793,7 +1903,8 @@ MCP（Model Context Protocol，模型上下文协议）服务提供了通过 MCP
 ==== SQL REPL 服务器
 
 SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查询并分页获取结果。
-它适用于希望避免阻塞客户端的长时间运行查询，并且契合 MCP（Model Context Protocol）使用 WebSocket 进行双向通信的理念。
+它适用于希望避免阻塞客户端的长时间运行查询，并使用双向 WebSocket 通道，
+使客户端能够取消正在执行的语句并分页取回结果。
 
 要使用它，请确保在服务器配置中启用了数据服务 API 端口（port_x）。
 

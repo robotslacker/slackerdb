@@ -5,33 +5,31 @@ image::robotslacker.jpg[RobotSlacker]
 
 === What is SlackerDB?
 
-SlackerDB is a powerful, Java‑based extension that transforms DuckDB from a local, single‑process database into a fully networked, multi‑process data service platform. It bridges the gap between DuckDB's exceptional analytical performance and the connectivity requirements of modern applications.
+SlackerDB is a Java‑based service layer that puts DuckDB on the network. It speaks the PostgreSQL wire protocol, so standard PostgreSQL clients connect without any special driver, and it lets several clients use the same DuckDB database at once — something a plain DuckDB process cannot do. On top of that it adds a registered‑SQL layer that turns queries into cacheable HTTP endpoints, and a bulk COPY path for loading data.
+
+It runs either as a standalone server (`dbserver`) or embedded directly in a Java application.
 
 ==== Capabilities
 
-* *Network‑Enabled DuckDB* – Breaks DuckDB's local‑only limitation by providing full TCP/IP network access, allowing remote clients to connect via standard PostgreSQL wire protocol.
-* *Multi‑Process Support* – Enables concurrent access from multiple processes and applications, overcoming DuckDB's single‑process restriction.
-* *PostgreSQL Protocol Compatibility* – Implements the PostgreSQL wire protocol, making DuckDB accessible through any PostgreSQL‑compatible client (JDBC, ODBC, libpq, psql, etc).
-* *High‑Performance Data Import* – Supports PostgreSQL COPY syntax for bulk data loading with performance comparable to native DuckDB imports.
-* *Dual‑Layer Architecture* – Provides both a direct database server (`dbserver`) and a connection proxy (`dbproxy`) for load balancing and high availability.
-* *Embeddable Design* – Can be embedded directly into Java applications as a library, or run as standalone servers.
-* *Flexible Deployment* – Supports multiple deployment models: standalone server, embedded library.
-* *Plugin System* – Extensible PF4J‑based plugin framework for custom functionality, HTTP endpoints, and integration with external systems.
-* *Data Encryption* – Leverages DuckDB's native encryption for secure data‑at‑rest protection.
-
-==== Data Service Platform
-
-* *RESTful Data APIs* – Exposes database operations through comprehensive REST APIs, enabling integration with web applications, microservices, and serverless architectures.
-* *Self‑Managed Services* – Allows dynamic registration and management of data services at runtime without server restarts.
-* *SQL‑as‑a‑Service* – Transform SQL queries into reusable, parameterized API endpoints with built‑in caching and security controls.
-
+* *PostgreSQL Wire Protocol* – Standard PostgreSQL clients connect as‑is: JDBC, ODBC, libpq, psql, Python, and database tools such as DBeaver. A system catalog compatibility layer (`pg_catalog` emulation) keeps third‑party client metadata queries working.
+* *Multi‑Session Access* – One DuckDB database served to many concurrent client sessions, with a connection pool, per‑session state, and SQL executed off the network I/O threads.
+* *Query Cancellation* – Client‑side cancellation and `KILL SESSION` reach the statement that is actually running.
+* *High‑Performance Data Import* – PostgreSQL `COPY … FROM STDIN` in CSV and BINARY form, with a streaming decode path benchmarked at roughly 0.6–2.3 million rows/second depending on shape.
+* *Registered SQL Services* – Register parameterized SQL as named HTTP endpoints at runtime, with result caching, service versioning, and per‑service search paths.
+* *Server Management APIs* – Status and metrics, database backup, log viewing, and file upload/download on the management port.
+* *Asynchronous SQL over WebSocket* – Execute SQL asynchronously and page through results, for queries too large or too slow for a single request.
+* *Embeddable Design* – Run as a standalone process, or embed in Java code; multiple instances can run side by side on different ports.
+* *Plugin System* – Extensible PF4J‑based plugin framework for custom functionality, HTTP endpoints, and background tasks, with runtime load/start/stop/unload.
+* *Data Encryption* – Leverages DuckDB's native encryption for data‑at‑rest protection.
 
 ==== Use Cases
 
-* *Analytical Application Backends* – Serve as the data engine for BI tools, dashboards, and reporting applications.
-* *Edge Computing* – Lightweight, embeddable database for edge devices and IoT OLAP applications.
+* *Analytical Application Backends* – Serve as the data engine for BI tools, dashboards, and reporting applications that expect a PostgreSQL connection.
+* *Shared Internal Datasets* – Load an existing `.duckdb` file once and let several teams and tools query it concurrently without moving or re‑platforming the data.
+* *Local Data Processing* – Run bulk import, transformation, and querying on a single machine without standing up a separate database system.
+* *Embedded Service in Java* – Ship a networked analytical store inside a Java application, with the plugin framework available for application‑specific endpoints.
 
-SlackerDB combines DuckDB's analytical prowess with network connectivity, making it the ideal solution for modern data‑driven applications that require both high performance and flexible access patterns.
+SlackerDB is aimed at teams that want DuckDB's analytical performance but need it reachable over the network, usable by existing PostgreSQL tooling, and shareable between concurrent clients.
 
 === Usage
 
@@ -246,12 +244,15 @@ data_service_history=
 # - Schema files should contain service definitions in JSON format
 data_service_schema=
 
-# MCP configuration file/path
-# Specifies the Model Context Protocol configuration file for dynamic tool/resource loading.
+# MCP definitions loaded at startup
 # - Accepts:
 #   * JSON file path (single config)
-#   * Directory path (loads all *.mcp files)
-# Default: empty (no MCP configuration)
+#   * Directory path (loads all *.mcp and *.service files, in name order)
+# - Each tool entry may set "handler": "builtin:<name>" to bind to a real implementation
+#   (run_sql, list_tables, describe_table, sample_rows, list_services,
+#    open_session, close_session).
+#   Without "handler" the tool only echoes its arguments.
+# Default: empty (no MCP definitions; the built-in tools are always available)
 mcp_config=
 
 # MCP LLM server configuration
@@ -1303,12 +1304,125 @@ Success response (200)
   }
 ....
 
-==== MCP Tool
+==== MCP Server
 
-MCP (Model Context Protocol) Tool provides a way to register, manage, and invoke tools through the MCP protocol. These tools can be used by AI assistants and other clients that support MCP to perform specific operations or queries.
+SlackerDB runs a Model Context Protocol (MCP) server on the management port, so AI assistants and other
+MCP clients can inspect and query the database.
+
+The implementation targets the **`2026-07-28`** revision of the specification and also accepts earlier
+revisions (dual-era support), because installed clients lag the spec.
+
+===== Protocol surface
+
+[cols="1,3",options="header",]
+|===
+|Item |Behaviour
+
+|Transport |Streamable HTTP: every message is a `POST` to `/mcp` (`/jsonrpc` is kept as a compatibility alias).
+|Sessions |**None at the protocol level.** The `initialize` handshake and `Mcp-Session-Id` were removed in
+`2026-07-28`. Every request carries its protocol version and client capabilities in
+`params._meta` (`io.modelcontextprotocol/protocolVersion`, `.../clientCapabilities`). A version mismatch
+returns `UnsupportedProtocolVersionError` (`-32020`).
+|`server/discover` |Implemented, as the specification requires. Advertises supported protocol versions,
+capabilities, server identity and usage instructions. Sent as a normal `POST`.
+|GET requests |Answer `405 Method Not Allowed` (with `Allow: POST`). The specification removed the GET
+endpoint, and installed clients probe it to decide whether an SSE stream is offered — 405 is the documented
+"none available" answer, so this keeps older SDK clients connecting cleanly.
+|Result envelope |Every result carries `resultType` (`complete` or `input_required`).
+|Caching |`tools/list`, `prompts/list`, `resources/list`, `resources/read` and `resources/templates/list`
+carry `ttlMs` and `cacheScope`.
+|`tools/list` |Deterministic (sorted by name) so client-side caches and LLM prompt caches stay effective.
+|Removed methods |`ping` and `logging/setLevel` answer with an explicit "removed in 2026-07-28" error rather
+than being silently accepted. The `GET /sse` endpoint is gone; log level is per-request via `_meta`.
+|===
+
+===== Built-in tools
+
+[cols="1,3",options="header",]
+|===
+|Tool |Description
+
+|`open_session` |Opens a stateful SQL session and returns a **server-minted handle**. Pass that handle to
+`run_sql` to keep temporary tables, transactions and session settings across calls. Sessions expire when
+idle and are closed by `close_session`.
+|`close_session` |Closes a session and releases its connection immediately.
+|`run_sql` |Runs read-only SQL and returns at most `max_rows` rows, with `truncated` reported.
+|`list_tables` |Lists tables and views, optionally filtered by schema.
+|`describe_table` |Column definitions (name, type, nullable, default) for one table or view.
+|`sample_rows` |A small sample of real values from a table.
+|`list_services` |The registered data services (see *Data Service*), so an agent prefers curated, cached,
+versioned services over ad-hoc SQL. Each entry carries the endpoint and its parameters; service SQL text is
+deliberately not exposed. The same list is also available as the resource `slackerdb://services`, because not
+every MCP client consumes resources.
+|===
+
+Because protocol-level sessions no longer exist, cross-call state is expressed the way the specification
+prescribes: as an explicit handle passed as an ordinary tool argument (the specification's own guidance
+names "a database transaction" as the motivating case).
+
+===== Enforcement: read-only by default, capped and timed
+
+* **Read-only by default.** Write statements are rejected **at parse level**, not by wrapping the query in a
+  read-only transaction — `BEGIN TRANSACTION READ ONLY` is trivially escaped by statements such as
+  `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x`, so the check happens before the statement reaches
+  the engine and defaults to deny. Write access requires an explicit session:
+  `open_session(read_only=false)`. When the server itself runs with `access_mode=READ_ONLY`, that opt-out is
+  refused, so MCP cannot become a bypass around `access_mode`.
+* **Row cap.** `run_sql` returns at most `max_rows` rows (default 100, ceiling 5000) and reports `truncated`.
+* **Statement timeout.** Every statement runs under a timeout (default 30 s, ceiling 300 s) enforced in the
+  application layer, since DuckDB has no per-query timeout.
+* **Same execution path as everything else.** Tool calls take connections from the ordinary dbserver pool,
+  so the connection cap and session handling apply to agents exactly as they do to other clients.
+
+===== Resources and prompts
+
+[cols="1,2",options="header",]
+|===
+|URI / name |Content
+
+|`slackerdb://schema/tables` |Every table and view with schema and type.
+|`slackerdb://schema/table/{table}` |Column definitions for one table (resource template).
+|`slackerdb://services` |The registered data services (see *Data Service*), so an agent prefers curated,
+cached, versioned services over ad-hoc SQL. Service SQL text is deliberately not exposed.
+|`answer_with_services` (prompt) |A service-first answering policy that can be handed to the model.
+|===
+
+===== Configuration
+
+Definitions can be loaded at startup from `mcp_config` (a single JSON file, or a directory of `*.mcp` /
+`*.service` files):
+
+[source,properties]
+----
+mcp_config=conf/mcp_config_example.service
+----
+
+A tool entry may bind to a built-in implementation instead of being an echo stub:
+
+[source,json]
+----
+{
+  "name": "query",
+  "description": "Execute a read-only SQL query",
+  "handler": "builtin:run_sql"
+}
+----
+
+Recognised `builtin:` handlers are `run_sql`, `list_tables`, `describe_table`, `sample_rows`,
+`list_services`, `open_session` and `close_session`. A tool without `handler` keeps the legacy behaviour of
+echoing its arguments, and is registered with a description that says so.
+
+The optional `mcp_llm_server` / `mcp_llm_key` settings enable the private `/aichat` WebSocket endpoint,
+which routes natural-language questions to registered data services (`<service>:<ip>:<port>:<model>`;
+`ollama` and `openai` are supported). It is independent of the MCP protocol surface.
+
+==== MCP Tool administration
+
+The endpoints in this section register and manage MCP tool definitions at runtime. They are
+administration operations used by scripts and by the web console, and are not part of the MCP protocol
+surface described under *MCP Server*.
 
 ===== registerMCPTool
-
 Register an MCP tool.
 
 [cols=",",options="header",]
