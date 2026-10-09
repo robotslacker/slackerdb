@@ -263,6 +263,11 @@ public class McpServer {
             logger.warn("[SERVER][MCP    ] skipping tool [{}] in {}: description is required", name, source);
             return false;
         }
+        if (isBuiltinTool(name)) {
+            logger.warn("[SERVER][MCP    ] skipping tool [{}] in {}: the name is reserved by a built-in tool",
+                    name, source);
+            return false;
+        }
         if (tools.containsKey(name)) {
             logger.warn("[SERVER][MCP    ] duplicate tool [{}] in {}; skipped", name, source);
             return false;
@@ -280,17 +285,19 @@ public class McpServer {
                 return false;
             }
             // 内置工具带自己的 schema（含 outputSchema），不采用配置里的手写 schema，
-            // 保证"声明"与"实际实现"始终一致
-            addTool(name, description, spec.inputSchema(), spec.outputSchema(), arguments -> {
+            // 保证"声明"与"实际实现"始终一致；spec.name() 一并记下，保存时写回 handler
+            boolean added = addTool(name, description, spec.inputSchema(), spec.outputSchema(), arguments -> {
                 try {
                     return toolkit.call(spec.name(), JSONObject.from(arguments));
                 } catch (Exception e) {
                     throw new RuntimeException(e.getMessage(), e);
                 }
-            }, def.getString("category"));
-            logger.info("[SERVER][MCP    ] tool [{}] from {} bound to builtin handler [{}]",
-                    name, source, spec.name());
-            return true;
+            }, def.getString("category"), spec.name(), false);
+            if (added) {
+                logger.info("[SERVER][MCP    ] tool [{}] from {} bound to builtin handler [{}]",
+                        name, source, spec.name());
+            }
+            return added;
         }
 
         if (inputSchema == null) {
@@ -298,15 +305,19 @@ public class McpServer {
                     + "when no builtin handler is given", name, source);
             return false;
         }
-        // 无 handler：保留旧语义（回显入参）以便兼容既有配置，但在描述里说清楚
-        addTool(name,
-                description + " (no handler configured: this tool only echoes its arguments.)",
+        // 无 handler：保留旧语义（回显入参）以便兼容既有配置。提示语不写进 description，
+        // 而是在 tools/list 展示时拼接，这样 save→load 反复往返也不会把描述越滚越长。
+        boolean added = addTool(name,
+                description,
                 inputSchema,
+                null,
                 arguments -> Map.of("status", "registered", "tool", name, "arguments", arguments),
-                def.getString("category"));
-        logger.warn("[SERVER][MCP    ] tool [{}] from {} has no 'handler'; it will only echo arguments",
-                name, source);
-        return true;
+                def.getString("category"), null, true);
+        if (added) {
+            logger.warn("[SERVER][MCP    ] tool [{}] from {} has no 'handler'; it will only echo arguments",
+                    name, source);
+        }
+        return added;
     }
 
     /** 旧的示例配置里用过 {@code query} 这个名字，映射到现在的 {@code run_sql}。 */
@@ -550,7 +561,7 @@ public class McpServer {
         for (Tool tool : tools.values()) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("name", tool.name);
-            item.put("description", tool.description);
+            item.put("description", tool.presentedDescription());
             item.put("inputSchema", tool.inputSchema);
             if (tool.outputSchema != null) {
                 item.put("outputSchema", tool.outputSchema);
@@ -745,6 +756,14 @@ public class McpServer {
                     )));
                     return;
                 }
+                // 内置工具名是保留的：撞名会让 tools/list 出现两条同名工具，且调用会被内置实现截走
+                if (isBuiltinTool(name)) {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. [" + name + "] is reserved by a built-in tool; choose another name."
+                    )));
+                    return;
+                }
                 if (tools.containsKey(name)) {
                     ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
@@ -919,6 +938,10 @@ public class McpServer {
                             logger.warn("[MCP] Skipping invalid tool definition: missing required fields");
                             continue;
                         }
+                        if (isBuiltinTool(name)) {
+                            logger.warn("[MCP] Skipping tool [{}]: the name is reserved by a built-in tool", name);
+                            continue;
+                        }
                         if (tools.containsKey(name)) {
                             logger.warn("[MCP] Tool already exists, skipping: {}", name);
                             continue;
@@ -941,6 +964,13 @@ public class McpServer {
                         ctx.result(JSON.toJSONString(Map.of(
                             "retCode", -1,
                             "retMsg", "Rejected. Missing required fields."
+                        )));
+                        return;
+                    }
+                    if (isBuiltinTool(name)) {
+                        ctx.result(JSON.toJSONString(Map.of(
+                            "retCode", -1,
+                            "retMsg", "Rejected. [" + name + "] is reserved by a built-in tool; choose another name."
                         )));
                         return;
                     }
@@ -1703,16 +1733,31 @@ public class McpServer {
     private JSONArray generateToolDefinitionsJsonArray() {
         JSONArray toolArray = new JSONArray();
         for (Tool tool : tools.values()) {
-            JSONObject toolObj = new JSONObject();
-            toolObj.put("name", tool.name);
-            toolObj.put("description", tool.description);
-            toolObj.put("inputSchema", tool.inputSchema);
-            if (tool.category != null) {
-                toolObj.put("category", tool.category);
-            }
-            toolArray.add(toolObj);
+            toolArray.add(toolDefinition(tool));
         }
         return toolArray;
+    }
+
+    /**
+     * 把一个工具写成配置里的声明形状。
+     *
+     * <p><b>必须写回 {@code handler}</b>：saveMCPTool / dumpMCPTool 写出的文件会被再次当作
+     * {@code mcp_config} 加载，漏掉 handler 就会让内置绑定在重载后退化成回显桩；
+     * 同理这里写的是<b>声明时的 description</b>，不带展示用的回显桩提示语，
+     * 否则每保存一次描述就多一截。</p>
+     */
+    private JSONObject toolDefinition(Tool tool) {
+        JSONObject toolObj = new JSONObject();
+        toolObj.put("name", tool.name);
+        toolObj.put("description", tool.description);
+        toolObj.put("inputSchema", tool.inputSchema);
+        if (tool.builtinHandler != null) {
+            toolObj.put("handler", "builtin:" + tool.builtinHandler);
+        }
+        if (tool.category != null) {
+            toolObj.put("category", tool.category);
+        }
+        return toolObj;
     }
 
     /**
@@ -1723,15 +1768,8 @@ public class McpServer {
         Map<String, JSONArray> grouped = new HashMap<>();
         for (Tool tool : tools.values()) {
             String category = tool.category != null ? tool.category : "uncategorized";
-            JSONObject toolObj = new JSONObject();
-            toolObj.put("name", tool.name);
-            toolObj.put("description", tool.description);
-            toolObj.put("inputSchema", tool.inputSchema);
-            if (tool.category != null) {
-                toolObj.put("category", tool.category);
-            }
             JSONArray categoryArray = grouped.computeIfAbsent(category, k -> new JSONArray());
-            categoryArray.add(toolObj);
+            categoryArray.add(toolDefinition(tool));
         }
         return grouped;
     }
@@ -1962,7 +2000,7 @@ public class McpServer {
     }
 
     public void addTool(String name, String description, JSONObject inputSchema, Function<Map<String,Object>, Object> handler, String category) {
-        addTool(name, description, inputSchema, null, handler, category);
+        addTool(name, description, inputSchema, null, handler, category, null, false);
     }
 
     /**
@@ -1973,7 +2011,31 @@ public class McpServer {
      */
     public void addTool(String name, String description, JSONObject inputSchema, JSONObject outputSchema,
                         Function<Map<String,Object>, Object> handler, String category) {
-        tools.put(name, new Tool(name, description, inputSchema, outputSchema, handler, category));
+        addTool(name, description, inputSchema, outputSchema, handler, category, null, false);
+    }
+
+    /**
+     * 注册工具的完整入口。
+     *
+     * @param builtinHandler 绑定的内置实现名（如 {@code run_sql}），无绑定传 {@code null}；
+     *                       保存/导出时据此写回 {@code "handler": "builtin:<name>"}，
+     *                       使配置文件的保存-重载闭环不丢语义。
+     * @param echoStub       是否为"声明时未指定 handler"的回显桩，用于在展示时补提示语。
+     * @return 是否注册成功；名字已被内置工具占用时拒绝（内置名是保留的）
+     */
+    private boolean addTool(String name, String description, JSONObject inputSchema, JSONObject outputSchema,
+                            Function<Map<String,Object>, Object> handler, String category,
+                            String builtinHandler, boolean echoStub) {
+        // 兜底：tools/list 是"内置工具 + 外部工具"两段拼接，外部工具撞上内置名会出现两条同名
+        // 工具（调用还会被内置实现截走）。各入口已显式拒绝，这里再挡一次，防止新增调用点漏检。
+        if (isBuiltinTool(name)) {
+            logger.error("[SERVER][MCP    ] refusing to register [{}]: the name is reserved by a built-in tool",
+                    name);
+            return false;
+        }
+        tools.put(name, new Tool(name, description, inputSchema, outputSchema, handler, category,
+                builtinHandler, echoStub));
+        return true;
     }
 
     public void addResource(String uri, String name, String description, String mimeType, Object contents, String category) {
@@ -2663,8 +2725,28 @@ Output format (JSON):
         return serviceResult; // 如果无法提取内容，返回原始结果
     }
 
+    /** 无 handler 的工具在 tools/list 里必须自曝其短，而不是伪装成能干活。 */
+    private static final String ECHO_STUB_NOTE = " (no handler configured: this tool only echoes its arguments.)";
+
+    /**
+     * 一个已注册的工具。
+     *
+     * <p>{@code builtinHandler} 记录"这个工具挂在哪个内置实现上"（如 {@code run_sql}），
+     * 而不是只持有一个 lambda：saveMCPTool / dumpMCPTool 要把绑定关系原样写回配置文件，
+     * 否则保存一次再重启，内置绑定就退化成回显桩了——lambda 本身无法序列化。</p>
+     *
+     * <p>{@code echoStub} 标记"声明时没有 handler"的条目：这类工具的"只会回显入参"提示在
+     * <b>展示时</b>拼接（见 {@link #presentedDescription()}），不写进 description 本身，
+     * 因此反复 save/load 不会让描述越滚越长。</p>
+     */
     private record Tool(String name, String description, JSONObject inputSchema, JSONObject outputSchema,
-                        Function<Map<String, Object>, Object> handler, String category) {
+                        Function<Map<String, Object>, Object> handler, String category,
+                        String builtinHandler, boolean echoStub) {
+
+        /** 面向客户端的描述：没挂 handler 的工具必须自曝其短。 */
+        String presentedDescription() {
+            return echoStub ? description + ECHO_STUB_NOTE : description;
+        }
     }
 
     private record Resource(String uri, String name, String description, String mimeType, Object contents,

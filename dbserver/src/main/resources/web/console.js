@@ -578,10 +578,11 @@
                 return;
             }
             document.getElementById('backupResult').innerHTML = '<span style="color:#aaa">Backup in progress...</span>';
-            fetch('/api/backup', {
+            // 服务端注册的路径是 /backup（不是 /api/backup），且请求字段是 backupTag
+            fetch('/backup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: path })
+                body: JSON.stringify({ backupTag: path })
             })
             .then(response => response.json())
             .then(data => {

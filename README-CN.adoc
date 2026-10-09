@@ -1266,6 +1266,38 @@ POST 请求示例：
   }
 ....
 
+请求未注册的服务时返回 **HTTP 404**，响应体为
+`{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`。
+
+`${var}` 占位符**始终**会被校验：如果某个占位符取不到值（请求里没带、`parameters`
+里没有默认值、也没有对应的令牌上下文变量），请求会以 `retCode = -1`、
+`retMsg = "Missing required parameters: <名称列表>"` 被拒绝——SQL 绝不会带着字面量
+`${var}` 被执行。
+
+===== 返回值类型
+
+HTTP 数据服务与 SQL REPL 使用同一套 JSON 表示，客户端不需要了解驱动差异：
+
+[cols="1,2",options="header",]
+|===
+|值类型 |JSON 表示
+
+|INTEGER/BIGINT/HUGEINT/DECIMAL/DOUBLE |数字
+|VARCHAR/UUID/INTERVAL |字符串
+|BOOLEAN |true/false
+|DATE/TIME |ISO-8601 字符串（`2026-10-09`、`12:34:56`）
+|TIMESTAMP |不带时区的 ISO-8601 字符串（`2026-10-09T12:34:56`）
+|TIMESTAMP WITH TIME ZONE |带偏移量的 ISO-8601 字符串（`2026-10-09T20:34:56+08:00`）
+|BLOB |Base64 字符串
+|LIST/ARRAY |JSON 数组
+|STRUCT |以字段名为键的 JSON 对象
+|MAP |JSON 对象
+|JSON |真实 JSON 值（不是被转义的字符串，也不是驱动内部结构）
+|NULL |null
+|===
+
+结果集会一次性物化到单个响应里：数据服务 API 没有游标/流式变体，超大结果受内存限制。
+
 ==== MCP 服务器
 
 SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下文协议，MCP）服务器，
@@ -1373,6 +1405,16 @@ mcp_config=conf/mcp_config_example.service
 `show_tables`、`describe` 与 `sample` 会映射到对应实现。未指定 `handler` 的工具保留回显入参的旧行为，
 并在注册时的描述里写明这一点。
 
+发行包里的 `conf/mcp_config_example.service` 就是这样一份可用样例：一个回显桩、两个把内置工具挂到自定义
+名字下的绑定（`top_tables` -> `list_tables`、`peek_rows` -> `sample_rows`），以及一个静态资源。内置工具
+本身始终存在，永远不需要声明。带 `handler` 的条目无需自带 `inputSchema`：服务端改用内置实现的真实
+schema（含 `outputSchema`），声明因此不会与实现漂移。
+
+命名与保存另有两条规则。**内置工具已用的名字是保留的**：配置里这样的声明会在加载时被跳过，
+`/mcp/registerMCPTool` 与 `/mcp/loadMCPTool` 的单对象形式会以 `retCode = -1` 拒绝，数组形式则跳过该条
+——否则 `tools/list` 会同时列出两条同名工具，而调用永远落到内置实现上。绑定关系也能安全往返：`saveMCPTool` / `dumpMCPTool` 会把
+`"handler": "builtin:<名字>"` 写回文件，因此保存后重启，工具仍然挂在真实实现上，不会退化成回显桩。
+
 可选的 `mcp_llm_server` / `mcp_llm_key` 用于启用私有的 `/aichat` WebSocket 端点，
 它把自然语言问题路由到已注册的数据服务（`<service>:<ip>:<port>:<model>`；
 支持 `ollama` 与 `openai`）。它与 MCP 协议面相互独立。
@@ -1387,10 +1429,11 @@ mcp_config=conf/mcp_config_example.service
 [source,shell]
 ----
 java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
-  --port 15432 --portx 18080 --mcp-config conf/mcp.service start
+  --port 15432 --portx 18080 start
 ----
 
-`--mcp-config` 可以省略：内置工具无需任何配置即可使用，它只是用来额外声明自己的工具与资源。
+`--mcp-config` 这里刻意不写：它本就可选，内置工具无需任何配置即可使用，它只是用来额外声明自己的工具与资源
+（见上面的 `mcp_config` 配置项）。
 
 **2. 让客户端连到 `http://<host>:18080/mcp`**，传输方式选 Streamable HTTP。以 DeepSeek Harness 为例，
 在 profile 补丁（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）里加一行：
@@ -1448,47 +1491,29 @@ java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
 [width="100%",cols="20%,80%",options="header",]
 |===
 |属性 |值
-|name |工具名称（必填）
-
-|version |工具版本（必填）
+|name |工具名称（必填）。与内置工具同名的会被拒绝。
 
 |description |工具描述（必填）
 
-|category |工具分类（可选）
+|inputSchema |入参的 JSON Schema（此处必填；从 `mcp_config` 加载的条目在声明了 `handler` 时可省略）
 
-|capabilities |能力列表（可选数组）
-
-|use_cases |使用场景列表（可选数组）
-
-|parameters |参数列表（可选的对象数组，包含 name、type、required、description）
-
-|examples |示例列表（可选的对象数组，包含 user_query、parameters）
+|category |工具分类（可选）；保存到目录时用作文件名
 |===
+
+由此注册的工具是回显桩：没有 `handler`，调用时只会把入参回显回来。绑定真实实现的工具来自 `mcp_config`。
 
 请求示例：
 
 ....
   {
     "name": "queryDatabase",
-    "version": "1.0",
-    "description": "Execute SQL queries on the database",
+    "description": "Echo the request back, for connectivity checks",
     "category": "database",
-    "capabilities": ["query", "execute"],
-    "use_cases": ["data analysis", "report generation"],
-    "parameters": [
-      {
-        "name": "sql",
-        "type": "string",
-        "required": true,
-        "description": "SQL query to execute"
-      }
-    ],
-    "examples": [
-      {
-        "user_query": "Get all customers from the database",
-        "parameters": {"sql": "SELECT * FROM customers"}
-      }
-    ]
+    "inputSchema": {
+      "type": "object",
+      "properties": {"sql": {"type": "string"}},
+      "required": ["sql"]
+    }
   }
 ....
 
@@ -1554,7 +1579,8 @@ java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
 |路径 |`+/mcp/loadMCPTool+`
 |===
 
-请求体：工具定义的 JSON 数组或单个工具定义对象。
+请求体：工具定义的 JSON 数组或单个工具定义对象。名字已被内置工具占用的定义，在数组形式下会被跳过，
+在单对象形式下以 `retCode = -1` 拒绝。
 
 响应示例：
 
@@ -1570,6 +1596,9 @@ java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
 ===== saveMCPTool
 
 将 MCP 工具定义保存到配置文件。
+
+绑定到内置实现的工具会带着 `"handler": "builtin:<名字>"` 一起写回，因此加载保存后的文件仍保持绑定，
+不会退化成回显桩。
 
 [cols=",",options="header",]
 |===
@@ -1992,12 +2021,24 @@ SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查�
 可能出现的校验错误（都以这种不含 `id`/`type` 的形式返回）：`Field 'id' must be a string`、
 `Field 'type' must be a string`、`Field 'data' must be an object`、`Unknown type: <type>`、
 `Field 'sessionId' must be a string`、`Field 'sql' must be a string`、
-`Field 'fetchSize' must be a number`、`Field 'maxRows' must be a number`、`Invalid session`、
+`Field 'fetchSize' must be a number`、`Field 'maxRows' must be a number`、
+`Field 'maxRows' must be a positive number`、`Invalid session`、
 `Invalid taskId`、`Another SQL is already running`。
+
+`maxRows` 必须为正数：旧实现接受 `0` 并返回"空页 + `hasMore = true`"，
+客户端会永远停在一个不会前进的分页上。
 
 ===== 会话管理
 
 会话通过发送 `start` 消息创建。服务器会返回一个 `sessionId`，后续属于同一会话的消息都必须包含它。
+
+会话各自持有一条后端连接，回收路径有三条：
+
+* 显式发送 `close` 消息（该 `sessionId` 立即失效）；
+* 创建会话的连接消失——由 10 秒一次的心跳探活发现（当前使用的 Jetty/Javalin
+  组合不会回调 WebSocket 的 `onClose`，所以不能依赖关闭回调）；
+* 会话空闲（无 `start`/`exec`/`fetch`/`cancel`）超过 `client_timeout` 秒（默认 600）。
+  正在执行任务的会话不会被空闲回收。
 
 启动消息：
 
@@ -2057,6 +2098,17 @@ SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查�
 
 如果 SQL 执行失败，任务状态会变成 `error`，由 `fetch` 以 `data.status = "error"` 并附带
 `data.error` 返回错误信息（提交 `exec` 的响应本身只表示任务已受理）。
+
+`exec` 接受与 PostgreSQL 协议路径相同的 SQL，包括：
+
+* **PL/SQL 匿名块**：`DO $$ ... $$`、裸 `$$ ... $$`，以及不带包装的
+  `DECLARE ... BEGIN ... END;` 脚本，与 PG 路径使用同一个引擎执行；
+* **多语句脚本**：按顺序逐条执行；若最后一条语句产生结果集，则 `fetch` 分页读取的就是
+  该结果集，否则把脚本中 DML 的影响行数汇总为 `updateCount`。
+  前面语句的结果集会被丢弃，因此脚本不是"一次拿多个结果集"的手段。
+
+取值表示见上文 *返回值类型*（日期时间用 ISO-8601、BLOB 用 Base64、
+LIST 用 JSON 数组、STRUCT/MAP 用 JSON 对象）。
 
 ===== 获取结果
 

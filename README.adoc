@@ -252,6 +252,7 @@ data_service_schema=
 #   (run_sql, list_tables, describe_table, sample_rows, list_services,
 #    open_session, close_session).
 #   Without "handler" the tool only echoes its arguments.
+#   Built-in tool names are reserved: a declared tool may not reuse one.
 # Default: empty (no MCP definitions; the built-in tools are always available)
 mcp_config=
 
@@ -1127,6 +1128,9 @@ request body:
 
 |serviceType |service type, GET/POST
 
+|category |Optional. Grouping label; when services are saved into a directory it becomes the file name
+(`<category>.service`, services without a category go to `uncategorized.service`).
+
 |searchPath |sql default search path, Optional parameter
 
 |sql |SQL statement, can contain such $\{var1} variable information
@@ -1163,6 +1167,10 @@ Success response (200)
     "retMsg": "Successful."
   }
 ....
+
+Registering a service name + version that is already registered is rejected with
+`retCode = -1` and `retMsg = "Rejected. [<name>#<version>] is already registered."`.
+There is no "update" semantic: unregister first (`/api/unRegisterService`) and register again.
 
 ===== unRegisterService
 
@@ -1224,20 +1232,32 @@ Response example:
 ....
 Success response (200)
 
-  {
-    "retCode": 0,
-    "retMsg": "Successful.",
-    "services":
-      {
-        "Query1":
-        {
-          "serviceName" : "Query1",
-          "serviceType" : "GET",
-          ....
-        }
-      }
-  }
+  [
+    {
+      "serviceName" : "Query1",
+      "serviceVersion" : "1.0",
+      "serviceType" : "GET",
+      "category" : "test",
+      "searchPath" : "main",
+      "sql" : "SELECT 1",
+      "description" : "NO DESCRIPTION.",
+      "snapshotLimit" : "5 minutes",
+      "parameter" : {}
+    }
+  ]
 ....
+
+The response is a bare JSON **array** of service definitions (no `retCode` wrapper):
+each item contains `serviceName`, `serviceVersion`, `serviceType`, `category`,
+`searchPath`, `sql`, `description`, `snapshotLimit` and `parameter`.
+
+Related management endpoints (all POST, empty body):
+
+* `/api/dumpRegisteredService` - same array, returned as a JSON attachment;
+* `/api/downloadRegisteredService` - same payload (the endpoint the web console uses);
+* `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
+  (a single file, or one `<category>.service` file per category when it is a directory);
+* `/api/loadRegisterService` - loads definitions from the request body (a single object or an array).
 
 ===== /api/\{apiVersion}/\{apiName}
 
@@ -1303,6 +1323,41 @@ Success response (200)
       }
   }
 ....
+
+Requesting a service that is not registered answers **HTTP 404** with
+`{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`.
+
+`${var}` placeholders are always validated: when a placeholder has no value
+(no request parameter, no default in `parameters`, no token/context variable),
+the request is rejected with `retCode = -1` and
+`retMsg = "Missing required parameters: <names>"` - the SQL is never executed with a
+literal `${var}` left inside it.
+
+===== Result value types
+
+Both the HTTP data service and the SQL REPL return the same JSON representations,
+so a client never needs driver-specific knowledge:
+
+[cols="1,2",options="header",]
+|===
+|Value type |JSON representation
+
+|INTEGER/BIGINT/HUGEINT/DECIMAL/DOUBLE |number
+|VARCHAR/UUID/INTERVAL |string
+|BOOLEAN |true/false
+|DATE/TIME |ISO-8601 string (`2026-10-09`, `12:34:56`)
+|TIMESTAMP |ISO-8601 string without zone (`2026-10-09T12:34:56`)
+|TIMESTAMP WITH TIME ZONE |ISO-8601 string with offset (`2026-10-09T20:34:56+08:00`)
+|BLOB |Base64 string
+|LIST/ARRAY |JSON array
+|STRUCT |JSON object keyed by field name
+|MAP |JSON object
+|JSON |the JSON value itself (not a string-escaped copy, not driver internals)
+|NULL |null
+|===
+
+A result set is materialised into a single response: the data service API has no
+cursor/streaming variant, so very large results are bounded by memory.
 
 ==== MCP Server
 
@@ -1416,6 +1471,20 @@ Recognised `builtin:` handlers are `run_sql`, `list_tables`, `describe_table`, `
 `tables`, `show_tables`, `describe` and `sample` are mapped onto them. A tool without `handler` keeps the
 legacy behaviour of echoing its arguments, and is registered with a description that says so.
 
+`conf/mcp_config_example.service` in the distribution is a working sample of that shape: an echo stub, two
+bindings to built-in tools under custom names (`top_tables` -> `list_tables`, `peek_rows` -> `sample_rows`)
+and one static resource. The built-in tools themselves are always present and never need to be declared. A
+`handler` entry needs no `inputSchema` of its own: the built-in's real schema (including `outputSchema`) is
+used instead, so a declaration cannot drift from the implementation.
+
+Two rules apply to those names. A name a built-in tool already uses is **reserved**: such a declaration is
+skipped while loading, `/mcp/registerMCPTool` and the single-object form of `/mcp/loadMCPTool` reject it with
+`retCode = -1`, and the array form of `/mcp/loadMCPTool` skips that entry (`tools/list` would otherwise
+advertise two tools with the same name, and calls would always reach the built-in). And the binding survives a
+round trip: `saveMCPTool` / `dumpMCPTool` write
+`"handler": "builtin:<name>"` back into the file, so saving and restarting keeps a tool bound to its real
+implementation instead of degrading it to an echo stub.
+
 The optional `mcp_llm_server` / `mcp_llm_key` settings enable the private `/aichat` WebSocket endpoint,
 which routes natural-language questions to registered data services (`<service>:<ip>:<port>:<model>`;
 `ollama` and `openai` are supported). It is independent of the MCP protocol surface.
@@ -1431,11 +1500,11 @@ port that a client configuration cannot address.
 [source,shell]
 ----
 java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
-  --port 15432 --portx 18080 --mcp-config conf/mcp.service start
+  --port 15432 --portx 18080 start
 ----
 
-`--mcp-config` is optional: the built-in tools exist without it, and it only declares your own extra tools
-and resources.
+`--mcp-config` is deliberately left out here: it is optional, the built-in tools exist without it, and it only
+declares your own extra tools and resources (see the `mcp_config` setting above).
 
 **2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. For the DeepSeek
 Harness, add one row to the profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
@@ -1495,47 +1564,30 @@ request body:
 [width="100%",cols="20%,80%",options="header",]
 |===
 |Attribute |Value
-|name |tool name (required)
-
-|version |tool version (required)
+|name |tool name (required). A name a built-in tool already uses is rejected.
 
 |description |tool description (required)
 
-|category |tool category (optional)
+|inputSchema |JSON Schema of the arguments (required here; a definition loaded from `mcp_config` may omit it when it declares a `handler`)
 
-|capabilities |list of capabilities (optional array)
-
-|use_cases |list of use cases (optional array)
-
-|parameters |list of parameters (optional array of objects with name, type, required, description)
-
-|examples |list of examples (optional array of objects with user_query, parameters)
+|category |tool category (optional); used as the file name when definitions are saved into a directory
 |===
+
+A tool registered here is an echo stub: it carries no `handler`, so calling it returns its arguments. Tools
+bound to real implementations come from `mcp_config`.
 
 Request example:
 
 ....
   {
     "name": "queryDatabase",
-    "version": "1.0",
-    "description": "Execute SQL queries on the database",
+    "description": "Echo the request back, for connectivity checks",
     "category": "database",
-    "capabilities": ["query", "execute"],
-    "use_cases": ["data analysis", "report generation"],
-    "parameters": [
-      {
-        "name": "sql",
-        "type": "string",
-        "required": true,
-        "description": "SQL query to execute"
-      }
-    ],
-    "examples": [
-      {
-        "user_query": "Get all customers from the database",
-        "parameters": {"sql": "SELECT * FROM customers"}
-      }
-    ]
+    "inputSchema": {
+      "type": "object",
+      "properties": {"sql": {"type": "string"}},
+      "required": ["sql"]
+    }
   }
 ....
 
@@ -1601,7 +1653,9 @@ Load MCP tool definitions from JSON.
 |Path |`+/mcp/loadMCPTool+`
 |===
 
-request body: JSON array of tool definitions or a single tool definition object.
+request body: JSON array of tool definitions or a single tool definition object. A definition whose name a
+built-in tool already uses is skipped in the array form, and rejected with `retCode = -1` in the single-object
+form.
 
 Response example:
 
@@ -1617,6 +1671,9 @@ Success response (200)
 ===== saveMCPTool
 
 Save MCP tool definitions to configuration file.
+
+Tools bound to a built-in implementation are written back with their `"handler": "builtin:<name>"`, so loading
+the saved file restores the binding instead of turning the tool into an echo stub.
 
 [cols=",",options="header",]
 |===
@@ -2039,12 +2096,27 @@ object that carries neither `id` nor `type`:
 Validation errors you may see: `Field 'id' must be a string`, `Field 'type' must be a string`,
 `Field 'data' must be an object`, `Unknown type: <type>`, `Field 'sessionId' must be a string`,
 `Field 'sql' must be a string`, `Field 'fetchSize' must be a number`,
-`Field 'maxRows' must be a number`, `Invalid session`, `Invalid taskId`,
-`Another SQL is already running`.
+`Field 'maxRows' must be a number`, `Field 'maxRows' must be a positive number`,
+`Invalid session`, `Invalid taskId`, `Another SQL is already running`.
+
+`maxRows` must be a positive number: a previous version accepted `0` and answered an empty
+page with `hasMore = true`, which left clients looping forever on a page that never advances.
 
 ===== Session Management
 
 A session is created by sending a `start` message. The server returns a `sessionId` that must be included in subsequent messages for the same session.
+
+A session owns its own backend connection. Sessions are released in three ways:
+
+* explicitly, with a `close` message (the session id stops being valid immediately);
+* when the connection that created them disappears - detected by a 10-second heartbeat,
+  because the WebSocket `onClose` callback is not delivered by the Jetty/Javalin
+  combination in use;
+* when a session stays idle (no `start`/`exec`/`fetch`/`cancel`) for longer than
+  `client_timeout` seconds (default 600). Sessions with a running task are never
+  collected this way.
+
+A session that is still running a task is not collected by the idle rule.
 
 Start message:
 
@@ -2105,6 +2177,18 @@ Response (returned as soon as the task is accepted, while it is still running):
 If the SQL fails while executing, the task status becomes `error` and `fetch` reports it as
 `data.status = "error"` with the message in `data.error` (the `exec` response itself only means the
 task was accepted).
+
+`exec` accepts the same SQL as the PostgreSQL wire protocol, including:
+
+* **PL/SQL anonymous blocks** - `DO $$ ... $$`, bare `$$ ... $$` and unwrapped
+  `DECLARE ... BEGIN ... END;` scripts, executed by the same engine the PG path uses;
+* **multi-statement scripts** - every statement is executed in order; if the last statement
+  returns a result set, that result set is the one `fetch` pages through, otherwise the
+  affected-row count of the script's DML statements is reported as `updateCount`.
+  Earlier result sets are discarded, so a script is not a way to get several result sets.
+
+Result values use the representations listed in *Result value types* above
+(ISO-8601 dates/times, Base64 BLOBs, JSON arrays for LIST, JSON objects for STRUCT/MAP).
 
 ===== Fetch Results
 

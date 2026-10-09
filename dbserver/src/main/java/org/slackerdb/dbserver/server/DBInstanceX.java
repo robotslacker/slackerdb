@@ -347,8 +347,18 @@ public class DBInstanceX {
                 );
 
         // 自定义404界面
+        // 注意：/api/* 由数据服务自己用 JSON 表达"服务未注册"，不能被这里的 HTML 页面覆盖
+        // （Javalin 的 error handler 会在端点写完响应之后触发）。
         ClassPathResource page404Resource = new ClassPathResource("web/404.html");
-        this.managementApp.unsafe.routes.error(404, ctx -> ctx.html(Files.readString(Path.of(page404Resource.getURI()))));
+        this.managementApp.unsafe.routes.error(404, ctx -> {
+            if (ctx.path().startsWith("/api/")) {
+                if (ctx.result() == null) {
+                    ctx.json(Map.of("retCode", 404, "retMsg", ctx.path() + " is not found."));
+                }
+                return;
+            }
+            ctx.html(Files.readString(Path.of(page404Resource.getURI())));
+        });
 
         // 需要在记录器之前添加的过滤器
         this.managementApp.unsafe.routes.before(ctx -> {
@@ -518,6 +528,10 @@ public class DBInstanceX {
             }
             try {
                 Connection backupConnection = ((DuckDBConnection)backendSysConnection).duplicate();
+                // 备份语句序列（DETACH/ATTACH/COPY/DETACH）必须各自独立提交。
+                // 复用的连接默认 autoCommit=false，DuckDB 会因为"当前事务里还有未完成的工作"
+                // 拒绝 DETACH，实测备份接口 100% 失败。
+                backupConnection.setAutoCommit(true);
                 String currentDatabaseName;
                 if (this.dbInstance.serverConfiguration.getData_Dir().equalsIgnoreCase(":memory:"))
                 {
@@ -535,7 +549,6 @@ public class DBInstanceX {
                 statement.execute("DETACH DATABASE " + backupDBName);
                 statement.close();
 
-                backupConnection.commit();
                 backupConnection.close();
                 JSONObject result = new JSONObject();
                 result.put("retCode", 0);
