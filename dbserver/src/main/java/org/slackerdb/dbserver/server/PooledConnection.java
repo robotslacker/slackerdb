@@ -21,12 +21,14 @@ import java.sql.SQLXML;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Struct;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 连接池对外发放的连接句柄。
@@ -49,6 +51,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 其余方法原样委托。这样"关闭即归还"对任何调用方都自动成立，不需要调用方知道池的存在。
  * 另外本类会跟踪自己发放出去的 {@link Statement}，归还连接时一并关闭
  * （JDBC 规定关闭连接要连带关闭它产生的语句，见 {@link #track}）。</p>
+ *
+ * <p><b>什么时候不归还而退役</b>：归还时若仍有未关闭的语句、或仍有语句正在执行，
+ * 这条连接会被<b>物理关闭</b>而不是放回空闲池——见 {@link #recycle}。
+ * "关闭即归还"只在调用方确实放开了这条连接时才成立；语句还挂在上面就说明前提不成立。</p>
  *
  * <p><b>需要向下转型时</b>：句柄不是 {@code DuckDBConnection}，用
  * {@link #unwrap(Connection)} / {@link #unwrapOrSame(Connection)} 取回物理连接，
@@ -78,6 +84,16 @@ public final class PooledConnection implements Connection {
      * 线程安全的，两个会话于是在同一条连接、同一批语句上互相踩。</p>
      */
     private final List<StatementHandler> trackedStatements = new CopyOnWriteArrayList<>();
+
+    /**
+     * 正在执行（已进入语句方法、尚未返回）的调用数。
+     *
+     * <p>与 {@link #trackedStatements} 分开统计是必要的：语句一旦 {@code close()} 就会从
+     * 登记表里摘掉，但**另一个线程可能正卡在它的某个方法里**——只看登记表会漏掉这种
+     * "已经不在表里、却仍在执行"的语句，而它恰恰是最危险的一种（连接被复用后，
+     * 两个会话会在同一条连接上互相踩）。</p>
+     */
+    private final AtomicInteger inFlightStatements = new AtomicInteger();
 
     PooledConnection(Connection physical, DBDataSourcePool pool, Logger logger) {
         this.physical = physical;
@@ -140,6 +156,10 @@ public final class PooledConnection implements Connection {
     /**
      * 归还物理连接。幂等；失败只记日志，不向调用方抛出——
      * JDBC 的 {@code close()} 不期望因为池内部问题而失败。
+     *
+     * <p><b>什么情况下不复用</b>：归还时若仍有未关闭的语句、或仍有语句正在执行，
+     * 这条连接<b>不走"放回空闲池"而走退役</b>（物理关闭），理由见方法内注释。
+     * 池的复用以"调用方不再碰这条连接"为前提，而这个前提在语句残留时无法成立。</p>
      */
     private void recycle(String how) {
         if (!released.compareAndSet(false, true)) {
@@ -150,9 +170,44 @@ public final class PooledConnection implements Connection {
         if (target == null) {
             return;
         }
-        // 先关语句、再归还连接：JDBC 规定关闭连接要连带关闭它产生的语句，
-        // 而物理连接归还后会立刻被别的会话借走，残留的语句就是两个会话在同一条连接上互相踩。
-        closeTrackedStatements();
+
+        // 判定必须在关闭语句<b>之前</b>做：语句代理的 close() 会把自己从登记表里摘走。
+        // "正在执行"用连接级计数器而不是遍历登记表：已经 close() 过的语句虽然不在表里，
+        // 仍可能有另一个线程正卡在它的某个方法里。
+        boolean inFlight = inFlightStatements.get() > 0;
+        List<StatementHandler> outstanding = new ArrayList<>(trackedStatements);
+        trackedStatements.clear();
+
+        // JDBC 规定关闭连接要连带关闭它产生的语句。物理连接一旦复用，这些语句就会残留到
+        // 下一个借用者手里——所以无论退役还是复用，都要在这里关掉。
+        for (StatementHandler handler : outstanding) {
+            handler.closeDelegate();
+        }
+
+        // 关闭本身可能耗时（底层语句可能正忙），期间若又有线程在这条连接上建了语句，
+        // 那也是"调用方没有把连接放下"，一并按残留处理（多出来的语句交给退役时的物理关闭）。
+        int residue = outstanding.size() + trackedStatements.size();
+        if (residue > 0 || inFlight) {
+            // 调用方归还连接时没有把语句收拾干净：语句可能仍在别的线程上执行，而这条连接
+            // 一旦放回空闲池就会被下一个借用者<b>立刻</b>拿到。DuckDB 的单条连接不是线程安全的，
+            // 两个会话于是会在同一条连接、同一批语句上互相踩——静默的数据错乱远比一次连接创建贵。
+            // 因此走退役路径：物理关闭，绝不复用。
+            trackedStatements.clear();
+            this.logger.warn("[SERVER][CONN POOL  ]: Pool [{}] {} returned the connection with {} "
+                            + "statement(s) not closed{}; retiring it instead of reusing it.",
+                    this.pool.poolName(), how, residue,
+                    inFlight ? " and at least one still executing" : "");
+            try {
+                this.pool.retireConnectionFromHandle(target,
+                        inFlight ? "closed while statements were still executing"
+                                : "closed with statements not closed");
+            } catch (RuntimeException runtimeException) {
+                this.logger.warn("[SERVER][CONN POOL  ]: Pool [{}] {} failed to retire connection: {}",
+                        this.pool.poolName(), how, runtimeException.getMessage());
+            }
+            return;
+        }
+
         try {
             this.pool.releaseConnection(target);
         } catch (RuntimeException runtimeException) {
@@ -182,14 +237,6 @@ public final class PooledConnection implements Connection {
                         handler));
         trackedStatements.add(handler);
         return proxy;
-    }
-
-    /** 关闭所有尚未关闭的语句；由 {@link #recycle} 在归还连接前调用。 */
-    private void closeTrackedStatements() {
-        for (StatementHandler handler : trackedStatements) {
-            handler.closeDelegate();
-        }
-        trackedStatements.clear();
     }
 
     private void requireOpen() throws SQLException {
@@ -240,11 +287,16 @@ public final class PooledConnection implements Connection {
                 default:
                     break;
             }
+            // 计数跨越整个委托调用：归还连接时若这个计数不为 0，说明有语句正在执行
+            // （可能还是另一个线程上的），这条连接就不能复用。
+            inFlightStatements.incrementAndGet();
             try {
                 return method.invoke(delegate, args);
             } catch (InvocationTargetException invocationTargetException) {
                 // 反射包装必须剥掉，否则调用方拿到的是 InvocationTargetException 而不是 SQLException
                 throw invocationTargetException.getCause();
+            } finally {
+                inFlightStatements.decrementAndGet();
             }
         }
     }

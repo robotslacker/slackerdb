@@ -19,6 +19,10 @@ import java.net.http.HttpResponse;
 import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -107,9 +111,15 @@ public class McpServer {
         this.portX = dbInstance.serverConfiguration.getPortX();
         this.bindHost = dbInstance.serverConfiguration.getBindHost();
 
-        // 工具执行统一走 dbserver 的连接池——不新建旁路，池上限与会话约束同样生效
+        // 工具执行统一走 dbserver 的连接池——不新建旁路，池上限与会话约束同样生效。
+        //
+        // 借出的连接必须先把 schema 搜索路径钉回默认值：池是 pgwire / 数据服务 / MCP 共用的，
+        // 连接会把上一个会话的 search_path 一起带过来（例如客户端在启动包里要求了
+        // currentSchema=client_sp 的 pgwire 会话），而 run_sql 执行的是用户原始 SQL ——
+        // 非限定名一旦按别人的 schema 解析，轻则表找不到，重则读到另一个同名表的错数据。
+        final String mcpDefaultSchema = defaultSchema(dbInstance);
         this.sessionStore = new McpSessionStore(
-                () -> dbInstance.dbDataSourcePool.getConnection(),
+                () -> openDefaultSchemaConnection(dbInstance, mcpDefaultSchema),
                 logger,
                 STATEMENT_TIMEOUT_MS,
                 SESSION_IDLE_TIMEOUT_MS,
@@ -127,7 +137,7 @@ public class McpServer {
                 DEFAULT_MAX_ROWS,
                 STATEMENT_TIMEOUT_MS,
                 MAX_STATEMENT_TIMEOUT_MS,
-                defaultSchema(dbInstance)), logger);
+                mcpDefaultSchema), logger);
         if (!serverReadOnly) {
             logger.info("[SERVER][MCP    ] MCP tools are read-only by default. "
                     + "Write access requires an explicit session: open_session(read_only=false).");
@@ -150,6 +160,64 @@ public class McpServer {
      */
     private static String defaultSchema(DBInstance dbInstance) {
         return "main";
+    }
+
+    /**
+     * 从池里借一条连接，并把它的 schema 搜索路径钉回 MCP 的默认 schema。
+     *
+     * <p><b>为什么必须显式设</b>：MCP 与 pgwire、数据服务共用同一个连接池，池里的连接是复用的，
+     * 而归还时的复位只做"回滚未提交事务 + 恢复 autoCommit"
+     * （见 {@code DBDataSourcePool#resetConnectionForReuse}），<b>不碰 search_path</b>。
+     * 于是上一个会话留在连接上的 schema 搜索路径会被 MCP 继承：会话照样成功、不报错、不打日志，
+     * 但 {@code run_sql} 执行用户原始 SQL 时，非限定名按别人的 schema 解析——轻则表找不到，
+     * 重则解析到另一个同名表、静默读到错数据。</p>
+     *
+     * <p>把"借到即规范化"收敛成这一个入口，{@link McpSessionStore#borrow()}（无 handle 的
+     * 内省工具与 {@code run_sql}）与 handle 会话的建连都覆盖到了。</p>
+     *
+     * <p>规范化失败时必须把连接还回池里（句柄的 {@code close()} 语义就是归还），
+     * 不能把槽位漏在手上。</p>
+     */
+    private static Connection openDefaultSchemaConnection(DBInstance dbInstance, String defaultSchema)
+            throws SQLException {
+        Connection connection = dbInstance.dbDataSourcePool.getConnection();
+        boolean ready = false;
+        try {
+            applyDefaultSearchPath(connection, defaultSchema);
+            ready = true;
+            return connection;
+        } finally {
+            if (!ready) {
+                connection.close();
+            }
+        }
+    }
+
+    /**
+     * 把连接的 schema 搜索路径设成 {@code <当前 catalog>.<默认 schema>}。
+     *
+     * <p><b>为什么必须带 catalog 限定、而且必须是"当前 catalog"</b>：DuckDB 会跟着
+     * {@code search_path} 第一项的 catalog 切换当前库（实测把 {@code memory} 写在最前面会让
+     * 整个会话回到内存库，非限定名建表就落到内存库去了）。这里要的只是让 <b>schema 搜索路径</b>
+     * 确定下来、不继承别人的残留，<b>不改变当前库</b>——所以用 {@code current_catalog()}
+     * 把当前库原样带上。不加限定的写法（{@code set search_path = 'main'}）依赖 DuckDB
+     * 未文档化的推断行为，不采用。</p>
+     */
+    private static void applyDefaultSearchPath(Connection connection, String defaultSchema)
+            throws SQLException {
+        String catalog;
+        try (Statement probe = connection.createStatement();
+             ResultSet rs = probe.executeQuery("select current_catalog()")) {
+            catalog = rs.next() ? rs.getString(1) : null;
+        }
+
+        // catalog / schema 名都来自服务端自身（不是用户输入），仍做一次单引号转义以防万一
+        String searchPath = (catalog == null || catalog.isBlank())
+                ? defaultSchema
+                : catalog + "." + defaultSchema;
+        try (Statement stmt = connection.createStatement()) {
+            stmt.execute("set search_path = '" + searchPath.replace("'", "''") + "'");
+        }
     }
 
     public void run() throws Exception {

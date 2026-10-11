@@ -66,6 +66,10 @@ public class StartupRequest  extends PostgresRequest {
         // 否则连接池的槽位只增不减（上限 256 用尽后整台服务器再也建不起连接）。
         // 交给会话（session.dbConnection）之后本方法不再持有它，故把局部变量置空。
         Connection conn = null;
+        // 握手期的语句同样要先"记账"：失败路径（例如库名拼出的坏 SQL）也要负责关闭。
+        // 否则连接池会判定"归还时仍有未关闭语句"、把整条连接退役——
+        // 一个反复用坏库名重连的客户端就能一直逼着池重建物理连接。
+        Statement stmt = null;
 
         try {
             // 检查登录选项中是否包含了数据库名称，如果不包含，直接报错
@@ -95,7 +99,7 @@ public class StartupRequest  extends PostgresRequest {
 
             // 把查询路径指向默认数据库
             conn = this.dbInstance.dbDataSourcePool.getConnection();
-            Statement stmt = conn.createStatement();
+            stmt = conn.createStatement();
             stmt.execute("set variable current_database = '" + startupOptions.get("database") + "'");
 
             // 会不会执行 USE：库名为空（客户端连 URL 上都没写库）或实例正在等密钥时都不执行。
@@ -163,6 +167,12 @@ public class StartupRequest  extends PostgresRequest {
                 }
                 stmt.close();
             }
+            else {
+                // 不执行 USE 时同样要关掉这条语句：会话会一直持有连接（有的长达整个连接生命周期），
+                // 留着未关闭的语句就等于把它挂在连接上不放。而且连接池把"归还时仍有未关闭语句"
+                // 视为状态不可信、会把连接退役——握手期漏一条语句会让每个无库名会话白扔一条连接。
+                stmt.close();
+            }
 
             // 记录会话信息
             int sessionId = getCurrentSessionId(ctx);
@@ -181,6 +191,15 @@ public class StartupRequest  extends PostgresRequest {
             // 初始化中途失败：这条连接没有交给任何会话，必须归还，
             // 否则每失败一次就泄漏一个池槽位（历史缺陷：磁盘模式下 search_path 报错，
             // 每个客户端连接都失败，256 次之后整台服务器拒收所有连接）。
+            // 语句先关：连接池要求"归还时语句必须已经收拾干净"，否则会退役整条连接。
+            if (stmt != null) {
+                try {
+                    stmt.close();
+                }
+                catch (SQLException ignored) {
+                    // 握手已经失败，关不掉语句不改变结论
+                }
+            }
             if (conn != null) {
                 this.dbInstance.dbDataSourcePool.releaseConnection(conn);
             }

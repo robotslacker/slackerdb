@@ -486,11 +486,61 @@ public class DBSession {
         transactionState = TransactionState.IDLE;
     }
 
+    /**
+     * 记录（或覆盖）一个语句/门户缓存项，并顺手回收被顶掉后<b>已经彻底不可达</b>的语句句柄。
+     *
+     * <p><b>为什么必须回收</b>：pgjdbc 的一次性查询全部复用<b>未命名</b>语句与未命名门户
+     * （未命名门户在下一个 Bind 时被隐式销毁，这是 PG 协议规定的）。于是每执行一条查询，
+     * 键 {@code PreparedStatement-} 与 {@code Portal-} 都会被覆盖一次，而原来的
+     * {@code put} 会让被顶掉的 {@link PreparedStatement} 从缓存里消失、再也关不掉——
+     * 一条长连接上 DuckDB 语句数只增不减（每执行一条漏一条），连接池还会据此判定
+     * "归还时仍有未关闭语句"、把整条连接退役。</p>
+     *
+     * <p><b>为什么不能在顶掉语句时就关</b>：被顶掉的语句往往还被一个门户引用着，
+     * 而那个门户要等到<b>下一次 Bind</b> 才会被顶掉。{@code fetchSize} 挂起的游标更是长期持有
+     * （{@code Sanity01Test#testFetchSize}：取到一半、穿插另一条查询、再回来继续取同一个游标）。
+     * 因此判定标准不是"被顶掉"，而是"缓存里再没有任何条目引用它"——见
+     * {@link #closeIfOrphaned}。</p>
+     */
     public void saveParsedStatement(String portalName, ParsedStatement parsedPrepareStatement)
     {
         // 注意：parsedStatements 是 ConcurrentHashMap，**不接受 null 值**。
         // "空语句/空 portal" 请存一个 sql="" 且 preparedStatement=null 的对象，而不是 null。
-        parsedStatements.put(portalName, parsedPrepareStatement);
+        closeIfOrphaned(parsedStatements.put(portalName, parsedPrepareStatement));
+    }
+
+    /**
+     * 关掉一条已经彻底不可达的语句句柄（尽力而为：它已经不可达，关不掉也不该让本次协议消息失败）。
+     *
+     * <p>"不可达"= 缓存里没有任何条目（语句条目或门户条目）还引用这个句柄。
+     * 只要还有门户引用就<b>绝不能关</b>：挂起的游标下一次 Execute 会直接打在这个句柄上。</p>
+     *
+     * <p>仍被挂起游标占用的语句会一直留到会话结束，届时连接池按"归还时仍有未关闭语句"
+     * 把整条连接退役——一次会话最多付一条连接的代价，比把仍在使用的连接交给下一个借用者安全。</p>
+     */
+    private void closeIfOrphaned(ParsedStatement displaced)
+    {
+        if (displaced == null) {
+            return;
+        }
+        PreparedStatement candidate = displaced.preparedStatement;
+        if (candidate == null) {
+            return;
+        }
+        for (ParsedStatement other : parsedStatements.values()) {
+            if (other.preparedStatement == candidate) {
+                return;
+            }
+        }
+        try {
+            closeResultSet(displaced.resultSet);
+            if (!candidate.isClosed()) {
+                candidate.close();
+            }
+        } catch (SQLException closeException) {
+            dbInstance.logger.warn("[SERVER] Close orphaned prepared statement failed. {}",
+                    closeException.getMessage());
+        }
     }
 
     /**
@@ -516,10 +566,13 @@ public class DBSession {
     /**
      * 关闭并摘除一个门户（{@code Portal-<名字>}）缓存项。
      *
-     * <p>与 {@link #clearParsedStatement(String)} 的区别：<b>不关闭</b>底层的
+     * <p>与 {@link #clearParsedStatement(String)} 的区别：<b>不</b>直接关闭底层的
      * {@link PreparedStatement}。门户与语句共享同一个句柄（见 {@code BindRequest}，
      * 门户对象直接复用语句对象里的引用），按 PG 语义关闭门户也不应牵连语句 ——
      * 否则对同名语句的下一次 Bind/Execute 会直接打在已关闭的句柄上。</p>
+     *
+     * <p>但门户一走，那条语句可能就<b>再也没有任何条目引用</b>了（它的语句条目早被后续 Parse
+     * 顶掉），这时必须回收，否则句柄会一直挂在连接上——见 {@link #closeIfOrphaned}。</p>
      */
     public void closePortal(String portalName) throws SQLException
     {
@@ -528,6 +581,7 @@ public class DBSession {
             return;
         }
         closeResultSet(parsedStatement.resultSet);
+        closeIfOrphaned(parsedStatement);
     }
 
     private static void closeResultSet(ResultSet resultSet) throws SQLException

@@ -9,14 +9,18 @@ import org.slackerdb.dbserver.server.DBDataSourcePool;
 import org.slackerdb.dbserver.server.DBDataSourcePoolConfig;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -903,5 +907,257 @@ public class DBDataSourcePoolTest {
 
         pool.releaseConnection(second);
         pool.shutdown();
+    }
+
+    // ============================================================
+    // 归还时"状态不可信"必须退役，而不是放回空闲池
+    //   JDBC 的 close() 语义是"归还"，但调用方把语句留在连接上（或还有线程在语句里）时，
+    //   "调用方已经不再碰这条连接"这个前提就不成立：复用等于把一条仍在被使用的连接
+    //   交给下一个借用者，而 DuckDB 的单条连接不是线程安全的。
+    // ============================================================
+
+    /**
+     * 归还连接时仍有未关闭的语句 → 必须退役（物理关闭），不得放回空闲池。
+     *
+     * <p>历史行为是把这类连接直接放回空闲池：调用方少写一个 {@code stmt.close()}
+     * （或依赖"关连接时顺带关语句"）就会把一条还挂着语句的连接交给下一个借用者。</p>
+     */
+    @Test
+    void testHandleCloseWithOutstandingStatementRetiresConnection() throws Exception {
+        DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
+        DBDataSourcePool pool = new DBDataSourcePool("testRetireOutstanding", config, logger);
+
+        Connection first = pool.getConnection();
+        Statement leaked = first.createStatement();
+        leaked.execute("CREATE TABLE leak_probe(a INTEGER)");
+        assertFalse(leaked.isClosed(), "前置条件：语句还开着");
+        // 刻意不关 leaked：调用方没有把语句收拾干净
+
+        first.close();
+
+        assertEquals(0, pool.getIdleConnectionPoolSize(),
+                "归还时仍有未关闭语句的连接不得放回空闲池（否则下一个借用者会拿到仍在使用的语句）");
+        assertEquals(0, pool.getUsedConnectionPoolSize());
+
+        // 退役不能吃掉池的容量：下一次借到的必须是一条可用连接
+        Connection second = pool.getConnection();
+        try (Statement stmt = second.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT 1")) {
+            assertTrue(rs.next(), "退役后池必须还能发放可用的连接");
+            assertEquals(1, rs.getInt(1));
+        }
+        second.close();
+        assertEquals(1, pool.getIdleConnectionPoolSize(),
+                "这次没有残留语句，连接应当正常回到空闲池");
+
+        pool.shutdown();
+    }
+
+    /**
+     * 归还连接时仍有语句<b>正在执行</b> → 必须退役。
+     *
+     * <p>用假驱动把"调用卡在语句方法里"做成确定状态，而不是靠真实查询抢时间：
+     * 靠 sleep 抢窗口的用例要么偶发失败、要么慢到没人愿意跑。</p>
+     *
+     * <p>注意这条与上一条覆盖的是不同的窗口：语句已经 {@code close()} 过就会从登记表里摘掉，
+     * 但另一个线程仍可能卡在它的方法里——只看"未关闭语句"会漏掉这种最危险的情况。</p>
+     */
+    @Test
+    void testHandleCloseWhileStatementIsExecutingRetiresConnection() throws Exception {
+        BlockingStatementDriver driver = new BlockingStatementDriver();
+        DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
+        config.setDriver(driver);
+        DBDataSourcePool pool = new DBDataSourcePool("testRetireInFlight", config, logger);
+
+        Connection handle = pool.getConnection();
+        PreparedStatement statement = handle.prepareStatement("SELECT 1");
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> executing = executor.submit(() -> {
+                try {
+                    statement.executeQuery();
+                } catch (SQLException ignored) {
+                    // 放行前连接已被退役，底层语句会报错；本用例只关心池的处置
+                }
+                return null;
+            });
+            assertTrue(driver.awaitStatementEntered(10, TimeUnit.SECONDS),
+                    "假语句没有进入执行状态，用例前提不成立");
+
+            // 另一个线程还卡在这条语句里，连接绝不能被放回池里给下一个借用者
+            handle.close();
+
+            assertEquals(0, pool.getIdleConnectionPoolSize(),
+                    "仍有语句正在执行时归还连接，必须走退役路径而不是放回空闲池");
+            assertEquals(0, pool.getUsedConnectionPoolSize());
+            assertEquals(1, driver.closedConnections(),
+                    "退役意味着物理关闭：底层连接必须收到 close()");
+
+            driver.releaseStatement();
+            executing.get(10, TimeUnit.SECONDS);
+        } finally {
+            driver.releaseStatement();
+            executor.shutdownNow();
+            pool.shutdown();
+        }
+    }
+
+    /**
+     * 假驱动：连接上的语句会"卡住"直到测试放行。
+     *
+     * <p>动态代理的 {@code equals/hashCode} 也会转到处理器上，而池把连接当作
+     * {@code ConcurrentHashMap} / {@code LinkedHashSet} 的键——这里必须给出恒等语义，
+     * 否则 {@code usedConnectionPool.remove(connection)} 会找不到自己。
+     * （生产代码里的语句代理出于同样的原因自己实现了这两个方法。）</p>
+     */
+    private static final class BlockingStatementDriver implements Driver {
+
+        private final CountDownLatch statementEntered = new CountDownLatch(1);
+        private final CountDownLatch statementMayReturn = new CountDownLatch(1);
+        private final AtomicInteger closedConnections = new AtomicInteger();
+
+        boolean awaitStatementEntered(long timeout, TimeUnit unit) throws InterruptedException {
+            return statementEntered.await(timeout, unit);
+        }
+
+        void releaseStatement() {
+            statementMayReturn.countDown();
+        }
+
+        int closedConnections() {
+            return closedConnections.get();
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            return proxy(Connection.class, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "createStatement":
+                        return fakeStatement(false);
+                    case "prepareStatement":
+                        return fakeStatement(true);
+                    case "isClosed":
+                        return false;
+                    case "close":
+                        closedConnections.incrementAndGet();
+                        return null;
+                    case "rollback":
+                        // 与 DuckDB 一致：没有活动事务时的固定报错，池按"正常情况"忽略
+                        throw new SQLException("cannot rollback - no transaction is active");
+                    case "getAutoCommit":
+                        return true;
+                    case "setAutoCommit":
+                        return null;
+                    case "isValid":
+                        return true;
+                    case "isWrapperFor":
+                        return false;
+                    case "unwrap":
+                        throw new SQLException("Not a wrapper for " + args[0]);
+                    case "equals":
+                        return self == args[0];
+                    case "hashCode":
+                        return System.identityHashCode(self);
+                    case "toString":
+                        return "BlockingFakeConnection";
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
+        }
+
+        private Object fakeStatement(boolean prepared) {
+            Class<?> statementInterface = prepared ? PreparedStatement.class : Statement.class;
+            return proxy(statementInterface, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "execute":
+                    case "executeQuery":
+                    case "executeUpdate":
+                        statementEntered.countDown();
+                        statementMayReturn.await();
+                        return defaultValue(method.getReturnType());
+                    case "isClosed":
+                        return false;
+                    case "close":
+                    case "cancel":
+                        return null;
+                    case "equals":
+                        return self == args[0];
+                    case "hashCode":
+                        return System.identityHashCode(self);
+                    case "toString":
+                        return "BlockingFakeStatement";
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
+        }
+
+        private static <T> T proxy(Class<T> iface, InvocationHandler handler) {
+            return iface.cast(Proxy.newProxyInstance(BlockingStatementDriver.class.getClassLoader(),
+                    new Class<?>[]{iface}, handler));
+        }
+
+        private static Object defaultValue(Class<?> returnType) {
+            if (!returnType.isPrimitive() || returnType == void.class) {
+                return null;
+            }
+            if (returnType == boolean.class) {
+                return false;
+            }
+            if (returnType == char.class) {
+                return (char) 0;
+            }
+            if (returnType == byte.class) {
+                return (byte) 0;
+            }
+            if (returnType == short.class) {
+                return (short) 0;
+            }
+            if (returnType == int.class) {
+                return 0;
+            }
+            if (returnType == long.class) {
+                return 0L;
+            }
+            if (returnType == float.class) {
+                return 0f;
+            }
+            if (returnType == double.class) {
+                return 0d;
+            }
+            return null;
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return true;
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public java.util.logging.Logger getParentLogger() {
+            return java.util.logging.Logger.getGlobal();
+        }
     }
 }
