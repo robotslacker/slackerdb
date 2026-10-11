@@ -8,6 +8,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 极简 PostgreSQL V3 线协议客户端（测试用）。
@@ -83,6 +84,21 @@ public class PgWireClient implements AutoCloseable {
      * @param database StartupMessage 里的 database 参数（服务端要求必须存在）
      */
     public PgWireClient(String host, int port, String database, int timeoutMs) throws IOException {
+        this(host, port, database, Map.of(), timeoutMs);
+    }
+
+    /**
+     * 同上，但允许在 StartupMessage 里附加任意启动参数。
+     *
+     * <p><b>为什么需要</b>：有些契约只体现在握手报文的参数里，用 JDBC 驱动测不到——
+     * 例如客户端把 {@code search_path} 放进启动包（asyncpg 的 {@code server_settings}、
+     * Npgsql 的 {@code Search Path} 就是这么做的），pgjdbc/dbdriver 则只支持
+     * {@code options=-c ...}，走的是另一个键。</p>
+     *
+     * @param extraStartupParameters 附加的启动参数（键值都会写进 StartupMessage）
+     */
+    public PgWireClient(String host, int port, String database, Map<String, String> extraStartupParameters,
+                        int timeoutMs) throws IOException {
         socket = new Socket();
         socket.connect(new InetSocketAddress(host, port), timeoutMs);
         socket.setSoTimeout(timeoutMs);
@@ -94,6 +110,10 @@ public class PgWireClient implements AutoCloseable {
         writeCString(body, "test");
         writeCString(body, "database");
         writeCString(body, database);
+        for (Map.Entry<String, String> parameter : extraStartupParameters.entrySet()) {
+            writeCString(body, parameter.getKey());
+            writeCString(body, parameter.getValue());
+        }
         body.write(0);
 
         byte[] bodyBytes = body.toByteArray();

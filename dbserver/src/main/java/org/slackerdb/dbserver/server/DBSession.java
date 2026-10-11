@@ -252,7 +252,9 @@ public class DBSession {
         // 否则会把客户端事务里先前的工作一起抹掉。
         if (copyOwnTransaction) {
             copyOwnTransaction = false;
-            try (Statement rollbackStatement = ((DuckDBConnection) dbConnection).createStatement()) {
+            // 这里只需要一个 Statement：不要向下转型成 DuckDBConnection ——
+            // 会话连接是连接池发放的句柄（PooledConnection），转型会 ClassCastException。
+            try (Statement rollbackStatement = dbConnection.createStatement()) {
                 rollbackStatement.execute("ROLLBACK");
             }
             catch (SQLException se) {

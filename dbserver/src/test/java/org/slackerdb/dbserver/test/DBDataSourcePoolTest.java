@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -760,6 +761,147 @@ public class DBDataSourcePoolTest {
         assertEquals(0, pool.getUsedConnectionPoolSize());
         assertEquals(2, pool.getIdleConnectionPoolSize());
 
+        pool.shutdown();
+    }
+
+    // ============================================================
+    // 句柄语义："close() = 归还" 必须同时满足四件事
+    //   ① 槽位回池  ② 语句关闭  ③ 未提交事务回滚  ④ autoCommit 复位
+    // 池化之后物理连接不再真的关闭，这四条就是"close() 等于销毁"的替代品；
+    // 少任何一条，上一个借用者的状态都会泄漏给下一个借用者。
+    // ============================================================
+
+    /**
+     * 句柄 {@code close()} 必须把槽位还给池。
+     *
+     * <p>历史缺陷：{@code getConnection()} 直接发放物理连接，调用方按 JDBC 习惯
+     * {@code try (Connection c = ...)} 关闭的是物理连接，池却仍认为它在使用中——
+     * {@code connectionMetaDataMap} 只增不减，撑到上限后整台服务器再也建不起连接
+     * （MCP 的 {@code list_tables} 每调用一次泄漏一个槽位）。</p>
+     */
+    @Test
+    void testHandleCloseReturnsSlotToPool() throws Exception {
+        DBDataSourcePoolConfig config = createPoolConfig(2, 0, 2);
+        DBDataSourcePool pool = new DBDataSourcePool("testHandleClose", config, logger);
+
+        Connection conn = pool.getConnection();
+        assertEquals(1, pool.getUsedConnectionPoolSize());
+        assertEquals(0, pool.getIdleConnectionPoolSize());
+
+        conn.close();
+
+        assertEquals(0, pool.getUsedConnectionPoolSize(),
+                "close() 之后槽位必须回到池里，否则每次调用都会泄漏一个槽位");
+        assertEquals(1, pool.getIdleConnectionPoolSize());
+
+        // close() 可重复调用（JDBC 规定），且不得重复归还
+        conn.close();
+        assertEquals(0, pool.getUsedConnectionPoolSize());
+        assertEquals(1, pool.getIdleConnectionPoolSize());
+
+        pool.shutdown();
+    }
+
+    /**
+     * 归还连接必须连带关闭它产生的语句（JDBC 契约）。
+     *
+     * <p>物理连接不再真的关闭，如果语句不跟着关，调用方"只关连接、不关语句"时语句会残留在
+     * 连接上，而这条连接随后会被别的会话借走——DuckDB 单条连接不是线程安全的，
+     * 两个会话于是在同一批语句上互相踩。</p>
+     */
+    @Test
+    void testHandleCloseClosesItsStatements() throws Exception {
+        DBDataSourcePoolConfig config = createPoolConfig(2, 0, 2);
+        DBDataSourcePool pool = new DBDataSourcePool("testCloseStatements", config, logger);
+
+        Connection conn = pool.getConnection();
+        Statement plainStatement = conn.createStatement();
+        PreparedStatement preparedStatement = conn.prepareStatement("SELECT 1");
+        assertFalse(plainStatement.isClosed(), "新建语句不应处于关闭态");
+        assertFalse(preparedStatement.isClosed(), "新建语句不应处于关闭态");
+
+        conn.close();
+
+        assertTrue(plainStatement.isClosed(), "close() 必须连带关闭普通语句（JDBC 规定）");
+        assertTrue(preparedStatement.isClosed(), "close() 必须连带关闭 PreparedStatement（JDBC 规定）");
+
+        // 语句自己先关掉，同样不能影响连接归还
+        Connection conn2 = pool.getConnection();
+        Statement statement2 = conn2.createStatement();
+        statement2.close();
+        conn2.close();
+        assertEquals(0, pool.getUsedConnectionPoolSize());
+
+        pool.shutdown();
+    }
+
+    /**
+     * 归还连接必须回滚"显式事务"。
+     *
+     * <p>关键点：DuckDB 的显式 {@code BEGIN} <b>不会</b>反映到 {@code getAutoCommit()}（仍是 true），
+     * 所以"只在 autoCommit=false 时才回滚"的实现会漏掉这种事务——而它恰恰是会话最常用的写法。
+     * 不清理就放回池里，下一个借用者会看到上一个会话未提交的数据，
+     * 甚至在自己 COMMIT 时把别人的改动一起提交。</p>
+     */
+    @Test
+    void testReleasedConnectionRollsBackExplicitTransaction() throws Exception {
+        // 池里只留一条连接：第二次借到的必然是同一条物理连接，才验证得了"状态清没清"
+        DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
+        DBDataSourcePool pool = new DBDataSourcePool("testRollbackExplicit", config, logger);
+
+        Connection first = pool.getConnection();
+        try (Statement stmt = first.createStatement()) {
+            stmt.execute("CREATE TABLE txn_probe(a INTEGER)");
+            stmt.execute("BEGIN");
+            stmt.execute("INSERT INTO txn_probe VALUES (1), (2), (3)");
+        }
+        assertTrue(first.getAutoCommit(),
+                "前置条件：DuckDB 的显式 BEGIN 不改变 getAutoCommit()，本用例覆盖的正是这种情况");
+
+        // 不提交就归还
+        pool.releaseConnection(first);
+
+        Connection second = pool.getConnection();
+        try (Statement stmt = second.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT count(*) FROM txn_probe")) {
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1),
+                    "上一个借用者未提交的 3 行必须被回滚掉，否则下一个借用者会读到别人的脏数据");
+        }
+
+        pool.releaseConnection(second);
+        pool.shutdown();
+    }
+
+    /** 归还连接必须回滚 {@code autoCommit=false} 的事务，并把 autoCommit 复位到池配置值。 */
+    @Test
+    void testReleasedConnectionRestoresAutoCommit() throws Exception {
+        DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
+        DBDataSourcePool pool = new DBDataSourcePool("testRestoreAutoCommit", config, logger);
+
+        Connection first = pool.getConnection();
+        // 建表放在关闭 autoCommit 之前：否则 CREATE TABLE 也会被回滚掉，后面的断言就没意义了
+        try (Statement stmt = first.createStatement()) {
+            stmt.execute("CREATE TABLE ac_probe(a INTEGER)");
+        }
+        first.setAutoCommit(false);
+        try (Statement stmt = first.createStatement()) {
+            stmt.execute("INSERT INTO ac_probe VALUES (1)");
+        }
+        assertFalse(first.getAutoCommit(), "前置条件：autoCommit 已被借用者关闭");
+
+        pool.releaseConnection(first);
+
+        Connection second = pool.getConnection();
+        assertTrue(second.getAutoCommit(),
+                "归还时必须把 autoCommit 复位到池配置值（true），否则下一个借用者会莫名其妙地处在事务里");
+        try (Statement stmt = second.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT count(*) FROM ac_probe")) {
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1), "autoCommit=false 下未提交的数据必须被回滚");
+        }
+
+        pool.releaseConnection(second);
         pool.shutdown();
     }
 }

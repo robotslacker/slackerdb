@@ -61,15 +61,17 @@ public class SQLReplacer {
     {
         SQLReplaceItems.clear();
 
-        String   catalogName;
-
-        if (dbInstance.serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:"))
-        {
+        // fake catalog（duck_catalog）所在的 catalog 名。
+        //
+        // 唯一来源是 DBInstance.catalogName（见其字段说明）。历史上这里自己按
+        // data_dir / data 推导，而 StartupRequest 那边写死 "memory"，两者会在 data 为空时
+        // 分叉：这里得到空串，于是 pg_catalog.pg_type 被改写成非法的 ".duck_catalog.pg_type"，
+        // 任何触发 INTERVAL/类型元数据查询的客户端都直接报
+        // "Parser Error: syntax error at or near \".\""。
+        String   catalogName = dbInstance.catalogName;
+        if (catalogName == null || catalogName.isBlank()) {
+            // 兜底：后端连接串固定是 jdbc:duckdb:memory:db<UUID>，DuckDB 的默认 catalog 就叫 memory
             catalogName = "memory";
-        }
-        else
-        {
-            catalogName = dbInstance.serverConfiguration.getData().trim().toLowerCase();
         }
         SQLReplaceItems.add(
                 new QueryReplacerItem(

@@ -13,6 +13,7 @@ import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.message.response.ReadyForQuery;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.server.PooledConnection;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
 
 import java.io.ByteArrayOutputStream;
@@ -170,11 +171,16 @@ public final class CopyProtocolHandler {
                     copyDialect.getIgnoredOptions());
         }
 
-        if (!(session.dbConnection instanceof DuckDBConnection conn)) {
-            sendErrorAndReady(request, ctx, out, "0A000",
-                    "COPY is not available on the current connection");
-            return Result.REJECTED;
+        if (!(session.dbConnection instanceof DuckDBConnection)) {
+            // 会话连接由连接池发放，是对外句柄（PooledConnection），不是 DuckDBConnection。
+            // 先经 unwrap 取回底层物理连接再做类型判定，否则 COPY 会被误判成"当前连接不可用"。
+            if (!(PooledConnection.unwrapOrSame(session.dbConnection) instanceof DuckDBConnection)) {
+                sendErrorAndReady(request, ctx, out, "0A000",
+                        "COPY is not available on the current connection");
+                return Result.REJECTED;
+            }
         }
+        DuckDBConnection conn = (DuckDBConnection) PooledConnection.unwrapOrSame(session.dbConnection);
 
         // DuckDB 不支持只插入部分列的 Appender，所以要把表中不存在的列映射为 -1
         List<Integer> copyTableDbColumnMapPos = new ArrayList<>();

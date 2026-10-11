@@ -261,6 +261,61 @@ public class DBDataSourcePool {
     }
 
     /**
+     * 归还前的连接状态复位：把连接恢复成"刚创建"的样子，避免上一个借用者的状态
+     * 泄漏给下一个借用者。
+     *
+     * <p><b>为什么必须做</b>：池里的连接是复用的，而 {@link PooledConnection#close()}
+     * 的语义是"归还"而不是"销毁"（调用方按 JDBC 习惯写的
+     * {@code try (Connection c = pool.getConnection())} 也会走到这里）。如果连接上
+     * 开过事务却没提交/回滚，直接放回空闲池就等于把这条<b>未提交事务</b>交给下一个借用者：
+     * 它会看到上一个会话未提交的数据，甚至在自己 COMMIT 时把别人的改动一起提交掉。</p>
+     *
+     * <p><b>为什么不能只看 {@code getAutoCommit()}</b>：实测 DuckDB 的显式
+     * {@code BEGIN} 在 autoCommit=true 下<b>不会</b>反映到 {@code getAutoCommit()}，
+     * 但 {@code rollback()} 能把它的数据一并丢掉。因此这里<b>无条件</b>尝试回滚，
+     * 只把"确实没有事务"当成正常情况忽略。反过来先 {@code setAutoCommit} 是错的：
+     * JDBC 规定切换 autoCommit 会<b>提交</b>当前事务。</p>
+     *
+     * <p><b>代价</b>：无事务时会拿到一次 {@code cannot rollback - no transaction is active}
+     * （DuckDB 的正常路径，按 debug 记录、不算失败），与 {@code DBSession.endSession}
+     * 的处理方式保持一致。</p>
+     *
+     * @return true 表示连接已复位、可以复用；false 表示复位失败，必须退役
+     *         （状态不明的连接不能放回池里）
+     */
+    private boolean resetConnectionForReuse(Connection connection) {
+        try {
+            connection.rollback();
+        } catch (SQLException sqlException) {
+            if (!isNoActiveTransaction(sqlException)) {
+                logger.warn("[SERVER][CONN POOL  ]: Pool [{}] Rollback before reuse failed ({}). "
+                        + "Connection will be retired.", this.poolName, sqlException.getMessage());
+                return false;
+            }
+            logger.debug("[SERVER][CONN POOL  ]: Pool [{}] No active transaction to roll back.",
+                    this.poolName);
+        }
+
+        try {
+            boolean defaultAutoCommit = this.dbDataSourcePoolConfig.getAutoCommit();
+            if (connection.getAutoCommit() != defaultAutoCommit) {
+                connection.setAutoCommit(defaultAutoCommit);
+            }
+        } catch (SQLException sqlException) {
+            logger.warn("[SERVER][CONN POOL  ]: Pool [{}] Restoring autoCommit before reuse failed ({}). "
+                    + "Connection will be retired.", this.poolName, sqlException.getMessage());
+            return false;
+        }
+        return true;
+    }
+
+    /** DuckDB 在"没有活动事务"时的固定报错：{@code cannot rollback - no transaction is active}。 */
+    private static boolean isNoActiveTransaction(SQLException sqlException) {
+        String message = sqlException.getMessage();
+        return message != null && message.contains("no transaction is active");
+    }
+
+    /**
      * 回收连接。注意：调用方必须持有 poolLock。
      * 这里只负责清理 metadata 并登记待关闭，物理 close 由 closePendingConnections 在锁外执行。
      */
@@ -384,6 +439,23 @@ public class DBDataSourcePool {
         }
     }
 
+    /** 池名（用于日志与诊断输出）。 */
+    String poolName() {
+        return this.poolName;
+    }
+
+    /**
+     * 把物理连接包装成"关闭即归还"的池句柄。
+     *
+     * <p>所有对外发放连接的出口都必须经过这里：调用方按 JDBC 习惯
+     * {@code try (Connection c = ...)} 时关闭的是句柄，槽位会正确回到池里。
+     * 池内部的 {@code usedConnectionPool} / {@code connectionMetaDataMap}
+     * 始终以<b>物理连接</b>为键，因此包装只发生在池的边界上。</p>
+     */
+    private Connection wrapForCaller(Connection physical) {
+        return physical == null ? null : new PooledConnection(physical, this, this.logger);
+    }
+
     public Connection getConnection() throws SQLException {
         long timeoutMs = this.connectionAcquireTimeoutMs;
         long deadline = timeoutMs > 0 ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs) : Long.MAX_VALUE;
@@ -408,7 +480,7 @@ public class DBDataSourcePool {
                         logger.debug("[SERVER][CONN POOL  ]: Pool [{}] Offer reused connection {}.",
                                 this.poolName,
                                 connectionNumber);
-                        return connection;
+                        return wrapForCaller(connection);
                     }
                     // 连接不可用，登记退役（物理关闭延迟到锁外）
                     retireConnection(connection, "failed validation");
@@ -468,7 +540,7 @@ public class DBDataSourcePool {
             closePendingConnections();
 
             if (newConnection != null) {
-                return newConnection;
+                return wrapForCaller(newConnection);
             }
             // 容量竞争失败，回到循环重新尝试
         }
@@ -487,8 +559,25 @@ public class DBDataSourcePool {
         return null;
     }
 
+    /**
+     * 归还连接。
+     *
+     * <p>同时接受两种形态，两条路径都幂等：
+     * <ul>
+     *   <li>{@link PooledConnection} 句柄 —— 交给句柄自己去归还，与 {@code conn.close()} 共用
+     *       同一个"只归还一次"的原子标志，因此 {@code releaseConnection(conn)} 和
+     *       {@code conn.close()} 可以同时出现在一条代码路径上而不会重复归还；</li>
+     *   <li>物理连接 —— 池内部及历史调用方直接持有的形态。</li>
+     * </ul>
+     */
     public void releaseConnection(Connection connection) {
         if (connection == null) {
+            return;
+        }
+
+        // 池句柄：由句柄负责归还（幂等），无需在这里解包
+        if (connection instanceof PooledConnection pooledConnection) {
+            pooledConnection.release();
             return;
         }
 
@@ -520,6 +609,15 @@ public class DBDataSourcePool {
 
             if (!isReusable(connection)) {
                 retireConnection(connection, "failed validation on release");
+                return;
+            }
+
+            // 归还前复位会话状态（回滚未提交事务 + 恢复 autoCommit）。
+            // 这里在锁内做的是进程内 DuckDB 的本地调用（不涉及网络 IO），与上面 isReusable()
+            // 的 isClosed() 同一量级；改到锁外反而会让连接在"已出 usedConnectionPool、
+            // 未进 idleConnectionPool"的窗口里逃过 shutdown() 的清理。
+            if (!resetConnectionForReuse(connection)) {
+                retireConnection(connection, "failed to reset state on release");
                 return;
             }
 
