@@ -104,13 +104,18 @@ public final class RowEncoder {
     private final Column[] columns;
     private final List<Column> columnList;
 
+    /** 全部列使用文本格式：简单查询路径（simple query 一律文本）与语句级 Describe 使用。 */
+    public static final short[] ALL_TEXT = new short[0];
+
     /**
-     * @param metaData     结果集列元数据；只会读取一次，不参与行循环
-     * @param binaryAllowed 是否允许对定长类型使用二进制格式。
-     *                      extended 协议路径为 true；simple query 路径为 false（一律文本返回）
-     * @param logger       用于对未识别类型告警（每个列一次）
+     * @param metaData      结果集列元数据；只会读取一次，不参与行循环
+     * @param resultFormats 客户端在 Bind 报文中请求的结果列格式码（协议规则：长度 0 = 全部文本，
+     *                      长度 1 = 广播到所有列，长度 n = 逐列）。若客户端请求二进制但该列类型
+     *                      没有二进制编码器（例如 TIMESTAMPTZ / DECIMAL），该列会<b>如实</b>按文本
+     *                      编码，并在 RowDescription 里声明 format=0 —— 绝不能声明 1 却发文本。
+     * @param logger        用于对未识别类型告警（每个列一次）
      */
-    public RowEncoder(ResultSetMetaData metaData, boolean binaryAllowed, Logger logger) throws SQLException {
+    public RowEncoder(ResultSetMetaData metaData, short[] resultFormats, Logger logger) throws SQLException {
         this.logger = logger;
         int columnCount = metaData.getColumnCount();
         this.typeCodes = new int[columnCount];
@@ -127,7 +132,10 @@ public final class RowEncoder {
                 logger.warn("Not implemented column type: {}", columnTypeName);
             }
             this.typeCodes[i - 1] = typeCode;
-            this.formatCodes[i - 1] = (binaryAllowed && isBinaryType(typeCode)) ? (short) 1 : (short) 0;
+            // 结果格式由客户端在 Bind 里指定；只有"客户端要二进制 且 本类型有二进制编码器"
+            // 才声明 1。两者必须一致，否则客户端会按错误的格式解码 DataRow。
+            short requestedFormat = requestedFormatOf(resultFormats, i - 1);
+            this.formatCodes[i - 1] = (requestedFormat == 1 && isBinaryType(typeCode)) ? (short) 1 : (short) 0;
             this.columns[i - 1] = new Column();
 
             Field field = new Field();
@@ -393,6 +401,22 @@ public final class RowEncoder {
      */
     public boolean isBinary(int zeroBasedColumnIndex) {
         return formatCodes[zeroBasedColumnIndex] == 1;
+    }
+
+    /**
+     * 解析客户端请求的第 {@code zeroBasedColumnIndex} 列结果格式。
+     *
+     * <p>协议规则：格式码个数为 0 → 全部文本；为 1 → 广播；等于列数 → 逐列。
+     * 个数与列数不匹配（畸形报文）时，缺失的列按文本处理，绝不越界。</p>
+     */
+    private static short requestedFormatOf(short[] resultFormats, int zeroBasedColumnIndex) {
+        if (resultFormats == null || resultFormats.length == 0) {
+            return 0;
+        }
+        if (resultFormats.length == 1) {
+            return resultFormats[0];
+        }
+        return zeroBasedColumnIndex < resultFormats.length ? resultFormats[zeroBasedColumnIndex] : 0;
     }
 
     /**

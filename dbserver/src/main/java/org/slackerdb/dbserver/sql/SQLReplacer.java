@@ -40,6 +40,46 @@ public class SQLReplacer {
     private static volatile List<ReplacerRule> compiledRules = List.of();
 
     // "set search_path = ..." 需要去掉中间的空格和双引号，DuckDB 不支持
+    /**
+     * {@code 'schema.table'::pg_catalog.regclass} → 真正的 oid 查询（B4）。
+     *
+     * <p>{@code postgres_fdw} 的 {@code ANALYZE} 会发（见 {@code deparse.c} 的
+     * {@code deparseAnalyzeSizeSql} / {@code deparseAnalyzeInfoSql}）：</p>
+     *
+     * [source,sql]
+     * ----
+     * SELECT pg_catalog.pg_relation_size('main.t'::pg_catalog.regclass) / 8192
+     * SELECT reltuples, relkind FROM pg_catalog.pg_class WHERE oid = 'main.t'::pg_catalog.regclass
+     * ----
+     *
+     * <p>DuckDB 没有 {@code regclass} 类型（旧行为直接报 {@code Type with name regclass does not exist}）。
+     * 这里把它翻译成**真正的 oid 查询**而不是删掉转换留下裸名字：后面的 {@code pg_relation_size} 与
+     * {@code pg_class} 都是按 oid 取值的，翻译后整套现有机制直接可用。</p>
+     *
+     * <p>之所以不走 {@code SQLReplaceItems}：规则表里的 {@code REGEX} 规则要求<b>整条语句</b>匹配
+     * （见 {@code ReplacerRule}），而这里需要的是"语句片段 + 捕获组"的替换。</p>
+     */
+    private static final Pattern REGCLASS_CAST_PATTERN = Pattern.compile(
+            "'([^']*)'\\s*::\\s*pg_catalog\\s*\\.\\s*regclass", Pattern.CASE_INSENSITIVE);
+
+    private static final String REGCLASS_CAST_REPLACEMENT =
+            "(select coalesce("
+                    + "(select table_oid from duckdb_tables "
+                    + "where database_name = getvariable('current_database') "
+                    + "and (schema_name || '.' || table_name = '$1' or table_name = '$1')), "
+                    + "(select view_oid from duckdb_views "
+                    + "where database_name = getvariable('current_database') "
+                    + "and (schema_name || '.' || view_name = '$1' or view_name = '$1'))))";
+
+    /** 把语句里出现的 {@code 'x'::pg_catalog.regclass} 片段替换成 oid 子查询（没有则原样返回）。 */
+    private static String rewriteRegclassCast(String sql) {
+        Matcher matcher = REGCLASS_CAST_PATTERN.matcher(sql);
+        if (!matcher.find()) {
+            return sql;
+        }
+        return matcher.replaceAll(REGCLASS_CAST_REPLACEMENT);
+    }
+
     private static final Pattern SEARCH_PATH_STRIP_PATTERN = Pattern.compile("[ \"']");
 
     // 获取预编译的正则Pattern，相同规则只编译一次
@@ -248,6 +288,15 @@ public class SQLReplacer {
                         false,true
                 )
         );
+        // SHOW timezone：DuckDB 里 TimeZone 是真实参数（`SET timezone` 会透传给 DuckDB），
+        // 但 `SHOW timezone` 这种写法 DuckDB 不认（当表名 → 42P01）。
+        // 改写成读真实参数，保证与 SET 的结果一致 —— 这里**不能**用固定答案，否则就是撒谎。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "SHOW timezone", "SELECT current_setting('TimeZone') as \"TimeZone\"",
+                        false,true
+                )
+        );
         SQLReplaceItems.add(
                 new QueryReplacerItem(
                         ".*pg_catalog.pg_get_keywords.*", "",true,false
@@ -380,7 +429,7 @@ public class SQLReplacer {
                 // 空语句，不再执行
                 continue;
             }
-            String newSql = applyRules(rules, oldSql);
+            String newSql = applyRules(rules, rewriteRegclassCast(oldSql));
             // PG的查询路径需要特殊处理，以去掉中间的空格和双引号。DUCK不支持空格和双引号
             if (newSql.startsWith("set search_path ="))
             {

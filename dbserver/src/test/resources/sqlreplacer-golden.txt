@@ -139,6 +139,9 @@ SELECT * FROM tbl_x WHERE col_y LIKE 'show transaction_isolation%' ORDER BY 1	SE
 SHOW datestyle	SELECT 'ISO, MDY' as DateStyle
 SELECT * FROM tbl_x WHERE col_y = 'SHOW datestyle'	SELECT * FROM tbl_x WHERE col_y = 'SELECT 'ISO, MDY' as DateStyle'
 SELECT * FROM tbl_x WHERE col_y LIKE 'SHOW datestyle%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE 'SELECT 'ISO, MDY' as DateStyle%' ORDER BY 1
+SHOW timezone	SELECT current_setting('TimeZone') as "TimeZone"
+SELECT * FROM tbl_x WHERE col_y = 'SHOW timezone'	SELECT * FROM tbl_x WHERE col_y = 'SELECT current_setting('TimeZone') as "TimeZone"'
+SELECT * FROM tbl_x WHERE col_y LIKE 'SHOW timezone%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE 'SELECT current_setting('TimeZone') as "TimeZone"%' ORDER BY 1
 .*pg_catalog.pg_get_keywords.*	
 SELECT * FROM tbl_x WHERE col_y = '.*pg_catalog.pg_get_keywords.*'	
 SELECT * FROM tbl_x WHERE col_y LIKE '.*pg_catalog.pg_get_keywords.*%' ORDER BY 1	

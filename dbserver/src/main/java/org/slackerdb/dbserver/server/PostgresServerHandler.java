@@ -8,6 +8,8 @@ import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import org.slackerdb.dbserver.message.PostgresRequest;
+import org.slackerdb.dbserver.message.request.SyncRequest;
+import org.slackerdb.dbserver.message.request.TerminateRequest;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -92,6 +94,26 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
             // 开始处理，标记活跃会话数加一
             dbInstance.activeSessions.incrementAndGet();
             PostgresRequest postgresRequest = (PostgresRequest) msg;
+
+            // PG 语义：扩展协议（Parse/Bind/Describe/Execute/Close）出错之后，
+            // 后端必须**丢弃**后续前端报文直到 Sync，期间不应答任何东西。
+            //
+            // 拦截必须放在"处理"这一侧而不是解码器里：Netty 的解码器可能已经把同一个
+            // TCP 段里的 Parse/Bind/Execute/Sync 全部解出来排队，只有逐条处理时才能看到
+            // "上一条已经失败"这个会话状态。
+            int sessionId = getSessionIdSafe(ctx);
+            DBSession session = sessionId > 0 ? dbInstance.getSession(sessionId) : null;
+            if (session != null && session.isSkipUntilSync()) {
+                if (msg instanceof SyncRequest) {
+                    // Sync 是同步点：恢复正常处理，由 SyncRequest 自己回 ReadyForQuery
+                    session.clearSkipUntilSync();
+                } else if (!(msg instanceof TerminateRequest)) {
+                    logger.debug("[SERVER][PG PROTOCOL]: Discarding {} (session {} is in error state, waiting for Sync).",
+                            msg.getClass().getSimpleName(), sessionId);
+                    return;
+                }
+            }
+
             postgresRequest.process(ctx, msg);
         } catch (Exception e) {
             logger.error("[SERVER][PG PROTOCOL]: Error processing request", e);

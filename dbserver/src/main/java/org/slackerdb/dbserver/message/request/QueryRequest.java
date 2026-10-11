@@ -8,6 +8,13 @@ import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.response.*;
 import org.slackerdb.dbserver.sql.CommandTag;
+import org.slackerdb.dbserver.sql.CursorHandler;
+import org.slackerdb.dbserver.sql.CursorSql;
+import org.slackerdb.dbserver.sql.DeallocateSql;
+import org.slackerdb.dbserver.sql.SessionSettingResponder;
+import org.slackerdb.dbserver.sql.SessionSettingSql;
+import org.slackerdb.dbserver.sql.TransactionHandler;
+import org.slackerdb.dbserver.sql.TransactionSql;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.PlSqlHostImpl;
 import org.slackerdb.dbserver.sql.RowEncoder;
@@ -143,6 +150,91 @@ public class QueryRequest  extends PostgresRequest {
             // 等价的 SELECT），改写后就再也认不出原始命令了，标签会退化成 "SELECT 0"。
             String originalSql = sql;
 
+            // 审计与可观测性一律记录**客户端原文**：START TRANSACTION / DEALLOCATE / SET 这类语句会被
+            // SQLReplacer 改写成空串（或改成别的查询），若记改写后的文本，SQL 历史里就会出现空行，
+            // 排查问题（尤其排查 postgres_fdw 发了什么）时看不出客户端到底发了什么。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).executingSQL = originalSql;
+
+            // B1：PG 游标族（DECLARE ... CURSOR FOR / FETCH / MOVE / CLOSE）。
+            // 必须放在 PL/SQL 检测**之前**：PlSqlDetector 会把任何以 DECLARE 开头的语句当成
+            // PL/SQL 块，于是 `DECLARE c CURSOR FOR ...` 在语法分析阶段就报 42601，
+            // 根本到不了执行层 —— 而 postgres_fdw 取远端数据走的正是这条语句。
+            if (CursorSql.isCursorStatement(originalSql)) {
+                DBSession cursorSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+                if (cursorSession.getTransactionState() == DBSession.TransactionState.FAILED) {
+                    // 与后面"失败事务"分支同语义：事务块失败后除 COMMIT/ROLLBACK 外一律 25P02
+                    sqlHistoryId = insertSqlHistory(ctx);
+                    updateSqlHistory(sqlHistoryId, 0, 0,
+                            "25P02: current transaction is aborted, commands ignored until end of transaction block");
+
+                    ErrorResponse cursorFailedTx = new ErrorResponse(this.dbInstance);
+                    cursorFailedTx.setErrorResponse("25P02",
+                            "current transaction is aborted, commands ignored until end of transaction block");
+                    cursorFailedTx.process(ctx, request, out);
+                    PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out,
+                            this.dbInstance.logger);
+
+                    ReadyForQuery cursorFailedReady = new ReadyForQuery(this.dbInstance);
+                    cursorFailedReady.process(ctx, request, out);
+                    PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out,
+                            this.dbInstance.logger);
+
+                    out.close();
+                    break tryBlock;
+                }
+
+                sqlHistoryId = insertSqlHistory(ctx);
+                CursorHandler.CursorResult cursorResult = CursorHandler.handle(
+                        this.dbInstance, ctx, request, out, cursorSession, originalSql, RowEncoder.ALL_TEXT, true);
+                if (cursorResult != null) {
+                    updateSqlHistory(sqlHistoryId, cursorResult.isError() ? -1 : 0, cursorResult.rows(),
+                            cursorResult.isError()
+                                    ? cursorResult.sqlState() + ": " + cursorResult.errorMessage()
+                                    : null);
+                    if (cursorResult.isError()) {
+                        // 游标语句失败同样让事务块进入 aborted（PG 语义）
+                        cursorSession.markTransactionFailed();
+
+                        ErrorResponse cursorError = new ErrorResponse(this.dbInstance);
+                        cursorError.setErrorFile("QueryRequest");
+                        cursorError.setErrorResponse(cursorResult.sqlState(), cursorResult.errorMessage());
+                        cursorError.process(ctx, request, out);
+                        PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out,
+                                this.dbInstance.logger);
+                    }
+
+                    ReadyForQuery cursorReady = new ReadyForQuery(this.dbInstance);
+                    cursorReady.process(ctx, request, out);
+                    PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out,
+                            this.dbInstance.logger);
+
+                    out.close();
+                    break tryBlock;
+                }
+            }
+
+            // P2：事务控制语句（START TRANSACTION / BEGIN / COMMIT / ROLLBACK / ABORT / END / SET TRANSACTION）。
+            // 必须在 PL/SQL 检测之前：`BEGIN` 既可能是事务开始、也可能是 PL/SQL 块的开头，
+            // 这里按 PG 的事务语法先判定（有歧义时优先当事务）。
+            // 也必须在"失败事务"分支之前：失败事务里的 COMMIT/ROLLBACK 必须照常结束事务块。
+            if (TransactionSql.parse(originalSql) != null) {
+                DBSession transactionSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+                sqlHistoryId = insertSqlHistory(ctx);
+                TransactionHandler.TransactionResult transactionResult = TransactionHandler.handle(
+                        this.dbInstance, ctx, request, out, transactionSession, originalSql, true);
+                if (transactionResult != null) {
+                    updateSqlHistory(sqlHistoryId, transactionResult.isError() ? -1 : 0, 0,
+                            transactionResult.isError()
+                                    ? transactionResult.sqlState() + ": " + transactionResult.errorMessage()
+                                    : null);
+                    if (transactionResult.isError()) {
+                        transactionSession.markTransactionFailed();
+                    }
+                    out.close();
+                    break tryBlock;
+                }
+            }
+
             // PL/SQL 检测：简单查询协议下也必须支持匿名块与多语句脚本。
             // 历史实现完全没有这条分支，`DO $$...$$` 会被原样丢给 DuckDB 并报错。
             PlSqlScript plsqlScript = PlSqlDetector.analyze(sql);
@@ -213,6 +305,66 @@ public class QueryRequest  extends PostgresRequest {
                 break tryBlock;
             }
 
+            // T2：PG 特有的会话设置/复位语句（SET <PG 独有参数> / RESET / RESET ALL / DISCARD ALL）。
+            // DuckDB 对它们要么没有参数（3F000）、要么整条语法都不认（0A000 / 42601），
+            // 而连接池 / ORM / IDE 建连时会例行发送。这里接管：记进会话表 + 回成功 + NOTICE 说明不生效。
+            // 注意用客户端原文判断：部分 SET 已被 SQLReplacer 改写成空串。
+            SessionSettingSql.Takeover settingTakeover = SessionSettingSql.apply(
+                    this.dbInstance.getSession(getCurrentSessionId(ctx)), originalSql);
+            if (settingTakeover != null) {
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0, settingTakeover.isError()
+                        ? settingTakeover.errorSqlState() + ": " + settingTakeover.errorMessage()
+                        : null);
+                SessionSettingResponder.respond(this.dbInstance, ctx, request, out, settingTakeover, true);
+                out.close();
+                break tryBlock;
+            }
+
+            // T2：SHOW <本服务端能回答的参数>。DuckDB 不认识这些 PG 参数名，
+            // 会把参数名当表名 → 42P01；这里合成一行返回（列名 = 参数名）。
+            String showTarget = SessionSettingSql.showTarget(originalSql);
+            if (showTarget != null) {
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0, null);
+                SessionSettingResponder.respondShow(this.dbInstance, ctx, request, out, showTarget,
+                        SessionSettingSql.showValue(this.dbInstance.getSession(getCurrentSessionId(ctx)),
+                                showTarget),
+                        true, true);
+                out.close();
+                break tryBlock;
+            }
+
+            // DEALLOCATE ALL：DuckDB 不支持这条语句（42601 "DEALLOCATE requires a name"），
+            // 而 postgres_fdw 在出错清理路径会发它。由服务端接管：
+            // 清空协议级语句/门户缓存，并回命令标签 "DEALLOCATE ALL"。
+            if (DeallocateSql.isDeallocateAll(sql) || DeallocateSql.isDeallocateAll(originalSql)) {
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).clearProtocolLevelStatements();
+
+                sqlHistoryId = insertSqlHistory(ctx);
+                updateSqlHistory(sqlHistoryId, 0, 0, null);
+
+                CommandComplete deallocateComplete = new CommandComplete(this.dbInstance);
+                deallocateComplete.setCommandResult("DEALLOCATE ALL");
+                deallocateComplete.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+
+                ReadyForQuery deallocateReady = new ReadyForQuery(this.dbInstance);
+                deallocateReady.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+
+                out.close();
+                break tryBlock;
+            }
+
+            // DEALLOCATE <name>：DuckDB 会静默成功，但只作用于它自己的 SQL 级命名空间，
+            // 动不了我们协议级缓存里的同名语句（postgres_fdw 重建预备语句前会发它）。
+            // 这里顺手释放协议级缓存里的同名条目；语句本身仍照常交给 DuckDB 执行。
+            String deallocateTarget = DeallocateSql.deallocateName(sql);
+            if (deallocateTarget != null) {
+                this.dbInstance.getSession(getCurrentSessionId(ctx)).releaseProtocolStatement(deallocateTarget);
+            }
+
             // 取出上次解析的SQL，如果为空语句，则直接返回
             if (sql.isEmpty()) {
                 // 空语句（客户端发的空串，或被 SQLReplacer 改写掉的 SET/SHOW）也要进审计：
@@ -272,8 +424,8 @@ public class QueryRequest  extends PostgresRequest {
                 if (isResultSet) {
                     ResultSet rs = preparedStatement.getResultSet();
 
-                    // 列级元数据只解析一次；simple query 路径一律文本返回（binaryAllowed = false）
-                    RowEncoder encoder = new RowEncoder(rs.getMetaData(), false, this.dbInstance.logger);
+                    // 列级元数据只解析一次；simple query 路径一律文本返回
+                    RowEncoder encoder = new RowEncoder(rs.getMetaData(), RowEncoder.ALL_TEXT, this.dbInstance.logger);
 
                     RowDescription rowDescription = new RowDescription(this.dbInstance);
                     rowDescription.setFields(encoder.describe());
@@ -483,7 +635,7 @@ public class QueryRequest  extends PostgresRequest {
                     if (hasResultSet) {
                         returnedRows = true;
                         ResultSet resultSet = preparedStatement.getResultSet();
-                        RowEncoder encoder = new RowEncoder(resultSet.getMetaData(), false, this.dbInstance.logger);
+                        RowEncoder encoder = new RowEncoder(resultSet.getMetaData(), RowEncoder.ALL_TEXT, this.dbInstance.logger);
 
                         RowDescription rowDescription = new RowDescription(this.dbInstance);
                         rowDescription.setFields(encoder.describe());

@@ -163,6 +163,16 @@ public class PostgresServer {
 
     // 自定义解码器，处理原始字节数据
     class RawMessageDecoder extends ByteToMessageDecoder {
+
+        /**
+         * GSSENCRequest 的 8 字节前导：{@code Int32(8) + Int32(80877104)}。
+         *
+         * <p>PG 前导报文的三个魔法值：SSLRequest {@code 80877103}、
+         * CancelRequest {@code 80877102}、GSSENCRequest {@code 80877104}。</p>
+         */
+        private static final byte[] GSSENC_REQUEST_HEADER =
+                {0x00, 0x00, 0x00, 0x08, 0x04, (byte) 0xD2, 0x16, 0x30};
+
         void pushMsgObject(List<Object> out, Object obj)
         {
             // 打印所有收到的字节内容（16进制）
@@ -209,6 +219,21 @@ public class PostgresServer {
                         pushMsgObject(out, sslRequest);
 
                         // 标记当前步骤
+                        lastRequestCommand = SSLRequest.class.getSimpleName();
+                        ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
+                    }
+                    else if (Arrays.equals(data, GSSENC_REQUEST_HEADER))
+                    {
+                        // GSSENCRequest：客户端询问能否用 GSSAPI 加密。不支持就回单个字节 'N'，
+                        // 客户端随后发普通 StartupMessage（这也是 PG 后端的行为）。
+                        //
+                        // 必须在这里显式判定：否则这 8 字节会被回退指针当成 StartupMessage 解析，
+                        // 结果是客户端收到 3D000 "Database alias does not exist" 并被断连 ——
+                        // 一个纯粹的"不支持加密"被报成"库不存在"，排查方向完全跑偏。
+                        SSLRequest gssEncReject = new SSLRequest(dbInstance);
+                        pushMsgObject(out, gssEncReject);
+
+                        // 与 SSLRequest 同一状态：下一个报文仍按 StartupMessage 解析
                         lastRequestCommand = SSLRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
                     }
@@ -439,14 +464,17 @@ public class PostgresServer {
                         ctx.close();
                     }
                     case 'F' -> {
-                        CancelRequest cancelRequest = new CancelRequest(dbInstance);
-                        cancelRequest.decode(data);
-
-                        // 处理消息
-                        pushMsgObject(out, cancelRequest);
+                        // FunctionCall（fastpath，已废弃）本服务端不实现。
+                        //
+                        // 关键区分：'F' 只在**连接首个报文**的位置才是 CancelRequest 的别名；
+                        // 带类型字节的 'F' 是 FunctionCall。改造前这里被当成 CancelRequest 处理，
+                        // 客户端只看到连接被静默关闭（连错误都收不到），完全无从排查。
+                        logger.warn("[SERVER] FunctionCall (fastpath) is not supported; answering 0A000.");
+                        pushMsgObject(out, new UnsupportedMessageRequest(dbInstance,
+                                "FunctionCall (fastpath) is not supported by SlackerDB", "0A000", false));
 
                         // 标记当前步骤
-                        lastRequestCommand = CancelRequest.class.getSimpleName();
+                        lastRequestCommand = UnsupportedMessageRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
                     }
                     case 'f' -> {
