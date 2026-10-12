@@ -118,6 +118,9 @@ extension_dir=
 plugins_dir=
 
 # 以后台守护进程方式运行（true/false）。默认是false
+# 命令行写法：--daemon true|false，裸写 --daemon 等价于 true。
+# 命令行上显式给出 --daemon 时以此为准，覆盖本配置项。
+# 只有 start 子命令支持后台运行。
 daemon=
 
 # PID 文件位置
@@ -295,6 +298,9 @@ log=CONSOLE,logs/slackerdb-proxy.log
 log_level=INFO
 
 # 以后台守护进程方式运行（true/false）
+# 命令行写法：--daemon true|false，裸写 --daemon 等价于 true。
+# 命令行上显式给出 --daemon 时以此为准，覆盖本配置项。
+# 只有 start 子命令支持后台运行。
 daemon=
 
 # 主服务端口

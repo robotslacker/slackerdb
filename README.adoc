@@ -115,6 +115,9 @@ extension_dir=
 plugins_dir=
 
 # Run as background daemon (true/false)
+# Command line notes: `--daemon true|false`; a bare `--daemon` means true.
+# An explicit `--daemon` on the command line overrides this setting.
+# Only the `start` subcommand supports daemon mode.
 daemon=
 
 # PID file location
@@ -292,6 +295,9 @@ log=CONSOLE,logs/slackerdb-proxy.log
 log_level=INFO
 
 # Run as background daemon (true/false)
+# Command line notes: `--daemon true|false`; a bare `--daemon` means true.
+# An explicit `--daemon` on the command line overrides this setting.
+# Only the `start` subcommand supports daemon mode.
 daemon=
 
 # Main service port
