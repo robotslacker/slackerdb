@@ -107,10 +107,56 @@ public class PostgresServer {
      * <b>同一连接内的消息仍然串行有序</b>（这也是不自己做排队的原因），
      * 而 I/O 线程不再被 JDBC 阻塞。注意副作用：分到同一个 executor 的连接之间仍会互相排队，
      * 被拖累的连接数约为 (连接数 / 业务线程数 - 1)，因此业务线程数应取到与并发会话数同量级。</p>
+     *
+     * <p><b>断连即取消</b>：这里额外挂一个 closeFuture 监听（跑在 I/O 线程上），
+     * 连接一断就取消该会话正在执行的语句 —— 见 {@link #cancelRunningStatementOfDeadSession}。</p>
      */
     private void addBusinessHandler(ChannelPipeline pipeline)
     {
         pipeline.addLast(businessGroup, new PostgresServerHandler(dbInstance, logger));
+
+        // 关键：这个监听器必须挂在 channel 自己的 I/O eventLoop 上（closeFuture 天然如此），
+        // **不能**放进 PostgresServerHandler 的任何回调 —— 那些回调跑在业务线程上，
+        // 而"客户端被强杀时业务线程正卡在长语句里"恰恰是我们要处理的场景：
+        // channelInactive 会被排在长语句后面，等它执行就已经晚了。
+        Channel channel = pipeline.channel();
+        channel.closeFuture().addListener(future -> cancelRunningStatementOfDeadSession(channel));
+    }
+
+    /**
+     * 连接断开后立刻取消该会话正在执行的语句。
+     *
+     * <p><b>为什么必须做</b>：客户端被强杀（或任何非 Terminate 断开）时，服务端只在 I/O 线程上
+     * 看到 socket 关闭；清理动作（{@code channelInactive → abortSession → 回滚 + 归还连接}）
+     * 却排在业务线程上。若那条业务线程正卡在一条长 SQL 里，清理要等 SQL 自然跑完 ——
+     * 期间会话/连接/未提交事务一直悬着（实测 2 亿行 INSERT 约 8 秒，语句越长拖得越久），
+     * 占满连接池与业务线程后新客户端连启动握手都没人处理。</p>
+     *
+     * <p>这里从 I/O 线程调用 {@link DBSession#cancelRunningStatements()}（与 CancelRequest /
+     * KILL SESSION 同一条跨线程取消路径），让正在执行的语句尽快抛错退出，业务线程随即执行
+     * 既有清理逻辑。**不能**改用"再建一条连接发 CancelRequest"：那条连接的握手同样要占业务线程，
+     * 池/线程被占满时取消请求自己就送不进去（实测 79 秒无任何效果）。</p>
+     *
+     * <p>幂等且允许目标不存在：会话可能早就正常收尾了，此时静默返回。</p>
+     */
+    private void cancelRunningStatementOfDeadSession(Channel channel)
+    {
+        AttributeKey<Integer> sessionKey = AttributeKey.valueOf("SessionId");
+        if (!channel.hasAttr(sessionKey)) {
+            return;
+        }
+        Integer sessionId = channel.attr(sessionKey).get();
+        if (sessionId == null || sessionId <= 0) {
+            return;
+        }
+        DBSession session = dbInstance.getSession(sessionId);
+        if (session == null) {
+            // 会话已经正常收尾（Terminate / 之前的清理已完成），无需处理
+            return;
+        }
+        logger.debug("[SERVER][PG PROTOCOL]: Connection of session {} is gone. " +
+                "Cancelling its running statement so cleanup is not blocked behind it.", sessionId);
+        session.cancelRunningStatements();
     }
 
     public void setDBInstance(DBInstance pDbInstance)

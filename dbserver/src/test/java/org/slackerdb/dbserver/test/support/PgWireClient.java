@@ -500,6 +500,21 @@ public class PgWireClient implements AutoCloseable {
     }
 
     /**
+     * 模拟“客户端被外部强杀”：不发 Terminate，直接以 RST 断开（SO_LINGER=0）。
+     *
+     * <p>与 {@link #close()} 的差别只在 TCP 层的收尾方式（RST vs FIN）：两者服务端都只会看到
+     * “连接没了”。本仓库的断连用例统一用它，避免误以为客户端做过任何礼貌收尾。</p>
+     */
+    public void abortConnection() throws IOException {
+        try {
+            socket.setSoLinger(true, 0);
+        } catch (java.net.SocketException ignored) {
+            // 部分平台/实现不允许改 SO_LINGER，退化为普通 close 即可（对服务端同样只是"连接没了"）
+        }
+        socket.close();
+    }
+
+    /**
      * 发送一个"带类型字节"的报文（用于构造本服务端不实现/不应支持的报文，例如 fastpath FunctionCall）。
      */
     public void sendFrameOfType(char type, byte[] body) throws IOException {
