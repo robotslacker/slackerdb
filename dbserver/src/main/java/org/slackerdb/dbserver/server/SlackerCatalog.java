@@ -205,6 +205,19 @@ public final class SlackerCatalog {
         baseDdl.add("create or replace macro duck_catalog.pg_get_userbyid(a) as (select 'system')");
         baseDdl.add("create or replace macro duck_catalog.pg_encoding_to_char(a) as (select 'UTF8')");
         baseDdl.add("create or replace macro duck_catalog.pg_tablespace_location(a) as (select '')");
+        // pg_table_size：psql 的 `\dt+`/`\di+` 用它算 Size 列。
+        // DuckDB 没有等价函数，复用 pg_relation_size 的估算语义即可（客户端只是显示大小）。
+        baseDdl.add("""
+                create or replace macro duck_catalog.pg_table_size(a) as
+                (
+                    select estimated_size
+                    from   duckdb_tables
+                    where  database_name = getvariable('current_database')
+                    and    (table_oid = try_cast(a as bigint)
+                            or (schema_name || '.' || table_name) = try_cast(a as varchar)
+                            or table_name = try_cast(a as varchar))
+                )
+                """);
 
         // ------------------------------------------------------------------
         // 4. 类型目录（顺序敏感：pg_namespace 的 oid 来自 pg_type）

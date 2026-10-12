@@ -116,6 +116,27 @@ public class QueryRequest  extends PostgresRequest {
         super.decode(data);
     }
 
+    /**
+     * 判断本消息是否为"多条语句的批次"。
+     *
+     * <p>PG 的简单查询消息允许携带多条以 {@code ;} 分隔的语句，服务端要逐条执行、逐条回
+     * CommandComplete。下面的游标分支与事务分支都是<b>单语句</b>拦截器：它们只看消息开头就
+     * 认定"这条语句是什么"，然后执行并收尾整条消息。对批次而言这是错的 ——
+     * {@code begin; select 1; commit;} 会因为开头是 {@code BEGIN} 而被当成"一条事务控制语句"，
+     * 执行 BEGIN 后就把消息收尾掉，<b>后面的语句被静默丢弃</b>（不报错、不提示，
+     * 客户端只看到一个 BEGIN 标签，数据静默丢失）。</p>
+     *
+     * <p>因此批次必须绕开这两个单语句拦截器，交给下面的脚本路径逐条执行
+     * （{@code plsqlScript.isScript()} 分支）。注意 {@code psql -f script.sql} 不受影响：
+     * psql 读文件时是在客户端按分号逐条发送的，每条都是单语句消息。</p>
+     */
+    private boolean isMultiStatementBatch(String pSql) {
+        if (pSql == null) {
+            return false;
+        }
+        return SQLReplacer.splitSQLWithSemicolon(pSql).size() > 1;
+    }
+
     @Override
     public void process(ChannelHandlerContext ctx, Object request) throws IOException {
         // 记录会话的开始时间，以及业务类型
@@ -159,7 +180,9 @@ public class QueryRequest  extends PostgresRequest {
             // 必须放在 PL/SQL 检测**之前**：PlSqlDetector 会把任何以 DECLARE 开头的语句当成
             // PL/SQL 块，于是 `DECLARE c CURSOR FOR ...` 在语法分析阶段就报 42601，
             // 根本到不了执行层 —— 而 postgres_fdw 取远端数据走的正是这条语句。
-            if (CursorSql.isCursorStatement(originalSql)) {
+            // 多语句批次不走这里（见 isMultiStatementBatch）：否则
+            // `declare c cursor ...; fetch all from c;` 会在 DECLARE 之后截断。
+            if (!isMultiStatementBatch(originalSql) && CursorSql.isCursorStatement(originalSql)) {
                 DBSession cursorSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
                 if (cursorSession.getTransactionState() == DBSession.TransactionState.FAILED) {
                     // 与后面"失败事务"分支同语义：事务块失败后除 COMMIT/ROLLBACK 外一律 25P02
@@ -217,7 +240,10 @@ public class QueryRequest  extends PostgresRequest {
             // 必须在 PL/SQL 检测之前：`BEGIN` 既可能是事务开始、也可能是 PL/SQL 块的开头，
             // 这里按 PG 的事务语法先判定（有歧义时优先当事务）。
             // 也必须在"失败事务"分支之前：失败事务里的 COMMIT/ROLLBACK 必须照常结束事务块。
-            if (TransactionSql.parse(originalSql) != null) {
+            //
+            // 但**多语句批次**不能走这里：`begin; select 1; commit;` 的开头也是 BEGIN，
+            // 直接当"一条事务控制语句"处理会把后面的语句静默丢弃（见 isMultiStatementBatch）。
+            if (!isMultiStatementBatch(originalSql) && TransactionSql.parse(originalSql) != null) {
                 DBSession transactionSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
                 sqlHistoryId = insertSqlHistory(ctx);
                 TransactionHandler.TransactionResult transactionResult = TransactionHandler.handle(
@@ -616,8 +642,26 @@ public class QueryRequest  extends PostgresRequest {
             }
             session.executingSQL = statementSql;
 
+            // 失败事务块语义（与单语句路径的 25P02 分支一致）：事务块中一旦有语句报错，
+            // 后续语句一律以 25P02 拒绝，直到遇到 COMMIT/ROLLBACK 把事务块结束。
+            // **必须继续走完整个脚本**，不能像以前那样让异常冲破循环 —— 否则脚本里的
+            // BEGIN 会一直挂着（事务状态没被收尾），且后面的 COMMIT/ROLLBACK 永远执行不到，
+            // 事务块泄漏给下一个消息。
+            if (session.getTransactionState() == DBSession.TransactionState.FAILED
+                    && !isTransactionEndStatement(statementSql)) {
+                ErrorResponse abortedTx = new ErrorResponse(this.dbInstance);
+                abortedTx.setErrorFile("QueryRequest");
+                abortedTx.setErrorResponse("25P02",
+                        "current transaction is aborted, commands ignored until end of transaction block");
+                abortedTx.setErrorSeverity("ERROR");
+                abortedTx.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+                continue;
+            }
+
             long affectedRows = -1;
             boolean returnedRows = false;
+            boolean statementFailed = false;
             try (PreparedStatement preparedStatement = session.dbConnection.prepareStatement(statementSql)) {
                 long handleId = session.registerRunningStatement(preparedStatement);
                 try {
@@ -669,6 +713,32 @@ public class QueryRequest  extends PostgresRequest {
                     session.unregisterRunningStatement(handleId);
                 }
             }
+            catch (Exception statementError) {
+                // 单条语句失败：如实回错误响应、把事务块标记为失败，然后**继续执行脚本剩余语句**。
+                // 这与单语句路径的 catch(SQLException) 分支同语义（那里也是 markTransactionFailed
+                // + 报错 + ReadyForQuery），也是 psql -f 逐条发送时的既有行为（psql 默认
+                // 出错后继续）。不这样做就会出现"错误把 COMMIT 一起吞掉、事务块泄漏"的坏状态。
+                final String affectedSql = statementSql;
+                statementFailed = true;
+                session.markTransactionFailed();
+
+                ErrorResponse statementErrorResponse = new ErrorResponse(this.dbInstance);
+                statementErrorResponse.setErrorFile("QueryRequest");
+                if (statementError instanceof SQLException sqlError) {
+                    statementErrorResponse.setErrorResponse(
+                            SqlStateMapper.fromException(sqlError), sqlError.getMessage());
+                } else if (statementError instanceof PlSqlException plsqlError) {
+                    statementErrorResponse.setErrorResponse(
+                            plsqlError.getSqlState(), plsqlError.getMessage() + plsqlError.positionSuffix());
+                } else {
+                    statementErrorResponse.setErrorResponse("XX000", statementError.getMessage());
+                }
+                statementErrorResponse.setErrorSeverity("ERROR");
+                statementErrorResponse.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+                this.dbInstance.logger.debug(
+                        "[SERVER] 脚本中的语句执行失败，继续执行剩余语句: [{}]", affectedSql);
+            }
 
             // 事务状态机：与单语句路径保持一致的判定
             String upperSql = statementSql.toUpperCase();
@@ -679,10 +749,12 @@ public class QueryRequest  extends PostgresRequest {
                 session.endTransaction();
             }
 
-            CommandComplete commandComplete = new CommandComplete(this.dbInstance);
-            commandComplete.setCommandResult(CommandTag.of(statement.sql(), affectedRows, returnedRows));
-            commandComplete.process(ctx, request, out);
-            PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+            if (!statementFailed) {
+                CommandComplete commandComplete = new CommandComplete(this.dbInstance);
+                commandComplete.setCommandResult(CommandTag.of(statement.sql(), affectedRows, returnedRows));
+                commandComplete.process(ctx, request, out);
+                PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
+            }
         }
         return totalRows;
     }

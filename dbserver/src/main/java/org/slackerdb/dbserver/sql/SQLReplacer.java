@@ -80,6 +80,134 @@ public class SQLReplacer {
         return matcher.replaceAll(REGCLASS_CAST_REPLACEMENT);
     }
 
+    /**
+     * PG 的 {@code bytea} 十六进制字面量 → DuckDB 的 {@code from_hex()}。
+     *
+     * <p>PG 把 {@code '\x414243'::bytea} 定义为"把 \x 后面的十六进制串解码成字节"，
+     * 也就是 3 个字节 {@code 41 42 43}。DuckDB 收到同一个字面量时是按<b>文本</b>处理：
+     * 把字符 {@code \ x 4 1 4 2 4 3} 本身编码成 UTF-8 字节，于是得到 5 个字节
+     * {@code 4134323433} —— 即 {@code '\x414243'::bytea} 实测 {@code octet_length} 为 5
+     * 而不是 3，二进制数据被静默损坏。</p>
+     *
+     * <p>改写目标 {@code from_hex('414243')} 实测返回恰好 3 个字节的 BLOB
+     * （{@code hex()} = {@code 414243}），是 DuckDB 原生函数，不依赖 fake catalog。
+     * 只改写"显式写了 {@code \x} 前缀且内容全是十六进制"的字面量：其它写法
+     * （{@code 'abc'::bytea}、{@code '\xZZ'::bytea}）保持原样，由 DuckDB 自己报错，
+     * 避免把本来合法的写法改坏。</p>
+     */
+    private static final Pattern BYTEA_HEX_LITERAL_PATTERN = Pattern.compile(
+            "'\\\\x([0-9A-Fa-f]*)'\\s*(::\\s*(?:pg_catalog\\s*\\.\\s*)?bytea)",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewriteByteaHexLiteral(String sql) {
+        Matcher matcher = BYTEA_HEX_LITERAL_PATTERN.matcher(sql);
+        if (!matcher.find()) {
+            return sql;
+        }
+        return matcher.replaceAll("from_hex('$1')");
+    }
+
+    /**
+     * 把 PG 的 {@code OPERATOR(pg_catalog.~)} / {@code OPERATOR(pg_catalog.!~)} 以及
+     * {@code COLLATE pg_catalog.default} 改写成 DuckDB 能接受的等价形式。
+     *
+     * <p>psql 的 {@code \d <表>} 生成的是</p>
+     * [source,sql]
+     * ----
+     * WHERE c.relname OPERATOR(pg_catalog.~) '^(t)$' COLLATE pg_catalog.default
+     * ----
+     * <p>DuckDB 会把 {@code OPERATOR(pg_catalog.~)} 里的 {@code pg_catalog} 当成<b>函数名</b>
+     * 解析，报 {@code Scalar Function with name pg_catalog does not exist}；{@code COLLATE
+     * pg_catalog.default} 则报 {@code Collation with name pg_catalog does not exist}。
+     * 两者都无法靠 {@code SET search_path} 绕过（报错发生在函数/排序规则解析阶段）。</p>
+     *
+     * <p>特别注意：<b>不能用 DuckDB 的 {@code ~} 替代</b>。DuckDB 里 {@code ~} 是<b>按位取反</b>
+     * （实测 {@code 'abc' ~ 'b'} 返回 {@code false}，且 {@code duckdb_functions()} 里 {@code ~}
+     * 的参数是整型），语义完全不同。PG 的 {@code ~} 是正则匹配，对应 DuckDB 的
+     * {@code regexp_matches(string, regex)}。{@code !~} 则对应 {@code NOT regexp_matches(...)}。</p>
+     */
+    private static final Pattern PG_DEFAULT_COLLATE_PATTERN = Pattern.compile(
+            "\\s+COLLATE\\s+(?:pg_catalog\\s*\\.\\s*)?(?:default|\"default\"|C)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewritePgCatalogOperatorAndCollate(String sql) {
+        // 中缀写法：A OPERATOR(pg_catalog.~) 'pattern'  →  regexp_matches(A, 'pattern')
+        String result = rewriteInfixRegexMatch(sql);
+        // COLLATE pg_catalog.default：DuckDB 没有 PG 的排序规则命名空间，
+        // 默认排序即其唯一行为，直接剥掉。
+        Matcher collateMatcher = PG_DEFAULT_COLLATE_PATTERN.matcher(result);
+        if (collateMatcher.find()) {
+            result = collateMatcher.replaceAll("");
+        }
+        return result;
+    }
+
+    /**
+     * 把 {@code <左> OPERATOR(pg_catalog.~) <右>} 这种中缀写法转成
+     * {@code regexp_matches(<左>, <右>)}。
+     *
+     * <p>左操作数按 PG 的 {@code OPERATOR(...)} 语法只允许"限定名/列引用"，因此这里用
+     * {@code [A-Za-z_][A-Za-z_0-9$.]*} 精确匹配（psql 生成的是 {@code c.relname} 这类），
+     * 不做通用表达式解析 —— 宁可漏改也不要误改，漏改会照旧报错，误改会静默改变语义。
+     * 右操作数同样只吃单引号字符串字面量（psql 的 pattern 就是字面量）。</p>
+     */
+    private static final Pattern PG_INFIX_REGEX_MATCH_PATTERN = Pattern.compile(
+            "([A-Za-z_][A-Za-z_0-9$.]*)\\s*OPERATOR\\s*\\(\\s*pg_catalog\\s*\\.\\s*(!?~)\\s*\\)\\s*"
+                    + "('(?:[^']|'')*')",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewriteInfixRegexMatch(String sql) {
+        Matcher matcher = PG_INFIX_REGEX_MATCH_PATTERN.matcher(sql);
+        if (!matcher.find()) {
+            return sql;
+        }
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        do {
+            out.append(sql, last, matcher.start());
+            String left = matcher.group(1);
+            String op = matcher.group(2);
+            String right = matcher.group(3);
+            String call = "regexp_matches(" + left + ", " + right + ")";
+            out.append("!~".equals(op) ? "NOT " + call : call);
+            last = matcher.end();
+        } while (matcher.find());
+        out.append(sql, last, sql.length());
+        return out.toString();
+    }
+
+    /**
+     * 把 {@code ::pg_catalog.<类型>} 的 schema 限定去掉，只留类型名。
+     *
+     * <p>psql 的 {@code \d <表>} 第二条查询里有</p>
+     * [source,sql]
+     * ----
+     * CASE WHEN c.reloftype = 0 THEN '' ELSE c.reloftype::pg_catalog.regtype::pg_catalog.text END
+     * ----
+     * <p>DuckDB 的 cast 语法只接受<b>不带 catalog/schema 限定</b>的类型名，
+     * {@code ::pg_catalog.text} 直接 {@code Parser Error: syntax error at or near "text"}。
+     * 而 PG 的内置类型（text/int4/varchar…）本来就总在搜索路径里，去掉限定完全等价 ——
+     * 这与 DuckDB 自己 {@code ::text} 可用、{@code ::pg_catalog.text} 不可用的实测一致。</p>
+     *
+     * <p>安全性：{@code ::pg_catalog.} 这个字面序列只可能出现在类型转换处
+     * （表名/函数名前面不会带 {@code ::}），因此这条改写不会误伤别的构造。
+     * 类型名后的长度/精度修饰（{@code varchar(10)}）与多词类型（{@code timestamp with time zone}）
+     * 都保留原样传给 DuckDB；DuckDB 不认的伪类型（restype 等）由已有的
+     * {@code ::regclass}/{@code ::regproc} 规则继续兜底。</p>
+     */
+    private static final Pattern PG_CATALOG_CAST_TYPE_PATTERN = Pattern.compile(
+            "::\\s*pg_catalog\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*(?:\\s*\\([^)]*\\))?"
+                    + "(?:\\s+with\\s+time\\s+zone|\\s+without\\s+time\\s+zone)?)",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewritePgCatalogCastType(String sql) {
+        Matcher matcher = PG_CATALOG_CAST_TYPE_PATTERN.matcher(sql);
+        if (!matcher.find()) {
+            return sql;
+        }
+        return matcher.replaceAll("::$1");
+    }
+
     private static final Pattern SEARCH_PATH_STRIP_PATTERN = Pattern.compile("[ \"']");
 
     // 获取预编译的正则Pattern，相同规则只编译一次
@@ -191,6 +319,18 @@ public class SQLReplacer {
                         "pg_catalog.pg_inherits", catalogName + ".duck_catalog.pg_inherits",
                         true, true)
         );
+        // pg_get_userbyid：SlackerCatalog 里已经建好了宏
+        // （`create or replace macro duck_catalog.pg_get_userbyid(a) as (select 'system')`），
+        // 但**当时漏了这条改写规则**，于是客户端发来的显式限定名 pg_catalog.pg_get_userbyid(...)
+        // 原样落到 DuckDB —— 而 DuckDB 的 pg_catalog 里没有这个函数，报
+        // "Scalar Function with name pg_get_userbyid does not exist"。
+        // psql 的 \dt / \dv / \di / \ds / \dm / \l / \db / \dn / \d / \dS 等元命令都要取 Owner
+        // 列，全部因此失败。补上这一条即可让这批元命令恢复。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "pg_catalog.pg_get_userbyid", catalogName + ".duck_catalog.pg_get_userbyid",
+                        true, true)
+        );
 
         // 以下的这几个set， Duck都不支持，但是第三方IDE工具总是查询，所以指向空语句
         SQLReplaceItems.add(
@@ -259,6 +399,34 @@ public class SQLReplacer {
                 new QueryReplacerItem(
                         "::regproc", "", false,true
                 )
+        );
+        // regtype：DuckDB 既没有这个类型也没有对应函数（实测 "Type with name regtype does not exist"）。
+        // psql 只在 `\d <表>` 里用它来显示列的默认类型名（`c.reloftype::pg_catalog.regtype::pg_catalog.text`），
+        // 去掉 cast 不会造成静默错误 —— DuckDB 少了这层"类型名格式化"，但 format_type 那条规则
+        // 已经把等价信息补上了。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "::regtype", "", false,true
+                )
+        );
+        // pg_table_size：DuckDB 没有，用已有的 pg_relation_size 语义顶替
+        // （psql 的 `\dt+` 要显示 Size 列，走 pg_size_pretty(pg_table_size(oid))；pg_size_pretty 是 DuckDB 原生函数）。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "pg_catalog.pg_table_size", catalogName + ".duck_catalog.pg_table_size",
+                        true, true)
+        );
+        // pg_encoding_to_char / pg_tablespace_location：SlackerCatalog 早已建好同名宏，
+        // 这里同样只是补上漏掉的改写规则（`\l` `\l+` 要 encoding，`\db` 要 tablespace location）。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "pg_catalog.pg_encoding_to_char", catalogName + ".duck_catalog.pg_encoding_to_char",
+                        true, true)
+        );
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "pg_catalog.pg_tablespace_location", catalogName + ".duck_catalog.pg_tablespace_location",
+                        true, true)
         );
         SQLReplaceItems.add(
                 new QueryReplacerItem(
@@ -429,7 +597,11 @@ public class SQLReplacer {
                 // 空语句，不再执行
                 continue;
             }
-            String newSql = applyRules(rules, rewriteRegclassCast(oldSql));
+            String newSql = applyRules(rules,
+                    rewritePgCatalogCastType(
+                            rewritePgCatalogOperatorAndCollate(
+                                    rewriteByteaHexLiteral(
+                                            rewriteRegclassCast(oldSql)))));
             // PG的查询路径需要特殊处理，以去掉中间的空格和双引号。DUCK不支持空格和双引号
             if (newSql.startsWith("set search_path ="))
             {

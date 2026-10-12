@@ -92,8 +92,8 @@ public final class CopyProtocolHandler {
             if (parsed.getInteger("errorCode") != 0) {
                 return false;
             }
-            return "FROM".equals(parsed.getString("copyDirection"))
-                    && "STDIN".equals(parsed.getString("copyFilePath"));
+            return "FROM".equalsIgnoreCase(parsed.getString("copyDirection"))
+                    && "STDIN".equalsIgnoreCase(parsed.getString("copyFilePath"));
         }
         catch (Exception e) {
             // 解析失败按"不是 COPY"处理，交给原有流程报语法错误
@@ -125,9 +125,12 @@ public final class CopyProtocolHandler {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         // 只支持 COPY <table> FROM STDIN
-        if (!"FROM".equals(parseObject.getString("copyDirection"))
-                || !"STDIN".equals(parseObject.getString("copyFilePath"))
-                || !"table".equals(parseObject.getString("copyType"))) {
+        // 比较一律用 equalsIgnoreCase：PG 的关键字不分大小写，`copy t from stdin` 必须与
+        // `COPY t FROM STDIN` 等价（否则用户拿到的是"Only support COPY .. FROM STDIN"这种
+        // 自己打自己脸的报错）。
+        if (!"FROM".equalsIgnoreCase(parseObject.getString("copyDirection"))
+                || !"STDIN".equalsIgnoreCase(parseObject.getString("copyFilePath"))
+                || !"table".equalsIgnoreCase(parseObject.getString("copyType"))) {
             sendErrorAndReady(request, ctx, out, "0A000",
                     "Feature not supported. Only support COPY .. FROM STDIN");
             return Result.REJECTED;
