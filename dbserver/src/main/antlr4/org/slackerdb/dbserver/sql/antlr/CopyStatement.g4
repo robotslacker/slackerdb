@@ -83,3 +83,13 @@ fragment U_: [uU];
 NULL_CHAR: '\u0000';
 WS: [ \t\r\n]+ -> skip;
 Comment: ( '--' ~[\r\n]* | '/*' .*? '*/' ) -> channel(HIDDEN);
+
+// 兜底 token：吞掉任何上面规则都不认识的可打印字符。
+//
+// 为什么需要：`COPY ( <任意查询> ) TO STDOUT` 里的查询是**不透明文本**，
+// 可能包含 `*`、各种运算符、引号等（实测 `select count(*) ...` 会报
+// "token recognition error at: '*'" 直接解析失败）。子查询原文由
+// CopyVisitor.queryTextFromSource() 按字符扫描配对括号取出，**不依赖词法分析**，
+// 所以这里只要"别因为不认识的字符整条语句解析失败"就够了。
+// 必须放在最后：只有其他规则都不匹配时才会用到它（ANTLR 最长匹配优先）。
+UNKNOWN_CHAR: .;

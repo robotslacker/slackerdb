@@ -166,6 +166,15 @@ public class QueryRequest  extends PostgresRequest {
                 break tryBlock;
             }
 
+            // COPY ... TO STDOUT：简单查询路径的导出方向。
+            // 与 COPY IN 不同，这一步会**同步推完**全部数据（CopyOutResponse → CopyData×N →
+            // CopyDone → CommandComplete），所以返回 COPY_STARTED 时本回合只剩 ReadyForQuery。
+            CopyProtocolHandler.Result copyOutResult = CopyProtocolHandler.beginCopyOut(this, ctx, out, sql);
+            if (copyOutResult == CopyProtocolHandler.Result.COPY_STARTED
+                    || copyOutResult == CopyProtocolHandler.Result.REJECTED) {
+                break tryBlock;
+            }
+
             // 命令标签必须基于**客户端原文**判断，而不是 SQLReplacer 改写后的 SQL。
             // 原因：SET/SHOW 这类语句会被 SQLReplacer 改写（SET 被改写成空串、SHOW 被改写成
             // 等价的 SELECT），改写后就再也认不出原始命令了，标签会退化成 "SELECT 0"。

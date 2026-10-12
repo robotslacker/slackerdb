@@ -302,6 +302,21 @@ public class PgWireClient implements AutoCloseable {
         writeFrame('X', new byte[0]);
     }
 
+    /**
+     * CopyData：COPY IN 子协议里发送一段数据。
+     *
+     * <p>与 {@link #sendQuery} 的动作不同：COPY 建立之后（客户端已收到 {@code CopyInResponse}）
+     * 客户端改为发送 {@code 'd'} 报文，收尾发 {@link #sendCopyDone()}。</p>
+     */
+    public void sendCopyData(byte[] payload) throws IOException {
+        writeFrame('d', payload == null ? new byte[0] : payload);
+    }
+
+    /** CopyDone：告诉服务端 COPY IN 的数据发完了。 */
+    public void sendCopyDone() throws IOException {
+        writeFrame('c', new byte[0]);
+    }
+
     // ------------------------------------------------------------------ 接收
 
     /** 读一个报文；连接已关闭时返回 null。 */

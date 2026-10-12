@@ -203,6 +203,20 @@ public class ExecuteRequest extends PostgresRequest {
                     out.close();
                     break tryBlock;
                 }
+
+                // COPY ... TO STDOUT：扩展协议路径的导出方向（同样在 Parse 阶段刻意不建
+                // PreparedStatement，见 ParseRequest）。beginCopyOut 会同步推完
+                // CopyOutResponse → CopyData×N → CopyDone → CommandComplete。
+                CopyProtocolHandler.Result copyOutResult =
+                        CopyProtocolHandler.beginCopyOut(this, ctx, out, parsedStatement.sql);
+                if (copyOutResult == CopyProtocolHandler.Result.COPY_STARTED) {
+                    out.close();
+                    break tryBlock;
+                }
+                if (copyOutResult == CopyProtocolHandler.Result.REJECTED) {
+                    out.close();
+                    break tryBlock;
+                }
             }
 
             if (parsedStatement == null || parsedStatement.preparedStatement == null || parsedStatement.preparedStatement.isClosed())

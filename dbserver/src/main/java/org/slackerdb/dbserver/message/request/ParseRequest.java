@@ -204,6 +204,23 @@ public class ParseRequest extends PostgresRequest {
             return;
         }
 
+        // COPY ... TO STDOUT 同理：DuckDB 不认识 "TO STDOUT"，会把它当文件路径并报
+        // "IO Error: Cannot open file \"/dev/stdout\""。这里同样只记录语句文本，
+        // 真正的导出在 Execute 阶段由 CopyProtocolHandler.beginCopyOut 完成。
+        if (CopyProtocolHandler.isCopyToStdout(sql)) {
+            ParseComplete parseComplete = new ParseComplete(this.dbInstance);
+            parseComplete.process(ctx, request, out);
+            PostgresMessage.writeAndFlush(ctx, ParseComplete.class.getSimpleName(), out, this.dbInstance.logger);
+            out.close();
+
+            ParsedStatement parsedCopyOutStatement = new ParsedStatement();
+            parsedCopyOutStatement.sql = sql.trim();
+            parsedCopyOutStatement.originalSql = parseRequest.sql;
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
+                    "PreparedStatement" + "-" + preparedStmtName, parsedCopyOutStatement);
+            return;
+        }
+
         // DEALLOCATE ALL 与 COPY 同理：不能交给 JDBC 的 prepareStatement ——
         // DuckDB 不支持这条语句（报 42601 "DEALLOCATE requires a name"），
         // 而 postgres_fdw 在出错清理路径会发它。这里只记录"空语句"并回 ParseComplete，
