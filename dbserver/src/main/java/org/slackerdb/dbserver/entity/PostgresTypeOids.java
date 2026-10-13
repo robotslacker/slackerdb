@@ -138,6 +138,20 @@ public class PostgresTypeOids {
 
     public static int getTypeOidFromTypeName(String columnTypeName)
     {
+        if (columnTypeName == null)
+        {
+            return postgresTypeAndOid.get("VARCHAR");
+        }
+
+        // 列表 / 数组类型名是"<元素类型>[]"（DECIMAL(2,1)[]、INTEGER[]、VARCHAR[]…）。
+        // 它们统一按字符串返回（与下面 "VARCHAR[]" -> 1043 的既有约定一致），因此这里必须
+        // **早于** DECIMAL 前缀改写判断：否则 DECIMAL(2,1)[] 会被改写成 "DECIMAL"，RowDescription
+        // 里声明的类型变成 NUMERIC(1700)，与实际发出的文本内容不符（客户端会按 numeric 解析）。
+        if (columnTypeName.endsWith("[]"))
+        {
+            return postgresTypeAndOid.get("VARCHAR");
+        }
+
         if (columnTypeName.startsWith("DECIMAL"))
         {
             columnTypeName = "DECIMAL";

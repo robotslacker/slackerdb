@@ -135,39 +135,111 @@ public class SQLReplacer {
         String result = rewriteInfixRegexMatch(sql);
         // COLLATE pg_catalog.default：DuckDB 没有 PG 的排序规则命名空间，
         // 默认排序即其唯一行为，直接剥掉。
-        Matcher collateMatcher = PG_DEFAULT_COLLATE_PATTERN.matcher(result);
-        if (collateMatcher.find()) {
-            result = collateMatcher.replaceAll("");
+        // 同样先做廉价预筛：这个模式以 \s+ 开头，也会在每个位置尝试并吃掉整段空白再回溯，
+        // 长文本参数里若有大段空白同样会退化。
+        if (containsIgnoreCase(result, "collate")) {
+            Matcher collateMatcher = PG_DEFAULT_COLLATE_PATTERN.matcher(result);
+            if (collateMatcher.find()) {
+                result = collateMatcher.replaceAll("");
+            }
         }
         return result;
     }
 
     /**
-     * 把 {@code <左> OPERATOR(pg_catalog.~) <右>} 这种中缀写法转成
-     * {@code regexp_matches(<左>, <右>)}。
+     * 大小写不敏感的"包含"判断，且不分配整串的小写副本。
      *
-     * <p>左操作数按 PG 的 {@code OPERATOR(...)} 语法只允许"限定名/列引用"，因此这里用
-     * {@code [A-Za-z_][A-Za-z_0-9$.]*} 精确匹配（psql 生成的是 {@code c.relname} 这类），
-     * 不做通用表达式解析 —— 宁可漏改也不要误改，漏改会照旧报错，误改会静默改变语义。
-     * 右操作数同样只吃单引号字符串字面量（psql 的 pattern 就是字面量）。</p>
+     * <p>用于给昂贵的正则做廉价预筛。之所以不用
+     * {@code sql.toLowerCase(Locale.ROOT).contains(...)}：这条路径上可能出现几十 KB 的
+     * 语句文本（客户端会把长参数内联进 SQL），少一次整串复制就少一次大对象分配。</p>
      */
-    private static final Pattern PG_INFIX_REGEX_MATCH_PATTERN = Pattern.compile(
-            "([A-Za-z_][A-Za-z_0-9$.]*)\\s*OPERATOR\\s*\\(\\s*pg_catalog\\s*\\.\\s*(!?~)\\s*\\)\\s*"
-                    + "('(?:[^']|'')*')",
+    private static boolean containsIgnoreCase(String haystack, String needleLower) {
+        int limit = haystack.length() - needleLower.length();
+        for (int i = 0; i <= limit; i++) {
+            if (haystack.regionMatches(true, i, needleLower, 0, needleLower.length())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 把 {@code <左> OPERATOR(pg_catalog.~) <右>} 这种中缀写法转成
+     * {@code regexp_matches(<左>, <右>)} 的匹配模式。
+     *
+     * <p>左操作数按 PG 的 {@code OPERATOR(...)} 语法只允许"限定名/列引用"（psql 生成的是
+     * {@code c.relname} 这类），不做通用表达式解析 —— 宁可漏改也不要误改，漏改会照旧报错，
+     * 误改会静默改变语义。右操作数同样只吃单引号字符串字面量（psql 的 pattern 就是字面量）。</p>
+     *
+     * <p><b>为什么锚在 OPERATOR 上、而不是从左边开始写。</b>左操作数的字符集是
+     * {@code [A-Za-z_0-9$.]}，如果把它放在模式开头，正则引擎会在**每一个位置**尝试匹配，
+     * 而且量词贪婪无上界：遇到长的"标识符样"串（客户端把长文本参数内联进 SQL 时就是如此）
+     * 每个起始位置都要吞掉整段再逐字符回溯，总代价 O(n²)（实测 64KB 字面量 133 秒）。
+     * 这里改为只匹配罕见的 {@code OPERATOR(...)} 关键字本身，左操作数用一次**向回扫描**
+     * 得出（见 {@link #rewriteInfixRegexMatch}），整体是 O(n)。</p>
+     *
+     * <p>组的含义：{@code 1} = {@code ~} 或 {@code !~}；{@code 2} = 单引号字符串字面量。</p>
+     */
+    private static final Pattern PG_INFIX_REGEX_OPERATOR_PATTERN = Pattern.compile(
+            "OPERATOR\\s*\\(\\s*pg_catalog\\s*\\.\\s*(!?~)\\s*\\)\\s*('(?:[^']|'')*')",
             Pattern.CASE_INSENSITIVE);
 
+    /** PG {@code \s} 的含义（未开启 UNICODE_CHARACTER_CLASS 时）。 */
+    private static boolean isPgWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    /** 与模式里左操作数的 {@code [A-Za-z_0-9$.]} 保持一致。 */
+    private static boolean isIdentifierChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '.';
+    }
+
+    /** 与模式里左操作数的首字符 {@code [A-Za-z_]} 保持一致。 */
+    private static boolean isIdentifierStart(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+
     private static String rewriteInfixRegexMatch(String sql) {
-        Matcher matcher = PG_INFIX_REGEX_MATCH_PATTERN.matcher(sql);
+        // 廉价预筛：连 OPERATOR 这个**必需**关键字都没有，规则必然不命中，直接返回。
+        // 绝大多数语句（尤其是内联了长文本参数的语句）走到这里就结束了。
+        if (!containsIgnoreCase(sql, "operator")) {
+            return sql;
+        }
+
+        Matcher matcher = PG_INFIX_REGEX_OPERATOR_PATTERN.matcher(sql);
         if (!matcher.find()) {
             return sql;
         }
-        StringBuilder out = new StringBuilder();
+
+        StringBuilder out = new StringBuilder(sql.length());
         int last = 0;
         do {
-            out.append(sql, last, matcher.start());
-            String left = matcher.group(1);
-            String op = matcher.group(2);
-            String right = matcher.group(3);
+            // 向回找左操作数：先跳过空白，再吃掉最长的一段标识符字符。
+            int identEnd = matcher.start();
+            while (identEnd > 0 && isPgWhitespace(sql.charAt(identEnd - 1))) {
+                identEnd--;
+            }
+            int runStart = identEnd;
+            while (runStart > 0 && isIdentifierChar(sql.charAt(runStart - 1))) {
+                runStart--;
+            }
+            // 与原来的 "([A-Za-z_][A-Za-z_0-9$.]*)\s*OPERATOR" 等价：
+            // 最左的合法起始位置决定左操作数（例如 "1abc" 要取 "abc"，而不是整段 "1abc"）。
+            int operandStart = runStart;
+            while (operandStart < identEnd && !isIdentifierStart(sql.charAt(operandStart))) {
+                operandStart++;
+            }
+            // 左操作数必须是"限定名/列引用"：非空、首字符是字母/下划线，且不能与前一次改动重叠；
+            // 否则按原样保留 —— 宁可漏改（照旧报错），也不要误改（静默改变语义）。
+            if (operandStart >= identEnd || operandStart < last) {
+                continue;
+            }
+
+            out.append(sql, last, operandStart);
+            String left = sql.substring(operandStart, identEnd);
+            String op = matcher.group(1);
+            String right = matcher.group(2);
             String call = "regexp_matches(" + left + ", " + right + ")";
             out.append("!~".equals(op) ? "NOT " + call : call);
             last = matcher.end();

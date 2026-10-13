@@ -5,7 +5,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
+import org.slackerdb.dbserver.entity.PostgresTypeOids;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.RowEncoder;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -14,6 +16,10 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
 import java.util.TimeZone;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * H2 回归测试：结果集行编码（{@code RowEncoder}）。
@@ -182,6 +188,97 @@ public class RowEncoderTest {
                 assert rs.next();
                 assert rs.getString("s").equals("x");
                 assert rs.getString("arr") != null : "unregistered type should still be returned as text";
+            }
+        }
+    }
+
+    /**
+     * 回归：DECIMAL 列表（{@code DECIMAL(p,s)[]}）曾被当成**标量** DECIMAL。
+     *
+     * <p>DuckDB 的列表类型名是"&lt;元素类型&gt;[]"，而标量 DECIMAL 靠名称前缀识别，
+     * 于是 {@code DECIMAL(2,1)[]} 命中 {@code startsWith("DECIMAL")} 被判成标量，
+     * 行编码阶段对列表调用 {@code rs.getBigDecimal()} → DuckDB JDBC 抛
+     * {@code NumberFormatException}，客户端拿不到任何应答而**永久挂起**。</p>
+     *
+     * <p>这里断言的是"分类"这一层，不依赖 JDBC 往返，因此跑得很快：
+     * 数组必须落进 {@code T_UNKNOWN}（按文本返回），标量 DECIMAL 的既有行为不能被改坏。</p>
+     */
+    @Test
+    void decimalArrayIsNotTreatedAsScalarDecimal() {
+        // 列表 / 数组 → 文本
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL(2,1)[]"),
+                "DECIMAL 列表必须按文本返回，不能被当成标量 DECIMAL");
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL(18,3)[]"));
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL[]"));
+        // 其它数组的既有行为不变
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("INTEGER[]"));
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("VARCHAR[]"));
+        // 标量 DECIMAL 不能因为这次修复被改坏
+        assertEquals(RowEncoder.T_DECIMAL, RowEncoder.typeCodeOf("DECIMAL(18,4)"));
+        assertEquals(RowEncoder.T_DECIMAL, RowEncoder.typeCodeOf("DECIMAL"));
+
+        // RowDescription 里声明的 OID 同样不能被前缀匹配改写：
+        // 数组统一按字符串返回（与 "VARCHAR[]" -> 1043 的既有约定一致），标量仍是 NUMERIC(1700)。
+        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("DECIMAL(2,1)[]"),
+                "DECIMAL 列表的声明类型必须与其它数组一致（VARCHAR），不能声明成 NUMERIC");
+        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("INTEGER[]"));
+        assertEquals(1700, PostgresTypeOids.getTypeOidFromTypeName("DECIMAL(18,4)"));
+    }
+
+    /**
+     * 回归（端到端）：DECIMAL 列表查询必须**正常返回**，而不是把连接挂死。
+     *
+     * <p>修好分类之后这条查询走文本路径，返回 DuckDB 的列表文本（{@code [1.5, 2.5]}）。
+     * simple query 与 extended 协议两条路径都要覆盖，因为两者使用不同的 formatCode 策略。</p>
+     *
+     * <p>关于"万一又回归了会不会把 CI 挂住"：{@code setQueryTimeout} 让驱动在超时后发取消请求；
+     * 即使取消也拿不到应答，{@code PostgresServerHandler} 的兜底也会"回错误 + 关闭连接"，
+     * 所以最坏情况是测试失败，而不是无限等待。</p>
+     */
+    @Test
+    void decimalArrayQueryReturnsInsteadOfHanging() throws Exception {
+        try (Connection conn = connect()) {
+            for (String sql : new String[]{
+                    "SELECT [1.5, 2.5] AS arr",
+                    "SELECT array[1.5, 2.5]::numeric[] AS arr"}) {
+
+                // ---- simple query 路径（全文本）----
+                try (Statement stmt = conn.createStatement()) {
+                    stmt.setQueryTimeout(20);
+                    try (ResultSet rs = stmt.executeQuery(sql)) {
+                        assertTrue(rs.next(), sql + " 应该返回一行");
+                        String value = rs.getString("arr");
+                        assertNotNull(value, sql + " 的列表值应按文本返回，而不是 NULL");
+                        assertTrue(value.contains("1.5"),
+                                "unexpected value for " + sql + " -> " + value);
+                        // 列表按**文本列**声明（与 INTEGER[] 等其它数组一致，OID 1043）：
+                        // 客户端看到的是 varchar，绝不会是 numeric —— 若声明成 numeric，
+                        // 客户端会按 numeric 去解析 "[1.500, 2.500]" 这种文本而失败。
+                        String typeName = rs.getMetaData().getColumnTypeName(1);
+                        assertTrue(typeName.equalsIgnoreCase("varchar") || typeName.equalsIgnoreCase("text"),
+                                "列表列必须以文本类型声明，实际是: " + typeName);
+                        assertTrue(!rs.next(), sql + " 只应返回一行");
+                    }
+                }
+
+                // ---- extended 协议路径（PreparedStatement）----
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setQueryTimeout(20);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertTrue(rs.next(), sql + " 应该返回一行（extended 协议）");
+                        String value = rs.getString("arr");
+                        assertNotNull(value);
+                        assertTrue(value.contains("1.5"),
+                                "unexpected value for " + sql + " (extended) -> " + value);
+                    }
+                }
+            }
+
+            // 出错/编码异常之后连接必须仍然可用（协议不能错位、连接不能被静默作废）
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT 42")) {
+                assertTrue(rs.next());
+                assertEquals(42, rs.getInt(1));
             }
         }
     }

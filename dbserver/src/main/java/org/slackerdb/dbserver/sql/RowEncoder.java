@@ -14,6 +14,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Time;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -126,7 +127,19 @@ public final class RowEncoder {
         List<Field> fieldList = new ArrayList<>(columnCount);
         for (int i = 1; i <= columnCount; i++) {
             String columnTypeName = metaData.getColumnTypeName(i);
-            int typeCode = typeCodeOf(columnTypeName);
+            // 列表 / 数组列一律**不能**当标量处理。
+            //
+            // DuckDB 的列表类型名是"<元素类型>[]"（DECIMAL(2,1)[]、INTEGER[]、VARCHAR[]…），
+            // 而标量 DECIMAL 是靠**名称前缀**识别的，于是 DECIMAL(2,1)[] 会被误判成标量 DECIMAL，
+            // 随后 encodeColumn 会对列表调用 rs.getBigDecimal()，DuckDB JDBC 直接抛
+            // NumberFormatException（"Character [ is neither a decimal digit number…"）。
+            // 该异常原先会穿出 QueryRequest 一直到 Netty，客户端拿不到任何应答而永久挂起。
+            //
+            // 这里用 JDBC 类型码判别（DuckDB 对列表列返回 java.sql.Types.ARRAY = 2003），
+            // 与类型名的写法无关，嵌套列表 / STRUCT[] 等也一并覆盖。
+            int typeCode = (metaData.getColumnType(i) == Types.ARRAY)
+                    ? T_UNKNOWN
+                    : typeCodeOf(columnTypeName);
             if (typeCode == T_UNKNOWN) {
                 // 注意：这里每个列只告警一次。原实现放在单元格循环内，日志量会与结果集大小成正比。
                 logger.warn("Not implemented column type: {}", columnTypeName);
@@ -438,6 +451,14 @@ public final class RowEncoder {
             return T_UNKNOWN;
         }
         String typeName = columnTypeName.toUpperCase(Locale.ROOT).trim();
+        // "<元素类型>[]" 是列表 / 数组，必须**早于**标量前缀匹配判断：
+        // DECIMAL(2,1)[] 同样以 "DECIMAL" 开头，落到下面 default 分支就会被当成标量 DECIMAL，
+        // 进而在取值阶段对列表调用 getBigDecimal() 抛 NumberFormatException。
+        // 数组没有标量编码器，统一按文本（T_UNKNOWN → rs.getString()）返回，
+        // 与既有的 INTEGER[] / VARCHAR[] 行为保持一致。
+        if (typeName.endsWith("[]")) {
+            return T_UNKNOWN;
+        }
         return switch (typeName) {
             case "TINYINT", "SMALLINT" -> T_SMALLINT;
             case "INTEGER" -> T_INTEGER;

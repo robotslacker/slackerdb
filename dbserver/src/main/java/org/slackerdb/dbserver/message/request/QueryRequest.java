@@ -601,6 +601,42 @@ public class QueryRequest  extends PostgresRequest {
 
             // 发送并刷新返回消息
             PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
+        } catch (RuntimeException re) {
+            // 未预期的运行时异常（例如行编码阶段 DuckDB JDBC 抛出的 NumberFormatException）。
+            //
+            // 这一类异常**不是** SQLException，原先没有任何分支接住它：它会一路穿出 process()
+            // 到 Netty 的 channelRead，被那里"只记日志"的 catch 吞掉。此时服务端往往已经发出
+            // 了 RowDescription，却永远不会再发 DataRow / ErrorResponse / ReadyForQuery ——
+            // 客户端（psql / psycopg2 / pgjdbc…）就会一直等一条永不到来的报文，表现为"查询永久挂起"，
+            // 且连接作废、statement_timeout 也救不回来。这正是 DECIMAL[] 挂起的放大器。
+            //
+            // 这里与上面的 catch (SQLException) 保持同一收尾语义：回 ErrorResponse + ReadyForQuery，
+            // 把"永久挂起"降级为"客户端收到一个明确的错误"。
+            this.dbInstance.getSession(getCurrentSessionId(ctx)).markTransactionFailed();
+
+            String message = re.getMessage() == null ? re.toString() : re.getMessage();
+            if (sqlHistoryId != -1) {
+                updateSqlHistory(sqlHistoryId, -1, 0, "XX000:" + message);
+            }
+
+            this.dbInstance.logger.error("[SERVER][PG PROTOCOL]: Unexpected error while encoding/executing "
+                    + "a simple query, answering XX000 instead of dropping the request.", re);
+
+            ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
+            errorResponse.setErrorFile("QueryRequest");
+            errorResponse.setErrorResponse("XX000", message);
+            errorResponse.setErrorSeverity("ERROR");
+            errorResponse.process(ctx, request, out);
+
+            // 发送并刷新返回消息
+            PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, this.dbInstance.logger);
+
+            // 发送ReadyForQuery
+            ReadyForQuery runtimeReady = new ReadyForQuery(this.dbInstance);
+            runtimeReady.process(ctx, request, out);
+
+            // 发送并刷新返回消息
+            PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, this.dbInstance.logger);
         } finally {
             out.close();
         }

@@ -237,6 +237,77 @@ public class PsqlCompatFixTest {
         assertTrue(!rewritten.contains("OPERATOR("), "OPERATOR( 仍然残留: " + rewritten);
     }
 
+    /**
+     * 性能回归：长文本字面量不得让 OPERATOR 改写退化成 O(n²)。
+     *
+     * <p>客户端会把参数**内联进 SQL**（psycopg2 实测就是发简单查询 + 内联字面量，
+     * 见测试目录外的抓包结论），所以一个几十 KB 的文本参数会变成一条几十 KB 的语句文本。
+     * 而 {@code PG_INFIX_REGEX_MATCH_PATTERN} 以标识符字符类开头、量词贪婪且无上界，
+     * 正则引擎会在**每一个位置**尝试匹配、先把整段吃掉再逐字符回溯：</p>
+     *
+     * <p>修复前实测（32KB 全字母字面量）：线程栈长时间停在
+     * {@code SQLReplacer.rewriteInfixRegexMatch} 的 {@code Matcher.find()} 上，
+     * 64KB 字面量需要 <b>133 秒</b>；修复后同一条语句是**毫秒级**（只多一次 O(n) 的关键字预筛）。</p>
+     *
+     * <p>阈值给到 2 秒：修复后是毫秒级，相差三个数量级，所以只有真的退回 O(n²) 才会失败，
+     * 不会被 CI 负载噪声误伤；同时也保证回归时测试在几十秒内失败，而不是把套件挂住。</p>
+     */
+    @Test
+    void longTextLiteralDoesNotDegradeRewriteIntoQuadratic() {
+        String big = "x".repeat(32 * 1024);            // 32KB 全字母：最坏形态
+        String sql = "select length('" + big + "'::text)";
+
+        long t0 = System.nanoTime();
+        String rewritten = rewrite(sql);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000;
+
+        assertTrue(elapsedMs < 2000,
+                "长文本字面量的 SQL 改写耗时异常（疑似 O(n²) 回归）：" + elapsedMs + " ms");
+        assertTrue(rewritten.contains(big),
+                "没有命中任何改写规则时，长字面量必须原样保留");
+    }
+
+    /**
+     * 反向用例：长文本里**真的含有** {@code OPERATOR} 关键字时，预筛会放行，
+     * 此时匹配本身也必须是线性的（模式锚在 OPERATOR 上、左操作数向回扫描）。
+     *
+     * <p>只有预筛、没有改匹配模式的中间版本在这条用例上实测要 56 秒 —— 也就是说
+     * "存一段含 OPERATOR 的文档/SQL 片段"这种真实数据仍然能把连接卡住。</p>
+     */
+    @Test
+    void longTextLiteralContainingOperatorKeywordStaysFast() {
+        String big = "OPERATOR " + "x".repeat(32 * 1024);
+        String sql = "select length('" + big + "'::text)";
+
+        long t0 = System.nanoTime();
+        String rewritten = rewrite(sql);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000;
+
+        assertTrue(elapsedMs < 2000,
+                "含 OPERATOR 关键字的长字面量改写出 O(n²) 行为：" + elapsedMs + " ms");
+        assertTrue(rewritten.contains(big), "字面量必须原样保留");
+    }
+
+    /** 左操作数的匹配语义必须与改造前等价（含"最左合法起始位置"这一细节）。 */
+    @Test
+    void infixOperatorLeftOperandSemanticsAreUnchanged() {
+        // 限定名 / 普通列名
+        assertTrue(rewrite("select 1 where c.relname OPERATOR(pg_catalog.~) '^(t)$'")
+                .contains("regexp_matches(c.relname, '^(t)$')"));
+        assertTrue(rewrite("select 1 where name OPERATOR(pg_catalog.~) '^a'")
+                .contains("regexp_matches(name, '^a')"));
+        // 数字开头：左操作数取"最左的合法起始位置"，即 abc 而不是 1abc
+        assertTrue(rewrite("select 1 where 1abc OPERATOR(pg_catalog.~) '^a'")
+                .contains("regexp_matches(abc, '^a')"),
+                "数字开头时应当从第一个合法标识符字符开始取");
+        // 左操作数不是标识符：不匹配、原样保留（宁可漏改）
+        String noIdent = "select 1 where 'x' OPERATOR(pg_catalog.~) '^a'";
+        assertEquals(noIdent, rewrite(noIdent));
+        // 右操作数不是单引号字面量：不匹配、原样保留
+        String noLiteral = "select 1 where c.relname OPERATOR(pg_catalog.~) col2";
+        assertEquals(noLiteral, rewrite(noLiteral));
+    }
+
     /** ::pg_catalog.<类型> 的 schema 限定必须去掉（DuckDB 的 cast 只接受不带限定的类型名）。 */
     @Test
     void pgCatalogCastTypeQualifierIsStripped() {
