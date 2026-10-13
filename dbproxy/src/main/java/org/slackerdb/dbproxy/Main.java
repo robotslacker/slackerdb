@@ -54,6 +54,9 @@ public class Main {
         System.out.println("  --bind              server bind ip address, default is 0.0.0.0");
         System.out.println("  --port              data service listener port. default is random");
         System.out.println("  --portX             management service listener port. default is random");
+        System.out.println("  --listener_address  Multicast group to discover backend databases from, as <group>:<port>"
+                + " (for example 239.255.66.66:46666)."
+                + " Must match the dbserver advertise_address. Default: none (discovery disabled).");
     }
 
     // 主程序
@@ -208,6 +211,10 @@ public class Main {
             if (appOptions.containsKey("portx"))
             {
                 serverConfiguration.setPortX(appOptions.get("portx"));
+            }
+            if (appOptions.containsKey("listener_address"))
+            {
+                serverConfiguration.setListenerAddress(appOptions.get("listener_address"));
             }
             if (appOptions.containsKey("pid"))
             {

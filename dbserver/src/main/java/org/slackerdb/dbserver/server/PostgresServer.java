@@ -27,6 +27,7 @@ import org.slackerdb.common.utils.OSUtil;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.File;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -48,7 +49,11 @@ public class PostgresServer {
     private EventExecutorGroup businessGroup;
 
     private Logger logger;
-    private boolean portReady = false;
+    // volatile：由 "Listener" 线程写、由 DBInstance.start() 的启动线程读（见 waitUntilReady）。
+    private volatile boolean portReady = false;
+    // 监听器启动失败的原因。非 null 表示 Listener 线程已经退出，DBInstance.start() 必须立刻失败，
+    // 而不是傻等 portReady —— 历史上 bind 失败（端口被占用）会让启动线程死循环 1 秒一轮，永远不返回。
+    private volatile Exception startupError = null;
 
     long readerIdleTime;
     long writerIdleTime;
@@ -165,19 +170,52 @@ public class PostgresServer {
     }
 
     /**
-     * 启动协议处理
+     * 启动协议处理。
+     *
+     * <p>启动跑在独立的 "Listener" 线程上（不是调用线程），因此监听器启动失败
+     * <b>不会</b>从这里抛出：失败原因记录在 {@link #getStartupError()}，由调用方通过
+     * {@link #waitUntilReady(long)} 观察到。</p>
      */
     public void start() {
         // Listener thread
         Thread thread = new Thread(() -> {
+            Thread.currentThread().setName("Listener");
             try {
-                Thread.currentThread().setName("Listener");
                 run();
-            } catch (InterruptedException | ServerException e) {
-                throw new RuntimeException(e);
+            } catch (Exception e) {
+                // 关键：不要把异常抛出到线程外（那只会打印一行 "Exception in thread Listener"
+                // 然后什么也不发生）。记录下来，让启动线程能立刻失败并走清理流程。
+                startupError = e;
+                logger.error("[SERVER] Listener failed to start. Server will not accept connections.", e);
             }
-        });
+        }, "Listener");
+        thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * 等待监听器就绪。
+     *
+     * <p>三种退出方式：就绪（返回，正常）、启动失败（抛 {@link ServerException}）、超时
+     * （抛 {@link ServerException}）。<b>任何一条路径都不会无限等待</b>，否则调用方
+     * （{@code DBInstance.start()}）会永久挂住 —— 这正是端口被占用时旧行为的表现。</p>
+     *
+     * @param timeoutMillis 最长等待时间（毫秒），必须 &gt; 0
+     */
+    public void waitUntilReady(long timeoutMillis) throws ServerException, InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMillis;
+        while (!portReady) {
+            Exception error = startupError;
+            if (error != null) {
+                // 已经记录过日志了，这里只负责把失败传给调用方
+                throw new ServerException("Listener startup failed: " + error.getMessage(), error);
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new ServerException("Listener startup timed out after [" + timeoutMillis
+                        + "]ms. Expected listener on " + bind + ":" + port + ".");
+            }
+            Thread.sleep(50);
+        }
     }
 
     /**
@@ -650,7 +688,22 @@ public class PostgresServer {
                                 addBusinessHandler(ch.pipeline());
                             }
                         });
-                var ignored = tcpBootstrap.bind(new InetSocketAddress(bind, port)).sync();
+                try {
+                    var ignored = tcpBootstrap.bind(new InetSocketAddress(bind, port)).sync();
+                } catch (Exception bindFailure) {
+                    // 最常见的一类启动失败：端口已被占用（另一个 SlackerDB 实例、上一次没退干净的测试
+                    // JVM）。SO_REUSEADDR 只能复用 TIME_WAIT，救不了"已有进程正在 LISTEN"。
+                    // Netty 会把 BindException 包成 ChannelException，因此这里要钻 cause chain 来判断，
+                    // 并给出可操作的错误信息 —— 而不是让启动线程挂死在一段等不到结果的循环里。
+                    BindException bindException = Utils.findCause(bindFailure, BindException.class);
+                    if (bindException != null) {
+                        throw new ServerException("Cannot bind TCP listener to " + bind + ":" + port
+                                + ", the address is already in use. "
+                                + "Stop the process listening on it or start this instance on another port.",
+                                bindException);
+                    }
+                    throw bindFailure;
+                }
                 portReady = true;
                 logger.info("[SERVER] TCP listener started on {}:{}", bind, port);
             }
@@ -728,5 +781,14 @@ public class PostgresServer {
     public boolean isPortReady()
     {
         return portReady;
+    }
+
+    /**
+     * 监听器启动失败的原因，未失败时为 {@code null}。
+     * 非 null 即代表 Listener 线程已经退出，服务不会再接受任何连接。
+     */
+    public Exception getStartupError()
+    {
+        return startupError;
     }
 }

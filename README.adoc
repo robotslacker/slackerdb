@@ -155,10 +155,23 @@ bind=0.0.0.0
 # Client connection idle timeout (seconds)
 client_timeout=600
 
-# External remote listener registry endpoint
-# Format: IP:PORT
-# Default: none (disabled)
-remote_listener=
+# Multicast service discovery: the group this server announces itself to.
+# Format: <group>:<port> (IPv6 groups must be bracketed: [ff02::1]:46666)
+# IPv4 groups must be inside 224.0.0.0/4; 224.0.0.0/24 is reserved and rejected.
+# There is NO default: leaving it empty disables service discovery entirely.
+# The proxy must use the EXACT same value in listener_address, otherwise nothing is
+# discovered and nothing is logged about it here either.
+# Example: 239.255.66.66:46666
+advertise_address=
+
+# Local network interface used to send the multicast announcement.
+# Accepts an interface name (eth0, Ethernet) or a local IPv4 address. Leaving it empty
+# picks the first usable interface (up, multicast-capable, non-loopback, with a
+# non-link-local IPv4 address) using a deterministic rule, so the same machine always
+# picks the same one. The chosen interface and address are logged at startup -- check
+# there first when discovery does not work.
+# Ignored when advertise_address is empty.
+advertise_nic=
 
 # Database opening mode.
 # Default: READ_WRITE
@@ -349,6 +362,74 @@ locale=
 Note: All parameters are optional. +
 You can keep only the parameters you need to modify. +
 For parameters that are not configured, default values will be used.
+
+==== Service discovery: migrating from the registration mechanism
+
+In previous versions a dbserver registered itself by periodically sending a `REGISTER` command to a
+fixed proxy address (`IP:PORT`) configured through `remote_listener`, and sent `UNREGISTER` on
+shutdown. **That parameter has been removed** and replaced by UDP multicast discovery: the dbserver
+periodically announces "I am here" to a multicast group, and the proxy joins the same group and
+keeps its alias-to-backend map from those announcements.
+
+.Parameter mapping
+[cols="1,1,2",options="header"]
+|===
+| Old | New | Notes
+| dbserver `remote_listener=IP:PORT` | dbserver `advertise_address=<group>:<port>` | Semantics changed: from a unicast address pointing at one proxy to a multicast group shared by a subnet
+| — | dbserver `advertise_nic=<name or local IP>` | New. Empty means "pick the first usable interface"
+| — | dbproxy `listener_address=<group>:<port>` | New. Must match the dbserver `advertise_address` exactly
+|===
+
+There is **no default value**: leaving both sides unconfigured disables discovery entirely rather
+than falling back to a group that "looks usable".
+There is also **no fallback channel**: the legacy unicast `REGISTER` / `UNREGISTER` commands have
+been removed from the proxy, so both sides must be upgraded.
+
+.Upgrade style
+[cols="1,3",options="header"]
+|===
+| Style | Notes
+| Stop both, upgrade, restart (recommended) | No discovery gap at all
+| Rolling upgrade | There will be a gap, and it happens **whichever side goes first**: upgrade the dbserver first and the old proxy cannot receive multicast, so the new dbserver is invisible meanwhile; upgrade the proxy first and the old dbserver's registration is no longer accepted, so that dbserver is invisible meanwhile. Schedule a maintenance window in production
+|===
+
+.Upgrade steps
+[cols="1,3",options="header"]
+|===
+| Step | Action
+| 1 | Stop both the dbserver and the dbproxy
+| 2 | Upgrade the **dbproxy** and add `listener_address=<group>:<port>` to its conf
+| 3 | Upgrade the dbserver: **delete** `remote_listener=` from its conf and add `advertise_address=` (plus `advertise_nic=` if needed)
+| 4 | Start both
+| 5 | Run `status` on the proxy and confirm the aliases appear (the `Lease` column should show remaining time)
+|===
+
+WARNING: `remote_listener` was removed outright. Configuration parsing rejects unknown parameters
+(`SLACKERDB-00004`), so a conf file that still contains `remote_listener=` makes a new dbserver
+**fail to start** -- not "fail to register", but exit. The conf must be updated together with the
+binary.
+
+WARNING: Roll both sides back together, configuration included.
+
+.Checklist when discovery does not work
+[cols="1,3",options="header"]
+|===
+| Symptom | What to check
+| Nothing shows up on the proxy | Whether both sides use exactly the same group; whether the dbserver startup log contains a `[DISCOVERY] Advertising ...` line; whether the proxy startup log contains a `[DISCOVERY] Listening on ...` line
+| The dbserver fails at startup | Whether the interface name is misspelled; whether the host has any usable interface (try leaving `advertise_nic=` empty)
+| The proxy log shows `Unknown admin command [REGISTER ...]` | A dbserver is still on the old version with the old registration parameter. It is now ignored by the discovery mechanism and must be upgraded
+| Log says `No announcement received ... for 60 seconds` | Whether the firewall allows inbound UDP (default port 46666); whether the switches have IGMP snooping enabled; whether the two hosts are on different subnets (the multicast TTL is fixed at 1 and does not leave the subnet)
+| An alias appears and then disappears | Whether the target host went silent for 15 seconds (process killed, machine suspended, network hiccup)
+| Containers / Kubernetes | Most CNIs do not forward multicast, so this mechanism does not work there. Plan something else (host networking, or a unicast discovery mechanism)
+|===
+
+NOTE: The alias defaults to the database name, exactly as the old `AS <database>` did, so **client
+connection strings do not change**.
+
+NOTE: The advertised host defaults to the **source address of the UDP datagram**, not the address
+the sender reports about itself -- the source address is by definition reachable from the proxy.
+On multi-homed hosts either set `advertise_nic` explicitly or check the interface that the startup
+log reports.
 
 ==== JDBC Support
 

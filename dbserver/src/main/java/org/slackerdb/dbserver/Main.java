@@ -54,7 +54,10 @@ public class Main {
         System.out.println("  --log                       Specify log output file. Default: CONSOLE.");
         System.out.println("  --bind                      Set server binding IP address. Default: 0.0.0.0");
         System.out.println("  --host                      Set remote server address. Default: 127.0.0.1");
-        System.out.println("  --remote_listener           Specify external remote listener address. Default: none.");
+        System.out.println("  --advertise_address         Multicast group to announce this service to, as <group>:<port>"
+                + " (for example 239.255.66.66:46666). Default: none (service discovery disabled).");
+        System.out.println("  --advertise_nic             Local network interface used for the multicast announcement."
+                + " Accepts an interface name (eth0, Ethernet) or a local IP. Default: first usable interface.");
         System.out.println("  --port                      Set data service listener port. Default: random");
         System.out.println("  --portX                     Set management service listener port. Default: none");
         System.out.println("  --memory_limit              Set maximum memory allocation. Format: <value>(K|M|G)");
@@ -234,9 +237,13 @@ public class Main {
             {
                 serverConfiguration.setBindHost(appOptions.get("host"));
             }
-            if (appOptions.containsKey("remote_listener"))
+            if (appOptions.containsKey("advertise_address"))
             {
-                serverConfiguration.setRemoteListener(appOptions.get("remote_listener"));
+                serverConfiguration.setAdvertiseAddress(appOptions.get("advertise_address"));
+            }
+            if (appOptions.containsKey("advertise_nic"))
+            {
+                serverConfiguration.setAdvertiseNic(appOptions.get("advertise_nic"));
             }
             if (appOptions.containsKey("port"))
             {

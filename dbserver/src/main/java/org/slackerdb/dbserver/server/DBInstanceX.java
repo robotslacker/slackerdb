@@ -739,7 +739,10 @@ public class DBInstanceX {
             parameters.put("bindHost", config.getBindHost());
             parameters.put("port", config.getPort());
             parameters.put("portX", config.getPortX());
-            parameters.put("remoteListener", config.getRemoteListener());
+            parameters.put("advertiseAddress", config.isAdvertiseEnabled()
+                    ? config.getAdvertiseAddress().toString() : "");
+            parameters.put("advertiseNic", config.getAdvertiseNic());
+            parameters.put("advertiseHost", config.getAdvertiseHost());
             parameters.put("data", config.getData());
             parameters.put("dataDir", config.getData_Dir());
             parameters.put("tempDir", config.getTemp_dir());

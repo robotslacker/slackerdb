@@ -660,10 +660,18 @@ bind=0.0.0.0
 # Client connection idle timeout (seconds)
 client_timeout=600
 
-# External remote listener registry endpoint
-# Format: IP:PORT
-# Default: none (disabled)
-remote_listener=
+# Multicast service discovery: the group this server announces itself to.
+# Format: &lt;group&gt;:&lt;port&gt;   (IPv6 groups must be bracketed: [ff02::1]:46666)
+# There is NO default: leaving it empty disables service discovery entirely.
+# A dbproxy must be configured with the SAME value in listener_address.
+# Example: 239.255.66.66:46666
+advertise_address=
+
+# Local network interface used to send the multicast announcement.
+# Accepts an interface name (eth0, Ethernet) or a local IPv4 address.
+# Default: the first usable interface, chosen by a deterministic rule.
+# Ignored when advertise_address is empty.
+advertise_nic=
 
 # Database opening mode.
 # Default: READ_WRITE
