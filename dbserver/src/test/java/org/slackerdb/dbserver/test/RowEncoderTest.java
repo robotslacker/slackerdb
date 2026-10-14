@@ -179,15 +179,19 @@ public class RowEncoderTest {
     /**
      * 未识别类型仍按文本返回，且不得因为"每单元格一次 WARN"而拖慢——此处只验证前者，
      * 后者由 {@code RowEncoder} 在构造阶段一次性告警保证。
+     *
+     * <p>注意这里用的是 STRUCT，不是 list：标量元素的 list 从本轮起会按**真正的 PG 数组**
+     * 发送（见 {@link #scalarListColumnsAreSentAsPostgresArrays}），而 STRUCT / MAP 在 PG 里
+     * 没有对应类型，仍然是文本。</p>
      */
     @Test
     void unknownTypeFallsBackToText() throws Exception {
         try (Connection conn = connect()) {
-            try (PreparedStatement ps = conn.prepareStatement("SELECT [1, 2, 3] AS arr, 'x' AS s");
+            try (PreparedStatement ps = conn.prepareStatement("SELECT {'a': 1} AS s, 'x' AS t");
                  ResultSet rs = ps.executeQuery()) {
                 assert rs.next();
-                assert rs.getString("s").equals("x");
-                assert rs.getString("arr") != null : "unregistered type should still be returned as text";
+                assert rs.getString("t").equals("x");
+                assert rs.getString("s") != null : "unregistered type should still be returned as text";
             }
         }
     }
@@ -200,35 +204,103 @@ public class RowEncoderTest {
      * 行编码阶段对列表调用 {@code rs.getBigDecimal()} → DuckDB JDBC 抛
      * {@code NumberFormatException}，客户端拿不到任何应答而**永久挂起**。</p>
      *
-     * <p>这里断言的是"分类"这一层，不依赖 JDBC 往返，因此跑得很快：
-     * 数组必须落进 {@code T_UNKNOWN}（按文本返回），标量 DECIMAL 的既有行为不能被改坏。</p>
+     * <p>这里断言"分类"这一层，不依赖 JDBC 往返：标量元素的列表必须是 {@code T_PG_ARRAY}
+     * （绝不能是 {@code T_DECIMAL}），且声明的是真正的 PG 数组 OID；而 PG 没有对应元素的
+     * 列表必须仍是 {@code T_UNKNOWN} 的文本路径。</p>
      */
     @Test
     void decimalArrayIsNotTreatedAsScalarDecimal() {
-        // 列表 / 数组 → 文本
-        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL(2,1)[]"),
-                "DECIMAL 列表必须按文本返回，不能被当成标量 DECIMAL");
-        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL(18,3)[]"));
-        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("DECIMAL[]"));
-        // 其它数组的既有行为不变
-        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("INTEGER[]"));
-        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("VARCHAR[]"));
+        // 标量元素的列表 → PG 数组（绝不能是标量 DECIMAL）
+        assertEquals(RowEncoder.T_PG_ARRAY, RowEncoder.typeCodeOf("DECIMAL(2,1)[]"),
+                "DECIMAL 列表必须是 PG 数组，不能被当成标量 DECIMAL");
+        assertEquals(RowEncoder.T_PG_ARRAY, RowEncoder.typeCodeOf("DECIMAL(18,3)[]"));
+        assertEquals(RowEncoder.T_PG_ARRAY, RowEncoder.typeCodeOf("DECIMAL[]"));
+        assertEquals(RowEncoder.T_PG_ARRAY, RowEncoder.typeCodeOf("INTEGER[]"));
+        assertEquals(RowEncoder.T_PG_ARRAY, RowEncoder.typeCodeOf("VARCHAR[]"));
         // 标量 DECIMAL 不能因为这次修复被改坏
         assertEquals(RowEncoder.T_DECIMAL, RowEncoder.typeCodeOf("DECIMAL(18,4)"));
         assertEquals(RowEncoder.T_DECIMAL, RowEncoder.typeCodeOf("DECIMAL"));
 
-        // RowDescription 里声明的 OID 同样不能被前缀匹配改写：
-        // 数组统一按字符串返回（与 "VARCHAR[]" -> 1043 的既有约定一致），标量仍是 NUMERIC(1700)。
-        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("DECIMAL(2,1)[]"),
-                "DECIMAL 列表的声明类型必须与其它数组一致（VARCHAR），不能声明成 NUMERIC");
-        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("INTEGER[]"));
+        // RowDescription 里声明的必须是 PG 数组 OID：
+        // DECIMAL 列表曾经被前缀匹配改写成 NUMERIC(1700) 却发文本，客户端按 numeric 解析必然失败。
+        assertEquals(1231, PostgresTypeOids.getTypeOidFromTypeName("DECIMAL(2,1)[]"),
+                "DECIMAL 列表必须声明 numeric[]（1231），不能声明成标量 NUMERIC");
+        assertEquals(1007, PostgresTypeOids.getTypeOidFromTypeName("INTEGER[]"));
+        assertEquals(1015, PostgresTypeOids.getTypeOidFromTypeName("VARCHAR[]"));
+        assertEquals(1016, PostgresTypeOids.getTypeOidFromTypeName("BIGINT[]"));
+        // 标量仍是原来的 OID
         assertEquals(1700, PostgresTypeOids.getTypeOidFromTypeName("DECIMAL(18,4)"));
+
+        // PG 里没有对应元素的列表（STRUCT / MAP / 多层嵌套）→ 保持文本路径与 VARCHAR 声明
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("STRUCT(a INTEGER)[]"));
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("MAP(INTEGER, INTEGER)[]"));
+        assertEquals(RowEncoder.T_UNKNOWN, RowEncoder.typeCodeOf("INTEGER[][]"),
+                "多层嵌套暂不支持，必须回退文本而不是发错的数组");
+        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("INTEGER[][]"));
+        assertEquals(1043, PostgresTypeOids.getTypeOidFromTypeName("STRUCT(a INTEGER)[]"));
     }
+
+    /**
+     * 端到端：标量元素的列表按 PostgreSQL 数组发送。
+     *
+     * <p>改前它们是 VARCHAR + DuckDB 的 repr（{@code [1, 2, 3]}）—— 既拿不到 list，
+     * 内容也不是合法的 PG 数组字面量，ORM / BI 只能当普通文本。改后声明真实数组 OID、
+     * 值是 {@code {1,2,3}}，客户端驱动会直接解成数组。</p>
+     */
+    @Test
+    void scalarListColumnsAreSentAsPostgresArrays() throws Exception {
+        try (Connection conn = connect()) {
+            checkArray(conn, "SELECT [1, 2, 3] AS arr", "{1,2,3}");
+            checkArray(conn, "SELECT [1.5, 2.5]::numeric[] AS arr", "{1.500,2.500}");
+            checkArray(conn, "SELECT ['a', 'b'] AS arr", "{a,b}");
+            checkArray(conn, "SELECT [true, false] AS arr", "{t,f}");
+            checkArray(conn, "SELECT []::int[] AS arr", "{}");
+            checkArray(conn, "SELECT [NULL, 1]::int[] AS arr", "{NULL,1}");
+            // 需要转义的元素：逗号 / 双引号 / 反斜杠 / 空串 / 字面量 NULL 都必须加引号
+            checkArray(conn, "SELECT ['has,comma'] AS arr", "{\"has,comma\"}");
+            checkArray(conn, "SELECT ['has\"quote'] AS arr", "{\"has\\\"quote\"}");
+            checkArray(conn, "SELECT [''] AS arr", "{\"\"}");
+            checkArray(conn, "SELECT ['NULL'] AS arr", "{\"NULL\"}");
+
+            // 不支持的类型必须保持原来的文本行为（不能回归成数组）
+            try (PreparedStatement ps = conn.prepareStatement("SELECT {'a': 1} AS s");
+                 ResultSet rs = ps.executeQuery()) {
+                assert rs.next();
+                assert "{'a': 1}".equals(rs.getString("s")) : "STRUCT 应当保持文本";
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT [[1,2],[3,4]] AS m");
+                 ResultSet rs = ps.executeQuery()) {
+                assert rs.next();
+                assert "[[1, 2], [3, 4]]".equals(rs.getString("m"))
+                        : "多层嵌套暂不支持，应当保持文本，实际 " + rs.getString("m");
+            }
+        }
+    }
+
+    /** 断言查询结果的声明类型是数组、且值是期望的 PG 数组字面量（simple + extended 两条路径）。 */
+    private void checkArray(Connection conn, String sql, String expected) throws Exception {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            assert rs.next() : sql + " 应当返回一行";
+            assertEquals(expected, rs.getString(1), sql + " 的数组字面量不对");
+            assert rs.getMetaData().getColumnTypeName(1).endsWith("[]")
+                    || rs.getMetaData().getColumnTypeName(1).startsWith("_")
+                    : sql + " 应当声明成数组类型，实际 "
+                      + rs.getMetaData().getColumnTypeName(1);
+            assert !rs.next();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            assert rs.next() : sql + " 应当返回一行（extended 协议）";
+            assertEquals(expected, rs.getString(1), sql + "（extended）的数组字面量不对");
+        }
+    }
+
 
     /**
      * 回归（端到端）：DECIMAL 列表查询必须**正常返回**，而不是把连接挂死。
      *
-     * <p>修好分类之后这条查询走文本路径，返回 DuckDB 的列表文本（{@code [1.5, 2.5]}）。
+     * <p>修好分类之后这条查询声明成 numeric[] 并返回 PG 数组字面量（{@code {1.500,2.500}}）。
      * simple query 与 extended 协议两条路径都要覆盖，因为两者使用不同的 formatCode 策略。</p>
      *
      * <p>关于"万一又回归了会不会把 CI 挂住"：{@code setQueryTimeout} 让驱动在超时后发取消请求；
@@ -248,15 +320,14 @@ public class RowEncoderTest {
                     try (ResultSet rs = stmt.executeQuery(sql)) {
                         assertTrue(rs.next(), sql + " 应该返回一行");
                         String value = rs.getString("arr");
-                        assertNotNull(value, sql + " 的列表值应按文本返回，而不是 NULL");
+                        assertNotNull(value, sql + " 的列表值不能是 NULL");
                         assertTrue(value.contains("1.5"),
                                 "unexpected value for " + sql + " -> " + value);
-                        // 列表按**文本列**声明（与 INTEGER[] 等其它数组一致，OID 1043）：
-                        // 客户端看到的是 varchar，绝不会是 numeric —— 若声明成 numeric，
-                        // 客户端会按 numeric 去解析 "[1.500, 2.500]" 这种文本而失败。
+                        // 必须声明成**数组**类型（numeric[]），绝不能是标量 numeric：
+                        // 声明成 numeric 的话客户端会按 numeric 去解析 "{1.500,2.500}" 而失败。
                         String typeName = rs.getMetaData().getColumnTypeName(1);
-                        assertTrue(typeName.equalsIgnoreCase("varchar") || typeName.equalsIgnoreCase("text"),
-                                "列表列必须以文本类型声明，实际是: " + typeName);
+                        assertTrue(typeName.endsWith("[]") || typeName.startsWith("_"),
+                                "列表列必须声明成数组类型，实际是: " + typeName);
                         assertTrue(!rs.next(), sql + " 只应返回一行");
                     }
                 }
