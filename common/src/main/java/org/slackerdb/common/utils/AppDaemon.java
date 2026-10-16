@@ -209,7 +209,7 @@ public final class AppDaemon {
      *
      * @param intent     最终意图（{@link #resolve(DaemonIntent, boolean)} 的结果）
      * @param subCommand 子命令
-     * @param logger     用于告警的 logger，可为 null（此时打印到 {@code System.out}，与历史行为一致）
+     * @param logger     用于告警的 logger，可为 null（此时直打控制台，且只走 <b>stderr</b>）
      * @return 实际是否转后台
      */
     public static boolean applySubCommandRestriction(DaemonIntent intent, String subCommand, Logger logger) {
@@ -220,9 +220,10 @@ public final class AppDaemon {
         if (logger != null) {
             logger.warn("[DAEMON] {}", message);
         } else {
-            // 此时日志系统还没初始化（--log 的处理在配置解析之后），所以直打到控制台，
-            // 同时与历史输出逐字符一致
-            System.out.println(message);
+            // 此时日志系统还没初始化（--log 的处理在配置解析之后），所以直打到控制台：
+            // 只走 stderr —— 告警是**诊断信息**，而调用方的 stdout 纪律是"只放数据"
+            // （它会被重定向、被逐字节比对），一句 Warn 混进去就是污染
+            System.err.println(message);
         }
         return false;
     }
@@ -290,6 +291,10 @@ public final class AppDaemon {
     /**
      * 拉起后台副本。
      *
+     * <p><b>输出去向</b>：开发模式（不是从 jar 启动，无法转后台）的那条警告走 <b>stderr</b>
+     * ——警告是诊断信息，而调用方的 stdout 只放数据（见方法体里的注释）；
+     * "副本已在后台起来"这类状态行仍走 stdout，它是这条命令的产物。</p>
+     *
      * @param anchor        用于推断当前 jar 的类
      * @param subCommand    子命令
      * @param options       有序选项（已经剥掉 {@code --daemon}）
@@ -309,7 +314,10 @@ public final class AppDaemon {
             if (logger != null) {
                 logger.warn("[DAEMON] {}", message);
             } else {
-                System.out.println(message);
+                // 走 stderr：这是**诊断信息**，不是命令的产物。调用方（dbcli 的 --execute、
+                // dbserver 的启动输出）的 stdout 纪律是"只放数据"——它会被重定向、被逐字节比对，
+                // 一句警告混进去就是污染（本条的日志系统此时还没初始化，所以只能直打控制台）。
+                System.err.println(message);
             }
             return false;
         }
@@ -325,7 +333,8 @@ public final class AppDaemon {
         String logDesc = logTarget == null || logTarget.isBlank() ? "CONSOLE" : logTarget;
         System.out.println("Daemon started in background (log: " + logDesc + ").");
         if (logTarget == null || logTarget.isBlank()) {
-            System.out.println("Warn: --" + (logOptionName == null ? "log" : logOptionName)
+            // 这一条是"提醒"，属于诊断信息 -> stderr（"副本已经起来"那句状态行才是命令产物，留 stdout）
+            System.err.println("Warn: --" + (logOptionName == null ? "log" : logOptionName)
                     + " was not given; background output stays on this console and may be lost when it closes.");
         }
         if (logger != null) {

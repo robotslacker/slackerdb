@@ -1,9 +1,12 @@
 package org.slackerdb.dbcli;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.job.ProcessTree;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
@@ -11,8 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,15 +44,44 @@ import static org.junit.jupiter.api.Assertions.fail;
  * </ol>
  *
  * <p>脚本只用不需要数据库的命令（{@code _SET}/{@code _ECHO}/{@code _ASSERT}/{@code _EXIT}），
- * 所以这是 hermetic 的：不连库、不碰网络、不写仓库内的任何文件（临时目录由 JUnit 管）。</p>
+ * 所以这是 hermetic 的：不连库、不碰网络。</p>
+ *
+ * <h2>为什么子进程的工作目录与输出都在 {@code target} 下，而不是 {@code @TempDir}</h2>
+ * <p>与 {@code CliDaemonTest} 是同一个 Windows 坑：{@code Process.destroyForcibly()} 只作用于
+ * **直接子进程**，被 {@code cmd}/{@code sh} 拉起的孙进程会变成孤儿，继续攥着重定向文件（乃至工作目录）
+ * 的句柄 —— 于是 JUnit 清理 {@code @TempDir} 时报 {@code Failed to delete temp directory}，
+ * 一个与用例结论毫无关系的失败。这里的对策：</p>
+ * <ol>
+ *   <li>子进程的工作目录、stdin 文件、stdout/stderr 全部落在 {@code target/dbcli-interactive-test/}
+ *       （构建目录，每次用例开始前清空），{@code @TempDir} 与子进程再无句柄关系；</li>
+ *   <li>收尾**一律树杀 + 等退出**（{@link ProcessTree#kill} 含 {@code ProcessHandle.descendants()}），
+ *       正常结束、断言失败、超时三条路都走同一段收尾。</li>
+ * </ol>
  */
 class CliInteractiveProcessTest {
 
     /** 子进程的等待上限：真 JVM 启动 + 跑几行命令，正常远低于它。 */
     private static final long PROCESS_TIMEOUT_MILLIS = 60_000L;
 
-    @TempDir
-    Path tempDir;
+    /** 树杀之后等进程真的消失的上限。 */
+    private static final long PROCESS_EXIT_WAIT_SECONDS = 10L;
+
+    /** 子进程产物目录（{@code dbcli/target/dbcli-interactive-test}，见类注释）。 */
+    private static final Path OUTPUT_DIR = targetDirectory().resolve("dbcli-interactive-test");
+
+    @BeforeEach
+    void prepareOutputDirectory() throws IOException {
+        // 从干净目录开始：旧的 stdout/stderr 会污染本用例的断言
+        deleteRecursively(OUTPUT_DIR);
+        Files.createDirectories(OUTPUT_DIR);
+    }
+
+    @AfterEach
+    void cleanOutputDirectory() {
+        // 留下的只是一次运行的现场（target 下，mvn clean 会清）；真正要保证的是"不留活着的子进程"，
+        // 那件事由 run() 的 finally 负责（无论走哪条退出路径）
+        deleteRecursively(OUTPUT_DIR);
+    }
 
     /** 控制台进程的产物：stdout 与 stderr **分开**收（这条纪律要求它们不可能混在一起看）。 */
     private record Result(int exitCode, String stdout, String stderr) {
@@ -60,10 +94,10 @@ class CliInteractiveProcessTest {
      * @param args     额外的命令行参数（调用方负责带上 {@code --interactive}）
      */
     private Result run(List<String> commands, String... args) throws Exception {
-        Path input = tempDir.resolve("console-input.txt");
+        Path input = OUTPUT_DIR.resolve("console-input.txt");
         Files.writeString(input, commands.isEmpty() ? "" : String.join("\n", commands) + "\n");
-        Path stdout = tempDir.resolve("console-stdout.txt");
-        Path stderr = tempDir.resolve("console-stderr.txt");
+        Path stdout = OUTPUT_DIR.resolve("console-stdout.txt");
+        Path stderr = OUTPUT_DIR.resolve("console-stderr.txt");
 
         List<String> command = new ArrayList<>(List.of(
                 JvmLauncher.javaExecutable(),
@@ -72,18 +106,70 @@ class CliInteractiveProcessTest {
         command.addAll(List.of(args));
 
         Process process = new ProcessBuilder(command)
-                .directory(tempDir.toFile())
+                // 工作目录 + 三路重定向全在 target 下：子进程即使变成孤儿，攥住的也不是 @TempDir（见类注释）
+                .directory(OUTPUT_DIR.toFile())
                 .redirectInput(input.toFile())
                 .redirectOutput(stdout.toFile())
                 .redirectError(stderr.toFile())
                 .start();
-        if (!process.waitFor(PROCESS_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
-            process.descendants().forEach(ProcessHandle::destroyForcibly);
-            process.destroyForcibly();
-            process.waitFor(10, TimeUnit.SECONDS);
-            fail("dbcli 控制台进程没有在 " + PROCESS_TIMEOUT_MILLIS + " 毫秒内结束");
+        try {
+            if (!process.waitFor(PROCESS_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                fail("dbcli 控制台进程没有在 " + PROCESS_TIMEOUT_MILLIS + " 毫秒内结束");
+            }
+            return new Result(process.exitValue(), readLenient(stdout), readLenient(stderr));
+        } finally {
+            // 正常结束 / 断言失败 / 超时：都从这里收尾，树杀 + 等退出，绝不留孤儿
+            killAndWait(process);
         }
-        return new Result(process.exitValue(), readLenient(stdout), readLenient(stderr));
+    }
+
+    /**
+     * 树杀并等进程真的退出（已经结束的进程立即返回）。
+     *
+     * <p>只 {@code destroyForcibly()} 直接子进程是不够的：Windows 上它的后代（{@code cmd}/{@code sh}
+     * 拉起的那些）会活下来并继续攥住重定向文件的句柄。</p>
+     */
+    private static void killAndWait(Process process) {
+        ProcessTree.kill(process);
+        try {
+            if (!process.waitFor(PROCESS_EXIT_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 本模块的构建目录（{@code dbcli/target}）：由 classes 目录反推，不依赖 surefire 的工作目录。 */
+    private static Path targetDirectory() {
+        try {
+            Path location = Path.of(Main.class.getProtectionDomain().getCodeSource()
+                    .getLocation().toURI());
+            if (Files.isDirectory(location) && "classes".equals(String.valueOf(location.getFileName()))) {
+                return location.getParent();
+            }
+        } catch (Exception ignored) {
+            // 从 jar 里跑测试这类非常规形态：退回相对路径
+        }
+        return Path.of("target").toAbsolutePath();
+    }
+
+    /** 递归删目录（幂等；删不掉不算失败——它只是构建目录里的中间产物）。 */
+    private static void deleteRecursively(Path directory) {
+        if (!Files.exists(directory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 有进程还攥着句柄时会走到这里：不影响用例结论（mvn clean 会收拾）
+                }
+            }
+        } catch (IOException ignored) {
+            // 同上
+        }
     }
 
     /**

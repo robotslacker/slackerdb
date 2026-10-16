@@ -3,7 +3,9 @@ package org.slackerdb.common.utils;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -168,19 +170,32 @@ class AppDaemonTest {
     }
 
     @Test
-    @DisplayName("只有 start 支持后台运行，其他子命令退化为前台并告警")
-    void onlyStartSupportsDaemon() {
+    @DisplayName("只有 start 支持后台运行，其他子命令退化为前台并告警（告警只走 stderr）")
+    void onlyStartSupportsDaemon() throws Exception {
         AppDaemon.DaemonIntent intent = new AppDaemon.DaemonIntent(true, true);
-        assertTrue(AppDaemon.applySubCommandRestriction(intent, "start", null));
-        assertTrue(AppDaemon.applySubCommandRestriction(intent, "START", null),
-                "subcommand comparison is case insensitive");
+        boolean[] allowed = new boolean[5];
+        Console console = captureConsole(() -> {
+            allowed[0] = AppDaemon.applySubCommandRestriction(intent, "start", null);
+            allowed[1] = AppDaemon.applySubCommandRestriction(intent, "START", null);
+            allowed[2] = AppDaemon.applySubCommandRestriction(intent, "stop", null);
+            allowed[3] = AppDaemon.applySubCommandRestriction(intent, "status", null);
+            // 前台请求本来就不该被这条规则改变
+            allowed[4] = AppDaemon.applySubCommandRestriction(
+                    new AppDaemon.DaemonIntent(false, true), "stop", null);
+        });
 
-        assertFalse(AppDaemon.applySubCommandRestriction(intent, "stop", null));
-        assertFalse(AppDaemon.applySubCommandRestriction(intent, "status", null));
+        assertTrue(allowed[0]);
+        assertTrue(allowed[1], "subcommand comparison is case insensitive");
+        assertFalse(allowed[2]);
+        assertFalse(allowed[3]);
+        assertFalse(allowed[4], "a foreground request must not be changed by this rule");
 
-        // 前台请求本来就不该被这条规则改变
-        assertFalse(AppDaemon.applySubCommandRestriction(
-                new AppDaemon.DaemonIntent(false, true), "stop", null));
+        // 告警是诊断信息：只许出现在 stderr（stdout 会被重定向、被逐字节比对，混一句就是污染）
+        assertEquals("", console.out(), "a warning must never reach stdout");
+        assertTrue(console.err().contains("Warn: [stop] does not support daemon mode, ignore it."),
+                "the warning must go to stderr: " + console.err());
+        assertTrue(console.err().contains("Warn: [status] does not support daemon mode, ignore it."),
+                "the warning must go to stderr: " + console.err());
     }
 
     // ------------------------------------------------------------------ 子进程命令行
@@ -243,10 +258,20 @@ class AppDaemonTest {
                         + " instead of building a command line that cannot work");
 
         // 调用方靠这个返回值决定"继续前台跑"，所以这里把它也钉住
-        assertFalse(AppDaemon.startInBackground(AppDaemonTest.class, "start",
-                        AppDaemon.parse(new String[]{"--daemon", "true", "start"}).options(),
-                        null, "log", null),
+        boolean[] started = new boolean[1];
+        Console console = captureConsole(() -> started[0] = AppDaemon.startInBackground(
+                AppDaemonTest.class, "start",
+                AppDaemon.parse(new String[]{"--daemon", "true", "start"}).options(),
+                null, "log", null));
+        assertFalse(started[0],
                 "startInBackground must report false in dev mode so the caller does not exit");
+
+        // 这条警告同样是诊断信息：stdout 一个字符都不该多出来
+        assertEquals("", console.out(), "the dev mode warning must never reach stdout");
+        assertTrue(console.err().contains(
+                        "Warn: --daemon is not supported in dev mode (not started from a jar);"
+                                + " running in the foreground."),
+                "the dev mode warning must go to stderr: " + console.err());
     }
 
     @Test
@@ -379,6 +404,42 @@ class AppDaemonTest {
     }
 
     // ------------------------------------------------------------------ 工具
+
+    /** 控制台的两路输出：用于断言"告警走哪一路"。 */
+    private record Console(String out, String err) {
+    }
+
+    /** 可以被捕获控制台输出的动作（允许抛受检异常——被测方法本身大多会抛）。 */
+    @FunctionalInterface
+    private interface ConsoleAction {
+        void run() throws Exception;
+    }
+
+    /**
+     * 在"换掉 {@code System.out}/{@code System.err}"的窗口里跑一段代码，把两路输出收拢回来。
+     *
+     * <p>{@code AppDaemon} 在日志系统初始化之前是直打控制台的（那时还没有 logger），
+     * 要断言"诊断信息只走 stderr"就只能这样观察。窗口一结束立刻换成原来的流（{@code finally}），
+     * 断言失败也不会把 surefire 的输出管道留在替换状态。</p>
+     */
+    private static Console captureConsole(ConsoleAction action) throws Exception {
+        PrintStream originalOut = System.out;
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        try (PrintStream capturedOut = new PrintStream(out, true, StandardCharsets.UTF_8);
+             PrintStream capturedErr = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+            System.setOut(capturedOut);
+            System.setErr(capturedErr);
+            try {
+                action.run();
+            } finally {
+                System.setOut(originalOut);
+                System.setErr(originalErr);
+            }
+        }
+        return new Console(out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
+    }
 
     /** 一个稳定存在的 jar 路径，只用于"命令行里带什么"的纯逻辑断言。 */
     private static String fakeJar() {
