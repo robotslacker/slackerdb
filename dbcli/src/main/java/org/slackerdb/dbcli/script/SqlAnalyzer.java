@@ -18,7 +18,7 @@ import java.util.Map;
  * </ol>
  *
  * <p>解析前必须先 {@code strip()} 首尾空白：否则累积缓冲末尾的换行会变成 CRLF token，
- * 让 {@code prog : command EOF} 报 "extraneous input"（详见 docs/dbcli-design.md §7.1.2 第 2 步踩坑 1）。
+ * 让 {@code prog : command EOF} 报 "extraneous input"。
  * 内部换行必须保留。</p>
  */
 public final class SqlAnalyzer {
@@ -37,7 +37,7 @@ public final class SqlAnalyzer {
     public record Result(boolean isFinished, Map<String, Object> parsedObject, int errorCode, String errorMsg) {
     }
 
-    /** 默认命名空间是 SQL（API 命名空间已按决策 17 放弃）。 */
+    /** 默认命名空间是 SQL（命名空间只有这一个取值）。 */
     public static Result analyze(String sqlCommandPlainText) {
         return analyze(sqlCommandPlainText, "SQL");
     }

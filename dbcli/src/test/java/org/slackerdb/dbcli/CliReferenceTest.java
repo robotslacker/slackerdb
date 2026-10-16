@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code --reference} 的命令行级（端到端）测试：stdout 契约不变 + 三份产物 + 退出码。
  *
- * <p>脚本只用 {@code _echo}/{@code _sleep} 之类**不碰数据库**的命令，所以整个用例没有任何外部依赖。
+ * <p>脚本只用 {@code _echo}/{@code _sleep} 之类**不碰数据库**的命令，所以整个测试没有任何外部依赖。
  * 三份产物的格式契约在 {@code report.ReferenceReportTest}；这里管的是"接线"：
  * 选项 → 实际 stdout 的 tee → 参考文件比对 → 退出码。</p>
  */

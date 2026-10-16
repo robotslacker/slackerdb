@@ -57,7 +57,7 @@ import java.util.concurrent.TimeoutException;
  * 因此参数解析独立用 picocli；{@code AppDaemon} 负责守护进程那部分职责
  * （取值解析、子进程命令行拼装、拉起后台副本），两边的取值规则只有一份实现。</p>
  *
- * <h2>本阶段的运行形态</h2>
+ * <h2>运行形态</h2>
  * <ul>
  *   <li>{@code dbcli}（无参数、stdin 是交互式终端）：进入 <b>JLine 交互式控制台</b>；
  *       输入就是脚本行，逐行喂给 {@code engine.ScriptRunner}（与批处理同一条执行路径）；</li>
@@ -71,7 +71,7 @@ import java.util.concurrent.TimeoutException;
  *       <b>非交互且有内容</b>时也按脚本执行（{@code type a.sql | dbcli}）；</li>
  *   <li>{@code dbcli start --execute soak.sql --daemon true --pidfile p}：把脚本放到后台跑，
  *       父进程立即返回并打印副本的 pid；{@code dbcli status|stop --pidfile p} 按 pidfile 查活/停掉
- *       （见 {@link CliDaemon}，文案与退出码见 docs/dbcli-design.md §3.3.1）；</li>
+ *       （见 {@link CliDaemon}）；</li>
  *   <li>{@code --profile} 在主脚本/控制台<b>之前</b>执行（可重复，按给定顺序），
  *       它设置的变量与打开的连接对后续可见；</li>
  *   <li>{@code --logfile} 记"每条语句一行"的执行日志（数据仍只走 stdout）；</li>
@@ -104,9 +104,9 @@ import java.util.concurrent.TimeoutException;
                 "use --interactive to force the console when stdin is not a terminal.",
                 "",
                 "Documentation:",
-                "  dbcli/README.adoc, dbcli/README-CN.adoc  user manual (English / Chinese)",
-                "  docs/dbcli-design.md                    design and status (Chinese)",
-                "  docs/dbcli-compare-spec.md              _COMPARE behaviour specification"
+                "  Inside a session, _HELP lists every command and _HELP <command> describes one.",
+                "  The user manual (README.adoc / README-CN.adoc, also shipped as PDF) covers the",
+                "  same ground."
         },
         mixinStandardHelpOptions = true,
         versionProvider = CliVersionProvider.class,
@@ -330,7 +330,7 @@ public class Cli implements Callable<Integer> {
      *
      * <p>公开的原因与 {@link #setStdin(InputStream)} 一致：把 dbcli 当库嵌进别的程序时要能换掉终端；
      * 测试正是靠它注入"预置输入行"，从而在**没有 TTY** 的环境里验证控制台行为
-     * （M1 验收第 4 条要求控制台与批处理行为一致，这条注入点是验证手段）。</p>
+     * （控制台与批处理必须行为一致，这条注入点是验证手段）。</p>
      */
     private LineSource lineSource;
 
@@ -662,7 +662,7 @@ public class Cli implements Callable<Integer> {
     }
 
     /**
-     * 把副本的命令行改成"跑这个临时脚本，跑完删掉它"。
+     * 把副本的命令行替换为"跑这个临时脚本，跑完删掉它"。
      *
      * <p>{@code --execute} 已经存在时只换它的取值（位置不变），不存在时追加一对
      * （管道形态就是这样：用户没有写过 {@code --execute}，副本必须被明确告知脚本在哪）。</p>
@@ -841,7 +841,7 @@ public class Cli implements Callable<Integer> {
      * 在有限窗口内轮询"stdin 是否已有数据"。
      *
      * <p><b>为什么不起一个后台线程去阻塞读</b>：{@code System.in} 的阻塞读**无法被中断**
-     * （{@code FileInputStream} 的 native 读不响应 interrupt）。之前用"守护线程读首字节"的写法会让该线程
+     * （{@code FileInputStream} 的 native 读不响应 interrupt）。用"守护线程读首字节"的写法会让该线程
      * 永久挂在 {@code read} 上：测试 JVM（surefire fork）里 stdin 是永不 EOF 的管道，于是每个进程都留下一条
      * 卡住的线程，surefire 还会因此判定 fork 退出超时而写 dump 并强杀。轮询 {@code available()}
      * 既不阻塞也不留线程，代价是"stdin 已打开但暂无数据"时最多等一个窗口（{@value #STDIN_PROBE_TIMEOUT_MILLIS} 毫秒）。</p>
@@ -877,7 +877,7 @@ public class Cli implements Callable<Integer> {
         }
     }
 
-    /** 严格 UTF-8 解码（决策 19）；失败时报可读错误并返回 null。 */
+    /** 严格 UTF-8 解码；失败时报可读错误并返回 null。 */
     private String decodeStdin(byte[] bytes) {
         CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)

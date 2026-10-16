@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * SSH/SFTP 真实连通性集成测试（M3 的端到端验证）。
+ * SSH/SFTP 真实连通性集成测试（端到端验证）。
  *
  * <p><b>默认不运行</b>：只有显式给出主机时才启用，CI 无需任何 SSH 环境。跑法：</p>
  * <pre>

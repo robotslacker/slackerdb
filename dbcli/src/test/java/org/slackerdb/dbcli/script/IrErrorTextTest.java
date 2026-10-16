@@ -44,18 +44,18 @@ class IrErrorTextTest {
         assertEquals(1, result.errorCode());
         // IR 只保留 CONNECT 的进程/会话参数
         assertEquals(ir("name", "CONNECT", "username", "SYSDBA", "password", "Dameng123"), result.parsedObject());
-        // ★ 与历史冻结文案的差异（实跑采集）：4.11.1 下为
+        // ★ 与下面 @Disabled 的冻结文案的差异（实跑采集）：4.11.1 下为
         //   "line1:25  mismatched input ':' expecting <EOF> "
         //   本仓是 ANTLR 4.13.2 运行时，同一份 .g4 下 InputMismatchException 的构造位置不同
         //   （实测 offendingState=123 / ConnectjdbcContext），于是 "expecting" 集合由 <EOF>
-        //   变成"connect 之后可达的 token 集合"。字节级旧契约见下面 @Disabled 的用例。
+        //   变成"connect 之后可达的 token 集合"。
         assertEquals("line1:25  mismatched input ':' expecting {<EOF>, CONNECT_AT, '?', CONNECT_SEMICOLON, 'JDBC'} ",
                 result.errorMsg());
     }
 
     @Test
     @Disabled("ANTLR 运行时 4.13.2 与冻结文案采集时用的 4.11.1 不同：同一份 .g4 下错误恢复点不同，"
-            + "expecting 集合随之不同；需决策是否把 ANTLR 钉到 4.11.x（或接受新文案）")
+            + "expecting 集合随之不同")
     @DisplayName("旧版字节级契约 1 —— 当前 ANTLR 版本下达不到，保留断言备查")
     void connectErrorTextReferenceCase() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/");
@@ -82,7 +82,7 @@ class IrErrorTextTest {
     }
 
     @Test
-    @DisplayName("契约 3：_use XXX —— 文案与 IR 都要按当前语法实跑采集（决策 17 + ANTLR 版本）")
+    @DisplayName("契约 3：_use XXX —— 文案与 IR 都要按当前语法实跑采集（受 ANTLR 版本影响）")
     void useUnknownNameSpace() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use XXX");
 
@@ -91,7 +91,7 @@ class IrErrorTextTest {
         // errorCode == 1
         assertEquals(1, result.errorCode());
         // ★ 实跑采集到的真实文案：
-        //   1) 决策 17 把 _USE API 从 .g4 删掉，期望集合由 {'API', 'SQL'} 缩到单个 'SQL'，
+        //   1) 当前语法里没有 _USE API，期望集合就是单个 'SQL'，
         //      而 ANTLR 打印单元素集合时不带花括号，于是成 "missing 'SQL'"；
         //   2) ANTLR 4.13.2 会把"凭空补出的 token"<missing 'SQL'> 挂进语法树（4.11.1 不挂），
         //      因此 visitUse 看到的 USE_SQL() 非空，IR 的 nameSpace 由 null 变成 "SQL"。
@@ -100,8 +100,8 @@ class IrErrorTextTest {
     }
 
     @Test
-    @Disabled("决策 17（_USE API 已删）叠加 ANTLR 4.13.2 与 4.11.1 的补 token 行为差异："
-            + "4.11.1 期望文案 missing {'API', 'SQL'} 且 nameSpace=null，当前语法 + 运行时达不到")
+    @Disabled("ANTLR 4.13.2 与 4.11.1 的补 token 行为差异："
+            + "4.11.1 期望文案 missing {'API', 'SQL'} 且 nameSpace=null，在当前语法与运行时下达不到")
     @DisplayName("旧版字节级契约 3 —— 保留断言备查")
     void useErrorTextReferenceCase() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use XXX");

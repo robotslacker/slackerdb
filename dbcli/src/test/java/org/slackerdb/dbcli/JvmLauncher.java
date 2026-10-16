@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 测试用的"起一个真实子 JVM"小工具（跨进程会合与 {@code mode=process} 的用例需要**真进程**）。
+ * 测试用的"起一个真实子 JVM"小工具（跨进程会合与 {@code mode=process} 的测试需要**真进程**）。
  *
  * <p>只做两件事：拼出 {@code java -cp <当前 classpath> <主类> <参数…>}，以及"等它结束并收拢输出"。
  * classpath 直接沿用当前 JVM 的（surefire 下是一个带 {@code Class-Path} 清单的引导 jar，

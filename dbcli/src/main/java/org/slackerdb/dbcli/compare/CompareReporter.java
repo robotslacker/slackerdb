@@ -40,7 +40,7 @@ import java.util.Map;
  * "比对完成到出报告之间文件被改写"导致报告与比对不一致的问题。需要脱离比对结果构造时用
  * {@link #CompareReporter(CompareResult, List)}。
  *
- * <h2>三处设计取舍（决策 20：语义正确 + 可解释）</h2>
+ * <h2>三处设计取舍（语义正确 + 可解释）</h2>
  * <ol>
  *   <li><b>替换块内的行序</b>：内核以参考侧为左，替换块内会先给 {@code '+'}（{@code DELETE}）
  *       再给 {@code '-'}（{@code INSERT}）；而 {@code .dif} 的形态要求**先 {@code '-'} 后 {@code '+'}**

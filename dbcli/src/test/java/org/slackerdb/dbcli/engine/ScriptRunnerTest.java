@@ -360,7 +360,7 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_SPOOL OFF 按用户本意停止 spool（§7.2.1 决策 2），不再生成名为 off 的文件")
+    @DisplayName("_SPOOL OFF 按用户本意停止 spool，不生成名为 off 的文件")
     void spoolOffStopsSpooling() throws Exception {
         int code = harness.run("_spool spool.txt\n"
                 + "_echo t\nhello\necho off\n"

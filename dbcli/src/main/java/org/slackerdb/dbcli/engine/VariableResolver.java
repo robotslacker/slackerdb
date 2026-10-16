@@ -14,7 +14,7 @@ import java.util.regex.PatternSyntaxException;
 /**
  * 变量替换层：{@code {{name}}} 与 {@code ${name}} 的解析与替换。
  *
- * <h2>来源与优先级（先命中先用；本阶段的取舍见类注释末尾）</h2>
+ * <h2>来源与优先级（先命中先用；取舍见类注释末尾）</h2>
  * <ol>
  *   <li>脚本内变量：{@code _SET @名称 值}（引擎扩展，见下）；</li>
  *   <li>{@code --var NAME=VALUE}（可重复）；</li>
@@ -29,7 +29,7 @@ import java.util.regex.PatternSyntaxException;
  *   <li><b>未知名字保持原样</b>（不替换成空串）：脚本里写的 {@code {{没定义}}} 一眼能看见，
  *       而不是"悄悄变成空"；</li>
  *   <li><b>非法写法报可读错误</b>：{@code {{a+b}}}、{@code {{f(x)}}}、{@code {{}}} 这类不是
- *       "普通变量名"的替换目标一律抛 {@link VariableExpressionException}（决策 3：不引入表达式引擎，
+ *       "普通变量名"的替换目标一律抛 {@link VariableExpressionException}（不引入表达式引擎，
  *       也不静默算别的结果）；</li>
  *   <li>替换是**单遍**的：替换结果不再被本层重新扫描（否则值里出现 {@code {{x}}} 会自我递归）。</li>
  * </ul>
@@ -44,11 +44,10 @@ import java.util.regex.PatternSyntaxException;
  * 只要有一次把文本改掉了就算命中。替换按规则声明顺序**反复应用至稳定**（上限 {@value #MAX_MAP_PASSES} 遍，
  * 防止规则互相放大导致死循环）。
  *
- * <h2>与设计文档 §3.4.1 的一处差异（需要拍板）</h2>
- * <p>§3.4.1 列的来源顺序是"map 规则 → 环境变量 → {@code --var} → {@code ARGVn}"，而本阶段按
- * 任务书实现为"{@code --var}/{@code ARGVn} 优先于 map 与环境变量"（即命令行显式给定的值最硬）。
- * 两种顺序在"同一个名字既给了 {@code --var} 又能被 map 规则命中"时才有差别；本实现选了
- * "命令行 > ARGV > map > 环境变量"，并对脚本内变量（{@code _SET @x v}）额外加成最高优先级。</p>
+ * <h2>优先级</h2>
+ * <p>命令行显式给定的值最硬，顺序是"脚本内变量（{@code _SET @x v}）> {@code --var} >
+ * {@code ARGVn} > map 规则 > 环境变量"。顺序只在"同一个名字既给了 {@code --var} 又能被
+ * map 规则命中"时才看得出差别。</p>
  */
 public final class VariableResolver {
 
@@ -226,7 +225,7 @@ public final class VariableResolver {
     private String valueOf(String token, String name) {
         if (name.isEmpty()) {
             throw new VariableExpressionException("Empty variable name in [" + token
-                    + "]: write a plain variable name such as {{name}} (decision 3).");
+                    + "]: write a plain variable name such as {{name}}.");
         }
         if (!PLAIN_NAME.matcher(name).matches()) {
             // ${ENV(NAME)} 是**显式**的环境变量写法：replaceEnvForm 已经处理过命中的情况，
@@ -235,7 +234,7 @@ public final class VariableResolver {
                 return null;
             }
             throw new VariableExpressionException("Unsupported variable expression [" + token
-                    + "]: only a plain variable name such as {{name}} is supported (decision 3).");
+                    + "]: only a plain variable name such as {{name}} is supported.");
         }
         String value = scriptVariables.get(name);
         if (value != null) {

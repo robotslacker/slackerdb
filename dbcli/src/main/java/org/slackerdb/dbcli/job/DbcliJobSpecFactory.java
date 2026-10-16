@@ -33,22 +33,21 @@ import java.util.Map;
  *       <td>{@code ${k}} / {@code {{k}}}（{@code _SET @k} 也能改）</td></tr>
  * </table>
  *
- * <h2>参数名大小写不敏感（本次改造）</h2>
+ * <h2>参数名大小写不敏感</h2>
  * <p>上面这张表里的**参数名一律大小写不敏感**：{@code SCRIPT=} / {@code Script=} / {@code script=}
  * 是同一个参数，{@code MODE=process} 与 {@code Mode=Process} 同样生效，{@code TIMEOUT=30} 也是。
  * 这与"命令关键字一律大小写不敏感"是同一条纪律。</p>
  *
- * <p><b>因此带来一处行为变化，必须记住</b>：参数名**不再能当同名变量用**。以前 {@code MODE=process}
- * 只是一个普通脚本变量（子脚本里 {@code ${MODE}} 取得 {@code process}），现在它被当成编排参数吃掉，
+ * <p><b>因此参数名不能当同名变量用</b>：{@code MODE=process} 会被当成编排参数吃掉，
  * 既不会出现在 {@link JobSpec#variables()} 里，子脚本也看不到 {@code ${MODE}}。要一个同名变量，
- * 换一个不被占用的变量名即可（{@code JobSpec.variables()} 里剩下的键仍是**区分大小写**的，
+ * 换一个不被占用的变量名即可（{@link JobSpec#variables()} 里的键**区分大小写**，
  * {@code MyMode=x} 与 {@code mymode=y} 是两个不同的变量）。</p>
  *
  * <p>同名参数给了两种写法时**以第一次出现的写法为准**（{@code LOGON=a logon=b} → {@code a}）：
  * 参数本身是"一个名字一个取值"，重复给出属于脚本笔误，先出现的那份最接近写作者的意图。</p>
  *
- * <p>运行选项**不**同时变成变量：与旧的命令行模型一致（那时它们走 {@code --logon} 一类选项，
- * 不产生 {@code --var}）。{@code mode}/{@code timeout} 同理：它们是"父进程怎么管这个作业"，
+ * <p>运行选项**不**同时变成变量：它们走 {@code --logon} 一类参数，不产生 {@code --var}。
+ * {@code mode}/{@code timeout} 同理：它们是"父进程怎么管这个作业"，
  * 既不是子脚本的变量，也不会出现在子进程的命令行上（见 {@code SelfJobProcessLauncher}）。</p>
  */
 public final class DbcliJobSpecFactory implements JobSpecFactory {

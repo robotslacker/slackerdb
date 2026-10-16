@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code _ASSERT} 固定形态求值器的契约测试（M0 第 6 步）。
+ * {@code _ASSERT} 固定形态求值器的契约测试。
  *
  * <p>三类来源必须对齐：</p>
  * <ol>

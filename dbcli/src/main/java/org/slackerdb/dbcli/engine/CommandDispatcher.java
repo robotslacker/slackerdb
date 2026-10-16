@@ -24,7 +24,7 @@ import java.util.Set;
  * {@code _JOB} / {@code _SSH}）收在一条路上。
  *
  * <p>为什么不直接把它们写在 {@link ScriptRunner} 里：这三组命令的产物形状完全一样
- * （{@link CommandOutcome} 三态，见 docs/dbcli-design.md §4.6），输出纪律（状态行 → stdout、
+ * （{@link CommandOutcome} 三态），输出纪律（状态行 → stdout、
  * 结果集 → 表格、错误 → stderr 并计错误数）是**引擎级**的统一规则。集中到本类之后，
  * {@code ScriptRunner} 只认识 {@code List<CommandOutcome>}，不必知道每条命令是谁实现的。</p>
  *

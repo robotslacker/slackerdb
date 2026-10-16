@@ -51,7 +51,7 @@ public record JobSpec(String name, String script, Map<String, String> variables,
     /**
      * 运行时限（**秒**，允许小数）；{@code null} 表示不限时。
      *
-     * <p>语义在两种模式下有区别，见 {@code docs/dbcli-design.md} §3.6.8：进程模式是**硬超时**
+     * <p>语义在两种模式下有区别：进程模式是**硬超时**
      * （到点杀整棵进程树），线程模式只能**协作式**（到点请求停止 + 中断线程）。</p>
      */
     public Double timeoutSeconds() {

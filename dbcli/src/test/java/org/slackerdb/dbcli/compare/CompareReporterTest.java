@@ -19,10 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link CompareReporter} 的契约测试（M2）。
+ * {@link CompareReporter} 的契约测试。
  *
- * <p>断言用的是 {@code docs/dbcli-compare-spec.md} 的样例（§6.2 的 console rows、§6.3 的 {@code .dif}
- * 字节）；默认选项（忽略大小写 + 剥离首尾空白）下：</p>
+ * <p>断言用真实的比对样例（console 差异表与 {@code .dif} 字节）；默认选项（忽略大小写 + 剥离首尾空白）下：</p>
  * <pre>
  *   work = Hello/ChinA/Russia/America   （targetFile，_COMPARE 的第 1 个参数）
  *   ref  = Hello/China/America/France   （referenceFile，第 2 个参数）
@@ -124,7 +123,7 @@ class CompareReporterTest {
         CompareReporter reporter = reporter(dir, work, ref, null);
 
         // 默认选项会剥离首尾空白后比较，但**展示**的是原文件那一行（归一化只用于"是否相等"的判定，
-        // 不就地改写原文；见 CompareReporter 类注释；依据决策 20：不复制"行列表被别名共享"的缺陷）
+        // 不就地改写原文；见 CompareReporter 类注释；行列表不做别名共享）
         assertEquals(List.of(
                 List.<Object>of("-", "    12", "", "  different  "),
                 List.<Object>of("+", "", "    12", "line 12")), reporter.console().rows());

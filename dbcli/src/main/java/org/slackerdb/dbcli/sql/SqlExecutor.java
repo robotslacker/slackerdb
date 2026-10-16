@@ -25,7 +25,7 @@ import java.util.Map;
  *       消息直接可打印。</li>
  *   <li>{@link #session(String, String)} 覆盖 {@code _SESSION} 的 5 个动作，返回
  *       {@link CommandOutcome}（状态行 / 结果集 / 错误），由引擎按同一条输出路径打印。</li>
- *   <li>状态文案一律**英文**（与 {@code compare}/{@code job}/{@code ssh} 一致，决策 14）。</li>
+ *   <li>状态文案一律**英文**（与 {@code compare}/{@code job}/{@code ssh} 一致）。</li>
  * </ul>
  */
 public interface SqlExecutor extends AutoCloseable {

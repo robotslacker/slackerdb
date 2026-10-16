@@ -15,9 +15,9 @@ import java.util.List;
  * <p>**输出格式不在这里**（见 {@code CompareReporter}）：本类只产出结构化结果，
  * 这样"算法/语义"与"格式"可以分别验证。</p>
  *
- * <h2>字符集（决策 19：只支持 UTF-8）</h2>
+ * <h2>字符集（只支持 UTF-8）</h2>
  * 一律按 **UTF-8 严格解码**；遇到非法字节报可读错误（而不是替换成 {@code ?} 后报"比对失败"）。
- * {@code workEncoding}/{@code refEncoding} 选项已被本决策取代：请求非 UTF-8 时，
+ * {@code workEncoding}/{@code refEncoding} 选项不改变这一点：请求非 UTF-8 时，
  * {@link CompareOptions#unsupportedEncodingRequested()} 会记录该编码，调用方据此给出明确错误。
  *
  * <h2>行号</h2>
@@ -45,7 +45,7 @@ public final class FileComparer {
                                         CompareOptions options, LineRules rules) throws IOException {
         if (options.unsupportedEncodingRequested() != null) {
             throw new IllegalArgumentException("dbcli only supports UTF-8, but ["
-                    + options.unsupportedEncodingRequested() + "] was requested (decision 19)");
+                    + options.unsupportedEncodingRequested() + "] was requested.");
         }
 
         List<String> rawReference = TextNormalizer.splitLines(readUtf8(referenceFile));
@@ -130,7 +130,7 @@ public final class FileComparer {
     }
 
     /**
-     * 按 skip 规则丢行，再按 {@code igblank} 丢空行（流程见 {@code docs/dbcli-compare-spec.md} §4）。
+     * 按 skip 规则丢行，再按 {@code igblank} 丢空行。
      *
      * <p>mask 改写已在 {@link #applyMaskRules} 阶段完成（**只做一次**），这里不再重复应用。</p>
      */
@@ -159,7 +159,7 @@ public final class FileComparer {
      * {@code Files.readString(path, charset)} 走 {@code JavaLangAccess.newStringNoRepl} 的路径，
      * 对 GBK 家族会返回**错误文本**（实测 7 字节的 GBK "中文行\n" 被读成 8 个 Latin Extended-A 字符），
      * 而 {@code new String(bytes, charset)} 与显式 {@code CharsetDecoder} 都正确。
-     * 虽然决策 19 之后 dbcli 只用 UTF-8（该路径对 UTF-8 是正确的），这里仍统一走显式解码器：
+     * 虽然 dbcli 只用 UTF-8（该路径对 UTF-8 是正确的），这里仍统一走显式解码器：
      * 行为可控、语义严格（非法字节报错而不是替换），将来若真要用别的编码也不会踩这个坑。</p>
      */
     static String readUtf8(Path file) throws IOException {

@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * {@link LineSource} 的生产实现：JLine 终端上的行编辑 + 历史。
  *
- * <p>够用即可（决策 10）：上下键翻历史（{@code LineReaderBuilder} 默认挂一个内存
+ * <p>够用即可：上下键翻历史（{@code LineReaderBuilder} 默认挂一个内存
  * {@code DefaultHistory}）、行编辑与 Ctrl-C 中断；不做补全、语法高亮与 bottom toolbar。</p>
  *
  * <p><b>Ctrl-C 与 Ctrl-D</b>：JLine 分别抛 {@link UserInterruptException} 与
@@ -59,7 +59,7 @@ public final class JLineLineSource implements LineSource {
      * <p>自己建 {@code DumbTerminal}（类型 {@code dumb}）两件事都不会发生，
      * 且 {@code LineReaderImpl} 正是按 {@code getType()} 以 {@code dumb} 开头来选"逐行读取"那条路，
      * 所以这仍是**真的 JLine 取行链路**，只是显示面在 stderr、没有行编辑能力。
-     * 字符集显式给 UTF-8（dbcli 只支持 UTF-8，决策 19），不跟平台默认字符集走。</p>
+     * 字符集显式给 UTF-8（dbcli 只支持 UTF-8），不跟平台默认字符集走。</p>
      */
     public static JLineLineSource system() throws IOException {
         if (System.console() != null) {

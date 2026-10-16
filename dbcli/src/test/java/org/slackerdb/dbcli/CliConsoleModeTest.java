@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * M1 验收第 4 条："交互式与批处理行为一致"（docs/dbcli-design.md §7.2）。
+ * 交互式与批处理必须行为一致。
  *
  * <p>做法是把**同一个脚本**用两种方式跑：{@code --execute <file>} 与"把文件的每一行逐行喂给控制台"
  * （通过 {@code Cli.setLineSource} 注入预置输入行，因此不需要 TTY），然后逐字节比较：</p>

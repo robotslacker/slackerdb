@@ -16,8 +16,7 @@ import java.util.Map;
  * </pre>
  * 本类用"正向命名"表达最终语义（{@code caseSensitive} / {@code ignoreHeadTailBlank} / {@code mask}），
  * {@link #applyIr} 按键直接赋值、**不做取反**：脚本里写 {@code SET TRIM} 就是"剥离首尾空白后比较"，
- * 与字段名同义，调用方不必再记"哪个是反的"。早期那套"脚本开关与字段语义相反"的取反已废弃
- * （决策 20：判定标准是语义正确 + 可解释，而不是与外部实现逐字节一致）。
+ * 与字段名同义，调用方不必再记"哪个是反的"。
  *
  * <h2>默认值</h2>
  * <ul>
@@ -26,7 +25,7 @@ import java.util.Map;
  *   <li>{@code mask=false}、{@code ignoreBlank=false}、{@code output=[console]}、{@code algorithm=auto}</li>
  * </ul>
  *
- * <h2>字符集（决策 19）</h2>
+ * <h2>字符集</h2>
  * **dbcli 只支持 UTF-8**：不支持 GBK 等非 UTF-8 字符集。{@code _COMPARE SET WORK|REFERENCE
  * ENCODING <x>} 仍然能被解析（IR 里有 {@code workEncoding}/{@code refEncoding} 键），但请求非 UTF-8 时
  * 会被记录下来（{@link #unsupportedEncodingRequested()}），由调用方给出明确错误，

@@ -9,11 +9,11 @@ import java.nio.file.StandardOpenOption;
 
 /**
  * 语句级执行日志（{@code --logfile}）：每次运行把"引擎执行过的每一条语句"按 TSV 落一行，
- * 用于排查与回归对照。
+ * 用于排查与回归比对。
  *
  * <h2>为什么与 stdout 分离</h2>
- * <p>stdout 是要被 {@code _COMPARE} 与 golden 夹具**逐字节比对**的数据通道
- * （docs/dbcli-design.md §3.7）；把序号、状态、耗时混进去就没法比了。因此日志只写文件，
+ * <p>stdout 是要被 {@code _COMPARE} 与 golden 夹具**逐字节比对**的数据通道；
+ * 把序号、状态、耗时混进去就没法比了。因此日志只写文件，
  * stdout 仍只放数据。日志文件按 UTF-8 写出、每次运行**截断重建**（它是"本次运行"的记录）。</p>
  *
  * <h2>列定义（v1，固定列 + TSV + LF 行尾）</h2>

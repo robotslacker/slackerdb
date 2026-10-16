@@ -7,17 +7,14 @@
 #   开发树：dbcli/bin/dbcli.sh        -> 模块根 dbcli/     jar 在 target/
 # 因此脚本先切到"包根"，再按 jlib/ -> target/ 的顺序找 jar。
 #
-# 本脚本只做一件事：把所有参数**原样透传**给 dbcli（与 dbserver.sh 的 UX 一致）。
-# 后台/停止/状态是 dbcli 自己的子命令，因此这里不需要 pid/taskkill 那套 shell 逻辑：
+# 用法：本脚本把所有参数原样透传给 dbcli。后台运行、停止与查活都是 dbcli 自己的子命令：
 #
 #   bin/dbcli.sh start --execute soak.sql --daemon true --pidfile pid/dbcli.pid
 #   bin/dbcli.sh status --pidfile pid/dbcli.pid
 #   bin/dbcli.sh stop   --pidfile pid/dbcli.pid
 #
-# （也可以直接把 jar 当普通命令行工具用：dbcli --execute soak.sql …）
-#
-# 没有配置文件：dbcli 是纯命令行工具，不需要多驱动注册表之类的配置。
-# 字符集/超时/输出格式走命令行参数与脚本内的 _SET。
+# 环境变量：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java；
+# DBCLI_JAVA_OPTS 里的内容会作为 JVM 参数追加到 java 命令行。
 
 SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)
 cd "${SCRIPT_PATH}/.." || exit 1
@@ -31,6 +28,22 @@ else
     _DBCLI_JAVA=java
 fi
 
+# java 不可用时给一条可读错误（否则 exec 失败只会留下 shell 自己的一句报错）
+case "${_DBCLI_JAVA}" in
+    */*)
+        if [ ! -x "${_DBCLI_JAVA}" ]; then
+            echo "[dbcli] Cannot start java [${_DBCLI_JAVA}]. Set SLACKERDB_JAVA_HOME or JAVA_HOME to a JDK 17 or newer." 1>&2
+            exit 1
+        fi
+        ;;
+    *)
+        if ! command -v "${_DBCLI_JAVA}" >/dev/null 2>&1; then
+            echo "[dbcli] Cannot start java [${_DBCLI_JAVA}]: not found on PATH. Set SLACKERDB_JAVA_HOME or JAVA_HOME to a JDK 17 or newer." 1>&2
+            exit 1
+        fi
+        ;;
+esac
+
 # jar 名不要硬编版本号：用 glob 取第一个匹配
 JAR_FILE=""
 for f in jlib/slackerdb-dbcli-*.jar; do
@@ -52,38 +65,7 @@ if [ -z "${JAR_FILE}" ]; then
     exit 1
 fi
 
-# shellcheck disable=SC2086
-exec "${_DBCLI_JAVA}" ${DBCLI_JAVA_OPTS} -jar "${JAR_FILE}" "$@"
-
-# 选 java：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java
-if [ -n "${SLACKERDB_JAVA_HOME}" ]; then
-    _DBCLI_JAVA="${SLACKERDB_JAVA_HOME}/bin/java"
-elif [ -n "${JAVA_HOME}" ]; then
-    _DBCLI_JAVA="${JAVA_HOME}/bin/java"
-else
-    _DBCLI_JAVA=java
-fi
-
-# jar 名不要硬编版本号：用 glob 取第一个匹配
-JAR_FILE=""
-for f in jlib/slackerdb-dbcli-*.jar; do
-    if [ -f "$f" ]; then
-        JAR_FILE="$f"
-        break
-    fi
-done
-if [ -z "${JAR_FILE}" ]; then
-    for f in target/slackerdb-dbcli-*-standalone.jar; do
-        if [ -f "$f" ]; then
-            JAR_FILE="$f"
-            break
-        fi
-    done
-fi
-if [ -z "${JAR_FILE}" ]; then
-    echo "[dbcli] jar not found. Expected jlib/slackerdb-dbcli-*.jar or target/slackerdb-dbcli-*-standalone.jar" 1>&2
-    exit 1
-fi
-
+# 唯一的执行路径：exec 把当前 shell 替换成 dbcli（退出码原样传给调用方）。
+# java 与 jar 的可用性已在上面判过，因此这里不再有第二条启动路径。
 # shellcheck disable=SC2086
 exec "${_DBCLI_JAVA}" ${DBCLI_JAVA_OPTS} -jar "${JAR_FILE}" "$@"

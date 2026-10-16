@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code _JOB} 的**线程模型与同步屏障**（脚本级、hermetic）：作业脚本文本 → 真引擎 → 真作业线程。
  *
- * <p>这些用例是本次改造的核心验收：</p>
+ * <p>本类覆盖作业闸门的关键语义：</p>
  * <ul>
  *   <li>{@code _job wait TIMER:<点>} 在作业脚本里真的会**阻塞**，父脚本 {@code _job timer <点>} 放行后继续；</li>
  *   <li>反过来（父先放行、作业后等待）立即通过；</li>
@@ -279,7 +279,7 @@ class JobBarrierTest {
                     .filter(line -> line.startsWith(prefix))
                     .toList();
             List<String> expected = new ArrayList<>();
-            // 作业脚本第一行数据是 "C<job>-before"（见本用例上面构造脚本处），这里必须与它一致
+            // 作业脚本第一行数据是 "C<job>-before"（见本测试上面构造脚本处），这里必须与它一致
             expected.add(prefix + "-before");
             for (int line = 1; line <= linesPerJob; line++) {
                 expected.add(prefix + "-" + line);

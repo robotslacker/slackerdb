@@ -27,12 +27,12 @@ import java.util.regex.Pattern;
  *       这两组错误的恢复语义不同，因此不强行统一）。</li>
  * </ul>
  *
- * <p><b>范围（决策 17）</b>：只实现裁剪后仍保留的命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
+ * <p><b>范围</b>：只实现下列命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
  * LOAD(MAP/JDBCDRIVER) HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
  * SESSION} 与全部 SQL 语句。{@code _IF/_ENDIF/_LOOP/{@code {% %}}/_DATA/_MONITOR/_<PLUGIN>/
- * LOAD SCRIPT|PLUGIN/_USE API} 的语法已从 .g4 删除，因此这里没有对应 visit 方法。</p>
+ * LOAD SCRIPT|PLUGIN/_USE API} 不在语法里，因此这里没有对应 visit 方法。</p>
  *
- * <p><b>{@code _ASSERT} 按新语法实现</b>（决策 3/5/17）：两种外观
+ * <p><b>{@code _ASSERT} 的两种外观</b>：
  * {@code _ASSERT {% 取值器 比较符 字面量 %}} 与裸形态 {@code _ASSERT 取值器 比较符 字面量}，
  * IR 只负责"取出文本"，语义交给 {@code assert} 包的固定形态求值器。
  * 花括号外观的 {@code expression} 保留 {@code {%} 之后、{@code %}} 之前的那两个空格
@@ -46,7 +46,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
     /** 词法符号表。 */
     private final TokenStream tokens;
 
-    /** 默认解析空间（大写）；API 命名空间已按决策 17 放弃，此字段仅为保持既有 IR 形状而保留。 */
+    /** 默认解析空间（大写）；命名空间只有 SQL 一个取值，此字段保持既有 IR 形状。 */
     private final String defaultNameSpace;
 
     /** 解析是否正常完成。 */
@@ -330,7 +330,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
     public Object visitUse(SQLParser.UseContext ctx) {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "USE");
-        // 决策 17：_USE API 已从 .g4 删除，命名空间只剩 SQL 一个取值
+        // 命名空间只有 SQL 一个取值
         String nameSpace = ctx.USE_SQL() != null ? "SQL" : null;
         parsedObject.put("nameSpace", nameSpace);
         return apply(tail(ctx, parsedObject));
@@ -612,7 +612,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "LOAD");
 
-        // LOAD PLUGIN / LOAD SCRIPT 已按决策 17 从 .g4 删除，这里只剩 MAP 与 JDBCDRIVER
+        // 这里只有 MAP 与 JDBCDRIVER 两种形态
         if (ctx.LOAD_MAP() != null) {
             parsedObject.put("option", "MAP");
             if (!ctx.LOAD_EXPRESSION().isEmpty()) {

@@ -15,7 +15,7 @@ import java.util.List;
 /**
  * 脚本输出的**唯一**出口：脚本执行期间所有字节都从这里出去，别处不再碰 {@code System.out}/{@code System.err}。
  *
- * <h2>流分离纪律（docs/dbcli-design.md §3.7）</h2>
+ * <h2>流分离纪律</h2>
  * <ul>
  *   <li>{@link #printData(String)} → <b>stdout</b>（数据行：查询结果、{@code _ECHO} 的文本、表头边框…），
  *       同时写 spool；stdout 是要被 {@code _COMPARE} 与 golden 夹具**逐字节比对**的产物，

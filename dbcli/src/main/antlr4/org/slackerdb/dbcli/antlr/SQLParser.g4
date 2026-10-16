@@ -137,7 +137,7 @@ sql
         | CRLF
         ;
 
-// COMMIT / ROLLBACK：标准 SQL 命令行语句，必须支持（决策 18）。
+// COMMIT / ROLLBACK：标准 SQL 命令行语句，必须支持。
 // IR 形状与其它 SQL 语句同构：
 //   {name: 'COMMIT'|'ROLLBACK', statement: <关键字到终结符之前的原样文本>}
 // 终结符既接受 ';'，也接受行首 '/'（词法把 '\n/' 归为 SQL_END 类型）。

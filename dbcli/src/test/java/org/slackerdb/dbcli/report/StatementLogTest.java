@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code --logfile} 的格式契约测试：列数/列序固定、单行化转义、截断、耗时列可关。
  *
- * <p>格式一旦被下游（排查、回归对照、脚本）依赖就不能随便改，因此这里逐字节断言。</p>
+ * <p>格式一旦被下游（排查、回归比对、脚本）依赖就不能随便改，因此这里逐字节断言。</p>
  */
 class StatementLogTest {
 

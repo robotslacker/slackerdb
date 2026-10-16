@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 差分算法测试（M2）。
+ * 差分算法测试。
  *
  * <p>Myers 的轨迹回溯很容易写错，所以这里的重点不是"某几个样例"，而是**性质校验 + 模糊测试**：</p>
  * <ol>

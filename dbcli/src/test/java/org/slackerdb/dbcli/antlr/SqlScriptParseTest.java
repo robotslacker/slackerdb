@@ -17,13 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * M0 第 2 步的出口验证：**用本仓的 .g4 生成的 Java 解析器，能吃下真实脚本**。
+ * 出口验证：**用本仓的 .g4 生成的 Java 解析器，能吃下真实脚本**。
  *
- * <p>夹具取自既有的真实脚本用例，逐字节放进 {@code src/test/resources/scripts/}，因此这里验证的
- * 不是"我编的例子能过"，而是"既有的真实脚本能过"。</p>
+ * <p>夹具是既有的真实脚本，逐字节放在 {@code src/test/resources/scripts/}，因此这里验证的
+ * 不是"临时编的例子能过"，而是"真实脚本能过"。</p>
  *
- * <p>另外验证一条关键的等价性结论：本次用 ANTLR 4.13.2 生成的 token 表与 ANTLR 4.11.1 生成的
- * **逐位相同** —— 这是"语法前端零风险"的依据。</p>
+ * <p>另外验证一条等价性结论：ANTLR 4.13.2 与 4.11.1 生成的 token 表**逐位相同**。</p>
  */
 class SqlScriptParseTest {
 

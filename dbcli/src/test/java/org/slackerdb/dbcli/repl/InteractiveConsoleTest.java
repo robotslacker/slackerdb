@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 因此这里验证的是控制台本身的行为：提示符与续行提示、EOF/Ctrl-C/Ctrl-D 的处理、
  * {@code _EXIT} 的退出码、横幅只走 stderr（stdout 只放数据）。</p>
  *
- * <p>"控制台与批处理产出相同 stdout / {@code --logfile}"这条验收标准在
+ * <p>"控制台与批处理产出相同 stdout / {@code --logfile}"这条要求在
  * {@code CliConsoleModeTest} 里从命令行一侧验证（那里两种跑法用同一套参数）。</p>
  */
 class InteractiveConsoleTest {

@@ -17,7 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * {@link SqlExecutor} 的 JDBC 实现：**只用项目自带的驱动**（决策 1/2）。
+ * {@link SqlExecutor} 的 JDBC 实现：**只用项目自带的驱动**。
  *
  * <h2>IR → JDBC URL（本类唯一的"拼串"逻辑，已单测）</h2>
  * <pre>
@@ -40,7 +40,7 @@ import java.util.Map;
  * <ul>
  *   <li>当前会话名默认 {@code NONAME}；{@code _CONNECT} 把新连接登记在当前名字下；</li>
  *   <li>{@code SAVE <名>}：把**当前连接**再挂一个名字（不复制连接）；</li>
- *   <li>{@code RESTORE <名>}：切换当前名字；名字不存在**立刻报错**（决策 20：拼错当场暴露）。
+ *   <li>{@code RESTORE <名>}：切换当前名字；名字不存在**立刻报错**（拼错当场暴露）。
  *       若该名字是 {@code SAVEURL} 存下的（只有 URL 没有活连接），则按 URL 重新连一条；</li>
  *   <li>{@code SAVEURL <名>}：只记下当前连接的 URL，不持有连接；</li>
  *   <li>{@code RELEASE <名>}：删掉这个名字；没有任何名字再引用该连接时才真正关闭它；</li>
@@ -56,10 +56,10 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /** 默认当前会话名（与 SSH 会话注册表的 {@code NONAME} 对齐）。 */
     public static final String DEFAULT_SESSION_NAME = "NONAME";
 
-    /** 唯一被支持的驱动类（决策 1/2：项目自带驱动，不内置任何第三方驱动）。 */
+    /** 唯一被支持的驱动类（项目自带驱动，不内置任何第三方驱动）。 */
     public static final String BUNDLED_DRIVER_CLASS = "org.slackerdb.jdbc.Driver";
 
-    /** 唯一被支持的驱动 schema（决策 2）。 */
+    /** 唯一被支持的驱动 schema。 */
     private static final String SUPPORTED_SCHEMA = "slackerdb";
 
     /** 一个命名会话：{@code url} 一定有（{@code SAVEURL} 就靠它），{@code connection} 可能为 null。 */
@@ -360,7 +360,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         String schema = text(ir.get("driverSchema"));
         if (schema != null && !schema.isBlank() && !SUPPORTED_SCHEMA.equalsIgnoreCase(schema)) {
             throw new SqlExecutorException("Unsupported JDBC driver schema [" + schema
-                    + "]: dbcli only speaks [jdbc:slackerdb:] (decision 1).");
+                    + "]: dbcli only speaks [jdbc:slackerdb:].");
         }
         String url;
         String localService = text(ir.get("localService"));

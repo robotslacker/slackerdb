@@ -19,14 +19,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link CompareCommandDispatcher} 的契约测试（M2）：七个 action、选项/规则的累积状态、
+ * {@link CompareCommandDispatcher} 的契约测试：七个 action、选项/规则的累积状态、
  * 四类错误文案与非 UTF-8 编码拒绝。
  *
  * <p>IR 形状照 {@code SqlIrVisitor.visitCompare} 的产出手写（{@code action}" + " {@code compareOptions}/
  * {@code source}/{@code target}/{@code targetFile}/{@code referenceFile}），不依赖 ANTLR。</p>
  *
  * <p><b>四类错误文案</b>：{@code ERROR: File <f> does not exist!}、{@code Unknown compare algorithm [ZZZ]}、
- * {@code unknown compare option [bogus]} 在下面各有用例；第四类
+ * {@code unknown compare option [bogus]} 在下面各有测试；第四类
  * {@code Missed line number. Bad compare result. [<row>]} 由 {@link CompareReporter#reassemble} 抛出
  * （本进程自己组装报告行，IR 层面无法喂进畸形行），其逐字断言在
  * {@code CompareReporterTest#malformedReportLine}，分派器只负责把它转成 {@link CommandOutcome.Error}。</p>
@@ -131,7 +131,7 @@ class CompareCommandDispatcherTest {
         dispatcher.execute(ir("action", "noskip", "source", "cc*dd"));
         assertEquals(0, dispatcher.rules().skipRuleCount());
 
-        // 决策 20：MASKLINE 的语义就是"把 source 匹配到的内容换成 target"，分派器会把
+        // MASKLINE 的语义就是"把 source 匹配到的内容换成 target"，分派器会把
         // source/target 的引号剥掉（期望值里就没有引号了）
         dispatcher.execute(ir("action", "mask", "source", "\"ee ff\"", "target", "\"hh kk\""));
         dispatcher.execute(ir("action", "mask", "source", "\"ee ff\"", "target", "\"zz zz\""));
@@ -145,7 +145,7 @@ class CompareCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("非法正则：给出可读错误（不静默判为不匹配；决策 20）")
+    @DisplayName("非法正则：给出可读错误（不静默判为不匹配）")
     void invalidPatternIsReported(@TempDir Path dir) {
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
         assertEquals("invalid pattern [[]: Unclosed character class",
@@ -153,7 +153,7 @@ class CompareCommandDispatcherTest {
         assertEquals(0, dispatcher.rules().skipRuleCount(), "非法规则不入集合");
     }
 
-    // ------------------------------------------------------------------ SET 打印（契约 docs/dbcli-compare-spec.md §6.1）
+    // ------------------------------------------------------------------ SET 打印（固定行序）
 
     @Test
     @DisplayName("SET 无参：打印当前设置 + Skiplines/Masklines 三张表（标题用 Status 行表示）")
@@ -164,11 +164,11 @@ class CompareCommandDispatcherTest {
         assertEquals("Current compare settings:", ((CommandOutcome.Status) settings.get(0)).text());
         CommandOutcome.Table options = (CommandOutcome.Table) settings.get(1);
         assertEquals(List.of("Option", "Current value", "Default value"), options.headers());
-        // 与规范 §6.1 的样例有两处刻意不同，依据如下（决策 20：语义正确 + 可解释）：
+        // 与规范 §6.1 的样例有两处刻意不同（判定标准是语义正确 + 可解释）：
         //   output 行恒为列表形态：本实现的 CompareOptions 把 output 统一建模成 list，
         //   故默认值是 ['console'] 而不是 console（不复制"初值是字符串、SET 之后变列表"的类型不稳定）。
-        //   algorithm 行是 auto/auto，与规范样例的 auto/AUTO 只差大小写：本实现没有
-        //   COMPARE_DEFAULT_METHOD 这个配置项——决策 16 不做配置文件——默认值就是 auto。
+        //   algorithm 行是 auto/auto，与规范样例的 auto/AUTO 只差大小写：dbcli 没有配置文件，
+        //   没有 COMPARE_DEFAULT_METHOD 这个配置项，默认值就是 auto。
         //   trim 行是 True/True：默认剥离首尾空白，开关名与字段名同义。
         assertEquals(List.of(
                 List.<Object>of("algorithm", "auto", "auto"),
@@ -194,7 +194,7 @@ class CompareCommandDispatcherTest {
         assertEquals(List.of(List.<Object>of("cc*dd")), ((CommandOutcome.Table) full.get(3)).rows());
         assertEquals(List.of("SkipPattern"), ((CommandOutcome.Table) full.get(3)).headers());
         assertEquals("Masklines:", ((CommandOutcome.Status) full.get(4)).text());
-        // 决策 20：引号已在登记时剥掉（MASKLINE 的 source/target 就是去引号后的正则）
+        // 引号已在登记时剥掉（MASKLINE 的 source/target 就是去引号后的正则）
         assertEquals(List.<Object>of("ee ff", "hh kk"), ((CommandOutcome.Table) full.get(5)).rows().get(0));
     }
 
@@ -337,10 +337,10 @@ class CompareCommandDispatcherTest {
         }
     }
 
-    // ------------------------------------------------------------------ 决策 19
+    // ------------------------------------------------------------------ 字符集
 
     @Test
-    @DisplayName("决策 19：非 UTF-8 编码在 set 与 compare 两处都被明确拒绝，改回 UTF-8 能恢复")
+    @DisplayName("非 UTF-8 编码在 set 与 compare 两处都被明确拒绝，改回 UTF-8 能恢复")
     void nonUtf8EncodingRejected(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", REF);
@@ -349,16 +349,16 @@ class CompareCommandDispatcherTest {
         List<CommandOutcome> outcomes = dispatcher.execute(
                 ir("action", "set", "compareOptions", ir("workEncoding", "GBK")));
         assertEquals(new CommandOutcome.Error("dbcli only supports UTF-8, but compare option [workEncoding] = [GBK]"
-                + " was requested (decision 19)."), outcomes.get(0));
+                + " was requested."), outcomes.get(0));
         assertEquals(new CommandOutcome.Status(null), outcomes.get(1), "报错之后仍然输出空结果");
         assertEquals("dbcli only supports UTF-8, but compare option [workEncoding] = [GBK]"
-                + " was requested (decision 19).", firstError(dispatcher.execute(compareIr())),
+                + " was requested.", firstError(dispatcher.execute(compareIr())),
                 "累计状态里的非 UTF-8 在 compare 时同样拒绝（不会按 UTF-8 读成乱码还报成功）");
 
         // 本行一次性指定也一样（先 reset 清掉累计的 GBK，才能单独验 refEncoding）
         dispatcher.execute(ir("action", "reset"));
         assertEquals("dbcli only supports UTF-8, but compare option [refEncoding] = [gb18030]"
-                + " was requested (decision 19).", firstError(dispatcher.execute(
+                + " was requested.", firstError(dispatcher.execute(
                 ir("action", "compare", "targetFile", "work.txt", "referenceFile", "ref.txt",
                         "compareOptions", ir("refEncoding", "gb18030")))));
 

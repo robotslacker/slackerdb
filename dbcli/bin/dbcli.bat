@@ -4,20 +4,23 @@ setlocal
 REM dbcli launcher (Windows)
 REM
 REM IMPORTANT: keep this file pure ASCII.
-REM cmd.exe reads a .bat using the OEM code page (936 on a Chinese Windows), so UTF-8 Chinese
-REM comments here get mangled and can corrupt command parsing. The .sh sibling may use Chinese.
-REM (dbserver.bat / dbproxy.bat in this repo follow the same rule: 0 non-ASCII bytes.)
+REM cmd.exe reads a .bat using the OEM code page, so non-ASCII comments here can be mangled
+REM and corrupt command parsing.
 REM
 REM Layout:
 REM   distribution: <dist>\bin\dbcli.bat  -> root <dist>\    jar in jlib\
 REM   source tree:  dbcli\bin\dbcli.bat   -> root dbcli\     jar in target\
 REM So the script first moves to the "package root", then looks for the jar in jlib\ then target\.
 REM
-REM There is no configuration file: dbcli is a pure command line tool and does not need one.
-REM Charset/timeout/output options are command line flags and _SET.
+REM Usage: this launcher forwards every argument to dbcli. Background runs, stopping and
+REM status are dbcli subcommands:
 REM
-REM This launcher only forwards every argument to dbcli (same UX as dbserver.bat).
-REM The background form is a dbcli subcommand, so no pid/taskkill logic is needed here:
+REM   bin\dbcli.bat start  --execute soak.sql --daemon true --pidfile pid\dbcli.pid
+REM   bin\dbcli.bat status --pidfile pid\dbcli.pid
+REM   bin\dbcli.bat stop   --pidfile pid\dbcli.pid
+REM
+REM Environment: SLACKERDB_JAVA_HOME -> JAVA_HOME -> java on PATH;
+REM DBCLI_JAVA_OPTS is passed to java as extra JVM options.
 REM
 REM   bin\dbcli.bat start  --execute soak.sql --daemon true --pidfile pid\dbcli.pid
 REM   bin\dbcli.bat status --pidfile pid\dbcli.pid
@@ -35,7 +38,7 @@ if not "%SLACKERDB_JAVA_HOME%"=="" (
     set "_DBCLI_JAVA=java"
 )
 
-REM Never hard-code the version in the jar name (lesson from dbserver.bat:19): use a glob.
+REM The jar name is matched with a glob, so the version never has to be written here.
 set "JAR_FILE="
 for %%f in (jlib\slackerdb-dbcli-*.jar) do set "JAR_FILE=%%f"
 if not defined JAR_FILE (

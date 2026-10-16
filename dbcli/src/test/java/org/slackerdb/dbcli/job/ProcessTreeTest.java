@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>为什么值得单独测：Windows 上 {@code Process.destroy()} 只杀直接子进程（{@code cmd.exe}），
  * 命令真正的进程会变成**孤儿继续运行**，还攥住"以脚本工作目录为当前目录"的句柄，
- * 导致目录删不掉、资源泄漏（实测踩过，见 {@code docs/dbcli-design.md} §5 第 18 条）。</p>
+ * 导致目录删不掉、资源泄漏。</p>
  *
  * <p>做法是跨平台可判定的：先起一个"必然带后代"的 shell 命令，记下它当时的所有后代 pid，
  * 销毁它，然后断言**这些后代一个都不剩**。</p>

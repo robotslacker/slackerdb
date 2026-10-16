@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * 表格渲染与状态行的**字节级契约测试**（M0 第 5 步）。
+ * 表格渲染与状态行的**字节级契约测试**。
  *
  * <p>期望值取自既有 golden 夹具的原文（逐字节，不是"按我的理解写的"）：</p>
  * <ul>
@@ -20,8 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * </ul>
  *
  * <p>注意：这些期望值只锁定**格式**。端到端跑 SlackerDB 时列名大小写等会与夹具来源库不同
- * （夹具的 {@code ID} vs SlackerDB 的 {@code id}），所以旧夹具不能当端到端字节级期望值直接复用，
- * 详见 docs/dbcli-design.md §7.1.2 第 5 步的结论。</p>
+ * （夹具的 {@code ID} vs SlackerDB 的 {@code id}），所以旧夹具不能当端到端字节级期望值直接复用。</p>
  */
 class SqlTableRendererTest {
 

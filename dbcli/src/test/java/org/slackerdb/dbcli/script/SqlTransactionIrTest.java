@@ -9,7 +9,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * COMMIT / ROLLBACK 的 IR 契约（**决策 18：dbcli 新增契约**）。
+ * COMMIT / ROLLBACK 的 IR 契约（**dbcli 自己的契约**）。
  *
  * <p>为什么单独一个测试类：{@code SQL_COMMIT}/{@code SQL_ROLLBACK} 只有词法 token、
  * <b>没有对应语法规则</b>（{@code COMMIT;} 同样解析失败），这两条不在 {@link SqlIrContractTest}

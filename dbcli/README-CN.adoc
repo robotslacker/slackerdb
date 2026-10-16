@@ -5,10 +5,6 @@
 :doctype: book
 
 // 本文件与英文版 dbcli/README.adoc 结构一一对应，改一处请同时改另一处。
-// 进度说明：M0/M1/M2/M3 的计划项均已实现并有测试覆盖，随后的收尾项（`--daemon`、SFTP 错误面、
-// `_JOB` 改为同 JVM 线程、`mode=process` 与跨进程会合、`_JOB` 的大小写不敏感、`--interactive`）
-// 也已完成；控制台主循环/续行/错误不退出/EOF/流分离由真进程用例自动验证，
-// 只剩需要**真终端**才有意义的人工项（方向键与历史、Ctrl-C 原始模式、终端尺寸变化）。
 
 == 1. 这是什么
 
@@ -16,12 +12,23 @@
 （断言、文件比对、并发作业与同步屏障、SSH/SFTP 编排）。它是**纯 Java** 实现，随 SlackerDB 主发行包一起分发，
 不需要额外安装脚本语言运行环境。
 
+它能做什么：
+
+* 交互式控制台与批处理脚本执行器走**同一条执行路径**：同一个脚本用 `--execute` 跑和逐行敲进控制台，
+  行为一致；
+* SQL 语句（`create / insert / update / delete / select / drop / replace / declare / begin / procedure`，
+  以及 `commit` / `rollback`）；
+* 以 `_` 开头的脚本命令：连接与命名会话、变量与映射规则、断言、文件比对、spool 文件、子脚本、
+  本地系统命令、并发作业与定时点屏障、SSH 与 SFTP；
+* 本次运行 stdout 的 golden 比对（`--reference`）、语句级执行日志（`--logfile`）、
+  把脚本放到后台跑（`start` / `status` / `stop`）。
+
 == 2. 运行环境
 
-* JDK 17 或更高（构建用 JDK 21 验证过）
+* JDK 17 或更高（用 JDK 21 构建并验证）
 * 一个可连的 SlackerDB 实例（同机或远程）
-* 发行包里的 `bin/dbcli.bat`（Windows）或 `bin/dbcli.sh`（Linux/macOS）；脚本按
-  `SLACKERDB_JAVA_HOME` → `JAVA_HOME` → `PATH` 的顺序找 Java
+* 发行包里的启动脚本：`bin/dbcli.bat`（Windows）或 `bin/dbcli.sh`（Linux/macOS）；
+  它按 `SLACKERDB_JAVA_HOME` -> `JAVA_HOME` -> `PATH` 的顺序找 Java
 
 == 3. 安装与启动
 
@@ -29,7 +36,7 @@
 
 ----
 jlib/slackerdb-dbcli-<版本>-standalone.jar   主程序（已含全部依赖）
-bin/dbcli.bat | dbcli.sh                     启动脚本
+bin/dbcli.bat | bin/dbcli.sh                 启动脚本（Windows | Linux/macOS）
 doc/dbcli/README*.adoc | README*.pdf         本手册（中英双语）
 ----
 
@@ -37,30 +44,30 @@ doc/dbcli/README*.adoc | README*.pdf         本手册（中英双语）
 
 [source,bash]
 ----
-dbcli                          # 无参数且 stdin 是终端时进入交互式控制台
-dbcli --nologo                 # 进入控制台时不打印启动横幅
-dbcli --interactive            # 强制进入控制台（stdin 不是终端也进）
-type cmds.txt | dbcli --interactive   # 用管道喂控制台输入（不需要 TTY）
-dbcli --execute script.sql     # 执行脚本后退出
+dbcli                                  # 无参数：进控制台、把 stdin 当脚本、或打印用法帮助
+dbcli --nologo                         # 进入控制台时不打印启动横幅
+dbcli --interactive                    # 强制进入控制台（stdin 不是终端也进）
+type cmds.txt | dbcli --interactive    # 用管道喂控制台输入（不需要 TTY）
+type script.sql | dbcli                # stdin 不是终端：把它当脚本执行
+dbcli --execute script.sql             # 执行脚本后退出
 dbcli --execute script.sql --logfile run.log --reference golden.ref
-dbcli --help                   # 列出全部参数（不含版本信息）
-dbcli --version                # 版本信息（唯一入口）：细粒度版本 + Build Time
+dbcli --help                           # 列出全部参数（不含版本信息）
+dbcli --version                        # 版本信息（唯一打印它的地方）
 ----
+
+无参数时的行为：
+
+* **stdin 是交互式终端** -> 进入交互式控制台；
+* **stdin 不是终端且有内容** -> 把内容当脚本执行，和交给 `--execute` 完全一样；
+* **stdin 不是终端且没有内容** -> 打印用法帮助，退出码 0。
 
 [NOTE]
 ====
 `--interactive` 是**强制**进交互式控制台：它忽略 `System.console()` 的判定，也**不**把 stdin 当脚本读，
-管道里的字节就是控制台输入。因此 `type cmds.txt | dbcli --interactive` 能在**没有 TTY** 的环境
-（CI、IDE 控制台、`mintty`/Git Bash、重定向）里真跑一遍控制台主循环。没有真终端时 JLine 退化成 dumb 终端：
-逐行输入可用，方向键历史与行内编辑不可用。提示符与横幅一律走 **stderr**，所以
-`dbcli --interactive > out.txt` 时 `out.txt` 里只有数据。`--interactive` 不能与 `--execute` 同时用
-（参数错误，退出码 2）。不加 `--interactive` 的 `type cmds.txt | dbcli` 仍然把 stdin 当**脚本**读。
-====
-
-[NOTE]
-====
-`dbcli --reference <文件>` 会把这次运行的 stdout 与参考文件（golden）比一遍，并在参考文件旁边写
-`.suc` / `.dif` / `.rpt` 三份产物；不一致时退出码为 1（逐字节语义见设计文档）。
+管道里的字节就是控制台输入。没有真终端时 JLine 退化成 dumb 终端：逐行输入可用，方向键历史与行内编辑不可用。
+提示符与横幅一律走 **stderr**，所以 `dbcli --interactive > out.txt` 时 `out.txt` 里只有数据。
+`--interactive` 不能与 `--execute` 同时用（参数错误，退出码 2）。
+要显式"从 stdin 读脚本"，用 `--execute -`。
 ====
 
 === 3.1 把脚本放到后台跑（`start` / `status` / `stop`）
@@ -75,17 +82,16 @@ dbcli stop   --pidfile pid/dbcli.pid                                    # 停掉
 * `--daemon true|false`（裸写 `--daemon` 等价 `true`）**只**由 `start` 子命令接受，并且必须同时给出
   要跑的脚本（`--execute <文件>` 或 stdin 管道）**和** `--pidfile` —— 后台进程必须能被找到；
   控制台形态不能转后台。
-* `start` 打印的 pid 取自**后台副本自己写的 pidfile**（不是 `cmd start`/`nohup` 那个中间 shell 的
-  pid），因此它正是可以交给 `stop` 的 pid。
+* `start` 打印的 pid 取自**后台副本自己写的 pidfile**，因此它正是可以交给 `stop` 的 pid。
 * **执行脚本的那个进程**把自己的 pid 写进 pidfile，所以前台跑 `start --pidfile <p>` 同样会写；
   这次运行结束时会尽力删掉它（被强杀的进程没机会清理，由 `stop` 负责删）。
 * `status` / `stop` 只读文件：pid 活着 = 在跑；文件里的 pid 不是活的 → 提示
   `Daemon is not running (stale pid file [...]).`
 * `--pidfile` 的相对路径按**进程当前目录**解析，**不跟** `--execute` 走（与脚本内相对路径的规则不同）。
 * `bin/dbcli.sh` 与 `bin\dbcli.bat` 只透传参数（启动脚本里没有 pid 处理逻辑），因此上面三条命令
-  也可以写成 `bin/dbcli.sh start …`。
+  也可以写成 `bin/dbcli.sh start ...`。
 * 脚本来自 stdin 管道时，父进程会把它落成系统临时目录里的一个临时脚本（`dbcli-daemon-*.sql`）并让
-  后台副本去跑它（管道只能被读一次）；副本跑完会删掉这个文件（被强杀的副本没有机会清理）。
+  后台副本去跑它（管道只能被读一次）；副本跑完会删掉这个文件。
 
 |===
 | 文案（未标注 stderr 的都走 stdout） | 含义 / 退出码
@@ -104,30 +110,27 @@ dbcli stop   --pidfile pid/dbcli.pid                                    # 停掉
 
 [NOTE]
 ====
-Linux/macOS 上后台副本的 stdout/stderr 会被丢掉（`nohup … >/dev/null 2>&1`）；Windows 上它们留在启动它的
-那个控制台里。两种情况都建议加 `--logfile`，这样后台跑了什么才有据可查。
+Linux/macOS 上后台副本的 stdout/stderr 会被丢掉；Windows 上它们留在启动它的那个控制台里。
+两种情况都建议加 `--logfile`，这样后台跑了什么才有据可查。
 ====
 
-=== 3.2 版本信息与三个打印口径
+=== 3.2 版本信息与控制台横幅
 
-版本信息是**构建期生成**的（源码树里没有可手工编辑的版本文件），只有 `--version` 会打印它：
+只有 `--version` 会打印版本与构建时间：
 
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.1+20261016.234248-adb1017-dirty
-[CLIENT] Build Time: 2026-10-16 23:42:48
+[CLIENT] VERSION: 0.2.1+20261017.011702-1fa620a-dirty
+[CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
 * 版本串形状 `<发行版本>+<构建时刻>[-<git 短提交>][-dirty]`：构建时刻精确到秒，便于区分"同一个版本的
-  哪一次构建"；`-adb1017` 是构建时的 git 短提交，工作区有未提交改动时再追加 `-dirty`（没有 git 时这两段
-  直接省略）。
-* 前导 `[CLIENT] ` 与服务端的 `[SERVER] VERSION:` / `[SERVER] Build Time:` 行（`dbserver --version`）
-  同一形态，两边输出落到同一个日志里时一眼能分清是谁打的。客户端名字**不**在这里重复
-  —— 横幅与 `--help` 抬头已经带着它。
-* **横幅只打印客户端名字**（`dbcli (SlackerDB command line client)`），`--help` 也**不含**版本与构建时间
-  —— 需要版本信息就问 `--version`，这是唯一入口。
-* 版本文件读不到时打印可读的 `unknown`，不会出现 `${...}` 这类未替换的占位符。
+  哪一次构建"；没有 git 时省略提交号，工作区有未提交改动时追加 `-dirty`。
+* 前导 `[CLIENT] ` 与服务端的 `[SERVER] VERSION:` / `[SERVER] Build Time:` 行同一形态，
+  两边输出落到同一个日志里时一眼能分清是谁打的。
+* **横幅只打印客户端名字**，`--help` 也**不含**版本与构建时间 —— 需要版本信息就问 `--version`。
+* 版本文件读不到时打印可读的 `unknown`。
 
 [source,bash]
 ----
@@ -137,41 +140,73 @@ Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. N
 dbcli>
 ----
 
-== 4. 连接数据库
+== 4. 命令行选项
+
+|===
+| 选项 | 含义
+
+| `--execute <脚本>` | 执行该脚本后退出；`--execute -` 表示从 stdin 读脚本
+| `--logon <user@jdbc:slackerdb://host:port/db>` | 跑脚本前先连接（服务端目前无鉴权）
+| `--var NAME=VALUE` | 定义脚本变量，可重复；供 `{{名字}}` / `${名字}` 取值
+| `--commandmap <文件>` | 载入 `{{名字}}` / `${名字}` 替换用的映射规则
+| `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序
+| `--silent` | 不打印 stdout 上的状态行；数据与错误照旧打印
+| `--logfile <文件>` | 写语句级执行日志（TSV）；stdout 仍只放数据
+| `--logfile-timing <布尔>` | 是否在日志最后一列记每条语句的耗时；`--logfile-timing=false` 让两次运行的日志可逐字节比对。默认 `true`
+| `--reference <文件>` | 把本次运行的 stdout 与该 golden 文件比对，并在它旁边写 `.suc` / `.dif` / `.rpt`；不一致时退出码 1
+| `--nologo` | 进入交互式控制台时不打印启动横幅
+| `--interactive` | 强制进入交互式控制台（stdin 不是终端也进；此时 stdin 是控制台输入而不是脚本）；不能与 `--execute` 同时用
+| `--daemon <布尔>` | 把脚本放到后台跑（只属于 `start`）；裸写 `--daemon` 等价 `true`；必须给 `--pidfile`
+| `--pidfile <文件>` | `start` / `stop` / `status` 使用的 pidfile
+| `start` / `stop` / `status` | 子命令：`start` 跑脚本（可用 `--daemon` 转后台），`status` / `stop` 按 `--pidfile` 查活/停止
+| `-h`、`--help` | 列出选项后退出（不含版本信息）
+| `-V`、`--version` | 打印版本与构建时间后退出
+|===
+
+**相对路径。** 用 `--execute <文件>` 时，工作目录是**该脚本所在目录**；用 stdin 或控制台时，
+工作目录是**进程当前目录**。脚本里的路径，以及 `--commandmap`、`--profile`、`--logfile`、`--reference`
+这些选项的路径，都按这个工作目录解析。`--pidfile` 是例外：它永远按进程当前目录解析。
+
+== 5. 连接数据库
 
 [source,sql]
 ----
-_connect jdbc:slackerdb://127.0.0.1:3175/db1      # TCP
-_connect /mem                                     # 本地内存实例（Linux/macOS 走 UDS）
+_connect jdbc:slackerdb://127.0.0.1:3175/db1        # TCP
+_connect user/pass@jdbc:slackerdb://127.0.0.1:3175/db1
+_connect jdbc:slackerdb://127.0.0.1:3175/db1?param=value
+_connect /mem                                       # 本地内存实例（仅 Linux/macOS）
 _disconnect
 ----
 
 [NOTE]
 ====
 **Windows 上没有 `_connect /mem` 这条路**：`jdbc:slackerdb:///mem` 形态依赖 Unix Domain Socket，
-只支持 Linux/macOS。Windows 下的等价做法是**用 TCP 连一个内存模式的服务端**
-（服务端配置 `data_dir=:memory:`），例如 `_connect jdbc:slackerdb://127.0.0.1:43175/db1`。
+只支持 Linux/macOS。Windows 下的等价做法是**用 TCP 连一个内存模式的服务端**，
+例如 `_connect jdbc:slackerdb://127.0.0.1:43175/db1`。
 ====
 
 [NOTE]
 ====
 驱动是项目自带的 `dbdriver`，**只接受 `jdbc:slackerdb:` 前缀**；写 `jdbc:postgresql://` 不会被它接管。
 连接成功后 `getDatabaseProductName()` 返回 `PostgreSQL`、版本 `15.0` —— 那是服务端提供的
-**PostgreSQL 兼容版本**，不是其它数据库的版本，别据此判断。
+**PostgreSQL 兼容版本**，不是其它数据库的版本。
 ====
 
-== 5. 脚本基础
+== 6. 脚本基础
 
 * **一条命令一行**；空行与 `--`/`#` 开头的注释行会被忽略。
 * **SQL 语句以 `;` 结束**，或者用**单独一行 `/`** 结束（适合 PL/SQL 块与存储过程）。
-* 没结束的语句会继续读下一行（多行语句靠这个拼接）；`dbcli` 内部用"语句是否完整"来判定，
-  不完整的语句**不会**被送去执行。
-* 脚本里可以出现 `{{变量}}` 与 `${变量}`（由 `_load map` 提供的映射文件解析）。
-* 执行中遇到的错误按 `_whenever` 的设置处理（见 §6.8），并影响最终退出码。
+* 没结束的语句会继续读下一行；不完整的语句**不会**被送去执行；脚本结束时还留着没写完的语句会报
+  `Incomplete statement at the end of script [...]`。
+* **一行可以写多条语句**：`select 1; select 2;`。
+* 命令关键字**不区分大小写**（`_connect` / `_CONNECT` / `_Connect` 是同一条命令）。
+* 脚本里可以出现 `{{变量}}` 与 `${变量}`（见第 8 节）。
+* 执行中遇到的错误按 `_whenever` 的设置处理（见 §7.9），并影响最终退出码（见第 9 节）。
+* 不存在的命令会报 `Unknown command [_XXX]. Run _HELP for the command list.`
 
-== 6. 命令参考
+== 7. 命令参考
 
-=== 6.1 SQL 语句
+=== 7.1 SQL 语句
 
 直接写 SQL 即可：`create / insert / update / delete / select / drop / replace / declare / begin / procedure`。
 语句文本**原样保留**（大小写、空格、换行都不动），只把结尾的 `;` 或 `/` 去掉。
@@ -185,35 +220,56 @@ commit;
 rollback;
 ----
 
-`COMMIT` / `ROLLBACK` 是标准 SQL 语句，可直接执行；它们与其它语句同构地产生
-`{name: 'COMMIT'|'ROLLBACK', statement: '…'}`，并已在真机验证事务语义（提交后其它连接可见、
-回滚后不可见）。
+`COMMIT` / `ROLLBACK` 是标准 SQL 语句，可直接执行。查询语句先打印结果行，再打印 `N rows selected.`；
+其它语句打印 `N rows affected.`；有 SQL 警告时状态行以 `with warnings.` 结尾
+（`_set feedback off` 或 `--silent` 可以关掉状态行）。
 
-=== 6.2 `_assert`：断言（两种外观）
+=== 7.2 `_connect` / `_disconnect` / `_session`
 
 [source,sql]
 ----
-_assert RESULT.ERRORCODE = 0, 错误码检查          // 裸形态
-_assert {% RESULT.ROWS[0][0] = 10 %}             // {% %} 外观
+_connect jdbc:slackerdb://127.0.0.1:3175/db1
+_disconnect
+_session SAVE name1          # 给当前连接再挂一个名字
+_session RESTORE name1       # 切换到它
+_session SAVEURL url1        # 只记住当前连接的 URL
+_session RESTORE url1        # 按该 URL 重新连接
+_session RELEASE name1       # 删掉这个名字（没有名字再引用该连接时才真正关闭）
+_session SHOW                # 结果集：name / url / current
 ----
 
-**取值器**（左值也可以是字面量，用于常量断言）：
+当前会话名在没有 RESTORE 之前是 `NONAME`。名字是连接的**引用**，所以多个名字可以指向同一条连接；
+`RESTORE` 一个不存在的名字会报错；`_disconnect` 会让所有指向该连接的名字一起失效。
+
+=== 7.3 `_assert`
+
+[source,sql]
+----
+_assert RESULT.ERRORCODE = 0, errorCodeCheck      // 裸形态
+_assert {% RESULT.ROWS[0][0] = 10 %}              // {% %} 外观
+_assert {% 3==3 %}                                // 常量断言
+----
+
+右值是字面量，左值是取值器（常量断言时左值也可以是字面量）。取值器**不区分大小写**：
 
 [cols="1,3"]
 |===
 | 取值器 | 含义
 
-| `RESULT.ERRORCODE` | 上一条语句的错误码（0 表示正常）
-| `RESULT.ROWCOUNT` / `RESULT.ROWS.COUNT` | 影响行数 / 结果集行数
+| `RESULT.ERRORCODE` | 上一条 SQL 语句的错误码（0 表示正常）
+| `RESULT.ROWCOUNT` | 上一条语句的影响行数
+| `RESULT.ROWS.COUNT` | 结果集行数
+| `RESULT.HEADERS.COUNT` / `RESULT.COLUMNS.COUNT` | 列数
 | `RESULT.STATUS` | 上一条语句的状态文案
 | `RESULT.ROWS[r][c]` | 结果集第 r 行第 c 列（**0 基**）
 | `RESULT.HEADERS[i]` / `RESULT.COLUMNS[i]` | 列标签 / 列类型名（0 基）
-| `VAR.<名字>` / `ENV.<名字>` | 变量 / 环境变量
-| `RUN.EXITCODE` / `JOB.<名>.STATUS` | 子脚本退出码 / 作业状态
+| `VAR.<名字>` / `ENV.<名字>` | 脚本变量 / 环境变量
+| `RUN.EXITCODE` / `JOB.<名字>.STATUS` | 子脚本退出码 / 作业状态
 |===
 
 **比较符**：`=`（也接受 `==`）、`<>`（也接受 `!=`）、`>`、`>=`、`<`、`<=`、`CONTAINS`、`NOTCONTAINS`、
 `MATCHES`（**整串**正则）、`EXISTS`（右值为空，判断左值非 NULL）。
+`=` 在两侧都是数字时按数值比较，否则按文本比较；NULL 只与 NULL 相等。
 
 **状态文案**：
 
@@ -228,13 +284,10 @@ _assert {% RESULT.ROWS[0][0] = 10 %}             // {% %} 外观
 | 写法非法 | `Assert fail. SyntaxError =>[原因]`
 |===
 
-[NOTE]
-====
-`==` 与 `!=` 是刻意保留的等价写法，便于书写直观的常量断言（如 `_assert {% 3==3 %}`）。
-取值器写错会明确报语法错，不会静默当成 NULL 通过。
-====
+断言**失败**算一次错误：它同时写 stderr，会触发 `_whenever error exit n`，并让脚本以 1 退出。
+取值器拼错、下标越界、正则非法都会明确报语法错，不会静默当成 NULL 通过。
 
-=== 6.3 `_compare`：文件比对
+=== 7.4 `_compare`
 
 [source,sql]
 ----
@@ -242,12 +295,16 @@ _compare work.txt reference.txt MASK NOCASE
 _compare SET MASK CASE IGBLANK NOTRIM
 _compare SET ALGORITHM LCS
 _compare SET OUTPUT CONSOLE DIFFFILE
+_compare SET WORK ENCODING UTF-8
 _compare SKIPLINE "临时行.*"
-_compare RESET
+_compare MASKLINE "<id>[0-9]+" => "<id>N"
+_compare NOSKIPLINE "临时行.*"
+_compare SET                     # 打印当前设置
+_compare RESET                   # 回到默认值并清空全部规则
 ----
 
-* 第 1 个路径是**目标/工作文件**，第 2 个是**参考文件**。
-* 选项：
+* 第 1 个路径是**目标/工作文件**，第 2 个是**参考文件**。这两个路径上的引号**不**被剥掉（它们是文件名的一部分）。
+* 选项与它们的默认值：
 
 [cols="1,1,2"]
 |===
@@ -256,115 +313,163 @@ _compare RESET
 | `CASE` / `NOCASE` | 忽略大小写 | `CASE` 表示**区分**大小写
 | `TRIM` / `NOTRIM` | 剥离首尾空白 | `TRIM` 表示**剥离**首尾空白；`NOTRIM` 表示不剥离（空白差异算差异）
 | `MASK` / `NOMASK` | 关 | 打开后把**参考行当正则**对工作行做**整行匹配**
-| `IGBLANK` | 关 | 打开后两侧都忽略空行
+| `IGBLANK` / `NOIGBLANK` | 关 | 打开后两侧都忽略空行
 |===
 
-* 行规则（与 `MASK` 选项无关，规则存在就生效）：
-  `MASKLINE "<正则>"=>"<替换>"` 把命中内容替换掉（逐条叠加、替换全部命中、忽略大小写）；
-  `SKIPLINE "<正则>"` 丢弃**整行匹配**的行（忽略大小写）；`NOMASKLINE`/`NOSKIPLINE` 按模式移除。
-* 算法：`AUTO`（默认，等价 `MYERS`）/ `LCS` / `MYERS` / `DIFFLIB`。`LCS` 与 `MYERS` 都给出最短编辑脚本；
-  `DIFFLIB` 也按 LCS 实现。
-* 输出：`CONSOLE`（表格）/ `DIFFFILE`（写 `<目标文件去扩展名>.dif`）/ `HTMLFILE`（写 `<目标文件去扩展名>.html`）。
-  比对**成功时不写** `.dif`。
-* 状态：`Compare successful.` / `Compare failed.`（失败是正常结果，不是错误）。
-* 非法正则、未知选项、未知算法都会给出可读错误。
+* `SET ALGORITHM` 取 `AUTO`（默认，等价 `MYERS`）、`LCS`、`MYERS`、`DIFFLIB`；`LCS` 与 `MYERS`
+  都给出最短编辑脚本。比对行上只能写上面那张表的开关；算法、输出与字符集都要用 `_compare SET` 设置。
+* `SET OUTPUT` 可取一个或多个：`CONSOLE`（差异表）、`DIFFFILE`（写 `<目标文件去扩展名>.dif`）、
+  `HTMLFILE`（写 `<目标文件去扩展名>.html`）。比对**成功时这两份文件都不写**。
+* `SET WORK ENCODING <字符集>` / `SET REFERENCE ENCODING <字符集>` 只接受 UTF-8。
+* 行规则声明即生效，与 `MASK` 开关无关：`MASKLINE "<正则>" => "<替换>"` 把命中内容替换掉
+  （逐条叠加、替换全部命中、忽略大小写）；`SKIPLINE "<正则>"` 丢弃**整行匹配**的行（忽略大小写）；
+  `NOMASKLINE` / `NOSKIPLINE` 按模式移除。规则里正则两侧的引号属于规则语法，不属于正则本身。
+* 状态：`Compare successful.` / `Compare failed.`。有差异是**正常结果**，不是错误消息，
+  但它会让脚本以 1 退出。控制台差异表的表头是 `#` / `work line#` / `ref line#` / `content`。
+* 非法正则、未知选项、未知算法都会给出可读错误（`unknown compare option [...]`、
+  `Unknown compare algorithm [...]`）；文件不存在时报 `ERROR: File <名字> does not exist!`。
 
-详细的逐字节规范与真实样例见 `docs/dbcli-compare-spec.md`。
-
-=== 6.4 `_load map` / `_load jdbcdriver`
-
-[source,sql]
-----
-_load map mymap                       # 载入 {{变量}} / ${变量} 映射
-_load jdbcdriver name=oracle class=oracle.jdbc.driver.OracleDriver file='x.jar' url='jdbc:oracle:thin:@${host}:${port}/${service}' props='a,b'
-----
-
-=== 6.5 `_set`：会话选项
-
-`_set 选项 值`。`_set` 不带参数时列出当前设置。
-
-=== 6.6 `_spool` / `_echo`
+=== 7.5 `_load`
 
 [source,sql]
 ----
-_spool out.txt          # 把标准输出同时写到文件
+_load map mymap                                  # 载入 {{变量}} / ${变量} 映射
+_load jdbcdriver class=org.slackerdb.jdbc.Driver # 只能加载自带驱动
+----
+
+`_load map <文件>` 成功时打印 `Mappings loaded from [<路径>].`。`_load jdbcdriver` 是为兼容别家客户端的
+脚本而保留的：dbcli 永远使用自带的 SlackerDB 驱动，写别的驱动类名会报错。
+
+=== 7.6 `_set`
+
+[source,sql]
+----
+_set                    # 打印选项表（Option / Current value / Default value）
+_set feedback off       # 不打印 SQL 状态行
+_set autocommit off     # 切换 JDBC autocommit
+_set @name value        # 定义脚本变量（与 --var 定义的是同一种）
+----
+
+`feedback` 与 `autocommit` 默认都是 `on`，都只接受 `on` 或 `off`，写别的值会报
+`Set option [<名字>] requires ON or OFF, got [<值>].`
+
+=== 7.7 `_spool` / `_echo`
+
+[source,sql]
+----
+_spool out.txt          # 把数据与状态行同时写进文件（UTF-8、LF 行尾）
 _spool off              # 停止 spool（与不带参数的 `_spool` 等价）
-_echo 说明文字           # 把说明回显到输出（会写进 spool）
+_echo 一段标题
+第一行数据
+第二行数据
+echo off
 ----
+
+`_echo` 与 `echo off` 之间的行按数据打印（变量会被替换）；`_echo` 行上的文字只当标题，不输出。
+spool 的状态文案是 `Spool started [<路径>].`、`Spool stopped.`、`Spool is not active.`。
+错误**不**写进 spool 文件（它们走 stderr），所以 spool 文件可以直接拿来比对。
 
 [NOTE]
 ====
 `_spool off` 会**停止** spool（大小写无关），与不带参数的 `_spool` 完全等价。
-因此 `off` 不能再当作普通文件名：要输出到名字真的叫 `off` 的文件，请写路径，例如 `_spool ./off`
-（详见 `_help _spool`）。
+因此 `off` 不能再当作普通文件名：要输出到名字真的叫 `off` 的文件，请写路径，例如 `_spool ./off`。
 ====
 
-=== 6.7 `_start`：跑子脚本
+=== 7.8 `_start`
 
 [source,sql]
 ----
-_start child.sql            # 串行执行另一个脚本
-_start child.sql  arg1 arg2 # 带参数
+_start child.sql              # 串行执行另一个脚本
+_start child.sql arg1 arg2    # 传参数：{{ARGV1}}、{{ARGV2}} …
 ----
 
-=== 6.8 `_whenever`：出错怎么办
+子脚本与调用方共享会话状态（连接、变量、`_set` 选项、spool）。相对脚本名先在工作目录里找，
+再在当前脚本所在目录里找。嵌套上限 16 层（超出时报 `_START nesting is too deep (limit 16): [...]`）。
+
+=== 7.9 `_whenever`
 
 [source,sql]
 ----
-_whenever error continue    # 出错继续
+_whenever error continue    # 出错继续（默认）
 _whenever error exit 3      # 出错以退出码 3 结束
 ----
 
-=== 6.9 `_sleep` / `_host` / `_use` / `_help` / `_exit`
+每次错误都会写 stderr 并计数。没有 `_whenever error exit n` 时脚本继续跑，最终因为发生过错误而以 1 退出。
+
+=== 7.10 `_sleep` / `_host` / `_use` / `_help` / `_exit`
 
 [source,sql]
 ----
-_sleep 1.5                  # 秒
+_sleep 1.5                  # 秒，可带小数
 _host ls -l                 # 执行本地系统命令
-_use sql                    # 命名空间（只剩 SQL）
-_help _compare              # 帮助
-_exit 0                     # 结束（_quit 同义）
+_use sql                    # 选择命名空间（只剩 SQL）
+_help                       # 命令清单
+_help _compare              # 某条命令的详细说明
+_exit 0                     # 结束整次运行（_quit 同义）
 ----
 
-=== 6.10 `_job`：并发作业与同步屏障
+`_host` 在脚本的工作目录里通过 `cmd.exe /c`（Windows）或 `/bin/sh -c`（其它平台）执行命令：
+它的 stdout 行作为数据行写到 stdout，stderr 行作为错误行写到 stderr（两路不交织）。
+退出码非 0 算一次错误（`Command [<命令>] finished with exit code [<退出码>].`）。
 
-作业是**同一 JVM 里的线程**（不是子进程）：每个 `_job` 在独立线程里跑一份脚本，有自己的连接、变量与
-输出文件；父脚本与任意深度的作业**共享同一个作业管理器**，所以定时点（同步屏障）在它们之间直接生效，
-**不需要任何进程间通信**。
+=== 7.11 `_job`：并发作业与同步屏障
+
+作业是与当前脚本并发跑的另一份脚本，有自己的连接、变量与输出文件。执行方式有两种：
+
+* `mode=thread`（**默认**）：作业是同一 JVM 里的一个线程。父脚本与作业共享同一个作业管理器，
+  所以定时点（同步屏障）在它们之间直接生效，**不需要任何进程间通信**。
+* `mode=process`：作业是一个**独立的 dbcli 进程**。隔离更硬，超时能杀掉整棵进程树，
+  但定时点要经过一个由这些进程共享的小型 SQLite 库（见下）。
 
 [source,sql]
 ----
 _job jobmanager on                      # 打开作业管理器
 _job create JOB1 script=child.sql k1=v1 # 定义作业：script（必需）+ 变量 / 运行选项
-_job start JOB1                         # 启动 → Job [JOB1] started.
+_job set JOB1 k1=v2                     # 重新定义还没在跑的作业
+_job start JOB1                         # 启动 -> Job [JOB1] started.
 _job wait JOB1 timeout=10               # 等作业结束（timeout 单位秒，可小数）
 _job show JOB1                          # 看状态：name/state/thread/elapsed/exitCode
-_job abort JOB1                         # 请求停止 + 中断线程 → Job [JOB1] aborted.
-_job shutdown JOB1                      # 先请求，宽限期内没停才中断 → Job [JOB1] shutdown.
-_job jobmanager off
+_job abort JOB1                         # 请求停止 + 中断 -> Job [JOB1] aborted.
+_job shutdown JOB1                      # 先请求，宽限期内没停才中断 -> Job [JOB1] shutdown.
+_job timer GO                           # 放行定时点 GO
+_job register worker to W1              # Worker [W1] registered.
+_job deregister worker                  # Worker [WORKER] deregistered.
+_job jobmanager off                     # 停止接受新作业（正在跑的作业不受影响）
 ----
 
-作业的输出**不会混进父脚本的 stdout**：每个作业写自己工作目录下的 `<作业名>.out` 与 `<作业名>.err`。
-作业落地终态（`DONE`/`FAILED`）之前，它的输出**一定已经完整落盘并关闭**，所以父脚本 `_job wait` 等到之后
-可以直接读文件，看到的就是完整、顺序正确的输出（并发作业之间也不会交错）。
+作业的输出**不会混进父脚本的 stdout**：每个作业写工作目录下的 `<作业名>.out` 与 `<作业名>.err`。
+作业落地终态之前，它的输出**一定已经完整落盘并关闭**，所以父脚本 `_job wait` 等到之后可以直接读文件，
+看到的就是完整、顺序正确的输出。
 
-* `_job show` 的表头是 `name` / `state` / `thread` / `elapsed` / `exitCode`：`thread` 列是作业线程名
-  （`dbcli-job-<作业名>`；作业还没启动时为空）。线程模式下一个作业就是一个线程，所以没有 pid 这一列。
-* `_job start` 的文案是 `Job [<作业名>] started.`。
+* `_job show` 的表头是 `name` / `state` / `thread` / `elapsed` / `exitCode`。`state` 取
+  `CREATED`、`RUNNING`、`DONE`、`FAILED`、`ABORTED`、`SHUTDOWN`、`TIMEOUT`；`thread` 是作业线程名
+  （`dbcli-job-<作业名>`，作业还没启动时为空），`mode=process` 时是 `pid <n>`。
 * `_job wait <作业> timeout=N`：**到点只是"这次没等到"**——返回 `Job [<作业>] wait timed out.`，
   作业**继续跑**、状态**仍是 RUNNING**。要收掉它必须显式 `_job abort` / `_job shutdown`。
-* `_job wait` 的名字解析：**先当作业名**，找不到再当定时点名；也可以用前缀强制指定，且**前缀大小写不敏感**
-  （`TIMER:GO`、`timer:GO`、`Timer:Go` 的前缀都认；`JOB:` 同理）。**点名本身也不区分大小写**：
-  `timer:go`、`Timer:Go` 与 `TIMER:GO` 是**同一个点**，所以父脚本 `_job timer GO` 能放行子脚本里
-  卡在 `_job wait timer:go` 的作业（线程模式与进程模式都一样）。文案里回显的是**你写的原样名字**
-  （不是规范化后的名字）。两者都不是时报错，不会静默挂住；点名写错也不会永久挂住——`timeout` 到点就返回"没等到"。
-* **参数名大小写不敏感**：`script=` / `logon=` / `profile=` / `commandmap=` / `logfile=` / `reference=` /
-  `mode=` / `timeout=` 不论大小写都认（`SCRIPT=child.sql`、`MODE=Process`、`TIMEOUT=30`、`CommandMap=rules.map`），
-  `mode` 的**取值**也不区分（`THREAD` / `process`）。同一个参数用两种写法给出时**以第一次出现的为准**。
-  **一条必须记住的后果**：参数名**不再能当同名变量用**——`MODE=process` 被编排参数吃掉，子脚本里读不到 `{{MODE}}`。
-  其余 `k=v` 照旧成为脚本变量，且**变量名仍然区分大小写**（`TABA=x` 与 `taba=y` 是两个变量）。
-* **作业名仍然区分大小写**（它是脚本里的标识符）：`_job wait JOB:job1` 找不到 `JOB1`，
-  `<作业名>.out` / `.err` 也用你写的那个拼写。
+  不写 `timeout=` 时，等待在 300 秒后放弃。
+* `_job wait` 的名字解析：**先当作业名**，找不到再当定时点名；也可以用 `JOB:` / `TIMER:` 前缀强制指定，
+  且**前缀大小写不敏感**。**点名本身也不区分大小写**（`timer:go`、`Timer:Go` 与 `TIMER:GO` 是**同一个点**），
+  而**作业名区分大小写**。文案里回显的是**你写的原样名字**。两者都不是时报错，不会静默挂住。
+* `_job create` / `_job set` 的参数：`script`（必需），运行选项 `logon`、`profile`、`commandmap`、
+  `logfile`、`reference`（含义与命令行同名选项一致，作用在作业的脚本上），以及编排参数 `mode` 与 `timeout`。
+  **参数名不区分大小写**（`SCRIPT=`、`MODE=Process`、`TIMEOUT=30`），`mode` 的**取值**也不区分
+  （`THREAD` / `process`）。同一个参数用两种写法给出时**以第一次出现的为准**。
+  **一条必须记住的后果**：参数名**不再能当同名变量用**——`MODE=process` 被编排参数吃掉，
+  子脚本里读不到 `{{MODE}}`。其余 `k=v` 照旧成为脚本变量，且**变量名仍然区分大小写**。
+* `_job create ... timeout=<秒>`：到点会停掉作业，终态是 `TIMEOUT`。`mode=process` 下是**硬超时**
+  （杀掉整棵进程树）；`mode=thread` 下只能协作式（请求停止 + 中断线程）。
+
+==== 两种模式的差别
+
+|===
+| | `mode=thread`（默认） | `mode=process`
+
+| 隔离 | 同一 JVM，但每个作业有自己的连接/变量/输出 | 独立 JVM 进程
+| 会合（定时点） | 进程内闸门，无进程间通信 | 靠脚本工作目录下的同步库 `.dbcli-sync.db`
+| `_job wait <作业> timeout=N` 到点 | 作业继续跑、状态仍 `RUNNING`、`... wait timed out.` | 同上（两者完全等价）
+| `create ... timeout=N` 到点 | **只能协作式**：请求停止 + 中断线程 | **硬超时**：杀掉整棵进程树，终态 `TIMEOUT`
+| `_job show` 的 `thread` 列 | 线程名 `dbcli-job-<作业名>` | `pid <n>`
+|===
 
 ==== 让多个作业对齐后一起继续
 
@@ -409,46 +514,12 @@ echo off
 `CN-before-barrier`、`Timer point [GO] released.`、`CN-after-barrier`。反向也成立：父脚本先
 `_job timer GO`，作业后写 `_job wait TIMER:GO` 会**立即通过**（不是超时）。
 
-==== 把作业跑成独立进程：`mode=process`
-
-`_job create <作业名> … mode=process` 让这个作业**再起一个 dbcli 进程**跑脚本（默认 `mode=thread`：
-同 JVM 线程）。两种模式的取舍：
-
-|===
-| | `mode=thread`（默认） | `mode=process`
-
-| 隔离 | 同一 JVM，但每个作业有自己的连接/变量/输出 | 独立 JVM 进程
-| 会合（定时点） | 进程内闸门，**零 IPC** | 靠脚本工作目录下的同步库 `.dbcli-sync.db`（跨进程）
-| `_job wait <作业> timeout=N` 到点 | 作业继续跑、状态仍 `RUNNING`、`… wait timed out.` | 同上（两者完全等价）
-| `create … timeout=N` 到点 | **只能协作式**：请求停止 + 中断线程 | **硬超时**：`destroyForcibly` 并杀整棵进程树，终态 `TIMEOUT`
-| `_job show` 的 `thread` 列 | 线程名 `dbcli-job-<作业名>` | `pid <n>`
-|===
-
-跨进程对齐的写法和上面完全一样，只要给 `create` 加 `mode=process`：
-
-[source,sql]
-----
-_job jobmanager on
-_job create C1 script=c1.sql mode=process
-_job create C2 script=c2.sql mode=process
-_job create C3 script=c3.sql mode=process
-_job start C1
-_job start C2
-_job start C3
-_sleep 1
-_job timer GO
-_job wait C1 timeout=30
-_job wait C2 timeout=30
-_job wait C3 timeout=30
-_job jobmanager off
-----
-
-三个作业进程各自卡在 `TIMER:GO` 上，父脚本放行后一起继续。同步库
-（`.dbcli-sync.db`，含 `-wal`/`-shm`）是 dbcli 的**内部协调设施**：它不在脚本可连接的数据库之列
+跨进程对齐的写法和上面完全一样，只要给 `create` 加 `mode=process`。同步库
+（`.dbcli-sync.db`，含 `-wal`/`-shm`）是**内部协调设施**：它不在脚本可连接的数据库之列
 （`_connect` 只认 `jdbc:slackerdb:`），脚本正常结束时由父进程尽力清理。
-只有 `mode=process` 用到它——纯线程模式的脚本不会在任何地方留下这个文件。
+只有 `mode=process` 用到它——纯线程模式的脚本不会留下这个文件。
 
-=== 6.11 `_ssh` 与 SFTP
+=== 7.12 `_ssh` 与 SFTP
 
 [source,sql]
 ----
@@ -456,6 +527,7 @@ _ssh connect 192.168.183.128 with user root password 123456
 _ssh connect 192.168.183.128 with user root password 123456 port 2222
 _ssh connect 192.168.183.128 with user root keyfile ~/.ssh/id_rsa port 2222
 _ssh execute "uname -a; df -h"
+_ssh set encoding = UTF-8
 _ssh save node1
 _ssh restore node1
 _ssh sftp getcwd                              # 取当前远端目录（打印路径）
@@ -465,15 +537,20 @@ _ssh sftp mkdir /tmp/dir 755                  # 建目录 + 权限位（八进�
 _ssh sftp chmod /tmp/dir/f.txt 640            # 改权限位（八进制）
 _ssh sftp chown /tmp/dir/f.txt 0 0            # 改属主：uid gid（十进制）
 _ssh sftp truncate /tmp/dir/f.txt 12          # 截断到指定字节数
-_ssh sftp put local.txt /tmp/dir/remote.txt   # 上传：本地文件 → 远端文件
-_ssh sftp get /tmp/dir/remote.txt local-copy.txt  # 下载：远端文件 → 本地文件
-_ssh sftp rename /tmp/dir/remote.txt /tmp/dir/renamed.txt  # 远端改名：旧名 → 新名
+_ssh sftp put local.txt /tmp/dir/remote.txt   # 上传：本地文件 -> 远端文件
+_ssh sftp get /tmp/dir/remote.txt local-copy.txt  # 下载：远端文件 -> 本地文件
+_ssh sftp rename /tmp/dir/remote.txt /tmp/dir/renamed.txt  # 远端改名：旧名 -> 新名
 _ssh sftp remove /tmp/dir/renamed.txt         # 删远端文件
 _ssh disconnect
 ----
 
-SFTP 动作的形态是 `_ssh sftp <动作> [参数…]`（`sftp` 与动作关键字都不区分大小写，
-`_SSH SFTP GET /r /l` 与 `_ssh sftp get /r /l` 等价）。参数依次为：
+**连接参数**：`_ssh connect <主机> with user <用户> [password <口令> | keyfile <私钥>] [port <端口>]`。
+`port` 可选、默认 22；它要跟在 `password` 或 `keyfile` 子句之后。端口不在 1..65535 之内或不是数字时，
+报 `Invalid SSH port [...]` 并且**不去建连接**。认证失败报 `AuthenticationException failed.`
+
+**动作**：`connect`、`disconnect`、`execute <命令>`、`save <名字>`、`restore <名字>`、
+`set <选项> = <值>`，以及 `sftp <动作> ...`。SFTP 动作的形态是 `_ssh sftp <动作> [参数…]`
+（`sftp` 与动作关键字都不区分大小写，`_SSH SFTP GET /r /l` 与 `_ssh sftp get /r /l` 等价）。参数依次为：
 
 |===
 | 动作 | 参数
@@ -491,52 +568,149 @@ SFTP 动作的形态是 `_ssh sftp <动作> [参数…]`（`sftp` 与动作关�
 | `remove` | `<远端文件>`
 |===
 
-数值参数不是合法整数时按**脚本级错误**处理：stderr 给一行可读消息（例如
-`Invalid SFTP file mode [abc]: expected an integer.`），退出码 **1**；不吐 Java 栈，也不会出现
-"未捕获异常"的 255。后续语句按 `_whenever` 的语义处理（默认继续跑；写了 `_whenever error exit n`
-就以 `n` 立刻收尾）。权限位按**八进制**校验（`mkdir /d 8`、`chmod /f 999` 会被拒），uid/gid/大小按十进制。
+数值参数不是合法整数时给一行可读错误（例如 `Invalid SFTP file mode [abc]: expected an integer.`），
+退出码 **1**，不吐 Java 栈。权限位按**八进制**校验（`mkdir /d 8`、`chmod /f 999` 会被拒），
+uid/gid/字节数按十进制。
 
 输出文案：`SSH connected` / `SSH disconnected` / `SSH session saved.` / `SSH session restored.`。
-`_ssh execute` 把远端输出**逐行**打印，最后一行是 `< Command finished with [退出码]`。
-`_ssh set encoding` 只接受 UTF-8（本项目只支持 UTF-8）。
+`_ssh execute` 把远端输出（stderr 已并进 stdout）**逐行**打印，最后一行是
+`< Command finished with [退出码]`。`_ssh set encoding = <值>` 只接受 UTF-8。
+没连接就用 `_ssh` 或 SFTP 动作，会报 `SSH not connected.` / `SFTP not connected.`
 
-**连接参数**：`_ssh connect <主机> with user <用户> [password <口令> | keyfile <私钥>] [port <端口>]`。
-`port` 可选、默认 22；它要跟在 `password` 或 `keyfile` 子句之后（它是那两条语法形态的一部分）。
-端口不在 1..65535 之内或不是数字时，报 `Invalid SSH port [...]` 并且**不去建连接**。
+== 8. 变量
 
-=== 6.12 退出码
+脚本里可以写 `{{名字}}` 与 `${名字}`，两种写法等价。取值顺序如下，先命中先用：
 
-* 脚本正常跑完 → 0
-* `_exit N` / `_whenever error exit N` → N
-* 出现未处理的错误 → 1；`_exit N` / `_whenever error exit N` → N；未捕获异常 → 255
-* 命令行用法错误（未知选项、`--var` 写法错、`--daemon` 参数校验不过、未知子命令）→ 2
+[cols="1,2"]
+|===
+| 来源 | 怎么设置
 
-== 7. 设计取舍与限制
+| 脚本变量 | `_set @名字 值`
+| 命令行变量 | `--var NAME=VALUE`（可重复）
+| 子脚本参数 | `_start <脚本> arg1 arg2` 传入的 `{{ARGV1}}`、`{{ARGV2}}` …（1 基）
+| map 规则 | `--commandmap <文件>` 或 `_load map <文件>`
+| 环境变量 | 直接取 `System.getenv(名字)`，或显式写 `${ENV(名字)}`
+|===
+
+* **未命中的名字保持原样**（不会被替换成空串），写错了看得见。
+* 替换目标不是普通变量名（`{{a+b}}`、`{{f(x)}}`、`{{}}`）会报可读错误，且该语句不执行。
+* 替换是**单遍**的：替换结果不会被再次扫描。
+* 变量名**区分大小写**。
+* map 文件格式：一条规则以 `#.<正则>:` 开头，以单独一行 `#.` 结束：
+
+[source]
+----
+#.{{db}}:
+tab1
+#.
+----
+
+规则会对"整个占位符"（`{{db}}`）与"裸名字"（`db`）各试一次，并反复应用直到文本不再变化。
+
+== 9. 输出与退出码
+
+**流分离。** stdout 只放**数据与状态行**，其余都走 stderr：
+
+[cols="1,2"]
+|===
+| 流 | 内容
+
+| stdout | 结果表格、`_echo` 的文本、`_host` 的 stdout，以及 `2 rows selected.`、`Assert successful.`、`Compare failed.` 这类状态行
+| stderr | 错误消息、控制台横幅与提示符，以及客户端自身的日志（WARN 及以上）
+|===
+
+脚本输出的行尾固定 LF（spool 文件与 `--reference` 的产物同样如此），所以同一个脚本在任何平台上产出同样的字节。
+`--silent`（SQL 还可以用 `_set feedback off`）会去掉 stdout 上的状态行；执行日志只写自己的文件、从不写 stdout；
+spool 文件收到的是与 stdout 相同的数据行与状态行（错误不写进去）。
+
+**表格。** 结果集带表头、带行号列（`##`），NULL 显式渲染成 `<null>`；数字右对齐、文本左对齐，
+CJK 字符按两列宽度计算。
+
+**`--logfile`**（语句级执行日志，TSV，UTF-8 写出，每次运行开头截断重建）：
+
+[source]
+----
+#dbcli-log-v1	seq	type	text	status	errorCode	elapsedMs
+1	SELECT	select 1	OK	0	3
+----
+
+* `seq`：1 基序号，按"语句被交给引擎"的顺序递增（子脚本继续编号）
+* `type`：语句类型（`SELECT`、`ASSERT`、`SPOOL` …），或原文第一个词的大写形式
+* `text`：变量已替换的命令文本；单行化（`\` -> `\\`、TAB -> `\t`、CR -> `\r`、LF -> `\n`）并截断到
+  200 字符后追加 `...`
+* `status`：`OK` / `ERROR`
+* `errorCode`：`0` 正常、`1` 失败、`-1` 解析失败
+* `elapsedMs`：执行耗时（毫秒）；`--logfile-timing=false` 时固定写 `-`
+
+**`--reference`** 把本次运行的 stdout 与 golden 文件比对，除行尾以外逐字节比较
+（CRLF 与 LF、末尾有没有换行都容忍；确实不同时会在报告里加一行说明）。大小写、首尾空白与任何
+mask/skip 规则**都不**应用：不一致就是不一致。三份产物写在参考文件旁边：
+
+[cols="1,1,2"]
+|===
+| 产物 | 何时写 | 内容
+
+| `<参考文件去扩展名>.rpt` | 每次运行 | `#dbcli-report-v1` 表头 + 一行 TSV 摘要（状态 `OK`/`DIFF`、行数、差异数、`.dif` 路径）
+| `<参考文件去扩展名>.suc` | 只在一致时 | `SUCCESS<TAB><脚本><TAB><参考文件路径>`
+| `<参考文件去扩展名>.dif` | 只在不一致时 | 与 `_compare` 的 `.dif` 同一种格式
+|===
+
+**退出码**：
 
 |===
-| 项 | 说明
+| 情况 | 退出码
 
-| 只支持 UTF-8 | 脚本、参考文件、映射文件一律按 UTF-8 读取；请求其它编码或遇到非法字节时给出明确错误
-| 不做通用表达式与控制流 | 没有条件/循环语句与内嵌脚本：这些语句**不在语法内**，用到它们会在**解析阶段**报错
-| 不做 API 命名空间 | 没有 `_api` 系列
-| 不做造数、性能采样、嵌入式脚本与自定义插件 | 这些都没有命令族：脚本内容 = SQL + 本手册列出的命令（语法里根本不存在相应词法单元）
-| 不做配置文件 | 设置走命令行参数与脚本内的 `_set`；发行包里的 dbcli **没有 conf 目录**
+| 脚本正常跑完、没有错误 | 0
+| `_exit n` / `_quit n` / `_whenever error exit n` | n
+| 发生过错误：SQL 错误、断言失败、`Compare failed.`、`_host` 命令退出码非 0、SSH/SFTP 出错 | 1
+| 脚本本身没有错误但 `--reference` 比对不一致 | 1
+| 命令行用法错误：未知选项、`--var` 写法错、`--daemon` 校验不过、未知子命令 | 2
+| 未捕获异常 | 255
+|===
+
+`_exit 0` **不能**把已经发生过错误的运行变成成功：错误仍会让退出码为 1。显式给出的非 0 退出码优先于这条规则。
+
+**大小写纪律。** 命令关键字、选项名、`_assert` 取值器、`_job` 参数名、`mode` 取值与定时点名不区分大小写；
+作业名、变量名与 `_compare` 的正则区分大小写（`NOCASE` 下除外）。
+
+== 10. 限制
+
+下面这些是 dbcli **刻意不做**的，用到它们会直接报解析错误，而不是静默做出别的结果：
+
+|===
+| 限制 | 说明
+
+| 只支持 UTF-8 | 脚本、映射文件、参考文件与 `_spool` 输出都按 UTF-8 读写；请求其它编码会给出可读错误
+| 没有控制流、没有表达式 | 没有条件/循环语句与内嵌脚本
+| 没有 `_api` 命名空间 | 只有 `_use sql`
+| 没有造数、性能采样与插件 | 脚本语言 = SQL + 第 7 节列出的命令
+| 没有配置文件 | 设置走命令行选项与 `_set`；dbcli **没有 `conf` 目录**
 | 断言是固定形态 | `_assert` 只接受"取值器/字面量 + 比较符 + 字面量"（外加 `{% %}` 外观），不解析任意表达式
-| 非法输入明确报错 | 比对时的非法正则、未知选项、未知动作都会给出可读错误，而不是静默当成"不相等"或"无输出"
-| 期望文件按 SlackerDB 生成 | 比对用的参考文件应当取自 SlackerDB 的实际输出（列名大小写、函数可用性等与其它数据库不同）
+| 期望文件按 SlackerDB 生成 | 列名大小写、函数可用性等与其它数据库不同
+| 只能连自带驱动 | `_connect` 只认 `jdbc:slackerdb:`，`_load jdbcdriver` 也只接受自带驱动类
+| `_connect /mem` 只在 Linux/macOS 可用 | Windows 上请改用 TCP
+| 控制台的行内编辑需要真终端 | 没有真终端时 JLine 退化：逐行输入可用，方向键历史与行内编辑不可用
+| `--interactive` 与 `--execute` 互斥 | 同时给出是参数错误（退出码 2）
+| `_start` 嵌套上限 16 层 | 更深会报错
+| `_job wait` 不写 `timeout=` 时 300 秒放弃 | 放弃等待不会停掉作业
+| `mode=thread` 的超时只能协作式 | 只有 `mode=process` 能硬杀一个卡住的作业（整棵进程树）
+| `_spool off` 是保留字 | 要输出到名为 `off` 的文件，写 `_spool ./off`
+| `_load jdbcdriver` 只能加载自带驱动 | 写别的驱动类名会报错
+| SFTP 的数值参数必须是整数 | 权限位按八进制，uid/gid 与字节数按十进制
 |===
 
-== 8. 排错
+== 11. 排错
 
 * **连不上**：确认服务端在监听、URL 前缀是 `jdbc:slackerdb:`；Windows 不要用 `_connect /mem`。
-* **脚本报"语法错误"**：多半是用了 §7 里不支持的语句；`_help` 可以查仍在支持的命令。
-* **输出里出现 `Assert fail. SyntaxError =>[…]`**：括号里就是原因（取值器拼错、越界、正则非法）。
-* **中文乱码**：确认文件是 UTF-8（本项目只支持 UTF-8）。
-* **比对结果与预期不同**：先确认选项语义（§6.3）与参考文件是否为 UTF-8。
-* **想知道手上这个 jar 是哪个构建**：用 `--version`（横幅与 `--help` 都不打印版本信息，§3.2）。
-
-== 9. 相关文档
-
-* `docs/dbcli-design.md` —— 设计与状态：架构、决策、里程碑、契约、踩坑
-* `docs/dbcli-compare-spec.md` —— `_COMPARE` 的行为规范（含真实样例）
-* `dbcli/README.adoc` —— 本手册的英文版
+* **提示 `Not connected.`**：先 `_connect`；或者确认之前的 `_disconnect` 没有让你正在用的会话名失效。
+* **脚本报"语法错误"**：多半是用了第 10 节里不支持的语句；`_help` 可以查仍在支持的命令。
+* **`Unknown command [_XXX]. Run _HELP for the command list.`**：命令不存在（检查拼写，包括开头的 `_`）。
+* **输出里出现 `Assert fail. SyntaxError =>[…]`**：括号里就是原因（取值器拼错、下标越界、正则非法、比较符不认识）。
+* **中文乱码**：确认文件是 UTF-8（本客户端只支持 UTF-8）。
+* **比对结果与预期不同**：先确认选项语义（§7.4）与两份文件是否为 UTF-8；另外记得有差异会让退出码变成 1。
+* **作业起不来**：`Job manager is not started (use _JOB JOBMANAGER ON).`、作业重名，或漏了 `script=` 参数。
+* **作业像卡住了**：`_job wait` 到点会返回 `... wait timed out.` 但作业仍在跑；用 `_job abort` / `_job shutdown`
+  收掉它，然后看 `<作业名>.out` / `<作业名>.err`。
+* **找不到后台运行的进程**：`status` / `stop` 必须给与 `start` **完全相同**的 `--pidfile` 取值，
+  且相对 `--pidfile` 是按进程当前目录解析的。
+* **想知道手上这个 jar 是哪个构建**：用 `--version`（横幅与 `--help` 都不打印版本信息，见 §3.2）。

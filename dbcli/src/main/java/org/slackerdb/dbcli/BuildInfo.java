@@ -13,22 +13,19 @@ import java.util.Properties;
  * {@code /org/slackerdb/dbcli/version.properties}（由 {@code dbcli/build-tools/BuildInfoGenerator.java}
  * 写到 {@code target/generated-resources}，随资源拷贝进 {@code target/classes} 与 jar）。</p>
  *
- * <p><b>为什么源码树里不留可手工编辑的同名资源</b>：那样"jar 里的版本"就与 POM 无关了，
+ * <p><b>源码树里不留可手工编辑的同名资源</b>：否则"jar 里的版本"就与 POM 无关了，
  * 谁改了资源都没人发现；而细粒度版本（构建时刻 + git 短提交 + 工作区脏标记）本来就无法手工维护。
- * 于是版本的唯一来源是构建，本类只负责把它读出来并格式化。</p>
+ * 版本的唯一来源因此是构建，本类只负责把它读出来并格式化。</p>
  *
  * <p><b>读不到时的降级</b>：一律给可读的 {@code unknown}，<b>绝不</b>把 {@code ${project.version}}
- * 这类未替换的占位符漏到用户看得见的输出里（服务端那边的 fallback 有这个坑，这里刻意避开）。
- * 读取失败也不抛异常：版本信息缺失不该让客户端起不来。</p>
+ * 这类未替换的占位符漏到用户看得见的输出里。读取失败也不抛异常：版本信息缺失不该让客户端起不来。</p>
  *
- * <p>时间转换沿用服务端 {@code Main} 的思路（ISO 即时 → 本地时间）：这里资源里存的是构建时的
- * 紧凑本地时刻 {@code yyyyMMdd.HHmmss}，按 {@link ZoneId#systemDefault()} 解析后格式化成
- * {@code [CLIENT] Build Time: yyyy-MM-dd HH:mm:ss}。</p>
+ * <p>时间转换：资源里存的是构建时的紧凑本地时刻 {@code yyyyMMdd.HHmmss}，按
+ * {@link ZoneId#systemDefault()} 解析后格式化成 {@code [CLIENT] Build Time: yyyy-MM-dd HH:mm:ss}。</p>
  *
- * <p><b>输出的两行形态镜像服务端</b>：dbserver 的 {@code --version} 打
- * {@code [SERVER] VERSION: …} / {@code [SERVER] Build Time: …}（见 {@code dbserver/Main.java}），
- * 客户端这边用同前缀风格的 {@code [CLIENT]}，让两边的版本行在日志里一眼能分辨是谁打的。
- * 客户端名字（{@link #name()}）不再出现在 {@code --version} 里 —— 横幅与 {@code --help} 抬头
+ * <p><b>输出的两行形态</b>：第一行 {@code [CLIENT] VERSION: …}，第二行
+ * {@code [CLIENT] Build Time: …}；前导的 {@code [CLIENT]} 让它在日志里一眼看出是谁打印的。
+ * 客户端名字（{@link #name()}）不出现在 {@code --version} 里 —— 横幅与 {@code --help} 抬头
  * 已经带着名字，{@code --version} 只回答"版本与构建时刻"这两个问题。</p>
  */
 public final class BuildInfo {
@@ -91,12 +88,12 @@ public final class BuildInfo {
     }
 
     /**
-     * {@code --version} 的两行输出，**镜像服务端的形态**（{@code [SERVER] VERSION: …}）：
-     * 第一行 {@code [CLIENT] VERSION: <细粒度版本>}，第二行 {@code [CLIENT] Build Time: <本地时间>}。
+     * {@code --version} 的两行输出：第一行 {@code [CLIENT] VERSION: <细粒度版本>}，
+     * 第二行 {@code [CLIENT] Build Time: <本地时间>}。
      *
      * <p>客户端名字<b>不</b>出现在这里：横幅（{@code repl/InteractiveConsole}）与 {@code --help} 抬头
      * 已经带着名字，{@code --version} 只回答"版本与构建时刻"。前导 {@code [CLIENT]} 让它在日志里
-     * 与 dbserver 的 {@code [SERVER]} 行一样能一眼看出是谁打印的。</p>
+     * 一眼看出是谁打印的。</p>
      *
      * <p>picocli 的 {@code IVersionProvider} 用法见 {@link CliVersionProvider}；
      * 这里把行拼装放在一处，命令行与测试都只认这一个口径。</p>

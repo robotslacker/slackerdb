@@ -40,19 +40,19 @@ import java.util.Set;
  *   Missed line number. Bad compare result. [&lt;row&gt;]
  * </pre>
  *
- * <h2>三处设计取舍（决策 20：判定标准是语义正确 + 可解释，不为"与外部实现一致"保留缺陷）</h2>
+ * <h2>三处设计取舍（判定标准是语义正确 + 可解释）</h2>
  * <ol>
  *   <li><b>output 用本次请求的快照</b>：同一行 {@code _COMPARE} 上临时指定的 OUTPUT 立即生效，
  *       不会被"读累计状态"的写法吞掉。</li>
- *   <li><b>非 UTF-8 编码请求明确报错</b>（决策 19）：{@code set} 与 {@code compare} 两处都给出可读错误，
+ *   <li><b>非 UTF-8 编码请求明确报错</b>：{@code set} 与 {@code compare} 两处都给出可读错误，
  *       而不是"按 UTF-8 读成乱码还报成功"，也不是让解码异常冒到顶层。</li>
  *   <li><b>非法正则与未知 action 明确报错</b>：非法 mask/skip 正则、未知 action 都给可读错误，
  *       不静默判为"不匹配/无输出" —— 静默会让使用者完全看不到原因，无从定位。</li>
  * </ol>
  *
  * <h2>路径解析</h2>
- * 相对路径基于**构造时传入的工作目录**（{@code docs/dbcli-compare-spec.md} §8：相对路径的基准是本次
- * 运行的工作目录）。M1 接线时由引擎负责决定这个目录；本类只做
+ * 相对路径基于**构造时传入的工作目录**（相对路径的基准是本次
+ * 运行的工作目录）。本类只做
  * {@code workingDirectory.resolve(name)}。输出文件始终与目标文件同目录（{@link CompareReporter}）。
  * 引号**不剥离**：{@code _COMPARE "a.txt" "b.txt"} 的引号是路径的一部分，两边都是"文件不存在"。
  */
@@ -62,7 +62,7 @@ public final class CompareCommandDispatcher {
     private static final Set<String> OPTION_KEYS = Set.of(
             "algorithm", "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
 
-    /** {@code _COMPARE SET} 打印的行序（契约 {@code docs/dbcli-compare-spec.md} §6.1：固定顺序）。 */
+    /** {@code _COMPARE SET} 打印的行序（固定顺序）。 */
     private static final List<String> OPTION_PRINT_ORDER = List.of(
             "algorithm", "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
 
@@ -77,7 +77,7 @@ public final class CompareCommandDispatcher {
     private final LineRules rules = new LineRules();
 
     /**
-     * 当前请求的字符集（决策 19：只支持 UTF-8）。
+     * 当前请求的字符集（只支持 UTF-8）。
      *
      * <p>为什么由分派器持有而不是塞进 {@link CompareOptions}：{@code CompareOptions} 的
      * {@code unsupportedEncodingRequested} 是"一旦请求过非 UTF-8 就记住"的粘性字段（内核里只有
@@ -92,7 +92,7 @@ public final class CompareCommandDispatcher {
         this.workingDirectory = workingDirectory;
     }
 
-    /** 当前累积的选项（引擎/测试可读，例如日志）。**字符集不在这里**（决策 19 只需 UTF-8，见字段注释）。 */
+    /** 当前累积的选项（引擎/测试可读，例如日志）。**字符集不在这里**（只支持 UTF-8，见字段注释）。 */
     public CompareOptions options() {
         return options;
     }
@@ -156,7 +156,7 @@ public final class CompareCommandDispatcher {
             } else {
                 refEncoding = requested;
             }
-            // 决策 19：只支持 UTF-8 —— 非 UTF-8 立刻给可读错误（不静默忽略、也不等到读文件时才崩）
+            // 只支持 UTF-8 —— 非 UTF-8 立刻给可读错误（不静默忽略、也不等到读文件时才崩）
             if (!isUtf8(requested)) {
                 outcomes.add(new CommandOutcome.Error(encodingError(key, requested)));
             }
@@ -261,7 +261,7 @@ public final class CompareCommandDispatcher {
     }
 
     private void addMaskRule(Map<String, Object> ir, List<CommandOutcome> outcomes) {
-        // 决策 20：MASKLINE 的语义就是"把 source 按正则匹配到的内容换成 target"，因此这里把
+        // MASKLINE 的语义就是"把 source 按正则匹配到的内容换成 target"，因此这里把
         // source/target 的引号剥掉（`MASKLINE "a"=>"b"` 就是"把 a 替换成 b"），规则真正生效。
         String source = unquote(pattern(ir, "source", outcomes));
         if (source == null) {
@@ -348,7 +348,7 @@ public final class CompareCommandDispatcher {
             outcomes.add(new CommandOutcome.Error("ERROR: File " + referenceName + " does not exist!"));
             return;
         }
-        // 决策 19：非 UTF-8 请求明确拒绝（不让解码异常冒到顶层）
+        // 非 UTF-8 请求明确拒绝（不让解码异常冒到顶层）
         if (!isUtf8(requestedWorkEncoding)) {
             outcomes.add(new CommandOutcome.Error(encodingError("workEncoding", requestedWorkEncoding)));
             return;
@@ -363,7 +363,7 @@ public final class CompareCommandDispatcher {
                     + request.algorithm().toUpperCase(Locale.ROOT) + "]"));
             return;
         }
-        // AUTO 统一解析为 MYERS（契约 {@code docs/dbcli-compare-spec.md} §5）：MYERS 尊重 mask/case/trim，
+        // AUTO 统一解析为 MYERS：MYERS 尊重 mask/case/trim，
         // 在大小输入上都比 LCS 省内存；不设"超过阈值就换算法"的分支，避免同一份输入因行数不同而改变
         // 比对结果。LCS/DIFFLIB 仍可用算法名显式指定。
         if ("auto".equals(request.algorithm())) {
@@ -420,7 +420,7 @@ public final class CompareCommandDispatcher {
 
     private static String encodingError(String key, String requested) {
         return "dbcli only supports UTF-8, but compare option [" + key + "] = [" + requested
-                + "] was requested (decision 19).";
+                + "] was requested.";
     }
 
     private static String messageOf(Exception error) {
@@ -444,7 +444,7 @@ public final class CompareCommandDispatcher {
     }
 
     /**
-     * 选项值在设置表里的显示形态（契约 {@code docs/dbcli-compare-spec.md} §6.1）：
+     * 选项值在设置表里的显示形态：
      * 字符串原样、布尔 {@code True/False}、列表 {@code ['a', 'b']}。
      */
     private static String displayValue(Object value) {

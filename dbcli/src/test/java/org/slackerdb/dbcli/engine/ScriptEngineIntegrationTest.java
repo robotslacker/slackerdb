@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 执行引擎的**集成测试**（默认跳过）：需要真实服务端。
  *
- * <p>运行方式（见 docs/dbcli-design.md §7.1.2 第 4 步：Windows 上用 TCP + 服务端内存模式）：</p>
+ * <p>运行方式（Windows 上用 TCP + 服务端内存模式）：</p>
  * <pre>
  *   mvn -B -pl dbcli test "-Ddbcli.it.url=jdbc:slackerdb://127.0.0.1:43175/db1"
  * </pre>

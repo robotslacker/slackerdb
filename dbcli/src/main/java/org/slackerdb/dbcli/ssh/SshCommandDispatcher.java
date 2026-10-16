@@ -14,7 +14,7 @@ import java.util.Map;
  * <p><b>文案已冻结</b>（测试逐字节断言），包括 {@code Unknown} 被写成 {@code Unkonwn} 的那处拼写
  * —— 它是既有脚本与 golden 夹具比对时依赖的输出形态，改动会让比对失败。</p>
  *
- * <h2>动作与文案对照</h2>
+ * <h2>动作与文案</h2>
  * <pre>
  *   connect      → "SSH connected"                （认证失败 → "AuthenticationException failed."）
  *   disconnect   → "SSH disconnected"
@@ -229,7 +229,7 @@ public final class SshCommandDispatcher {
         String option = text(ir, "option");
         if ("encoding".equalsIgnoreCase(option)) {
             String value = text(ir, "value");
-            // 决策 19：项目只支持 UTF-8。接受 UTF-8（含 utf8 简写）并当作无操作；
+            // 项目只支持 UTF-8。接受 UTF-8（含 utf8 简写）并当作无操作；
             // 其它编码明确拒绝，避免"按错误字符集解码出乱码"这种静默错误。
             String normalized = value == null ? "" : value.strip().toUpperCase(Locale.ROOT).replace("-", "");
             if ("UTF8".equals(normalized)) {
@@ -237,7 +237,7 @@ public final class SshCommandDispatcher {
                 return;
             }
             outcomes.add(new CommandOutcome.Error("dbcli only supports UTF-8, but ssh encoding [" + value
-                    + "] was requested (decision 19)."));
+                    + "] was requested."));
             return;
         }
         // "Unkonwn" 是冻结文案里的拼写，不能"顺手改对"（否则既有夹具比对失败）

@@ -47,13 +47,13 @@ import static org.junit.jupiter.api.Assertions.fail;
  * 所以这是 hermetic 的：不连库、不碰网络。</p>
  *
  * <h2>为什么子进程的工作目录与输出都在 {@code target} 下，而不是 {@code @TempDir}</h2>
- * <p>与 {@code CliDaemonTest} 是同一个 Windows 坑：{@code Process.destroyForcibly()} 只作用于
+ * <p>与 {@code CliDaemonTest} 同一条 Windows 事实：{@code Process.destroyForcibly()} 只作用于
  * **直接子进程**，被 {@code cmd}/{@code sh} 拉起的孙进程会变成孤儿，继续攥着重定向文件（乃至工作目录）
  * 的句柄 —— 于是 JUnit 清理 {@code @TempDir} 时报 {@code Failed to delete temp directory}，
- * 一个与用例结论毫无关系的失败。这里的对策：</p>
+ * 一个与测试结论毫无关系的失败。对策：</p>
  * <ol>
  *   <li>子进程的工作目录、stdin 文件、stdout/stderr 全部落在 {@code target/dbcli-interactive-test/}
- *       （构建目录，每次用例开始前清空），{@code @TempDir} 与子进程再无句柄关系；</li>
+ *       （构建目录，每次测试开始前清空），{@code @TempDir} 与子进程再无句柄关系；</li>
  *   <li>收尾**一律树杀 + 等退出**（{@link ProcessTree#kill} 含 {@code ProcessHandle.descendants()}），
  *       正常结束、断言失败、超时三条路都走同一段收尾。</li>
  * </ol>
@@ -71,7 +71,7 @@ class CliInteractiveProcessTest {
 
     @BeforeEach
     void prepareOutputDirectory() throws IOException {
-        // 从干净目录开始：旧的 stdout/stderr 会污染本用例的断言
+        // 从干净目录开始：旧的 stdout/stderr 会污染本测试的断言
         deleteRecursively(OUTPUT_DIR);
         Files.createDirectories(OUTPUT_DIR);
     }
@@ -164,7 +164,7 @@ class CliInteractiveProcessTest {
                 try {
                     Files.deleteIfExists(path);
                 } catch (IOException ignored) {
-                    // 有进程还攥着句柄时会走到这里：不影响用例结论（mvn clean 会收拾）
+                    // 有进程还攥着句柄时会走到这里：不影响测试结论（mvn clean 会收拾）
                 }
             }
         } catch (IOException ignored) {
@@ -176,7 +176,7 @@ class CliInteractiveProcessTest {
      * 宽松地按 UTF-8 读子进程的输出文件。
      *
      * <p>子进程是独立 JVM：它写 stdout/stderr 用的是**平台默认字符集**（本机是 GBK），
-     * 而 dbcli 只承诺数据本身是 UTF-8。本用例断言的片段全是 ASCII，因此把解不出来的字节替换掉即可，
+     * 而 dbcli 只承诺数据本身是 UTF-8。本测试断言的片段全是 ASCII，因此把解不出来的字节替换掉即可，
      * 不必为了测试去改子进程的编码设置（那会掩盖"真实环境里编码是什么样"这件事）。</p>
      */
     private static String readLenient(Path file) throws Exception {
@@ -211,7 +211,7 @@ class CliInteractiveProcessTest {
     }
 
     @Test
-    @DisplayName("对照：不加 --interactive 时同一份输入被当**脚本**读（不出现任何提示符）")
+    @DisplayName("不加 --interactive 时同一份输入被当**脚本**读（不出现任何提示符）")
     void pipedStdinWithoutInteractiveIsStillAScript() throws Exception {
         List<String> commands = List.of(
                 "_set @who world",

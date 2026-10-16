@@ -20,8 +20,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <h2>为什么复用 {@link AppDaemon}</h2>
  * <p>{@code --daemon} 属于"出错也不报错、只是行为不对"的选项（取值拼错会静默前台、子进程参数复制不全
- * 会少跑东西、忘了 {@code --daemon false} 会无限 fork），这些坑在 dbserver/dbproxy 里已经踩过一遍并
- * 收敛成 {@code AppDaemon}。这里只做两件它不做的事：</p>
+ * 会少跑东西、忘了 {@code --daemon false} 会无限 fork），这些判定都收敛在 {@code AppDaemon} 里。
+ * 这里只做两件它不做的事：</p>
  * <ol>
  *   <li><b>把"警告后当前台"升级成参数错误</b>：{@code AppDaemon.applySubCommandRestriction} 对
  *       "非 start 子命令 + --daemon" 的处置是打一条警告后返回 false（当前台跑）。对服务端那样
@@ -120,8 +120,8 @@ public final class CliDaemon {
      *
      * <p>三步都走 {@code AppDaemon}：{@code parseDaemonFlag} 认 {@code true}/{@code false}/
      * 裸写（写别的**直接报错**，不静默前台），{@code resolve} 表达"命令行显式给出时以命令行为准"
-     * —— dbcli 没有配置文件，因此配置文件那一侧的取值恒为 false，走这条只是为了与
-     * dbserver/dbproxy 保持同一条决策路径。</p>
+     * —— dbcli 没有配置文件，因此配置文件那一侧的取值恒为 false；走这条路径只是为了让
+     * 取值规则只有一份实现。</p>
      *
      * @param daemonOption {@code --daemon} 的取值；null 表示命令行上没给
      * @throws IllegalArgumentException 取值既不是 true 也不是 false

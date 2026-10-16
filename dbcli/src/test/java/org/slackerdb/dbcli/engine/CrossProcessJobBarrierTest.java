@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * **跨进程**会合（脚本级、真实进程）：父脚本跑在本 JVM里，三个 {@code mode=process} 作业是真的子进程，
  * 它们各自卡在 {@code TIMER:GO} 上，父脚本 {@code _job timer GO} 放行后一起继续。
  *
- * <p>与 {@link JobBarrierTest}（线程模式，进程内闸门）互为对照：这里父脚本与作业**不在同一个进程**，
+ * <p>与 {@link JobBarrierTest}（线程模式，进程内闸门）互补：这里父脚本与作业**不在同一个进程**，
  * 定时点因此只能经 SQLite 同步库传递——正是 {@code mode=process} 要补上的那块能力。</p>
  *
  * <p>脚本里没有 SQL，所以不需要数据库；作业体走生产路径（{@code ModeJobExecutor} →

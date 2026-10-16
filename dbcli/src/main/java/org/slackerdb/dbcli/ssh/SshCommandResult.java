@@ -24,7 +24,7 @@ public record SshCommandResult(String command, String stdout, String stderr, int
      *
      * <p><b>已知限制</b>：这里只能做"stdout 之后接 stderr"，不能还原两者的**真实交织顺序**
      * （JSch 把两者分流到不同流）。对"逐行输出"的用途而言，差异只体现在"错误信息与正常输出交错"的
-     * 场景；M1 若要严格交织，需要改用 {@code setErrStream} 指向同一个缓冲并放弃 stdout 的流式读取。</p>
+     * 场景；要拿到严格交织，需要改用 {@code setErrStream} 指向同一个缓冲并放弃 stdout 的流式读取。</p>
      */
     public String combinedOutput() {
         return outputText() + (stderr == null ? "" : stderr);

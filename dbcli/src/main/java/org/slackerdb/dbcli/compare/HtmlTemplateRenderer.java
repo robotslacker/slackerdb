@@ -8,7 +8,7 @@ import java.util.Map;
 /**
  * 极简 mustache 渲染器（**只为 {@code htmldiff} 的四个模板**存在）。
  *
- * <p>Java 侧不引入模板引擎依赖（决策 16：无配置文件、不加额外依赖），故这里只实现模板**实际用到**
+ * <p>Java 侧不引入模板引擎依赖（无配置文件、不加额外依赖），故这里只实现模板**实际用到**
  * 的标签，并实现 mustache 的"独立行"（standalone）规则：</p>
  * <ul>
  *   <li>{@code {{name}}} → 变量，取当前作用域（section 循环体是当前作用域），值做 HTML 转义

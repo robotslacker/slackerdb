@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Vector;
 
 /**
- * SSH/SFTP 客户端（M3 的核心组件）：基于 JSch 实现。
+ * SSH/SFTP 客户端：基于 JSch 实现。
  *
  * <h2>动作与方法的对应关系</h2>
  * <table>
@@ -33,7 +33,7 @@ import java.util.Vector;
  * <h2>两条实现约定</h2>
  * <ol>
  *   <li><b>stderr 必须单独收集</b>：JSch 的 {@code setErrStream} 会在内部线程里把 stderr 抽走，
- *       这样读 stdout 不会与 stderr 抢缓冲区导致死锁（exec 通道只有一个窗口，历史坑很多）。</li>
+ *       这样读 stdout 不会与 stderr 抢缓冲区导致死锁（exec 通道只有一个窗口）。</li>
  *   <li><b>同一个连接上 execute 与 sftp 可交替使用</b>：SFTP 通道按需打开、常驻复用。</li>
  * </ol>
  */
@@ -73,7 +73,7 @@ public final class SshClient implements SshOperations {
         return session != null && session.isConnected();
     }
 
-    /** 输出一律按 UTF-8 解码（决策 19：项目只支持 UTF-8）。 */
+    /** 输出一律按 UTF-8 解码（项目只支持 UTF-8）。 */
     private static Charset charset() {
         return StandardCharsets.UTF_8;
     }

@@ -16,12 +16,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * IR 契约测试：把**保留命令**的 {@code assertEqual({...}, ret_CommandSplitResult)} 形状逐条冻结成 JUnit。
  *
- * <p>切片口径（对齐 {@code docs/dbcli-design.md} §7.1.1 第 3 步）：{@code test_SQLAnalyze_*} 系列中，
+ * <p>切片口径：{@code test_SQLAnalyze_*} 系列中，
  * 除 6 条随命令删除而作废（IF/Loop/Script/Data/Monitor/Plugin）之外的全部保留 —— 即 **31 条**
- * （含 SSH/JOB/COMPARE，它们是决策 6/8 的保留项）。</p>
+ * （含 SSH/JOB/COMPARE）。</p>
  *
  * <p>期望 IR **逐字段精确相等**（字段名拼写、null、int 值都照冻结形态写死），
- * 不合并、不放宽、不改成"包含"。</p>
+ * 不合并、不放宽、也不做包含匹配。</p>
  */
 class SqlIrContractTest {
 
@@ -47,7 +47,7 @@ class SqlIrContractTest {
         assertEquals(errorMsg, result.errorMsg(), "errorMsg 不一致：" + where);
     }
 
-    /** 只断言 IR 的 name（契约里只写 ["name"] 的用例就用这一条，不加强也不削弱）。 */
+    /** 只断言 IR 的 name（契约里只写 ["name"] 的测试就用这一条，不加强也不削弱）。 */
     private static void assertAnalyzeName(String text, boolean isFinished, String name,
                                           int errorCode, String errorMsg) {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze(text);
@@ -191,7 +191,7 @@ class SqlIrContractTest {
     // -------------------------------------------------------- test_SQLAnalyze_Load
 
     @Test
-    @DisplayName("Load —— JDBCDRIVER + MAP（PLUGIN/SCRIPT 已按决策 17 删除）")
+    @DisplayName("Load —— JDBCDRIVER + MAP")
     void sqlAnalyzeLoad() {
         assertAnalyze("_load jdbcdriver name=oracle "
                         + "class=oracle.jdbc.driver.OracleDriver file='d:\\temp\\aa.txt' "
@@ -210,16 +210,16 @@ class SqlIrContractTest {
     }
 
     @Test
-    @Disabled("决策 17：_LOAD PLUGIN 语法已从 .g4 删除，冻结断言（旧编号 263）在当前语法下无法成立")
-    @DisplayName("Load PLUGIN —— 语法已删，保留断言备查")
+    @Disabled("_LOAD PLUGIN 不在当前语法里，冻结断言（旧编号 263）无法成立")
+    @DisplayName("Load PLUGIN —— 不在当前语法里，保留断言备查")
     void sqlAnalyzeLoadPlugin() {
         assertAnalyze("_load plugin aaa", true,
                 ir("name", "LOAD", "option", "PLUGIN", "pluginFile", "aaa"), 0, null);
     }
 
     @Test
-    @Disabled("决策 17：_LOAD SCRIPT 语法已从 .g4 删除，冻结断言（旧编号 270）在当前语法下无法成立")
-    @DisplayName("Load SCRIPT —— 语法已删，保留断言备查")
+    @Disabled("_LOAD SCRIPT 不在当前语法里，冻结断言（旧编号 270）无法成立")
+    @DisplayName("Load SCRIPT —— 不在当前语法里，保留断言备查")
     void sqlAnalyzeLoadScript() {
         assertAnalyze("_load script aaa", true,
                 ir("name", "LOAD", "option", "SCRIPT", "scriptFile", "aaa"), 0, null);
@@ -230,7 +230,7 @@ class SqlIrContractTest {
     @Test
     @DisplayName("ExitWithCode")
     void sqlAnalyzeExitWithCode() {
-        // 同一冻结用例里还调了一次 APIAnalyze("_exit 3")：API 命名空间已按决策 17 整体删除，故不再断言
+        // 同一冻结断言里还调了一次 APIAnalyze("_exit 3")：API 命名空间不存在，故不再断言
         assertAnalyze("_exit 3", true, ir("name", "EXIT", "exitValue", 3), 0, null);
     }
 
@@ -263,14 +263,14 @@ class SqlIrContractTest {
     @Test
     @DisplayName("Assert 花括号外观 —— 期望值逐字节冻结（含首尾各一个空格）")
     void sqlAnalyzeAssert() {
-        // 现语法（决策 17 重塑 ASSERT 词法）下表达式仍是 "去掉 {% 与 %} 后的原文"：
+        // 现行语法下表达式仍是 "去掉 {% 与 %} 后的原文"：
         // ASSERT_BRACED 把前导空白一起吃进 token，strip() 后正好还原成花括号之间的原文。
         assertAnalyze("_Assert {% assert expresssion %}", true,
                 ir("assertName", null, "name", "ASSERT", "expression", " assert expresssion "), 0, null);
     }
 
     @Test
-    @DisplayName("Assert 裸固定形态（dbcli 新契约：决策 3/5 的 '_ASSERT <取值器> <比较符> <字面量>[, 名]'）")
+    @DisplayName("Assert 裸固定形态（dbcli 自己的契约：'_ASSERT <取值器> <比较符> <字面量>[, 名]'）")
     void sqlAnalyzeAssertBareAppearance() {
         assertAnalyze("_ASSERT RESULT.ROWS[0][0] = 10", true,
                 ir("name", "ASSERT", "expression", "RESULT.ROWS[0][0] = 10", "assertName", null), 0, null);
@@ -361,12 +361,12 @@ class SqlIrContractTest {
     }
 
     @Test
-    @DisplayName("USE —— 只保留 _USE SQL（_USE API 已按决策 17 删除）")
+    @DisplayName("USE —— 只有 _USE SQL")
     void sqlAnalyzeUse() {
         assertAnalyze("_use sql", true, ir("name", "USE", "nameSpace", "SQL"), 0, null);
 
-        // 与历史冻结形态的两处差异（均为实跑采集）：
-        //   1) 决策 17 删掉 _USE API 后，期望集合只剩 'SQL'，ANTLR 打印单元素集合不带花括号；
+        // 与下面 @Disabled 的冻结形态有两处差异（均为实跑采集）：
+        //   1) 当前语法里没有 _USE API，期望集合只剩 'SQL'，ANTLR 打印单元素集合不带花括号；
         //   2) ANTLR 4.13.2 会把补出的 <missing 'SQL'> 挂进语法树（4.11.1 不挂），
         //      于是 ctx.USE_SQL() 非空 → nameSpace 由 null 变成 "SQL"。
         assertAnalyze("_use XXX", true, ir("name", "USE", "nameSpace", "SQL"),
@@ -374,7 +374,7 @@ class SqlIrContractTest {
     }
 
     @Test
-    @Disabled("决策 17 + ANTLR 4.13.2/4.11.1 行为差异：旧冻结断言（编号 481-483）的 nameSpace=null "
+    @Disabled("ANTLR 4.13.2/4.11.1 行为差异：冻结断言（编号 481-483）的 nameSpace=null "
             + "与文案 missing {'API', 'SQL'} 在当前语法与运行时下都达不到")
     @DisplayName("USE XXX 的旧版文案与 IR —— 保留断言备查")
     void sqlAnalyzeUseUnknownNameSpaceReferenceCase() {
@@ -393,8 +393,8 @@ class SqlIrContractTest {
     }
 
     @Test
-    @Disabled("决策 17：_USE API 语法已从 .g4 删除，冻结断言（旧编号 467）在当前语法下无法成立")
-    @DisplayName("USE API —— 语法已删，保留断言备查")
+    @Disabled("_USE API 不在当前语法里，冻结断言（旧编号 467）无法成立")
+    @DisplayName("USE API —— 不在当前语法里，保留断言备查")
     void sqlAnalyzeUseApi() {
         assertAnalyze("_use api", true, ir("name", "USE", "nameSpace", "API"), 0, null);
     }
@@ -578,7 +578,7 @@ class SqlIrContractTest {
     @Test
     @DisplayName("Ssh PORT —— 新增的可选子句：带 PORT 时 IR 多一个 int 的 port，不带时没有该键")
     void sqlAnalyzeSshPort() {
-        // 口令 + PORT：PORT 子句接在口令之后（不写 PORT 时该键不出现，见下一条用例）
+        // 口令 + PORT：PORT 子句接在口令之后（不写 PORT 时该键不出现，见下一条测试）
         assertAnalyze("_SSH connect node1 with user root password PaSsW@rd926 port 2222", true, ir(
                 "action", "connect",
                 "host", "node1",
@@ -859,10 +859,10 @@ class SqlIrContractTest {
                 "name", "COMPARE"), 0, null);
     }
 
-    // ------------------------------------------------------------ 未纳入本类清单的用例（见报告）
+    // ------------------------------------------------------------ 未纳入本类清单的测试（见报告）
 
-    // 以下用例**未纳入**（命令已按决策 17 从 .g4 删除，无法解析）：
+    // 以下测试**未纳入**（命令不在当前语法里，无法解析）：
     //   test_SQLAnalyze_Script(旧编号 553) / Loop(663) / If(711) / Data(1124) / Monitor(1175) / Plugin(1277)
-    // 以及 5 个 API 侧用例：test_APIAnalyze_MultiPart / Get / Get2 / Set / SESSION（旧编号 1699-1920）。
-    // 另有 1 处只断言 isFinished 的空值用例已由 IrErrorTextTest 覆盖，此处不再重复。
+    // 以及 5 个 API 侧测试：test_APIAnalyze_MultiPart / Get / Get2 / Set / SESSION（旧编号 1699-1920）。
+    // 另有 1 处只断言 isFinished 的空值测试已由 IrErrorTextTest 覆盖，此处不再重复。
 }

@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 行相等判定的契约测试（M2）。
+ * 行相等判定的契约测试。
  *
- * <p>锁住 {@code docs/dbcli-compare-spec.md} §3.1 的判定顺序与语义，尤其是**最容易实现错**的两点：
+ * <p>锁住行相等判定的判定顺序与语义，尤其是**最容易实现错**的两点：
  * mask 打开时参考行是正则且必须**整行匹配**；大小写不敏感时正则本身带 {@code CASE_INSENSITIVE}。</p>
  */
 class LineEqualityTest {

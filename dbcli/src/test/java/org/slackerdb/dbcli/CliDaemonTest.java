@@ -43,8 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code dbcli start|stop|status} 与 {@code --daemon/--pidfile} 的命令行级测试
- * （设计见 docs/dbcli-design.md §3.3.1）。
+ * {@code dbcli start|stop|status} 与 {@code --daemon/--pidfile} 的命令行级测试。
  *
  * <p>两类验证：</p>
  * <ol>
@@ -55,30 +54,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       因为这一层要验的正是"进程真的在/真的没了"。</li>
  * </ol>
  *
- * <h2>为什么真 daemon 用独立可执行 jar 起，而 dev 模式另有一个用例</h2>
+ * <h2>为什么真 daemon 用独立可执行 jar 起，而 dev 模式另有一个测试</h2>
  * <p>{@code --daemon} 只有在**从 jar 启动**时才真的转后台（{@link org.slackerdb.common.utils.AppDaemon}
  * 靠 {@code CodeSource} 判定）。用 {@code -cp <classes>} 起的话走的是<b>开发模式</b>：打印一条警告后
- * **当前台跑完**——那时 pidfile 是那个前台进程自己写的，验的根本不是后台化路径。因此这里分成两个用例，
- * 各自锁住一条语义：真 jar 用例验"父进程立即返回 + 副本写 pidfile + stop 收掉"；dev 模式用例验
+ * **当前台跑完**——那时 pidfile 是那个前台进程自己写的，验的根本不是后台化路径。因此这里分成两个测试，
+ * 各自锁住一条语义：真 jar 测试验"父进程立即返回 + 副本写 pidfile + stop 收掉"；dev 模式测试验
  * "**不后台化**：警告只进 stderr、脚本在本进程前台跑完、pidfile 里的 pid 就是本进程"。</p>
  *
- * <p>真 daemon 用例要的 jar 优先取 package 产物；{@code mvn clean test} 会把 target 下的产物删掉，
- * 那时由用例**自建**一个可 {@code java -jar} 启动的启动器 jar（见 {@link #launcherJar()}）：
+ * <p>真 daemon 测试要的 jar 优先取 package 产物；{@code mvn clean test} 会把 target 下的产物删掉，
+ * 那时由测试**自建**一个可 {@code java -jar} 启动的启动器 jar（见 {@link #launcherJar()}）：
  * 类来自 {@code target/classes}（于是 {@code Cli.class} 的 {@code CodeSource} 是 jar，判定为 jar 模式），
  * 依赖走清单里的 {@code Class-Path}。这样最常用的全量入口不会因为"没打包"而少跑这条路径。</p>
  *
  * <h2>为什么子进程的工作目录与输出都在 {@code target} 下，而不是 {@code @TempDir}</h2>
- * <p>踩过的坑：子进程的输出重定向到 {@code @TempDir/child.out}、且工作目录也设成 {@code @TempDir}，
- * 收尾时只 {@code destroyForcibly()} 直接子进程。Windows 上 {@code destroyForcibly()} 只作用于
- * **直接子进程**，经 {@code cmd /c start} 拉起的孙进程会变成孤儿：它继续攥着那两个文件的句柄、
- * 并且把 {@code @TempDir} 当自己的工作目录，于是 JUnit 删不掉该目录 —— 报成
- * {@code Failed to close extension context ... Failed to delete temp directory}，
- * 与用例本身的结论完全无关。这里的对策是两条：</p>
+ * <p>Windows 上 {@code destroyForcibly()} 只作用于**直接子进程**：经 {@code cmd /c start} 拉起的孙进程
+ * 会变成孤儿，继续攥着输出文件的句柄、并把 {@code @TempDir} 当作自己的工作目录，于是 JUnit 删不掉该目录，
+ * 报成 {@code Failed to close extension context ... Failed to delete temp directory}——与测试本身的结论
+ * 完全无关。因此本类的对策是两条：</p>
  * <ol>
  *   <li>子进程的工作目录与 stdout/stderr 一律落在 {@code target/dbcli-daemon-test/}（构建目录，
- *       每次用例开始前清空），不再让 {@code @TempDir} 与子进程有任何句柄关系；</li>
+ *       每次测试开始前清空），不再让 {@code @TempDir} 与子进程有任何句柄关系；</li>
  *   <li>收尾**杀整棵进程树**：{@link ProcessTree#kill} 处理直接子进程，{@link #killProcessTree(long)}
- *       处理只拿到 pid 的后台副本（{@code ProcessHandle.descendants()}，与 {@code _HOST} 修的是同一个坑）。</li>
+ *       处理只拿到 pid 的后台副本（{@code ProcessHandle.descendants()}，与 {@code _HOST} 同一套逻辑）。</li>
  * </ol>
  */
 class CliDaemonTest {
@@ -97,7 +94,7 @@ class CliDaemonTest {
      */
     private static final Path OUTPUT_DIR = targetDirectory().resolve("dbcli-daemon-test");
 
-    /** 子进程的 stdout / stderr 落盘文件名（每次用例开始前目录会被清空）。 */
+    /** 子进程的 stdout / stderr 落盘文件名（每次测试开始前目录会被清空）。 */
     private static final String CHILD_OUT = "child.out";
     private static final String CHILD_ERR = "child.err";
 
@@ -390,8 +387,8 @@ class CliDaemonTest {
     @DisplayName("真 jar + --daemon：父进程不等脚本就返回、副本写 pidfile → status 运行中 → stop 停掉并清 pidfile")
     void pidFileLifecycleWithARealProcess() throws Exception {
         // 真 daemon 路径只在"从 jar 启动"时才成立（-cp/classes 起的是开发模式，见类注释）。
-        // jar 优先用 package 产物；`clean test` 会把它删掉，那时由用例自建一个（见 launcherJar）——
-        // 这条路径在任何入口都**真的跑到**，而不是被跳过（跳过等于把刚修的盲区放回去）。
+        // jar 优先用 package 产物；`clean test` 会把它删掉，那时由测试自建一个（见 launcherJar）——
+        // 这条路径在任何入口都**真的跑到**，而不是被跳过。
         Path jar = daemonJar();
 
         // 脚本要睡 90 秒：父进程若"等脚本跑完"就会在这里超时失败 —— 这就是"立即返回"的证明，
@@ -512,7 +509,7 @@ class CliDaemonTest {
     // ------------------------------------------------------------------ 小工具
 
     /**
-     * 真 daemon 用例要用的 jar：优先 package 产物（与生产形态逐字一致），
+     * 真 daemon 测试要用的 jar：优先 package 产物（与生产形态逐字一致），
      * 缺失时（{@code mvn clean test}）就地自建一个。
      */
     private static Path daemonJar() throws IOException {
@@ -529,7 +526,7 @@ class CliDaemonTest {
      * 后台副本被 {@code cmd /c start} 拉起后会重新执行 {@code java -jar <本 jar>}，
      * 因此 {@code Class-Path} 也必须是**绝对 URL**（副本的工作目录与父进程不同，相对路径会解析错）。</p>
      *
-     * <p>打包只是本用例的夹具：不用 assembly、不改构建，产物落在 {@link #OUTPUT_DIR} 下。</p>
+     * <p>打包只是本测试的夹具：不用 assembly、不改构建，产物落在 {@link #OUTPUT_DIR} 下。</p>
      */
     private static Path launcherJar() throws IOException {
         Path classes = classDirectory();
@@ -752,7 +749,7 @@ class CliDaemonTest {
         if (location != null && "classes".equals(String.valueOf(location.getFileName()))) {
             return location.getParent();
         }
-        // 从 jar 里跑测试这类非常规形态：退回相对路径（用例只在"跑测试"时用得到它）
+        // 从 jar 里跑测试这类非常规形态：退回相对路径（只在"跑测试"时用得到它）
         return Path.of("target").toAbsolutePath();
     }
 
@@ -775,7 +772,7 @@ class CliDaemonTest {
                 try {
                     Files.deleteIfExists(path);
                 } catch (IOException ignored) {
-                    // 有进程还攥着句柄时会走到这里：不影响用例结论（mvn clean 会收拾）
+                    // 有进程还攥着句柄时会走到这里：不影响测试结论（mvn clean 会收拾）
                 }
             }
         } catch (IOException ignored) {

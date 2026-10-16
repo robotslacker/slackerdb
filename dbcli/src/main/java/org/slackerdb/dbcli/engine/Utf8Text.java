@@ -11,9 +11,9 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * UTF-8 严格读取（决策 19：dbcli 只支持 UTF-8）。
+ * UTF-8 严格读取（dbcli 只支持 UTF-8）。
  *
- * <p>两条约定来自既有踩坑记录（docs/dbcli-design.md §4.5 与 §5 第 4 条）：</p>
+ * <p>两条约定：</p>
  * <ol>
  *   <li><b>不用</b> {@code Files.readString(path, charset)}：本机 JDK 上它对非 UTF-8 会静默读错；</li>
  *   <li>非法字节**报可读错误**，而不是替换成占位符后继续（"读成乱码还报成功"比报错更难排查）。</li>

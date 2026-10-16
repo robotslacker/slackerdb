@@ -65,8 +65,8 @@ import java.util.regex.Pattern;
  *
  * <h2>{@code _COMPARE} 失败怎么算</h2>
  * <p>{@code CompareCommandDispatcher} 的契约里"比对失败"是**正常结果**（状态行
- * {@code Compare failed.}、{@code errorCode=0}，见 docs/dbcli-compare-spec.md §7）。
- * 而 §3.7 要求"{@code _COMPARE} 失败 1"，因此引擎按**冻结文案**识别该状态行并计一次错误：
+ * {@code Compare failed.}、{@code errorCode=0}）。
+ * 而退出码纪律要求"{@code _COMPARE} 失败 1"，因此引擎按**冻结文案**识别该状态行并计一次错误：
  * 它不改变比对本身的输出，只影响 {@code _WHENEVER ERROR} 与退出码。</p>
  *
  * <h2>作业线程里的协作式停止（{@link StopSignal}）</h2>
@@ -80,7 +80,7 @@ public final class ScriptRunner {
     /** {@code _START} 的递归深度上限（防止脚本互相调用把栈撑爆）。 */
     public static final int MAX_SCRIPT_DEPTH = 16;
 
-    /** SQL 语句的 IR {@code name} 集合（见 docs/dbcli-design.md §4.2）。 */
+    /** SQL 语句的 IR {@code name} 集合。 */
     private static final Set<String> SQL_STATEMENTS = Set.of(
             "SELECT", "CREATE", "INSERT", "UPDATE", "DELETE", "DROP", "REPLACE",
             "DECLARE", "BEGIN", "PROCEDURE", "COMMIT", "ROLLBACK");
@@ -91,7 +91,7 @@ public final class ScriptRunner {
     /** 没有测量耗时（分析阶段就失败、或脚本末尾没写完）时 {@code elapsedMs} 列的取值。 */
     private static final long NO_TIMING = -1L;
 
-    /** {@code _SPOOL OFF} 里的 {@code off}：按用户本意当"停 spool"（§7.2.1 决策 2）。 */
+    /** {@code _SPOOL OFF} 里的 {@code off}：按用户本意当"停 spool"。 */
     private static final String STOP_SPOOL_WORD = "off";
 
     /** 作业被停止时，{@code _SLEEP} 与 {@code _HOST} 的等待分片（毫秒）：停止请求最多晚这么久被看见。 */
@@ -196,7 +196,7 @@ public final class ScriptRunner {
         try {
             resolved = context.variables().resolve(rawCandidate);
         } catch (VariableExpressionException variableError) {
-            // 替换目标非法（含表达式/函数调用）：该语句不执行，按错误语句处理（决策 3）
+            // 替换目标非法（含表达式/函数调用）：该语句不执行，按错误语句处理
             logStatement(typeOf(rawCandidate, null), rawCandidate, false, 1, NO_TIMING);
             reportError(variableError.getMessage());
             return true;
@@ -432,8 +432,8 @@ public final class ScriptRunner {
     /**
      * {@code _SPOOL <file>} 开始 tee；{@code _SPOOL}（无参）或 {@code _SPOOL OFF} 停止 tee。
      *
-     * <p><b>{@code _SPOOL OFF} 的语义（§7.2.1 决策 2）</b>：词法命中顺序让 {@code off} 落在
-     * {@code SPOOL_EXPRESSION} 上（IR 里是 {@code file='off'}，见 §4.2 第 9 条），
+     * <p><b>{@code _SPOOL OFF} 的语义</b>：词法命中顺序让 {@code off} 落在
+     * {@code SPOOL_EXPRESSION} 上（IR 里是 {@code file='off'}），
      * 但按用户本意它就是"停 spool"，因此这里对 {@code off}（大小写无关）走停止分支。
      * 代价是<b>没法把 {@code off} 当作名字</b>——要真的输出到名为 {@code off} 的文件，
      * 写路径即可（{@code _spool ./off} 或绝对路径），IR 的 {@code file} 就不再等于 {@code off}。</p>
@@ -675,7 +675,7 @@ public final class ScriptRunner {
      * 读子进程的一路输出。
      *
      * <p>解码用 **JVM 默认字符集**：本地命令按平台编码输出（中文 Windows 的 {@code cmd.exe} 是 GBK），
-     * 硬按 UTF-8 解会把中文命令输出变成乱码；这与"脚本/期望文件只支持 UTF-8"（决策 19）不冲突，
+     * 硬按 UTF-8 解会把中文命令输出变成乱码；这与"脚本/期望文件只支持 UTF-8"不冲突，
      * 后者管的是我们读写的文件。</p>
      */
     private static List<String> readLines(InputStream stream) {
@@ -719,7 +719,7 @@ public final class ScriptRunner {
     }
 
     /**
-     * {@code _LOAD JDBCDRIVER}：**只支持项目自带的 SlackerDB 驱动**（决策 1）。
+     * {@code _LOAD JDBCDRIVER}：**只支持项目自带的 SlackerDB 驱动**。
      *
      * <p>本命令因此不做任何动态加驱动的事：认得出自带驱动就报"已加载"，其它一律给明确错误。</p>
      */
@@ -740,7 +740,7 @@ public final class ScriptRunner {
             return;
         }
         reportError("Unsupported JDBC driver [" + driverClass
-                + "]: dbcli only supports the bundled SlackerDB driver (decision 1).");
+                + "]: dbcli only supports the bundled SlackerDB driver.");
     }
 
     // ------------------------------------------------------------------ USE / HELP
@@ -858,7 +858,7 @@ public final class ScriptRunner {
             "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
             "  _HELP [topic]                this list, or details for one command",
             "  _HOST <command>              run a local command, stdout/stderr line by line",
-            "  _JOB ...                     concurrent job threads (see _HELP JOB)",
+            "  _JOB ...                     concurrent jobs (see _HELP JOB)",
             "  _LOAD MAP <file>             load map rules; _LOAD JDBCDRIVER CLASS=... loads the bundled driver",
             "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
             "  _SET @name <value>           set a script variable",
@@ -890,7 +890,7 @@ public final class ScriptRunner {
         topics.put("CONNECT", List.of(
                 "_CONNECT jdbc:slackerdb://host:port/service[?...]",
                 "_CONNECT user/pass@jdbc:slackerdb://host:port/service",
-                "_CONNECT /mem                (memory database over a Unix domain socket; Linux/macOS only)"));
+                "_CONNECT /mem                (in-memory database; Linux/macOS only)"));
         topics.put("ECHO", List.of(
                 "_ECHO <title>",
                 "  <lines to echo>",
@@ -907,14 +907,14 @@ public final class ScriptRunner {
                 "  define a job: a script plus the variables its script can read (${k} / {{k}});",
                 "  logon/profile/commandmap/logfile/reference are run options, not variables;",
                 "_JOB SET <name> k=v...       redefine a job that is not running",
-                "_JOB START <name>            run it on its own daemon thread",
+                "_JOB START <name>            start it (it runs concurrently with this script)",
                 "_JOB WAIT <name> [timeout=s] wait for a job, or for a timer point (JOB:/TIMER: prefix)",
                 "_JOB SHOW <name>             state / thread / elapsed / exitCode",
-                "_JOB ABORT <name>            stop it now (request + interrupt)",
-                "_JOB SHUTDOWN <name>         stop it gracefully (request, then interrupt after the grace)",
+                "_JOB ABORT <name>            stop it now",
+                "_JOB SHUTDOWN <name>         stop it gracefully (waits briefly, then forces)",
                 "_JOB TIMER <point>           release a timer point: one barrier shared by every job",
-                "  every job writes its own <name>.out / <name>.err, and all jobs share one job manager,",
-                "  so a parent script and jobs at any depth can wait for each other:",
+                "  every job writes its own <name>.out / <name>.err; a parent script and jobs at",
+                "  any depth can wait for each other at timer points:",
                 "  _JOB WAIT TIMER:<point> in the job, _JOB TIMER <point> in the parent."));
         topics.put("LOAD", List.of(
                 "_LOAD MAP <file>              load '#.<regex>:' … '#.' map rules",
@@ -932,7 +932,7 @@ public final class ScriptRunner {
         topics.put("SPOOL", List.of(
                 "_SPOOL <file>                tee data and status lines to <file>",
                 "_SPOOL                       stop the tee",
-                "_SPOOL OFF                   stop the tee as well (decision 2: 'off' means stop, not a file)",
+                "_SPOOL OFF                   stop the tee as well ('off' means stop, not a file)",
                 "  to tee into a file whose name is really off, write a path: _SPOOL ./off"));
         topics.put("START", List.of(
                 "_START <script> [args...]",
@@ -945,7 +945,7 @@ public final class ScriptRunner {
                 "  without an explicit exit, a script that had errors exits with 1."));
         topics.put("JDBCDRIVER", List.of(
                 "_LOAD JDBCDRIVER CLASS=" + JdbcSqlExecutor.BUNDLED_DRIVER_CLASS,
-                "  dbcli only supports the bundled SlackerDB driver (decision 1)."));
+                "  dbcli only supports the bundled SlackerDB driver."));
         return Map.copyOf(topics);
     }
 }

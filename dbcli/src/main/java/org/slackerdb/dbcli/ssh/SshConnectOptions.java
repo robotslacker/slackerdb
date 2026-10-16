@@ -3,7 +3,7 @@ package org.slackerdb.dbcli.ssh;
 /**
  * SSH 连接参数（对应 {@code _SSH connect <host> with user <user> [password <pwd>] [keyfile <key>]}）。
  *
- * <p>字段名与 IR 的键名一一对应（{@code keyFile} 的大小写就是那样，别改成 keyfile）。</p>
+ * <p>字段名与 IR 的键名一一对应（大小写按 {@code keyFile}，IR 的键名就是那样）。</p>
  *
  * @param host     主机名或 IP（IR 里的 {@code host}）
  * @param port     端口，默认 22

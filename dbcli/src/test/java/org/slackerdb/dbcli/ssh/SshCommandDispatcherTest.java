@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code _SSH} 动作分派与文案的契约测试（M3）。
+ * {@code _SSH} 动作分派与文案的契约测试。
  *
  * <p>用假 {@link SshOperations} 驱动，**不需要任何 SSH 主机**：这里验证的是"IR → 打印什么"
  * 的逻辑与逐字节冻结的文案。真实连通性见 {@code SshClientIntegrationTest}。</p>
@@ -119,7 +119,7 @@ class SshCommandDispatcherTest {
             failOnce();
         }
 
-        /** 只让"下一次调用"失败（失败后清空，避免影响后面的用例断言）。 */
+        /** 只让"下一次调用"失败（失败后清空，避免影响后面的测试断言）。 */
         private void failOnce() throws Exception {
             if (failNextCall != null) {
                 String message = failNextCall;
@@ -289,7 +289,7 @@ class SshCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("set encoding：UTF-8 接受（无输出）；非 UTF-8 明确拒绝（决策 19）；未知选项的拼写已冻结")
+    @DisplayName("set encoding：UTF-8 接受（无输出）；非 UTF-8 明确拒绝；未知选项的拼写已冻结")
     void setOptionTexts() {
         FakeSsh fake = new FakeSsh();
         SshCommandDispatcher dispatcher = connected(fake);

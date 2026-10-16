@@ -5,7 +5,7 @@ import java.util.Locale;
 /**
  * 作业的执行层（{@code _JOB CREATE <名字> … mode=<取值>}）。
  *
- * <p>两种取值不是"哪个更高级"，而是**取舍不同**（对照表见 {@code docs/dbcli-design.md} §3.6.8）：</p>
+ * <p>两种取值不是"哪个更高级"，而是**取舍不同**：</p>
  * <ul>
  *   <li>{@link #THREAD}（**默认**）：作业 = 同一 JVM 里的一个 daemon 线程。父子共享一个
  *       {@link JobManager}，定时点直接是进程内闸门，会合**零 IPC**；代价是"强杀"只能协作式；</li>

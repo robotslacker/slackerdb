@@ -5,8 +5,8 @@ import java.util.List;
 /**
  * 一条脚本命令的执行结果项。
  *
- * <p>本类型原先内嵌在 {@code SshCommandDispatcher} 里（{@code _SSH} 的 21 个动作使用）；新增
- * {@code CompareCommandDispatcher} 后两个分派器要产出同一种结果，故抽到公共包。三种结果项：</p>
+ * <p>{@code SshCommandDispatcher} 的 {@code _SSH} 动作与 {@code CompareCommandDispatcher}
+ * 都产出本类型，因此放在公共包。三种结果项：</p>
  * <ul>
  *   <li>{@link Status}：一行状态/输出文本，引擎按"状态行"输出。{@code text} 为 null 表示**无输出**。</li>
  *   <li>{@link Table}：结果集，引擎按"表格"输出。</li>

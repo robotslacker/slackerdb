@@ -32,7 +32,7 @@ exit    : EXIT INT? SEMICOLON? CRLF?;
 // quit
 quit    : QUIT INT? SEMICOLON? CRLF?;
 
-// use（只有 SQL 命名空间：API 命名空间已按决策放弃，相关语法已从 .g4 删除）
+// use（只有 SQL 命名空间，相关语法只有这一种形态）
 use     : USE USE_SQL (USE_SEMICOLON)? CRLF?;
 
 // sleep
@@ -40,7 +40,7 @@ sleep   : SLEEP SLEEP_EXPRESSION SLEEP_SEMICOLON? CRLF?;
 
 start   : START (START_EXPRESSION)+ SEMICOLON? CRLF?;
 
-// 加载映射文件 / JDBC 驱动（LOAD PLUGIN、LOAD SCRIPT 已按决策放弃，语法已删除）
+// 加载映射文件 / JDBC 驱动
 load    :
         LOAD
         (
@@ -59,7 +59,7 @@ load    :
 // ASSERT 断言：两种外观
 //   一：_ASSERT {% 取值器 比较符 字面量 %} [, 断言名]
 //   二：_ASSERT 取值器 比较符 字面量 [, 断言名]
-// 这里只做"取出文本"，具体语义由 dbcli 的固定形态求值器负责（见 docs/dbcli-design.md §3.4.2）
+// 这里只做"取出文本"，具体语义由 dbcli 的固定形态求值器负责
 assert  : ASSERT (ASSERT_BRACED | ASSERT_BODY)
           (ASSERT_COMMA ASSERT_BODY)? (ASSERT_SEMICOLON)? CRLF?;
 

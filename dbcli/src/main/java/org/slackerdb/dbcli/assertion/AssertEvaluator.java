@@ -8,7 +8,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@code _ASSERT} 的固定形态求值器（决策 3/4/5 的落地实现）。
+ * {@code _ASSERT} 的固定形态求值器。
  *
  * <h2>语法</h2>
  * <pre>
@@ -163,7 +163,7 @@ public final class AssertEvaluator {
         if (isNumber(trimmed)) {
             return new Literal(new BigDecimal(trimmed));
         }
-        // 其余按取值器处理；不认识就报语法错（而不是静默留原文——决策 3 的可读报错要求）
+        // 其余按取值器处理；不认识就报语法错（而不是静默留原文）
         return new Selector(trimmed);
     }
 
@@ -223,7 +223,7 @@ public final class AssertEvaluator {
             return System.getenv(selector.substring(4));
         }
         if (upper.startsWith("RUN.") || upper.startsWith("JOB.")) {
-            // 引擎在 M1/M2 把子脚本退出码与作业状态塞进 variables（键就是完整取值器名字）
+            // 引擎把子脚本退出码与作业状态塞进 variables（键就是完整取值器名字）
             return lookupVariable(selector, result.variables());
         }
         throw new AssertSyntaxException("unknown selector [" + selector + "]");
@@ -242,7 +242,7 @@ public final class AssertEvaluator {
         throw new AssertSyntaxException("unknown variable [" + name + "]");
     }
 
-    /** {@code RESULT.ROWS[r][c]}：**0 基**（决策 5），越界报语法错而不是静默 false。 */
+    /** {@code RESULT.ROWS[r][c]}：**0 基**，越界报语法错而不是静默 false。 */
     private static Object resolveCell(String selector, ResultModel model) {
         Matcher matcher = INDEX_PATTERN.matcher(selector);
         List<Integer> indexes = new java.util.ArrayList<>();

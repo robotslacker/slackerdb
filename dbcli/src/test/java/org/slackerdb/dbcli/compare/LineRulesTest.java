@@ -9,9 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 行规则（{@code MASKLINE}/{@code SKIPLINE}）的契约测试（M2）。
+ * 行规则（{@code MASKLINE}/{@code SKIPLINE}）的契约测试。
  *
- * <p><b>决策 20：按语义本意实现。</b>{@code MASKLINE} 的规则真正生效：按规则改写行内容后再比对，
+ * <p><b>按语义本意实现。</b>{@code MASKLINE} 的规则真正生效：按规则改写行内容后再比对，
  * 所以 source/target 在登记时就去掉引号（见 {@code CompareCommandDispatcher#addMaskRule}）。</p>
  */
 class LineRulesTest {

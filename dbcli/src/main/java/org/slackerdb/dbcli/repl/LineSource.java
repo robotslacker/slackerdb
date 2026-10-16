@@ -6,7 +6,7 @@ import java.io.IOException;
  * 交互式控制台的**取行抽象**：控制台只认"给个提示符、还我一行"，不认终端。
  *
  * <h2>为什么把它抽出来</h2>
- * <p>M1 的验收要求控制台"必须能在无 TTY 的环境里单测"（CI / surefire 里
+ * <p>控制台"必须能在无 TTY 的环境里单测"（CI / surefire 里
  * {@code System.console()} 是 null，也不该真的去等键盘）。把取行抽成接口之后：</p>
  * <ul>
  *   <li>生产实现是 {@link JLineLineSource}（行编辑、历史、多行续行提示都由 JLine 提供）；</li>

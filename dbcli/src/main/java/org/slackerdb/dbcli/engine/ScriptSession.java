@@ -7,7 +7,7 @@ import java.util.List;
  * 一次"逐行喂入"的脚本执行会话：**批处理与交互式控制台共用的唯一入口**。
  *
  * <h2>为什么要有它</h2>
- * <p>M1 验收第 4 条要求"交互式与批处理行为一致"（docs/dbcli-design.md §7.2）。
+ * <p>交互式与批处理必须行为一致。
  * 最省事也最可靠的做法不是写两套行为再对齐，而是让两条路**共用同一段状态机**：
  * 本类持有"累积缓冲 + 行号"，{@link ScriptRunner} 负责"一条候选语句 → 执行"。
  * 批处理（{@link ScriptRunner#runFile}/{@link ScriptRunner#runText}）把整个脚本文本按行喂进来，
@@ -19,7 +19,7 @@ import java.util.List;
  * 但切分只是**候选**：依次把"到第 i 个 {@code ;} 为止的前缀"交给分析器，第一个被判定
  * {@code isFinished=true} 的前缀才被消费并执行；一个都不接受（例如
  * {@code create procedure p() begin select 1; end;} 里那个 {@code ;}）时，退回
- * "整段当一条语句"——这正是切换之前的行为，所以多行语句、{@code /} 收尾的块、
+ * "整段当一条语句"，于是多行语句、{@code /} 收尾的块、
  * {@code {% %}} 断言、{@code _echo … echo off} 块都不会被切坏。
  * 末尾不完整的一段留在缓冲里继续累积（控制台据此给出续行提示）。</p>
  *

@@ -10,16 +10,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 单条命令的解析探针（**M0 第 2 步的试验性实现，位于 test 作用域**）。
+ * 单条命令的解析探针（位于 test 作用域）。
  *
  * <p>为什么需要它：本套语法的入口规则是 {@code prog : command EOF}（一次只吃一条命令），
  * 因此脚本要么"逐行累积 → 反复解析 → 直到成功或判定还差续行"，要么先把整段切好再解析。
  * "还差续行"的判据是：报错信息以 {@code missing SQL_END} 开头时 {@code isFinished=false}
  * （继续读下一行）。</p>
  *
- * <p><b>这不是正式实现</b>：正式的执行循环会落进 {@code script/} 包（P1），
- * 并与"M0 第 3 步"的 4 条错误文案契约测试绑定。放在测试里是为了先验证
- * "6 个 .g4 生成的 Java 解析器能吃下真实脚本"，而不是过早固化引擎接口。</p>
+ * <p><b>这不是正式实现</b>：正式的执行循环在 {@code script/} 包。放在测试里只验证
+ * "6 个 .g4 生成的 Java 解析器能吃下真实脚本"，不固化引擎接口。</p>
  */
 final class ScriptParseProbe {
 

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * JDBC 执行层的 hermetic 测试：**不连数据库**，只锁"IR → URL"的拼法、会话动作的文案、
  * 以及"没连上时的契约"（{@code execute} 给 {@code errorCode=1} 而不是抛异常）。
  *
- * <p>真实的往返行为由 {@code JdbcChannelIntegrationTest}（M0 既有）与
+ * <p>真实的往返行为由 {@code JdbcChannelIntegrationTest} 与
  * {@code ScriptEngineIntegrationTest}（gated）覆盖。</p>
  */
 class JdbcSqlExecutorTest {

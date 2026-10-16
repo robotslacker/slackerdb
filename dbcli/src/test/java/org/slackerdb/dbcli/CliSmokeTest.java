@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code --help} 可用，且**不含**版本与构建时间（{@code --version} 是版本信息的唯一入口）；</li>
  *   <li><b>不带参数时打印用法帮助</b>（而不是任何占位/调试文案），退出码 0；</li>
  *   <li><b>流分离纪律</b>：解析错误只写 stderr，stdout 保持为空 —— 这是"stdout 只放数据、
- *       因为它要被 _COMPARE 与 golden 夹具逐字节比对"这条硬约束的最早一道防线（见 docs/dbcli-design.md §3.7）。</li>
+ *       因为它要被 _COMPARE 与 golden 夹具逐字节比对"这条硬约束的最早一道防线。</li>
  * </ol>
  */
 class CliSmokeTest {
@@ -57,8 +57,8 @@ class CliSmokeTest {
         String printed = out.toString();
         String[] lines = printed.split("\\R");
         assertEquals(2, lines.length, "版本输出正好两行（VERSION 行 + Build Time 行）:\n" + printed);
-        // 两行镜像服务端的 [SERVER] 形态（dbserver/Main.java），客户端这边用 [CLIENT]；
-        // 客户端名字不在这里（横幅与 --help 抬头已经带着它）
+        // 两行都带 [CLIENT] 前缀，日志里一眼看出是谁打印的；客户端名字不在这里
+        // （横幅与 --help 抬头已经带着它）
         assertTrue(lines[0].startsWith("[CLIENT] VERSION: "),
                 "第一行应是 [CLIENT] VERSION: + 细粒度版本:\n" + printed);
         assertTrue(lines[0].trim().matches("\\[CLIENT\\] VERSION: " + FINE_GRAINED_VERSION),

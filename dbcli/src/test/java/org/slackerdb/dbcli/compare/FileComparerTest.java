@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 比对器与归一化/规则的测试（M2）：覆盖三个归一化选项、mask/skip 规则与文件编码（决策 19：只支持 UTF-8）。
+ * 比对器与归一化/规则的测试：覆盖三个归一化选项、mask/skip 规则与文件编码（只支持 UTF-8）。
  */
 class FileComparerTest {
 
@@ -158,7 +158,7 @@ class FileComparerTest {
     }
 
     @Test
-    @DisplayName("决策 19：只支持 UTF-8 —— 非 UTF-8 字节报可读错误，非 UTF-8 选项被明确拒绝")
+    @DisplayName("只支持 UTF-8 —— 非 UTF-8 字节报可读错误，非 UTF-8 选项被明确拒绝")
     void utf8Only() throws IOException {
         Path reference = Files.createTempFile("cmp-ref", ".txt");
         Path target = Files.createTempFile("cmp-tgt", ".txt");

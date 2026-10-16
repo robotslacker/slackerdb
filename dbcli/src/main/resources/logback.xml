@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  dbcli 的日志纪律（docs/dbcli-design.md §3.7）：
+  dbcli 的日志纪律：
 
   stdout 只放"数据" —— 它是要被 _COMPARE 与 golden 夹具逐字节比对的产物；
   所有日志一律走 stderr 或文件。
 
-  因此下面这个 ConsoleAppender 的 target 必须是 System.err。
-  任何人把它改成 System.out 都会让比对结果不可信，请不要改。
+  因此下面这个 ConsoleAppender 的 target 必须是 System.err：
+  指向 System.out 会让比对结果不可信。
 -->
 <configuration>
 

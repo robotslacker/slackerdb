@@ -35,7 +35,7 @@
 
     <dependencies>
         <!--
-          依赖方向（见 docs/dbcli-design.md §3.1）：
+          依赖方向：
               dbcli → plsql → common
           plsql 提供 SqlStatementSplitter / PlSqlDetector / PlSqlEngine（本地 PL/SQL 预检），
           其 main 只依赖 java.sql + ANTLR runtime，是本仓最干净的可复用模块。
@@ -52,7 +52,7 @@
         </dependency>
 
         <!--
-          项目自带的 JDBC 驱动（决策 2）：提供 jdbc:slackerdb:// 前缀与 UDS 支持。
+          项目自带的 JDBC 驱动：提供 jdbc:slackerdb:// 前缀与 UDS 支持。
           注意它只接受 jdbc:slackerdb: 前缀（dbdriver/.../Driver.java:81,276-278），
           写 jdbc:postgresql:// 不会被它接管。
         -->
@@ -62,7 +62,7 @@
             <version>${project.version}</version>
         </dependency>
 
-        <!-- SSH/SFTP（决策：保留 _SSH 与 SFTP 能力）：用维护中的 JSch 分支 -->
+        <!-- SSH/SFTP：用维护中的 JSch 分支 -->
         <dependency>
             <groupId>com.github.mwiede</groupId>
             <artifactId>jsch</artifactId>
@@ -92,7 +92,7 @@
 
           为什么是它：进程模式的"父放行、子等待"必须落到一个两个进程都能看见、且写入原子且幂等的地方；
           SQLite 无服务端、不占端口、事务就能保证原子性，而且**只有同步库**这一个用途
-          —— 脚本仍然不能 `_CONNECT` 到 sqlite（决策 1 的例外，见 docs/dbcli-design.md §3.6.9）。
+          —— 脚本仍然不能 `_CONNECT` 到 sqlite（同步库是唯一的例外）。
           版本由父 POM 的 dependencyManagement 统一仲裁（§2.3），这里只写 artifactId。
           它会被打进 standalone jar（含各平台原生库，见 src/main/assembly/standalone.xml 的 runtime 解包）。
         -->
@@ -144,9 +144,8 @@
               没有无扩展名的 java（实测 Test-Path "…\bin\java" 为 False）。这里**不加**平台判断也不写 .exe：
               Windows 的 CreateProcess 在文件名没有扩展名时会补 `.exe`，因此 `${java.home}/bin/java`
               在 Windows 与 Linux/macOS 上是同一份配置（Linux/macOS 上本来就是 bin/java）。
-              这条不是推演出来的：`mvn -B -o -pl dbcli clean generate-resources` 与
-              `clean package -DskipTests` 都实跑通过，生成器真的被执行（插件会打印它这次的
-              [dbcli build] 输出），没有出现 "Cannot run program"。
+              `mvn -B -o -pl dbcli clean generate-resources` 与 `clean package -DskipTests` 下生成器都会真的被执行
+              （插件会打印这一次的 [dbcli build] 输出），正常构建不出现 "Cannot run program"。
 
               `java <单文件源码>` 是 JDK 11+ 的单文件源码模式：构建工具因此不需要额外的编译步骤与产物。
             -->
@@ -184,8 +183,8 @@
                 </configuration>
             </plugin>
             <!--
-              ANTLR 语法：本项目自有的 dbcli 语法（**已按本项目范围裁剪**，
-              不支持的语句直接从 .g4 删除，而不是留到运行期再拒绝）。
+              ANTLR 语法：本项目自有的 dbcli 语法（**按本项目范围裁剪**，
+              不支持的语句不写进 .g4，而不是留到运行期再拒绝）。
               这里用本仓既有的 antlr4-maven-plugin 编译方式（与 plsql 一致），
               生成物落在 target/generated-sources/antlr4，不要手工维护。
 
@@ -260,7 +259,7 @@
                 </executions>
             </plugin>
 
-            <!-- 独立可执行 jar：与 dbserver/dbdriver 的打包范式一致 -->
+            <!-- 独立可执行 jar -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-assembly-plugin</artifactId>
