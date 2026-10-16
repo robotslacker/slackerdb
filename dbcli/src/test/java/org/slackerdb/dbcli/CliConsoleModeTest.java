@@ -167,7 +167,7 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("控制台：--nologo 才不打印横幅，横幅只走 stderr")
+    @DisplayName("控制台：--nologo 才不打印横幅，横幅只走 stderr 且只有客户端名字")
     void nologoControlsTheBanner() {
         Result withBanner = run(List.of("--logfile", tempDir.resolve("a.log").toString()),
                 new ScriptedLineSource(List.of()));
@@ -176,6 +176,11 @@ class CliConsoleModeTest {
 
         assertTrue(withBanner.err.contains("Interactive console."), withBanner.err);
         assertFalse(withoutBanner.err.contains("Interactive console."), withoutBanner.err);
+        // 横幅只有名字：不带 project version、不带构建日期（版本信息只从 --version 取）
+        assertTrue(withBanner.err.contains("dbcli (SlackerDB command line client)"), withBanner.err);
+        assertFalse(withBanner.err.contains("Build Time"), withBanner.err);
+        assertFalse(withBanner.err.contains("+"), withBanner.err);
+        assertFalse(withBanner.err.contains("0.2.1"), withBanner.err);
         // 横幅与提示符都不进 stdout
         assertEquals("", withBanner.out);
         assertEquals("", withoutBanner.out);

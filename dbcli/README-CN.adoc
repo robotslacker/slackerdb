@@ -43,9 +43,8 @@ dbcli --interactive            # 强制进入控制台（stdin 不是终端也�
 type cmds.txt | dbcli --interactive   # 用管道喂控制台输入（不需要 TTY）
 dbcli --execute script.sql     # 执行脚本后退出
 dbcli --execute script.sql --logfile run.log --reference golden.ref
-dbcli --selftest               # 内建自检（不需要数据库）
-dbcli --help                   # 列出全部参数
-dbcli --version                # 版本
+dbcli --help                   # 列出全部参数（不含版本信息）
+dbcli --version                # 版本信息（唯一入口）：细粒度版本 + Build Time
 ----
 
 [NOTE]
@@ -108,6 +107,35 @@ dbcli stop   --pidfile pid/dbcli.pid                                    # 停掉
 Linux/macOS 上后台副本的 stdout/stderr 会被丢掉（`nohup … >/dev/null 2>&1`）；Windows 上它们留在启动它的
 那个控制台里。两种情况都建议加 `--logfile`，这样后台跑了什么才有据可查。
 ====
+
+=== 3.2 版本信息与三个打印口径
+
+版本信息是**构建期生成**的（源码树里没有可手工编辑的版本文件），只有 `--version` 会打印它：
+
+[source,bash]
+----
+$ dbcli --version
+[CLIENT] VERSION: 0.2.1+20261016.234248-adb1017-dirty
+[CLIENT] Build Time: 2026-10-16 23:42:48
+----
+
+* 版本串形状 `<发行版本>+<构建时刻>[-<git 短提交>][-dirty]`：构建时刻精确到秒，便于区分"同一个版本的
+  哪一次构建"；`-adb1017` 是构建时的 git 短提交，工作区有未提交改动时再追加 `-dirty`（没有 git 时这两段
+  直接省略）。
+* 前导 `[CLIENT] ` 与服务端的 `[SERVER] VERSION:` / `[SERVER] Build Time:` 行（`dbserver --version`）
+  同一形态，两边输出落到同一个日志里时一眼能分清是谁打的。客户端名字**不**在这里重复
+  —— 横幅与 `--help` 抬头已经带着它。
+* **横幅只打印客户端名字**（`dbcli (SlackerDB command line client)`），`--help` 也**不含**版本与构建时间
+  —— 需要版本信息就问 `--version`，这是唯一入口。
+* 版本文件读不到时打印可读的 `unknown`，不会出现 `${...}` 这类未替换的占位符。
+
+[source,bash]
+----
+$ type cmds.txt | dbcli --interactive        # 进入控制台（横幅走 stderr）
+dbcli (SlackerDB command line client)
+Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. Not connected.
+dbcli>
+----
 
 == 4. 连接数据库
 
@@ -505,6 +533,7 @@ SFTP 动作的形态是 `_ssh sftp <动作> [参数…]`（`sftp` 与动作关�
 * **输出里出现 `Assert fail. SyntaxError =>[…]`**：括号里就是原因（取值器拼错、越界、正则非法）。
 * **中文乱码**：确认文件是 UTF-8（本项目只支持 UTF-8）。
 * **比对结果与预期不同**：先确认选项语义（§6.3）与参考文件是否为 UTF-8。
+* **想知道手上这个 jar 是哪个构建**：用 `--version`（横幅与 `--help` 都不打印版本信息，§3.2）。
 
 == 9. 相关文档
 

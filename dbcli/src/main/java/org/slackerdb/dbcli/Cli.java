@@ -13,7 +13,6 @@ import org.slackerdb.dbcli.repl.JLineLineSource;
 import org.slackerdb.dbcli.repl.LineSource;
 import org.slackerdb.dbcli.report.ReferenceReport;
 import org.slackerdb.dbcli.report.StatementLog;
-import org.slackerdb.dbcli.selftest.SelfTest;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 import picocli.CommandLine;
@@ -70,7 +69,6 @@ import java.util.concurrent.TimeoutException;
  *       跑完脚本退出，<b>脚本退出码就是进程退出码</b>（§3.7）；</li>
  *   <li>{@code dbcli --execute -}：从 stdin 读脚本（管道形态）；不带 {@code --execute} 但 stdin
  *       <b>非交互且有内容</b>时也按脚本执行（{@code type a.sql | dbcli}）；</li>
- *   <li>{@code dbcli --selftest}：跑内建自检（默认不碰数据库）；</li>
  *   <li>{@code dbcli start --execute soak.sql --daemon true --pidfile p}：把脚本放到后台跑，
  *       父进程立即返回并打印副本的 pid；{@code dbcli status|stop --pidfile p} 按 pidfile 查活/停掉
  *       （见 {@link CliDaemon}，文案与退出码见 docs/dbcli-design.md §3.3.1）；</li>
@@ -87,10 +85,17 @@ import java.util.concurrent.TimeoutException;
  * {@code System.console()} 返回 null，这时 dbcli 会按"非交互"处理（stdin 没有内容就打印帮助）——
  * 要进控制台可在真正支持控制台的终端里跑，加 {@code --interactive} 强制进入，或用
  * {@link #setLineSource(LineSource)} 注入取行来源（测试与嵌入即走这条路）。</p>
+ *
+ * <p><b>版本与构建时间只从 {@code --version} 出</b>（见 {@link BuildInfo}）：横幅只打印客户端名字，
+ * {@code --help} 里不出现版本信息 —— 版本串含构建时刻与 git 提交，放进每次启动都出现的横幅
+ * 或纯用法帮助里只会变成噪音。</p>
+ *
+ * @see BuildInfo 版本信息的来源与打印口径（{@code --version} 是唯一入口）
+ * @see CliVersionProvider
  */
 @Command(
         name = "dbcli",
-        header = "SlackerDB command line client (interactive console + batch script runner).",
+        header = "dbcli (SlackerDB command line client)",
         description = "Interactive console, batch script runner (SQL + commands + assertions) and "
                 + "file comparer for SlackerDB.",
         footer = {
@@ -124,7 +129,7 @@ public class Cli implements Callable<Integer> {
     /** 子命令：按 pidfile 停掉。 */
     private static final String STOP_SUB_COMMAND = "stop";
 
-    /** 进入交互式控制台时不打印横幅（横幅走 stderr）。 */
+    /** 进入交互式控制台时不打印横幅（横幅走 stderr，内容只有客户端名字，见 {@code InteractiveConsole}）。 */
     @Option(
             names = "--nologo",
             description = "Do not print the startup banner when the interactive console starts."
@@ -254,13 +259,6 @@ public class Cli implements Callable<Integer> {
             description = "Run this script before the main script / console; repeatable."
     )
     private List<String> profiles = new ArrayList<>();
-
-    /** 内建自检（默认不碰数据库；同时给 {@code --logon} 时追加一项真实连接与查询）。 */
-    @Option(
-            names = "--selftest",
-            description = "Run the built-in self test and exit (hermetic unless --logon is given)."
-    )
-    private boolean selfTest;
 
     /**
      * 子命令：{@code start}（跑脚本，可后台）/ {@code stop} / {@code status}。
@@ -406,11 +404,6 @@ public class Cli implements Callable<Integer> {
             return isSubCommand(STATUS_SUB_COMMAND)
                     ? CliDaemon.status(out, err, pidFile, pidFilePath)
                     : CliDaemon.stop(out, err, pidFile, pidFilePath);
-        }
-
-        if (selfTest) {
-            // 自检是一条独立的运行形态：不跑脚本、不读 stdin（--logon 是它唯一的可选输入）
-            return SelfTest.run(out, logon);
         }
 
         // --interactive 与 --execute 说的是两件事（进控制台 / 跑脚本）：同时给出是参数错误，

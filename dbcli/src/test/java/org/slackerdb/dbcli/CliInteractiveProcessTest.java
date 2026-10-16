@@ -177,7 +177,7 @@ class CliInteractiveProcessTest {
     }
 
     @Test
-    @DisplayName("横幅：默认走 stderr，--nologo 关掉它；两种情况下 stdout 都是空的")
+    @DisplayName("横幅：只打印客户端名字（不带版本/构建时间），默认走 stderr，--nologo 关掉它")
     void bannerGoesToStderrUnlessNoLogo() throws Exception {
         Result withBanner = run(List.of(), "--interactive");
         Result withoutBanner = run(List.of(), "--interactive", "--nologo");
@@ -187,6 +187,15 @@ class CliInteractiveProcessTest {
         assertTrue(withBanner.stderr().contains("Interactive console."),
                 "默认应当打印横幅（stderr）:\n" + withBanner.stderr());
         assertTrue(withBanner.stderr().contains("dbcli> "), withBanner.stderr());
+        // 横幅只有名字：版本串（细粒度版本带 "+<构建时刻>"，也可能带 "-<提交>"）绝不能出现在这里
+        assertTrue(withBanner.stderr().contains("dbcli (SlackerDB command line client)"),
+                "横幅第一行应是客户端名字:\n" + withBanner.stderr());
+        assertFalse(withBanner.stderr().contains("Build Time"),
+                "横幅里不该有 Build Time:\n" + withBanner.stderr());
+        assertFalse(withBanner.stderr().contains("+"),
+                "横幅里不该有细粒度版本串:\n" + withBanner.stderr());
+        assertFalse(withBanner.stderr().contains("0.2.1"),
+                "横幅里不该有 project version:\n" + withBanner.stderr());
 
         assertEquals(0, withoutBanner.exitCode());
         assertEquals("", withoutBanner.stdout());

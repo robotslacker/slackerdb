@@ -12,7 +12,7 @@ package org.slackerdb.dbcli.engine;
 @FunctionalInterface
 public interface StopSignal {
 
-    /** 永不停止（父脚本、控制台、自检用）。 */
+    /** 永不停止（父脚本与控制台用）。 */
     StopSignal NEVER = () -> false;
 
     boolean stopRequested();

@@ -1,0 +1,9 @@
+# dbcli 构建信息的**模板**（不是运行期资源：它不在 src/main/resources 下，永远不进 jar）。
+#
+# 这里只放"不随时间变化"的键；dbcli.version 与 dbcli.build.timestamp 由构建期生成
+# （见 dbcli/build-tools/BuildInfoGenerator.java），生成物落在
+# target/generated-resources/org/slackerdb/dbcli/version.properties。
+#
+# 为什么不留一个可手工编辑的 src/main/resources/.../version.properties：
+# 版本源头一旦能被人手改，就会出现"jar 里的版本与 POM 不一致"且无从发现的情况。
+dbcli.name=dbcli (SlackerDB command line client)

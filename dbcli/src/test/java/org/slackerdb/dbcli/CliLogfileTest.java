@@ -127,13 +127,13 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("帮助里宣传了新参数（--logfile/--logfile-timing/--reference/--profile/--selftest），且不再出现未实现字样")
+    @DisplayName("帮助里宣传了新参数（--logfile/--logfile-timing/--reference/--profile），且不再出现未实现字样")
     void helpListsNewOptions() {
         Result result = run("--help");
 
         assertEquals(0, result.exitCode);
         for (String option : new String[] {"--logfile", "--logfile-timing", "--reference",
-                "--profile", "--selftest"}) {
+                "--profile"}) {
             assertTrue(result.out.contains(option), "帮助里应有 " + option + ": " + result.out);
         }
         assertFalse(result.out.contains("not implemented yet"),

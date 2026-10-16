@@ -1,6 +1,6 @@
 package org.slackerdb.dbcli.repl;
 
-import org.slackerdb.dbcli.CliVersionProvider;
+import org.slackerdb.dbcli.BuildInfo;
 import org.slackerdb.dbcli.engine.ScriptContext;
 import org.slackerdb.dbcli.engine.ScriptRunner;
 import org.slackerdb.dbcli.engine.ScriptSession;
@@ -23,7 +23,8 @@ import java.util.List;
  * <ul>
  *   <li><b>提示符</b>：写给 {@link LineSource}（生产实现是 JLine 终端），不经过 stdout 数据通道；</li>
  *   <li><b>横幅</b>：走 <b>stderr</b>（它既不是数据也不是错误，但绝不能污染 stdout），
- *       {@code --nologo} 时不打印；</li>
+ *       {@code --nologo} 时不打印；内容只有**客户端名字**加一行用法/连接状态提示
+ *       —— 版本与构建时间只在 {@code --version} 里出现（避免横幅每次构建都变）；</li>
  *   <li><b>提示符形状</b>：主提示符 {@code "dbcli> "}；缓冲里还有没写完的语句时用
  *       {@code "   > "}，与批处理里"语句跨行"是同一件事的两种表现。</li>
  * </ul>
@@ -89,24 +90,18 @@ public final class InteractiveConsole {
         return context.finalExitCode();
     }
 
-    /** 横幅（两行：版本 + 用法提示与连接状态），只写 {@code banner}。 */
+    /**
+     * 横幅（两行：客户端名字 + 用法提示与连接状态），只写 {@code banner}。
+     *
+     * <p><b>刻意只打印名字</b>：控制台横幅是每次启动都出现的行，版本串（构建时刻 + git 提交）
+     * 不是使用者在这个位置需要的信号，而且它会让横幅每次都不同（对逐字节比对的场景是噪音）。
+     * 版本信息只从 {@code --version} 取（见 {@link BuildInfo}）。</p>
+     */
     private void printBanner() {
-        banner.println(versionLine());
+        banner.println(BuildInfo.name());
         banner.println("Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. "
                 + (context.sqlExecutor().isConnected() ? "Connected." : "Not connected."));
         banner.flush();
-    }
-
-    private static String versionLine() {
-        try {
-            String[] version = new CliVersionProvider().getVersion();
-            if (version.length > 0 && version[0] != null && !version[0].isBlank()) {
-                return version[0];
-            }
-        } catch (Exception ignored) {
-            // 版本信息缺失不该让控制台起不来（与 CliVersionProvider 的取舍一致）
-        }
-        return "dbcli (SlackerDB command line client)";
     }
 
     private static String messageOf(IOException failure) {

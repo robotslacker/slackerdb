@@ -43,9 +43,8 @@ dbcli --interactive            # force the console even when stdin is not a term
 type cmds.txt | dbcli --interactive   # feed console input from a pipe (no TTY needed)
 dbcli --execute script.sql     # run a script and exit
 dbcli --execute script.sql --logfile run.log --reference golden.ref
-dbcli --selftest               # built-in self test (no database needed)
-dbcli --help                   # list all options
-dbcli --version                # version
+dbcli --help                   # list all options (no version information)
+dbcli --version                # version information (the only place): fine-grained version + Build Time
 ----
 
 [NOTE]
@@ -114,6 +113,38 @@ On Linux/macOS the background copy's stdout and stderr are discarded (`nohup …
 they stay on the console the launcher was started from. Either way, pass `--logfile` when you want durable
 evidence of what the background script did.
 ====
+
+=== 3.2 Version information and the three print rules
+
+Version information is **generated at build time** (there is no hand-editable version file in the source tree),
+and `--version` is the only place that prints it:
+
+[source,bash]
+----
+$ dbcli --version
+[CLIENT] VERSION: 0.2.1+20261016.234248-adb1017-dirty
+[CLIENT] Build Time: 2026-10-16 23:42:48
+----
+
+* The version string is `<release>+<build timestamp>[-<short git commit>][-dirty]`. The timestamp has
+  second precision so that two builds of the same release can be told apart; `-adb1017` is the git commit at
+  build time, and `-dirty` is appended when the working tree had uncommitted changes (both parts are simply
+  omitted when git is unavailable).
+* The `[CLIENT] ` prefix mirrors the server's `[SERVER] VERSION:` / `[SERVER] Build Time:` lines
+  (`dbserver --version`), so the two are told apart at a glance when both end up in the same log. The client
+  name is **not** repeated here - the banner and the `--help` header already carry it.
+* The **console banner prints the client name only**, and `--help` carries **no** version or build time
+  either - ask `--version`, that is the single entry point.
+* When the generated file cannot be read, the value degrades to the readable `unknown`; a `${...}` placeholder
+  never reaches the user.
+
+[source,bash]
+----
+$ type cmds.txt | dbcli --interactive        # the console (banner goes to stderr)
+dbcli (SlackerDB command line client)
+Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. Not connected.
+dbcli>
+----
 
 == 4. Connecting
 
@@ -543,6 +574,8 @@ those grammar forms). A port outside 1..65535, or a non-numeric one, is reported
 * **Mojibake**: make sure the file is UTF-8 (this project supports UTF-8 only).
 * **Comparison result differs from what you expect**: check the option semantics (6.3) and that the reference
   file is UTF-8.
+* **Which build is this jar?**: ask `--version` (the banner and `--help` deliberately print no version
+  information, see 3.2).
 
 == 9. Related documents
 

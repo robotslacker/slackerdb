@@ -26,7 +26,7 @@ public final class LatchRendezvous implements RendezvousBackend {
     /** 点名（规范形）→ 闸门（每个点只放行一次；放行状态由 latch 自身记住）。 */
     private final Map<String, CountDownLatch> gates = new ConcurrentHashMap<>();
 
-    /** 点名（规范形）→ 到达过的参与者（只用于观察与自检，不参与同步语义）。 */
+    /** 点名（规范形）→ 到达过的参与者（只用于观察与排错，不参与同步语义）。 */
     private final Map<String, Set<String>> arrivals = new ConcurrentHashMap<>();
 
     @Override
@@ -62,7 +62,7 @@ public final class LatchRendezvous implements RendezvousBackend {
         return point != null && gates.containsKey(RendezvousBackend.normalizePoint(point));
     }
 
-    /** 到达过某个点名的参与者（自检/排错用）。 */
+    /** 到达过某个点名的参与者（排错用）。 */
     public Set<String> arrivals(String point) {
         Set<String> seen = arrivals.get(RendezvousBackend.normalizePoint(point));
         return seen == null ? Set.of() : Set.copyOf(seen);

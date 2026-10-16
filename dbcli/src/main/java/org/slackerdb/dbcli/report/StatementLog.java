@@ -129,7 +129,7 @@ public final class StatementLog implements AutoCloseable {
                 + (timing && elapsedMillis >= 0 ? String.valueOf(elapsedMillis) : NO_TIMING));
     }
 
-    /** 当前已记录的条数（单测与自检用）。 */
+    /** 当前已记录的条数（单测用）。 */
     public int sequence() {
         return sequence;
     }
