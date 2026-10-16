@@ -1,0 +1,184 @@
+package org.slackerdb.dbcli;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import picocli.CommandLine;
+
+import java.io.ByteArrayInputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@code --reference} 的命令行级（端到端）测试：stdout 契约不变 + 三份产物 + 退出码。
+ *
+ * <p>脚本只用 {@code _echo}/{@code _sleep} 之类**不碰数据库**的命令，所以整个用例没有任何外部依赖。
+ * 三份产物的格式契约在 {@code report.ReferenceReportTest}；这里管的是"接线"：
+ * 选项 → 实际 stdout 的 tee → 参考文件比对 → 退出码。</p>
+ */
+class CliReferenceTest {
+
+    @TempDir
+    Path tempDir;
+
+    private static final class Result {
+        final String out;
+        final String err;
+        final int exitCode;
+
+        Result(String out, String err, int exitCode) {
+            this.out = out;
+            this.err = err;
+            this.exitCode = exitCode;
+        }
+    }
+
+    private Result run(String... args) {
+        Cli cli = new Cli();
+        cli.setStdin(new ByteArrayInputStream(new byte[0]));
+        StringWriter out = new StringWriter();
+        StringWriter err = new StringWriter();
+        CommandLine commandLine = new CommandLine(cli);
+        commandLine.setOut(new PrintWriter(out, true));
+        commandLine.setErr(new PrintWriter(err, true));
+        int exitCode = commandLine.execute(args);
+        return new Result(out.toString(), err.toString(), exitCode);
+    }
+
+    /** 造一个只回显两行的脚本（输出 = "alpha\nbeta\n"）。 */
+    private Path script() throws Exception {
+        Path script = tempDir.resolve("case.sql");
+        Files.writeString(script, "_echo t\nalpha\nbeta\necho off\n", StandardCharsets.UTF_8);
+        return script;
+    }
+
+    private Path reference(String name, String content) throws Exception {
+        Path reference = tempDir.resolve(name);
+        Files.writeString(reference, content, StandardCharsets.UTF_8);
+        return reference;
+    }
+
+    private Path sibling(String referenceName, String extension) {
+        return tempDir.resolve(referenceName.substring(0, referenceName.lastIndexOf('.')) + extension);
+    }
+
+    @Test
+    @DisplayName("一致：stdout 不变、退出 0、写 .suc 与 .rpt（OK）、不写 .dif")
+    void matchingReferenceWritesSuccess() throws Exception {
+        Path script = script();
+        Path reference = reference("case1.ref", "alpha\nbeta\n");
+
+        Result result = run("--execute", script.toString(), "--reference", reference.toString());
+
+        assertEquals("alpha\nbeta\n", result.out, "stdout 必须逐字节不变");
+        assertEquals("", result.err);
+        assertEquals(0, result.exitCode);
+
+        assertEquals("SUCCESS\tcase.sql\t" + reference + "\n",
+                Files.readString(sibling("case1.ref", ".suc"), StandardCharsets.UTF_8));
+
+        List<String> report = Files.readString(sibling("case1.ref", ".rpt"), StandardCharsets.UTF_8)
+                .lines().toList();
+        assertEquals("#dbcli-report-v1\tscript\treference\tstatus\tactualLines\treferenceLines"
+                + "\tequalCount\tdifferentCount\tdifPath", report.get(0));
+        assertEquals("case.sql\t" + reference + "\tOK\t2\t2\t2\t0\t-", report.get(1));
+
+        assertFalse(Files.exists(sibling("case1.ref", ".dif")), "一致时不写 .dif");
+    }
+
+    @Test
+    @DisplayName("不一致：stdout 与一致时逐字节相同、退出 1、写 .dif 与 .rpt（DIFF）、不写 .suc")
+    void mismatchingReferenceExitsOne() throws Exception {
+        Path script = script();
+        Path reference = reference("case2.ref", "alpha\ngamma\n");
+
+        Result result = run("--execute", script.toString(), "--reference", reference.toString());
+
+        assertEquals("alpha\nbeta\n", result.out, "stdout 不受比对结果影响");
+        assertEquals("", result.err);
+        assertEquals(1, result.exitCode, "golden 不一致 ⇒ 退出 1（与 _COMPARE 失败一致）");
+
+        assertFalse(Files.exists(sibling("case2.ref", ".suc")), "不一致时不写 .suc");
+
+        String diff = Files.readString(sibling("case2.ref", ".dif"), StandardCharsets.UTF_8);
+        // 与 _COMPARE 的 .dif 完全同形：完整报告行（相同行也写出来）+ CRLF 行尾
+        assertEquals("      1 alpha\r\n-     2 beta\r\n+     2 gamma\r\n", diff,
+                ".dif 复用 _COMPARE 的格式");
+
+        List<String> report = Files.readString(sibling("case2.ref", ".rpt"), StandardCharsets.UTF_8)
+                .lines().toList();
+        assertEquals("case.sql\t" + reference + "\tDIFF\t2\t2\t1\t2\t" + sibling("case2.ref", ".dif"),
+                report.get(1), ".rpt 的列与计数");
+    }
+
+    @Test
+    @DisplayName("--reference 不改变 stdout/退出码：有它与没它的两次运行输出逐字节一致")
+    void referenceOptionDoesNotChangeStdout() throws Exception {
+        Path script = script();
+        Path reference = reference("case3.ref", "alpha\nbeta\n");
+
+        Result plain = run("--execute", script.toString());
+        Result withReference = run("--execute", script.toString(), "--reference", reference.toString());
+
+        assertEquals(plain.out, withReference.out);
+        assertEquals(plain.err, withReference.err);
+        assertEquals(plain.exitCode, withReference.exitCode);
+    }
+
+    @Test
+    @DisplayName("脚本自身失败的退出码不会被比对结果盖掉：脚本 1 + 不一致仍然是 1")
+    void scriptExitCodeIsKept() throws Exception {
+        Path script = tempDir.resolve("fail.sql");
+        Files.writeString(script, "_assert 1 = 2, bad\n", StandardCharsets.UTF_8);
+        Path reference = reference("case4.ref", "anything\n");
+
+        Result result = run("--execute", script.toString(), "--reference", reference.toString());
+
+        assertEquals(1, result.exitCode);
+        assertTrue(result.out.contains("Assert [bad] fail."), result.out);
+        assertTrue(Files.exists(sibling("case4.ref", ".rpt")), ".rpt 每次运行都要写");
+    }
+
+    @Test
+    @DisplayName("参考文件不存在：stderr 报可读错误 + 退出 1，脚本不跑、产物不写")
+    void missingReferenceIsReported() throws Exception {
+        Path script = script();
+        Path missing = tempDir.resolve("nope.ref");
+
+        Result result = run("--execute", script.toString(), "--reference", missing.toString());
+
+        assertEquals(1, result.exitCode);
+        assertEquals("", result.out, "参考文件缺失时脚本不应执行");
+        assertTrue(result.err.contains("Reference file [" + missing + "] does not exist."), result.err);
+        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "参考文件不存在时不写任何产物");
+    }
+
+    @Test
+    @DisplayName("stdin 形态（--execute -）：脚本显示名是 <stdin>，产物照常写")
+    void stdinFormWorks() throws Exception {
+        Path reference = reference("case5.ref", "from-stdin\n");
+        Cli cli = new Cli();
+        cli.setStdin(new ByteArrayInputStream("_echo t\nfrom-stdin\necho off\n"
+                .getBytes(StandardCharsets.UTF_8)));
+        StringWriter out = new StringWriter();
+        StringWriter err = new StringWriter();
+        CommandLine commandLine = new CommandLine(cli);
+        commandLine.setOut(new PrintWriter(out, true));
+        commandLine.setErr(new PrintWriter(err, true));
+
+        int exitCode = commandLine.execute("--execute", "-", "--reference", reference.toString());
+
+        assertEquals(0, exitCode, err.toString());
+        assertEquals("from-stdin\n", out.toString());
+        assertEquals("SUCCESS\t<stdin>\t" + reference + "\n",
+                Files.readString(sibling("case5.ref", ".suc"), StandardCharsets.UTF_8));
+    }
+}

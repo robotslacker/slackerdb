@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  dbcli 独立可执行 jar 的装配描述。
+
+  为什么不用现成的 jar-with-dependencies descriptorRef：
+  它的 assembly id 固定为 "jar-with-dependencies"，产物名只能是
+  slackerdb-dbcli-<ver>-jar-with-dependencies.jar；而 maven-assembly-plugin 3.7.1 既不接受
+  <classifier>（已移除）也不接受 <id>（只认 descriptor 里的 id）。
+  所以这里自带 descriptor，用 <id>standalone</id> 得到发行包约定的名字：
+      jlib/slackerdb-dbcli-<ver>-standalone.jar
+
+  内容等价于 jar-with-dependencies：把 runtime 依赖全部解包进同一个 jar。
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.1.1"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.1.1 http://maven.apache.org/xsd/assembly-2.1.1.xsd">
+
+    <id>standalone</id>
+
+    <formats>
+        <format>jar</format>
+    </formats>
+
+    <!-- 生成物直接是 jar 内容，不要外面再套一层目录 -->
+    <includeBaseDirectory>false</includeBaseDirectory>
+
+    <dependencySets>
+        <dependencySet>
+            <outputDirectory>/</outputDirectory>
+            <useProjectArtifact>true</useProjectArtifact>
+            <unpack>true</unpack>
+            <scope>runtime</scope>
+        </dependencySet>
+    </dependencySets>
+</assembly>

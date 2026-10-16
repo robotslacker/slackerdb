@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>org.robotslacker</groupId>
+        <artifactId>slackerdb</artifactId>
+        <version>0.2.1</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>slackerdb-dbcli</artifactId>
+    <packaging>jar</packaging>
+    <name>slackerdb-dbcli</name>
+    <description>SlackerDB 命令行客户端：交互式控制台 + 批处理脚本执行器</description>
+
+    <properties>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- 独立可执行 jar 的名字：jlib/slackerdb-dbcli-<ver>-standalone.jar -->
+        <dbcli.standalone.classifier>standalone</dbcli.standalone.classifier>
+    </properties>
+
+    <dependencies>
+        <!--
+          依赖方向（见 docs/dbcli-design.md §3.1）：
+              dbcli → plsql → common
+          plsql 提供 SqlStatementSplitter / PlSqlDetector / PlSqlEngine（本地 PL/SQL 预检），
+          其 main 只依赖 java.sql + ANTLR runtime，是本仓最干净的可复用模块。
+        -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-plsql</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!--
+          项目自带的 JDBC 驱动（决策 2）：提供 jdbc:slackerdb:// 前缀与 UDS 支持。
+          注意它只接受 jdbc:slackerdb: 前缀（dbdriver/.../Driver.java:81,276-278），
+          写 jdbc:postgresql:// 不会被它接管。
+        -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-dbdriver</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!-- SSH/SFTP（决策：保留 _SSH 与 SFTP 能力）：用维护中的 JSch 分支 -->
+        <dependency>
+            <groupId>com.github.mwiede</groupId>
+            <artifactId>jsch</artifactId>
+        </dependency>
+
+        <!-- 命令行参数解析（命令树 / 自动 help / 类型校验） -->
+        <dependency>
+            <groupId>info.picocli</groupId>
+            <artifactId>picocli</artifactId>
+        </dependency>
+
+        <!--
+          交互式控制台（行编辑 / 历史 / 多行续行 / 中断）。
+
+          用聚合件 org.jline:jline（bundle）：它把 jline-terminal / jline-reader / jline-builtins
+          与 Windows/Linux 的本地终端实现打在一个 jar 里（约 1.4 MB），
+          这样"控制台能用"不依赖使用者再补 jline-terminal-jna / jansi 之类的小件。
+          版本由父 POM 的 dependencyManagement 统一仲裁，这里只写 artifactId（§2.3）。
+        -->
+        <dependency>
+            <groupId>org.jline</groupId>
+            <artifactId>jline</artifactId>
+        </dependency>
+
+        <!--
+          跨进程会合点（`_JOB CREATE … mode=process`）：SQLite 单文件库。
+
+          为什么是它：进程模式的"父放行、子等待"必须落到一个两个进程都能看见、且写入原子且幂等的地方；
+          SQLite 无服务端、不占端口、事务就能保证原子性，而且**只有同步库**这一个用途
+          —— 脚本仍然不能 `_CONNECT` 到 sqlite（决策 1 的例外，见 docs/dbcli-design.md §3.6.9）。
+          版本由父 POM 的 dependencyManagement 统一仲裁（§2.3），这里只写 artifactId。
+          它会被打进 standalone jar（含各平台原生库，见 src/main/assembly/standalone.xml 的 runtime 解包）。
+        -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!--
+          只有 version.properties 需要 Maven 过滤（把 ${project.version} 灌进去），其余资源原样拷贝，
+          避免将来 logback.xml 之类文件里出现 ${} 被误替换。
+        -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>org/slackerdb/dbcli/version.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>org/slackerdb/dbcli/version.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
+
+        <plugins>
+            <!--
+              ANTLR 语法：本项目自有的 dbcli 语法（**已按本项目范围裁剪**，
+              不支持的语句直接从 .g4 删除，而不是留到运行期再拒绝）。
+              这里用本仓既有的 antlr4-maven-plugin 编译方式（与 plsql 一致），
+              生成物落在 target/generated-sources/antlr4，不要手工维护。
+
+              要点：
+                - libDirectory 必须指向语法所在目录，否则 SQLParser 里的 `import BaseParser;` 找不到被引入的语法；
+                - 只生成 SQLLexer/SQLParser 两个"组合后"的语法：BaseLexer/BaseParser 只作为被 import 的语法存在；
+                - visitor=true / listener=false：IR 走 visitor，不需要 listener。
+            -->
+            <plugin>
+                <groupId>org.antlr</groupId>
+                <artifactId>antlr4-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>antlr-generate-dbcli-grammars</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>antlr4</goal>
+                        </goals>
+                        <configuration>
+                            <sourceDirectory>${project.basedir}/src/main/antlr4</sourceDirectory>
+                            <libDirectory>${project.basedir}/src/main/antlr4/org/slackerdb/dbcli/antlr</libDirectory>
+                            <outputDirectory>${project.build.directory}/generated-sources/antlr4</outputDirectory>
+                            <visitor>true</visitor>
+                            <listener>false</listener>
+                            <includes>
+                                <include>**/SQLLexer.g4</include>
+                                <include>**/SQLParser.g4</include>
+                            </includes>
+                            <arguments>
+                                <argument>-package</argument>
+                                <argument>org.slackerdb.dbcli.antlr</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- 过滤后的 .properties 用 UTF-8 读（propertiesEncoding 是插件参数，不能写在 <resource> 里） -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <configuration>
+                    <propertiesEncoding>UTF-8</propertiesEncoding>
+                </configuration>
+            </plugin>
+
+            <!-- 依赖方向硬约束：违反即构建失败（代码评审守不住的东西交给构建） -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>dbcli-dependency-direction</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[17,)</version>
+                                </requireJavaVersion>
+                                <bannedDependencies>
+                                    <searchTransitive>true</searchTransitive>
+                                    <excludes>
+                                        <!-- 服务端/代理/插件：会把 Netty+Javalin+oshi+duckdb 拖进来，产物向 112MB 看齐 -->
+                                        <exclude>org.robotslacker:slackerdb-dbserver</exclude>
+                                        <exclude>org.robotslacker:slackerdb-dbproxy</exclude>
+                                        <exclude>org.robotslacker:slackerdb-plugin</exclude>
+                                        <exclude>org.robotslacker:slackerdb-plugin-example</exclude>
+                                        <exclude>org.robotslacker:slackerdb-plugin-scheduler</exclude>
+                                        <exclude>io.netty:*</exclude>
+                                        <exclude>io.javalin:*</exclude>
+                                        <exclude>org.duckdb:duckdb_jdbc</exclude>
+                                        <!-- 客户端不内嵌桌面 UI -->
+                                        <exclude>org.openjfx:*</exclude>
+                                    </excludes>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- 独立可执行 jar：与 dbserver/dbdriver 的打包范式一致 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-assembly-plugin</artifactId>
+                <configuration>
+                    <!--
+                      产物名 = slackerdb-dbcli-<ver>-standalone.jar（id 来自 src/main/assembly/standalone.xml，
+                      appendAssemblyId=true 会把它接在版本号后面），并与瘦 jar 并存、不顶替主构件。
+                    -->
+                    <appendAssemblyId>true</appendAssemblyId>
+                    <descriptors>
+                        <descriptor>src/main/assembly/standalone.xml</descriptor>
+                    </descriptors>
+                    <archive>
+                        <manifest>
+                            <mainClass>org.slackerdb.dbcli.Main</mainClass>
+                        </manifest>
+                    </archive>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>make-standalone</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>single</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

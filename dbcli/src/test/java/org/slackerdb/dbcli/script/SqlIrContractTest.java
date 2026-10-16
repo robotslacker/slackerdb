@@ -1,0 +1,868 @@
+package org.slackerdb.dbcli.script;
+
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * IR 契约测试：把**保留命令**的 {@code assertEqual({...}, ret_CommandSplitResult)} 形状逐条冻结成 JUnit。
+ *
+ * <p>切片口径（对齐 {@code docs/dbcli-design.md} §7.1.1 第 3 步）：{@code test_SQLAnalyze_*} 系列中，
+ * 除 6 条随命令删除而作废（IF/Loop/Script/Data/Monitor/Plugin）之外的全部保留 —— 即 **31 条**
+ * （含 SSH/JOB/COMPARE，它们是决策 6/8 的保留项）。</p>
+ *
+ * <p>期望 IR **逐字段精确相等**（字段名拼写、null、int 值都照冻结形态写死），
+ * 不合并、不放宽、不改成"包含"。</p>
+ */
+class SqlIrContractTest {
+
+    // ------------------------------------------------------------------ 工具
+
+    /** 按固定书写顺序构造期望 IR（允许 null 值，故不用 Map.of）。 */
+    private static Map<String, Object> ir(Object... keyValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            map.put((String) keyValues[i], keyValues[i + 1]);
+        }
+        return map;
+    }
+
+    /** 一条完整的断言四元组：isFinished / parsedObject / errorCode / errorMsg 全部精确相等。 */
+    private static void assertAnalyze(String text, boolean isFinished, Map<String, Object> parsedObject,
+                                      int errorCode, String errorMsg) {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(text);
+        String where = "输入 >>>" + text + "<<<";
+        assertEquals(isFinished, result.isFinished(), "isFinished 不一致：" + where);
+        assertEquals(parsedObject, result.parsedObject(), "IR 不一致：" + where);
+        assertEquals(errorCode, result.errorCode(), "errorCode 不一致：" + where);
+        assertEquals(errorMsg, result.errorMsg(), "errorMsg 不一致：" + where);
+    }
+
+    /** 只断言 IR 的 name（契约里只写 ["name"] 的用例就用这一条，不加强也不削弱）。 */
+    private static void assertAnalyzeName(String text, boolean isFinished, String name,
+                                          int errorCode, String errorMsg) {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(text);
+        String where = "输入 >>>" + text + "<<<";
+        assertEquals(isFinished, result.isFinished(), "isFinished 不一致：" + where);
+        assertEquals(name, result.parsedObject().get("name"), "name 不一致：" + where);
+        assertEquals(errorCode, result.errorCode(), "errorCode 不一致：" + where);
+        assertEquals(errorMsg, result.errorMsg(), "errorMsg 不一致：" + where);
+    }
+
+    // ------------------------------------------------- test_SQLAnalyze_NullString
+
+    @Test
+    @DisplayName("NullString")
+    void sqlAnalyzeNullString() {
+        assertAnalyze("", true, null, 0, null);
+    }
+
+    // ----------------------------------------------------- test_SQLAnalyze_Connect
+
+    @Test
+    @DisplayName("Connect —— 14 个 URL 形态")
+    void sqlAnalyzeConnect() {
+        Map<String, Object> jdbcDbTcp = ir(
+                "driver", "jdbc",
+                "driverSchema", "db",
+                "driverType", "tcp",
+                "host", "10.15.1.19",
+                "name", "CONNECT",
+                "password", "password",
+                "port", "6231",
+                "service", "xdb",
+                "username", "user");
+
+        assertAnalyze("_connect user/password@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
+        // 双引号口令
+        assertAnalyze("_connect user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
+        // 单引号口令
+        assertAnalyze("_connect user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
+
+        // 达梦形态（缺 @ 的写法）：只解析出 user/password，其余成为多余 token。
+        // errorMsg 与历史冻结文案不同（实跑采集）：4.11.1 下是
+        // "line1:25  mismatched input ':' expecting <EOF> "，本仓 ANTLR 4.13.2 的
+        // InputMismatchException 在 connectjdbc 内部构造，expecting 集合随之变大。
+        // 字节级旧契约见 @Disabled 的 sqlAnalyzeConnectErrorTextReferenceCase。
+        assertAnalyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/", true,
+                ir("name", "CONNECT", "password", "Dameng123", "username", "SYSDBA"),
+                1, "line1:25  mismatched input ':' expecting {<EOF>, CONNECT_AT, '?', CONNECT_SEMICOLON, 'JDBC'} ");
+
+        // 本地内存库 / metadata
+        assertAnalyze("_connect /mem", true, ir("localService", "mem", "name", "CONNECT"), 0, null);
+        assertAnalyze("_connect /metadata", true, ir("localService", "metadata", "name", "CONNECT"), 0, null);
+
+        // 不带 server url
+        assertAnalyze("_connect admin/123456", true,
+                ir("name", "CONNECT", "password", "123456", "username", "admin"), 0, null);
+
+        // Oracle8（用户名带引号，原样保留；service 取 'xe'）
+        assertAnalyze("_connect \"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "oracle",
+                "driverType", "thin",
+                "host", "192.168.1.72",
+                "name", "CONNECT",
+                "password", "123456",
+                "port", "1521",
+                "username", "\"工具人1号\"",
+                "service", "xe"), 0, null);
+
+        // Oracle11
+        assertAnalyze("_connect system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "oracle",
+                "driverType", "thin",
+                "host", "192.168.1.72",
+                "name", "CONNECT",
+                "password", "123456",
+                "port", "1521",
+                "service", "xe",
+                "username", "system"), 0, null);
+
+        // Teradata（没有 driverType）
+        assertAnalyze("_connect testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "teradata",
+                "host", "192.168.1.136",
+                "name", "CONNECT",
+                "password", "testdblink",
+                "service", "testbase",
+                "username", "testdblink"), 0, null);
+
+        // 命名 h2 会话
+        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://127.0.0.1:19091/mem:test", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "h2tcp",
+                "driverType", "tcp",
+                "host", "127.0.0.1",
+                "name", "CONNECT",
+                "password", "sa",
+                "port", "19091",
+                "service", "mem:test",
+                "username", "sa"), 0, null);
+
+        // IPV6（方括号原样保留）
+        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[0:0:0:0:0:ffff:192.1.56.10]:19091/mem:test", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "h2tcp",
+                "driverType", "tcp",
+                "host", "[0:0:0:0:0:ffff:192.1.56.10]",
+                "name", "CONNECT",
+                "password", "sa",
+                "port", "19091",
+                "service", "mem:test",
+                "username", "sa"), 0, null);
+
+        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "h2tcp",
+                "driverType", "tcp",
+                "host", "[FE80::5689:98FF:FE14]",
+                "name", "CONNECT",
+                "password", "sa",
+                "port", "19091",
+                "service", "mem:test",
+                "username", "sa"), 0, null);
+
+        // 连接参数
+        assertAnalyze("_connect aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", true, ir(
+                "driver", "jdbc",
+                "driverSchema", "dm",
+                "host", "10.10.10.10",
+                "name", "CONNECT",
+                "parameters", List.of(
+                        ir("parameterName", "autocommit", "parameterValue", "false"),
+                        ir("parameterName", "dd", "parameterValue", "yy")),
+                "password", "bb",
+                "port", "6231",
+                "username", "aa"), 0, null);
+    }
+
+    // -------------------------------------------------------- test_SQLAnalyze_Load
+
+    @Test
+    @DisplayName("Load —— JDBCDRIVER + MAP（PLUGIN/SCRIPT 已按决策 17 删除）")
+    void sqlAnalyzeLoad() {
+        assertAnalyze("_load jdbcdriver name=oracle "
+                        + "class=oracle.jdbc.driver.OracleDriver file='d:\\temp\\aa.txt' "
+                        + "url='jdbc:oracle:thin:@${host}:${port}/${service}' "
+                        + "props='aaa,bbb'", true, ir(
+                "driverClass", "oracle.jdbc.driver.OracleDriver",
+                "driverFile", "d:\\temp\\aa.txt",
+                "driverName", "oracle",
+                "driverProps", "aaa,bbb",
+                "driverURL", "jdbc:oracle:thin:@${host}:${port}/${service}",
+                "name", "LOAD",
+                "option", "JDBCDRIVER"), 0, null);
+
+        assertAnalyze("_load map '/abcd/efg/aa.txt' ", true,
+                ir("name", "LOAD", "option", "MAP", "mapFile", "/abcd/efg/aa.txt"), 0, null);
+    }
+
+    @Test
+    @Disabled("决策 17：_LOAD PLUGIN 语法已从 .g4 删除，冻结断言（旧编号 263）在当前语法下无法成立")
+    @DisplayName("Load PLUGIN —— 语法已删，保留断言备查")
+    void sqlAnalyzeLoadPlugin() {
+        assertAnalyze("_load plugin aaa", true,
+                ir("name", "LOAD", "option", "PLUGIN", "pluginFile", "aaa"), 0, null);
+    }
+
+    @Test
+    @Disabled("决策 17：_LOAD SCRIPT 语法已从 .g4 删除，冻结断言（旧编号 270）在当前语法下无法成立")
+    @DisplayName("Load SCRIPT —— 语法已删，保留断言备查")
+    void sqlAnalyzeLoadScript() {
+        assertAnalyze("_load script aaa", true,
+                ir("name", "LOAD", "option", "SCRIPT", "scriptFile", "aaa"), 0, null);
+    }
+
+    // ---------------------------------------------------------------------- Exit/Quit
+
+    @Test
+    @DisplayName("ExitWithCode")
+    void sqlAnalyzeExitWithCode() {
+        // 同一冻结用例里还调了一次 APIAnalyze("_exit 3")：API 命名空间已按决策 17 整体删除，故不再断言
+        assertAnalyze("_exit 3", true, ir("name", "EXIT", "exitValue", 3), 0, null);
+    }
+
+    @Test
+    @DisplayName("ExitWithoutCode")
+    void sqlAnalyzeExitWithoutCode() {
+        assertAnalyze("_exit ", true, ir("name", "EXIT", "exitValue", 0), 0, null);
+    }
+
+    @Test
+    @DisplayName("QuitWithCode")
+    void sqlAnalyzeQuitWithCode() {
+        assertAnalyze("_quit 3", true, ir("name", "QUIT", "exitValue", 3), 0, null);
+    }
+
+    @Test
+    @DisplayName("QuitWithoutCode")
+    void sqlAnalyzeQuitWithoutCode() {
+        assertAnalyze("_quit ", true, ir("name", "QUIT", "exitValue", 0), 0, null);
+    }
+
+    @Test
+    @DisplayName("Disconnect")
+    void sqlAnalyzeDisconnect() {
+        assertAnalyze("_disconnect", true, ir("name", "DISCONNECT"), 0, null);
+    }
+
+    // ------------------------------------------------------------------- Assert（新语法）
+
+    @Test
+    @DisplayName("Assert 花括号外观 —— 期望值逐字节冻结（含首尾各一个空格）")
+    void sqlAnalyzeAssert() {
+        // 现语法（决策 17 重塑 ASSERT 词法）下表达式仍是 "去掉 {% 与 %} 后的原文"：
+        // ASSERT_BRACED 把前导空白一起吃进 token，strip() 后正好还原成花括号之间的原文。
+        assertAnalyze("_Assert {% assert expresssion %}", true,
+                ir("assertName", null, "name", "ASSERT", "expression", " assert expresssion "), 0, null);
+    }
+
+    @Test
+    @DisplayName("Assert 裸固定形态（dbcli 新契约：决策 3/5 的 '_ASSERT <取值器> <比较符> <字面量>[, 名]'）")
+    void sqlAnalyzeAssertBareAppearance() {
+        assertAnalyze("_ASSERT RESULT.ROWS[0][0] = 10", true,
+                ir("name", "ASSERT", "expression", "RESULT.ROWS[0][0] = 10", "assertName", null), 0, null);
+
+        assertAnalyze("_ASSERT {% RESULT.ERRORCODE = 0 %}", true,
+                ir("name", "ASSERT", "expression", " RESULT.ERRORCODE = 0 ", "assertName", null), 0, null);
+
+        assertAnalyze("_ASSERT RESULT.ERRORCODE = 0, 错误码检查;", true,
+                ir("name", "ASSERT", "expression", "RESULT.ERRORCODE = 0", "assertName", "错误码检查"), 0, null);
+    }
+
+    // ---------------------------------------------------------------------- SET
+
+    @Test
+    @DisplayName("Set")
+    void sqlAnalyzeSet() {
+        assertAnalyze("_set", true, ir("name", "SET"), 0, null);
+    }
+
+    @Test
+    @DisplayName("SetVariable")
+    void sqlAnalyzeSetVariable() {
+        assertAnalyze("_set @aa bbb", true,
+                ir("name", "SET", "optionName", "@aa", "optionValue", "bbb"), 0, null);
+    }
+
+    @Test
+    @DisplayName("Set2Parameter")
+    void sqlAnalyzeSet2Parameter() {
+        assertAnalyze("_set XX YY", true,
+                ir("name", "SET", "optionName", "XX", "optionValue", "YY"), 0, null);
+    }
+
+    @Test
+    @DisplayName("Set3Parameter")
+    void sqlAnalyzeSet3Parameter() {
+        assertAnalyze("_set ZZ DD FF", true,
+                ir("name", "SET", "optionName", "ZZ", "optionValue", "DD FF"), 0, null);
+    }
+
+    // --------------------------------------------------------------- Sleep / Echo
+
+    @Test
+    @DisplayName("Sleep")
+    void sqlAnalyzeSleep() {
+        assertAnalyze("_sleep 3", true, ir("name", "SLEEP", "sleepTime", "3"), 0, null);
+    }
+
+    @Test
+    @DisplayName("Echo")
+    void sqlAnalyzeEcho() {
+        String echoContent = "aaa" + "\n"
+                + "bbb" + "\n"
+                + "-- fasdfads" + "\n"
+                + "# fdsfdasfdsafdsa";
+        String echo = "_echo aa.txt \n" + echoContent + "\n" + "echo off";
+
+        assertAnalyze(echo, true, ir("name", "ECHO", "param", "aa.txt", "block", echoContent), 0, null);
+    }
+
+    // ------------------------------------------------------------------ SELECT / SQL
+
+    @Test
+    @DisplayName("Select")
+    void sqlAnalyzeSelect() {
+        assertAnalyze("Select 1+2 from dual;", true,
+                ir("name", "SELECT", "statement", "Select 1+2 from dual"), 0, null);
+    }
+
+    @Test
+    @DisplayName("SelectNotFinish")
+    void sqlAnalyzeSelectNotFinish() {
+        assertAnalyzeName("Select 1+2 from dual", false, "SELECT", 1, "missing SQL_END at '<EOF>'");
+    }
+
+    @Test
+    @DisplayName("SelectWithSlash")
+    void sqlAnalyzeSelectWithSlash() {
+        assertAnalyze("Select 1+2 from dual\n/", true,
+                ir("name", "SELECT", "statement", "Select 1+2 from dual"), 0, null);
+    }
+
+    @Test
+    @DisplayName("SelectMultiLine")
+    void sqlAnalyzeSelectMultiLine() {
+        assertAnalyze("Select 1+2,\n 3+4 \n from dual\n/", true,
+                ir("name", "SELECT", "statement", "Select 1+2,\n 3+4 \n from dual"), 0, null);
+    }
+
+    @Test
+    @DisplayName("USE —— 只保留 _USE SQL（_USE API 已按决策 17 删除）")
+    void sqlAnalyzeUse() {
+        assertAnalyze("_use sql", true, ir("name", "USE", "nameSpace", "SQL"), 0, null);
+
+        // 与历史冻结形态的两处差异（均为实跑采集）：
+        //   1) 决策 17 删掉 _USE API 后，期望集合只剩 'SQL'，ANTLR 打印单元素集合不带花括号；
+        //   2) ANTLR 4.13.2 会把补出的 <missing 'SQL'> 挂进语法树（4.11.1 不挂），
+        //      于是 ctx.USE_SQL() 非空 → nameSpace 由 null 变成 "SQL"。
+        assertAnalyze("_use XXX", true, ir("name", "USE", "nameSpace", "SQL"),
+                1, "line1:8  missing 'SQL' at '<EOF>' ");
+    }
+
+    @Test
+    @Disabled("决策 17 + ANTLR 4.13.2/4.11.1 行为差异：旧冻结断言（编号 481-483）的 nameSpace=null "
+            + "与文案 missing {'API', 'SQL'} 在当前语法与运行时下都达不到")
+    @DisplayName("USE XXX 的旧版文案与 IR —— 保留断言备查")
+    void sqlAnalyzeUseUnknownNameSpaceReferenceCase() {
+        assertAnalyze("_use XXX", true, ir("name", "USE", "nameSpace", null),
+                1, "line1:8  missing {'API', 'SQL'} at '<EOF>' ");
+    }
+
+    @Test
+    @Disabled("ANTLR 4.13.2 与冻结文案采集时用的 4.11.1：同一份 connect 语法下 InputMismatchException 的"
+            + "构造位置不同，expecting 集合由 <EOF> 变为 connect 之后可达的 token 集合")
+    @DisplayName("Connect 错误文案的旧版字节级契约 —— 保留断言备查")
+    void sqlAnalyzeConnectErrorTextReferenceCase() {
+        assertAnalyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/", true,
+                ir("name", "CONNECT", "password", "Dameng123", "username", "SYSDBA"),
+                1, "line1:25  mismatched input ':' expecting <EOF> ");
+    }
+
+    @Test
+    @Disabled("决策 17：_USE API 语法已从 .g4 删除，冻结断言（旧编号 467）在当前语法下无法成立")
+    @DisplayName("USE API —— 语法已删，保留断言备查")
+    void sqlAnalyzeUseApi() {
+        assertAnalyze("_use api", true, ir("name", "USE", "nameSpace", "API"), 0, null);
+    }
+
+    @Test
+    @DisplayName("CreateProcedure")
+    void sqlAnalyzeCreateProcedure() {
+        assertAnalyze("Create Procedure proc \n test ..;\n/", true,
+                ir("name", "PROCEDURE", "statement", "Create Procedure proc \n test ..;"), 0, null);
+    }
+
+    // ------------------------------------------------------------------- Start
+
+    @Test
+    @DisplayName("Start")
+    void sqlAnalyzeStart() {
+        assertAnalyze("_start c:\\abcd\\defg.sql", true,
+                ir("argv", List.of(), "name", "START", "script", "c:\\abcd\\defg.sql"), 0, null);
+
+        assertAnalyze("_start c:\\abcd\\defg.sql  abc def", true,
+                ir("argv", List.of("abc", "def"), "name", "START", "script", "c:\\abcd\\defg.sql"), 0, null);
+    }
+
+    // ------------------------------------------------------------ Declare / Begin
+
+    @Test
+    @DisplayName("Declare")
+    void sqlAnalyzeDeclare() {
+        assertAnalyze("Declare Begin xxx \n end;\n/", true,
+                ir("name", "DECLARE", "statement", "Declare Begin xxx \n end;"), 0, null);
+    }
+
+    @Test
+    @DisplayName("Begin")
+    void sqlAnalyzeBegin() {
+        assertAnalyze("Begin xxx \n end;\n/", true,
+                ir("name", "BEGIN", "statement", "Begin xxx \n end;"), 0, null);
+    }
+
+    // ------------------------------------------------------------------- Spool
+
+    @Test
+    @DisplayName("Spool")
+    void sqlAnalyzeSpool() {
+        assertAnalyze("_Spool aa.txt", true, ir("file", "aa.txt", "name", "SPOOL"), 0, null);
+
+        // 注意：SPOOL_OFF 与 SPOOL_EXPRESSION 等长且后者先声明，因此 "off" 由 SPOOL_EXPRESSION 匹配，
+        // 期望值保持 'off'（小写原文），不是 'OFF'。
+        assertAnalyze("_Spool off", true, ir("file", "off", "name", "SPOOL"), 0, null);
+    }
+
+    // ------------------------------------------------------------------ Session
+
+    @Test
+    @DisplayName("Session —— 5 个动作 + 1 个错误形态")
+    void sqlAnalyzeSession() {
+        assertAnalyze("_Session save xxx", true,
+                ir("action", "SAVE", "name", "SESSION", "sessionName", "xxx"), 0, null);
+        assertAnalyze("_Session release xxx", true,
+                ir("action", "RELEASE", "name", "SESSION", "sessionName", "xxx"), 0, null);
+        assertAnalyze("_Session restore xxx", true,
+                ir("action", "RESTORE", "name", "SESSION", "sessionName", "xxx"), 0, null);
+        assertAnalyze("_Session saveurl xxx", true,
+                ir("action", "SAVEURL", "name", "SESSION", "sessionName", "xxx"), 0, null);
+        assertAnalyze("_Session show xxx", true,
+                ir("action", "SHOW", "name", "SESSION", "sessionName", "xxx"), 0, null);
+        assertAnalyze("_Session yyy xxx", true,
+                ir("action", "", "name", "SESSION", "sessionName", "yyy"),
+                1, "line1:13  extraneous input 'xxx' expecting <EOF> ");
+    }
+
+    // -------------------------------------------------------------------- Host
+
+    @Test
+    @DisplayName("Host")
+    void sqlAnalyzeHost() {
+        String script = "\"\"\"" + "\n" + "help" + "\n" + "dir" + "\n" + "\"\"\"";
+        assertAnalyze("_HOST " + script, true, ir("name", "HOST", "script", "help & dir"), 0, null);
+
+        assertAnalyze("_HOST ls dir1", true, ir("name", "HOST", "script", "ls dir1"), 0, null);
+    }
+
+    // ---------------------------------------------------------------- Whenever
+
+    @Test
+    @DisplayName("Whenever")
+    void sqlAnalyzeWhenever() {
+        assertAnalyze("_WHENEVER ERROR CONTINUE", true,
+                ir("action", "continue", "condition", "error", "exitCode", 0, "name", "WHENEVER"), 0, null);
+
+        assertAnalyze("_WHENEVER ERROR EXIT 3", true,
+                ir("action", "exit", "condition", "error", "exitCode", 3, "name", "WHENEVER"), 0, null);
+    }
+
+    // --------------------------------------------------------------------- SSH
+
+    @Test
+    @DisplayName("Ssh —— 10 个形态（含两个多行 EXECUTE 与一个未闭合引号）")
+    void sqlAnalyzeSsh() {
+        assertAnalyze("_SSH disconnect", true, ir("action", "disconnect", "name", "SSH"), 0, null);
+
+        assertAnalyze("_SSH save node1", true,
+                ir("action", "save", "name", "SSH", "sessionName", "node1"), 0, null);
+
+        assertAnalyze("_SSH restore node1", true,
+                ir("action", "restore", "name", "SSH", "sessionName", "node1"), 0, null);
+
+        assertAnalyze("_SSH execute ls aa bb cc --dd --ex ", true,
+                ir("action", "execute", "command", "ls aa bb cc --dd --ex", "name", "SSH"), 0, null);
+
+        assertAnalyze("_SSH connect node1 with user root password PaSsW@rd926 ", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "PaSsW@rd926",
+                "user", "root"), 0, null);
+
+        assertAnalyze("_SSH connect node1 with user root", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "user", "root"), 0, null);
+
+        assertAnalyze("_SSH connect node1 with user root keyfile aabcdef==fadsfsd", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "keyFile", "aabcdef==fadsfsd",
+                "name", "SSH",
+                "user", "root"), 0, null);
+
+        // 多行 EXECUTE（三引号形态：首行空、尾行缩进空格），逐字节冻结
+        String sshExecuteMultiline1 = "\n"
+                + "                _ssh execute  \"source ~/.bash_profile;cli  << EOF\n"
+                + "                restore database 'xxdb1'  from backupset 'set02';\n"
+                + "                exit;\n"
+                + "                EOF\n"
+                + "                \"\n"
+                + "            ";
+        assertAnalyze(sshExecuteMultiline1, true, ir(
+                "action", "execute",
+                "command", "source ~/.bash_profile;cli  << EOF\n"
+                        + "                restore database 'xxdb1'  from backupset 'set02';\n"
+                        + "                exit;\n"
+                        + "                EOF\n"
+                        + "                ",
+                "name", "SSH"), 0, null);
+
+        // 多行 EXECUTE：引号内再出现成对引号（"pass1"），最终命令保留内层引号
+        String sshExecuteMultiline2 = "\n"
+                + "                _ssh execute  \"source ~/.bash_profile;cli << EOF\n"
+                + "                restore database 'xxdb'  from backupset 'set01' IDENTIFIED BY \"pass1\";\n"
+                + "                exit;\n"
+                + "                EOF\";\n"
+                + "            ";
+        assertAnalyze(sshExecuteMultiline2, true, ir(
+                "action", "execute",
+                "command", "source ~/.bash_profile;cli << EOF\n"
+                        + "                restore database 'xxdb'  from backupset 'set01' "
+                        + "IDENTIFIED BY \"pass1\";\n"
+                        + "                exit;\n"
+                        + "                EOF",
+                "name", "SSH"), 0, null);
+
+        // 未闭合引号：访问器给出 "Missing <EOF> un-closed qutote string."（原文案已冻结，
+        // 拼写不能"顺手改对"），与词法/语法监听器的文案以 " < " 合并，
+        // 因此断言用 startsWith（只锁前缀，因为后缀来自 ANTLR 版本相关的报错）。
+        String sshExecuteUnclosed = "\n"
+                + "                _ssh execute  \"source ~/.bash_profile;cli << EOF\n"
+                + "                restore database 'xxdb'  from backupset 'set01' IDENTIFIED BY \"pass1\";\n"
+                + "            ";
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(sshExecuteUnclosed);
+        assertTrue(result.errorMsg().startsWith("Missing <EOF> un-closed qutote string."),
+                "errorMsg 应以访问器文案开头，实际: " + result.errorMsg());
+        assertEquals(1, result.errorCode());
+        assertFalse(result.isFinished());
+        assertEquals(ir("action", "execute", "command", "", "name", "SSH"), result.parsedObject());
+    }
+
+    // --------------------------------------------------------------------- SSH PORT（新增语法）
+
+    @Test
+    @DisplayName("Ssh PORT —— 新增的可选子句：带 PORT 时 IR 多一个 int 的 port，不带时没有该键")
+    void sqlAnalyzeSshPort() {
+        // 口令 + PORT：PORT 子句接在口令之后（不写 PORT 时该键不出现，见下一条用例）
+        assertAnalyze("_SSH connect node1 with user root password PaSsW@rd926 port 2222", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "PaSsW@rd926",
+                "port", 2222,
+                "user", "root"), 0, null);
+
+        // KEYFILE + PORT（私钥路径比口令形式长一个 token，PORT 的下标随之后移）
+        assertAnalyze("_SSH connect node1 with user root keyfile aabcdef==fadsfsd port 22022", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "keyFile", "aabcdef==fadsfsd",
+                "name", "SSH",
+                "port", 22022,
+                "user", "root"), 0, null);
+
+        // 不带 PORT：IR 里**没有** port 键（端口由分派器用默认 22 兜底，既有契约一字不变）
+        assertAnalyze("_SSH connect node1 with user root password PaSsW@rd926 ", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "PaSsW@rd926",
+                "user", "root"), 0, null);
+
+        // PORT 子句要跟在一个认证子句（PASSWORD 或 KEYFILE）之后：它是那条备选语法的一部分。
+        // 单独 `... user root port 2022` 不成立 —— USER 的表达式规则能吃下裸词 "port"，
+        // 而 ANTLR 在"短备选 + 多余 token"时会先选短备选，故不把这种形态写进契约（见 §3.8 的说明）。
+        assertAnalyze("_SSH connect node1 with user root password p port 2022", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "p",
+                "port", 2022,
+                "user", "root"), 0, null);
+
+        // 尾部分号与大小写不敏感
+        assertAnalyze("_ssh connect node1 WITH USER root PASSWORD p PORT 22;", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "p",
+                "port", 22,
+                "user", "root"), 0, null);
+
+        // **纯数字口令 + 纯数字端口**：这是最容易回归的一格 —— 端口号语法很容易让"数字"变成
+        // 另一个 token，从而把整条 connect 备选拆散（真机脚本里口令就是 "123456" 这种形态）
+        assertAnalyze("_ssh connect 192.168.183.128 with user root password 123456 port 22", true, ir(
+                "action", "connect",
+                "host", "192.168.183.128",
+                "name", "SSH",
+                "password", "123456",
+                "port", 22,
+                "user", "root"), 0, null);
+
+        // 老形态：纯数字口令、没有 PORT（PORT 子句加进来之后它必须照旧可用）
+        assertAnalyze("_ssh connect node1 with user root password 123456", true, ir(
+                "action", "connect",
+                "host", "node1",
+                "name", "SSH",
+                "password", "123456",
+                "user", "root"), 0, null);
+    }
+
+    // -------------------------------------------------------------- SSH SFTP（11 个动作）
+
+    @Test
+    @DisplayName("Sftp —— 11 个动作的 IR（数值参数也是 SSH_EXPRESSION，纯数字不再被打散）")
+    void sqlAnalyzeSshSftp() {
+        assertAnalyze("_ssh sftp getcwd", true,
+                ir("action", "sftp_cwd", "name", "SSH"), 0, null);
+
+        assertAnalyze("_ssh sftp chdir /tmp", true,
+                ir("action", "sftp_chdir", "dir", "/tmp", "name", "SSH"), 0, null);
+
+        assertAnalyze("_ssh sftp listdir /tmp", true,
+                ir("action", "sftp_listdir", "dir", "/tmp", "name", "SSH"), 0, null);
+
+        assertAnalyze("_ssh sftp put /l/a.txt /r/a.txt", true,
+                ir("action", "sftp_put", "localFile", "/l/a.txt", "name", "SSH", "remoteFile", "/r/a.txt"), 0, null);
+
+        assertAnalyze("_ssh sftp get /r/a.txt /l/a.txt", true,
+                ir("action", "sftp_get", "localFile", "/l/a.txt", "name", "SSH", "remoteFile", "/r/a.txt"), 0, null);
+
+        assertAnalyze("_ssh sftp rename /r/a.txt /r/b.txt", true,
+                ir("action", "sftp_rename", "name", "SSH", "newFile", "/r/b.txt", "oldFile", "/r/a.txt"), 0, null);
+
+        assertAnalyze("_ssh sftp remove /f", true,
+                ir("action", "sftp_remove", "file", "/f", "name", "SSH"), 0, null);
+
+        // 大小写不敏感、行尾分号
+        assertAnalyze("_SSH SFTP GETCWD;", true,
+                ir("action", "sftp_cwd", "name", "SSH"), 0, null);
+    }
+
+    /**
+     * 真机缺陷回归：SFTP 的数值参数（chmod/mkdir 的权限位、chown 的 uid/gid、truncate 的大小）
+     * 在词法上都是 {@code SSH_EXPRESSION}。
+     *
+     * <p>语法里若仍写 {@code INT}，解析器会走"插入缺失的 INT"的错误恢复：多余的 {@code SSH_EXPRESSION}
+     * 被当作 extraneous **丢掉、不进语法树**，访问器取 {@code ctx.INT(0)} 就是 null → NPE
+     * （真机退出码 255）。所以这里逐条冻结"数值参数进不进 IR"，并且**类型也冻结**：
+     * 权限位是八进制字符串（分派器按 8 进制还原），uid/gid/大小是 int。</p>
+     */
+    @Test
+    @DisplayName("Sftp 数值参数 —— chmod/mkdir 的权限位与 chown/truncate 的整数值都进 IR")
+    void sqlAnalyzeSshSftpNumbers() {
+        // 权限位：IR 里是"八进制原文"（String），与 SshCommandDispatcher 的解析口径一致
+        Map<String, Object> chmod = SqlAnalyzer.analyze("_ssh sftp chmod /f 640").parsedObject();
+        assertEquals(ir("action", "sftp_chmod", "fileName", "/f", "fileMod", "640", "name", "SSH"), chmod);
+        assertTrue(chmod.get("fileMod") instanceof String, "fileMod 是八进制字符串，实际: " + chmod.get("fileMod"));
+
+        Map<String, Object> mkdir = SqlAnalyzer.analyze("_ssh sftp mkdir /d 755").parsedObject();
+        assertEquals(ir("action", "sftp_mkdir", "dir", "/d", "dirMod", "755", "name", "SSH"), mkdir);
+        assertTrue(mkdir.get("dirMod") instanceof String, "dirMod 是八进制字符串，实际: " + mkdir.get("dirMod"));
+
+        // 真机脚本里的形态（含末尾分号）
+        assertAnalyze("_ssh sftp mkdir /tmp/dbcli-sftp 750;", true,
+                ir("action", "sftp_mkdir", "dir", "/tmp/dbcli-sftp", "dirMod", "750", "name", "SSH"), 0, null);
+
+        // uid/gid 是十进制 int
+        assertAnalyze("_ssh sftp chown /f 0 0", true,
+                ir("action", "sftp_chown", "fileName", "/f", "gid", 0, "name", "SSH", "uid", 0), 0, null);
+        assertAnalyze("_ssh sftp chown /f 1000 1001", true,
+                ir("action", "sftp_chown", "fileName", "/f", "gid", 1001, "name", "SSH", "uid", 1000), 0, null);
+
+        // 大小是十进制 int
+        assertAnalyze("_ssh sftp truncate /f 12", true,
+                ir("action", "sftp_truncate", "file", "/f", "fileSize", 12, "name", "SSH"), 0, null);
+    }
+
+    @Test
+    @DisplayName("Sftp 数值参数非法 —— 走访问器错误通道（errorCode=1 + 可读 errorMsg），不是 NPE、也不是未捕获异常")
+    void sqlAnalyzeSshSftpInvalidNumbers() {
+        // 权限位按八进制校验：非数字、以及 8/9 这种不属于八进制的值都被拒
+        assertSftpNumberError("_ssh sftp chmod /f abc",
+                "Invalid SFTP file mode [abc]: expected an integer.");
+        assertSftpNumberError("_ssh sftp mkdir /d 8",
+                "Invalid SFTP directory mode [8]: expected an integer.");
+
+        // uid/gid、大小是十进制
+        assertSftpNumberError("_ssh sftp chown /f x y",
+                "Invalid SFTP uid [x]: expected an integer.");
+        assertSftpNumberError("_ssh sftp chown /f 0 y",
+                "Invalid SFTP gid [y]: expected an integer.");
+        assertSftpNumberError("_ssh sftp truncate /f abc",
+                "Invalid SFTP file size [abc]: expected an integer.");
+    }
+
+    /**
+     * 非法数值必须是**脚本级错误**：{@code errorCode != 0}（SSH 组的约定是 1）+ 可读 {@code errorMsg}，
+     * 且语句本身仍是"完整的"（{@code isFinished=true}）—— 否则引擎会把它当成"没写完"继续攒行，
+     * 最后报成"脚本末尾语句未结束"，把一个笔误变成另一件更难解释的事。
+     */
+    private static void assertSftpNumberError(String script, String expectedMessage) {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(script);
+
+        assertTrue(result.isFinished(), "语句是完整的，不该被当成续行: " + script);
+        assertEquals(1, result.errorCode(), "SSH 组的错误码约定是 1（即 errorCode != 0）: " + script);
+        assertEquals(expectedMessage, result.errorMsg(), script);
+        // IR 仍然给得出来（调用方要能看出是哪条 SSH 语句出错），只是取不出来的数值不在里面
+        assertNotNull(result.parsedObject(), script);
+        assertEquals("SSH", result.parsedObject().get("name"), script);
+    }
+
+    // --------------------------------------------------------------------- JOB
+
+    @Test
+    @DisplayName("Job —— 13 个形态")
+    void sqlAnalyzeJob() {
+        assertAnalyze("_JOB JOBMANAGER ON", true,
+                ir("action", "startJobmanager", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB JOBMANAGER OFF", true,
+                ir("action", "stopJobmanager", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB WAIT abcd", true,
+                ir("action", "wait", "jobName", "abcd", "name", "JOB", "param", ir()), 0, null);
+        assertAnalyze("_JOB WAIT abcd timeout=10", true,
+                ir("action", "wait", "jobName", "abcd", "name", "JOB", "param", ir("timeout", "10")), 0, null);
+        assertAnalyze("_JOB SHOW abcd", true,
+                ir("action", "show", "jobName", "abcd", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB ABORT abcd", true,
+                ir("action", "abort", "jobName", "abcd", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB SHUTDOWN abcd", true,
+                ir("action", "shutdown", "jobName", "abcd", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB TIMER tp1", true,
+                ir("action", "timer", "name", "JOB", "timerPoint", "tp1"), 0, null);
+        assertAnalyze("_JOB START abcd", true,
+                ir("action", "start", "jobName", "abcd", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB DEREGISTER WORKER", true,
+                ir("action", "deregister", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB REGISTER WORKER TO ABCD", true,
+                ir("action", "register", "jobName", "ABCD", "name", "JOB"), 0, null);
+        assertAnalyze("_JOB SET ABCD Key1=Value1 Key2=Value2", true, ir(
+                "action", "set",
+                "jobName", "ABCD",
+                "name", "JOB",
+                "param", ir("Key1", "Value1", "Key2", "Value2")), 0, null);
+        assertAnalyze("_JOB CREATE ABCD Key1=Value1 Key2=Value2", true, ir(
+                "action", "create",
+                "jobName", "ABCD",
+                "name", "JOB",
+                "param", ir("Key1", "Value1", "Key2", "Value2")), 0, null);
+    }
+
+    // ----------------------------------------------------------------- COMPARE
+
+    @Test
+    @DisplayName("Compare —— 15 个形态")
+    void sqlAnalyzeCompare() {
+        assertAnalyze("_COMPARE aa.txt bb.txt MASK NOCASE", true, ir(
+                "action", "compare",
+                "compareOptions", ir("case", false, "mask", true),
+                "name", "COMPARE",
+                "referenceFile", "bb.txt",
+                "targetFile", "aa.txt"), 0, null);
+
+        assertAnalyze("_COMPARE MASKLINE \"aa bb\"=>\"cc bb\"", true, ir(
+                "action", "mask",
+                "compareOptions", ir(),
+                "name", "COMPARE",
+                "source", "\"aa bb\"",
+                "target", "\"cc bb\""), 0, null);
+
+        assertAnalyze("_COMPARE NOMASKLINE \"aa bb\"", true, ir(
+                "action", "nomask",
+                "compareOptions", ir(),
+                "name", "COMPARE",
+                "source", "\"aa bb\""), 0, null);
+
+        assertAnalyze("_COMPARE SKIPLINE \"aa*bb\"", true, ir(
+                "action", "skip",
+                "compareOptions", ir(),
+                "name", "COMPARE",
+                "source", "aa*bb"), 0, null);
+
+        assertAnalyze("_COMPARE NOSKIPLINE \"aa*bb\"", true, ir(
+                "action", "noskip",
+                "compareOptions", ir(),
+                "name", "COMPARE",
+                "source", "aa*bb"), 0, null);
+
+        assertAnalyze("_COMPARE RESET", true,
+                ir("action", "reset", "compareOptions", ir(), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET", true,
+                ir("action", "set", "compareOptions", ir(), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET MASK CASE IGBLANK NOTRIM", true, ir(
+                "action", "set",
+                "compareOptions", ir("case", true, "igblank", true, "mask", true, "trim", false),
+                "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET OUTPUT CONSOLE", true,
+                ir("action", "set", "compareOptions", ir("output", List.of("console")), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET OUTPUT DIFFFILE", true,
+                ir("action", "set", "compareOptions", ir("output", List.of("diffFile")), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET OUTPUT CONSOLE DIFFFILE", true, ir(
+                "action", "set",
+                "compareOptions", ir("output", List.of("console", "diffFile")),
+                "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET ALGORITHM LCS", true,
+                ir("action", "set", "compareOptions", ir("algorithm", "lcs"), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET ALGORITHM MYERS", true,
+                ir("action", "set", "compareOptions", ir("algorithm", "myers"), "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET WORK ENCODING UTF-8", true, ir(
+                "action", "set",
+                "compareOptions", ir("workEncoding", "UTF-8"),
+                "name", "COMPARE"), 0, null);
+
+        assertAnalyze("_COMPARE SET REFERENCE ENCODING GBK", true, ir(
+                "action", "set",
+                "compareOptions", ir("refEncoding", "GBK"),
+                "name", "COMPARE"), 0, null);
+    }
+
+    // ------------------------------------------------------------ 未纳入本类清单的用例（见报告）
+
+    // 以下用例**未纳入**（命令已按决策 17 从 .g4 删除，无法解析）：
+    //   test_SQLAnalyze_Script(旧编号 553) / Loop(663) / If(711) / Data(1124) / Monitor(1175) / Plugin(1277)
+    // 以及 5 个 API 侧用例：test_APIAnalyze_MultiPart / Get / Get2 / Set / SESSION（旧编号 1699-1920）。
+    // 另有 1 处只断言 isFinished 的空值用例已由 IrErrorTextTest 覆盖，此处不再重复。
+}

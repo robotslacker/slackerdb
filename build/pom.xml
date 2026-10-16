@@ -68,6 +68,9 @@
                                 <include>README-CN.adoc</include>
                                 <include>robotslacker.jpg</include>
                                 <include>imgs/**</include>
+                                <!-- dbcli 用户手册（中英双语，决策 13/15） -->
+                                <include>dbcli/README.adoc</include>
+                                <include>dbcli/README-CN.adoc</include>
                             </includes>
                         </resource>
                     </resources>
@@ -101,6 +104,43 @@
                         </goals>
                         <configuration>
                             <sourceDocumentName>README-CN.adoc</sourceDocumentName>
+                            <attributes>
+                                <icons>font</icons>
+                                <pdf-theme>${project.basedir}/src/main/resources/pdf/README-CN-theme.yml</pdf-theme>
+                            </attributes>
+                        </configuration>
+                    </execution>
+                    <!--
+                        dbcli 用户手册（中英双语）：源文件在 dbcli/ 下。
+                        **必须给独立输出目录**：asciidoctor-maven-plugin 的输出名取自
+                        sourceDocumentName 的**文件名**（README.adoc → README.pdf），不保留子目录，
+                        若沿用顶层 generated-docs 会把工程主手册的 README.pdf/README-CN.pdf 覆盖掉
+                        （实测发生过）。产物由 deployment.xml 收进发行包的 doc/ 目录。
+                        中文同样要换 CJK 主题。
+                    -->
+                    <execution>
+                        <id>generate-pdf-documentation-dbcli</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>process-asciidoc</goal>
+                        </goals>
+                        <configuration>
+                            <sourceDocumentName>dbcli/README.adoc</sourceDocumentName>
+                            <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
+                            <attributes>
+                                <icons>font</icons>
+                            </attributes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>generate-pdf-documentation-dbcli-cn</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>process-asciidoc</goal>
+                        </goals>
+                        <configuration>
+                            <sourceDocumentName>dbcli/README-CN.adoc</sourceDocumentName>
+                            <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
                             <attributes>
                                 <icons>font</icons>
                                 <pdf-theme>${project.basedir}/src/main/resources/pdf/README-CN-theme.yml</pdf-theme>

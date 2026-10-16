@@ -1,0 +1,551 @@
+= dbcli User Manual (SlackerDB command line client)
+:lang: en
+:toc: left
+:toclevels: 3
+:doctype: book
+
+// This file mirrors dbcli/README-CN.adoc section by section: keep both in sync.
+// Status: M0/M1/M2/M3 planned items are all implemented and covered by tests, and the follow-up work
+// (--daemon / the SFTP error surface / the _JOB move to same-JVM threads / mode=process and the
+// cross-process rendezvous / case-insensitive _JOB / --interactive) is done too. The console main loop,
+// continuation lines, "an error does not exit", EOF and the stream split are covered by real-process
+// tests; only what genuinely needs a real terminal remains manual (arrow-key history, raw-mode Ctrl-C,
+// terminal resize).
+
+== 1. What it is
+
+`dbcli` is the command line client for SlackerDB. It runs SQL interactively like `psql`, and it runs
+**batch scripts** for testing (assertions, file comparison, concurrent jobs and sync barriers, SSH/SFTP orchestration).
+It is plain Java and ships with the SlackerDB distribution, so no scripting runtime has to be installed.
+
+== 2. Requirements
+
+* JDK 17 or newer (verified with JDK 21)
+* A reachable SlackerDB instance (local or remote)
+* `bin/dbcli.bat` (Windows) or `bin/dbcli.sh` (Linux/macOS) from the distribution; the launcher looks for Java
+  in the order `SLACKERDB_JAVA_HOME` -> `JAVA_HOME` -> `PATH`
+
+== 3. Install and start
+
+Inside the distribution:
+
+----
+jlib/slackerdb-dbcli-<version>-standalone.jar   main program (all dependencies included)
+bin/dbcli.bat | dbcli.sh                        launcher
+doc/dbcli/README*.adoc | README*.pdf            this manual (English and Chinese)
+----
+
+[source,bash]
+----
+dbcli                          # no arguments + interactive terminal -> the console
+dbcli --nologo                 # do not print the startup banner in the console
+dbcli --interactive            # force the console even when stdin is not a terminal
+type cmds.txt | dbcli --interactive   # feed console input from a pipe (no TTY needed)
+dbcli --execute script.sql     # run a script and exit
+dbcli --execute script.sql --logfile run.log --reference golden.ref
+dbcli --selftest               # built-in self test (no database needed)
+dbcli --help                   # list all options
+dbcli --version                # version
+----
+
+[NOTE]
+====
+`--interactive` **forces** the interactive console: it ignores the `System.console()` check and does **not**
+read stdin as a script, so the piped bytes become console input. That makes `type cmds.txt | dbcli --interactive`
+a real run of the console main loop in environments without a TTY (CI, IDE consoles, `mintty`/Git Bash,
+redirection). Without a real terminal JLine degrades to a dumb terminal: line-by-line input works, arrow-key
+history and in-line editing do not. Prompts and the banner always go to **stderr**, so
+`dbcli --interactive > out.txt` leaves only data in `out.txt`. `--interactive` cannot be combined with
+`--execute` (a usage error, exit code 2). Plain `type cmds.txt | dbcli` (no `--interactive`) still treats
+stdin as a **script**.
+====
+
+[NOTE]
+====
+`dbcli --reference <file>` compares this run's stdout with a golden file and writes `.suc` / `.dif` /
+`.rpt` next to it; a mismatch exits with 1 (see the design note for the exact byte-level semantics).
+====
+
+=== 3.1 Running a script in the background (`start` / `status` / `stop`)
+
+[source,bash]
+----
+dbcli start  --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # returns at once, prints the pid
+dbcli status --pidfile pid/dbcli.pid                                    # is it still running?
+dbcli stop   --pidfile pid/dbcli.pid                                    # stop it: graceful, then forced
+----
+
+* `--daemon true|false` (a bare `--daemon` means `true`) is accepted by the `start` subcommand only, and it
+  requires a script to run (`--execute <file>` or a piped stdin) **and** `--pidfile` - a background process
+  must be findable. A console session cannot be sent to the background.
+* The pid printed by `start` comes from the pid file that the **background copy writes itself** (not from the
+  intermediate shell that launched it), so it is the pid you can hand to `stop`.
+* The process that actually runs the script writes its own pid into the pid file, so `start --pidfile <p>`
+  in the foreground writes it too. The file is removed when the run ends (best effort); `stop` removes it
+  after the process is really gone (a force-killed process cannot clean up after itself).
+* `status` / `stop` only read the file: a live pid means running; a file whose pid is not alive is reported
+  as `Daemon is not running (stale pid file [...]).`
+* Relative `--pidfile` paths are resolved against the process working directory; they do **not** follow
+  `--execute` (unlike script-relative paths).
+* `bin/dbcli.sh` and `bin\dbcli.bat` only forward their arguments (no pid handling in the launcher), so the
+  three commands above can equally be written `bin/dbcli.sh start …`.
+* When the script comes from a pipe, the parent writes it to a temporary script file in the system temporary
+  directory (`dbcli-daemon-*.sql`) and points the background copy at it, because a pipe can only be read once;
+  the copy removes that file when the run ends (a force-stopped copy cannot clean up after itself).
+
+|===
+| Message (stdout unless marked stderr) | Meaning / exit code
+
+| `Daemon started (pid <n>).` | the background copy is running (0)
+| `Daemon is running (pid <n>).` | `status`: the pid is alive (0)
+| `Daemon stopped (pid <n>).` | `stop`: the process is gone and the pid file is removed (0)
+| `Daemon is not running (stale pid file [<p>]).` | the pid in the file is not alive (1)
+| `Daemon is not running.` | the file exists but holds no usable pid (1)
+| `PID file [<p>] does not exist.` (stderr) | there is nothing to look at (1)
+| `Missing --pidfile for the daemon.` (stderr) | `--daemon` (or `status`/`stop`) without `--pidfile` (2)
+| `--daemon is only supported by 'start'.` (stderr) | `--daemon` with any other subcommand (2)
+| `--daemon requires a script to run (use --execute <file> or pipe the script in).` (stderr) | console mode / no input (2)
+| `--daemon must be true or false (got: <v>)` (stderr) | a typo in the value (2)
+|===
+
+[NOTE]
+====
+On Linux/macOS the background copy's stdout and stderr are discarded (`nohup … >/dev/null 2>&1`); on Windows
+they stay on the console the launcher was started from. Either way, pass `--logfile` when you want durable
+evidence of what the background script did.
+====
+
+== 4. Connecting
+
+[source,sql]
+----
+_connect jdbc:slackerdb://127.0.0.1:3175/db1      # TCP
+_connect /mem                                     # local in-memory instance (UDS on Linux/macOS)
+_disconnect
+----
+
+[NOTE]
+====
+**On Windows `_connect /mem` is not available**: the `jdbc:slackerdb:///mem` form relies on Unix domain sockets,
+which are supported on Linux/macOS only. The equivalent on Windows is to connect over TCP to a server started in
+memory mode (server config `data_dir=:memory:`), for example `_connect jdbc:slackerdb://127.0.0.1:43175/db1`.
+====
+
+[NOTE]
+====
+The driver is the project's own `dbdriver`; it **only accepts the `jdbc:slackerdb:` prefix** (a
+`jdbc:postgresql://` URL will not be handled by it). After connecting, `getDatabaseProductName()` reports
+`PostgreSQL` version `15.0` - that is the server's **PostgreSQL compatibility version**, not the version of
+some other database.
+====
+
+== 5. Script basics
+
+* **One command per line**; blank lines and lines starting with `--` or `#` are comments.
+* **A SQL statement ends with `;`**, or with a **line containing only `/`** (this form suits PL/SQL blocks and
+  stored procedures).
+* An unfinished statement keeps reading following lines; `dbcli` decides by "is the statement complete", and an
+  incomplete statement is never executed.
+* Scripts may use `{{var}}` and `${var}` substitution, driven by the mapping loaded with `_load map`.
+* Errors are handled according to `_whenever` (see 6.8) and affect the exit code.
+
+== 6. Command reference
+
+=== 6.1 SQL statements
+
+Write SQL directly: `create / insert / update / delete / select / drop / replace / declare / begin / procedure`.
+The statement text is kept **verbatim** (case, spaces and line breaks preserved); only the terminating `;` or `/`
+is removed.
+
+[source,sql]
+----
+create table tab1 (id int, name varchar(20));
+insert into tab1 values (1, 'alpha');
+select * from tab1;
+commit;
+rollback;
+----
+
+`COMMIT` / `ROLLBACK` are standard SQL statements and can be executed directly; they produce
+`{name: 'COMMIT'|'ROLLBACK', statement: '...'}` like the other statements, and their transaction semantics were
+verified against a real server (committed rows visible from another session, rolled back rows not).
+
+=== 6.2 `_assert`
+
+[source,sql]
+----
+_assert RESULT.ERRORCODE = 0, errorCodeCheck      // bare form
+_assert {% RESULT.ROWS[0][0] = 10 %}              // {% %} form
+----
+
+**Selectors** (the left hand side may also be a literal, for constant assertions):
+
+[cols="1,3"]
+|===
+| Selector | Meaning
+
+| `RESULT.ERRORCODE` | error code of the previous statement (0 means fine)
+| `RESULT.ROWCOUNT` / `RESULT.ROWS.COUNT` | affected rows / number of result rows
+| `RESULT.STATUS` | status text of the previous statement
+| `RESULT.ROWS[r][c]` | cell at row r, column c (**0-based**)
+| `RESULT.HEADERS[i]` / `RESULT.COLUMNS[i]` | column label / column type name (0-based)
+| `VAR.<name>` / `ENV.<name>` | variable / environment variable
+| `RUN.EXITCODE` / `JOB.<name>.STATUS` | sub-script exit code / job status
+|===
+
+**Comparators**: `=` (also `==`), `<>` (also `!=`), `>`, `>=`, `<`, `<=`, `CONTAINS`, `NOTCONTAINS`,
+`MATCHES` (**whole string** regex), `EXISTS` (no right hand side; true when the left value is not NULL).
+
+**Status texts**:
+
+[cols="1,1"]
+|===
+| Case | Output
+
+| passed, no name | `Assert successful.`
+| passed, with name | `Assert [name] successful.`
+| failed, no name | `Assert fail.`
+| failed, with name | `Assert [name] fail.`
+| malformed | `Assert fail. SyntaxError =>[reason]`
+|===
+
+[NOTE]
+====
+`==` and `!=` are kept as equivalent spellings so that constant assertions read naturally
+(for example `_assert {% 3==3 %}`). A misspelled selector is reported as a syntax error instead of being
+silently treated as NULL.
+====
+
+=== 6.3 `_compare`
+
+[source,sql]
+----
+_compare work.txt reference.txt MASK NOCASE
+_compare SET MASK CASE IGBLANK NOTRIM
+_compare SET ALGORITHM LCS
+_compare SET OUTPUT CONSOLE DIFFFILE
+_compare SKIPLINE "temporary.*"
+_compare RESET
+----
+
+* The first path is the **target/working** file, the second is the **reference** file.
+* Options:
+
+[cols="1,1,2"]
+|===
+| Option | Default | Meaning
+
+| `CASE` / `NOCASE` | case-insensitive | `CASE` makes the comparison case-**sensitive**
+| `TRIM` / `NOTRIM` | strips leading/trailing blanks | `TRIM` strips them; `NOTRIM` keeps them significant
+| `MASK` / `NOMASK` | off | when on, the **reference line is a regex** matched against the whole working line
+| `IGBLANK` | off | when on, blank lines are ignored on both sides
+|===
+
+* Line rules (independent of the `MASK` option; a rule takes effect as soon as it is declared):
+  `MASKLINE "<regex>"=>"<replacement>"` rewrites matches (rules stack in order, every match is replaced,
+  case-insensitive); `SKIPLINE "<regex>"` drops lines that match **as a whole** (case-insensitive);
+  `NOMASKLINE`/`NOSKIPLINE` remove a rule by pattern.
+* Algorithms: `AUTO` (default, equivalent to `MYERS`) / `LCS` / `MYERS` / `DIFFLIB`. `LCS` and `MYERS` both
+  produce a shortest edit script; `DIFFLIB` is implemented with LCS as well.
+* Output: `CONSOLE` (table) / `DIFFFILE` (writes `<target without extension>.dif`) / `HTMLFILE`
+  (writes `<target without extension>.html`). A **successful** comparison does not write the `.dif` file.
+* Status: `Compare successful.` / `Compare failed.` (a failure is a normal result, not an error).
+* Invalid regexes, unknown options and unknown algorithms produce readable errors.
+
+The byte-level specification with real samples lives in `docs/dbcli-compare-spec.md`.
+
+=== 6.4 `_load map` / `_load jdbcdriver`
+
+[source,sql]
+----
+_load map mymap
+_load jdbcdriver name=oracle class=oracle.jdbc.driver.OracleDriver file='x.jar' url='jdbc:oracle:thin:@${host}:${port}/${service}' props='a,b'
+----
+
+=== 6.5 `_set`
+
+`_set <option> <value>`. `_set` without arguments lists the current settings.
+
+=== 6.6 `_spool` / `_echo`
+
+[source,sql]
+----
+_spool out.txt          # tee standard output into a file
+_spool off              # stop the tee (same as `_spool` without an argument)
+_echo some text         # echo a comment into the output (and into the spool)
+----
+
+[NOTE]
+====
+`_spool off` **stops** spooling (case-insensitive), exactly like `_spool` without an argument. `off` is
+therefore not usable as a plain file name: to tee into a file whose name really is `off`, write a path, e.g.
+`_spool ./off` (see `_help _spool`).
+====
+
+=== 6.7 `_start`
+
+[source,sql]
+----
+_start child.sql            # run another script, serially
+_start child.sql  arg1 arg2 # pass arguments
+----
+
+=== 6.8 `_whenever`
+
+[source,sql]
+----
+_whenever error continue    # keep going on error
+_whenever error exit 3      # stop with exit code 3
+----
+
+=== 6.9 `_sleep` / `_host` / `_use` / `_help` / `_exit`
+
+[source,sql]
+----
+_sleep 1.5                  # seconds
+_host ls -l                 # run a local OS command
+_use sql                    # namespace (SQL only)
+_help _compare              # help
+_exit 0                     # terminate (_quit is a synonym)
+----
+
+=== 6.10 `_job`: concurrent jobs and sync barriers
+
+A job is a **thread inside the same JVM** (not a sub-process): each `_job` runs a script on its own thread,
+with its own connection, variables and output files. The parent script and jobs at any nesting depth
+**share the same job manager**, so timer points (sync barriers) work directly between them with
+**no inter-process communication at all**.
+
+[source,sql]
+----
+_job jobmanager on                      # start the job manager
+_job create JOB1 script=child.sql k1=v1 # define a job: script (required) + variables / run options
+_job start JOB1                         # start it -> Job [JOB1] started.
+_job wait JOB1 timeout=10               # wait for it (timeout is in seconds, decimals allowed)
+_job show JOB1                          # state row: name/state/thread/elapsed/exitCode
+_job abort JOB1                         # request stop + interrupt -> Job [JOB1] aborted.
+_job shutdown JOB1                      # request first, interrupt after the grace period -> Job [JOB1] shutdown.
+_job jobmanager off
+----
+
+Job output **never mixes into the parent's stdout**: every job writes `<jobname>.out` and `<jobname>.err`
+in its own working directory. By the time a job reaches a final state (`DONE`/`FAILED`) its output is
+**already fully flushed and closed**, so a parent that returned from `_job wait` can read the files and
+see complete, correctly ordered output (concurrent jobs never interleave).
+
+* `_job show` prints the header `name` / `state` / `thread` / `elapsed` / `exitCode`; the `thread` column
+  holds the job thread name (`dbcli-job-<jobname>`, empty before the job is started). In thread mode a job
+  *is* a thread, so there is no `pid` column.
+* `_job start` prints `Job [<jobname>] started.`
+* `_job wait <job> timeout=N`: **a timeout only means "this wait did not get there"** - it prints
+  `Job [<job>] wait timed out.`, the job **keeps running** and its state **stays `RUNNING`**. Use an explicit
+  `_job abort` / `_job shutdown` to take it down.
+* `_job wait` resolves the name as a **job first**, then as a timer point; a `JOB:` / `TIMER:` prefix forces
+  the interpretation, and **the prefix is case-insensitive** (`TIMER:GO`, `timer:GO` and `Timer:Go` all work;
+  same for `JOB:`). **The point name itself is case-insensitive too**: `timer:go`, `Timer:Go` and `TIMER:GO`
+  are the *same* point, so a parent `_job timer GO` releases a child waiting at `_job wait timer:go`
+  (in thread mode and in process mode alike). Error messages and status lines echo **the name as you wrote
+  it**, never a normalised one. If neither a job nor a point matches you get an error instead of hanging
+  silently, and a misspelled point cannot hang forever either - the `timeout` makes the wait return
+  "not released".
+* **Parameter names are case-insensitive**: `script=`, `logon=`, `profile=`, `commandmap=`, `logfile=`,
+  `reference=`, `mode=` and `timeout=` all match regardless of case (`SCRIPT=child.sql`, `MODE=Process`,
+  `TIMEOUT=30`, `CommandMap=rules.map`), and so does the `mode` **value** (`THREAD` / `process`).
+  If the same parameter is given twice with different spellings the **first** one wins.
+  **Consequence to remember:** a parameter name can no longer be used as a variable of the same name -
+  `MODE=process` is consumed as the orchestration parameter, so the child script cannot read `{{MODE}}`.
+  Every other `k=v` still becomes a script variable, and **variable names stay case-sensitive**
+  (`TABA=x` and `taba=y` are two different variables).
+* **The job name stays case-sensitive** (it is an identifier in the script): `_job wait JOB:job1` does not
+  find `JOB1`, and `<jobname>.out` / `<jobname>.err` keep the spelling you wrote.
+
+==== Aligning several jobs and letting them continue together
+
+`_job timer <point>` **releases** that point (created on first use, idempotent); `_job wait TIMER:<point>`
+waits at it (the point is created implicitly, so "job waits first, parent releases later" works as written).
+The example below starts three jobs that each block on `TIMER:GO`; the parent sleeps for one second,
+releases the point, and the three jobs continue together.
+
+`parent.sql`:
+
+[source,sql]
+----
+_job jobmanager on
+_job create C1 script=c1.sql
+_job create C2 script=c2.sql
+_job create C3 script=c3.sql
+_job start C1
+_job start C2
+_job start C3
+_sleep 1
+_job timer GO
+_job wait C1 timeout=30
+_job wait C2 timeout=30
+_job wait C3 timeout=30
+_job jobmanager off
+----
+
+`c1.sql` (same for `c2.sql` / `c3.sql`, with `C1` replaced by `C2` / `C3`):
+
+[source,sql]
+----
+_echo t
+C1-before-barrier
+echo off
+_job wait TIMER:GO timeout=30
+_echo t
+C1-after-barrier
+echo off
+----
+
+Run `dbcli --execute parent.sql`: the parent prints `Job [C1] started.` ... `Timer point [GO] released.` ...
+`Job [C1] finished with exit code 0.` (same for C2/C3) and exits with 0; each job's `CN.out` holds
+`CN-before-barrier`, then `Timer point [GO] released.`, then `CN-after-barrier`. The reverse also works:
+if the parent runs `_job timer GO` first, a job that later reaches `_job wait TIMER:GO` passes through
+**immediately** (not by timing out).
+
+==== Running a job as its own process: `mode=process`
+
+`_job create <job> ... mode=process` makes that job run its script in a **separate dbcli process**
+(the default is `mode=thread`: a thread in the same JVM). The trade-offs:
+
+|===
+| | `mode=thread` (default) | `mode=process`
+
+| Isolation | same JVM, but every job has its own connection/variables/output | a separate JVM process
+| Rendezvous (timer points) | in-process gate, **zero IPC** | via the sync file `.dbcli-sync.db` in the script working directory
+| `_job wait <job> timeout=N` at the deadline | the job keeps running, state stays `RUNNING`, `... wait timed out.` | identical (the two modes are exactly equivalent here)
+| `create ... timeout=N` at the deadline | **cooperative only**: request stop + interrupt the thread | **hard timeout**: `destroyForcibly` plus the whole process tree, final state `TIMEOUT`
+| `thread` column of `_job show` | thread name `dbcli-job-<job>` | `pid <n>`
+|===
+
+Cross-process alignment is written exactly like the example above - just add `mode=process` to `create`:
+
+[source,sql]
+----
+_job jobmanager on
+_job create C1 script=c1.sql mode=process
+_job create C2 script=c2.sql mode=process
+_job create C3 script=c3.sql mode=process
+_job start C1
+_job start C2
+_job start C3
+_sleep 1
+_job timer GO
+_job wait C1 timeout=30
+_job wait C2 timeout=30
+_job wait C3 timeout=30
+_job jobmanager off
+----
+
+The three job processes each block on `TIMER:GO`; once the parent releases the point they continue together.
+The sync file (`.dbcli-sync.db`, plus its `-wal`/`-shm` sidecars) is an **internal coordination facility**:
+it is not one of the databases a script can connect to (`_connect` only accepts `jdbc:slackerdb:`), and the
+parent process cleans it up on a normal exit. Only `mode=process` ever touches it - a purely thread-mode
+script leaves no such file behind.
+
+=== 6.11 `_ssh` and SFTP
+
+[source,sql]
+----
+_ssh connect 192.168.183.128 with user root password 123456
+_ssh connect 192.168.183.128 with user root password 123456 port 2222
+_ssh connect 192.168.183.128 with user root keyfile ~/.ssh/id_rsa port 2222
+_ssh execute "uname -a; df -h"
+_ssh save node1
+_ssh restore node1
+_ssh sftp getcwd                              # current remote directory (printed)
+_ssh sftp chdir /tmp/dir                      # change the remote working directory
+_ssh sftp listdir /tmp                        # list a directory (result set, header fileName)
+_ssh sftp mkdir /tmp/dir 755                  # create a directory + mode (octal)
+_ssh sftp chmod /tmp/dir/f.txt 640            # change the mode (octal)
+_ssh sftp chown /tmp/dir/f.txt 0 0            # change owner: uid gid (decimal)
+_ssh sftp truncate /tmp/dir/f.txt 12          # truncate to a byte count
+_ssh sftp put local.txt /tmp/dir/remote.txt   # upload: local file -> remote file
+_ssh sftp get /tmp/dir/remote.txt local-copy.txt  # download: remote file -> local file
+_ssh sftp rename /tmp/dir/remote.txt /tmp/dir/renamed.txt  # rename remotely: old -> new
+_ssh sftp remove /tmp/dir/renamed.txt         # delete a remote file
+_ssh disconnect
+----
+
+An SFTP action is written `_ssh sftp <action> [arguments...]` (both `sftp` and the action keyword are
+case-insensitive: `_SSH SFTP GET /r /l` and `_ssh sftp get /r /l` are equivalent).
+The arguments are:
+
+|===
+| Action | Arguments
+
+| `getcwd` | none (prints the current remote directory)
+| `chdir` | `<remote-dir>`
+| `listdir` | `<remote-dir>`
+| `mkdir` | `<remote-dir> <mode>`; the mode is **octal** (`755`)
+| `chmod` | `<remote-file> <mode>`; the mode is **octal** (`640`)
+| `chown` | `<remote-file> <uid> <gid>`; uid/gid are **decimal**
+| `truncate` | `<remote-file> <bytes>`; the byte count is decimal
+| `put` | `<local-file> <remote-file>`
+| `get` | `<remote-file> <local-file>`
+| `rename` | `<remote-old-name> <remote-new-name>`
+| `remove` | `<remote-file>`
+|===
+
+A numeric argument that is not a valid integer is a **script level error**: it produces one readable line on
+stderr (for example `Invalid SFTP file mode [abc]: expected an integer.`) and the run exits with **1**; no
+Java stack trace is printed and the exit code is never 255 ("uncaught exception"). The following statements
+are still handled according to `_whenever` (by default the script keeps going; with
+`_whenever error exit n` it stops right away with `n`). Modes are validated as **octal** (`mkdir /d 8` and
+`chmod /f 999` are rejected), uid/gid/size as decimal.
+
+Output texts: `SSH connected` / `SSH disconnected` / `SSH session saved.` / `SSH session restored.`.
+`_ssh execute` prints the remote output **line by line**, ending with `< Command finished with [exitCode]`.
+`_ssh set encoding` accepts UTF-8 only (this project supports UTF-8 only).
+
+**Connection options**: `_ssh connect <host> with user <user> [password <pwd> | keyfile <path>] [port <n>]`.
+`port` is optional and defaults to 22; it must follow the `password` or `keyfile` clause (it is part of
+those grammar forms). A port outside 1..65535, or a non-numeric one, is reported as
+`Invalid SSH port [...]` and no connection is attempted.
+
+=== 6.12 Exit codes
+
+* Script completed normally -> 0
+* `_exit N` / `_whenever error exit N` -> N
+* Unhandled error -> 1; `_exit N` / `_whenever error exit N` -> N; uncaught exception -> 255
+* Command line usage error (unknown option, bad `--var`, `--daemon` validation, unknown subcommand) -> 2
+
+== 7. Design decisions and limits
+
+|===
+| Item | Note
+
+| UTF-8 only | Scripts, reference files and mapping files are read as UTF-8; requesting another encoding or
+  encountering invalid bytes produces a clear error
+| No general expressions or control flow | There are no conditional/loop statements and no embedded scripts:
+  they are **not part of the grammar**, so using them fails at **parse time**
+| No API namespace | there is no `_api` family
+| No data generation, performance sampling, embedded scripting or plugins | there is no command family for any of these: a script is SQL plus the commands documented in this manual (the grammar has no such tokens at all)
+| No configuration file | settings come from command line options and `_set`; the dbcli part of the distribution
+  has **no conf directory**
+| Assertions have a fixed shape | `_assert` accepts "selector/literal + comparator + literal" (plus the
+  `{% %}` form); it does not evaluate arbitrary expressions
+| Invalid input is reported | invalid regexes, unknown options and unknown actions produce readable errors instead
+  of being silently treated as "not equal" or "no output"
+| Reference files come from SlackerDB | expected output files must be produced from SlackerDB itself (column name
+  case, available functions and so on differ from other databases)
+|===
+
+== 8. Troubleshooting
+
+* **Cannot connect**: check the listener and that the URL starts with `jdbc:slackerdb:`. On Windows do not use
+  `_connect /mem`.
+* **Script reports a syntax error**: most likely it uses one of the unsupported statements in section 7; `_help`
+  lists what is supported.
+* **`Assert fail. SyntaxError =>[...]`**: the reason is inside the brackets (misspelled selector, index out of
+  range, invalid regex).
+* **Mojibake**: make sure the file is UTF-8 (this project supports UTF-8 only).
+* **Comparison result differs from what you expect**: check the option semantics (6.3) and that the reference
+  file is UTF-8.
+
+== 9. Related documents
+
+* `docs/dbcli-design.md` - design and status: architecture, decisions, milestones, contracts, pitfalls
+* `docs/dbcli-compare-spec.md` - `_COMPARE` behaviour specification (with real samples)
+* `dbcli/README-CN.adoc` - Chinese version of this manual
