@@ -62,6 +62,114 @@ class InteractiveConsoleTest {
     }
 
     @Test
+    @DisplayName("回车即执行：不带 ';' 的语句敲完回车就执行")
+    void enterExecutesWithoutSemicolon() {
+        int code = run(new ScriptedLineSource(List.of("_assert 1 = 1")), true);
+
+        assertEquals(0, code, err.toString());
+        assertTrue(out.toString().contains("Assert successful."), out.toString());
+    }
+
+    @Test
+    @DisplayName("行尾反斜杠 = 续行：两行拼成一条语句，只送库一次")
+    void trailingBackslashContinuesTheStatement() {
+        // `_assert` 是单行语法，不能当续行的例子；用 SQL（多行合法）来验证
+        int code = run(new ScriptedLineSource(List.of("SELECT 1, \\", "2")), true);
+
+        assertEquals(1, code, "未连接 ⇒ 语句执行失败（这正说明它被送库了）: " + err);
+        assertEquals(1, countOccurrences(err.toString(), "Not connected."),
+                "两行必须拼成一条语句，只能出现一次执行: " + err);
+        assertFalse(err.toString().contains("syntax error"), err.toString());
+        assertFalse(err.toString().contains("Unknown command"), err.toString());
+    }
+
+    @Test
+    @DisplayName("单独的 ';' 被忽略：上一句已经执行过，不该再送库报语法错误")
+    void loneSemicolonIsIgnored() {
+        int code = run(new ScriptedLineSource(List.of("_assert 1 = 1", ";")), true);
+
+        assertEquals(0, code, err.toString());
+        assertFalse(err.toString().contains("syntax"), err.toString());
+        assertFalse(err.toString().contains("Not connected"), err.toString());
+    }
+
+    @Test
+    @DisplayName("执行期 Ctrl-C：调用执行层的 cancelCurrentStatement，并在 stderr 留一行")
+    void interruptCancelsTheRunningStatement() {
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        SqlExecutor recording = new SqlExecutor() {
+            @Override
+            public boolean isConnected() {
+                return true;
+            }
+
+            @Override
+            public void connect(Map<String, Object> ir) {
+            }
+
+            @Override
+            public void disconnect() {
+            }
+
+            @Override
+            public List<org.slackerdb.dbcli.common.CommandOutcome> session(String action, String name) {
+                return List.of();
+            }
+
+            @Override
+            public org.slackerdb.dbcli.assertion.ResultModel execute(String statement) {
+                return org.slackerdb.dbcli.assertion.ResultModel.empty();
+            }
+
+            @Override
+            public String lastError() {
+                return null;
+            }
+
+            @Override
+            public void cancelCurrentStatement() {
+                cancelled.set(true);
+            }
+        };
+        StringWriter cancelErr = new StringWriter();
+        ScriptContext cancelContext = new ScriptContext(recording,
+                new ScriptOutput(new PrintWriter(new StringWriter(), true),
+                        new PrintWriter(cancelErr, true)),
+                new VariableResolver(Map.of()), tempDir);
+        try {
+            InteractiveConsole console = new InteractiveConsole(new ScriptRunner(cancelContext),
+                    cancelContext, new ScriptedLineSource(List.of()),
+                    new PrintWriter(cancelErr, true), true);
+            console.cancelRunningStatement();
+        } finally {
+            cancelContext.close();
+        }
+
+        assertTrue(cancelled.get(), "信号处理器必须把 Ctrl-C 翻译成 Statement.cancel()");
+        assertTrue(cancelErr.toString().contains("^C (cancelling)"), cancelErr.toString());
+    }
+
+    @Test
+    @DisplayName("粘贴多行（无 ';'）：整段当一个输入单元，只执行一次")
+    void pastedBlockWithoutSemicolonRunsOnce() {
+        // 取行实现返回带换行的字符串 = 一次 bracketed paste
+        int code = run(new ScriptedLineSource(List.of("SELECT 1,\n2")), true);
+
+        assertEquals(1, code, "未连接 ⇒ 语句执行失败（说明它被送库了）: " + err);
+        assertEquals(1, countOccurrences(err.toString(), "Not connected."),
+                "整段必须拼成一条语句: " + err);
+    }
+
+    @Test
+    @DisplayName("粘贴多行（带 ';'）：按 ';' 切成多条语句依次执行")
+    void pastedBlockWithSemicolonsRunsEachStatement() {
+        int code = run(new ScriptedLineSource(List.of("_assert 1 = 1;\n_assert 2 = 2;")), true);
+
+        assertEquals(0, code, err.toString());
+        assertEquals(2, countOccurrences(out.toString(), "Assert successful."), out.toString());
+    }
+
+    @Test
     @DisplayName("多行语句：语句没写完时用续行提示符，写完后回到主提示符")
     void continuationPromptWhileAStatementIsIncomplete() {
         ScriptedLineSource lines = new ScriptedLineSource(List.of("_echo title", "hello", "echo off"));

@@ -33,7 +33,7 @@ public final class ScriptContext implements AutoCloseable {
 
     /** 选项表的固定打印顺序（{@code _SET} 无参时用）。 */
     private static final List<String> OPTION_ORDER =
-            List.of("feedback", "autocommit", "maxrows", "timeout");
+            List.of("feedback", "autocommit", "maxrows", "timeout", "refmissing");
 
     /** 选项默认值（{@code _SET} 表的 "Default value" 列）。 */
     private static final Map<String, String> OPTION_DEFAULTS = Map.of(
@@ -41,12 +41,15 @@ public final class ScriptContext implements AutoCloseable {
             "autocommit", "on",
             // 0 = 不限：默认行为必须与引入这些选项之前完全一致
             "maxrows", "0",
-            "timeout", "0");
+            "timeout", "0",
+            // 缺 ref 默认仍是"待录制"：第一次运行不该红；CI 用 _SET REFMISSING FAIL 收紧
+            "refmissing", "pending");
 
-    /** 选项取值类型：布尔（ON/OFF）还是非负整数。 */
+    /** 选项取值类型：布尔（ON/OFF）、非负整数，还是枚举取值。 */
     public enum OptionKind {
         BOOLEAN,
-        INTEGER
+        INTEGER,
+        CHOICE
     }
 
     /** 每个已知选项的取值类型（{@code _SET} 据此选校验分支，见 {@code ScriptRunner.runSet}）。 */
@@ -54,7 +57,8 @@ public final class ScriptContext implements AutoCloseable {
             "feedback", OptionKind.BOOLEAN,
             "autocommit", OptionKind.BOOLEAN,
             "maxrows", OptionKind.INTEGER,
-            "timeout", OptionKind.INTEGER);
+            "timeout", OptionKind.INTEGER,
+            "refmissing", OptionKind.CHOICE);
 
     /**
      * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
@@ -253,6 +257,25 @@ public final class ScriptContext implements AutoCloseable {
     public OptionKind optionKind(String name) {
         return OPTION_KINDS.getOrDefault(name == null ? "" : name.toLowerCase(Locale.ROOT),
                 OptionKind.BOOLEAN);
+    }
+
+    /**
+     * 枚举型选项的合法取值（按给出顺序，供 {@code _SET} 校验与错误提示）。
+     *
+     * <p>非枚举型返回空列表：调用方据此判断"这个选项要不要做取值校验"。</p>
+     */
+    public List<String> optionChoices(String name) {
+        String key = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return switch (key) {
+            // 缺 ref 时：pending = 待录制（默认，退出 0）；fail = 当作失败（退出 1）
+            case "refmissing" -> List.of("pending", "fail");
+            default -> List.of();
+        };
+    }
+
+    /** {@code _SET REFMISSING FAIL} 时，缺 ref 是否按失败处理（CI 收紧用）。 */
+    public boolean refMissingFails() {
+        return "fail".equals(option("refmissing"));
     }
 
     public void setOption(String name, String value) {

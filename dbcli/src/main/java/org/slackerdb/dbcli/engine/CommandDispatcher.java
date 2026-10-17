@@ -2,6 +2,7 @@ package org.slackerdb.dbcli.engine;
 
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.compare.CompareCommandDispatcher;
+import org.slackerdb.dbcli.compare.LineRules;
 import org.slackerdb.dbcli.job.DbcliJobSpecFactory;
 import org.slackerdb.dbcli.job.JobCommandDispatcher;
 import org.slackerdb.dbcli.job.JobManager;
@@ -117,6 +118,18 @@ public final class CommandDispatcher implements AutoCloseable {
             compare = new CompareCommandDispatcher(workingDirectory);
         }
         return compare;
+    }
+
+    /**
+     * 脚本里声明的 mask/skip 规则（{@code _COMPARE MASKLINE/SKIPLINE}），供 {@code --ref} 的收尾比对继承。
+     *
+     * <p>没有用过 {@code _COMPARE} 时返回**空规则**（不是 null）：调用方不必分叉，
+     * 语义就是"没有任何放宽"。这里刻意不创建 compare 实例——只跑 SQL 的脚本不该因为收尾比对
+     * 而被牵连出一个分派器对象。</p>
+     */
+    public LineRules compareRules() {
+        // 每次给一个新实例：LineRules 是可变的，共享一个空实例迟早有人 add() 进去
+        return compare == null ? new LineRules() : compare.rules();
     }
 
     private SshCommandDispatcher ssh() {

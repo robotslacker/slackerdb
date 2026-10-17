@@ -95,7 +95,7 @@ class CliReferenceTest {
     }
 
     @Test
-    @DisplayName("不一致：stdout 与一致时逐字节相同、退出 1、写 .dif 与 .rpt（DIFF）、不写 .suc")
+    @DisplayName("不一致：stdout 与一致时逐字节相同、退出 1、写 .dif 与 .rpt（DIFF）、stderr 给重录提示")
     void mismatchingReferenceExitsOne() throws Exception {
         Path script = script();
         Path reference = reference("case2.ref", "alpha\ngamma\n");
@@ -103,8 +103,10 @@ class CliReferenceTest {
         Result result = run("--execute", script.toString(), "--reference", reference.toString());
 
         assertEquals("alpha\nbeta\n", result.out, "stdout 不受比对结果影响");
-        assertEquals("", result.err);
         assertEquals(1, result.exitCode, "golden 不一致 ⇒ 退出 1（与 _COMPARE 失败一致）");
+        assertTrue(result.err.contains("Compare failed: " + reference), result.err);
+        assertTrue(result.err.contains("re-record"), "失败必须给出可执行的下一步: " + result.err);
+        assertTrue(result.err.contains("copy ") || result.err.contains("cp "), result.err);
 
         assertFalse(Files.exists(sibling("case2.ref", ".suc")), "不一致时不写 .suc");
 
@@ -148,17 +150,35 @@ class CliReferenceTest {
     }
 
     @Test
-    @DisplayName("参考文件不存在：stderr 报可读错误 + 退出 1，脚本不跑、产物不写")
-    void missingReferenceIsReported() throws Exception {
+    @DisplayName("参考文件不存在：**待录制**（退出 0、脚本照跑、写 log、给 copy 命令、不写产物）")
+    void missingReferenceIsPending() throws Exception {
         Path script = script();
         Path missing = tempDir.resolve("nope.ref");
 
         Result result = run("--execute", script.toString(), "--reference", missing.toString());
 
+        assertEquals(0, result.exitCode, "第一次运行（还没定稿）不能红: " + result.err);
+        assertEquals("alpha\nbeta\n", result.out, "脚本照常执行，stdout 不变");
+        assertTrue(result.err.contains("Reference pending [" + missing + "]."), result.err);
+        assertTrue(result.err.contains("copy ") || result.err.contains("cp "), result.err);
+        // --ref 隐含的 log：<脚本名去扩展名>.log，与脚本同目录
+        assertTrue(Files.exists(tempDir.resolve("case.log")), "应当写出这次运行的 log 供 review");
+        assertEquals("alpha\nbeta\n", Files.readString(tempDir.resolve("case.log")), "log 与 stdout 同字节");
+        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "待录制时不写任何产物");
+    }
+
+    @Test
+    @DisplayName("参考文件所在目录不存在：报错（路径写错不能被当成'还没定稿'）")
+    void missingReferenceDirectoryIsAnError() throws Exception {
+        Path script = script();
+        Path missing = tempDir.resolve("no-such-dir/deeper.ref");
+
+        Result result = run("--execute", script.toString(), "--reference", missing.toString());
+
         assertEquals(1, result.exitCode);
-        assertEquals("", result.out, "参考文件缺失时脚本不应执行");
-        assertTrue(result.err.contains("Reference file [" + missing + "] does not exist."), result.err);
-        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "参考文件不存在时不写任何产物");
+        assertTrue(result.err.contains("Reference directory ["), result.err);
+        assertTrue(result.err.contains("does not exist."), result.err);
+        assertFalse(Files.exists(tempDir.resolve("case.log")), "参数不成立时不该留下 log");
     }
 
     @Test
@@ -192,9 +212,26 @@ class CliReferenceTest {
     }
 
     @Test
-    @DisplayName("stdin 形态（--execute -）：脚本显示名是 <stdin>，产物照常写")
-    void stdinFormWorks() throws Exception {
+    @DisplayName("stdin 形态（--execute -）：没有脚本名可派生 log，必须显式 --logfile；给了就照常写产物")
+    void stdinFormNeedsAnExplicitLogFile() throws Exception {
         Path reference = reference("case5.ref", "from-stdin\n");
+        Path runLog = tempDir.resolve("stdin.log");
+
+        Result withoutLog = runStdin("--execute", "-", "--reference", reference.toString());
+        assertEquals(2, withoutLog.exitCode, "没有 --logfile 就无法给 stdin 派生 log: " + withoutLog.err);
+        assertTrue(withoutLog.err.contains("--ref needs a script to name the run log"), withoutLog.err);
+
+        Result withLog = runStdin("--execute", "-", "--reference", reference.toString(),
+                "--logfile", runLog.toString());
+        assertEquals(0, withLog.exitCode, withLog.err);
+        assertEquals("from-stdin\n", withLog.out);
+        assertEquals("from-stdin\n", Files.readString(runLog), "log 就是这次运行的数据输出");
+        assertEquals("SUCCESS\t<stdin>\t" + reference + "\n",
+                Files.readString(sibling("case5.ref", ".suc"), StandardCharsets.UTF_8));
+    }
+
+    /** 跑一次 stdin 形态（脚本来自 stdin）。 */
+    private Result runStdin(String... args) {
         Cli cli = new Cli();
         cli.setStdin(new ByteArrayInputStream("_echo t\nfrom-stdin\necho off\n"
                 .getBytes(StandardCharsets.UTF_8)));
@@ -203,12 +240,7 @@ class CliReferenceTest {
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
         commandLine.setErr(new PrintWriter(err, true));
-
-        int exitCode = commandLine.execute("--execute", "-", "--reference", reference.toString());
-
-        assertEquals(0, exitCode, err.toString());
-        assertEquals("from-stdin\n", out.toString());
-        assertEquals("SUCCESS\t<stdin>\t" + reference + "\n",
-                Files.readString(sibling("case5.ref", ".suc"), StandardCharsets.UTF_8));
+        int exitCode = commandLine.execute(args);
+        return new Result(out.toString(), err.toString(), exitCode);
     }
 }

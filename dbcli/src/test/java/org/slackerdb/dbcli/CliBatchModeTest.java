@@ -208,9 +208,14 @@ class CliBatchModeTest {
         // --commandmap（连同 map 规则）已删除：帮助里不得再出现
         assertFalse(result.out.contains("--commandmap"),
                 "帮助里不得再有 --commandmap: " + result.out);
-        // picocli 会把 ${...} 当变量插值：必须双写美元符，否则帮助里会显示成 null
+        // picocli 会把 ${...} 当变量插值：必须双写美元符，否则帮助里会显示成 null。
+        // 只检查 --var 那一行：其它选项（如 --null）本来就会出现 "null" 这个词。
         assertTrue(result.out.contains("${name}"), "帮助里应原样显示 ${name}: " + result.out);
-        assertFalse(result.out.contains("null"), result.out);
+        for (String line : result.out.split("\n")) {
+            if (line.contains("${name}") || line.contains("--var")) {
+                assertFalse(line.contains("null"), "帮助里 ${...} 被插值了: " + line);
+            }
+        }
         assertFalse(result.out.contains("M0 step"), result.out);
     }
 

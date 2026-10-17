@@ -105,6 +105,14 @@ public interface SqlExecutor extends AutoCloseable {
     default void setQueryTimeout(int seconds) {
     }
 
+    /**
+     * 取消**当前正在执行**的语句（控制台 Ctrl-C；作业中止也走同一条能力）。
+     *
+     * <p>没有在跑的语句时什么都不做。默认空实现：假执行器与"不支持取消"的实现不需要关心它。</p>
+     */
+    default void cancelCurrentStatement() {
+    }
+
     @Override
     default void close() {
     }

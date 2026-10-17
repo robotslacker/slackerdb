@@ -286,12 +286,13 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     }
 
     /**
-     * 取消**当前正在执行**的语句（作业被中止时由作业管理器调用；没有在跑的语句时什么都不做）。
+     * 取消**当前正在执行**的语句（控制台 Ctrl-C、作业被中止时都走这里；没有在跑的语句时什么都不做）。
      *
      * <p>为什么需要它：JDBC 的 {@code execute()} 是阻塞调用，中断线程并不能让它回来
      * （驱动不响应 {@code interrupt}）；{@code Statement.cancel()} 是 JDBC 给出的唯一标准手段。
-     * 取消之后那次 {@code execute} 会以 SQLException 结束，作业的错误路径照常走。</p>
+     * 取消之后那次 {@code execute} 会以 SQLException 结束，错误路径照常走。</p>
      */
+    @Override
     public void cancelCurrentStatement() {
         Statement statement = runningStatement;
         if (statement == null) {

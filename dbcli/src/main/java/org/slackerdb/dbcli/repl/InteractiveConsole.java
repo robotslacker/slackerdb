@@ -32,7 +32,17 @@ import java.util.List;
  * <h2>退出</h2>
  * <p>{@code _EXIT n}/{@code _QUIT n}、Ctrl-D（EOF）都会结束控制台；
  * 退出码与批处理同一口径（{@link ScriptContext#finalExitCode()}：显式非 0 码优先，
- * 否则有错误为 1）。Ctrl-C 只取消当前这条输入（丢掉没写完的缓冲），不退出。</p>
+ * 否则有错误为 1）。Ctrl-C 分两种情况：提示符处取消当前输入（丢掉没写完的缓冲），
+ * **执行期**取消正在跑的语句（{@code Statement.cancel()}），都不退出。</p>
+ *
+ * <h2>回车即执行</h2>
+ * <p>控制台里一条输入敲完回车就执行（不必写 {@code ;}）；要手写多行语句时行尾写 {@code \} 续行，
+ * 或者继续用 {@code ;} 收尾（粘贴带 {@code ;} 的脚本仍然照旧）。批处理/管道形态**不受影响**，
+ * 仍以 {@code ;} / 行首 {@code /} 收尾。</p>
+ *
+ * <p><b>粘贴是一个输入单元</b>：取行实现一次返回多行（JLine 的 bracketed paste）时，整段交给
+ * {@link org.slackerdb.dbcli.engine.ScriptSession#feedPaste(String)}——段内按 {@code ;} 切分，
+ * 尾部没有 {@code ;} 的部分整体执行一条，所以"粘贴一段多行查询"不会被逐行执行。</p>
  */
 public final class InteractiveConsole {
 
@@ -83,11 +93,38 @@ public final class InteractiveConsole {
                 if (line == null) {
                     break;
                 }
-                session.feedLine(line);
+                // 执行期 Ctrl-C：只在这一行（可能包含一条长语句）执行期间接管 SIGINT；
+                // 提示符处不碰它，仍然是 JLine 自己的"取消当前输入"。
+                // 执行期 Ctrl-C：只在这一行（可能包含一条长语句）执行期间接管 SIGINT；
+                // 提示符处不碰它，仍然是取行实现自己的"取消当前输入"。
+                Runnable restore = lines.captureInterrupt(this::cancelRunningStatement);
+                try {
+                    if (line.indexOf('\n') >= 0) {
+                        // 一次粘贴（JLine 的 bracketed paste 会把整段作为一个输入返回）：
+                        // 整段当一个输入单元，而不是逐行执行
+                        session.feedPaste(line);
+                    } else {
+                        session.feedConsoleLine(line);
+                    }
+                } finally {
+                    restore.run();
+                }
             }
             session.finish();
         }
         return context.finalExitCode();
+    }
+
+    /**
+     * 执行期 Ctrl-C 的动作：取消当前语句并在 stderr 留一行痕迹。
+     *
+     * <p>信号本身由取行实现接管（{@link LineSource#captureInterrupt}，生产实现走 JLine 的终端信号），
+     * 这里只保留"取消 + 说一句"这个可被单测直接调用的动作。</p>
+     */
+    void cancelRunningStatement() {
+        context.sqlExecutor().cancelCurrentStatement();
+        banner.println("^C (cancelling)");
+        banner.flush();
     }
 
     /**

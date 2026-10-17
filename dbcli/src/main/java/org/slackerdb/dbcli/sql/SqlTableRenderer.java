@@ -42,30 +42,50 @@ public final class SqlTableRenderer {
      */
     public static List<String> renderTab(List<String> headers, List<String> columnTypes,
                                          List<List<Object>> rows, int startIter) {
+        return renderTab(headers, columnTypes, rows, startIter, true, "<null>", 0);
+    }
+
+    /**
+     * 渲染表格（带格式选项）。
+     *
+     * @param header      {@code false} 时不打印表头行与表头分割线（只有上下边框与数据）
+     * @param nullText    NULL 的显示文本
+     * @param maxColWidth 单元格最大显示宽度（0 = 不限；超出部分用 {@code …} 截断，列宽按截断后计算）
+     */
+    public static List<String> renderTab(List<String> headers, List<String> columnTypes,
+                                         List<List<Object>> rows, int startIter,
+                                         boolean header, String nullText, int maxColWidth) {
         List<String> lines = new ArrayList<>();
+        String nullCell = nullText == null ? "<null>" : nullText;
+
+        // 0) 每个单元格先渲染成文本（类型归一 + NULL 文本 + 截断），后面只处理文本。
+        //    NULL 文本不截断：它是"这里是空值"的标记，截断后反而认不出来。
+        List<List<String>> cells = new ArrayList<>(rows.size());
+        for (List<Object> row : rows) {
+            List<String> rendered = new ArrayList<>(row.size());
+            for (int pos = 0; pos < row.size(); pos++) {
+                Object value = row.get(pos);
+                String text;
+                if (value == null) {
+                    text = nullCell;
+                } else {
+                    String plain = CellRenderer.render(value);
+                    text = truncateLines(plain == null ? "" : plain, maxColWidth);
+                }
+                rendered.add(text);
+            }
+            cells.add(rendered);
+        }
 
         // 1) 列宽：先用表头初始化，再逐行取最大显示宽度
         List<Integer> columnLength = new ArrayList<>();
-        for (String header : headers) {
-            columnLength.add(displayWidth(header));
+        for (String title : headers) {
+            columnLength.add(displayWidth(title));
         }
-        for (List<Object> row : rows) {
+        for (List<String> row : cells) {
             for (int pos = 0; pos < row.size(); pos++) {
-                Object value = row.get(pos);
-                if (value == null) {
-                    if (columnLength.get(pos) < "<null>".length()) {
-                        columnLength.set(pos, "<null>".length());
-                    }
-                } else if (value instanceof String text) {
-                    for (String part : text.split("\n", -1)) {
-                        int width = displayWidth(part);
-                        if (width > columnLength.get(pos)) {
-                            columnLength.set(pos, width);
-                        }
-                    }
-                } else {
-                    String text = String.valueOf(value);
-                    int width = text.length() + wideChars(text);
+                for (String part : row.get(pos).split("\n", -1)) {
+                    int width = displayWidth(part);
                     if (width > columnLength.get(pos)) {
                         columnLength.set(pos, width);
                     }
@@ -80,57 +100,45 @@ public final class SqlTableRenderer {
         }
         lines.add(box.toString());
 
-        // 3) 表头（居中）+ 表头分割线
-        StringBuilder headerLine = new StringBuilder("|   ##   |");
-        for (int pos = 0; pos < headers.size(); pos++) {
-            String header = headers.get(pos);
-            int width = columnLength.get(pos) - wideChars(header);
-            headerLine.append(' ').append(centerIn(header, width)).append(" |");
+        // 3) 表头（居中）+ 表头分割线（--no-header 时两行都省）
+        if (header) {
+            StringBuilder headerLine = new StringBuilder("|   ##   |");
+            for (int pos = 0; pos < headers.size(); pos++) {
+                String title = headers.get(pos);
+                int width = columnLength.get(pos) - wideChars(title);
+                headerLine.append(' ').append(centerIn(title, width)).append(" |");
+            }
+            lines.add(headerLine.toString());
+            lines.add(box.toString());
         }
-        lines.add(headerLine.toString());
-        lines.add(box.toString());
 
         // 4) 数据行（含多行单元格展开）
         int rowNo = startIter;
-        for (List<Object> row : rows) {
+        for (List<String> row : cells) {
             rowNo = rowNo + 1;
             int rowHeight = 1;
-            for (Object value : row) {
-                if (value instanceof String text) {
-                    rowHeight = Math.max(rowHeight, text.split("\n", -1).length);
-                }
+            for (String text : row) {
+                rowHeight = Math.max(rowHeight, text.split("\n", -1).length);
             }
-            List<List<Object>> physical = new ArrayList<>();
+            List<List<String>> physical = new ArrayList<>();
             if (rowHeight == 1) {
                 physical.add(row);
             } else {
                 for (int i = 0; i < rowHeight; i++) {
                     physical.add(new ArrayList<>());
                 }
-                for (Object value : row) {
-                    List<Object> parts = new ArrayList<>();
-                    if (value instanceof String text) {
-                        for (String part : text.split("\n", -1)) {
-                            parts.add(part);
-                        }
-                    } else {
-                        parts.add(value);
+                for (String text : row) {
+                    List<String> parts = new ArrayList<>();
+                    for (String part : text.split("\n", -1)) {
+                        parts.add(part.endsWith("\r") ? part.substring(0, part.length() - 1) : part);
                     }
                     for (int i = 0; i < rowHeight; i++) {
-                        if (parts.size() > i) {
-                            Object part = parts.get(i);
-                            if (part instanceof String text && text.endsWith("\r")) {
-                                part = text.substring(0, text.length() - 1);
-                            }
-                            physical.get(i).add(part);
-                        } else {
-                            physical.get(i).add("");
-                        }
+                        physical.get(i).add(parts.size() > i ? parts.get(i) : "");
                     }
                 }
             }
             boolean rowNoPrinted = false;
-            for (List<Object> physicalRow : physical) {
+            for (List<String> physicalRow : physical) {
                 StringBuilder line = new StringBuilder("|");
                 if (!rowNoPrinted) {
                     line.append(padLeft(String.valueOf(rowNo), 7)).append(" |");
@@ -139,8 +147,7 @@ public final class SqlTableRenderer {
                     line.append("        |");
                 }
                 for (int pos = 0; pos < physicalRow.size(); pos++) {
-                    Object value = physicalRow.get(pos);
-                    String printValue = value == null ? "<null>" : String.valueOf(value);
+                    String printValue = physicalRow.get(pos);
                     int length = columnLength.get(pos);
                     if (columnTypes == null || LEFT_ALIGNED_TYPES.contains(columnTypes.get(pos))) {
                         // 字符串列：左对齐，且列宽要去掉宽字符多占的显示宽度
@@ -198,6 +205,22 @@ public final class SqlTableRenderer {
     /** 显示宽度：字符数 + 宽字符数（CJK 的 W/F 各多占 1 列）。 */
     public static int displayWidth(String text) {
         return text == null ? 0 : text.length() + wideChars(text);
+    }
+
+    /** 逐行截断（保留换行结构）；{@code maxColWidth <= 0} 时不截断。 */
+    private static String truncateLines(String text, int maxColWidth) {
+        if (maxColWidth <= 0 || text.indexOf('\n') < 0) {
+            return CellRenderer.truncate(text, maxColWidth);
+        }
+        StringBuilder builder = new StringBuilder(text.length());
+        String[] parts = text.split("\n", -1);
+        for (int index = 0; index < parts.length; index++) {
+            if (index > 0) {
+                builder.append('\n');
+            }
+            builder.append(CellRenderer.truncate(parts[index], maxColWidth));
+        }
+        return builder.toString();
     }
 
     /**

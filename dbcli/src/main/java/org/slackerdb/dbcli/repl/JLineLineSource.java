@@ -33,8 +33,13 @@ public final class JLineLineSource implements LineSource {
 
     public JLineLineSource(Terminal terminal) {
         this.terminal = terminal;
-        // 不显式给 History：LineReaderBuilder.build() 会挂一个内存 DefaultHistory（够用）
-        this.reader = LineReaderBuilder.builder().terminal(terminal).build();
+        // 不显式给 History：LineReaderBuilder.build() 会挂一个内存 DefaultHistory（够用）。
+        // BRACKETED_PASTE 显式打开：粘贴多行时 JLine 把整段作为一次输入返回（含换行），
+        // 控制台据此把"一次粘贴"当成一个输入单元，而不是逐行执行。
+        this.reader = LineReaderBuilder.builder()
+                .terminal(terminal)
+                .option(LineReader.Option.BRACKETED_PASTE, true)
+                .build();
     }
 
     /**
@@ -81,6 +86,25 @@ public final class JLineLineSource implements LineSource {
         } catch (EndOfFileException endOfInput) {
             return null;
         }
+    }
+
+    @Override
+    public Runnable captureInterrupt(Runnable action) {
+        Terminal.SignalHandler previous;
+        try {
+            previous = terminal.handle(Terminal.Signal.INT, signal -> action.run());
+        } catch (RuntimeException | Error unsupported) {
+            // 没有信号能力（Dumb 终端、安全策略）：执行期取消不可用，其它功能不受影响
+            return () -> {
+            };
+        }
+        return () -> {
+            try {
+                terminal.handle(Terminal.Signal.INT, previous);
+            } catch (RuntimeException | Error ignored) {
+                // 恢复失败没有补救手段：进程随后退出，已执行的语句不受影响
+            }
+        };
     }
 
     @Override

@@ -66,14 +66,26 @@ public final class ScriptSession implements AutoCloseable {
 
     /** 喂入一行（不含行尾）。语句已经写过 {@code _EXIT} 时后续输入被忽略。 */
     public void feedLine(String line) {
+        accumulate(line);
+        processBuffer();
+    }
+
+    /**
+     * 只把一行放进缓冲、**不**尝试执行。
+     *
+     * <p>批处理的 {@link #feedLine} 与控制台的续行（行尾 {@code \}）都走这里：
+     * 续行时若还按"写完了"去推进，{@code _assert 1 =} 这种半截断言会被当成完整语句执行掉。</p>
+     */
+    private void accumulate(String line) {
         // 行号在**任何**早退之前推进：被跳过的注释行/空行仍然是文件里的一行，
         // 否则后面每条错误的行号都会比真实行号小
         fedLines = fedLines + 1;
         if (context.exitRequested()) {
             return;
         }
+        String text = line == null ? "" : line;
         if (buffer.length() == 0) {
-            String stripped = line.strip();
+            String stripped = text.strip();
             // 注释与空行只在"语句之外"被跳过（语句内部的行原样保留）
             if (stripped.isEmpty() || stripped.startsWith("--") || stripped.startsWith("#")) {
                 return;
@@ -83,8 +95,7 @@ public final class ScriptSession implements AutoCloseable {
         if (buffer.length() > 0) {
             buffer.append('\n');
         }
-        buffer.append(line);
-        processBuffer();
+        buffer.append(text);
     }
 
     /** 喂入一段文本（按 {@code CRLF}/{@code LF} 切行；空行也照喂，由 {@link #feedLine} 决定是否跳过）。 */
@@ -183,6 +194,78 @@ public final class ScriptSession implements AutoCloseable {
             return;
         }
         buffer.append(kept);
+    }
+
+    /**
+     * 控制台的单行入口：**回车即执行**（{@code ;} 仍然有效）。
+     *
+     * <p>三条规则：</p>
+     * <ol>
+     *   <li>行尾 {@code \} = 续行（把它去掉、继续累积），用于手写多行语句；</li>
+     *   <li>以 {@code ;} 收尾 = 按既有语义执行（粘贴一段带 {@code ;} 的脚本因此仍然正确）；</li>
+     *   <li>其余情况 = 回车即执行：能补成完整语句就执行，补不成（块/未闭合引号）就继续累积。</li>
+     * </ol>
+     *
+     * <p>单独一个 {@code ;} 不是语句：上一句已经执行后它只会让数据库报语法错误，因此直接忽略。</p>
+     */
+    public void feedConsoleLine(String line) {
+        if (context.exitRequested()) {
+            return;
+        }
+        String text = line == null ? "" : line;
+        String stripped = text.strip();
+        if (buffer.length() == 0) {
+            if (stripped.isEmpty() || stripped.equals(";")
+                    || stripped.startsWith("--") || stripped.startsWith("#")) {
+                return;
+            }
+        }
+        boolean continuation = stripped.endsWith("\\");
+        String fed = continuation ? text.substring(0, text.lastIndexOf('\\')) : text;
+        if (continuation) {
+            // 续行：只累积，绝不触发执行（`_assert 1 =` 这种半截语句不能被当成完整断言）
+            accumulate(fed);
+            return;
+        }
+        accumulate(fed);
+        processBuffer();
+        if (buffer.length() == 0 || context.exitRequested()) {
+            return;
+        }
+        context.setCurrentLine(statementStartLine);
+        if (runner.executeCompletable(buffer.toString())) {
+            buffer.setLength(0);
+        }
+    }
+
+    /**
+     * 控制台的一次**粘贴**：整段当作"一个输入单元"处理。
+     *
+     * <p>为什么需要单独一条路径：控制台是"回车即执行"，若把粘贴的内容逐行喂进去，
+     * 一段多行 SQL 会被切成 N 条语句逐条执行（第一条就是错的）。粘贴的语义应该是
+     * "这是我要执行的一整段文本"：</p>
+     * <ol>
+     *   <li>除最后一行外，全部按"续行"累积（行尾 {@code \} 同样去掉），不触发执行；</li>
+     *   <li>最后一行按回车语义收尾：段内的 {@code ;} 照常切分语句，剩下没有 {@code ;} 的部分
+     *       整体补一个虚拟 {@code ;} 作为一条语句执行；</li>
+     *   <li>整段仍不完整（块没写完、引号没闭合）时留在缓冲里，控制台给续行提示，等下一行输入。</li>
+     * </ol>
+     */
+    public void feedPaste(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+        for (int index = 0; index < lines.length - 1; index++) {
+            String line = lines[index];
+            String stripped = line.strip();
+            String fed = stripped.endsWith("\\")
+                    ? line.substring(0, line.lastIndexOf('\\'))
+                    : line;
+            accumulate(fed);
+        }
+        feedConsoleLine(lines[lines.length - 1]);
     }
 
     private static int newlinesIn(CharSequence text, int end) {

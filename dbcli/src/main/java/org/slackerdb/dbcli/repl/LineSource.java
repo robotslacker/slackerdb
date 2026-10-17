@@ -30,6 +30,25 @@ public interface LineSource extends AutoCloseable {
      */
     String readLine(String prompt) throws IOException, InputInterruptedException;
 
+    /**
+     * 在 {@code action} 覆盖的这段时间里接管 Ctrl-C（SIGINT）：收到信号时执行 {@code action}，
+     * 而不是让 JVM 直接退出。
+     *
+     * <p><b>为什么是取行实现的能力</b>：信号属于终端，控制台不该知道 JLine、也不该用
+     * {@code sun.misc.Signal} 这类非标准 API。生产实现用 JLine 的终端注册处理器；Dumb 终端或
+     * 平台不支持时返回空动作（{@code Ctrl-C} 退回默认行为），控制台无需分叉。</p>
+     *
+     * <p><b>只覆盖"执行期"</b>：调用方在读一行之后、执行这一行之前安装，执行完恢复。
+     * 提示符处的 Ctrl-C 仍然由取行实现自己处理（JLine 抛 {@link InputInterruptedException}）。</p>
+     *
+     * @param action 收到 SIGINT 时要做的事（控制台传的是"取消当前语句"）
+     * @return 恢复原处理器的动作；不支持时是空动作，调用方**总是**要调用它
+     */
+    default Runnable captureInterrupt(Runnable action) {
+        return () -> {
+        };
+    }
+
     @Override
     void close() throws IOException;
 }

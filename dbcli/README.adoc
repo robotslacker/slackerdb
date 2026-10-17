@@ -8,21 +8,55 @@
 
 == 1. What it is
 
-`dbcli` is the command line client for SlackerDB. It runs SQL interactively like `psql`, and it runs
-**batch scripts** for testing (assertions, file comparison, concurrent jobs and sync barriers,
-SSH/SFTP orchestration). It is plain Java and ships with the SlackerDB distribution, so no scripting
-runtime has to be installed.
+`dbcli` is SlackerDB's command line client **and a snapshot test runner for SQL**. It runs a script, writes
+the run's data output as a log, and - when given `--ref` - compares that log with a reference you reviewed
+once. Two jobs, one tool:
+
+* **everyday SQL client**: an interactive console (press Enter to run a line, Ctrl-C cancels the running
+  statement) and a batch runner, on one execution path with stable, comparable output;
+* **snapshot verification**: `dbcli --execute x.sql --ref x.ref` does run -> log -> compare in one command.
+  A missing reference is *pending* (review the log, copy it to the ref, done); a mismatch exits 1 with a diff.
+
+=== 1.1 Design goals
+
+[cols="1,1,4"]
+|===
+| # | Goal | What it means in practice
+
+| G1 | **one execution path** | console and `--execute` share `ScriptSession`; a script behaves the same typed or run
+| G2 | **reproducible output** | same script + same flags -> byte-identical output on any platform: LF line endings, UTF-8, fixed value rendering; anything environment-dependent is handled by G4, not by guessing
+| G3 | **the log *is* the reference** | no expected-file DSL and no assertions needed to start verifying: review the log once, copy it to the ref, then compare forever
+| G4 | **instability is explicit** | the only relaxation is the mask/skip the reviewer writes (`_compare maskline` / `_compare skipline`); the client never decides on its own which values are volatile
+| G5 | **failures cannot pass silently** | errors carry `file:line`, failed assertions/jobs/comparisons drive the exit code, a crashed client is a distinct exit code
+| G6 | **streams have jobs** | stdout = data and status lines, stderr = diagnostics; logs and golden files never receive error text
+| G7 | **small and deployable** | plain Java 17, no scripting runtime, one self-contained jar, offline-buildable
+|===
+
+Two consequences worth stating up front: **row order is the query's job** (without `ORDER BY` a query may
+return rows in any order; the client never sorts or merges), and **the reference is reviewed by a human** -
+the client can create a log but never promotes it to a reference on its own.
+
+=== 1.2 Non-goals (deliberate)
+
+* not a multi-database client: no `--url` passthrough, no third-party driver loading, no connection profiles;
+* no metadata commands (`_desc` / `_tables` / `_columns`): query the catalog with SQL;
+* no completion or persistent history: the console stays small and predictable;
+* no expected-file DSL (`_expect` + CSV) and no JUnit/JSON report ecosystem: log/ref plus the exit code are
+  the contract, with `.suc`/`.dif`/`.rpt` as small evidence files;
+* no GUI (that lives in the separate console project).
 
 What it can do:
 
 * an interactive console and a batch script runner on **one execution path**: a script behaves the
   same whether it is run with `--execute` or typed into the console;
 * SQL statements (`create / insert / update / delete / select / drop / replace / declare / begin /
-  procedure`, plus `commit` / `rollback`, and the generic `with / alter / truncate / 鈥 group);
+  procedure`, plus `commit` / `rollback`, and the generic `with / alter / truncate / ... group);
 * script commands, all starting with `_`: connect and named sessions, variables,
   assertions, file comparison, spool files, child scripts, local OS commands, concurrent jobs with
   timer-point barriers, SSH and SFTP;
-* golden-file comparison of this run's data output (`--reference`), writing that same data output to a
+* three result formats (`--format table|vertical|csv`), `--timing`, and a fixed value rendering
+  (`BigDecimal`, dates/times, binary) so the same data prints the same bytes everywhere;
+* golden-file comparison of this run's data output (`--ref`), writing that same data output to a
   file (`--logfile`), and running a script in the background (`--daemon` with `--pidfile`).
 
 == 2. Requirements
@@ -71,6 +105,28 @@ never as console input; `--execute -` is the explicit form of the same thing. Pr
 go to **stderr**, so `dbcli > out.txt` leaves only data in `out.txt`. Some terminals (mintty/Git Bash, IDE
 consoles) report no console even when a human is typing; run dbcli from a real console window there.
 ====
+
+**In the console, Enter runs the line** - no `;` needed (`select 1` + Enter executes). A line ending with
+`\` continues on the next line, which is how you type a multi-line statement by hand:
+
+[source,sql]
+----
+select 1;
+select * \
+  from t \
+  where id = 1
+----
+
+* A `;` still terminates, so pasting a script that has semicolons behaves exactly as before.
+* **A pasted block is one input unit**: when several lines arrive at once, the statements are split at `;`
+  and whatever is left without a `;` runs as a single statement - pasting a multi-line query does not run
+  it line by line.
+* Batch runs (`--execute`, piped stdin) are **not** affected: they still need `;` or a line-start `/`.
+* Ctrl-C at the prompt cancels the line being typed; **Ctrl-C while a statement runs cancels the
+  statement** (`Statement.cancel()`), and the console keeps going. The cancel depends on the driver
+  implementing `Statement.cancel()`; on platforms where the JVM does not let the client install a signal
+  handler, the execution-time cancel is simply unavailable.
+
 
 === 3.1 Running a script in the background (`--daemon` / `--pidfile`)
 
@@ -156,8 +212,13 @@ dbcli>
 | `--var NAME=VALUE` | define a script variable; repeatable. Used by `${name}`; an undefined name falls back to the same-named environment variable, and is left as written if that is missing too
 | `--profile <script>` | run this script before the main script / console; repeatable, in the given order. The recommended way to pre-set a batch of variables
 | `--silent` | suppress status lines on stdout; data and errors are still printed
+| `--format <table\|vertical\|csv>` | result format: `table` (default), `vertical` (one block per record, good for wide rows) or `csv` |
+| `--no-header` | do not print the header row (table: no header line and separator; csv: no first line) |
+| `--null <text>` | text used for NULL values (default `<null>`) |
+| `--max-col-width <n>` | maximum display width of one cell in `table`/`vertical` (0 = no limit, longer values end with `…`); never applied to `csv` |
+| `--timing` | print `Time: 1.234 ms` per statement on **stderr** |
 | `--logfile <file>` | write this run's data output (the same content as stdout) to this file; in the console it records the current session. It is also the actual output file used by `--reference`
-| `--reference <file>` | compare this run's data output with this golden file and write `.suc` / `.dif` / `.rpt` next to it; a mismatch exits with 1
+| `--reference <file>`, `--ref <file>` | snapshot check: write this run's data output next to the script (`<script>.log`, override with `--logfile`) and compare it with `<file>` when the run ends. A missing reference is **pending** (exit 0 + the commands to record it); a mismatch exits with 1. Give `--ref` to enter this mode - without it the client is an ordinary client |
 | `--report-dir <dir>` | write the `--reference` products into this directory instead of next to the golden file (the directory is created); requires `--reference`
 | `--nologo` | do not print the startup banner when the interactive console starts
 | `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; requires `--pidfile`
@@ -390,6 +451,7 @@ _set feedback off       # do not print SQL status lines
 _set autocommit off     # switch JDBC autocommit
 _set maxrows 1000       # cap the rows one query returns (0 = no cap)
 _set timeout 30         # per-statement server timeout in seconds (0 = none)
+_set refmissing fail    # a missing --ref reference is a failure (default: pending)
 _set @name value        # define a script variable (the same one --var creates)
 ----
 
@@ -404,6 +466,11 @@ reported as `Set option [<name>] requires ON or OFF, got [<value>].`
 * **`timeout`** is JDBC `Statement.setQueryTimeout`, applied to every statement executed after the
   setting (the bundled driver implements it by cancelling the running statement, so a long query really
   stops). A driver that does not implement it reports a readable error instead of ignoring the setting.
+* **`refmissing`** decides what `--ref` does when the reference file does not exist yet:
+  `pending` (default) writes the run log, prints the copy command and exits 0 - the first run must not be
+  red; `fail` exits 1 with `Reference missing [<ref>]` (the log is still written for review).
+  Use `fail` in CI so a forgotten reference cannot pass silently. Anything else is reported as
+  `Set option [refmissing] requires pending or fail, got [<value>].`
 
 === 7.6 `_spool` / `_echo`
 
@@ -765,6 +832,50 @@ status lines that go to stdout (errors do not go into either).
 `<null>` for NULL values; numbers are right-aligned, text left-aligned, and CJK characters count as two
 display columns.
 
+=== 9.1 Result formats and value rendering
+
+**`--format`** picks how a result set is printed; it never changes what the database returns.
+
+[cols="1,3"]
+|===
+| Format | Output
+
+| `table` (default) | borders, a row number column, column types decide the alignment - exactly what dbcli always printed
+| `vertical` | one block per record (`-[ RECORD 1 ]`), one line per column (`name | value`), a blank line between records; good for wide rows
+| `csv` | RFC4180 subset: comma separated, a field is quoted only when it contains `,` `"` CR or LF (inner `"` doubled), LF line endings, **no row number column**
+|===
+
+* `--no-header` drops the header: for `table` the header line **and** its separator, for `csv` the first
+  line. `vertical` has no header line and ignores the flag.
+* `--null <text>` sets the text used for NULL (`<null>` by default). `csv` writes it verbatim and quotes
+  it when needed, so `--null ""` produces an empty field.
+* `--max-col-width <n>` truncates long cells with `…` in `table` and `vertical` only (display width, CJK
+  counts as two). `csv` is an export format: it is **never** truncated.
+* `--timing` prints `Time: 1.234 ms` per SQL statement on **stderr** - never on stdout, so logs and golden
+  files stay byte-stable.
+* **CSV is machine-readable**: `--format csv` also suppresses status lines (`2 rows selected.`,
+  `Assert successful.`, `Compare failed.`, `Current set options:`), so stdout can be parsed as CSV as-is.
+  Errors still go to stderr and the exit code is unchanged; `--silent` remains the way to silence statuses
+  in `table`/`vertical` output.
+
+**Value rendering** is fixed per type, so the same data prints the same bytes everywhere (this matters for
+`--ref`):
+
+[cols="1,2"]
+|===
+| Value | Rendered as
+
+| `BigDecimal` | plain notation (`toPlainString`), never `1E+10`
+| `BigInteger` | as stored
+| `Double` / `Float` | plain notation via `BigDecimal.valueOf` (float rounding itself is not "fixed")
+| `Timestamp` / `LocalDateTime` | `yyyy-MM-dd HH:mm:ss`, plus `.SSS` when it has milliseconds; **no time zone conversion**
+| `Date` / `LocalDate` | `yyyy-MM-dd`
+| `Time` / `LocalTime` | `HH:mm:ss`
+| `Instant` / `OffsetDateTime` / `ZonedDateTime` | normalised to UTC: `yyyy-MM-dd HH:mm:ss[.SSS]Z`
+| `byte[]` | `0x<hex>(N bytes)`
+| `NULL` | the `--null` text (CSV writes it as a field)
+|===
+
 **`--logfile <file>`** writes **this run's data output** to a file: the bytes are exactly the ones that
 go to stdout (data lines and status lines, UTF-8, LF line endings, truncated at the start of every run).
 Errors keep going to stderr only, so the file is a clean, comparable product.
@@ -776,10 +887,11 @@ Errors keep going to stderr only, so the file is a clean, comparable product.
 * A file that cannot be opened is reported as `Cannot write the log file [<f>]: <reason>` and the run
   exits with 1 before the script starts.
 
-**`--reference <file>`** compares this run's data output with a golden file, byte for byte except for
-line endings (CRLF vs LF, and a missing final newline, are tolerated; when they differ, a note line is
-added to the report). Case, leading/trailing blanks and every mask/skip rule are **not** applied: a
-mismatch is a mismatch. Three products are written next to the reference file:
+**`--reference <file>` / `--ref <file>`** compares this run's data output with a golden file, line by
+line (CRLF vs LF, and a missing final newline, are tolerated; when they differ, a note line is added to
+the report). Case and leading/trailing blanks stay **strict**; the **only** rules applied are the
+`_compare maskline` / `_compare skipline` the script declares (that is how the person reviewing the run
+masks values that are volatile by nature). Three products are written next to the reference file:
 
 [cols="1,1,2"]
 |===
@@ -796,9 +908,32 @@ control, or when CI should collect all reports in one place. The file names stil
 reference file name, so several golden files can share one report directory. `--report-dir` without
 `--reference` is a usage error (exit 2).
 
-With `--logfile` and `--reference` together both take effect: the log file is written **and** used as the
-actual output for the comparison (`dbcli --execute t.sql --logfile actual.txt --reference golden.ref`).
-Without `--logfile`, the client tees the run into a temporary file that exists only for the comparison.
+**`--ref` (alias of `--reference`) makes the run a snapshot check.** Give it and the client writes
+this run's data output next to the script as `<script>.log` (override with `--logfile`) and compares
+it with the reference when the script ends. **Without `--ref` the client is an ordinary client**: no
+log is written and nothing is compared.
+
+[source,bash]
+----
+dbcli --execute orders.sql --ref orders.sql.ref   # first run: "Reference pending" + a copy command
+cp orders.sql.log orders.sql.ref                  # review the log, then record it (only manual step)
+dbcli --execute orders.sql --ref orders.sql.ref   # later runs: compared automatically
+----
+
+* The reference is **the reviewed log itself** - no expected file, no assertions, no conversion.
+* **Pending**: a missing reference is not an error. The client writes the log, prints
+  `Reference pending [<ref>].` with the exact copy command, and exits 0. A missing reference
+  *directory* is an error (a wrong path must not look like "not recorded yet"). In CI, add
+  `_set refmissing fail` to the script (or to a `--profile`) so a reference that was never recorded
+  fails the run instead of passing as pending.
+* **Strict by default**: case, leading/trailing blanks and line order are compared as they are.
+  The only relaxation is what the person reviewing the run declares in the script:
+  `_compare maskline "<regex>"=>"<replacement>"` and `_compare skipline "<regex>"` (whole-line
+  match). The run-log comparison inherits those rules; nothing is detected automatically.
+* **Line order is the query's job**: without `ORDER BY` a query may return rows in any order, and
+  neither the client nor `mask`/`skip` will fix that - add `ORDER BY`.
+* On a mismatch: exit 1, `Compare failed: <ref>`, `<ref>.dif` written, and a `re-record` hint
+  (`cp <log> <ref>`). A failed script is never recorded.
 
 **Exit codes**:
 
@@ -808,8 +943,9 @@ Without `--logfile`, the client tees the run into a temporary file that exists o
 | the script finished with no error | 0
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
 | any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, an invalid connection string, a `_job wait` on a failed/timed-out job (unless `onfail=ignore`), a failed job that was never checked | 1
-| `--reference` mismatch while the script itself ended without error | 1
-| command line usage error: unknown option, malformed `--var`, `--daemon` validation, `--report-dir` without `--reference`, a stray positional argument | 2
+| `--ref` mismatch while the script itself ended without error | 1
+| `--ref` with a reference that does not exist yet (pending; the log is written for review) | 0
+| command line usage error: unknown option, malformed `--var`, `--daemon` validation, `--report-dir` without `--reference`, `--ref` with a stdin script but no `--logfile`, a stray positional argument | 2
 | uncaught exception | 255
 | the client itself crashed (for example `OutOfMemoryError`): one readable line on stderr, no Java stack, stdout untouched | 70
 |===
@@ -841,6 +977,9 @@ error instead of silently doing something else.
 | `_spool off` is a reserved word | to tee into a file named `off`, write `_spool ./off`
 | `_echo` needs a closing `echo off` | an empty body is valid (`_echo t` then `echo off` prints nothing); a body without the terminator is `Incomplete command [_echo]`
 | a result set is read into memory | cap it with `_set maxrows n`; the status line then says `(truncated at max-rows n)`
+| `--ref` relaxes nothing by itself | the comparison is strict (case, blanks, line order); only `_compare maskline` / `_compare skipline` declared in the script can mask a value or drop a whole line
+| line order is the query's responsibility | without `ORDER BY` the output may differ between runs; the client never sorts or merges result rows
+| a missing reference is "pending", not a failure | exit 0 plus the exact copy command; a missing reference *directory* is reported as an error
 | `_compare` shows at most 200 difference rows on the console | the full list goes to the `.dif`/`.html` output (`_compare set output diffFile`); the remaining count is printed as a status line
 | diffing very large files is bounded | above 1 000 lines the differ trims equal ends, then falls back to a windowed resync when an exact diff would need too much memory; a difference is still reported, but the `.dif` may not be a minimal edit script
 | a job that ends `FAILED`/`TIMEOUT` makes the run fail | wait with `onfail=ignore` when the failure is expected

@@ -1,6 +1,8 @@
 package org.slackerdb.dbcli;
 
 import org.slackerdb.common.utils.AppDaemon;
+import org.slackerdb.common.utils.OSUtil;
+import org.slackerdb.dbcli.compare.LineRules;
 import org.slackerdb.dbcli.daemon.CliDaemon;
 import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.engine.ScriptContext;
@@ -12,6 +14,7 @@ import org.slackerdb.dbcli.repl.JLineLineSource;
 import org.slackerdb.dbcli.repl.LineSource;
 import org.slackerdb.dbcli.report.ReferenceReport;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
+import org.slackerdb.dbcli.sql.RenderOptions;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -35,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * dbcli 顶层命令：参数解析 + **批处理入口**（{@code --execute} / stdin 管道）。
@@ -201,11 +205,20 @@ public class Cli implements Callable<Integer> {
      * <p>与 {@code _COMPARE} 不同，这条路径**固定用严格选项**（大小写敏感、不 trim、不开 mask/skip），
      * 理由见 {@link ReferenceReport} 的类注释：golden 比对不能"帮输出抹平差异"。</p>
      */
+    /**
+     * golden 比对（{@code --reference} / {@code --ref}）：给了它才进入"一条龙"——
+     * 这次运行的数据输出会写到 {@code <脚本>.log}（除非另给 {@code --logfile}），收尾再与这份 ref 比对。
+     *
+     * <p>ref 不存在时**待录制**：打印 review 提示和一条 copy 命令、退出 0（第一次运行不该红）。
+     * 比对口径固定严格（大小写敏感、不剥空白），**唯一的放宽手段是脚本里声明的
+     * {@code _COMPARE MASKLINE/SKIPLINE}** —— 内置比对继承这些规则，不做任何自动识别。</p>
+     */
     @Option(
-            names = "--reference",
+            names = {"--reference", "--ref"},
             paramLabel = "<file>",
-            description = "Compare this run's data output with this golden file and write "
-                    + ".suc/.dif/.rpt next to it; mismatch exits with 1."
+            description = "Compare this run's data output with this golden file; the run log is "
+                    + "written next to the script. A missing reference is pending (exit 0) with the "
+                    + "commands to record it; a mismatch exits with 1."
     )
     private String reference;
 
@@ -222,6 +235,56 @@ public class Cli implements Callable<Integer> {
                     + "of next to the golden file. Requires --reference."
     )
     private String reportDir;
+
+    /**
+     * 结果集输出格式：{@code table}（默认，今天的表格）或 {@code csv}、{@code vertical}。
+     *
+     * <p>它只改"怎么打印"，不改查询：同一个脚本换格式，数据库看到的东西完全一样。</p>
+     */
+    @Option(
+            names = "--format",
+            paramLabel = "<format>",
+            description = "Result format: table (default), vertical or csv."
+    )
+    private String format = "table";
+
+    /** {@code --no-header}：不打印表头行（表格省掉表头与分割线；CSV 省掉第一行）。 */
+    @Option(
+            names = "--no-header",
+            description = "Do not print the header row."
+    )
+    private boolean noHeader;
+
+    /** {@code --null <文本>}：NULL 的显示文本（默认 {@code <null>}）。 */
+    @Option(
+            names = "--null",
+            paramLabel = "<text>",
+            description = "Text used for NULL values (default: <null>)."
+    )
+    private String nullText = "<null>";
+
+    /**
+     * {@code --max-col-width <n>}：给人看的格式里单元格的最大显示宽度（0 = 不限）。
+     *
+     * <p>只作用于 table/vertical；CSV 是导出格式，截断会毁数据，因此不受它影响。</p>
+     */
+    @Option(
+            names = "--max-col-width",
+            paramLabel = "<n>",
+            description = "Maximum display width of a cell in table/vertical output (0 = no limit)."
+    )
+    private int maxColWidth;
+
+    /**
+     * {@code --timing}：每条语句执行后在 **stderr** 打印一行 {@code Time: 1.234 ms}。
+     *
+     * <p>刻意不进 stdout：stdout 是数据通道（要进 log / golden），耗时每次运行都不同。</p>
+     */
+    @Option(
+            names = "--timing",
+            description = "Print per-statement elapsed time on stderr."
+    )
+    private boolean timing;
 
     /**
      * 启动脚本（可重复，按给定顺序）：在主脚本/控制台**之前**执行。
@@ -321,6 +384,23 @@ public class Cli implements Callable<Integer> {
         PrintWriter out = spec.commandLine().getOut();
         PrintWriter err = spec.commandLine().getErr();
 
+        // 输出格式：写错当场报用法错误（不带着"未知格式"跑完整个脚本才发现）
+        RenderOptions.Format outputFormat;
+        try {
+            outputFormat = RenderOptions.parseFormat(format);
+        } catch (IllegalArgumentException badFormat) {
+            err.println("Unknown --format value [" + format + "]; use " + RenderOptions.validFormats() + ".");
+            err.flush();
+            return CliDaemon.EXIT_USAGE;
+        }
+        if (maxColWidth < 0) {
+            err.println("--max-col-width must be zero or a positive number.");
+            err.flush();
+            return CliDaemon.EXIT_USAGE;
+        }
+        RenderOptions renderOptions = new RenderOptions(outputFormat, !noHeader,
+                nullText == null ? "<null>" : nullText, maxColWidth);
+
 
         // ------------------------------------------------------------ 守护进程参数
         AppDaemon.DaemonIntent daemonIntent;
@@ -393,12 +473,28 @@ public class Cli implements Callable<Integer> {
         Path workingDirectory = scriptFile == null || scriptFile.getParent() == null
                 ? Path.of("").toAbsolutePath() : scriptFile.getParent();
 
-        // --reference：先确认参考文件在（早失败）；--logfile 就是"实际输出文件"，两者一起用时复用它
+        // --ref（--reference 的别名）：**给了它才进入"一条龙"**——隐含 log + 收尾比对；
+        // 不给就是普通客户端（不落 log、不读 ref、不比对），行为与以前完全一致。
         Path referenceFile = reference == null ? null : resolve(workingDirectory, reference);
-        if (referenceFile != null && !Files.isRegularFile(referenceFile)) {
-            err.println("Reference file [" + reference + "] does not exist.");
-            err.flush();
-            return 1;
+        Path logFileTarget = logFile == null ? null : resolve(workingDirectory, logFile);
+        if (referenceFile != null) {
+            Path referenceDirectory = referenceFile.getParent();
+            if (referenceDirectory != null && !Files.isDirectory(referenceDirectory)) {
+                // 目录都不在 ⇒ 显然是路径写错，不能当成"还没定稿"（否则会永远 pending、永远绿）
+                err.println("Reference directory [" + referenceDirectory + "] does not exist.");
+                err.flush();
+                return 1;
+            }
+            if (logFileTarget == null) {
+                // "--execute 自带 --logfile"：有脚本名才能派生 log；stdin/控制台没有，必须显式给
+                if (scriptFile == null) {
+                    err.println("--ref needs a script to name the run log; "
+                            + "use --logfile <file> with stdin or the console.");
+                    err.flush();
+                    return CliDaemon.EXIT_USAGE;
+                }
+                logFileTarget = defaultRunLog(scriptFile);
+            }
         }
         if (reportDir != null && referenceFile == null) {
             // 产物目录只为 --reference 存在：少了参考文件就没有"比对产物"这回事，写错要当场说清
@@ -407,20 +503,8 @@ public class Cli implements Callable<Integer> {
             return CliDaemon.EXIT_USAGE;
         }
         Path reportDirectory = reportDir == null ? null : resolve(workingDirectory, reportDir);
-        Path logFileTarget = logFile == null ? null : resolve(workingDirectory, logFile);
-        Path tempOutputFile = null;
-        if (referenceFile != null && logFileTarget == null) {
-            // 没有 --logfile 时，比对对象是一次运行的临时文件（收尾时删掉）
-            try {
-                tempOutputFile = Files.createTempFile("dbcli-reference-", ".out");
-            } catch (IOException tempFailed) {
-                err.println("Cannot create the temporary output file for --reference: "
-                        + messageOf(tempFailed));
-                err.flush();
-                return 1;
-            }
-        }
-        Path actualOutputFile = logFileTarget != null && referenceFile != null ? logFileTarget : tempOutputFile;
+        // 有 --ref 时 log 一定存在（显式 --logfile 或上面派生出来的）；它就是这次运行的"被比对产物"
+        Path actualOutputFile = referenceFile == null ? null : logFileTarget;
 
         VariableResolver resolver = new VariableResolver(variableTable);
 
@@ -441,23 +525,18 @@ public class Cli implements Callable<Integer> {
         try (SqlExecutor executor = new JdbcSqlExecutor();
              ScriptOutput scriptOutput = new ScriptOutput(out, err, silent);
              ScriptContext context = new ScriptContext(executor, scriptOutput, resolver, workingDirectory)) {
-            // --logfile：把这次运行的数据输出写进文件（与 --reference 用的是同一条 tee 路径）
+            // 输出格式与 --timing 属于"怎么打印"：在跑任何脚本（含 profile）之前就定下来
+            scriptOutput.setRenderOptions(renderOptions);
+            scriptOutput.setTiming(timing);
+            // CSV 是机器可读格式：状态行不进 stdout，否则导出文件无法被解析（错误仍走 stderr）
+            scriptOutput.setMachineReadable(outputFormat == RenderOptions.Format.CSV);
+            // --logfile（或 --ref 隐含的 <脚本>.log）：把这次运行的数据输出写进文件
             if (logFileTarget != null) {
                 try {
                     scriptOutput.startTee(logFileTarget);
                 } catch (IOException logFailed) {
-                    err.println("Cannot write the log file [" + logFile + "]: " + messageOf(logFailed));
-                    err.flush();
-                    return 1;
-                }
-            }
-            // --reference 且没有 --logfile：再挂一个 tee 目标（同样是"这次运行的 stdout 字节"）
-            if (tempOutputFile != null) {
-                try {
-                    scriptOutput.addTee(tempOutputFile);
-                } catch (IOException teeFailed) {
-                    err.println("Cannot write the reference output file [" + tempOutputFile + "]: "
-                            + messageOf(teeFailed));
+                    err.println("Cannot write the log file [" + logFileTarget + "]: "
+                            + messageOf(logFailed));
                     err.flush();
                     return 1;
                 }
@@ -485,18 +564,18 @@ public class Cli implements Callable<Integer> {
                 int connectCode = runner.runText("_connect " + logonRequest.value(), "<logon>", List.of());
                 if (connectCode != 0) {
                     return finish(connectCode, scriptOutput, scriptName, actualOutputFile,
-                            referenceFile, reportDirectory, err);
+                            referenceFile, reportDirectory, context, err);
                 }
             }
             int profileCode = runProfiles(runner, err, workingDirectory);
             if (profileCode != 0) {
                 return finish(profileCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
-                        reportDirectory, err);
+                        reportDirectory, context, err);
             }
             if (context.exitRequested()) {
                 // profile 里的 _EXIT/_QUIT 是"整次运行到此为止"（与控制台/批处理同一语义）
                 return finish(context.finalExitCode(), scriptOutput, scriptName, actualOutputFile,
-                        referenceFile, reportDirectory, err);
+                        referenceFile, reportDirectory, context, err);
             }
             int runCode;
             if (consoleMode) {
@@ -507,13 +586,8 @@ public class Cli implements Callable<Integer> {
                 runCode = runner.runText(stdinScript, "<stdin>", List.of());
             }
             return finish(runCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
-                    reportDirectory, err);
+                    reportDirectory, context, err);
         } finally {
-            // --reference 的中间文件是本次运行的临时产物：无论走哪条返回路径都不留垃圾
-            // （--logfile 是用户要的文件，绝不删）
-            if (tempOutputFile != null) {
-                deleteQuietly(tempOutputFile);
-            }
             // pidfile 同理：正常/异常退出都尽力清理（被强杀时没机会走到这里，由使用者自行处理）
             if (pidFileHolder != null) {
                 pidFileHolder.deleteQuietly();
@@ -676,32 +750,88 @@ public class Cli implements Callable<Integer> {
     }
 
     /**
-     * 收尾：先把 stdout 的字节落盘（{@code --logfile} 的 tee 因此总是完整的），
-     * 必要时做 {@code --reference} 的 golden 比对，再定最终退出码。
+     * 收尾：停 tee（保证 log 就是"这次运行的全部数据输出"），然后按 {@code --ref} 的三种情形收口：
+     * 没有 ref → 什么都不做；ref 不存在 → **待录制**（review + 一条 copy 命令）；
+     * ref 存在 → 比对（严格口径 + 脚本里声明的 mask/skip），不一致时给"重录"提示。
      *
-     * <p>退出码规则（§3.7 + {@code --reference} 的约定）：脚本自己的退出码优先；脚本退出码为 0
-     * 而 golden 比对不一致时给 **1**（与 {@code _COMPARE} 失败一致）；两种情况的 stdout 都不受影响。</p>
+     * <p>退出码规则：脚本自己的退出码优先；脚本为 0 而比对不一致时给 1（与 {@code _COMPARE} 失败一致）；
+     * 待录制给 0（第一次运行不能红，否则循环转不起来）——**除非**脚本里写了
+     * {@code _SET REFMISSING FAIL}：那时缺 ref 按失败处理（CI 用它堵"忘了提交 ref"的假绿）。
+     * stdout 全程不受影响。</p>
      */
     private int finish(int runCode, ScriptOutput scriptOutput, String scriptName,
-                       Path actualOutputFile, Path referenceFile, Path reportDirectory, PrintWriter err) {
-        // tee 是行缓冲并逐行 flush 的，但收尾前显式停掉，保证文件内容就是"这次运行的全部数据输出"
+                       Path actualOutputFile, Path referenceFile, Path reportDirectory,
+                       ScriptContext context, PrintWriter err) {
         scriptOutput.stopTee();
         if (referenceFile == null) {
             return runCode;
         }
-        try {
-            ReferenceReport.Comparison comparison =
-                    new ReferenceReport(scriptName, actualOutputFile, referenceFile, reportDirectory).write();
-            if (!comparison.identical() && runCode == 0) {
+        if (!Files.isRegularFile(referenceFile)) {
+            if (runCode != 0) {
+                // 把一次失败运行的半份输出固化成 ref，比不录制更糟
+                err.println("Reference not recorded: the script failed (exit code " + runCode + ").");
+                err.flush();
+                return runCode;
+            }
+            if (context.refMissingFails()) {
+                // CI 模式：缺 ref 就是失败（但 log 仍然写出来，方便 review 后录制）
+                err.println("Reference missing [" + referenceFile
+                        + "]: _SET REFMISSING FAIL" + (actualOutputFile == null
+                        ? "." : "; review the run log at [" + actualOutputFile + "]."));
+                err.flush();
                 return 1;
             }
-            return runCode;
+            reportPending(referenceFile, actualOutputFile, err);
+            return 0;
+        }
+        try {
+            ReferenceReport.Comparison comparison = new ReferenceReport(scriptName, actualOutputFile,
+                    referenceFile, reportDirectory, context.dispatcher().compareRules()).write();
+            if (comparison.identical()) {
+                return runCode;
+            }
+            // 差异明细已经落在 <ref>.dif；这里只给"下一步"：ref 只能由人 review 后覆盖
+            err.println("Compare failed: " + referenceFile);
+            if (actualOutputFile != null) {
+                err.println("hint: if this change is expected, re-record:");
+                err.println("    " + copyCommand(actualOutputFile, referenceFile));
+            }
+            err.flush();
+            return runCode == 0 ? 1 : runCode;
         } catch (IOException reportFailed) {
             err.println("Cannot write the reference report for [" + referenceFile + "]: "
                     + messageOf(reportFailed));
             err.flush();
             return 1;
         }
+    }
+
+    /** 待录制：把"review 哪里、怎么定稿"说到可以直接复制执行。 */
+    private static void reportPending(Path referenceFile, Path actualOutputFile, PrintWriter err) {
+        err.println("Reference pending [" + referenceFile + "].");
+        if (actualOutputFile != null) {
+            err.println("Review [" + actualOutputFile + "]; if it is correct, copy it to ["
+                    + referenceFile + "]:");
+            err.println("    " + copyCommand(actualOutputFile, referenceFile));
+        }
+        err.flush();
+    }
+
+    /** 提示里用的复制命令（只打印，不执行）：Windows 用 copy，其它用 cp。 */
+    private static String copyCommand(Path source, Path target) {
+        return OSUtil.isWindows()
+                ? "copy \"" + source + "\" \"" + target + "\""
+                : "cp '" + source + "' '" + target + "'";
+    }
+
+    /** {@code --ref} 隐含的 log：脚本旁边、脚本名去扩展名 + {@code .log}。 */
+    private static Path defaultRunLog(Path scriptFile) {
+        String name = scriptFile.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        Path parent = scriptFile.getParent();
+        Path log = parent == null ? Path.of(base + ".log") : parent.resolve(base + ".log");
+        return log.toAbsolutePath().normalize();
     }
 
     /** 相对路径按工作目录解析（与脚本、{@code --profile}、{@code --logfile} 同一条规则）。 */

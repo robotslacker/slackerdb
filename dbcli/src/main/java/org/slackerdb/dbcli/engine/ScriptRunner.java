@@ -427,10 +427,13 @@ public final class ScriptRunner {
                     + "COPY protocol; use COPY ... FROM '<file>' with the file on the server side.");
             return;
         }
+        long startedAt = System.nanoTime();
         ResultModel model = context.sqlExecutor().execute(statement);
+        long elapsedNanos = System.nanoTime() - startedAt;
         context.setLastResult(model);
         if (model.errorCode() != 0) {
             reportError(context.sqlExecutor().lastError());
+            reportTiming(elapsedNanos);
             return;
         }
         if (!model.headers().isEmpty()) {
@@ -439,6 +442,21 @@ public final class ScriptRunner {
         if (context.feedbackOn()) {
             context.output().printStatus(model.status());
         }
+        reportTiming(elapsedNanos);
+    }
+
+    /**
+     * {@code --timing}：这条语句的耗时打到 **stderr**。
+     *
+     * <p>为什么是 stderr：stdout 是数据通道（要进 log 与 golden 比对），一行耗时就会让同一份数据每次运行都"不同"。
+     * 因此它跟错误、诊断走同一个流，`--silent` 也不影响它（它本来就不在 stdout 上）。</p>
+     */
+    private void reportTiming(long elapsedNanos) {
+        if (!context.output().isTiming()) {
+            return;
+        }
+        context.output().printDiagnostic(String.format(Locale.ROOT, "Time: %.3f ms",
+                elapsedNanos / 1_000_000.0));
     }
 
     // ------------------------------------------------------------------ 既有分派器
@@ -515,6 +533,10 @@ public final class ScriptRunner {
             setIntegerOption(optionName, value);
             return;
         }
+        if (context.optionKind(optionName) == ScriptContext.OptionKind.CHOICE) {
+            setChoiceOption(optionName, value);
+            return;
+        }
         if (!"on".equalsIgnoreCase(value) && !"off".equalsIgnoreCase(value)) {
             reportError("Set option [" + optionName.toLowerCase(Locale.ROOT)
                     + "] requires ON or OFF" + (value.isEmpty() ? "." : ", got [" + value + "]."));
@@ -528,6 +550,33 @@ public final class ScriptRunner {
                 reportError(messageOf(autoCommitFailed));
             }
         }
+    }
+
+    /**
+     * {@code _SET <枚举选项> <取值>}：取值必须在白名单里，否则可读错误（不静默忽略）。
+     *
+     * <p>目前只有一个：{@code REFMISSING PENDING|FAIL}——缺 ref 时是"待录制（退出 0）"
+     * 还是"当作失败（退出 1）"。默认 PENDING；CI 用 {@code FAIL} 收紧，避免忘了提交 ref 的假绿。</p>
+     */
+    private void setChoiceOption(String optionName, String value) {
+        String name = optionName.toLowerCase(Locale.ROOT);
+        List<String> choices = context.optionChoices(name);
+        String normalized = value.toLowerCase(Locale.ROOT);
+        if (choices.contains(normalized)) {
+            context.setOption(optionName, normalized);
+            return;
+        }
+        reportError("Set option [" + name + "] requires " + joinChoices(choices)
+                + (value.isEmpty() ? "." : ", got [" + value + "]."));
+    }
+
+    /** 把枚举取值排成 {@code A or B}（错误提示用）。 */
+    private static String joinChoices(List<String> choices) {
+        if (choices.size() <= 1) {
+            return String.join("", choices);
+        }
+        return String.join(" or ", choices.subList(0, choices.size() - 1))
+                + " or " + choices.get(choices.size() - 1);
     }
 
     /**
@@ -875,6 +924,35 @@ public final class ScriptRunner {
         if (stopSignal.stopRequested()) {
             throw new ScriptStoppedException();
         }
+    }
+
+    /**
+     * 控制台专用：**回车即执行**——给缓冲补一个虚拟 {@code ;} 再分析，能成为完整语句就直接执行。
+     *
+     * <p>为什么只在控制台用：脚本/管道形态必须保持"以 {@code ;} 或行首 {@code /} 收尾"的既有语义，
+     * 否则多行语句会被逐行切碎。交互式控制台里人期望"敲完一回车就跑"，因此这一条只挂在
+     * {@link ScriptSession#feedConsoleLine} 上。</p>
+     *
+     * <p>不能补全的情况（未闭合引号、{@code create procedure … end;} 还差 {@code /}、
+     * {@code _echo} 还差 {@code echo off}）分析会失败 → 返回 false，继续累积（控制台给续行提示）。</p>
+     *
+     * @param text 当前缓冲（多行，未以 {@code ;} 结尾）
+     * @return 是否已经执行掉
+     */
+    boolean executeCompletable(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String probe = text.stripTrailing();
+        if (probe.isEmpty() || probe.endsWith(";")) {
+            return false;
+        }
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(probe + ";");
+        if (!result.isFinished() || result.errorCode() != 0 || result.parsedObject() == null) {
+            return false;
+        }
+        execute(result.parsedObject());
+        return true;
     }
 
     /**

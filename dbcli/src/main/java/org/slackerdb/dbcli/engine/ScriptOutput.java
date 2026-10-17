@@ -1,6 +1,7 @@
 package org.slackerdb.dbcli.engine;
 
-import org.slackerdb.dbcli.sql.SqlTableRenderer;
+import org.slackerdb.dbcli.sql.RenderOptions;
+import org.slackerdb.dbcli.sql.ResultRenderers;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -58,6 +59,21 @@ public final class ScriptOutput implements AutoCloseable {
     private final List<Writer> teeWriters = new ArrayList<>();
     private Path teeFile;
 
+    /** 结果集的输出格式（{@code --format} 家族）；默认就是今天的表格。 */
+    private RenderOptions renderOptions = RenderOptions.defaults();
+
+    /** {@code --timing}：每条语句执行后在 stderr 打印一行耗时（stdout/log 保持干净）。 */
+    private boolean timing;
+
+    /**
+     * 机器可读模式（{@code --format csv}）：**不打印状态行**。
+     *
+     * <p>为什么不是复用 {@code --silent}：两者的意图不同——{@code --silent} 是"人不想看状态"，
+     * 数据里可能仍有期望的状态；机器可读模式是"stdout 必须是可解析的数据"，因此状态行一律让路。
+     * 错误仍然走 stderr、退出码不变，所以失败不会被吞掉。</p>
+     */
+    private boolean machineReadable;
+
     public ScriptOutput(PrintWriter out, PrintWriter err) {
         this(out, err, false);
     }
@@ -66,6 +82,51 @@ public final class ScriptOutput implements AutoCloseable {
         this.out = out;
         this.err = err;
         this.silent = silent;
+    }
+
+    /** 设置结果集的输出格式（{@code --format}/{@code --no-header}/{@code --null}/{@code --max-col-width}）。 */
+    public void setRenderOptions(RenderOptions renderOptions) {
+        this.renderOptions = renderOptions == null ? RenderOptions.defaults() : renderOptions;
+    }
+
+    /** 当前输出格式（供引擎判断是否需要在表格外补空行等）。 */
+    public RenderOptions renderOptions() {
+        return renderOptions;
+    }
+
+    /** {@code --timing}：语句耗时是否打到 stderr。 */
+    public void setTiming(boolean timing) {
+        this.timing = timing;
+    }
+
+    public boolean isTiming() {
+        return timing;
+    }
+
+    /**
+     * 机器可读模式：stdout 只放可解析的数据（{@code --format csv} 自动开启）。
+     *
+     * <p>状态行会被丢弃；错误与退出码不受影响（错误本来就在 stderr）。</p>
+     */
+    public void setMachineReadable(boolean machineReadable) {
+        this.machineReadable = machineReadable;
+    }
+
+    public boolean isMachineReadable() {
+        return machineReadable;
+    }
+
+    /**
+     * 诊断行：只走 **stderr**，不进 spool/tee（它不是数据，不能让 golden 因耗时抖动而红）。
+     *
+     * <p>目前用于 {@code --timing}；与 {@link #printError} 的区别只是语义（这不是错误），
+     * 两者都写同一个流。</p>
+     */
+    public void printDiagnostic(String line) {
+        if (line == null) {
+            return;
+        }
+        writeLine(err, line);
     }
 
     /** 是否处于 {@code --silent}（只输出数据）。 */
@@ -86,12 +147,16 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 状态行：stdout + spool（{@code --silent} 时不打印）。
+     * 状态行：stdout + spool（{@code --silent} 与机器可读模式不打印）。
+     *
+     * <p>{@code --format csv} 会打开机器可读模式：状态行（{@code 2 rows selected.}、
+     * {@code Assert successful.}、{@code Compare failed.}…）不再进 stdout，否则导出文件无法被
+     * CSV 解析。失败仍会经 stderr 与退出码表达（见 {@code ScriptRunner.dispatch}/{@code reportError}）。</p>
      *
      * @param line 可为 null（表示"本命令无输出"，见 {@code CommandOutcome.Status}）
      */
     public void printStatus(String line) {
-        if (line == null || silent) {
+        if (line == null || silent || machineReadable) {
             return;
         }
         synchronized (writeLock) {
@@ -111,8 +176,8 @@ public final class ScriptOutput implements AutoCloseable {
         if (headers == null) {
             return;
         }
-        for (String line : SqlTableRenderer.renderTab(headers, columnTypes,
-                rows == null ? List.of() : rows, 0)) {
+        for (String line : ResultRenderers.render(renderOptions, headers, columnTypes,
+                rows == null ? List.of() : rows)) {
             printData(line);
         }
     }

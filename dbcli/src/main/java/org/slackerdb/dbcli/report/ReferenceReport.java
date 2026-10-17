@@ -4,6 +4,7 @@ import org.slackerdb.dbcli.compare.CompareOptions;
 import org.slackerdb.dbcli.compare.CompareReporter;
 import org.slackerdb.dbcli.compare.CompareResult;
 import org.slackerdb.dbcli.compare.FileComparer;
+import org.slackerdb.dbcli.compare.LineRules;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -102,27 +103,45 @@ public final class ReferenceReport {
     private final Path reportDirectory;
 
     /**
+     * 脚本里声明的 mask/skip 规则（{@code _COMPARE MASKLINE/SKIPLINE}）；{@code null} 表示没有。
+     *
+     * <p><b>这是内置比对唯一的放宽手段</b>：大小写、首尾空白、算法仍固定为严格口径，
+     * 只有"易变值"能靠人在 review 时写进脚本的规则被掩掉。不做任何自动识别。</p>
+     */
+    private final LineRules rules;
+
+    /**
      * @param scriptName 脚本显示名（进 {@code .suc} 与 {@code .rpt} 的 {@code script} 列）
      * @param actualFile 这次运行真实 stdout 的 tee 文件
      * @param referenceFile 参考文件（golden）
      */
     public ReferenceReport(String scriptName, Path actualFile, Path referenceFile) {
-        this(scriptName, actualFile, referenceFile, null);
+        this(scriptName, actualFile, referenceFile, null, null);
     }
 
     /**
      * @param reportDirectory 产物目录（{@code --report-dir}）；{@code null} 表示写在参考文件旁边
+     */
+    public ReferenceReport(String scriptName, Path actualFile, Path referenceFile, Path reportDirectory) {
+        this(scriptName, actualFile, referenceFile, reportDirectory, null);
+    }
+
+    /**
+     * @param reportDirectory 产物目录（{@code --report-dir}）；{@code null} 表示写在参考文件旁边
+     * @param rules           脚本声明的 mask/skip 规则（{@code null} = 不应用任何规则）
      *
-     * <p><b>为什么要能挪走</b>：参考文件通常放在只读夹具目录或受版本控制的目录里，
+     * <p><b>为什么要能挪走产物</b>：参考文件通常放在只读夹具目录或受版本控制的目录里，
      * 每次跑测试都往里写 {@code .suc/.dif/.rpt} 会污染工作区、也让 CI 无法集中收集报告。
      * 给一个目录之后，产物文件名仍是"参考文件去扩展名 + 后缀"，因此多份 golden 混在一个目录里
      * 也不会互相覆盖。</p>
      */
-    public ReferenceReport(String scriptName, Path actualFile, Path referenceFile, Path reportDirectory) {
+    public ReferenceReport(String scriptName, Path actualFile, Path referenceFile, Path reportDirectory,
+                           LineRules rules) {
         this.scriptName = scriptName == null || scriptName.isBlank() ? "<unknown>" : scriptName;
         this.actualFile = actualFile;
         this.referenceFile = referenceFile;
         this.reportDirectory = reportDirectory == null ? null : reportDirectory.toAbsolutePath().normalize();
+        this.rules = rules;
     }
 
     /**
@@ -141,15 +160,16 @@ public final class ReferenceReport {
             Files.createDirectories(reportDirectory);
         }
 
-        // 复用 _COMPARE 的内核，但**固定用严格选项**：大小写敏感、不剥离首尾空白、无 mask/skip 规则。
-        // 行尾按内核既有的切分处理（CRLF 与单独的 CR 都当换行）——见类注释里对行尾的取舍说明。
+        // 复用 _COMPARE 的内核，**固定用严格选项**：大小写敏感、不剥离首尾空白。
+        // 唯一的放宽是脚本声明的 mask/skip 规则（rules）：那是 review 的人显式写下的，
+        // 不是工具自动识别的。行尾按内核既有的切分处理（CRLF 与单独的 CR 都当换行）。
         CompareOptions options = new CompareOptions();
         options.setCaseSensitive(true);
         options.setIgnoreHeadTailBlank(false);
         options.setMask(false);
         options.setIgnoreBlank(false);
         options.setAlgorithm(CompareOptions.ALGORITHM_LCS);
-        CompareResult result = FileComparer.compare(referenceFile, actualFile, options, null);
+        CompareResult result = FileComparer.compare(referenceFile, actualFile, options, rules);
 
         boolean different = !result.identical();
         // 行尾符/末尾换行不同时留一条说明：内容没差异时它就是"为什么字节不同"的答案，
