@@ -112,7 +112,7 @@ public final class AssertEvaluator {
         if (rightText.isEmpty()) {
             throw new AssertSyntaxException("missing right operand in [" + text + "]");
         }
-        Object right = resolveOperand(parseOperand(rightText), model);
+        Object right = parseLiteral(rightText);
         return compare(left, opText, right);
     }
 
@@ -143,6 +143,35 @@ public final class AssertEvaluator {
             }
         }
         return text.strip();
+    }
+
+    /**
+     * 解析**右侧**：按文档，右侧永远是**字面量**（左侧才是取值器）。
+     *
+     * <p>以前右侧也走 {@link #parseOperand} 的"不认识就当取值器"分支，于是
+     * {@code _assert RESULT.HEADERS[0] = a}、{@code _assert RESULT.STATUS = 1 row selected.}
+     * 这种"和文本比较"的断言会报 {@code unknown selector [a]}——文档与实现不一致。
+     * 现在裸词按字符串字面量处理（要比较一个取值器，先把它塞进变量，用 {@code VAR.x} 做**左**侧）。</p>
+     */
+    private static Object parseLiteral(String text) {
+        String trimmed = text.strip();
+        String upper = trimmed.toUpperCase(Locale.ROOT);
+        if ("NULL".equals(upper)) {
+            return null;
+        }
+        if ("TRUE".equals(upper)) {
+            return Boolean.TRUE;
+        }
+        if ("FALSE".equals(upper)) {
+            return Boolean.FALSE;
+        }
+        if (isQuoted(trimmed)) {
+            return trimmed.substring(1, trimmed.length() - 1);
+        }
+        if (isNumber(trimmed)) {
+            return new BigDecimal(trimmed);
+        }
+        return trimmed;
     }
 
     private static Operand parseOperand(String text) {

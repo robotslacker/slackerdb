@@ -523,6 +523,9 @@ _job jobmanager off                     # 停止接受新作业（正在跑的�
   （`dbcli-job-<作业名>`，作业还没启动时为空），`mode=process` 时是 `pid <n>`。
 * `_job wait <作业> timeout=N`：**到点只是"这次没等到"**——返回 `Job [<作业>] wait timed out.`，
   作业**继续跑**、状态**仍是 RUNNING**。要收掉它必须显式 `_job abort` / `_job shutdown`。
+* **`_job abort` / `_job shutdown` 不改写已经结束的作业**：对已经到 `DONE` / `FAILED` / `TIMEOUT` 的作业，
+  它们只做"认领"（状态行照旧打印），状态保留作业真实结局——否则 `_job show` 与随后的 `_job wait`
+  会报告一个与事实不符的结果。
 * **子作业失败 = 这次运行失败**：`_job wait` 等到的作业是 `FAILED`（非 0 退出码）或 `TIMEOUT`，
   以及等待本身超时，都算**一次错误**——状态行照旧打在 stdout（`Job [JOB1] finished with exit code 5.`），
   同一句带 `文件:行号` 进 stderr，进程退出码非 0。如果失败是预期的，就在那条 wait 上写
@@ -786,7 +789,7 @@ CJK 字符按两列宽度计算。
 | `Timestamp` / `LocalDateTime` | `yyyy-MM-dd HH:mm:ss`，有毫秒时加 `.SSS`；**不做时区转换**
 | `Date` / `LocalDate` | `yyyy-MM-dd`
 | `Time` / `LocalTime` | `HH:mm:ss`
-| `Instant` / `OffsetDateTime` / `ZonedDateTime` | 归一为 UTC：`yyyy-MM-dd HH:mm:ss[.SSS]Z`
+| `Instant` / `OffsetDateTime` / `ZonedDateTime` / `timestamptz` | 归一为 UTC：`yyyy-MM-dd HH:mm:ss[.SSS]Z`
 | `byte[]` | `0x<十六进制>(N bytes)`
 | `NULL` | `--null` 的文本（`csv` 里就是一个字段）
 |===

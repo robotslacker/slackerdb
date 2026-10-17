@@ -139,6 +139,20 @@ class JobManagerTest {
     }
 
     @Test
+    @DisplayName("_JOB ABORT 不会把已经结束的作业改写成 ABORTED（DONE/TIMEOUT 是事实）")
+    void abortDoesNotRewriteATerminalState() {
+        manager.create("DONE1", params("sleep", "0", "exit", "0"));
+        manager.start("DONE1");
+        manager.waitFor("DONE1", 30_000L);
+
+        Job aborted = manager.abort("DONE1");
+
+        assertEquals(JobState.DONE, aborted.state(),
+                "对已经跑完的作业再 abort 只是表达意图，不能改写结局");
+        assertEquals(0, aborted.exitCode());
+    }
+
+    @Test
     @DisplayName("非 0 退出码 → FAILED，且退出码可读回")
     void failingJob() {
         manager.create("BAD", params("exit", "7"));

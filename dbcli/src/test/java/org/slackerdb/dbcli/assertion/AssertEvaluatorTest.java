@@ -37,6 +37,23 @@ class AssertEvaluatorTest {
     }
 
     @Test
+    @DisplayName("右侧永远是字面量：裸词按字符串比较，不再被当成取值器")
+    void rightHandSideIsAlwaysALiteral() {
+        // 文档：左侧是取值器（或字面量），右侧是字面量
+        assertEquals("Assert successful.",
+                AssertEvaluator.evaluate("RESULT.HEADERS[0] = ID", model(), null).status());
+        assertEquals("Assert successful.",
+                AssertEvaluator.evaluate("RESULT.STATUS = 2 rows selected.", model(), null).status());
+        assertEquals("Assert successful.",
+                AssertEvaluator.evaluate("RESULT.ROWS[0][1] = alpha", model(), null).status());
+        assertEquals("Assert fail.",
+                AssertEvaluator.evaluate("RESULT.HEADERS[0] = NOPE", model(), null).status());
+        // 数字仍然是数字（不是字符串 "2"）
+        assertEquals("Assert successful.",
+                AssertEvaluator.evaluate("RESULT.ROWCOUNT = 2", model(), null).status());
+    }
+
+    @Test
     @DisplayName("sanity 夹具的两个常量断言：{% 3==3 %} 成功、{% 1==2 %} 失败")
     void testsqlSanityConstants() {
         assertEquals("Assert successful.", AssertEvaluator.evaluate("{% 3==3 %}", model(), null).status());

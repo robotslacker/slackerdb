@@ -575,6 +575,9 @@ see complete, correctly ordered output.
 * `_job wait <job> timeout=N`: **a timeout only means "this wait did not get there"** - it prints
   `Job [<job>] wait timed out.`, the job **keeps running** and its state **stays `RUNNING`**. Use an
   explicit `_job abort` / `_job shutdown` to take it down.
+* **`_job abort` / `_job shutdown` never rewrite a finished job.** On a job that already reached
+  `DONE` / `FAILED` / `TIMEOUT` they only acknowledge it (the status line is still printed); the state
+  stays what the job actually did, so `_job show` and the next `_job wait` keep telling the truth.
 * **A failed job fails the run.** `_job wait` on a job that ended `FAILED` (non-zero exit code) or
   `TIMEOUT` - and a wait that times out itself - counts as **an error**: the status line is still
   printed on stdout (`Job [JOB1] finished with exit code 5.`), the same text goes to stderr with its
@@ -871,7 +874,7 @@ display columns.
 | `Timestamp` / `LocalDateTime` | `yyyy-MM-dd HH:mm:ss`, plus `.SSS` when it has milliseconds; **no time zone conversion**
 | `Date` / `LocalDate` | `yyyy-MM-dd`
 | `Time` / `LocalTime` | `HH:mm:ss`
-| `Instant` / `OffsetDateTime` / `ZonedDateTime` | normalised to UTC: `yyyy-MM-dd HH:mm:ss[.SSS]Z`
+| `Instant` / `OffsetDateTime` / `ZonedDateTime` / `timestamptz` | normalised to UTC: `yyyy-MM-dd HH:mm:ss[.SSS]Z`
 | `byte[]` | `0x<hex>(N bytes)`
 | `NULL` | the `--null` text (CSV writes it as a field)
 |===

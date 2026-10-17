@@ -23,6 +23,12 @@ import java.util.List;
  * {@code {% %}} 断言、{@code _echo … echo off} 块都不会被切坏。
  * 末尾不完整的一段留在缓冲里继续累积（控制台据此给出续行提示）。</p>
  *
+ * <h2>什么时候才值得解析（性能）</h2>
+ * <p>语句只能在三种位置收尾：顶层 {@code ;}、行首 {@code /}、{@code echo off}。缓冲不停在这些位置时
+ * <b>直接不解析</b>（见 {@link StatementBoundary}）；一旦某条语句被判定为"只能等 {@code /}"的块
+ * （{@code declare}/{@code begin}/{@code create procedure …}），后续的 {@code ;} 行也一概不解析。
+ * 于是多行语句/存储过程的解析量从"每行一次全量"降到"整条语句一次"。</p>
+ *
  * <h2>EOF 时缓冲里还剩东西</h2>
  * <p>{@link #finish()} 把它交给 {@link ScriptRunner#finishPending}，按"解析失败"处理：
  * {@code _} 开头的命令报一条 {@code Incomplete command [...]}，其余原样送数据库执行
@@ -38,6 +44,25 @@ public final class ScriptSession implements AutoCloseable {
     private final List<String> previousArgv;
 
     private final StringBuilder buffer = new StringBuilder();
+
+    /** 缓冲的词法边界状态（增量喂入；决定"要不要解析"）。 */
+    private final StatementBoundary boundary = new StatementBoundary();
+
+    /**
+     * 当前这条语句已确认是"要行首 {@code /} 才能收尾"的块。
+     *
+     * <p>一旦确认，块体内部的 {@code ;} 行就完全不必解析——这是长存储过程不再 O(N²) 的原因。
+     * 缓冲被消费或丢弃时清零。</p>
+     */
+    private boolean awaitingSlash;
+
+    /**
+     * 缓冲里"到某个 {@code ;} 为止的前缀"已被判定为没写完的位置（独占式下标）。
+     *
+     * <p>前缀文本不会再变短，所以下一行只需试**这个位置之后**的新候选：避免对同一批前缀
+     * 反复解析。消费掉一条语句后清零（余下文本是新的前缀）。</p>
+     */
+    private int knownIncompleteUpTo;
 
     /** 已经喂入的物理行数（1 基计数：喂完第一行后为 1）。 */
     private int fedLines;
@@ -96,6 +121,8 @@ public final class ScriptSession implements AutoCloseable {
             buffer.append('\n');
         }
         buffer.append(text);
+        // 边界状态机增量吃下这一行（决定"要不要解析"；真正的判定仍在 SqlAnalyzer）
+        boundary.feedLine(text);
     }
 
     /** 喂入一段文本（按 {@code CRLF}/{@code LF} 切行；空行也照喂，由 {@link #feedLine} 决定是否跳过）。 */
@@ -112,7 +139,7 @@ public final class ScriptSession implements AutoCloseable {
 
     /** 丢弃没写完的缓冲（控制台的 Ctrl-C：取消当前这条输入）。 */
     public void reset() {
-        buffer.setLength(0);
+        clearBuffer();
     }
 
     /**
@@ -123,12 +150,23 @@ public final class ScriptSession implements AutoCloseable {
      * <p>已经请求退出（{@code _EXIT}）时不处理——那时剩下的输入本来就不该被执行。</p>
      */
     public void finish() {
-        if (context.exitRequested() || buffer.length() == 0) {
+        if (context.exitRequested()) {
+            clearBuffer();
+            return;
+        }
+        if (buffer.length() == 0) {
+            return;
+        }
+        // 先把"停在收尾位置上"的都执行掉（`;`/`/`/`echo off`），再把尾巴按"补一个 `;`"试一次：
+        // 这样 `select 1; select 2`（最后一句没有 ';'）仍然逐条执行，而不是被当成一条整段文本送库。
+        processBuffer(true);
+        if (buffer.length() == 0 || context.exitRequested()) {
+            clearBuffer();
             return;
         }
         context.setCurrentLine(statementStartLine);
         runner.finishPending(buffer.toString());
-        buffer.setLength(0);
+        clearBuffer();
     }
 
     /** 退出会话：出栈脚本名/文件、恢复 {@code ARGVn}（幂等）。 */
@@ -150,36 +188,96 @@ public final class ScriptSession implements AutoCloseable {
      * <p>用循环而不是递归：一行里塞几百条语句时递归会变成栈深度问题。</p>
      */
     private void processBuffer() {
+        processBuffer(false);
+    }
+
+    /**
+     * 处理一次累积（带"要不要把尾巴当成补了 {@code ;}"的开关）。
+     *
+     * <p><b>先看边界，再决定解析</b>：</p>
+     * <ol>
+     *   <li>缓冲没停在三种收尾位置之一（见 {@link StatementBoundary.Kind}）→ 直接返回，不解析；</li>
+     *   <li>已确认当前语句是"等行首 {@code /}"的块 → 只有 {@code /} 那一行才解析；</li>
+     *   <li>否则按"顶层 {@code ;} 前缀"逐个试，跳过**已知没写完**的前缀（{@link #knownIncompleteUpTo}）；</li>
+     *   <li>都不接受时：{@code /} 与 {@code echo off} 把整段交给分析器；{@code ;} 结尾不再重复试
+     *       （最后那个候选就是整段）；控制台的回车（{@code terminateRemainder}）把整段补一个
+     *       虚拟 {@code ;} 再试一次。</li>
+     * </ol>
+     *
+     * @param terminateRemainder 控制台"回车即执行"：缓冲尾部按"已补 {@code ;}"处理
+     */
+    private void processBuffer(boolean terminateRemainder) {
         while (buffer.length() > 0) {
             String raw = buffer.toString();
             if (raw.isBlank()) {
-                buffer.setLength(0);
+                clearBuffer();
                 return;
             }
             if (context.exitRequested()) {
                 // _EXIT/_QUIT（或 _WHENEVER ERROR EXIT）要求立刻收尾：同一行里剩下的语句不再执行
-                buffer.setLength(0);
+                clearBuffer();
+                return;
+            }
+            StatementBoundary.Kind kind = boundary.kind();
+            boolean virtualTerminator = terminateRemainder && kind == StatementBoundary.Kind.NONE;
+            if (kind == StatementBoundary.Kind.NONE && !virtualTerminator) {
+                // 没停在收尾位置：继续攒，不解析（这是 O(N) 的关键）
+                return;
+            }
+            if (awaitingSlash && kind != StatementBoundary.Kind.SLASH) {
+                // 块语句只认行首 '/'：后面的 ';' 再多也不会让它完整
                 return;
             }
             // 错误定位：这一段候选文本的"位置"是它第一行在脚本里的行号
             context.setCurrentLine(statementStartLine);
             boolean consumed = false;
-            for (Integer end : StatementSplitter.topLevelSemicolons(raw)) {
-                if (runner.executeStatement(raw.substring(0, end))) {
-                    consume(end);
-                    consumed = true;
-                    break;
+            if (!awaitingSlash) {
+                for (Integer end : StatementSplitter.topLevelSemicolons(raw)) {
+                    if (end <= knownIncompleteUpTo) {
+                        // 这个位置之前的前缀上一行已经判定"没写完"，文本没变，不必再解析
+                        continue;
+                    }
+                    if (runner.executeStatement(raw.substring(0, end))) {
+                        consume(end);
+                        consumed = true;
+                        break;
+                    }
+                    knownIncompleteUpTo = end;
                 }
             }
             if (consumed) {
                 continue;
             }
-            // 没有任何前缀是完整语句：整段交出去（不全则继续累积）
-            if (runner.executeStatement(raw)) {
-                buffer.setLength(0);
+            // 没有任何前缀是完整语句
+            boolean finished;
+            if (virtualTerminator) {
+                // 控制台回车：把这段当作"已补 ';'"的一条语句
+                finished = runner.executeStatement(raw + ";");
+            } else if (kind == StatementBoundary.Kind.SEMICOLON) {
+                // 最后那个顶层 ';' 就是候选里的最后一个前缀，刚刚已经试过，不再重复解析
+                finished = false;
+            } else {
+                finished = runner.executeStatement(raw);
+            }
+            if (finished) {
+                clearBuffer();
+                return;
+            }
+            // 判定"没写完"：如果它看起来是块语句，记住"后面只等行首 '/'"
+            if (!awaitingSlash && StatementBoundary.startsBlock(raw)
+                    && (kind == StatementBoundary.Kind.SEMICOLON || virtualTerminator)) {
+                awaitingSlash = true;
             }
             return;
         }
+    }
+
+    /** 清空缓冲与所有随缓冲变化的状态（边界扫描、块标记、前缀记忆）。 */
+    private void clearBuffer() {
+        buffer.setLength(0);
+        boundary.reset();
+        awaitingSlash = false;
+        knownIncompleteUpTo = 0;
     }
 
     /** 消费缓冲的前 {@code end} 个字符：把剩下的内容（若还有效）留在缓冲里。 */
@@ -190,10 +288,15 @@ public final class ScriptSession implements AutoCloseable {
         // 同一行里塞了多条语句时，下一条的起始行要跟着被消费掉的换行一起前进
         statementStartLine = statementStartLine + newlinesIn(buffer, end);
         buffer.setLength(0);
+        // 余下文本是全新的前缀：边界状态与前缀记忆都要重来
+        boundary.reset();
+        awaitingSlash = false;
+        knownIncompleteUpTo = 0;
         if (StatementSplitter.isBlankOrCommentOnly(kept)) {
             return;
         }
         buffer.append(kept);
+        boundary.feedText(kept);
     }
 
     /**
@@ -228,14 +331,8 @@ public final class ScriptSession implements AutoCloseable {
             return;
         }
         accumulate(fed);
-        processBuffer();
-        if (buffer.length() == 0 || context.exitRequested()) {
-            return;
-        }
-        context.setCurrentLine(statementStartLine);
-        if (runner.executeCompletable(buffer.toString())) {
-            buffer.setLength(0);
-        }
+        // 回车即执行：先按真实收尾位置切（`;`/`/`/`echo off`），剩下的尾巴按"补了一个 `;`"再试
+        processBuffer(true);
     }
 
     /**

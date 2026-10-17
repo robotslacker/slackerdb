@@ -263,16 +263,34 @@ public final class Job implements JobControl {
         this.finishedAt = Instant.now();
     }
 
-    /** {@code _JOB ABORT}：无条件落到 ABORTED（与"强制终止"一致）。 */
+    /**
+     * {@code _JOB ABORT}：把**还在跑**的作业落到 ABORTED。
+     *
+     * <p>已经到终态（DONE / FAILED / TIMEOUT / ABORTED / SHUTDOWN）的作业不再改动：
+     * 对一个跑完的作业再 abort 只是"表达意图"，不该把 TIMEOUT 改写成 ABORTED——
+     * 那会让 `_JOB SHOW` / `_JOB WAIT` 报告一个与事实不符的结局。</p>
+     */
     synchronized void markAborted() {
+        if (isTerminal()) {
+            return;
+        }
         this.state = JobState.ABORTED;
         this.finishedAt = Instant.now();
     }
 
-    /** {@code _JOB SHUTDOWN}：无条件落到 SHUTDOWN（与"优雅停止"一致）。 */
+    /** {@code _JOB SHUTDOWN}：把**还在跑**的作业落到 SHUTDOWN（已经结束的作业不改动，理由同 {@link #markAborted()}）。 */
     synchronized void markShutdown() {
+        if (isTerminal()) {
+            return;
+        }
         this.state = JobState.SHUTDOWN;
         this.finishedAt = Instant.now();
+    }
+
+    /** 作业是否已经在终态（不会再变）。 */
+    boolean isTerminal() {
+        return state == JobState.DONE || state == JobState.FAILED || state == JobState.TIMEOUT
+                || state == JobState.ABORTED || state == JobState.SHUTDOWN;
     }
 
     /** 仍在运行（管理器收尾判定用）。 */

@@ -61,6 +61,58 @@ class JdbcSqlExecutorReadTest {
     }
 
     @Test
+    @DisplayName("执行层错误只补一次 ERROR: 前缀（驱动消息已带前缀时不重复）")
+    void errorTextDoesNotDuplicateThePrefix() {
+        assertEquals("ERROR: Parser Error: x", JdbcSqlExecutor.errorText("ERROR: Parser Error: x"));
+        assertEquals("ERROR: boom", JdbcSqlExecutor.errorText("boom"));
+        assertEquals("ERROR: unknown failure.", JdbcSqlExecutor.errorText(null));
+        assertEquals("ERROR: unknown failure.", JdbcSqlExecutor.errorText("   "));
+    }
+
+    @Test
+    @DisplayName("timestamptz 按 OffsetDateTime 读：时区不丢（JDBC 类型同样是 TIMESTAMP）")
+    void timestampWithTimeZoneIsReadAsOffsetDateTime() throws SQLException {
+        java.time.OffsetDateTime value = java.time.OffsetDateTime.of(
+                2026, 1, 1, 19, 4, 5, 0, java.time.ZoneOffset.UTC);
+        int[] cursor = {-1};
+        ResultSetMetaData metaData = (ResultSetMetaData) Proxy.newProxyInstance(
+                JdbcSqlExecutorReadTest.class.getClassLoader(),
+                new Class<?>[]{ResultSetMetaData.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getColumnCount" -> 1;
+                    case "getColumnLabel" -> "at";
+                    // 驱动对 timestamptz 也报 Types.TIMESTAMP，只能靠类型名区分
+                    case "getColumnType" -> Types.TIMESTAMP;
+                    case "getColumnTypeName" -> "timestamptz";
+                    default -> null;
+                });
+        java.sql.Timestamp naive = java.sql.Timestamp.valueOf("2026-01-02 03:04:05");
+        ResultSet resultSet = (ResultSet) Proxy.newProxyInstance(
+                JdbcSqlExecutorReadTest.class.getClassLoader(),
+                new Class<?>[]{ResultSet.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "next" -> {
+                        cursor[0] = cursor[0] + 1;
+                        yield cursor[0] < 1;
+                    }
+                    case "getObject" -> {
+                        if (args.length == 2 && args[1] == java.time.OffsetDateTime.class) {
+                            yield value;
+                        }
+                        yield naive;
+                    }
+                    case "getMetaData" -> metaData;
+                    case "close" -> null;
+                    default -> null;
+                });
+
+        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(resultSet, 0);
+
+        assertEquals(List.of(List.of(value)), stored.rows(),
+                "timestamptz 必须按 OffsetDateTime 读，否则渲染时区会丢");
+    }
+
+    @Test
     @DisplayName("不设上限：读完所有行，没有截断标记")
     void readsEverythingWithoutALimit() throws SQLException {
         JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(5)), 0);

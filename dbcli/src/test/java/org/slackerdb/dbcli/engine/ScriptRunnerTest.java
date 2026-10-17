@@ -193,6 +193,19 @@ class ScriptRunnerTest {
     }
 
     @Test
+    @DisplayName("同一行多条语句、最后一条没有 ';'：仍然逐条执行，不被合并成一条")
+    void unterminatedTailOnTheSameLineStillRunsEachStatement() {
+        harness.sql.requireConnection();
+
+        int code = harness.run("selec 1; selec 2\n");
+
+        assertEquals(1, code);
+        assertEquals(2, countOccurrences(harness.stderr(), "Not connected."), harness.stderr());
+        assertEquals(List.of("selec 1;", "selec 2;"), harness.sql.statements,
+                "第二句也要单独执行（补虚拟 ';'），不能把整行当一条文本送库");
+    }
+
+    @Test
     @DisplayName("未连接 + 语法错语句：送执行层后打印 Not connected.（不是解析文案）")
     void unparsableStatementWithoutAConnectionReportsNotConnected() {
         harness.sql.requireConnection();
@@ -635,6 +648,55 @@ class ScriptRunnerTest {
 
         assertEquals(1, code);
         assertEquals(1, countOccurrences(harness.stderr(), "nesting is too deep"), harness.stderr());
+    }
+
+    @Test
+    @DisplayName("RUN.EXITCODE 是最近一次 _START 子脚本的退出码（文档语义）")
+    void runExitCodeReflectsTheSubScript() throws Exception {
+        Files.writeString(tempDir.resolve("ok.sql"), "_echo t\nok\necho off\n");
+        Files.writeString(tempDir.resolve("bad.sql"), "_bogus 1;\n");
+
+        int okCode = harness.run("_start ok.sql\n_assert RUN.EXITCODE = 0\n");
+        assertEquals(0, okCode, harness.stderr());
+        assertTrue(harness.stdout().contains("Assert successful."), harness.stdout());
+
+        Harness failing = new Harness(tempDir);
+        try {
+            int badCode = failing.run("_start bad.sql\n_assert RUN.EXITCODE = 1\n");
+            assertEquals(1, badCode, "子脚本报错当然会让整次运行是 1");
+            assertTrue(failing.stdout().contains("Assert successful."), failing.stdout());
+            assertFalse(failing.stdout().contains("Assert fail."), failing.stdout());
+        } finally {
+            failing.close();
+        }
+    }
+
+    @Test
+    @DisplayName("JOB.<名>.STATUS/EXITCODE 可被断言（文档里的取值器）")
+    void jobStatusIsAssertable() throws Exception {
+        Files.writeString(tempDir.resolve("job-child.sql"), "_echo t\njob-ran\necho off\n");
+        String script = "_job jobmanager on\n"
+                + "_job create J1 script=job-child.sql\n"
+                + "_job start J1\n"
+                + "_job wait J1 timeout=20\n"
+                + "_assert JOB.J1.STATUS = DONE\n"
+                + "_assert JOB.J1.EXITCODE = 0\n"
+                + "_job show J1\n";
+
+        int code = harness.run(script);
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals(2, countOccurrences(harness.stdout(), "Assert successful."), harness.stdout());
+    }
+
+    @Test
+    @DisplayName("未知命令的报错不带语句终结符：`_bogus;` 报 [_bogus]，不报 [_bogus;]")
+    void unknownCommandNameHasNoTerminator() {
+        int code = harness.run("_bogus;\n");
+
+        assertEquals(1, code);
+        assertTrue(harness.stderr().contains("Unknown command [_bogus]."), harness.stderr());
+        assertFalse(harness.stderr().contains("[_bogus;]"), harness.stderr());
     }
 
     // ---------------------------------------------------------------- SET / LOAD

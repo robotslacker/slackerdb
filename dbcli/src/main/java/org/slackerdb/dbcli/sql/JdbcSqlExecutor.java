@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -278,11 +279,26 @@ public final class JdbcSqlExecutor implements SqlExecutor {
                     SqlTableRenderer.statusLine(false, affected, hasWarnings, true, false),
                     List.of(), List.of(), List.of(), Map.of());
         } catch (SQLException executionFailed) {
-            lastError = "ERROR: " + executionFailed.getMessage();
+            lastError = errorText(executionFailed.getMessage());
             return errorModel();
         } finally {
             runningStatement = null;
         }
+    }
+
+    /**
+     * 执行层错误的显示文本：以 {@code ERROR: } 开头，但**不重复前缀**。
+     *
+     * <p>驱动返回的消息本身已经带 {@code ERROR: }（例如
+     * {@code ERROR: Parser Error: syntax error at or near "selec"}），以前无条件再加一次，
+     * 于是使用者看到 {@code ERROR: ERROR: …}。这里只在缺少前缀时补。</p>
+     */
+    static String errorText(String message) {
+        if (message == null || message.isBlank()) {
+            return "ERROR: unknown failure.";
+        }
+        String text = message.strip();
+        return text.regionMatches(true, 0, "ERROR:", 0, "ERROR:".length()) ? text : "ERROR: " + text;
     }
 
     /**
@@ -354,8 +370,12 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         int columnCount = metaData.getColumnCount();
         List<String> headers = new ArrayList<>(columnCount);
         List<String> columnTypes = new ArrayList<>(columnCount);
+        // timestamptz 在 JDBC 里同样是 TIMESTAMP(93)，但值必须按"带时区"读：
+        // 否则时区被丢掉，相差 8 小时的两个时刻会打印成同一个字符串（--ref 完全看不出差别）。
+        boolean[] timeZoneColumns = new boolean[columnCount + 1];
         for (int index = 1; index <= columnCount; index++) {
             headers.add(metaData.getColumnLabel(index));
+            timeZoneColumns[index] = isTimestampWithZone(metaData.getColumnTypeName(index));
             columnTypes.add(SqlColumnTypes.nameOf(metaData.getColumnType(index),
                     metaData.getColumnTypeName(index)));
         }
@@ -369,11 +389,39 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             }
             List<Object> row = new ArrayList<>(columnCount);
             for (int index = 1; index <= columnCount; index++) {
-                row.add(resultSet.getObject(index));
+                row.add(timeZoneColumns[index]
+                        ? readTimestampWithZone(resultSet, index)
+                        : resultSet.getObject(index));
             }
             rows.add(row);
         }
         return new StoredResult(headers, columnTypes, rows, truncated);
+    }
+
+    /**
+     * 驱动的列类型名是否是"带时区的时间戳"。
+     *
+     * <p>JDBC 的 {@code Types} 里没有 timestamptz（它也报 93），所以只能看类型名；
+     * 这是 SlackerDB 自己的客户端与驱动，名字是稳定的。</p>
+     */
+    private static boolean isTimestampWithZone(String driverTypeName) {
+        if (driverTypeName == null) {
+            return false;
+        }
+        String name = driverTypeName.strip().toLowerCase(Locale.ROOT);
+        return name.equals("timestamptz") || name.equals("timestamp with time zone")
+                || name.equals("timestamp with timezone");
+    }
+
+    /**
+     * 按 {@link OffsetDateTime} 读取带时区的时间戳；驱动不支持时退回普通取值（仍然可读，只是丢时区）。
+     */
+    private static Object readTimestampWithZone(ResultSet resultSet, int index) throws SQLException {
+        try {
+            return resultSet.getObject(index, OffsetDateTime.class);
+        } catch (SQLException | RuntimeException unsupported) {
+            return resultSet.getObject(index);
+        }
     }
 
     private ResultModel errorModel() {

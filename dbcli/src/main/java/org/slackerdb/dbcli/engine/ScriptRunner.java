@@ -204,6 +204,8 @@ public final class ScriptRunner {
                     + scriptName + "]");
             return context.finalExitCode();
         }
+        int errorsBefore = context.errorCount();
+        int exitCodeBefore = context.exitCode();
         try (ScriptSession session = openSession(scriptName, scriptFile, argv)) {
             session.feedText(text);
             session.finish();
@@ -212,7 +214,16 @@ public final class ScriptRunner {
             // 只在整个运行的**最外层**收尾：_START 子脚本返回时作业可能还要被父脚本 WAIT
             reportUnacknowledgedJobFailures();
         }
-        return topLevel ? context.finalExitCode() : context.exitCode();
+        if (topLevel) {
+            return context.finalExitCode();
+        }
+        // 子脚本（_START）：返回**它自己的**有效退出码——显式 _EXIT 优先，否则"这个子脚本里出过错就是 1"。
+        // 父脚本的错误计数是共享的（子脚本报错同样让整次运行失败），但 RUN.EXITCODE 需要的是"子脚本的"。
+        int explicit = context.exitCode();
+        if (explicit != exitCodeBefore) {
+            return explicit;
+        }
+        return context.errorCount() > errorsBefore ? 1 : 0;
     }
 
     /**
@@ -687,7 +698,9 @@ public final class ScriptRunner {
                 childArgv.add(String.valueOf(argument));
             }
         }
-        runFile(file, childArgv);
+        int childExitCode = runFile(file, childArgv);
+        // 文档承诺 RUN.EXITCODE 是"子脚本的退出码"：跑完就记下来，供随后的 _ASSERT 使用
+        context.setLastSubScriptExitCode(childExitCode);
     }
 
     /** 子脚本定位：先按工作目录，再按当前脚本所在目录（子脚本常与父脚本放一起）。 */
@@ -927,35 +940,6 @@ public final class ScriptRunner {
     }
 
     /**
-     * 控制台专用：**回车即执行**——给缓冲补一个虚拟 {@code ;} 再分析，能成为完整语句就直接执行。
-     *
-     * <p>为什么只在控制台用：脚本/管道形态必须保持"以 {@code ;} 或行首 {@code /} 收尾"的既有语义，
-     * 否则多行语句会被逐行切碎。交互式控制台里人期望"敲完一回车就跑"，因此这一条只挂在
-     * {@link ScriptSession#feedConsoleLine} 上。</p>
-     *
-     * <p>不能补全的情况（未闭合引号、{@code create procedure … end;} 还差 {@code /}、
-     * {@code _echo} 还差 {@code echo off}）分析会失败 → 返回 false，继续累积（控制台给续行提示）。</p>
-     *
-     * @param text 当前缓冲（多行，未以 {@code ;} 结尾）
-     * @return 是否已经执行掉
-     */
-    boolean executeCompletable(String text) {
-        if (text == null || text.isBlank()) {
-            return false;
-        }
-        String probe = text.stripTrailing();
-        if (probe.isEmpty() || probe.endsWith(";")) {
-            return false;
-        }
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze(probe + ";");
-        if (!result.isFinished() || result.errorCode() != 0 || result.parsedObject() == null) {
-            return false;
-        }
-        execute(result.parsedObject());
-        return true;
-    }
-
-    /**
      * 报一次错误：stderr + 错误计数 + {@code _WHENEVER ERROR} 判定。
      *
      * <p>文案统一加**位置前缀**（{@code a.sql:12: }，{@code _START} 嵌套时是
@@ -982,7 +966,13 @@ public final class ScriptRunner {
     private static String firstWord(String text) {
         String stripped = text.strip();
         int end = 0;
-        while (end < stripped.length() && !Character.isWhitespace(stripped.charAt(end))) {
+        // 命令字在空白、行尾或语句终结符处结束：`_bogus;` 的"命令字"是 `_bogus`，
+        // 否则报错文案会写成 `Unknown command [_bogus;]`
+        while (end < stripped.length()) {
+            char character = stripped.charAt(end);
+            if (Character.isWhitespace(character) || character == ';' || character == '\n') {
+                break;
+            }
             end++;
         }
         return end == 0 ? null : stripped.substring(0, end);

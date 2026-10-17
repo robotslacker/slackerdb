@@ -1,6 +1,8 @@
 package org.slackerdb.dbcli.engine;
 
 import org.slackerdb.dbcli.assertion.ResultModel;
+import org.slackerdb.dbcli.job.Job;
+import org.slackerdb.dbcli.job.JobManager;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 
 import java.nio.file.Path;
@@ -93,6 +95,9 @@ public final class ScriptContext implements AutoCloseable {
     private int errorCount;
 
     private int exitCode;
+
+    /** 最近一次 {@code _START} 子脚本的退出码；没跑过子脚本时为 null（见 {@link #assertModel()}）。 */
+    private Integer lastSubScriptExitCode;
 
     private boolean exitRequested;
 
@@ -392,14 +397,31 @@ public final class ScriptContext implements AutoCloseable {
 
     /**
      * {@code _ASSERT} 用的结果模型：最近一条 SQL 的结果 + 变量快照 + 引擎注入的
-     * {@code RUN.EXITCODE}（{@code JOB.<名>.STATUS} 由 {@code _JOB} 的分派结果表达）。
+     * {@code RUN.EXITCODE} 与 {@code JOB.<名>.STATUS/EXITCODE}。
+     *
+     * <p>{@code RUN.EXITCODE} 的语义按文档来：**最近一次 {@code _START} 子脚本的退出码**；
+     * 没跑过子脚本时退回"本次会话到目前为止的退出码"（{@code _EXIT}/{@code _WHENEVER} 设定的那个）。</p>
      */
     public ResultModel assertModel() {
         Map<String, String> assertVariables = new LinkedHashMap<>(variables.snapshot());
-        assertVariables.put("RUN.EXITCODE", String.valueOf(exitCode));
+        assertVariables.put("RUN.EXITCODE", String.valueOf(
+                lastSubScriptExitCode != null ? lastSubScriptExitCode : exitCode));
+        // 作业状态：只有真正用过 _JOB（管理器已存在）时才取，避免为一条断言创建一个管理器
+        JobManager jobs = dispatcher.jobManager();
+        if (jobs != null) {
+            for (Job job : jobs.jobs()) {
+                assertVariables.put("JOB." + job.name() + ".STATUS", job.state().name());
+                assertVariables.put("JOB." + job.name() + ".EXITCODE", String.valueOf(job.exitCode()));
+            }
+        }
         ResultModel last = lastResult;
         return new ResultModel(last.errorCode(), last.rowCount(), last.status(), last.rows(),
                 last.headers(), last.columnTypes(), assertVariables);
+    }
+
+    /** 记录一次 {@code _START} 子脚本的退出码（{@code RUN.EXITCODE} 取值）。 */
+    public void setLastSubScriptExitCode(int exitCode) {
+        this.lastSubScriptExitCode = exitCode;
     }
 
     /** 收尾：关闭 SQL 执行层、作业管理器、SSH 会话与输出（spool/tee 落盘）。 */
