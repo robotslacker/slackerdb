@@ -25,12 +25,12 @@ import java.util.Map;
  *   ABORT &lt;名&gt;            → "Job [名] aborted."
  *   SHUTDOWN &lt;名&gt;         → "Job [名] shutdown."
  *   TIMER &lt;点名&gt;          → "Timer point [点名] released."
- *   REGISTER/DEREGISTER    → "Worker [名] registered." / "Worker [名] deregistered."
  * </pre>
  *
  * <p><b>WAIT 的名字解析</b>：先按作业名（区分大小写），再按定时点名（**不区分大小写**）；
  * 可用 {@code JOB:} / {@code TIMER:} 前缀强制指定（前缀也不区分大小写）；两者都不是时报错（不静默挂住）。
  * {@code timeout} 的单位是**秒**，参数名不区分大小写（{@code timeout=} / {@code TIMEOUT=} 都认）；
+ * <b>不写 {@code timeout=} 就是无限等待</b>（等到作业结束或定时点被放行）；
  * 文案里回显的是**调用方写的原样名字**。</p>
  *
  * <p><b>参数名大小写不敏感</b>（{@code create}/{@code set} 的参数映射见 {@code DbcliJobSpecFactory}）：
@@ -108,16 +108,6 @@ public final class JobCommandDispatcher {
                     manager.releaseTimer(point);
                     outcomes.add(status("Timer point [" + point + "] released."));
                 }
-                case "register" -> {
-                    String name = ir.get("jobName") == null ? "WORKER" : String.valueOf(ir.get("jobName"));
-                    manager.registerWorker(name);
-                    outcomes.add(status("Worker [" + name + "] registered."));
-                }
-                case "deregister" -> {
-                    String name = ir.get("jobName") == null ? "WORKER" : String.valueOf(ir.get("jobName"));
-                    manager.deregisterWorker(name);
-                    outcomes.add(status("Worker [" + name + "] deregistered."));
-                }
                 default -> outcomes.add(new CommandOutcome.Error("Unknown job action [" + action + "]."));
             }
         } catch (JobException jobError) {
@@ -154,11 +144,12 @@ public final class JobCommandDispatcher {
     }
 
     /**
-     * IR 的 {@code param} 里取 {@code timeout}（**秒**，允许小数），转成毫秒。
+     * IR 的 {@code param} 里取 {@code timeout}（**秒**，允许小数），转成毫秒；
+     * 不写 {@code timeout=} 返回 null（= 无限等待，见 {@link JobManager#waitFor}）。
      *
      * <p>参数名大小写不敏感（与 {@code _JOB CREATE/SET} 的参数名同一条纪律）：
      * {@code timeout=30} / {@code TIMEOUT=30} / {@code Timeout=30} 都是"这次等待的时限"。
-     * 别的键（{@code wait} 没有别的键）一律不认，写错了只会退化成默认超时，不会静默改变别的语义。</p>
+     * 别的键（{@code wait} 没有别的键）一律不认，写错了只会退化成无限等待，不会静默改变别的语义。</p>
      */
     private static Long timeoutMillis(Map<String, Object> ir) {
         Object value = null;

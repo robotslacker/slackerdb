@@ -353,15 +353,39 @@ class JobManagerTest {
     }
 
     @Test
-    @DisplayName("worker 注册表：register / deregister")
-    void workers() {
-        manager.registerWorker("W1");
-        manager.registerWorker("W2");
-        assertEquals(2, manager.workers().size());
-        manager.deregisterWorker("W1");
-        assertEquals(java.util.Set.of("W2"), manager.workers());
-        manager.deregisterWorker(null);
-        assertTrue(manager.workers().isEmpty(), "不给名字表示清空");
+    @DisplayName("wait 传 null（不写 timeout=）：一直等到放行为止，不会用默认上限自己放弃")
+    void waitWithoutTimeoutNeverGivesUpByItself() throws Exception {
+        // 作业体先报"到了"，再卡在 GATE 上（**不写 timeout**）——父线程放行之前它必须一直在跑
+        JobExecutor barrierBody = job -> {
+            job.output().stdout().print("at-gate\n");
+            job.output().stdout().flush();
+            JobManager.WaitResult wait = job.manager().waitFor("TIMER:GATE", null);
+            job.output().stdout().print(wait.timerReleased() ? "released\n" : "not-released\n");
+            job.output().stdout().flush();
+            return wait.timerReleased() ? 0 : 1;
+        };
+        JobManager unlimited = new JobManager(this::spec, barrierBody, tempDir.resolve("logs6"), tempDir);
+        try {
+            unlimited.start();
+            unlimited.create("UNLIMITED", params());
+            unlimited.start("UNLIMITED");
+
+            Path out = tempDir.resolve("logs6").resolve("UNLIMITED.out");
+            assertTrue(awaitFileText(out, "at-gate", 10_000).contains("at-gate"),
+                    "作业应当已经到达没有时限的等待点");
+            // 等一段明显超过"任何默认超时哨兵"的时间：若实现还留着 300 秒之类的默认上限，
+            // 这里不会立刻失败，但下面的状态断言与放行后的结果断言会失败（作业已经超时收尾）
+            Thread.sleep(500L);
+            assertEquals(JobState.RUNNING, unlimited.show("UNLIMITED").state(),
+                    "没有时限时作业必须仍然卡在等待点上");
+
+            unlimited.releaseTimer("GATE");
+            JobManager.WaitResult result = unlimited.waitFor("UNLIMITED", 30_000L);
+            assertEquals(JobState.DONE, result.job().state(), "放行之后作业应当正常结束");
+            assertTrue(Files.readString(out).contains("released"), Files.readString(out));
+        } finally {
+            unlimited.close();
+        }
     }
 
     /** 等线程结束（最多 5 秒）；abort/shutdown 是"尽力"，给线程一点收尾时间再断言。 */

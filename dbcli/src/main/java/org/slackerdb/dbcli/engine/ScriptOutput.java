@@ -33,11 +33,12 @@ import java.util.List;
  * <p>tee 语义：数据与状态行**同时**写 stdout 与 spool 文件；spool 行尾固定 {@code "\n"}
  * （不随平台变化，便于比对）；文件按 UTF-8 写出、打开时截断。</p>
  *
- * <h2>reference tee（{@code --reference}）</h2>
- * <p>与 spool 同一条 tee 路径、但由**命令行选项**在整次运行期间打开（见 {@link #startTee}）：
- * 目的只是把"这次运行真实的 stdout 字节"留一份给 {@code report.ReferenceReport} 做 golden 比对。
- * 因此它**只镜像 stdout 的数据/状态行**（错误走 stderr，本来就不在 stdout 里），
- * 并且**不改动 stdout 的任何字节** —— 不给 {@code --reference} 时的输出逐字节不变。</p>
+ * <h2>输出 tee（{@code --logfile} 与 {@code --reference}）</h2>
+ * <p>与 spool 同一条 tee 路径、但由**命令行选项**在整次运行期间打开（见 {@link #startTee} /
+ * {@link #addTee}）：{@code --logfile} 因此拿到"与 stdout 相同的内容"（这就是它的定义），
+ * {@code --reference} 则把这份字节留给 {@code report.ReferenceReport} 做 golden 比对。
+ * 它**只镜像 stdout 的数据/状态行**（错误走 stderr，本来就不在 stdout 里），
+ * 并且**不改动 stdout 的任何字节** —— 不给这两个选项时的输出逐字节不变。</p>
  */
 public final class ScriptOutput implements AutoCloseable {
 
@@ -179,7 +180,8 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 开始把 stdout 的数据/状态行 tee 到文件（{@code --reference} 用；重复调用先停掉上一个）。
+     * 开始把 stdout 的数据/状态行 tee 到文件（{@code --logfile} / {@code --reference} 用；
+     * 重复调用先停掉上一个）。
      *
      * <p>与 spool 的区别：spool 是**脚本**在运行中控制的，tee 是**命令行**在整次运行期间控制的；
      * 两者的写入口是同一条（见类注释）。行尾同样固定 {@code "\n"}、UTF-8、打开即截断。</p>
@@ -189,15 +191,31 @@ public final class ScriptOutput implements AutoCloseable {
     public void startTee(Path file) throws IOException {
         synchronized (writeLock) {
             stopTee();
-            Path parent = file.toAbsolutePath().getParent();
-            if (parent != null && !Files.isDirectory(parent)) {
-                throw new IOException("directory [" + parent + "] does not exist");
-            }
-            Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            teeWriters.add(writer);
-            teeFile = file;
+            openTee(file);
         }
+    }
+
+    /**
+     * 再加一个 tee 目标（{@code --logfile} 与 {@code --reference} 同时给出时用）：
+     * 两个文件都会拿到与 stdout 相同的字节。
+     *
+     * @throws IOException 文件打不开
+     */
+    public void addTee(Path file) throws IOException {
+        synchronized (writeLock) {
+            openTee(file);
+        }
+    }
+
+    private void openTee(Path file) throws IOException {
+        Path parent = file.toAbsolutePath().getParent();
+        if (parent != null && !Files.isDirectory(parent)) {
+            throw new IOException("directory [" + parent + "] does not exist");
+        }
+        Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        teeWriters.add(writer);
+        teeFile = file;
     }
 
     /**
@@ -257,7 +275,7 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 写 tee 目标（{@code --reference}）。
+     * 写 tee 目标（{@code --logfile} / {@code --reference}）。
      *
      * <p>写失败**不改变脚本结果**（与 spool 同一取舍）：把错误打到 stderr 并停掉全部 tee，
      * 让命令行层在收尾时报"拿不到实际输出"，而不是让脚本因为一个旁路文件失败。</p>
@@ -273,7 +291,7 @@ public final class ScriptOutput implements AutoCloseable {
                 writer.flush();
             }
         } catch (IOException teeFailed) {
-            printError("ERROR: cannot write the reference output file [" + teeFile + "]: "
+            printError("ERROR: cannot write the output file [" + teeFile + "]: "
                     + teeFailed.getMessage());
             stopTee();
         }

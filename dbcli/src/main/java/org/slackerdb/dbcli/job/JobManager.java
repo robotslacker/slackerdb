@@ -34,7 +34,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>启动开销从"几十毫秒到一秒（起一个 JVM）"降到"创建一个线程"；</li>
  *   <li>退出码、超时、中止语义与子进程模型完全一致（状态机不变），脚本里看到的东西不变。</li>
  * </ul>
- * <p>代价是：并发作业共享一个 JVM，因此共享结构必须线程安全（本类的 {@code jobs}/{@code timers}/{@code workers}
+ * <p>代价是：并发作业共享一个 JVM，因此共享结构必须线程安全（本类的 {@code jobs}/{@code timerPoints}
  * 都是并发容器），并且**作业线程必须一律 daemon**——否则一个不肯停的作业会把 JVM 一起拖住。</p>
  *
  * <h2>输出去哪儿</h2>
@@ -44,14 +44,14 @@ import java.util.concurrent.TimeUnit;
  * <h2>定时点（同步屏障）</h2>
  * <ul>
  *   <li>{@code _JOB TIMER <点名>} = **放行**该点名（首次调用同时创建）；</li>
- *   <li>{@code _JOB WAIT <点名> [timeout=毫秒]} = 在该点等待，等待前会隐式创建该点（"我在这里等，
- *       直到有人放行"）；若该点已被放行则立即返回；</li>
+ *   <li>{@code _JOB WAIT <点名> [timeout=秒]} = 在该点等待，等待前会隐式创建该点（"我在这里等，
+ *       直到有人放行"）；若该点已被放行则立即返回；<b>不写 {@code timeout=} 就一直等</b>；</li>
  *   <li><b>点名不区分大小写</b>：{@code _JOB TIMER GO} 与 {@code _JOB WAIT timer:go} 是同一个点
  *       （规范化在会合点后端里做，见 {@link RendezvousBackend#normalizePoint(String)}；
  *       本类的 {@code timerPoints} 也只存规范形）。<b>作业名仍然区分大小写</b>——它是脚本里的标识符；</li>
  *   <li>回显文案里给出的是**调用方写的原样名字**（{@code Timer point [go] released.}），
  *       不是规范化后的名字；</li>
- *   <li>等待**必须**带超时的场景由脚本显式给 {@code timeout=}；超时是正常结果（返回 TIMEOUT），
+ *   <li>需要"等不到就走"的场景由脚本显式给 {@code timeout=}；超时是正常结果（返回 TIMEOUT），
  *       不会把作业停掉。</li>
  * </ul>
  *
@@ -88,9 +88,6 @@ import java.util.concurrent.TimeUnit;
  * {@code abort}/{@code shutdown}，或在管理器关闭（{@link #close()}）时统一收掉。</p>
  */
 public final class JobManager implements AutoCloseable {
-
-    /** {@code wait} 的默认超时（毫秒）：给一个上限，避免脚本里忘了写 timeout 时挂死。 */
-    public static final long DEFAULT_WAIT_TIMEOUT_MILLIS = 300_000L;
 
     /** {@code shutdown} 的宽限期（毫秒）：先请求退出，超过它还在跑才中断线程。 */
     public static final long STOP_GRACE_MILLIS = 1_000L;
@@ -130,9 +127,6 @@ public final class JobManager implements AutoCloseable {
      * 作业注册表 {@link #jobs} 刻意**不**规范化：作业名是标识符，仍然区分大小写。</p>
      */
     private final Set<String> timerPoints = ConcurrentHashMap.newKeySet();
-
-    /** worker 注册表：并发 Set（作业线程也会登记）。 */
-    private final Set<String> workers = ConcurrentHashMap.newKeySet();
 
     /** 会合点后端：默认进程内闸门；出现 {@code mode=process} 作业时切到 SQLite 同步库。 */
     private volatile RendezvousBackend rendezvous;
@@ -272,11 +266,11 @@ public final class JobManager implements AutoCloseable {
      * <p>回显用的 {@link WaitResult#resolvedName()} 是**调用方写的原样名字**（去掉前缀之后），
      * 不是规范化后的名字：使用者应当看到自己写的那一份。</p>
      *
-     * @param timeoutMillis 超时；{@code null} 用 {@link #DEFAULT_WAIT_TIMEOUT_MILLIS}
+     * @param timeoutMillis 超时；{@code null} 表示**一直等**（脚本没写 {@code timeout=}）
      * @return 等待后的作业（定时点等待返回 null，结果看 {@link WaitResult#timerReleased()}
      */
     public WaitResult waitFor(String rawName, Long timeoutMillis) {
-        long timeout = timeoutMillis == null ? DEFAULT_WAIT_TIMEOUT_MILLIS : timeoutMillis;
+        long timeout = timeoutMillis == null ? RendezvousBackend.NO_TIMEOUT : timeoutMillis;
         String name = rawName == null ? "" : rawName.strip();
         // 前缀大小写不敏感：`_JOB WAIT TIMER:x` 与 `_JOB WAIT timer:x` 必须等价（命令关键字一律大小写不敏感）
         String upper = name.toUpperCase(Locale.ROOT);
@@ -498,26 +492,6 @@ public final class JobManager implements AutoCloseable {
         watchdog.start();
     }
 
-    // ------------------------------------------------------------------ worker 注册表
-
-    /** {@code _JOB REGISTER WORKER [TO <名字>]}：登记一个 worker（用于排查/编排）。 */
-    public void registerWorker(String name) {
-        workers.add(name == null || name.isBlank() ? "WORKER" : name);
-    }
-
-    /** {@code _JOB DEREGISTER WORKER}：注销。 */
-    public void deregisterWorker(String name) {
-        if (name == null || name.isBlank()) {
-            workers.clear();
-            return;
-        }
-        workers.remove(name);
-    }
-
-    public Set<String> workers() {
-        return Set.copyOf(workers);
-    }
-
     // ------------------------------------------------------------------ 收尾
 
     /**
@@ -557,7 +531,6 @@ public final class JobManager implements AutoCloseable {
             }
         }
         started = false;
-        workers.clear();
         // 同步库由**建它的那个进程**尽力清理；作业进程只是关自己的连接（删了会把父进程正在用的库抽走）
         rendezvous.close();
     }
@@ -663,13 +636,23 @@ public final class JobManager implements AutoCloseable {
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
     }
 
-    /** 等作业线程结束：{@code timeout <= 0} 表示"只看一眼当前状态"（与旧的 {@code waitFor(0)} 一致）。 */
+    /**
+     * 等作业线程结束。
+     *
+     * <p>三种取值：{@link RendezvousBackend#NO_TIMEOUT}（负）表示一直等；
+     * {@code 0} 表示"只看一眼当前状态"（与既有的 {@code waitFor(0)} 一致）；
+     * 正数表示最多等这么多毫秒。</p>
+     */
     private static boolean awaitThread(Job job, long timeout) throws InterruptedException {
         Thread thread = job.thread();
         if (thread == null) {
             return true;
         }
-        if (timeout <= 0) {
+        if (timeout < 0L) {
+            thread.join();
+            return !job.isRunning();
+        }
+        if (timeout == 0L) {
             return !job.isRunning();
         }
         thread.join(timeout);

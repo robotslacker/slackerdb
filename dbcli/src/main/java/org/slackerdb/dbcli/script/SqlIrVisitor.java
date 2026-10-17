@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p><b>范围</b>：只实现下列命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
- * LOAD(MAP/JDBCDRIVER) HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
+ * LOAD(MAP) HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
  * SESSION} 与全部 SQL 语句。{@code _IF/_ENDIF/_LOOP/{@code {% %}}/_DATA/_MONITOR/_<PLUGIN>/
  * LOAD SCRIPT|PLUGIN/_USE API} 不在语法里，因此这里没有对应 visit 方法。</p>
  *
@@ -243,20 +243,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         return expression.getText();
     }
 
-    /** 取值方式：选项 token 之后第一个非 "=" 的 token（末尾的右括号由调用方处理）。 */
-    private String loadOptionValue(TerminalNode optionToken) {
-        int start = optionToken.getSymbol().getTokenIndex();
-        for (int index = start + 1; ; index++) {
-            Token token = this.tokens.get(index);
-            if (token.getType() == Token.EOF) {
-                return null;
-            }
-            if (!"=".equals(token.getText())) {
-                return token.getText();
-            }
-        }
-    }
-
     /** JOB 的 {@code (jobName, param)}：第 0 个表达式是作业名，其余按 KEY VALUE 成对。 */
     private static JobParams jobParams(List<TerminalNode> expressions) {
         String jobName = null;
@@ -372,10 +358,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "CONNECT");
 
-        // 用户信息
-        if (ctx.connectlocal() != null) {
-            parsedObject.putAll(visitConnectlocal(ctx.connectlocal()).parsedObject());
-        }
+        // 用户信息 + 主机/端口/服务/查询参数（带 scheme 的旧写法也走这条，由引擎拒绝）
         if (ctx.connectjdbc() != null) {
             parsedObject.putAll(visitConnectjdbc(ctx.connectjdbc()).parsedObject());
         }
@@ -408,24 +391,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         }
         if (ctx.connectParameters() != null) {
             parsedObject.putAll(visitConnectParameters(ctx.connectParameters()).parsedObject());
-        }
-        return tail(ctx, parsedObject);
-    }
-
-    @Override
-    public SubResult visitConnectlocal(SQLParser.ConnectlocalContext ctx) {
-        Map<String, Object> parsedObject = object();
-        if (ctx.connectlocalService() != null) {
-            parsedObject.putAll(visitConnectlocalService(ctx.connectlocalService()).parsedObject());
-        }
-        return tail(ctx, parsedObject);
-    }
-
-    @Override
-    public SubResult visitConnectlocalService(SQLParser.ConnectlocalServiceContext ctx) {
-        Map<String, Object> parsedObject = object();
-        if (ctx.CONNECT_STRING() != null) {
-            parsedObject.put("localService", ctx.CONNECT_STRING().getText());
         }
         return tail(ctx, parsedObject);
     }
@@ -612,34 +577,13 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "LOAD");
 
-        // 这里只有 MAP 与 JDBCDRIVER 两种形态
+        // 唯一的形态就是 MAP（驱动由项目自带，没有"加载驱动"这回事）
         if (ctx.LOAD_MAP() != null) {
             parsedObject.put("option", "MAP");
-            if (!ctx.LOAD_EXPRESSION().isEmpty()) {
-                String mapFile = ctx.LOAD_EXPRESSION(0).getText().strip();
+            if (ctx.LOAD_EXPRESSION() != null) {
+                String mapFile = ctx.LOAD_EXPRESSION().getText().strip();
                 parsedObject.put("mapFile", unquote(mapFile));
             }
-        }
-        if (ctx.LOAD_JDBCDRIVER() != null) {
-            parsedObject.put("option", "JDBCDRIVER");
-        }
-        if (!ctx.LOAD_JDBCCLASS().isEmpty()) {
-            parsedObject.put("driverClass", loadOptionValue(ctx.LOAD_JDBCCLASS(0)));
-        }
-        if (!ctx.LOAD_JDBCURL().isEmpty()) {
-            String driverUrl = loadOptionValue(ctx.LOAD_JDBCURL(0));
-            parsedObject.put("driverURL", driverUrl == null ? null : unquote(driverUrl));
-        }
-        if (!ctx.LOAD_JDBCFILE().isEmpty()) {
-            String driverFile = loadOptionValue(ctx.LOAD_JDBCFILE(0));
-            parsedObject.put("driverFile", driverFile == null ? null : unquote(driverFile));
-        }
-        if (!ctx.LOAD_JDBCNAME().isEmpty()) {
-            parsedObject.put("driverName", loadOptionValue(ctx.LOAD_JDBCNAME(0)));
-        }
-        if (!ctx.LOAD_JDBCPROP().isEmpty()) {
-            String driverProps = loadOptionValue(ctx.LOAD_JDBCPROP(0));
-            parsedObject.put("driverProps", driverProps == null ? null : unquote(driverProps));
         }
         return apply(tail(ctx, parsedObject));
     }
@@ -1020,11 +964,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         } else if (ctx.JOB_TIMER() != null) {
             parsedObject.put("action", "timer");
             parsedObject.put("timerPoint", ctx.JOB_EXPRESSION(0).getText().strip());
-        } else if (ctx.JOB_DEREGISTER() != null) {
-            parsedObject.put("action", "deregister");
-        } else if (ctx.JOB_REGISTER() != null) {
-            parsedObject.put("action", "register");
-            parsedObject.put("jobName", ctx.JOB_EXPRESSION(0).getText().strip());
         } else if (ctx.JOB_SET() != null) {
             parsedObject.put("action", "set");
             JobParams params = jobParams(ctx.JOB_EXPRESSION());

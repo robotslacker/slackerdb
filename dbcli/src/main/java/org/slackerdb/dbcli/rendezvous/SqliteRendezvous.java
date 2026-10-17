@@ -46,8 +46,9 @@ import java.time.Instant;
  * <ol>
  *   <li><b>放行是事务内的原子写入且幂等</b>：{@code insert or replace ... released=1} 放在一个事务里提交，
  *       重复放行、并发放行都得到同一个结果；</li>
- *   <li><b>等待是轮询 + 必须带超时</b>：默认每 {@value #DEFAULT_POLL_MILLIS} 毫秒查一次
- *       {@code released}；<b>超时是正常结果</b>（返回 false），不是异常；</li>
+ *   <li><b>等待是轮询</b>：默认每 {@value #DEFAULT_POLL_MILLIS} 毫秒查一次 {@code released}；
+ *       <b>超时是正常结果</b>（返回 false），不是异常；脚本不写 {@code timeout=} 时
+ *       （{@link RendezvousBackend#NO_TIMEOUT}）一直轮询到放行或本库关闭；</li>
  *   <li><b>陈旧行按运行代号清理</b>：打开库时先看 {@code sync_run} 里的代号——<b>不是自己这一代</b>
  *       （上一次被强杀留下的）就把 {@code sync_point}/{@code sync_arrive} 清空再登记自己这一代，
  *       避免上一次的"放行"冒充本次放行、上一次的"到达"冒充本次到达；代号相同则只清掉非本代的到达行；</li>
@@ -184,7 +185,9 @@ public final class SqliteRendezvous implements RendezvousBackend {
 
     @Override
     public boolean await(String point, long timeoutMillis) throws InterruptedException {
-        long deadline = System.nanoTime() + Math.max(timeoutMillis, 0L) * 1_000_000L;
+        // 没有时限（脚本没写 timeout=）：一直轮询到放行或本库关闭
+        boolean unlimited = timeoutMillis < 0L;
+        long deadline = System.nanoTime() + (unlimited ? 0L : Math.max(timeoutMillis, 0L) * 1_000_000L);
         while (true) {
             if (isReleased(point)) {
                 return true;
@@ -192,13 +195,16 @@ public final class SqliteRendezvous implements RendezvousBackend {
             if (closed) {
                 return false;
             }
-            long remainingNanos = deadline - System.nanoTime();
-            if (remainingNanos <= 0L) {
-                // 规则 2：超时是正常结果
-                return isReleased(point);
+            if (!unlimited) {
+                long remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    // 规则 2：超时是正常结果
+                    return isReleased(point);
+                }
+                Thread.sleep(Math.min(pollMillis, Math.max(remainingNanos / 1_000_000L, 1L)));
+            } else {
+                Thread.sleep(pollMillis);
             }
-            long sleepMillis = Math.min(pollMillis, Math.max(remainingNanos / 1_000_000L, 1L));
-            Thread.sleep(sleepMillis);
         }
     }
 

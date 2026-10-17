@@ -24,7 +24,7 @@
 
         <!--
           版本信息是**构建期生成**的（见 build-tools/BuildInfoGenerator.java 的类注释）：
-            - 细粒度版本 = <project.version>+<构建时刻>[-<git 短提交>][-dirty]；
+            - 细粒度版本 = <project.version>+<构建时刻>（不含任何 git 信息）；
             - 构建时刻由生成器在构建期取一次**本地时钟**。
           刻意不用 Maven 的 ${maven.build.timestamp}：本机实测它渲染的是 UTC
           （Asia/Shanghai 下差 8 小时），会把"这个 jar 什么时候构建的"印错。
@@ -112,7 +112,7 @@
 
           为什么不在这里留一个可被手工编辑的版本源、再用 filtering 灌 ${project.version}：
           手改得动的资源迟早会与 POM 不一致，而且 filtering 只能无条件替换，
-          做不出"有 git 才追加提交号、工作区脏才追加 -dirty"这种细粒度版本。
+          做不出"版本串里带上构建时刻"这种细粒度版本。
           现在源码树里只剩 target/ 下的生成物，version.properties 的**唯一来源**是构建。
         -->
         <resources>
@@ -132,8 +132,8 @@
 
               为什么用 exec-maven-plugin 调 `java` 而不是 maven-antrun-plugin：
               antrun 3.1.0 在本机本地仓库里只有插件本体，缺 org.apache.ant:ant 依赖，离线构建会失败
-              （"能离线构建"是硬约束）。exec 插件（3.6.3）本地仓库已有，git 调用则放进生成器自己里
-              （ProcessBuilder），因此 git 缺失/不在仓库里时只是退化成"纯时间戳版本"，构建照旧成功。
+              （"能离线构建"是硬约束）。exec 插件（3.6.3）本地仓库已有，生成器只用 JDK API
+              （不探测 git、不依赖任何外部命令），因此任何环境下都只是"写出这一次构建的版本串"。
 
               为什么 <executable> 写 ${java.home}/bin/java 而不是裸 `java`：
               裸 `java` 依赖 PATH —— 使用者机器上 PATH 里排在前面的可能是另一个 JDK（甚至 JRE 或
@@ -166,7 +166,6 @@
                                 <argument>version=${project.version}</argument>
                                 <argument>template=${dbcli.build.info.template}</argument>
                                 <argument>targetDirectory=${dbcli.build.info.target}</argument>
-                                <argument>gitDirectory=${project.basedir}</argument>
                                 <argument>outputName=version.properties</argument>
                             </arguments>
                         </configuration>

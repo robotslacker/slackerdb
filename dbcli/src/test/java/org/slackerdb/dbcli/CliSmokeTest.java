@@ -29,13 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CliSmokeTest {
 
     /**
-     * 细粒度版本的形状：{@code <project.version>+<yyyyMMdd.HHmmss>[-<git 短提交>][-dirty]}。
+     * 细粒度版本的形状：{@code <project.version>+<yyyyMMdd.HHmmss>}。
      *
-     * <p>这里刻意不写死 {@code 0.2.1}：版本串由构建期生成，构建时刻与提交号每次构建都可能不同，
-     * 断言写死会让测试在"同一天第二次构建"时变脆（那是测试的问题，不是产品的）。</p>
+     * <p>这里刻意不写死 {@code 0.2.1}：版本串由构建期生成，构建时刻每次构建都不同，
+     * 断言写死会让测试在"同一天第二次构建"时变脆（那是测试的问题，不是产品的）。
+     * <b>不含 git 信息</b>：版本串里不再有 {@code -<提交>} 与 {@code -dirty}。</p>
      */
     private static final String FINE_GRAINED_VERSION =
-            "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}(-[0-9a-f]{7,40}(-dirty)?)?";
+            "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}";
 
     /** {@code --help} 里不得出现的 project version 现象（用"加号后跟时间戳"的形状判断，不误伤大小/端口这类数字）。 */
     private static final String BUILD_STAMP_SHAPE = "\\+\\d{8}\\.\\d{6}";
@@ -63,7 +64,11 @@ class CliSmokeTest {
                 "第一行应是 [CLIENT] VERSION: + 细粒度版本:\n" + printed);
         assertTrue(lines[0].trim().matches("\\[CLIENT\\] VERSION: " + FINE_GRAINED_VERSION),
                 "第一行版本串必须是细粒度版本 "
-                        + "<project.version>+<yyyyMMdd.HHmmss>[-<shortCommit>][-dirty]，实际:\n" + printed);
+                        + "<project.version>+<yyyyMMdd.HHmmss>（不含 git 信息），实际:\n" + printed);
+        // 版本串里不再有 git 信息：既没有 -dirty，也没有 -<短提交>
+        assertFalse(lines[0].contains("-dirty"), "版本串不该再有 -dirty:\n" + printed);
+        assertFalse(lines[0].matches(".*\\+\\d{8}\\.\\d{6}-.*"),
+                "版本串不该再追加 -<git 短提交>:\n" + printed);
         assertTrue(lines[1].matches("\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"),
                 "第二行应是 [CLIENT] Build Time: + 本地构建时间:\n" + printed);
         assertFalse(printed.contains("dbcli (SlackerDB command line client)"),
@@ -94,6 +99,15 @@ class CliSmokeTest {
                 "帮助里不得漏出未替换的 Maven 占位符: " + printed);
         assertFalse(printed.contains("--selftest"),
                 "自检机制已删除，帮助里不得再宣传 --selftest: " + printed);
+        // 已删除的选项/子命令不得再出现在帮助里
+        assertFalse(printed.contains("--interactive"),
+                "--interactive 已删除，帮助里不得再出现: " + printed);
+        assertFalse(printed.contains("--logfile-timing"),
+                "--logfile-timing 已删除，帮助里不得再出现: " + printed);
+        for (String removed : new String[] {"start|stop|status", "Subcommand", "start --execute"}) {
+            assertFalse(printed.contains(removed),
+                    "子命令已删除，帮助里不得再出现 [" + removed + "]: " + printed);
+        }
     }
 
     @Test

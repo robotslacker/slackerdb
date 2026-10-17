@@ -61,6 +61,30 @@ class SqliteRendezvousTest {
     }
 
     @Test
+    @DisplayName("子进程用 NO_TIMEOUT 等待（不写 timeout=）：一直等，父进程放行后才通过")
+    void childWaitsWithoutTimeoutUntilReleased() throws Exception {
+        String generation = "gen-no-timeout";
+        try (SqliteRendezvous parent = SqliteRendezvous.create(database(), generation)) {
+            Process child = JvmLauncher.start(RendezvousProbe.class.getName(),
+                    database().toString(), generation, "GO", "none");
+            try {
+                assertTrue(awaitArrival("GO", "CHILD", generation, 30_000L),
+                        "子进程应当把自己的到达写进同步库");
+                Thread.sleep(500L);
+                assertTrue(child.isAlive(), "没有时限时子进程不该自己退出（不是默认超时）");
+
+                parent.release("GO");
+
+                String output = JvmLauncher.awaitOutput(child, 30_000L);
+                assertEquals(0, child.exitValue(), "被放行的子进程应当以 0 退出，输出:\n" + output);
+                assertTrue(output.contains("released"), "子进程应当看到放行，输出:\n" + output);
+            } finally {
+                JvmLauncher.awaitOutput(child, 1_000L);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("父进程先放行、子进程后等待 → 子进程立即通过（且同代打开不会清掉父进程的放行）")
     void releaseBeforeTheChildWaitsPassesImmediately() throws Exception {
         String generation = "gen-parent-first";

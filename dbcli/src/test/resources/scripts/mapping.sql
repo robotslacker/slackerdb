@@ -1,4 +1,4 @@
-_connect /mem
+_connect 127.0.0.1:43175/db1
 _load map testsqlmapping
 
 -- 在sqlmapping的作用下，这里的TABA应该被替换成TAB1

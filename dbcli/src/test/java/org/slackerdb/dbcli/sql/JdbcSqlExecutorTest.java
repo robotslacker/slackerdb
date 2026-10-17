@@ -2,7 +2,6 @@ package org.slackerdb.dbcli.sql;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.slackerdb.common.utils.OSUtil;
 import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
@@ -30,7 +29,7 @@ class JdbcSqlExecutorTest {
     @DisplayName("IR → URL：host/port/service 拼成 jdbc:slackerdb://host:port/service")
     void urlFromHostPortService() {
         assertEquals("jdbc:slackerdb://127.0.0.1:43175/db1",
-                JdbcSqlExecutor.buildUrl(Map.of("driver", "jdbc", "driverSchema", "slackerdb",
+                JdbcSqlExecutor.buildUrl(Map.of("driver", "jdbc",
                         "host", "127.0.0.1", "port", "43175", "service", "db1")));
     }
 
@@ -55,41 +54,54 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("IR → URL：localService=mem 走 UDS（Windows 上明确报错）")
-    void urlForLocalService() {
-        if (OSUtil.isWindows()) {
-            SqlExecutorException failure = assertThrows(SqlExecutorException.class,
-                    () -> JdbcSqlExecutor.buildUrl(Map.of("localService", "mem")));
-            assertTrue(failure.getMessage().contains("Unix domain sockets"), failure.getMessage());
-        } else {
-            assertEquals("jdbc:slackerdb:///mem",
-                    JdbcSqlExecutor.buildUrl(Map.of("localService", "mem")));
-        }
+    @DisplayName("IR → URL：带 jdbc:slackerdb: 前缀的 IR 被明确拒绝（给出该写什么）")
+    void jdbcPrefixIsRejected() {
+        SqlExecutorException failure = assertThrows(SqlExecutorException.class,
+                () -> JdbcSqlExecutor.buildUrl(Map.of("driver", "jdbc", "driverSchema", "slackerdb",
+                        "host", "127.0.0.1", "port", "43175", "service", "db1")));
+
+        assertEquals("Do not use the jdbc:slackerdb: prefix in _connect; "
+                + "write <host>[:<port>][/<service>].", failure.getMessage());
     }
 
     @Test
-    @DisplayName("IR → URL：不支持的 schema / local service / 缺 host 都给可读错误")
+    @DisplayName("IR → URL：不支持的 schema / 没有 host 都给可读错误（含 _connect /mem 的现状）")
     void urlErrors() {
         SqlExecutorException schema = assertThrows(SqlExecutorException.class,
                 () -> JdbcSqlExecutor.buildUrl(Map.of("driverSchema", "postgresql", "host", "h")));
-        assertTrue(schema.getMessage().contains("jdbc:slackerdb:"), schema.getMessage());
-
-        SqlExecutorException localService = assertThrows(SqlExecutorException.class,
-                () -> JdbcSqlExecutor.buildUrl(Map.of("localService", "main")));
-        assertTrue(localService.getMessage().contains("Unsupported local service"), localService.getMessage());
+        assertTrue(schema.getMessage().contains("Unsupported JDBC driver schema"), schema.getMessage());
+        assertTrue(schema.getMessage().contains("<host>[:<port>][/<service>]"), schema.getMessage());
 
         SqlExecutorException noHost = assertThrows(SqlExecutorException.class,
-                () -> JdbcSqlExecutor.buildUrl(Map.of("driverSchema", "slackerdb")));
+                () -> JdbcSqlExecutor.buildUrl(Map.of()));
         assertTrue(noHost.getMessage().contains("needs a host"), noHost.getMessage());
     }
 
     @Test
-    @DisplayName("_CONNECT 的 IR 直接喂给 buildUrl（含 username 保留引号的约定）")
+    @DisplayName("_connect /mem：语法里不再有本地内存库分支——解析即失败，IR 里也没有 localService")
+    void localMemoryIsGone() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect /mem");
+
+        assertEquals(1, result.errorCode(), "/mem 这种写法已从语法删除，应当报错: " + result.errorMsg());
+        assertEquals("CONNECT", result.parsedObject().get("name"));
+        assertFalse(result.parsedObject().containsKey("localService"),
+                "IR 里不该再有 localService: " + result.parsedObject());
+        assertFalse(result.parsedObject().containsKey("host"),
+                "也不该凭空认出一个 host: " + result.parsedObject());
+        // 引擎侧同样没有"本地服务"这条路径：没有 host 就是可读错误
+        SqlExecutorException failure = assertThrows(SqlExecutorException.class,
+                () -> JdbcSqlExecutor.buildUrl(result.parsedObject()));
+        assertTrue(failure.getMessage().contains("_connect needs a host"), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("_CONNECT 的 IR 直接喂给 buildUrl（无 scheme 写法；username 保留引号的约定）")
     void urlFromRealIr() {
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze(
-                "_connect main@jdbc:slackerdb://127.0.0.1:43175/db1");
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect main@127.0.0.1:43175/db1");
 
         assertEquals(0, result.errorCode());
+        assertFalse(result.parsedObject().containsKey("driverSchema"),
+                "无 scheme 的写法不该有 driverSchema: " + result.parsedObject());
         assertEquals("jdbc:slackerdb://127.0.0.1:43175/db1", JdbcSqlExecutor.buildUrl(result.parsedObject()));
         // §4.2 第 7 条：username **保留引号**（这里没写引号，所以就是 main）
         assertEquals("main", result.parsedObject().get("username"));
@@ -156,7 +168,7 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("驱动类常量就是项目自带驱动（供 _LOAD JDBCDRIVER 用）")
+    @DisplayName("驱动类常量就是项目自带驱动（客户端只用它）")
     void bundledDriverConstant() {
         assertEquals("org.slackerdb.jdbc.Driver", JdbcSqlExecutor.BUNDLED_DRIVER_CLASS);
     }

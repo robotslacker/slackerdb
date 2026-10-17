@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.job.ProcessTree;
+import org.slackerdb.dbcli.repl.LineSource;
 import org.slackerdb.dbcli.repl.ScriptedLineSource;
 import picocli.CommandLine;
 
@@ -43,22 +44,21 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code dbcli start|stop|status} 与 {@code --daemon/--pidfile} 的命令行级测试。
+ * {@code --daemon/--pidfile} 的命令行级测试（**没有子命令**：不带 {@code --daemon} 就是前台运行）。
  *
  * <p>两类验证：</p>
  * <ol>
  *   <li><b>参数校验</b>：逐字断言消息与退出码（缺 {@code --pidfile}、{@code --daemon} 配控制台、
- *       {@code --daemon} 配非 start 子命令、{@code --daemon maybe}、{@code start} 缺脚本）；</li>
- *   <li><b>pidfile 生命周期</b>：用**真实子进程**跑，断言"pidfile 写出来了 + pid 活着 → status 说在跑
- *       → stop 之后进程没了、pidfile 也没了"，以及"文件里的 pid 不是活的 → 陈旧文件提示"。不 mock 进程，
- *       因为这一层要验的正是"进程真的在/真的没了"。</li>
+ *       {@code --daemon maybe}、{@code --daemon} 缺脚本、残留的 {@code start} 位置参数被拒）；</li>
+ *   <li><b>pidfile 生命周期</b>：用**真实子进程**跑，断言"父进程立即返回 + 副本写 pidfile + pid 活着"，
+ *       以及"前台/失败跑完不留 pidfile"。不 mock 进程，因为这一层要验的正是"进程真的在"。</li>
  * </ol>
  *
  * <h2>为什么真 daemon 用独立可执行 jar 起，而 dev 模式另有一个测试</h2>
  * <p>{@code --daemon} 只有在**从 jar 启动**时才真的转后台（{@link org.slackerdb.common.utils.AppDaemon}
  * 靠 {@code CodeSource} 判定）。用 {@code -cp <classes>} 起的话走的是<b>开发模式</b>：打印一条警告后
  * **当前台跑完**——那时 pidfile 是那个前台进程自己写的，验的根本不是后台化路径。因此这里分成两个测试，
- * 各自锁住一条语义：真 jar 测试验"父进程立即返回 + 副本写 pidfile + stop 收掉"；dev 模式测试验
+ * 各自锁住一条语义：真 jar 测试验"父进程立即返回 + 副本写 pidfile"；dev 模式测试验
  * "**不后台化**：警告只进 stderr、脚本在本进程前台跑完、pidfile 里的 pid 就是本进程"。</p>
  *
  * <p>真 daemon 测试要的 jar 优先取 package 产物；{@code mvn clean test} 会把 target 下的产物删掉，
@@ -159,7 +159,7 @@ class CliDaemonTest {
         return execute(new ScriptedLineSource(List.of()), null, args);
     }
 
-    private Result execute(ScriptedLineSource lineSource, String stdinText, String... args) {
+    private Result execute(LineSource lineSource, String stdinText, String... args) {
         Cli cli = new Cli();
         if (lineSource != null) {
             cli.setLineSource(lineSource);
@@ -188,39 +188,11 @@ class CliDaemonTest {
     void daemonRequiresPidFile() throws Exception {
         Path script = script("ok.sql", "_echo t\nok\necho off\n");
 
-        Result result = run(null, "start", "--execute", script.toString(), "--daemon", "true");
+        Result result = run(null, "--execute", script.toString(), "--daemon", "true");
 
         assertEquals(2, result.exitCode);
         assertEquals("Missing --pidfile for the daemon.", result.errText());
         assertEquals("", result.out);
-    }
-
-    @Test
-    @DisplayName("--daemon 没配 start 子命令：报『--daemon is only supported by 'start'.』并退出 2")
-    void daemonOnlyForStart() throws Exception {
-        Path pidFile = tempDir.resolve("no-subcommand.pid");
-        Path script = script("ok2.sql", "_echo t\nok\necho off\n");
-
-        Result result = run(null, "--execute", script.toString(), "--daemon", "true",
-                "--pidfile", pidFile.toString());
-
-        assertEquals(2, result.exitCode);
-        assertEquals("--daemon is only supported by 'start'.", result.errText());
-        assertFalse(Files.exists(pidFile), "被拒的调用不该留下 pidfile");
-    }
-
-    @Test
-    @DisplayName("--daemon 配 stop/status：同样只允许 start（控制面命令不被静默降级）")
-    void daemonRejectedByControlCommands() {
-        Path pidFile = tempDir.resolve("ctrl.pid");
-
-        Result status = run(null, "status", "--pidfile", pidFile.toString(), "--daemon", "true");
-        assertEquals(2, status.exitCode);
-        assertEquals("--daemon is only supported by 'start'.", status.errText());
-
-        Result stop = run(null, "stop", "--pidfile", pidFile.toString(), "--daemon", "true");
-        assertEquals(2, stop.exitCode);
-        assertEquals("--daemon is only supported by 'start'.", stop.errText());
     }
 
     @Test
@@ -229,12 +201,24 @@ class CliDaemonTest {
         Path pidFile = tempDir.resolve("maybe.pid");
         Path script = script("ok3.sql", "_echo t\nok\necho off\n");
 
-        Result result = run(null, "start", "--execute", script.toString(),
+        Result result = run(null, "--execute", script.toString(),
                 "--pidfile", pidFile.toString(), "--daemon", "maybe");
 
         assertEquals(2, result.exitCode);
         assertEquals("--daemon must be true or false (got: maybe)", result.errText());
         assertFalse(Files.exists(pidFile));
+    }
+
+    @Test
+    @DisplayName("残留的 start 位置参数：不再有子命令，位置参数被拒（退出 2）")
+    void straySubCommandIsRejected() throws Exception {
+        Path script = script("stray.sql", "_echo t\nok\necho off\n");
+
+        Result result = run(null, "start", "--execute", script.toString());
+
+        assertEquals(2, result.exitCode, "位置参数（旧子命令）必须以参数错误被拒");
+        assertEquals("", result.out);
+        assertTrue(result.err.contains("start"), "错误里应点到那个位置参数: " + result.err);
     }
 
     @Test
@@ -247,7 +231,7 @@ class CliDaemonTest {
         // **当前台**跑完脚本（"不后台化"这条语义由 devModeDoesNotBackground 用真子进程钉住）。
         // 这里验的正是"裸写被认成 true（否则会因为缺少 --pidfile/脚本而报错），
         // 且 --pidfile/--execute 没有被 --daemon 当成取值吞掉"。
-        Result result = run(null, "start", "--daemon", "--pidfile", pidFile.toString(),
+        Result result = run(null, "--daemon", "--pidfile", pidFile.toString(),
                 "--execute", script.toString());
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
@@ -261,7 +245,7 @@ class CliDaemonTest {
     void daemonRequiresAScript() {
         Path pidFile = tempDir.resolve("noscript.pid");
 
-        Result result = run(null, "start", "--daemon", "true", "--pidfile", pidFile.toString());
+        Result result = run(null, "--daemon", "true", "--pidfile", pidFile.toString());
 
         assertEquals(2, result.exitCode);
         assertEquals("--daemon requires a script to run (use --execute <file> or pipe the script in).",
@@ -274,7 +258,7 @@ class CliDaemonTest {
     void daemonRejectsConsoleMode() {
         Path pidFile = tempDir.resolve("console.pid");
 
-        Result result = runConsole("start", "--daemon", "true", "--pidfile", pidFile.toString());
+        Result result = runConsole("--daemon", "true", "--pidfile", pidFile.toString());
 
         assertEquals(2, result.exitCode);
         assertEquals("--daemon requires a script to run (use --execute <file> or pipe the script in).",
@@ -287,7 +271,7 @@ class CliDaemonTest {
         Path pidFile = tempDir.resolve("foreground.pid");
         Path script = script("foreground.sql", "_echo t\nforeground\necho off\n");
 
-        Result result = run(null, "start", "--execute", script.toString(),
+        Result result = run(null, "--execute", script.toString(),
                 "--pidfile", pidFile.toString(), "--daemon", "false");
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
@@ -303,7 +287,7 @@ class CliDaemonTest {
         Path pidFile = tempDir.resolve("piped.pid");
 
         Result result = run("_echo t\npiped-in-the-background\necho off\n",
-                "start", "--daemon", "true", "--pidfile", pidFile.toString());
+                "--daemon", "true", "--pidfile", pidFile.toString());
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
         assertTrue(result.out.contains("piped-in-the-background"), result.out);
@@ -339,7 +323,7 @@ class CliDaemonTest {
         Path pidFile = tempDir.resolve("failed.pid");
         Path script = script("failed.sql", "_assert 1 = 2, bad\n");
 
-        Result result = run(null, "start", "--execute", script.toString(),
+        Result result = run(null, "--execute", script.toString(),
                 "--pidfile", pidFile.toString());
 
         assertEquals(1, result.exitCode, "stderr: " + result.err);
@@ -347,44 +331,51 @@ class CliDaemonTest {
     }
 
     @Test
-    @DisplayName("status/stop 缺 --pidfile：退出 2 + 『Missing --pidfile for the daemon.』")
-    void controlCommandsNeedPidFile() {
-        Result status = run(null, "status");
-        assertEquals(2, status.exitCode);
-        assertEquals("Missing --pidfile for the daemon.", status.errText());
+    @DisplayName("等号写法 --daemon=true 与 --daemon true 等价（取值校验同一条路径）")
+    void daemonEqualsFormIsAccepted() throws Exception {
+        Path pidFile = tempDir.resolve("equals.pid");
+        Path script = script("equals.sql", "_echo t\nequals-form\necho off\n");
 
-        Result stop = run(null, "stop");
-        assertEquals(2, stop.exitCode);
-        assertEquals("Missing --pidfile for the daemon.", stop.errText());
+        Result result = run(null, "--execute", script.toString(),
+                "--pidfile", pidFile.toString(), "--daemon=true");
+
+        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        assertTrue(result.out.contains("equals-form"), result.out);
+        assertFalse(Files.exists(pidFile), "前台跑完后 pidfile 应当被清掉");
     }
 
     @Test
-    @DisplayName("pidfile 不存在：status/stop 都报『PID file [...] does not exist.』并退出 1")
-    void missingPidFileIsReported() {
-        String pidFile = tempDir.resolve("never-created.pid").toString();
+    @DisplayName("--pidfile 在前台运行**期间**有效：控制台还在跑时文件里是当前进程的 pid，收尾时清掉")
+    void pidFileIsWrittenWhileRunningInTheForeground() {
+        Path pidFile = tempDir.resolve("running.pid");
+        StringBuilder pidSeenWhileRunning = new StringBuilder();
 
-        Result status = run(null, "status", "--pidfile", pidFile);
-        assertEquals(1, status.exitCode);
-        assertEquals("PID file [" + pidFile + "] does not exist.", status.errText());
+        // 取行来源在"控制台还在跑"的那一刻回看 pidfile：没有 --daemon 也照旧写（这就是保留 --pidfile 的意义）
+        LineSource probe = new LineSource() {
+            @Override
+            public String readLine(String prompt) {
+                pidSeenWhileRunning.append(new PidFile(pidFile).read());
+                return null;   // 立刻 EOF：控制台正常收尾
+            }
 
-        Result stop = run(null, "stop", "--pidfile", pidFile);
-        assertEquals(1, stop.exitCode);
-        assertEquals("PID file [" + pidFile + "] does not exist.", stop.errText());
-    }
+            @Override
+            public void close() {
+                // 测试自己的来源，无需关闭
+            }
+        };
 
-    @Test
-    @DisplayName("未知子命令：给可读错误（不退化成『无参数打印帮助』）")
-    void unknownSubCommandIsRejected() {
-        Result result = run(null, "restart", "--pidfile", tempDir.resolve("x.pid").toString());
+        Result result = execute(probe, null, "--nologo", "--pidfile", pidFile.toString());
 
-        assertEquals(2, result.exitCode);
-        assertEquals("Unknown subcommand [restart]. Supported: start, stop, status.", result.errText());
+        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        assertEquals(String.valueOf(ProcessHandle.current().pid()), pidSeenWhileRunning.toString(),
+                "运行期间 pidfile 里应当是当前进程的 pid");
+        assertFalse(Files.exists(pidFile), "收尾之后 pidfile 应当被清掉");
     }
 
     // ------------------------------------------------------- pidfile 生命周期
 
     @Test
-    @DisplayName("真 jar + --daemon：父进程不等脚本就返回、副本写 pidfile → status 运行中 → stop 停掉并清 pidfile")
+    @DisplayName("真 jar + --daemon：父进程不等脚本就返回、副本写 pidfile 且 pid 活着（收尾时由测试杀掉）")
     void pidFileLifecycleWithARealProcess() throws Exception {
         // 真 daemon 路径只在"从 jar 启动"时才成立（-cp/classes 起的是开发模式，见类注释）。
         // jar 优先用 package 产物；`clean test` 会把它删掉，那时由测试自建一个（见 launcherJar）——
@@ -397,7 +388,7 @@ class CliDaemonTest {
         Path pidFile = OUTPUT_DIR.resolve("soak.pid");
 
         Process parent = spawn(List.of(javaExecutable(), "-jar", jar.toString(),
-                "start", "--execute", script.toString(),
+                "--execute", script.toString(),
                 "--pidfile", pidFile.toString(), "--daemon", "true"));
 
         assertTrue(parent.waitFor(30, TimeUnit.SECONDS),
@@ -417,22 +408,10 @@ class CliDaemonTest {
         assertTrue(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false),
                 "pidfile 里的 pid 应当是活的");
 
-        Result status = run(null, "status", "--pidfile", pidFile.toString());
-        assertEquals(0, status.exitCode, "stderr: " + status.err);
-        assertEquals("Daemon is running (pid " + pid + ").", status.outText());
-
-        Result stop = run(null, "stop", "--pidfile", pidFile.toString());
-        assertEquals(0, stop.exitCode, "stderr: " + stop.err);
-        assertEquals("Daemon stopped (pid " + pid + ").", stop.outText());
-
-        assertFalse(PidFile.isAlive(pid), "stop 之后 pid 不该还是活的");
+        // 没有任何 stop/status 子命令：处置后台进程由使用者自己来（这里由 @AfterEach 树杀）
+        killProcessTree(pid);
+        assertFalse(PidFile.isAlive(pid), "收尾之后 pid 不该还是活的");
         waitForProcessExit(pid);
-        assertFalse(Files.exists(pidFile), "stop 之后 pidfile 应当被清掉");
-
-        // 都停掉了再问一次：pidfile 已经不在了
-        Result afterStop = run(null, "status", "--pidfile", pidFile.toString());
-        assertEquals(1, afterStop.exitCode);
-        assertEquals("PID file [" + pidFile + "] does not exist.", afterStop.errText());
     }
 
     @Test
@@ -443,20 +422,16 @@ class CliDaemonTest {
 
         // 同一个 classpath 的 Main：CodeSource 是 classes 目录 -> AppDaemon 判定为开发模式
         Process child = spawn(List.of(javaExecutable(), "-cp", System.getProperty("java.class.path"),
-                Main.class.getName(), "start", "--execute", script.toString(),
+                Main.class.getName(), "--execute", script.toString(),
                 "--pidfile", pidFile.toString(), "--daemon", "true"));
 
         Long pid = waitForPidFile(pidFile);
-        assertNotNull(pid, "开发模式下 pidfile 照旧要写（起不来后台时使用者仍要能 status/stop）："
+        assertNotNull(pid, "开发模式下 pidfile 照旧要写（起不来后台时使用者仍要能处置那个进程）："
                 + outputSummary());
         daemonPids.add(pid);
         // 关键语义：没有副本。写 pidfile 的就是被拉起的那一个前台进程本身
         assertEquals(child.pid(), pid.longValue(),
                 "dev 模式不该有第二个进程（--daemon 没后台化）：" + outputSummary());
-
-        Result status = run(null, "status", "--pidfile", pidFile.toString());
-        assertEquals(0, status.exitCode, "stderr: " + status.err);
-        assertEquals("Daemon is running (pid " + pid + ").", status.outText());
 
         // 前台 = 父进程不立即返回：脚本跑完才退出（脚本本身要睡 5 秒）
         assertTrue(child.waitFor(60, TimeUnit.SECONDS), "开发模式下应当前台跑完脚本再退出");
@@ -477,33 +452,28 @@ class CliDaemonTest {
     }
 
     @Test
-    @DisplayName("pidfile 里的 pid 不是活的：status/stop 给陈旧文件提示，stop 顺手清掉它")
-    void stalePidFileIsReported() throws Exception {
-        Path pidFile = tempDir.resolve("stale.pid");
-        long deadPid = deadProcessPid();
-        new PidFile(pidFile).write(deadPid);
+    @DisplayName("--daemon + --logfile：后台副本把数据输出写进那个文件（与前台同一套 tee）")
+    void backgroundCopyWritesTheLogFile() throws Exception {
+        Path jar = daemonJar();
+        Path script = writeTo(OUTPUT_DIR, "logged.sql", "_echo t\nbackground-log-line\necho off\n");
+        Path pidFile = OUTPUT_DIR.resolve("logged.pid");
+        Path logFile = OUTPUT_DIR.resolve("logged.out");
 
-        Result status = run(null, "status", "--pidfile", pidFile.toString());
-        assertEquals(1, status.exitCode);
-        assertEquals("Daemon is not running (stale pid file [" + pidFile + "]).", status.outText());
-        assertEquals("", status.err);
+        Process parent = spawn(List.of(javaExecutable(), "-jar", jar.toString(),
+                "--execute", script.toString(), "--pidfile", pidFile.toString(),
+                "--daemon", "true", "--logfile", logFile.toString()));
 
-        Result stop = run(null, "stop", "--pidfile", pidFile.toString());
-        assertEquals(1, stop.exitCode);
-        assertEquals("Daemon is not running (stale pid file [" + pidFile + "]).", stop.outText());
-        assertFalse(Files.exists(pidFile), "stop 应当把陈旧的 pidfile 清掉");
-    }
+        assertTrue(parent.waitFor(30, TimeUnit.SECONDS), outputSummary());
+        assertEquals(0, parent.exitValue(), outputSummary());
+        Long pid = waitForPidFile(pidFile);
+        assertNotNull(pid, outputSummary());
+        daemonPids.add(pid);
 
-    @Test
-    @DisplayName("pidfile 在但没有可用的 pid（空文件）：说『Daemon is not running.』，不编 pid")
-    void emptyPidFileIsReported() throws Exception {
-        Path pidFile = script("empty.pid", "");
-
-        Result status = run(null, "status", "--pidfile", pidFile.toString());
-
-        assertEquals(1, status.exitCode);
-        assertEquals("Daemon is not running.", status.outText());
-        assertEquals("", status.err);
+        // 副本还在跑，等它把 logfile 写出来（进程退出时也会 flush）
+        String logged = awaitFileText(logFile, "background-log-line", 30_000L);
+        assertTrue(logged.contains("background-log-line"),
+                "--logfile 应当由后台副本写出数据输出：" + outputSummary());
+        killProcessTree(pid);
     }
 
     // ------------------------------------------------------------------ 小工具
@@ -689,16 +659,21 @@ class CliDaemonTest {
         return null;
     }
 
-    /** 起一个立刻退出的子进程，拿到一个**确定已经死掉**的 pid（用于陈旧 pidfile 场景）。 */
-    private long deadProcessPid() throws IOException, InterruptedException {
-        // 用 `java -version`：不需要 classpath，必定立刻以 0 退出（本测试只借它拿一个已死的 pid）
-        Process dead = new ProcessBuilder(javaExecutable(), "-version")
-                .redirectOutput(OUTPUT_DIR.resolve("dead.out").toFile())
-                .redirectError(OUTPUT_DIR.resolve("dead.err").toFile())
-                .start();
-        assertTrue(dead.waitFor(30, TimeUnit.SECONDS), "辅助进程应当很快结束");
-        assertEquals(0, dead.exitValue());
-        return dead.pid();
+    /** 等一个文件里出现某段文本（子进程在自己的进程里写，读之前要等它落盘）。 */
+    private static String awaitFileText(Path file, String needle, long timeoutMillis)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        String content = "";
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(file)) {
+                content = readQuietly(file);
+                if (content.contains(needle)) {
+                    return content;
+                }
+            }
+            Thread.sleep(50);
+        }
+        return content;
     }
 
     /**

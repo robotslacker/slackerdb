@@ -103,14 +103,7 @@ ASSERT_CRLF         : CRLF -> popMode;
 
 mode LoadMode;
 LOAD_SPACE          : [ \t]+ -> channel (HIDDEN);
-LOAD_EQUAL          : '=';
 LOAD_MAP            : 'MAP';
-LOAD_JDBCDRIVER     : 'JDBCDRIVER';
-LOAD_JDBCFILE       : 'FILE';
-LOAD_JDBCCLASS      : 'CLASS';
-LOAD_JDBCNAME       : 'NAME';
-LOAD_JDBCPROP       : 'PROPS';
-LOAD_JDBCURL        : 'URL';
 LOAD_EXPRESSION     :
     (OBS_TEXT | UNRESERVED | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' )+;
 LOAD_SEMICOLON       : ';';
@@ -210,13 +203,9 @@ JOB_WAIT            : 'WAIT';
 JOB_SHUTDOWN        : 'SHUTDOWN';
 JOB_ABORT           : 'ABORT';
 JOB_TIMER           : 'TIMER';
-JOB_REGISTER        : 'REGISTER';
-JOB_DEREGISTER      : 'DEREGISTER';
-JOB_WORKER          : 'WORKER';
 JOB_MANGER          : 'JOBMANAGER';
 JOB_ON              : 'ON';
 JOB_OFF             : 'OFF';
-JOB_TO              : 'TO';
 JOB_EXPRESSION      :
     (OBS_TEXT | UNRESERVED | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' | '{' | '}')+;
 

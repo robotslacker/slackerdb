@@ -59,7 +59,7 @@ import java.util.List;
  */
 public final class ReferenceReport {
 
-    /** {@code .rpt} 的版本头 + 列名（与 {@code --logfile} 的 {@code #dbcli-log-v1} 同一手法）。 */
+    /** {@code .rpt} 的版本头 + 列名（版本头让产物自带格式标识，列名让摘要行自解释）。 */
     public static final String HEADER = "#dbcli-report-v1\t"
             + "script\treference\tstatus\tactualLines\treferenceLines\t"
             + "equalCount\tdifferentCount\tdifPath";
@@ -71,7 +71,7 @@ public final class ReferenceReport {
     /** 一致时写进 {@code .suc} 的第一个字段。 */
     public static final String SUCCESS = "SUCCESS";
 
-    /** {@code .rpt} 的 {@code difPath} 列在"没有差异文件"时的占位（与 {@code StatementLog} 同一手法）。 */
+    /** {@code .rpt} 的 {@code difPath} 列在"没有差异文件"时的占位（有差异时才写 {@code .dif}）。 */
     public static final String NO_DIFF = "-";
 
     /** 行尾差异的说明行（差异文件与摘要表都用它，只会在行尾确实不同时出现）。 */

@@ -30,9 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class BuildInfoTest {
 
-    /** 细粒度版本形状：{@code <project.version>+<yyyyMMdd.HHmmss>[-<git 短提交>][-dirty]}。 */
-    private static final String FINE_GRAINED_VERSION =
-            "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}(-[0-9a-f]{7,40}(-dirty)?)?";
+    /** 细粒度版本形状：{@code <project.version>+<yyyyMMdd.HHmmss>}（不含任何 git 信息）。 */
+    private static final String FINE_GRAINED_VERSION = "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}";
 
     @Test
     @DisplayName("源码树里不得存在可手工编辑的 version.properties（唯一来源是构建）")
@@ -63,7 +62,10 @@ class BuildInfoTest {
         assertTrue(name.contains("dbcli"), name);
         assertNotNull(version, "缺少 dbcli.version");
         assertTrue(version.matches(FINE_GRAINED_VERSION),
-                "dbcli.version 必须是细粒度版本，实际: " + version);
+                "dbcli.version 必须是细粒度版本（发行版本 + 构建时刻，无 git 信息），实际: " + version);
+        assertFalse(version.contains("-dirty"), "版本串不该再有 -dirty: " + version);
+        assertFalse(version.matches(".*\\+\\d{8}\\.\\d{6}-.*"),
+                "版本串不该再追加 -<git 短提交>: " + version);
         assertNotNull(timestamp, "缺少 dbcli.build.timestamp");
         assertTrue(timestamp.matches("\\d{8}\\.\\d{6}"),
                 "dbcli.build.timestamp 应是构建时刻 yyyyMMdd.HHmmss，实际: " + timestamp);

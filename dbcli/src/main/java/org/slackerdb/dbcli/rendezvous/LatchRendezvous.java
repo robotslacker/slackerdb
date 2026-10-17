@@ -54,6 +54,11 @@ public final class LatchRendezvous implements RendezvousBackend {
     public boolean await(String point, long timeoutMillis) throws InterruptedException {
         CountDownLatch gate = gates.computeIfAbsent(RendezvousBackend.normalizePoint(point),
                 key -> new CountDownLatch(1));
+        if (timeoutMillis < 0L) {
+            // 没有时限（脚本没写 timeout=）：一直等，直到有人放行
+            gate.await();
+            return true;
+        }
         return gate.await(Math.max(timeoutMillis, 0L), TimeUnit.MILLISECONDS);
     }
 

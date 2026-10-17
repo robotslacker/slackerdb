@@ -3,6 +3,7 @@ package org.slackerdb.dbcli;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.repl.ScriptedLineSource;
 import picocli.CommandLine;
 
 import java.io.ByteArrayInputStream;
@@ -18,11 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code --logfile} 的命令行级测试：日志与 stdout 分离、列形状、耗时开关、错误路径。
+ * {@code --logfile} 的命令行级测试：**它写的就是这次运行的数据输出**（与 stdout 相同的内容），
+ * 交互式形态下记的是当前会话的结果，并且它是 {@code --reference} 的"实际输出文件"。
  *
- * <p>日志格式本身的契约在 {@code report.StatementLogTest}；
- * "交互式与批处理日志一致"在 {@code CliConsoleModeTest}。这里管的是**接线**：
- * 选项 → 文件 → 每条语句一行，且不改变 stdout/退出码。</p>
+ * <p>脚本只用 {@code _echo}/{@code _assert} 这类不碰数据库的命令，所以整个测试没有外部依赖。</p>
  */
 class CliLogfileTest {
 
@@ -42,8 +42,16 @@ class CliLogfileTest {
     }
 
     private Result run(String... args) {
+        return run(null, args);
+    }
+
+    /** 跑一次命令行；{@code lines} 非 null 时注入控制台输入（无 TTY 也能跑控制台）。 */
+    private Result run(ScriptedLineSource lines, String... args) {
         Cli cli = new Cli();
         cli.setStdin(new ByteArrayInputStream(new byte[0]));
+        if (lines != null) {
+            cli.setLineSource(lines);
+        }
         StringWriter out = new StringWriter();
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
@@ -54,54 +62,80 @@ class CliLogfileTest {
         return new Result(out.toString(), err.toString(), exitCode);
     }
 
+    private Path script(String name, String text) throws Exception {
+        Path file = tempDir.resolve(name);
+        Files.writeString(file, text, StandardCharsets.UTF_8);
+        return file;
+    }
+
     @Test
-    @DisplayName("--logfile：日志写文件，stdout 仍然只有数据（与不带 --logfile 的跑法逐字节一致）")
-    void logFileDoesNotChangeStdout() throws Exception {
-        Path script = tempDir.resolve("data.sql");
-        Files.writeString(script, "_echo t\nhello\necho off\n_assert 1 = 1;\n");
-        Path log = tempDir.resolve("run.log");
+    @DisplayName("--logfile：内容与 stdout 逐字节相同（数据 + 状态行），stdout 本身不变")
+    void logFileIsTheSameContentAsStdout() throws Exception {
+        Path script = script("data.sql", "_echo t\nhello\necho off\n_assert 1 = 2, bad\n");
+        Path log = tempDir.resolve("run.out");
 
         Result plain = run("--execute", script.toString());
         Result logged = run("--execute", script.toString(), "--logfile", log.toString());
 
-        assertEquals(plain.out, logged.out, "stdout 不得因为开日志而变化");
-        assertEquals(plain.err, logged.err);
+        assertEquals(plain.out, logged.out, "stdout 不得因为 --logfile 而变化");
+        assertEquals(plain.err, logged.err, "错误仍只走 stderr");
         assertEquals(plain.exitCode, logged.exitCode);
-
-        List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
-        assertEquals("#dbcli-log-v1\tseq\ttype\ttext\tstatus\terrorCode\telapsedMs", lines.get(0));
-        assertEquals(2, lines.size() - 1, "两条语句 → 两行记录: " + lines);
-        assertTrue(lines.get(1).startsWith("1\tECHO\t_echo t\\nhello\\necho off\tOK\t0\t"), lines.get(1));
-        assertTrue(lines.get(2).startsWith("2\tASSERT\t_assert 1 = 1;\tOK\t0\t"), lines.get(2));
+        assertEquals(1, logged.exitCode, "脚本里有失败断言");
+        // 日志 = 这次运行的数据输出（数据行 + 状态行），不含 stderr 的错误文本
+        assertEquals(logged.out, Files.readString(log, StandardCharsets.UTF_8),
+                "--logfile 的内容必须与 stdout 逐字节相同");
+        assertTrue(Files.readString(log).contains("hello"), Files.readString(log));
+        // 断言失败的状态行本身是 stdout 契约的一部分，因此也在数据输出里（错误另有一份走 stderr）
+        assertTrue(Files.readString(log).contains("Assert [bad] fail."), Files.readString(log));
     }
 
     @Test
-    @DisplayName("--logfile-timing=false：耗时列固定 '-'（两次运行的日志因此可逐字节比对）")
-    void noTimingMakesTheLogComparable() throws Exception {
-        Path script = tempDir.resolve("timing.sql");
-        Files.writeString(script, "_assert 1 = 1;\n");
-        Path first = tempDir.resolve("first.log");
-        Path second = tempDir.resolve("second.log");
+    @DisplayName("--logfile 与 --reference 同时给出：日志就是比对对象，一致 → 退出 0 + .suc/.rpt")
+    void logFileIsTheActualOutputForReference() throws Exception {
+        Path script = script("match.sql", "_echo t\nalpha\nbeta\necho off\n");
+        Path log = tempDir.resolve("actual.out");
+        Path reference = tempDir.resolve("match.ref");
+        Files.writeString(reference, "alpha\nbeta\n", StandardCharsets.UTF_8);
 
-        run("--execute", script.toString(), "--logfile", first.toString(), "--logfile-timing=false");
-        run("--execute", script.toString(), "--logfile", second.toString(), "--logfile-timing=false");
+        Result result = run("--execute", script.toString(),
+                "--logfile", log.toString(), "--reference", reference.toString());
 
-        assertEquals(Files.readString(first), Files.readString(second));
-        assertTrue(Files.readString(first).endsWith("\t-\n"), Files.readString(first));
+        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        assertEquals("alpha\nbeta\n", result.out);
+        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8));
+        assertTrue(Files.exists(tempDir.resolve("match.suc")), "一致时写 .suc");
+        assertFalse(Files.exists(tempDir.resolve("match.dif")), "一致时不写 .dif");
+        List<String> report = Files.readString(tempDir.resolve("match.rpt")).lines().toList();
+        assertEquals("match.sql\t" + reference + "\tOK\t2\t2\t2\t0\t-", report.get(1));
+    }
 
-        Path timed = tempDir.resolve("timed.log");
-        run("--execute", script.toString(), "--logfile", timed.toString());
-        assertTrue(Files.readString(timed).matches("(?s).*\\t[0-9]+\n"), Files.readString(timed));
+    @Test
+    @DisplayName("--logfile 与 --reference 不一致：退出 1，日志照旧写全，.dif/.rpt 产出")
+    void logFileStillWrittenWhenTheReferenceDiffers() throws Exception {
+        Path script = script("diff.sql", "_echo t\nalpha\nbeta\necho off\n");
+        Path log = tempDir.resolve("actual2.out");
+        Path reference = tempDir.resolve("diff.ref");
+        Files.writeString(reference, "alpha\ngamma\n", StandardCharsets.UTF_8);
+
+        Result result = run("--execute", script.toString(),
+                "--logfile", log.toString(), "--reference", reference.toString());
+
+        assertEquals(1, result.exitCode, "golden 不一致 ⇒ 退出 1");
+        assertEquals("alpha\nbeta\n", result.out);
+        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8));
+        assertFalse(Files.exists(tempDir.resolve("diff.suc")), "不一致时不写 .suc");
+        assertEquals("      1 alpha\r\n-     2 beta\r\n+     2 gamma\r\n",
+                Files.readString(tempDir.resolve("diff.dif"), StandardCharsets.UTF_8));
+        assertTrue(Files.readString(tempDir.resolve("diff.rpt")).contains("\tDIFF\t"));
     }
 
     @Test
     @DisplayName("--logfile 的目录不存在：stderr 报可读错误 + 退出 1，stdout 为空（脚本不跑）")
     void missingLogDirectoryIsReported() throws Exception {
-        Path script = tempDir.resolve("x.sql");
-        Files.writeString(script, "_assert 1 = 1;\n");
+        Path script = script("x.sql", "_assert 1 = 1;\n");
 
         Result result = run("--execute", script.toString(),
-                "--logfile", tempDir.resolve("no-such-dir/run.log").toString());
+                "--logfile", tempDir.resolve("no-such-dir/run.out").toString());
 
         assertEquals(1, result.exitCode);
         assertEquals("", result.out);
@@ -109,33 +143,60 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("失败的语句在日志里是 ERROR + errorCode；脚本末尾没写完的语句也算一条")
-    void failuresAreLogged() throws Exception {
-        Path script = tempDir.resolve("fail.sql");
-        Files.writeString(script, "_assert 1 = 2, bad\nselect 1\n");
-        Path log = tempDir.resolve("fail.log");
+    @DisplayName("交互式形态：--logfile 记录**当前会话**的操作结果（会话里的每一行都写进去）")
+    void logFileRecordsTheConsoleSession() throws Exception {
+        Path log = tempDir.resolve("console.out");
 
-        Result result = run("--execute", script.toString(),
-                "--logfile", log.toString(), "--logfile-timing=false");
+        Result result = run(new ScriptedLineSource(List.of("_echo t", "from-console", "echo off",
+                        "_assert 1 = 1;")),
+                "--nologo", "--logfile", log.toString());
 
-        assertEquals(1, result.exitCode);
-        List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
-        assertTrue(lines.get(1).startsWith("1\tASSERT\t_assert 1 = 2, bad\tERROR\t1\t-"), lines.get(1));
-        // 末尾没写完的语句也要留痕（type 取原文第一个词）
-        assertTrue(lines.get(2).startsWith("2\tSELECT\tselect 1\tERROR\t1\t-"), lines.get(2));
-        assertFalse(Files.readString(log).contains("Incomplete statement"), "日志只记列，不记错误文案");
+        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8),
+                "控制台形态下 --logfile 也必须是这次会话的数据输出");
+        assertTrue(Files.readString(log).contains("from-console"), Files.readString(log));
+        assertTrue(Files.readString(log).contains("Assert successful."), Files.readString(log));
     }
 
     @Test
-    @DisplayName("帮助里宣传了新参数（--logfile/--logfile-timing/--reference/--profile），且不再出现未实现字样")
+    @DisplayName("脚本失败（退出 1）时 --logfile 照旧写全这次运行的数据输出")
+    void logFileIsWrittenEvenWhenTheScriptFails() throws Exception {
+        Path script = script("fail.sql", "_echo t\nbefore-failure\necho off\n_assert 1 = 2, bad\n");
+        Path log = tempDir.resolve("failed.out");
+
+        Result result = run("--execute", script.toString(), "--logfile", log.toString());
+
+        assertEquals(1, result.exitCode);
+        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8),
+                "失败也要把数据输出写全（它就是这次运行的输出）");
+        assertTrue(Files.readString(log).contains("before-failure"), Files.readString(log));
+    }
+
+    @Test
+    @DisplayName("--logfile 的相对路径按**脚本所在目录**解析（与脚本里的相对路径同一条规则）")
+    void relativeLogFileIsResolvedAgainstTheWorkingDirectory() throws Exception {
+        Path script = script("relative.sql", "_echo t\nrelative-log\necho off\n");
+
+        // 工作目录 = 脚本所在目录；--logfile 写相对名就落在那里
+        Result result = run("--execute", script.toString(), "--logfile", "relative.out");
+
+        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        Path written = tempDir.resolve("relative.out");
+        assertEquals(result.out, Files.readString(written, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("帮助里宣传了 --logfile/--reference/--profile，且不再有 --logfile-timing")
     void helpListsNewOptions() {
         Result result = run("--help");
 
         assertEquals(0, result.exitCode);
-        for (String option : new String[] {"--logfile", "--logfile-timing", "--reference",
-                "--profile"}) {
+        for (String option : new String[] {"--logfile", "--reference", "--profile"}) {
             assertTrue(result.out.contains(option), "帮助里应有 " + option + ": " + result.out);
         }
+        assertFalse(result.out.contains("--logfile-timing"),
+                "--logfile-timing 已删除，帮助里不得再出现: " + result.out);
+        assertFalse(result.out.contains("TSV"), "语句级 TSV 日志已删除: " + result.out);
         assertFalse(result.out.contains("not implemented yet"),
                 "控制台已实现，帮助里不得再写未实现: " + result.out);
     }

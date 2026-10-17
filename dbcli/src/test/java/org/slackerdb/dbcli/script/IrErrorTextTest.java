@@ -42,14 +42,15 @@ class IrErrorTextTest {
         assertTrue(result.isFinished());
         // errorCode == 1
         assertEquals(1, result.errorCode());
-        // IR 只保留 CONNECT 的进程/会话参数
-        assertEquals(ir("name", "CONNECT", "username", "SYSDBA", "password", "Dameng123"), result.parsedObject());
-        // ★ 与下面 @Disabled 的冻结文案的差异（实跑采集）：4.11.1 下为
+        // IR 只保留 CONNECT 解析出来的参数（这条输入是"缺 @"的旧写法，本来就该报错）
+        assertEquals(ir("name", "CONNECT", "host", "SYSDBA", "service", "Dameng123:62310jdbc"),
+                result.parsedObject());
+        // ★ 与下面 @Disabled 的冻结文案的差异（实跑采集）：4.11.1 下是
         //   "line1:25  mismatched input ':' expecting <EOF> "
-        //   本仓是 ANTLR 4.13.2 运行时，同一份 .g4 下 InputMismatchException 的构造位置不同
-        //   （实测 offendingState=123 / ConnectjdbcContext），于是 "expecting" 集合由 <EOF>
-        //   变成"connect 之后可达的 token 集合"。
-        assertEquals("line1:25  mismatched input ':' expecting {<EOF>, CONNECT_AT, '?', CONNECT_SEMICOLON, 'JDBC'} ",
+        //   现语法的 connect 多了"不带 scheme"的备选，这条输入因此多消费了一段
+        //   （`SYSDBA` 当 host、`Dameng123:62310jdbc` 当 service），错误点随之后移，
+        //   expecting 集合也变成本条备选之后还能接的 token（下一条连接参数的 '?' 与行尾 ';'）。
+        assertEquals("line1:35  mismatched input ':' expecting {<EOF>, '?', CONNECT_SEMICOLON} ",
                 result.errorMsg());
     }
 

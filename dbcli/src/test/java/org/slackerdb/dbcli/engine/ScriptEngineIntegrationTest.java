@@ -25,6 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   mvn -B -pl dbcli test "-Ddbcli.it.url=jdbc:slackerdb://127.0.0.1:43175/db1"
  * </pre>
  *
+ * <p>{@code dbcli.it.url} 既可以写成驱动口径的 {@code jdbc:slackerdb://host:port/db}
+ * （{@code JdbcChannelIntegrationTest} 直接拿它去 {@code DriverManager}），
+ * 也可以写成 {@code _connect} 口径的 {@code host:port/db}；这里的脚本用的是**后者**
+ * （{@code _CONNECT} 不接受 {@code jdbc:} 前缀），两种写法在本测试里都认。</p>
+ *
  * <p>覆盖一整条真实脚本：{@code _CONNECT} → 建表 → 插入 → 查询（表格 + 状态行）→
  * {@code _ASSERT}（行数/单元格/列类型）→ {@code _COMPARE} → {@code DROP}，
  * 并且走的是**批处理入口**（{@code --execute}），因此顺带验证了 CLI → 引擎 → 驱动这条链路。</p>
@@ -35,6 +40,16 @@ class ScriptEngineIntegrationTest {
     @TempDir
     Path tempDir;
 
+    /** 驱动口径的 URL → {@code _connect} 口径的 {@code [user@]host[:port][/service]}。 */
+    private static String connectTarget(String url) {
+        String target = url;
+        int scheme = target.indexOf("://");
+        if (scheme >= 0) {
+            target = target.substring(scheme + 3);
+        }
+        return target;
+    }
+
     @Test
     @DisplayName("真实脚本：连接/建表/插入/查询/断言/比对/清理，一次跑通")
     void runsRealScript() throws Exception {
@@ -44,7 +59,7 @@ class ScriptEngineIntegrationTest {
         Files.writeString(tempDir.resolve("ref.txt"), "alpha\nbeta\n");
 
         String script = String.join("\n",
-                "_connect " + user + "@" + url,
+                "_connect " + user + "@" + connectTarget(url),
                 "drop table if exists dbcli_engine_it;",
                 "create table dbcli_engine_it(id int, name varchar(20));",
                 "insert into dbcli_engine_it values (1, 'alpha');",

@@ -4,7 +4,6 @@ import org.slackerdb.dbcli.job.JobContext;
 import org.slackerdb.dbcli.job.JobExecutor;
 import org.slackerdb.dbcli.job.JobSpec;
 import org.slackerdb.dbcli.report.ReferenceReport;
-import org.slackerdb.dbcli.report.StatementLog;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 
 import java.io.IOException;
@@ -24,8 +23,8 @@ import java.util.Map;
  *   <tr><th>自己的</th><th>共享的（必须共享）</th></tr>
  *   <tr>
  *     <td>{@link JdbcSqlExecutor}（独立连接）、{@link VariableResolver}（独立变量）、
- *         {@link StatementLog}（作业自己的 {@code logfile}）、{@link ScriptOutput}（写
- *         {@code <作业名>.out/.err}）、{@link CommandDispatcher}（独立 {@code _SSH} 会话）</td>
+ *         {@link ScriptOutput}（写 {@code <作业名>.out/.err}，并在给了 {@code logfile} 时 tee 一份给
+ *         数据输出文件）、{@link CommandDispatcher}（独立 {@code _SSH} 会话）</td>
  *     <td>{@code job.JobManager}（**同一个**：定时点/屏障因此跨父脚本与任意深度的作业都成立，
  *         作业里再起的孙作业也登记在同一个管理器上）</td>
  *   </tr>
@@ -33,8 +32,9 @@ import java.util.Map;
  *
  * <h2>选项（{@code JobSpec.options()}）</h2>
  * <p>与命令行同名选项一致：{@code logon} 先连一次库（等价于脚本第一行 {@code _connect}）、
- * {@code profile} 先跑一遍准备脚本、{@code commandmap} 加载映射文件、{@code logfile} 记作业自己的语句日志、
- * {@code reference} 把作业的 stdout 与 golden 文件比对（不一致 → 作业退出码 1）。</p>
+ * {@code profile} 先跑一遍准备脚本、{@code commandmap} 加载映射文件、
+ * {@code logfile} 把作业的数据输出（与它的 {@code .out} 相同的内容）写一份到指定文件、
+ * {@code reference} 把作业的数据输出与 golden 文件比对（不一致 → 作业退出码 1）。</p>
  *
  * <h2>可中断（协作式中止）</h2>
  * <ul>
@@ -73,21 +73,11 @@ public final class ScriptJobExecutor implements JobExecutor {
                 return fail(job, messageOf(mapFailed));
             }
         }
-        StatementLog statementLog;
-        try {
-            statementLog = options.get("logfile") == null ? StatementLog.disabled()
-                    : StatementLog.open(resolve(workingDirectory, options.get("logfile")), true);
-        } catch (IOException logFailed) {
-            return fail(job, "Cannot write the log file [" + options.get("logfile") + "]: "
-                    + logFailed.getMessage());
-        }
-
-        try (statementLog;
-             JdbcSqlExecutor sqlExecutor = new JdbcSqlExecutor();
+        try (JdbcSqlExecutor sqlExecutor = new JdbcSqlExecutor();
              ScriptOutput output = new ScriptOutput(job.output().stdout(), job.output().stderr());
              CommandDispatcher dispatcher = new CommandDispatcher(sqlExecutor, workingDirectory, job.manager());
              ScriptContext context = new ScriptContext(sqlExecutor, output, variables, workingDirectory,
-                     statementLog, dispatcher);
+                     dispatcher);
              AutoCloseable cancelStatements = job.control().onStop(sqlExecutor::cancelCurrentStatement);
              AutoCloseable cancelSsh = job.control().onStop(dispatcher::closeSshSessions)) {
             return runScript(job, context, script, workingDirectory, options);
@@ -103,62 +93,82 @@ public final class ScriptJobExecutor implements JobExecutor {
                           Map<String, String> options) {
         ScriptRunner runner = new ScriptRunner(context, job.control()::stopRequested);
 
-        String logon = options.get("logon");
-        if (logon != null) {
-            if (logon.contains("\n") || logon.contains("\r")) {
-                context.output().printError("Invalid --logon value: it must be a single line.");
-                return 1;
-            }
-            // 与命令行一致：--logon 就是一行 `_connect`（同一条分派/报错路径）
-            int connectCode = runner.runText("_connect " + logon, "<logon>", List.of());
-            if (connectCode != 0) {
-                return connectCode;
-            }
-        }
-        String profile = options.get("profile");
-        if (profile != null) {
-            Path profileFile = resolve(workingDirectory, profile);
-            if (!Files.isRegularFile(profileFile)) {
-                context.output().printError("Profile script [" + profile + "] does not exist.");
-                return 1;
-            }
-            int profileCode = runner.runFile(profileFile, List.of());
-            if (profileCode != 0) {
-                return profileCode;
-            }
-            if (context.exitRequested()) {
-                return context.finalExitCode();
-            }
-        }
-
+        // 数据输出文件：与命令行同一个语义（内容与作业 stdout 相同）。
+        // 给了 reference 时它同时是"实际输出文件"，比对的就是它。
+        // 这两件事都放在跑脚本之前：准备好再跑，且脚本没跑起来时不会留下半个文件。
         String reference = options.get("reference");
+        String logTarget = options.get("logfile");
         Path referenceFile = null;
-        Path actualOutputFile = null;
+        Path tempOutputFile = null;
         if (reference != null) {
             referenceFile = resolve(workingDirectory, reference);
             if (!Files.isRegularFile(referenceFile)) {
                 context.output().printError("Reference file [" + reference + "] does not exist.");
                 return 1;
             }
+        }
+        Path logFileTarget = logTarget == null ? null : resolve(workingDirectory, logTarget);
+        if (logFileTarget != null) {
             try {
-                actualOutputFile = Files.createTempFile(REFERENCE_TEMP_PREFIX, ".out");
-                // tee 只镜像 stdout 的数据/状态行，不改动 stdout 的任何字节（见 ScriptOutput 的类注释）
-                context.output().startTee(actualOutputFile);
-            } catch (IOException teeFailed) {
-                context.output().printError("Cannot write the reference output file: "
-                        + teeFailed.getMessage());
-                deleteQuietly(actualOutputFile);
+                context.output().startTee(logFileTarget);
+            } catch (IOException logFailed) {
+                context.output().printError("Cannot write the log file [" + logTarget + "]: "
+                        + logFailed.getMessage());
                 return 1;
             }
         }
+        if (referenceFile != null && logFileTarget == null) {
+            try {
+                tempOutputFile = Files.createTempFile(REFERENCE_TEMP_PREFIX, ".out");
+                context.output().addTee(tempOutputFile);
+            } catch (IOException teeFailed) {
+                context.output().printError("Cannot write the reference output file: "
+                        + teeFailed.getMessage());
+                deleteQuietly(tempOutputFile);
+                return 1;
+            }
+        }
+        Path actualOutputFile = referenceFile == null ? null
+                : (logFileTarget != null ? logFileTarget : tempOutputFile);
+
         try {
+            String logon = options.get("logon");
+            if (logon != null) {
+                if (logon.contains("\n") || logon.contains("\r")) {
+                    context.output().printError("Invalid --logon value: it must be a single line.");
+                    return 1;
+                }
+                // 与命令行一致：--logon 就是一行 `_connect`（同一条分派/报错路径）
+                int connectCode = runner.runText("_connect " + logon, "<logon>", List.of());
+                if (connectCode != 0) {
+                    return connectCode;
+                }
+            }
+            String profile = options.get("profile");
+            if (profile != null) {
+                Path profileFile = resolve(workingDirectory, profile);
+                if (!Files.isRegularFile(profileFile)) {
+                    context.output().printError("Profile script [" + profile + "] does not exist.");
+                    return 1;
+                }
+                int profileCode = runner.runFile(profileFile, List.of());
+                if (profileCode != 0) {
+                    return profileCode;
+                }
+                if (context.exitRequested()) {
+                    return context.finalExitCode();
+                }
+            }
+
             int code = runner.runFile(script, List.of());
             if (referenceFile != null) {
                 code = finishReference(context, script, actualOutputFile, referenceFile, code);
+            } else {
+                context.output().stopTee();
             }
             return code;
         } finally {
-            deleteQuietly(actualOutputFile);
+            deleteQuietly(tempOutputFile);
         }
     }
 

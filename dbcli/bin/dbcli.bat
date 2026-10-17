@@ -12,19 +12,17 @@ REM   distribution: <dist>\bin\dbcli.bat  -> root <dist>\    jar in jlib\
 REM   source tree:  dbcli\bin\dbcli.bat   -> root dbcli\     jar in target\
 REM So the script first moves to the "package root", then looks for the jar in jlib\ then target\.
 REM
-REM Usage: this launcher forwards every argument to dbcli. Background runs, stopping and
-REM status are dbcli subcommands:
+REM Usage: this launcher forwards every argument to dbcli. There is no start/stop/status
+REM subcommand; a background run is --daemon true plus --pidfile:
 REM
-REM   bin\dbcli.bat start  --execute soak.sql --daemon true --pidfile pid\dbcli.pid
-REM   bin\dbcli.bat status --pidfile pid\dbcli.pid
-REM   bin\dbcli.bat stop   --pidfile pid\dbcli.pid
+REM   bin\dbcli.bat --execute soak.sql --daemon true --pidfile pid\dbcli.pid
+REM   bin\dbcli.bat --execute soak.sql                      (no --daemon: foreground)
+REM
+REM The background copy writes its own pid into --pidfile; how to look at or stop that
+REM process is up to you (taskkill /PID <n>).
 REM
 REM Environment: SLACKERDB_JAVA_HOME -> JAVA_HOME -> java on PATH;
 REM DBCLI_JAVA_OPTS is passed to java as extra JVM options.
-REM
-REM   bin\dbcli.bat start  --execute soak.sql --daemon true --pidfile pid\dbcli.pid
-REM   bin\dbcli.bat status --pidfile pid\dbcli.pid
-REM   bin\dbcli.bat stop   --pidfile pid\dbcli.pid
 
 cd /D %~dp0
 cd ..

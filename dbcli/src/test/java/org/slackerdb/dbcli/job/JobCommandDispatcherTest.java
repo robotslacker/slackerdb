@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -179,21 +180,39 @@ class JobCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("定时点与 worker 注册表的文案")
-    void timerAndWorkerTexts() {
+    @DisplayName("定时点的文案：TIMER 放行后同一个点的 WAIT 立即返回")
+    void timerPointTexts() {
         assertEquals("Timer point [TP1] released.",
                 firstStatus(dispatcher.execute(ir("action", "timer", "timerPoint", "TP1"))));
         assertEquals("Timer point [TP1] released.",
                 firstStatus(dispatcher.execute(ir("action", "wait", "jobName", "TIMER:TP1"))));
-        assertTrue(manager.workers().isEmpty());
+    }
 
-        assertEquals("Worker [W1] registered.",
-                firstStatus(dispatcher.execute(ir("action", "register", "jobName", "W1"))));
-        assertEquals("Worker [W1] deregistered.",
-                firstStatus(dispatcher.execute(ir("action", "deregister", "jobName", "W1"))));
-        // 不给名字时用 WORKER
-        dispatcher.execute(ir("action", "register"));
-        assertEquals(java.util.Set.of("WORKER"), manager.workers());
+    @Test
+    @DisplayName("wait 不写 timeout：一直等，直到另一个线程放行该定时点（不是默认 300 秒）")
+    void waitWithoutTimeoutWaitsUntilReleased() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<List<CommandOutcome>> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread waiter = new Thread(() ->
+                captured.set(dispatcher.execute(ir("action", "wait", "jobName", "TIMER:GATE"))));
+        waiter.setDaemon(true);
+        waiter.start();
+        // 让它先进入等待：这里只睡一小会儿，若实现"默认超时"是 300 秒，下面的断言会拖到超时后失败
+        Thread.sleep(300L);
+        assertTrue(waiter.isAlive(), "不写 timeout 时应当一直等着，而不是立刻返回");
+        dispatcher.execute(ir("action", "timer", "timerPoint", "GATE"));
+        waiter.join(10_000L);
+        assertFalse(waiter.isAlive(), "放行之后等待线程应当已经返回");
+        assertEquals("Timer point [GATE] released.", firstStatus(captured.get()));
+    }
+
+    @Test
+    @DisplayName("已删除的 register/deregister 动作不再被认识（明确报未知动作，不静默）")
+    void removedWorkerActionsAreUnknown() {
+        assertEquals("Unknown job action [register].",
+                firstError(dispatcher.execute(ir("action", "register", "jobName", "W1"))));
+        assertEquals("Unknown job action [deregister].",
+                firstError(dispatcher.execute(ir("action", "deregister"))));
     }
 
     @Test

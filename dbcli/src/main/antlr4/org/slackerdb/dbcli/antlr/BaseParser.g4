@@ -40,21 +40,11 @@ sleep   : SLEEP SLEEP_EXPRESSION SLEEP_SEMICOLON? CRLF?;
 
 start   : START (START_EXPRESSION)+ SEMICOLON? CRLF?;
 
-// 加载映射文件 / JDBC 驱动
+// 加载映射文件（唯一的 _LOAD 形态：驱动由项目自带，没有"多驱动"可加载）
 load    :
         LOAD
-        (
-          (LOAD_MAP LOAD_EXPRESSION) |
-          (LOAD_JDBCDRIVER
-            (
-              (LOAD_JDBCCLASS LOAD_EQUAL LOAD_EXPRESSION) |
-              (LOAD_JDBCFILE LOAD_EQUAL LOAD_EXPRESSION) |
-              (LOAD_JDBCNAME LOAD_EQUAL LOAD_EXPRESSION) |
-              (LOAD_JDBCPROP LOAD_EQUAL LOAD_EXPRESSION) |
-              (LOAD_JDBCURL LOAD_EQUAL LOAD_EXPRESSION)
-            )*
-          )
-        ) LOAD_SEMICOLON? LOAD_CRLF?;
+        (LOAD_MAP LOAD_EXPRESSION)
+        LOAD_SEMICOLON? LOAD_CRLF?;
 
 // ASSERT 断言：两种外观
 //   一：_ASSERT {% 取值器 比较符 字面量 %} [, 断言名]
@@ -135,8 +125,6 @@ job      :
              (JOB_SHUTDOWN JOB_EXPRESSION) |
              (JOB_TIMER JOB_EXPRESSION) |
              (JOB_START JOB_EXPRESSION) |
-             (JOB_DEREGISTER JOB_WORKER) |
-             (JOB_REGISTER JOB_WORKER JOB_TO JOB_EXPRESSION) |
              (JOB_SET JOB_EXPRESSION (JOB_EXPRESSION JOB_EQUAL JOB_EXPRESSION)+) |
              (JOB_CREATE JOB_EXPRESSION (JOB_EXPRESSION JOB_EQUAL JOB_EXPRESSION)*)
            )

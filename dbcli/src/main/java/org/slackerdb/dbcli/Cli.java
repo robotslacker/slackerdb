@@ -12,17 +12,14 @@ import org.slackerdb.dbcli.repl.InteractiveConsole;
 import org.slackerdb.dbcli.repl.JLineLineSource;
 import org.slackerdb.dbcli.repl.LineSource;
 import org.slackerdb.dbcli.report.ReferenceReport;
-import org.slackerdb.dbcli.report.StatementLog;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
-import picocli.CommandLine.Parameters;
 import picocli.CommandLine.Spec;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
@@ -38,10 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * dbcli 顶层命令：参数解析 + **批处理入口**（{@code --execute} / stdin 管道）。
@@ -51,7 +45,7 @@ import java.util.concurrent.TimeoutException;
  * 字符集/超时/输出格式这些运行期选项走命令行参数与脚本内的 {@code _SET}，
  * 避免"配置散落在文件里"这种命令行工具不该有的行为。</p>
  *
- * <p>为什么用 picocli：需要自动 help、类型校验、可重复选项、子命令这几项能力。
+ * <p>为什么用 picocli：需要自动 help、类型校验、可重复选项这几项能力。
  * 本仓原有的 {@code AppDaemon.parse} 只支持 {@code --k v} 且"第二个位置参数直接抛异常"
  * （common/.../AppDaemon.java:112-115），无法承载 {@code dbcli --execute x.sql --var a=1} 这类形态，
  * 因此参数解析独立用 picocli；{@code AppDaemon} 负责守护进程那部分职责
@@ -59,35 +53,33 @@ import java.util.concurrent.TimeoutException;
  *
  * <h2>运行形态</h2>
  * <ul>
- *   <li>{@code dbcli}（无参数、stdin 是交互式终端）：进入 <b>JLine 交互式控制台</b>；
+ *   <li>{@code dbcli}（无参数、{@code System.console() != null}）：进入 <b>JLine 交互式控制台</b>；
  *       输入就是脚本行，逐行喂给 {@code engine.ScriptRunner}（与批处理同一条执行路径）；</li>
- *   <li>{@code dbcli --interactive}：**强制**进入交互式控制台，不看 {@code System.console()} 的判定，
- *       也**不**把 stdin 当脚本读取。于是 {@code type cmds.txt | dbcli --interactive} 能在没有 TTY 的
- *       环境（CI、IDE 控制台、mintty/Git Bash、重定向）里跑**真实**的控制台主循环
- *       （JLine 真的 {@code LineReader}，无终端时退化成 dumb 终端）；</li>
- *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon user@jdbc:…] [--logfile x.log] [--silent]}：
- *       跑完脚本退出，<b>脚本退出码就是进程退出码</b>（§3.7）；</li>
+ *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon user@host:port/db]
+ *       [--logfile x.txt] [--silent]}：跑完脚本退出，<b>脚本退出码就是进程退出码</b>（§3.7）；</li>
  *   <li>{@code dbcli --execute -}：从 stdin 读脚本（管道形态）；不带 {@code --execute} 但 stdin
  *       <b>非交互且有内容</b>时也按脚本执行（{@code type a.sql | dbcli}）；</li>
- *   <li>{@code dbcli start --execute soak.sql --daemon true --pidfile p}：把脚本放到后台跑，
- *       父进程立即返回并打印副本的 pid；{@code dbcli status|stop --pidfile p} 按 pidfile 查活/停掉
- *       （见 {@link CliDaemon}）；</li>
+ *   <li>{@code dbcli --daemon true --pidfile p --execute soak.sql}：把脚本放到后台跑，
+ *       父进程立即返回并打印副本的 pid；<b>没有子命令</b> —— 不带 {@code --daemon} 就是前台运行；</li>
  *   <li>{@code --profile} 在主脚本/控制台<b>之前</b>执行（可重复，按给定顺序），
  *       它设置的变量与打开的连接对后续可见；</li>
- *   <li>{@code --logfile} 记"每条语句一行"的执行日志（数据仍只走 stdout）；</li>
+ *   <li>{@code --logfile} 把本次运行的<b>数据输出</b>（与 stdout 相同的内容）写进文件，
+ *       交互式形态下记的就是<b>当前会话</b>的操作结果；它同时是 {@code --reference} 的
+ *       "实际输出文件"（两者一起用时比对的就是它）；</li>
  *   <li>无参数但 stdin 不是终端且没有内容时：打印用法帮助并退出 0（{@code --help} 也走这条）；</li>
  *   <li>工作目录：{@code --execute <file>} 时是该脚本所在目录（脚本里的相对路径都以它为基准），
- *       stdin 与控制台形态下是进程当前目录；{@code --pidfile} **不受**这条影响（它按进程当前目录解析）。</li>
+ *       stdin 与控制台形态下是进程当前目录；{@code --pidfile} <b>不受</b>这条影响
+ *       （它按进程当前目录解析）。</li>
  * </ul>
  *
- * <p><b>怎么判断"stdin 是交互式终端"</b>：用 {@code System.console() != null}（与既有实现一致），
- * 或用 {@code --interactive} 显式要求。已知边界：某些 Windows 终端（mintty / Git Bash）与 IDE 控制台里
- * {@code System.console()} 返回 null，这时 dbcli 会按"非交互"处理（stdin 没有内容就打印帮助）——
- * 要进控制台可在真正支持控制台的终端里跑，加 {@code --interactive} 强制进入，或用
- * {@link #setLineSource(LineSource)} 注入取行来源（测试与嵌入即走这条路）。</p>
+ * <p><b>怎么判断"stdin 是交互式终端"</b>：用 {@code System.console() != null}。已知边界：
+ * 某些 Windows 终端（mintty / Git Bash）与 IDE 控制台里 {@code System.console()} 返回 null，
+ * 这时 dbcli 会按"非交互"处理（stdin 没有内容就打印帮助）——
+ * 要在那种环境里跑控制台可以用 {@link #setLineSource(LineSource)} 注入取行来源（测试与嵌入走这条路），
+ * 或者用真实支持控制台的终端。</p>
  *
  * <p><b>版本与构建时间只从 {@code --version} 出</b>（见 {@link BuildInfo}）：横幅只打印客户端名字，
- * {@code --help} 里不出现版本信息 —— 版本串含构建时刻与 git 提交，放进每次启动都出现的横幅
+ * {@code --help} 里不出现版本信息 —— 版本串含构建时刻，放进每次启动都出现的横幅
  * 或纯用法帮助里只会变成噪音。</p>
  *
  * @see BuildInfo 版本信息的来源与打印口径（{@code --version} 是唯一入口）
@@ -100,8 +92,9 @@ import java.util.concurrent.TimeoutException;
                 + "file comparer for SlackerDB.",
         footer = {
                 "",
-                "Run without --execute and with an interactive stdin to start the console;",
-                "use --interactive to force the console when stdin is not a terminal.",
+                "Without --execute: an interactive stdin starts the console, a piped stdin is read",
+                "as a script, and neither prints this help.",
+                "With --daemon true the script runs in the background and the parent returns at once.",
                 "",
                 "Documentation:",
                 "  Inside a session, _HELP lists every command and _HELP <command> describes one.",
@@ -120,36 +113,12 @@ public class Cli implements Callable<Integer> {
     /** 轮询 stdin 的间隔（不阻塞、不起线程）。 */
     private static final long STDIN_POLL_INTERVAL_MILLIS = 20;
 
-    /** 子命令：跑脚本（可后台）。与 {@code CliDaemon.SUB_COMMAND_START} 同一个词。 */
-    private static final String START_SUB_COMMAND = "start";
-
-    /** 子命令：按 pidfile 查活。 */
-    private static final String STATUS_SUB_COMMAND = "status";
-
-    /** 子命令：按 pidfile 停掉。 */
-    private static final String STOP_SUB_COMMAND = "stop";
-
     /** 进入交互式控制台时不打印横幅（横幅走 stderr，内容只有客户端名字，见 {@code InteractiveConsole}）。 */
     @Option(
             names = "--nologo",
             description = "Do not print the startup banner when the interactive console starts."
     )
     private boolean noLogo;
-
-    /**
-     * 强制进入交互式控制台：**忽略** {@code System.console()} 的判定，也不把 stdin 当脚本读。
-     *
-     * <p>存在的理由：本机与 CI 都没有交互式 TTY，于是"控制台主循环"这条路径实际上测不到。
-     * 有了这个开关，{@code type cmds.txt | dbcli --interactive} 就能在无 TTY 的环境里真跑一遍
-     * 控制台（JLine 真的 {@code LineReader}；没有终端时 JLine 退化成 dumb 终端）。
-     * 与 {@code --execute} 互斥（一个说"跑脚本"，一个说"进控制台"），同时给出是参数错误（退出码 2）。</p>
-     */
-    @Option(
-            names = "--interactive",
-            description = "Force the interactive console even when stdin is not a terminal "
-                    + "(stdin is then read as console input, not as a script); cannot be combined with --execute."
-    )
-    private boolean interactive;
 
     /** 批处理脚本；{@code -} 表示从 stdin 读。 */
     @Option(
@@ -159,10 +128,10 @@ public class Cli implements Callable<Integer> {
     )
     private String execute;
 
-    /** 启动时连接（{@code user@jdbc:slackerdb://host:port/service}，口令形态也接受）。 */
+    /** 启动时连接（{@code user@host[:port][/service]}，口令形态也接受）。 */
     @Option(
             names = "--logon",
-            paramLabel = "<user@jdbc:slackerdb://host:port/db>",
+            paramLabel = "<user@host[:port][/service]>",
             description = "Connect before running the script (the server has no authentication yet)."
     )
     private String logon;
@@ -200,40 +169,25 @@ public class Cli implements Callable<Integer> {
     private boolean silent;
 
     /**
-     * 语句级执行日志（见 {@code report.StatementLog} 的列定义）。
+     * 把本次运行的数据输出写成文件：内容与 stdout **相同**（同一份 tee，见 {@link ScriptOutput}）。
+     *
+     * <p>它有两个用途：给人留下"这次跑了什么结果"的证据；
+     * 以及作为 {@code --reference} 的"实际输出文件"（两者同时给出时，比对的对象就是这个文件）。
+     * 交互式形态下它记的是**当前会话**的操作结果。</p>
      *
      * <p>相对路径按**工作目录**解析（与脚本里的相对路径、{@code --commandmap} 同一条规则）。</p>
      */
     @Option(
             names = "--logfile",
             paramLabel = "<file>",
-            description = "Write a statement level execution log (TSV) to <file>; stdout keeps only data."
+            description = "Write this run's data output (the same content as stdout) to <file>; "
+                    + "in the console it records the current session. Also the actual output file "
+                    + "used by --reference."
     )
     private String logFile;
 
     /**
-     * 是否在日志里记每条语句的耗时（最后一列）。
-     *
-     * <p>{@code --logfile-timing=false} 把该列固定写成 {@code -}：耗时是日志里唯一天然变化的列，
-     * 关掉之后"同一脚本两种跑法（批处理 / 控制台）的日志内容"可以逐字节比对（§7.2 第 4 条）。</p>
-     *
-     * <p>为什么用"显式取值"而不是 picocli 的 {@code negatable}/{@code --no-...} 开关：
-     * 旗标 + {@code defaultValue="true"} 在 picocli 里是 *取反* 语义
-     * （写 {@code --logfile-timing} 反而得到 false，写 {@code --no-logfile-timing} 得到 true），
-     * 与直觉相反且难以解释；显式 {@code =true|false} 没有这种歧义。</p>
-     */
-    @Option(
-            names = "--logfile-timing",
-            arity = "1",
-            paramLabel = "true|false",
-            defaultValue = "true",
-            description = "Include the per statement elapsed time (last log column); "
-                    + "use --logfile-timing=false for byte comparable logs. Default: ${DEFAULT-VALUE}."
-    )
-    private boolean logFileTiming;
-
-    /**
-     * golden 比对：{@code --execute} 结束后把这次运行真实的 stdout 与参考文件比一遍，
+     * golden 比对：脚本/控制台结束后把这次运行真实的数据输出与参考文件比一遍，
      * 并在参考文件旁边写 {@code .suc} / {@code .dif} / {@code .rpt}（见 {@link ReferenceReport}）。
      *
      * <p>与 {@code _COMPARE} 不同，这条路径**固定用严格选项**（大小写敏感、不 trim、不开 mask/skip），
@@ -242,7 +196,7 @@ public class Cli implements Callable<Integer> {
     @Option(
             names = "--reference",
             paramLabel = "<file>",
-            description = "Compare the script output with this golden file and write "
+            description = "Compare this run's data output with this golden file and write "
                     + ".suc/.dif/.rpt next to it; mismatch exits with 1."
     )
     private String reference;
@@ -261,39 +215,24 @@ public class Cli implements Callable<Integer> {
     private List<String> profiles = new ArrayList<>();
 
     /**
-     * 子命令：{@code start}（跑脚本，可后台）/ {@code stop} / {@code status}。
-     *
-     * <p>为什么不给每个子命令单独建 picocli 子命令树：三个子命令用的是**同一套选项**
-     * （{@code --execute/--logfile/--daemon/--pidfile/…}），拆成三份命令会让选项表要么重复三遍、
-     * 要么靠继承机制隐式共享 —— 两者都比"一个可选的位置参数 + 一次分派"更难读。</p>
-     */
-    @Parameters(
-            index = "0",
-            arity = "0..1",
-            paramLabel = "start|stop|status",
-            description = "Subcommand: 'start' runs the script (optionally in the background with "
-                    + "--daemon), 'status'/'stop' work on the --pidfile of a running dbcli."
-    )
-    private String subCommand;
-
-    /**
      * 转后台运行：{@code --daemon true|false}，裸写 {@code --daemon} 等价于 true。
      *
      * <p>取值判定交给 {@code AppDaemon.parseDaemonFlag}（写错直接报错，不静默当前台运行）；
-     * 只有 {@code start} 接受它，且必须与 {@code --execute <file>}/stdin 管道一起用（见 §3.3.1）。</p>
+     * 后台形态必须与 {@code --execute <file>}/stdin 管道一起用，并且必须给 {@code --pidfile}
+     * （否则那个后台进程再也找不到了）。</p>
      */
     @Option(
             names = "--daemon",
             arity = "0..1",
             fallbackValue = "true",
             paramLabel = "true|false",
-            description = "Run the script in the background (start only): true|false; a bare --daemon "
-                    + "means true. Requires --pidfile. Default: false."
+            description = "Run the script in the background: true|false; a bare --daemon means true. "
+                    + "Requires --pidfile. Default: false."
     )
     private String daemon;
 
     /**
-     * pidfile：{@code status}/{@code stop} 用它找到那个进程；{@code start} 用它报出自己的 pid。
+     * pidfile：后台副本把自己的 pid 写进去。
      *
      * <p>相对路径按**进程当前目录**解析（与 {@code --logfile} 那条"按工作目录/脚本目录"的规则不同：
      * pidfile 是控制面文件，不该随脚本位置变化）。</p>
@@ -301,8 +240,8 @@ public class Cli implements Callable<Integer> {
     @Option(
             names = "--pidfile",
             paramLabel = "<file>",
-            description = "PID file used by start/stop/status. Relative paths are resolved against the "
-                    + "process working directory."
+            description = "PID file: the background copy writes its own pid into it. Relative paths are "
+                    + "resolved against the process working directory."
     )
     private String pidFile;
 
@@ -359,15 +298,7 @@ public class Cli implements Callable<Integer> {
         PrintWriter out = spec.commandLine().getOut();
         PrintWriter err = spec.commandLine().getErr();
 
-        // ------------------------------------------------ 子命令与守护进程参数
-        // 拼错的子命令给可读错误，而不是静默退回"无参数打印帮助"（那样错在哪都看不出来）
-        if (subCommand != null && !isSubCommand(START_SUB_COMMAND)
-                && !isSubCommand(STATUS_SUB_COMMAND) && !isSubCommand(STOP_SUB_COMMAND)) {
-            err.println("Unknown subcommand [" + subCommand + "]. Supported: start, stop, status.");
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
-        }
-
+        // ------------------------------------------------------------ 守护进程参数
         AppDaemon.DaemonIntent daemonIntent;
         try {
             // 取值判定走 AppDaemon：--daemon maybe 这类**直接报错**，不静默当前台运行
@@ -377,39 +308,10 @@ public class Cli implements Callable<Integer> {
             err.flush();
             return CliDaemon.EXIT_USAGE;
         }
-        // 只有 start 允许后台。AppDaemon 的默认处置是"警告一句后当前台跑"，而 dbcli 的 status/stop
-        // 是控制面命令：静默降级会让人以为后台真起了，因此这里升级成参数错误。
-        if (daemonIntent.requested() && !isSubCommand(START_SUB_COMMAND)) {
-            err.println(CliDaemon.ONLY_START);
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
-        }
-        // 后台进程必须能被找到：没给 --pidfile 就没有 status/stop 可用
-        if (daemonIntent.requested() && (pidFile == null || pidFile.isBlank())) {
+        boolean daemonMode = daemonIntent.requested();
+        // 后台进程必须能被找到：没给 --pidfile 就无从查它的死活
+        if (daemonMode && (pidFile == null || pidFile.isBlank())) {
             err.println(CliDaemon.MISSING_PIDFILE);
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
-        }
-        boolean daemonMode = CliDaemon.requestedFor(subCommand, daemonIntent);
-
-        // stop/status 是控制面：不跑脚本，只按 pidfile 查活/停止
-        if (isSubCommand(STATUS_SUB_COMMAND) || isSubCommand(STOP_SUB_COMMAND)) {
-            if (pidFile == null || pidFile.isBlank()) {
-                // 没有 pidfile 就无从下手：先报参数错误，不要把一个 null 交给路径解析（那是 NPE）
-                err.println(CliDaemon.MISSING_PIDFILE);
-                err.flush();
-                return CliDaemon.EXIT_USAGE;
-            }
-            Path pidFilePath = resolvePidFile(pidFile);
-            return isSubCommand(STATUS_SUB_COMMAND)
-                    ? CliDaemon.status(out, err, pidFile, pidFilePath)
-                    : CliDaemon.stop(out, err, pidFile, pidFilePath);
-        }
-
-        // --interactive 与 --execute 说的是两件事（进控制台 / 跑脚本）：同时给出是参数错误，
-        // 而不是"静默挑一个"——那会让人以为自己的脚本跑了（或以为进了控制台）
-        if (interactive && execute != null) {
-            err.println("--interactive cannot be combined with --execute.");
             err.flush();
             return CliDaemon.EXIT_USAGE;
         }
@@ -420,16 +322,16 @@ public class Cli implements Callable<Integer> {
             if (stdinScript == null) {
                 return 1;
             }
-        } else if (execute == null && lineSource == null && !interactive) {
-            // --interactive 下**不探测 stdin**：管道里的字节是控制台的输入，不是脚本
+        } else if (execute == null && lineSource == null) {
             stdinScript = readStdinIfAvailable();
             if (stdinScript == null && stdinError != null) {
                 return 1;
             }
         }
 
+        // 默认行为：控制台可用（System.console() != null）就进交互式控制台；注入了取行来源（嵌入/测试）同理
         boolean consoleMode = execute == null && stdinScript == null
-                && (lineSource != null || interactive || System.console() != null);
+                && (lineSource != null || System.console() != null);
         if (daemonMode && execute == null && stdinScript == null) {
             // --daemon 只允许配合脚本执行：控制台（stdin 是终端）与"没有输入"都不行 ——
             // 后台跑一个没人看的控制台没有意义，而且它的输出去向也说不清
@@ -460,24 +362,26 @@ public class Cli implements Callable<Integer> {
                 return daemonExitCode;
             }
             // 返回 null = 开发模式（不是从 jar 启动）：脱离不了当前进程，继续**前台**跑，
-            // --pidfile 照旧会写，这样"起不来后台"时使用者仍然拿得到 status/stop
+            // --pidfile 照旧会写，这样"起不来后台"时使用者仍然拿得到那个 pid
         }
 
         // 工作目录 = 脚本所在目录（脚本里的相对路径都以它为准）；stdin 与控制台用进程当前目录
         Path workingDirectory = scriptFile == null || scriptFile.getParent() == null
                 ? Path.of("").toAbsolutePath() : scriptFile.getParent();
 
-        // --reference：先确认参考文件在（早失败），再准备 stdout 的 tee 文件
+        // --reference：先确认参考文件在（早失败）；--logfile 就是"实际输出文件"，两者一起用时复用它
         Path referenceFile = reference == null ? null : resolve(workingDirectory, reference);
-        Path actualOutputFile = null;
-        if (referenceFile != null) {
-            if (!Files.isRegularFile(referenceFile)) {
-                err.println("Reference file [" + reference + "] does not exist.");
-                err.flush();
-                return 1;
-            }
+        if (referenceFile != null && !Files.isRegularFile(referenceFile)) {
+            err.println("Reference file [" + reference + "] does not exist.");
+            err.flush();
+            return 1;
+        }
+        Path logFileTarget = logFile == null ? null : resolve(workingDirectory, logFile);
+        Path tempOutputFile = null;
+        if (referenceFile != null && logFileTarget == null) {
+            // 没有 --logfile 时，比对对象是一次运行的临时文件（收尾时删掉）
             try {
-                actualOutputFile = Files.createTempFile("dbcli-reference-", ".out");
+                tempOutputFile = Files.createTempFile("dbcli-reference-", ".out");
             } catch (IOException tempFailed) {
                 err.println("Cannot create the temporary output file for --reference: "
                         + messageOf(tempFailed));
@@ -485,6 +389,7 @@ public class Cli implements Callable<Integer> {
                 return 1;
             }
         }
+        Path actualOutputFile = logFileTarget != null && referenceFile != null ? logFileTarget : tempOutputFile;
 
         VariableResolver resolver = new VariableResolver(variableTable);
         if (commandMap != null) {
@@ -499,18 +404,7 @@ public class Cli implements Callable<Integer> {
             }
         }
 
-        StatementLog statementLog;
-        try {
-            statementLog = logFile == null
-                    ? StatementLog.disabled()
-                    : StatementLog.open(resolveLogFile(workingDirectory), logFileTiming);
-        } catch (IOException logFailed) {
-            err.println("Cannot write the log file [" + logFile + "]: " + logFailed.getMessage());
-            err.flush();
-            return 1;
-        }
-
-        // --pidfile：真正在跑脚本的进程把自己的 pid 写进去（后台副本就是靠这一步被 status/stop 找到）。
+        // --pidfile：真正在跑脚本的进程把自己的 pid 写进去（后台副本就是靠这一步被使用者找到）。
         // 放在这里而不是更早：前面的每一处早退都是"这次运行没跑起来"，那时不该留下一个 pidfile。
         PidFile pidFileHolder = null;
         if (pidFile != null && !pidFile.isBlank()) {
@@ -524,18 +418,25 @@ public class Cli implements Callable<Integer> {
             }
         }
 
-        // 日志也作为资源列出：即使后面的执行层/上下文构造失败，也不会漏关文件（StatementLog.close 幂等）
-        try (statementLog;
-             SqlExecutor executor = new JdbcSqlExecutor();
+        try (SqlExecutor executor = new JdbcSqlExecutor();
              ScriptOutput scriptOutput = new ScriptOutput(out, err, silent);
-             ScriptContext context = new ScriptContext(executor, scriptOutput,
-                     resolver, workingDirectory, statementLog)) {
-            if (actualOutputFile != null) {
-                // tee 只镜像 stdout 的数据/状态行，不改动 stdout 的任何字节（见 ScriptOutput 的类注释）
+             ScriptContext context = new ScriptContext(executor, scriptOutput, resolver, workingDirectory)) {
+            // --logfile：把这次运行的数据输出写进文件（与 --reference 用的是同一条 tee 路径）
+            if (logFileTarget != null) {
                 try {
-                    scriptOutput.startTee(actualOutputFile);
+                    scriptOutput.startTee(logFileTarget);
+                } catch (IOException logFailed) {
+                    err.println("Cannot write the log file [" + logFile + "]: " + messageOf(logFailed));
+                    err.flush();
+                    return 1;
+                }
+            }
+            // --reference 且没有 --logfile：再挂一个 tee 目标（同样是"这次运行的 stdout 字节"）
+            if (tempOutputFile != null) {
+                try {
+                    scriptOutput.addTee(tempOutputFile);
                 } catch (IOException teeFailed) {
-                    err.println("Cannot write the reference output file [" + actualOutputFile + "]: "
+                    err.println("Cannot write the reference output file [" + tempOutputFile + "]: "
                             + messageOf(teeFailed));
                     err.flush();
                     return 1;
@@ -578,14 +479,11 @@ public class Cli implements Callable<Integer> {
             return finish(runCode, scriptOutput, scriptName, actualOutputFile, referenceFile, err);
         } finally {
             // --reference 的中间文件是本次运行的临时产物：无论走哪条返回路径都不留垃圾
-            if (actualOutputFile != null) {
-                try {
-                    Files.deleteIfExists(actualOutputFile);
-                } catch (IOException ignored) {
-                    // 临时目录里的文件删不掉不影响结论（下次系统清理）
-                }
+            // （--logfile 是用户要的文件，绝不删）
+            if (tempOutputFile != null) {
+                deleteQuietly(tempOutputFile);
             }
-            // pidfile 同理：正常/异常退出都尽力清理（被强杀时没机会走到这里，由 stop 负责删）
+            // pidfile 同理：正常/异常退出都尽力清理（被强杀时没机会走到这里，由使用者自行处理）
             if (pidFileHolder != null) {
                 pidFileHolder.deleteQuietly();
             }
@@ -597,10 +495,10 @@ public class Cli implements Callable<Integer> {
     }
 
     /**
-     * {@code dbcli start … --daemon true --pidfile p}：拉起后台副本并等它把 pidfile 写出来。
+     * {@code dbcli … --daemon true --pidfile p}：拉起后台副本并等它把 pidfile 写出来。
      *
      * <p>父进程在这里**立即返回**（脚本在副本里跑）：打印的 pid 取自副本自己写的 pidfile，
-     * 而不是 {@code cmd start}/{@code nohup} 那个中间 shell 的 pid（拿错 pid 会误导 stop）。</p>
+     * 而不是 {@code cmd start}/{@code nohup} 那个中间 shell 的 pid。</p>
      *
      * @param stdinScript stdin 管道形态下的脚本文本（null 表示脚本来自 {@code --execute <file>}）
      * @return 已拉起 → 0；开发模式（不是从 jar 启动，无法脱离当前进程）→ null 表示"当前台继续跑"
@@ -608,7 +506,7 @@ public class Cli implements Callable<Integer> {
     private Integer startDaemon(String stdinScript, PrintWriter out, PrintWriter err) {
         AppDaemon.ParsedArguments parsed;
         try {
-            // 保留选项的**原始顺序**：后台副本的命令行就是"用户写的这一份 + --daemon false + start"，
+            // 保留选项的**原始顺序**：后台副本的命令行就是"用户写的这一份 + --daemon false"，
             // 不另拼一套（拼两套必然有一天不一致）
             parsed = AppDaemon.parse(spec.commandLine().getParseResult().originalArgs()
                     .toArray(new String[0]));
@@ -703,24 +601,20 @@ public class Cli implements Callable<Integer> {
         return resolve(Path.of("").toAbsolutePath(), pidFile);
     }
 
-    /** 当前子命令是否是给定的那个（{@code null} 表示"没有子命令"，此时一律 false）。 */
-    private boolean isSubCommand(String expected) {
-        return subCommand != null && expected.equalsIgnoreCase(subCommand);
-    }
-
     /**
-     * 收尾：先把 stdout 的字节落盘，必要时做 {@code --reference} 的 golden 比对，再定最终退出码。
+     * 收尾：先把 stdout 的字节落盘（{@code --logfile} 的 tee 因此总是完整的），
+     * 必要时做 {@code --reference} 的 golden 比对，再定最终退出码。
      *
      * <p>退出码规则（§3.7 + {@code --reference} 的约定）：脚本自己的退出码优先；脚本退出码为 0
      * 而 golden 比对不一致时给 **1**（与 {@code _COMPARE} 失败一致）；两种情况的 stdout 都不受影响。</p>
      */
     private int finish(int runCode, ScriptOutput scriptOutput, String scriptName,
                        Path actualOutputFile, Path referenceFile, PrintWriter err) {
+        // tee 是行缓冲并逐行 flush 的，但收尾前显式停掉，保证文件内容就是"这次运行的全部数据输出"
+        scriptOutput.stopTee();
         if (referenceFile == null) {
             return runCode;
         }
-        // tee 是行缓冲并逐行 flush 的，但收尾前显式停掉，保证比对读到的就是"这次运行的全部 stdout"
-        scriptOutput.stopTee();
         try {
             ReferenceReport.Comparison comparison =
                     new ReferenceReport(scriptName, actualOutputFile, referenceFile).write();
@@ -741,7 +635,6 @@ public class Cli implements Callable<Integer> {
         Path file = Path.of(path);
         return file.isAbsolute() ? file.normalize() : workingDirectory.resolve(file).normalize();
     }
-
 
     /**
      * 进入交互式控制台。
@@ -787,11 +680,6 @@ public class Cli implements Callable<Integer> {
         return 0;
     }
 
-    /** {@code --logfile} 的相对路径基准是工作目录（与脚本、{@code --commandmap} 同一条规则）。 */
-    private Path resolveLogFile(Path workingDirectory) {
-        return resolve(workingDirectory, logFile);
-    }
-
     /** {@code --var NAME=VALUE}（可重复）→ 变量表；格式不对给 picocli 的参数错误（stderr + 退出 2）。 */
     private Map<String, String> parseVariables() {
         Map<String, String> table = new LinkedHashMap<>();
@@ -809,21 +697,20 @@ public class Cli implements Callable<Integer> {
     /**
      * 非交互 stdin 且**已经有内容**时按脚本执行（{@code type a.sql | dbcli}）。
      *
-     * <p>为什么要用"守护线程 + 超时"来探测，而不是直接读或查 {@code available()}：</p>
+     * <p>为什么要用"轮询 + 超时"来探测，而不是直接读或查 {@code available()}：</p>
      * <ul>
      *   <li>直接读会在交互终端上**挂住**，而"无参数时打印用法帮助"是既有行为（{@code CliSmokeTest} 锁着）；</li>
      *   <li>{@code available()} 在 Windows 的控制台/某些管道句柄上实测要**数秒**才返回
      *       （本机 surefire 下 8.7 秒），会让"跑个帮助"变成等好几秒；</li>
-     *   <li>因此在守护线程上读**第一个字节**：立刻拿到数据 → 继续读完（管道形态）；
-     *       读到 EOF（如 {@code < NUL}）→ 视为没有脚本；超时 → 也视为没有脚本。
-     *       探测线程是守护线程，真挂住了也不会拖住进程退出。</li>
+     *   <li>因此在有限窗口内轮询 {@code available()}：有数据就继续读完（管道形态）；
+     *       没有数据/超时 → 视为没有脚本。既不阻塞也不留线程。</li>
      * </ul>
      *
      * @return 脚本文本；"没有脚本"返回 null（并保持 {@link #stdinError} 为 null）
      */
     private String readStdinIfAvailable() {
         if (System.console() != null) {
-            // 交互式终端：不把键盘输入当脚本（无参数时应该打印帮助）
+            // 交互式终端：不把键盘输入当脚本（无参数时应该进控制台）
             return null;
         }
         if (!stdinHasData()) {

@@ -70,6 +70,31 @@ class LatchRendezvousTest {
     }
 
     @Test
+    @DisplayName("NO_TIMEOUT：一直等到放行为止（不会自己超时返回 false）")
+    void noTimeoutWaitsUntilReleased() throws Exception {
+        try (LatchRendezvous rendezvous = new LatchRendezvous()) {
+            Thread waiter = new Thread(() -> {
+                try {
+                    assertTrue(rendezvous.await("gate", RendezvousBackend.NO_TIMEOUT),
+                            "没有时限的等待只能在放行之后返回 true");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "latch-test-unlimited-waiter");
+            waiter.setDaemon(true);
+            waiter.start();
+
+            Thread.sleep(200L);
+            assertTrue(waiter.isAlive(), "没有时限时不该自己返回");
+            rendezvous.release("gate");
+            waiter.join(10_000L);
+            assertFalse(waiter.isAlive(), "放行之后等待方必须已经返回");
+            // 放行是幂等且"记住"的：后来的等待立即通过
+            assertTrue(rendezvous.await("gate", RendezvousBackend.NO_TIMEOUT));
+        }
+    }
+
+    @Test
     @DisplayName("规范化就是 toUpperCase(Locale.ROOT)（与跨进程后端同一份实现）")
     void normalizationIsSharedWithTheOtherBackend() {
         assertEquals("GO", RendezvousBackend.normalizePoint("go"));

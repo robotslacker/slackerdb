@@ -6,9 +6,7 @@ import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.compare.CompareReporter;
 import org.slackerdb.dbcli.job.ProcessTree;
-import org.slackerdb.dbcli.report.StatementLog;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
-import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -46,11 +44,11 @@ import java.util.regex.Pattern;
  * <p>空行与以 {@code --}/{@code #} 开头的行在**缓冲为空**时被跳过（注释只在语句之外生效，
  * 语句内部的行原样喂给分析器）。</p>
  *
- * <h2>{@code --logfile}：语句级执行日志</h2>
- * <p>每条语句（含分析失败、未知命令、脚本末尾没写完的那条）都在 {@link #executeStatement} 与
- * {@link #execute} 这两处**唯一**的记录点上写一行 {@link org.slackerdb.dbcli.report.StatementLog}；
- * 序号在日志内部递增，因此批处理与控制台跑同一脚本得到同样的日志内容（耗时列可关，见
- * {@code --no-logfile-timing}）。日志是旁路产物：写不进去不改变脚本结果与退出码。</p>
+ * <h2>输出（{@code --logfile} / {@code --reference}）</h2>
+ * <p>本类**不**自己写任何旁路文件：所有数据/状态行都走 {@link ScriptOutput}，
+ * 命令行层在那里挂 tee（{@code --logfile} = 把与 stdout 相同的内容写进文件；
+ * {@code --reference} = 拿这份字节做 golden 比对）。因此"跑一次脚本得几份文件"这件事
+ * 只有一处实现，控制台与批处理也天然一致。</p>
  *
  * <h2>错误、{@code _WHENEVER} 与退出码（§3.7）</h2>
  * <ul>
@@ -87,9 +85,6 @@ public final class ScriptRunner {
 
     /** 分析器错误文案里的行号前缀（{@code line12:3  msg }），用于把行号还原成脚本里的绝对行。 */
     private static final Pattern LINE_PREFIX = Pattern.compile("^line(\\d+):");
-
-    /** 没有测量耗时（分析阶段就失败、或脚本末尾没写完）时 {@code elapsedMs} 列的取值。 */
-    private static final long NO_TIMING = -1L;
 
     /** {@code _SPOOL OFF} 里的 {@code off}：按用户本意当"停 spool"。 */
     private static final String STOP_SPOOL_WORD = "off";
@@ -180,7 +175,7 @@ public final class ScriptRunner {
     // ---------------------------------------------------------------- 语句累积/分派
 
     /**
-     * 把一段候选文本当作**一条**语句处理：变量替换 → 分析 → 执行（或报错），并写执行日志。
+     * 把一段候选文本当作**一条**语句处理：变量替换 → 分析 → 执行（或报错）。
      *
      * <p>这是"语句 → 结果"的唯一入口，也是 {@link ScriptSession} 判断"前缀是否可消费"的判据。</p>
      *
@@ -197,7 +192,6 @@ public final class ScriptRunner {
             resolved = context.variables().resolve(rawCandidate);
         } catch (VariableExpressionException variableError) {
             // 替换目标非法（含表达式/函数调用）：该语句不执行，按错误语句处理
-            logStatement(typeOf(rawCandidate, null), rawCandidate, false, 1, NO_TIMING);
             reportError(variableError.getMessage());
             return true;
         }
@@ -208,16 +202,14 @@ public final class ScriptRunner {
         }
         Map<String, Object> ir = result.parsedObject();
         if (ir == null) {
-            logStatement(typeOf(resolved, null), resolved, false, errorCodeOf(result.errorCode()), NO_TIMING);
             reportUnparsable(resolved, result.errorMsg(), startLine);
             return true;
         }
         if (result.errorCode() != 0 && !isStopSpoolQuirk(ir)) {
-            logStatement(typeOf(resolved, ir), resolved, false, result.errorCode(), NO_TIMING);
             reportError(absoluteLineMessage(result.errorMsg(), startLine));
             return true;
         }
-        execute(ir, resolved);
+        execute(ir);
         return true;
     }
 
@@ -241,9 +233,8 @@ public final class ScriptRunner {
         reportError(absoluteLineMessage(errorMsg, bufferStartLine));
     }
 
-    /** 输入结束时缓冲里还有没写完的语句：如实报错，并在执行日志里留一条 ERROR。 */
+    /** 输入结束时缓冲里还有没写完的语句：如实报错。 */
     void reportIncomplete(String raw, int bufferStartLine) {
-        logStatement(typeOf(raw, null), raw, false, 1, NO_TIMING);
         String errorMsg;
         try {
             errorMsg = SqlAnalyzer.analyze(context.variables().resolve(raw)).errorMsg();
@@ -258,14 +249,10 @@ public final class ScriptRunner {
     }
 
     /**
-     * 按 IR 的 {@code name} 分派（SQL 语句 → 执行层；命令 → 本引擎或既有分派器），并写执行日志。
-     *
-     * @param commandText 实际执行的命令原文（日志的 {@code text} 列；变量已替换）
+     * 按 IR 的 {@code name} 分派（SQL 语句 → 执行层；命令 → 本引擎或既有分派器）。
      */
-    private void execute(Map<String, Object> ir, String commandText) {
+    private void execute(Map<String, Object> ir) {
         String name = ir.get("name") == null ? "" : String.valueOf(ir.get("name")).toUpperCase(Locale.ROOT);
-        long startedAt = System.nanoTime();
-        int errorsBefore = context.errorCount();
         if (SQL_STATEMENTS.contains(name)) {
             executeSql(ir);
         } else if (CommandDispatcher.supports(name)) {
@@ -287,39 +274,6 @@ public final class ScriptRunner {
                 default -> reportError("Unknown command [" + name + "]. Run _HELP for the command list.");
             }
         }
-        long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
-        // 状态判据是"错误计数有没有涨"：这一条同时覆盖 SQL 失败、断言失败、_COMPARE 失败与分派器错误
-        logStatement(typeOf(commandText, ir), commandText,
-                context.errorCount() == errorsBefore, 1, elapsedMillis);
-    }
-
-    // ------------------------------------------------------------------ 执行日志
-
-    /**
-     * 记一条语句到 {@code --logfile}。
-     *
-     * @param ok         成功（{@code errorCode} 列写 0）或失败（写传入的 {@code errorCode}）
-     * @param errorCode  失败时的错误码：分析器给的 1/-1，或引擎侧的 1
-     */
-    private void logStatement(String type, String text, boolean ok, int errorCode, long elapsedMillis) {
-        context.statementLog().record(type, text,
-                ok ? StatementLog.OK : StatementLog.ERROR,
-                ok ? 0 : errorCodeOf(errorCode),
-                elapsedMillis);
-    }
-
-    /** 失败记录的错误码：0 收敛成 1（不出现"错误码 0 的错误"）；分析器的 -1 原样保留。 */
-    private static int errorCodeOf(int errorCode) {
-        return errorCode == 0 ? 1 : errorCode;
-    }
-
-    /** 日志的 {@code type} 列：有 IR 用 IR 的 {@code name}，否则取原文第一个词的大写形式。 */
-    private static String typeOf(String text, Map<String, Object> ir) {
-        if (ir != null && ir.get("name") != null) {
-            return String.valueOf(ir.get("name")).toUpperCase(Locale.ROOT);
-        }
-        String firstWord = firstWord(text);
-        return firstWord == null ? "-" : firstWord.toUpperCase(Locale.ROOT);
     }
 
     // ------------------------------------------------------------------- SQL 语句
@@ -698,7 +652,6 @@ public final class ScriptRunner {
         String option = ir.get("option") == null ? "" : String.valueOf(ir.get("option")).toUpperCase(Locale.ROOT);
         switch (option) {
             case "MAP" -> loadMap(ir);
-            case "JDBCDRIVER" -> loadJdbcDriver(ir);
             default -> reportError("Unsupported load option [" + ir.get("option") + "].");
         }
     }
@@ -716,31 +669,6 @@ public final class ScriptRunner {
         } catch (VariableExpressionException mapFailed) {
             reportError(mapFailed.getMessage());
         }
-    }
-
-    /**
-     * {@code _LOAD JDBCDRIVER}：**只支持项目自带的 SlackerDB 驱动**。
-     *
-     * <p>本命令因此不做任何动态加驱动的事：认得出自带驱动就报"已加载"，其它一律给明确错误。</p>
-     */
-    private void loadJdbcDriver(Map<String, Object> ir) {
-        String driverClass = unquote(ir.get("driverClass") == null ? null : String.valueOf(ir.get("driverClass")));
-        boolean hasOtherKeys = ir.get("driverFile") != null || ir.get("driverURL") != null
-                || ir.get("driverName") != null || ir.get("driverProps") != null;
-        if (driverClass == null || driverClass.isBlank()) {
-            if (!hasOtherKeys) {
-                context.output().printStatus("Driver [" + JdbcSqlExecutor.BUNDLED_DRIVER_CLASS + "] loaded.");
-            } else {
-                reportError("LOAD JDBCDRIVER requires CLASS=<driver class>.");
-            }
-            return;
-        }
-        if (JdbcSqlExecutor.BUNDLED_DRIVER_CLASS.equalsIgnoreCase(driverClass)) {
-            context.output().printStatus("Driver [" + JdbcSqlExecutor.BUNDLED_DRIVER_CLASS + "] loaded.");
-            return;
-        }
-        reportError("Unsupported JDBC driver [" + driverClass
-                + "]: dbcli only supports the bundled SlackerDB driver.");
     }
 
     // ------------------------------------------------------------------ USE / HELP
@@ -826,18 +754,6 @@ public final class ScriptRunner {
         return end == 0 ? null : stripped.substring(0, end);
     }
 
-    private static String unquote(String value) {
-        if (value == null || value.length() < 2) {
-            return value;
-        }
-        char first = value.charAt(0);
-        char last = value.charAt(value.length() - 1);
-        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
-            return value.substring(1, value.length() - 1);
-        }
-        return value;
-    }
-
     private static String messageOf(Throwable failure) {
         String message = failure.getMessage();
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
@@ -852,14 +768,14 @@ public final class ScriptRunner {
             "                               several statements may share one line: 'select 1; select 2;'",
             "  _ASSERT <l> <op> <r> [, n]   evaluate an assertion against the last SQL result",
             "  _COMPARE <work> <ref>        compare two files (see _HELP COMPARE)",
-            "  _CONNECT <url> | /mem        open a connection (jdbc:slackerdb://host:port/service)",
+            "  _CONNECT <host>[:port][/service][?...]   open a connection (no jdbc: prefix)",
             "  _DISCONNECT                  close the current connection",
             "  _ECHO ... echo off           echo the following lines as data",
             "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
             "  _HELP [topic]                this list, or details for one command",
             "  _HOST <command>              run a local command, stdout/stderr line by line",
             "  _JOB ...                     concurrent jobs (see _HELP JOB)",
-            "  _LOAD MAP <file>             load map rules; _LOAD JDBCDRIVER CLASS=... loads the bundled driver",
+            "  _LOAD MAP <file>             load map rules",
             "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
             "  _SET @name <value>           set a script variable",
             "  _SET FEEDBACK ON|OFF         print (or not) the 'N rows selected.' status line",
@@ -888,9 +804,10 @@ public final class ScriptRunner {
                 "_COMPARE SET|RESET|SKIPLINE|NOSKIPLINE|MASKLINE|NOMASKLINE ...",
                 "  a difference is reported as 'Compare failed.' and makes the script exit code 1."));
         topics.put("CONNECT", List.of(
-                "_CONNECT jdbc:slackerdb://host:port/service[?...]",
-                "_CONNECT user/pass@jdbc:slackerdb://host:port/service",
-                "_CONNECT /mem                (in-memory database; Linux/macOS only)"));
+                "_CONNECT <host>[:<port>][/<service>][?k=v&k2=v2]",
+                "_CONNECT <user>@<host>[:<port>][/<service>]",
+                "_CONNECT <user>/<password>@<host>[:<port>][/<service>]",
+                "  no jdbc:slackerdb: prefix: write host[:port][/service] instead."));
         topics.put("ECHO", List.of(
                 "_ECHO <title>",
                 "  <lines to echo>",
@@ -917,9 +834,7 @@ public final class ScriptRunner {
                 "  any depth can wait for each other at timer points:",
                 "  _JOB WAIT TIMER:<point> in the job, _JOB TIMER <point> in the parent."));
         topics.put("LOAD", List.of(
-                "_LOAD MAP <file>              load '#.<regex>:' … '#.' map rules",
-                "_LOAD JDBCDRIVER CLASS=<class>  only " + JdbcSqlExecutor.BUNDLED_DRIVER_CLASS
-                        + " is supported."));
+                "_LOAD MAP <file>              load '#.<regex>:' … '#.' map rules"));
         topics.put("SESSION", List.of(
                 "_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
                 "  names are references to sessions: SAVE attaches a name, RESTORE switches to it,",
@@ -943,9 +858,6 @@ public final class ScriptRunner {
                 "_WHENEVER ERROR CONTINUE     keep going after an error (default)",
                 "_WHENEVER ERROR EXIT <n>     stop right away with exit code <n>",
                 "  without an explicit exit, a script that had errors exits with 1."));
-        topics.put("JDBCDRIVER", List.of(
-                "_LOAD JDBCDRIVER CLASS=" + JdbcSqlExecutor.BUNDLED_DRIVER_CLASS,
-                "  dbcli only supports the bundled SlackerDB driver."));
         return Map.copyOf(topics);
     }
 }

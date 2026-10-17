@@ -1,6 +1,5 @@
 package org.slackerdb.dbcli.sql;
 
-import org.slackerdb.common.utils.OSUtil;
 import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
 
@@ -21,18 +20,18 @@ import java.util.Map;
  *
  * <h2>IR → JDBC URL（本类唯一的"拼串"逻辑，已单测）</h2>
  * <pre>
- *   _CONNECT jdbc:slackerdb://host:port/service   →  {driverSchema=slackerdb, host, port, service}
- *   _CONNECT user/pass@jdbc:slackerdb://host/service → 多了 {username, password}
- *   _CONNECT /mem                                 →  {localService=mem} → jdbc:slackerdb:///mem（UDS）
- *   …?k=v&amp;k2=v2                                     →  {parameters=[{parameterName,parameterValue}…]}
+ *   _CONNECT host:port/service            →  {host, port, service}
+ *   _CONNECT user@host/service            → 多一个 {username}
+ *   _CONNECT user/pass@host:port/service  → 再加一个 {password}
+ *   …?k=v&amp;k2=v2                            →  {parameters=[{parameterName,parameterValue}…]}
  * </pre>
  * <ul>
  *   <li>有 {@code host} 时拼 {@code jdbc:slackerdb://<host>:<port>/<service>}；{@code port} 缺失时
  *       不写端口（交给驱动/服务端默认值），{@code service} 缺失时 URL 以 {@code /} 结尾；</li>
- *   <li>{@code localService=mem} 拼 {@code jdbc:slackerdb:///mem}（UDS，仅 Linux/macOS）；</li>
- *   <li>其余情况（没有 host 也没有 local service）给出可读错误；</li>
- *   <li>{@code driverSchema} 必须是 {@code slackerdb}：自带驱动只认 {@code jdbc:slackerdb:} 前缀，
- *       别的 schema 直接报错而不是"连不上"；</li>
+ *   <li>其余情况（没有 host）给出可读错误；</li>
+ *   <li><b>不接受任何 {@code jdbc:} 前缀</b>：脚本里写 {@code jdbc:slackerdb://…} 会被明确拒绝
+ *       （见 {@link #buildUrl}），并且连别的 schema 也一并拒绝 ——
+ *       {@code _connect} 的写法就是 {@code <host>[:<port>][/<service>]}；</li>
  *   <li>{@code parameters} 原样接成 URL 查询参数（不做百分号转义，与脚本里写的字面量一致）。</li>
  * </ul>
  *
@@ -354,39 +353,34 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /**
      * 按 IR 拼 JDBC URL（包可见，便于直接单测：这是"连不上时到底连的是什么"的唯一依据）。
      *
+     * <p><b>为什么不接受 {@code jdbc:} 前缀</b>：脚本里的 {@code _connect} 应当只表达
+     * "连到哪台机器上的哪个服务"（{@code <host>[:<port>][/<service>]}），
+     * 而驱动名/schema 是客户端自己的实现细节（项目只带一个驱动）。
+     * 因此带 {@code jdbc:slackerdb:} 的写法被**明确拒绝**并给出可读的改法，
+     * 别的 schema 同样拒绝 —— 而不是把它当成"另一个数据库"去连。</p>
+     *
      * @throws SqlExecutorException 拼不出可读 URL 时（消息直接给用户看）
      */
     static String buildUrl(Map<String, Object> ir) {
         String schema = text(ir.get("driverSchema"));
-        if (schema != null && !schema.isBlank() && !SUPPORTED_SCHEMA.equalsIgnoreCase(schema)) {
+        if (schema != null && !schema.isBlank()) {
+            if (SUPPORTED_SCHEMA.equalsIgnoreCase(schema)) {
+                throw new SqlExecutorException("Do not use the jdbc:slackerdb: prefix in _connect; "
+                        + "write <host>[:<port>][/<service>].");
+            }
             throw new SqlExecutorException("Unsupported JDBC driver schema [" + schema
-                    + "]: dbcli only speaks [jdbc:slackerdb:].");
+                    + "]: _connect takes no jdbc: prefix; write <host>[:<port>][/<service>].");
         }
-        String url;
-        String localService = text(ir.get("localService"));
-        if (localService != null && !localService.isBlank()) {
-            if (!"mem".equalsIgnoreCase(localService)) {
-                throw new SqlExecutorException("Unsupported local service [" + localService
-                        + "]: only [mem] is supported.");
-            }
-            if (OSUtil.isWindows()) {
-                throw new SqlExecutorException("Local service [mem] needs Unix domain sockets, "
-                        + "which Windows does not provide; connect over TCP instead "
-                        + "(jdbc:slackerdb://host:port/service).");
-            }
-            url = "jdbc:slackerdb:///mem";
-        } else {
-            String host = text(ir.get("host"));
-            if (host == null || host.isBlank()) {
-                throw new SqlExecutorException("Cannot build a JDBC URL: _CONNECT needs a host "
-                        + "(jdbc:slackerdb://host:port/service) or a local service (_CONNECT /mem).");
-            }
-            String port = text(ir.get("port"));
-            String service = text(ir.get("service"));
-            url = "jdbc:slackerdb://" + host
-                    + (port == null || port.isBlank() ? "" : ":" + port)
-                    + "/" + (service == null ? "" : service);
+        String host = text(ir.get("host"));
+        if (host == null || host.isBlank()) {
+            throw new SqlExecutorException("Cannot build a JDBC URL: _connect needs a host "
+                    + "(write <host>[:<port>][/<service>]).");
         }
+        String port = text(ir.get("port"));
+        String service = text(ir.get("service"));
+        String url = "jdbc:slackerdb://" + host
+                + (port == null || port.isBlank() ? "" : ":" + port)
+                + "/" + (service == null ? "" : service);
         String parameters = queryParameters(ir);
         return parameters.isEmpty() ? url : url + "?" + parameters;
     }

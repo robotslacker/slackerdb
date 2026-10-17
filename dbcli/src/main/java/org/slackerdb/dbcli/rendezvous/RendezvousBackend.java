@@ -13,8 +13,9 @@ package org.slackerdb.dbcli.rendezvous;
  * <ol>
  *   <li>{@link #release(String)} <b>原子且幂等</b>：放行一次与放行多次等价，且一旦放行，
  *       之后（包括后来才到达的）等待都立即通过；</li>
- *   <li>{@link #await(String, long)} <b>必须有超时</b>，且<b>超时是正常结果</b>（返回 {@code false}），
- *       不是异常——它只表示"这次没等到"，不代表作业出了问题；</li>
+ *   <li>{@link #await(String, long)} <b>超时是正常结果</b>（返回 {@code false}），不是异常——
+ *       它只表示"这次没等到"，不代表作业出了问题；脚本不写 {@code timeout=} 时用
+ *       {@link #NO_TIMEOUT}，表示<b>一直等到放行为止</b>；</li>
  *   <li>{@link #arrive(String, String)} 只记录"谁到了"，<b>不</b>放行、也<b>不</b>清除已放行状态
  *       （父脚本先放行、作业后到达时，作业必须直接通过）。</li>
  * </ol>
@@ -26,6 +27,13 @@ package org.slackerdb.dbcli.rendezvous;
  * 父子进程用的是同一份实现，所以"两边看到的点名"必然一致——这正是这条纪律要防的错配。</p>
  */
 public interface RendezvousBackend extends AutoCloseable {
+
+    /**
+     * "没有时限"：{@link #await(String, long)} 传它就一直等到放行（或后端关闭）为止。
+     *
+     * <p>脚本里的 {@code _JOB WAIT} 不写 {@code timeout=} 就是这种语义（见 {@code job.JobManager}）。</p>
+     */
+    long NO_TIMEOUT = -1L;
 
     /**
      * 会合点名字的**唯一规范形**（两个后端、父子进程共用这一份实现）。
@@ -53,7 +61,7 @@ public interface RendezvousBackend extends AutoCloseable {
     /**
      * 在某个点名上等待放行。
      *
-     * @param timeoutMillis 超时（毫秒）
+     * @param timeoutMillis 超时（毫秒）；{@link #NO_TIMEOUT} 表示一直等
      * @return 是否已放行；{@code false} 表示**超时**（正常结果，调用方按"没等到"处理）
      * @throws InterruptedException 等待中被中断（调用方决定怎么解释）
      */

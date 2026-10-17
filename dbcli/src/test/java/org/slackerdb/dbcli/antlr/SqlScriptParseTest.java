@@ -97,6 +97,37 @@ class SqlScriptParseTest {
         // API 命名空间：整个 APILexer/APIParser 已删除
         assertFalse(ScriptParseProbe.parseOnce("_USE API\n").ok(), "_USE API 已删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_LOAD SCRIPT foo.py;\n").ok(), "_LOAD SCRIPT 已删除，应当解析失败");
+        // 加载 JDBC 驱动：整个语句已删除（驱动由项目自带，没有可加载的驱动）
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),
+                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
+                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        // 作业的 worker 注册表：语句已删除
+        assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
+                "_JOB REGISTER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_JOB DEREGISTER WORKER\n").ok(),
+                "_JOB DEREGISTER 已从语法删除，应当解析失败");
+    }
+
+    @Test
+    @DisplayName("本轮删除的三条语句/写法都解析失败：_LOAD JDBCDRIVER、_JOB REGISTER/DEREGISTER、_connect /mem")
+    void newlyRemovedStatementsNoLongerParse() {
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),
+                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
+                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
+                "_JOB REGISTER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_JOB DEREGISTER WORKER\n").ok(),
+                "_JOB DEREGISTER 已从语法删除，应当解析失败");
+        // 本地内存库（Linux/Windows 都不支持）：connectlocal 备选已从语法删除
+        assertFalse(ScriptParseProbe.parseOnce("_connect /mem\n").ok(),
+                "_connect /mem 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_connect /metadata\n").ok(),
+                "_connect 的本地服务写法已从语法删除，应当解析失败");
+        // 现行写法照旧可用（不是把 connect 整条干掉）
+        assertTrue(ScriptParseProbe.parseOnce("_connect 127.0.0.1:43175/db1\n").ok(),
+                "无 scheme 的 _connect 必须能解析");
     }
 
     @Test

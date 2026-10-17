@@ -27,15 +27,15 @@ class DbcliJobSpecFactoryTest {
     void mapsParameters() {
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("script", "child.sql");
-        parameters.put("logon", "main@jdbc:slackerdb://127.0.0.1:3175/db1");
-        parameters.put("logfile", "out.log");
+        parameters.put("logon", "main@127.0.0.1:3175/db1");
+        parameters.put("logfile", "out.out");
         parameters.put("TABA", "TAB1");
 
         JobSpec spec = factory.specFor("J1", parameters);
 
         assertEquals("child.sql", spec.script(), "script 就是作业要跑的脚本");
-        assertEquals("main@jdbc:slackerdb://127.0.0.1:3175/db1", spec.options().get("logon"));
-        assertEquals("out.log", spec.options().get("logfile"));
+        assertEquals("main@127.0.0.1:3175/db1", spec.options().get("logon"));
+        assertEquals("out.out", spec.options().get("logfile"));
         assertEquals(Map.of("TABA", "TAB1"), spec.variables(),
                 "其余参数变成子脚本可见的变量");
         assertEquals(2, spec.options().size(), "只透传声明过的运行选项: " + spec.options());
@@ -95,7 +95,7 @@ class DbcliJobSpecFactoryTest {
         parameters.put("SCRIPT", "child.sql");
         parameters.put("MODE", "Process");
         parameters.put("TIMEOUT", "30");
-        parameters.put("LOGON", "main@jdbc:slackerdb://127.0.0.1:3175/db1");
+        parameters.put("LOGON", "main@127.0.0.1:3175/db1");
         parameters.put("CommandMap", "rules.map");
 
         JobSpec spec = factory.specFor("J6", parameters);
@@ -103,7 +103,7 @@ class DbcliJobSpecFactoryTest {
         assertEquals("child.sql", spec.script(), "SCRIPT= 就是 script=");
         assertEquals(JobMode.PROCESS, spec.mode(), "MODE=Process 就是 mode=process（取值也不区分大小写）");
         assertEquals(30.0, spec.timeoutSeconds(), "TIMEOUT=30 就是 timeout=30");
-        assertEquals("main@jdbc:slackerdb://127.0.0.1:3175/db1", spec.options().get("logon"));
+        assertEquals("main@127.0.0.1:3175/db1", spec.options().get("logon"));
         assertEquals("rules.map", spec.options().get("commandmap"));
         // 规范名进 options：子进程命令行（SelfJobProcessLauncher）只认这些规范名
         assertEquals(java.util.List.of("mode", "timeout", "logon", "commandmap"),

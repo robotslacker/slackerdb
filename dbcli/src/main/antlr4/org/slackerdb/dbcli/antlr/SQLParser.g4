@@ -19,18 +19,32 @@ command:
       ;
 
 // connect
+// 现行写法**不带 scheme**：[<user>[/<password>]@]<host>[:<port>][/<service>][?k=v&...]
+//
+// 备选顺序就是语义顺序，两处顺序都是刻意的：
+//   1) 带 scheme 的旧写法排在前面，这样 `jdbc:xxx://…` 一定落进它（否则只会得到一句语法错误），
+//      由引擎给出"不要写 jdbc:slackerdb: 前缀"这句可读文案（见 JdbcSqlExecutor.buildUrl）；
+//   2) "目标"（host[:port][/service]）排在"只有用户信息"之前：不带 @ 的 `a/b` 因此是
+//      host=a、service=b（现行口径），而不是 user=a、password=b。要表达用户名必须写 `a@b`。
+//   3) 空备选留给"连参数都没写完"的输入（`_connect`）：它解析得出来，于是引擎能给出
+//      "需要 host"这句可读错误，而不是一句 ANTLR 语法错误。
 connect
-     : (connectjdbc | connectlocal) (CONNECT_SEMICOLON)?
-     ;
-
-connectlocal
-     : CONNECT CONNECT_SLASH connectlocalService
+     : connectjdbc (CONNECT_SEMICOLON)?
      ;
 
 connectjdbc
-        : CONNECT (connectUserInfo (CONNECT_AT)?)?
-          (connectDriver CONNECT_COLON connectDriverSchema CONNECT_COLON (connectDriverType CONNECT_COLON)? CONNECT_DASH
-          (connectHost (CONNECT_COLON connectPort)?)? ((CONNECT_SLASH | CONNECT_COLON) (connectService)?)? )?
+        : CONNECT
+          (
+            ((connectUserInfo CONNECT_AT)? connectDriver CONNECT_COLON connectDriverSchema CONNECT_COLON
+             (connectDriverType CONNECT_COLON)? CONNECT_DASH
+             (connectHost (CONNECT_COLON connectPort)?)? ((CONNECT_SLASH | CONNECT_COLON) (connectService)?)? )
+            |
+            (connectUserInfo CONNECT_AT (connectHost (CONNECT_COLON connectPort)?)?
+             ((CONNECT_SLASH | CONNECT_COLON) (connectService)?)?)
+            |
+            ((connectHost (CONNECT_COLON connectPort)?) ((CONNECT_SLASH | CONNECT_COLON) (connectService)?)?)
+            |
+          )
           (CONNECT_QUESTION connectParameters)?
         ;
 
@@ -68,10 +82,6 @@ connectPort
 
 connectService
         : CONNECT_STRING (CONNECT_COLON CONNECT_STRING)?
-        ;
-
-connectlocalService
-        : CONNECT_STRING
         ;
 
 connectParameterName

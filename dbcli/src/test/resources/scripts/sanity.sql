@@ -1,4 +1,4 @@
-_connect /mem
+_connect 127.0.0.1:43175/db1
 create table aaa (id int);
 insert into aaa values(10);
 insert into aaa values(6);

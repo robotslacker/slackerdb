@@ -25,12 +25,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * （通过 {@code Cli.setLineSource} 注入预置输入行，因此不需要 TTY），然后逐字节比较：</p>
  * <ol>
  *   <li>stdout（数据通道）；</li>
- *   <li>{@code --logfile} 内容（{@code --logfile-timing=false} 关掉唯一天然变化的耗时列）；</li>
+ *   <li>{@code --logfile} 内容（它就是这次运行的数据输出，两种跑法因此也必须一致）；</li>
  *   <li>stderr（错误通道）与退出码。</li>
  * </ol>
  *
  * <p>脚本只用不需要数据库的命令，因此这是 hermetic 的；真实 SQL 的行为一致性由 gated 的
  * {@code ScriptEngineIntegrationTest} 覆盖。</p>
+ *
+ * <p><b>注意</b>：控制台只在 {@code System.console() != null}（或注入了取行来源）时才进入，
+ * 没有"强制进控制台"的开关；这里全部走注入路线，因此测试不依赖 TTY。</p>
  */
 class CliConsoleModeTest {
 
@@ -70,18 +73,18 @@ class CliConsoleModeTest {
     private Result runBatch(String script, String... extra) throws Exception {
         Path file = tempDir.resolve("parity.sql");
         Files.writeString(file, script);
-        Path log = tempDir.resolve("batch.log");
+        Path log = tempDir.resolve("batch.out");
         List<String> args = new ArrayList<>(List.of("--execute", file.toString(),
-                "--logfile", log.toString(), "--logfile-timing=false"));
+                "--logfile", log.toString()));
         args.addAll(List.of(extra));
         return run(args, null);
     }
 
     /** 交互式：把同一个脚本按行喂给控制台（注入取行来源，不需要 TTY）。 */
     private Result runConsole(String script, String... extra) {
-        Path log = tempDir.resolve("console.log");
+        Path log = tempDir.resolve("console.out");
         List<String> args = new ArrayList<>(List.of(
-                "--logfile", log.toString(), "--logfile-timing=false", "--nologo"));
+                "--logfile", log.toString(), "--nologo"));
         args.addAll(List.of(extra));
         return run(args, scriptedLines(script));
     }
@@ -125,53 +128,36 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("同一脚本：--logfile 内容逐字节一致（关掉耗时列）")
+    @DisplayName("同一脚本：--logfile（= 这次运行的数据输出）内容逐字节一致")
     void consoleMatchesBatchLogFile() throws Exception {
         Result batch = runBatch(SCRIPT);
         Result console = runConsole(SCRIPT);
 
         assertEquals(batch.log(), console.log(), "--logfile 内容必须逐字节一致");
-        assertTrue(batch.log().startsWith(
-                "#dbcli-log-v1\tseq\ttype\ttext\tstatus\terrorCode\telapsedMs\n"), batch.log());
-        // 6 条语句：_set / _echo / _assert / _assert / 一行两条 _assert
-        assertTrue(batch.log().contains("\tASSERT\t_assert 1 = 2, check\tERROR\t1\t-"), batch.log());
-        assertTrue(batch.log().contains("\tECHO\t"), batch.log());
-        assertTrue(batch.log().contains("\tSET\t_set @who world\tOK\t0\t-"), batch.log());
+        assertEquals(batch.out, batch.log(), "--logfile 就是这次运行的数据输出");
+        assertEquals(console.out, console.log(), "控制台形态同理");
     }
 
     @Test
-    @DisplayName("默认（带耗时列）：两种跑法只差最后一列")
-    void timingColumnIsTheOnlyDifference() throws Exception {
-        Path file = tempDir.resolve("timing.sql");
-        Files.writeString(file, SCRIPT);
-        Path batchLog = tempDir.resolve("batch-timing.log");
-        Path consoleLog = tempDir.resolve("console-timing.log");
+    @DisplayName("注入取行来源就进控制台（默认分支），不需要 TTY，也不需要任何 --interactive 开关")
+    void injectedLineSourceEntersTheConsole() {
+        Result console = run(List.of("--logfile", tempDir.resolve("default.out").toString()),
+                new ScriptedLineSource(List.of("_assert 1 = 1;")));
 
-        run(List.of("--execute", file.toString(), "--logfile", batchLog.toString()), null);
-        run(List.of("--logfile", consoleLog.toString(), "--nologo"), scriptedLines(SCRIPT));
-
-        List<String> batchLines = List.of(Files.readString(batchLog).split("\n", -1));
-        List<String> consoleLines = List.of(Files.readString(consoleLog).split("\n", -1));
-
-        assertEquals(batchLines.size(), consoleLines.size());
-        for (int index = 1; index < batchLines.size(); index++) {
-            assertEquals(dropLastColumn(batchLines.get(index)), dropLastColumn(consoleLines.get(index)),
-                    "第 " + (index + 1) + " 行只应差耗时列");
-        }
-        assertTrue(batchLines.get(1).matches(".*\\t[0-9]+$"), batchLines.get(1));
-    }
-
-    private static String dropLastColumn(String line) {
-        int lastTab = line.lastIndexOf('\t');
-        return lastTab < 0 ? line : line.substring(0, lastTab);
+        assertEquals(0, console.exitCode, "stderr: " + console.err);
+        assertEquals("Assert successful.\n", console.out);
+        // 横幅走 stderr：它出现就说明走的是控制台那条路（脚本形态不会有它）
+        assertTrue(console.err.contains("Interactive console."),
+                "注入取行来源就应当进控制台（横幅在 stderr）: " + console.err);
+        assertFalse(console.out.contains("Usage: dbcli"), "控制台形态不该打印用法帮助");
     }
 
     @Test
     @DisplayName("控制台：--nologo 才不打印横幅，横幅只走 stderr 且只有客户端名字")
     void nologoControlsTheBanner() {
-        Result withBanner = run(List.of("--logfile", tempDir.resolve("a.log").toString()),
+        Result withBanner = run(List.of("--logfile", tempDir.resolve("a.out").toString()),
                 new ScriptedLineSource(List.of()));
-        Result withoutBanner = run(List.of("--nologo", "--logfile", tempDir.resolve("b.log").toString()),
+        Result withoutBanner = run(List.of("--nologo", "--logfile", tempDir.resolve("b.out").toString()),
                 new ScriptedLineSource(List.of()));
 
         assertTrue(withBanner.err.contains("Interactive console."), withBanner.err);
@@ -187,7 +173,7 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("控制台：_EXIT n 结束控制台并以 n 退出（批处理同码），日志也一致")
+    @DisplayName("控制台：_EXIT n 结束控制台并以 n 退出（批处理同码），数据输出也一致")
     void consoleHonoursExitCode() throws Exception {
         String script = "_assert 1 = 1;\n_exit 7\n";
 
@@ -198,12 +184,13 @@ class CliConsoleModeTest {
         assertEquals(7, console.exitCode);
         assertEquals(batch.out, console.out);
         assertEquals(batch.log(), console.log());
+        assertEquals(batch.out, batch.log());
     }
 
     @Test
     @DisplayName("控制台：_SET 设置的变量在同一会话的后续行里可见（与批处理一致的跨语句状态）")
     void consoleKeepsStateBetweenLines() {
-        Result console = run(List.of("--nologo", "--logfile", tempDir.resolve("state.log").toString(),
+        Result console = run(List.of("--nologo", "--logfile", tempDir.resolve("state.out").toString(),
                         "--var", "K=from-option"),
                 new ScriptedLineSource(List.of("_set @K from-script",
                         "_echo t", "K={{K}}", "echo off")));

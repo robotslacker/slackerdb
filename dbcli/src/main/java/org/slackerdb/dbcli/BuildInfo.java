@@ -14,7 +14,7 @@ import java.util.Properties;
  * 写到 {@code target/generated-resources}，随资源拷贝进 {@code target/classes} 与 jar）。</p>
  *
  * <p><b>源码树里不留可手工编辑的同名资源</b>：否则"jar 里的版本"就与 POM 无关了，
- * 谁改了资源都没人发现；而细粒度版本（构建时刻 + git 短提交 + 工作区脏标记）本来就无法手工维护。
+ * 谁改了资源都没人发现；而细粒度版本（发行版本 + 构建时刻）本来就无法手工维护。
  * 版本的唯一来源因此是构建，本类只负责把它读出来并格式化。</p>
  *
  * <p><b>读不到时的降级</b>：一律给可读的 {@code unknown}，<b>绝不</b>把 {@code ${project.version}}
@@ -77,7 +77,7 @@ public final class BuildInfo {
         return NAME;
     }
 
-    /** 细粒度版本，例如 {@code 0.2.1+20261016.133245-9f1e15b}；读不到时是 {@code unknown}。 */
+    /** 细粒度版本，例如 {@code 0.2.1+20261016.133245}；读不到时是 {@code unknown}。 */
     public static String version() {
         return VERSION;
     }

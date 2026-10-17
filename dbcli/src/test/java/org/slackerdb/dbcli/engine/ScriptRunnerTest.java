@@ -513,22 +513,6 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_LOAD JDBCDRIVER：自带驱动可用，其它驱动给明确错误（不动态加驱动）")
-    void loadJdbcDriver() {
-        assertEquals(0, harness.run("_load jdbcdriver class=org.slackerdb.jdbc.Driver\n"));
-        assertTrue(harness.stdout().contains("Driver [org.slackerdb.jdbc.Driver] loaded."), harness.stdout());
-
-        Harness second = new Harness(tempDir);
-        try {
-            assertEquals(1, second.run("_load jdbcdriver class=oracle.jdbc.Driver\n"));
-            assertTrue(second.stderr().contains("Unsupported JDBC driver [oracle.jdbc.Driver]"),
-                    second.stderr());
-        } finally {
-            second.close();
-        }
-    }
-
-    @Test
     @DisplayName("_LOAD MAP：文件不存在给可读错误；存在则登记规则")
     void loadMap() throws Exception {
         assertEquals(1, harness.run("_load map nope.map\n"));
@@ -549,7 +533,7 @@ class ScriptRunnerTest {
     @Test
     @DisplayName("_CONNECT/_DISCONNECT/_SESSION 走同一条输出路径（fake 执行层）")
     void connectDisconnectAndSession() {
-        int code = harness.run("_connect jdbc:slackerdb://127.0.0.1:43175/db1\n"
+        int code = harness.run("_connect 127.0.0.1:43175/db1\n"
                 + "_session save main\n"
                 + "_disconnect\n");
 
@@ -616,6 +600,38 @@ class ScriptRunnerTest {
         } finally {
             third.close();
         }
+    }
+
+    @Test
+    @DisplayName("_HELP：总览与主题里不再出现已删除的命令（_LOAD JDBCDRIVER / _JOB REGISTER / /mem）")
+    void helpNeverMentionsRemovedCommands() {
+        StringBuilder overview = new StringBuilder();
+        assertEquals(0, harness.run("_help\n"));
+        overview.append(harness.stdout());
+        // 每个主题单独跑一遍：已删除的命令不得从任何一条帮助里漏出来
+        for (String topic : new String[] {"CONNECT", "LOAD", "JOB", "SET", "SPOOL", "START",
+                "COMPARE", "ASSERT", "WHENEVER", "ECHO", "HOST", "SESSION"}) {
+            Harness topicHarness = new Harness(tempDir);
+            try {
+                assertEquals(0, topicHarness.run("_help " + topic + "\n"), topic);
+                overview.append(topicHarness.stdout());
+            } finally {
+                topicHarness.close();
+            }
+        }
+        String help = overview.toString();
+        for (String gone : new String[] {"JDBCDRIVER", "REGISTER", "DEREGISTER", "/mem"}) {
+            assertFalse(help.contains(gone),
+                    "_HELP 里不得再出现已删除的命令/写法 [" + gone + "]:\n" + help);
+        }
+        // jdbc:slackerdb: 只允许以"不要写它"的形式出现，绝不能当示例
+        assertFalse(help.contains("_CONNECT jdbc:slackerdb:"),
+                "_HELP 里不得把带 scheme 的写法当示例:\n" + help);
+        assertTrue(help.contains("no jdbc:slackerdb: prefix"),
+                "_HELP 里应当说明不要写 jdbc:slackerdb: 前缀:\n" + help);
+        // 现行写法要在帮助里说清楚
+        assertTrue(help.contains("_CONNECT <host>[:<port>][/<service>]"),
+                "帮助里应当给出无 scheme 的 _CONNECT 写法:\n" + help);
     }
 
     @Test

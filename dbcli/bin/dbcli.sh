@@ -7,11 +7,13 @@
 #   开发树：dbcli/bin/dbcli.sh        -> 模块根 dbcli/     jar 在 target/
 # 因此脚本先切到"包根"，再按 jlib/ -> target/ 的顺序找 jar。
 #
-# 用法：本脚本把所有参数原样透传给 dbcli。后台运行、停止与查活都是 dbcli 自己的子命令：
+# 用法：本脚本把所有参数原样透传给 dbcli。没有 start/stop/status 子命令，
+# 后台运行就是给 dbcli 加 --daemon true 与 --pidfile：
 #
-#   bin/dbcli.sh start --execute soak.sql --daemon true --pidfile pid/dbcli.pid
-#   bin/dbcli.sh status --pidfile pid/dbcli.pid
-#   bin/dbcli.sh stop   --pidfile pid/dbcli.pid
+#   bin/dbcli.sh --execute soak.sql --daemon true --pidfile pid/dbcli.pid
+#   bin/dbcli.sh --execute soak.sql                      # 不带 --daemon 就是前台
+#
+# 后台副本的 pid 写在 --pidfile 里；怎么处置它由使用者决定（kill <n>）。
 #
 # 环境变量：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java；
 # DBCLI_JAVA_OPTS 里的内容会作为 JVM 参数追加到 java 命令行。

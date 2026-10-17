@@ -1,7 +1,6 @@
 package org.slackerdb.dbcli.engine;
 
 import org.slackerdb.dbcli.assertion.ResultModel;
-import org.slackerdb.dbcli.report.StatementLog;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 
 import java.nio.file.Path;
@@ -61,9 +60,6 @@ public final class ScriptContext implements AutoCloseable {
     private final Path workingDirectory;
     private final CommandDispatcher dispatcher;
 
-    /** 语句级执行日志（{@code --logfile}）；没有该选项时是"什么都不记"的实现。 */
-    private final StatementLog statementLog;
-
     private final Map<String, String> options = new LinkedHashMap<>(OPTION_DEFAULTS);
 
     /** 正在执行的脚本文件栈（用于错误文案与 {@code _START} 的相对路径回退；stdin 模式下元素为 null）。 */
@@ -84,16 +80,7 @@ public final class ScriptContext implements AutoCloseable {
 
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory) {
-        this(sqlExecutor, output, variables, workingDirectory, StatementLog.disabled());
-    }
-
-    /**
-     * @param statementLog 语句级执行日志（{@code --logfile}）；<b>所有权交给本上下文</b>，
-     *                     {@link #close()} 会关闭它
-     */
-    public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
-                         Path workingDirectory, StatementLog statementLog) {
-        this(sqlExecutor, output, variables, workingDirectory, statementLog, null);
+        this(sqlExecutor, output, variables, workingDirectory, null);
     }
 
     /**
@@ -104,12 +91,11 @@ public final class ScriptContext implements AutoCloseable {
      *                   {@code CommandDispatcher}（共享父管理器的那个）交给这里。</p>
      */
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
-                         Path workingDirectory, StatementLog statementLog, CommandDispatcher dispatcher) {
+                         Path workingDirectory, CommandDispatcher dispatcher) {
         this.sqlExecutor = sqlExecutor;
         this.output = output;
         this.variables = variables;
         this.workingDirectory = workingDirectory;
-        this.statementLog = statementLog == null ? StatementLog.disabled() : statementLog;
         this.dispatcher = dispatcher != null ? dispatcher : new CommandDispatcher(sqlExecutor, workingDirectory);
     }
 
@@ -131,11 +117,6 @@ public final class ScriptContext implements AutoCloseable {
 
     public CommandDispatcher dispatcher() {
         return dispatcher;
-    }
-
-    /** 语句级执行日志（{@code --logfile}）。 */
-    public StatementLog statementLog() {
-        return statementLog;
     }
 
     public ResultModel lastResult() {
@@ -270,12 +251,11 @@ public final class ScriptContext implements AutoCloseable {
                 last.headers(), last.columnTypes(), assertVariables);
     }
 
-    /** 收尾：关闭 SQL 执行层、作业管理器、SSH 会话、输出（spool 落盘）与执行日志。 */
+    /** 收尾：关闭 SQL 执行层、作业管理器、SSH 会话与输出（spool/tee 落盘）。 */
     @Override
     public void close() {
         output.close();
         dispatcher.close();
         sqlExecutor.close();
-        statementLog.close();
     }
 }

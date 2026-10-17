@@ -166,12 +166,35 @@ class CliBatchModeTest {
     }
 
     @Test
+    @DisplayName("--logon 带 jdbc:slackerdb: 前缀：明确拒绝（可读文案 + 退出 1），不碰网络")
+    void logonRejectsTheJdbcPrefix() {
+        Result result = run(null, "--logon", "main@jdbc:slackerdb://127.0.0.1:43175/db1",
+                "--execute", "-");
+
+        assertEquals(1, result.exitCode);
+        assertTrue(result.err.contains(
+                        "Do not use the jdbc:slackerdb: prefix in _connect; "
+                                + "write <host>[:<port>][/<service>]."),
+                result.err);
+    }
+
+    @Test
     @DisplayName("--logon 的 schema 不认识：在碰网络之前就报错并以 1 退出")
     void logonWithUnsupportedDriver() {
         Result result = run(null, "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
 
         assertEquals(1, result.exitCode);
         assertTrue(result.err.contains("Unsupported JDBC driver schema"), result.err);
+    }
+
+    @Test
+    @DisplayName("--logon 用无 scheme 的写法：拼出的 URL 出现在『连不上』的错误里（证明映射正确）")
+    void logonWithoutSchemeBuildsTheRightUrl() {
+        Result result = run(null, "--logon", "main@127.0.0.1:1/db1", "--execute", "-");
+
+        assertEquals(1, result.exitCode);
+        assertTrue(result.err.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
+                "错误里应当回显拼出来的 URL: " + result.err);
     }
 
     @Test

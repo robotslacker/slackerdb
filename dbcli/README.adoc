@@ -22,8 +22,8 @@ What it can do:
 * script commands, all starting with `_`: connect and named sessions, variables and map rules,
   assertions, file comparison, spool files, child scripts, local OS commands, concurrent jobs with
   timer-point barriers, SSH and SFTP;
-* golden-file comparison of this run's stdout (`--reference`), a statement level execution log
-  (`--logfile`), and running a script in the background (`start` / `status` / `stop`).
+* golden-file comparison of this run's data output (`--reference`), writing that same data output to a
+  file (`--logfile`), and running a script in the background (`--daemon` with `--pidfile`).
 
 == 2. Requirements
 
@@ -48,11 +48,10 @@ Typical ways to start it:
 ----
 dbcli                                  # no argument: console, script from stdin, or usage help
 dbcli --nologo                         # do not print the startup banner in the console
-dbcli --interactive                    # force the console even when stdin is not a terminal
-type cmds.txt | dbcli --interactive    # feed console input from a pipe (no TTY needed)
-type script.sql | dbcli                # stdin is not a terminal: run it as a script
+type cmds.txt | dbcli                  # stdin is not a terminal: run it as a script
 dbcli --execute script.sql             # run a script and exit
-dbcli --execute script.sql --logfile run.log --reference golden.ref
+dbcli --execute script.sql --logfile run.txt --reference golden.ref
+dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # background run, parent returns at once
 dbcli --help                           # list all options (no version information)
 dbcli --version                        # version information (the only place it is printed)
 ----
@@ -66,37 +65,37 @@ What happens with no argument:
 
 [NOTE]
 ====
-`--interactive` **forces** the interactive console: it ignores the `System.console()` check and does
-**not** read stdin as a script, so the piped bytes become console input. Without a real terminal JLine
-degrades to a dumb terminal: line-by-line input works, arrow-key history and in-line editing do not.
-Prompts and the banner always go to **stderr**, so `dbcli --interactive > out.txt` leaves only data in
-`out.txt`. `--interactive` cannot be combined with `--execute` (a usage error, exit code 2).
-`--execute -` is the explicit "read the script from stdin" form.
+There is **no switch that forces the console**: it starts when `System.console()` is not null (or when the
+client is embedded and a line source is injected). A piped stdin is therefore always read as a **script**,
+never as console input; `--execute -` is the explicit form of the same thing. Prompts and the banner always
+go to **stderr**, so `dbcli > out.txt` leaves only data in `out.txt`. Some terminals (mintty/Git Bash, IDE
+consoles) report no console even when a human is typing; run dbcli from a real console window there.
 ====
 
-=== 3.1 Running a script in the background (`start` / `status` / `stop`)
+=== 3.1 Running a script in the background (`--daemon` / `--pidfile`)
 
 [source,bash]
 ----
-dbcli start  --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # returns at once, prints the pid
-dbcli status --pidfile pid/dbcli.pid                                    # is it still running?
-dbcli stop   --pidfile pid/dbcli.pid                                    # stop it: graceful, then forced
+dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # returns at once, prints the pid
+dbcli --execute soak.sql                                         # no --daemon: foreground
 ----
 
-* `--daemon true|false` (a bare `--daemon` means `true`) is accepted by the `start` subcommand only, and
-  it requires a script to run (`--execute <file>` or a piped stdin) **and** `--pidfile` - a background
-  process must be findable. A console session cannot be sent to the background.
-* The pid printed by `start` comes from the pid file that the **background copy writes itself**, so it
-  is the pid you can hand to `stop`.
-* The process that actually runs the script writes its own pid into the pid file, so
-  `start --pidfile <p>` in the foreground writes it too. The file is removed when the run ends (best
-  effort); `stop` removes it after the process is really gone.
-* `status` / `stop` only read the file: a live pid means running; a file whose pid is not alive is
-  reported as `Daemon is not running (stale pid file [...]).`
+* There is **no subcommand**: the same command line runs in the foreground, and
+  `--daemon true|false` (a bare `--daemon` means `true`) sends it to the background instead.
+  Background mode requires a script to run (`--execute <file>` or a piped stdin) **and** `--pidfile` -
+  a background process must be findable. A console session cannot be sent to the background.
+* The pid printed by the parent comes from the pid file that the **background copy writes itself**; the
+  parent never guesses a pid (on Windows it would be the pid of an intermediate `cmd.exe`).
+* The process that actually runs the script writes its own pid into the pid file, so a foreground run
+  with `--pidfile <p>` writes it too. The file is removed when the run ends (best effort); a run killed
+  from outside leaves it behind, which is exactly what makes it useful for finding that process.
+* There is **no subcommand for looking at or stopping a process**: the pid file is a plain file, and
+  how to look at or stop that process is up to you (`taskkill /PID <n>` on Windows, `kill <n>`
+  elsewhere).
 * Relative `--pidfile` paths are resolved against the process working directory; they do **not** follow
   `--execute` (unlike paths inside a script).
 * `bin/dbcli.sh` and `bin\dbcli.bat` only forward their arguments (no pid handling in the launcher), so
-  the three commands above can equally be written `bin/dbcli.sh start ...`.
+  the commands above can equally be written `bin/dbcli.sh --execute soak.sql --daemon true ...`.
 * When the script comes from a pipe, the parent writes it to a temporary script file in the system
   temporary directory (`dbcli-daemon-*.sql`) and points the background copy at it, because a pipe can
   only be read once; the copy removes that file when the run ends.
@@ -104,16 +103,12 @@ dbcli stop   --pidfile pid/dbcli.pid                                    # stop i
 |===
 | Message (stdout unless marked stderr) | Meaning / exit code
 
-| `Daemon started (pid <n>).` | the background copy is running (0)
-| `Daemon is running (pid <n>).` | `status`: the pid is alive (0)
-| `Daemon stopped (pid <n>).` | `stop`: the process is gone and the pid file is removed (0)
-| `Daemon is not running (stale pid file [<p>]).` | the pid in the file is not alive (1)
-| `Daemon is not running.` | the file exists but holds no usable pid (1)
-| `PID file [<p>] does not exist.` (stderr) | there is nothing to look at (1)
-| `Missing --pidfile for the daemon.` (stderr) | `--daemon` (or `status`/`stop`) without `--pidfile` (2)
-| `--daemon is only supported by 'start'.` (stderr) | `--daemon` with any other subcommand (2)
+| `Daemon started in background (log: ...).` | the parent handed the run over to a background copy (0)
+| `Daemon started (pid <n>).` | the pid file says the background copy is running (0)
+| `Missing --pidfile for the daemon.` (stderr) | `--daemon` without `--pidfile` (2)
 | `--daemon requires a script to run (use --execute <file> or pipe the script in).` (stderr) | console mode / no input (2)
 | `--daemon must be true or false (got: <v>)` (stderr) | a typo in the value (2)
+| `Daemon started, but the PID file [<p>] was not written within 10 seconds.` (stderr) | the copy did not start (1)
 |===
 
 [NOTE]
@@ -130,13 +125,13 @@ what the background script did.
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.1+20261017.011702-1fa620a-dirty
+[CLIENT] VERSION: 0.2.1+20261017.011702
 [CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
-* The version string is `<release>+<build timestamp>[-<short git commit>][-dirty]`. The timestamp has
-  second precision so that two builds of the same release can be told apart; the git commit is omitted
-  when git is unavailable, and `-dirty` is appended when the working tree had uncommitted changes.
+* The version string is `<release>+<build timestamp>`; the timestamp has second precision so that two
+  builds of the same release can be told apart. **No git information is part of the version string**
+  (no commit id, no dirty marker): the client reports what it is, not where it was built from.
 * The `[CLIENT] ` prefix mirrors the server's `[SERVER] VERSION:` / `[SERVER] Build Time:` lines, so the
   two are told apart at a glance when both end up in the same log.
 * The **console banner prints the client name only**, and `--help` carries **no** version or build time
@@ -145,7 +140,7 @@ $ dbcli --version
 
 [source,bash]
 ----
-$ type cmds.txt | dbcli --interactive        # the console (banner goes to stderr)
+$ dbcli                                     # in a real terminal: the console starts
 dbcli (SlackerDB command line client)
 Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. Not connected.
 dbcli>
@@ -157,19 +152,16 @@ dbcli>
 | Option | Meaning
 
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
-| `--logon <user@jdbc:slackerdb://host:port/db>` | connect before running the script (the server has no authentication yet)
+| `--logon <user@host[:port][/service]>` | connect before running the script (the server has no authentication yet); no `jdbc:` prefix
 | `--var NAME=VALUE` | define a script variable; repeatable. Used by `{{name}}` / `${name}`
 | `--commandmap <file>` | load the map rules used by `{{name}}` / `${name}` substitution
 | `--profile <script>` | run this script before the main script / console; repeatable, in the given order
 | `--silent` | suppress status lines on stdout; data and errors are still printed
-| `--logfile <file>` | write a statement level execution log (TSV) to this file; stdout keeps only data
-| `--logfile-timing <bool>` | include the per statement elapsed time (last log column); `--logfile-timing=false` makes two runs byte-comparable. Default: `true`
-| `--reference <file>` | compare this run's stdout with this golden file and write `.suc` / `.dif` / `.rpt` next to it; a mismatch exits with 1
+| `--logfile <file>` | write this run's data output (the same content as stdout) to this file; in the console it records the current session. It is also the actual output file used by `--reference`
+| `--reference <file>` | compare this run's data output with this golden file and write `.suc` / `.dif` / `.rpt` next to it; a mismatch exits with 1
 | `--nologo` | do not print the startup banner when the interactive console starts
-| `--interactive` | force the interactive console even when stdin is not a terminal (stdin is then console input, not a script); cannot be combined with `--execute`
-| `--daemon <bool>` | run the script in the background (`start` only); a bare `--daemon` means `true`; requires `--pidfile`
-| `--pidfile <file>` | pid file used by `start` / `stop` / `status`
-| `start` / `stop` / `status` | subcommand: `start` runs the script (optionally in the background with `--daemon`), `status` / `stop` work on the `--pidfile` of a running dbcli
+| `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; requires `--pidfile`
+| `--pidfile <file>` | pid file: the process that runs the script writes its own pid into it
 | `-h`, `--help` | list the options and exit (no version information)
 | `-V`, `--version` | print version and build time and exit
 |===
@@ -181,28 +173,37 @@ directory. `--pidfile` is the exception: it is always resolved against the proce
 
 == 5. Connecting
 
+`_connect` takes the **target only** - there is no `jdbc:` scheme in the script:
+
 [source,sql]
 ----
-_connect jdbc:slackerdb://127.0.0.1:3175/db1        # TCP
-_connect user/pass@jdbc:slackerdb://127.0.0.1:3175/db1
-_connect jdbc:slackerdb://127.0.0.1:3175/db1?param=value
-_connect /mem                                       # local in-memory instance (Linux/macOS only)
+_connect 127.0.0.1:3175/db1              # host:port/service (TCP)
+_connect 127.0.0.1:3175                  # port omitted -> the server's default
+_connect 127.0.0.1                       # service omitted too
+_connect main@127.0.0.1:3175/db1         # user name before '@' (the same shape --logon takes)
+_connect main/secret@127.0.0.1:3175/db1  # ... with a password
+_connect 127.0.0.1:3175/db1?param=value  # connection parameters
 _disconnect
 ----
 
-[NOTE]
-====
-**On Windows `_connect /mem` is not available**: the `jdbc:slackerdb:///mem` form relies on Unix domain
-sockets, which are supported on Linux/macOS only. The equivalent on Windows is to connect over TCP to a
-server started in memory mode, for example `_connect jdbc:slackerdb://127.0.0.1:43175/db1`.
-====
+* The accepted form is `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>&...]`. Without an `@`
+  there is no user name: `a/b` means host `a` and service `b`. Write `user@host` for a user name.
+* `--logon` uses exactly the same shape (`--logon main@127.0.0.1:3175/db1`).
+* **Do not write the `jdbc:slackerdb:` prefix**: it is rejected with
+  `Do not use the jdbc:slackerdb: prefix in _connect; write <host>[:<port>][/<service>].` and exit code 1.
+  Other `jdbc:` schemas are rejected the same way.
+* There is **no local in-memory connection form**: the client reaches the server over TCP only. Point it
+  at a server started in memory mode with `_connect <host>:<port>/<service>`, where the service is the
+  database name that server exposes.
+* The port defaults to the server's own default when it is omitted; the service defaults to the server's
+  default database when it is omitted.
 
 [NOTE]
 ====
-The driver is the project's own `dbdriver`; it **only accepts the `jdbc:slackerdb:` prefix** (a
-`jdbc:postgresql://` URL will not be handled by it). After connecting, `getDatabaseProductName()` reports
-`PostgreSQL` version `15.0` - that is the server's **PostgreSQL compatibility version**, not the version
-of some other database.
+The driver is the project's own `dbdriver` (the client speaks `jdbc:slackerdb:` to it; the script simply
+does not have to write that prefix). After connecting, `getDatabaseProductName()` reports `PostgreSQL`
+version `15.0` - that is the server's **PostgreSQL compatibility version**, not the version of some other
+database.
 ====
 
 == 6. Script basics
@@ -245,7 +246,7 @@ lines).
 
 [source,sql]
 ----
-_connect jdbc:slackerdb://127.0.0.1:3175/db1
+_connect 127.0.0.1:3175/db1
 _disconnect
 _session SAVE name1          # give the current connection an extra name
 _session RESTORE name1       # switch to it
@@ -257,7 +258,8 @@ _session SHOW                # result set: name / url / current
 
 The current session name is `NONAME` until a name is restored. Names are **references** to a
 connection, so several names may point at the same one; `RESTORE` of an unknown name is an error, and
-`_disconnect` invalidates every name that referred to that connection.
+`_disconnect` invalidates every name that referred to that connection. The accepted `_connect` shapes
+are listed in section 5.
 
 === 7.3 `_assert`
 
@@ -361,12 +363,10 @@ _compare RESET                   # back to the defaults, drop all rules
 [source,sql]
 ----
 _load map mymap                                  # load {{name}} / ${name} map rules
-_load jdbcdriver class=org.slackerdb.jdbc.Driver # only the bundled driver can be loaded
 ----
 
-`_load map <file>` reports `Mappings loaded from [<path>].`. `_load jdbcdriver` exists for compatibility
-with scripts written for other clients: dbcli always uses the bundled SlackerDB driver, and naming any
-other driver class is an error.
+`_load map <file>` reports `Mappings loaded from [<path>].`. `_load map` is the **only** `_load` form:
+the client always uses the bundled SlackerDB driver, so there is nothing to load a driver for.
 
 === 7.6 `_set`
 
@@ -467,8 +467,6 @@ _job show JOB1                          # state row: name/state/thread/elapsed/e
 _job abort JOB1                         # request stop + interrupt -> Job [JOB1] aborted.
 _job shutdown JOB1                      # request first, interrupt after the grace period -> Job [JOB1] shutdown.
 _job timer GO                           # release the timer point GO
-_job register worker to W1              # Worker [W1] registered.
-_job deregister worker                  # Worker [WORKER] deregistered.
 _job jobmanager off                     # stop accepting new jobs (running jobs are untouched)
 ----
 
@@ -482,8 +480,10 @@ see complete, correctly ordered output.
   name (`dbcli-job-<jobname>`, empty before the job is started) or `pid <n>` for `mode=process`.
 * `_job wait <job> timeout=N`: **a timeout only means "this wait did not get there"** - it prints
   `Job [<job>] wait timed out.`, the job **keeps running** and its state **stays `RUNNING`**. Use an
-  explicit `_job abort` / `_job shutdown` to take it down. Without `timeout=` the wait gives up after
-  300 seconds.
+  explicit `_job abort` / `_job shutdown` to take it down.
+* **Without `timeout=` a wait never gives up on its own**: it waits until the job finishes or the timer
+  point is released. Give `timeout=` whenever "the peer may never show up" and you want the script to
+  move on.
 * `_job wait` resolves the name as a **job first**, then as a timer point; a `JOB:` / `TIMER:` prefix
   forces the interpretation and **the prefix is case-insensitive**. **The point name itself is
   case-insensitive too** (`timer:go`, `Timer:Go` and `TIMER:GO` are the *same* point), while **job names
@@ -514,56 +514,96 @@ see complete, correctly ordered output.
 | `thread` column of `_job show` | thread name `dbcli-job-<job>` | `pid <n>`
 |===
 
-==== Aligning several jobs and letting them continue together
+==== Aligning a job and the parent (both modes)
 
 `_job timer <point>` **releases** that point (created on first use, idempotent);
 `_job wait TIMER:<point>` waits at it (the point is created implicitly, so "job waits first, parent
-releases later" works as written). The example below starts three jobs that each block on `TIMER:GO`;
-the parent sleeps for one second, releases the point, and the three jobs continue together.
+releases later" works as written). The two examples below are **complete and verified**: copy them into
+two files and run `dbcli --execute <parent>`.
 
-`parent.sql`:
+`mode=thread` (the default) - parent and job share one in-process gate:
+
+`job-thread-parent.sql`:
 
 [source,sql]
 ----
 _job jobmanager on
-_job create C1 script=c1.sql
-_job create C2 script=c2.sql
-_job create C3 script=c3.sql
-_job start C1
-_job start C2
-_job start C3
-_sleep 1
+_job create CHILD script=job-thread-child.sql timeout=60
+_job start CHILD
+_job wait TIMER:CHILD_READY timeout=30
+_job show CHILD
 _job timer GO
-_job wait C1 timeout=30
-_job wait C2 timeout=30
-_job wait C3 timeout=30
+_job wait CHILD
+_job show CHILD
 _job jobmanager off
 ----
 
-`c1.sql` (same for `c2.sql` / `c3.sql`, with `C1` replaced by `C2` / `C3`):
+`job-thread-child.sql`:
 
 [source,sql]
 ----
 _echo t
-C1-before-barrier
+thread-child-arrived
 echo off
+_job timer CHILD_READY
 _job wait TIMER:GO timeout=30
 _echo t
-C1-after-barrier
+thread-child-goes-on
 echo off
 ----
 
-Run `dbcli --execute parent.sql`: the parent prints `Job [C1] started.` ... `Timer point [GO] released.`
-... `Job [C1] finished with exit code 0.` (same for C2/C3) and exits with 0; each job's `CN.out` holds
-`CN-before-barrier`, then `Timer point [GO] released.`, then `CN-after-barrier`. The reverse also works:
-if the parent runs `_job timer GO` first, a job that later reaches `_job wait TIMER:GO` passes through
-**immediately** (not by timing out).
+The parent prints `Job [CHILD] started.` -> `Timer point [CHILD_READY] released.` -> a `_job show` row
+with `state=RUNNING` and `thread=dbcli-job-CHILD` -> `Timer point [GO] released.` ->
+`Job [CHILD] finished with exit code 0.` -> a `_job show` row with `state=DONE`, `exitCode=0`, and exits
+with 0. `CHILD.out` holds `thread-child-arrived`, then the two `Timer point ... released.` lines, then
+`thread-child-goes-on`.
 
-Cross-process alignment is written exactly like this example - just add `mode=process` to `create`. The
-sync database (`.dbcli-sync.db`, plus its `-wal`/`-shm` sidecars) is an **internal coordination
-facility**: it is not one of the databases a script can connect to (`_connect` only accepts
-`jdbc:slackerdb:`), and the parent process cleans it up on a normal exit. Only `mode=process` ever
-touches it - a purely thread-mode script leaves no such file behind.
+`mode=process` - the job is a separate dbcli process; only the two lines that set the mode and the file
+name change, the rendezvous runs through the sync database instead of an in-process gate:
+
+`job-process-parent.sql`:
+
+[source,sql]
+----
+_job jobmanager on
+_job create C1 script=job-process-child.sql mode=process timeout=60
+_job start C1
+_job wait TIMER:C1_READY timeout=60
+_job timer GO
+_job wait C1 timeout=60
+_job show C1
+_job jobmanager off
+----
+
+`job-process-child.sql`:
+
+[source,sql]
+----
+_echo t
+process-child-arrived
+echo off
+_job timer C1_READY
+_job wait TIMER:GO timeout=60
+_echo t
+process-child-goes-on
+echo off
+----
+
+The parent prints `Timer point [C1_READY] released.`, `Timer point [GO] released.`,
+`Job [C1] finished with exit code 0.` and a `_job show` row whose `thread` column reads `pid <n>` and
+whose `elapsed` column is a few hundreds of milliseconds (the child JVM has to start); `C1.out` holds
+`process-child-arrived`, the two `Timer point ... released.` lines and `process-child-goes-on`.
+
+Both examples write `_job wait` **with** an explicit `timeout=`: an orchestration script should say what
+it is willing to wait for. The reverse order also works in both modes - if the parent runs
+`_job timer GO` first, a job that later reaches `_job wait TIMER:GO` passes through **immediately**
+(not by timing out). And a wait that omits `timeout=` (for example `_job wait CHILD` above) simply waits
+until the job finishes or the point is released.
+
+The sync database (`.dbcli-sync.db`, plus its `-wal`/`-shm` sidecars) is an **internal coordination
+facility**: it is not one of the databases a script can connect to, and the parent process cleans it up
+on a normal exit. Only `mode=process` ever touches it - a purely thread-mode script leaves no such file
+behind.
 
 === 7.12 `_ssh` and SFTP
 
@@ -671,45 +711,43 @@ applied repeatedly until the text stops changing.
 | stderr | error messages, the console banner and prompts, and the client's own logging (WARN and above)
 |===
 
-Line endings in script output are always LF (also inside spool and `--reference` files), so the same
-script produces the same bytes on every platform. `--silent` (and `_set feedback off` for SQL) drops the
-status lines from stdout; the execution log goes to its own file and never to stdout, and a spool file
-receives exactly the data and status lines that go to stdout (errors do not go into it).
+Line endings in script output are always LF (also inside spool, `--logfile` and `--reference` files), so
+the same script produces the same bytes on every platform. `--silent` (and `_set feedback off` for SQL)
+drops the status lines from stdout; a `--logfile` file or a spool file receives exactly the data and
+status lines that go to stdout (errors do not go into either).
 
 **Tables.** Result sets are rendered with a header row, a row number column (`##`) and explicit
 `<null>` for NULL values; numbers are right-aligned, text left-aligned, and CJK characters count as two
 display columns.
 
-**`--logfile`** (statement level execution log, TSV, written UTF-8 and truncated at the start of every
-run):
+**`--logfile <file>`** writes **this run's data output** to a file: the bytes are exactly the ones that
+go to stdout (data lines and status lines, UTF-8, LF line endings, truncated at the start of every run).
+Errors keep going to stderr only, so the file is a clean, comparable product.
 
-[source]
-----
-#dbcli-log-v1	seq	type	text	status	errorCode	elapsedMs
-1	SELECT	select 1	OK	0	3
-----
+* Interactive runs: it records the **current session** - every line the console executes contributes to
+  the same file.
+* Its purpose is to be the **actual output** you compare against a golden file: give both `--logfile`
+  and `--reference` and the comparison uses exactly that file (see below).
+* A file that cannot be opened is reported as `Cannot write the log file [<f>]: <reason>` and the run
+  exits with 1 before the script starts.
 
-* `seq`: 1-based, in the order statements were handed to the engine (sub-scripts continue the numbering)
-* `type`: the statement type (`SELECT`, `ASSERT`, `SPOOL` ...), or the first word of the text uppercased
-* `text`: the command text with variables already substituted; single-lined (`\` -> `\\`, TAB -> `\t`,
-  CR -> `\r`, LF -> `\n`) and truncated to 200 characters plus `...`
-* `status`: `OK` / `ERROR`
-* `errorCode`: `0` fine, `1` failed, `-1` an internal analysis failure
-* `elapsedMs`: execution time in milliseconds, or `-` with `--logfile-timing=false`
-
-**`--reference`** compares this run's stdout with a golden file, byte for byte except for line endings
-(CRLF vs LF, and a missing final newline, are tolerated; when they differ, a note line is added to the
-report). Case, leading/trailing blanks and every mask/skip rule are **not** applied: a mismatch is a
-mismatch. Three products are written next to the reference file:
+**`--reference <file>`** compares this run's data output with a golden file, byte for byte except for
+line endings (CRLF vs LF, and a missing final newline, are tolerated; when they differ, a note line is
+added to the report). Case, leading/trailing blanks and every mask/skip rule are **not** applied: a
+mismatch is a mismatch. Three products are written next to the reference file:
 
 [cols="1,1,2"]
 |===
 | Product | When | Content
 
-| `<reference without extension>.rpt` | every run | `#dbcli-report-v1` header + one TSV summary line (status `OK`/`DIFF`, line counts, difference counts, `.dif` path)
+| `<reference without extension>.rpt` | every run | `#dbcli-report-v1` header + one tab-separated summary line (status `OK`/`DIFF`, line counts, difference counts, `.dif` path)
 | `<reference without extension>.suc` | only when identical | `SUCCESS<TAB><script><TAB><reference path>`
 | `<reference without extension>.dif` | only when different | the same format as `_compare`'s `.dif` file
 |===
+
+With `--logfile` and `--reference` together both take effect: the log file is written **and** used as the
+actual output for the comparison (`dbcli --execute t.sql --logfile actual.txt --reference golden.ref`).
+Without `--logfile`, the client tees the run into a temporary file that exists only for the comparison.
 
 **Exit codes**:
 
@@ -718,9 +756,9 @@ mismatch. Three products are written next to the reference file:
 
 | the script finished with no error | 0
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
-| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error | 1
+| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, a rejected `jdbc:slackerdb:` prefix | 1
 | `--reference` mismatch while the script itself ended without error | 1
-| command line usage error: unknown option, malformed `--var`, `--daemon` validation, unknown subcommand | 2
+| command line usage error: unknown option, malformed `--var`, `--daemon` validation, a stray positional argument | 2
 | uncaught exception | 255
 |===
 
@@ -746,22 +784,20 @@ silently doing something else:
 | no configuration file | settings come from command line options and `_set`; dbcli has no `conf` directory
 | assertions are fixed-shape | `_assert` takes "selector/literal + comparator + literal" (plus the `{% %}` form); it does not evaluate arbitrary expressions
 | reference files come from SlackerDB | column name case and available functions differ from other databases
-| only the bundled driver can connect | `_connect` accepts `jdbc:slackerdb:` only, and `_load jdbcdriver` refuses any other driver class
-| `_connect /mem` is Linux/macOS only | on Windows connect over TCP instead
-| the console needs a real terminal for line editing | without one, JLine degrades: line input works, arrow-key history and in-line editing do not
-| `--interactive` and `--execute` exclude each other | combining them is a usage error (exit 2)
+| `_connect` takes no scheme | write `<host>[:<port>][/<service>]`; a `jdbc:slackerdb:` prefix is rejected with a readable error (exit 1)
+| no local in-memory connection | the client connects over TCP only; write `<host>[:<port>][/<service>]`
+| the console needs a real terminal to start | a piped stdin is read as a script, and there is no switch that forces the console
 | `_start` nesting is limited to 16 levels | deeper nesting is reported as an error
-| `_job wait` without `timeout=` gives up after 300 seconds | the job itself keeps running
+| `_job wait` without `timeout=` waits forever | give `timeout=` when the peer may never show up
 | `mode=thread` timeouts are cooperative | only `mode=process` can kill a hung job (its whole process tree)
 | `_spool off` is a reserved word | to tee into a file named `off`, write `_spool ./off`
-| `_load jdbcdriver` only loads the bundled driver | naming another driver class is an error
 | SFTP numeric arguments must be integers | modes are octal, uid/gid and sizes are decimal
 |===
 
 == 11. Troubleshooting
 
-* **Cannot connect**: check that the server is listening and that the URL starts with
-  `jdbc:slackerdb:`. On Windows do not use `_connect /mem`.
+* **Cannot connect**: check that the server is listening and that `_connect` got
+  `<host>[:<port>][/<service>]` - a `jdbc:slackerdb:` prefix is rejected on purpose.
 * **`Not connected.`**: run `_connect` first, or make sure the previous `_disconnect` did not drop the
   session name you are using.
 * **Script reports a syntax error**: most likely it uses one of the unsupported statements in section 10;
@@ -775,9 +811,11 @@ silently doing something else:
   files are UTF-8; remember that a difference makes the exit code 1.
 * **A job does not start**: `Job manager is not started (use _JOB JOBMANAGER ON).`, a duplicate job name,
   or a missing `script=` parameter.
-* **A job seems to hang**: `_job wait` returns `... wait timed out.` while the job keeps running; stop it
-  with `_job abort` / `_job shutdown` and read `<jobname>.out` / `<jobname>.err`.
-* **Background run cannot be found**: `status` / `stop` need exactly the same `--pidfile` value that
-  `start` used, and relative `--pidfile` paths are resolved against the process working directory.
+* **A job seems to hang**: a wait without `timeout=` waits forever by design; give `timeout=` on
+  `_job wait`, or stop the job with `_job abort` / `_job shutdown` and read `<jobname>.out` /
+  `<jobname>.err`.
+* **A background run cannot be found**: the pid file gives you the pid; a run that was killed from
+  outside leaves the file behind on purpose. Relative `--pidfile` paths are resolved against the process
+  working directory of the process that started the run.
 * **Which build is this jar?**: ask `--version` (the banner and `--help` deliberately print no version
   information, see 3.2).

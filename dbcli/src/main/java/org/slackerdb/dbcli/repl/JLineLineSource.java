@@ -47,7 +47,7 @@ public final class JLineLineSource implements LineSource {
      * {@code dbcli > out.txt} 时提示符绝不能跟着进去。用 {@code SysErr} 而不是 {@code ForcedSysErr}：
      * 终端实现不支持 stderr 时会自己回退，不会因为这一项让控制台起不来。</p>
      *
-     * <p><b>没有真控制台</b>时（CI、IDE 控制台、{@code type cmds.txt | dbcli --interactive}、
+     * <p><b>没有真控制台</b>时（CI、IDE 控制台、stdin 被重定向的管道形态、
      * stdout/stderr 被重定向）**直接**建一个"输入 = 进程 stdin、输出 = 进程 **stderr**"的
      * {@link DumbTerminal}，不交给 JLine 自己退化。原因是 JLine 的 dumb 回退会：</p>
      * <ol>

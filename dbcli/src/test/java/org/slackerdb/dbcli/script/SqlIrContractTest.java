@@ -88,22 +88,40 @@ class SqlIrContractTest {
         // 单引号口令
         assertAnalyze("_connect user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
 
-        // 达梦形态（缺 @ 的写法）：只解析出 user/password，其余成为多余 token。
-        // errorMsg 与历史冻结文案不同（实跑采集）：4.11.1 下是
-        // "line1:25  mismatched input ':' expecting <EOF> "，本仓 ANTLR 4.13.2 的
-        // InputMismatchException 在 connectjdbc 内部构造，expecting 集合随之变大。
-        // 字节级旧契约见 @Disabled 的 sqlAnalyzeConnectErrorTextReferenceCase。
+        // 达梦形态（缺 @ 的写法）：现行语法把 `SYSDBA` 当 host、`Dameng123:62310jdbc` 当 service，
+        // 剩下的 `:dm://…` 无法消费 → errorCode=1。旧语法（只有带 scheme 的那一条备选）在
+        // 用户信息之后就吃不下 `:`，IR 里也就没有 host/service；两种形态都"如实报错"，
+        // 这里按**现语法实跑**重新冻结（错误文案与 expecting 集合同样按实跑采集）。
         assertAnalyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/", true,
-                ir("name", "CONNECT", "password", "Dameng123", "username", "SYSDBA"),
-                1, "line1:25  mismatched input ':' expecting {<EOF>, CONNECT_AT, '?', CONNECT_SEMICOLON, 'JDBC'} ");
+                ir("host", "SYSDBA", "name", "CONNECT", "service", "Dameng123:62310jdbc"),
+                1, "line1:35  mismatched input ':' expecting {<EOF>, '?', CONNECT_SEMICOLON} ");
 
-        // 本地内存库 / metadata
-        assertAnalyze("_connect /mem", true, ir("localService", "mem", "name", "CONNECT"), 0, null);
-        assertAnalyze("_connect /metadata", true, ir("localService", "metadata", "name", "CONNECT"), 0, null);
+        // 现行写法：不带 scheme 的 [user@]host[:port][/service][?k=v]
+        assertAnalyze("_connect 127.0.0.1:43175/db1", true,
+                ir("host", "127.0.0.1", "name", "CONNECT", "port", "43175", "service", "db1"), 0, null);
+        assertAnalyze("_connect dbhost/db1", true,
+                ir("host", "dbhost", "name", "CONNECT", "service", "db1"), 0, null);
+        assertAnalyze("_connect dbhost", true, ir("host", "dbhost", "name", "CONNECT"), 0, null);
+        assertAnalyze("_connect main@dbhost:5432/db1", true,
+                ir("host", "dbhost", "name", "CONNECT", "port", "5432", "service", "db1",
+                        "username", "main"), 0, null);
+        assertAnalyze("_connect main/secret@dbhost/db1", true,
+                ir("host", "dbhost", "name", "CONNECT", "password", "secret", "service", "db1",
+                        "username", "main"), 0, null);
+        assertAnalyze("_connect dbhost:5432/db1?autocommit=false", true, ir(
+                "host", "dbhost",
+                "name", "CONNECT",
+                "parameters", List.of(ir("parameterName", "autocommit", "parameterValue", "false")),
+                "port", "5432",
+                "service", "db1"), 0, null);
 
-        // 不带 server url
+        // 不带 @ 的 `a/b`：现行口径是 host=a、service=b（用户名必须写 `a@b` 才是用户名）。
+        // 旧语法把 `admin/123456` 当"用户名/口令"（没有 host），与"无 scheme 的 _connect"这条新口径
+        // 不再相容 —— 这是刻意的取舍，见 .g4 里 connectjdbc 的备选顺序说明。
         assertAnalyze("_connect admin/123456", true,
-                ir("name", "CONNECT", "password", "123456", "username", "admin"), 0, null);
+                ir("host", "admin", "name", "CONNECT", "service", "123456"), 0, null);
+        // 只有用户名（没有目标）：仍然解析得出来，由引擎给出"需要 host"的可读错误
+        assertAnalyze("_connect admin@", true, ir("name", "CONNECT", "username", "admin"), 0, null);
 
         // Oracle8（用户名带引号，原样保留；service 取 'xe'）
         assertAnalyze("_connect \"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", true, ir(
@@ -191,20 +209,8 @@ class SqlIrContractTest {
     // -------------------------------------------------------- test_SQLAnalyze_Load
 
     @Test
-    @DisplayName("Load —— JDBCDRIVER + MAP")
+    @DisplayName("Load —— 只有 MAP（_LOAD JDBCDRIVER 已从语法删除）")
     void sqlAnalyzeLoad() {
-        assertAnalyze("_load jdbcdriver name=oracle "
-                        + "class=oracle.jdbc.driver.OracleDriver file='d:\\temp\\aa.txt' "
-                        + "url='jdbc:oracle:thin:@${host}:${port}/${service}' "
-                        + "props='aaa,bbb'", true, ir(
-                "driverClass", "oracle.jdbc.driver.OracleDriver",
-                "driverFile", "d:\\temp\\aa.txt",
-                "driverName", "oracle",
-                "driverProps", "aaa,bbb",
-                "driverURL", "jdbc:oracle:thin:@${host}:${port}/${service}",
-                "name", "LOAD",
-                "option", "JDBCDRIVER"), 0, null);
-
         assertAnalyze("_load map '/abcd/efg/aa.txt' ", true,
                 ir("name", "LOAD", "option", "MAP", "mapFile", "/abcd/efg/aa.txt"), 0, null);
     }
@@ -747,7 +753,7 @@ class SqlIrContractTest {
     // --------------------------------------------------------------------- JOB
 
     @Test
-    @DisplayName("Job —— 13 个形态")
+    @DisplayName("Job —— 11 个形态（register/deregister 已从语法删除）")
     void sqlAnalyzeJob() {
         assertAnalyze("_JOB JOBMANAGER ON", true,
                 ir("action", "startJobmanager", "name", "JOB"), 0, null);
@@ -767,10 +773,6 @@ class SqlIrContractTest {
                 ir("action", "timer", "name", "JOB", "timerPoint", "tp1"), 0, null);
         assertAnalyze("_JOB START abcd", true,
                 ir("action", "start", "jobName", "abcd", "name", "JOB"), 0, null);
-        assertAnalyze("_JOB DEREGISTER WORKER", true,
-                ir("action", "deregister", "name", "JOB"), 0, null);
-        assertAnalyze("_JOB REGISTER WORKER TO ABCD", true,
-                ir("action", "register", "jobName", "ABCD", "name", "JOB"), 0, null);
         assertAnalyze("_JOB SET ABCD Key1=Value1 Key2=Value2", true, ir(
                 "action", "set",
                 "jobName", "ABCD",
