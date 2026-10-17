@@ -33,6 +33,16 @@ import java.util.Map;
  * <b>不写 {@code timeout=} 就是无限等待</b>（等到作业结束或定时点被放行）；
  * 文案里回显的是**调用方写的原样名字**。</p>
  *
+ * <p><b>WAIT 的结论是失败还是状态</b>（{@code onfail=error|ignore}，默认 {@code error}）：
+ * 等到的作业 {@code FAILED}/{@code TIMEOUT}、或者这次等待本身超时，默认产出
+ * {@link CommandOutcome.Failure}——状态行照旧在 stdout 上（输出契约不变），
+ * 但引擎同时计一次错误，于是退出码非 0、{@code _WHENEVER ERROR} 生效。
+ * 写 {@code onfail=ignore} 表示"我知道它会失败"，那类结果退回普通状态行，且脚本收尾时不再算一次失败。</p>
+ *
+ * <p>无论哪种结论，WAIT 都会**认领**该作业：它的终态已经被检查过，收尾时不该再算一次
+ * （{@code JobManager.acknowledgedJobs}）。没有被任何 WAIT/ABORT/SHUTDOWN 检查过的失败作业
+ * 由引擎收尾时补算一次失败（见 {@code JobManager.hasUnacknowledgedFailures()}）。</p>
+ *
  * <p><b>参数名大小写不敏感</b>（{@code create}/{@code set} 的参数映射见 {@code DbcliJobSpecFactory}）：
  * 代价是"参数名不再能当同名变量用"（{@code MODE=process} 被编排参数吃掉），
  * 而**其余** {@code k=v} 变成的脚本变量仍然区分大小写。</p>
@@ -120,27 +130,88 @@ public final class JobCommandDispatcher {
 
     private void wait(Map<String, Object> ir, List<CommandOutcome> outcomes) {
         String name = requireText(ir, "jobName");
-        Long timeoutMillis = timeoutMillis(ir);
+        Map<String, String> parameters = parameters(ir);
+        Long timeoutMillis = timeoutMillis(parameters);
+        boolean failOnError = failOnError(parameters);
         JobManager.WaitResult result = manager.waitFor(name, timeoutMillis);
         String resolved = result.resolvedName();
         if (result.job() == null) {
-            outcomes.add(status(result.timerReleased()
-                    ? "Timer point [" + resolved + "] released."
-                    : "Timer point [" + resolved + "] wait timed out."));
+            // 定时点：放行永远是正常结果；**等待超时**才是失败（屏障没来 = 编排错了，不能静默通过）
+            outcomes.add(result.timerReleased()
+                    ? status("Timer point [" + resolved + "] released.")
+                    : verdict(failOnError, "Timer point [" + resolved + "] wait timed out."));
             return;
         }
         Job job = result.job();
+        // 无论结论如何都先"认领"：这个作业的终态已经在这里检查过了，脚本收尾时不该再算一次
+        // （见 JobManager.acknowledgedJobs）
+        manager.acknowledge(resolved);
         if (result.timedOut()) {
-            // 超时是"这次等待没等到"，不是作业状态：作业可能仍在运行
-            outcomes.add(status("Job [" + resolved + "] wait timed out."));
+            // 超时是"这次等待没等到"，不是作业状态：作业可能仍在运行。
+            // 但对编排者来说它就是失败（该来的屏障没来），因此默认产出 Failure。
+            outcomes.add(verdict(failOnError, "Job [" + resolved + "] wait timed out."));
             return;
         }
+        String text;
+        boolean failure;
         switch (job.state()) {
-            case DONE, FAILED -> outcomes.add(status("Job [" + resolved + "] finished with exit code "
-                    + job.exitCode() + "."));
-            default -> outcomes.add(status("Job [" + resolved + "] " + job.state().name().toLowerCase(
-                    java.util.Locale.ROOT) + "."));
+            case DONE -> {
+                text = finishedText(resolved, job);
+                failure = false;
+            }
+            case FAILED -> {
+                text = finishedText(resolved, job);
+                failure = true;
+            }
+            default -> {
+                // TIMEOUT 是失败；ABORTED/SHUTDOWN/CREATED/RUNNING 是显式操作或未开始，不算失败
+                text = "Job [" + resolved + "] " + stateWord(job) + ".";
+                failure = job.state() == JobState.TIMEOUT;
+            }
         }
+        outcomes.add(failure ? verdict(failOnError, text) : status(text));
+    }
+
+    /** {@code Job [x] finished with exit code N.}；退出码没落地（启动就失败）时退回状态词。 */
+    private static String finishedText(String resolved, Job job) {
+        if (job.exitCode() == Integer.MIN_VALUE) {
+            return "Job [" + resolved + "] " + stateWord(job) + ".";
+        }
+        return "Job [" + resolved + "] finished with exit code " + job.exitCode() + ".";
+    }
+
+    private static String stateWord(Job job) {
+        return job.state().name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** 按 {@code onfail=} 决定"这次等待的结论"是失败还是普通状态行。 */
+    private static CommandOutcome verdict(boolean failOnError, String text) {
+        return failOnError ? new CommandOutcome.Failure(text) : status(text);
+    }
+
+    /**
+     * 解析 {@code onfail=error|ignore}（默认 {@code error}）。
+     *
+     * <p>默认值选 {@code error} 是刻意的：{@code _JOB WAIT} 等到的失败必须是**显式**才能忽略，
+     * 否则"作业挂了但脚本继续往下跑、最后退出码 0"会再次出现——那正是要修的问题。</p>
+     *
+     * @throws JobException 取值不是 error/ignore（不静默按默认处理：写错了要当场暴露）
+     */
+    private static boolean failOnError(Map<String, String> parameters) {
+        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
+            if (!"onfail".equalsIgnoreCase(parameter.getKey().strip())) {
+                continue;
+            }
+            String value = parameter.getValue() == null ? "" : parameter.getValue().strip();
+            if ("ignore".equalsIgnoreCase(value)) {
+                return false;
+            }
+            if ("error".equalsIgnoreCase(value) || value.isEmpty()) {
+                return true;
+            }
+            throw new JobException("Job wait onfail must be 'error' or 'ignore', but was [" + value + "].");
+        }
+        return true;
     }
 
     /**
@@ -148,12 +219,11 @@ public final class JobCommandDispatcher {
      * 不写 {@code timeout=} 返回 null（= 无限等待，见 {@link JobManager#waitFor}）。
      *
      * <p>参数名大小写不敏感（与 {@code _JOB CREATE/SET} 的参数名同一条纪律）：
-     * {@code timeout=30} / {@code TIMEOUT=30} / {@code Timeout=30} 都是"这次等待的时限"。
-     * 别的键（{@code wait} 没有别的键）一律不认，写错了只会退化成无限等待，不会静默改变别的语义。</p>
+     * {@code timeout=30} / {@code TIMEOUT=30} / {@code Timeout=30} 都是"这次等待的时限"。</p>
      */
-    private static Long timeoutMillis(Map<String, Object> ir) {
-        Object value = null;
-        for (Map.Entry<String, String> parameter : parameters(ir).entrySet()) {
+    private static Long timeoutMillis(Map<String, String> parameters) {
+        String value = null;
+        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
             if (JobSpec.OPTION_TIMEOUT.equalsIgnoreCase(parameter.getKey().strip())) {
                 value = parameter.getValue();
                 break;

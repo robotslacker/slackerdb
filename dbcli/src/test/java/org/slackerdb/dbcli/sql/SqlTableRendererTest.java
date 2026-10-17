@@ -121,6 +121,20 @@ class SqlTableRendererTest {
     }
 
     @Test
+    @DisplayName("被 max-rows 截断：状态行在句号前明说，未截断时文案一个字节都不变")
+    void truncatedStatusLine() {
+        assertEquals("3 rows selected (truncated at max-rows 3).",
+                SqlTableRenderer.statusLine(true, 3, false, true, false, true, 3));
+        assertEquals("1 row selected (truncated at max-rows 1) with warnings.",
+                SqlTableRenderer.statusLine(true, 1, true, true, false, true, 1));
+        // 未截断：与旧签名（5 参数）逐字节一致
+        assertEquals("3 rows selected.",
+                SqlTableRenderer.statusLine(true, 3, false, true, false));
+        assertEquals(SqlTableRenderer.statusLine(true, 3, false, true, false),
+                SqlTableRenderer.statusLine(true, 3, false, true, false, false, 100));
+    }
+
+    @Test
     @DisplayName("表头居中的补空格公式必须精确（多出的空格落在哪边不能凭直觉）")
     void headerCenterFormula() {
         assertEquals("  ab ", SqlTableRenderer.centerIn("ab", 5));

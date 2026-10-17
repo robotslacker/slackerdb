@@ -4,14 +4,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbcli.engine.ScriptJobExecutor;
 import org.slackerdb.dbcli.rendezvous.SqliteRendezvous;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,16 +26,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>覆盖 create/start/wait/show/abort/shutdown/硬超时/收尾，并逐条断言**没有残留进程**。
  * 线程模式的行为与文案由 {@link JobManagerTest} 与 {@code engine.JobBarrierTest} 锁住，
  * 这里只关心"作业真的跑在另一个进程里"这件事带来的差异。</p>
+ *
+ * <h2>为什么工作目录在 {@code target/} 而不是 {@code @TempDir}</h2>
+ * <p>本类会**强杀**子进程（abort / 硬超时）。Windows 上被杀的进程可能短暂攥着
+ * {@code <作业名>.out/.err} 的句柄，JUnit 的 {@code @TempDir} 清理因此偶发失败
+ * （报 {@code Failed to close extension context}，与被测行为无关，纯粹是测试设施的问题）。
+ * 与 {@code CliRealProcessTest} 同一条口径：这类目录放在构建目录下，由 {@code mvn clean} 回收。</p>
  */
 class ProcessJobsTest {
 
-    @TempDir
-    Path tempDir;
+    /** 本类的固定工作目录（`mvn clean` 负责最终清理）。 */
+    private static final Path WORK_DIR = Path.of("target", "dbcli-process-jobs-test");
+
+    private Path tempDir;
 
     private JobManager manager;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws IOException {
+        // 每次从干净目录开始：旧输出文件会污染断言。
+        // 删不掉的文件（上一轮被强杀的子进程短暂攥着）不影响本轮的断言——每个用例用不同的作业名，
+        // 所以这里 best-effort 即可，不能让清理本身变成测试失败的原因。
+        Files.createDirectories(WORK_DIR);
+        try (Stream<Path> entries = Files.list(WORK_DIR)) {
+            for (Path entry : entries.toList()) {
+                try {
+                    Files.deleteIfExists(entry);
+                } catch (IOException stillHeld) {
+                    // 忽略：详见类注释（被杀的进程与文件句柄）
+                }
+            }
+        }
+        tempDir = WORK_DIR;
         // 生产形态：默认线程执行体 + 进程模式子进程执行体
         manager = new JobManager(new DbcliJobSpecFactory(),
                 new ModeJobExecutor(new ScriptJobExecutor(), new ProcessJobExecutor()),

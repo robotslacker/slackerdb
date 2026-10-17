@@ -162,6 +162,36 @@ class CliReferenceTest {
     }
 
     @Test
+    @DisplayName("--report-dir：产物进该目录（自动创建），golden 目录不被写入")
+    void reportDirKeepsTheGoldenDirectoryClean() throws Exception {
+        Path script = script();
+        Path reference = reference("case6.ref", "alpha\nbeta\n");
+        Path reportDirectory = tempDir.resolve("reports");
+
+        Result result = run("--execute", script.toString(), "--reference", reference.toString(),
+                "--report-dir", reportDirectory.toString());
+
+        assertEquals(0, result.exitCode, result.err);
+        assertTrue(Files.exists(reportDirectory.resolve("case6.suc")), "产物应在 --report-dir 下");
+        assertTrue(Files.exists(reportDirectory.resolve("case6.rpt")));
+        assertFalse(Files.exists(sibling("case6.ref", ".suc")), "golden 旁边不得留产物");
+        assertFalse(Files.exists(sibling("case6.ref", ".rpt")), "golden 旁边不得留产物");
+    }
+
+    @Test
+    @DisplayName("--report-dir 没配 --reference：用法错误（退出 2），脚本不跑")
+    void reportDirRequiresReference() throws Exception {
+        Path script = script();
+
+        Result result = run("--execute", script.toString(),
+                "--report-dir", tempDir.resolve("reports").toString());
+
+        assertEquals(2, result.exitCode);
+        assertEquals("", result.out, "参数不成立时脚本不应执行");
+        assertTrue(result.err.contains("--report-dir requires --reference."), result.err);
+    }
+
+    @Test
     @DisplayName("stdin 形态（--execute -）：脚本显示名是 <stdin>，产物照常写")
     void stdinFormWorks() throws Exception {
         Path reference = reference("case5.ref", "from-stdin\n");

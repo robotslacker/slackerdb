@@ -65,7 +65,7 @@ public final class InteractiveConsole {
         if (!noLogo) {
             printBanner();
         }
-        try (ScriptSession session = runner.openSession("<console>", null, List.of())) {
+        try (ScriptSession session = runner.openSession("<console>", null, List.of(), false)) {
             while (!context.exitRequested()) {
                 String prompt = session.isIncomplete() ? CONTINUATION_PROMPT : PROMPT;
                 String line;

@@ -121,9 +121,12 @@ WHENEVER_CRLF       : CRLF -> popMode;
 
 mode SpoolMode;
 SPOOL_SPACE           : [ \t]+ -> channel (HIDDEN);
+// SPOOL_OFF 必须排在 SPOOL_EXPRESSION **之前**：两者都能匹配 "OFF" 且长度相同，
+// ANTLR 在等长时"先声明者胜"。排在后面时它永远是死代码，`_spool off` 只能靠引擎里
+// 把文本 "off" 当保留字来兜（历史做法）；排到前面之后语法层就直接认得这个动作。
+SPOOL_OFF             : 'OFF';
 SPOOL_EXPRESSION      : (OBS_TEXT | UNRESERVED | SUBDELIMS | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' | '@' | '{' | '}' | '%')+;
 SPOOL_SEMICOLON       : ';';
-SPOOL_OFF             : 'OFF';
 SPOOL_CRLF            : CRLF -> popMode;
 
 mode SetMode;

@@ -200,7 +200,8 @@ class ScriptRunnerTest {
         int code = harness.run("selec 1;\n");
 
         assertEquals(1, code);
-        assertEquals("Not connected.", harness.stderr().strip(), "未连接时只看执行层的文案");
+        // 未连接时只看执行层的文案；前面是**位置前缀**（脚本形态的错误一律带它）
+        assertEquals("<test>:1: Not connected.", harness.stderr().strip(), "未连接时只看执行层的文案");
         assertEquals(List.of("selec 1;"), harness.sql.statements,
                 "未连接也要走到执行层（判断沿用 isConnected 路径）");
         assertEquals("", harness.stdout(), harness.stdout());
@@ -574,18 +575,27 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_ECHO 的块为空（`_echo title` 紧跟 `echo off`）：判为没写完 → Incomplete command，不送执行层")
-    void echoWithoutBlockIsReportedAsIncomplete() {
-        // 词法上 ECHO_OFF 需要"前置换行"，因此空块永远凑不出完整语句；分录是"没写完"（报错都落在
-        // 输入末尾 / isFinished=false）→ EOF 时报一条 Incomplete command，而不是 Unknown command
+    @DisplayName("_ECHO 的块为空（`_echo title` 紧跟 `echo off`）：合法、不输出、不报错")
+    void echoWithEmptyBlockIsAccepted() {
+        // 空块以前被判成"没写完"（Incomplete command）：ECHO_OFF 的正则要求"前置换行"，
+        // 正文为空时那条正则永远匹配不上。现在正则允许"块就从 echo off 开始"，空块因此是合法的。
         int code = harness.run("_echo only-title\necho off\n");
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals("", harness.stdout(), "空块没有任何数据行: " + harness.stdout());
+        assertEquals("", harness.stderr(), harness.stderr());
+        assertTrue(harness.sql.statements.isEmpty(),
+                "_ 命令不得被送进执行层: " + harness.sql.statements);
+    }
+
+    @Test
+    @DisplayName("_ECHO 没有收尾的 echo off（脚本结束）：仍然报 Incomplete command")
+    void echoWithoutTerminatorIsIncomplete() {
+        int code = harness.run("_echo only-title\nstill-body\n");
 
         assertEquals(1, code);
         assertTrue(harness.stderr().contains("Incomplete command [_echo]"), harness.stderr());
-        assertFalse(harness.stderr().contains("Unknown command"), harness.stderr());
-        assertTrue(harness.sql.statements.isEmpty(),
-                "_ 命令不得被送进执行层: " + harness.sql.statements);
-        assertNoParserText(harness.stderr());
+        assertTrue(harness.sql.statements.isEmpty(), harness.sql.statements.toString());
     }
 
     // -------------------------------------------------------------------- START
@@ -646,6 +656,36 @@ class ScriptRunnerTest {
             assertTrue(third.stderr().contains("requires ON or OFF"), third.stderr());
         } finally {
             third.close();
+        }
+    }
+
+    @Test
+    @DisplayName("_SET MAXROWS/TIMEOUT：非负整数校验，并**真的**套到执行层")
+    void integerSetOptions() {
+        assertEquals(0, harness.run("_set MAXROWS 100\n_set TIMEOUT 7\n"), harness.stderr());
+        // 只记进选项表是不够的：这两个值的消费方是执行层
+        // （JdbcSqlExecutor 读结果集时截断、建 Statement 时设超时）
+        assertEquals(100, harness.sql.maxRows());
+        assertEquals(7, harness.sql.queryTimeoutSeconds());
+        assertTrue(harness.stdout().isEmpty(), "设置选项本身不该产生输出: " + harness.stdout());
+
+        Harness bad = new Harness(tempDir);
+        try {
+            assertEquals(1, bad.run("_set MAXROWS abc\n"));
+            assertTrue(bad.stderr().contains(
+                    "Set option [maxrows] requires a non-negative integer, got [abc]."), bad.stderr());
+            assertEquals(-1, bad.sql.maxRows(), "非法取值不能落到执行层");
+        } finally {
+            bad.close();
+        }
+
+        Harness fractional = new Harness(tempDir);
+        try {
+            assertEquals(1, fractional.run("_set TIMEOUT 1.5\n"));
+            assertTrue(fractional.stderr().contains("requires a non-negative integer"),
+                    fractional.stderr());
+        } finally {
+            fractional.close();
         }
     }
 
@@ -837,7 +877,12 @@ class ScriptRunnerTest {
         String longCommand = org.slackerdb.common.utils.OSUtil.isWindows()
                 ? "ping -n 6 127.0.0.1"
                 : "sleep 6";
-        try (Harness harness = new Harness(tempDir)) {
+        // 工作目录放在 target/ 而不是 @TempDir：被强杀的本地命令在 Windows 上会短暂攥着它的
+        // 工作目录句柄，JUnit 因此删不掉临时目录（本类里只有这一条真的起子进程）。
+        // target/ 由 `mvn clean` 清掉，正是不该让 JUnit 负责回收这类目录的原因。
+        Path workDir = Path.of("target", "dbcli-host-interrupt-test");
+        Files.createDirectories(workDir);
+        try (Harness harness = new Harness(workDir)) {
             java.util.concurrent.atomic.AtomicInteger exitCode = new java.util.concurrent.atomic.AtomicInteger(-1);
             Thread worker = new Thread(() -> exitCode.set(harness.run("_host " + longCommand + "\n")),
                     "dbcli-host-probe");

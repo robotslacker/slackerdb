@@ -159,7 +159,9 @@ public final class ScriptRunner {
             reportError("Cannot read script file [" + file + "]: " + readFailed.getMessage());
             return context.finalExitCode();
         }
-        return runScript(text, file.toString(), file, argv);
+        // 显示名用文件名而不是全路径：错误定位形如 `a.sql:3: …`，全路径会把前缀撑得看不清
+        String displayName = file.getFileName() == null ? file.toString() : file.getFileName().toString();
+        return runScript(text, displayName, file, argv);
     }
 
     /**
@@ -181,7 +183,17 @@ public final class ScriptRunner {
      * @param scriptFile 脚本文件（{@code _START} 的相对路径回退用；控制台/stdin 为 null）
      */
     public ScriptSession openSession(String scriptName, Path scriptFile, List<String> argv) {
-        return new ScriptSession(this, context, scriptName, scriptFile, argv);
+        return openSession(scriptName, scriptFile, argv, true);
+    }
+
+    /**
+     * 打开一个"逐行喂入"的会话，并指定它是否参与错误定位。
+     *
+     * @param located {@code false} 表示这是交互式控制台会话：错误文案不带 {@code <console>:N:} 前缀
+     *                （人手敲的输入没有"第几行"这回事，见 {@link ScriptContext#locationPrefix()}）
+     */
+    public ScriptSession openSession(String scriptName, Path scriptFile, List<String> argv, boolean located) {
+        return new ScriptSession(this, context, scriptName, scriptFile, argv, located);
     }
 
     private int runScript(String text, String scriptName, Path scriptFile, List<String> argv) {
@@ -196,7 +208,35 @@ public final class ScriptRunner {
             session.feedText(text);
             session.finish();
         }
+        if (topLevel) {
+            // 只在整个运行的**最外层**收尾：_START 子脚本返回时作业可能还要被父脚本 WAIT
+            reportUnacknowledgedJobFailures();
+        }
         return topLevel ? context.finalExitCode() : context.exitCode();
+    }
+
+    /**
+     * 收尾补报：把"跑失败了但脚本一次都没检查过"的作业报成错误。
+     *
+     * <p>为什么需要这一步：脚本可能启动作业之后直接结束（漏写 {@code _JOB WAIT}，或者以为
+     * 作业失败不影响结论）。那种情况下没有任何一处会把失败反映到退出码上，CI 就会把一次失败
+     * 判成通过。这里在顶层脚本结束时统一收口：每个没被认领的失败作业一条错误（stderr、计错误数），
+     * 然后认领它们，避免同一件事被算两次。</p>
+     */
+    private void reportUnacknowledgedJobFailures() {
+        if (!context.jobFailureReporting()) {
+            // 作业线程：汇总归父脚本，别把兄弟作业的失败写进自己的 .err 并替它认领
+            // （见 ScriptContext.jobFailureReporting）
+            return;
+        }
+        List<String> messages = context.dispatcher().unacknowledgedJobFailureMessages();
+        if (messages.isEmpty()) {
+            return;
+        }
+        for (String message : messages) {
+            reportError(message);
+        }
+        context.dispatcher().acknowledgeJobFailures();
     }
 
     // ---------------------------------------------------------------- 语句累积/分派
@@ -232,7 +272,7 @@ public final class ScriptRunner {
             return false;
         }
         Map<String, Object> ir = result.parsedObject();
-        if (ir != null && (result.errorCode() == 0 || isStopSpoolQuirk(ir))) {
+        if (ir != null && result.errorCode() == 0) {
             execute(ir);
             return true;
         }
@@ -260,16 +300,6 @@ public final class ScriptRunner {
         }
         reportError(errorMsg);
         return true;
-    }
-
-    /**
-     * {@code _spool} 不带参数时，语法要求 {@code SPOOL_OFF|SPOOL_EXPRESSION} 必填，
-     * ANTLR 的错误恢复仍然给出 {@code {name=SPOOL, file=""}} 且 {@code errorCode=1}。
-     * 这是"停 spool"的写法之一，因此对这个形状放行；其余 {@code errorCode != 0} 一律当"解析失败"。
-     */
-    private static boolean isStopSpoolQuirk(Map<String, Object> ir) {
-        return "SPOOL".equals(ir.get("name"))
-                && (ir.get("file") == null || String.valueOf(ir.get("file")).isEmpty());
     }
 
     /**
@@ -415,7 +445,14 @@ public final class ScriptRunner {
 
     private void dispatch(Map<String, Object> ir) {
         for (CommandOutcome outcome : context.dispatcher().dispatch(ir)) {
-            if (outcome instanceof CommandOutcome.Status status) {
+            if (outcome instanceof CommandOutcome.Failure failure) {
+                // "同时是状态行与失败"：stdout 保持原样（输出契约），错误通道另记一次
+                // （_JOB WAIT 等到的失败作业、COMPARE 的 Compare failed. 都走这条）
+                if (failure.text() != null) {
+                    context.output().printStatus(failure.text());
+                    reportError(failure.text());
+                }
+            } else if (outcome instanceof CommandOutcome.Status status) {
                 if (status.text() != null) {
                     context.output().printStatus(status.text());
                     if (CompareReporter.STATUS_FAILED.equals(status.text())) {
@@ -474,6 +511,10 @@ public final class ScriptRunner {
             return;
         }
         String value = rawOptionValue == null ? "" : String.valueOf(rawOptionValue).strip();
+        if (context.optionKind(optionName) == ScriptContext.OptionKind.INTEGER) {
+            setIntegerOption(optionName, value);
+            return;
+        }
         if (!"on".equalsIgnoreCase(value) && !"off".equalsIgnoreCase(value)) {
             reportError("Set option [" + optionName.toLowerCase(Locale.ROOT)
                     + "] requires ON or OFF" + (value.isEmpty() ? "." : ", got [" + value + "]."));
@@ -486,6 +527,35 @@ public final class ScriptRunner {
             } catch (RuntimeException autoCommitFailed) {
                 reportError(messageOf(autoCommitFailed));
             }
+        }
+    }
+
+    /**
+     * {@code _SET MAXROWS|TIMEOUT <非负整数>}：校验 → 记进选项表 → 立刻套到执行层。
+     *
+     * <p>为什么选项要同时落到执行层：这两个值是 JDBC 建 {@code Statement}／读结果集时用的限额，
+     * 只记在选项表里不生效；而执行层是唯一知道"怎么用它们"的地方
+     * （{@code JdbcSqlExecutor} 在 {@code read}/{@code applyStatementLimits} 里消费）。</p>
+     */
+    private void setIntegerOption(String optionName, String value) {
+        String name = optionName.toLowerCase(Locale.ROOT);
+        int number;
+        try {
+            number = Integer.parseInt(value);
+        } catch (NumberFormatException invalidNumber) {
+            reportError("Set option [" + name + "] requires a non-negative integer"
+                    + (value.isEmpty() ? "." : ", got [" + value + "]."));
+            return;
+        }
+        if (number < 0) {
+            reportError("Set option [" + name + "] requires a non-negative integer, got [" + value + "].");
+            return;
+        }
+        context.setOption(optionName, String.valueOf(number));
+        switch (name) {
+            case "maxrows" -> context.sqlExecutor().setMaxRows(number);
+            case "timeout" -> context.sqlExecutor().setQueryTimeout(number);
+            default -> reportError("Unknown set option [" + optionName + "].");
         }
     }
 
@@ -503,11 +573,10 @@ public final class ScriptRunner {
     /**
      * {@code _SPOOL <file>} 开始 tee；{@code _SPOOL}（无参）或 {@code _SPOOL OFF} 停止 tee。
      *
-     * <p><b>{@code _SPOOL OFF} 的语义</b>：词法命中顺序让 {@code off} 落在
-     * {@code SPOOL_EXPRESSION} 上（IR 里是 {@code file='off'}），
-     * 但按用户本意它就是"停 spool"，因此这里对 {@code off}（大小写无关）走停止分支。
+     * <p><b>{@code _SPOOL OFF} 的语义</b>：{@code OFF} 是词法层的关键字（{@code SPOOL_OFF}），
+     * 因此 IR 里 {@code file} 就是脚本里写的 {@code off}/{@code OFF}；这里按大小写无关把它当"停止"。
      * 代价是<b>没法把 {@code off} 当作名字</b>——要真的输出到名为 {@code off} 的文件，
-     * 写路径即可（{@code _spool ./off} 或绝对路径），IR 的 {@code file} 就不再等于 {@code off}。</p>
+     * 写路径即可（{@code _spool ./off} 或绝对路径），那时词法把它当普通路径。</p>
      */
     private void runSpool(Map<String, Object> ir) {
         Object rawFile = ir.get("file");
@@ -808,9 +877,17 @@ public final class ScriptRunner {
         }
     }
 
-    /** 报一次错误：stderr + 错误计数 + {@code _WHENEVER ERROR} 判定。 */
+    /**
+     * 报一次错误：stderr + 错误计数 + {@code _WHENEVER ERROR} 判定。
+     *
+     * <p>文案统一加**位置前缀**（{@code a.sql:12: }，{@code _START} 嵌套时是
+     * {@code a.sql:12 → b.sql:3: }，见 {@link ScriptContext#locationPrefix()}）：
+     * 脚本越复杂，"是哪一行"越是唯一有用的信息。状态行（stdout）不加前缀——
+     * 它是与 golden 比对的数据，位置只属于诊断通道。</p>
+     */
     private void reportError(String message) {
-        context.output().printError(message == null || message.isBlank() ? "ERROR: unknown failure." : message);
+        String text = message == null || message.isBlank() ? "ERROR: unknown failure." : message;
+        context.output().printError(context.locationPrefix() + text);
         context.countError();
         ScriptContext.Whenever whenever = context.whenever();
         if ("exit".equalsIgnoreCase(whenever.action())) {
@@ -877,6 +954,7 @@ public final class ScriptRunner {
             "  _SET @name <value>           set a script variable",
             "  _SET FEEDBACK ON|OFF         print (or not) the 'N rows selected.' status line",
             "  _SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
+            "  _SET MAXROWS|TIMEOUT <n>     result-size cap / statement timeout (0 = none)",
             "  _SLEEP <seconds>             sleep",
             "  _SPOOL <file> | _SPOOL       start a tee to <file> / stop it (also: _SPOOL OFF)",
             "  _SSH ...                     remote SSH/SFTP (see _HELP SSH)",
@@ -924,7 +1002,11 @@ public final class ScriptRunner {
                 "  logon/profile/logfile/reference are run options, not variables;",
                 "_JOB SET <name> k=v...       redefine a job that is not running",
                 "_JOB START <name>            start it (it runs concurrently with this script)",
-                "_JOB WAIT <name> [timeout=s] wait for a job, or for a timer point (JOB:/TIMER: prefix)",
+                "_JOB WAIT <name> [timeout=s] [onfail=error|ignore]",
+                "  wait for a job, or for a timer point (JOB:/TIMER: prefix);",
+                "  a FAILED/TIMEOUT job or a wait timeout counts as an error by default;",
+                "  onfail=ignore makes it a plain status line instead;",
+                "  a failed job that is never waited for still fails the script;",
                 "_JOB SHOW <name>             state / thread / elapsed / exitCode",
                 "_JOB ABORT <name>            stop it now",
                 "_JOB SHUTDOWN <name>         stop it gracefully (waits briefly, then forces)",
@@ -940,7 +1022,10 @@ public final class ScriptRunner {
                 "_SET                         print the option table",
                 "_SET @name <value>           set a script variable (${name})",
                 "_SET FEEDBACK ON|OFF         print the SQL status line",
-                "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit"));
+                "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
+                "_SET MAXROWS <n>             cap rows per query (0 = no cap); a capped result says"
+                        + " '(truncated at max-rows n)'",
+                "_SET TIMEOUT <n>             per-statement server timeout in seconds (0 = none)"));
         topics.put("SPOOL", List.of(
                 "_SPOOL <file>                tee data and status lines to <file>",
                 "_SPOOL                       stop the tee",

@@ -73,6 +73,16 @@ public final class CompareReporter {
     /** 存在差异时的状态行；**不是错误**，errorCode 记 0（规范 §1.3）。 */
     public static final String STATUS_FAILED = "Compare failed.";
 
+    /**
+     * console 差异表最多显示多少行（超出部分只计数）。
+     *
+     * <p>为什么要有上限：差异表是打到 stdout 的，一张几万行的表既没人看得完，也会把
+     * {@code --logfile}/golden 产物撑成噪音；而"几万行 dump 对比"恰恰是本工具的常见输入
+     * （见 {@link LineDiffer} 类注释的内存说明）。完整的差异仍然写 {@code .dif}/{@code .html}
+     * （{@code _COMPARE SET OUTPUT DIFFFILE|HTMLFILE}），console 只截取前面一段并报出剩余条数。</p>
+     */
+    public static final int MAX_CONSOLE_ROWS = 200;
+
     /** HTML 模板在 classpath 上的位置（见类注释的"HTML 模板"一节）。 */
     private static final String TEMPLATE_ROOT = "/org/slackerdb/dbcli/compare/htmldiff/";
 
@@ -94,6 +104,9 @@ public final class CompareReporter {
     private final CompareResult result;
     private final List<String> reportLines;
 
+    /** 差异行总数（{@code '-'} + {@code '+'} 行，等于 {@code result.differentCount()} 的可显示口径）。 */
+    private final int differenceCount;
+
     /**
      * 用比对结果里的**原始行**出报告 —— **不再二次读取目标文件**。
      *
@@ -109,6 +122,19 @@ public final class CompareReporter {
     public CompareReporter(CompareResult result, List<String> workLines) {
         this.result = result;
         this.reportLines = reassemble(algorithmRows(result), List.copyOf(workLines));
+        int differences = 0;
+        for (String line : this.reportLines) {
+            char flag = line.isEmpty() ? '\0' : line.charAt(0);
+            if (flag == '-' || flag == '+') {
+                differences++;
+            }
+        }
+        this.differenceCount = differences;
+    }
+
+    /** console 差异表里因为 {@link #MAX_CONSOLE_ROWS} 而没有显示的行数（0 表示全部显示）。 */
+    public int hiddenDifferenceCount() {
+        return Math.max(0, differenceCount - MAX_CONSOLE_ROWS);
     }
 
     public CompareResult result() {
@@ -140,6 +166,11 @@ public final class CompareReporter {
         }
         List<List<Object>> rows = new ArrayList<>();
         for (String line : reportLines) {
+            if (rows.size() >= MAX_CONSOLE_ROWS) {
+                // 超出上限只保留计数（见 MAX_CONSOLE_ROWS 的注释）：console 是给人看的，
+                // 完整差异由 .dif/.html 承担
+                break;
+            }
             char flag = line.charAt(0);
             if (flag == '-' || flag == '+') {
                 // 规范 §6.2 原文：workLineno = line[1:7]（仅 '-'）、refLineno = line[1:7]（仅 '+'）、

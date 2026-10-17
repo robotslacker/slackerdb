@@ -210,6 +210,20 @@ public class Cli implements Callable<Integer> {
     private String reference;
 
     /**
+     * {@code --reference} 产物的目录（{@code --report-dir <dir>}）。
+     *
+     * <p>默认写在参考文件旁边。参考文件通常位于只读夹具或受版本控制的目录，往里写
+     * {@code .suc/.dif/.rpt} 会污染工作区；给一个目录之后 CI 也能集中收集报告。</p>
+     */
+    @Option(
+            names = "--report-dir",
+            paramLabel = "<dir>",
+            description = "Write the --reference artifacts (.suc/.dif/.rpt) into this directory instead "
+                    + "of next to the golden file. Requires --reference."
+    )
+    private String reportDir;
+
+    /**
      * 启动脚本（可重复，按给定顺序）：在主脚本/控制台**之前**执行。
      *
      * <p>用途是统一的初始化：{@code _connect}、{@code _SET} 写在 profile 里，
@@ -307,6 +321,7 @@ public class Cli implements Callable<Integer> {
         PrintWriter out = spec.commandLine().getOut();
         PrintWriter err = spec.commandLine().getErr();
 
+
         // ------------------------------------------------------------ 守护进程参数
         AppDaemon.DaemonIntent daemonIntent;
         try {
@@ -385,6 +400,13 @@ public class Cli implements Callable<Integer> {
             err.flush();
             return 1;
         }
+        if (reportDir != null && referenceFile == null) {
+            // 产物目录只为 --reference 存在：少了参考文件就没有"比对产物"这回事，写错要当场说清
+            err.println("--report-dir requires --reference.");
+            err.flush();
+            return CliDaemon.EXIT_USAGE;
+        }
+        Path reportDirectory = reportDir == null ? null : resolve(workingDirectory, reportDir);
         Path logFileTarget = logFile == null ? null : resolve(workingDirectory, logFile);
         Path tempOutputFile = null;
         if (referenceFile != null && logFileTarget == null) {
@@ -463,17 +485,18 @@ public class Cli implements Callable<Integer> {
                 int connectCode = runner.runText("_connect " + logonRequest.value(), "<logon>", List.of());
                 if (connectCode != 0) {
                     return finish(connectCode, scriptOutput, scriptName, actualOutputFile,
-                            referenceFile, err);
+                            referenceFile, reportDirectory, err);
                 }
             }
             int profileCode = runProfiles(runner, err, workingDirectory);
             if (profileCode != 0) {
-                return finish(profileCode, scriptOutput, scriptName, actualOutputFile, referenceFile, err);
+                return finish(profileCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
+                        reportDirectory, err);
             }
             if (context.exitRequested()) {
                 // profile 里的 _EXIT/_QUIT 是"整次运行到此为止"（与控制台/批处理同一语义）
                 return finish(context.finalExitCode(), scriptOutput, scriptName, actualOutputFile,
-                        referenceFile, err);
+                        referenceFile, reportDirectory, err);
             }
             int runCode;
             if (consoleMode) {
@@ -483,7 +506,8 @@ public class Cli implements Callable<Integer> {
             } else {
                 runCode = runner.runText(stdinScript, "<stdin>", List.of());
             }
-            return finish(runCode, scriptOutput, scriptName, actualOutputFile, referenceFile, err);
+            return finish(runCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
+                    reportDirectory, err);
         } finally {
             // --reference 的中间文件是本次运行的临时产物：无论走哪条返回路径都不留垃圾
             // （--logfile 是用户要的文件，绝不删）
@@ -659,7 +683,7 @@ public class Cli implements Callable<Integer> {
      * 而 golden 比对不一致时给 **1**（与 {@code _COMPARE} 失败一致）；两种情况的 stdout 都不受影响。</p>
      */
     private int finish(int runCode, ScriptOutput scriptOutput, String scriptName,
-                       Path actualOutputFile, Path referenceFile, PrintWriter err) {
+                       Path actualOutputFile, Path referenceFile, Path reportDirectory, PrintWriter err) {
         // tee 是行缓冲并逐行 flush 的，但收尾前显式停掉，保证文件内容就是"这次运行的全部数据输出"
         scriptOutput.stopTee();
         if (referenceFile == null) {
@@ -667,7 +691,7 @@ public class Cli implements Callable<Integer> {
         }
         try {
             ReferenceReport.Comparison comparison =
-                    new ReferenceReport(scriptName, actualOutputFile, referenceFile).write();
+                    new ReferenceReport(scriptName, actualOutputFile, referenceFile, reportDirectory).write();
             if (!comparison.identical() && runCode == 0) {
                 return 1;
             }

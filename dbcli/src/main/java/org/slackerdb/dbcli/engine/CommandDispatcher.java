@@ -153,6 +153,34 @@ public final class CommandDispatcher implements AutoCloseable {
     }
 
     /**
+     * 有没有"失败或超时、且脚本没检查过"的作业（引擎收尾时把它算成一次失败）。
+     *
+     * <p>为什么放在这里而不是让 {@code _JOB WAIT} 一处兜住：脚本完全可能启动一个作业就结束、
+     * 从头到尾不 WAIT（漏写、或以为作业失败不影响结论）。那种情况下这条是唯一的发现路径，
+     * 它让"并发作业失败"不可能静默通过。</p>
+     *
+     * <p>没有用到 {@code _JOB} 时分派器不会创建管理器，这里返回 false（不产生任何副作用）。</p>
+     */
+    public boolean hasUnacknowledgedJobFailures() {
+        JobManager manager = jobManager();
+        return manager != null && manager.hasUnacknowledgedFailures();
+    }
+
+    /** "没被检查过的失败作业"的可读说明（引擎收尾补报用；没有 {@code _JOB} 时为空）。 */
+    public List<String> unacknowledgedJobFailureMessages() {
+        JobManager manager = jobManager();
+        return manager == null ? List.of() : manager.unacknowledgedFailureMessages();
+    }
+
+    /** 认领当前所有失败作业（引擎补报之后调用，避免同一件事被算两次）。 */
+    public void acknowledgeJobFailures() {
+        JobManager manager = jobManager();
+        if (manager != null) {
+            manager.acknowledgeFailures();
+        }
+    }
+
+    /**
      * 断开可能已经建立的 SSH 连接（作业被中止时用）。
      *
      * <p>作业线程可能正阻塞在远端命令的读上：{@code channel}/{@code session} 一旦断开，那次读会立刻失败，

@@ -164,15 +164,27 @@ public final class FileComparer {
      */
     static String readUtf8(Path file) throws IOException {
         byte[] bytes = Files.readAllBytes(file);
+        // 容忍 UTF-8 BOM：Windows 的工具（记事本、PowerShell 的 Set-Content）默认会写 BOM，
+        // 不剥掉它，第一行就会带上 \uFEFF 而被判成"与期望不同"——那不是内容差异。
+        // 与脚本读取（engine.Utf8Text）同一条口径。
+        int offset = hasUtf8Bom(bytes) ? 3 : 0;
         try {
             return StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
+                    .decode(ByteBuffer.wrap(bytes, offset, bytes.length - offset))
                     .toString();
         } catch (java.nio.charset.CharacterCodingException decodeError) {
             throw new IOException("cannot decode file [" + file + "] as UTF-8 (dbcli only supports UTF-8): "
                     + decodeError, decodeError);
         }
+    }
+
+    /** 是否以 UTF-8 BOM（{@code EF BB BF}）开头。 */
+    private static boolean hasUtf8Bom(byte[] bytes) {
+        return bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xEF
+                && (bytes[1] & 0xFF) == 0xBB
+                && (bytes[2] & 0xFF) == 0xBF;
     }
 }

@@ -40,6 +40,10 @@ final class FakeSqlExecutor implements SqlExecutor {
     private String lastError;
     private boolean autoCommit = true;
 
+    /** {@code _SET} 套到执行层的限额（-1 表示"没被设置过"，用于区分 0 与未设置）。 */
+    private int maxRows = -1;
+    private int queryTimeoutSeconds = -1;
+
     /**
      * 是否按 {@link org.slackerdb.dbcli.sql.JdbcSqlExecutor} 的口径模拟"未连接即失败"
      * （{@code errorCode=1} + {@code lastError="Not connected."}）。
@@ -124,5 +128,25 @@ final class FakeSqlExecutor implements SqlExecutor {
     @Override
     public void setAutoCommit(boolean autoCommit) {
         this.autoCommit = autoCommit;
+    }
+
+    @Override
+    public void setMaxRows(int rows) {
+        this.maxRows = rows;
+    }
+
+    @Override
+    public void setQueryTimeout(int seconds) {
+        this.queryTimeoutSeconds = seconds;
+    }
+
+    /** 执行层看到的 {@code max-rows}（-1 = 从未设置）。 */
+    int maxRows() {
+        return maxRows;
+    }
+
+    /** 执行层看到的语句超时秒数（-1 = 从未设置）。 */
+    int queryTimeoutSeconds() {
+        return queryTimeoutSeconds;
     }
 }

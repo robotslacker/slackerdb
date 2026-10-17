@@ -161,25 +161,38 @@ public final class SqlTableRenderer {
         return lines;
     }
 
+    /** 状态行（无截断信息；见 {@link #statusLine(boolean, int, boolean, boolean, boolean, boolean, int)}）。 */
+    public static String statusLine(boolean query, int rowCount, boolean hasWarnings,
+                                    boolean feedbackOn, boolean fetchStatus) {
+        return statusLine(query, rowCount, hasWarnings, feedbackOn, fetchStatus, false, 0);
+    }
+
     /**
      * 状态行（已冻结，测试逐字节断言）：
      * {@code "{0} row{1} selected."} / {@code "... affected."}，其中 {@code {1}} 在行数为 0 或 1 时是空串
      * （**0 也用单数**），有警告时追加 {@code " with warnings."}。
      *
+     * <p>被 {@code max-rows} 截断时，在句号前插入 {@code " (truncated at max-rows <n>)"}：
+     * 使用者必须一眼看出"这不是全部结果"，否则"少了几行"会被误读成数据真的少了。</p>
+     *
      * @param hasWarnings 是否有 SQLWarning
      * @param feedbackOn  {@code SET FEEDBACK}；关闭时返回 null（引擎据此不打印状态行）
      * @param fetchStatus 分页时还有后续结果 → 返回 null（状态行留到取完再打印）
+     * @param truncated   {@code max-rows} 是否真的截断了结果
+     * @param maxRows     截断时使用的上限（{@code truncated=false} 时忽略）
      */
     public static String statusLine(boolean query, int rowCount, boolean hasWarnings,
-                                    boolean feedbackOn, boolean fetchStatus) {
+                                    boolean feedbackOn, boolean fetchStatus, boolean truncated,
+                                    int maxRows) {
         if (!feedbackOn || fetchStatus) {
             return null;
         }
-        String template = query
-                ? "{0} row{1} selected" + (hasWarnings ? " with warnings." : ".")
-                : "{0} row{1} affected" + (hasWarnings ? " with warnings." : ".");
         String plural = (rowCount == 0 || rowCount == 1) ? "" : "s";
-        return template.replace("{0}", String.valueOf(rowCount)).replace("{1}", plural);
+        String text = rowCount + " row" + plural + (query ? " selected" : " affected");
+        if (truncated) {
+            text = text + " (truncated at max-rows " + maxRows + ")";
+        }
+        return text + (hasWarnings ? " with warnings." : ".");
     }
 
     /** 显示宽度：字符数 + 宽字符数（CJK 的 W/F 各多占 1 列）。 */

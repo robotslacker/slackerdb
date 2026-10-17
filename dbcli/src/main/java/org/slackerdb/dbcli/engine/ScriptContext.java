@@ -32,12 +32,29 @@ import java.util.Map;
 public final class ScriptContext implements AutoCloseable {
 
     /** 选项表的固定打印顺序（{@code _SET} 无参时用）。 */
-    private static final List<String> OPTION_ORDER = List.of("feedback", "autocommit");
+    private static final List<String> OPTION_ORDER =
+            List.of("feedback", "autocommit", "maxrows", "timeout");
 
     /** 选项默认值（{@code _SET} 表的 "Default value" 列）。 */
     private static final Map<String, String> OPTION_DEFAULTS = Map.of(
             "feedback", "on",
-            "autocommit", "on");
+            "autocommit", "on",
+            // 0 = 不限：默认行为必须与引入这些选项之前完全一致
+            "maxrows", "0",
+            "timeout", "0");
+
+    /** 选项取值类型：布尔（ON/OFF）还是非负整数。 */
+    public enum OptionKind {
+        BOOLEAN,
+        INTEGER
+    }
+
+    /** 每个已知选项的取值类型（{@code _SET} 据此选校验分支，见 {@code ScriptRunner.runSet}）。 */
+    private static final Map<String, OptionKind> OPTION_KINDS = Map.of(
+            "feedback", OptionKind.BOOLEAN,
+            "autocommit", OptionKind.BOOLEAN,
+            "maxrows", OptionKind.INTEGER,
+            "timeout", OptionKind.INTEGER);
 
     /**
      * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
@@ -62,11 +79,8 @@ public final class ScriptContext implements AutoCloseable {
 
     private final Map<String, String> options = new LinkedHashMap<>(OPTION_DEFAULTS);
 
-    /** 正在执行的脚本文件栈（用于错误文案与 {@code _START} 的相对路径回退；stdin 模式下元素为 null）。 */
-    private final List<Path> scriptFiles = new ArrayList<>();
-
-    /** 正在执行的脚本名栈（stdin 之类没有文件时用显示名）。 */
-    private final List<String> scriptNames = new ArrayList<>();
+    /** 正在执行的脚本栈（栈顶 = 当前脚本；用于错误定位、错误文案与 {@code _START} 的相对路径回退）。 */
+    private final List<ScriptFrame> frames = new ArrayList<>();
 
     private Whenever whenever = Whenever.continueOnError();
 
@@ -77,6 +91,17 @@ public final class ScriptContext implements AutoCloseable {
     private int exitCode;
 
     private boolean exitRequested;
+
+    /**
+     * 本次会话是否负责"作业失败传播"（默认 true；**作业线程里的上下文是 false**）。
+     *
+     * <p>为什么必须区分：作业线程与父脚本共享同一个 {@link CommandDispatcher}（因此也共享同一个
+     * {@code JobManager}）。如果作业线程在收尾时也去补报/认领"失败的兄弟作业"，就会有两个后果：
+     * ① 失败信息被写进**别的作业**的 {@code .err}；② 认领之后父脚本收尾时不再报它，
+     * 于是"父脚本没 WAIT 过的失败作业"被静默放过——正是本阶段要修的毛病。
+     * 作业自己的退出码也不该取决于兄弟作业的状态，所以 {@link #finalExitCode()} 同样跳过这条判断。</p>
+     */
+    private boolean jobFailureReporting = true;
 
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory) {
@@ -92,11 +117,21 @@ public final class ScriptContext implements AutoCloseable {
      */
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory, CommandDispatcher dispatcher) {
+        this(sqlExecutor, output, variables, workingDirectory, dispatcher, true);
+    }
+
+    /**
+     * @param jobFailureReporting {@code false} 表示这是**作业线程**的上下文：它不负责补报/认领
+     *                            "失败的兄弟作业"，退出码也不取决于兄弟作业（见字段注释）
+     */
+    public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
+                         Path workingDirectory, CommandDispatcher dispatcher, boolean jobFailureReporting) {
         this.sqlExecutor = sqlExecutor;
         this.output = output;
         this.variables = variables;
         this.workingDirectory = workingDirectory;
         this.dispatcher = dispatcher != null ? dispatcher : new CommandDispatcher(sqlExecutor, workingDirectory);
+        this.jobFailureReporting = jobFailureReporting;
     }
 
     public SqlExecutor sqlExecutor() {
@@ -153,6 +188,11 @@ public final class ScriptContext implements AutoCloseable {
         return exitRequested;
     }
 
+    /** 本次会话是否负责"作业失败传播"（见字段注释；作业线程为 false）。 */
+    public boolean jobFailureReporting() {
+        return jobFailureReporting;
+    }
+
     /** 请求立刻结束整次运行并返回指定退出码（{@code _EXIT n} / {@code _WHENEVER ERROR EXIT n}）。 */
     public void requestExit(int code) {
         this.exitCode = code;
@@ -163,8 +203,11 @@ public final class ScriptContext implements AutoCloseable {
      * 进程退出码（§3.7）：
      * <ol>
      *   <li><b>显式非 0 码优先</b>（{@code _EXIT 3} / {@code _WHENEVER ERROR EXIT 3}）：脚本作者明确指定的失败码；</li>
-     *   <li>否则**发生过错误就是 1**（含 {@code _ASSERT} 失败与 {@code _COMPARE} 失败）——
+     *   <li>否则**发生过错误就是 1**（含 {@code _ASSERT} 失败、{@code _COMPARE} 失败、
+     *       {@code _JOB WAIT} 等到的失败作业、以及等待超时）——
      *       {@code _EXIT 0} **不能**把已经发生的错误掩盖成成功，否则 CI 会把失败脚本判为通过；</li>
+     *   <li>否则**有失败作业没被检查过也是 1**（见 {@link CommandDispatcher#hasUnacknowledgedJobFailures()}）：
+     *       并发作业失败不能因为"脚本忘了 WAIT"就静默通过；</li>
      *   <li>否则 0。</li>
      * </ol>
      */
@@ -172,7 +215,13 @@ public final class ScriptContext implements AutoCloseable {
         if (exitRequested && exitCode != 0) {
             return exitCode;
         }
-        return errorCount > 0 ? 1 : 0;
+        if (errorCount > 0) {
+            return 1;
+        }
+        if (jobFailureReporting && dispatcher.hasUnacknowledgedJobFailures()) {
+            return 1;
+        }
+        return 0;
     }
 
     // ---------------------------------------------------------------- _SET 选项
@@ -200,6 +249,12 @@ public final class ScriptContext implements AutoCloseable {
         return name != null && OPTION_DEFAULTS.containsKey(name.toLowerCase(Locale.ROOT));
     }
 
+    /** 选项的取值类型（未知选项按布尔处理；调用方先用 {@link #isKnownOption} 挡住）。 */
+    public OptionKind optionKind(String name) {
+        return OPTION_KINDS.getOrDefault(name == null ? "" : name.toLowerCase(Locale.ROOT),
+                OptionKind.BOOLEAN);
+    }
+
     public void setOption(String name, String value) {
         options.put(name.toLowerCase(Locale.ROOT), value.toLowerCase(Locale.ROOT));
     }
@@ -211,30 +266,103 @@ public final class ScriptContext implements AutoCloseable {
 
     // ------------------------------------------------------------- 子脚本（_START）
 
-    /** 进入一个脚本：压栈（深度即栈大小，由 {@link ScriptRunner} 限制上限）。 */
+    /**
+     * 一段正在执行的脚本（栈帧）。
+     *
+     * <p>为什么需要显式的栈帧：{@code _START} 会把"另一个脚本"压进同一个上下文，于是错误必须能回答
+     * "哪个脚本的第几行"；只存一个名字做不到这一点（见 {@link #locationPrefix()}）。</p>
+     */
+    private static final class ScriptFrame {
+
+        private final String name;
+        private final Path file;
+        /** 是否参与错误定位（交互式控制台为 false：人手敲的输入没有"行号"这回事）。 */
+        private final boolean located;
+        private int line;
+
+        private ScriptFrame(String name, Path file, boolean located) {
+            this.name = name;
+            this.file = file;
+            this.located = located;
+        }
+
+        private void setLine(int line) {
+            this.line = line;
+        }
+    }
+
+    /**
+     * 进入一个脚本：压栈（深度即栈大小，由 {@link ScriptRunner} 限制上限）。
+     *
+     * @param displayName 显示名（错误定位用；交互式控制台是 {@code <console>}）
+     * @param scriptFile  脚本文件（stdin/文本输入为 null）
+     */
     public void enterScript(String displayName, Path scriptFile) {
-        scriptNames.add(displayName == null ? "<script>" : displayName);
-        // 用 List 而不是 ArrayDeque：stdin/文本脚本没有文件，ArrayDeque 不接受 null
-        scriptFiles.add(scriptFile);
+        enterScript(displayName, scriptFile, true);
+    }
+
+    /**
+     * 进入一个脚本并指定它是否参与错误定位。
+     *
+     * <p>交互式控制台的会话用 {@code located=false}：那里的"第几行"对使用者没有意义，
+     * 给每条错误加 {@code <console>:3:} 只会变成噪音；而 {@code --execute}/{@code --profile}/
+     * {@code _START} 子脚本/作业脚本都是 {@code located=true}。</p>
+     */
+    public void enterScript(String displayName, Path scriptFile, boolean located) {
+        frames.add(new ScriptFrame(displayName == null ? "<script>" : displayName, scriptFile, located));
     }
 
     public void leaveScript() {
-        scriptNames.remove(scriptNames.size() - 1);
-        scriptFiles.remove(scriptFiles.size() - 1);
+        frames.remove(frames.size() - 1);
     }
 
     public int depth() {
-        return scriptNames.size();
+        return frames.size();
     }
 
     /** 当前脚本的显示名（错误文案用）。 */
     public String currentScriptName() {
-        return scriptNames.isEmpty() ? "<none>" : scriptNames.get(scriptNames.size() - 1);
+        return frames.isEmpty() ? "<none>" : frames.get(frames.size() - 1).name;
     }
 
     /** 当前脚本文件（stdin 或文本输入时为 null）。 */
     public Path currentScriptFile() {
-        return scriptFiles.isEmpty() ? null : scriptFiles.get(scriptFiles.size() - 1);
+        return frames.isEmpty() ? null : frames.get(frames.size() - 1).file;
+    }
+
+    /**
+     * 记下当前脚本正在执行的那条语句的起始行号（1 基）。
+     *
+     * <p>由 {@code ScriptSession} 在把一段候选文本交给引擎之前设置：一段多行语句的"位置"是它的第一行，
+     * 而不是报错时已经读到的最后一行。</p>
+     */
+    public void setCurrentLine(int line) {
+        if (!frames.isEmpty()) {
+            frames.get(frames.size() - 1).setLine(line);
+        }
+    }
+
+    /**
+     * 错误前缀（{@code "script.sql:12: "}；没有可定位的帧时返回空串）。
+     *
+     * <p>{@code _START} 嵌套时按外层到内层拼接：{@code a.sql:12 → b.sql:3: }——
+     * 只有内层行号不够用，因为同一个子脚本可能被多处调用。</p>
+     *
+     * <p>只有 {@code located} 且已 SetLine 过的帧才出现：控制台会话、尚未开始执行的帧都不会留下
+     * {@code name:0} 这种半成品。</p>
+     */
+    public String locationPrefix() {
+        StringBuilder builder = new StringBuilder();
+        for (ScriptFrame frame : frames) {
+            if (!frame.located || frame.line <= 0) {
+                continue;
+            }
+            if (builder.length() > 0) {
+                builder.append(" → ");
+            }
+            builder.append(frame.name).append(':').append(frame.line);
+        }
+        return builder.length() == 0 ? "" : builder + ": ";
     }
 
     // ------------------------------------------------------------------ 断言取值

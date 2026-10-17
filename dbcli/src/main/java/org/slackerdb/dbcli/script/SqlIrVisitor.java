@@ -41,7 +41,9 @@ import java.util.regex.Pattern;
 public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
 
     /** ECHO 块的结束标记 {@code \n *echo\s+off}。 */
-    private static final Pattern ECHO_OFF = Pattern.compile("\\n *echo\\s+off", Pattern.CASE_INSENSITIVE);
+    /** {@code ECHO} 块结尾的 {@code echo off}：允许它就在块的开头（= 空正文）。 */
+    private static final Pattern ECHO_OFF = Pattern.compile("(?:^|\\n)[ \\t]*echo[ \\t]+off",
+            Pattern.CASE_INSENSITIVE);
 
     /** 词法符号表。 */
     private final TokenStream tokens;
@@ -671,13 +673,15 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
                 content = content.substring(1, content.length() - 1);
             }
         }
-        // 注意：SPOOL_OFF 与 SPOOL_EXPRESSION 等长且后者先声明，因此 `_spool off` 实际由
-        // SPOOL_EXPRESSION 匹配（下面的 SPOOL_OFF 分支是死代码），这里保持同样的行为。
+        // SPOOL_OFF 在词法里排在 SPOOL_EXPRESSION 之前（等长先声明者胜），因此 `_spool off`
+        // 现在真的走这个分支。**保留原文大小写**：IR 的契约是"文件字段就是脚本里写的那一串"，
+        // 行为上引擎按大小写无关把它当"停止"。
         if (ctx.SPOOL_OFF() != null) {
-            content = "OFF";
+            content = ctx.SPOOL_OFF().getText();
         }
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "SPOOL");
+        // 没有参数（`_spool`）= 停止当前 spool，file 是空串
         parsedObject.put("file", content);
         return apply(tail(ctx, parsedObject));
     }

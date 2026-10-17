@@ -39,19 +39,36 @@ public final class ScriptSession implements AutoCloseable {
 
     private final StringBuilder buffer = new StringBuilder();
 
+    /** 已经喂入的物理行数（1 基计数：喂完第一行后为 1）。 */
+    private int fedLines;
+
+    /** 缓冲里这条语句的起始行号（语句跨行时，位置仍是它的第一行）。 */
+    private int statementStartLine = 1;
+
     private boolean closed;
 
     ScriptSession(ScriptRunner runner, ScriptContext context, String scriptName, Path scriptFile,
                   List<String> argv) {
+        this(runner, context, scriptName, scriptFile, argv, true);
+    }
+
+    /**
+     * @param located 本会话是否参与错误定位（交互式控制台为 false，见 {@link ScriptContext#enterScript}）
+     */
+    ScriptSession(ScriptRunner runner, ScriptContext context, String scriptName, Path scriptFile,
+                  List<String> argv, boolean located) {
         this.runner = runner;
         this.context = context;
         this.previousArgv = context.variables().argv();
         context.variables().setArgv(argv == null ? List.of() : List.copyOf(argv));
-        context.enterScript(scriptName, scriptFile);
+        context.enterScript(scriptName, scriptFile, located);
     }
 
     /** 喂入一行（不含行尾）。语句已经写过 {@code _EXIT} 时后续输入被忽略。 */
     public void feedLine(String line) {
+        // 行号在**任何**早退之前推进：被跳过的注释行/空行仍然是文件里的一行，
+        // 否则后面每条错误的行号都会比真实行号小
+        fedLines = fedLines + 1;
         if (context.exitRequested()) {
             return;
         }
@@ -61,6 +78,7 @@ public final class ScriptSession implements AutoCloseable {
             if (stripped.isEmpty() || stripped.startsWith("--") || stripped.startsWith("#")) {
                 return;
             }
+            statementStartLine = fedLines;
         }
         if (buffer.length() > 0) {
             buffer.append('\n');
@@ -97,6 +115,7 @@ public final class ScriptSession implements AutoCloseable {
         if (context.exitRequested() || buffer.length() == 0) {
             return;
         }
+        context.setCurrentLine(statementStartLine);
         runner.finishPending(buffer.toString());
         buffer.setLength(0);
     }
@@ -131,6 +150,8 @@ public final class ScriptSession implements AutoCloseable {
                 buffer.setLength(0);
                 return;
             }
+            // 错误定位：这一段候选文本的"位置"是它第一行在脚本里的行号
+            context.setCurrentLine(statementStartLine);
             boolean consumed = false;
             for (Integer end : StatementSplitter.topLevelSemicolons(raw)) {
                 if (runner.executeStatement(raw.substring(0, end))) {
@@ -155,11 +176,23 @@ public final class ScriptSession implements AutoCloseable {
         String rest = buffer.substring(end);
         // 余下文本开头的换行不属于任何语句：去掉
         String kept = rest.substring(leadingNewlines(rest));
+        // 同一行里塞了多条语句时，下一条的起始行要跟着被消费掉的换行一起前进
+        statementStartLine = statementStartLine + newlinesIn(buffer, end);
         buffer.setLength(0);
         if (StatementSplitter.isBlankOrCommentOnly(kept)) {
             return;
         }
         buffer.append(kept);
+    }
+
+    private static int newlinesIn(CharSequence text, int end) {
+        int count = 0;
+        for (int index = 0; index < end; index++) {
+            if (text.charAt(index) == '\n') {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static int leadingNewlines(String text) {

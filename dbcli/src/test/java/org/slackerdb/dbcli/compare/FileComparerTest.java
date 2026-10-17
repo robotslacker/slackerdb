@@ -236,4 +236,30 @@ class FileComparerTest {
                 () -> rules.add(LineRules.Rule.Type.MASK, "[", "x"));
         assertTrue(error.getMessage().contains("invalid pattern"));
     }
+
+    @Test
+    @DisplayName("UTF-8 BOM 被容忍：带 BOM 的期望文件与不带 BOM 的实际输出视为一致")
+    void utf8BomIsIgnored() throws IOException {
+        // Windows 工具（记事本 / Set-Content）默认会写 BOM；不剥掉它，第一行会带上 U+FEFF 而假报差异
+        Path reference = Files.createTempFile("cmp-ref", ".txt");
+        Path target = Files.createTempFile("cmp-target", ".txt");
+        try {
+            byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+            byte[] body = "alpha\nbeta\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] withBom = new byte[bom.length + body.length];
+            System.arraycopy(bom, 0, withBom, 0, bom.length);
+            System.arraycopy(body, 0, withBom, bom.length, body.length);
+            Files.write(reference, withBom);
+            Files.writeString(target, "alpha\nbeta\n");
+
+            CompareResult result = FileComparer.compare(reference, target, defaults(), null);
+
+            assertTrue(result.identical(),
+                    "BOM 不是内容差异，实际差异数 " + result.differentCount());
+            assertEquals(2, result.referenceLines());
+        } finally {
+            Files.deleteIfExists(reference);
+            Files.deleteIfExists(target);
+        }
+    }
 }

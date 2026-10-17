@@ -335,6 +335,10 @@ class SqlIrContractTest {
         String echo = "_echo aa.txt \n" + echoContent + "\n" + "echo off";
 
         assertAnalyze(echo, true, ir("name", "ECHO", "param", "aa.txt", "block", echoContent), 0, null);
+
+        // 空正文（`_echo title` 紧跟 `echo off`）是合法语句，block 是空串：
+        // 这条以前是"永远凑不出完整语句"（ECHO_OFF 要求前置换行），现在由正则的 `^` 备选覆盖。
+        assertAnalyze("_echo t\necho off", true, ir("name", "ECHO", "param", "t", "block", ""), 0, null);
     }
 
     // ------------------------------------------------------------------ SELECT / SQL
@@ -447,9 +451,16 @@ class SqlIrContractTest {
     void sqlAnalyzeSpool() {
         assertAnalyze("_Spool aa.txt", true, ir("file", "aa.txt", "name", "SPOOL"), 0, null);
 
-        // 注意：SPOOL_OFF 与 SPOOL_EXPRESSION 等长且后者先声明，因此 "off" 由 SPOOL_EXPRESSION 匹配，
-        // 期望值保持 'off'（小写原文），不是 'OFF'。
+        // "off" 现在由 SPOOL_OFF 关键字匹配（词法里它排在 SPOOL_EXPRESSION 之前，等长时先声明者胜），
+        // IR 里保留原文大小写：小写写法得到 'off'。
         assertAnalyze("_Spool off", true, ir("file", "off", "name", "SPOOL"), 0, null);
+        assertAnalyze("_Spool OFF", true, ir("file", "OFF", "name", "SPOOL"), 0, null);
+
+        // 不带参数 = 停止当前 spool：这是合法语句（以前靠 errorCode=1 的错误恢复来兜）
+        assertAnalyze("_Spool", true, ir("file", "", "name", "SPOOL"), 0, null);
+
+        // 名字里带 off 的普通路径仍然是文件，不是关键字
+        assertAnalyze("_Spool off.txt", true, ir("file", "off.txt", "name", "SPOOL"), 0, null);
     }
 
     // ------------------------------------------------------------------ Session

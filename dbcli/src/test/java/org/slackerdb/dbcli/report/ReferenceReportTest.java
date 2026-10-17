@@ -65,6 +65,27 @@ class ReferenceReportTest {
     }
 
     @Test
+    @DisplayName("--report-dir：产物写进指定目录（目录自动创建），参考文件旁边一个文件都不留")
+    void reportDirectoryMovesTheArtifacts() throws Exception {
+        Path reference = write("case9.ref", "hello\n");
+        Path actual = write("case9.out", "hello\n");
+        Path reportDirectory = tempDir.resolve("reports/nested");
+
+        ReferenceReport.Comparison comparison =
+                new ReferenceReport("case9.sql", actual, reference, reportDirectory).write();
+
+        assertTrue(comparison.identical());
+        assertTrue(Files.exists(reportDirectory.resolve("case9.suc")), "目录应被自动创建并写入 .suc");
+        assertTrue(Files.exists(reportDirectory.resolve("case9.rpt")));
+        // 参考文件旁边不得留下任何产物（那通常是被版本控制/只读的夹具目录）
+        assertFalse(Files.exists(sibling("case9.ref", ".suc")));
+        assertFalse(Files.exists(sibling("case9.ref", ".rpt")));
+        // 产物里的路径仍然指向真实参考文件
+        assertEquals("SUCCESS\tcase9.sql\t" + reference + "\n",
+                Files.readString(reportDirectory.resolve("case9.suc"), StandardCharsets.UTF_8));
+    }
+
+    @Test
     @DisplayName("不一致：写 .dif（复用 CompareReporter 格式）与 .rpt（DIFF），不写 .suc；退出判定为 1")
     void differentWritesDiffAndReport() throws Exception {
         Path reference = write("case2.ref", "alpha\nbeta\n");

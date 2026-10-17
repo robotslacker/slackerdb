@@ -98,6 +98,16 @@ class JobCommandDispatcherTest {
         return null;
     }
 
+    /** {@code Failure} 是"状态行 + 失败"，文案与 Status 同形，但引擎会额外计一次错误。 */
+    private static String firstFailure(List<CommandOutcome> outcomes) {
+        for (CommandOutcome outcome : outcomes) {
+            if (outcome instanceof CommandOutcome.Failure failure) {
+                return failure.text();
+            }
+        }
+        return null;
+    }
+
     @Test
     @DisplayName("JOBMANAGER ON/OFF 的文案")
     void jobManagerSwitch() {
@@ -161,14 +171,15 @@ class JobCommandDispatcherTest {
         dispatcher.execute(ir("action", "startJobmanager"));
         dispatcher.execute(ir("action", "create", "jobName", "BAD", "param", params("exit", 5)));
         dispatcher.execute(ir("action", "start", "jobName", "BAD"));
+        // 等到的作业以非 0 退出码结束 = **失败**（不是普通状态行）：文案不变，但产出 Failure
         assertEquals("Job [BAD] finished with exit code 5.",
-                firstStatus(dispatcher.execute(ir("action", "wait", "jobName", "BAD"))));
+                firstFailure(dispatcher.execute(ir("action", "wait", "jobName", "BAD"))));
 
         dispatcher.execute(ir("action", "create", "jobName", "SLOW", "param", params("sleep", 30000)));
         dispatcher.execute(ir("action", "start", "jobName", "SLOW"));
-        // timeout 单位是秒，0.2 秒
+        // timeout 单位是秒，0.2 秒；等待超时同样默认是失败（屏障/作业没按时到就是编排错了）
         assertEquals("Job [SLOW] wait timed out.",
-                firstStatus(dispatcher.execute(ir("action", "wait", "jobName", "SLOW",
+                firstFailure(dispatcher.execute(ir("action", "wait", "jobName", "SLOW",
                         "param", params("timeout", "0.2")))));
         assertEquals("Job [SLOW] aborted.",
                 firstStatus(dispatcher.execute(ir("action", "abort", "jobName", "SLOW"))));
@@ -177,6 +188,85 @@ class JobCommandDispatcherTest {
         dispatcher.execute(ir("action", "start", "jobName", "SLOW2"));
         assertEquals("Job [SLOW2] shutdown.",
                 firstStatus(dispatcher.execute(ir("action", "shutdown", "jobName", "SLOW2"))));
+    }
+
+    @Test
+    @DisplayName("onfail=ignore：同一个失败作业退回普通状态行（文案不变，但不算错误）")
+    void onfailIgnoreTurnsFailureIntoStatus() {
+        dispatcher.execute(ir("action", "startJobmanager"));
+        dispatcher.execute(ir("action", "create", "jobName", "EXPECTED",
+                "param", params("exit", 4)));
+        dispatcher.execute(ir("action", "start", "jobName", "EXPECTED"));
+
+        List<CommandOutcome> outcomes = dispatcher.execute(ir("action", "wait", "jobName", "EXPECTED",
+                "param", params("onfail", "ignore")));
+
+        assertEquals("Job [EXPECTED] finished with exit code 4.", firstStatus(outcomes));
+        assertFalse(outcomes.stream().anyMatch(CommandOutcome.Failure.class::isInstance),
+                "onfail=ignore 不该产出 Failure: " + outcomes);
+    }
+
+    @Test
+    @DisplayName("onfail 取值写错：一条可读错误（不静默按默认处理）")
+    void onfailWithBadValueIsAnError() {
+        dispatcher.execute(ir("action", "startJobmanager"));
+        dispatcher.execute(ir("action", "create", "jobName", "W", "param", params("exit", 0)));
+        dispatcher.execute(ir("action", "start", "jobName", "W"));
+
+        assertEquals("Job wait onfail must be 'error' or 'ignore', but was [maybe].",
+                firstError(dispatcher.execute(ir("action", "wait", "jobName", "W",
+                        "param", params("onfail", "maybe")))));
+    }
+
+    @Test
+    @DisplayName("失败作业被 WAIT 检查过之后，收尾时不再算一次失败；没检查过的仍要算")
+    void unacknowledgedFailuresAreReportedAtTheEnd() throws Exception {
+        dispatcher.execute(ir("action", "startJobmanager"));
+
+        // 没 WAIT 过：作业自己失败 = 收尾时必须被发现
+        Job unwatched = manager.create("UNWATCHED", params("exit", 3, "script", "u.sql"));
+        manager.start("UNWATCHED");
+        awaitNotRunning(unwatched);
+        assertTrue(manager.hasUnacknowledgedFailures(), "没人检查的失败作业必须被发现");
+
+        // WAIT 过（哪怕 onfail=ignore）：已经检查过，收尾时不再算
+        dispatcher.execute(ir("action", "create", "jobName", "WATCHED",
+                "param", params("exit", 3, "script", "w.sql")));
+        dispatcher.execute(ir("action", "start", "jobName", "WATCHED"));
+        dispatcher.execute(ir("action", "wait", "jobName", "WATCHED",
+                "param", params("onfail", "ignore")));
+        manager.acknowledge("UNWATCHED");
+        assertFalse(manager.hasUnacknowledgedFailures(), "都认领过之后不该再报");
+    }
+
+    @Test
+    @DisplayName("作业到点被超时停掉（TIMEOUT）：WAIT 也按失败处理")
+    void timedOutJobIsAFailure() {
+        JobManager timed = new JobManager(
+                (name, parameters) -> new JobSpec(name, "t.sql", parameters,
+                        Map.of(JobSpec.OPTION_TIMEOUT, "0.05"), null),
+                this::execute, tempDir.resolve("logs-timed"), tempDir);
+        try {
+            JobCommandDispatcher timedDispatcher = new JobCommandDispatcher(timed);
+            timedDispatcher.execute(ir("action", "startJobmanager"));
+            timedDispatcher.execute(ir("action", "create", "jobName", "T",
+                    "param", params("sleep", 5000)));
+            timedDispatcher.execute(ir("action", "start", "jobName", "T"));
+
+            List<CommandOutcome> outcomes = timedDispatcher.execute(ir("action", "wait", "jobName", "T"));
+
+            assertEquals("Job [T] timeout.", firstFailure(outcomes));
+        } finally {
+            timed.close();
+        }
+    }
+
+    private static void awaitNotRunning(Job job) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (job.isRunning() && System.nanoTime() < deadline) {
+            Thread.sleep(5L);
+        }
+        assertFalse(job.isRunning(), "作业没有在 5 秒内结束");
     }
 
     @Test
@@ -224,7 +314,7 @@ class JobCommandDispatcherTest {
                 firstStatus(dispatcher.execute(ir("action", "set", "jobName", "J3", "param", params("exit", 3)))));
         dispatcher.execute(ir("action", "start", "jobName", "J3"));
         assertEquals("Job [J3] finished with exit code 3.",
-                firstStatus(dispatcher.execute(ir("action", "wait", "jobName", "J3"))));
+                firstFailure(dispatcher.execute(ir("action", "wait", "jobName", "J3"))));
     }
 
     @Test

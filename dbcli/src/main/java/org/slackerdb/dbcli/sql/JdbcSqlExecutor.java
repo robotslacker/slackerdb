@@ -85,8 +85,14 @@ public final class JdbcSqlExecutor implements SqlExecutor {
      */
     private volatile Statement runningStatement;
 
-    /** 连接用的用户名（服务端目前无鉴权，仅保留语法形态；{@code SAVEURL} 重新连接时复用）。 */
+    /** 连接用的用户名（服务端目前无鉴权，仅保留语法形态； {@code SAVEURL} 重新连接时复用）。 */
     private String username = "";
+
+    /** {@code _SET MAXROWS}：单条查询最多取回的行数（0 = 不限，见 {@link #read}）。 */
+    private int maxRows;
+
+    /** {@code _SET TIMEOUT}：单条语句的服务端超时秒数（0 = 不限）。 */
+    private int queryTimeoutSeconds;
 
     public JdbcSqlExecutor() {
     }
@@ -257,6 +263,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             return errorModel();
         }
         try (Statement jdbcStatement = connection.createStatement()) {
+            applyLimits(jdbcStatement, queryTimeoutSeconds);
             // 登记当前语句：作业被中止时，Statement.cancel() 能让一条长语句尽早失败
             runningStatement = jdbcStatement;
             boolean query = jdbcStatement.execute(statement);
@@ -299,28 +306,73 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     private ResultModel readResultSet(Statement jdbcStatement, boolean hasWarnings) throws SQLException {
         try (ResultSet resultSet = jdbcStatement.getResultSet()) {
-            ResultSetMetaData metaData = resultSet.getMetaData();
-            int columnCount = metaData.getColumnCount();
-            List<String> headers = new ArrayList<>(columnCount);
-            List<String> columnTypes = new ArrayList<>(columnCount);
-            for (int index = 1; index <= columnCount; index++) {
-                headers.add(metaData.getColumnLabel(index));
-                columnTypes.add(SqlColumnTypes.nameOf(metaData.getColumnType(index),
-                        metaData.getColumnTypeName(index)));
-            }
-            List<List<Object>> rows = new ArrayList<>();
-            while (resultSet.next()) {
-                List<Object> row = new ArrayList<>(columnCount);
-                for (int index = 1; index <= columnCount; index++) {
-                    row.add(resultSet.getObject(index));
-                }
-                rows.add(row);
-            }
+            StoredResult stored = read(resultSet, maxRows);
             lastError = null;
-            return new ResultModel(0, rows.size(),
-                    SqlTableRenderer.statusLine(true, rows.size(), hasWarnings, true, false),
-                    rows, headers, columnTypes, Map.of());
+            return new ResultModel(0, stored.rows().size(),
+                    SqlTableRenderer.statusLine(true, stored.rows().size(), hasWarnings, true, false,
+                            stored.truncated(), maxRows),
+                    stored.rows(), stored.headers(), stored.columnTypes(), Map.of());
         }
+    }
+
+    /**
+     * 把语句级限额套到 JDBC {@code Statement} 上（**唯一**的落地点）。
+     *
+     * <p>包可见并接收一个现成的 {@code Statement}：这条接线是"`_SET TIMEOUT` 到底有没有生效"的判据，
+     * 必须能脱离真实数据库被验证（见 {@code JdbcSqlExecutorLimitsTest}）。</p>
+     *
+     * <p>{@code max-rows} **刻意不**用 {@code Statement.setMaxRows}：那让驱动在服务端就提前停止，
+     * 客户端无法区分"结果正好这么多行"与"被截断了"；本类改为在 {@link #read} 里读到
+     * {@code maxRows+1} 行就停，于是截断这件事是**可识别**的（状态行里会明说）。</p>
+     *
+     * @param queryTimeoutSeconds 0 表示不设超时（也不调用驱动：省掉一次可能抛
+     *                            {@code SQLFeatureNotSupportedException} 的交互）
+     */
+    static void applyLimits(Statement jdbcStatement, int queryTimeoutSeconds) throws SQLException {
+        if (queryTimeoutSeconds > 0) {
+            jdbcStatement.setQueryTimeout(queryTimeoutSeconds);
+        }
+    }
+
+    /** 一次结果集读取的产物（列信息 + 行 + 是否被 {@code max-rows} 截断）。 */
+    record StoredResult(List<String> headers, List<String> columnTypes, List<List<Object>> rows,
+                        boolean truncated) {
+    }
+
+    /**
+     * 读结果集（**唯一**的读行循环），{@code maxRows > 0} 时截断。
+     *
+     * <p>包可见并接收一个现成的 {@link ResultSet}：截断行为是"客户端自己的账"，
+     * 它的正确性必须能脱离真实数据库被验证（见 {@code JdbcSqlExecutorReadTest}）。</p>
+     *
+     * @param maxRows 最多读多少行（0 或负数 = 不限）
+     * @return 列信息、行与被截断标记（读了第 {@code maxRows+1} 行即为 true）
+     */
+    static StoredResult read(ResultSet resultSet, int maxRows) throws SQLException {
+        ResultSetMetaData metaData = resultSet.getMetaData();
+        int columnCount = metaData.getColumnCount();
+        List<String> headers = new ArrayList<>(columnCount);
+        List<String> columnTypes = new ArrayList<>(columnCount);
+        for (int index = 1; index <= columnCount; index++) {
+            headers.add(metaData.getColumnLabel(index));
+            columnTypes.add(SqlColumnTypes.nameOf(metaData.getColumnType(index),
+                    metaData.getColumnTypeName(index)));
+        }
+        List<List<Object>> rows = new ArrayList<>();
+        boolean truncated = false;
+        while (resultSet.next()) {
+            if (maxRows > 0 && rows.size() >= maxRows) {
+                // 还能读到下一行 ⇒ 结果比上限多，这就是"被截断"的定义
+                truncated = true;
+                break;
+            }
+            List<Object> row = new ArrayList<>(columnCount);
+            for (int index = 1; index <= columnCount; index++) {
+                row.add(resultSet.getObject(index));
+            }
+            rows.add(row);
+        }
+        return new StoredResult(headers, columnTypes, rows, truncated);
     }
 
     private ResultModel errorModel() {
@@ -344,6 +396,32 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             throw new SqlExecutorException("Cannot switch autocommit: " + autoCommitFailed.getMessage(),
                     autoCommitFailed);
         }
+    }
+
+    /**
+     * {@code _SET MAXROWS}：负数按 0（不限）处理。
+     *
+     * <p>取值合法性由脚本层（{@code _SET}）负责报错；这里再夹一次只是为了让"直接调用本类"的路径
+     * 也不会带着负上限跑。</p>
+     */
+    @Override
+    public void setMaxRows(int rows) {
+        this.maxRows = Math.max(rows, 0);
+    }
+
+    @Override
+    public void setQueryTimeout(int seconds) {
+        this.queryTimeoutSeconds = Math.max(seconds, 0);
+    }
+
+    /** 当前 {@code max-rows}（0 = 不限；供诊断与测试观察）。 */
+    public int maxRows() {
+        return maxRows;
+    }
+
+    /** 当前语句超时秒数（0 = 不限）。 */
+    public int queryTimeoutSeconds() {
+        return queryTimeoutSeconds;
     }
 
     @Override

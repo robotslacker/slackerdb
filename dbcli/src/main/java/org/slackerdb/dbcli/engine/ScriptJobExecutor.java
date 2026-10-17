@@ -68,8 +68,10 @@ public final class ScriptJobExecutor implements JobExecutor {
         try (JdbcSqlExecutor sqlExecutor = new JdbcSqlExecutor();
              ScriptOutput output = new ScriptOutput(job.output().stdout(), job.output().stderr());
              CommandDispatcher dispatcher = new CommandDispatcher(sqlExecutor, workingDirectory, job.manager());
+             // 作业会话**不**负责作业失败传播：它共享父脚本的作业管理器，如果在这里补报/认领
+             // "失败的兄弟作业"，失败信息会落进别的作业的 .err，而且父脚本收尾时不再报它
              ScriptContext context = new ScriptContext(sqlExecutor, output, variables, workingDirectory,
-                     dispatcher);
+                     dispatcher, false);
              AutoCloseable cancelStatements = job.control().onStop(sqlExecutor::cancelCurrentStatement);
              AutoCloseable cancelSsh = job.control().onStop(dispatcher::closeSshSessions)) {
             return runScript(job, context, script, workingDirectory, options);

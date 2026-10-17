@@ -98,15 +98,31 @@ public final class ReferenceReport {
     private final Path actualFile;
     private final Path referenceFile;
 
+    /** 产物目录；{@code null} = 与参考文件同目录（历史行为）。 */
+    private final Path reportDirectory;
+
     /**
      * @param scriptName 脚本显示名（进 {@code .suc} 与 {@code .rpt} 的 {@code script} 列）
      * @param actualFile 这次运行真实 stdout 的 tee 文件
      * @param referenceFile 参考文件（golden）
      */
     public ReferenceReport(String scriptName, Path actualFile, Path referenceFile) {
+        this(scriptName, actualFile, referenceFile, null);
+    }
+
+    /**
+     * @param reportDirectory 产物目录（{@code --report-dir}）；{@code null} 表示写在参考文件旁边
+     *
+     * <p><b>为什么要能挪走</b>：参考文件通常放在只读夹具目录或受版本控制的目录里，
+     * 每次跑测试都往里写 {@code .suc/.dif/.rpt} 会污染工作区、也让 CI 无法集中收集报告。
+     * 给一个目录之后，产物文件名仍是"参考文件去扩展名 + 后缀"，因此多份 golden 混在一个目录里
+     * 也不会互相覆盖。</p>
+     */
+    public ReferenceReport(String scriptName, Path actualFile, Path referenceFile, Path reportDirectory) {
         this.scriptName = scriptName == null || scriptName.isBlank() ? "<unknown>" : scriptName;
         this.actualFile = actualFile;
         this.referenceFile = referenceFile;
+        this.reportDirectory = reportDirectory == null ? null : reportDirectory.toAbsolutePath().normalize();
     }
 
     /**
@@ -118,6 +134,12 @@ public final class ReferenceReport {
     public Comparison write() throws IOException {
         byte[] actualBytes = Files.readAllBytes(actualFile);
         byte[] referenceBytes = Files.readAllBytes(referenceFile);
+
+        // --report-dir：连目录一起建出来（"第一次跑"不该因为目录不存在就失败）；
+        // 相对路径在上层（Cli）已按工作目录解析过
+        if (reportDirectory != null) {
+            Files.createDirectories(reportDirectory);
+        }
 
         // 复用 _COMPARE 的内核，但**固定用严格选项**：大小写敏感、不剥离首尾空白、无 mask/skip 规则。
         // 行尾按内核既有的切分处理（CRLF 与单独的 CR 都当换行）——见类注释里对行尾的取舍说明。
@@ -152,13 +174,21 @@ public final class ReferenceReport {
         return comparison;
     }
 
-    /** {@code <参考文件去扩展名><后缀>}（与参考文件同目录；前导点不算扩展名，{@code .hidden} → {@code .hidden.suc}）。 */
+    /**
+     * {@code <参考文件去扩展名><后缀>}。
+     *
+     * <p>给了 {@code --report-dir} 时落在该目录（文件名仍以参考文件名为基），
+     * 否则与参考文件同目录。前导点不算扩展名，{@code .hidden} → {@code .hidden.suc}。</p>
+     */
     private Path sibling(String extension) {
         Path name = referenceFile.getFileName();
         String base = name == null ? referenceFile.toString() : name.toString();
         int dot = base.lastIndexOf('.');
         if (dot > 0) {
             base = base.substring(0, dot);
+        }
+        if (reportDirectory != null) {
+            return reportDirectory.resolve(base + extension);
         }
         Path parent = referenceFile.toAbsolutePath().getParent();
         return parent == null ? Path.of(base + extension) : parent.resolve(base + extension);

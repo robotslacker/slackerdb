@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -117,6 +118,20 @@ public final class JobManager implements AutoCloseable {
 
     /** 作业注册表：作业线程与父脚本会**并发**读写，因此用并发容器（不再需要外部锁）。 */
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
+
+    /**
+     * 已经被"认领"的作业名：它们的非 DONE 终态**不再**在脚本收尾时算作失败。
+     *
+     * <p>为什么要认领：{@code _JOB WAIT x onfail=ignore}、{@code _JOB ABORT}/{@code _JOB SHUTDOWN}
+     * 都是"我知道这个作业不会成功，而且是故意的"。这三个动作已经在调用点表达过结论
+     * （WAIT 按 onfail 决定报不报错，ABORT/SHUTDOWN 本身是显式操作），
+     * 收尾时再算一次失败就会把"故意停掉一个作业"变成脚本失败。</p>
+     *
+     * <p>反过来，**没有**被认领的失败作业（跑失败了但脚本没 WAIT 也没 ABORT）会在
+     * {@link #hasUnacknowledgedFailures()} 里被发现，由引擎收尾时算一次失败——
+     * 这正是"子作业失败不能静默通过"的落地点。</p>
+     */
+    private final Set<String> acknowledgedJobs = ConcurrentHashMap.newKeySet();
 
     /**
      * 已经出现过的定时点名（并发 Set）：只用于**名字解析**（"先作业名、再定时点名"）与隐式创建，
@@ -368,9 +383,74 @@ public final class JobManager implements AutoCloseable {
         return List.copyOf(jobs.values());
     }
 
+    /**
+     * 认领一个作业的非 DONE 终态：此后脚本收尾不再把它算作失败（见 {@link #acknowledgedJobs}）。
+     *
+     * <p>幂等；不存在的作业名也可以认领（{@code _JOB WAIT} 之后作业可能已被释放）。</p>
+     */
+    public void acknowledge(String name) {
+        if (name != null && !name.isBlank()) {
+            acknowledgedJobs.add(name);
+        }
+    }
+
+    /**
+     * 有没有"失败或超时、且没有被认领"的作业。
+     *
+     * <p>引擎用它把"脚本没检查的失败"补进退出码：只要有一个作业以 {@code FAILED}/{@code TIMEOUT}
+     * 结束而脚本既没 {@code _JOB WAIT} 过它（或 {@code onfail=ignore}）也没有显式停掉它，
+     * 这次运行就算失败。这条是"并发作业不能静默失败"的最后一道网。</p>
+     */
+    public boolean hasUnacknowledgedFailures() {
+        return !unacknowledgedFailureMessages().isEmpty();
+    }
+
+    /**
+     * 认领所有当前失败的作业（引擎补报之后调用，避免同一件事被算两次）。
+     *
+     * <p>与 {@link #acknowledge(String)} 的区别只是"一次全认"，供收尾路径使用。</p>
+     */
+    public void acknowledgeFailures() {
+        for (Job job : jobs.values()) {
+            JobState state = job.state();
+            if (state == JobState.FAILED || state == JobState.TIMEOUT) {
+                acknowledge(job.name());
+            }
+        }
+    }
+
+    /**
+     * "没被检查过的失败作业"的可读说明（一条一个作业），按作业名排序保证输出稳定。
+     *
+     * <p>为什么由管理器生成文案：它同时掌握终态、退出码与"有没有被认领"三件事；
+     * 引擎只负责把这几行打出来并计一次错误（见 {@code ScriptRunner#reportUnacknowledgedJobFailures}）。</p>
+     */
+    public List<String> unacknowledgedFailureMessages() {
+        List<String> messages = new ArrayList<>();
+        for (Job job : jobs.values()) {
+            if (acknowledgedJobs.contains(job.name())) {
+                continue;
+            }
+            JobState state = job.state();
+            if (state == JobState.TIMEOUT) {
+                messages.add("Job [" + job.name() + "] timed out "
+                        + "(it was started but never checked by _JOB WAIT).");
+            } else if (state == JobState.FAILED) {
+                int exitCode = job.exitCode();
+                messages.add("Job [" + job.name() + "] failed"
+                        + (exitCode == Integer.MIN_VALUE ? "" : " with exit code " + exitCode)
+                        + " (it was started but never checked by _JOB WAIT).");
+            }
+        }
+        Collections.sort(messages);
+        return messages;
+    }
+
     /** {@code _JOB ABORT <名字>}：请求**强制**停止 + 中断线程，状态落到 ABORTED。 */
     public Job abort(String name) {
         Job job = require(name);
+        // 显式操作即结论：这个作业不会成功是使用者要求的，收尾时不再算失败
+        acknowledge(name);
         job.requestStop(true);
         Thread thread = job.thread();
         if (thread != null) {
@@ -384,6 +464,8 @@ public final class JobManager implements AutoCloseable {
     /** {@code _JOB SHUTDOWN <名字>}：先只请求（优雅），宽限期后仍在跑才中断。 */
     public Job shutdown(String name) {
         Job job = require(name);
+        // 同上：shutdown 是显式操作，不是"作业自己失败了"
+        acknowledge(name);
         job.requestStop(false);
         Thread thread = job.thread();
         if (thread != null && !joinQuietly(thread, STOP_GRACE_MILLIS)) {

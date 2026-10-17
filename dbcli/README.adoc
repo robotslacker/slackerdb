@@ -158,6 +158,7 @@ dbcli>
 | `--silent` | suppress status lines on stdout; data and errors are still printed
 | `--logfile <file>` | write this run's data output (the same content as stdout) to this file; in the console it records the current session. It is also the actual output file used by `--reference`
 | `--reference <file>` | compare this run's data output with this golden file and write `.suc` / `.dif` / `.rpt` next to it; a mismatch exits with 1
+| `--report-dir <dir>` | write the `--reference` products into this directory instead of next to the golden file (the directory is created); requires `--reference`
 | `--nologo` | do not print the startup banner when the interactive console starts
 | `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; requires `--pidfile`
 | `--pidfile <file>` | pid file: the process that runs the script writes its own pid into it
@@ -387,11 +388,22 @@ _compare RESET                   # back to the defaults, drop all rules
 _set                    # print the option table (Option / Current value / Default value)
 _set feedback off       # do not print SQL status lines
 _set autocommit off     # switch JDBC autocommit
+_set maxrows 1000       # cap the rows one query returns (0 = no cap)
+_set timeout 30         # per-statement server timeout in seconds (0 = none)
 _set @name value        # define a script variable (the same one --var creates)
 ----
 
 `feedback` and `autocommit` both default to `on`; each accepts only `on` or `off`, and anything else is
 reported as `Set option [<name>] requires ON or OFF, got [<value>].`
+
+`maxrows` and `timeout` are non-negative integers (default `0` = no limit); anything else is reported as
+`Set option [<name>] requires a non-negative integer, got [<value>].`
+
+* **`maxrows`** caps what one query returns. The cut is **visible**: the status line becomes
+  `1000 rows selected (truncated at max-rows 1000).` - a truncated result is never passed off as complete.
+* **`timeout`** is JDBC `Statement.setQueryTimeout`, applied to every statement executed after the
+  setting (the bundled driver implements it by cancelling the running statement, so a long query really
+  stops). A driver that does not implement it reports a readable error instead of ignoring the setting.
 
 === 7.6 `_spool` / `_echo`
 
@@ -406,15 +418,17 @@ echo off
 ----
 
 The lines between `_echo` and `echo off` are printed as data (variables are resolved); the text on the
-`_echo` line itself is only a title and is not printed. Spool status lines are
+`_echo` line itself is only a title and is not printed. An **empty** block (`_echo title` immediately
+followed by `echo off`) is valid and prints nothing; a block that never reaches `echo off` is reported as
+`Incomplete command [_echo]: the command is not finished yet.` Spool status lines are
 `Spool started [<path>].`, `Spool stopped.` and `Spool is not active.` Errors are **not** written to the
 spool file (they go to stderr), so a spool file can be compared directly.
 
 [NOTE]
 ====
-`_spool off` **stops** spooling (case-insensitive), exactly like `_spool` without an argument. `off` is
-therefore not usable as a plain file name: to tee into a file whose name really is `off`, write a path,
-for example `_spool ./off`.
+`_spool off` **stops** spooling (case-insensitive), exactly like `_spool` without an argument. `OFF` is a
+keyword, therefore not usable as a plain file name: to tee into a file whose name really is `off`, write
+a path, for example `_spool ./off` (anything longer than the bare word, such as `off.txt`, is a path).
 ====
 
 === 7.7 `_start`
@@ -475,6 +489,7 @@ _job create JOB1 script=child.sql k1=v1 # define a job: script (required) + vari
 _job set JOB1 k1=v2                     # redefine a job that is not running
 _job start JOB1                         # start it -> Job [JOB1] started.
 _job wait JOB1 timeout=10               # wait for it (timeout is in seconds, decimals allowed)
+_job wait JOB1 onfail=ignore            # ... and treat its failure as a plain status line
 _job show JOB1                          # state row: name/state/thread/elapsed/exitCode
 _job abort JOB1                         # request stop + interrupt -> Job [JOB1] aborted.
 _job shutdown JOB1                      # request first, interrupt after the grace period -> Job [JOB1] shutdown.
@@ -493,6 +508,16 @@ see complete, correctly ordered output.
 * `_job wait <job> timeout=N`: **a timeout only means "this wait did not get there"** - it prints
   `Job [<job>] wait timed out.`, the job **keeps running** and its state **stays `RUNNING`**. Use an
   explicit `_job abort` / `_job shutdown` to take it down.
+* **A failed job fails the run.** `_job wait` on a job that ended `FAILED` (non-zero exit code) or
+  `TIMEOUT` - and a wait that times out itself - counts as **an error**: the status line is still
+  printed on stdout (`Job [JOB1] finished with exit code 5.`), the same text goes to stderr with its
+  `file:line` location, and the script exits non-zero. Write `onfail=ignore` on that wait when the
+  failure is expected; then it stays a plain status line and the run stays successful
+  (`onfail=error` is the default).
+* **A failed job that is never waited for still fails the run.** If a job ends `FAILED`/`TIMEOUT` and the
+  script neither waited for it (with `onfail=error`) nor aborted it, the end of the run reports
+  `Job [<job>] failed with exit code <n> (it was started but never checked by _JOB WAIT).` and exits 1.
+  This is deliberate: a concurrent job must not fail silently.
 * **Without `timeout=` a wait never gives up on its own**: it waits until the job finishes or the timer
   point is released. Give `timeout=` whenever "the peer may never show up" and you want the script to
   move on.
@@ -725,6 +750,12 @@ A `${name}` is resolved in exactly this order, first hit wins:
 | stderr | error messages, the console banner and prompts, and the client's own logging (WARN and above)
 |===
 
+**Where an error happened.** Error lines from a **script** start with a location:
+`test.sql:37: <message>`. When a script was started from another one (`_start`), the whole chain is shown:
+`parent.sql:12 → child.sql:3: <message>`. The location is the **first line of the statement** that failed,
+so a multi-line statement points at where it begins. The interactive console has no file to point at and
+therefore prints errors without a location.
+
 Line endings in script output are always LF (also inside spool, `--logfile` and `--reference` files), so
 the same script produces the same bytes on every platform. `--silent` (and `_set feedback off` for SQL)
 drops the status lines from stdout; a `--logfile` file or a spool file receives exactly the data and
@@ -759,6 +790,12 @@ mismatch is a mismatch. Three products are written next to the reference file:
 | `<reference without extension>.dif` | only when different | the same format as `_compare`'s `.dif` file
 |===
 
+**`--report-dir <dir>`** writes those three products into `<dir>` (created if needed) instead of next to
+the golden file. Use it when the golden files live in a read-only fixture directory or under version
+control, or when CI should collect all reports in one place. The file names still derive from the
+reference file name, so several golden files can share one report directory. `--report-dir` without
+`--reference` is a usage error (exit 2).
+
 With `--logfile` and `--reference` together both take effect: the log file is written **and** used as the
 actual output for the comparison (`dbcli --execute t.sql --logfile actual.txt --reference golden.ref`).
 Without `--logfile`, the client tees the run into a temporary file that exists only for the comparison.
@@ -770,10 +807,11 @@ Without `--logfile`, the client tees the run into a temporary file that exists o
 
 | the script finished with no error | 0
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
-| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, an invalid connection string | 1
+| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, an invalid connection string, a `_job wait` on a failed/timed-out job (unless `onfail=ignore`), a failed job that was never checked | 1
 | `--reference` mismatch while the script itself ended without error | 1
-| command line usage error: unknown option, malformed `--var`, `--daemon` validation, a stray positional argument | 2
+| command line usage error: unknown option, malformed `--var`, `--daemon` validation, `--report-dir` without `--reference`, a stray positional argument | 2
 | uncaught exception | 255
+| the client itself crashed (for example `OutOfMemoryError`): one readable line on stderr, no Java stack, stdout untouched | 70
 |===
 
 `_exit 0` cannot turn a run that already had errors into a success: errors still make the exit code 1.
@@ -801,6 +839,11 @@ error instead of silently doing something else.
 | `_job wait` without `timeout=` waits forever | give `timeout=` when the peer may never show up
 | `mode=thread` timeouts are cooperative | only `mode=process` can kill a hung job (its whole process tree)
 | `_spool off` is a reserved word | to tee into a file named `off`, write `_spool ./off`
+| `_echo` needs a closing `echo off` | an empty body is valid (`_echo t` then `echo off` prints nothing); a body without the terminator is `Incomplete command [_echo]`
+| a result set is read into memory | cap it with `_set maxrows n`; the status line then says `(truncated at max-rows n)`
+| `_compare` shows at most 200 difference rows on the console | the full list goes to the `.dif`/`.html` output (`_compare set output diffFile`); the remaining count is printed as a status line
+| diffing very large files is bounded | above 1 000 lines the differ trims equal ends, then falls back to a windowed resync when an exact diff would need too much memory; a difference is still reported, but the `.dif` may not be a minimal edit script
+| a job that ends `FAILED`/`TIMEOUT` makes the run fail | wait with `onfail=ignore` when the failure is expected
 | `COPY` reads a file on the server | write `COPY 鈥?FROM '<file>'`; the `FROM STDIN` / `TO STDOUT` streams need the COPY protocol and are refused by the client with a readable error
 | SFTP numeric arguments must be integers | modes are octal, uid/gid and sizes are decimal
 |===

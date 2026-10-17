@@ -381,7 +381,8 @@ public final class CompareCommandDispatcher {
                 return;
             }
             // 先把三份输出都算出来，再一次性给出结果：中途 IO 失败（catch 分支）不会留下"半个表格"
-            CompareReporter.ConsoleResult console = request.output().contains(CompareOptions.OUTPUT_CONSOLE)
+            boolean consoleEnabled = request.output().contains(CompareOptions.OUTPUT_CONSOLE);
+            CompareReporter.ConsoleResult console = consoleEnabled
                     ? reporter.console()
                     : CompareReporter.emptyConsole();
             if (request.output().contains(CompareOptions.OUTPUT_DIFF_FILE)) {
@@ -392,6 +393,13 @@ public final class CompareCommandDispatcher {
             }
             outcomes.add(new CommandOutcome.Table(console.headers(), console.rows()));
             outcomes.add(new CommandOutcome.Status(console.status()));
+            // console 只显示前 MAX_CONSOLE_ROWS 行（大输入时差异表会变成噪音，见 CompareReporter）：
+            // 剩余条数必须显式说出来，否则"只看到 200 行"会被误读成"只有 200 处差异"
+            if (consoleEnabled && reporter.hiddenDifferenceCount() > 0) {
+                outcomes.add(new CommandOutcome.Status(reporter.hiddenDifferenceCount()
+                        + " more differing lines are not shown "
+                        + "(use _COMPARE SET OUTPUT DIFFFILE for the full list)."));
+            }
         } catch (IOException | IllegalArgumentException | CompareReporter.CompareReportException failure) {
             outcomes.clear();
             outcomes.add(new CommandOutcome.Error(messageOf(failure)));

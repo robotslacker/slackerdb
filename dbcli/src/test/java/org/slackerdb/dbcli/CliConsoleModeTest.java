@@ -51,6 +51,14 @@ class CliConsoleModeTest {
             _assert 2 = 2; _assert 3 = 3;
             """;
 
+    /**
+     * 错误行开头的**位置前缀**：{@code <name>:<line>: }，嵌套时是 {@code a:N → b:M: }。
+     *
+     * <p>只有脚本形态才有它（交互式控制台没有文件可指），因此比对前先把它去掉。</p>
+     */
+    private static final String LOCATION_PREFIX =
+            "(?m)^[^\\s:]+:\\d+(?: → [^\\s:]+:\\d+)?: ";
+
     private static final class Result {
         final String out;
         final String err;
@@ -114,13 +122,20 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("同一脚本：控制台的 stdout / stderr / 退出码与 --execute 完全一致")
+    @DisplayName("同一脚本：控制台的 stdout / stderr / 退出码与 --execute 一致（stderr 只差位置前缀）")
     void consoleMatchesBatchStdoutStderrAndExitCode() throws Exception {
         Result batch = runBatch(SCRIPT);
         Result console = runConsole(SCRIPT);
 
         assertEquals(batch.out, console.out, "stdout 必须逐字节一致");
-        assertEquals(batch.err, console.err, "stderr 必须逐字节一致");
+        // stderr 的唯一差异是**位置前缀**：--execute 知道"哪个文件第几行"，交互式控制台没有文件可指
+        // （见 ScriptContext.locationPrefix）。消息本体仍然必须逐字节一致。
+        assertEquals(batch.err.replaceAll(LOCATION_PREFIX, ""), console.err,
+                "去掉位置前缀后，stderr 的消息本体必须逐字节一致");
+        assertTrue(batch.err.contains("parity.sql:6: "),
+                "脚本形态的错误要带位置前缀: " + batch.err);
+        assertFalse(console.err.contains("parity.sql"),
+                "控制台没有文件可指，不该出现文件位置前缀: " + console.err);
         assertEquals(batch.exitCode, console.exitCode);
         assertEquals(1, batch.exitCode, "脚本里有失败断言，退出码应为 1");
         assertTrue(batch.out.contains("hello world"), batch.out);
