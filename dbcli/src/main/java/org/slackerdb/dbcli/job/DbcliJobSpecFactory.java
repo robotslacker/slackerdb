@@ -17,9 +17,7 @@ import java.util.Map;
  *   <tr><td>{@code logon}</td><td>{@link JobSpec#options()}</td>
  *       <td>开头先连一次库（等价于脚本第一行写 {@code _connect <值>}）</td></tr>
  *   <tr><td>{@code profile}</td><td>{@link JobSpec#options()}</td>
- *       <td>脚本之前先跑一遍这个准备脚本</td></tr>
- *   <tr><td>{@code commandmap}</td><td>{@link JobSpec#options()}</td>
- *       <td>加载 {@code {{名}}} 的映射文件</td></tr>
+ *       <td>脚本之前先跑一遍这个准备脚本（也是预置变量的推荐做法）</td></tr>
  *   <tr><td>{@code logfile}</td><td>{@link JobSpec#options()}</td>
  *       <td>作业自己的语句级执行日志</td></tr>
  *   <tr><td>{@code reference}</td><td>{@link JobSpec#options()}</td>
@@ -30,7 +28,7 @@ import java.util.Map;
  *       <td>作业运行时限（**秒**，允许小数）：到点进程模式杀进程树、线程模式请求停止 + 中断；
  *           终态 {@code TIMEOUT}。**不透传**给子进程</td></tr>
  *   <tr><td>其余 {@code k=v}</td><td>{@link JobSpec#variables()}</td>
- *       <td>{@code ${k}} / {@code {{k}}}（{@code _SET @k} 也能改）</td></tr>
+ *       <td>{@code ${k}}（{@code _SET @k} 也能改）</td></tr>
  * </table>
  *
  * <h2>参数名大小写不敏感</h2>
@@ -58,11 +56,11 @@ public final class DbcliJobSpecFactory implements JobSpecFactory {
     /**
      * 会被当成**运行选项**（而不是变量）的参数名（规范形 = 小写）。
      *
-     * <p>前五个按同名命令行选项透传给 {@code mode=process} 的子进程；
+     * <p>前四个按同名命令行选项透传给 {@code mode=process} 的子进程；
      * {@code mode}/{@code timeout} 是**编排参数**，只由父进程解释，不透传。</p>
      */
     private static final List<String> RUN_OPTIONS =
-            List.of("logon", "profile", "commandmap", "logfile", "reference", JobMode.OPTION,
+            List.of("logon", "profile", "logfile", "reference", JobMode.OPTION,
                     JobSpec.OPTION_TIMEOUT);
 
     @Override

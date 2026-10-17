@@ -120,12 +120,24 @@ class CliBatchModeTest {
     @DisplayName("--var K=V：变量在脚本里可用")
     void variableOption() throws Exception {
         Path script = tempDir.resolve("var.sql");
-        Files.writeString(script, "_echo t\nvalue={{K}}\necho off\n");
+        Files.writeString(script, "_echo t\nvalue=${K}\necho off\n");
 
         Result result = run(null, "--execute", script.toString(), "--var", "K=hello");
 
         assertEquals(0, result.exitCode);
         assertTrue(result.out.contains("value=hello"), result.out);
+    }
+
+    @Test
+    @DisplayName("--var 对双花括号写法不生效：{{K}} 原样保留（只支持 ${K}）")
+    void doubleBraceIsNotAVariable() throws Exception {
+        Path script = tempDir.resolve("var-braces.sql");
+        Files.writeString(script, "_echo t\na=${K} b={{K}}\necho off\n");
+
+        Result result = run(null, "--execute", script.toString(), "--var", "K=hello");
+
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains("a=hello b={{K}}"), result.out);
     }
 
     @Test
@@ -136,20 +148,6 @@ class CliBatchModeTest {
         assertNotEquals(0, result.exitCode);
         assertEquals("", result.out);
         assertTrue(result.err.contains("Invalid --var"), result.err);
-    }
-
-    @Test
-    @DisplayName("--commandmap <file>：map 规则参与替换")
-    void commandMapOption() throws Exception {
-        Path map = tempDir.resolve("rules.map");
-        Files.writeString(map, "#.^who$:\nmapped\n#.\n");
-        Path script = tempDir.resolve("map.sql");
-        Files.writeString(script, "_echo t\nwho={{who}}\necho off\n");
-
-        Result result = run(null, "--execute", script.toString(), "--commandmap", map.toString());
-
-        assertEquals(0, result.exitCode);
-        assertTrue(result.out.contains("who=mapped"), result.out);
     }
 
     @Test
@@ -199,14 +197,17 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("帮助里宣传了新参数（--execute/--logon/--var/--commandmap/--silent）")
+    @DisplayName("帮助里宣传了新参数（--execute/--logon/--var/--silent），且不再有 --commandmap")
     void helpListsBatchOptions() {
         Result result = run(null, "--help");
 
         assertEquals(0, result.exitCode);
-        for (String option : new String[] {"--execute", "--logon", "--var", "--commandmap", "--silent"}) {
+        for (String option : new String[] {"--execute", "--logon", "--var", "--silent"}) {
             assertTrue(result.out.contains(option), "帮助里应有 " + option + ": " + result.out);
         }
+        // --commandmap（连同 map 规则）已删除：帮助里不得再出现
+        assertFalse(result.out.contains("--commandmap"),
+                "帮助里不得再有 --commandmap: " + result.out);
         // picocli 会把 ${...} 当变量插值：必须双写美元符，否则帮助里会显示成 null
         assertTrue(result.out.contains("${name}"), "帮助里应原样显示 ${name}: " + result.out);
         assertFalse(result.out.contains("null"), result.out);

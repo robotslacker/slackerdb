@@ -15,6 +15,9 @@ import java.util.Map;
  *
  * <p>它只做三件事：记下执行过的语句、按登记好的脚本结果返回 {@link ResultModel}、
  * 记住连接状态。真实 JDBC 行为由 {@code JdbcSqlExecutor} 的单测与 gated 集成测试覆盖。</p>
+ *
+ * <p>记录语句这件事同时是"**这条文本有没有被送进执行层**"的观察点：引擎在解析失败时把原始文本
+ * 原样交给执行层（而不是打印解析器文案），断言就落在 {@link #statements} 上。</p>
  */
 final class FakeSqlExecutor implements SqlExecutor {
 
@@ -37,6 +40,15 @@ final class FakeSqlExecutor implements SqlExecutor {
     private String lastError;
     private boolean autoCommit = true;
 
+    /**
+     * 是否按 {@link org.slackerdb.dbcli.sql.JdbcSqlExecutor} 的口径模拟"未连接即失败"
+     * （{@code errorCode=1} + {@code lastError="Not connected."}）。
+     *
+     * <p>默认关闭：引擎的多数行为性契约（语句累积、断言、spool……）不需要先 {@code _connect}，
+     * 让它们保持"执行层总会成功"最省事；需要验证"未连接时看到什么"的用例显式打开它。</p>
+     */
+    private boolean connectionRequired;
+
     /** 构造一个"查询返回 rows"的模型（status 由调用方给，便于逐字断言）。 */
     static ResultModel query(List<String> headers, List<String> columnTypes, List<List<Object>> rows,
                              String status) {
@@ -57,6 +69,11 @@ final class FakeSqlExecutor implements SqlExecutor {
 
     boolean isAutoCommit() {
         return autoCommit;
+    }
+
+    /** 打开"未连接即失败"的模拟（见 {@link #connectionRequired}）。 */
+    void requireConnection() {
+        this.connectionRequired = true;
     }
 
     @Override
@@ -85,6 +102,11 @@ final class FakeSqlExecutor implements SqlExecutor {
     @Override
     public ResultModel execute(String statement) {
         statements.add(statement);
+        if (connectionRequired && !connected) {
+            // 与 JdbcSqlExecutor.execute 的"未连接"分支逐字一致
+            lastError = "Not connected.";
+            return new ResultModel(1, 0, null, List.of(), List.of(), List.of(), Map.of());
+        }
         if (errors.containsKey(statement)) {
             lastError = errors.get(statement);
             return new ResultModel(1, 0, null, List.of(), List.of(), List.of(), Map.of());

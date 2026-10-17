@@ -24,7 +24,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -33,9 +32,29 @@ import java.util.regex.Pattern;
  * <h2>语句怎么被切出来（唯一的控制流判据）</h2>
  * <p>把累积缓冲交给 {@link SqlAnalyzer}；{@code isFinished=false} 表示"语句还没写完"
  * （{@code select 1} 缺 {@code ;}、{@code create procedure …} 缺行首 {@code /}、
- * {@code _echo} 缺 {@code echo off} 都是这一类，其中 {@code missing SQL_END} 是最常见的形状），
- * 于是继续读下一行；{@code isFinished=true} 才执行。脚本结束时缓冲里还有活儿 → 报
- * "Incomplete statement"（而不是静默丢掉）。</p>
+ * {@code _echo} 缺 {@code echo off} 都是这一类），于是继续读下一行——控制台的续行提示
+ * {@code "   > "} 就是这个判据；{@code isFinished=true} 才执行。</p>
+ *
+ * <h2>解析层认不下来怎么办（dbcli 不解释语法）</h2>
+ * <p>分析器认不下来的输入**绝不**把解析器的位置信息拿给使用者：{@code line…:… …}、
+ * {@code missing SQL_END}、{@code extraneous input} 这一类文案一律不打印（{@code stderr} 也不出现）。
+ * 分流看**首词**与**"是不是还没写完"**（{@link SqlAnalyzer.Result#incompleteInput()}：报错是否都落在
+ * 输入末尾），见 {@link #handleUnparsable}：</p>
+ * <ul>
+ *   <li><b>{@code _} 开头、还没写完</b>（{@code _echo t} 缺 {@code echo off}、光秃秃的 {@code _use}）→
+ *       继续读下一行（控制台给续行提示 {@code "   > "}）；脚本读到 EOF 还没写完 →
+ *       一条 {@code Incomplete command [...]}（stderr、退出码 1），**不送库**；</li>
+ *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _load map x}、{@code _use XXX}）→
+ *       {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
+ *   <li><b>其余一切</b>（真正的 SQL：{@code selec 1}、{@code select * frm t}）→ 把**原始文本**原样交给
+ *       执行层：成功则照常输出，失败就打印**数据库返回的错误原文**（该多行就多行），未连接时就是
+ *       {@code Not connected.}；</li>
+ *   <li>脚本读到 EOF 仍没写完的那一段（{@code select 1,}）走同一条分流。</li>
+ * </ul>
+ *
+ * <p><b>不送库的两类错误</b>（它们不是"语法看不懂"，而是命令自己的判定，保持原样）：
+ * 访问器（IR 层）给出的可读业务错误（{@code _ssh sftp chmod /f abc} → {@code Invalid SFTP file mode [abc]…}），
+ * 以及 {@code _connect} 的 {@code Invalid connection string [...]}。</p>
  *
  * <p><b>一行多条语句</b>（{@code select 1; select 2;}）由 {@link StatementSplitter} 按顶层
  * {@code ;} 给出切分点（引号内 / 注释内 / {@code {% %}} 内的 {@code ;} 不算），
@@ -94,9 +113,6 @@ public final class ScriptRunner {
     private static final Pattern COPY_STREAM =
             Pattern.compile("(?is)\\bcopy\\b.*?\\b(from\\s+stdin|to\\s+stdout)\\b");
 
-    /** 分析器错误文案里的行号前缀（{@code line12:3  msg }），用于把行号还原成脚本里的绝对行。 */
-    private static final Pattern LINE_PREFIX = Pattern.compile("^line(\\d+):");
-
     /** {@code _SPOOL OFF} 里的 {@code off}：按用户本意当"停 spool"。 */
     private static final String STOP_SPOOL_WORD = "off";
 
@@ -127,7 +143,7 @@ public final class ScriptRunner {
      * 执行一个脚本文件。
      *
      * @param scriptFile 脚本文件
-     * @param argv       {@code _START} 传进来的参数（顶层运行为空表），可用 {@code {{ARGV1}}} 取
+     * @param argv       {@code _START} 传进来的参数（顶层运行为空表），可用 {@code ${ARGV1}} 取
      * @return 进程退出码（§3.7）
      */
     public int runFile(Path scriptFile, List<String> argv) {
@@ -186,16 +202,20 @@ public final class ScriptRunner {
     // ---------------------------------------------------------------- 语句累积/分派
 
     /**
-     * 把一段候选文本当作**一条**语句处理：变量替换 → 分析 → 执行（或报错）。
+     * 把一段候选文本当作**一条**语句处理：变量替换 → 分析 → 执行（或交给执行层）。
      *
      * <p>这是"语句 → 结果"的唯一入口，也是 {@link ScriptSession} 判断"前缀是否可消费"的判据。</p>
      *
+     * <p>分析器给不出可执行的 IR 时（{@code parsedObject==null}，或词法/语法监听器报过错），
+     * 这条候选就按"解析失败"处理：绝不打印解析器文案，而是走 {@link #handleUnparsable}。
+     * 而**访问器**给出的可读业务错误（{@code parserError=false}，如 SFTP 权限位写错）保持原样：
+     * 它不是解析层文案，照旧一行进 stderr。</p>
+     *
      * @param rawCandidate 候选语句原文（可能只是累积缓冲的前缀）
-     * @param startLine    候选语句第一行在脚本里的绝对行号（分析器文案是相对行号，这里换算）
      * @return {@code true} 表示这条候选**已定性**（已执行或已报错，调用方可从缓冲消费掉）；
      *         {@code false} 表示"还没写完"，调用方应继续累积或尝试更长的前缀
      */
-    boolean executeStatement(String rawCandidate, int startLine) {
+    boolean executeStatement(String rawCandidate) {
         // 作业被请求停止（_JOB ABORT/SHUTDOWN/管理器关闭）时，下一条语句不再执行：让作业线程尽快收尾
         checkStopRequested();
         String resolved;
@@ -212,62 +232,121 @@ public final class ScriptRunner {
             return false;
         }
         Map<String, Object> ir = result.parsedObject();
-        if (ir == null) {
-            reportUnparsable(resolved, result.errorMsg(), startLine);
+        if (ir != null && (result.errorCode() == 0 || isStopSpoolQuirk(ir))) {
+            execute(ir);
             return true;
         }
-        if (result.errorCode() != 0 && !isStopSpoolQuirk(ir)) {
-            if ("CONNECT".equalsIgnoreCase(String.valueOf(ir.get("name")))) {
-                // 连解析都过不去的 _connect 也走同一条报告：使用者要的是"这个连接串无效"，
-                // 不是解析器的位置信息（见 SqlExecutor.invalidConnectionStringMessage）
-                reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(resolved)));
-                return true;
-            }
-            reportError(absoluteLineMessage(result.errorMsg(), startLine));
+        if (ir != null && !result.parserError() && reportReadableIrError(resolved, ir, result.errorMsg())) {
+            // 访问器的可读错误已经报过（不是解析层文案，因此不能送去数据库）
             return true;
         }
-        execute(ir);
+        return handleUnparsable(resolved, result.incompleteInput());
+    }
+
+    /**
+     * 访问器（IR 层）给出的 {@code errorCode != 0}：{@code errorMsg} 是一条**可读**提示，
+     * 按旧口径原样报一行即可（{@code _connect} 仍统一成"无效连接串"）。
+     *
+     * @param statement 使用者写的那条命令（{@code _connect} 的原文回显用）
+     * @return {@code false} 表示没有可报的消息（交给调用方按"解析失败"处理）
+     */
+    private boolean reportReadableIrError(String statement, Map<String, Object> ir, String errorMsg) {
+        if (errorMsg == null || errorMsg.isBlank()) {
+            return false;
+        }
+        if ("CONNECT".equalsIgnoreCase(String.valueOf(ir.get("name")))) {
+            reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(statement)));
+            return true;
+        }
+        reportError(errorMsg);
         return true;
     }
 
     /**
      * {@code _spool} 不带参数时，语法要求 {@code SPOOL_OFF|SPOOL_EXPRESSION} 必填，
      * ANTLR 的错误恢复仍然给出 {@code {name=SPOOL, file=""}} 且 {@code errorCode=1}。
-     * 这是"停 spool"的写法之一，因此对这个形状放行；其余 {@code errorCode != 0} 一律当语法错误。
+     * 这是"停 spool"的写法之一，因此对这个形状放行；其余 {@code errorCode != 0} 一律当"解析失败"。
      */
     private static boolean isStopSpoolQuirk(Map<String, Object> ir) {
         return "SPOOL".equals(ir.get("name"))
                 && (ir.get("file") == null || String.valueOf(ir.get("file")).isEmpty());
     }
 
-    /** 连 IR 都没有：要么是未知命令（{@code _XXX}），要么是语法上不成句的输入。 */
-    private void reportUnparsable(String text, String errorMsg, int bufferStartLine) {
+    /**
+     * 分析器**没有**认下这条命令时的唯一出口（dbcli 不解释语法）。
+     *
+     * <p>分流只看**首词**与"是不是还没写完"（{@code incomplete}，来自
+     * {@link SqlAnalyzer.Result#incompleteInput()}：报错是否都落在输入末尾）：</p>
+     * <ol>
+     *   <li>{@code _connect …}：命令名认得出来、但取值不成句 → 沿用
+     *       {@code Invalid connection string [...]}（见 {@link SqlExecutor#invalidConnectionStringMessage}）；</li>
+     *   <li>其余以 {@code _} 开头、**还没写完**的（{@code _echo t} 缺 {@code echo off}、光秃秃的
+     *       {@code _use}）→ 返回 {@code false}：继续读下一行（控制台给续行提示）；
+     *       脚本读到 EOF 还没写完 → {@link #finishPending} 报一条 {@code Incomplete command [...]}；</li>
+     *   <li>其余以 {@code _} 开头、**写错了/不认识**的（{@code _bogus}、{@code _load map x}、
+     *       {@code _use XXX}）→ {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
+     *   <li>其它一切（真正的 SQL）→ 把**原始文本**原样交给执行层，成功照常输出、失败打印数据库的错误。</li>
+     * </ol>
+     *
+     * @return {@code true} 表示这条命令已定性（已执行或已报错，调用方可从缓冲消费掉）；
+     *         {@code false} 表示"还没写完"，调用方应继续累积
+     */
+    private boolean handleUnparsable(String text, boolean incomplete) {
         String firstWord = firstWord(text);
         if (firstWord != null && "_connect".equalsIgnoreCase(firstWord)) {
             // 命令名认得出来、但后面的取值不成句：仍然是"无效连接串"，不是未知命令
             reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(text)));
-            return;
+            return true;
         }
         if (firstWord != null && firstWord.startsWith("_")) {
+            if (incomplete) {
+                return false;
+            }
             reportError("Unknown command [" + firstWord + "]. Run _HELP for the command list.");
-            return;
+            return true;
         }
-        reportError(absoluteLineMessage(errorMsg, bufferStartLine));
+        executeRaw(text);
+        return true;
     }
 
-    /** 输入结束时缓冲里还有没写完的语句：如实报错。 */
-    void reportIncomplete(String raw, int bufferStartLine) {
-        String errorMsg;
+    /**
+     * 输入结束时缓冲里还剩一段没写完的文本：按"解析失败"处理（分流规则同 {@link #handleUnparsable}）。
+     *
+     * <p>与 {@link #executeStatement} 的区别只有两点：变量替换的时机（这里的文本还没替换过），
+     * 以及**此时已经没有下一行了** —— 所以 {@code _} 命令不再返回"继续累积"，而是如实报一条
+     * {@code Incomplete command [...]}（不打印任何解析器文案）；SQL 仍然送库。</p>
+     */
+    void finishPending(String raw) {
+        String resolved;
         try {
-            errorMsg = SqlAnalyzer.analyze(context.variables().resolve(raw)).errorMsg();
+            resolved = context.variables().resolve(raw);
         } catch (VariableExpressionException variableError) {
             reportError(variableError.getMessage());
             return;
         }
-        String detail = errorMsg == null || errorMsg.isBlank()
-                ? "the statement is not terminated" : absoluteLineMessage(errorMsg, bufferStartLine);
-        reportError("Incomplete statement at the end of script [" + context.currentScriptName()
-                + "]: " + detail);
+        String firstWord = firstWord(resolved);
+        if (firstWord != null && "_connect".equalsIgnoreCase(firstWord)) {
+            reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(resolved)));
+            return;
+        }
+        if (firstWord != null && firstWord.startsWith("_")) {
+            reportError("Incomplete command [" + firstWord + "]: the command is not finished yet.");
+            return;
+        }
+        executeRaw(resolved);
+    }
+
+    /**
+     * 把一段**原始文本**原样交给执行层。
+     *
+     * <p>关键点：这里**不再过分析器** —— 否则又回到"解析错误"那条老路。变量替换已经做过，
+     * 送出去的就是使用者写的那句话（只去掉首尾空白/行尾换行，内部换行原样保留）。</p>
+     *
+     * <p>成功则像普通 SQL 一样输出结果；失败则打印执行层给出的那一行错误
+     * （{@link SqlExecutor#lastError()}；未连接时就是 {@code Not connected.}）。</p>
+     */
+    private void executeRaw(String statement) {
+        executeSqlText(statement == null ? "" : statement.strip());
     }
 
     /**
@@ -289,7 +368,6 @@ public final class ScriptRunner {
                 case "WHENEVER" -> runWhenever(ir);
                 case "SLEEP" -> runSleep(ir);
                 case "HOST" -> runHost(ir);
-                case "LOAD" -> runLoad(ir);
                 case "USE" -> runUse(ir);
                 case "HELP" -> runHelp(ir);
                 case "EXIT", "QUIT" -> runExit(ir);
@@ -301,7 +379,16 @@ public final class ScriptRunner {
     // ------------------------------------------------------------------- SQL 语句
 
     private void executeSql(Map<String, Object> ir) {
-        String statement = ir.get("statement") == null ? "" : String.valueOf(ir.get("statement"));
+        executeSqlText(ir.get("statement") == null ? "" : String.valueOf(ir.get("statement")));
+    }
+
+    /**
+     * 一段 SQL 文本的**唯一**执行/输出路径：IR 解析出来的语句与"原样送库"的原始文本都走这里。
+     *
+     * <p>成功 → 表格 + 状态行（{@code _SET FEEDBACK OFF} 时只有表格）；失败 → 执行层给出的那一行
+     * 错误进 stderr 并计一次错误（未连接时就是 {@code Not connected.}）。</p>
+     */
+    private void executeSqlText(String statement) {
         // COPY 的 STDIN/STDOUT 数据流要在协议层来回送数据（COPY_IN/COPY_OUT），本客户端没有这条数据通道。
         // 这种语句一旦发出去，服务端会进入等待数据的状态，客户端就卡在 execute() 上；
         // 因此在这里明确拒绝并给出可读错误，而不是把一条会挂住的语句发给服务端。
@@ -676,31 +763,6 @@ public final class ScriptRunner {
         return lines;
     }
 
-    // ----------------------------------------------------------------------- LOAD
-
-    private void runLoad(Map<String, Object> ir) {
-        String option = ir.get("option") == null ? "" : String.valueOf(ir.get("option")).toUpperCase(Locale.ROOT);
-        switch (option) {
-            case "MAP" -> loadMap(ir);
-            default -> reportError("Unsupported load option [" + ir.get("option") + "].");
-        }
-    }
-
-    private void loadMap(Map<String, Object> ir) {
-        Object rawFile = ir.get("mapFile");
-        if (rawFile == null || String.valueOf(rawFile).isBlank()) {
-            reportError("Missing map file for _LOAD MAP.");
-            return;
-        }
-        Path file = resolvePath(String.valueOf(rawFile));
-        try {
-            context.variables().addCommandMapFile(file);
-            context.output().printStatus("Mappings loaded from [" + file + "].");
-        } catch (VariableExpressionException mapFailed) {
-            reportError(mapFailed.getMessage());
-        }
-    }
-
     // ------------------------------------------------------------------ USE / HELP
 
     private void runUse(Map<String, Object> ir) {
@@ -762,19 +824,6 @@ public final class ScriptRunner {
         return path.isAbsolute() ? path.normalize() : context.workingDirectory().resolve(path).normalize();
     }
 
-    /** 分析器文案里的行号是"相对累积缓冲"的，这里换算成脚本里的绝对行号。 */
-    private static String absoluteLineMessage(String message, int bufferStartLine) {
-        if (message == null || bufferStartLine <= 1) {
-            return message;
-        }
-        Matcher matcher = LINE_PREFIX.matcher(message);
-        if (!matcher.find()) {
-            return message;
-        }
-        int line = Integer.parseInt(matcher.group(1)) + bufferStartLine - 1;
-        return "line" + line + ":" + message.substring(matcher.end());
-    }
-
     private static String firstWord(String text) {
         String stripped = text.strip();
         int end = 0;
@@ -824,7 +873,6 @@ public final class ScriptRunner {
             "  _HELP [topic]                this list, or details for one command",
             "  _HOST <command>              run a local command, stdout/stderr line by line",
             "  _JOB ...                     concurrent jobs (see _HELP JOB)",
-            "  _LOAD MAP <file>             load map rules",
             "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
             "  _SET @name <value>           set a script variable",
             "  _SET FEEDBACK ON|OFF         print (or not) the 'N rows selected.' status line",
@@ -832,10 +880,12 @@ public final class ScriptRunner {
             "  _SLEEP <seconds>             sleep",
             "  _SPOOL <file> | _SPOOL       start a tee to <file> / stop it (also: _SPOOL OFF)",
             "  _SSH ...                     remote SSH/SFTP (see _HELP SSH)",
-            "  _START <script> [args...]    run a child script; args are {{ARGV1}}, {{ARGV2}}…",
+            "  _START <script> [args...]    run a child script; args are ${ARGV1}, ${ARGV2}…",
             "  _USE SQL                     select the namespace (only SQL exists)",
             "  _WHENEVER ERROR CONTINUE|EXIT <n>",
-            "Variables: {{name}} or ${name}; sources = _SET @name, --var, {{ARGVn}}, map rules, environment.");
+            "Variables: ${name}; sources = _SET @name, --var, ${ARGVn}, environment;",
+            "  an undefined name falls back to the same-named environment variable, else it is",
+            "  left as written (no error, no empty string).");
 
     private static final Map<String, List<String>> HELP_TOPICS = buildHelpTopics();
 
@@ -870,8 +920,8 @@ public final class ScriptRunner {
                 "_JOB JOBMANAGER ON|OFF",
                 "  start/stop accepting new jobs (jobs that are already running are not touched);",
                 "_JOB CREATE <name> script=<file> [k=v...]",
-                "  define a job: a script plus the variables its script can read (${k} / {{k}});",
-                "  logon/profile/commandmap/logfile/reference are run options, not variables;",
+                "  define a job: a script plus the variables its script can read (${k});",
+                "  logon/profile/logfile/reference are run options, not variables;",
                 "_JOB SET <name> k=v...       redefine a job that is not running",
                 "_JOB START <name>            start it (it runs concurrently with this script)",
                 "_JOB WAIT <name> [timeout=s] wait for a job, or for a timer point (JOB:/TIMER: prefix)",
@@ -882,15 +932,13 @@ public final class ScriptRunner {
                 "  every job writes its own <name>.out / <name>.err; a parent script and jobs at",
                 "  any depth can wait for each other at timer points:",
                 "  _JOB WAIT TIMER:<point> in the job, _JOB TIMER <point> in the parent."));
-        topics.put("LOAD", List.of(
-                "_LOAD MAP <file>              load '#.<regex>:' … '#.' map rules"));
         topics.put("SESSION", List.of(
                 "_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
                 "  names are references to sessions: SAVE attaches a name, RESTORE switches to it,",
                 "  SAVEURL stores only the URL (RESTORE reconnects), SHOW lists them."));
         topics.put("SET", List.of(
                 "_SET                         print the option table",
-                "_SET @name <value>           set a script variable ({{name}} / ${name})",
+                "_SET @name <value>           set a script variable (${name})",
                 "_SET FEEDBACK ON|OFF         print the SQL status line",
                 "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit"));
         topics.put("SPOOL", List.of(
@@ -901,7 +949,7 @@ public final class ScriptRunner {
         topics.put("START", List.of(
                 "_START <script> [args...]",
                 "  runs the child script (relative to the working directory, then to the current script);",
-                "  args are visible as {{ARGV1}}, {{ARGV2}}…; nesting is limited to "
+                "  args are visible as ${ARGV1}, ${ARGV2}…; nesting is limited to "
                         + MAX_SCRIPT_DEPTH + " levels."));
         topics.put("WHENEVER", List.of(
                 "_WHENEVER ERROR CONTINUE     keep going after an error (default)",

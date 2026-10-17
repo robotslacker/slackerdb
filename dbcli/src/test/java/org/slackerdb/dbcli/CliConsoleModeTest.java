@@ -44,7 +44,7 @@ class CliConsoleModeTest {
     private static final String SCRIPT = """
             _set @who world
             _echo title
-            hello {{who}}
+            hello ${who}
             echo off
             _assert 1 = 1;
             _assert 1 = 2, check
@@ -193,7 +193,7 @@ class CliConsoleModeTest {
         Result console = run(List.of("--nologo", "--logfile", tempDir.resolve("state.out").toString(),
                         "--var", "K=from-option"),
                 new ScriptedLineSource(List.of("_set @K from-script",
-                        "_echo t", "K={{K}}", "echo off")));
+                        "_echo t", "K=${K}", "echo off")));
 
         assertEquals(0, console.exitCode);
         assertTrue(console.out.contains("K=from-script"), console.out);

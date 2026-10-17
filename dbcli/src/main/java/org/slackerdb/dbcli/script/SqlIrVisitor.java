@@ -28,9 +28,9 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p><b>范围</b>：只实现下列命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
- * LOAD(MAP) HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
+ * HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
  * SESSION} 与全部 SQL 语句。{@code _IF/_ENDIF/_LOOP/{@code {% %}}/_DATA/_MONITOR/_<PLUGIN>/
- * LOAD SCRIPT|PLUGIN/_USE API} 不在语法里，因此这里没有对应 visit 方法。</p>
+ * 历史上的"加载"类命令（驱动/脚本/插件/映射文件）与 _USE API} 不在语法里，因此这里没有对应 visit 方法。</p>
  *
  * <p><b>{@code _ASSERT} 的两种外观</b>：
  * {@code _ASSERT {% 取值器 比较符 字面量 %}} 与裸形态 {@code _ASSERT 取值器 比较符 字面量}，
@@ -571,24 +571,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
             parsedObject.put("sessionName", ctx.SESSION_NAME().getText());
         } else {
             parsedObject.put("sessionName", null);
-        }
-        return apply(tail(ctx, parsedObject));
-    }
-
-    // ---------------------------------------------------------------------- LOAD
-
-    @Override
-    public Object visitLoad(SQLParser.LoadContext ctx) {
-        Map<String, Object> parsedObject = object();
-        parsedObject.put("name", "LOAD");
-
-        // 唯一的形态就是 MAP（驱动由项目自带，没有"加载驱动"这回事）
-        if (ctx.LOAD_MAP() != null) {
-            parsedObject.put("option", "MAP");
-            if (ctx.LOAD_EXPRESSION() != null) {
-                String mapFile = ctx.LOAD_EXPRESSION().getText().strip();
-                parsedObject.put("mapFile", unquote(mapFile));
-            }
         }
         return apply(tail(ctx, parsedObject));
     }

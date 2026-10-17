@@ -7,15 +7,19 @@ import java.time.format.DateTimeFormatter;
 import java.util.Properties;
 
 /**
- * dbcli 的构建信息（客户端名字 / 细粒度版本 / 构建时刻）。
+ * dbcli 的构建信息（客户端名字 / 版本号 / 构建时刻）。
  *
  * <p>数据来自<b>构建期生成</b>的 classpath 资源
  * {@code /org/slackerdb/dbcli/version.properties}（由 {@code dbcli/build-tools/BuildInfoGenerator.java}
  * 写到 {@code target/generated-resources}，随资源拷贝进 {@code target/classes} 与 jar）。</p>
  *
  * <p><b>源码树里不留可手工编辑的同名资源</b>：否则"jar 里的版本"就与 POM 无关了，
- * 谁改了资源都没人发现；而细粒度版本（发行版本 + 构建时刻）本来就无法手工维护。
+ * 谁改了资源都没人发现；而构建时刻本来就无法手工维护。
  * 版本的唯一来源因此是构建，本类只负责把它读出来并格式化。</p>
+ *
+ * <p><b>两个事实分开放</b>：{@link #version()} 只是项目版本号（例如 {@code 0.2.1}），
+ * {@link #buildTime()} 才是"哪一次构建"。版本号里<b>不掺</b>构建时刻、也<b>不掺</b> git 信息，
+ * 这样 {@code --version} 的第一行在任何一次构建里都是同一个字符串。</p>
  *
  * <p><b>读不到时的降级</b>：一律给可读的 {@code unknown}，<b>绝不</b>把 {@code ${project.version}}
  * 这类未替换的占位符漏到用户看得见的输出里。读取失败也不抛异常：版本信息缺失不该让客户端起不来。</p>
@@ -77,7 +81,7 @@ public final class BuildInfo {
         return NAME;
     }
 
-    /** 细粒度版本，例如 {@code 0.2.1+20261016.133245}；读不到时是 {@code unknown}。 */
+    /** 项目版本号，例如 {@code 0.2.1}（不含构建时刻、不含 git 信息）；读不到时是 {@code unknown}。 */
     public static String version() {
         return VERSION;
     }
@@ -88,12 +92,13 @@ public final class BuildInfo {
     }
 
     /**
-     * {@code --version} 的两行输出：第一行 {@code [CLIENT] VERSION: <细粒度版本>}，
+     * {@code --version} 的两行输出：第一行 {@code [CLIENT] VERSION: <项目版本号>}，
      * 第二行 {@code [CLIENT] Build Time: <本地时间>}。
      *
-     * <p>客户端名字<b>不</b>出现在这里：横幅（{@code repl/InteractiveConsole}）与 {@code --help} 抬头
-     * 已经带着名字，{@code --version} 只回答"版本与构建时刻"。前导 {@code [CLIENT]} 让它在日志里
-     * 一眼看出是谁打印的。</p>
+     * <p>构建时刻**只**出现在第二行：第一行是"哪个发行版本"（同一个版本在任何一次构建里都相同），
+     * 第二行才是"哪一次构建"。客户端名字<b>不</b>出现在这里：横幅（{@code repl/InteractiveConsole}）
+     * 与 {@code --help} 抬头已经带着名字，{@code --version} 只回答"版本与构建时刻"。前导
+     * {@code [CLIENT]} 让它在日志里一眼看出是谁打印的。</p>
      *
      * <p>picocli 的 {@code IVersionProvider} 用法见 {@link CliVersionProvider}；
      * 这里把行拼装放在一处，命令行与测试都只认这一个口径。</p>

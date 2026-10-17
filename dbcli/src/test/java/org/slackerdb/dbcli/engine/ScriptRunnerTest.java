@@ -108,7 +108,7 @@ class ScriptRunnerTest {
         assertEquals(0, code);
         assertEquals(List.of("select 1"), harness.sql.statements);
         assertTrue(harness.stdout().contains("Assert successful."), harness.stdout());
-        assertEquals("", harness.stderr(), "不应有 Incomplete statement: " + harness.stderr());
+        assertEquals("", harness.stderr(), "注释残渣不得被当成语句交出去: " + harness.stderr());
     }
 
     @Test
@@ -174,25 +174,176 @@ class ScriptRunnerTest {
         assertTrue(harness.stdout().contains("Assert fail. SyntaxError =>"), harness.stdout());
     }
 
-    @Test
-    @DisplayName("脚本结束时语句仍未写完：报 Incomplete statement 并以 1 退出（不静默丢掉）")
-    void reportsIncompleteStatementAtEndOfScript() {
-        int code = harness.run("select 1\n");
+    // ------------------------------------------------- 解析失败 → 原样送库（新口径）
 
-        assertEquals(1, code);
-        assertTrue(harness.stderr().contains("Incomplete statement at the end of script"),
-                "实际 stderr: " + harness.stderr());
-        assertTrue(harness.sql.statements.isEmpty(), "没写完的语句不得被执行");
+    @Test
+    @DisplayName("语法错语句（selec 1）：原始文本进执行层，stderr 是数据库的错误，没有任何解析文案")
+    void syntaxErrorStatementIsSentToTheExecutionLayer() {
+        String databaseError = "ERROR: syntax error at or near \"selec\"";
+        harness.sql.setError("selec 1;", databaseError);
+
+        int code = harness.run("selec 1;\n");
+
+        assertEquals(1, code, "数据库报错 → 按既有错误语义退出码非 0");
+        assertEquals(List.of("selec 1;"), harness.sql.statements,
+                "原始文本（含语句终结符）必须送进执行层");
+        assertTrue(harness.stderr().contains(databaseError), "要打印数据库的错误: " + harness.stderr());
+        assertEquals("", harness.stdout(), "报错时 stdout 只放数据（这里没有数据）: " + harness.stdout());
+        assertNoParserText(harness.stderr());
     }
 
     @Test
-    @DisplayName("未知命令：给可读错误并计一次错误")
+    @DisplayName("未连接 + 语法错语句：送执行层后打印 Not connected.（不是解析文案）")
+    void unparsableStatementWithoutAConnectionReportsNotConnected() {
+        harness.sql.requireConnection();
+
+        int code = harness.run("selec 1;\n");
+
+        assertEquals(1, code);
+        assertEquals("Not connected.", harness.stderr().strip(), "未连接时只看执行层的文案");
+        assertEquals(List.of("selec 1;"), harness.sql.statements,
+                "未连接也要走到执行层（判断沿用 isConnected 路径）");
+        assertEquals("", harness.stdout(), harness.stdout());
+        assertNoParserText(harness.stderr());
+    }
+
+    @Test
+    @DisplayName("脚本尾部不完整（select 1,）：原始文本进执行层，没有 Incomplete statement")
+    void incompleteTailGoesToTheExecutionLayer() {
+        harness.sql.setError("select 1,", "ERROR: syntax error at end of input");
+
+        int code = harness.run("select 1,\n");
+
+        assertEquals(1, code);
+        assertEquals(List.of("select 1,"), harness.sql.statements, "整段原文送执行层（不含行尾换行）");
+        assertTrue(harness.stderr().contains("syntax error at end of input"), harness.stderr());
+        assertNoParserText(harness.stderr());
+    }
+
+    @Test
+    @DisplayName("回归：能解析的语句与 _ 命令行为不变（_connect / SQL / _assert / _job）")
+    void parsableStatementsAndCommandsAreUnchanged() {
+        harness.sql.setDefaultResult(FakeSqlExecutor.query(List.of("id"), List.of("INTEGER"),
+                List.of(List.of(1)), "1 row selected."));
+
+        int code = harness.run("_connect 127.0.0.1:43175/db1\n"
+                + "select id from t;\n"
+                + "_assert RESULT.ROWCOUNT = 1, one-row;\n"
+                + "_job jobmanager on\n");
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals("127.0.0.1", harness.sql.connects.get(0).get("host"));
+        assertEquals(List.of("select id from t"), harness.sql.statements);
+        assertTrue(harness.stdout().contains("Database connected."), harness.stdout());
+        assertTrue(harness.stdout().contains("1 row selected."), harness.stdout());
+        assertTrue(harness.stdout().contains("Assert [one-row] successful."), harness.stdout());
+        assertTrue(harness.stdout().contains("Job manager started."), harness.stdout());
+        assertEquals("", harness.stderr(), "能解析的命令不该产生任何错误: " + harness.stderr());
+    }
+
+    @Test
+    @DisplayName("已知 _ 命令写错了（_use XXX）：Unknown command，不打印解析文案、也不送执行层")
+    void malformedKnownCommandUsesTheCommandFallback() {
+        // `_use XXX` 的报错落在真实 token（那三个认不出来的 X）上 ⇒ "写错了"，不是"没写完"
+        int code = harness.run("_use XXX\n");
+
+        assertEquals(1, code);
+        assertTrue(harness.stderr().contains("Unknown command [_use]"), harness.stderr());
+        assertTrue(harness.sql.statements.isEmpty(),
+                "命令名认得出来也仍然不是 SQL，不得送执行层: " + harness.sql.statements);
+        assertNoParserText(harness.stderr());
+    }
+
+    @Test
+    @DisplayName("已知 _ 命令没写完（光秃秃的 _use）：报 incomplete，不是 Unknown command，也不送执行层")
+    void underscoreCommandWithErrorsOnlyAtEndOfInputIsIncomplete() {
+        // `_use` 的报错只有一条"missing 'SQL' at '<EOF>'"：错误落在**输入末尾** ⇒ 没写完。
+        // 脚本里没有下一行可等，于是 EOF 时报一条 Incomplete command（退出码 1）。
+        int code = harness.run("_use\n");
+
+        assertEquals(1, code);
+        assertTrue(harness.stderr().contains("Incomplete command [_use]"), harness.stderr());
+        assertFalse(harness.stderr().contains("Unknown command"), harness.stderr());
+        assertTrue(harness.sql.statements.isEmpty(),
+                "没写完的 _ 命令不是 SQL，不得送执行层: " + harness.sql.statements);
+        assertEquals("", harness.stdout(), harness.stdout());
+        assertNoParserText(harness.stderr());
+    }
+
+    @Test
+    @DisplayName("引号没闭合（_ssh execute \"abc / _assert \"abc）：写到一半 ⇒ incomplete，不是 Unknown command")
+    void unterminatedQuoteIsIncompleteNotUnknownCommand() {
+        // `_ssh execute "abc`：词法报错（认不出来的 `"abc`）一路延续到输入结尾 + 语法在 <EOF> 处报错 ⇒ 没写完；
+        // `_assert "abc` 更能证明"词法侧 at-end"这条判据：只看语法层它会落到"写错了"（errorCode!=0 但 isFinished=true）。
+        for (String script : new String[] {"_ssh execute \"abc\n", "_assert \"abc\n"}) {
+            try (Harness fresh = new Harness(tempDir)) {
+                int code = fresh.run(script);
+
+                assertEquals(1, code, script);
+                assertTrue(fresh.stderr().contains("Incomplete command [_"),
+                        "脚本 >>>" + script.strip() + "<<< 实际 stderr: " + fresh.stderr());
+                assertFalse(fresh.stderr().contains("Unknown command"), fresh.stderr());
+                assertTrue(fresh.sql.statements.isEmpty(),
+                        "没写完的 _ 命令不得送执行层: " + fresh.sql.statements);
+                assertEquals("", fresh.stdout(), fresh.stdout());
+                assertNoParserText(fresh.stderr());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("不认识的 _ 命令（_load map x / _bogus）：Unknown command 且不送执行层")
+    void unknownUnderscoreCommandsAreNeverSentToTheExecutionLayer() {
+        for (String script : new String[] {"_load map x\n", "_bogus\n"}) {
+            try (Harness fresh = new Harness(tempDir)) {
+                int code = fresh.run(script);
+
+                assertEquals(1, code, script);
+                assertTrue(fresh.stderr().contains("Unknown command [_"),
+                        "脚本 >>>" + script.strip() + "<<< 实际 stderr: " + fresh.stderr());
+                assertTrue(fresh.sql.statements.isEmpty(),
+                        "未知命令不得送执行层: " + fresh.sql.statements);
+                assertEquals("", fresh.stdout(), fresh.stdout());
+                assertNoParserText(fresh.stderr());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("写错的 _ 命令只吃掉自己那一行：后面的语句照常执行（不会把后面的行卷进缓冲）")
+    void invalidUnderscoreCommandDoesNotSwallowFollowingLines() {
+        int code = harness.run("_bogus x\nselect 1;\n");
+
+        assertEquals(1, code);
+        assertTrue(harness.stderr().contains("Unknown command [_bogus]"), harness.stderr());
+        assertEquals(List.of("select 1"), harness.sql.statements,
+                "写错的 _ 命令只吃掉自己：后续语句必须照常执行");
+        assertNoParserText(harness.stderr());
+    }
+
+    @Test
+    @DisplayName("脚本结束时语句仍未写完：原始文本送执行层，不打印任何解析文案（旧：Incomplete statement）")
+    void incompleteTailIsSentToTheExecutionLayerAtEndOfScript() {
+        int code = harness.run("select 1\n");
+
+        // 解析层判"没写完"→ EOF 时按解析失败处理：整段原文交给执行层
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of("select 1"), harness.sql.statements, "没写完的文本必须原样送执行层");
+        assertEquals("", harness.stderr(), "不得有任何解析层文案: " + harness.stderr());
+    }
+
+    @Test
+    @DisplayName("未知的 _ 命令：仍然是 Unknown command（命令层兜底），且**不**送执行层")
     void reportsUnknownCommand() {
         int code = harness.run("_NOTACOMMAND x\n");
 
         assertEquals(1, code);
         assertTrue(harness.stderr().contains("Unknown command [_NOTACOMMAND]"),
                 "实际 stderr: " + harness.stderr());
+        // _ 开头的命令不是 SQL：不能被送进执行层（假执行层是 spy）
+        assertTrue(harness.sql.statements.isEmpty(),
+                "_ 命令不得被送进执行层: " + harness.sql.statements);
+        assertEquals("", harness.stdout(), "_ 命令报错时 stdout 必须为空: " + harness.stdout());
     }
 
     // -------------------------------------------------------------------- SQL 输出
@@ -423,14 +574,18 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_ECHO 的块为空（`_echo title` 紧跟 `echo off`）：分析器判为未完成，如实报 Incomplete statement")
-    void echoWithoutBlockIsIncomplete() {
-        // 词法上 ECHO_OFF 需要"前置换行"，因此空块永远凑不出完整语句（引擎不改分析器，如实报错）
+    @DisplayName("_ECHO 的块为空（`_echo title` 紧跟 `echo off`）：判为没写完 → Incomplete command，不送执行层")
+    void echoWithoutBlockIsReportedAsIncomplete() {
+        // 词法上 ECHO_OFF 需要"前置换行"，因此空块永远凑不出完整语句；分录是"没写完"（报错都落在
+        // 输入末尾 / isFinished=false）→ EOF 时报一条 Incomplete command，而不是 Unknown command
         int code = harness.run("_echo only-title\necho off\n");
 
         assertEquals(1, code);
-        assertTrue(harness.stderr().contains("Incomplete statement at the end of script"),
-                harness.stderr());
+        assertTrue(harness.stderr().contains("Incomplete command [_echo]"), harness.stderr());
+        assertFalse(harness.stderr().contains("Unknown command"), harness.stderr());
+        assertTrue(harness.sql.statements.isEmpty(),
+                "_ 命令不得被送进执行层: " + harness.sql.statements);
+        assertNoParserText(harness.stderr());
     }
 
     // -------------------------------------------------------------------- START
@@ -439,10 +594,10 @@ class ScriptRunnerTest {
     @DisplayName("_START：子脚本读到自己的 ARGVn，父脚本的 ARGVn 恢复")
     void startPassesArgvAndRestoresParent() throws Exception {
         Files.writeString(tempDir.resolve("child.sql"),
-                "_echo child\nchild={{ARGV1}}/{{ARGV2}}\necho off\n");
-        String script = "_echo p\nparent={{ARGV1}}\necho off\n"
+                "_echo child\nchild=${ARGV1}/${ARGV2}\necho off\n");
+        String script = "_echo p\nparent=${ARGV1}\necho off\n"
                 + "_start child.sql C1 C2\n"
-                + "_echo p2\nparent2={{ARGV1}}\necho off\n";
+                + "_echo p2\nparent2=${ARGV1}\necho off\n";
 
         int code = harness.run(script, List.of("P1"));
 
@@ -497,7 +652,7 @@ class ScriptRunnerTest {
     @Test
     @DisplayName("_SET @name 设变量、_SET AUTOCOMMIT 传到执行层")
     void setVariableAndAutoCommit() {
-        assertEquals(0, harness.run("_set @who world\n_echo t\nhello {{who}}\necho off\n"));
+        assertEquals(0, harness.run("_set @who world\n_echo t\nhello ${who}\necho off\n"));
         assertTrue(harness.stdout().contains("hello world"), harness.stdout());
 
         assertEquals(0, harness.run("_set AUTOCOMMIT OFF\n"));
@@ -509,22 +664,6 @@ class ScriptRunnerTest {
             assertTrue(third.stderr().contains("Missing value for variable [x]."), third.stderr());
         } finally {
             third.close();
-        }
-    }
-
-    @Test
-    @DisplayName("_LOAD MAP：文件不存在给可读错误；存在则登记规则")
-    void loadMap() throws Exception {
-        assertEquals(1, harness.run("_load map nope.map\n"));
-        assertTrue(harness.stderr().contains("Map file ["), harness.stderr());
-
-        Files.writeString(tempDir.resolve("rules.map"), "#.^who$:\nworld\n#.\n");
-        Harness second = new Harness(tempDir);
-        try {
-            assertEquals(0, second.run("_load map rules.map\n_echo t\nhello {{who}}\necho off\n"));
-            assertTrue(second.stdout().contains("hello world"), second.stdout());
-        } finally {
-            second.close();
         }
     }
 
@@ -603,13 +742,13 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_HELP：总览与主题里不再出现已删除的命令（_LOAD JDBCDRIVER / _JOB REGISTER / /mem）")
+    @DisplayName("_HELP：总览与主题里不再出现已删除的命令（_LOAD / _JOB REGISTER / /mem）")
     void helpNeverMentionsRemovedCommands() {
         StringBuilder overview = new StringBuilder();
         assertEquals(0, harness.run("_help\n"));
         overview.append(harness.stdout());
         // 每个主题单独跑一遍：已删除的命令不得从任何一条帮助里漏出来
-        for (String topic : new String[] {"CONNECT", "LOAD", "JOB", "SET", "SPOOL", "START",
+        for (String topic : new String[] {"CONNECT", "JOB", "SET", "SPOOL", "START",
                 "COMPARE", "ASSERT", "WHENEVER", "ECHO", "HOST", "SESSION"}) {
             Harness topicHarness = new Harness(tempDir);
             try {
@@ -620,10 +759,17 @@ class ScriptRunnerTest {
             }
         }
         String help = overview.toString();
-        for (String gone : new String[] {"JDBCDRIVER", "REGISTER", "DEREGISTER", "/mem"}) {
+        // _LOAD 整条命令已删除（连带 _LOAD MAP / _LOAD JDBCDRIVER），帮助里不得再有它
+        for (String gone : new String[] {"_LOAD", "LOAD MAP", "JDBCDRIVER", "REGISTER", "DEREGISTER", "/mem"}) {
             assertFalse(help.contains(gone),
                     "_HELP 里不得再出现已删除的命令/写法 [" + gone + "]:\n" + help);
         }
+        // map 规则（含它的文件格式）已随 _LOAD 一起删除
+        assertFalse(help.contains("map rules"), "_HELP 里不得再出现 map 规则:\n" + help);
+        // 变量的唯一写法是 ${name}：帮助里不得再宣传双花括号写法，也不得再提已移除的 ENV(...) 写法
+        assertTrue(help.contains("${name}"), "_HELP 里应当给出 ${name} 写法:\n" + help);
+        assertFalse(help.contains("{{"), "_HELP 里不得再出现双花括号的变量写法:\n" + help);
+        assertFalse(help.contains("ENV("), "_HELP 里不得再出现已移除的 ENV(...) 写法:\n" + help);
         // 带 scheme 的写法绝不能当示例；帮助里只陈述"其他形式会报无效连接串"
         assertFalse(help.contains("_CONNECT jdbc:slackerdb:"),
                 "_HELP 里不得把带 scheme 的写法当示例:\n" + help);
@@ -710,26 +856,41 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_ECHO 里的变量替换：{{}} 与 ${} 两种写法都认")
+    @DisplayName("_ECHO 里的变量替换：只有 ${} 一种写法；双花括号写法原样保留")
     void echoResolvesVariables() {
-        int code = harness.run("_set @a 1\n_echo t\nA={{a}} B=${a} C={{unknown}}\necho off\n");
+        int code = harness.run("_set @a 1\n_echo t\nA=${a} B={{a}} C={{unknown}}\necho off\n");
 
         assertEquals(0, code);
-        assertTrue(harness.stdout().contains("A=1 B=1 C={{unknown}}"), harness.stdout());
+        assertTrue(harness.stdout().contains("A=1 B={{a}} C={{unknown}}"), harness.stdout());
     }
 
     @Test
     @DisplayName("非法替换目标（表达式）：可读错误 + 该语句不执行")
     void illegalVariableExpressionIsReported() {
-        int code = harness.run("_set @one 1\n_assert {{one+1}} = 2;\n");
+        int code = harness.run("_set @one 1\n_assert ${one+1} = 2;\n");
 
         assertEquals(1, code);
-        assertTrue(harness.stderr().contains("Unsupported variable expression [{{one+1}}]"),
+        assertTrue(harness.stderr().contains("Unsupported variable expression [${one+1}]"),
                 harness.stderr());
         assertFalse(harness.stdout().contains("Assert"), "该语句不得被执行: " + harness.stdout());
     }
 
     // -------------------------------------------------------------------- 工具
+
+    /**
+     * 新口径的守门断言：错误输出里**不得**出现任何解析层文案
+     * （{@code line…:… expecting …} / {@code missing SQL_END} / {@code extraneous input} /
+     * 脚本结尾不完整那一类）。使用者要看到的是数据库怎么说。
+     */
+    private static void assertNoParserText(String stderr) {
+        for (String forbidden : new String[] {"expecting", "mismatched input", "extraneous input",
+                "missing SQL_END", "Incomplete statement", "not terminated"}) {
+            assertFalse(stderr.contains(forbidden),
+                    "错误输出里不得出现解析层文案 [" + forbidden + "]: " + stderr);
+        }
+        assertFalse(stderr.matches("(?s).*line\\d+:\\d+.*"),
+                "错误输出里不得出现解析器的行列位置: " + stderr);
+    }
 
     private static int countOccurrences(String text, String needle) {
         int count = 0;
@@ -832,13 +993,14 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("没写完的语句不会被执行：美元引号没闭合时缓冲留着（续行提示），脚本末尾如实报错")
-    void unclosedDollarQuoteIsReportedAsIncomplete() {
+    @DisplayName("美元引号没闭合：语句一直判'没写完'（续行提示），脚本末尾把整段原文送执行层")
+    void unclosedDollarQuoteTailIsSentToTheExecutionLayer() {
         int code = harness.run("do $$\nbegin\n  raise notice 'x';\n");
 
-        assertEquals(1, code, "脚本末尾还有没写完的语句应当失败");
-        assertTrue(harness.sql.statements.isEmpty(), "未写完的语句不能被执行: " + harness.sql.statements);
-        assertTrue(harness.stderr().contains("Incomplete statement"), harness.stderr());
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of("do $$\nbegin\n  raise notice 'x';"), harness.sql.statements,
+                "脚本末尾没写完的那一段必须原样送执行层");
+        assertEquals("", harness.stderr(), "不得有任何解析层文案: " + harness.stderr());
     }
 
     @Test

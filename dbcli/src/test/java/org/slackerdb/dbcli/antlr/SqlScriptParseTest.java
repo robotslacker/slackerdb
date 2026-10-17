@@ -62,16 +62,6 @@ class SqlScriptParseTest {
     }
 
     @Test
-    @DisplayName("mapping.sql：含 {{变量}} 的脚本可解析（变量替换发生在解析之前）")
-    void parsesSqlMappingScript() throws IOException {
-        List<String> chunks = ScriptParseProbe.parseWholeScript(readScript("mapping.sql"));
-
-        assertFalse(chunks.isEmpty(), "应当解析出至少一块命令");
-        String joined = String.join("", chunks);
-        assertTrue(joined.contains("{{TABA}}"), "应保留未替换的 {{TABA}} 原文，实际: " + joined);
-    }
-
-    @Test
     @DisplayName("_ASSERT 两种外观都能解析：{% … %} 与裸固定形态")
     void bothAssertAppearancesParse() {
         ScriptParseProbe.Outcome braced = ScriptParseProbe.parseOnce("_ASSERT {% 3==3 %}\n");
@@ -102,6 +92,11 @@ class SqlScriptParseTest {
                 "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
                 "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        // 加载映射文件：_LOAD MAP（连同整条 _LOAD 命令）已删除，变量靠 _SET/--var/profile 脚本预置
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD MAP rules.map\n").ok(),
+                "_LOAD MAP 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_load map 'rules.map'\n").ok(),
+                "_LOAD MAP 已从语法删除，应当解析失败");
         // 作业的 worker 注册表：语句已删除
         assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
                 "_JOB REGISTER 已从语法删除，应当解析失败");
@@ -110,12 +105,14 @@ class SqlScriptParseTest {
     }
 
     @Test
-    @DisplayName("本轮删除的三条语句/写法都解析失败：_LOAD JDBCDRIVER、_JOB REGISTER/DEREGISTER、_connect /mem")
+    @DisplayName("本轮删除的三条语句/写法都解析失败：_LOAD、_JOB REGISTER/DEREGISTER、_connect /mem")
     void newlyRemovedStatementsNoLongerParse() {
         assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),
                 "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
                 "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_LOAD MAP rules.map\n").ok(),
+                "_LOAD MAP 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
                 "_JOB REGISTER 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_JOB DEREGISTER WORKER\n").ok(),

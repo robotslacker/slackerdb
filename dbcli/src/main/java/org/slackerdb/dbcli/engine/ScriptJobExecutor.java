@@ -32,8 +32,8 @@ import java.util.Map;
  *
  * <h2>选项（{@code JobSpec.options()}）</h2>
  * <p>与命令行同名选项一致：{@code logon} 先连一次库（等价于脚本第一行 {@code _connect}）、
- * {@code profile} 先跑一遍准备脚本、{@code commandmap} 加载映射文件、
- * {@code logfile} 把作业的数据输出（与它的 {@code .out} 相同的内容）写一份到指定文件、
+ * {@code profile} 先跑一遍准备脚本、{@code logfile} 把作业的数据输出
+ * （与它的 {@code .out} 相同的内容）写一份到指定文件、
  * {@code reference} 把作业的数据输出与 golden 文件比对（不一致 → 作业退出码 1）。</p>
  *
  * <h2>可中断（协作式中止）</h2>
@@ -65,14 +65,6 @@ public final class ScriptJobExecutor implements JobExecutor {
         Map<String, String> options = spec.options();
 
         VariableResolver variables = new VariableResolver(spec.variables());
-        String commandMap = options.get("commandmap");
-        if (commandMap != null) {
-            try {
-                variables.addCommandMapFile(resolve(workingDirectory, commandMap));
-            } catch (RuntimeException mapFailed) {
-                return fail(job, messageOf(mapFailed));
-            }
-        }
         try (JdbcSqlExecutor sqlExecutor = new JdbcSqlExecutor();
              ScriptOutput output = new ScriptOutput(job.output().stdout(), job.output().stderr());
              CommandDispatcher dispatcher = new CommandDispatcher(sqlExecutor, workingDirectory, job.manager());
@@ -198,22 +190,9 @@ public final class ScriptJobExecutor implements JobExecutor {
 
     // ------------------------------------------------------------------ 小工具
 
-    /** 选项/脚本准备阶段的失败：一行可读错误（作业的 {@code .err}）+ 退出码 1。 */
-    private static int fail(JobContext job, String message) {
-        job.output().stderr().print(message);
-        job.output().stderr().print('\n');
-        job.output().stderr().flush();
-        return 1;
-    }
-
     private static Path resolve(Path base, String name) {
         Path path = Path.of(name);
         return path.isAbsolute() ? path.normalize() : base.resolve(path).normalize();
-    }
-
-    private static String messageOf(Throwable failure) {
-        String message = failure == null ? null : failure.getMessage();
-        return message == null || message.isBlank() ? String.valueOf(failure) : message;
     }
 
     private static void deleteQuietly(Path file) {

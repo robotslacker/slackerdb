@@ -9,7 +9,7 @@ import java.util.List;
  * <h2>为什么要有它</h2>
  * <p>交互式与批处理必须行为一致。
  * 最省事也最可靠的做法不是写两套行为再对齐，而是让两条路**共用同一段状态机**：
- * 本类持有"累积缓冲 + 行号"，{@link ScriptRunner} 负责"一条候选语句 → 执行"。
+ * 本类持有"累积缓冲"，{@link ScriptRunner} 负责"一条候选语句 → 执行"。
  * 批处理（{@link ScriptRunner#runFile}/{@link ScriptRunner#runText}）把整个脚本文本按行喂进来，
  * 控制台（{@code repl.InteractiveConsole}）把用户敲的每一行喂进来——两者的语句切分、
  * 变量替换、错误文案、退出码、{@code --logfile} 记录因此天然一致。</p>
@@ -23,10 +23,11 @@ import java.util.List;
  * {@code {% %}} 断言、{@code _echo … echo off} 块都不会被切坏。
  * 末尾不完整的一段留在缓冲里继续累积（控制台据此给出续行提示）。</p>
  *
- * <h2>行号</h2>
- * <p>{@link #bufferStartLine} 是缓冲第一行在脚本里的绝对行号：分析器的报错文案是
- * "相对本次分析文本"的（{@code line12:3}），{@link ScriptRunner} 用它换算成脚本里的绝对行。
- * 消费掉一条语句后缓冲剩余部分的起始行会同步推进。</p>
+ * <h2>EOF 时缓冲里还剩东西</h2>
+ * <p>{@link #finish()} 把它交给 {@link ScriptRunner#finishPending}，按"解析失败"处理：
+ * {@code _} 开头的命令报一条 {@code Incomplete command [...]}，其余原样送数据库执行
+ * （看到的是数据库的错误，未连接时是 {@code Not connected.}）。本类不再自己拼
+ * "脚本结尾不完整"那类解析层文案。</p>
  */
 public final class ScriptSession implements AutoCloseable {
 
@@ -37,10 +38,6 @@ public final class ScriptSession implements AutoCloseable {
     private final List<String> previousArgv;
 
     private final StringBuilder buffer = new StringBuilder();
-
-    private int lineNumber;
-
-    private int bufferStartLine = 1;
 
     private boolean closed;
 
@@ -55,7 +52,6 @@ public final class ScriptSession implements AutoCloseable {
 
     /** 喂入一行（不含行尾）。语句已经写过 {@code _EXIT} 时后续输入被忽略。 */
     public void feedLine(String line) {
-        lineNumber++;
         if (context.exitRequested()) {
             return;
         }
@@ -65,7 +61,6 @@ public final class ScriptSession implements AutoCloseable {
             if (stripped.isEmpty() || stripped.startsWith("--") || stripped.startsWith("#")) {
                 return;
             }
-            bufferStartLine = lineNumber;
         }
         if (buffer.length() > 0) {
             buffer.append('\n');
@@ -92,15 +87,17 @@ public final class ScriptSession implements AutoCloseable {
     }
 
     /**
-     * 输入结束：缓冲里还有没写完的语句就如实报错（而不是静默丢掉）。
+     * 输入结束：缓冲里还有没写完的语句时，按"解析失败"处理 ——
+     * {@code _} 开头的命令报一条 {@code Incomplete command [...]}，其余原样送执行层；
+     * 而不是静默丢掉，也不再打印任何解析层文案。
      *
-     * <p>已经请求退出（{@code _EXIT}）时不报——那时剩下的输入本来就不该被执行。</p>
+     * <p>已经请求退出（{@code _EXIT}）时不处理——那时剩下的输入本来就不该被执行。</p>
      */
     public void finish() {
         if (context.exitRequested() || buffer.length() == 0) {
             return;
         }
-        runner.reportIncomplete(buffer.toString(), bufferStartLine);
+        runner.finishPending(buffer.toString());
         buffer.setLength(0);
     }
 
@@ -136,7 +133,7 @@ public final class ScriptSession implements AutoCloseable {
             }
             boolean consumed = false;
             for (Integer end : StatementSplitter.topLevelSemicolons(raw)) {
-                if (runner.executeStatement(raw.substring(0, end), bufferStartLine)) {
+                if (runner.executeStatement(raw.substring(0, end))) {
                     consume(end);
                     consumed = true;
                     break;
@@ -146,37 +143,23 @@ public final class ScriptSession implements AutoCloseable {
                 continue;
             }
             // 没有任何前缀是完整语句：整段交出去（不全则继续累积）
-            if (runner.executeStatement(raw, bufferStartLine)) {
+            if (runner.executeStatement(raw)) {
                 buffer.setLength(0);
             }
             return;
         }
     }
 
-    /** 消费缓冲的前 {@code end} 个字符：推进行号、把剩下的内容（若还有效）留在缓冲里。 */
+    /** 消费缓冲的前 {@code end} 个字符：把剩下的内容（若还有效）留在缓冲里。 */
     private void consume(int end) {
-        String consumedText = buffer.substring(0, end);
         String rest = buffer.substring(end);
-        bufferStartLine += countNewlines(consumedText);
-        // 余下文本开头的换行不属于任何语句：去掉，并同步推进起始行号
-        int leadingNewlines = leadingNewlines(rest);
-        bufferStartLine += leadingNewlines;
-        String kept = rest.substring(leadingNewlines);
+        // 余下文本开头的换行不属于任何语句：去掉
+        String kept = rest.substring(leadingNewlines(rest));
         buffer.setLength(0);
         if (StatementSplitter.isBlankOrCommentOnly(kept)) {
             return;
         }
         buffer.append(kept);
-    }
-
-    private static int countNewlines(String text) {
-        int count = 0;
-        for (int index = 0; index < text.length(); index++) {
-            if (text.charAt(index) == '\n') {
-                count++;
-            }
-        }
-        return count;
     }
 
     private static int leadingNewlines(String text) {

@@ -38,9 +38,6 @@ ASSERT              :  '_ASSERT' -> pushMode(AssertMode);
 // 执行脚本
 START               : '_START' -> pushMode(StartMode);
 
-// 加载驱动或者映射关系
-LOAD                : '_LOAD' -> pushMode(LoadMode);
-
 // 执行主机操作系统命令
 HOST                : '_HOST' -> pushMode(HostMode);
 
@@ -90,7 +87,7 @@ mode AssertMode;
 // 外观一：{% ... %}，便于书写与阅读常量断言。
 // ★ 必须把前导空白一起吃掉：[ \t]* 让本规则比 ASSERT_BODY 更长从而以"最长匹配"胜出；
 //   否则 `_ASSERT {% ... %}` 里那个空格会被 ASSERT_BODY 单独匹配成一个 token，
-//   解析器就会报 "extraneous input '{% ... %}' expecting <EOF>"。
+//   整条断言就落进"解析层认不下来"的分支。
 ASSERT_BRACED       : [ \t]* '{%' .*? '%}';
 // 外观二：裸固定形态，例如 _ASSERT RESULT.ROWS[0][0] = 10
 // "取值器 比较符 字面量"整体作为一个 token 取出（含内部空格），到 , / ; / 行尾结束。
@@ -100,14 +97,6 @@ ASSERT_BODY         : (OBS_TEXT | UNRESERVED | PCTENCODED | DoubleQuoteString | 
 ASSERT_COMMA        : ',';
 ASSERT_SEMICOLON    : ';';
 ASSERT_CRLF         : CRLF -> popMode;
-
-mode LoadMode;
-LOAD_SPACE          : [ \t]+ -> channel (HIDDEN);
-LOAD_MAP            : 'MAP';
-LOAD_EXPRESSION     :
-    (OBS_TEXT | UNRESERVED | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' )+;
-LOAD_SEMICOLON       : ';';
-LOAD_CRLF           : CRLF -> popMode;
 
 mode StartMode;
 START_SPACE        : [ \t]+ -> channel (HIDDEN);

@@ -23,7 +23,7 @@ class DbcliJobSpecFactoryTest {
     private final JobSpecFactory factory = new DbcliJobSpecFactory();
 
     @Test
-    @DisplayName("script → 脚本；logon/profile/commandmap/logfile/reference → 运行选项；其余 k=v → 变量")
+    @DisplayName("script → 脚本；logon/profile/logfile/reference → 运行选项；其余 k=v → 变量")
     void mapsParameters() {
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("script", "child.sql");
@@ -47,11 +47,9 @@ class DbcliJobSpecFactoryTest {
         JobSpec spec = factory.specFor("J2", new LinkedHashMap<>(Map.of(
                 "script", "child.sql",
                 "profile", "setup.sql",
-                "commandmap", "rules.map",
                 "reference", "golden.out")));
         assertTrue(spec.variables().isEmpty(), "不该有变量: " + spec.variables());
         assertEquals("setup.sql", spec.options().get("profile"));
-        assertEquals("rules.map", spec.options().get("commandmap"));
         assertEquals("golden.out", spec.options().get("reference"));
     }
 
@@ -96,7 +94,7 @@ class DbcliJobSpecFactoryTest {
         parameters.put("MODE", "Process");
         parameters.put("TIMEOUT", "30");
         parameters.put("LOGON", "main@127.0.0.1:3175/db1");
-        parameters.put("CommandMap", "rules.map");
+        parameters.put("PROFILE", "setup.sql");
 
         JobSpec spec = factory.specFor("J6", parameters);
 
@@ -104,9 +102,9 @@ class DbcliJobSpecFactoryTest {
         assertEquals(JobMode.PROCESS, spec.mode(), "MODE=Process 就是 mode=process（取值也不区分大小写）");
         assertEquals(30.0, spec.timeoutSeconds(), "TIMEOUT=30 就是 timeout=30");
         assertEquals("main@127.0.0.1:3175/db1", spec.options().get("logon"));
-        assertEquals("rules.map", spec.options().get("commandmap"));
+        assertEquals("setup.sql", spec.options().get("profile"));
         // 规范名进 options：子进程命令行（SelfJobProcessLauncher）只认这些规范名
-        assertEquals(java.util.List.of("mode", "timeout", "logon", "commandmap"),
+        assertEquals(java.util.List.of("mode", "timeout", "logon", "profile"),
                 java.util.List.copyOf(spec.options().keySet()), spec.options().toString());
     }
 

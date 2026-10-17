@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ol>
  *   <li>源码树里**没有** {@code src/main/resources/org/slackerdb/dbcli/version.properties}；</li>
  *   <li>classpath 上的版本信息是可读的（构建期生成物已随资源拷贝进入）；</li>
- *   <li>三个键齐全、形状正确，且**不含** Maven 的 {@code ${...}} 占位符
- *       （读不到时应当是可读的 {@code unknown}，而不是把占位符漏给用户）。</li>
+ *   <li>三个键齐全、形状正确（版本号是纯版本号、构建时刻单列一个键），且**不含** Maven 的
+ *       {@code ${...}} 占位符（读不到时应当是可读的 {@code unknown}，而不是把占位符漏给用户）。</li>
  * </ol>
  *
  * <p>jar 内的证据（standalone jar 里该条目的字节）属于打包期的验证，在构建报告里给出，
@@ -30,8 +30,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class BuildInfoTest {
 
-    /** 细粒度版本形状：{@code <project.version>+<yyyyMMdd.HHmmss>}（不含任何 git 信息）。 */
-    private static final String FINE_GRAINED_VERSION = "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}";
+    /** 项目版本号形状：{@code <major>.<minor>.<patch>}，**不含**构建时刻与 git 信息。 */
+    private static final String PROJECT_VERSION = "\\d+\\.\\d+\\.\\d+";
+
+    /** 构建时刻的形状：它只允许出现在 {@code dbcli.build.timestamp} 与 {@code Build Time} 行。 */
+    private static final String BUILD_STAMP_SHAPE = "\\+\\d{8}\\.\\d{6}";
 
     @Test
     @DisplayName("源码树里不得存在可手工编辑的 version.properties（唯一来源是构建）")
@@ -45,7 +48,7 @@ class BuildInfoTest {
     }
 
     @Test
-    @DisplayName("构建期生成的 version.properties：三个键齐全、版本细粒度、无未替换占位符")
+    @DisplayName("构建期生成的 version.properties：三个键齐全、版本号是纯版本、无未替换占位符")
     void generatedVersionPropertiesIsWellFormed() throws Exception {
         Properties properties = new Properties();
         try (InputStream in = BuildInfo.class.getResourceAsStream(
@@ -61,11 +64,13 @@ class BuildInfoTest {
         assertNotNull(name, "缺少 dbcli.name");
         assertTrue(name.contains("dbcli"), name);
         assertNotNull(version, "缺少 dbcli.version");
-        assertTrue(version.matches(FINE_GRAINED_VERSION),
-                "dbcli.version 必须是细粒度版本（发行版本 + 构建时刻，无 git 信息），实际: " + version);
-        assertFalse(version.contains("-dirty"), "版本串不该再有 -dirty: " + version);
+        assertTrue(version.matches(PROJECT_VERSION),
+                "dbcli.version 必须是纯项目版本号 <major>.<minor>.<patch>（不含构建时刻、无 git 信息），实际: " + version);
+        assertFalse(version.matches("(?s).*" + BUILD_STAMP_SHAPE + ".*"),
+                "dbcli.version 里不得再掺构建时刻（时刻只放在 dbcli.build.timestamp）: " + version);
+        assertFalse(version.contains("-dirty"), "版本号不该再有 -dirty: " + version);
         assertFalse(version.matches(".*\\+\\d{8}\\.\\d{6}-.*"),
-                "版本串不该再追加 -<git 短提交>: " + version);
+                "版本号不该再追加 -<git 短提交>: " + version);
         assertNotNull(timestamp, "缺少 dbcli.build.timestamp");
         assertTrue(timestamp.matches("\\d{8}\\.\\d{6}"),
                 "dbcli.build.timestamp 应是构建时刻 yyyyMMdd.HHmmss，实际: " + timestamp);
@@ -91,7 +96,7 @@ class BuildInfoTest {
         }
 
         assertTrue(BuildInfo.name().contains("dbcli"), BuildInfo.name());
-        assertTrue(BuildInfo.version().matches(FINE_GRAINED_VERSION), BuildInfo.version());
+        assertTrue(BuildInfo.version().matches(PROJECT_VERSION), BuildInfo.version());
         // 资源里存的是紧凑本地时刻，展示层是 yyyy-MM-dd HH:mm:ss（按同一套格式化规则换算后比对）
         String compact = properties.getProperty("dbcli.build.timestamp");
         String readable = java.time.LocalDateTime
@@ -106,6 +111,11 @@ class BuildInfoTest {
         // 两行形态镜像服务端的 [SERVER] VERSION: …/[SERVER] Build Time: …；客户端名字不在这里
         assertTrue(lines[0].equals("[CLIENT] VERSION: " + BuildInfo.version()), lines[0]);
         assertTrue(lines[1].equals("[CLIENT] Build Time: " + BuildInfo.buildTime()), lines[1]);
+        // 构建时刻**只**在第二行：第一行是同一个发行版本在任何一次构建里都相同的纯版本号
+        assertTrue(lines[0].equals("[CLIENT] VERSION: " + properties.getProperty("dbcli.version")),
+                "第一行应当就是生成物里的纯版本号: " + lines[0]);
+        assertFalse(lines[0].matches("(?s).*" + BUILD_STAMP_SHAPE + ".*"),
+                "第一行里不得出现构建时刻（它在第二行）: " + lines[0]);
         assertFalse(lines[0].contains(BuildInfo.name()),
                 "客户端名字不该再出现在 --version 的两行里: " + lines[0]);
     }

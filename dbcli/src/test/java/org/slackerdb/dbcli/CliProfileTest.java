@@ -85,7 +85,7 @@ class CliProfileTest {
     @DisplayName("--profile 里的 _SET 对主脚本可见（同一个会话）")
     void profileVariablesAreVisible() throws Exception {
         Path profile = script("profile.sql", "_set @who profile-value\n");
-        Path main = script("main.sql", "_echo t\nwho={{who}}\necho off\n");
+        Path main = script("main.sql", "_echo t\nwho=${who}\necho off\n");
 
         Result result = run("--execute", main.toString(), "--profile", profile.toString());
 
@@ -111,7 +111,7 @@ class CliProfileTest {
     void profileAppliesToTheConsoleToo() throws Exception {
         Path profile = script("profile.sql", "_set @who profile-value\n_echo t\nprofile-line\necho off\n");
 
-        Result result = run(new ScriptedLineSource(List.of("_echo t", "who={{who}}", "echo off")),
+        Result result = run(new ScriptedLineSource(List.of("_echo t", "who=${who}", "echo off")),
                 "--profile", profile.toString(), "--nologo",
                 "--logfile", tempDir.resolve("console.log").toString());
 

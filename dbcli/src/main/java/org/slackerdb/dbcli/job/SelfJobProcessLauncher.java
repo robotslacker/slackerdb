@@ -23,7 +23,7 @@ import java.util.Map;
  *
  * <h2>参数映射</h2>
  * <p>与脚本可见语义一致：{@code script} → {@code --execute}；{@code logon}/{@code profile}/
- * {@code commandmap}/{@code logfile}/{@code reference} → 同名命令行选项；其余参数 → {@code --var 名=值}。
+ * {@code logfile}/{@code reference} → 同名命令行选项；其余参数 → {@code --var 名=值}。
  * <b>编排参数（{@code mode}/{@code timeout}）不透传</b>：它们说的是"父进程怎么管这个作业"，
  * 不是子进程的选项（透传过去会被当成未知选项而以退出码 2 失败）。</p>
  */
@@ -34,7 +34,7 @@ public final class SelfJobProcessLauncher implements JobProcessLauncher {
 
     /** 会按命令行同名选项透传给子进程的运行选项（顺序固定，便于比对命令行）。 */
     private static final List<String> CLI_OPTIONS =
-            List.of("logon", "profile", "commandmap", "logfile", "reference");
+            List.of("logon", "profile", "logfile", "reference");
 
     @Override
     public List<String> commandFor(JobSpec spec) {

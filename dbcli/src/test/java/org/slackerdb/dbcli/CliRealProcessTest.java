@@ -71,8 +71,8 @@ class CliRealProcessTest {
     /** 子进程产物目录（{@code dbcli/target/dbcli-process-test}，见类注释）。 */
     private static final Path OUTPUT_DIR = targetDirectory().resolve("dbcli-process-test");
 
-    /** 细粒度版本形状：发行版本 + 构建时刻，**不含任何 git 信息**。 */
-    private static final String FINE_GRAINED_VERSION = "\\d+\\.\\d+\\.\\d+\\+\\d{8}\\.\\d{6}";
+    /** 项目版本号形状：{@code <major>.<minor>.<patch>}，**不含**构建时刻与任何 git 信息。 */
+    private static final String PROJECT_VERSION = "\\d+\\.\\d+\\.\\d+";
 
     @BeforeEach
     void prepareOutputDirectory() throws IOException {
@@ -213,7 +213,7 @@ class CliRealProcessTest {
         Result result = run("""
                 _set @who world
                 _echo title
-                hello {{who}}
+                hello ${who}
                 echo off
                 _assert 1 = 1;
                 """);
@@ -229,18 +229,20 @@ class CliRealProcessTest {
     }
 
     @Test
-    @DisplayName("真进程 --version：两行、细粒度版本里没有 git 信息（无 -<提交>、无 -dirty）")
+    @DisplayName("真进程 --version：两行、第一行只有版本号（无构建时刻、无 git 信息）")
     void versionHasNoGitInformation() throws Exception {
         Result result = run("", "--version");
 
         assertEquals(0, result.exitCode(), result.stderr());
         String[] lines = result.stdout().split("\\R");
         assertEquals(2, lines.length, "版本输出正好两行:\n" + result.stdout());
-        assertTrue(lines[0].matches("\\[CLIENT\\] VERSION: " + FINE_GRAINED_VERSION),
-                "版本串必须是 <project.version>+<yyyyMMdd.HHmmss>，实际: " + lines[0]);
+        assertTrue(lines[0].matches("\\[CLIENT\\] VERSION: " + PROJECT_VERSION),
+                "第一行必须是纯项目版本号 <major>.<minor>.<patch>，实际: " + lines[0]);
+        assertFalse(lines[0].matches("(?s).*\\+\\d{8}\\.\\d{6}.*"),
+                "构建时刻不该再混进第一行: " + lines[0]);
         assertFalse(lines[0].contains("-dirty"), lines[0]);
         assertFalse(lines[0].matches(".*\\+\\d{8}\\.\\d{6}-.*"),
-                "版本串不该再追加 git 短提交: " + lines[0]);
+                "版本号里不该再追加 git 短提交: " + lines[0]);
         assertTrue(lines[1].matches("\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"),
                 lines[1]);
     }

@@ -231,31 +231,6 @@ class SqlIrContractTest {
                 "username", "aa"), 0, null);
     }
 
-    // -------------------------------------------------------- test_SQLAnalyze_Load
-
-    @Test
-    @DisplayName("Load —— 只有 MAP（_LOAD JDBCDRIVER 已从语法删除）")
-    void sqlAnalyzeLoad() {
-        assertAnalyze("_load map '/abcd/efg/aa.txt' ", true,
-                ir("name", "LOAD", "option", "MAP", "mapFile", "/abcd/efg/aa.txt"), 0, null);
-    }
-
-    @Test
-    @Disabled("_LOAD PLUGIN 不在当前语法里，冻结断言（旧编号 263）无法成立")
-    @DisplayName("Load PLUGIN —— 不在当前语法里，保留断言备查")
-    void sqlAnalyzeLoadPlugin() {
-        assertAnalyze("_load plugin aaa", true,
-                ir("name", "LOAD", "option", "PLUGIN", "pluginFile", "aaa"), 0, null);
-    }
-
-    @Test
-    @Disabled("_LOAD SCRIPT 不在当前语法里，冻结断言（旧编号 270）无法成立")
-    @DisplayName("Load SCRIPT —— 不在当前语法里，保留断言备查")
-    void sqlAnalyzeLoadScript() {
-        assertAnalyze("_load script aaa", true,
-                ir("name", "LOAD", "option", "SCRIPT", "scriptFile", "aaa"), 0, null);
-    }
-
     // ---------------------------------------------------------------------- Exit/Quit
 
     @Test

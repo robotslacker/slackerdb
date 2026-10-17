@@ -40,7 +40,7 @@ public final class StatementSplitter {
      * 这段文本是否"只有空白与注释"。
      *
      * <p>用途：消费掉一条语句后，缓冲里可能只剩 {@code " -- 注释"} 这类残渣；若不当成空，
-     * 交互式控制台会一直显示续行提示、脚本末尾还会误报 "Incomplete statement"。</p>
+     * 交互式控制台会一直显示续行提示、脚本末尾还会把它当成"没写完的语句"交给执行层。</p>
      */
     public static boolean isBlankOrCommentOnly(String text) {
         return !scan(text).hasCode();
@@ -53,7 +53,7 @@ public final class StatementSplitter {
     /**
      * 单遍字符扫描（引号 / 注释 / 花括号三态）。
      *
-     * <p>换行<b>原样保留在文本里</b>（只跳过注释正文），这样调用方的行号换算不受影响。</p>
+     * <p>换行<b>原样保留在文本里</b>（只跳过注释正文），这样交给执行层的文本就是使用者写的那一段。</p>
      */
     private static Scan scan(String text) {
         List<Integer> semicolons = new ArrayList<>();

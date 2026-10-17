@@ -6,7 +6,6 @@ import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.engine.ScriptContext;
 import org.slackerdb.dbcli.engine.ScriptOutput;
 import org.slackerdb.dbcli.engine.ScriptRunner;
-import org.slackerdb.dbcli.engine.VariableExpressionException;
 import org.slackerdb.dbcli.engine.VariableResolver;
 import org.slackerdb.dbcli.repl.InteractiveConsole;
 import org.slackerdb.dbcli.repl.JLineLineSource;
@@ -151,23 +150,20 @@ public class Cli implements Callable<Integer> {
     /**
      * 变量（可重复）。
      *
+     * <p>脚本里的占位符**只有** {@code ${name}} 一种写法（历史文档里出现过的双花括号写法已不支持，
+     * 它现在是普通文本）。解析顺序只有三步：已定义的变量（{@code _SET} / {@code --var} / {@code ARGVn}）
+     * → 同名环境变量 → 都没有则原样保留。</p>
+     *
      * <p>注意 {@code $${name}}：picocli 会把帮助文本里的 {@code ${...}} 当**变量**插值
      * （不转义就被替换成 null），双写美元符才是显示一个真实的 {@code ${name}}。</p>
      */
     @Option(
             names = "--var",
             paramLabel = "NAME=VALUE",
-            description = "Define a script variable; repeatable. Used by {{name}} / $${name}."
+            description = "Define a script variable; repeatable. Used by $${name}. An undefined name "
+                    + "falls back to the same-named environment variable, and is left as written otherwise."
     )
     private List<String> variables = new ArrayList<>();
-
-    /** 命令/变量映射文件（{@code #.<正则>:} … {@code #.} 段格式）。 */
-    @Option(
-            names = "--commandmap",
-            paramLabel = "<file>",
-            description = "Load map rules used by {{name}} / $${name} substitution."
-    )
-    private String commandMap;
 
     /**
      * 少打印：**只留数据**（查询结果、{@code _ECHO} 的文本），不打印状态行
@@ -187,7 +183,7 @@ public class Cli implements Callable<Integer> {
      * 以及作为 {@code --reference} 的"实际输出文件"（两者同时给出时，比对的对象就是这个文件）。
      * 交互式形态下它记的是**当前会话**的操作结果。</p>
      *
-     * <p>相对路径按**工作目录**解析（与脚本里的相对路径、{@code --commandmap} 同一条规则）。</p>
+     * <p>相对路径按**工作目录**解析（与脚本里的相对路径、{@code --profile} 同一条规则）。</p>
      */
     @Option(
             names = "--logfile",
@@ -216,8 +212,9 @@ public class Cli implements Callable<Integer> {
     /**
      * 启动脚本（可重复，按给定顺序）：在主脚本/控制台**之前**执行。
      *
-     * <p>用途是统一的初始化：{@code _connect}、{@code _SET}、{@code _LOAD MAP} 写在 profile 里，
-     * 后续脚本与控制台直接可见（同一个 {@code ScriptContext}）。</p>
+     * <p>用途是统一的初始化：{@code _connect}、{@code _SET} 写在 profile 里，
+     * 后续脚本与控制台直接可见（同一个 {@code ScriptContext}）。需要预置一批变量时，
+     * 用一个先把变量 {@code _SET} 好的 profile 脚本正是推荐做法（代替以前的映射文件）。</p>
      */
     @Option(
             names = "--profile",
@@ -404,17 +401,6 @@ public class Cli implements Callable<Integer> {
         Path actualOutputFile = logFileTarget != null && referenceFile != null ? logFileTarget : tempOutputFile;
 
         VariableResolver resolver = new VariableResolver(variableTable);
-        if (commandMap != null) {
-            try {
-                Path mapFile = Path.of(commandMap);
-                resolver.addCommandMapFile(mapFile.isAbsolute()
-                        ? mapFile.normalize() : workingDirectory.resolve(mapFile).normalize());
-            } catch (VariableExpressionException mapFailed) {
-                err.println(mapFailed.getMessage());
-                err.flush();
-                return 1;
-            }
-        }
 
         // --pidfile：真正在跑脚本的进程把自己的 pid 写进去（后台副本就是靠这一步被使用者找到）。
         // 放在这里而不是更早：前面的每一处早退都是"这次运行没跑起来"，那时不该留下一个 pidfile。
@@ -694,7 +680,7 @@ public class Cli implements Callable<Integer> {
         }
     }
 
-    /** 相对路径按工作目录解析（与脚本、{@code --commandmap}、{@code --logfile} 同一条规则）。 */
+    /** 相对路径按工作目录解析（与脚本、{@code --profile}、{@code --logfile} 同一条规则）。 */
     private static Path resolve(Path workingDirectory, String path) {
         Path file = Path.of(path);
         return file.isAbsolute() ? file.normalize() : workingDirectory.resolve(file).normalize();

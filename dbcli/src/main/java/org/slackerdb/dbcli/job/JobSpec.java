@@ -10,9 +10,9 @@ import java.util.Map;
  *
  * <p>与线程模型配套：作业不再是"一条命令行"，而是"在同一 JVM 里跑另一份脚本"。参数因此只有两种去处：</p>
  * <ul>
- *   <li>{@link #variables()}：子脚本里用 {@code ${名}} / {@code {{名}}} 取到的变量（{@code _SET @名} 也可改）；</li>
+ *   <li>{@link #variables()}：子脚本里用 {@code ${名}} 取到的变量（{@code _SET @名} 也可改）；</li>
  *   <li>{@link #options()}：**运行选项**（{@code logon} 先在作业里连一次库、{@code profile} 先跑一段准备脚本、
- *       {@code commandmap} 加载映射文件、{@code logfile} 记作业自己的语句日志、{@code reference} 做 golden 比对）；
+ *       {@code logfile} 记作业自己的语句日志、{@code reference} 做 golden 比对）；
  *       这些不是变量，与命令行上的同名选项语义一致。</li>
  * </ul>
  *

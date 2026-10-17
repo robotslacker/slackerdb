@@ -18,8 +18,8 @@ What it can do:
 * an interactive console and a batch script runner on **one execution path**: a script behaves the
   same whether it is run with `--execute` or typed into the console;
 * SQL statements (`create / insert / update / delete / select / drop / replace / declare / begin /
-  procedure`, plus `commit` / `rollback`, and the generic `with / alter / truncate / …` group);
-* script commands, all starting with `_`: connect and named sessions, variables and map rules,
+  procedure`, plus `commit` / `rollback`, and the generic `with / alter / truncate / 鈥 group);
+* script commands, all starting with `_`: connect and named sessions, variables,
   assertions, file comparison, spool files, child scripts, local OS commands, concurrent jobs with
   timer-point barriers, SSH and SFTP;
 * golden-file comparison of this run's data output (`--reference`), writing that same data output to a
@@ -124,13 +124,15 @@ what the background script did.
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.1+20261017.011702
+[CLIENT] VERSION: 0.2.1
 [CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
-* The version string is `<release>+<build timestamp>`: the release plus the build timestamp, with second
-  precision so that two builds of the same release can be told apart. It reports what the client is,
-  not where it was built from.
+* The first line is **only the project version** (`<major>.<minor>.<patch>`): it answers "which release
+  is this" and is the same string for every build of that release. No build timestamp and no git
+  information are mixed into it.
+* The build time appears **only on the second line** (`[CLIENT] Build Time: yyyy-MM-dd HH:mm:ss`, local
+  time, second precision), so "which build" is answered in exactly one place.
 * The `[CLIENT] ` prefix mirrors the server's `[SERVER] VERSION:` / `[SERVER] Build Time:` lines, so the
   two are told apart at a glance when both end up in the same log.
 * The **console banner prints the client name only**; version and build time come from `--version`.
@@ -151,9 +153,8 @@ dbcli>
 
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
 | `--logon <user@host[:port][/service]>` | connect before running the script (the server has no authentication yet). The `SLACKERDB_LOGON` environment variable supplies the default when this option is absent; the option wins
-| `--var NAME=VALUE` | define a script variable; repeatable. Used by `{{name}}` / `${name}`
-| `--commandmap <file>` | load the map rules used by `{{name}}` / `${name}` substitution
-| `--profile <script>` | run this script before the main script / console; repeatable, in the given order
+| `--var NAME=VALUE` | define a script variable; repeatable. Used by `${name}`; an undefined name falls back to the same-named environment variable, and is left as written if that is missing too
+| `--profile <script>` | run this script before the main script / console; repeatable, in the given order. The recommended way to pre-set a batch of variables
 | `--silent` | suppress status lines on stdout; data and errors are still printed
 | `--logfile <file>` | write this run's data output (the same content as stdout) to this file; in the console it records the current session. It is also the actual output file used by `--reference`
 | `--reference <file>` | compare this run's data output with this golden file and write `.suc` / `.dif` / `.rpt` next to it; a mismatch exits with 1
@@ -166,7 +167,7 @@ dbcli>
 
 **Relative paths.** With `--execute <file>` the working directory is the **directory of that script**;
 with stdin or the console it is the **current directory of the process**. Paths inside a script, and the
-`--commandmap`, `--profile`, `--logfile` and `--reference` options, are resolved against that working
+`--profile`, `--logfile` and `--reference` options, are resolved against that working
 directory. `--pidfile` is the exception: it is always resolved against the process working directory.
 
 == 5. Connecting
@@ -209,14 +210,25 @@ database.
 * **One command per line**; blank lines and lines starting with `--` or `#` are comments.
 * **A SQL statement ends with `;`**, or with a **line containing only `/`** (this form suits PL/SQL
   blocks and stored procedures).
-* An unfinished statement keeps reading following lines; an incomplete statement is never executed, and
-  a statement that is still unfinished at the end of the script is reported as
-  `Incomplete statement at the end of script [...]`.
+* dbcli **does not interpret syntax**: it only decides whether the command is finished. An unfinished
+  one keeps reading following lines (the console prompt turns into `   > `).
+* **Input it cannot parse is handed to the database as written**, including the tail of a script that is
+  still unfinished at EOF. On success the result is printed as usual; on failure you see the **database's**
+  error exactly as it comes back (several lines if the server sends several), and with no connection it is
+  `Not connected.` The client prints **no** parser message at all (`line … expecting …`, `missing SQL_END`,
+  `extraneous input` and the like never appear, not even on `stderr`).
 * **Several statements may share one line**: `select 1; select 2;`.
 * Command keywords are **case-insensitive** (`_connect` / `_CONNECT` / `_Connect` are the same command).
-* Scripts may use `{{var}}` and `${var}` substitution (section 8).
-* Errors are handled according to `_whenever` (section 7.9) and affect the exit code (section 9).
-* An unknown command is reported as `Unknown command [_XXX]. Run _HELP for the command list.`
+* Scripts may use `${var}` substitution (section 8). This is the **only** placeholder form; a
+  double-brace spelling is plain text and is left as written.
+* Errors are handled according to `_whenever` (section 7.8) and affect the exit code (section 9).
+* A `_` command that is **not finished yet** (`_echo t` without the closing `echo off`, a bare `_use`,
+  an unterminated quote such as `_ssh execute "abc`) keeps reading following lines (the console prompt
+  turns into `   > `); if the script ends there, one
+  `Incomplete command [_ECHO]: the command is not finished yet.` is reported (stderr, exit code 1, never
+  sent to the database).
+* A `_` command that is **misspelled or unknown** (`_bogus`, `_load map x`, `_use XXX`) is reported as
+  `Unknown command [_XXX]. Run _HELP for the command list.` (never sent to the database).
 
 == 7. Command reference
 
@@ -226,6 +238,8 @@ Write SQL directly. Recognised statement keywords: `create / insert / update / d
 replace / declare / begin / procedure`, and the generic ones `with / alter / truncate / vacuum / analyze /
 explain / set / show / grant / revoke / call / comment / refresh / copy / do`. The statement text is kept
 **verbatim** (case, spaces and line breaks preserved); only the terminating `;` or `/` is removed.
+SQL the client cannot parse skips that step: it is handed to the database exactly as written (terminating
+`;` included) and the database decides about its syntax (section 6).
 
 [source,sql]
 ----
@@ -239,10 +253,10 @@ rollback;
 begin;                                          # transaction form: ends with ';'
 ----
 
-A quoted string and a dollar-quoted body (`$$ … $$` or `$tag$ … $tag$`) are taken as one piece, so the
+A quoted string and a dollar-quoted body (`$$ 鈥?$$` or `$tag$ 鈥?$tag$`) are taken as one piece, so the
 `;` (and the line-start `/`) inside them does not end the statement: that is what makes
-`insert into t values ('a;b');`, `create or replace function f() … as $$ … ; … $$ language plpgsql;`
-and `do $$ … $$;` work. A PL/SQL block (`create procedure … begin … end;`, `declare …`) ends with a line
+`insert into t values ('a;b');`, `create or replace function f() 鈥?as $$ 鈥?; 鈥?$$ language plpgsql;`
+and `do $$ 鈥?$$;` work. A PL/SQL block (`create procedure 鈥?begin 鈥?end;`, `declare 鈥) ends with a line
 containing only `/`.
 
 `COMMIT` / `ROLLBACK` are standard SQL statements and can be executed directly. A query prints its
@@ -366,17 +380,7 @@ _compare RESET                   # back to the defaults, drop all rules
   (`unknown compare option [...]`, `Unknown compare algorithm [...]`), and a file that does not exist is
   reported as `ERROR: File <name> does not exist!`.
 
-=== 7.5 `_load`
-
-[source,sql]
-----
-_load map mymap                                  # load {{name}} / ${name} map rules
-----
-
-`_load map <file>` reports `Mappings loaded from [<path>].`. `_load map` is the **only** `_load` form,
-and the client always uses the bundled SlackerDB driver.
-
-=== 7.6 `_set`
+=== 7.5 `_set`
 
 [source,sql]
 ----
@@ -389,7 +393,7 @@ _set @name value        # define a script variable (the same one --var creates)
 `feedback` and `autocommit` both default to `on`; each accepts only `on` or `off`, and anything else is
 reported as `Set option [<name>] requires ON or OFF, got [<value>].`
 
-=== 7.7 `_spool` / `_echo`
+=== 7.6 `_spool` / `_echo`
 
 [source,sql]
 ----
@@ -413,19 +417,19 @@ therefore not usable as a plain file name: to tee into a file whose name really 
 for example `_spool ./off`.
 ====
 
-=== 7.8 `_start`
+=== 7.7 `_start`
 
 [source,sql]
 ----
 _start child.sql              # run another script, serially
-_start child.sql arg1 arg2    # pass arguments: {{ARGV1}}, {{ARGV2}} ...
+_start child.sql arg1 arg2    # pass arguments: ${ARGV1}, ${ARGV2} ...
 ----
 
 The child script shares the session state of the caller (connection, variables, `_set` options, spool).
 A relative script name is looked up in the working directory first, then next to the current script.
 Nesting is limited to 16 levels (`_START nesting is too deep (limit 16): [...]`).
 
-=== 7.9 `_whenever`
+=== 7.8 `_whenever`
 
 [source,sql]
 ----
@@ -436,7 +440,7 @@ _whenever error exit 3      # stop right away with exit code 3
 Every error is written to stderr and counted. Without `_whenever error exit n`, the script keeps going
 and the process finally exits with 1 because errors happened.
 
-=== 7.10 `_sleep` / `_host` / `_use` / `_help` / `_exit`
+=== 7.9 `_sleep` / `_host` / `_use` / `_help` / `_exit`
 
 [source,sql]
 ----
@@ -453,7 +457,7 @@ working directory: its stdout lines become data lines on stdout and its stderr l
 on stderr (the two streams are not interleaved). A non-zero exit code is an error
 (`Command [<cmd>] finished with exit code [<n>].`).
 
-=== 7.11 `_job`: concurrent jobs and sync barriers
+=== 7.10 `_job`: concurrent jobs and sync barriers
 
 A job is a second script running concurrently with the current one, with its own connection, variables
 and output files. There are two execution modes:
@@ -498,13 +502,13 @@ see complete, correctly ordered output.
   are case-sensitive**. Error messages and status lines echo **the name as you wrote it**. If neither a
   job nor a point matches you get an error instead of hanging silently.
 * `_job create` / `_job set` parameters: `script` (required), and the run options `logon`, `profile`,
-  `commandmap`, `logfile`, `reference` (same meaning as the command line options, applied to the job's
+  `logfile`, `reference` (same meaning as the command line options, applied to the job's
   script), plus the orchestration parameters `mode` and `timeout`. **Parameter names are
   case-insensitive** (`SCRIPT=`, `MODE=Process`, `TIMEOUT=30`), and the `mode` **value** is too
   (`THREAD` / `process`). If the same parameter is given twice with different spellings the **first**
   one wins. **Consequence to remember:** a parameter name can no longer be used as a variable of the
   same name - `MODE=process` is consumed as an orchestration parameter, so the child script cannot read
-  `{{MODE}}`. Every other `k=v` still becomes a script variable, and **variable names stay
+  `${MODE}`. Every other `k=v` still becomes a script variable, and **variable names stay
   case-sensitive**.
 * `_job create ... timeout=<seconds>`: at the deadline the job is stopped and ends in `TIMEOUT`. In
   `mode=process` this is a **hard timeout** (the whole process tree is killed); in `mode=thread` it can
@@ -613,7 +617,7 @@ facility**: it is not one of the databases a script can connect to, and the pare
 on a normal exit. Only `mode=process` ever touches it - a purely thread-mode script leaves no such file
 behind.
 
-=== 7.12 `_ssh` and SFTP
+=== 7.11 `_ssh` and SFTP
 
 [source,sql]
 ----
@@ -676,8 +680,11 @@ or an SFTP action without a connection is reported as `SSH not connected.` / `SF
 
 == 8. Variables
 
-Scripts may use `{{name}}` and `${name}`; both forms are equivalent. A value is looked up in this order,
-first hit wins:
+Scripts may use `${name}`. That is the **only** placeholder form: a double-brace spelling is ordinary
+text (it is left exactly as written, no error, no substitution), so literal text is never mistaken for a
+variable.
+
+A `${name}` is resolved in exactly this order, first hit wins:
 
 [cols="1,2"]
 |===
@@ -685,27 +692,26 @@ first hit wins:
 
 | script variable | `_set @name value`
 | command line variable | `--var NAME=VALUE` (repeatable)
-| sub-script argument | `{{ARGV1}}`, `{{ARGV2}}` ... passed by `_start <script> arg1 arg2` (1-based)
-| map rule | `--commandmap <file>` or `_load map <file>`
-| environment variable | `System.getenv(name)`, or explicitly `${ENV(NAME)}`
+| sub-script argument | `${ARGV1}`, `${ARGV2}` ... passed by `_start <script> arg1 arg2` (1-based)
+| environment variable | `System.getenv(name)`; used **only** when the name is not defined by any row above
 |===
 
-* **Unknown names are left as written** (not replaced by an empty string), so a typo stays visible.
-* A replacement target that is not a plain variable name (`{{a+b}}`, `{{f(x)}}`, `{{}}`) is reported as a
-  readable error and that statement is not executed.
+* The first three rows are "defined variables": if the name is defined there, that value is used and the
+  environment variable of the same name is never consulted (`--var PATH=custom` wins over `PATH`).
+* **Undefined names are left as written** (`${name}` stays `${name}`) when no environment variable of
+  that name exists either: no error and no empty string, so a typo stays visible.
+* There is **no** separate environment-variable form: write `${NAME}` and the environment variable of
+  that name is consulted automatically when the name is not defined as a variable.
+* A replacement target that is not a plain variable name (`${a+b}`, `${f(x)}`) is reported as a
+  readable error and that statement is not executed. An empty name (`${}`, `${ }`) is not a variable
+  reference: it is kept as plain text.
+* **To keep a `${...}` sequence as literal text, escape it with a backslash** (pass:[\${name}] or
+  pass:[$\{name\}]). Escaped forms are neither substituted nor reported as errors, and the backslash
+  itself is kept as written.
 * Substitution is **single pass**: the replacement text is not scanned again.
 * Variable names are **case-sensitive**.
-* Map file format - a rule starts with `#.<regex>:` and ends with a line containing only `#.`:
-
-[source]
-----
-#.{{db}}:
-tab1
-#.
-----
-
-Rules are tried against the whole placeholder (`{{db}}`) and against the bare name (`db`); they are
-applied repeatedly until the text stops changing.
+* **To pre-set a batch of variables**, run a setup script with `--profile <script>`: every variable it
+  sets with `_set @name value` is visible to the main script and to the console.
 
 == 9. Output and exit codes
 
@@ -786,6 +792,7 @@ error instead of silently doing something else.
 | Limit | Note
 
 | UTF-8 only | scripts, map files, reference files and `_spool` output are read and written as UTF-8; any other encoding is refused with a readable error
+| the database decides about syntax | the client only decides whether a command is finished; input it cannot parse is handed over as written (printed as usual on success, otherwise the database's error; `Not connected.` without a connection)
 | assertions are fixed-shape | `_assert` takes "selector/literal + comparator + literal" (plus the `{% %}` form); it evaluates that shape only
 | reference files come from SlackerDB | column name case and available functions differ from other databases
 | invalid connection strings are reported, not interpreted | `_connect` takes `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`; anything else is reported as `Invalid connection string [<value>].` (exit 1)
@@ -794,7 +801,7 @@ error instead of silently doing something else.
 | `_job wait` without `timeout=` waits forever | give `timeout=` when the peer may never show up
 | `mode=thread` timeouts are cooperative | only `mode=process` can kill a hung job (its whole process tree)
 | `_spool off` is a reserved word | to tee into a file named `off`, write `_spool ./off`
-| `COPY` reads a file on the server | write `COPY … FROM '<file>'`; the `FROM STDIN` / `TO STDOUT` streams need the COPY protocol and are refused by the client with a readable error
+| `COPY` reads a file on the server | write `COPY 鈥?FROM '<file>'`; the `FROM STDIN` / `TO STDOUT` streams need the COPY protocol and are refused by the client with a readable error
 | SFTP numeric arguments must be integers | modes are octal, uid/gid and sizes are decimal
 |===
 
@@ -805,10 +812,17 @@ error instead of silently doing something else.
   `Invalid connection string [<value>].`
 * **`Not connected.`**: run `_connect` first, or make sure the previous `_disconnect` did not drop the
   session name you are using.
-* **Script reports a syntax error**: usually a mistyped keyword, command name or argument; `_help` lists
-  the commands and section 7 gives the exact form of each one.
-* **`Unknown command [_XXX]. Run _HELP for the command list.`**: the command does not exist (check the
-  spelling, including the leading `_`).
+* **A statement is rejected by the database**: dbcli does not interpret syntax - input it cannot parse
+  (including the tail of a script that is still unfinished at EOF) is handed to the database as written,
+  so you see the database's own error (`syntax error at or near ...` and the like). Fix the statement
+  according to that error; `_help` only lists commands, it does not explain SQL syntax.
+* **No parser message shows up**: that is deliberate - the client no longer prints `line … expecting …`,
+  `missing SQL_END` or any other parser text; the database decides about syntax.
+* **`Unknown command [_XXX]. Run _HELP for the command list.`**: the `_` command is misspelled or does not
+  exist (check the spelling, including the leading `_`). It is never sent to the database as SQL.
+* **`Incomplete command [_XXX]: the command is not finished yet.`**: the `_` command is unfinished
+  (`_echo` without the closing `echo off`, a bare `_use`). In the console just complete it (the prompt is
+  `   > `); in a script write it in full.
 * **`Assert fail. SyntaxError =>[...]`**: the reason is inside the brackets (misspelled selector, index
   out of range, invalid regex, unknown comparator).
 * **Mojibake**: make sure the file is UTF-8 (this client supports UTF-8 only).

@@ -100,15 +100,69 @@ class InteractiveConsoleTest {
     }
 
     @Test
-    @DisplayName("EOF（Ctrl-D）：收尾退出，没写完的语句如实报错并以 1 退出")
-    void eofFinishesAndReportsIncompleteStatement() {
+    @DisplayName("EOF（Ctrl-D）：收尾退出，没写完的语句原样送执行层（未连接 ⇒ Not connected.，无解析文案）")
+    void eofSendsTheUnfinishedTailToTheExecutionLayer() {
         ScriptedLineSource lines = new ScriptedLineSource(List.of("select 1"));
 
         int code = run(lines, true);
 
-        assertEquals(1, code);
-        assertTrue(err.toString().contains("Incomplete statement at the end of script [<console>]"),
-                err.toString());
+        assertEquals(1, code, "执行层报错 → 退出码 1");
+        // 真执行层（未连接）：解析失败的那一段被原样送进去，使用者看到的是执行层的文案
+        assertEquals("Not connected.", err.toString().strip(), err.toString());
+        assertFalse(err.toString().contains("Incomplete statement"), err.toString());
+        assertFalse(err.toString().contains("expecting"), err.toString());
+    }
+
+    @Test
+    @DisplayName("_ 命令没写完：给续行提示（不是 Unknown command），补齐 echo off 后正常执行")
+    void incompleteUnderscoreCommandKeepsTheContinuationPrompt() {
+        ScriptedLineSource lines = new ScriptedLineSource(List.of("_echo t", "hi", "echo off"));
+
+        int code = run(lines, true);
+
+        assertEquals(0, code, err.toString());
+        assertEquals("hi\n", out.toString(), "补齐收尾后数据照常输出");
+        // 第一个提示符是"还没输入"时的主提示符；喂了 `_echo t` 之后两次取行都该是续行提示
+        assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(0), lines.prompts().toString());
+        assertEquals(InteractiveConsole.CONTINUATION_PROMPT, lines.prompts().get(1),
+                "还没写完时不该给主提示符: " + lines.prompts());
+        assertEquals(InteractiveConsole.CONTINUATION_PROMPT, lines.prompts().get(2),
+                lines.prompts().toString());
+        assertFalse(err.toString().contains("Unknown command"), err.toString());
+        assertFalse(err.toString().contains("Incomplete"), err.toString());
+    }
+
+    @Test
+    @DisplayName("引号没闭合（_ssh execute \"abc）：续行提示后补上引号就能解析，不再报 Unknown command")
+    void unterminatedQuoteKeepsReadingUntilItIsClosed() {
+        // 第一行没闭合引号 ⇒ 没写完（续行提示）；第二行把引号补上 ⇒ 解析成功并分派到 _ssh
+        // （未连接 ⇒ 运行期错误 "SSH not connected."，这不是解析层的 Unknown command）
+        ScriptedLineSource lines = new ScriptedLineSource(List.of("_ssh execute \"abc", "\""));
+
+        int code = run(lines, true);
+
+        assertEquals(1, code, "SSH 未连接是运行期错误，退出码 1");
+        assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(0), lines.prompts().toString());
+        assertEquals(InteractiveConsole.CONTINUATION_PROMPT, lines.prompts().get(1),
+                "引号没闭合时应当给续行提示: " + lines.prompts());
+        assertTrue(err.toString().contains("SSH not connected."),
+                "补齐引号后应当解析成功并走到 _ssh 分派: " + err);
+        assertFalse(err.toString().contains("Unknown command"), err.toString());
+        assertFalse(err.toString().contains("Incomplete"), err.toString());
+    }
+
+    @Test
+    @DisplayName("写错的 _ 命令：立刻报 Unknown command，提示符回到主提示符，下一条照常执行")
+    void invalidUnderscoreCommandReportsImmediately() {
+        ScriptedLineSource lines = new ScriptedLineSource(List.of("_bogus", "_assert 1 = 1;"));
+
+        int code = run(lines, true);
+
+        assertEquals(1, code, "报过错的会话退出码为 1");
+        assertTrue(err.toString().contains("Unknown command [_bogus]"), err.toString());
+        // "写错了"不该进入续行状态：下一次取行仍用主提示符
+        assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(1), lines.prompts().toString());
+        assertTrue(out.toString().contains("Assert successful."), out.toString());
     }
 
     @Test

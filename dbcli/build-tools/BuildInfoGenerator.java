@@ -9,14 +9,15 @@ import java.util.Properties;
 /**
  * dbcli 的**构建期**版本信息生成器（不参与运行期，也不打进 jar）。
  *
- * <p>为什么需要它：版本串必须"细粒度"（发行版本 + 构建时刻），而 Maven 的资源过滤只能做无条件替换
- * （拿不到"这一次构建发生在哪一刻"这种运行期才知道的值）。把这点逻辑放进一个只用 JDK API 的小程序，
- * 比往 POM 里塞一堆 shell/ant 脚本更可解释：它对 Windows / Linux 表现一致，依赖只有 JDK
- * （`java <file>.java` 单文件源码模式，JDK 11+）。</p>
+ * <p>为什么需要它：构建时刻只有"这一次构建"才知道，而 Maven 的资源过滤只能做无条件替换。
+ * 把这点逻辑放进一个只用 JDK API 的小程序，比往 POM 里塞一堆 shell/ant 脚本更可解释：
+ * 它对 Windows / Linux 表现一致，依赖只有 JDK（`java <file>.java` 单文件源码模式，JDK 11+）。</p>
  *
- * <p><b>版本串里没有 git 信息</b>：早期版本会追加 {@code -<短提交>} 与 {@code -dirty}，
- * 结果同一个发行版本在不同工作区里得到不同字符串，且"构建产物"与"源码状态"被混在一起。
- * 现在版本串只有"发行版本 + 构建时刻"两个事实，构建过程也不再去探测 git。</p>
+ * <p><b>两个事实分开放</b>：{@code dbcli.version} 只有**项目版本号**（{@code <project.version>}，
+ * 例如 {@code 0.2.1}），构建时刻单独放在 {@code dbcli.build.timestamp}。{@code --version} 因此
+ * 第一行只回答"这是哪个发行版本"，第二行的 {@code Build Time} 才回答"哪一次构建"。版本串里
+ * **不掺**构建时刻、**不掺** git 信息（早期版本追加过 {@code +<时刻>}、{@code -<短提交>}、
+ * {@code -dirty}，结果同一个发行版本在不同工作区/不同时刻得到不同字符串，且"版本"与"构建"混为一谈）。</p>
  *
  * <p>用法（由 {@code dbcli/pom.xml} 的 {@code generate-build-info} 执行给出）：</p>
  * <pre>
@@ -30,21 +31,21 @@ import java.util.Properties;
  * <p>生成的属性文件（键名与 {@code CliVersionProvider} 一一对应）：</p>
  * <ul>
  *   <li>{@code dbcli.name} —— 客户端名字（来自模板）；</li>
- *   <li>{@code dbcli.version} —— 细粒度版本串 {@code <project.version>+<yyyyMMdd.HHmmss>}；</li>
+ *   <li>{@code dbcli.version} —— 项目版本号 {@code <project.version>}（纯版本，不含时刻/git）；</li>
  *   <li>{@code dbcli.build.timestamp} —— 构建时刻，格式 {@code yyyyMMdd.HHmmss}（运行期转成本地可读时间）。</li>
  * </ul>
  */
 public final class BuildInfoGenerator {
 
     /**
-     * 时间戳格式：版本串里紧凑（无分隔符），运行期再格式化成本地可读时间。
+     * 时间戳格式：紧凑（无分隔符），运行期再格式化成本地可读时间。
      *
      * <p><b>为什么不用 Maven 的 {@code maven.build.timestamp}</b>：在 Maven 3.9 + Windows(Asia/Shanghai)
      * 上实测它渲染出来的是 <b>UTC</b>（本地 23:38 构建时得到 {@code 15:38}），
-     * 于是"版本串里的时刻"与"Build Time 行"都会比真实构建时间差一个时区 ——
-     * 而这两个值是要印给使用者看"这个 jar 是什么时候构建的"，差 8 小时就是错的。
+     * 于是 {@code Build Time} 行会比真实构建时间差一个时区 ——
+     * 而它是要印给使用者看"这个 jar 是什么时候构建的"，差 8 小时就是错的。
      * 因此构建时刻由本类在构建期取一次<b>本地时钟</b>（{@link ZonedDateTime#now()}），
-     * 三种用途（版本串、属性文件、展示行）全部由这**一个时刻**派生，互相不会漂移。</p>
+     * 属性文件、构建日志与运行期展示行全部由这**一个时刻**派生，互相不会漂移。</p>
      */
     private static final DateTimeFormatter COMPACT = DateTimeFormatter.ofPattern("yyyyMMdd.HHmmss");
 
@@ -72,17 +73,15 @@ public final class BuildInfoGenerator {
         String version = config.version == null || config.version.contains("${")
                 ? UNKNOWN : config.version;
 
-        // 构建时刻：本类自己取一次本地时钟（理由见 COMPACT 的注释），后面的版本串/属性/日志都用它
+        // 构建时刻：本类自己取一次本地时钟（理由见 COMPACT 的注释），只写进 dbcli.build.timestamp
         ZonedDateTime buildTime = ZonedDateTime.now();
         String timestamp = COMPACT.format(buildTime);
 
-        // 细粒度版本 = 发行版本 + 构建时刻（不含任何 git 信息）
-        String fineVersion = version + "+" + timestamp;
-
+        // 版本串 = 纯项目版本号（不含构建时刻、不含 git 信息）；"哪一次构建"由 Build Time 行回答
         Properties template = readTemplate(config.template);
         Properties buildInfo = new Properties();
         buildInfo.setProperty("dbcli.name", template.getProperty("dbcli.name"));
-        buildInfo.setProperty("dbcli.version", fineVersion);
+        buildInfo.setProperty("dbcli.version", version);
         buildInfo.setProperty("dbcli.build.timestamp", timestamp);
 
         Path outputDirectory = config.targetDirectory.toAbsolutePath().normalize();
@@ -91,13 +90,13 @@ public final class BuildInfoGenerator {
         try (var writer = Files.newBufferedWriter(outputFile, StandardCharsets.UTF_8)) {
             writer.write("# dbcli 构建信息 —— 由 dbcli/build-tools/BuildInfoGenerator.java 在构建期生成，请勿手工编辑。");
             writer.newLine();
-            writer.write("# 细粒度版本 = project.version + 构建时刻；时间戳在运行期按本地时区展示。");
+            writer.write("# dbcli.version 是纯项目版本号；构建时刻只放在 dbcli.build.timestamp（运行期按本地时区展示）。");
             writer.newLine();
             buildInfo.store(writer, null);
         }
 
-        // 构建日志里回显一行，便于"这次构建到底是哪个版本"一眼可查
-        System.out.println("[dbcli build] " + outputFile + " -> dbcli.version=" + fineVersion
+        // 构建日志里回显一行，便于"这次构建到底是哪个版本、哪一刻"一眼可查
+        System.out.println("[dbcli build] " + outputFile + " -> dbcli.version=" + version
                 + ", build time=" + READABLE.format(buildTime));
     }
 

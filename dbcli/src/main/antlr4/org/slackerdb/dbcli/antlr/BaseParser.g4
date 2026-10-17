@@ -9,7 +9,6 @@ prog: baseCommand EOF;
 
 baseCommand:
       assert
-      | load
       | host
       | start
       | whenever
@@ -39,12 +38,6 @@ use     : USE USE_SQL (USE_SEMICOLON)? CRLF?;
 sleep   : SLEEP SLEEP_EXPRESSION SLEEP_SEMICOLON? CRLF?;
 
 start   : START (START_EXPRESSION)+ SEMICOLON? CRLF?;
-
-// 加载映射文件（唯一的 _LOAD 形态：驱动由项目自带，没有"多驱动"可加载）
-load    :
-        LOAD
-        (LOAD_MAP LOAD_EXPRESSION)
-        LOAD_SEMICOLON? LOAD_CRLF?;
 
 // ASSERT 断言：两种外观
 //   一：_ASSERT {% 取值器 比较符 字面量 %} [, 断言名]
