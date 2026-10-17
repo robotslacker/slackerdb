@@ -70,6 +70,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>工作目录：{@code --execute <file>} 时是该脚本所在目录（脚本里的相对路径都以它为基准），
  *       stdin 与控制台形态下是进程当前目录；{@code --pidfile} <b>不受</b>这条影响
  *       （它按进程当前目录解析）。</li>
+ *   <li>连接参数：{@code --logon} 优先；没给它时才用环境变量 {@code SLACKERDB_LOGON}
+ *       （同义、同格式，不带 {@code jdbc:slackerdb:} 前缀）；两者都没有就不自动连接。</li>
  * </ul>
  *
  * <p><b>怎么判断"stdin 是交互式终端"</b>：用 {@code System.console() != null}。已知边界：
@@ -107,6 +109,9 @@ import java.util.concurrent.TimeUnit;
 )
 public class Cli implements Callable<Integer> {
 
+    /** 提供**默认** logon 参数的环境变量名（与 {@code --logon} 同义、同格式；命令行优先）。 */
+    static final String LOGON_ENV = "SLACKERDB_LOGON";
+
     /** 探测"stdin 里有没有脚本"的最长等待；超时就当作没有（见 {@link #readStdinIfAvailable()}）。 */
     private static final long STDIN_PROBE_TIMEOUT_MILLIS = 1500;
 
@@ -128,11 +133,18 @@ public class Cli implements Callable<Integer> {
     )
     private String execute;
 
-    /** 启动时连接（{@code user@host[:port][/service]}，口令形态也接受）。 */
+    /**
+     * 启动时连接（{@code user@host[:port][/service]}，口令形态也接受）。
+     *
+     * <p>没给这个选项时才看环境变量 {@link #LOGON_ENV}（见 {@link #resolveLogon()}）：
+     * 两者同义、同格式，命令行**优先**。因此"默认连接参数"可以放在环境里，
+     * 而某一次运行仍能临时覆盖它。</p>
+     */
     @Option(
             names = "--logon",
             paramLabel = "<user@host[:port][/service]>",
-            description = "Connect before running the script (the server has no authentication yet)."
+            description = "Connect before running the script (the server has no authentication yet); "
+                    + "defaults to the " + LOGON_ENV + " environment variable, which this option overrides."
     )
     private String logon;
 
@@ -446,14 +458,23 @@ public class Cli implements Callable<Integer> {
                     ? scriptFile.getFileName().toString()
                     : (stdinScript != null ? "<stdin>" : "<console>");
             ScriptRunner runner = new ScriptRunner(context);
-            if (logon != null) {
-                if (logon.contains("\n") || logon.contains("\r")) {
-                    err.println("Invalid --logon value: it must be a single line.");
+            // 连接参数：命令行 --logon 优先，没给才用环境变量 SLACKERDB_LOGON；两者都没有就不自动连接
+            LogonRequest logonRequest = resolveLogon();
+            if (logonRequest != null) {
+                if (logonRequest.hasLineBreak()) {
+                    // 多行校验只有这一份：命令行与环境变量走同一条判定
+                    err.println("Invalid " + logonRequest.label()
+                            + " value: it must be a single line.");
                     err.flush();
                     return 1;
                 }
-                // --logon 就是一行 `_connect`：复用同一条分派/报错路径，退出码语义也一致
-                int connectCode = runner.runText("_connect " + logon, "<logon>", List.of());
+                if (logonRequest.fromEnvironment()) {
+                    // 可观测：说明这次用的是环境变量（stderr；stdout 只放数据，多一行都不行）
+                    err.println("[dbcli] Using " + LOGON_ENV + " for the initial connection.");
+                    err.flush();
+                }
+                // 与 --logon 同一条路径：就是一行 `_connect`，复用同一段分派/报错，退出码语义也一致
+                int connectCode = runner.runText("_connect " + logonRequest.value(), "<logon>", List.of());
                 if (connectCode != 0) {
                     return finish(connectCode, scriptOutput, scriptName, actualOutputFile,
                             referenceFile, err);
@@ -491,6 +512,49 @@ public class Cli implements Callable<Integer> {
             if (daemonScriptTemp && scriptFile != null) {
                 deleteQuietly(scriptFile);
             }
+        }
+    }
+
+    /**
+     * 这次运行真正要用的 logon 参数：{@code --logon} 优先，其次环境变量 {@link #LOGON_ENV}。
+     *
+     * <p>环境变量只在**没给** {@code --logon} 时才看；两者都没有（或环境变量是空白）返回 null，
+     * 于是不自动连接 —— 与没有这个环境变量时的行为完全一致。</p>
+     *
+     * <p>为什么只在这里归一化一次：连接动作只有"一行 {@code _connect}"这一条实现，
+     * 两种来源只是取值不同，多行校验与分派/报错路径都必须共用，
+     * 否则环境变量迟早长出一套自己的连接规则。</p>
+     *
+     * @return 连接请求；null 表示既不连接也不报错（现状）
+     */
+    private LogonRequest resolveLogon() {
+        if (logon != null) {
+            return new LogonRequest(logon, false);
+        }
+        String fromEnvironment = System.getenv(LOGON_ENV);
+        if (fromEnvironment == null || fromEnvironment.isBlank()) {
+            return null;
+        }
+        return new LogonRequest(fromEnvironment, true);
+    }
+
+    /**
+     * 一次连接请求：取值 + 它从哪来（命令行还是环境变量）。
+     *
+     * @param value           与 {@code --logon} 同格式的取值
+     *                        （{@code [user@]host[:port][/service][?k=v]}，不带 {@code jdbc:} 前缀）
+     * @param fromEnvironment true 表示来自 {@link #LOGON_ENV}
+     */
+    private record LogonRequest(String value, boolean fromEnvironment) {
+
+        /** 出错时按来源报：使用者一眼能看出这次用的是命令行还是环境变量。 */
+        String label() {
+            return fromEnvironment ? LOGON_ENV : "--logon";
+        }
+
+        /** 多行取值会拼出多行脚本：两种来源共用这一条校验（见 {@code call()}）。 */
+        boolean hasLineBreak() {
+            return value.contains("\n") || value.contains("\r");
         }
     }
 

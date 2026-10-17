@@ -2,6 +2,7 @@ package org.slackerdb.dbcli.script;
 
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Token;
 import org.slackerdb.dbcli.antlr.SQLLexer;
 import org.slackerdb.dbcli.antlr.SQLParser;
 
@@ -91,6 +92,26 @@ public final class SqlAnalyzer {
                 errorMsg = parseErrorMsg;
             }
         }
+
+        // 未闭合的美元引号：词法把落单的 '$$' 归成 SQL_DOLLAR_OPEN（成对的整块由 SQL_DOLLAR_QUOTE 吃下），
+        // 说明函数体/脚本块还没写完，后面的 ';' 属于正文，不能当语句终结符。
+        // 放在最后：它比 "missing SQL_END" 更贴近根因（差的是闭合的 $$，不是终结符），
+        // 因此这里覆盖文案；没有落单 '$$' 的输入完全不受影响。
+        if (hasUnclosedDollarQuote(tokenStream)) {
+            isFinished = false;
+            errorCode = 1;
+            errorMsg = "unclosed dollar-quoted string";
+        }
         return new Result(isFinished, visitor.getParsedObject(), errorCode, errorMsg);
+    }
+
+    /** 词法流里是否出现过"落单的 '$$'"（= 美元引号体没写完）。 */
+    private static boolean hasUnclosedDollarQuote(CommonTokenStream tokenStream) {
+        for (Token token : tokenStream.getTokens()) {
+            if (token.getType() == SQLLexer.SQL_DOLLAR_OPEN) {
+                return true;
+            }
+        }
+        return false;
     }
 }

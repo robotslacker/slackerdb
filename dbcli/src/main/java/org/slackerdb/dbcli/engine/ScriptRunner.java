@@ -7,6 +7,7 @@ import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.compare.CompareReporter;
 import org.slackerdb.dbcli.job.ProcessTree;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
+import org.slackerdb.dbcli.sql.SqlExecutor;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -81,7 +82,17 @@ public final class ScriptRunner {
     /** SQL 语句的 IR {@code name} 集合。 */
     private static final Set<String> SQL_STATEMENTS = Set.of(
             "SELECT", "CREATE", "INSERT", "UPDATE", "DELETE", "DROP", "REPLACE",
-            "DECLARE", "BEGIN", "PROCEDURE", "COMMIT", "ROLLBACK");
+            "DECLARE", "BEGIN", "PROCEDURE", "COMMIT", "ROLLBACK",
+            // 通用 SQL（WITH / ALTER / TRUNCATE / VACUUM / ANALYZE / EXPLAIN / SET / SHOW /
+            // GRANT / REVOKE / CALL / COMMENT / REFRESH / COPY / DO）统一用这个 IR 名
+            "SQL");
+
+    /**
+     * {@code COPY … FROM STDIN} / {@code COPY … TO STDOUT}：数据流要占用 COPY 协议通道，
+     * 本客户端没有这条通道，因此执行前就拒绝（否则服务端会等数据，客户端卡在 execute()）。
+     */
+    private static final Pattern COPY_STREAM =
+            Pattern.compile("(?is)\\bcopy\\b.*?\\b(from\\s+stdin|to\\s+stdout)\\b");
 
     /** 分析器错误文案里的行号前缀（{@code line12:3  msg }），用于把行号还原成脚本里的绝对行。 */
     private static final Pattern LINE_PREFIX = Pattern.compile("^line(\\d+):");
@@ -206,6 +217,12 @@ public final class ScriptRunner {
             return true;
         }
         if (result.errorCode() != 0 && !isStopSpoolQuirk(ir)) {
+            if ("CONNECT".equalsIgnoreCase(String.valueOf(ir.get("name")))) {
+                // 连解析都过不去的 _connect 也走同一条报告：使用者要的是"这个连接串无效"，
+                // 不是解析器的位置信息（见 SqlExecutor.invalidConnectionStringMessage）
+                reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(resolved)));
+                return true;
+            }
             reportError(absoluteLineMessage(result.errorMsg(), startLine));
             return true;
         }
@@ -226,6 +243,11 @@ public final class ScriptRunner {
     /** 连 IR 都没有：要么是未知命令（{@code _XXX}），要么是语法上不成句的输入。 */
     private void reportUnparsable(String text, String errorMsg, int bufferStartLine) {
         String firstWord = firstWord(text);
+        if (firstWord != null && "_connect".equalsIgnoreCase(firstWord)) {
+            // 命令名认得出来、但后面的取值不成句：仍然是"无效连接串"，不是未知命令
+            reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(text)));
+            return;
+        }
         if (firstWord != null && firstWord.startsWith("_")) {
             reportError("Unknown command [" + firstWord + "]. Run _HELP for the command list.");
             return;
@@ -280,6 +302,14 @@ public final class ScriptRunner {
 
     private void executeSql(Map<String, Object> ir) {
         String statement = ir.get("statement") == null ? "" : String.valueOf(ir.get("statement"));
+        // COPY 的 STDIN/STDOUT 数据流要在协议层来回送数据（COPY_IN/COPY_OUT），本客户端没有这条数据通道。
+        // 这种语句一旦发出去，服务端会进入等待数据的状态，客户端就卡在 execute() 上；
+        // 因此在这里明确拒绝并给出可读错误，而不是把一条会挂住的语句发给服务端。
+        if (COPY_STREAM.matcher(statement).find()) {
+            reportError("COPY ... FROM STDIN / TO STDOUT is not supported: the data stream needs the "
+                    + "COPY protocol; use COPY ... FROM '<file>' with the file on the server side.");
+            return;
+        }
         ResultModel model = context.sqlExecutor().execute(statement);
         context.setLastResult(model);
         if (model.errorCode() != 0) {
@@ -754,6 +784,25 @@ public final class ScriptRunner {
         return end == 0 ? null : stripped.substring(0, end);
     }
 
+    /**
+     * 从一条 {@code _connect} 语句里取出使用者写的连接串原文：去掉命令字、首尾空白与结尾的 {@code ';'}。
+     *
+     * <p>只在**解析阶段**就要报"无效连接串"时用：那时 IR 里没有完整原文
+     * （解析器只为成功匹配的 token 建节点，见 {@code SqlIrVisitor} 的 {@code connectString}），
+     * 而错误文案必须回显使用者写的那一段。</p>
+     */
+    private static String connectStringOf(String statement) {
+        String text = statement.strip();
+        String command = firstWord(text);
+        if (command != null) {
+            text = text.substring(command.length()).strip();
+        }
+        if (text.endsWith(";")) {
+            text = text.substring(0, text.length() - 1).strip();
+        }
+        return text;
+    }
+
     private static String messageOf(Throwable failure) {
         String message = failure.getMessage();
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
@@ -768,7 +817,7 @@ public final class ScriptRunner {
             "                               several statements may share one line: 'select 1; select 2;'",
             "  _ASSERT <l> <op> <r> [, n]   evaluate an assertion against the last SQL result",
             "  _COMPARE <work> <ref>        compare two files (see _HELP COMPARE)",
-            "  _CONNECT <host>[:port][/service][?...]   open a connection (no jdbc: prefix)",
+            "  _CONNECT <host>[:port][/service][?...]   open a connection",
             "  _DISCONNECT                  close the current connection",
             "  _ECHO ... echo off           echo the following lines as data",
             "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
@@ -807,7 +856,7 @@ public final class ScriptRunner {
                 "_CONNECT <host>[:<port>][/<service>][?k=v&k2=v2]",
                 "_CONNECT <user>@<host>[:<port>][/<service>]",
                 "_CONNECT <user>/<password>@<host>[:<port>][/<service>]",
-                "  no jdbc:slackerdb: prefix: write host[:port][/service] instead."));
+                "  other forms are reported as 'Invalid connection string [...]'."));
         topics.put("ECHO", List.of(
                 "_ECHO <title>",
                 "  <lines to echo>",

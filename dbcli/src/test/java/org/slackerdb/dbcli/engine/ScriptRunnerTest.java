@@ -624,11 +624,11 @@ class ScriptRunnerTest {
             assertFalse(help.contains(gone),
                     "_HELP 里不得再出现已删除的命令/写法 [" + gone + "]:\n" + help);
         }
-        // jdbc:slackerdb: 只允许以"不要写它"的形式出现，绝不能当示例
+        // 带 scheme 的写法绝不能当示例；帮助里只陈述"其他形式会报无效连接串"
         assertFalse(help.contains("_CONNECT jdbc:slackerdb:"),
                 "_HELP 里不得把带 scheme 的写法当示例:\n" + help);
-        assertTrue(help.contains("no jdbc:slackerdb: prefix"),
-                "_HELP 里应当说明不要写 jdbc:slackerdb: 前缀:\n" + help);
+        assertTrue(help.contains("Invalid connection string [...]"),
+                "_HELP 里应当说明其他形式会报无效连接串:\n" + help);
         // 现行写法要在帮助里说清楚
         assertTrue(help.contains("_CONNECT <host>[:<port>][/<service>]"),
                 "帮助里应当给出无 scheme 的 _CONNECT 写法:\n" + help);
@@ -781,6 +781,84 @@ class ScriptRunnerTest {
             assertEquals(0, harness.runner.runFile(script, List.of()), "带 BOM 的脚本应当正常跑完");
             assertEquals("", harness.stderr(), "不应因 BOM 报语法错误");
         }
+    }
+
+    // -------------------------------------------------- 通用 SQL / 美元引号体
+
+    @Test
+    @DisplayName("美元引号体：函数体里的 ';' 不切分，整条语句一次执行")
+    void dollarQuotedFunctionIsOneStatement() {
+        String script = "create or replace function f() returns int as $$\n"
+                + "begin\n"
+                + "  return 1;\n"
+                + "end;\n"
+                + "$$ language plpgsql;\n"
+                + "select 1;\n";
+
+        int code = harness.run(script);
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of(
+                        "create or replace function f() returns int as $$\nbegin\n  return 1;\nend;\n$$ language plpgsql",
+                        "select 1"),
+                harness.sql.statements);
+    }
+
+    @Test
+    @DisplayName("DO $$…$$：函数体里的 ';' 与行首 '/' 都不切分")
+    void dollarQuotedDoBlockIsOneStatement() {
+        String script = "do $$ begin\n  raise notice 'x';\nend;\n$$;\nselect 1;\n";
+
+        int code = harness.run(script);
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of("do $$ begin\n  raise notice 'x';\nend;\n$$", "select 1"),
+                harness.sql.statements);
+    }
+
+    @Test
+    @DisplayName("通用 SQL（WITH / TRUNCATE / BEGIN;）整条执行，BEGIN; 的终结符不进语句原文")
+    void genericStatementsAreExecuted() {
+        String script = "with cte as (select 1 as x) select * from cte;\n"
+                + "truncate table t;\n"
+                + "begin;\n"
+                + "commit;\n";
+
+        int code = harness.run(script);
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of("with cte as (select 1 as x) select * from cte", "truncate table t",
+                "begin", "commit"), harness.sql.statements);
+    }
+
+    @Test
+    @DisplayName("没写完的语句不会被执行：美元引号没闭合时缓冲留着（续行提示），脚本末尾如实报错")
+    void unclosedDollarQuoteIsReportedAsIncomplete() {
+        int code = harness.run("do $$\nbegin\n  raise notice 'x';\n");
+
+        assertEquals(1, code, "脚本末尾还有没写完的语句应当失败");
+        assertTrue(harness.sql.statements.isEmpty(), "未写完的语句不能被执行: " + harness.sql.statements);
+        assertTrue(harness.stderr().contains("Incomplete statement"), harness.stderr());
+    }
+
+    @Test
+    @DisplayName("COPY … FROM '<文件>'：服务端读文件，语句照原样执行")
+    void copyFromServerFileIsExecuted() {
+        int code = harness.run("copy t from '/tmp/a.csv' with (format csv);\n");
+
+        assertEquals(0, code, harness.stderr());
+        assertEquals(List.of("copy t from '/tmp/a.csv' with (format csv)"), harness.sql.statements);
+    }
+
+    @Test
+    @DisplayName("COPY … FROM STDIN：客户端明确拒绝（不把会挂住的语句发给服务端）")
+    void copyFromStdinIsRefused() {
+        int code = harness.run("copy t from stdin;\n");
+
+        assertEquals(1, code, "被拒绝的语句算一次错误");
+        assertTrue(harness.sql.statements.isEmpty(),
+                "COPY … FROM STDIN 不应到达执行层: " + harness.sql.statements);
+        assertTrue(harness.stderr().contains("COPY ... FROM STDIN"), harness.stderr());
     }
 
     /** 测试用的小夹具：假执行层 + 两个内存流 + 一个临时工作目录。 */

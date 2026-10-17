@@ -30,6 +30,20 @@ import java.util.Map;
  */
 public interface SqlExecutor extends AutoCloseable {
 
+    /**
+     * "无效连接串"的**唯一**文案：{@code _connect} 的取值构不成
+     * {@code [user@]host[:port][/service][?k=v]} 时报这一条，原文回显使用者写的取值。
+     *
+     * <p>放在接口上是因为执行层（{@link JdbcSqlExecutor#connect(Map)}）与引擎
+     * （{@code ScriptRunner}：解析阶段就失败的 {@code _connect}）都要报它 ——
+     * 两处各写一遍迟早会长出两种说法。</p>
+     *
+     * @param raw 使用者写的连接串原文（null 按空串处理）
+     */
+    static String invalidConnectionStringMessage(String raw) {
+        return "Invalid connection string [" + (raw == null ? "" : raw) + "].";
+    }
+
     /** 当前是否有一条可用的连接。 */
     boolean isConnected();
 

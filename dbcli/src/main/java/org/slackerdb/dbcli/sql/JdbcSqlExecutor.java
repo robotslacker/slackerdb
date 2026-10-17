@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * {@link SqlExecutor} 的 JDBC 实现：**只用项目自带的驱动**。
@@ -28,10 +29,10 @@ import java.util.Map;
  * <ul>
  *   <li>有 {@code host} 时拼 {@code jdbc:slackerdb://<host>:<port>/<service>}；{@code port} 缺失时
  *       不写端口（交给驱动/服务端默认值），{@code service} 缺失时 URL 以 {@code /} 结尾；</li>
- *   <li>其余情况（没有 host）给出可读错误；</li>
- *   <li><b>不接受任何 {@code jdbc:} 前缀</b>：脚本里写 {@code jdbc:slackerdb://…} 会被明确拒绝
- *       （见 {@link #buildUrl}），并且连别的 schema 也一并拒绝 ——
- *       {@code _connect} 的写法就是 {@code <host>[:<port>][/<service>]}；</li>
+ *   <li>只要连接串不构成 {@code [user@]host[:port][/service][?k=v]}（带 {@code jdbc:} scheme、
+ *       没有 host、host 不是主机名/IP、端口不是数字…），就报**同一条**错误
+ *       {@code Invalid connection string [<原值>].}（见 {@link #buildUrl}）——
+ *       不解释原因，也不给"应该怎么写"的指令；</li>
  *   <li>{@code parameters} 原样接成 URL 查询参数（不做百分号转义，与脚本里写的字面量一致）。</li>
  * </ul>
  *
@@ -58,8 +59,14 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /** 唯一被支持的驱动类（项目自带驱动，不内置任何第三方驱动）。 */
     public static final String BUNDLED_DRIVER_CLASS = "org.slackerdb.jdbc.Driver";
 
-    /** 唯一被支持的驱动 schema。 */
-    private static final String SUPPORTED_SCHEMA = "slackerdb";
+    /** 主机名的合法字符（ASCII）：不接受非 ASCII 与空白，{@code 乱码} 这类输入因此直接判为无效连接串。 */
+    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9._-]+");
+
+    /** 方括号包起来的 IPv6 字面量（与脚本里 {@code [::1]:5432} 的写法一致）。 */
+    private static final Pattern BRACKETED_IPV6 = Pattern.compile("\\[[0-9A-Fa-f:.]+]");
+
+    /** 端口只能是十进制数字（范围另有校验）。 */
+    private static final Pattern PORT_DIGITS = Pattern.compile("[0-9]{1,5}");
 
     /** 一个命名会话：{@code url} 一定有（{@code SAVEURL} 就靠它），{@code connection} 可能为 null。 */
     private record SavedSession(String url, Connection connection) {
@@ -353,36 +360,69 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /**
      * 按 IR 拼 JDBC URL（包可见，便于直接单测：这是"连不上时到底连的是什么"的唯一依据）。
      *
-     * <p><b>为什么不接受 {@code jdbc:} 前缀</b>：脚本里的 {@code _connect} 应当只表达
-     * "连到哪台机器上的哪个服务"（{@code <host>[:<port>][/<service>]}），
-     * 而驱动名/schema 是客户端自己的实现细节（项目只带一个驱动）。
-     * 因此带 {@code jdbc:slackerdb:} 的写法被**明确拒绝**并给出可读的改法，
-     * 别的 schema 同样拒绝 —— 而不是把它当成"另一个数据库"去连。</p>
+     * <p><b>什么算无效连接串</b>：{@code _connect} 只接受 {@code [user@]host[:port][/service][?k=v]}。
+     * 因此带 {@code jdbc:} scheme 的写法（无论哪个 schema）、缺 host、host 不是主机名/IP、
+     * 端口不是 1..65535 的数字，全都归为**同一条**错误
+     * {@code Invalid connection string [<原值>].}（见 {@link #invalidConnectionString}）。</p>
      *
-     * @throws SqlExecutorException 拼不出可读 URL 时（消息直接给用户看）
+     * <p>文案刻意只报告"这个连接串无效"并原样回显取值：不解释哪一段不合法，也不给改法指令
+     * —— 连接串是使用者自己写的，回显原文比一句通用指导更有用。</p>
+     *
+     * @throws SqlExecutorException 连接串无效时（消息直接给用户看）
      */
     static String buildUrl(Map<String, Object> ir) {
-        String schema = text(ir.get("driverSchema"));
-        if (schema != null && !schema.isBlank()) {
-            if (SUPPORTED_SCHEMA.equalsIgnoreCase(schema)) {
-                throw new SqlExecutorException("Do not use the jdbc:slackerdb: prefix in _connect; "
-                        + "write <host>[:<port>][/<service>].");
-            }
-            throw new SqlExecutorException("Unsupported JDBC driver schema [" + schema
-                    + "]: _connect takes no jdbc: prefix; write <host>[:<port>][/<service>].");
-        }
         String host = text(ir.get("host"));
-        if (host == null || host.isBlank()) {
-            throw new SqlExecutorException("Cannot build a JDBC URL: _connect needs a host "
-                    + "(write <host>[:<port>][/<service>]).");
-        }
         String port = text(ir.get("port"));
+        String schema = text(ir.get("driverSchema"));
+        // 带 scheme（jdbc:…）的一律不是本客户端接受的形状；host/port 也必须构成合法的目标
+        if ((schema != null && !schema.isBlank()) || !isValidHost(host) || !isValidPort(port)) {
+            throw invalidConnectionString(ir);
+        }
         String service = text(ir.get("service"));
         String url = "jdbc:slackerdb://" + host
                 + (port == null || port.isBlank() ? "" : ":" + port)
                 + "/" + (service == null ? "" : service);
         String parameters = queryParameters(ir);
         return parameters.isEmpty() ? url : url + "?" + parameters;
+    }
+
+    /**
+     * 无效连接串的统一错误：原样回显使用者写的连接串（{@code IR.connectString}），
+     * 一条消息覆盖所有不合法形态（不解释、不给改法）。
+     *
+     * <p>IR 里没有 {@code connectString} 时（极少数直接构造 IR 的调用方）回显空方括号，
+     * 仍然保持"同一个形状"，调用方不必为错误文案分叉。</p>
+     */
+    private static SqlExecutorException invalidConnectionString(Map<String, Object> ir) {
+        String raw = text(ir.get("connectString"));
+        return new SqlExecutorException(SqlExecutor.invalidConnectionStringMessage(raw));
+    }
+
+    /** 主机名或 {@code [IPv6]}/IPv4：能当连接目标写出来的形状（可达性不在这里判断）。 */
+    private static boolean isValidHost(String host) {
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        if (BRACKETED_IPV6.matcher(host).matches()) {
+            return true;
+        }
+        if (!HOST_NAME.matcher(host).matches()) {
+            return false;
+        }
+        // `.`/`-` 单独出现（如 `_connect .`）不是主机
+        return host.chars().anyMatch(Character::isLetterOrDigit);
+    }
+
+    /** 端口缺省合法（用驱动/服务端默认值）；给了就必须是 1..65535 的十进制数字。 */
+    private static boolean isValidPort(String port) {
+        if (port == null || port.isBlank()) {
+            return true;
+        }
+        if (!PORT_DIGITS.matcher(port).matches()) {
+            return false;
+        }
+        int value = Integer.parseInt(port);
+        return value >= 1 && value <= 65535;
     }
 
     /** IR 的 {@code parameters} → 查询串（{@code k=v&k2=v2}，按脚本里给的顺序）。 */

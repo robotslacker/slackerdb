@@ -6,4 +6,4 @@ target
 dist
 logs
 localtest/
-*/*.iml
+*/*.imldbcli/gen/

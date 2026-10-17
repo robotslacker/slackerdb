@@ -18,7 +18,7 @@ What it can do:
 * an interactive console and a batch script runner on **one execution path**: a script behaves the
   same whether it is run with `--execute` or typed into the console;
 * SQL statements (`create / insert / update / delete / select / drop / replace / declare / begin /
-  procedure`, plus `commit` / `rollback`);
+  procedure`, plus `commit` / `rollback`, and the generic `with / alter / truncate / …` group);
 * script commands, all starting with `_`: connect and named sessions, variables and map rules,
   assertions, file comparison, spool files, child scripts, local OS commands, concurrent jobs with
   timer-point barriers, SSH and SFTP;
@@ -65,7 +65,7 @@ What happens with no argument:
 
 [NOTE]
 ====
-There is **no switch that forces the console**: it starts when `System.console()` is not null (or when the
+**The console starts when `System.console()` is not null** (or when the
 client is embedded and a line source is injected). A piped stdin is therefore always read as a **script**,
 never as console input; `--execute -` is the explicit form of the same thing. Prompts and the banner always
 go to **stderr**, so `dbcli > out.txt` leaves only data in `out.txt`. Some terminals (mintty/Git Bash, IDE
@@ -80,21 +80,20 @@ dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # returns at on
 dbcli --execute soak.sql                                         # no --daemon: foreground
 ----
 
-* There is **no subcommand**: the same command line runs in the foreground, and
+* **One command line does one run**: it runs in the foreground by default, and
   `--daemon true|false` (a bare `--daemon` means `true`) sends it to the background instead.
   Background mode requires a script to run (`--execute <file>` or a piped stdin) **and** `--pidfile` -
-  a background process must be findable. A console session cannot be sent to the background.
+  a background process must be findable. A console session stays in the foreground.
 * The pid printed by the parent comes from the pid file that the **background copy writes itself**; the
   parent never guesses a pid (on Windows it would be the pid of an intermediate `cmd.exe`).
 * The process that actually runs the script writes its own pid into the pid file, so a foreground run
   with `--pidfile <p>` writes it too. The file is removed when the run ends (best effort); a run killed
   from outside leaves it behind, which is exactly what makes it useful for finding that process.
-* There is **no subcommand for looking at or stopping a process**: the pid file is a plain file, and
-  how to look at or stop that process is up to you (`taskkill /PID <n>` on Windows, `kill <n>`
-  elsewhere).
+* **The pid file is a plain file**: how to look at or stop that process is up to you
+  (`taskkill /PID <n>` on Windows, `kill <n>` elsewhere).
 * Relative `--pidfile` paths are resolved against the process working directory; they do **not** follow
   `--execute` (unlike paths inside a script).
-* `bin/dbcli.sh` and `bin\dbcli.bat` only forward their arguments (no pid handling in the launcher), so
+* `bin/dbcli.sh` and `bin\dbcli.bat` only forward their arguments, so
   the commands above can equally be written `bin/dbcli.sh --execute soak.sql --daemon true ...`.
 * When the script comes from a pipe, the parent writes it to a temporary script file in the system
   temporary directory (`dbcli-daemon-*.sql`) and points the background copy at it, because a pipe can
@@ -129,13 +128,12 @@ $ dbcli --version
 [CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
-* The version string is `<release>+<build timestamp>`; the timestamp has second precision so that two
-  builds of the same release can be told apart. **No git information is part of the version string**
-  (no commit id, no dirty marker): the client reports what it is, not where it was built from.
+* The version string is `<release>+<build timestamp>`: the release plus the build timestamp, with second
+  precision so that two builds of the same release can be told apart. It reports what the client is,
+  not where it was built from.
 * The `[CLIENT] ` prefix mirrors the server's `[SERVER] VERSION:` / `[SERVER] Build Time:` lines, so the
   two are told apart at a glance when both end up in the same log.
-* The **console banner prints the client name only**, and `--help` carries **no** version or build time
-  either - ask `--version`.
+* The **console banner prints the client name only**; version and build time come from `--version`.
 * When the generated version information cannot be read, the value degrades to the readable `unknown`.
 
 [source,bash]
@@ -152,7 +150,7 @@ dbcli>
 | Option | Meaning
 
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
-| `--logon <user@host[:port][/service]>` | connect before running the script (the server has no authentication yet); no `jdbc:` prefix
+| `--logon <user@host[:port][/service]>` | connect before running the script (the server has no authentication yet). The `SLACKERDB_LOGON` environment variable supplies the default when this option is absent; the option wins
 | `--var NAME=VALUE` | define a script variable; repeatable. Used by `{{name}}` / `${name}`
 | `--commandmap <file>` | load the map rules used by `{{name}}` / `${name}` substitution
 | `--profile <script>` | run this script before the main script / console; repeatable, in the given order
@@ -173,7 +171,7 @@ directory. `--pidfile` is the exception: it is always resolved against the proce
 
 == 5. Connecting
 
-`_connect` takes the **target only** - there is no `jdbc:` scheme in the script:
+`_connect` takes the **target** (`[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`):
 
 [source,sql]
 ----
@@ -189,10 +187,10 @@ _disconnect
 * The accepted form is `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>&...]`. Without an `@`
   there is no user name: `a/b` means host `a` and service `b`. Write `user@host` for a user name.
 * `--logon` uses exactly the same shape (`--logon main@127.0.0.1:3175/db1`).
-* **Do not write the `jdbc:slackerdb:` prefix**: it is rejected with
-  `Do not use the jdbc:slackerdb: prefix in _connect; write <host>[:<port>][/<service>].` and exit code 1.
-  Other `jdbc:` schemas are rejected the same way.
-* There is **no local in-memory connection form**: the client reaches the server over TCP only. Point it
+* `_connect` accepts `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>&...]`. Any other form
+  (a `jdbc:` URL among them) is reported as `Invalid connection string [<the value as written>].` and
+  exit code 1.
+* The client reaches the server over TCP. Point it
   at a server started in memory mode with `_connect <host>:<port>/<service>`, where the service is the
   database name that server exposes.
 * The port defaults to the server's own default when it is omitted; the service defaults to the server's
@@ -200,8 +198,8 @@ _disconnect
 
 [NOTE]
 ====
-The driver is the project's own `dbdriver` (the client speaks `jdbc:slackerdb:` to it; the script simply
-does not have to write that prefix). After connecting, `getDatabaseProductName()` reports `PostgreSQL`
+The driver is the project's own `dbdriver` (the client speaks `jdbc:slackerdb:` to it; `_connect` writes
+the target form shown above). After connecting, `getDatabaseProductName()` reports `PostgreSQL`
 version `15.0` - that is the server's **PostgreSQL compatibility version**, not the version of some other
 database.
 ====
@@ -224,18 +222,28 @@ database.
 
 === 7.1 SQL statements
 
-Write SQL directly: `create / insert / update / delete / select / drop / replace / declare / begin /
-procedure`. The statement text is kept **verbatim** (case, spaces and line breaks preserved); only the
-terminating `;` or `/` is removed.
+Write SQL directly. Recognised statement keywords: `create / insert / update / delete / select / drop /
+replace / declare / begin / procedure`, and the generic ones `with / alter / truncate / vacuum / analyze /
+explain / set / show / grant / revoke / call / comment / refresh / copy / do`. The statement text is kept
+**verbatim** (case, spaces and line breaks preserved); only the terminating `;` or `/` is removed.
 
 [source,sql]
 ----
 create table tab1 (id int, name varchar(20));
 insert into tab1 values (1, 'alpha');
 select * from tab1;
+with cte as (select 1 as x) select * from cte;
+truncate table tab1;
 commit;
 rollback;
+begin;                                          # transaction form: ends with ';'
 ----
+
+A quoted string and a dollar-quoted body (`$$ … $$` or `$tag$ … $tag$`) are taken as one piece, so the
+`;` (and the line-start `/`) inside them does not end the statement: that is what makes
+`insert into t values ('a;b');`, `create or replace function f() … as $$ … ; … $$ language plpgsql;`
+and `do $$ … $$;` work. A PL/SQL block (`create procedure … begin … end;`, `declare …`) ends with a line
+containing only `/`.
 
 `COMMIT` / `ROLLBACK` are standard SQL statements and can be executed directly. A query prints its
 result rows followed by `N rows selected.`, other statements print `N rows affected.`; with a SQL
@@ -365,8 +373,8 @@ _compare RESET                   # back to the defaults, drop all rules
 _load map mymap                                  # load {{name}} / ${name} map rules
 ----
 
-`_load map <file>` reports `Mappings loaded from [<path>].`. `_load map` is the **only** `_load` form:
-the client always uses the bundled SlackerDB driver, so there is nothing to load a driver for.
+`_load map <file>` reports `Mappings loaded from [<path>].`. `_load map` is the **only** `_load` form,
+and the client always uses the bundled SlackerDB driver.
 
 === 7.6 `_set`
 
@@ -756,7 +764,7 @@ Without `--logfile`, the client tees the run into a temporary file that exists o
 
 | the script finished with no error | 0
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
-| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, a rejected `jdbc:slackerdb:` prefix | 1
+| any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, an invalid connection string | 1
 | `--reference` mismatch while the script itself ended without error | 1
 | command line usage error: unknown option, malformed `--var`, `--daemon` validation, a stray positional argument | 2
 | uncaught exception | 255
@@ -771,37 +779,34 @@ regular expressions are case-sensitive (except under `NOCASE`).
 
 == 10. Limits
 
-Things dbcli deliberately does **not** have, so that a script using them fails at parse time instead of
-silently doing something else:
+Every entry below is a **usage constraint on a feature that exists**: getting it wrong is reported as an
+error instead of silently doing something else.
 
 |===
 | Limit | Note
 
 | UTF-8 only | scripts, map files, reference files and `_spool` output are read and written as UTF-8; any other encoding is refused with a readable error
-| no control flow, no expressions | there are no conditional or loop statements and no embedded scripts
-| no `_api` namespace | only `_use sql` exists
-| no data generation, performance sampling or plugins | the script language is SQL plus the commands in section 7
-| no configuration file | settings come from command line options and `_set`; dbcli has no `conf` directory
-| assertions are fixed-shape | `_assert` takes "selector/literal + comparator + literal" (plus the `{% %}` form); it does not evaluate arbitrary expressions
+| assertions are fixed-shape | `_assert` takes "selector/literal + comparator + literal" (plus the `{% %}` form); it evaluates that shape only
 | reference files come from SlackerDB | column name case and available functions differ from other databases
-| `_connect` takes no scheme | write `<host>[:<port>][/<service>]`; a `jdbc:slackerdb:` prefix is rejected with a readable error (exit 1)
-| no local in-memory connection | the client connects over TCP only; write `<host>[:<port>][/<service>]`
-| the console needs a real terminal to start | a piped stdin is read as a script, and there is no switch that forces the console
+| invalid connection strings are reported, not interpreted | `_connect` takes `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`; anything else is reported as `Invalid connection string [<value>].` (exit 1)
+| the console needs a real terminal to start | a piped stdin is read as a script
 | `_start` nesting is limited to 16 levels | deeper nesting is reported as an error
 | `_job wait` without `timeout=` waits forever | give `timeout=` when the peer may never show up
 | `mode=thread` timeouts are cooperative | only `mode=process` can kill a hung job (its whole process tree)
 | `_spool off` is a reserved word | to tee into a file named `off`, write `_spool ./off`
+| `COPY` reads a file on the server | write `COPY … FROM '<file>'`; the `FROM STDIN` / `TO STDOUT` streams need the COPY protocol and are refused by the client with a readable error
 | SFTP numeric arguments must be integers | modes are octal, uid/gid and sizes are decimal
 |===
 
 == 11. Troubleshooting
 
 * **Cannot connect**: check that the server is listening and that `_connect` got
-  `<host>[:<port>][/<service>]` - a `jdbc:slackerdb:` prefix is rejected on purpose.
+  `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`; any other form is reported as
+  `Invalid connection string [<value>].`
 * **`Not connected.`**: run `_connect` first, or make sure the previous `_disconnect` did not drop the
   session name you are using.
-* **Script reports a syntax error**: most likely it uses one of the unsupported statements in section 10;
-  `_help` lists what is supported.
+* **Script reports a syntax error**: usually a mistyped keyword, command name or argument; `_help` lists
+  the commands and section 7 gives the exact form of each one.
 * **`Unknown command [_XXX]. Run _HELP for the command list.`**: the command does not exist (check the
   spelling, including the leading `_`).
 * **`Assert fail. SyntaxError =>[...]`**: the reason is inside the brackets (misspelled selector, index

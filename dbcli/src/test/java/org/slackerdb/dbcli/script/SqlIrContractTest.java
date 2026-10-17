@@ -68,10 +68,10 @@ class SqlIrContractTest {
 
     // ----------------------------------------------------- test_SQLAnalyze_Connect
 
-    @Test
-    @DisplayName("Connect —— 14 个 URL 形态")
-    void sqlAnalyzeConnect() {
-        Map<String, Object> jdbcDbTcp = ir(
+    /** 只有用户名/口令引号形态不同的同一形态：IR 里除 {@code connectString} 外都一样。 */
+    private static Map<String, Object> jdbcDbTcp(String connectString) {
+        return ir(
+                "connectString", connectString,
                 "driver", "jdbc",
                 "driverSchema", "db",
                 "driverType", "tcp",
@@ -81,34 +81,50 @@ class SqlIrContractTest {
                 "port", "6231",
                 "service", "xdb",
                 "username", "user");
+    }
 
-        assertAnalyze("_connect user/password@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
-        // 双引号口令
-        assertAnalyze("_connect user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
+    @Test
+    @DisplayName("Connect —— 14 个 URL 形态")
+    void sqlAnalyzeConnect() {
+        String jdbcDbTcpUrl = "user/password@jdbc:db:tcp://10.15.1.19:6231/xdb";
+
+        assertAnalyze("_connect " + jdbcDbTcpUrl, true, jdbcDbTcp(jdbcDbTcpUrl), 0, null);
+        // 双引号口令（connectString 原样保留引号）
+        assertAnalyze("_connect user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb", true,
+                jdbcDbTcp("user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb"), 0, null);
         // 单引号口令
-        assertAnalyze("_connect user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", true, jdbcDbTcp, 0, null);
+        assertAnalyze("_connect user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", true,
+                jdbcDbTcp("user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb"), 0, null);
 
         // 达梦形态（缺 @ 的写法）：现行语法把 `SYSDBA` 当 host、`Dameng123:62310jdbc` 当 service，
         // 剩下的 `:dm://…` 无法消费 → errorCode=1。旧语法（只有带 scheme 的那一条备选）在
         // 用户信息之后就吃不下 `:`，IR 里也就没有 host/service；两种形态都"如实报错"，
         // 这里按**现语法实跑**重新冻结（错误文案与 expecting 集合同样按实跑采集）。
         assertAnalyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/", true,
-                ir("host", "SYSDBA", "name", "CONNECT", "service", "Dameng123:62310jdbc"),
+                ir("connectString", "SYSDBA/Dameng123:62310jdbc",
+                        "host", "SYSDBA", "name", "CONNECT", "service", "Dameng123:62310jdbc"),
                 1, "line1:35  mismatched input ':' expecting {<EOF>, '?', CONNECT_SEMICOLON} ");
 
         // 现行写法：不带 scheme 的 [user@]host[:port][/service][?k=v]
         assertAnalyze("_connect 127.0.0.1:43175/db1", true,
-                ir("host", "127.0.0.1", "name", "CONNECT", "port", "43175", "service", "db1"), 0, null);
+                ir("connectString", "127.0.0.1:43175/db1",
+                        "host", "127.0.0.1", "name", "CONNECT", "port", "43175", "service", "db1"),
+                0, null);
         assertAnalyze("_connect dbhost/db1", true,
-                ir("host", "dbhost", "name", "CONNECT", "service", "db1"), 0, null);
-        assertAnalyze("_connect dbhost", true, ir("host", "dbhost", "name", "CONNECT"), 0, null);
+                ir("connectString", "dbhost/db1",
+                        "host", "dbhost", "name", "CONNECT", "service", "db1"), 0, null);
+        assertAnalyze("_connect dbhost", true,
+                ir("connectString", "dbhost", "host", "dbhost", "name", "CONNECT"), 0, null);
         assertAnalyze("_connect main@dbhost:5432/db1", true,
-                ir("host", "dbhost", "name", "CONNECT", "port", "5432", "service", "db1",
+                ir("connectString", "main@dbhost:5432/db1",
+                        "host", "dbhost", "name", "CONNECT", "port", "5432", "service", "db1",
                         "username", "main"), 0, null);
         assertAnalyze("_connect main/secret@dbhost/db1", true,
-                ir("host", "dbhost", "name", "CONNECT", "password", "secret", "service", "db1",
+                ir("connectString", "main/secret@dbhost/db1",
+                        "host", "dbhost", "name", "CONNECT", "password", "secret", "service", "db1",
                         "username", "main"), 0, null);
         assertAnalyze("_connect dbhost:5432/db1?autocommit=false", true, ir(
+                "connectString", "dbhost:5432/db1?autocommit=false",
                 "host", "dbhost",
                 "name", "CONNECT",
                 "parameters", List.of(ir("parameterName", "autocommit", "parameterValue", "false")),
@@ -119,12 +135,15 @@ class SqlIrContractTest {
         // 旧语法把 `admin/123456` 当"用户名/口令"（没有 host），与"无 scheme 的 _connect"这条新口径
         // 不再相容 —— 这是刻意的取舍，见 .g4 里 connectjdbc 的备选顺序说明。
         assertAnalyze("_connect admin/123456", true,
-                ir("host", "admin", "name", "CONNECT", "service", "123456"), 0, null);
-        // 只有用户名（没有目标）：仍然解析得出来，由引擎给出"需要 host"的可读错误
-        assertAnalyze("_connect admin@", true, ir("name", "CONNECT", "username", "admin"), 0, null);
+                ir("connectString", "admin/123456",
+                        "host", "admin", "name", "CONNECT", "service", "123456"), 0, null);
+        // 只有用户名（没有目标）：仍然解析得出来，由引擎报"无效连接串"
+        assertAnalyze("_connect admin@", true,
+                ir("connectString", "admin@", "name", "CONNECT", "username", "admin"), 0, null);
 
         // Oracle8（用户名带引号，原样保留；service 取 'xe'）
         assertAnalyze("_connect \"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", true, ir(
+                "connectString", "\"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe",
                 "driver", "jdbc",
                 "driverSchema", "oracle",
                 "driverType", "thin",
@@ -137,6 +156,7 @@ class SqlIrContractTest {
 
         // Oracle11
         assertAnalyze("_connect system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe", true, ir(
+                "connectString", "system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe",
                 "driver", "jdbc",
                 "driverSchema", "oracle",
                 "driverType", "thin",
@@ -149,6 +169,7 @@ class SqlIrContractTest {
 
         // Teradata（没有 driverType）
         assertAnalyze("_connect testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase", true, ir(
+                "connectString", "testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase",
                 "driver", "jdbc",
                 "driverSchema", "teradata",
                 "host", "192.168.1.136",
@@ -159,6 +180,7 @@ class SqlIrContractTest {
 
         // 命名 h2 会话
         assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://127.0.0.1:19091/mem:test", true, ir(
+                "connectString", "sa/sa@jdbc:h2tcp:tcp://127.0.0.1:19091/mem:test",
                 "driver", "jdbc",
                 "driverSchema", "h2tcp",
                 "driverType", "tcp",
@@ -171,6 +193,7 @@ class SqlIrContractTest {
 
         // IPV6（方括号原样保留）
         assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[0:0:0:0:0:ffff:192.1.56.10]:19091/mem:test", true, ir(
+                "connectString", "sa/sa@jdbc:h2tcp:tcp://[0:0:0:0:0:ffff:192.1.56.10]:19091/mem:test",
                 "driver", "jdbc",
                 "driverSchema", "h2tcp",
                 "driverType", "tcp",
@@ -182,6 +205,7 @@ class SqlIrContractTest {
                 "username", "sa"), 0, null);
 
         assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", true, ir(
+                "connectString", "sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test",
                 "driver", "jdbc",
                 "driverSchema", "h2tcp",
                 "driverType", "tcp",
@@ -194,6 +218,7 @@ class SqlIrContractTest {
 
         // 连接参数
         assertAnalyze("_connect aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", true, ir(
+                "connectString", "aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy",
                 "driver", "jdbc",
                 "driverSchema", "dm",
                 "host", "10.10.10.10",
@@ -859,6 +884,114 @@ class SqlIrContractTest {
                 "action", "set",
                 "compareOptions", ir("refEncoding", "GBK"),
                 "name", "COMPARE"), 0, null);
+    }
+
+    // -------------------------------------------- 通用 SQL / 美元引号 / 事务形式 BEGIN
+
+    /*
+     * 通用 SQL 语句的 IR 契约。
+     *
+     * 这一类语句（WITH / ALTER / TRUNCATE / …）客户端**不解释语义**，只负责"认出它是一条 SQL、
+     * 等它写完、原样转发"，因此 IR 与其它 SQL 语句同构，但 name 统一是 "SQL"：
+     * 例如 SET 不能按关键字取名（会与 _SET 命令的 IR 名撞车）。
+     */
+    @Test
+    @DisplayName("通用 SQL —— WITH / TRUNCATE / ALTER / VACUUM / ANALYZE / EXPLAIN")
+    void sqlAnalyzeGenericSql() {
+        assertAnalyze("with cte as (select 1 as x) select * from cte;", true,
+                ir("name", "SQL", "statement", "with cte as (select 1 as x) select * from cte"), 0, null);
+        assertAnalyze("truncate table t;", true,
+                ir("name", "SQL", "statement", "truncate table t"), 0, null);
+        assertAnalyze("alter table t add column b int;", true,
+                ir("name", "SQL", "statement", "alter table t add column b int"), 0, null);
+        assertAnalyze("vacuum t;", true, ir("name", "SQL", "statement", "vacuum t"), 0, null);
+        assertAnalyze("analyze t;", true, ir("name", "SQL", "statement", "analyze t"), 0, null);
+        assertAnalyze("explain select 1;", true,
+                ir("name", "SQL", "statement", "explain select 1"), 0, null);
+    }
+
+    @Test
+    @DisplayName("通用 SQL —— SET / SHOW / GRANT / REVOKE / CALL / COMMENT / REFRESH / COPY")
+    void sqlAnalyzeGenericSqlMore() {
+        assertAnalyze("set search_path to public;", true,
+                ir("name", "SQL", "statement", "set search_path to public"), 0, null);
+        assertAnalyze("show search_path;", true,
+                ir("name", "SQL", "statement", "show search_path"), 0, null);
+        assertAnalyze("grant select on t to u;", true,
+                ir("name", "SQL", "statement", "grant select on t to u"), 0, null);
+        assertAnalyze("revoke select on t from u;", true,
+                ir("name", "SQL", "statement", "revoke select on t from u"), 0, null);
+        assertAnalyze("call p();", true, ir("name", "SQL", "statement", "call p()"), 0, null);
+        assertAnalyze("comment on table t is 'x';", true,
+                ir("name", "SQL", "statement", "comment on table t is 'x'"), 0, null);
+        assertAnalyze("refresh materialized view mv;", true,
+                ir("name", "SQL", "statement", "refresh materialized view mv"), 0, null);
+        assertAnalyze("copy t from '/tmp/a.csv' with (format csv);", true,
+                ir("name", "SQL", "statement", "copy t from '/tmp/a.csv' with (format csv)"), 0, null);
+    }
+
+    @Test
+    @DisplayName("通用 SQL 多行：内部换行原样保留，只有 ';' 收尾")
+    void sqlAnalyzeGenericSqlMultiLine() {
+        assertAnalyze("with cte as (\n  select 1 as x\n)\nselect * from cte;", true,
+                ir("name", "SQL", "statement", "with cte as (\n  select 1 as x\n)\nselect * from cte"), 0, null);
+    }
+
+    @Test
+    @DisplayName("通用 SQL 未写完：'missing SQL_END' ⇒ 继续读下一行")
+    void sqlAnalyzeGenericSqlNotFinish() {
+        assertAnalyzeName("with cte as (", false, "SQL", 1, "missing SQL_END at '<EOF>'");
+        assertAnalyzeName("truncate table t", false, "SQL", 1, "missing SQL_END at '<EOF>'");
+    }
+
+    @Test
+    @DisplayName("美元引号体：$$ … $$ 内部的 ';' 不是语句终结符")
+    void sqlAnalyzeDollarQuotedBody() {
+        assertAnalyze("do $$ begin raise notice 'x'; end; $$;", true,
+                ir("name", "SQL", "statement", "do $$ begin raise notice 'x'; end; $$"), 0, null);
+        // 带标签的写法同样整块收下
+        assertAnalyze("do $body$ begin raise notice 'x'; end; $body$;", true,
+                ir("name", "SQL", "statement", "do $body$ begin raise notice 'x'; end; $body$"), 0, null);
+    }
+
+    @Test
+    @DisplayName("PG 风格 CREATE FUNCTION：美元引号体 + ';' 收尾（不是 Oracle 的行首 '/'）")
+    void sqlAnalyzePgStyleFunction() {
+        assertAnalyze("create or replace function f() returns int as $$ select 1; $$ language sql;", true,
+                ir("name", "CREATE",
+                        "statement", "create or replace function f() returns int as $$ select 1; $$ language sql"),
+                0, null);
+        // 多行函数体：内部换行与 ';' 都原样保留
+        assertAnalyze("create or replace function f() returns int as $$\nbegin\n  return 1;\nend;\n$$ language plpgsql;",
+                true,
+                ir("name", "CREATE",
+                        "statement", "create or replace function f() returns int as $$\nbegin\n  return 1;\nend;\n$$ language plpgsql"),
+                0, null);
+    }
+
+    @Test
+    @DisplayName("美元引号没闭合 ⇒ 判成没写完，后续的 ';' 不能当终结符")
+    void sqlAnalyzeUnclosedDollarQuote() {
+        assertAnalyzeName("do $$", false, "SQL", 1, "unclosed dollar-quoted string");
+        // 这里语句结构上是完整的（select + ';'），但那个 ';' 落在未闭合的 $$ 里
+        assertAnalyzeName("select $$abc;", false, "SELECT",
+                1, "unclosed dollar-quoted string");
+    }
+
+    @Test
+    @DisplayName("事务形式的 BEGIN;：IR 是 BEGIN，语句原文不含终结符")
+    void sqlAnalyzeBeginTransaction() {
+        assertAnalyze("begin;", true, ir("name", "BEGIN", "statement", "begin"), 0, null);
+        assertAnalyze("Begin ;", true, ir("name", "BEGIN", "statement", "Begin"), 0, null);
+    }
+
+    @Test
+    @DisplayName("多行字符串里的 ';' 不算终结符（等闭引号那一行）")
+    void sqlAnalyzeMultiLineString() {
+        assertAnalyze("insert into t values ('line1\nline2; line3');", true,
+                ir("name", "INSERT", "statement", "insert into t values ('line1\nline2; line3')"), 0, null);
+        // 引号没闭合：继续读下一行，而不是把第一行截断执行
+        assertAnalyzeName("select 'a;b", false, "SELECT", 1, "missing SQL_END at '<EOF>'");
     }
 
     // ------------------------------------------------------------ 未纳入本类清单的测试（见报告）

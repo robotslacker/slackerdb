@@ -362,7 +362,7 @@ public class Main {
             if (subCommand.toUpperCase().startsWith("START")) {
                 // 启动服务器
                 logger.info("[SERVER] SlackerDB server starting (PID:{})...", ProcessHandle.current().pid());
-                logger.info("[SERVER] VERSION：{}", version);
+                logger.info("[SERVER] VERSION: {}", version);
                 logger.info("[SERVER] Build Time: {}", localBuildDate);
 
                 // 初始化后端的DuckDB数据库

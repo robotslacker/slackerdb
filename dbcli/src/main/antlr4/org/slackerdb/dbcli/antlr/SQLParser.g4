@@ -23,11 +23,11 @@ command:
 //
 // 备选顺序就是语义顺序，两处顺序都是刻意的：
 //   1) 带 scheme 的旧写法排在前面，这样 `jdbc:xxx://…` 一定落进它（否则只会得到一句语法错误），
-//      由引擎给出"不要写 jdbc:slackerdb: 前缀"这句可读文案（见 JdbcSqlExecutor.buildUrl）；
+//      再由引擎统一报 `Invalid connection string [<原值>].`（见 JdbcSqlExecutor.buildUrl）；
 //   2) "目标"（host[:port][/service]）排在"只有用户信息"之前：不带 @ 的 `a/b` 因此是
 //      host=a、service=b（现行口径），而不是 user=a、password=b。要表达用户名必须写 `a@b`。
-//   3) 空备选留给"连参数都没写完"的输入（`_connect`）：它解析得出来，于是引擎能给出
-//      "需要 host"这句可读错误，而不是一句 ANTLR 语法错误。
+//   3) 空备选留给"连参数都没写完"的输入（`_connect`）：它解析得出来，于是引擎能报同一条
+//      无效连接串错误，而不是一句 ANTLR 语法错误。
 connect
      : connectjdbc (CONNECT_SEMICOLON)?
      ;
@@ -144,7 +144,25 @@ sql
         | sqlCreateProcedure
         | sqlCommit
         | sqlRollback
+        | sqlGeneric
+        | sqlBeginTxn
         | CRLF
+        ;
+
+// 通用 SQL 语句：WITH / ALTER / TRUNCATE / VACUUM / ANALYZE / EXPLAIN / SET /
+// SHOW / GRANT / REVOKE / CALL / COMMENT / REFRESH / COPY / DO。
+//
+// 客户端不解释这些语句的语义，只负责"认出它是一条 SQL、等它写完、原样转发"：
+// IR 与其它 SQL 语句同构 {name: 'SQL', statement: <关键字到终结符之前的原样文本>}，
+// 词法已把正文整段收在 SQLSTATEMENT_CHANNEL 上（含内部换行与注释）。
+sqlGeneric
+        : SQL_GENERIC SQL_END CRLF?
+        ;
+
+// 事务形式的 `BEGIN;`：终结符是那个 ';'（词法把 'BEGIN' 与 ';' 一起收成一个 token）。
+// 块形式 `begin … end;` 换行 '/' 收尾，走 sqlDeclare，两者互不影响。
+sqlBeginTxn
+        : SQL_BEGIN_TXN CRLF?
         ;
 
 // COMMIT / ROLLBACK：标准 SQL 命令行语句，必须支持。

@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -40,6 +41,12 @@ import static org.junit.jupiter.api.Assertions.fail;
  * 控制台行为改由 {@code repl.InteractiveConsoleTest}（直接跑主循环）与
  * {@code CliConsoleModeTest}（注入取行来源走 CLI 全链路）覆盖 ——
  * 它们验的是同一条执行路径，只是不经过"操作系统给的控制台"。</p>
+ *
+ * <h2>为什么默认 logon 的环境变量用例也在这里</h2>
+ * <p>{@code SLACKERDB_LOGON} 是**进程级**的取值，而 Java 没有"改进程环境变量"的进程内手段，
+ * 因此"设了 / 没设 / 空串 / 多行"只能靠真子进程验证（{@code ProcessBuilder.environment()}）。
+ * 这些用例都往环境变量里放一个**故意被拒绝**的取值：只要那条拒绝文案出现，
+ * 就证明它确实被当成了连接参数 —— 不需要数据库。</p>
  *
  * <h2>为什么子进程的工作目录与输出都在 {@code target} 下，而不是 {@code @TempDir}</h2>
  * <p>与 {@code CliDaemonTest} 同一条 Windows 事实：{@code Process.destroyForcibly()} 只作用于
@@ -83,8 +90,20 @@ class CliRealProcessTest {
     private record Result(int exitCode, String stdout, String stderr) {
     }
 
-    /** 用"重定向的标准输入"跑一个真实 dbcli 进程。 */
+    /** 用"重定向的标准输入"跑一个真实 dbcli 进程（不额外设定环境变量）。 */
     private Result run(String stdinText, String... args) throws Exception {
+        return run(stdinText, Map.of(), args);
+    }
+
+    /**
+     * 同上，并**显式**控制子进程的环境变量。
+     *
+     * <p>为什么每条用例都要先摘掉 {@link Cli#LOGON_ENV}：环境变量是**进程级**的，
+     * 开发机上完全可能已经设了它（那正是这个功能的用法），继承下来会让"没设环境变量"的用例失真。
+     * 因此这里先无条件移除，再按参数放回（空串也是一次显式设定，用来验"空串视为未设置"）。</p>
+     */
+    private Result run(String stdinText, Map<String, String> environment, String... args)
+            throws Exception {
         Path input = OUTPUT_DIR.resolve("process-input.txt");
         Files.writeString(input, stdinText == null ? "" : stdinText);
         Path stdout = OUTPUT_DIR.resolve("process-stdout.txt");
@@ -96,12 +115,14 @@ class CliRealProcessTest {
                 Main.class.getName()));
         command.addAll(List.of(args));
 
-        Process process = new ProcessBuilder(command)
+        ProcessBuilder builder = new ProcessBuilder(command)
                 .directory(OUTPUT_DIR.toFile())
                 .redirectInput(input.toFile())
                 .redirectOutput(stdout.toFile())
-                .redirectError(stderr.toFile())
-                .start();
+                .redirectError(stderr.toFile());
+        builder.environment().remove(Cli.LOGON_ENV);
+        builder.environment().putAll(environment);
+        Process process = builder.start();
         try {
             if (!process.waitFor(PROCESS_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
                 fail("dbcli 进程没有在 " + PROCESS_TIMEOUT_MILLIS + " 毫秒内结束");
@@ -234,6 +255,10 @@ class CliRealProcessTest {
         assertTrue(help.contains("--daemon"), help);
         assertTrue(help.contains("--pidfile"), help);
         assertTrue(help.contains("--logfile"), help);
+        // --logon 的说明里要提到默认值来自哪个环境变量（--help 仍然不含版本与构建时间）
+        assertTrue(help.contains(Cli.LOGON_ENV), "帮助里应提到 " + Cli.LOGON_ENV + ":\n" + help);
+        assertFalse(help.contains("[CLIENT] VERSION"), "帮助里不该有版本信息:\n" + help);
+        assertFalse(help.contains("Build Time"), "帮助里不该有构建时间:\n" + help);
         for (String gone : new String[] {"--interactive", "--logfile-timing", "start|stop|status",
                 "Subcommand", "--selftest"}) {
             assertFalse(help.contains(gone), "帮助里不得再出现 [" + gone + "]:\n" + help);
@@ -241,7 +266,7 @@ class CliRealProcessTest {
     }
 
     @Test
-    @DisplayName("真进程：_connect 带 jdbc:slackerdb: 前缀被明确拒绝（可读文案 + 退出 1）")
+    @DisplayName("真进程：_connect 带 jdbc:slackerdb: 前缀 → 无效连接串（原文回显 + 退出 1）")
     void connectRejectsTheJdbcPrefix() throws Exception {
         Path script = write("prefix.sql", "_connect jdbc:slackerdb://127.0.0.1:43175/db1\n");
 
@@ -249,25 +274,37 @@ class CliRealProcessTest {
 
         assertEquals(1, result.exitCode(), result.stdout());
         assertTrue(result.stderr().contains(
-                        "Do not use the jdbc:slackerdb: prefix in _connect; "
-                                + "write <host>[:<port>][/<service>]."),
+                        "Invalid connection string [jdbc:slackerdb://127.0.0.1:43175/db1]."),
                 "实际 stderr:\n" + result.stderr());
         assertEquals("", result.stdout(), "错误语句不该往数据通道写东西");
     }
 
     @Test
-    @DisplayName("真进程：_connect /mem 已从语法删除（解析即失败 + 退出 1，IR/文案里没有本地内存库）")
+    @DisplayName("真进程：_connect 乱码 → 同一条无效连接串错误（原值回显 + 退出 1）")
+    void connectRejectsGarbage() throws Exception {
+        Path script = write("garbage.sql", "_connect 乱码\n");
+
+        Result result = run(null, "--execute", script.toString());
+
+        assertEquals(1, result.exitCode(), result.stdout());
+        assertTrue(result.stderr().contains("Invalid connection string [乱码]."),
+                "实际 stderr:\n" + result.stderr());
+        assertEquals("", result.stdout(), "无效连接串不得往数据通道写东西");
+    }
+
+    @Test
+    @DisplayName("真进程：_connect /mem 已从语法删除（同一条无效连接串错误 + 退出 1，IR/文案里没有本地内存库）")
     void connectLocalMemoryIsGone() throws Exception {
         Path script = write("mem.sql", "_connect /mem\n");
 
         Result result = run(null, "--execute", script.toString());
 
         assertEquals(1, result.exitCode(), result.stdout());
-        // 语法里不再有 connectlocal 备选：`/` 在 CONNECT 之后就是语法错误（如实报出，不静默）
-        assertTrue(result.stderr().contains("line1:9"), "应当是解析错误: " + result.stderr());
-        assertTrue(result.stderr().contains("mismatched input '/'"), result.stderr());
+        // 语法里不再有 connectlocal 备选：`/` 在 CONNECT 之后就是语法错误，报的仍是同一条无效连接串
+        assertTrue(result.stderr().contains("Invalid connection string [/mem]."),
+                "应当是无效连接串错误: " + result.stderr());
         assertFalse(result.stderr().contains("local service"), "不该再有本地服务分支: " + result.stderr());
-        assertEquals("", result.stdout(), "解析失败的语句不产出数据");
+        assertEquals("", result.stdout(), "无效连接串不产出数据");
     }
 
     @Test
@@ -292,5 +329,106 @@ class CliRealProcessTest {
         // 作业自己的输出在 <作业名>.out 里（工作目录 = 父脚本所在目录）
         String childOut = Files.readString(OUTPUT_DIR.resolve("CHILD.out"), StandardCharsets.UTF_8);
         assertTrue(childOut.contains("child-passed-the-gate"), childOut);
+    }
+
+    // -------------------------------------------------------- 默认 logon（环境变量）
+
+    /**
+     * 环境变量里放一个**故意构不成合法连接串**的取值（带 {@code jdbc:slackerdb:} scheme）：
+     * 只要 stderr 出现"无效连接串 + 这个原值"，就证明它真的被当成连接参数用了 —— 不需要数据库。
+     */
+    private static final String REJECTED_ENV_LOGON = "jdbc:slackerdb://127.0.0.1:1/db";
+
+    /** env 提示只走 stderr 的固定前缀（见 {@code Cli}：采用环境变量时打一行）。 */
+    private static final String ENV_NOTICE = "[dbcli] Using " + Cli.LOGON_ENV;
+
+    @Test
+    @DisplayName("真进程：只设 SLACKERDB_LOGON、不给 --logon → 环境变量被当成连接参数")
+    void environmentVariableSuppliesTheDefaultLogon() throws Exception {
+        Result result = run("", Map.of(Cli.LOGON_ENV, REJECTED_ENV_LOGON), "--execute", "-");
+
+        assertEquals(1, result.exitCode(),
+                "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
+        assertTrue(result.stderr().contains(
+                        "Invalid connection string [" + REJECTED_ENV_LOGON + "]."),
+                "环境变量的取值必须被真的拿去连接:\n" + result.stderr());
+        assertTrue(result.stderr().contains(ENV_NOTICE),
+                "采用环境变量时应当有一条可观测提示:\n" + result.stderr());
+        assertEquals("", result.stdout(), "环境变量提示与错误都只能走 stderr，stdout 不放数据以外的东西");
+    }
+
+    @Test
+    @DisplayName("真进程：同时给 --logon 与 SLACKERDB_LOGON → 命令行优先，环境变量完全不参与")
+    void commandLineLogonWinsOverTheEnvironmentVariable() throws Exception {
+        Result result = run("", Map.of(Cli.LOGON_ENV, REJECTED_ENV_LOGON),
+                "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
+
+        assertEquals(1, result.exitCode(), result.stderr());
+        assertTrue(result.stderr().contains(
+                        "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
+                "错误必须来自命令行的取值:\n" + result.stderr());
+        assertFalse(result.stderr().contains(REJECTED_ENV_LOGON),
+                "环境变量的取值不该被采用:\n" + result.stderr());
+        assertFalse(result.stderr().contains(Cli.LOGON_ENV),
+                "给了 --logon 时连环境变量提示都不该出现（它被完全忽略）:\n" + result.stderr());
+        assertEquals("", result.stdout(), "报错不得污染数据通道");
+    }
+
+    @Test
+    @DisplayName("真进程：--logon 合法但不可达时，非法的环境变量同样连读都不读（忽略 ≠ 校验）")
+    void aValidCommandLineLogonIgnoresAnInvalidEnvironmentVariable() throws Exception {
+        Result result = run("", Map.of(Cli.LOGON_ENV, "jdbc:slackerdb://127.0.0.1:2/ignored"),
+                "--logon", "main@127.0.0.1:1/db1", "--execute", "-");
+
+        assertEquals(1, result.exitCode(), result.stderr());
+        assertTrue(result.stderr().contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
+                "应当按命令行的取值去连（并如实在『连不上』里回显 URL）:\n" + result.stderr());
+        assertFalse(result.stderr().contains("Invalid connection string"),
+                "非法的环境变量不该有机会报错:\n" + result.stderr());
+        assertFalse(result.stderr().contains(Cli.LOGON_ENV), result.stderr());
+        assertEquals("", result.stdout(), "报错不得污染数据通道");
+    }
+
+    @Test
+    @DisplayName("真进程：不设 SLACKERDB_LOGON、不给 --logon → 不自动连接（现状不变）")
+    void noEnvironmentVariableAndNoLogonMeansNoConnection() throws Exception {
+        Result result = run("select 1;\n");
+
+        assertEquals(1, result.exitCode(), "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
+        assertTrue(result.stderr().contains("Not connected."),
+                "没有连接参数时脚本里的 SQL 仍应报 Not connected.:\n" + result.stderr());
+        assertFalse(result.stderr().contains(Cli.LOGON_ENV), result.stderr());
+        assertEquals("", result.stdout(), "没连上时脚本不产出数据");
+    }
+
+    @Test
+    @DisplayName("真进程：SLACKERDB_LOGON 为空串/全空白 → 视为未设置（不连接、不提示）")
+    void blankEnvironmentVariableIsTreatedAsUnset() throws Exception {
+        for (String blank : new String[] {"", "   "}) {
+            Result result = run("select 1;\n", Map.of(Cli.LOGON_ENV, blank));
+
+            assertEquals(1, result.exitCode(),
+                    "取值[" + blank + "] stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
+            assertTrue(result.stderr().contains("Not connected."), result.stderr());
+            assertFalse(result.stderr().contains(Cli.LOGON_ENV),
+                    "空白取值不该触发任何连接或提示:\n" + result.stderr());
+            assertEquals("", result.stdout(), "没连上时脚本不产出数据");
+        }
+    }
+
+    @Test
+    @DisplayName("真进程：SLACKERDB_LOGON 含换行 → 与 --logon 同一条『必须单行』的可读错误")
+    void multilineEnvironmentVariableIsRejected() throws Exception {
+        Result result = run("", Map.of(Cli.LOGON_ENV, "main@127.0.0.1:1/db\nselect 1;"),
+                "--execute", "-");
+
+        assertEquals(1, result.exitCode(), result.stderr());
+        assertTrue(result.stderr().contains("Invalid " + Cli.LOGON_ENV
+                        + " value: it must be a single line."),
+                "多行取值应当报与 --logon 一致的可读错误:\n" + result.stderr());
+        assertFalse(result.stderr().contains("Invalid connection string"),
+                "多行取值在校验处就应当被拦下，不该走到连接:\n" + result.stderr());
+        assertFalse(result.stderr().contains("\tat "), "不得吐 Java 栈:\n" + result.stderr());
+        assertEquals("", result.stdout(), "错误不得污染数据通道");
     }
 }

@@ -17,7 +17,7 @@
 * 交互式控制台与批处理脚本执行器走**同一条执行路径**：同一个脚本用 `--execute` 跑和逐行敲进控制台，
   行为一致；
 * SQL 语句（`create / insert / update / delete / select / drop / replace / declare / begin / procedure`，
-  以及 `commit` / `rollback`）；
+  以及 `commit` / `rollback`，和通用的一组 `with / alter / truncate / …`）；
 * 以 `_` 开头的脚本命令：连接与命名会话、变量与映射规则、断言、文件比对、spool 文件、子脚本、
   本地系统命令、并发作业与定时点屏障、SSH 与 SFTP；
 * 本次运行数据输出的 golden 比对（`--reference`）、把同一份数据输出写成文件（`--logfile`）、
@@ -62,7 +62,7 @@ dbcli --version                        # 版本信息（唯一打印它的地方
 
 [NOTE]
 ====
-**没有"强制进控制台"的开关**：`System.console()` 非空（或作为库嵌入时注入了取行来源）才会进控制台。
+**`System.console()` 非空**（或作为库嵌入时注入了取行来源）才进控制台。
 因此管道里的字节**永远**当脚本读，而不是控制台输入；要显式"从 stdin 读脚本"就写 `--execute -`。
 提示符与横幅一律走 **stderr**，所以 `dbcli > out.txt` 时 `out.txt` 里只有数据。
 有些终端（mintty/Git Bash、IDE 控制台）即使有人在敲也报告"没有控制台"，那种环境请在真正的控制台窗口里跑。
@@ -76,16 +76,16 @@ dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # 立即返回�
 dbcli --execute soak.sql                                         # 不写 --daemon 就是前台
 ----
 
-* **没有子命令**：同一条命令默认前台运行；`--daemon true|false`（裸写 `--daemon` 等价 `true`）把它转到后台。
+* **一条命令行就是一次运行**：默认在前台跑；`--daemon true|false`（裸写 `--daemon` 等价 `true`）把它转到后台。
   后台形态必须同时给出要跑的脚本（`--execute <文件>` 或 stdin 管道）**和** `--pidfile` —— 后台进程必须能被找到；
-  控制台形态不能转后台。
+  控制台形态留在前台。
 * 父进程打印的 pid 取自**后台副本自己写的 pidfile**，不靠猜（Windows 上猜到的往往是中间那个 `cmd.exe` 的 pid）。
 * **执行脚本的那个进程**把自己的 pid 写进 pidfile，所以前台运行给了 `--pidfile <p>` 同样会写；
   这次运行结束时会尽力删掉它 —— 被外部强杀的运行会把文件留下，那正是它能被用来找进程的原因。
-* **没有"查活/停止"的子命令**：pidfile 就是普通文件，怎么查看或停掉那个进程由使用者决定
+* **pidfile 就是普通文件**：怎么查看或停掉那个进程由使用者决定
   （Windows 上 `taskkill /PID <n>`，其它平台 `kill <n>`）。
 * `--pidfile` 的相对路径按**进程当前目录**解析，**不跟** `--execute` 走（与脚本内相对路径的规则不同）。
-* `bin/dbcli.sh` 与 `bin\dbcli.bat` 只透传参数（启动脚本里没有 pid 处理逻辑），因此上面的命令也可以写成
+* `bin/dbcli.sh` 与 `bin\dbcli.bat` 只透传参数，因此上面的命令也可以写成
   `bin/dbcli.sh --execute soak.sql --daemon true ...`。
 * 脚本来自 stdin 管道时，父进程会把它落成系统临时目录里的一个临时脚本（`dbcli-daemon-*.sql`）并让
   后台副本去跑它（管道只能被读一次）；副本跑完会删掉这个文件。
@@ -118,12 +118,11 @@ $ dbcli --version
 [CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
-* 版本串形状 `<发行版本>+<构建时刻>`：构建时刻精确到秒，便于区分"同一个版本的哪一次构建"。
-  **版本串里没有任何 git 信息**（没有提交号、没有 dirty 标记）：客户端只说明"自己是什么"，
-  不说明"从哪儿构建出来的"。
+* 版本串形状 `<发行版本>+<构建时刻>`：发行版本加构建时刻，构建时刻精确到秒，
+  便于区分"同一个版本的哪一次构建"。
 * 前导 `[CLIENT] ` 与服务端的 `[SERVER] VERSION:` / `[SERVER] Build Time:` 行同一形态，
   两边输出落到同一个日志里时一眼能分清是谁打的。
-* **横幅只打印客户端名字**，`--help` 也**不含**版本与构建时间 —— 需要版本信息就问 `--version`。
+* **横幅只打印客户端名字**；版本与构建时间从 `--version` 取。
 * 版本文件读不到时打印可读的 `unknown`。
 
 [source,bash]
@@ -140,7 +139,7 @@ dbcli>
 | 选项 | 含义
 
 | `--execute <脚本>` | 执行该脚本后退出；`--execute -` 表示从 stdin 读脚本
-| `--logon <user@host[:port][/service]>` | 跑脚本前先连接（服务端目前无鉴权）；不带 `jdbc:` 前缀
+| `--logon <user@host[:port][/service]>` | 跑脚本前先连接（服务端目前无鉴权）。没给该选项时默认值取自环境变量 `SLACKERDB_LOGON`，命令行优先
 | `--var NAME=VALUE` | 定义脚本变量，可重复；供 `{{名字}}` / `${名字}` 取值
 | `--commandmap <文件>` | 载入 `{{名字}}` / `${名字}` 替换用的映射规则
 | `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序
@@ -160,7 +159,7 @@ dbcli>
 
 == 5. 连接数据库
 
-`_connect` 只写**目标**，脚本里不写 `jdbc:` 前缀：
+`_connect` 只接受**目标**（`[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`）：
 
 [source,sql]
 ----
@@ -176,16 +175,15 @@ _disconnect
 * 接受的形状是 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>&...]`。没有 `@` 就没有用户名：
   `a/b` 表示主机 `a`、服务名 `b`。要表达用户名请写 `user@host`。
 * `--logon` 用的是完全相同的形状（`--logon main@127.0.0.1:3175/db1`）。
-* **不要写 `jdbc:slackerdb:` 前缀**：它会被明确拒绝，报
-  `Do not use the jdbc:slackerdb: prefix in _connect; write <host>[:<port>][/<service>].`，退出码 1。
-  别的 `jdbc:` schema 同样被拒绝。
-* **没有本地内存库形态**：客户端只通过 TCP 连服务端。要连内存模式的服务端就写
+* `_connect` 接受 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>&...]`。其它形式（包括
+  `jdbc:` URL）一律报 `Invalid connection string [<原值>].`，退出码 1。
+* 客户端通过 TCP 连服务端。要连内存模式的服务端就写
   `_connect <主机>:<端口>/<服务名>`，其中服务名是该服务端暴露的库名。
 * 端口省略时用服务端默认端口；服务名省略时用服务端默认库。
 
 [NOTE]
 ====
-驱动是项目自带的 `dbdriver`（客户端对驱动说的是 `jdbc:slackerdb:`，脚本只是不必写这个前缀）。
+驱动是项目自带的 `dbdriver`（客户端对驱动说的是 `jdbc:slackerdb:`；`_connect` 写的是上面那种目标形式）。
 连接成功后 `getDatabaseProductName()` 返回 `PostgreSQL`、版本 `15.0` —— 那是服务端提供的
 **PostgreSQL 兼容版本**，不是其它数据库的版本。
 ====
@@ -206,17 +204,27 @@ _disconnect
 
 === 7.1 SQL 语句
 
-直接写 SQL 即可：`create / insert / update / delete / select / drop / replace / declare / begin / procedure`。
-语句文本**原样保留**（大小写、空格、换行都不动），只把结尾的 `;` 或 `/` 去掉。
+直接写 SQL 即可。认得的语句关键字：`create / insert / update / delete / select / drop / replace /
+declare / begin / procedure`，以及通用的一组 `with / alter / truncate / vacuum / analyze / explain /
+set / show / grant / revoke / call / comment / refresh / copy / do`。语句文本**原样保留**（大小写、
+空格、换行都不动），只把结尾的 `;` 或 `/` 去掉。
 
 [source,sql]
 ----
 create table tab1 (id int, name varchar(20));
 insert into tab1 values (1, 'alpha');
 select * from tab1;
+with cte as (select 1 as x) select * from cte;
+truncate table tab1;
 commit;
 rollback;
+begin;                                          # 事务形态：用 ';' 收尾
 ----
+
+引号里的字符串与美元引号体（`$$ … $$` 或 `$tag$ … $tag$`）整块取出，里面的 `;`（以及行首 `/`）都
+不算语句终结符：`insert into t values ('a;b');`、`create or replace function f() … as $$ … ; … $$
+language plpgsql;`、`do $$ … $$;` 就是这样成立的。PL/SQL 块（`create procedure … begin … end;`、
+`declare …`）以**只有一行的 `/`** 收尾。
 
 `COMMIT` / `ROLLBACK` 是标准 SQL 语句，可直接执行。查询语句先打印结果行，再打印 `N rows selected.`；
 其它语句打印 `N rows affected.`；有 SQL 警告时状态行以 `with warnings.` 结尾
@@ -335,8 +343,8 @@ _compare RESET                   # 回到默认值并清空全部规则
 _load map mymap                                  # 载入 {{变量}} / ${变量} 映射
 ----
 
-`_load map <文件>` 成功时打印 `Mappings loaded from [<路径>].`。`_load map` 是**唯一**的 `_load` 形态：
-客户端永远使用自带的 SlackerDB 驱动，没有"加载驱动"这回事。
+`_load map <文件>` 成功时打印 `Mappings loaded from [<路径>].`。`_load map` 是**唯一**的 `_load` 形态，
+客户端永远使用自带的 SlackerDB 驱动。
 
 === 7.6 `_set`
 
@@ -691,7 +699,7 @@ mask/skip 规则**都不**应用：不一致就是不一致。三份产物写在
 
 | 脚本正常跑完、没有错误 | 0
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
-| 发生过错误：SQL 错误、断言失败、`Compare failed.`、`_host` 命令退出码非 0、SSH/SFTP 出错、写了 `jdbc:slackerdb:` 前缀被拒 | 1
+| 发生过错误：SQL 错误、断言失败、`Compare failed.`、`_host` 命令退出码非 0、SSH/SFTP 出错、无效的连接串 | 1
 | 脚本本身没有错误但 `--reference` 比对不一致 | 1
 | 命令行用法错误：未知选项、`--var` 写法错、`--daemon` 校验不过、多写了位置参数 | 2
 | 未捕获异常 | 255
@@ -704,34 +712,31 @@ mask/skip 规则**都不**应用：不一致就是不一致。三份产物写在
 
 == 10. 限制
 
-下面这些是 dbcli **刻意不做**的，用到它们会直接报解析错误，而不是静默做出别的结果：
+本节每一条都是**现有功能的用法约束**：写错了会当场报错，而不是静默做出别的结果。
 
 |===
 | 限制 | 说明
 
 | 只支持 UTF-8 | 脚本、映射文件、参考文件与 `_spool` 输出都按 UTF-8 读写；请求其它编码会给出可读错误
-| 没有控制流、没有表达式 | 没有条件/循环语句与内嵌脚本
-| 没有 `_api` 命名空间 | 只有 `_use sql`
-| 没有造数、性能采样与插件 | 脚本语言 = SQL + 第 7 节列出的命令
-| 没有配置文件 | 设置走命令行选项与 `_set`；dbcli **没有 `conf` 目录**
-| 断言是固定形态 | `_assert` 只接受"取值器/字面量 + 比较符 + 字面量"（外加 `{% %}` 外观），不解析任意表达式
+| 断言是固定形态 | `_assert` 只接受"取值器/字面量 + 比较符 + 字面量"（外加 `{% %}` 外观），求值的就是这个形态
 | 期望文件按 SlackerDB 生成 | 列名大小写、函数可用性等与其它数据库不同
-| `_connect` 不带 scheme | 写 `<主机>[:<端口>][/<服务名>]`；写 `jdbc:slackerdb:` 前缀会被明确拒绝（退出码 1）
-| 没有本地内存连接 | 客户端只通过 TCP 连接；请写 `<主机>[:<端口>][/<服务名>]`
-| 控制台需要真终端才会进入 | 管道 stdin 一律当脚本读，也没有"强制进控制台"的开关
+| 无效连接串只报告、不解释 | `_connect` 接受 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`；其它形式报 `Invalid connection string [<原值>].`（退出码 1）
+| 控制台需要真终端才会进入 | 管道 stdin 一律当脚本读
 | `_start` 嵌套上限 16 层 | 更深会报错
 | `_job wait` 不写 `timeout=` 就一直等 | 对方可能不出现的场合请显式给 `timeout=`
 | `mode=thread` 的超时只能协作式 | 只有 `mode=process` 能硬杀一个卡住的作业（整棵进程树）
 | `_spool off` 是保留字 | 要输出到名为 `off` 的文件，写 `_spool ./off`
+| `COPY` 读的是服务端文件 | 写 `COPY … FROM '<文件>'`；`FROM STDIN` / `TO STDOUT` 的数据流要占用 COPY 协议通道，客户端会明确拒绝并给出可读错误
 | SFTP 的数值参数必须是整数 | 权限位按八进制，uid/gid 与字节数按十进制
 |===
 
 == 11. 排错
 
-* **连不上**：确认服务端在监听，并且 `_connect` 拿到的是 `<主机>[:<端口>][/<服务名>]` ——
-  写 `jdbc:slackerdb:` 前缀是被刻意拒绝的。
+* **连不上**：确认服务端在监听，并且 `_connect` 拿到的是
+  `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`；其它形式报 `Invalid connection string [<原值>].`。
 * **提示 `Not connected.`**：先 `_connect`；或者确认之前的 `_disconnect` 没有让你正在用的会话名失效。
-* **脚本报"语法错误"**：多半是用了第 10 节里不支持的语句；`_help` 可以查仍在支持的命令。
+* **脚本报"语法错误"**：多半是关键字、命令名或参数写错了；`_help` 列出命令，
+  第 7 节给出每条命令的确切写法。
 * **`Unknown command [_XXX]. Run _HELP for the command list.`**：命令不存在（检查拼写，包括开头的 `_`）。
 * **输出里出现 `Assert fail. SyntaxError =>[…]`**：括号里就是原因（取值器拼错、下标越界、正则非法、比较符不认识）。
 * **中文乱码**：确认文件是 UTF-8（本客户端只支持 UTF-8）。

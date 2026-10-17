@@ -54,27 +54,34 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("IR → URL：带 jdbc:slackerdb: 前缀的 IR 被明确拒绝（给出该写什么）")
+    @DisplayName("IR → URL：带 jdbc:slackerdb: 前缀的连接串报 Invalid connection string [原值]")
     void jdbcPrefixIsRejected() {
-        SqlExecutorException failure = assertThrows(SqlExecutorException.class,
-                () -> JdbcSqlExecutor.buildUrl(Map.of("driver", "jdbc", "driverSchema", "slackerdb",
-                        "host", "127.0.0.1", "port", "43175", "service", "db1")));
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(
+                "_connect jdbc:slackerdb://127.0.0.1:43175/db1");
 
-        assertEquals("Do not use the jdbc:slackerdb: prefix in _connect; "
-                + "write <host>[:<port>][/<service>].", failure.getMessage());
+        SqlExecutorException failure = assertThrows(SqlExecutorException.class,
+                () -> JdbcSqlExecutor.buildUrl(result.parsedObject()));
+
+        assertEquals("Invalid connection string [jdbc:slackerdb://127.0.0.1:43175/db1].",
+                failure.getMessage());
     }
 
     @Test
-    @DisplayName("IR → URL：不支持的 schema / 没有 host 都给可读错误（含 _connect /mem 的现状）")
+    @DisplayName("IR → URL：不支持的 schema / 没有 host / host 不是主机名 → 同一条无效连接串错误")
     void urlErrors() {
         SqlExecutorException schema = assertThrows(SqlExecutorException.class,
                 () -> JdbcSqlExecutor.buildUrl(Map.of("driverSchema", "postgresql", "host", "h")));
-        assertTrue(schema.getMessage().contains("Unsupported JDBC driver schema"), schema.getMessage());
-        assertTrue(schema.getMessage().contains("<host>[:<port>][/<service>]"), schema.getMessage());
+        // 直接构造的 IR 没有 connectString：仍然保持同一种错误形状（回显空方括号）
+        assertEquals("Invalid connection string [].", schema.getMessage());
 
         SqlExecutorException noHost = assertThrows(SqlExecutorException.class,
                 () -> JdbcSqlExecutor.buildUrl(Map.of()));
-        assertTrue(noHost.getMessage().contains("needs a host"), noHost.getMessage());
+        assertEquals("Invalid connection string [].", noHost.getMessage());
+
+        SqlAnalyzer.Result garbage = SqlAnalyzer.analyze("_connect 乱码");
+        SqlExecutorException notAHost = assertThrows(SqlExecutorException.class,
+                () -> JdbcSqlExecutor.buildUrl(garbage.parsedObject()));
+        assertEquals("Invalid connection string [乱码].", notAHost.getMessage());
     }
 
     @Test
@@ -88,10 +95,10 @@ class JdbcSqlExecutorTest {
                 "IR 里不该再有 localService: " + result.parsedObject());
         assertFalse(result.parsedObject().containsKey("host"),
                 "也不该凭空认出一个 host: " + result.parsedObject());
-        // 引擎侧同样没有"本地服务"这条路径：没有 host 就是可读错误
+        // 引擎侧同样没有"本地服务"这条路径：这种写法就是一条无效连接串
         SqlExecutorException failure = assertThrows(SqlExecutorException.class,
                 () -> JdbcSqlExecutor.buildUrl(result.parsedObject()));
-        assertTrue(failure.getMessage().contains("_connect needs a host"), failure.getMessage());
+        assertTrue(failure.getMessage().startsWith("Invalid connection string ["), failure.getMessage());
     }
 
     @Test
@@ -156,14 +163,14 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("连接失败（schema 不认识）在碰网络之前就抛可读异常")
+    @DisplayName("连接失败（schema 不认识）在碰网络之前就抛无效连接串异常")
     void connectFailsBeforeTouchingTheNetwork() {
         JdbcSqlExecutor executor = new JdbcSqlExecutor();
 
         SqlExecutorException failure = assertThrows(SqlExecutorException.class,
                 () -> executor.connect(Map.of("driverSchema", "postgresql", "host", "127.0.0.1")));
 
-        assertTrue(failure.getMessage().contains("Unsupported JDBC driver schema"), failure.getMessage());
+        assertTrue(failure.getMessage().startsWith("Invalid connection string ["), failure.getMessage());
         assertFalse(executor.isConnected());
     }
 

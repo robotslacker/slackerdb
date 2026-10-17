@@ -166,25 +166,26 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("--logon 带 jdbc:slackerdb: 前缀：明确拒绝（可读文案 + 退出 1），不碰网络")
+    @DisplayName("--logon 带 jdbc:slackerdb: 前缀：报无效连接串（退出 1），不碰网络")
     void logonRejectsTheJdbcPrefix() {
         Result result = run(null, "--logon", "main@jdbc:slackerdb://127.0.0.1:43175/db1",
                 "--execute", "-");
 
         assertEquals(1, result.exitCode);
         assertTrue(result.err.contains(
-                        "Do not use the jdbc:slackerdb: prefix in _connect; "
-                                + "write <host>[:<port>][/<service>]."),
+                        "Invalid connection string [main@jdbc:slackerdb://127.0.0.1:43175/db1]."),
                 result.err);
     }
 
     @Test
-    @DisplayName("--logon 的 schema 不认识：在碰网络之前就报错并以 1 退出")
+    @DisplayName("--logon 的 schema 不认识：同样是无效连接串，在碰网络之前就报错并以 1 退出")
     void logonWithUnsupportedDriver() {
         Result result = run(null, "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Unsupported JDBC driver schema"), result.err);
+        assertTrue(result.err.contains(
+                        "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
+                result.err);
     }
 
     @Test

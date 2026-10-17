@@ -368,6 +368,11 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
     @Override
     public SubResult visitConnectjdbc(SQLParser.ConnectjdbcContext ctx) {
         Map<String, Object> parsedObject = object();
+        // 连接串原文（不含命令字与结尾 ';'）：IR 里的 host/port 等字段是被拆开的结果，
+        // 拼不回使用者的原话，而"无效连接串"的错误必须原样回显它。
+        // ctx.getText() 从命令字开始（隐藏通道的空白不参与拼接），去掉命令字就是连接串。
+        String command = ctx.CONNECT().getText();
+        parsedObject.put("connectString", ctx.getText().substring(command.length()));
         if (ctx.connectUserInfo() != null) {
             parsedObject.putAll(visitConnectUserInfo(ctx.connectUserInfo()).parsedObject());
         }
@@ -893,6 +898,43 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         parsedObject.put("statement", statement);
         SubResult result = tail(ctx, parsedObject);
         markSqlFinished(ctx.SQL_END());
+        return apply(result);
+    }
+
+    /**
+     * 通用 SQL 语句（WITH / ALTER / TRUNCATE / VACUUM / ANALYZE / EXPLAIN / SET / SHOW /
+     * GRANT / REVOKE / CALL / COMMENT / REFRESH / COPY / DO）。
+     *
+     * <p>IR 与其它 SQL 语句同构，但 name 统一是 {@code "SQL"}：语句的语义由服务端决定，
+     * 客户端只做"认出 + 切分 + 转发"。**不按关键字取 name** 是有意为之——
+     * 例如 {@code SET} 与 {@code _SET} 命令的 IR 名同为 "SET"，按关键字取名会让一条 SQL 被
+     * 当成 {@code _SET} 命令执行。</p>
+     */
+    @Override
+    public Object visitSqlGeneric(SQLParser.SqlGenericContext ctx) {
+        String statement = statementText(ctx, ctx.SQL_GENERIC().getText());
+        Map<String, Object> parsedObject = object();
+        parsedObject.put("name", "SQL");
+        parsedObject.put("statement", statement);
+        SubResult result = tail(ctx, parsedObject);
+        markSqlFinished(ctx.SQL_END());
+        return apply(result);
+    }
+
+    /**
+     * 事务形式的 {@code BEGIN;}：语句原文是关键字本身（词法把关键字后面的 ';' 也收进了 token，
+     * 这里把它切掉——发给服务端的语句不带终结符，与其它 SQL 语句一致）。
+     */
+    @Override
+    public Object visitSqlBeginTxn(SQLParser.SqlBeginTxnContext ctx) {
+        String tokenText = ctx.SQL_BEGIN_TXN().getText();
+        int semicolon = tokenText.indexOf(';');
+        String head = (semicolon >= 0 ? tokenText.substring(0, semicolon) : tokenText).strip();
+        String statement = statementText(ctx, head);
+        Map<String, Object> parsedObject = object();
+        parsedObject.put("name", "BEGIN");
+        parsedObject.put("statement", statement);
+        SubResult result = tail(ctx, parsedObject);
         return apply(result);
     }
 

@@ -43,7 +43,8 @@ class IrErrorTextTest {
         // errorCode == 1
         assertEquals(1, result.errorCode());
         // IR 只保留 CONNECT 解析出来的参数（这条输入是"缺 @"的旧写法，本来就该报错）
-        assertEquals(ir("name", "CONNECT", "host", "SYSDBA", "service", "Dameng123:62310jdbc"),
+        assertEquals(ir("connectString", "SYSDBA/Dameng123:62310jdbc",
+                        "name", "CONNECT", "host", "SYSDBA", "service", "Dameng123:62310jdbc"),
                 result.parsedObject());
         // ★ 与下面 @Disabled 的冻结文案的差异（实跑采集）：4.11.1 下是
         //   "line1:25  mismatched input ':' expecting <EOF> "
