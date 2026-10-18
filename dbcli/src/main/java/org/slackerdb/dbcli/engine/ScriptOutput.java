@@ -30,15 +30,22 @@ import java.util.List;
  *   <li>{@link #printTable} 用 {@link SqlTableRenderer} 渲染后按数据行输出（表格是数据）。</li>
  * </ul>
  *
+ * <h2>{@code --silent}（完全静默）</h2>
+ * <p>上面四条**终端**通道一起关掉：stdout（数据/状态行）与 stderr（错误/诊断）都不出字节，
+ * 这次运行唯一的结果是退出码。spool 与 tee（{@code --logfile} / {@code --reference} 的 log）
+ * <b>照常写</b>：它们是文件产物，不是"打印"；同一次运行的 log 因此与是否 {@code --silent} 无关。</p>
+ *
  * <h2>spool（{@code _SPOOL}）</h2>
  * <p>tee 语义：数据与状态行**同时**写 stdout 与 spool 文件；spool 行尾固定 {@code "\n"}
  * （不随平台变化，便于比对）；文件按 UTF-8 写出、打开时截断。</p>
  *
  * <h2>输出 tee（{@code --logfile} 与 {@code --reference}）</h2>
  * <p>与 spool 同一条 tee 路径、但由**命令行选项**在整次运行期间打开（见 {@link #startTee} /
- * {@link #addTee}）：{@code --logfile} 因此拿到"与 stdout 相同的内容"（这就是它的定义），
- * {@code --reference} 则把这份字节留给 {@code report.ReferenceReport} 做 golden 比对。
- * 它**只镜像 stdout 的数据/状态行**（错误走 stderr，本来就不在 stdout 里），
+ * {@link #addTee}）：{@code --logfile} 因此拿到"与 stdout 相同的内容"，外加
+ * {@link #printInput} 写的被执行语句原文（{@code _SET ECHO} 默认 on，见
+ * {@code ScriptRunner.echoInput}）——所以日志 = 回显的语句 + stdout 的数据/状态行。
+ * {@code --reference} 把这份字节留给 {@code report.ReferenceReport} 做 golden 比对。
+ * 它**只镜像 stdout 与回显**（错误走 stderr，本来就不在里面），
  * 并且**不改动 stdout 的任何字节** —— 不给这两个选项时的输出逐字节不变。</p>
  */
 public final class ScriptOutput implements AutoCloseable {
@@ -46,7 +53,13 @@ public final class ScriptOutput implements AutoCloseable {
     private final PrintWriter out;
     private final PrintWriter err;
 
-    /** {@code --silent}：只留数据，状态行不打印（错误照旧走 stderr）。 */
+    /**
+     * {@code --silent}：**终端上什么都不打印**——数据、状态行、错误、诊断一概不出现在 stdout/stderr。
+     *
+     * <p>唯一留下的结果是进程退出码。文件产物（{@code _SPOOL}、{@code --logfile}、
+     * {@code --reference} 的 log）**不受影响**：它们不是"打印"，而且 {@code --ref} 的证据不能因为
+     * 终端安静就消失（同一次运行的 log 因此与是否 {@code --silent} 无关）。</p>
+     */
     private final boolean silent;
 
     /** 全部输出操作的串行化锁：主线程与控制台/子脚本的所有写入都从这里过。 */
@@ -62,17 +75,32 @@ public final class ScriptOutput implements AutoCloseable {
     /** 结果集的输出格式（{@code --format} 家族）；默认就是今天的表格。 */
     private RenderOptions renderOptions = RenderOptions.defaults();
 
-    /** {@code --timing}：每条语句执行后在 stderr 打印一行耗时（stdout/log 保持干净）。 */
-    private boolean timing;
+    /**
+     * {@code _SET ECHO}：是否把每条 SQL/命令的**原文**写进 {@code --logfile}（默认 on）。
+     *
+     * <p>SQL*Plus 的 ECHO 口径：只有**脚本会话**（{@code --execute}/{@code _START}/作业脚本）
+     * 会回显，控制台里敲的那一行不回显（终端已经显示过，而且它不属于"这次运行跑了什么"的证据）。
+     * 回显只进日志，不改变 stdout——控制台与 {@code --execute} 的 stdout 因此仍然逐字节一致。</p>
+     */
+    private boolean echo = true;
 
     /**
-     * 机器可读模式（{@code --format csv}）：**不打印状态行**。
+     * {@code _SET FEEDBACK}：**状态行（摘要）与错误消息**是否打印（默认 on）。
      *
-     * <p>为什么不是复用 {@code --silent}：两者的意图不同——{@code --silent} 是"人不想看状态"，
-     * 数据里可能仍有期望的状态；机器可读模式是"stdout 必须是可解析的数据"，因此状态行一律让路。
-     * 错误仍然走 stderr、退出码不变，所以失败不会被吞掉。</p>
+     * <p>两者是同一类东西："这次执行怎么样了"——{@code N rows selected.}、{@code 1 row affected.}、
+     * {@code ORA-…} 都是。关掉之后它们既不上屏，也不进 {@code --logfile}/{@code --ref} 的 log；
+     * 错误计数与退出码**不受影响**（关它只是不说，不会把失败变成通过）。</p>
      */
-    private boolean machineReadable;
+    private boolean feedback = true;
+
+    /**
+     * {@code _SET TERMOUT}：结果集（数据行/表格）是否输出（默认 on）。
+     *
+     * <p>{@code OFF} 时**什么都不写**：不上屏，也不进 {@code --logfile}/{@code --ref} 的 log 与
+     * {@code _SPOOL}——"这批结果不要"，用于结果不稳定、不适合参与比对的场景。比 SQL*Plus 的 TERMOUT
+     * 更彻底（那边只是不显示），这是刻意的。</p>
+     */
+    private boolean termOut = true;
 
     public ScriptOutput(PrintWriter out, PrintWriter err) {
         this(out, err, false);
@@ -84,7 +112,7 @@ public final class ScriptOutput implements AutoCloseable {
         this.silent = silent;
     }
 
-    /** 设置结果集的输出格式（{@code --format}/{@code --no-header}/{@code --null}/{@code --max-col-width}）。 */
+    /** 设置结果集的输出格式（{@code _SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH}）。 */
     public void setRenderOptions(RenderOptions renderOptions) {
         this.renderOptions = renderOptions == null ? RenderOptions.defaults() : renderOptions;
     }
@@ -94,60 +122,107 @@ public final class ScriptOutput implements AutoCloseable {
         return renderOptions;
     }
 
-    /** {@code --timing}：语句耗时是否打到 stderr。 */
-    public void setTiming(boolean timing) {
-        this.timing = timing;
+    /** {@code _SET OUTFORMAT}：换格式（CSV 同时是机器可读模式，见 {@link #isMachineReadable()}）。 */
+    public void setOutputFormat(RenderOptions.Format format) {
+        this.renderOptions = renderOptions.withFormat(format);
     }
 
-    public boolean isTiming() {
-        return timing;
+    /** {@code _SET HEADER}：表头开关。 */
+    public void setHeader(boolean header) {
+        this.renderOptions = renderOptions.withHeader(header);
+    }
+
+    /** {@code _SET COLWIDTH}：单元格宽度上限（{@code <= 0} = 不截断）。 */
+    public void setColWidth(int colWidth) {
+        this.renderOptions = renderOptions.withColWidth(colWidth);
+    }
+
+    /** {@code _SET LINEWIDTH}：整行宽度上限（{@code <= 0} = 不换行）。 */
+    public void setLineWidth(int lineWidth) {
+        this.renderOptions = renderOptions.withLineWidth(lineWidth);
     }
 
     /**
-     * 机器可读模式：stdout 只放可解析的数据（{@code --format csv} 自动开启）。
+     * 机器可读模式：stdout 只放可解析的数据。
      *
-     * <p>状态行会被丢弃；错误与退出码不受影响（错误本来就在 stderr）。</p>
+     * <p>它**就是** {@code _SET OUTFORMAT CSV}（不再是单独的开关）：CSV 是导出格式，状态行会让
+     * 输出无法被 CSV 解析，因此这种模式下状态行一律让路；错误与退出码不受影响。</p>
      */
-    public void setMachineReadable(boolean machineReadable) {
-        this.machineReadable = machineReadable;
-    }
-
     public boolean isMachineReadable() {
-        return machineReadable;
+        return renderOptions.format() == RenderOptions.Format.CSV;
     }
 
     /**
      * 诊断行：只走 **stderr**，不进 spool/tee（它不是数据，不能让 golden 因耗时抖动而红）。
      *
-     * <p>目前用于 {@code --timing}；与 {@link #printError} 的区别只是语义（这不是错误），
-     * 两者都写同一个流。</p>
+     * <p>目前用于 {@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间；与
+     * {@link #printError} 的区别只是语义（这不是错误），两者都写同一个流。</p>
      */
     public void printDiagnostic(String line) {
-        if (line == null) {
+        if (line == null || silent) {
             return;
         }
         writeLine(err, line);
     }
 
-    /** 是否处于 {@code --silent}（只输出数据）。 */
+    /** 是否处于 {@code --silent}（终端上什么都不打印，只有退出码）。 */
     public boolean isSilent() {
         return silent;
     }
 
-    /** 数据行：stdout + spool。 */
-    public void printData(String line) {
-        if (line == null) {
+    /** {@code _SET ECHO}：输入回显开关（见字段注释）。 */
+    public void setEcho(boolean echo) {
+        this.echo = echo;
+    }
+
+    /** {@code _SET FEEDBACK}：状态行与错误消息开关。 */
+    public void setFeedback(boolean feedback) {
+        this.feedback = feedback;
+    }
+
+    /** {@code _SET TERMOUT}：结果集输出开关（连 logfile/spool 一起关）。 */
+    public void setTermOut(boolean termOut) {
+        this.termOut = termOut;
+    }
+
+    /**
+     * 输入回显：把一条 SQL/命令的**原文**写进 {@code --logfile}（{@code --reference} 的 log 同一份）。
+     *
+     * <p>按 SQL*Plus 的 ECHO 口径：它只说明"这次运行跑了什么"，属于**日志**内容，不是运行结果，
+     * 因此<b>不进 stdout、也不进 {@code _SPOOL}</b>——stdout 仍然只有数据与状态行，控制台与
+     * {@code --execute} 的输出因此仍然逐字节一致。</p>
+     */
+    public void printInput(String text) {
+        if (text == null || text.isEmpty() || silent || !echo) {
             return;
         }
         synchronized (writeLock) {
-            writeLine(out, line);
+            writeTee(text);
+        }
+    }
+
+    /**
+     * 数据行：stdout + spool（{@code --silent} 只关终端；{@code _SET TERMOUT OFF} 什么都不写）。
+     *
+     * <p>{@code TERMOUT OFF} 是"这一批结果**不要**"：既不显示，也不进 {@code --logfile}/{@code --ref}
+     * 与 {@code _SPOOL}。用途是结果不稳定、不适合参与比对时，让日志只留语句原文与摘要（见 §7.5）。</p>
+     */
+    public void printData(String line) {
+        if (line == null || !termOut) {
+            return;
+        }
+        synchronized (writeLock) {
+            if (!silent) {
+                writeLine(out, line);
+            }
             writeSpool(line);
             writeTee(line);
         }
     }
 
     /**
-     * 状态行：stdout + spool（{@code --silent} 与机器可读模式不打印）。
+     * 状态行：stdout + spool（机器可读模式不打印也不落盘；{@code --silent} 只关 stdout；
+     * {@code _SET FEEDBACK OFF} 时整条不要）。
      *
      * <p>{@code --format csv} 会打开机器可读模式：状态行（{@code 2 rows selected.}、
      * {@code Assert successful.}、{@code Compare failed.}…）不再进 stdout，否则导出文件无法被
@@ -156,11 +231,13 @@ public final class ScriptOutput implements AutoCloseable {
      * @param line 可为 null（表示"本命令无输出"，见 {@code CommandOutcome.Status}）
      */
     public void printStatus(String line) {
-        if (line == null || silent || machineReadable) {
+        if (line == null || isMachineReadable() || !feedback) {
             return;
         }
         synchronized (writeLock) {
-            writeLine(out, line);
+            if (!silent) {
+                writeLine(out, line);
+            }
             writeSpool(line);
             writeTee(line);
         }
@@ -182,9 +259,14 @@ public final class ScriptOutput implements AutoCloseable {
         }
     }
 
-    /** 错误行：只走 stderr（见类注释：不写 spool）。 */
+    /**
+     * 错误行：只走 stderr（见类注释：不写 spool）。
+     *
+     * <p>它属于 {@code _SET FEEDBACK} 管的那一类：关掉之后**摘要与错误都不打印**
+     * （错误计数与退出码不受影响——不说，不等于没发生）。{@code --silent} 时同样不打印。</p>
+     */
     public void printError(String message) {
-        if (message == null) {
+        if (message == null || silent || !feedback) {
             return;
         }
         writeLine(err, message);

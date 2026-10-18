@@ -22,7 +22,7 @@ import java.util.Map;
  * <ul>
  *   <li>{@code caseSensitive=false}：默认忽略大小写</li>
  *   <li>{@code ignoreHeadTailBlank=true}：默认剥离首尾空白后比较</li>
- *   <li>{@code mask=false}、{@code ignoreBlank=false}、{@code output=[console]}、{@code algorithm=auto}</li>
+ *   <li>{@code mask=false}、{@code ignoreBlank=false}、{@code output=[console]}</li>
  * </ul>
  *
  * <h2>字符集</h2>
@@ -38,19 +38,11 @@ public final class CompareOptions {
     public static final String OUTPUT_DIFF_FILE = "diffFile";
     public static final String OUTPUT_HTML_FILE = "htmlFile";
 
-    /** 算法名。 */
-    public static final String ALGORITHM_AUTO = "auto";
-    public static final String ALGORITHM_LCS = "lcs";
-    public static final String ALGORITHM_MYERS = "myers";
-    public static final String ALGORITHM_DIFFLIB = "difflib";
-
     private boolean caseSensitive;
     private boolean mask;
     private boolean ignoreBlank;
     private boolean ignoreHeadTailBlank = true;
     private List<String> output = new ArrayList<>(List.of(OUTPUT_CONSOLE));
-    /** 默认 auto，由 {@code LineDiffer.parseAlgorithm} 解析为 MYERS。 */
-    private String algorithm = ALGORITHM_AUTO;
     private String unsupportedEncodingRequested;
 
     public boolean caseSensitive() {
@@ -97,14 +89,6 @@ public final class CompareOptions {
         this.output = new ArrayList<>(values);
     }
 
-    public String algorithm() {
-        return algorithm;
-    }
-
-    public void setAlgorithm(String value) {
-        this.algorithm = value.toLowerCase(Locale.ROOT);
-    }
-
     /** 请求过但不受支持的非 UTF-8 编码（null 表示没请求过）。 */
     public String unsupportedEncodingRequested() {
         return unsupportedEncodingRequested;
@@ -117,7 +101,6 @@ public final class CompareOptions {
         this.ignoreBlank = false;
         this.ignoreHeadTailBlank = true;
         this.output = new ArrayList<>(List.of(OUTPUT_CONSOLE));
-        this.algorithm = ALGORITHM_AUTO;
         this.unsupportedEncodingRequested = null;
     }
 
@@ -137,9 +120,6 @@ public final class CompareOptions {
         if ((value = ir.get("trim")) != null) {
             // IR trim=true ⇒ 剥离首尾空白后比较（SET TRIM）；false ⇒ 不剥离（SET NOTRIM）
             this.ignoreHeadTailBlank = Boolean.parseBoolean(String.valueOf(value));
-        }
-        if ((value = ir.get("algorithm")) != null) {
-            setAlgorithm(String.valueOf(value));
         }
         if ((value = ir.get("workEncoding")) != null) {
             recordEncoding(String.valueOf(value));
@@ -176,7 +156,6 @@ public final class CompareOptions {
         copy.ignoreBlank = this.ignoreBlank;
         copy.ignoreHeadTailBlank = this.ignoreHeadTailBlank;
         copy.output = new ArrayList<>(this.output);
-        copy.algorithm = this.algorithm;
         copy.unsupportedEncodingRequested = this.unsupportedEncodingRequested;
         return copy;
     }

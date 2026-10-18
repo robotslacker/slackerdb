@@ -7,6 +7,7 @@ import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.compare.CompareReporter;
 import org.slackerdb.dbcli.job.ProcessTree;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
+import org.slackerdb.dbcli.sql.RenderOptions;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 
 import java.io.BufferedReader;
@@ -16,6 +17,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,10 +44,10 @@ import java.util.regex.Pattern;
  * 分流看**首词**与**"是不是还没写完"**（{@link SqlAnalyzer.Result#incompleteInput()}：报错是否都落在
  * 输入末尾），见 {@link #handleUnparsable}：</p>
  * <ul>
- *   <li><b>{@code _} 开头、还没写完</b>（{@code _echo t} 缺 {@code echo off}、光秃秃的 {@code _use}）→
+ *   <li><b>{@code _} 开头、还没写完</b>（{@code _echo t} 缺 {@code echo off}、光秃秃的 {@code _help}）→
  *       继续读下一行（控制台给续行提示 {@code "   > "}）；脚本读到 EOF 还没写完 →
  *       一条 {@code Incomplete command [...]}（stderr、退出码 1），**不送库**；</li>
- *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _load map x}、{@code _use XXX}）→
+ *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _load map x}、{@code _use sql}）→
  *       {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
  *   <li><b>其余一切</b>（真正的 SQL：{@code selec 1}、{@code select * frm t}）→ 把**原始文本**原样交给
  *       执行层：成功则照常输出，失败就打印**数据库返回的错误原文**（该多行就多行），未连接时就是
@@ -267,6 +270,17 @@ public final class ScriptRunner {
      *         {@code false} 表示"还没写完"，调用方应继续累积或尝试更长的前缀
      */
     boolean executeStatement(String rawCandidate) {
+        long startedAt = System.nanoTime();
+        boolean handled = handleStatement(rawCandidate);
+        if (handled) {
+            // `_SET TIMING` / `_SET TIME`：这条语句跑完之后补一行（打到 stderr，见 reportStatementEnd）
+            reportStatementEnd(startedAt);
+        }
+        return handled;
+    }
+
+    /** {@link #executeStatement} 的本体：判定 + 分派，返回"这条候选是否已定性"。 */
+    private boolean handleStatement(String rawCandidate) {
         // 作业被请求停止（_JOB ABORT/SHUTDOWN/管理器关闭）时，下一条语句不再执行：让作业线程尽快收尾
         checkStopRequested();
         String resolved;
@@ -283,6 +297,10 @@ public final class ScriptRunner {
             return false;
         }
         Map<String, Object> ir = result.parsedObject();
+        if (!turnsEchoOff(ir)) {
+            // `_SET ECHO OFF` 这一行自己不回显：这样"关掉 echo 之后日志里只剩结果"从那一行起就是真的
+            echoInput(rawCandidate);
+        }
         if (ir != null && result.errorCode() == 0) {
             execute(ir);
             return true;
@@ -322,10 +340,10 @@ public final class ScriptRunner {
      *   <li>{@code _connect …}：命令名认得出来、但取值不成句 → 沿用
      *       {@code Invalid connection string [...]}（见 {@link SqlExecutor#invalidConnectionStringMessage}）；</li>
      *   <li>其余以 {@code _} 开头、**还没写完**的（{@code _echo t} 缺 {@code echo off}、光秃秃的
-     *       {@code _use}）→ 返回 {@code false}：继续读下一行（控制台给续行提示）；
+     *       {@code _help}）→ 返回 {@code false}：继续读下一行（控制台给续行提示）；
      *       脚本读到 EOF 还没写完 → {@link #finishPending} 报一条 {@code Incomplete command [...]}；</li>
      *   <li>其余以 {@code _} 开头、**写错了/不认识**的（{@code _bogus}、{@code _load map x}、
-     *       {@code _use XXX}）→ {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
+     *       {@code _use sql}）→ {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
      *   <li>其它一切（真正的 SQL）→ 把**原始文本**原样交给执行层，成功照常输出、失败打印数据库的错误。</li>
      * </ol>
      *
@@ -358,6 +376,13 @@ public final class ScriptRunner {
      * {@code Incomplete command [...]}（不打印任何解析器文案）；SQL 仍然送库。</p>
      */
     void finishPending(String raw) {
+        long startedAt = System.nanoTime();
+        handlePending(raw);
+        reportStatementEnd(startedAt);
+    }
+
+    /** {@link #finishPending} 的本体。 */
+    private void handlePending(String raw) {
         String resolved;
         try {
             resolved = context.variables().resolve(raw);
@@ -365,6 +390,7 @@ public final class ScriptRunner {
             reportError(variableError.getMessage());
             return;
         }
+        echoInput(raw);
         String firstWord = firstWord(resolved);
         if (firstWord != null && "_connect".equalsIgnoreCase(firstWord)) {
             reportError(SqlExecutor.invalidConnectionStringMessage(connectStringOf(resolved)));
@@ -391,6 +417,46 @@ public final class ScriptRunner {
     }
 
     /**
+     * 这条语句是不是 {@code _SET ECHO OFF}（或 {@code _SET ECHO} 之类的变体）。
+     *
+     * <p>用途：它自己**不**回显——否则"关掉 echo 之后日志里只剩结果"永远差这一行。</p>
+     */
+    private static boolean turnsEchoOff(Map<String, Object> ir) {
+        if (ir == null || !"SET".equalsIgnoreCase(String.valueOf(ir.get("name")))) {
+            return false;
+        }
+        Object option = ir.get("optionName");
+        Object value = ir.get("optionValue");
+        return option != null && "echo".equalsIgnoreCase(String.valueOf(option))
+                && value != null && "off".equalsIgnoreCase(String.valueOf(value).strip());
+    }
+
+    /**
+     * {@code _SET ECHO}（默认 on）：把这条 SQL/命令的**原文**写进日志（{@code --logfile}/{@code --ref}）。
+     *
+     * <p>目标是**可复现、可回看的运行记录**：日志里既有"跑了什么"也有"出来什么"，所以
+     * {@code _connect} 与 {@code _ssh} 同样回显（连到哪台机器、用什么参数，必须能在日志里看到；
+     * 这里不考虑口令泄漏——想藏就别写进脚本）。</p>
+     *
+     * <p>只在**脚本会话**里回显（{@code --execute}/{@code --profile}/{@code _START}/作业脚本）；
+     * 控制台里敲的那一行终端已经显示过，再回显只是重复——SQL*Plus 的 ECHO 也只作用于脚本。</p>
+     *
+     * <p>唯一的例外是 {@code _ECHO} 文本块：它的正文本身就是数据，回显等于把同一批数据打两遍。</p>
+     */
+    private void echoInput(String raw) {
+        if (raw == null || raw.isBlank() || !context.isScriptSession()) {
+            return;
+        }
+        String first = firstWord(raw);
+        if (first != null && "_echo".equalsIgnoreCase(first)) {
+            return;
+        }
+        // 一行多条语句时，第二条候选会带着分隔符后面的空格（`select 1; select 2;` → ` select 2;`）：
+        // 回显按使用者写的语句回显，不要那道分隔用的空白
+        context.output().printInput(raw.strip());
+    }
+
+    /**
      * 按 IR 的 {@code name} 分派（SQL 语句 → 执行层；命令 → 本引擎或既有分派器）。
      */
     private void execute(Map<String, Object> ir) {
@@ -409,7 +475,6 @@ public final class ScriptRunner {
                 case "WHENEVER" -> runWhenever(ir);
                 case "SLEEP" -> runSleep(ir);
                 case "HOST" -> runHost(ir);
-                case "USE" -> runUse(ir);
                 case "HELP" -> runHelp(ir);
                 case "EXIT", "QUIT" -> runExit(ir);
                 default -> reportError("Unknown command [" + name + "]. Run _HELP for the command list.");
@@ -444,7 +509,7 @@ public final class ScriptRunner {
         context.setLastResult(model);
         if (model.errorCode() != 0) {
             reportError(context.sqlExecutor().lastError());
-            reportTiming(elapsedNanos);
+            reportSqlTiming(elapsedNanos);
             return;
         }
         if (!model.headers().isEmpty()) {
@@ -453,21 +518,42 @@ public final class ScriptRunner {
         if (context.feedbackOn()) {
             context.output().printStatus(model.status());
         }
-        reportTiming(elapsedNanos);
+        reportSqlTiming(elapsedNanos);
+    }
+
+    // ------------------------------------------------------------ 时机与耗时（诊断）
+
+    /** {@code Current time:} 的固定格式（毫秒三位，本地时区）。 */
+    private static final DateTimeFormatter CURRENT_TIME_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT);
+
+    /**
+     * 一条语句跑完之后补的诊断行：{@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间。
+     *
+     * <p><b>为什么走 stderr</b>：stdout 是数据通道（要进 log 与 golden 比对），而耗时/时间每次运行都不同，
+     * 进 stdout 就会让同一份数据"每次都不同"。因此它们跟错误、诊断同一个流：
+     * 屏幕上看得见，日志与 golden 不受影响；{@code --silent} 时同样静默。</p>
+     */
+    private void reportStatementEnd(long startedAt) {
+        reportSqlTiming(System.nanoTime() - startedAt);
+        if (context.timeOn()) {
+            context.output().printDiagnostic("Current time: "
+                    + LocalDateTime.now().format(CURRENT_TIME_FORMAT));
+        }
     }
 
     /**
-     * {@code --timing}：这条语句的耗时打到 **stderr**。
-     *
-     * <p>为什么是 stderr：stdout 是数据通道（要进 log 与 golden 比对），一行耗时就会让同一份数据每次运行都"不同"。
-     * 因此它跟错误、诊断走同一个流，`--silent` 也不影响它（它本来就不在 stdout 上）。</p>
+     * {@code _SET TIMING ON}：这条语句的耗时，格式 {@code 3 minutes 25 seconds 222 ms elapsed.}
+     * （三段总是都给，便于 grep 与逐字节比对）。
      */
-    private void reportTiming(long elapsedNanos) {
-        if (!context.output().isTiming()) {
+    private void reportSqlTiming(long elapsedNanos) {
+        if (!context.timingOn()) {
             return;
         }
-        context.output().printDiagnostic(String.format(Locale.ROOT, "Time: %.3f ms",
-                elapsedNanos / 1_000_000.0));
+        long totalMillis = elapsedNanos / 1_000_000L;
+        context.output().printDiagnostic(String.format(Locale.ROOT,
+                "%d minutes %d seconds %d ms elapsed.",
+                totalMillis / 60_000L, (totalMillis / 1000L) % 60L, totalMillis % 1000L));
     }
 
     // ------------------------------------------------------------------ 既有分派器
@@ -554,6 +640,7 @@ public final class ScriptRunner {
             return;
         }
         context.setOption(optionName, value);
+        applyPrintOptions(optionName);
         if ("autocommit".equals(optionName.toLowerCase(Locale.ROOT))) {
             try {
                 context.sqlExecutor().setAutoCommit("on".equalsIgnoreCase(value));
@@ -564,10 +651,33 @@ public final class ScriptRunner {
     }
 
     /**
+     * 把"怎么打印"的开关同步到输出层：{@code ECHO}（输入回显）、{@code FEEDBACK}（摘要与错误）、
+     * {@code TERMOUT}（结果集输出）、{@code HEADER}（表头）、{@code OUTFORMAT}（格式）、
+     * {@code LINEWIDTH}/{@code COLWIDTH}（换行与截断）。
+     *
+     * <p>选项表是唯一事实来源（{@link ScriptContext}），输出层只拿到生效值——与
+     * {@code _SET AUTOCOMMIT} 落到执行层是同一个做法。</p>
+     */
+    private void applyPrintOptions(String optionName) {
+        switch (optionName.toLowerCase(Locale.ROOT)) {
+            case "echo" -> context.output().setEcho(context.echoOn());
+            case "feedback" -> context.output().setFeedback(context.feedbackOn());
+            case "termout" -> context.output().setTermOut(context.termOutOn());
+            case "header" -> context.output().setHeader(context.headerOn());
+            case "outformat" -> context.output()
+                    .setOutputFormat(RenderOptions.parseFormat(context.option("outformat")));
+            case "linewidth" -> context.output().setLineWidth(context.lineWidth());
+            case "colwidth" -> context.output().setColWidth(context.colWidth());
+            default -> {
+                // 其它选项与打印无关
+            }
+        }
+    }
+
+    /**
      * {@code _SET <枚举选项> <取值>}：取值必须在白名单里，否则可读错误（不静默忽略）。
      *
-     * <p>目前只有一个：{@code REFMISSING PENDING|FAIL}——缺 ref 时是"待录制（退出 0）"
-     * 还是"当作失败（退出 1）"。默认 PENDING；CI 用 {@code FAIL} 收紧，避免忘了提交 ref 的假绿。</p>
+     * <p>目前唯一的枚举选项是 {@code OUTFORMAT TABLE|VERTICAL|CSV}（结果格式）。</p>
      */
     private void setChoiceOption(String optionName, String value) {
         String name = optionName.toLowerCase(Locale.ROOT);
@@ -575,6 +685,7 @@ public final class ScriptRunner {
         String normalized = value.toLowerCase(Locale.ROOT);
         if (choices.contains(normalized)) {
             context.setOption(optionName, normalized);
+            applyPrintOptions(optionName);
             return;
         }
         reportError("Set option [" + name + "] requires " + joinChoices(choices)
@@ -615,6 +726,7 @@ public final class ScriptRunner {
         switch (name) {
             case "maxrows" -> context.sqlExecutor().setMaxRows(number);
             case "timeout" -> context.sqlExecutor().setQueryTimeout(number);
+            case "linewidth", "colwidth" -> applyPrintOptions(optionName);
             default -> reportError("Unknown set option [" + optionName + "].");
         }
     }
@@ -894,12 +1006,7 @@ public final class ScriptRunner {
         return lines;
     }
 
-    // ------------------------------------------------------------------ USE / HELP
-
-    private void runUse(Map<String, Object> ir) {
-        String nameSpace = ir.get("nameSpace") == null ? "SQL" : String.valueOf(ir.get("nameSpace"));
-        context.output().printStatus("Namespace [" + nameSpace + "] selected.");
-    }
+    // ------------------------------------------------------------------------ HELP
 
     private void runHelp(Map<String, Object> ir) {
         String topic = ir.get("topic") == null ? "" : String.valueOf(ir.get("topic")).strip();
@@ -1011,7 +1118,7 @@ public final class ScriptRunner {
             "                               several statements may share one line: 'select 1; select 2;'",
             "  _ASSERT <l> <op> <r> [, n]   evaluate an assertion against the last SQL result",
             "  _COMPARE <work> <ref>        compare two files (see _HELP COMPARE)",
-            "  _CONNECT <host>[:port][/service][?...]   open a connection",
+            "  _CONNECT <host>:<port>/<service>[?k=v]   open a connection (no defaults, no user/password)",
             "  _DISCONNECT                  close the current connection",
             "  _ECHO ... echo off           echo the following lines as data",
             "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
@@ -1020,14 +1127,24 @@ public final class ScriptRunner {
             "  _JOB ...                     concurrent jobs (see _HELP JOB)",
             "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
             "  _SET @name <value>           set a script variable",
-            "  _SET FEEDBACK ON|OFF         print (or not) the 'N rows selected.' status line",
+            "  _SET ECHO ON|OFF             echo each statement/command as it runs (default ON)",
+            "  _SET FEEDBACK ON|OFF         print status lines and errors, e.g. 'N rows selected.' (default ON)",
+            "  _SET TERMOUT ON|OFF          print result output, also to the log file (default ON)",
+            "  _SET TIMING ON|OFF           print '<m> minutes <s> seconds <ms> ms elapsed.' after each",
+            "                             statement (default OFF; stderr)",
+            "  _SET TIME ON|OFF             print 'Current time: yyyy-MM-dd HH:mm:ss.SSS' after each",
+            "                             statement (default OFF; stderr)",
+            "  _SET OUTFORMAT table|vertical|csv   result format (default table)",
+            "  _SET HEADER ON|OFF           print the header row (default ON)",
+            "  _SET LINEWIDTH <n>           max display columns per line, longer lines wrap (default 200)",
+            "  _SET COLWIDTH <n>            max display columns per cell, longer cells end with ...",
+            "                             (default 40; LINEWIDTH/COLWIDTH do not apply to csv)",
             "  _SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
             "  _SET MAXROWS|TIMEOUT <n>     result-size cap / statement timeout (0 = none)",
             "  _SLEEP <seconds>             sleep",
             "  _SPOOL <file> | _SPOOL       start a tee to <file> / stop it (also: _SPOOL OFF)",
             "  _SSH ...                     remote SSH/SFTP (see _HELP SSH)",
             "  _START <script> [args...]    run a child script; args are ${ARGV1}, ${ARGV2}…",
-            "  _USE SQL                     select the namespace (only SQL exists)",
             "  _WHENEVER ERROR CONTINUE|EXIT <n>",
             "Variables: ${name}; sources = _SET @name, --var, ${ARGVn}, environment;",
             "  an undefined name falls back to the same-named environment variable, else it is",
@@ -1049,9 +1166,10 @@ public final class ScriptRunner {
                 "_COMPARE SET|RESET|SKIPLINE|NOSKIPLINE|MASKLINE|NOMASKLINE ...",
                 "  a difference is reported as 'Compare failed.' and makes the script exit code 1."));
         topics.put("CONNECT", List.of(
-                "_CONNECT <host>[:<port>][/<service>][?k=v&k2=v2]",
-                "_CONNECT <user>@<host>[:<port>][/<service>]",
-                "_CONNECT <user>/<password>@<host>[:<port>][/<service>]",
+                "_CONNECT <host>:<port>/<service>[?k=v&k2=v2]",
+                "  every part is required: there are no default ports or default services, and the",
+                "  client does not accept a user name or a password; only connect parameters (k=v)",
+                "  are passed through.",
                 "  other forms are reported as 'Invalid connection string [...]'."));
         topics.put("ECHO", List.of(
                 "_ECHO <title>",
@@ -1089,7 +1207,22 @@ public final class ScriptRunner {
         topics.put("SET", List.of(
                 "_SET                         print the option table",
                 "_SET @name <value>           set a script variable (${name})",
-                "_SET FEEDBACK ON|OFF         print the SQL status line",
+                "_SET ECHO ON|OFF             write the executed statements to the log file (default ON;",
+                "                             script sessions only)",
+                "_SET FEEDBACK ON|OFF         print summaries and errors, e.g. 'N rows selected.'",
+                "                             (default ON; the exit code still reflects them)",
+                "_SET TERMOUT ON|OFF          display result sets (default ON; the log file and _SPOOL",
+                "                             still receive them when OFF)",
+                "_SET TIMING ON|OFF           per-statement elapsed time on stderr",
+                "                             ('3 minutes 25 seconds 222 ms elapsed.'; default OFF)",
+                "_SET TIME ON|OFF             current system time after each statement on stderr",
+                "                             ('Current time: 2022-01-01 03:33:33.000'; default OFF)",
+                "_SET OUTFORMAT table|vertical|csv   result format (default table)",
+                "_SET HEADER ON|OFF           print the header row (default ON)",
+                "_SET LINEWIDTH <n>           max display columns per line; longer lines wrap",
+                "                             (default 200; does not apply to csv)",
+                "_SET COLWIDTH <n>            max display columns per cell; longer cells end with '...'",
+                "                             (default 40; does not apply to csv)",
                 "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
                 "_SET MAXROWS <n>             cap rows per query (0 = no cap); a capped result says"
                         + " '(truncated at max-rows n)'",

@@ -34,18 +34,29 @@ import java.util.Map;
 public final class ScriptContext implements AutoCloseable {
 
     /** 选项表的固定打印顺序（{@code _SET} 无参时用）。 */
-    private static final List<String> OPTION_ORDER =
-            List.of("feedback", "autocommit", "maxrows", "timeout", "refmissing");
+    private static final List<String> OPTION_ORDER = List.of(
+            "echo", "feedback", "termout", "timing", "time",
+            "outformat", "header", "linewidth", "colwidth",
+            "autocommit", "maxrows", "timeout");
 
     /** 选项默认值（{@code _SET} 表的 "Default value" 列）。 */
-    private static final Map<String, String> OPTION_DEFAULTS = Map.of(
-            "feedback", "on",
-            "autocommit", "on",
+    private static final Map<String, String> OPTION_DEFAULTS = Map.ofEntries(
+            // 输入回显 / 摘要与错误 / 结果输出：默认全开，开箱行为与引入这三项之前一致（都由运行输出）
+            Map.entry("echo", "on"),
+            Map.entry("feedback", "on"),
+            Map.entry("termout", "on"),
+            // 每条语句后的耗时 / 系统时间：默认关（它们每次都不同，平时不该进屏幕）
+            Map.entry("timing", "off"),
+            Map.entry("time", "off"),
+            // 结果怎么打印：表格、带表头、单格 40 列、整行 200 列
+            Map.entry("outformat", "table"),
+            Map.entry("header", "on"),
+            Map.entry("linewidth", "200"),
+            Map.entry("colwidth", "40"),
+            Map.entry("autocommit", "on"),
             // 0 = 不限：默认行为必须与引入这些选项之前完全一致
-            "maxrows", "0",
-            "timeout", "0",
-            // 缺 ref 默认仍是"待录制"：第一次运行不该红；CI 用 _SET REFMISSING FAIL 收紧
-            "refmissing", "pending");
+            Map.entry("maxrows", "0"),
+            Map.entry("timeout", "0"));
 
     /** 选项取值类型：布尔（ON/OFF）、非负整数，还是枚举取值。 */
     public enum OptionKind {
@@ -55,12 +66,19 @@ public final class ScriptContext implements AutoCloseable {
     }
 
     /** 每个已知选项的取值类型（{@code _SET} 据此选校验分支，见 {@code ScriptRunner.runSet}）。 */
-    private static final Map<String, OptionKind> OPTION_KINDS = Map.of(
-            "feedback", OptionKind.BOOLEAN,
-            "autocommit", OptionKind.BOOLEAN,
-            "maxrows", OptionKind.INTEGER,
-            "timeout", OptionKind.INTEGER,
-            "refmissing", OptionKind.CHOICE);
+    private static final Map<String, OptionKind> OPTION_KINDS = Map.ofEntries(
+            Map.entry("echo", OptionKind.BOOLEAN),
+            Map.entry("feedback", OptionKind.BOOLEAN),
+            Map.entry("termout", OptionKind.BOOLEAN),
+            Map.entry("timing", OptionKind.BOOLEAN),
+            Map.entry("time", OptionKind.BOOLEAN),
+            Map.entry("outformat", OptionKind.CHOICE),
+            Map.entry("header", OptionKind.BOOLEAN),
+            Map.entry("linewidth", OptionKind.INTEGER),
+            Map.entry("colwidth", OptionKind.INTEGER),
+            Map.entry("autocommit", OptionKind.BOOLEAN),
+            Map.entry("maxrows", OptionKind.INTEGER),
+            Map.entry("timeout", OptionKind.INTEGER));
 
     /**
      * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
@@ -272,24 +290,68 @@ public final class ScriptContext implements AutoCloseable {
     public List<String> optionChoices(String name) {
         String key = name == null ? "" : name.toLowerCase(Locale.ROOT);
         return switch (key) {
-            // 缺 ref 时：pending = 待录制（默认，退出 0）；fail = 当作失败（退出 1）
-            case "refmissing" -> List.of("pending", "fail");
+            // 结果格式：表格 / 竖排 / CSV
+            case "outformat" -> List.of("table", "vertical", "csv");
             default -> List.of();
         };
-    }
-
-    /** {@code _SET REFMISSING FAIL} 时，缺 ref 是否按失败处理（CI 收紧用）。 */
-    public boolean refMissingFails() {
-        return "fail".equals(option("refmissing"));
     }
 
     public void setOption(String name, String value) {
         options.put(name.toLowerCase(Locale.ROOT), value.toLowerCase(Locale.ROOT));
     }
 
-    /** {@code _SET FEEDBACK}：关闭时不打印 SQL 状态行（§4.3）。 */
+    /**
+     * {@code _SET FEEDBACK}：关闭时**状态行（摘要）与错误消息**都不打印（§4.3）。
+     *
+     * <p>两者是同一类"这次执行怎么样了"的信息；错误计数与退出码不受影响
+     * （不说 ≠ 没发生）。要连 CLI 自身消息与第三方日志一起关，用 {@code --silent}。</p>
+     */
     public boolean feedbackOn() {
         return !"off".equals(option("feedback"));
+    }
+
+    /** {@code _SET ECHO}：是否把脚本里执行的 SQL/命令原文写进日志（默认 on）。 */
+    public boolean echoOn() {
+        return !"off".equals(option("echo"));
+    }
+
+    /** {@code _SET TERMOUT}：是否输出结果集（关闭时连 logfile/spool 也不写——"这批结果不要"）。 */
+    public boolean termOutOn() {
+        return !"off".equals(option("termout"));
+    }
+
+    /** {@code _SET TIMING}（默认 off）：每条语句跑完后是否在 stderr 打一行耗时。 */
+    public boolean timingOn() {
+        return "on".equals(option("timing"));
+    }
+
+    /** {@code _SET TIME}（默认 off）：每条语句跑完后是否在 stderr 打一行当前系统时间。 */
+    public boolean timeOn() {
+        return "on".equals(option("time"));
+    }
+
+    /** {@code _SET HEADER}（默认 on）：是否打印表头。 */
+    public boolean headerOn() {
+        return !"off".equals(option("header"));
+    }
+
+    /** {@code _SET LINEWIDTH}（默认 200）：一行最多多少显示列，超出换行。 */
+    public int lineWidth() {
+        return integerOption("linewidth");
+    }
+
+    /** {@code _SET COLWIDTH}（默认 40）：单元格最多多少显示列，超出用 {@code ...} 截断。 */
+    public int colWidth() {
+        return integerOption("colwidth");
+    }
+
+    /** 读一个整数选项（解析失败按 0 处理；{@code _SET} 已经校验过取值）。 */
+    private int integerOption(String name) {
+        try {
+            return Integer.parseInt(option(name));
+        } catch (RuntimeException unparsable) {
+            return 0;
+        }
     }
 
     // ------------------------------------------------------------- 子脚本（_START）
@@ -342,6 +404,16 @@ public final class ScriptContext implements AutoCloseable {
 
     public void leaveScript() {
         frames.remove(frames.size() - 1);
+    }
+
+    /**
+     * 当前会话是不是**脚本会话**（{@code --execute}/{@code --profile}/{@code _START}/作业脚本）。
+     *
+     * <p>交互式控制台返回 {@code false}。用途只有一个：{@code _SET ECHO} 只回显脚本里执行的语句
+     * ——控制台里敲的那一行终端已经显示过了，再回显一遍只是重复（SQL*Plus 的 ECHO 同样只作用于脚本）。</p>
+     */
+    public boolean isScriptSession() {
+        return !frames.isEmpty() && frames.get(frames.size() - 1).located;
     }
 
     public int depth() {

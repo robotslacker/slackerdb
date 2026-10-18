@@ -49,7 +49,7 @@ class LineDifferLargeInputTest {
         List<String> target = lines("b", LINES);
 
         long startedAt = System.nanoTime();
-        DiffResult diff = LineDiffer.diff(reference, target, LineDiffer.Algorithm.MYERS);
+        DiffResult diff = LineDiffer.diff(reference, target);
         long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
 
         assertTrue(elapsedMillis < 20_000L, "大输入必须能在有限时间内算完，实际 " + elapsedMillis + " ms");
@@ -80,7 +80,7 @@ class LineDifferLargeInputTest {
         target.remove(15_000);                  // 删掉第 15 001 行
         target.add(17_000, "inserted-at-17000"); // 在第 17 000 行位置插入
 
-        DiffResult diff = LineDiffer.diff(reference, target, LineDiffer.Algorithm.MYERS);
+        DiffResult diff = LineDiffer.diff(reference, target);
 
         // 3 处变化 ⇒ 编辑脚本最多几行；绝不能退化成"整体替换"
         assertTrue(diff.differentCount() <= 8,

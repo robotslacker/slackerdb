@@ -35,7 +35,7 @@ public final class JLineLineSource implements LineSource {
         this.terminal = terminal;
         // 不显式给 History：LineReaderBuilder.build() 会挂一个内存 DefaultHistory（够用）。
         // BRACKETED_PASTE 显式打开：粘贴多行时 JLine 把整段作为一次输入返回（含换行），
-        // 控制台据此把"一次粘贴"当成一个输入单元，而不是逐行执行。
+        // 控制台按行喂进会话（语句仍只在 ';' / 顶格 '/' 处收尾），因此整段不会被当成"半行一条语句"。
         this.reader = LineReaderBuilder.builder()
                 .terminal(terminal)
                 .option(LineReader.Option.BRACKETED_PASTE, true)

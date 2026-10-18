@@ -150,21 +150,20 @@ class CliReferenceTest {
     }
 
     @Test
-    @DisplayName("参考文件不存在：**待录制**（退出 0、脚本照跑、写 log、给 copy 命令、不写产物）")
-    void missingReferenceIsPending() throws Exception {
+    @DisplayName("参考文件不存在：**报错**（退出 1、脚本照跑、log 照写、不写产物）")
+    void missingReferenceIsAnError() throws Exception {
         Path script = script();
         Path missing = tempDir.resolve("nope.ref");
 
         Result result = run("--execute", script.toString(), "--reference", missing.toString());
 
-        assertEquals(0, result.exitCode, "第一次运行（还没定稿）不能红: " + result.err);
+        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.err);
         assertEquals("alpha\nbeta\n", result.out, "脚本照常执行，stdout 不变");
-        assertTrue(result.err.contains("Reference pending [" + missing + "]."), result.err);
-        assertTrue(result.err.contains("copy ") || result.err.contains("cp "), result.err);
+        assertEquals("Reference file [" + missing + "] does not exist.", result.err.strip(), result.err);
         // --ref 隐含的 log：<脚本名去扩展名>.log，与脚本同目录
-        assertTrue(Files.exists(tempDir.resolve("case.log")), "应当写出这次运行的 log 供 review");
+        assertTrue(Files.exists(tempDir.resolve("case.log")), "应当写出这次运行的 log");
         assertEquals("alpha\nbeta\n", Files.readString(tempDir.resolve("case.log")), "log 与 stdout 同字节");
-        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "待录制时不写任何产物");
+        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "没比对就不写任何产物");
     }
 
     @Test

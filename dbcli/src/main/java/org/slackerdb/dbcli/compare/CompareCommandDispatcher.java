@@ -35,7 +35,6 @@ import java.util.Set;
  * <h2>错误文案（已冻结，测试逐字节断言）</h2>
  * <pre>
  *   ERROR: File &lt;f&gt; does not exist!            （先查 targetFile，再查 referenceFile）
- *   Unknown compare algorithm [&lt;大写的算法名&gt;]
  *   unknown compare option [&lt;key&gt;]              （小写 u；报错之后仍输出空结果，已处理的合法键仍然生效）
  *   Missed line number. Bad compare result. [&lt;row&gt;]
  * </pre>
@@ -58,16 +57,13 @@ import java.util.Set;
  */
 public final class CompareCommandDispatcher {
 
-    /** IR 里可能出现的选项键（8 个；其它键算"未知选项"）。 */
+    /** IR 里可能出现的选项键（7 个；其它键算"未知选项"）。 */
     private static final Set<String> OPTION_KEYS = Set.of(
-            "algorithm", "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
+            "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
 
     /** {@code _COMPARE SET} 打印的行序（固定顺序）。 */
     private static final List<String> OPTION_PRINT_ORDER = List.of(
-            "algorithm", "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
-
-    /** 合法算法名（大小写无关）；{@code compare} 分支先解析 AUTO 再分派。 */
-    private static final Set<String> ALGORITHMS = Set.of("auto", "lcs", "myers", "difflib");
+            "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
 
     /** 选项默认值（用于 {@code _COMPARE SET} 的 "Default value" 列）。 */
     private static final CompareOptions DEFAULTS = new CompareOptions();
@@ -222,7 +218,6 @@ public final class CompareCommandDispatcher {
      */
     private static Object optionValue(CompareOptions source, String key) {
         return switch (key) {
-            case "algorithm" -> source.algorithm();
             case "output" -> source.output();
             case "mask" -> source.mask();
             case "case" -> source.caseSensitive();
@@ -357,19 +352,6 @@ public final class CompareCommandDispatcher {
             outcomes.add(new CommandOutcome.Error(encodingError("refEncoding", requestedRefEncoding)));
             return;
         }
-        // 算法名：报错时用大写形式
-        if (!ALGORITHMS.contains(request.algorithm())) {
-            outcomes.add(new CommandOutcome.Error("Unknown compare algorithm ["
-                    + request.algorithm().toUpperCase(Locale.ROOT) + "]"));
-            return;
-        }
-        // AUTO 统一解析为 MYERS：MYERS 尊重 mask/case/trim，
-        // 在大小输入上都比 LCS 省内存；不设"超过阈值就换算法"的分支，避免同一份输入因行数不同而改变
-        // 比对结果。LCS/DIFFLIB 仍可用算法名显式指定。
-        if ("auto".equals(request.algorithm())) {
-            request.setAlgorithm(CompareOptions.ALGORITHM_MYERS);
-        }
-
         Path target = workingDirectory.resolve(targetName);
         Path reference = workingDirectory.resolve(referenceName);
         try {

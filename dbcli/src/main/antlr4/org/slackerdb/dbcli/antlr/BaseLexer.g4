@@ -26,9 +26,6 @@ EXIT                : '_EXIT';
 QUIT                : '_QUIT';
 SLEEP               : '_SLEEP' -> pushMode(SleepMode);
 
-// 切换应用模式
-USE                 : '_USE' -> pushMode(UseMode);
-
 // 回显随后的脚本
 ECHO                : '_ECHO' .*? (CRLF | EOF) ->pushMode(EchoMode);
 
@@ -134,12 +131,6 @@ SET_SPACE           : [ \t]+ -> channel (HIDDEN);
 SET_EXPRESSION      : (OBS_TEXT | UNRESERVED | SUBDELIMS | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' | '@' | '{' | '}' | '%')+;
 SET_SEMICOLON       : ';';
 SET_CRLF            : CRLF -> popMode;
-
-mode UseMode;
-USE_SQL             : 'SQL';
-USE_SPACE           : [ \t]+ -> channel (HIDDEN);
-USE_SEMICOLON       : ';';
-USE_CRLF            : CRLF -> popMode;
 
 mode SshMode;
 SSH_CONNECT         : 'CONNECT';

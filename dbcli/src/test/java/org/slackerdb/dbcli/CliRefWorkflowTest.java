@@ -22,10 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>四条纪律（就是本阶段的全部语义）：</p>
  * <ol>
  *   <li><b>给了 {@code --ref} 才进入一条龙</b>；不给就是普通客户端（不落 log、不比对）；</li>
- *   <li>ref 不存在（但目录在）→ <b>待录制</b>：写 log、给 review + copy 命令、退出 0；</li>
+ *   <li>ref 文件不存在 → <b>报错</b>（{@code Reference file [<path>] does not exist.}，退出 1）：
+ *       没有"待录制"这种默认放行的形态；录制 = 把一次运行的 log 复制成 ref；</li>
  *   <li>比对口径<b>固定严格</b>（大小写/空白/行序都不放宽），唯一的放宽手段是脚本里声明的
  *       {@code _COMPARE MASKLINE/SKIPLINE}；</li>
- *   <li>失败 → 退出 1、写 {@code .dif}、stderr 给"重录"提示；脚本自身失败时不录制。</li>
+ *   <li>内容不一致 → 退出 1、写 {@code .dif}、stderr 给"重录"提示；脚本自身失败时退出码沿用脚本的。</li>
  * </ol>
  */
 class CliRefWorkflowTest {
@@ -69,6 +70,16 @@ class CliRefWorkflowTest {
         return script.getParent().resolve(base + ".log");
     }
 
+    /** 录制 ref：不带 --ref 跑一次、把数据输出直接写成 ref（比"先跑一次再看提示复制"少一步）。 */
+    private void record(Path script, Path ref, String... extraArgs) {
+        java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(
+                "--execute", script.toString(), "--logfile", ref.toString()));
+        args.addAll(java.util.List.of(extraArgs));
+        Result recorded = run(args.toArray(String[]::new));
+        assertEquals(0, recorded.exitCode, "录制应当成功: " + recorded.err);
+        assertTrue(Files.exists(ref), "录制应当写出 ref: " + ref);
+    }
+
     private Path refFor(Path script) {
         String fileName = script.getFileName().toString();
         String base = fileName.substring(0, fileName.lastIndexOf('.'));
@@ -94,21 +105,18 @@ class CliRefWorkflowTest {
     // ---------------------------------------------------------------- 待录制
 
     @Test
-    @DisplayName("--ref 别名 + 隐含 log：首次待录制（退出 0、写 <脚本>.log、给 copy 命令）")
-    void missingRefIsPendingAndWritesTheRunLog() throws Exception {
+    @DisplayName("ref 文件不存在：直接报错（退出 1），log 仍写出来，ref 不会被创建")
+    void missingRefIsAnError() throws Exception {
         Path script = script("pending.sql", "_ECHO t", "alpha", "beta", "echo off");
         Path ref = refFor(script);
 
-        Result result = run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "V=unused");
+        Result result = run("--execute", script.toString(), "--ref", ref.toString());
 
-        assertEquals(0, result.exitCode, "待录制不能红: " + result.err);
+        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.err);
         assertEquals("alpha\nbeta\n", result.out, "脚本 stdout 不受影响");
-        assertTrue(result.err.contains("Reference pending [" + ref + "]."), result.err);
-        assertTrue(result.err.contains("Review [" + runLog(script) + "]"), result.err);
-        assertTrue(result.err.contains("copy \"") || result.err.contains("cp '"), result.err);
+        assertEquals("Reference file [" + ref + "] does not exist.", result.err.strip(), result.err);
         assertEquals("alpha\nbeta\n", Files.readString(runLog(script)), "log 与 stdout 同字节");
-        assertFalse(Files.exists(ref), "待录制不会自己创建 ref（review 是闸门）");
+        assertFalse(Files.exists(ref), "报错不会自己创建 ref");
     }
 
     @Test
@@ -116,8 +124,7 @@ class CliRefWorkflowTest {
     void recordedRefMatchesOnTheNextRun() throws Exception {
         Path script = script("match.sql", "_ECHO t", "alpha", "beta", "echo off");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString()).exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref);
 
         Result second = run("--execute", script.toString(), "--ref", ref.toString());
 
@@ -127,57 +134,30 @@ class CliRefWorkflowTest {
     }
 
     @Test
-    @DisplayName("脚本失败时不录制：退出码沿用脚本的，ref 不产生")
-    void failedRunIsNotRecorded() throws Exception {
+    @DisplayName("脚本失败 + ref 缺失：退出码沿用脚本的，仍报找不到 ref")
+    void failedRunStillReportsTheMissingRef() throws Exception {
         Path script = script("broken.sql", "_ASSERT 1 = 2, bad");
         Path ref = refFor(script);
 
         Result result = run("--execute", script.toString(), "--ref", ref.toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Reference not recorded: the script failed (exit code 1)."),
-                result.err);
-        assertFalse(Files.exists(ref), "失败运行的输出不能固化成 ref");
+        assertTrue(result.err.contains("Reference file [" + ref + "] does not exist."), result.err);
+        assertFalse(Files.exists(ref), "失败运行的输出不会变成 ref");
     }
 
-    // ---------------------------------------------------------------- 待录制硬化
+    // ---------------------------------------------------------------- 选项已删除
 
     @Test
-    @DisplayName("_SET REFMISSING FAIL：缺 ref 按失败处理（CI 收紧），log 仍写出来供 review")
-    void missingRefFailsWhenConfigured() throws Exception {
-        Path script = script("strict.sql", "_SET REFMISSING FAIL", "_ECHO t", "alpha", "echo off");
-        Path ref = refFor(script);
-
-        Result result = run("--execute", script.toString(), "--ref", ref.toString());
-
-        assertEquals(1, result.exitCode, "CI 模式下缺 ref 必须红: " + result.err);
-        assertTrue(result.err.contains("Reference missing [" + ref + "]"), result.err);
-        assertTrue(result.err.contains("REFMISSING FAIL"), result.err);
-        assertEquals("alpha\n", Files.readString(runLog(script)), "log 仍要写出来供 review");
-        assertFalse(Files.exists(ref), "失败时不会自己创建 ref");
-    }
-
-    @Test
-    @DisplayName("不写 _SET REFMISSING 就是 pending：缺 ref 仍然退出 0")
-    void missingRefStaysPendingByDefault() throws Exception {
-        Path script = script("lenient.sql", "_ECHO t", "alpha", "echo off");
-
-        Result result = run("--execute", script.toString(), "--ref", refFor(script).toString());
-
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.err.contains("Reference pending"), result.err);
-    }
-
-    @Test
-    @DisplayName("_SET REFMISSING 取值写错：可读错误、脚本继续、退出 1")
-    void refMissingValueIsValidated() throws Exception {
+    @DisplayName("_SET REFMISSING 已删除：按未知选项报错、脚本继续、退出 1")
+    void refMissingOptionIsGone() throws Exception {
         Path script = script("bad.sql", "_SET REFMISSING SOMETIMES", "_ECHO t", "after", "echo off");
 
         Result result = run("--execute", script.toString(), "--ref", refFor(script).toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Set option [refmissing] requires pending or fail"),
-                result.err);
+        assertTrue(result.err.contains("Unknown set option [REFMISSING]"), result.err);
+        assertTrue(result.err.contains("does not exist"), "缺 ref 仍然报找不到文件: " + result.err);
         assertEquals("after\n", result.out, "选项写错不该中断脚本");
     }
 
@@ -188,8 +168,7 @@ class CliRefWorkflowTest {
     void changedOutputFailsAndKeepsBothFiles() throws Exception {
         Path script = script("changed.sql", "_ECHO t", "alpha", "echo off");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString()).exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref);
         // 改脚本：输出变了
         script("changed.sql", "_ECHO t", "BETA", "echo off");
 
@@ -209,9 +188,7 @@ class CliRefWorkflowTest {
     void caseChangeStillFails() throws Exception {
         Path script = echoVarScript("case.sql");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "V=abc").exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref, "--var", "V=abc");
 
         Result result = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=ABC");
@@ -225,9 +202,7 @@ class CliRefWorkflowTest {
     void rowOrderChangeStillFails() throws Exception {
         Path script = script("order.sql", "_ECHO t", "${A}", "${B}", "echo off");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "A=one", "--var", "B=two").exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref, "--var", "A=one", "--var", "B=two");
 
         Result result = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "A=two", "--var", "B=one");
@@ -244,11 +219,8 @@ class CliRefWorkflowTest {
         Path script = echoVarScript("masked.sql",
                 "_COMPARE MASKLINE \"AAA|BBB\"=>\"<v>\"");
         Path ref = refFor(script);
-        Result first = run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "V=AAA");
-        assertEquals(0, first.exitCode, first.err);
-        assertFalse(first.out.contains("MASKLINE"), "mask 声明不该进 stdout/log: " + first.out);
-        Files.copy(runLog(script), ref);
+        record(script, ref, "--var", "V=AAA");
+        assertTrue(Files.readString(ref).contains("ts=AAA"), "ref 里应当有这次的数据输出");
 
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=BBB");
@@ -262,9 +234,7 @@ class CliRefWorkflowTest {
     void withoutMaskTheSameChangeFails() throws Exception {
         Path script = echoVarScript("unmasked.sql");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "V=AAA").exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref, "--var", "V=AAA");
 
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=BBB");
@@ -279,9 +249,7 @@ class CliRefWorkflowTest {
         // SKIPLINE 是**整行**匹配（fullmatch），所以模式要写成 ts=.*
         Path script = echoVarScript("skipped.sql", "_COMPARE SKIPLINE \"ts=.*\"");
         Path ref = refFor(script);
-        assertEquals(0, run("--execute", script.toString(), "--ref", ref.toString(),
-                "--var", "V=AAA").exitCode);
-        Files.copy(runLog(script), ref);
+        record(script, ref, "--var", "V=AAA");
 
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=ZZZ");
@@ -292,19 +260,24 @@ class CliRefWorkflowTest {
     // ---------------------------------------------------------------- 显式 log 覆盖
 
     @Test
-    @DisplayName("--logfile 覆盖默认落点：log 写到指定文件，提示里指向它")
+    @DisplayName("--logfile 覆盖默认落点：log 写到指定文件，默认 <脚本>.log 不产生")
     void explicitLogFileOverridesTheDefault() throws Exception {
         Path script = script("custom.sql", "_ECHO t", "alpha", "echo off");
         Path ref = refFor(script);
         Path customLog = tempDir.resolve("out/custom.log");
         Files.createDirectories(customLog.getParent());
 
-        Result result = run("--execute", script.toString(), "--ref", ref.toString(),
+        // 录制：把数据输出直接写进自定义 log，再复制成 ref
+        Result recorded = run("--execute", script.toString(), "--logfile", customLog.toString());
+        assertEquals(0, recorded.exitCode, recorded.err);
+        assertEquals("alpha\n", Files.readString(customLog));
+        assertFalse(Files.exists(runLog(script)), "给了 --logfile 就不该再写默认 log");
+        Files.copy(customLog, ref);
+
+        Result compared = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--logfile", customLog.toString());
 
-        assertEquals(0, result.exitCode, result.err);
-        assertEquals("alpha\n", Files.readString(customLog));
-        assertTrue(result.err.contains("Review [" + customLog + "]"), result.err);
-        assertFalse(Files.exists(runLog(script)), "给了 --logfile 就不该再写默认 log");
+        assertEquals(0, compared.exitCode, compared.err);
+        assertEquals("", compared.err, "一致时 stderr 应当干净");
     }
 }

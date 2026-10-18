@@ -5,39 +5,35 @@ import java.util.List;
 import java.util.function.BiPredicate;
 
 /**
- * 行级差分算法。
+ * 行级差分：**只有一种算法**（Myers），没有可选项。
  *
- * <p>三种算法名与 {@code SET ALGORITHM LCS|MYERS|DIFFLIB} 对应；就"最终编辑脚本"而言，
- * {@link Algorithm#LCS} 与 {@link Algorithm#MYERS} 是**同一语义的两种实现**（最短编辑脚本），
- * 差别在复杂度：LCS 是 O(n·m) 时间/空间的动态规划，Myers 是 O((n+m)·d) 的贪心（差异少时快得多）。
- * {@link Algorithm#DIFFLIB} 保留算法名，用 LCS 实现（Java 没有标准库级的 SequenceMatcher 等价物）。</p>
+ * <p>为什么只留一个：{@code _COMPARE} 的算法名以前有 {@code AUTO|LCS|MYERS|DIFFLIB} 四个取值，
+ * 其中 {@code AUTO} 等价 {@code MYERS}、{@code DIFFLIB} 用 LCS 实现——实际只有两套代码，
+ * 而"用哪套"对使用者要的结论（两份输出一不一样、差在哪几行）没有任何影响。
+ * 因此这里只保留默认路径用的 Myers（{@code O((n+m)·d)}，差异少时远快于 LCS 的 {@code O(n·m)}），
+ * 并**不提供**选择算法的开关。</p>
  *
  * <p><b>相等语义是参数</b>（{@link BiPredicate}）：{@code _COMPARE} 需要"参考行当正则"这种
  * 非对称比较，所以算法本身不假设 {@code String.equals}。默认重载用整串相等。</p>
  *
  * <h2>内存上限（为什么必须有 "大输入" 这条分支）</h2>
- * <p>两种精确算法都有二次方量级的资源需求：LCS 的 DP 表是 {@code (n+1)*(m+1)} 个 int，
- * Myers 的轨迹是 {@code O(d·(n+m))} 个 int（完全不同的两份文件里 {@code d ≈ n+m}，
- * 于是最坏 {@code O((n+m)²)}）。实测 8 000 行 × 8 000 行全不同即 OOM（见 {@code docs/dbcli-assessment.md} 附录 A-2），
- * 而"几万行 dump 的回归比对"正是本工具的主要用例。</p>
+ * <p>Myers 的轨迹是 {@code O(d·(n+m))} 个 int：完全不同的两份文件里 {@code d ≈ n+m}，
+ * 于是最坏 {@code O((n+m)²)}。实测 8 000 行 × 8 000 行全不同即 OOM（见
+ * {@code docs/dbcli-assessment.md} 附录 A-2），而"几万行 dump 的回归比对"正是本工具的主要用例。</p>
  *
  * <p>因此 <b>两侧总行数超过 {@value #LARGE_INPUT_LINES} 时</b>走"有界"路径：</p>
  * <ol>
  *   <li><b>裁剪</b>公共前缀/公共后缀（两侧相同的那一段永远可以匹配，等价性不受影响）；</li>
- *   <li>剩下的中段若 {@code n·m ≤ MAX_DP_CELLS}，仍用 LCS（精确、内存 ≤ 16 MB）；</li>
- *   <li>否则先试 Myers，但给轨迹一个**硬预算**（{@value #MAX_TRACE_CELLS} 个 int ≈ 32 MB），
- *       超预算立刻放弃——"差异很少的大文件"因此仍得到精确结果，而"差异极多的大文件"不会 OOM；</li>
+ *   <li>剩下的中段先试 Myers，但给轨迹一个**硬预算**（{@value #MAX_TRACE_CELLS} 个 int ≈ 32 MB），
+ *       超预算立刻放弃——"差异很少的大文件"因此仍得到精确（最短）编辑脚本；</li>
  *   <li>预算不够时退回 {@link #greedy} 的**窗口重同步**算法：内存 O(1)、时间 O((n+m)·window)，
  *       结果通常不是最短编辑脚本，但差异位置足够准确，而且**一定能算完**。</li>
  * </ol>
  *
- * <p><b>小输入（≤ {@value #LARGE_INPUT_LINES} 行）完全不进这条分支</b>：算法与结果和以前逐字节一致，
- * 因此既有夹具（{@code .dif} 的字节断言）不受影响。</p>
+ * <p><b>小输入（≤ {@value #LARGE_INPUT_LINES} 行）完全不进这条分支</b>：一次 Myers 求最短编辑脚本，
+ * 结果与以前的默认路径逐字节一致。</p>
  */
 public final class LineDiffer {
-
-    /** LCS 动态规划允许的最大矩阵规模（约 4M 格 ≈ 16MB int）。 */
-    private static final long MAX_DP_CELLS = 4_000_000L;
 
     /**
      * Myers 轨迹允许的最大 int 数（约 8M 个 ≈ 32 MB）。
@@ -49,41 +45,21 @@ public final class LineDiffer {
     private static final long MAX_TRACE_CELLS = 8_000_000L;
 
     /**
-     * 走"有界路径"的总行数阈值。
+     * 走"有界路径"的总行数阈值（两侧行数之和）。
      *
-     * <p>取 1 000 是为了让精确算法的**最坏**内存仍在 24 MB 以内
-     * （{@code (1001)·(2·1000+1)} 个 int），同时保证所有既有小输入测试的行为完全不变。</p>
+     * <p>取 1 000 是为了让精确算法的**最坏**内存仍在 24 MB 以内，同时保证所有既有小输入测试的行为不变。</p>
      */
     private static final int LARGE_INPUT_LINES = 1_000;
 
     /** 贪心回退的重同步窗口：向后看这么多行，找"下一处能对齐的位置"。 */
     private static final int GREEDY_WINDOW = 16;
 
-    public enum Algorithm {
-        LCS,
-        MYERS,
-        DIFFLIB
-    }
-
     private LineDiffer() {
     }
 
-    public static Algorithm parseAlgorithm(String name) {
-        if (name == null) {
-            return Algorithm.LCS;
-        }
-        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
-            // AUTO 直接选 MYERS：MYERS 尊重 mask/case/trim，且在大小输入上都比 LCS 省内存；
-            // 不设"超过阈值就换算法"的分支，避免同一份输入因行数不同而改变比对结果
-            case "auto", "myers" -> Algorithm.MYERS;
-            case "difflib" -> Algorithm.DIFFLIB;
-            default -> Algorithm.LCS;
-        };
-    }
-
     /** 用整串相等比较。 */
-    public static DiffResult diff(List<String> reference, List<String> target, Algorithm algorithm) {
-        return diff(reference, target, algorithm, String::equals);
+    public static DiffResult diff(List<String> reference, List<String> target) {
+        return diff(reference, target, String::equals);
     }
 
     /**
@@ -91,44 +67,26 @@ public final class LineDiffer {
      *
      * @param reference 参考侧行
      * @param target    目标侧行
-     * @param algorithm 算法
      * @param equal     相等判定：{@code test(referenceLine, targetLine)}；参考侧在前（mask 需要这个方向）
      */
-    public static DiffResult diff(List<String> reference, List<String> target, Algorithm algorithm,
+    public static DiffResult diff(List<String> reference, List<String> target,
                                   BiPredicate<String, String> equal) {
         if ((long) reference.size() + target.size() <= LARGE_INPUT_LINES) {
-            return diffExactly(reference, target, algorithm, equal);
-        }
-        return diffBounded(reference, target, algorithm, equal);
-    }
-
-    /**
-     * 小输入的精确路径：与历史实现完全一致（LCS 或 Myers，按算法名）。
-     *
-     * <p>刻意**不做**前缀/后缀裁剪：这条路径上的结果被既有夹具逐字节断言，
-     * 任何"等价但不同"的编辑脚本都会让夹具失效。有界需求由 {@link #diffBounded} 承担。</p>
-     */
-    private static DiffResult diffExactly(List<String> reference, List<String> target,
-                                          Algorithm algorithm, BiPredicate<String, String> equal) {
-        if (algorithm == Algorithm.MYERS) {
+            // 小输入：一次 Myers，最短编辑脚本
             return myers(reference, target, equal);
         }
-        long cells = (long) reference.size() * (long) target.size();
-        if (cells > MAX_DP_CELLS) {
-            return myers(reference, target, equal);
-        }
-        return lcs(reference, target, equal);
+        return diffBounded(reference, target, equal);
     }
 
     // ------------------------------------------------------------------ 有界路径
 
     /**
-     * 大输入的有界路径：裁剪 + 预算内精确 + 贪心回退（见类注释）。
+     * 大输入的有界路径：裁剪 + 预算内 Myers + 贪心回退（见类注释）。
      *
      * <p>行号在拼回去时按两侧各自的偏移量平移，因此调用方看到的仍是**原文件行号**。</p>
      */
     private static DiffResult diffBounded(List<String> reference, List<String> target,
-                                          Algorithm algorithm, BiPredicate<String, String> equal) {
+                                          BiPredicate<String, String> equal) {
         int prefix = commonPrefix(reference, target, equal);
         int suffix = commonSuffix(reference, target, equal, prefix);
         int referenceEnd = reference.size() - suffix;
@@ -140,7 +98,7 @@ public final class LineDiffer {
                     reference.get(index)));
         }
         diffMiddle(reference.subList(prefix, referenceEnd), target.subList(prefix, targetEnd),
-                algorithm, equal, prefix, prefix, operations);
+                equal, prefix, prefix, operations);
         for (int index = 0; index < suffix; index++) {
             operations.add(new DiffResult.Operation(DiffResult.Kind.EQUAL,
                     referenceEnd + index + 1, targetEnd + index + 1, reference.get(referenceEnd + index)));
@@ -148,8 +106,8 @@ public final class LineDiffer {
         return new DiffResult(operations);
     }
 
-    /** 两侧中段对齐：能精确就精确，不能就贪心；行号按 {@code referenceOffset/targetOffset} 平移。 */
-    private static void diffMiddle(List<String> reference, List<String> target, Algorithm algorithm,
+    /** 两侧中段对齐：预算内 Myers，否则贪心；行号按 {@code referenceOffset/targetOffset} 平移。 */
+    private static void diffMiddle(List<String> reference, List<String> target,
                                    BiPredicate<String, String> equal, int referenceOffset,
                                    int targetOffset, List<DiffResult.Operation> operations) {
         int referenceCount = reference.size();
@@ -166,13 +124,6 @@ public final class LineDiffer {
                 operations.add(new DiffResult.Operation(DiffResult.Kind.DELETE,
                         referenceOffset + index + 1, -1, reference.get(index)));
             }
-            return;
-        }
-        long cells = (long) referenceCount * (long) targetCount;
-        // LCS 优先：它内存有硬上限（4M 格），比 Myers 更可预测。
-        // 算法名是 MYERS/DIFFLIB 时也允许这条：语义相同，只是实现不同。
-        if (cells <= MAX_DP_CELLS) {
-            appendShifted(lcs(reference, target, equal), referenceOffset, targetOffset, operations);
             return;
         }
         DiffResult precise = myers(reference, target, equal, MAX_TRACE_CELLS);
@@ -287,52 +238,9 @@ public final class LineDiffer {
         return new DiffResult(operations);
     }
 
-    // ------------------------------------------------------------------ LCS
-
-    /** 经典 LCS 动态规划 + 回溯。 */
-    static DiffResult lcs(List<String> reference, List<String> target, BiPredicate<String, String> equal) {
-        int n = reference.size();
-        int m = target.size();
-        int[][] lcsLength = new int[n + 1][m + 1];
-        for (int i = n - 1; i >= 0; i--) {
-            for (int j = m - 1; j >= 0; j--) {
-                if (equal.test(reference.get(i), target.get(j))) {
-                    lcsLength[i][j] = lcsLength[i + 1][j + 1] + 1;
-                } else {
-                    lcsLength[i][j] = Math.max(lcsLength[i + 1][j], lcsLength[i][j + 1]);
-                }
-            }
-        }
-        List<DiffResult.Operation> operations = new ArrayList<>();
-        int i = 0;
-        int j = 0;
-        while (i < n && j < m) {
-            if (equal.test(reference.get(i), target.get(j))) {
-                operations.add(new DiffResult.Operation(DiffResult.Kind.EQUAL, i + 1, j + 1, reference.get(i)));
-                i++;
-                j++;
-            } else if (lcsLength[i + 1][j] >= lcsLength[i][j + 1]) {
-                operations.add(new DiffResult.Operation(DiffResult.Kind.DELETE, i + 1, -1, reference.get(i)));
-                i++;
-            } else {
-                operations.add(new DiffResult.Operation(DiffResult.Kind.INSERT, -1, j + 1, target.get(j)));
-                j++;
-            }
-        }
-        while (i < n) {
-            operations.add(new DiffResult.Operation(DiffResult.Kind.DELETE, i + 1, -1, reference.get(i)));
-            i++;
-        }
-        while (j < m) {
-            operations.add(new DiffResult.Operation(DiffResult.Kind.INSERT, -1, j + 1, target.get(j)));
-            j++;
-        }
-        return new DiffResult(operations);
-    }
-
     // ------------------------------------------------------------------ Myers
 
-    /** 无预算上限的 Myers（小输入路径与既有单测用；大输入请走 {@link #myers(List, List, BiPredicate, long)}）。 */
+    /** 无预算上限的 Myers（小输入路径；大输入请走带预算的重载）。 */
     static DiffResult myers(List<String> reference, List<String> target, BiPredicate<String, String> equal) {
         return myers(reference, target, equal, Long.MAX_VALUE);
     }

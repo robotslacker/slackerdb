@@ -256,9 +256,9 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("已知 _ 命令写错了（_use XXX）：Unknown command，不打印解析文案、也不送执行层")
+    @DisplayName("已删除的 _use 现在按未知命令处理：Unknown command，不打印解析文案、也不送执行层")
     void malformedKnownCommandUsesTheCommandFallback() {
-        // `_use XXX` 的报错落在真实 token（那三个认不出来的 X）上 ⇒ "写错了"，不是"没写完"
+        // `_use` 已从语法删除：整行认不出来，按未知命令报一条可读错误（不打印解析层文案）
         int code = harness.run("_use XXX\n");
 
         assertEquals(1, code);
@@ -269,14 +269,14 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("已知 _ 命令没写完（光秃秃的 _use）：报 incomplete，不是 Unknown command，也不送执行层")
+    @DisplayName("已知 _ 命令没写完（光秃秃的 _sleep）：报 incomplete，不是 Unknown command，也不送执行层")
     void underscoreCommandWithErrorsOnlyAtEndOfInputIsIncomplete() {
-        // `_use` 的报错只有一条"missing 'SQL' at '<EOF>'"：错误落在**输入末尾** ⇒ 没写完。
+        // `_sleep` 的报错只有一条"missing … at '<EOF>'"：错误落在**输入末尾** ⇒ 没写完。
         // 脚本里没有下一行可等，于是 EOF 时报一条 Incomplete command（退出码 1）。
-        int code = harness.run("_use\n");
+        int code = harness.run("_sleep\n");
 
         assertEquals(1, code);
-        assertTrue(harness.stderr().contains("Incomplete command [_use]"), harness.stderr());
+        assertTrue(harness.stderr().contains("Incomplete command [_sleep]"), harness.stderr());
         assertFalse(harness.stderr().contains("Unknown command"), harness.stderr());
         assertTrue(harness.sql.statements.isEmpty(),
                 "没写完的 _ 命令不是 SQL，不得送执行层: " + harness.sql.statements);
@@ -877,16 +877,17 @@ class ScriptRunnerTest {
                 "_HELP 里不得把带 scheme 的写法当示例:\n" + help);
         assertTrue(help.contains("Invalid connection string [...]"),
                 "_HELP 里应当说明其他形式会报无效连接串:\n" + help);
-        // 现行写法要在帮助里说清楚
-        assertTrue(help.contains("_CONNECT <host>[:<port>][/<service>]"),
-                "帮助里应当给出无 scheme 的 _CONNECT 写法:\n" + help);
+        // 现行写法要在帮助里说清楚：三段都必填，没有默认值，也不接受用户名/口令
+        assertTrue(help.contains("_CONNECT <host>:<port>/<service>"),
+                "帮助里应当给出 host:port/service 的 _CONNECT 写法:\n" + help);
+        assertFalse(help.contains("<user>@<host>"), "_HELP 里不得再宣传用户名写法:\n" + help);
+        assertFalse(help.contains("<password>"), "_HELP 里不得再宣传口令写法:\n" + help);
     }
 
     @Test
-    @DisplayName("_USE SQL：状态行；_SLEEP 0 可用、非法时间给可读错误")
-    void useAndSleep() {
-        assertEquals(0, harness.run("_use sql\n_sleep 0\n"));
-        assertTrue(harness.stdout().contains("Namespace [SQL] selected."), harness.stdout());
+    @DisplayName("_SLEEP 0 可用、非法时间给可读错误")
+    void sleepValidatesItsArgument() {
+        assertEquals(0, harness.run("_sleep 0\n"));
 
         Harness second = new Harness(tempDir);
         try {

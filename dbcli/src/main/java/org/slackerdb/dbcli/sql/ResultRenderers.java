@@ -30,39 +30,96 @@ public final class ResultRenderers {
     public static List<String> render(RenderOptions options, List<String> headers,
                                       List<String> columnTypes, List<List<Object>> rows) {
         RenderOptions effective = options == null ? RenderOptions.defaults() : options;
-        // CSV 是导出格式：不截断（截断就是毁数据）。截断只用于"给人看"的两种格式。
+        // CSV 是导出格式：不截断、不换行（截断或折断就是毁数据）。这两件事只用于"给人看"的两种格式。
         boolean truncate = effective.format() != RenderOptions.Format.CSV;
         List<List<String>> cells = toCells(effective, rows, truncate);
-        return switch (effective.format()) {
+        List<String> lines = switch (effective.format()) {
             case TABLE -> SqlTableRenderer.renderTab(headers, columnTypes, rows, 0,
-                    effective.header(), effective.nullText(), effective.maxColWidth());
+                    effective.header(), effective.colWidth());
             case VERTICAL -> vertical(headers, cells);
             case CSV -> csv(headers, cells, effective.header());
         };
+        return effective.format() == RenderOptions.Format.CSV
+                ? lines : wrapLines(lines, effective.lineWidth());
     }
 
-    /** 把行数据渲染成单元格文本（NULL 用选项里的文本；NULL 文本不截断——它是标记，不是数据）。 */
+    /**
+     * 把一行数据渲染成单元格文本。
+     *
+     * <p>NULL 的写法是**固定**的：table / vertical 用 {@code <null>}，CSV 写成空字段
+     * （与空串等效——导出格式里"空"本来就是空）。</p>
+     */
     private static List<List<String>> toCells(RenderOptions options, List<List<Object>> rows,
                                               boolean truncate) {
         List<List<String>> cells = new ArrayList<>(rows == null ? 0 : rows.size());
         if (rows == null) {
             return cells;
         }
+        boolean csv = options.format() == RenderOptions.Format.CSV;
         for (List<Object> row : rows) {
             List<String> line = new ArrayList<>(row.size());
             for (Object value : row) {
                 String text;
                 if (value == null) {
-                    text = options.nullText();
+                    text = csv ? "" : NULL_TEXT;
                 } else {
                     String plain = CellRenderer.render(value);
-                    text = truncate ? CellRenderer.truncate(plain, options.maxColWidth()) : plain;
+                    text = truncate ? CellRenderer.truncate(plain, options.colWidth()) : plain;
                 }
                 line.add(text == null ? "" : text);
             }
             cells.add(line);
         }
         return cells;
+    }
+
+    /** NULL 在 table / vertical 里的固定显示文本（CSV 用空字段）。 */
+    public static final String NULL_TEXT = "<null>";
+
+    /**
+     * 按整行宽度上限**换行**（不是截断）：超过 {@code lineWidth} 显示列的行拆成多行。
+     *
+     * <p>只用于 table / vertical；CSV 永不折断。{@code lineWidth <= 0} 表示不换行。</p>
+     */
+    static List<String> wrapLines(List<String> lines, int lineWidth) {
+        if (lineWidth <= 0) {
+            return lines;
+        }
+        List<String> wrapped = new ArrayList<>();
+        for (String line : lines) {
+            wrapOne(line, lineWidth, wrapped);
+        }
+        return wrapped;
+    }
+
+    /** 把一行按显示宽度切成若干段（CJK 算两列；不会把一个字符切成两半）。 */
+    private static void wrapOne(String line, int lineWidth, List<String> out) {
+        if (line == null) {
+            out.add("");
+            return;
+        }
+        if (SqlTableRenderer.displayWidth(line) <= lineWidth) {
+            out.add(line);
+            return;
+        }
+        StringBuilder current = new StringBuilder();
+        int used = 0;
+        for (int index = 0; index < line.length(); ) {
+            int codePoint = line.codePointAt(index);
+            String piece = new String(Character.toChars(codePoint));
+            int width = SqlTableRenderer.displayWidth(piece);
+            if (used + width > lineWidth && current.length() > 0) {
+                out.add(current.toString());
+                current.setLength(0);
+                used = 0;
+            }
+            current.append(piece);
+            used += width;
+            index += Character.charCount(codePoint);
+        }
+        if (current.length() > 0) {
+            out.add(current.toString());
+        }
     }
 
     /**

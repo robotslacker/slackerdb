@@ -168,7 +168,6 @@ public final class ReferenceReport {
         options.setIgnoreHeadTailBlank(false);
         options.setMask(false);
         options.setIgnoreBlank(false);
-        options.setAlgorithm(CompareOptions.ALGORITHM_LCS);
         CompareResult result = FileComparer.compare(referenceFile, actualFile, options, rules);
 
         boolean different = !result.identical();

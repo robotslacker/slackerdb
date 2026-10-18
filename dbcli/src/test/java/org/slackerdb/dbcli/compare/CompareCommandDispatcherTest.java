@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>IR 形状照 {@code SqlIrVisitor.visitCompare} 的产出手写（{@code action}" + " {@code compareOptions}/
  * {@code source}/{@code target}/{@code targetFile}/{@code referenceFile}），不依赖 ANTLR。</p>
  *
- * <p><b>四类错误文案</b>：{@code ERROR: File <f> does not exist!}、{@code Unknown compare algorithm [ZZZ]}、
+ * <p><b>四类错误文案</b>：{@code ERROR: File <f> does not exist!}、{@code unknown compare option [<key>]}、
  * {@code unknown compare option [bogus]} 在下面各有测试；第四类
  * {@code Missed line number. Bad compare result. [<row>]} 由 {@link CompareReporter#reassemble} 抛出
  * （本进程自己组装报告行，IR 层面无法喂进畸形行），其逐字断言在
@@ -95,10 +95,9 @@ class CompareCommandDispatcherTest {
                 dispatcher.execute(ir("action", "set", "compareOptions", ir("case", true))));
         assertTrue(dispatcher.options().caseSensitive());
 
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("mask", true, "algorithm", "myers")));
+        dispatcher.execute(ir("action", "set", "compareOptions", ir("mask", true)));
         assertTrue(dispatcher.options().caseSensitive(), "上一次 SET 的 case 仍然生效（set 累加）");
         assertTrue(dispatcher.options().mask());
-        assertEquals("myers", dispatcher.options().algorithm());
 
         // trim 名实相符：SET TRIM ⇒ 剥离首尾空白
         dispatcher.execute(ir("action", "set", "compareOptions", ir("trim", true)));
@@ -167,11 +166,8 @@ class CompareCommandDispatcherTest {
         // 与规范 §6.1 的样例有两处刻意不同（判定标准是语义正确 + 可解释）：
         //   output 行恒为列表形态：本实现的 CompareOptions 把 output 统一建模成 list，
         //   故默认值是 ['console'] 而不是 console（不复制"初值是字符串、SET 之后变列表"的类型不稳定）。
-        //   algorithm 行是 auto/auto，与规范样例的 auto/AUTO 只差大小写：dbcli 没有配置文件，
-        //   没有 COMPARE_DEFAULT_METHOD 这个配置项，默认值就是 auto。
         //   trim 行是 True/True：默认剥离首尾空白，开关名与字段名同义。
         assertEquals(List.of(
-                List.<Object>of("algorithm", "auto", "auto"),
                 List.<Object>of("output", "['console']", "['console']"),
                 List.<Object>of("mask", "False", "False"),
                 List.<Object>of("case", "False", "False"),
@@ -187,9 +183,9 @@ class CompareCommandDispatcherTest {
         List<CommandOutcome> full = dispatcher.execute(ir("action", "set"));
 
         assertEquals(6, full.size(), "选项表 + Skiplines + Masklines（各带一行标题）");
-        assertEquals("output", ((CommandOutcome.Table) full.get(1)).rows().get(1).get(0));
+        assertEquals("output", ((CommandOutcome.Table) full.get(1)).rows().get(0).get(0));
         // 列表的显示形态（规范 §6.1 的 Current value 列）
-        assertEquals("['console', 'diffFile']", ((CommandOutcome.Table) full.get(1)).rows().get(1).get(1));
+        assertEquals("['console', 'diffFile']", ((CommandOutcome.Table) full.get(1)).rows().get(0).get(1));
         assertEquals("Skiplines:", ((CommandOutcome.Status) full.get(2)).text());
         assertEquals(List.of(List.<Object>of("cc*dd")), ((CommandOutcome.Table) full.get(3)).rows());
         assertEquals(List.of("SkipPattern"), ((CommandOutcome.Table) full.get(3)).headers());
@@ -317,24 +313,15 @@ class CompareCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("未知算法：Unknown compare algorithm [<大写>]（先查文件、再按大写名分派算法）")
-    void unknownAlgorithm(@TempDir Path dir) throws IOException {
+    @DisplayName("算法选项已删除：SET ALGORITHM 现在按未知选项报错（只有一种算法，没有可选的）")
+    void algorithmOptionIsGone(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", REF);
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
 
-        assertEquals(new CommandOutcome.Error("Unknown compare algorithm [ZZZ]"), dispatcher.execute(
-                ir("action", "compare", "targetFile", "work.txt", "referenceFile", "ref.txt",
-                        "compareOptions", ir("algorithm", "ZZZ"))).get(0));
-        // 累计状态里写坏也一样；大小写无关地报大写
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("algorithm", "zzz")));
-        assertEquals("Unknown compare algorithm [ZZZ]", firstError(dispatcher.execute(compareIr())));
-        // 四个合法名（含 AUTO）不报错
-        for (String algorithm : List.of("auto", "lcs", "myers", "difflib")) {
-            dispatcher.execute(ir("action", "set", "compareOptions", ir("algorithm", algorithm)));
-            assertEquals(new CommandOutcome.Status("Compare failed."),
-                    dispatcher.execute(compareIr()).get(1), algorithm + " 应当被接受");
-        }
+        // SET ALGORITHM 已经不存在：按未知选项报错（单行 _compare 上的 compareOptions 仍是"未知键忽略"）
+        assertEquals("unknown compare option [algorithm]", firstError(dispatcher.execute(
+                ir("action", "set", "compareOptions", ir("algorithm", "myers")))));
     }
 
     // ------------------------------------------------------------------ 字符集

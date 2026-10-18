@@ -108,6 +108,21 @@ class SqlAdaptationTest {
     }
 
     @Test
+    @DisplayName("行首 '/' 收尾要求顶格：行尾空白无所谓，缩进的 '/' 不算收尾")
+    void slashTerminatorMustBeFlushLeft() {
+        // 实测口径（词法：SQL_SLASH_END / SQL_SLASH 都是 '\n' 紧跟 '/'）：
+        // 行尾空白能吃掉，行首缩进不行——缩进的 '/' 会一直判"没写完"
+        assertTrue(SqlAnalyzer.analyze("select 1\n/").isFinished(), "顶格的 '/' 应当收尾");
+        assertTrue(SqlAnalyzer.analyze("select 1\n/   ").isFinished(), "行尾空白不影响收尾");
+        assertFalse(SqlAnalyzer.analyze("select 1\n   /").isFinished(), "缩进的 '/' 不算收尾");
+
+        String block = "declare\nbegin\n  null;\nend;\n";
+        assertTrue(SqlAnalyzer.analyze(block + "/").isFinished(), "块：顶格的 '/' 收尾");
+        assertTrue(SqlAnalyzer.analyze(block + "/  ").isFinished(), "块：行尾空白不影响收尾");
+        assertFalse(SqlAnalyzer.analyze(block + "  /").isFinished(), "块：缩进的 '/' 不算收尾");
+    }
+
+    @Test
     @DisplayName("未闭合的美元引号给一条可读文案（脚本结束时能指出原因）")
     void unclosedDollarQuoteHasReadableMessage() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze("select $$abc;");

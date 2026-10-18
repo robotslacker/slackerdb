@@ -13,7 +13,6 @@ baseCommand:
       | start
       | whenever
       | set
-      | use
       | exit
       | quit
       | sleep
@@ -30,9 +29,6 @@ exit    : EXIT INT? SEMICOLON? CRLF?;
 
 // quit
 quit    : QUIT INT? SEMICOLON? CRLF?;
-
-// use（只有 SQL 命名空间，相关语法只有这一种形态）
-use     : USE USE_SQL (USE_SEMICOLON)? CRLF?;
 
 // sleep
 sleep   : SLEEP SLEEP_EXPRESSION SLEEP_SEMICOLON? CRLF?;

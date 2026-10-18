@@ -84,34 +84,13 @@ class IrErrorTextTest {
     }
 
     @Test
-    @DisplayName("契约 3：_use XXX —— 文案与 IR 都要按当前语法实跑采集（受 ANTLR 版本影响）")
-    void useUnknownNameSpace() {
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use XXX");
+    @DisplayName("契约 3：_use 已从语法删除 —— 不再产生 USE 语句（引擎按未知命令/无效 SQL 处理）")
+    void useIsGone() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use sql");
 
-        // isFinished == true
-        assertTrue(result.isFinished());
-        // errorCode == 1
-        assertEquals(1, result.errorCode());
-        // ★ 实跑采集到的真实文案：
-        //   1) 当前语法里没有 _USE API，期望集合就是单个 'SQL'，
-        //      而 ANTLR 打印单元素集合时不带花括号，于是成 "missing 'SQL'"；
-        //   2) ANTLR 4.13.2 会把"凭空补出的 token"<missing 'SQL'> 挂进语法树（4.11.1 不挂），
-        //      因此 visitUse 看到的 USE_SQL() 非空，IR 的 nameSpace 由 null 变成 "SQL"。
-        assertEquals("line1:8  missing 'SQL' at '<EOF>' ", result.errorMsg());
-        assertEquals(ir("name", "USE", "nameSpace", "SQL"), result.parsedObject());
-    }
-
-    @Test
-    @Disabled("ANTLR 4.13.2 与 4.11.1 的补 token 行为差异："
-            + "4.11.1 期望文案 missing {'API', 'SQL'} 且 nameSpace=null，在当前语法与运行时下达不到")
-    @DisplayName("旧版字节级契约 3 —— 保留断言备查")
-    void useErrorTextReferenceCase() {
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use XXX");
-
-        assertTrue(result.isFinished());
-        assertEquals(1, result.errorCode());
-        assertEquals("line1:8  missing {'API', 'SQL'} at '<EOF>' ", result.errorMsg());
-        assertEquals(ir("name", "USE", "nameSpace", null), result.parsedObject());
+        assertTrue(result.parsedObject() == null
+                        || !"USE".equals(result.parsedObject().get("name")),
+                "语法里不该再有 USE 语句: " + result.parsedObject());
     }
 
     @Test

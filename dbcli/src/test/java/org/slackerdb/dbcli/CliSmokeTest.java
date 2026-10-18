@@ -89,7 +89,7 @@ class CliSmokeTest {
         String printed = out.toString();
         assertTrue(printed.contains("dbcli (SlackerDB command line client)"),
                 "帮助抬头应只有客户端名字，实际输出: " + printed);
-        assertTrue(printed.contains("--nologo"), "帮助里应列出 --nologo，实际输出: " + printed);
+        assertFalse(printed.contains("--nologo"), "--nologo 已删除，帮助里不得再出现: " + printed);
         assertFalse(printed.contains("Build Time"),
                 "帮助里不该出现 Build Time（只有 --version 打印它），实际输出: " + printed);
         assertFalse(printed.matches("(?s).*" + BUILD_STAMP_SHAPE + ".*"),
@@ -135,13 +135,15 @@ class CliSmokeTest {
     }
 
     @Test
-    @DisplayName("只给 --nologo（无其它动作）时也打印帮助，退出码 0")
-    void nologoOnlyStillPrintsUsage() {
+    @DisplayName("已删除的 --nologo 是未知选项：退出码 2，错误只进 stderr")
+    void nologoIsRejected() {
         StringWriter out = new StringWriter();
-        int exitCode = newCommandLine(out, new StringWriter()).execute("--nologo");
+        StringWriter err = new StringWriter();
+        int exitCode = newCommandLine(out, err).execute("--nologo");
 
-        assertEquals(0, exitCode);
-        assertTrue(out.toString().contains("Usage: dbcli"), "实际输出: " + out);
+        assertEquals(2, exitCode);
+        assertEquals("", out.toString(), "stdout 必须为空: " + out);
+        assertTrue(err.toString().contains("Unknown option"), "实际 stderr: " + err);
     }
 
     @Test

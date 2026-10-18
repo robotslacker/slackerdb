@@ -1,5 +1,9 @@
 package org.slackerdb.dbcli;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slackerdb.common.utils.AppDaemon;
 import org.slackerdb.common.utils.OSUtil;
 import org.slackerdb.dbcli.compare.LineRules;
@@ -25,6 +29,7 @@ import picocli.CommandLine.Spec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
+import java.io.Writer;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
@@ -58,7 +63,7 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>{@code dbcli}（无参数、{@code System.console() != null}）：进入 <b>JLine 交互式控制台</b>；
  *       输入就是脚本行，逐行喂给 {@code engine.ScriptRunner}（与批处理同一条执行路径）；</li>
- *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon user@host:port/db]
+ *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon host:port/service]
  *       [--logfile x.txt] [--silent]}：跑完脚本退出，<b>脚本退出码就是进程退出码</b>（§3.7）；</li>
  *   <li>{@code dbcli --execute -}：从 stdin 读脚本（管道形态）；不带 {@code --execute} 但 stdin
  *       <b>非交互且有内容</b>时也按脚本执行（{@code type a.sql | dbcli}）；</li>
@@ -70,9 +75,10 @@ import java.util.function.Supplier;
  *       交互式形态下记的就是<b>当前会话</b>的操作结果；它同时是 {@code --reference} 的
  *       "实际输出文件"（两者一起用时比对的就是它）；</li>
  *   <li>无参数但 stdin 不是终端且没有内容时：打印用法帮助并退出 0（{@code --help} 也走这条）；</li>
- *   <li>工作目录：{@code --execute <file>} 时是该脚本所在目录（脚本里的相对路径都以它为基准），
- *       stdin 与控制台形态下是进程当前目录；{@code --pidfile} <b>不受</b>这条影响
- *       （它按进程当前目录解析）。</li>
+ *   <li>工作目录：{@code --execute <file>} 时是该脚本所在目录（**脚本里**的相对路径都以它为基准），
+ *       stdin 与控制台形态下是进程当前目录。<b>命令行选项一律按进程当前目录解析</b>
+ *       （{@code --profile}/{@code --logfile}/{@code --reference}/{@code --report-dir}/{@code --pidfile}），
+ *       与脚本放在哪里无关。</li>
  *   <li>连接参数：{@code --logon} 优先；没给它时才用环境变量 {@code SLACKERDB_LOGON}
  *       （同义、同格式，不带 {@code jdbc:slackerdb:} 前缀）；两者都没有就不自动连接。</li>
  * </ul>
@@ -121,13 +127,6 @@ public class Cli implements Callable<Integer> {
     /** 轮询 stdin 的间隔（不阻塞、不起线程）。 */
     private static final long STDIN_POLL_INTERVAL_MILLIS = 20;
 
-    /** 进入交互式控制台时不打印横幅（横幅走 stderr，内容只有客户端名字，见 {@code InteractiveConsole}）。 */
-    @Option(
-            names = "--nologo",
-            description = "Do not print the startup banner when the interactive console starts."
-    )
-    private boolean noLogo;
-
     /** 批处理脚本；{@code -} 表示从 stdin 读。 */
     @Option(
             names = "--execute",
@@ -137,17 +136,16 @@ public class Cli implements Callable<Integer> {
     private String execute;
 
     /**
-     * 启动时连接（{@code user@host[:port][/service]}，口令形态也接受）。
+     * 启动时连接（{@code <host>:<port>/<service>[?k=v]}，与 {@code _connect} 同一种形状）。
      *
-     * <p>没给这个选项时才看环境变量 {@link #LOGON_ENV}（见 {@link #resolveLogon()}）：
-     * 两者同义、同格式，命令行**优先**。因此"默认连接参数"可以放在环境里，
-     * 而某一次运行仍能临时覆盖它。</p>
+     * <p>没有缺省值：端口与服务名都得写出来，也不接受用户名/口令（客户端不替使用者补任何东西）。</p>
      */
     @Option(
             names = "--logon",
-            paramLabel = "<user@host[:port][/service]>",
+            paramLabel = "<host:port/service>",
             description = "Connect before running the script (the server has no authentication yet); "
-                    + "defaults to the " + LOGON_ENV + " environment variable, which this option overrides."
+                    + "same shape as _connect: host:port/service[?k=v] (no defaults, no user/password). "
+                    + "Defaults to the " + LOGON_ENV + " environment variable, which this option overrides."
     )
     private String logon;
 
@@ -170,31 +168,40 @@ public class Cli implements Callable<Integer> {
     private List<String> variables = new ArrayList<>();
 
     /**
-     * 少打印：**只留数据**（查询结果、{@code _ECHO} 的文本），不打印状态行
-     * （{@code 2 rows selected.}/{@code Assert successful.}/{@code Compare failed.}…）；
-     * 错误照旧走 stderr（它不占 stdout，也不参与逐字节比对）。
+     * 完全静默：**终端上什么都不打印**——数据、状态行、错误、诊断、横幅一概不出现在
+     * stdout/stderr，这次运行唯一留下的结果是**进程退出码**。
+     *
+     * <p>实现是一条"总闸"：进 {@link #call()} 就把两个输出流换成丢弃流（{@link Writer#nullWriter()}），
+     * 再加上 {@link ScriptOutput} 自己的 silent 判断与日志后端降级 —— 三处一起保证
+     * "除了退出码，屏幕上什么都没有"。</p>
+     *
+     * <p><b>文件产物不受影响</b>：{@code --logfile} / {@code --reference} 的 log 与 {@code _SPOOL}
+     * 照常写（它们不是"打印"）。因此"同一次运行的 log"与是否 {@code --silent} 无关，
+     * 静默跑 CI 时证据仍然完整。</p>
      */
     @Option(
             names = "--silent",
-            description = "Suppress status lines on stdout; data and errors are still printed."
+            description = "Print nothing at all (stdout and stderr): only the exit code is left. "
+                    + "Files written by the run (--logfile, the --reference log, _SPOOL) are unaffected."
     )
     private boolean silent;
 
     /**
-     * 把本次运行的数据输出写成文件：内容与 stdout **相同**（同一份 tee，见 {@link ScriptOutput}）。
+     * 把本次运行的输出写成文件：默认 {@code _SET ECHO ON}，所以文件里先是被执行语句的原文，
+     * 再是与 stdout **相同**的数据/状态行（同一份 tee，见 {@link ScriptOutput}）。
      *
-     * <p>它有两个用途：给人留下"这次跑了什么结果"的证据；
+     * <p>它有两个用途：给人留下"这次跑了什么、出来什么"的证据；
      * 以及作为 {@code --reference} 的"实际输出文件"（两者同时给出时，比对的对象就是这个文件）。
-     * 交互式形态下它记的是**当前会话**的操作结果。</p>
+     * 交互式形态下它记的是**当前会话**的操作结果（控制台里敲的输入不回显）。</p>
      *
-     * <p>相对路径按**工作目录**解析（与脚本里的相对路径、{@code --profile} 同一条规则）。</p>
+     * <p>相对路径按**进程当前目录**解析（命令行选项一律如此，与脚本放在哪里无关）。</p>
      */
     @Option(
             names = "--logfile",
             paramLabel = "<file>",
-            description = "Write this run's data output (the same content as stdout) to <file>; "
-                    + "in the console it records the current session. Also the actual output file "
-                    + "used by --reference."
+            description = "Write this run's output to <file>: the executed statements (while _SET ECHO "
+                    + "is on, the default) followed by the same data output as stdout; in the console "
+                    + "it records the current session. Also the actual output file used by --reference."
     )
     private String logFile;
 
@@ -209,7 +216,8 @@ public class Cli implements Callable<Integer> {
      * golden 比对（{@code --reference} / {@code --ref}）：给了它才进入"一条龙"——
      * 这次运行的数据输出会写到 {@code <脚本>.log}（除非另给 {@code --logfile}），收尾再与这份 ref 比对。
      *
-     * <p>ref 不存在时**待录制**：打印 review 提示和一条 copy 命令、退出 0（第一次运行不该红）。
+     * <p>ref 文件不存在时**直接报错**（{@code Reference file [<path>] does not exist.}，退出 1）：
+ * 没有"待录制"这种默认放行的形态——要录制就把这次运行的 log 复制成 ref。
      * 比对口径固定严格（大小写敏感、不剥空白），**唯一的放宽手段是脚本里声明的
      * {@code _COMPARE MASKLINE/SKIPLINE}** —— 内置比对继承这些规则，不做任何自动识别。</p>
      */
@@ -217,8 +225,7 @@ public class Cli implements Callable<Integer> {
             names = {"--reference", "--ref"},
             paramLabel = "<file>",
             description = "Compare this run's data output with this golden file; the run log is "
-                    + "written next to the script. A missing reference is pending (exit 0) with the "
-                    + "commands to record it; a mismatch exits with 1."
+                    + "written next to the script. A missing reference file exits with 1, a mismatch exits with 1."
     )
     private String reference;
 
@@ -235,56 +242,6 @@ public class Cli implements Callable<Integer> {
                     + "of next to the golden file. Requires --reference."
     )
     private String reportDir;
-
-    /**
-     * 结果集输出格式：{@code table}（默认，今天的表格）或 {@code csv}、{@code vertical}。
-     *
-     * <p>它只改"怎么打印"，不改查询：同一个脚本换格式，数据库看到的东西完全一样。</p>
-     */
-    @Option(
-            names = "--format",
-            paramLabel = "<format>",
-            description = "Result format: table (default), vertical or csv."
-    )
-    private String format = "table";
-
-    /** {@code --no-header}：不打印表头行（表格省掉表头与分割线；CSV 省掉第一行）。 */
-    @Option(
-            names = "--no-header",
-            description = "Do not print the header row."
-    )
-    private boolean noHeader;
-
-    /** {@code --null <文本>}：NULL 的显示文本（默认 {@code <null>}）。 */
-    @Option(
-            names = "--null",
-            paramLabel = "<text>",
-            description = "Text used for NULL values (default: <null>)."
-    )
-    private String nullText = "<null>";
-
-    /**
-     * {@code --max-col-width <n>}：给人看的格式里单元格的最大显示宽度（0 = 不限）。
-     *
-     * <p>只作用于 table/vertical；CSV 是导出格式，截断会毁数据，因此不受它影响。</p>
-     */
-    @Option(
-            names = "--max-col-width",
-            paramLabel = "<n>",
-            description = "Maximum display width of a cell in table/vertical output (0 = no limit)."
-    )
-    private int maxColWidth;
-
-    /**
-     * {@code --timing}：每条语句执行后在 **stderr** 打印一行 {@code Time: 1.234 ms}。
-     *
-     * <p>刻意不进 stdout：stdout 是数据通道（要进 log / golden），耗时每次运行都不同。</p>
-     */
-    @Option(
-            names = "--timing",
-            description = "Print per-statement elapsed time on stderr."
-    )
-    private boolean timing;
 
     /**
      * 启动脚本（可重复，按给定顺序）：在主脚本/控制台**之前**执行。
@@ -304,8 +261,8 @@ public class Cli implements Callable<Integer> {
      * 转后台运行：{@code --daemon true|false}，裸写 {@code --daemon} 等价于 true。
      *
      * <p>取值判定交给 {@code AppDaemon.parseDaemonFlag}（写错直接报错，不静默当前台运行）；
-     * 后台形态必须与 {@code --execute <file>}/stdin 管道一起用，并且必须给 {@code --pidfile}
-     * （否则那个后台进程再也找不到了）。</p>
+     * 后台形态必须与 {@code --execute <file>}/stdin 管道一起用。{@code --pidfile} 是**可选**的：
+     * 给了就能拿到并记住那个后台进程的 pid，不给就是"起了就不管"（父进程不报 pid）。</p>
      */
     @Option(
             names = "--daemon",
@@ -313,14 +270,14 @@ public class Cli implements Callable<Integer> {
             fallbackValue = "true",
             paramLabel = "true|false",
             description = "Run the script in the background: true|false; a bare --daemon means true. "
-                    + "Requires --pidfile. Default: false."
+                    + "--pidfile is optional. Default: false."
     )
     private String daemon;
 
     /**
-     * pidfile：后台副本把自己的 pid 写进去。
+     * pidfile（可选）：后台副本把自己的 pid 写进去。
      *
-     * <p>相对路径按**进程当前目录**解析（与 {@code --logfile} 那条"按工作目录/脚本目录"的规则不同：
+     * <p>相对路径按**进程当前目录**解析（与其它命令行选项同一条规则：
      * pidfile 是控制面文件，不该随脚本位置变化）。</p>
      */
     @Option(
@@ -383,24 +340,16 @@ public class Cli implements Callable<Integer> {
         Map<String, String> variableTable = parseVariables();
         PrintWriter out = spec.commandLine().getOut();
         PrintWriter err = spec.commandLine().getErr();
-
-        // 输出格式：写错当场报用法错误（不带着"未知格式"跑完整个脚本才发现）
-        RenderOptions.Format outputFormat;
-        try {
-            outputFormat = RenderOptions.parseFormat(format);
-        } catch (IllegalArgumentException badFormat) {
-            err.println("Unknown --format value [" + format + "]; use " + RenderOptions.validFormats() + ".");
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
+        if (silent) {
+            // --silent 的总闸：这次运行期间 stdout/stderr 一律丢弃（连参数校验、--ref 的提示、
+            // 控制台横幅、守护进程的"已启动"都算），只留退出码。文件产物不受影响。
+            out = discardOutput();
+            err = discardOutput();
+            silenceLogging();
         }
-        if (maxColWidth < 0) {
-            err.println("--max-col-width must be zero or a positive number.");
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
-        }
-        RenderOptions renderOptions = new RenderOptions(outputFormat, !noHeader,
-                nullText == null ? "<null>" : nullText, maxColWidth);
 
+        // 输出格式不在这里选：`_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 是脚本/控制台里的开关
+        // （见 §7.5）。命令行只负责"跑哪个脚本、连哪里"，不再有"怎么打印"的参数。
 
         // ------------------------------------------------------------ 守护进程参数
         AppDaemon.DaemonIntent daemonIntent;
@@ -413,12 +362,6 @@ public class Cli implements Callable<Integer> {
             return CliDaemon.EXIT_USAGE;
         }
         boolean daemonMode = daemonIntent.requested();
-        // 后台进程必须能被找到：没给 --pidfile 就无从查它的死活
-        if (daemonMode && (pidFile == null || pidFile.isBlank())) {
-            err.println(CliDaemon.MISSING_PIDFILE);
-            err.flush();
-            return CliDaemon.EXIT_USAGE;
-        }
 
         String stdinScript = null;
         if ("-".equals(execute)) {
@@ -469,18 +412,21 @@ public class Cli implements Callable<Integer> {
             // --pidfile 照旧会写，这样"起不来后台"时使用者仍然拿得到那个 pid
         }
 
-        // 工作目录 = 脚本所在目录（脚本里的相对路径都以它为准）；stdin 与控制台用进程当前目录
+        // 工作目录 = 脚本所在目录（**脚本里**的相对路径都以它为准）；stdin 与控制台用进程当前目录
         Path workingDirectory = scriptFile == null || scriptFile.getParent() == null
                 ? Path.of("").toAbsolutePath() : scriptFile.getParent();
+        // 命令行选项（--profile/--logfile/--reference/--report-dir/--pidfile）按**进程当前目录**解析：
+        // 它们属于"这次怎么调 dbcli"，与脚本放在哪里无关（脚本里的路径才跟脚本走）
+        Path processDirectory = Path.of("").toAbsolutePath();
 
         // --ref（--reference 的别名）：**给了它才进入"一条龙"**——隐含 log + 收尾比对；
         // 不给就是普通客户端（不落 log、不读 ref、不比对），行为与以前完全一致。
-        Path referenceFile = reference == null ? null : resolve(workingDirectory, reference);
-        Path logFileTarget = logFile == null ? null : resolve(workingDirectory, logFile);
+        Path referenceFile = reference == null ? null : resolve(processDirectory, reference);
+        Path logFileTarget = logFile == null ? null : resolve(processDirectory, logFile);
         if (referenceFile != null) {
             Path referenceDirectory = referenceFile.getParent();
             if (referenceDirectory != null && !Files.isDirectory(referenceDirectory)) {
-                // 目录都不在 ⇒ 显然是路径写错，不能当成"还没定稿"（否则会永远 pending、永远绿）
+                // 目录都不在 ⇒ 显然是路径写错，当场报错（否则只会在收尾时得到一条含糊的"文件不存在"）
                 err.println("Reference directory [" + referenceDirectory + "] does not exist.");
                 err.flush();
                 return 1;
@@ -502,7 +448,7 @@ public class Cli implements Callable<Integer> {
             err.flush();
             return CliDaemon.EXIT_USAGE;
         }
-        Path reportDirectory = reportDir == null ? null : resolve(workingDirectory, reportDir);
+        Path reportDirectory = reportDir == null ? null : resolve(processDirectory, reportDir);
         // 有 --ref 时 log 一定存在（显式 --logfile 或上面派生出来的）；它就是这次运行的"被比对产物"
         Path actualOutputFile = referenceFile == null ? null : logFileTarget;
 
@@ -525,11 +471,8 @@ public class Cli implements Callable<Integer> {
         try (SqlExecutor executor = new JdbcSqlExecutor();
              ScriptOutput scriptOutput = new ScriptOutput(out, err, silent);
              ScriptContext context = new ScriptContext(executor, scriptOutput, resolver, workingDirectory)) {
-            // 输出格式与 --timing 属于"怎么打印"：在跑任何脚本（含 profile）之前就定下来
-            scriptOutput.setRenderOptions(renderOptions);
-            scriptOutput.setTiming(timing);
-            // CSV 是机器可读格式：状态行不进 stdout，否则导出文件无法被解析（错误仍走 stderr）
-            scriptOutput.setMachineReadable(outputFormat == RenderOptions.Format.CSV);
+            // 输出格式走默认值（table / 带表头 / 单格 40 列 / 整行 200 列）；
+            // 脚本或 profile 里的 `_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 会按需改它
             // --logfile（或 --ref 隐含的 <脚本>.log）：把这次运行的数据输出写进文件
             if (logFileTarget != null) {
                 try {
@@ -567,7 +510,7 @@ public class Cli implements Callable<Integer> {
                             referenceFile, reportDirectory, context, err);
                 }
             }
-            int profileCode = runProfiles(runner, err, workingDirectory);
+            int profileCode = runProfiles(runner, err, processDirectory);
             if (profileCode != 0) {
                 return finish(profileCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
                         reportDirectory, context, err);
@@ -626,7 +569,7 @@ public class Cli implements Callable<Integer> {
      * 一次连接请求：取值 + 它从哪来（命令行还是环境变量）。
      *
      * @param value           与 {@code --logon} 同格式的取值
-     *                        （{@code [user@]host[:port][/service][?k=v]}，不带 {@code jdbc:} 前缀）
+     *                        （{@code host:port/service[?k=v]}，不带 {@code jdbc:} 前缀；无缺省值、无口令）
      * @param fromEnvironment true 表示来自 {@link #LOGON_ENV}
      */
     private record LogonRequest(String value, boolean fromEnvironment) {
@@ -682,7 +625,8 @@ public class Cli implements Callable<Integer> {
             options = withDaemonScriptTemp(options, tempScript);
         }
 
-        Path pidFilePath = resolvePidFile(pidFile);
+        boolean hasPidFile = pidFile != null && !pidFile.isBlank();
+        Path pidFilePath = hasPidFile ? resolvePidFile(pidFile) : null;
         try {
             CliDaemon.StartResult started = CliDaemon.startInBackground(Cli.class, options,
                     logFile, pidFile, pidFilePath);
@@ -691,6 +635,11 @@ public class Cli implements Callable<Integer> {
                 // 没有副本去消费那个临时脚本，所以由本进程删掉（否则等于每跑一次漏一个临时文件）。
                 deleteQuietly(tempScript);
                 return null;
+            }
+            if (!hasPidFile) {
+                // 没给 --pidfile：后台确实起来了，但父进程拿不到它的 pid，也不必多打一行——
+                // AppDaemon 已经报过"已在后台启动"，pid 的事交给使用者自己安排
+                return 0;
             }
             if (started.pid() == null) {
                 err.println(CliDaemon.pidFileNotWritten(pidFile));
@@ -751,13 +700,11 @@ public class Cli implements Callable<Integer> {
 
     /**
      * 收尾：停 tee（保证 log 就是"这次运行的全部数据输出"），然后按 {@code --ref} 的三种情形收口：
-     * 没有 ref → 什么都不做；ref 不存在 → **待录制**（review + 一条 copy 命令）；
+     * 没有 ref → 什么都不做；ref 不存在 → **报错**（指错文件就是错误，没有"待录制"这回事）；
      * ref 存在 → 比对（严格口径 + 脚本里声明的 mask/skip），不一致时给"重录"提示。
      *
-     * <p>退出码规则：脚本自己的退出码优先；脚本为 0 而比对不一致时给 1（与 {@code _COMPARE} 失败一致）；
-     * 待录制给 0（第一次运行不能红，否则循环转不起来）——**除非**脚本里写了
-     * {@code _SET REFMISSING FAIL}：那时缺 ref 按失败处理（CI 用它堵"忘了提交 ref"的假绿）。
-     * stdout 全程不受影响。</p>
+     * <p>退出码规则：脚本自己的退出码优先；脚本为 0 而比对不一致、或 ref 文件不存在时给 1
+     * （与 {@code _COMPARE} 一致）。stdout 全程不受影响。</p>
      */
     private int finish(int runCode, ScriptOutput scriptOutput, String scriptName,
                        Path actualOutputFile, Path referenceFile, Path reportDirectory,
@@ -767,22 +714,10 @@ public class Cli implements Callable<Integer> {
             return runCode;
         }
         if (!Files.isRegularFile(referenceFile)) {
-            if (runCode != 0) {
-                // 把一次失败运行的半份输出固化成 ref，比不录制更糟
-                err.println("Reference not recorded: the script failed (exit code " + runCode + ").");
-                err.flush();
-                return runCode;
-            }
-            if (context.refMissingFails()) {
-                // CI 模式：缺 ref 就是失败（但 log 仍然写出来，方便 review 后录制）
-                err.println("Reference missing [" + referenceFile
-                        + "]: _SET REFMISSING FAIL" + (actualOutputFile == null
-                        ? "." : "; review the run log at [" + actualOutputFile + "]."));
-                err.flush();
-                return 1;
-            }
-            reportPending(referenceFile, actualOutputFile, err);
-            return 0;
+            // 没有就是没有：不猜"这是第一次、应该放行"。要录制就自己把这次运行的 log 复制成 ref。
+            err.println("Reference file [" + referenceFile + "] does not exist.");
+            err.flush();
+            return runCode == 0 ? 1 : runCode;
         }
         try {
             ReferenceReport.Comparison comparison = new ReferenceReport(scriptName, actualOutputFile,
@@ -806,17 +741,6 @@ public class Cli implements Callable<Integer> {
         }
     }
 
-    /** 待录制：把"review 哪里、怎么定稿"说到可以直接复制执行。 */
-    private static void reportPending(Path referenceFile, Path actualOutputFile, PrintWriter err) {
-        err.println("Reference pending [" + referenceFile + "].");
-        if (actualOutputFile != null) {
-            err.println("Review [" + actualOutputFile + "]; if it is correct, copy it to ["
-                    + referenceFile + "]:");
-            err.println("    " + copyCommand(actualOutputFile, referenceFile));
-        }
-        err.flush();
-    }
-
     /** 提示里用的复制命令（只打印，不执行）：Windows 用 copy，其它用 cp。 */
     private static String copyCommand(Path source, Path target) {
         return OSUtil.isWindows()
@@ -834,7 +758,7 @@ public class Cli implements Callable<Integer> {
         return log.toAbsolutePath().normalize();
     }
 
-    /** 相对路径按工作目录解析（与脚本、{@code --profile}、{@code --logfile} 同一条规则）。 */
+    /** 相对路径按给定的基准目录解析（命令行选项传的是**进程当前目录**）。 */
     private static Path resolve(Path workingDirectory, String path) {
         Path file = Path.of(path);
         return file.isAbsolute() ? file.normalize() : workingDirectory.resolve(file).normalize();
@@ -848,10 +772,10 @@ public class Cli implements Callable<Integer> {
      */
     private int runConsole(ScriptRunner runner, ScriptContext context, PrintWriter err) {
         if (lineSource != null) {
-            return new InteractiveConsole(runner, context, lineSource, err, noLogo).run();
+            return new InteractiveConsole(runner, context, lineSource, err).run();
         }
         try (LineSource jline = JLineLineSource.system()) {
-            return new InteractiveConsole(runner, context, jline, err, noLogo).run();
+            return new InteractiveConsole(runner, context, jline, err).run();
         } catch (IOException cannotStart) {
             err.println("Cannot start the interactive console: " + messageOf(cannotStart));
             err.flush();
@@ -867,10 +791,10 @@ public class Cli implements Callable<Integer> {
      *
      * @return 0 表示全部成功；否则是应当作为进程退出码返回的值
      */
-    private int runProfiles(ScriptRunner runner, PrintWriter err, Path workingDirectory) {
+    private int runProfiles(ScriptRunner runner, PrintWriter err, Path processDirectory) {
         for (String profile : profiles) {
             Path file = Path.of(profile);
-            Path resolved = file.isAbsolute() ? file.normalize() : workingDirectory.resolve(file).normalize();
+            Path resolved = file.isAbsolute() ? file.normalize() : processDirectory.resolve(file).normalize();
             if (!Files.isRegularFile(resolved)) {
                 err.println("Profile script [" + profile + "] does not exist.");
                 err.flush();
@@ -984,8 +908,52 @@ public class Cli implements Callable<Integer> {
 
     private void reportStdinError(String message) {
         stdinError = message;
+        if (silent) {
+            // --silent：连"读不了 stdin"这种 CLI 级错误也不打印，只剩退出码
+            return;
+        }
         spec.commandLine().getErr().println(message);
         spec.commandLine().getErr().flush();
+    }
+
+    /** {@code --silent} 用的丢弃流：写入即丢弃（不攒内存，也不落任何字节）。 */
+    private static PrintWriter discardOutput() {
+        return new PrintWriter(Writer.nullWriter(), true);
+    }
+
+    /**
+     * 命令行里是否出现了 {@code --silent}（**参数解析之前**的判定，{@link Main} 用它装总闸）。
+     *
+     * <p>为什么要在解析前判一次：picocli 自己打印的"未知选项/缺少参数"发生在 {@link #call()} 之前，
+     * 只有把输出流在那之前就换成丢弃流，{@code --silent} 才真正是"除了退出码什么都不打印"。
+     * 只看独立出现的 {@code --silent}（它是无参选项，写不出别的形态）。</p>
+     */
+    static boolean silentRequested(String[] args) {
+        if (args == null) {
+            return false;
+        }
+        for (String argument : args) {
+            if ("--silent".equals(argument)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code --silent} 时把日志后端也关掉（{@code logback.xml} 里 WARN 以上写 stderr）。
+     *
+     * <p>本模块自己不打日志，但驱动 / JLine / SQLite 这些第三方库会打；"完全静默"要求连它们的
+     * 告警也不出现。没有 logback 实现时什么都不做（静默只保证本程序自己不打字）。</p>
+     */
+    private static void silenceLogging() {
+        try {
+            if (LoggerFactory.getILoggerFactory() instanceof LoggerContext context) {
+                context.getLogger(Logger.ROOT_LOGGER_NAME).setLevel(Level.OFF);
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // 换了 SLF4J 实现或没有 logback：静默仍然成立，只是少了"顺带关第三方日志"这一层
+        }
     }
 
     private static String messageOf(Throwable failure) {

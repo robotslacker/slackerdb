@@ -12,7 +12,6 @@ import java.util.List;
  * @param targetLines   目标侧参与比对的行数（归一化后）
  * @param skippedReference 参考侧被 skip 规则丢掉的行数
  * @param skippedTarget    目标侧被 skip 规则丢掉的行数
- * @param algorithm     实际使用的算法名
  * @param referenceFileLines 参考文件的**原始行**（mask 规则已应用、未做 skip/igblank 过滤），下标 = 行号 - 1
  * @param targetFileLines    目标文件的**原始行**（同上）。报告器据此取"工作侧文本"与定位被忽略的行，
  *                           这样**不需要在出报告时再读一遍文件**（比对与报告用同一份数据）
@@ -25,7 +24,6 @@ public record CompareResult(
         int targetLines,
         int skippedReference,
         int skippedTarget,
-        String algorithm,
         List<String> referenceFileLines,
         List<String> targetFileLines) {
 

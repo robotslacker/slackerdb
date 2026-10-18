@@ -33,9 +33,9 @@ class StatementBoundaryTest {
     @Test
     @DisplayName("单行 _ 命令：按行收尾 → COMMAND；带 ';' → SEMICOLON")
     void singleLineCommands() {
-        assertEquals(StatementBoundary.Kind.COMMAND, boundary("_use sql").kind());
+        assertEquals(StatementBoundary.Kind.COMMAND, boundary("_help").kind());
         assertEquals(StatementBoundary.Kind.COMMAND, boundary("_sleep 0").kind());
-        assertEquals(StatementBoundary.Kind.SEMICOLON, boundary("_use sql;").kind());
+        assertEquals(StatementBoundary.Kind.SEMICOLON, boundary("_help;").kind());
     }
 
     @Test

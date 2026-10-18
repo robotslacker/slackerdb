@@ -43,9 +43,6 @@ public final class CliDaemon {
 
     // ------------------------------------------------------------------ 文案
 
-    /** 缺 {@code --pidfile}：后台进程必须能被找到。 */
-    public static final String MISSING_PIDFILE = "Missing --pidfile for the daemon.";
-
     /** {@code --daemon} 只允许配合脚本执行（控制台模式不行）。 */
     public static final String REQUIRES_SCRIPT =
             "--daemon requires a script to run (use --execute <file> or pipe the script in).";
@@ -104,13 +101,14 @@ public final class CliDaemon {
     }
 
     /**
-     * 拉起后台副本并等它把 pidfile 写出来。
+     * 拉起后台副本；给了 pidfile 就等它把 pid 写出来。
      *
      * @param anchor       用于推断当前 jar 的类（{@code Cli.class}）
      * @param options      有序选项（{@code AppDaemon.parse} 的结果，已剥掉 {@code --daemon}）
      * @param logTarget    {@code --logfile} 的取值，仅用于提示信息；可为 null
-     * @param pidFileOption {@code --pidfile} 的原始取值（只用于文案）
-     * @param pidFile      解析后的 pidfile 路径
+     * @param pidFileOption {@code --pidfile} 的原始取值（只用于文案）；可为 null
+     * @param pidFile      解析后的 pidfile 路径；**null 表示没给 {@code --pidfile}**——
+     *                     那就无可等，直接返回 "已拉起、pid 未知"
      * @throws Exception 拉不起来（找不到 shell / 子进程启动失败）
      */
     public static StartResult startInBackground(Class<?> anchor, List<AppDaemon.Option> options,
@@ -119,6 +117,9 @@ public final class CliDaemon {
         // 没有子命令：命令行由 AppDaemon 按**原始顺序**拼装，并显式带 --daemon false（否则无限 fork）
         if (!AppDaemon.startInBackground(anchor, null, options, logTarget, LOG_OPTION_NAME, null)) {
             return new StartResult(false, null);
+        }
+        if (pidFile == null) {
+            return new StartResult(true, null);
         }
         return new StartResult(true, waitForPidFile(new PidFile(pidFile)));
     }

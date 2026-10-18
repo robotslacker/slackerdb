@@ -5,16 +5,16 @@ image::robotslacker.jpg[RobotSlacker]
 
 === 什么是 SlackerDB？
 
-SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。它说 PostgreSQL 线路协议，
+SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。它能遵循 PostgreSQL 通讯协议，
 因此标准的 PostgreSQL 客户端无需任何专用驱动即可连接；同时它让多个客户端能够共用同一份
-DuckDB 库 —— 这是单进程的 DuckDB 做不到的。在此之上，它还提供了一层注册式 SQL，
-把查询变成可缓存的 HTTP 端点，以及一条用于装载数据的批量 COPY 通道。
+DuckDB 库 —— 这是单进程的 DuckDB 做不到的。在此之上，它还提供了一条用于装载数据的批量 COPY 通道，
+以及一层注册式 SQL， 把查询变成可缓存的 HTTP 端点，。
 
-它既可以作为独立服务器（`dbserver`）运行，也可以直接嵌入 Java 应用。
+它既可以作为独立服务器（`dbserver`）运行，也可以直接嵌入你的 Java 应用。
 
 ==== 能力
 
-* *PostgreSQL 线路协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python，以及 DBeaver 这类数据库工具。系统目录兼容层（`pg_catalog` 仿真）保证第三方客户端的元数据查询可用。
+* *PostgreSQL 通讯协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python，以及 DBeaver 这类数据库工具。系统目录兼容层（`pg_catalog` 仿真）保证第三方客户端的元数据查询可用。
 * *多会话访问* —— 一份 DuckDB 库同时服务多个并发客户端会话，具备连接池、会话级状态，SQL 在网络 I/O 线程之外执行。
 * *查询取消* —— 客户端取消与 `KILL SESSION` 能命中真正正在执行的那条语句。
 * *高性能数据导入* —— 支持 PostgreSQL `COPY … FROM STDIN` 的 CSV 与 BINARY 两种形式。
@@ -118,9 +118,6 @@ extension_dir=
 plugins_dir=
 
 # 以后台守护进程方式运行（true/false）。默认是false
-# 命令行写法：--daemon true|false，裸写 --daemon 等价于 true。
-# 命令行上显式给出 --daemon 时以此为准，覆盖本配置项。
-# 只有 start 子命令支持后台运行。
 daemon=
 
 # PID 文件位置
@@ -161,17 +158,11 @@ client_timeout=600
 # 组播服务发现：本服务向哪个组播组通报自己。
 # 格式：<组IP>:<端口>（IPv6 组需加方括号：[ff02::1]:46666）
 # IPv4 组必须在 224.0.0.0/4 之内，其中 224.0.0.0/24 为保留段会被拒绝。
-# 没有默认值：留空即彻底不启用服务发现。
-# 代理端必须在 listener_address 里配置**完全相同**的取值，否则什么都发现不了，
-# 而且本端也不会有任何报错。
-# 示例：239.255.66.66:46666
+# 默认：不启用服务发现。
 advertise_address=
 
 # 发送组播通告所用的本机网卡。
 # 可填网卡名（eth0、Ethernet）或本机 IPv4 地址；留空则自动选择第一块可用网卡
-# （up、支持组播、非回环、且有非 link-local 的 IPv4 地址），选择规则是确定性的，
-# 同一台机器每次启动都会选中同一块。实际选中的网卡与地址会在启动日志里打印——
-# 发现不通时先看这里。
 # advertise_address 为空时本参数被忽略。
 advertise_nic=
 
@@ -190,9 +181,7 @@ max_workers=
 # 业务处理线程（在 Netty I/O 线程之外执行 SQL）
 # 默认：0 = 跟随 max_connections（每个会话一个业务线程）
 #  >0 = 显式指定线程数
-# 说明：共享同一个业务线程的连接之间仍会互相排队，
-# 被慢查询拖累的连接数约为 (连接数 / business_threads - 1)，
-# 因此该值应接近并发活跃会话数。
+# 该值建议应接近并发活跃会话数。
 business_threads=
 
 # 数据库引擎线程数
@@ -216,11 +205,13 @@ template=
 # 初始化脚本
 # 仅在首次启动时执行
 # 接受：.sql 文件或目录
+# 若指定目录，该目录下所有文件都会被执行
 init_script=
 
 # 启动脚本
 # 每次启动时执行
 # 接受：.sql 文件或目录
+# 若指定目录，该目录下所有文件都会被执行
 startup_script=
 
 # 系统区域设置
@@ -262,7 +253,7 @@ data_service_schema=
 # 启动时加载的 MCP 定义
 # - 接受：
 #   * JSON 文件路径（单个配置）
-#   * 目录路径（按名字顺序加载所有 *.mcp 与 *.service 文件）
+#   * 目录路径（按名字顺序加载所有 *.mcp 文件）
 # - 每个工具条目可设置 "handler": "builtin:<名称>" 以绑定到真实实现
 #   （run_sql、list_tables、describe_table、sample_rows、list_services、
 #    open_session、close_session）。未设置 "handler" 的工具只会回显入参。
@@ -276,7 +267,6 @@ mcp_config=
 mcp_llm_server=
 
 # 用于需要身份验证的服务的 MCP LLM API 密钥
-# OpenAI API 必需，其他服务可选
 # 示例：sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # 默认：空（无 API 密钥）
 mcp_llm_key=
@@ -355,7 +345,7 @@ locale=
 
 ==== 服务发现
 
-UDP组播发现：dbserver 周期性向一个组播组喊"我在这儿"，代理加入同一个组收听，并据此维护别名到后端的映射。
+UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代理加入同一个组收听，并据此维护别名到后端的映射。
 
 [cols="1,2",options="header"]
 |===
@@ -1491,7 +1481,7 @@ java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
 
 每台服务器要用不同的 `serverName`；该命名空间属于本地配置，不采用服务端自称的名字。
 
-**3. 在客户端里提问验证。** 服务器上的工具会以 `mcp__<serverName>__<工具名>` 的形式交给模型，
+**3. 在客户端里提问验证。** 服务器上的工具会以 `+mcp__<serverName>__<工具名>+` 的形式交给模型，
 直接点名工具最省事：
 
 [source,text]
@@ -1499,7 +1489,12 @@ java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
 用 mcp__slacker__run_sql 执行 SELECT 42 AS answer，把结果告诉我。
 ----
 
-模型会调用 `mcp__slacker__run_sql`，拿到 `rows = [[42]]`。不点名也能用
+// 下面两处写法不是笔误，既避开严格解析器的报错，也保证 HTML/PDF 渲染正确：
+// 1) `+...+` 是单加号行内透传：行内代码里的双下划线仍会触发强调替换（渲染成 mcp*slacker*run_sql，
+//    下划线被吃掉），透传只做特殊字符替换，既保住下划线也照常转义 < >。
+// 2) 两个相邻方括号会被当成块 ID 定界符，而 `42` 作 ID 不合法（ID 不能以数字开头），
+//    严格的解析器会报 "Block ID pattern invalid"；故首方括号改用字符引用 &#91;，渲染结果不变。
+模型会调用 `+mcp__slacker__run_sql+`，拿到 `rows = &#91;[42]]`。不点名也能用
 （"用 SlackerDB 的 MCP 工具查一下 SELECT 42 AS answer"），但把工具名写出来命中率最稳。
 
 两点使用提醒：

@@ -14,11 +14,14 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 结果渲染的**字节级契约**：格式（table / vertical / csv）与值渲染（{@link CellRenderer}）。
  *
- * <p>这些文本会直接进 golden 比对（{@code --ref}），所以每一条都逐字节断言；换一个空格都算破坏契约。</p>
+ * <p>这些文本会直接进 golden 比对（{@code --ref}），所以每一条都逐字节断言；换一个空格都算破坏契约。
+ * 格式由脚本里的 {@code _SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH} 决定（命令行不再有这些参数）。</p>
  */
 class ResultRenderersTest {
 
@@ -31,18 +34,20 @@ class ResultRenderersTest {
                 List.of(2, "bob"));
     }
 
+    private static RenderOptions options(RenderOptions.Format format, boolean header) {
+        return new RenderOptions(format, header, 40, 200);
+    }
+
     // ------------------------------------------------------------------ CSV
 
     @Test
-    @DisplayName("CSV：带表头、逗号分隔、LF；--no-header 去掉第一行")
+    @DisplayName("CSV：带表头、逗号分隔、LF；HEADER OFF 去掉第一行")
     void csvWithAndWithoutHeader() {
-        RenderOptions withHeader = new RenderOptions(RenderOptions.Format.CSV, true, "<null>", 0);
         assertEquals(List.of("id,name", "1,alice", "2,bob"),
-                ResultRenderers.render(withHeader, HEADERS, TYPES, rows()));
+                ResultRenderers.render(options(RenderOptions.Format.CSV, true), HEADERS, TYPES, rows()));
 
-        RenderOptions noHeader = new RenderOptions(RenderOptions.Format.CSV, false, "<null>", 0);
         assertEquals(List.of("1,alice", "2,bob"),
-                ResultRenderers.render(noHeader, HEADERS, TYPES, rows()));
+                ResultRenderers.render(options(RenderOptions.Format.CSV, false), HEADERS, TYPES, rows()));
     }
 
     @Test
@@ -50,34 +55,28 @@ class ResultRenderersTest {
     void csvQuotesWhenNeeded() {
         List<List<Object>> tricky = List.of(List.of(1, "a,b"), List.of(2, "he said \"hi\""),
                 List.of(3, "line1\nline2"));
-        RenderOptions options = new RenderOptions(RenderOptions.Format.CSV, true, "<null>", 0);
 
         assertEquals(List.of("id,name", "1,\"a,b\"", "2,\"he said \"\"hi\"\"\"", "3,\"line1\nline2\""),
-                ResultRenderers.render(options, HEADERS, TYPES, tricky));
+                ResultRenderers.render(options(RenderOptions.Format.CSV, true), HEADERS, TYPES, tricky));
     }
 
     @Test
-    @DisplayName("CSV 的 NULL 用 --null 的文本；默认 <null>")
-    void csvUsesTheNullText() {
+    @DisplayName("CSV 的 NULL 写成空字段（与空串等效，不加引号）")
+    void csvWritesNullAsAnEmptyField() {
         List<List<Object>> withNull = List.of(java.util.Arrays.asList(1, null));
 
-        assertEquals(List.of("id,name", "1,<null>"),
-                ResultRenderers.render(new RenderOptions(RenderOptions.Format.CSV, true, "<null>", 0),
-                        HEADERS, TYPES, withNull));
         assertEquals(List.of("id,name", "1,"),
-                ResultRenderers.render(new RenderOptions(RenderOptions.Format.CSV, true, "", 0),
-                        HEADERS, TYPES, withNull),
-                "空的 NULL 文本就是一个空字段（CSV 里 a,,b 与 a,\"\",b 等价，无需加引号）");
+                ResultRenderers.render(options(RenderOptions.Format.CSV, true), HEADERS, TYPES, withNull));
     }
 
     @Test
-    @DisplayName("CSV 不截断：--max-col-width 只作用于给人看的格式")
-    void csvIsNeverTruncated() {
-        List<List<Object>> longCell = List.of(List.of(1, "abcdefghij"));
-        RenderOptions options = new RenderOptions(RenderOptions.Format.CSV, false, "<null>", 3);
+    @DisplayName("CSV 不截断、不换行：COLWIDTH / LINEWIDTH 只作用于给人看的格式")
+    void csvIsNeverTruncatedOrWrapped() {
+        String longValue = "abcdefghijklmnopqrstuvwxyz0123456789";
+        RenderOptions narrow = new RenderOptions(RenderOptions.Format.CSV, false, 3, 5);
 
-        assertEquals(List.of("1,abcdefghij"),
-                ResultRenderers.render(options, HEADERS, TYPES, longCell));
+        assertEquals(List.of("1," + longValue),
+                ResultRenderers.render(narrow, HEADERS, TYPES, List.of(List.of(1, longValue))));
     }
 
     // ------------------------------------------------------------- vertical
@@ -85,8 +84,6 @@ class ResultRenderersTest {
     @Test
     @DisplayName("vertical：一条记录一个块，字段名左对齐，块间空行")
     void verticalFormat() {
-        RenderOptions options = new RenderOptions(RenderOptions.Format.VERTICAL, true, "<null>", 0);
-
         assertEquals(List.of(
                         "-[ RECORD 1 ]",
                         "id   | 1",
@@ -95,15 +92,13 @@ class ResultRenderersTest {
                         "-[ RECORD 2 ]",
                         "id   | 2",
                         "name | bob"),
-                ResultRenderers.render(options, HEADERS, TYPES, rows()));
+                ResultRenderers.render(options(RenderOptions.Format.VERTICAL, true), HEADERS, TYPES, rows()));
     }
 
     @Test
-    @DisplayName("vertical：NULL 文本原样（不截断），数据按显示宽度截断")
+    @DisplayName("vertical：NULL 固定 <null>（不截断），数据按 COLWIDTH 用 ... 截断")
     void verticalNullAndTruncation() {
-        List<List<Object>> data = List.of(java.util.Arrays.asList(1, null),
-                List.of(2, "abcdefghij"));
-        RenderOptions options = new RenderOptions(RenderOptions.Format.VERTICAL, true, "<null>", 4);
+        List<List<Object>> data = List.of(java.util.Arrays.asList(1, null), List.of(2, "abcdefghij"));
 
         assertEquals(List.of(
                         "-[ RECORD 1 ]",
@@ -112,40 +107,52 @@ class ResultRenderersTest {
                         "",
                         "-[ RECORD 2 ]",
                         "id   | 2",
-                        "name | abcd…"),
-                ResultRenderers.render(options, HEADERS, TYPES, data));
+                        "name | abc..."),
+                ResultRenderers.render(new RenderOptions(RenderOptions.Format.VERTICAL, true, 6, 200),
+                        HEADERS, TYPES, data));
+    }
+
+    @Test
+    @DisplayName("vertical：LINEWIDTH 超出时换行（不截断、不丢字符）")
+    void verticalWrapsLongLines() {
+        List<String> lines = ResultRenderers.render(
+                new RenderOptions(RenderOptions.Format.VERTICAL, true, 40, 10), HEADERS, TYPES,
+                List.of(List.of(1, "alice")));
+
+        assertEquals(List.of("-[ RECORD ", "1 ]", "id   | 1", "name | ali", "ce"), lines);
     }
 
     // ---------------------------------------------------------------- table
 
     @Test
-    @DisplayName("table：默认与既有渲染完全一致（--format 默认值不能改变任何字节）")
+    @DisplayName("table：默认参数与既有渲染完全一致")
     void tableDefaultsMatchTheLegacyRenderer() {
-        RenderOptions options = RenderOptions.defaults();
-
         assertEquals(SqlTableRenderer.renderTab(HEADERS, TYPES, rows(), 0),
-                ResultRenderers.render(options, HEADERS, TYPES, rows()));
+                ResultRenderers.render(RenderOptions.defaults(), HEADERS, TYPES, rows()));
     }
 
     @Test
-    @DisplayName("table：--no-header 只省表头与分割线，边框与行号仍在；--null 与截断生效（NULL 文本不截断）")
-    void tableOptions() {
+    @DisplayName("table：HEADER OFF 只省表头与分割线，边框与行号仍在；NULL 固定 <null>")
+    void tableWithoutHeaderKeepsBorders() {
         List<List<Object>> data = List.of(java.util.Arrays.asList(1, null));
-        RenderOptions noHeader = new RenderOptions(RenderOptions.Format.TABLE, false, "<null>", 0);
 
         assertEquals(List.of(
                         "+--------+----+--------+",
                         "|      1 | 1  | <null> |",
                         "+--------+----+--------+"),
-                ResultRenderers.render(noHeader, List.of("id", "name"), null, data));
+                ResultRenderers.render(options(RenderOptions.Format.TABLE, false), HEADERS, null, data));
+    }
 
-        RenderOptions truncated = new RenderOptions(RenderOptions.Format.TABLE, false, "N/A", 3);
-        assertEquals(List.of(
-                        "+--------+----+------+",
-                        "|      1 | 1  | abc… |",
-                        "+--------+----+------+"),
-                ResultRenderers.render(truncated, List.of("id", "name"), null,
-                        List.of(java.util.Arrays.asList(1, "abcdef"))));
+    @Test
+    @DisplayName("table：COLWIDTH 用 ... 截断（结果总宽不超过上限）")
+    void tableTruncatesWithDots() {
+        List<String> lines = ResultRenderers.render(
+                new RenderOptions(RenderOptions.Format.TABLE, false, 6, 200), HEADERS, TYPES,
+                List.of(List.of(1, "abcdefghij")));
+
+        String valueLine = lines.get(1);
+        assertTrue(valueLine.contains("abc..."), valueLine);
+        assertFalse(valueLine.contains("abcdefghij"), valueLine);
     }
 
     // ---------------------------------------------------------- CellRenderer
@@ -180,16 +187,16 @@ class ResultRenderersTest {
     @Test
     @DisplayName("CellRenderer：byte[] 打十六进制与长度，不出现 [B@")
     void bytesRenderAsHex() {
-        String text = CellRenderer.render("ab".getBytes(StandardCharsets.UTF_8));
-        assertEquals("0x6162(2 bytes)", text);
+        assertEquals("0x6162(2 bytes)", CellRenderer.render("ab".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
-    @DisplayName("CellRenderer：截断按显示宽度（CJK 算两列）")
+    @DisplayName("CellRenderer：截断用 ... 且按显示宽度（CJK 算两列；总宽不超上限）")
     void truncationCountsDisplayColumns() {
-        assertEquals("abc…", CellRenderer.truncate("abcdef", 3));
+        assertEquals("...", CellRenderer.truncate("abcdef", 3));
+        assertEquals("a...", CellRenderer.truncate("abcdef", 4));
         assertEquals("中文", CellRenderer.truncate("中文", 4), "刚好放得下就不截");
-        assertEquals("中…", CellRenderer.truncate("中文", 3));
+        assertEquals("...", CellRenderer.truncate("中文", 3));
         assertEquals("abcdef", CellRenderer.truncate("abcdef", 0), "0 = 不截断");
     }
 }

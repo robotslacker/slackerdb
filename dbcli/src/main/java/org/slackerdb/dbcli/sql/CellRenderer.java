@@ -139,10 +139,11 @@ public final class CellRenderer {
     }
 
     /**
-     * 按显示宽度截断（超出时以 {@code …} 结尾）；{@code maxWidth <= 0} 表示不截断。
+     * 按显示宽度截断（超出时以 {@code ...} 结尾）；{@code maxWidth <= 0} 表示不截断。
      *
-     * <p>宽度按**显示列**算（CJK 算两列），与表格对齐用的是同一把尺子；
-     * 截断只用于"给人看"的格式（table / vertical），CSV 导出不截断。</p>
+     * <p>宽度按**显示列**算（CJK 算两列），与表格对齐用的是同一把尺子；截断后的总宽度（含
+     * {@code ...}）不超过 {@code maxWidth}。截断只用于"给人看"的格式（table / vertical），
+     * CSV 导出不截断。</p>
      */
     public static String truncate(String text, int maxWidth) {
         if (text == null || maxWidth <= 0) {
@@ -151,18 +152,25 @@ public final class CellRenderer {
         if (SqlTableRenderer.displayWidth(text) <= maxWidth) {
             return text;
         }
+        int budget = maxWidth - TRUNCATION_MARKER.length();
+        if (budget <= 0) {
+            return ".".repeat(maxWidth);
+        }
         StringBuilder builder = new StringBuilder();
         int used = 0;
         for (int index = 0; index < text.length(); ) {
             int codePoint = text.codePointAt(index);
             int width = SqlTableRenderer.displayWidth(new String(Character.toChars(codePoint)));
-            if (used + width > maxWidth) {
+            if (used + width > budget) {
                 break;
             }
             builder.appendCodePoint(codePoint);
             used += width;
             index += Character.charCount(codePoint);
         }
-        return builder.append('…').toString();
+        return builder.append(TRUNCATION_MARKER).toString();
     }
+
+    /** 截断标记（三个点；不用单字符省略号，方便 grep 与逐字节比对）。 */
+    public static final String TRUNCATION_MARKER = "...";
 }

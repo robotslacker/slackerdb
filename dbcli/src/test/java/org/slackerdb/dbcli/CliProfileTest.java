@@ -112,7 +112,7 @@ class CliProfileTest {
         Path profile = script("profile.sql", "_set @who profile-value\n_echo t\nprofile-line\necho off\n");
 
         Result result = run(new ScriptedLineSource(List.of("_echo t", "who=${who}", "echo off")),
-                "--profile", profile.toString(), "--nologo",
+                "--profile", profile.toString(),
                 "--logfile", tempDir.resolve("console.log").toString());
 
         assertEquals(0, result.exitCode);

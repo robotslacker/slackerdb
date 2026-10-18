@@ -38,7 +38,7 @@ public final class FileComparer {
      *
      * @param referenceFile 参考文件（IR 的 {@code referenceFile}，即 {@code _COMPARE} 的**第 2 个**参数）
      * @param targetFile    目标文件（IR 的 {@code targetFile}，即第 1 个参数）
-     * @param options       选项（case/trim/igblank/mask/algorithm）
+     * @param options       选项（case/trim/igblank/mask）
      * @param rules         行规则（skip），可为 null
      */
     public static CompareResult compare(Path referenceFile, Path targetFile,
@@ -63,8 +63,7 @@ public final class FileComparer {
         List<String> targetTexts = textsOf(target);
 
         LineEquality equality = new LineEquality(options);
-        DiffResult diff = LineDiffer.diff(referenceTexts, targetTexts,
-                LineDiffer.parseAlgorithm(options.algorithm()), equality::equal);
+        DiffResult diff = LineDiffer.diff(referenceTexts, targetTexts, equality::equal);
 
         // 把"下标"上的操作映射回原文件行号与展示文本
         List<DiffResult.Operation> operations = new ArrayList<>(diff.operations().size());
@@ -95,7 +94,6 @@ public final class FileComparer {
                 target.size(),
                 rawReference.size() - reference.size(),
                 rawTarget.size() - target.size(),
-                options.algorithm(),
                 List.copyOf(maskedReference),
                 List.copyOf(maskedTarget));
     }

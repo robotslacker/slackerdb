@@ -42,21 +42,21 @@ public final class SqlTableRenderer {
      */
     public static List<String> renderTab(List<String> headers, List<String> columnTypes,
                                          List<List<Object>> rows, int startIter) {
-        return renderTab(headers, columnTypes, rows, startIter, true, "<null>", 0);
+        return renderTab(headers, columnTypes, rows, startIter, true, 40);
     }
 
     /**
      * 渲染表格（带格式选项）。
      *
-     * @param header      {@code false} 时不打印表头行与表头分割线（只有上下边框与数据）
-     * @param nullText    NULL 的显示文本
-     * @param maxColWidth 单元格最大显示宽度（0 = 不限；超出部分用 {@code …} 截断，列宽按截断后计算）
+     * @param header   {@code false} 时不打印表头行与表头分割线（只有上下边框与数据）
+     * @param colWidth 单元格最大显示宽度（{@code <= 0} = 不截断；超出部分用 {@code ...} 截断，
+     *                 列宽按截断后计算）
      */
     public static List<String> renderTab(List<String> headers, List<String> columnTypes,
                                          List<List<Object>> rows, int startIter,
-                                         boolean header, String nullText, int maxColWidth) {
+                                         boolean header, int colWidth) {
         List<String> lines = new ArrayList<>();
-        String nullCell = nullText == null ? "<null>" : nullText;
+        String nullCell = ResultRenderers.NULL_TEXT;
 
         // 0) 每个单元格先渲染成文本（类型归一 + NULL 文本 + 截断），后面只处理文本。
         //    NULL 文本不截断：它是"这里是空值"的标记，截断后反而认不出来。
@@ -70,7 +70,7 @@ public final class SqlTableRenderer {
                     text = nullCell;
                 } else {
                     String plain = CellRenderer.render(value);
-                    text = truncateLines(plain == null ? "" : plain, maxColWidth);
+                    text = truncateLines(plain == null ? "" : plain, colWidth);
                 }
                 rendered.add(text);
             }
@@ -207,10 +207,10 @@ public final class SqlTableRenderer {
         return text == null ? 0 : text.length() + wideChars(text);
     }
 
-    /** 逐行截断（保留换行结构）；{@code maxColWidth <= 0} 时不截断。 */
-    private static String truncateLines(String text, int maxColWidth) {
-        if (maxColWidth <= 0 || text.indexOf('\n') < 0) {
-            return CellRenderer.truncate(text, maxColWidth);
+    /** 逐行截断（保留换行结构）；{@code colWidth <= 0} 时不截断。 */
+    private static String truncateLines(String text, int colWidth) {
+        if (colWidth <= 0 || text.indexOf('\n') < 0) {
+            return CellRenderer.truncate(text, colWidth);
         }
         StringBuilder builder = new StringBuilder(text.length());
         String[] parts = text.split("\n", -1);
@@ -218,7 +218,7 @@ public final class SqlTableRenderer {
             if (index > 0) {
                 builder.append('\n');
             }
-            builder.append(CellRenderer.truncate(parts[index], maxColWidth));
+            builder.append(CellRenderer.truncate(parts[index], colWidth));
         }
         return builder.toString();
     }

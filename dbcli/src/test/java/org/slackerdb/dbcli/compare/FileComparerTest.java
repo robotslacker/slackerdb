@@ -206,13 +206,12 @@ class FileComparerTest {
     void options() {
         CompareOptions options = defaults();
         options.applyIr(java.util.Map.of(
-                "case", true, "mask", true, "igblank", true, "trim", false, "algorithm", "myers",
+                "case", true, "mask", true, "igblank", true, "trim", false,
                 "output", List.of("console", "diffFile")));
         assertTrue(options.caseSensitive(), "IR case=true ⇒ 大小写敏感");
         assertTrue(options.mask());
         assertTrue(options.ignoreBlank());
         assertFalse(options.ignoreHeadTailBlank(), "IR trim=false（SET NOTRIM）⇒ 不剥离首尾空白");
-        assertEquals("myers", options.algorithm());
         assertEquals(List.of("console", "diffFile"), options.output());
 
         // IR trim=true（脚本里写 _COMPARE SET ... TRIM）⇒ 剥离首尾空白
@@ -224,7 +223,6 @@ class FileComparerTest {
         assertFalse(options.caseSensitive());
         assertFalse(options.mask());
         assertTrue(options.ignoreHeadTailBlank());
-        assertEquals("auto", options.algorithm(), "默认算法是 auto（解析为 MYERS，见 LineDiffer.parseAlgorithm）");
         assertEquals(List.of("console"), options.output());
     }
 

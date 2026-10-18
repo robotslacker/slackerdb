@@ -12,10 +12,11 @@
 the run's data output as a log, and - when given `--ref` - compares that log with a reference you reviewed
 once. Two jobs, one tool:
 
-* **everyday SQL client**: an interactive console (press Enter to run a line, Ctrl-C cancels the running
-  statement) and a batch runner, on one execution path with stable, comparable output;
+* **everyday SQL client**: an interactive console (a statement runs when it ends with a top-level `;` or a
+  flush-left `/`; Ctrl-C cancels the running statement) and a batch runner, on the same terminator rule and
+  one execution path with stable, comparable output;
 * **snapshot verification**: `dbcli --execute x.sql --ref x.ref` does run -> log -> compare in one command.
-  A missing reference is *pending* (review the log, copy it to the ref, done); a mismatch exits 1 with a diff.
+  A missing reference file is an error (exit 1); a mismatch exits 1 with a diff.
 
 === 1.1 Design goals
 
@@ -54,10 +55,11 @@ What it can do:
 * script commands, all starting with `_`: connect and named sessions, variables,
   assertions, file comparison, spool files, child scripts, local OS commands, concurrent jobs with
   timer-point barriers, SSH and SFTP;
-* three result formats (`--format table|vertical|csv`), `--timing`, and a fixed value rendering
+* three result formats (`_set outformat table|vertical|csv`) plus per-statement timing and clock lines
+  (`_set timing on` / `_set time on`), and a fixed value rendering
   (`BigDecimal`, dates/times, binary) so the same data prints the same bytes everywhere;
 * golden-file comparison of this run's data output (`--ref`), writing that same data output to a
-  file (`--logfile`), and running a script in the background (`--daemon` with `--pidfile`).
+  file (`--logfile`), and running a script in the background (`--daemon`, with an optional `--pidfile`).
 
 == 2. Requirements
 
@@ -81,7 +83,6 @@ Typical ways to start it:
 [source,bash]
 ----
 dbcli                                  # no argument: console, script from stdin, or usage help
-dbcli --nologo                         # do not print the startup banner in the console
 type cmds.txt | dbcli                  # stdin is not a terminal: run it as a script
 dbcli --execute script.sql             # run a script and exit
 dbcli --execute script.sql --logfile run.txt --reference golden.ref
@@ -106,22 +107,31 @@ go to **stderr**, so `dbcli > out.txt` leaves only data in `out.txt`. Some termi
 consoles) report no console even when a human is typing; run dbcli from a real console window there.
 ====
 
-**In the console, Enter runs the line** - no `;` needed (`select 1` + Enter executes). A line ending with
-`\` continues on the next line, which is how you type a multi-line statement by hand:
+[NOTE]
+**The console has no input grammar of its own** - it uses the batch rule: a statement ends only at a
+**top-level `;`** or at a **flush-left `/`** (a line of its own whose first character is `/`; trailing
+whitespace is fine). Enter just means "this line is typed"; an unfinished statement keeps reading following
+lines (the prompt becomes `   > `):
 
 [source,sql]
 ----
-select 1;
-select * \
-  from t \
-  where id = 1
+select 1;                       -- top-level ';': the statement is complete, so Enter runs it
+select 'a;b'                    -- this ';' is inside a string, so it does not end anything: keep waiting
+;                               -- now it runs (the whole select)
+create procedure p() begin      -- a block: the ';' inside the body does not end it either
+  select 1;
+end;
+/                               -- a flush-left '/': now it runs
 ----
 
-* A `;` still terminates, so pasting a script that has semicolons behaves exactly as before.
-* **A pasted block is one input unit**: when several lines arrive at once, the statements are split at `;`
-  and whatever is left without a `;` runs as a single statement - pasting a multi-line query does not run
-  it line by line.
-* Batch runs (`--execute`, piped stdin) are **not** affected: they still need `;` or a line-start `/`.
+* `_` commands (`_help`, `_exit`, `_set …`, `_assert …`) **end at the end of the line, no `;` needed**
+  - they are not SQL statements, and a batch script has always been one command per line.
+* **There is no `\` line continuation**: a backslash is part of the statement text. To write a multi-line
+  statement just keep typing lines (it waits until a terminator arrives).
+* **Pasting needs no special handling**: several lines arriving at once are fed line by line, and the `;`
+  inside them splits statements as usual - a pasted multi-line query does not run line by line, and a pasted
+  script with `;` runs statement by statement.
+* **Batch runs (`--execute`, piped stdin) are unchanged**: they have always required `;` or a flush-left `/`.
 * Ctrl-C at the prompt cancels the line being typed; **Ctrl-C while a statement runs cancels the
   statement** (`Statement.cancel()`), and the console keeps going. The cancel depends on the driver
   implementing `Statement.cancel()`; on platforms where the JVM does not let the client install a signal
@@ -133,13 +143,15 @@ select * \
 [source,bash]
 ----
 dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # returns at once, prints the pid
+dbcli --execute soak.sql --daemon true                           # background without a pid file
 dbcli --execute soak.sql                                         # no --daemon: foreground
 ----
 
 * **One command line does one run**: it runs in the foreground by default, and
   `--daemon true|false` (a bare `--daemon` means `true`) sends it to the background instead.
-  Background mode requires a script to run (`--execute <file>` or a piped stdin) **and** `--pidfile` -
-  a background process must be findable. A console session stays in the foreground.
+  Background mode requires a script to run (`--execute <file>` or a piped stdin); `--pidfile` is
+  **optional** - give it when you want the pid reported and later findable, omit it when you just want
+  the run to go on without you. A console session stays in the foreground.
 * The pid printed by the parent comes from the pid file that the **background copy writes itself**; the
   parent never guesses a pid (on Windows it would be the pid of an intermediate `cmd.exe`).
 * The process that actually runs the script writes its own pid into the pid file, so a foreground run
@@ -160,7 +172,6 @@ dbcli --execute soak.sql                                         # no --daemon: 
 
 | `Daemon started in background (log: ...).` | the parent handed the run over to a background copy (0)
 | `Daemon started (pid <n>).` | the pid file says the background copy is running (0)
-| `Missing --pidfile for the daemon.` (stderr) | `--daemon` without `--pidfile` (2)
 | `--daemon requires a script to run (use --execute <file> or pipe the script in).` (stderr) | console mode / no input (2)
 | `--daemon must be true or false (got: <v>)` (stderr) | a typo in the value (2)
 | `Daemon started, but the PID file [<p>] was not written within 10 seconds.` (stderr) | the copy did not start (1)
@@ -198,9 +209,13 @@ $ dbcli --version
 ----
 $ dbcli                                     # in a real terminal: the console starts
 dbcli (SlackerDB command line client)
-Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. Not connected.
 dbcli>
 ----
+
+* The console banner is **the client name line and nothing else**, and the prompt follows immediately:
+  usage is `_HELP`, and whether you are connected is answered by the statements themselves (with no
+  connection any SQL comes back as `Not connected.`).
+* The banner is always printed (there is no flag to turn it off); it is one line with the client name.
 
 == 4. Command line options
 
@@ -208,56 +223,46 @@ dbcli>
 | Option | Meaning
 
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
-| `--logon <user@host[:port][/service]>` | connect before running the script (the server has no authentication yet). The `SLACKERDB_LOGON` environment variable supplies the default when this option is absent; the option wins
+| `--logon <host:port/service>` | connect before running the script (the server has no authentication yet). Same shape as `_connect` (no defaults, no user/password). The `SLACKERDB_LOGON` environment variable supplies the default when this option is absent; the option wins
 | `--var NAME=VALUE` | define a script variable; repeatable. Used by `${name}`; an undefined name falls back to the same-named environment variable, and is left as written if that is missing too
 | `--profile <script>` | run this script before the main script / console; repeatable, in the given order. The recommended way to pre-set a batch of variables
-| `--silent` | suppress status lines on stdout; data and errors are still printed
-| `--format <table\|vertical\|csv>` | result format: `table` (default), `vertical` (one block per record, good for wide rows) or `csv` |
-| `--no-header` | do not print the header row (table: no header line and separator; csv: no first line) |
-| `--null <text>` | text used for NULL values (default `<null>`) |
-| `--max-col-width <n>` | maximum display width of one cell in `table`/`vertical` (0 = no limit, longer values end with `…`); never applied to `csv` |
-| `--timing` | print `Time: 1.234 ms` per statement on **stderr** |
-| `--logfile <file>` | write this run's data output (the same content as stdout) to this file; in the console it records the current session. It is also the actual output file used by `--reference`
-| `--reference <file>`, `--ref <file>` | snapshot check: write this run's data output next to the script (`<script>.log`, override with `--logfile`) and compare it with `<file>` when the run ends. A missing reference is **pending** (exit 0 + the commands to record it); a mismatch exits with 1. Give `--ref` to enter this mode - without it the client is an ordinary client |
+| `--silent` | **print nothing at all**: no data, status lines, errors or diagnostics on the terminal - only the process exit code is left. Files written by the run (`--logfile`, the `--reference` log, `_SPOOL`) are unaffected. Unlike stacking `_set echo/feedback/termout off`, which switches off whole *kinds* of content (input, summaries and errors, results - in the files too), `--silent` only silences the terminal (section 7.5)
+| `--logfile <file>` | write this run's output to this file: with `_set echo on` (the default) it first holds the text of the executed statements, then the same data output as stdout; in the console it records the current session (interactively typed input is not echoed). It is also the actual output file used by `--reference`
+| `--reference <file>`, `--ref <file>` | snapshot check: write this run's data output next to the script (`<script>.log`, override with `--logfile`) and compare it with `<file>` when the run ends. A missing reference file exits with 1; a mismatch exits with 1. Give `--ref` to enter this mode - without it the client is an ordinary client |
 | `--report-dir <dir>` | write the `--reference` products into this directory instead of next to the golden file (the directory is created); requires `--reference`
-| `--nologo` | do not print the startup banner when the interactive console starts
-| `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; requires `--pidfile`
-| `--pidfile <file>` | pid file: the process that runs the script writes its own pid into it
+| `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; `--pidfile` is optional
+| `--pidfile <file>` | optional pid file: the process that runs the script writes its own pid into it
 | `-h`, `--help` | list the options and exit (no version information)
 | `-V`, `--version` | print version and build time and exit
 |===
 
-**Relative paths.** With `--execute <file>` the working directory is the **directory of that script**;
-with stdin or the console it is the **current directory of the process**. Paths inside a script, and the
-`--profile`, `--logfile` and `--reference` options, are resolved against that working
-directory. `--pidfile` is the exception: it is always resolved against the process working directory.
+**Relative paths.** Only paths **inside a script** are resolved against the directory of the
+`--execute <file>` (stdin and the console use the process working directory). Command line options are
+always resolved against the **process working directory**, wherever the script lives: `--profile`,
+`--logfile`, `--reference`, `--report-dir` and `--pidfile`.
 
 == 5. Connecting
 
-`_connect` takes the **target** (`[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`):
+`_connect` takes the **target** (`<host>:<port>/<service>[?<k=v>&...]`):
 
 [source,sql]
 ----
-_connect 127.0.0.1:3175/db1              # host:port/service (TCP)
-_connect 127.0.0.1:3175                  # port omitted -> the server's default
-_connect 127.0.0.1                       # service omitted too
-_connect main@127.0.0.1:3175/db1         # user name before '@' (the same shape --logon takes)
-_connect main/secret@127.0.0.1:3175/db1  # ... with a password
-_connect 127.0.0.1:3175/db1?param=value  # connection parameters
+_connect 127.0.0.1:3175/db1              # host:port/service (all three parts are required)
+_connect 127.0.0.1:3175/db1?param=value  # connection parameters (the only extra capability, passed through)
 _disconnect
 ----
 
-* The accepted form is `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>&...]`. Without an `@`
-  there is no user name: `a/b` means host `a` and service `b`. Write `user@host` for a user name.
-* `--logon` uses exactly the same shape (`--logon main@127.0.0.1:3175/db1`).
-* `_connect` accepts `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>&...]`. Any other form
-  (a `jdbc:` URL among them) is reported as `Invalid connection string [<the value as written>].` and
-  exit code 1.
-* The client reaches the server over TCP. Point it
-  at a server started in memory mode with `_connect <host>:<port>/<service>`, where the service is the
-  database name that server exposes.
-* The port defaults to the server's own default when it is omitted; the service defaults to the server's
-  default database when it is omitted.
+* **There are no defaults**: host, port and service all have to be written out - the client never fills in
+  a default port or a default service name (`_connect 127.0.0.1:3175` and `_connect 127.0.0.1` are both
+  invalid connection strings).
+* **No user names and no passwords**: `main@host:port/db` and `main/secret@host:port/db` are invalid - the
+  server has no authentication, and the client does not accept those two parts at all.
+* Only that shape is accepted (plus `?k=v&k2=v2` query parameters). Any other form - a `jdbc:` URL or a
+  local `/mem` spelling among them - is reported as `Invalid connection string [<the value as written>].`
+  and exit code 1.
+* `--logon` uses exactly the same shape (`--logon 127.0.0.1:3175/db1`), and so does the
+  `SLACKERDB_LOGON` environment variable; with neither, the client simply does **not** connect.
+* The client reaches the server over TCP; the service is the database name that server exposes.
 
 [NOTE]
 ====
@@ -271,9 +276,15 @@ database.
 
 * **One command per line**; blank lines and lines starting with `--` or `#` are comments.
 * **A SQL statement ends with `;`**, or with a **line containing only `/`** (this form suits PL/SQL
-  blocks and stored procedures).
+  blocks and stored procedures). The terminator must be at the **top level**: a `;` inside a string
+  (`'a;b'`), a comment or `{% %}` does not end the statement; the `/` needs a line of its own and must be
+  **flush left** (first character of the line; trailing whitespace is fine - an indented `/` does not end
+  the statement).
+* **The console follows the same rule as batch**: Enter does **not** run anything by itself; an unfinished
+  statement keeps waiting for a terminator (the prompt becomes `   > `), and `_` commands end at the end of
+  the line without `;`.
 * dbcli **does not interpret syntax**: it only decides whether the command is finished. An unfinished
-  one keeps reading following lines (the console prompt turns into `   > `).
+  one keeps reading following lines.
 * **Input it cannot parse is handed to the database as written**, including the tail of a script that is
   still unfinished at EOF. On success the result is printed as usual; on failure you see the **database's**
   error exactly as it comes back (several lines if the server sends several), and with no connection it is
@@ -284,12 +295,12 @@ database.
 * Scripts may use `${var}` substitution (section 8). This is the **only** placeholder form; a
   double-brace spelling is plain text and is left as written.
 * Errors are handled according to `_whenever` (section 7.8) and affect the exit code (section 9).
-* A `_` command that is **not finished yet** (`_echo t` without the closing `echo off`, a bare `_use`,
+* A `_` command that is **not finished yet** (`_echo t` without the closing `echo off`, a bare `_sleep`,
   an unterminated quote such as `_ssh execute "abc`) keeps reading following lines (the console prompt
   turns into `   > `); if the script ends there, one
   `Incomplete command [_ECHO]: the command is not finished yet.` is reported (stderr, exit code 1, never
   sent to the database).
-* A `_` command that is **misspelled or unknown** (`_bogus`, `_load map x`, `_use XXX`) is reported as
+* A `_` command that is **misspelled or unknown** (`_bogus`, `_load map x`, `_use sql`) is reported as
   `Unknown command [_XXX]. Run _HELP for the command list.` (never sent to the database).
 
 == 7. Command reference
@@ -323,8 +334,9 @@ containing only `/`.
 
 `COMMIT` / `ROLLBACK` are standard SQL statements and can be executed directly. A query prints its
 result rows followed by `N rows selected.`, other statements print `N rows affected.`; with a SQL
-warning the status line ends with `with warnings.` (`_set feedback off` or `--silent` suppresses status
-lines).
+warning the status line ends with `with warnings.` (use `_set feedback off` to drop the status lines,
+which also silences error messages;
+`--silent` is a different league - it silences data and errors too).
 
 === 7.2 `_connect` / `_disconnect` / `_session`
 
@@ -399,7 +411,6 @@ index or an invalid regex is reported as a syntax error instead of being silentl
 ----
 _compare work.txt reference.txt MASK NOCASE
 _compare SET MASK CASE IGBLANK NOTRIM
-_compare SET ALGORITHM LCS
 _compare SET OUTPUT CONSOLE DIFFFILE
 _compare SET WORK ENCODING UTF-8
 _compare SKIPLINE "temporary.*"
@@ -423,9 +434,11 @@ _compare RESET                   # back to the defaults, drop all rules
 | `IGBLANK` / `NOIGBLANK` | off | when on, blank lines are ignored on both sides
 |===
 
-* `SET ALGORITHM` is one of `AUTO` (default, equivalent to `MYERS`), `LCS`, `MYERS`, `DIFFLIB`.
-  `LCS` and `MYERS` both produce a shortest edit script. On the comparison line itself only the flags of
-  the table above can be given; algorithms, output and encodings belong to `_compare SET`.
+* **There is no algorithm option**: one algorithm (Myers - fastest when the differences are few) produces
+  a shortest edit script for small inputs; above 1 000 lines the common head/tail is trimmed first and, if
+  memory runs out, a windowed resynchronization takes over (diff positions stay accurate, but the script is
+  not guaranteed to be minimal). On the comparison line itself only the flags of the table above can be
+  given; output and encodings belong to `_compare SET`.
 * `SET OUTPUT` is one or more of `CONSOLE` (the difference table), `DIFFFILE` (write
   `<target without extension>.dif`) and `HTMLFILE` (write `<target without extension>.html`). A
   **successful** comparison writes neither file.
@@ -438,25 +451,77 @@ _compare RESET                   # back to the defaults, drop all rules
 * Status: `Compare successful.` / `Compare failed.` A difference is a **normal result**, not an error
   message, but it does make the script exit with 1. The console table has the columns
   `#` / `work line#` / `ref line#` / `content`.
-* Invalid regexes, unknown options and unknown algorithms produce readable errors
-  (`unknown compare option [...]`, `Unknown compare algorithm [...]`), and a file that does not exist is
-  reported as `ERROR: File <name> does not exist!`.
+* Invalid regexes and unknown options produce readable errors (`unknown compare option [...]`), and a file
+  that does not exist is reported as `ERROR: File <name> does not exist!`.
 
 === 7.5 `_set`
 
 [source,sql]
 ----
 _set                    # print the option table (Option / Current value / Default value)
-_set feedback off       # do not print SQL status lines
-_set autocommit off     # switch JDBC autocommit
-_set maxrows 1000       # cap the rows one query returns (0 = no cap)
-_set timeout 30         # per-statement server timeout in seconds (0 = none)
-_set refmissing fail    # a missing --ref reference is a failure (default: pending)
-_set @name value        # define a script variable (the same one --var creates)
+_set echo off           # do not echo the executed SQL/commands (default on)
+_set feedback off       # do not print summaries or errors (default on)
+_set termout off        # result sets go nowhere: not on screen, not into the log file / _SPOOL (default on)
+_set timing on          # print the elapsed time after each statement (default off)
+_set time on            # print the current system time after each statement (default off)
+_set outformat csv      # result format: table|vertical|csv (default table)
+_set header off         # do not print the header row (default on)
+_set linewidth 200      # max display columns per line, longer lines wrap (default 200; not for csv)
+_set colwidth 40        # max display columns per cell, longer cells end with ... (default 40; not for csv)
+_set autocommit off     # switch JDBC autocommit (default on)
+_set maxrows 1000       # cap the rows one query returns (default 0 = no cap)
+_set timeout 30         # per-statement server timeout in seconds (default 0 = none)
+_set @name value        # define a script variable (the same one --var creates; no default, an undefined name falls back to the environment)
 ----
 
-`feedback` and `autocommit` both default to `on`; each accepts only `on` or `off`, and anything else is
-reported as `Set option [<name>] requires ON or OFF, got [<value>].`
+`echo`, `feedback`, `termout` and `autocommit` all default to `on`; `timing` and `time` default to `off`.
+All of them accept only `on` or `off`, and anything else is reported as
+`Set option [<name>] requires ON or OFF, got [<value>].`
+
+The three "how do I print this" switches (`echo` / `feedback` follow SQL*Plus's `SET ECHO` / `SET FEEDBACK`;
+`termout` is stricter, see below):
+
+* **`echo`** (default `on`): writes the **text of every SQL statement/command executed from a script**
+  into the log file (`--logfile`, and the `--ref` log) - the log therefore answers both "what came out" and
+  "what was run", which makes it a **reproducible, reviewable** record of the run. With `off` the log keeps
+  only result output. It does **not** change stdout: stdout still carries data and status lines only, so
+  console and `--execute` stay byte-identical.
+  * It applies to **script sessions only**: `--execute` / `--profile` / `_start` child scripts / job
+    scripts. A line typed in the console is not echoed (the terminal already showed it, and it is not
+    part of "what this run did").
+  * **`_connect` and `_ssh` are echoed like everything else**: the log has to show which host was reached
+    with which parameters, otherwise the record cannot be reproduced (credential leakage is deliberately
+    not a concern here - do not put secrets in a script if you do not want them in the log).
+  * The only exception is an **`_echo … echo off` text block**: its body *is* data, so echoing it would
+    print the same lines twice.
+  * The `_set echo off` line itself is not echoed either - so after it the log really holds results only.
+* **`feedback`** (default `on`): whether **summaries and errors** are printed: `N rows selected.`,
+  `N rows affected.`, `Assert successful.`, `Compare failed.`, and error messages such as `ORA-…`,
+  `syntax error …` or `Not connected.` - they all answer "how did that execution go". With `off` they are
+  neither shown **nor written to the log**; the error count and the exit code are **unaffected**
+  (not saying it does not mean it did not happen). To silence the client's own messages and third-party
+  logging as well, use `--silent` (section 4).
+* **`termout`** (default `on`): whether result sets (data rows/tables) are output at all. With `off` they
+  go **nowhere**: not on screen, not into the `--logfile` / `--ref` log, not into `_SPOOL`. It says
+  "**do not keep this result**" - the usual reason is a result that is unstable and therefore unfit for
+  `--ref` / `_compare`; the log then keeps only the statement text and the summaries. This is deliberately
+  stricter than SQL*Plus's `SET TERMOUT` (which only hides the screen).
+* **`timing`** (default `off`): after each statement, print the elapsed time of that statement on
+  **stderr**, formatted `3 minutes 25 seconds 222 ms elapsed.` (all three units are always present, which
+  keeps it greppable and byte-stable).
+* **`time`** (default `off`): after each statement, print the current system time on **stderr**, formatted
+  `Current time: 2022-01-01 03:33:33.000` (local time zone, milliseconds).
+  Both are for **humans only**: never stdout, never the log file, never `_SPOOL` (times differ on every run,
+  so putting them there would make the same data "different every time" and `--ref` could never pass).
+  `--silent` silences them as well.
+
+Stacking the three print switches (`echo` / `feedback` / `termout`) at `off` leaves the terminal *and* the
+log empty (no echo, no summaries, no results, no error messages); only the exit code remains.
+
+Together the three exist to produce **one reproducible, reviewable record of the run** (`--logfile` and
+the `--ref` log): `echo` decides whether "what was run" is in it (`_connect` / `_ssh` included),
+`feedback` decides whether summaries and errors are, and `termout` decides whether "this batch of results"
+counts as part of the record.
 
 `maxrows` and `timeout` are non-negative integers (default `0` = no limit); anything else is reported as
 `Set option [<name>] requires a non-negative integer, got [<value>].`
@@ -466,11 +531,6 @@ reported as `Set option [<name>] requires ON or OFF, got [<value>].`
 * **`timeout`** is JDBC `Statement.setQueryTimeout`, applied to every statement executed after the
   setting (the bundled driver implements it by cancelling the running statement, so a long query really
   stops). A driver that does not implement it reports a readable error instead of ignoring the setting.
-* **`refmissing`** decides what `--ref` does when the reference file does not exist yet:
-  `pending` (default) writes the run log, prints the copy command and exits 0 - the first run must not be
-  red; `fail` exits 1 with `Reference missing [<ref>]` (the log is still written for review).
-  Use `fail` in CI so a forgotten reference cannot pass silently. Anything else is reported as
-  `Set option [refmissing] requires pending or fail, got [<value>].`
 
 === 7.6 `_spool` / `_echo`
 
@@ -521,13 +581,12 @@ _whenever error exit 3      # stop right away with exit code 3
 Every error is written to stderr and counted. Without `_whenever error exit n`, the script keeps going
 and the process finally exits with 1 because errors happened.
 
-=== 7.9 `_sleep` / `_host` / `_use` / `_help` / `_exit`
+=== 7.9 `_sleep` / `_host` / `_help` / `_exit`
 
 [source,sql]
 ----
 _sleep 1.5                  # seconds, decimals allowed
 _host ls -l                 # run a local OS command
-_use sql                    # select the namespace (only SQL exists)
 _help                       # the command list
 _help _compare              # details for one command
 _exit 0                     # terminate the run (_quit is a synonym)
@@ -827,9 +886,19 @@ so a multi-line statement points at where it begins. The interactive console has
 therefore prints errors without a location.
 
 Line endings in script output are always LF (also inside spool, `--logfile` and `--reference` files), so
-the same script produces the same bytes on every platform. `--silent` (and `_set feedback off` for SQL)
-drops the status lines from stdout; a `--logfile` file or a spool file receives exactly the data and
-status lines that go to stdout (errors do not go into either).
+the same script produces the same bytes on every platform. Three switches control the output (section 7.5):
+`_set echo off` keeps the executed statements out of the log, `_set feedback off` drops the status lines
+and error messages, `_set termout off` drops the result sets from the output entirely (the log included).
+`--silent` goes furthest for the terminal - **not a single byte reaches it** (data, status lines, errors and
+diagnostics are all silenced), leaving only the exit code, while files (`--logfile`, spool) are still
+written in full.
+
+**How the log relates to stdout.** `--logfile` (and the `--ref` log) carries the **text of the executed
+statements** by default (`_set echo on`, section 7.5), each written before that statement's own output.
+So the log = echoed statements + the same data output as stdout; with `_set echo off` the two are equal.
+Echoing happens in **script sessions only**: lines typed in the console never enter a log; `_connect` and
+`_ssh` **are** echoed (the log has to show which host was reached), and only `_echo` text blocks are not
+(their body is data).
 
 **Tables.** Result sets are rendered with a header row, a row number column (`##`) and explicit
 `<null>` for NULL values; numbers are right-aligned, text left-aligned, and CJK characters count as two
@@ -837,29 +906,35 @@ display columns.
 
 === 9.1 Result formats and value rendering
 
-**`--format`** picks how a result set is printed; it never changes what the database returns.
+The result format is chosen **from the script** with `_set outformat` (the command line has no format
+flags any more); it never changes what the database returns.
 
 [cols="1,3"]
 |===
 | Format | Output
 
 | `table` (default) | borders, a row number column, column types decide the alignment - exactly what dbcli always printed
-| `vertical` | one block per record (`-[ RECORD 1 ]`), one line per column (`name | value`), a blank line between records; good for wide rows
+| `vertical` | one block per record (`-[ RECORD 1 ]`), one line per column (`name \| value`), a blank line between records; good for wide rows
 | `csv` | RFC4180 subset: comma separated, a field is quoted only when it contains `,` `"` CR or LF (inner `"` doubled), LF line endings, **no row number column**
 |===
 
-* `--no-header` drops the header: for `table` the header line **and** its separator, for `csv` the first
-  line. `vertical` has no header line and ignores the flag.
-* `--null <text>` sets the text used for NULL (`<null>` by default). `csv` writes it verbatim and quotes
-  it when needed, so `--null ""` produces an empty field.
-* `--max-col-width <n>` truncates long cells with `…` in `table` and `vertical` only (display width, CJK
-  counts as two). `csv` is an export format: it is **never** truncated.
-* `--timing` prints `Time: 1.234 ms` per SQL statement on **stderr** - never on stdout, so logs and golden
-  files stay byte-stable.
-* **CSV is machine-readable**: `--format csv` also suppresses status lines (`2 rows selected.`,
-  `Assert successful.`, `Compare failed.`, `Current set options:`), so stdout can be parsed as CSV as-is.
-  Errors still go to stderr and the exit code is unchanged; `--silent` remains the way to silence statuses
-  in `table`/`vertical` output.
+* **`_set header on|off`** (default `on`): drops the header: for `table` the header line **and** its
+  separator, for `csv` the first line. `vertical` has no header line and ignores it.
+* **NULL is rendered in a fixed way** (there is no option for it): `table` / `vertical` print `<null>`;
+  `csv` writes an **empty field** (equivalent to an empty string - an export should not be polluted by a
+  marker).
+* **`_set colwidth <n>`** (default 40): maximum display width of a cell; longer values end with `...`
+  (display width, CJK counts as two), in `table` / `vertical` only.
+* **`_set linewidth <n>`** (default 200): maximum display width of a line; longer lines **wrap** (they are
+  not truncated, no character is lost), again in `table` / `vertical` only.
+* The format options and value rendering never change which statement runs; elapsed time and the clock
+  are switched on with `_set timing on` / `_set time on` (section 7.5) and only go to **stderr**, never to
+  stdout, so logs and golden files stay byte-stable.
+* **CSV is machine-readable**: `_set outformat csv` also suppresses status lines (`2 rows selected.`,
+  `Assert successful.`, `Compare failed.`, `Current set options:`), so stdout can be parsed as CSV as-is;
+  CSV is **never truncated and never wrapped**. Errors still go to stderr and the exit code is unchanged;
+  use `_set feedback off` to drop the status lines (and the error messages) in `table`/`vertical` output
+  (`--silent` silences the terminal entirely, see section 4).
 
 **Value rendering** is fixed per type, so the same data prints the same bytes everywhere (this matters for
 `--ref`):
@@ -876,17 +951,20 @@ display columns.
 | `Time` / `LocalTime` | `HH:mm:ss`
 | `Instant` / `OffsetDateTime` / `ZonedDateTime` / `timestamptz` | normalised to UTC: `yyyy-MM-dd HH:mm:ss[.SSS]Z`
 | `byte[]` | `0x<hex>(N bytes)`
-| `NULL` | the `--null` text (CSV writes it as a field)
+| `NULL` | `table`/`vertical` always `<null>`; `csv` writes an empty field
 |===
 
-**`--logfile <file>`** writes **this run's data output** to a file: the bytes are exactly the ones that
-go to stdout (data lines and status lines, UTF-8, LF line endings, truncated at the start of every run).
-Errors keep going to stderr only, so the file is a clean, comparable product.
+**`--logfile <file>`** writes **this run's output** to a file: with `_set echo on` (the default) it first
+holds the **text of the executed statements**, then exactly the bytes that go to stdout (data lines and
+status lines, UTF-8, LF line endings, truncated at the start of every run). Errors keep going to stderr
+only, so the file is a clean, comparable product.
 
-* Interactive runs: it records the **current session** - every line the console executes contributes to
-  the same file.
+* Interactive runs: it records the **current session** - every result the console produces contributes to
+  the same file (interactively typed input is **not** echoed: see `_set echo` in section 7.5).
 * Its purpose is to be the **actual output** you compare against a golden file: give both `--logfile`
-  and `--reference` and the comparison uses exactly that file (see below).
+  and `--reference` and the comparison uses exactly that file (see below). Because the echoed statements
+  are part of that log, a `--ref` golden recorded with `echo on` contains the script text as well; use
+  `_set echo off` if you want goldens with results only.
 * A file that cannot be opened is reported as `Cannot write the log file [<f>]: <reason>` and the run
   exits with 1 before the script starts.
 
@@ -918,17 +996,15 @@ log is written and nothing is compared.
 
 [source,bash]
 ----
-dbcli --execute orders.sql --ref orders.sql.ref   # first run: "Reference pending" + a copy command
-cp orders.sql.log orders.sql.ref                  # review the log, then record it (only manual step)
+dbcli --execute orders.sql --logfile orders.sql.ref # first run: record the output as the reference
 dbcli --execute orders.sql --ref orders.sql.ref   # later runs: compared automatically
 ----
 
 * The reference is **the reviewed log itself** - no expected file, no assertions, no conversion.
-* **Pending**: a missing reference is not an error. The client writes the log, prints
-  `Reference pending [<ref>].` with the exact copy command, and exits 0. A missing reference
-  *directory* is an error (a wrong path must not look like "not recorded yet"). In CI, add
-  `_set refmissing fail` to the script (or to a `--profile`) so a reference that was never recorded
-  fails the run instead of passing as pending.
+* **A missing reference file is an error**: exit 1 with a single stderr line
+  `Reference file [<ref>] does not exist.` There is no "first run passes" default - to record one, run
+  once with `--logfile <ref>` and commit the result. A missing reference *directory* is an error too,
+  and it is reported before the comparison runs.
 * **Strict by default**: case, leading/trailing blanks and line order are compared as they are.
   The only relaxation is what the person reviewing the run declares in the script:
   `_compare maskline "<regex>"=>"<replacement>"` and `_compare skipline "<regex>"` (whole-line
@@ -947,7 +1023,7 @@ dbcli --execute orders.sql --ref orders.sql.ref   # later runs: compared automat
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
 | any error happened: SQL error, failed assertion, `Compare failed.`, `_host` command with a non-zero exit code, SSH/SFTP error, an invalid connection string, a `_job wait` on a failed/timed-out job (unless `onfail=ignore`), a failed job that was never checked | 1
 | `--ref` mismatch while the script itself ended without error | 1
-| `--ref` with a reference that does not exist yet (pending; the log is written for review) | 0
+| `--ref` with a reference file that does not exist | 1
 | command line usage error: unknown option, malformed `--var`, `--daemon` validation, `--report-dir` without `--reference`, `--ref` with a stdin script but no `--logfile`, a stray positional argument | 2
 | uncaught exception | 255
 | the client itself crashed (for example `OutOfMemoryError`): one readable line on stderr, no Java stack, stdout untouched | 70
@@ -972,7 +1048,7 @@ error instead of silently doing something else.
 | the database decides about syntax | the client only decides whether a command is finished; input it cannot parse is handed over as written (printed as usual on success, otherwise the database's error; `Not connected.` without a connection)
 | assertions are fixed-shape | `_assert` takes "selector/literal + comparator + literal" (plus the `{% %}` form); it evaluates that shape only
 | reference files come from SlackerDB | column name case and available functions differ from other databases
-| invalid connection strings are reported, not interpreted | `_connect` takes `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`; anything else is reported as `Invalid connection string [<value>].` (exit 1)
+| invalid connection strings are reported, not interpreted | `_connect` takes `<host>:<port>/<service>[?<k=v>]` only (no defaults, no user/password); anything else is reported as `Invalid connection string [<value>].` (exit 1)
 | the console needs a real terminal to start | a piped stdin is read as a script
 | `_start` nesting is limited to 16 levels | deeper nesting is reported as an error
 | `_job wait` without `timeout=` waits forever | give `timeout=` when the peer may never show up
@@ -982,7 +1058,7 @@ error instead of silently doing something else.
 | a result set is read into memory | cap it with `_set maxrows n`; the status line then says `(truncated at max-rows n)`
 | `--ref` relaxes nothing by itself | the comparison is strict (case, blanks, line order); only `_compare maskline` / `_compare skipline` declared in the script can mask a value or drop a whole line
 | line order is the query's responsibility | without `ORDER BY` the output may differ between runs; the client never sorts or merges result rows
-| a missing reference is "pending", not a failure | exit 0 plus the exact copy command; a missing reference *directory* is reported as an error
+| a missing reference file is a failure | exit 1 with `Reference file [<ref>] does not exist.`; there is no "pending" pass
 | `_compare` shows at most 200 difference rows on the console | the full list goes to the `.dif`/`.html` output (`_compare set output diffFile`); the remaining count is printed as a status line
 | diffing very large files is bounded | above 1 000 lines the differ trims equal ends, then falls back to a windowed resync when an exact diff would need too much memory; a difference is still reported, but the `.dif` may not be a minimal edit script
 | a job that ends `FAILED`/`TIMEOUT` makes the run fail | wait with `onfail=ignore` when the failure is expected
@@ -993,8 +1069,8 @@ error instead of silently doing something else.
 == 11. Troubleshooting
 
 * **Cannot connect**: check that the server is listening and that `_connect` got
-  `[<user>[/<password>]@]<host>[:<port>][/<service>][?<k=v>]`; any other form is reported as
-  `Invalid connection string [<value>].`
+  `<host>:<port>/<service>[?<k=v>]` (all three parts are required - there are no defaults and no
+  user/password); any other form is reported as `Invalid connection string [<value>].`
 * **`Not connected.`**: run `_connect` first, or make sure the previous `_disconnect` did not drop the
   session name you are using.
 * **A statement is rejected by the database**: dbcli does not interpret syntax - input it cannot parse
@@ -1006,7 +1082,7 @@ error instead of silently doing something else.
 * **`Unknown command [_XXX]. Run _HELP for the command list.`**: the `_` command is misspelled or does not
   exist (check the spelling, including the leading `_`). It is never sent to the database as SQL.
 * **`Incomplete command [_XXX]: the command is not finished yet.`**: the `_` command is unfinished
-  (`_echo` without the closing `echo off`, a bare `_use`). In the console just complete it (the prompt is
+  (`_echo` without the closing `echo off`, a bare `_sleep`). In the console just complete it (the prompt is
   `   > `); in a script write it in full.
 * **`Assert fail. SyntaxError =>[...]`**: the reason is inside the brackets (misspelled selector, index
   out of range, invalid regex, unknown comparator).
@@ -1023,3 +1099,4 @@ error instead of silently doing something else.
   working directory of the process that started the run.
 * **Which build is this jar?**: ask `--version` (the banner and `--help` deliberately print no version
   information, see 3.2).
+

@@ -34,12 +34,21 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("IR → URL：缺 port / 缺 service 的形态")
-    void urlWithoutPortOrService() {
-        assertEquals("jdbc:slackerdb://dbhost/db1",
-                JdbcSqlExecutor.buildUrl(Map.of("host", "dbhost", "service", "db1")));
-        assertEquals("jdbc:slackerdb://dbhost:5432/",
-                JdbcSqlExecutor.buildUrl(Map.of("host", "dbhost", "port", "5432")));
+    @DisplayName("IR → URL：缺 port / 缺 service / 带用户名口令 都算无效连接串（没有默认值）")
+    void urlWithoutCompleteTargetIsRejected() {
+        // 没有默认端口、没有默认服务名：三段缺一不可
+        for (Map<String, Object> incomplete : List.of(
+                Map.<String, Object>of("host", "dbhost", "service", "db1"),
+                Map.<String, Object>of("host", "dbhost", "port", "5432"),
+                Map.<String, Object>of("host", "dbhost"),
+                Map.<String, Object>of("host", "dbhost", "port", "5432", "service", "db1",
+                        "username", "main"),
+                Map.<String, Object>of("host", "dbhost", "port", "5432", "service", "db1",
+                        "username", "main", "password", "secret"))) {
+            SqlExecutorException failure = assertThrows(SqlExecutorException.class,
+                    () -> JdbcSqlExecutor.buildUrl(incomplete), "应当无效: " + incomplete);
+            assertEquals("Invalid connection string [].", failure.getMessage());
+        }
     }
 
     @Test
@@ -102,16 +111,15 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("_CONNECT 的 IR 直接喂给 buildUrl（无 scheme 写法；username 保留引号的约定）")
+    @DisplayName("_CONNECT 的 IR 直接喂给 buildUrl（无 scheme、无用户名：host:port/service）")
     void urlFromRealIr() {
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect main@127.0.0.1:43175/db1");
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect 127.0.0.1:43175/db1");
 
         assertEquals(0, result.errorCode());
         assertFalse(result.parsedObject().containsKey("driverSchema"),
                 "无 scheme 的写法不该有 driverSchema: " + result.parsedObject());
         assertEquals("jdbc:slackerdb://127.0.0.1:43175/db1", JdbcSqlExecutor.buildUrl(result.parsedObject()));
-        // §4.2 第 7 条：username **保留引号**（这里没写引号，所以就是 main）
-        assertEquals("main", result.parsedObject().get("username"));
+        assertFalse(result.parsedObject().containsKey("username"), "不再有用户名: " + result.parsedObject());
     }
 
     @Test

@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * <p><b>范围</b>：只实现下列命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
  * HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
  * SESSION} 与全部 SQL 语句。{@code _IF/_ENDIF/_LOOP/{@code {% %}}/_DATA/_MONITOR/_<PLUGIN>/
- * 历史上的"加载"类命令（驱动/脚本/插件/映射文件）与 _USE API} 不在语法里，因此这里没有对应 visit 方法。</p>
+ * 历史上的"加载"类命令（驱动/脚本/插件/映射文件）与 {@code _USE} 都不在语法里，因此这里没有对应 visit 方法。</p>
  *
  * <p><b>{@code _ASSERT} 的两种外观</b>：
  * {@code _ASSERT {% 取值器 比较符 字面量 %}} 与裸形态 {@code _ASSERT 取值器 比较符 字面量}，
@@ -311,16 +311,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         } else {
             parsedObject.put("exitValue", 0);
         }
-        return apply(tail(ctx, parsedObject));
-    }
-
-    @Override
-    public Object visitUse(SQLParser.UseContext ctx) {
-        Map<String, Object> parsedObject = object();
-        parsedObject.put("name", "USE");
-        // 命名空间只有 SQL 一个取值
-        String nameSpace = ctx.USE_SQL() != null ? "SQL" : null;
-        parsedObject.put("nameSpace", nameSpace);
         return apply(tail(ctx, parsedObject));
     }
 

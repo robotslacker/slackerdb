@@ -84,8 +84,11 @@ class SqlIrContractTest {
     }
 
     @Test
-    @DisplayName("Connect —— 14 个 URL 形态")
+    @DisplayName("Connect —— 语法层能认出的历史形态（**唯一被接受的目标**见 JdbcSqlExecutorTest）")
     void sqlAnalyzeConnect() {
+        // 语法层保留这些历史形态是为了"读得出来、报得清楚"：连接串**只接受**
+        // `<host>:<port>/<service>[?k=v]`（无缺省值、无用户名/口令），其余一律由
+        // JdbcSqlExecutor.buildUrl 报 Invalid connection string [...]，见 JdbcSqlExecutorTest。
         String jdbcDbTcpUrl = "user/password@jdbc:db:tcp://10.15.1.19:6231/xdb";
 
         assertAnalyze("_connect " + jdbcDbTcpUrl, true, jdbcDbTcp(jdbcDbTcpUrl), 0, null);
@@ -371,25 +374,11 @@ class SqlIrContractTest {
     }
 
     @Test
-    @DisplayName("USE —— 只有 _USE SQL")
-    void sqlAnalyzeUse() {
-        assertAnalyze("_use sql", true, ir("name", "USE", "nameSpace", "SQL"), 0, null);
-
-        // 与下面 @Disabled 的冻结形态有两处差异（均为实跑采集）：
-        //   1) 当前语法里没有 _USE API，期望集合只剩 'SQL'，ANTLR 打印单元素集合不带花括号；
-        //   2) ANTLR 4.13.2 会把补出的 <missing 'SQL'> 挂进语法树（4.11.1 不挂），
-        //      于是 ctx.USE_SQL() 非空 → nameSpace 由 null 变成 "SQL"。
-        assertAnalyze("_use XXX", true, ir("name", "USE", "nameSpace", "SQL"),
-                1, "line1:8  missing 'SQL' at '<EOF>' ");
-    }
-
-    @Test
-    @Disabled("ANTLR 4.13.2/4.11.1 行为差异：冻结断言（编号 481-483）的 nameSpace=null "
-            + "与文案 missing {'API', 'SQL'} 在当前语法与运行时下都达不到")
-    @DisplayName("USE XXX 的旧版文案与 IR —— 保留断言备查")
-    void sqlAnalyzeUseUnknownNameSpaceReferenceCase() {
-        assertAnalyze("_use XXX", true, ir("name", "USE", "nameSpace", null),
-                1, "line1:8  missing {'API', 'SQL'} at '<EOF>' ");
+    @DisplayName("_USE 已删除：不再有 USE 语句（交给引擎报 Unknown command）")
+    void sqlAnalyzeUseIsGone() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use sql");
+        assertFalse(result.parsedObject() != null && "USE".equals(result.parsedObject().get("name")),
+                "语法里不该再有 USE 语句: " + result.parsedObject());
     }
 
     @Test
@@ -402,12 +391,6 @@ class SqlIrContractTest {
                 1, "line1:25  mismatched input ':' expecting <EOF> ");
     }
 
-    @Test
-    @Disabled("_USE API 不在当前语法里，冻结断言（旧编号 467）无法成立")
-    @DisplayName("USE API —— 不在当前语法里，保留断言备查")
-    void sqlAnalyzeUseApi() {
-        assertAnalyze("_use api", true, ir("name", "USE", "nameSpace", "API"), 0, null);
-    }
 
     @Test
     @DisplayName("CreateProcedure")

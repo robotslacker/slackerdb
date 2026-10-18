@@ -40,7 +40,7 @@ class ScriptEngineIntegrationTest {
     @TempDir
     Path tempDir;
 
-    /** 驱动口径的 URL → {@code _connect} 口径的 {@code [user@]host[:port][/service]}。 */
+    /** 驱动口径的 URL → {@code _connect} 口径的 {@code host:port/service}（没有缺省值、没有用户名）。 */
     private static String connectTarget(String url) {
         String target = url;
         int scheme = target.indexOf("://");
@@ -54,12 +54,11 @@ class ScriptEngineIntegrationTest {
     @DisplayName("真实脚本：连接/建表/插入/查询/断言/比对/清理，一次跑通")
     void runsRealScript() throws Exception {
         String url = System.getProperty("dbcli.it.url");
-        String user = System.getProperty("dbcli.it.user", "main");
         Files.writeString(tempDir.resolve("work.txt"), "alpha\nbeta\n");
         Files.writeString(tempDir.resolve("ref.txt"), "alpha\nbeta\n");
 
         String script = String.join("\n",
-                "_connect " + user + "@" + connectTarget(url),
+                "_connect " + connectTarget(url),
                 "drop table if exists dbcli_engine_it;",
                 "create table dbcli_engine_it(id int, name varchar(20));",
                 "insert into dbcli_engine_it values (1, 'alpha');",

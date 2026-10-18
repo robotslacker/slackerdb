@@ -23,15 +23,14 @@ import java.util.regex.Pattern;
  * <h2>IR → JDBC URL（本类唯一的"拼串"逻辑，已单测）</h2>
  * <pre>
  *   _CONNECT host:port/service            →  {host, port, service}
- *   _CONNECT user@host/service            → 多一个 {username}
- *   _CONNECT user/pass@host:port/service  → 再加一个 {password}
  *   …?k=v&amp;k2=v2                            →  {parameters=[{parameterName,parameterValue}…]}
  * </pre>
  * <ul>
- *   <li>有 {@code host} 时拼 {@code jdbc:slackerdb://<host>:<port>/<service>}；{@code port} 缺失时
- *       不写端口（交给驱动/服务端默认值），{@code service} 缺失时 URL 以 {@code /} 结尾；</li>
- *   <li>只要连接串不构成 {@code [user@]host[:port][/service][?k=v]}（带 {@code jdbc:} scheme、
- *       没有 host、host 不是主机名/IP、端口不是数字…），就报**同一条**错误
+ *   <li>拼出来就是 {@code jdbc:slackerdb://<host>:<port>/<service>}：**没有缺省值**——端口与服务名
+ *       都得写出来，客户端不替使用者补；也**不接受用户名/口令**；</li>
+ *   <li>只要连接串不构成 {@code host:port/service[?k=v]}（带 {@code jdbc:} scheme、
+ *       缺 host/端口/服务名、带 {@code user@} 或 {@code user/pass@}、host 不是主机名/IP、
+ *       端口不是数字…），就报**同一条**错误
  *       {@code Invalid connection string [<原值>].}（见 {@link #buildUrl}）——
  *       不解释原因，也不给"应该怎么写"的指令；</li>
  *   <li>{@code parameters} 原样接成 URL 查询参数（不做百分号转义，与脚本里写的字面量一致）。</li>
@@ -86,9 +85,6 @@ public final class JdbcSqlExecutor implements SqlExecutor {
      */
     private volatile Statement runningStatement;
 
-    /** 连接用的用户名（服务端目前无鉴权，仅保留语法形态； {@code SAVEURL} 重新连接时复用）。 */
-    private String username = "";
-
     /** {@code _SET MAXROWS}：单条查询最多取回的行数（0 = 不限，见 {@link #read}）。 */
     private int maxRows;
 
@@ -119,17 +115,16 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     @Override
     public void connect(Map<String, Object> ir) {
         String url = buildUrl(ir);
-        String user = unquote(text(ir.get("username")));
         Connection connection;
         try {
-            connection = DriverManager.getConnection(url, user == null ? "" : user, "");
+            // 不带用户名/口令：服务端没有鉴权，连接串里也不接受这两段
+            connection = DriverManager.getConnection(url);
         } catch (SQLException connectFailed) {
             throw new SqlExecutorException("Cannot connect to [" + url + "]: " + connectFailed.getMessage(),
                     connectFailed);
         }
         // 先建好新连接再替换当前槽位：连接失败时旧会话不受影响
         SavedSession previous = sessions.put(currentSessionName, new SavedSession(url, connection));
-        this.username = user == null ? "" : user;
         closeQuietly(previous == null ? null : previous.connection());
     }
 
@@ -193,7 +188,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         }
         // SAVEURL 存下的名字只有 URL：按它重新连一条，再切为当前会话
         try {
-            Connection connection = DriverManager.getConnection(saved.url(), username, "");
+            Connection connection = DriverManager.getConnection(saved.url());
             sessions.put(name, new SavedSession(saved.url(), connection));
             currentSessionName = name;
             outcomes.add(new CommandOutcome.Status("Session restored."));
@@ -487,10 +482,13 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /**
      * 按 IR 拼 JDBC URL（包可见，便于直接单测：这是"连不上时到底连的是什么"的唯一依据）。
      *
-     * <p><b>什么算无效连接串</b>：{@code _connect} 只接受 {@code [user@]host[:port][/service][?k=v]}。
-     * 因此带 {@code jdbc:} scheme 的写法（无论哪个 schema）、缺 host、host 不是主机名/IP、
-     * 端口不是 1..65535 的数字，全都归为**同一条**错误
-     * {@code Invalid connection string [<原值>].}（见 {@link #invalidConnectionString}）。</p>
+     * <p><b>唯一接受的形状</b>：{@code host:port/service[?k=v&…]}——三段都**必须写出来**，
+     * 客户端不替使用者补任何东西（没有默认端口、没有默认服务名）；也**不接受用户名/口令**
+     * （服务端无鉴权，带 {@code user@} 或 {@code user/pass@} 的写法一律无效）。</p>
+     *
+     * <p>因此下面这些都归为**同一条**错误 {@code Invalid connection string [<原值>].}
+     * （见 {@link #invalidConnectionString}）：带 {@code jdbc:} scheme、缺 host/端口/服务名、
+     * 带用户名或口令、host 不是主机名/IP、端口不是 1..65535 的数字。</p>
      *
      * <p>文案刻意只报告"这个连接串无效"并原样回显取值：不解释哪一段不合法，也不给改法指令
      * —— 连接串是使用者自己写的，回显原文比一句通用指导更有用。</p>
@@ -500,15 +498,20 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     static String buildUrl(Map<String, Object> ir) {
         String host = text(ir.get("host"));
         String port = text(ir.get("port"));
+        String service = text(ir.get("service"));
         String schema = text(ir.get("driverSchema"));
-        // 带 scheme（jdbc:…）的一律不是本客户端接受的形状；host/port 也必须构成合法的目标
-        if ((schema != null && !schema.isBlank()) || !isValidHost(host) || !isValidPort(port)) {
+        String user = text(ir.get("username"));
+        String password = text(ir.get("password"));
+        // 三段目标必须齐全：缺端口/缺服务名都不再"用默认值"补上
+        boolean completeTarget = isValidHost(host) && isValidPort(port)
+                && service != null && !service.isBlank();
+        // 不支持用户名/口令；带 scheme 的写法与缺目标一样，都是无效连接串
+        boolean hasCredentials = (user != null && !user.isBlank())
+                || (password != null && !password.isBlank());
+        if (!completeTarget || hasCredentials || (schema != null && !schema.isBlank())) {
             throw invalidConnectionString(ir);
         }
-        String service = text(ir.get("service"));
-        String url = "jdbc:slackerdb://" + host
-                + (port == null || port.isBlank() ? "" : ":" + port)
-                + "/" + (service == null ? "" : service);
+        String url = "jdbc:slackerdb://" + host + ":" + port + "/" + service;
         String parameters = queryParameters(ir);
         return parameters.isEmpty() ? url : url + "?" + parameters;
     }
@@ -540,10 +543,10 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         return host.chars().anyMatch(Character::isLetterOrDigit);
     }
 
-    /** 端口缺省合法（用驱动/服务端默认值）；给了就必须是 1..65535 的十进制数字。 */
+    /** 端口必须给出，且是 1..65535 的十进制数字（客户端不替使用者补默认端口）。 */
     private static boolean isValidPort(String port) {
         if (port == null || port.isBlank()) {
-            return true;
+            return false;
         }
         if (!PORT_DIGITS.matcher(port).matches()) {
             return false;
@@ -578,22 +581,6 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     private static String text(Object value) {
         return value == null ? null : String.valueOf(value);
-    }
-
-    /**
-     * 去掉 IR 里保留的成对引号（§4.2 第 7 条：{@code _CONNECT} 的 {@code username} **保留引号**，
-     * 因此这里必须自己剥一层）。
-     */
-    private static String unquote(String value) {
-        if (value == null || value.length() < 2) {
-            return value;
-        }
-        char first = value.charAt(0);
-        char last = value.charAt(value.length() - 1);
-        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
-            return value.substring(1, value.length() - 1);
-        }
-        return value;
     }
 
     private static void closeQuietly(Connection connection) {

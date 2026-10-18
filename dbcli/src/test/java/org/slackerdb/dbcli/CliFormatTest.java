@@ -17,9 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code --format} 家族与 {@code --timing} 的命令行级测试。
+ * 结果格式开关（{@code _SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH}）的命令行级测试。
  *
- * <p>不需要数据库：{@code _SET} 会打印一张选项表（走的是与查询结果**同一条**渲染路径），
+ * <p>这些开关以前是命令行参数（{@code --format} / {@code --no-header} / {@code --null} /
+ * {@code --max-col-width}），现在只在脚本/控制台里设置；命令行不再接受它们。
+ * 不需要数据库：{@code _SET} 会打印一张选项表（走的是与查询结果**同一条**渲染路径），
  * 因此"换格式"的接线可以在没有服务端的情况下端到端验证。</p>
  */
 class CliFormatTest {
@@ -55,9 +57,9 @@ class CliFormatTest {
     private static final String SET_TABLE = "_SET\n";
 
     @Test
-    @DisplayName("--format csv：机器可读——没有状态行，首行就是表头；行号列不进导出")
+    @DisplayName("_set outformat csv：机器可读——没有状态行，首行就是表头；行号列不进导出")
     void csvFormat() {
-        Result result = run(SET_TABLE, "--format", "csv");
+        Result result = run("_set outformat csv;\n_set;\n");
 
         assertEquals(0, result.exitCode, result.err);
         assertTrue(result.out.startsWith("Option,Current value,Default value\n"),
@@ -69,83 +71,84 @@ class CliFormatTest {
     }
 
     @Test
-    @DisplayName("--format vertical 仍是给人看的格式：状态行照旧保留")
+    @DisplayName("_set outformat vertical：仍是给人看的格式——状态行照旧保留")
     void verticalKeepsStatusLines() {
-        Result result = run(SET_TABLE, "--format", "vertical");
+        Result result = run("_set outformat vertical;\n_set;\n");
 
         assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.out.startsWith("Current set options:\n"), result.out);
-        assertTrue(result.out.contains("-[ RECORD 1 ]\n"), result.out);
-        assertTrue(result.out.contains("| feedback\n"), result.out);
+        assertTrue(result.out.contains("Current set options:"), result.out);
+        assertTrue(result.out.contains("-[ RECORD 1 ]"), result.out);
+        assertTrue(result.out.contains("| feedback"), result.out);
     }
 
     @Test
-    @DisplayName("--no-header：CSV 去掉表头行；表格去掉表头与分割线")
+    @DisplayName("_set header off：CSV 去掉表头行；表格去掉表头与分割线")
     void noHeader() {
-        Result csv = run(SET_TABLE, "--format", "csv", "--no-header");
-        assertTrue(csv.out.startsWith("feedback,on,on\n"),
-                "无表头的 CSV 第一行就是数据: " + csv.out);
+        Result csv = run("_set outformat csv;\n_set header off;\n_set;\n");
+        assertTrue(csv.out.contains("echo,on,on"), "无表头的 CSV 直接是数据（选项表第一项是 echo）: " + csv.out);
+        assertTrue(csv.out.contains("feedback,on,on"), csv.out);
         assertFalse(csv.out.contains("Current value"), "CSV 不该再有表头: " + csv.out);
 
-        Result table = run(SET_TABLE, "--no-header");
+        Result table = run("_set header off;\n_set;\n");
         assertFalse(table.out.contains("|   ##   |"), "表格不该再有表头行: " + table.out);
         assertTrue(table.out.contains("+--------+"), table.out);
     }
 
     @Test
-    @DisplayName("--max-col-width：只截断给人看的表格；CSV 保持原值")
-    void maxColWidth() {
-        Result table = run(SET_TABLE, "--max-col-width", "3");
-        assertTrue(table.out.contains("fee…"), "表格里应当出现截断标记: " + table.out);
+    @DisplayName("_set colwidth：table/vertical 用 ... 截断；CSV 保持原值")
+    void colWidth() {
+        Result table = run("_set colwidth 3;\n_set;\n");
+        assertTrue(table.out.contains("..."), "表格里应当出现截断标记: " + table.out);
+        assertFalse(table.out.contains("feedback"), "feedback 已被截断: " + table.out);
 
-        Result csv = run(SET_TABLE, "--format", "csv", "--max-col-width", "3");
-        assertTrue(csv.out.contains("\nfeedback,on,on\n"), "CSV 是导出格式，不截断: " + csv.out);
-        assertFalse(csv.out.contains("…"), csv.out);
+        Result csv = run("_set outformat csv;\n_set colwidth 3;\n_set;\n");
+        assertTrue(csv.out.contains("feedback,on,on"), "CSV 是导出格式，不截断: " + csv.out);
+        assertFalse(csv.out.contains("..."), csv.out);
     }
 
     @Test
-    @DisplayName("--null：NULL 的显示文本可改（这里用一列空值验证：表格里出现自定义文本）")
-    void nullTextReachesTheRenderer() {
-        // _SET 没有 NULL 单元格，因此这条只验证参数被接受且不影响正常输出；
-        // NULL 的具体渲染由 ResultRenderersTest 覆盖（那里能直接构造 null 单元格）。
-        Result result = run(SET_TABLE, "--null", "N/A");
+    @DisplayName("_set linewidth：整行超宽时换行（不丢字符），CSV 不受影响")
+    void lineWidth() {
+        Result table = run("_set linewidth 20;\n_set;\n");
+        // 换行不截断：选项名仍在（可能被拆到另一行），且最长行不超过 20 个显示列
+        assertTrue(table.out.replace("\n", "").contains("feedback"), table.out);
+        for (String line : table.out.split("\n", -1)) {
+            assertTrue(line.length() <= 20, "行宽应被限制在 20: <" + line + ">");
+        }
 
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.out.contains("feedback"), result.out);
-        assertFalse(result.out.contains("N/A"), "没有 NULL 时不该凭空出现 NULL 文本: " + result.out);
+        Result csv = run("_set outformat csv;\n_set linewidth 10;\n_set;\n");
+        assertTrue(csv.out.contains("Option,Current value,Default value"),
+                "CSV 不换行（保持一行一条记录）: " + csv.out);
     }
 
     @Test
-    @DisplayName("--timing：耗时只打 stderr，stdout 与平时逐字节一致")
-    void timingGoesToStderrOnly() {
-        // --timing 挂在 SQL 语句上；这里用一条必失败的语句（未连接）验证"耗时仍然打出来"
-        String script = "SELECT 1;\n";
-        Result plain = run(script);
-        Result timed = run(script, "--timing");
+    @DisplayName("_set outformat 写错：可读错误 + 列出合法取值，脚本继续、退出 1")
+    void unknownFormatIsAReadableError() {
+        Result result = run("_set outformat xml;\n_set;\n");
 
-        assertEquals(plain.out, timed.out, "timing 不该改变 stdout");
-        assertTrue(timed.err.contains("Time: "), timed.err);
-        assertTrue(timed.err.contains(" ms"), timed.err);
-        assertFalse(plain.err.contains("Time: "), plain.err);
+        assertEquals(1, result.exitCode);
+        assertTrue(result.err.contains("Set option [outformat] requires table or vertical or csv"),
+                result.err);
+        assertTrue(result.out.contains("Current set options:"), "写错不该中断脚本: " + result.out);
     }
 
     @Test
-    @DisplayName("--format 写错：用法错误（退出 2）+ 列出合法取值")
-    void unknownFormatIsAUsageError() {
-        Result result = run(SET_TABLE, "--format", "xml");
+    @DisplayName("_set linewidth / colwidth 写负数：可读错误（退出 1）")
+    void negativeWidthIsAReadableError() {
+        Result result = run("_set linewidth -1;\n_set colwidth -5;\n");
 
-        assertEquals(2, result.exitCode);
-        assertEquals("", result.out, "参数不成立时脚本不应执行");
-        assertTrue(result.err.contains("Unknown --format value [xml]"), result.err);
-        assertTrue(result.err.contains("table|vertical|csv"), result.err);
+        assertEquals(1, result.exitCode);
+        assertTrue(result.err.contains("requires a non-negative integer"), result.err);
     }
 
     @Test
-    @DisplayName("--max-col-width 写负数：用法错误（退出 2）")
-    void negativeMaxColWidthIsAUsageError() {
-        Result result = run(SET_TABLE, "--max-col-width", "-1");
+    @DisplayName("命令行不再有 --format/--no-header/--null/--max-col-width")
+    void theFormatFlagsAreGoneFromTheCommandLine() {
+        for (String removed : new String[] {"--format", "--no-header", "--null", "--max-col-width"}) {
+            Result result = run(SET_TABLE, removed, "x");
 
-        assertEquals(2, result.exitCode);
-        assertTrue(result.err.contains("--max-col-width must be zero or a positive number."), result.err);
+            assertEquals(2, result.exitCode, removed + " 应当被当成未知选项: " + result.err);
+            assertTrue(result.err.contains("Unknown option"), removed + " → " + result.err);
+        }
     }
 }

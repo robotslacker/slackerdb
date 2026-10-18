@@ -11,6 +11,7 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -151,16 +152,61 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("--silent：状态行不打印（stdout 为空），错误仍然走 stderr")
-    void silentSuppressesStatusLines() throws Exception {
-        Path script = tempDir.resolve("assert.sql");
-        Files.writeString(script, "_assert 1 = 2;\n");
+    @DisplayName("--silent：**什么都不打印**（数据、状态行、错误全静默），只剩下退出码")
+    void silentPrintsNothingAtAll() throws Exception {
+        Path script = tempDir.resolve("silent.sql");
+        Files.writeString(script, "_echo t\nhello\necho off\n_assert 1 = 2;\n");
 
-        Result result = run(null, "--execute", script.toString(), "--silent");
+        Result loud = run(null, "--execute", script.toString());
+        Result quiet = run(null, "--execute", script.toString(), "--silent");
+
+        // 不静默时：数据在 stdout、错误在 stderr，退出码 1（断言失败）
+        assertTrue(loud.out.contains("hello"), loud.out);
+        assertTrue(loud.err.contains("Assert fail."), loud.err);
+        assertEquals(1, loud.exitCode);
+
+        // 静默时：两个流都空，但退出码一模一样 —— 静默不改变结论，只关掉"打印"
+        assertEquals("", quiet.out, "silent：stdout 一个字都不打（数据也没有）");
+        assertEquals("", quiet.err, "silent：stderr 一个字都不打（错误也没有）");
+        assertEquals(loud.exitCode, quiet.exitCode, "静默必须保留退出码");
+    }
+
+    @Test
+    @DisplayName("--silent 不影响文件产物：--logfile 照常拿到与不静默时相同的内容")
+    void silentKeepsTheLogFile() throws Exception {
+        Path script = tempDir.resolve("silent-log.sql");
+        Files.writeString(script, "_echo t\nhello\necho off\n");
+        Path loudLog = tempDir.resolve("loud.log");
+        Path quietLog = tempDir.resolve("quiet.log");
+
+        run(null, "--execute", script.toString(), "--logfile", loudLog.toString());
+        Result quiet = run(null, "--execute", script.toString(), "--logfile", quietLog.toString(),
+                "--silent");
+
+        assertEquals("", quiet.out, quiet.err);
+        assertEquals("", quiet.err, quiet.err);
+        assertEquals(Files.readString(loudLog), Files.readString(quietLog),
+                "文件产物与是否 --silent 无关（silent 只关终端）");
+        assertTrue(Files.readString(quietLog).contains("hello"), Files.readString(quietLog));
+    }
+
+    @Test
+    @DisplayName("--silent：脚本文件不存在也不打印，只剩退出码 1")
+    void silentAlsoSilencesCliErrors() {
+        Result result = run(null, "--execute", tempDir.resolve("nope.sql").toString(), "--silent");
 
         assertEquals(1, result.exitCode);
-        assertEquals("", result.out, "silent 只留数据，断言的状态行也算状态行");
-        assertTrue(result.err.contains("Assert fail."), result.err);
+        assertEquals("", result.out);
+        assertEquals("", result.err);
+    }
+
+    @Test
+    @DisplayName("--silent 在参数解析之前就能认出来（Main 用它先把两个输出流换成丢弃流）")
+    void silentIsDetectedBeforeParsing() {
+        assertTrue(Cli.silentRequested(new String[] {"--execute", "x.sql", "--silent"}));
+        assertFalse(Cli.silentRequested(new String[] {"--execute", "x.sql"}));
+        assertFalse(Cli.silentRequested(new String[] {"--var", "K=--silent"}), "值里的 --silent 不算");
+        assertFalse(Cli.silentRequested(null));
     }
 
     @Test
@@ -187,13 +233,36 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("--logon 用无 scheme 的写法：拼出的 URL 出现在『连不上』的错误里（证明映射正确）")
-    void logonWithoutSchemeBuildsTheRightUrl() {
-        Result result = run(null, "--logon", "main@127.0.0.1:1/db1", "--execute", "-");
+    @DisplayName("--logon 用 host:port/service 的写法：拼出的 URL 出现在『连不上』的错误里（证明映射正确）")
+    void logonBuildsTheRightUrl() {
+        Result result = run(null, "--logon", "127.0.0.1:1/db1", "--execute", "-");
 
         assertEquals(1, result.exitCode);
         assertTrue(result.err.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
                 "错误里应当回显拼出来的 URL: " + result.err);
+    }
+
+    @Test
+    @DisplayName("_connect 缺端口 / 缺服务名 / 带用户名口令：一律无效连接串（客户端不补默认值）")
+    void connectRequiresTheCompleteTarget() {
+        for (String bad : List.of("127.0.0.1", "127.0.0.1:3175", "127.0.0.1/db1",
+                "main@127.0.0.1:3175/db1", "main/secret@127.0.0.1:3175/db1")) {
+            Result result = run("_connect " + bad + "\n", "--execute", "-");
+
+            assertEquals(1, result.exitCode, bad + " → stderr: " + result.err);
+            assertTrue(result.err.contains("Invalid connection string ["),
+                    bad + " 应当报无效连接串: " + result.err);
+        }
+    }
+
+    @Test
+    @DisplayName("_connect 保留查询参数：?k=v&k2=v2 原样进 URL")
+    void connectKeepsTheQueryParameters() {
+        Result result = run("_connect 127.0.0.1:1/db1?timeout=30&mode=read\n", "--execute", "-");
+
+        assertEquals(1, result.exitCode);
+        assertTrue(result.err.contains("jdbc:slackerdb://127.0.0.1:1/db1?timeout=30&mode=read"),
+                "查询参数必须原样带上: " + result.err);
     }
 
     @Test

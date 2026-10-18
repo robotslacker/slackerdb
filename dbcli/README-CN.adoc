@@ -4,53 +4,15 @@
 :toclevels: 3
 :doctype: book
 
-// 本文件与英文版 dbcli/README.adoc 结构一一对应，改一处请同时改另一处。
-
 == 1. 这是什么
 
 `dbcli` 是 SlackerDB 的命令行客户端，也是一个**面向 SQL 的快照测试运行器**：跑一遍脚本、把这次运行的
 数据输出落成 log，给了 `--ref` 时再把这份 log 与你 review 过一次的 ref 比对。两个身份，一个工具：
 
-* **日常 SQL 客户端**：交互式控制台（回车即执行、执行期 Ctrl-C 取消语句）与批处理执行器，
-  两者走同一条执行路径，输出稳定、可比对；
-* **快照验证**：`dbcli --execute x.sql --ref x.ref` 一条命令完成"跑 → 落 log → 比对"。
-  ref 不存在时是**待录制**（review log、复制成 ref，就完了）；不一致则退出 1 并给出差异。
-
-它能做什么：
-
-* SQL 语句（`create / insert / update / delete / select / drop / replace / declare / begin / procedure`，
-  以及 `commit` / `rollback`，和通用的一组 `with / alter / truncate / …`）；
-* 以 `_` 开头的脚本命令：连接与命名会话、变量、断言、文件比对、spool 文件、子脚本、
-  本地系统命令、并发作业与定时点屏障、SSH 与 SFTP；
-* 三种结果格式（`--format table|vertical|csv`）、`--timing`，以及固定的值渲染
-  （`BigDecimal`、日期时间、二进制），保证同一份数据在哪台机器上都打印同样的字节。
-
-=== 1.1 设计目标
-
-[cols="1,1,4"]
-|===
-| # | 目标 | 落地含义
-
-| G1 | **一条执行路径** | 控制台与 `--execute` 共用 `ScriptSession`；同一个脚本"敲进去"和"跑文件"行为一致
-| G2 | **输出可复现** | 同脚本 + 同参数 ⇒ 任何平台逐字节相同：LF 行尾、UTF-8、固定值渲染；与环境相关的东西交给 G4，而不是靠猜
-| G3 | **log 就是 ref** | 不需要期望文件 DSL、不需要先写断言：review 一次、复制成 ref，之后永久比对
-| G4 | **不稳定必须显式** | 唯一的放宽手段是 review 的人写的 mask/skip（`_compare maskline` / `_compare skipline`）；客户端从不自己判断哪些值易变
-| G5 | **失败不会静默通过** | 错误带 `file:line`；断言/作业/比对失败驱动退出码；客户端自己崩了是另一个专用退出码
-| G6 | **流有分工** | stdout = 数据与状态行；stderr = 诊断；log 与 golden 里绝不出现错误文本
-| G7 | **小而可部署** | 纯 Java 17、不需要脚本运行时、单个自包含 jar、可离线构建
-|===
-
-两条必须提前说清的后果：**行序是查询的责任**（没有 `ORDER BY` 时结果顺序不保证，客户端不排序、不归并），
-以及**ref 必须由人 review 后定稿**——客户端能生成 log，但绝不自动把它升级成 ref。
-
-=== 1.2 非目标（刻意的）
-
-* 不做多数据库客户端：不引入 `--url` 直通、不做第三方驱动加载、不做连接 profile；
-* 不做元数据命令（`_desc` / `_tables` / `_columns`）：用 SQL 查系统目录；
-* 不做补全与持久化历史：控制台保持小而可预期；
-* 不做手写期望文件 DSL（`_expect` + CSV），也不做 JUnit/JSON 报告生态：log/ref 加退出码就是契约，
-  `.suc`/`.dif`/`.rpt` 只是很小的证据文件；
-* 不做 GUI（那是独立的控制台项目）。
+* **日常 SQL 客户端**：交互式控制台（语句以顶层的 `;` 或顶格的 `/` 收尾、执行期 Ctrl-C 取消语句）
+  或者批处理脚本执行器；
+* **测试验证**：`dbcli --execute x.sql --ref x.ref` 命令完成"跑 → 落 log → 比对"。
+  不一致则退出 1 并给出差异。
 
 == 2. 运行环境
 
@@ -74,7 +36,6 @@ doc/dbcli/README*.adoc | README*.pdf         本手册（中英双语）
 [source,bash]
 ----
 dbcli                                  # 无参数：进控制台、把 stdin 当脚本、或打印用法帮助
-dbcli --nologo                         # 进入控制台时不打印启动横幅
 type script.sql | dbcli                # stdin 不是终端：把它当脚本执行
 dbcli --execute script.sql             # 执行脚本后退出
 dbcli --execute script.sql --logfile run.txt --reference golden.ref
@@ -89,75 +50,38 @@ dbcli --version                        # 版本信息（唯一打印它的地方
 * **stdin 不是终端且有内容** -> 把内容当脚本执行，和交给 `--execute` 完全一样；
 * **stdin 不是终端且没有内容** -> 打印用法帮助，退出码 0。
 
-[NOTE]
-====
-**`System.console()` 非空**（或作为库嵌入时注入了取行来源）才进控制台。
-因此管道里的字节**永远**当脚本读，而不是控制台输入；要显式"从 stdin 读脚本"就写 `--execute -`。
-提示符与横幅一律走 **stderr**，所以 `dbcli > out.txt` 时 `out.txt` 里只有数据。
-有些终端（mintty/Git Bash、IDE 控制台）即使有人在敲也报告"没有控制台"，那种环境请在真正的控制台窗口里跑。
-====
-
-**控制台里回车即执行**——不用写 `;`（`select 1` 回车就跑）。要手写多行语句时行尾写 `\` 续行：
-
 [source,sql]
 ----
-select 1;
-select * \
-  from t \
-  where id = 1
+select 1;                       -- 顶层的 ';'：语句写完了，这一行回车就执行
+select 'a;b'                    -- 这个 ';' 在字符串里，不算收尾：回车不执行，继续等
+;                               -- 现在才执行（整条 select）
+create procedure p() begin      -- 块语句：块体里的 ';' 也不收尾
+  select 1;
+end;
+/                               -- 顶格的 '/'：这时才执行
 ----
 
-* `;` 仍然有效：粘贴一段带分号的脚本，行为与以前完全一致。
-* **一次粘贴 = 一个输入单元**：多行同时到达时，语句按 `;` 切分，剩下没有 `;` 的部分整体作为一条语句执行
-  ——粘贴一段多行查询不会被逐行执行。
-* **批处理不受影响**：`--execute` 与管道 stdin 仍然要求 `;` 或行首 `/` 收尾。
+* `_` 开头的命令（`_help`、`_exit`、`_set …`、`_assert …`）**按行收尾，不需要 `;`**
+  —— 它们不是 SQL 语句，批处理里同样是一行一条。
+* **粘贴不需要特殊处理**：多行同时到达时按行喂进去，段内的 `;` 照常切分语句——粘贴一段多行查询
+  不会被逐行执行，粘贴一段带 `;` 的脚本逐条执行。
 * 提示符处 Ctrl-C 取消正在输入的这一行；**语句执行期间按 Ctrl-C 会取消这条语句**
-  （`Statement.cancel()`），控制台继续用。取消能力取决于驱动是否实现 `Statement.cancel()`；
-  平台不允许客户端安装信号处理器时，就没有"执行期取消"这一条。
-
 
 === 3.1 把脚本放到后台跑（`--daemon` / `--pidfile`）
 
 [source,bash]
 ----
 dbcli --execute soak.sql --daemon true --pidfile pid/dbcli.pid   # 立即返回，打印 pid
+dbcli --execute soak.sql --daemon true                           # 不要 pidfile 也行：起了就不管
 dbcli --execute soak.sql                                         # 不写 --daemon 就是前台
 ----
 
-* **一条命令行就是一次运行**：默认在前台跑；`--daemon true|false`（裸写 `--daemon` 等价 `true`）把它转到后台。
-  后台形态必须同时给出要跑的脚本（`--execute <文件>` 或 stdin 管道）**和** `--pidfile` —— 后台进程必须能被找到；
-  控制台形态留在前台。
-* 父进程打印的 pid 取自**后台副本自己写的 pidfile**，不靠猜（Windows 上猜到的往往是中间那个 `cmd.exe` 的 pid）。
-* **执行脚本的那个进程**把自己的 pid 写进 pidfile，所以前台运行给了 `--pidfile <p>` 同样会写；
-  这次运行结束时会尽力删掉它 —— 被外部强杀的运行会把文件留下，那正是它能被用来找进程的原因。
-* **pidfile 就是普通文件**：怎么查看或停掉那个进程由使用者决定
-  （Windows 上 `taskkill /PID <n>`，其它平台 `kill <n>`）。
-* `--pidfile` 的相对路径按**进程当前目录**解析，**不跟** `--execute` 走（与脚本内相对路径的规则不同）。
-* `bin/dbcli.sh` 与 `bin\dbcli.bat` 只透传参数，因此上面的命令也可以写成
-  `bin/dbcli.sh --execute soak.sql --daemon true ...`。
-* 脚本来自 stdin 管道时，父进程会把它落成系统临时目录里的一个临时脚本（`dbcli-daemon-*.sql`）并让
-  后台副本去跑它（管道只能被读一次）；副本跑完会删掉这个文件。
-
-|===
-| 文案（未标注 stderr 的都走 stdout） | 含义 / 退出码
-
-| `Daemon started in background (log: ...).` | 父进程已经把这次运行交给后台副本（0）
-| `Daemon started (pid <n>).` | pidfile 说后台副本在跑（0）
-| `Missing --pidfile for the daemon.`（stderr） | 给了 `--daemon` 却没给 `--pidfile`（2）
-| `--daemon requires a script to run (use --execute <file> or pipe the script in).`（stderr） | 控制台形态/没有输入（2）
-| `--daemon must be true or false (got: <v>)`（stderr） | 取值写错（2）
-| `Daemon started, but the PID file [<p>] was not written within 10 seconds.`（stderr） | 副本没起来（1）
-|===
-
-[NOTE]
-====
-Linux/macOS 上后台副本的 stdout/stderr 会被丢掉；Windows 上它们留在启动它的那个控制台里。
-两种情况都建议加 `--logfile`，这样后台跑了什么才有据可查。
-====
+`--pidfile` 是**可选**的：给了就能拿到并记住后台进程的 pid（父进程会打印它，之后也能按这个 pid 找到那个进程）；
+不给也能后台跑（父进程只报一句"已在后台启动"，不额外提 pid）。
 
 === 3.2 版本信息与控制台横幅
 
-只有 `--version` 会打印版本与构建时间：
+`--version` 会打印版本与构建时间：
 
 [source,bash]
 ----
@@ -166,22 +90,14 @@ $ dbcli --version
 [CLIENT] Build Time: 2026-10-17 01:17:02
 ----
 
-* 第一行**只有项目版本号**（`<主版本>.<次版本>.<修订号>`）：它回答"这是哪个发行版本"，
-  同一个发行版本无论构建多少次都是同一串，构建时刻与 git 信息都**不**掺在里面。
-* 构建时间**只出现在第二行**（`[CLIENT] Build Time: yyyy-MM-dd HH:mm:ss`，本地时间，精确到秒），
-  "哪一次构建"因此只有一处答案。
-* 前导 `[CLIENT] ` 与服务端的 `[SERVER] VERSION:` / `[SERVER] Build Time:` 行同一形态，
-  两边输出落到同一个日志里时一眼能分清是谁打的。
-* **横幅只打印客户端名字**；版本与构建时间从 `--version` 取。
-* 版本文件读不到时打印可读的 `unknown`。
-
 [source,bash]
 ----
-$ dbcli                                     # 在真正的终端里：进入控制台
+$ dbcli
 dbcli (SlackerDB command line client)
-Interactive console. Type _HELP for the command list, _EXIT or Ctrl-D to quit. Not connected.
 dbcli>
 ----
+
+控制台横幅**只有客户端名字这一行，且总是打印**（没有关闭它的参数）；版本与构建时间只从 `--version` 取。
 
 == 4. 命令行选项
 
@@ -189,78 +105,50 @@ dbcli>
 | 选项 | 含义
 
 | `--execute <脚本>` | 执行该脚本后退出；`--execute -` 表示从 stdin 读脚本
-| `--logon <user@host[:port][/service]>` | 跑脚本前先连接（服务端目前无鉴权）。没给该选项时默认值取自环境变量 `SLACKERDB_LOGON`，命令行优先
+| `--logon <host:port/service>` | 跑脚本前先连接（形状与 `_connect` 相同；无缺省值、无用户名口令）。没给该选项时默认值取自环境变量 `SLACKERDB_LOGON`，命令行优先
 | `--var NAME=VALUE` | 定义脚本变量，可重复；供 `${名字}` 取值。名字没定义时按同名环境变量取值，两者都没有则原样保留
-| `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序。需要预置一批变量时就是推荐做法
-| `--silent` | 不打印 stdout 上的状态行；数据与错误照旧打印
-| `--format <table\|vertical\|csv>` | 结果格式：`table`（默认）、`vertical`（一条记录一个块，宽表更好读）、`csv` |
-| `--no-header` | 不打印表头（table：省掉表头行与分割线；csv：省掉第一行） |
-| `--null <文本>` | NULL 的显示文本（默认 `<null>`） |
-| `--max-col-width <n>` | `table`/`vertical` 里单元格的最大显示宽度（0 = 不限，超出以 `…` 结尾）；**不作用于 csv** |
-| `--timing` | 每条语句在 **stderr** 打一行 `Time: 1.234 ms` |
-| `--logfile <文件>` | 把本次运行的数据输出（与 stdout 相同的内容）写进该文件；交互式下记的是**当前会话**。它同时是 `--reference` 的"实际输出文件"
-| `--reference <文件>`、`--ref <文件>` | 快照校验：把本次运行的数据输出写到脚本旁边（`<脚本>.log`，可用 `--logfile` 覆盖），并在运行结束时与 `<文件>` 比对。ref 不存在是**待录制**（退出 0 + 定稿命令）；不一致退出 1。**只有给了 `--ref` 才进入这个模式**，否则就是普通客户端 |
-| `--report-dir <目录>` | 把 `--reference` 的三份产物写进该目录（目录会自动创建），而不是写在 golden 文件旁边；必须与 `--reference` 一起用
-| `--nologo` | 进入交互式控制台时不打印启动横幅
-| `--daemon <布尔>` | 把脚本放到后台跑；裸写 `--daemon` 等价 `true`；必须给 `--pidfile`
-| `--pidfile <文件>` | pidfile：执行脚本的那个进程把自己的 pid 写进去
+| `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序。
+| `--silent` | **完全静默**：
+| `--logfile <文件>` | 把本次运行的输出写进该文件：
+| `--reference <文件>`、`--ref <文件>` | 测试校验：把本次运行的数据输出和ref指定的文件进行比对，验证sql执行逻辑是否发生变化
+| `--report-dir <目录>` | 把 `--reference` 的三份产物写进该目录；必须与 `--reference` 一起用
+| `--daemon <布尔>` | 把脚本放到后台守护进程跑；裸写 `--daemon` 等价 `true`；
+| `--pidfile <文件>` | **可选**的 pidfile：执行脚本的那个进程把自己的 pid 写进去
 | `-h`、`--help` | 列出选项后退出（不含版本信息）
 | `-V`、`--version` | 打印版本与构建时间后退出
 |===
 
-**相对路径。** 用 `--execute <文件>` 时，工作目录是**该脚本所在目录**；用 stdin 或控制台时，
-工作目录是**进程当前目录**。脚本里的路径，以及 `--profile`、`--logfile`、`--reference`
-这些选项的路径，都按这个工作目录解析。`--pidfile` 是例外：它永远按进程当前目录解析。
+**相对路径。** 只有**脚本里**的路径以 `--execute <文件>` 所在目录为参照（stdin 与控制台则用进程当前目录）。
+命令行选项一律按**进程当前目录**解析，与脚本放在哪里无关：`--profile`、`--logfile`、`--reference`、
+`--report-dir`、`--pidfile`。
 
 == 5. 连接数据库
 
-`_connect` 只接受**目标**（`[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`）：
+`_connect` ：
 
 [source,sql]
 ----
-_connect 127.0.0.1:3175/db1              # host:port/service（TCP）
-_connect 127.0.0.1:3175                  # 省略端口 -> 用服务端默认端口
-_connect 127.0.0.1                       # 服务名也省略
-_connect main@127.0.0.1:3175/db1         # '@' 之前是用户名（与 --logon 同一种写法）
-_connect main/secret@127.0.0.1:3175/db1  # 带口令
-_connect 127.0.0.1:3175/db1?param=value  # 连接参数
+_connect 127.0.0.1:3175/db1              # host:port/service（三段都必填）
+_connect 127.0.0.1:3175/db1?param=value  # 连接参数（唯一额外能力，原样透传）
 _disconnect
 ----
 
-* 接受的形状是 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>&...]`。没有 `@` 就没有用户名：
-  `a/b` 表示主机 `a`、服务名 `b`。要表达用户名请写 `user@host`。
-* `--logon` 用的是完全相同的形状（`--logon main@127.0.0.1:3175/db1`）。
-* `_connect` 接受 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>&...]`。其它形式（包括
-  `jdbc:` URL）一律报 `Invalid connection string [<原值>].`，退出码 1。
-* 客户端通过 TCP 连服务端。要连内存模式的服务端就写
-  `_connect <主机>:<端口>/<服务名>`，其中服务名是该服务端暴露的库名。
-* 端口省略时用服务端默认端口；服务名省略时用服务端默认库。
-
-[NOTE]
-====
-驱动是项目自带的 `dbdriver`（客户端对驱动说的是 `jdbc:slackerdb:`；`_connect` 写的是上面那种目标形式）。
-连接成功后 `getDatabaseProductName()` 返回 `PostgreSQL`、版本 `15.0` —— 那是服务端提供的
-**PostgreSQL 兼容版本**，不是其它数据库的版本。
-====
-
 == 6. 脚本基础
 
-* **一条命令一行**；空行与 `--`/`#` 开头的注释行会被忽略。
-* **SQL 语句以 `;` 结束**，或者用**单独一行 `/`** 结束（适合 PL/SQL 块与存储过程）。
-* dbcli **不解释语法**：它只判断"这一条是否写完"。没写完就继续读下一行（控制台里的提示符变成 `   > `）。
-* **判断为无法解析的内容会原样交给数据库执行**，脚本读完仍不完整的那一段也一样；成功就照常输出结果，
-  失败时你看到的是**数据库的**错误（原文透传，服务端给几行就几行），没有连接时是 `Not connected.`。
-  客户端**不打印**任何解析器文案（`line … expecting …`、`missing SQL_END`、`extraneous input`
-  之类一概不出现，`stderr` 里也没有）。
+* 空行与 `--`/`#` 开头的注释行会被忽略。
+* **SQL 语句以 `;` 结束**，或者用**单独一行、顶格的 `/`** 结束（适合 PL/SQL 块与存储过程）。
+* **控制台与批处理同一条规则**：控制台里回车**不等于**执行，没写完的语句一直等到收尾符为止
+  （提示符变成 `   > `）；`_` 命令按行收尾，不需要 `;`。
+* dbcli **不解释语法**：它只判断"这一条是否写完"。没写完就继续读下一行。
 * **一行可以写多条语句**：`select 1; select 2;`。
 * 命令关键字**不区分大小写**（`_connect` / `_CONNECT` / `_Connect` 是同一条命令）。
 * 脚本里可以用 `${变量}` 取值（见第 8 节）。这是**唯一**的占位符写法；双花括号写法只是普通文本，
   原样保留。
 * 执行中遇到的错误按 `_whenever` 的设置处理（见 §7.8），并影响最终退出码（见第 9 节）。
-* `_` 开头的命令若**没写完**（例如 `_echo t` 缺收尾的 `echo off`、只有 `_use`、引号/文本没闭合的
+* `_` 开头的命令若**没写完**（例如 `_echo t` 缺收尾的 `echo off`、只有 `_sleep`、引号/文本没闭合的
   `_ssh execute "abc`）：一样继续读下一行（控制台给续行提示 `   > `）；脚本读到结尾还没写完 → 报一条
   `Incomplete command [_ECHO]: the command is not finished yet.`（stderr、退出码 1，不送数据库）。
-* `_` 开头的命令若**写错了/不认识**（`_bogus`、`_load map x`、`_use XXX`）→ 报
+* `_` 开头的命令若**写错了/不认识**（`_bogus`、`_load map x`、`_use sql`）→ 报
   `Unknown command [_XXX]. Run _HELP for the command list.`（这类命令不会被送进数据库）。
 
 == 7. 命令参考
@@ -292,7 +180,7 @@ language plpgsql;`、`do $$ … $$;` 就是这样成立的。PL/SQL 块（`creat
 
 `COMMIT` / `ROLLBACK` 是标准 SQL 语句，可直接执行。查询语句先打印结果行，再打印 `N rows selected.`；
 其它语句打印 `N rows affected.`；有 SQL 警告时状态行以 `with warnings.` 结尾
-（`_set feedback off` 或 `--silent` 可以关掉状态行）。
+（只关状态行用 `_set feedback off`；`--silent` 是另一个量级——连数据和错误也一起静默）。
 
 === 7.2 `_connect` / `_disconnect` / `_session`
 
@@ -364,7 +252,6 @@ _assert {% 3==3 %}                                // 常量断言
 ----
 _compare work.txt reference.txt MASK NOCASE
 _compare SET MASK CASE IGBLANK NOTRIM
-_compare SET ALGORITHM LCS
 _compare SET OUTPUT CONSOLE DIFFFILE
 _compare SET WORK ENCODING UTF-8
 _compare SKIPLINE "临时行.*"
@@ -387,8 +274,9 @@ _compare RESET                   # 回到默认值并清空全部规则
 | `IGBLANK` / `NOIGBLANK` | 关 | 打开后两侧都忽略空行
 |===
 
-* `SET ALGORITHM` 取 `AUTO`（默认，等价 `MYERS`）、`LCS`、`MYERS`、`DIFFLIB`；`LCS` 与 `MYERS`
-  都给出最短编辑脚本。比对行上只能写上面那张表的开关；算法、输出与字符集都要用 `_compare SET` 设置。
+* **没有算法选项**：差分只用一个算法（Myers，差异少时最快），小文件给出最短编辑脚本；超过 1 000 行时
+  先裁掉相同首尾，内存不够就退回窗口重同步（差异位置仍准确，但不保证最短）。
+  比对行上只能写上面那张表的开关；输出与字符集用 `_compare SET` 设置。
 * `SET OUTPUT` 可取一个或多个：`CONSOLE`（差异表）、`DIFFFILE`（写 `<目标文件去扩展名>.dif`）、
   `HTMLFILE`（写 `<目标文件去扩展名>.html`）。比对**成功时这两份文件都不写**。
 * `SET WORK ENCODING <字符集>` / `SET REFERENCE ENCODING <字符集>` 只接受 UTF-8。
@@ -397,24 +285,66 @@ _compare RESET                   # 回到默认值并清空全部规则
   `NOMASKLINE` / `NOSKIPLINE` 按模式移除。规则里正则两侧的引号属于规则语法，不属于正则本身。
 * 状态：`Compare successful.` / `Compare failed.`。有差异是**正常结果**，不是错误消息，
   但它会让脚本以 1 退出。控制台差异表的表头是 `#` / `work line#` / `ref line#` / `content`。
-* 非法正则、未知选项、未知算法都会给出可读错误（`unknown compare option [...]`、
-  `Unknown compare algorithm [...]`）；文件不存在时报 `ERROR: File <名字> does not exist!`。
+* 非法正则、未知选项都会给出可读错误（`unknown compare option [...]`）；文件不存在时报
+  `ERROR: File <名字> does not exist!`。
 
 === 7.5 `_set`
 
 [source,sql]
 ----
 _set                    # 打印选项表（Option / Current value / Default value）
-_set feedback off       # 不打印 SQL 状态行
-_set autocommit off     # 切换 JDBC autocommit
-_set maxrows 1000       # 单条查询最多返回多少行（0 = 不限）
-_set timeout 30         # 单条语句的服务端超时秒数（0 = 不限）
-_set refmissing fail    # 缺 --ref 的 ref 时按失败处理（默认：pending 待录制）
-_set @name value        # 定义脚本变量（与 --var 定义的是同一种）
+_set echo off           # 不回显执行的 SQL/命令（默认 on）
+_set feedback off       # 摘要与错误都不打印（默认 on）
+_set termout off        # 结果集既不显示、也不进 logfile / _SPOOL（默认 on）
+_set timing on          # 每条语句跑完后打一行耗时（默认 off）
+_set time on            # 每条语句跑完后打一行当前系统时间（默认 off）
+_set outformat csv      # 结果格式 table|vertical|csv（默认 table）
+_set header off         # 不打印表头（默认 on）
+_set linewidth 200      # 整行最多多少显示列，超出换行（默认 200，不作用于 csv）
+_set colwidth 40        # 单元格最多多少显示列，超出用 ... 截断（默认 40，不作用于 csv）
+_set autocommit off     # 切换 JDBC autocommit（默认 on）
+_set maxrows 1000       # 单条查询最多返回多少行（默认 0 = 不限）
+_set timeout 30         # 单条语句的服务端超时秒数（默认 0 = 不限）
+_set @name value        # 定义脚本变量（与 --var 定义的是同一种；没有默认值，未定义时取同名环境变量）
 ----
 
-`feedback` 与 `autocommit` 默认都是 `on`，都只接受 `on` 或 `off`，写别的值会报
+`echo`、`feedback`、`termout` 与 `autocommit` 默认都是 `on`，`timing` 与 `time` 默认是 `off`；
+它们都只接受 `on` 或 `off`，写别的值会报
 `Set option [<名字>] requires ON or OFF, got [<值>].`
+
+三个"怎么打印"的开关（`echo` / `feedback` 与 SQL*Plus 的 `SET ECHO` / `SET FEEDBACK` 同口径；`termout` 见下）：
+
+* **`echo`**（默认 `on`）：把**脚本里执行的每条 SQL/命令的原文**写进日志（`--logfile`、
+  `--reference` 的 log）——日志因此既能回答"出来什么"，也能回答"跑了什么"，是一份**可复现、可回看**
+  的运行记录。`off` 之后日志里只剩结果输出。它**不改变 stdout**：stdout 仍然只有数据与状态行，
+  控制台与 `--execute` 的输出因此仍然逐字节一致。
+  * 只对**脚本会话**生效：`--execute` / `--profile` / `_start` 子脚本 / 作业脚本。
+    控制台里敲的那一行不回显（终端已经显示过，它也不属于"这次运行跑了什么"的证据）。
+  * **`_connect` 与 `_ssh` 照常回显**：日志里必须能看到"连到哪台机器、用什么参数"，
+    否则这份记录不可复现（这里不考虑口令泄漏——不想留下就别写进脚本）。
+  * 唯一的例外是 **`_echo … echo off` 文本块**：块体本身就是数据，回显等于把同一批数据打两遍。
+  * `_set echo off` 这一行自己也不回显——所以关掉之后日志里真的只剩结果。
+* **`feedback`**（默认 `on`）：是否打印**摘要与错误**：`N rows selected.`、`N rows affected.`、
+  `Assert successful.`、`Compare failed.` 这类状态行，以及 `ORA-…` / `syntax error …` /
+  `Not connected.` 这类错误消息——它们都属于"这次执行怎么样了"。关掉之后这些**既不上屏，
+  也不进日志**；错误计数与退出码**不受影响**（不说 ≠ 没发生）。
+  要连 CLI 自身消息与第三方日志一起关，用 `--silent`（§4）。
+* **`termout`**（默认 `on`）：结果集（数据行/表格）是否输出。`off` 时**什么都不写**——
+  既不上屏，也不进 `--logfile` / `--ref` 的 log 与 `_SPOOL`。它表达的是"**这批结果不要**"：
+  结果不稳定、不适合参与 `--ref`/`_compare` 比对时，用它让日志只留语句原文与摘要。
+  这一条比 SQL*Plus 的 `SET TERMOUT` 更彻底（那边只是不显示到终端），是**刻意的**。
+* **`timing`**（默认 `off`）：每条语句跑完后在 **stderr** 打一行耗时，格式
+  `3 minutes 25 seconds 222 ms elapsed.`（三段总是都给，便于 grep 与逐字节比对）。
+* **`time`**（默认 `off`）：每条语句跑完后在 **stderr** 打一行当前系统时间，格式
+  `Current time: 2022-01-01 03:33:33.000`（本地时区、毫秒三位）。
+  这两项都只用于**人看**：绝不进 stdout / `--logfile` / `_SPOOL`（时间与耗时每次都不同，
+  进日志就会让同一份数据"每次都不一样"，`--ref` 必然红）。`--silent` 时它们同样静默。
+
+三者叠加 `off` 之后：终端与日志都为空（没有回显、没有摘要、没有结果，错误也不打印），只剩退出码。
+
+三者合起来的目标是**一份可复现、可回看的运行记录**（`--logfile` 与 `--ref` 的 log）：`echo` 决定记录里
+有没有"跑了什么"（含 `_connect` / `_ssh` 这类连接动作），`feedback` 决定有没有摘要与错误，
+`termout` 决定"这批结果"要不要算进记录里。
 
 `maxrows` 与 `timeout` 都是非负整数（默认 `0` = 不限），写别的东西会报
 `Set option [<名字>] requires a non-negative integer, got [<值>].`
@@ -423,11 +353,6 @@ _set @name value        # 定义脚本变量（与 --var 定义的是同一种�
   `1000 rows selected (truncated at max-rows 1000).` —— 被截断的结果绝不会冒充完整结果。
 * **`timeout`** 对应 JDBC 的 `Statement.setQueryTimeout`，对它之后执行的每条语句生效（自带驱动通过
   取消正在执行的语句来实现，所以长查询是真的会停）；驱动不支持时会给一条可读错误，而不是静默忽略。
-* **`refmissing`** 决定 `--ref` 在 ref 还不存在时的行为：`pending`（默认）写 log、打印 copy 命令、退出 0
-  ——第一次运行不该红；`fail` 退出 1 并给出 `Reference missing [<ref>]`（log 仍会写出来供 review）。
-  CI 里用 `fail`，这样"忘了提交 ref"不会假绿。写别的值会报
-  `Set option [refmissing] requires pending or fail, got [<值>].`
-
 === 7.6 `_spool` / `_echo`
 
 [source,sql]
@@ -474,13 +399,12 @@ _whenever error exit 3      # 出错以退出码 3 结束
 
 每次错误都会写 stderr 并计数。没有 `_whenever error exit n` 时脚本继续跑，最终因为发生过错误而以 1 退出。
 
-=== 7.9 `_sleep` / `_host` / `_use` / `_help` / `_exit`
+=== 7.9 `_sleep` / `_host` / `_help` / `_exit`
 
 [source,sql]
 ----
 _sleep 1.5                  # 秒，可带小数
 _host ls -l                 # 执行本地系统命令
-_use sql                    # 选择命名空间（只剩 SQL）
 _help                       # 命令清单
 _help _compare              # 某条命令的详细说明
 _exit 0                     # 结束整次运行（_quit 同义）
@@ -750,32 +674,48 @@ uid/gid/字节数按十进制。
 因此多行语句指向它的起始行。交互式控制台没有文件可指，所以那里的错误不带位置前缀。
 
 脚本输出的行尾固定 LF（spool 文件、`--logfile` 与 `--reference` 的产物同样如此），所以同一个脚本在任何平台上
-产出同样的字节。`--silent`（SQL 还可以用 `_set feedback off`）会去掉 stdout 上的状态行；
-`--logfile` 文件与 spool 文件收到的都是与 stdout 相同的数据行与状态行（错误不写进去）。
+产出同样的字节。输出有三个开关（§7.5）：`_set echo off` 让日志里不出现被执行语句的原文；
+`_set feedback off` 关掉状态行（摘要）**与错误消息**；`_set termout off` 让结果集完全不进输出（连日志也不写）。
+`--silent` 更彻底——**终端上一个字节都不出**（数据、状态行、错误、诊断全静默），这次运行唯一留下的
+结果是退出码，而文件产物（`--logfile`、spool）照旧写全。
+
+**日志与 stdout 的关系。** `--logfile`（以及 `--ref` 的 log）默认多出**被执行语句的原文**
+（`_set echo on`，见 §7.5）：它写在该语句自己的输出之前。因此日志 = 回显的语句 + 与 stdout 相同的
+数据输出；`_set echo off` 之后两者相同。回显只发生在**脚本会话**里：控制台里敲的行不进日志；
+脚本里的 `_connect` / `_ssh` 会照常回显（连到哪、用什么参数必须能在日志里看到），
+只有 `_echo` 文本块不回显（块体本身就是数据）。
 
 **表格。** 结果集带表头、带行号列（`##`），NULL 显式渲染成 `<null>`；数字右对齐、文本左对齐，
 CJK 字符按两列宽度计算。
 
 === 9.1 结果格式与值渲染
 
-**`--format`** 只决定"怎么打印"，不改变数据库返回什么：
+结果格式由脚本里的 **`_set outformat`** 决定（命令行没有格式参数），它只改变"怎么打印"，
+不改变数据库返回什么：
 
 [cols="1,3"]
 |===
 | 格式 | 输出
 
 | `table`（默认） | 带边框、带行号列、按列类型对齐——就是 dbcli 一直以来的表格
-| `vertical` | 一条记录一个块（`-[ RECORD 1 ]`），一行一个字段（`名字 | 值`），块之间一个空行；宽表更好读
+| `vertical` | 一条记录一个块（`-[ RECORD 1 ]`），一行一个字段（`名字 \| 值`），块之间一个空行；宽表更好读
 | `csv` | RFC4180 子集：逗号分隔，字段含 `,` `"` CR/LF 时加引号（内部 `"` 写成 `""`），LF 行尾，**没有行号列**
 |===
 
-* `--no-header` 去掉表头：`table` 省表头行与分割线，`csv` 省第一行；`vertical` 本来没有表头行，忽略此位。
-* `--null <文本>` 决定 NULL 的显示文本（默认 `<null>`）。`csv` 原样写出、需要时加引号，所以 `--null ""` 得到空字段。
-* `--max-col-width <n>` 只在 `table`/`vertical` 里用 `…` 截断（按显示宽度，CJK 算两列）；`csv` 是导出格式，**永不截断**。
-* `--timing` 每条 SQL 语句在 **stderr** 打一行 `Time: 1.234 ms`——绝不进 stdout，log 与 golden 因此保持逐字节稳定。
-* **CSV 是机器可读格式**：`--format csv` 同时不打印状态行（`2 rows selected.`、`Assert successful.`、
-  `Compare failed.`、`Current set options:`），所以 stdout 可以直接当 CSV 解析。错误仍走 stderr、退出码不变；
-  `table`/`vertical` 想静默状态行仍然用 `--silent`。
+* **`_set header on|off`**（默认 `on`）：表头开关。`table` 省表头行与分割线，`csv` 省第一行；
+  `vertical` 本来没有表头行，忽略此位。
+* **NULL 的写法是固定的，不能改**：`table` / `vertical` 显示 `<null>`；`csv` 写成**空字段**
+  （与空串等效，导出的数据本来就不该被一个标记污染）。
+* **`_set colwidth <n>`**（默认 40）：单元格最大显示宽度，超出用 `...` 截断（按显示宽度，CJK 算两列）；
+  只作用于 `table` / `vertical`。
+* **`_set linewidth <n>`**（默认 200）：整行最大显示宽度，超出**换行**（不是截断，不丢字符）；
+  同样只作用于 `table` / `vertical`。
+* 耗时与系统时间用 `_set timing on` / `_set time on`（§7.5）打开；它们只走 **stderr**，绝不进 stdout，
+  log 与 golden 因此保持逐字节稳定。
+* **CSV 是机器可读格式**：`_set outformat csv` 同时不打印状态行（`2 rows selected.`、`Assert successful.`、
+  `Compare failed.`、`Current set options:`），所以 stdout 可以直接当 CSV 解析；CSV **永不截断、永不换行**。
+  错误仍走 stderr、退出码不变；`table`/`vertical` 想只关状态行用 `_set feedback off`
+  （`--silent` 是"终端上什么都不打印"，见 §4）。
 
 **值渲染**按类型固定，保证同一份数据在哪台机器上都打印同样的字节（`--ref` 依赖这一点）：
 
@@ -791,7 +731,7 @@ CJK 字符按两列宽度计算。
 | `Time` / `LocalTime` | `HH:mm:ss`
 | `Instant` / `OffsetDateTime` / `ZonedDateTime` / `timestamptz` | 归一为 UTC：`yyyy-MM-dd HH:mm:ss[.SSS]Z`
 | `byte[]` | `0x<十六进制>(N bytes)`
-| `NULL` | `--null` 的文本（`csv` 里就是一个字段）
+| `NULL` | `table`/`vertical` 固定 `<null>`；`csv` 是空字段
 |===
 
 
@@ -828,15 +768,14 @@ golden 文件放在只读夹具目录或受版本控制的目录里时用它；C
 
 [source,bash]
 ----
-dbcli --execute orders.sql --ref orders.sql.ref   # 第一次：Reference pending + 一条 copy 命令
-cp orders.sql.log orders.sql.ref                  # 人工 review 后定稿（唯一的手工步骤）
+dbcli --execute orders.sql --logfile orders.sql.ref # 第一次：直接把输出录成 ref（人工 review 后提交）
 dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 ----
 
 * ref 就是**那份 review 过的 log**：没有期望文件、没有断言、没有格式转换。
-* **待录制**：ref 不存在不是错误。客户端写好 log，打印 `Reference pending [<ref>].` 和那条 copy 命令，
-  退出 0。但 ref 的**目录**不存在是错误（路径写错不能被当成"还没定稿"）。CI 里在脚本（或 `--profile`）
-  里写 `_set refmissing fail`，这样"ref 从没录过"会让整次运行失败，而不是以待录制通过。
+* **ref 不存在就是错误**：退出 1，stderr 一行 `Reference file [<ref>] does not exist.`。
+  没有"首次运行放行"这种默认行为——要录制就先用 `--logfile <ref>` 跑一次（或把 log 复制过去）。
+  ref 的**目录**不存在同样是错误，且在收尾比对之前就会报出来。
 * **默认严格**：大小写、首尾空白、行序都按原样比。唯一的放宽是人 review 时写进脚本的
   `_compare maskline "<正则>"=>"<替换>"` 与 `_compare skipline "<正则>"`（整行匹配）——
   收尾比对继承这些规则，工具不做任何自动识别。
@@ -854,7 +793,7 @@ dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 | `_exit n` / `_quit n` / `_whenever error exit n` | n
 | 发生过错误：SQL 错误、断言失败、`Compare failed.`、`_host` 命令退出码非 0、SSH/SFTP 出错、无效的连接串、`_job wait` 等到失败/超时的作业（未写 `onfail=ignore`）、没被检查过的失败作业 | 1
 | 脚本本身没有错误但 `--ref` 比对不一致 | 1
-| `--ref` 指向的 ref 还不存在（待录制；log 已写出供 review） | 0
+| `--ref` 指向的 ref 文件不存在 | 1
 | 命令行用法错误：未知选项、`--var` 写法错、`--daemon` 校验不过、`--report-dir` 没配 `--reference`、`--ref` 配 stdin 却没给 `--logfile`、多写了位置参数 | 2
 | 未捕获异常 | 255
 | 客户端自己崩了（例如 `OutOfMemoryError`）：stderr 一行可读结论、不打印 Java 栈、stdout 不受影响 | 70
@@ -876,7 +815,7 @@ dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 | 语法由数据库判定 | 客户端只判断"这一条是否写完"；认不出来的内容原样送数据库（成功照常输出，失败打印数据库的错误；未连接时 `Not connected.`）
 | 断言是固定形态 | `_assert` 只接受"取值器/字面量 + 比较符 + 字面量"（外加 `{% %}` 外观），求值的就是这个形态
 | 期望文件按 SlackerDB 生成 | 列名大小写、函数可用性等与其它数据库不同
-| 无效连接串只报告、不解释 | `_connect` 接受 `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`；其它形式报 `Invalid connection string [<原值>].`（退出码 1）
+| 无效连接串只报告、不解释 | `_connect` 只接受 `<主机>:<端口>/<服务名>[?<k=v>]`（无默认值、无用户名口令）；其它形式报 `Invalid connection string [<原值>].`（退出码 1）
 | 控制台需要真终端才会进入 | 管道 stdin 一律当脚本读
 | `_start` 嵌套上限 16 层 | 更深会报错
 | `_job wait` 不写 `timeout=` 就一直等 | 对方可能不出现的场合请显式给 `timeout=`
@@ -886,7 +825,7 @@ dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 | 结果集整块读进内存 | 用 `_set maxrows n` 设上限；真的截断时状态行会说 `(truncated at max-rows n)`
 | `--ref` 本身不放宽任何东西 | 比对是严格的（大小写、空白、行序）；只有脚本里声明的 `_compare maskline` / `_compare skipline` 能掩掉某个值或丢掉整行
 | 行序由查询负责 | 没有 `ORDER BY` 时每次顺序可能不同；客户端不排序、不归并结果行
-| ref 不存在是"待录制"而不是失败 | 退出 0 并给出可直接执行的 copy 命令；ref 的**目录**不存在则报错
+| ref 文件不存在是失败 | 退出 1 并报 `Reference file [<ref>] does not exist.`；没有"待录制"的默认放行
 | `_compare` 在控制台最多显示 200 行差异 | 完整差异写 `.dif`/`.html`（`_compare set output diffFile`），剩余条数单独打一行状态
 | 超大文件的比对是有界的 | 超过 1 000 行时先裁掉相同首尾，精确算法内存不够就退回窗口重同步；差异仍会被报出，但 `.dif` 不保证是最小编辑脚本
 | 作业以 `FAILED`/`TIMEOUT` 结束会让整次运行失败 | 失败是预期的就写 `onfail=ignore`
@@ -897,7 +836,8 @@ dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 == 11. 排错
 
 * **连不上**：确认服务端在监听，并且 `_connect` 拿到的是
-  `[<用户名>[/<口令>]@]<主机>[:<端口>][/<服务名>][?<k=v>]`；其它形式报 `Invalid connection string [<原值>].`。
+  `<主机>:<端口>/<服务名>[?<k=v>]`（三段都必填，没有默认值，也不接受用户名/口令）；
+  其它形式报 `Invalid connection string [<原值>].`。
 * **提示 `Not connected.`**：先 `_connect`；或者确认之前的 `_disconnect` 没有让你正在用的会话名失效。
 * **语句被数据库拒绝**：dbcli 不解释语法 —— 认不出来的内容（含脚本末尾没写完的那一段）会原样送给数据库，
   所以你会看到数据库的错误（`syntax error at or near ...` 等）；按这条错误改语句即可。
@@ -907,7 +847,7 @@ dbcli --execute orders.sql --ref orders.sql.ref   # 以后：自动比对
 * **`Unknown command [_XXX]. Run _HELP for the command list.`**：这条 `_` 命令写错了或不存在
   （检查拼写，包括开头的 `_`）。它不会被当作 SQL 送进数据库。
 * **`Incomplete command [_XXX]: the command is not finished yet.`**：这条 `_` 命令没写完
-  （例如 `_echo` 缺收尾的 `echo off`、只有 `_use`）。交互式里补齐收尾即可（提示符是 `   > `），
+  （例如 `_echo` 缺收尾的 `echo off`、只有 `_sleep`）。交互式里补齐收尾即可（提示符是 `   > `），
   脚本里把它写完整。
 * **输出里出现 `Assert fail. SyntaxError =>[…]`**：括号里就是原因（取值器拼错、下标越界、正则非法、比较符不认识）。
 * **中文乱码**：确认文件是 UTF-8（本客户端只支持 UTF-8）。

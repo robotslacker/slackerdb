@@ -380,7 +380,7 @@ class CliRealProcessTest {
     @DisplayName("真进程：--logon 合法但不可达时，非法的环境变量同样连读都不读（忽略 ≠ 校验）")
     void aValidCommandLineLogonIgnoresAnInvalidEnvironmentVariable() throws Exception {
         Result result = run("", Map.of(Cli.LOGON_ENV, "jdbc:slackerdb://127.0.0.1:2/ignored"),
-                "--logon", "main@127.0.0.1:1/db1", "--execute", "-");
+                "--logon", "127.0.0.1:1/db1", "--execute", "-");
 
         assertEquals(1, result.exitCode(), result.stderr());
         assertTrue(result.stderr().contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),

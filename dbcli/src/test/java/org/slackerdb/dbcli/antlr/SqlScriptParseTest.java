@@ -86,6 +86,7 @@ class SqlScriptParseTest {
         assertFalse(ScriptParseProbe.parseOnce("_MONITOR MANAGER ON\n").ok(), "_MONITOR 已从语法删除，应当解析失败");
         // API 命名空间：整个 APILexer/APIParser 已删除
         assertFalse(ScriptParseProbe.parseOnce("_USE API\n").ok(), "_USE API 已删除，应当解析失败");
+        assertFalse(ScriptParseProbe.parseOnce("_use sql\n").ok(), "_USE 已整体删除（只剩 SQL 命名空间），应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_LOAD SCRIPT foo.py;\n").ok(), "_LOAD SCRIPT 已删除，应当解析失败");
         // 加载 JDBC 驱动：整个语句已删除（驱动由项目自带，没有可加载的驱动）
         assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),

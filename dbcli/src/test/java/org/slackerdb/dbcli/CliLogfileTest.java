@@ -69,8 +69,8 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("--logfile：内容与 stdout 逐字节相同（数据 + 状态行），stdout 本身不变")
-    void logFileIsTheSameContentAsStdout() throws Exception {
+    @DisplayName("--logfile：内容 = 被执行语句的原文（默认 ECHO ON）+ stdout（数据 + 状态行）")
+    void logFileIsStdoutPlusTheEchoedStatements() throws Exception {
         Path script = script("data.sql", "_echo t\nhello\necho off\n_assert 1 = 2, bad\n");
         Path log = tempDir.resolve("run.out");
 
@@ -81,9 +81,11 @@ class CliLogfileTest {
         assertEquals(plain.err, logged.err, "错误仍只走 stderr");
         assertEquals(plain.exitCode, logged.exitCode);
         assertEquals(1, logged.exitCode, "脚本里有失败断言");
-        // 日志 = 这次运行的数据输出（数据行 + 状态行），不含 stderr 的错误文本
-        assertEquals(logged.out, Files.readString(log, StandardCharsets.UTF_8),
-                "--logfile 的内容必须与 stdout 逐字节相同");
+        // 日志 = 被执行的语句原文（ECHO ON，`_echo` 文本块除外）+ 这次运行的数据输出
+        assertEquals("hello\n_assert 1 = 2, bad\nAssert [bad] fail.\n",
+                Files.readString(log, StandardCharsets.UTF_8),
+                "--logfile = 回显的语句（在它自己的输出之前）+ stdout");
+        assertEquals("hello\nAssert [bad] fail.\n", logged.out, "stdout 里没有回显");
         assertTrue(Files.readString(log).contains("hello"), Files.readString(log));
         // 断言失败的状态行本身是 stdout 契约的一部分，因此也在数据输出里（错误另有一份走 stderr）
         assertTrue(Files.readString(log).contains("Assert [bad] fail."), Files.readString(log));
@@ -149,7 +151,7 @@ class CliLogfileTest {
 
         Result result = run(new ScriptedLineSource(List.of("_echo t", "from-console", "echo off",
                         "_assert 1 = 1;")),
-                "--nologo", "--logfile", log.toString());
+                "--logfile", log.toString());
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
         assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8),
@@ -159,7 +161,7 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("脚本失败（退出 1）时 --logfile 照旧写全这次运行的数据输出")
+    @DisplayName("脚本失败（退出 1）时 --logfile 照旧写全=回显语句 + 数据输出")
     void logFileIsWrittenEvenWhenTheScriptFails() throws Exception {
         Path script = script("fail.sql", "_echo t\nbefore-failure\necho off\n_assert 1 = 2, bad\n");
         Path log = tempDir.resolve("failed.out");
@@ -167,22 +169,29 @@ class CliLogfileTest {
         Result result = run("--execute", script.toString(), "--logfile", log.toString());
 
         assertEquals(1, result.exitCode);
-        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8),
-                "失败也要把数据输出写全（它就是这次运行的输出）");
+        assertEquals("before-failure\n_assert 1 = 2, bad\nAssert [bad] fail.\n",
+                Files.readString(log, StandardCharsets.UTF_8),
+                "失败也要把回显与数据输出写全（它就是这次运行的日志）");
+        assertEquals("before-failure\nAssert [bad] fail.\n", result.out, "stdout 里没有回显");
         assertTrue(Files.readString(log).contains("before-failure"), Files.readString(log));
     }
 
     @Test
-    @DisplayName("--logfile 的相对路径按**脚本所在目录**解析（与脚本里的相对路径同一条规则）")
-    void relativeLogFileIsResolvedAgainstTheWorkingDirectory() throws Exception {
+    @DisplayName("--logfile 的相对路径按**进程当前目录**解析（脚本里的路径才跟脚本所在目录）")
+    void relativeLogFileIsResolvedAgainstTheProcessDirectory() throws Exception {
         Path script = script("relative.sql", "_echo t\nrelative-log\necho off\n");
+        Path processDir = Path.of("").toAbsolutePath();
+        Path written = processDir.resolve("dbcli-relative-log-test.out");
 
-        // 工作目录 = 脚本所在目录；--logfile 写相对名就落在那里
-        Result result = run("--execute", script.toString(), "--logfile", "relative.out");
+        try {
+            Result result = run("--execute", script.toString(), "--logfile", written.getFileName().toString());
 
-        assertEquals(0, result.exitCode, "stderr: " + result.err);
-        Path written = tempDir.resolve("relative.out");
-        assertEquals(result.out, Files.readString(written, StandardCharsets.UTF_8));
+            assertEquals(0, result.exitCode, "stderr: " + result.err);
+            assertTrue(Files.exists(written), "相对 --logfile 应落在进程当前目录: " + written);
+            assertEquals(result.out, Files.readString(written, StandardCharsets.UTF_8));
+        } finally {
+            Files.deleteIfExists(written);
+        }
     }
 
     @Test

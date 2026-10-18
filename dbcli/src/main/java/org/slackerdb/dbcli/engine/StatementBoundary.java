@@ -37,7 +37,7 @@ public final class StatementBoundary {
         /** 最后一个非空行是 {@code echo off}。 */
         ECHO_OFF,
         /**
-         * 待处理语句是**单行 {@code _} 命令**（{@code _use sql}、{@code _sleep 0}…）。
+         * 待处理语句是**单行 {@code _} 命令**（{@code _help}、{@code _sleep 0}…）。
          *
          * <p>{@code _} 命令在词法上按行收尾（各命令模式吃到行尾/EOF），因此单行命令**不需要 {@code ;}**。
          * 这也是"语句只在 {@code ;}//{@code echo off} 收尾"之外必须补的第四种边界。</p>

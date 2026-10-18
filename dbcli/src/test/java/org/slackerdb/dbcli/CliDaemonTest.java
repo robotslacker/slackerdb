@@ -184,15 +184,35 @@ class CliDaemonTest {
     // ---------------------------------------------------------------- 参数校验
 
     @Test
-    @DisplayName("--daemon 没给 --pidfile：报『Missing --pidfile for the daemon.』并退出 2")
-    void daemonRequiresPidFile() throws Exception {
+    @DisplayName("--daemon 可以不给 --pidfile：开发模式下照旧前台跑，不报缺参数")
+    void daemonWithoutPidFileIsAllowed() throws Exception {
         Path script = script("ok.sql", "_echo t\nok\necho off\n");
 
         Result result = run(null, "--execute", script.toString(), "--daemon", "true");
 
-        assertEquals(2, result.exitCode);
-        assertEquals("Missing --pidfile for the daemon.", result.errText());
-        assertEquals("", result.out);
+        assertEquals(0, result.exitCode, result.err);
+        assertTrue(result.out.contains("ok"), result.out);
+        assertFalse(result.err.contains("Missing --pidfile"), result.err);
+    }
+
+    @Test
+    @DisplayName("--daemon 不给 --pidfile（真 jar）：后台照跑，父进程只报『已在后台启动』，不额外提 pid")
+    void backgroundWithoutPidFileStartsQuietly() throws Exception {
+        Path jar = daemonJar();
+        Path script = writeTo(OUTPUT_DIR, "nopid-bg.sql", "_echo t\nbg-nopid\necho off\n");
+        Path logFile = OUTPUT_DIR.resolve("nopid-bg.out");
+
+        Process parent = spawn(List.of(javaExecutable(), "-jar", jar.toString(),
+                "--execute", script.toString(), "--daemon", "true",
+                "--logfile", logFile.toString()));
+
+        assertTrue(parent.waitFor(30, TimeUnit.SECONDS), outputSummary());
+        assertEquals(0, parent.exitValue(), outputSummary());
+        assertTrue(childOut().contains("Daemon started in background"), outputSummary());
+        assertFalse(childOut().contains("--pidfile"), "不给 pidfile 时不该再额外解释 pid: " + outputSummary());
+
+        String logged = awaitFileText(logFile, "bg-nopid", 30_000L);
+        assertTrue(logged.contains("bg-nopid"), "--logfile 应当由后台副本写出: " + outputSummary());
     }
 
     @Test
@@ -364,7 +384,7 @@ class CliDaemonTest {
             }
         };
 
-        Result result = execute(probe, null, "--nologo", "--pidfile", pidFile.toString());
+        Result result = execute(probe, null, "--pidfile", pidFile.toString());
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
         assertEquals(String.valueOf(ProcessHandle.current().pid()), pidSeenWhileRunning.toString(),

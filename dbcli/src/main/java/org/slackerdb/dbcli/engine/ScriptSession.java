@@ -98,8 +98,8 @@ public final class ScriptSession implements AutoCloseable {
     /**
      * 只把一行放进缓冲、**不**尝试执行。
      *
-     * <p>批处理的 {@link #feedLine} 与控制台的续行（行尾 {@code \}）都走这里：
-     * 续行时若还按"写完了"去推进，{@code _assert 1 =} 这种半截断言会被当成完整语句执行掉。</p>
+     * <p>批处理的 {@link #feedLine} 与控制台的每一行输入都走这里（控制台随后自己决定要不要推进，
+     * 见 {@link #feedConsoleLine}）：先只累积，{@code _assert 1 =} 这种半截语句才不会被当成完整语句执行掉。</p>
      */
     private void accumulate(String line) {
         // 行号在**任何**早退之前推进：被跳过的注释行/空行仍然是文件里的一行，
@@ -200,11 +200,11 @@ public final class ScriptSession implements AutoCloseable {
      *   <li>已确认当前语句是"等行首 {@code /}"的块 → 只有 {@code /} 那一行才解析；</li>
      *   <li>否则按"顶层 {@code ;} 前缀"逐个试，跳过**已知没写完**的前缀（{@link #knownIncompleteUpTo}）；</li>
      *   <li>都不接受时：{@code /} 与 {@code echo off} 把整段交给分析器；{@code ;} 结尾不再重复试
-     *       （最后那个候选就是整段）；控制台的回车（{@code terminateRemainder}）把整段补一个
+     *       （最后那个候选就是整段）；输入结束（{@code terminateRemainder}）把整段补一个
      *       虚拟 {@code ;} 再试一次。</li>
      * </ol>
      *
-     * @param terminateRemainder 控制台"回车即执行"：缓冲尾部按"已补 {@code ;}"处理
+     * @param terminateRemainder 输入结束（脚本/会话读到结尾）：缓冲尾部按"已补 {@code ;}"处理
      */
     private void processBuffer(boolean terminateRemainder) {
         while (buffer.length() > 0) {
@@ -251,7 +251,7 @@ public final class ScriptSession implements AutoCloseable {
             // 没有任何前缀是完整语句
             boolean finished;
             if (virtualTerminator) {
-                // 控制台回车：把这段当作"已补 ';'"的一条语句
+                // 输入结束：把这段当作"已补 ';'"的一条语句
                 finished = runner.executeStatement(raw + ";");
             } else if (kind == StatementBoundary.Kind.SEMICOLON) {
                 // 最后那个顶层 ';' 就是候选里的最后一个前缀，刚刚已经试过，不再重复解析
@@ -300,69 +300,43 @@ public final class ScriptSession implements AutoCloseable {
     }
 
     /**
-     * 控制台的单行入口：**回车即执行**（{@code ;} 仍然有效）。
+     * 控制台的一次输入：**与批处理同一条收尾规则**。
      *
-     * <p>三条规则：</p>
+     * <p>控制台没有自己的输入语法（以前有过"回车即执行 + 行尾 {@code \} 续行"，那套规则让"敲回车"
+     * 与"语句写完"变成两件事，粘贴和手敲的多行语句都会走样）。现在一条语句只在下面两种位置收尾：</p>
      * <ol>
-     *   <li>行尾 {@code \} = 续行（把它去掉、继续累积），用于手写多行语句；</li>
-     *   <li>以 {@code ;} 收尾 = 按既有语义执行（粘贴一段带 {@code ;} 的脚本因此仍然正确）；</li>
-     *   <li>其余情况 = 回车即执行：能补成完整语句就执行，补不成（块/未闭合引号）就继续累积。</li>
+     *   <li><b>{@code ;}</b>：且它必须在**顶层**——字符串（{@code 'a;b'}）、注释、{@code {% %}} 里的
+     *       {@code ;} 不算（判据是 {@link StatementBoundary}，与批处理同一份词法状态机）；</li>
+     *   <li><b>顶格的 {@code /}</b>：单独一行、行首就是 {@code /}（行尾空白无所谓，**缩进的 {@code /} 不算**；
+     *       {@code create procedure …}、{@code declare …} 这类块用它收尾）。</li>
      * </ol>
+     *
+     * <p>除此之外**回车不执行**：语句没写完就继续给续行提示 {@code "   > "}，等下一行——
+     * 这与批处理"读到下一行"是同一件事。于是粘贴一段带 {@code ;} 的脚本照旧逐条执行，
+     * 粘贴一段不带 {@code ;} 的多行查询则老老实实等着（不再"尾部整体补一个虚拟 ; 执行掉"）。</p>
+     *
+     * <p><b>例外：{@code _} 命令按行收尾</b>（{@code _help}、{@code _exit}、
+     * {@code _set …}、{@code _assert …} 这些不是 SQL 语句，词法上就是一行一条，
+     * 见 {@link StatementBoundary.Kind#COMMAND}）：它们回车即执行，不需要 {@code ;}。
+     * 这与批处理完全一致（脚本里写 {@code _help} 也不需要分号）。</p>
      *
      * <p>单独一个 {@code ;} 不是语句：上一句已经执行后它只会让数据库报语法错误，因此直接忽略。</p>
+     *
+     * <p>一次取行可能带回多行（JLine 的 bracketed paste 就是这样）：按行拆开逐行喂，
+     * 结果与"手敲这几行"逐字节相同。</p>
      */
     public void feedConsoleLine(String line) {
-        if (context.exitRequested()) {
-            return;
-        }
         String text = line == null ? "" : line;
-        String stripped = text.strip();
-        if (buffer.length() == 0) {
-            if (stripped.isEmpty() || stripped.equals(";")
-                    || stripped.startsWith("--") || stripped.startsWith("#")) {
+        for (String physical : Utf8Text.splitLines(text)) {
+            if (context.exitRequested()) {
                 return;
             }
+            if (buffer.length() == 0 && ";".equals(physical.strip())) {
+                continue;
+            }
+            accumulate(physical);
+            processBuffer();
         }
-        boolean continuation = stripped.endsWith("\\");
-        String fed = continuation ? text.substring(0, text.lastIndexOf('\\')) : text;
-        if (continuation) {
-            // 续行：只累积，绝不触发执行（`_assert 1 =` 这种半截语句不能被当成完整断言）
-            accumulate(fed);
-            return;
-        }
-        accumulate(fed);
-        // 回车即执行：先按真实收尾位置切（`;`/`/`/`echo off`），剩下的尾巴按"补了一个 `;`"再试
-        processBuffer(true);
-    }
-
-    /**
-     * 控制台的一次**粘贴**：整段当作"一个输入单元"处理。
-     *
-     * <p>为什么需要单独一条路径：控制台是"回车即执行"，若把粘贴的内容逐行喂进去，
-     * 一段多行 SQL 会被切成 N 条语句逐条执行（第一条就是错的）。粘贴的语义应该是
-     * "这是我要执行的一整段文本"：</p>
-     * <ol>
-     *   <li>除最后一行外，全部按"续行"累积（行尾 {@code \} 同样去掉），不触发执行；</li>
-     *   <li>最后一行按回车语义收尾：段内的 {@code ;} 照常切分语句，剩下没有 {@code ;} 的部分
-     *       整体补一个虚拟 {@code ;} 作为一条语句执行；</li>
-     *   <li>整段仍不完整（块没写完、引号没闭合）时留在缓冲里，控制台给续行提示，等下一行输入。</li>
-     * </ol>
-     */
-    public void feedPaste(String text) {
-        if (text == null || text.isEmpty()) {
-            return;
-        }
-        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-        String[] lines = normalized.split("\n", -1);
-        for (int index = 0; index < lines.length - 1; index++) {
-            String line = lines[index];
-            String stripped = line.strip();
-            String fed = stripped.endsWith("\\")
-                    ? line.substring(0, line.lastIndexOf('\\'))
-                    : line;
-            accumulate(fed);
-        }
-        feedConsoleLine(lines[lines.length - 1]);
     }
 
     private static int newlinesIn(CharSequence text, int end) {
