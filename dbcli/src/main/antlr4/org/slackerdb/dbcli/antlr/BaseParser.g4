@@ -1,9 +1,8 @@
 parser grammar BaseParser;
 
-options {
-    tokenVocab = BaseLexer;
-    caseInsensitive = false;
-}
+// 这里**不要**写 options 块：BaseParser 是被 SQLParser 导入的（import），
+// ANTLR 会忽略被导入语法里的 options 并报 warning(109) "options ignored in imported grammar"。
+// tokenVocab / caseInsensitive 由真正被生成的 SQLParser.g4（tokenVocab = SQLLexer）负责。
 
 prog: baseCommand EOF;
 

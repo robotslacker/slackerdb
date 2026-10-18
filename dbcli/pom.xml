@@ -16,8 +16,6 @@
     <description>SlackerDB 命令行客户端：交互式控制台 + 批处理脚本执行器</description>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- 独立可执行 jar 的名字：jlib/slackerdb-dbcli-<ver>-standalone.jar -->
         <dbcli.standalone.classifier>standalone</dbcli.standalone.classifier>
