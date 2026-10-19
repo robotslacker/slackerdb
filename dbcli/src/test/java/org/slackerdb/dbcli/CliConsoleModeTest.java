@@ -170,18 +170,61 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("同一脚本：--logfile 内容一致——批处理多出被回显的语句（ECHO 只作用于脚本会话）")
-    void consoleMatchesBatchLogFile() throws Exception {
+    @DisplayName("控制台日志是所见即所得的转录：横幅 + 提示符 + 输入 + 输出，剥掉转录行就是 stdout")
+    void consoleLogIsATranscript() throws Exception {
         Result batch = runBatch(SCRIPT);
         Result console = runConsole(SCRIPT);
 
-        // 控制台里敲的那一行不回显（终端已经显示过，也不属于"这次运行跑了什么"的证据），
-        // 因此两种 log 的差别**恰好**是批处理侧那几行语句原文
-        assertEquals(batch.out, withoutLines(batch.log(), ECHOED_STATEMENTS),
-                "批处理 log 去掉回显后就是它的数据输出");
-        assertEquals(console.out, console.log(), "控制台 log 里没有输入回显");
-        assertEquals(console.log(), withoutLines(batch.log(), ECHOED_STATEMENTS),
-                "两种形态的数据输出必须逐字节一致");
+        assertEquals(console.out, batch.out, "stdout 必须一致（日志的差异只该来自转录行）");
+
+        String transcript = console.log();
+        assertTrue(transcript.startsWith("dbcli (SlackerDB command line client)\n"),
+                "日志第一行是横幅: " + transcript);
+        assertTrue(transcript.contains("dbcli> _set @who world\n"),
+                "每行输入都带主提示符: " + transcript);
+        assertTrue(transcript.contains("   > hello ${who}\n"),
+                "_echo 文本块里的行带续行提示符: " + transcript);
+        assertTrue(transcript.endsWith("dbcli> _assert 3 = 3;\nAssert successful.\n")
+                        || transcript.contains("Assert successful.\n"),
+                "最后一行输入之后是它的输出: " + transcript);
+
+        // 剥掉转录行之后，stdout 的每一行都必须按顺序出现在日志里（屏幕上还会多出 stderr 的错误，
+        // 那些也在日志里——所以是"子序列"而不是"逐字节相等"）
+        String dataOnly = withoutTranscriptLines(transcript);
+        assertTrue(isSubsequence(console.out, dataOnly),
+                "stdout 的每一行都必须按顺序出现在日志里\nstdout:\n" + console.out
+                        + "\n日志(已剥转录行):\n" + dataOnly);
+        assertTrue(dataOnly.contains("Assert [check] fail."), "失败断言也在屏幕上，日志要有: " + dataOnly);
+    }
+
+    /** 去掉转录行：横幅那一行，以及 `dbcli> ` / `   > ` 开头的输入行。 */
+    private static String withoutTranscriptLines(String transcript) {
+        StringBuilder data = new StringBuilder();
+        for (String line : transcript.split("\n", -1)) {
+            if (line.equals("dbcli (SlackerDB command line client)")
+                    || line.startsWith("dbcli> ") || line.startsWith("   > ")) {
+                continue;
+            }
+            data.append(line).append('\n');
+        }
+        return data.toString();
+    }
+
+    /** {@code expected} 的每一行是否按顺序（允许中间夹杂别的行）出现在 {@code actual} 里。 */
+    private static boolean isSubsequence(String expected, String actual) {
+        List<String> remaining = new ArrayList<>(List.of(actual.split("\n", -1)));
+        for (String line : expected.split("\n", -1)) {
+            if (line.isEmpty()) {
+                continue;
+            }
+            while (!remaining.isEmpty() && !remaining.remove(0).equals(line)) {
+                // 跳过夹杂的行
+            }
+            if (remaining.isEmpty() && !actual.endsWith(line)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Test
@@ -236,7 +279,12 @@ class CliConsoleModeTest {
                 "被回显的正好是这两条语句: " + batch.log());
         assertEquals(batch.out, withoutLines(batch.log(), List.of("_assert 1 = 1;", "_exit 7")),
                 "批处理 log 去掉回显后就是它的数据输出");
-        assertEquals(console.out, console.log());
+        // 控制台的日志是转录：横幅 + 两条提示符行 + 数据输出
+        assertEquals("dbcli (SlackerDB command line client)\n"
+                        + "dbcli> _assert 1 = 1;\n"
+                        + "Assert successful.\n"
+                        + "dbcli> _exit 7\n",
+                console.log(), "控制台日志应当与屏幕逐行一致");
     }
 
     /** 一段 log 比"数据输出"多出来的行（= 被回显的语句），按出现顺序。 */

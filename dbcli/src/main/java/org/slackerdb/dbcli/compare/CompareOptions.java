@@ -2,7 +2,6 @@ package org.slackerdb.dbcli.compare;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -26,10 +25,8 @@ import java.util.Map;
  * </ul>
  *
  * <h2>字符集</h2>
- * **dbcli 只支持 UTF-8**：不支持 GBK 等非 UTF-8 字符集。{@code _COMPARE SET WORK|REFERENCE
- * ENCODING <x>} 仍然能被解析（IR 里有 {@code workEncoding}/{@code refEncoding} 键），但请求非 UTF-8 时
- * 会被记录下来（{@link #unsupportedEncodingRequested()}），由调用方给出明确错误，
- * 而不是"悄悄按 UTF-8 读成乱码还报成功"。
+ * **固定 UTF-8，没有选项**：{@code _COMPARE} 读写文件一律按 UTF-8，不提供 {@code SET WORK|REFERENCE
+ * ENCODING}（有别的编码需求就是"这个工具不支持"，而不是"可以设成别的再读成乱码"）。
  */
 public final class CompareOptions {
 
@@ -43,7 +40,6 @@ public final class CompareOptions {
     private boolean ignoreBlank;
     private boolean ignoreHeadTailBlank = true;
     private List<String> output = new ArrayList<>(List.of(OUTPUT_CONSOLE));
-    private String unsupportedEncodingRequested;
 
     public boolean caseSensitive() {
         return caseSensitive;
@@ -89,11 +85,6 @@ public final class CompareOptions {
         this.output = new ArrayList<>(values);
     }
 
-    /** 请求过但不受支持的非 UTF-8 编码（null 表示没请求过）。 */
-    public String unsupportedEncodingRequested() {
-        return unsupportedEncodingRequested;
-    }
-
     /** {@code _COMPARE RESET}：回到默认值。 */
     public void reset() {
         this.caseSensitive = false;
@@ -101,7 +92,6 @@ public final class CompareOptions {
         this.ignoreBlank = false;
         this.ignoreHeadTailBlank = true;
         this.output = new ArrayList<>(List.of(OUTPUT_CONSOLE));
-        this.unsupportedEncodingRequested = null;
     }
 
     /** 按 IR 的键逐个套用（{@code _COMPARE SET ...} 的产出）；键名与字段语义一致，**不做取反**。 */
@@ -121,12 +111,6 @@ public final class CompareOptions {
             // IR trim=true ⇒ 剥离首尾空白后比较（SET TRIM）；false ⇒ 不剥离（SET NOTRIM）
             this.ignoreHeadTailBlank = Boolean.parseBoolean(String.valueOf(value));
         }
-        if ((value = ir.get("workEncoding")) != null) {
-            recordEncoding(String.valueOf(value));
-        }
-        if ((value = ir.get("refEncoding")) != null) {
-            recordEncoding(String.valueOf(value));
-        }
         if ((value = ir.get("output")) != null) {
             List<String> values = new ArrayList<>();
             if (value instanceof List<?> list) {
@@ -140,14 +124,6 @@ public final class CompareOptions {
         }
     }
 
-    /** 只接受 UTF-8（大小写与 {@code UTF8} 简写都算），其余记为"不支持的请求"。 */
-    private void recordEncoding(String encoding) {
-        String normalized = encoding.strip().toUpperCase(Locale.ROOT).replace("-", "");
-        if (!"UTF8".equals(normalized)) {
-            this.unsupportedEncodingRequested = encoding;
-        }
-    }
-
     /** 深拷贝一份（{@code _COMPARE} 每次执行都基于当时的选项快照）。 */
     public CompareOptions copy() {
         CompareOptions copy = new CompareOptions();
@@ -156,7 +132,6 @@ public final class CompareOptions {
         copy.ignoreBlank = this.ignoreBlank;
         copy.ignoreHeadTailBlank = this.ignoreHeadTailBlank;
         copy.output = new ArrayList<>(this.output);
-        copy.unsupportedEncodingRequested = this.unsupportedEncodingRequested;
         return copy;
     }
 }

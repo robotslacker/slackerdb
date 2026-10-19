@@ -78,11 +78,15 @@ public final class ScriptOutput implements AutoCloseable {
     /**
      * {@code _SET ECHO}：是否把每条 SQL/命令的**原文**写进 {@code --logfile}（默认 on）。
      *
-     * <p>SQL*Plus 的 ECHO 口径：只有**脚本会话**（{@code --execute}/{@code _START}/作业脚本）
-     * 会回显，控制台里敲的那一行不回显（终端已经显示过，而且它不属于"这次运行跑了什么"的证据）。
-     * 回显只进日志，不改变 stdout——控制台与 {@code --execute} 的 stdout 因此仍然逐字节一致。</p>
+     * <p>两种会话各用各的形态：**脚本会话**（{@code --execute}/{@code _START}/作业脚本）写语句原文，
+     * 因为脚本本身没有"屏幕"；**交互式控制台**写的是转录（提示符 + 敲进去的行，见
+     * {@link #setTranscript}），这样日志才和屏幕上看到的一致。两者都只进日志，不改变 stdout——
+     * 控制台与 {@code --execute} 的 stdout 因此仍然逐字节一致。{@code OFF} 之后日志里只剩输出。</p>
      */
     private boolean echo = true;
+
+    /** 控制台转录模式（见 {@link #setTranscript}）：错误/诊断/提示符行也要进日志。 */
+    private boolean transcript;
 
     /**
      * {@code _SET FEEDBACK}：**状态行（摘要）与错误消息**是否打印（默认 on）。
@@ -157,12 +161,45 @@ public final class ScriptOutput implements AutoCloseable {
      *
      * <p>目前用于 {@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间；与
      * {@link #printError} 的区别只是语义（这不是错误），两者都写同一个流。</p>
+     *
+     * <p>控制台转录模式（{@link #setTranscript}）下同时进日志：那时日志就是"屏幕上出现过什么"，
+     * 少一行就不忠实。</p>
      */
     public void printDiagnostic(String line) {
         if (line == null || silent) {
             return;
         }
         writeLine(err, line);
+        if (transcript) {
+            synchronized (writeLock) {
+                writeTeeQuietly(line);
+            }
+        }
+    }
+
+    /**
+     * 控制台转录模式：日志（{@code --logfile} / {@code --ref} 的 log）记的是**屏幕上出现过的东西**——
+     * 横幅、提示符、敲进去的行、结果、错误、诊断，按发生顺序逐行写。
+     *
+     * <p>只有交互式控制台会打开它（{@code --execute} 保持"回显语句 + 数据输出"的老口径：
+     * 批处理本来就没有提示符可言）。转录行与其它输出一样只进日志：终端已经显示过，
+     * 不再重复；{@code --silent} 与 {@code _SET ECHO OFF} 都能把它关掉。</p>
+     */
+    public void setTranscript(boolean transcript) {
+        this.transcript = transcript;
+    }
+
+    /**
+     * 转录行：横幅 / {@code 提示符 + 敲进去的那一行}。只写日志（{@code --logfile}/{@code --ref}），
+     * 不写 stdout、不进 {@code _SPOOL}——终端上这些字节已经出现过，重复打印会污染数据通道。
+     */
+    public void printTranscript(String line) {
+        if (line == null || line.isEmpty() || silent || !echo || !transcript) {
+            return;
+        }
+        synchronized (writeLock) {
+            writeTee(line);
+        }
     }
 
     /** 是否处于 {@code --silent}（终端上什么都不打印，只有退出码）。 */
@@ -270,6 +307,12 @@ public final class ScriptOutput implements AutoCloseable {
             return;
         }
         writeLine(err, message);
+        if (transcript) {
+            // 转录模式：错误在屏幕上也出现过，日志里要有它（仍然不进 spool：那是数据通道）
+            synchronized (writeLock) {
+                writeTeeQuietly(message);
+            }
+        }
     }
 
     /**
@@ -440,6 +483,28 @@ public final class ScriptOutput implements AutoCloseable {
         } catch (IOException teeFailed) {
             printError("ERROR: cannot write the output file [" + teeFile + "]: "
                     + teeFailed.getMessage());
+            stopTee();
+        }
+    }
+
+    /**
+     * 写 tee，但**不回报**失败（用于"错误/诊断/转录"这几条路径）。
+     *
+     * <p>为什么需要它：{@link #writeTee} 失败时会调 {@link #printError}，而错误与转录也要写 tee——
+     * 直接复用会变成无限递归。这里的取舍是"日志写不进去就停掉 tee，不再多说一句"，
+     * 与 {@link #writeTee} 的取舍一致（旁路文件失败不改变脚本结果）。</p>
+     */
+    private void writeTeeQuietly(String line) {
+        if (teeWriters.isEmpty()) {
+            return;
+        }
+        try {
+            for (Writer writer : teeWriters) {
+                writer.write(line);
+                writer.write('\n');
+                writer.flush();
+            }
+        } catch (IOException ignored) {
             stopTee();
         }
     }

@@ -438,10 +438,13 @@ public final class ScriptRunner {
      * {@code _connect} 与 {@code _ssh} 同样回显（连到哪台机器、用什么参数，必须能在日志里看到；
      * 这里不考虑口令泄漏——想藏就别写进脚本）。</p>
      *
-     * <p>只在**脚本会话**里回显（{@code --execute}/{@code --profile}/{@code _START}/作业脚本）；
-     * 控制台里敲的那一行终端已经显示过，再回显只是重复——SQL*Plus 的 ECHO 也只作用于脚本。</p>
+     * <p><b>只管脚本会话</b>（{@code --execute}/{@code --profile}/{@code _START}/作业脚本）：它们没有
+     * "屏幕"，所以日志里补上语句原文。**控制台**不用这条路径——它的日志是
+     * {@link org.slackerdb.dbcli.engine.ScriptOutput#printTranscript 转录}（横幅 + 提示符 + 敲进去的行 +
+     * 输出 + 错误），比"只补语句原文"更忠实；两条路径都只写日志、不改 stdout。</p>
      *
-     * <p>唯一的例外是 {@code _ECHO} 文本块：它的正文本身就是数据，回显等于把同一批数据打两遍。</p>
+     * <p>例外是 {@code _ECHO} 文本块：它的正文本身就是数据，回显等于把同一批数据打两遍；
+     * 以及 {@code _SET ECHO OFF} 自己（见 {@link #turnsEchoOff}）。</p>
      */
     private void echoInput(String raw) {
         if (raw == null || raw.isBlank() || !context.isScriptSession()) {
@@ -1208,11 +1211,11 @@ public final class ScriptRunner {
                 "_SET                         print the option table",
                 "_SET @name <value>           set a script variable (${name})",
                 "_SET ECHO ON|OFF             write the executed statements to the log file (default ON;",
-                "                             script sessions only)",
+                "                             scripts and console alike)",
                 "_SET FEEDBACK ON|OFF         print summaries and errors, e.g. 'N rows selected.'",
                 "                             (default ON; the exit code still reflects them)",
-                "_SET TERMOUT ON|OFF          display result sets (default ON; the log file and _SPOOL",
-                "                             still receive them when OFF)",
+                "_SET TERMOUT ON|OFF          display result sets (default ON; OFF drops them everywhere,",
+                "                             the log file and _SPOOL included)",
                 "_SET TIMING ON|OFF           per-statement elapsed time on stderr",
                 "                             ('3 minutes 25 seconds 222 ms elapsed.'; default OFF)",
                 "_SET TIME ON|OFF             current system time after each statement on stderr",

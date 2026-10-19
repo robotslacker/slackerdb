@@ -257,6 +257,12 @@
                 </executions>
             </plugin>
 
+            <!--
+              源码 jar（slackerdb-dbcli-<ver>-sources.jar）。
+
+              公共口径在父 POM 的 pluginManagement 里（只装 .java、不装资源、排除 .interp/.tokens），
+              各模块只声明 execution —— pluginManagement 只给版本、不绑定执行，所以每个模块要写这一小段。
+            -->
             <!-- 独立可执行 jar -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -283,6 +289,26 @@
                         <goals>
                             <goal>single</goal>
                         </goals>
+                    </execution>
+                    <!--
+                      源码包：口径见 build/sources-assembly.xml —— 与 git 里提交的 src/main 树一致，
+                      不含 target/ 下的任何构建产物。
+                    -->
+                    <execution>
+                        <id>sources-jar</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>single</goal>
+                        </goals>
+                        <configuration>
+                            <!--
+                              assembly 没有 classifier 参数：附件名 = <artifactId>-<version>-<descriptor/id>.jar，
+                              这里 id 就是 sources。
+                            -->
+                            <descriptors>
+                                <descriptor>${project.basedir}/../build/sources-assembly.xml</descriptor>
+                            </descriptors>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>

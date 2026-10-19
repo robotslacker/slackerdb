@@ -158,7 +158,7 @@ class FileComparerTest {
     }
 
     @Test
-    @DisplayName("只支持 UTF-8 —— 非 UTF-8 字节报可读错误，非 UTF-8 选项被明确拒绝")
+    @DisplayName("只支持 UTF-8 —— 非 UTF-8 字节报可读错误（没有换编码的选项）")
     void utf8Only() throws IOException {
         Path reference = Files.createTempFile("cmp-ref", ".txt");
         Path target = Files.createTempFile("cmp-tgt", ".txt");
@@ -171,20 +171,6 @@ class FileComparerTest {
                     () -> FileComparer.compare(reference, target, defaults(), null));
             assertTrue(decodeError.getMessage().contains("only supports UTF-8"),
                     "解码失败要给可读错误，实际: " + decodeError.getMessage());
-
-            // 脚本里请求 GBK 编码 → 记录下来并在比对时明确拒绝
-            CompareOptions requested = defaults();
-            requested.applyIr(java.util.Map.of("refEncoding", "GBK"));
-            assertEquals("GBK", requested.unsupportedEncodingRequested());
-            IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
-                    () -> FileComparer.compare(reference, target, requested, null));
-            assertTrue(rejected.getMessage().contains("only supports UTF-8"),
-                    "非 UTF-8 编码请求要明确拒绝，实际: " + rejected.getMessage());
-
-            // UTF-8（含 utf8 简写）是允许的，不算"不支持的请求"
-            CompareOptions utf8 = defaults();
-            utf8.applyIr(java.util.Map.of("workEncoding", "UTF-8", "refEncoding", "utf8"));
-            assertNull(utf8.unsupportedEncodingRequested());
         } finally {
             Files.deleteIfExists(reference);
             Files.deleteIfExists(target);

@@ -124,8 +124,11 @@
             <directory>${project.basedir}/../plugin/target</directory>
             <outputDirectory>jlib</outputDirectory>
             <includes>
-                <include>slackerdb-plugin-*api.jar</include>
+                <include>slackerdb-plugin-*.jar</include>
             </includes>
+            <excludes>
+                <exclude>slackerdb-plugin-*sources.jar</exclude>
+            </excludes>
         </fileSet>
         <!--
             这里原先逐个收集各模块的 -sources.jar 放在 source/ 目录下。

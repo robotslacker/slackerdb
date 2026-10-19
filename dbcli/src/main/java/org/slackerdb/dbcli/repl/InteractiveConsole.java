@@ -72,6 +72,8 @@ public final class InteractiveConsole {
 
     /** 跑控制台直到 EOF / {@code _EXIT}，返回进程退出码。 */
     public int run() {
+        // 控制台的日志是"屏幕上出现过什么"的转录（横幅 + 提示符 + 输入 + 输出 + 错误）
+        context.output().setTranscript(true);
         printBanner();
         try (ScriptSession session = runner.openSession("<console>", null, List.of(), false)) {
             while (!context.exitRequested()) {
@@ -91,6 +93,8 @@ public final class InteractiveConsole {
                 if (line == null) {
                     break;
                 }
+                // 转录：把"提示符 + 这一行"原样记进日志（终端已经显示过，不再上屏）
+                context.output().printTranscript(prompt + line);
                 // 执行期 Ctrl-C：只在这一行（可能包含一条长语句）执行期间接管 SIGINT；
                 // 提示符处不碰它，仍然是 JLine 自己的"取消当前输入"。
                 // 执行期 Ctrl-C：只在这一行（可能包含一条长语句）执行期间接管 SIGINT；
@@ -134,6 +138,7 @@ public final class InteractiveConsole {
     private void printBanner() {
         banner.println(BuildInfo.name());
         banner.flush();
+        context.output().printTranscript(BuildInfo.name());
     }
 
     private static String messageOf(IOException failure) {

@@ -41,7 +41,8 @@ the client can create a log but never promotes it to a reference on its own.
 
 * not a multi-database client: no `--url` passthrough, no third-party driver loading, no connection profiles;
 * no metadata commands (`_desc` / `_tables` / `_columns`): query the catalog with SQL;
-* no completion or persistent history: the console stays small and predictable;
+* no completion: the console stays small and predictable (the **command history is persisted** across
+  sessions in `~/slackerdb/dbcli.history`, see section 3.7);
 * no expected-file DSL (`_expect` + CSV) and no JUnit/JSON report ecosystem: log/ref plus the exit code are
   the contract, with `.suc`/`.dif`/`.rpt` as small evidence files;
 * no GUI (that lives in the separate console project).
@@ -217,6 +218,12 @@ dbcli>
   connection any SQL comes back as `Not connected.`).
 * The banner is always printed (there is no flag to turn it off); it is one line with the client name.
 
+**Command history.** The console keeps its history **across sessions** in `~/slackerdb/dbcli.history`
+(a plain UTF-8 text file, one command per line): it is read at startup, so the up/down keys work for
+statements typed in earlier sessions, and written back when the console ends. The directory is created on
+first use. If it cannot be created or is not writable, history simply stays in memory for that session -
+the client prints no error and no warning (there is nothing for you to fix).
+
 == 4. Command line options
 
 |===
@@ -227,7 +234,7 @@ dbcli>
 | `--var NAME=VALUE` | define a script variable; repeatable. Used by `${name}`; an undefined name falls back to the same-named environment variable, and is left as written if that is missing too
 | `--profile <script>` | run this script before the main script / console; repeatable, in the given order. The recommended way to pre-set a batch of variables
 | `--silent` | **print nothing at all**: no data, status lines, errors or diagnostics on the terminal - only the process exit code is left. Files written by the run (`--logfile`, the `--reference` log, `_SPOOL`) are unaffected. Unlike stacking `_set echo/feedback/termout off`, which switches off whole *kinds* of content (input, summaries and errors, results - in the files too), `--silent` only silences the terminal (section 7.5)
-| `--logfile <file>` | write this run's output to this file: with `_set echo on` (the default) it first holds the text of the executed statements, then the same data output as stdout; in the console it records the current session (interactively typed input is not echoed). It is also the actual output file used by `--reference`
+| `--logfile <file>` | write this run's output to this file: in a script session it first holds the text of the executed statements and then the same data output as stdout; in the interactive console it is a **transcript of the screen** (the banner, `dbcli> ` prompts, the typed lines, results, errors). It is also the actual output file used by `--reference`
 | `--reference <file>`, `--ref <file>` | snapshot check: write this run's data output next to the script (`<script>.log`, override with `--logfile`) and compare it with `<file>` when the run ends. A missing reference file exits with 1; a mismatch exits with 1. Give `--ref` to enter this mode - without it the client is an ordinary client |
 | `--report-dir <dir>` | write the `--reference` products into this directory instead of next to the golden file (the directory is created); requires `--reference`
 | `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`; `--pidfile` is optional
@@ -412,7 +419,6 @@ index or an invalid regex is reported as a syntax error instead of being silentl
 _compare work.txt reference.txt MASK NOCASE
 _compare SET MASK CASE IGBLANK NOTRIM
 _compare SET OUTPUT CONSOLE DIFFFILE
-_compare SET WORK ENCODING UTF-8
 _compare SKIPLINE "temporary.*"
 _compare MASKLINE "<id>[0-9]+" => "<id>N"
 _compare NOSKIPLINE "temporary.*"
@@ -438,11 +444,10 @@ _compare RESET                   # back to the defaults, drop all rules
   a shortest edit script for small inputs; above 1 000 lines the common head/tail is trimmed first and, if
   memory runs out, a windowed resynchronization takes over (diff positions stay accurate, but the script is
   not guaranteed to be minimal). On the comparison line itself only the flags of the table above can be
-  given; output and encodings belong to `_compare SET`.
+  given; output belongs to `_compare SET`.
 * `SET OUTPUT` is one or more of `CONSOLE` (the difference table), `DIFFFILE` (write
   `<target without extension>.dif`) and `HTMLFILE` (write `<target without extension>.html`). A
   **successful** comparison writes neither file.
-* `SET WORK ENCODING <charset>` / `SET REFERENCE ENCODING <charset>` accept UTF-8 only.
 * Line rules take effect as soon as they are declared and are independent of the `MASK` option:
   `MASKLINE "<regex>" => "<replacement>"` rewrites every match (rules stack in declaration order,
   case-insensitive), `SKIPLINE "<regex>"` drops lines that match **as a whole** (case-insensitive),
@@ -486,9 +491,13 @@ The three "how do I print this" switches (`echo` / `feedback` follow SQL*Plus's 
   "what was run", which makes it a **reproducible, reviewable** record of the run. With `off` the log keeps
   only result output. It does **not** change stdout: stdout still carries data and status lines only, so
   console and `--execute` stay byte-identical.
-  * It applies to **script sessions only**: `--execute` / `--profile` / `_start` child scripts / job
-    scripts. A line typed in the console is not echoed (the terminal already showed it, and it is not
-    part of "what this run did").
+  * **Script sessions** (`--execute` / `--profile` / `_start` child scripts / job scripts) get the **text of
+    each executed statement**, written before that statement's own output - a script has no screen, so
+    without this the log would be missing its input.
+  * **The interactive console** gets a **transcript of what the screen showed** (WYSIWYG): the banner line,
+    the `dbcli> ` / `   > ` prompts, the lines typed, the results, the errors and the diagnostics, in the
+    order they happened - so `--logfile` reads back as that very session.
+  * Both write to the log only; the terminal does not repeat anything.
   * **`_connect` and `_ssh` are echoed like everything else**: the log has to show which host was reached
     with which parameters, otherwise the record cannot be reproduced (credential leakage is deliberately
     not a concern here - do not put secrets in a script if you do not want them in the log).
@@ -893,12 +902,17 @@ and error messages, `_set termout off` drops the result sets from the output ent
 diagnostics are all silenced), leaving only the exit code, while files (`--logfile`, spool) are still
 written in full.
 
-**How the log relates to stdout.** `--logfile` (and the `--ref` log) carries the **text of the executed
-statements** by default (`_set echo on`, section 7.5), each written before that statement's own output.
-So the log = echoed statements + the same data output as stdout; with `_set echo off` the two are equal.
-Echoing happens in **script sessions only**: lines typed in the console never enter a log; `_connect` and
-`_ssh` **are** echoed (the log has to show which host was reached), and only `_echo` text blocks are not
-(their body is data).
+**How the log relates to stdout.** There are two shapes, depending on the session (`_set echo on`, section
+7.5; with `off` the log keeps results only):
+
+* **Script session** (`--execute`): the log = the **text of the executed statements** (each written before
+  its own output) + the same data output as stdout. `_connect` and `_ssh` **are** echoed (the log has to
+  show which host was reached), and only `_echo` text blocks are not (their body is data).
+* **Interactive console**: the log is a **transcript of the screen** - the banner line, the `dbcli> ` /
+  `   > ` prompts with the lines typed, the results, the errors and the diagnostics, in order. Printing
+  `--logfile` shows that session back.
+
+Either way stdout still carries data and status lines only - the transcript goes to the log alone.
 
 **Tables.** Result sets are rendered with a header row, a row number column (`##`) and explicit
 `<null>` for NULL values; numbers are right-aligned, text left-aligned, and CJK characters count as two

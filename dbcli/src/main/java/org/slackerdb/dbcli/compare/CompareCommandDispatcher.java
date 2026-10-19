@@ -39,12 +39,10 @@ import java.util.Set;
  *   Missed line number. Bad compare result. [&lt;row&gt;]
  * </pre>
  *
- * <h2>三处设计取舍（判定标准是语义正确 + 可解释）</h2>
+ * <h2>两处设计取舍（判定标准是语义正确 + 可解释）</h2>
  * <ol>
  *   <li><b>output 用本次请求的快照</b>：同一行 {@code _COMPARE} 上临时指定的 OUTPUT 立即生效，
  *       不会被"读累计状态"的写法吞掉。</li>
- *   <li><b>非 UTF-8 编码请求明确报错</b>：{@code set} 与 {@code compare} 两处都给出可读错误，
- *       而不是"按 UTF-8 读成乱码还报成功"，也不是让解码异常冒到顶层。</li>
  *   <li><b>非法正则与未知 action 明确报错</b>：非法 mask/skip 正则、未知 action 都给可读错误，
  *       不静默判为"不匹配/无输出" —— 静默会让使用者完全看不到原因，无从定位。</li>
  * </ol>
@@ -57,13 +55,13 @@ import java.util.Set;
  */
 public final class CompareCommandDispatcher {
 
-    /** IR 里可能出现的选项键（7 个；其它键算"未知选项"）。 */
+    /** IR 里可能出现的选项键（5 个；其它键算"未知选项"）。字符集不在其中：只支持 UTF-8，没得选。 */
     private static final Set<String> OPTION_KEYS = Set.of(
-            "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
+            "output", "mask", "case", "igblank", "trim");
 
     /** {@code _COMPARE SET} 打印的行序（固定顺序）。 */
     private static final List<String> OPTION_PRINT_ORDER = List.of(
-            "output", "mask", "case", "igblank", "trim", "workEncoding", "refEncoding");
+            "output", "mask", "case", "igblank", "trim");
 
     /** 选项默认值（用于 {@code _COMPARE SET} 的 "Default value" 列）。 */
     private static final CompareOptions DEFAULTS = new CompareOptions();
@@ -72,23 +70,11 @@ public final class CompareCommandDispatcher {
     private final CompareOptions options = new CompareOptions();
     private final LineRules rules = new LineRules();
 
-    /**
-     * 当前请求的字符集（只支持 UTF-8）。
-     *
-     * <p>为什么由分派器持有而不是塞进 {@link CompareOptions}：{@code CompareOptions} 的
-     * {@code unsupportedEncodingRequested} 是"一旦请求过非 UTF-8 就记住"的粘性字段（内核里只有
-     * {@code reset()} 会清），照搬会让 {@code SET WORK ENCODING GBK; SET WORK ENCODING UTF-8;}
-     * 之后仍然永远报错。这里自己记"最后一次 SET 的值"，于是
-     * "改回 UTF-8"能真的恢复；内核的字段仍保留给直接调用内核的场景（{@code FileComparerTest} 锁的就是它）。</p>
-     */
-    private String workEncoding = "utf-8";
-    private String refEncoding = "utf-8";
-
     public CompareCommandDispatcher(Path workingDirectory) {
         this.workingDirectory = workingDirectory;
     }
 
-    /** 当前累积的选项（引擎/测试可读，例如日志）。**字符集不在这里**（只支持 UTF-8，见字段注释）。 */
+    /** 当前累积的选项（引擎/测试可读，例如日志）。 */
     public CompareOptions options() {
         return options;
     }
@@ -108,8 +94,6 @@ public final class CompareCommandDispatcher {
             case "reset" -> {
                 options.reset();
                 rules.clear();
-                workEncoding = "utf-8";
-                refEncoding = "utf-8";
                 outcomes.add(noOutput());
             }
             case "skip" -> addSkipRule(ir, outcomes);
@@ -145,25 +129,7 @@ public final class CompareCommandDispatcher {
     }
 
     private void applyOption(String key, Object value, List<CommandOutcome> outcomes) {
-        if ("workEncoding".equals(key) || "refEncoding".equals(key)) {
-            String requested = String.valueOf(value);
-            if ("workEncoding".equals(key)) {
-                workEncoding = requested;
-            } else {
-                refEncoding = requested;
-            }
-            // 只支持 UTF-8 —— 非 UTF-8 立刻给可读错误（不静默忽略、也不等到读文件时才崩）
-            if (!isUtf8(requested)) {
-                outcomes.add(new CommandOutcome.Error(encodingError(key, requested)));
-            }
-            return;
-        }
         options.applyIr(Map.of(key, value));
-    }
-
-    /** 与 {@code CompareOptions.recordEncoding} 同一套判定：大小写无关，{@code UTF8}/{@code UTF-8} 都算。 */
-    private static boolean isUtf8(String encoding) {
-        return encoding != null && "UTF8".equals(encoding.strip().toUpperCase(Locale.ROOT).replace("-", ""));
     }
 
     /** {@code _COMPARE SET}（无参）的三张表；标题用紧邻的 Status 行表示，见类注释。 */
@@ -193,21 +159,14 @@ public final class CompareCommandDispatcher {
         }
     }
 
-    /** "Current value" 列（编码用分派器自己记的值，见 {@link #workEncoding}）。 */
+    /** "Current value" 列。 */
     private Object currentValue(String key) {
-        return switch (key) {
-            case "workEncoding" -> workEncoding;
-            case "refEncoding" -> refEncoding;
-            default -> optionValue(options, key);
-        };
+        return optionValue(options, key);
     }
 
     /** "Default value" 列。 */
     private static Object defaultValue(String key) {
-        return switch (key) {
-            case "workEncoding", "refEncoding" -> "utf-8";
-            default -> optionValue(DEFAULTS, key);
-        };
+        return optionValue(DEFAULTS, key);
     }
 
     /**
@@ -316,24 +275,15 @@ public final class CompareCommandDispatcher {
         // 本次请求的选项 = 当前选项的快照 + 本行给出的选项（按键覆盖快照）
         CompareOptions request = options.copy();
         Map<String, Object> overrides = new LinkedHashMap<>();
-        String requestedWorkEncoding = workEncoding;
-        String requestedRefEncoding = refEncoding;
         for (Map.Entry<String, Object> entry : compareOptions(ir).entrySet()) {
-            switch (entry.getKey()) {
-                // 字符集不进 CompareOptions（见 workEncoding 字段的注释），只影响本次请求
-                case "workEncoding" -> requestedWorkEncoding = String.valueOf(entry.getValue());
-                case "refEncoding" -> requestedRefEncoding = String.valueOf(entry.getValue());
-                default -> {
-                    if (OPTION_KEYS.contains(entry.getKey())) {
-                        overrides.put(entry.getKey(), entry.getValue());
-                    }
-                    // 不在 8 个已知键里的选项在 compare 分支被静默忽略（只有 set 分支会报未知选项）
-                }
+            if (OPTION_KEYS.contains(entry.getKey())) {
+                overrides.put(entry.getKey(), entry.getValue());
             }
+            // 不在已知键里的选项在 compare 分支被静默忽略（只有 set 分支会报未知选项）
         }
         request.applyIr(overrides);
 
-        // 检查顺序已冻结：先文件存在性、再字符集、最后才是算法分派；错误文案用**原始路径字符串**
+        // 检查顺序已冻结：先文件存在性，再（没有别的检查了）；错误文案用**原始路径字符串**
         //（不做引号剥离，报错里就是脚本里写的那一串）
         if (targetName == null || !exists(workingDirectory, targetName)) {
             outcomes.add(new CommandOutcome.Error("ERROR: File " + targetName + " does not exist!"));
@@ -341,15 +291,6 @@ public final class CompareCommandDispatcher {
         }
         if (referenceName == null || !exists(workingDirectory, referenceName)) {
             outcomes.add(new CommandOutcome.Error("ERROR: File " + referenceName + " does not exist!"));
-            return;
-        }
-        // 非 UTF-8 请求明确拒绝（不让解码异常冒到顶层）
-        if (!isUtf8(requestedWorkEncoding)) {
-            outcomes.add(new CommandOutcome.Error(encodingError("workEncoding", requestedWorkEncoding)));
-            return;
-        }
-        if (!isUtf8(requestedRefEncoding)) {
-            outcomes.add(new CommandOutcome.Error(encodingError("refEncoding", requestedRefEncoding)));
             return;
         }
         Path target = workingDirectory.resolve(targetName);
@@ -406,11 +347,6 @@ public final class CompareCommandDispatcher {
         } catch (java.nio.file.InvalidPathException invalidPath) {
             return false;
         }
-    }
-
-    private static String encodingError(String key, String requested) {
-        return "dbcli only supports UTF-8, but compare option [" + key + "] = [" + requested
-                + "] was requested.";
     }
 
     private static String messageOf(Exception error) {

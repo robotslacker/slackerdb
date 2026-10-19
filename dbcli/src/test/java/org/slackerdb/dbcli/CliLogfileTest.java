@@ -154,10 +154,16 @@ class CliLogfileTest {
                 "--logfile", log.toString());
 
         assertEquals(0, result.exitCode, "stderr: " + result.err);
-        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8),
-                "控制台形态下 --logfile 也必须是这次会话的数据输出");
-        assertTrue(Files.readString(log).contains("from-console"), Files.readString(log));
-        assertTrue(Files.readString(log).contains("Assert successful."), Files.readString(log));
+        String written = Files.readString(log, StandardCharsets.UTF_8);
+        // 控制台日志是"所见即所得"的转录：横幅、提示符、敲进去的行、输出，逐行都在
+        assertEquals("dbcli (SlackerDB command line client)\n"
+                        + "dbcli> _echo t\n"
+                        + "   > from-console\n"
+                        + "   > echo off\n"
+                        + "from-console\n"
+                        + "dbcli> _assert 1 = 1;\n"
+                        + "Assert successful.\n",
+                written, "控制台日志必须与屏幕逐行一致");
     }
 
     @Test

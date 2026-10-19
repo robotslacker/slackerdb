@@ -704,7 +704,7 @@ public class PostgresServer {
                     throw bindFailure;
                 }
                 portReady = true;
-                logger.info("[SERVER] TCP listener started on {}:{}", bind, port);
+                logger.info("[SERVER][STARTUP    ] TCP listener started on {}:{}", bind, port);
             }
 
             // 启动UDS服务（如果socketPath不为空）

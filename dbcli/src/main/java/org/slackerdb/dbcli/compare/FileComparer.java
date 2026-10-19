@@ -15,10 +15,9 @@ import java.util.List;
  * <p>**输出格式不在这里**（见 {@code CompareReporter}）：本类只产出结构化结果，
  * 这样"算法/语义"与"格式"可以分别验证。</p>
  *
- * <h2>字符集（只支持 UTF-8）</h2>
+ * <h2>字符集（固定 UTF-8）</h2>
  * 一律按 **UTF-8 严格解码**；遇到非法字节报可读错误（而不是替换成 {@code ?} 后报"比对失败"）。
- * {@code workEncoding}/{@code refEncoding} 选项不改变这一点：请求非 UTF-8 时，
- * {@link CompareOptions#unsupportedEncodingRequested()} 会记录该编码，调用方据此给出明确错误。
+ * 没有"换成别的编码"的选项：本工具只做 UTF-8（{@code _COMPARE SET WORK|REFERENCE ENCODING} 不存在）。
  *
  * <h2>行号</h2>
  * 结果里的行号是**原文件行号**（work line# / ref line# 同义）：
@@ -43,11 +42,6 @@ public final class FileComparer {
      */
     public static CompareResult compare(Path referenceFile, Path targetFile,
                                         CompareOptions options, LineRules rules) throws IOException {
-        if (options.unsupportedEncodingRequested() != null) {
-            throw new IllegalArgumentException("dbcli only supports UTF-8, but ["
-                    + options.unsupportedEncodingRequested() + "] was requested.");
-        }
-
         List<String> rawReference = TextNormalizer.splitLines(readUtf8(referenceFile));
         List<String> rawTarget = TextNormalizer.splitLines(readUtf8(targetFile));
 

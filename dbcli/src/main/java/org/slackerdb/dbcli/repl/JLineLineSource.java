@@ -9,13 +9,21 @@ import org.jline.terminal.TerminalBuilder;
 import org.jline.terminal.impl.DumbTerminal;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 /**
  * {@link LineSource} 的生产实现：JLine 终端上的行编辑 + 历史。
  *
- * <p>够用即可：上下键翻历史（{@code LineReaderBuilder} 默认挂一个内存
- * {@code DefaultHistory}）、行编辑与 Ctrl-C 中断；不做补全、语法高亮与 bottom toolbar。</p>
+ * <p>够用即可：上下键翻历史、行编辑与 Ctrl-C 中断；不做补全、语法高亮与 bottom toolbar。</p>
+ *
+ * <h2>历史是跨会话的</h2>
+ * <p>翻的是 {@code ~/slackerdb/dbcli.history}（见 {@link #defaultHistoryFile()}）：启动时读进来，
+ * 退出时写回去，所以"上次敲过的语句"下一次还能上下键翻到。目录建不出来或不可写时**安静放弃**——
+ * 历史只是顺手的事，不能因为它让控制台起不来，也不该为此打警告。</p>
  *
  * <p><b>Ctrl-C 与 Ctrl-D</b>：JLine 分别抛 {@link UserInterruptException} 与
  * {@link EndOfFileException}，这里映射成"中断"与"EOF 返回 null"——这是两种不同的控制流，
@@ -28,18 +36,93 @@ import java.nio.charset.StandardCharsets;
  */
 public final class JLineLineSource implements LineSource {
 
+    /** 内存里保留多少条历史（上下键能翻到的上限；同时也是写回文件的上限）。 */
+    static final int HISTORY_SIZE = 5_000;
+
+    /** 历史文件最多保留多少行（超出时 JLine 会把最老的裁掉）。 */
+    static final int HISTORY_FILE_SIZE = 5_000;
+
     private final Terminal terminal;
     private final LineReader reader;
 
     public JLineLineSource(Terminal terminal) {
+        this(terminal, defaultHistoryFile());
+    }
+
+    /**
+     * @param historyFile 历史文件；{@code null} 表示"只用内存历史"（不可写时的安静降级）
+     */
+    JLineLineSource(Terminal terminal, Path historyFile) {
         this.terminal = terminal;
-        // 不显式给 History：LineReaderBuilder.build() 会挂一个内存 DefaultHistory（够用）。
-        // BRACKETED_PASTE 显式打开：粘贴多行时 JLine 把整段作为一次输入返回（含换行），
-        // 控制台按行喂进会话（语句仍只在 ';' / 顶格 '/' 处收尾），因此整段不会被当成"半行一条语句"。
-        this.reader = LineReaderBuilder.builder()
+        this.reader = buildReader(terminal, historyFile);
+    }
+
+    /**
+     * 建 LineReader：{@code brcketed paste} 与历史文件都挂上。
+     *
+     * <p>{@code BRACKETED_PASTE} 显式打开：粘贴多行时 JLine 把整段作为一次输入返回（含换行），
+     * 控制台按行喂进会话（语句仍只在 ';' / 顶格 '/' 处收尾），因此整段不会被当成"半行一条语句"。</p>
+     *
+     * <p>历史文件通过 {@link LineReader#HISTORY_FILE} 变量交给 JLine：它在构造时读入（{@code attach}
+     * 里调 {@code load()}），由 {@link #close()} 负责写回。{@code historyFile == null} 时什么都不设，
+     * LineReader 自己挂一个内存 {@code DefaultHistory}。</p>
+     */
+    static LineReader buildReader(Terminal terminal, Path historyFile) {
+        LineReaderBuilder builder = LineReaderBuilder.builder()
                 .terminal(terminal)
                 .option(LineReader.Option.BRACKETED_PASTE, true)
-                .build();
+                // 时间戳（`<epochMillis>:<行>`）是 JLine 的默认格式；历史文件给人看/grep，
+                // 所以关掉它，写成纯文本一行一条
+                .option(LineReader.Option.HISTORY_TIMESTAMPED, false);
+        if (historyFile != null) {
+            builder.variable(LineReader.HISTORY_FILE, historyFile)
+                    .variable(LineReader.HISTORY_SIZE, HISTORY_SIZE)
+                    .variable(LineReader.HISTORY_FILE_SIZE, HISTORY_FILE_SIZE);
+        }
+        LineReader reader = builder.build();
+        if (historyFile != null) {
+            // JLine 3.25 的 LineReaderImpl 构造时并不 attach 历史（实测 history 的 reader 字段为 null，
+            // 于是 load()/read() 全抛 NPE、历史永远是空的）。这里显式 attach：它内部就是 load()，
+            // 而此刻 HISTORY_FILE 变量已经就位，文件能正常读进来。attach 对同一 reader 是幂等的
+            // （`if (this.reader != reader)`），后续 JLine 自己再 attach 不会重复加载。
+            try {
+                reader.getHistory().attach(reader);
+            } catch (RuntimeException | Error unreadable) {
+                // 读不出来（格式坏、权限）就当没有历史，安静继续
+            }
+        }
+        return reader;
+    }
+
+    /**
+     * 历史文件：{@code ~/slackerdb/dbcli.history}。
+     *
+     * <p>{@code user.home} 拿不到、目录建不出来、文件打不开（不可写/被占用）或读不出来（格式坏、权限）
+     * 时返回 <b>null</b>：调用方据此只用内存历史。这条路径上**不打印任何东西**——历史保存失败不是
+     * 使用者需要处理的问题，也不能让控制台起不来。</p>
+     *
+     * <p>可写性用"试着以 append 打开一次"来判定：{@code Files.isWritable} 在 Windows 上对只读 ACL
+     * 并不可靠，而打开一次就是真正会发生的那步操作（顺带创建空文件，代价可忽略）。可读性同理先读一遍，
+     * 这样后面 JLine 加载时不会因为 IO 失败而往 stderr 打它自己的 warning。</p>
+     */
+    static Path defaultHistoryFile() {
+        try {
+            String home = System.getProperty("user.home");
+            if (home == null || home.isBlank()) {
+                return null;
+            }
+            Path directory = Path.of(home, "slackerdb");
+            Files.createDirectories(directory);
+            Path historyFile = directory.resolve("dbcli.history");
+            try (OutputStream probe = Files.newOutputStream(historyFile,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+                probe.flush();
+            }
+            Files.readAllLines(historyFile, StandardCharsets.UTF_8);
+            return historyFile;
+        } catch (IOException | RuntimeException | Error unusable) {
+            return null;
+        }
     }
 
     /**
@@ -109,11 +192,21 @@ public final class JLineLineSource implements LineSource {
 
     @Override
     public void close() throws IOException {
+        saveHistoryQuietly();
         // LineReader 接口本身不带 close()（实现类才有），因此按能力关闭；
         // 终端关掉之后 JLine 自己也收尾了，这里不必再判断状态
         if (reader instanceof java.io.Closeable closeable) {
             closeable.close();
         }
         terminal.close();
+    }
+
+    /** 把这次会话的历史写回文件；写不进去就算了（没有历史文件、磁盘满、只读目录……都不该影响退出）。 */
+    private void saveHistoryQuietly() {
+        try {
+            reader.getHistory().save();
+        } catch (Exception | Error ignored) {
+            // 安静放弃：历史是顺手功能
+        }
     }
 }

@@ -123,14 +123,17 @@ class CliPrintOptionsTest {
     }
 
     @Test
-    @DisplayName("ECHO 只作用于脚本会话：控制台的输入不写进它的 --logfile")
-    void echoDoesNotApplyToTheConsole() {
+    @DisplayName("ECHO 也作用于控制台：敲的语句同样写进它的 --logfile")
+    void echoAppliesToTheConsole() {
         Result console = runConsole("_assert 1 = 1;\n_exit");
 
         assertEquals(0, console.exitCode, console.err);
         try {
-            assertEquals("Assert successful.\n", console.logText(),
-                    "控制台里敲的那一行不回显（它不是脚本的日志内容）");
+            assertEquals("dbcli (SlackerDB command line client)\n"
+                            + "dbcli> _assert 1 = 1;\n"
+                            + "Assert successful.\n"
+                            + "dbcli> _exit\n",
+                    console.logText(), "控制台日志必须与屏幕逐行一致");
         } catch (Exception failure) {
             throw new AssertionError(failure);
         }

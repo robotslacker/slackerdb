@@ -172,9 +172,7 @@ class CompareCommandDispatcherTest {
                 List.<Object>of("mask", "False", "False"),
                 List.<Object>of("case", "False", "False"),
                 List.<Object>of("igblank", "False", "False"),
-                List.<Object>of("trim", "True", "True"),
-                List.<Object>of("workEncoding", "utf-8", "utf-8"),
-                List.<Object>of("refEncoding", "utf-8", "utf-8")), options.rows());
+                List.<Object>of("trim", "True", "True")), options.rows());
         assertEquals(2, settings.size(), "没有规则时不打印 Skiplines/Masklines");
 
         dispatcher.execute(ir("action", "set", "compareOptions", ir("output", List.of("console", "diffFile"))));
@@ -327,31 +325,21 @@ class CompareCommandDispatcherTest {
     // ------------------------------------------------------------------ 字符集
 
     @Test
-    @DisplayName("非 UTF-8 编码在 set 与 compare 两处都被明确拒绝，改回 UTF-8 能恢复")
-    void nonUtf8EncodingRejected(@TempDir Path dir) throws IOException {
+    @DisplayName("字符集选项已删除：SET WORK/REFERENCE ENCODING 现在按未知选项报错（固定 UTF-8）")
+    void encodingOptionsAreGone(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", REF);
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
 
         List<CommandOutcome> outcomes = dispatcher.execute(
                 ir("action", "set", "compareOptions", ir("workEncoding", "GBK")));
-        assertEquals(new CommandOutcome.Error("dbcli only supports UTF-8, but compare option [workEncoding] = [GBK]"
-                + " was requested."), outcomes.get(0));
+        assertEquals(new CommandOutcome.Error("unknown compare option [workEncoding]"), outcomes.get(0));
         assertEquals(new CommandOutcome.Status(null), outcomes.get(1), "报错之后仍然输出空结果");
-        assertEquals("dbcli only supports UTF-8, but compare option [workEncoding] = [GBK]"
-                + " was requested.", firstError(dispatcher.execute(compareIr())),
-                "累计状态里的非 UTF-8 在 compare 时同样拒绝（不会按 UTF-8 读成乱码还报成功）");
 
-        // 本行一次性指定也一样（先 reset 清掉累计的 GBK，才能单独验 refEncoding）
-        dispatcher.execute(ir("action", "reset"));
-        assertEquals("dbcli only supports UTF-8, but compare option [refEncoding] = [gb18030]"
-                + " was requested.", firstError(dispatcher.execute(
-                ir("action", "compare", "targetFile", "work.txt", "referenceFile", "ref.txt",
-                        "compareOptions", ir("refEncoding", "gb18030")))));
+        assertEquals("unknown compare option [refEncoding]", firstError(dispatcher.execute(
+                ir("action", "set", "compareOptions", ir("refEncoding", "gb18030")))));
 
-        // 改回 UTF-8（含 utf8 简写）不再报错，compare 也能正常跑
-        assertEquals(List.of(new CommandOutcome.Status(null)), dispatcher.execute(
-                ir("action", "set", "compareOptions", ir("workEncoding", "utf-8", "refEncoding", "utf8"))));
+        // 没有"改回 UTF-8"这回事：本来就只有 UTF-8，比对照常
         assertEquals(new CommandOutcome.Status("Compare failed."), dispatcher.execute(compareIr()).get(1));
     }
 

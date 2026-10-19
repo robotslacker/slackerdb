@@ -1207,6 +1207,9 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (!output.isEmpty()) {
             compareOptions.put("output", output);
         }
+        // 算法与字符集都已经没有对应选项了（差分只有一种算法、文件一律 UTF-8），但语法仍认得
+        // `SET ALGORITHM ...` / `SET WORK|REFERENCE ENCODING ...`：这里照旧产出 IR 键，
+        // 分派器据此报 `unknown compare option [...]`，比解析层的 "mismatched input" 好排查得多。
         if (ctx.COMPARE_LCS() != null) {
             compareOptions.put("algorithm", "lcs");
         }
