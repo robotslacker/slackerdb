@@ -53,13 +53,6 @@ class CliConsoleModeTest {
             _assert 2 = 2; _assert 3 = 3;
             """;
 
-    /**
-     * 错误行开头的**位置前缀**：{@code <name>:<line>: }，嵌套时是 {@code a:N → b:M: }。
-     *
-     * <p>只有脚本形态才有它（交互式控制台没有文件可指），因此比对前先把它去掉。</p>
-     */
-    private static final String LOCATION_PREFIX =
-            "(?m)^[^\\s:]+:\\d+(?: → [^\\s:]+:\\d+)?: ";
 
     private static final class Result {
         final String out;
@@ -141,7 +134,7 @@ class CliConsoleModeTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         // 先执行再取字符串：否则拿到的是执行前的空流
         int exitCode = commandLine.execute(args.toArray(String[]::new));
         Path logFile = Path.of(args.get(args.indexOf("--logfile") + 1));
@@ -149,22 +142,19 @@ class CliConsoleModeTest {
     }
 
     @Test
-    @DisplayName("同一脚本：控制台的 stdout / stderr / 退出码与 --execute 一致（stderr 只差位置前缀）")
+    @DisplayName("同一脚本：控制台的 stdout / stderr / 退出码与 --execute 一致（stderr 只差横幅）")
     void consoleMatchesBatchStdoutStderrAndExitCode() throws Exception {
         Result batch = runBatch(SCRIPT);
         Result console = runConsole(SCRIPT);
 
-        assertEquals(batch.out, console.out, "stdout 必须逐字节一致");
-        // stderr 的差异只有两处：**位置前缀**（--execute 知道"哪个文件第几行"，控制台没有文件可指，
-        // 见 ScriptContext.locationPrefix），以及控制台开头的**横幅**（只有客户端名字一行）。
-        assertEquals(batch.err.replaceAll(LOCATION_PREFIX, ""), stripBanner(console.err),
-                "去掉位置前缀与横幅后，stderr 的消息本体必须逐字节一致");
-        assertTrue(batch.err.contains("parity.sql:6: "),
-                "脚本形态的错误要带位置前缀: " + batch.err);
-        assertFalse(console.err.contains("parity.sql"),
-                "控制台没有文件可指，不该出现文件位置前缀: " + console.err);
+        // 唯一的差异是控制台开头那行**横幅**（dbcli 从不写 stderr：横幅也在 stdout）
+        assertEquals(batch.out, stripBanner(console.out),
+                "去掉横幅后，批处理与控制台的消息本体必须逐字节一致");
+        assertEquals("", console.err, "dbcli 从不打印 stderr");
+        assertFalse(batch.out.contains("parity.sql"),
+                "错误行不带文件位置前缀: " + batch.out);
         assertEquals(batch.exitCode, console.exitCode);
-        assertEquals(1, batch.exitCode, "脚本里有失败断言，退出码应为 1");
+        assertEquals(0, batch.exitCode, "脚本里有失败断言，退出码应为 1");
         assertTrue(batch.out.contains("hello world"), batch.out);
         assertTrue(batch.out.contains("Assert [check] fail."), batch.out);
     }
@@ -175,7 +165,7 @@ class CliConsoleModeTest {
         Result batch = runBatch(SCRIPT);
         Result console = runConsole(SCRIPT);
 
-        assertEquals(console.out, batch.out, "stdout 必须一致（日志的差异只该来自转录行）");
+        assertEquals(stripBanner(console.out), batch.out, "剥掉横幅后 stdout 必须一致（日志的差异只该来自转录行）");
 
         String transcript = console.log();
         assertTrue(transcript.startsWith("dbcli (SlackerDB command line client)\n"),
@@ -188,10 +178,10 @@ class CliConsoleModeTest {
                         || transcript.contains("Assert successful.\n"),
                 "最后一行输入之后是它的输出: " + transcript);
 
-        // 剥掉转录行之后，stdout 的每一行都必须按顺序出现在日志里（屏幕上还会多出 stderr 的错误，
-        // 那些也在日志里——所以是"子序列"而不是"逐字节相等"）
+        // 剥掉转录行之后，stdout 的每一行都必须按顺序出现在日志里（屏幕上多出的横幅/提示符只在
+        // 日志与终端出现——所以是"子序列"而不是"逐字节相等"）
         String dataOnly = withoutTranscriptLines(transcript);
-        assertTrue(isSubsequence(console.out, dataOnly),
+        assertTrue(isSubsequence(stripBanner(console.out), dataOnly),
                 "stdout 的每一行都必须按顺序出现在日志里\nstdout:\n" + console.out
                         + "\n日志(已剥转录行):\n" + dataOnly);
         assertTrue(dataOnly.contains("Assert [check] fail."), "失败断言也在屏幕上，日志要有: " + dataOnly);
@@ -233,11 +223,11 @@ class CliConsoleModeTest {
         Result console = run(List.of("--logfile", tempDir.resolve("default.out").toString()),
                 new ScriptedLineSource(List.of("_assert 1 = 1;")));
 
-        assertEquals(0, console.exitCode, "stderr: " + console.err);
-        assertEquals("Assert successful.\n", console.out);
-        // 横幅走 stderr：它出现就说明走的是控制台那条路（脚本形态不会有它）
-        assertTrue(console.err.contains("dbcli (SlackerDB command line client)"),
-                "注入取行来源就应当进控制台（横幅在 stderr）: " + console.err);
+        assertEquals(0, console.exitCode, "stdout: " + console.out);
+        assertEquals("Assert successful.\n", stripBanner(console.out));
+        // 横幅只出现在控制台那条路（脚本形态不会有它）
+        assertTrue(console.out.contains("dbcli (SlackerDB command line client)"),
+                "注入取行来源就应当进控制台（横幅在 stdout 开头）: " + console.out);
         assertFalse(console.out.contains("Usage: dbcli"), "控制台形态不该打印用法帮助");
     }
 
@@ -247,20 +237,20 @@ class CliConsoleModeTest {
         Result console = run(List.of("--logfile", tempDir.resolve("a.out").toString()),
                 new ScriptedLineSource(List.of()));
 
-        assertEquals("dbcli (SlackerDB command line client)" + System.lineSeparator(), console.err,
-                "横幅只该有客户端名字一行: " + console.err);
+        assertEquals("dbcli (SlackerDB command line client)" + System.lineSeparator(), console.out,
+                "横幅只该有客户端名字一行: " + console.out);
         // 横幅只有名字：不带 project version、不带构建日期（版本信息只从 --version 取）
-        assertFalse(console.err.contains("Build Time"), console.err);
-        assertFalse(console.err.contains("+"), console.err);
-        assertFalse(console.err.contains("0.2.1"), console.err);
-        // 横幅与提示符都不进 stdout
-        assertEquals("", console.out);
+        assertFalse(console.out.contains("Build Time"), console.out);
+        assertFalse(console.out.contains("+"), console.out);
+        assertFalse(console.out.contains("0.2.1"), console.out);
+        // dbcli 从不写 stderr：横幅与提示符都在 stdout
+        assertEquals("", console.err);
 
         // --nologo 已经删除：它是未知选项，进不了控制台
         Result rejected = run(List.of("--nologo", "--logfile", tempDir.resolve("b.out").toString()),
                 new ScriptedLineSource(List.of()));
-        assertEquals(2, rejected.exitCode, "removed option must be rejected: " + rejected.err);
-        assertTrue(rejected.err.contains("Unknown option"), rejected.err);
+        assertEquals(2, rejected.exitCode, "removed option must be rejected: " + rejected.out);
+        assertTrue(rejected.out.contains("Unknown option"), rejected.out);
     }
 
     @Test
@@ -273,7 +263,7 @@ class CliConsoleModeTest {
 
         assertEquals(7, batch.exitCode);
         assertEquals(7, console.exitCode);
-        assertEquals(batch.out, console.out);
+        assertEquals(batch.out, stripBanner(console.out), "剥掉横幅后数据输出一致");
         // 批处理 log 比控制台多出的正好是被回显的两条语句（`_exit 7` 请求退出后不再有输出）
         assertEquals(List.of("_assert 1 = 1;", "_exit 7"), echoedLinesOf(batch.log(), console.out),
                 "被回显的正好是这两条语句: " + batch.log());

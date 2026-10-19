@@ -106,59 +106,28 @@ class JdbcSqlExecutorReadTest {
                     default -> null;
                 });
 
-        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(resultSet, 0);
+        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(resultSet);
 
         assertEquals(List.of(List.of(value)), stored.rows(),
                 "timestamptz 必须按 OffsetDateTime 读，否则渲染时区会丢");
     }
 
     @Test
-    @DisplayName("不设上限：读完所有行，没有截断标记")
-    void readsEverythingWithoutALimit() throws SQLException {
-        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(5)), 0);
+    @DisplayName("读完所有行：列信息与行都如实返回")
+    void readsEverything() throws SQLException {
+        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(5)));
 
         assertEquals(List.of("id", "name"), stored.headers());
         assertEquals(List.of("INTEGER", "VARCHAR"), stored.columnTypes());
         assertEquals(5, stored.rows().size());
-        assertFalse(stored.truncated());
     }
 
     @Test
-    @DisplayName("max-rows=3：只留 3 行，并标记截断（多读到第 4 行就是判据）")
-    void truncatesAtTheLimit() throws SQLException {
-        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(5)), 3);
-
-        assertEquals(3, stored.rows().size());
-        assertTrue(stored.truncated());
-        assertEquals(3, stored.rows().get(2).get(0));
-    }
-
-    @Test
-    @DisplayName("结果恰好等于上限：不算截断（否则状态行会谎报 truncated）")
-    void exactlyAtTheLimitIsNotTruncation() throws SQLException {
-        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(3)), 3);
-
-        assertEquals(3, stored.rows().size());
-        assertFalse(stored.truncated());
-    }
-
-    @Test
-    @DisplayName("上限大于结果行数：不截断，行数如实")
-    void limitAboveTheResultIsNotTruncation() throws SQLException {
-        JdbcSqlExecutor.StoredResult stored = JdbcSqlExecutor.read(fakeResultSet(rows(2)), 99);
-
-        assertEquals(2, stored.rows().size());
-        assertFalse(stored.truncated());
-    }
-
-    @Test
-    @DisplayName("设置接口把负数夹成 0（不限），不把负上限带进读循环")
-    void negativeLimitsAreClamped() {
+    @DisplayName("超时设置把负数夹成 0（不限）")
+    void negativeTimeoutsAreClamped() {
         JdbcSqlExecutor executor = new JdbcSqlExecutor();
-        executor.setMaxRows(-5);
         executor.setQueryTimeout(-2);
 
-        assertEquals(0, executor.maxRows());
         assertEquals(0, executor.queryTimeoutSeconds());
     }
 }

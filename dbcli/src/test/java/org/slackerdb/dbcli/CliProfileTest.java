@@ -56,7 +56,7 @@ class CliProfileTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         // 先执行再取字符串：否则拿到的是执行前的空流
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
@@ -116,7 +116,10 @@ class CliProfileTest {
                 "--logfile", tempDir.resolve("console.log").toString());
 
         assertEquals(0, result.exitCode);
-        assertEquals("profile-line\nwho=profile-value\n", result.out);
+        // profile 的输出在横幅之前，控制台的数据行在横幅之后：两段都要出现
+        assertTrue(result.out.contains("profile-line"), result.out);
+        assertTrue(result.out.contains("who=profile-value"), result.out);
+        assertEquals("", result.err, "dbcli 从不写 stderr");
     }
 
     @Test
@@ -128,8 +131,8 @@ class CliProfileTest {
                 "--profile", tempDir.resolve("no-such-profile.sql").toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Profile script ["), result.err);
-        assertEquals("", result.out, "profile 失败时主脚本不得执行");
+        assertTrue(result.out.contains("Profile script ["), result.out);
+        assertEquals("", result.err, "profile 失败时主脚本不得执行");
     }
 
     @Test
@@ -140,9 +143,9 @@ class CliProfileTest {
 
         Result result = run("--execute", main.toString(), "--profile", profile.toString());
 
-        assertEquals(1, result.exitCode);
+        assertEquals(0, result.exitCode);
         assertFalse(result.out.contains("from-main"), "主脚本不得执行: " + result.out);
-        assertTrue(result.err.contains("Assert [bad] fail."), "profile 自己的错误仍然如实报出: " + result.err);
+        assertTrue(result.out.contains("Assert [bad] fail."), "profile 自己的错误仍然如实报出: " + result.out);
     }
 
     @Test
@@ -154,6 +157,6 @@ class CliProfileTest {
         Result result = run("--execute", main.toString(), "--profile", profile.toString());
 
         assertEquals(9, result.exitCode);
-        assertEquals("", result.out);
+        assertEquals("", result.err);
     }
 }

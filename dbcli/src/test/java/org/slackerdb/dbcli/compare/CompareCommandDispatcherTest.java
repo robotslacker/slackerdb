@@ -61,6 +61,16 @@ class CompareCommandDispatcherTest {
         return null;
     }
 
+    /** 第一条非空状态行的文本（{@code _COMPARE} 的结论行）。 */
+    private static String firstStatus(List<CommandOutcome> outcomes) {
+        for (CommandOutcome outcome : outcomes) {
+            if (outcome instanceof CommandOutcome.Status status && status.text() != null) {
+                return status.text();
+            }
+        }
+        return null;
+    }
+
     private static CommandOutcome.Table firstTable(List<CommandOutcome> outcomes) {
         for (CommandOutcome outcome : outcomes) {
             if (outcome instanceof CommandOutcome.Table table) {
@@ -105,16 +115,16 @@ class CompareCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("reset：8 个选项回默认值 + 清空所有 mask/skip 规则，输出一条无状态结果")
+    @DisplayName("reset：所有选项回默认值 + 清空所有 mask/skip 规则，输出一条无状态结果")
     void resetClearsEverything(@TempDir Path dir) {
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("case", true, "output", List.of("diffFile"))));
+        dispatcher.execute(ir("action", "set", "compareOptions", ir("case", true)));
         dispatcher.execute(ir("action", "skip", "source", "cc*dd"));
         dispatcher.execute(ir("action", "mask", "source", "\"ee ff\"", "target", "\"hh kk\""));
 
         assertEquals(List.of(new CommandOutcome.Status(null)), dispatcher.execute(ir("action", "reset")));
-        assertFalse(dispatcher.options().caseSensitive());
-        assertEquals(List.of("console"), dispatcher.options().output());
+        assertTrue(dispatcher.options().caseSensitive(), "RESET 回到 CASE");
+        assertFalse(dispatcher.options().ignoreHeadTailBlank(), "RESET 回到 NOTRIM");
         assertEquals(0, dispatcher.rules().skipRuleCount(), "RESET 清空 skip 规则");
         assertEquals(0, dispatcher.rules().maskRuleCount(), "RESET 清空 mask 规则");
     }
@@ -163,27 +173,24 @@ class CompareCommandDispatcherTest {
         assertEquals("Current compare settings:", ((CommandOutcome.Status) settings.get(0)).text());
         CommandOutcome.Table options = (CommandOutcome.Table) settings.get(1);
         assertEquals(List.of("Option", "Current value", "Default value"), options.headers());
-        // 与规范 §6.1 的样例有两处刻意不同（判定标准是语义正确 + 可解释）：
-        //   output 行恒为列表形态：本实现的 CompareOptions 把 output 统一建模成 list，
-        //   故默认值是 ['console'] 而不是 console（不复制"初值是字符串、SET 之后变列表"的类型不稳定）。
-        //   trim 行是 True/True：默认剥离首尾空白，开关名与字段名同义。
+        // 布尔选项显示成**开关名**（不是 True/False）：默认就是 NOMASK / CASE / NOIGBLANK / NOTRIM。
+        // （output / algorithm / workEncoding 这些选项都已删除，表里只剩这四个开关。）
         assertEquals(List.of(
-                List.<Object>of("output", "['console']", "['console']"),
-                List.<Object>of("mask", "False", "False"),
-                List.<Object>of("case", "False", "False"),
-                List.<Object>of("igblank", "False", "False"),
-                List.<Object>of("trim", "True", "True")), options.rows());
+                List.<Object>of("mask", "NOMASK", "NOMASK"),
+                List.<Object>of("case", "CASE", "CASE"),
+                List.<Object>of("igblank", "NOIGBLANK", "NOIGBLANK"),
+                List.<Object>of("trim", "NOTRIM", "NOTRIM")), options.rows());
         assertEquals(2, settings.size(), "没有规则时不打印 Skiplines/Masklines");
 
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("output", List.of("console", "diffFile"))));
+        dispatcher.execute(ir("action", "set", "compareOptions", ir("case", false)));
         dispatcher.execute(ir("action", "skip", "source", "cc*dd"));
         dispatcher.execute(ir("action", "mask", "source", "\"ee ff\"", "target", "\"hh kk\""));
         List<CommandOutcome> full = dispatcher.execute(ir("action", "set"));
 
         assertEquals(6, full.size(), "选项表 + Skiplines + Masklines（各带一行标题）");
-        assertEquals("output", ((CommandOutcome.Table) full.get(1)).rows().get(0).get(0));
-        // 列表的显示形态（规范 §6.1 的 Current value 列）
-        assertEquals("['console', 'diffFile']", ((CommandOutcome.Table) full.get(1)).rows().get(0).get(1));
+        assertEquals("mask", ((CommandOutcome.Table) full.get(1)).rows().get(0).get(0));
+        // 开关的显示形态：Current = NOCASE（本行刚 SET NOCASE），Default 仍是 CASE
+        assertEquals("NOCASE", ((CommandOutcome.Table) full.get(1)).rows().get(1).get(1));
         assertEquals("Skiplines:", ((CommandOutcome.Status) full.get(2)).text());
         assertEquals(List.of(List.<Object>of("cc*dd")), ((CommandOutcome.Table) full.get(3)).rows());
         assertEquals(List.of("SkipPattern"), ((CommandOutcome.Table) full.get(3)).headers());
@@ -207,70 +214,56 @@ class CompareCommandDispatcherTest {
     // ------------------------------------------------------------------ compare
 
     @Test
-    @DisplayName("compare：console rows + .dif + .html；相对路径基于构造时的工作目录（契约 §8）")
+    @DisplayName("compare：console rows + 固定写 work.dif / work.html；相对路径基于构造时的工作目录（契约 §8）")
     void compareWritesReports(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", REF);
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
-        dispatcher.execute(ir("action", "set",
-                "compareOptions", ir("output", List.of("console", "diffFile", "htmlFile"))));
+        // 用"忽略大小写 + 剥离首尾空白"的口径对照契约样例（默认已改成 CASE / NOTRIM）
+        dispatcher.execute(ir("action", "set", "compareOptions", ir("case", false, "trim", true)));
+
 
         List<CommandOutcome> outcomes = dispatcher.execute(compareIr());
-        assertEquals(2, outcomes.size(), "差异表 + 状态行");
-        CommandOutcome.Table table = (CommandOutcome.Table) outcomes.get(0);
-        assertEquals(List.of("#", "work line#", "ref line#", "content"), table.headers());
-        assertEquals(List.of(
-                List.<Object>of("-", "     3", "", "Russia"),
-                List.<Object>of("+", "", "     4", "France")), table.rows());
-        assertEquals(new CommandOutcome.Status("Compare failed."), outcomes.get(1),
+        // 控制台恒定不打印差异表：只有一条状态行
+        assertEquals(List.of(new CommandOutcome.Status("Compare failed.")), outcomes,
                 "Compare failed. 不是 error（errorCode 记 0）");
 
-        // 相对路径 work.txt 落在 workingDirectory 里，故 .dif/.html 也在那里（不是 JVM 的 cwd）
+        // 相对路径 work.txt 落在 workingDirectory 里，故 .dif 也在那里（不是 JVM 的 cwd）
+        // 差异时固定写 .dif；HTML 默认不写（要 _SET DIFF_REPORT_HTML ON）；不写 .suc
         assertEquals(CONTRACT_DIF, Files.readString(dir.resolve("work.dif"), StandardCharsets.UTF_8));
-        assertTrue(Files.exists(dir.resolve("work.html")));
+        assertFalse(Files.exists(dir.resolve("work.html")), "HTML 默认不写");
+        assertFalse(Files.exists(dir.resolve("work.suc")));
     }
 
     @Test
-    @DisplayName("两侧相同：只有一条 Compare successful. 状态行，且不写 .dif/.html")
+    @DisplayName("两侧相同：一条 Compare successful. 状态行 + 固定写 work.suc（不写 .dif/.html）")
     void compareSuccess(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", WORK);
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("output", List.of("console", "diffFile"))));
 
         assertEquals(List.of(new CommandOutcome.Status("Compare successful.")), dispatcher.execute(compareIr()));
         assertFalse(Files.exists(dir.resolve("work.dif")));
+        assertFalse(Files.exists(dir.resolve("work.html")));
+        assertEquals(CompareReporter.SUCCESS + "\t" + dir.resolve("ref.txt") + "\t" + dir.resolve("work.txt") + "\n",
+                Files.readString(dir.resolve("work.suc"), StandardCharsets.UTF_8),
+                ".suc 是一行 TSV：SUCCESS / 参考文件 / 工作文件");
     }
 
     @Test
-    @DisplayName("未选 console：差异表是**空行列表**、表头仍在（契约 §6.5）")
-    void compareWithoutConsole(@TempDir Path dir) throws IOException {
+    @DisplayName("OUTPUT 选项已删除：差异表恒定打印，SET OUTPUT 按未知选项报错")
+    void outputOptionIsGone(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);
         write(dir, "ref.txt", REF);
         CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("output", List.of("diffFile"))));
 
+        assertEquals("unknown compare option [output]", firstError(dispatcher.execute(
+                ir("action", "set", "compareOptions", ir("output", List.of("diffFile"))))));
+
+        // 不需要任何设置：一次 _COMPARE 就写 .dif，且不上屏
         List<CommandOutcome> outcomes = dispatcher.execute(compareIr());
-        CommandOutcome.Table table = (CommandOutcome.Table) outcomes.get(0);
-        assertEquals(List.of("#", "work line#", "ref line#", "content"), table.headers());
-        assertEquals(List.of(), table.rows(), "未选 console 时 rows 是空列表，不是 null");
-        assertEquals(new CommandOutcome.Status("Compare failed."), outcomes.get(1));
-    }
-
-    @Test
-    @DisplayName("同一行 _COMPARE 上临时指定 OUTPUT 生效（用本次请求的选项快照，不读累计状态）")
-    void perRequestOutputWins(@TempDir Path dir) throws IOException {
-        write(dir, "work.txt", WORK);
-        write(dir, "ref.txt", REF);
-        CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
-        dispatcher.execute(ir("action", "set", "compareOptions", ir("output", List.of("diffFile"))));
-
-        List<CommandOutcome> outcomes = dispatcher.execute(ir("action", "compare", "targetFile", "work.txt",
-                "referenceFile", "ref.txt", "compareOptions", ir("output", List.of("console"))));
-
-        assertEquals(2, outcomes.size(), "本行指定 console ⇒ 有差异表");
-        assertEquals(2, ((CommandOutcome.Table) outcomes.get(0)).rows().size());
-        assertFalse(Files.exists(dir.resolve("work.dif")), "本行没要 diffFile ⇒ 不该写文件");
+        assertTrue(outcomes.stream().noneMatch(CommandOutcome.Table.class::isInstance), "不上屏差异表");
+        assertTrue(Files.exists(dir.resolve("work.dif")), ".dif 恒定写出");
     }
 
     @Test
@@ -284,7 +277,7 @@ class CompareCommandDispatcherTest {
                 ir("action", "compare", "targetFile", "work.txt", "referenceFile", "ref.txt",
                         "compareOptions", ir("mask", true))), "开 mask 后参考行当正则，两边相等");
         assertFalse(dispatcher.options().mask(), "一次性选项不进累计状态");
-        assertEquals(new CommandOutcome.Status("Compare failed."), dispatcher.execute(compareIr()).get(1),
+        assertEquals("Compare failed.", firstStatus(dispatcher.execute(compareIr())),
                 "没有 mask 时这两行不相等");
     }
 
@@ -340,7 +333,7 @@ class CompareCommandDispatcherTest {
                 ir("action", "set", "compareOptions", ir("refEncoding", "gb18030")))));
 
         // 没有"改回 UTF-8"这回事：本来就只有 UTF-8，比对照常
-        assertEquals(new CommandOutcome.Status("Compare failed."), dispatcher.execute(compareIr()).get(1));
+        assertEquals("Compare failed.", firstStatus(dispatcher.execute(compareIr())));
     }
 
     // ------------------------------------------------------------------ 其它

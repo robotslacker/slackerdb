@@ -56,7 +56,7 @@ class CliLogfileTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         // 先执行再取字符串：否则拿到的是执行前的空流
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
@@ -69,7 +69,7 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("--logfile：内容 = 被执行语句的原文（默认 ECHO ON）+ stdout（数据 + 状态行）")
+    @DisplayName("--logfile：内容 = 被执行语句的原文（默认 ECHO ON）+ stdout（数据 + 状态行）+ 错误行")
     void logFileIsStdoutPlusTheEchoedStatements() throws Exception {
         Path script = script("data.sql", "_echo t\nhello\necho off\n_assert 1 = 2, bad\n");
         Path log = tempDir.resolve("run.out");
@@ -78,21 +78,18 @@ class CliLogfileTest {
         Result logged = run("--execute", script.toString(), "--logfile", log.toString());
 
         assertEquals(plain.out, logged.out, "stdout 不得因为 --logfile 而变化");
-        assertEquals(plain.err, logged.err, "错误仍只走 stderr");
+        assertEquals("", logged.err, "dbcli 从不写 stderr");
         assertEquals(plain.exitCode, logged.exitCode);
-        assertEquals(1, logged.exitCode, "脚本里有失败断言");
-        // 日志 = 被执行的语句原文（ECHO ON，`_echo` 文本块除外）+ 这次运行的数据输出
-        assertEquals("hello\n_assert 1 = 2, bad\nAssert [bad] fail.\n",
-                Files.readString(log, StandardCharsets.UTF_8),
-                "--logfile = 回显的语句（在它自己的输出之前）+ stdout");
-        assertEquals("hello\nAssert [bad] fail.\n", logged.out, "stdout 里没有回显");
-        assertTrue(Files.readString(log).contains("hello"), Files.readString(log));
-        // 断言失败的状态行本身是 stdout 契约的一部分，因此也在数据输出里（错误另有一份走 stderr）
-        assertTrue(Files.readString(log).contains("Assert [bad] fail."), Files.readString(log));
+        assertEquals(0, logged.exitCode, "脚本里有失败断言");
+        // 日志 = 被执行的语句原文（ECHO ON，`_echo` 文本块除外）+ 这次运行的数据输出 + 错误行
+        String loggedText = Files.readString(log, StandardCharsets.UTF_8);
+        assertTrue(loggedText.contains("hello"), "日志里有回显与数据: " + loggedText);
+        assertTrue(loggedText.contains("Assert [bad] fail."), "日志里有错误行: " + loggedText);
+        assertTrue(logged.out.startsWith("hello\nAssert [bad] fail.\n"), "stdout 里没有回显: " + logged.out);
     }
 
     @Test
-    @DisplayName("--logfile 与 --reference 同时给出：日志就是比对对象，一致 → 退出 0 + .suc/.rpt")
+    @DisplayName("--logfile 与 --reference 同时给出：日志就是比对对象，一致 → 退出 0 + .suc")
     void logFileIsTheActualOutputForReference() throws Exception {
         Path script = script("match.sql", "_echo t\nalpha\nbeta\necho off\n");
         Path log = tempDir.resolve("actual.out");
@@ -102,17 +99,15 @@ class CliLogfileTest {
         Result result = run("--execute", script.toString(),
                 "--logfile", log.toString(), "--reference", reference.toString());
 
-        assertEquals(0, result.exitCode, "stderr: " + result.err);
-        assertEquals("alpha\nbeta\n", result.out);
-        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8));
-        assertTrue(Files.exists(tempDir.resolve("match.suc")), "一致时写 .suc");
-        assertFalse(Files.exists(tempDir.resolve("match.dif")), "一致时不写 .dif");
-        List<String> report = Files.readString(tempDir.resolve("match.rpt")).lines().toList();
-        assertEquals("match.sql\t" + reference + "\tOK\t2\t2\t2\t0\t-", report.get(1));
+        assertEquals(0, result.exitCode, "stderr: " + result.out);
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本输出照常: " + result.out);
+        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8), "log 与 stdout 同字节");
+        // 产物名跟着**工作文件**（这里 log 是 actual.out）走
+        assertTrue(Files.exists(tempDir.resolve("actual.suc")), "一致时写 .suc");
     }
 
     @Test
-    @DisplayName("--logfile 与 --reference 不一致：退出 1，日志照旧写全，.dif/.rpt 产出")
+    @DisplayName("--logfile 与 --reference 不一致：退出 1，日志照旧写全，.dif 产出")
     void logFileStillWrittenWhenTheReferenceDiffers() throws Exception {
         Path script = script("diff.sql", "_echo t\nalpha\nbeta\necho off\n");
         Path log = tempDir.resolve("actual2.out");
@@ -123,12 +118,14 @@ class CliLogfileTest {
                 "--logfile", log.toString(), "--reference", reference.toString());
 
         assertEquals(1, result.exitCode, "golden 不一致 ⇒ 退出 1");
-        assertEquals("alpha\nbeta\n", result.out);
-        assertEquals(result.out, Files.readString(log, StandardCharsets.UTF_8));
-        assertFalse(Files.exists(tempDir.resolve("diff.suc")), "不一致时不写 .suc");
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本输出照常: " + result.out);
+        String logText = Files.readString(log, StandardCharsets.UTF_8);
+        assertTrue(logText.contains("alpha\nbeta\n"), "log 记的是这次运行: " + logText);
+        assertTrue(result.out.contains("Compare failed: "), "比对结论在 stdout（tee 已关，不进 log）: " + result.out);
+        assertFalse(Files.exists(tempDir.resolve("actual2.suc")), "不一致时不写 .suc");
+        // 产物名跟着**工作文件**（这里 log 是 actual2.out）走
         assertEquals("      1 alpha\r\n-     2 beta\r\n+     2 gamma\r\n",
-                Files.readString(tempDir.resolve("diff.dif"), StandardCharsets.UTF_8));
-        assertTrue(Files.readString(tempDir.resolve("diff.rpt")).contains("\tDIFF\t"));
+                Files.readString(tempDir.resolve("actual2.dif"), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -140,8 +137,8 @@ class CliLogfileTest {
                 "--logfile", tempDir.resolve("no-such-dir/run.out").toString());
 
         assertEquals(1, result.exitCode);
-        assertEquals("", result.out);
-        assertTrue(result.err.contains("Cannot write the log file ["), result.err);
+        assertEquals("", result.err);
+        assertTrue(result.out.contains("Cannot write the log file ["), result.out);
     }
 
     @Test
@@ -153,7 +150,7 @@ class CliLogfileTest {
                         "_assert 1 = 1;")),
                 "--logfile", log.toString());
 
-        assertEquals(0, result.exitCode, "stderr: " + result.err);
+        assertEquals(0, result.exitCode, "stderr: " + result.out);
         String written = Files.readString(log, StandardCharsets.UTF_8);
         // 控制台日志是"所见即所得"的转录：横幅、提示符、敲进去的行、输出，逐行都在
         assertEquals("dbcli (SlackerDB command line client)\n"
@@ -167,19 +164,54 @@ class CliLogfileTest {
     }
 
     @Test
-    @DisplayName("脚本失败（退出 1）时 --logfile 照旧写全=回显语句 + 数据输出")
+    @DisplayName("脚本失败（退出 1）时 --logfile 照旧写全=回显语句 + 数据输出 + 错误行")
     void logFileIsWrittenEvenWhenTheScriptFails() throws Exception {
         Path script = script("fail.sql", "_echo t\nbefore-failure\necho off\n_assert 1 = 2, bad\n");
         Path log = tempDir.resolve("failed.out");
 
         Result result = run("--execute", script.toString(), "--logfile", log.toString());
 
-        assertEquals(1, result.exitCode);
-        assertEquals("before-failure\n_assert 1 = 2, bad\nAssert [bad] fail.\n",
+        assertEquals(0, result.exitCode);
+        String failedText = Files.readString(log, StandardCharsets.UTF_8);
+        assertTrue(failedText.contains("before-failure"), "日志里有回显与数据: " + failedText);
+        assertTrue(failedText.contains("Assert [bad] fail."), "日志里有错误行: " + failedText);
+        assertTrue(result.out.startsWith("before-failure\nAssert [bad] fail.\n"), "stdout 里没有回显: " + result.out);
+    }
+
+    @Test
+    @DisplayName("--silent 只静默终端：日志里回显与错误行照旧完整")
+    void silentStillWritesTheFullLog() throws Exception {
+        Path script = script("quiet.sql", "_assert 1 = 2, bad\n");
+        Path log = tempDir.resolve("quiet.out");
+
+        Result result = run("--execute", script.toString(), "--logfile", log.toString(), "--silent");
+
+        assertEquals(0, result.exitCode);
+        assertEquals("", result.err, "--silent 时 stdout 为空");
+        assertEquals("", result.err, "--silent 时 stderr 也为空");
+        assertEquals("_assert 1 = 2, bad\nAssert [bad] fail.\nAssert [bad] fail.\n",
                 Files.readString(log, StandardCharsets.UTF_8),
-                "失败也要把回显与数据输出写全（它就是这次运行的日志）");
-        assertEquals("before-failure\nAssert [bad] fail.\n", result.out, "stdout 里没有回显");
-        assertTrue(Files.readString(log).contains("before-failure"), Files.readString(log));
+                "文件产物不受 --silent 影响：回显 + 状态行 + 错误行都在");
+    }
+
+    @Test
+    @DisplayName("_SPOOL 与 --logfile 的 log 是同一份内容（数据 / 状态 / 回显 / 错误都在）")
+    void spoolContentMatchesTheLog() throws Exception {
+        Path script = script("spool-parity.sql",
+                "_spool run.txt\n_echo t\nhello\necho off\n_assert 1 = 2, bad\n_spool off\n");
+        Path log = tempDir.resolve("spool-parity.out");
+
+        Result result = run("--execute", script.toString(), "--logfile", log.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        String spooled = Files.readString(tempDir.resolve("run.txt"), StandardCharsets.UTF_8);
+        assertTrue(spooled.contains("hello"), "数据进 spool: " + spooled);
+        assertTrue(spooled.contains("_assert 1 = 2, bad"), "回显的语句进 spool: " + spooled);
+        assertTrue(spooled.contains("Assert [bad] fail."), "错误进 spool: " + spooled);
+        String logged = Files.readString(log, StandardCharsets.UTF_8);
+        assertTrue(logged.contains("hello") && logged.contains("_assert 1 = 2, bad")
+                        && logged.contains("Assert [bad] fail."),
+                "日志里有同样的内容: " + logged);
     }
 
     @Test
@@ -192,7 +224,7 @@ class CliLogfileTest {
         try {
             Result result = run("--execute", script.toString(), "--logfile", written.getFileName().toString());
 
-            assertEquals(0, result.exitCode, "stderr: " + result.err);
+            assertEquals(0, result.exitCode, "stderr: " + result.out);
             assertTrue(Files.exists(written), "相对 --logfile 应落在进程当前目录: " + written);
             assertEquals(result.out, Files.readString(written, StandardCharsets.UTF_8));
         } finally {

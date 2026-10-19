@@ -23,30 +23,31 @@ import java.util.List;
  *       所以状态行、错误、日志都不得混进来；</li>
  *   <li>{@link #printStatus(String)} → <b>stdout</b>（状态行也是输出契约的一部分，例如
  *       {@code Assert successful.}/{@code Compare failed.}/{@code 2 rows selected.}），同时写 spool；</li>
- *   <li>{@link #printError(String)} → <b>stderr</b>，<b>不写 spool</b>。理由：spool 文件是"数据通道"
- *       （常被直接拿去 {@code _COMPARE}），错误是控制流信号（决定 {@code _WHENEVER ERROR} 与退出码），
- *       把它写进数据文件会让"数据里有没有错误文本"变成比对结果的一部分，反而不可解释；
- *       错误另有 stderr 与 logback 日志两条可见路径。</li>
+ *   <li>{@link #printError(String)} → <b>stdout</b>、tee（{@code --logfile} / {@code --reference} 的 log）
+ *       与 spool（{@code _SPOOL}）：三者内容一致。日志与 spool 都是"这次运行发生过什么"的记录，
+ *       少了错误行就等于少了一半事实；stdout 才是那份"只放数据与状态行"的比对产物。</li>
  *   <li>{@link #printTable} 用 {@link SqlTableRenderer} 渲染后按数据行输出（表格是数据）。</li>
  * </ul>
  *
  * <h2>{@code --silent}（完全静默）</h2>
- * <p>上面四条**终端**通道一起关掉：stdout（数据/状态行）与 stderr（错误/诊断）都不出字节，
+ * <p>上面四条**终端**通道一起关掉：stdout（数据/状态行/错误/诊断）不出字节，
  * 这次运行唯一的结果是退出码。spool 与 tee（{@code --logfile} / {@code --reference} 的 log）
  * <b>照常写</b>：它们是文件产物，不是"打印"；同一次运行的 log 因此与是否 {@code --silent} 无关。</p>
  *
  * <h2>spool（{@code _SPOOL}）</h2>
- * <p>tee 语义：数据与状态行**同时**写 stdout 与 spool 文件；spool 行尾固定 {@code "\n"}
+ * <p>tee 语义：数据行、状态行、诊断行（{@code _SET TIMING/TIME}）、错误行与被执行语句的原文
+ * **同时**写 stdout（错误与回显除外——它们只进文件）与 spool 文件，因此 <b>spool 的内容与
+ * {@code --logfile} 的 log 完全一致</b>，只差"谁是 tee 目标"。spool 行尾固定 {@code "\n"}
  * （不随平台变化，便于比对）；文件按 UTF-8 写出、打开时截断。</p>
  *
  * <h2>输出 tee（{@code --logfile} 与 {@code --reference}）</h2>
  * <p>与 spool 同一条 tee 路径、但由**命令行选项**在整次运行期间打开（见 {@link #startTee} /
  * {@link #addTee}）：{@code --logfile} 因此拿到"与 stdout 相同的内容"，外加
  * {@link #printInput} 写的被执行语句原文（{@code _SET ECHO} 默认 on，见
- * {@code ScriptRunner.echoInput}）——所以日志 = 回显的语句 + stdout 的数据/状态行。
+ * {@code ScriptRunner.echoInput}），以及 {@link #printError} 的错误行
+ * ——所以日志 = 回显的语句 + stdout 的数据/状态行/诊断行 + 错误行（与 {@code _SPOOL} 同一份内容）。
  * {@code --reference} 把这份字节留给 {@code report.ReferenceReport} 做 golden 比对。
- * 它**只镜像 stdout 与回显**（错误走 stderr，本来就不在里面），
- * 并且**不改动 stdout 的任何字节** —— 不给这两个选项时的输出逐字节不变。</p>
+ * 它**不改动 stdout 的任何字节** —— 不给这两个选项时的输出逐字节不变。</p>
  */
 public final class ScriptOutput implements AutoCloseable {
 
@@ -54,7 +55,7 @@ public final class ScriptOutput implements AutoCloseable {
     private final PrintWriter err;
 
     /**
-     * {@code --silent}：**终端上什么都不打印**——数据、状态行、错误、诊断一概不出现在 stdout/stderr。
+     * {@code --silent}：**终端上什么都不打印**——数据、状态行、错误、诊断一概不出现在 stdout。
      *
      * <p>唯一留下的结果是进程退出码。文件产物（{@code _SPOOL}、{@code --logfile}、
      * {@code --reference} 的 log）**不受影响**：它们不是"打印"，而且 {@code --ref} 的证据不能因为
@@ -126,7 +127,7 @@ public final class ScriptOutput implements AutoCloseable {
         return renderOptions;
     }
 
-    /** {@code _SET OUTFORMAT}：换格式（CSV 同时是机器可读模式，见 {@link #isMachineReadable()}）。 */
+    /** {@code _SET OUTFORMAT}：换结果集的渲染格式（table / vertical / csv；不影响状态行）。 */
     public void setOutputFormat(RenderOptions.Format format) {
         this.renderOptions = renderOptions.withFormat(format);
     }
@@ -147,33 +148,27 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 机器可读模式：stdout 只放可解析的数据。
+     * 诊断行：走 <b>stdout</b>（与数据/状态行同一条通道），因此也进 {@code --logfile}/{@code --ref} 的 log
+     * 与 {@code _SPOOL}。
      *
-     * <p>它**就是** {@code _SET OUTFORMAT CSV}（不再是单独的开关）：CSV 是导出格式，状态行会让
-     * 输出无法被 CSV 解析，因此这种模式下状态行一律让路；错误与退出码不受影响。</p>
-     */
-    public boolean isMachineReadable() {
-        return renderOptions.format() == RenderOptions.Format.CSV;
-    }
-
-    /**
-     * 诊断行：只走 **stderr**，不进 spool/tee（它不是数据，不能让 golden 因耗时抖动而红）。
+     * <p>目前用于 {@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间。它们<b>不是</b>错误：
+     * 放在 stdout 是为了"跑一遍就能看到、也能留在日志里"（排查慢语句时最常看的就是这两行）。
+     * 代价是它们每次都不同：需要逐字节比对的场合用 {@code _set timing off} / {@code _set time off}
+     * 关掉（默认就是 off）。</p>
      *
-     * <p>目前用于 {@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间；与
-     * {@link #printError} 的区别只是语义（这不是错误），两者都写同一个流。</p>
-     *
-     * <p>控制台转录模式（{@link #setTranscript}）下同时进日志：那时日志就是"屏幕上出现过什么"，
-     * 少一行就不忠实。</p>
+     * <p>与数据行的区别只有一点：不受 {@code _SET TERMOUT} 影响——那是"这批结果不要"，
+     * 而耗时/时间是"这次跑得怎么样"。</p>
      */
     public void printDiagnostic(String line) {
-        if (line == null || silent) {
+        if (line == null) {
             return;
         }
-        writeLine(err, line);
-        if (transcript) {
-            synchronized (writeLock) {
-                writeTeeQuietly(line);
+        synchronized (writeLock) {
+            if (!silent) {
+                writeLine(out, line);
             }
+            writeSpool(line);
+            writeTee(line);
         }
     }
 
@@ -190,8 +185,8 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 转录行：横幅 / {@code 提示符 + 敲进去的那一行}。只写日志（{@code --logfile}/{@code --ref}），
-     * 不写 stdout、不进 {@code _SPOOL}——终端上这些字节已经出现过，重复打印会污染数据通道。
+     * 转录行：横幅 / {@code 提示符 + 敲进去的那一行}。写日志（{@code --logfile}/{@code --ref}）与 {@code _SPOOL}，
+     * 不写 stdout——终端上这些字节已经出现过，重复打印会污染数据通道。
      */
     public void printTranscript(String line) {
         if (line == null || line.isEmpty() || silent || !echo || !transcript) {
@@ -199,6 +194,7 @@ public final class ScriptOutput implements AutoCloseable {
         }
         synchronized (writeLock) {
             writeTee(line);
+            writeSpoolQuietly(line);
         }
     }
 
@@ -228,13 +224,18 @@ public final class ScriptOutput implements AutoCloseable {
      * <p>按 SQL*Plus 的 ECHO 口径：它只说明"这次运行跑了什么"，属于**日志**内容，不是运行结果，
      * 因此<b>不进 stdout、也不进 {@code _SPOOL}</b>——stdout 仍然只有数据与状态行，控制台与
      * {@code --execute} 的输出因此仍然逐字节一致。</p>
+     *
+     * <p>不看 {@code --silent}：那条开关只静默终端，回显本来就只在文件里，日志不该因此缺半截。</p>
+     *
+     * <p>与日志一样，回显也进 {@code _SPOOL}：spool 与 log 内容一致（只差"谁是 tee 目标"）。</p>
      */
     public void printInput(String text) {
-        if (text == null || text.isEmpty() || silent || !echo) {
+        if (text == null || text.isEmpty() || !echo) {
             return;
         }
         synchronized (writeLock) {
             writeTee(text);
+            writeSpoolQuietly(text);
         }
     }
 
@@ -258,17 +259,16 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 状态行：stdout + spool（机器可读模式不打印也不落盘；{@code --silent} 只关 stdout；
-     * {@code _SET FEEDBACK OFF} 时整条不要）。
+     * 状态行：stdout + spool。**格式与它无关**——{@code _set outformat csv} 只改"结果集怎么渲染"，
+     * 状态行是否出现由 {@code _SET FEEDBACK}（以及 {@code --silent}）决定。
      *
-     * <p>{@code --format csv} 会打开机器可读模式：状态行（{@code 2 rows selected.}、
-     * {@code Assert successful.}、{@code Compare failed.}…）不再进 stdout，否则导出文件无法被
-     * CSV 解析。失败仍会经 stderr 与退出码表达（见 {@code ScriptRunner.dispatch}/{@code reportError}）。</p>
+     * <p>（早期实现让 CSV 顺带吞掉状态行，理由是"导出文件要能被 CSV 解析"；那让一个格式开关偷偷改了
+     * 另一类输出。现在想只留数据就显式 {@code _set feedback off}。）</p>
      *
      * @param line 可为 null（表示"本命令无输出"，见 {@code CommandOutcome.Status}）
      */
     public void printStatus(String line) {
-        if (line == null || isMachineReadable() || !feedback) {
+        if (line == null || !feedback) {
             return;
         }
         synchronized (writeLock) {
@@ -297,21 +297,30 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
-     * 错误行：只走 stderr（见类注释：不写 spool）。
+     * 错误行：**同时**写 stdout、tee（{@code --logfile} / {@code --reference} 的 log）与 spool。
      *
-     * <p>它属于 {@code _SET FEEDBACK} 管的那一类：关掉之后**摘要与错误都不打印**
-     * （错误计数与退出码不受影响——不说，不等于没发生）。{@code --silent} 时同样不打印。</p>
+     * <p>为什么错误也要进文件：日志与 spool 都是"这次运行发生过什么"的记录。只写 stdout 的话，
+     * 一个失败的脚本留下的日志/spool 看起来就像一次干净的运行——恰恰缺少最要紧的那几行
+     * （{@code Not connected.}、{@code Assert [x] fail.} 这类消息本身，不带行号）。</p>
+     *
+     * <p>它属于 {@code _SET FEEDBACK} 管的那一类：关掉之后**摘要与错误都不打印**（日志里也没有，
+     * 错误计数与退出码不受影响——不说，不等于没发生）。{@code --silent} 只静默**终端**：
+     * stdout 不出字节，但日志照常写（文件产物与 {@code --silent} 无关，见类注释）。</p>
      */
     public void printError(String message) {
-        if (message == null || silent || !feedback) {
+        if (message == null || !feedback) {
             return;
         }
-        writeLine(err, message);
-        if (transcript) {
-            // 转录模式：错误在屏幕上也出现过，日志里要有它（仍然不进 spool：那是数据通道）
-            synchronized (writeLock) {
-                writeTeeQuietly(message);
-            }
+        if (!silent) {
+            writeLine(err, message);
+        }
+        // 错误同时进日志（--logfile / --ref 的 tee）与 _SPOOL：三者内容一致，
+        // 这样 spool 出来的文件就是"这次运行发生过什么"的完整记录。
+        // 用 quietly 版本：日志/spool 写不进去时会调 printError，直接复用会无限递归。
+        // 这里刻意不看 silent：--silent 只关终端，文件产物"照常写"。
+        synchronized (writeLock) {
+            writeTeeQuietly(message);
+            writeSpoolQuietly(message);
         }
     }
 
@@ -458,8 +467,27 @@ public final class ScriptOutput implements AutoCloseable {
             spoolWriter.write('\n');
             spoolWriter.flush();
         } catch (IOException spoolFailed) {
-            // spool 失败不改变脚本结果：把它当错误打到 stderr，并停掉 spool（避免每行都报一次）
+            // spool 失败不改变脚本结果：把它当错误打到 stdout，并停掉 spool（避免每行都报一次）
             printError("ERROR: cannot write spool file [" + spoolFile + "]: " + spoolFailed.getMessage());
+            stopSpool();
+        }
+    }
+
+    /**
+     * 写 spool，但**不回报**失败（错误行与回显行走这条）。
+     *
+     * <p>与 {@code writeTeeQuietly} 同一取舍：{@link #writeSpool} 失败时会调 {@link #printError}，
+     * 而错误也要写 spool——直接复用会无限递归，所以这里"写不进去就停掉 spool，不再多说一句"。</p>
+     */
+    private void writeSpoolQuietly(String line) {
+        if (spoolWriter == null) {
+            return;
+        }
+        try {
+            spoolWriter.write(line);
+            spoolWriter.write('\n');
+            spoolWriter.flush();
+        } catch (IOException ignored) {
             stopSpool();
         }
     }
@@ -467,7 +495,7 @@ public final class ScriptOutput implements AutoCloseable {
     /**
      * 写 tee 目标（{@code --logfile} / {@code --reference}）。
      *
-     * <p>写失败**不改变脚本结果**（与 spool 同一取舍）：把错误打到 stderr 并停掉全部 tee，
+     * <p>写失败**不改变脚本结果**（与 spool 同一取舍）：把错误打到 stdout 并停掉全部 tee，
      * 让命令行层在收尾时报"拿不到实际输出"，而不是让脚本因为一个旁路文件失败。</p>
      */
     private void writeTee(String line) {

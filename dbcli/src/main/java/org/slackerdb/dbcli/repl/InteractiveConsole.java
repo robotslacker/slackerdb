@@ -31,7 +31,7 @@ import java.util.List;
  *
  * <h2>退出</h2>
  * <p>{@code _EXIT n}/{@code _QUIT n}、Ctrl-D（EOF）都会结束控制台；
- * 退出码与批处理同一口径（{@link ScriptContext#finalExitCode()}：显式非 0 码优先，
+ * 退出码与批处理同一口径（{@link ScriptContext#finalExitCode()}：显式 {@code _EXIT n}（含 0）优先，
  * 否则有错误为 1）。Ctrl-C 分两种情况：提示符处取消当前输入（丢掉没写完的缓冲），
  * **执行期**取消正在跑的语句（{@code Statement.cancel()}），都不退出。</p>
  *

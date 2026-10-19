@@ -80,19 +80,6 @@ public interface SqlExecutor extends AutoCloseable {
     }
 
     /**
-     * {@code _SET MAXROWS n}：单条**查询**最多取回多少行（0 = 不限）。
-     *
-     * <p>为什么需要它：结果集在渲染前要整块进内存（列宽要扫全表），一张大表足以把客户端拖垮。
-     * 有了上限，超出的部分被截断并在状态行里明说（{@code (truncated at max-rows n)}），
-     * 而不是"悄悄少几行"或"直接 OOM"。</p>
-     *
-     * <p>这是**唯一**的结果集限额参数（脚本里用 {@code _SET MAXROWS} 改），
-     * 命令行不另设同名开关：限额属于"这次脚本怎么跑"，写在脚本里比写在命令行上更容易被看见与复核。</p>
-     */
-    default void setMaxRows(int rows) {
-    }
-
-    /**
      * {@code _SET TIMEOUT n}：单条语句的服务端超时（秒；0 = 不限）。
      *
      * <p>为什么会话级而不是每条语句写一个：测试脚本里经常是"某一段等待类查询可能挂很久"，

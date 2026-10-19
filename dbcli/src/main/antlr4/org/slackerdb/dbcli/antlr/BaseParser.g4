@@ -47,11 +47,12 @@ host    : HOST HOST_EXPRESSION (SEMICOLON)? CRLF?;
 // 错误处理操作
 whenever:   WHENEVER WHENEVER_ERROR (WHENEVER_CONTINUE|(WHENEVER_EXIT WHENEVER_EXITCODE)) WHENEVER_SEMICOLON? CRLF?;
 
-// 输出重定向：`_SPOOL <file>` 开始，`_SPOOL`（不带参数）或 `_SPOOL OFF` 停止。
+// 输出重定向：`_SPOOL <file>` 开始，`_SPOOL OFF` 停止。
 //
-// 参数是可选的：没有参数就是"停止 spool"。以前靠"`_spool` 少一个必填参数 → ANTLR 错误恢复
-// 仍给出 file='' 且 errorCode=1"来兜（引擎里那段 isStopSpoolQuirk 补丁），
-// 现在语法层直接接受这种写法，补丁可以删掉。
+// 参数在语法层仍是"可选"的（`(SPOOL_OFF | SPOOL_EXPRESSION)?`），但**引擎不接受空参数**：
+// 光写 `_SPOOL` 会得到 `Spool needs a file name (use _SPOOL OFF to stop spooling).`。
+// 为什么不把它改成必填：`_SPOOL` 后面紧跟换行时，改成必填会让下一行被当成文件名吞掉
+// （SpoolMode 里的 SPOOL_EXPRESSION 能匹配标识符），那比"多一条可读错误"糟得多。
 spool   : SPOOL
         (SPOOL_OFF | SPOOL_EXPRESSION)?
         (SPOOL_SEMICOLON)? SPOOL_CRLF?;

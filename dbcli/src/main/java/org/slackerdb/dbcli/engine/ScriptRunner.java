@@ -40,13 +40,13 @@ import java.util.regex.Pattern;
  *
  * <h2>解析层认不下来怎么办（dbcli 不解释语法）</h2>
  * <p>分析器认不下来的输入**绝不**把解析器的位置信息拿给使用者：{@code line…:… …}、
- * {@code missing SQL_END}、{@code extraneous input} 这一类文案一律不打印（{@code stderr} 也不出现）。
+ * {@code missing SQL_END}、{@code extraneous input} 这一类文案一律不打印。
  * 分流看**首词**与**"是不是还没写完"**（{@link SqlAnalyzer.Result#incompleteInput()}：报错是否都落在
  * 输入末尾），见 {@link #handleUnparsable}：</p>
  * <ul>
  *   <li><b>{@code _} 开头、还没写完</b>（{@code _echo t} 缺 {@code echo off}、光秃秃的 {@code _help}）→
  *       继续读下一行（控制台给续行提示 {@code "   > "}）；脚本读到 EOF 还没写完 →
- *       一条 {@code Incomplete command [...]}（stderr、退出码 1），**不送库**；</li>
+ *       一条 {@code Incomplete command [...]}（stdout、清错误计数），**不送库**；</li>
  *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _load map x}、{@code _use sql}）→
  *       {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
  *   <li><b>其余一切</b>（真正的 SQL：{@code selec 1}、{@code select * frm t}）→ 把**原始文本**原样交给
@@ -75,11 +75,11 @@ import java.util.regex.Pattern;
  *
  * <h2>错误、{@code _WHENEVER} 与退出码（§3.7）</h2>
  * <ul>
- *   <li>错误 = 可读消息（打到 stderr）+ 错误计数 1 次；默认行为是 <b>继续</b>；</li>
+ *   <li>错误 = 可读消息（打到 stdout，同时也进 {@code --logfile}/ref 日志）+ 错误计数 1 次；默认行为是 <b>继续</b>；</li>
  *   <li>{@code _WHENEVER ERROR EXIT n}：第一次出错就**立刻**结束整次运行并返回 {@code n}；</li>
  *   <li>{@code _WHENEVER ERROR CONTINUE}：显式回到默认行为；</li>
  *   <li>{@code _EXIT n}/{@code _QUIT n}：立刻以 {@code n} 结束；</li>
- *   <li>最终退出码由 {@link ScriptContext#finalExitCode()} 统一计算：显式退出码优先，
+ *   <li>最终退出码由 {@link ScriptContext#finalExitCode()} 统一计算：显式 {@code _EXIT n}（含 0）压过一切，
  *       否则"有错误 → 1"（这条同时覆盖 {@code _COMPARE} 失败 1 与断言失败），否则 0；</li>
  *   <li>未捕获异常由 {@code Main} 收敛成 255（本类内部不放任异常外溢）。</li>
  * </ul>
@@ -190,13 +190,13 @@ public final class ScriptRunner {
     }
 
     /**
-     * 打开一个"逐行喂入"的会话，并指定它是否参与错误定位。
+     * 打开一个"逐行喂入"的会话，并指定它是不是脚本会话。
      *
-     * @param located {@code false} 表示这是交互式控制台会话：错误文案不带 {@code <console>:N:} 前缀
-     *                （人手敲的输入没有"第几行"这回事，见 {@link ScriptContext#locationPrefix()}）
+     * @param scriptSession {@code false} 表示这是交互式控制台会话（它不该回显输入）
      */
-    public ScriptSession openSession(String scriptName, Path scriptFile, List<String> argv, boolean located) {
-        return new ScriptSession(this, context, scriptName, scriptFile, argv, located);
+    public ScriptSession openSession(String scriptName, Path scriptFile, List<String> argv,
+                                     boolean scriptSession) {
+        return new ScriptSession(this, context, scriptName, scriptFile, argv, scriptSession);
     }
 
     private int runScript(String text, String scriptName, Path scriptFile, List<String> argv) {
@@ -234,7 +234,7 @@ public final class ScriptRunner {
      *
      * <p>为什么需要这一步：脚本可能启动作业之后直接结束（漏写 {@code _JOB WAIT}，或者以为
      * 作业失败不影响结论）。那种情况下没有任何一处会把失败反映到退出码上，CI 就会把一次失败
-     * 判成通过。这里在顶层脚本结束时统一收口：每个没被认领的失败作业一条错误（stderr、计错误数），
+     * 判成通过。这里在顶层脚本结束时统一收口：每个没被认领的失败作业一条错误（stdout、计错误数），
      * 然后认领它们，避免同一件事被算两次。</p>
      */
     private void reportUnacknowledgedJobFailures() {
@@ -263,7 +263,7 @@ public final class ScriptRunner {
      * <p>分析器给不出可执行的 IR 时（{@code parsedObject==null}，或词法/语法监听器报过错），
      * 这条候选就按"解析失败"处理：绝不打印解析器文案，而是走 {@link #handleUnparsable}。
      * 而**访问器**给出的可读业务错误（{@code parserError=false}，如 SFTP 权限位写错）保持原样：
-     * 它不是解析层文案，照旧一行进 stderr。</p>
+     * 它不是解析层文案，照旧一行进 stdout。</p>
      *
      * @param rawCandidate 候选语句原文（可能只是累积缓冲的前缀）
      * @return {@code true} 表示这条候选**已定性**（已执行或已报错，调用方可从缓冲消费掉）；
@@ -273,7 +273,7 @@ public final class ScriptRunner {
         long startedAt = System.nanoTime();
         boolean handled = handleStatement(rawCandidate);
         if (handled) {
-            // `_SET TIMING` / `_SET TIME`：这条语句跑完之后补一行（打到 stderr，见 reportStatementEnd）
+            // `_SET TIMING` / `_SET TIME`：这条语句跑完之后补一行（打到 stdout，见 reportStatementEnd）
             reportStatementEnd(startedAt);
         }
         return handled;
@@ -495,7 +495,7 @@ public final class ScriptRunner {
      * 一段 SQL 文本的**唯一**执行/输出路径：IR 解析出来的语句与"原样送库"的原始文本都走这里。
      *
      * <p>成功 → 表格 + 状态行（{@code _SET FEEDBACK OFF} 时只有表格）；失败 → 执行层给出的那一行
-     * 错误进 stderr 并计一次错误（未连接时就是 {@code Not connected.}）。</p>
+     * 错误进 stdout 并计一次错误（未连接时就是 {@code Not connected.}）。</p>
      */
     private void executeSqlText(String statement) {
         // COPY 的 STDIN/STDOUT 数据流要在协议层来回送数据（COPY_IN/COPY_OUT），本客户端没有这条数据通道。
@@ -656,7 +656,7 @@ public final class ScriptRunner {
     /**
      * 把"怎么打印"的开关同步到输出层：{@code ECHO}（输入回显）、{@code FEEDBACK}（摘要与错误）、
      * {@code TERMOUT}（结果集输出）、{@code HEADER}（表头）、{@code OUTFORMAT}（格式）、
-     * {@code LINEWIDTH}/{@code COLWIDTH}（换行与截断）。
+     * {@code LINEWIDTH}/{@code COLWIDTH}（换行与截断）、{@code DIFF_REPORT_HTML}（{@code _COMPARE} 的 HTML 报告）。
      *
      * <p>选项表是唯一事实来源（{@link ScriptContext}），输出层只拿到生效值——与
      * {@code _SET AUTOCOMMIT} 落到执行层是同一个做法。</p>
@@ -671,6 +671,8 @@ public final class ScriptRunner {
                     .setOutputFormat(RenderOptions.parseFormat(context.option("outformat")));
             case "linewidth" -> context.output().setLineWidth(context.lineWidth());
             case "colwidth" -> context.output().setColWidth(context.colWidth());
+            case "diff_report_html" -> context.dispatcher()
+                    .setDiffReportHtml(context.diffReportHtmlOn());
             default -> {
                 // 其它选项与打印无关
             }
@@ -705,7 +707,7 @@ public final class ScriptRunner {
     }
 
     /**
-     * {@code _SET MAXROWS|TIMEOUT <非负整数>}：校验 → 记进选项表 → 立刻套到执行层。
+     * {@code _SET TIMEOUT <非负整数>}：校验 → 记进选项表 → 立刻套到执行层。
      *
      * <p>为什么选项要同时落到执行层：这两个值是 JDBC 建 {@code Statement}／读结果集时用的限额，
      * 只记在选项表里不生效；而执行层是唯一知道"怎么用它们"的地方
@@ -727,7 +729,6 @@ public final class ScriptRunner {
         }
         context.setOption(optionName, String.valueOf(number));
         switch (name) {
-            case "maxrows" -> context.sqlExecutor().setMaxRows(number);
             case "timeout" -> context.sqlExecutor().setQueryTimeout(number);
             case "linewidth", "colwidth" -> applyPrintOptions(optionName);
             default -> reportError("Unknown set option [" + optionName + "].");
@@ -746,7 +747,10 @@ public final class ScriptRunner {
     // ---------------------------------------------------------------------- SPOOL
 
     /**
-     * {@code _SPOOL <file>} 开始 tee；{@code _SPOOL}（无参）或 {@code _SPOOL OFF} 停止 tee。
+     * {@code _SPOOL <file>} 开始 tee；{@code _SPOOL OFF} 停止 tee。
+     *
+     * <p><b>没有"无参"形态</b>：{@code _SPOOL} 必须带文件名或 {@code OFF}，光写 {@code _SPOOL}
+     * 会给一条可读错误（以前它被当成"停止"，那是多余的第二种写法，已经取消）。</p>
      *
      * <p><b>{@code _SPOOL OFF} 的语义</b>：{@code OFF} 是词法层的关键字（{@code SPOOL_OFF}），
      * 因此 IR 里 {@code file} 就是脚本里写的 {@code off}/{@code OFF}；这里按大小写无关把它当"停止"。
@@ -756,7 +760,12 @@ public final class ScriptRunner {
     private void runSpool(Map<String, Object> ir) {
         Object rawFile = ir.get("file");
         String file = rawFile == null ? "" : String.valueOf(rawFile).strip();
-        if (file.isEmpty() || STOP_SPOOL_WORD.equalsIgnoreCase(file)) {
+        if (file.isEmpty()) {
+            // 无参形态已取消：停止 spool 只有 _SPOOL OFF（见方法注释）
+            reportError("Spool needs a file name (use _SPOOL OFF to stop spooling).");
+            return;
+        }
+        if (STOP_SPOOL_WORD.equalsIgnoreCase(file)) {
             if (context.output().isSpooling()) {
                 // 先打状态再关文件：这样 spool 文件里两种标记（started/stopped）都在
                 context.output().printStatus("Spool stopped.");
@@ -1050,16 +1059,14 @@ public final class ScriptRunner {
     }
 
     /**
-     * 报一次错误：stderr + 错误计数 + {@code _WHENEVER ERROR} 判定。
+     * 报一次错误：stderr（同时进 --logfile/--ref 的日志）+ 错误计数 + {@code _WHENEVER ERROR} 判定。
      *
-     * <p>文案统一加**位置前缀**（{@code a.sql:12: }，{@code _START} 嵌套时是
-     * {@code a.sql:12 → b.sql:3: }，见 {@link ScriptContext#locationPrefix()}）：
-     * 脚本越复杂，"是哪一行"越是唯一有用的信息。状态行（stdout）不加前缀——
-     * 它是与 golden 比对的数据，位置只属于诊断通道。</p>
+     * <p>文案**就是消息本身**，不加位置前缀：日志/ref 是给人 review、也常常要手工改的产物，
+     * 行号会让它一改脚本就得跟着调整；要定位就看消息本身与它前后输出的数据。</p>
      */
     private void reportError(String message) {
         String text = message == null || message.isBlank() ? "ERROR: unknown failure." : message;
-        context.output().printError(context.locationPrefix() + text);
+        context.output().printError(text);
         context.countError();
         ScriptContext.Whenever whenever = context.whenever();
         if ("exit".equalsIgnoreCase(whenever.action())) {
@@ -1126,7 +1133,7 @@ public final class ScriptRunner {
             "  _ECHO ... echo off           echo the following lines as data",
             "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
             "  _HELP [topic]                this list, or details for one command",
-            "  _HOST <command>              run a local command, stdout/stderr line by line",
+            "  _HOST <command>              run a local command; its stdout/stderr lines are printed",
             "  _JOB ...                     concurrent jobs (see _HELP JOB)",
             "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
             "  _SET @name <value>           set a script variable",
@@ -1134,18 +1141,20 @@ public final class ScriptRunner {
             "  _SET FEEDBACK ON|OFF         print status lines and errors, e.g. 'N rows selected.' (default ON)",
             "  _SET TERMOUT ON|OFF          print result output, also to the log file (default ON)",
             "  _SET TIMING ON|OFF           print '<m> minutes <s> seconds <ms> ms elapsed.' after each",
-            "                             statement (default OFF; stderr)",
+            "                             statement (default OFF; stdout)",
             "  _SET TIME ON|OFF             print 'Current time: yyyy-MM-dd HH:mm:ss.SSS' after each",
-            "                             statement (default OFF; stderr)",
+            "                             statement (default OFF; stdout)",
             "  _SET OUTFORMAT table|vertical|csv   result format (default table)",
             "  _SET HEADER ON|OFF           print the header row (default ON)",
             "  _SET LINEWIDTH <n>           max display columns per line, longer lines wrap (default 200)",
             "  _SET COLWIDTH <n>            max display columns per cell, longer cells end with ...",
             "                             (default 40; LINEWIDTH/COLWIDTH do not apply to csv)",
+            "  _SET DIFF_REPORT_HTML ON|OFF also write <work>.html for a differing _COMPARE",
+            "                             (default OFF; the .dif file is always written)",
             "  _SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
-            "  _SET MAXROWS|TIMEOUT <n>     result-size cap / statement timeout (0 = none)",
+            "  _SET TIMEOUT <n>             per-statement server timeout in seconds (0 = none)",
             "  _SLEEP <seconds>             sleep",
-            "  _SPOOL <file> | _SPOOL       start a tee to <file> / stop it (also: _SPOOL OFF)",
+            "  _SPOOL <file>                start a tee to <file>; _SPOOL OFF stops it (no bare form)",
             "  _SSH ...                     remote SSH/SFTP (see _HELP SSH)",
             "  _START <script> [args...]    run a child script; args are ${ARGV1}, ${ARGV2}…",
             "  _WHENEVER ERROR CONTINUE|EXIT <n>",
@@ -1158,11 +1167,13 @@ public final class ScriptRunner {
     private static Map<String, List<String>> buildHelpTopics() {
         Map<String, List<String>> topics = new LinkedHashMap<>();
         topics.put("ASSERT", List.of(
-                "_ASSERT <selector|literal> <comparator> <literal> [, <name>]",
+                "_ASSERT <selector|literal> <comparator> <literal> [, <label>]",
                 "  selectors: RESULT.ERRORCODE / RESULT.ROWCOUNT / RESULT.STATUS / RESULT.ROWS.COUNT",
                 "             RESULT.HEADERS[i] / RESULT.COLUMNS[i] / RESULT.ROWS[r][c] (0-based)",
                 "             VAR.<name> / ENV.<name> / RUN.EXITCODE",
                 "  comparators: = == <> != > >= < <= CONTAINS NOTCONTAINS MATCHES EXISTS",
+                "  [, <label>] is a name for this assert: it only shows up in the status line",
+                "             (Assert [<label>] successful. / fail.), it is not a variable or alias.",
                 "  a failing assert counts as an error (so _WHENEVER ERROR applies)."));
         topics.put("COMPARE", List.of(
                 "_COMPARE <workFile> <refFile> [MASK|CASE|IGBLANK|TRIM ...]",
@@ -1182,19 +1193,19 @@ public final class ScriptRunner {
         topics.put("HOST", List.of(
                 "_HOST <command>",
                 "  runs the command through cmd.exe /c (Windows) or /bin/sh -c (elsewhere);",
-                "  stdout goes to stdout line by line, stderr to stderr; a non-zero exit code is an error."));
+                "  stdout lines become data, stderr lines become errors (both on stdout); a non-zero exit code is an error."));
         topics.put("JOB", List.of(
                 "_JOB JOBMANAGER ON|OFF",
                 "  start/stop accepting new jobs (jobs that are already running are not touched);",
-                "_JOB CREATE <name> script=<file> [k=v...]",
+                "_JOB CREATE <name> script=<file> [k=v...] [mode=thread|process] [timeout=s]",
                 "  define a job: a script plus the variables its script can read (${k});",
+                "  mode=thread (default) runs it as a thread here, mode=process as its own dbcli process;",
                 "  logon/profile/logfile/reference are run options, not variables;",
                 "_JOB SET <name> k=v...       redefine a job that is not running",
                 "_JOB START <name>            start it (it runs concurrently with this script)",
-                "_JOB WAIT <name> [timeout=s] [onfail=error|ignore]",
+                "_JOB WAIT <name> [timeout=s]",
                 "  wait for a job, or for a timer point (JOB:/TIMER: prefix);",
-                "  a FAILED/TIMEOUT job or a wait timeout counts as an error by default;",
-                "  onfail=ignore makes it a plain status line instead;",
+                "  a FAILED/TIMEOUT job or a wait timeout counts as an error;",
                 "  a failed job that is never waited for still fails the script;",
                 "_JOB SHOW <name>             state / thread / elapsed / exitCode",
                 "_JOB ABORT <name>            stop it now",
@@ -1216,9 +1227,9 @@ public final class ScriptRunner {
                 "                             (default ON; the exit code still reflects them)",
                 "_SET TERMOUT ON|OFF          display result sets (default ON; OFF drops them everywhere,",
                 "                             the log file and _SPOOL included)",
-                "_SET TIMING ON|OFF           per-statement elapsed time on stderr",
+                "_SET TIMING ON|OFF           per-statement elapsed time (stdout)",
                 "                             ('3 minutes 25 seconds 222 ms elapsed.'; default OFF)",
-                "_SET TIME ON|OFF             current system time after each statement on stderr",
+                "_SET TIME ON|OFF             current system time after each statement (stdout)",
                 "                             ('Current time: 2022-01-01 03:33:33.000'; default OFF)",
                 "_SET OUTFORMAT table|vertical|csv   result format (default table)",
                 "_SET HEADER ON|OFF           print the header row (default ON)",
@@ -1226,14 +1237,16 @@ public final class ScriptRunner {
                 "                             (default 200; does not apply to csv)",
                 "_SET COLWIDTH <n>            max display columns per cell; longer cells end with '...'",
                 "                             (default 40; does not apply to csv)",
+                "_SET DIFF_REPORT_HTML ON|OFF also write <work>.html for a differing _COMPARE",
+                "                             (default OFF; the .dif file is always written)",
                 "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
-                "_SET MAXROWS <n>             cap rows per query (0 = no cap); a capped result says"
-                        + " '(truncated at max-rows n)'",
+
+
                 "_SET TIMEOUT <n>             per-statement server timeout in seconds (0 = none)"));
         topics.put("SPOOL", List.of(
                 "_SPOOL <file>                tee data and status lines to <file>",
-                "_SPOOL                       stop the tee",
-                "_SPOOL OFF                   stop the tee as well ('off' means stop, not a file)",
+                "_SPOOL OFF                   stop the tee ('off' means stop, not a file; there is",
+                "                             no bare _SPOOL form - it is an error)",
                 "  to tee into a file whose name is really off, write a path: _SPOOL ./off"));
         topics.put("START", List.of(
                 "_START <script> [args...]",

@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 因为读状态的多半是别的线程（父脚本 {@code _JOB SHOW}/{@code _JOB WAIT}），写状态的是作业线程与
  * 请求停止的那条线程。</p>
  *
- * <p><b>输出落到文件而不是父脚本的 stdout</b>：作业的 stdout/stderr 写
+ * <p><b>输出落到文件而不是父脚本的 stdout</b>：作业的 stdout 与 stderr 都写
  * {@code <工作目录>/<作业名>.out} 与 {@code .err}（见 {@link JobOutput}）。并发作业因此不会互相交错，
  * 父脚本的 stdout 也仍然是"父脚本的产出"。</p>
  *
@@ -25,7 +25,6 @@ public final class Job implements JobControl {
 
     private final JobSpec spec;
     private final Path stdoutFile;
-    private final Path stderrFile;
 
     /** 已经登记过的"取消当前长操作"回调（见 {@link #onStop(Runnable)}）。 */
     private final Set<Runnable> cancellers = ConcurrentHashMap.newKeySet();
@@ -47,10 +46,9 @@ public final class Job implements JobControl {
     /** 进程模式下的子进程 pid（线程模式恒为 -1，{@code _JOB SHOW} 的 thread 列据此显示）。 */
     private volatile long processId = -1L;
 
-    Job(JobSpec spec, Path stdoutFile, Path stderrFile) {
+    Job(JobSpec spec, Path stdoutFile) {
         this.spec = spec;
         this.stdoutFile = stdoutFile;
-        this.stderrFile = stderrFile;
     }
 
     public JobSpec spec() {
@@ -69,9 +67,6 @@ public final class Job implements JobControl {
         return stdoutFile;
     }
 
-    public Path stderrFile() {
-        return stderrFile;
-    }
 
     public Instant startedAt() {
         return startedAt;

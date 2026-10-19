@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  * 都是并发容器），并且**作业线程必须一律 daemon**——否则一个不肯停的作业会把 JVM 一起拖住。</p>
  *
  * <h2>输出去哪儿</h2>
- * <p>作业的数据/状态行写 {@code <日志目录>/<作业名>.out}，错误写 {@code <作业名>.err}（见 {@link JobOutput}）：
+ * <p>作业的 stdout 与 stderr 都写 {@code <日志目录>/<作业名>.out}（只有这一个文件，见 {@link JobOutput}）：
  * 并发作业**绝不**交错写父脚本的 stdout，父脚本的 stdout 只由父脚本产生。</p>
  *
  * <h2>定时点（同步屏障）</h2>
@@ -122,9 +122,9 @@ public final class JobManager implements AutoCloseable {
     /**
      * 已经被"认领"的作业名：它们的非 DONE 终态**不再**在脚本收尾时算作失败。
      *
-     * <p>为什么要认领：{@code _JOB WAIT x onfail=ignore}、{@code _JOB ABORT}/{@code _JOB SHUTDOWN}
+     * <p>为什么要认领：{@code _JOB WAIT x}、{@code _JOB ABORT}/{@code _JOB SHUTDOWN}
      * 都是"我知道这个作业不会成功，而且是故意的"。这三个动作已经在调用点表达过结论
-     * （WAIT 按 onfail 决定报不报错，ABORT/SHUTDOWN 本身是显式操作），
+     * （WAIT 会报错，ABORT/SHUTDOWN 本身是显式操作），
      * 收尾时再算一次失败就会把"故意停掉一个作业"变成脚本失败。</p>
      *
      * <p>反过来，**没有**被认领的失败作业（跑失败了但脚本没 WAIT 也没 ABORT）会在
@@ -221,7 +221,7 @@ public final class JobManager implements AutoCloseable {
         }
         JobSpec spec = define(name, parameters);
         prepareRendezvousFor(spec);
-        Job job = new Job(spec, logFile(name, ".out"), logFile(name, ".err"));
+        Job job = new Job(spec, logFile(name, ".out"));
         jobs.put(name, job);
         return job;
     }
@@ -234,7 +234,7 @@ public final class JobManager implements AutoCloseable {
         }
         JobSpec spec = define(name, parameters);
         prepareRendezvousFor(spec);
-        Job updated = new Job(spec, job.stdoutFile(), job.stderrFile());
+        Job updated = new Job(spec, job.stdoutFile());
         jobs.put(name, updated);
         return updated;
     }
@@ -255,8 +255,8 @@ public final class JobManager implements AutoCloseable {
             Files.createDirectories(logDirectory);
             // 进程模式：输出由**子进程自己**重定向写入，父进程不能同时持有写句柄（Windows 共享冲突）
             output = job.spec().mode() == JobMode.PROCESS
-                    ? JobOutput.discard(job.stdoutFile(), job.stderrFile())
-                    : JobOutput.open(job.stdoutFile(), job.stderrFile());
+                    ? JobOutput.discard(job.stdoutFile())
+                    : JobOutput.open(job.stdoutFile());
         } catch (IOException startFailure) {
             job.markFailedToStart(startFailure.getMessage());
             throw new JobException("Job [" + name + "] failed to start: " + startFailure.getMessage(),
@@ -398,7 +398,7 @@ public final class JobManager implements AutoCloseable {
      * 有没有"失败或超时、且没有被认领"的作业。
      *
      * <p>引擎用它把"脚本没检查的失败"补进退出码：只要有一个作业以 {@code FAILED}/{@code TIMEOUT}
-     * 结束而脚本既没 {@code _JOB WAIT} 过它（或 {@code onfail=ignore}）也没有显式停掉它，
+     * 结束而脚本既没 {@code _JOB WAIT} 过它也没有显式停掉它，
      * 这次运行就算失败。这条是"并发作业不能静默失败"的最后一道网。</p>
      */
     public boolean hasUnacknowledgedFailures() {
@@ -683,7 +683,7 @@ public final class JobManager implements AutoCloseable {
             writeFailure(output, caught);
         } finally {
             // **先落盘并关闭作业输出，再置终态**：父脚本 `_JOB WAIT` 看到 DONE/FAILED/TIMEOUT 就代表
-            // `<作业名>.out`/`.err` 已经完整。反过来的话，并发时父进程可能在文件 flush 之前就读它，
+            // `<作业名>.out` 已经完整。反过来的话，并发时父进程可能在文件 flush 之前就读它，
             // 尾部行会丢（这正是"作业输出必须完整且保持顺序"这条契约的落地点）。
             // 进程模式下的 output 是丢弃型的：真正的输出由子进程直接写文件，它退出时已经落盘。
             closeQuietly(output);
@@ -696,7 +696,7 @@ public final class JobManager implements AutoCloseable {
         }
     }
 
-    /** 作业线程抛出异常时的可读错误：写进 {@code <作业名>.err}（作业的错不该冒到父脚本线程）。 */
+    /** 作业线程抛出异常时的可读错误：写进 {@code <作业名>.out}（作业的错不该冒到父脚本线程）。 */
     private static void writeFailure(JobOutput output, Throwable failure) {
         if (output == null) {
             return;

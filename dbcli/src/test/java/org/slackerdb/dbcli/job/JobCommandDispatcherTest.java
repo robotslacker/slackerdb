@@ -191,31 +191,16 @@ class JobCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("onfail=ignore：同一个失败作业退回普通状态行（文案不变，但不算错误）")
-    void onfailIgnoreTurnsFailureIntoStatus() {
-        dispatcher.execute(ir("action", "startJobmanager"));
-        dispatcher.execute(ir("action", "create", "jobName", "EXPECTED",
-                "param", params("exit", 4)));
-        dispatcher.execute(ir("action", "start", "jobName", "EXPECTED"));
-
-        List<CommandOutcome> outcomes = dispatcher.execute(ir("action", "wait", "jobName", "EXPECTED",
-                "param", params("onfail", "ignore")));
-
-        assertEquals("Job [EXPECTED] finished with exit code 4.", firstStatus(outcomes));
-        assertFalse(outcomes.stream().anyMatch(CommandOutcome.Failure.class::isInstance),
-                "onfail=ignore 不该产出 Failure: " + outcomes);
-    }
-
-    @Test
-    @DisplayName("onfail 取值写错：一条可读错误（不静默按默认处理）")
-    void onfailWithBadValueIsAnError() {
+    @DisplayName("onfail 已删除：WAIT 只认 timeout，别的参数当场报可读错误")
+    void onfailIsRejected() {
         dispatcher.execute(ir("action", "startJobmanager"));
         dispatcher.execute(ir("action", "create", "jobName", "W", "param", params("exit", 0)));
         dispatcher.execute(ir("action", "start", "jobName", "W"));
 
-        assertEquals("Job wait onfail must be 'error' or 'ignore', but was [maybe].",
+        assertEquals("Unknown job wait option [onfail]; supported: timeout=<seconds>.",
                 firstError(dispatcher.execute(ir("action", "wait", "jobName", "W",
-                        "param", params("onfail", "maybe")))));
+                        "param", params("onfail", "ignore")))),
+                "静默忽略会让使用者以为它生效了");
     }
 
     @Test
@@ -229,12 +214,11 @@ class JobCommandDispatcherTest {
         awaitNotRunning(unwatched);
         assertTrue(manager.hasUnacknowledgedFailures(), "没人检查的失败作业必须被发现");
 
-        // WAIT 过（哪怕 onfail=ignore）：已经检查过，收尾时不再算
+        // WAIT 过：已经检查过，收尾时不再算
         dispatcher.execute(ir("action", "create", "jobName", "WATCHED",
                 "param", params("exit", 3, "script", "w.sql")));
         dispatcher.execute(ir("action", "start", "jobName", "WATCHED"));
-        dispatcher.execute(ir("action", "wait", "jobName", "WATCHED",
-                "param", params("onfail", "ignore")));
+        dispatcher.execute(ir("action", "wait", "jobName", "WATCHED"));
         manager.acknowledge("UNWATCHED");
         assertFalse(manager.hasUnacknowledgedFailures(), "都认领过之后不该再报");
     }

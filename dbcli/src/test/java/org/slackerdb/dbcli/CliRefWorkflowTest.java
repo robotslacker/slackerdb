@@ -44,7 +44,7 @@ class CliRefWorkflowTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }
@@ -76,7 +76,7 @@ class CliRefWorkflowTest {
                 "--execute", script.toString(), "--logfile", ref.toString()));
         args.addAll(java.util.List.of(extraArgs));
         Result recorded = run(args.toArray(String[]::new));
-        assertEquals(0, recorded.exitCode, "录制应当成功: " + recorded.err);
+        assertEquals(0, recorded.exitCode, "录制应当成功: " + recorded.out);
         assertTrue(Files.exists(ref), "录制应当写出 ref: " + ref);
     }
 
@@ -95,8 +95,8 @@ class CliRefWorkflowTest {
 
         Result result = run("--execute", script.toString());
 
-        assertEquals(0, result.exitCode, result.err);
-        assertEquals("alpha\n", result.out);
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.startsWith("alpha\n"), result.out);
         assertEquals("", result.err, "普通客户端不该有任何比对相关输出");
         assertFalse(Files.exists(runLog(script)), "没有 --ref 就不落 log");
         assertFalse(Files.exists(refFor(script)), "没有 --ref 就不碰 ref");
@@ -112,10 +112,10 @@ class CliRefWorkflowTest {
 
         Result result = run("--execute", script.toString(), "--ref", ref.toString());
 
-        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.err);
-        assertEquals("alpha\nbeta\n", result.out, "脚本 stdout 不受影响");
-        assertEquals("Reference file [" + ref + "] does not exist.", result.err.strip(), result.err);
-        assertEquals("alpha\nbeta\n", Files.readString(runLog(script)), "log 与 stdout 同字节");
+        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.out);
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本 stdout 照常: " + result.out);
+        assertTrue(result.out.contains("Reference file [" + ref + "] does not exist."), result.out);
+        assertTrue(Files.readString(runLog(script)).startsWith("alpha\nbeta\n"), "log 与 stdout 同字节");
         assertFalse(Files.exists(ref), "报错不会自己创建 ref");
     }
 
@@ -128,8 +128,8 @@ class CliRefWorkflowTest {
 
         Result second = run("--execute", script.toString(), "--ref", ref.toString());
 
-        assertEquals(0, second.exitCode, second.err);
-        assertEquals("alpha\nbeta\n", second.out);
+        assertEquals(0, second.exitCode, second.out);
+        assertTrue(second.out.startsWith("alpha\nbeta\n"), second.out);
         assertEquals("", second.err, "一致时 stderr 应当干净");
     }
 
@@ -142,7 +142,7 @@ class CliRefWorkflowTest {
         Result result = run("--execute", script.toString(), "--ref", ref.toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Reference file [" + ref + "] does not exist."), result.err);
+        assertTrue(result.out.contains("Reference file [" + ref + "] does not exist."), result.out);
         assertFalse(Files.exists(ref), "失败运行的输出不会变成 ref");
     }
 
@@ -156,9 +156,9 @@ class CliRefWorkflowTest {
         Result result = run("--execute", script.toString(), "--ref", refFor(script).toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Unknown set option [REFMISSING]"), result.err);
-        assertTrue(result.err.contains("does not exist"), "缺 ref 仍然报找不到文件: " + result.err);
-        assertEquals("after\n", result.out, "选项写错不该中断脚本");
+        assertTrue(result.out.contains("Unknown set option [REFMISSING]"), result.out);
+        assertTrue(result.out.contains("does not exist"), "缺 ref 仍然报找不到文件: " + result.out);
+        assertTrue(result.out.contains("after\n"), "选项写错不该中断脚本: " + result.out);
     }
 
     // ---------------------------------------------------------------- 一致性/严格性
@@ -175,11 +175,14 @@ class CliRefWorkflowTest {
         Result result = run("--execute", script.toString(), "--ref", ref.toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Compare failed: " + ref), result.err);
-        assertTrue(result.err.contains("re-record"), result.err);
-        assertEquals("BETA\n", result.out, "本次运行的 stdout 照常输出");
-        assertEquals("BETA\n", Files.readString(runLog(script)), "log 记的是这次运行");
-        assertEquals("alpha\n", Files.readString(ref), "ref 不被覆盖");
+        assertTrue(result.out.contains("Compare failed: " + ref), result.out);
+        assertTrue(result.out.contains("for details"), result.out);
+        
+        assertTrue(result.out.startsWith("BETA\n"), result.out);
+        
+        assertTrue(Files.readString(runLog(script)).startsWith("BETA\n"));
+        
+        assertTrue(Files.readString(ref).startsWith("alpha\n"), "ref 不被覆盖");
         assertTrue(Files.exists(tempDir.resolve("changed.dif")), "差异报告应当写出来");
     }
 
@@ -193,8 +196,8 @@ class CliRefWorkflowTest {
         Result result = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=ABC");
 
-        assertEquals(1, result.exitCode, "大小写变了就是变了: " + result.err);
-        assertTrue(result.err.contains("Compare failed"), result.err);
+        assertEquals(1, result.exitCode, "大小写变了就是变了: " + result.out);
+        assertTrue(result.out.contains("Compare failed"), result.out);
     }
 
     @Test
@@ -207,8 +210,8 @@ class CliRefWorkflowTest {
         Result result = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "A=two", "--var", "B=one");
 
-        assertEquals(1, result.exitCode, "两行顺序换了就是不同的输出: " + result.err);
-        assertTrue(result.err.contains("Compare failed"), result.err);
+        assertEquals(1, result.exitCode, "两行顺序换了就是不同的输出: " + result.out);
+        assertTrue(result.out.contains("Compare failed"), result.out);
     }
 
     // ---------------------------------------------------------------- mask / skip 继承
@@ -225,7 +228,7 @@ class CliRefWorkflowTest {
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=BBB");
 
-        assertEquals(0, second.exitCode, "被 mask 的值变化不算差异: " + second.err);
+        assertEquals(0, second.exitCode, "被 mask 的值变化不算差异: " + second.out);
         assertEquals("", second.err, second.err);
     }
 
@@ -239,8 +242,8 @@ class CliRefWorkflowTest {
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=BBB");
 
-        assertEquals(1, second.exitCode, second.err);
-        assertTrue(second.err.contains("Compare failed"), second.err);
+        assertEquals(1, second.exitCode, second.out);
+        assertTrue(second.out.contains("Compare failed"), second.out);
     }
 
     @Test
@@ -254,7 +257,7 @@ class CliRefWorkflowTest {
         Result second = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--var", "V=ZZZ");
 
-        assertEquals(0, second.exitCode, "被 skip 的行不参与比对: " + second.err);
+        assertEquals(0, second.exitCode, "被 skip 的行不参与比对: " + second.out);
     }
 
     // ---------------------------------------------------------------- 显式 log 覆盖
@@ -269,15 +272,16 @@ class CliRefWorkflowTest {
 
         // 录制：把数据输出直接写进自定义 log，再复制成 ref
         Result recorded = run("--execute", script.toString(), "--logfile", customLog.toString());
-        assertEquals(0, recorded.exitCode, recorded.err);
-        assertEquals("alpha\n", Files.readString(customLog));
+        assertEquals(0, recorded.exitCode, recorded.out);
+        
+        assertTrue(Files.readString(customLog).startsWith("alpha\n"));
         assertFalse(Files.exists(runLog(script)), "给了 --logfile 就不该再写默认 log");
         Files.copy(customLog, ref);
 
         Result compared = run("--execute", script.toString(), "--ref", ref.toString(),
                 "--logfile", customLog.toString());
 
-        assertEquals(0, compared.exitCode, compared.err);
+        assertEquals(0, compared.exitCode, compared.out);
         assertEquals("", compared.err, "一致时 stderr 应当干净");
     }
 }

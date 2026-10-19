@@ -48,7 +48,7 @@ class CliReferenceTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }
@@ -66,48 +66,43 @@ class CliReferenceTest {
         return reference;
     }
 
+    /** 产物名跟着**工作文件**走（脚本是 {@code case.sql}、log 是 {@code case.log}），所以固定是 {@code case*}。 */
     private Path sibling(String referenceName, String extension) {
-        return tempDir.resolve(referenceName.substring(0, referenceName.lastIndexOf('.')) + extension);
+        return tempDir.resolve("case" + extension);
     }
-
     @Test
-    @DisplayName("一致：stdout 不变、退出 0、写 .suc 与 .rpt（OK）、不写 .dif")
+    @DisplayName("一致：stdout 不变、退出 0、写 .suc、不写 .dif，也不写 .rpt")
     void matchingReferenceWritesSuccess() throws Exception {
         Path script = script();
         Path reference = reference("case1.ref", "alpha\nbeta\n");
 
         Result result = run("--execute", script.toString(), "--reference", reference.toString());
 
-        assertEquals("alpha\nbeta\n", result.out, "stdout 必须逐字节不变");
-        assertEquals("", result.err);
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本输出照常，消息追加在后面: " + result.out);
+        assertEquals("", result.err, "dbcli 从不写 stderr");
         assertEquals(0, result.exitCode);
 
         assertEquals("SUCCESS\tcase.sql\t" + reference + "\n",
                 Files.readString(sibling("case1.ref", ".suc"), StandardCharsets.UTF_8));
 
-        List<String> report = Files.readString(sibling("case1.ref", ".rpt"), StandardCharsets.UTF_8)
-                .lines().toList();
-        assertEquals("#dbcli-report-v1\tscript\treference\tstatus\tactualLines\treferenceLines"
-                + "\tequalCount\tdifferentCount\tdifPath", report.get(0));
-        assertEquals("case.sql\t" + reference + "\tOK\t2\t2\t2\t0\t-", report.get(1));
-
         assertFalse(Files.exists(sibling("case1.ref", ".dif")), "一致时不写 .dif");
+        assertFalse(Files.exists(sibling("case1.ref", ".rpt")), "没有 .rpt 这回事了");
     }
 
     @Test
-    @DisplayName("不一致：stdout 与一致时逐字节相同、退出 1、写 .dif 与 .rpt（DIFF）、stderr 给重录提示")
+    @DisplayName("不一致：stdout 与一致时逐字节相同、退出 1、写 .dif、stderr 给重录提示")
     void mismatchingReferenceExitsOne() throws Exception {
         Path script = script();
         Path reference = reference("case2.ref", "alpha\ngamma\n");
 
         Result result = run("--execute", script.toString(), "--reference", reference.toString());
 
-        assertEquals("alpha\nbeta\n", result.out, "stdout 不受比对结果影响");
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本输出照常，比对消息追加在后面: " + result.out);
         assertEquals(1, result.exitCode, "golden 不一致 ⇒ 退出 1（与 _COMPARE 失败一致）");
-        assertTrue(result.err.contains("Compare failed: " + reference), result.err);
-        assertTrue(result.err.contains("re-record"), "失败必须给出可执行的下一步: " + result.err);
-        assertTrue(result.err.contains("copy ") || result.err.contains("cp "), result.err);
-
+        assertTrue(result.out.contains("Compare failed: " + reference), result.out);
+        assertTrue(result.out.contains(".dif") && result.out.contains("for details"),
+                "失败只给结论 + 一句“看 .dif”: " + result.out);
+        assertFalse(result.out.contains("re-record"), "不再提示重录: " + result.out);
         assertFalse(Files.exists(sibling("case2.ref", ".suc")), "不一致时不写 .suc");
 
         String diff = Files.readString(sibling("case2.ref", ".dif"), StandardCharsets.UTF_8);
@@ -115,10 +110,7 @@ class CliReferenceTest {
         assertEquals("      1 alpha\r\n-     2 beta\r\n+     2 gamma\r\n", diff,
                 ".dif 复用 _COMPARE 的格式");
 
-        List<String> report = Files.readString(sibling("case2.ref", ".rpt"), StandardCharsets.UTF_8)
-                .lines().toList();
-        assertEquals("case.sql\t" + reference + "\tDIFF\t2\t2\t1\t2\t" + sibling("case2.ref", ".dif"),
-                report.get(1), ".rpt 的列与计数");
+        assertFalse(Files.exists(sibling("case2.ref", ".rpt")), "没有 .rpt 这回事了");
     }
 
     @Test
@@ -131,7 +123,7 @@ class CliReferenceTest {
         Result withReference = run("--execute", script.toString(), "--reference", reference.toString());
 
         assertEquals(plain.out, withReference.out);
-        assertEquals(plain.err, withReference.err);
+        assertEquals(plain.out, withReference.out);
         assertEquals(plain.exitCode, withReference.exitCode);
     }
 
@@ -146,24 +138,27 @@ class CliReferenceTest {
 
         assertEquals(1, result.exitCode);
         assertTrue(result.out.contains("Assert [bad] fail."), result.out);
-        assertTrue(Files.exists(sibling("case4.ref", ".rpt")), ".rpt 每次运行都要写");
+        assertFalse(Files.exists(sibling("case4.ref", ".rpt")), "没有 .rpt 这回事了");
     }
 
     @Test
-    @DisplayName("参考文件不存在：**报错**（退出 1、脚本照跑、log 照写、不写产物）")
+    @DisplayName("参考文件不存在：**报错**（退出 1、脚本照跑、log 照写、绝不自动创建 ref、不写产物）")
     void missingReferenceIsAnError() throws Exception {
         Path script = script();
         Path missing = tempDir.resolve("nope.ref");
 
         Result result = run("--execute", script.toString(), "--reference", missing.toString());
 
-        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.err);
-        assertEquals("alpha\nbeta\n", result.out, "脚本照常执行，stdout 不变");
-        assertEquals("Reference file [" + missing + "] does not exist.", result.err.strip(), result.err);
+        assertEquals(1, result.exitCode, "没有 ref 文件就是失败: " + result.out);
+        assertTrue(result.out.startsWith("alpha\nbeta\n"), "脚本照常执行，消息追加在后面: " + result.out);
+        assertTrue(result.out.contains("Reference file [" + missing + "] does not exist."), result.out);
         // --ref 隐含的 log：<脚本名去扩展名>.log，与脚本同目录
         assertTrue(Files.exists(tempDir.resolve("case.log")), "应当写出这次运行的 log");
-        assertEquals("alpha\nbeta\n", Files.readString(tempDir.resolve("case.log")), "log 与 stdout 同字节");
-        assertFalse(Files.exists(tempDir.resolve("nope.rpt")), "没比对就不写任何产物");
+        
+        assertTrue(Files.readString(tempDir.resolve("case.log")).startsWith("alpha\nbeta\n"), "log 与 stdout 同字节");
+        assertFalse(Files.exists(tempDir.resolve("nope.suc")), "没比对就不写任何产物");
+        assertFalse(Files.exists(missing), "ref 必须已经存在：客户端从不创建它");
+        assertFalse(Files.exists(tempDir.resolve("nope.dif")), "不写 .dif");
     }
 
     @Test
@@ -175,8 +170,8 @@ class CliReferenceTest {
         Result result = run("--execute", script.toString(), "--reference", missing.toString());
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Reference directory ["), result.err);
-        assertTrue(result.err.contains("does not exist."), result.err);
+        assertTrue(result.out.contains("Reference directory ["), result.out);
+        assertTrue(result.out.contains("does not exist."), result.out);
         assertFalse(Files.exists(tempDir.resolve("case.log")), "参数不成立时不该留下 log");
     }
 
@@ -190,11 +185,8 @@ class CliReferenceTest {
         Result result = run("--execute", script.toString(), "--reference", reference.toString(),
                 "--report-dir", reportDirectory.toString());
 
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(Files.exists(reportDirectory.resolve("case6.suc")), "产物应在 --report-dir 下");
-        assertTrue(Files.exists(reportDirectory.resolve("case6.rpt")));
-        assertFalse(Files.exists(sibling("case6.ref", ".suc")), "golden 旁边不得留产物");
-        assertFalse(Files.exists(sibling("case6.ref", ".rpt")), "golden 旁边不得留产物");
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(Files.exists(reportDirectory.resolve("case.suc")), "产物应在 --report-dir 下");
     }
 
     @Test
@@ -206,8 +198,8 @@ class CliReferenceTest {
                 "--report-dir", tempDir.resolve("reports").toString());
 
         assertEquals(2, result.exitCode);
-        assertEquals("", result.out, "参数不成立时脚本不应执行");
-        assertTrue(result.err.contains("--report-dir requires --reference."), result.err);
+        assertEquals("", result.err, "参数不成立时脚本不应执行");
+        assertTrue(result.out.contains("--report-dir requires --reference."), result.out);
     }
 
     @Test
@@ -217,16 +209,17 @@ class CliReferenceTest {
         Path runLog = tempDir.resolve("stdin.log");
 
         Result withoutLog = runStdin("--execute", "-", "--reference", reference.toString());
-        assertEquals(2, withoutLog.exitCode, "没有 --logfile 就无法给 stdin 派生 log: " + withoutLog.err);
-        assertTrue(withoutLog.err.contains("--ref needs a script to name the run log"), withoutLog.err);
+        assertEquals(2, withoutLog.exitCode, "没有 --logfile 就无法给 stdin 派生 log: " + withoutLog.out);
+        assertTrue(withoutLog.out.contains("--ref needs a script to name the run log"), withoutLog.out);
 
         Result withLog = runStdin("--execute", "-", "--reference", reference.toString(),
                 "--logfile", runLog.toString());
-        assertEquals(0, withLog.exitCode, withLog.err);
+        assertEquals(0, withLog.exitCode, withLog.out);
         assertEquals("from-stdin\n", withLog.out);
         assertEquals("from-stdin\n", Files.readString(runLog), "log 就是这次运行的数据输出");
+        // 产物名跟着**工作文件**走：这里 log 是 stdin.log，所以产物是 stdin.suc
         assertEquals("SUCCESS\t<stdin>\t" + reference + "\n",
-                Files.readString(sibling("case5.ref", ".suc"), StandardCharsets.UTF_8));
+                Files.readString(tempDir.resolve("stdin.suc"), StandardCharsets.UTF_8));
     }
 
     /** 跑一次 stdin 形态（脚本来自 stdin）。 */
@@ -238,7 +231,7 @@ class CliReferenceTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }

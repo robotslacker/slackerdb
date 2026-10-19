@@ -68,7 +68,7 @@ public final class ScriptSession implements AutoCloseable {
     private int fedLines;
 
     /** 缓冲里这条语句的起始行号（语句跨行时，位置仍是它的第一行）。 */
-    private int statementStartLine = 1;
+
 
     private boolean closed;
 
@@ -78,15 +78,15 @@ public final class ScriptSession implements AutoCloseable {
     }
 
     /**
-     * @param located 本会话是否参与错误定位（交互式控制台为 false，见 {@link ScriptContext#enterScript}）
+     * @param scriptSession 本会话是不是脚本会话（交互式控制台为 false，见 {@link ScriptContext#enterScript}）
      */
     ScriptSession(ScriptRunner runner, ScriptContext context, String scriptName, Path scriptFile,
-                  List<String> argv, boolean located) {
+                  List<String> argv, boolean scriptSession) {
         this.runner = runner;
         this.context = context;
         this.previousArgv = context.variables().argv();
         context.variables().setArgv(argv == null ? List.of() : List.copyOf(argv));
-        context.enterScript(scriptName, scriptFile, located);
+        context.enterScript(scriptName, scriptFile, scriptSession);
     }
 
     /** 喂入一行（不含行尾）。语句已经写过 {@code _EXIT} 时后续输入被忽略。 */
@@ -115,7 +115,7 @@ public final class ScriptSession implements AutoCloseable {
             if (stripped.isEmpty() || stripped.startsWith("--") || stripped.startsWith("#")) {
                 return;
             }
-            statementStartLine = fedLines;
+
         }
         if (buffer.length() > 0) {
             buffer.append('\n');
@@ -164,7 +164,6 @@ public final class ScriptSession implements AutoCloseable {
             clearBuffer();
             return;
         }
-        context.setCurrentLine(statementStartLine);
         runner.finishPending(buffer.toString());
         clearBuffer();
     }
@@ -228,8 +227,6 @@ public final class ScriptSession implements AutoCloseable {
                 // 块语句只认行首 '/'：后面的 ';' 再多也不会让它完整
                 return;
             }
-            // 错误定位：这一段候选文本的"位置"是它第一行在脚本里的行号
-            context.setCurrentLine(statementStartLine);
             boolean consumed = false;
             if (!awaitingSlash) {
                 for (Integer end : StatementSplitter.topLevelSemicolons(raw)) {
@@ -286,7 +283,7 @@ public final class ScriptSession implements AutoCloseable {
         // 余下文本开头的换行不属于任何语句：去掉
         String kept = rest.substring(leadingNewlines(rest));
         // 同一行里塞了多条语句时，下一条的起始行要跟着被消费掉的换行一起前进
-        statementStartLine = statementStartLine + newlinesIn(buffer, end);
+
         buffer.setLength(0);
         // 余下文本是全新的前缀：边界状态与前缀记忆都要重来
         boundary.reset();

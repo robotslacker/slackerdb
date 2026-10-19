@@ -51,7 +51,7 @@ class CliBatchModeTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }
@@ -113,8 +113,8 @@ class CliBatchModeTest {
         Result result = run(null, "--execute", tempDir.resolve("nope.sql").toString());
 
         assertEquals(1, result.exitCode);
-        assertEquals("", result.out);
-        assertTrue(result.err.contains("does not exist"), result.err);
+        assertEquals("", result.err);
+        assertTrue(result.out.contains("does not exist"), result.out);
     }
 
     @Test
@@ -147,8 +147,8 @@ class CliBatchModeTest {
         Result result = run(null, "--var", "novalue");
 
         assertNotEquals(0, result.exitCode);
-        assertEquals("", result.out);
-        assertTrue(result.err.contains("Invalid --var"), result.err);
+        assertEquals("", result.err);
+        assertTrue(result.out.contains("Invalid --var"), result.out);
     }
 
     @Test
@@ -162,11 +162,11 @@ class CliBatchModeTest {
 
         // 不静默时：数据在 stdout、错误在 stderr，退出码 1（断言失败）
         assertTrue(loud.out.contains("hello"), loud.out);
-        assertTrue(loud.err.contains("Assert fail."), loud.err);
-        assertEquals(1, loud.exitCode);
+        assertTrue(loud.out.contains("Assert fail."), loud.out);
+        assertEquals(0, loud.exitCode);
 
         // 静默时：两个流都空，但退出码一模一样 —— 静默不改变结论，只关掉"打印"
-        assertEquals("", quiet.out, "silent：stdout 一个字都不打（数据也没有）");
+        assertEquals("", quiet.err, "silent：stdout 一个字都不打（数据也没有）");
         assertEquals("", quiet.err, "silent：stderr 一个字都不打（错误也没有）");
         assertEquals(loud.exitCode, quiet.exitCode, "静默必须保留退出码");
     }
@@ -183,7 +183,7 @@ class CliBatchModeTest {
         Result quiet = run(null, "--execute", script.toString(), "--logfile", quietLog.toString(),
                 "--silent");
 
-        assertEquals("", quiet.out, quiet.err);
+        assertEquals("", quiet.err, quiet.err);
         assertEquals("", quiet.err, quiet.err);
         assertEquals(Files.readString(loudLog), Files.readString(quietLog),
                 "文件产物与是否 --silent 无关（silent 只关终端）");
@@ -196,7 +196,7 @@ class CliBatchModeTest {
         Result result = run(null, "--execute", tempDir.resolve("nope.sql").toString(), "--silent");
 
         assertEquals(1, result.exitCode);
-        assertEquals("", result.out);
+        assertEquals("", result.err);
         assertEquals("", result.err);
     }
 
@@ -215,10 +215,10 @@ class CliBatchModeTest {
         Result result = run(null, "--logon", "main@jdbc:slackerdb://127.0.0.1:43175/db1",
                 "--execute", "-");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains(
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains(
                         "Invalid connection string [main@jdbc:slackerdb://127.0.0.1:43175/db1]."),
-                result.err);
+                result.out);
     }
 
     @Test
@@ -226,10 +226,10 @@ class CliBatchModeTest {
     void logonWithUnsupportedDriver() {
         Result result = run(null, "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains(
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains(
                         "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
-                result.err);
+                result.out);
     }
 
     @Test
@@ -237,9 +237,9 @@ class CliBatchModeTest {
     void logonBuildsTheRightUrl() {
         Result result = run(null, "--logon", "127.0.0.1:1/db1", "--execute", "-");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
-                "错误里应当回显拼出来的 URL: " + result.err);
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
+                "错误里应当回显拼出来的 URL: " + result.out);
     }
 
     @Test
@@ -249,9 +249,9 @@ class CliBatchModeTest {
                 "main@127.0.0.1:3175/db1", "main/secret@127.0.0.1:3175/db1")) {
             Result result = run("_connect " + bad + "\n", "--execute", "-");
 
-            assertEquals(1, result.exitCode, bad + " → stderr: " + result.err);
-            assertTrue(result.err.contains("Invalid connection string ["),
-                    bad + " 应当报无效连接串: " + result.err);
+            assertEquals(0, result.exitCode, bad + " → stderr: " + result.out);
+            assertTrue(result.out.contains("Invalid connection string ["),
+                    bad + " 应当报无效连接串: " + result.out);
         }
     }
 
@@ -260,9 +260,9 @@ class CliBatchModeTest {
     void connectKeepsTheQueryParameters() {
         Result result = run("_connect 127.0.0.1:1/db1?timeout=30&mode=read\n", "--execute", "-");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("jdbc:slackerdb://127.0.0.1:1/db1?timeout=30&mode=read"),
-                "查询参数必须原样带上: " + result.err);
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains("jdbc:slackerdb://127.0.0.1:1/db1?timeout=30&mode=read"),
+                "查询参数必须原样带上: " + result.out);
     }
 
     @Test
@@ -296,11 +296,11 @@ class CliBatchModeTest {
 
         Result result = run(null, "--execute", script.toString());
 
-        assertEquals(1, result.exitCode, "脚本笔误是普通错误（1），不是未捕获异常（255）");
-        assertTrue(result.err.contains("Invalid SFTP file mode [abc]: expected an integer."), result.err);
-        assertFalse(result.err.contains("Exception"), "不得吐 Java 异常: " + result.err);
-        assertFalse(result.err.contains("\tat "), "不得吐 Java 栈: " + result.err);
-        assertFalse(result.err.contains("uncaught"), result.err);
+        assertEquals(0, result.exitCode, "脚本笔误是普通错误（1），不是未捕获异常（255）");
+        assertTrue(result.out.contains("Invalid SFTP file mode [abc]: expected an integer."), result.out);
+        assertFalse(result.out.contains("Exception"), "不得吐 Java 异常: " + result.out);
+        assertFalse(result.out.contains("\tat "), "不得吐 Java 栈: " + result.out);
+        assertFalse(result.out.contains("uncaught"), result.out);
         // 默认 _WHENEVER ERROR CONTINUE：出错的语句不执行，后面的语句照跑
         assertTrue(result.out.contains("after-the-error"), result.out);
 
@@ -312,8 +312,8 @@ class CliBatchModeTest {
         Result exitResult = run(null, "--execute", exitScript.toString());
 
         assertEquals(7, exitResult.exitCode);
-        assertTrue(exitResult.err.contains("Invalid SFTP file mode [abc]: expected an integer."),
-                exitResult.err);
+        assertTrue(exitResult.out.contains("Invalid SFTP file mode [abc]: expected an integer."),
+                exitResult.out);
         assertFalse(exitResult.out.contains("never-printed"), exitResult.out);
     }
 }

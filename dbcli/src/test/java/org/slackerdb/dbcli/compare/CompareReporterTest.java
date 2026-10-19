@@ -49,25 +49,23 @@ class CompareReporterTest {
         return file;
     }
 
-    /** 把两侧写盘后真跑内核，得到报告器（默认选项：忽略大小写 + 剥离首尾空白）。 */
+    /** 把两侧写盘后真跑内核，得到报告器（固定用"忽略大小写 + 剥离首尾空白"的口径，便于对照契约样例）。 */
     private static CompareReporter reporter(Path dir, List<String> work, List<String> ref,
                                             LineRules rules) throws IOException {
         Path target = write(dir, "work.txt", work);
         Path reference = write(dir, "ref.txt", ref);
-        return new CompareReporter(FileComparer.compare(reference, target, new CompareOptions(), rules));
+        CompareOptions options = new CompareOptions();
+        options.setCaseSensitive(false);
+        options.setIgnoreHeadTailBlank(true);
+        return new CompareReporter(FileComparer.compare(reference, target, options, rules));
     }
 
     @Test
-    @DisplayName("契约 §6.2/§6.3：console rows 与 .dif 逐字节（真实样例）")
+    @DisplayName("契约 §6.3：报告行与 .dif 逐字节（真实样例）")
     void contractSample(@TempDir Path dir) throws IOException {
         CompareReporter reporter = reporter(dir, WORK, REF, null);
 
-        CompareReporter.ConsoleResult console = reporter.console();
-        assertEquals("Compare failed.", console.status());
-        assertEquals(List.of("#", "work line#", "ref line#", "content"), console.headers());
-        assertEquals(List.of(
-                List.<Object>of("-", "     3", "", "Russia"),
-                List.<Object>of("+", "", "     4", "France")), console.rows());
+        assertEquals("Compare failed.", reporter.status());
 
         // 报告行（' '、'-'、'+'、'S' 四种标记）：' ' 行取**工作文件**的行号与原文，
         // 因此 'ChinA' 的大小写被保留
@@ -92,14 +90,10 @@ class CompareReporterTest {
     }
 
     @Test
-    @DisplayName("两侧相同：Compare successful.、headers/rows 为 null、**不写** .dif/.html（契约 §6.3）")
+    @DisplayName("两侧相同：Compare successful.、**不写** .dif/.html（契约 §6.3）")
     void identicalWritesNothing(@TempDir Path dir) throws IOException {
         CompareReporter reporter = reporter(dir, WORK, WORK, null);
 
-        CompareReporter.ConsoleResult console = reporter.console();
-        assertEquals("Compare successful.", console.status());
-        assertNull(console.headers(), "成功时 headers 是 null（没有表格）");
-        assertNull(console.rows(), "成功时 rows 是 null（没有表格）");
         assertEquals("Compare successful.", reporter.status());
 
         assertNull(reporter.writeDiffFile(), "成功时不写 .dif");
@@ -124,13 +118,13 @@ class CompareReporterTest {
 
         // 默认选项会剥离首尾空白后比较，但**展示**的是原文件那一行（归一化只用于"是否相等"的判定，
         // 不就地改写原文；见 CompareReporter 类注释；行列表不做别名共享）
-        assertEquals(List.of(
-                List.<Object>of("-", "    12", "", "  different  "),
-                List.<Object>of("+", "", "    12", "line 12")), reporter.console().rows());
+        assertEquals(List.of("-    12   different  ", "+    12 line 12"),
+                reporter.reportLines().stream().filter(line -> line.charAt(0) != ' ').toList(),
+                "行号是 6 字符右对齐，content 不 strip");
     }
 
     @Test
-    @DisplayName("' ' 与 'S' 行只在 .dif 里，console 表只收 '-'/'+'（§7.3.1 第 4 条：'S' 行按字面逻辑实现）")
+    @DisplayName("' ' 与 'S' 行只在 .dif 里（§7.3.1 第 4 条：'S' 行按字面逻辑实现）")
     void ignoredLinesOnlyInDiffFile(@TempDir Path dir) throws IOException {
         LineRules rules = new LineRules();
         rules.add(LineRules.Rule.Type.SKIP, "SKIPME", null);
@@ -140,9 +134,6 @@ class CompareReporterTest {
 
         assertEquals(List.of("      1 A", "S     2 SKIPME", "      3 B", "-     4 X", "+     3 Y"),
                 reporter.reportLines(), ".dif 里补出被 skip 掉的工作文件行（标记 'S'）");
-        assertEquals(List.of(
-                List.<Object>of("-", "     4", "", "X"),
-                List.<Object>of("+", "", "     3", "Y")), reporter.console().rows(), "'S' 行不进 console 表");
         assertEquals("      1 A\r\nS     2 SKIPME\r\n      3 B\r\n-     4 X\r\n+     3 Y\r\n",
                 Files.readString(reporter.writeDiffFile(), StandardCharsets.UTF_8));
     }

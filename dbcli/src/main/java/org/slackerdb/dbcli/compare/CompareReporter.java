@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code _COMPARE} 的三种输出：console 差异表、{@code .dif}、{@code .html}。
+ * {@code _COMPARE} 的固定产物：console 差异表 + 三个按目标文件派生的文件（{@code .suc} / {@code .dif} / {@code .html}）。
  *
  * <p>输入是内核的 {@link CompareResult}（结构化操作序列）。中间产物是"报告行"列表，三种输出都从它派生：</p>
  * <pre>
@@ -22,6 +22,9 @@ import java.util.Map;
  *   console rows        只取 '-' 与 '+' 行 → [#, work line#, ref line#, content]
  *   &lt;targetFile 去扩展名&gt;.dif   完整报告行（含 ' ' 与 'S'），CRLF 行尾，**有差异才写**
  *   &lt;targetFile 去扩展名&gt;.html  四个模板按序拼接后逐片段加换行，CRLF 行尾，**有差异才写**
+ *   &lt;targetFile 去扩展名&gt;.suc   一行 TSV {@code SUCCESS\t<work>\t<ref>}，LF 行尾，**一致才写**
+ *
+ * 产物名字恒定按**目标（工作）文件**派生、与目标文件同目录，没有"输出到哪"的选项。
  * </pre>
  *
  * <h2>行号与文本来自哪一侧（最容易写错的一处）</h2>
@@ -70,27 +73,17 @@ public final class CompareReporter {
     /** 两侧相同时的状态行（规范 §1.3）。 */
     public static final String STATUS_SUCCESSFUL = "Compare successful.";
 
+    /** {@code .suc} 的第一个字段（与 {@code --reference} 的 {@code .suc} 同一约定）。 */
+    public static final String SUCCESS = "SUCCESS";
+
     /** 存在差异时的状态行；**不是错误**，errorCode 记 0（规范 §1.3）。 */
     public static final String STATUS_FAILED = "Compare failed.";
 
-    /**
-     * console 差异表最多显示多少行（超出部分只计数）。
-     *
-     * <p>为什么要有上限：差异表是打到 stdout 的，一张几万行的表既没人看得完，也会把
-     * {@code --logfile}/golden 产物撑成噪音；而"几万行 dump 对比"恰恰是本工具的常见输入
-     * （见 {@link LineDiffer} 类注释的内存说明）。完整的差异仍然写 {@code .dif}/{@code .html}
-     * （{@code _COMPARE SET OUTPUT DIFFFILE|HTMLFILE}），console 只截取前面一段并报出剩余条数。</p>
-     */
-    public static final int MAX_CONSOLE_ROWS = 200;
 
     /** HTML 模板在 classpath 上的位置（见类注释的"HTML 模板"一节）。 */
     private static final String TEMPLATE_ROOT = "/org/slackerdb/dbcli/compare/htmldiff/";
 
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
-    /** console 差异表：{@code headers}/{@code rows} 为 null 表示"无表格"（两侧相同）。 */
-    public record ConsoleResult(List<String> headers, List<List<Object>> rows, String status) {
-    }
 
     /** 报告行既不是 {@code ' '}/{@code '+'}/{@code '-'} 时抛出（规范 §7 的错误文案）。 */
     public static final class CompareReportException extends RuntimeException {
@@ -104,8 +97,6 @@ public final class CompareReporter {
     private final CompareResult result;
     private final List<String> reportLines;
 
-    /** 差异行总数（{@code '-'} + {@code '+'} 行，等于 {@code result.differentCount()} 的可显示口径）。 */
-    private final int differenceCount;
 
     /**
      * 用比对结果里的**原始行**出报告 —— **不再二次读取目标文件**。
@@ -122,19 +113,6 @@ public final class CompareReporter {
     public CompareReporter(CompareResult result, List<String> workLines) {
         this.result = result;
         this.reportLines = reassemble(algorithmRows(result), List.copyOf(workLines));
-        int differences = 0;
-        for (String line : this.reportLines) {
-            char flag = line.isEmpty() ? '\0' : line.charAt(0);
-            if (flag == '-' || flag == '+') {
-                differences++;
-            }
-        }
-        this.differenceCount = differences;
-    }
-
-    /** console 差异表里因为 {@link #MAX_CONSOLE_ROWS} 而没有显示的行数（0 表示全部显示）。 */
-    public int hiddenDifferenceCount() {
-        return Math.max(0, differenceCount - MAX_CONSOLE_ROWS);
     }
 
     public CompareResult result() {
@@ -154,40 +132,6 @@ public final class CompareReporter {
         return reportLines;
     }
 
-    /**
-     * console 差异表（契约 §6.2）。
-     *
-     * <p>{@code ' '}（相同）与 {@code 'S'}（被忽略）行**不进表**；完全相同时 {@code headers}/{@code rows}
-     * 都是 null（成功分支没有表格）。</p>
-     */
-    public ConsoleResult console() {
-        if (result.identical()) {
-            return new ConsoleResult(null, null, STATUS_SUCCESSFUL);
-        }
-        List<List<Object>> rows = new ArrayList<>();
-        for (String line : reportLines) {
-            if (rows.size() >= MAX_CONSOLE_ROWS) {
-                // 超出上限只保留计数（见 MAX_CONSOLE_ROWS 的注释）：console 是给人看的，
-                // 完整差异由 .dif/.html 承担
-                break;
-            }
-            char flag = line.charAt(0);
-            if (flag == '-' || flag == '+') {
-                // 规范 §6.2 原文：workLineno = line[1:7]（仅 '-'）、refLineno = line[1:7]（仅 '+'）、
-                // content = line[8:]（**不 strip**）
-                rows.add(List.<Object>of(String.valueOf(flag),
-                        flag == '-' ? line.substring(1, 7) : "",
-                        flag == '+' ? line.substring(1, 7) : "",
-                        line.substring(8)));
-            }
-        }
-        return new ConsoleResult(CONSOLE_HEADERS, rows, STATUS_FAILED);
-    }
-
-    /** console 输出关闭时的结果集：{@code rows} 是**空列表**（不是 null）而表头仍在（规范 §6.5）。 */
-    public static ConsoleResult emptyConsole() {
-        return new ConsoleResult(CONSOLE_HEADERS, List.of(), STATUS_FAILED);
-    }
 
     /** {@code <targetFile 去掉扩展名>.dif} 的路径（与目标文件同目录，无时间戳）。 */
     public Path diffFilePath() {
@@ -197,6 +141,31 @@ public final class CompareReporter {
     /** {@code <targetFile 去掉扩展名>.html} 的路径（与目标文件同目录，无时间戳）。 */
     public Path htmlFilePath() {
         return reportPath(".html");
+    }
+
+    /** {@code <targetFile 去掉扩展名>.suc} 的路径（与目标文件同目录，无时间戳）。 */
+    public Path successFilePath() {
+        return reportPath(".suc");
+    }
+
+    /**
+     * 写 {@code .suc}：**一致时**才写，一行 TSV（LF 行尾）{@code SUCCESS\t<work>\t<ref>}。
+     *
+     * <p>与 {@code --reference} 的 {@code .suc} 是同一套约定（{@link org.slackerdb.dbcli.report.ReferenceReport}
+     * 写的是 {@code SUCCESS\t<script>\t<ref>}）：一行、制表符分隔、人能直接读也方便 grep。
+     * {@code _COMPARE} 没有"脚本显示名"，第一列之后放被比对的两个文件。</p>
+     *
+     * @return 写入的路径；两侧**不**一致时不写文件，返回 null
+     */
+    public Path writeSuccessFile() throws IOException {
+        if (!result.identical()) {
+            return null;
+        }
+        Path file = successFilePath();
+        Files.write(file, (SUCCESS + "\t" + result.referencePath() + "\t" + result.targetPath() + "\n")
+                        .getBytes(StandardCharsets.UTF_8),
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        return file;
     }
 
     /**

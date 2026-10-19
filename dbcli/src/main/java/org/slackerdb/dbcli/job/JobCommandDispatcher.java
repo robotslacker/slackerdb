@@ -33,11 +33,11 @@ import java.util.Map;
  * <b>不写 {@code timeout=} 就是无限等待</b>（等到作业结束或定时点被放行）；
  * 文案里回显的是**调用方写的原样名字**。</p>
  *
- * <p><b>WAIT 的结论是失败还是状态</b>（{@code onfail=error|ignore}，默认 {@code error}）：
- * 等到的作业 {@code FAILED}/{@code TIMEOUT}、或者这次等待本身超时，默认产出
- * {@link CommandOutcome.Failure}——状态行照旧在 stdout 上（输出契约不变），
+ * <p><b>WAIT 的结论是失败还是状态</b>：等到的作业 {@code FAILED}/{@code TIMEOUT}、或者这次等待本身超时，
+ * 一律产出 {@link CommandOutcome.Failure}——状态行照旧在 stdout 上（输出契约不变），
  * 但引擎同时计一次错误，于是退出码非 0、{@code _WHENEVER ERROR} 生效。
- * 写 {@code onfail=ignore} 表示"我知道它会失败"，那类结果退回普通状态行，且脚本收尾时不再算一次失败。</p>
+ * **没有"忽略"开关**（曾经的 {@code onfail=ignore} 已删除）：失败就是失败；不想让它影响结论，
+ * 就把那个作业的 `_JOB WAIT` 放在自己显式处理的逻辑里，或干脆别 WAIT（收尾时仍会补算失败）。</p>
  *
  * <p>无论哪种结论，WAIT 都会**认领**该作业：它的终态已经被检查过，收尾时不该再算一次
  * （{@code JobManager.acknowledgedJobs}）。没有被任何 WAIT/ABORT/SHUTDOWN 检查过的失败作业
@@ -131,15 +131,15 @@ public final class JobCommandDispatcher {
     private void wait(Map<String, Object> ir, List<CommandOutcome> outcomes) {
         String name = requireText(ir, "jobName");
         Map<String, String> parameters = parameters(ir);
+        requireOnlyTimeout(parameters);
         Long timeoutMillis = timeoutMillis(parameters);
-        boolean failOnError = failOnError(parameters);
         JobManager.WaitResult result = manager.waitFor(name, timeoutMillis);
         String resolved = result.resolvedName();
         if (result.job() == null) {
             // 定时点：放行永远是正常结果；**等待超时**才是失败（屏障没来 = 编排错了，不能静默通过）
             outcomes.add(result.timerReleased()
                     ? status("Timer point [" + resolved + "] released.")
-                    : verdict(failOnError, "Timer point [" + resolved + "] wait timed out."));
+                    : new CommandOutcome.Failure("Timer point [" + resolved + "] wait timed out."));
             return;
         }
         Job job = result.job();
@@ -149,7 +149,7 @@ public final class JobCommandDispatcher {
         if (result.timedOut()) {
             // 超时是"这次等待没等到"，不是作业状态：作业可能仍在运行。
             // 但对编排者来说它就是失败（该来的屏障没来），因此默认产出 Failure。
-            outcomes.add(verdict(failOnError, "Job [" + resolved + "] wait timed out."));
+            outcomes.add(new CommandOutcome.Failure("Job [" + resolved + "] wait timed out."));
             return;
         }
         String text;
@@ -169,7 +169,20 @@ public final class JobCommandDispatcher {
                 failure = job.state() == JobState.TIMEOUT;
             }
         }
-        outcomes.add(failure ? verdict(failOnError, text) : status(text));
+        outcomes.add(failure ? new CommandOutcome.Failure(text) : status(text));
+    }
+
+    /**
+     * WAIT 只接受 {@code timeout=<秒>}。别的参数（尤其是已删除的 {@code onfail=}）当场报错，
+     * 不静默忽略——静默会让"我以为它被忽略了"变成又一个假绿。
+     */
+    private static void requireOnlyTimeout(Map<String, String> parameters) {
+        for (String key : parameters.keySet()) {
+            if (!JobSpec.OPTION_TIMEOUT.equalsIgnoreCase(key.strip())) {
+                throw new JobException("Unknown job wait option [" + key.strip()
+                        + "]; supported: timeout=<seconds>.");
+            }
+        }
     }
 
     /** {@code Job [x] finished with exit code N.}；退出码没落地（启动就失败）时退回状态词。 */
@@ -182,36 +195,6 @@ public final class JobCommandDispatcher {
 
     private static String stateWord(Job job) {
         return job.state().name().toLowerCase(java.util.Locale.ROOT);
-    }
-
-    /** 按 {@code onfail=} 决定"这次等待的结论"是失败还是普通状态行。 */
-    private static CommandOutcome verdict(boolean failOnError, String text) {
-        return failOnError ? new CommandOutcome.Failure(text) : status(text);
-    }
-
-    /**
-     * 解析 {@code onfail=error|ignore}（默认 {@code error}）。
-     *
-     * <p>默认值选 {@code error} 是刻意的：{@code _JOB WAIT} 等到的失败必须是**显式**才能忽略，
-     * 否则"作业挂了但脚本继续往下跑、最后退出码 0"会再次出现——那正是要修的问题。</p>
-     *
-     * @throws JobException 取值不是 error/ignore（不静默按默认处理：写错了要当场暴露）
-     */
-    private static boolean failOnError(Map<String, String> parameters) {
-        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
-            if (!"onfail".equalsIgnoreCase(parameter.getKey().strip())) {
-                continue;
-            }
-            String value = parameter.getValue() == null ? "" : parameter.getValue().strip();
-            if ("ignore".equalsIgnoreCase(value)) {
-                return false;
-            }
-            if ("error".equalsIgnoreCase(value) || value.isEmpty()) {
-                return true;
-            }
-            throw new JobException("Job wait onfail must be 'error' or 'ignore', but was [" + value + "].");
-        }
-        return true;
     }
 
     /**

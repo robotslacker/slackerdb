@@ -167,7 +167,7 @@ public final class ScriptJobExecutor implements JobExecutor {
     }
 
     /**
-     * {@code reference} 选项的收尾：停 tee → 严格 golden 比对 → 写 {@code .dif/.suc/.rpt}。
+     * {@code reference} 选项的收尾：停 tee → 严格 golden 比对 → 写 {@code .dif/.suc}。
      *
      * <p>退出码规则与命令行一致：脚本自己的退出码优先；脚本为 0 而不一致时给 1。</p>
      */

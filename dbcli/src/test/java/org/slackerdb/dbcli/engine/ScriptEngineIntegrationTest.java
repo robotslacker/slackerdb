@@ -80,7 +80,7 @@ class ScriptEngineIntegrationTest {
         cli.setStdin(new ByteArrayInputStream(new byte[0]));
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
 
         int exitCode = commandLine.execute("--execute", scriptFile.toString());
 

@@ -42,7 +42,7 @@ class CliSmokeTest {
     private CommandLine newCommandLine(StringWriter out, StringWriter err) {
         CommandLine commandLine = new CommandLine(new Cli());
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         return commandLine;
     }
 
@@ -135,42 +135,40 @@ class CliSmokeTest {
     }
 
     @Test
-    @DisplayName("已删除的 --nologo 是未知选项：退出码 2，错误只进 stderr")
+    @DisplayName("已删除的 --nologo 是未知选项：退出码 2，错误进 stdout（dbcli 从不写 stderr）")
     void nologoIsRejected() {
         StringWriter out = new StringWriter();
         StringWriter err = new StringWriter();
         int exitCode = newCommandLine(out, err).execute("--nologo");
 
         assertEquals(2, exitCode);
-        assertEquals("", out.toString(), "stdout 必须为空: " + out);
-        assertTrue(err.toString().contains("Unknown option"), "实际 stderr: " + err);
+        assertTrue(out.toString().contains("Unknown option"), "解析错误写在 stdout: " + out);
+        assertEquals("", err.toString(), "dbcli 从不写 stderr");
     }
 
     @Test
-    @DisplayName("解析错误：退出码非 0，且错误只进 stderr（stdout 必须为空）")
+    @DisplayName("解析错误：退出码非 0，错误进 stdout（stderr 始终为空）")
     void parseErrorGoesToStderrOnly() {
         StringWriter out = new StringWriter();
         StringWriter err = new StringWriter();
         int exitCode = newCommandLine(out, err).execute("--no-such-option");
 
         assertNotEquals(0, exitCode, "未知选项应当以非 0 退出");
-        assertEquals("", out.toString(), "解析错误时 stdout 必须为空，实际输出: " + out);
-        assertTrue(err.toString().contains("Unknown option"),
-                "错误信息应出现在 stderr，实际输出: " + err);
+        assertTrue(out.toString().contains("Unknown option"), "解析错误写在 stdout: " + out);
+        assertEquals("", err.toString(), "dbcli 从不写 stderr");
     }
 
     @Test
-    @DisplayName("--selftest 已删除：按未知选项拒绝（stderr 报错、退出码非 0、stdout 为空）")
+    @DisplayName("--selftest 已删除：按未知选项拒绝（stdout 报错、退出码非 0）")
     void selfTestOptionIsGone() {
         StringWriter out = new StringWriter();
         StringWriter err = new StringWriter();
         int exitCode = newCommandLine(out, err).execute("--selftest");
 
         assertNotEquals(0, exitCode, "已删除的选项必须以非 0 退出");
-        assertEquals("", out.toString(), "解析错误时 stdout 必须为空，实际输出: " + out);
-        assertTrue(err.toString().contains("Unknown option"),
-                "应当由 picocli 报未知选项，实际输出: " + err);
-        assertTrue(err.toString().contains("'--selftest'"),
-                "错误里应点到 --selftest，实际输出: " + err);
+        assertTrue(out.toString().contains("Unknown option"), "解析错误写在 stdout: " + out);
+        assertTrue(out.toString().contains("'--selftest'"),
+                "错误里应点到 --selftest，实际输出: " + out);
+        assertEquals("", err.toString(), "dbcli 从不写 stderr");
     }
 }

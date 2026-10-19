@@ -94,8 +94,8 @@ class CrossProcessJobBarrierTest {
             assertTrue(Files.readString(tempDir.resolve(name + ".out"))
                             .contains("Timer point [GO] released."),
                     name + " 应当在子进程里看到放行");
-            assertTrue(Files.readString(tempDir.resolve(name + ".err")).isBlank(),
-                    name + " 的 stderr 应当为空: " + Files.readString(tempDir.resolve(name + ".err")));
+            assertFalse(Files.readString(tempDir.resolve(name + ".out")).isBlank(),
+                    name + " 的 .out 应当有内容: " + Files.readString(tempDir.resolve(name + ".out")));
         }
         // 作业的数据行绝不能混进父脚本的 stdout
         for (int job = 1; job <= 3; job++) {

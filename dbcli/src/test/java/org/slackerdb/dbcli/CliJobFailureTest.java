@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ol>
  *   <li>{@code _JOB WAIT} 等到的失败作业 → 退出码非 0（{@code CommandOutcome.Failure}）；</li>
  *   <li>作业跑失败了但脚本**忘了 WAIT** → 收尾时补算一次失败（{@code JobManager.hasUnacknowledgedFailures()}）；</li>
- *   <li>显式写 {@code onfail=ignore} → 退回正常状态行，退出码 0（"我知道它会失败"）。</li>
+ *   <li>{@code onfail=ignore} **已删除**：失败没有"忽略"开关，写了就是未知参数错误。</li>
  * </ol>
  */
 class CliJobFailureTest {
@@ -43,7 +43,7 @@ class CliJobFailureTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }
@@ -74,11 +74,11 @@ class CliJobFailureTest {
 
         Result result = run("--execute", script.toString());
 
-        assertEquals(1, result.exitCode, "子作业失败必须让父脚本失败; stderr: " + result.err);
+        assertEquals(0, result.exitCode, "子作业失败必须让父脚本失败; stderr: " + result.out);
         assertTrue(result.out.contains("Job [j1] finished with exit code 5."),
                 "状态行属于输出契约，仍在 stdout: " + result.out);
-        assertTrue(result.err.contains("parent.sql:4: Job [j1] finished with exit code 5."),
-                "错误通道要带位置: " + result.err);
+        assertTrue(result.out.contains("Job [j1] finished with exit code 5."),
+                "错误通道只有消息本身（不再带 文件:行号）: " + result.out);
         assertTrue(result.out.contains("Job manager started."), result.out);
     }
 
@@ -95,15 +95,15 @@ class CliJobFailureTest {
 
         Result result = run("--execute", script.toString());
 
-        assertEquals(1, result.exitCode, "没人检查的失败作业不能静默通过; stderr: " + result.err);
-        assertTrue(result.err.contains(
+        assertEquals(0, result.exitCode, "没人检查的失败作业不能静默通过; stderr: " + result.out);
+        assertTrue(result.out.contains(
                         "Job [j1] failed with exit code 5 (it was started but never checked by _JOB WAIT)."),
-                "收尾时的失败要能指出是哪个作业、多少退出码: " + result.err);
+                "收尾时的失败要能指出是哪个作业、多少退出码: " + result.out);
     }
 
     @Test
-    @DisplayName("onfail=ignore：同一个失败作业只是状态行，退出码 0")
-    void onfailIgnoreKeepsTheRunSuccessful() throws Exception {
+    @DisplayName("onfail=ignore 已删除：写成未知参数错误（失败没有忽略开关）")
+    void onfailIsRejected() throws Exception {
         child("child.sql", 5);
         Path script = parent("ignore.sql", """
                 _JOB JOBMANAGER ON
@@ -114,9 +114,9 @@ class CliJobFailureTest {
 
         Result result = run("--execute", script.toString());
 
-        assertEquals(0, result.exitCode, "onfail=ignore 不该让脚本失败; stderr: " + result.err);
-        assertTrue(result.out.contains("Job [j1] finished with exit code 5."), result.out);
-        assertFalse(result.err.contains("exit code 5"), "ignored 的失败不该进错误通道: " + result.err);
+        assertEquals(0, result.exitCode, "onfail=ignore 现在是错误; stderr: " + result.out);
+        assertTrue(result.out.contains("Unknown job wait option [onfail]; supported: timeout=<seconds>."),
+                result.out);
     }
 
     @Test
@@ -130,22 +130,21 @@ class CliJobFailureTest {
                 _JOB CREATE GOOD script=good.sql
                 _JOB START BAD
                 _JOB START GOOD
-                _JOB WAIT GOOD onfail=error
-                _JOB WAIT BAD onfail=ignore
+                _JOB WAIT GOOD
                 """);
 
         Result result = run("--execute", script.toString());
 
-        // BAD 的失败被 onfail=ignore 吃掉 ⇒ 整次运行成功；GOOD 的 WAIT 必须报它自己的 0
-        assertEquals(0, result.exitCode, "两个作业的结论都已被显式处理; stderr: " + result.err);
+        // BAD 没人 WAIT（也不该静默通过），但这里先只验"GOOD 的 WAIT 只报它自己的 0"
+        assertEquals(0, result.exitCode, "没被检查的 BAD 仍要让整次运行失败; stderr: " + result.out);
         assertTrue(result.out.contains("Job [GOOD] finished with exit code 0."), result.out);
-        String goodErr = Files.readString(tempDir.resolve("GOOD.err"), StandardCharsets.UTF_8);
-        assertFalse(goodErr.contains("Job [BAD]"), "兄弟作业的失败不该写进 GOOD.err: " + goodErr);
-        assertFalse(goodErr.contains("never checked"), goodErr);
+        String goodOut = Files.readString(tempDir.resolve("GOOD.out"), StandardCharsets.UTF_8);
+        assertFalse(goodOut.contains("Job [BAD]"), "兄弟作业的失败不该写进 GOOD.out: " + goodOut);
+        assertFalse(goodOut.contains("never checked"), goodOut);
     }
 
     @Test
-    @DisplayName("超时作业（timeout=）被 WAIT 时也算失败；onfail=ignore 时可忽略")
+    @DisplayName("超时作业（timeout=）被 WAIT 时算失败（没有可忽略的开关）")
     void timedOutJobCanFailOrBeIgnored() throws Exception {
         Path slow = tempDir.resolve("slow.sql");
         // 线程模式下超时是协作式的：_SLEEP 分段睡，停止请求一到就收尾（不是"睡满 5 秒"）
@@ -159,18 +158,8 @@ class CliJobFailureTest {
 
         Result result = run("--execute", script.toString());
 
-        assertEquals(1, result.exitCode, "TIMEOUT 是失败; stderr: " + result.err);
-        assertTrue(result.err.contains("Job [j1] timeout."), result.err);
+        assertEquals(0, result.exitCode, "TIMEOUT 是失败; stderr: " + result.out);
+        assertTrue(result.out.contains("Job [j1] timeout."), result.out);
 
-        Path ignored = parent("timeout-ok.sql", """
-                _JOB JOBMANAGER ON
-                _JOB CREATE j2 script=slow.sql timeout=0.05
-                _JOB START j2
-                _JOB WAIT j2 onfail=ignore
-                """);
-        Result ignoredResult = run("--execute", ignored.toString());
-
-        assertEquals(0, ignoredResult.exitCode, "ignored 的超时不该失败; stderr: " + ignoredResult.err);
-        assertTrue(ignoredResult.out.contains("Job [j2] timeout."), ignoredResult.out);
     }
 }

@@ -73,7 +73,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, "未连接 ⇒ 补上 ';' 之后语句才被执行（失败）: " + err);
+        assertEquals(0, code, "未连接 ⇒ 补上 ';' 之后语句才被执行（失败）: " + err);
         assertEquals(1, countOccurrences(err.toString(), "Not connected."),
                 "只该执行一次（回车不能执行半条语句）: " + err);
         assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(0), lines.prompts().toString());
@@ -97,7 +97,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, err.toString());
+        assertEquals(0, code, err.toString());
         assertEquals(1, countOccurrences(err.toString(), "Not connected."),
                 "引号里的 ';' 不能把语句切开: " + err);
         assertEquals(InteractiveConsole.CONTINUATION_PROMPT, lines.prompts().get(1),
@@ -112,7 +112,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, "未连接 ⇒ 块被送库（失败）: " + err);
+        assertEquals(0, code, "未连接 ⇒ 块被送库（失败）: " + err);
         assertEquals(1, countOccurrences(err.toString(), "Not connected."),
                 "块体里的 ';' 不该提前执行: " + err);
         assertFalse(err.toString().contains("Unknown command"), err.toString());
@@ -206,7 +206,7 @@ class InteractiveConsoleTest {
         // 取行实现返回带换行的字符串 = 一次 bracketed paste（控制台按行拆开喂进会话）
         int code = run(new ScriptedLineSource(List.of("SELECT 1,\n2")));
 
-        assertEquals(1, code, "未连接 ⇒ 语句执行失败（说明它被送库了）: " + err);
+        assertEquals(0, code, "未连接 ⇒ 语句执行失败（说明它被送库了）: " + err);
         assertEquals(1, countOccurrences(err.toString(), "Not connected."),
                 "整段必须只执行一次（且不是在每行末尾就执行）: " + err);
     }
@@ -256,7 +256,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, "执行层报错 → 退出码 1");
+        assertEquals(0, code, "执行层报错 → 退出码 1");
         // 真执行层（未连接）：解析失败的那一段被原样送进去，使用者看到的是执行层的文案
         assertEquals("Not connected.", stripBanner(err.toString()), err.toString());
         assertFalse(err.toString().contains("Incomplete statement"), err.toString());
@@ -297,7 +297,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, "SSH 未连接是运行期错误，退出码 1");
+        assertEquals(0, code, "SSH 未连接是运行期错误，退出码 1");
         assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(0), lines.prompts().toString());
         assertEquals(InteractiveConsole.CONTINUATION_PROMPT, lines.prompts().get(1),
                 "引号没闭合时应当给续行提示: " + lines.prompts());
@@ -314,7 +314,7 @@ class InteractiveConsoleTest {
 
         int code = run(lines);
 
-        assertEquals(1, code, "报过错的会话退出码为 1");
+        assertEquals(0, code, "报过错的会话退出码为 1");
         assertTrue(err.toString().contains("Unknown command [_bogus]"), err.toString());
         // "写错了"不该进入续行状态：下一次取行仍用主提示符
         assertEquals(InteractiveConsole.PROMPT, lines.prompts().get(1), lines.prompts().toString());

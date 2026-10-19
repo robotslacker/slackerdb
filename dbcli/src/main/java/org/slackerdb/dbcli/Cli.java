@@ -71,7 +71,7 @@ import java.util.function.Supplier;
  *       父进程立即返回并打印副本的 pid；<b>没有子命令</b> —— 不带 {@code --daemon} 就是前台运行；</li>
  *   <li>{@code --profile} 在主脚本/控制台<b>之前</b>执行（可重复，按给定顺序），
  *       它设置的变量与打开的连接对后续可见；</li>
- *   <li>{@code --logfile} 把本次运行的<b>数据输出</b>（与 stdout 相同的内容）写进文件，
+ *   <li>{@code --logfile} 把本次运行的<b>完整记录</b>（被执行语句 + 与 stdout 相同的数据输出 + 错误行）写进文件，
  *       交互式形态下记的就是<b>当前会话</b>的操作结果；它同时是 {@code --reference} 的
  *       "实际输出文件"（两者一起用时比对的就是它）；</li>
  *   <li>无参数但 stdin 不是终端且没有内容时：打印用法帮助并退出 0（{@code --help} 也走这条）；</li>
@@ -169,7 +169,7 @@ public class Cli implements Callable<Integer> {
 
     /**
      * 完全静默：**终端上什么都不打印**——数据、状态行、错误、诊断、横幅一概不出现在
-     * stdout/stderr，这次运行唯一留下的结果是**进程退出码**。
+     * 终端（stdout 与 stderr；dbcli 实际只写 stdout），这次运行唯一留下的结果是**进程退出码**。
      *
      * <p>实现是一条"总闸"：进 {@link #call()} 就把两个输出流换成丢弃流（{@link Writer#nullWriter()}），
      * 再加上 {@link ScriptOutput} 自己的 silent 判断与日志后端降级 —— 三处一起保证
@@ -181,7 +181,7 @@ public class Cli implements Callable<Integer> {
      */
     @Option(
             names = "--silent",
-            description = "Print nothing at all (stdout and stderr): only the exit code is left. "
+            description = "Print nothing at all (stdout, and stderr which dbcli never uses): only the exit code is left. "
                     + "Files written by the run (--logfile, the --reference log, _SPOOL) are unaffected."
     )
     private boolean silent;
@@ -199,15 +199,16 @@ public class Cli implements Callable<Integer> {
     @Option(
             names = "--logfile",
             paramLabel = "<file>",
-            description = "Write this run's output to <file>: the executed statements (while _SET ECHO "
-                    + "is on, the default) followed by the same data output as stdout; in the console "
-                    + "it records the current session. Also the actual output file used by --reference."
+            description = "Write this run's full record to <file>: the executed statements (while _SET ECHO "
+                    + "is on, the default), the same data output as stdout, and every error line (the "
+                    + "file:line text that also goes to stderr); in the console it records the current "
+                    + "session. Also the actual output file used by --reference."
     )
     private String logFile;
 
     /**
      * golden 比对：脚本/控制台结束后把这次运行真实的数据输出与参考文件比一遍，
-     * 并在参考文件旁边写 {@code .suc} / {@code .dif} / {@code .rpt}（见 {@link ReferenceReport}）。
+     * 并在参考文件旁边写 {@code .suc} / {@code .dif}（见 {@link ReferenceReport}）。
      *
      * <p>与 {@code _COMPARE} 不同，这条路径**固定用严格选项**（大小写敏感、不 trim、不开 mask/skip），
      * 理由见 {@link ReferenceReport} 的类注释：golden 比对不能"帮输出抹平差异"。</p>
@@ -225,7 +226,8 @@ public class Cli implements Callable<Integer> {
             names = {"--reference", "--ref"},
             paramLabel = "<file>",
             description = "Compare this run's data output with this golden file; the run log is "
-                    + "written next to the script. A missing reference file exits with 1, a mismatch exits with 1."
+                    + "written next to the script. The reference file must already exist (the client never "
+                    + "creates it): a missing one exits with 1, a mismatch exits with 1."
     )
     private String reference;
 
@@ -233,12 +235,12 @@ public class Cli implements Callable<Integer> {
      * {@code --reference} 产物的目录（{@code --report-dir <dir>}）。
      *
      * <p>默认写在参考文件旁边。参考文件通常位于只读夹具或受版本控制的目录，往里写
-     * {@code .suc/.dif/.rpt} 会污染工作区；给一个目录之后 CI 也能集中收集报告。</p>
+     * {@code .suc/.dif} 会污染工作区；给一个目录之后 CI 也能集中收集报告。</p>
      */
     @Option(
             names = "--report-dir",
             paramLabel = "<dir>",
-            description = "Write the --reference artifacts (.suc/.dif/.rpt) into this directory instead "
+            description = "Write the --reference artifacts (.suc/.dif) into this directory instead "
                     + "of next to the golden file. Requires --reference."
     )
     private String reportDir;
@@ -339,7 +341,9 @@ public class Cli implements Callable<Integer> {
     public Integer call() {
         Map<String, String> variableTable = parseVariables();
         PrintWriter out = spec.commandLine().getOut();
-        PrintWriter err = spec.commandLine().getErr();
+        // <b>dbcli 从不写 stderr</b>：错误、提示、横幅、提示符统统走 stdout（外加文件产物）。
+        // err 这个名字保留在内部各处，指向的就是同一个 stdout——这样"只抓 stdout"也不会丢东西。
+        PrintWriter err = out;
         if (silent) {
             // --silent 的总闸：这次运行期间 stdout/stderr 一律丢弃（连参数校验、--ref 的提示、
             // 控制台横幅、守护进程的"已启动"都算），只留退出码。文件产物不受影响。
@@ -448,7 +452,15 @@ public class Cli implements Callable<Integer> {
             err.flush();
             return CliDaemon.EXIT_USAGE;
         }
-        Path reportDirectory = reportDir == null ? null : resolve(processDirectory, reportDir);
+        // 产物目录的默认值：**本次运行的 work 文件（那条 log）所在目录**，而不是 golden 旁边——
+        // golden 常放在只读夹具/受版本控制的目录里，往那儿写 .suc/.dif 既可能没权限也会污染工作区。
+        Path reportDirectory;
+        if (reportDir != null) {
+            reportDirectory = resolve(processDirectory, reportDir);
+        } else {
+            Path logParent = logFileTarget == null ? null : logFileTarget.toAbsolutePath().getParent();
+            reportDirectory = logParent != null ? logParent : processDirectory;
+        }
         // 有 --ref 时 log 一定存在（显式 --logfile 或上面派生出来的）；它就是这次运行的"被比对产物"
         Path actualOutputFile = referenceFile == null ? null : logFileTarget;
 
@@ -499,7 +511,7 @@ public class Cli implements Callable<Integer> {
                     return 1;
                 }
                 if (logonRequest.fromEnvironment()) {
-                    // 可观测：说明这次用的是环境变量（stderr；stdout 只放数据，多一行都不行）
+                    // 可观测：说明这次用的是环境变量（走 stdout，dbcli 从不写 stderr）
                     err.println("[dbcli] Using " + LOGON_ENV + " for the initial connection.");
                     err.flush();
                 }
@@ -510,10 +522,12 @@ public class Cli implements Callable<Integer> {
                             referenceFile, reportDirectory, context, err);
                 }
             }
-            int profileCode = runProfiles(runner, err, processDirectory);
-            if (profileCode != 0) {
-                return finish(profileCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
-                        reportDirectory, context, err);
+            Integer profileCode = runProfiles(runner, context, err, processDirectory);
+            if (profileCode != null) {
+                // profile 是"环境准备"：它出错就不再往下跑
+                // （脚本内错误 ⇒ 退出码仍是 0；profile 文件不存在是命令行层面的错 ⇒ 1）
+                return finish(profileCode, scriptOutput, scriptName, actualOutputFile,
+                        referenceFile, reportDirectory, context, err);
             }
             if (context.exitRequested()) {
                 // profile 里的 _EXIT/_QUIT 是"整次运行到此为止"（与控制台/批处理同一语义）
@@ -725,12 +739,9 @@ public class Cli implements Callable<Integer> {
             if (comparison.identical()) {
                 return runCode;
             }
-            // 差异明细已经落在 <ref>.dif；这里只给"下一步"：ref 只能由人 review 后覆盖
+            // 差异明细已经落在 <ref>.dif；这里只给两句：结论 + 去哪看差异
             err.println("Compare failed: " + referenceFile);
-            if (actualOutputFile != null) {
-                err.println("hint: if this change is expected, re-record:");
-                err.println("    " + copyCommand(actualOutputFile, referenceFile));
-            }
+            err.println("See [" + comparison.diffFile() + "] for details.");
             err.flush();
             return runCode == 0 ? 1 : runCode;
         } catch (IOException reportFailed) {
@@ -739,13 +750,6 @@ public class Cli implements Callable<Integer> {
             err.flush();
             return 1;
         }
-    }
-
-    /** 提示里用的复制命令（只打印，不执行）：Windows 用 copy，其它用 cp。 */
-    private static String copyCommand(Path source, Path target) {
-        return OSUtil.isWindows()
-                ? "copy \"" + source + "\" \"" + target + "\""
-                : "cp '" + source + "' '" + target + "'";
     }
 
     /** {@code --ref} 隐含的 log：脚本旁边、脚本名去扩展名 + {@code .log}。 */
@@ -786,12 +790,15 @@ public class Cli implements Callable<Integer> {
     /**
      * 按给定顺序执行 {@code --profile <script>}（在主脚本/控制台之前）。
      *
-     * <p>任一个 profile 失败（含 {@code _EXIT}）就**不再继续**：profile 是"环境准备"，
-     * 准备失败还往下跑只会把错误放大成更难解释的失败。</p>
+     * <p>任一个 profile **出错**（或里面有 {@code _EXIT}）就**不再继续**：profile 是"环境准备"，
+     * 准备失败还往下跑只会把错误放大成更难解释的失败。注意"出错"不等于"进程失败"：
+     * 退出码仍由 {@link ScriptContext#finalExitCode()} 决定（默认 0）。</p>
      *
-     * @return 0 表示全部成功；否则是应当作为进程退出码返回的值
+     * @return {@code null} 表示全部跑完、可以继续；否则是要作为退出码返回的值（profile 文件不存在 ⇒ 1，
+     *         脚本内出错 ⇒ {@link ScriptContext#finalExitCode()}，通常就是 0）
      */
-    private int runProfiles(ScriptRunner runner, PrintWriter err, Path processDirectory) {
+    private Integer runProfiles(ScriptRunner runner, ScriptContext context, PrintWriter err,
+                                Path processDirectory) {
         for (String profile : profiles) {
             Path file = Path.of(profile);
             Path resolved = file.isAbsolute() ? file.normalize() : processDirectory.resolve(file).normalize();
@@ -800,12 +807,13 @@ public class Cli implements Callable<Integer> {
                 err.flush();
                 return 1;
             }
-            int code = runner.runFile(resolved, List.of());
-            if (code != 0) {
-                return code;
+            int errorsBefore = context.errorCount();
+            runner.runFile(resolved, List.of());
+            if (context.exitRequested() || context.errorCount() > errorsBefore) {
+                return context.finalExitCode();
             }
         }
-        return 0;
+        return null;
     }
 
     /** {@code --var NAME=VALUE}（可重复）→ 变量表；格式不对给 picocli 的参数错误（stderr + 退出 2）。 */
@@ -941,7 +949,7 @@ public class Cli implements Callable<Integer> {
     }
 
     /**
-     * {@code --silent} 时把日志后端也关掉（{@code logback.xml} 里 WARN 以上写 stderr）。
+     * {@code --silent} 时把日志后端也关掉（{@code logback.xml} 里 WARN 以上写 stdout）。
      *
      * <p>本模块自己不打日志，但驱动 / JLine / SQLite 这些第三方库会打；"完全静默"要求连它们的
      * 告警也不出现。没有 logback 实现时什么都不做（静默只保证本程序自己不打字）。</p>

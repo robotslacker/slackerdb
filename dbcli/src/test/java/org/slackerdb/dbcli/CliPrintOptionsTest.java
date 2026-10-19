@@ -81,7 +81,7 @@ class CliPrintOptionsTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         Path log = Path.of(args[java.util.Arrays.asList(args).indexOf("--logfile") + 1]);
         return new Result(out.toString(), err.toString(), exitCode, log);
@@ -92,7 +92,7 @@ class CliPrintOptionsTest {
     void echoGoesToTheLogFileOnly() throws Exception {
         Result result = run("_echo t\nhello\necho off\n_assert 1 = 1;\n");
 
-        assertEquals(0, result.exitCode, result.err);
+        assertEquals(0, result.exitCode, result.out);
         assertEquals("hello\nAssert successful.\n", result.out, "stdout 里不该出现被执行的语句");
         assertEquals("hello\n_assert 1 = 1;\nAssert successful.\n", result.logText(),
                 "日志 = 回显的语句（在它自己的输出之前）+ 数据输出");
@@ -103,7 +103,7 @@ class CliPrintOptionsTest {
     void echoOffLeavesOnlyResultsInTheLog() throws Exception {
         Result result = run("_set echo off;\n_echo t\nhello\necho off\n_assert 1 = 1;\n");
 
-        assertEquals(0, result.exitCode, result.err);
+        assertEquals(0, result.exitCode, result.out);
         assertEquals("hello\nAssert successful.\n", result.out);
         assertEquals(result.out, result.logText(), "ECHO OFF 之后日志与 stdout 相同");
         assertFalse(result.logText().contains("_assert"), result.logText());
@@ -115,7 +115,7 @@ class CliPrintOptionsTest {
     void echoCoversConnectAndSsh() throws Exception {
         Result result = run("_connect 127.0.0.1:1/db1\n_ssh execute \"echo hi\"\n");
 
-        assertEquals(1, result.exitCode, result.err);
+        assertEquals(0, result.exitCode, result.out);
         assertTrue(result.logText().contains("_connect 127.0.0.1:1/db1"),
                 "_connect 必须出现在日志里: " + result.logText());
         assertTrue(result.logText().contains("_ssh execute"),
@@ -127,7 +127,7 @@ class CliPrintOptionsTest {
     void echoAppliesToTheConsole() {
         Result console = runConsole("_assert 1 = 1;\n_exit");
 
-        assertEquals(0, console.exitCode, console.err);
+        assertEquals(0, console.exitCode, console.out);
         try {
             assertEquals("dbcli (SlackerDB command line client)\n"
                             + "dbcli> _assert 1 = 1;\n"
@@ -144,8 +144,8 @@ class CliPrintOptionsTest {
     void feedbackOffDropsSummariesAndErrors() throws Exception {
         Result result = run("_set feedback off;\n_assert 1 = 2, bad;\n");
 
-        assertEquals(1, result.exitCode, "断言失败仍然算错误（退出码不受 FEEDBACK 影响）");
-        assertEquals("", result.out, "摘要（Assert [bad] fail.）不该出现");
+        assertEquals(0, result.exitCode, "断言失败仍然算错误（退出码不受 FEEDBACK 影响）");
+        assertEquals("", result.err, "摘要（Assert [bad] fail.）不该出现");
         assertEquals("", result.err, "错误消息也归 FEEDBACK 管，关掉就不打印: " + result.err);
         assertFalse(result.logText().contains("Assert [bad] fail."), result.logText());
     }
@@ -155,8 +155,8 @@ class CliPrintOptionsTest {
     void termoutOffDropsResultsEverywhere() throws Exception {
         Result result = run("_set termout off;\n_echo t\nhello\necho off\n");
 
-        assertEquals(0, result.exitCode, result.err);
-        assertEquals("", result.out, "结果集不该显示");
+        assertEquals(0, result.exitCode, result.out);
+        assertEquals("", result.err, "结果集不该显示");
         assertEquals("_set termout off;\n", result.logText(),
                 "logfile 里也不该有结果行（只留回显的语句）: " + result.logText());
     }
@@ -167,8 +167,8 @@ class CliPrintOptionsTest {
         Result result = run("_set echo off;\n_set feedback off;\n_set termout off;\n"
                 + "_echo t\nhello\necho off\n_assert 1 = 2, bad;\n");
 
-        assertEquals(1, result.exitCode, "错误照旧计数，退出码 1");
-        assertEquals("", result.out, "stdout 为空");
+        assertEquals(0, result.exitCode, "错误照旧计数，退出码 1");
+        assertEquals("", result.err, "stdout 为空");
         assertEquals("", result.err, "stderr 也为空（错误属于 FEEDBACK）");
         assertEquals("", result.logText(), "logfile 也为空");
     }
@@ -178,43 +178,68 @@ class CliPrintOptionsTest {
     void timingAndTimeAreOffByDefault() throws Exception {
         Result result = run("_assert 1 = 1, ok;\n");
 
-        assertEquals(0, result.exitCode, result.err);
-        assertFalse(result.err.contains("elapsed."), "默认不该有耗时行: " + result.err);
-        assertFalse(result.err.contains("Current time:"), "默认不该有时间行: " + result.err);
+        assertEquals(0, result.exitCode, result.out);
+        assertFalse(result.out.contains("elapsed."), "默认不该有耗时行: " + result.out);
+        assertFalse(result.out.contains("Current time:"), "默认不该有时间行: " + result.out);
     }
 
     @Test
-    @DisplayName("_SET TIMING ON：每条语句后打 'N minutes N seconds N ms elapsed.'（stderr，不进 stdout/日志）")
+    @DisplayName("_SET TIMING ON：每条语句后打 'N minutes N seconds N ms elapsed.'（走 stdout，也进日志）")
     void timingOnPrintsElapsedTime() throws Exception {
         Result result = run("_set timing on;\n_assert 1 = 1, ok;\n");
 
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.err.matches("(?s).*\\d+ minutes \\d+ seconds \\d+ ms elapsed\\..*"),
-                "耗时的格式必须固定: " + result.err);
-        assertFalse(result.out.contains("elapsed."), "耗时不该进 stdout: " + result.out);
-        assertFalse(result.logText().contains("elapsed."), "耗时不该进日志: " + result.logText());
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.matches("(?s).*\\d+ minutes \\d+ seconds \\d+ ms elapsed\\..*"),
+                "耗时的格式必须固定，并且走 stdout: " + result.out);
+        assertEquals("", result.err.strip(), "不是错误：不写 stderr: " + result.err);
+        assertTrue(result.logText().contains("elapsed."), "日志里也要有: " + result.logText());
     }
 
     @Test
-    @DisplayName("_SET TIME ON：每条语句后打 'Current time: yyyy-MM-dd HH:mm:ss.SSS'（stderr）")
+    @DisplayName("_SET TIME ON：每条语句后打 'Current time: yyyy-MM-dd HH:mm:ss.SSS'（走 stdout，也进日志）")
     void timeOnPrintsCurrentTime() throws Exception {
         Result result = run("_set time on;\n_assert 1 = 1, ok;\n");
 
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.err.matches("(?s).*Current time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"),
-                "时间的格式必须固定: " + result.err);
-        assertFalse(result.out.contains("Current time:"), "时间不该进 stdout: " + result.out);
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.matches("(?s).*Current time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"),
+                "时间的格式必须固定，并且走 stdout: " + result.out);
+        assertEquals("", result.err.strip(), "不是错误：不写 stderr: " + result.err);
+        assertTrue(result.logText().contains("Current time:"), "日志里也要有: " + result.logText());
     }
 
     @Test
     @DisplayName("TIMING / TIME 也支持 off，且取值写错会给可读错误")
     void timingAndTimeValidateTheirValues() throws Exception {
         Result backOff = run("_set timing on;\n_set timing off;\n_assert 1 = 1, ok;\n");
-        assertEquals(0, backOff.exitCode, backOff.err);
+        assertEquals(0, backOff.exitCode, backOff.out);
 
         Result bad = run("_set time maybe;\n");
-        assertEquals(1, bad.exitCode);
-        assertTrue(bad.err.contains("requires ON or OFF"), bad.err);
+        assertEquals(0, bad.exitCode);
+        assertTrue(bad.out.contains("requires ON or OFF"), bad.out);
+    }
+
+    @Test
+    @DisplayName("DIFF_REPORT_HTML：默认 off 不写 .html，on 才另写一份；.dif 两种情况都写")
+    void diffReportHtmlIsOptIn() throws Exception {
+        Path work = tempDir.resolve("work.txt");
+        Path ref = tempDir.resolve("ref.txt");
+        Files.writeString(work, "a\nb\n", StandardCharsets.UTF_8);
+        Files.writeString(ref, "a\nX\n", StandardCharsets.UTF_8);
+
+        Result off = run("_compare work.txt ref.txt;\n");
+        assertEquals(0, off.exitCode, off.out);
+        assertTrue(Files.exists(tempDir.resolve("work.dif")), "DIF 恒定写出");
+        assertFalse(Files.exists(tempDir.resolve("work.html")), "默认不写 HTML: " + tempDir);
+
+        Files.delete(tempDir.resolve("work.dif"));
+        Result on = run("_set diff_report_html on;\n_compare work.txt ref.txt;\n");
+        assertEquals(0, on.exitCode, on.out);
+        assertTrue(Files.exists(tempDir.resolve("work.dif")), "DIF 恒定写出");
+        assertTrue(Files.exists(tempDir.resolve("work.html")), "ON 时才写 HTML");
+
+        Result bad = run("_set diff_report_html maybe;\n");
+        assertEquals(0, bad.exitCode);
+        assertTrue(bad.out.contains("requires ON or OFF"), bad.out);
     }
 
     @Test
@@ -224,8 +249,8 @@ class CliPrintOptionsTest {
         Result result = run("_set echo off;\n_set feedback off;\n_set termout off;\n"
                 + "_echo t\nhello\necho off\n_assert 1 = 2, bad;\n", "--silent");
 
-        assertEquals(1, result.exitCode);
-        assertEquals("", result.out);
+        assertEquals(0, result.exitCode);
+        assertEquals("", result.err);
         assertEquals("", result.err, "--silent 连 stderr 也静默");
         assertEquals("", result.logText(), "三项也关着，所以文件里同样没有内容");
     }

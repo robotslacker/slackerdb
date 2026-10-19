@@ -42,6 +42,8 @@ public final class Main {
     public static void main(String[] args) {
         CommandLine commandLine = new CommandLine(new Cli());
         commandLine.setCaseInsensitiveEnumValuesAllowed(true);
+        // dbcli 从不写 stderr：picocli 自己的"未知选项/缺参数"提示也走 stdout
+        commandLine.setErr(commandLine.getOut());
         if (Cli.silentRequested(args)) {
             // --silent 的总闸要在**解析参数之前**就装上：否则 picocli 自己的"未知选项/缺参数"
             // 提示会在 call() 之前打到 stderr，与"除了退出码什么都不打印"冲突。
@@ -84,7 +86,7 @@ public final class Main {
             err.println("ERROR: dbcli aborted by " + describe(fatal) + "; this run is incomplete.");
             if (fatal instanceof OutOfMemoryError) {
                 err.println("Hint: the output or the result set did not fit in memory; "
-                        + "raise the heap (-Xmx) or limit the result (--max-rows / _SET MAXROWS).");
+                        + "raise the heap (-Xmx).");
             }
             err.flush();
         } catch (Throwable ignored) {

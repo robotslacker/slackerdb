@@ -15,15 +15,15 @@ import java.util.Locale;
  * 传递会合点环境变量、等待并（必要时）杀掉整棵进程树。</p>
  *
  * <h2>输出为什么是"父进程不持有写句柄"</h2>
- * <p>子进程的 stdout/stderr 由 {@link ProcessBuilder#redirectOutput} 与
- * {@link ProcessBuilder#redirectError} **直接**落到 {@code <作业名>.out} 与 {@code <作业名>.err}。
- * 父进程不打开这两个文件（{@code JobManager} 在进程模式下给的是一个丢弃型的 {@link JobOutput}），
+ * <p>子进程的 stdout 与 stderr 由 {@link ProcessBuilder#redirectOutput} 与
+ * {@link ProcessBuilder#redirectErrorStream} **一起**落到 {@code <作业名>.out}（只有这一个文件）。
+ * 父进程不打开这个文件（{@code JobManager} 在进程模式下给的是一个丢弃型的 {@link JobOutput}），
  * 于是 Windows 上不会出现"父进程持有写句柄、子进程重定向打不开"的共享冲突；
  * 长跑作业也不会因为没人读管道而阻塞（不需要抽水线程）。</p>
  *
  * <h2>"先落盘再置终态"为什么仍然成立</h2>
  * <p>子进程退出时，操作系统会释放它的全部写句柄，它自己写出的字节已经在文件里；
- * {@link Process#waitFor()} 返回之后执行体才返回退出码，{@link JobManager} 才置终态。
+ * <h2>"先落盘再置终态"为什么仍然成立</h2>
  * 因此父脚本看到 {@code DONE}/{@code FAILED} 时，{@code <作业名>.out} 一定是完整的。</p>
  *
  * <h2>停止与硬超时</h2>
@@ -63,8 +63,8 @@ public final class ProcessJobExecutor implements JobExecutor {
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(workingDirectory.toFile());
+        builder.redirectErrorStream(true);   // stderr 并进 stdout：只有一个 <作业名>.out
         builder.redirectOutput(instance.stdoutFile().toFile());
-        builder.redirectError(instance.stderrFile().toFile());
         // 会合点：同步库路径 + 运行代号（父进程建库时生成）。线程模式下这里是空的
         builder.environment().putAll(job.manager().rendezvousEnvironment());
         // 作业自己的名字：只为了让同步库里的"到达记录"能指名道姓（不影响同步语义）
@@ -106,14 +106,14 @@ public final class ProcessJobExecutor implements JobExecutor {
     }
 
     /**
-     * 启动失败之类"作业进程没能跑起来"的可读错误：直接追加到 {@code <作业名>.err}。
+     * 启动失败之类"作业进程没能跑起来"的可读错误：直接追加到 {@code <作业名>.out}。
      *
      * <p>进程模式下的 {@link JobOutput} 是丢弃型的（真正的输出文件由子进程重定向写入），
      * 所以这里自己开文件追加——只有父进程会写这一行，子进程还不存在，不存在并发写同一个文件。</p>
      */
     private static void reportError(Job instance, String message) {
         try {
-            java.nio.file.Files.writeString(instance.stderrFile(), message + System.lineSeparator(),
+            java.nio.file.Files.writeString(instance.stdoutFile(), message + System.lineSeparator(),
                     java.nio.charset.StandardCharsets.UTF_8,
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         } catch (IOException | RuntimeException ignored) {

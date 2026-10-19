@@ -39,10 +39,8 @@ import java.util.Set;
  *   Missed line number. Bad compare result. [&lt;row&gt;]
  * </pre>
  *
- * <h2>两处设计取舍（判定标准是语义正确 + 可解释）</h2>
+ * <h2>设计取舍（判定标准是语义正确 + 可解释）</h2>
  * <ol>
- *   <li><b>output 用本次请求的快照</b>：同一行 {@code _COMPARE} 上临时指定的 OUTPUT 立即生效，
- *       不会被"读累计状态"的写法吞掉。</li>
  *   <li><b>非法正则与未知 action 明确报错</b>：非法 mask/skip 正则、未知 action 都给可读错误，
  *       不静默判为"不匹配/无输出" —— 静默会让使用者完全看不到原因，无从定位。</li>
  * </ol>
@@ -55,19 +53,21 @@ import java.util.Set;
  */
 public final class CompareCommandDispatcher {
 
-    /** IR 里可能出现的选项键（5 个；其它键算"未知选项"）。字符集不在其中：只支持 UTF-8，没得选。 */
+    /** IR 里可能出现的选项键（4 个；其它键算"未知选项"）。字符集与输出文件名都不是可选项。 */
     private static final Set<String> OPTION_KEYS = Set.of(
-            "output", "mask", "case", "igblank", "trim");
+            "mask", "case", "igblank", "trim");
 
     /** {@code _COMPARE SET} 打印的行序（固定顺序）。 */
     private static final List<String> OPTION_PRINT_ORDER = List.of(
-            "output", "mask", "case", "igblank", "trim");
+            "mask", "case", "igblank", "trim");
 
     /** 选项默认值（用于 {@code _COMPARE SET} 的 "Default value" 列）。 */
     private static final CompareOptions DEFAULTS = new CompareOptions();
 
     private final Path workingDirectory;
     private final CompareOptions options = new CompareOptions();
+    /** {@code _SET DIFF_REPORT_HTML} 的当前值（默认 off）。 */
+    private boolean diffReportHtml;
     private final LineRules rules = new LineRules();
 
     public CompareCommandDispatcher(Path workingDirectory) {
@@ -82,6 +82,15 @@ public final class CompareCommandDispatcher {
     /** 当前累积的行规则（skip；mask 规则见指令表，不参与比较）。 */
     public LineRules rules() {
         return rules;
+    }
+
+    /**
+     * {@code _SET DIFF_REPORT_HTML}（默认 off）：有差异时是否**另外**写一份 {@code .html}。
+     *
+     * <p>{@code .dif} 永远写；HTML 只是"想让人看"时的附加产物，因此默认关。</p>
+     */
+    public void setDiffReportHtml(boolean enabled) {
+        this.diffReportHtml = enabled;
     }
 
     /** 执行一条 {@code _COMPARE} 命令。 */
@@ -172,17 +181,17 @@ public final class CompareCommandDispatcher {
     /**
      * 某个选项在给定 {@link CompareOptions} 下的值（{@code _COMPARE SET} 的 Current/Default 列）。
      *
-     * <p>每一行都取**内部字段的正向值**，与脚本开关同名同义：{@code case} → 是否大小写敏感、
-     * {@code trim} → 是否剥离首尾空白（默认 true）。</p>
+     * <p>布尔选项显示成**脚本里写的那两个开关名**，而不是 True/False：这样表格和脚本文本一一对应，
+     * 也能一眼看出默认值到底是哪个开关——{@code case=NOCASE}、{@code trim=TRIM}、
+     * {@code mask=NOMASK}、{@code igblank=NOIGBLANK}。</p>
      */
     private static Object optionValue(CompareOptions source, String key) {
         return switch (key) {
-            case "output" -> source.output();
-            case "mask" -> source.mask();
-            case "case" -> source.caseSensitive();
-            case "igblank" -> source.ignoreBlank();
-            // SET TRIM ⇒ 剥离首尾空白为 true，直接显示内部字段
-            case "trim" -> source.ignoreHeadTailBlank();
+            case "mask" -> source.mask() ? "MASK" : "NOMASK";
+            case "case" -> source.caseSensitive() ? "CASE" : "NOCASE";
+            case "igblank" -> source.ignoreBlank() ? "IGBLANK" : "NOIGBLANK";
+            // SET TRIM ⇒ 剥离首尾空白为 true
+            case "trim" -> source.ignoreHeadTailBlank() ? "TRIM" : "NOTRIM";
             default -> "";
         };
     }
@@ -299,30 +308,19 @@ public final class CompareCommandDispatcher {
             CompareResult result = FileComparer.compare(reference, target, request, rules);
             CompareReporter reporter = new CompareReporter(result);
             if (result.identical()) {
-                // 成功分支：只有状态行、没有表格（契约 §1.3：rows/headers 都是 None）
+                // 一致：写 work.suc（一行 TSV），控制台只给状态行、没有表格
+                reporter.writeSuccessFile();
                 outcomes.add(new CommandOutcome.Status(CompareReporter.STATUS_SUCCESSFUL));
                 return;
             }
-            // 先把三份输出都算出来，再一次性给出结果：中途 IO 失败（catch 分支）不会留下"半个表格"
-            boolean consoleEnabled = request.output().contains(CompareOptions.OUTPUT_CONSOLE);
-            CompareReporter.ConsoleResult console = consoleEnabled
-                    ? reporter.console()
-                    : CompareReporter.emptyConsole();
-            if (request.output().contains(CompareOptions.OUTPUT_DIFF_FILE)) {
-                reporter.writeDiffFile();
-            }
-            if (request.output().contains(CompareOptions.OUTPUT_HTML_FILE)) {
+            // 不一致：固定写 work.dif（与目标文件同目录、名字由目标文件派生）；
+            // HTML 只在 _SET DIFF_REPORT_HTML ON 时另写一份。
+            // 控制台**不打印差异表**：差异看文件（stdout 保持"只有状态行"）
+            reporter.writeDiffFile();
+            if (diffReportHtml) {
                 reporter.writeHtmlFile(LocalDateTime.now());
             }
-            outcomes.add(new CommandOutcome.Table(console.headers(), console.rows()));
-            outcomes.add(new CommandOutcome.Status(console.status()));
-            // console 只显示前 MAX_CONSOLE_ROWS 行（大输入时差异表会变成噪音，见 CompareReporter）：
-            // 剩余条数必须显式说出来，否则"只看到 200 行"会被误读成"只有 200 处差异"
-            if (consoleEnabled && reporter.hiddenDifferenceCount() > 0) {
-                outcomes.add(new CommandOutcome.Status(reporter.hiddenDifferenceCount()
-                        + " more differing lines are not shown "
-                        + "(use _COMPARE SET OUTPUT DIFFFILE for the full list)."));
-            }
+            outcomes.add(new CommandOutcome.Status(CompareReporter.STATUS_FAILED));
         } catch (IOException | IllegalArgumentException | CompareReporter.CompareReportException failure) {
             outcomes.clear();
             outcomes.add(new CommandOutcome.Error(messageOf(failure)));

@@ -97,8 +97,8 @@ class LineDifferLargeInputTest {
     }
 
     @Test
-    @DisplayName("console 差异表上限 200 行；剩余条数由 hiddenDifferenceCount 报出")
-    void consoleRowsAreCapped(@TempDir Path tempDir) throws Exception {
+    @DisplayName("大差异量下 .dif 的报告行仍然完整（不再有 console 截断这回事）")
+    void diffFileKeepsEveryLine(@TempDir Path tempDir) throws Exception {
         // 300 行全不同 ⇒ 300 删除 + 300 插入 = 600 差异行
         Path reference = tempDir.resolve("ref.txt");
         Path target = tempDir.resolve("work.txt");
@@ -109,11 +109,10 @@ class LineDifferLargeInputTest {
         CompareReporter reporter = new CompareReporter(result);
 
         assertEquals(600, result.differentCount());
-        assertEquals(CompareReporter.MAX_CONSOLE_ROWS, reporter.console().rows().size(),
-                "console 只显示前 " + CompareReporter.MAX_CONSOLE_ROWS + " 行");
-        assertEquals(600 - CompareReporter.MAX_CONSOLE_ROWS, reporter.hiddenDifferenceCount());
         assertEquals(600, reporter.reportLines().stream()
-                        .filter(line -> line.charAt(0) == '-' || line.charAt(0) == '+').count(),
+                        .filter(line -> line.charAt(0) == '-' || line.charAt(0) == '+')
+                        .count(),
                 ".dif 的报告行仍然是完整的");
+        assertTrue(reporter.writeDiffFile().toString().endsWith("work.dif"));
     }
 }

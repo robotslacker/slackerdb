@@ -27,7 +27,7 @@ import java.util.Map;
  *       （断言自身不改变它）；</li>
  *   <li>{@link #requestExit(int)} 一旦调用，整次运行立刻收尾（{@code _EXIT}/{@code _QUIT}/
  *       {@code _WHENEVER ERROR EXIT n}），且**显式退出码优先于错误计数**；</li>
- *   <li>{@link #finalExitCode()} 是"进程退出码"的唯一计算点（§3.7）：显式退出码 →
+ *   <li>{@link #finalExitCode()} 是"进程退出码"的唯一计算点（§3.7）：显式 {@code _EXIT n} 压过一切（含 0）→
  *       有错误则 1（覆盖 {@code _COMPARE} 失败 1 与断言失败）→ 否则 0。</li>
  * </ul>
  */
@@ -36,8 +36,8 @@ public final class ScriptContext implements AutoCloseable {
     /** 选项表的固定打印顺序（{@code _SET} 无参时用）。 */
     private static final List<String> OPTION_ORDER = List.of(
             "echo", "feedback", "termout", "timing", "time",
-            "outformat", "header", "linewidth", "colwidth",
-            "autocommit", "maxrows", "timeout");
+            "outformat", "header", "linewidth", "colwidth", "diff_report_html",
+            "autocommit", "timeout");
 
     /** 选项默认值（{@code _SET} 表的 "Default value" 列）。 */
     private static final Map<String, String> OPTION_DEFAULTS = Map.ofEntries(
@@ -53,9 +53,10 @@ public final class ScriptContext implements AutoCloseable {
             Map.entry("header", "on"),
             Map.entry("linewidth", "200"),
             Map.entry("colwidth", "40"),
+            // _compare 的 HTML 报告：默认不写（DIF 恒写；HTML 只在需要人看时打开）
+            Map.entry("diff_report_html", "off"),
             Map.entry("autocommit", "on"),
             // 0 = 不限：默认行为必须与引入这些选项之前完全一致
-            Map.entry("maxrows", "0"),
             Map.entry("timeout", "0"));
 
     /** 选项取值类型：布尔（ON/OFF）、非负整数，还是枚举取值。 */
@@ -76,9 +77,9 @@ public final class ScriptContext implements AutoCloseable {
             Map.entry("header", OptionKind.BOOLEAN),
             Map.entry("linewidth", OptionKind.INTEGER),
             Map.entry("colwidth", OptionKind.INTEGER),
+            Map.entry("diff_report_html", OptionKind.BOOLEAN),
             Map.entry("autocommit", OptionKind.BOOLEAN),
-            Map.entry("maxrows", OptionKind.INTEGER),
-            Map.entry("timeout", OptionKind.INTEGER));
+                        Map.entry("timeout", OptionKind.INTEGER));
 
     /**
      * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
@@ -227,28 +228,22 @@ public final class ScriptContext implements AutoCloseable {
     }
 
     /**
-     * 进程退出码（§3.7）：
+     * 进程退出码（§3.7）：**只由显式决定与命令行层面的成败决定**。
+     *
      * <ol>
-     *   <li><b>显式非 0 码优先</b>（{@code _EXIT 3} / {@code _WHENEVER ERROR EXIT 3}）：脚本作者明确指定的失败码；</li>
-     *   <li>否则**发生过错误就是 1**（含 {@code _ASSERT} 失败、{@code _COMPARE} 失败、
-     *       {@code _JOB WAIT} 等到的失败作业、以及等待超时）——
-     *       {@code _EXIT 0} **不能**把已经发生的错误掩盖成成功，否则 CI 会把失败脚本判为通过；</li>
-     *   <li>否则**有失败作业没被检查过也是 1**（见 {@link CommandDispatcher#hasUnacknowledgedJobFailures()}）：
-     *       并发作业失败不能因为"脚本忘了 WAIT"就静默通过；</li>
-     *   <li>否则 0。</li>
+     *   <li>{@code _EXIT n} / {@code _QUIT n} / {@code _WHENEVER ERROR EXIT n}：就是 n（含 0）；</li>
+     *   <li>否则 <b>0</b>——脚本里发生过多少 SQL 错误 / 断言失败 / {@code _COMPARE} 失败 / 子作业失败，
+     *       都<b>不</b>改变退出码（它们照样打印、照样计数，只是不再是"进程失败"的信号）；</li>
+     *   <li>命令行层面的成败另算：用法错误 2、{@code --ref} 比对不一致或 ref 不存在 1、
+     *       未捕获异常 255、客户端崩溃 70（见 {@code Cli}）。</li>
      * </ol>
+     *
+     * <p><b>为什么</b>：退出码表达的是"这次调用本身成不成功"，而"脚本内部有几个错"是脚本自己的事
+     * ——要让它变成失败，就在脚本里写 {@code _WHENEVER ERROR EXIT 1}（或结尾 {@code _EXIT 1}）。
+     * 想当门禁就用 {@code --ref}：比对不一致是命令行层面的失败，恒为 1。</p>
      */
     public int finalExitCode() {
-        if (exitRequested && exitCode != 0) {
-            return exitCode;
-        }
-        if (errorCount > 0) {
-            return 1;
-        }
-        if (jobFailureReporting && dispatcher.hasUnacknowledgedJobFailures()) {
-            return 1;
-        }
-        return 0;
+        return exitRequested ? exitCode : 0;
     }
 
     // ---------------------------------------------------------------- _SET 选项
@@ -320,14 +315,19 @@ public final class ScriptContext implements AutoCloseable {
         return !"off".equals(option("termout"));
     }
 
-    /** {@code _SET TIMING}（默认 off）：每条语句跑完后是否在 stderr 打一行耗时。 */
+    /** {@code _SET TIMING}（默认 off）：每条语句跑完后是否在 stdout 打一行耗时。 */
     public boolean timingOn() {
         return "on".equals(option("timing"));
     }
 
-    /** {@code _SET TIME}（默认 off）：每条语句跑完后是否在 stderr 打一行当前系统时间。 */
+    /** {@code _SET TIME}（默认 off）：每条语句跑完后是否在 stdout 打一行当前系统时间。 */
     public boolean timeOn() {
         return "on".equals(option("time"));
+    }
+
+    /** {@code _SET DIFF_REPORT_HTML}（默认 off）：{@code _COMPARE} 有差异时是否另外写一份 HTML 报告。 */
+    public boolean diffReportHtmlOn() {
+        return "on".equals(option("diff_report_html"));
     }
 
     /** {@code _SET HEADER}（默认 on）：是否打印表头。 */
@@ -359,32 +359,27 @@ public final class ScriptContext implements AutoCloseable {
     /**
      * 一段正在执行的脚本（栈帧）。
      *
-     * <p>为什么需要显式的栈帧：{@code _START} 会把"另一个脚本"压进同一个上下文，于是错误必须能回答
-     * "哪个脚本的第几行"；只存一个名字做不到这一点（见 {@link #locationPrefix()}）。</p>
+     * <p>为什么需要显式的栈帧：{@code _START} 会把"另一个脚本"压进同一个上下文，
+     * 而"脚本会话/控制台会话"的区别（{@link #isScriptSession()}）与当前脚本的名字都要能回答。</p>
      */
     private static final class ScriptFrame {
 
         private final String name;
         private final Path file;
-        /** 是否参与错误定位（交互式控制台为 false：人手敲的输入没有"行号"这回事）。 */
-        private final boolean located;
-        private int line;
+        /** 是否**脚本会话**（交互式控制台为 false；见 {@link #isScriptSession()}）。 */
+        private final boolean scriptSession;
 
-        private ScriptFrame(String name, Path file, boolean located) {
+        private ScriptFrame(String name, Path file, boolean scriptSession) {
             this.name = name;
             this.file = file;
-            this.located = located;
-        }
-
-        private void setLine(int line) {
-            this.line = line;
+            this.scriptSession = scriptSession;
         }
     }
 
     /**
      * 进入一个脚本：压栈（深度即栈大小，由 {@link ScriptRunner} 限制上限）。
      *
-     * @param displayName 显示名（错误定位用；交互式控制台是 {@code <console>}）
+     * @param displayName 显示名（交互式控制台是 {@code <console>}）
      * @param scriptFile  脚本文件（stdin/文本输入为 null）
      */
     public void enterScript(String displayName, Path scriptFile) {
@@ -392,14 +387,13 @@ public final class ScriptContext implements AutoCloseable {
     }
 
     /**
-     * 进入一个脚本并指定它是否参与错误定位。
+     * 进入一个脚本并指定它是不是脚本会话。
      *
-     * <p>交互式控制台的会话用 {@code located=false}：那里的"第几行"对使用者没有意义，
-     * 给每条错误加 {@code <console>:3:} 只会变成噪音；而 {@code --execute}/{@code --profile}/
-     * {@code _START} 子脚本/作业脚本都是 {@code located=true}。</p>
+     * <p>交互式控制台用 {@code scriptSession=false}（它不该回显输入，见 {@link #isScriptSession()}）；
+     * {@code --execute}/{@code --profile}/{@code _START} 子脚本/作业脚本都是 {@code true}。</p>
      */
-    public void enterScript(String displayName, Path scriptFile, boolean located) {
-        frames.add(new ScriptFrame(displayName == null ? "<script>" : displayName, scriptFile, located));
+    public void enterScript(String displayName, Path scriptFile, boolean scriptSession) {
+        frames.add(new ScriptFrame(displayName == null ? "<script>" : displayName, scriptFile, scriptSession));
     }
 
     public void leaveScript() {
@@ -413,7 +407,7 @@ public final class ScriptContext implements AutoCloseable {
      * ——控制台里敲的那一行终端已经显示过了，再回显一遍只是重复（SQL*Plus 的 ECHO 同样只作用于脚本）。</p>
      */
     public boolean isScriptSession() {
-        return !frames.isEmpty() && frames.get(frames.size() - 1).located;
+        return !frames.isEmpty() && frames.get(frames.size() - 1).scriptSession;
     }
 
     public int depth() {
@@ -428,41 +422,6 @@ public final class ScriptContext implements AutoCloseable {
     /** 当前脚本文件（stdin 或文本输入时为 null）。 */
     public Path currentScriptFile() {
         return frames.isEmpty() ? null : frames.get(frames.size() - 1).file;
-    }
-
-    /**
-     * 记下当前脚本正在执行的那条语句的起始行号（1 基）。
-     *
-     * <p>由 {@code ScriptSession} 在把一段候选文本交给引擎之前设置：一段多行语句的"位置"是它的第一行，
-     * 而不是报错时已经读到的最后一行。</p>
-     */
-    public void setCurrentLine(int line) {
-        if (!frames.isEmpty()) {
-            frames.get(frames.size() - 1).setLine(line);
-        }
-    }
-
-    /**
-     * 错误前缀（{@code "script.sql:12: "}；没有可定位的帧时返回空串）。
-     *
-     * <p>{@code _START} 嵌套时按外层到内层拼接：{@code a.sql:12 → b.sql:3: }——
-     * 只有内层行号不够用，因为同一个子脚本可能被多处调用。</p>
-     *
-     * <p>只有 {@code located} 且已 SetLine 过的帧才出现：控制台会话、尚未开始执行的帧都不会留下
-     * {@code name:0} 这种半成品。</p>
-     */
-    public String locationPrefix() {
-        StringBuilder builder = new StringBuilder();
-        for (ScriptFrame frame : frames) {
-            if (!frame.located || frame.line <= 0) {
-                continue;
-            }
-            if (builder.length() > 0) {
-                builder.append(" → ");
-            }
-            builder.append(frame.name).append(':').append(frame.line);
-        }
-        return builder.length() == 0 ? "" : builder + ": ";
     }
 
     // ------------------------------------------------------------------ 断言取值

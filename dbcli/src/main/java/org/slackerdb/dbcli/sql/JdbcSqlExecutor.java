@@ -85,9 +85,6 @@ public final class JdbcSqlExecutor implements SqlExecutor {
      */
     private volatile Statement runningStatement;
 
-    /** {@code _SET MAXROWS}：单条查询最多取回的行数（0 = 不限，见 {@link #read}）。 */
-    private int maxRows;
-
     /** {@code _SET TIMEOUT}：单条语句的服务端超时秒数（0 = 不限）。 */
     private int queryTimeoutSeconds;
 
@@ -318,11 +315,10 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     private ResultModel readResultSet(Statement jdbcStatement, boolean hasWarnings) throws SQLException {
         try (ResultSet resultSet = jdbcStatement.getResultSet()) {
-            StoredResult stored = read(resultSet, maxRows);
+            StoredResult stored = read(resultSet);
             lastError = null;
             return new ResultModel(0, stored.rows().size(),
-                    SqlTableRenderer.statusLine(true, stored.rows().size(), hasWarnings, true, false,
-                            stored.truncated(), maxRows),
+                    SqlTableRenderer.statusLine(true, stored.rows().size(), hasWarnings, true, false),
                     stored.rows(), stored.headers(), stored.columnTypes(), Map.of());
         }
     }
@@ -333,10 +329,6 @@ public final class JdbcSqlExecutor implements SqlExecutor {
      * <p>包可见并接收一个现成的 {@code Statement}：这条接线是"`_SET TIMEOUT` 到底有没有生效"的判据，
      * 必须能脱离真实数据库被验证（见 {@code JdbcSqlExecutorLimitsTest}）。</p>
      *
-     * <p>{@code max-rows} **刻意不**用 {@code Statement.setMaxRows}：那让驱动在服务端就提前停止，
-     * 客户端无法区分"结果正好这么多行"与"被截断了"；本类改为在 {@link #read} 里读到
-     * {@code maxRows+1} 行就停，于是截断这件事是**可识别**的（状态行里会明说）。</p>
-     *
      * @param queryTimeoutSeconds 0 表示不设超时（也不调用驱动：省掉一次可能抛
      *                            {@code SQLFeatureNotSupportedException} 的交互）
      */
@@ -346,21 +338,17 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         }
     }
 
-    /** 一次结果集读取的产物（列信息 + 行 + 是否被 {@code max-rows} 截断）。 */
-    record StoredResult(List<String> headers, List<String> columnTypes, List<List<Object>> rows,
-                        boolean truncated) {
+    /** 一次结果集读取的产物（列信息 + 行）。 */
+    record StoredResult(List<String> headers, List<String> columnTypes, List<List<Object>> rows) {
     }
 
     /**
-     * 读结果集（**唯一**的读行循环），{@code maxRows > 0} 时截断。
+     * 读结果集（**唯一**的读行循环）：读到没有为止，不做任何截断。
      *
-     * <p>包可见并接收一个现成的 {@link ResultSet}：截断行为是"客户端自己的账"，
-     * 它的正确性必须能脱离真实数据库被验证（见 {@code JdbcSqlExecutorReadTest}）。</p>
-     *
-     * @param maxRows 最多读多少行（0 或负数 = 不限）
-     * @return 列信息、行与被截断标记（读了第 {@code maxRows+1} 行即为 true）
+     * <p>包可见并接收一个现成的 {@link ResultSet}：读行与类型映射要能脱离真实数据库被验证
+     * （见 {@code JdbcSqlExecutorReadTest}）。</p>
      */
-    static StoredResult read(ResultSet resultSet, int maxRows) throws SQLException {
+    static StoredResult read(ResultSet resultSet) throws SQLException {
         ResultSetMetaData metaData = resultSet.getMetaData();
         int columnCount = metaData.getColumnCount();
         List<String> headers = new ArrayList<>(columnCount);
@@ -375,13 +363,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
                     metaData.getColumnTypeName(index)));
         }
         List<List<Object>> rows = new ArrayList<>();
-        boolean truncated = false;
         while (resultSet.next()) {
-            if (maxRows > 0 && rows.size() >= maxRows) {
-                // 还能读到下一行 ⇒ 结果比上限多，这就是"被截断"的定义
-                truncated = true;
-                break;
-            }
             List<Object> row = new ArrayList<>(columnCount);
             for (int index = 1; index <= columnCount; index++) {
                 row.add(timeZoneColumns[index]
@@ -390,7 +372,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             }
             rows.add(row);
         }
-        return new StoredResult(headers, columnTypes, rows, truncated);
+        return new StoredResult(headers, columnTypes, rows);
     }
 
     /**
@@ -442,25 +424,9 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         }
     }
 
-    /**
-     * {@code _SET MAXROWS}：负数按 0（不限）处理。
-     *
-     * <p>取值合法性由脚本层（{@code _SET}）负责报错；这里再夹一次只是为了让"直接调用本类"的路径
-     * 也不会带着负上限跑。</p>
-     */
-    @Override
-    public void setMaxRows(int rows) {
-        this.maxRows = Math.max(rows, 0);
-    }
-
     @Override
     public void setQueryTimeout(int seconds) {
         this.queryTimeoutSeconds = Math.max(seconds, 0);
-    }
-
-    /** 当前 {@code max-rows}（0 = 不限；供诊断与测试观察）。 */
-    public int maxRows() {
-        return maxRows;
     }
 
     /** 当前语句超时秒数（0 = 不限）。 */

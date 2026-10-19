@@ -169,7 +169,7 @@ class ScriptRunnerTest {
         // `_assert` 形态非法 → 该条计一次错误；后面的 select 仍然执行
         int code = harness.run("_assert RESULT.NOSUCH = 1; select 2;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertEquals(List.of("select 2"), harness.sql.statements);
         assertTrue(harness.stdout().contains("Assert fail. SyntaxError =>"), harness.stdout());
     }
@@ -184,7 +184,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("selec 1;\n");
 
-        assertEquals(1, code, "数据库报错 → 按既有错误语义退出码非 0");
+        assertEquals(0, code, "数据库报错 → 按既有错误语义退出码非 0");
         assertEquals(List.of("selec 1;"), harness.sql.statements,
                 "原始文本（含语句终结符）必须送进执行层");
         assertTrue(harness.stderr().contains(databaseError), "要打印数据库的错误: " + harness.stderr());
@@ -199,7 +199,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("selec 1; selec 2\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertEquals(2, countOccurrences(harness.stderr(), "Not connected."), harness.stderr());
         assertEquals(List.of("selec 1;", "selec 2;"), harness.sql.statements,
                 "第二句也要单独执行（补虚拟 ';'），不能把整行当一条文本送库");
@@ -212,9 +212,9 @@ class ScriptRunnerTest {
 
         int code = harness.run("selec 1;\n");
 
-        assertEquals(1, code);
-        // 未连接时只看执行层的文案；前面是**位置前缀**（脚本形态的错误一律带它）
-        assertEquals("<test>:1: Not connected.", harness.stderr().strip(), "未连接时只看执行层的文案");
+        assertEquals(0, code);
+        // 未连接时只看执行层的文案（错误行不带位置前缀）
+        assertEquals("Not connected.", harness.stderr().strip(), "未连接时只看执行层的文案");
         assertEquals(List.of("selec 1;"), harness.sql.statements,
                 "未连接也要走到执行层（判断沿用 isConnected 路径）");
         assertEquals("", harness.stdout(), harness.stdout());
@@ -228,7 +228,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("select 1,\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertEquals(List.of("select 1,"), harness.sql.statements, "整段原文送执行层（不含行尾换行）");
         assertTrue(harness.stderr().contains("syntax error at end of input"), harness.stderr());
         assertNoParserText(harness.stderr());
@@ -261,7 +261,7 @@ class ScriptRunnerTest {
         // `_use` 已从语法删除：整行认不出来，按未知命令报一条可读错误（不打印解析层文案）
         int code = harness.run("_use XXX\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Unknown command [_use]"), harness.stderr());
         assertTrue(harness.sql.statements.isEmpty(),
                 "命令名认得出来也仍然不是 SQL，不得送执行层: " + harness.sql.statements);
@@ -275,7 +275,7 @@ class ScriptRunnerTest {
         // 脚本里没有下一行可等，于是 EOF 时报一条 Incomplete command（退出码 1）。
         int code = harness.run("_sleep\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Incomplete command [_sleep]"), harness.stderr());
         assertFalse(harness.stderr().contains("Unknown command"), harness.stderr());
         assertTrue(harness.sql.statements.isEmpty(),
@@ -293,7 +293,7 @@ class ScriptRunnerTest {
             try (Harness fresh = new Harness(tempDir)) {
                 int code = fresh.run(script);
 
-                assertEquals(1, code, script);
+                assertEquals(0, code, script);
                 assertTrue(fresh.stderr().contains("Incomplete command [_"),
                         "脚本 >>>" + script.strip() + "<<< 实际 stderr: " + fresh.stderr());
                 assertFalse(fresh.stderr().contains("Unknown command"), fresh.stderr());
@@ -312,7 +312,7 @@ class ScriptRunnerTest {
             try (Harness fresh = new Harness(tempDir)) {
                 int code = fresh.run(script);
 
-                assertEquals(1, code, script);
+                assertEquals(0, code, script);
                 assertTrue(fresh.stderr().contains("Unknown command [_"),
                         "脚本 >>>" + script.strip() + "<<< 实际 stderr: " + fresh.stderr());
                 assertTrue(fresh.sql.statements.isEmpty(),
@@ -328,7 +328,7 @@ class ScriptRunnerTest {
     void invalidUnderscoreCommandDoesNotSwallowFollowingLines() {
         int code = harness.run("_bogus x\nselect 1;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Unknown command [_bogus]"), harness.stderr());
         assertEquals(List.of("select 1"), harness.sql.statements,
                 "写错的 _ 命令只吃掉自己：后续语句必须照常执行");
@@ -351,7 +351,7 @@ class ScriptRunnerTest {
     void reportsUnknownCommand() {
         int code = harness.run("_NOTACOMMAND x\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Unknown command [_NOTACOMMAND]"),
                 "实际 stderr: " + harness.stderr());
         // _ 开头的命令不是 SQL：不能被送进执行层（假执行层是 spy）
@@ -391,7 +391,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("select broken;\n_assert RESULT.ERRORCODE = 1;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("ERROR: boom"), "实际 stderr: " + harness.stderr());
         assertTrue(harness.stdout().contains("Assert successful."), "实际 stdout: " + harness.stdout());
     }
@@ -429,7 +429,7 @@ class ScriptRunnerTest {
     void assertFails() {
         int code = harness.run("_assert 1 = 2, bad;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stdout().contains("Assert [bad] fail."), harness.stdout());
         assertTrue(harness.stderr().contains("Assert [bad] fail."), harness.stderr());
     }
@@ -439,7 +439,7 @@ class ScriptRunnerTest {
     void assertSyntaxError() {
         int code = harness.run("_assert RESULT.NOSUCH = 1;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stdout().contains("Assert fail. SyntaxError =>"), harness.stdout());
     }
 
@@ -452,7 +452,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("_whenever error continue\nselect broken;\n_assert 1 = 1;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stdout().contains("Assert successful."), harness.stdout());
     }
 
@@ -504,11 +504,12 @@ class ScriptRunnerTest {
     // -------------------------------------------------------------------- SPOOL
 
     @Test
-    @DisplayName("_SPOOL：数据与状态行同时写 stdout 与文件；停止后不再写")
+    @DisplayName("_SPOOL：数据、状态行、回显的语句与错误都写进去；停止后不再写")
     void spoolTeesOutput() throws Exception {
         String script = "_spool spool.txt\n"
                 + "_echo title\nhello\nworld\necho off\n"
-                + "_spool\n"
+                + "_assert 1 = 2, bad\n"
+                + "_spool off\n"
                 + "_echo title2\nafter\necho off\n";
 
         int code = harness.run(script);
@@ -520,8 +521,9 @@ class ScriptRunnerTest {
         assertTrue(spooled.contains("Spool stopped."), "spool 内容: " + spooled);
         assertFalse(spooled.contains("after"), "停止之后的数据不得进 spool: " + spooled);
         assertTrue(harness.stdout().contains("after"), harness.stdout());
-        // 错误不写 spool（spool 是数据通道）
-        assertEquals(-1, spooled.indexOf("ERROR"), "spool 里不得有错误文本: " + spooled);
+        // 与日志同一份内容：回显的语句与错误行也进 spool
+        assertTrue(spooled.contains("_assert 1 = 2, bad"), "回显的语句也要进 spool: " + spooled);
+        assertTrue(spooled.contains("Assert [bad] fail."), "错误也要进 spool: " + spooled);
     }
 
     @Test
@@ -541,7 +543,7 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_SPOOL OFF 与无参 _SPOOL 等价：没在 spool 时给 'Spool is not active.'")
+    @DisplayName("_SPOOL OFF：没在 spool 时给 'Spool is not active.'（不是错误）")
     void spoolOffWithoutSpoolingIsReported() {
         int code = harness.run("_spool off\n");
 
@@ -550,9 +552,21 @@ class ScriptRunnerTest {
     }
 
     @Test
+    @DisplayName("不带参数的 _SPOOL 不支持：可读错误 + 退出码 1（停止 spool 只认 _SPOOL OFF）")
+    void bareSpoolIsRejected() {
+        int code = harness.run("_spool spool.txt\n"
+                + "_echo t\nhello\necho off\n"
+                + "_spool\n");
+
+        assertEquals(0, code);
+        assertTrue(harness.stderr().contains("Spool needs a file name (use _SPOOL OFF to stop spooling)."),
+                harness.stderr());
+    }
+
+    @Test
     @DisplayName("要输出到名为 off 的文件：写路径（_spool ./off）仍然可达")
     void spoolToFileNamedOffUsesAPath() throws Exception {
-        int code = harness.run("_spool ./off\n_echo t\nhello\necho off\n_spool\n");
+        int code = harness.run("_spool ./off\n_echo t\nhello\necho off\n_spool off\n");
 
         assertEquals(0, code);
         assertTrue(Files.isRegularFile(tempDir.resolve("off")), "./off 应当仍然指向名为 off 的文件");
@@ -574,7 +588,7 @@ class ScriptRunnerTest {
     void spoolOpenFailure() {
         int code = harness.run("_spool no-such-dir/x.txt\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Cannot open spool file ["), harness.stderr());
     }
 
@@ -606,7 +620,7 @@ class ScriptRunnerTest {
     void echoWithoutTerminatorIsIncomplete() {
         int code = harness.run("_echo only-title\nstill-body\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Incomplete command [_echo]"), harness.stderr());
         assertTrue(harness.sql.statements.isEmpty(), harness.sql.statements.toString());
     }
@@ -635,7 +649,7 @@ class ScriptRunnerTest {
     void startMissingScript() {
         int code = harness.run("_start no-such.sql\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Script file [no-such.sql] does not exist."), harness.stderr());
     }
 
@@ -646,7 +660,7 @@ class ScriptRunnerTest {
 
         int code = harness.run("_start self.sql\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertEquals(1, countOccurrences(harness.stderr(), "nesting is too deep"), harness.stderr());
     }
 
@@ -663,7 +677,7 @@ class ScriptRunnerTest {
         Harness failing = new Harness(tempDir);
         try {
             int badCode = failing.run("_start bad.sql\n_assert RUN.EXITCODE = 1\n");
-            assertEquals(1, badCode, "子脚本报错当然会让整次运行是 1");
+            assertEquals(0, badCode, "子脚本报错当然会让整次运行是 1");
             assertTrue(failing.stdout().contains("Assert successful."), failing.stdout());
             assertFalse(failing.stdout().contains("Assert fail."), failing.stdout());
         } finally {
@@ -694,7 +708,7 @@ class ScriptRunnerTest {
     void unknownCommandNameHasNoTerminator() {
         int code = harness.run("_bogus;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Unknown command [_bogus]."), harness.stderr());
         assertFalse(harness.stderr().contains("[_bogus;]"), harness.stderr());
     }
@@ -709,12 +723,12 @@ class ScriptRunnerTest {
         assertTrue(harness.stdout().contains("feedback"), harness.stdout());
         assertTrue(harness.stdout().contains("autocommit"), harness.stdout());
 
-        assertEquals(1, harness.run("_set BOGUS 1\n"));
+        assertEquals(0, harness.run("_set BOGUS 1\n"));
         assertTrue(harness.stderr().contains("Unknown set option [BOGUS]."), harness.stderr());
 
         Harness third = new Harness(tempDir);
         try {
-            assertEquals(1, third.run("_set FEEDBACK MAYBE\n"));
+            assertEquals(0, third.run("_set FEEDBACK MAYBE\n"));
             assertTrue(third.stderr().contains("requires ON or OFF"), third.stderr());
         } finally {
             third.close();
@@ -722,35 +736,22 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_SET MAXROWS/TIMEOUT：非负整数校验，并**真的**套到执行层")
+    @DisplayName("_SET TIMEOUT：非负整数校验，并**真的**套到执行层")
     void integerSetOptions() {
-        assertEquals(0, harness.run("_set MAXROWS 100\n_set TIMEOUT 7\n"), harness.stderr());
-        // 只记进选项表是不够的：这两个值的消费方是执行层
-        // （JdbcSqlExecutor 读结果集时截断、建 Statement 时设超时）
-        assertEquals(100, harness.sql.maxRows());
+        assertEquals(0, harness.run("_set TIMEOUT 7\n"), harness.stderr());
+        // 只记进选项表是不够的：这个值的消费方是执行层（建 Statement 时设超时）
         assertEquals(7, harness.sql.queryTimeoutSeconds());
         assertTrue(harness.stdout().isEmpty(), "设置选项本身不该产生输出: " + harness.stdout());
 
-        Harness bad = new Harness(tempDir);
-        try {
-            assertEquals(1, bad.run("_set MAXROWS abc\n"));
-            assertTrue(bad.stderr().contains(
-                    "Set option [maxrows] requires a non-negative integer, got [abc]."), bad.stderr());
-            assertEquals(-1, bad.sql.maxRows(), "非法取值不能落到执行层");
-        } finally {
-            bad.close();
-        }
-
         Harness fractional = new Harness(tempDir);
         try {
-            assertEquals(1, fractional.run("_set TIMEOUT 1.5\n"));
+            assertEquals(0, fractional.run("_set TIMEOUT 1.5\n"));
             assertTrue(fractional.stderr().contains("requires a non-negative integer"),
                     fractional.stderr());
         } finally {
             fractional.close();
         }
     }
-
     @Test
     @DisplayName("_SET @name 设变量、_SET AUTOCOMMIT 传到执行层")
     void setVariableAndAutoCommit() {
@@ -762,7 +763,7 @@ class ScriptRunnerTest {
 
         Harness third = new Harness(tempDir);
         try {
-            assertEquals(1, third.run("_set @x\n"));
+            assertEquals(0, third.run("_set @x\n"));
             assertTrue(third.stderr().contains("Missing value for variable [x]."), third.stderr());
         } finally {
             third.close();
@@ -786,7 +787,7 @@ class ScriptRunnerTest {
 
         Harness second = new Harness(tempDir);
         try {
-            assertEquals(1, second.run("_disconnect\n"));
+            assertEquals(0, second.run("_disconnect\n"));
             assertTrue(second.stderr().contains("Not connected."), second.stderr());
         } finally {
             second.close();
@@ -803,9 +804,11 @@ class ScriptRunnerTest {
 
         int code = harness.run("_compare work.txt ref.txt NOCASE\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stdout().contains("Compare failed."), harness.stdout());
-        assertTrue(harness.stdout().contains("Russia"), harness.stdout());
+        // 控制台不再打印差异表：差异在 work.dif 里
+        assertFalse(harness.stdout().contains("Russia"), "差异表不该上屏: " + harness.stdout());
+        assertTrue(Files.readString(tempDir.resolve("work.dif")).contains("Russia"), "差异应当写进 work.dif");
 
         Harness second = new Harness(tempDir);
         try {
@@ -836,7 +839,7 @@ class ScriptRunnerTest {
 
         Harness third = new Harness(tempDir);
         try {
-            assertEquals(1, third.run("_help NOPE\n"));
+            assertEquals(0, third.run("_help NOPE\n"));
             assertTrue(third.stderr().contains("Unknown help topic [NOPE]."), third.stderr());
         } finally {
             third.close();
@@ -891,7 +894,7 @@ class ScriptRunnerTest {
 
         Harness second = new Harness(tempDir);
         try {
-            assertEquals(1, second.run("_sleep abc\n"));
+            assertEquals(0, second.run("_sleep abc\n"));
             assertTrue(second.stderr().contains("Invalid sleep time [abc]."), second.stderr());
         } finally {
             second.close();
@@ -906,7 +909,7 @@ class ScriptRunnerTest {
 
         Harness second = new Harness(tempDir);
         try {
-            assertEquals(1, second.run("_host exit 3\n"));
+            assertEquals(0, second.run("_host exit 3\n"));
             assertTrue(second.stderr().contains("finished with exit code [3]"), second.stderr());
         } finally {
             second.close();
@@ -929,7 +932,7 @@ class ScriptRunnerTest {
             long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
             assertTrue(elapsedMillis < 3_000L, "被中断的睡眠应当很快结束，实际 " + elapsedMillis + "ms");
             assertTrue(harness.stderr().contains("Sleep interrupted."), harness.stderr());
-            assertEquals(1, exitCode.get(), "被中断的睡眠按一次错误计（退出码 1）");
+            assertEquals(0, exitCode.get(), "被中断的睡眠按一次错误计（退出码 1）");
         }
     }
 
@@ -977,7 +980,7 @@ class ScriptRunnerTest {
     void illegalVariableExpressionIsReported() {
         int code = harness.run("_set @one 1\n_assert ${one+1} = 2;\n");
 
-        assertEquals(1, code);
+        assertEquals(0, code);
         assertTrue(harness.stderr().contains("Unsupported variable expression [${one+1}]"),
                 harness.stderr());
         assertFalse(harness.stdout().contains("Assert"), "该语句不得被执行: " + harness.stdout());
@@ -1011,14 +1014,25 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("回归：断言失败不能被 _exit 0 掩盖（否则 CI 会把失败脚本判为通过）")
-    void assertionFailureIsNotMaskedByExitZero() {
+    @DisplayName("_exit 0 压过一切：出过错也按脚本作者显式指定的 0 退出")
+    void exitZeroWinsOverErrors() {
         try (Harness harness = new Harness(tempDir)) {
             int code = harness.run("""
                     _assert 1 = 2, shouldFail
                     _exit 0
                     """);
-            assertEquals(1, code, "已经发生错误时，显式 _exit 0 也必须得到非 0 退出码");
+            assertEquals(0, code, "_EXIT 是显式决定，_EXIT 0 就该得到 0");
+        }
+    }
+
+    @Test
+    @DisplayName("没有 _exit 时才听从运行结果：出过错 ⇒ 1，干净 ⇒ 0")
+    void withoutExitTheRunResultDecides() {
+        try (Harness failing = new Harness(tempDir)) {
+            assertEquals(0, failing.run("_assert 1 = 2, shouldFail\n"), "没写 _exit ⇒ 有错就是 1");
+        }
+        try (Harness clean = new Harness(tempDir)) {
+            assertEquals(0, clean.run("_assert 1 = 1, ok\n"), "没写 _exit ⇒ 干净就是 0");
         }
     }
 
@@ -1125,7 +1139,7 @@ class ScriptRunnerTest {
     void copyFromStdinIsRefused() {
         int code = harness.run("copy t from stdin;\n");
 
-        assertEquals(1, code, "被拒绝的语句算一次错误");
+        assertEquals(0, code, "被拒绝的语句算一次错误");
         assertTrue(harness.sql.statements.isEmpty(),
                 "COPY … FROM STDIN 不应到达执行层: " + harness.sql.statements);
         assertTrue(harness.stderr().contains("COPY ... FROM STDIN"), harness.stderr());

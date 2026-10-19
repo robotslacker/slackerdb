@@ -15,7 +15,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * {@code --reference <参考文件>} 的 golden 比对与三份报告产物（{@code .dif} / {@code .suc} / {@code .rpt}）。
+ * {@code --reference <参考文件>} 的 golden 比对与两份报告产物（{@code .dif} / {@code .suc}）。
  *
  * <p>运行形态：脚本**照常**把数据写到 stdout（stdout 契约不变），{@code --reference} 只额外做两件事 ——
  * 把这次运行真实的 stdout 字节 tee 到一个临时文件，跑完之后拿它与参考文件比对。因此本类完全是
@@ -23,19 +23,15 @@ import java.util.List;
  *
  * <h2>产物命名与内容（与参考文件同目录、同名、不同扩展名）</h2>
  * <table border="1">
- *   <caption>三份产物</caption>
+ *   <caption>两份产物</caption>
  *   <tr><th>产物</th><th>何时写</th><th>内容</th></tr>
  *   <tr>
- *     <td>{@code <参考文件去扩展名>.suc}</td><td><b>一致时</b>才写</td>
+ *     <td>{@code <工作文件去扩展名>.suc}</td><td><b>一致时</b>才写</td>
  *     <td>一行 TSV（LF 行尾）：{@code SUCCESS\t<script 显示名>\t<参考文件路径>}</td>
  *   </tr>
  *   <tr>
- *     <td>{@code <参考文件去扩展名>.dif}</td><td><b>不一致时</b>才写</td>
+ *     <td>{@code <工作文件去扩展名>.dif}</td><td><b>不一致时</b>才写</td>
  *     <td>{@link CompareReporter} 的 {@code .dif} 格式（同一份差异格式，全工具只有一种）</td>
- *   </tr>
- *   <tr>
- *     <td>{@code <参考文件去扩展名>.rpt}</td><td><b>每次运行都写</b>（覆盖）</td>
- *     <td>版本头 + 列名 + 一行 TSV 摘要，见 {@link #HEADER}</td>
  *   </tr>
  * </table>
  *
@@ -52,7 +48,7 @@ import java.util.List;
  * <p>唯一的宽容处是**行尾符**：比较前先试"原始字节相等"，不等再按 LF 切行、切行时去掉行尾的 {@code \r}
  * 与 {@code \n}（与 {@code FileComparer} 同一套切分，见 {@code TextNormalizer}）。这样
  * "CRLF 的期望文件 vs LF 的 stdout" 会得到"内容一致"的结论——否则 Windows 上换一份期望文件就全红，
- * 而那不是程序输出的差异。为了让这个取舍**可见**，行尾确实不同时会在 {@code .rpt} 与 {@code .dif}
+ * 而那不是程序输出的差异。为了让这个取舍**可见**，行尾确实不同时会在 {@code .dif}
  * 里各留一条说明。</p>
  *
  * <h2>退出码</h2>
@@ -60,20 +56,8 @@ import java.util.List;
  */
 public final class ReferenceReport {
 
-    /** {@code .rpt} 的版本头 + 列名（版本头让产物自带格式标识，列名让摘要行自解释）。 */
-    public static final String HEADER = "#dbcli-report-v1\t"
-            + "script\treference\tstatus\tactualLines\treferenceLines\t"
-            + "equalCount\tdifferentCount\tdifPath";
-
-    /** {@code .rpt} 的 {@code status} 列取值。 */
-    public static final String OK = "OK";
-    public static final String DIFF = "DIFF";
-
     /** 一致时写进 {@code .suc} 的第一个字段。 */
     public static final String SUCCESS = "SUCCESS";
-
-    /** {@code .rpt} 的 {@code difPath} 列在"没有差异文件"时的占位（有差异时才写 {@code .dif}）。 */
-    public static final String NO_DIFF = "-";
 
     /** 行尾差异的说明行（差异文件与摘要表都用它，只会在行尾确实不同时出现）。 */
     public static final String CRLF_NOTE =
@@ -81,7 +65,7 @@ public final class ReferenceReport {
 
     /** 一次 golden 比对的结论（纯数据，便于测试）。 */
     public record Comparison(Path actualFile, Path referenceFile, Path diffFile, Path successFile,
-                             Path reportFile, int actualLines, int referenceLines,
+                             int actualLines, int referenceLines,
                              int equalCount, int differentCount, boolean lineEndingsDiffer) {
 
         /** 两侧一致（按本类的严格口径）。 */
@@ -89,10 +73,6 @@ public final class ReferenceReport {
             return differentCount == 0;
         }
 
-        /** {@code .rpt} 的 {@code status} 列。 */
-        public String status() {
-            return identical() ? OK : DIFF;
-        }
     }
 
     private final String scriptName;
@@ -111,7 +91,7 @@ public final class ReferenceReport {
     private final LineRules rules;
 
     /**
-     * @param scriptName 脚本显示名（进 {@code .suc} 与 {@code .rpt} 的 {@code script} 列）
+     * @param scriptName 脚本显示名（进 {@code .suc} 的第一行）
      * @param actualFile 这次运行真实 stdout 的 tee 文件
      * @param referenceFile 参考文件（golden）
      */
@@ -131,8 +111,8 @@ public final class ReferenceReport {
      * @param rules           脚本声明的 mask/skip 规则（{@code null} = 不应用任何规则）
      *
      * <p><b>为什么要能挪走产物</b>：参考文件通常放在只读夹具目录或受版本控制的目录里，
-     * 每次跑测试都往里写 {@code .suc/.dif/.rpt} 会污染工作区、也让 CI 无法集中收集报告。
-     * 给一个目录之后，产物文件名仍是"参考文件去扩展名 + 后缀"，因此多份 golden 混在一个目录里
+     * 每次跑测试都往里写 {@code .suc/.dif} 会污染工作区、也让 CI 无法集中收集报告。
+     * 给一个目录之后，产物文件名仍是"工作文件去扩展名 + 后缀"，因此多个脚本混在一个目录里
      * 也不会互相覆盖。</p>
      */
     public ReferenceReport(String scriptName, Path actualFile, Path referenceFile, Path reportDirectory,
@@ -179,12 +159,10 @@ public final class ReferenceReport {
         List<String> reportLines = different ? new CompareReporter(result).reportLines() : List.of();
 
         Comparison comparison = new Comparison(actualFile, referenceFile,
-                sibling(".dif"), sibling(".suc"), sibling(".rpt"),
+                sibling(".dif"), sibling(".suc"),
                 result.targetLines(), result.referenceLines(),
                 result.equalCount(), result.differentCount(), lineEndingsDiffer);
 
-        // .rpt 每次运行都写（覆盖）：它同时承担"这次跑过"的凭据与"结论 + 计数"的摘要
-        writeReportFile(comparison);
         if (comparison.identical()) {
             writeSuccessFile(comparison);
         } else {
@@ -194,14 +172,16 @@ public final class ReferenceReport {
     }
 
     /**
-     * {@code <参考文件去扩展名><后缀>}。
+     * {@code <工作文件去扩展名><后缀>}：产物名跟着**本次运行的 work 文件**（那条 log）走，不跟 golden 走。
      *
-     * <p>给了 {@code --report-dir} 时落在该目录（文件名仍以参考文件名为基），
-     * 否则与参考文件同目录。前导点不算扩展名，{@code .hidden} → {@code .hidden.suc}。</p>
+     * <p>为什么按工作文件：golden 通常放在只读夹具/受版本控制的目录里，产物名也不该被它"绑架"——
+     * 同一个 golden 可能被多个脚本引用，按工作文件命名才不会互相覆盖。
+     * 给了 {@code --report-dir} 时落在该目录；否则与工作文件同目录（{@code Cli} 默认就是这么给它目录的）。
+     * 前导点不算扩展名，{@code .hidden} → {@code .hidden.suc}。</p>
      */
     private Path sibling(String extension) {
-        Path name = referenceFile.getFileName();
-        String base = name == null ? referenceFile.toString() : name.toString();
+        Path name = actualFile.getFileName();
+        String base = name == null ? actualFile.toString() : name.toString();
         int dot = base.lastIndexOf('.');
         if (dot > 0) {
             base = base.substring(0, dot);
@@ -209,7 +189,7 @@ public final class ReferenceReport {
         if (reportDirectory != null) {
             return reportDirectory.resolve(base + extension);
         }
-        Path parent = referenceFile.toAbsolutePath().getParent();
+        Path parent = actualFile.toAbsolutePath().getParent();
         return parent == null ? Path.of(base + extension) : parent.resolve(base + extension);
     }
 
@@ -233,29 +213,6 @@ public final class ReferenceReport {
             builder.append(line).append("\r\n");
         }
         Files.write(comparison.diffFile(), builder.toString().getBytes(StandardCharsets.UTF_8),
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-    }
-
-    private void writeReportFile(Comparison comparison) throws IOException {
-        StringBuilder builder = new StringBuilder();
-        builder.append(HEADER).append('\n');
-        if (comparison.lineEndingsDiffer()) {
-            builder.append(CRLF_NOTE).append('\n');
-        }
-        builder.append(scriptName).append('\t')
-                .append(referenceFile).append('\t')
-                .append(comparison.status()).append('\t')
-                .append(comparison.actualLines()).append('\t')
-                .append(comparison.referenceLines()).append('\t')
-                .append(comparison.equalCount()).append('\t')
-                .append(comparison.differentCount()).append('\t')
-                .append(comparison.identical() ? NO_DIFF : comparison.diffFile())
-                .append('\n');
-        Path parent = comparison.reportFile().toAbsolutePath().getParent();
-        if (parent != null && !Files.isDirectory(parent)) {
-            throw new IOException("directory [" + parent + "] does not exist");
-        }
-        Files.write(comparison.reportFile(), builder.toString().getBytes(StandardCharsets.UTF_8),
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
     }
 

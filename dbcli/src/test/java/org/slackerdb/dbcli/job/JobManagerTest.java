@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code engine.JobBarrierTest} 用真引擎覆盖。</p>
  *
  * <p>作业体认三个参数：{@code sleep}（毫秒，分段睡，可被停止请求唤醒）、{@code exit}（退出码）、
- * {@code boom}（非空时抛异常，验证"作业线程异常 → FAILED + .err"）。</p>
+ * {@code boom}（非空时抛异常，验证"作业线程异常 → FAILED + .out"）。</p>
  */
 class JobManagerTest {
 
@@ -116,7 +116,7 @@ class JobManagerTest {
     // ------------------------------------------------------------------ 测试
 
     @Test
-    @DisplayName("正常作业：create → start → wait，退出码 0，输出落到 <作业名>.out/.err")
+    @DisplayName("正常作业：create → start → wait，退出码 0，输出落到 <作业名>.out")
     void happyPath() throws Exception {
         manager.create("JOB1", params("sleep", "0", "exit", "0"));
         Job started = manager.start("JOB1");
@@ -134,8 +134,8 @@ class JobManagerTest {
         String stdout = Files.readString(tempDir.resolve("logs").resolve("JOB1.out"));
         assertTrue(stdout.contains("start JOB1") && stdout.contains("end JOB1"),
                 "作业 stdout 应当落到 <作业名>.out，实际: " + stdout);
-        String stderr = Files.readString(tempDir.resolve("logs").resolve("JOB1.err"));
-        assertTrue(stderr.contains("stderr JOB1"), "作业 stderr 应当落到 <作业名>.err，实际: " + stderr);
+        // stderr 也写进同一个文件
+        assertTrue(stdout.contains("stderr JOB1"), "作业 stderr 也应当落到 <作业名>.out，实际: " + stdout);
     }
 
     @Test
@@ -171,8 +171,8 @@ class JobManagerTest {
         assertEquals(JobState.FAILED, result.job().state());
         assertTrue(result.job().failureMessage().contains("boom bad-thing"),
                 "失败原因应当可读，实际: " + result.job().failureMessage());
-        String stderr = Files.readString(tempDir.resolve("logs").resolve("BOOM.err"));
-        assertTrue(stderr.contains("ERROR: boom bad-thing"), "异常必须写进 .err，实际: " + stderr);
+        String jobOut = Files.readString(tempDir.resolve("logs").resolve("BOOM.out"));
+        assertTrue(jobOut.contains("ERROR: boom bad-thing"), "异常必须写进 .out，实际: " + jobOut);
     }
 
     @Test

@@ -27,7 +27,7 @@ class MainFailureTest {
 
         Harness() {
             commandLine.setOut(new PrintWriter(out, true));
-            commandLine.setErr(new PrintWriter(err, true));
+            commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         }
     }
 
@@ -40,13 +40,13 @@ class MainFailureTest {
 
         assertEquals(Main.EXIT_INTERNAL_ERROR, code);
         assertEquals(70, code, "专用退出码不能和'脚本失败=1'混在一起");
-        String stderr = harness.err.toString();
+        String stderr = harness.out.toString();
         assertTrue(stderr.contains("dbcli aborted by java.lang.OutOfMemoryError: Java heap space"),
                 stderr);
         assertTrue(stderr.contains("this run is incomplete"), stderr);
-        assertTrue(stderr.contains("--max-rows"), "OOM 要给可执行的建议: " + stderr);
+        assertTrue(stderr.contains("-Xmx"), "OOM 要给可执行的建议（加堆）: " + stderr);
         assertFalse(stderr.contains("\tat "), "只给一行结论，不打印 Java 栈: " + stderr);
-        assertEquals("", harness.out.toString(), "stdout 是数据通道，这里一个字都不能多");
+        assertEquals("", harness.err.toString(), "stdout 是数据通道，这里一个字都不能多");
     }
 
     @Test
@@ -57,9 +57,9 @@ class MainFailureTest {
         int code = Main.reportFatal(harness.commandLine, new StackOverflowError());
 
         assertEquals(70, code);
-        String stderr = harness.err.toString();
+        String stderr = harness.out.toString();
         assertTrue(stderr.contains("java.lang.StackOverflowError"), stderr);
-        assertFalse(stderr.contains("--max-rows"), "只有 OOM 才给堆相关的建议: " + stderr);
+        assertFalse(stderr.contains("-Xmx"), "只有 OOM 才给堆相关的建议: " + stderr);
         assertFalse(stderr.contains("\tat "), stderr);
     }
 
@@ -70,7 +70,7 @@ class MainFailureTest {
 
         Main.reportFatal(harness.commandLine, new InternalError());
 
-        String stderr = harness.err.toString();
+        String stderr = harness.out.toString();
         assertTrue(stderr.contains("java.lang.InternalError"), stderr);
         assertFalse(stderr.contains("null"), stderr);
     }

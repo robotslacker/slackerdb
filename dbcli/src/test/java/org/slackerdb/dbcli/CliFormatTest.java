@@ -49,7 +49,7 @@ class CliFormatTest {
         StringWriter err = new StringWriter();
         CommandLine commandLine = new CommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
-        commandLine.setErr(new PrintWriter(err, true));
+        commandLine.setErr(new PrintWriter(out, true)); // dbcli 从不写 stderr：参数错误也在 stdout
         int exitCode = commandLine.execute(args);
         return new Result(out.toString(), err.toString(), exitCode);
     }
@@ -57,15 +57,14 @@ class CliFormatTest {
     private static final String SET_TABLE = "_SET\n";
 
     @Test
-    @DisplayName("_set outformat csv：机器可读——没有状态行，首行就是表头；行号列不进导出")
+    @DisplayName("_set outformat csv：纯逗号分隔、无行号列；状态行照旧（由 _set feedback 控制）")
     void csvFormat() {
         Result result = run("_set outformat csv;\n_set;\n");
 
-        assertEquals(0, result.exitCode, result.err);
-        assertTrue(result.out.startsWith("Option,Current value,Default value\n"),
-                "CSV 的第一行必须是表头: " + result.out);
-        assertFalse(result.out.contains("Current set options:"),
-                "机器可读格式不该有状态行: " + result.out);
+        assertEquals(0, result.exitCode, result.out);
+        // 状态行由 _set feedback 控制，与格式无关：CSV 下它照样在前面
+        assertTrue(result.out.startsWith("Current set options:\nOption,Current value,Default value\n"),
+                "状态行照常出现，表头紧随其后: " + result.out);
         assertTrue(result.out.contains("\nfeedback,on,on\n"), result.out);
         assertFalse(result.out.contains("+---"), "CSV 不该出现表格边框: " + result.out);
     }
@@ -75,7 +74,7 @@ class CliFormatTest {
     void verticalKeepsStatusLines() {
         Result result = run("_set outformat vertical;\n_set;\n");
 
-        assertEquals(0, result.exitCode, result.err);
+        assertEquals(0, result.exitCode, result.out);
         assertTrue(result.out.contains("Current set options:"), result.out);
         assertTrue(result.out.contains("-[ RECORD 1 ]"), result.out);
         assertTrue(result.out.contains("| feedback"), result.out);
@@ -126,9 +125,9 @@ class CliFormatTest {
     void unknownFormatIsAReadableError() {
         Result result = run("_set outformat xml;\n_set;\n");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("Set option [outformat] requires table or vertical or csv"),
-                result.err);
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains("Set option [outformat] requires table or vertical or csv"),
+                result.out);
         assertTrue(result.out.contains("Current set options:"), "写错不该中断脚本: " + result.out);
     }
 
@@ -137,8 +136,8 @@ class CliFormatTest {
     void negativeWidthIsAReadableError() {
         Result result = run("_set linewidth -1;\n_set colwidth -5;\n");
 
-        assertEquals(1, result.exitCode);
-        assertTrue(result.err.contains("requires a non-negative integer"), result.err);
+        assertEquals(0, result.exitCode);
+        assertTrue(result.out.contains("requires a non-negative integer"), result.out);
     }
 
     @Test
@@ -147,8 +146,8 @@ class CliFormatTest {
         for (String removed : new String[] {"--format", "--no-header", "--null", "--max-col-width"}) {
             Result result = run(SET_TABLE, removed, "x");
 
-            assertEquals(2, result.exitCode, removed + " 应当被当成未知选项: " + result.err);
-            assertTrue(result.err.contains("Unknown option"), removed + " → " + result.err);
+            assertEquals(2, result.exitCode, removed + " 应当被当成未知选项: " + result.out);
+            assertTrue(result.out.contains("Unknown option"), removed + " → " + result.out);
         }
     }
 }

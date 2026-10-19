@@ -26,7 +26,7 @@ import java.util.Set;
  *
  * <p>为什么不直接把它们写在 {@link ScriptRunner} 里：这三组命令的产物形状完全一样
  * （{@link CommandOutcome} 三态），输出纪律（状态行 → stdout、
- * 结果集 → 表格、错误 → stderr 并计错误数）是**引擎级**的统一规则。集中到本类之后，
+ * 结果集 → 表格、错误 → stdout 并计错误数）是**引擎级**的统一规则。集中到本类之后，
  * {@code ScriptRunner} 只认识 {@code List<CommandOutcome>}，不必知道每条命令是谁实现的。</p>
  *
  * <p>{@code _CONNECT}/{@code _DISCONNECT}/{@code _SESSION} 也走这里：它们由
@@ -52,6 +52,9 @@ public final class CommandDispatcher implements AutoCloseable {
     private final JobManager sharedJobManager;
 
     private CompareCommandDispatcher compare;
+
+    /** {@code _SET DIFF_REPORT_HTML}：有差异时是否另外写 HTML（DIF 总是写）。 */
+    private boolean diffReportHtml;
     private SshSessionRegistry sshRegistry;
     private SshCommandDispatcher ssh;
     private JobManager jobManager;
@@ -113,9 +116,23 @@ public final class CommandDispatcher implements AutoCloseable {
         return outcomes;
     }
 
+    /**
+     * {@code _SET DIFF_REPORT_HTML ON|OFF}（默认 OFF）：{@code _COMPARE} 有差异时是否**另外**写一份 HTML。
+     *
+     * <p>{@code .dif} 永远写，HTML 只是"想用人看"时的附加产物。开关可能在 {@code _COMPARE} 之前或
+     * 之后设置，所以这里既记下当前值，也立刻转给（可能还不存在的）比较分派器。</p>
+     */
+    public void setDiffReportHtml(boolean enabled) {
+        this.diffReportHtml = enabled;
+        if (compare != null) {
+            compare.setDiffReportHtml(enabled);
+        }
+    }
+
     private CompareCommandDispatcher compare() {
         if (compare == null) {
             compare = new CompareCommandDispatcher(workingDirectory);
+            compare.setDiffReportHtml(diffReportHtml);
         }
         return compare;
     }

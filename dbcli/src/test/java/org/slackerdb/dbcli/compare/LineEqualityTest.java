@@ -20,16 +20,17 @@ class LineEqualityTest {
     }
 
     @Test
-    @DisplayName("默认：剥离首尾空白 + 忽略大小写")
+    @DisplayName("默认：不剥离首尾空白 + 区分大小写（NOTRIM / CASE）")
     void defaultBehaviour() {
         LineEquality equality = new LineEquality(defaults());
-        assertTrue(equality.equal("  Hello  ", "Hello"), "默认剥离首尾空白");
-        assertTrue(equality.equal("HELLO", "hello"), "默认忽略大小写");
+        assertFalse(equality.equal("  Hello  ", "Hello"), "默认不剥离首尾空白");
+        assertFalse(equality.equal("HELLO", "hello"), "默认区分大小写");
         assertFalse(equality.equal("Hello", "World"));
 
-        CompareOptions caseSensitive = defaults();
-        caseSensitive.setCaseSensitive(true);
-        assertFalse(new LineEquality(caseSensitive).equal("HELLO", "hello"), "CASE 打开后大小写敏感");
+        CompareOptions lenient = defaults();
+        lenient.setCaseSensitive(false);
+        lenient.setIgnoreHeadTailBlank(true);
+        assertTrue(new LineEquality(lenient).equal("  HELLO  ", "hello"), "NOCASE + TRIM 之后相等");
     }
 
     @Test
@@ -42,8 +43,8 @@ class LineEqualityTest {
         assertTrue(equality.equal("id=\\d+ ts=\\d+", "id=2 ts=999"), "整行匹配应当相等");
         assertFalse(equality.equal("id=\\d+", "id=2 ts=999"), "只匹配前缀不算相等（必须整行）");
         assertFalse(equality.equal("ts=\\d+", "id=2 ts=999"), "不是从行首开始也不算（整行匹配隐含 ^）");
-        // 大小写不敏感默认开启 ⇒ 正则带 CASE_INSENSITIVE
-        assertTrue(equality.equal("ID=\\d+", "id=7"), "正则应当忽略大小写（默认）");
+        // 默认 CASE（区分大小写）⇒ 正则不带 CASE_INSENSITIVE
+        assertFalse(equality.equal("ID=\\d+", "id=7"), "默认区分大小写，正则也不忽略大小写");
         // 反方向不成立：工作行当正则、参考行当普通串时（mask 是单向的）
         assertFalse(equality.equal("id=2 ts=999", "id=\\d+ ts=\\d+"),
                 "mask 单向：参考行才是正则，模式文本作为待匹配串不会被展开");

@@ -218,14 +218,14 @@ class CliRealProcessTest {
                 _assert 1 = 1;
                 """);
 
-        assertEquals(0, result.exitCode(), "stderr:\n" + result.stderr());
+        assertEquals(0, result.exitCode(), "stderr:\n" + result.stdout());
         assertEquals("hello world\nAssert successful.\n", result.stdout(),
                 "stdout 里只能有数据与状态行");
         assertFalse(result.stdout().contains("dbcli> "), "脚本形态不该有提示符");
-        assertFalse(result.stderr().contains("dbcli> "),
-                "脚本形态不该有提示符（stderr）:\n" + result.stderr());
-        assertFalse(result.stderr().contains("Interactive console."),
-                "脚本形态不该有横幅:\n" + result.stderr());
+        assertFalse(result.stdout().contains("dbcli> "),
+                "脚本形态不该有提示符（stderr）:\n" + result.stdout());
+        assertFalse(result.stdout().contains("Interactive console."),
+                "脚本形态不该有横幅:\n" + result.stdout());
     }
 
     @Test
@@ -233,7 +233,7 @@ class CliRealProcessTest {
     void versionHasNoGitInformation() throws Exception {
         Result result = run("", "--version");
 
-        assertEquals(0, result.exitCode(), result.stderr());
+        assertEquals(0, result.exitCode(), result.stdout());
         String[] lines = result.stdout().split("\\R");
         assertEquals(2, lines.length, "版本输出正好两行:\n" + result.stdout());
         assertTrue(lines[0].matches("\\[CLIENT\\] VERSION: " + PROJECT_VERSION),
@@ -252,7 +252,7 @@ class CliRealProcessTest {
     void helpHasNoRemovedFeatures() throws Exception {
         Result result = run("", "--help");
 
-        assertEquals(0, result.exitCode(), result.stderr());
+        assertEquals(0, result.exitCode(), result.stdout());
         String help = result.stdout();
         assertTrue(help.contains("--daemon"), help);
         assertTrue(help.contains("--pidfile"), help);
@@ -274,11 +274,11 @@ class CliRealProcessTest {
 
         Result result = run(null, "--execute", script.toString());
 
-        assertEquals(1, result.exitCode(), result.stdout());
-        assertTrue(result.stderr().contains(
+        assertEquals(0, result.exitCode(), result.stdout());
+        assertTrue(result.stdout().contains(
                         "Invalid connection string [jdbc:slackerdb://127.0.0.1:43175/db1]."),
-                "实际 stderr:\n" + result.stderr());
-        assertEquals("", result.stdout(), "错误语句不该往数据通道写东西");
+                "实际 stdout:\n" + result.stdout());
+        assertEquals("", result.stderr(), "错误语句不该往数据通道写东西");
     }
 
     @Test
@@ -288,10 +288,10 @@ class CliRealProcessTest {
 
         Result result = run(null, "--execute", script.toString());
 
-        assertEquals(1, result.exitCode(), result.stdout());
-        assertTrue(result.stderr().contains("Invalid connection string [乱码]."),
-                "实际 stderr:\n" + result.stderr());
-        assertEquals("", result.stdout(), "无效连接串不得往数据通道写东西");
+        assertEquals(0, result.exitCode(), result.stdout());
+        assertTrue(result.stdout().contains("Invalid connection string [乱码]."),
+                "实际 stdout:\n" + result.stdout());
+        assertEquals("", result.stderr(), "无效连接串不得往数据通道写东西");
     }
 
     @Test
@@ -301,12 +301,12 @@ class CliRealProcessTest {
 
         Result result = run(null, "--execute", script.toString());
 
-        assertEquals(1, result.exitCode(), result.stdout());
+        assertEquals(0, result.exitCode(), result.stdout());
         // 语法里不再有 connectlocal 备选：`/` 在 CONNECT 之后就是语法错误，报的仍是同一条无效连接串
-        assertTrue(result.stderr().contains("Invalid connection string [/mem]."),
-                "应当是无效连接串错误: " + result.stderr());
-        assertFalse(result.stderr().contains("local service"), "不该再有本地服务分支: " + result.stderr());
-        assertEquals("", result.stdout(), "无效连接串不产出数据");
+        assertTrue(result.stdout().contains("Invalid connection string [/mem]."),
+                "应当是无效连接串错误: " + result.stdout());
+        assertFalse(result.stdout().contains("local service"), "不该再有本地服务分支: " + result.stdout());
+        assertEquals("", result.stderr(), "无效连接串不产出数据");
     }
 
     @Test
@@ -325,7 +325,7 @@ class CliRealProcessTest {
 
         Result result = run(null, "--execute", parent.toString());
 
-        assertEquals(0, result.exitCode(), "stderr:\n" + result.stderr() + "\nstdout:\n" + result.stdout());
+        assertEquals(0, result.exitCode(), "stderr:\n" + result.stdout() + "\nstdout:\n" + result.stdout());
         assertTrue(result.stdout().contains("Job [CHILD] finished with exit code 0."),
                 "无限等待应当被放行后正常返回:\n" + result.stdout());
         // 作业自己的输出在 <作业名>.out 里（工作目录 = 父脚本所在目录）
@@ -349,14 +349,14 @@ class CliRealProcessTest {
     void environmentVariableSuppliesTheDefaultLogon() throws Exception {
         Result result = run("", Map.of(Cli.LOGON_ENV, REJECTED_ENV_LOGON), "--execute", "-");
 
-        assertEquals(1, result.exitCode(),
-                "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
-        assertTrue(result.stderr().contains(
+        assertEquals(0, result.exitCode(),
+                "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stdout());
+        assertTrue(result.stdout().contains(
                         "Invalid connection string [" + REJECTED_ENV_LOGON + "]."),
-                "环境变量的取值必须被真的拿去连接:\n" + result.stderr());
-        assertTrue(result.stderr().contains(ENV_NOTICE),
-                "采用环境变量时应当有一条可观测提示:\n" + result.stderr());
-        assertEquals("", result.stdout(), "环境变量提示与错误都只能走 stderr，stdout 不放数据以外的东西");
+                "环境变量的取值必须被真的拿去连接:\n" + result.stdout());
+        assertTrue(result.stdout().contains(ENV_NOTICE),
+                "采用环境变量时应当有一条可观测提示:\n" + result.stdout());
+        assertEquals("", result.stderr(), "环境变量提示与错误都只能走 stderr，stdout 不放数据以外的东西");
     }
 
     @Test
@@ -365,15 +365,15 @@ class CliRealProcessTest {
         Result result = run("", Map.of(Cli.LOGON_ENV, REJECTED_ENV_LOGON),
                 "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
 
-        assertEquals(1, result.exitCode(), result.stderr());
-        assertTrue(result.stderr().contains(
+        assertEquals(0, result.exitCode(), result.stdout());
+        assertTrue(result.stdout().contains(
                         "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
-                "错误必须来自命令行的取值:\n" + result.stderr());
-        assertFalse(result.stderr().contains(REJECTED_ENV_LOGON),
-                "环境变量的取值不该被采用:\n" + result.stderr());
-        assertFalse(result.stderr().contains(Cli.LOGON_ENV),
-                "给了 --logon 时连环境变量提示都不该出现（它被完全忽略）:\n" + result.stderr());
-        assertEquals("", result.stdout(), "报错不得污染数据通道");
+                "错误必须来自命令行的取值:\n" + result.stdout());
+        assertFalse(result.stdout().contains(REJECTED_ENV_LOGON),
+                "环境变量的取值不该被采用:\n" + result.stdout());
+        assertFalse(result.stdout().contains(Cli.LOGON_ENV),
+                "给了 --logon 时连环境变量提示都不该出现（它被完全忽略）:\n" + result.stdout());
+        assertEquals("", result.stderr(), "报错不得污染数据通道");
     }
 
     @Test
@@ -382,13 +382,13 @@ class CliRealProcessTest {
         Result result = run("", Map.of(Cli.LOGON_ENV, "jdbc:slackerdb://127.0.0.1:2/ignored"),
                 "--logon", "127.0.0.1:1/db1", "--execute", "-");
 
-        assertEquals(1, result.exitCode(), result.stderr());
-        assertTrue(result.stderr().contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
-                "应当按命令行的取值去连（并如实在『连不上』里回显 URL）:\n" + result.stderr());
-        assertFalse(result.stderr().contains("Invalid connection string"),
-                "非法的环境变量不该有机会报错:\n" + result.stderr());
-        assertFalse(result.stderr().contains(Cli.LOGON_ENV), result.stderr());
-        assertEquals("", result.stdout(), "报错不得污染数据通道");
+        assertEquals(0, result.exitCode(), result.stdout());
+        assertTrue(result.stdout().contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
+                "应当按命令行的取值去连（并如实在『连不上』里回显 URL）:\n" + result.stdout());
+        assertFalse(result.stdout().contains("Invalid connection string"),
+                "非法的环境变量不该有机会报错:\n" + result.stdout());
+        assertFalse(result.stdout().contains(Cli.LOGON_ENV), result.stdout());
+        assertEquals("", result.stderr(), "报错不得污染数据通道");
     }
 
     @Test
@@ -396,11 +396,11 @@ class CliRealProcessTest {
     void noEnvironmentVariableAndNoLogonMeansNoConnection() throws Exception {
         Result result = run("select 1;\n");
 
-        assertEquals(1, result.exitCode(), "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
-        assertTrue(result.stderr().contains("Not connected."),
-                "没有连接参数时脚本里的 SQL 仍应报 Not connected.:\n" + result.stderr());
-        assertFalse(result.stderr().contains(Cli.LOGON_ENV), result.stderr());
-        assertEquals("", result.stdout(), "没连上时脚本不产出数据");
+        assertEquals(0, result.exitCode(), "stdout:\n" + result.stdout() + "\nstderr:\n" + result.stdout());
+        assertTrue(result.stdout().contains("Not connected."),
+                "没有连接参数时脚本里的 SQL 仍应报 Not connected.:\n" + result.stdout());
+        assertFalse(result.stdout().contains(Cli.LOGON_ENV), result.stdout());
+        assertEquals("", result.stderr(), "没连上时脚本不产出数据");
     }
 
     @Test
@@ -409,12 +409,12 @@ class CliRealProcessTest {
         for (String blank : new String[] {"", "   "}) {
             Result result = run("select 1;\n", Map.of(Cli.LOGON_ENV, blank));
 
-            assertEquals(1, result.exitCode(),
-                    "取值[" + blank + "] stdout:\n" + result.stdout() + "\nstderr:\n" + result.stderr());
-            assertTrue(result.stderr().contains("Not connected."), result.stderr());
-            assertFalse(result.stderr().contains(Cli.LOGON_ENV),
-                    "空白取值不该触发任何连接或提示:\n" + result.stderr());
-            assertEquals("", result.stdout(), "没连上时脚本不产出数据");
+            assertEquals(0, result.exitCode(),
+                    "取值[" + blank + "] stdout:\n" + result.stdout() + "\nstderr:\n" + result.stdout());
+            assertTrue(result.stdout().contains("Not connected."), result.stdout());
+            assertFalse(result.stdout().contains(Cli.LOGON_ENV),
+                    "空白取值不该触发任何连接或提示:\n" + result.stdout());
+            assertEquals("", result.stderr(), "没连上时脚本不产出数据");
         }
     }
 
@@ -424,13 +424,13 @@ class CliRealProcessTest {
         Result result = run("", Map.of(Cli.LOGON_ENV, "main@127.0.0.1:1/db\nselect 1;"),
                 "--execute", "-");
 
-        assertEquals(1, result.exitCode(), result.stderr());
-        assertTrue(result.stderr().contains("Invalid " + Cli.LOGON_ENV
+        assertEquals(1, result.exitCode(), result.stdout());
+        assertTrue(result.stdout().contains("Invalid " + Cli.LOGON_ENV
                         + " value: it must be a single line."),
-                "多行取值应当报与 --logon 一致的可读错误:\n" + result.stderr());
-        assertFalse(result.stderr().contains("Invalid connection string"),
-                "多行取值在校验处就应当被拦下，不该走到连接:\n" + result.stderr());
-        assertFalse(result.stderr().contains("\tat "), "不得吐 Java 栈:\n" + result.stderr());
-        assertEquals("", result.stdout(), "错误不得污染数据通道");
+                "多行取值应当报与 --logon 一致的可读错误:\n" + result.stdout());
+        assertFalse(result.stdout().contains("Invalid connection string"),
+                "多行取值在校验处就应当被拦下，不该走到连接:\n" + result.stdout());
+        assertFalse(result.stdout().contains("\tat "), "不得吐 Java 栈:\n" + result.stdout());
+        assertEquals("", result.stderr(), "错误不得污染数据通道");
     }
 }

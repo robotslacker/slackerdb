@@ -68,20 +68,20 @@ class FileComparerTest {
     }
 
     @Test
-    @DisplayName("默认忽略大小写（case=false）：大小写不同不算差异")
-    void caseInsensitiveByDefault() throws IOException {
+    @DisplayName("默认区分大小写（CASE）：大小写不同算差异；NOCASE 后才忽略")
+    void caseSensitiveByDefault() throws IOException {
         Path reference = Files.createTempFile("cmp-ref", ".txt");
         Path target = Files.createTempFile("cmp-tgt", ".txt");
         try {
             Files.writeString(reference, "HELLO\nWorld\n");
             Files.writeString(target, "hello\nWORLD\n");
-            assertTrue(FileComparer.compare(reference, target, defaults(), null).identical(),
-                    "默认应当忽略大小写（SET CASE 才把它打开）");
+            assertFalse(FileComparer.compare(reference, target, defaults(), null).identical(),
+                    "默认区分大小写（NOCASE 才忽略）");
 
-            CompareOptions caseSensitive = defaults();
-            caseSensitive.setCaseSensitive(true);
-            assertFalse(FileComparer.compare(reference, target, caseSensitive, null).identical(),
-                    "打开 CASE 后大小写不同应当算差异");
+            CompareOptions noCase = defaults();
+            noCase.setCaseSensitive(false);
+            assertTrue(FileComparer.compare(reference, target, noCase, null).identical(),
+                    "NOCASE 之后大小写不同不算差异");
         } finally {
             Files.deleteIfExists(reference);
             Files.deleteIfExists(target);
@@ -89,20 +89,20 @@ class FileComparerTest {
     }
 
     @Test
-    @DisplayName("trim 默认开启：行首尾空白差异被忽略；关闭后算差异。igblank 丢弃空行")
+    @DisplayName("trim 默认关闭（NOTRIM）：行首尾空白差异算差异；TRIM 后才忽略。igblank 丢弃空行")
     void trimAndIgnoreBlank() throws IOException {
         Path reference = Files.createTempFile("cmp-ref", ".txt");
         Path target = Files.createTempFile("cmp-tgt", ".txt");
         try {
             Files.writeString(reference, "a\n");
             Files.writeString(target, "   a   \n");
-            assertTrue(FileComparer.compare(reference, target, defaults(), null).identical(),
-                    "trim 默认开启：首尾空白不应算差异");
+            assertFalse(FileComparer.compare(reference, target, defaults(), null).identical(),
+                    "默认不剥离首尾空白：空白差异算差异");
 
-            CompareOptions noTrim = defaults();
-            noTrim.setIgnoreHeadTailBlank(false);
-            assertFalse(FileComparer.compare(reference, target, noTrim, null).identical(),
-                    "不剥离首尾空白时，空白差异应当算差异");
+            CompareOptions trimmed = defaults();
+            trimmed.setIgnoreHeadTailBlank(true);
+            assertTrue(FileComparer.compare(reference, target, trimmed, null).identical(),
+                    "TRIM 之后首尾空白不算差异");
 
             Files.writeString(reference, "a\n\nb\n");
             Files.writeString(target, "a\nb\n");
@@ -192,13 +192,11 @@ class FileComparerTest {
     void options() {
         CompareOptions options = defaults();
         options.applyIr(java.util.Map.of(
-                "case", true, "mask", true, "igblank", true, "trim", false,
-                "output", List.of("console", "diffFile")));
+                "case", true, "mask", true, "igblank", true, "trim", false));
         assertTrue(options.caseSensitive(), "IR case=true ⇒ 大小写敏感");
         assertTrue(options.mask());
         assertTrue(options.ignoreBlank());
         assertFalse(options.ignoreHeadTailBlank(), "IR trim=false（SET NOTRIM）⇒ 不剥离首尾空白");
-        assertEquals(List.of("console", "diffFile"), options.output());
 
         // IR trim=true（脚本里写 _COMPARE SET ... TRIM）⇒ 剥离首尾空白
         CompareOptions trimmed = defaults();
@@ -206,10 +204,9 @@ class FileComparerTest {
         assertTrue(trimmed.ignoreHeadTailBlank(), "IR trim=true（SET TRIM）⇒ 剥离首尾空白");
 
         options.reset();
-        assertFalse(options.caseSensitive());
+        assertTrue(options.caseSensitive(), "RESET 回到 CASE");
         assertFalse(options.mask());
-        assertTrue(options.ignoreHeadTailBlank());
-        assertEquals(List.of("console"), options.output());
+        assertFalse(options.ignoreHeadTailBlank(), "RESET 回到 NOTRIM");
     }
 
     @Test

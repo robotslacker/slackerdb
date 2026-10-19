@@ -230,7 +230,7 @@ class JobBarrierTest {
                 "作业应当真的跑起来过: " + readJobOutput("SLEEPY2", ".out"));
         assertFalse(readJobOutput("SLEEPY2", ".out").contains("never-printed"),
                 "被停掉的作业不该继续执行后面的语句");
-        assertFalse(readJobOutput("SLEEPY2", ".err").contains("Sleep interrupted."),
+        assertFalse(readJobOutput("SLEEPY2", ".out").contains("Sleep interrupted."),
                 "优雅停止不该用中断：作业应当自己看见停止请求后收尾");
     }
 
