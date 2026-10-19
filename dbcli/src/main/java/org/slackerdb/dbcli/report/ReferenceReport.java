@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.report;
 
+import org.slackerdb.dbcli.common.Artifacts;
 import org.slackerdb.dbcli.compare.CompareOptions;
 import org.slackerdb.dbcli.compare.CompareReporter;
 import org.slackerdb.dbcli.compare.CompareResult;
@@ -11,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -42,14 +42,16 @@ import java.util.List;
  * <ul>
  *   <li><b>大小写敏感</b>（不开 {@code NOCASE}）；</li>
  *   <li><b>不剥离首尾空白</b>（不开 {@code TRIM}，连行尾的一个空格都算差异）；</li>
- *   <li><b>不应用任何 mask/skip 规则</b>（不开 {@code MASK}，也不加载 {@code MASKLINE}/{@code SKIPLINE}）；</li>
+ *   <li><b>只应用脚本里显式声明的 {@code MASKLINE}/{@code SKIPLINE} 规则</b>（{@code rules} 参数，由
+ *       {@code _COMPARE} 声明）：那是 review 的人写下的放宽，不是工具自动识别的；</li>
  *   <li>相等判定就是 {@code String.equals}（{@link LineDiffer} 的默认重载）。</li>
  * </ul>
  * <p>唯一的宽容处是**行尾符**：比较前先试"原始字节相等"，不等再按 LF 切行、切行时去掉行尾的 {@code \r}
  * 与 {@code \n}（与 {@code FileComparer} 同一套切分，见 {@code TextNormalizer}）。这样
  * "CRLF 的期望文件 vs LF 的 stdout" 会得到"内容一致"的结论——否则 Windows 上换一份期望文件就全红，
- * 而那不是程序输出的差异。为了让这个取舍**可见**，行尾确实不同时会在 {@code .dif}
- * 里各留一条说明。</p>
+ * 而那不是程序输出的差异。为了让这个取舍**可见**，行尾确实不同且**内容有差异**时会
+ * 在 {@code .dif} 开头写一行说明；只有行尾不同（内容一致）时不出 {@code .dif}，此时结论是
+ * "一致"、{@code .suc} 照常写，行尾差异不影响退出码。</p>
  *
  * <h2>退出码</h2>
  * <p>不一致 → 1（与 {@code _COMPARE} 失败一致）；一致 → 0。两种情况的 stdout 内容都不受影响。</p>
@@ -165,7 +167,10 @@ public final class ReferenceReport {
 
         if (comparison.identical()) {
             writeSuccessFile(comparison);
+            // 产物恒定：本次一致时，上一次不一致留下的 .dif 必须删掉
+            Artifacts.deleteStale(comparison.diffFile());
         } else {
+            Artifacts.deleteStale(comparison.successFile());
             writeDiffFile(comparison, reportLines);
         }
         return comparison;

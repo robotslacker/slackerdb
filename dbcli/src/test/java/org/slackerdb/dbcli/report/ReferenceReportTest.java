@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -161,5 +162,28 @@ class ReferenceReportTest {
         Path multiDot = write("case8.data.ref", "x\n");
         new ReferenceReport("s.sql", multiDot, multiDot).write();
         assertTrue(Files.exists(tempDir.resolve("case8.data.suc")), "多点名字只去掉最后一个扩展名");
+    }
+
+    @Test
+    @DisplayName("产物恒定：一致时删掉旧 .dif，不一致时删掉旧 .suc")
+    void staleArtifactsAreRemoved(@TempDir Path dir) throws IOException {
+        Path actual = Files.writeString(dir.resolve("run.log"), "a\n");
+        Path reference = Files.writeString(dir.resolve("golden.ref"), "a\n");
+        Path diff = dir.resolve("run.dif");
+        Path success = dir.resolve("run.suc");
+        Files.writeString(diff, "stale-diff");
+
+        ReferenceReport.Comparison identical =
+                new ReferenceReport("s.sql", actual, reference).write();
+        assertTrue(identical.identical());
+        assertFalse(Files.exists(diff), "一致时旧的 .dif 必须删掉");
+        assertTrue(Files.exists(success));
+
+        Files.writeString(actual, "b\n");
+        ReferenceReport.Comparison different =
+                new ReferenceReport("s.sql", actual, reference).write();
+        assertFalse(different.identical());
+        assertFalse(Files.exists(success), "不一致时旧的 .suc 必须删掉");
+        assertTrue(Files.exists(diff));
     }
 }

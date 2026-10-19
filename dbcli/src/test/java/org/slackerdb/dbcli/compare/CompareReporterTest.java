@@ -139,6 +139,24 @@ class CompareReporterTest {
     }
 
     @Test
+    @DisplayName("工作文件末尾被 SKIPLINE 丢掉的行也补成 S 行（报告要能解释为什么一致）")
+    void trailingIgnoredLinesAreReported(@TempDir Path dir) throws IOException {
+        LineRules rules = new LineRules();
+        rules.add(LineRules.Rule.Type.SKIP, "SKIPME", null);
+
+        CompareReporter reporter = reporter(dir, List.of("A", "B", "SKIPME"), List.of("A", "B"), rules);
+
+        assertEquals(List.of("      1 A", "      2 B", "S     3 SKIPME"), reporter.reportLines());
+    }
+
+    @Test
+    @DisplayName("行号 1000000 不被截断：报告行的行号按数字读取，不按固定 6 字符字段")
+    void largeLineNumbersAreNotTruncated() {
+        assertEquals(List.of("+1000000 X"),
+                CompareReporter.reassemble(List.of("+1000000 X"), List.of()),
+                "旧实现按 substring(1,7) 会把它读成 100000，正文也切错位");
+    }
+    @Test
     @DisplayName("契约 §7：报告行行首不是 ' '/'+'/'-' → Missed line number. Bad compare result. [<row>]")
     void malformedReportLine() {
         CompareReporter.CompareReportException error = assertThrows(CompareReporter.CompareReportException.class,

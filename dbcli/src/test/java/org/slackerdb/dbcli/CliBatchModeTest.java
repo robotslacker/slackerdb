@@ -203,10 +203,10 @@ class CliBatchModeTest {
     @Test
     @DisplayName("--silent 在参数解析之前就能认出来（Main 用它先把两个输出流换成丢弃流）")
     void silentIsDetectedBeforeParsing() {
-        assertTrue(Cli.silentRequested(new String[] {"--execute", "x.sql", "--silent"}));
-        assertFalse(Cli.silentRequested(new String[] {"--execute", "x.sql"}));
-        assertFalse(Cli.silentRequested(new String[] {"--var", "K=--silent"}), "值里的 --silent 不算");
-        assertFalse(Cli.silentRequested(null));
+        assertTrue(CliOutput.silentRequested(new String[] {"--execute", "x.sql", "--silent"}));
+        assertFalse(CliOutput.silentRequested(new String[] {"--execute", "x.sql"}));
+        assertFalse(CliOutput.silentRequested(new String[] {"--var", "K=--silent"}), "值里的 --silent 不算");
+        assertFalse(CliOutput.silentRequested(null));
     }
 
     @Test
@@ -297,7 +297,7 @@ class CliBatchModeTest {
         Result result = run(null, "--execute", script.toString());
 
         assertEquals(0, result.exitCode, "脚本笔误是普通错误（1），不是未捕获异常（255）");
-        assertTrue(result.out.contains("Invalid SFTP file mode [abc]: expected an integer."), result.out);
+        assertTrue(result.out.contains("Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777."), result.out);
         assertFalse(result.out.contains("Exception"), "不得吐 Java 异常: " + result.out);
         assertFalse(result.out.contains("\tat "), "不得吐 Java 栈: " + result.out);
         assertFalse(result.out.contains("uncaught"), result.out);
@@ -312,8 +312,18 @@ class CliBatchModeTest {
         Result exitResult = run(null, "--execute", exitScript.toString());
 
         assertEquals(7, exitResult.exitCode);
-        assertTrue(exitResult.out.contains("Invalid SFTP file mode [abc]: expected an integer."),
+        assertTrue(exitResult.out.contains("Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777."),
                 exitResult.out);
         assertFalse(exitResult.out.contains("never-printed"), exitResult.out);
+    }
+
+    @Test
+    @DisplayName("--execute 路径含非法字符：一行可读错误（退出 1），不吐 Java 栈")
+    void invalidExecutePathIsReadable() {
+        Result result = run(null, "--execute", "a*.sql");
+
+        assertEquals(1, result.exitCode);
+        assertTrue(result.out.startsWith("Invalid path [a*.sql]:"), result.out);
+        assertFalse(result.out.contains("InvalidPathException"), result.out);
     }
 }

@@ -106,6 +106,8 @@ class SqliteRendezvousTest {
 
     @Test
     @DisplayName("一直不放行 → 子进程超时并以 3 退出（超时是正常结果，不是异常）")
+    // parent 只为"测试结束时关掉自己的连接"而存在（close() 的副作用），正文里不读它
+    @SuppressWarnings("try")
     void awaitTimesOutInsteadOfFailing() throws Exception {
         String generation = "gen-timeout";
         try (SqliteRendezvous parent = SqliteRendezvous.create(database(), generation)) {

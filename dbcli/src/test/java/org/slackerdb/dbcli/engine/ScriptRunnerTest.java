@@ -895,7 +895,7 @@ class ScriptRunnerTest {
         Harness second = new Harness(tempDir);
         try {
             assertEquals(0, second.run("_sleep abc\n"));
-            assertTrue(second.stderr().contains("Invalid sleep time [abc]."), second.stderr());
+            assertTrue(second.stderr().contains("Invalid sleep time [abc]:"), second.stderr());
         } finally {
             second.close();
         }
@@ -1145,6 +1145,83 @@ class ScriptRunnerTest {
         assertTrue(harness.stderr().contains("COPY ... FROM STDIN"), harness.stderr());
     }
 
+    // ---------------------------------------------------- 回归：本轮修掉的现有行为 BUG
+
+    @Test
+    @DisplayName("_ECHO 正文里的撇号不是字符串起点：块照旧以 echo off 收尾")
+    void echoBlockToleratesQuotes() {
+        int code = harness.run("_echo t\nit's fine\necho off\n");
+
+        assertEquals(0, code);
+        assertTrue(harness.stdout().contains("it's fine"), harness.stdout());
+        assertFalse(harness.stdout().contains("Unknown command"),
+                "块体里的撇号不该把整块变成未知命令: " + harness.stdout());
+        assertFalse(harness.stderr().contains("Incomplete command"), harness.stderr());
+    }
+
+
+    @Test
+    @DisplayName("_SLEEP 拒绝非有限值（1e400 = Infinity）：不再变成永不返回的等待")
+    void sleepRejectsNonFiniteValues() {
+        int code = harness.run("_sleep 1e400\n");
+
+        assertEquals(0, code);
+        assertTrue(harness.stderr().contains("Invalid sleep time [1e400]"), harness.stderr());
+    }
+
+    @Test
+    @DisplayName("多行 _HOST 块（三引号包起来的多行命令）：脚本里也能跑完，不会报 Unknown command")
+    void hostBlockRunsEveryCommand() {
+        int code = harness.run("_host \"\"\"\necho one\necho two\n\"\"\"\n");
+
+        assertEquals(0, code, harness.stderr());
+        assertTrue(harness.stdout().contains("one"), harness.stdout());
+        assertTrue(harness.stdout().contains("two"), harness.stdout());
+        assertFalse(harness.stdout().contains("Unknown command"), harness.stdout());
+    }
+
+    @Test
+    @DisplayName("_HOST：引号里的 & 不是分隔符")
+    void hostKeepsQuotedAmpersand() {
+        int code = harness.run("_host echo \"a & b\"\n");
+
+        assertEquals(0, code, harness.stderr());
+        assertTrue(harness.stdout().contains("& b"),
+                "引号里的 & 属于同一条命令: " + harness.stdout());
+        assertFalse(harness.stderr().contains("finished with exit code"),
+                "不该被切成两条命令: " + harness.stderr());
+    }
+
+    @Test
+    @DisplayName("一条语句的多个结果按顺序输出（CALL/DO），最近结果成为断言看到的结果")
+    void multipleResultsArePrintedInOrder() {
+        harness.sql.setResults("call p()", List.of(
+                FakeSqlExecutor.query(List.of("A"), List.of("INTEGER"),
+                        List.of(List.of(1)), "1 row selected."),
+                FakeSqlExecutor.query(List.of("B"), List.of("VARCHAR"),
+                        List.of(List.of("x")), "1 row selected.")));
+
+        assertEquals(0, harness.run("call p();\n"));
+        int first = harness.stdout().indexOf("| A");
+        int second = harness.stdout().indexOf("| B");
+        assertTrue(first >= 0 && second > first, "两个结果集都要打印且顺序不变: " + harness.stdout());
+        assertEquals(2, harness.stdout().split("1 row selected\\.", -1).length - 1,
+                "每个结果各有一行摘要: " + harness.stdout());
+    }
+
+    @Test
+    @DisplayName("_START 的脚本名含非法路径字符：可读错误，不抛 InvalidPathException")
+    void startWithInvalidPathIsReadable() {
+        assertEquals(0, harness.run("_start a*.sql\n"));
+        assertTrue(harness.stderr().contains("Invalid path [a*.sql]:"), harness.stderr());
+    }
+
+    @Test
+    @DisplayName("_SPOOL 的文件名含非法路径字符：可读错误，不抛 InvalidPathException")
+    void spoolWithInvalidPathIsReadable() {
+        assertEquals(0, harness.run("_spool b*.txt\n"));
+        assertTrue(harness.stderr().contains("Invalid path [b*.txt]:"), harness.stderr());
+    }
     /** 测试用的小夹具：假执行层 + 两个内存流 + 一个临时工作目录。 */
     private static final class Harness implements AutoCloseable {
 

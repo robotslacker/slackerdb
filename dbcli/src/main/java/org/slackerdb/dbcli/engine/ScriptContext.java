@@ -33,53 +33,10 @@ import java.util.Map;
  */
 public final class ScriptContext implements AutoCloseable {
 
-    /** 选项表的固定打印顺序（{@code _SET} 无参时用）。 */
-    private static final List<String> OPTION_ORDER = List.of(
-            "echo", "feedback", "termout", "timing", "time",
-            "outformat", "header", "linewidth", "colwidth", "diff_report_html",
-            "autocommit", "timeout");
-
-    /** 选项默认值（{@code _SET} 表的 "Default value" 列）。 */
-    private static final Map<String, String> OPTION_DEFAULTS = Map.ofEntries(
-            // 输入回显 / 摘要与错误 / 结果输出：默认全开，开箱行为与引入这三项之前一致（都由运行输出）
-            Map.entry("echo", "on"),
-            Map.entry("feedback", "on"),
-            Map.entry("termout", "on"),
-            // 每条语句后的耗时 / 系统时间：默认关（它们每次都不同，平时不该进屏幕）
-            Map.entry("timing", "off"),
-            Map.entry("time", "off"),
-            // 结果怎么打印：表格、带表头、单格 40 列、整行 200 列
-            Map.entry("outformat", "table"),
-            Map.entry("header", "on"),
-            Map.entry("linewidth", "200"),
-            Map.entry("colwidth", "40"),
-            // _compare 的 HTML 报告：默认不写（DIF 恒写；HTML 只在需要人看时打开）
-            Map.entry("diff_report_html", "off"),
-            Map.entry("autocommit", "on"),
-            // 0 = 不限：默认行为必须与引入这些选项之前完全一致
-            Map.entry("timeout", "0"));
-
-    /** 选项取值类型：布尔（ON/OFF）、非负整数，还是枚举取值。 */
-    public enum OptionKind {
-        BOOLEAN,
-        INTEGER,
-        CHOICE
-    }
-
-    /** 每个已知选项的取值类型（{@code _SET} 据此选校验分支，见 {@code ScriptRunner.runSet}）。 */
-    private static final Map<String, OptionKind> OPTION_KINDS = Map.ofEntries(
-            Map.entry("echo", OptionKind.BOOLEAN),
-            Map.entry("feedback", OptionKind.BOOLEAN),
-            Map.entry("termout", OptionKind.BOOLEAN),
-            Map.entry("timing", OptionKind.BOOLEAN),
-            Map.entry("time", OptionKind.BOOLEAN),
-            Map.entry("outformat", OptionKind.CHOICE),
-            Map.entry("header", OptionKind.BOOLEAN),
-            Map.entry("linewidth", OptionKind.INTEGER),
-            Map.entry("colwidth", OptionKind.INTEGER),
-            Map.entry("diff_report_html", OptionKind.BOOLEAN),
-            Map.entry("autocommit", OptionKind.BOOLEAN),
-                        Map.entry("timeout", OptionKind.INTEGER));
+    /**
+     * 选项表只有一份定义（{@link SetOption}）：默认值、类型、合法取值、打印顺序与落地点都在那里。
+     * 本类只持有"这次会话当前的值"。
+     */
 
     /**
      * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
@@ -102,7 +59,7 @@ public final class ScriptContext implements AutoCloseable {
     private final Path workingDirectory;
     private final CommandDispatcher dispatcher;
 
-    private final Map<String, String> options = new LinkedHashMap<>(OPTION_DEFAULTS);
+    private final Map<String, String> options = defaultOptions();
 
     /** 正在执行的脚本栈（栈顶 = 当前脚本；用于错误定位、错误文案与 {@code _START} 的相对路径回退）。 */
     private final List<ScriptFrame> frames = new ArrayList<>();
@@ -248,6 +205,15 @@ public final class ScriptContext implements AutoCloseable {
 
     // ---------------------------------------------------------------- _SET 选项
 
+    /** 选项表的初始值：全部来自 {@link SetOption}（本类是唯一持有"当前值"的地方）。 */
+    private static Map<String, String> defaultOptions() {
+        Map<String, String> defaults = new LinkedHashMap<>();
+        for (SetOption option : SetOption.values()) {
+            defaults.put(option.optionName(), option.defaultValue());
+        }
+        return defaults;
+    }
+
     /** 当前选项表（键小写）。 */
     public Map<String, String> options() {
         return Map.copyOf(options);
@@ -255,40 +221,21 @@ public final class ScriptContext implements AutoCloseable {
 
     /** 选项表的固定顺序（{@code _SET} 无参打印用）。 */
     public List<String> optionOrder() {
-        return OPTION_ORDER;
+        return SetOption.names();
     }
 
     public String optionDefault(String name) {
-        return OPTION_DEFAULTS.getOrDefault(name.toLowerCase(Locale.ROOT), "");
+        SetOption option = SetOption.of(name);
+        return option == null ? "" : option.defaultValue();
     }
 
     public String option(String name) {
-        return options.get(name.toLowerCase(Locale.ROOT));
+        return name == null ? null : options.get(name.toLowerCase(Locale.ROOT));
     }
 
     /** 选项名是否是已知选项。 */
     public boolean isKnownOption(String name) {
-        return name != null && OPTION_DEFAULTS.containsKey(name.toLowerCase(Locale.ROOT));
-    }
-
-    /** 选项的取值类型（未知选项按布尔处理；调用方先用 {@link #isKnownOption} 挡住）。 */
-    public OptionKind optionKind(String name) {
-        return OPTION_KINDS.getOrDefault(name == null ? "" : name.toLowerCase(Locale.ROOT),
-                OptionKind.BOOLEAN);
-    }
-
-    /**
-     * 枚举型选项的合法取值（按给出顺序，供 {@code _SET} 校验与错误提示）。
-     *
-     * <p>非枚举型返回空列表：调用方据此判断"这个选项要不要做取值校验"。</p>
-     */
-    public List<String> optionChoices(String name) {
-        String key = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        return switch (key) {
-            // 结果格式：表格 / 竖排 / CSV
-            case "outformat" -> List.of("table", "vertical", "csv");
-            default -> List.of();
-        };
+        return SetOption.of(name) != null;
     }
 
     public void setOption(String name, String value) {

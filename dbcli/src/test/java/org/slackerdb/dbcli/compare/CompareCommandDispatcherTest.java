@@ -251,6 +251,29 @@ class CompareCommandDispatcherTest {
     }
 
     @Test
+    @DisplayName("产物恒定：成功时删掉旧的 .dif/.html，失败时删掉旧的 .suc")
+    void artifactsFollowTheCurrentVerdict(@TempDir Path dir) throws IOException {
+        write(dir, "work.txt", WORK);
+        write(dir, "ref.txt", REF);
+        CompareCommandDispatcher dispatcher = new CompareCommandDispatcher(dir);
+        dispatcher.setDiffReportHtml(true);
+
+        assertEquals("Compare failed.", firstStatus(dispatcher.execute(compareIr())));
+        assertTrue(Files.exists(dir.resolve("work.dif")));
+        assertTrue(Files.exists(dir.resolve("work.html")));
+
+        write(dir, "work.txt", REF);
+        assertEquals("Compare successful.", firstStatus(dispatcher.execute(compareIr())));
+        assertTrue(Files.exists(dir.resolve("work.suc")));
+        assertFalse(Files.exists(dir.resolve("work.dif")), "旧的 .dif 必须删掉");
+        assertFalse(Files.exists(dir.resolve("work.html")), "旧的 .html 必须删掉");
+
+        write(dir, "work.txt", WORK);
+        assertEquals("Compare failed.", firstStatus(dispatcher.execute(compareIr())));
+        assertTrue(Files.exists(dir.resolve("work.dif")));
+        assertFalse(Files.exists(dir.resolve("work.suc")), "旧的 .suc 必须删掉");
+    }
+    @Test
     @DisplayName("OUTPUT 选项已删除：差异表恒定打印，SET OUTPUT 按未知选项报错")
     void outputOptionIsGone(@TempDir Path dir) throws IOException {
         write(dir, "work.txt", WORK);

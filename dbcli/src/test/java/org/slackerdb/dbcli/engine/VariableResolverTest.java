@@ -42,6 +42,14 @@ class VariableResolverTest {
     }
 
     @Test
+    @DisplayName("ARGVn 的序号超出 int：等同于未定义，不能抛 NumberFormatException")
+    void argvIndexOverflowIsUndefined() {
+        VariableResolver resolver = new VariableResolver(Map.of());
+
+        assertEquals("${ARGV99999999999999}", resolver.resolve("${ARGV99999999999999}"));
+    }
+
+    @Test
     @DisplayName("来源优先级：脚本变量 > --var > ARGV；环境变量是最后一步兜底")
     void sourcePriority() {
         VariableResolver resolver = new VariableResolver(Map.of("who", "from-var"));

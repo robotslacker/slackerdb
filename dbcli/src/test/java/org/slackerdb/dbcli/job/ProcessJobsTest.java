@@ -203,12 +203,12 @@ class ProcessJobsTest {
 
         JobException badTimeout = assertThrows(JobException.class,
                 () -> manager.create("X2", params("script", "ok.sql", "timeout", "soon")));
-        assertTrue(badTimeout.getMessage().contains("timeout must be a number of seconds"),
+        assertTrue(badTimeout.getMessage().contains("Invalid job [X2] timeout [soon]"),
                 badTimeout.getMessage());
 
         JobException zeroTimeout = assertThrows(JobException.class,
                 () -> manager.create("X3", params("script", "ok.sql", "timeout", "0")));
-        assertTrue(zeroTimeout.getMessage().contains("positive number of seconds"),
+        assertTrue(zeroTimeout.getMessage().contains("Invalid job [X3] timeout [0]"),
                 zeroTimeout.getMessage());
 
         // mode 的**取值**大小写不敏感（参数名与变量名一样区分大小写），且编排参数不会变成脚本变量

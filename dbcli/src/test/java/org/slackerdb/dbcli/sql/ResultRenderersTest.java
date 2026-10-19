@@ -25,6 +25,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ResultRenderersTest {
 
+    @Test
+    @DisplayName("NaN / ±Infinity 是合法的 DOUBLE/FLOAT 取值：按固定写法渲染，不抛异常")
+    void nonFiniteNumbersAreRendered() {
+        assertEquals("NaN", CellRenderer.render(Double.NaN));
+        assertEquals("Infinity", CellRenderer.render(Double.POSITIVE_INFINITY));
+        assertEquals("-Infinity", CellRenderer.render(Double.NEGATIVE_INFINITY));
+        assertEquals("NaN", CellRenderer.render(Float.NaN));
+        assertEquals("Infinity", CellRenderer.render(Float.POSITIVE_INFINITY));
+
+        // 三种格式都必须能渲染：一个数据值不能把整次运行变成"未捕获异常 + 255"
+        for (RenderOptions.Format format : RenderOptions.Format.values()) {
+            String rendered = String.join("\n", ResultRenderers.render(
+                    RenderOptions.defaults().withFormat(format), List.of("v"), List.of("DOUBLE"),
+                    List.of(java.util.Arrays.asList((Object) Double.NaN))));
+            assertTrue(rendered.contains("NaN"), format + ": " + rendered);
+        }
+    }
+
     private static final List<String> HEADERS = List.of("id", "name");
     private static final List<String> TYPES = List.of("INTEGER", "VARCHAR");
 

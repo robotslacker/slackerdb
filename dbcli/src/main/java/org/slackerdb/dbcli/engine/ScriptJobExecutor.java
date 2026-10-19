@@ -1,9 +1,10 @@
 package org.slackerdb.dbcli.engine;
 
+import org.slackerdb.dbcli.common.PathArguments;
 import org.slackerdb.dbcli.job.JobContext;
 import org.slackerdb.dbcli.job.JobExecutor;
 import org.slackerdb.dbcli.job.JobSpec;
-import org.slackerdb.dbcli.report.ReferenceReport;
+import org.slackerdb.dbcli.report.ReferenceCheck;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 
 import java.io.IOException;
@@ -56,6 +57,9 @@ public final class ScriptJobExecutor implements JobExecutor {
     private static final String REFERENCE_TEMP_PREFIX = "dbcli-job-reference-";
 
     @Override
+    // cancelStatements/cancelSsh 只为"作业被停止时取消长操作"而存在（用的是 close() 的副作用），
+    // 正文里不读它们；-Xlint:try 因此会提示"资源未被引用"，这里显式豁免并保留原因。
+    @SuppressWarnings("try")
     public int execute(JobContext job) throws Exception {
         JobSpec spec = job.spec();
         Path base = spec.workingDirectory() == null ? Path.of("").toAbsolutePath() : spec.workingDirectory();
@@ -171,30 +175,26 @@ public final class ScriptJobExecutor implements JobExecutor {
      *
      * <p>退出码规则与命令行一致：脚本自己的退出码优先；脚本为 0 而不一致时给 1。</p>
      */
+    /**
+     * {@code reference} 选项的收尾：与命令行 {@code --ref} 共用同一份实现（见 {@link ReferenceCheck}）。
+     *
+     * <p>作业与命令行的差别只在"消息去哪儿"：作业写自己的 {@code <作业名>.out}。</p>
+     */
     private int finishReference(ScriptContext context, Path script, Path actualOutputFile,
                                 Path referenceFile, int runCode) {
-        context.output().stopTee();
-        try {
-            String scriptName = script.getFileName() == null ? script.toString()
-                    : script.getFileName().toString();
-            ReferenceReport.Comparison comparison =
-                    new ReferenceReport(scriptName, actualOutputFile, referenceFile).write();
-            if (!comparison.identical() && runCode == 0) {
-                return 1;
-            }
-            return runCode;
-        } catch (IOException reportFailed) {
-            context.output().printError("Cannot write the reference report for [" + referenceFile + "]: "
-                    + reportFailed.getMessage());
-            return 1;
-        }
+        String scriptName = script.getFileName() == null ? script.toString()
+                : script.getFileName().toString();
+        ReferenceCheck.Outcome outcome = ReferenceCheck.finish(runCode, scriptName, actualOutputFile,
+                referenceFile, actualOutputFile == null ? null : actualOutputFile.toAbsolutePath().getParent(),
+                context.output(), context.dispatcher().compareRules(),
+                line -> context.output().printError(line));
+        return outcome.exitCode();
     }
 
     // ------------------------------------------------------------------ 小工具
 
     private static Path resolve(Path base, String name) {
-        Path path = Path.of(name);
-        return path.isAbsolute() ? path.normalize() : base.resolve(path).normalize();
+        return PathArguments.resolve(base, name);
     }
 
     private static void deleteQuietly(Path file) {

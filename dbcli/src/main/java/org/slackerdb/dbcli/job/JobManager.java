@@ -1,5 +1,7 @@
 package org.slackerdb.dbcli.job;
 
+import org.slackerdb.dbcli.common.UserNumber;
+
 import org.slackerdb.dbcli.rendezvous.LatchRendezvous;
 import org.slackerdb.dbcli.rendezvous.RendezvousBackend;
 import org.slackerdb.dbcli.rendezvous.SqliteRendezvous;
@@ -120,7 +122,10 @@ public final class JobManager implements AutoCloseable {
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
 
     /**
-     * 已经被"认领"的作业名：它们的非 DONE 终态**不再**在脚本收尾时算作失败。
+     * 已经被"认领"的作业**实例**：它们的非 DONE 终态**不再**在脚本收尾时算作失败。
+     *
+     * <p>存实例而不是名字：{@code _JOB SET} 会用新的 {@link Job} 顶掉同名的旧作业，
+     * 按名字记会让新作业继承旧作业的认领，于是"重新定义之后又失败、且没 WAIT"被静默放过。</p>
      *
      * <p>为什么要认领：{@code _JOB WAIT x}、{@code _JOB ABORT}/{@code _JOB SHUTDOWN}
      * 都是"我知道这个作业不会成功，而且是故意的"。这三个动作已经在调用点表达过结论
@@ -131,7 +136,7 @@ public final class JobManager implements AutoCloseable {
      * {@link #hasUnacknowledgedFailures()} 里被发现，由引擎收尾时算一次失败——
      * 这正是"子作业失败不能静默通过"的落地点。</p>
      */
-    private final Set<String> acknowledgedJobs = ConcurrentHashMap.newKeySet();
+    private final Set<Job> acknowledgedJobs = ConcurrentHashMap.newKeySet();
 
     /**
      * 已经出现过的定时点名（并发 Set）：只用于**名字解析**（"先作业名、再定时点名"）与隐式创建，
@@ -222,7 +227,11 @@ public final class JobManager implements AutoCloseable {
         JobSpec spec = define(name, parameters);
         prepareRendezvousFor(spec);
         Job job = new Job(spec, logFile(name, ".out"));
-        jobs.put(name, job);
+        // 登记必须**原子**：并发（父脚本 + 作业线程）同名创建时，先检查后写入会让两个线程都成功，
+        // 后一个覆盖前一个，于是有一个作业谁也 WAIT/ABORT 不到，两个线程还写同一个 <名字>.out。
+        if (jobs.putIfAbsent(name, job) != null) {
+            throw new JobException("Job [" + name + "] already exists.");
+        }
         return job;
     }
 
@@ -259,6 +268,9 @@ public final class JobManager implements AutoCloseable {
                     : JobOutput.open(job.stdoutFile());
         } catch (IOException startFailure) {
             job.markFailedToStart(startFailure.getMessage());
+            // 这条错误已经由本次 START 报过一次，且作业**根本没跑起来**：再让收尾的
+            // "it was started but never checked by _JOB WAIT" 报一次，会把同一个故障算成两个错误。
+            acknowledge(name);
             throw new JobException("Job [" + name + "] failed to start: " + startFailure.getMessage(),
                     startFailure);
         }
@@ -291,7 +303,13 @@ public final class JobManager implements AutoCloseable {
         String upper = name.toUpperCase(Locale.ROOT);
 
         if (upper.startsWith(TIMER_PREFIX)) {
-            return waitTimer(name.substring(TIMER_PREFIX.length()), timeout);
+            String point = name.substring(TIMER_PREFIX.length()).strip();
+            if (point.isEmpty()) {
+                // `_JOB WAIT TIMER:`：前缀后面没有点名。不挡住的话会等一个"空点名"的点，
+                // 而这个点永远不会被放行（= 静默挂住），违反"两者都不是时报错"的约定。
+                throw new JobException("Timer point name is missing: write _JOB WAIT TIMER:<point>.");
+            }
+            return waitTimer(point, timeout);
         }
         if (upper.startsWith(JOB_PREFIX)) {
             return waitJob(name.substring(JOB_PREFIX.length()), timeout);
@@ -308,6 +326,11 @@ public final class JobManager implements AutoCloseable {
 
     private WaitResult waitJob(String name, long timeout) {
         Job job = require(name);
+        if (job.state() == JobState.CREATED) {
+            // 没启动过的作业永远不会"结束"：等它就是等到超时（或永远等下去）。
+            // 这多半是漏写了 _JOB START，因此当场报错，而不是给一个看起来成功的空结果。
+            throw new JobException("Job [" + name + "] was never started (use _JOB START first).");
+        }
         if (job.isRunning()) {
             boolean finished;
             try {
@@ -389,8 +412,19 @@ public final class JobManager implements AutoCloseable {
      * <p>幂等；不存在的作业名也可以认领（{@code _JOB WAIT} 之后作业可能已被释放）。</p>
      */
     public void acknowledge(String name) {
-        if (name != null && !name.isBlank()) {
-            acknowledgedJobs.add(name);
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        Job job = jobs.get(name);
+        if (job != null) {
+            acknowledgedJobs.add(job);
+        }
+    }
+
+    /** 认领一个具体实例（{@code _JOB SET} 之后旧实例的认领不会跟到新实例上，见字段注释）。 */
+    public void acknowledge(Job job) {
+        if (job != null) {
+            acknowledgedJobs.add(job);
         }
     }
 
@@ -414,7 +448,7 @@ public final class JobManager implements AutoCloseable {
         for (Job job : jobs.values()) {
             JobState state = job.state();
             if (state == JobState.FAILED || state == JobState.TIMEOUT) {
-                acknowledge(job.name());
+                acknowledge(job);
             }
         }
     }
@@ -428,7 +462,7 @@ public final class JobManager implements AutoCloseable {
     public List<String> unacknowledgedFailureMessages() {
         List<String> messages = new ArrayList<>();
         for (Job job : jobs.values()) {
-            if (acknowledgedJobs.contains(job.name())) {
+            if (acknowledgedJobs.contains(job)) {
                 continue;
             }
             JobState state = job.state();
@@ -655,16 +689,12 @@ public final class JobManager implements AutoCloseable {
         } catch (JobException badMode) {
             throw new JobException("Job [" + name + "] " + badMode.getMessage());
         }
-        Double seconds;
         try {
-            seconds = spec.timeoutSeconds();
-        } catch (NumberFormatException badNumber) {
-            throw new JobException("Job [" + name + "] timeout must be a number of seconds, but was ["
-                    + spec.options().get(JobSpec.OPTION_TIMEOUT) + "].");
-        }
-        if (seconds != null && seconds <= 0) {
-            throw new JobException("Job [" + name + "] timeout must be a positive number of seconds, but was ["
-                    + spec.options().get(JobSpec.OPTION_TIMEOUT) + "].");
+            // 数值解析、正数/有限性校验与文案都在 UserNumber 里（NaN/Infinity 也在这里挡住：
+            // `(long) (NaN * 1000) == 0` 会让看门狗把"deadline 已到"当成真的）。
+            spec.timeoutSeconds();
+        } catch (UserNumber.InvalidNumberException invalidTimeout) {
+            throw new JobException(invalidTimeout.getMessage());
         }
     }
 
@@ -732,13 +762,13 @@ public final class JobManager implements AutoCloseable {
         }
         if (timeout < 0L) {
             thread.join();
-            return !job.isRunning();
+        } else if (timeout > 0L) {
+            thread.join(timeout);
         }
-        if (timeout == 0L) {
-            return !job.isRunning();
-        }
-        thread.join(timeout);
-        return !job.isRunning();
+        // 判据是"线程活没活"，不是"状态是不是 RUNNING"：被 ABORT/SHUTDOWN/管理器关闭"停掉"的作业，
+        // 线程可能已经结束而终态由请求方稍后落地（Job.markFinished 在 stopRequested 时提前返回）。
+        // 那时看状态就会把"已经跑完的作业"报成 wait timed out —— 一次假的超时与假的失败。
+        return !thread.isAlive();
     }
 
     /** 限时 join；返回是否已经结束（被打断时恢复中断位并如实返回 false）。 */

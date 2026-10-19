@@ -1,32 +1,24 @@
 package org.slackerdb.dbcli.engine;
 
-import org.slackerdb.common.utils.OSUtil;
-import org.slackerdb.dbcli.assertion.AssertEvaluator;
 import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
+import org.slackerdb.dbcli.engine.command.CommandCall;
+import org.slackerdb.dbcli.engine.command.CommandCatalog;
+import org.slackerdb.dbcli.engine.command.CommandHost;
+import org.slackerdb.dbcli.engine.command.ScriptCommand;
 import org.slackerdb.dbcli.compare.CompareReporter;
-import org.slackerdb.dbcli.job.ProcessTree;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
-import org.slackerdb.dbcli.sql.RenderOptions;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -96,7 +88,7 @@ import java.util.regex.Pattern;
  * 分段等（停止请求一到就销毁本地子进程）。JDBC 长语句由 {@code JdbcSqlExecutor#cancelCurrentStatement()}
  * 通过作业的取消回调取消。父脚本与控制台拿的是 {@link StopSignal#NEVER}，因此以上分支对它们不生效。</p>
  */
-public final class ScriptRunner {
+public final class ScriptRunner implements CommandHost {
 
     /** {@code _START} 的递归深度上限（防止脚本互相调用把栈撑爆）。 */
     public static final int MAX_SCRIPT_DEPTH = 16;
@@ -127,6 +119,15 @@ public final class ScriptRunner {
     /** 协作式停止信号（作业线程用；父脚本与控制台是 {@link StopSignal#NEVER}）。 */
     private final StopSignal stopSignal;
 
+    /**
+     * 这条语句的 elapsed 行是否已经打过。
+     *
+     * <p>SQL 语句在 {@link #executeSqlText} 里按"真正执行那段"计一次时（更贴近服务端耗时），
+     * 收尾的 {@link #reportStatementEnd} 因此不能再补一条——否则 {@code _SET TIMING ON} 会让每条
+     * SQL 打出两行 {@code ... elapsed.}。</p>
+     */
+    private boolean elapsedReported;
+
     public ScriptRunner(ScriptContext context) {
         this(context, StopSignal.NEVER);
     }
@@ -140,6 +141,22 @@ public final class ScriptRunner {
         this.stopSignal = stopSignal == null ? StopSignal.NEVER : stopSignal;
     }
 
+    // ------------------------------------------------------------------ CommandHost
+
+    @Override
+    public ScriptContext context() {
+        return context;
+    }
+
+    @Override
+    public boolean stopRequested() {
+        return stopSignal.stopRequested();
+    }
+
+    @Override
+    public int runChildScript(Path scriptFile, List<String> argv) {
+        return runFile(scriptFile, argv);
+    }
     // ---------------------------------------------------------------------- 入口
 
     /**
@@ -271,6 +288,7 @@ public final class ScriptRunner {
      */
     boolean executeStatement(String rawCandidate) {
         long startedAt = System.nanoTime();
+        elapsedReported = false;
         boolean handled = handleStatement(rawCandidate);
         if (handled) {
             // `_SET TIMING` / `_SET TIME`：这条语句跑完之后补一行（打到 stdout，见 reportStatementEnd）
@@ -377,6 +395,7 @@ public final class ScriptRunner {
      */
     void finishPending(String raw) {
         long startedAt = System.nanoTime();
+        elapsedReported = false;
         handlePending(raw);
         reportStatementEnd(startedAt);
     }
@@ -469,22 +488,15 @@ public final class ScriptRunner {
         } else if (CommandDispatcher.supports(name)) {
             dispatch(ir);
         } else {
-            switch (name) {
-                case "ASSERT" -> runAssert(ir);
-                case "SET" -> runSet(ir);
-                case "SPOOL" -> runSpool(ir);
-                case "ECHO" -> runEcho(ir);
-                case "START" -> runStart(ir);
-                case "WHENEVER" -> runWhenever(ir);
-                case "SLEEP" -> runSleep(ir);
-                case "HOST" -> runHost(ir);
-                case "HELP" -> runHelp(ir);
-                case "EXIT", "QUIT" -> runExit(ir);
-                default -> reportError("Unknown command [" + name + "]. Run _HELP for the command list.");
+            // 命令实现登记在 CommandCatalog（一命令一类）；这里只做"找人/报不认识"
+            ScriptCommand command = CommandCatalog.find(name);
+            if (command == null) {
+                reportError("Unknown command [" + name + "]. Run _HELP for the command list.");
+                return;
             }
+            command.execute(new CommandCall(context, this), ir);
         }
     }
-
     // ------------------------------------------------------------------- SQL 语句
 
     private void executeSql(Map<String, Object> ir) {
@@ -507,19 +519,27 @@ public final class ScriptRunner {
             return;
         }
         long startedAt = System.nanoTime();
-        ResultModel model = context.sqlExecutor().execute(statement);
+        // 一条语句可能产生多个结果（CALL/DO）：逐个输出，最后那个结果成为 _ASSERT 看到的"最近结果"
+        List<ResultModel> models = context.sqlExecutor().executeAll(statement);
         long elapsedNanos = System.nanoTime() - startedAt;
-        context.setLastResult(model);
-        if (model.errorCode() != 0) {
-            reportError(context.sqlExecutor().lastError());
-            reportSqlTiming(elapsedNanos);
-            return;
+        ResultModel last = null;
+        for (ResultModel model : models) {
+            last = model;
+            if (model.errorCode() != 0) {
+                context.setLastResult(model);
+                reportError(context.sqlExecutor().lastError());
+                reportSqlTiming(elapsedNanos);
+                return;
+            }
+            if (!model.headers().isEmpty()) {
+                context.output().printTable(model.headers(), model.columnTypes(), model.rows());
+            }
+            if (context.feedbackOn()) {
+                context.output().printStatus(model.status());
+            }
         }
-        if (!model.headers().isEmpty()) {
-            context.output().printTable(model.headers(), model.columnTypes(), model.rows());
-        }
-        if (context.feedbackOn()) {
-            context.output().printStatus(model.status());
+        if (last != null) {
+            context.setLastResult(last);
         }
         reportSqlTiming(elapsedNanos);
     }
@@ -533,12 +553,16 @@ public final class ScriptRunner {
     /**
      * 一条语句跑完之后补的诊断行：{@code _SET TIMING} 的耗时与 {@code _SET TIME} 的系统时间。
      *
-     * <p><b>为什么走 stderr</b>：stdout 是数据通道（要进 log 与 golden 比对），而耗时/时间每次运行都不同，
-     * 进 stdout 就会让同一份数据"每次都不同"。因此它们跟错误、诊断同一个流：
-     * 屏幕上看得见，日志与 golden 不受影响；{@code --silent} 时同样静默。</p>
+     * <p><b>走 stdout（诊断行）</b>：与数据/状态行同一条通道，因此也进 {@code --logfile}/{@code --ref} 的 log
+     * 与 {@code _SPOOL}；{@code --silent} 时静默。代价是它们每次都不同，要逐字节比对就保持默认的 OFF。</p>
+     *
+     * <p>{@code elapsed} 一行只打一次：SQL 语句已经在 {@link #executeSqlText} 里打过（见
+     * {@link #elapsedReported}），这里只补它没打的那种。</p>
      */
     private void reportStatementEnd(long startedAt) {
-        reportSqlTiming(System.nanoTime() - startedAt);
+        if (!elapsedReported) {
+            reportSqlTiming(System.nanoTime() - startedAt);
+        }
         if (context.timeOn()) {
             context.output().printDiagnostic("Current time: "
                     + LocalDateTime.now().format(CURRENT_TIME_FORMAT));
@@ -553,6 +577,8 @@ public final class ScriptRunner {
         if (!context.timingOn()) {
             return;
         }
+        // 记住"这条语句已经有过 elapsed 行"：收尾时不再补第二行（见 reportStatementEnd）
+        elapsedReported = true;
         long totalMillis = elapsedNanos / 1_000_000L;
         context.output().printDiagnostic(String.format(Locale.ROOT,
                 "%d minutes %d seconds %d ms elapsed.",
@@ -564,18 +590,19 @@ public final class ScriptRunner {
     private void dispatch(Map<String, Object> ir) {
         for (CommandOutcome outcome : context.dispatcher().dispatch(ir)) {
             if (outcome instanceof CommandOutcome.Failure failure) {
-                // "同时是状态行与失败"：stdout 保持原样（输出契约），错误通道另记一次
+                // "同时是状态行与失败"：状态行已经在 stdout 上（输出契约），错误只**计数**，
+                // 不再打印第二遍——stdout 同时也是错误通道，重复 printError 会让同一句话出现两次
                 // （_JOB WAIT 等到的失败作业、COMPARE 的 Compare failed. 都走这条）
                 if (failure.text() != null) {
-                    context.output().printStatus(failure.text());
-                    reportError(failure.text());
+                    countFailure(failure.text());
                 }
             } else if (outcome instanceof CommandOutcome.Status status) {
                 if (status.text() != null) {
-                    context.output().printStatus(status.text());
                     if (CompareReporter.STATUS_FAILED.equals(status.text())) {
-                        // 见类注释：比对失败是"正常结果"，但按 §3.7 要影响退出码与 _WHENEVER
-                        reportError(status.text());
+                        // 见类注释：比对失败是"正常结果"，但按 §3.7 要计入错误数与 _WHENEVER
+                        countFailure(status.text());
+                    } else {
+                        context.output().printStatus(status.text());
                     }
                 }
             } else if (outcome instanceof CommandOutcome.Table table) {
@@ -587,464 +614,6 @@ public final class ScriptRunner {
         }
     }
 
-    // --------------------------------------------------------------------- ASSERT
-
-    private void runAssert(Map<String, Object> ir) {
-        String expression = ir.get("expression") == null ? "" : String.valueOf(ir.get("expression"));
-        String assertName = ir.get("assertName") == null ? null : String.valueOf(ir.get("assertName"));
-        AssertEvaluator.Verdict verdict = AssertEvaluator.evaluate(expression, context.assertModel(),
-                assertName);
-        // 状态文案是输出契约（§3.4.2）：先用状态行打到 stdout，失败时再按错误语句处理（§7.2 第 3 条）
-        context.output().printStatus(verdict.status());
-        if (!verdict.passed()) {
-            reportError(verdict.status());
-        }
-    }
-
-    // ------------------------------------------------------------------------ SET
-
-    private void runSet(Map<String, Object> ir) {
-        Object rawOptionName = ir.get("optionName");
-        if (rawOptionName == null) {
-            printSetTable();
-            return;
-        }
-        String optionName = String.valueOf(rawOptionName);
-        Object rawOptionValue = ir.get("optionValue");
-        if (optionName.startsWith("@")) {
-            String variableName = optionName.substring(1);
-            if (variableName.isEmpty()) {
-                reportError("Variable name is missing for _SET.");
-                return;
-            }
-            if (rawOptionValue == null) {
-                reportError("Missing value for variable [" + variableName + "].");
-                return;
-            }
-            context.variables().setVariable(variableName, String.valueOf(rawOptionValue));
-            return;
-        }
-        if (!context.isKnownOption(optionName)) {
-            reportError("Unknown set option [" + optionName + "].");
-            return;
-        }
-        String value = rawOptionValue == null ? "" : String.valueOf(rawOptionValue).strip();
-        if (context.optionKind(optionName) == ScriptContext.OptionKind.INTEGER) {
-            setIntegerOption(optionName, value);
-            return;
-        }
-        if (context.optionKind(optionName) == ScriptContext.OptionKind.CHOICE) {
-            setChoiceOption(optionName, value);
-            return;
-        }
-        if (!"on".equalsIgnoreCase(value) && !"off".equalsIgnoreCase(value)) {
-            reportError("Set option [" + optionName.toLowerCase(Locale.ROOT)
-                    + "] requires ON or OFF" + (value.isEmpty() ? "." : ", got [" + value + "]."));
-            return;
-        }
-        context.setOption(optionName, value);
-        applyPrintOptions(optionName);
-        if ("autocommit".equals(optionName.toLowerCase(Locale.ROOT))) {
-            try {
-                context.sqlExecutor().setAutoCommit("on".equalsIgnoreCase(value));
-            } catch (RuntimeException autoCommitFailed) {
-                reportError(messageOf(autoCommitFailed));
-            }
-        }
-    }
-
-    /**
-     * 把"怎么打印"的开关同步到输出层：{@code ECHO}（输入回显）、{@code FEEDBACK}（摘要与错误）、
-     * {@code TERMOUT}（结果集输出）、{@code HEADER}（表头）、{@code OUTFORMAT}（格式）、
-     * {@code LINEWIDTH}/{@code COLWIDTH}（换行与截断）、{@code DIFF_REPORT_HTML}（{@code _COMPARE} 的 HTML 报告）。
-     *
-     * <p>选项表是唯一事实来源（{@link ScriptContext}），输出层只拿到生效值——与
-     * {@code _SET AUTOCOMMIT} 落到执行层是同一个做法。</p>
-     */
-    private void applyPrintOptions(String optionName) {
-        switch (optionName.toLowerCase(Locale.ROOT)) {
-            case "echo" -> context.output().setEcho(context.echoOn());
-            case "feedback" -> context.output().setFeedback(context.feedbackOn());
-            case "termout" -> context.output().setTermOut(context.termOutOn());
-            case "header" -> context.output().setHeader(context.headerOn());
-            case "outformat" -> context.output()
-                    .setOutputFormat(RenderOptions.parseFormat(context.option("outformat")));
-            case "linewidth" -> context.output().setLineWidth(context.lineWidth());
-            case "colwidth" -> context.output().setColWidth(context.colWidth());
-            case "diff_report_html" -> context.dispatcher()
-                    .setDiffReportHtml(context.diffReportHtmlOn());
-            default -> {
-                // 其它选项与打印无关
-            }
-        }
-    }
-
-    /**
-     * {@code _SET <枚举选项> <取值>}：取值必须在白名单里，否则可读错误（不静默忽略）。
-     *
-     * <p>目前唯一的枚举选项是 {@code OUTFORMAT TABLE|VERTICAL|CSV}（结果格式）。</p>
-     */
-    private void setChoiceOption(String optionName, String value) {
-        String name = optionName.toLowerCase(Locale.ROOT);
-        List<String> choices = context.optionChoices(name);
-        String normalized = value.toLowerCase(Locale.ROOT);
-        if (choices.contains(normalized)) {
-            context.setOption(optionName, normalized);
-            applyPrintOptions(optionName);
-            return;
-        }
-        reportError("Set option [" + name + "] requires " + joinChoices(choices)
-                + (value.isEmpty() ? "." : ", got [" + value + "]."));
-    }
-
-    /** 把枚举取值排成 {@code A or B}（错误提示用）。 */
-    private static String joinChoices(List<String> choices) {
-        if (choices.size() <= 1) {
-            return String.join("", choices);
-        }
-        return String.join(" or ", choices.subList(0, choices.size() - 1))
-                + " or " + choices.get(choices.size() - 1);
-    }
-
-    /**
-     * {@code _SET TIMEOUT <非负整数>}：校验 → 记进选项表 → 立刻套到执行层。
-     *
-     * <p>为什么选项要同时落到执行层：这两个值是 JDBC 建 {@code Statement}／读结果集时用的限额，
-     * 只记在选项表里不生效；而执行层是唯一知道"怎么用它们"的地方
-     * （{@code JdbcSqlExecutor} 在 {@code read}/{@code applyStatementLimits} 里消费）。</p>
-     */
-    private void setIntegerOption(String optionName, String value) {
-        String name = optionName.toLowerCase(Locale.ROOT);
-        int number;
-        try {
-            number = Integer.parseInt(value);
-        } catch (NumberFormatException invalidNumber) {
-            reportError("Set option [" + name + "] requires a non-negative integer"
-                    + (value.isEmpty() ? "." : ", got [" + value + "]."));
-            return;
-        }
-        if (number < 0) {
-            reportError("Set option [" + name + "] requires a non-negative integer, got [" + value + "].");
-            return;
-        }
-        context.setOption(optionName, String.valueOf(number));
-        switch (name) {
-            case "timeout" -> context.sqlExecutor().setQueryTimeout(number);
-            case "linewidth", "colwidth" -> applyPrintOptions(optionName);
-            default -> reportError("Unknown set option [" + optionName + "].");
-        }
-    }
-
-    private void printSetTable() {
-        context.output().printStatus("Current set options:");
-        List<List<Object>> rows = new ArrayList<>();
-        for (String option : context.optionOrder()) {
-            rows.add(List.of(option, String.valueOf(context.option(option)), context.optionDefault(option)));
-        }
-        context.output().printTable(List.of("Option", "Current value", "Default value"), null, rows);
-    }
-
-    // ---------------------------------------------------------------------- SPOOL
-
-    /**
-     * {@code _SPOOL <file>} 开始 tee；{@code _SPOOL OFF} 停止 tee。
-     *
-     * <p><b>没有"无参"形态</b>：{@code _SPOOL} 必须带文件名或 {@code OFF}，光写 {@code _SPOOL}
-     * 会给一条可读错误（以前它被当成"停止"，那是多余的第二种写法，已经取消）。</p>
-     *
-     * <p><b>{@code _SPOOL OFF} 的语义</b>：{@code OFF} 是词法层的关键字（{@code SPOOL_OFF}），
-     * 因此 IR 里 {@code file} 就是脚本里写的 {@code off}/{@code OFF}；这里按大小写无关把它当"停止"。
-     * 代价是<b>没法把 {@code off} 当作名字</b>——要真的输出到名为 {@code off} 的文件，
-     * 写路径即可（{@code _spool ./off} 或绝对路径），那时词法把它当普通路径。</p>
-     */
-    private void runSpool(Map<String, Object> ir) {
-        Object rawFile = ir.get("file");
-        String file = rawFile == null ? "" : String.valueOf(rawFile).strip();
-        if (file.isEmpty()) {
-            // 无参形态已取消：停止 spool 只有 _SPOOL OFF（见方法注释）
-            reportError("Spool needs a file name (use _SPOOL OFF to stop spooling).");
-            return;
-        }
-        if (STOP_SPOOL_WORD.equalsIgnoreCase(file)) {
-            if (context.output().isSpooling()) {
-                // 先打状态再关文件：这样 spool 文件里两种标记（started/stopped）都在
-                context.output().printStatus("Spool stopped.");
-                context.output().stopSpool();
-            } else {
-                context.output().printStatus("Spool is not active.");
-            }
-            return;
-        }
-        Path target = resolvePath(file);
-        try {
-            context.output().startSpool(target);
-            context.output().printStatus("Spool started [" + target + "].");
-        } catch (IOException spoolFailed) {
-            reportError("Cannot open spool file [" + target + "]: " + spoolFailed.getMessage());
-        }
-    }
-
-    // ----------------------------------------------------------------------- ECHO
-
-    private void runEcho(Map<String, Object> ir) {
-        // `_ECHO <题头>` + 若干行正文 + `echo off`：**正文（block）**就是数据行；
-        // `_ECHO` 行上的文字（IR 里的 param）只当标题用，不参与输出
-        String block = ir.get("block") == null ? "" : String.valueOf(ir.get("block"));
-        if (block.isEmpty()) {
-            return;
-        }
-        for (String line : block.split("\n", -1)) {
-            context.output().printData(line);
-        }
-    }
-
-    // ---------------------------------------------------------------------- START
-
-    private void runStart(Map<String, Object> ir) {
-        Object rawScript = ir.get("script");
-        if (rawScript == null || String.valueOf(rawScript).isBlank()) {
-            reportError("Missing script name for _START.");
-            return;
-        }
-        String script = String.valueOf(rawScript);
-        if (context.depth() >= MAX_SCRIPT_DEPTH) {
-            reportError("_START nesting is too deep (limit " + MAX_SCRIPT_DEPTH + "): [" + script + "]");
-            return;
-        }
-        Path file = resolveScriptFile(script);
-        if (file == null) {
-            reportError("Script file [" + script + "] does not exist.");
-            return;
-        }
-        List<String> childArgv = new ArrayList<>();
-        if (ir.get("argv") instanceof List<?> argv) {
-            for (Object argument : argv) {
-                childArgv.add(String.valueOf(argument));
-            }
-        }
-        int childExitCode = runFile(file, childArgv);
-        // 文档承诺 RUN.EXITCODE 是"子脚本的退出码"：跑完就记下来，供随后的 _ASSERT 使用
-        context.setLastSubScriptExitCode(childExitCode);
-    }
-
-    /** 子脚本定位：先按工作目录，再按当前脚本所在目录（子脚本常与父脚本放一起）。 */
-    private Path resolveScriptFile(String script) {
-        Path candidate = resolvePath(script);
-        if (Files.isRegularFile(candidate)) {
-            return candidate;
-        }
-        Path current = context.currentScriptFile();
-        if (current != null && current.getParent() != null) {
-            Path beside = current.getParent().resolve(script).normalize();
-            if (Files.isRegularFile(beside)) {
-                return beside;
-            }
-        }
-        return null;
-    }
-
-    // ------------------------------------------------------------------- WHENEVER
-
-    private void runWhenever(Map<String, Object> ir) {
-        String condition = ir.get("condition") == null ? "error" : String.valueOf(ir.get("condition"));
-        String action = ir.get("action") == null ? "continue" : String.valueOf(ir.get("action"));
-        int exitCode = ir.get("exitCode") instanceof Integer value ? value : 0;
-        context.setWhenever(new ScriptContext.Whenever(condition, action, exitCode));
-    }
-
-    // ---------------------------------------------------------------------- SLEEP
-
-    private void runSleep(Map<String, Object> ir) {
-        String text = ir.get("sleepTime") == null ? "" : String.valueOf(ir.get("sleepTime")).strip();
-        double seconds;
-        try {
-            seconds = Double.parseDouble(text);
-        } catch (NumberFormatException invalidSleep) {
-            reportError("Invalid sleep time [" + text + "].");
-            return;
-        }
-        if (seconds < 0) {
-            reportError("Invalid sleep time [" + text + "].");
-            return;
-        }
-        try {
-            sleepInterruptibly(seconds);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            reportError("Sleep interrupted.");
-            return;
-        }
-        // 停止请求（优雅 shutdown 不中断线程，只置位）：不必睡满，立刻交给上层收尾
-        checkStopRequested();
-    }
-
-    /**
-     * 可中断、且能看见停止请求的等待。
-     *
-     * <p>分段睡（{@link #STOP_POLL_MILLIS}）有两个好处：{@code shutdown} 的优雅期不必等睡眠结束，
-     * 而且 {@code Thread.sleep} 本来就是可中断的，{@code abort} 的 {@code interrupt()} 一样能立刻唤醒它。
-     * 总时长仍然逼近请求值（每段按剩余时间睡，不为轮询额外加班）。</p>
-     */
-    private void sleepInterruptibly(double seconds) throws InterruptedException {
-        long deadline = System.nanoTime() + (long) (seconds * 1_000_000_000d);
-        while (true) {
-            long remainingNanos = deadline - System.nanoTime();
-            if (remainingNanos <= 0 || stopSignal.stopRequested()) {
-                return;
-            }
-            long sliceMillis = Math.min(remainingNanos / 1_000_000L + 1L, STOP_POLL_MILLIS);
-            Thread.sleep(sliceMillis);
-        }
-    }
-
-    // ----------------------------------------------------------------------- HOST
-
-    private void runHost(Map<String, Object> ir) {
-        String script = ir.get("script") == null ? "" : String.valueOf(ir.get("script"));
-        if (script.isBlank()) {
-            reportError("Missing command for _HOST.");
-            return;
-        }
-        // 多行 `_HOST` 的 IR 里已经是 " & " 分隔（见 SqlIrVisitor.visitHost），按它拆开顺序执行
-        for (String command : script.split(" & ")) {
-            String single = command.strip();
-            if (single.isEmpty()) {
-                continue;
-            }
-            Integer exitCode = runHostCommand(single);
-            if (exitCode == null) {
-                return;
-            }
-            if (exitCode != 0) {
-                reportError("Command [" + single + "] finished with exit code [" + exitCode + "].");
-            }
-            if (context.exitRequested()) {
-                return;
-            }
-        }
-    }
-
-    /**
-     * 跑一条本地命令：stdout 逐行当数据、stderr 逐行当错误输出（两者**不交织**，与 {@code _SSH EXECUTE}
-     * 的已知差异同源）；退出码非 0 由调用方计一次错误。
-     *
-     * <p><b>可中断</b>：两侧输出都由 daemon 抽水线程读走（管道写满会把子进程和我们一起卡死），
-     * 主流程只阻塞在**可中断**的 {@code waitFor}/{@code get} 上；停止请求一到（或线程被
-     * {@code interrupt()}）就销毁本地子进程并如实报告，绝不留孤儿进程。</p>
-     *
-     * @return 退出码；启动/等待失败或中途被停掉返回 null（错误已报）
-     */
-    private Integer runHostCommand(String command) {
-        List<String> argv = OSUtil.isWindows()
-                ? List.of("cmd.exe", "/c", command)
-                : List.of("/bin/sh", "-c", command);
-        ProcessBuilder builder = new ProcessBuilder(argv);
-        builder.directory(context.workingDirectory().toFile());
-        builder.redirectErrorStream(false);
-        Process process = null;
-        try {
-            process = builder.start();
-            CompletableFuture<List<String>> stdoutLines = pump(process.getInputStream(), "dbcli-host-stdout");
-            CompletableFuture<List<String>> stderrLines = pump(process.getErrorStream(), "dbcli-host-stderr");
-            while (!process.waitFor(STOP_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
-                if (stopSignal.stopRequested()) {
-                    destroyProcess(process);
-                    reportError("Host command stopped [" + command + "].");
-                    return null;
-                }
-            }
-            int exitCode = process.exitValue();
-            for (String line : stdoutLines.get(30, TimeUnit.SECONDS)) {
-                context.output().printData(line);
-            }
-            for (String line : stderrLines.get(30, TimeUnit.SECONDS)) {
-                context.output().printError(line);
-            }
-            return exitCode;
-        } catch (IOException startFailed) {
-            reportError("Cannot run host command [" + command + "]: " + startFailed.getMessage());
-            return null;
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            destroyProcess(process);
-            reportError("Host command interrupted [" + command + "].");
-            return null;
-        } catch (Exception pumpFailed) {
-            destroyProcess(process);
-            reportError("Host command failed [" + command + "]: " + messageOf(pumpFailed));
-            return null;
-        }
-    }
-
-    /** 起一条 daemon 抽水线程读走一路输出（线程名固定，便于线程卫生排查）。 */
-    private static CompletableFuture<List<String>> pump(InputStream stream, String threadName) {
-        CompletableFuture<List<String>> lines = new CompletableFuture<>();
-        Thread pump = new Thread(() -> lines.complete(readLines(stream)), threadName);
-        pump.setDaemon(true);
-        pump.start();
-        return lines;
-    }
-
-    /**
-     * 销毁本地子进程**及其整棵进程树**（先优雅，再强杀），失败不报错：调用方已经在收尾，
-     * 报错只会盖住真正的原因。
-     *
-     * <p>实现在 {@link ProcessTree}（与 {@code mode=process} 的作业进程共用同一份逻辑）：
-     * {@code Process.destroy()} 只杀直接子进程，Windows 上 {@code _HOST} 的 {@code cmd.exe} 被杀之后
-     * 命令真正的进程会变成**孤儿继续运行**，并攥住"以脚本工作目录为句柄"的目录（见 §5 第 18 条）。</p>
-     */
-    private static void destroyProcess(Process process) {
-        ProcessTree.destroy(process, STOP_POLL_MILLIS);
-    }
-
-    /**
-     * 读子进程的一路输出。
-     *
-     * <p>解码用 **JVM 默认字符集**：本地命令按平台编码输出（中文 Windows 的 {@code cmd.exe} 是 GBK），
-     * 硬按 UTF-8 解会把中文命令输出变成乱码；这与"脚本/期望文件只支持 UTF-8"不冲突，
-     * 后者管的是我们读写的文件。</p>
-     */
-    private static List<String> readLines(InputStream stream) {
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(stream, Charset.defaultCharset()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                lines.add(line);
-            }
-        } catch (IOException readFailed) {
-            // 进程输出读不完时保留已读到的行（异常不冒出去）
-        }
-        return lines;
-    }
-
-    // ------------------------------------------------------------------------ HELP
-
-    private void runHelp(Map<String, Object> ir) {
-        String topic = ir.get("topic") == null ? "" : String.valueOf(ir.get("topic")).strip();
-        if (topic.isEmpty()) {
-            for (String line : HELP_OVERVIEW) {
-                context.output().printData(line);
-            }
-            return;
-        }
-        List<String> detail = HELP_TOPICS.get(topic.toUpperCase(Locale.ROOT));
-        if (detail == null) {
-            reportError("Unknown help topic [" + topic + "].");
-            return;
-        }
-        for (String line : detail) {
-            context.output().printData(line);
-        }
-    }
-
-    // ------------------------------------------------------------------ EXIT / QUIT
-
-    private void runExit(Map<String, Object> ir) {
-        int exitValue = ir.get("exitValue") instanceof Integer value ? value : 0;
-        context.requestExit(exitValue);
-    }
-
     // ------------------------------------------------------------------ 错误与工具
 
     /**
@@ -1052,7 +621,8 @@ public final class ScriptRunner {
      *
      * <p>父脚本与控制台的信号是 {@link StopSignal#NEVER}，因此这条判断对它们恒为假——执行路径不变。</p>
      */
-    private void checkStopRequested() {
+    @Override
+    public void checkStopRequested() {
         if (stopSignal.stopRequested()) {
             throw new ScriptStoppedException();
         }
@@ -1064,20 +634,40 @@ public final class ScriptRunner {
      * <p>文案**就是消息本身**，不加位置前缀：日志/ref 是给人 review、也常常要手工改的产物，
      * 行号会让它一改脚本就得跟着调整；要定位就看消息本身与它前后输出的数据。</p>
      */
-    private void reportError(String message) {
-        String text = message == null || message.isBlank() ? "ERROR: unknown failure." : message;
-        context.output().printError(text);
+    @Override
+    public void reportError(String message) {
+        countError(message, false);
+    }
+
+    /**
+     * 一条"既是状态行又是失败"的消息：打印一次（见 {@link ScriptOutput#printFailure}）+ 计一次错误。
+     *
+     * <p>为什么不直接 {@code printStatus + reportError}：dbcli 的错误通道就是 stdout，
+     * 那样会把同一句话打印两遍（{@code Assert fail.}、{@code Compare failed.}、
+     * {@code Job [x] finished with exit code n.}、{@code ... wait timed out.}）。</p>
+     */
+    @Override
+    public void countFailure(String message) {
+        context.output().printFailure(message == null || message.isBlank()
+                ? "ERROR: unknown failure." : message);
+        countError(message, true);
+    }
+
+    /**
+     * 计一次错误并执行 {@code _WHENEVER} 判定。
+     *
+     * @param alreadyPrinted 消息是否已经打印过（{@code true} 时不再走 {@link ScriptOutput#printError}）
+     */
+    private void countError(String message, boolean alreadyPrinted) {
+        if (!alreadyPrinted) {
+            String text = message == null || message.isBlank() ? "ERROR: unknown failure." : message;
+            context.output().printError(text);
+        }
         context.countError();
         ScriptContext.Whenever whenever = context.whenever();
         if ("exit".equalsIgnoreCase(whenever.action())) {
             context.requestExit(whenever.exitCode());
         }
-    }
-
-    /** 相对路径基准是**注入的工作目录**（不是进程当前目录）。 */
-    private Path resolvePath(String name) {
-        Path path = Path.of(name);
-        return path.isAbsolute() ? path.normalize() : context.workingDirectory().resolve(path).normalize();
     }
 
     private static String firstWord(String text) {
@@ -1117,146 +707,5 @@ public final class ScriptRunner {
     private static String messageOf(Throwable failure) {
         String message = failure.getMessage();
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
-    }
-
-    // ------------------------------------------------------------------- _HELP 文本
-
-    private static final List<String> HELP_OVERVIEW = List.of(
-            "Available commands:",
-            "  <SQL statement>              SELECT/INSERT/UPDATE/DELETE/CREATE/DROP/REPLACE/DECLARE/BEGIN/",
-            "                               PROCEDURE/COMMIT/ROLLBACK; end with ';' (or a line with '/' for blocks)",
-            "                               several statements may share one line: 'select 1; select 2;'",
-            "  _ASSERT <l> <op> <r> [, n]   evaluate an assertion against the last SQL result",
-            "  _COMPARE <work> <ref>        compare two files (see _HELP COMPARE)",
-            "  _CONNECT <host>:<port>/<service>[?k=v]   open a connection (no defaults, no user/password)",
-            "  _DISCONNECT                  close the current connection",
-            "  _ECHO ... echo off           echo the following lines as data",
-            "  _EXIT [n] | _QUIT [n]        stop the script with exit code n",
-            "  _HELP [topic]                this list, or details for one command",
-            "  _HOST <command>              run a local command; its stdout/stderr lines are printed",
-            "  _JOB ...                     concurrent jobs (see _HELP JOB)",
-            "  _SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
-            "  _SET @name <value>           set a script variable",
-            "  _SET ECHO ON|OFF             echo each statement/command as it runs (default ON)",
-            "  _SET FEEDBACK ON|OFF         print status lines and errors, e.g. 'N rows selected.' (default ON)",
-            "  _SET TERMOUT ON|OFF          print result output, also to the log file (default ON)",
-            "  _SET TIMING ON|OFF           print '<m> minutes <s> seconds <ms> ms elapsed.' after each",
-            "                             statement (default OFF; stdout)",
-            "  _SET TIME ON|OFF             print 'Current time: yyyy-MM-dd HH:mm:ss.SSS' after each",
-            "                             statement (default OFF; stdout)",
-            "  _SET OUTFORMAT table|vertical|csv   result format (default table)",
-            "  _SET HEADER ON|OFF           print the header row (default ON)",
-            "  _SET LINEWIDTH <n>           max display columns per line, longer lines wrap (default 200)",
-            "  _SET COLWIDTH <n>            max display columns per cell, longer cells end with ...",
-            "                             (default 40; LINEWIDTH/COLWIDTH do not apply to csv)",
-            "  _SET DIFF_REPORT_HTML ON|OFF also write <work>.html for a differing _COMPARE",
-            "                             (default OFF; the .dif file is always written)",
-            "  _SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
-            "  _SET TIMEOUT <n>             per-statement server timeout in seconds (0 = none)",
-            "  _SLEEP <seconds>             sleep",
-            "  _SPOOL <file>                start a tee to <file>; _SPOOL OFF stops it (no bare form)",
-            "  _SSH ...                     remote SSH/SFTP (see _HELP SSH)",
-            "  _START <script> [args...]    run a child script; args are ${ARGV1}, ${ARGV2}…",
-            "  _WHENEVER ERROR CONTINUE|EXIT <n>",
-            "Variables: ${name}; sources = _SET @name, --var, ${ARGVn}, environment;",
-            "  an undefined name falls back to the same-named environment variable, else it is",
-            "  left as written (no error, no empty string).");
-
-    private static final Map<String, List<String>> HELP_TOPICS = buildHelpTopics();
-
-    private static Map<String, List<String>> buildHelpTopics() {
-        Map<String, List<String>> topics = new LinkedHashMap<>();
-        topics.put("ASSERT", List.of(
-                "_ASSERT <selector|literal> <comparator> <literal> [, <label>]",
-                "  selectors: RESULT.ERRORCODE / RESULT.ROWCOUNT / RESULT.STATUS / RESULT.ROWS.COUNT",
-                "             RESULT.HEADERS[i] / RESULT.COLUMNS[i] / RESULT.ROWS[r][c] (0-based)",
-                "             VAR.<name> / ENV.<name> / RUN.EXITCODE",
-                "  comparators: = == <> != > >= < <= CONTAINS NOTCONTAINS MATCHES EXISTS",
-                "  [, <label>] is a name for this assert: it only shows up in the status line",
-                "             (Assert [<label>] successful. / fail.), it is not a variable or alias.",
-                "  a failing assert counts as an error (so _WHENEVER ERROR applies)."));
-        topics.put("COMPARE", List.of(
-                "_COMPARE <workFile> <refFile> [MASK|CASE|IGBLANK|TRIM ...]",
-                "_COMPARE SET|RESET|SKIPLINE|NOSKIPLINE|MASKLINE|NOMASKLINE ...",
-                "  a difference is reported as 'Compare failed.' and makes the script exit code 1."));
-        topics.put("CONNECT", List.of(
-                "_CONNECT <host>:<port>/<service>[?k=v&k2=v2]",
-                "  every part is required: there are no default ports or default services, and the",
-                "  client does not accept a user name or a password; only connect parameters (k=v)",
-                "  are passed through.",
-                "  other forms are reported as 'Invalid connection string [...]'."));
-        topics.put("ECHO", List.of(
-                "_ECHO <title>",
-                "  <lines to echo>",
-                "  echo off",
-                "  the lines between _ECHO and 'echo off' are printed as data (variables are resolved)."));
-        topics.put("HOST", List.of(
-                "_HOST <command>",
-                "  runs the command through cmd.exe /c (Windows) or /bin/sh -c (elsewhere);",
-                "  stdout lines become data, stderr lines become errors (both on stdout); a non-zero exit code is an error."));
-        topics.put("JOB", List.of(
-                "_JOB JOBMANAGER ON|OFF",
-                "  start/stop accepting new jobs (jobs that are already running are not touched);",
-                "_JOB CREATE <name> script=<file> [k=v...] [mode=thread|process] [timeout=s]",
-                "  define a job: a script plus the variables its script can read (${k});",
-                "  mode=thread (default) runs it as a thread here, mode=process as its own dbcli process;",
-                "  logon/profile/logfile/reference are run options, not variables;",
-                "_JOB SET <name> k=v...       redefine a job that is not running",
-                "_JOB START <name>            start it (it runs concurrently with this script)",
-                "_JOB WAIT <name> [timeout=s]",
-                "  wait for a job, or for a timer point (JOB:/TIMER: prefix);",
-                "  a FAILED/TIMEOUT job or a wait timeout counts as an error;",
-                "  a failed job that is never waited for still fails the script;",
-                "_JOB SHOW <name>             state / thread / elapsed / exitCode",
-                "_JOB ABORT <name>            stop it now",
-                "_JOB SHUTDOWN <name>         stop it gracefully (waits briefly, then forces)",
-                "_JOB TIMER <point>           release a timer point: one barrier shared by every job",
-                "  every job writes its own <name>.out / <name>.err; a parent script and jobs at",
-                "  any depth can wait for each other at timer points:",
-                "  _JOB WAIT TIMER:<point> in the job, _JOB TIMER <point> in the parent."));
-        topics.put("SESSION", List.of(
-                "_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>",
-                "  names are references to sessions: SAVE attaches a name, RESTORE switches to it,",
-                "  SAVEURL stores only the URL (RESTORE reconnects), SHOW lists them."));
-        topics.put("SET", List.of(
-                "_SET                         print the option table",
-                "_SET @name <value>           set a script variable (${name})",
-                "_SET ECHO ON|OFF             write the executed statements to the log file (default ON;",
-                "                             scripts and console alike)",
-                "_SET FEEDBACK ON|OFF         print summaries and errors, e.g. 'N rows selected.'",
-                "                             (default ON; the exit code still reflects them)",
-                "_SET TERMOUT ON|OFF          display result sets (default ON; OFF drops them everywhere,",
-                "                             the log file and _SPOOL included)",
-                "_SET TIMING ON|OFF           per-statement elapsed time (stdout)",
-                "                             ('3 minutes 25 seconds 222 ms elapsed.'; default OFF)",
-                "_SET TIME ON|OFF             current system time after each statement (stdout)",
-                "                             ('Current time: 2022-01-01 03:33:33.000'; default OFF)",
-                "_SET OUTFORMAT table|vertical|csv   result format (default table)",
-                "_SET HEADER ON|OFF           print the header row (default ON)",
-                "_SET LINEWIDTH <n>           max display columns per line; longer lines wrap",
-                "                             (default 200; does not apply to csv)",
-                "_SET COLWIDTH <n>            max display columns per cell; longer cells end with '...'",
-                "                             (default 40; does not apply to csv)",
-                "_SET DIFF_REPORT_HTML ON|OFF also write <work>.html for a differing _COMPARE",
-                "                             (default OFF; the .dif file is always written)",
-                "_SET AUTOCOMMIT ON|OFF       switch JDBC autocommit",
-
-
-                "_SET TIMEOUT <n>             per-statement server timeout in seconds (0 = none)"));
-        topics.put("SPOOL", List.of(
-                "_SPOOL <file>                tee data and status lines to <file>",
-                "_SPOOL OFF                   stop the tee ('off' means stop, not a file; there is",
-                "                             no bare _SPOOL form - it is an error)",
-                "  to tee into a file whose name is really off, write a path: _SPOOL ./off"));
-        topics.put("START", List.of(
-                "_START <script> [args...]",
-                "  runs the child script (relative to the working directory, then to the current script);",
-                "  args are visible as ${ARGV1}, ${ARGV2}…; nesting is limited to "
-                        + MAX_SCRIPT_DEPTH + " levels."));
-        topics.put("WHENEVER", List.of(
-                "_WHENEVER ERROR CONTINUE     keep going after an error (default)",
-                "_WHENEVER ERROR EXIT <n>     stop right away with exit code <n>",
-                "  without an explicit exit, a script that had errors exits with 1."));
-        return Map.copyOf(topics);
     }
 }

@@ -72,6 +72,17 @@ public interface SqlExecutor extends AutoCloseable {
      */
     ResultModel execute(String statement);
 
+    /**
+     * 执行一条语句并返回它产生的**全部结果**（多个结果集按顺序）。
+     *
+     * <p>默认实现就是单结果：既有执行器（测试夹具、嵌入实现）不必改。
+     * JDBC 实现覆盖它来处理 {@code CALL}/{@code DO} 这类多结果语句——
+     * 以前只读第一个结果，后面的被静默丢弃。</p>
+     */
+    default List<ResultModel> executeAll(String statement) {
+        return List.of(execute(statement));
+    }
+
     /** 最近一次 {@link #execute(String)} 的错误原文（成功时为 null）。 */
     String lastError();
 

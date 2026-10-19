@@ -4,6 +4,7 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.misc.Interval;
+import org.slackerdb.dbcli.common.UserNumber;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import org.slackerdb.dbcli.antlr.SQLLexer;
 import org.slackerdb.dbcli.antlr.SQLParser;
@@ -64,15 +65,15 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
     private String errorMsg = null;
 
     /**
-     * SFTP 数值参数（权限位 / uid / gid / 大小）解析失败时的可读消息。
+     * 数值参数（SFTP 权限位 / uid / gid / 大小、SSH 端口、_EXIT/_WHENEVER 的退出码）解析失败时的可读消息。
      *
-     * <p>这些位置在语法上是通用的 {@code SSH_EXPRESSION}（见 .g4 的说明），"是不是合法整数"
+     * <p>这些位置在语法上是通用的 {@code SSH_EXPRESSION}/{@code INT}（见 .g4 的说明），"是不是合法整数"
      * 只能在访问器里判定。判定失败时**不能**把异常扔出去：脚本里写错一个数字就会让进程
      * 吐出 Java 栈并以 255 退出（退出码 255 的语义是"实现缺陷"，不该由脚本笔误触发），
-     * 因此这里改走访问器既有的错误通道（{@code errorCode}/{@code errorMsg}，SSH 组用 1），
-     * 由引擎按普通脚本错误处理（stderr 一行 + 错误计数 + {@code _WHENEVER} 语义）。</p>
+     * 因此这里走访问器既有的错误通道（{@code errorCode}/{@code errorMsg}），
+     * 由引擎按普通脚本错误处理（一行可读错误 + 错误计数 + {@code _WHENEVER} 语义）。</p>
      */
-    private String sshParameterError = null;
+    private String argumentError = null;
 
     public SqlIrVisitor(TokenStream tokens, String defaultNameSpace) {
         this.tokens = tokens;
@@ -160,14 +161,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         return builder.toString();
     }
 
-    /** 取区间内**全部通道**的 token 文本（含空白/换行/注释，因此能还原原文）。 */
-    private String getSource(Interval interval) {
-        StringBuilder builder = new StringBuilder();
-        for (int index = interval.a; index <= interval.b; index++) {
-            builder.append(this.tokens.get(index).getText());
-        }
-        return builder.toString();
-    }
 
     /**
      * SQL 语句文本 = 起始关键字原文 + 该语句区间内 {@code SQLSTATEMENT_CHANNEL} 通道的全文
@@ -212,7 +205,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
      *
      * <p>语法上这些位置是通用的 {@code SSH_EXPRESSION}（词法里它排在 {@code SSH_INT} 之前，
      * 所以 "750"、"0" 这类纯数字也是一个表达式），因此"是不是合法整数"只能在访问器里判定。
-     * 非法值给一条可读错误（走 {@link #sshParameterError} 这条错误通道，不抛异常），
+     * 非法值给一条可读错误（走 {@link #argumentError} 这条错误通道，不抛异常），
      * 调用方据此把 {@code errorCode} 置 1。</p>
      *
      * @param expression 数值参数节点
@@ -221,18 +214,52 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
      * @return 解析出的整数；文本不是该进制下的合法整数时返回 null（并记下可读消息）
      */
     private Integer sftpNumber(TerminalNode expression, String label, int radix) {
-        String text = expression.getText();
         try {
-            return Integer.parseInt(text, radix);
-        } catch (NumberFormatException invalidNumber) {
+            UserNumber.Rule rule = radix == 8
+                    ? UserNumber.Rule.FILE_MODE : UserNumber.Rule.NON_NEGATIVE_INTEGER;
+            return UserNumber.integer("SFTP " + label, expression.getText(), rule, radix);
+        } catch (UserNumber.InvalidNumberException invalidNumber) {
             // 只记消息、不抛异常：脚本笔误是"脚本级错误"，不是"实现缺陷"。
             // 多个参数都非法时保留**第一个**（从左往右读，先报最左边的那个笔误）
-            if (this.sshParameterError == null) {
-                this.sshParameterError =
-                        "Invalid SFTP " + label + " [" + text + "]: expected an integer.";
-            }
+            noteArgumentError(invalidNumber.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 通用整数参数：解析失败时记一条可读错误并返回 null（调用方据此把这条语句判成脚本错误）。
+     *
+     * <p>解析与文案都走 {@link UserNumber}：与 {@code _SET}/{@code _JOB}/{@code _SLEEP} 同一套规则词汇，
+     * 因此 {@code _exit 99999999999} 与 {@code _ssh … port abc} 的错误句式完全一致。</p>
+     *
+     * @param node  语法文本节点
+     * @param label 错误文案里的参数名（例如 {@code SSH port}）
+     * @param rule  规则（整数/端口…），同时决定文案与范围校验
+     */
+    private Integer intArgument(TerminalNode node, String label, UserNumber.Rule rule) {
+        if (node == null) {
+            noteArgumentError("Invalid " + label + " []: expected " + rule.description() + ".");
+            return null;
+        }
+        try {
+            return UserNumber.integer(label, node.getText(), rule, 10);
+        } catch (UserNumber.InvalidNumberException invalidNumber) {
+            noteArgumentError(invalidNumber.getMessage());
+            return null;
+        }
+    }
+
+    /** 记下**第一条**数值参数错误（保留最左边的笔误，后来的不覆盖）。 */
+    private void noteArgumentError(String message) {
+        if (this.argumentError == null) {
+            this.argumentError = message;
+        }
+    }
+
+    /** 把"数值参数不合法"的结论写回结果（语句本身是完整的，只把 errorCode 置 1）。 */
+    private SubResult withArgumentError(SubResult result, Map<String, Object> parsedObject) {
+        return this.argumentError == null ? result
+                : new SubResult(parsedObject, 1, this.argumentError);
     }
 
     /**
@@ -241,6 +268,7 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
      * 由分派器按 8 进制还原成 int。
      */
     private String sftpMode(TerminalNode expression, String label) {
+        // 权限位是八进制且必须落在 0..07777（负数/超范围都不是权限）
         sftpNumber(expression, label, 8);
         return expression.getText();
     }
@@ -274,8 +302,29 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
      */
     @Override
     public Object visitProg(SQLParser.ProgContext ctx) {
+        // 每次 analyze() 都是一次全新的结论：把上一次（或"还没走到任何子节点就失败"时）留下的
+        // 粘性状态清掉。访问器是"单槽字段"设计，粘性状态会让一次失败污染下一次分析。
+        this.isFinished = true;
+        this.parsedObject = null;
+        this.errorCode = 0;
+        this.errorMsg = null;
+        this.argumentError = null;
         visitChildren(ctx);
         return null;
+    }
+
+    /**
+     * 这次分析的**不可变**结论（{@link SqlAnalyzer} 只从它读取，不再逐个 getter 取）。
+     *
+     * <p>字段仍是"单槽"（一次访问对应一次分析），但对外只暴露这一份快照：
+     * 调用方拿到之后不会被后续 visit 覆盖。</p>
+     */
+    public record IrResult(boolean isFinished, Map<String, Object> parsedObject, int errorCode, String errorMsg) {
+    }
+
+    /** 当前分析的快照（在 {@code visit} 返回之后调用）。 */
+    public IrResult result() {
+        return new IrResult(isFinished, parsedObject, errorCode, errorMsg);
     }
 
     @Override
@@ -294,24 +343,21 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
     public Object visitExit(SQLParser.ExitContext ctx) {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "EXIT");
-        if (ctx.INT() != null) {
-            parsedObject.put("exitValue", Integer.parseInt(ctx.INT().getText()));
-        } else {
-            parsedObject.put("exitValue", 0);
-        }
-        return apply(tail(ctx, parsedObject));
+        // 退出码超出 int（例如 `_exit 99999999999`）走可读错误通道，而不是抛 NumberFormatException
+        Integer exitValue = ctx.INT() == null ? Integer.valueOf(0)
+                : intArgument(ctx.INT(), "exit code", UserNumber.Rule.INTEGER);
+        parsedObject.put("exitValue", exitValue == null ? 0 : exitValue);
+        return apply(withArgumentError(tail(ctx, parsedObject), parsedObject));
     }
 
     @Override
     public Object visitQuit(SQLParser.QuitContext ctx) {
         Map<String, Object> parsedObject = object();
         parsedObject.put("name", "QUIT");
-        if (ctx.INT() != null) {
-            parsedObject.put("exitValue", Integer.parseInt(ctx.INT().getText()));
-        } else {
-            parsedObject.put("exitValue", 0);
-        }
-        return apply(tail(ctx, parsedObject));
+        Integer exitValue = ctx.INT() == null ? Integer.valueOf(0)
+                : intArgument(ctx.INT(), "exit code", UserNumber.Rule.INTEGER);
+        parsedObject.put("exitValue", exitValue == null ? 0 : exitValue);
+        return apply(withArgumentError(tail(ctx, parsedObject), parsedObject));
     }
 
     @Override
@@ -616,11 +662,20 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         parsedObject.put("name", "HOST");
 
         if (ctx.HOST_EXPRESSION() != null) {
+            // 多行 `_HOST """ … """` 是"多条命令"：IR 里用 " & " 连接（既有契约，测试冻着它）。
+            // 拆分因此要由引擎**按引号感知**地做（见 ScriptRunner.runHost）。
             String script = ctx.HOST_EXPRESSION().getText().strip();
-            script = stripChars(script, '"');
-            script = stripChars(script, '\'');
-            script = stripChars(script, '\n');
-            script = script.replace("\n", " & ");
+            if (script.startsWith("\"\"\"")) {
+                // 多行块写法：剥掉两端**全部**引号（""" 是块标记，不是命令的一部分）
+                script = stripChars(script, '"');
+                script = stripChars(script, '\'');
+                script = stripChars(script, '\n');
+                script = script.replace("\n", " & ");
+            } else {
+                // 单行写法：只剥**成对**的最外层引号。以前无条件 stripChars 会把
+                // `echo "a & b"` 的收尾引号也吃掉（命令变成 `echo "a & b`）。
+                script = trimMatchingQuote(script);
+            }
             parsedObject.put("script", script);
         }
         return apply(tail(ctx, parsedObject));
@@ -643,11 +698,12 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
             parsedObject.put("condition", "error");
         }
         if (ctx.WHENEVER_EXITCODE() != null) {
-            parsedObject.put("exitCode", Integer.parseInt(ctx.WHENEVER_EXITCODE().getText()));
+            Integer exitCode = intArgument(ctx.WHENEVER_EXITCODE(), "whenever exit code", UserNumber.Rule.INTEGER);
+            parsedObject.put("exitCode", exitCode == null ? 0 : exitCode);
         } else {
             parsedObject.put("exitCode", 0);
         }
-        return apply(tail(ctx, parsedObject));
+        return apply(withArgumentError(tail(ctx, parsedObject), parsedObject));
     }
 
     // --------------------------------------------------------------------- SPOOL
@@ -1085,8 +1141,14 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
             // 端口取"口令/私钥之后的那一个表达式"：纯数字时它就是一个 SSH_EXPRESSION（见 .g4 里的说明），
             // 非数字（例如 PORT abc）在这里收敛成"访问器异常"，由引擎按错误语句处理。
             if (ctx.SSH_PORT() != null) {
-                parsedObject.put("port", Integer.parseInt(ctx.SSH_EXPRESSION(
-                        ctx.SSH_PASSWORD() != null || ctx.SSH_KEYFILE() != null ? 3 : 2).getText()));
+                // 端口不是合法整数时（`PORT abc`）走可读错误通道，而不是抛出 NumberFormatException
+                // ——那是脚本笔误，不该表现为"实现缺陷"（进程 255 + Java 栈）。
+                Integer port = intArgument(ctx.SSH_EXPRESSION(
+                        ctx.SSH_PASSWORD() != null || ctx.SSH_KEYFILE() != null ? 3 : 2),
+                        "SSH port", UserNumber.Rule.PORT);
+                if (port != null) {
+                    parsedObject.put("port", port);
+                }
             }
         } else if (ctx.SFTP_CHMOD() != null) {
             parsedObject.put("action", "sftp_chmod");
@@ -1146,12 +1208,12 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (ctx.exception != null) {
             this.isFinished = false;
         }
-        if (this.sshParameterError != null) {
-            // SFTP 数值参数非法：走访问器既有的错误通道给可读错误（见 sshParameterError 的注释）。
+        if (this.argumentError != null) {
+            // 数值参数非法：走访问器既有的错误通道给可读错误（见 argumentError 的注释）。
             // 注意**不动 isFinished**：语句本身是完整的（`_ssh …` 不需要终结符），
             // 若把它标成"没写完"，引擎会继续累积后面的行、最后报"脚本末尾语句未结束"，
             // 那就把一个笔误变成了另一件更难解释的事。
-            result = new SubResult(parsedObject, 1, this.sshParameterError);
+            result = new SubResult(parsedObject, 1, this.argumentError);
         }
         return apply(result);
     }

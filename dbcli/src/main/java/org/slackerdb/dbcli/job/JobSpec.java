@@ -1,5 +1,7 @@
 package org.slackerdb.dbcli.job;
 
+import org.slackerdb.dbcli.common.UserNumber;
+
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -53,13 +55,16 @@ public record JobSpec(String name, String script, Map<String, String> variables,
      *
      * <p>语义在两种模式下有区别：进程模式是**硬超时**
      * （到点杀整棵进程树），线程模式只能**协作式**（到点请求停止 + 中断线程）。</p>
+     *
+     * @throws UserNumber.InvalidNumberException 不是**正的有限秒数**
+     *         （文案 {@code Invalid job [<名字>] timeout [...]}；NaN/Infinity 也在这里挡住）
      */
     public Double timeoutSeconds() {
         String value = options.get(OPTION_TIMEOUT);
         if (value == null || value.isBlank()) {
             return null;
         }
-        return Double.parseDouble(value.strip());
+        return UserNumber.positiveSeconds("job [" + name + "] timeout", value);
     }
 
     /** 换一个基准目录（{@code _JOB CREATE/SET} 时由管理器补上它自己的工作目录）。 */

@@ -1,6 +1,7 @@
 package org.slackerdb.dbcli.job;
 
 import org.slackerdb.dbcli.common.CommandOutcome;
+import org.slackerdb.dbcli.common.UserNumber;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -143,14 +144,18 @@ public final class JobCommandDispatcher {
             return;
         }
         Job job = result.job();
-        // 无论结论如何都先"认领"：这个作业的终态已经在这里检查过了，脚本收尾时不该再算一次
-        // （见 JobManager.acknowledgedJobs）
-        manager.acknowledge(resolved);
         if (result.timedOut()) {
             // 超时是"这次等待没等到"，不是作业状态：作业可能仍在运行。
             // 但对编排者来说它就是失败（该来的屏障没来），因此默认产出 Failure。
+            // 这里**不能认领**：作业还在跑，它随后失败时收尾必须照样报（并发作业不允许静默失败）。
             outcomes.add(new CommandOutcome.Failure("Job [" + resolved + "] wait timed out."));
             return;
+        }
+        // 等到了：这个作业的终态已经在这里检查过，脚本收尾时不该再算一次
+        // （见 JobManager.acknowledgedJobs）。仍然只在**终态**上认领：RUNNING（并发窗口里可能出现）
+        // 之后还会失败，认领早了就会把那次失败咽掉。
+        if (job.isTerminal()) {
+            manager.acknowledge(resolved);
         }
         String text;
         boolean failure;
@@ -215,11 +220,15 @@ public final class JobCommandDispatcher {
         if (value == null) {
             return null;
         }
+        double seconds;
         try {
-            return (long) (Double.parseDouble(String.valueOf(value).strip()) * 1000.0);
-        } catch (NumberFormatException badNumber) {
-            throw new JobException("Job wait timeout must be a number of seconds, but was [" + value + "].");
+            // NaN / Infinity / 负数 / 0 一律拒绝（它们在管理器里各有"意外含义"：
+            // 负数 = 不限，NaN = (long) 0 = 只看一眼，Infinity = 立刻超时）。
+            seconds = UserNumber.positiveSeconds("job wait timeout", value);
+        } catch (UserNumber.InvalidNumberException invalidTimeout) {
+            throw new JobException(invalidTimeout.getMessage());
         }
+        return (long) (seconds * 1000.0);
     }
 
     @SuppressWarnings("unchecked")

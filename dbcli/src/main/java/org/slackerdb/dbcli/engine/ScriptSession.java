@@ -248,8 +248,11 @@ public final class ScriptSession implements AutoCloseable {
             // 没有任何前缀是完整语句
             boolean finished;
             if (virtualTerminator) {
-                // 输入结束：把这段当作"已补 ';'"的一条语句
-                finished = runner.executeStatement(raw + ";");
+                // 输入结束：SQL 当作"已补 ';'"的一条语句；`_` 命令本身就按行（到 EOF）收尾，
+                // **不补** ';' —— 补上去会改变词法：`_HOST """…"""` 末尾的引号与 ';' 会拼成
+                // 一个残缺的字符串，整块于是被报成 `Unknown command [_HOST]`。
+                String head = raw.stripLeading();
+                finished = runner.executeStatement(head.startsWith("_") ? raw : raw + ";");
             } else if (kind == StatementBoundary.Kind.SEMICOLON) {
                 // 最后那个顶层 ';' 就是候选里的最后一个前缀，刚刚已经试过，不再重复解析
                 finished = false;
@@ -336,15 +339,6 @@ public final class ScriptSession implements AutoCloseable {
         }
     }
 
-    private static int newlinesIn(CharSequence text, int end) {
-        int count = 0;
-        for (int index = 0; index < end; index++) {
-            if (text.charAt(index) == '\n') {
-                count++;
-            }
-        }
-        return count;
-    }
 
     private static int leadingNewlines(String text) {
         int count = 0;

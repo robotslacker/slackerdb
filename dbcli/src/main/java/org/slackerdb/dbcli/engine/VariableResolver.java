@@ -92,10 +92,13 @@ public final class VariableResolver {
      * 断言要取环境变量时用 {@code ENV.<名>} 显式取。</p>
      */
     public Map<String, String> snapshot() {
-        Map<String, String> snapshot = new LinkedHashMap<>(scriptVariables);
-        snapshot.putAll(commandLineVariables);
+        // 顺序必须与 resolve() 的取值顺序一致：脚本变量 > --var > ARGVn。
+        // 否则 `_set @x 1` 之后再 `_assert {% VAR.x = 1 %}` 会看到 --var 里的旧值，
+        // 同一次运行里"替换"和"断言"对同一个名字给出两个答案。
+        Map<String, String> snapshot = new LinkedHashMap<>(commandLineVariables);
+        snapshot.putAll(scriptVariables);
         for (int index = 0; index < argv.size(); index++) {
-            snapshot.put("ARGV" + (index + 1), argv.get(index));
+            snapshot.putIfAbsent("ARGV" + (index + 1), argv.get(index));
         }
         return snapshot;
     }
@@ -171,7 +174,14 @@ public final class VariableResolver {
         }
         Matcher argvMatcher = ARGV_NAME.matcher(name);
         if (argvMatcher.matches()) {
-            int index = Integer.parseInt(argvMatcher.group(1));
+            int index;
+            try {
+                index = Integer.parseInt(argvMatcher.group(1));
+            } catch (NumberFormatException overflow) {
+                // 序号超出 int（例如 ${ARGV99999999999999}）：等同于"未定义"，
+                // 而不是把一次脚本笔误升级成未捕获异常（进程 255 + Java 栈）。
+                return null;
+            }
             if (index >= 1 && index <= argv.size()) {
                 return argv.get(index - 1);
             }

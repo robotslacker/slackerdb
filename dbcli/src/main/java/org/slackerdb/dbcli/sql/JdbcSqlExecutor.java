@@ -2,6 +2,7 @@ package org.slackerdb.dbcli.sql;
 
 import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
+import org.slackerdb.dbcli.common.UserNumber;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -65,9 +66,6 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /** 方括号包起来的 IPv6 字面量（与脚本里 {@code [::1]:5432} 的写法一致）。 */
     private static final Pattern BRACKETED_IPV6 = Pattern.compile("\\[[0-9A-Fa-f:.]+]");
 
-    /** 端口只能是十进制数字（范围另有校验）。 */
-    private static final Pattern PORT_DIGITS = Pattern.compile("[0-9]{1,5}");
-
     /** 一个命名会话：{@code url} 一定有（{@code SAVEURL} 就靠它），{@code connection} 可能为 null。 */
     private record SavedSession(String url, Connection connection) {
     }
@@ -122,7 +120,9 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         }
         // 先建好新连接再替换当前槽位：连接失败时旧会话不受影响
         SavedSession previous = sessions.put(currentSessionName, new SavedSession(url, connection));
-        closeQuietly(previous == null ? null : previous.connection());
+        // 旧连接只在**没有别的名字还指着它**时才关：`_connect` 之前 `_session SAVE A` 过的名字
+        // 仍然代表那条活的连接，直接关掉会让 RESTORE A 得到一个已关闭的连接（报"connection is closed"）。
+        closeIfUnreferenced(previous);
     }
 
     @Override
@@ -168,7 +168,8 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             outcomes.add(new CommandOutcome.Error("Session name is missing."));
             return;
         }
-        sessions.put(name, current);
+        // 覆盖同名时，旧条目独占的连接要收掉（否则它再也没有名字指向，句柄泄漏到进程结束）
+        closeIfUnreferenced(sessions.put(name, current));
         outcomes.add(new CommandOutcome.Status("Session saved."));
     }
 
@@ -221,7 +222,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             outcomes.add(new CommandOutcome.Error("Session name is missing."));
             return;
         }
-        sessions.put(name, new SavedSession(current.url(), null));
+        closeIfUnreferenced(sessions.put(name, new SavedSession(current.url(), null)));
         outcomes.add(new CommandOutcome.Status("Session URL saved."));
     }
 
@@ -237,6 +238,13 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         outcomes.add(new CommandOutcome.Table(List.of("name", "url", "current"), rows));
     }
 
+    /** 顶掉一个名字时收掉它**独占**的连接：还有别的名字指着同一条连接就不关（名字是引用语义）。 */
+    private void closeIfUnreferenced(SavedSession replaced) {
+        if (replaced != null && replaced.connection() != null && !referenced(replaced.connection())) {
+            closeQuietly(replaced.connection());
+        }
+    }
+
     /** 是否还有别的名字（或当前会话）引用这条连接。 */
     private boolean referenced(Connection connection) {
         for (SavedSession session : sessions.values()) {
@@ -249,33 +257,75 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     @Override
     public ResultModel execute(String statement) {
+        List<ResultModel> results = executeAll(statement);
+        return results.isEmpty() ? errorModel() : results.get(results.size() - 1);
+    }
+
+    /**
+     * 执行一条语句并返回**全部结果**（多结果集按顺序）：{@code CALL}/{@code DO} 这类语句可能给出
+     * 多个结果集，以前只读第一个、其余的留在驱动里被静默丢弃。
+     *
+     * <p>JDBC 的标准循环：{@code execute()} 给第一个结果，之后用 {@code getMoreResults()} 推进，
+     * 直到"没有更多结果"（update count 为 -1）。DDL 的 update count 也可能是 -1，按 0 处理，
+     * 并保证**至少有一个**结果（否则状态行整条不见）。</p>
+     */
+    @Override
+    public List<ResultModel> executeAll(String statement) {
         Connection connection = sessions.get(currentSessionName) == null
                 ? null : sessions.get(currentSessionName).connection();
         if (connection == null) {
             lastError = "Not connected.";
-            return errorModel();
+            return List.of(errorModel());
         }
         try (Statement jdbcStatement = connection.createStatement()) {
             applyLimits(jdbcStatement, queryTimeoutSeconds);
             // 登记当前语句：作业被中止时，Statement.cancel() 能让一条长语句尽早失败
             runningStatement = jdbcStatement;
-            boolean query = jdbcStatement.execute(statement);
-            boolean hasWarnings = jdbcStatement.getWarnings() != null;
-            if (query) {
-                return readResultSet(jdbcStatement, hasWarnings);
-            }
-            // DDL 语句的 update count 可能是 -1，按 0 处理（否则状态行会打印 -1）
-            int affected = Math.max(jdbcStatement.getUpdateCount(), 0);
+            List<ResultModel> results = readAll(jdbcStatement, statement);
             lastError = null;
-            return new ResultModel(0, affected,
-                    SqlTableRenderer.statusLine(false, affected, hasWarnings, true, false),
-                    List.of(), List.of(), List.of(), Map.of());
+            return results;
         } catch (SQLException executionFailed) {
             lastError = errorText(executionFailed.getMessage());
-            return errorModel();
+            return List.of(errorModel());
         } finally {
             runningStatement = null;
         }
+    }
+
+
+    /**
+     * 把一条语句产生的**全部结果**读出来（多结果集按顺序）。
+     *
+     * <p>包可见并接收一个现成的 {@code Statement}：多结果集循环要能脱离真实数据库被验证
+     * （见 {@code JdbcSqlExecutorMultiResultTest}）。标准 JDBC 循环是
+     * {@code execute → getMoreResults → getUpdateCount}，直到 update count 为 -1。</p>
+     */
+    List<ResultModel> readAll(Statement jdbcStatement, String statement) throws SQLException {
+        boolean query = jdbcStatement.execute(statement);
+        boolean hasWarnings = jdbcStatement.getWarnings() != null;
+        List<ResultModel> results = new ArrayList<>();
+        while (true) {
+            if (query) {
+                results.add(readResultSet(jdbcStatement, hasWarnings));
+            } else {
+                int updateCount = jdbcStatement.getUpdateCount();
+                if (updateCount < 0) {
+                    break;
+                }
+                results.add(updateModel(updateCount, hasWarnings));
+            }
+            query = jdbcStatement.getMoreResults();
+        }
+        if (results.isEmpty()) {
+            // DDL：驱动报 update count = -1，但状态行仍然要有
+            results.add(updateModel(0, hasWarnings));
+        }
+        return results;
+    }
+    private static ResultModel updateModel(int affected, boolean hasWarnings) {
+        return new ResultModel(0, affected,
+                SqlTableRenderer.statusLine(false, affected, hasWarnings, true, false),
+                List.of(), List.of(), List.of(), Map.of());
     }
 
     /**
@@ -514,11 +564,14 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         if (port == null || port.isBlank()) {
             return false;
         }
-        if (!PORT_DIGITS.matcher(port).matches()) {
+        try {
+            // 解析与范围都在 UserNumber 里：端口是连接串的一部分，非法值统一归为"无效连接串"
+            UserNumber.port("connect port", port);
+            return true;
+        } catch (UserNumber.InvalidNumberException invalidPort) {
+            // 端口是连接串的一部分：非法值统一归为"无效连接串"，由 buildUrl 报那一条固定文案
             return false;
         }
-        int value = Integer.parseInt(port);
-        return value >= 1 && value <= 65535;
     }
 
     /** IR 的 {@code parameters} → 查询串（{@code k=v&k2=v2}，按脚本里给的顺序）。 */

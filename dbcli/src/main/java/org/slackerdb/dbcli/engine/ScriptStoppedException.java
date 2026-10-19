@@ -9,8 +9,11 @@ package org.slackerdb.dbcli.engine;
  * （255）。</p>
  *
  * <p>关掉栈与抑制信息：这不是缺陷，是正常的中止路径，堆栈对使用者没有信息量。</p>
+ *
+ * <p>公开的原因：命令实现（{@code engine.command}）通过 {@code CommandHost#checkStopRequested()}
+ * 触发它，需要能看见这个类型。</p>
  */
-final class ScriptStoppedException extends RuntimeException {
+public final class ScriptStoppedException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 

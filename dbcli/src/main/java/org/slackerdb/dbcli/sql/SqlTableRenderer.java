@@ -70,7 +70,9 @@ public final class SqlTableRenderer {
                     text = nullCell;
                 } else {
                     String plain = CellRenderer.render(value);
-                    text = truncateLines(plain == null ? "" : plain, colWidth);
+                    // 单元格里的回车先去掉（单行单元格也要去）：留着裸 CR 会写进 stdout / log / spool，
+                    // 终端会把光标移回行首，逐字节比对也会与"屏幕上看到的"不一致。
+                    text = truncateLines(stripCarriageReturns(plain == null ? "" : plain), colWidth);
                 }
                 rendered.add(text);
             }
@@ -149,7 +151,10 @@ public final class SqlTableRenderer {
                 for (int pos = 0; pos < physicalRow.size(); pos++) {
                     String printValue = physicalRow.get(pos);
                     int length = columnLength.get(pos);
-                    if (columnTypes == null || LEFT_ALIGNED_TYPES.contains(columnTypes.get(pos))) {
+                    // 类型名可能是 null（SqlColumnTypes 对 Types.NULL 明确返回 null）：
+                    // List.of(...).contains(null) 会抛 NPE，所以这里先取出来再判。
+                    String columnType = columnTypes == null ? null : columnTypes.get(pos);
+                    if (columnTypes == null || (columnType != null && LEFT_ALIGNED_TYPES.contains(columnType))) {
                         // 字符串列：左对齐，且列宽要去掉宽字符多占的显示宽度
                         line.append(' ')
                                 .append(padRight(printValue, length - wideChars(printValue)))
@@ -180,9 +185,24 @@ public final class SqlTableRenderer {
         return text + (hasWarnings ? " with warnings." : ".");
     }
 
-    /** 显示宽度：字符数 + 宽字符数（CJK 的 W/F 各多占 1 列）。 */
+    /** 去掉每个换行段结尾的 {@code \r}（CRLF 折成 LF，末尾的裸 CR 也去掉）。 */
+    private static String stripCarriageReturns(String text) {
+        if (text == null || text.indexOf('\r') < 0) {
+            return text;
+        }
+        String normalized = text.replace("\r\n", "\n");
+        return normalized.endsWith("\r")
+                ? normalized.substring(0, normalized.length() - 1) : normalized;
+    }
+
+    /**
+     * 显示宽度：**码点**数 + 宽字符数（CJK 的 W/F 各多占 1 列）。
+     *
+     * <p>用码点数而不是 {@code length()}：补充平面的宽字符（例如 CJK 扩展 B 区）在 UTF-16 里占两个
+     * {@code char}，按 {@code length()} 会多算一列，整行比边框少一列。</p>
+     */
     public static int displayWidth(String text) {
-        return text == null ? 0 : text.length() + wideChars(text);
+        return text == null ? 0 : text.codePointCount(0, text.length()) + wideChars(text);
     }
 
     /** 逐行截断（保留换行结构）；{@code colWidth <= 0} 时不截断。 */

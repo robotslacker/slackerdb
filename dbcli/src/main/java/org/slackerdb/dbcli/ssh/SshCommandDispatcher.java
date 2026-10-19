@@ -1,6 +1,8 @@
 package org.slackerdb.dbcli.ssh;
 
 import org.slackerdb.dbcli.common.CommandOutcome;
+import org.slackerdb.dbcli.common.PathArguments;
+import org.slackerdb.dbcli.common.UserNumber;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -91,7 +93,7 @@ public final class SshCommandDispatcher {
                         operations -> new CommandOutcome.Status(operations.sftpCwd()));
                 case "sftp_chmod" -> withSftp(outcomes, "chmod", operations -> {
                     // mode 是八进制字符串
-                    operations.sftpChmod(text(ir, "fileName"), Integer.parseInt(text(ir, "fileMod"), 8));
+                    operations.sftpChmod(text(ir, "fileName"), sftpMode(ir, "fileMod", "SFTP file mode"));
                     return noOutput();
                 });
                 case "sftp_chdir" -> withSftp(outcomes, "chdir", operations -> {
@@ -99,7 +101,7 @@ public final class SshCommandDispatcher {
                     return noOutput();
                 });
                 case "sftp_mkdir" -> withSftp(outcomes, "mkdir", operations -> {
-                    operations.sftpMkdir(text(ir, "dir"), Integer.parseInt(text(ir, "dirMod"), 8));
+                    operations.sftpMkdir(text(ir, "dir"), sftpMode(ir, "dirMod", "SFTP directory mode"));
                     return noOutput();
                 });
                 case "sftp_chown" -> withSftp(outcomes, "chown", operations -> {
@@ -107,11 +109,11 @@ public final class SshCommandDispatcher {
                     return noOutput();
                 });
                 case "sftp_get" -> withSftp(outcomes, "get", operations -> {
-                    operations.sftpGet(text(ir, "remoteFile"), Path.of(text(ir, "localFile")));
+                    operations.sftpGet(text(ir, "remoteFile"), localPath(ir, "localFile"));
                     return noOutput();
                 });
                 case "sftp_put" -> withSftp(outcomes, "put", operations -> {
-                    operations.sftpPut(Path.of(text(ir, "localFile")), text(ir, "remoteFile"));
+                    operations.sftpPut(localPath(ir, "localFile"), text(ir, "remoteFile"));
                     return noOutput();
                 });
                 case "sftp_remove" -> withSftp(outcomes, "remove", operations -> {
@@ -139,8 +141,12 @@ public final class SshCommandDispatcher {
             }
         } catch (SftpFailure failure) {
             outcomes.add(new CommandOutcome.Error(failure.getMessage()));
-        } catch (NumberFormatException badNumber) {
-            outcomes.add(new CommandOutcome.Error("SSH Exception :NumberFormatException('" + badNumber.getMessage() + "')"));
+        } catch (PathArguments.InvalidPathException invalidPath) {
+            // 路径参数写错：给 PathArguments 的可读文案（与数值参数同一风格）
+            outcomes.add(new CommandOutcome.Error(invalidPath.getMessage()));
+        } catch (UserNumber.InvalidNumberException invalidNumber) {
+            // 数值参数写错：直接给 UserNumber 的可读文案（与 _SET/_JOB/_SLEEP 同一句式）
+            outcomes.add(new CommandOutcome.Error(invalidNumber.getMessage()));
         } catch (Exception unexpected) {
             // 任何未预期的异常都收敛成一条错误输出："SSH Exception :" + 异常的可读表示
             outcomes.add(new CommandOutcome.Error("SSH Exception :" + errorRepr(unexpected)));
@@ -154,10 +160,9 @@ public final class SshCommandDispatcher {
         int port;
         try {
             port = port(ir);
-        } catch (NumberFormatException badPort) {
-            // 端口是"数值参数"，非法值要给可读错误而不是让异常冒到引擎外面（与 _JOB 的 timeout 同一口径）
-            outcomes.add(new CommandOutcome.Error(
-                    "Invalid SSH port [" + text(ir, "port") + "]: expected an integer in 1..65535."));
+        } catch (UserNumber.InvalidNumberException invalidPort) {
+            // 端口是"数值参数"：错误文案由 UserNumber 统一给（与 _JOB 的 timeout 同一口径）
+            outcomes.add(new CommandOutcome.Error(invalidPort.getMessage()));
             return;
         }
         SshOperations operations = factory.create();
@@ -186,18 +191,15 @@ public final class SshCommandDispatcher {
     /**
      * IR 的 {@code port} → 端口号；**没写 PORT 子句时用默认 22**。
      *
-     * @throws NumberFormatException 值不是整数或超出 1..65535（由 {@link #connect} 转成可读错误）
+     * @throws UserNumber.InvalidNumberException 值不是整数或超出 1..65535
+     *         （文案 {@code Invalid SSH port [...]}，由 {@link #connect} 转成可读错误）
      */
     private static int port(Map<String, Object> ir) {
         Object value = ir.get("port");
         if (value == null) {
             return SshConnectOptions.DEFAULT_PORT;
         }
-        int port = intValue(ir, "port");
-        if (port < 1 || port > 65535) {
-            throw new NumberFormatException(String.valueOf(port));
-        }
-        return port;
+        return UserNumber.port("SSH port", String.valueOf(value));
     }
 
     private void executeCommand(Map<String, Object> ir, List<CommandOutcome> outcomes) {
@@ -254,8 +256,12 @@ public final class SshCommandDispatcher {
         }
         try {
             outcomes.add(action.run(registry.current()));
-        } catch (NumberFormatException badNumber) {
-            throw badNumber;
+        } catch (PathArguments.InvalidPathException invalidPath) {
+            // 路径参数写错不是"SFTP 动作失败"：交给命令层直接给 PathArguments 的可读文案
+            throw invalidPath;
+        } catch (UserNumber.InvalidNumberException invalidNumber) {
+            // 数值参数写错不是"SFTP 动作失败"：交给命令层直接给 UserNumber 的可读文案
+            throw invalidNumber;
         } catch (Exception error) {
             // mkdir 的文案在数字前多一个空格（冻结形态），其余动作没有
             String separator = "mkdir".equals(actionLabel) ? " (" : "(";
@@ -282,12 +288,31 @@ public final class SshCommandDispatcher {
         return value == null ? null : String.valueOf(value);
     }
 
+    /** 本地文件路径（sftp get/put）：相对路径按进程当前目录解析，非法字符给可读错误。 */
+    private static Path localPath(Map<String, Object> ir, String key) {
+        return PathArguments.parse(text(ir, key));
+    }
+
+    /** IR 里的数值字段（uid/gid/fileSize…）→ int；解析与文案都走 {@link UserNumber}。 */
     private static int intValue(Map<String, Object> ir, String key) {
         Object value = ir.get(key);
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        return Integer.parseInt(String.valueOf(value));
+        return UserNumber.integer(labelOf(key), String.valueOf(value),
+                UserNumber.Rule.NON_NEGATIVE_INTEGER, 10);
+    }
+
+    /** SFTP 权限位：IR 里是**八进制原文**，这里按 8 进制校验并给出统一文案。 */
+    private static int sftpMode(Map<String, Object> ir, String key, String label) {
+        return UserNumber.integer(label, text(ir, key), UserNumber.Rule.FILE_MODE, 8);
+    }
+
+    /** IR 字段名 → 错误文案里的参数名。 */
+    private static String labelOf(String key) {
+        return switch (key) {
+            case "uid" -> "SFTP uid";
+            case "gid" -> "SFTP gid";
+            case "fileSize" -> "SFTP file size";
+            default -> "SFTP " + key;
+        };
     }
 
     private static String stripTrailingCr(String line) {

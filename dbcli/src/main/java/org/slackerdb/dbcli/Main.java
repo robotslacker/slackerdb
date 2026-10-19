@@ -3,7 +3,6 @@ package org.slackerdb.dbcli;
 import picocli.CommandLine;
 
 import java.io.PrintWriter;
-import java.io.Writer;
 
 /**
  * dbcli 进程入口。
@@ -42,14 +41,9 @@ public final class Main {
     public static void main(String[] args) {
         CommandLine commandLine = new CommandLine(new Cli());
         commandLine.setCaseInsensitiveEnumValuesAllowed(true);
-        // dbcli 从不写 stderr：picocli 自己的"未知选项/缺参数"提示也走 stdout
-        commandLine.setErr(commandLine.getOut());
-        if (Cli.silentRequested(args)) {
-            // --silent 的总闸要在**解析参数之前**就装上：否则 picocli 自己的"未知选项/缺参数"
-            // 提示会在 call() 之前打到 stderr，与"除了退出码什么都不打印"冲突。
-            commandLine.setOut(discardOutput());
-            commandLine.setErr(discardOutput());
-        }
+        // 输出策略（含 --silent 的总闸）只有一处：必须在**解析参数之前**装好，否则 picocli 自己的
+        // "未知选项/缺参数"提示会在 call() 之前打出去，与"除了退出码什么都不打印"冲突。
+        CliOutput.attach(commandLine, CliOutput.silentRequested(args));
         commandLine.setExecutionExceptionHandler((failure, cmd, parseResult) -> {
             cmd.getErr().println("ERROR: uncaught exception: " + failure);
             failure.printStackTrace(cmd.getErr());
@@ -95,10 +89,6 @@ public final class Main {
         return EXIT_INTERNAL_ERROR;
     }
 
-    /** {@code --silent} 用的丢弃流：写入即丢弃（不攒内存，也不落任何字节）。 */
-    private static PrintWriter discardOutput() {
-        return new PrintWriter(Writer.nullWriter(), true);
-    }
 
     /** {@code java.lang.OutOfMemoryError: Java heap space} 这类"类名 + 消息"的一行描述。 */
     private static String describe(Throwable fatal) {

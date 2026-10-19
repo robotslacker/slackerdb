@@ -45,11 +45,11 @@ public final class StatementBoundary {
         COMMAND
     }
 
-    private boolean inSingleQuote;
-    private boolean inDoubleQuote;
-    private boolean inAssertBraces;
-    private boolean inLineComment;
-    private boolean atLineStart = true;
+    /** 词法状态机（与 {@link StatementSplitter} 共用同一份规则，见 {@link LexicalScanner}）。 */
+    private final LexicalScanner scanner = new LexicalScanner();
+
+    /** 正在扫描的那一行（事件回调里用来判断 {@code _ECHO} 与非空行信息）。 */
+    private String currentLine = "";
 
     /** 见过顶层 {@code ;}。 */
     private boolean sawSemicolon;
@@ -63,20 +63,27 @@ public final class StatementBoundary {
     /** 待处理语句的第一行是否以 {@code _} 开头。 */
     private boolean pendingStartsCommand;
 
+    /**
+     * 待处理语句是不是 {@code _ECHO} 文本块。
+     *
+     * <p>块体是**数据**：里面的撇号/引号不会开启字符串，里面的 {@code ;} 也不是终结符。
+     * 词法层把 {@code _ECHO} 到 {@code echo off} 整段收成一个 token，因此这里必须同样认定
+     * "只有 {@code echo off} 那一行才收尾"；否则 {@code _echo} 正文里一个 {@code it's}
+     * 就会把状态机带进未闭合字符串，整个块再也收不了尾（表现为 {@code Unknown command [_echo]}）。</p>
+     */
+    private boolean pendingEchoBlock;
+
     /** 待处理语句最后一个非空行（去掉首尾空白），用于认 {@code /} 与 {@code echo off}。 */
     private String pendingLastNonBlankLine = "";
 
     /** 清空状态（缓冲被消费掉/丢弃时调用）。 */
     public void reset() {
-        inSingleQuote = false;
-        inDoubleQuote = false;
-        inAssertBraces = false;
-        inLineComment = false;
-        atLineStart = true;
+        scanner.reset();
         sawSemicolon = false;
         codeAfterSemicolon = false;
         pendingLineCount = 0;
         pendingStartsCommand = false;
+        pendingEchoBlock = false;
         pendingLastNonBlankLine = "";
     }
 
@@ -102,11 +109,64 @@ public final class StatementBoundary {
                 // 待处理语句从这一行开始（若同一行后面还有 `;`，scan 会把状态重置到下一句）
                 pendingLineCount = 1;
                 pendingStartsCommand = stripped.startsWith("_");
+                pendingEchoBlock = startsEchoCommand(stripped, 0);
             } else {
                 pendingLineCount = pendingLineCount + 1;
             }
         }
-        scan(text);
+        if (pendingEchoBlock) {
+            // _ECHO 的块体是数据行：不做引号/注释扫描（收尾只认下一行 `echo off`）
+            return;
+        }
+        currentLine = text;
+        scanner.scanLine(text, 0, events);
+    }
+
+    /** 扫描事件：把行内字符翻译成"待处理语句"的状态。 */
+    private final LexicalScanner.Events events = new LexicalScanner.Events() {
+
+        @Override
+        public void topLevelSemicolon(int position) {
+            sawSemicolon = true;
+            codeAfterSemicolon = false;
+            pendingLineCount = 0;
+            pendingStartsCommand = false;
+            pendingEchoBlock = false;
+            pendingLastNonBlankLine = "";
+        }
+
+        @Override
+        public boolean codePoint(int position, char character) {
+            codeAfterSemicolon = true;
+            if (pendingLineCount == 0) {
+                pendingLineCount = 1;
+                pendingStartsCommand = character == '_';
+                pendingEchoBlock = startsEchoCommand(currentLine, position);
+                if (pendingEchoBlock) {
+                    // 本行剩余部分是 _ECHO 的标题/块体：不再参与词法扫描（块体里的撇号是数据）
+                    return false;
+                }
+            }
+            return true;
+        }
+    };
+
+    /**
+     * 从 {@code from} 起（跳过空白）是不是一条 {@code _ECHO} 命令。
+     *
+     * <p>只认"整词"：{@code _echo} 后面必须是行尾或空白，因此 {@code _echofoo} 不算。</p>
+     */
+    private static boolean startsEchoCommand(String line, int from) {
+        int index = from;
+        while (index < line.length() && Character.isWhitespace(line.charAt(index))) {
+            index++;
+        }
+        int length = "_echo".length();
+        if (index + length > line.length() || !line.regionMatches(true, index, "_echo", 0, length)) {
+            return false;
+        }
+        int after = index + length;
+        return after == line.length() || Character.isWhitespace(line.charAt(after));
     }
 
     /**
@@ -120,7 +180,11 @@ public final class StatementBoundary {
      * </ol>
      */
     public Kind kind() {
-        if (inSingleQuote || inDoubleQuote || inAssertBraces) {
+        if (pendingEchoBlock) {
+            // _ECHO 块只看结尾那一行：块体里的引号/分号都是数据（与词法的 EchoBlock 一致）
+            return pendingLastNonBlankLine.equalsIgnoreCase("echo off") ? Kind.ECHO_OFF : Kind.NONE;
+        }
+        if (scanner.insideQuoteOrBraces()) {
             return Kind.NONE;
         }
         if (sawSemicolon && !codeAfterSemicolon) {
@@ -236,93 +300,4 @@ public final class StatementBoundary {
         return index;
     }
 
-    /** 单行扫描（与 {@link StatementSplitter} 同一套状态迁移）。 */
-    private void scan(String line) {
-        int length = line.length();
-        int index = 0;
-        while (index < length) {
-            char character = line.charAt(index);
-            if (inLineComment) {
-                index++;
-                continue;
-            }
-            if (inSingleQuote || inDoubleQuote) {
-                char quote = inSingleQuote ? '\'' : '"';
-                if (character == '\\' && index + 1 < length) {
-                    index += 2;
-                    continue;
-                }
-                if (character == quote) {
-                    inSingleQuote = false;
-                    inDoubleQuote = false;
-                }
-                index++;
-                continue;
-            }
-            if (inAssertBraces) {
-                if (character == '%' && index + 1 < length && line.charAt(index + 1) == '}') {
-                    inAssertBraces = false;
-                    index += 2;
-                    continue;
-                }
-                index++;
-                continue;
-            }
-            if (character == '-' && index + 1 < length && line.charAt(index + 1) == '-') {
-                inLineComment = true;
-                index = length;
-                continue;
-            }
-            if (character == '#' && atLineStart) {
-                inLineComment = true;
-                index = length;
-                continue;
-            }
-            if (character == '{' && index + 1 < length && line.charAt(index + 1) == '%') {
-                inAssertBraces = true;
-                codeAfterSemicolon = true;
-                atLineStart = false;
-                index += 2;
-                continue;
-            }
-            if (character == '\'') {
-                inSingleQuote = true;
-                codeAfterSemicolon = true;
-                atLineStart = false;
-                index++;
-                continue;
-            }
-            if (character == '"') {
-                inDoubleQuote = true;
-                codeAfterSemicolon = true;
-                atLineStart = false;
-                index++;
-                continue;
-            }
-            if (character == ';') {
-                sawSemicolon = true;
-                codeAfterSemicolon = false;
-                atLineStart = false;
-                // 一行多条语句：同一行 `;` 之后的内容属于**下一句**，待处理状态从这里重来
-                pendingLineCount = 0;
-                pendingStartsCommand = false;
-                pendingLastNonBlankLine = "";
-                index++;
-                continue;
-            }
-            if (!Character.isWhitespace(character)) {
-                codeAfterSemicolon = true;
-                atLineStart = false;
-                if (pendingLineCount == 0) {
-                    // 同一行 `;` 之后的第一段代码：它决定下一句是不是 `_` 命令
-                    pendingLineCount = 1;
-                    pendingStartsCommand = character == '_';
-                }
-            }
-            index++;
-        }
-        // 行注释不跨行；行首标记按行重置
-        inLineComment = false;
-        atLineStart = true;
-    }
 }

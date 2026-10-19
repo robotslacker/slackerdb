@@ -25,6 +25,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SqlIrContractTest {
 
+    @Test
+    @DisplayName("越界/非数字的数值参数：可读错误，不抛 NumberFormatException")
+    void numericArgumentsAreReadableErrors() {
+        SqlAnalyzer.Result exit = SqlAnalyzer.analyze("_exit 99999999999");
+        assertEquals(1, exit.errorCode(), "越界退出码必须是脚本错误");
+        assertTrue(exit.errorMsg().contains("Invalid exit code [99999999999]"), exit.errorMsg());
+
+        SqlAnalyzer.Result whenever = SqlAnalyzer.analyze("_whenever error exit 99999999999");
+        assertEquals(1, whenever.errorCode());
+        assertTrue(whenever.errorMsg().contains("Invalid whenever exit code"), whenever.errorMsg());
+
+        SqlAnalyzer.Result port = SqlAnalyzer.analyze("_ssh connect h with user u password p port abc");
+        assertEquals(1, port.errorCode(), "非数字端口必须是脚本错误");
+        assertTrue(port.errorMsg().contains("Invalid SSH port [abc]"), port.errorMsg());
+    }
+
     // ------------------------------------------------------------------ 工具
 
     /** 按固定书写顺序构造期望 IR（允许 null 值，故不用 Map.of）。 */
@@ -715,17 +731,17 @@ class SqlIrContractTest {
     void sqlAnalyzeSshSftpInvalidNumbers() {
         // 权限位按八进制校验：非数字、以及 8/9 这种不属于八进制的值都被拒
         assertSftpNumberError("_ssh sftp chmod /f abc",
-                "Invalid SFTP file mode [abc]: expected an integer.");
+                "Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777.");
         assertSftpNumberError("_ssh sftp mkdir /d 8",
-                "Invalid SFTP directory mode [8]: expected an integer.");
+                "Invalid SFTP directory mode [8]: expected an octal permission mode in 0..07777.");
 
         // uid/gid、大小是十进制
         assertSftpNumberError("_ssh sftp chown /f x y",
-                "Invalid SFTP uid [x]: expected an integer.");
+                "Invalid SFTP uid [x]: expected a non-negative integer.");
         assertSftpNumberError("_ssh sftp chown /f 0 y",
-                "Invalid SFTP gid [y]: expected an integer.");
+                "Invalid SFTP gid [y]: expected a non-negative integer.");
         assertSftpNumberError("_ssh sftp truncate /f abc",
-                "Invalid SFTP file size [abc]: expected an integer.");
+                "Invalid SFTP file size [abc]: expected a non-negative integer.");
     }
 
     /**

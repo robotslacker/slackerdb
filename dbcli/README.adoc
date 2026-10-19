@@ -133,6 +133,52 @@ _disconnect
 * an error is handled according to `_whenever` (section 7.8) and affects the final exit code (section 9).
 
 == 7. Command reference
+The command list below is **generated** from the command table in `help/HelpCatalog.java`
+(the same source `_HELP` prints): the README therefore cannot miss a command or a usage form -
+changing a command without updating the docs fails `HelpCatalogReadmeTest`. See the subsections below
+for the semantics and examples of each command (to regenerate this list, paste the output of
+`HelpCatalog.readmeBlock()` between the markers; a failing test prints the full block).
+
+Numeric arguments (exit codes, ports, permission bits, seconds, job timeouts) share one error form:
+`Invalid <argument> [<value>]: expected <rule>.` (for example `Invalid SSH port [abc]: expected an integer in 1..65535.` or
+`Invalid sleep time [abc]: expected a non-negative number of seconds.`); `_SET` keeps its documented frame
+`Set option [<name>] requires <rule>, got [<value>].`, using the same rule vocabulary.
+
+Path arguments (`--execute`/`--profile`/`--logfile`/`--reference`/`--report-dir`/`--pidfile`, `_start`, `_spool`,
+`sftp get/put` local files) also report one readable line: `Invalid path [<value>]: <reason>.` (for example
+`Invalid path [a*.sql]: Illegal char <*>.`) instead of a Java stack trace.
+
+// BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
+* `<SQL statement>`
+* `_ASSERT <l> <op> <r> [, n]`
+* `_COMPARE <work> <ref>`
+* `_CONNECT <host>:<port>/<service>[?k=v]`
+* `_DISCONNECT`
+* `_ECHO ... echo off`
+* `_EXIT [n] | _QUIT [n]`
+* `_HELP [topic]`
+* `_HOST <command>`
+* `_JOB ...`
+* `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
+* `_SET @name <value>`
+* `_SET ECHO ON|OFF`
+* `_SET FEEDBACK ON|OFF`
+* `_SET TERMOUT ON|OFF`
+* `_SET TIMING ON|OFF`
+* `_SET TIME ON|OFF`
+* `_SET OUTFORMAT table|vertical|csv`
+* `_SET HEADER ON|OFF`
+* `_SET LINEWIDTH <n>`
+* `_SET COLWIDTH <n>`
+* `_SET DIFF_REPORT_HTML ON|OFF`
+* `_SET AUTOCOMMIT ON|OFF`
+* `_SET TIMEOUT <n>`
+* `_SLEEP <seconds>`
+* `_SPOOL <file>`
+* `_SSH ...`
+* `_START <script> [args...]`
+* `_WHENEVER ERROR CONTINUE|EXIT <n>`
+// END GENERATED: help-catalog
 
 === 7.1 SQL statements
 
@@ -297,6 +343,9 @@ _compare RESET                   # back to the defaults and drop all rules
   difference writes `<target without extension>.dif` (**always**), an identical comparison writes
   `<target without extension>.suc` (one TSV line: `SUCCESS<TAB><reference><TAB><work>`).
   Example: `_compare work.txt ref.txt` produces `work.dif`, or (when they match) `work.suc`.
+  **artifacts of the other verdict are removed**: on a match the stale `.dif`/`.html` are deleted, on a
+  difference the stale `.suc` is deleted (and the stale `.html` too while `diff_report_html` is off) - the
+  three artifacts never coexist, so anything keying on them reads this run's verdict.
 * **the HTML report is opt-in**: with `_set diff_report_html on` (default `off`) a difference additionally
   writes `<target without extension>.html`; while off, only `.dif` is written. The switch never affects `.dif`.
 * line rules take effect as soon as they are declared and are independent of the `MASK` option:
@@ -503,8 +552,9 @@ that returned from `_job wait` can read the file and see complete, correctly ord
   otherwise `_job show` and a following `_job wait` would report something untrue.
 * **a failing job is one error**: when `_job wait` sees `FAILED` (non-zero exit code) or `TIMEOUT`, and when the
   wait itself times out, that counts **one error** - the status line is printed on stdout as usual
-  (`Job [JOB1] finished with exit code 5.`) and the same line goes into the log (errors go to stdout, hence to
-  the log too). There is **no "ignore failure" switch** (`onfail=` was removed; passing it is an unknown-parameter
+  (`Job [JOB1] finished with exit code 5.`), and that line is printed **once** (it is both the status line and
+  the error; stdout is the error channel, and the log holds a single line as well). There is **no "ignore
+  failure" switch** (`onfail=` was removed; passing it is an unknown-parameter
   error) and it **does not change the exit code** (0 by default): to turn it into a failure, write
   `_whenever error exit n` in the script.
 * **a failed job that was never checked is reported too**: when a job ends as `FAILED`/`TIMEOUT` and the script
@@ -684,7 +734,7 @@ failed authentication reports `AuthenticationException failed.`
 |===
 
 A numeric argument that is not a valid integer produces one readable error line (for example
-`Invalid SFTP file mode [abc]: expected an integer.`), exit code **1**, and no Java stack trace. Permission bits
+`Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777.`), exit code **1**, and no Java stack trace. Permission bits
 are validated as **octal** (`mkdir /d 8` and `chmod /f 999` are rejected), while uid/gid/byte counts are
 decimal.
 

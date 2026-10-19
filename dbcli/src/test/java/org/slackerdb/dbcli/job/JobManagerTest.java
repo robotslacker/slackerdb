@@ -292,6 +292,7 @@ class JobManagerTest {
     @DisplayName("名字解析：作业优先；都不存在时报错（不静默挂住）")
     void nameResolution() {
         manager.create("JOBX", params());
+        manager.start("JOBX");
         assertEquals("JOBX", manager.waitFor("JOBX", 30_000L).job().name());
         JobException error = assertThrows(JobException.class, () -> manager.waitFor("NOSUCH", 100L));
         assertTrue(error.getMessage().contains("not found"), error.getMessage());
@@ -329,8 +330,10 @@ class JobManagerTest {
     @DisplayName("未启动的作业不能等待；start 过的作业不能重复 start")
     void lifecycleGuards() {
         manager.create("ONLY_CREATED", params());
-        JobManager.WaitResult notStartedYet = manager.waitFor("ONLY_CREATED", 1_000L);
-        assertEquals(JobState.CREATED, notStartedYet.job().state(), "没启动就等待应当立即返回 CREATED");
+        // 没启动的作业永远不会"结束"：等它必须当场报错（否则漏写 _JOB START 会得到一个假成功）
+        JobException notStartedYet = assertThrows(JobException.class,
+                () -> manager.waitFor("ONLY_CREATED", 1_000L));
+        assertTrue(notStartedYet.getMessage().contains("never started"), notStartedYet.getMessage());
 
         manager.start("ONLY_CREATED");
         manager.waitFor("ONLY_CREATED", 30_000L);

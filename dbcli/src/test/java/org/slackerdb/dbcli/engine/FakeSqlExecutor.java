@@ -102,6 +102,24 @@ final class FakeSqlExecutor implements SqlExecutor {
                 "Session " + (action == null ? "" : action.toLowerCase()) + " [" + sessionName + "]."));
     }
 
+    /** 语句 → 多个结果（多结果集语句：CALL/DO）。登记了就覆盖单结果行为。 */
+    private final Map<String, List<ResultModel>> multiResults = new LinkedHashMap<>();
+
+    void setResults(String statement, List<ResultModel> models) {
+        multiResults.put(statement, List.copyOf(models));
+    }
+
+    @Override
+    public List<ResultModel> executeAll(String statement) {
+        List<ResultModel> models = multiResults.get(statement);
+        if (models != null) {
+            statements.add(statement);
+            lastError = null;
+            return models;
+        }
+        return List.of(execute(statement));
+    }
+
     @Override
     public ResultModel execute(String statement) {
         statements.add(statement);

@@ -57,11 +57,14 @@ public final class AssertEvaluator {
     private record Selector(String text) implements Operand {
     }
 
-    private static final String OP_PATTERN =
-            "^(?<left>.*?)\\s*(?<op>==|!=|<>|>=|<=|=|>|<|CONTAINS|NOTCONTAINS|MATCHES|EXISTS)\\s*(?<right>.*)$";
-
-    private static final Pattern PARSE_PATTERN =
-            Pattern.compile(OP_PATTERN, Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /**
+     * 比较符（长符号排在短符号之前，否则 {@code >=} 会被认成 {@code >}）。
+     *
+     * <p>查找必须**跳过引号内的字面量**：{@code _assert {% 'a=b' = 'c' %}} 的比较符是中间那个
+     * {@code =}，不是引号里的 {@code =}（否则左值会被截成 {@code 'a}，报成语法错而不是 false）。</p>
+     */
+    private static final List<String> OPERATORS = List.of(
+            "NOTCONTAINS", "CONTAINS", "MATCHES", "EXISTS", "==", "!=", "<>", ">=", "<=", "=", ">", "<");
 
     private static final Pattern INDEX_PATTERN = Pattern.compile("\\[(\\d+)]");
 
@@ -91,13 +94,14 @@ public final class AssertEvaluator {
         if (text.isEmpty()) {
             throw new AssertSyntaxException("empty assertion");
         }
-        Matcher matcher = PARSE_PATTERN.matcher(text);
-        if (!matcher.matches()) {
+        int[] comparator = findComparator(text);
+        if (comparator == null) {
             throw new AssertSyntaxException("cannot find a comparator in [" + text + "]");
         }
-        String leftText = matcher.group("left").trim();
-        String opText = normalizeOperator(matcher.group("op").toUpperCase(Locale.ROOT));
-        String rightText = matcher.group("right").trim();
+        String leftText = text.substring(0, comparator[0]).trim();
+        String opText = normalizeOperator(
+                text.substring(comparator[0], comparator[0] + comparator[1]).toUpperCase(Locale.ROOT));
+        String rightText = text.substring(comparator[0] + comparator[1]).trim();
         if (leftText.isEmpty()) {
             throw new AssertSyntaxException("missing left operand in [" + text + "]");
         }
@@ -114,6 +118,62 @@ public final class AssertEvaluator {
         }
         Object right = parseLiteral(rightText);
         return compare(left, opText, right);
+    }
+
+    /**
+     * 找出比较符在文本里的位置（返回 {@code {起始下标, 长度}}；没有返回 null）。
+     *
+     * <p>扫描时跳过单/双引号里的内容（含反斜杠转义），因此引号里的 {@code =}/{@code >}/{@code CONTAINS}
+     * 不会被当成比较符。词形比较符（{@code CONTAINS} 等）要求两侧不是标识符字符，
+     * 避免把 {@code SOME_CONTAINS_THING} 这种名字切开。</p>
+     */
+    private static int[] findComparator(String text) {
+        boolean inSingleQuote = false;
+        boolean inDoubleQuote = false;
+        for (int index = 0; index < text.length(); index++) {
+            char character = text.charAt(index);
+            if (inSingleQuote || inDoubleQuote) {
+                char quote = inSingleQuote ? '\'' : '"';
+                if (character == '\\' && index + 1 < text.length()) {
+                    index++;
+                    continue;
+                }
+                if (character == quote) {
+                    inSingleQuote = false;
+                    inDoubleQuote = false;
+                }
+                continue;
+            }
+            if (character == '\'') {
+                inSingleQuote = true;
+                continue;
+            }
+            if (character == '"') {
+                inDoubleQuote = true;
+                continue;
+            }
+            for (String operator : OPERATORS) {
+                if (!text.regionMatches(true, index, operator, 0, operator.length())) {
+                    continue;
+                }
+                boolean touchesWord = (index > 0 && isWordCharacter(text.charAt(index - 1)))
+                        || (index + operator.length() < text.length()
+                                && isWordCharacter(text.charAt(index + operator.length())));
+                if (isWordOperator(operator) && touchesWord) {
+                    continue;
+                }
+                return new int[] {index, operator.length()};
+            }
+        }
+        return null;
+    }
+
+    private static boolean isWordOperator(String operator) {
+        return Character.isLetter(operator.charAt(0));
+    }
+
+    private static boolean isWordCharacter(char character) {
+        return Character.isLetterOrDigit(character) || character == '_' || character == '.';
     }
 
     /**

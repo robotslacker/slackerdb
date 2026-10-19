@@ -127,6 +127,49 @@ _disconnect
 * 执行中遇到的错误按 `_whenever` 的设置处理（见 §7.8），并影响最终退出码（见第 9 节）。
 
 == 7. 命令参考
+以下命令清单由源码里的命令表 `help/HelpCatalog.java` **生成**（与 `_HELP` 同源）：
+它保证 README 不会漏掉任何一条命令或用法形态——改命令却忘了改文档，`HelpCatalogReadmeTest` 会失败。
+每条命令的语义与示例见下面各小节（要重新生成这一段：把 `HelpCatalog.readmeBlock()` 的输出粘回标记之间，测试失败时会打印完整内容）。
+
+数值参数（退出码、端口、权限位、秒数、作业超时）写错时，文案统一为
+`Invalid <参数名> [<值>]: expected <规则>.`（例如 `Invalid SSH port [abc]: expected an integer in 1..65535.`、`Invalid sleep time [abc]: expected a non-negative number of seconds.`）；
+`_SET` 的选项沿用 `Set option [<名字>] requires <规则>, got [<值>].`，规则词汇与前者是同一份。
+
+路径参数（`--execute`/`--profile`/`--logfile`/`--reference`/`--report-dir`/`--pidfile`、`_start`、`_spool`、
+`_ssh sftp get/put` 的本地路径）写错时同样只给一行可读错误：`Invalid path [<原值>]: <原因>.`（例如
+`Invalid path [a*.sql]: Illegal char <*>.`），不再吐 Java 栈。
+
+// BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
+* `<SQL statement>`
+* `_ASSERT <l> <op> <r> [, n]`
+* `_COMPARE <work> <ref>`
+* `_CONNECT <host>:<port>/<service>[?k=v]`
+* `_DISCONNECT`
+* `_ECHO ... echo off`
+* `_EXIT [n] | _QUIT [n]`
+* `_HELP [topic]`
+* `_HOST <command>`
+* `_JOB ...`
+* `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
+* `_SET @name <value>`
+* `_SET ECHO ON|OFF`
+* `_SET FEEDBACK ON|OFF`
+* `_SET TERMOUT ON|OFF`
+* `_SET TIMING ON|OFF`
+* `_SET TIME ON|OFF`
+* `_SET OUTFORMAT table|vertical|csv`
+* `_SET HEADER ON|OFF`
+* `_SET LINEWIDTH <n>`
+* `_SET COLWIDTH <n>`
+* `_SET DIFF_REPORT_HTML ON|OFF`
+* `_SET AUTOCOMMIT ON|OFF`
+* `_SET TIMEOUT <n>`
+* `_SLEEP <seconds>`
+* `_SPOOL <file>`
+* `_SSH ...`
+* `_START <script> [args...]`
+* `_WHENEVER ERROR CONTINUE|EXIT <n>`
+// END GENERATED: help-catalog
 
 === 7.1 SQL 语句
 
@@ -281,6 +324,8 @@ _compare RESET                   # 回到默认值并清空全部规则
   按**目标（工作）文件**派生、与它同目录：有差异写 `<目标文件去扩展名>.dif`（**恒定写**），
   一致则写 `<目标文件去扩展名>.suc`（一行 TSV：`SUCCESS<TAB><参考文件><TAB><工作文件>`）。
   例：`_compare work.txt ref.txt` → `work.dif`，或（一致时）`work.suc`。
+  **另一次结论的旧产物会被删掉**：一致时删 `.dif`/`.html`，有差异时删 `.suc`（`diff_report_html` 关着时
+  连旧 `.html` 也删）——三种产物不会同时存在，按产物判断结果的人读到的永远是这一次的结论。
 * **HTML 报告要显式打开**：`_set diff_report_html on`（默认 `off`）时，有差异会**另外**写
   `<目标文件去扩展名>.html`；关着的时候只有 `.dif`。`.dif` 不受这个开关影响。
 * 行规则声明即生效，与 `MASK` 开关无关：`MASKLINE "<正则>" => "<替换>"` 把命中内容替换掉
@@ -458,7 +503,8 @@ _job jobmanager off                     # 停止接受新作业（正在跑的�
   会报告一个与事实不符的结果。
 * **子作业失败 = 一次错误**：`_job wait` 等到的作业是 `FAILED`（非 0 退出码）或 `TIMEOUT`，
   以及等待本身超时，都算**一次错误**——状态行照旧打在 stdout（`Job [JOB1] finished with exit code 5.`），
-  同一句再进日志（错误走 stdout，因此也进日志）。**没有"忽略失败"的开关**（`onfail=` 已删除，写它就是未知参数错误），
+  这一行**只打印一次**（它既是状态行又是错误；stdout 就是错误通道，日志里也只有一行）。
+  **没有"忽略失败"的开关**（`onfail=` 已删除，写它就是未知参数错误），
   也**不改退出码**（默认 0）：要让它变成失败，就在脚本里写 `_whenever error exit n`。
 * **没被 WAIT 检查过的失败作业同样会报出来**：作业以 `FAILED`/`TIMEOUT` 结束后，脚本既没
   WAIT 过它也没显式停掉它，收尾时会报
@@ -623,7 +669,7 @@ _ssh disconnect
 | `remove` | `<远端文件>`
 |===
 
-数值参数不是合法整数时给一行可读错误（例如 `Invalid SFTP file mode [abc]: expected an integer.`），
+数值参数不是合法整数时给一行可读错误（例如 `Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777.`），
 退出码 **1**，不吐 Java 栈。权限位按**八进制**校验（`mkdir /d 8`、`chmod /f 999` 会被拒），
 uid/gid/字节数按十进制。
 

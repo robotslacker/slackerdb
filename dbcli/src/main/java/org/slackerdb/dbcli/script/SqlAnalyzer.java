@@ -81,9 +81,11 @@ public final class SqlAnalyzer {
 
         SqlIrVisitor visitor = new SqlIrVisitor(tokenStream, defaultNameSpace);
         visitor.visit(tree);
+        // 访问器的结论以**不可变快照**的形式取出：后续对监听器结果的合并只改局部变量
+        SqlIrVisitor.IrResult ir = visitor.result();
 
         // 词法和语法解析，任何一个失败，都认为失败
-        boolean isFinished = visitor.isFinished();
+        boolean isFinished = ir.isFinished();
         if (!lexerListener.isFinished()) {
             isFinished = false;
         }
@@ -103,7 +105,7 @@ public final class SqlAnalyzer {
                 || parserListener.isErrorOnRealToken();
         boolean incompleteInput = !isFinished || (parserError && !errorOnRealToken);
 
-        int errorCode = visitor.getErrorCode();
+        int errorCode = ir.errorCode();
         String errorMsg = null;
         if (lexerListener.getErrorCode() != 0) {
             errorCode = lexerListener.getErrorCode();
@@ -113,7 +115,7 @@ public final class SqlAnalyzer {
             errorCode = parserListener.getErrorCode();
             errorMsg = parserListener.getErrorMsg();
         }
-        String parseErrorMsg = visitor.getErrorMsg();
+        String parseErrorMsg = ir.errorMsg();
         if (parseErrorMsg != null && !parseErrorMsg.strip().isEmpty()) {
             if (errorMsg != null) {
                 // 如果访问器有错误信息，则把访问器的错误消息前置
@@ -132,7 +134,7 @@ public final class SqlAnalyzer {
             errorCode = 1;
             errorMsg = "unclosed dollar-quoted string";
         }
-        return new Result(isFinished, visitor.getParsedObject(), errorCode, errorMsg, parserError,
+        return new Result(isFinished, ir.parsedObject(), errorCode, errorMsg, parserError,
                 incompleteInput);
     }
 

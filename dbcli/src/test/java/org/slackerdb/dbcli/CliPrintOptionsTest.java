@@ -32,6 +32,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CliPrintOptionsTest {
 
+    @Test
+    @DisplayName("_SET TIMING ON：一条 SQL 只打一行 elapsed（曾经打了两次：执行层与收尾各一次）")
+    void timingPrintsOneLinePerStatement() throws Exception {
+        // `_set timing on;` 自己也算一条语句（那时 timing 还没生效，因为它是同一行之后才 on），
+        // 因此预期正好两行：select 一行 + 它后面的语句各一行。
+        Result result = run("_set timing on;\nselect 1;\n");
+
+        long elapsedLines = java.util.Arrays.stream(result.out.split("\n"))
+                .filter(line -> line.contains(" ms elapsed.")).count();
+        assertEquals(2, elapsedLines, "每条语句只能有一行耗时: " + result.out);
+    }
+
     @TempDir
     Path tempDir;
 

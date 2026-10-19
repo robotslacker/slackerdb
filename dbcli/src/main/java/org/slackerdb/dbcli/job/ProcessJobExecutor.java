@@ -54,6 +54,8 @@ public final class ProcessJobExecutor implements JobExecutor {
     }
 
     @Override
+    // registration 只为"作业被停止时杀掉子进程"而存在（close() 的副作用），正文里不读它
+    @SuppressWarnings("try")
     public int execute(JobContext job) throws Exception {
         JobSpec spec = job.spec();
         Job instance = job.job();
@@ -76,6 +78,13 @@ public final class ProcessJobExecutor implements JobExecutor {
         } catch (IOException startFailed) {
             reportError(instance, "Cannot start the job process: " + startFailed.getMessage());
             return 1;
+        }
+        // 关掉子进程的 stdin 写端：每个进程作业都会留一个打开的句柄（Windows 上反复起作业会累积），
+        // 子进程读 stdin 时也会一直等不到 EOF。作业不需要从父脚本拿到任何输入。
+        try {
+            process.getOutputStream().close();
+        } catch (IOException ignored) {
+            // 关不掉不影响作业本身：句柄会随 Process 回收释放
         }
         instance.markProcessStarted(process.pid());
 

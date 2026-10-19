@@ -281,6 +281,31 @@ public final class ScriptOutput implements AutoCloseable {
     }
 
     /**
+     * "同时是状态行与失败"的一行（{@code Assert fail.}、{@code Compare failed.}、
+     * {@code Job [x] finished with exit code n.}、{@code ... wait timed out.}）。
+     *
+     * <p>它属于输出契约（stdout 上必须有这一行），同时又是一次错误。若错误流与 stdout 是**同一个流**
+     * （dbcli 就是这样：它从不写 stderr，{@code Cli} 把 err 指向 out），那就只打一次；
+     * 只有两者是不同流时（测试夹具、把 dbcli 当库嵌入的调用方）才在错误流上再记一行。
+     * 否则同一句失败会在终端、{@code --logfile} 与 {@code --ref} 的日志里各出现两遍。</p>
+     */
+    public void printFailure(String line) {
+        if (line == null || !feedback) {
+            return;
+        }
+        synchronized (writeLock) {
+            if (!silent) {
+                writeLine(out, line);
+            }
+            writeSpool(line);
+            writeTee(line);
+            if (err != out && !silent) {
+                writeLine(err, line);
+            }
+        }
+    }
+
+    /**
      * 结果集：用 {@link SqlTableRenderer} 渲染成数据行。
      *
      * @param columnTypes 列类型名，可为 null（全部按字符串左对齐；{@code _COMPARE}/{@code _SSH}

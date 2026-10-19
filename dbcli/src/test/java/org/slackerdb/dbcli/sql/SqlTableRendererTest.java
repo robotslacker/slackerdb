@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -23,6 +24,42 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * （夹具的 {@code ID} vs SlackerDB 的 {@code id}），所以旧夹具不能当端到端字节级期望值直接复用。</p>
  */
 class SqlTableRendererTest {
+
+    @Test
+    @DisplayName("单元格结尾的 CR 被去掉（单行单元格也一样），列宽不把它算进去")
+    void trailingCarriageReturnIsStripped() {
+        List<String> lines = SqlTableRenderer.renderTab(List.of("T"), List.of("VARCHAR"),
+                List.of(List.of("abc\r")), 0);
+
+        for (String line : lines) {
+            assertFalse(line.contains("\r"), "渲染结果里不该有裸 CR: " + lines);
+        }
+        // 列宽按去掉 CR 之后的 abc（3 列）算，不再多出 1 列
+        assertEquals("+--------+-----+", lines.get(0), lines.toString());
+    }
+
+    @Test
+    @DisplayName("列类型名是 null（Types.NULL）时按右对齐渲染，不抛 NPE")
+    void nullColumnTypeDoesNotThrow() {
+        List<String> lines = SqlTableRenderer.renderTab(List.of("N"),
+                java.util.Arrays.asList((String) null), List.of(java.util.Arrays.asList((Object) 7)), 0);
+
+        assertEquals("+--------+---+", lines.get(0), lines.toString());
+        assertEquals("|      1 | 7 |", lines.get(3), lines.toString());
+    }
+
+    @Test
+    @DisplayName("补充平面的宽字符按 2 列算（不是 3 列）：整行宽度与边框一致")
+    void supplementaryPlaneWideCharacterCountsTwoColumns() {
+        String wide = new String(Character.toChars(0x20000));
+        assertEquals(2, SqlTableRenderer.displayWidth(wide));
+
+        List<String> lines = SqlTableRenderer.renderTab(List.of("W"), List.of("VARCHAR"),
+                List.of(List.of(wide)), 0);
+        assertEquals(SqlTableRenderer.displayWidth(lines.get(0)),
+                SqlTableRenderer.displayWidth(lines.get(3)),
+                "数据行的显示宽度必须与边框一致: " + lines);
+    }
 
     @Test
     @DisplayName("单行单列：表格块与 1 row selected. 逐字节一致")

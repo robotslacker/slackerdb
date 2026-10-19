@@ -127,6 +127,23 @@
 
         <plugins>
             <!--
+              编译期警戒线：-Xlint:all 打开 javac 的全部警告。先按"警告清零"整理过一轮
+              （死代码/未用变量/过时用法都清掉了），之后新出现的警告就是真问题；
+              -Werror 把"新警告"变成构建失败，防止它再悄悄长回来。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <showWarnings>true</showWarnings>
+                    <compilerArgs>
+                        <arg>-Xlint:all</arg>
+                        <arg>-Werror</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+
+            <!--
               构建期生成版本信息（generate-resources 阶段，早于 process-resources 的资源拷贝）。
 
               为什么用 exec-maven-plugin 调 `java` 而不是 maven-antrun-plugin：

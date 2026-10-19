@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.compare;
 
+import org.slackerdb.dbcli.common.Artifacts;
 import org.slackerdb.dbcli.common.CommandOutcome;
 
 import java.io.IOException;
@@ -9,7 +10,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -310,6 +310,10 @@ public final class CompareCommandDispatcher {
             if (result.identical()) {
                 // 一致：写 work.suc（一行 TSV），控制台只给状态行、没有表格
                 reporter.writeSuccessFile();
+                // 上一次的差异产物必须删掉：产物是"这一次比对结论"的载体，留着旧 .dif/.html
+                // 会让按产物判断结果的人（CI 收集、存在性检查、grep）读到与状态行矛盾的结论。
+                Artifacts.deleteStale(reporter.diffFilePath());
+                Artifacts.deleteStale(reporter.htmlFilePath());
                 outcomes.add(new CommandOutcome.Status(CompareReporter.STATUS_SUCCESSFUL));
                 return;
             }
@@ -317,8 +321,12 @@ public final class CompareCommandDispatcher {
             // HTML 只在 _SET DIFF_REPORT_HTML ON 时另写一份。
             // 控制台**不打印差异表**：差异看文件（stdout 保持"只有状态行"）
             reporter.writeDiffFile();
+            Artifacts.deleteStale(reporter.successFilePath());
             if (diffReportHtml) {
                 reporter.writeHtmlFile(LocalDateTime.now());
+            } else {
+                // 开关关掉时也要收掉上一次的 .html，否则它会冒充"这一次的差异报告"
+                Artifacts.deleteStale(reporter.htmlFilePath());
             }
             outcomes.add(new CommandOutcome.Status(CompareReporter.STATUS_FAILED));
         } catch (IOException | IllegalArgumentException | CompareReporter.CompareReportException failure) {
@@ -328,6 +336,7 @@ public final class CompareCommandDispatcher {
     }
 
     // ------------------------------------------------------------------ 工具
+
 
     private static CommandOutcome noOutput() {
         return new CommandOutcome.Status(null);

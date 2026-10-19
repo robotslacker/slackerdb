@@ -372,15 +372,19 @@ class SshCommandDispatcherTest {
         // （正常脚本走不到这条路：SqlIrVisitor.sftpNumber 已经在 IR 层把它们判成合法整数）
         String chmodError = firstError(dispatcher.execute(
                 ir("action", "sftp_chmod", "fileName", "/root/f", "fileMod", "abc")));
-        org.junit.jupiter.api.Assertions.assertTrue(
-                chmodError != null && chmodError.startsWith("SSH Exception :NumberFormatException('"),
-                "非法 fileMod 应当是一条可读错误，实际: " + chmodError);
+        // 数值错误的文案由 UserNumber 统一给（与 _SET/_JOB/_SLEEP 同一种句式）
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "Invalid SFTP file mode [abc]: expected an octal permission mode in 0..07777.", chmodError);
 
+        // 负数/超范围不是合法权限位（八进制 0..07777）
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "Invalid SFTP file mode [-1]: expected an octal permission mode in 0..07777.",
+                firstError(dispatcher.execute(
+                        ir("action", "sftp_chmod", "fileName", "/root/f", "fileMod", "-1"))));
         String truncateError = firstError(dispatcher.execute(
                 ir("action", "sftp_truncate", "file", "/root/a.txt", "fileSize", "12x")));
-        org.junit.jupiter.api.Assertions.assertTrue(
-                truncateError != null && truncateError.startsWith("SSH Exception :NumberFormatException('"),
-                "非法 fileSize 应当是一条可读错误，实际: " + truncateError);
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "Invalid SFTP file size [12x]: expected a non-negative integer.", truncateError);
 
         org.junit.jupiter.api.Assertions.assertTrue(
                 fake.calls.stream().noneMatch(call -> call.startsWith("sftpChmod")

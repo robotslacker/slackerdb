@@ -51,100 +51,38 @@ public final class StatementSplitter {
     }
 
     /**
-     * 单遍字符扫描（引号 / 注释 / 花括号三态）。
+     * 单遍扫描：把整段文本按行喂给 {@link LexicalScanner}（**唯一**的词法规则），
+     * 收集顶层 {@code ;} 的位置与"是否出现过有效代码"。
      *
-     * <p>换行<b>原样保留在文本里</b>（只跳过注释正文），这样交给执行层的文本就是使用者写的那一段。</p>
+     * <p>换行原样保留在文本里（只跳过注释正文），这样交给执行层的文本就是使用者写的那一段。</p>
      */
     private static Scan scan(String text) {
-        List<Integer> semicolons = new ArrayList<>();
-        boolean hasCode = false;
         String body = text == null ? "" : text;
-        int length = body.length();
-        int index = 0;
-        boolean inSingleQuote = false;
-        boolean inDoubleQuote = false;
-        boolean inAssertBraces = false;
-        boolean atLineStart = true;
-        while (index < length) {
-            char character = body.charAt(index);
-            if (inSingleQuote || inDoubleQuote) {
-                char quote = inSingleQuote ? '\'' : '"';
-                if (character == '\\' && index + 1 < length) {
-                    index += 2;
-                    continue;
-                }
-                if (character == quote) {
-                    inSingleQuote = false;
-                    inDoubleQuote = false;
-                }
-                index++;
-                continue;
+        List<Integer> semicolons = new ArrayList<>();
+        boolean[] hasCode = {false};
+        LexicalScanner.Events events = new LexicalScanner.Events() {
+            @Override
+            public void topLevelSemicolon(int position) {
+                semicolons.add(position);
+                // 一个裸 ';' 也算"出现过有效代码"（与旧实现一致：它让 ";" 不是"只有空白/注释"）
+                hasCode[0] = true;
             }
-            if (inAssertBraces) {
-                if (character == '%' && index + 1 < length && body.charAt(index + 1) == '}') {
-                    inAssertBraces = false;
-                    index += 2;
-                    continue;
-                }
-                index++;
-                continue;
-            }
-            if (character == '\n') {
-                atLineStart = true;
-                index++;
-                continue;
-            }
-            if (character == '-' && index + 1 < length && body.charAt(index + 1) == '-') {
-                index = endOfLine(body, index);
-                continue;
-            }
-            if (character == '#' && atLineStart) {
-                index = endOfLine(body, index);
-                continue;
-            }
-            if (character == '{' && index + 1 < length && body.charAt(index + 1) == '%') {
-                inAssertBraces = true;
-                hasCode = true;
-                atLineStart = false;
-                index += 2;
-                continue;
-            }
-            if (character == '\'') {
-                inSingleQuote = true;
-                hasCode = true;
-                atLineStart = false;
-                index++;
-                continue;
-            }
-            if (character == '"') {
-                inDoubleQuote = true;
-                hasCode = true;
-                atLineStart = false;
-                index++;
-                continue;
-            }
-            if (character == ';') {
-                semicolons.add(index + 1);
-                hasCode = true;
-                atLineStart = false;
-                index++;
-                continue;
-            }
-            if (!Character.isWhitespace(character)) {
-                hasCode = true;
-                atLineStart = false;
-            }
-            index++;
-        }
-        return new Scan(semicolons, hasCode);
-    }
 
-    /** 注释起点 → 行尾（不吞掉换行本身）。 */
-    private static int endOfLine(String text, int from) {
-        int index = from;
-        while (index < text.length() && text.charAt(index) != '\n') {
-            index++;
+            @Override
+            public boolean codePoint(int position, char character) {
+                hasCode[0] = true;
+                return true;
+            }
+        };
+        LexicalScanner scanner = new LexicalScanner();
+        int lineStart = 0;
+        for (int index = 0; index <= body.length(); index++) {
+            if (index < body.length() && body.charAt(index) != '\n') {
+                continue;
+            }
+            scanner.scanLine(body.substring(lineStart, index), lineStart, events);
+            lineStart = index + 1;
         }
-        return index;
+        return new Scan(semicolons, hasCode[0]);
     }
 }

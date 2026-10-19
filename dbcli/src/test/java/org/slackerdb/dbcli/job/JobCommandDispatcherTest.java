@@ -27,6 +27,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class JobCommandDispatcherTest {
 
+    @Test
+    @DisplayName("WAIT 的 timeout 必须是正的有限秒数：负数 / NaN / Infinity 都给可读错误")
+    void waitTimeoutMustBePositiveAndFinite() {
+        dispatcher.execute(ir("action", "startJobmanager"));
+        dispatcher.execute(ir("action", "create", "jobName", "J", "param", params("script", "j.sql")));
+        dispatcher.execute(ir("action", "start", "jobName", "J"));
+
+        assertEquals("Invalid job wait timeout [-1]: expected a positive number of seconds.",
+                firstError(dispatcher.execute(ir("action", "wait", "jobName", "J",
+                        "param", params("timeout", "-1")))));
+        assertEquals("Invalid job wait timeout [NaN]: expected a positive number of seconds.",
+                firstError(dispatcher.execute(ir("action", "wait", "jobName", "J",
+                        "param", params("timeout", "NaN")))));
+        assertEquals("Invalid job wait timeout [Infinity]: expected a positive number of seconds.",
+                firstError(dispatcher.execute(ir("action", "wait", "jobName", "J",
+                        "param", params("timeout", "Infinity")))));
+    }
+
+    @Test
+    @DisplayName("_JOB WAIT TIMER: 缺点名：可读错误，不静默挂住")
+    void timerWaitNeedsAPointName() {
+        assertEquals("Timer point name is missing: write _JOB WAIT TIMER:<point>.",
+                firstError(dispatcher.execute(ir("action", "wait", "jobName", "TIMER:"))));
+    }
+
     @TempDir
     Path tempDir;
 
@@ -312,7 +337,7 @@ class JobCommandDispatcherTest {
                 firstError(dispatcher.execute(ir("action", "timer"))));
 
         dispatcher.execute(ir("action", "startJobmanager"));
-        assertEquals("Job wait timeout must be a number of seconds, but was [abc].",
+        assertEquals("Invalid job wait timeout [abc]: expected a positive number of seconds.",
                 firstError(dispatcher.execute(ir("action", "wait", "jobName", "X",
                         "param", params("timeout", "abc")))));
         assertEquals("Job or timer point [NOPE] not found.",

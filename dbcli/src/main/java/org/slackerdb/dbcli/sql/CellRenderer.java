@@ -72,10 +72,15 @@ public final class CellRenderer {
             return integer.toString();
         }
         if (value instanceof Double number) {
-            return BigDecimal.valueOf(number).toPlainString();
+            // NaN / ±Infinity 没有十进制形式，BigDecimal.valueOf 会抛 NumberFormatException。
+            // 它们又是合法的 DOUBLE 取值，因此按 Java 的固定写法渲染（NaN / Infinity / -Infinity）：
+            // 一个数据值不能把整次运行变成"未捕获异常 + 255"。
+            return Double.isFinite(number)
+                    ? BigDecimal.valueOf(number).toPlainString() : number.toString();
         }
         if (value instanceof Float number) {
-            return new BigDecimal(Float.toString(number)).toPlainString();
+            return Float.isFinite(number)
+                    ? new BigDecimal(Float.toString(number)).toPlainString() : number.toString();
         }
         if (value instanceof java.sql.Timestamp timestamp) {
             return localTimestamp(timestamp.toLocalDateTime());

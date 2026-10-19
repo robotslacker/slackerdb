@@ -79,12 +79,22 @@ public final class SshSessionRegistry implements AutoCloseable {
         currentSessionName = name;
     }
 
-    /** {@code _SSH disconnect}：关闭当前会话的连接（其它名字若指向同一连接也会失效 —— 名字是引用语义）。 */
+    /**
+     * {@code _SSH disconnect}：关闭当前会话的连接，并**摘掉所有指向它的名字**。
+     *
+     * <p>为什么名字也要删：名字是引用语义，连接关掉之后 "已有会话" 就是假的了。
+     * 留着它会让 {@code _ssh execute}/{@code _SSH SFTP} 走到"连接已断"的深水区
+     * （报 {@code SSH session is not established} 之类的驱动异常），而不是文档承诺的
+     * {@code SSH not connected.} / {@code SFTP not connected.}——状态必须反映真相，
+     * 与 {@code JdbcSqlExecutor.disconnect} 摘掉所有别名是同一条规则。</p>
+     */
     public synchronized void disconnectCurrent() {
         SshOperations operations = sessions.get(currentSessionName);
-        if (operations != null) {
-            operations.close();
+        if (operations == null) {
+            return;
         }
+        sessions.values().removeIf(candidate -> candidate == operations);
+        operations.close();
     }
 
     /** 关闭所有连接（进程退出/脚本结束/作业被中止时调用）。 */

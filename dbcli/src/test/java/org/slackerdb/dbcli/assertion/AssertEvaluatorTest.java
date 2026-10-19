@@ -25,6 +25,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AssertEvaluatorTest {
 
+    @Test
+    @DisplayName("引号里的比较符不是比较符：`'a=b' = 'c'` 是 false，不是语法错")
+    void comparatorInsideQuotedLiteralIsNotTheComparator() {
+        assertEquals("Assert fail.",
+                AssertEvaluator.evaluate("{% 'a=b' = 'c' %}", model(), null).status());
+        // 引号外真的是等号时照旧通过
+        assertEquals("Assert successful.",
+                AssertEvaluator.evaluate("{% 'a=b' = 'a=b' %}", model(), null).status());
+    }
+
     private static ResultModel model() {
         return new ResultModel(
                 0,

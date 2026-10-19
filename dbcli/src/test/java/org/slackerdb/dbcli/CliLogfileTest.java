@@ -189,11 +189,36 @@ class CliLogfileTest {
         assertEquals(0, result.exitCode);
         assertEquals("", result.err, "--silent 时 stdout 为空");
         assertEquals("", result.err, "--silent 时 stderr 也为空");
-        assertEquals("_assert 1 = 2, bad\nAssert [bad] fail.\nAssert [bad] fail.\n",
+        // 失败行只出现一次：它是"状态行"同时也是"错误"，同一个流（dbcli 的标准输出）上只打一遍
+        assertEquals("_assert 1 = 2, bad\nAssert [bad] fail.\n",
                 Files.readString(log, StandardCharsets.UTF_8),
-                "文件产物不受 --silent 影响：回显 + 状态行 + 错误行都在");
+                "文件产物不受 --silent 影响：回显 + 状态行都在，且失败行只出现一次");
     }
 
+    @Test
+    @DisplayName("失败状态行只打印一次（曾经在 stdout 上出现两遍）")
+    void failingStatusIsPrintedOnce() throws Exception {
+        Path script = script("once.sql",
+                "_assert 1 = 2, bad\n_compare missing-a.txt missing-b.txt\n");
+
+        Result result = run("--execute", script.toString());
+
+        assertEquals(0, result.exitCode);
+        assertEquals(1, occurrences(result.out, "Assert [bad] fail."),
+                "失败断言只出现一次: " + result.out);
+        // 第二条是 compare 的"文件不存在"错误（普通错误，不是状态行），不受影响
+        assertTrue(result.out.contains("ERROR: File missing-a.txt does not exist!"), result.out);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        int index = text.indexOf(needle);
+        while (index >= 0) {
+            count++;
+            index = text.indexOf(needle, index + needle.length());
+        }
+        return count;
+    }
     @Test
     @DisplayName("_SPOOL 与 --logfile 的 log 是同一份内容（数据 / 状态 / 回显 / 错误都在）")
     void spoolContentMatchesTheLog() throws Exception {

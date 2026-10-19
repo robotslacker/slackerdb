@@ -1,12 +1,7 @@
 package org.slackerdb.dbcli;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.LoggerContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.slackerdb.common.utils.AppDaemon;
-import org.slackerdb.common.utils.OSUtil;
-import org.slackerdb.dbcli.compare.LineRules;
+import org.slackerdb.dbcli.common.PathArguments;
 import org.slackerdb.dbcli.daemon.CliDaemon;
 import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.engine.ScriptContext;
@@ -16,9 +11,8 @@ import org.slackerdb.dbcli.engine.VariableResolver;
 import org.slackerdb.dbcli.repl.InteractiveConsole;
 import org.slackerdb.dbcli.repl.JLineLineSource;
 import org.slackerdb.dbcli.repl.LineSource;
-import org.slackerdb.dbcli.report.ReferenceReport;
+import org.slackerdb.dbcli.report.ReferenceCheck;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
-import org.slackerdb.dbcli.sql.RenderOptions;
 import org.slackerdb.dbcli.sql.SqlExecutor;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -29,7 +23,6 @@ import picocli.CommandLine.Spec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
-import java.io.Writer;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
@@ -43,7 +36,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
 /**
  * dbcli 顶层命令：参数解析 + **批处理入口**（{@code --execute} / stdin 管道）。
@@ -340,17 +332,10 @@ public class Cli implements Callable<Integer> {
     @Override
     public Integer call() {
         Map<String, String> variableTable = parseVariables();
-        PrintWriter out = spec.commandLine().getOut();
-        // <b>dbcli 从不写 stderr</b>：错误、提示、横幅、提示符统统走 stdout（外加文件产物）。
-        // err 这个名字保留在内部各处，指向的就是同一个 stdout——这样"只抓 stdout"也不会丢东西。
-        PrintWriter err = out;
-        if (silent) {
-            // --silent 的总闸：这次运行期间 stdout/stderr 一律丢弃（连参数校验、--ref 的提示、
-            // 控制台横幅、守护进程的"已启动"都算），只留退出码。文件产物不受影响。
-            out = discardOutput();
-            err = discardOutput();
-            silenceLogging();
-        }
+        // 输出策略只有一处（见 CliOutput）：--silent 时装丢弃流并降级第三方日志，否则 stderr 指向 stdout。
+        CliOutput terminal = CliOutput.attach(spec.commandLine(), silent);
+        PrintWriter out = terminal.out();
+        PrintWriter err = terminal.err();
 
         // 输出格式不在这里选：`_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 是脚本/控制台里的开关
         // （见 §7.5）。命令行只负责"跑哪个脚本、连哪里"，不再有"怎么打印"的参数。
@@ -397,13 +382,15 @@ public class Cli implements Callable<Integer> {
             out.flush();
             return 0;
         }
-        Path scriptFile = execute == null || "-".equals(execute)
-                ? null : Path.of(execute).toAbsolutePath().normalize();
-        if (scriptFile != null && !Files.isRegularFile(scriptFile)) {
-            err.println("Script file [" + execute + "] does not exist.");
+        RunPlan runPlan;
+        try {
+            runPlan = RunPlan.resolve(execute);
+        } catch (RunPlan.MissingScriptException missingScript) {
+            err.println(missingScript.getMessage());
             err.flush();
             return 1;
         }
+        Path scriptFile = runPlan.scriptFile();
 
         if (daemonMode) {
             // 先在本进程把"脚本在不在"这类能立刻判断的事判掉，再 fork：否则错误只能落在后台副本的
@@ -416,53 +403,24 @@ public class Cli implements Callable<Integer> {
             // --pidfile 照旧会写，这样"起不来后台"时使用者仍然拿得到那个 pid
         }
 
-        // 工作目录 = 脚本所在目录（**脚本里**的相对路径都以它为准）；stdin 与控制台用进程当前目录
-        Path workingDirectory = scriptFile == null || scriptFile.getParent() == null
-                ? Path.of("").toAbsolutePath() : scriptFile.getParent();
-        // 命令行选项（--profile/--logfile/--reference/--report-dir/--pidfile）按**进程当前目录**解析：
-        // 它们属于"这次怎么调 dbcli"，与脚本放在哪里无关（脚本里的路径才跟脚本走）
-        Path processDirectory = Path.of("").toAbsolutePath();
+        // 工作目录/命令行基准目录的规则见 RunPlan（脚本里的相对路径跟脚本，命令行选项跟进程当前目录）
+        Path workingDirectory = runPlan.workingDirectory();
+        Path processDirectory = runPlan.processDirectory();
 
-        // --ref（--reference 的别名）：**给了它才进入"一条龙"**——隐含 log + 收尾比对；
-        // 不给就是普通客户端（不落 log、不读 ref、不比对），行为与以前完全一致。
-        Path referenceFile = reference == null ? null : resolve(processDirectory, reference);
-        Path logFileTarget = logFile == null ? null : resolve(processDirectory, logFile);
-        if (referenceFile != null) {
-            Path referenceDirectory = referenceFile.getParent();
-            if (referenceDirectory != null && !Files.isDirectory(referenceDirectory)) {
-                // 目录都不在 ⇒ 显然是路径写错，当场报错（否则只会在收尾时得到一条含糊的"文件不存在"）
-                err.println("Reference directory [" + referenceDirectory + "] does not exist.");
-                err.flush();
-                return 1;
-            }
-            if (logFileTarget == null) {
-                // "--execute 自带 --logfile"：有脚本名才能派生 log；stdin/控制台没有，必须显式给
-                if (scriptFile == null) {
-                    err.println("--ref needs a script to name the run log; "
-                            + "use --logfile <file> with stdin or the console.");
-                    err.flush();
-                    return CliDaemon.EXIT_USAGE;
-                }
-                logFileTarget = defaultRunLog(scriptFile);
-            }
-        }
-        if (reportDir != null && referenceFile == null) {
-            // 产物目录只为 --reference 存在：少了参考文件就没有"比对产物"这回事，写错要当场说清
-            err.println("--report-dir requires --reference.");
+        ReportPlan reportPlan;
+        try {
+            // --ref（--reference 的别名）：**给了它才进入"一条龙"**——隐含 log + 收尾比对；
+            // 不给就是普通客户端（不落 log、不读 ref、不比对）。路径与校验规则见 ReportPlan。
+            reportPlan = ReportPlan.resolve(reference, logFile, reportDir, processDirectory, scriptFile);
+        } catch (ReportPlan.InvalidUsageException invalidUsage) {
+            err.println(invalidUsage.getMessage());
             err.flush();
-            return CliDaemon.EXIT_USAGE;
+            return invalidUsage.exitCode();
         }
-        // 产物目录的默认值：**本次运行的 work 文件（那条 log）所在目录**，而不是 golden 旁边——
-        // golden 常放在只读夹具/受版本控制的目录里，往那儿写 .suc/.dif 既可能没权限也会污染工作区。
-        Path reportDirectory;
-        if (reportDir != null) {
-            reportDirectory = resolve(processDirectory, reportDir);
-        } else {
-            Path logParent = logFileTarget == null ? null : logFileTarget.toAbsolutePath().getParent();
-            reportDirectory = logParent != null ? logParent : processDirectory;
-        }
-        // 有 --ref 时 log 一定存在（显式 --logfile 或上面派生出来的）；它就是这次运行的"被比对产物"
-        Path actualOutputFile = referenceFile == null ? null : logFileTarget;
+        Path referenceFile = reportPlan.referenceFile();
+        Path logFileTarget = reportPlan.logFileTarget();
+        Path reportDirectory = reportPlan.reportDirectory();
+        Path actualOutputFile = reportPlan.actualOutputFile();
 
         VariableResolver resolver = new VariableResolver(variableTable);
 
@@ -470,9 +428,13 @@ public class Cli implements Callable<Integer> {
         // 放在这里而不是更早：前面的每一处早退都是"这次运行没跑起来"，那时不该留下一个 pidfile。
         PidFile pidFileHolder = null;
         if (pidFile != null && !pidFile.isBlank()) {
-            pidFileHolder = new PidFile(resolvePidFile(pidFile));
             try {
+                pidFileHolder = new PidFile(resolvePidFile(pidFile));
                 pidFileHolder.writeCurrent();
+            } catch (PathArguments.InvalidPathException invalidPath) {
+                err.println(invalidPath.getMessage());
+                err.flush();
+                return CliDaemon.EXIT_ERROR;
             } catch (IOException pidFailed) {
                 err.println(CliDaemon.cannotWritePidFile(pidFile, messageOf(pidFailed)));
                 err.flush();
@@ -481,7 +443,7 @@ public class Cli implements Callable<Integer> {
         }
 
         try (SqlExecutor executor = new JdbcSqlExecutor();
-             ScriptOutput scriptOutput = new ScriptOutput(out, err, silent);
+             ScriptOutput scriptOutput = terminal.scriptOutput();
              ScriptContext context = new ScriptContext(executor, scriptOutput, resolver, workingDirectory)) {
             // 输出格式走默认值（table / 带表头 / 单格 40 列 / 整行 200 列）；
             // 脚本或 profile 里的 `_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 会按需改它
@@ -496,9 +458,7 @@ public class Cli implements Callable<Integer> {
                     return 1;
                 }
             }
-            String scriptName = scriptFile != null
-                    ? scriptFile.getFileName().toString()
-                    : (stdinScript != null ? "<stdin>" : "<console>");
+            String scriptName = runPlan.scriptName(stdinScript);
             ScriptRunner runner = new ScriptRunner(context);
             // 连接参数：命令行 --logon 优先，没给才用环境变量 SLACKERDB_LOGON；两者都没有就不自动连接
             LogonRequest logonRequest = resolveLogon();
@@ -723,49 +683,21 @@ public class Cli implements Callable<Integer> {
     private int finish(int runCode, ScriptOutput scriptOutput, String scriptName,
                        Path actualOutputFile, Path referenceFile, Path reportDirectory,
                        ScriptContext context, PrintWriter err) {
-        scriptOutput.stopTee();
         if (referenceFile == null) {
+            scriptOutput.stopTee();
             return runCode;
         }
-        if (!Files.isRegularFile(referenceFile)) {
-            // 没有就是没有：不猜"这是第一次、应该放行"。要录制就自己把这次运行的 log 复制成 ref。
-            err.println("Reference file [" + referenceFile + "] does not exist.");
-            err.flush();
-            return runCode == 0 ? 1 : runCode;
-        }
-        try {
-            ReferenceReport.Comparison comparison = new ReferenceReport(scriptName, actualOutputFile,
-                    referenceFile, reportDirectory, context.dispatcher().compareRules()).write();
-            if (comparison.identical()) {
-                return runCode;
-            }
-            // 差异明细已经落在 <ref>.dif；这里只给两句：结论 + 去哪看差异
-            err.println("Compare failed: " + referenceFile);
-            err.println("See [" + comparison.diffFile() + "] for details.");
-            err.flush();
-            return runCode == 0 ? 1 : runCode;
-        } catch (IOException reportFailed) {
-            err.println("Cannot write the reference report for [" + referenceFile + "]: "
-                    + messageOf(reportFailed));
-            err.flush();
-            return 1;
-        }
-    }
-
-    /** {@code --ref} 隐含的 log：脚本旁边、脚本名去扩展名 + {@code .log}。 */
-    private static Path defaultRunLog(Path scriptFile) {
-        String name = scriptFile.getFileName().toString();
-        int dot = name.lastIndexOf('.');
-        String base = dot > 0 ? name.substring(0, dot) : name;
-        Path parent = scriptFile.getParent();
-        Path log = parent == null ? Path.of(base + ".log") : parent.resolve(base + ".log");
-        return log.toAbsolutePath().normalize();
+        // 与作业的 reference 收尾共用同一份实现（见 ReferenceCheck）：退出码规则只有一处
+        ReferenceCheck.Outcome outcome = ReferenceCheck.finish(runCode, scriptName, actualOutputFile,
+                referenceFile, reportDirectory, scriptOutput,
+                context.dispatcher().compareRules(), err::println);
+        err.flush();
+        return outcome.exitCode();
     }
 
     /** 相对路径按给定的基准目录解析（命令行选项传的是**进程当前目录**）。 */
     private static Path resolve(Path workingDirectory, String path) {
-        Path file = Path.of(path);
-        return file.isAbsolute() ? file.normalize() : workingDirectory.resolve(file).normalize();
+        return PathArguments.resolve(workingDirectory, path);
     }
 
     /**
@@ -800,8 +732,14 @@ public class Cli implements Callable<Integer> {
     private Integer runProfiles(ScriptRunner runner, ScriptContext context, PrintWriter err,
                                 Path processDirectory) {
         for (String profile : profiles) {
-            Path file = Path.of(profile);
-            Path resolved = file.isAbsolute() ? file.normalize() : processDirectory.resolve(file).normalize();
+            Path resolved;
+            try {
+                resolved = PathArguments.resolve(processDirectory, profile);
+            } catch (PathArguments.InvalidPathException invalidPath) {
+                err.println(invalidPath.getMessage());
+                err.flush();
+                return 1;
+            }
             if (!Files.isRegularFile(resolved)) {
                 err.println("Profile script [" + profile + "] does not exist.");
                 err.flush();
@@ -924,45 +862,6 @@ public class Cli implements Callable<Integer> {
         spec.commandLine().getErr().flush();
     }
 
-    /** {@code --silent} 用的丢弃流：写入即丢弃（不攒内存，也不落任何字节）。 */
-    private static PrintWriter discardOutput() {
-        return new PrintWriter(Writer.nullWriter(), true);
-    }
-
-    /**
-     * 命令行里是否出现了 {@code --silent}（**参数解析之前**的判定，{@link Main} 用它装总闸）。
-     *
-     * <p>为什么要在解析前判一次：picocli 自己打印的"未知选项/缺少参数"发生在 {@link #call()} 之前，
-     * 只有把输出流在那之前就换成丢弃流，{@code --silent} 才真正是"除了退出码什么都不打印"。
-     * 只看独立出现的 {@code --silent}（它是无参选项，写不出别的形态）。</p>
-     */
-    static boolean silentRequested(String[] args) {
-        if (args == null) {
-            return false;
-        }
-        for (String argument : args) {
-            if ("--silent".equals(argument)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * {@code --silent} 时把日志后端也关掉（{@code logback.xml} 里 WARN 以上写 stdout）。
-     *
-     * <p>本模块自己不打日志，但驱动 / JLine / SQLite 这些第三方库会打；"完全静默"要求连它们的
-     * 告警也不出现。没有 logback 实现时什么都不做（静默只保证本程序自己不打字）。</p>
-     */
-    private static void silenceLogging() {
-        try {
-            if (LoggerFactory.getILoggerFactory() instanceof LoggerContext context) {
-                context.getLogger(Logger.ROOT_LOGGER_NAME).setLevel(Level.OFF);
-            }
-        } catch (RuntimeException | LinkageError ignored) {
-            // 换了 SLF4J 实现或没有 logback：静默仍然成立，只是少了"顺带关第三方日志"这一层
-        }
-    }
 
     private static String messageOf(Throwable failure) {
         String message = failure == null ? null : failure.getMessage();

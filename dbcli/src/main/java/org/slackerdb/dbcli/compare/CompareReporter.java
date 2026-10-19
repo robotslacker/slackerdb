@@ -126,7 +126,8 @@ public final class CompareReporter {
 
     /**
      * 报告行：{@code ' '}/{@code '-'}/{@code '+'}/{@code 'S'} 四种，
-     * 形如 {@code "-     3 Russia"}（flag + 6 字符右对齐行号 + 1 空格 + 原文，原文不 strip）。
+     * 形如 {@code "-     3 Russia"}（flag + 右对齐行号 + 1 空格 + 原文，原文不 strip）。
+     * 行号格**最小** 6 字符；行号 >= 1,000,000 时自然变宽（读取按数字解析，不按固定下标）。
      */
     public List<String> reportLines() {
         return reportLines;
@@ -275,6 +276,9 @@ public final class CompareReporter {
                 default -> throw new CompareReportException("Missed line number. Bad compare result. [" + line + "]");
             }
         }
+        // 工作文件末尾被 skip/igblank 丢掉的行也要补成 'S' 行：它们只出现在"最后一条保留行之后"，
+        // 上面的循环补不到（循环只在两条保留行之间补）。少了这些行，.dif 就无法解释"为什么判为一致"。
+        appendIgnoredLines(report, workLines, workLastPos, workLines.size() + 1);
         return report;
     }
 
@@ -286,19 +290,51 @@ public final class CompareReporter {
         }
     }
 
+    /**
+     * 从一行报告里取行号：跳过旗标与对齐用的空格，再读一串数字。
+     *
+     * <p>**不能**按固定下标取（原来是 {@code substring(1, 7)}）：行号格是 {@code %6d}（最小宽度 6），
+     * 行号 >= 1,000,000 时字段自然变成 7 位以上，固定下标会把 1000000 读成 100000、
+     * 正文也从错误的位置切起——大文件报告会静默串位。</p>
+     */
     private static int lineNumber(String line) {
-        if (line.length() < 7) {
+        int start = digitsStart(line);
+        int end = start;
+        while (end < line.length() && Character.isDigit(line.charAt(end))) {
+            end++;
+        }
+        if (start == end) {
             throw new CompareReportException("Missed line number. Bad compare result. [" + line + "]");
         }
         try {
-            return Integer.parseInt(line.substring(1, 7).strip());
+            return Integer.parseInt(line.substring(start, end));
         } catch (NumberFormatException badNumber) {
             throw new CompareReportException("Missed line number. Bad compare result. [" + line + "]");
         }
     }
 
+    /** 行号数字串的起始下标（旗标之后、跳过对齐空格）。 */
+    private static int digitsStart(String line) {
+        if (line.length() < 2) {
+            throw new CompareReportException("Missed line number. Bad compare result. [" + line + "]");
+        }
+        int index = 1;
+        while (index < line.length() && line.charAt(index) == ' ') {
+            index++;
+        }
+        return index;
+    }
+
+    /** 正文：行号之后那一个空格之后的全部内容（正文自身的首尾空白原样保留）。 */
     private static String contentOf(String line) {
-        return line.length() <= 8 ? "" : line.substring(8);
+        int index = digitsStart(line);
+        while (index < line.length() && Character.isDigit(line.charAt(index))) {
+            index++;
+        }
+        if (index < line.length() && line.charAt(index) == ' ') {
+            index++;
+        }
+        return index >= line.length() ? "" : line.substring(index);
     }
 
     private static String workLine(List<String> workLines, int lineNumber) {
@@ -309,7 +345,7 @@ public final class CompareReporter {
         return workLines.get(lineNumber - 1);
     }
 
-    /** 行号格子：右对齐宽度 6（{@code String.format("%6d", lineno)}）。 */
+    /** 行号格子：右对齐，**最小**宽度 6（{@code String.format("%6d", lineno)}；更大的行号原样变宽，不截断）。 */
     private static String formatLineNumber(int lineNumber) {
         return String.format("%6d", lineNumber);
     }
