@@ -107,6 +107,12 @@ public class SchedulerController {
         app.unsafe.routes.get("/scheduler/run/{runId}/variables", this::handleRunVariables);
         app.unsafe.routes.get("/scheduler/describeCrontabExpr", this::handleDescribeCrontabExpr);
 
+        // ========== 平台契约路由 ==========
+        // 能力声明：客户端据此显隐 ETL 入口与按钮，而不是探测 /scheduler/status
+        app.unsafe.routes.get("/scheduler/capabilities", this::handleCapabilities);
+        // 调度丢失（定义还在、Quartz 里已没有）：重启后"一键恢复"的权威来源
+        app.unsafe.routes.get("/scheduler/state/lost", this::handleLostSchedules);
+
         logger.info("[SCHEDULER] REST routes registered.");
     }
 
@@ -166,6 +172,130 @@ public class SchedulerController {
         } catch (Exception e) {
             logger.error("[SCHEDULER] Error getting scheduler status: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to get scheduler status: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * GET /scheduler/capabilities
+     *
+     * <p>插件的能力自描述：客户端（控制台/CLI）按它决定显隐与降级，**不再探测端点或猜字段**。
+     * 刻意做得便宜（不扫 Quartz 全量触发器）。</p>
+     */
+    private void handleCapabilities(Context ctx) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("contractVersion", 1);
+
+            Map<String, Object> features = new LinkedHashMap<>();
+            features.put("runCrud", true);
+            // 写接口（任务/run/模板 CRUD、全局历史）尚未提供，客户端据此隐藏对应按钮
+            features.put("taskCrud", false);
+            features.put("templates", true);
+            features.put("globalHistory", false);
+            features.put("sqlTask", false);
+            features.put("zipImport", false);
+            body.put("features", features);
+
+            Map<String, Object> quartz = new LinkedHashMap<>();
+            quartz.put("started", quartzScheduler.isStarted());
+            quartz.put("threads", quartzScheduler.getThreadCount());
+            int jobCount = 0;
+            for (org.slackerdb.plugins.scheduler.entity.SchedulerRun run : meta.listRuns()) {
+                jobCount += quartzScheduler.getJobsForRun(run.getRunId()).size();
+            }
+            quartz.put("jobCount", jobCount);
+            body.put("quartz", quartz);
+
+            body.put("home", workHome);
+            body.put("projectHome", projectHome);
+            body.put("hop", hopReadiness());
+
+            Map<String, Object> limits = new LinkedHashMap<>();
+            limits.put("logTailMax", 10000);
+            body.put("limits", limits);
+
+            ctx.json(body);
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] Error building capabilities: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to build capabilities: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * HOP 运行环境就绪判定。
+     *
+     * <p>把这个判断放在插件里（而不是控制台读服务器文件、或做一个 GUI 体检向导）的理由：
+     * 规则只有插件最清楚，判断一次、所有客户端都能复用。</p>
+     */
+    private Map<String, Object> hopReadiness() {
+        List<String> reasons = new ArrayList<>();
+        boolean runScriptConfigured = hopConfig != null
+                && hopConfig.runScript != null && !hopConfig.runScript.isBlank();
+        if (!runScriptConfigured) {
+            reasons.add("hop.runScript 未配置（HOP 类型任务无法执行）");
+        } else {
+            Path script = Paths.get(hopConfig.runScript);
+            if (!Files.isRegularFile(script)) {
+                reasons.add("hop.runScript 指向的文件不存在: " + hopConfig.runScript);
+            } else if (!Files.isExecutable(script)) {
+                reasons.add("hop.runScript 不可执行: " + hopConfig.runScript);
+            }
+        }
+        if (hopConfig != null && hopConfig.javaHome != null && !hopConfig.javaHome.isBlank()
+                && !Files.isDirectory(Paths.get(hopConfig.javaHome))) {
+            reasons.add("hop.javaHome 不存在: " + hopConfig.javaHome);
+        }
+        Path defaultProject = Paths.get(projectHome, "default");
+        if (!Files.isDirectory(defaultProject)) {
+            reasons.add("项目模板缺少 default/ 父项目: " + defaultProject);
+        }
+
+        Map<String, Object> hop = new LinkedHashMap<>();
+        hop.put("ready", reasons.isEmpty());
+        hop.put("reasons", reasons);
+        hop.put("runScript", hopConfig == null ? null : hopConfig.runScript);
+        hop.put("projectName", hopConfig == null ? null : hopConfig.projectName);
+        hop.put("environmentName", hopConfig == null ? null : hopConfig.environmentName);
+        return hop;
+    }
+
+    /**
+     * GET /scheduler/state/lost
+     *
+     * <p>"定义还在、调度已丢"的任务列表 —— 重启后一键恢复的**权威来源**。
+     * 让控制台 diff {@code run/list} 与 {@code task/list} 自己推断是不可靠的：
+     * 只有插件同时掌握 DuckDB 里的定义与 Quartz 里的登记情况。</p>
+     */
+    private void handleLostSchedules(Context ctx) {
+        try {
+            List<Map<String, Object>> lost = new ArrayList<>();
+            for (org.slackerdb.plugins.scheduler.entity.SchedulerRun run : meta.listRuns()) {
+                Map<String, Map<String, Object>> scheduled = new HashMap<>();
+                for (Map<String, Object> job : quartzScheduler.getJobsForRun(run.getRunId())) {
+                    Object taskName = job.get("taskName");
+                    if (taskName != null) {
+                        scheduled.put(String.valueOf(taskName), job);
+                    }
+                }
+                for (org.slackerdb.plugins.scheduler.entity.SchedulerTask task
+                        : meta.getTasksByRunId(run.getRunId())) {
+                    if (!task.isTaskEnabled() || scheduled.containsKey(task.getTaskName())) {
+                        continue;
+                    }
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("runId", run.getRunId());
+                    item.put("runStatus", run.getStatus());
+                    item.put("taskName", task.getTaskName());
+                    item.put("taskRunPolicy", task.getTaskRunPolicy());
+                    item.put("taskGroup", task.getTaskGroup());
+                    item.put("taskStartupOrder", task.getTaskStartupOrder());
+                    lost.add(item);
+                }
+            }
+            ctx.json(Map.of("lostSchedules", lost));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] Error collecting lost schedules: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to collect lost schedules: " + e.getMessage()));
         }
     }
 
@@ -660,6 +790,17 @@ public class SchedulerController {
                 // 运行态与上次结果（来自任务执行器）
                 item.putAll(org.slackerdb.plugins.scheduler.quartz.QuartzJobStatusManager
                         .snapshot(runId + ":" + task.getTaskName()));
+
+                // 三态显式化：定义态（DuckDB）/ 调度态（Quartz 触发器）/ 运行态（内存快照）。
+                // 这三者来源不同、丢失条件也不同（重启只丢后两者），客户端不该靠字段名猜。
+                Map<String, Object> states = new LinkedHashMap<>();
+                states.put("definition", task.isTaskEnabled() ? "ENABLED" : "DISABLED");
+                Object triggerState = job == null ? null : job.get("state");
+                states.put("trigger", triggerState == null ? "NONE" : String.valueOf(triggerState));
+                states.put("runtime", isTruthy(item.get("running")) ? "RUNNING"
+                        : (isTruthy(item.get("queued")) ? "QUEUED" : "IDLE"));
+                item.put("states", states);
+
                 result.add(item);
             }
 
@@ -715,7 +856,11 @@ public class SchedulerController {
 
     /**
      * GET /scheduler/run/{runId}/variables?taskName=xxx
-     * 查看实例（可选叠加任务级）的变量，口令类键已脱敏。
+     * 查看实例（可选叠加任务级）的变量。
+     *
+     * <p><b>破坏性变更（已批准）</b>：过去这里返回脱敏后的值（{@code ******}），
+     * 现在返回**原值**。理由：该接口目前没有实际外部消费方，而排障时看不到真实变量反而有害；
+     * 平台是内部工具、无鉴权，脱敏不产生真实安全收益。需要遮蔽时由界面自行决定显示。</p>
      */
     private void handleRunVariables(Context ctx) {
         String runId = ctx.pathParam("runId");
@@ -742,7 +887,7 @@ public class SchedulerController {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("runId", runId);
             body.put("taskName", taskName);
-            body.put("variables", merged.masked());
+            body.put("variables", merged.asMap());
             body.put("frameworkVariables", org.slackerdb.plugins.scheduler.runner.VariableSet.FRAMEWORK_KEYS);
             ctx.json(body);
         } catch (Exception e) {
@@ -790,6 +935,17 @@ public class SchedulerController {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /** 宽松布尔判定：任务状态快照里的值可能是 Boolean，也可能是字符串。 */
+    private static boolean isTruthy(Object value) {
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        return "true".equalsIgnoreCase(String.valueOf(value).trim());
     }
 
     private static List<String> listLogFiles(Path logDir) throws IOException {

@@ -82,6 +82,21 @@ public class DynamicQuartzScheduler {
     }
 
     /**
+     * Quartz 是否已启动。
+     *
+     * <p>给能力声明（{@code /scheduler/capabilities}）用：过去 {@code /scheduler/status} 返回的是
+     * 硬编码常量，客户端无法据此判断调度器到底起没起。</p>
+     */
+    public boolean isStarted() {
+        try {
+            return quartzScheduler.isStarted();
+        } catch (SchedulerException e) {
+            logger.warn("[SCHEDULER] Could not read scheduler state: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Shutdown the Quartz scheduler.
      */
     public void shutdown() {
