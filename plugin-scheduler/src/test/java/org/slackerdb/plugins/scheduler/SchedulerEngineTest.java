@@ -536,13 +536,17 @@ class SchedulerEngineTest {
             long sizeAfterResume = Files.size(cronLog);
 
             quartz.pauseJob("Q1", "cron");
+            // 暂停那一刻可能已经有一次触发"在飞"（cron 每 2 秒一次）：先给它落盘的时间再取基准，
+            // 否则断言会与 in-flight 执行竞态 —— 这正是这条用例曾经偶发失败的原因。
+            Thread.sleep(1000);
+            long sizeAfterPause = Files.size(cronLog);
             Thread.sleep(3000);
-            assertEquals(sizeAfterResume, Files.size(cronLog), "暂停后不应继续触发");
+            assertEquals(sizeAfterPause, Files.size(cronLog), "暂停后不应继续触发");
 
             // RUN_ONCE 触发一次，且不得破坏周期触发器
             quartz.startJob("Q1", "cron", "RUN_ONCE");
             Thread.sleep(4000);
-            assertTrue(Files.size(cronLog) > sizeAfterResume, "RUN_ONCE 应实际执行一次");
+            assertTrue(Files.size(cronLog) > sizeAfterPause, "RUN_ONCE 应实际执行一次");
             Map<String, Object> afterOnce = quartz.getJobsForRun("Q1").get(0);
             assertNotNull(afterOnce.get("nextFireTime"),
                     "RUN_ONCE 不应删除周期触发器: " + afterOnce);

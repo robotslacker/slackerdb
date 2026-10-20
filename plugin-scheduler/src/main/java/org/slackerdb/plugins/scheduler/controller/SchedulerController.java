@@ -383,7 +383,9 @@ public class SchedulerController {
      * <p>字段集合与模板清单（{@link TaskTemplateLoader}）一致，包括 {@code taskRetryTimes} /
      * {@code taskRetryInterval} / {@code taskMandatory} / 任务级 {@code variables}（只支持扁平标量值）。</p>
      *
-     * <p>内联任务会**先校验后落地**：{@code taskScriptType} 只接受 {@code HOP}/{@code SHELL}/{@code COMMAND}
+     * <p>顶层只接受 {@code projectType} / {@code configJson} / {@code runId} / {@code tasks}，且 {@code tasks}
+     * 必须是数组；未知字段（例如把 {@code tasks} 拼成 {@code task}）直接 400 —— 否则会静默回落到模板任务。
+     * 内联任务会**先校验后落地**：{@code taskScriptType} 只接受 {@code HOP}/{@code SHELL}/{@code COMMAND}
      * （默认 {@code HOP}），策略与必填项同样校验；**未知字段也直接拒绝**（字段名拼错不再被静默忽略）。
      * 任一条不合格则整单 400，响应形如 {@code {"error":"invalid tasks","problems":[...]}}，
      * 且不会创建实例目录与运行记录。</p>
@@ -404,6 +406,15 @@ public class SchedulerController {
             if (runId == null || runId.isEmpty()) {
                 runId = LocalDateTime.now().format(
                         java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+            }
+
+            // 请求体顶层字段同样不许静默忽略：把 tasks 拼成 task 时会**静默回落到模板任务**，
+            // 症状极像“我明明传了任务却没生效”。这里先校验请求形状，再谈别的。
+            List<String> bodyProblems = validateRunBody(body);
+            if (!bodyProblems.isEmpty()) {
+                logger.warn("[SCHEDULER] 拒绝创建实例[{}]: 请求字段不合格: {}", runId, bodyProblems);
+                ctx.status(400).json(Map.of("error", "invalid request", "problems", bodyProblems));
+                return;
             }
 
             // Check for duplicate runId
@@ -1123,6 +1134,29 @@ public class SchedulerController {
             count++;
         }
         return count;
+    }
+
+    /**
+     * {@code POST /scheduler/run/create} 请求体允许的顶层字段。
+     *
+     * <p>为什么顶层也要白名单：把 {@code tasks} 拼成 {@code task} 时，旧实现会当成“没有内联任务”
+     * 而**静默回落到模板任务**——调用方拿到 201 和一堆自己没传的任务，这是最难排查的一类现象。</p>
+     */
+    private static final Set<String> RUN_BODY_FIELDS = Set.of("projectType", "configJson", "runId", "tasks");
+
+    /** 校验创建实例请求的形状；返回问题清单（空 = 合格）。 */
+    private static List<String> validateRunBody(JSONObject body) {
+        List<String> problems = new ArrayList<>();
+        for (String key : body.keySet()) {
+            if (!RUN_BODY_FIELDS.contains(key)) {
+                problems.add("请求体含未知字段[" + key + "]（可用: " + RUN_BODY_FIELDS + "）");
+            }
+        }
+        Object tasks = body.get("tasks");
+        if (tasks != null && !(tasks instanceof Collection)) {
+            problems.add("tasks 必须是数组（当前: " + tasks.getClass().getSimpleName() + "）");
+        }
+        return problems;
     }
 
     /**

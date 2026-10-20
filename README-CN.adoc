@@ -3038,6 +3038,9 @@ data/scheduler/projects/                 ← 模板根（projectHome）
 `variables`（只支持扁平标量值）同样校验，**字段名拼错（未知字段）也会被拒绝**；任一条不合格返回 `400` 与 `problems`
 清单，且不会创建实例目录与运行记录。模板清单里出现未知字段只记一条 warning（不阻断装载）。
 
+创建实例请求的**顶层**同理：只接受 `projectType` / `configJson` / `runId` / `tasks`，且 `tasks` 必须是数组；
+顶层未知字段（例如把 `tasks` 拼成 `task`）一律 `400`，不会静默回落到模板任务。
+
 ===== 变量：给 HOP 传连接信息
 
 HOP 工作流里的 `${XXX}` 与 HOP 连接元数据（`metadata/rdbms/*.json` 中的 `${HOST}`、`${PORT}` 等）

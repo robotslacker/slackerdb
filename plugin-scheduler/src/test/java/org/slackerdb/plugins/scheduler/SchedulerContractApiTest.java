@@ -335,4 +335,45 @@ class SchedulerContractApiTest {
                 "应指出拼错的字段名（taskTimeouts ≠ taskTimeout），实际: " + problems);
         assertNull(meta.getRun(runId), "拒绝时不应写入运行记录");
     }
+
+    @Test
+    @DisplayName("创建实例请求顶层字段拼错（task 而非 tasks）时 400，不静默回落到模板任务")
+    void unknownRunBodyFieldIsRejected() throws Exception {
+        String runId = "20260202000006";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "task": [ { "taskName": "被拼错的任务", "taskScript": "echo hi" } ]
+                }
+                """.formatted(runId));
+        assertEquals(400, response.statusCode(),
+                "顶层未知字段必须被拒绝（否则会静默回落到模板任务），实际响应: " + response.body());
+
+        JSONObject body = JSONObject.parseObject(response.body());
+        assertEquals("invalid request", body.getString("error"));
+        assertTrue(body.getJSONArray("problems").toJSONString().contains("未知字段[task]"),
+                "应指出顶层拼错的字段，实际: " + body.getJSONArray("problems"));
+        assertNull(meta.getRun(runId), "拒绝时不应写入运行记录");
+        assertFalse(Files.exists(tempDir.resolve("work").resolve("runs").resolve(runId)),
+                "拒绝时不应创建实例目录");
+    }
+
+    @Test
+    @DisplayName("tasks 不是数组时 400（而不是 500 或静默回落）")
+    void nonArrayTasksAreRejected() throws Exception {
+        String runId = "20260202000007";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": { "taskName": "对象形式", "taskScript": "echo hi" }
+                }
+                """.formatted(runId));
+        assertEquals(400, response.statusCode(), "tasks 不是数组时应 400，实际响应: " + response.body());
+        assertTrue(JSONObject.parseObject(response.body()).getJSONArray("problems").toJSONString()
+                        .contains("tasks 必须是数组"),
+                "应指出 tasks 必须是数组，实际: " + response.body());
+        assertNull(meta.getRun(runId));
+    }
 }
