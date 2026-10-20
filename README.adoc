@@ -54,6 +54,13 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
     #        rebuild everything from source.
 ....
 
+TIP: On a zh-CN Windows box building with **JDK 8~17**, add
+`MAVEN_OPTS=-Dfile.encoding=UTF-8` (JDK 18+ already defaults to UTF-8, nothing to do).
+Without it the documentation PDF step prints one extra line,
+`error reading or parsing <M2_HOME>/conf/settings.xml`: it comes from the `jar-dependencies`
+gem inside JRuby reading the (UTF-8) Maven settings with the platform GBK charset.
+It is **harmless** (the PDF is produced as usual), but it reads like a build error.
+
 ==== Start db server
 
 ....
@@ -3187,6 +3194,13 @@ The task list `conf/defaultSchedulerTask.json` is **keyed by task name**:
 The task list may also be placed at the template root (`projects/conf/defaultSchedulerTask.json`) and shared by all
 templates; a missing task list is not an error — the instance simply has no pre-configured tasks. Tasks can also be
 supplied directly through the `tasks` parameter of the create-instance endpoint.
+
+The field set above applies to **both** entry points (template list and the inline `tasks[]` of
+`POST /scheduler/run/create`). Inline tasks are validated before anything is created: `taskScriptType` only accepts
+`HOP`/`SHELL`/`COMMAND` (default `HOP`), and policies, `taskRetryTimes`/`taskRetryInterval`, `taskMandatory` and
+`variables` (flat scalar values only) are checked too — **unknown field names are rejected as well**. Any invalid
+entry yields `400` with a `problems` array and no instance directory or run record is created. In a template list an
+unknown field only produces a warning (loading is not blocked).
 
 ===== Variables: Passing Connection Information to HOP
 

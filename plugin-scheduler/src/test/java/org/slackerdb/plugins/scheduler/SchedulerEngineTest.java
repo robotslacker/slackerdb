@@ -3,6 +3,7 @@ package org.slackerdb.plugins.scheduler;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
@@ -199,6 +200,24 @@ class SchedulerEngineTest {
     }
 
     @Test
+    @DisplayName("模板清单里的未知字段只记 warning，不阻断装载")
+    void templateLoaderWarnsOnUnknownFields(@TempDir Path tempDir) throws Exception {
+        Path conf = tempDir.resolve("projects/typo/conf");
+        Files.createDirectories(conf);
+        Files.writeString(conf.resolve(TaskTemplateLoader.FILE_NAME), """
+                {
+                  "拼错字段": { "taskScript": "ok.hwf", "taskTimeouts": 600 }
+                }
+                """, StandardCharsets.UTF_8);
+
+        TaskTemplateLoader.Loaded loaded = TaskTemplateLoader.load(tempDir.resolve("projects"), "typo", "R7");
+        assertEquals(1, loaded.tasks().size(), "未知字段不应让任务被跳过: " + loaded.warnings());
+        assertEquals(1, loaded.warnings().size(), "应给出未知字段告警: " + loaded.warnings());
+        assertTrue(loaded.warnings().get(0).contains("未知字段[taskTimeouts]"),
+                "告警应指出具体字段名: " + loaded.warnings());
+    }
+
+    @Test
     void templateLoaderNormalizesGroupOrder(@TempDir Path tempDir) throws Exception {
         Path conf = tempDir.resolve("projects/grp/conf");
         Files.createDirectories(conf);
@@ -380,6 +399,42 @@ class SchedulerEngineTest {
         missing.hop.runScript = tempDir.resolve("hop/hop-run.bat").toString();
         assertEquals(TaskResult.EXIT_START_FAILED,
                 new ProcessTaskExecutor(logger).execute(missing).exitCode, "工作流缺失应返回 -1");
+    }
+
+    @Test
+    @DisplayName("执行器按白名单派发：SQL / 未知类型明确失败，绝不当成命令行去执行")
+    void processExecutorRejectsUnsupportedTypes(@TempDir Path tempDir) throws Exception {
+        var logger = LoggerFactory.getLogger("test-executor-types");
+        Path runHome = tempDir.resolve("runs/R11");
+        Files.createDirectories(runHome);
+
+        // SQL 不是任务类型（SQL 写进 HOP 工作流的 SQL action）：必须明确失败，而不是被当成 shell 去跑
+        TaskRequest sql = shell(runHome, "sql", "echo SHOULD-NOT-RUN", 30);
+        sql.scriptType = "SQL";
+        TaskResult sqlResult = new ProcessTaskExecutor(logger).execute(sql);
+        assertEquals(TaskResult.EXIT_START_FAILED, sqlResult.exitCode,
+                "SQL 类型应直接失败: " + sqlResult.describe());
+        assertTrue(sqlResult.errorMessage.contains("不支持的任务类型")
+                        && sqlResult.errorMessage.contains("SQL"),
+                "错误信息应指出类型不受支持并给出 SQL 的出路，实际: " + sqlResult.errorMessage);
+        Path sqlLog = Path.of(sqlResult.logFile);
+        assertTrue(!Files.exists(sqlLog) || Files.readString(sqlLog, StandardCharsets.UTF_8).isEmpty(),
+                "被拒绝的类型不应产生任何命令输出（否则说明它真的被执行了）");
+
+        // 未知/历史类型同样拒绝，且不执行
+        TaskRequest unknown = shell(runHome, "unknown", "echo SHOULD-NOT-RUN", 30);
+        unknown.scriptType = "PYTHON";
+        TaskResult unknownResult = new ProcessTaskExecutor(logger).execute(unknown);
+        assertEquals(TaskResult.EXIT_START_FAILED, unknownResult.exitCode,
+                "未知类型应直接失败: " + unknownResult.describe());
+        assertTrue(unknownResult.errorMessage.contains("不支持的任务类型"),
+                "错误信息应指出类型不受支持，实际: " + unknownResult.errorMessage);
+
+        // SHELL / COMMAND 仍然照常执行
+        TaskRequest command = shell(runHome, "command", "echo HELLO-COMMAND", 30);
+        command.scriptType = "COMMAND";
+        TaskResult commandResult = new ProcessTaskExecutor(logger).execute(command);
+        assertTrue(commandResult.isSuccess(), "COMMAND 应正常执行: " + commandResult.describe());
     }
 
     // ==================================================================

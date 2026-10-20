@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.slackerdb.plugins.scheduler.controller.SchedulerController;
 import org.slackerdb.plugins.scheduler.entity.SchedulerRun;
@@ -30,6 +31,7 @@ import org.slackerdb.plugins.scheduler.runner.TaskRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -130,6 +132,15 @@ class SchedulerContractApiTest {
                 HttpResponse.BodyHandlers.ofString());
     }
 
+    private static HttpResponse<String> post(String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create(baseUrl + path))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     @Test
     @DisplayName("/scheduler/capabilities 声明契约版本、能力开关、Quartz 真实状态与 HOP 就绪")
     void capabilitiesDeclareContractAndReadiness() throws Exception {
@@ -176,5 +187,152 @@ class SchedulerContractApiTest {
         }
         assertTrue(found, "启用了但没有登记到 Quartz 的任务必须出现在 lostSchedules 中；实际："
                 + lost.toJSONString());
+    }
+
+    @Test
+    @DisplayName("API 内联任务：不写 taskScriptType 时默认 HOP（与模板同源），小写类型归一化为大写")
+    void inlineTasksDefaultToHopAndAreNormalized() throws Exception {
+        String runId = "20260202000001";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": [
+                    { "taskName": "无类型", "taskScript": "echo hi" },
+                    { "taskName": "小写类型", "taskScript": "echo hi", "taskScriptType": "command" }
+                  ]
+                }
+                """.formatted(runId));
+        assertEquals(201, response.statusCode(), "合法任务应创建成功，实际响应: " + response.body());
+        assertEquals(2, JSONObject.parseObject(response.body()).getIntValue("taskCount"));
+
+        List<SchedulerTask> tasks = meta.getTasksByRunId(runId);
+        assertEquals(2, tasks.size(), "两个任务都应入库");
+        for (SchedulerTask task : tasks) {
+            if ("无类型".equals(task.getTaskName())) {
+                // 曾经这里默认落成 SQL（运行期必然被拒），现在与模板统一默认 HOP
+                assertEquals("HOP", task.getTaskScriptType(),
+                        "不写 taskScriptType 时应默认 HOP（与 TaskTemplateLoader 同源），实际: "
+                                + task.getTaskScriptType());
+            } else {
+                assertEquals("COMMAND", task.getTaskScriptType(),
+                        "小写类型应归一化为大写，实际: " + task.getTaskScriptType());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("API 内联任务不合格时整单 400（含 SQL），且不留下实例目录/运行记录")
+    void invalidInlineTasksAreRejectedWithoutSideEffects() throws Exception {
+        String runId = "20260202000002";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": [
+                    { "taskName": "sql任务", "taskScript": "select 1", "taskScriptType": "SQL" },
+                    { "taskName": "缺cron", "taskScript": "x.hwf", "taskRunPolicy": "CRONTAB" }
+                  ]
+                }
+                """.formatted(runId));
+        assertEquals(400, response.statusCode(), "不合格的任务定义必须整单拒绝，实际响应: " + response.body());
+
+        JSONObject body = JSONObject.parseObject(response.body());
+        JSONArray problems = body.getJSONArray("problems");
+        assertNotNull(problems, "拒绝时必须逐条给出问题，实际响应: " + response.body());
+        assertEquals(2, problems.size(), "两条不合格任务应各报一条，实际: " + problems);
+        String text = problems.toJSONString();
+        assertTrue(text.contains("SQL"), "应指出 SQL 不受支持，实际: " + problems);
+        assertTrue(text.contains("CRONTAB"), "应指出 CRONTAB 缺少表达式，实际: " + problems);
+
+        // 关键：先校验后落地 —— 不能留下“建了一半”的实例
+        assertNull(meta.getRun(runId), "任务定义不合格时不应写入运行记录");
+        assertFalse(Files.exists(tempDir.resolve("work").resolve("runs").resolve(runId)),
+                "任务定义不合格时不应创建实例目录");
+    }
+
+    @Test
+    @DisplayName("API 内联任务支持与模板相同的字段：taskRetryTimes/Interval、taskMandatory、任务级 variables")
+    void inlineTasksSupportRetryMandatoryAndVariables() throws Exception {
+        String runId = "20260202000003";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": [
+                    {
+                      "taskName": "重试任务",
+                      "taskScript": "echo hi",
+                      "taskScriptType": "SHELL",
+                      "taskFailPolicy": "RETRY",
+                      "taskRetryTimes": 3,
+                      "taskRetryInterval": 15,
+                      "taskMandatory": true,
+                      "variables": { "BIZ_HOST": "10.0.0.1", "BIZ_PORT": 1521 }
+                    }
+                  ]
+                }
+                """.formatted(runId));
+        assertEquals(201, response.statusCode(), "合法任务应创建成功，实际响应: " + response.body());
+
+        List<SchedulerTask> tasks = meta.getTasksByRunId(runId);
+        assertEquals(1, tasks.size());
+        SchedulerTask task = tasks.get(0);
+        assertEquals(3, task.getTaskRetryTimes(), "taskRetryTimes 必须落库（曾被静默丢弃）");
+        assertEquals(15, task.getTaskRetryInterval(), "taskRetryInterval 必须落库（曾被静默丢弃）");
+        assertTrue(task.isTaskMandatory(), "taskMandatory 必须落库（否则必选语义丢失）");
+
+        JSONObject variables = JSONObject.parseObject(task.getVariablesJson());
+        assertNotNull(variables, "任务级 variables 应被拍平写入 variables_json，实际: " + task.getVariablesJson());
+        assertEquals("10.0.0.1", variables.getString("BIZ_HOST"));
+        assertEquals("1521", variables.getString("BIZ_PORT"), "数字值应转成字符串");
+    }
+
+    @Test
+    @DisplayName("RETRY 却 retryTimes<=0、嵌套 variables、非布尔 mandatory：整单 400")
+    void invalidRetryAndVariablesAreRejected() throws Exception {
+        String runId = "20260202000004";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": [
+                    { "taskName": "空重试", "taskScript": "echo hi", "taskFailPolicy": "RETRY" },
+                    { "taskName": "嵌套变量", "taskScript": "echo hi",
+                      "variables": { "NESTED": { "a": 1 } } },
+                    { "taskName": "坏必选", "taskScript": "echo hi", "taskMandatory": "yes" }
+                  ]
+                }
+                """.formatted(runId));
+        assertEquals(400, response.statusCode(),
+                "不可重试的 RETRY 与非法 variables/mandatory 必须整单拒绝，实际响应: " + response.body());
+
+        String problems = JSONObject.parseObject(response.body()).getJSONArray("problems").toJSONString();
+        assertTrue(problems.contains("taskRetryTimes"),
+                "应指出 RETRY 缺少 taskRetryTimes（运行期会静默降级），实际: " + problems);
+        assertTrue(problems.contains("variables[NESTED]"), "应指出嵌套变量不受支持，实际: " + problems);
+        assertTrue(problems.contains("taskMandatory"), "应指出 taskMandatory 必须是布尔值，实际: " + problems);
+        assertNull(meta.getRun(runId), "拒绝时不应写入运行记录");
+    }
+
+    @Test
+    @DisplayName("内联任务出现未知字段（拼错）时 400，不再静默忽略")
+    void unknownInlineTaskFieldIsRejected() throws Exception {
+        String runId = "20260202000005";
+        HttpResponse<String> response = post("/scheduler/run/create", """
+                {
+                  "runId": "%s",
+                  "projectType": "demo",
+                  "tasks": [
+                    { "taskName": "拼错字段", "taskScript": "echo hi", "taskTimeouts": 600 }
+                  ]
+                }
+                """.formatted(runId));
+        assertEquals(400, response.statusCode(), "未知字段必须被拒绝，实际响应: " + response.body());
+
+        String problems = JSONObject.parseObject(response.body()).getJSONArray("problems").toJSONString();
+        assertTrue(problems.contains("未知字段[taskTimeouts]"),
+                "应指出拼错的字段名（taskTimeouts ≠ taskTimeout），实际: " + problems);
+        assertNull(meta.getRun(runId), "拒绝时不应写入运行记录");
     }
 }

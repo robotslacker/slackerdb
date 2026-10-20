@@ -57,6 +57,12 @@ SlackerDB 面向的是这样一类团队：想要 DuckDB 的分析性能，但�
     #        执行同样的 maven 命令，即可从源码重新构建全部产物。
 ....
 
+TIP: 在 zh-CN 的 Windows 上用 **JDK 8~17** 构建时，建议加上
+`MAVEN_OPTS=-Dfile.encoding=UTF-8`（JDK 18+ 默认就是 UTF-8，无需设置）。
+否则文档 PDF 阶段会多出一行 `error reading or parsing <M2_HOME>/conf/settings.xml`：
+那是 JRuby 里 jar-dependencies 按 GBK 读 UTF-8 的 Maven 配置导致的告警，
+**不影响产物**（PDF 照常生成），只是看着像构建错误。
+
 ==== 启动数据库服务器
 
 ....
@@ -3026,6 +3032,11 @@ data/scheduler/projects/                 ← 模板根（projectHome）
 
 清单文件也可以放在模板根目录（`projects/conf/defaultSchedulerTask.json`）供所有模板共用；
 找不到清单不会报错，实例就是没有预置任务。任务列表也可以用创建实例接口的 `tasks` 参数直接传入。
+
+上表字段在**两种入口上通用**（模板清单与 `POST /scheduler/run/create` 的内联 `tasks[]`）。内联任务会**先校验后落地**：
+`taskScriptType` 只接受 `HOP`/`SHELL`/`COMMAND`（默认 `HOP`），策略、`taskRetryTimes`/`taskRetryInterval`、`taskMandatory`、
+`variables`（只支持扁平标量值）同样校验，**字段名拼错（未知字段）也会被拒绝**；任一条不合格返回 `400` 与 `problems`
+清单，且不会创建实例目录与运行记录。模板清单里出现未知字段只记一条 warning（不阻断装载）。
 
 ===== 变量：给 HOP 传连接信息
 

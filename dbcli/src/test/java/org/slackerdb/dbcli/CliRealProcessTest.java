@@ -191,11 +191,13 @@ class CliRealProcessTest {
     }
 
     /**
-     * 宽松地按 UTF-8 读子进程的输出文件。
+     * 读取子进程的输出文件。
      *
-     * <p>子进程是独立 JVM：它写 stdout/stderr 用的是**平台默认字符集**（本机是 GBK），
-     * 而 dbcli 只承诺数据本身是 UTF-8。本测试断言的片段全是 ASCII，因此把解不出来的字节替换掉即可，
-     * 不必为了测试去改子进程的编码设置（那会掩盖"真实环境里编码是什么样"这件事）。</p>
+     * <p>子进程是独立 JVM，它写 stdout/stderr 用的是**部署环境的字符集**。本测试不去猜那个字符集，
+     * 也不在断言里出现非 ASCII 内容——**断言只允许用 ASCII**：ASCII 在任何字符集下字节都相同，
+     * 于是结论与部署环境无关（这正是这类"真进程"用例能稳定跑在不同机器上的前提）。</p>
+     *
+     * <p>解码本身宽松即可（UTF-8 + 把解不出来的字节替换掉）：反正断言不依赖那些字节。</p>
      */
     private static String readLenient(Path file) throws Exception {
         byte[] bytes = Files.readAllBytes(file);
@@ -285,14 +287,16 @@ class CliRealProcessTest {
     }
 
     @Test
-    @DisplayName("真进程：_connect 乱码 → 同一条无效连接串错误（原值回显 + 退出 1）")
+    @DisplayName("真进程：_connect 非连接串取值 → 同一条无效连接串错误（原值回显 + 退出 1）")
     void connectRejectsGarbage() throws Exception {
-        Path script = write("garbage.sql", "_connect 乱码\n");
+        // 取值只用 ASCII：子进程按**部署环境的字符集**写出字节，本测试不猜那个字符集，
+        // 也不断言任何非 ASCII 内容——否则换一个环境（GBK / UTF-8）结论就变。
+        Path script = write("garbage.sql", "_connect not-a-connection-string\n");
 
         Result result = run(null, "--execute", script.toString());
 
         assertEquals(0, result.exitCode(), result.stdout());
-        assertTrue(result.stdout().contains("Invalid connection string [乱码]."),
+        assertTrue(result.stdout().contains("Invalid connection string [not-a-connection-string]."),
                 "实际 stdout:\n" + result.stdout());
         assertEquals("", result.stderr(), "无效连接串不得往数据通道写东西");
     }

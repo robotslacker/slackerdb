@@ -15,8 +15,9 @@ import java.sql.Connection;
 /**
  * Scheduler plugin for Slackerdb.
  *
- * <p>Provides a cron-based job scheduling service that can execute SQL, HOP, and shell scripts
- * based on project templates defined on the filesystem.</p>
+ * <p>Provides a cron-based job scheduling service that can run HOP workflows ({@code .hwf}/{@code .hpl})
+ * and shell/command task types, based on project templates defined on the filesystem.
+ * (SQL is not a task type: SQL runs inside a HOP workflow's SQL action.)</p>
  *
  * <p>Key concepts:</p>
  * <ul>

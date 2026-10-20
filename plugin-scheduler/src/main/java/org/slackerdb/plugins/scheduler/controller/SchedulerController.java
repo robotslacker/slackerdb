@@ -1,6 +1,7 @@
 package org.slackerdb.plugins.scheduler.controller;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
@@ -8,6 +9,7 @@ import org.slackerdb.plugins.scheduler.entity.SchedulerRun;
 import org.slackerdb.plugins.scheduler.entity.SchedulerTask;
 import org.slackerdb.plugins.scheduler.entity.TaskHistory;
 import org.slackerdb.plugins.scheduler.meta.SchedulerMeta;
+import org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader;
 import org.slackerdb.plugins.scheduler.quartz.DynamicQuartzScheduler;
 import org.slf4j.Logger;
 
@@ -194,7 +196,7 @@ public class SchedulerController {
             features.put("templateRead", true);    // 只能读项目模板目录
             features.put("templates", false);      // 模板写（上传/删除/zip 导入）
             features.put("globalHistory", false);  // 跨实例的执行流水
-            features.put("sqlTask", false);        // SQL 类型任务真正可执行
+            features.put("sqlTask", false);        // 恒为 false：SQL 不是任务类型（写进 HOP 工作流的 SQL action）
             features.put("zipImport", false);
             body.put("features", features);
 
@@ -359,20 +361,32 @@ public class SchedulerController {
      *     {
      *       "taskName": "...",
      *       "taskScript": "...",
-     *       "taskScriptType": "SQL|HOP|SHELL",
+     *       "taskScriptType": "HOP|SHELL|COMMAND",
      *       "taskRunPolicy": "RUN_ONCE|CRONTAB|INTERVAL",
      *       "taskFailPolicy": "STOP|CONTINUE|RETRY",
+     *       "taskRetryTimes": 0,
+     *       "taskRetryInterval": 60,
      *       "taskParallelPolicy": "PARALLEL|SERIAL_DISCARD|SERIAL_DELAY|SERIAL_CATCHUP",
      *       "taskCrontabExpr": "...",
      *       "taskInterval": 0,
      *       "taskTimeout": 0,
      *       "taskEnabled": true,
+     *       "taskMandatory": false,
      *       "taskGroup": "...",
      *       "taskStartupOrder": 0,
-     *       "taskDescription": "..."
+     *       "taskDescription": "...",
+     *       "variables": { "KEY": "value" }
      *     }
      *   ]
      * }
+     *
+     * <p>字段集合与模板清单（{@link TaskTemplateLoader}）一致，包括 {@code taskRetryTimes} /
+     * {@code taskRetryInterval} / {@code taskMandatory} / 任务级 {@code variables}（只支持扁平标量值）。</p>
+     *
+     * <p>内联任务会**先校验后落地**：{@code taskScriptType} 只接受 {@code HOP}/{@code SHELL}/{@code COMMAND}
+     * （默认 {@code HOP}），策略与必填项同样校验；**未知字段也直接拒绝**（字段名拼错不再被静默忽略）。
+     * 任一条不合格则整单 400，响应形如 {@code {"error":"invalid tasks","problems":[...]}}，
+     * 且不会创建实例目录与运行记录。</p>
      */
     private void handleCreateRun(Context ctx) {
         try {
@@ -398,6 +412,18 @@ public class SchedulerController {
                 return;
             }
 
+            // 内联任务定义：**先校验、后落地**。API 不是模板清单，没有“跳过并告警”的余地 ——
+            // 不合格就整单 400，不能留下“建了一半”的实例目录/运行记录。
+            List<JSONObject> inlineTasks = body.getJSONArray("tasks") != null
+                    ? body.getJSONArray("tasks").toList(JSONObject.class)
+                    : Collections.emptyList();
+            List<String> problems = validateInlineTasks(inlineTasks);
+            if (!problems.isEmpty()) {
+                logger.warn("[SCHEDULER] 拒绝创建实例[{}]: 任务定义不合格: {}", runId, problems);
+                ctx.status(400).json(Map.of("error", "invalid tasks", "problems", problems));
+                return;
+            }
+
             // Create working directory
             String runDir = workHome + File.separator + "runs" + File.separator + runId;
             createRunDirectory(runDir);
@@ -418,11 +444,7 @@ public class SchedulerController {
             run.setUpdateTime(LocalDateTime.now());
             meta.insertRun(run);
 
-            // If inline tasks are provided, use them; otherwise load from project template
-            List<JSONObject> inlineTasks = body.getJSONArray("tasks") != null
-                    ? body.getJSONArray("tasks").toList(JSONObject.class)
-                    : Collections.emptyList();
-
+            // 内联任务（已在上面校验过）；没有内联任务时从项目模板清单装载
             int taskCount;
             if (!inlineTasks.isEmpty()) {
                 taskCount = createTasksFromApi(runId, inlineTasks);
@@ -1050,7 +1072,7 @@ public class SchedulerController {
             for (String key : object.keySet()) {
                 Object value = object.get(key);
                 if (value == null || value instanceof JSONObject
-                        || value instanceof com.alibaba.fastjson2.JSONArray) {
+                        || value instanceof JSONArray) {
                     continue;
                 }
                 result.put(key, String.valueOf(value));
@@ -1062,7 +1084,10 @@ public class SchedulerController {
     }
 
     /**
-     * Create tasks from API-provided task definitions.
+     * 写入 API 传入的任务定义（调用前必须已经过 {@link #validateInlineTasks(List)}）。
+     *
+     * <p>类型/策略一律按与模板装载相同的方式归一化（大写 + 默认值），默认类型与模板同源：
+     * {@link TaskTemplateLoader#DEFAULT_SCRIPT_TYPE}。SQL 不在支持之列，写进这里会先被校验拒绝。</p>
      */
     private int createTasksFromApi(String runId, List<JSONObject> taskConfigs) throws Exception {
         int count = 0;
@@ -1071,24 +1096,143 @@ public class SchedulerController {
             task.setRunId(runId);
             task.setTaskName(taskConfig.getString("taskName"));
             task.setTaskScript(taskConfig.getString("taskScript"));
-            task.setTaskScriptType(taskConfig.getString("taskScriptType", "SQL"));
-            task.setTaskRunPolicy(taskConfig.getString("taskRunPolicy", "RUN_ONCE"));
-            task.setTaskFailPolicy(taskConfig.getString("taskFailPolicy", "CONTINUE"));
-            task.setTaskParallelPolicy(taskConfig.getString("taskParallelPolicy", "PARALLEL"));
+            task.setTaskScriptType(upper(taskConfig.getString("taskScriptType"),
+                    TaskTemplateLoader.DEFAULT_SCRIPT_TYPE));
+            task.setTaskRunPolicy(upper(taskConfig.getString("taskRunPolicy"), "RUN_ONCE"));
+            task.setTaskFailPolicy(upper(taskConfig.getString("taskFailPolicy"), "CONTINUE"));
+            task.setTaskRetryTimes(taskConfig.getIntValue("taskRetryTimes", 0));
+            task.setTaskRetryInterval(taskConfig.getIntValue("taskRetryInterval", 60));
+            task.setTaskParallelPolicy(upper(taskConfig.getString("taskParallelPolicy"), "PARALLEL"));
             task.setTaskCrontabExpr(taskConfig.getString("taskCrontabExpr"));
             task.setTaskInterval(taskConfig.getIntValue("taskInterval", 0));
             task.setTaskTimeout(taskConfig.getIntValue("taskTimeout", 0));
             task.setTaskEnabled(taskConfig.getBooleanValue("taskEnabled", true));
+            task.setTaskMandatory(taskConfig.getBooleanValue("taskMandatory", false));
             task.setTaskGroup(taskConfig.getString("taskGroup"));
             task.setTaskStartupOrder(taskConfig.getIntValue("taskStartupOrder", 0));
             task.setTaskDescription(taskConfig.getString("taskDescription"));
             task.setConfigJson(taskConfig.getString("configJson"));
+            // 任务级变量：与模板清单共用同一份拍平逻辑（只收标量值）
+            Map<String, String> variables = TaskTemplateLoader.flattenVariables(taskConfig.get("variables"));
+            if (!variables.isEmpty()) {
+                task.setVariablesJson(JSON.toJSONString(variables));
+            }
             task.setCreateTime(LocalDateTime.now());
             task.setUpdateTime(LocalDateTime.now());
             meta.insertTask(task);
             count++;
         }
         return count;
+    }
+
+    /**
+     * 校验 API 传入的任务定义，返回问题清单（空 = 全部合格）。
+     *
+     * <p>规则与模板装载（{@link TaskTemplateLoader}）一致，白名单（类型/策略/字段名）也全部取自它，
+     * 因此两条入口不会漂移；区别只在失败方式：模板是"跳过该任务 + 告警"，API 是"整单 400 + 逐条问题"，
+     * 因为调用方拿不到模板那种告警通道，静默少建任务（或字段名拼错被忽略）比报错更难排查。</p>
+     */
+    private static List<String> validateInlineTasks(List<JSONObject> taskConfigs) {
+        List<String> problems = new ArrayList<>();
+        for (int index = 0; index < taskConfigs.size(); index++) {
+            JSONObject config = taskConfigs.get(index);
+            String taskName = config == null ? null : config.getString("taskName");
+            String label = "tasks[" + index + "]" + (isBlank(taskName) ? "" : "(" + taskName + ")");
+
+            // 未知字段一律拒绝：字段名拼错（taskTimeouts / taskRetryLimits…）以前会被静默忽略
+            if (config != null) {
+                for (String key : config.keySet()) {
+                    if (!TaskTemplateLoader.TASK_FIELDS.contains(key)) {
+                        problems.add(label + " 含未知字段[" + key + "]（可用: "
+                                + TaskTemplateLoader.TASK_FIELDS + "）");
+                    }
+                }
+            }
+
+            if (isBlank(taskName)) {
+                problems.add(label + " 缺少 taskName");
+            }
+            if (config == null || isBlank(config.getString("taskScript"))) {
+                problems.add(label + " 缺少 taskScript");
+                continue;
+            }
+            String scriptType = upper(config.getString("taskScriptType"),
+                    TaskTemplateLoader.DEFAULT_SCRIPT_TYPE);
+            if (!TaskTemplateLoader.SCRIPT_TYPES.contains(scriptType)) {
+                problems.add(label + " 的 taskScriptType=[" + scriptType + "] 不受支持（可用: "
+                        + TaskTemplateLoader.SCRIPT_TYPES + "）");
+            }
+            String runPolicy = upper(config.getString("taskRunPolicy"), "RUN_ONCE");
+            if (!TaskTemplateLoader.RUN_POLICIES.contains(runPolicy)) {
+                problems.add(label + " 的 taskRunPolicy=[" + runPolicy + "] 不受支持（可用: "
+                        + TaskTemplateLoader.RUN_POLICIES + "）");
+            } else if ("CRONTAB".equals(runPolicy) && isBlank(config.getString("taskCrontabExpr"))) {
+                problems.add(label + " 的 taskRunPolicy=CRONTAB 但缺少 taskCrontabExpr");
+            } else if ("INTERVAL".equals(runPolicy) && config.getIntValue("taskInterval", 0) <= 0) {
+                problems.add(label + " 的 taskRunPolicy=INTERVAL 但 taskInterval<=0");
+            }
+            String failPolicy = upper(config.getString("taskFailPolicy"), "CONTINUE");
+            if (!TaskTemplateLoader.FAIL_POLICIES.contains(failPolicy)) {
+                problems.add(label + " 的 taskFailPolicy=[" + failPolicy + "] 不受支持（可用: "
+                        + TaskTemplateLoader.FAIL_POLICIES + "）");
+            }
+            int retryTimes = config.getIntValue("taskRetryTimes", 0);
+            int retryInterval = config.getIntValue("taskRetryInterval", 60);
+            if (retryTimes < 0) {
+                problems.add(label + " 的 taskRetryTimes 不能为负数，实际: " + retryTimes);
+            }
+            if (retryInterval < 0) {
+                problems.add(label + " 的 taskRetryInterval 不能为负数，实际: " + retryInterval);
+            }
+            // RETRY 却不可重试：QuartzJob.handleRetry 会在运行期静默降级为 CONTINUE，这里提前拒绝
+            if ("RETRY".equals(failPolicy) && retryTimes <= 0) {
+                problems.add(label + " 的 taskFailPolicy=RETRY 但 taskRetryTimes<=0（运行期会退化成 CONTINUE）");
+            }
+            Object mandatory = config.get("taskMandatory");
+            if (mandatory != null && !isBooleanValue(mandatory)) {
+                problems.add(label + " 的 taskMandatory 必须是布尔值，实际: " + mandatory);
+            }
+            Object variablesValue = config.get("variables");
+            if (variablesValue != null) {
+                if (!(variablesValue instanceof Map<?, ?> variables)) {
+                    problems.add(label + " 的 variables 必须是 JSON 对象（KEY→标量值）");
+                } else {
+                    for (Map.Entry<?, ?> entry : variables.entrySet()) {
+                        Object value = entry.getValue();
+                        if (value instanceof Map || value instanceof Collection) {
+                            problems.add(label + " 的 variables[" + entry.getKey()
+                                    + "] 是嵌套对象/数组（只支持标量值）");
+                        }
+                    }
+                }
+            }
+            String parallelPolicy = upper(config.getString("taskParallelPolicy"), "PARALLEL");
+            if (!TaskTemplateLoader.PARALLEL_POLICIES.contains(parallelPolicy)) {
+                problems.add(label + " 的 taskParallelPolicy=[" + parallelPolicy + "] 不受支持（可用: "
+                        + TaskTemplateLoader.PARALLEL_POLICIES + "）");
+            }
+        }
+        return problems;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /** JSON 布尔值（{@code true}/{@code false} 或文本 {@code "true"}/{@code "false"}）之外一律视为不合格。 */
+    private static boolean isBooleanValue(Object value) {
+        if (value instanceof Boolean) {
+            return true;
+        }
+        String text = String.valueOf(value);
+        return "true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text);
+    }
+
+    private static String upper(String value, String fallback) {
+        if (isBlank(value)) {
+            return fallback;
+        }
+        return value.trim().toUpperCase(Locale.ROOT);
     }
 
     /**

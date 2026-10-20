@@ -27,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 不起子进程——这是"作业调度"这一层的 hermetic 测试。脚本级的屏障/并发行为由
  * {@code engine.JobBarrierTest} 用真引擎覆盖。</p>
  *
- * <p>作业体认三个参数：{@code sleep}（毫秒，分段睡，可被停止请求唤醒）、{@code exit}（退出码）、
- * {@code boom}（非空时抛异常，验证"作业线程异常 → FAILED + .out"）。</p>
+ * <p>作业体认四个参数：{@code sleep}（毫秒，分段睡，可被停止请求唤醒）、{@code exit}（退出码）、
+ * {@code boom}（非空时抛异常，验证"作业线程异常 → FAILED + .out"）、{@code gate}（非空时先等这个文件
+ * 出现再继续——把"作业此刻确实在跑"变成确定的事，而不是靠 sleep 抢时间）。</p>
  */
 class JobManagerTest {
 
@@ -66,6 +67,9 @@ class JobManagerTest {
         if (parameters.containsKey("boom")) {
             throw new IllegalStateException("boom " + parameters.get("boom"));
         }
+        if (parameters.containsKey("gate")) {
+            awaitGate(parameters.get("gate"), job.control());
+        }
         sleepQuietly(Long.parseLong(parameters.getOrDefault("sleep", "0")), job.control());
         out.print("end " + name + "\n");
         out.flush();
@@ -82,6 +86,22 @@ class JobManagerTest {
     private static void sleepQuietly(long millis, JobControl control) throws InterruptedException {
         long deadline = System.nanoTime() + millis * 1_000_000L;
         while (System.nanoTime() < deadline) {
+            if (control.stopRequested()) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+    }
+
+    /**
+     * 闸门：等 {@code tempDir} 下那个文件出现才继续（停止请求一到就醒）。
+     *
+     * <p>让"start 之后作业确实还在跑"变成<b>确定</b>的事：只靠 {@code sleep=0} 的作业，
+     * 线程可能在断言之前就跑完了（实测红过：expected RUNNING but was DONE）。</p>
+     */
+    private void awaitGate(String gate, JobControl control) throws InterruptedException {
+        Path gateFile = tempDir.resolve(gate);
+        while (!Files.exists(gateFile)) {
             if (control.stopRequested()) {
                 return;
             }
@@ -118,12 +138,16 @@ class JobManagerTest {
     @Test
     @DisplayName("正常作业：create → start → wait，退出码 0，输出落到 <作业名>.out")
     void happyPath() throws Exception {
-        manager.create("JOB1", params("sleep", "0", "exit", "0"));
+        // 用闸门而不是 sleep：作业体在放行之前一定还活着，于是"start 之后是 RUNNING"是确定的
+        manager.create("JOB1", params("sleep", "0", "exit", "0", "gate", "JOB1.gate"));
         Job started = manager.start("JOB1");
         assertEquals(JobState.RUNNING, started.state());
         assertNotNull(started.thread(), "start 之后必须有作业线程");
         assertEquals("dbcli-job-JOB1", started.threadName());
         assertTrue(started.thread().isDaemon(), "作业线程必须一律 daemon（否则会拖住 JVM 退出）");
+
+        // 放行：作业体继续跑完（sleep=0、exit=0）
+        Files.writeString(tempDir.resolve("JOB1.gate"), "go");
 
         JobManager.WaitResult result = manager.waitFor("JOB1", 30_000L);
         assertEquals(JobState.DONE, result.job().state());

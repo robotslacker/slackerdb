@@ -1,5 +1,6 @@
 package org.slackerdb.plugins.scheduler.runner;
 
+import org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader;
 import org.slf4j.Logger;
 
 import java.io.File;
@@ -178,14 +179,22 @@ public final class ProcessTaskExecutor {
         return request.runHome;
     }
 
-    /** 构造命令行：HOP 交给 {@link HopCommandBuilder}，其它类型按平台包装成"经 shell 执行一条命令行"。 */
+    /**
+     * 构造命令行：HOP 交给 {@link HopCommandBuilder}，SHELL/COMMAND 按平台包装成"经 shell 执行一条命令行"。
+     *
+     * <p>类型白名单只有一处（{@link TaskTemplateLoader#SCRIPT_TYPES}）：不在名单里的一律**明确失败**，
+     * 绝不当成命令行去执行。{@code SQL} 曾经是一条独立分支（只会抛错），现已并入这条通用判定——
+     * SQL 不再是一个"可选类型"，而是"未支持类型"，错误信息里仍给出正确的出路（写进 HOP 工作流）。</p>
+     */
     private List<String> buildCommand(TaskRequest request) {
-        String scriptType = request.scriptType == null ? "" : request.scriptType.trim().toUpperCase();
+        String scriptType = request.scriptType == null ? ""
+                : request.scriptType.trim().toUpperCase(java.util.Locale.ROOT);
         if ("HOP".equals(scriptType)) {
             return HopCommandBuilder.buildCommand(request);
         }
-        if ("SQL".equals(scriptType)) {
-            throw new IllegalStateException("SQL 任务不再由调度器直接执行（SQL 由 HOP 工作流内的 SQL action 执行）");
+        if (!TaskTemplateLoader.SCRIPT_TYPES.contains(scriptType)) {
+            throw new IllegalStateException("不支持的任务类型: [" + scriptType + "]（可用: "
+                    + TaskTemplateLoader.SCRIPT_TYPES + "；SQL 请写进 HOP 工作流的 SQL action）");
         }
         String script = request.script == null ? "" : request.script.trim();
         if (script.isEmpty()) {
