@@ -187,12 +187,14 @@ public class SchedulerController {
             body.put("contractVersion", 1);
 
             Map<String, Object> features = new LinkedHashMap<>();
+            // 已具备：实例的创建/启动/停止/中止/删除
             features.put("runCrud", true);
-            // 写接口（任务/run/模板 CRUD、全局历史）尚未提供，客户端据此隐藏对应按钮
-            features.put("taskCrud", false);
-            features.put("templates", true);
-            features.put("globalHistory", false);
-            features.put("sqlTask", false);
+            // 尚未提供的写能力一律如实声明 false —— 客户端据此隐藏按钮，而不是"点了才知道没有"
+            features.put("taskCrud", false);       // 任务增/改/删、改 cron 与策略
+            features.put("templateRead", true);    // 只能读项目模板目录
+            features.put("templates", false);      // 模板写（上传/删除/zip 导入）
+            features.put("globalHistory", false);  // 跨实例的执行流水
+            features.put("sqlTask", false);        // SQL 类型任务真正可执行
             features.put("zipImport", false);
             body.put("features", features);
 
