@@ -3,6 +3,7 @@ package org.slackerdb.dbcli;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.common.IllegalPaths;
 import picocli.CommandLine;
 
 import java.io.ByteArrayInputStream;
@@ -337,10 +338,11 @@ class CliBatchModeTest {
     @Test
     @DisplayName("--execute 路径含非法字符：一行可读错误（退出 1），不吐 Java 栈")
     void invalidExecutePathIsReadable() {
-        Result result = run(null, "--execute", "a*.sql");
+        // 取值必须"在本平台上非法"：* 只在 Windows 上非法，POSIX 上要用 NUL（见 IllegalPaths）
+        Result result = run(null, "--execute", IllegalPaths.VALUE);
 
         assertEquals(1, result.exitCode);
-        assertTrue(result.out.startsWith("Invalid path [a*.sql]:"), result.out);
+        assertTrue(result.out.startsWith(IllegalPaths.INVALID_PREFIX), result.out);
         assertFalse(result.out.contains("InvalidPathException"), result.out);
     }
 }

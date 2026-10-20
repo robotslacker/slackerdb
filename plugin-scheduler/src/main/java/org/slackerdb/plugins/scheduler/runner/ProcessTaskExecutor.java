@@ -178,7 +178,7 @@ public final class ProcessTaskExecutor {
         return request.runHome;
     }
 
-    /** 构造命令行：HOP 交给 {@link HopCommandBuilder}，其它类型切词后按平台包装。 */
+    /** 构造命令行：HOP 交给 {@link HopCommandBuilder}，其它类型按平台包装成"经 shell 执行一条命令行"。 */
     private List<String> buildCommand(TaskRequest request) {
         String scriptType = request.scriptType == null ? "" : request.scriptType.trim().toUpperCase();
         if ("HOP".equals(scriptType)) {
@@ -191,19 +191,23 @@ public final class ProcessTaskExecutor {
         if (script.isEmpty()) {
             return List.of();
         }
+        if (!WINDOWS) {
+            // POSIX：{@code sh -c} 只把**紧跟 -c 的第一个参数**当作命令串，其余参数会变成 $0/$1…。
+            // 所以整条命令串必须原样作为唯一的 -c 操作数：
+            //   ["sh","-c","echo HELLO"]     -> 打印 HELLO
+            //   ["sh","-c","echo","HELLO"]   -> 只执行 echo，$0=HELLO，打印**空行**
+            // 后者会让 "my-job.sh --fast" 这类带参数的命令静默丢掉参数（只剩脚本名被当命令执行）。
+            return List.of("sh", "-c", script);
+        }
+        // Windows：.bat/.cmd 无法被 CreateProcess 直接执行，必须显式经 cmd /c 包装；
+        // 而 cmd 会把 argv 重新拼成一条命令行，所以这里切词后再逐个传是安全的。
         List<String> args = splitCommandLine(script);
         if (args.isEmpty()) {
             return List.of();
         }
         List<String> command = new ArrayList<>();
-        if (WINDOWS) {
-            // .bat/.cmd 无法被 CreateProcess 直接执行；显式经 cmd /c 包装
-            command.add("cmd");
-            command.add("/c");
-        } else {
-            command.add("sh");
-            command.add("-c");
-        }
+        command.add("cmd");
+        command.add("/c");
         command.addAll(args);
         return command;
     }

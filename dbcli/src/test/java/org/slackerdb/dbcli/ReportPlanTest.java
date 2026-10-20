@@ -3,6 +3,7 @@ package org.slackerdb.dbcli;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.common.IllegalPaths;
 import org.slackerdb.dbcli.daemon.CliDaemon;
 
 import java.nio.file.Files;
@@ -87,9 +88,11 @@ class ReportPlanTest {
     @Test
     @DisplayName("路径含非法字符：用法错误（退出码 1）+ 可读消息")
     void invalidPathIsAUsageError() {
+        // 取值必须"在本平台上非法"：* 只在 Windows 上非法，POSIX 上要用 NUL（见 IllegalPaths）
         ReportPlan.InvalidUsageException invalid = assertThrows(ReportPlan.InvalidUsageException.class,
-                () -> ReportPlan.resolve("g.ref", "log*.txt", null, Path.of("").toAbsolutePath(), null));
-        assertTrue(invalid.getMessage().startsWith("Invalid path [log*.txt]:"), invalid.getMessage());
+                () -> ReportPlan.resolve("g.ref", IllegalPaths.VALUE, null,
+                        Path.of("").toAbsolutePath(), null));
+        assertTrue(invalid.getMessage().startsWith(IllegalPaths.INVALID_PREFIX), invalid.getMessage());
         assertEquals(1, invalid.exitCode());
     }
 }

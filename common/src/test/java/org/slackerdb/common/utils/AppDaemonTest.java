@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,6 +42,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       这两个都不是靠肉眼看代码能确认的，所以最后有一段<b>真的 fork 一个 JVM</b>的验收，
  *       让子进程把自己的参数原样写回文件再比对。</li>
  * </ul>
+ *
+ * <p><b>断言写在哪一层</b>：拼装结果分两步，一步平台无关、一步平台相关。
+ * {@code AppDaemon.buildForegroundCommand} 给出 {@code java -jar <jar> <选项...> --daemon false <子命令>}，
+ * 任何系统上都一样；{@code AppDaemon.buildDaemonCommand} 再把它包成后台启动命令——
+ * Windows 上是 {@code cmd /c start "" /B <参数...>}（一个参数一个数组元素），
+ * POSIX 上是 {@code <shell> -c "nohup ... &"}（整条命令被压进一个字符串）。
+ * 因此<b>不能</b>拿 {@code buildDaemonCommand} 的返回值按数组元素去检查参数：
+ * 那在 Linux 上必然全部失配（这组用例确实在 Linux 回归里红过一次，{@code child.indexOf("--daemon")}
+ * 返回 -1、{@code child.get(0)} 是 {@code /bin/bash}）。现在"子进程收到哪些参数"一律断言
+ * 平台无关的那一层，平台包装由 {@code daemonWrapperKeepsArguments} 单独覆盖。
+ * </p>
  *
  * <p>断言消息刻意写成英文：surefire 在中文控制台上会把非 ASCII 打成乱码，
  * 而失败信息正是最需要看清的部分。</p>
@@ -206,7 +218,10 @@ class AppDaemonTest {
         AppDaemon.ParsedArguments parsed = AppDaemon.parse(new String[]{
                 "--conf", "dbserver.conf", "--daemon", "true", "start"});
 
-        List<String> child = AppDaemon.buildDaemonCommand(
+        // 断言的是"前景形态"（平台无关）：buildDaemonCommand 在 POSIX 下返回的是
+        // <shell> -c "nohup ... &" 这样一条 shell 命令字符串，参数边界已被转义吃掉，
+        // 不能按数组元素去检查。平台包装另有一条专门的用例（daemonWrapperKeepsArguments）。
+        List<String> child = AppDaemon.buildForegroundCommand(
                 fakeJar(), parsed.subCommand(), parsed.options());
 
         assertNotNull(child);
@@ -231,7 +246,7 @@ class AppDaemonTest {
                 "--daemon", "true",
                 "start"});
 
-        List<String> child = AppDaemon.buildDaemonCommand(
+        List<String> child = AppDaemon.buildForegroundCommand(
                 jar, parsed.subCommand(), parsed.options());
 
         assertEquals(jar, child.get(child.indexOf("-jar") + 1), "must re-execute the same jar");
@@ -244,6 +259,43 @@ class AppDaemonTest {
                 child.subList(child.indexOf("--data_dir"), child.size()),
                 "arguments must be carried over verbatim, in order,"
                         + " keeping a spaced value as a single token");
+    }
+
+    @Test
+    @DisplayName("平台包装：后台命令行里原样保留前景命令的每个参数（一个不少、顺序不变）")
+    void daemonWrapperKeepsArguments() throws Exception {
+        String jar = fakeJar();
+        AppDaemon.ParsedArguments parsed = AppDaemon.parse(new String[]{
+                "--conf", "my conf/dbserver.conf",
+                "--plugin.home", "/opt/a b",
+                "--daemon", "true",
+                "start"});
+
+        List<String> foreground = AppDaemon.buildForegroundCommand(
+                jar, parsed.subCommand(), parsed.options());
+        assertNotNull(foreground);
+        String[] wrapped = OSUtil.buildDaemonCommand(foreground.toArray(new String[0]));
+
+        if (OSUtil.isWindows()) {
+            // cmd /c start "" /B <前景命令...>：一个参数一个数组元素，不应有任何增删
+            assertEquals(foreground, List.of(wrapped).subList(5, wrapped.length),
+                    "cmd /c start \"\" /B must be followed by the foreground command verbatim: "
+                            + List.of(wrapped));
+        } else {
+            // <shell> -c "nohup <前景命令...> >/dev/null 2>&1 &"：参数边界在 shell 行里，
+            // 所以检查"逐个 shellQuote 之后连成一串"是否原样出现——这同时证明了顺序和个数
+            assertEquals(3, wrapped.length, "POSIX daemon command is <shell> -c <line>: "
+                    + List.of(wrapped));
+            String expected = foreground.stream()
+                    .map(OSUtil::shellQuote)
+                    .collect(Collectors.joining(" "));
+            int at = wrapped[2].indexOf(expected);
+            assertTrue(at >= 0,
+                    "the shell line must carry every foreground argument, quoted and in order\n"
+                            + "  expected: " + expected + "\n  actual:   " + wrapped[2]);
+            assertEquals("nohup " + expected + " >/dev/null 2>&1 &", wrapped[2],
+                    "nothing may be added or dropped around the foreground command: " + wrapped[2]);
+        }
     }
 
     @Test

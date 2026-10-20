@@ -5,16 +5,22 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.common.IllegalPaths;
+import org.slackerdb.dbcli.engine.command.CommandCall;
+import org.slackerdb.dbcli.engine.command.CommandCatalog;
+import org.slackerdb.dbcli.engine.command.ScriptCommand;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -1224,15 +1230,21 @@ class ScriptRunnerTest {
     @Test
     @DisplayName("_START 的脚本名含非法路径字符：可读错误，不抛 InvalidPathException")
     void startWithInvalidPathIsReadable() {
-        assertEquals(0, harness.run("_start a*.sql\n"));
-        assertTrue(harness.stderr().contains("Invalid path [a*.sql]:"), harness.stderr());
+        // 为什么喂 IR 而不是脚本文本：POSIX 上唯一非法的路径字符是 NUL（见 IllegalPaths），
+        // 而 NUL 出现在脚本文本里会被词法器判成解析失败，命令根本执行不到
+        // （只会得到一条 Unknown command）。被测的是 StartCommand 对非法路径的反应，
+        // 不是词法器对 NUL 的态度，所以这里绕过文本层、走同一张命令表直接执行。
+        harness.executeCommand("START", Map.of("script", IllegalPaths.VALUE));
+
+        assertTrue(harness.stderr().contains(IllegalPaths.INVALID_PREFIX), harness.stderr());
     }
 
     @Test
     @DisplayName("_SPOOL 的文件名含非法路径字符：可读错误，不抛 InvalidPathException")
     void spoolWithInvalidPathIsReadable() {
-        assertEquals(0, harness.run("_spool b*.txt\n"));
-        assertTrue(harness.stderr().contains("Invalid path [b*.txt]:"), harness.stderr());
+        harness.executeCommand("SPOOL", Map.of("file", IllegalPaths.VALUE));
+
+        assertTrue(harness.stderr().contains(IllegalPaths.INVALID_PREFIX), harness.stderr());
     }
     /** 测试用的小夹具：假执行层 + 两个内存流 + 一个临时工作目录。 */
     private static final class Harness implements AutoCloseable {
@@ -1260,6 +1272,18 @@ class ScriptRunnerTest {
 
         int run(String script, List<String> argv) {
             return runner.runText(script, "<test>", argv);
+        }
+
+        /**
+         * 直接执行一条命令的 IR：与 {@code ScriptRunner} 的分派走同一张 {@link CommandCatalog}，
+         * 只是跳过文本解析器（用于喂"解析器携带不了"的取值，例如 NUL）。
+         */
+        void executeCommand(String name, Map<String, Object> ir) {
+            ScriptCommand command = CommandCatalog.find(name);
+            assertNotNull(command, "command [" + name + "] must be registered");
+            Map<String, Object> withName = new LinkedHashMap<>(ir);
+            withName.put("name", name);
+            command.execute(new CommandCall(context, runner), withName);
         }
 
         String stdout() {

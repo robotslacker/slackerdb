@@ -25,9 +25,12 @@ class ProcessTreeTest {
     /** 起一个会挂住几十秒、并且自身还会再拉一个子进程的命令。 */
     private static Process startTree() throws IOException {
         boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        // POSIX 上不能只写 "sleep 60"：单条命令时 sh 会直接 exec 成 sleep 本身（省一次 fork），
+        // 于是这个"父进程"根本没有后代，用例的前提（必然带后代）不成立——在 Linux 上是这么红的。
+        // 后面再接一条命令，sh 就只能 fork 出 sleep 再自己留下收尾，父子关系稳定存在。
         List<String> command = windows
                 ? List.of("cmd.exe", "/c", "ping -n 60 127.0.0.1 > nul")
-                : List.of("/bin/sh", "-c", "sleep 60");
+                : List.of("/bin/sh", "-c", "sleep 60; exit 0");
         return new ProcessBuilder(command).redirectErrorStream(true).start();
     }
 

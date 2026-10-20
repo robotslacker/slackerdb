@@ -3,6 +3,7 @@ package org.slackerdb.dbcli;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.common.IllegalPaths;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,8 +61,9 @@ class RunPlanTest {
     @Test
     @DisplayName("路径含非法字符：可读的 Invalid path [...]，不是 JDK 的 InvalidPathException")
     void invalidPathIsReadable() {
+        // 取值必须"在本平台上非法"，否则这里只会得到"文件不存在"（见 IllegalPaths）
         RunPlan.MissingScriptException invalid = assertThrows(RunPlan.MissingScriptException.class,
-                () -> RunPlan.resolve("a*.sql"));
-        assertTrue(invalid.getMessage().startsWith("Invalid path [a*.sql]:"), invalid.getMessage());
+                () -> RunPlan.resolve(IllegalPaths.VALUE));
+        assertTrue(invalid.getMessage().startsWith(IllegalPaths.INVALID_PREFIX), invalid.getMessage());
     }
 }

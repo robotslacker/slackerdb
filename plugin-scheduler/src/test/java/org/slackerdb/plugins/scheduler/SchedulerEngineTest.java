@@ -339,12 +339,13 @@ class SchedulerEngineTest {
         assertTrue(Files.readString(Path.of(ok.logFile), StandardCharsets.UTF_8).contains("HELLO-FROM-TASK"),
                 "stdout 应落到日志文件");
 
-        TaskResult failed = new ProcessTaskExecutor(logger).execute(shell(runHome, "bad", "exit /b 7", 30));
+        TaskResult failed = new ProcessTaskExecutor(logger).execute(
+                shell(runHome, "bad", isWindows() ? "exit /b 7" : "exit 7", 30));
         assertEquals(7, failed.exitCode, "退出码应透传");
 
         long start = System.currentTimeMillis();
         TaskResult timedOut = new ProcessTaskExecutor(logger)
-                .execute(shell(runHome, "slow", "ping -n 30 127.0.0.1 > nul", 3));
+                .execute(shell(runHome, "slow", slowCommand(30), 3));
         long elapsed = System.currentTimeMillis() - start;
         assertEquals(TaskResult.EXIT_TIMEOUT, timedOut.exitCode, "超时应返回 -2: " + timedOut.describe());
         assertTrue(elapsed <= 15_000, "超时应在预期时间内终止，实际 " + elapsed + "ms");
@@ -352,13 +353,13 @@ class SchedulerEngineTest {
                 "超时说明应写入日志");
         Thread.sleep(1500);
         long leftover = ProcessHandle.allProcesses()
-                .filter(p -> p.info().commandLine().orElse("").contains("ping -n 30")).count();
+                .filter(p -> p.info().commandLine().orElse("").contains(slowCommandMarker(30))).count();
         assertEquals(0, leftover, "不应残留子孙进程");
 
         AtomicReference<TaskResult> canceled = new AtomicReference<>();
         ProcessTaskExecutor executor = new ProcessTaskExecutor(logger);
         Thread worker = new Thread(() -> canceled.set(executor.execute(
-                shell(runHome, "cancel", "ping -n 30 127.0.0.1 > nul", 600))));
+                shell(runHome, "cancel", slowCommand(600), 600))));
         worker.start();
         Thread.sleep(3000);
         executor.cancel();
@@ -843,6 +844,19 @@ class SchedulerEngineTest {
         request.timeoutSeconds = timeoutSeconds;
         request.variables = VariableSet.resolve(Map.of(VariableSet.RUN_ID, "R10"));
         return request;
+    }
+
+    /**
+     * 一条"必定挂住足够久"的命令：Windows 上没有跨平台的 {sleep}，用 {@code ping -n} 的等待凑时长；
+     * POSIX 直接用 {@code sleep}。
+     */
+    private static String slowCommand(int seconds) {
+        return isWindows() ? "ping -n " + seconds + " 127.0.0.1 > nul" : "sleep " + seconds;
+    }
+
+    /** {@link #slowCommand} 对应的、能在进程表里认出它的命令行片段。 */
+    private static String slowCommandMarker(int seconds) {
+        return isWindows() ? "ping -n " + seconds + " 127.0.0.1" : "sleep " + seconds;
     }
 
     private static JSONObject findByKey(JSONArray array, String key, String value) {

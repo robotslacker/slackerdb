@@ -246,11 +246,36 @@ public final class AppDaemon {
     /**
      * 命令行拼装本体：与"当前进程是否从 jar 启动"解耦，便于单测直接喂一个假 jar 路径。
      *
+     * <p>返回值已经是<b>平台相关</b>的后台启动命令：Windows 上是
+     * {@code cmd /c start "" /B <前景命令>}，POSIX 上是 {@code <shell> -c "nohup ... &"}。
+     * 也就是说 POSIX 下整条前景命令被压进了 shell 行里，不再是一个一个的数组元素。
+     * 想检查"子进程收到哪些参数"，用 {@link #buildForegroundCommand(String, String, List)}
+     * （它是平台无关的），别去解包这里的返回值。</p>
+     *
      * @param jarPath 可执行 jar 的路径；null 表示开发模式（无法转后台）
      * @throws Exception 找不到可用的 shell（仅 POSIX 路径）
      */
     public static List<String> buildDaemonCommand(String jarPath, String subCommand,
                                                   List<Option> options) throws Exception {
+        List<String> foreground = buildForegroundCommand(jarPath, subCommand, options);
+        if (foreground == null) {
+            return null;
+        }
+        return List.of(OSUtil.buildDaemonCommand(foreground.toArray(new String[0])));
+    }
+
+    /**
+     * 拼出子进程的"前景形态"命令行，<b>不做</b>平台包装：{@code java -jar <jar> <选项...> --daemon false <子命令>}。
+     *
+     * <p>抽出来是为了让"子进程到底收到哪些参数"这件事能被平台无关地断言：
+     * {@link #buildDaemonCommand(String, String, List)} 的返回值在 POSIX 下是一条 shell 命令字符串，
+     * 参数边界已经被 {@code OSUtil} 的转义吃掉，不能按数组元素检查。</p>
+     *
+     * @param jarPath 可执行 jar 的路径；null 表示开发模式（无法转后台）
+     * @return 前景命令；开发模式返回 null
+     */
+    static List<String> buildForegroundCommand(String jarPath, String subCommand,
+                                               List<Option> options) {
         if (jarPath == null) {
             return null;
         }
@@ -283,7 +308,7 @@ public final class AppDaemon {
             foreground.add(subCommand);
         }
 
-        return List.of(OSUtil.buildDaemonCommand(foreground.toArray(new String[0])));
+        return List.copyOf(foreground);
     }
 
     // ------------------------------------------------------------------ 拉起后台副本

@@ -28,10 +28,11 @@ class PathArgumentsTest {
     @Test
     @DisplayName("非法字符：可读的 Invalid path [...]，不抛 JDK 的 InvalidPathException")
     void illegalCharactersAreReadable() {
+        // 取值必须"在本平台上非法"：* 只在 Windows 上非法，POSIX 上要用 NUL（见 IllegalPaths）
         PathArguments.InvalidPathException invalid = assertThrows(PathArguments.InvalidPathException.class,
-                () -> PathArguments.resolve(Path.of(""), "a*.sql"));
-        assertTrue(invalid.getMessage().startsWith("Invalid path [a*.sql]:"), invalid.getMessage());
-        assertEquals("a*.sql", invalid.value());
+                () -> PathArguments.resolve(Path.of(""), IllegalPaths.VALUE));
+        assertTrue(invalid.getMessage().startsWith(IllegalPaths.INVALID_PREFIX), invalid.getMessage());
+        assertEquals(IllegalPaths.VALUE, invalid.value());
     }
 
     @Test
