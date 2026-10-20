@@ -5,12 +5,14 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -410,8 +412,14 @@ class AppDaemonTest {
     void realBackgroundProcessReceivesExactArguments() throws Exception {
         // 刻意不用 @TempDir：被 fork 出来的 JVM 会在 Windows 上短暂占住 jar 句柄，
         // JUnit 删除临时目录时会失败（表现为一个与断言无关的 "Failed to delete temp directory"）。
-        Path workDir = Path.of("target", "daemon-e2e");
-        deleteRecursively(workDir);
+        //
+        // 每次运行用**自己的**子目录，而不是共用 target/daemon-e2e：
+        // 上一次运行留下的副本可能还在启动中（Windows 上它短暂占着那个 jar），共用同一个运行目录
+        // 会让这一次"写 jar / 删目录"直接失败——那是两次运行之间的互相干扰，与被测行为无关。
+        // 父目录尽力清一次（删不掉的留给 mvn clean），旧子目录不会再被这一次碰到。
+        Path runRoot = Path.of("target", "daemon-e2e");
+        deleteRecursively(runRoot);
+        Path workDir = runRoot.resolve("run-" + Long.toHexString(System.nanoTime()));
         Files.createDirectories(workDir);
 
         Path jar = createFixtureJar(workDir);
@@ -434,19 +442,17 @@ class AppDaemonTest {
 
             pid = OSUtil.launchDaemon(OSUtil.buildDaemonCommand(command.toArray(new String[0])));
 
-            long deadline = System.currentTimeMillis() + 30_000;
-            while (!Files.exists(argsFile) && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100);
-            }
-            assertTrue(Files.exists(argsFile),
-                    "the background copy did not write its arguments back within 30s");
-            reported.addAll(Files.readAllLines(argsFile, StandardCharsets.UTF_8));
+            // 等**内容**，不是等"文件存在"：文件先被创建、内容后写的写法会让这里读到空文件
+            // （Windows 上红过一次：reported=[]）。夹具那边也已经改成原子改名，两边都堵上。
+            reported.addAll(awaitArgs(argsFile, 30_000L));
         } finally {
             if (pid > 0) {
                 ProcessHandle.of(pid).ifPresent(ProcessHandle::destroy);
             }
         }
 
+        assertFalse(reported.isEmpty(),
+                "the background copy did not write its arguments back within 30s");
         assertTrue(reported.size() > 1,
                 "the background copy should report the jar path plus its arguments: " + reported);
         assertTrue(reported.get(0).replace('\\', '/').endsWith(jar.getFileName().toString()),
@@ -531,14 +537,52 @@ class AppDaemonTest {
         }
     }
 
-    private static void deleteRecursively(Path root) throws Exception {
+    /**
+     * 等夹具把参数写回来：等的是**内容**，不是"文件存在"。
+     *
+     * <p>{@code Files.write} 先创建/截断文件、再写内容，两步之间有窗口；只等 {@code Files.exists}
+     * 会读到空文件——这就是 Windows 上偶发 {@code reported=[]} 的根因。夹具那边已改成
+     * "写临时文件 + 原子改名"，这里再按内容等，两边把这一层竞态堵死。</p>
+     *
+     * @return 写回来的行；超时仍为空时返回空列表（调用方给一条能看懂的失败信息）
+     */
+    private static List<String> awaitArgs(Path argsFile, long timeoutMillis) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        List<String> lines = List.of();
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(argsFile)) {
+                lines = Files.readAllLines(argsFile, StandardCharsets.UTF_8);
+                if (!lines.isEmpty()) {
+                    return lines;
+                }
+            }
+            // 还没写出来（或还空着）：稍等再看。副本是另一个 JVM，冷启动通常几十毫秒
+            Thread.sleep(20L);
+        }
+        return lines;
+    }
+
+    /**
+     * 尽力删掉上一次运行留下的目录。
+     *
+     * <p>删不掉不算失败：上一次运行的副本可能还在退出过程中（Windows 上它短暂占着 jar 或输出文件，
+     * 删除会抛 {@code AccessDeniedException}），而这一轮的运行目录是新的、不会碰到那些文件。
+     * 真正的清理交给 {@code mvn clean}。</p>
+     */
+    private static void deleteRecursively(Path root) {
         if (!Files.exists(root)) {
             return;
         }
         try (var walk = Files.walk(root)) {
             for (Path path : walk.sorted((a, b) -> b.getNameCount() - a.getNameCount()).toList()) {
-                Files.deleteIfExists(path);
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 被上一轮的副本攥着：留着，不影响这一轮（每轮用独立子目录）
+                }
             }
+        } catch (IOException ignored) {
+            // 同上：清理是尽力而为
         }
     }
 }

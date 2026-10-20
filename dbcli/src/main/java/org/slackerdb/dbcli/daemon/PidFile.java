@@ -15,9 +15,11 @@ import java.nio.file.StandardOpenOption;
  *       而不是拉起它的父进程 —— 父进程在 Windows 上拿到的是中间 shell 的 pid，报出去只会误导
  *       （这一点与 {@link org.slackerdb.common.utils.AppDaemon#startInBackground} 的取舍一致）；</li>
  *   <li><b>读</b>：{@code status}/{@code stop} 只读文件，不猜；</li>
- *   <li><b>删</b>：正常结束由本进程自己删（见 {@code Cli} 的 finally），被强杀时没机会删，
- *       因此 {@code stop} 在确认进程已经不在之后也要把它删掉（否则下次 {@code status} 会拿一个
- *       陈旧文件说事）。</li>
+ *   <li><b>删</b>：<b>前台运行</b>结束时由本进程自己删（见 {@code Cli} 的 finally）；<b>后台副本</b>
+ *       跑完<b>留着不删</b>——父进程正是靠读这个文件报出副本的 pid，而一份跑得很快的脚本会在
+ *       父进程两次轮询（50ms）之间"写完又删掉"，父进程于是误报"pidfile 没写出来"
+ *       （见 {@code Cli} 的 {@code --daemon-copy}）。留下的旧 pid 由 {@link #isAlive(long)}
+ *       回答死活，下一轮启动时父进程也会先把旧文件删掉。</li>
  * </ul>
  *
  * <h2>已知边界</h2>

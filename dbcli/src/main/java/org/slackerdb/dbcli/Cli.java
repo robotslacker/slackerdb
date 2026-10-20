@@ -296,6 +296,21 @@ public class Cli implements Callable<Integer> {
     @Option(names = "--daemon-script-temp", hidden = true)
     private boolean daemonScriptTemp;
 
+    /**
+     * 内部选项：本进程是<b>父进程拉起的后台副本</b>（父进程在命令行上显式加上）。
+     *
+     * <p>只有一件事依赖它：<b>pidfile 的收尾</b>。副本跑完不再删自己的 pidfile——
+     * 父进程要读它才能报出"副本的 pid"，而一份跑得很快的脚本（脚本本身只花几毫秒）会在父进程
+     * 两次轮询（50ms）之间写完又删掉，父进程于是报"pidfile 没写出来"，尽管副本已经跑完并且成功了
+     * （Linux 上实测约 3% 概率，Windows 同理）。留着这份文件，子进程的"我来过"就一定能被看到；
+     * 里面的 pid 是否是活的由 {@code PidFile.isAlive} 回答，下一轮启动时父进程也会先删旧文件。</p>
+     *
+     * <p>前台运行（含开发模式）没有这个问题：写 pidfile 的就是使用者眼前那个进程，
+     * 退出时照旧清理。与 {@code --daemon-script-temp} 一样，它对用户隐藏、不该手工使用。</p>
+     */
+    @Option(names = "--daemon-copy", hidden = true)
+    private boolean daemonCopy;
+
     @Spec
     private CommandSpec spec;
 
@@ -509,8 +524,10 @@ public class Cli implements Callable<Integer> {
             return finish(runCode, scriptOutput, scriptName, actualOutputFile, referenceFile,
                     reportDirectory, context, err);
         } finally {
-            // pidfile 同理：正常/异常退出都尽力清理（被强杀时没机会走到这里，由使用者自行处理）
-            if (pidFileHolder != null) {
+            // pidfile：前台运行（含开发模式）正常/异常退出都尽力清理（被强杀时没机会走到这里，
+            // 由使用者自行处理）。**后台副本例外**：它留着这份文件，否则一份跑得很快的脚本会在
+            // 父进程两次轮询之间写完又删掉，父进程只能报"没写出 pid"（见 --daemon-copy）。
+            if (pidFileHolder != null && !daemonCopy) {
                 pidFileHolder.deleteQuietly();
             }
             // stdin 管道形态的临时脚本（见 --daemon-script-temp）：副本是本进程，跑完就删
@@ -605,6 +622,9 @@ public class Cli implements Callable<Integer> {
 
         boolean hasPidFile = pidFile != null && !pidFile.isBlank();
         Path pidFilePath = hasPidFile ? resolvePidFile(pidFile) : null;
+        // 告诉副本"你是副本"：它跑完不删自己的 pidfile，父进程才总能读到那个 pid
+        // （快脚本会在两次轮询之间写完又删掉，见 --daemon-copy）
+        options = withDaemonCopy(options);
         try {
             CliDaemon.StartResult started = CliDaemon.startInBackground(Cli.class, options,
                     logFile, pidFile, pidFilePath);
@@ -656,6 +676,18 @@ public class Cli implements Callable<Integer> {
             rewritten.add(new AppDaemon.Option("execute", tempScript.toString()));
         }
         rewritten.add(new AppDaemon.Option("daemon-script-temp", null));
+        return rewritten;
+    }
+
+    /**
+     * 给副本的命令行加上"我是副本"这个内部开关（见 {@link #daemonCopy}）。
+     *
+     * <p>与其它选项一样按原始顺序搬运，只是末尾多一个不带取值的开关；用户看不到它（hidden）。</p>
+     */
+    static List<AppDaemon.Option> withDaemonCopy(List<AppDaemon.Option> options) {
+        List<AppDaemon.Option> rewritten = new ArrayList<>(options.size() + 1);
+        rewritten.addAll(options);
+        rewritten.add(new AppDaemon.Option("daemon-copy", null));
         return rewritten;
     }
 

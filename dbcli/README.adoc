@@ -98,7 +98,7 @@ up/down keys reach statements from earlier sessions) and written back on exit.
 | `--reference <file>`, `--ref <file>` | compare this run's data output with the reference file line by line (**the ref must already exist**)
 | `--report-dir <dir>` | write the `--ref` products into this directory (by default next to the work file)
 | `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`
-| `--pidfile <file>` | the process that runs the script writes its pid into this file
+| `--pidfile <file>` | the process that runs the script writes its pid into this file. A **background copy keeps the file** after it exits (the parent reads it to report the pid); use the pid it holds to tell whether that copy is still alive. A foreground run removes it on exit
 | `-h`, `--help` | list the options and exit
 | `-V`, `--version` | print version and build time and exit
 |===

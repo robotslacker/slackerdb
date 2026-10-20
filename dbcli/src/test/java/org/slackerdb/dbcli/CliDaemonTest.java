@@ -84,8 +84,8 @@ class CliDaemonTest {
     /** 独立可执行 jar（package 阶段的产物）；优先用它，与生产形态逐字一致。 */
     private static final String STANDALONE_JAR = "slackerdb-dbcli-0.2.1-standalone.jar";
 
-    /** 打包产物不存在时自建的启动器 jar 名（见 {@link #launcherJar()}）。 */
-    private static final String LAUNCHER_JAR = "dbcli-daemon-launcher.jar";
+    /** 打包产物不存在时自建的启动器 jar 名前缀（见 {@link #launcherJar()}；实际文件名带唯一后缀）。 */
+    private static final String LAUNCHER_JAR = "dbcli-daemon-launcher";
 
     /**
      * 子进程产物目录（{@code dbcli/target/dbcli-daemon-test}）。
@@ -95,9 +95,14 @@ class CliDaemonTest {
      */
     private static final Path OUTPUT_DIR = targetDirectory().resolve("dbcli-daemon-test");
 
-    /** 子进程的 stdout / stderr 落盘文件名（每次测试开始前目录会被清空）。 */
-    private static final String CHILD_OUT = "child.out";
-    private static final String CHILD_ERR = "child.out";
+    /** 子进程 stdout / stderr 落盘文件名前缀（每轮带唯一后缀，见 {@link #prepareOutputDirectory()}）。 */
+    private static final String CHILD_OUT_PREFIX = "child-";
+
+    /** 本轮子进程的 stdout 落盘文件；{@link #prepareOutputDirectory()} 里换新名字。 */
+    private Path childOutFile;
+
+    /** 本轮子进程的 stderr 落盘文件；与 stdout <b>分开</b>（早先两者写同一个文件，互相覆盖）。 */
+    private Path childErrFile;
 
     /**
      * 等父进程返回的上限。
@@ -122,6 +127,11 @@ class CliDaemonTest {
         // 从干净目录开始：残留的旧输出会污染断言（上一次失败时留下的现场也在这里，便于事后翻看）
         deleteRecursively(OUTPUT_DIR);
         Files.createDirectories(OUTPUT_DIR);
+        // 唯一后缀：上一轮留下的副本可能还占着旧的重定向文件（Windows 上会撞共享冲突），
+        // 换个名字就彻底互不相干
+        String tag = CHILD_OUT_PREFIX + Long.toHexString(System.nanoTime());
+        childOutFile = OUTPUT_DIR.resolve(tag + ".out");
+        childErrFile = OUTPUT_DIR.resolve(tag + ".err");
     }
 
     @AfterEach
@@ -471,11 +481,11 @@ class CliDaemonTest {
         assertEquals(0, child.exitValue(), outputSummary());
 
         // 唯一的 stderr 出口是共享的 AppDaemon 告警（它发生在 dbcli 自己的输出层建立之前）。
-        // 测试进程把两路输出写进同一个文件、偏移量各自独立，开头可能被后写的那路覆盖，
-        // 所以这里只验证"那句告警确实出现过"。
-        String err = childOut() + childErr();
-        assertTrue(err.contains("is not supported in dev mode (not started from a jar);"),
+        // 两路输出现在分开落盘（child-*.out / child-*.err），因此可以直接断言"只进 stderr"。
+        assertTrue(childErr().contains("is not supported in dev mode (not started from a jar);"),
                 "开发模式要说清没后台化：" + outputSummary());
+        assertFalse(childOut().contains("is not supported in dev mode"),
+                "告警是诊断信息，不该出现在 stdout：" + outputSummary());
         String out = childOut();
         assertFalse(out.contains("Daemon started"), "开发模式没有副本，不该报副本已启动：" + outputSummary());
         assertTrue(out.contains("dev-mode-ran"), "脚本应当在前台真的跑过：" + outputSummary());
@@ -509,6 +519,34 @@ class CliDaemonTest {
         killProcessTree(pid);
     }
 
+    @Test
+    @DisplayName("副本跑完**不删** pidfile：快脚本跑完了父进程也一定能读到 pid（否则会误报没写出 pid）")
+    void backgroundCopyKeepsItsPidFileAfterItExits() throws Exception {
+        Path jar = daemonJar();
+        // 这份脚本几毫秒就跑完：副本会在父进程两次轮询（50ms）之间写完并退出，
+        // 若副本退出时把 pidfile 删掉，父进程就再也读不到它了（Linux/Windows 上都实测过误报）
+        Path script = writeTo(OUTPUT_DIR, "quick.sql", "quick-daemon-line\necho off\n");
+        Path pidFile = OUTPUT_DIR.resolve("quick.pid");
+
+        Process parent = spawn(List.of(javaExecutable(), "-jar", jar.toString(),
+                "--execute", script.toString(), "--pidfile", pidFile.toString(),
+                "--daemon", "true"));
+
+        assertTrue(parent.waitFor(PARENT_WAIT_MILLIS, TimeUnit.MILLISECONDS), outputSummary());
+        assertEquals(0, parent.exitValue(), "父进程必须报成功（副本已经跑完也是成功）：" + outputSummary());
+        Long pid = waitForPidFile(pidFile);
+        assertNotNull(pid, outputSummary());
+        daemonPids.add(pid);
+
+        // 等副本自己退出（脚本很短），然后断言 pidfile 仍在：留下的是"已死的 pid"，不是"没有 pid"
+        killProcessTree(pid);
+        waitForProcessExit(pid);
+        assertTrue(Files.exists(pidFile), "副本退出后 pidfile 应当留着（父进程/使用者都要能读到 pid）："
+                + outputSummary());
+        assertEquals(pid, new PidFile(pidFile).read(), "文件里应当仍是那个副本的 pid");
+        assertFalse(PidFile.isAlive(pid), "那个 pid 这时已经死了");
+    }
+
     // ------------------------------------------------------------------ 小工具
 
     /**
@@ -533,7 +571,11 @@ class CliDaemonTest {
      */
     private static Path launcherJar() throws IOException {
         Path classes = classDirectory();
-        Path jar = OUTPUT_DIR.resolve(LAUNCHER_JAR);
+        // **每次用新文件名**，不复用固定路径：上一次运行留下的后台副本可能还在退出过程中，
+        // Windows 上它短暂占着那个 jar 的句柄，覆盖写会直接抛 AccessDeniedException
+        // （表现为一条与被测行为无关的失败）。新名字让两次运行彻底互不相干，
+        // 旧文件删不掉也无所谓——@BeforeEach 尽力清一次，剩下的交给 mvn clean。
+        Path jar = OUTPUT_DIR.resolve(LAUNCHER_JAR + "-" + Long.toHexString(System.nanoTime()) + ".jar");
 
         Manifest manifest = new Manifest();
         manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
@@ -625,8 +667,8 @@ class CliDaemonTest {
     private Process spawn(List<String> command) throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(OUTPUT_DIR.toFile());
-        builder.redirectOutput(OUTPUT_DIR.resolve(CHILD_OUT).toFile());
-        builder.redirectError(OUTPUT_DIR.resolve(CHILD_ERR).toFile());
+        builder.redirectOutput(childOutFile.toFile());
+        builder.redirectError(childErrFile.toFile());
         Process child = builder.start();
         children.add(child);
         return child;
@@ -639,17 +681,17 @@ class CliDaemonTest {
     }
 
     /** 子进程的 stdout（读不出来时给占位串，避免断言路径上再抛一个无关异常）。 */
-    private static String childOut() {
-        return readQuietly(OUTPUT_DIR.resolve(CHILD_OUT));
+    private String childOut() {
+        return readQuietly(childOutFile);
     }
 
     /** 子进程的 stderr。 */
-    private static String childErr() {
-        return readQuietly(OUTPUT_DIR.resolve(CHILD_ERR));
+    private String childErr() {
+        return readQuietly(childErrFile);
     }
 
     /** 失败信息里带上子进程的两路输出：出问题时不用再手工复现一次。 */
-    private static String outputSummary() {
+    private String outputSummary() {
         return "\n--- child stdout ---\n" + childOut() + "\n--- child stderr ---\n" + childErr();
     }
 
