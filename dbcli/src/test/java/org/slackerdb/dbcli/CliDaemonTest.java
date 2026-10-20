@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbcli.daemon.CliDaemon;
 import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.job.ProcessTree;
 import org.slackerdb.dbcli.repl.LineSource;
@@ -97,6 +98,15 @@ class CliDaemonTest {
     /** 子进程的 stdout / stderr 落盘文件名（每次测试开始前目录会被清空）。 */
     private static final String CHILD_OUT = "child.out";
     private static final String CHILD_ERR = "child.out";
+
+    /**
+     * 等父进程返回的上限。
+     *
+     * <p>父进程自己最多会花 {@link CliDaemon#PID_WAIT_MILLIS} 等副本写 pidfile，这里再加 30 秒
+     * 余量（父进程 JVM 冷启动 + 本机负载）。<b>必须跟着产品常量走</b>：测试侧写死一个固定秒数，
+     * 一旦产品那边放宽等待，测试就会抢在父进程还在正常等待时判超时——两边各写一个数，迟早互相打架。</p>
+     */
+    private static final long PARENT_WAIT_MILLIS = CliDaemon.PID_WAIT_MILLIS + 30_000L;
 
     @TempDir
     Path tempDir;
@@ -206,7 +216,7 @@ class CliDaemonTest {
                 "--execute", script.toString(), "--daemon", "true",
                 "--logfile", logFile.toString()));
 
-        assertTrue(parent.waitFor(30, TimeUnit.SECONDS), outputSummary());
+        assertTrue(parent.waitFor(PARENT_WAIT_MILLIS, TimeUnit.MILLISECONDS), outputSummary());
         assertEquals(0, parent.exitValue(), outputSummary());
         assertTrue(childOut().contains("Daemon started in background"), outputSummary());
         assertFalse(childOut().contains("--pidfile"), "不给 pidfile 时不该再额外解释 pid: " + outputSummary());
@@ -411,7 +421,7 @@ class CliDaemonTest {
                 "--execute", script.toString(),
                 "--pidfile", pidFile.toString(), "--daemon", "true"));
 
-        assertTrue(parent.waitFor(30, TimeUnit.SECONDS),
+        assertTrue(parent.waitFor(PARENT_WAIT_MILLIS, TimeUnit.MILLISECONDS),
                 "后台化之后父进程应当立即返回（不等脚本跑完）：" + outputSummary());
         assertEquals(0, parent.exitValue(), "父进程退出码：" + outputSummary());
 
@@ -486,7 +496,7 @@ class CliDaemonTest {
                 "--execute", script.toString(), "--pidfile", pidFile.toString(),
                 "--daemon", "true", "--logfile", logFile.toString()));
 
-        assertTrue(parent.waitFor(30, TimeUnit.SECONDS), outputSummary());
+        assertTrue(parent.waitFor(PARENT_WAIT_MILLIS, TimeUnit.MILLISECONDS), outputSummary());
         assertEquals(0, parent.exitValue(), outputSummary());
         Long pid = waitForPidFile(pidFile);
         assertNotNull(pid, outputSummary());

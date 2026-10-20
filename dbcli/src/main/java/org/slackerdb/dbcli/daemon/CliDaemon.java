@@ -37,8 +37,19 @@ public final class CliDaemon {
     /** 运行时失败（pidfile 写不出来…）的退出码。 */
     public static final int EXIT_ERROR = 1;
 
-    /** 等后台副本写 pidfile 的上限（毫秒）：冷启动一个 13 MB 的 jar 通常不到 1 秒。 */
-    public static final long PID_WAIT_MILLIS = 10_000L;
+    /**
+     * 等后台副本写 pidfile 的上限（毫秒）。
+     *
+     * <p>要覆盖的是"副本那个<b>全新 JVM</b> 起来、并把 pid 写进文件"这段时间。空闲机器上实测
+     * 不到 1 秒，但这条路径会在负载很重的机器上跑（整盘构建、CI 上并发任务、机器上还有别的
+     * 进程在抢内存）：那时冷启动一个 JVM 慢一个数量级是正常的。</p>
+     *
+     * <p>10 秒的上限在 Linux 全量构建里<b>偶发</b>失败过一次（同一份代码前后各跑一遍都是绿的），
+     * 现场只有一句 "PID file ... was not written within 10 seconds"——因为副本的启动输出在
+     * POSIX 上是 {@code /dev/null}，父进程看不到原因。给到 30 秒：既覆盖慢启动，又与测试侧
+     * 等 pidfile 的 30 秒同一把尺子；正常情况仍然是几十毫秒就返回，不会让"起不来"这件事等更久。</p>
+     */
+    public static final long PID_WAIT_MILLIS = 30_000L;
 
     /** {@code --logfile} 的选项名（拉起后台副本时只用于提示信息）。 */
     private static final String LOG_OPTION_NAME = "logfile";
@@ -53,9 +64,22 @@ public final class CliDaemon {
         return "Daemon started (pid " + pid + ").";
     }
 
-    public static String pidFileNotWritten(String pidFileOption) {
+    /**
+     * 副本没在时限内写出 pidfile。
+     *
+     * <p>这条消息只有一半是坏消息：父进程确实把副本拉起来了，只是拿不到它的 pid。副本此刻
+     * 可能只是**还在启动**（负载重的机器上冷启动 JVM 会慢很多），也可能启动即失败——而副本的
+     * 启动输出在 POSIX 上进了 {@code /dev/null}、在 Windows 上进了一个新控制台窗口，父进程
+     * 看不到。所以把"怎么看到原因"一并写进消息里，否则使用者只知道"没写出 pid"。</p>
+     *
+     * @param logTarget {@code --logfile} 的取值；null 表示没给（那就没地方看，只能前台复现）
+     */
+    public static String pidFileNotWritten(String pidFileOption, String logTarget) {
+        String hint = logTarget == null || logTarget.isBlank()
+                ? "re-run with --daemon false to see why the copy did not start"
+                : "check its log [" + logTarget + "]";
         return "Daemon started, but the PID file [" + pidFileOption + "] was not written within "
-                + (PID_WAIT_MILLIS / 1000) + " seconds.";
+                + (PID_WAIT_MILLIS / 1000) + " seconds. The copy may still be starting; " + hint + ".";
     }
 
     public static String cannotWritePidFile(String pidFileOption, String reason) {

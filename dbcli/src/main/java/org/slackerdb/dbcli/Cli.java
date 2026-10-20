@@ -620,7 +620,7 @@ public class Cli implements Callable<Integer> {
                 return 0;
             }
             if (started.pid() == null) {
-                err.println(CliDaemon.pidFileNotWritten(pidFile));
+                err.println(CliDaemon.pidFileNotWritten(pidFile, logFile));
                 err.flush();
                 return CliDaemon.EXIT_ERROR;
             }
