@@ -41,6 +41,10 @@
               `_CONNECT jdbc:sqlite:…` 在分发包里会报 "No suitable driver"）。
               这份文件由下面的 fileSet 统一提供（本项目 src/main/resources 里那一份，两条驱动都在）。
 
+              同理，META-INF/build-info.properties 也在这里排掉、由下面的 fileSet 统一放本项目那一份：
+              拍平后同一条目只剩一份，如果留下的是某个依赖的，`dbcli -V` 就会安静地印出**别人的版本号**
+              （运行期按 build.artifact 精确匹配，匹配不上宁可报 unknown；这里从源头保证不会有别人的那份）。
+
               注意排除项要写在 <unpackOptions> 里：dependencySet 自己的 <includes>/<excludes>
               过滤的是**构件坐标**（groupId:artifactId…），拿文件名当模式会得到
               "patterns were never triggered in this artifact exclusion filter"。
@@ -48,6 +52,7 @@
             <unpackOptions>
                 <excludes>
                     <exclude>META-INF/services/java.sql.Driver</exclude>
+                    <exclude>META-INF/build-info.properties</exclude>
                 </excludes>
             </unpackOptions>
         </dependencySet>
@@ -60,6 +65,14 @@
             <outputDirectory>/</outputDirectory>
             <includes>
                 <include>META-INF/services/java.sql.Driver</include>
+            </includes>
+        </fileSet>
+        <!-- 随包构建信息：唯一的一份 META-INF/build-info.properties（build-info 目标在构建期生成） -->
+        <fileSet>
+            <directory>${project.build.outputDirectory}</directory>
+            <outputDirectory>/</outputDirectory>
+            <includes>
+                <include>META-INF/build-info.properties</include>
             </includes>
         </fileSet>
     </fileSets>

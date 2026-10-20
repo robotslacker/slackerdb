@@ -6,7 +6,7 @@
   资源），不含任何构建产物。因此：
 
     * 不装 `target/generated-sources/**`（ANTLR 生成的解析器、`*.interp`、`*.tokens`）；
-    * 不装 `target/generated-resources/version.properties`（构建期生成）；
+    * 不装 `target/classes/META-INF/build-info.properties`（由 spring-boot-maven-plugin 的 build-info 目标在构建期生成）；
     * 装 `src/main/antlr4/**`：`.g4` 是提交进 git 的源文件，且是重新生成解析器所需的输入。
 
   为什么用 assembly 而不是 maven-source-plugin：source 插件只会打 `project.compileSourceRoots`

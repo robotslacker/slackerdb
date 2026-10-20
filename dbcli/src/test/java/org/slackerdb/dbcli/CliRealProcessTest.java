@@ -243,8 +243,9 @@ class CliRealProcessTest {
         assertFalse(lines[0].contains("-dirty"), lines[0]);
         assertFalse(lines[0].matches(".*\\+\\d{8}\\.\\d{6}-.*"),
                 "版本号里不该再追加 git 短提交: " + lines[0]);
-        assertTrue(lines[1].matches("\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"),
-                lines[1]);
+        assertTrue(lines[1].matches(
+                        "\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{2}:\\d{2}"),
+                "第二行必须是本地构建时间并带偏移（存储是 UTC 瞬时）: " + lines[1]);
     }
 
     @Test

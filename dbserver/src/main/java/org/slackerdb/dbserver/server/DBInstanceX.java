@@ -10,6 +10,7 @@ import io.javalin.plugin.bundled.CorsPluginConfig;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.BoundedQueue;
+import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.service.APIService;
 import org.slackerdb.dbserver.service.PluginService;
@@ -24,20 +25,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.lang.management.ManagementFactory;
 import com.sun.management.OperatingSystemMXBean;
-import java.io.InputStream;
 import java.sql.*;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.io.IOException;
 import java.lang.management.ThreadMXBean;
 import com.alibaba.fastjson2.JSONArray;
 import java.util.Map;
 import java.util.Properties;
-import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -775,19 +771,10 @@ public class DBInstanceX {
     }
 
     /**
-     * 从 {@code /version.properties} 读版本号；读不到时返回占位串（不抛异常）。
+     * 服务端版本号（构建期生成的 {@code META-INF/build-info.properties}）；读不到时是 {@code unknown}。
      */
     private String readServerVersion() {
-        try (InputStream inputStream = this.getClass().getResourceAsStream("/version.properties")) {
-            if (inputStream == null) {
-                return "{project.version}";
-            }
-            Properties properties = new Properties();
-            properties.load(inputStream);
-            return properties.getProperty("version", "{project.version}");
-        } catch (IOException ioe) {
-            return "{project.version}";
-        }
+        return BuildInfo.version();
     }
 
     private JSONObject getStatusJson() {
@@ -817,29 +804,9 @@ public class DBInstanceX {
                 wal_size = rs.getString("wal_size");
             }
 
-            // 从资源信息中读取系统的版本号
-            String version, localBuildDate;
-            try {
-                InputStream inputStream = this.getClass().getResourceAsStream("/version.properties");
-                Properties properties = new Properties();
-                properties.load(inputStream);
-                version = properties.getProperty("version", "{project.version}");
-                String buildTimestamp = properties.getProperty("build.timestamp", "${build.timestamp}");
-
-                // 转换编译的时间格式
-                try {
-                    ZonedDateTime zdt = ZonedDateTime.parse(buildTimestamp, DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX"));
-                    LocalDateTime localDateTime = LocalDateTime.ofInstant(zdt.toInstant(), ZoneId.systemDefault());
-                    localBuildDate =
-                            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").format(localDateTime) + " " +
-                                    TimeZone.getTimeZone(ZoneId.systemDefault()).getID();
-                } catch (DateTimeParseException ex) {
-                    localBuildDate = buildTimestamp;
-                }
-            } catch (IOException ioe) {
-                version = "{project.version}";
-                localBuildDate = "${build.timestamp}";
-            }
+            // 版本与构建时刻来自构建期生成的 META-INF/build-info.properties
+            String version = BuildInfo.version();
+            String localBuildDate = BuildInfo.buildTime();
 
             // 构建 server 对象
             JSONObject server = new JSONObject();

@@ -15,6 +15,15 @@
 
     <build>
         <plugins>
+            <!--
+                文档 PDF 由 asciidoctor（JRuby）生成。JRuby 的 Encoding.default_external 取自 Maven
+                这个 JVM 的 file.encoding：在 zh-CN Windows 上用 JDK 8~17 构建时它是 GBK，于是
+                jruby-stdlib 里自带的 jar-dependencies 读 UTF-8 的 conf/settings.xml 会报
+                "error reading or parsing .../conf/settings.xml"（Kernel.warn 直打 stderr，
+                没有 [WARNING] 前缀，容易被当成 Maven 相关自身的错误；实际不影响产物）。
+                仓库根的 .mvn/jvm.config 统一把构建 JVM 固定成 UTF-8，从根上消掉这类问题；
+                源码包也会带上那个文件（见 src/main/assembly/source.xml）。
+            -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-clean-plugin</artifactId>

@@ -44,6 +44,9 @@
                 <include>README-CN.adoc</include>
                 <include>LICENSE</include>
                 <include>.gitignore</include>
+                <!-- 构建期 JVM 参数（.mvn/jvm.config，UTF-8）：缺了它，在 GBK 默认字符集的
+                     JDK 17 上从源码包构建会重新出现文档 PDF 阶段的编码告警 -->
+                <include>.mvn/**</include>
                 <include>robotslacker.jpg</include>
                 <include>imgs/**</include>
             </includes>

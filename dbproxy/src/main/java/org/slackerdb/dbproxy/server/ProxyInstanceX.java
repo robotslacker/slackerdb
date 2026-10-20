@@ -6,12 +6,11 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+import org.slackerdb.dbproxy.BuildInfo;
 import org.slackerdb.dbproxy.configuration.ServerConfiguration;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -193,18 +192,9 @@ public class ProxyInstanceX {
         return capabilities;
     }
 
-    /** 从 {@code /version.properties} 读版本号；读不到返回占位串（不抛异常）。 */
+    /** 代理版本号（构建期生成的 {@code META-INF/build-info.properties}）；读不到时是 {@code unknown}。 */
     private String readVersion() {
-        try (InputStream inputStream = this.getClass().getResourceAsStream("/version.properties")) {
-            if (inputStream == null) {
-                return "{project.version}";
-            }
-            Properties properties = new Properties();
-            properties.load(inputStream);
-            return properties.getProperty("version", "{project.version}");
-        } catch (IOException ioe) {
-            return "{project.version}";
-        }
+        return BuildInfo.version();
     }
 
     public void start(ServerConfiguration serverConfiguration)

@@ -19,17 +19,6 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- 独立可执行 jar 的名字：jlib/slackerdb-dbcli-<ver>-standalone.jar -->
         <dbcli.standalone.classifier>standalone</dbcli.standalone.classifier>
-
-        <!--
-          版本与构建时刻是**构建期生成**的（见 build-tools/BuildInfoGenerator.java 的类注释）：
-            - dbcli.version = 纯 <project.version>（不含构建时刻、不含任何 git 信息）；
-            - dbcli.build.timestamp = 构建时刻，由生成器在构建期取一次**本地时钟**。
-          `dbcli -V` 的两行因此各回答一个问题：第一行"哪个发行版本"，第二行"哪一次构建"。
-          刻意不用 Maven 的 ${maven.build.timestamp}：本机实测它渲染的是 UTC
-          （Asia/Shanghai 下差 8 小时），会把"这个 jar 什么时候构建的"印错。
-        -->
-        <dbcli.build.info.target>${project.build.directory}/generated-resources/org/slackerdb/dbcli</dbcli.build.info.target>
-        <dbcli.build.info.template>${project.basedir}/src/build-resources/version.properties.template</dbcli.build.info.template>
     </properties>
 
     <dependencies>
@@ -104,24 +93,21 @@
 
     <build>
         <!--
-          资源目录只有两个，都**不带** filtering：
+          资源目录只有 src/main/resources（**不带** filtering）。
 
-            1. src/main/resources —— 普通资源（logback.xml 等）原样拷贝；
-            2. target/generated-resources —— 构建期生成的资源；对 dbcli 来说就是
-               org/slackerdb/dbcli/version.properties（由 BuildInfoGenerator 写出）。
+          版本与构建时刻不在这里：它们由 spring-boot-maven-plugin 的 build-info 目标在
+          generate-resources 阶段生成到 target/classes/META-INF/build-info.properties，
+          键名是 Spring Boot 的公共约定（build.artifact / build.version / build.time），
+          读取统一走 common 的 org.slackerdb.common.version.BuildInfo。
 
-          为什么不在这里留一个可被手工编辑的版本源、再用 filtering 灌 ${project.version}：
-          手改得动的资源迟早会与 POM 不一致，而且 filtering 只能无条件替换、拿不到"这一次构建
-          发生在哪一刻"，构建时刻只能由生成器在构建期取一次。
-          现在源码树里只剩 target/ 下的生成物，version.properties 的**唯一来源**是构建。
+          为什么不再“在 src 里放一个 version.properties 再 filtering、也不用自写的生成器”：
+          手改得动的资源迟早会与 POM 不一致；而 spring-boot 的这个目标已经把“版本 + 构建时刻”
+          两件事都做对了（时刻是 UTC 瞬时、可用 project.build.outputTimestamp 固定），
+          三个模块因此共用一套口径，不再各写各的。
         -->
         <resources>
             <resource>
                 <directory>src/main/resources</directory>
-                <filtering>false</filtering>
-            </resource>
-            <resource>
-                <directory>${project.build.directory}/generated-resources</directory>
                 <filtering>false</filtering>
             </resource>
         </resources>
@@ -145,59 +131,37 @@
             </plugin>
 
             <!--
-              构建期生成版本信息（generate-resources 阶段，早于 process-resources 的资源拷贝）。
+              构建信息（build-info 目标绑定在 generate-resources，早于 process-resources 的资源拷贝）：
+              生成 target/classes/META-INF/build-info.properties，内容为
+                build.artifact / build.group / build.name / build.version / build.time。
 
-              为什么用 exec-maven-plugin 调 `java` 而不是 maven-antrun-plugin：
-              antrun 3.1.0 在本机本地仓库里只有插件本体，缺 org.apache.ant:ant 依赖，离线构建会失败
-              （"能离线构建"是硬约束）。exec 插件（3.6.3）本地仓库已有，生成器只用 JDK API
-              （不探测 git、不依赖任何外部命令），因此任何环境下都只是"写出这一次构建的版本串"。
-
-              为什么 <executable> 写 ${java.home}/bin/java 而不是裸 `java`：
-              裸 `java` 依赖 PATH —— 使用者机器上 PATH 里排在前面的可能是另一个 JDK（甚至 JRE 或
-              一个同名脚本），于是"构建用哪个 JVM 跑生成器"变得不可预期；${java.home} 就是**正在跑
-              Maven 的那个 JDK**，用它构造的绝对路径与构建本身同源，不依赖 PATH 上有什么。
-
-              关于 Windows 的 `.exe`：本机（Windows 11 + JDK 21）${java.home}/bin 下只有 java.exe，
-              没有无扩展名的 java（实测 Test-Path "…\bin\java" 为 False）。这里**不加**平台判断也不写 .exe：
-              Windows 的 CreateProcess 在文件名没有扩展名时会补 `.exe`，因此 `${java.home}/bin/java`
-              在 Windows 与 Linux/macOS 上是同一份配置（Linux/macOS 上本来就是 bin/java）。
-              `mvn -B -o -pl dbcli clean generate-resources` 与 `clean package -DskipTests` 下生成器都会真的被执行
-              （插件会打印这一次的 [dbcli build] 输出），正常构建不出现 "Cannot run program"。
-
-              `java <单文件源码>` 是 JDK 11+ 的单文件源码模式：构建工具因此不需要额外的编译步骤与产物。
+              要点：
+                - build.time 取 project.build.outputTimestamp；没设置时取**本次 Maven 会话的启动时刻**
+                  （同一次 reactor 构建里各模块因此是同一个时刻）。写成 ISO-8601 的 UTC 瞬时（带 Z）：
+                  存储不带时区歧义，展示时才转本地时间并带偏移（见 common 的 BuildInfo）。
+                  要可复现构建就显式传 -Dproject.build.outputTimestamp=...（构建时刻也随之被固定）。
+                - additionalProperties 里的 product 会写成 build.product，是给人看的客户端名字（横幅用），
+                  不参与 -V 输出的两行。
+                - 本模块仍然是普通 jar：只跑 build-info，**不跑** repackage；主类由 assembly 的 manifest 指定。
             -->
             <plugin>
-                <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
                 <executions>
                     <execution>
-                        <id>generate-build-info</id>
-                        <phase>generate-resources</phase>
+                        <id>build-info</id>
                         <goals>
-                            <goal>exec</goal>
+                            <goal>build-info</goal>
                         </goals>
                         <configuration>
-                            <executable>${java.home}/bin/java</executable>
-                            <arguments>
-                                <argument>${project.basedir}/build-tools/BuildInfoGenerator.java</argument>
-                                <argument>version=${project.version}</argument>
-                                <argument>template=${dbcli.build.info.template}</argument>
-                                <argument>targetDirectory=${dbcli.build.info.target}</argument>
-                                <argument>outputName=version.properties</argument>
-                            </arguments>
+                            <additionalProperties>
+                                <product>dbcli (SlackerDB command line client)</product>
+                            </additionalProperties>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
 
-            <!-- .properties 文件按 UTF-8 拷贝与读取（propertiesEncoding 是插件参数，不能写在 <resource> 里） -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-resources-plugin</artifactId>
-                <configuration>
-                    <propertiesEncoding>UTF-8</propertiesEncoding>
-                </configuration>
-            </plugin>
             <!--
               ANTLR 语法：本项目自有的 dbcli 语法（**按本项目范围裁剪**，
               不支持的语句不写进 .g4，而不是留到运行期再拒绝）。

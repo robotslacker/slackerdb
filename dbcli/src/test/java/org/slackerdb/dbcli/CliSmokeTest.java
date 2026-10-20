@@ -36,8 +36,17 @@ class CliSmokeTest {
      */
     private static final String PROJECT_VERSION = "\\d+\\.\\d+\\.\\d+";
 
-    /** {@code --help} 里不得出现的 project version 现象（用"加号后跟时间戳"的形状判断，不误伤大小/端口这类数字）。 */
+    /** 历史口径的紧凑时刻形状（{@code +yyyyMMdd.HHmmss}）：任何一行都不得再出现。 */
     private static final String BUILD_STAMP_SHAPE = "\\+\\d{8}\\.\\d{6}";
+
+    /**
+     * 第二行 {@code Build Time} 的形状：**本地时间 + 数字偏移**。
+     *
+     * <p>存储的是 {@code build.info} 里的 UTC 瞬时（{@code ...Z}），展示时才转本地并带偏移，
+     * 因此这里要求 {@code +08:00} 这样的偏移必须出现 —— 没有偏移的时刻串是不可解释的。</p>
+     */
+    private static final String BUILD_TIME_SHAPE =
+            "\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{2}:\\d{2}";
 
     private CommandLine newCommandLine(StringWriter out, StringWriter err) {
         CommandLine commandLine = new CommandLine(new Cli());
@@ -70,8 +79,8 @@ class CliSmokeTest {
         assertFalse(lines[0].contains("-dirty"), "版本号里不该再有 -dirty:\n" + printed);
         assertFalse(lines[0].matches(".*\\+\\d{8}\\.\\d{6}-.*"),
                 "版本号里不该再追加 -<git 短提交>:\n" + printed);
-        assertTrue(lines[1].matches("\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"),
-                "第二行应是 [CLIENT] Build Time: + 本地构建时间:\n" + printed);
+        assertTrue(lines[1].matches(BUILD_TIME_SHAPE),
+                "第二行应是 [CLIENT] Build Time: + 本地构建时间（带偏移）:\n" + printed);
         assertFalse(printed.contains("dbcli (SlackerDB command line client)"),
                 "--version 里不该再出现客户端名字（名字归横幅与 --help 抬头）:\n" + printed);
         // 生成物读不到时的降级值也必须可读，绝不能漏出 Maven 占位符
