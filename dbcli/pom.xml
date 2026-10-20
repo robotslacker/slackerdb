@@ -90,8 +90,9 @@
           跨进程会合点（`_JOB CREATE … mode=process`）：SQLite 单文件库。
 
           为什么是它：进程模式的"父放行、子等待"必须落到一个两个进程都能看见、且写入原子且幂等的地方；
-          SQLite 无服务端、不占端口、事务就能保证原子性，而且**只有同步库**这一个用途
-          —— 脚本仍然不能 `_CONNECT` 到 sqlite（同步库是唯一的例外）。
+          SQLite 无服务端、不占端口、事务就能保证原子性，而且**同步库与脚本的库互不相干**
+          —— `_CONNECT` 也可以连 sqlite（`jdbc:sqlite:…` 原样交给这个驱动），会合点用的
+          只是它自己的一个临时文件。
           版本由父 POM 的 dependencyManagement 统一仲裁（§2.3），这里只写 artifactId。
           它会被打进 standalone jar（含各平台原生库，见 src/main/assembly/standalone.xml 的 runtime 解包）。
         -->

@@ -420,9 +420,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (ctx.connectDriverSchema() != null) {
             parsedObject.putAll(visitConnectDriverSchema(ctx.connectDriverSchema()).parsedObject());
         }
-        if (ctx.connectDriverType() != null) {
-            parsedObject.putAll(visitConnectDriverType(ctx.connectDriverType()).parsedObject());
-        }
         if (ctx.connectHost() != null) {
             parsedObject.putAll(visitConnectHost(ctx.connectHost()).parsedObject());
         }
@@ -503,15 +500,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         Map<String, Object> parsedObject = object();
         if (ctx.CONNECT_STRING() != null) {
             parsedObject.put("driverSchema", ctx.CONNECT_STRING().getText());
-        }
-        return tail(ctx, parsedObject);
-    }
-
-    @Override
-    public SubResult visitConnectDriverType(SQLParser.ConnectDriverTypeContext ctx) {
-        Map<String, Object> parsedObject = object();
-        if (ctx.CONNECT_STRING() != null) {
-            parsedObject.put("driverType", ctx.CONNECT_STRING().getText());
         }
         return tail(ctx, parsedObject);
     }
@@ -704,6 +692,40 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
             parsedObject.put("exitCode", 0);
         }
         return apply(withArgumentError(tail(ctx, parsedObject), parsedObject));
+    }
+
+    // ---------------------------------------------------------------------- LOAD
+
+    /**
+     * {@code _LOAD JDBCDRIVER <jar>}（以及"目标不认识"的形态）。
+     *
+     * <p>IR：{@code name=LOAD}；{@code target} 是目标原文（{@code JDBCDRIVER} / 别的词），
+     * {@code file} 只有 JDBCDRIVER 形态才有。两个字段都**只做文本搬运**：
+     * 目标认不认识、文件存在不存在由引擎（{@code LoadCommand}）判定。</p>
+     */
+    @Override
+    public Object visitLoad(SQLParser.LoadContext ctx) {
+        Map<String, Object> parsedObject = object();
+        parsedObject.put("name", "LOAD");
+        if (ctx.loadJdbcDriver() != null) {
+            parsedObject.put("target", "JDBCDRIVER");
+            parsedObject.put("file", joinExpressions(ctx.loadJdbcDriver().LOAD_EXPRESSION()));
+        } else if (ctx.loadTarget() != null) {
+            parsedObject.put("target", joinExpressions(ctx.loadTarget().LOAD_EXPRESSION()));
+        }
+        return apply(tail(ctx, parsedObject));
+    }
+
+    /**
+     * 把 {@code _LOAD} 的取值 token 拼回一段文本：未加引号的文件名里如果有空格，
+     * 词法会把它拆成多个 token，这里按单个空格拼回；整段加引号时只有一个 token（引号在此剥掉）。
+     */
+    private static String joinExpressions(List<TerminalNode> expressions) {
+        List<String> parts = new ArrayList<>(expressions.size());
+        for (TerminalNode expression : expressions) {
+            parts.add(expression.getText());
+        }
+        return trimMatchingQuote(String.join(" ", parts).strip());
     }
 
     // --------------------------------------------------------------------- SPOOL

@@ -6,12 +6,16 @@ import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.script.SqlAnalyzer;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,16 +67,116 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("IR → URL：带 jdbc:slackerdb: 前缀的连接串报 Invalid connection string [原值]")
-    void jdbcPrefixIsRejected() {
+    @DisplayName("IR → URL：带 jdbc:slackerdb: 前缀的连接串（全写形态）拼成同一条 URL")
+    void fullFormFromJdbcPrefix() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze(
                 "_connect jdbc:slackerdb://127.0.0.1:43175/db1");
 
-        SqlExecutorException failure = assertThrows(SqlExecutorException.class,
-                () -> JdbcSqlExecutor.buildUrl(result.parsedObject()));
+        assertEquals(0, result.errorCode(), String.valueOf(result.errorMsg()));
+        JdbcSqlExecutor.ConnectionTarget target = JdbcSqlExecutor.buildTarget(result.parsedObject());
 
-        assertEquals("Invalid connection string [jdbc:slackerdb://127.0.0.1:43175/db1].",
-                failure.getMessage());
+        assertEquals("jdbc:slackerdb://127.0.0.1:43175/db1", target.url());
+        assertNull(target.user(), "全写形态没写用户名时不该有用户名");
+        assertNull(target.password());
+    }
+
+    @Test
+    @DisplayName("IR → URL：全写形态的用户名/口令不进 URL（它们走 JDBC properties）")
+    void fullFormWithCredentials() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(
+                "_connect main/secret@jdbc:slackerdb://127.0.0.1:43175/db1");
+
+        assertEquals(0, result.errorCode(), String.valueOf(result.errorMsg()));
+        JdbcSqlExecutor.ConnectionTarget target = JdbcSqlExecutor.buildTarget(result.parsedObject());
+
+        assertEquals("jdbc:slackerdb://127.0.0.1:43175/db1", target.url(),
+                "URL 里不得出现用户名/口令: " + target.url());
+        assertEquals("main", target.user());
+        assertEquals("secret", target.password());
+    }
+
+    @Test
+    @DisplayName("IR → URL：全写形态省略库名 → URL 以 '/' 收尾（交给驱动按默认库处理）")
+    void fullFormWithoutDatabase() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_connect jdbc:slackerdb://127.0.0.1:43175/");
+
+        assertEquals(0, result.errorCode(), String.valueOf(result.errorMsg()));
+        assertEquals("jdbc:slackerdb://127.0.0.1:43175/", JdbcSqlExecutor.buildUrl(result.parsedObject()));
+
+        // 连结尾的 '/' 都没写：补的是分隔符，不是默认库名，驱动看到的仍是同一条 URL
+        SqlAnalyzer.Result withoutSlash = SqlAnalyzer.analyze("_connect jdbc:slackerdb://127.0.0.1:43175");
+        assertEquals(0, withoutSlash.errorCode(), String.valueOf(withoutSlash.errorMsg()));
+        assertEquals("jdbc:slackerdb://127.0.0.1:43175/",
+                JdbcSqlExecutor.buildUrl(withoutSlash.parsedObject()));
+    }
+
+    @Test
+    @DisplayName("IR → URL：全写形态同样保留查询参数")
+    void fullFormWithParameters() {
+        SqlAnalyzer.Result result = SqlAnalyzer.analyze(
+                "_connect jdbc:slackerdb://dbhost:1/db1?timeout=30&mode=read");
+
+        assertEquals(0, result.errorCode(), String.valueOf(result.errorMsg()));
+        assertEquals("jdbc:slackerdb://dbhost:1/db1?timeout=30&mode=read",
+                JdbcSqlExecutor.buildUrl(result.parsedObject()));
+    }
+
+    @Test
+    @DisplayName("IR → URL：slackerdb 全写形态的 host/端口仍必填；其它 scheme 走原样透传")
+    void fullFormErrors() {
+        for (String bad : List.of(
+                "_connect jdbc:slackerdb://127.0.0.1/db1",
+                "_connect jdbc:slackerdb:///db1",
+                "_connect jdbc:slackerdb://127.0.0.1:99999/db1")) {
+            SqlAnalyzer.Result result = SqlAnalyzer.analyze(bad);
+
+            SqlExecutorException failure = assertThrows(SqlExecutorException.class,
+                    () -> JdbcSqlExecutor.buildUrl(result.parsedObject()), "应当无效: " + bad);
+            assertEquals("Invalid connection string ["
+                            + bad.substring("_connect ".length()) + "].",
+                    failure.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("IR → URL：其它驱动的 URL 原样透传（不解释 host/port/database）")
+    void otherDriverUrlPassesThrough() {
+        SqlAnalyzer.Result sqlite = SqlAnalyzer.analyze("_connect jdbc:sqlite:/tmp/demo.db");
+
+        assertEquals(0, sqlite.errorCode(), String.valueOf(sqlite.errorMsg()));
+        JdbcSqlExecutor.ConnectionTarget target = JdbcSqlExecutor.buildTarget(sqlite.parsedObject());
+        assertEquals("jdbc:sqlite:/tmp/demo.db", target.url());
+        assertNull(target.user(), "没写用户名时不该有用户名");
+        assertNull(target.password());
+
+        // 用户名/口令仍然走 JDBC properties，不进 URL
+        SqlAnalyzer.Result postgres = SqlAnalyzer.analyze(
+                "_connect main/secret@jdbc:postgresql://127.0.0.1:5432/db?useSSL=false");
+        JdbcSqlExecutor.ConnectionTarget credentialed =
+                JdbcSqlExecutor.buildTarget(postgres.parsedObject());
+        assertEquals("jdbc:postgresql://127.0.0.1:5432/db?useSSL=false", credentialed.url(),
+                "URL 里不得出现用户名/口令: " + credentialed.url());
+        assertEquals("main", credentialed.user());
+        assertEquals("secret", credentialed.password());
+    }
+
+    @Test
+    @DisplayName("IR → URL：其它驱动的 URL 逐字保留（冒号/反斜杠/空格）；只有 scheme 的 jdbc: 无效")
+    void otherDriverUrlIsVerbatim() {
+        SqlAnalyzer.Result sqlite = SqlAnalyzer.analyze("_connect jdbc:sqlite:C:\\my data\\x.db");
+
+        assertEquals(0, sqlite.errorCode(), String.valueOf(sqlite.errorMsg()));
+        assertEquals("jdbc:sqlite:C:\\my data\\x.db", JdbcSqlExecutor.buildUrl(sqlite.parsedObject()));
+
+        // `jdbc:sqlite:` 只有 scheme 没有 URL 正文：交回连接语法，按"无效连接串"处理
+        SqlAnalyzer.Result empty = SqlAnalyzer.analyze("_connect jdbc:sqlite:");
+        assertNotEquals(0, empty.errorCode(), "只有 scheme 的连接串应当无效: " + empty.errorMsg());
+
+        // URL 里有 ';'（脚本的语句分隔符）：整段加引号，客户端只去掉引号
+        SqlAnalyzer.Result quoted = SqlAnalyzer.analyze(
+                "_connect \"jdbc:h2:mem:t;DB_CLOSE_DELAY=-1\"");
+        assertEquals("jdbc:h2:mem:t;DB_CLOSE_DELAY=-1",
+                JdbcSqlExecutor.buildUrl(quoted.parsedObject()));
     }
 
     @Test
@@ -183,8 +287,24 @@ class JdbcSqlExecutorTest {
     }
 
     @Test
-    @DisplayName("驱动类常量就是项目自带驱动（客户端只用它）")
+    @DisplayName("随包驱动常量就是项目自带驱动")
     void bundledDriverConstant() {
         assertEquals("org.slackerdb.jdbc.Driver", JdbcSqlExecutor.BUNDLED_DRIVER_CLASS);
+    }
+
+    @Test
+    @DisplayName("随包驱动登记表：standalone jar 只留一份 service 文件，随包驱动都必须在里面")
+    void bundledDriversAreRegisteredInTheServiceFile() throws Exception {
+        // 为什么锁它：standalone jar 把依赖拍平，各依赖自带的 META-INF/services/java.sql.Driver
+        // 只会留下一份（实测曾只剩 slackerdb，于是 `_CONNECT jdbc:sqlite:…` 报 "No suitable driver"）。
+        // 本项目自己的这份是拍平后的唯一来源（见 src/main/assembly/standalone.xml 的 exclude）。
+        try (InputStream serviceFile = JdbcSqlExecutor.class
+                .getResourceAsStream("/META-INF/services/java.sql.Driver")) {
+            assertNotNull(serviceFile, "缺少 META-INF/services/java.sql.Driver");
+            String registered = new String(serviceFile.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(registered.contains(JdbcSqlExecutor.BUNDLED_DRIVER_CLASS), registered);
+            assertTrue(registered.contains("org.sqlite.JDBC"),
+                    "随包的 SQLite 驱动也必须在登记表里: " + registered);
+        }
     }
 }

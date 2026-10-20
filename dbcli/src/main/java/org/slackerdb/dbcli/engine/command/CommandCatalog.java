@@ -21,6 +21,7 @@ public final class CommandCatalog {
             new ExitCommand(),
             new HelpCommand(),
             new HostCommand(),
+            new LoadCommand(),
             new SetCommand(),
             new SleepCommand(),
             new SpoolCommand(),

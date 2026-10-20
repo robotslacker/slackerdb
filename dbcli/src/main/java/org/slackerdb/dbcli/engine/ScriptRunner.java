@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
  *   <li><b>{@code _} 开头、还没写完</b>（{@code _echo t} 缺 {@code echo off}、光秃秃的 {@code _help}）→
  *       继续读下一行（控制台给续行提示 {@code "   > "}）；脚本读到 EOF 还没写完 →
  *       一条 {@code Incomplete command [...]}（stdout、清错误计数），**不送库**；</li>
- *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _load map x}、{@code _use sql}）→
+ *   <li><b>{@code _} 开头、写错了/不认识</b>（{@code _bogus}、{@code _use sql}）→
  *       {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
  *   <li><b>其余一切</b>（真正的 SQL：{@code selec 1}、{@code select * frm t}）→ 把**原始文本**原样交给
  *       执行层：成功则照常输出，失败就打印**数据库返回的错误原文**（该多行就多行），未连接时就是
@@ -360,8 +360,8 @@ public final class ScriptRunner implements CommandHost {
      *   <li>其余以 {@code _} 开头、**还没写完**的（{@code _echo t} 缺 {@code echo off}、光秃秃的
      *       {@code _help}）→ 返回 {@code false}：继续读下一行（控制台给续行提示）；
      *       脚本读到 EOF 还没写完 → {@link #finishPending} 报一条 {@code Incomplete command [...]}；</li>
-     *   <li>其余以 {@code _} 开头、**写错了/不认识**的（{@code _bogus}、{@code _load map x}、
-     *       {@code _use sql}）→ {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
+     *   <li>其余以 {@code _} 开头、**写错了/不认识**的（{@code _bogus}、{@code _use sql}）→
+     *       {@code Unknown command [...]}（命令层兜底文案，**不送库**）；</li>
      *   <li>其它一切（真正的 SQL）→ 把**原始文本**原样交给执行层，成功照常输出、失败打印数据库的错误。</li>
      * </ol>
      *

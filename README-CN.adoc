@@ -2426,6 +2426,30 @@ SlackerDB 包含一个基于 Web 的 SQL 控制台，提供交互式界面，可
      . 启动后通过语句指定：ALTER DATABASE <dbName> SET Encrypt Key <key>。
 
 
+=== dbcli（命令行客户端）
+
+发行包里还带一个命令行客户端 `dbcli`（Java 17+）：交互式连库写 SQL，或在 CI/批处理里跑脚本并校验结果。
+它就是发行包里的 `jlib/slackerdb-dbcli-<版本>-standalone.jar`，由 `bin/dbcli.bat` / `bin/dbcli.sh` 启动。
+
+[cols="1,3",options="header"]
+|===
+| 能力 | 说明
+
+| SQL 客户端 | 交互式控制台 + 批处理脚本；语句以顶层 `;` 或行首 `/` 收尾，执行中可用 Ctrl-C 取消
+| 结果校验 | `--ref` 把本次输出与参考文件比对；脚本里用 `_assert` 断言、`_compare` 比对
+| 连接 | `_connect` 支持简写、`jdbc:slackerdb://` 与其它 `jdbc:<scheme>:` URL；`_load jdbcdriver` 可动态加载驱动
+| 会话与编排 | `_session` 保存/切换多个连接；`_job` 并发作业；`_ssh`/SFTP、`_host`
+| 输出 | `_set` 控制回显/摘要/结果集；`table`/`vertical`/`csv` 三种格式；`_spool` 落盘
+|===
+
+....
+dbcli                                           # 交互式控制台
+dbcli --execute script.sql                      # 跑脚本
+dbcli --execute script.sql --logfile run.log --ref golden.ref   # 跑脚本并与参考文件比对
+....
+
+完整用法见 `dbcli/README-CN.adoc`（English: `dbcli/README.adoc`），模块简介与构建方式见 `docs/dbcli.md`。
+
 === 已知问题
 
 ==== 1. 用户与密码授权

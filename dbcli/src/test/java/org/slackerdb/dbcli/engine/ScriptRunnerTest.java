@@ -306,20 +306,28 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("不认识的 _ 命令（_load map x / _bogus）：Unknown command 且不送执行层")
+    @DisplayName("不认识的 _ 命令（_bogus）：Unknown command 且不送执行层；_LOAD 的不支持目标另有可读错误")
     void unknownUnderscoreCommandsAreNeverSentToTheExecutionLayer() {
-        for (String script : new String[] {"_load map x\n", "_bogus\n"}) {
-            try (Harness fresh = new Harness(tempDir)) {
-                int code = fresh.run(script);
+        try (Harness fresh = new Harness(tempDir)) {
+            int code = fresh.run("_bogus\n");
 
-                assertEquals(0, code, script);
-                assertTrue(fresh.stderr().contains("Unknown command [_"),
-                        "脚本 >>>" + script.strip() + "<<< 实际 stderr: " + fresh.stderr());
-                assertTrue(fresh.sql.statements.isEmpty(),
-                        "未知命令不得送执行层: " + fresh.sql.statements);
-                assertEquals("", fresh.stdout(), fresh.stdout());
-                assertNoParserText(fresh.stderr());
-            }
+            assertEquals(0, code);
+            assertTrue(fresh.stderr().contains("Unknown command [_bogus]"),
+                    "脚本 >>>_bogus<<< 实际 stderr: " + fresh.stderr());
+            assertTrue(fresh.sql.statements.isEmpty(),
+                    "未知命令不得送执行层: " + fresh.sql.statements);
+            assertEquals("", fresh.stdout(), fresh.stdout());
+            assertNoParserText(fresh.stderr());
+        }
+        // `_LOAD` 是认识的命令：不认识的是它的**目标**，文案必须说清这一点
+        try (Harness fresh = new Harness(tempDir)) {
+            assertEquals(0, fresh.run("_load map x\n"));
+
+            assertTrue(fresh.stderr().contains("Unsupported _LOAD target [map x]"),
+                    "实际 stderr: " + fresh.stderr());
+            assertFalse(fresh.stderr().contains("Unknown command"), fresh.stderr());
+            assertTrue(fresh.sql.statements.isEmpty(), fresh.sql.statements.toString());
+            assertNoParserText(fresh.stderr());
         }
     }
 
@@ -847,13 +855,13 @@ class ScriptRunnerTest {
     }
 
     @Test
-    @DisplayName("_HELP：总览与主题里不再出现已删除的命令（_LOAD / _JOB REGISTER / /mem）")
+    @DisplayName("_HELP：总览与主题里不再出现已删除的写法（_LOAD MAP / _JOB REGISTER / /mem）")
     void helpNeverMentionsRemovedCommands() {
         StringBuilder overview = new StringBuilder();
         assertEquals(0, harness.run("_help\n"));
         overview.append(harness.stdout());
-        // 每个主题单独跑一遍：已删除的命令不得从任何一条帮助里漏出来
-        for (String topic : new String[] {"CONNECT", "JOB", "SET", "SPOOL", "START",
+        // 每个主题单独跑一遍：已删除的写法不得从任何一条帮助里漏出来
+        for (String topic : new String[] {"CONNECT", "JOB", "LOAD", "SET", "SPOOL", "START",
                 "COMPARE", "ASSERT", "WHENEVER", "ECHO", "HOST", "SESSION"}) {
             Harness topicHarness = new Harness(tempDir);
             try {
@@ -864,27 +872,31 @@ class ScriptRunnerTest {
             }
         }
         String help = overview.toString();
-        // _LOAD 整条命令已删除（连带 _LOAD MAP / _LOAD JDBCDRIVER），帮助里不得再有它
-        for (String gone : new String[] {"_LOAD", "LOAD MAP", "JDBCDRIVER", "REGISTER", "DEREGISTER", "/mem"}) {
+        // 历史写法 _LOAD MAP 没有回来（_LOAD 唯一的合法目标是 JDBCDRIVER）
+        for (String gone : new String[] {"LOAD MAP", "REGISTER", "DEREGISTER", "/mem"}) {
             assertFalse(help.contains(gone),
                     "_HELP 里不得再出现已删除的命令/写法 [" + gone + "]:\n" + help);
         }
-        // map 规则（含它的文件格式）已随 _LOAD 一起删除
+        // map 规则（含它的文件格式）已随 _LOAD MAP 一起删除
         assertFalse(help.contains("map rules"), "_HELP 里不得再出现 map 规则:\n" + help);
+        // 现在的 _LOAD 只宣传 JDBCDRIVER
+        assertTrue(help.contains("_LOAD JDBCDRIVER <jar>"),
+                "_HELP 里应当给出 _LOAD JDBCDRIVER 的用法:\n" + help);
         // 变量的唯一写法是 ${name}：帮助里不得再宣传双花括号写法，也不得再提已移除的 ENV(...) 写法
         assertTrue(help.contains("${name}"), "_HELP 里应当给出 ${name} 写法:\n" + help);
         assertFalse(help.contains("{{"), "_HELP 里不得再出现双花括号的变量写法:\n" + help);
         assertFalse(help.contains("ENV("), "_HELP 里不得再出现已移除的 ENV(...) 写法:\n" + help);
-        // 带 scheme 的写法绝不能当示例；帮助里只陈述"其他形式会报无效连接串"
-        assertFalse(help.contains("_CONNECT jdbc:slackerdb:"),
-                "_HELP 里不得把带 scheme 的写法当示例:\n" + help);
+        // 两种 _CONNECT 写法（简写 / 全写）都要在帮助里说清楚，并且都要声明其余写法报无效连接串
         assertTrue(help.contains("Invalid connection string [...]"),
                 "_HELP 里应当说明其他形式会报无效连接串:\n" + help);
-        // 现行写法要在帮助里说清楚：三段都必填，没有默认值，也不接受用户名/口令
         assertTrue(help.contains("_CONNECT <host>:<port>/<service>"),
-                "帮助里应当给出 host:port/service 的 _CONNECT 写法:\n" + help);
-        assertFalse(help.contains("<user>@<host>"), "_HELP 里不得再宣传用户名写法:\n" + help);
-        assertFalse(help.contains("<password>"), "_HELP 里不得再宣传口令写法:\n" + help);
+                "帮助里应当给出 host:port/service 的简写形态:\n" + help);
+        assertTrue(help.contains("_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]"),
+                "帮助里应当给出 jdbc:slackerdb:// 的全写形态:\n" + help);
+        assertTrue(help.contains("_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>"),
+                "帮助里应当给出其它驱动的通用形态:\n" + help);
+        assertTrue(help.contains("no defaults"),
+                "简写形态仍然要写明没有缺省值:\n" + help);
     }
 
     @Test

@@ -87,17 +87,6 @@ class SqlScriptParseTest {
         // API 命名空间：整个 APILexer/APIParser 已删除
         assertFalse(ScriptParseProbe.parseOnce("_USE API\n").ok(), "_USE API 已删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_use sql\n").ok(), "_USE 已整体删除（只剩 SQL 命名空间），应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD SCRIPT foo.py;\n").ok(), "_LOAD SCRIPT 已删除，应当解析失败");
-        // 加载 JDBC 驱动：整个语句已删除（驱动由项目自带，没有可加载的驱动）
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),
-                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
-                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
-        // 加载映射文件：_LOAD MAP（连同整条 _LOAD 命令）已删除，变量靠 _SET/--var/profile 脚本预置
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD MAP rules.map\n").ok(),
-                "_LOAD MAP 已从语法删除，应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_load map 'rules.map'\n").ok(),
-                "_LOAD MAP 已从语法删除，应当解析失败");
         // 作业的 worker 注册表：语句已删除
         assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
                 "_JOB REGISTER 已从语法删除，应当解析失败");
@@ -106,14 +95,22 @@ class SqlScriptParseTest {
     }
 
     @Test
-    @DisplayName("本轮删除的三条语句/写法都解析失败：_LOAD、_JOB REGISTER/DEREGISTER、_connect /mem")
+    @DisplayName("_LOAD JDBCDRIVER：只有这一个目标是语法认得的目标（其余目标是引擎报不支持）")
+    void loadJdbcDriverParses() {
+        assertTrue(ScriptParseProbe.parseOnce("_load jdbcdriver /opt/drivers/pg.jar\n").ok(),
+                "_LOAD JDBCDRIVER <jar> 必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER \"C:\\my dir\\pg driver.jar\";\n").ok(),
+                "带引号（含空格）的路径也必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_load jdbcdriver\n").ok(),
+                "缺 jar 的写法也要能解析：由引擎给可读错误，而不是一句语法错误");
+        // 其它目标语法上"认得出来"，由引擎报 Unsupported _LOAD target（_LOAD 是认识的命令）
+        assertTrue(ScriptParseProbe.parseOnce("_LOAD MAP rules.map\n").ok(),
+                "不支持的 _LOAD 目标要让引擎给出可读错误，不该在语法层报 Unknown command");
+    }
+
+    @Test
+    @DisplayName("本轮删除的语句仍解析失败：_JOB REGISTER/DEREGISTER、_connect /mem")
     void newlyRemovedStatementsNoLongerParse() {
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER CLASS=org.slackerdb.jdbc.Driver\n").ok(),
-                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD jdbcdriver\n").ok(),
-                "_LOAD JDBCDRIVER 已从语法删除，应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_LOAD MAP rules.map\n").ok(),
-                "_LOAD MAP 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
                 "_JOB REGISTER 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_JOB DEREGISTER WORKER\n").ok(),

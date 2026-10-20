@@ -84,47 +84,36 @@ class SqlIrContractTest {
 
     // ----------------------------------------------------- test_SQLAnalyze_Connect
 
-    /** 只有用户名/口令引号形态不同的同一形态：IR 里除 {@code connectString} 外都一样。 */
-    private static Map<String, Object> jdbcDbTcp(String connectString) {
-        return ir(
-                "connectString", connectString,
-                "driver", "jdbc",
-                "driverSchema", "db",
-                "driverType", "tcp",
-                "host", "10.15.1.19",
-                "name", "CONNECT",
-                "password", "password",
-                "port", "6231",
-                "service", "xdb",
-                "username", "user");
-    }
-
     @Test
-    @DisplayName("Connect —— 语法层能认出的历史形态（**唯一被接受的目标**见 JdbcSqlExecutorTest）")
+    @DisplayName("Connect —— 三种写法（简写 / jdbc:slackerdb:// / 其它驱动 URL）的 IR 契约")
     void sqlAnalyzeConnect() {
-        // 语法层保留这些历史形态是为了"读得出来、报得清楚"：连接串**只接受**
-        // `<host>:<port>/<service>[?k=v]`（无缺省值、无用户名/口令），其余一律由
-        // JdbcSqlExecutor.buildUrl 报 Invalid connection string [...]，见 JdbcSqlExecutorTest。
+        // 真正被接受的三种（见 JdbcSqlExecutorTest）：
+        //   <host>:<port>/<service>[?k=v]                                    （无缺省值、无用户名/口令）
+        //   [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]（本客户端校验 host/端口/库名）
+        //   [<user>[/<password>]@]jdbc:<scheme>:<url>                        （其它驱动：URL 原样透传）
+        // 第三种不经过连接语法（见 script/JdbcUrlConnect）：URL 是驱动自己的语法，
+        // IR 只记 jdbcUrl 原文，不拆 host/port/service。
+
+        // 历史形态（jdbc:db:tcp://…）如今按"其它驱动"原样透传；口令的引号在 IR 里被剥掉
         String jdbcDbTcpUrl = "user/password@jdbc:db:tcp://10.15.1.19:6231/xdb";
-
-        assertAnalyze("_connect " + jdbcDbTcpUrl, true, jdbcDbTcp(jdbcDbTcpUrl), 0, null);
-        // 双引号口令（connectString 原样保留引号）
+        assertAnalyze("_connect " + jdbcDbTcpUrl, true,
+                otherDriver(jdbcDbTcpUrl, "db", "jdbc:db:tcp://10.15.1.19:6231/xdb", "user", "password"),
+                0, null);
         assertAnalyze("_connect user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb", true,
-                jdbcDbTcp("user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb"), 0, null);
-        // 单引号口令
+                otherDriver("user/\"password\"@jdbc:db:tcp://10.15.1.19:6231/xdb", "db",
+                        "jdbc:db:tcp://10.15.1.19:6231/xdb", "user", "password"), 0, null);
         assertAnalyze("_connect user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", true,
-                jdbcDbTcp("user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb"), 0, null);
+                otherDriver("user/'password'@jdbc:db:tcp://10.15.1.19:6231/xdb", "db",
+                        "jdbc:db:tcp://10.15.1.19:6231/xdb", "user", "password"), 0, null);
 
-        // 达梦形态（缺 @ 的写法）：现行语法把 `SYSDBA` 当 host、`Dameng123:62310jdbc` 当 service，
-        // 剩下的 `:dm://…` 无法消费 → errorCode=1。旧语法（只有带 scheme 的那一条备选）在
-        // 用户信息之后就吃不下 `:`，IR 里也就没有 host/service；两种形态都"如实报错"，
-        // 这里按**现语法实跑**重新冻结（错误文案与 expecting 集合同样按实跑采集）。
+        // 达梦形态（缺 @ 的写法）：`SYSDBA` 是 host、`Dameng123:62310jdbc` 是 service，
+        // 剩下的 `:dm://…` 无法消费 → errorCode=1（与"其它驱动"无关：它根本没写成 jdbc: URL）
         assertAnalyze("_connect SYSDBA/Dameng123:62310jdbc:dm://10.15.1.19:6231/", true,
                 ir("connectString", "SYSDBA/Dameng123:62310jdbc",
                         "host", "SYSDBA", "name", "CONNECT", "service", "Dameng123:62310jdbc"),
                 1, "line1:35  mismatched input ':' expecting {<EOF>, '?', CONNECT_SEMICOLON} ");
 
-        // 现行写法：不带 scheme 的 [user@]host[:port][/service][?k=v]
+        // 简写：不带 scheme 的 [user@]host[:port][/service][?k=v]
         assertAnalyze("_connect 127.0.0.1:43175/db1", true,
                 ir("connectString", "127.0.0.1:43175/db1",
                         "host", "127.0.0.1", "name", "CONNECT", "port", "43175", "service", "db1"),
@@ -150,9 +139,38 @@ class SqlIrContractTest {
                 "port", "5432",
                 "service", "db1"), 0, null);
 
+        // slackerdb 全写形态：jdbc:slackerdb://（用户名/口令与库名都可省略）
+        assertAnalyze("_connect main/secret@jdbc:slackerdb://127.0.0.1:43175/db1", true, ir(
+                "connectString", "main/secret@jdbc:slackerdb://127.0.0.1:43175/db1",
+                "driver", "jdbc",
+                "driverSchema", "slackerdb",
+                "host", "127.0.0.1",
+                "name", "CONNECT",
+                "password", "secret",
+                "port", "43175",
+                "service", "db1",
+                "username", "main"), 0, null);
+        // 口令的双引号在 IR 里被剥掉（connectString 原样保留引号）
+        assertAnalyze("_connect main/\"secret\"@jdbc:slackerdb://127.0.0.1:43175/db1", true, ir(
+                "connectString", "main/\"secret\"@jdbc:slackerdb://127.0.0.1:43175/db1",
+                "driver", "jdbc",
+                "driverSchema", "slackerdb",
+                "host", "127.0.0.1",
+                "name", "CONNECT",
+                "password", "secret",
+                "port", "43175",
+                "service", "db1",
+                "username", "main"), 0, null);
+        // 省略库名：没有 service 这个键，URL 交给驱动按默认库处理
+        assertAnalyze("_connect jdbc:slackerdb://127.0.0.1:43175/", true, ir(
+                "connectString", "jdbc:slackerdb://127.0.0.1:43175/",
+                "driver", "jdbc",
+                "driverSchema", "slackerdb",
+                "host", "127.0.0.1",
+                "name", "CONNECT",
+                "port", "43175"), 0, null);
+
         // 不带 @ 的 `a/b`：现行口径是 host=a、service=b（用户名必须写 `a@b` 才是用户名）。
-        // 旧语法把 `admin/123456` 当"用户名/口令"（没有 host），与"无 scheme 的 _connect"这条新口径
-        // 不再相容 —— 这是刻意的取舍，见 .g4 里 connectjdbc 的备选顺序说明。
         assertAnalyze("_connect admin/123456", true,
                 ir("connectString", "admin/123456",
                         "host", "admin", "name", "CONNECT", "service", "123456"), 0, null);
@@ -160,98 +178,86 @@ class SqlIrContractTest {
         assertAnalyze("_connect admin@", true,
                 ir("connectString", "admin@", "name", "CONNECT", "username", "admin"), 0, null);
 
-        // Oracle8（用户名带引号，原样保留；service 取 'xe'）
-        assertAnalyze("_connect \"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", true, ir(
-                "connectString", "\"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe",
-                "driver", "jdbc",
-                "driverSchema", "oracle",
-                "driverType", "thin",
-                "host", "192.168.1.72",
-                "name", "CONNECT",
-                "password", "123456",
-                "port", "1521",
-                "username", "\"工具人1号\"",
-                "service", "xe"), 0, null);
+        // 其它驱动：Oracle（用户名带引号，原样保留）
+        assertAnalyze("_connect \"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", true,
+                otherDriver("\"工具人1号\"/123456@jdbc:oracle:thin://192.168.1.72:1521:xe", "oracle",
+                        "jdbc:oracle:thin://192.168.1.72:1521:xe", "\"工具人1号\"", "123456"), 0, null);
+        assertAnalyze("_connect system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe", true,
+                otherDriver("system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe", "oracle",
+                        "jdbc:oracle:thin://192.168.1.72:1521/xe", "system", "123456"), 0, null);
+        // Teradata / 命名 h2 会话 / IPv6 / 连接参数
+        assertAnalyze("_connect testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase", true,
+                otherDriver("testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase", "teradata",
+                        "jdbc:teradata://192.168.1.136/testbase", "testdblink", "testdblink"), 0, null);
+        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", true,
+                otherDriver("sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", "h2tcp",
+                        "jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", "sa", "sa"), 0, null);
+        assertAnalyze("_connect aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", true,
+                otherDriver("aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", "dm",
+                        "jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", "aa", "bb"), 0, null);
 
-        // Oracle11
-        assertAnalyze("_connect system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe", true, ir(
-                "connectString", "system/123456@jdbc:oracle:thin://192.168.1.72:1521/xe",
-                "driver", "jdbc",
-                "driverSchema", "oracle",
-                "driverType", "thin",
-                "host", "192.168.1.72",
-                "name", "CONNECT",
-                "password", "123456",
-                "port", "1521",
-                "service", "xe",
-                "username", "system"), 0, null);
+        // 其它驱动：SQLite（URL 里有 ':'、'\'、空格也要逐字保留）
+        assertAnalyze("_connect jdbc:sqlite:/tmp/demo.db", true,
+                otherDriver("jdbc:sqlite:/tmp/demo.db", "sqlite", "jdbc:sqlite:/tmp/demo.db", null, null),
+                0, null);
+        assertAnalyze("_connect main/secret@jdbc:sqlite:C:\\my data\\x.db", true,
+                otherDriver("main/secret@jdbc:sqlite:C:\\my data\\x.db", "sqlite",
+                        "jdbc:sqlite:C:\\my data\\x.db", "main", "secret"), 0, null);
+        // 空库（:memory:）与 URL 正文里的 @（Oracle 风格）都不拆
+        assertAnalyze("_connect jdbc:sqlite::memory:", true,
+                otherDriver("jdbc:sqlite::memory:", "sqlite", "jdbc:sqlite::memory:", null, null), 0, null);
+        assertAnalyze("_connect jdbc:oracle:thin:@host:1521:sid", true,
+                otherDriver("jdbc:oracle:thin:@host:1521:sid", "oracle",
+                        "jdbc:oracle:thin:@host:1521:sid", null, null), 0, null);
+    }
 
-        // Teradata（没有 driverType）
-        assertAnalyze("_connect testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase", true, ir(
-                "connectString", "testdblink/testdblink@jdbc:teradata://192.168.1.136/testbase",
+    /**
+     * 其它驱动形态的期望 IR：只有原文与 scheme（URL 是驱动自己的语法，客户端不拆）。
+     *
+     * @param user     用户名（null 表示没写）
+     * @param password 口令（null 表示没写）
+     */
+    private static Map<String, Object> otherDriver(String connectString, String schema, String url,
+                                                   String user, String password) {
+        Map<String, Object> parsed = ir(
+                "connectString", connectString,
                 "driver", "jdbc",
-                "driverSchema", "teradata",
-                "host", "192.168.1.136",
-                "name", "CONNECT",
-                "password", "testdblink",
-                "service", "testbase",
-                "username", "testdblink"), 0, null);
+                "driverSchema", schema,
+                "jdbcUrl", url,
+                "name", "CONNECT");
+        if (user != null) {
+            parsed.put("username", user);
+        }
+        if (password != null) {
+            parsed.put("password", password);
+        }
+        return parsed;
+    }
 
-        // 命名 h2 会话
-        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://127.0.0.1:19091/mem:test", true, ir(
-                "connectString", "sa/sa@jdbc:h2tcp:tcp://127.0.0.1:19091/mem:test",
-                "driver", "jdbc",
-                "driverSchema", "h2tcp",
-                "driverType", "tcp",
-                "host", "127.0.0.1",
-                "name", "CONNECT",
-                "password", "sa",
-                "port", "19091",
-                "service", "mem:test",
-                "username", "sa"), 0, null);
 
-        // IPV6（方括号原样保留）
-        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[0:0:0:0:0:ffff:192.1.56.10]:19091/mem:test", true, ir(
-                "connectString", "sa/sa@jdbc:h2tcp:tcp://[0:0:0:0:0:ffff:192.1.56.10]:19091/mem:test",
-                "driver", "jdbc",
-                "driverSchema", "h2tcp",
-                "driverType", "tcp",
-                "host", "[0:0:0:0:0:ffff:192.1.56.10]",
-                "name", "CONNECT",
-                "password", "sa",
-                "port", "19091",
-                "service", "mem:test",
-                "username", "sa"), 0, null);
+    // ------------------------------------------------------------------------ LOAD
 
-        assertAnalyze("_connect sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test", true, ir(
-                "connectString", "sa/sa@jdbc:h2tcp:tcp://[FE80::5689:98FF:FE14]:19091/mem:test",
-                "driver", "jdbc",
-                "driverSchema", "h2tcp",
-                "driverType", "tcp",
-                "host", "[FE80::5689:98FF:FE14]",
-                "name", "CONNECT",
-                "password", "sa",
-                "port", "19091",
-                "service", "mem:test",
-                "username", "sa"), 0, null);
-
-        // 连接参数
-        assertAnalyze("_connect aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy", true, ir(
-                "connectString", "aa/bb@jdbc:dm://10.10.10.10:6231?autocommit=false&dd=yy",
-                "driver", "jdbc",
-                "driverSchema", "dm",
-                "host", "10.10.10.10",
-                "name", "CONNECT",
-                "parameters", List.of(
-                        ir("parameterName", "autocommit", "parameterValue", "false"),
-                        ir("parameterName", "dd", "parameterValue", "yy")),
-                "password", "bb",
-                "port", "6231",
-                "username", "aa"), 0, null);
+    @Test
+    @DisplayName("Load —— _LOAD JDBCDRIVER <jar> 的 IR（目标与取值都只做文本搬运）")
+    void sqlAnalyzeLoad() {
+        assertAnalyze("_load jdbcdriver /opt/drivers/pg.jar", true,
+                ir("file", "/opt/drivers/pg.jar", "name", "LOAD", "target", "JDBCDRIVER"), 0, null);
+        // 引号里的空格原样保留；引号本身在 IR 里被剥掉
+        assertAnalyze("_load jdbcdriver \"C:\\my dir\\pg driver.jar\"", true,
+                ir("file", "C:\\my dir\\pg driver.jar", "name", "LOAD", "target", "JDBCDRIVER"), 0, null);
+        // 没加引号的空格：词法拆开、访问器按单个空格拼回
+        assertAnalyze("_load jdbcdriver C:\\my dir\\pg.jar", true,
+                ir("file", "C:\\my dir\\pg.jar", "name", "LOAD", "target", "JDBCDRIVER"), 0, null);
+        // 缺取值 / 缺目标：解析得出来，由引擎给可读错误
+        assertAnalyze("_load jdbcdriver", true,
+                ir("file", "", "name", "LOAD", "target", "JDBCDRIVER"), 0, null);
+        assertAnalyze("_load", true, ir("name", "LOAD"), 0, null);
+        // 目标不认识：整个取值就是 target（引擎报 Unsupported _LOAD target）
+        assertAnalyze("_load map rules.map", true,
+                ir("name", "LOAD", "target", "map rules.map"), 0, null);
     }
 
     // ---------------------------------------------------------------------- Exit/Quit
-
     @Test
     @DisplayName("ExitWithCode")
     void sqlAnalyzeExitWithCode() {

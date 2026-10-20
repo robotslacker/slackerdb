@@ -210,26 +210,27 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("--logon 带 jdbc:slackerdb: 前缀：报无效连接串（退出 1），不碰网络")
-    void logonRejectsTheJdbcPrefix() {
-        Result result = run(null, "--logon", "main@jdbc:slackerdb://127.0.0.1:43175/db1",
+    @DisplayName("--logon 的全写形态：用户名/口令不进 URL，拼出来仍是同一条 jdbc:slackerdb URL")
+    void logonAcceptsTheFullForm() {
+        Result result = run(null, "--logon", "main@jdbc:slackerdb://127.0.0.1:1/db1",
                 "--execute", "-");
 
         assertEquals(0, result.exitCode);
-        assertTrue(result.out.contains(
-                        "Invalid connection string [main@jdbc:slackerdb://127.0.0.1:43175/db1]."),
+        assertTrue(result.out.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
                 result.out);
+        assertFalse(result.out.contains("Invalid connection string"), result.out);
     }
 
     @Test
-    @DisplayName("--logon 的 schema 不认识：同样是无效连接串，在碰网络之前就报错并以 1 退出")
-    void logonWithUnsupportedDriver() {
+    @DisplayName("--logon 用其它驱动的 URL：原样透传（不报无效连接串，交给 DriverManager）")
+    void logonPassesOtherDriversThrough() {
         Result result = run(null, "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
 
         assertEquals(0, result.exitCode);
-        assertTrue(result.out.contains(
-                        "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
-                result.out);
+        assertTrue(result.out.contains("Cannot connect to [jdbc:postgresql://127.0.0.1:1/db]"),
+                "URL 应当原样交给驱动: " + result.out);
+        assertFalse(result.out.contains("Invalid connection string"), result.out);
+        assertFalse(result.out.contains("main@"), "用户名不得进 URL: " + result.out);
     }
 
     @Test
@@ -243,7 +244,7 @@ class CliBatchModeTest {
     }
 
     @Test
-    @DisplayName("_connect 缺端口 / 缺服务名 / 带用户名口令：一律无效连接串（客户端不补默认值）")
+    @DisplayName("_connect 简写形态缺端口 / 缺服务名 / 带用户名口令：仍是无效连接串（客户端不补默认值）")
     void connectRequiresTheCompleteTarget() {
         for (String bad : List.of("127.0.0.1", "127.0.0.1:3175", "127.0.0.1/db1",
                 "main@127.0.0.1:3175/db1", "main/secret@127.0.0.1:3175/db1")) {
@@ -253,6 +254,22 @@ class CliBatchModeTest {
             assertTrue(result.out.contains("Invalid connection string ["),
                     bad + " 应当报无效连接串: " + result.out);
         }
+    }
+
+    @Test
+    @DisplayName("_connect 全写形态：slackerdb 缺端口仍是无效连接串；只有 scheme 的 jdbc: 也无效")
+    void connectFullFormRules() {
+        for (String bad : List.of("jdbc:slackerdb://127.0.0.1/db1", "jdbc:sqlite:")) {
+            Result result = run("_connect " + bad + "\n", "--execute", "-");
+
+            assertEquals(0, result.exitCode, bad + " → stderr: " + result.out);
+            assertTrue(result.out.contains("Invalid connection string [" + bad + "]."),
+                    bad + " 应当报无效连接串: " + result.out);
+        }
+
+        Result noDatabase = run("_connect jdbc:slackerdb://127.0.0.1:1/\n", "--execute", "-");
+        assertTrue(noDatabase.out.contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/]"),
+                "省略库名是可连的写法（由驱动按默认库处理）: " + noDatabase.out);
     }
 
     @Test

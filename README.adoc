@@ -2571,6 +2571,31 @@ To use this feature, you need to:
      . After startup, specify it via the statement:  ALTER DATABASE <dbName> SET Encrypt Key <key>.
 
 
+=== dbcli (command line client)
+
+The distribution also ships a command line client, `dbcli` (Java 17+): connect interactively to write SQL, or
+run scripts in CI/batch and verify their output. It is `jlib/slackerdb-dbcli-<version>-standalone.jar` and is
+started with `bin/dbcli.bat` / `bin/dbcli.sh`.
+
+[cols="1,3",options="header"]
+|===
+| Feature | Description
+
+| SQL client | interactive console plus batch scripts; statements end with `;` or with `/` alone on a line; Ctrl-C cancels a running statement
+| Result checks | `--ref` compares this run with a reference file; `_assert` and `_compare` inside a script
+| Connecting | `_connect` takes the short form, `jdbc:slackerdb://` and any other `jdbc:<scheme>:` URL; `_load jdbcdriver` loads a driver at runtime
+| Sessions and orchestration | `_session` keeps/switches connections; `_job` concurrent jobs; `_ssh`/SFTP, `_host`
+| Output | `_set` controls echo/summaries/result sets; `table`/`vertical`/`csv`; `_spool` to a file
+|===
+
+....
+dbcli                                           # interactive console
+dbcli --execute script.sql                      # run a script
+dbcli --execute script.sql --logfile run.log --ref golden.ref   # run and compare with a reference
+....
+
+Full usage: `dbcli/README.adoc` (Chinese: `dbcli/README-CN.adoc`); module overview and build: `docs/dbcli.md`.
+
 === Known Issues
 
 ==== 1. User and password authorization

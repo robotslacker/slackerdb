@@ -19,11 +19,16 @@ command:
       ;
 
 // connect
-// 现行写法**不带 scheme**：[<user>[/<password>]@]<host>[:<port>][/<service>][?k=v&...]
+// 连接语法只描述**本客户端要自己解释**的两种写法：
+//   简写：[<user>[/<password>]@]<host>[:<port>][/<service>][?k=v&...]
+//   全写：[<user>[/<password>]@]jdbc:slackerdb://<host>:<port>[/<database>][?k=v&...]
+//
+// 其它驱动的 URL（jdbc:sqlite:…、jdbc:mysql://… 等）**不在这里**：它们是驱动自己的语法，
+// URL 里可以有任意字符，由分析器入口按原文识别并原样透传（见 script/JdbcUrlConnect）。
 //
 // 备选顺序就是语义顺序，两处顺序都是刻意的：
-//   1) 带 scheme 的旧写法排在前面，这样 `jdbc:xxx://…` 一定落进它（否则只会得到一句语法错误），
-//      再由引擎统一报 `Invalid connection string [<原值>].`（见 JdbcSqlExecutor.buildUrl）；
+//   1) 带 scheme 的写法排在前面，这样 `jdbc:slackerdb://…` 一定落进它，不会先被
+//      "以主机名开头的目标"那条备选拆成 host=jdbc；
 //   2) "目标"（host[:port][/service]）排在"只有用户信息"之前：不带 @ 的 `a/b` 因此是
 //      host=a、service=b（现行口径），而不是 user=a、password=b。要表达用户名必须写 `a@b`。
 //   3) 空备选留给"连参数都没写完"的输入（`_connect`）：它解析得出来，于是引擎能报同一条
@@ -36,7 +41,7 @@ connectjdbc
         : CONNECT
           (
             ((connectUserInfo CONNECT_AT)? connectDriver CONNECT_COLON connectDriverSchema CONNECT_COLON
-             (connectDriverType CONNECT_COLON)? CONNECT_DASH
+             CONNECT_DASH
              (connectHost (CONNECT_COLON connectPort)?)? ((CONNECT_SLASH | CONNECT_COLON) (connectService)?)? )
             |
             (connectUserInfo CONNECT_AT (connectHost (CONNECT_COLON connectPort)?)?
@@ -57,10 +62,6 @@ connectDriver
        ;
 
 connectDriverSchema
-       : CONNECT_STRING
-       ;
-
-connectDriverType
        : CONNECT_STRING
        ;
 

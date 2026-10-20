@@ -7,9 +7,7 @@ import org.slackerdb.dbcli.help.HelpCatalog;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 命令表与命令实现的一致性：{@code _HELP} 里出现的每条命令都必须有实现，反过来也必须出现在帮助里。
@@ -48,10 +46,10 @@ class CommandCatalogTest {
     void catalogIsUniqueAndQueryable() {
         assertNotNull(CommandCatalog.find("EXIT"));
         assertNotNull(CommandCatalog.find("quit"), "名字不区分大小写，且 EXIT/QUIT 是同一实现");
-        assertTrue(CommandCatalog.find("EXIT") == CommandCatalog.find("QUIT"));
+        assertSame(CommandCatalog.find("EXIT"), CommandCatalog.find("QUIT"));
         assertFalse(CommandCatalog.supports("NOPE"));
         assertListHasAll(CommandCatalog.names(),
-                List.of("ASSERT", "ECHO", "EXIT", "HELP", "HOST", "QUIT", "SET", "SLEEP", "SPOOL",
+                List.of("ASSERT", "ECHO", "EXIT", "HELP", "HOST", "LOAD", "QUIT", "SET", "SLEEP", "SPOOL",
                         "START", "WHENEVER"));
     }
 

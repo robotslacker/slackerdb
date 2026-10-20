@@ -16,6 +16,7 @@ baseCommand:
       | quit
       | sleep
       | spool
+      | load
       | echo
       | ssh
       | job
@@ -56,6 +57,22 @@ whenever:   WHENEVER WHENEVER_ERROR (WHENEVER_CONTINUE|(WHENEVER_EXIT WHENEVER_E
 spool   : SPOOL
         (SPOOL_OFF | SPOOL_EXPRESSION)?
         (SPOOL_SEMICOLON)? SPOOL_CRLF?;
+
+// 动态加载：目前只有 `_LOAD JDBCDRIVER <jar>`。
+//
+// 为什么要 "目标 + 取值" 两段：`_LOAD` 是一条**有目标**的命令，
+//   - 目标不认识（`_LOAD MAP x`）要报"不支持的目标"而不是"未知命令"（命令本身是认识的）；
+//   - 缺取值（`_LOAD`、`_LOAD JDBCDRIVER`）要报"缺 jar 文件"。
+// 这两条都由引擎（LoadCommand）给出可读文案，所以语法层允许**空取值**（同 _SPOOL 的理由：
+// 改成必填会在"下一行被吞掉"时表现更差）。
+//
+// 取值写成 (LOAD_EXPRESSION)+ 而不是一个：未加引号的文件名里有空格时，词法会在空格处拆开，
+// 访问器再用单个空格拼回（要保留连续空格就整段加引号）。
+load    : LOAD (loadJdbcDriver | loadTarget)? (LOAD_SEMICOLON)? LOAD_CRLF?;
+
+loadJdbcDriver : LOAD_JDBCDRIVER (LOAD_EXPRESSION)*;
+
+loadTarget : LOAD_EXPRESSION+;
 
 // 回显指定的文件
 echo

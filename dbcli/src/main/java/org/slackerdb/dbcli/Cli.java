@@ -55,7 +55,7 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>{@code dbcli}（无参数、{@code System.console() != null}）：进入 <b>JLine 交互式控制台</b>；
  *       输入就是脚本行，逐行喂给 {@code engine.ScriptRunner}（与批处理同一条执行路径）；</li>
- *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon host:port/service]
+ *   <li>{@code dbcli --execute a.sql [--profile p.sql] [--var k=v] [--logon <connect-string>]
  *       [--logfile x.txt] [--silent]}：跑完脚本退出，<b>脚本退出码就是进程退出码</b>（§3.7）；</li>
  *   <li>{@code dbcli --execute -}：从 stdin 读脚本（管道形态）；不带 {@code --execute} 但 stdin
  *       <b>非交互且有内容</b>时也按脚本执行（{@code type a.sql | dbcli}）；</li>
@@ -72,7 +72,7 @@ import java.util.concurrent.TimeUnit;
  *       （{@code --profile}/{@code --logfile}/{@code --reference}/{@code --report-dir}/{@code --pidfile}），
  *       与脚本放在哪里无关。</li>
  *   <li>连接参数：{@code --logon} 优先；没给它时才用环境变量 {@code SLACKERDB_LOGON}
- *       （同义、同格式，不带 {@code jdbc:slackerdb:} 前缀）；两者都没有就不自动连接。</li>
+ *       （同义、同格式，三种 {@code _connect} 写法都认）；两者都没有就不自动连接。</li>
  * </ul>
  *
  * <p><b>怎么判断"stdin 是交互式终端"</b>：用 {@code System.console() != null}。已知边界：
@@ -128,15 +128,19 @@ public class Cli implements Callable<Integer> {
     private String execute;
 
     /**
-     * 启动时连接（{@code <host>:<port>/<service>[?k=v]}，与 {@code _connect} 同一种形状）。
+     * 启动时连接（与 {@code _connect} 的三种写法同义）：简写的 {@code <host>:<port>/<service>[?k=v]}、
+     * {@code [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]}，
+     * 以及任意其它驱动的 {@code [<user>[/<password>]@]jdbc:<scheme>:<url>}。
      *
-     * <p>没有缺省值：端口与服务名都得写出来，也不接受用户名/口令（客户端不替使用者补任何东西）。</p>
+     * <p>简写形态没有缺省值：端口与服务名都得写出来，也不接受用户名/口令（客户端不替使用者补任何东西）。</p>
      */
     @Option(
             names = "--logon",
-            paramLabel = "<host:port/service>",
-            description = "Connect before running the script (the server has no authentication yet); "
-                    + "same shape as _connect: host:port/service[?k=v] (no defaults, no user/password). "
+            paramLabel = "<connect-string>",
+            description = "Connect before running the script; same shapes as _connect: "
+                    + "host:port/service[?k=v] (no defaults, no user/password), "
+                    + "[user[/password]@]jdbc:slackerdb://host:port[/database], or any other "
+                    + "[user[/password]@]jdbc:<scheme>:<url> whose driver is on the classpath. "
                     + "Defaults to the " + LOGON_ENV + " environment variable, which this option overrides."
     )
     private String logon;
@@ -542,8 +546,8 @@ public class Cli implements Callable<Integer> {
     /**
      * 一次连接请求：取值 + 它从哪来（命令行还是环境变量）。
      *
-     * @param value           与 {@code --logon} 同格式的取值
-     *                        （{@code host:port/service[?k=v]}，不带 {@code jdbc:} 前缀；无缺省值、无口令）
+     * @param value           与 {@code --logon} 同格式的取值（三种 {@code _connect} 写法都认，
+     *                        见 {@link org.slackerdb.dbcli.sql.SqlExecutor#connect(Map)}）
      * @param fromEnvironment true 表示来自 {@link #LOGON_ENV}
      */
     private record LogonRequest(String value, boolean fromEnvironment) {

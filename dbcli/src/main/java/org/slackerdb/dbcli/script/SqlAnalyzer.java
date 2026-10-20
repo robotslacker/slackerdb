@@ -65,6 +65,14 @@ public final class SqlAnalyzer {
         // 去除语句可能的前导换行或者空格
         String sqlText = sqlCommandPlainText == null ? "" : sqlCommandPlainText.strip();
 
+        // 通用 JDBC 形态（jdbc:<scheme>:…，scheme 不是 slackerdb）先认：它是**驱动自己的语法**，
+        // 连接语法（host:port/service、jdbc:slackerdb://…）表达不了，见 {@link JdbcUrlConnect}。
+        // 命中时 URL 原样透传，不经过 ANTLR，也不会被连接模式的 token 改写。
+        Result jdbcUrl = JdbcUrlConnect.analyze(sqlText);
+        if (jdbcUrl != null) {
+            return jdbcUrl;
+        }
+
         // 调用 Antlr 进行语法解析，并自定义错误监听
         IrErrorListener lexerListener = new IrErrorListener();
         SQLLexer lexer = new SQLLexer(CharStreams.fromString(sqlText));

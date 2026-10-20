@@ -16,9 +16,6 @@ import java.util.Map;
  * <ul>
  *   <li>{@link #overview()} 生成 {@code _HELP} 的总览；</li>
  *   <li>{@link #topic(String, int)} 生成 {@code _HELP <命令>} 的详情；</li>
- *   <li>{@link #readmeBlock(boolean)} 生成中文/英文 README 里的"命令速查"块（带生成标记），
- *       由 {@code HelpCatalogReadmeTest} 校验 README 与这里逐字节一致——
- *       改命令却忘了改文档，构建就会失败。</li>
  * </ul>
  *
  * <p><b>这里是英文文案</b>：{@code _HELP} 的输出语言一直是英文，README 的中文说明在各自的
@@ -54,6 +51,10 @@ public final class HelpCatalog {
                     "compare two files (see _HELP COMPARE)")),
             new Entry("_CONNECT <host>:<port>/<service>[?k=v]", List.of(
                     "open a connection (no defaults, no user/password)")),
+            new Entry("_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]", List.of(
+                    "open a connection from the full driver URL (user/password and database optional)")),
+            new Entry("_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>", List.of(
+                    "open a connection with another JDBC driver (the URL is passed through verbatim)")),
             new Entry("_DISCONNECT", List.of(
                     "close the current connection")),
             new Entry("_ECHO ... echo off", List.of(
@@ -66,6 +67,8 @@ public final class HelpCatalog {
                     "run a local command; its stdout/stderr lines are printed")),
             new Entry("_JOB ...", List.of(
                     "concurrent jobs (see _HELP JOB)")),
+            new Entry("_LOAD JDBCDRIVER <jar>", List.of(
+                    "load a JDBC driver from a jar (_CONNECT can then use its URLs)")),
             new Entry("_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>", List.of()),
             new Entry("_SET @name <value>", List.of(
                     "set a script variable")),
@@ -216,9 +219,20 @@ public final class HelpCatalog {
                 "  difference (so the previous verdict's files never linger)."));
         topics.put("CONNECT", List.of(
                 "_CONNECT <host>:<port>/<service>[?k=v&k2=v2]",
-                "  every part is required: there are no default ports or default services, and the",
-                "  client does not accept a user name or a password; only connect parameters (k=v)",
-                "  are passed through.",
+                "_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]",
+                "_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>",
+                "  the short form has no defaults: host, port and service are all required, and the",
+                "  client does not accept a user name or a password there.",
+                "  the slackerdb form is the driver URL: the scheme must be jdbc:slackerdb:, host and",
+                "  port are still required, and the user name/password and the database may be omitted",
+                "  (without a database the driver gets '...:port/' and uses its own default database,",
+                "  which is currently the user name).",
+                "  any other jdbc:<scheme>: URL (jdbc:sqlite:, jdbc:postgresql:, ...) is handed to the",
+                "  matching JDBC driver on the classpath exactly as written; the client does not",
+                "  interpret it. Without such a driver the connection fails with 'No suitable driver'.",
+                "  a URL that contains ';' (the statement separator) must be quoted:",
+                "  _CONNECT \"jdbc:h2:mem:t;DB_CLOSE_DELAY=-1\".",
+                "  connect parameters (k=v) are passed through in every form.",
                 "  other forms are reported as 'Invalid connection string [...]'."));
         topics.put("ECHO", List.of(
                 "_ECHO <title>",
@@ -234,8 +248,16 @@ public final class HelpCatalog {
         topics.put("HELP", List.of(
                 "_HELP [topic]",
                 "  without a topic: this list; with one: the details of that command.",
-                "  topics: ASSERT COMPARE CONNECT DISCONNECT ECHO EXIT HELP HOST JOB SESSION SET",
+                "  topics: ASSERT COMPARE CONNECT DISCONNECT ECHO EXIT HELP HOST JOB LOAD SESSION SET",
                 "          SLEEP SPOOL SSH START WHENEVER"));
+        topics.put("LOAD", List.of(
+                "_LOAD JDBCDRIVER <jar>",
+                "  load a JDBC driver from an external jar into this process; after that _CONNECT",
+                "  accepts the URLs that driver understands (the jar stays open for this run).",
+                "  the same jar is loaded only once ('already loaded'); a relative path resolves",
+                "  against the script working directory, and a path with spaces may be quoted.",
+                "  only JDBCDRIVER is supported: other targets are reported as",
+                "  'Unsupported _LOAD target [...]'."));
         topics.put("SLEEP", List.of(
                 "_SLEEP <seconds>",
                 "  sleep for that many seconds (fractions allowed); a job stop request interrupts it."));

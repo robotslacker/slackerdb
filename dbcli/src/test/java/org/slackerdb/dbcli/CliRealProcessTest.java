@@ -268,16 +268,18 @@ class CliRealProcessTest {
     }
 
     @Test
-    @DisplayName("真进程：_connect 带 jdbc:slackerdb: 前缀 → 无效连接串（原文回显 + 退出 1）")
-    void connectRejectsTheJdbcPrefix() throws Exception {
-        Path script = write("prefix.sql", "_connect jdbc:slackerdb://127.0.0.1:43175/db1\n");
+    @DisplayName("真进程：_connect 全写形态（带用户名/口令）→ 按同一 URL 去连，口令不进 URL/输出")
+    void connectAcceptsTheFullForm() throws Exception {
+        Path script = write("full-form.sql",
+                "_connect main/secret@jdbc:slackerdb://127.0.0.1:1/db1\n");
 
         Result result = run(null, "--execute", script.toString());
 
         assertEquals(0, result.exitCode(), result.stdout());
-        assertTrue(result.stdout().contains(
-                        "Invalid connection string [jdbc:slackerdb://127.0.0.1:43175/db1]."),
-                "实际 stdout:\n" + result.stdout());
+        assertTrue(result.stdout().contains("Cannot connect to [jdbc:slackerdb://127.0.0.1:1/db1]"),
+                "全写形态应当按 jdbc:slackerdb:// URL 去连:\n" + result.stdout());
+        assertFalse(result.stdout().contains("secret"),
+                "口令不得出现在输出（含回显 URL）里:\n" + result.stdout());
         assertEquals("", result.stderr(), "错误语句不该往数据通道写东西");
     }
 
@@ -336,10 +338,10 @@ class CliRealProcessTest {
     // -------------------------------------------------------- 默认 logon（环境变量）
 
     /**
-     * 环境变量里放一个**故意构不成合法连接串**的取值（带 {@code jdbc:slackerdb:} scheme）：
-     * 只要 stderr 出现"无效连接串 + 这个原值"，就证明它真的被当成连接参数用了 —— 不需要数据库。
+     * 环境变量里放一个**故意构不成合法连接串**的取值（简写形态缺端口与服务名）：
+     * 只要输出里出现"无效连接串 + 这个原值"，就证明它真的被当成连接参数用了 —— 不需要数据库。
      */
-    private static final String REJECTED_ENV_LOGON = "jdbc:slackerdb://127.0.0.1:1/db";
+    private static final String REJECTED_ENV_LOGON = "main@127.0.0.1";
 
     /** env 提示只走 stderr 的固定前缀（见 {@code Cli}：采用环境变量时打一行）。 */
     private static final String ENV_NOTICE = "[dbcli] Using " + Cli.LOGON_ENV;
@@ -363,11 +365,10 @@ class CliRealProcessTest {
     @DisplayName("真进程：同时给 --logon 与 SLACKERDB_LOGON → 命令行优先，环境变量完全不参与")
     void commandLineLogonWinsOverTheEnvironmentVariable() throws Exception {
         Result result = run("", Map.of(Cli.LOGON_ENV, REJECTED_ENV_LOGON),
-                "--logon", "main@jdbc:postgresql://127.0.0.1:1/db", "--execute", "-");
+                "--logon", "main@127.0.0.2", "--execute", "-");
 
         assertEquals(0, result.exitCode(), result.stdout());
-        assertTrue(result.stdout().contains(
-                        "Invalid connection string [main@jdbc:postgresql://127.0.0.1:1/db]."),
+        assertTrue(result.stdout().contains("Invalid connection string [main@127.0.0.2]."),
                 "错误必须来自命令行的取值:\n" + result.stdout());
         assertFalse(result.stdout().contains(REJECTED_ENV_LOGON),
                 "环境变量的取值不该被采用:\n" + result.stdout());
@@ -379,7 +380,7 @@ class CliRealProcessTest {
     @Test
     @DisplayName("真进程：--logon 合法但不可达时，非法的环境变量同样连读都不读（忽略 ≠ 校验）")
     void aValidCommandLineLogonIgnoresAnInvalidEnvironmentVariable() throws Exception {
-        Result result = run("", Map.of(Cli.LOGON_ENV, "jdbc:slackerdb://127.0.0.1:2/ignored"),
+        Result result = run("", Map.of(Cli.LOGON_ENV, "main@127.0.0.2"),
                 "--logon", "127.0.0.1:1/db1", "--execute", "-");
 
         assertEquals(0, result.exitCode(), result.stdout());

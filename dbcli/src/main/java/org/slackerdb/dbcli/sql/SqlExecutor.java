@@ -31,8 +31,11 @@ import java.util.Map;
 public interface SqlExecutor extends AutoCloseable {
 
     /**
-     * "无效连接串"的**唯一**文案：{@code _connect} 的取值构不成
-     * {@code [user@]host[:port][/service][?k=v]} 时报这一条，原文回显使用者写的取值。
+     * "无效连接串"的**唯一**文案：{@code _connect} 的取值既不是简写的
+     * {@code <host>:<port>/<service>[?k=v]}，也不是
+     * {@code [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]}，
+     * 也不是带 URL 正文的 {@code [<user>[/<password>]@]jdbc:<scheme>:<url>} 时报这一条，
+     * 原文回显使用者写的取值。
      *
      * <p>放在接口上是因为执行层（{@link JdbcSqlExecutor#connect(Map)}）与引擎
      * （{@code ScriptRunner}：解析阶段就失败的 {@code _connect}）都要报它 ——

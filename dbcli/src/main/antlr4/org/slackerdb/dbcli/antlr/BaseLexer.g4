@@ -47,6 +47,9 @@ SET                 : '_SET' -> pushMode(SetMode);
 // 输出到指定文件
 SPOOL               : '_SPOOL' -> pushMode(SpoolMode);
 
+// 动态加载资源（目前只有 JDBC 驱动 jar）
+LOAD                : '_LOAD' -> pushMode(LoadMode);
+
 // 一旦错误，将会执行的操作
 WHENEVER            : '_WHENEVER' -> pushMode(WheneverMode);
 
@@ -131,6 +134,18 @@ SET_SPACE           : [ \t]+ -> channel (HIDDEN);
 SET_EXPRESSION      : (OBS_TEXT | UNRESERVED | SUBDELIMS | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' | '@' | '{' | '}' | '%')+;
 SET_SEMICOLON       : ';';
 SET_CRLF            : CRLF -> popMode;
+
+mode LoadMode;
+LOAD_SPACE          : [ \t]+ -> channel (HIDDEN);
+// LOAD_JDBCDRIVER 必须排在 LOAD_EXPRESSION **之前**：两者都能匹配 "JDBCDRIVER" 且长度相同，
+// ANTLR 等长时"先声明者胜"。排在后面时它永远是死代码，`_load jdbcdriver` 会被当成一个
+// "不认识的目标"，语法层也就形同虚设。
+LOAD_JDBCDRIVER     : 'JDBCDRIVER';
+// 取值：与 SPOOL 同一套字符集（不含空白）。未加引号的文件名里有空格时，词法会拆成多个
+// LOAD_EXPRESSION，解析规则再按单个空格拼回；要保留连续空格就给整段加引号。
+LOAD_EXPRESSION     : (OBS_TEXT | UNRESERVED | SUBDELIMS | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' | '@' | '{' | '}' | '%')+;
+LOAD_SEMICOLON      : ';';
+LOAD_CRLF           : CRLF -> popMode;
 
 mode SshMode;
 SSH_CONNECT         : 'CONNECT';

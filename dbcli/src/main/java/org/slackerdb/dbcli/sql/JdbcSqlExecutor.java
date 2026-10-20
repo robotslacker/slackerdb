@@ -16,23 +16,37 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.regex.Pattern;
 
 /**
- * {@link SqlExecutor} 的 JDBC 实现：**只用项目自带的驱动**。
+ * {@link SqlExecutor} 的 JDBC 实现：连接走 {@link DriverManager}，因此**classpath 上有哪个驱动就能连哪个库**
+ * （本类不自带任何第三方驱动，放进来的驱动由发行包/使用者决定；SlackerDB 用的是随包驱动）。
  *
  * <h2>IR → JDBC URL（本类唯一的"拼串"逻辑，已单测）</h2>
  * <pre>
- *   _CONNECT host:port/service            →  {host, port, service}
- *   …?k=v&amp;k2=v2                            →  {parameters=[{parameterName,parameterValue}…]}
+ *   _CONNECT <host>:<port>/<service>                          →  {host, port, service}
+ *   _CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]
+ *                                                             →  {username, password, driverSchema,
+ *                                                                 host, port, service[, parameters]}
+ *   _CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>         →  {username, password, driverSchema, jdbcUrl}
+ *   …?k=v&amp;k2=v2                                             →  {parameters=[{parameterName,parameterValue}…]}
  * </pre>
  * <ul>
- *   <li>拼出来就是 {@code jdbc:slackerdb://<host>:<port>/<service>}：**没有缺省值**——端口与服务名
- *       都得写出来，客户端不替使用者补；也**不接受用户名/口令**；</li>
- *   <li>只要连接串不构成 {@code host:port/service[?k=v]}（带 {@code jdbc:} scheme、
- *       缺 host/端口/服务名、带 {@code user@} 或 {@code user/pass@}、host 不是主机名/IP、
- *       端口不是数字…），就报**同一条**错误
- *       {@code Invalid connection string [<原值>].}（见 {@link #buildUrl}）——
+ *   <li><b>简写（默认）形态</b> {@code <host>:<port>/<service>}：**没有缺省值**——端口与服务名
+ *       都得写出来，客户端不替使用者补；也**不接受用户名/口令**（服务端没有鉴权）。拼出来就是
+ *       {@code jdbc:slackerdb://<host>:<port>/<service>}；</li>
+ *   <li><b>全写形态</b> {@code [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]}：
+ *       scheme 只接受 {@code slackerdb}（大小写不敏感）；host/端口仍然必填，用户名/口令与库名
+ *       可以写——口令走 JDBC properties（不拼进 URL，因此错误回显 URL 不会带出口令）；库名省略时
+ *       URL 以 {@code /} 收尾，交给驱动按它自己的默认库处理（当前驱动：默认库 = 用户名）；</li>
+ *   <li><b>其它驱动</b> {@code [<user>[/<password>]@]jdbc:<scheme>:<url>}（例如
+ *       {@code jdbc:sqlite:/tmp/demo.db}）：URL 是**驱动自己的语法**，本类一字不改地交给
+ *       {@link DriverManager}（不解释 host/端口/库名）；对应驱动必须在 classpath 上，
+ *       否则就是一条 {@code Cannot connect to [<url>]: No suitable driver}；</li>
+ *   <li>只要连接串不构成上面三种形态之一（缺 host/端口、简写形态缺服务名或带了用户名/口令、
+ *       {@code jdbc:} 后面没有 URL 正文、host 不是主机名/IP、端口不是数字…），就报**同一条**错误
+ *       {@code Invalid connection string [<原值>].}（见 {@link #buildTarget}）——
  *       不解释原因，也不给"应该怎么写"的指令；</li>
  *   <li>{@code parameters} 原样接成 URL 查询参数（不做百分号转义，与脚本里写的字面量一致）。</li>
  * </ul>
@@ -57,7 +71,13 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /** 默认当前会话名（与 SSH 会话注册表的 {@code NONAME} 对齐）。 */
     public static final String DEFAULT_SESSION_NAME = "NONAME";
 
-    /** 唯一被支持的驱动类（项目自带驱动，不内置任何第三方驱动）。 */
+    /**
+     * 随包提供的驱动类（SlackerDB 自己的 JDBC 驱动）。
+     *
+     * <p>它不是"唯一能用的驱动"了：{@code _CONNECT} 也接受其它 {@code jdbc:<scheme>:…} URL，
+     * 由 {@link DriverManager} 在 classpath 上找对应驱动（见 {@link #buildTarget}）。
+     * 常量保留是因为发行包与文档都要说明"哪个驱动是自带的"。</p>
+     */
     public static final String BUNDLED_DRIVER_CLASS = "org.slackerdb.jdbc.Driver";
 
     /** 主机名的合法字符（ASCII）：不接受非 ASCII 与空白，{@code 乱码} 这类输入因此直接判为无效连接串。 */
@@ -66,8 +86,25 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /** 方括号包起来的 IPv6 字面量（与脚本里 {@code [::1]:5432} 的写法一致）。 */
     private static final Pattern BRACKETED_IPV6 = Pattern.compile("\\[[0-9A-Fa-f:.]+]");
 
-    /** 一个命名会话：{@code url} 一定有（{@code SAVEURL} 就靠它），{@code connection} 可能为 null。 */
-    private record SavedSession(String url, Connection connection) {
+    /** 全写形态唯一认的 scheme，也就是驱动的前缀 {@code jdbc:slackerdb:}（大小写不敏感）。 */
+    private static final String SLACKERDB_SCHEMA = "slackerdb";
+
+    /**
+     * 一次连接的目标：URL + 可选的用户名/口令（只有全写形态才会有后两者）。
+     *
+     * <p>口令**不拼进 URL**：JDBC 的 URL 里本来就没有口令的位置（驱动从 properties 读），
+     * 因此"连不上"的错误里回显 URL 时也不会把口令带出来。</p>
+     */
+    record ConnectionTarget(String url, String user, String password) {
+    }
+
+    /** 一个命名会话：{@code target} 一定有（{@code SAVEURL} 就靠它），{@code connection} 可能为 null。 */
+    private record SavedSession(ConnectionTarget target, Connection connection) {
+
+        /** {@code _SESSION SHOW} 与旧记录只关心 URL。 */
+        String url() {
+            return target.url();
+        }
     }
 
     private final Map<String, SavedSession> sessions = new LinkedHashMap<>();
@@ -109,17 +146,17 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     @Override
     public void connect(Map<String, Object> ir) {
-        String url = buildUrl(ir);
+        ConnectionTarget target = buildTarget(ir);
         Connection connection;
         try {
-            // 不带用户名/口令：服务端没有鉴权，连接串里也不接受这两段
-            connection = DriverManager.getConnection(url);
+            // 简写形态没有用户名/口令（服务端没有鉴权）；全写形态有就交给驱动，没有就与旧行为一致
+            connection = open(target);
         } catch (SQLException connectFailed) {
-            throw new SqlExecutorException("Cannot connect to [" + url + "]: " + connectFailed.getMessage(),
-                    connectFailed);
+            throw new SqlExecutorException("Cannot connect to [" + target.url() + "]: "
+                    + connectFailed.getMessage(), connectFailed);
         }
         // 先建好新连接再替换当前槽位：连接失败时旧会话不受影响
-        SavedSession previous = sessions.put(currentSessionName, new SavedSession(url, connection));
+        SavedSession previous = sessions.put(currentSessionName, new SavedSession(target, connection));
         // 旧连接只在**没有别的名字还指着它**时才关：`_connect` 之前 `_session SAVE A` 过的名字
         // 仍然代表那条活的连接，直接关掉会让 RESTORE A 得到一个已关闭的连接（报"connection is closed"）。
         closeIfUnreferenced(previous);
@@ -186,8 +223,9 @@ public final class JdbcSqlExecutor implements SqlExecutor {
         }
         // SAVEURL 存下的名字只有 URL：按它重新连一条，再切为当前会话
         try {
-            Connection connection = DriverManager.getConnection(saved.url());
-            sessions.put(name, new SavedSession(saved.url(), connection));
+            // 用户名/口令跟着目标一起存：全写形态的会话恢复后仍然连同一个身份
+            Connection connection = open(saved.target());
+            sessions.put(name, new SavedSession(saved.target(), connection));
             currentSessionName = name;
             outcomes.add(new CommandOutcome.Status("Session restored."));
         } catch (SQLException restoreFailed) {
@@ -222,7 +260,7 @@ public final class JdbcSqlExecutor implements SqlExecutor {
             outcomes.add(new CommandOutcome.Error("Session name is missing."));
             return;
         }
-        closeIfUnreferenced(sessions.put(name, new SavedSession(current.url(), null)));
+        closeIfUnreferenced(sessions.put(name, new SavedSession(current.target(), null)));
         outcomes.add(new CommandOutcome.Status("Session URL saved."));
     }
 
@@ -498,36 +536,109 @@ public final class JdbcSqlExecutor implements SqlExecutor {
     /**
      * 按 IR 拼 JDBC URL（包可见，便于直接单测：这是"连不上时到底连的是什么"的唯一依据）。
      *
-     * <p><b>唯一接受的形状</b>：{@code host:port/service[?k=v&…]}——三段都**必须写出来**，
-     * 客户端不替使用者补任何东西（没有默认端口、没有默认服务名）；也**不接受用户名/口令**
-     * （服务端无鉴权，带 {@code user@} 或 {@code user/pass@} 的写法一律无效）。</p>
+     * <p>全写形态里的用户名/口令不在 URL 里（见 {@link ConnectionTarget}），需要它们时用
+     * {@link #buildTarget}。</p>
      *
-     * <p>因此下面这些都归为**同一条**错误 {@code Invalid connection string [<原值>].}
-     * （见 {@link #invalidConnectionString}）：带 {@code jdbc:} scheme、缺 host/端口/服务名、
-     * 带用户名或口令、host 不是主机名/IP、端口不是 1..65535 的数字。</p>
+     * @throws SqlExecutorException 连接串无效时（消息直接给用户看）
+     */
+    static String buildUrl(Map<String, Object> ir) {
+        return buildTarget(ir).url();
+    }
+
+    /**
+     * 按 IR 得到一次连接的目标（URL + 可选的用户名/口令）。
+     *
+     * <p>接受**三种**形态，其余一律无效：</p>
+     * <ol>
+     *   <li><b>简写（默认）形态</b> {@code <host>:<port>/<service>[?k=v&…]}——三段都必须写出来，
+     *       客户端不替使用者补任何东西（没有默认端口、没有默认服务名），也**不接受用户名/口令**；</li>
+     *   <li><b>全写形态</b> {@code [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]}
+     *       ——scheme 只认 {@code slackerdb}；host/端口仍必填；用户名/口令与库名可写可不写。
+     *       库名省略时 URL 以 {@code /} 收尾，之后由驱动按它自己的默认库处理
+     *       （当前驱动：默认库 = 用户名；本类不替使用者补库名，与简写形态"不补默认值"是同一原则）；</li>
+     *   <li><b>其它驱动</b> {@code [<user>[/<password>]@]jdbc:<scheme>:<url>}（IR 里是
+     *       {@code {driverSchema, jdbcUrl}}）：URL 原样透传，本类**不解释**它的 host/端口/库名；
+     *       有没有对应驱动由 {@link DriverManager} 与 classpath 决定。</li>
+     * </ol>
+     *
+     * <p>不构成这三种形态的都归为**同一条**错误 {@code Invalid connection string [<原值>].}
+     * （见 {@link #invalidConnectionString}）：缺 host/端口、简写形态缺服务名或带用户名/口令、
+     * {@code jdbc:} 后面没有 URL 正文、host 不是主机名/IP、端口不是 1..65535 的数字。</p>
      *
      * <p>文案刻意只报告"这个连接串无效"并原样回显取值：不解释哪一段不合法，也不给改法指令
      * —— 连接串是使用者自己写的，回显原文比一句通用指导更有用。</p>
      *
      * @throws SqlExecutorException 连接串无效时（消息直接给用户看）
      */
-    static String buildUrl(Map<String, Object> ir) {
+    static ConnectionTarget buildTarget(Map<String, Object> ir) {
         String host = text(ir.get("host"));
         String port = text(ir.get("port"));
         String service = text(ir.get("service"));
         String schema = text(ir.get("driverSchema"));
         String user = text(ir.get("username"));
         String password = text(ir.get("password"));
-        // 三段目标必须齐全：缺端口/缺服务名都不再"用默认值"补上
+        String jdbcUrl = text(ir.get("jdbcUrl"));
+        // 其它驱动的完整 URL（jdbc:<scheme>:…）：URL 是**驱动自己的语法**，本类一字不改地透传，
+        // 只把用户名/口令接成 JDBC properties（见 {@link ConnectionTarget}）。
+        if (jdbcUrl != null && !jdbcUrl.isBlank()) {
+            String url = jdbcUrl.strip();
+            if (!url.regionMatches(true, 0, "jdbc:", 0, "jdbc:".length())) {
+                throw invalidConnectionString(ir);
+            }
+            return new ConnectionTarget(url, user == null || user.isBlank() ? null : user, password);
+        }
+        // 有 scheme 就是全写形态；简写形态的 IR 里根本没有 driverSchema 这个键
+        if (schema != null && !schema.isBlank()) {
+            return fullFormTarget(ir, schema, host, port, service, user, password);
+        }
+        // 简写（默认）形态：三段目标必须齐全，缺端口/缺服务名都不再"用默认值"补上
         boolean completeTarget = isValidHost(host) && isValidPort(port)
                 && service != null && !service.isBlank();
-        // 不支持用户名/口令；带 scheme 的写法与缺目标一样，都是无效连接串
+        // 不支持用户名/口令；带用户名/口令与缺目标一样，都是无效连接串
         boolean hasCredentials = (user != null && !user.isBlank())
                 || (password != null && !password.isBlank());
-        if (!completeTarget || hasCredentials || (schema != null && !schema.isBlank())) {
+        if (!completeTarget || hasCredentials) {
             throw invalidConnectionString(ir);
         }
-        String url = "jdbc:slackerdb://" + host + ":" + port + "/" + service;
+        return new ConnectionTarget(
+                withParameters("jdbc:slackerdb://" + host + ":" + port + "/" + service, ir), null, null);
+    }
+
+    /**
+     * 全写形态：{@code [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]}。
+     *
+     * @param service 库名（语法里沿用 {@code service} 这个字段；省略时为 null）
+     */
+    private static ConnectionTarget fullFormTarget(Map<String, Object> ir, String schema, String host,
+                                                   String port, String service, String user, String password) {
+        // scheme 只认 slackerdb（大小写不敏感：词法本来就不区分大小写）
+        boolean supportedSchema = SLACKERDB_SCHEMA.equalsIgnoreCase(schema.strip());
+        boolean completeTarget = isValidHost(host) && isValidPort(port)
+                && (service == null || !service.isBlank());
+        if (!supportedSchema || !completeTarget) {
+            throw invalidConnectionString(ir);
+        }
+        // 库名可以省略：省略时保留结尾的 '/'，交给驱动按自己的默认库处理（当前驱动：默认库 = 用户名）
+        String url = "jdbc:slackerdb://" + host + ":" + port + "/" + (service == null ? "" : service);
+        return new ConnectionTarget(withParameters(url, ir),
+                user == null || user.isBlank() ? null : user, password);
+    }
+
+    /** 打开连接：有用户名就交给驱动（口令可选），没有就只用 URL（与旧行为完全一致）。 */
+    private static Connection open(ConnectionTarget target) throws SQLException {
+        if (target.user() == null) {
+            return DriverManager.getConnection(target.url());
+        }
+        Properties properties = new Properties();
+        properties.setProperty("user", target.user());
+        if (target.password() != null) {
+            properties.setProperty("password", target.password());
+        }
+        return DriverManager.getConnection(target.url(), properties);
+    }
+
+    /** 把 IR 的查询参数接到 URL 后面（没有参数就原样返回）。 */
+    private static String withParameters(String url, Map<String, Object> ir) {
         String parameters = queryParameters(ir);
         return parameters.isEmpty() ? url : url + "?" + parameters;
     }
