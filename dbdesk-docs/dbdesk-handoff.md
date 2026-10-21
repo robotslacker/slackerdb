@@ -267,10 +267,9 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
-**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、
-`SqlWorkbenchTest` **5**（单标签执行；**懒加载翻页**；多标签独立执行；导出 CSV 并**真的点下载**；**错误定位**）、
-`MetadataPanelTest` **1**（树里选表 → 列面板出现 BIGINT → 插入 `select * from main.m0_probe limit 100`）；
-全量 **54/54**（13 个测试类）。截图 `dbdesk/target/m1-metadata.png`。
+**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、`ConnectionStoreTest` **8**、
+`SqlWorkbenchTest` **5**、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**（保存→列表→删除，测试自清理）；
+全量 **63/63**（14 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
@@ -285,6 +284,11 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 `information_schema`、`pg_catalog`、`duck_catalog`、`system`。左侧 `TreeGrid`（schema → 表，默认展开）+
 选中表的列（`Grid`：列名/类型/可空）+「插入到编辑器」（追加 `select * from <schema>.<table> limit 100;`）。
 列是选中后再查，避免启动时 N+1。
+
+**连接配置**：`ConnectionProfile`（name / jdbcUrl / managementUrl）+ `ConnectionStore`
+（`~/.dbdesk/connections.json`，**原子写**：写 `.tmp` 再 ATOMIC_MOVE；坏文件退回默认值而不是抛异常）。
+`/connections` 页做增删改查；SQL 工作台顶部有「已保存的连接」下拉框，选中即重连。可用
+`-Ddbdesk.connections.file=…` 覆盖存储路径（CI/测试用）。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），

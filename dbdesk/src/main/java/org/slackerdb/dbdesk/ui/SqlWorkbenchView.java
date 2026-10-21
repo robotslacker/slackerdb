@@ -1,6 +1,7 @@
 package org.slackerdb.dbdesk.ui;
 
 import com.vaadin.flow.component.button.Button;
+import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
@@ -9,6 +10,8 @@ import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
+import org.slackerdb.dbdesk.access.ConnectionProfile;
+import org.slackerdb.dbdesk.access.ConnectionStore;
 
 /**
  * M1 的 SQL 工作台：左侧元数据浏览器 + 右侧多标签查询面板。
@@ -35,7 +38,9 @@ public class SqlWorkbenchView extends VerticalLayout {
             """;
 
     private final TextField jdbcUrl = new TextField("JDBC URL");
+    private final ComboBox<ConnectionProfile> profileSelector = new ComboBox<>("已保存的连接");
     private final Button connect = new Button("重连");
+    private final Button manageConnections = new Button("管理连接…");
     private final Button newTab = new Button("+ 新建查询");
     private final Span connectionStatus = new Span("未连接");
     private final TabSheet tabs = new TabSheet();
@@ -53,6 +58,23 @@ public class SqlWorkbenchView extends VerticalLayout {
         jdbcUrl.setValue(DEFAULT_JDBC_URL);
         jdbcUrl.setWidth("420px");
         jdbcUrl.setId("jdbc-url");
+
+        ConnectionStore store = ConnectionStore.defaultStore();
+        profileSelector.setId("connection-selector");
+        profileSelector.setItems(store.load());
+        profileSelector.setItemLabelGenerator(profile -> profile.name() + " · " + profile.jdbcUrl());
+        profileSelector.setWidth("320px");
+        profileSelector.setAllowCustomValue(false);
+        profileSelector.addValueChangeListener(event -> {
+            ConnectionProfile profile = event.getValue();
+            if (profile != null) {
+                jdbcUrl.setValue(profile.jdbcUrl());
+                reconnect();
+            }
+        });
+
+        manageConnections.setId("manage-connections-button");
+        manageConnections.addClickListener(event -> getUI().ifPresent(ui -> ui.navigate("connections")));
 
         connect.setId("connect-button");
         connect.addClickListener(event -> reconnect());
@@ -76,9 +98,15 @@ public class SqlWorkbenchView extends VerticalLayout {
         body.setFlexGrow(1, tabs);
         body.setPadding(false);
 
-        add(title, new HorizontalLayout(jdbcUrl, connect, newTab, connectionStatus), body);
+        add(title, new HorizontalLayout(profileSelector, jdbcUrl, connect, manageConnections, newTab, connectionStatus), body);
 
-        addQueryTab();
+        // 默认选中第一条已保存连接（它的监听器会建出第一个标签）；没有配置就手工 URL 起一个
+        ConnectionProfile initial = store.load().stream().findFirst().orElse(null);
+        if (initial != null) {
+            profileSelector.setValue(initial);
+        } else {
+            addQueryTab();
+        }
     }
 
     private void addQueryTab() {
