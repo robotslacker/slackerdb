@@ -265,11 +265,15 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 |---|---|
 | `access/sql` | `StatementSplitter` + `LexicalScanner`（复制自 `dbcli`，同源用例钉住）、`JdbcSqlExecutor`（多语句、出错即停、取消、超时、1 MB 截断、`ApplicationName` 打标）、`StatementResult` |
 | `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
-| `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
+| `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
-**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**（含多语句顺序、出错即停、超时配置、来源打标被 `/status` 看见）、
-`SqlWorkbenchTest` **2**（单标签执行 → "1 条语句 · 查询 · 50 行 · 72 ms"；多标签 → 第二个标签独立执行成功、tab 数 2）；
-全量 **36/36**（10 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**（CSV 转义/BOM、JSON 结构、全量行、**不截断**、空结果、坏 SQL）、
+`SqlWorkbenchTest` **3**（单标签执行 → "1 条语句 · 查询 · 50 行"；多标签独立执行；导出 CSV 并**真的点下载**拿到文件名）；
+全量 **44/44**（11 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+
+**导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
+导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），
+JSON 是"一行一条记录"的数组。导出在后台线程跑，完成后给一个 `Anchor + DownloadHandler` 下载链接（由用户点，避免被拦）。
 
 **四个坑（都在本轮实测踩到）**
 

@@ -96,6 +96,36 @@ class SqlWorkbenchTest {
     }
 
     @Test
+    void exportsCurrentQueryAsCsv() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#run-button");
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        page.click("#export-csv-button");
+        page.waitForFunction("() => document.querySelector('#export-status').textContent.startsWith('已导出')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        String exportStatus = page.locator("#export-status").textContent();
+        Object links = page.evaluate("() => document.querySelectorAll('#export-links a').length");
+        String downloadText = page.locator("#export-links a").first().textContent();
+
+        // 真正点一次下载，确认服务端把文件给出去了（不只是画了个链接）
+        com.microsoft.playwright.Download download =
+                page.waitForDownload(() -> page.click("#export-links a"));
+        String downloadedName = download.suggestedFilename();
+
+        System.out.printf("[M1] export status='%s' | download links=%s | text='%s' | downloaded='%s'%n",
+                exportStatus, links, downloadText, downloadedName);
+
+        assertTrue(exportStatus.contains("已导出 50 行"), "导出应报告行数，实际：" + exportStatus);
+        assertTrue(((Number) links).intValue() >= 1, "导出后应出现下载链接");
+        assertTrue(downloadText.contains(".csv"), "下载链接应指向 csv 文件，实际：" + downloadText);
+        assertTrue(downloadedName.endsWith(".csv"), "浏览器实际下载的应是 csv，实际：" + downloadedName);
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
     void opensMultipleQueryTabsAndRunsIndependently() throws Exception {
         page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
         page.click("#new-tab-button");

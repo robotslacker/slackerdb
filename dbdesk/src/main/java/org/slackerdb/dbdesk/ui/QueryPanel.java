@@ -5,13 +5,18 @@ import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.grid.GridVariant;
+import com.vaadin.flow.component.html.Anchor;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.server.streams.DownloadHandler;
 import org.slackerdb.dbdesk.access.sql.JdbcSqlExecutor;
+import org.slackerdb.dbdesk.access.sql.ResultExporter;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -35,12 +40,18 @@ public class QueryPanel extends VerticalLayout {
     private final SqlEditor editor;
     private final Button run = new Button("执行");
     private final Button cancel = new Button("取消");
+    private final Button exportCsv = new Button("导出 CSV");
+    private final Button exportJson = new Button("导出 JSON");
     private final Span status = new Span("就绪");
+    private final Span exportStatus = new Span("导出：未执行");
+    private final HorizontalLayout exportLinks = new HorizontalLayout();
     private final Grid<List<Object>> grid = new Grid<>();
 
     private final String jdbcUrl;
     private final String idSuffix;
     private transient JdbcSqlExecutor executor;
+    /** 最近一次渲染到网格的查询语句；导出拿它重跑并流式写盘（界面上的行是截断/限量的）。 */
+    private String lastQuerySql;
 
     public QueryPanel(String jdbcUrl, String initialSql) {
         this(jdbcUrl, initialSql, "");
@@ -72,12 +83,25 @@ public class QueryPanel extends VerticalLayout {
 
         status.setId("query-status" + idSuffix);
 
+        exportCsv.setId("export-csv-button" + idSuffix);
+        exportCsv.setEnabled(false);
+        exportCsv.addClickListener(event -> export(ResultExporter.Format.CSV));
+
+        exportJson.setId("export-json-button" + idSuffix);
+        exportJson.setEnabled(false);
+        exportJson.addClickListener(event -> export(ResultExporter.Format.JSON));
+
+        exportStatus.setId("export-status" + idSuffix);
+        exportLinks.setId("export-links" + idSuffix);
+        exportLinks.setSpacing(true);
+
         grid.setId("result-grid" + idSuffix);
         grid.setSizeFull();
         grid.addThemeVariants(GridVariant.LUMO_COMPACT);
         grid.setColumnReorderingAllowed(false);
 
-        add(editor, new HorizontalLayout(run, cancel, status), grid);
+        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, status), grid,
+                new HorizontalLayout(exportStatus, exportLinks));
         setFlexGrow(1, grid);
     }
 
@@ -138,10 +162,19 @@ public class QueryPanel extends VerticalLayout {
 
     private void renderGrid(StatementResult result) {
         grid.removeAllColumns();
+        exportLinks.removeAll();
         if (!result.query() || result.columns().isEmpty()) {
+            lastQuerySql = null;
+            exportCsv.setEnabled(false);
+            exportJson.setEnabled(false);
+            exportStatus.setText("导出：当前没有查询结果");
             grid.setItems(List.of());
             return;
         }
+        lastQuerySql = result.sql();
+        exportCsv.setEnabled(true);
+        exportJson.setEnabled(true);
+        exportStatus.setText("导出：可导出全部行（不含界面截断）");
         for (int i = 0; i < result.columns().size(); i++) {
             int index = i;
             String type = i < result.columnTypes().size() ? result.columnTypes().get(i) : null;
@@ -153,6 +186,60 @@ public class QueryPanel extends VerticalLayout {
             }
         }
         grid.setItems(result.rows());
+    }
+
+    /**
+     * 导出**全部行**：重跑最后一条查询并流式写盘（界面上的表格是截断且限量的，不能拿来导出）。
+     * 跑在后台线程，完成后给出下载链接（链接由用户点，避免被浏览器拦弹窗/下载）。
+     */
+    private void export(ResultExporter.Format format) {
+        if (lastQuerySql == null) {
+            exportStatus.setText("导出：先执行一条查询");
+            return;
+        }
+        String sql = lastQuerySql;
+        exportCsv.setEnabled(false);
+        exportJson.setEnabled(false);
+        exportStatus.setText("导出中…（全部行）");
+
+        UI ui = getUI().orElse(null);
+        CompletableFuture
+                .supplyAsync(() -> {
+                    try {
+                        Path target = Files.createTempFile("dbdesk-export-", "." + format.extension());
+                        return ResultExporter.export(jdbcUrl, sql, format, target);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e.getMessage(), e);
+                    }
+                })
+                .whenComplete((result, error) -> {
+                    if (ui == null) {
+                        return;
+                    }
+                    ui.access(() -> {
+                        exportCsv.setEnabled(true);
+                        exportJson.setEnabled(true);
+                        if (error != null) {
+                            exportStatus.setText("导出失败：" + rootMessage(error));
+                            return;
+                        }
+                        exportStatus.setText(String.format("已导出 %,d 行（%,d 字节 / %d ms）",
+                                result.rows(), result.bytes(), result.elapsedMillis()));
+                        Anchor download = new Anchor(DownloadHandler.forFile(result.file().toFile()),
+                                "下载 " + result.file().getFileName());
+                        download.setId("export-download" + idSuffix);
+                        exportLinks.removeAll();
+                        exportLinks.add(download);
+                    });
+                });
+    }
+
+    private static String rootMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
     }
 
     private void cancelExecution() {
