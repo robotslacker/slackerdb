@@ -30,6 +30,10 @@ import com.vaadin.flow.shared.Registration;
 @NpmPackage(value = "@codemirror/lang-sql", version = "6.10.0")
 public class SqlEditor extends Component implements HasSize {
 
+    private static final String DEFAULT_SQL = "";
+
+    private String lastKnownValue = DEFAULT_SQL;
+
     public SqlEditor() {
         this("");
     }
@@ -37,17 +41,32 @@ public class SqlEditor extends Component implements HasSize {
     public SqlEditor(String initialSql) {
         setHeight("240px");
         setValue(initialSql);
+        // 客户端每次改内容（300 ms 防抖）都回传一份，供状态提示/草稿用
+        addChangeListener(event -> lastKnownValue = event.getSql());
+        addRunListener(event -> lastKnownValue = event.getSql());
     }
 
     /** 服务端 → 客户端：替换编辑器内容。 */
     public void setValue(String sql) {
-        getElement().setProperty("sql", sql == null ? "" : sql);
+        lastKnownValue = sql == null ? "" : sql;
+        getElement().setProperty("sql", lastKnownValue);
     }
 
     /** 客户端 → 服务端：最近一次同步到的内容（键入过程中由 change 事件回传）。 */
     public String getValue() {
-        String value = getElement().getProperty("sql");
-        return value == null ? "" : value;
+        return lastKnownValue;
+    }
+
+    /**
+     * 向浏览器要**当前**内容（一次往返）。
+     *
+     * <p>为什么不能只靠 {@link #getValue()}：那条路径是"客户端改了→change 事件回传"，
+     * 有 300 ms 防抖，点"执行"的瞬间可能还没到 —— 会执行上一版 SQL（实测踩到：
+     * 改了编辑器里的语句、点执行，跑的还是旧语句）。执行前必须问一次客户端。</p>
+     */
+    public void readValue(java.util.function.Consumer<String> consumer) {
+        getElement().executeJs("return this.sql")
+                .then(String.class, value -> consumer.accept(value == null ? "" : value));
     }
 
     /** 只读 / 可编辑两态。 */

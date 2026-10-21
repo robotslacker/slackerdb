@@ -126,6 +126,54 @@ class SqlWorkbenchTest {
     }
 
     @Test
+    void lazyLoadsRowsBeyondFirstPage() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+
+        // 直接改编辑器内容（属性 setter 会同步到 CodeMirror 文档）
+        page.evaluate("() => { const ed = document.querySelector('sql-editor'); ed.sql = "
+                + "'select * from m0_probe limit 5000'; }");
+        page.click("#run-button");
+
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('可滚动加载')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+        String status = page.locator("#query-status").textContent();
+
+        // 滚到结果网格底部，逼 DataProvider 取后面的页
+        page.evaluate("""
+                () => {
+                  const grid = document.querySelector('#result-grid');
+                  const table = grid.shadowRoot.querySelector('#table');
+                  table.scrollTop = table.scrollHeight;
+                }
+                """);
+        page.waitForFunction("""
+                () => {
+                  const cells = Array.from(document.querySelectorAll('#result-grid vaadin-grid-cell-content'))
+                      .map(c => c.textContent.trim())
+                      .filter(t => /^\\d+$/.test(t))
+                      .map(Number);
+                  return cells.some(id => id > 1000);
+                }
+                """, null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        Object maxId = page.evaluate("""
+                () => {
+                  const ids = Array.from(document.querySelectorAll('#result-grid vaadin-grid-cell-content'))
+                      .map(c => c.textContent.trim())
+                      .filter(t => /^\\d+$/.test(t))
+                      .map(Number);
+                  return ids.length ? Math.max(...ids) : -1;
+                }
+                """);
+
+        System.out.printf("[M1] lazy paging status='%s' | max visible id=%s%n", status, maxId);
+
+        assertTrue(status.contains("共 5,000 行"), "状态行应报告总行数，实际：" + status);
+        assertTrue(((Number) maxId).longValue() > 1000, "滚动后应加载出第一页之外的行，实际最大 id：" + maxId);
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
     void opensMultipleQueryTabsAndRunsIndependently() throws Exception {
         page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
         page.click("#new-tab-button");

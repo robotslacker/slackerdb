@@ -9,7 +9,9 @@ import com.vaadin.flow.component.html.Anchor;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.data.provider.DataProvider;
 import com.vaadin.flow.server.streams.DownloadHandler;
+import org.slackerdb.dbdesk.access.JdbcPageSource;
 import org.slackerdb.dbdesk.access.sql.JdbcSqlExecutor;
 import org.slackerdb.dbdesk.access.sql.ResultExporter;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
@@ -17,6 +19,7 @@ import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -50,6 +53,10 @@ public class QueryPanel extends VerticalLayout {
     private final String jdbcUrl;
     private final String idSuffix;
     private transient JdbcSqlExecutor executor;
+    /** 懒加载翻页用的分页数据源（与执行层分开：执行层一条连接，翻页另一条，互不阻塞）。 */
+    private transient JdbcPageSource pageSource;
+    /** 每次执行自增，用来丢弃"上一次查询"迟到的异步结果（例如总行数统计）。 */
+    private long querySequence;
     /** 最近一次渲染到网格的查询语句；导出拿它重跑并流式写盘（界面上的行是截断/限量的）。 */
     private String lastQuerySql;
 
@@ -105,8 +112,17 @@ public class QueryPanel extends VerticalLayout {
         setFlexGrow(1, grid);
     }
 
+    /**
+     * 执行入口：**先向浏览器要一次当前内容**再执行。
+     *
+     * <p>不能直接用 {@code editor.getValue()}：那是"客户端改动 → change 事件（300 ms 防抖）"回传的副本，
+     * 点执行的一瞬间可能还没同步过来，会跑上一版 SQL（实测踩到）。</p>
+     */
     private void execute() {
-        String script = editor.getValue();
+        editor.readValue(this::startExecution);
+    }
+
+    private void startExecution(String script) {
         if (script == null || script.isBlank()) {
             status.setText("没有可执行的语句");
             return;
@@ -186,6 +202,59 @@ public class QueryPanel extends VerticalLayout {
             }
         }
         grid.setItems(result.rows());
+
+        if (result.rowsTruncated()) {
+            attachLazyLoading(result.sql());
+        }
+    }
+
+    /**
+     * 结果超过首屏上限时，把网格换成**懒加载**：滚动到底部会按 {@code LIMIT/OFFSET} 继续取页
+     * （复用 {@link JdbcPageSource}，与 M0-V2 验证过的取数策略一致）。
+     *
+     * <p>总行数要单独查（{@code count(*)}），所以放在后台线程里做，回来再挂 DataProvider ——
+     * 不让 UI 线程等一次全表统计。</p>
+     */
+    private void attachLazyLoading(String sql) {
+        long sequence = ++querySequence;
+        status.setText(status.getText() + " · 统计总行数…");
+
+        UI ui = getUI().orElse(null);
+        CompletableFuture
+                .supplyAsync(() -> {
+                    try {
+                        return pageSource().count(sql);
+                    } catch (SQLException e) {
+                        return -1L;
+                    }
+                })
+                .whenComplete((total, error) -> {
+                    if (ui == null) {
+                        return;
+                    }
+                    ui.access(() -> {
+                        if (sequence != querySequence) {
+                            return; // 用户已经跑了新查询，这次统计作废
+                        }
+                        if (error != null || total == null || total <= 0) {
+                            status.setText(status.getText().replace(" · 统计总行数…", " · 总行数未知（仅显示前 "
+                                    + MAX_ROWS + " 行，可导出全部）"));
+                            return;
+                        }
+                        grid.setItems(DataProvider.fromCallbacks(
+                                query -> {
+                                    try {
+                                        return pageSource().fetch(sql, query.getOffset(), query.getLimit())
+                                                .rows().stream();
+                                    } catch (SQLException e) {
+                                        throw new IllegalStateException("翻页取数失败：" + e.getMessage(), e);
+                                    }
+                                },
+                                query -> (int) Math.min(total, Integer.MAX_VALUE)));
+                        status.setText(status.getText()
+                                .replace(" · 统计总行数…", String.format(" · 共 %,d 行（可滚动加载）", total)));
+                    });
+                });
     }
 
     /**
@@ -254,6 +323,13 @@ public class QueryPanel extends VerticalLayout {
         return executor;
     }
 
+    private JdbcPageSource pageSource() {
+        if (pageSource == null) {
+            pageSource = new JdbcPageSource(jdbcUrl);
+        }
+        return pageSource;
+    }
+
     /** 测试用：当前状态文案。 */
     public String statusText() {
         return status.getText();
@@ -265,6 +341,10 @@ public class QueryPanel extends VerticalLayout {
         if (executor != null) {
             executor.close();
             executor = null;
+        }
+        if (pageSource != null) {
+            pageSource.close();
+            pageSource = null;
         }
     }
 }

@@ -268,15 +268,18 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
 **验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**（CSV 转义/BOM、JSON 结构、全量行、**不截断**、空结果、坏 SQL）、
-`SqlWorkbenchTest` **3**（单标签执行 → "1 条语句 · 查询 · 50 行"；多标签独立执行；导出 CSV 并**真的点下载**拿到文件名）；
-全量 **44/44**（11 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+`SqlWorkbenchTest` **4**（单标签执行 → "1 条语句 · 查询 · 50 行"；**懒加载翻页**（5000 行 → 滚到底 max id=4999）；多标签独立执行；导出 CSV 并**真的点下载**拿到文件名）；
+全量 **45/45**（11 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+
+**结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
+`DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
+状态行显示"共 N 行（可滚动加载）"。统计失败时降级为"仅显示前 1000 行，可导出全部"。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），
 JSON 是"一行一条记录"的数组。导出在后台线程跑，完成后给一个 `Anchor + DownloadHandler` 下载链接（由用户点，避免被拦）。
 
-**四个坑（都在本轮实测踩到）**
-
+**五个坑（都在本轮实测踩到）**
 1. **没有 `@Push`，`ui.access(…)` 的结果回不到浏览器**：查询在后台线程跑完、结果提交给 UI 线程，
    但客户端没有任何请求，回填只会停在"待发送"。现象：点了执行，状态永远停在「执行中…」。
    而且 **`@Push` 必须放在 `AppShellConfigurator` 实现类上**，放到 `@Route` 视图上会直接启动失败
@@ -291,6 +294,10 @@ JSON 是"一行一条记录"的数组。导出在后台线程跑，完成后给�
    `Class.forName("org.postgresql.Driver")`，让驱动在**本类加载器**下初始化并注册。
 4. **编辑器高度不能用 `height:100%`**：宿主在 flex 里被压缩时，百分比按声明值解析，
    实测编辑器 298 px、宿主 150 px，正文被 `overflow:hidden` 裁掉。改成 JS 同步 `clientHeight` + `ResizeObserver`。
+5. **执行前必须向浏览器"要一次"SQL**：`SqlEditor.getValue()` 读到的是**服务端属性**（客户端改动只通过
+   300 ms 防抖的 change 事件回传）。改完立刻点执行，跑的还是上一版语句 —— 实测踩到（改了 SQL 点执行，
+   结果还是 50 行那版）。修复：`SqlEditor.readValue(consumer)` 用
+   `element.executeJs("return this.sql").then(String.class, …)` 一次往返拿真值，`QueryPanel.execute()` 先调它。
 
 **同一轮的工作区事故（重要，已修复）**
 
