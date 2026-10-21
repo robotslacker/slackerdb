@@ -229,9 +229,7 @@ _session RELEASE name1       # drop the name (the connection closes when no name
 _session SHOW                # result set: name / url / current
 ----
 
-`SAVEURL` cannot use the **current** session name: that would replace the live connection with a URL-only
-bookmark and every later statement would report `Not connected.` Use another name. Reconnecting
-(`_connect` / `RESTORE`) keeps the current `_set autocommit` value.
+Reconnecting (`_connect` / `RESTORE`) keeps the current `_set autocommit` value.
 
 === 7.3 `_assert`
 
@@ -395,8 +393,6 @@ _job jobmanager off                             # stop accepting new jobs
 * A `timeout=` on `_job wait` only means "this wait did not get there" (the job keeps running and stays
   `RUNNING`); use `abort` / `shutdown` to actually stop it.
 * Every job writes one output file `<job name>.out` (stdout + stderr), readable once `_job wait` returns.
-* The job name is also the output file name: it cannot contain a path separator or `..`
-  (`_job create ../x` is rejected).
 * `_job abort` / `_job shutdown` **request** a stop: a job that responds goes to `ABORTED` / `SHUTDOWN`
   immediately; a job that does not respond yet stays `RUNNING` (as `_job show` reports) and lands on the
   requested state once it actually ends.
