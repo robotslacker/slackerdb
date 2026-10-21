@@ -1,0 +1,97 @@
+package org.slackerdb.dbdesk.ui;
+
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Playwright;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * SQL 工作台的浏览器验收：编辑器 → 执行 → 结果网格，一条链路走通。
+ *
+ * <pre>
+ *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/" "-Dtest=SqlWorkbenchTest"
+ * </pre>
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@EnabledIfSystemProperty(named = "dbdesk.ui.url", matches = ".+")
+class SqlWorkbenchTest {
+
+    private static final String URL = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "") + "/sql";
+
+    private Playwright playwright;
+    private Browser browser;
+    private Page page;
+    private final CopyOnWriteArrayList<String> consoleErrors = new CopyOnWriteArrayList<>();
+
+    @BeforeAll
+    void launchBrowser() {
+        playwright = UiTestSupport.createPlaywright();
+        browser = UiTestSupport.launchBrowser(playwright);
+    }
+
+    @AfterAll
+    void closeBrowser() {
+        if (browser != null) {
+            browser.close();
+        }
+        if (playwright != null) {
+            playwright.close();
+        }
+    }
+
+    @BeforeEach
+    void openPage() {
+        consoleErrors.clear();
+        page = browser.newContext(new Browser.NewContextOptions()
+                .setViewportSize(1500, 950)).newPage();
+        page.setDefaultTimeout(60_000);
+        page.onConsoleMessage(message -> {
+            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+                consoleErrors.add(message.text());
+            }
+        });
+        page.navigate(URL);
+    }
+
+    @Test
+    void runsQueryAndRendersResult() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#run-button");
+
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+        page.waitForSelector("vaadin-grid-cell-content", new Page.WaitForSelectorOptions().setTimeout(60_000));
+
+        String status = page.locator("#query-status").textContent();
+        Object rows = page.evaluate("""
+                () => {
+                  const grid = document.querySelector('#result-grid');
+                  const cells = grid ? grid.querySelectorAll('vaadin-grid-cell-content') : [];
+                  return cells.length;
+                }
+                """);
+
+        Files.createDirectories(Paths.get("target"));
+        page.screenshot(new Page.ScreenshotOptions()
+                .setPath(Paths.get("target", "m1-workbench.png")).setFullPage(true));
+
+        System.out.printf("[M1] workbench status='%s' | rendered cell nodes=%s | console errors=%d%n",
+                status, rows, consoleErrors.size());
+
+        assertTrue(status.contains("1 条语句"), "状态行应报告语句数，实际：" + status);
+        assertTrue(status.contains("50 行"), "默认 SQL 应返回 50 行，实际：" + status);
+        assertTrue(((Number) rows).intValue() > 0, "结果网格应渲染出单元格");
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+}

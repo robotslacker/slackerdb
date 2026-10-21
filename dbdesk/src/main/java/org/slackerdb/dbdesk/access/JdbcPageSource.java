@@ -120,6 +120,7 @@ public final class JdbcPageSource implements AutoCloseable {
 
     private Connection connection() throws SQLException {
         if (connection == null || connection.isClosed()) {
+            JdbcDrivers.ensureLoaded();
             connection = DriverManager.getConnection(url, "", "");
         }
         return connection;
