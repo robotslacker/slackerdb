@@ -267,13 +267,19 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
-**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**（CSV 转义/BOM、JSON 结构、全量行、**不截断**、空结果、坏 SQL）、
-`SqlWorkbenchTest` **4**（单标签执行 → "1 条语句 · 查询 · 50 行"；**懒加载翻页**（5000 行 → 滚到底 max id=4999）；多标签独立执行；导出 CSV 并**真的点下载**拿到文件名）；
-全量 **45/45**（11 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**（行列解析）、
+`SqlWorkbenchTest` **5**（单标签执行；**懒加载翻页**（5000 行 → 滚到底 max id=4999）；多标签独立执行；导出 CSV 并**真的点下载**；
+**错误定位**（`select no_such_column …` → 状态"第 1 条失败（第 1 行第 8 列）"，编辑器光标落到偏移 7））；
+全量 **50/50**（12 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
 状态行显示"共 N 行（可滚动加载）"。统计失败时降级为"仅显示前 1000 行，可导出全部"。
+
+**错误定位**：服务端**只在错误文案里**给行列（pgwire 的 `Position` 恒为 0，实测），
+格式是 DuckDB 的 `LINE n: <片段>` + 下一行插入符 `^`。`SqlError.parse` 解析出 line/column，
+状态行显示"第 k 条失败（第 L 行第 C 列）"，并把编辑器光标移到该位置（`SqlEditor.setCursor`）。
+解析不出位置时只显示消息，**不猜**。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），

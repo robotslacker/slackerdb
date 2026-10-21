@@ -74,6 +74,26 @@ public class SqlEditor extends Component implements HasSize {
         getElement().setProperty("readOnly", readOnly);
     }
 
+    /**
+     * 把光标移到指定行列（1-based）并滚动到可见位置 —— 执行报错时用来"定位到出错处"。
+     *
+     * <p>行列来自服务端错误文案（{@code LINE n: … ^}）；解析不出来时调用方不应调用本方法。</p>
+     */
+    public void setCursor(int line, int column) {
+        if (line <= 0) {
+            return;
+        }
+        getElement().executeJs("""
+                const view = this.view;
+                if (!view) return;
+                const targetLine = Math.min(%d, view.state.doc.lines);
+                const info = view.state.doc.line(targetLine);
+                const offset = Math.min(Math.max(0, %d), info.length);
+                view.dispatch({ selection: { anchor: info.from + offset }, scrollIntoView: true });
+                view.focus();
+                """.formatted(line, Math.max(0, column - 1)));
+    }
+
     /** Ctrl/Cmd+Enter。 */
     public Registration addRunListener(ComponentEventListener<RunEvent> listener) {
         return addListener(RunEvent.class, listener);

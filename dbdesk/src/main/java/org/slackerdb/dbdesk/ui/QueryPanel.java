@@ -14,6 +14,7 @@ import com.vaadin.flow.server.streams.DownloadHandler;
 import org.slackerdb.dbdesk.access.JdbcPageSource;
 import org.slackerdb.dbdesk.access.sql.JdbcSqlExecutor;
 import org.slackerdb.dbdesk.access.sql.ResultExporter;
+import org.slackerdb.dbdesk.access.sql.SqlError;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
@@ -59,6 +60,8 @@ public class QueryPanel extends VerticalLayout {
     private long querySequence;
     /** 最近一次渲染到网格的查询语句；导出拿它重跑并流式写盘（界面上的行是截断/限量的）。 */
     private String lastQuerySql;
+    /** 最近一次执行的脚本原文（把错误里的"语句内行号"换算成编辑器绝对行号要用）。 */
+    private String currentScript = "";
 
     public QueryPanel(String jdbcUrl, String initialSql) {
         this(jdbcUrl, initialSql, "");
@@ -127,6 +130,7 @@ public class QueryPanel extends VerticalLayout {
             status.setText("没有可执行的语句");
             return;
         }
+        currentScript = script;
         run.setEnabled(false);
         cancel.setEnabled(true);
         status.setText("执行中…");
@@ -162,8 +166,16 @@ public class QueryPanel extends VerticalLayout {
                 .orElse(last);
 
         if (last.failed()) {
-            status.setText(String.format("%d 条语句，第 %d 条失败：%s（%d ms）",
-                    results.size(), results.size(), last.error(), last.elapsedMillis()));
+            SqlError parsed = SqlError.parse(last.error());
+            String where = parsed.hasPosition()
+                    ? String.format("（第 %d 行第 %d 列）", parsed.line(), parsed.column())
+                    : "";
+            status.setText(String.format("%d 条语句，第 %d 条失败%s：%s",
+                    results.size(), results.size(), where, parsed.summary()));
+            if (parsed.hasPosition()) {
+                // 错误文案里的 LINE 是"这条语句内部"的行号，换算成编辑器里的绝对行
+                editor.setCursor(lineOffset(currentScript, last.sql()) + parsed.line(), parsed.column());
+            }
         } else {
             status.setText(String.format("%d 条语句 · 最后一条 %s · %d 行 · %d ms%s",
                     results.size(),
@@ -301,6 +313,24 @@ public class QueryPanel extends VerticalLayout {
                         exportLinks.add(download);
                     });
                 });
+    }
+
+    /** 出错语句在脚本里的起始行偏移（0-based），用来把"语句内行号"换算成编辑器行号。 */
+    private static int lineOffset(String script, String statement) {
+        if (script == null || statement == null) {
+            return 0;
+        }
+        int index = script.indexOf(statement);
+        if (index < 0) {
+            return 0;
+        }
+        int lines = 0;
+        for (int i = 0; i < index; i++) {
+            if (script.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        return lines;
     }
 
     private static String rootMessage(Throwable error) {

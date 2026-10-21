@@ -174,6 +174,32 @@ class SqlWorkbenchTest {
     }
 
     @Test
+    void localizesErrorToLineAndColumn() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.evaluate("() => { document.querySelector('sql-editor').sql = "
+                + "'select no_such_column from m0_probe'; }");
+        page.click("#run-button");
+
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('第 1 行第 8 列')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+        String status = page.locator("#query-status").textContent();
+        Object caret = page.evaluate("""
+                () => {
+                  const ed = document.querySelector('sql-editor');
+                  return ed && ed.view ? ed.view.state.selection.main.head : -1;
+                }
+                """);
+
+        System.out.printf("[M1] error status='%s' | editor caret=%s%n", status, caret);
+
+        assertTrue(status.contains("第 1 条失败"), "状态行应指出第几条语句失败，实际：" + status);
+        assertTrue(status.contains("第 1 行第 8 列"), "状态行应给出出错行列，实际：" + status);
+        org.junit.jupiter.api.Assertions.assertEquals(7, ((Number) caret).intValue(),
+                "编辑器光标应停在出错列（0-based 偏移 7）");
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
     void opensMultipleQueryTabsAndRunsIndependently() throws Exception {
         page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
         page.click("#new-tab-button");
