@@ -418,6 +418,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **javac/Maven 中文报错乱码** | 控制台按 GBK 解码 UTF-8 输出 | `$env:MAVEN_OPTS="-Duser.language=en -Duser.country=US"` 换成英文报错 |
 | `Select-Object -First N` 掐断长驻进程 | 退出码 1，像是应用崩了 | 长驻进程的输出重定向到文件，**不要**经 `-First` 截断 |
 | `mvn -pl dbdesk` 找不到模块 | 模块被 profile 门控 | 必须带 `-Pdbdesk` |
+| **`mvn test` 不会更新正在跑的 jar** | 改了代码、跑了 `test`（绿），再点页面发现行为没变 —— 因为应用还跑着旧 jar | 验证界面前先 `mvn -Pdbdesk -pl dbdesk -DskipTests package`，再重启进程（本轮在这里白等了一次 60 s 超时） |
 | 用 `Set-Content` 改含中文的文件 | 曾把契约文档写坏、丢了 444 字符；本轮又把 `SqlWorkbenchView.java` 写成一堆乱码，
 且 PowerShell 5.1 的 `-Encoding UTF8` 会加 BOM，javac 直接报错 | **一律用编辑器工具（write/edit）改文本文件**，连"只是删一行 import"也别用 shell 重写整份文件 |
 | （旧沙箱，已不适用）禁写 `C:\work\repository` / `user.home` | Maven/Vaadin 写盘 AccessDenied | 现在完全访问，不需要 `.m2dbdesk` / `.home`；若再收紧再加回 `-Dmaven.repo.local=` / `-Duser.home=` |
