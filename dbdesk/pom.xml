@@ -23,6 +23,7 @@
         <vaadin.version>25.3.2</vaadin.version>
         <springboot4.version>4.1.1</springboot4.version>
         <playwright.version>1.59.0</playwright.version>
+        <archunit.version>1.5.1</archunit.version>
         <!-- 与父 pom 里的 junit-jupiter 5.12.2 对齐（见下面 dependencyManagement 的说明） -->
         <junit-platform.version>1.12.2</junit-platform.version>
     </properties>
@@ -109,6 +110,14 @@
             <groupId>com.microsoft.playwright</groupId>
             <artifactId>playwright</artifactId>
             <version>${playwright.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- 分层纪律（ArchUnit）：access 不许认识 Vaadin/Spring、视图不许自己开传输 -->
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit-junit5</artifactId>
+            <version>${archunit.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

@@ -1,0 +1,109 @@
+package org.slackerdb.dbdesk.ui;
+
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Playwright;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * M1 实例面板的浏览器验收：能力/健康/会话三块都得由真实管理口驱动，而不是写死的假数据。
+ *
+ * <p>运行：</p>
+ * <pre>
+ *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/" "-Dtest=InstancesViewTest"
+ * </pre>
+ *
+ * <p>前置：dbserver 管理口开着（{@code --portX 8409}），并且页面里的地址指向它。</p>
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@EnabledIfSystemProperty(named = "dbdesk.ui.url", matches = ".+")
+class InstancesViewTest {
+
+    private static final String URL = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "") + "/m1-ops";
+    /** 测试自己开一条 JDBC 连接，好让 /status 里必定有一条可识别的会话。 */
+    private static final String JDBC_URL = System.getProperty("dbdesk.it.url", "jdbc:postgresql://127.0.0.1:4409/m0");
+
+    private Playwright playwright;
+    private Browser browser;
+    private Page page;
+    private Connection heldConnection;
+    private final CopyOnWriteArrayList<String> consoleErrors = new CopyOnWriteArrayList<>();
+
+    @BeforeAll
+    void launchBrowser() throws Exception {
+        // 留着不关：它的 applicationName 会出现在会话面板里，作为"列表真的来自服务端"的证据
+        heldConnection = DriverManager.getConnection(JDBC_URL + "?ApplicationName=dbdesk-ui-test");
+        playwright = UiTestSupport.createPlaywright();
+        browser = UiTestSupport.launchBrowser(playwright);
+    }
+
+    @AfterAll
+    void closeBrowser() throws Exception {
+        if (heldConnection != null) {
+            heldConnection.close();
+        }
+        if (browser != null) {
+            browser.close();
+        }
+        if (playwright != null) {
+            playwright.close();
+        }
+    }
+
+    @BeforeEach
+    void openPage() {
+        consoleErrors.clear();
+        page = browser.newContext(new Browser.NewContextOptions()
+                .setViewportSize(1400, 900)).newPage();
+        page.setDefaultTimeout(30_000);
+        page.onConsoleMessage(message -> {
+            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+                consoleErrors.add(message.text());
+            }
+        });
+        page.navigate(URL);
+    }
+
+    @Test
+    void capabilitiesHealthAndSessionsComeFromTheServer() throws Exception {
+        page.waitForSelector("#connect-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        page.click("#connect-button");
+
+        page.waitForFunction("() => document.querySelector('#cap-summary').textContent.startsWith('apiVersion=1')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        // 会话必须真的来自 /status：测试自己开的那条连接（applicationName=dbdesk-ui-test）要出现在表里
+        page.waitForFunction("() => document.querySelector('#session-grid')"
+                        + " && document.querySelector('#session-grid').textContent.includes('dbdesk-ui-test')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String capabilities = page.locator("#cap-summary").textContent();
+        String health = page.locator("#health-status").textContent();
+        String menu = page.locator("#menu-hint").textContent();
+        String sessionText = page.locator("#session-grid").textContent();
+
+        Files.createDirectories(Paths.get("target"));
+        page.screenshot(new Page.ScreenshotOptions()
+                .setPath(Paths.get("target", "m1-instances.png")).setFullPage(true));
+
+        System.out.printf("[M1] capabilities='%s' | health='%s' | menu='%s' | sessions含测试会话=%s | console errors=%d%n",
+                capabilities, health, menu, sessionText.contains("dbdesk-ui-test"), consoleErrors.size());
+
+        assertTrue(capabilities.startsWith("apiVersion=1"), "能力摘要应由 /capabilities 驱动，实际：" + capabilities);
+        assertTrue(health.contains("UP"), "健康状态应来自 /health，实际：" + health);
+        assertTrue(menu.contains("ETL 调度"), "菜单提示应由 plugins[].contributes.etl 驱动，实际：" + menu);
+        assertTrue(sessionText.contains("dbdesk-ui-test"), "会话表应展示 /status 返回的真实会话");
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+}
