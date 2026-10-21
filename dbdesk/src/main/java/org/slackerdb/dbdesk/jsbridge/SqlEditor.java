@@ -1,0 +1,95 @@
+package org.slackerdb.dbdesk.jsbridge;
+
+import com.vaadin.flow.component.Component;
+import com.vaadin.flow.component.ComponentEvent;
+import com.vaadin.flow.component.ComponentEventListener;
+import com.vaadin.flow.component.DomEvent;
+import com.vaadin.flow.component.EventData;
+import com.vaadin.flow.component.HasSize;
+import com.vaadin.flow.component.Tag;
+import com.vaadin.flow.component.dependency.JsModule;
+import com.vaadin.flow.component.dependency.NpmPackage;
+import com.vaadin.flow.shared.Registration;
+
+/**
+ * CodeMirror 6 的 SQL 编辑器包装件（M0-V3）。
+ *
+ * <p><b>为什么需要包装件</b>：Vaadin 体系里"引入一段自定义 JS"只有两种做法 —— 手写
+ * {@code @JsModule} 包一个组件，或者放弃 Java 写 UI。这里选前者，并且把它限制在
+ * {@code jsbridge} 包里：视图层只依赖这个 Java 类，不出现 {@code @JsModule}/{@code @CssImport}
+ * （M1 用 ArchUnit 守）。</p>
+ *
+ * <p><b>对应的客户端实现</b>：{@code src/main/frontend/src/sql-editor.ts}，约定见该类注释。</p>
+ *
+ * <p><b>代价（必须写进报告）</b>：一旦引入自定义前端代码，Vaadin 就不再走"预编译 bundle"，
+ * 构建期要真的跑 Vite/npm —— 也就是 <b>构建机需要 Node + npm 源</b>，离线构建不再是零依赖。</p>
+ */
+@Tag("sql-editor")
+@JsModule("./src/sql-editor.ts")
+@NpmPackage(value = "codemirror", version = "6.0.2")
+@NpmPackage(value = "@codemirror/lang-sql", version = "6.10.0")
+public class SqlEditor extends Component implements HasSize {
+
+    public SqlEditor() {
+        this("");
+    }
+
+    public SqlEditor(String initialSql) {
+        setHeight("240px");
+        setValue(initialSql);
+    }
+
+    /** 服务端 → 客户端：替换编辑器内容。 */
+    public void setValue(String sql) {
+        getElement().setProperty("sql", sql == null ? "" : sql);
+    }
+
+    /** 客户端 → 服务端：最近一次同步到的内容（键入过程中由 change 事件回传）。 */
+    public String getValue() {
+        String value = getElement().getProperty("sql");
+        return value == null ? "" : value;
+    }
+
+    /** 只读 / 可编辑两态。 */
+    public void setReadOnly(boolean readOnly) {
+        getElement().setProperty("readOnly", readOnly);
+    }
+
+    /** Ctrl/Cmd+Enter。 */
+    public Registration addRunListener(ComponentEventListener<RunEvent> listener) {
+        return addListener(RunEvent.class, listener);
+    }
+
+    /** 内容变化（客户端 300 ms 防抖后上送）。 */
+    public Registration addChangeListener(ComponentEventListener<ChangeEvent> listener) {
+        return addListener(ChangeEvent.class, listener);
+    }
+
+    @DomEvent("run")
+    public static class RunEvent extends ComponentEvent<SqlEditor> {
+        private final String sql;
+
+        public RunEvent(SqlEditor source, boolean fromClient, @EventData("event.detail.value") String sql) {
+            super(source, fromClient);
+            this.sql = sql;
+        }
+
+        public String getSql() {
+            return sql;
+        }
+    }
+
+    @DomEvent("change")
+    public static class ChangeEvent extends ComponentEvent<SqlEditor> {
+        private final String sql;
+
+        public ChangeEvent(SqlEditor source, boolean fromClient, @EventData("event.detail.value") String sql) {
+            super(source, fromClient);
+            this.sql = sql;
+        }
+
+        public String getSql() {
+            return sql;
+        }
+    }
+}

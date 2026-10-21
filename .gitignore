@@ -25,6 +25,11 @@ docs
 **/.vaadin/
 **/tsconfig.tsbuildinfo
 
+# Vaadin 生产 bundle 缓存（M0-V3 起出现）：
+# 这是个 zip，构建命中时直接拷进 jar；但**跨多次构建会累积旧的 chunk**（实测攒出 4 份同样的
+# 988 KB chunk，jar 从 34.5 MB 涨到 40 MB）。所以：不进版本库，发布前删掉强制冷构建。
+dbdesk/src/main/bundles/
+
 # 构建用的隔离本地 Maven 仓库与临时 user.home
 # （沙箱内无法写 C:\work\repository 时用来缓存依赖，属构建产物，不进版本库）
 .m2dbdesk/
