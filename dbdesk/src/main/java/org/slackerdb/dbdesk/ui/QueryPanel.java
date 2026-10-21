@@ -365,6 +365,14 @@ public class QueryPanel extends VerticalLayout {
         return status.getText();
     }
 
+    /** 把一段 SQL 追加到编辑器末尾（元数据面板"插入到编辑器"用）。 */
+    public void appendSql(String sql) {
+        editor.readValue(current -> {
+            String base = current == null ? "" : current.stripTrailing();
+            editor.setValue(base.isBlank() ? sql : base + "\n" + sql);
+        });
+    }
+
     @Override
     protected void onDetach(com.vaadin.flow.component.DetachEvent detachEvent) {
         super.onDetach(detachEvent);

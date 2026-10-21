@@ -5,20 +5,17 @@ import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
 
 /**
- * M1 的 SQL 工作台：连接栏 + 多标签查询面板（每个标签一个 {@link QueryPanel}）。
+ * M1 的 SQL 工作台：左侧元数据浏览器 + 右侧多标签查询面板。
  *
- * <p>它把已经验证过的三块拼起来：{@code jsbridge.SqlEditor}（CodeMirror 6）、
- * {@code access.sql.JdbcSqlExecutor}（多语句 + 取消 + 超时 + application_name 打标）、
- * Vaadin Grid（懒加载能力已在 M0-V2 验证，这里先做整页渲染，翻页留给 P1 的分页结果集）。</p>
- *
- * <p><b>多标签</b>：每个标签是**独立连接**（各自的 {@link QueryPanel} 持有自己的
- * {@code JdbcSqlExecutor}），所以一个标签跑长查询不影响另一个；标签之间不共享事务状态。
- * 关闭标签/离开页面时面板会随组件 detach 关掉连接。</p>
+ * <p>每个标签是**独立连接**（各自的 {@link QueryPanel} 持有自己的 {@code JdbcSqlExecutor}），
+ * 一个标签跑长查询不影响另一个；标签之间不共享事务状态。关闭标签/离开页面时面板会随组件
+ * detach 关掉连接。</p>
  *
  * <p><b>为什么要 {@code @Push}</b>：查询在后台线程跑、结果用 {@code ui.access(...)} 回填。
  * 没有服务端推送时，回填只会停在"待发送"，要等**用户下一次操作**才带回浏览器 ——
@@ -42,6 +39,7 @@ public class SqlWorkbenchView extends VerticalLayout {
     private final Button newTab = new Button("+ 新建查询");
     private final Span connectionStatus = new Span("未连接");
     private final TabSheet tabs = new TabSheet();
+    private final MetadataPanel metadata;
 
     private int tabSequence;
 
@@ -67,8 +65,18 @@ public class SqlWorkbenchView extends VerticalLayout {
         tabs.setId("query-tabs");
         tabs.setSizeFull();
 
-        add(title, new HorizontalLayout(jdbcUrl, connect, newTab, connectionStatus), tabs);
-        setFlexGrow(1, tabs);
+        metadata = new MetadataPanel(jdbcUrl.getValue(), this::insertIntoActiveTab);
+        metadata.setId("metadata-panel");
+
+        HorizontalLayout body = new HorizontalLayout(metadata, tabs);
+        body.setWidthFull();
+        // 明确给一个高度：VerticalLayout + 100% 子组件在 Vaadin 里很容易算成"内容高度"，
+        // 结果页面被撑到 2000+ px（实测）。用视口高度减掉标题/工具栏，布局才稳定。
+        body.setHeight("calc(100vh - 190px)");
+        body.setFlexGrow(1, tabs);
+        body.setPadding(false);
+
+        add(title, new HorizontalLayout(jdbcUrl, connect, newTab, connectionStatus), body);
 
         addQueryTab();
     }
@@ -78,16 +86,28 @@ public class SqlWorkbenchView extends VerticalLayout {
         String suffix = tabSequence == 1 ? "" : "-" + tabSequence;
         QueryPanel panel = new QueryPanel(jdbcUrl.getValue(), SAMPLE_SQL, suffix);
 
-        com.vaadin.flow.component.tabs.Tab tab = tabs.add("查询 " + tabSequence, panel);
+        Tab tab = tabs.add("查询 " + tabSequence, panel);
         tabs.setSelectedTab(tab);
 
         connectionStatus.setText("已连接：" + jdbcUrl.getValue() + " · " + tabSequence + " 个查询");
     }
 
-    /** 换连接串：所有标签作废（它们各自持有旧连接），重新开一个。 */
+    /** 把元数据面板选中的表名插到当前标签的编辑器里。 */
+    private void insertIntoActiveTab(String sql) {
+        Tab selected = tabs.getSelectedTab();
+        if (selected == null) {
+            return;
+        }
+        if (tabs.getComponent(selected) instanceof QueryPanel panel) {
+            panel.appendSql(sql);
+        }
+    }
+
+    /** 换连接串：所有标签作废（它们各自持有旧连接），重新开一个；元数据也跟着重读。 */
     private void reconnect() {
         tabs.getChildren().toList().forEach(tabs::remove);
         tabSequence = 0;
+        metadata.setJdbcUrl(jdbcUrl.getValue());
         addQueryTab();
     }
 }

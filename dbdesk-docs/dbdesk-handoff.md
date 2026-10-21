@@ -267,10 +267,10 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
-**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**（行列解析）、
-`SqlWorkbenchTest` **5**（单标签执行；**懒加载翻页**（5000 行 → 滚到底 max id=4999）；多标签独立执行；导出 CSV 并**真的点下载**；
-**错误定位**（`select no_such_column …` → 状态"第 1 条失败（第 1 行第 8 列）"，编辑器光标落到偏移 7））；
-全量 **50/50**（12 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、
+`SqlWorkbenchTest` **5**（单标签执行；**懒加载翻页**；多标签独立执行；导出 CSV 并**真的点下载**；**错误定位**）、
+`MetadataPanelTest` **1**（树里选表 → 列面板出现 BIGINT → 插入 `select * from main.m0_probe limit 100`）；
+全量 **54/54**（13 个测试类）。截图 `dbdesk/target/m1-metadata.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
@@ -280,6 +280,11 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 格式是 DuckDB 的 `LINE n: <片段>` + 下一行插入符 `^`。`SqlError.parse` 解析出 line/column，
 状态行显示"第 k 条失败（第 L 行第 C 列）"，并把编辑器光标移到该位置（`SqlEditor.setCursor`）。
 解析不出位置时只显示消息，**不猜**。
+
+**元数据**：走标准 `information_schema`（`tables` / `columns`），过滤
+`information_schema`、`pg_catalog`、`duck_catalog`、`system`。左侧 `TreeGrid`（schema → 表，默认展开）+
+选中表的列（`Grid`：列名/类型/可空）+「插入到编辑器」（追加 `select * from <schema>.<table> limit 100;`）。
+列是选中后再查，避免启动时 N+1。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），
