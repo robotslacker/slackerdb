@@ -379,6 +379,7 @@ _ssh connect 192.168.183.128 with user root password 123456
 _ssh connect 192.168.183.128 with user root keyfile ~/.ssh/id_rsa port 2222
 _ssh execute "uname -a; df -h"
 _ssh set encoding = UTF-8
+_ssh set timeout = 30
 _ssh save node1
 _ssh restore node1
 _ssh sftp getcwd
@@ -409,8 +410,8 @@ _ssh disconnect
 |===
 
 `_ssh execute` 把远端输出逐行打印，最后一行是 `< Command finished with [退出码]`。
-整条远端命令受 SSH 超时限制（默认 30 秒）：超时会中断远端命令，已产生的输出照常打印，
-并报一条 `SSH command timed out` 错误。
+默认**不限**远端命令的运行时长；需要上限时用 `_ssh set timeout = <秒>`（0 表示恢复不限）。
+超时会中断远端命令，已产生的输出照常打印，并报一条 `SSH command timed out` 错误。
 没连接就用 `_ssh` 或 SFTP 动作会报 `SSH not connected.` / `SFTP not connected.`。
 
 == 8. 变量

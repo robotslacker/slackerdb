@@ -42,7 +42,17 @@ import java.util.concurrent.TimeUnit;
 public final class SshClient implements SshOperations {
 
     private final JSch jsch = new JSch();
-    private final int timeoutMillis;
+
+    /** 建立 TCP 连接与打开通道的超时（不是命令本身的时限）。 */
+    private final int connectTimeoutMillis;
+
+    /**
+     * {@code _SSH EXECUTE} 的单条命令时限（毫秒）：{@link SshOperations#NO_COMMAND_TIMEOUT} 表示不限。
+     *
+     * <p>默认不限：远端命令可以跑多久由使用者决定；需要上限时用
+     * {@code _SSH SET TIMEOUT = <秒>}。字段是 volatile，因为设置可能来自控制台线程而读在作业线程。</p>
+     */
+    private volatile long commandTimeoutMillis = SshOperations.NO_COMMAND_TIMEOUT;
 
     /**
      * 连接与 SFTP 通道：{@code volatile} + 幂等 {@code close()}。
@@ -62,8 +72,21 @@ public final class SshClient implements SshOperations {
         this(30_000);
     }
 
-    public SshClient(int timeoutMillis) {
-        this.timeoutMillis = timeoutMillis;
+    /**
+     * @param connectTimeoutMillis 建立连接/打开 SFTP 通道的超时（毫秒）；命令本身的时限默认不限
+     */
+    public SshClient(int connectTimeoutMillis) {
+        this.connectTimeoutMillis = Math.max(connectTimeoutMillis, 1);
+    }
+
+    @Override
+    public void setCommandTimeout(long timeoutMillis) {
+        this.commandTimeoutMillis = Math.max(timeoutMillis, SshOperations.NO_COMMAND_TIMEOUT);
+    }
+
+    /** 当前命令时限（毫秒；0 = 不限），供测试与排错。 */
+    public long commandTimeoutMillis() {
+        return commandTimeoutMillis;
     }
 
     @Override
@@ -81,7 +104,7 @@ public final class SshClient implements SshOperations {
         // 首次连接不做 known_hosts 校验（自动接受主机密钥），
         // 否则测试机换机器指纹就会连不上（这是刻意的取舍，文档里已注明不做凭据/主机脱敏与管理）
         opened.setConfig("StrictHostKeyChecking", "no");
-        opened.connect(timeoutMillis);
+        opened.connect(connectTimeoutMillis);
         this.session = opened;
     }
 
@@ -99,9 +122,9 @@ public final class SshClient implements SshOperations {
     /**
      * 执行一条远程命令，分别取回 stdout/stderr 与退出码。
      *
-     * <p>整个命令受 {@link #timeoutMillis} 约束：读输出是"分片 + 截止时间"的循环，不是一次阻塞读，
-     * 因此远端 {@code tail -f} 一类不会返回的命令不会把 dbcli 挂住——到点就断开通道，
-     * 返回已读到的部分输出并标记 {@link SshCommandResult#timedOut()}。</p>
+     * <p>读输出是"分片 + 截止时间"的循环，不是一次阻塞读：命令结束（远端关闭输出）就返回，
+     * 线程被中断时立刻收手；设置了 {@code _SSH SET TIMEOUT = <秒>} 时到点断开通道，返回已读到的
+     * 部分输出并标记 {@link SshCommandResult#timedOut()}。<b>默认没有时限</b>（不限）。</p>
      */
     @Override
     public SshCommandResult execute(String command) throws JSchException, IOException {
@@ -111,7 +134,7 @@ public final class SshClient implements SshOperations {
         channel.setCommand(command);
         channel.setErrStream(stderr);
         try {
-            channel.connect(timeoutMillis);
+            channel.connect(connectTimeoutMillis);
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             boolean timedOut = readStdout(channel, stdout);
             if (timedOut) {
@@ -158,7 +181,7 @@ public final class SshClient implements SshOperations {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new InterruptedIOException("SSH command interrupted.");
                 }
-                if (System.nanoTime() >= deadline) {
+                if (deadline != NO_DEADLINE && System.nanoTime() >= deadline) {
                     return true;
                 }
                 sleepSlice(10L);
@@ -169,7 +192,7 @@ public final class SshClient implements SshOperations {
     /** 等远端把退出码发回来（{@code getExitStatus} 在通道关闭前不可靠）；同样受超时与中断约束。 */
     private void awaitExitStatus(ChannelExec channel) throws IOException {
         long deadline = deadlineNanos();
-        while (!channel.isClosed() && System.nanoTime() < deadline) {
+        while (!channel.isClosed() && (deadline == NO_DEADLINE || System.nanoTime() < deadline)) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedIOException(
                         "SSH command interrupted while waiting for the exit status.");
@@ -178,13 +201,21 @@ public final class SshClient implements SshOperations {
         }
     }
 
+    /** 没有时限时的哨兵值（{@code System.nanoTime()} 不会接近它）。 */
+    private static final long NO_DEADLINE = Long.MAX_VALUE;
+
+    /** 命令时限的截止时刻；{@code NO_DEADLINE} 表示不限（默认）。 */
     private long deadlineNanos() {
-        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(timeoutMillis, 1L));
+        long timeout = commandTimeoutMillis;
+        if (timeout <= SshOperations.NO_COMMAND_TIMEOUT) {
+            return NO_DEADLINE;
+        }
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
     }
 
     /** 超时秒数（文案用；不足 1 秒按 1 秒说）。 */
     private long seconds() {
-        return Math.max(1L, timeoutMillis / 1000L);
+        return Math.max(1L, commandTimeoutMillis / 1000L);
     }
 
     /** 可被中断的短睡：被打断时恢复中断位并转成可读 IO 异常，由调用方收尾（不在循环里忙等）。 */
@@ -205,7 +236,7 @@ public final class SshClient implements SshOperations {
         ChannelSftp existing = sftp;
         if (existing == null || !existing.isConnected()) {
             existing = (ChannelSftp) current.openChannel("sftp");
-            existing.connect(timeoutMillis);
+            existing.connect(connectTimeoutMillis);
             sftp = existing;
         }
         return existing;

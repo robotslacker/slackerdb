@@ -160,6 +160,14 @@ class SqlScriptParseTest {
     }
 
     @Test
+    @DisplayName("_SSH SET TIMEOUT = <秒> 可解析（数值由引擎校验）")
+    void sshSetTimeoutParses() {
+        assertTrue(ScriptParseProbe.parseOnce("_ssh set timeout = 30\n").ok(),
+                "_SSH SET TIMEOUT = 30 必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_ssh set timeout = 0.5;\n").ok());
+    }
+
+    @Test
     @DisplayName("不完整语句会判定为'需要续行'（missing SQL_END 语义）")
     void incompleteStatementNeedsMoreLines() {
         ScriptParseProbe.Outcome outcome = ScriptParseProbe.parseOnce("create table aaa (\n");

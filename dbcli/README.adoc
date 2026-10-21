@@ -410,6 +410,7 @@ _ssh connect 192.168.183.128 with user root password 123456
 _ssh connect 192.168.183.128 with user root keyfile ~/.ssh/id_rsa port 2222
 _ssh execute "uname -a; df -h"
 _ssh set encoding = UTF-8
+_ssh set timeout = 30
 _ssh save node1
 _ssh restore node1
 _ssh sftp getcwd
@@ -440,8 +441,9 @@ port defaults to 22. SFTP actions:
 |===
 
 `_ssh execute` prints the remote output line by line, the last line is `< Command finished with [exit code]`.
-The whole remote command is bounded by the SSH timeout (30 seconds by default): on timeout the remote command is
-interrupted, the output produced so far is still printed, and an `SSH command timed out` error is reported.
+Remote commands are **not** limited by default; use `_ssh set timeout = <seconds>` to set a limit
+(0 restores the unlimited default). On timeout the remote command is interrupted, the output produced so far
+is still printed, and an `SSH command timed out` error is reported.
 Using `_ssh` or an SFTP action without a connection reports `SSH not connected.` / `SFTP not connected.`.
 
 == 8. Variables
