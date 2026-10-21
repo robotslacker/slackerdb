@@ -1,0 +1,93 @@
+<?xml version="1.0"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.robotslacker</groupId>
+        <artifactId>slackerdb</artifactId>
+        <version>0.2.2</version>
+    </parent>
+
+    <artifactId>slackerdb-dbdesk</artifactId>
+    <packaging>jar</packaging>
+    <name>slackerdb-dbdesk</name>
+    <description>SlackerDB 控制台（DbDesk）：Vaadin 本机 Web UI，T1 独立进程</description>
+
+    <!--
+        与仓库基线的唯一分叉点：Spring Boot 4。
+        Vaadin 25 要求 Java 21（仓库 0.2.2 已满足）+ Spring Boot 4.x + Servlet 6.1；
+        仓库其余模块仍是 Spring Boot 3.5.14。这里用独立属性名 springboot4.version 导入 4.x BOM，
+        让分叉只发生在本模块内（独立进程、独立产物，不与服务端共享 Spring 上下文）。
+    -->
+    <properties>
+        <vaadin.version>25.3.2</vaadin.version>
+        <springboot4.version>4.1.1</springboot4.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- 子模块自己的 dependencyManagement 优先于父 pom 继承来的条目 -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${springboot4.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.vaadin</groupId>
+                <artifactId>vaadin-bom</artifactId>
+                <version>${vaadin.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.vaadin</groupId>
+            <artifactId>vaadin-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!-- Vaadin 25：vaadin-dev 不再是传递依赖；开发期显式引入（optional，不进生产包） -->
+        <dependency>
+            <groupId>com.vaadin</groupId>
+            <artifactId>vaadin-dev</artifactId>
+            <optional>true</optional>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>com.vaadin</groupId>
+                <artifactId>vaadin-maven-plugin</artifactId>
+                <version>${vaadin.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>prepare-frontend</goal>
+                            <goal>build-frontend</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <version>${springboot4.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

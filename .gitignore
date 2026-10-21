@@ -8,4 +8,24 @@ logs
 localtest/
 */*.iml
 dbcli/gen/
+docs
 
+# ============================================================
+# dbdesk（Vaadin 控制台）
+# ============================================================
+
+# Vaadin 生成物：Flow 每次构建会往这里写数百个文件（组件 TS、路由、index.html 等）。
+# 只忽略 generated/ —— 我们自己手写的包装件（CodeMirror/ECharts 的 JS）仍放在
+# dbdesk/src/main/frontend/ 下，正常纳入版本管理。
+**/frontend/generated/
+
+# 前端依赖与工具缓存（目前构建走预编译 bundle 尚未生成，等引入自定义 JS 后会出现）
+**/node_modules/
+**/.vite/
+**/.vaadin/
+**/tsconfig.tsbuildinfo
+
+# 构建用的隔离本地 Maven 仓库与临时 user.home
+# （沙箱内无法写 C:\work\repository 时用来缓存依赖，属构建产物，不进版本库）
+.m2dbdesk/
+.home/

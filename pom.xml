@@ -317,4 +317,19 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            dbdesk（SlackerDB 控制台）用 profile 门控，而不是直接放进 <modules>：
+            它是 Vaadin 应用，构建期需要 Node/npm/Vite，首次还要下载前端依赖（数百 MB）。
+            若放进默认 reactor，任何人跑 `mvn package` 都会被它拖住，其它模块的构建体验一起变差。
+            构建控制台：mvn -Pdbdesk -pl dbdesk -am package
+        -->
+        <profile>
+            <id>dbdesk</id>
+            <modules>
+                <module>dbdesk</module>
+            </modules>
+        </profile>
+    </profiles>
 </project>
