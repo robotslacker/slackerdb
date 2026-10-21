@@ -233,8 +233,31 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 
 ---
 
-## 4. 工作区状态与提交边界
+## 3.6 M1 第一块：access.http + 实例面板 + ArchUnit（2026-10-22 完成）
 
+**落地**
+
+| 层 | 内容 |
+|---|---|
+| `access/http` | `ManagementClient`（`/capabilities`、`/health`、`/status.sessions`、`POST /sessions/{id}/kill`）、`Capabilities`/`Health`/`SessionInfo` record、`ManagementException`（带 httpStatus/retCode/retMsg，`transportFailure()` 区分"连不上"与"服务端说没有"）。5 s 超时，JDK `HttpClient`，无新增运行时依赖 |
+| `ui/InstancesView`（`/m1-ops`） | 能力摘要、健康红/绿、**菜单显隐由 `plugins[].contributes.etl` 驱动**、会话表、终止按钮（`ConfirmDialog` 二次确认，控制台自己的会话会提示） |
+| `ArchitectureTest` | 4 条规则：`access` 不 import Vaadin/Spring/Javalin；`ui` 不出现 `HttpClient`/`DriverManager`；`@JsModule`/`@CssImport` 只能在 `jsbridge`；`launcher` 不碰 Vaadin 组件 |
+
+**验证**：`ManagementClientTest` **5/5**（含"杀不存在的会话 → 404"与"连不上 → transportFailure"两条负路径）、
+`InstancesViewTest` **1/1**（测试自己开一条 `ApplicationName=dbdesk-ui-test` 的 JDBC 连接，断言它出现在会话表里 ——
+证明表格不是假数据）、`ArchitectureTest` **4/4**。截图 `dbdesk/target/m1-instances.png`。
+
+**新增的坑**
+
+1. **Node 不在 PATH 时 Vaadin 会去 nodejs.org 下自己的 Node**：实测卡在
+   `Downloading https://nodejs.org/dist/v24.21.0/…`。构建前必须
+   `$env:PATH = "C:\Program Files\nodejs;" + $env:PATH`（日志里出现 `Using globally installed Node.js version 24.22.1` 才对）。
+2. **`ConfirmDialog` 会引入新的前端 import**（`@vaadin/confirm-dialog`），触发一次真 Vite 构建（约 28 s）——
+   加一个 Vaadin 组件不等于"零成本"，前端产物会变。
+
+---
+
+## 4. 工作区状态与提交边界
 现状（2026-10-21 复验后）：
 
 ```

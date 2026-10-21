@@ -19,7 +19,7 @@
 | 控制台工作量 | **293 人日 ≈ 14.0 人月**（区间 10–15）；**M1 = 5.3 – 6.8 人月** |
 | 服务端配合 | 桶 B（17 人日）**已完成 ≈12**，剩余 ≈4（契约夹具 2 + `dbcli` 对齐 2）；桶 A（37 人日）留 M2 |
 | **M1 的服务端前置** | **0** —— 能力声明、会话辨识与终止、调度三态与丢失列表、代理状态均已上线并有回归 |
-| 当前进度 | **M0 四项全部完成**（V1 构建+浏览器断言 / V2 100 万行 Grid / V3 CodeMirror+ECharts / V4 启动器），4 个测试类 **9/9 绿**；**下一步进入 M1** |
+| 当前进度 | **M0 四项全部完成**（V1–V4，9/9 用例绿）；**M1 第一块已落地**：`access.http`（能力/健康/会话/终止）+ `/m1-ops` 实例面板 + ArchUnit 边界（10/10 新用例绿）。下一步：执行层（多语句/取消/超时）与 SQL 工作台壳 |
 
 ---
 
@@ -261,11 +261,11 @@
 
 > M0 四项全绿（数字见 §7），**服务端前置仍为 0**。M1 的目标是"能日常用的 SQL 工作台"，顺序按依赖走：
 
-1. **`access` 层长成真正的执行层（P0，第一优先）**
-   - 现在只有 `JdbcPageSource`（分页取数）+ `QueryPage`；M1 要补齐：能力探测（`/capabilities` 一次调用）、
-     会话列表/终止、连接配置、取消与超时、多语句（复用 `dbcli` 的 `StatementSplitter` 规则，同源测试）；
-   - 用 **ArchUnit** 把边界钉住：`access` 不得 import `com.vaadin.*`/`io.javalin.*`；视图不得直接用
-     `HttpClient`/`DriverManager`；除 `jsbridge` 外视图不得出现 `@JsModule`/`@CssImport`。
+1. **`access` 层长成真正的执行层（P0，进行中）**
+   - ✅ 已完成：`access.http`（`/capabilities`、`/health`、`/status.sessions`、`kill`）+ `Capabilities`/`Health`/`SessionInfo`
+     + `ui/InstancesView`（菜单显隐由 `plugins[].contributes.etl` 驱动）+ **ArchUnit 4 条边界规则**；
+   - 待做：连接配置（多实例）、取消与超时、多语句（复用 `dbcli` 的 `StatementSplitter` 规则，同源测试）、
+     `SET application_name='slackerdb-console/<ver>'` 打标（做完才能在会话面板里认出自己）。
 2. **前端构建固化（0.5 人日）**
    - `src/main/bundles/prod.bundle` 是构建缓存，跨构建会累积旧 chunk（实测攒出 4 份相同 chunk，jar 34.5→40 MB）；
      已 gitignore，**发布前删缓存强制冷构建**（35 s）。CI 要么每次冷构建，要么把该目录纳入缓存键。
