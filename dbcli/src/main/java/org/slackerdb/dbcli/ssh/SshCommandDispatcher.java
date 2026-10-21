@@ -214,11 +214,17 @@ public final class SshCommandDispatcher {
             outcomes.add(new CommandOutcome.Error("SSH Exception :" + errorRepr(executeError)));
             return;
         }
-        // stderr 已并进 stdout，**逐行**作为结果输出
+        // stdout/stderr 已合并，**逐行**作为结果输出（先输出已读到的部分，超时也不丢）
         for (String line : result.combinedOutput().split("\n", -1)) {
             if (!line.isEmpty()) {
                 outcomes.add(new CommandOutcome.Status(stripTrailingCr(line)));
             }
+        }
+        if (result.timedOut()) {
+            // 超时不是"命令跑完了"：不发 exit status 行，改为一条可读错误（计入错误数、_WHENEVER 生效）
+            outcomes.add(new CommandOutcome.Error("SSH command timed out; it was interrupted and may have "
+                    + "produced only partial output."));
+            return;
         }
         outcomes.add(new CommandOutcome.Status("< Command finished with [" + result.exitStatus() + "]"));
     }

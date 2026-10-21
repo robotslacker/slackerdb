@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -44,6 +45,17 @@ class SshCommandDispatcherTest {
             this.commandOutput = output;
             this.commandError = error;
             this.exitStatus = status;
+            this.timedOut = false;
+        }
+
+        private boolean timedOut;
+
+        /** 模拟"命令超时被中断"：已读到部分输出，没有退出码。 */
+        void setCommandTimeout(String partialOutput, String message) {
+            this.commandOutput = partialOutput;
+            this.commandError = message;
+            this.exitStatus = SshCommandResult.TIMEOUT_EXIT_STATUS;
+            this.timedOut = true;
         }
 
         void failConnection(String message) {
@@ -72,7 +84,7 @@ class SshCommandDispatcherTest {
         @Override
         public SshCommandResult execute(String command) throws Exception {
             calls.add("execute " + command);
-            return new SshCommandResult(command, commandOutput, commandError, exitStatus);
+            return new SshCommandResult(command, commandOutput, commandError, exitStatus, timedOut);
         }
 
         @Override
@@ -257,6 +269,21 @@ class SshCommandDispatcherTest {
 
         List<CommandOutcome> outcomes = dispatcher.execute(ir("action", "execute", "command", "ls"));
         assertTexts(List.of("line1", "line2", "warn", "< Command finished with [3]"), outcomes);
+    }
+
+    @Test
+    @DisplayName("execute 超时：已读到的部分输出照常打印，最后是一条可读错误（不是 exit status）")
+    void executeTimeoutIsAnErrorWithPartialOutput() {
+        FakeSsh fake = new FakeSsh();
+        fake.setCommandTimeout("partial line\n", "SSH command timed out after 30 seconds.");
+        SshCommandDispatcher dispatcher = connected(fake);
+
+        List<CommandOutcome> outcomes = dispatcher.execute(ir("action", "execute", "command", "tail -f x"));
+        assertTexts(List.of("partial line", "SSH command timed out after 30 seconds."), outcomes);
+        assertTrue(firstError(outcomes) != null && firstError(outcomes).contains("timed out"),
+                "超时必须计入错误（_WHENEVER / 错误计数才会生效）: " + outcomes);
+        assertFalse(statusTexts(outcomes).stream().anyMatch(text -> text.startsWith("< Command finished")),
+                "超时的命令没有退出码，不能报'已结束'");
     }
 
     @Test

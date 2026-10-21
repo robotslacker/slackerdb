@@ -229,6 +229,10 @@ _session RELEASE name1       # drop the name (the connection closes when no name
 _session SHOW                # result set: name / url / current
 ----
 
+`SAVEURL` cannot use the **current** session name: that would replace the live connection with a URL-only
+bookmark and every later statement would report `Not connected.` Use another name. Reconnecting
+(`_connect` / `RESTORE`) keeps the current `_set autocommit` value.
+
 === 7.3 `_assert`
 
 [source,sql]
@@ -391,8 +395,14 @@ _job jobmanager off                             # stop accepting new jobs
 * A `timeout=` on `_job wait` only means "this wait did not get there" (the job keeps running and stays
   `RUNNING`); use `abort` / `shutdown` to actually stop it.
 * Every job writes one output file `<job name>.out` (stdout + stderr), readable once `_job wait` returns.
+* The job name is also the output file name: it cannot contain a path separator or `..`
+  (`_job create ../x` is rejected).
+* `_job abort` / `_job shutdown` **request** a stop: a job that responds goes to `ABORTED` / `SHUTDOWN`
+  immediately; a job that does not respond yet stays `RUNNING` (as `_job show` reports) and lands on the
+  requested state once it actually ends.
 * A `FAILED` / `TIMEOUT` job counts as an error; a failure that no `_job wait` ever checked is reported at the
-  end of the run.
+  end of the run (the process exit code still follows §9.3: errors inside a script do not change it — write
+  `_whenever error exit 1` if you want a gate).
 * Synchronization barrier: one script releases `_job timer X`, another waits with `_job wait TIMER:X`; this
   works in both modes.
 
@@ -434,6 +444,8 @@ port defaults to 22. SFTP actions:
 |===
 
 `_ssh execute` prints the remote output line by line, the last line is `< Command finished with [exit code]`.
+The whole remote command is bounded by the SSH timeout (30 seconds by default): on timeout the remote command is
+interrupted, the output produced so far is still printed, and an `SSH command timed out` error is reported.
 Using `_ssh` or an SFTP action without a connection reports `SSH not connected.` / `SFTP not connected.`.
 
 == 8. Variables

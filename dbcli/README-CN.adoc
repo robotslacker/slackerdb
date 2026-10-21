@@ -211,6 +211,9 @@ _session RELEASE name1       # 删掉这个名字（没有名字再引用该连�
 _session SHOW                # 结果集：name / url / current
 ----
 
+`SAVEURL` 不能用在**当前**会话名上：那会把当前连接换成"只有 URL"的书签，后续 SQL 全部 `Not connected.`；
+要记 URL 请换一个名字。连接中途重连（`_connect` / `RESTORE`）会继承 `_set autocommit` 的当前取值。
+
 === 7.3 `_assert`
 
 [source,sql]
@@ -363,7 +366,11 @@ _job jobmanager off                             # 停止接受新作业
 * `mode=thread`（默认）跑在同一 JVM 的线程里；`mode=process` 是独立的 dbcli 进程（可以硬超时、杀进程树）。
 * `timeout=` 到点只表示"这次没等到"（作业继续跑、仍是 `RUNNING`），要收掉它得显式 `abort` / `shutdown`。
 * 每个作业写一个输出文件 `<作业名>.out`（stdout + stderr），`_job wait` 返回时可以读。
-* 作业 `FAILED` / `TIMEOUT` 算一次错误；没有被 `_job wait` 检查过的失败，脚本收尾时也会报出来。
+* 作业名同时是输出文件名：不能包含路径分隔符或 `..`（`_job create ../x` 会被拒绝）。
+* `_job abort` / `_job shutdown` 是**请求**停止：作业正常响应时立即进入 `ABORTED` / `SHUTDOWN`；
+  作业暂时没有响应时状态保持 `RUNNING`（`_job show` 如实显示），并在它真正结束后落到对应终态。
+* 作业 `FAILED` / `TIMEOUT` 算一次错误；没有被 `_job wait` 检查过的失败，脚本收尾时也会报出来
+  （退出码仍按 §9.3：脚本内部错误不改退出码，要门禁就写 `_whenever error exit 1`）。
 * 同步屏障：一个脚本 `_job timer X` 放行，另一个脚本 `_job wait TIMER:X` 等待；两种模式都可用。
 
 === 7.11 `_ssh` 与 SFTP
@@ -404,6 +411,8 @@ _ssh disconnect
 |===
 
 `_ssh execute` 把远端输出逐行打印，最后一行是 `< Command finished with [退出码]`。
+整条远端命令受 SSH 超时限制（默认 30 秒）：超时会中断远端命令，已产生的输出照常打印，
+并报一条 `SSH command timed out` 错误。
 没连接就用 `_ssh` 或 SFTP 动作会报 `SSH not connected.` / `SFTP not connected.`。
 
 == 8. 变量
