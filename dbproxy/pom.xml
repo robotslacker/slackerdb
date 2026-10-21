@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.robotslacker</groupId>
         <artifactId>slackerdb</artifactId>
-        <version>0.2.1</version>
+        <version>0.2.2</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -35,20 +35,21 @@
             <artifactId>javalin-bundle</artifactId>
             <version>7.2.2</version>
         </dependency>
+        <!--
+          Brotli native：版本由父 POM 统一为 1.23.0，必须与 Javalin bundle 传递的
+          brotli4j core 1.23.0 同版；原先的 1.17.0 native 与 1.23.0 core 不匹配。
+        -->
         <dependency>
             <groupId>com.aayushatharva.brotli4j</groupId>
             <artifactId>native-linux-x86_64</artifactId>
-            <version>1.17.0</version>
         </dependency>
         <dependency>
             <groupId>com.aayushatharva.brotli4j</groupId>
             <artifactId>native-windows-x86_64</artifactId>
-            <version>1.17.0</version>
         </dependency>
         <dependency>
             <groupId>com.aayushatharva.brotli4j</groupId>
             <artifactId>native-linux-aarch64</artifactId>
-            <version>1.17.0</version>
         </dependency>
         <!-- oshi-core for system information -->
         <dependency>

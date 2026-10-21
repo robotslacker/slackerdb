@@ -9,7 +9,7 @@
     <parent>
         <groupId>org.robotslacker</groupId>
         <artifactId>slackerdb</artifactId>
-        <version>0.2.1</version>
+        <version>0.2.2</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -17,7 +17,7 @@
         <plugins>
             <!--
                 文档 PDF 由 asciidoctor（JRuby）生成。JRuby 的 Encoding.default_external 取自 Maven
-                这个 JVM 的 file.encoding：在 zh-CN Windows 上用 JDK 8~17 构建时它是 GBK，于是
+                这个 JVM 的 file.encoding：在 zh-CN Windows 上用 JDK 17 及更早版本构建时它是 GBK，于是
                 jruby-stdlib 里自带的 jar-dependencies 读 **UTF-8 的** conf/settings.xml 会报
 
                     error reading or parsing <M2_HOME>/conf/settings.xml
@@ -29,7 +29,7 @@
 
                     MAVEN_OPTS=-Dfile.encoding=UTF-8 mvn clean package
 
-                或者直接用 JDK 18+（默认字符集已是 UTF-8）。详见 README 的“从源码构建”。
+                或者直接用当前最低要求的 JDK 21（默认字符集已是 UTF-8）。详见 README 的“从源码构建”。
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

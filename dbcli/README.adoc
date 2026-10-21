@@ -17,7 +17,7 @@ scripts automatically and verify their results.
 
 == 2. Requirements
 
-* JDK 17 or newer.
+* JDK 21 or newer.
 * A reachable SlackerDB instance (local or remote).
 * The launcher from the distribution: `bin/dbcli.bat` (Windows) or `bin/dbcli.sh` (Linux/macOS).
 * JDK lookup order: `SLACKERDB_JAVA_HOME` -> `JAVA_HOME` -> `PATH`.
@@ -70,7 +70,7 @@ end;
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.1
+[CLIENT] VERSION: 0.2.2
 [CLIENT] Build Time: 2026-10-17 01:17:02 +08:00
 
 $ dbcli

@@ -12,7 +12,7 @@
 
 == 2. 运行环境
 
-* JDK 17 或更高。
+* JDK 21 或更高。
 * 一个可连的 SlackerDB 实例（同机或远程）。
 * 发行包里的启动脚本：`bin/dbcli.bat`（Windows）或 `bin/dbcli.sh`（Linux/macOS）。
 * JDK 查找顺序：`SLACKERDB_JAVA_HOME` -> `JAVA_HOME` -> `PATH`。
@@ -63,7 +63,7 @@ end;
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.1
+[CLIENT] VERSION: 0.2.2
 [CLIENT] Build Time: 2026-10-17 01:17:02 +08:00
 
 $ dbcli

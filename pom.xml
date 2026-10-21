@@ -3,15 +3,22 @@
     <modelVersion>4.0.0</modelVersion>
 
     <properties>
-        <maven.compiler.release>17</maven.compiler.release>
+        <!-- 方案 B：构建与产物都要求 JDK 21（HOP 2.19 的硬前提） -->
+        <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <postgres.version>42.7.2</postgres.version>
         <spring-boot.version>3.5.14</spring-boot.version>
+
+        <!-- JDK21 关键运行时组件：版本在这里统一仲裁，模块里不再各写各的 -->
+        <jna.version>5.17.0</jna.version>
+        <waffle.version>3.5.1</waffle.version>
+        <jetty.version>12.1.8</jetty.version>
+        <brotli4j.version>1.23.0</brotli4j.version>
     </properties>
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb</artifactId>
-    <version>0.2.1</version>
+    <version>0.2.2</version>
     <packaging>pom</packaging>
 
     <modules>
@@ -32,9 +39,36 @@
             <dependency>
                 <groupId>org.slf4j</groupId>
                 <artifactId>slf4j-api</artifactId>
-                <version>2.0.16</version>
+                <version>2.0.17</version>
             </dependency>
-            <!-- Spring Boot BOM -->
+            <!--
+              BOM 导入是“先到先得”（Maven 3.9 行为，见 MNG-7906）：
+              要覆盖 Spring Boot 管理的组件，必须放在 spring-boot-dependencies 之前。
+              Netty 与 Boot 同为 4.1.132；Jetty 必须用 12.1.8 覆盖 Boot 的 12.0.34。
+            -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>4.1.132.Final</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty</groupId>
+                <artifactId>jetty-bom</artifactId>
+                <version>${jetty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty.ee10</groupId>
+                <artifactId>jetty-ee10-bom</artifactId>
+                <version>${jetty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Boot BOM（放在 Jetty/Netty 之后，避免覆盖上面的版本） -->
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
@@ -42,13 +76,55 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- Netty BOM must come AFTER Spring Boot BOM to take precedence (last wins) -->
+
+            <!--
+              JDK21 关键运行时组件：dbcli 的 JLine（JNA provider）、oshi 需要 JNA 5.x，
+              这里统一给消费方 5.17.0 / Waffle 3.5.1。
+              dbdriver 为保持 JDK17 兼容，自己在模块内钉 JNA 4.5.1 / Waffle 1.9.1；
+              它的 SSPIClient 用反射同时兼容 JNA4/JNA5。
+            -->
             <dependency>
-                <groupId>io.netty</groupId>
-                <artifactId>netty-bom</artifactId>
-                <version>4.1.132.Final</version>
-                <type>pom</type>
-                <scope>import</scope>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna</artifactId>
+                <version>${jna.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna-platform</artifactId>
+                <version>${jna.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.waffle</groupId>
+                <artifactId>waffle-jna</artifactId>
+                <version>${waffle.version}</version>
+            </dependency>
+
+            <!-- Jetty BOM 已在上方（Spring Boot BOM 之前）导入，确保 12.1.8 覆盖 Boot 的 12.0.34 -->
+
+            <!--
+              Brotli4j：core 与 native 必须同版。
+              Javalin bundle 7.2.2 带 core 1.23.0；native 也统一到 1.23.0，
+              否则运行期 Brotli 压缩可能 UnsatisfiedLinkError。
+            -->
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>brotli4j</artifactId>
+                <version>${brotli4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>native-linux-x86_64</artifactId>
+                <version>${brotli4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>native-linux-aarch64</artifactId>
+                <version>${brotli4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>native-windows-x86_64</artifactId>
+                <version>${brotli4j.version}</version>
             </dependency>
 
             <!-- dbcli：命令行客户端专用依赖（版本在此统一仲裁） -->
@@ -62,7 +138,7 @@
             <dependency>
                 <groupId>org.jline</groupId>
                 <artifactId>jline</artifactId>
-                <version>3.25.1</version>
+                <version>3.26.3</version>
             </dependency>
             <!-- SSH/SFTP（_SSH 命令） -->
             <dependency>
@@ -114,7 +190,7 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.16</version>
+            <version>2.0.17</version>
         </dependency>
 
         <!-- 以下为测试组件 -->
@@ -181,7 +257,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.2.5</version>
+                    <version>3.5.5</version>
                 </plugin>
                 <!-- ========== Other Plugins ========== -->
                 <plugin>
@@ -212,5 +288,33 @@
                 </plugin>
             </plugins>
         </pluginManagement>
+        <plugins>
+            <!--
+              JDK/Maven 硬门槛：避免在 17 或旧 Maven 上误构建。
+              release=21 后，用 17 构建会得到难读的 javac 报错；这里提前给出明确信息。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>enforce-jdk21-maven39</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[21,)</version>
+                                </requireJavaVersion>
+                                <requireMavenVersion>
+                                    <version>[3.9,)</version>
+                                </requireMavenVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
     </build>
 </project>

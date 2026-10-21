@@ -36,7 +36,7 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
 ==== Build from source:
 
 ....
-    # make sure you have JDK17 and maven 3.6+ ready.
+    # make sure you have JDK21 and maven 3.9+ ready.
     # Download source code
     git clone ...
     # compile it
@@ -44,18 +44,18 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
     mvn clean compile package -Dmaven.test.skip=true
 
     # All compiled results will be placed in the dist directory:
-    #    slackerdb-dist_0.2.1.zip
+    #    slackerdb-dist_0.2.2.zip
     #        distribution package - standalone jar packages, plugin jar,
     #        default configuration files and start/stop scripts.
-    #    slackerdb-src_0.2.1.zip
+    #    slackerdb-src_0.2.2.zip
     #        source package - the complete multi-module Maven project, the same
     #        content a shallow clone would give you (no git history, no build
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
 ....
 
-TIP: On a zh-CN Windows box building with **JDK 8~17**, add
-`MAVEN_OPTS=-Dfile.encoding=UTF-8` (JDK 18+ already defaults to UTF-8, nothing to do).
+TIP: On a zh-CN Windows box building with **JDK 17 or earlier**, add
+`MAVEN_OPTS=-Dfile.encoding=UTF-8` (JDK 21 already defaults to UTF-8, nothing to do).
 Without it the documentation PDF step prints one extra line,
 `error reading or parsing <M2_HOME>/conf/settings.xml`: it comes from the `jar-dependencies`
 gem inside JRuby reading the (UTF-8) Maven settings with the platform GBK charset.
@@ -64,37 +64,37 @@ It is **harmless** (the PDF is produced as usual), but it reads like a build err
 ==== Start db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar start
+    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start
 ....
 
 ==== Stop db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar stop
+    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar stop
 ....
 
 ==== Check db status
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar status
+    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar status
 ....
 
 ==== Start db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar start
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar start
 ....
 
 ==== Stop db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar stop
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar stop
 ....
 
 ==== Check proxy status
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar status
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar status
 ....
 
 ==== Server configuration file template
@@ -448,6 +448,8 @@ You can use the standard PostgreSQL JDBC driver (`org.postgresql.Driver`) with t
 *SlackerDB JDBC Driver*
 For better integration and additional features, use the native SlackerDB JDBC driver (`org.slackerdb.jdbc.Driver`). The connection URL format is `jdbc:slackerdb://host:port/database`. This driver is included in the distribution and is recommended for new applications.
 
+The native `slackerdb-dbdriver` artifact stays on **Java 17 bytecode**, so JDK 17 applications can load it directly; the server, proxy and dbcli artifacts require Java 21.
+
 *Connection Examples*
 
 ....
@@ -504,7 +506,7 @@ socket=/tmp/.s.slackerdb.4309
 Alternatively, use the `--socket` command-line parameter:
 
 ....
-java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar start --socket /tmp/.s.slackerdb.4309
+java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start --socket /tmp/.s.slackerdb.4309
 ....
 
 When `socket` is configured, the server listens on both the TCP port and the UDS socket simultaneously. Clients can connect via either method.
@@ -626,7 +628,7 @@ Returns comprehensive server status information, including server details, datab
 {
   "server": {
     "status": "RUNNING",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "build": "2025-12-04 10:00:00.000 UTC",
     "pid": 12345,
     "now": "2025-12-04 15:20:00",
@@ -1593,7 +1595,7 @@ port that a client configuration cannot address.
 
 [source,shell]
 ----
-java -jar slackerdb-dbserver-0.2.1-standalone.jar --conf conf/dbserver.conf \
+java -jar slackerdb-dbserver-0.2.2-standalone.jar --conf conf/dbserver.conf \
   --port 15432 --portx 18080 start
 ----
 
@@ -2580,7 +2582,7 @@ To use this feature, you need to:
 
 === dbcli (command line client)
 
-The distribution also ships a command line client, `dbcli` (Java 17+): connect interactively to write SQL, or
+The distribution also ships a command line client, `dbcli` (Java 21+): connect interactively to write SQL, or
 run scripts in CI/batch and verify their output. It is `jlib/slackerdb-dbcli-<version>-standalone.jar` and is
 started with `bin/dbcli.bat` / `bin/dbcli.sh`.
 
@@ -2758,7 +2760,7 @@ The plugin project needs to depend on the `slackerdb‑plugin` module. Add the f
 <dependency>
     <groupId>org.slackerdb</groupId>
     <artifactId>slackerdb-plugin</artifactId>
-    <version>0.2.1</version>
+    <version>0.2.2</version>
     <scope>provided</scope>
 </dependency>
 ----
@@ -2958,7 +2960,7 @@ cd plugin-example
 mvn clean package
 ----
 +
-The resulting JAR file (`plugin‑example‑0.2.1.jar`) will be placed in the `target` directory.
+The resulting JAR file (`plugin‑example‑0.2.2.jar`) will be placed in the `target` directory.
 
 2. *Deploy to a SlackerDB server*:
    - Copy the JAR file to the server's plugin directory (configured via `plugins_dir` parameter).
@@ -2993,7 +2995,7 @@ The `src/main/resources/plugin.properties` file contains the plugin metadata:
 ----
 plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.2.1
+plugin.version=0.2.2
 plugin.requires=*
 ----
 
@@ -3096,7 +3098,8 @@ It is an **optional plugin**: whether it is loaded is decided by the server's `p
 
 ===== Quick Start
 
-. *Prepare HOP*: the plugin does not bundle HOP. Prepare a HOP distribution and note the path of `hop-run.bat`/`hop-run.sh`.
+. *Prepare HOP*: the plugin does not bundle HOP. Prepare a HOP 2.19+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
+  HOP 2.19 requires JDK 21; Adoptium is not supported by Apache Hop, so point `plugin-scheduler.hop.javaHome` at a Microsoft OpenJDK 21 or Oracle JDK 21.
 . *Deploy the plugin*: put the plugin JAR into the plugin directory and enable it in the server configuration file:
 +
 [source,properties]
@@ -3105,7 +3108,7 @@ plugins_dir=plugins
 plugin-scheduler.home=data/scheduler
 plugin-scheduler.projectHome=data/scheduler/projects
 plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
-plugin-scheduler.hop.javaHome=D:/jdk17
+plugin-scheduler.hop.javaHome=D:/jdk21
 ----
 . *Prepare a template*: create a directory named after the template under `data/scheduler/projects/` (see the next section).
 . *Create and start an instance* (`<management port>` is the server's management port):
@@ -3270,8 +3273,10 @@ queried through the API; expired history rows and log files are cleaned up autom
 
 ===== Notes
 
-* HOP is **not** bundled with the plugin; provide a HOP distribution and configure `plugin-scheduler.hop.runScript`.
-  HOP runs as a separate process, so no JVM parameters of the database server need to be changed
+* HOP is **not** bundled with the plugin; provide a HOP 2.19+ distribution and configure `plugin-scheduler.hop.runScript`.
+  HOP runs as a separate process, so no JVM parameters of the database server need to be changed;
+  however, HOP 2.19 itself requires JDK 21, so `plugin-scheduler.hop.javaHome` must point at a supported JDK 21
+  (Microsoft OpenJDK or Oracle JDK; Adoptium is listed as unsupported by Apache Hop).
 * The HOP project must satisfy the following (the plugin self-checks this when an instance is created and warns):
   **if the template's `project-config.json` declares `"parentProjectName": "default"`, a `default/` project must exist
   under the template root and its own `parentProjectName` must be empty** (a parent project is optional — in that case

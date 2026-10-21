@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.robotslacker</groupId>
         <artifactId>slackerdb</artifactId>
-        <version>0.2.1</version>
+        <version>0.2.2</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -76,10 +76,13 @@
             <artifactId>javalin-bundle</artifactId>
             <version>7.2.2</version>
         </dependency>
+        <!--
+          Jetty 版本由父 POM 的 jetty-bom 统一为 12.1.8（与 Javalin 7.2.2 一致）。
+          这里只声明代码直接使用的 API，不写版本，避免 12.0/12.1 混用。
+        -->
         <dependency>
             <groupId>org.eclipse.jetty.websocket</groupId>
             <artifactId>jetty-websocket-jetty-api</artifactId>
-            <version>12.0.34</version>
         </dependency>
         <dependency>
             <groupId>org.java-websocket</groupId>
@@ -199,7 +202,7 @@
                 COPY BINARY 入库性能基准的入口（手工执行，不属于 mvn test 套件）。
 
                 基准类刻意不叫 *Test.java：性能数字必须能前后对比，写成用例既会让 mvn test
-                每次都跑百万行，又会把机器噪声变成断言。用法（须用 JDK 17）：
+                每次都跑百万行，又会把机器噪声变成断言。用法（须用 JDK 21）：
 
                   mvn -o -q -pl dbserver test-compile
                   mvn -o -pl dbserver exec:java -Dexec.classpathScope=test \

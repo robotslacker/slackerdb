@@ -535,7 +535,7 @@ with network access and multiprocess support.</p>
 <h4 id="_build_from_source">Build from source:</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    # make sure you have JDK17 and maven 3.6+ ready.
+<pre>    # make sure you have JDK21 and maven 3.9+ ready.
     # Download source code
     git clone ...
     # compile it
@@ -553,7 +553,7 @@ with network access and multiprocess support.</p>
 <h4 id="_start_db_server">Start db server</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar start</pre>
+<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start</pre>
 </div>
 </div>
 </div>
@@ -561,7 +561,7 @@ with network access and multiprocess support.</p>
 <h4 id="_stop_db_server">Stop db server</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar stop</pre>
+<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar stop</pre>
 </div>
 </div>
 </div>
@@ -569,7 +569,7 @@ with network access and multiprocess support.</p>
 <h4 id="_check_db_status">Check db status</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar status</pre>
+<pre>    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar status</pre>
 </div>
 </div>
 </div>
@@ -577,7 +577,7 @@ with network access and multiprocess support.</p>
 <h4 id="_start_db_proxy">Start db proxy</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar start</pre>
+<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar start</pre>
 </div>
 </div>
 </div>
@@ -585,7 +585,7 @@ with network access and multiprocess support.</p>
 <h4 id="_stop_db_proxy">Stop db proxy</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar stop</pre>
+<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar stop</pre>
 </div>
 </div>
 </div>
@@ -593,7 +593,7 @@ with network access and multiprocess support.</p>
 <h4 id="_check_proxy_status">Check proxy status</h4>
 <div class="literalblock">
 <div class="content">
-<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.1-standalone.jar status</pre>
+<pre>    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar status</pre>
 </div>
 </div>
 </div>
@@ -950,7 +950,7 @@ socket=/tmp/.s.slackerdb.4309</pre>
 </div>
 <div class="literalblock">
 <div class="content">
-<pre>java -jar dbserver/target/slackerdb-dbserver-0.2.1-standalone.jar start --socket /tmp/.s.slackerdb.4309</pre>
+<pre>java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start --socket /tmp/.s.slackerdb.4309</pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1123,7 +1123,7 @@ conn.setAutoCommit(false);</pre>
 <pre class="highlight"><code class="language-json" data-lang="json">{
   "server": {
     "status": "RUNNING",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "build": "2025-12-04 10:00:00.000 UTC",
     "pid": 12345,
     "now": "2025-12-04 15:20:00",
@@ -4262,7 +4262,7 @@ IMPORT FOREIGN SCHEMA &quot;main&quot; FROM SERVER sdb INTO public OPTIONS (impo
 <pre class="highlight"><code class="language-xml" data-lang="xml">&lt;dependency&gt;
     &lt;groupId&gt;org.slackerdb&lt;/groupId&gt;
     &lt;artifactId&gt;slackerdb-plugin&lt;/artifactId&gt;
-    &lt;version&gt;0.2.1&lt;/version&gt;
+    &lt;version&gt;0.2.2&lt;/version&gt;
     &lt;scope&gt;provided&lt;/scope&gt;
 &lt;/dependency&gt;</code></pre>
 </div>
@@ -4518,7 +4518,7 @@ mvn clean package</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The resulting JAR file (<code>plugin‑example‑0.2.1.jar</code>) will be placed in the <code>target</code> directory.</p>
+<p>The resulting JAR file (<code>plugin‑example‑0.2.2.jar</code>) will be placed in the <code>target</code> directory.</p>
 </div>
 </li>
 <li>
@@ -4586,7 +4586,7 @@ mvn compile exec:java -Dexec.mainClass="org.slackerdb.pluginExample.SimplePlugin
 <div class="content">
 <pre class="highlight"><code class="language-properties" data-lang="properties">plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.2.1
+plugin.version=0.2.2
 plugin.requires=*</code></pre>
 </div>
 </div>

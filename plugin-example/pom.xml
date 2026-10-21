@@ -4,14 +4,14 @@
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-plugin-example</artifactId>
-    <version>0.2.1</version>
+    <version>0.2.2</version>
     <packaging>jar</packaging>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- 这个模块没有 <parent>（独立示例工程），所以编译级别要自己写；
              不写就会退回 javac 默认的 1.8 并报 "-source 8 is obsolete"。 -->
-        <maven.compiler.release>17</maven.compiler.release>
+        <maven.compiler.release>21</maven.compiler.release>
     </properties>
 
     <dependencies>
@@ -31,7 +31,7 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.16</version>
+            <version>2.0.17</version>
             <scope>provided</scope>
         </dependency>
 
@@ -50,19 +50,12 @@
             <version>7.2.2</version>
             <scope>provided</scope>
         </dependency>
-        <!-- Jetty modules required for Javalin (version aligned with javalin-bundle 7.2.2) -->
-        <dependency>
-            <groupId>org.eclipse.jetty</groupId>
-            <artifactId>jetty-security</artifactId>
-            <version>11.0.25</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.eclipse.jetty</groupId>
-            <artifactId>jetty-util</artifactId>
-            <version>11.0.25</version>
-            <scope>provided</scope>
-        </dependency>
+        <!--
+          Javalin 7.2.2 使用 Jetty 12.1.8（jakarta.servlet）。
+          本示例没有直接 import Jetty，因此不再显式声明 Jetty：
+          默认 provided 下不需要；standalone profile 里由 Javalin 的传递依赖带入。
+          原先钉的 Jetty 11.0.25 与 Javalin 7 不兼容，已移除。
+        -->
 
         <!-- PF4J plugin framework -->
         <dependency>
@@ -74,7 +67,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plugin</artifactId>
-            <version>0.2.1</version>
+            <version>0.2.2</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
@@ -187,7 +180,7 @@
                 <dependency>
                     <groupId>org.slf4j</groupId>
                     <artifactId>slf4j-api</artifactId>
-                    <version>2.0.16</version>
+                    <version>2.0.17</version>
                     <scope>compile</scope>
                 </dependency>
                 <dependency>
@@ -202,19 +195,7 @@
                     <version>7.2.2</version>
                     <scope>compile</scope>
                 </dependency>
-                <!-- Jetty modules required for Javalin (version aligned with javalin-bundle 7.2.2) -->
-                <dependency>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-security</artifactId>
-                    <version>11.0.25</version>
-                    <scope>compile</scope>
-                </dependency>
-                <dependency>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-util</artifactId>
-                    <version>11.0.25</version>
-                    <scope>compile</scope>
-                </dependency>
+                <!-- Jetty 12.1.8 由 javalin-bundle 传递，不再显式声明（原 11.0.25 已移除） -->
                 <dependency>
                     <groupId>org.pf4j</groupId>
                     <artifactId>pf4j</artifactId>
@@ -224,7 +205,7 @@
                 <dependency>
                     <groupId>org.robotslacker</groupId>
                     <artifactId>slackerdb-plugin</artifactId>
-                    <version>0.2.1</version>
+                    <version>0.2.2</version>
                     <scope>compile</scope>
                 </dependency>
             </dependencies>
