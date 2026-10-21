@@ -268,8 +268,8 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
 **验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、`ConnectionStoreTest` **8**、`SqlHistoryStoreTest` **5**、
-`SqlWorkbenchTest` **7**（执行、翻页、错误定位、历史回填、多标签、重命名/关闭、导出真下载）、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**；
-全量 **70/70**（15 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
+`SqlWorkbenchTest` **7**（执行、翻页、错误定位、历史回填、多标签、重命名/关闭、导出真下载）、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**、`MainLayoutTest` **2**（能力驱动的菜单/健康点、壳内导航）；
+全量 **72/72**（16 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
@@ -293,6 +293,11 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 **本地历史 + 标签管理**：执行成功的脚本追加到 `~/.dbdesk/sql-history.jsonl`（一行一条，
 连续重复不记，上限 200 条，超出整体重写一次；`-Ddbdesk.history.file=…` 可覆盖）。
 工作台「历史」按钮弹出最近 50 条，选中回填编辑器；标签支持重命名（对话框）与关闭（关完最后一个自动补一个）。
+
+**应用壳（M1 后半段）**：`MainLayout`（`AppLayout` + `SideNav`）挂住 `/sql`、`/m1-ops`、`/connections`。
+左侧菜单**由 `/capabilities` 驱动**：服务端没声明 `plugins[].contributes.etl` 就不渲染「ETL 调度」；
+顶栏状态点来自 `/health`（5 s 轮询，`setPollInterval` + `PollEvent`），旁边一行显示
+`apiVersion · accessMode · ETL:显示/隐藏 · 插件数`。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），

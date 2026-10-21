@@ -21,7 +21,7 @@ import java.util.List;
  * <p>存储见 {@link ConnectionStore}（{@code ~/.dbdesk/connections.json}，原子写）。
  * 这一页只做"增删改查"，不负责连库；SQL 工作台的连接下拉框读同一份文件。</p>
  */
-@Route("connections")
+@Route(value = "connections", layout = MainLayout.class)
 public class ConnectionsView extends VerticalLayout {
 
     private final ConnectionStore store = ConnectionStore.defaultStore();

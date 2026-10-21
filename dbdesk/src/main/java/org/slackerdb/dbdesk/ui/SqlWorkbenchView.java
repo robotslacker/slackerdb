@@ -26,7 +26,7 @@ import org.slackerdb.dbdesk.access.ConnectionStore;
  * 现象是"点了执行，状态永远停在『执行中…』"（本轮实测踩到）。{@code @Push} 写在
  * {@link AppShell} 上（必须写在 {@code AppShellConfigurator} 实现类上）。</p>
  */
-@Route("sql")
+@Route(value = "sql", layout = MainLayout.class)
 public class SqlWorkbenchView extends VerticalLayout {
 
     private static final String DEFAULT_JDBC_URL = "jdbc:postgresql://127.0.0.1:4409/m0";

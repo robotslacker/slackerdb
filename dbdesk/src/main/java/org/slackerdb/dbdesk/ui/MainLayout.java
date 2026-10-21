@@ -1,0 +1,160 @@
+package org.slackerdb.dbdesk.ui;
+
+import com.vaadin.flow.component.UI;
+import com.vaadin.flow.component.applayout.AppLayout;
+import com.vaadin.flow.component.html.H1;
+import com.vaadin.flow.component.html.Span;
+import com.vaadin.flow.component.icon.VaadinIcon;
+import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
+import com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment;
+import com.vaadin.flow.component.sidenav.SideNav;
+import com.vaadin.flow.component.sidenav.SideNavItem;
+import org.slackerdb.dbdesk.access.ConnectionProfile;
+import org.slackerdb.dbdesk.access.ConnectionStore;
+import org.slackerdb.dbdesk.access.http.Capabilities;
+import org.slackerdb.dbdesk.access.http.Health;
+import org.slackerdb.dbdesk.access.http.ManagementClient;
+
+import java.util.List;
+
+/**
+ * 应用壳：左侧导航 + 顶栏状态。
+ *
+ * <p><b>菜单由服务端能力驱动</b>（降级矩阵的落地）：启动/进入时读一次 {@code /capabilities}，
+ * 只渲染服务端声明为 true 的入口 —— 例如没有插件贡献 {@code etl} 就**不出现**「ETL 调度」，
+ * 而不是让用户点进去看到"该功能不可用"。</p>
+ *
+ * <p><b>健康轮询</b>：顶栏红绿点来自 {@code /health}（便宜端点）。用 Vaadin 的
+ * {@code setPollInterval} + {@code PollEvent} 做 5 s 轮询 —— 比自建线程简单，也不会在 detach 后泄漏。</p>
+ */
+public class MainLayout extends AppLayout {
+
+    private final SideNav nav = new SideNav();
+    private final Span healthBadge = new Span("—");
+    private final Span capabilityHint = new Span();
+    private final ConnectionStore store = ConnectionStore.defaultStore();
+
+    private ManagementClient client;
+    private boolean etlDeclared;
+
+    public MainLayout() {
+        setPrimarySection(Section.DRAWER);
+
+        H1 brand = new H1("DbDesk");
+        brand.getStyle().set("font-size", "var(--lumo-font-size-l)").set("margin", "0");
+        addToDrawer(brand, nav);
+
+        healthBadge.setId("health-badge");
+        capabilityHint.setId("capability-hint");
+        capabilityHint.getStyle().set("font-size", "var(--lumo-font-size-s)")
+                .set("color", "var(--lumo-secondary-text-color)");
+        HorizontalLayout status = new HorizontalLayout(healthBadge, capabilityHint);
+        status.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        addToNavbar(status);
+
+        nav.setId("main-nav");
+        buildNav();
+    }
+
+    /** 静态入口先建好；ETL 这类"可能不存在"的入口等能力回来再补。 */
+    private void buildNav() {
+        nav.removeAll();
+        nav.addItem(new SideNavItem("SQL 工作台", SqlWorkbenchView.class, VaadinIcon.CODE.create()));
+        nav.addItem(new SideNavItem("实例与能力", InstancesView.class, VaadinIcon.DASHBOARD.create()));
+        nav.addItem(new SideNavItem("连接配置", ConnectionsView.class, VaadinIcon.CONNECT.create()));
+        if (etlDeclared) {
+            SideNavItem etl = new SideNavItem("ETL 调度");
+            etl.setEnabled(false); // 页面属于 M2，这里只证明"服务端声明了就会出现在菜单里"
+            nav.addItem(etl);
+        }
+    }
+
+    @Override
+    protected void onAttach(com.vaadin.flow.component.AttachEvent attachEvent) {
+        super.onAttach(attachEvent);
+        refreshCapabilities();
+        UI ui = getUI().orElse(null);
+        if (ui != null) {
+            ui.setPollInterval(5_000);
+            ui.addPollListener(event -> refreshHealth());
+        }
+    }
+
+    @Override
+    protected void onDetach(com.vaadin.flow.component.DetachEvent detachEvent) {
+        UI ui = getUI().orElse(null);
+        if (ui != null) {
+            ui.setPollInterval(-1);
+        }
+        closeClient();
+        super.onDetach(detachEvent);
+    }
+
+    /** 读一次能力：决定 ETL 入口与顶栏提示。 */
+    private void refreshCapabilities() {
+        ConnectionProfile profile = firstProfile();
+        if (profile == null || profile.managementUrl().isBlank()) {
+            capabilityHint.setText("未配置管理口，能力/健康不可用");
+            healthBadge.setText("—");
+            return;
+        }
+        try {
+            Capabilities capabilities = client(profile).capabilities();
+            boolean changed = etlDeclared != capabilities.hasEtl();
+            etlDeclared = capabilities.hasEtl();
+            if (changed) {
+                buildNav();
+            }
+            capabilityHint.setText(String.format("apiVersion=%d · %s · ETL:%s · 插件:%s",
+                    capabilities.apiVersion(),
+                    capabilities.accessMode(),
+                    capabilities.hasEtl() ? "显示" : "隐藏",
+                    capabilities.plugins().isEmpty() ? "无" : capabilities.plugins().size() + " 个"));
+            refreshHealth();
+        } catch (Exception e) {
+            capabilityHint.setText("能力探测失败：" + e.getMessage());
+            healthBadge.setText("?");
+            healthBadge.getStyle().set("color", "var(--lumo-error-text-color)");
+        }
+    }
+
+    private void refreshHealth() {
+        ConnectionProfile profile = firstProfile();
+        if (profile == null || profile.managementUrl().isBlank()) {
+            return;
+        }
+        try {
+            Health health = client(profile).health();
+            healthBadge.setText(health.up() ? "● UP" : "● " + health.status());
+            healthBadge.getStyle().set("color", health.up()
+                    ? "var(--lumo-success-text-color)" : "var(--lumo-error-text-color)");
+        } catch (Exception e) {
+            healthBadge.setText("● 不可达");
+            healthBadge.getStyle().set("color", "var(--lumo-error-text-color)");
+        }
+    }
+
+    private ConnectionProfile firstProfile() {
+        List<ConnectionProfile> profiles = store.load();
+        return profiles.isEmpty() ? null : profiles.get(0);
+    }
+
+    private ManagementClient client(ConnectionProfile profile) {
+        if (client == null) {
+            client = new ManagementClient(profile.managementUrl(), java.time.Duration.ofSeconds(3));
+        }
+        return client;
+    }
+
+    private void closeClient() {
+        if (client != null) {
+            client.close();
+            client = null;
+        }
+    }
+
+    /** 测试用。 */
+    public boolean etlDeclared() {
+        return etlDeclared;
+    }
+}

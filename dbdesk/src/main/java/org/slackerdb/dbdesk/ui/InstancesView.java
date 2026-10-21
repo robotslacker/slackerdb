@@ -29,7 +29,7 @@ import java.util.List;
  * <p>视图层只做展示与编排：所有 HTTP 调用都在 {@code access.http.ManagementClient}，
  * 这里连 {@code HttpClient} 的 import 都不该出现（ArchUnit 会检查）。</p>
  */
-@Route("m1-ops")
+@Route(value = "m1-ops", layout = MainLayout.class)
 public class InstancesView extends VerticalLayout {
 
     private static final String DEFAULT_MANAGEMENT_URL = "http://127.0.0.1:8409";
