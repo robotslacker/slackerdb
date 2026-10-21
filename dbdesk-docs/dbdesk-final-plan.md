@@ -19,7 +19,7 @@
 | 控制台工作量 | **293 人日 ≈ 14.0 人月**（区间 10–15）；**M1 = 5.3 – 6.8 人月** |
 | 服务端配合 | 桶 B（17 人日）**已完成 ≈12**，剩余 ≈4（契约夹具 2 + `dbcli` 对齐 2）；桶 A（37 人日）留 M2 |
 | **M1 的服务端前置** | **0** —— 能力声明、会话辨识与终止、调度三态与丢失列表、代理状态均已上线并有回归 |
-| 当前进度 | **M0 四项全部完成**（V1–V4，9/9 用例绿）；**M1 第一块已落地**：`access.http`（能力/健康/会话/终止）+ `/m1-ops` 实例面板 + ArchUnit 边界（10/10 新用例绿）。下一步：执行层（多语句/取消/超时）与 SQL 工作台壳 |
+| 当前进度 | **M0 四项 ✅ + M1 两块 ✅**（实例面板 `/m1-ops`、执行层 + SQL 工作台 `/sql`），全量 **35/35** 用例绿。下一步：多标签/多连接、结果集分页、能力驱动的导航壳 |
 
 ---
 
@@ -257,18 +257,21 @@
 
 ---
 
-## 11. 下一步（M0 已完成，进入 M1）
+## 11. 下一步（M0 已完成；M1 进行中）
 
-> M0 四项全绿（数字见 §7），**服务端前置仍为 0**。M1 的目标是"能日常用的 SQL 工作台"，顺序按依赖走：
+> M0 四项全绿（数字见 §7），**服务端前置仍为 0**。M1 已交付两块：`/m1-ops`（能力/健康/会话）与 `/sql`（执行层 + 工作台）。
 
-1. **`access` 层长成真正的执行层（P0，进行中）**
-   - ✅ 已完成：`access.http`（`/capabilities`、`/health`、`/status.sessions`、`kill`）+ `Capabilities`/`Health`/`SessionInfo`
-     + `ui/InstancesView`（菜单显隐由 `plugins[].contributes.etl` 驱动）+ **ArchUnit 4 条边界规则**；
-   - 待做：连接配置（多实例）、取消与超时、多语句（复用 `dbcli` 的 `StatementSplitter` 规则，同源测试）、
-     `SET application_name='slackerdb-console/<ver>'` 打标（做完才能在会话面板里认出自己）。
-2. **前端构建固化（0.5 人日）**
-   - `src/main/bundles/prod.bundle` 是构建缓存，跨构建会累积旧 chunk（实测攒出 4 份相同 chunk，jar 34.5→40 MB）；
-     已 gitignore，**发布前删缓存强制冷构建**（35 s）。CI 要么每次冷构建，要么把该目录纳入缓存键。
-3. **SQL 工作台壳（P1）**：多连接/多标签、编辑器接入 `SqlEditor`、结果网格接入 `M0GridView` 的能力
-   （类型化列、NULL、1 MB 截断、分页），错误定位、取消、元数据树、CSV/JSON 导出。
-4. **M0 收尾**：一页验证报告（模板见 `javagui-m0-checklist.md` §7）+ 提交 `dbdesk-docs/` 与代码。
+1. **`access` 层（P0）—— 已基本成型**
+   - ✅ `access.http`：`/capabilities`、`/health`、`/status.sessions`、`kill`，`Capabilities`/`Health`/`SessionInfo`；
+   - ✅ `access.sql`：`StatementSplitter`（复制自 `dbcli`，同源用例）、`JdbcSqlExecutor`（多语句/出错即停/取消/超时/1 MB 截断）、
+     `ConsoleIdentity`（`application_name` 打标）、`JdbcDrivers`（fat jar 显式注册驱动）；
+   - ✅ ArchUnit 4 条边界规则；
+   - 待做：**连接配置（多实例/保存）**、连接级错误态与重连策略、结果集分页（工作台目前整页渲染，最多 1000 行）。
+2. **SQL 工作台（P1）—— 壳已成立，功能待长**
+   - ✅ `/sql`：CodeMirror 编辑器（Ctrl+Enter）、执行/取消、状态行、结果网格（类型 tooltip、1 MB 截断标记）；
+   - 待做：**多标签/多连接**（`QueryPanel` 已是可复用整体）、结果集分页与导出（CSV/JSON）、错误定位到行列、
+     元数据树、本地历史。
+3. **前端构建固化（0.5 人日）**
+   - `src/main/bundles/prod.bundle` 是构建缓存，跨构建会累积旧 chunk；已 gitignore，
+     **发布前删缓存强制冷构建**（约 25–35 s）。CI 要么每次冷构建，要么把该目录纳入缓存键。
+4. **M0/M1 收尾**：一页验证报告（模板见 `javagui-m0-checklist.md` §7）+ 提交 `dbdesk-docs/` 与代码。

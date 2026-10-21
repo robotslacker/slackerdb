@@ -50,6 +50,8 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | **M0-V2**（Grid 取数） | **✅ 完成**（首屏 377 ms / 53.1 fps / 堆持平 / 1MB 截断 / 深分页到 999,999） | 见 §3.3 |
 | M0-V3（CodeMirror + ECharts 包装件） | **✅ 完成**（Vite/npm 构建已打通） | `jsbridge/SqlEditor`、`jsbridge/ChartView`、`frontend/src/{sql-editor,chart-view}.ts`、`M0JsComponentsTest` |
 | M0-V4（启动器 + Playwright） | **✅ 完成** | `launcher/Launcher`（可执行 jar 的主类）+ `MainViewSmokeTest` / `M0JsComponentsTest` |
+| **M1 第一块**（能力/健康/会话/终止 + ArchUnit） | **✅ 完成** | `access/http/ManagementClient` + `ui/InstancesView`（`/m1-ops`）+ `ArchitectureTest` |
+| **M1 第二块**（执行层 + SQL 工作台） | **✅ 完成** | `access/sql/*` + `ui/{AppShell,QueryPanel,SqlWorkbenchView}`（`/sql`），见 §3.7 |
 | 文档 | 13 份（1 交接 + 1 最终计划 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
 
 ---
@@ -195,7 +197,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 **落地代码**：`access/{JdbcPageSource,QueryPage,SqlColumnTypes}` + `ui/M0GridView`；
 测试 `JdbcPageSourceTest`（5/5，187 ms）、`M0GridMeasurementTest`（2/2，~41 s）、`MainViewSmokeTest`（1/1）。
 
-## 3.4 V3 两个 JS 包装件（2026-10-21 完成）
+### 3.4 V3 两个 JS 包装件（2026-10-21 完成）
 
 | 项 | 实测 |
 |---|---|
@@ -217,7 +219,7 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 2. **Jackson 是 3.x**：Spring Boot 4 起包名是 `tools.jackson.databind.ObjectMapper`，
    `com.fasterxml.jackson.*` 在这个模块**编译不过**（`vaadin-dev` 只带 yaml 那个 dataformat）。
 
-## 3.5 V4 启动器（2026-10-21 完成）
+### 3.5 V4 启动器（2026-10-21 完成）
 
 可执行 jar 的主类改成 `org.slackerdb.dbdesk.launcher.Launcher`：探测 pgwire 端口 → **已在跑就复用**；
 没跑就按 `--server-*` 起一个并等就绪；`--no-browser` 给 CI；其余参数原样转交 Spring Boot。
@@ -233,7 +235,7 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 
 ---
 
-## 3.6 M1 第一块：access.http + 实例面板 + ArchUnit（2026-10-22 完成）
+### 3.6 M1 第一块：access.http + 实例面板 + ArchUnit（2026-10-22 完成）
 
 **落地**
 
@@ -254,6 +256,50 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
    `$env:PATH = "C:\Program Files\nodejs;" + $env:PATH`（日志里出现 `Using globally installed Node.js version 24.22.1` 才对）。
 2. **`ConfirmDialog` 会引入新的前端 import**（`@vaadin/confirm-dialog`），触发一次真 Vite 构建（约 28 s）——
    加一个 Vaadin 组件不等于"零成本"，前端产物会变。
+
+### 3.7 M1 第二块：执行层 + SQL 工作台（2026-10-22 完成）
+
+**落地**
+
+| 层 | 内容 |
+|---|---|
+| `access/sql` | `StatementSplitter` + `LexicalScanner`（复制自 `dbcli`，同源用例钉住）、`JdbcSqlExecutor`（多语句、出错即停、取消、超时、1 MB 截断、`ApplicationName` 打标）、`StatementResult` |
+| `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
+| `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + 查询面板） |
+
+**验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**（含多语句顺序、出错即停、超时配置、来源打标被 `/status` 看见）、
+`SqlWorkbenchTest` **1**（浏览器里点执行 → 状态"1 条语句 · 查询 · 50 行 · 72 ms" → 网格 124 个单元格节点）；
+全量 **35/35**（10 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+
+**四个坑（都在本轮实测踩到）**
+
+1. **没有 `@Push`，`ui.access(…)` 的结果回不到浏览器**：查询在后台线程跑完、结果提交给 UI 线程，
+   但客户端没有任何请求，回填只会停在"待发送"。现象：点了执行，状态永远停在「执行中…」。
+   而且 **`@Push` 必须放在 `AppShellConfigurator` 实现类上**，放到 `@Route` 视图上会直接启动失败
+   （`InvalidApplicationConfigurationException`）。
+2. **Aura 主题与 CodeMirror 抢 `document.adoptedStyleSheets`**：`@StyleSheet(Aura.STYLESHEET)`
+   会把 Aura 塞进这个数组，而 CodeMirror 用同一机制注入基础样式，实测互相覆盖 ——
+   编辑器**完全失去布局**（gutters 撑满整行、正文被裁到可视区外，画面只剩行号）。
+   修复：把编辑器装进自己的 **shadow root**，并把 `root: this.shadowRoot` 交给 `EditorView`，
+   样式只落在 shadow root 里。Playwright 的选择器会自动穿透 open shadow root，测试不受影响。
+3. **fat jar 里 `DriverManager` 找不到驱动**：同一个 JDBC URL 在 Maven 测试 classpath 下正常，
+   打包运行时报 `No suitable driver found`。修复：`JdbcDrivers.ensureLoaded()` 在访问层里
+   `Class.forName("org.postgresql.Driver")`，让驱动在**本类加载器**下初始化并注册。
+4. **编辑器高度不能用 `height:100%`**：宿主在 flex 里被压缩时，百分比按声明值解析，
+   实测编辑器 298 px、宿主 150 px，正文被 `overflow:hidden` 裁掉。改成 JS 同步 `clientHeight` + `ResizeObserver`。
+
+**同一轮的工作区事故（重要，已修复）**
+
+`git pull`（`9d23bcd Merge … pull dbcli.`）之后，工作区里有 **14 个 dbcli 源文件 + 38 个其它模块源文件**
+变成了随机字节（`StatementBoundary.java` 12 871 B 全是乱码），另有 `~/.m2/…/javalin-bundle-7.2.2.jar`
+被截断成 6 KB（`zip END header not found`），导致 `mvn compile` 在 plugin 模块报一串
+"cannot access org…"。**最坑的是 `git status` 显示干净** —— 索引的 stat 缓存（大小+时间）
+把损坏文件当成"未修改"，git 根本不去读内容。
+
+处理：删掉损坏文件 → `git checkout -- .` 从 HEAD 恢复；删掉截断的 jar 让 Maven 重下。
+现在 `mvn -B -DskipTests compile` 全仓 **BUILD SUCCESS**（10.6 s）。
+**以后怀疑文件损坏时，别信 `git status`**：用 `git hash-object --path=<rel> -- <rel>` 跟
+`git rev-parse HEAD:<rel>` 比，或直接扫 NUL 字节（真源码里不会有裸 NUL）。
 
 ---
 
@@ -350,7 +396,8 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **javac/Maven 中文报错乱码** | 控制台按 GBK 解码 UTF-8 输出 | `$env:MAVEN_OPTS="-Duser.language=en -Duser.country=US"` 换成英文报错 |
 | `Select-Object -First N` 掐断长驻进程 | 退出码 1，像是应用崩了 | 长驻进程的输出重定向到文件，**不要**经 `-First` 截断 |
 | `mvn -pl dbdesk` 找不到模块 | 模块被 profile 门控 | 必须带 `-Pdbdesk` |
-| 用 `Set-Content` 改含中文的文件 | 曾把契约文档写坏、丢了 444 字符 | 一律用编辑器工具（write/edit）改，不要用 shell 重定向写文件 |
+| 用 `Set-Content` 改含中文的文件 | 曾把契约文档写坏、丢了 444 字符；本轮又把 `SqlWorkbenchView.java` 写成一堆乱码，
+且 PowerShell 5.1 的 `-Encoding UTF8` 会加 BOM，javac 直接报错 | **一律用编辑器工具（write/edit）改文本文件**，连"只是删一行 import"也别用 shell 重写整份文件 |
 | （旧沙箱，已不适用）禁写 `C:\work\repository` / `user.home` | Maven/Vaadin 写盘 AccessDenied | 现在完全访问，不需要 `.m2dbdesk` / `.home`；若再收紧再加回 `-Dmaven.repo.local=` / `-Duser.home=` |
 | （旧沙箱，已不适用）`Start-Process` 报 `NO_PROXY` 重复键 | 环境里同时有 `NO_PROXY`/`no_proxy` | 本轮 `Start-Process` 实测可用（起 jar 正常）；再遇到就改用受管后台作业 |
 
@@ -392,7 +439,6 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 
 ## 10. 一句话交接
 
-**M0 四项全绿，控制台从"验证骨架"变成"有 Grid、有编辑器、有图表、一条命令能起"的可运行原型**——
-1 万行/100 万行取数与滚动达标（377–617 ms 首屏、53–56 fps、堆持平、1 MB 截断、深分页到 999,999），
-CodeMirror 6 与 ECharts 5 已进生产构建（gzip 324.5 KB），启动器会复用已在跑的本机 dbserver。
-**下一步是 M1**：把 `access` 层长成真正的执行层（能力探测一次调用、会话管理、ArchUnit 边界），再做 SQL 工作台的壳。
+**M0 四项 + M1 两块（实例面板、执行层 + SQL 工作台）都已落地并全绿（35/35）**：
+`/sql` 能连库、跑多语句、取消、出结果网格；`/m1-ops` 用 `/capabilities` 驱动菜单显隐、`/status` 列会话、`/sessions/{id}/kill` 终止。
+**下一步是 M1 剩下的部分**：多标签/多连接、结果集分页（工作台现在是整页渲染）、`access` 层的连接配置与错误态、以及把 `/capabilities` 接进导航壳做真正的降级矩阵。
