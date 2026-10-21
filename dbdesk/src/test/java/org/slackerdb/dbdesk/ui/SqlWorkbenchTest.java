@@ -17,7 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * SQL 工作台的浏览器验收：编辑器 → 执行 → 结果网格，一条链路走通。
+ * SQL 工作台的浏览器验收：编辑器 → 执行 → 结果网格，加上多标签。
  *
  * <pre>
  *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/" "-Dtest=SqlWorkbenchTest"
@@ -92,6 +92,29 @@ class SqlWorkbenchTest {
         assertTrue(status.contains("1 条语句"), "状态行应报告语句数，实际：" + status);
         assertTrue(status.contains("50 行"), "默认 SQL 应返回 50 行，实际：" + status);
         assertTrue(((Number) rows).intValue() > 0, "结果网格应渲染出单元格");
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
+    void opensMultipleQueryTabsAndRunsIndependently() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#new-tab-button");
+
+        page.waitForSelector("#run-button-2", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        page.click("#run-button-2");
+        page.waitForFunction("() => document.querySelector('#query-status-2').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        String secondStatus = page.locator("#query-status-2").textContent();
+        Object tabCount = page.evaluate("""
+                () => document.querySelectorAll('vaadin-tabsheet vaadin-tab').length
+                """);
+
+        System.out.printf("[M1] tabs=%s | second tab status='%s' | console errors=%d%n",
+                tabCount, secondStatus, consoleErrors.size());
+
+        assertTrue(((Number) tabCount).intValue() >= 2, "应有 2 个以上查询标签，实际：" + tabCount);
+        assertTrue(secondStatus.contains("50 行"), "第二个标签应独立执行成功，实际：" + secondStatus);
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 }

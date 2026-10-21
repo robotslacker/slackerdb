@@ -265,11 +265,11 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 |---|---|
 | `access/sql` | `StatementSplitter` + `LexicalScanner`（复制自 `dbcli`，同源用例钉住）、`JdbcSqlExecutor`（多语句、出错即停、取消、超时、1 MB 截断、`ApplicationName` 打标）、`StatementResult` |
 | `access` | `ConsoleIdentity`（`slackerdb-console/<ver>` 打标，会话面板据此认自己）、`JdbcDrivers`（fat jar 里显式注册驱动） |
-| `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + 查询面板） |
+| `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
 **验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**（含多语句顺序、出错即停、超时配置、来源打标被 `/status` 看见）、
-`SqlWorkbenchTest` **1**（浏览器里点执行 → 状态"1 条语句 · 查询 · 50 行 · 72 ms" → 网格 124 个单元格节点）；
-全量 **35/35**（10 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
+`SqlWorkbenchTest` **2**（单标签执行 → "1 条语句 · 查询 · 50 行 · 72 ms"；多标签 → 第二个标签独立执行成功、tab 数 2）；
+全量 **36/36**（10 个测试类）。截图 `dbdesk/target/m1-workbench.png`。
 
 **四个坑（都在本轮实测踩到）**
 

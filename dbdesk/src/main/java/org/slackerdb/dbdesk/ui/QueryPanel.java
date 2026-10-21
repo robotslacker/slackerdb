@@ -39,31 +39,40 @@ public class QueryPanel extends VerticalLayout {
     private final Grid<List<Object>> grid = new Grid<>();
 
     private final String jdbcUrl;
+    private final String idSuffix;
     private transient JdbcSqlExecutor executor;
 
     public QueryPanel(String jdbcUrl, String initialSql) {
+        this(jdbcUrl, initialSql, "");
+    }
+
+    /**
+     * @param idSuffix 多标签时给 DOM id 加后缀（第一个标签用空串，保证既有选择器稳定）
+     */
+    public QueryPanel(String jdbcUrl, String initialSql, String idSuffix) {
         this.jdbcUrl = jdbcUrl;
+        this.idSuffix = idSuffix;
         setSizeFull();
         setPadding(false);
         setSpacing(true);
 
         editor = new SqlEditor(initialSql);
-        editor.setId("sql-editor");
+        editor.setId("sql-editor" + idSuffix);
         editor.setWidthFull();
         editor.setHeight("200px");
         editor.addRunListener(event -> execute());
 
-        run.setId("run-button");
+        run.setId("run-button" + idSuffix);
         run.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         run.addClickListener(event -> execute());
 
-        cancel.setId("cancel-button");
+        cancel.setId("cancel-button" + idSuffix);
         cancel.setEnabled(false);
         cancel.addClickListener(event -> cancelExecution());
 
-        status.setId("query-status");
+        status.setId("query-status" + idSuffix);
 
-        grid.setId("result-grid");
+        grid.setId("result-grid" + idSuffix);
         grid.setSizeFull();
         grid.addThemeVariants(GridVariant.LUMO_COMPACT);
         grid.setColumnReorderingAllowed(false);
