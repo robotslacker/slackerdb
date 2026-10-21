@@ -3,10 +3,12 @@ package org.slackerdb.dbdesk.ui;
 import com.vaadin.flow.component.UI;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.grid.GridVariant;
 import com.vaadin.flow.component.html.Anchor;
 import com.vaadin.flow.component.html.Span;
+import com.vaadin.flow.component.listbox.ListBox;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.data.provider.DataProvider;
@@ -15,12 +17,14 @@ import org.slackerdb.dbdesk.access.JdbcPageSource;
 import org.slackerdb.dbdesk.access.sql.JdbcSqlExecutor;
 import org.slackerdb.dbdesk.access.sql.ResultExporter;
 import org.slackerdb.dbdesk.access.sql.SqlError;
+import org.slackerdb.dbdesk.access.sql.SqlHistoryStore;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -46,6 +50,7 @@ public class QueryPanel extends VerticalLayout {
     private final Button cancel = new Button("取消");
     private final Button exportCsv = new Button("导出 CSV");
     private final Button exportJson = new Button("导出 JSON");
+    private final Button historyButton = new Button("历史");
     private final Span status = new Span("就绪");
     private final Span exportStatus = new Span("导出：未执行");
     private final HorizontalLayout exportLinks = new HorizontalLayout();
@@ -62,6 +67,7 @@ public class QueryPanel extends VerticalLayout {
     private String lastQuerySql;
     /** 最近一次执行的脚本原文（把错误里的"语句内行号"换算成编辑器绝对行号要用）。 */
     private String currentScript = "";
+    private final SqlHistoryStore history = SqlHistoryStore.defaultStore();
 
     public QueryPanel(String jdbcUrl, String initialSql) {
         this(jdbcUrl, initialSql, "");
@@ -105,12 +111,16 @@ public class QueryPanel extends VerticalLayout {
         exportLinks.setId("export-links" + idSuffix);
         exportLinks.setSpacing(true);
 
+        historyButton.setId("history-button" + idSuffix);
+        historyButton.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        historyButton.addClickListener(event -> openHistory());
+
         grid.setId("result-grid" + idSuffix);
         grid.setSizeFull();
         grid.addThemeVariants(GridVariant.LUMO_COMPACT);
         grid.setColumnReorderingAllowed(false);
 
-        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, status), grid,
+        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, historyButton, status), grid,
                 new HorizontalLayout(exportStatus, exportLinks));
         setFlexGrow(1, grid);
     }
@@ -186,6 +196,9 @@ public class QueryPanel extends VerticalLayout {
         }
 
         renderGrid(rendered);
+        if (!last.failed()) {
+            history.append(currentScript, Instant.now());
+        }
     }
 
     private void renderGrid(StatementResult result) {
@@ -331,6 +344,38 @@ public class QueryPanel extends VerticalLayout {
             }
         }
         return lines;
+    }
+
+    /** 本地历史：列出最近 50 条，选中后回填编辑器。 */
+    private void openHistory() {
+        List<SqlHistoryStore.Entry> entries = history.recent(50);
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("SQL 历史（最近 " + entries.size() + " 条）");
+        dialog.setWidth("720px");
+
+        ListBox<SqlHistoryStore.Entry> list = new ListBox<>();
+        list.setId("history-list" + idSuffix);
+        list.setItems(entries);
+        list.setItemLabelGenerator(entry -> entry.at().replace("T", " ").replace("Z", "")
+                + "  ·  " + entry.preview());
+        list.setHeight("360px");
+        if (!entries.isEmpty()) {
+            list.setValue(entries.get(0));
+        }
+
+        Button insert = new Button("插入到编辑器", event -> {
+            SqlHistoryStore.Entry selected = list.getValue();
+            if (selected != null) {
+                editor.setValue(selected.sql());
+                dialog.close();
+            }
+        });
+        insert.setId("history-insert" + idSuffix);
+        insert.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        Button close = new Button("关闭", event -> dialog.close());
+
+        dialog.add(new VerticalLayout(list, new HorizontalLayout(insert, close)));
+        dialog.open();
     }
 
     private static String rootMessage(Throwable error) {

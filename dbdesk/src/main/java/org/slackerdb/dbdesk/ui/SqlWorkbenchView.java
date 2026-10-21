@@ -2,6 +2,7 @@ package org.slackerdb.dbdesk.ui;
 
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.combobox.ComboBox;
+import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
@@ -42,6 +43,8 @@ public class SqlWorkbenchView extends VerticalLayout {
     private final Button connect = new Button("重连");
     private final Button manageConnections = new Button("管理连接…");
     private final Button newTab = new Button("+ 新建查询");
+    private final Button renameTab = new Button("重命名");
+    private final Button closeTab = new Button("关闭标签");
     private final Span connectionStatus = new Span("未连接");
     private final TabSheet tabs = new TabSheet();
     private final MetadataPanel metadata;
@@ -82,6 +85,12 @@ public class SqlWorkbenchView extends VerticalLayout {
         newTab.setId("new-tab-button");
         newTab.addClickListener(event -> addQueryTab());
 
+        renameTab.setId("rename-tab-button");
+        renameTab.addClickListener(event -> openRenameDialog());
+
+        closeTab.setId("close-tab-button");
+        closeTab.addClickListener(event -> closeCurrentTab());
+
         connectionStatus.setId("connection-status");
 
         tabs.setId("query-tabs");
@@ -98,7 +107,7 @@ public class SqlWorkbenchView extends VerticalLayout {
         body.setFlexGrow(1, tabs);
         body.setPadding(false);
 
-        add(title, new HorizontalLayout(profileSelector, jdbcUrl, connect, manageConnections, newTab, connectionStatus), body);
+        add(title, new HorizontalLayout(profileSelector, jdbcUrl, connect, manageConnections, newTab, renameTab, closeTab, connectionStatus), body);
 
         // 默认选中第一条已保存连接（它的监听器会建出第一个标签）；没有配置就手工 URL 起一个
         ConnectionProfile initial = store.load().stream().findFirst().orElse(null);
@@ -120,9 +129,56 @@ public class SqlWorkbenchView extends VerticalLayout {
         connectionStatus.setText("已连接：" + jdbcUrl.getValue() + " · " + tabSequence + " 个查询");
     }
 
+    /** 重命名当前标签。 */
+    private void openRenameDialog() {
+        Tab tab = tabs.getSelectedTab();
+        if (tab == null) {
+            return;
+        }
+        TextField name = new TextField("标签名");
+        name.setValue(tab.getLabel());
+        name.setId("rename-field");
+
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("重命名标签");
+        Button confirm = new Button("确定", event -> {
+            if (name.getValue() != null && !name.getValue().isBlank()) {
+                tab.setLabel(name.getValue().strip());
+                updateStatus();
+            }
+            dialog.close();
+        });
+        confirm.setId("rename-confirm");
+        Button cancel = new Button("取消", event -> dialog.close());
+        dialog.add(new VerticalLayout(name, new HorizontalLayout(confirm, cancel)));
+        dialog.open();
+    }
+
+    /** 关闭当前标签；关完最后一个就自动补一个新的。 */
+    private void closeCurrentTab() {
+        Tab tab = tabs.getSelectedTab();
+        if (tab == null) {
+            return;
+        }
+        com.vaadin.flow.component.Component content = tabs.getComponent(tab);
+        if (content != null) {
+            tabs.remove(content);
+        }
+        if (tabs.getChildren().findAny().isEmpty()) {
+            tabSequence = 0;
+            addQueryTab();
+        } else {
+            updateStatus();
+        }
+    }
+
+    private void updateStatus() {
+        long count = tabs.getChildren().count();
+        connectionStatus.setText("已连接：" + jdbcUrl.getValue() + " · " + count + " 个查询");
+    }
+
     /** 把元数据面板选中的表名插到当前标签的编辑器里。 */
-    private void insertIntoActiveTab(String sql) {
-        Tab selected = tabs.getSelectedTab();
+    private void insertIntoActiveTab(String sql) {        Tab selected = tabs.getSelectedTab();
         if (selected == null) {
             return;
         }

@@ -200,6 +200,50 @@ class SqlWorkbenchTest {
     }
 
     @Test
+    void historyListsAndReinsertsStatement() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#run-button");
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        page.click("#history-button");
+        page.waitForSelector("#history-insert", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        String listText = page.locator("#history-list").textContent();
+        page.click("#history-insert");
+        page.waitForFunction("() => document.querySelector('sql-editor').sql.includes('m0_probe')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+        System.out.printf("[M1] history list contains select=%s%n", listText.contains("select"));
+
+        assertTrue(listText.contains("select"), "历史列表应包含刚执行的语句，实际：" + listText);
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
+    void renamesAndClosesTabs() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#new-tab-button");
+        page.waitForSelector("#run-button-2", new Page.WaitForSelectorOptions().setTimeout(30_000));
+
+        page.click("#rename-tab-button");
+        page.waitForSelector("#rename-confirm", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        page.fill("#rename-field input", "长查询");
+        page.click("#rename-confirm");
+        page.waitForFunction("() => Array.from(document.querySelectorAll('vaadin-tabsheet vaadin-tab'))"
+                        + ".some(t => t.textContent.includes('长查询'))",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+        page.click("#close-tab-button");
+        page.waitForFunction("() => document.querySelectorAll('vaadin-tabsheet vaadin-tab').length === 1",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+        System.out.printf("[M1] rename+close ok, tabs=%s%n",
+                page.evaluate("() => document.querySelectorAll('vaadin-tabsheet vaadin-tab').length"));
+
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
     void opensMultipleQueryTabsAndRunsIndependently() throws Exception {
         page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
         page.click("#new-tab-button");
