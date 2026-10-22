@@ -279,8 +279,9 @@
 3. **前端构建固化（0.5 人日）**
    - `src/main/bundles/prod.bundle` 是构建缓存，跨构建会累积旧 chunk；已 gitignore，
      **发布前删缓存强制冷构建**（约 25–35 s）。CI 要么每次冷构建，要么把该目录纳入缓存键。
-4. **M0/M1 收尾 —— 已完成**：一页验证报告见 [dbdesk-verification-report.md](dbdesk-verification-report.md)（结论、实测、验收线、风险、复现命令）。
-5. **M2 桶 A（调度器）—— 已完成**（验证报告：[m2-verification-report.md](m2-verification-report.md)）
+4. **里程碑验收总表 —— 已完成**：[dbdesk-acceptance-matrix.md](dbdesk-acceptance-matrix.md)（M0/M1/M2A/桶 B 的验收项与证据，开新里程碑前先看它）
+5. **M0/M1 验证报告 —— 已完成**：一页报告见 [dbdesk-verification-report.md](dbdesk-verification-report.md)（结论、实测、验收线、风险、复现命令）。
+6. **M2 桶 A（调度器）—— 已完成**（验证报告：[m2-verification-report.md](m2-verification-report.md)）
    - ✅ 插件能在默认服务端起来（参数大小写 / `sysaux` / `quartz` 三处修复，见 [m2-kickoff.md](m2-kickoff.md)）
    - ✅ 任务写接口 `create/update/delete`（`taskCrud=true`，局部更新 + 与内联任务同一套校验）
    - ✅ 控制台 `/scheduler`：run 列表（建/启停/丢弃）、任务表、建改删任务、登记调度、日志尾巴；菜单随 etl 能力显隐
