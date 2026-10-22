@@ -103,6 +103,10 @@ public class SchedulerController {
         app.unsafe.routes.post("/scheduler/run/{runId}/task/start", this::handleStartTask);
         app.unsafe.routes.post("/scheduler/run/{runId}/task/stop", this::handleStopTask);
         app.unsafe.routes.post("/scheduler/run/{runId}/task/abort", this::handleAbortTask);
+        // 任务写接口（M2）：只改元数据；真正调度仍走上面的 schedule/start/stop/abort
+        app.unsafe.routes.post("/scheduler/run/{runId}/task/create", this::handleCreateTask);
+        app.unsafe.routes.post("/scheduler/run/{runId}/task/update", this::handleUpdateTask);
+        app.unsafe.routes.post("/scheduler/run/{runId}/task/delete", this::handleDeleteTask);
         app.unsafe.routes.get("/scheduler/run/{runId}/task/list", this::handleListTasks);
         app.unsafe.routes.get("/scheduler/run/{runId}/task/history", this::handleTaskHistory);
         app.unsafe.routes.get("/scheduler/run/{runId}/log", this::handleViewLog);
@@ -192,7 +196,7 @@ public class SchedulerController {
             // 已具备：实例的创建/启动/停止/中止/删除
             features.put("runCrud", true);
             // 尚未提供的写能力一律如实声明 false —— 客户端据此隐藏按钮，而不是"点了才知道没有"
-            features.put("taskCrud", false);       // 任务增/改/删、改 cron 与策略
+            features.put("taskCrud", true);        // 任务增/改/删（/task/create|update|delete）
             features.put("templateRead", true);    // 只能读项目模板目录
             features.put("templates", false);      // 模板写（上传/删除/zip 导入）
             features.put("globalHistory", false);  // 跨实例的执行流水
@@ -781,6 +785,185 @@ public class SchedulerController {
      * GET /scheduler/run/{runId}/task/list
      * List all tasks for a run.
      */
+    /**
+     * POST /scheduler/run/{runId}/task/create
+     * 新建任务（只写元数据表；要让 Quartz 跑起来还要调 /task/schedule）。
+     *
+     * <p>字段与 {@code /run/create} 里的内联任务一致，校验复用同一套
+     * {@code validateInlineTasks} —— 两条入口的规则必须一样，否则"建实例能过、单独加任务过不了"。</p>
+     */
+    private void handleCreateTask(Context ctx) {
+        String runId = ctx.pathParam("runId");
+        try {
+            if (meta.getRun(runId) == null) {
+                ctx.status(404).json(Map.of("error", "Run not found: " + runId));
+                return;
+            }
+            JSONObject body = ctx.bodyAsClass(JSONObject.class);
+            String taskName = body.getString("taskName");
+            if (taskName == null || taskName.isBlank()) {
+                ctx.status(400).json(Map.of("error", "taskName is required"));
+                return;
+            }
+            if (meta.getTask(runId, taskName) != null) {
+                ctx.status(409).json(Map.of("error", "Task already exists: " + taskName));
+                return;
+            }
+            List<String> problems = validateInlineTasks(List.of(body));
+            if (!problems.isEmpty()) {
+                ctx.status(400).json(Map.of("error", "invalid task", "problems", problems));
+                return;
+            }
+            int created = createTasksFromApi(runId, List.of(body));
+            logger.info("[SCHEDULER] task created: run={} task={}", runId, taskName);
+            ctx.status(201).json(Map.of("retCode", 0, "runId", runId, "taskName", taskName, "created", created));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] create task failed: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to create task: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * POST /scheduler/run/{runId}/task/update
+     * 改任务：**只改请求里出现的字段**（局部更新），任务名本身不可改（改名 = 删了重建）。
+     */
+    private void handleUpdateTask(Context ctx) {
+        String runId = ctx.pathParam("runId");
+        try {
+            JSONObject body = ctx.bodyAsClass(JSONObject.class);
+            String taskName = body.getString("taskName");
+            if (taskName == null || taskName.isBlank()) {
+                ctx.status(400).json(Map.of("error", "taskName is required"));
+                return;
+            }
+            SchedulerTask task = meta.getTask(runId, taskName);
+            if (task == null) {
+                ctx.status(404).json(Map.of("error", "Task not found: " + taskName));
+                return;
+            }
+            List<String> problems = new ArrayList<>();
+            applyTaskPatch(task, body, problems);
+            if (!problems.isEmpty()) {
+                ctx.status(400).json(Map.of("error", "invalid task", "problems", problems));
+                return;
+            }
+            task.setUpdateTime(LocalDateTime.now());
+            boolean updated = meta.updateTask(task);
+            logger.info("[SCHEDULER] task updated: run={} task={} hit={}", runId, taskName, updated);
+            ctx.json(Map.of("retCode", 0, "runId", runId, "taskName", taskName, "updated", updated));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] update task failed: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to update task: " + e.getMessage()));
+        }
+    }
+
+    /** POST /scheduler/run/{runId}/task/delete（body: {taskName} 或 query ?taskName=） */
+    private void handleDeleteTask(Context ctx) {
+        String runId = ctx.pathParam("runId");
+        String taskName = ctx.queryParam("taskName");
+        try {
+            if (taskName == null || taskName.isBlank()) {
+                JSONObject body = ctx.bodyAsClass(JSONObject.class);
+                taskName = body.getString("taskName");
+            }
+            if (taskName == null || taskName.isBlank()) {
+                ctx.status(400).json(Map.of("error", "taskName is required"));
+                return;
+            }
+            boolean deleted = meta.deleteTask(runId, taskName);
+            if (!deleted) {
+                ctx.status(404).json(Map.of("error", "Task not found: " + taskName));
+                return;
+            }
+            logger.info("[SCHEDULER] task deleted: run={} task={}", runId, taskName);
+            ctx.json(Map.of("retCode", 0, "runId", runId, "taskName", taskName, "deleted", true));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] delete task failed: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to delete task: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * 把请求体里出现的字段打到任务上（局部更新）。枚举类字段统一大写；
+     * 取值域与内联任务的校验保持一致（脚本类型 / 运行策略 / 失败策略）。
+     */
+    private void applyTaskPatch(SchedulerTask task, JSONObject body, List<String> problems) {
+        if (body.containsKey("taskScript")) {
+            task.setTaskScript(body.getString("taskScript"));
+        }
+        if (body.containsKey("taskScriptType")) {
+            String type = upper(body.getString("taskScriptType"), TaskTemplateLoader.DEFAULT_SCRIPT_TYPE);
+            if (!TaskTemplateLoader.SCRIPT_TYPES.contains(type)) {
+                problems.add("taskScriptType 不支持：" + type + "（支持 " + TaskTemplateLoader.SCRIPT_TYPES + "）");
+            }
+            task.setTaskScriptType(type);
+        }
+        if (body.containsKey("taskRunPolicy")) {
+            String policy = upper(body.getString("taskRunPolicy"), "RUN_ONCE");
+            if (!Set.of("RUN_ONCE", "CRONTAB", "INTERVAL").contains(policy)) {
+                problems.add("taskRunPolicy 不支持：" + policy + "（支持 RUN_ONCE/CRONTAB/INTERVAL）");
+            }
+            task.setTaskRunPolicy(policy);
+        }
+        if (body.containsKey("taskFailPolicy")) {
+            String policy = upper(body.getString("taskFailPolicy"), "CONTINUE");
+            if (!Set.of("STOP", "CONTINUE", "RETRY").contains(policy)) {
+                problems.add("taskFailPolicy 不支持：" + policy + "（支持 STOP/CONTINUE/RETRY）");
+            }
+            task.setTaskFailPolicy(policy);
+        }
+        if (body.containsKey("taskRetryTimes")) {
+            task.setTaskRetryTimes(body.getIntValue("taskRetryTimes", 0));
+        }
+        if (body.containsKey("taskRetryInterval")) {
+            task.setTaskRetryInterval(body.getIntValue("taskRetryInterval", 60));
+        }
+        if (body.containsKey("taskParallelPolicy")) {
+            task.setTaskParallelPolicy(upper(body.getString("taskParallelPolicy"), "PARALLEL"));
+        }
+        if (body.containsKey("taskCrontabExpr")) {
+            task.setTaskCrontabExpr(body.getString("taskCrontabExpr"));
+        }
+        if (body.containsKey("taskInterval")) {
+            task.setTaskInterval(body.getIntValue("taskInterval", 0));
+        }
+        if (body.containsKey("taskTimeout")) {
+            task.setTaskTimeout(body.getIntValue("taskTimeout", 0));
+        }
+        if (body.containsKey("taskEnabled")) {
+            task.setTaskEnabled(body.getBooleanValue("taskEnabled", true));
+        }
+        if (body.containsKey("taskMandatory")) {
+            task.setTaskMandatory(body.getBooleanValue("taskMandatory", false));
+        }
+        if (body.containsKey("taskGroup")) {
+            task.setTaskGroup(body.getString("taskGroup"));
+        }
+        if (body.containsKey("taskStartupOrder")) {
+            task.setTaskStartupOrder(body.getIntValue("taskStartupOrder", 0));
+        }
+        if (body.containsKey("taskDescription")) {
+            task.setTaskDescription(body.getString("taskDescription"));
+        }
+        if (body.containsKey("configJson")) {
+            task.setConfigJson(body.getString("configJson"));
+        }
+        if (body.containsKey("variables")) {
+            Map<String, String> variables = TaskTemplateLoader.flattenVariables(body.get("variables"));
+            if (!variables.isEmpty()) {
+                task.setVariablesJson(JSON.toJSONString(variables));
+            }
+        }
+        // cron 策略必须带表达式，interval 策略必须带正数间隔
+        if ("CRONTAB".equals(task.getTaskRunPolicy())
+                && (task.getTaskCrontabExpr() == null || task.getTaskCrontabExpr().isBlank())) {
+            problems.add("taskRunPolicy=CRONTAB 时必须给 taskCrontabExpr");
+        }
+        if ("INTERVAL".equals(task.getTaskRunPolicy()) && task.getTaskInterval() <= 0) {
+            problems.add("taskRunPolicy=INTERVAL 时必须给正数 taskInterval");
+        }
+    }
+
     /**
      * GET /scheduler/run/{runId}/task/list
      * 任务列表：DB 里的定义 + Quartz 运行态（触发器状态/下次触发/上次结果/是否运行中）。

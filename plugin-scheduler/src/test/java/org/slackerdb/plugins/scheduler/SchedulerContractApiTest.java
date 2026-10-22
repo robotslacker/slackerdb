@@ -153,7 +153,7 @@ class SchedulerContractApiTest {
         JSONObject features = capabilities.getJSONObject("features");
         assertNotNull(features, "必须声明 features");
         assertTrue(features.getBooleanValue("runCrud"), "实例操作已可用");
-        assertFalse(features.getBooleanValue("taskCrud"), "任务写接口尚未提供，必须如实声明为 false");
+        assertTrue(features.getBooleanValue("taskCrud"), "任务写接口已提供（M2），能力必须如实声明为 true");
 
         JSONObject quartzInfo = capabilities.getJSONObject("quartz");
         assertTrue(quartzInfo.getBooleanValue("started"), "Quartz 应报告为已启动（不再是硬编码常量）");
@@ -375,5 +375,102 @@ class SchedulerContractApiTest {
                         .contains("tasks 必须是数组"),
                 "应指出 tasks 必须是数组，实际: " + response.body());
         assertNull(meta.getRun(runId));
+    }
+
+    // ========== 任务写接口（M2 桶 A） ==========
+
+    private static void insertStoppedRun(String runId) throws Exception {
+        SchedulerRun run = new SchedulerRun();
+        run.setRunId(runId);
+        run.setProjectType("demo");
+        run.setStatus("STOPPED");
+        run.setWorkDir(tempDir.resolve("work").resolve("runs").resolve(runId).toString());
+        run.setCreateTime(LocalDateTime.now());
+        run.setUpdateTime(LocalDateTime.now());
+        meta.insertRun(run);
+    }
+
+    @Test
+    @DisplayName("任务写接口：create → list → update → delete 全链路")
+    void taskCrudRoundTrip() throws Exception {
+        String runId = "20260202000010";
+        insertStoppedRun(runId);
+
+        HttpResponse<String> created = post("/scheduler/run/" + runId + "/task/create", """
+                {
+                  "taskName": "load_fact",
+                  "taskScript": "load_fact.hwf",
+                  "taskScriptType": "HOP",
+                  "taskRunPolicy": "CRONTAB",
+                  "taskCrontabExpr": "0 0 3 * * ?",
+                  "taskFailPolicy": "STOP",
+                  "taskStartupOrder": 20,
+                  "taskGroup": "fact"
+                }
+                """);
+        assertEquals(201, created.statusCode(), "创建任务应 201，实际: " + created.body());
+        assertNotNull(meta.getTask(runId, "load_fact"), "任务应落库");
+
+        String listBody = get("/scheduler/run/" + runId + "/task/list").body();
+        assertTrue(listBody.contains("load_fact"), "任务列表应包含新任务，实际: " + listBody);
+
+        HttpResponse<String> updated = post("/scheduler/run/" + runId + "/task/update", """
+                { "taskName": "load_fact", "taskCrontabExpr": "0 30 3 * * ?", "taskEnabled": false }
+                """);
+        assertEquals(200, updated.statusCode(), "更新任务应 200，实际: " + updated.body());
+        SchedulerTask afterUpdate = meta.getTask(runId, "load_fact");
+        assertEquals("0 30 3 * * ?", afterUpdate.getTaskCrontabExpr(), "cron 应被改掉");
+        assertFalse(afterUpdate.isTaskEnabled(), "taskEnabled 应被改掉");
+        assertEquals("load_fact.hwf", afterUpdate.getTaskScript(), "未传的字段应保持原值（局部更新）");
+
+        HttpResponse<String> deleted = post("/scheduler/run/" + runId + "/task/delete",
+                """
+                        { "taskName": "load_fact" }
+                        """);
+        assertEquals(200, deleted.statusCode(), "删除任务应 200，实际: " + deleted.body());
+        assertNull(meta.getTask(runId, "load_fact"), "任务应从库里消失");
+
+        HttpResponse<String> again = post("/scheduler/run/" + runId + "/task/delete",
+                """
+                        { "taskName": "load_fact" }
+                        """);
+        assertEquals(404, again.statusCode(), "删第二次应 404，实际: " + again.body());
+    }
+
+    @Test
+    @DisplayName("任务写接口的校验：类型/策略/cron/重复/未知实例")
+    void taskCrudValidation() throws Exception {
+        String runId = "20260202000011";
+        insertStoppedRun(runId);
+
+        HttpResponse<String> badType = post("/scheduler/run/" + runId + "/task/create", """
+                { "taskName": "t1", "taskScript": "a.sql", "taskScriptType": "SQL" }
+                """);
+        assertEquals(400, badType.statusCode(), "SQL 不是任务类型，应 400，实际: " + badType.body());
+        assertTrue(badType.body().contains("taskScriptType"), "应指出是脚本类型的问题，实际: " + badType.body());
+
+        HttpResponse<String> badCron = post("/scheduler/run/" + runId + "/task/create", """
+                { "taskName": "t2", "taskScript": "a.hwf", "taskRunPolicy": "CRONTAB" }
+                """);
+        assertEquals(400, badCron.statusCode(), "CRONTAB 缺表达式应 400，实际: " + badCron.body());
+
+        HttpResponse<String> ok = post("/scheduler/run/" + runId + "/task/create", """
+                { "taskName": "t3", "taskScript": "a.hwf" }
+                """);
+        assertEquals(201, ok.statusCode(), "最小字段应能建，实际: " + ok.body());
+
+        HttpResponse<String> duplicate = post("/scheduler/run/" + runId + "/task/create", """
+                { "taskName": "t3", "taskScript": "a.hwf" }
+                """);
+        assertEquals(409, duplicate.statusCode(), "同名应 409，实际: " + duplicate.body());
+
+        HttpResponse<String> unknownRun = post("/scheduler/run/no-such-run/task/create", """
+                { "taskName": "t4", "taskScript": "a.hwf" }
+                """);
+        assertEquals(404, unknownRun.statusCode(), "未知实例应 404，实际: " + unknownRun.body());
+
+        HttpResponse<String> caps = get("/scheduler/capabilities");
+        assertTrue(caps.body().contains("\"taskCrud\":true"),
+                "能力里 taskCrud 应为 true，实际: " + caps.body());
     }
 }
