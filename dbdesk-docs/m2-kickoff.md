@@ -1,0 +1,114 @@
+# M2 桶 A 起步：调度器写接口（2026-10-22）
+
+> 目标：把 `/scheduler/*` 从"插件里有代码"变成"控制台能真的用"。
+> 本文只记录**已经验证过的事实**和**已经改掉的阻塞点**；未做的部分列在 §5。
+
+---
+
+## 1. 本次验证到的结论
+
+**能力驱动的菜单两条分支都成立了**（M1 里只验证过"没有插件"那条）：
+
+| 服务端 | 控制台顶栏 | 左侧菜单 |
+|---|---|---|
+| 默认（无插件） | `ETL:隐藏 · 插件:无` | 只有 SQL 工作台 / 实例与能力 / 连接配置 |
+| 带 `plugin-scheduler`（`state=STARTED`） | `ETL:显示 · 插件:1` | 多出 **ETL 调度**（灰的，页面属 M2） |
+
+截图：`dbdesk/target/m2-shell-etl.png`。
+
+`/scheduler/capabilities`（实测返回）：
+
+```json
+{"contractVersion":1,
+ "features":{"runCrud":true,"taskCrud":false,"templateRead":true,"templates":false,
+             "globalHistory":false,"sqlTask":false,"zipImport":false},
+ "quartz":{"started":true,"threads":10,"jobCount":0},
+ "hop":{"ready":false,"reasons":["hop.runScript 未配置…","项目模板缺少 default/ 父项目…"]},
+ "limits":{"logTailMax":10000}}
+```
+
+`/scheduler/status` → `{"threadCount":10,"status":"running"}`。
+
+---
+
+## 2. 三个阻塞点（都已修，都值得记住）
+
+### 2.1 命令行参数统一小写 → 插件的 camelCase 参数永远取不到
+
+`Main.java` 把 `--<pluginId>.<param>` 也 `toLowerCase()` 了，而插件按
+`getPluginProperty("projectHome")` 原样查 key，于是 `--plugin-scheduler.projectHome` 变成
+`…projecthome`，查不到 → 插件启动失败（"scheduler.projectHome is required"）。
+
+修：含 `.` 的参数**保留原样大小写**，其余照旧小写（`dbserver/.../Main.java`）。
+`home` 之所以没暴露问题，只是因为它本来就全小写。
+
+### 2.2 插件没建 `sysaux` schema
+
+服务端只在**开启 SQL 历史**时才 `CREATE SCHEMA IF NOT EXISTS sysaux`；
+`features.sqlHistory` 默认 `false`，于是 `CREATE TABLE IF NOT EXISTS sysaux.v$scheduler_run`
+直接报 `Catalog Error: Schema with name sysaux does not exist`。
+
+修：`SchedulerMeta.initializeTables()` 自己先建 schema（插件应当自给自足，
+不能依赖宿主某个可选特性恰好打开）。
+
+### 2.3 宿主没提供 quartz → 插件静默"启动失败"
+
+插件把 `quartz` 声明成 `provided`（由宿主提供），但 `dbserver` 没有这个依赖；
+standalone jar 里 `BOOT-INF/lib/quartz-*.jar` 为空。表现**不是**异常栈，而是
+`state=RESOLVED`、`/scheduler/*` 全部 404、日志停在 "metadata tables initialized"。
+
+修：`dbserver/pom.xml` 加 `org.quartz-scheduler:quartz:2.5.0`（`runtime`）。
+修完日志立刻出现 `[SCHEDULER] REST routes registered.` / `Plugin started successfully.`
+
+> 这类"缺依赖但没报错"的坑，排查手法：先看 `/capabilities` 里 `plugins[].state`，
+> 再拿 `jar tf` 确认宿主有没有那个包，别在插件代码里找。
+
+---
+
+## 3. 一条命令起"带插件"的实例（本机已验证）
+
+```powershell
+# 插件 jar（含本次修复）
+mvn -B -pl plugin-scheduler -am -DskipTests package
+New-Item -ItemType Directory -Force dbdesk/target/scheduler-plugin | Out-Null
+Copy-Item plugin-scheduler/target/slackerdb-plugin-scheduler-0.2.2.jar dbdesk/target/scheduler-plugin -Force
+
+# 注意：--plugins_dir 不要指向 dbdesk/target/plugins（那是 Vaadin 前端构建的目录，会被当插件扫描）
+java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start `
+  --port 4410 --portX 8410 --data m2 --data_dir dbdesk/target/m2db `
+  --plugins_dir dbdesk/target/scheduler-plugin `
+  --plugin-scheduler.home dbdesk/target/sched-home `
+  --plugin-scheduler.projectHome dbdesk/target/sched-projects
+```
+
+控制台指向它：
+
+```powershell
+# -D 必须在 -jar 之前，否则会被当成程序参数（踩过）
+java -Ddbdesk.connections.file=dbdesk/target/m2-connections.json `
+     -jar dbdesk/target/slackerdb-dbdesk-0.2.2.jar --no-browser --port 8091 --no-server
+```
+
+---
+
+## 4. 契约现状（与 `javagui-server-contract.md` 对齐）
+
+- `runCrud=true`：`/scheduler/run/create|list|{id}|{id}/start|stop|abort|drop` 已在路由表里；
+- `taskCrud=false`：任务增删改**还没有**写接口（当前任务来自项目模板文件）；
+- `templates=false` / `templateRead=true`：能读模板，但没有模板管理接口；
+- `globalHistory=false`、`zipImport=false`、`sqlTask=false`：都还没有；
+- `hop.ready=false`：需要 `--plugin-scheduler.hop.runScript` + `projects/default/` 父项目模板。
+
+---
+
+## 5. 下一步（桶 A 的落地顺序）
+
+1. **任务写接口**（`taskCrud`）：`POST /scheduler/run/{runId}/task/create|update|delete`，
+   字段沿用模板（scriptType/runPolicy/failPolicy/retry/crontab/order…），写库走 `SchedulerMeta`；
+2. **模板管理**（`templates`）：列/读/校验 `projects/<type>/` 下的模板，供控制台建 run 时选；
+3. **全局历史 + 日志尾巴**（`globalHistory`）：跨 run 的历史查询（已有 `logTailMax=10000`）；
+4. **HOP 就绪**：补 `hop.runScript` 与 `default/` 父项目，`hopReady` 变 true 后控制台再放开 HOP 任务；
+5. **控制台 `/scheduler` 页面**：run 列表（状态/起停/丢弃）、任务表（cron/下次触发）、日志尾巴、历史；
+   菜单项已在壳里（能力为真才出现），页面本身接这批接口。
+
+> 顺序理由：控制台页面要"能点得动"，先得把 task 写接口补齐；HOP 依赖外部命令，放到 4 不挡前面。

@@ -96,7 +96,12 @@ public class Main {
         // 兼容既有代码：仍然按"选项名(小写) -> 取值"的 map 提供参数
         Map<String, String> appOptions = new HashMap<>();
         for (AppDaemon.Option option : parsedArguments.options()) {
-            appOptions.put(option.name().toLowerCase(), option.value());
+            String name = option.name();
+            // 插件参数形如 <pluginId>.<paramName>，**必须保留原样大小写**：
+            // 插件内部按 camelCase 取（例如 getPluginProperty("projectHome")），
+            // 一律 toLowerCase 会让这类参数永远查不到（实测 plugin-scheduler 因此起不来）。
+            String key = name.indexOf('.') > 0 ? name : name.toLowerCase();
+            appOptions.put(key, option.value());
         }
 
         List<AppDaemon.Option> orderedOptions = parsedArguments.options();

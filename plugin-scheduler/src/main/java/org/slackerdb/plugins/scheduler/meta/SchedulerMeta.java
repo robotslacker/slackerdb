@@ -82,6 +82,9 @@ public class SchedulerMeta {
                 ")";
 
         try (Statement stmt = dbConnection.createStatement()) {
+            // 自给自足：不能假设服务端已经建过 sysaux（只有开启 SQL 历史时服务端才会建它，
+            // 而 features.sqlHistory 默认 false —— 实测在默认配置的服务端上插件因此起不来）
+            stmt.execute("CREATE SCHEMA IF NOT EXISTS sysaux");
             stmt.execute(createRunTable);
             stmt.execute(createTaskTable);
             stmt.execute(createHistoryTable);

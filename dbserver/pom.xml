@@ -17,6 +17,14 @@
     </properties>
 
     <dependencies>
+        <!-- Quartz：plugin-scheduler 把 quartz 声明成 provided（由宿主提供）。
+             不在这里带上，插件启动时会 NoClassDefFoundError，/scheduler/* 路由静默不注册。 -->
+        <dependency>
+            <groupId>org.quartz-scheduler</groupId>
+            <artifactId>quartz</artifactId>
+            <version>2.5.0</version>
+            <scope>runtime</scope>
+        </dependency>
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-common</artifactId>
