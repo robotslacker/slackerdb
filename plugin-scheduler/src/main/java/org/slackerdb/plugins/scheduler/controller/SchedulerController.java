@@ -249,22 +249,22 @@ public class SchedulerController {
         boolean runScriptConfigured = hopConfig != null
                 && hopConfig.runScript != null && !hopConfig.runScript.isBlank();
         if (!runScriptConfigured) {
-            reasons.add("hop.runScript 未配置（HOP 类型任务无法执行）");
+            reasons.add("hop.runScript is not configured (HOP tasks cannot run)");
         } else {
             Path script = Paths.get(hopConfig.runScript);
             if (!Files.isRegularFile(script)) {
-                reasons.add("hop.runScript 指向的文件不存在: " + hopConfig.runScript);
+                reasons.add("hop.runScript points to a missing file: " + hopConfig.runScript);
             } else if (!Files.isExecutable(script)) {
-                reasons.add("hop.runScript 不可执行: " + hopConfig.runScript);
+                reasons.add("hop.runScript is not executable: " + hopConfig.runScript);
             }
         }
         if (hopConfig != null && hopConfig.javaHome != null && !hopConfig.javaHome.isBlank()
                 && !Files.isDirectory(Paths.get(hopConfig.javaHome))) {
-            reasons.add("hop.javaHome 不存在: " + hopConfig.javaHome);
+            reasons.add("hop.javaHome does not exist: " + hopConfig.javaHome);
         }
         Path defaultProject = Paths.get(projectHome, "default");
         if (!Files.isDirectory(defaultProject)) {
-            reasons.add("项目模板缺少 default/ 父项目: " + defaultProject);
+            reasons.add("project templates are missing the default/ parent project: " + defaultProject);
         }
 
         Map<String, Object> hop = new LinkedHashMap<>();
@@ -383,11 +383,11 @@ public class SchedulerController {
         Path root = Paths.get(projectHome, projectType).toAbsolutePath().normalize();
         Path candidate = Paths.get(relative);
         if (candidate.isAbsolute()) {
-            throw new IllegalArgumentException("path 必须是相对于项目目录的相对路径: " + relative);
+            throw new IllegalArgumentException("path must be relative to the project directory: " + relative);
         }
         Path target = root.resolve(candidate).toAbsolutePath().normalize();
         if (!target.startsWith(root)) {
-            throw new IllegalArgumentException("path 越界: " + relative);
+            throw new IllegalArgumentException("path escapes the project directory: " + relative);
         }
         return target;
     }
@@ -397,7 +397,7 @@ public class SchedulerController {
         String projectType = ctx.pathParam("projectType");
         try {
             if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
-                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                ctx.status(400).json(Map.of("error", "invalid project type: " + projectType));
                 return;
             }
             String relative = ctx.queryParam("path");
@@ -406,7 +406,7 @@ public class SchedulerController {
             }
             Path target = resolveTemplatePath(projectType, relative);
             if (!Files.isRegularFile(target)) {
-                ctx.status(404).json(Map.of("error", "模板文件不存在: " + relative));
+                ctx.status(404).json(Map.of("error", "template file not found: " + relative));
                 return;
             }
             ctx.json(Map.of("projectType", projectType, "path", relative,
@@ -414,7 +414,7 @@ public class SchedulerController {
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 读模板失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to read template: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to read template: " + e.getMessage()));
         }
     }
@@ -431,7 +431,7 @@ public class SchedulerController {
         String projectType = ctx.pathParam("projectType");
         try {
             if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
-                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                ctx.status(400).json(Map.of("error", "invalid project type: " + projectType));
                 return;
             }
             JSONObject body = ctx.bodyAsClass(JSONObject.class);
@@ -447,7 +447,7 @@ public class SchedulerController {
             try {
                 JSON.parseObject(content);
             } catch (Exception e) {
-                ctx.status(400).json(Map.of("error", "模板不是合法 JSON: " + e.getMessage()));
+                ctx.status(400).json(Map.of("error", "template is not valid JSON: " + e.getMessage()));
                 return;
             }
             Path target = resolveTemplatePath(projectType, relative);
@@ -457,7 +457,7 @@ public class SchedulerController {
             org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader.Loaded loaded =
                     org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader
                             .load(Paths.get(projectHome), projectType, null);
-            logger.info("[SCHEDULER] 模板已写入: {} (tasks={})", target, loaded.tasks().size());
+            logger.info("[SCHEDULER] template written: {} (tasks={})", target, loaded.tasks().size());
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("retCode", 0);
             result.put("projectType", projectType);
@@ -469,7 +469,7 @@ public class SchedulerController {
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 写模板失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to write template: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to upload template: " + e.getMessage()));
         }
     }
@@ -489,7 +489,7 @@ public class SchedulerController {
         String projectType = ctx.pathParam("projectType");
         try {
             if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
-                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                ctx.status(400).json(Map.of("error", "invalid project type: " + projectType));
                 return;
             }
             JSONObject body = ctx.bodyAsClass(JSONObject.class);
@@ -502,11 +502,11 @@ public class SchedulerController {
             try {
                 bytes = java.util.Base64.getDecoder().decode(base64);
             } catch (IllegalArgumentException e) {
-                ctx.status(400).json(Map.of("error", "contentBase64 不是合法 base64"));
+                ctx.status(400).json(Map.of("error", "contentBase64 is not valid base64"));
                 return;
             }
             if (bytes.length > MAX_IMPORT_BYTES) {
-                ctx.status(400).json(Map.of("error", "zip 超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB"));
+                ctx.status(400).json(Map.of("error", "zip exceeds the size limit of " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB"));
                 return;
             }
 
@@ -520,7 +520,8 @@ public class SchedulerController {
                 java.util.zip.ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
                     if (++entries > MAX_IMPORT_ENTRIES) {
-                        throw new IllegalArgumentException("zip 条目过多（上限 " + MAX_IMPORT_ENTRIES + "）");
+                        throw new IllegalArgumentException(
+                                "too many entries in zip (limit " + MAX_IMPORT_ENTRIES + ")");
                     }
                     if (entry.isDirectory()) {
                         continue;
@@ -528,14 +529,14 @@ public class SchedulerController {
                     String name = entry.getName().replace('\\', '/');
                     Path target = root.resolve(name).normalize();
                     if (!target.startsWith(root)) {
-                        throw new IllegalArgumentException("zip 内路径越界: " + name);
+                        throw new IllegalArgumentException("zip entry escapes the project directory: " + name);
                     }
                     Files.createDirectories(target.getParent());
-                    byte[] content = zip.readAllBytes();
+                    // 按上限"边读边判"，而不是 readAllBytes() 之后再判：单个条目的**解压后**大小
+                    // 由压缩包决定，一个几十 KB 的 deflate 条目可以解压出几 GB。先整块读进内存再
+                    // 比较上限，等于把这一步的判定白送给了攻击者（一次 POST 就能把堆打满）。
+                    byte[] content = readEntryBounded(zip, MAX_IMPORT_BYTES - total);
                     total += content.length;
-                    if (total > MAX_IMPORT_BYTES) {
-                        throw new IllegalArgumentException("zip 解压后超过大小上限");
-                    }
                     Files.write(target, content);
                     written.add(name);
                 }
@@ -544,7 +545,7 @@ public class SchedulerController {
             org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader.Loaded loaded =
                     org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader
                             .load(Paths.get(projectHome), projectType, null);
-            logger.info("[SCHEDULER] 模板 zip 已导入: project={} files={} tasks={}",
+            logger.info("[SCHEDULER] template zip imported: project={} files={} tasks={}",
                     projectType, written.size(), loaded.tasks().size());
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("retCode", 0);
@@ -557,16 +558,46 @@ public class SchedulerController {
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 导入模板 zip 失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to import template zip: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to import zip: " + e.getMessage()));
         }
     }
+
+    /**
+     * 读一个 zip 条目，最多 {@code budget} 字节；超了立刻放弃（而不是先全读进内存再比较）。
+     *
+     * <p>内存占用上限 = {@code budget}：调用方传的是"总量上限 - 已写字节数"，因此整个导入过程的
+     * 峰值内存也与 {@link #MAX_IMPORT_BYTES} 同阶。</p>
+     */
+    private static byte[] readEntryBounded(java.util.zip.ZipInputStream zip, long budget) throws java.io.IOException {
+        if (budget <= 0) {
+            throw new IllegalArgumentException(oversizeMessage());
+        }
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        long read = 0;
+        int count;
+        while ((count = zip.read(chunk)) > 0) {
+            read += count;
+            if (read > budget) {
+                throw new IllegalArgumentException(oversizeMessage());
+            }
+            buffer.write(chunk, 0, count);
+        }
+        return buffer.toByteArray();
+    }
+
+    /** 超上限的例外文本（只有一处，避免两条消息漂移）。 */
+    private static String oversizeMessage() {
+        return "zip exceeds the " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB limit after decompression";
+    }
+
     /** POST /scheduler/project/{projectType}/delete，Body: {@code {"path":"conf/defaultSchedulerTask.json"}} */
     private void handleDeleteTemplate(Context ctx) {
         String projectType = ctx.pathParam("projectType");
         try {
             if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
-                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                ctx.status(400).json(Map.of("error", "invalid project type: " + projectType));
                 return;
             }
             String relative = ctx.queryParam("path");
@@ -580,15 +611,15 @@ public class SchedulerController {
             Path target = resolveTemplatePath(projectType, relative);
             boolean deleted = Files.deleteIfExists(target);
             if (!deleted) {
-                ctx.status(404).json(Map.of("error", "模板文件不存在: " + relative));
+                ctx.status(404).json(Map.of("error", "template file not found: " + relative));
                 return;
             }
-            logger.info("[SCHEDULER] 模板已删除: {}", target);
+            logger.info("[SCHEDULER] template deleted: {}", target);
             ctx.json(Map.of("retCode", 0, "projectType", projectType, "path", relative, "deleted", true));
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 删模板失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to delete template: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to delete template: " + e.getMessage()));
         }
     }
@@ -657,7 +688,7 @@ public class SchedulerController {
             // 症状极像“我明明传了任务却没生效”。这里先校验请求形状，再谈别的。
             List<String> bodyProblems = validateRunBody(body);
             if (!bodyProblems.isEmpty()) {
-                logger.warn("[SCHEDULER] 拒绝创建实例[{}]: 请求字段不合格: {}", runId, bodyProblems);
+                logger.warn("[SCHEDULER] rejecting run creation [{}]: invalid request fields: {}", runId, bodyProblems);
                 ctx.status(400).json(Map.of("error", "invalid request", "problems", bodyProblems));
                 return;
             }
@@ -675,7 +706,7 @@ public class SchedulerController {
                     : Collections.emptyList();
             List<String> problems = validateInlineTasks(inlineTasks);
             if (!problems.isEmpty()) {
-                logger.warn("[SCHEDULER] 拒绝创建实例[{}]: 任务定义不合格: {}", runId, problems);
+                logger.warn("[SCHEDULER] rejecting run creation [{}]: invalid task definitions: {}", runId, problems);
                 ctx.status(400).json(Map.of("error", "invalid tasks", "problems", problems));
                 return;
             }
@@ -1135,21 +1166,21 @@ public class SchedulerController {
         if (body.containsKey("taskScriptType")) {
             String type = upper(body.getString("taskScriptType"), TaskTemplateLoader.DEFAULT_SCRIPT_TYPE);
             if (!TaskTemplateLoader.SCRIPT_TYPES.contains(type)) {
-                problems.add("taskScriptType 不支持：" + type + "（支持 " + TaskTemplateLoader.SCRIPT_TYPES + "）");
+                problems.add("taskScriptType is not supported: " + type + " (supported: " + TaskTemplateLoader.SCRIPT_TYPES + ")");
             }
             task.setTaskScriptType(type);
         }
         if (body.containsKey("taskRunPolicy")) {
             String policy = upper(body.getString("taskRunPolicy"), "RUN_ONCE");
             if (!Set.of("RUN_ONCE", "CRONTAB", "INTERVAL").contains(policy)) {
-                problems.add("taskRunPolicy 不支持：" + policy + "（支持 RUN_ONCE/CRONTAB/INTERVAL）");
+                problems.add("taskRunPolicy is not supported: " + policy + " (supported: RUN_ONCE/CRONTAB/INTERVAL)");
             }
             task.setTaskRunPolicy(policy);
         }
         if (body.containsKey("taskFailPolicy")) {
             String policy = upper(body.getString("taskFailPolicy"), "CONTINUE");
             if (!Set.of("STOP", "CONTINUE", "RETRY").contains(policy)) {
-                problems.add("taskFailPolicy 不支持：" + policy + "（支持 STOP/CONTINUE/RETRY）");
+                problems.add("taskFailPolicy is not supported: " + policy + " (supported: STOP/CONTINUE/RETRY)");
             }
             task.setTaskFailPolicy(policy);
         }
@@ -1198,10 +1229,10 @@ public class SchedulerController {
         // cron 策略必须带表达式，interval 策略必须带正数间隔
         if ("CRONTAB".equals(task.getTaskRunPolicy())
                 && (task.getTaskCrontabExpr() == null || task.getTaskCrontabExpr().isBlank())) {
-            problems.add("taskRunPolicy=CRONTAB 时必须给 taskCrontabExpr");
+            problems.add("taskRunPolicy=CRONTAB requires taskCrontabExpr");
         }
         if ("INTERVAL".equals(task.getTaskRunPolicy()) && task.getTaskInterval() <= 0) {
-            problems.add("taskRunPolicy=INTERVAL 时必须给正数 taskInterval");
+            problems.add("taskRunPolicy=INTERVAL requires a positive taskInterval");
         }
     }
 
@@ -1542,7 +1573,7 @@ public class SchedulerController {
                 result.put(key, String.valueOf(value));
             }
         } catch (Exception e) {
-            logger.warn("[SCHEDULER] {} 不是有效 JSON 对象，已忽略: {}", what, e.getMessage());
+            logger.warn("[SCHEDULER] {} is not a valid JSON object, ignored: {}", what, e.getMessage());
         }
         return result;
     }
@@ -1602,12 +1633,12 @@ public class SchedulerController {
         List<String> problems = new ArrayList<>();
         for (String key : body.keySet()) {
             if (!RUN_BODY_FIELDS.contains(key)) {
-                problems.add("请求体含未知字段[" + key + "]（可用: " + RUN_BODY_FIELDS + "）");
+                problems.add("request body has an unknown field [" + key + "] (available: " + RUN_BODY_FIELDS + ")");
             }
         }
         Object tasks = body.get("tasks");
         if (tasks != null && !(tasks instanceof Collection)) {
-            problems.add("tasks 必须是数组（当前: " + tasks.getClass().getSimpleName() + "）");
+            problems.add("tasks must be an array (actual: " + tasks.getClass().getSimpleName() + ")");
         }
         return problems;
     }
@@ -1630,73 +1661,73 @@ public class SchedulerController {
             if (config != null) {
                 for (String key : config.keySet()) {
                     if (!TaskTemplateLoader.TASK_FIELDS.contains(key)) {
-                        problems.add(label + " 含未知字段[" + key + "]（可用: "
-                                + TaskTemplateLoader.TASK_FIELDS + "）");
+                        problems.add(label + " has an unknown field [" + key + "] (available: "
+                                + TaskTemplateLoader.TASK_FIELDS + ")");
                     }
                 }
             }
 
             if (isBlank(taskName)) {
-                problems.add(label + " 缺少 taskName");
+                problems.add(label + " is missing taskName");
             }
             if (config == null || isBlank(config.getString("taskScript"))) {
-                problems.add(label + " 缺少 taskScript");
+                problems.add(label + " is missing taskScript");
                 continue;
             }
             String scriptType = upper(config.getString("taskScriptType"),
                     TaskTemplateLoader.DEFAULT_SCRIPT_TYPE);
             if (!TaskTemplateLoader.SCRIPT_TYPES.contains(scriptType)) {
-                problems.add(label + " 的 taskScriptType=[" + scriptType + "] 不受支持（可用: "
-                        + TaskTemplateLoader.SCRIPT_TYPES + "）");
+                problems.add(label + " has an unsupported taskScriptType=[" + scriptType + "] (available: "
+                        + TaskTemplateLoader.SCRIPT_TYPES + ")");
             }
             String runPolicy = upper(config.getString("taskRunPolicy"), "RUN_ONCE");
             if (!TaskTemplateLoader.RUN_POLICIES.contains(runPolicy)) {
-                problems.add(label + " 的 taskRunPolicy=[" + runPolicy + "] 不受支持（可用: "
-                        + TaskTemplateLoader.RUN_POLICIES + "）");
+                problems.add(label + " has an unsupported taskRunPolicy=[" + runPolicy + "] (available: "
+                        + TaskTemplateLoader.RUN_POLICIES + ")");
             } else if ("CRONTAB".equals(runPolicy) && isBlank(config.getString("taskCrontabExpr"))) {
-                problems.add(label + " 的 taskRunPolicy=CRONTAB 但缺少 taskCrontabExpr");
+                problems.add(label + " has taskRunPolicy=CRONTAB but no taskCrontabExpr");
             } else if ("INTERVAL".equals(runPolicy) && config.getIntValue("taskInterval", 0) <= 0) {
-                problems.add(label + " 的 taskRunPolicy=INTERVAL 但 taskInterval<=0");
+                problems.add(label + " has taskRunPolicy=INTERVAL but taskInterval<=0");
             }
             String failPolicy = upper(config.getString("taskFailPolicy"), "CONTINUE");
             if (!TaskTemplateLoader.FAIL_POLICIES.contains(failPolicy)) {
-                problems.add(label + " 的 taskFailPolicy=[" + failPolicy + "] 不受支持（可用: "
-                        + TaskTemplateLoader.FAIL_POLICIES + "）");
+                problems.add(label + " has an unsupported taskFailPolicy=[" + failPolicy + "] (available: "
+                        + TaskTemplateLoader.FAIL_POLICIES + ")");
             }
             int retryTimes = config.getIntValue("taskRetryTimes", 0);
             int retryInterval = config.getIntValue("taskRetryInterval", 60);
             if (retryTimes < 0) {
-                problems.add(label + " 的 taskRetryTimes 不能为负数，实际: " + retryTimes);
+                problems.add(label + " taskRetryTimes must not be negative, actual: " + retryTimes);
             }
             if (retryInterval < 0) {
-                problems.add(label + " 的 taskRetryInterval 不能为负数，实际: " + retryInterval);
+                problems.add(label + " taskRetryInterval must not be negative, actual: " + retryInterval);
             }
             // RETRY 却不可重试：QuartzJob.handleRetry 会在运行期静默降级为 CONTINUE，这里提前拒绝
             if ("RETRY".equals(failPolicy) && retryTimes <= 0) {
-                problems.add(label + " 的 taskFailPolicy=RETRY 但 taskRetryTimes<=0（运行期会退化成 CONTINUE）");
+                problems.add(label + " has taskFailPolicy=RETRY but taskRetryTimes<=0 (degrades to CONTINUE at runtime)");
             }
             Object mandatory = config.get("taskMandatory");
             if (mandatory != null && !isBooleanValue(mandatory)) {
-                problems.add(label + " 的 taskMandatory 必须是布尔值，实际: " + mandatory);
+                problems.add(label + " taskMandatory must be a boolean, actual: " + mandatory);
             }
             Object variablesValue = config.get("variables");
             if (variablesValue != null) {
                 if (!(variablesValue instanceof Map<?, ?> variables)) {
-                    problems.add(label + " 的 variables 必须是 JSON 对象（KEY→标量值）");
+                    problems.add(label + " variables must be a JSON object (key -> scalar value)");
                 } else {
                     for (Map.Entry<?, ?> entry : variables.entrySet()) {
                         Object value = entry.getValue();
                         if (value instanceof Map || value instanceof Collection) {
-                            problems.add(label + " 的 variables[" + entry.getKey()
-                                    + "] 是嵌套对象/数组（只支持标量值）");
+                            problems.add(label + " variables[" + entry.getKey()
+                                    + "] is a nested object/array (only scalar values are supported)");
                         }
                     }
                 }
             }
             String parallelPolicy = upper(config.getString("taskParallelPolicy"), "PARALLEL");
             if (!TaskTemplateLoader.PARALLEL_POLICIES.contains(parallelPolicy)) {
-                problems.add(label + " 的 taskParallelPolicy=[" + parallelPolicy + "] 不受支持（可用: "
-                        + TaskTemplateLoader.PARALLEL_POLICIES + "）");
+                problems.add(label + " has an unsupported taskParallelPolicy=[" + parallelPolicy + "] (available: "
+                        + TaskTemplateLoader.PARALLEL_POLICIES + ")");
             }
         }
         return problems;
@@ -1767,8 +1798,8 @@ public class SchedulerController {
 
         Path typeDir = root.resolve(projectType);
         if (!Files.isDirectory(typeDir)) {
-            throw new IOException("模板目录不存在: " + typeDir
-                    + "（scheduler.projectHome 下应有 <projectType>/ 目录）");
+            throw new IOException("template project directory not found: " + typeDir
+                    + " (expected <scheduler.projectHome>/<projectType>)");
         }
         copyDirectory(typeDir, targetFlow.resolve(projectType));
 
@@ -1784,7 +1815,7 @@ public class SchedulerController {
                 break;
             }
         }
-        logger.info("[SCHEDULER] 已拷贝 HOP 工程到 {}", targetFlow);
+        logger.info("[SCHEDULER] HOP project copied to {}", targetFlow);
 
         // 模板自检：default 项目不能把 default 声明为自己的父项目，否则 Hop 会报
         // "There is a loop in the parent projects hierarchy: project default references itself"
@@ -1794,11 +1825,11 @@ public class SchedulerController {
                 JSONObject config = JSON.parseObject(Files.readString(defaultProjectConfig, StandardCharsets.UTF_8));
                 String parent = config == null ? null : config.getString("parentProjectName");
                 if (parent != null && !parent.isBlank() && "default".equalsIgnoreCase(parent.trim())) {
-                    logger.warn("[SCHEDULER] 模板自检失败: {} 的 parentProjectName=[default]，"
-                            + "会导致 Hop 父项目自引用死循环，请改为空字符串", defaultProjectConfig);
+                    logger.warn("[SCHEDULER] template self-check failed: {} has parentProjectName=[default], "
+                            + "which makes the Hop parent project reference itself in a loop; use an empty string instead", defaultProjectConfig);
                 }
             } catch (Exception e) {
-                logger.warn("[SCHEDULER] 模板自检无法解析 {}: {}", defaultProjectConfig, e.getMessage());
+                logger.warn("[SCHEDULER] template self-check cannot parse {}: {}", defaultProjectConfig, e.getMessage());
             }
         }
     }
@@ -1835,7 +1866,7 @@ public class SchedulerController {
         try {
             List<SchedulerRun> runs = meta.listRunsByStatus(List.of("STARTING", "STARTED"));
             if (runs.isEmpty()) {
-                logger.info("[SCHEDULER] 重启 reconcile: 无需处理的 run");
+                logger.info("[SCHEDULER] restart reconcile: no run needs handling");
                 return;
             }
             for (SchedulerRun run : runs) {
@@ -1849,17 +1880,17 @@ public class SchedulerController {
                         scheduleTask(run, task);
                         restored++;
                     } catch (Exception e) {
-                        logger.warn("[SCHEDULER] 重启 reconcile: run[{}] 任务[{}] 登记失败: {}",
+                        logger.warn("[SCHEDULER] restart reconcile: run[{}] task[{}] registration failed: {}",
                                 run.getRunId(), task.getTaskName(), e.getMessage());
                     }
                 }
                 meta.updateRunStatus(run.getRunId(), "STOPPED");
-                logger.warn("[SCHEDULER] 重启 reconcile: run[{}] 原状态[{}] → STOPPED，"
-                                + "任务定义已重新登记 {} 个（保持暂停，需人工 start）",
+                logger.warn("[SCHEDULER] restart reconcile: run[{}] previous state[{}] -> STOPPED, "
+                                + "{} task definition(s) re-registered (kept paused, start them manually)",
                         run.getRunId(), run.getStatus(), restored);
             }
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 重启 reconcile 失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] restart reconcile failed: {}", e.getMessage(), e);
         }
     }
 
@@ -1876,14 +1907,14 @@ public class SchedulerController {
             loaded = org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader
                     .load(Paths.get(projectHome), projectType, runId);
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 模板任务清单解析失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to parse template task list: {}", e.getMessage(), e);
             return 0;
         }
         for (String warning : loaded.warnings()) {
-            logger.warn("[SCHEDULER] 模板任务清单: {}", warning);
+            logger.warn("[SCHEDULER] template task list: {}", warning);
         }
         if (loaded.isEmpty()) {
-            logger.info("[SCHEDULER] 实例[{}]未载入任务（{}）", runId, loaded.fileText());
+            logger.info("[SCHEDULER] instance[{}] loaded no tasks ({})", runId, loaded.fileText());
             return 0;
         }
 
@@ -1895,9 +1926,9 @@ public class SchedulerController {
                 meta.insertTask(task);
                 count++;
             }
-            logger.info("[SCHEDULER] 实例[{}]从 {} 载入 {} 个任务", runId, loaded.file(), count);
+            logger.info("[SCHEDULER] instance[{}] loaded {} task(s) from {}", runId, count, loaded.file());
         } catch (Exception e) {
-            logger.error("[SCHEDULER] 任务写入失败: {}", e.getMessage(), e);
+            logger.error("[SCHEDULER] failed to write tasks: {}", e.getMessage(), e);
         }
         return count;
     }

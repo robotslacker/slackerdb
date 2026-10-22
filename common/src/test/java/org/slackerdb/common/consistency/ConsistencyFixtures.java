@@ -26,7 +26,7 @@ public final class ConsistencyFixtures {
         String resource = "consistency/" + name;
         InputStream in = ConsistencyFixtures.class.getClassLoader().getResourceAsStream(resource);
         if (in == null) {
-            throw new IOException("找不到一致性夹具: " + resource);
+            throw new IOException("consistency fixture not found on classpath: " + resource);
         }
         List<String[]> rows = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {

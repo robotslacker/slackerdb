@@ -29,7 +29,7 @@ class ProfileStoreTest {
     }
 
     @Test
-    @DisplayName("保存 → 读取 往返，defaultProfile 生效")
+    @DisplayName("save -> load round trip, defaultProfile is honoured")
     void roundTrip() throws Exception {
         ProfileStore store = store();
         store.save(List.of(
@@ -41,11 +41,11 @@ class ProfileStoreTest {
         assertEquals("db.local", profile.host());
         assertEquals(5432, profile.port());
         assertEquals("jdbc:postgresql://db.local:5432/app", profile.jdbcUrl());
-        assertEquals("", profile.managementUrl(), "portX=0 表示没有管理口");
+        assertEquals("", profile.managementUrl(), "portX=0 means no management port");
     }
 
     @Test
-    @DisplayName("jdbcUrl / managementUrl 的拼装")
+    @DisplayName("jdbcUrl / managementUrl assembly")
     void urlBuilding() {
         ConnectionProfile profile = new ConnectionProfile("p", "server", "127.0.0.1", 4409, 8409,
                 "m0", "", Map.of("sslmode", "disable"));
@@ -54,12 +54,12 @@ class ProfileStoreTest {
     }
 
     @Test
-    @DisplayName("旧版 connections.json 能被读出来（下次保存升级成新格式）")
+    @DisplayName("legacy connections.json is readable (upgraded to the new format on next save)")
     void migratesLegacyConnectionsFile() throws Exception {
         Path file = tempDir.resolve("profiles.json");
         Files.writeString(file, """
                 {"connections":[
-                  {"name":"本机 m0","jdbcUrl":"jdbc:postgresql://127.0.0.1:4409/m0",
+                  {"name":"local m0","jdbcUrl":"jdbc:postgresql://127.0.0.1:4409/m0",
                    "managementUrl":"http://127.0.0.1:8409"}
                 ]}
                 """, StandardCharsets.UTF_8);
@@ -69,7 +69,7 @@ class ProfileStoreTest {
 
         assertEquals(1, profiles.size());
         ConnectionProfile profile = profiles.get(0);
-        assertEquals("本机 m0", profile.name());
+        assertEquals("local m0", profile.name());
         assertEquals("127.0.0.1", profile.host());
         assertEquals(4409, profile.port());
         assertEquals(8409, profile.portX());
@@ -77,7 +77,7 @@ class ProfileStoreTest {
     }
 
     @Test
-    @DisplayName("坏文件降级为空列表，不抛异常")
+    @DisplayName("a corrupt file degrades to an empty list instead of throwing")
     void corruptFileDegrades() throws Exception {
         Path file = tempDir.resolve("profiles.json");
         Files.writeString(file, "{ not json", StandardCharsets.UTF_8);
@@ -87,22 +87,22 @@ class ProfileStoreTest {
     }
 
     @Test
-    @DisplayName("upsert / remove 维护 defaultProfile")
+    @DisplayName("upsert / remove maintain defaultProfile")
     void upsertAndRemove() throws Exception {
         ProfileStore store = store();
         store.save(List.of(ConnectionProfile.of("a", "h1", 1, 0, "d", "")), "a");
 
         store.upsert(ConnectionProfile.of("b", "h2", 2, 0, "d", ""), null);
         assertEquals(List.of("a", "b"), store.profiles().stream().map(ConnectionProfile::name).toList());
-        assertEquals("a", store.defaultProfileName(), "不传 default 时保留原默认");
+        assertEquals("a", store.defaultProfileName(), "the previous default is kept when no default is passed");
 
         store.remove("a");
         assertEquals(List.of("b"), store.profiles().stream().map(ConnectionProfile::name).toList());
-        assertEquals("b", store.defaultProfileName(), "删掉默认项后应落到剩下的第一条");
+        assertEquals("b", store.defaultProfileName(), "removing the default falls back to the first remaining entry");
     }
 
     @Test
-    @DisplayName("写入是原子的，不留 .tmp")
+    @DisplayName("writing is atomic and leaves no .tmp behind")
     void atomicWrite() throws Exception {
         ProfileStore store = store();
         store.save(List.of(ConnectionProfile.of("a", "h", 1, 0, "d", "")), "a");
@@ -112,7 +112,7 @@ class ProfileStoreTest {
     }
 
     @Test
-    @DisplayName("必填字段校验")
+    @DisplayName("required fields are validated")
     void validatesRequiredFields() {
         assertThrows(IllegalArgumentException.class, () -> ConnectionProfile.of("", "h", 1, 0, "d", ""));
         assertThrows(IllegalArgumentException.class, () -> ConnectionProfile.of("n", "", 1, 0, "d", ""));

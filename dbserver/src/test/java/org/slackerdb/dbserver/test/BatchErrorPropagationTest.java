@@ -68,7 +68,7 @@ class BatchErrorPropagationTest {
     }
 
     @Test
-    @DisplayName("连续 10 次失败批处理：每次都拿得到 Conversion Error，连接不会被静默关闭")
+    @DisplayName("10 failing batches in a row: every one reports a Conversion Error and the connection is never closed silently")
     void failingBatchKeepsReportingRealError() throws Exception {
         try (Connection setup = DriverManager.getConnection(url(), "", "");
              Statement statement = setup.createStatement()) {
@@ -89,14 +89,14 @@ class BatchErrorPropagationTest {
 
                 try {
                     insert.executeBatch();
-                    fail("第 " + i + " 次：坏值批处理竟然成功了");
+                    fail("round " + i + ": the bad-value batch unexpectedly succeeded");
                 } catch (SQLException expected) {
                     String message = expected.getMessage() == null ? "" : expected.getMessage();
                     assertFalse(message.contains("I/O error"),
-                            "第 " + i + " 次：客户端收到的是 I/O 错误（连接被静默关闭），实际：" + message);
+                            "round " + i + ": the client got an I/O error (connection closed silently), actual: " + message);
                     assertTrue(message.contains("Conversion Error") || message.contains("could not convert")
                                     || message.contains("Could not convert"),
-                            "第 " + i + " 次：应拿到具体的转换错误，实际：" + message);
+                            "round " + i + ": expected a concrete conversion error, actual: " + message);
                 }
             }
         }
@@ -108,7 +108,7 @@ class BatchErrorPropagationTest {
             assertTrue(rs.next());
             // 注意：autocommit 下 JDBC 批量**不是原子的**（每条各自成事务），
             // 所以这里不断言行数；要"要么全进要么不进"必须显式开事务（控制台的导入器就是这么做的）。
-            assertEquals(10, rs.getInt(1), "每条失败批处理里的那行好数据都各自提交了");
+            assertEquals(10, rs.getInt(1), "the good row of each failing batch was committed on its own");
         }
     }
 }

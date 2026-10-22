@@ -23,7 +23,7 @@ class ConnectProfileTest {
     Path tempDir;
 
     @Test
-    @DisplayName("连接配置 → _connect 串：[user@]host:port/database")
+    @DisplayName("connection profile -> _connect string: [user@]host:port/database")
     void convertsProfileToLogonString() {
         assertEquals("127.0.0.1:4409/m0",
                 Cli.logonStringFor(ConnectionProfile.of("local", "127.0.0.1", 4409, 0, "m0", "")));
@@ -32,7 +32,7 @@ class ConnectProfileTest {
     }
 
     @Test
-    @DisplayName("ProfileStore 能按名字找到 dbcli 要用的连接")
+    @DisplayName("ProfileStore finds the connection dbcli needs by name")
     void findsProfileByName() throws Exception {
         ProfileStore store = new ProfileStore(tempDir.resolve("profiles.json"));
         store.save(List.of(ConnectionProfile.of("local", "127.0.0.1", 4409, 8409, "m0", ""),
