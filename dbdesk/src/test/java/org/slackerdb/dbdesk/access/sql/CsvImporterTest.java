@@ -167,6 +167,45 @@ class CsvImporterTest {
     }
 
     @Test
+    @DisplayName("COPY 路径：坏行落在块中间时，跳过模式仍能继续并报出行号")
+    void copyPathSkipsBadRowInsideChunk() throws Exception {
+        Path file = csv("id,name,amount,note\n"
+                + "40,good,1.00,ok\n"
+                + "bad-id,broken,1.00,bad\n"
+                + "41,good2,2.00,ok\n");
+
+        CsvImporter.Options options = new CsvImporter.Options(',', true, "", 10, false,
+                StandardCharsets.UTF_8, true, 100);
+        CsvImporter.ImportResult result = CsvImporter.importInto(URL, TABLE,
+                List.of("id", "name", "amount", "note"), file, options, () -> false);
+
+        assertEquals(2, result.imported(), "COPY 块失败后应回落逐行，跳过坏行继续");
+        assertEquals(1, result.failed());
+        assertEquals(3, result.errors().get(0).line(), "错误行号必须是 CSV 行号（含表头）");
+    }
+
+    @Test
+    @DisplayName("COPY 路径：5 万行要远快于逐行（回归：别把极速路径改没了）")
+    void copyPathIsFastForLargeFile() throws Exception {
+        StringBuilder text = new StringBuilder("id,name,amount,note\n");
+        for (int i = 0; i < 50_000; i++) {
+            text.append(50_000 + i).append(",user-").append(i).append(',').append(i % 1000)
+                    .append(".50,row-").append(i).append('\n');
+        }
+        Path file = csv(text.toString());
+
+        CsvImporter.Options options = new CsvImporter.Options(',', true, "", 1_000, true,
+                StandardCharsets.UTF_8, true, 10_000);
+        CsvImporter.ImportResult result = CsvImporter.importInto(URL, TABLE,
+                List.of("id", "name", "amount", "note"), file, options, () -> false);
+
+        assertEquals(50_000, result.imported());
+        // 逐行路径在这台机器上约 776 行/秒（5 万行 ≈ 64 s）；COPY 是毫秒级，留足余量
+        assertTrue(result.elapsedMillis() < 15_000,
+                "5 万行走 COPY 应该远快于逐行，实际耗时 " + result.elapsedMillis() + " ms");
+    }
+
+    @Test
     @DisplayName("预览：只读前 N 行，不改库")
     void previewReturnsRows() throws Exception {
         Path file = csv("id,name\n1,a\n2,b\n3,c\n");
