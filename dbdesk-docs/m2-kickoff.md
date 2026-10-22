@@ -266,3 +266,20 @@ GET  /history?hours=1 → count=1, summary={success:1,failed:0,running:0}, retCo
 - 契约测试 **15/15**（新增：跨 run 倒序/过滤/limit/汇总；`globalHistory:true`）
 - 控制台 `SchedulerViewTest` **3/3**（模板上传删除；**SHELL 任务真跑 → 历史出现"成功"**；run/任务全链路）
 - dbdesk 全量 **77 个用例：74 绿 + 3 条件跳过**
+---
+
+## 10. 模板整包导入（已完成，`zipImport=true`）
+
+`POST /scheduler/project/{type}/import`，Body `{"contentBase64":"<zip 的 base64>"}`。
+
+- 为什么用 base64 而不是 multipart：Javalin 的 multipart 要改全局配置（maxRequestSize 等），
+  而这里只需要传一个文件；base64 塞进 JSON 就够，不用为一次导入动服务端配置。
+- 安全：**每个条目都做路径越界检查**（绝对路径、`..` 一律 400）；条目数 ≤500、解压总量 ≤50 MB（防 zip 炸弹）。
+- 导入后立刻用 `TaskTemplateLoader` 解析一遍，返回 `count/taskCount/warnings`。
+
+控制台：模板面板里加了「上传 zip」控件（Vaadin 24 的 `Upload` 走 `UploadHandler`，事件里直接拿 `InputStream`），
+选完文件自动上传，结果行显示"已导入 N 个文件，模板任务 M 个"。
+
+实测（UI）：`zip import project=demo | result='已导入 2 个文件，模板任务 1 个'`。
+
+测试：契约 **17/17**（新增：整包导入可用、越界条目/坏 base64 拒绝）；`SchedulerViewTest` **4/4**。

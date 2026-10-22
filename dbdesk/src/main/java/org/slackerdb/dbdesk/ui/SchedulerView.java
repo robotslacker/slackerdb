@@ -393,6 +393,32 @@ public class SchedulerView extends VerticalLayout {
         delete.setId("tpl-delete");
         delete.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
 
+        // 整包导入：Vaadin 24 的 Upload 走 UploadHandler（事件里能直接拿 InputStream）
+        com.vaadin.flow.component.upload.Upload zipUpload = new com.vaadin.flow.component.upload.Upload(event -> {
+            byte[] bytes;
+            try (var in = event.getInputStream()) {
+                bytes = in.readAllBytes();
+            } catch (Exception e) {
+                getUI().ifPresent(ui -> ui.access(() -> templateResult.setText("读取上传失败：" + e.getMessage())));
+                return;
+            }
+            String project = templateProject;
+            getUI().ifPresent(ui -> ui.access(() -> {
+                try {
+                    SchedulerClient.ImportResult result = client().importZip(project,
+                            java.util.Base64.getEncoder().encodeToString(bytes));
+                    templateResult.setText(String.format("已导入 %d 个文件，模板任务 %d 个%s",
+                            result.count(), result.taskCount(),
+                            result.warnings().isEmpty() ? "" : "，告警：" + String.join("；", result.warnings())));
+                } catch (SchedulerClient.SchedulerException e) {
+                    templateResult.setText("导入失败：" + e.getMessage());
+                }
+            }));
+        });
+        zipUpload.setId("tpl-import-zip");
+        zipUpload.setMaxFiles(1);
+        zipUpload.setAcceptedFileTypes(".zip");
+        zipUpload.setMaxFileSize(50 * 1024 * 1024);
         Button close = new Button("收起", event -> templatePanel.setVisible(false));
         close.setId("tpl-close");
 
@@ -400,7 +426,7 @@ public class SchedulerView extends VerticalLayout {
         templatePanel.setWidthFull();
         templatePanel.setPadding(false);
         templatePanel.add(new H3("项目模板"), templatePath, templateContent,
-                new HorizontalLayout(load, upload, delete, close), templateResult);
+                new HorizontalLayout(load, upload, delete, zipUpload, close), templateResult);
         templatePanel.setVisible(false);
     }
 

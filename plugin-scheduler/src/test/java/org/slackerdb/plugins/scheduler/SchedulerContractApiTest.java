@@ -596,4 +596,64 @@ class SchedulerContractApiTest {
         assertTrue(caps.body().contains("\"globalHistory\":true"),
                 "能力里 globalHistory 应为 true，实际: " + caps.body());
     }
+
+    // ========== 模板 zip 导入（zipImport） ==========
+
+    private static String zipBase64(java.util.Map<String, String> files) throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(bytes)) {
+            for (java.util.Map.Entry<String, String> entry : files.entrySet()) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(entry.getKey()));
+                zip.write(entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return java.util.Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    @Test
+    @DisplayName("zipImport：整包导入模板并立即可用")
+    void zipImportProject() throws Exception {
+        String projectType = "itzip";
+        String taskList = """
+                { "tasks": [ { "taskName": "zip_task", "taskScript": "scripts/z.hwf" } ] }
+                """;
+        String base64 = zipBase64(java.util.Map.of(
+                "conf/defaultSchedulerTask.json", taskList,
+                "scripts/z.hwf", "// hello from zip"));
+
+        JSONObject payload = new JSONObject();
+        payload.put("contentBase64", base64);
+        HttpResponse<String> response = post("/scheduler/project/" + projectType + "/import", payload.toJSONString());
+        assertEquals(200, response.statusCode(), "导入 zip 应 200，实际: " + response.body());
+        JSONObject body = JSONObject.parseObject(response.body());
+        assertEquals(2, body.getIntValue("count"), "应写入 2 个文件，实际: " + response.body());
+        assertEquals(1, body.getIntValue("taskCount"), "导入后应立刻解析出 1 个任务，实际: " + response.body());
+
+        HttpResponse<String> project = get("/scheduler/project/" + projectType);
+        assertTrue(project.body().contains("zip_task"), "项目详情应包含导入的任务，实际: " + project.body());
+
+        HttpResponse<String> caps = get("/scheduler/capabilities");
+        assertTrue(caps.body().contains("\"zipImport\":true"), "能力里 zipImport 应为 true，实际: " + caps.body());
+    }
+
+    @Test
+    @DisplayName("zipImport：拒绝越界条目与坏 base64")
+    void zipImportRejectsTraversal() throws Exception {
+        String projectType = "itzip2";
+        String base64 = zipBase64(java.util.Map.of(
+                "../evil.txt", "pwned",
+                "conf/defaultSchedulerTask.json", "{\"tasks\":[]}"));
+
+        JSONObject payload = new JSONObject();
+        payload.put("contentBase64", base64);
+        HttpResponse<String> response = post("/scheduler/project/" + projectType + "/import", payload.toJSONString());
+        assertEquals(400, response.statusCode(), "越界条目应 400，实际: " + response.body());
+        assertFalse(Files.exists(tempDir.resolve("projects").resolve("evil.txt")),
+                "越界文件绝不能被写到项目目录之外");
+
+        HttpResponse<String> badBase64 = post("/scheduler/project/" + projectType + "/import",
+                "{\"contentBase64\":\"not-base64!!\"}");
+        assertEquals(400, badBase64.statusCode(), "坏 base64 应 400，实际: " + badBase64.body());
+    }
 }

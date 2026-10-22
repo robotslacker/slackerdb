@@ -286,4 +286,5 @@
    - ✅ 控制台 `/scheduler`：run 列表（建/启停/丢弃）、任务表、建改删任务、登记调度、日志尾巴；菜单随 etl 能力显隐
    - ✅ 模板写接口（`templates=true`）+ 控制台项目下拉框/模板对话框
    - ✅ 跨 run 执行流水（`globalHistory=true`）+ 控制台历史区（时间范围/汇总/耗时/结果）
-   - 待做：`zipImport`（整包模板导入）、HOP 就绪（需外部 `hop.runScript`）
+   - ✅ 模板整包导入（`zipImport=true`，控制台上传 zip，路径越界/zip 炸弹有防护）
+   - 待做：HOP 就绪（需外部 `hop.runScript`）、调度页增强（任务编辑/运行详情/日志筛选）

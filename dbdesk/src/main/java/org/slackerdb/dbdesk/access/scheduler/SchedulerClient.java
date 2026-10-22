@@ -87,6 +87,10 @@ public final class SchedulerClient implements AutoCloseable {
         }
     }
 
+    /** 模板导入结果。 */
+    public record ImportResult(int count, int taskCount, List<String> warnings) {
+    }
+
     /** 历史页：行 + 汇总。 */
     public record HistoryPage(List<HistoryRow> rows, int success, int failed, int running) {
     }
@@ -256,6 +260,18 @@ public final class SchedulerClient implements AutoCloseable {
             return node.toString();
         }
     }
+    /** 整包导入模板（zip 的 base64）。 */
+    public ImportResult importZip(String projectType, String base64) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("contentBase64", base64);
+        JsonNode root = post("/scheduler/project/" + projectType + "/import", body);
+        List<String> warnings = new ArrayList<>();
+        for (JsonNode node : root.path("warnings")) {
+            warnings.add(node.asString(""));
+        }
+        return new ImportResult(root.path("count").asInt(0), root.path("taskCount").asInt(0), warnings);
+    }
+
     /** 读模板文件内容。 */
     public String templateFile(String projectType, String path) throws SchedulerException {
         JsonNode root = get("/scheduler/project/" + projectType + "/file?path=" + urlEncode(path));

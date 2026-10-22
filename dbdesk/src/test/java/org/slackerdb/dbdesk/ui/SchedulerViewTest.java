@@ -229,4 +229,44 @@ class SchedulerViewTest {
         assertTrue(error.isBlank(), "全流程不应报错，实际：" + error);
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
+
+    @Test
+    void importsProjectZip() throws Exception {
+        page.waitForSelector("#template-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        String project = (String) page.evaluate("() => document.querySelector('#run-project').value || ''");
+        org.junit.jupiter.api.Assumptions.assumeTrue(project != null && !project.isBlank(),
+                "模板目录里没有项目类型，跳过");
+
+        // 造一个 zip：conf/defaultSchedulerTask.json + scripts/z.hwf
+        java.nio.file.Path zip = java.nio.file.Paths.get("target", "it-import-" + System.nanoTime() + ".zip");
+        Files.createDirectories(zip.getParent());
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("conf/defaultSchedulerTask.json"));
+            out.write(("{ \"tasks\": [ { \"taskName\": \"zip_ui_task\", \"taskScript\": \"scripts/z.hwf\" } ] }")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("scripts/z.hwf"));
+            out.write("// imported by ui test".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        page.click("#template-button");
+        page.waitForSelector("#tpl-import-zip", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        page.setInputFiles("#tpl-import-zip input[type=file]", zip);
+        page.waitForFunction("() => document.querySelector('#tpl-result').textContent.includes('已导入')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String result = page.locator("#tpl-result").textContent();
+
+        System.out.printf("[M2] zip import project=%s | result='%s'%n", project, result);
+
+        assertTrue(result.contains("已导入 2 个文件"), "应导入 2 个文件，实际：" + result);
+        assertTrue(result.contains("模板任务 1 个"), "导入后应解析出 1 个任务，实际：" + result);
+
+        // 清理：删掉导入的清单文件（其余文件留着无害）
+        page.click("#tpl-delete");
+        page.waitForFunction("() => document.querySelector('#tpl-result').textContent.includes('已删除') ||"
+                        + " document.querySelector('#tpl-result').textContent.includes('删除失败')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
 }

@@ -120,6 +120,7 @@ public class SchedulerController {
         app.unsafe.routes.get("/scheduler/project/{projectType}/file", this::handleReadTemplateFile);
         app.unsafe.routes.post("/scheduler/project/{projectType}/upload", this::handleUploadTemplate);
         app.unsafe.routes.post("/scheduler/project/{projectType}/delete", this::handleDeleteTemplate);
+        app.unsafe.routes.post("/scheduler/project/{projectType}/import", this::handleImportZip);
 
         // ========== 平台契约路由 ==========
         // 能力声明：客户端据此显隐 ETL 入口与按钮，而不是探测 /scheduler/status
@@ -209,7 +210,7 @@ public class SchedulerController {
             features.put("templates", true);       // 模板写（上传/删除）
             features.put("globalHistory", true);   // 跨 run 的执行流水（/scheduler/history）
             features.put("sqlTask", false);        // 恒为 false：SQL 不是任务类型（写进 HOP 工作流的 SQL action）
-            features.put("zipImport", false);
+            features.put("zipImport", true);
             body.put("features", features);
 
             Map<String, Object> quartz = new LinkedHashMap<>();
@@ -363,6 +364,9 @@ public class SchedulerController {
     // ========== 模板写接口（M2） ==========
 
     /** 项目类型只允许字母数字下划线点横线：它是目录名，先挡住奇怪的输入再谈路径安全。 */
+    /** 导入上限：防止 zip 炸弹把磁盘写满。 */
+    private static final long MAX_IMPORT_BYTES = 50L * 1024 * 1024;
+    private static final int MAX_IMPORT_ENTRIES = 500;
     private static final java.util.regex.Pattern PROJECT_TYPE_PATTERN =
             java.util.regex.Pattern.compile("[A-Za-z0-9_.-]{1,64}");
 
@@ -470,6 +474,93 @@ public class SchedulerController {
         }
     }
 
+    /**
+     * POST /scheduler/project/{projectType}/import
+     * Body: {@code {"contentBase64":"<zip 的 base64>"}} —— 整包导入项目模板。
+     *
+     * <p>为什么用 base64 而不是 multipart：Javalin 的 multipart 需要额外的全局配置
+     * （maxRequestSize 等），而控制台只需要传一个文件；base64 放进 JSON 就够了，
+     * 也不用为一次导入改服务器配置。</p>
+     *
+     * <p>安全：每个条目都做**路径越界检查**（绝对路径/`..` 一律拒绝），并限制条目数与总大小，
+     * 避免 zip 炸弹把磁盘写满。</p>
+     */
+    private void handleImportZip(Context ctx) {
+        String projectType = ctx.pathParam("projectType");
+        try {
+            if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
+                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                return;
+            }
+            JSONObject body = ctx.bodyAsClass(JSONObject.class);
+            String base64 = body.getString("contentBase64");
+            if (base64 == null || base64.isBlank()) {
+                ctx.status(400).json(Map.of("error", "contentBase64 is required"));
+                return;
+            }
+            byte[] bytes;
+            try {
+                bytes = java.util.Base64.getDecoder().decode(base64);
+            } catch (IllegalArgumentException e) {
+                ctx.status(400).json(Map.of("error", "contentBase64 不是合法 base64"));
+                return;
+            }
+            if (bytes.length > MAX_IMPORT_BYTES) {
+                ctx.status(400).json(Map.of("error", "zip 超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB"));
+                return;
+            }
+
+            Path root = Paths.get(projectHome, projectType).toAbsolutePath().normalize();
+            Files.createDirectories(root);
+            List<String> written = new ArrayList<>();
+            long total = 0;
+            int entries = 0;
+            try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+                    new java.io.ByteArrayInputStream(bytes))) {
+                java.util.zip.ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    if (++entries > MAX_IMPORT_ENTRIES) {
+                        throw new IllegalArgumentException("zip 条目过多（上限 " + MAX_IMPORT_ENTRIES + "）");
+                    }
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    String name = entry.getName().replace('\\', '/');
+                    Path target = root.resolve(name).normalize();
+                    if (!target.startsWith(root)) {
+                        throw new IllegalArgumentException("zip 内路径越界: " + name);
+                    }
+                    Files.createDirectories(target.getParent());
+                    byte[] content = zip.readAllBytes();
+                    total += content.length;
+                    if (total > MAX_IMPORT_BYTES) {
+                        throw new IllegalArgumentException("zip 解压后超过大小上限");
+                    }
+                    Files.write(target, content);
+                    written.add(name);
+                }
+            }
+
+            org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader.Loaded loaded =
+                    org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader
+                            .load(Paths.get(projectHome), projectType, null);
+            logger.info("[SCHEDULER] 模板 zip 已导入: project={} files={} tasks={}",
+                    projectType, written.size(), loaded.tasks().size());
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("retCode", 0);
+            result.put("projectType", projectType);
+            result.put("count", written.size());
+            result.put("files", written);
+            result.put("taskCount", loaded.tasks().size());
+            result.put("warnings", loaded.warnings());
+            ctx.json(result);
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] 导入模板 zip 失败: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to import zip: " + e.getMessage()));
+        }
+    }
     /** POST /scheduler/project/{projectType}/delete，Body: {@code {"path":"conf/defaultSchedulerTask.json"}} */
     private void handleDeleteTemplate(Context ctx) {
         String projectType = ctx.pathParam("projectType");
