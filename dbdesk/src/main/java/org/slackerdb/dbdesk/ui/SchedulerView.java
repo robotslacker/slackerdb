@@ -3,6 +3,7 @@ package org.slackerdb.dbdesk.ui;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.combobox.ComboBox;
+import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.H3;
@@ -39,9 +40,10 @@ public class SchedulerView extends VerticalLayout {
     private final Span errorText = new Span();
 
     private final Grid<SchedulerClient.RunInfo> runGrid = new Grid<>(SchedulerClient.RunInfo.class, false);
-    private final TextField projectType = new TextField("项目类型");
+    private final ComboBox<String> projectType = new ComboBox<>("项目类型");
     private final TextField runIdField = new TextField("runId（可空）");
     private final Button createRun = new Button("新建 run");
+    private final Button templateButton = new Button("模板…");
     private final Button startRun = new Button("启动");
     private final Button stopRun = new Button("停止");
     private final Button dropRun = new Button("丢弃");
@@ -88,11 +90,15 @@ public class SchedulerView extends VerticalLayout {
         buildTaskGrid();
 
         projectType.setId("run-project");
-        projectType.setValue("demo");
+        projectType.setAllowCustomValue(true); // 模板目录还没建的场景也要能输入
+        // 注意：ComboBox 在 setItems 之前 setValue 会抛 "Cannot set a value … without items"，
+        // 默认值放到 reloadAll() 拿到项目列表之后再选。
         runIdField.setId("run-id");
         createRun.setId("run-create");
         createRun.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         createRun.addClickListener(event -> createRun());
+        templateButton.setId("template-button");
+        templateButton.addClickListener(event -> openTemplateDialog());
         startRun.setId("run-start");
         startRun.addClickListener(event -> runAction("start"));
         stopRun.setId("run-stop");
@@ -136,7 +142,7 @@ public class SchedulerView extends VerticalLayout {
         VerticalLayout left = new VerticalLayout(
                 new H3("Run"),
                 new HorizontalLayout(projectType, runIdField, createRun),
-                new HorizontalLayout(startRun, stopRun, dropRun),
+                new HorizontalLayout(startRun, stopRun, dropRun, templateButton),
                 runGrid);
         left.setPadding(false);
         left.setWidth("46%");
@@ -238,6 +244,20 @@ public class SchedulerView extends VerticalLayout {
             errorText.setText("调度器不可用：" + e.getMessage());
             runGrid.setItems(List.of());
             taskGrid.setItems(List.of());
+            return;
+        }
+        // 项目列表单独 try：它挂了不该把整个页面标成"不可用"（下拉框退化成手填）
+        try {
+            List<String> projects = client().projects();
+            projectType.setItems(projects);
+            if (projectType.getValue() == null || projectType.getValue().isBlank()) {
+                projectType.setValue(projects.isEmpty() ? "demo" : projects.get(0));
+            }
+        } catch (SchedulerClient.SchedulerException e) {
+            projectType.setItems(List.of());
+            if (projectType.getValue() == null || projectType.getValue().isBlank()) {
+                projectType.setValue("demo");
+            }
         }
     }
 
@@ -260,6 +280,89 @@ public class SchedulerView extends VerticalLayout {
         } catch (SchedulerClient.SchedulerException e) {
             errorText.setText("新建 run 失败：" + e.getMessage());
         }
+    }
+
+    /**
+     * 模板编辑对话框：读/写/删 {@code projects/<type>/…} 下的文件。
+     *
+     * <p>默认打开 {@code conf/defaultSchedulerTask.json}（调度器的任务清单文件名是固定的），
+     * 内容给一份最小可用样例，省得用户从零猜字段。</p>
+     */
+    private void openTemplateDialog() {
+        String project = projectType.getValue();
+        if (project == null || project.isBlank()) {
+            errorText.setText("先在左边选/填一个项目类型");
+            return;
+        }
+
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("项目模板 · " + project);
+        dialog.setWidth("760px");
+
+        TextField path = new TextField("相对路径");
+        path.setId("tpl-path");
+        path.setValue("conf/defaultSchedulerTask.json");
+        path.setWidthFull();
+
+        TextArea content = new TextArea("内容（JSON）");
+        content.setId("tpl-content");
+        content.setWidthFull();
+        content.setHeight("300px");
+        content.setValue("""
+                {
+                  "tasks": [
+                    {
+                      "taskName": "load_fact",
+                      "taskScript": "load_fact.hwf",
+                      "taskScriptType": "HOP",
+                      "taskRunPolicy": "CRONTAB",
+                      "taskCrontabExpr": "0 0 3 * * ?",
+                      "taskFailPolicy": "STOP",
+                      "taskStartupOrder": 10
+                    }
+                  ]
+                }
+                """);
+
+        Span result = new Span();
+        result.setId("tpl-result");
+
+        Button load = new Button("读取", event -> {
+            try {
+                content.setValue(client().templateFile(project, path.getValue()));
+                result.setText("已读取");
+            } catch (SchedulerClient.SchedulerException e) {
+                result.setText("读取失败：" + e.getMessage());
+            }
+        });
+        load.setId("tpl-load");
+
+        Button upload = new Button("上传", event -> {
+            try {
+                List<String> warnings = client().uploadTemplate(project, path.getValue(), content.getValue());
+                result.setText(warnings.isEmpty() ? "已上传（无告警）" : "已上传，告警：" + String.join("；", warnings));
+            } catch (SchedulerClient.SchedulerException e) {
+                result.setText("上传失败：" + e.getMessage());
+            }
+        });
+        upload.setId("tpl-upload");
+        upload.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+
+        Button delete = new Button("删除", event -> {
+            try {
+                client().deleteTemplate(project, path.getValue());
+                result.setText("已删除");
+            } catch (SchedulerClient.SchedulerException e) {
+                result.setText("删除失败：" + e.getMessage());
+            }
+        });
+        delete.setId("tpl-delete");
+        delete.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
+
+        Button close = new Button("关闭", event -> dialog.close());
+
+        dialog.add(new VerticalLayout(path, content, new HorizontalLayout(load, upload, delete, close), result));
+        dialog.open();
     }
 
     private void runAction(String action) {

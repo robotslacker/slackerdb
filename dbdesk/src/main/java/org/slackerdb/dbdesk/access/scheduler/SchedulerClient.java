@@ -159,6 +159,45 @@ public final class SchedulerClient implements AutoCloseable {
         post("/scheduler/run/" + runId + "/task/schedule", body);
     }
 
+    /** 可用的项目类型（模板目录名）。 */
+    public List<String> projects() throws SchedulerException {
+        JsonNode root = get("/scheduler/project/list");
+        List<String> projects = new ArrayList<>();
+        for (JsonNode node : root.path("projects")) {
+            projects.add(node.asString(""));
+        }
+        return projects;
+    }
+
+    /** 读模板文件内容。 */
+    public String templateFile(String projectType, String path) throws SchedulerException {
+        JsonNode root = get("/scheduler/project/" + projectType + "/file?path=" + urlEncode(path));
+        return root.path("content").asString("");
+    }
+
+    /**
+     * 上传（写）模板文件。
+     *
+     * @return 服务端的 warnings（字段拼错、策略不支持等），空表示没有告警
+     */
+    public List<String> uploadTemplate(String projectType, String path, String content) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("path", path);
+        body.put("content", content);
+        JsonNode root = post("/scheduler/project/" + projectType + "/upload", body);
+        List<String> warnings = new ArrayList<>();
+        for (JsonNode node : root.path("warnings")) {
+            warnings.add(node.asString(""));
+        }
+        return warnings;
+    }
+
+    public void deleteTemplate(String projectType, String path) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("path", path);
+        post("/scheduler/project/" + projectType + "/delete", body);
+    }
+
     /** 任务日志尾巴（默认 200 行）。 */
     public String taskLog(String runId, String taskName, int tail) throws SchedulerException {
         JsonNode root = get("/scheduler/run/" + runId + "/log?taskName=" + urlEncode(taskName) + "&tail=" + tail);

@@ -82,9 +82,9 @@ public class SchedulerController {
         app.unsafe.routes.get("/scheduler/status", this::handleSchedulerStatus);
 
         // ========== Project routes ==========
-        app.unsafe.routes.get("/scheduler/project/{projectType}", this::handleGetProject);
+        // 静态路由必须在参数化路由**之前**注册：否则 /scheduler/project/list 会被 {projectType} 吃掉（实测 404）
         app.unsafe.routes.get("/scheduler/project/list", this::handleListProjects);
-
+        app.unsafe.routes.get("/scheduler/project/{projectType}", this::handleGetProject);
         // ========== Run routes ==========
         // IMPORTANT: Static routes must be registered BEFORE parameterized routes
         // to avoid path parameters matching literal path segments.
@@ -112,6 +112,11 @@ public class SchedulerController {
         app.unsafe.routes.get("/scheduler/run/{runId}/log", this::handleViewLog);
         app.unsafe.routes.get("/scheduler/run/{runId}/variables", this::handleRunVariables);
         app.unsafe.routes.get("/scheduler/describeCrontabExpr", this::handleDescribeCrontabExpr);
+
+        // ========== 模板写接口（M2）：项目模板目录的读/写/删 ==========
+        app.unsafe.routes.get("/scheduler/project/{projectType}/file", this::handleReadTemplateFile);
+        app.unsafe.routes.post("/scheduler/project/{projectType}/upload", this::handleUploadTemplate);
+        app.unsafe.routes.post("/scheduler/project/{projectType}/delete", this::handleDeleteTemplate);
 
         // ========== 平台契约路由 ==========
         // 能力声明：客户端据此显隐 ETL 入口与按钮，而不是探测 /scheduler/status
@@ -198,7 +203,7 @@ public class SchedulerController {
             // 尚未提供的写能力一律如实声明 false —— 客户端据此隐藏按钮，而不是"点了才知道没有"
             features.put("taskCrud", true);        // 任务增/改/删（/task/create|update|delete）
             features.put("templateRead", true);    // 只能读项目模板目录
-            features.put("templates", false);      // 模板写（上传/删除/zip 导入）
+            features.put("templates", true);       // 模板写（上传/删除）
             features.put("globalHistory", false);  // 跨实例的执行流水
             features.put("sqlTask", false);        // 恒为 false：SQL 不是任务类型（写进 HOP 工作流的 SQL action）
             features.put("zipImport", false);
@@ -350,6 +355,148 @@ public class SchedulerController {
 
         String[] projectTypes = dir.list((d, name) -> new File(d, name).isDirectory());
         ctx.json(Map.of("projects", projectTypes != null ? Arrays.asList(projectTypes) : Collections.emptyList()));
+    }
+
+    // ========== 模板写接口（M2） ==========
+
+    /** 项目类型只允许字母数字下划线点横线：它是目录名，先挡住奇怪的输入再谈路径安全。 */
+    private static final java.util.regex.Pattern PROJECT_TYPE_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_.-]{1,64}");
+
+    /**
+     * 把相对路径解析到 {@code <projectHome>/<projectType>/} 之下，**越界直接拒绝**。
+     *
+     * <p>只靠 {@code resolve().normalize()} 不够：{@code ../} 会穿出去，绝对路径会直接覆盖别处。
+     * 这里先拒绝绝对路径，再校验规范化后的前缀。</p>
+     */
+    private Path resolveTemplatePath(String projectType, String relative) {
+        if (relative == null || relative.isBlank()) {
+            throw new IllegalArgumentException("path is required");
+        }
+        Path root = Paths.get(projectHome, projectType).toAbsolutePath().normalize();
+        Path candidate = Paths.get(relative);
+        if (candidate.isAbsolute()) {
+            throw new IllegalArgumentException("path 必须是相对于项目目录的相对路径: " + relative);
+        }
+        Path target = root.resolve(candidate).toAbsolutePath().normalize();
+        if (!target.startsWith(root)) {
+            throw new IllegalArgumentException("path 越界: " + relative);
+        }
+        return target;
+    }
+
+    /** GET /scheduler/project/{projectType}/file?path=conf/defaultSchedulerTask.json */
+    private void handleReadTemplateFile(Context ctx) {
+        String projectType = ctx.pathParam("projectType");
+        try {
+            if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
+                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                return;
+            }
+            String relative = ctx.queryParam("path");
+            if (relative == null || relative.isBlank()) {
+                relative = "conf/" + TaskTemplateLoader.FILE_NAME;
+            }
+            Path target = resolveTemplatePath(projectType, relative);
+            if (!Files.isRegularFile(target)) {
+                ctx.status(404).json(Map.of("error", "模板文件不存在: " + relative));
+                return;
+            }
+            ctx.json(Map.of("projectType", projectType, "path", relative,
+                    "content", Files.readString(target, StandardCharsets.UTF_8)));
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] 读模板失败: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to read template: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * POST /scheduler/project/{projectType}/upload
+     * Body: {@code {"path":"conf/defaultSchedulerTask.json","content":"<JSON 文本>"}}
+     *
+     * <p><b>先校验 JSON、后落盘</b>：写坏一份模板比不写更糟 —— 下次建 run 会整单失败，
+     * 而且很难看出是哪一步坏的。落盘后再用 {@link TaskTemplateLoader} 读一遍，
+     * 把 warnings（字段拼错、策略不支持等）原样返回给调用方。</p>
+     */
+    private void handleUploadTemplate(Context ctx) {
+        String projectType = ctx.pathParam("projectType");
+        try {
+            if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
+                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                return;
+            }
+            JSONObject body = ctx.bodyAsClass(JSONObject.class);
+            String relative = body.getString("path");
+            if (relative == null || relative.isBlank()) {
+                relative = "conf/" + TaskTemplateLoader.FILE_NAME;
+            }
+            String content = body.getString("content");
+            if (content == null || content.isBlank()) {
+                ctx.status(400).json(Map.of("error", "content is required"));
+                return;
+            }
+            try {
+                JSON.parseObject(content);
+            } catch (Exception e) {
+                ctx.status(400).json(Map.of("error", "模板不是合法 JSON: " + e.getMessage()));
+                return;
+            }
+            Path target = resolveTemplatePath(projectType, relative);
+            Files.createDirectories(target.getParent());
+            Files.writeString(target, content, StandardCharsets.UTF_8);
+
+            org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader.Loaded loaded =
+                    org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader
+                            .load(Paths.get(projectHome), projectType, null);
+            logger.info("[SCHEDULER] 模板已写入: {} (tasks={})", target, loaded.tasks().size());
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("retCode", 0);
+            result.put("projectType", projectType);
+            result.put("path", relative);
+            result.put("file", target.toString());
+            result.put("taskCount", loaded.tasks().size());
+            result.put("warnings", loaded.warnings());
+            ctx.json(result);
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] 写模板失败: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to upload template: " + e.getMessage()));
+        }
+    }
+
+    /** POST /scheduler/project/{projectType}/delete，Body: {@code {"path":"conf/defaultSchedulerTask.json"}} */
+    private void handleDeleteTemplate(Context ctx) {
+        String projectType = ctx.pathParam("projectType");
+        try {
+            if (!PROJECT_TYPE_PATTERN.matcher(projectType).matches()) {
+                ctx.status(400).json(Map.of("error", "非法的项目类型: " + projectType));
+                return;
+            }
+            String relative = ctx.queryParam("path");
+            if (relative == null || relative.isBlank()) {
+                JSONObject body = ctx.bodyAsClass(JSONObject.class);
+                relative = body.getString("path");
+            }
+            if (relative == null || relative.isBlank()) {
+                relative = "conf/" + TaskTemplateLoader.FILE_NAME;
+            }
+            Path target = resolveTemplatePath(projectType, relative);
+            boolean deleted = Files.deleteIfExists(target);
+            if (!deleted) {
+                ctx.status(404).json(Map.of("error", "模板文件不存在: " + relative));
+                return;
+            }
+            logger.info("[SCHEDULER] 模板已删除: {}", target);
+            ctx.json(Map.of("retCode", 0, "projectType", projectType, "path", relative, "deleted", true));
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] 删模板失败: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to delete template: " + e.getMessage()));
+        }
     }
 
     // ========== Run Handlers ==========

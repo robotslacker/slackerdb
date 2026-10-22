@@ -194,3 +194,33 @@ mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/" 
 > `page.evaluate` 里的 `querySelector('#grid tr')` **拿不到**行；断言"某行消失"也别信 `textContent`
 > （被回收的单元格还在 DOM 里）。可靠写法：按 **light DOM 的 `vaadin-grid-cell-content`** 定位，
 > 必要时重载页面再断言。
+---
+
+## 8. 模板写接口（已完成，`templates=true`）
+
+| 端点 | 语义 | 状态码 |
+|---|---|---|
+| `GET /scheduler/project/{type}/file?path=…` | 读模板文件（默认 `conf/defaultSchedulerTask.json`） | 200 / 400 / 404 |
+| `POST /scheduler/project/{type}/upload` | 写模板；**先校验 JSON 再落盘**，落盘后立即用 `TaskTemplateLoader` 读一遍并返回 `warnings` | 200 / 400 |
+| `POST /scheduler/project/{type}/delete` | 删模板文件 | 200 / 400 / 404 |
+
+安全：项目类型只允许 `[A-Za-z0-9_.-]{1,64}`；相对路径**先拒绝绝对路径**，再校验规范化后仍以
+`<projectHome>/<type>/` 开头 —— `../../evil.json` 直接 400。
+
+控制台：`/scheduler` 里项目类型从"手填"变成**下拉框（数据来自 `/project/list`，仍允许自定义值）**，
+新增「模板…」按钮打开对话框（路径 + 内容 + 读取/上传/删除 + 结果行），内容预填一份最小可用样例。
+
+### 踩到的坑：`/scheduler/project/list` 被 `{projectType}` 吃掉
+
+路由注册顺序原来是 `{projectType}` 在前、`list` 在后，于是 `GET /scheduler/project/list` 落到
+`handleGetProject`，返回 `404 Project not found: list`。控制台一调项目列表就整页显示"不可用"。
+
+修：静态路由先注册（并补了一条回归用例 `projectListRouteIsNotShadowed`）。
+**这个坑在控制台之前一直没暴露**，因为没有客户端调用过 `/project/list`。
+
+顺带把控制台的 `projects()` 放进独立 try：项目列表挂了只让下拉框退化成手填，不该把整页标成"不可用"。
+
+### 测试
+
+- 契约测试 **14/14**（新增：模板上传→读回→删除；越界/绝对路径/坏 JSON 拒绝；`templates:true`；路由不被遮蔽）
+- 控制台：`SchedulerViewTest` **2/2**（模板上传+删除；run/任务全链路），真机跑

@@ -74,14 +74,42 @@ class SchedulerViewTest {
     }
 
     @Test
+    void uploadsProjectTemplate() throws Exception {
+        page.waitForSelector("#template-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        String project = (String) page.evaluate("() => document.querySelector('#run-project').value || ''");
+        org.junit.jupiter.api.Assumptions.assumeTrue(project != null && !project.isBlank(),
+                "模板目录里没有项目类型，跳过");
+
+        page.click("#template-button");
+        page.waitForSelector("#tpl-upload", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        page.fill("#tpl-content textarea",
+                "{ \"tasks\": [ { \"taskName\": \"ui_tpl_task\", \"taskScript\": \"x.hwf\" } ] }");
+        page.click("#tpl-upload");
+        page.waitForFunction("() => document.querySelector('#tpl-result').textContent.includes('已上传')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String uploadResult = page.locator("#tpl-result").textContent();
+
+        page.click("#tpl-delete");
+        page.waitForFunction("() => document.querySelector('#tpl-result').textContent.includes('已删除')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String deleteResult = page.locator("#tpl-result").textContent();
+
+        System.out.printf("[M2] template project=%s | upload='%s' | delete='%s'%n",
+                project, uploadResult, deleteResult);
+
+        assertTrue(uploadResult.contains("已上传"), "上传应成功，实际：" + uploadResult);
+        assertTrue(deleteResult.contains("已删除"), "删除应成功，实际：" + deleteResult);
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
     void createsRunAndTaskThenDropsRun() throws Exception {
         page.waitForFunction("() => document.querySelector('#sched-cap')"
                         + " && document.querySelector('#sched-cap').textContent.includes('contract')",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
         String capability = page.locator("#sched-cap").textContent();
 
-        // 新建 run
-        page.fill("#run-project input", "demo");
+        // 新建 run（项目类型已由下拉框自动选中模板目录里的第一条）
         page.fill("#run-id input", RUN_ID);
         page.click("#run-create");
         page.waitForFunction("(runId) => document.querySelector('#run-grid').textContent.includes(runId)",

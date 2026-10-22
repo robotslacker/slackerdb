@@ -142,6 +142,15 @@ class InstancesViewTest {
             page.waitForFunction("() => document.querySelector('#error-text')"
                             + " && document.querySelector('#error-text').textContent.includes('已终止会话')",
                     null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+            // Vaadin Grid 会回收单元格：被删掉的行可能还留在 DOM 里，直接断言 textContent 会偶发失败。
+            // 重载页面 + 重新刷新，再断言"服务端确实没了"。
+            page.waitForTimeout(500);
+            page.reload();
+            page.click("#connect-button");
+            page.waitForFunction("() => document.querySelector('#cap-summary')"
+                            + " && document.querySelector('#cap-summary').textContent.includes('apiVersion')",
+                    null, new Page.WaitForFunctionOptions().setTimeout(30_000));
             page.waitForFunction("() => !document.querySelector('#session-grid').textContent.includes('dbdesk-kill-test')",
                     null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 

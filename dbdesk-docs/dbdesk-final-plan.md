@@ -284,4 +284,5 @@
    - ✅ 插件能在默认服务端起来（参数大小写 / `sysaux` / `quartz` 三处修复，见 [m2-kickoff.md](m2-kickoff.md)）
    - ✅ 任务写接口 `create/update/delete`（`taskCrud=true`，局部更新 + 与内联任务同一套校验）
    - ✅ 控制台 `/scheduler`：run 列表（建/启停/丢弃）、任务表、建改删任务、登记调度、日志尾巴；菜单随 etl 能力显隐
-   - 待做：`templates`（模板写/上传）、`globalHistory`（跨实例历史）、`zipImport`、HOP 就绪（需外部 `hop.runScript`）
+   - ✅ 模板写接口（`templates=true`）+ 控制台项目下拉框/模板对话框
+   - 待做：`globalHistory`（跨实例历史）、`zipImport`、HOP 就绪（需外部 `hop.runScript`）
