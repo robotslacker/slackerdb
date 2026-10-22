@@ -473,4 +473,78 @@ class SchedulerContractApiTest {
         assertTrue(caps.body().contains("\"taskCrud\":true"),
                 "能力里 taskCrud 应为 true，实际: " + caps.body());
     }
+
+    // ========== 模板写接口（M2） ==========
+
+    @Test
+    @DisplayName("模板上传 → 读回 → 删除 全链路，上传后立即重新校验")
+    void templateUploadReadDelete() throws Exception {
+        String projectType = "itpl";
+        String template = """
+                {
+                  "tasks": [
+                    { "taskName": "t1", "taskScript": "a.hwf", "taskRunPolicy": "CRONTAB",
+                      "taskCrontabExpr": "0 0 5 * * ?" }
+                  ]
+                }
+                """;
+        JSONObject uploadPayload = new JSONObject();
+        uploadPayload.put("path", "conf/defaultSchedulerTask.json");
+        uploadPayload.put("content", template);
+        String uploadBody = uploadPayload.toJSONString();
+
+        HttpResponse<String> response = post("/scheduler/project/" + projectType + "/upload", uploadBody);
+        assertEquals(200, response.statusCode(), "上传模板应 200，实际: " + response.body());
+        JSONObject body = JSONObject.parseObject(response.body());
+        assertEquals(1, body.getIntValue("taskCount"), "上传后应立即解析出 1 个任务，实际: " + response.body());
+
+        HttpResponse<String> project = get("/scheduler/project/" + projectType);
+        assertTrue(project.body().contains("t1"), "项目详情应包含模板任务，实际: " + project.body());
+
+        HttpResponse<String> file = get("/scheduler/project/" + projectType
+                + "/file?path=conf/defaultSchedulerTask.json");
+        assertEquals(200, file.statusCode(), "读模板文件应 200，实际: " + file.body());
+        assertTrue(file.body().contains("t1"), "读回的内容应包含任务名，实际: " + file.body());
+
+        HttpResponse<String> deleted = post("/scheduler/project/" + projectType + "/delete",
+                "{\"path\":\"conf/defaultSchedulerTask.json\"}");
+        assertEquals(200, deleted.statusCode(), "删除模板应 200，实际: " + deleted.body());
+
+        HttpResponse<String> gone = get("/scheduler/project/" + projectType
+                + "/file?path=conf/defaultSchedulerTask.json");
+        assertEquals(404, gone.statusCode(), "删除后再读应 404，实际: " + gone.body());
+    }
+
+    @Test
+    @DisplayName("模板接口拒绝越界路径与坏 JSON，并如实声明 templates=true")
+    void templateRejectsTraversalAndBadJson() throws Exception {
+        String projectType = "itpl2";
+
+        HttpResponse<String> traversal = post("/scheduler/project/" + projectType + "/upload",
+                "{\"path\":\"../../evil.json\",\"content\":\"{}\"}");
+        assertEquals(400, traversal.statusCode(), "越界路径应 400，实际: " + traversal.body());
+
+        HttpResponse<String> absolute = get("/scheduler/project/" + projectType + "/file?path=/etc/passwd");
+        assertEquals(400, absolute.statusCode(), "绝对路径应 400，实际: " + absolute.body());
+
+        HttpResponse<String> badJson = post("/scheduler/project/" + projectType + "/upload",
+                "{\"path\":\"conf/x.json\",\"content\":\"{ not json\"}");
+        assertEquals(400, badJson.statusCode(), "坏 JSON 应 400（先校验后落盘），实际: " + badJson.body());
+
+        HttpResponse<String> caps = get("/scheduler/capabilities");
+        assertTrue(caps.body().contains("\"templates\":true"),
+                "能力里 templates 应为 true，实际: " + caps.body());
+    }
+
+    @Test
+    @DisplayName("/scheduler/project/list 不被 {projectType} 路由吃掉")
+    void projectListRouteIsNotShadowed() throws Exception {
+        HttpResponse<String> response = get("/scheduler/project/list");
+        assertEquals(200, response.statusCode(),
+                "静态路由必须优先于参数化路由，实际: " + response.body());
+        assertTrue(response.body().contains("projects"),
+                "应返回 projects 数组，实际: " + response.body());
+        assertFalse(response.body().contains("Project not found"),
+                "不应落到 handleGetProject，实际: " + response.body());
+    }
 }
