@@ -344,6 +344,21 @@ JSON 是"一行一条记录"的数组。导出在后台线程跑，完成后给�
 **以后怀疑文件损坏时，别信 `git status`**：用 `git hash-object --path=<rel> -- <rel>` 跟
 `git rev-parse HEAD:<rel>` 比，或直接扫 NUL 字节（真源码里不会有裸 NUL）。
 
+### 3.8 M2 起步：调度中心（ETL）
+
+**服务端**（`plugin-scheduler`）先修通了三处阻塞，细节见 [m2-kickoff.md](m2-kickoff.md)：
+命令行参数保留大小写（camelCase 插件参数）、插件自建 `sysaux`、宿主补 `quartz`；
+任务写接口 `/task/create|update|delete` 落地，`/scheduler/capabilities` 的 `taskCrud` 转为 `true`。
+
+**控制台**：`SchedulerView`（`/scheduler`，挂在 `MainLayout` 下）——run 列表（新建/启动/停止/丢弃）、
+任务表（类型/策略/cron/开关/调度态/运行态）、建/改/删任务、登记调度、任务日志尾巴（最后 200 行）。
+左侧「ETL 调度」菜单**只在 `/capabilities` 声明了 `contributes.etl` 时出现**，路由本身始终存在
+（能力为假时页面显示"调度器不可用"而不是白屏）。
+
+**验证**：`SchedulerViewTest`（建 run → 建任务 → 登记调度 → 删任务 → 丢弃 run，真机跑）
+需要带插件的实例，缺省跳过：
+`-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/`。全量 **75 个用例**（74 绿 + 1 条件跳过）。
+
 ---
 
 ## 4. 工作区状态与提交边界

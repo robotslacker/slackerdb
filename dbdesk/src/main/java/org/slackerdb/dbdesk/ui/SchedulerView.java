@@ -1,0 +1,381 @@
+package org.slackerdb.dbdesk.ui;
+
+import com.vaadin.flow.component.button.Button;
+import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.combobox.ComboBox;
+import com.vaadin.flow.component.grid.Grid;
+import com.vaadin.flow.component.html.H2;
+import com.vaadin.flow.component.html.H3;
+import com.vaadin.flow.component.html.Span;
+import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
+import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.component.textfield.IntegerField;
+import com.vaadin.flow.component.textfield.TextArea;
+import com.vaadin.flow.component.textfield.TextField;
+import com.vaadin.flow.router.Route;
+import org.slackerdb.dbdesk.access.ConnectionProfile;
+import org.slackerdb.dbdesk.access.ConnectionStore;
+import org.slackerdb.dbdesk.access.scheduler.SchedulerClient;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 调度中心（ETL）：run 列表 + 任务表 + 任务编辑 + 日志尾巴。
+ *
+ * <p>页面**只在服务端声明了 etl 能力时**从菜单进入（见 {@link MainLayout}），
+ * 但路由本身始终存在 —— 能力为假时页面会显示"该实例没有 ETL 插件"，而不是白屏。</p>
+ *
+ * <p>所有操作都是"调接口 → 重新拉列表"，不做本地乐观更新：调度状态是服务端说了算，
+ * 猜错了比慢半拍更糟。</p>
+ */
+@Route(value = "scheduler", layout = MainLayout.class)
+public class SchedulerView extends VerticalLayout {
+
+    private final TextField managementUrl = new TextField("管理口");
+    private final Button refresh = new Button("刷新");
+    private final Span capabilityInfo = new Span("未连接");
+    private final Span errorText = new Span();
+
+    private final Grid<SchedulerClient.RunInfo> runGrid = new Grid<>(SchedulerClient.RunInfo.class, false);
+    private final TextField projectType = new TextField("项目类型");
+    private final TextField runIdField = new TextField("runId（可空）");
+    private final Button createRun = new Button("新建 run");
+    private final Button startRun = new Button("启动");
+    private final Button stopRun = new Button("停止");
+    private final Button dropRun = new Button("丢弃");
+
+    private final Grid<SchedulerClient.TaskInfo> taskGrid = new Grid<>(SchedulerClient.TaskInfo.class, false);
+    private final TextField taskName = new TextField("任务名");
+    private final TextField taskScript = new TextField("脚本");
+    private final ComboBox<String> taskType = new ComboBox<>("类型");
+    private final ComboBox<String> taskPolicy = new ComboBox<>("运行策略");
+    private final TextField cron = new TextField("cron（6 段）");
+    private final IntegerField taskTimeout = new IntegerField("超时(秒)");
+    private final Button createTask = new Button("建任务");
+    private final Button updateTask = new Button("更新");
+    private final Button deleteTask = new Button("删除");
+    private final Button scheduleTask = new Button("登记调度");
+
+    private final Button loadLog = new Button("看日志");
+    private final TextArea logArea = new TextArea("日志（最后 200 行）");
+
+    private transient SchedulerClient client;
+    private SchedulerClient.RunInfo selectedRun;
+    private SchedulerClient.TaskInfo selectedTask;
+
+    public SchedulerView() {
+        setHeightFull();
+        setPadding(true);
+        setSpacing(true);
+
+        H2 title = new H2("调度中心（ETL）");
+
+        managementUrl.setId("sched-mgmt-url");
+        managementUrl.setWidth("300px");
+        managementUrl.setValue(defaultManagementUrl());
+        managementUrl.setValue(defaultManagementUrl());
+
+        refresh.setId("sched-refresh");
+        refresh.addClickListener(event -> reloadAll());
+
+        capabilityInfo.setId("sched-cap");
+        errorText.setId("sched-error");
+        errorText.getStyle().set("color", "var(--lumo-error-text-color)");
+
+        buildRunGrid();
+        buildTaskGrid();
+
+        projectType.setId("run-project");
+        projectType.setValue("demo");
+        runIdField.setId("run-id");
+        createRun.setId("run-create");
+        createRun.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        createRun.addClickListener(event -> createRun());
+        startRun.setId("run-start");
+        startRun.addClickListener(event -> runAction("start"));
+        stopRun.setId("run-stop");
+        stopRun.addClickListener(event -> runAction("stop"));
+        dropRun.setId("run-drop");
+        dropRun.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
+        dropRun.addClickListener(event -> runAction("drop"));
+
+        taskName.setId("task-name");
+        taskScript.setId("task-script");
+        taskType.setId("task-type");
+        taskType.setItems("HOP", "SHELL", "COMMAND");
+        taskType.setValue("HOP");
+        taskPolicy.setId("task-policy");
+        taskPolicy.setItems("RUN_ONCE", "CRONTAB", "INTERVAL");
+        taskPolicy.setValue("CRONTAB");
+        cron.setId("task-cron");
+        cron.setValue("0 0 3 * * ?");
+        taskTimeout.setId("task-timeout");
+        taskTimeout.setValue(0);
+
+        createTask.setId("task-create");
+        createTask.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        createTask.addClickListener(event -> createTask());
+        updateTask.setId("task-update");
+        updateTask.addClickListener(event -> updateTask());
+        deleteTask.setId("task-delete");
+        deleteTask.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
+        deleteTask.addClickListener(event -> deleteTask());
+        scheduleTask.setId("task-schedule");
+        scheduleTask.addClickListener(event -> scheduleTask());
+
+        loadLog.setId("task-log-load");
+        loadLog.addClickListener(event -> showLog());
+        logArea.setId("task-log");
+        logArea.setReadOnly(true);
+        logArea.setWidthFull();
+        logArea.setHeight("220px");
+        logArea.getStyle().set("font-family", "var(--lumo-font-family-monospace)");
+
+        VerticalLayout left = new VerticalLayout(
+                new H3("Run"),
+                new HorizontalLayout(projectType, runIdField, createRun),
+                new HorizontalLayout(startRun, stopRun, dropRun),
+                runGrid);
+        left.setPadding(false);
+        left.setWidth("46%");
+        left.setFlexGrow(1, runGrid);
+
+        VerticalLayout right = new VerticalLayout(
+                new H3("任务"),
+                new HorizontalLayout(taskName, taskScript),
+                new HorizontalLayout(taskType, taskPolicy, cron, taskTimeout),
+                new HorizontalLayout(createTask, updateTask, deleteTask, scheduleTask),
+                taskGrid,
+                new HorizontalLayout(loadLog),
+                logArea);
+        right.setPadding(false);
+        right.setFlexGrow(1, taskGrid);
+
+        HorizontalLayout body = new HorizontalLayout(left, right);
+        body.setWidthFull();
+        body.setHeight("calc(100vh - 190px)");
+        body.setFlexGrow(1, left);
+        body.setFlexGrow(1, right);
+
+        add(title, new HorizontalLayout(managementUrl, refresh, capabilityInfo), errorText, body);
+
+        reloadAll();
+    }
+
+    private static String defaultManagementUrl() {
+        List<ConnectionProfile> profiles = ConnectionStore.defaultStore().load();
+        return profiles.stream()
+                .map(ConnectionProfile::managementUrl)
+                .filter(url -> url != null && !url.isBlank())
+                .findFirst()
+                .orElse("http://127.0.0.1:8409");
+    }
+
+    private void buildRunGrid() {
+        runGrid.setId("run-grid");
+        runGrid.setWidthFull();
+        runGrid.addColumn(SchedulerClient.RunInfo::runId).setHeader("runId").setAutoWidth(true);
+        runGrid.addColumn(SchedulerClient.RunInfo::projectType).setHeader("项目").setAutoWidth(true);
+        runGrid.addColumn(SchedulerClient.RunInfo::status).setHeader("状态").setAutoWidth(true);
+        runGrid.addColumn(SchedulerClient.RunInfo::createTime).setHeader("创建时间").setAutoWidth(true);
+        runGrid.addSelectionListener(event -> event.getFirstSelectedItem().ifPresent(run -> {
+            selectedRun = run;
+            reloadTasks();
+        }));
+    }
+
+    private void buildTaskGrid() {
+        taskGrid.setId("task-grid");
+        taskGrid.setWidthFull();
+        taskGrid.addColumn(SchedulerClient.TaskInfo::name).setHeader("任务").setAutoWidth(true);
+        taskGrid.addColumn(SchedulerClient.TaskInfo::scriptType).setHeader("类型").setAutoWidth(true);
+        taskGrid.addColumn(SchedulerClient.TaskInfo::runPolicy).setHeader("策略").setAutoWidth(true);
+        taskGrid.addColumn(SchedulerClient.TaskInfo::crontabExpr).setHeader("cron").setAutoWidth(true);
+        taskGrid.addColumn(task -> task.enabled() ? "启用" : "停用").setHeader("开关").setAutoWidth(true);
+        taskGrid.addColumn(task -> task.scheduled() ? "已登记" : "未登记").setHeader("调度").setAutoWidth(true);
+        taskGrid.addColumn(task -> task.running() ? "运行中" : task.runtimeState()).setHeader("运行态").setAutoWidth(true);
+        taskGrid.addSelectionListener(event -> event.getFirstSelectedItem().ifPresent(task -> {
+            selectedTask = task;
+            taskName.setValue(task.name());
+            taskScript.setValue(task.script());
+            taskType.setValue(task.scriptType());
+            taskPolicy.setValue(task.runPolicy());
+            cron.setValue(task.crontabExpr());
+        }));
+    }
+
+    private SchedulerClient client() {
+        if (client == null) {
+            client = new SchedulerClient(managementUrl.getValue());
+        }
+        return client;
+    }
+
+    private void resetClient() {
+        if (client != null) {
+            client.close();
+            client = null;
+        }
+    }
+
+    private void reloadAll() {
+        resetClient();
+        errorText.setText("");
+        try {
+            SchedulerClient.Capabilities capabilities = client().capabilities();
+            capabilityInfo.setText(String.format("contract %d · quartz %s(%d) · run:%s 任务:%s · HOP:%s",
+                    capabilities.contractVersion(),
+                    capabilities.quartzStarted() ? "启动" : "停止",
+                    capabilities.quartzThreads(),
+                    capabilities.runCrud() ? "可写" : "只读",
+                    capabilities.taskCrud() ? "可写" : "只读",
+                    capabilities.hopReady() ? "就绪" : "未就绪"));
+            runGrid.setItems(client().runs());
+        } catch (SchedulerClient.SchedulerException e) {
+            capabilityInfo.setText("不可用");
+            errorText.setText("调度器不可用：" + e.getMessage());
+            runGrid.setItems(List.of());
+            taskGrid.setItems(List.of());
+        }
+    }
+
+    private void reloadTasks() {
+        if (selectedRun == null) {
+            return;
+        }
+        try {
+            taskGrid.setItems(client().tasks(selectedRun.runId()));
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("读任务失败：" + e.getMessage());
+        }
+    }
+
+    private void createRun() {
+        try {
+            client().createRun(projectType.getValue(), runIdField.getValue());
+            errorText.setText("");
+            runGrid.setItems(client().runs());
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("新建 run 失败：" + e.getMessage());
+        }
+    }
+
+    private void runAction(String action) {
+        if (selectedRun == null) {
+            errorText.setText("先选一个 run");
+            return;
+        }
+        try {
+            switch (action) {
+                case "start" -> client().startRun(selectedRun.runId());
+                case "stop" -> client().stopRun(selectedRun.runId());
+                case "drop" -> client().dropRun(selectedRun.runId());
+                default -> throw new IllegalStateException(action);
+            }
+            errorText.setText("");
+            runGrid.setItems(client().runs());
+            reloadTasks();
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("操作失败：" + e.getMessage());
+        }
+    }
+
+    private Map<String, Object> taskPayload() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("taskName", taskName.getValue());
+        payload.put("taskScript", taskScript.getValue());
+        payload.put("taskScriptType", taskType.getValue());
+        payload.put("taskRunPolicy", taskPolicy.getValue());
+        if ("CRONTAB".equals(taskPolicy.getValue())) {
+            payload.put("taskCrontabExpr", cron.getValue());
+        }
+        if ("INTERVAL".equals(taskPolicy.getValue())) {
+            payload.put("taskInterval", 60);
+        }
+        payload.put("taskTimeout", taskTimeout.getValue() == null ? 0 : taskTimeout.getValue());
+        return payload;
+    }
+
+    private void createTask() {
+        if (selectedRun == null) {
+            errorText.setText("先选一个 run");
+            return;
+        }
+        try {
+            client().createTask(selectedRun.runId(), taskPayload());
+            errorText.setText("");
+            reloadTasks();
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("建任务失败：" + e.getMessage());
+        }
+    }
+
+    private void updateTask() {
+        if (selectedRun == null || selectedTask == null) {
+            errorText.setText("先选一个任务");
+            return;
+        }
+        try {
+            Map<String, Object> patch = new LinkedHashMap<>();
+            patch.put("taskScript", taskScript.getValue());
+            patch.put("taskScriptType", taskType.getValue());
+            patch.put("taskRunPolicy", taskPolicy.getValue());
+            if ("CRONTAB".equals(taskPolicy.getValue())) {
+                patch.put("taskCrontabExpr", cron.getValue());
+            }
+            client().updateTask(selectedRun.runId(), selectedTask.name(), patch);
+            errorText.setText("");
+            reloadTasks();
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("更新失败：" + e.getMessage());
+        }
+    }
+
+    private void deleteTask() {
+        if (selectedRun == null || selectedTask == null) {
+            errorText.setText("先选一个任务");
+            return;
+        }
+        try {
+            client().deleteTask(selectedRun.runId(), selectedTask.name());
+            errorText.setText("");
+            reloadTasks();
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("删除失败：" + e.getMessage());
+        }
+    }
+
+    private void scheduleTask() {
+        if (selectedRun == null || selectedTask == null) {
+            errorText.setText("先选一个任务");
+            return;
+        }
+        try {
+            client().scheduleTask(selectedRun.runId(), selectedTask.name());
+            errorText.setText("");
+            reloadTasks();
+        } catch (SchedulerClient.SchedulerException e) {
+            errorText.setText("登记调度失败：" + e.getMessage());
+        }
+    }
+
+    private void showLog() {
+        if (selectedRun == null || selectedTask == null) {
+            errorText.setText("先选一个任务");
+            return;
+        }
+        try {
+            logArea.setValue(client().taskLog(selectedRun.runId(), selectedTask.name(), 200));
+        } catch (SchedulerClient.SchedulerException e) {
+            logArea.setValue("");
+            errorText.setText("读日志失败（可能还没跑过）：" + e.getMessage());
+        }
+    }
+
+    /** 测试用。 */
+    public String errorText() {
+        return errorText.getText();
+    }
+}

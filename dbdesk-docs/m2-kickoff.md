@@ -152,3 +152,45 @@ POST …/task/delete 再来一次  → 404 {"error":"Task not found: load_fact"}
 
 **还没做的**：`templates`（模板写/上传）、`globalHistory`（跨实例历史）、`zipImport`；
 以及控制台 `/scheduler` 页面（菜单项已在，页面接这批接口）。
+---
+
+## 7. 控制台 `/scheduler` 页面（已完成）
+
+`dbdesk` 新增 `SchedulerView`（`/scheduler`，挂在 `MainLayout` 下）+ `access.scheduler.SchedulerClient`：
+
+| 区块 | 内容 |
+|---|---|
+| 顶栏 | 管理口（默认取连接配置第一条的 `managementUrl`）、刷新、能力行（`contract/ quartz/ run:可写 任务:可写 / HOP:未就绪`） |
+| Run | 列表（runId/项目/状态/创建时间）+ 新建（项目类型、可选 runId）+ 启动/停止/丢弃 |
+| 任务 | 列表（任务/类型/策略/cron/开关/调度/运行态）+ 建任务/更新/删除/登记调度 |
+| 日志 | 选中任务后拉 `/log?taskName=…&tail=200`，等宽字体显示 |
+
+菜单「ETL 调度」只在 `/capabilities` 里 `contributes.etl=true` 时出现（`MainLayout` 决定），
+但路由始终存在：没有插件的实例直接访问 `/scheduler` 会显示"调度器不可用：HTTP 404 …"，而不是白屏。
+
+真机验证（1600×1000）：
+
+```
+cap = contract 1 · quartz 启动(10) · run:可写 任务:可写 · HOP:未就绪
+新建 run 20261022100000 (demo) → 列表出现
+建任务 load_fact (HOP/CRONTAB/0 0 3 * * ?) → 列表出现：启用 / 未登记 / IDLE
+登记调度 → 调度列变"已登记"
+删任务 → 重载页面后消失；丢弃 run → 列表消失
+```
+
+截图：`C:\work\slackerdb\target\m2-scheduler.png`。
+
+**测试**：`SchedulerViewTest`（自动化上面这条链路），需要带插件的实例：
+
+```
+# 实例（见 §3）+ 控制台
+java -Ddbdesk.connections.file=dbdesk/target/m2-connections.json \
+     -jar dbdesk/target/slackerdb-dbdesk-0.2.2.jar --no-browser --port 8091 --no-server
+
+mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/" "-Dtest=SchedulerViewTest"
+```
+
+> 踩坑记录：Vaadin Grid 的行在 shadow root 里、单元格内容是 slot 投到 light DOM 的，
+> `page.evaluate` 里的 `querySelector('#grid tr')` **拿不到**行；断言"某行消失"也别信 `textContent`
+> （被回收的单元格还在 DOM 里）。可靠写法：按 **light DOM 的 `vaadin-grid-cell-content`** 定位，
+> 必要时重载页面再断言。

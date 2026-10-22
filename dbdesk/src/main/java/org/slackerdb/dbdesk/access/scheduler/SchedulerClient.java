@@ -1,0 +1,233 @@
+package org.slackerdb.dbdesk.access.scheduler;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 调度器（ETL 插件）的管理口客户端：`/scheduler/*`。
+ *
+ * <p>和 {@code access.http.ManagementClient} 分开：那个只管"实例/健康/会话"，这个只管调度，
+ * 两侧的契约（`/scheduler/capabilities` 的 `features`）本来就不一样。两个都只依赖
+ * {@code java.net.http}，不引第三方 HTTP 库。</p>
+ *
+ * <p>约定：**非 2xx 一律抛 {@link SchedulerException}**，消息里带上服务端返回的 {@code error}，
+ * 界面直接显示，不吞错。</p>
+ */
+public final class SchedulerClient implements AutoCloseable {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** 一次 run。 */
+    public record RunInfo(String runId, String projectType, String status, String workDir, String createTime) {
+    }
+
+    /** 一条任务（含运行态）。 */
+    public record TaskInfo(String name, String script, String scriptType, String runPolicy,
+                           String crontabExpr, int interval, int timeout, boolean enabled,
+                           boolean scheduled, boolean running, String triggerState, String runtimeState) {
+    }
+
+    /** 能力声明。 */
+    public record Capabilities(int contractVersion, boolean runCrud, boolean taskCrud,
+                               boolean templateRead, boolean templates, boolean globalHistory,
+                               boolean quartzStarted, int quartzThreads, boolean hopReady,
+                               List<String> hopReasons) {
+    }
+
+    private final String baseUrl;
+    private final Duration timeout;
+    private final HttpClient http;
+
+    public SchedulerClient(String baseUrl) {
+        this(baseUrl, Duration.ofSeconds(10));
+    }
+
+    public SchedulerClient(String baseUrl, Duration timeout) {
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
+        this.timeout = timeout;
+        this.http = HttpClient.newBuilder().connectTimeout(timeout).build();
+    }
+
+    public Capabilities capabilities() throws SchedulerException {
+        JsonNode root = get("/scheduler/capabilities");
+        JsonNode features = root.path("features");
+        JsonNode quartz = root.path("quartz");
+        JsonNode hop = root.path("hop");
+        List<String> reasons = new ArrayList<>();
+        for (JsonNode reason : hop.path("reasons")) {
+            reasons.add(reason.asString(""));
+        }
+        return new Capabilities(
+                root.path("contractVersion").asInt(0),
+                features.path("runCrud").asBoolean(false),
+                features.path("taskCrud").asBoolean(false),
+                features.path("templateRead").asBoolean(false),
+                features.path("templates").asBoolean(false),
+                features.path("globalHistory").asBoolean(false),
+                quartz.path("started").asBoolean(false),
+                quartz.path("threads").asInt(0),
+                hop.path("ready").asBoolean(false),
+                List.copyOf(reasons));
+    }
+
+    public List<RunInfo> runs() throws SchedulerException {
+        JsonNode root = get("/scheduler/run/list");
+        List<RunInfo> runs = new ArrayList<>();
+        for (JsonNode node : root.path("runs")) {
+            runs.add(new RunInfo(
+                    node.path("runId").asString(""),
+                    node.path("projectType").asString(""),
+                    node.path("status").asString(""),
+                    node.path("workDir").asString(""),
+                    node.path("createTime").asString("")));
+        }
+        return runs;
+    }
+
+    public void createRun(String projectType, String runId) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("projectType", projectType);
+        if (runId != null && !runId.isBlank()) {
+            body.put("runId", runId.strip());
+        }
+        post("/scheduler/run/create", body);
+    }
+
+    public void startRun(String runId) throws SchedulerException {
+        post("/scheduler/run/" + runId + "/start", JSON.createObjectNode());
+    }
+
+    public void stopRun(String runId) throws SchedulerException {
+        post("/scheduler/run/" + runId + "/stop", JSON.createObjectNode());
+    }
+
+    public void dropRun(String runId) throws SchedulerException {
+        post("/scheduler/run/" + runId + "/drop", JSON.createObjectNode());
+    }
+
+    public List<TaskInfo> tasks(String runId) throws SchedulerException {
+        JsonNode root = get("/scheduler/run/" + runId + "/task/list");
+        List<TaskInfo> tasks = new ArrayList<>();
+        for (JsonNode node : root.path("tasks")) {
+            tasks.add(new TaskInfo(
+                    node.path("taskName").asString(""),
+                    node.path("taskScript").asString(""),
+                    node.path("taskScriptType").asString(""),
+                    node.path("taskRunPolicy").asString(""),
+                    node.path("taskCrontabExpr").asString(""),
+                    node.path("taskInterval").asInt(0),
+                    node.path("taskTimeout").asInt(0),
+                    node.path("taskEnabled").asBoolean(false),
+                    node.path("scheduled").asBoolean(false),
+                    node.path("running").asBoolean(false),
+                    node.path("states").path("trigger").asString(""),
+                    node.path("states").path("runtime").asString("")));
+        }
+        return tasks;
+    }
+
+    public void createTask(String runId, Map<String, Object> payload) throws SchedulerException {
+        post("/scheduler/run/" + runId + "/task/create", JSON.valueToTree(payload));
+    }
+
+    public void updateTask(String runId, String taskName, Map<String, Object> patch) throws SchedulerException {
+        ObjectNode body = JSON.valueToTree(patch);
+        body.put("taskName", taskName);
+        post("/scheduler/run/" + runId + "/task/update", body);
+    }
+
+    public void deleteTask(String runId, String taskName) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("taskName", taskName);
+        post("/scheduler/run/" + runId + "/task/delete", body);
+    }
+
+    /** 登记调度（把任务交给 Quartz）。 */
+    public void scheduleTask(String runId, String taskName) throws SchedulerException {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("taskName", taskName);
+        post("/scheduler/run/" + runId + "/task/schedule", body);
+    }
+
+    /** 任务日志尾巴（默认 200 行）。 */
+    public String taskLog(String runId, String taskName, int tail) throws SchedulerException {
+        JsonNode root = get("/scheduler/run/" + runId + "/log?taskName=" + urlEncode(taskName) + "&tail=" + tail);
+        StringBuilder builder = new StringBuilder();
+        for (JsonNode line : root.path("lines")) {
+            builder.append(line.asString("")).append('\n');
+        }
+        return builder.toString();
+    }
+
+    @Override
+    public void close() {
+        // HttpClient 不需要显式关闭（JDK 21 的实现没有 close）；留这个方法是为了调用方写法统一
+    }
+
+    // ========== HTTP ==========
+
+    private JsonNode get(String path) throws SchedulerException {
+        return send(HttpRequest.newBuilder(URI.create(baseUrl + path)).GET());
+    }
+
+    private JsonNode post(String path, JsonNode body) throws SchedulerException {
+        return send(HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))));
+    }
+
+    private JsonNode send(HttpRequest.Builder builder) throws SchedulerException {
+        try {
+            HttpResponse<String> response = http.send(builder.timeout(timeout).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            String text = response.body() == null ? "" : response.body();
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new SchedulerException(extractError(text, response.statusCode()));
+            }
+            return text.isBlank() ? JSON.createObjectNode() : JSON.readTree(text);
+        } catch (SchedulerException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new SchedulerException("调度器不可达：" + e.getMessage(), e);
+        }
+    }
+
+    private static String extractError(String body, int status) {
+        try {
+            JsonNode node = JSON.readTree(body);
+            String error = node.path("error").asString("");
+            if (!error.isBlank()) {
+                String problems = node.path("problems").isArray() ? node.path("problems").toString() : "";
+                return "HTTP " + status + " · " + error + (problems.isBlank() ? "" : " " + problems);
+            }
+        } catch (RuntimeException ignored) {
+            // 非 JSON：原样带上
+        }
+        return "HTTP " + status + " · " + body;
+    }
+
+    private static String urlEncode(String value) {
+        return java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** 调度器调用失败（含服务端 error 文案）。 */
+    public static class SchedulerException extends Exception {
+        public SchedulerException(String message) {
+            super(message);
+        }
+
+        public SchedulerException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+}

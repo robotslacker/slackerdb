@@ -63,9 +63,7 @@ public class MainLayout extends AppLayout {
         nav.addItem(new SideNavItem("实例与能力", InstancesView.class, VaadinIcon.DASHBOARD.create()));
         nav.addItem(new SideNavItem("连接配置", ConnectionsView.class, VaadinIcon.CONNECT.create()));
         if (etlDeclared) {
-            SideNavItem etl = new SideNavItem("ETL 调度");
-            etl.setEnabled(false); // 页面属于 M2，这里只证明"服务端声明了就会出现在菜单里"
-            nav.addItem(etl);
+            nav.addItem(new SideNavItem("ETL 调度", SchedulerView.class, VaadinIcon.CALENDAR.create()));
         }
     }
 
