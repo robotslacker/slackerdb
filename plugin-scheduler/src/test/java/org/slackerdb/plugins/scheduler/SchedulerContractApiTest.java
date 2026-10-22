@@ -547,4 +547,53 @@ class SchedulerContractApiTest {
         assertFalse(response.body().contains("Project not found"),
                 "不应落到 handleGetProject，实际: " + response.body());
     }
+
+    // ========== 跨 run 执行流水（globalHistory） ==========
+
+    private static void seedHistory(String runId, String taskName, int retCode,
+                                    java.time.LocalDateTime start, java.time.LocalDateTime end) throws Exception {
+        org.slackerdb.plugins.scheduler.entity.TaskHistory row =
+                new org.slackerdb.plugins.scheduler.entity.TaskHistory();
+        row.setRunId(runId);
+        row.setTaskName(taskName);
+        row.setRetCode(retCode);
+        row.setRetMsg(retCode == 0 ? "ok" : "boom");
+        row.setStartTime(start);
+        row.setEndTime(end);
+        meta.insertTaskHistory(row);
+    }
+
+    @Test
+    @DisplayName("globalHistory：跨 run 倒序、可过滤、带成功/失败汇总")
+    void globalHistoryAcrossRuns() throws Exception {
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        seedHistory("20260202000020", "t_ok", 0, now.minusMinutes(10), now.minusMinutes(9));
+        seedHistory("20260202000021", "t_fail", 1, now.minusMinutes(5), now.minusMinutes(4));
+
+        HttpResponse<String> response = get("/scheduler/history?hours=24&limit=50");
+        assertEquals(200, response.statusCode(), "查历史应 200，实际: " + response.body());
+        JSONObject body = JSONObject.parseObject(response.body());
+        JSONArray history = body.getJSONArray("history");
+        assertNotNull(history, "必须返回 history 数组");
+        assertTrue(history.size() >= 2, "至少两条流水，实际: " + history.size());
+        assertEquals("t_fail", history.getJSONObject(0).getString("taskName"),
+                "应按时间倒序（新的在前），实际: " + history.getJSONObject(0));
+
+        JSONObject summary = body.getJSONObject("summary");
+        assertEquals(1, summary.getIntValue("success"), "成功计数应为 1，实际: " + summary);
+        assertEquals(1, summary.getIntValue("failed"), "失败计数应为 1，实际: " + summary);
+
+        HttpResponse<String> filtered = get("/scheduler/history?hours=24&runId=20260202000020");
+        assertTrue(JSONObject.parseObject(filtered.body()).getJSONArray("history").toJSONString()
+                        .contains("t_ok"),
+                "按 runId 过滤应只剩 t_ok，实际: " + filtered.body());
+
+        HttpResponse<String> limited = get("/scheduler/history?hours=24&limit=1");
+        assertEquals(1, JSONObject.parseObject(limited.body()).getJSONArray("history").size(),
+                "limit 应生效");
+
+        HttpResponse<String> caps = get("/scheduler/capabilities");
+        assertTrue(caps.body().contains("\"globalHistory\":true"),
+                "能力里 globalHistory 应为 true，实际: " + caps.body());
+    }
 }

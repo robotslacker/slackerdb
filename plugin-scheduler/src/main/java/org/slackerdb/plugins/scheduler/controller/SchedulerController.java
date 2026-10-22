@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -111,6 +112,8 @@ public class SchedulerController {
         app.unsafe.routes.get("/scheduler/run/{runId}/task/history", this::handleTaskHistory);
         app.unsafe.routes.get("/scheduler/run/{runId}/log", this::handleViewLog);
         app.unsafe.routes.get("/scheduler/run/{runId}/variables", this::handleRunVariables);
+        // 跨 run 的执行流水（M2：globalHistory）
+        app.unsafe.routes.get("/scheduler/history", this::handleGlobalHistory);
         app.unsafe.routes.get("/scheduler/describeCrontabExpr", this::handleDescribeCrontabExpr);
 
         // ========== 模板写接口（M2）：项目模板目录的读/写/删 ==========
@@ -204,7 +207,7 @@ public class SchedulerController {
             features.put("taskCrud", true);        // 任务增/改/删（/task/create|update|delete）
             features.put("templateRead", true);    // 只能读项目模板目录
             features.put("templates", true);       // 模板写（上传/删除）
-            features.put("globalHistory", false);  // 跨实例的执行流水
+            features.put("globalHistory", true);   // 跨 run 的执行流水（/scheduler/history）
             features.put("sqlTask", false);        // 恒为 false：SQL 不是任务类型（写进 HOP 工作流的 SQL action）
             features.put("zipImport", false);
             body.put("features", features);
@@ -1355,6 +1358,35 @@ public class SchedulerController {
         } catch (Exception e) {
             logger.error("[SCHEDULER] Error getting task history: {}", e.getMessage(), e);
             ctx.status(500).json(Map.of("error", "Failed to get task history: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * GET /scheduler/history?hours=24&runId=&taskName=&limit=200
+     * 跨 run 的执行流水：默认最近 24 小时，`hours=0` 表示不限时间。
+     *
+     * <p>返回里带 {@code summary}（成功/失败/进行中），控制台不用自己数。</p>
+     */
+    private void handleGlobalHistory(Context ctx) {
+        try {
+            int hours = parseIntOrDefault(ctx.queryParam("hours"), 24);
+            int limit = parseIntOrDefault(ctx.queryParam("limit"), 200);
+            java.time.LocalDateTime to = java.time.LocalDateTime.now();
+            java.time.LocalDateTime from = hours > 0 ? to.minusHours(hours) : null;
+
+            List<org.slackerdb.plugins.scheduler.entity.TaskHistory> rows = meta.listHistory(
+                    from, to, ctx.queryParam("runId"), ctx.queryParam("taskName"), limit);
+
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("from", from == null ? null : from.toString());
+            body.put("to", to.toString());
+            body.put("count", rows.size());
+            body.put("summary", meta.historySummary(from, to));
+            body.put("history", rows);
+            ctx.json(body);
+        } catch (Exception e) {
+            logger.error("[SCHEDULER] Error listing history: {}", e.getMessage(), e);
+            ctx.status(500).json(Map.of("error", "Failed to list history: " + e.getMessage()));
         }
     }
 
