@@ -86,9 +86,15 @@ public record InstanceDescriptor(
 
 位置：`~/.slackerdb/profiles.json`。服务端无鉴权，口令不落盘。
 
+> **实施状态（2026-10-22）**：已落地在 `common`（`ConnectionProfile` / `ProfileStore`，含原子写、旧 `connections.json` 迁移、坏文件降级），
+> 控制台（`ConnectionStore`）与 `dbcli`（`--connect-profile`）共用同一份文件。
+
 ### C-5 一致性夹具（test-jar）
 
 `common` 发布 test-jar，含四组用例（TSV）：`type-names`、`null-rendering`、`statement-splitting`、`csv-escaping`。`dbcli` 与 `console` 的测试都读它 —— 不共享生产代码，但行为不许漂移。
+
+> **实施状态**：`common` 已发 test-jar（`consistency/type-names.tsv`、`consistency/statement-splitting.tsv`），
+> `dbcli` 与控制台各有一条 `ConsistencyTest` 读同一份夹具；它上线第一次就抓到一处漂移（未登记类型的回退名大小写），已修。
 
 ---
 
@@ -240,6 +246,11 @@ POST   /backup {backupTag} → 既有行为不变
 ---
 
 ## 6. `dbcli` 契约（新增 2 人日，**不改实现**）
+
+> **实施状态（2026-10-22）**：L-1 已做（连接追加 `ApplicationName=slackerdb-dbcli/<ver>`）；L-3 已做（读 C-5 夹具）。
+> **L-2 记为偏差**：`--profile` 在 dbcli 里**已经被"启动前执行的 profile 脚本"占用**（可重复），
+> 再拿它做连接配置会破坏既有用法；实现为 `--connect-profile <name>`（读 C-4 的 `profiles.json`，
+> 优先级 `--logon` > `--connect-profile` > 环境变量）。
 
 | # | 项 | 说明 |
 |---|---|---|

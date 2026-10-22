@@ -43,7 +43,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 |---|---|---|
 | **服务端配合（桶 B）** | **已完成 ≈12 / 17 人日**，已提交 | `CapabilitiesApiTest`、`SchedulerContractApiTest`、`ProxyApiTest` 增补；契约见 [javagui-server-contract.md](javagui-server-contract.md) §11 |
 | 服务端契约文档 | 已冻结并实测 | 同上（含 0.2.2 行号锚点） |
-| 桶 B 剩余 | ≈4 人日（契约夹具 2 + `dbcli` 对齐 2），不阻塞 M1 | 见 §8 未决 |
+| 桶 B 剩余 | **已完成**：契约夹具（C-4/C-5）+ `dbcli` L-1/L-2/L-3；`dbproxy` P-1/P-2 复核通过；P-3 多播公告按 wave 4 可选、未做 | 见 §8 未决 |
 | 桶 A（调度器写接口等 37 人日） | 未动，排 M2 | [dbdesk-final-plan.md](dbdesk-final-plan.md) §6 |
 | **dbdesk 骨架** | **已提交**（`dc872cd`） | `dbdesk/pom.xml`、`DbDeskApplication`、`MainView`、`application.properties`；根 pom 的 `<profile id="dbdesk">` |
 | **M0-V1**（Vaadin 25 + SB4 构建） | **✅ 完成（含浏览器断言）** | 见 §3.2 |
