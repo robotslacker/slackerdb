@@ -51,6 +51,9 @@ public final class SqlColumnTypes {
             return null;
         }
         String name = CONST_TO_NAME.get(jdbcType);
-        return name != null ? name : typeNameFromDriver;
+        // 未登记的 JDBC 类型退回驱动给的名字，并**统一大写** —— 与 dbcli 的行为保持一致
+        // （契约 C-5 的 type-names 夹具会盯住这一条；之前两侧一个原样返回、一个转大写，就是漂移）
+        return name != null ? name
+                : (typeNameFromDriver == null ? null : typeNameFromDriver.toUpperCase(java.util.Locale.ROOT));
     }
 }

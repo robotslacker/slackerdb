@@ -72,6 +72,20 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- 契约 C-5：一致性夹具（test-jar） -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-common</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <!-- 契约 C-4：profiles.json 与 dbcli 共用（模型 + 读写都在 common） -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>com.vaadin</groupId>
             <artifactId>vaadin-spring-boot-starter</artifactId>
