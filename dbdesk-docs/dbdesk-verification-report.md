@@ -29,9 +29,9 @@
 | **M1-1** 能力 / 健康 / 会话 / 终止 | 全部来自服务端、菜单由能力驱动 | `/capabilities` 解析、`/health` UP；会话表来自 `/status`；**界面上真的杀掉一条会话**（`已终止会话 100357`）；ArchUnit 4 条边界 | **通过** | WS/REPL 会话未纳入 `/status`（服务端已知偏差） |
 | **M1-2** SQL 工作台 | 能日常用 | 多标签（每标签独立连接）、懒加载翻页（5000 行滚到底 `id=4999`）、CSV/JSON 导出（全量、不截断、**真实下载**）、错误定位（`第 1 行第 8 列` + 光标跳转）、元数据树、连接配置（原子落盘）、本地历史、标签重命名/关闭 | **通过** | 见 §4-2 |
 
-**测试**：**73/73 全绿**（18 个测试类）——单元/集成（`StatementSplitterTest` 8、`JdbcSqlExecutorTest` 7、`ResultExporterTest` 7、`SqlErrorTest` 4、
+**测试**：**74/74 全绿**（18 个测试类）——单元/集成（`StatementSplitterTest` 8、`JdbcSqlExecutorTest` 7、`ResultExporterTest` 7、`SqlErrorTest` 4、
 `MetadataReaderTest` 3、`ConnectionStoreTest` 8、`SqlHistoryStoreTest` 5、`JdbcPageSourceTest` 5、`ManagementClientTest` 5、`ArchitectureTest` 4）
-+ 浏览器（`SqlWorkbenchTest` 7、`InstancesViewTest` 2、`MainLayoutTest` 2、`M0GridMeasurementTest` 2、`MetadataPanelTest` 1、`ConnectionsViewTest` 1、`M0JsComponentsTest` 1、`MainViewSmokeTest` 1）。
++ 浏览器（`SqlWorkbenchTest` 8、`InstancesViewTest` 2、`MainLayoutTest` 2、`M0GridMeasurementTest` 2、`MetadataPanelTest` 1、`ConnectionsViewTest` 1、`M0JsComponentsTest` 1、`MainViewSmokeTest` 1）。
 
 ---
 
