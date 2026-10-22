@@ -313,6 +313,42 @@ public class DBDataSourcePool {
         return true;
     }
 
+    /**
+     * 归还时"语句残留"的修复尝试：复位（回滚 + autoCommit）后用一条探活语句确认连接可用。
+     *
+     * <p><b>为什么需要它</b>：语句残留时直接退役会让长跑实例不断新建/销毁 DuckDB 连接
+     * （批处理失败、客户端异常断开都会留下残留）。残留语句在调用本方法前已被全部关闭，
+     * 这里只要证明"这条连接还能执行语句"，就说明没有未消费的 pending result，可以安全复用。</p>
+     *
+     * <p><b>探活为什么用 {@code SELECT 1} 而不是 {@code isValid}</b>：DuckDB 的 JDBC 驱动
+     * 对 {@code isValid} 的实现不保证触发一次真实执行，而残留的未消费结果正是要在执行路径上
+     * 才会暴露。{@code SELECT 1} 走的就是真实执行路径。</p>
+     *
+     * @return true 表示已复位并归还到空闲池；false 表示不可复用，调用方应退役该连接
+     */
+    boolean recoverConnectionAfterResidue(Connection connection) {
+        if (connection == null) {
+            return false;
+        }
+        if (!resetConnectionForReuse(connection)) {
+            return false;
+        }
+        try (java.sql.Statement probe = connection.createStatement()) {
+            probe.execute("SELECT 1");
+        } catch (SQLException | RuntimeException probeFailure) {
+            logger.warn("[SERVER][CONN POOL  ]: Pool [{}] Recovery probe failed ({}). Connection will be retired.",
+                    this.poolName, probeFailure.getMessage());
+            return false;
+        }
+        try {
+            releaseConnection(connection);
+            return true;
+        } catch (RuntimeException releaseFailure) {
+            logger.warn("[SERVER][CONN POOL  ]: Pool [{}] Recovery release failed ({}). Connection will be retired.",
+                    this.poolName, releaseFailure.getMessage());
+            return false;
+        }
+    }
     /** DuckDB 在"没有活动事务"时的固定报错：{@code cannot rollback - no transaction is active}。 */
     private static boolean isNoActiveTransaction(SQLException sqlException) {
         String message = sqlException.getMessage();

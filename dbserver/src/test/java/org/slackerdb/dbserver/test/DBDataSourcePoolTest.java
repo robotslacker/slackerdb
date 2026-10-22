@@ -917,15 +917,20 @@ public class DBDataSourcePoolTest {
     // ============================================================
 
     /**
-     * 归还连接时仍有未关闭的语句 → 必须退役（物理关闭），不得放回空闲池。
+     * 归还连接时仍有未关闭的语句 → 语句由池关掉，**探活通过则复用**，探活失败才退役。
      *
      * <p>历史行为是把这类连接直接放回空闲池：调用方少写一个 {@code stmt.close()}
      * （或依赖"关连接时顺带关语句"）就会把一条还挂着语句的连接交给下一个借用者。</p>
+     *
+     * <p>2026-10-22 调整：只在"语句没关"时一律退役的代价太大 —— 长跑实例上每次失败批处理
+     * 都会销毁一条 DuckDB 连接（实测 40 次失败批处理 = 40 次退役），连接反复创建/销毁，
+     * 池也长期处于抖动状态。现在改为"先关语句，再跑一条 SELECT 1 探活"：
+     * 探活证明没有残留的未消费结果，就可以安全复用；探活失败仍然退役。</p>
      */
     @Test
-    void testHandleCloseWithOutstandingStatementRetiresConnection() throws Exception {
+    void testHandleCloseWithOutstandingStatementRecoversConnection() throws Exception {
         DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
-        DBDataSourcePool pool = new DBDataSourcePool("testRetireOutstanding", config, logger);
+        DBDataSourcePool pool = new DBDataSourcePool("testRecoverOutstanding", config, logger);
 
         Connection first = pool.getConnection();
         Statement leaked = first.createStatement();
@@ -935,8 +940,8 @@ public class DBDataSourcePoolTest {
 
         first.close();
 
-        assertEquals(0, pool.getIdleConnectionPoolSize(),
-                "归还时仍有未关闭语句的连接不得放回空闲池（否则下一个借用者会拿到仍在使用的语句）");
+        assertEquals(1, pool.getIdleConnectionPoolSize(),
+                "语句已被池关掉且探活通过，连接应当复用而不是退役");
         assertEquals(0, pool.getUsedConnectionPoolSize());
 
         // 退役不能吃掉池的容量：下一次借到的必须是一条可用连接
