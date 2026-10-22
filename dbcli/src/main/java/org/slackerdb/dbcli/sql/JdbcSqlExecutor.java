@@ -682,16 +682,35 @@ public final class JdbcSqlExecutor implements SqlExecutor {
                 : message;
     }
 
+    /**
+     * 会话标识（契约 L-1）：连接时带上 {@code application_name=slackerdb-dbcli/<ver>}，
+     * 服务端 {@code /status.sessions} 才能分辨"这条连接来自 dbcli"。
+     *
+     * <p>只对 pgwire URL 追加：别的驱动可能不认识这个参数，直接拼上去会连不上。</p>
+     */
+    static String withApplicationName(String url) {
+        if (url == null || !url.startsWith("jdbc:postgresql:")) {
+            return url;
+        }
+        if (url.toLowerCase(java.util.Locale.ROOT).contains("applicationname=")) {
+            return url; // 用户自己指定了，尊重用户
+        }
+        String applicationName = "slackerdb-dbcli/" + org.slackerdb.dbcli.BuildInfo.version();
+        return url + (url.contains("?") ? "&" : "?") + "ApplicationName=" + applicationName;
+    }
+
     /** 打开连接：有用户名就交给驱动（口令可选），没有就只用 URL（与旧行为完全一致）。 */
-    private static Connection open(ConnectionTarget target) throws SQLException {        if (target.user() == null) {
-            return DriverManager.getConnection(target.url());
+    private static Connection open(ConnectionTarget target) throws SQLException {
+        String url = withApplicationName(target.url());
+        if (target.user() == null) {
+            return DriverManager.getConnection(url);
         }
         Properties properties = new Properties();
         properties.setProperty("user", target.user());
         if (target.password() != null) {
             properties.setProperty("password", target.password());
         }
-        return DriverManager.getConnection(target.url(), properties);
+        return DriverManager.getConnection(url, properties);
     }
 
     /** 把 IR 的查询参数接到 URL 后面（没有参数就原样返回）。 */

@@ -656,4 +656,41 @@ class SchedulerContractApiTest {
                 "{\"contentBase64\":\"not-base64!!\"}");
         assertEquals(400, badBase64.statusCode(), "坏 base64 应 400，实际: " + badBase64.body());
     }
+
+    // ========== 契约夹具（W0）：字段只增不减 ==========
+
+    /** 递归比较：夹具里的字段必须在实际响应里存在（多出来的新字段允许）。 */
+    private static void assertContainsAll(Object expected, Object actual, String path, List<String> missing) {
+        if (!(expected instanceof JSONObject eo) || !(actual instanceof JSONObject ao)) {
+            return;
+        }
+        for (String key : eo.keySet()) {
+            if (key.startsWith("_")) {
+                continue;
+            }
+            String where = path.isEmpty() ? key : path + "." + key;
+            if (!ao.containsKey(key)) {
+                missing.add(where);
+                continue;
+            }
+            assertContainsAll(eo.get(key), ao.get(key), where, missing);
+        }
+    }
+
+    @Test
+    @DisplayName("契约夹具：/scheduler/capabilities 的字段只增不减")
+    void capabilitiesMatchFixture() throws Exception {
+        java.nio.file.Path fixture = java.nio.file.Paths.get(
+                "..", "dbdesk-docs", "contract", "scheduler-capabilities.v1.json");
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isRegularFile(fixture),
+                "没有契约夹具（可能只拿了模块），跳过");
+
+        JSONObject expected = JSONObject.parseObject(
+                java.nio.file.Files.readString(fixture, java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject actual = JSONObject.parseObject(get("/scheduler/capabilities").body());
+
+        List<String> missing = new java.util.ArrayList<>();
+        assertContainsAll(expected, actual, "", missing);
+        assertTrue(missing.isEmpty(), "实际响应缺少契约字段（破坏性变更）: " + missing);
+    }
 }

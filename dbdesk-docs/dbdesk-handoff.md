@@ -450,6 +450,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **Playwright 首次 `create()` 就下载 Chromium** | 卡在 `Downloading Chrome for Testing … 0% of 179.4 MiB`（实测 ~170 KB/s） | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` + `LaunchOptions.setExecutablePath(系统 Edge)`；`channel=msedge` **不管用** |
 | **PowerShell 把 `-D` 参数拆开** | `Unknown lifecycle phase ".failIfNoSpecifiedTests=false"` | 每个 `-D` 参数**加引号**：`"-Dtest=X" "-Dfoo=bar"` |
 | **Maven Central 太慢** | 51 MB 的 `copilot` jar 要 5 分钟（155 KB/s） | `~/.m2/settings.xml` 镜像 central → **aliyun**（实测 1.3–2.3 MB/s，快 8–9 倍） |
+| **文件损坏但 `git status` 说干净** | 编译报 ANTLR/乱码，`git checkout -- <file>` 也不生效 | stat 缓存把坏文件当"未修改"；**先 `Remove-Item` 再 `git checkout --`** 才真正重写（本轮 dbcli 的 2 个 .g4 + dbserver 的 5 个 .java 中招） |
 | **新装的 Node 不在 PATH** | `node : 无法将"node"项识别为 cmdlet…` | 每条命令前置 `$env:PATH = "C:\Program Files\nodejs;" + $env:PATH`（DSH 进程的环境块是新装前的旧快照） |
 | **`mvn clean` 会删掉 100 万行夹具** | `target/m0db` 连同 `m0_probe`/`m0_big` 一起没了，网格测试全挂 | clean 之后先跑一遍 `FetchProbe`（≈20 s）再测 |
 | **Jackson 3**（Spring Boot 4） | `com.fasterxml.jackson.databind.ObjectMapper` 编译不过 | 用 `tools.jackson.databind.ObjectMapper`（异常是非受检的） |

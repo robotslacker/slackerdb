@@ -177,4 +177,45 @@ public class CapabilitiesApiTest {
         }
         return found;
     }
+
+    // ========== 契约夹具（W0）：字段只增不减 ==========
+
+    private static void assertContainsAll(Object expected, Object actual, String path,
+                                          java.util.List<String> missing) {
+        if (!(expected instanceof JSONObject eo) || !(actual instanceof JSONObject ao)) {
+            return;
+        }
+        for (String key : eo.keySet()) {
+            if (key.startsWith("_")) {
+                continue;
+            }
+            String where = path.isEmpty() ? key : path + "." + key;
+            if (!ao.containsKey(key)) {
+                missing.add(where);
+                continue;
+            }
+            assertContainsAll(eo.get(key), ao.get(key), where, missing);
+        }
+    }
+
+    private static JSONObject fixture(String name) throws Exception {
+        java.nio.file.Path path = java.nio.file.Paths.get("..", "dbdesk-docs", "contract", name);
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isRegularFile(path),
+                "没有契约夹具（可能只拿了模块），跳过");
+        return JSONObject.parseObject(
+                java.nio.file.Files.readString(path, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("契约夹具：/capabilities 与 /health 的字段只增不减")
+    void endpointsMatchFixtures() throws Exception {
+        JSONObject capabilities = JSONObject.parseObject(get("/capabilities").body());
+        JSONObject health = JSONObject.parseObject(get("/health").body());
+
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        assertContainsAll(fixture("capabilities.v1.json"), capabilities, "", missing);
+        assertContainsAll(fixture("health.v1.json"), health, "", missing);
+
+        assertTrue(missing.isEmpty(), "实际响应缺少契约字段（破坏性变更）: " + missing);
+    }
 }
