@@ -52,7 +52,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | M0-V4（启动器 + Playwright） | **✅ 完成** | `launcher/Launcher`（可执行 jar 的主类）+ `MainViewSmokeTest` / `M0JsComponentsTest` |
 | **M1 第一块**（能力/健康/会话/终止 + ArchUnit） | **✅ 完成** | `access/http/ManagementClient` + `ui/InstancesView`（`/m1-ops`）+ `ArchitectureTest` |
 | **M1 第二块**（执行层 + SQL 工作台） | **✅ 完成** | `access/sql/*` + `ui/{AppShell,QueryPanel,SqlWorkbenchView}`（`/sql`），见 §3.7 |
-| 文档 | 14 份（1 交接 + 1 最终计划 + 1 验证报告 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
+| 文档 | 15 份（1 交接 + 1 最终计划 + 2 验证报告 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
 
 ---
 
@@ -489,6 +489,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **本文（dbdesk-handoff.md）** | **入口**：状态、进度、命令、坑、未决 |
 | **dbdesk-final-plan.md** | **唯一权威计划**（技术栈、架构、边界、降级矩阵、工作量、M0 状态、风险、36 条决策） |
 | **dbdesk-verification-report.md** | **M0/M1 验证报告**（结论、实测数字、验收线对照、风险、复现命令） |
+| **m2-verification-report.md** | **M2 验证报告**（能力矩阵、调度器交付、四个阻塞点、五个坑、已知边界、复现） |
 | **javagui-server-contract.md** | **权威契约**（接口形状、实施状态、回归证据、0.2.2 锚点） |
 | javagui-baseline-0.2.2.md | 权威：基线变更（0.2.1/17 → 0.2.2/21）影响面 |
 | javagui-architecture-coordination.md | 参考：模块分工原则 |
