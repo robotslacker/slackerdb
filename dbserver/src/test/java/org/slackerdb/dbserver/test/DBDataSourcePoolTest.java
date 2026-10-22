@@ -795,7 +795,7 @@ public class DBDataSourcePoolTest {
         conn.close();
 
         assertEquals(0, pool.getUsedConnectionPoolSize(),
-                "close() 之后槽位必须回到池里，否则每次调用都会泄漏一个槽位");
+                "the slot must return to the pool after close(), otherwise every call leaks one");
         assertEquals(1, pool.getIdleConnectionPoolSize());
 
         // close() 可重复调用（JDBC 规定），且不得重复归还
@@ -821,13 +821,13 @@ public class DBDataSourcePoolTest {
         Connection conn = pool.getConnection();
         Statement plainStatement = conn.createStatement();
         PreparedStatement preparedStatement = conn.prepareStatement("SELECT 1");
-        assertFalse(plainStatement.isClosed(), "新建语句不应处于关闭态");
-        assertFalse(preparedStatement.isClosed(), "新建语句不应处于关闭态");
+        assertFalse(plainStatement.isClosed(), "a freshly created statement must not be closed");
+        assertFalse(preparedStatement.isClosed(), "a freshly created statement must not be closed");
 
         conn.close();
 
-        assertTrue(plainStatement.isClosed(), "close() 必须连带关闭普通语句（JDBC 规定）");
-        assertTrue(preparedStatement.isClosed(), "close() 必须连带关闭 PreparedStatement（JDBC 规定）");
+        assertTrue(plainStatement.isClosed(), "close() must also close plain statements (JDBC contract)");
+        assertTrue(preparedStatement.isClosed(), "close() must also close PreparedStatements (JDBC contract)");
 
         // 语句自己先关掉，同样不能影响连接归还
         Connection conn2 = pool.getConnection();
@@ -860,7 +860,7 @@ public class DBDataSourcePoolTest {
             stmt.execute("INSERT INTO txn_probe VALUES (1), (2), (3)");
         }
         assertTrue(first.getAutoCommit(),
-                "前置条件：DuckDB 的显式 BEGIN 不改变 getAutoCommit()，本用例覆盖的正是这种情况");
+                "precondition: an explicit BEGIN in DuckDB does not change getAutoCommit(), which is exactly what this case covers");
 
         // 不提交就归还
         pool.releaseConnection(first);
@@ -870,7 +870,7 @@ public class DBDataSourcePoolTest {
              ResultSet rs = stmt.executeQuery("SELECT count(*) FROM txn_probe")) {
             assertTrue(rs.next());
             assertEquals(0, rs.getInt(1),
-                    "上一个借用者未提交的 3 行必须被回滚掉，否则下一个借用者会读到别人的脏数据");
+                    "the 3 uncommitted rows of the previous borrower must be rolled back, otherwise the next borrower sees dirty data");
         }
 
         pool.releaseConnection(second);
@@ -892,17 +892,17 @@ public class DBDataSourcePoolTest {
         try (Statement stmt = first.createStatement()) {
             stmt.execute("INSERT INTO ac_probe VALUES (1)");
         }
-        assertFalse(first.getAutoCommit(), "前置条件：autoCommit 已被借用者关闭");
+        assertFalse(first.getAutoCommit(), "precondition: the borrower turned autoCommit off");
 
         pool.releaseConnection(first);
 
         Connection second = pool.getConnection();
         assertTrue(second.getAutoCommit(),
-                "归还时必须把 autoCommit 复位到池配置值（true），否则下一个借用者会莫名其妙地处在事务里");
+                "release must restore autoCommit to the configured value (true), otherwise the next borrower silently starts inside a transaction");
         try (Statement stmt = second.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT count(*) FROM ac_probe")) {
             assertTrue(rs.next());
-            assertEquals(0, rs.getInt(1), "autoCommit=false 下未提交的数据必须被回滚");
+            assertEquals(0, rs.getInt(1), "uncommitted data must be rolled back when autoCommit=false");
         }
 
         pool.releaseConnection(second);
@@ -935,25 +935,25 @@ public class DBDataSourcePoolTest {
         Connection first = pool.getConnection();
         Statement leaked = first.createStatement();
         leaked.execute("CREATE TABLE leak_probe(a INTEGER)");
-        assertFalse(leaked.isClosed(), "前置条件：语句还开着");
+        assertFalse(leaked.isClosed(), "precondition: the statement is still open");
         // 刻意不关 leaked：调用方没有把语句收拾干净
 
         first.close();
 
         assertEquals(1, pool.getIdleConnectionPoolSize(),
-                "语句已被池关掉且探活通过，连接应当复用而不是退役");
+                "the pool closed the leftover statement and the probe passed, so the connection must be reused instead of retired");
         assertEquals(0, pool.getUsedConnectionPoolSize());
 
         // 退役不能吃掉池的容量：下一次借到的必须是一条可用连接
         Connection second = pool.getConnection();
         try (Statement stmt = second.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT 1")) {
-            assertTrue(rs.next(), "退役后池必须还能发放可用的连接");
+            assertTrue(rs.next(), "the pool must still hand out a usable connection after retiring one");
             assertEquals(1, rs.getInt(1));
         }
         second.close();
         assertEquals(1, pool.getIdleConnectionPoolSize(),
-                "这次没有残留语句，连接应当正常回到空闲池");
+                "there is no leftover statement this time, so the connection must go back to the idle pool");
 
         pool.shutdown();
     }
@@ -988,16 +988,16 @@ public class DBDataSourcePoolTest {
                 return null;
             });
             assertTrue(driver.awaitStatementEntered(10, TimeUnit.SECONDS),
-                    "假语句没有进入执行状态，用例前提不成立");
+                    "the fake statement never entered execution, the test precondition does not hold");
 
             // 另一个线程还卡在这条语句里，连接绝不能被放回池里给下一个借用者
             handle.close();
 
             assertEquals(0, pool.getIdleConnectionPoolSize(),
-                    "仍有语句正在执行时归还连接，必须走退役路径而不是放回空闲池");
+                    "returning a connection while a statement is still executing must retire it, not put it back in the idle pool");
             assertEquals(0, pool.getUsedConnectionPoolSize());
             assertEquals(1, driver.closedConnections(),
-                    "退役意味着物理关闭：底层连接必须收到 close()");
+                    "retiring means a physical close: the underlying connection must receive close()");
 
             driver.releaseStatement();
             executing.get(10, TimeUnit.SECONDS);
@@ -1037,19 +1037,19 @@ public class DBDataSourcePoolTest {
                 }
             });
             assertTrue(driver.awaitCreateEntered(10, TimeUnit.SECONDS),
-                    "假连接没有进入创建语句状态，用例前提不成立");
+                    "the fake connection never entered statement creation, the test precondition does not hold");
 
             // 另一个线程正卡在 createStatement 里时归还连接：此时连接上没有残留语句，
             // 走的是正常归还路径，连接会回到空闲池
             handle.close();
             assertEquals(1, pool.getIdleConnectionPoolSize(),
-                    "只欠一条正在创建的语句时，连接本身应当正常归还");
+                    "with only one statement being created, the connection itself should be returned normally");
 
             driver.releaseCreate();
             SQLException failure = racing.get(10, TimeUnit.SECONDS);
-            assertNotNull(failure, "归还之后才建出来的语句必须被拒绝，否则它会留在物理连接上");
+            assertNotNull(failure, "a statement created after the connection was returned must be refused, otherwise it stays on the physical connection");
             assertEquals(1, driver.closedStatements(),
-                    "被拒绝的语句必须当场关掉，不得留在物理连接上");
+                    "the refused statement must be closed on the spot and never left on the physical connection");
         } finally {
             driver.releaseCreate();
             executor.shutdownNow();

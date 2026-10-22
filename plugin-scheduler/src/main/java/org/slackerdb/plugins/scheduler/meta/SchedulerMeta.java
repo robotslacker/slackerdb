@@ -102,7 +102,7 @@ public class SchedulerMeta {
                 try {
                     stmt.execute(migration);
                 } catch (SQLException e) {
-                    logger.warn("[SCHEDULER] 元数据迁移跳过[{}]: {}", migration, e.getMessage());
+                    logger.warn("[SCHEDULER] metadata migration skipped [{}]: {}", migration, e.getMessage());
                 }
             }
             logger.info("[SCHEDULER] Scheduler metadata tables initialized successfully.");

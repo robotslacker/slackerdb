@@ -13,37 +13,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JdbcSqlExecutorApplicationNameTest {
 
     @Test
-    @DisplayName("pgwire URL 自动追加 ApplicationName")
+    @DisplayName("pgwire URL gets ApplicationName appended")
     void appendsApplicationNameForPgwire() {
         String url = JdbcSqlExecutor.withApplicationName("jdbc:postgresql://127.0.0.1:4409/m0");
         assertTrue(url.startsWith("jdbc:postgresql://127.0.0.1:4409/m0?ApplicationName=slackerdb-dbcli/"),
-                "应追加 ApplicationName，实际：" + url);
+                "ApplicationName should be appended, actual: " + url);
     }
 
     @Test
-    @DisplayName("已有查询串时用 & 连接")
+    @DisplayName("appends with & when a query string already exists")
     void appendsWithAmpersandWhenQueryPresent() {
         String url = JdbcSqlExecutor.withApplicationName("jdbc:postgresql://h:5432/db?sslmode=disable");
-        assertTrue(url.contains("sslmode=disable&ApplicationName="), "应用 & 拼接，实际：" + url);
+        assertTrue(url.contains("sslmode=disable&ApplicationName="), "should join with &, actual: " + url);
     }
 
     @Test
-    @DisplayName("用户自己指定过就不覆盖（大小写不敏感）")
+    @DisplayName("a user-provided value is never overridden (case insensitive)")
     void keepsUserProvidedApplicationName() {
         String original = "jdbc:postgresql://h:5432/db?applicationname=mine";
         assertEquals(original, JdbcSqlExecutor.withApplicationName(original));
     }
 
     @Test
-    @DisplayName("jdbc:slackerdb://（dbcli 自己的默认形态）同样追加 ApplicationName")
+    @DisplayName("jdbc:slackerdb:// (dbcli's own default form) also gets ApplicationName")
     void appendsApplicationNameForSlackerdbUrl() {
         String url = JdbcSqlExecutor.withApplicationName("jdbc:slackerdb://127.0.0.1:4409/m0");
         assertTrue(url.startsWith("jdbc:slackerdb://127.0.0.1:4409/m0?ApplicationName=slackerdb-dbcli/"),
-                "dbcli 默认就走 jdbc:slackerdb://，不追加的话 L-1 对 dbcli 等于没做，实际：" + url);
+                "dbcli uses jdbc:slackerdb:// by default; without this L-1 does nothing for dbcli, actual: " + url);
     }
 
     @Test
-    @DisplayName("slackerdb 形态下用户自己指定过也不覆盖")
+    @DisplayName("a user-provided value is not overridden for the slackerdb form either")
     void keepsUserProvidedApplicationNameForSlackerdbUrl() {
         String original = "jdbc:slackerdb://h:5432/db?ApplicationName=mine";
         assertEquals(original, JdbcSqlExecutor.withApplicationName(original));
@@ -52,7 +52,7 @@ class JdbcSqlExecutorApplicationNameTest {
     }
 
     @Test
-    @DisplayName("非 pgwire URL 不追加（别的驱动不认识这个参数）")
+    @DisplayName("non-pgwire URLs are left untouched (other drivers do not know the parameter)")
     void ignoresNonPgwireUrls() {
         assertEquals("jdbc:duckdb:", JdbcSqlExecutor.withApplicationName("jdbc:duckdb:"));
         assertEquals(null, JdbcSqlExecutor.withApplicationName(null));

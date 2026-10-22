@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ConsistencyTest {
 
     @Test
-    @DisplayName("type-names：jdbcType → 统一类型名")
+    @DisplayName("type-names: jdbcType -> unified type name")
     void typeNamesMatchFixture() throws Exception {
         List<String[]> rows = ConsistencyFixtures.read("type-names.tsv");
         for (String[] row : rows) {
@@ -26,16 +26,16 @@ class ConsistencyTest {
     }
 
     @Test
-    @DisplayName("statement-splitting：顶层分号与'只剩注释/空白'")
+    @DisplayName("statement-splitting: top-level semicolons and 'comment/whitespace only'")
     void statementSplittingMatchesFixture() throws Exception {
         for (String[] row : ConsistencyFixtures.read("statement-splitting.tsv")) {
             String text = row[0];
             assertEquals(Integer.parseInt(row[1]),
                     org.slackerdb.dbcli.engine.StatementSplitter.topLevelSemicolons(text).size(),
-                    "分号数不对: [" + text + "]");
+                    "wrong semicolon count: [" + text + "]");
             assertEquals(Boolean.parseBoolean(row[2]),
                     org.slackerdb.dbcli.engine.StatementSplitter.isBlankOrCommentOnly(text),
-                    "空白/注释判定不对: [" + text + "]");
+                    "wrong blank/comment verdict: [" + text + "]");
         }
     }
 }
