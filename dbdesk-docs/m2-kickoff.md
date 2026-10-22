@@ -94,7 +94,7 @@ java -Ddbdesk.connections.file=dbdesk/target/m2-connections.json `
 ## 4. 契约现状（与 `javagui-server-contract.md` 对齐）
 
 - `runCrud=true`：`/scheduler/run/create|list|{id}|{id}/start|stop|abort|drop` 已在路由表里；
-- `taskCrud=false`：任务增删改**还没有**写接口（当前任务来自项目模板文件）；
+- `taskCrud=true`（本次已实现）：`/task/create|update|delete`，见 §6；
 - `templates=false` / `templateRead=true`：能读模板，但没有模板管理接口；
 - `globalHistory=false`、`zipImport=false`、`sqlTask=false`：都还没有；
 - `hop.ready=false`：需要 `--plugin-scheduler.hop.runScript` + `projects/default/` 父项目模板。
@@ -103,7 +103,7 @@ java -Ddbdesk.connections.file=dbdesk/target/m2-connections.json `
 
 ## 5. 下一步（桶 A 的落地顺序）
 
-1. **任务写接口**（`taskCrud`）：`POST /scheduler/run/{runId}/task/create|update|delete`，
+1. ✅ **任务写接口**（`taskCrud`）：`POST /scheduler/run/{runId}/task/create|update|delete`，**已完成**（§6），
    字段沿用模板（scriptType/runPolicy/failPolicy/retry/crontab/order…），写库走 `SchedulerMeta`；
 2. **模板管理**（`templates`）：列/读/校验 `projects/<type>/` 下的模板，供控制台建 run 时选；
 3. **全局历史 + 日志尾巴**（`globalHistory`）：跨 run 的历史查询（已有 `logTailMax=10000`）；
@@ -112,3 +112,43 @@ java -Ddbdesk.connections.file=dbdesk/target/m2-connections.json `
    菜单项已在壳里（能力为真才出现），页面本身接这批接口。
 
 > 顺序理由：控制台页面要"能点得动"，先得把 task 写接口补齐；HOP 依赖外部命令，放到 4 不挡前面。
+
+---
+
+## 6. 任务写接口（已完成，`taskCrud=true`）
+
+三个端点，都在 run 作用域下：
+
+| 端点 | 语义 | 状态码 |
+|---|---|---|
+| `POST /scheduler/run/{runId}/task/create` | 建任务；字段与 `/run/create` 的内联任务**同一套校验**（`validateInlineTasks`） | 201 / 400（problems）/ 404（run 不存在）/ 409（同名） |
+| `POST /scheduler/run/{runId}/task/update` | **局部更新**：只改请求里出现的字段；任务名不可改（改名=删了重建） | 200 / 400 / 404 |
+| `POST /scheduler/run/{runId}/task/delete` | 删任务（body `{taskName}` 或 `?taskName=`） | 200 / 404 |
+
+实现要点：
+
+- 元数据：`SchedulerMeta.updateTask / deleteTask / getTask`（`INSERT` 已有的 `insertTask` 复用）；
+- 校验与内联任务**共用**一份规则（脚本类型 `HOP|SHELL|COMMAND`、`RUN_ONCE|CRONTAB|INTERVAL`、
+  `STOP|CONTINUE|RETRY`；CRONTAB 必须带表达式、INTERVAL 必须带正数间隔）；
+- **写接口只管元数据**：建完不会自动登记 Quartz，要真跑还得调 `/task/schedule`（或随 run 启动）。
+  这样"改配置"和"改调度"是两件事，不会因为改个 cron 就把正在跑的任务重启。
+
+实测（本机，带插件的实例）：
+
+```
+POST /scheduler/run/create   {"runId":"20261022090001","projectType":"demo"}
+  → {"runId":"…","status":"CREATED","taskCount":0}
+POST …/task/create           {"taskName":"load_fact","taskScriptType":"HOP","taskRunPolicy":"CRONTAB",…}
+  → {"retCode":0,"created":1}
+GET  …/task/list
+  → tasks[{…,"scheduled":false,"states":{"definition":"ENABLED","trigger":"NONE","runtime":"IDLE"}}]
+POST …/task/update           {"taskName":"load_fact","taskCrontabExpr":"0 30 3 * * ?","taskEnabled":false}
+  → {"updated":true}
+POST …/task/delete           {"taskName":"load_fact"}  → {"deleted":true}
+POST …/task/delete 再来一次  → 404 {"error":"Task not found: load_fact"}
+```
+
+单测：`SchedulerContractApiTest` 11/11（新增 2 条：全链路、校验矩阵）。
+
+**还没做的**：`templates`（模板写/上传）、`globalHistory`（跨实例历史）、`zipImport`；
+以及控制台 `/scheduler` 页面（菜单项已在，页面接这批接口）。

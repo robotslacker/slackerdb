@@ -283,10 +283,70 @@ public class SchedulerMeta {
     }
 
     /**
+     * 按 (runId, taskName) 更新一条任务；返回是否命中。
+     *
+     * <p>只更新**可编辑字段**（脚本/类型/策略/重试/cron/interval/超时/开关/分组/顺序/描述/变量/配置），
+     * `create_time` 保持不动 —— 它记录的是"任务第一次出现的时间"。</p>
+     */
+    public boolean updateTask(SchedulerTask task) throws SQLException {
+        String sql = "UPDATE sysaux.v$scheduler_task SET "
+                + "task_script = ?, task_script_type = ?, task_run_policy = ?, task_fail_policy = ?, "
+                + "task_retry_times = ?, task_retry_interval = ?, task_parallel_policy = ?, "
+                + "task_crontab_expr = ?, task_interval = ?, task_timeout = ?, task_enabled = ?, "
+                + "task_mandatory = ?, task_group = ?, task_startup_order = ?, task_description = ?, "
+                + "config_json = ?, variables_json = ?, update_time = ? "
+                + "WHERE run_id = ? AND task_name = ?";
+        try (PreparedStatement ps = dbConnection.prepareStatement(sql)) {
+            ps.setString(1, task.getTaskScript());
+            ps.setString(2, task.getTaskScriptType());
+            ps.setString(3, task.getTaskRunPolicy());
+            ps.setString(4, task.getTaskFailPolicy());
+            ps.setInt(5, task.getTaskRetryTimes());
+            ps.setInt(6, task.getTaskRetryInterval());
+            ps.setString(7, task.getTaskParallelPolicy());
+            ps.setString(8, task.getTaskCrontabExpr());
+            ps.setInt(9, task.getTaskInterval());
+            ps.setInt(10, task.getTaskTimeout());
+            ps.setBoolean(11, task.isTaskEnabled());
+            ps.setBoolean(12, task.isTaskMandatory());
+            ps.setString(13, task.getTaskGroup());
+            ps.setInt(14, task.getTaskStartupOrder());
+            ps.setString(15, task.getTaskDescription());
+            ps.setString(16, task.getConfigJson());
+            ps.setString(17, task.getVariablesJson());
+            ps.setObject(18, task.getUpdateTime());
+            ps.setString(19, task.getRunId());
+            ps.setString(20, task.getTaskName());
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    /** 按 (runId, taskName) 删除一条任务；返回是否命中。 */
+    public boolean deleteTask(String runId, String taskName) throws SQLException {
+        try (PreparedStatement ps = dbConnection.prepareStatement(
+                "DELETE FROM sysaux.v$scheduler_task WHERE run_id = ? AND task_name = ?")) {
+            ps.setString(1, runId);
+            ps.setString(2, taskName);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    /** 取单条任务；没有返回 null。 */
+    public SchedulerTask getTask(String runId, String taskName) throws SQLException {
+        try (PreparedStatement ps = dbConnection.prepareStatement(
+                "SELECT * FROM sysaux.v$scheduler_task WHERE run_id = ? AND task_name = ?")) {
+            ps.setString(1, runId);
+            ps.setString(2, taskName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapTask(rs) : null;
+            }
+        }
+    }
+
+    /**
      * Delete all tasks for a run.
      */
-    public void deleteTasksByRunId(String runId) throws SQLException {
-        String sql = "DELETE FROM sysaux.v$scheduler_task WHERE run_id = ?";
+    public void deleteTasksByRunId(String runId) throws SQLException {        String sql = "DELETE FROM sysaux.v$scheduler_task WHERE run_id = ?";
         try (PreparedStatement ps = dbConnection.prepareStatement(sql)) {
             ps.setString(1, runId);
             ps.executeUpdate();
