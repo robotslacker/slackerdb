@@ -283,3 +283,37 @@ GET  /history?hours=1 → count=1, summary={success:1,failed:0,running:0}, retCo
 实测（UI）：`zip import project=demo | result='已导入 2 个文件，模板任务 1 个'`。
 
 测试：契约 **17/17**（新增：整包导入可用、越界条目/坏 base64 拒绝）；`SchedulerViewTest` **4/4**。
+---
+
+## 11. HOP 就绪（`hop.ready=true`，一条命令）
+
+`hopReadiness()` 只认两件事：**`hop.runScript` 指向一个存在的可执行文件** + **`projects/default/` 父项目存在**。
+`dbdesk/m2/Start-SchedulerInstance.ps1` 把这两件事和前面所有参数一次配好：
+
+```powershell
+# 桩模式（只验证链路，不真跑 HOP）
+pwsh -File dbdesk/m2/Start-SchedulerInstance.ps1
+
+# 真 HOP
+pwsh -File dbdesk/m2/Start-SchedulerInstance.ps1 -HopRunScript "C:\hop\hop-run.bat"
+```
+
+脚本做的事：构建/拷贝插件 jar（用干净的 `dbdesk/target/scheduler-plugin`，**不要**指向 Vaadin 的 `target/plugins`）→
+建 `scheduler.home` / `projects/{default,demo}` → 写 demo 模板与占位 `load_fact.hwf` →
+没有真 HOP 时生成桩脚本（ASCII，用 `ping` 代替 `timeout`，无控制台也不会报错）→ 用正确的
+`--plugin-scheduler.*` 参数起 dbserver。
+
+实测（桩模式）：
+
+```
+/scheduler/capabilities → "hop":{"ready":true,"reasons":[],"runScript":"…\\hop-run.cmd"}
+建 run(demo) → taskCount=1（模板任务 load_fact 被带进来）
+建 hop_once(HOP/RUN_ONCE) → task/start → history retCode=0
+日志首行： [hop-run-stub] --project demo --file …\flow\demo\load_fact.hwf --environment 20261022220300-hop_once --runconfig local
+```
+
+> 注意：**工作流文件必须真实存在**（`projects/<type>/xxx.hwf` 会被拷进 run 的 `flow/<type>/`）。
+> 少了它调度器会在调用 hop-run 之前就失败并写进历史（`HOP 工作流文件不存在: …`）—— 这是对的，
+> 比让 hop-run 报一个看不懂的错要好。
+>
+> 桩脚本只证明"调度器 → HOP"的参数与链路正确；真实 ETL 仍需要装 HOP 并传 `-HopRunScript`。

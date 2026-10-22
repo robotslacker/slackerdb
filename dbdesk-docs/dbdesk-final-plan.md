@@ -287,4 +287,5 @@
    - ✅ 模板写接口（`templates=true`）+ 控制台项目下拉框/模板对话框
    - ✅ 跨 run 执行流水（`globalHistory=true`）+ 控制台历史区（时间范围/汇总/耗时/结果）
    - ✅ 模板整包导入（`zipImport=true`，控制台上传 zip，路径越界/zip 炸弹有防护）
-   - 待做：HOP 就绪（需外部 `hop.runScript`）、调度页增强（任务编辑/运行详情/日志筛选）
+   - ✅ HOP 就绪：`dbdesk/m2/Start-SchedulerInstance.ps1` 一条命令配好 `hop.runScript`+`projects/default`，`hop.ready=true`（桩模式只验链路）
+   - 待做：调度页增强（任务编辑/运行详情/日志筛选）
