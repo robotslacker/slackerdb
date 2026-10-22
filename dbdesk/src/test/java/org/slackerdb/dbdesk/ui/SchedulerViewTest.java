@@ -103,6 +103,67 @@ class SchedulerViewTest {
     }
 
     @Test
+    void runsShellTaskAndSeesItInHistory() throws Exception {
+        String runId = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        page.waitForFunction("() => document.querySelector('#sched-cap')"
+                        + " && document.querySelector('#sched-cap').textContent.includes('contract')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+        // 建 run
+        page.fill("#run-id input", runId);
+        page.click("#run-create");
+        page.waitForFunction("(id) => document.querySelector('#run-grid').textContent.includes(id)",
+                runId, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        page.locator("#run-grid vaadin-grid-cell-content", new Page.LocatorOptions().setHasText(runId))
+                .first().click();
+
+        // 建一个 SHELL 任务（不需要 HOP 环境），策略 RUN_ONCE
+        page.fill("#task-name input", "ui_shell");
+        page.fill("#task-script input", "echo ui-history");
+        selectOption("#task-type", "SHELL");
+        selectOption("#task-policy", "RUN_ONCE");
+        page.click("#task-create");
+        page.waitForFunction("() => document.querySelector('#task-grid').textContent.includes('ui_shell')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+        // 启动 run → Quartz 真的跑一次
+        page.click("#run-start");
+        page.waitForTimeout(4000);
+
+        // 历史区：点工具栏「历史流水」→ 刷新 → 应出现这条流水
+        page.click("#history-button-open");
+        page.waitForTimeout(1200);
+        System.out.println("[M2][debug] summary=" + page.locator("#history-summary").textContent()
+                + " | grid=" + page.locator("#history-grid").textContent().replace("\n", " "));
+        page.waitForFunction("() => document.querySelector('#history-grid')"
+                        + " && document.querySelector('#history-grid').textContent.includes('ui_shell')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String summary = page.locator("#history-summary").textContent();
+        String historyText = page.locator("#history-grid").textContent();
+
+        Files.createDirectories(Paths.get("target"));
+        page.screenshot(new Page.ScreenshotOptions()
+                .setPath(Paths.get("target", "m2-history.png")).setFullPage(true));
+
+        System.out.printf("[M2] shell run %s | summary='%s' | history has 成功=%s%n",
+                runId, summary, historyText.contains("成功"));
+
+        assertTrue(summary.contains("成功"), "历史汇总应显示成功计数，实际：" + summary);
+        assertTrue(historyText.contains("成功"), "历史行应显示成功，实际：" + historyText);
+
+        // 清理：丢弃 run
+        page.click("#run-drop");
+        page.waitForTimeout(800);
+    }
+
+    /** 选中 Vaadin ComboBox 的某个选项（点开 → 点条目）。 */
+    private void selectOption(String selector, String option) {
+        page.click(selector + " input");
+        page.locator("vaadin-combo-box-item", new Page.LocatorOptions().setHasText(option))
+                .first().click();
+    }
+
+    @Test
     void createsRunAndTaskThenDropsRun() throws Exception {
         page.waitForFunction("() => document.querySelector('#sched-cap')"
                         + " && document.querySelector('#sched-cap').textContent.includes('contract')",

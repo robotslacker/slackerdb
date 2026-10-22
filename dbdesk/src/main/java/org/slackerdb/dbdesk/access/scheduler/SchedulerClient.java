@@ -44,6 +44,52 @@ public final class SchedulerClient implements AutoCloseable {
                                List<String> hopReasons) {
     }
 
+    /** 一条执行流水（跨 run）。 */
+    public record HistoryRow(String runId, String taskName, String startTime, String endTime,
+                             int retCode, String retMsg, String logFile) {
+
+        /** 结果列：成功 / 失败 / 进行中。 */
+        public String result() {
+            if (endTime == null || endTime.isBlank()) {
+                return "进行中";
+            }
+            return retCode == 0 ? "成功" : "失败";
+        }
+
+        /** 耗时（开始→结束）；跑着或时间缺失时给 "—"。 */
+        public String duration() {
+            if (startTime == null || startTime.isBlank() || endTime == null || endTime.isBlank()) {
+                return "—";
+            }
+            try {
+                java.time.LocalDateTime from = java.time.LocalDateTime.parse(normalize(startTime));
+                java.time.LocalDateTime to = java.time.LocalDateTime.parse(normalize(endTime));
+                long seconds = java.time.Duration.between(from, to).getSeconds();
+                return seconds < 60 ? seconds + " s" : (seconds / 60) + " min " + (seconds % 60) + " s";
+            } catch (RuntimeException e) {
+                return "—";
+            }
+        }
+
+        private static String normalize(String value) {
+            // 服务端可能给数组形式（[2026,10,22,20,57,10]）或 ISO 文本，这里统一成 ISO
+            String text = value.trim();
+            if (text.startsWith("[")) {
+                String[] parts = text.substring(1, text.length() - 1).split(",");
+                if (parts.length >= 6) {
+                    return String.format("%04d-%02d-%02dT%02d:%02d:%02d",
+                            Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim()),
+                            Integer.parseInt(parts[2].trim()), Integer.parseInt(parts[3].trim()),
+                            Integer.parseInt(parts[4].trim()), Integer.parseInt(parts[5].trim()));
+                }
+            }
+            return text.replace(' ', 'T');
+        }
+    }
+
+    /** 历史页：行 + 汇总。 */
+    public record HistoryPage(List<HistoryRow> rows, int success, int failed, int running) {
+    }
     private final String baseUrl;
     private final Duration timeout;
     private final HttpClient http;
@@ -169,6 +215,47 @@ public final class SchedulerClient implements AutoCloseable {
         return projects;
     }
 
+    /** 跨 run 的执行流水；{@code hours=0} 表示不限时间。 */
+    public HistoryPage history(int hours, int limit) throws SchedulerException {
+        JsonNode root = get("/scheduler/history?hours=" + hours + "&limit=" + limit);
+        List<HistoryRow> rows = new ArrayList<>();
+        for (JsonNode node : root.path("history")) {
+            rows.add(new HistoryRow(
+                    node.path("runId").asString(""),
+                    node.path("taskName").asString(""),
+                    text(node.path("startTime")),
+                    text(node.path("endTime")),
+                    node.path("retCode").asInt(0),
+                    node.path("retMsg").asString(""),
+                    node.path("logFile").asString("")));
+        }
+        JsonNode summary = root.path("summary");
+        return new HistoryPage(rows,
+                summary.path("success").asInt(0),
+                summary.path("failed").asInt(0),
+                summary.path("running").asInt(0));
+    }
+
+    /** 时间字段可能是文本或数组（[yyyy,M,d,H,m,s,…]），统一渲染成 "yyyy-MM-dd HH:mm:ss"。 */
+    private static String text(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return "";
+        }
+        if (!node.isArray() || node.size() < 2) {
+            return node.isArray() ? node.toString() : node.asString("");
+        }
+        try {
+            int year = node.get(0).asInt();
+            int month = node.size() > 1 ? node.get(1).asInt() : 1;
+            int day = node.size() > 2 ? node.get(2).asInt() : 1;
+            int hour = node.size() > 3 ? node.get(3).asInt() : 0;
+            int minute = node.size() > 4 ? node.get(4).asInt() : 0;
+            int second = node.size() > 5 ? node.get(5).asInt() : 0;
+            return String.format("%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second);
+        } catch (RuntimeException e) {
+            return node.toString();
+        }
+    }
     /** 读模板文件内容。 */
     public String templateFile(String projectType, String path) throws SchedulerException {
         JsonNode root = get("/scheduler/project/" + projectType + "/file?path=" + urlEncode(path));

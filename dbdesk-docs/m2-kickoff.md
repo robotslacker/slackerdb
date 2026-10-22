@@ -230,3 +230,39 @@ mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/" 
 内容被**内联渲染到页面最底部**（body 高 1348 px），点「模板…」看起来什么都没发生。
 `add(dialog)` 之后再 open 也没用。最后改成**内联面板**（用按钮展开/收起，展开时 `scrollIntoView`），
 既躲开 overlay 问题，也更适合编辑一段 JSON。
+---
+
+## 9. 跨 run 执行流水（已完成，`globalHistory=true`）
+
+| 端点 | 语义 |
+|---|---|
+| `GET /scheduler/history?hours=24&runId=&taskName=&limit=200` | 时间窗内的执行流水，按 `coalesce(start_time,end_time)` 倒序；`hours=0` 表示不限 |
+
+返回里带 `summary: {success, failed, running}`，控制台不用自己数。时间窗过滤用
+`coalesce(start_time, end_time)`：跑着的任务只有 start_time，老数据可能只有 end_time，两者都算"发生在窗口内"。
+
+控制台：右栏在任务区下面加了**历史流水**区（时间范围 1 小时/24 小时/7 天/全部 + 刷新 + 汇总 + 表格：
+runId/任务/开始/耗时/结果/信息），工具栏的「历史流水」按钮滚过去并刷新。
+
+### 真机验证（SHELL 任务，不需要 HOP）
+
+```
+POST /run/create {"runId":"20261022210000","projectType":"demo"} → CREATED
+POST /task/create {"taskName":"shell_hello","taskScript":"echo hello","taskScriptType":"SHELL","taskRunPolicy":"RUN_ONCE"}
+POST /run/20261022210000/start → {"status":"STARTING","tasksEnabled":1}
+GET  /history?hours=1 → count=1, summary={success:1,failed:0,running:0}, retCode=0, logFile=...\logs\shell_hello.log
+```
+
+> 顺带确认：**SHELL/COMMAND 任务不依赖 HOP**，`hop.ready=false` 也能真跑 —— 控制台的历史用例
+> 就是用 SHELL 任务造的真实流水。
+
+### 又一次踩坑：TabSheet 只把"选中 tab"的内容放进 DOM
+
+历史原本放在第二个 tab 里，结果点「历史」按钮后 `#history-refresh` **在 DOM 里根本不存在**
+（切换瞬间内容还没渲染，测试/用户都可能扑空）。改成上下堆叠 + 右栏滚动，问题消失。
+
+### 测试
+
+- 契约测试 **15/15**（新增：跨 run 倒序/过滤/limit/汇总；`globalHistory:true`）
+- 控制台 `SchedulerViewTest` **3/3**（模板上传删除；**SHELL 任务真跑 → 历史出现"成功"**；run/任务全链路）
+- dbdesk 全量 **77 个用例：74 绿 + 3 条件跳过**

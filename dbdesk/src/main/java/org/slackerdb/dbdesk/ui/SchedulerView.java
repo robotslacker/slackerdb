@@ -43,6 +43,13 @@ public class SchedulerView extends VerticalLayout {
     private final TextField runIdField = new TextField("runId（可空）");
     private final Button createRun = new Button("新建 run");
     private final Button templateButton = new Button("模板…");
+    private final ComboBox<String> historyRange = new ComboBox<>("时间范围");
+    private final Button historyRefresh = new Button("刷新历史");
+    private final Button historyButton = new Button("历史流水");
+
+    private final Span historySummary = new Span();
+    private final Grid<SchedulerClient.HistoryRow> historyGrid =
+            new Grid<>(SchedulerClient.HistoryRow.class, false);
     private final VerticalLayout templatePanel = new VerticalLayout();
     private final TextField templatePath = new TextField("相对路径");
     private final TextArea templateContent = new TextArea("内容（JSON）");
@@ -85,6 +92,11 @@ public class SchedulerView extends VerticalLayout {
 
         refresh.setId("sched-refresh");
         refresh.addClickListener(event -> reloadAll());
+        historyButton.setId("history-button-open");
+        historyButton.addClickListener(event -> {
+            reloadHistory();
+            historyGrid.getElement().executeJs("this.scrollIntoView({block: 'center'})");
+        });
 
         capabilityInfo.setId("sched-cap");
         errorText.setId("sched-error");
@@ -143,25 +155,52 @@ public class SchedulerView extends VerticalLayout {
         logArea.setHeight("220px");
         logArea.getStyle().set("font-family", "var(--lumo-font-family-monospace)");
 
-        VerticalLayout left = new VerticalLayout(
-                new H3("Run"),
-                new HorizontalLayout(projectType, runIdField, createRun),
-                new HorizontalLayout(startRun, stopRun, dropRun, templateButton),
-                runGrid);
-        left.setPadding(false);
-        left.setWidth("46%");
-        left.setFlexGrow(1, runGrid);
-
-        VerticalLayout right = new VerticalLayout(
-                new H3("任务"),
+        VerticalLayout tasksPane = new VerticalLayout(
                 new HorizontalLayout(taskName, taskScript),
                 new HorizontalLayout(taskType, taskPolicy, cron, taskTimeout),
                 new HorizontalLayout(createTask, updateTask, deleteTask, scheduleTask),
                 taskGrid,
                 new HorizontalLayout(loadLog),
                 logArea);
+        tasksPane.setPadding(false);
+        tasksPane.setFlexGrow(1, taskGrid);
+
+        historyRange.setId("history-range");
+        historyRange.setItems("最近 1 小时", "最近 24 小时", "最近 7 天", "全部");
+        historyRange.setValue("最近 24 小时");
+        historyRefresh.setId("history-refresh");
+        historyRefresh.addClickListener(event -> reloadHistory());
+        historySummary.setId("history-summary");
+        historyGrid.setId("history-grid");
+        historyGrid.setWidthFull();
+        historyGrid.addColumn(SchedulerClient.HistoryRow::runId).setHeader("runId").setAutoWidth(true);
+        historyGrid.addColumn(SchedulerClient.HistoryRow::taskName).setHeader("任务").setAutoWidth(true);
+        historyGrid.addColumn(SchedulerClient.HistoryRow::startTime).setHeader("开始").setAutoWidth(true);
+        historyGrid.addColumn(SchedulerClient.HistoryRow::duration).setHeader("耗时").setAutoWidth(true);
+        historyGrid.addColumn(SchedulerClient.HistoryRow::result).setHeader("结果").setAutoWidth(true);
+        historyGrid.addColumn(SchedulerClient.HistoryRow::retMsg).setHeader("信息").setAutoWidth(true);
+
+        VerticalLayout historyPane = new VerticalLayout(
+                new H3("历史流水"),
+                new HorizontalLayout(historyRange, historyRefresh, historySummary),
+                historyGrid);
+        historyPane.setPadding(false);
+        historyGrid.setHeight("260px");
+
+        // 不用 TabSheet：Vaadin 只把"选中 tab"的内容放进 DOM，切换瞬间元素可能不存在，
+        // 按钮/测试都可能扑空。上下堆叠 + 右侧面板滚动更省心。
+        VerticalLayout right = new VerticalLayout(tasksPane, historyPane);
         right.setPadding(false);
-        right.setFlexGrow(1, taskGrid);
+        right.getStyle().set("overflow", "auto");
+
+        VerticalLayout left = new VerticalLayout(
+                new H3("Run"),
+                new HorizontalLayout(projectType, runIdField, createRun),
+                new HorizontalLayout(startRun, stopRun, dropRun, templateButton),
+                runGrid);
+        left.setPadding(false);
+        left.setWidth("42%");
+        left.setFlexGrow(1, runGrid);
 
         HorizontalLayout body = new HorizontalLayout(left, right);
         body.setWidthFull();
@@ -170,7 +209,7 @@ public class SchedulerView extends VerticalLayout {
         body.setFlexGrow(1, right);
 
         buildTemplatePanel();
-        add(title, new HorizontalLayout(managementUrl, refresh, capabilityInfo), errorText, body, templatePanel);
+        add(title, new HorizontalLayout(managementUrl, refresh, historyButton, capabilityInfo), errorText, body, templatePanel);
 
         reloadAll();
     }
@@ -381,6 +420,29 @@ public class SchedulerView extends VerticalLayout {
         }
     }
 
+    /** 历史：按时间范围拉跨 run 的流水。 */
+    private void reloadHistory() {
+        int hours = switch (historyRange.getValue() == null ? "" : historyRange.getValue()) {
+            case "最近 1 小时" -> 1;
+            case "最近 7 天" -> 24 * 7;
+            case "全部" -> 0;
+            default -> 24;
+        };
+        try {
+            SchedulerClient.HistoryPage page = client().history(hours, 500);
+            historyGrid.setItems(page.rows());
+            historySummary.setText(String.format("成功 %d · 失败 %d · 进行中 %d",
+                    page.success(), page.failed(), page.running()));
+        } catch (SchedulerClient.SchedulerException e) {
+            historyGrid.setItems(List.of());
+            historySummary.setText("读历史失败：" + e.getMessage());
+        }
+    }
+
+    /** 测试用。 */
+    public String historySummaryText() {
+        return historySummary.getText();
+    }
     private void runAction(String action) {
         if (selectedRun == null) {
             errorText.setText("先选一个 run");
