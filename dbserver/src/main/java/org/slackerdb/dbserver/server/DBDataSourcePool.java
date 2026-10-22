@@ -708,10 +708,11 @@ public class DBDataSourcePool {
     /**
      * 退役一条正由池句柄归还的连接：不放回空闲池，直接物理关闭。
      *
-     * <p>用于"归还时状态不可信"的情况——句柄上仍有未关闭或正在执行的语句
-     * （见 {@link PooledConnection#close()}）。这类连接若放回池里，会被下一个借用者
-     * <b>立刻</b>拿到，而语句可能仍在别的线程上执行：DuckDB 的单条连接不是线程安全的，
-     * 两个会话会在同一条连接上互相踩。退役（销毁）比复用安全，代价只是这一次连接创建。</p>
+     * <p>只用于"归还时状态不可信"的两种情况（见 {@link PooledConnection#recycle}）：
+     * ① 句柄上仍有语句<b>正在执行</b>（别的线程还卡在语句方法里）；② 语句残留的修复
+     * 尝试失败（{@link #recoverConnectionAfterResidue} 返回 false）。这类连接若放回池里，
+     * 会被下一个借用者<b>立刻</b>拿到：DuckDB 的单条连接不是线程安全的，两个会话会在同一条
+     * 连接上互相踩。退役（销毁）比复用安全，代价只是这一次连接创建。</p>
      *
      * <p>与 {@link #releaseConnection(Connection)} 互斥，由 {@link PooledConnection} 的
      * "只归还一次"原子标志保证一条连接只会走其中一条路径。本方法自己取锁，

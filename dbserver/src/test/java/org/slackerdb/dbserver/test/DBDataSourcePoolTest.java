@@ -1009,6 +1009,55 @@ public class DBDataSourcePoolTest {
     }
 
     /**
+     * 归还连接的同时、另一个线程正在同一条连接上建语句 → 那条语句必须被当场拒掉，
+     * 绝不能留在物理连接上（否则它会跟着连接一起被下一个借用者拿到）。
+     *
+     * <p>覆盖的是 {@code requireOpen()} 与 {@code physical.createStatement()} 之间的窗口：
+     * 归还时这条连接还没有任何语句（走的是正常归还路径），但"正在创建"的那条语句会在
+     * {@code released} 置位之后才登记。改造前这种连接一律被退役，窗口被顺手兜住；现在要复用，
+     * 就得由 {@code track()} 自己拒绝。</p>
+     */
+    @Test
+    void testStatementCreatedWhileClosingIsRefused() throws Exception {
+        SlowCreateStatementDriver driver = new SlowCreateStatementDriver();
+        DBDataSourcePoolConfig config = createPoolConfig(1, 0, 1);
+        config.setDriver(driver);
+        DBDataSourcePool pool = new DBDataSourcePool("testCreateRace", config, logger);
+
+        Connection handle = pool.getConnection();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<SQLException> racing = executor.submit(() -> {
+                try {
+                    handle.createStatement();
+                    return null;
+                } catch (SQLException expected) {
+                    return expected;
+                }
+            });
+            assertTrue(driver.awaitCreateEntered(10, TimeUnit.SECONDS),
+                    "假连接没有进入创建语句状态，用例前提不成立");
+
+            // 另一个线程正卡在 createStatement 里时归还连接：此时连接上没有残留语句，
+            // 走的是正常归还路径，连接会回到空闲池
+            handle.close();
+            assertEquals(1, pool.getIdleConnectionPoolSize(),
+                    "只欠一条正在创建的语句时，连接本身应当正常归还");
+
+            driver.releaseCreate();
+            SQLException failure = racing.get(10, TimeUnit.SECONDS);
+            assertNotNull(failure, "归还之后才建出来的语句必须被拒绝，否则它会留在物理连接上");
+            assertEquals(1, driver.closedStatements(),
+                    "被拒绝的语句必须当场关掉，不得留在物理连接上");
+        } finally {
+            driver.releaseCreate();
+            executor.shutdownNow();
+            pool.shutdown();
+        }
+    }
+
+    /**
      * 假驱动：连接上的语句会"卡住"直到测试放行。
      *
      * <p>动态代理的 {@code equals/hashCode} 也会转到处理器上，而池把连接当作
@@ -1016,7 +1065,7 @@ public class DBDataSourcePoolTest {
      * 否则 {@code usedConnectionPool.remove(connection)} 会找不到自己。
      * （生产代码里的语句代理出于同样的原因自己实现了这两个方法。）</p>
      */
-    private static final class BlockingStatementDriver implements Driver {
+    private static class BlockingStatementDriver implements Driver {
 
         private final CountDownLatch statementEntered = new CountDownLatch(1);
         private final CountDownLatch statementMayReturn = new CountDownLatch(1);
@@ -1099,12 +1148,12 @@ public class DBDataSourcePoolTest {
             });
         }
 
-        private static <T> T proxy(Class<T> iface, InvocationHandler handler) {
+        static <T> T proxy(Class<T> iface, InvocationHandler handler) {
             return iface.cast(Proxy.newProxyInstance(BlockingStatementDriver.class.getClassLoader(),
                     new Class<?>[]{iface}, handler));
         }
 
-        private static Object defaultValue(Class<?> returnType) {
+        static Object defaultValue(Class<?> returnType) {
             if (!returnType.isPrimitive() || returnType == void.class) {
                 return null;
             }
@@ -1163,6 +1212,87 @@ public class DBDataSourcePoolTest {
         @Override
         public java.util.logging.Logger getParentLogger() {
             return java.util.logging.Logger.getGlobal();
+        }
+    }
+
+    /**
+     * 假驱动：{@code createStatement()} 会"卡住"直到测试放行。
+     *
+     * <p>用来复现一个真实的竞态窗口：线程 A 已通过 {@code requireOpen()} 检查、正卡在
+     * {@code physical.createStatement()} 里；此时线程 B 把连接归还了。A 拿到的那条语句
+     * 是"归还之后才登记"的——改造前一概退役（物理关闭）能顺手兜住它，现在连接要复用，
+     * 就必须由 {@code PooledConnection.track()} 当场拒掉，否则它会跟着连接一起被下一个
+     * 借用者拿到（DuckDB 单连接非线程安全）。</p>
+     */
+    private static final class SlowCreateStatementDriver extends BlockingStatementDriver {
+
+        private final CountDownLatch createEntered = new CountDownLatch(1);
+        private final CountDownLatch createMayReturn = new CountDownLatch(1);
+        private final AtomicInteger closedStatements = new AtomicInteger();
+
+        boolean awaitCreateEntered(long timeout, TimeUnit unit) throws InterruptedException {
+            return createEntered.await(timeout, unit);
+        }
+
+        void releaseCreate() {
+            createMayReturn.countDown();
+        }
+
+        int closedStatements() {
+            return closedStatements.get();
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            return proxy(Connection.class, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "createStatement":
+                        createEntered.countDown();
+                        createMayReturn.await();
+                        return fakeStatement();
+                    case "isClosed":
+                        return false;
+                    case "close":
+                        return null;
+                    case "rollback":
+                        // 与 DuckDB 一致：没有活动事务时的固定报错，池按"正常情况"忽略
+                        throw new SQLException("cannot rollback - no transaction is active");
+                    case "getAutoCommit":
+                        return true;
+                    case "setAutoCommit":
+                        return null;
+                    case "isValid":
+                        return true;
+                    case "equals":
+                        return self == args[0];
+                    case "hashCode":
+                        return System.identityHashCode(self);
+                    case "toString":
+                        return "SlowCreateFakeConnection";
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
+        }
+
+        private Object fakeStatement() {
+            return proxy(Statement.class, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "close":
+                        closedStatements.incrementAndGet();
+                        return null;
+                    case "isClosed":
+                        return false;
+                    case "equals":
+                        return self == args[0];
+                    case "hashCode":
+                        return System.identityHashCode(self);
+                    case "toString":
+                        return "SlowCreateFakeStatement";
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
         }
     }
 }
