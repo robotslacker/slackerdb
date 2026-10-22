@@ -491,6 +491,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **dbdesk-final-plan.md** | **唯一权威计划**（技术栈、架构、边界、降级矩阵、工作量、M0 状态、风险、36 条决策） |
 | **dbdesk-verification-report.md** | **M0/M1 验证报告**（结论、实测数字、验收线对照、风险、复现命令） |
 | **m2-verification-report.md** | **M2 验证报告**（能力矩阵、调度器交付、四个阻塞点、五个坑、已知边界、复现） |
+| **pgwire-batch-eof-analysis.md** | **批处理变 I/O 错误（EOF）的根因与修复**：连接池残留语句 → 退役抖动 → 静默断连；修复为"探活后复用 + 关连接前回错误" |
 | **dbdesk-acceptance-matrix.md** | **里程碑验收总表**（M0/M1/M2A/桶B → 验收项 → 证据 → 状态；含回归命令与未覆盖项） |
 | **javagui-server-contract.md** | **权威契约**（接口形状、实施状态、回归证据、0.2.2 锚点） |
 | javagui-baseline-0.2.2.md | 权威：基线变更（0.2.1/17 → 0.2.2/21）影响面 |

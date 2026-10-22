@@ -83,8 +83,8 @@
 | M3-3 | 导出增强：表级入口、取消/进度（可选 INSERT SQL） | — | ⏳ 待做 |
 | — | 数据编辑 / 监控图表 | — | 评审决定不做（AP 库场景价值低） |
 
-> 导入**不用 JDBC batch**：SlackerDB 0.2.2 的 pgwire 在批里有坏值时直接断连接（EOF），
-> 单条执行才能拿到可用的 `Conversion Error`。已记进 final-plan §12。
+> 导入**不用 JDBC batch**：批量拿不到"第几行错"，且 autocommit 下批量非原子。
+> 另有一条已修复的服务端缺陷（批处理坏值 → EOF）：见 [pgwire-batch-eof-analysis.md](pgwire-batch-eof-analysis.md)。
 
 ## 5. 回归口径（跑哪一条命令）
 

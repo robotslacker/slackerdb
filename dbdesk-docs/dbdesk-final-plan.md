@@ -315,6 +315,9 @@
 - 导出**取消/进度**（当前是"跑完给下载链接"，大表不能取消）；
 - 可选：导出 INSERT SQL（便于搬数据）。
 
-> **服务端缺陷（已记录，导入因此不用 JDBC batch）**：SlackerDB 0.2.2 的 pgwire 在一批里
-> 出现坏值时**不回错误、直接断连接**（客户端收到 EOF）。单条执行能正常返回
-> `Conversion Error`。所以 `CsvImporter` 一律逐行 `executeUpdate` —— 慢一点，但错误可用、可跳过。
+> **服务端缺陷（已修复，2026-10-22）**：长跑实例上，一批里出现坏值时客户端会收到 EOF 而不是
+> `Conversion Error`。根因是"失败批处理在池连接上留下未关闭语句 → 池反复退役连接 → 累积到某条
+> 脏连接上 Describe 失败 → 异常被静默吞掉并关连接"。修复：池改为"关语句 + `SELECT 1` 探活后复用"
+> （探活失败才退役），连接级异常在关闭前先回 `XX000`。
+> 详见 [pgwire-batch-eof-analysis.md](pgwire-batch-eof-analysis.md)。
+> `CsvImporter` 仍逐行 `executeUpdate`，理由与缺陷无关：批量拿不到"第几行错"，且 autocommit 下批量非原子。

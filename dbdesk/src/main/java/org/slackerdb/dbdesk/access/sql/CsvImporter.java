@@ -115,8 +115,11 @@ public final class CsvImporter {
                             String raw = csvIndex < row.size() ? row.get(csvIndex) : null;
                             statement.setObject(i + 1, toValue(raw, options));
                         }
-                        // 逐行执行，**不用 addBatch**：SlackerDB 0.2.2 的 pgwire 在一批里出现坏值时
-                        // 不回错误、直接断连接（EOF），客户端拿不到行号也没法继续。逐行才有可用的错误。
+                        // 逐行执行，**不用 addBatch**：① 批量执行时错误要等 executeBatch 才暴露，
+                        // 拿不到"第几行错"；② autocommit 下 JDBC 批量本身不是原子的（坏值之前的好行会先提交）。
+                        // 逐行才能精确定位、精确跳过，也让 stopOnError 能走单事务。
+                        // （服务端批处理曾有一条"坏值导致连接被静默关闭"的缺陷，已在 2026-10-22 修复，
+                        //   见 dbdesk-docs/pgwire-batch-eof-analysis.md；这里的取舍与那个缺陷无关。）
                         imported += statement.executeUpdate();
                         pending++;
                         if (!options.stopOnError()) {

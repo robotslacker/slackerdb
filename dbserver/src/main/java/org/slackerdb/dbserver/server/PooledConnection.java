@@ -185,22 +185,32 @@ public final class PooledConnection implements Connection {
         }
 
         // 关闭本身可能耗时（底层语句可能正忙），期间若又有线程在这条连接上建了语句，
-        // 那也是"调用方没有把连接放下"，一并按残留处理（多出来的语句交给退役时的物理关闭）。
+        // 那也是"调用方没有把连接放下"，一并按残留处理。
         int residue = outstanding.size() + trackedStatements.size();
         if (residue > 0 || inFlight) {
-            // 调用方归还连接时没有把语句收拾干净：语句可能仍在别的线程上执行，而这条连接
-            // 一旦放回空闲池就会被下一个借用者<b>立刻</b>拿到。DuckDB 的单条连接不是线程安全的，
-            // 两个会话于是会在同一条连接、同一批语句上互相踩——静默的数据错乱远比一次连接创建贵。
-            // 因此走退役路径：物理关闭，绝不复用。
+            // 调用方归还连接时没有把语句收拾干净。
+            //
+            // 改造前这里**一律退役**（物理关闭）。问题在于"有语句没关"其实非常常见
+            // （批处理失败、客户端不辞而别、Parse 出来但从未执行），每次退役都要新建一条
+            // DuckDB 连接；长跑实例上这会持续消耗资源，最终把池拖进"连接建了又销毁"的抖动里。
+            //
+            // 这里改成：**先尝试修复再复用** —— 语句刚刚已经全部关掉，只要这条连接还能
+            // 正常执行一条探活语句，就说明它没有残留的未消费结果，可以安全复用；
+            // 探活失败才退役。安全性没有降低：不可用的连接依然进不了空闲池。
             trackedStatements.clear();
-            this.logger.warn("[SERVER][CONN POOL  ]: Pool [{}] {} returned the connection with {} "
-                            + "statement(s) not closed{}; retiring it instead of reusing it.",
+            this.logger.debug("[SERVER][CONN POOL  ]: Pool [{}] {} returned the connection with {} "
+                            + "statement(s) not closed{}; trying to recover reuse.",
                     this.pool.poolName(), how, residue,
                     inFlight ? " and at least one still executing" : "");
+
+            // 还有语句正在别的线程上执行时不允许复用（DuckDB 单连接非线程安全）。
+            if (!inFlight && this.pool.recoverConnectionAfterResidue(target)) {
+                return;
+            }
             try {
                 this.pool.retireConnectionFromHandle(target,
                         inFlight ? "closed while statements were still executing"
-                                : "closed with statements not closed");
+                                : "recovery after statement residue failed");
             } catch (RuntimeException runtimeException) {
                 this.logger.warn("[SERVER][CONN POOL  ]: Pool [{}] {} failed to retire connection: {}",
                         this.pool.poolName(), how, runtimeException.getMessage());
