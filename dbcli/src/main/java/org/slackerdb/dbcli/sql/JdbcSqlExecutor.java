@@ -686,13 +686,24 @@ public final class JdbcSqlExecutor implements SqlExecutor {
      * 会话标识（契约 L-1）：连接时带上 {@code application_name=slackerdb-dbcli/<ver>}，
      * 服务端 {@code /status.sessions} 才能分辨"这条连接来自 dbcli"。
      *
-     * <p>只对 pgwire URL 追加：别的驱动可能不认识这个参数，直接拼上去会连不上。</p>
+     * <p>只对 pgwire 系的 URL（{@code jdbc:postgresql:} 与 dbcli 自己的
+     * {@code jdbc:slackerdb:}）追加：别的驱动可能不认识这个参数，直接拼上去会连不上。</p>
+     *
+     * <p><b>为什么必须包含 {@code jdbc:slackerdb:}</b>：dbcli 的 {@code _CONNECT} 与
+     * {@code --logon} 简写形态拼出来的就是 {@code jdbc:slackerdb://…}（见 {@link #open} 的上游
+     * {@code connectTarget}），而 {@code jdbc:slackerdb:} 是仓内驱动唯一接管的 scheme
+     * （{@code dbdriver/.../Driver.java} 的 {@code URL_PREFIX}）。只认 {@code jdbc:postgresql:}
+     * 会让 L-1 对 dbcli 的常规用法完全失效——用户在会话面板里仍然看不到来源。</p>
      */
     static String withApplicationName(String url) {
-        if (url == null || !url.startsWith("jdbc:postgresql:")) {
+        if (url == null) {
+            return null;
+        }
+        String lowerCaseUrl = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lowerCaseUrl.startsWith("jdbc:postgresql:") && !lowerCaseUrl.startsWith("jdbc:slackerdb:")) {
             return url;
         }
-        if (url.toLowerCase(java.util.Locale.ROOT).contains("applicationname=")) {
+        if (lowerCaseUrl.contains("applicationname=")) {
             return url; // 用户自己指定了，尊重用户
         }
         String applicationName = "slackerdb-dbcli/" + org.slackerdb.dbcli.BuildInfo.version();

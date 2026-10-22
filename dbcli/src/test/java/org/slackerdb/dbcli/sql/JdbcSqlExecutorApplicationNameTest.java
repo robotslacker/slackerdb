@@ -35,6 +35,23 @@ class JdbcSqlExecutorApplicationNameTest {
     }
 
     @Test
+    @DisplayName("jdbc:slackerdb://（dbcli 自己的默认形态）同样追加 ApplicationName")
+    void appendsApplicationNameForSlackerdbUrl() {
+        String url = JdbcSqlExecutor.withApplicationName("jdbc:slackerdb://127.0.0.1:4409/m0");
+        assertTrue(url.startsWith("jdbc:slackerdb://127.0.0.1:4409/m0?ApplicationName=slackerdb-dbcli/"),
+                "dbcli 默认就走 jdbc:slackerdb://，不追加的话 L-1 对 dbcli 等于没做，实际：" + url);
+    }
+
+    @Test
+    @DisplayName("slackerdb 形态下用户自己指定过也不覆盖")
+    void keepsUserProvidedApplicationNameForSlackerdbUrl() {
+        String original = "jdbc:slackerdb://h:5432/db?ApplicationName=mine";
+        assertEquals(original, JdbcSqlExecutor.withApplicationName(original));
+        String lowerCaseProvided = "jdbc:slackerdb://h:5432/db?applicationname=mine";
+        assertEquals(lowerCaseProvided, JdbcSqlExecutor.withApplicationName(lowerCaseProvided));
+    }
+
+    @Test
     @DisplayName("非 pgwire URL 不追加（别的驱动不认识这个参数）")
     void ignoresNonPgwireUrls() {
         assertEquals("jdbc:duckdb:", JdbcSqlExecutor.withApplicationName("jdbc:duckdb:"));
