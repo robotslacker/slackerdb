@@ -51,6 +51,8 @@ public class QueryPanel extends VerticalLayout {
     private final Button exportCsv = new Button("导出 CSV");
     private final Button exportJson = new Button("导出 JSON");
     private final Button historyButton = new Button("历史");
+    private final Span connectionBanner = new Span();
+    private final Button reconnect = new Button("重连");
     private final Span status = new Span("就绪");
     private final Span exportStatus = new Span("导出：未执行");
     private final HorizontalLayout exportLinks = new HorizontalLayout();
@@ -120,9 +122,50 @@ public class QueryPanel extends VerticalLayout {
         grid.addThemeVariants(GridVariant.LUMO_COMPACT);
         grid.setColumnReorderingAllowed(false);
 
-        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, historyButton, status), grid,
+        connectionBanner.setId("connection-banner" + idSuffix);
+        connectionBanner.setVisible(false);
+        connectionBanner.getStyle()
+                .set("color", "var(--lumo-error-text-color)")
+                .set("font-size", "var(--lumo-font-size-s)");
+        reconnect.setId("reconnect-button" + idSuffix);
+        reconnect.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_ERROR);
+        reconnect.addClickListener(event -> reconnect());
+        HorizontalLayout connectionRow = new HorizontalLayout(connectionBanner, reconnect);
+        connectionRow.setId("connection-row" + idSuffix);
+        connectionRow.setVisible(false);
+        connectionRow.setSpacing(true);
+
+        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, historyButton, status),
+                connectionRow, grid,
                 new HorizontalLayout(exportStatus, exportLinks));
         setFlexGrow(1, grid);
+    }
+
+    /** SQLState 08xxx：连接断了/被杀了。此时提示"重连"，而不是让用户怀疑 SQL。 */
+    private void showConnectionFailure(StatementResult result) {
+        connectionBanner.setText(String.format("连接已断开（SQLState %s）：请点「重连」后重新执行",
+                result.errorState()));
+        connectionBanner.setVisible(true);
+        connectionBanner.getParent().ifPresent(parent -> parent.setVisible(true));
+    }
+
+    private void hideConnectionFailure() {
+        connectionBanner.setVisible(false);
+        connectionBanner.getParent().ifPresent(parent -> parent.setVisible(false));
+    }
+
+    /** 丢掉旧连接（执行器 + 翻页源），下一次执行会重新建。 */
+    private void reconnect() {
+        if (executor != null) {
+            executor.close();
+            executor = null;
+        }
+        if (pageSource != null) {
+            pageSource.close();
+            pageSource = null;
+        }
+        hideConnectionFailure();
+        status.setText("已重建连接，请重新执行");
     }
 
     /**
@@ -176,6 +219,11 @@ public class QueryPanel extends VerticalLayout {
                 .orElse(last);
 
         if (last.failed()) {
+            if (last.connectionFailure()) {
+                showConnectionFailure(last);
+            } else {
+                hideConnectionFailure();
+            }
             SqlError parsed = SqlError.parse(last.error());
             String where = parsed.hasPosition()
                     ? String.format("（第 %d 行第 %d 列）", parsed.line(), parsed.column())
@@ -197,6 +245,7 @@ public class QueryPanel extends VerticalLayout {
 
         renderGrid(rendered);
         if (!last.failed()) {
+            hideConnectionFailure();
             history.append(currentScript, Instant.now());
         }
     }

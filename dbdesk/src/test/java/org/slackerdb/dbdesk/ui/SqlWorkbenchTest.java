@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SqlWorkbenchTest {
 
     private static final String URL = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "") + "/sql";
+    private static final String MANAGEMENT_URL = System.getProperty("dbdesk.management.url", "http://127.0.0.1:8409");
 
     private Playwright playwright;
     private Browser browser;
@@ -240,6 +241,48 @@ class SqlWorkbenchTest {
         System.out.printf("[M1] rename+close ok, tabs=%s%n",
                 page.evaluate("() => document.querySelectorAll('vaadin-tabsheet vaadin-tab').length"));
 
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
+    void showsReconnectBannerWhenSessionIsKilled() throws Exception {
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(60_000));
+        page.click("#run-button");
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
+
+        // 从管理口把控制台自己的 JDBC 会话杀掉（模拟服务端重启/管理员清理）
+        try (org.slackerdb.dbdesk.access.http.ManagementClient client =
+                     new org.slackerdb.dbdesk.access.http.ManagementClient(MANAGEMENT_URL)) {
+            int killed = 0;
+            for (org.slackerdb.dbdesk.access.http.SessionInfo session : client.sessions()) {
+                String app = session.applicationName();
+                if (app != null && app.startsWith("slackerdb-console")) {
+                    client.killSession(session.id());
+                    killed++;
+                }
+            }
+            System.out.printf("[M1] killed %d console sessions%n", killed);
+        }
+
+        page.click("#run-button");
+        page.waitForFunction("() => { const row = document.querySelector('#connection-row');"
+                        + " return row && row.offsetParent !== null; }",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String banner = page.locator("#connection-banner").textContent();
+
+        page.click("#reconnect-button");
+        page.click("#run-button");
+        page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('条语句')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        page.waitForFunction("() => document.querySelector('#connection-row').offsetParent === null",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String status = page.locator("#query-status").textContent();
+
+        System.out.printf("[M1] connection banner='%s' | after reconnect status='%s'%n", banner, status);
+
+        assertTrue(banner.contains("连接已断开"), "断开时应显示重连提示，实际：" + banner);
+        assertTrue(status.contains("条语句"), "重连后应能继续执行，实际：" + status);
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 

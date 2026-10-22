@@ -18,6 +18,7 @@ import java.util.List;
  * @param updateCount   影响行数（仅更新；DDL 为 0）
  * @param elapsedMillis 本语句耗时
  * @param error         错误文案；{@code null} 表示成功
+ * @param errorState    SQLState（用于区分"连接没了"和"语句写错了"；可能为 null）
  */
 public record StatementResult(
         String sql,
@@ -29,7 +30,8 @@ public record StatementResult(
         boolean rowsTruncated,
         int updateCount,
         long elapsedMillis,
-        String error) {
+        String error,
+        String errorState) {
 
     public StatementResult {
         columns = List.copyOf(columns);
@@ -37,9 +39,27 @@ public record StatementResult(
         rows = List.copyOf(rows);
     }
 
+    /** 兼容旧调用（不带 SQLState）。 */
+    public StatementResult(String sql, boolean query, List<String> columns, List<String> columnTypes,
+                           List<List<Object>> rows, boolean truncated, boolean rowsTruncated,
+                           int updateCount, long elapsedMillis, String error) {
+        this(sql, query, columns, columnTypes, rows, truncated, rowsTruncated, updateCount, elapsedMillis,
+                error, null);
+    }
+
     public static StatementResult failure(String sql, long elapsedMillis, String error) {
         return new StatementResult(sql, false, List.of(), List.of(), List.of(),
-                false, false, 0, elapsedMillis, error);
+                false, false, 0, elapsedMillis, error, null);
+    }
+
+    public static StatementResult failure(String sql, long elapsedMillis, String error, String errorState) {
+        return new StatementResult(sql, false, List.of(), List.of(), List.of(),
+                false, false, 0, elapsedMillis, error, errorState);
+    }
+
+    /** SQLState 08xxx = 连接类异常（断了/超时/认证失败），界面要提示"重连"而不是"改 SQL"。 */
+    public boolean connectionFailure() {
+        return errorState != null && errorState.startsWith("08");
     }
 
     public boolean failed() {

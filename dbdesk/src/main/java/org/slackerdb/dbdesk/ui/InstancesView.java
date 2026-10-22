@@ -129,25 +129,42 @@ public class InstancesView extends VerticalLayout {
             String message = killed ? "已终止会话 " + session.id() : "服务端说没杀成：" + session.id();
             errorText.setText(message);
 
-            // 服务端把会话从 /status 摘掉有一小段延迟，稍后再刷一次，否则表格里还留着刚杀掉的会话
-            com.vaadin.flow.component.UI ui = getUI().orElse(null);
-            java.util.concurrent.CompletableFuture.runAsync(() -> {
-                try {
-                    Thread.sleep(700);
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-                if (ui != null) {
-                    ui.access(() -> {
-                        refresh();
-                        errorText.setText(message);
-                    });
-                }
-            });
+            // 服务端把会话从 /status 摘掉有延迟（实测 0.5~2 s 不等），轮询到它真的消失再刷新一次
+            refreshAfterKill(session.id(), message);
         } catch (ManagementException e) {
             dialog.close();
             errorText.setText("终止失败：" + e.getMessage());
         }
+    }
+
+    /** 后台轮询：等被杀的会话从 /status 消失后，回 UI 线程刷一次表并把提示写回去。 */
+    private void refreshAfterKill(long sessionId, String message) {
+        com.vaadin.flow.component.UI ui = getUI().orElse(null);
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            for (int attempt = 0; attempt < 15; attempt++) {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                boolean gone;
+                try {
+                    gone = client().sessions().stream().noneMatch(session -> session.id() == sessionId);
+                } catch (Exception e) {
+                    gone = true; // 查不到也算没了，别让提示卡在"刚杀掉"状态
+                }
+                if (gone) {
+                    break;
+                }
+            }
+            if (ui != null) {
+                ui.access(() -> {
+                    refresh();
+                    errorText.setText(message);
+                });
+            }
+        });
     }
 
     private void refresh() {

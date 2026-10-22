@@ -123,7 +123,7 @@ public final class JdbcSqlExecutor implements AutoCloseable {
             }
         } catch (SQLException e) {
             long elapsed = (System.nanoTime() - start) / 1_000_000;
-            return StatementResult.failure(sql, elapsed, e.getMessage());
+            return StatementResult.failure(sql, elapsed, e.getMessage(), e.getSQLState());
         } finally {
             runningStatement = null;
         }
