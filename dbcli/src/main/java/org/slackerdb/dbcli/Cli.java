@@ -580,7 +580,8 @@ public class Cli implements Callable<Integer> {
                     org.slackerdb.common.profiles.ProfileStore.defaultStore();
             org.slackerdb.common.profiles.ConnectionProfile profile = store.find(connectProfile);
             if (profile == null) {
-                throw new IllegalArgumentException("找不到连接配置: " + connectProfile + "（文件: " + store.file() + "）");
+                throw new IllegalArgumentException(
+                        "connection profile not found: " + connectProfile + " (file: " + store.file() + ")");
             }
             return new LogonRequest(logonStringFor(profile), false);
         }

@@ -23,13 +23,13 @@ public record ConnectionProfile(String name, String kind, String host, int port,
 
     public ConnectionProfile {
         if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("连接名不能为空");
+            throw new IllegalArgumentException("connection name must not be blank");
         }
         if (host == null || host.isBlank()) {
-            throw new IllegalArgumentException("host 不能为空");
+            throw new IllegalArgumentException("host must not be blank");
         }
         if (database == null || database.isBlank()) {
-            throw new IllegalArgumentException("database 不能为空");
+            throw new IllegalArgumentException("database must not be blank");
         }
         name = name.strip();
         host = host.strip();

@@ -383,11 +383,11 @@ public class SchedulerController {
         Path root = Paths.get(projectHome, projectType).toAbsolutePath().normalize();
         Path candidate = Paths.get(relative);
         if (candidate.isAbsolute()) {
-            throw new IllegalArgumentException("path 必须是相对于项目目录的相对路径: " + relative);
+            throw new IllegalArgumentException("path must be relative to the project directory: " + relative);
         }
         Path target = root.resolve(candidate).toAbsolutePath().normalize();
         if (!target.startsWith(root)) {
-            throw new IllegalArgumentException("path 越界: " + relative);
+            throw new IllegalArgumentException("path escapes the project directory: " + relative);
         }
         return target;
     }
@@ -520,7 +520,8 @@ public class SchedulerController {
                 java.util.zip.ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
                     if (++entries > MAX_IMPORT_ENTRIES) {
-                        throw new IllegalArgumentException("zip 条目过多（上限 " + MAX_IMPORT_ENTRIES + "）");
+                        throw new IllegalArgumentException(
+                                "too many entries in zip (limit " + MAX_IMPORT_ENTRIES + ")");
                     }
                     if (entry.isDirectory()) {
                         continue;
@@ -528,7 +529,7 @@ public class SchedulerController {
                     String name = entry.getName().replace('\\', '/');
                     Path target = root.resolve(name).normalize();
                     if (!target.startsWith(root)) {
-                        throw new IllegalArgumentException("zip 内路径越界: " + name);
+                        throw new IllegalArgumentException("zip entry escapes the project directory: " + name);
                     }
                     Files.createDirectories(target.getParent());
                     // 按上限"边读边判"，而不是 readAllBytes() 之后再判：单个条目的**解压后**大小
@@ -570,7 +571,7 @@ public class SchedulerController {
      */
     private static byte[] readEntryBounded(java.util.zip.ZipInputStream zip, long budget) throws java.io.IOException {
         if (budget <= 0) {
-            throw new IllegalArgumentException("zip 解压后超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB");
+            throw new IllegalArgumentException(oversizeMessage());
         }
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         byte[] chunk = new byte[8192];
@@ -579,12 +580,16 @@ public class SchedulerController {
         while ((count = zip.read(chunk)) > 0) {
             read += count;
             if (read > budget) {
-                throw new IllegalArgumentException(
-                        "zip 解压后超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB");
+                throw new IllegalArgumentException(oversizeMessage());
             }
             buffer.write(chunk, 0, count);
         }
         return buffer.toByteArray();
+    }
+
+    /** 超上限的例外文本（只有一处，避免两条消息漂移）。 */
+    private static String oversizeMessage() {
+        return "zip exceeds the " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB limit after decompression";
     }
 
     /** POST /scheduler/project/{projectType}/delete，Body: {@code {"path":"conf/defaultSchedulerTask.json"}} */
@@ -1793,8 +1798,8 @@ public class SchedulerController {
 
         Path typeDir = root.resolve(projectType);
         if (!Files.isDirectory(typeDir)) {
-            throw new IOException("模板目录不存在: " + typeDir
-                    + "（scheduler.projectHome 下应有 <projectType>/ 目录）");
+            throw new IOException("template project directory not found: " + typeDir
+                    + " (expected <scheduler.projectHome>/<projectType>)");
         }
         copyDirectory(typeDir, targetFlow.resolve(projectType));
 

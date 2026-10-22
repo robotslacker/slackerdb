@@ -674,7 +674,7 @@ class SchedulerContractApiTest {
 
         HttpResponse<String> response = post("/scheduler/project/itzip3/import", payload.toJSONString());
         assertEquals(400, response.statusCode(), "超过解压上限应 400，实际: " + response.body());
-        assertTrue(response.body().contains("上限"), "错误信息应说明大小上限，实际: " + response.body());
+        assertTrue(response.body().contains("50 MB"), "错误信息应说明大小上限，实际: " + response.body());
         assertFalse(Files.exists(tempDir.resolve("projects").resolve("itzip3")
                         .resolve("conf").resolve("defaultSchedulerTask.json")),
                 "被拒绝的条目不应落盘（写入在整条读完之后）");
