@@ -317,3 +317,16 @@ pwsh -File dbdesk/m2/Start-SchedulerInstance.ps1 -HopRunScript "C:\hop\hop-run.b
 > 比让 hop-run 报一个看不懂的错要好。
 >
 > 桩脚本只证明"调度器 → HOP"的参数与链路正确；真实 ETL 仍需要装 HOP 并传 `-HopRunScript`。
+---
+
+## 12. 调度页增强（任务字段 / 运行详情 / 日志筛选）
+
+| 区域 | 增强 |
+|---|---|
+| 任务表单 | 新增 启用 / 分组 / 启动顺序 / 描述；建任务与更新都会带上，选中任务时回填 |
+| Run | 选中后显示一行详情：`runId · projectType · status · workDir`（workDir 是排查"文件没拷过去"的第一现场） |
+| 日志 | 新增「日志任务」下拉（来自当前 run 的任务列表，可自定义）+「行数」（默认 200）+「刷新日志」，与「看日志」共用同一条 `/log?taskName=&tail=` |
+
+实测：页面能力行显示 `HOP:就绪`；历史表里同时能看到成功（SHELL/HOP）与失败（HOP 工作流文件缺失）两类流水及错误文案。
+
+测试：`SchedulerViewTest` **4/4**；dbdesk 全量 **78 个用例：74 绿 + 4 条件跳过**。

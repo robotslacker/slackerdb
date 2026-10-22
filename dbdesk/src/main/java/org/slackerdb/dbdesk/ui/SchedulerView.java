@@ -66,6 +66,15 @@ public class SchedulerView extends VerticalLayout {
     private final ComboBox<String> taskPolicy = new ComboBox<>("运行策略");
     private final TextField cron = new TextField("cron（6 段）");
     private final IntegerField taskTimeout = new IntegerField("超时(秒)");
+    private final com.vaadin.flow.component.checkbox.Checkbox taskEnabled =
+            new com.vaadin.flow.component.checkbox.Checkbox("启用");
+    private final TextField taskGroup = new TextField("分组");
+    private final IntegerField taskOrder = new IntegerField("顺序");
+    private final TextField taskDesc = new TextField("描述");
+    private final Span runDetail = new Span();
+    private final ComboBox<String> logTask = new ComboBox<>("日志任务");
+    private final IntegerField logTail = new IntegerField("行数");
+    private final Button logRefresh = new Button("刷新日志");
     private final Button createTask = new Button("建任务");
     private final Button updateTask = new Button("更新");
     private final Button deleteTask = new Button("删除");
@@ -135,6 +144,20 @@ public class SchedulerView extends VerticalLayout {
         cron.setValue("0 0 3 * * ?");
         taskTimeout.setId("task-timeout");
         taskTimeout.setValue(0);
+        taskEnabled.setId("task-enabled");
+        taskEnabled.setValue(true);
+        taskGroup.setId("task-group");
+        taskOrder.setId("task-order");
+        taskDesc.setId("task-desc");
+        runDetail.setId("run-detail");
+        runDetail.getStyle().set("font-size", "var(--lumo-font-size-s)")
+                .set("color", "var(--lumo-secondary-text-color)");
+        logTask.setId("log-task");
+        logTask.setAllowCustomValue(true);
+        logTail.setId("log-tail");
+        logTail.setValue(200);
+        logRefresh.setId("log-refresh");
+        logRefresh.addClickListener(event -> showLog());
 
         createTask.setId("task-create");
         createTask.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
@@ -158,9 +181,10 @@ public class SchedulerView extends VerticalLayout {
         VerticalLayout tasksPane = new VerticalLayout(
                 new HorizontalLayout(taskName, taskScript),
                 new HorizontalLayout(taskType, taskPolicy, cron, taskTimeout),
+                new HorizontalLayout(taskEnabled, taskGroup, taskOrder, taskDesc),
                 new HorizontalLayout(createTask, updateTask, deleteTask, scheduleTask),
                 taskGrid,
-                new HorizontalLayout(loadLog),
+                new HorizontalLayout(logTask, logTail, logRefresh, loadLog),
                 logArea);
         tasksPane.setPadding(false);
         tasksPane.setFlexGrow(1, taskGrid);
@@ -197,7 +221,8 @@ public class SchedulerView extends VerticalLayout {
                 new H3("Run"),
                 new HorizontalLayout(projectType, runIdField, createRun),
                 new HorizontalLayout(startRun, stopRun, dropRun, templateButton),
-                runGrid);
+                runGrid,
+                runDetail);
         left.setPadding(false);
         left.setWidth("42%");
         left.setFlexGrow(1, runGrid);
@@ -232,6 +257,8 @@ public class SchedulerView extends VerticalLayout {
         runGrid.addColumn(SchedulerClient.RunInfo::createTime).setHeader("创建时间").setAutoWidth(true);
         runGrid.addSelectionListener(event -> event.getFirstSelectedItem().ifPresent(run -> {
             selectedRun = run;
+            runDetail.setText(String.format("%s · %s · %s · %s",
+                    run.runId(), run.projectType(), run.status(), run.workDir()));
             reloadTasks();
         }));
     }
@@ -253,6 +280,9 @@ public class SchedulerView extends VerticalLayout {
             taskType.setValue(task.scriptType());
             taskPolicy.setValue(task.runPolicy());
             cron.setValue(task.crontabExpr());
+            taskTimeout.setValue(task.timeout());
+            taskEnabled.setValue(task.enabled());
+            logTask.setValue(task.name());
         }));
     }
 
@@ -310,7 +340,9 @@ public class SchedulerView extends VerticalLayout {
             return;
         }
         try {
-            taskGrid.setItems(client().tasks(selectedRun.runId()));
+            List<SchedulerClient.TaskInfo> tasks = client().tasks(selectedRun.runId());
+            taskGrid.setItems(tasks);
+            logTask.setItems(tasks.stream().map(SchedulerClient.TaskInfo::name).toList());
         } catch (SchedulerClient.SchedulerException e) {
             errorText.setText("读任务失败：" + e.getMessage());
         }
@@ -502,6 +534,10 @@ public class SchedulerView extends VerticalLayout {
             payload.put("taskInterval", 60);
         }
         payload.put("taskTimeout", taskTimeout.getValue() == null ? 0 : taskTimeout.getValue());
+        payload.put("taskEnabled", taskEnabled.getValue());
+        payload.put("taskGroup", taskGroup.getValue());
+        payload.put("taskStartupOrder", taskOrder.getValue() == null ? 0 : taskOrder.getValue());
+        payload.put("taskDescription", taskDesc.getValue());
         return payload;
     }
 
@@ -532,6 +568,11 @@ public class SchedulerView extends VerticalLayout {
             if ("CRONTAB".equals(taskPolicy.getValue())) {
                 patch.put("taskCrontabExpr", cron.getValue());
             }
+            patch.put("taskTimeout", taskTimeout.getValue() == null ? 0 : taskTimeout.getValue());
+            patch.put("taskEnabled", taskEnabled.getValue());
+            patch.put("taskGroup", taskGroup.getValue());
+            patch.put("taskStartupOrder", taskOrder.getValue() == null ? 0 : taskOrder.getValue());
+            patch.put("taskDescription", taskDesc.getValue());
             client().updateTask(selectedRun.runId(), selectedTask.name(), patch);
             errorText.setText("");
             reloadTasks();
@@ -569,12 +610,19 @@ public class SchedulerView extends VerticalLayout {
     }
 
     private void showLog() {
-        if (selectedRun == null || selectedTask == null) {
+        if (selectedRun == null) {
+            errorText.setText("先选一个 run");
+            return;
+        }
+        String task = logTask.getValue() != null ? logTask.getValue()
+                : (selectedTask == null ? "" : selectedTask.name());
+        if (task.isBlank()) {
             errorText.setText("先选一个任务");
             return;
         }
         try {
-            logArea.setValue(client().taskLog(selectedRun.runId(), selectedTask.name(), 200));
+            int tail = logTail.getValue() == null ? 200 : logTail.getValue();
+            logArea.setValue(client().taskLog(selectedRun.runId(), task, tail));
         } catch (SchedulerClient.SchedulerException e) {
             logArea.setValue("");
             errorText.setText("读日志失败（可能还没跑过）：" + e.getMessage());
