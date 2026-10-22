@@ -324,6 +324,8 @@
 
 ### M3-3 可选（未做）
 
+> 验证报告：[m3-verification-report.md](m3-verification-report.md)（实测数据、取舍、验收证据、已知边界、复现）。
+
 - 导出 INSERT SQL；Parquet（依赖 `COPY … TO STDOUT`）。
 
 > **服务端缺陷（已修复，2026-10-22）**：长跑实例上，一批里出现坏值时客户端会收到 EOF 而不是

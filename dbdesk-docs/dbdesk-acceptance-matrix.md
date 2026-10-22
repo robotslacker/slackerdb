@@ -76,6 +76,8 @@
 
 ## 4b. M3（导入/导出，2026-10-22 重新评审后的范围）
 
+> 权威报告：[m3-verification-report.md](m3-verification-report.md)。
+
 | # | 验收项 | 证据 | 状态 |
 |---|---|---|---|
 | M3-1 | CSV 导入：转义/换行/中文/NULL、列映射、错误策略、取消、预览；COPY 分块导入（1M 行 1.8 s）+ 失败块回落逐行 | `CsvImporterTest`（8，真库） | ✅ |

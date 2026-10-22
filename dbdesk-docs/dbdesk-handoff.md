@@ -52,7 +52,10 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | M0-V4（启动器 + Playwright） | **✅ 完成** | `launcher/Launcher`（可执行 jar 的主类）+ `MainViewSmokeTest` / `M0JsComponentsTest` |
 | **M1 第一块**（能力/健康/会话/终止 + ArchUnit） | **✅ 完成** | `access/http/ManagementClient` + `ui/InstancesView`（`/m1-ops`）+ `ArchitectureTest` |
 | **M1 第二块**（执行层 + SQL 工作台） | **✅ 完成** | `access/sql/*` + `ui/{AppShell,QueryPanel,SqlWorkbenchView}`（`/sql`），见 §3.7 |
-| 文档 | 16 份（1 交接 + 1 最终计划 + 1 验收总表 + 2 验证报告 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
+| **M2 桶 A**（调度器） | **✅ 完成** | [m2-verification-report.md](m2-verification-report.md) |
+| **桶 B**（契约夹具 / CLI 对齐 / 代理复核） | **✅ 完成**（P-3 多播公告延后） | [javagui-server-contract.md](javagui-server-contract.md) 各节「实施状态」 |
+| **M3**（导入 / 导出；编辑与监控不做） | **✅ 完成**（1M 行导入 1.9 s；表级导出 + 取消/进度） | [m3-verification-report.md](m3-verification-report.md) |
+| 文档 | 17 份（1 交接 + 1 最终计划 + 1 验收总表 + 3 验证报告 + 1 缺陷分析 + 1 契约 + 1 基线 + 8 参考/历史） | §9 文档地图 |
 
 ---
 
@@ -491,6 +494,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **dbdesk-final-plan.md** | **唯一权威计划**（技术栈、架构、边界、降级矩阵、工作量、M0 状态、风险、36 条决策） |
 | **dbdesk-verification-report.md** | **M0/M1 验证报告**（结论、实测数字、验收线对照、风险、复现命令） |
 | **m2-verification-report.md** | **M2 验证报告**（能力矩阵、调度器交付、四个阻塞点、五个坑、已知边界、复现） |
+| **m3-verification-report.md** | **M3 验证报告**（导入/导出：范围决定、交付物、实测数字、取舍、验收证据、已知边界、复现） |
 | **pgwire-batch-eof-analysis.md** | **批处理变 I/O 错误（EOF）的根因与修复**：连接池残留语句 → 退役抖动 → 静默断连；修复为"探活后复用 + 关连接前回错误" |
 | **dbdesk-acceptance-matrix.md** | **里程碑验收总表**（M0/M1/M2A/桶B → 验收项 → 证据 → 状态；含回归命令与未覆盖项） |
 | **javagui-server-contract.md** | **权威契约**（接口形状、实施状态、回归证据、0.2.2 锚点） |
