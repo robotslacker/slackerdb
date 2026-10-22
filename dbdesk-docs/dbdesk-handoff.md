@@ -268,8 +268,8 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 | `ui` | `AppShell`（`@Push` + Aura）、`QueryPanel`（编辑器/执行/取消/**导出 CSV·JSON**/结果网格）、`SqlWorkbenchView`（`/sql`，连接栏 + **多标签**；每个标签是独立连接） |
 
 **验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、`ConnectionStoreTest` **8**、`SqlHistoryStoreTest` **5**、
-`SqlWorkbenchTest` **7**（执行、翻页、错误定位、历史回填、多标签、重命名/关闭、导出真下载）、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**、`MainLayoutTest` **2**（能力驱动的菜单/健康点、壳内导航）；
-全量 **72/72**（16 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
+`SqlWorkbenchTest` **7**（执行、翻页、错误定位、历史回填、多标签、重命名/关闭、导出真下载）、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**、`MainLayoutTest` **2**（能力驱动的菜单/健康点、壳内导航）、`InstancesViewTest` **2**（能力/健康/会话来自服务端、**界面上真的杀掉一个会话**）；
+全量 **73/73**（16 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
@@ -298,6 +298,10 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 左侧菜单**由 `/capabilities` 驱动**：服务端没声明 `plugins[].contributes.etl` 就不渲染「ETL 调度」；
 顶栏状态点来自 `/health`（5 s 轮询，`setPollInterval` + `PollEvent`），旁边一行显示
 `apiVersion · accessMode · ETL:显示/隐藏 · 插件数`。
+
+**实例页整合**：默认管理口取连接配置第一条；勾「自动刷新（5 s）」走 `setPollInterval` + `PollEvent`；
+会话表的「来源」列把 `application_name` 以 `slackerdb-console/` 开头的标成「（本机控制台）」，避免误杀；
+终止走二次确认对话框，**杀完要等一小会儿再刷一次** —— 服务端把会话从 `/status` 摘掉有延迟，立刻刷新还会看到它（实测踩到）。
 
 **导出与界面预览的差别（写清楚，别混）**：界面为了不撑爆浏览器会**截断 1 MB 单值**、最多取 **1000 行**；
 导出是**重跑最后一条查询 + 流式写盘**，不截断、不限行（1M×50 约 12 s）。CSV 带 UTF-8 BOM（Excel 中文不乱码），

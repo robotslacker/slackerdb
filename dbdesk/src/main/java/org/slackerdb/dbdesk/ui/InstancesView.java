@@ -36,6 +36,8 @@ public class InstancesView extends VerticalLayout {
 
     private final TextField managementUrl = new TextField("管理口地址");
     private final Button connect = new Button("连接 / 刷新");
+    private final com.vaadin.flow.component.checkbox.Checkbox autoRefresh =
+            new com.vaadin.flow.component.checkbox.Checkbox("自动刷新（5 s）");
     private final Span capabilitySummary = new Span("未连接");
     private final Span healthStatus = new Span("—");
     private final Span menuHint = new Span("—");
@@ -51,13 +53,16 @@ public class InstancesView extends VerticalLayout {
 
         H2 title = new H2("实例面板（M1 能力探测 / 健康 / 会话）");
 
-        managementUrl.setValue(DEFAULT_MANAGEMENT_URL);
+        managementUrl.setValue(defaultManagementUrl());
         managementUrl.setWidth("320px");
         managementUrl.setId("mgmt-url");
 
         connect.setId("connect-button");
         connect.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         connect.addClickListener(event -> refresh());
+
+        autoRefresh.setId("auto-refresh");
+        autoRefresh.addValueChangeListener(event -> applyPolling());
 
         capabilitySummary.setId("cap-summary");
         healthStatus.setId("health-status");
@@ -68,7 +73,7 @@ public class InstancesView extends VerticalLayout {
         configureGrid();
 
         add(title,
-                new HorizontalLayout(managementUrl, connect),
+                new HorizontalLayout(managementUrl, connect, autoRefresh),
                 new HorizontalLayout(new Span("能力："), capabilitySummary),
                 new HorizontalLayout(new Span("健康："), healthStatus),
                 new HorizontalLayout(new Span("菜单："), menuHint),
@@ -83,7 +88,10 @@ public class InstancesView extends VerticalLayout {
         sessionGrid.setWidthFull();
         sessionGrid.setHeight("320px");
         sessionGrid.addColumn(SessionInfo::id).setHeader("id").setAutoWidth(true);
-        sessionGrid.addColumn(SessionInfo::applicationName).setHeader("来源").setAutoWidth(true);
+        sessionGrid.addColumn(session -> session.fromConsole()
+                        ? nullToDash(session.applicationName()) + "（本机控制台）"
+                        : nullToDash(session.applicationName()))
+                .setHeader("来源").setAutoWidth(true);
         sessionGrid.addColumn(SessionInfo::database).setHeader("库").setAutoWidth(true);
         sessionGrid.addColumn(SessionInfo::clientIp).setHeader("客户端").setAutoWidth(true);
         sessionGrid.addColumn(SessionInfo::connectedTime).setHeader("连接时间").setAutoWidth(true);
@@ -116,8 +124,26 @@ public class InstancesView extends VerticalLayout {
         try {
             boolean killed = client().killSession(session.id());
             dialog.close();
-            errorText.setText(killed ? "已终止会话 " + session.id() : "服务端说没杀成：" + session.id());
+            // 先刷新再写提示：refresh() 开头会清空 errorText，顺序反了提示会被自己抹掉（实测踩到）
             refresh();
+            String message = killed ? "已终止会话 " + session.id() : "服务端说没杀成：" + session.id();
+            errorText.setText(message);
+
+            // 服务端把会话从 /status 摘掉有一小段延迟，稍后再刷一次，否则表格里还留着刚杀掉的会话
+            com.vaadin.flow.component.UI ui = getUI().orElse(null);
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                if (ui != null) {
+                    ui.access(() -> {
+                        refresh();
+                        errorText.setText(message);
+                    });
+                }
+            });
         } catch (ManagementException e) {
             dialog.close();
             errorText.setText("终止失败：" + e.getMessage());
@@ -176,6 +202,34 @@ public class InstancesView extends VerticalLayout {
         }
     }
 
+    /** 默认管理口：优先用连接配置里第一条的 managementUrl。 */
+    private static String defaultManagementUrl() {
+        return org.slackerdb.dbdesk.access.ConnectionStore.defaultStore().load().stream()
+                .map(org.slackerdb.dbdesk.access.ConnectionProfile::managementUrl)
+                .filter(url -> url != null && !url.isBlank())
+                .findFirst()
+                .orElse(DEFAULT_MANAGEMENT_URL);
+    }
+
+    /** 勾选"自动刷新"就开 5 s 轮询；取消就关掉（页面 detach 时也会关）。 */
+    private void applyPolling() {
+        getUI().ifPresent(ui -> {
+            if (autoRefresh.getValue()) {
+                ui.setPollInterval(5_000);
+                ui.addPollListener(event -> refresh());
+            } else {
+                ui.setPollInterval(-1);
+            }
+        });
+    }
+
+    @Override
+    protected void onDetach(com.vaadin.flow.component.DetachEvent detachEvent) {
+        getUI().ifPresent(ui -> ui.setPollInterval(-1));
+        super.onDetach(detachEvent);
+        closeClient();
+    }
+
     private static String nullToDash(String value) {
         return value == null || value.isBlank() ? "—" : value;
     }
@@ -183,11 +237,5 @@ public class InstancesView extends VerticalLayout {
     /** 测试与排错用：当前列表里的会话数。 */
     public int sessionCount() {
         return sessions.size();
-    }
-
-    @Override
-    protected void onDetach(com.vaadin.flow.component.DetachEvent detachEvent) {
-        super.onDetach(detachEvent);
-        closeClient();
     }
 }

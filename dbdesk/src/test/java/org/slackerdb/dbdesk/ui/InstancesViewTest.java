@@ -106,4 +106,32 @@ class InstancesViewTest {
         assertTrue(sessionText.contains("dbdesk-ui-test"), "会话表应展示 /status 返回的真实会话");
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
+
+    @Test
+    void killsSessionFromTheGrid() throws Exception {
+        // 造一条"别人的"会话，然后在界面上把它杀掉
+        try (Connection victim = DriverManager.getConnection(JDBC_URL + "?ApplicationName=dbdesk-kill-test")) {
+            page.click("#connect-button");
+            page.waitForFunction("() => document.querySelector('#session-grid')"
+                            + " && document.querySelector('#session-grid').textContent.includes('dbdesk-kill-test')",
+                    null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+            // 该行最右边的"终止"按钮（组件列）
+            page.getByText("终止", new Page.GetByTextOptions().setExact(true)).first().click();
+            // 对话框宿主本身没有尺寸（内容在 overlay 里），只能等"attached"
+            page.waitForSelector("vaadin-confirm-dialog",
+                    new Page.WaitForSelectorOptions().setState(com.microsoft.playwright.options.WaitForSelectorState.ATTACHED)
+                            .setTimeout(30_000));
+            page.click("vaadin-confirm-dialog vaadin-button[slot='confirm-button']");
+
+            page.waitForFunction("() => document.querySelector('#error-text')"
+                            + " && document.querySelector('#error-text').textContent.includes('已终止会话')",
+                    null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+            page.waitForFunction("() => !document.querySelector('#session-grid').textContent.includes('dbdesk-kill-test')",
+                    null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+
+            System.out.printf("[M1] kill ok: %s%n", page.locator("#error-text").textContent());
+        }
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
 }
