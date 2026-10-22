@@ -21,6 +21,7 @@ import org.slackerdb.dbdesk.access.sql.SqlHistoryStore;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -50,6 +51,7 @@ public class QueryPanel extends VerticalLayout {
     private final Button cancel = new Button("取消");
     private final Button exportCsv = new Button("导出 CSV");
     private final Button exportJson = new Button("导出 JSON");
+    private final Button exportCancel = new Button("取消导出");
     private final Button historyButton = new Button("历史");
     private final Span connectionBanner = new Span();
     private final Button reconnect = new Button("重连");
@@ -65,6 +67,9 @@ public class QueryPanel extends VerticalLayout {
     private transient JdbcPageSource pageSource;
     /** 每次执行自增，用来丢弃"上一次查询"迟到的异步结果（例如总行数统计）。 */
     private long querySequence;
+    /** 导出取消标志（导出线程每 1000 行检查一次）。 */
+    private final java.util.concurrent.atomic.AtomicBoolean exportCancelled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     /** 最近一次渲染到网格的查询语句；导出拿它重跑并流式写盘（界面上的行是截断/限量的）。 */
     private String lastQuerySql;
     /** 最近一次执行的脚本原文（把错误里的"语句内行号"换算成编辑器绝对行号要用）。 */
@@ -103,11 +108,18 @@ public class QueryPanel extends VerticalLayout {
 
         exportCsv.setId("export-csv-button" + idSuffix);
         exportCsv.setEnabled(false);
-        exportCsv.addClickListener(event -> export(ResultExporter.Format.CSV));
+        exportCsv.addClickListener(event -> export(ResultExporter.Format.CSV, lastQuerySql));
 
         exportJson.setId("export-json-button" + idSuffix);
         exportJson.setEnabled(false);
-        exportJson.addClickListener(event -> export(ResultExporter.Format.JSON));
+        exportJson.addClickListener(event -> export(ResultExporter.Format.JSON, lastQuerySql));
+
+        exportCancel.setId("export-cancel-button" + idSuffix);
+        exportCancel.setEnabled(false);
+        exportCancel.addClickListener(event -> {
+            exportCancelled.set(true);
+            exportStatus.setText("导出：正在取消…");
+        });
 
         exportStatus.setId("export-status" + idSuffix);
         exportLinks.setId("export-links" + idSuffix);
@@ -135,7 +147,7 @@ public class QueryPanel extends VerticalLayout {
         connectionRow.setVisible(false);
         connectionRow.setSpacing(true);
 
-        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, historyButton, status),
+        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, exportCancel, historyButton, status),
                 connectionRow, grid,
                 new HorizontalLayout(exportStatus, exportLinks));
         setFlexGrow(1, grid);
@@ -335,23 +347,44 @@ public class QueryPanel extends VerticalLayout {
      * 导出**全部行**：重跑最后一条查询并流式写盘（界面上的表格是截断且限量的，不能拿来导出）。
      * 跑在后台线程，完成后给出下载链接（链接由用户点，避免被浏览器拦弹窗/下载）。
      */
-    private void export(ResultExporter.Format format) {
-        if (lastQuerySql == null) {
+    /** 供别的面板（元数据树"导出该表"）复用同一套导出流程。 */
+    public void exportSql(String sql, ResultExporter.Format format) {
+        export(format, sql);
+    }
+
+    private void export(ResultExporter.Format format, String sql) {
+        if (sql == null || sql.isBlank()) {
             exportStatus.setText("导出：先执行一条查询");
             return;
         }
-        String sql = lastQuerySql;
+        exportCancelled.set(false);
         exportCsv.setEnabled(false);
         exportJson.setEnabled(false);
+        exportCancel.setEnabled(true);
         exportStatus.setText("导出中…（全部行）");
 
         UI ui = getUI().orElse(null);
+        long[] lastReported = {0};
         CompletableFuture
                 .supplyAsync(() -> {
+                    Path target = null;
                     try {
-                        Path target = Files.createTempFile("dbdesk-export-", "." + format.extension());
-                        return ResultExporter.export(jdbcUrl, sql, format, target);
+                        target = Files.createTempFile("dbdesk-export-", "." + format.extension());
+                        return ResultExporter.export(jdbcUrl, sql, format, target,
+                                exportCancelled::get,
+                                rows -> {
+                                    // 进度回调在导出线程上：切回 UI 线程，并且只在每 5 万行时刷一次
+                                    if (ui != null && rows - lastReported[0] >= 50_000) {
+                                        lastReported[0] = rows;
+                                        ui.access(() -> exportStatus.setText(
+                                                String.format("导出中… 已写 %,d 行", rows)));
+                                    }
+                                });
+                    } catch (ResultExporter.ExportCancelledException cancelled) {
+                        deleteQuietly(target);
+                        throw cancelled;
                     } catch (Exception e) {
+                        deleteQuietly(target);
                         throw new IllegalStateException(e.getMessage(), e);
                     }
                 })
@@ -362,8 +395,14 @@ public class QueryPanel extends VerticalLayout {
                     ui.access(() -> {
                         exportCsv.setEnabled(true);
                         exportJson.setEnabled(true);
+                        exportCancel.setEnabled(false);
                         if (error != null) {
-                            exportStatus.setText("导出失败：" + rootMessage(error));
+                            Throwable root = rootCause(error);
+                            if (root instanceof ResultExporter.ExportCancelledException) {
+                                exportStatus.setText(root.getMessage());
+                            } else {
+                                exportStatus.setText("导出失败：" + rootMessage(error));
+                            }
                             return;
                         }
                         exportStatus.setText(String.format("已导出 %,d 行（%,d 字节 / %d ms）",
@@ -375,6 +414,25 @@ public class QueryPanel extends VerticalLayout {
                         exportLinks.add(download);
                     });
                 });
+    }
+
+    private static void deleteQuietly(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // 半截文件删不掉也不影响用户；临时目录会被系统清理
+        }
+    }
+
+    private static Throwable rootCause(Throwable error) {
+        Throwable current = error;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     /** 出错语句在脚本里的起始行偏移（0-based），用来把"语句内行号"换算成编辑器行号。 */

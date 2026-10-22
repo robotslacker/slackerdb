@@ -117,4 +117,21 @@ class ResultExporterTest {
         assertEquals(0, result.rows());
         assertEquals(List.of("\uFEFFa"), Files.readAllLines(file, StandardCharsets.UTF_8));
     }
+
+    @Test
+    void reportsProgressAndSupportsCancel() throws Exception {
+        // m0_probe 有 100 万行：导出必然跨过 1024 行的检查点
+        java.util.concurrent.atomic.AtomicLong lastProgress = new java.util.concurrent.atomic.AtomicLong(-1);
+        java.util.concurrent.atomic.AtomicInteger ticks = new java.util.concurrent.atomic.AtomicInteger();
+        Path file = tempDir.resolve("cancel.csv");
+
+        RuntimeException error = org.junit.jupiter.api.Assertions.assertThrows(
+                ResultExporter.ExportCancelledException.class,
+                () -> ResultExporter.export(URL, "select * from m0_probe", ResultExporter.Format.CSV, file,
+                        () -> ticks.incrementAndGet() > 2,
+                        rows -> lastProgress.set(rows)));
+
+        assertTrue(lastProgress.get() > 0, "取消前应当至少回报过一次进度，实际：" + lastProgress.get());
+        assertTrue(error.getMessage().contains("已取消"), "异常信息应说明已取消，实际：" + error.getMessage());
+    }
 }

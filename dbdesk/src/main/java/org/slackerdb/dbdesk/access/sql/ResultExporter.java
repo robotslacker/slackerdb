@@ -16,6 +16,8 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Base64;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 
 /**
  * 结果集导出（CSV / JSON），**流式**写盘：不把结果集读进内存。
@@ -64,6 +66,25 @@ public final class ResultExporter {
      */
     public static ExportResult export(String jdbcUrl, String sql, Format format, Path target)
             throws SQLException, IOException {
+        return export(jdbcUrl, sql, format, target, null, null);
+    }
+
+    /** 导出被取消时抛出。调用方负责删掉写了一半的文件。 */
+    public static final class ExportCancelledException extends RuntimeException {
+        ExportCancelledException(long rowsWritten) {
+            super("导出已取消（已写 " + rowsWritten + " 行）");
+        }
+    }
+
+    /**
+     * 带进度与取消的导出。
+     *
+     * @param cancelled 每 1000 行检查一次；为 true 时中止并抛 {@link ExportCancelledException}
+     * @param progress  每 1000 行回调一次"已写行数"（在导出线程上调用，UI 要自己切回 UI 线程）
+     */
+    public static ExportResult export(String jdbcUrl, String sql, Format format, Path target,
+                                      BooleanSupplier cancelled, LongConsumer progress)
+            throws SQLException, IOException {
         JdbcDrivers.ensureLoaded();
         long start = System.nanoTime();
         long rows = 0;
@@ -91,6 +112,15 @@ public final class ResultExporter {
 
                 boolean first = true;
                 while (rs.next()) {
+                    // 每 1000 行检查一次取消、回报一次进度：足够及时，又不至于每行都跨线程
+                    if ((rows & 0x3FF) == 0) {
+                        if (cancelled != null && cancelled.getAsBoolean()) {
+                            throw new ExportCancelledException(rows);
+                        }
+                        if (progress != null && rows > 0) {
+                            progress.accept(rows);
+                        }
+                    }
                     Object[] values = new Object[columnCount];
                     for (int i = 0; i < columnCount; i++) {
                         values[i] = rs.getObject(i + 1);

@@ -38,14 +38,22 @@ public class MetadataPanel extends VerticalLayout {
     private final Span status = new Span("未加载");
     private final Button refresh = new Button("刷新");
     private final Button insert = new Button("插入到编辑器");
+    private final Button exportTable = new Button("导出该表");
 
     private String jdbcUrl;
     private final Consumer<String> onInsert;
+    /** "导出该表"：交给工作台复用同一套导出流程（进度/取消/下载链接都在那边）。 */
+    private final Consumer<String> onExportTable;
     private Node selectedTable;
 
     public MetadataPanel(String jdbcUrl, Consumer<String> onInsert) {
+        this(jdbcUrl, onInsert, sql -> { });
+    }
+
+    public MetadataPanel(String jdbcUrl, Consumer<String> onInsert, Consumer<String> onExportTable) {
         this.jdbcUrl = jdbcUrl;
         this.onInsert = onInsert;
+        this.onExportTable = onExportTable;
         setWidth("340px");
         setHeightFull();
         setPadding(false);
@@ -77,7 +85,13 @@ public class MetadataPanel extends VerticalLayout {
         insert.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_PRIMARY);
         insert.addClickListener(event -> insertSelected());
 
-        add(title, new HorizontalLayout(refresh, status), tree, columns, insert);
+        exportTable.setId("metadata-export-table");
+        exportTable.setEnabled(false);
+        exportTable.addThemeVariants(ButtonVariant.LUMO_SMALL);
+        exportTable.addClickListener(event -> exportSelected());
+
+        add(title, new HorizontalLayout(refresh, status), tree, columns,
+                new HorizontalLayout(insert, exportTable));
         setFlexGrow(1, tree);
 
         reload();
@@ -120,12 +134,20 @@ public class MetadataPanel extends VerticalLayout {
         }
         selectedTable = node;
         insert.setEnabled(true);
+        exportTable.setEnabled(true);
         try {
             columns.setItems(MetadataReader.columns(jdbcUrl, node.schema(), node.table()));
         } catch (Exception e) {
             columns.setItems(List.of());
             status.setText("读列失败：" + e.getMessage());
         }
+    }
+
+    private void exportSelected() {
+        if (selectedTable == null) {
+            return;
+        }
+        onExportTable.accept("select * from " + selectedTable.schema() + "." + selectedTable.table());
     }
 
     private void insertSelected() {

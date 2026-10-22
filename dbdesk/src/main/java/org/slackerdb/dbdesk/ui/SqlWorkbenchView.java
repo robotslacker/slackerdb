@@ -96,7 +96,7 @@ public class SqlWorkbenchView extends VerticalLayout {
         tabs.setId("query-tabs");
         tabs.setSizeFull();
 
-        metadata = new MetadataPanel(jdbcUrl.getValue(), this::insertIntoActiveTab);
+        metadata = new MetadataPanel(jdbcUrl.getValue(), this::insertIntoActiveTab, this::exportFromMetadata);
         metadata.setId("metadata-panel");
 
         HorizontalLayout body = new HorizontalLayout(metadata, tabs);
@@ -184,6 +184,17 @@ public class SqlWorkbenchView extends VerticalLayout {
         }
         if (tabs.getComponent(selected) instanceof QueryPanel panel) {
             panel.appendSql(sql);
+        }
+    }
+
+    /** 元数据树的"导出该表"：复用当前标签的导出流程（进度/取消/下载链接都在那边）。 */
+    private void exportFromMetadata(String sql) {
+        Tab selected = tabs.getSelectedTab();
+        if (selected == null) {
+            return;
+        }
+        if (tabs.getComponent(selected) instanceof QueryPanel panel) {
+            panel.exportSql(sql, org.slackerdb.dbdesk.access.sql.ResultExporter.Format.CSV);
         }
     }
 

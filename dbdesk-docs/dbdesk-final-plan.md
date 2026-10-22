@@ -311,11 +311,20 @@
 - `ui.ImportView`（`/import`）：上传或**服务器路径**（大文件免上传）、目标表/DDL 新建、分隔符/表头/NULL/编码/提交间隔/错误策略、预览、列映射、后台执行 + 取消 + 结果（成功/失败/耗时/前 20 条错误）；
 - 测试：`CsvImporterTest`（6，真库）、`ImportViewTest`（1，浏览器全链路 + 库里行数核对）。
 
-### M3-2 导出增强 —— 待做
+### M3-2 导出增强 —— 已完成
 
-- 表级导出入口（元数据树"导出该表"），复用 `ResultExporter`；
-- 导出**取消/进度**（当前是"跑完给下载链接"，大表不能取消）；
-- 可选：导出 INSERT SQL（便于搬数据）。
+- 表级导出入口：元数据树选中表 → **"导出该表"**（`select * from schema.table`），复用同一套导出流程；
+- 导出**取消 + 进度**：`ResultExporter` 每 1024 行检查取消、每 5 万行回报进度；界面有"取消导出"按钮，
+  取消后明确显示"导出已取消（已写 N 行）"并删掉半截文件；
+- 测试：`TableExportTest`（元数据树导出 + 真实下载 2 MB）、`ExportCancelTest`（百万行导出中点取消）、
+  `ResultExporterTest#reportsProgressAndSupportsCancel`；控制台全量 **92** 全绿。
+
+> **导出暂不接 COPY**：实测 100 万行 JDBC 14.1 s vs COPY 9.2 s（1.53x），收益不足以换来
+> "只能导出单条 SELECT"的限制；等要做 Parquet 时再上 —— 那是唯一不往服务端落文件就能拿到 Parquet 的路径。
+
+### M3-3 可选（未做）
+
+- 导出 INSERT SQL；Parquet（依赖 `COPY … TO STDOUT`）。
 
 > **服务端缺陷（已修复，2026-10-22）**：长跑实例上，一批里出现坏值时客户端会收到 EOF 而不是
 > `Conversion Error`。根因是"失败批处理在池连接上留下未关闭语句 → 池反复退役连接 → 累积到某条
