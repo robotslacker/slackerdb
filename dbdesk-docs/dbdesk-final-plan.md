@@ -279,4 +279,4 @@
 3. **前端构建固化（0.5 人日）**
    - `src/main/bundles/prod.bundle` 是构建缓存，跨构建会累积旧 chunk；已 gitignore，
      **发布前删缓存强制冷构建**（约 25–35 s）。CI 要么每次冷构建，要么把该目录纳入缓存键。
-4. **M0/M1 收尾**：一页验证报告（模板见 `javagui-m0-checklist.md` §7）+ 提交 `dbdesk-docs/` 与代码。
+4. **M0/M1 收尾 —— 已完成**：一页验证报告见 [dbdesk-verification-report.md](dbdesk-verification-report.md)（结论、实测、验收线、风险、复现命令）。

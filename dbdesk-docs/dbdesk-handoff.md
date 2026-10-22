@@ -52,7 +52,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | M0-V4（启动器 + Playwright） | **✅ 完成** | `launcher/Launcher`（可执行 jar 的主类）+ `MainViewSmokeTest` / `M0JsComponentsTest` |
 | **M1 第一块**（能力/健康/会话/终止 + ArchUnit） | **✅ 完成** | `access/http/ManagementClient` + `ui/InstancesView`（`/m1-ops`）+ `ArchitectureTest` |
 | **M1 第二块**（执行层 + SQL 工作台） | **✅ 完成** | `access/sql/*` + `ui/{AppShell,QueryPanel,SqlWorkbenchView}`（`/sql`），见 §3.7 |
-| 文档 | 13 份（1 交接 + 1 最终计划 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
+| 文档 | 14 份（1 交接 + 1 最终计划 + 1 验证报告 + 1 契约 + 1 基线 + 9 参考/历史） | §9 文档地图 |
 
 ---
 
@@ -269,7 +269,7 @@ jar 从 34.5 MB 涨到 40 MB、JS gzip 从 596 KB 涨到 3.4 MB。现在已把�
 
 **验证**：`StatementSplitterTest` **8**、`JdbcSqlExecutorTest` **7**、`ResultExporterTest` **7**、`SqlErrorTest` **4**、`MetadataReaderTest` **3**、`ConnectionStoreTest` **8**、`SqlHistoryStoreTest` **5**、
 `SqlWorkbenchTest` **7**（执行、翻页、错误定位、历史回填、多标签、重命名/关闭、导出真下载）、`MetadataPanelTest` **1**、`ConnectionsViewTest` **1**、`MainLayoutTest` **2**（能力驱动的菜单/健康点、壳内导航）、`InstancesViewTest` **2**（能力/健康/会话来自服务端、**界面上真的杀掉一个会话**）；
-全量 **73/73**（16 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
+全量 **73/73**（18 个测试类）。截图 `dbdesk/target/m1-metadata.png`、`m1-connections.png`。
 
 **结果集分页**：一次执行先取前 1000 行渲染；如果命中上限，后台再查一次 `count(*)`，然后把网格换成
 `DataProvider.fromCallbacks` + `JdbcPageSource`（LIMIT/OFFSET）—— 滚动到底会自动取后续页，
@@ -466,6 +466,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 |---|---|
 | **本文（dbdesk-handoff.md）** | **入口**：状态、进度、命令、坑、未决 |
 | **dbdesk-final-plan.md** | **唯一权威计划**（技术栈、架构、边界、降级矩阵、工作量、M0 状态、风险、36 条决策） |
+| **dbdesk-verification-report.md** | **M0/M1 验证报告**（结论、实测数字、验收线对照、风险、复现命令） |
 | **javagui-server-contract.md** | **权威契约**（接口形状、实施状态、回归证据、0.2.2 锚点） |
 | javagui-baseline-0.2.2.md | 权威：基线变更（0.2.1/17 → 0.2.2/21）影响面 |
 | javagui-architecture-coordination.md | 参考：模块分工原则 |
@@ -479,6 +480,8 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 
 ## 10. 一句话交接
 
-**M0 四项 + M1 两块（实例面板、执行层 + SQL 工作台）都已落地并全绿（35/35）**：
-`/sql` 能连库、跑多语句、取消、出结果网格；`/m1-ops` 用 `/capabilities` 驱动菜单显隐、`/status` 列会话、`/sessions/{id}/kill` 终止。
-**下一步是 M1 剩下的部分**：多标签/多连接、结果集分页（工作台现在是整页渲染）、`access` 层的连接配置与错误态、以及把 `/capabilities` 接进导航壳做真正的降级矩阵。
+**M0 四项 + M1 两块全部落地，73/73 用例全绿，验证报告见 [dbdesk-verification-report.md](dbdesk-verification-report.md)**：
+`/sql` 能连库、跑多语句、取消、懒加载翻页、导出 CSV/JSON、错误定位、元数据树、连接配置、本地历史；
+`/m1-ops` 用 `/capabilities` 驱动菜单显隐、`/status` 列会话、`/sessions/{id}/kill` 终止（有端到端用例）；
+`MainLayout` 把三个页面串成壳，菜单由能力驱动、顶栏轮询 `/health`。
+**下一步是 M2（桶 A）**：调度器写接口（37 人日）；DBDesk 侧等接口落地后再接"调度/ETL"页面。
