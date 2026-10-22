@@ -1755,7 +1755,7 @@ public class PgDatabaseMetaData implements DatabaseMetaData {
    * 结果集并发：只支持 {@code CONCUR_READ_ONLY}。
    *
    * <p>可更新结果集（{@code CONCUR_UPDATABLE}）在本 fork 中整块裁剪
-   * （见 {@code doc/dbdriver-fork-modifications.md} §7），因此这里必须报 false。
+   * （见 {@code doc/README.md} §7），因此这里必须报 false。
    * 注意"能创建 updatable 语句"与"支持 updatable 结果集"是两件事：前者我们允许
    * （值合法），真正的 {@code updateXxx} 会抛 {@code SQLFeatureNotSupportedException}。</p>
    */

@@ -193,7 +193,7 @@ public class JdbcGeneratedKeysTest {
     void updatableStatementCanBeCreatedButUpdatesAreRejected() throws Exception {
         // #569 让只读连接也接受 CONCUR_UPDATABLE；我们这条路径的既定取舍是：
         // 语句能创建（值合法），但一旦真的去改行就抛 SQLFeatureNotSupportedException
-        // （可更新结果集整块裁剪，见 doc/dbdriver-fork-modifications.md §7）
+        // （可更新结果集整块裁剪，见 doc/README.md §7）
         try (Connection conn = connect();
              Statement st = conn.createStatement(
                      ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_UPDATABLE);
