@@ -347,7 +347,8 @@ public class SchedulerMeta {
     /**
      * Delete all tasks for a run.
      */
-    public void deleteTasksByRunId(String runId) throws SQLException {        String sql = "DELETE FROM sysaux.v$scheduler_task WHERE run_id = ?";
+    public void deleteTasksByRunId(String runId) throws SQLException {
+        String sql = "DELETE FROM sysaux.v$scheduler_task WHERE run_id = ?";
         try (PreparedStatement ps = dbConnection.prepareStatement(sql)) {
             ps.setString(1, runId);
             ps.executeUpdate();
@@ -539,7 +540,8 @@ public class SchedulerMeta {
         return summary;
     }
 
-    private TaskHistory mapHistory(ResultSet rs) throws SQLException {        TaskHistory history = new TaskHistory();
+    private TaskHistory mapHistory(ResultSet rs) throws SQLException {
+        TaskHistory history = new TaskHistory();
         history.setTaskId(rs.getLong("task_id"));
         history.setRunId(rs.getString("run_id"));
         history.setTaskName(rs.getString("task_name"));

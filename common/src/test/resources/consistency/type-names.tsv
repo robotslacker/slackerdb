@@ -1,4 +1,4 @@
-# jdbcType	driverTypeName	expected锛?null) 琛ㄧず null锛?
+# jdbcType	driverTypeName	expected（用例里写 "(null)" 表示期望 null）
 -5	BIGINT	BIGINT
 4	INTEGER	INTEGER
 12	VARCHAR	VARCHAR
