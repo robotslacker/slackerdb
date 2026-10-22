@@ -657,6 +657,29 @@ class SchedulerContractApiTest {
         assertEquals(400, badBase64.statusCode(), "坏 base64 应 400，实际: " + badBase64.body());
     }
 
+    @Test
+    @DisplayName("zipImport：单个巨型条目在解压过程中就被上限挡住（不是先读满内存再判）")
+    void zipImportRejectsOversizedEntry() throws Exception {
+        // 51 MB 的零字节：deflate 后只有几十 KB，能轻松通过 base64 上传；解压却是 51 MB。
+        // 改造前是 readAllBytes() 之后再判大小，这条请求足以把服务端堆打满。
+        byte[] oversized = new byte[51 * 1024 * 1024];
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(bytes)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("conf/defaultSchedulerTask.json"));
+            zip.write(oversized);
+            zip.closeEntry();
+        }
+        JSONObject payload = new JSONObject();
+        payload.put("contentBase64", java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
+
+        HttpResponse<String> response = post("/scheduler/project/itzip3/import", payload.toJSONString());
+        assertEquals(400, response.statusCode(), "超过解压上限应 400，实际: " + response.body());
+        assertTrue(response.body().contains("上限"), "错误信息应说明大小上限，实际: " + response.body());
+        assertFalse(Files.exists(tempDir.resolve("projects").resolve("itzip3")
+                        .resolve("conf").resolve("defaultSchedulerTask.json")),
+                "被拒绝的条目不应落盘（写入在整条读完之后）");
+    }
+
     // ========== 契约夹具（W0）：字段只增不减 ==========
 
     /** 递归比较：夹具里的字段必须在实际响应里存在（多出来的新字段允许）。 */

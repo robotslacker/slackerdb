@@ -531,11 +531,11 @@ public class SchedulerController {
                         throw new IllegalArgumentException("zip 内路径越界: " + name);
                     }
                     Files.createDirectories(target.getParent());
-                    byte[] content = zip.readAllBytes();
+                    // 按上限"边读边判"，而不是 readAllBytes() 之后再判：单个条目的**解压后**大小
+                    // 由压缩包决定，一个几十 KB 的 deflate 条目可以解压出几 GB。先整块读进内存再
+                    // 比较上限，等于把这一步的判定白送给了攻击者（一次 POST 就能把堆打满）。
+                    byte[] content = readEntryBounded(zip, MAX_IMPORT_BYTES - total);
                     total += content.length;
-                    if (total > MAX_IMPORT_BYTES) {
-                        throw new IllegalArgumentException("zip 解压后超过大小上限");
-                    }
                     Files.write(target, content);
                     written.add(name);
                 }
@@ -561,6 +561,32 @@ public class SchedulerController {
             ctx.status(500).json(Map.of("error", "Failed to import zip: " + e.getMessage()));
         }
     }
+
+    /**
+     * 读一个 zip 条目，最多 {@code budget} 字节；超了立刻放弃（而不是先全读进内存再比较）。
+     *
+     * <p>内存占用上限 = {@code budget}：调用方传的是"总量上限 - 已写字节数"，因此整个导入过程的
+     * 峰值内存也与 {@link #MAX_IMPORT_BYTES} 同阶。</p>
+     */
+    private static byte[] readEntryBounded(java.util.zip.ZipInputStream zip, long budget) throws java.io.IOException {
+        if (budget <= 0) {
+            throw new IllegalArgumentException("zip 解压后超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB");
+        }
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        long read = 0;
+        int count;
+        while ((count = zip.read(chunk)) > 0) {
+            read += count;
+            if (read > budget) {
+                throw new IllegalArgumentException(
+                        "zip 解压后超过大小上限 " + (MAX_IMPORT_BYTES / 1024 / 1024) + " MB");
+            }
+            buffer.write(chunk, 0, count);
+        }
+        return buffer.toByteArray();
+    }
+
     /** POST /scheduler/project/{projectType}/delete，Body: {@code {"path":"conf/defaultSchedulerTask.json"}} */
     private void handleDeleteTemplate(Context ctx) {
         String projectType = ctx.pathParam("projectType");
