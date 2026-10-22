@@ -3,7 +3,6 @@ package org.slackerdb.dbdesk.ui;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.combobox.ComboBox;
-import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.H3;
@@ -44,6 +43,11 @@ public class SchedulerView extends VerticalLayout {
     private final TextField runIdField = new TextField("runId（可空）");
     private final Button createRun = new Button("新建 run");
     private final Button templateButton = new Button("模板…");
+    private final VerticalLayout templatePanel = new VerticalLayout();
+    private final TextField templatePath = new TextField("相对路径");
+    private final TextArea templateContent = new TextArea("内容（JSON）");
+    private final Span templateResult = new Span();
+    private String templateProject;
     private final Button startRun = new Button("启动");
     private final Button stopRun = new Button("停止");
     private final Button dropRun = new Button("丢弃");
@@ -98,7 +102,7 @@ public class SchedulerView extends VerticalLayout {
         createRun.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         createRun.addClickListener(event -> createRun());
         templateButton.setId("template-button");
-        templateButton.addClickListener(event -> openTemplateDialog());
+        templateButton.addClickListener(event -> toggleTemplatePanel());
         startRun.setId("run-start");
         startRun.addClickListener(event -> runAction("start"));
         stopRun.setId("run-stop");
@@ -165,7 +169,8 @@ public class SchedulerView extends VerticalLayout {
         body.setFlexGrow(1, left);
         body.setFlexGrow(1, right);
 
-        add(title, new HorizontalLayout(managementUrl, refresh, capabilityInfo), errorText, body);
+        buildTemplatePanel();
+        add(title, new HorizontalLayout(managementUrl, refresh, capabilityInfo), errorText, body, templatePanel);
 
         reloadAll();
     }
@@ -283,32 +288,22 @@ public class SchedulerView extends VerticalLayout {
     }
 
     /**
-     * 模板编辑对话框：读/写/删 {@code projects/<type>/…} 下的文件。
+     * 模板编辑区（**内联面板**，不是 Dialog）：读/写/删 {@code projects/<type>/…} 下的文件。
      *
-     * <p>默认打开 {@code conf/defaultSchedulerTask.json}（调度器的任务清单文件名是固定的），
-     * 内容给一份最小可用样例，省得用户从零猜字段。</p>
+     * <p>为什么不用 Dialog：这里的 Dialog 在 Vaadin 24 + Aura 下没有生成 overlay，
+     * 内容被内联渲染到页面最底部（实测 {@code hasOverlay=false}，出现在 1348px 高的 body 末尾），
+     * 用户点了按钮看不到东西。内联面板反而更适合"编辑一段 JSON"。</p>
      */
-    private void openTemplateDialog() {
-        String project = projectType.getValue();
-        if (project == null || project.isBlank()) {
-            errorText.setText("先在左边选/填一个项目类型");
-            return;
-        }
+    private void buildTemplatePanel() {
+        templatePath.setId("tpl-path");
+        templatePath.setValue("conf/defaultSchedulerTask.json");
+        templatePath.setWidthFull();
 
-        Dialog dialog = new Dialog();
-        dialog.setHeaderTitle("项目模板 · " + project);
-        dialog.setWidth("760px");
-
-        TextField path = new TextField("相对路径");
-        path.setId("tpl-path");
-        path.setValue("conf/defaultSchedulerTask.json");
-        path.setWidthFull();
-
-        TextArea content = new TextArea("内容（JSON）");
-        content.setId("tpl-content");
-        content.setWidthFull();
-        content.setHeight("300px");
-        content.setValue("""
+        templateContent.setId("tpl-content");
+        templateContent.setWidthFull();
+        templateContent.setHeight("220px");
+        templateContent.getStyle().set("font-family", "var(--lumo-font-family-monospace)");
+        templateContent.setValue("""
                 {
                   "tasks": [
                     {
@@ -324,25 +319,25 @@ public class SchedulerView extends VerticalLayout {
                 }
                 """);
 
-        Span result = new Span();
-        result.setId("tpl-result");
+        templateResult.setId("tpl-result");
 
         Button load = new Button("读取", event -> {
             try {
-                content.setValue(client().templateFile(project, path.getValue()));
-                result.setText("已读取");
+                templateContent.setValue(client().templateFile(templateProject, templatePath.getValue()));
+                templateResult.setText("已读取");
             } catch (SchedulerClient.SchedulerException e) {
-                result.setText("读取失败：" + e.getMessage());
+                templateResult.setText("读取失败：" + e.getMessage());
             }
         });
         load.setId("tpl-load");
 
         Button upload = new Button("上传", event -> {
             try {
-                List<String> warnings = client().uploadTemplate(project, path.getValue(), content.getValue());
-                result.setText(warnings.isEmpty() ? "已上传（无告警）" : "已上传，告警：" + String.join("；", warnings));
+                List<String> warnings = client().uploadTemplate(templateProject,
+                        templatePath.getValue(), templateContent.getValue());
+                templateResult.setText(warnings.isEmpty() ? "已上传（无告警）" : "已上传，告警：" + String.join("；", warnings));
             } catch (SchedulerClient.SchedulerException e) {
-                result.setText("上传失败：" + e.getMessage());
+                templateResult.setText("上传失败：" + e.getMessage());
             }
         });
         upload.setId("tpl-upload");
@@ -350,19 +345,40 @@ public class SchedulerView extends VerticalLayout {
 
         Button delete = new Button("删除", event -> {
             try {
-                client().deleteTemplate(project, path.getValue());
-                result.setText("已删除");
+                client().deleteTemplate(templateProject, templatePath.getValue());
+                templateResult.setText("已删除");
             } catch (SchedulerClient.SchedulerException e) {
-                result.setText("删除失败：" + e.getMessage());
+                templateResult.setText("删除失败：" + e.getMessage());
             }
         });
         delete.setId("tpl-delete");
         delete.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
 
-        Button close = new Button("关闭", event -> dialog.close());
+        Button close = new Button("收起", event -> templatePanel.setVisible(false));
+        close.setId("tpl-close");
 
-        dialog.add(new VerticalLayout(path, content, new HorizontalLayout(load, upload, delete, close), result));
-        dialog.open();
+        templatePanel.setId("tpl-panel");
+        templatePanel.setWidthFull();
+        templatePanel.setPadding(false);
+        templatePanel.add(new H3("项目模板"), templatePath, templateContent,
+                new HorizontalLayout(load, upload, delete, close), templateResult);
+        templatePanel.setVisible(false);
+    }
+
+    /** 「模板…」按钮：切换模板面板的显示，并把当前项目类型记下来给按钮用。 */
+    private void toggleTemplatePanel() {
+        String project = projectType.getValue();
+        if (project == null || project.isBlank()) {
+            errorText.setText("先在左边选/填一个项目类型");
+            return;
+        }
+        templateProject = project;
+        templatePanel.setVisible(!templatePanel.isVisible());
+        if (templatePanel.isVisible()) {
+            templateResult.setText("项目：" + project);
+            // 面板在页面下方（body 占满首屏高度），展开后滚过去，否则用户以为没反应
+            templatePanel.getElement().executeJs("this.scrollIntoView({block: 'start'})");
+        }
     }
 
     private void runAction(String action) {

@@ -208,7 +208,7 @@ mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/" 
 `<projectHome>/<type>/` 开头 —— `../../evil.json` 直接 400。
 
 控制台：`/scheduler` 里项目类型从"手填"变成**下拉框（数据来自 `/project/list`，仍允许自定义值）**，
-新增「模板…」按钮打开对话框（路径 + 内容 + 读取/上传/删除 + 结果行），内容预填一份最小可用样例。
+新增「模板…」按钮展开**内联面板**（路径 + JSON 内容 + 读取/上传/删除 + 结果行），预填一份最小可用样例。
 
 ### 踩到的坑：`/scheduler/project/list` 被 `{projectType}` 吃掉
 
@@ -224,3 +224,9 @@ mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.scheduler.ui.url=http://127.0.0.1:8091/" 
 
 - 契约测试 **14/14**（新增：模板上传→读回→删除；越界/绝对路径/坏 JSON 拒绝；`templates:true`；路由不被遮蔽）
 - 控制台：`SchedulerViewTest` **2/2**（模板上传+删除；run/任务全链路），真机跑
+### 又踩一个：Dialog 在 Vaadin 24 + Aura 下不生成 overlay
+
+第一版用的是 `Dialog.open()`，结果 `document.querySelector('vaadin-dialog-overlay')` 为空，
+内容被**内联渲染到页面最底部**（body 高 1348 px），点「模板…」看起来什么都没发生。
+`add(dialog)` 之后再 open 也没用。最后改成**内联面板**（用按钮展开/收起，展开时 `scrollIntoView`），
+既躲开 overlay 问题，也更适合编辑一段 JSON。
