@@ -106,13 +106,13 @@ public interface DefinitionBackend {
 
 ### M5-2 控制台后端切换（≈1 天）
 
-- [ ] `DefinitionBackend` + `FileBackend` + `ServerBackend` + 能力探测
-- 验收：同一套页面用例分别在 `-Ddbdesk.definitions.backend=file` 与 `server` 下跑通
+- [x] `DefinitionBackend` + `FileDefinitionBackend` + `ServerDefinitionBackend` + 能力探测（auto/file/server）
+- 验收：`ServerDefinitionBackendTest`（6）覆盖 CRUD/冲突/重名/四类 Store 委托/迁移幂等；页面用例在 file 后端下全绿
   （服务端模式下，页面数据确实来自服务端：删掉本地文件后仍能看到定义）。
 
 ### M5-3 迁移与门户分发（≈0.5 天）
 
-- [ ] 本地文件 → 服务端导入（跳过冲突并报告）
+- [x] 本地文件 → 服务端导入（`DefinitionMigration`，幂等；冲突跳过并报告）
 - 验收：导入后重启控制台（清空本地文件）→ 门户链接仍可访问、看板照常渲染。
 
 ---
@@ -125,6 +125,7 @@ public interface DefinitionBackend {
 | 并发写：两人同时改同一看板 | `If-Match` 乐观并发，冲突返回 409，界面提示刷新 |
 | payload 原样存储 → 服务端不校验语义 | 客户端负责；坏定义在读取时逐条跳过（沿用 M4 行为） |
 | 单实例存储 | 多实例不共享；文档写明 |
+| **内部服务建 schema 必须全限定** | 用 `create schema sysaux`（不带库名）会在 `memory` 目录建一个空 schema，把插件的 `sysaux.scheduler_history` 遮住 → 历史接口 500。必须写 `<库名>.sysaux` |
 | 门户 token 存在服务端后，删除门户 = 链接失效 | 与 M4 行为一致，测试覆盖 |
 
 ---

@@ -1,5 +1,8 @@
 package org.slackerdb.dbdesk.access.portal;
 
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackend;
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackends;
+import org.slackerdb.dbdesk.access.definitions.FileDefinitionBackend;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -23,9 +26,16 @@ public final class PortalStore {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Path file;
+    /** 只有 {@code defaultStore()} 创建的实例才允许走服务端后端；显式传路径的（测试/迁移）始终用文件。 */
+    private final boolean useRemoteBackend;
 
     public PortalStore(Path file) {
+        this(file, false);
+    }
+
+    private PortalStore(Path file, boolean useRemoteBackend) {
         this.file = file;
+        this.useRemoteBackend = useRemoteBackend;
     }
 
     /** 默认 {@code ~/.dbdesk/portals.json}；可用 {@code -Ddbdesk.portals.file=…} 覆盖。 */
@@ -34,14 +44,32 @@ public final class PortalStore {
         Path path = override != null && !override.isBlank()
                 ? Path.of(override)
                 : Path.of(System.getProperty("user.home"), ".dbdesk", "portals.json");
-        return new PortalStore(path);
+        return new PortalStore(path, true);
     }
 
     public Path file() {
         return file;
     }
 
+    /** 服务端后端（M5）；文件后端时返回 null。 */
+    private DefinitionBackend remote() {
+        if (!useRemoteBackend) {
+            return null;
+        }
+        DefinitionBackend backend = DefinitionBackends.current();
+        return backend instanceof FileDefinitionBackend ? null : backend;
+    }
+
     public List<Portal> all() {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            List<Portal> portals = new ArrayList<>();
+            for (java.util.Map<String, Object> item : backend.list("portals")) {
+                portals.add(fromMap(item));
+            }
+            portals.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
+            return portals;
+        }
         List<Portal> portals = load();
         portals.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
         return portals;
@@ -53,14 +81,14 @@ public final class PortalStore {
             return Optional.empty();
         }
         String normalized = token.strip().toLowerCase(java.util.Locale.ROOT);
-        return load().stream().filter(portal -> portal.token().equals(normalized)).findFirst();
+        return all().stream().filter(portal -> portal.token().equals(normalized)).findFirst();
     }
 
     public Optional<Portal> find(String idOrName) {
         if (idOrName == null || idOrName.isBlank()) {
             return Optional.empty();
         }
-        for (Portal portal : load()) {
+        for (Portal portal : all()) {
             if (portal.id().equals(idOrName) || portal.name().equals(idOrName)) {
                 return Optional.of(portal);
             }
@@ -69,6 +97,10 @@ public final class PortalStore {
     }
 
     public Portal save(Portal portal) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return fromMap(backend.save("portals", toMap(portal)));
+        }
         List<Portal> portals = load();
         for (Portal existing : portals) {
             if (!existing.id().equals(portal.id()) && existing.name().equals(portal.name())) {
@@ -94,12 +126,38 @@ public final class PortalStore {
     }
 
     public boolean delete(String id) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return backend.delete("portals", id);
+        }
         List<Portal> portals = load();
         boolean removed = portals.removeIf(portal -> portal.id().equals(id));
         if (removed) {
             write(portals);
         }
         return removed;
+    }
+
+    static java.util.Map<String, Object> toMap(Portal portal) {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put("id", portal.id());
+        map.put("name", portal.name());
+        map.put("dashboardId", portal.dashboardId());
+        map.put("token", portal.token());
+        map.put("autoRefreshSeconds", portal.autoRefreshSeconds());
+        map.put("updatedAt", portal.updatedAt());
+        return map;
+    }
+
+    static Portal fromMap(java.util.Map<String, Object> map) {
+        Object refresh = map.get("autoRefreshSeconds");
+        int seconds = refresh instanceof Number number ? number.intValue() : 0;
+        return new Portal(text(map.get("id")), text(map.get("name")), text(map.get("dashboardId")),
+                text(map.get("token")), seconds, text(map.get("updatedAt")));
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private List<Portal> load() {

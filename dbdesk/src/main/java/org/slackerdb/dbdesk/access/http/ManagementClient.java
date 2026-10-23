@@ -66,7 +66,8 @@ public final class ManagementClient implements AutoCloseable {
                 bool(features, "sqlRepl"),
                 bool(features, "copyOut"),
                 bool(features, "sqlHistory"),
-                bool(features, "apiHistory"));
+                bool(features, "apiHistory"),
+                bool(features, "definitions"));
 
         List<Capabilities.Plugin> plugins = new ArrayList<>();
         JsonNode pluginArray = root.path("plugins");

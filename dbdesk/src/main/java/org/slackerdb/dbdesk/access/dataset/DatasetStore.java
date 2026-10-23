@@ -1,5 +1,8 @@
 package org.slackerdb.dbdesk.access.dataset;
 
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackend;
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackends;
+import org.slackerdb.dbdesk.access.definitions.FileDefinitionBackend;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -30,9 +33,16 @@ public final class DatasetStore {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Path file;
+    /** 只有 {@code defaultStore()} 创建的实例才允许走服务端后端；显式传路径的（测试/迁移）始终用文件。 */
+    private final boolean useRemoteBackend;
 
     public DatasetStore(Path file) {
+        this(file, false);
+    }
+
+    private DatasetStore(Path file, boolean useRemoteBackend) {
         this.file = file;
+        this.useRemoteBackend = useRemoteBackend;
     }
 
     /** 默认 {@code ~/.dbdesk/datasets.json}；可用 {@code -Ddbdesk.datasets.file=…} 覆盖（测试/CI）。 */
@@ -41,15 +51,33 @@ public final class DatasetStore {
         Path path = override != null && !override.isBlank()
                 ? Path.of(override)
                 : Path.of(System.getProperty("user.home"), ".dbdesk", "datasets.json");
-        return new DatasetStore(path);
+        return new DatasetStore(path, true);
     }
 
     public Path file() {
         return file;
     }
 
+    /** 服务端后端（M5）；文件后端时返回 null，走原有文件逻辑。 */
+    private DefinitionBackend remote() {
+        DefinitionBackend backend = DefinitionBackends.current();
+        if (!useRemoteBackend) {
+            return null;
+        }
+        return backend instanceof FileDefinitionBackend ? null : backend;
+    }
+
     /** 全部数据集（按名字排序，界面直接可用）。 */
     public List<Dataset> all() {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            List<Dataset> result = new ArrayList<>();
+            for (Map<String, Object> item : backend.list("datasets")) {
+                result.add(fromMap(item));
+            }
+            result.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
+            return result;
+        }
         Map<String, Dataset> byName = new LinkedHashMap<>();
         for (Dataset dataset : load()) {
             byName.put(dataset.name(), dataset);
@@ -64,6 +92,15 @@ public final class DatasetStore {
         if (idOrName == null || idOrName.isBlank()) {
             return Optional.empty();
         }
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            for (Dataset dataset : all()) {
+                if (dataset.id().equals(idOrName) || dataset.name().equals(idOrName)) {
+                    return Optional.of(dataset);
+                }
+            }
+            return Optional.empty();
+        }
         for (Dataset dataset : load()) {
             if (dataset.id().equals(idOrName) || dataset.name().equals(idOrName)) {
                 return Optional.of(dataset);
@@ -74,6 +111,10 @@ public final class DatasetStore {
 
     /** 新增或按 id 覆盖；名字重复但 id 不同 → 抛异常（避免两个同名数据集）。 */
     public Dataset save(Dataset dataset) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return fromMap(backend.save("datasets", toMap(dataset)));
+        }
         List<Dataset> datasets = load();
         for (Dataset existing : datasets) {
             if (!existing.id().equals(dataset.id()) && existing.name().equals(dataset.name())) {
@@ -96,6 +137,10 @@ public final class DatasetStore {
     }
 
     public boolean delete(String id) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return backend.delete("datasets", id);
+        }
         List<Dataset> datasets = load();
         boolean removed = datasets.removeIf(dataset -> dataset.id().equals(id));
         if (removed) {
@@ -104,6 +149,64 @@ public final class DatasetStore {
         return removed;
     }
 
+    // ========== 与服务端后端互换的映射（与文件 JSON 字段一致） ==========
+
+    static Map<String, Object> toMap(Dataset dataset) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", dataset.id());
+        map.put("name", dataset.name());
+        map.put("sql", dataset.sql());
+        map.put("jdbcUrl", dataset.jdbcUrl());
+        List<Map<String, Object>> params = new ArrayList<>();
+        for (Dataset.Param param : dataset.params()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", param.name());
+            item.put("type", param.type());
+            item.put("defaultValue", param.defaultValue());
+            item.put("description", param.description());
+            params.add(item);
+        }
+        map.put("params", params);
+        List<Map<String, Object>> columns = new ArrayList<>();
+        for (Dataset.Column column : dataset.columns()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", column.name());
+            item.put("type", column.type());
+            item.put("role", column.role());
+            columns.add(item);
+        }
+        map.put("columns", columns);
+        map.put("updatedAt", dataset.updatedAt());
+        return map;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Dataset fromMap(Map<String, Object> map) {
+        List<Dataset.Param> params = new ArrayList<>();
+        Object rawParams = map.get("params");
+        if (rawParams instanceof List<?> list) {
+            for (Object item : list) {
+                Map<String, Object> row = (Map<String, Object>) item;
+                params.add(new Dataset.Param(text(row.get("name")), text(row.get("type")),
+                        text(row.get("defaultValue")), text(row.get("description"))));
+            }
+        }
+        List<Dataset.Column> columns = new ArrayList<>();
+        Object rawColumns = map.get("columns");
+        if (rawColumns instanceof List<?> list) {
+            for (Object item : list) {
+                Map<String, Object> row = (Map<String, Object>) item;
+                columns.add(new Dataset.Column(text(row.get("name")), text(row.get("type")),
+                        text(row.get("role"))));
+            }
+        }
+        return new Dataset(text(map.get("id")), text(map.get("name")), text(map.get("sql")),
+                text(map.get("jdbcUrl")), params, columns, text(map.get("updatedAt")));
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
     // ========== 序列化 ==========
 
     private List<Dataset> load() {

@@ -1,5 +1,8 @@
 package org.slackerdb.dbdesk.access.dashboard;
 
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackend;
+import org.slackerdb.dbdesk.access.definitions.DefinitionBackends;
+import org.slackerdb.dbdesk.access.definitions.FileDefinitionBackend;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -23,9 +26,16 @@ public final class DashboardStore {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Path file;
+    /** 只有 {@code defaultStore()} 创建的实例才允许走服务端后端；显式传路径的（测试/迁移）始终用文件。 */
+    private final boolean useRemoteBackend;
 
     public DashboardStore(Path file) {
+        this(file, false);
+    }
+
+    private DashboardStore(Path file, boolean useRemoteBackend) {
         this.file = file;
+        this.useRemoteBackend = useRemoteBackend;
     }
 
     /** 默认 {@code ~/.dbdesk/dashboards.json}；可用 {@code -Ddbdesk.dashboards.file=…} 覆盖。 */
@@ -34,14 +44,32 @@ public final class DashboardStore {
         Path path = override != null && !override.isBlank()
                 ? Path.of(override)
                 : Path.of(System.getProperty("user.home"), ".dbdesk", "dashboards.json");
-        return new DashboardStore(path);
+        return new DashboardStore(path, true);
     }
 
     public Path file() {
         return file;
     }
 
+    /** 服务端后端（M5）；文件后端时返回 null。 */
+    private DefinitionBackend remote() {
+        if (!useRemoteBackend) {
+            return null;
+        }
+        DefinitionBackend backend = DefinitionBackends.current();
+        return backend instanceof FileDefinitionBackend ? null : backend;
+    }
+
     public List<Dashboard> all() {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            List<Dashboard> dashboards = new ArrayList<>();
+            for (java.util.Map<String, Object> item : backend.list("dashboards")) {
+                dashboards.add(fromMap(item));
+            }
+            dashboards.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
+            return dashboards;
+        }
         List<Dashboard> dashboards = load();
         dashboards.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
         return dashboards;
@@ -51,7 +79,7 @@ public final class DashboardStore {
         if (idOrName == null || idOrName.isBlank()) {
             return Optional.empty();
         }
-        for (Dashboard dashboard : load()) {
+        for (Dashboard dashboard : all()) {
             if (dashboard.id().equals(idOrName) || dashboard.name().equals(idOrName)) {
                 return Optional.of(dashboard);
             }
@@ -60,6 +88,10 @@ public final class DashboardStore {
     }
 
     public Dashboard save(Dashboard dashboard) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return fromMap(backend.save("dashboards", toMap(dashboard)));
+        }
         List<Dashboard> dashboards = load();
         for (Dashboard existing : dashboards) {
             if (!existing.id().equals(dashboard.id()) && existing.name().equals(dashboard.name())) {
@@ -82,12 +114,74 @@ public final class DashboardStore {
     }
 
     public boolean delete(String id) throws IOException {
+        DefinitionBackend backend = remote();
+        if (backend != null) {
+            return backend.delete("dashboards", id);
+        }
         List<Dashboard> dashboards = load();
         boolean removed = dashboards.removeIf(dashboard -> dashboard.id().equals(id));
         if (removed) {
             write(dashboards);
         }
         return removed;
+    }
+
+    static java.util.Map<String, Object> toMap(Dashboard dashboard) {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put("id", dashboard.id());
+        map.put("name", dashboard.name());
+        java.util.List<java.util.Map<String, Object>> filters = new ArrayList<>();
+        for (Dashboard.Filter filter : dashboard.filters()) {
+            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("name", filter.name());
+            item.put("type", filter.type());
+            item.put("defaultValue", filter.defaultValue());
+            filters.add(item);
+        }
+        map.put("filters", filters);
+        java.util.List<java.util.Map<String, Object>> cards = new ArrayList<>();
+        for (Dashboard.Card card : dashboard.cards()) {
+            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("chartId", card.chartId());
+            item.put("x", card.x());
+            item.put("y", card.y());
+            item.put("w", card.w());
+            item.put("h", card.h());
+            cards.add(item);
+        }
+        map.put("cards", cards);
+        map.put("updatedAt", dashboard.updatedAt());
+        return map;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Dashboard fromMap(java.util.Map<String, Object> map) {
+        java.util.List<Dashboard.Filter> filters = new ArrayList<>();
+        if (map.get("filters") instanceof java.util.List<?> list) {
+            for (Object item : list) {
+                java.util.Map<String, Object> row = (java.util.Map<String, Object>) item;
+                filters.add(new Dashboard.Filter(text(row.get("name")), text(row.get("type")),
+                        text(row.get("defaultValue"))));
+            }
+        }
+        java.util.List<Dashboard.Card> cards = new ArrayList<>();
+        if (map.get("cards") instanceof java.util.List<?> list) {
+            for (Object item : list) {
+                java.util.Map<String, Object> row = (java.util.Map<String, Object>) item;
+                cards.add(new Dashboard.Card(text(row.get("chartId")), number(row.get("x")),
+                        number(row.get("y")), number(row.get("w")), number(row.get("h"))));
+            }
+        }
+        return new Dashboard(text(map.get("id")), text(map.get("name")), filters, cards,
+                text(map.get("updatedAt")));
+    }
+
+    private static int number(Object value) {
+        return value instanceof Number number ? number.intValue() : 0;
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private List<Dashboard> load() {

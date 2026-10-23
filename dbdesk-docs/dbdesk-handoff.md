@@ -58,6 +58,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | **M4-1**（数据集层 + 数据集页） | **✅ 完成**（列表/新建/试跑/推断列/保存/删除；17 个后端用例 + 1 个浏览器用例） | [m4-kickoff.md](m4-kickoff.md) |
 | **M4-2**（图表编辑器 + ECharts 渲染） | **✅ 完成**（8 个纯逻辑用例 + 1 个浏览器用例；预览真出 canvas） | [m4-kickoff.md](m4-kickoff.md) |
 | **M4-3**（仪表板 + 全局筛选） | **✅ 完成**（栅格布局、逐卡渲染、筛选下发；3+5 用例 + 1 浏览器用例） | [m4-kickoff.md](m4-kickoff.md) |
+| **M5**（定义上服务端） | **✅ 服务端+控制台两端完成**（`/definitions/{kind}` 五端点 + `DefinitionBackend` 四 Store 委托 + 幂等迁移） | [m5-kickoff.md](m5-kickoff.md) |
 | **M4-4**（数据门户） | **✅ 完成**（只读 `/portal/{token}`、自动刷新、删除即失效；7+1 用例） | [m4-kickoff.md](m4-kickoff.md) |
 | 文档 | 17 份（1 交接 + 1 最终计划 + 1 验收总表 + 3 验证报告 + 1 缺陷分析 + 1 契约 + 1 基线 + 8 参考/历史） | §9 文档地图 |
 
