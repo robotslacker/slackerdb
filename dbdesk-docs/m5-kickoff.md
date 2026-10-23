@@ -97,8 +97,8 @@ public interface DefinitionBackend {
 
 ### M5-1 服务端存储与接口（≈1.5 天）
 
-- [ ] `sysaux.definitions` 建表 + `DefinitionMeta`（Javalin 路由，注册顺序在通配之前）
-- [ ] 5 个端点 + 校验（kind/name/id 长度、payload 上限、同名 409、`If-Match` 409）
+- [x] `sysaux.definitions` 建表 + `DefinitionService`（Javalin 路由，注册在 `APIService` 之后、通配路由之前）
+- [x] 5 个端点 + 校验（kind/name/id 长度、payload ≤1 MB→413、同名 409、`If-Match` 409）；`/capabilities.features.definitions=true`
 - 验收：`DefinitionsContractApiTest`：
   - 增删改查往返；未知 kind → 400；重名 → 409；`If-Match` 过期 → 409；
   - 1 MB 以上 payload → 413；id 含非法字符 → 400；

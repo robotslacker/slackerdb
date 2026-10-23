@@ -110,6 +110,17 @@
 
 > 范围与设计决策见 [m4-kickoff.md](m4-kickoff.md)。
 
+## 4d. M5（定义上服务端）
+
+| # | 验收项 | 证据 | 状态 |
+|---|---|---|---|
+| M5-1 | `/definitions/{kind}` 五端点：CRUD 往返、未知 kind 400、非法 id 400、缺名 400、重名 409、过期 `If-Match` 409、超大 payload 413 | `DefinitionsContractApiTest`（3，dbserver） | ✅ |
+| M5-2 | `/capabilities.features.definitions=true` 且契约夹具仍通过（只增不减） | `CapabilitiesApiTest`（5）+ `DefinitionsContractApiTest#capabilitiesAdvertiseDefinitions` | ✅ |
+| M5-3 | 控制台 `DefinitionBackend`（file/server/auto）+ 页面切换 | — | ⏳ M5-2 |
+| M5-4 | 本地定义导入服务端（迁移） | — | ⏳ M5-3 |
+
+> 契约见 [m5-kickoff.md](m5-kickoff.md)。
+
 ## 5. 回归口径（跑哪一条命令）
 
 ```powershell
