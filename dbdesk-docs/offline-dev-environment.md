@@ -86,6 +86,12 @@ npm ci --cache D:\offline\npm-cache
 - `dbdesk/package.json` + `dbdesk/package-lock.json`（lockfileVersion 3）已入库，
   `npm ci` 会严格按 lock 安装，不会顺手升级版本。
 - `node_modules` 不必带走；**要带走的是 `--cache` 指定的目录**（里面是 tarball 缓存）。
+- **缓存要跨平台灌**：`npm ci` 只缓存**当前平台**的原生可选依赖（rolldown / lightningcss /
+  typescript 都有平台专属包）。在 Windows 上做包、到 Linux 上离线构建会缺
+  `@rolldown/binding-linux-x64-gnu` 之类的 tarball，`npm install` 直接失败。
+  `prepare-offline-bundle.ps1` 会按 lockfile 把 **Linux（x64/arm64）** 的可选包也写进缓存
+  （用 `npm cache add <pkg>@<ver> --cache <dir>`）；本项目只支持 Windows / Linux，macOS 不处理。
+- 本项目离线包里的 npm 缓存约 **193 MB**（含 Windows + Linux 原生包）。
 - 如果在线机器走 npm 镜像（npmmirror 等），锁文件里的 `resolved` 可能指向镜像地址；
   换到 Nexus 时 npm 会按 registry 重写，通常无影响；若出现 404，删掉 `node_modules` 与
   `package-lock.json` 中的 `resolved` 字段重新生成（不建议，优先保持 lock 原样）。

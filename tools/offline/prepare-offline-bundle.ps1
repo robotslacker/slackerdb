@@ -181,6 +181,40 @@ if (-not $SkipNpm) {
     } finally {
         Pop-Location
     }
+
+    # npm ci 只会把 **当前平台** 的原生可选依赖写进缓存（rolldown / lightningcss /
+    # typescript 都有平台专属包）。在 Windows 上做包、到 Linux 上离线构建就会缺
+    # @rolldown/binding-linux-x64-gnu 之类的 tarball，npm install 直接失败。
+    # 这里按 lockfile 把 Linux 的可选包也灌进缓存（Windows 已在上面覆盖）。
+    # 本项目只支持 Windows / Linux；macOS 不处理。
+    if ($node) {
+        Write-Step '补齐 Linux 原生可选依赖（rolldown/lightningcss/typescript）'
+        $platformScript = @'
+const lock = require('./dbdesk/package-lock.json');
+const out = [];
+for (const [key, value] of Object.entries(lock.packages || {})) {
+  if (!key.startsWith('node_modules/')) continue;
+  const os = value.os || [];
+  if (os.includes('linux')) out.push({ name: key.slice('node_modules/'.length), version: value.version });
+}
+process.stdout.write(JSON.stringify(out));
+'@
+        Push-Location $repoRoot
+        try {
+            $platformJson = & $node '-e' $platformScript 2>$null
+            $platformPackages = $platformJson | ConvertFrom-Json
+            foreach ($package in $platformPackages) {
+                $spec = '{0}@{1}' -f $package.name, $package.version
+                $cacheExit = Invoke-NativeCommand $npm @('cache', 'add', $spec, '--cache', $npmCache, '--ignore-scripts')
+                if ($cacheExit -ne 0) {
+                    Write-Host ("  [警告] 缓存 {0} 失败（离线机 Linux 构建可能缺这个包）" -f $spec) -ForegroundColor Yellow
+                }
+            }
+            Write-Host ("  已处理 {0} 个 Linux 可选包" -f @($platformPackages).Count)
+        } finally {
+            Pop-Location
+        }
+    }
 }
 
 # ------------------------------------------------------------------ 3. Maven 仓库
