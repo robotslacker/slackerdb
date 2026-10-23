@@ -83,8 +83,9 @@ Portal（Dashboard 的只读投影 + 分享链接 + 自动刷新）
 
 - [x] `Dataset` / `DatasetStore`（`~/.dbdesk/datasets.json`，原子写、坏文件降级、同名保护）
 - [x] `DatasetRunner`：`:name` → `?` 绑定、默认值、行数上限、只读校验、注入防护
-- [ ] 数据集管理页（列表 / 新建 / 编辑 / 试跑 / 列角色识别）
-- 验收：`DatasetStoreTest`(7) + `DatasetCompileTest`(5) + `DatasetRunnerTest`(5)（已绿）；
+- [x] 数据集管理页 `/datasets`（列表 / 新建 / 编辑 / 试跑 / 列类型与角色自动推断 / 删除）
+- [x] 试跑与保存都从编辑器读回真实值（JS 组件缓存值会过期）；未保存也能先试跑
+- 验收：`DatasetStoreTest`(7) + `DatasetCompileTest`(5) + `DatasetRunnerTest`(5) + `DatasetsViewTest`(1，浏览器)（已绿）；
   页面：新建一个数据集 → 试跑出表格 → 保存 → 刷新后仍在。
 
 ### M4-2 图表（≈1.5 天）

@@ -31,7 +31,31 @@ import java.util.Map;
 public final class DatasetRunner {
 
     /** 一次执行的结果。{@code truncated} 表示撞到了行数上限。 */
-    public record Result(List<String> columns, List<List<Object>> rows, long elapsedMillis, boolean truncated) {
+    public record Result(List<String> columns, List<String> columnTypes, List<List<Object>> rows,
+                         long elapsedMillis, boolean truncated) {
+
+        /** 逻辑类型（number / date / text）：给图表编辑器做角色建议用。 */
+        public static String logicalType(String jdbcTypeName, int jdbcType) {
+            if (jdbcTypeName != null) {
+                String upper = jdbcTypeName.toUpperCase(java.util.Locale.ROOT);
+                if (upper.contains("INT") || upper.contains("DEC") || upper.contains("NUM" )
+                        || upper.contains("DOUBLE") || upper.contains("FLOAT") || upper.contains("REAL")
+                        || upper.contains("HUGEINT") || upper.contains("UBIGINT")) {
+                    return "number";
+                }
+                if (upper.contains("DATE") || upper.contains("TIME")) {
+                    return "date";
+                }
+            }
+            return switch (jdbcType) {
+                case java.sql.Types.BIGINT, java.sql.Types.INTEGER, java.sql.Types.SMALLINT,
+                     java.sql.Types.TINYINT, java.sql.Types.DECIMAL, java.sql.Types.NUMERIC,
+                     java.sql.Types.DOUBLE, java.sql.Types.FLOAT, java.sql.Types.REAL -> "number";
+                case java.sql.Types.DATE, java.sql.Types.TIME, java.sql.Types.TIMESTAMP,
+                     java.sql.Types.TIMESTAMP_WITH_TIMEZONE -> "date";
+                default -> "text";
+            };
+        }
     }
 
     /** 编译后的 SQL：占位符化 + 参数顺序。 */
@@ -66,6 +90,7 @@ public final class DatasetRunner {
                 declared.put(param.name(), param);
             }
             List<String> columns = List.of();
+            List<String> columnTypesOut = List.of();
             List<List<Object>> rows = new ArrayList<>();
             boolean truncated = false;
 
@@ -84,11 +109,14 @@ public final class DatasetRunner {
                 int columnCount = meta.getColumnCount();
                 List<String> labels = new ArrayList<>(columnCount);
                 int[] columnTypes = new int[columnCount];
+                List<String> logicalTypes = new ArrayList<>(columnCount);
                 for (int i = 1; i <= columnCount; i++) {
                     labels.add(meta.getColumnLabel(i));
                     columnTypes[i - 1] = meta.getColumnType(i);
+                    logicalTypes.add(Result.logicalType(meta.getColumnTypeName(i), meta.getColumnType(i)));
                 }
                 columns = List.copyOf(labels);
+                columnTypesOut = List.copyOf(logicalTypes);
                 while (rs.next()) {
                     if (rows.size() >= limit) {
                         truncated = true;
@@ -107,7 +135,7 @@ public final class DatasetRunner {
             }
 
             long elapsed = (System.nanoTime() - start) / 1_000_000;
-            return new Result(columns, rows, elapsed, truncated);
+            return new Result(columns, columnTypesOut, rows, elapsed, truncated);
         }
     }
 

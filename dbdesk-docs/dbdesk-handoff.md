@@ -55,6 +55,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | **M2 桶 A**（调度器） | **✅ 完成** | [m2-verification-report.md](m2-verification-report.md) |
 | **桶 B**（契约夹具 / CLI 对齐 / 代理复核） | **✅ 完成**（P-3 多播公告延后） | [javagui-server-contract.md](javagui-server-contract.md) 各节「实施状态」 |
 | **M3**（导入 / 导出；编辑与监控不做） | **✅ 完成**（1M 行导入 1.9 s；表级导出 + 取消/进度） | [m3-verification-report.md](m3-verification-report.md) |
+| **M4-1**（数据集层 + 数据集页） | **✅ 完成**（列表/新建/试跑/推断列/保存/删除；17 个后端用例 + 1 个浏览器用例） | [m4-kickoff.md](m4-kickoff.md) |
 | 文档 | 17 份（1 交接 + 1 最终计划 + 1 验收总表 + 3 验证报告 + 1 缺陷分析 + 1 契约 + 1 基线 + 8 参考/历史） | §9 文档地图 |
 
 ---
