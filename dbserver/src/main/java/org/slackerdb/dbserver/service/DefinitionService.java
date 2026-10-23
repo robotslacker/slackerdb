@@ -39,28 +39,33 @@ public class DefinitionService {
 
     private final DBInstance dbInstance;
     private final Logger logger;
+    /** 全限定表名：连接池里的连接默认不在实例库上（内部服务都要自己 set search_path），
+    /** 所以这里用 {@code <库名>.sysaux.definitions} 写死，避免落到 memory 目录去。 */
+    private final String qualifiedTable;
 
     public DefinitionService(DBInstance dbInstance, Javalin managementApp, Logger logger) {
         this.dbInstance = dbInstance;
         this.logger = logger;
+        String database = dbInstance.serverConfiguration.getData();
+        this.qualifiedTable = database + ".sysaux.definitions";
         ensureTable();
         registerRoutes(managementApp);
     }
 
     private void ensureTable() {
-        // sysaux 是服务端自己的 schema：由服务端保证存在（插件也这么干）
+        // sysaux 是服务端自己的 schema：由服务端保证存在（插件也这么干）。
+        // 表名用 <库名>.sysaux.definitions 全限定：池里的连接默认不在实例库上，不限定会落到 memory。
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
              Statement statement = connection.createStatement()) {
-            statement.execute("create schema if not exists sysaux");
-            statement.execute("""
-                    create table if not exists sysaux.definitions (
-                      kind       varchar not null,
-                      id         varchar not null,
-                      name       varchar not null,
-                      payload    varchar not null,
-                      updated_at varchar not null,
-                      primary key (kind, id)
-                    )""");
+            statement.execute("create schema if not exists "
+                    + dbInstance.serverConfiguration.getData() + ".sysaux");
+            statement.execute("create table if not exists " + qualifiedTable + " ("
+                    + "kind varchar not null, "
+                    + "id varchar not null, "
+                    + "name varchar not null, "
+                    + "payload varchar not null, "
+                    + "updated_at varchar not null, "
+                    + "primary key (kind, id))");
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to prepare sysaux.definitions: " + e.getMessage(), e);
         }
@@ -76,7 +81,7 @@ public class DefinitionService {
             JSONArray items = new JSONArray();
             try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
                  PreparedStatement statement = connection.prepareStatement(
-                         "select payload from sysaux.definitions where kind = ? order by lower(name)")) {
+                         "select payload from " + qualifiedTable + " where kind = ? order by lower(name)")) {
                 statement.setString(1, kind);
                 try (ResultSet rs = statement.executeQuery()) {
                     while (rs.next()) {
@@ -165,7 +170,7 @@ public class DefinitionService {
             }
             try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
                  PreparedStatement statement = connection.prepareStatement(
-                         "delete from sysaux.definitions where kind = ? and id = ?")) {
+                         "delete from " + qualifiedTable + " where kind = ? and id = ?")) {
                 statement.setString(1, kind);
                 statement.setString(2, id);
                 if (statement.executeUpdate() == 0) {
@@ -201,7 +206,7 @@ public class DefinitionService {
             }
             if (create) {
                 try (PreparedStatement insert = connection.prepareStatement(
-                        "insert into sysaux.definitions (kind, id, name, payload, updated_at) values (?, ?, ?, ?, ?)")) {
+                        "insert into " + qualifiedTable + " (kind, id, name, payload, updated_at) values (?, ?, ?, ?, ?)")) {
                     insert.setString(1, kind);
                     insert.setString(2, id);
                     insert.setString(3, name);
@@ -211,7 +216,7 @@ public class DefinitionService {
                 }
             } else {
                 try (PreparedStatement update = connection.prepareStatement(
-                        "update sysaux.definitions set name = ?, payload = ?, updated_at = ? where kind = ? and id = ?")) {
+                        "update " + qualifiedTable + " set name = ?, payload = ?, updated_at = ? where kind = ? and id = ?")) {
                     update.setString(1, name);
                     update.setString(2, payload.toJSONString());
                     update.setString(3, updatedAt);
@@ -229,7 +234,7 @@ public class DefinitionService {
 
     private boolean nameTaken(Connection connection, String kind, String name, String id) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "select id from sysaux.definitions where kind = ? and lower(name) = lower(?)")) {
+                "select id from " + qualifiedTable + " where kind = ? and lower(name) = lower(?)")) {
             statement.setString(1, kind);
             statement.setString(2, name);
             try (ResultSet rs = statement.executeQuery()) {
@@ -246,7 +251,7 @@ public class DefinitionService {
     private JSONObject read(String kind, String id) {
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
              PreparedStatement statement = connection.prepareStatement(
-                     "select payload from sysaux.definitions where kind = ? and id = ?")) {
+                     "select payload from " + qualifiedTable + " where kind = ? and id = ?")) {
             statement.setString(1, kind);
             statement.setString(2, id);
             try (ResultSet rs = statement.executeQuery()) {
