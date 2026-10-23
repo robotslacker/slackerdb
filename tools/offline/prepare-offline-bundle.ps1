@@ -349,6 +349,7 @@ m2/         Maven 本地仓库（构建本工程所需，含插件与测试依�
 npm-cache/  npm 缓存（dbdesk 前端依赖，供 npm ci --offline 使用）
 node/       $nodePackageLine（离线机安装后加入 PATH）
 docs/       离线环境说明
+dist/       可上传/分发的 zip（m2、npm-cache；用 -Zip 生成）
 check-playwright.ps1 / .sh   UI 测试前置条件自检
 
 离线工具链安装包（根目录，若已放入）
