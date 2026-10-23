@@ -282,8 +282,8 @@ $docSource = Join-Path $repoRoot 'dbdesk-docs\offline-dev-environment.md'
 if (Test-Path $docSource) {
     Copy-Item $docSource (Join-Path $docsDir 'offline-dev-environment.md') -Force
 }
-# 自检脚本跟包走：离线机器上不用回仓库就能验证 UI 测试前置条件
-foreach ($checkScript in @('check-playwright.ps1', 'check-playwright.sh')) {
+# 自检脚本与浏览器准备脚本跟包走：离线机器上不用回仓库就能验证/补齐 UI 测试前置条件
+foreach ($checkScript in @('check-playwright.ps1', 'check-playwright.sh', 'fetch-playwright-browsers.ps1')) {
     $checkSource = Join-Path $PSScriptRoot $checkScript
     if (Test-Path $checkSource) {
         Copy-Item $checkSource (Join-Path $OutputDir $checkScript) -Force
@@ -314,8 +314,12 @@ $m2DirSize = Get-DirectorySizeMb $m2Dir
 $npmDirSize = Get-DirectorySizeMb $npmCache
 $m2ZipSize = if (Test-Path $m2Zip) { [math]::Round((Get-Item $m2Zip).Length / 1MB, 1) } else { 0 }
 $npmZipSize = if (Test-Path $npmZip) { [math]::Round((Get-Item $npmZip).Length / 1MB, 1) } else { 0 }
-$hasM2Dir = Test-Path $m2Dir
-$hasNpmDir = Test-Path $npmCache
+# 目录存在但为空（例如 Maven 在 --offline 失败时建出的空 m2/）不能算"已解包"，
+# 否则 MANIFEST 会写"已解包（0 MB）"，误导离线使用。
+$m2FileCount = if (Test-Path $m2Dir) { (Get-ChildItem $m2Dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } else { 0 }
+$npmFileCount = if (Test-Path $npmCache) { (Get-ChildItem $npmCache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } else { 0 }
+$hasM2Dir = $m2FileCount -gt 0
+$hasNpmDir = $npmFileCount -gt 0
 $m2ZipOnly = (-not $hasM2Dir) -and ($m2ZipSize -gt 0)
 
 # 同目录下可能已经放了 JDK/Maven/Node/Git 安装包（手工准备的离线工具链），一并列出。
@@ -356,6 +360,15 @@ $browserLine = if ($browserPath) {
 } else { "未找到（用 -Ddbdesk.ui.edge=... 指定 Chrome/Edge）" }
 if (-not $driverJar -and -not $m2ZipOnly) {
     Write-Host '  [警告] m2 里没有 playwright driver-bundle，离线机上 UI 测试会失败。' -ForegroundColor Yellow
+}
+
+# 浏览器二进制（browsers/，由 fetch-playwright-browsers.ps1 准备；Windows 也可用系统 Edge）
+$browserZips = Get-ChildItem (Join-Path $OutputDir 'browsers') -File -Filter '*.zip' -ErrorAction SilentlyContinue |
+    Sort-Object Name
+$browserZipsLine = if ($browserZips) {
+    ($browserZips | ForEach-Object { '  - {0}（{1} MB）' -f $_.Name, [math]::Round($_.Length / 1MB, 1) }) -join "`r`n"
+} else {
+    '  （无；Windows 用系统 Edge；Linux 可用 fetch-playwright-browsers.ps1 准备）'
 }
 
 $m2ContentLine = if ($hasM2Dir) { "m2/         已解包（$m2DirSize MB）" }
@@ -401,9 +414,11 @@ Node  : $nodeVersion
 $m2ContentLine
 $npmContentLine
 node/       $nodePackageLine（离线机安装后加入 PATH）
+$(if ($browserZips) { 'browsers/   Chrome for Testing（win64/linux64/linux-arm64；未解包）' } else { 'browsers/   （未准备；Windows 用系统 Edge）' })
 docs/       离线环境说明
 dist/       可上传/分发的 zip（m2、npm-cache）
 check-playwright.ps1 / .sh   UI 测试前置条件自检
+fetch-playwright-browsers.ps1   重新准备浏览器（需联网）
 
 离线工具链安装包（根目录，若已放入）
 ------------------------------------
@@ -419,11 +434,17 @@ driver-bundle : $driverLine
                 否则 Playwright 会去 cdn.playwright.dev 下载约 180 MB 的浏览器。
                 自检：powershell -File check-playwright.ps1（或 ./check-playwright.sh）
 
+浏览器二进制（browsers/，Windows 可用系统 Edge，Linux 建议用这里的）
+-------------------------------------------------------------------
+$browserZipsLine
+解包命令与 -Ddbdesk.ui.edge 用法见 browsers/README.txt。
+
 大小
 ----
 m2        : $(if ($hasM2Dir) { "$m2DirSize MB（目录）" } else { "未解包；zip $m2ZipSize MB" })
 npm-cache : $(if ($hasNpmDir) { "$npmDirSize MB（目录）" } else { "未解包；zip $npmZipSize MB" })
 node      : $((Get-DirectorySizeMb $nodeDir)) MB
+browsers  : $((Get-DirectorySizeMb (Join-Path $OutputDir 'browsers'))) MB
 
 在离线机器上使用
 ----------------

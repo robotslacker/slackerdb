@@ -51,7 +51,9 @@ Write-Host '== Playwright 离线自检 ==' -ForegroundColor Cyan
 Write-Host ("Maven 仓库: {0}" -f $M2)
 
 # 交付形态可能只保留 zip（例如 D:\1024 删掉了原始 m2/ 目录）：先提示解包，而不是只报"缺 jar"。
-if (-not (Test-Path $M2)) {
+# 空目录同样视为未解包（Maven 在 offline 失败时会留下空 m2/）。
+$m2FileCount = if (Test-Path $M2) { (Get-ChildItem $M2 -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } else { 0 }
+if ($m2FileCount -eq 0) {
     $m2Zip = Get-ChildItem (Join-Path $bundleRoot 'dist') -File -Filter '*-m2.zip' -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if ($m2Zip) {
@@ -105,15 +107,29 @@ if (-not [string]::IsNullOrWhiteSpace($Edge)) {
         if ($command) { $browser = $command.Source }
     }
 }
+if (-not $browser) {
+    # 离线包自带的 Chrome for Testing（browsers/ 解包后）
+    $vendored = Get-ChildItem (Join-Path $bundleRoot 'browsers') -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq 'chrome.exe' -or $_.Name -eq 'chrome' } |
+        Select-Object -First 1
+    if ($vendored) { $browser = $vendored.FullName }
+}
+$browserZips = Get-ChildItem (Join-Path $bundleRoot 'browsers') -File -Filter '*.zip' -ErrorAction SilentlyContinue
 if ($browser) {
     $version = (Get-Item $browser).VersionInfo.ProductVersion
     Write-Host ("  [OK]   浏览器         {0}（{1}）" -f $browser, $version)
     if (-not $browser.StartsWith('C:\Program Files (x86)\')) {
-        Write-Host '        提示：测试默认找 x86 路径；不在该位置时用 -Ddbdesk.ui.edge=... 显式指定。' -ForegroundColor Yellow
+        Write-Host '        提示：这不是测试默认寻找的 Edge 路径，运行时用 -Ddbdesk.ui.edge=... 显式指定。' -ForegroundColor Yellow
     }
+} elseif ($browserZips) {
+    Write-Host ("  [未解包] browsers/: {0}" -f (($browserZips | ForEach-Object { $_.Name }) -join ', ')) -ForegroundColor Yellow
+    Write-Host '        先按 browsers/README.txt 解包，再用 -Ddbdesk.ui.edge=<解包后的 chrome> 运行。' -ForegroundColor Yellow
+    $problems.Add('browsers/ 里的浏览器尚未解包')
+    $ok = $false
 } else {
     Write-Host '  [缺失] 浏览器（Edge / Chromium）' -ForegroundColor Red
     Write-Host '        装 Edge，或用 -Ddbdesk.ui.edge=<chrome/msedge 路径> 指定一个 Chromium 内核浏览器。' -ForegroundColor Yellow
+    Write-Host '        （离线包可用 fetch-playwright-browsers 脚本准备 Chrome for Testing，见文档 §3.7）' -ForegroundColor Yellow
     $problems.Add('找不到 Chromium 内核浏览器')
     $ok = $false
 }

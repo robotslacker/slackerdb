@@ -255,9 +255,47 @@ mvn -Pdbdesk -pl dbdesk test `
 ```
 
 **Linux 没有 Edge 时**：装 Chrome/Chromium，然后用 `-Ddbdesk.ui.edge=/usr/bin/chromium`
-告诉测试（Playwright 可以驱动任意 Chromium 内核浏览器）。如果连浏览器都不允许预装，
-再考虑把 Playwright 的 Chromium 预下载到 `PLAYWRIGHT_BROWSERS_PATH` 并指向该路径——
-这属于"自带浏览器"的方案，镜像会多约 180 MB，当前仓库的测试默认不走这条路。
+告诉测试（Playwright 可以驱动任意 Chromium 内核浏览器）。
+
+**浏览器二进制（browsers/，自带 Chrome for Testing）**：
+
+Playwright Java 的 `driver-bundle` 只带 **Node 驱动**，**不带浏览器**；测试代码又设置了
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，所以默认**不会**下载任何浏览器
+（Windows 上 `%LOCALAPPDATA%\ms-playwright` 是空的）。没有 Edge 的机器需要自备：
+
+| 平台 | 离线包内文件 | 大小 | 解包后可执行文件 |
+|---|---|---|---|
+| Windows x64 | `browsers/chrome-win64.zip` | 179 MB | `chrome-win64\chrome.exe` |
+| Linux x64 | `browsers/chrome-linux64.zip` | 170 MB | `chrome-linux64/chrome` |
+| Linux arm64 | `browsers/chromium-linux-arm64.zip` | 183 MB | `chrome-linux/chrome` |
+
+准备（在线机执行，脚本在 `tools/offline/`，离线包里也有副本）：
+
+```powershell
+# 官方 CDN（本机实测 ~250 KB/s）
+powershell -File tools\offline\fetch-playwright-browsers.ps1
+
+# 国内建议用 npmmirror 镜像（实测 ~1.7 MB/s，快 5 倍）
+powershell -File tools\offline\fetch-playwright-browsers.ps1 -Mirror npmmirror
+```
+
+- 版本从 `driver-bundle` 里的 `browsers.json` 读取，与 Playwright 1.59 匹配
+  （Chrome for Testing **147.0.7727.15** / chromium revision **1217**），不会出现协议不匹配；
+- x64 用 Chrome for Testing，linux-arm64 用 Playwright 的 chromium 构建（官方未提供 arm64 CFT）；
+- 只保留 zip（与 m2/npm-cache 一致），解包命令与 `-Ddbdesk.ui.edge` 用法写在 `browsers/README.txt`。
+
+Linux 运行库（Chrome 需要）：
+
+```bash
+sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+  libgbm1 libasound2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+  libxrandr2 libpango-1.0-0 libcairo2
+```
+
+> Windows 上仍推荐直接用系统 Edge（本仓库测试的默认路径）；自带 Chrome for Testing 主要用于
+> 固定版本和 Linux。若在受限/沙箱环境里 Chrome 报
+> `Failed to create a ProcessSingleton ... Lock file can not be created`，改用系统 Edge 或
+> 在普通用户会话下运行测试。
 
 ---
 
@@ -581,6 +619,8 @@ java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
 - [ ] `pack-npm-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-npm-cache.zip`
 - [ ] 把两个 zip 解包后，用 `-Dmaven.repo.local` + `NPM_CONFIG_CACHE`/`NPM_CONFIG_OFFLINE` 能离线构建
 - [ ] 离线 `mvn -o test` 能跑（`surefire-junit-platform` 已在 `m2/`；用 `dependency:get` 补过）
+- [ ] `browsers/` 有 `chrome-win64.zip`、`chrome-linux64.zip`、`chromium-linux-arm64.zip`（或确认用系统 Edge）
+- [ ] Linux 机器解包对应浏览器的 zip，`-Ddbdesk.ui.edge` 指向解包后的 `chrome` 能跑 UI 用例
 - [ ] `check-playwright.ps1` / `check-playwright.sh` 通过（`m2/` 里有 playwright + driver-bundle，能找到 Edge/Chrome）
 - [ ] `mvn -o -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"` 能跑（完全离线；先起服务端 + 控制台）
 - [ ] （走 Nexus 时）用临时本地仓库从 `maven-public` 拉取 `slackerdb-dbserver:0.2.2` 成功

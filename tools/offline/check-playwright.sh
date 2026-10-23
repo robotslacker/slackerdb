@@ -30,7 +30,9 @@ echo "== Playwright 离线自检 =="
 echo "Maven 仓库: $M2"
 
 # 交付形态可能只保留 zip：先提示解包，而不是只报"缺 jar"。
-if [ ! -d "$M2" ]; then
+# 空目录同样视为未解包（Maven 在 offline 失败时会留下空 m2/）。
+M2_FILES="$(find "$M2" -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+if [ "$M2_FILES" -eq 0 ]; then
     M2_ZIP="$(find "$BUNDLE_ROOT/dist" -maxdepth 1 -name '*-m2.zip' 2>/dev/null | head -n 1 || true)"
     if [ -n "$M2_ZIP" ]; then
         echo "  [未解包] Maven 仓库 zip: $M2_ZIP"
@@ -82,12 +84,32 @@ if [ -z "$BROWSER" ]; then
     done
 fi
 
+if [ -z "$BROWSER" ]; then
+    # 离线包自带的 Chrome for Testing（browsers/ 解包后）
+    VENDORED="$(find "$BUNDLE_ROOT/browsers" -type f \( -name chrome -o -name chrome.exe \) 2>/dev/null | head -n 1 || true)"
+    if [ -n "$VENDORED" ]; then
+        BROWSER="$VENDORED"
+    fi
+fi
+
 if [ -n "$BROWSER" ] && [ -e "$BROWSER" ]; then
     echo "  [OK]   浏览器         $BROWSER"
+    case "$BROWSER" in
+        "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"|"/c/Program Files/Microsoft/Edge/Application/msedge.exe"|*google-chrome*|*chromium*) ;;
+        *) echo "        提示：运行时用 -Ddbdesk.ui.edge=$BROWSER 显式指定。" ;;
+    esac
 else
-    echo "  [缺失] 浏览器（Edge / Chrome / Chromium）"
-    echo "        装一个 Chromium 内核浏览器，并用 -Ddbdesk.ui.edge=<路径> 指定。"
-    problems+=("找不到 Chromium 内核浏览器")
+    BROWSER_ZIPS="$(find "$BUNDLE_ROOT/browsers" -maxdepth 1 -name '*.zip' 2>/dev/null | head -n 5 || true)"
+    if [ -n "$BROWSER_ZIPS" ]; then
+        echo "  [未解包] browsers/:"
+        for z in $BROWSER_ZIPS; do echo "          $(basename "$z")"; done
+        echo "        先按 browsers/README.txt 解包，再用 -Ddbdesk.ui.edge=<解包后的 chrome> 运行。"
+        problems+=("browsers/ 里的浏览器尚未解包")
+    else
+        echo "  [缺失] 浏览器（Edge / Chrome / Chromium）"
+        echo "        装一个 Chromium 内核浏览器，并用 -Ddbdesk.ui.edge=<路径> 指定。"
+        problems+=("找不到 Chromium 内核浏览器")
+    fi
     ok=0
 fi
 
