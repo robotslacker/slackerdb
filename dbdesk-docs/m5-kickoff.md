@@ -113,7 +113,7 @@ public interface DefinitionBackend {
 ### M5-3 迁移与门户分发（≈0.5 天）
 
 - [x] 本地文件 → 服务端导入（`DefinitionMigration`，幂等；冲突跳过并报告）
-- 验收：导入后重启控制台（清空本地文件）→ 门户链接仍可访问、看板照常渲染。
+- 验收（已实测）：迁移 4 条 → **删掉本地文件** → 门户链接仍可访问、看板照常渲染。详见 [m5-verification-report.md](m5-verification-report.md)。
 
 ---
 

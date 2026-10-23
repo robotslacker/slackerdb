@@ -117,7 +117,7 @@
 | M5-1 | `/definitions/{kind}` 五端点：CRUD 往返、未知 kind 400、非法 id 400、缺名 400、重名 409、过期 `If-Match` 409、超大 payload 413 | `DefinitionsContractApiTest`（3，dbserver） | ✅ |
 | M5-2 | `/capabilities.features.definitions=true` 且契约夹具仍通过（只增不减） | `CapabilitiesApiTest`（5）+ `DefinitionsContractApiTest#capabilitiesAdvertiseDefinitions` | ✅ |
 | M5-3 | 控制台 `DefinitionBackend`（file/server/auto，能力探测失败退回文件）+ 四类 Store 委托 | `ServerDefinitionBackendTest`（6，真服务端：CRUD/冲突/重名/四 Store/迁移） | ✅ |
-| M5-4 | 本地定义导入服务端（幂等，冲突跳过并报告） | `DefinitionMigration` + `ServerDefinitionBackendTest#migratesLocalFilesToServer` | ✅ |
+| M5-4 | 本地定义导入服务端（幂等，冲突跳过并报告）+ `/definitions` 页面一键迁移 | `DefinitionMigration` + `ServerDefinitionBackendTest#migratesLocalFilesToServer` + 端到端实测（迁移 4 条→删本地文件→门户仍可开） | ✅ |
 
 > 契约见 [m5-kickoff.md](m5-kickoff.md)。
 
