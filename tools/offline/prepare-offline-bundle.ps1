@@ -46,7 +46,7 @@
 [CmdletBinding()]
 param(
     [string]$OutputDir,
-    [string]$NodeVersion = '24.19.0',
+    [string]$NodeVersion = '24.22.1',
     [string]$NodeUrl,
     [switch]$SkipBuild,
     [switch]$SkipNpm,
@@ -240,18 +240,66 @@ if (-not $SkipNode) {
     }
 }
 
-# ------------------------------------------------------------------ 5. 文档
+# ------------------------------------------------------------------ 5. 文档与自检脚本
 $docSource = Join-Path $repoRoot 'dbdesk-docs\offline-dev-environment.md'
 if (Test-Path $docSource) {
     Copy-Item $docSource (Join-Path $docsDir 'offline-dev-environment.md') -Force
 }
+# 自检脚本跟包走：离线机器上不用回仓库就能验证 UI 测试前置条件
+foreach ($checkScript in @('check-playwright.ps1', 'check-playwright.sh')) {
+    $checkSource = Join-Path $PSScriptRoot $checkScript
+    if (Test-Path $checkSource) {
+        Copy-Item $checkSource (Join-Path $OutputDir $checkScript) -Force
+    }
+}
 
 # ------------------------------------------------------------------ 6. 清单
 Write-Step '生成 MANIFEST.txt'
-$javaVersion = (Get-NativeOutput $java @('-version')).Split("`n")[0].Trim()
+$javaRaw = Get-NativeOutput $java @('-version')
+$javaVersion = if ($javaRaw -match 'version "([^"]+)"') { $matches[1] } else { $javaRaw.Split("`n")[0].Trim() }
 $mvnVersion  = (Get-NativeOutput $mvn @('-v')).Split("`n")[0].Trim()
 $nodeVersion = if ($node) { Get-NativeOutput $node @('-v') } else { '(未安装)' }
 $createdAt   = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+# 离线机实际安装的 Node 由 node/ 里的安装包决定（可能与生成机器的 Node 不同）。
+$nodePackage = Get-ChildItem $nodeDir -File -Filter 'node-v*-win-x64.zip' -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending | Select-Object -First 1
+$nodePackageLine = if ($nodePackage) { $nodePackage.Name } else { '（未放入）' }
+
+# 同目录下可能已经放了 JDK/Maven/Node/Git 安装包（手工准备的离线工具链），一并列出。
+$toolchainPackages = Get-ChildItem $OutputDir -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^(jdk|apache-maven|node-v|PortableGit)' } |
+    Sort-Object Name
+$toolchainLine = if ($toolchainPackages) {
+    ($toolchainPackages | ForEach-Object { '  - ' + $_.Name }) -join "`r`n"
+} else { '  （无）' }
+
+# UI 测试（Playwright）：driver-bundle 里带各平台 Node，所以离线机不需要 Node；
+# 需要的是 m2 里的构件 + 一个 Chromium 内核浏览器（默认系统 Edge）。
+$playwrightJar = Get-ChildItem (Join-Path $m2Dir 'com\microsoft\playwright\playwright') `
+        -Recurse -File -Filter 'playwright-*.jar' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch '(sources|javadoc)' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$driverJar = Get-ChildItem (Join-Path $m2Dir 'com\microsoft\playwright\driver-bundle') `
+        -Recurse -File -Filter 'driver-bundle-*.jar' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch '(sources|javadoc)' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$browserPath = $null
+foreach ($candidate in @(
+        'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+        'C:\Program Files\Microsoft\Edge\Application\msedge.exe')) {
+    if (Test-Path $candidate) { $browserPath = $candidate; break }
+}
+$playwrightLine = if ($playwrightJar) { $playwrightJar.Name } else { '未找到（UI 测试不可用）' }
+$driverLine = if ($driverJar) {
+    '{0}（{1} MB，内含各平台 Node）' -f $driverJar.Name, [math]::Round($driverJar.Length / 1MB, 1)
+} else { '未找到（UI 测试不可用）' }
+$browserLine = if ($browserPath) {
+    '{0}（{1}）' -f $browserPath, (Get-Item $browserPath).VersionInfo.ProductVersion
+} else { "未找到（用 -Ddbdesk.ui.edge=... 指定 Chrome/Edge）" }
+if (-not $driverJar) {
+    Write-Host '  [警告] m2 里没有 playwright driver-bundle，离线机上 UI 测试会失败。' -ForegroundColor Yellow
+}
 
 $manifest = @"
 SlackerDB 离线依赖包
@@ -261,8 +309,8 @@ SlackerDB 离线依赖包
 生成时间 : $createdAt
 生成机器 : $env:COMPUTERNAME
 
-工具链
-------
+工具链（生成机器）
+------------------
 Java  : $javaVersion
 Maven : $mvnVersion
 Node  : $nodeVersion
@@ -271,8 +319,23 @@ Node  : $nodeVersion
 ----
 m2/         Maven 本地仓库（构建本工程所需，含插件与测试依赖）
 npm-cache/  npm 缓存（dbdesk 前端依赖，供 npm ci --offline 使用）
-node/       Node 安装包（Windows x64）
+node/       $nodePackageLine（离线机安装后加入 PATH）
 docs/       离线环境说明
+check-playwright.ps1 / .sh   UI 测试前置条件自检
+
+离线工具链安装包（根目录，若已放入）
+------------------------------------
+$toolchainLine
+
+UI 测试（Playwright）
+--------------------
+playwright    : $playwrightLine
+driver-bundle : $driverLine
+浏览器        : $browserLine
+说明          : driver-bundle 内含各平台 Node，**不需要系统 Node**；运行 UI 用例前
+                建议设置 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1（测试代码里也会设），
+                否则 Playwright 会去 cdn.playwright.dev 下载约 180 MB 的浏览器。
+                自检：powershell -File check-playwright.ps1（或 ./check-playwright.sh）
 
 大小
 ----
@@ -289,7 +352,11 @@ node/      $((Get-DirectorySizeMb $nodeDir)) MB
      `$env:NPM_CONFIG_CACHE = "<本目录>\npm-cache"
      `$env:NPM_CONFIG_OFFLINE = "true"
      mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package
-4) 有 Nexus 时，把 registry / mirror 指向 Nexus（见 docs/offline-dev-environment.md），
+4) UI 测试（可选）：
+     java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
+     mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"
+   浏览器不是默认路径时追加 "-Ddbdesk.ui.edge=<Chrome/Edge 路径>"。
+5) 有 Nexus 时，把 registry / mirror 指向 Nexus（见 docs/offline-dev-environment.md），
    不需要 npm-cache。
 "@
 Set-Content -Path (Join-Path $OutputDir 'MANIFEST.txt') -Value $manifest -Encoding UTF8

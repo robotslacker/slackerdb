@@ -1,56 +1,29 @@
-# 离线开发环境准备（SlackerDB + DbDesk）
-
-> 适用：合并 `dbdesk_cow` 之后的 `master`（版本 `0.2.2`）。
-> 平台：Windows 为主，命令默认 PowerShell；Linux 的差异在各节单独标注。
-> 本文只讲**环境与依赖**：怎么在一台不能上公网的机器上编译、测试、打包，以及怎么把依赖/产物
-> 传到 Nexus。功能验收流程见 `dbdesk-docs/dbdesk-handoff.md`、`dbdesk-docs/dbdesk-verification-report.md`。
+# 离线开发环境准备（SlackerDB）
 
 ---
 
-## 0. 先看结论
+部署方式：
 
-| 你要做的事 | 需要 Node/npm？ | 需要什么 |
-|---|---|---|
-| 只编译/测试服务端（默认 reactor，10 个模块） | **不需要** | Maven 仓库（Nexus 或拷贝的本地仓库） |
-| 构建 DbDesk 控制台（`-Pdbdesk`） | **需要** Node 24.x + npm 11.x | Maven 仓库 + npm 源（Nexus 或离线缓存） |
-| 生成离线依赖包（`-Poffline-bundle`） | 构建控制台时需要 | 一次在线构建 + npm 源 |
-| 运行 DbDesk 的产物 jar | **不需要** | 无 |
-
-关键事实：
-
-1. `dbdesk` 不在默认 `<modules>` 里，必须用 `-Pdbdesk` 显式加入 reactor；因此**普通 `mvn package` 不会碰 Node**。
-2. `dbdesk` 里有自定义前端代码（CodeMirror / ECharts），Vaadin 25 会真的跑 Vite + npm；
-   早期"无自定义前端"时的预编译 bundle 路径已经不再适用。
-3. **运行期永远不需要 Node**：前端产物在构建时打进 jar（`META-INF/VAADIN/`）。
-4. 仓库内置 `-Poffline-bundle` 任务，一条命令即可生成离线依赖包（见 §3.4）；它**不在默认构建里**，
-   不加 profile 时对普通构建零影响。
-
-三种离线拓扑，按现场条件选一种：
-
-| 方案 | 适用 | 做法 | 维护成本 |
-|---|---|---|---|
-| **A. 单机全离线** | 只有一两台机器，没有 Nexus | 在线机做一次全量构建，拷 `~/.m2/repository` + npm cache + Node 安装包 | 低，但每台机器要拷几 GB |
-| **B. Nexus 代理（推荐）** | 团队/CI，Nexus 能出网 | Nexus 代理 maven central 与 npm registry；构建机只指向 Nexus | 最低，长期推荐 |
-| **C. Nexus 无外网** | 完全隔离 | 在线机准备依赖 → 手工上传 Nexus（Maven deploy / npm publish / raw） | 高，npm 传递依赖要格外小心（见 §4.2） |
+| 方案               | 适用               | 做法                                                       |
+|------------------|------------------|----------------------------------------------------------|
+| **A. 单机全离线**     | 只有一两台机器，没有 Nexus | 在线机做一次全量构建，拷 `maven repository` + `npm cache` + Node 安装包 | 
+| **B. Nexus 无外网** | 完全隔离             | 在线机准备依赖 → 手工上传 Nexus（Maven deploy / npm publish / raw）   |
 
 ---
 
 ## 1. 版本矩阵
 
-| 组件 | 锁定版本 | 检查命令 |
-|---|---|---|
-| JDK | **21**（实测 21.0.10；`maven.compiler.release=21` 有 enforcer 硬校验） | `java -version` |
-| Maven | **3.9+**（实测 3.9.9 / 3.9.16） | `mvn -v` |
-| Git | 2.4x | `git --version` |
-| Node | **24.x**（实测 v24.19.0 / v24.22.1；Vaadin 25 官方兼容表写 26+，24.x 实测可完成生产构建） | `node -v` |
-| npm | **11.x**（随 Node 24 自带，实测 11.17 / 11.19） | `cmd /c npm -v`（PowerShell 若禁脚本，用 `cmd /c`） |
-| 浏览器（可选） | 系统 Edge（Playwright 直接驱动，不下载 Chromium） | 仅跑 UI 用例时需要 |
+| 组件    | 锁定版本                                  | 检查命令            |
+|-------|---------------------------------------|-----------------|
+| JDK   | **21**                                | `java -version` |
+| Maven | **3.9+**                              | `mvn -v`        |
+| Git   | 2.4x                                  | `git --version` |
+| Node  | **24.x**                              | `node -v`       |
+| npm   | **11.x**                              | `npm -v`        |
+| 浏览器   | 系统 Edge（Playwright 直接驱动，不下载 Chromium） | 仅跑 UI 用例时需要     |
 
 > **Node 必须在 PATH 里**。否则 Vaadin 会尝试去 `nodejs.org` 下载自己的 Node（日志出现
 > `Downloading https://nodejs.org/dist/...`），离线环境会直接卡死。
-
-检查 Node 是否真的被 Vaadin 用上：构建日志里应出现
-`Using globally installed Node.js version 24.x`。
 
 ---
 
@@ -58,16 +31,16 @@
 
 建议一次建好下面这些仓库（名字可换，后文命令按这套写）：
 
-| 仓库 | 类型 | 用途 |
-|---|---|---|
-| `maven-central` | proxy | 代理 `https://repo1.maven.org/maven2/`（有外网时） |
-| `maven-releases` | hosted (release) | 本仓库的发布版构件 |
-| `maven-snapshots` | hosted (snapshot) | 快照（本项目当前版本号是 `0.2.2`，属发布版） |
-| `maven-public` | group | `maven-releases + maven-snapshots + maven-central`，构建机只认这一个 |
-| `npm-proxy` | proxy | 代理 `https://registry.npmjs.org/`（有外网时） |
-| `npm-hosted` | hosted | 内网自己发布/镜像的 npm 包（方案 C 用） |
-| `npm-group` | group | `npm-hosted + npm-proxy`，构建机只认这一个 |
-| `raw-thirdparty` | raw | Node 安装包、离线包、`dist` zip 等大文件 |
+| 仓库                | 类型                | 用途                                                          |
+|-------------------|-------------------|-------------------------------------------------------------|
+| `maven-central`   | proxy             | 代理 `https://repo1.maven.org/maven2/`（有外网时）                  |
+| `maven-releases`  | hosted (release)  | 本仓库的发布版构件                                                   |
+| `maven-snapshots` | hosted (snapshot) | 快照（本项目当前版本号是 `0.2.2`，属发布版）                                  |
+| `maven-public`    | group             | `maven-releases + maven-snapshots + maven-central`，构建机只认这一个 |
+| `npm-proxy`       | proxy             | 代理 `https://registry.npmjs.org/`（有外网时）                      |
+| `npm-hosted`      | hosted            | 内网自己发布/镜像的 npm 包（Nexus 无外网时用）                                    |
+| `npm-group`       | group             | `npm-hosted + npm-proxy`，构建机只认这一个                           |
+| `raw-thirdparty`  | raw               | Node 安装包、离线包、`dist` zip 等大文件                                |
 
 权限：给 CI/构建账号 `nx-repository-view-*-*-read`；发布账号额外给 `*-add`/`*-edit`。
 
@@ -76,7 +49,7 @@
 ## 3. 在线机器：把依赖"抓全"
 
 > 目的：得到一份完整可用的 Maven 本地仓库、一份 npm 缓存、一个 Node 安装包。
-> 如果你走方案 B（Nexus 代理），这一步可以跳过——Nexus 自己会缓存。
+> 如果 Nexus 能出网（走代理），这一步可以跳过——Nexus 自己会缓存。
 
 ### 3.1 Maven：做一次**真实的全量构建**
 
@@ -121,8 +94,8 @@ npm ci --cache D:\offline\npm-cache
 
 从 <https://nodejs.org/dist/> 下载与团队约定一致的版本，例如：
 
-- `node-v24.19.0-win-x64.msi`（简单）
-- 或 `node-v24.19.0-win-x64.zip`（免安装，解压后把目录加进 PATH，适合无管理员权限）
+- `node-v24.22.1-win-x64.msi`（简单）
+- 或 `node-v24.22.1-win-x64.zip`（免安装，解压后把目录加进 PATH，适合无管理员权限）
 
 Linux 用 `node-v24.x-linux-x64.tar.xz`。
 
@@ -227,6 +200,58 @@ mvn -o -Dmaven.repo.local=D:\offline\m2 -Pdbdesk -pl dbdesk -am -DskipTests pack
 > 解包目录必须保留 `m2/`、`npm-cache/` 的**内容结构**（zip 里没有外层目录），
 > 不要把 zip 解成 `m2/m2/...`。
 
+### 3.7 UI 测试（Playwright）的离线准备
+
+UI 用例（`dbdesk/src/test/java/.../ui/`）用 **Playwright Java** 驱动浏览器。它需要的三样东西
+都必须在离线包里，否则用例会在 `Playwright.create()` 或 `launch()` 处失败：
+
+| 需要什么 | 在哪 | 离线包是否已包含 |
+|---|---|---|
+| `com.microsoft.playwright:playwright` + `driver-bundle` | Maven 仓库（`m2/`） | ✅；`driver-bundle` 约 **205 MB**，内含 **各平台 Node**，**不需要系统 Node** |
+| 一个 Chromium 内核浏览器 | 系统（默认 Edge） | 操作系统自带 Edge 即可；不在默认路径时用 `-Ddbdesk.ui.edge=...` 指定 |
+| `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` | 环境变量/测试代码 | 测试代码 `UiTestSupport` 里已设；CI 里建议同时设环境变量 |
+
+关键事实：
+
+- **不需要联网**：`driver-bundle` 自带 Node 与 Playwright 驱动，浏览器默认用系统 Edge；
+  不设 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` 时 `Playwright.create()` 会去
+  `cdn.playwright.dev` 下载约 **180 MB** 的 Chromium（内网会卡住）。
+- **不需要系统 Node**：与"构建 dbdesk 需要 Node"是两回事；跑测试只用 jar 里的 Node。
+- 测试默认**跳过**（`@EnabledIfSystemProperty(named = "dbdesk.ui.url")`），必须显式给 URL 才跑。
+- 浏览器版本会漂移：仓库文档记录时是 Edge 138，本机现在是 Edge 155；断言对版本敏感时，
+  用 `-Ddbdesk.ui.edge` 固定到一个受控的 Chrome/Edge 目录，别依赖自动升级的系统浏览器。
+
+**自检**（离线包根目录里有同名脚本，源码仓库在 `tools/offline/`）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\check-playwright.ps1
+# 或 Linux/macOS
+./check-playwright.sh
+```
+
+它会检查：`m2/` 里有没有 `playwright-*.jar`、`driver-bundle-*.jar`，能不能找到浏览器，
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` 是否设置；缺项时退出码为 1。
+
+**运行 UI 用例**：
+
+```powershell
+# 1) 起服务端 + 控制台（Launcher 会复用/拉起 dbserver）
+java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
+
+# 2) 另开一个终端，给 URL 才会真正执行（不加则全部跳过）
+mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"
+
+# 浏览器不在默认路径（例如 Linux 的 Chrome/Chromium，或固定版本的 Edge）
+mvn -Pdbdesk -pl dbdesk test `
+  "-Ddbdesk.ui.url=http://127.0.0.1:8090/" `
+  "-Ddbdesk.ui.edge=D:\tools\msedge-155\msedge.exe"
+```
+
+**Linux 没有 Edge 时**：装 Chrome/Chromium，然后用 `-Ddbdesk.ui.edge=/usr/bin/chromium`
+告诉测试（Playwright 可以驱动任意 Chromium 内核浏览器）。如果连浏览器都不允许预装，
+再考虑把 Playwright 的 Chromium 预下载到 `PLAYWRIGHT_BROWSERS_PATH` 并指向该路径——
+这属于"自带浏览器"的方案，镜像会多约 180 MB，当前仓库的测试默认不走这条路。
+
 ---
 
 ## 4. 上传到 Nexus
@@ -296,7 +321,7 @@ mvn -Dmaven.repo.local=D:\tmp\m2-verify dependency:get `
 **推荐**：让 Nexus 建 `npm-proxy`（Nexus 能出网即可），构建机指向 `npm-group`，
 第三方包由 Nexus 按需缓存——不需要逐个上传。
 
-只有在 **Nexus 完全不能出网**（方案 C）时才需要手工灌 `npm-hosted`。做法与注意点：
+只有在 **Nexus 完全不能出网**时才需要手工灌 `npm-hosted`。做法与注意点：
 
 1. 认证写进 `%USERPROFILE%\.npmrc`（不要提交到仓库）：
 
@@ -337,8 +362,8 @@ mvn -Dmaven.repo.local=D:\tmp\m2-verify dependency:get `
 
 ```powershell
 curl.exe -u deployer:****** `
-  --upload-file .\node-v24.19.0-win-x64.zip `
-  https://nexus.example.com/repository/raw-thirdparty/node/node-v24.19.0-win-x64.zip
+  --upload-file .\node-v24.22.1-win-x64.zip `
+  https://nexus.example.com/repository/raw-thirdparty/node/node-v24.22.1-win-x64.zip
 ```
 
 下载侧就是同一路径。`build/target/slackerdb-dist_<version>.zip`、`slackerdb-src_<version>.zip`
@@ -368,7 +393,7 @@ curl -u deployer:****** --upload-file ./offline/dist/slackerdb-0.2.2-m2.zip \
 
 > 如果目标是"让团队直接从 Nexus 的 maven/npm 仓库拿依赖"（而不是下载 zip），那不应该上传 zip，
 > 而应该：Maven 让 Nexus `maven-central` **proxy** 缓存、npm 让 Nexus `npm-proxy` 缓存
-> （方案 B）；或者用 §4.1 / §4.2 的方式逐个发布构件。zip 只用于"完全隔离的离线机器"。
+> （Nexus 代理）；或者用 §4.1 / §4.2 的方式逐个发布构件。zip 只用于"完全隔离的离线机器"。
 
 ---
 
@@ -391,7 +416,7 @@ curl -u deployer:****** --upload-file ./offline/dist/slackerdb-0.2.2-m2.zip \
 > Git Bash / WSL 里构建时注意 PATH 顺序：Windows 的 `node` 和 WSL 的 `node` 是两个东西，
 > 统一用 PowerShell 构建最省事。
 
-### 5.2 Maven：指向 Nexus（方案 B/C）
+### 5.2 Maven：指向 Nexus
 
 `%USERPROFILE%\.m2\settings.xml`：
 
@@ -425,7 +450,7 @@ curl -u deployer:****** --upload-file ./offline/dist/slackerdb-0.2.2-m2.zip \
 方案 A（没有 Nexus）：跳过 mirror，把在线机的整个 `~/.m2/repository` 拷到离线机同一路径，
 构建时加 `-o`。
 
-### 5.3 npm：指向 Nexus（方案 B/C）
+### 5.3 npm：指向 Nexus
 
 **不要**把内网地址写进仓库里的 `.npmrc`（会泄露且对开源用户无意义）。用用户级配置：
 
@@ -458,7 +483,7 @@ $env:MAVEN_OPTS = "-Duser.language=en"
 
 ### 6.1 服务端（不需要 Node）
 
-有 Nexus（方案 B/C）：
+有 Nexus：
 
 ```powershell
 mvn clean package -DskipTests
@@ -523,7 +548,7 @@ java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 构建卡在 `Downloading https://nodejs.org/dist/...` | PATH 里没有 node，Vaadin 去下自己的 Node | 先把 Node 目录加进 PATH，再重跑 |
-| `npm ERR! 404 ...` 指向某个深层依赖 | 方案 C 只上传了顶层包，传递依赖缺失 | 改用 `npm-proxy`，或改用 npm 缓存 + `--offline` |
+| `npm ERR! 404 ...` 指向某个深层依赖 | Nexus 无外网、只上传了顶层包，传递依赖缺失 | 改用 `npm-proxy`，或改用 npm 缓存 + `--offline` |
 | `Could not resolve dependencies ... was cached in the local repository` | 拷贝来的本地仓库里 `_remote.repositories` 记录了旧仓库 id | 删掉对应构件目录下的 `_remote.repositories` 后重试；或直接用 Nexus |
 | `mvn -o` 报缺插件 | 在线机没跑过对应构建（只跑了 `dependency:go-offline`） | 在线机完整跑一遍 `mvn -Pdbdesk -DskipTests install` |
 | PowerShell 把 `-D` 参数拆开（`Unknown lifecycle phase ".failIfNoSpecifiedTests=false"`） | PowerShell 参数解析 | 每个 `-D` 参数加引号：`"-Dtest=X" "-Dfoo=bar"` |
@@ -547,6 +572,8 @@ java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
 - [ ] `pack-maven-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-m2.zip`（脚本打印条目数与 SHA256）
 - [ ] `pack-npm-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-npm-cache.zip`
 - [ ] 把两个 zip 解包后，用 `-Dmaven.repo.local` + `NPM_CONFIG_CACHE`/`NPM_CONFIG_OFFLINE` 能离线构建
+- [ ] `check-playwright.ps1` / `check-playwright.sh` 通过（`m2/` 里有 playwright + driver-bundle，能找到 Edge/Chrome）
+- [ ] `mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"` 能跑（先起服务端 + 控制台；默认不加 URL 会跳过）
 - [ ] （走 Nexus 时）用临时本地仓库从 `maven-public` 拉取 `slackerdb-dbserver:0.2.2` 成功
 - [ ] （走 Nexus 时）`npm view @vaadin/react-components@25.3.3` 从 `npm-group` 成功
 - [ ] （走 Nexus 时）两个 zip 已上传到 `raw-thirdparty`，能匿名/授权下载
