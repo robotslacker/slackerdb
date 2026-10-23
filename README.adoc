@@ -2620,6 +2620,12 @@ int, number, double, varchar, … Complex types are either still under
 development or cannot be represented in the PG protocol (blob, list, map…),
 and they are rejected with an explicit error rather than silently converted.
 
+Upstream blockers as of `duckdb_jdbc` 2.0.0.0 (revisit after DuckDB upgrades):
+
+* `COPY ... FROM STDIN` into `BIGNUM`: DuckDB's JDBC appender has no BIGNUM C API type (`unsupported C API type: 35`), so SlackerDB cannot support it yet.
+* `COPY ... FROM STDIN` into `BIT`, `INTERVAL`, `TIME_NS`, or `VARIANT`: same missing appender type, so they are rejected too.
+* Engine-error SQLSTATE: `duckdb_jdbc` still returns `null` for engine errors, so SlackerDB keeps its own message-based mapping.
+
 ==== 3. postgresql-fdw
 
 SlackerDB speaks the PostgreSQL wire protocol, so `postgres_fdw` can attach a SlackerDB

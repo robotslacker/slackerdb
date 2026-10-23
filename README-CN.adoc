@@ -2472,6 +2472,12 @@ int、number、double、varchar…… 复杂类型要么仍在
 开发中，要么无法在 PG 协议中表示（blob、list、map……），
 它们会以显式错误被拒绝，而不是被静默转换。
 
+上游限制（基于 `duckdb_jdbc` 2.0.0.0；DuckDB 升级后回看）：
+
+* `COPY ... FROM STDIN` 写入 `BIGNUM`：DuckDB JDBC appender 没有 BIGNUM 的 C API 类型（`unsupported C API type: 35`），SlackerDB 当前无法支持。
+* `COPY ... FROM STDIN` 写入 `BIT`、`INTERVAL`、`TIME_NS`、`VARIANT`：同样缺少 appender 类型，只能拒绝。
+* 引擎错误的 SQLSTATE：`duckdb_jdbc` 仍返回 `null`，服务端继续按错误消息自行映射。
+
 ==== 3. postgresql-fdw
 
 SlackerDB 说 PostgreSQL 线协议，因此可以用 `postgres_fdw` 把 SlackDB 实例挂成外部服务器。
