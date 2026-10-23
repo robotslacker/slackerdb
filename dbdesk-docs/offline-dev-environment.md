@@ -526,6 +526,44 @@ $env:MAVEN_OPTS = "-Duser.language=en"
 
 ## 6. 构建
 
+### 6.0 在新环境从零重建（本离线包的完整用法）
+
+把 `D:\1024` 整个拷到新机器后，按顺序：
+
+```powershell
+# 1) 工具链：解压 jdk/、apache-maven-3.9.9.zip、PortableGit、node/ 里对应平台的包
+#    并确认：java -version（21）、mvn -v（3.9+）、node -v（24.x）、git --version
+
+# 2) 源码（二选一）
+#    a. 完整历史（推荐，等价于 clone）：
+git clone D:\1024\dist\slackerdb-0.2.2.bundle slackerdb
+#    b. 仅工作区快照：
+Expand-Archive D:\1024\dist\slackerdb-src_0.2.2.zip -DestinationPath D:\work
+#       解压后是 slackerdb-0.2.2/（无 .git；需要版本管理就 git init）
+
+# 3) 解包依赖（包里只保留 zip）
+Expand-Archive D:\1024\dist\slackerdb-0.2.2-m2.zip -DestinationPath D:\offline\m2
+Expand-Archive D:\1024\dist\slackerdb-0.2.2-npm-cache.zip -DestinationPath D:\offline\npm-cache
+
+# 4) 离线构建服务端
+cd slackerdb
+mvn -o -Dmaven.repo.local=D:\offline\m2 -DskipTests package
+
+# 5) 离线构建控制台（Node 在 PATH；npm 只读缓存）
+$env:NPM_CONFIG_CACHE = "D:\offline\npm-cache"
+$env:NPM_CONFIG_OFFLINE = "true"
+mvn -o -Dmaven.repo.local=D:\offline\m2 -Pdbdesk -pl dbdesk -am -DskipTests package
+```
+
+`dist/` 里的其它东西：
+
+| 文件 | 用途 |
+|---|---|
+| `slackerdb-0.2.2-m2.zip` / `-npm-cache.zip` | 离线依赖（上面第 3 步） |
+| `slackerdb-src_0.2.2.zip` | 源码快照（含 dbdesk、tools、dbdesk-docs） |
+| `slackerdb-0.2.2.bundle` | 完整 git 历史，`git clone <bundle>` 即可 |
+| `slackerdb-dist_0.2.2.zip` | 发布包（standalone jar + conf + bin + 插件），不想编译时直接用 |
+
 ### 6.1 服务端（不需要 Node）
 
 有 Nexus：

@@ -371,6 +371,12 @@ $browserZipsLine = if ($browserZips) {
     '  （无；Windows 用系统 Edge；Linux 可用 fetch-playwright-browsers.ps1 准备）'
 }
 
+# dist/ 里的分发件（m2、npm-cache、源码 zip、部署 zip、git bundle）逐个列出来
+$distFiles = Get-ChildItem $distDir -File -ErrorAction SilentlyContinue | Sort-Object Name
+$distFilesLine = if ($distFiles) {
+    ($distFiles | ForEach-Object { '  - {0}（{1} MB）' -f $_.Name, [math]::Round($_.Length / 1MB, 1) }) -join "`r`n"
+} else { '  （无）' }
+
 $m2ContentLine = if ($hasM2Dir) { "m2/         已解包（$m2DirSize MB）" }
     elseif ($m2ZipSize -gt 0) { "dist\$m2ZipName（$m2ZipSize MB，未解包）" }
     else { 'm2 缺失' }
@@ -416,13 +422,17 @@ $npmContentLine
 node/       $nodePackageLine（离线机安装后加入 PATH）
 $(if ($browserZips) { 'browsers/   Chrome for Testing（win64/linux64/linux-arm64；未解包）' } else { 'browsers/   （未准备；Windows 用系统 Edge）' })
 docs/       离线环境说明
-dist/       可上传/分发的 zip（m2、npm-cache）
+dist/       分发包（m2/npm-cache/源码/部署/git bundle）
 check-playwright.ps1 / .sh   UI 测试前置条件自检
 fetch-playwright-browsers.ps1   重新准备浏览器（需联网）
 
 离线工具链安装包（根目录，若已放入）
 ------------------------------------
 $toolchainLine
+
+dist/ 内容
+----------
+$distFilesLine
 
 UI 测试（Playwright）
 --------------------

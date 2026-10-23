@@ -142,5 +142,30 @@
                 <exclude>target/**</exclude>
             </excludes>
         </fileSet>
+        <!--
+            dbdesk：控制台模块（根 pom 用 -Pdbdesk 门控）。源码包里必须带上，
+            否则新环境无法构建控制台。node_modules / frontend/generated / src/main/bundles
+            都是构建产物，一律排除。
+        -->
+        <fileSet>
+            <directory>${project.basedir}/../dbdesk</directory>
+            <outputDirectory>/dbdesk</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+                <exclude>node_modules/**</exclude>
+                <exclude>src/main/frontend/generated/**</exclude>
+                <exclude>src/main/bundles/**</exclude>
+            </excludes>
+        </fileSet>
+        <!-- 离线开发工具（-Poffline-bundle 的脚本） -->
+        <fileSet>
+            <directory>${project.basedir}/../tools</directory>
+            <outputDirectory>/tools</outputDirectory>
+        </fileSet>
+        <!-- 控制台与离线环境文档 -->
+        <fileSet>
+            <directory>${project.basedir}/../dbdesk-docs</directory>
+            <outputDirectory>/dbdesk-docs</outputDirectory>
+        </fileSet>
     </fileSets>
 </assembly>
