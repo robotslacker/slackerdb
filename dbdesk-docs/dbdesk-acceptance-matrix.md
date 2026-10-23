@@ -100,7 +100,10 @@
 | M4-5 | 图表数据变换：分类顺序、分组拆分、聚合兜底、缺列报错 | `ChartDataTest`（5） | ✅ |
 | M4-6 | ECharts option 生成（折线有坐标轴 / 饼图无坐标轴 / 失败给标题） | `ChartOptionsTest`（3） | ✅ |
 | M4-7 | 图表编辑器 `/charts`：选数据集 → 类型/X/Y/分组 → 预览出 canvas → 保存 → 刷新仍在 | `ChartsViewTest`（1，浏览器） | ✅ |
-| M4-8 | 仪表板（栅格布局 + 全局筛选 + 刷新） | — | ⏳ M4-3 |
+| M4-8 | 仪表板定义：栅格坐标钳位、追加卡片、同名拒绝、坏文件降级 | `DashboardStoreTest`（5） | ✅ |
+| M4-9 | 看板渲染：默认筛选、覆盖筛选、坏卡片不影响好卡片 | `DashboardDataTest`（3，真库） | ✅ |
+| M4-10 | 看板页 `/dashboards`：加卡片 → 刷新出 canvas → 保存 → 刷新仍在 | `DashboardsViewTest`（1，浏览器） | ✅ |
+| M4-11 | 门户：发布 → 只读页出图（无编辑器/无导航）→ 删除后链接失效 | `PortalStoreTest`（7）+ `PortalViewTest`（1，浏览器） | ✅ |
 | M4-9 | 门户（只读路由 + token + 自动刷新） | — | ⏳ M4-4 |
 | M4-6 | 仪表板（栅格布局 + 全局筛选 + 刷新） | — | ⏳ M4-3 |
 | M4-7 | 门户（只读路由 + token + 自动刷新） | — | ⏳ M4-4 |

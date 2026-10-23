@@ -112,8 +112,17 @@ public final class DatasetRunner {
                 List<String> logicalTypes = new ArrayList<>(columnCount);
                 for (int i = 1; i <= columnCount; i++) {
                     labels.add(meta.getColumnLabel(i));
-                    columnTypes[i - 1] = meta.getColumnType(i);
-                    logicalTypes.add(Result.logicalType(meta.getColumnTypeName(i), meta.getColumnType(i)));
+                    int jdbcType = meta.getColumnType(i);
+                    columnTypes[i - 1] = jdbcType;
+                    // 参数列（如 select :p as x）的类型名是 unknown，pgjdbc 在这里会断言失败；
+                    // 拿不到类型名就按 JDBC 类型推断，绝不能因为一个列把整次查询炸掉。
+                    String typeName = null;
+                    try {
+                        typeName = meta.getColumnTypeName(i);
+                    } catch (RuntimeException | AssertionError ignored) {
+                        typeName = null;
+                    }
+                    logicalTypes.add(Result.logicalType(typeName, jdbcType));
                 }
                 columns = List.copyOf(labels);
                 columnTypesOut = List.copyOf(logicalTypes);
