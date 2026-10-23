@@ -345,5 +345,61 @@
                 <module>dbdesk</module>
             </modules>
         </profile>
+
+        <!--
+            离线依赖包：**不随默认构建执行**，只有显式激活这个 profile 才会准备。
+            一条命令：
+                mvn -Poffline-bundle validate
+            会在仓库根目录的 offline/ 下生成
+                m2/（Maven 本地仓库）、npm-cache/、node/、docs/、MANIFEST.txt
+            供内网/无外网的机器离线编译（见 dbdesk-docs/offline-dev-environment.md）。
+
+            设计要点：
+              * 绑定在 validate 阶段 + <inherited>false</inherited>：只在根工程执行一次，
+                子模块不会各跑一遍；
+              * 默认的 `mvn package` 没有这个 profile，行为完全不变；
+              * 输出目录可用 -Doffline.dir=... 覆盖；Windows 默认用 powershell，
+                需要 PowerShell 7 时加 -Doffline.shell=pwsh；
+              * 真活由 tools/offline/prepare-offline-bundle.ps1 完成（嵌套一次 Maven 构建，
+                把依赖写进包内 m2），这样包是"按真实构建抓出来的"，不是猜出来的。
+        -->
+        <profile>
+            <id>offline-bundle</id>
+            <properties>
+                <offline.dir>${project.basedir}/offline</offline.dir>
+                <offline.shell>powershell</offline.shell>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.6.3</version>
+                        <inherited>false</inherited>
+                        <executions>
+                            <execution>
+                                <id>prepare-offline-bundle</id>
+                                <phase>validate</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>${offline.shell}</executable>
+                                    <arguments>
+                                        <argument>-NoProfile</argument>
+                                        <argument>-ExecutionPolicy</argument>
+                                        <argument>Bypass</argument>
+                                        <argument>-File</argument>
+                                        <argument>${project.basedir}/tools/offline/prepare-offline-bundle.ps1</argument>
+                                        <argument>-OutputDir</argument>
+                                        <argument>${offline.dir}</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 </project>

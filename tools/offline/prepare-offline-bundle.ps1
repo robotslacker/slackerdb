@@ -1,0 +1,328 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    准备一份可离线使用的依赖包（Maven 仓库 + npm 缓存 + Node 安装包 + 文档 + 清单）。
+
+.DESCRIPTION
+    默认输出到仓库根目录的 offline/：
+        offline/
+          m2/          本工程构建所需的完整 Maven 本地仓库（含插件与测试依赖）
+          npm-cache/   dbdesk 前端依赖的 npm 缓存（供 npm ci --offline 使用）
+          node/        Node 安装包（Windows x64 zip；可用 -NodeUrl 换成内网镜像）
+          docs/        离线环境说明（dbdesk-docs/offline-dev-environment.md）
+          MANIFEST.txt 版本、生成时间、各目录大小、恢复步骤
+
+    典型用法（在仓库根目录）：
+        mvn -Poffline-bundle validate
+        mvn -Poffline-bundle validate -Doffline.dir=D:\slackerdb-offline
+
+    注意：本脚本会再跑一遍 Maven 构建（写进 offline/m2），**不要在默认构建里执行**。
+    重复执行会复用已有的 m2/npm-cache，只补齐缺失内容；需要从零开始加 -Clean。
+
+.PARAMETER OutputDir
+    输出目录，默认 <仓库根>/offline。
+
+.PARAMETER NodeVersion
+    Node 版本（只影响下载的文件名），默认 24.19.0。
+
+.PARAMETER NodeUrl
+    Node 安装包完整 URL（内网镜像时使用）。默认取 nodejs.org 的 win-x64 zip。
+
+.PARAMETER SkipBuild
+    跳过 Maven 构建（只整理目录/文档/Node）。
+
+.PARAMETER SkipNpm
+    跳过 npm ci（不预热 npm 缓存）。
+
+.PARAMETER SkipNode
+    跳过 Node 安装包下载。
+
+.PARAMETER Clean
+    先删除输出目录再重新生成。
+
+.PARAMETER Zip
+    额外打一个 zip（输出目录同级，slackerdb-offline-<version>.zip）。
+#>
+[CmdletBinding()]
+param(
+    [string]$OutputDir,
+    [string]$NodeVersion = '24.19.0',
+    [string]$NodeUrl,
+    [switch]$SkipBuild,
+    [switch]$SkipNpm,
+    [switch]$SkipNode,
+    [switch]$Clean,
+    [switch]$Zip
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = Join-Path $repoRoot 'offline'
+}
+$OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
+
+$m2Dir     = Join-Path $OutputDir 'm2'
+$npmCache  = Join-Path $OutputDir 'npm-cache'
+$nodeDir   = Join-Path $OutputDir 'node'
+$docsDir   = Join-Path $OutputDir 'docs'
+$isWindows = ($env:OS -eq 'Windows_NT')
+
+function Write-Step([string]$Message) {
+    Write-Host ''
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Resolve-CommandPath([string]$Name) {
+    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $command) {
+        throw "找不到命令 [$Name]。请先安装并加入 PATH。"
+    }
+    return $command.Source
+}
+
+function Get-DirectorySizeMb([string]$Path) {
+    if (-not (Test-Path $Path)) { return 0 }
+    $sum = (Get-ChildItem $Path -Recurse -File -ErrorAction SilentlyContinue |
+            Measure-Object -Property Length -Sum).Sum
+    if (-not $sum) { return 0 }
+    return [math]::Round($sum / 1MB, 1)
+}
+
+# 原生程序（mvn/npm/java）会往 stderr 写进度与警告；PowerShell 5.1 在
+# $ErrorActionPreference='Stop' 下会把 stderr 当成终止错误，所以这里局部降级，
+# 成败一律以退出码判断。
+function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Out-Host：子进程输出直接上屏，但**不进入函数返回值**。
+        # 否则 `$exitCode = Invoke-NativeCommand ...` 会拿到"输出行 + 退出码"的数组。
+        & $Exe @Arguments | Out-Host
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+# 捕获原生程序的输出（例如 `java -version` 把版本行写到 stderr）。
+function Get-NativeOutput([string]$Exe, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        return ((& $Exe @Arguments 2>&1 | Out-String).Trim())
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+# ------------------------------------------------------------------ 0. 前置检查
+Write-Step '检查工具链'
+$java = Resolve-CommandPath 'java'
+$mvn  = Resolve-CommandPath 'mvn'
+$node = $null
+$npm  = $null
+try {
+    $node = Resolve-CommandPath 'node'
+    $npm  = Resolve-CommandPath $(if ($isWindows) { 'npm.cmd' } else { 'npm' })
+} catch {
+    if (-not $SkipBuild -or -not $SkipNpm) {
+        throw "构建控制台需要 Node/npm：$($_.Exception.Message)"
+    }
+}
+
+[xml]$pomXml = Get-Content (Join-Path $repoRoot 'pom.xml') -Raw
+$projectVersion = $pomXml.project.version
+if ([string]::IsNullOrWhiteSpace($projectVersion)) { $projectVersion = 'unknown' }
+
+Write-Host ("  仓库版本: {0}" -f $projectVersion)
+Write-Host ("  输出目录: {0}" -f $OutputDir)
+Write-Host ("  Maven   : {0}" -f $mvn)
+if ($node) { Write-Host ("  Node    : {0} ({1})" -f $node, (Get-NativeOutput $node @('-v'))) }
+
+# ------------------------------------------------------------------ 1. 目录
+if ($Clean -and (Test-Path $OutputDir)) {
+    Write-Step "清理输出目录 $OutputDir"
+    Remove-Item -Path $OutputDir -Recurse -Force
+}
+foreach ($dir in @($OutputDir, $m2Dir, $npmCache, $nodeDir, $docsDir)) {
+    if (-not (Test-Path $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+}
+
+# npm 缓存固定指向包内目录：npm ci 与后面的 Vaadin 构建都复用它
+$env:NPM_CONFIG_CACHE = $npmCache
+
+# ------------------------------------------------------------------ 2. npm 依赖
+if (-not $SkipNpm) {
+    $dbdeskDir = Join-Path $repoRoot 'dbdesk'
+    $lockFile  = Join-Path $dbdeskDir 'package-lock.json'
+    if (-not (Test-Path $lockFile)) {
+        throw "缺少 $lockFile，无法按锁文件预热 npm 缓存。"
+    }
+
+    Write-Step "npm ci（缓存写入 $npmCache）"
+    Push-Location $dbdeskDir
+    try {
+        $exitCode = Invoke-NativeCommand $npm @('ci', '--cache', $npmCache, '--ignore-scripts')
+        if ($exitCode -ne 0) {
+            throw "npm ci 失败（exit $exitCode）。"
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+# ------------------------------------------------------------------ 3. Maven 仓库
+if (-not $SkipBuild) {
+    if (-not $node) {
+        throw '构建 dbdesk 需要 Node（并且要在 PATH 里），否则 Vaadin 会尝试联网下载自己的 Node。'
+    }
+
+    Write-Step "Maven 全量构建（依赖写入 $m2Dir）"
+    # 用 package 而不是 install：离线包只需要"第三方依赖 + 插件"，
+    # install 会把本工程的 standalone fat jar（dbserver 一个就 100+ MB）也塞进 m2，白白撑大离线包。
+    $mvnArgs = @(
+        "-Dmaven.repo.local=$m2Dir",
+        '-Pdbdesk',
+        '-DskipTests',
+        '-Dassembly.skipAssembly=true',
+        '-Dasciidoctor.skip=true',
+        'package'
+    )
+    Push-Location $repoRoot
+    try {
+        $exitCode = Invoke-NativeCommand $mvn $mvnArgs
+        if ($exitCode -ne 0) {
+            throw "Maven 构建失败（exit $exitCode）。"
+        }
+    } finally {
+        Pop-Location
+    }
+
+    # 一次 package 只会解析"本次构建实际用到的"插件；再跑一遍 go-offline，把测试/运行期
+    # 可能用到的依赖补齐（离线机上 `mvn test` 需要它们）。
+    Write-Step "补齐依赖（dependency:go-offline）"
+    Push-Location $repoRoot
+    try {
+        $exitCode = Invoke-NativeCommand $mvn @("-Dmaven.repo.local=$m2Dir", '-Pdbdesk', 'dependency:go-offline', '-Dasciidoctor.skip=true')
+        if ($exitCode -ne 0) {
+            Write-Host '  dependency:go-offline 失败（部分插件可能缺失），继续生成包。' -ForegroundColor Yellow
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+# ------------------------------------------------------------------ 4. Node 安装包
+if (-not $SkipNode) {
+    if (-not $isWindows) {
+        Write-Host '  非 Windows：跳过 Node 安装包下载（请手工把对应平台的包放进 node/）。' -ForegroundColor Yellow
+    } else {
+        $nodeZip = Join-Path $nodeDir ("node-v{0}-win-x64.zip" -f $NodeVersion)
+        if (Test-Path $nodeZip) {
+            Write-Host ("  Node 安装包已存在，跳过下载: {0}" -f $nodeZip)
+        } else {
+            $url = $NodeUrl
+            if ([string]::IsNullOrWhiteSpace($url)) {
+                $url = "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-x64.zip"
+            }
+            Write-Step "下载 Node 安装包: $url"
+            $client = New-Object System.Net.WebClient
+            try {
+                $client.DownloadFile($url, $nodeZip)
+            } finally {
+                $client.Dispose()
+            }
+        }
+    }
+}
+
+# ------------------------------------------------------------------ 5. 文档
+$docSource = Join-Path $repoRoot 'dbdesk-docs\offline-dev-environment.md'
+if (Test-Path $docSource) {
+    Copy-Item $docSource (Join-Path $docsDir 'offline-dev-environment.md') -Force
+}
+
+# ------------------------------------------------------------------ 6. 清单
+Write-Step '生成 MANIFEST.txt'
+$javaVersion = (Get-NativeOutput $java @('-version')).Split("`n")[0].Trim()
+$mvnVersion  = (Get-NativeOutput $mvn @('-v')).Split("`n")[0].Trim()
+$nodeVersion = if ($node) { Get-NativeOutput $node @('-v') } else { '(未安装)' }
+$createdAt   = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+$manifest = @"
+SlackerDB 离线依赖包
+====================
+
+工程版本 : $projectVersion
+生成时间 : $createdAt
+生成机器 : $env:COMPUTERNAME
+
+工具链
+------
+Java  : $javaVersion
+Maven : $mvnVersion
+Node  : $nodeVersion
+
+内容
+----
+m2/         Maven 本地仓库（构建本工程所需，含插件与测试依赖）
+npm-cache/  npm 缓存（dbdesk 前端依赖，供 npm ci --offline 使用）
+node/       Node 安装包（Windows x64）
+docs/       离线环境说明
+
+大小
+----
+m2/        $((Get-DirectorySizeMb $m2Dir)) MB
+npm-cache/ $((Get-DirectorySizeMb $npmCache)) MB
+node/      $((Get-DirectorySizeMb $nodeDir)) MB
+
+在离线机器上使用
+----------------
+1) 安装 JDK 21、Maven 3.9+，并把 Node（node/ 目录里的安装包）装好、加入 PATH。
+2) Maven 指向包内仓库（构建时加参数，或写进 settings.xml 的 localRepository）：
+     mvn -o -Dmaven.repo.local=<本目录>\m2 -DskipTests package
+3) 前端依赖使用包内缓存（无 Nexus 时）：
+     `$env:NPM_CONFIG_CACHE = "<本目录>\npm-cache"
+     `$env:NPM_CONFIG_OFFLINE = "true"
+     mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package
+4) 有 Nexus 时，把 registry / mirror 指向 Nexus（见 docs/offline-dev-environment.md），
+   不需要 npm-cache。
+"@
+Set-Content -Path (Join-Path $OutputDir 'MANIFEST.txt') -Value $manifest -Encoding UTF8
+
+# ------------------------------------------------------------------ 7. 可选打包
+# 不是把 offline/ 整个打成一个 zip，而是按用途分成两个包：
+#   slackerdb-<version>-m2.zip          Maven 本地仓库（给 -Dmaven.repo.local=... 用）
+#   slackerdb-<version>-npm-cache.zip   npm 缓存（给 NPM_CONFIG_CACHE + --offline 用）
+# 解包/使用/上传见 dbdesk-docs/offline-dev-environment.md。
+$distDir = Join-Path $OutputDir 'dist'
+$m2Zip = Join-Path $distDir ("slackerdb-{0}-m2.zip" -f $projectVersion)
+$npmZip = Join-Path $distDir ("slackerdb-{0}-npm-cache.zip" -f $projectVersion)
+if ($Zip) {
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+    Write-Step "打包 Maven 仓库 -> $m2Zip"
+    & (Join-Path $PSScriptRoot 'pack-maven-repo.ps1') -Source $m2Dir -Output $m2Zip -Force
+
+    if ((Get-ChildItem $npmCache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) {
+        Write-Step "打包 npm 缓存 -> $npmZip"
+        & (Join-Path $PSScriptRoot 'pack-npm-repo.ps1') -Source $npmCache -Output $npmZip -Force
+    } else {
+        Write-Host '  npm 缓存为空（可能用了 -SkipNpm），跳过 npm 包。' -ForegroundColor Yellow
+    }
+}
+
+# ------------------------------------------------------------------ 8. 汇总
+Write-Step '完成'
+Write-Host ("  输出目录 : {0}" -f $OutputDir)
+Write-Host ("  m2       : {0} MB" -f (Get-DirectorySizeMb $m2Dir))
+Write-Host ("  npm-cache: {0} MB" -f (Get-DirectorySizeMb $npmCache))
+Write-Host ("  node     : {0} MB" -f (Get-DirectorySizeMb $nodeDir))
+if ($Zip) {
+    if (Test-Path $m2Zip) { Write-Host ("  m2 zip      : {0}" -f $m2Zip) }
+    if (Test-Path $npmZip) { Write-Host ("  npm zip     : {0}" -f $npmZip) }
+}

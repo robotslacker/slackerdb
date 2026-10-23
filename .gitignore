@@ -41,3 +41,7 @@ dbdesk/types.d.ts
 # （沙箱内无法写 C:\work\repository 时用来缓存依赖，属构建产物，不进版本库）
 .m2dbdesk/
 .home/
+
+# 离线依赖包（mvn -Poffline-bundle validate 生成，属构建产物）
+# 注意锚定到仓库根：不要写成 offline/，否则会连 tools/offline/ 一起忽略掉。
+/offline/
