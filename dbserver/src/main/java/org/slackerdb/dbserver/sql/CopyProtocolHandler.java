@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import io.netty.channel.ChannelHandlerContext;
 import org.duckdb.DuckDBConnection;
+import org.duckdb.DuckDBPreparedStatement;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.request.CopyDataRequest;
@@ -23,6 +24,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -446,37 +448,25 @@ public final class CopyProtocolHandler {
 
         long sqlHistoryId = request.insertSqlHistory(ctx);
         long exportedRows = 0;
-        int pendingBytes = 0;
 
         try {
             try (PreparedStatement ps = session.dbConnection.prepareStatement(querySql)) {
                 long handleId = session.registerRunningStatement(ps);
-                try (ResultSet rs = ps.executeQuery()) {
-                    // 列数必须先于 CopyOutResponse 拿到（报文里就要带），
-                    // 因此这里先读一次元数据，再据此构造编码器。
-                    CopyOutEncoder encoder = new CopyOutEncoder(rs.getMetaData(), copyDialect);
+                try {
+                    DuckDBPreparedStatement chunkStatement = unwrapDuckDBStatement(ps);
+                    ResultSetMetaData chunkMetaData = chunkStatement == null ? null : preparedMetaData(ps);
 
-                    CopyOutResponse copyOutResponse = new CopyOutResponse(dbInstance);
-                    copyOutResponse.copyColumnCount = (short) encoder.getColumnCount();
-                    copyOutResponse.binary = false;
-                    copyOutResponse.process(ctx, request, out);
-                    PostgresMessage.writeAndFlush(ctx, CopyOutResponse.class.getSimpleName(),
-                            out, dbInstance.logger);
-
-                    // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
-                    if (copyDialect.csv && copyDialect.header) {
-                        encoder.encodeHeader(out);
-                        pendingBytes += writeCopyData(ctx, out, dbInstance);
-                    }
-
-                    while (rs.next()) {
-                        encoder.encodeRow(rs, out);
-                        pendingBytes += writeCopyData(ctx, out, dbInstance);
-                        exportedRows++;
-                        if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                            ctx.flush();
-                            pendingBytes = 0;
-                        }
+                    // 只要有一列是 chunk 读取器不支持的（BLOB/TIME/UUID/LIST/STRUCT...），
+                    // 整条 COPY 就走原来的 ResultSet 路径：不能"部分列走 chunk、部分列走 ResultSet"，
+                    // 因为 chunk 结果是惰性数据块，没法再回头从同一个查询里按行取值。
+                    boolean chunked = chunkStatement != null && supportsChunkedCopyOut(chunkMetaData);
+                    dbInstance.logger.debug("[SERVER][COPY       ] COPY OUT path=[{}]",
+                            chunked ? "chunk" : "resultset");
+                    if (chunked) {
+                        exportedRows = copyOutChunked(request, ctx, out, chunkStatement,
+                                chunkMetaData, copyDialect);
+                    } else {
+                        exportedRows = copyOutResultSet(request, ctx, out, ps, copyDialect);
                     }
                 }
                 finally {
@@ -515,6 +505,161 @@ public final class CopyProtocolHandler {
                 copyType, exportedRows, copyDialect.format);
 
         return Result.COPY_STARTED;
+    }
+
+    /**
+     * 用 DuckDB 的 chunk API 推送 COPY OUT 数据。
+     *
+     * <p>与 ResultSet 路径的区别只在"取值方式"：这里按 2048 行的列向量批次读取，
+     * 每读一个值不再走一次 JDBC/JNI 转换。报文序列、转义、flush 阈值与审计口径
+     * 都与 {@link #copyOutResultSet} 完全一致。</p>
+     *
+     * <p>第一块在发 {@code CopyOutResponse} 之前先取：如果某一列的向量类型其实读不了，
+     * 失败会发生在客户端看到 COPY 流之前，收尾仍是干净的 ErrorResponse + ReadyForQuery。</p>
+     */
+    private static long copyOutChunked(PostgresRequest request, ChannelHandlerContext ctx,
+                                       ByteArrayOutputStream out, DuckDBPreparedStatement ps,
+                                       ResultSetMetaData metaData, CopyDialect copyDialect)
+            throws SQLException, IOException {
+
+        DBInstance dbInstance = request.getDbInstance();
+        long exportedRows = 0;
+        int pendingBytes = 0;
+
+        try (CopyOutChunkReader reader =
+                     new CopyOutChunkReader(ps.query(), metaData.getColumnCount())) {
+            boolean hasChunk = reader.nextChunk();
+
+            CopyOutEncoder encoder = new CopyOutEncoder(metaData, copyDialect);
+            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount());
+
+            // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
+            if (copyDialect.csv && copyDialect.header) {
+                encoder.encodeHeader(out);
+                pendingBytes += writeCopyData(ctx, out, dbInstance);
+            }
+
+            while (hasChunk) {
+                long chunkRows = reader.rowCount();
+                for (long row = 0; row < chunkRows; row++) {
+                    encoder.encodeChunkRow(reader, row, out);
+                    exportedRows++;
+                    // chunk 路径按"填满一个 CopyData 帧"发送，而不是一行一帧：
+                    // 2048 行的块通常正好落在 64KB 左右，帧数从"每行一个"降到"每块几个"。
+                    // 用 out.size() 而不是固定行数，宽行不会把内存顶爆。
+                    if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                        pendingBytes += writeCopyData(ctx, out, dbInstance);
+                        if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                            ctx.flush();
+                            pendingBytes = 0;
+                        }
+                    }
+                }
+                hasChunk = reader.nextChunk();
+            }
+
+            // 最后不足一个阈值的数据也要发出去；CopyDone 的 writeAndFlush 会把它刷出。
+            if (out.size() > 0) {
+                pendingBytes += writeCopyData(ctx, out, dbInstance);
+                if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                    ctx.flush();
+                    pendingBytes = 0;
+                }
+            }
+        }
+        catch (RuntimeException runtimeException) {
+            // 向量读取器在类型不匹配等情况下抛的是运行时异常；转成 SQLException，
+            // 让上层走统一的 ErrorResponse + ReadyForQuery 收尾，而不是让异常逃逸到 Netty。
+            throw new SQLException("COPY OUT chunk read failed: " + runtimeException.getMessage(),
+                    runtimeException);
+        }
+
+        return exportedRows;
+    }
+
+    /**
+     * 原有路径：逐行 JDBC {@link ResultSet}。chunk 读取器不支持任一列时走这里，
+     * 行为与本功能引入前完全一致。
+     */
+    private static long copyOutResultSet(PostgresRequest request, ChannelHandlerContext ctx,
+                                         ByteArrayOutputStream out, PreparedStatement ps,
+                                         CopyDialect copyDialect) throws SQLException, IOException {
+
+        DBInstance dbInstance = request.getDbInstance();
+        long exportedRows = 0;
+        int pendingBytes = 0;
+
+        try (ResultSet rs = ps.executeQuery()) {
+            // 列数必须先于 CopyOutResponse 拿到（报文里就要带），
+            // 因此这里先读一次元数据，再据此构造编码器。
+            CopyOutEncoder encoder = new CopyOutEncoder(rs.getMetaData(), copyDialect);
+            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount());
+
+            // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
+            if (copyDialect.csv && copyDialect.header) {
+                encoder.encodeHeader(out);
+                pendingBytes += writeCopyData(ctx, out, dbInstance);
+            }
+
+            while (rs.next()) {
+                encoder.encodeRow(rs, out);
+                pendingBytes += writeCopyData(ctx, out, dbInstance);
+                exportedRows++;
+                if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                    ctx.flush();
+                    pendingBytes = 0;
+                }
+            }
+        }
+
+        return exportedRows;
+    }
+
+    private static void sendCopyOutResponse(PostgresRequest request, ChannelHandlerContext ctx,
+                                            ByteArrayOutputStream out, int columnCount)
+            throws IOException {
+        DBInstance dbInstance = request.getDbInstance();
+        CopyOutResponse copyOutResponse = new CopyOutResponse(dbInstance);
+        copyOutResponse.copyColumnCount = (short) columnCount;
+        copyOutResponse.binary = false;
+        copyOutResponse.process(ctx, request, out);
+        PostgresMessage.writeAndFlush(ctx, CopyOutResponse.class.getSimpleName(),
+                out, dbInstance.logger);
+    }
+
+    /**
+     * 取出 DuckDB 的物理 PreparedStatement。
+     *
+     * <p>会话里的语句由连接池包了一层 JDK 动态代理（用于登记/注销），
+     * 但 {@code query()} 只存在于 {@link DuckDBPreparedStatement} 上。
+     * 代理会把 {@code unwrap/isWrapperFor} 原样委托给物理语句。</p>
+     */
+    private static DuckDBPreparedStatement unwrapDuckDBStatement(PreparedStatement ps) {
+        try {
+            if (ps.isWrapperFor(DuckDBPreparedStatement.class)) {
+                return ps.unwrap(DuckDBPreparedStatement.class);
+            }
+        } catch (SQLException | RuntimeException ignored) {
+            // 不是 DuckDB 语句：退回 ResultSet 路径
+        }
+        return null;
+    }
+
+    /** 预编译元数据拿不到时保守回退（旧路径会在 executeQuery() 后再取元数据）。 */
+    private static ResultSetMetaData preparedMetaData(PreparedStatement ps) {
+        try {
+            return ps.getMetaData();
+        } catch (SQLException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean supportsChunkedCopyOut(ResultSetMetaData metaData) {
+        try {
+            return CopyOutChunkReader.supports(metaData);
+        } catch (SQLException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     /**
