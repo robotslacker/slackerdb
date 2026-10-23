@@ -216,6 +216,34 @@ if (-not $SkipBuild) {
     }
 }
 
+# ------------------------------------------------------------------ 3b. surefire provider
+# surefire 的测试 provider（JUnit 5 用 surefire-junit-platform）是 **运行时按测试框架动态解析** 的：
+# `package -DskipTests` 与 `dependency:go-offline` 都不会把它拉下来。
+# 离线机上跑 `mvn test` 会直接报
+#   surefire-junit-platform ... has not been downloaded from it before
+# 所以这里按根 pom 里钉住的 surefire 版本单独补一次。
+if (Test-Path $m2Dir) {
+    $pomText = Get-Content (Join-Path $repoRoot 'pom.xml') -Raw
+    $surefireVersion = if ($pomText -match '<artifactId>maven-surefire-plugin</artifactId>\s*<version>([^<]+)</version>') {
+        $matches[1].Trim()
+    } else { '3.5.5' }
+
+    Write-Step "补齐 surefire provider（surefire-junit-platform:$surefireVersion）"
+    Push-Location $repoRoot
+    try {
+        $exitCode = Invoke-NativeCommand $mvn @(
+            "-Dmaven.repo.local=$m2Dir",
+            'dependency:get',
+            "-Dartifact=org.apache.maven.surefire:surefire-junit-platform:$surefireVersion"
+        )
+        if ($exitCode -ne 0) {
+            Write-Host '  [警告] 未能补齐 surefire provider；离线机跑 `mvn test` 可能失败。' -ForegroundColor Yellow
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 # ------------------------------------------------------------------ 4. Node 安装包
 if (-not $SkipNode) {
     if (-not $isWindows) {

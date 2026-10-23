@@ -128,6 +128,9 @@ offline/
 - **默认的 `mvn package` 完全不受影响**（没有这个 profile 时插件根本不在构建里）；
 - 内部会再跑一次完整构建，并把依赖写进包内 `m2/`——这是"按真实构建抓依赖"，
   比 `dependency:go-offline` 猜得准；重复执行会复用已有内容，只补缺失；
+- **额外补一次 `surefire-junit-platform`**：surefire 的 provider 是运行时按测试框架动态解析的，
+  `-DskipTests` 的构建和 `dependency:go-offline` 都不会拉它；不补的话离线机上
+  `mvn test` 会报 `surefire-junit-platform ... has not been downloaded`；
 - 需要 Node 在 PATH（否则 Vaadin 会尝试联网下载自己的 Node）；
 - 脚本支持 `-Clean`（从零开始）、`-Zip`（额外生成下面两个 zip）、
   `-SkipBuild` / `-SkipNpm` / `-SkipNode`，需要这些开关时直接调用脚本：
@@ -555,6 +558,7 @@ java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
 | jar 从 34 MB 涨到 40 MB | `dbdesk/src/main/bundles` 缓存累积了旧 chunk | 发布前删掉该目录，强制冷构建 |
 | `frontend/generated` 里几百个文件 | Vaadin 生成物，已 gitignore | 可随时删除，构建会自动重建 |
 | UI 用例卡在下载 Chromium | 没禁 Playwright 浏览器下载 | 设 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，用系统 Edge |
+| 离线 `mvn test` 报 `surefire-junit-platform ... has not been downloaded` | provider 是运行时动态解析的，`go-offline` 抓不到 | 在线机补：`mvn -Dmaven.repo.local=<包>\m2 dependency:get -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.5`（`-Poffline-bundle` 已自动做） |
 | `mvn clean` 后网格测试全挂 | `clean` 删掉了 `dbdesk/target/m0db` 里的百万行夹具 | 重跑 `FetchProbe` 生成夹具，再跑用例 |
 
 ---
@@ -572,8 +576,9 @@ java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
 - [ ] `pack-maven-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-m2.zip`（脚本打印条目数与 SHA256）
 - [ ] `pack-npm-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-npm-cache.zip`
 - [ ] 把两个 zip 解包后，用 `-Dmaven.repo.local` + `NPM_CONFIG_CACHE`/`NPM_CONFIG_OFFLINE` 能离线构建
+- [ ] 离线 `mvn -o test` 能跑（`surefire-junit-platform` 已在 `m2/`；用 `dependency:get` 补过）
 - [ ] `check-playwright.ps1` / `check-playwright.sh` 通过（`m2/` 里有 playwright + driver-bundle，能找到 Edge/Chrome）
-- [ ] `mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"` 能跑（先起服务端 + 控制台；默认不加 URL 会跳过）
+- [ ] `mvn -o -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"` 能跑（完全离线；先起服务端 + 控制台）
 - [ ] （走 Nexus 时）用临时本地仓库从 `maven-public` 拉取 `slackerdb-dbserver:0.2.2` 成功
 - [ ] （走 Nexus 时）`npm view @vaadin/react-components@25.3.3` 从 `npm-group` 成功
 - [ ] （走 Nexus 时）两个 zip 已上传到 `raw-thirdparty`，能匿名/授权下载
