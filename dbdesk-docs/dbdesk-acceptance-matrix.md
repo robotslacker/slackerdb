@@ -121,6 +121,18 @@
 
 > 契约见 [m5-kickoff.md](m5-kickoff.md)。
 
+## 4e. M6（门户对外：生命周期 / 访问日志）
+
+| # | 验收项 | 证据 | 状态 |
+|---|---|---|---|
+| M6-1 | 门户过期/撤销：`usableAt/statusAt`、解析失败按过期、撤销保留记录 | `PortalLifecycleTest`（5） | ✅ |
+| M6-2 | 门户页失效原因可区分（过期 vs 撤销），且不渲染图表 | `PortalLifecycleViewTest`（1，浏览器，canvas=0） | ✅ |
+| M6-3 | 访问日志服务端接口：写入 204、按 portalId 过滤、limit 钳位、缺 portalId 400 | `PortalAccessApiTest`（2） | ✅ |
+| M6-4 | 访问日志控制台双后端（服务端/文件），坏行跳过、写失败不影响渲染 | `PortalLifecycleTest#accessLogFileBackend`（+ 端到端手测） | ✅ |
+| M6-5 | 独立日志查看页（过滤/分页） | — | ⏳ M6-3 |
+
+> 范围与接口见 [m6-kickoff.md](m6-kickoff.md)。
+
 ## 5. 回归口径（跑哪一条命令）
 
 ```powershell

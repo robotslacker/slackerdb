@@ -46,6 +46,8 @@ public class DBInstanceX {
     private final APIService apiService;
     /** M5 定义存储服务（构造时注册 /definitions/* 路由）。 */
     private org.slackerdb.dbserver.service.DefinitionService definitionService;
+    /** M6 门户访问日志服务。 */
+    private org.slackerdb.dbserver.service.PortalAccessService portalAccessService;
     private final PluginService pluginService;
     private final McpServer mcpServer;
     public BoundedQueue<APIHistoryRecord> apiHistoryList
@@ -461,6 +463,8 @@ public class DBInstanceX {
         // M5：定义存储（数据集/图表/仪表板/门户）。路由必须在这里注册完，
         // 且不能晚于下面的通配处理器（管理口有 "/{...}" 的兜底路由）。
         this.definitionService = new org.slackerdb.dbserver.service.DefinitionService(
+                dbInstance, this.managementApp, dbInstance.logger);
+        this.portalAccessService = new org.slackerdb.dbserver.service.PortalAccessService(
                 dbInstance, this.managementApp, dbInstance.logger);
 
         // 初始化SQLREPL服务,MCP服务

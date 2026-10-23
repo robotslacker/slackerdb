@@ -145,6 +145,8 @@ public final class PortalStore {
         map.put("dashboardId", portal.dashboardId());
         map.put("token", portal.token());
         map.put("autoRefreshSeconds", portal.autoRefreshSeconds());
+        map.put("expiresAt", portal.expiresAt());
+        map.put("revoked", portal.revoked());
         map.put("updatedAt", portal.updatedAt());
         return map;
     }
@@ -153,7 +155,8 @@ public final class PortalStore {
         Object refresh = map.get("autoRefreshSeconds");
         int seconds = refresh instanceof Number number ? number.intValue() : 0;
         return new Portal(text(map.get("id")), text(map.get("name")), text(map.get("dashboardId")),
-                text(map.get("token")), seconds, text(map.get("updatedAt")));
+                text(map.get("token")), seconds, text(map.get("updatedAt")),
+                text(map.get("expiresAt")), Boolean.TRUE.equals(map.get("revoked")));
     }
 
     private static String text(Object value) {
@@ -178,7 +181,9 @@ public final class PortalStore {
                             node.path("dashboardId").asString(""),
                             node.path("token").asString(""),
                             node.path("autoRefreshSeconds").asInt(0),
-                            node.path("updatedAt").asString("")));
+                            node.path("updatedAt").asString(""),
+                            node.path("expiresAt").asString(""),
+                            node.path("revoked").asBoolean(false)));
                 } catch (RuntimeException ignored) {
                     // 单条坏定义跳过
                 }
@@ -200,6 +205,8 @@ public final class PortalStore {
             node.put("dashboardId", portal.dashboardId());
             node.put("token", portal.token());
             node.put("autoRefreshSeconds", portal.autoRefreshSeconds());
+            node.put("expiresAt", portal.expiresAt());
+            node.put("revoked", portal.revoked());
             node.put("updatedAt", portal.updatedAt());
         }
         Path parent = file.toAbsolutePath().getParent();

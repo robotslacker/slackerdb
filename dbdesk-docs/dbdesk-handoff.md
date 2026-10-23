@@ -59,6 +59,7 @@ java -cp "$env:USERPROFILE\.m2\repository\org\postgresql\postgresql\42.7.2\postg
 | **M4-2**（图表编辑器 + ECharts 渲染） | **✅ 完成**（8 个纯逻辑用例 + 1 个浏览器用例；预览真出 canvas） | [m4-kickoff.md](m4-kickoff.md) |
 | **M4-3**（仪表板 + 全局筛选） | **✅ 完成**（栅格布局、逐卡渲染、筛选下发；3+5 用例 + 1 浏览器用例） | [m4-kickoff.md](m4-kickoff.md) |
 | **M5**（定义上服务端） | **✅ 服务端+控制台两端完成**（`/definitions/{kind}` 五端点 + `DefinitionBackend` 四 Store 委托 + 幂等迁移） | [m5-kickoff.md](m5-kickoff.md) |
+| **M6**（门户对外） | **✅ M6-1/M6-2 完成**（过期/撤销 + 访问日志；服务端接口与页面行为都有用例） | [m6-kickoff.md](m6-kickoff.md) |
 | **M4-4**（数据门户） | **✅ 完成**（只读 `/portal/{token}`、自动刷新、删除即失效；7+1 用例） | [m4-kickoff.md](m4-kickoff.md) |
 | 文档 | 17 份（1 交接 + 1 最终计划 + 1 验收总表 + 3 验证报告 + 1 缺陷分析 + 1 契约 + 1 基线 + 8 参考/历史） | §9 文档地图 |
 
@@ -500,6 +501,7 @@ git commit -m "docs: M0-V1 闭环、环境事实与下一步顺序"
 | **dbdesk-verification-report.md** | **M0/M1 验证报告**（结论、实测数字、验收线对照、风险、复现命令） |
 | **m2-verification-report.md** | **M2 验证报告**（能力矩阵、调度器交付、四个阻塞点、五个坑、已知边界、复现） |
 | **m4-verification-report.md** | **M4 验证报告**（四层交付、实测数字、8 条设计决策、44 个用例、已知边界、复现、新增坑） |
+| **m6-kickoff.md** | **M6 启动说明**（门户生命周期/访问日志：数据模型、接口、切片、风险） |
 | **m5-verification-report.md** | **M5 验证报告**（服务端契约、后端切换、幂等迁移、端到端验证、`<库名>.sysaux` 缺陷、已知边界） |
 | **m5-kickoff.md** | **M5 启动说明**（定义上服务端：契约/存储/后端切换/迁移/验收项/风险） |
 | **m4-kickoff.md** | **M4 启动说明**（图表/数据集/仪表板/门户：数据模型、设计决策、切片与验收项、风险、优先级建议） |

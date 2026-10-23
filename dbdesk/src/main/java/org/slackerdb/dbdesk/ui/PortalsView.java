@@ -37,6 +37,9 @@ public class PortalsView extends HorizontalLayout {
     private final TextField name = new TextField("门户名");
     private final ComboBox<String> dashboard = new ComboBox<>("仪表板");
     private final IntegerField refreshSeconds = new IntegerField("自动刷新（秒，0=不刷新）");
+    private final TextField expiresAt = new TextField("过期时间（ISO-8601，留空=长期）");
+    private final com.vaadin.flow.component.checkbox.Checkbox revoked =
+            new com.vaadin.flow.component.checkbox.Checkbox("已撤销（链接立即失效）");
     private final Span link = new Span();
     private final Span status = new Span("就绪");
 
@@ -67,6 +70,10 @@ public class PortalsView extends HorizontalLayout {
         list.setHeightFull();
         list.addColumn(Portal::name).setHeader("名称").setAutoWidth(true);
         list.addColumn(portal -> dashboardName(portal.dashboardId())).setHeader("仪表板").setAutoWidth(true);
+        list.addColumn(portal -> portal.statusAt(java.time.Instant.now()))
+                .setHeader("状态").setAutoWidth(true);
+        list.addColumn(Portal::expiresAt).setHeader("过期时间").setAutoWidth(true);
+        list.addColumn(portal -> lastAccess(portal.id())).setHeader("最近访问").setAutoWidth(true);
         list.addSelectionListener(event -> event.getFirstSelectedItem().ifPresent(this::load));
         left.add(title, new HorizontalLayout(create), list);
         left.setFlexGrow(1, list);
@@ -80,6 +87,10 @@ public class PortalsView extends HorizontalLayout {
         refreshSeconds.setId("portal-refresh");
         refreshSeconds.setValue(60);
         refreshSeconds.setWidth("220px");
+        expiresAt.setId("portal-expires");
+        expiresAt.setWidth("260px");
+        expiresAt.setPlaceholder("例如 2026-12-31T23:59:59Z");
+        revoked.setId("portal-revoked");
         link.setId("portal-link");
         status.setId("portal-status");
 
@@ -100,6 +111,7 @@ public class PortalsView extends HorizontalLayout {
         });
 
         right.add(new HorizontalLayout(name, dashboard, refreshSeconds),
+                new HorizontalLayout(expiresAt, revoked),
                 new HorizontalLayout(save, remove, copy, status),
                 new H3("分享链接"), link,
                 new H3("说明"));
@@ -115,6 +127,15 @@ public class PortalsView extends HorizontalLayout {
     private void refreshDashboards() {
         dashboardItems = dashboards.all();
         dashboard.setItems(dashboardItems.stream().map(Dashboard::name).toList());
+    }
+
+    /** 最近访问时间：一次取 500 条在内存里按门户分组，避免每个门户一次请求。 */
+    private String lastAccess(String portalId) {
+        var entries = org.slackerdb.dbdesk.access.portal.PortalAccessLog.defaultLog()
+                .recent(null, 500);
+        return entries.stream().filter(entry -> entry.portalId().equals(portalId))
+                .map(org.slackerdb.dbdesk.access.portal.PortalAccessLog.Entry::at)
+                .findFirst().orElse("—");
     }
 
     private void refreshList() {
@@ -135,6 +156,8 @@ public class PortalsView extends HorizontalLayout {
         currentToken = null;
         name.setValue("");
         refreshSeconds.setValue(60);
+        expiresAt.setValue("");
+        revoked.setValue(false);
         link.setText("（保存后生成）");
         status.setText("新建门户");
         list.deselectAll();
@@ -148,6 +171,8 @@ public class PortalsView extends HorizontalLayout {
         currentToken = portal.token();
         name.setValue(portal.name());
         refreshSeconds.setValue(portal.autoRefreshSeconds());
+        expiresAt.setValue(portal.expiresAt() == null ? "" : portal.expiresAt());
+        revoked.setValue(portal.revoked());
         dashboard.setValue(dashboardName(portal.dashboardId()));
         link.setText(absoluteUrl(portal.token()));
         status.setText("已载入：" + portal.name());
@@ -161,7 +186,9 @@ public class PortalsView extends HorizontalLayout {
                     .orElseThrow(() -> new IllegalArgumentException("先选一个仪表板"));
             Portal portal = new Portal(editingId, name.getValue() == null || name.getValue().isBlank()
                     ? "未命名门户" : name.getValue(), target.id(), currentToken,
-                    refreshSeconds.getValue() == null ? 0 : refreshSeconds.getValue(), null);
+                    refreshSeconds.getValue() == null ? 0 : refreshSeconds.getValue(), null,
+                    expiresAt.getValue() == null || expiresAt.getValue().isBlank() ? null : expiresAt.getValue(),
+                    revoked.getValue());
             portals.save(portal);
             editingId = portal.id();
             currentToken = portal.token();

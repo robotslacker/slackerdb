@@ -72,6 +72,15 @@ public class PortalView extends VerticalLayout implements BeforeEnterObserver {
 
     private void render() {
         Optional<Portal> portal = portals.findByToken(token);
+        // 生命周期检查：撤销/过期都要给出明确原因，而不是笼统的"无效"
+        if (portal.isPresent() && !portal.get().usableAt(java.time.Instant.now())) {
+            title.setText(portal.get().revoked() ? "该分享链接已被撤销" : "该分享链接已过期");
+            subtitle.setText("请联系看板维护者重新生成分享链接。");
+            canvas.removeAll();
+            status.setText("");
+            UI.getCurrent().setPollInterval(-1);
+            return;
+        }
         if (portal.isEmpty()) {
             title.setText("链接无效或已失效");
             subtitle.setText("请联系看板维护者重新生成分享链接。");
@@ -89,6 +98,12 @@ public class PortalView extends VerticalLayout implements BeforeEnterObserver {
         title.setText(dashboard.name());
         subtitle.setText("数据门户 · 只读 · 最后刷新 "
                 + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")));
+
+        // 访问日志：尽力而为，写失败不影响渲染
+        new org.slackerdb.dbdesk.access.portal.PortalAccessLog(
+                java.nio.file.Path.of(System.getProperty("user.home"), ".dbdesk", "portal-access.jsonl"),
+                System.getProperty("dbdesk.management.url"))
+                .record(portal.get().id(), portal.get().token(), "/portal/" + portal.get().token());
 
         DashboardData.Result result = new DashboardData(datasets, charts).render(dashboard, null, 2_000);
         canvas.removeAll();
