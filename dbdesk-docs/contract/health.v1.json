@@ -1,0 +1,8 @@
+{
+  "_about": "冻结的 /health 响应样例（contract v1）。字段只增不减。",
+  "status": "UP",
+  "database": "UP",
+  "management": "UP",
+  "instanceState": "RUNNING",
+  "ts": 1792676844
+}

@@ -44,6 +44,10 @@ public class DBInstanceX {
     private final DBInstance dbInstance;
     private final AtomicLong backendApiHistoryId = new AtomicLong(1);
     private final APIService apiService;
+    /** M5 定义存储服务（构造时注册 /definitions/* 路由）。 */
+    private org.slackerdb.dbserver.service.DefinitionService definitionService;
+    /** M6 门户访问日志服务。 */
+    private org.slackerdb.dbserver.service.PortalAccessService portalAccessService;
     private final PluginService pluginService;
     private final McpServer mcpServer;
     public BoundedQueue<APIHistoryRecord> apiHistoryList
@@ -456,6 +460,13 @@ public class DBInstanceX {
         */
         this.apiService = new APIService(dbInstance, this.managementApp, dbInstance.logger);
 
+        // M5：定义存储（数据集/图表/仪表板/门户）。路由必须在这里注册完，
+        // 且不能晚于下面的通配处理器（管理口有 "/{...}" 的兜底路由）。
+        this.definitionService = new org.slackerdb.dbserver.service.DefinitionService(
+                dbInstance, this.managementApp, dbInstance.logger);
+        this.portalAccessService = new org.slackerdb.dbserver.service.PortalAccessService(
+                dbInstance, this.managementApp, dbInstance.logger);
+
         // 初始化SQLREPL服务,MCP服务
         try {
             SqlReplServer sqlReplServer = new SqlReplServer(dbInstance, this.managementApp, dbInstance.logger);
@@ -719,6 +730,7 @@ public class DBInstanceX {
         features.put("plugins", this.dbInstance.getPluginManager() != null);
         features.put("sqlRepl", true);
         features.put("copyOut", true);
+        features.put("definitions", true);
         features.put("sqlHistory", "ON".equalsIgnoreCase(serverConfiguration.getSqlHistory()));
         features.put("apiHistory", "ON".equalsIgnoreCase(serverConfiguration.getDataServiceHistory()));
         capabilities.put("features", features);

@@ -1,0 +1,43 @@
+{
+  "_about": "冻结的 /capabilities 响应样例（contract v1）。字段只增不减；去掉字段属于破坏性变更，需升 apiVersion。",
+  "apiVersion": 1,
+  "server": {
+    "name": "m0",
+    "version": "0.2.2",
+    "pid": 12345
+  },
+  "ports": {
+    "pg": 4409,
+    "management": 8409,
+    "managementEnabled": true
+  },
+  "accessMode": "READ_WRITE",
+  "features": {
+    "dataService": true,
+    "mcp": true,
+    "plugins": true,
+    "sqlRepl": true,
+    "copyOut": true,
+    "sqlHistory": false,
+    "apiHistory": false
+  },
+  "plugins": [
+    {
+      "id": "plugin-scheduler",
+      "version": "0.2.2",
+      "state": "STARTED",
+      "contributes": {
+        "routePrefix": "/scheduler",
+        "contractVersion": 1,
+        "capabilities": {
+          "etl": true,
+          "hopReady": true
+        }
+      }
+    }
+  ],
+  "contracts": {
+    "managementApi": 1,
+    "mcp": "2026-07-28"
+  }
+}
