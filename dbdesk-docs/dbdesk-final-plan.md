@@ -334,3 +334,9 @@
 > （探活失败才退役），连接级异常在关闭前先回 `XX000`。
 > 详见 [pgwire-batch-eof-analysis.md](pgwire-batch-eof-analysis.md)。
 > `CsvImporter` 仍逐行 `executeUpdate`，理由与缺陷无关：批量拿不到"第几行错"，且 autocommit 下批量非原子。
+
+---
+
+## 13. M5（定义上服务端）—— 待开工
+
+范围与契约见 [m5-kickoff.md](m5-kickoff.md)：四类定义（数据集/图表/仪表板/门户）从本地文件搬到服务端，`/capabilities` 新增 `definitions` 能力，控制台按能力自动切换后端。
