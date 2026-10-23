@@ -90,10 +90,11 @@ Portal（Dashboard 的只读投影 + 分享链接 + 自动刷新）
 
 ### M4-2 图表（≈1.5 天）
 
-- [ ] 图表编辑器：选数据集 → 选类型（line/bar/pie/scatter）→ X / Y 多选 / 分组 → 预览
-- [ ] 保存为图表定义（引用 datasetId，不复制 SQL）
-- 验收：选中数据集后能渲染出 ECharts canvas，且数据点数量与 SQL 返回行数一致；
-  切换"按月分组"后点数变化。
+- [x] 图表编辑器 `/charts`：选数据集 → 类型（line/bar/pie/scatter）→ X / Y 多选 / 分组 / 聚合 → 预览
+- [x] 保存为图表定义（引用 datasetId，不复制 SQL）；打开已保存的图表自动出图
+- [x] 选数据集时自动给默认映射（第一个维度当 X、所有度量当 Y），少点几下
+- 验收：`ChartDataTest`(5) + `ChartOptionsTest`(3) + `ChartsViewTest`(1，浏览器：预览出 canvas + option 含 series + 保存后刷新仍在)；
+  分组/聚合在 `ChartData` 里单测覆盖（同一分类多行时按 sum/avg/count/min/max 合并）。
 
 ### M4-3 仪表板（≈2 天）
 
