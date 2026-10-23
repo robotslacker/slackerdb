@@ -1,0 +1,552 @@
+# 离线开发环境准备（SlackerDB + DbDesk）
+
+> 适用：合并 `dbdesk_cow` 之后的 `master`（版本 `0.2.2`）。
+> 平台：Windows 为主，命令默认 PowerShell；Linux 的差异在各节单独标注。
+> 本文只讲**环境与依赖**：怎么在一台不能上公网的机器上编译、测试、打包，以及怎么把依赖/产物
+> 传到 Nexus。功能验收流程见 `dbdesk-docs/dbdesk-handoff.md`、`dbdesk-docs/dbdesk-verification-report.md`。
+
+---
+
+## 0. 先看结论
+
+| 你要做的事 | 需要 Node/npm？ | 需要什么 |
+|---|---|---|
+| 只编译/测试服务端（默认 reactor，10 个模块） | **不需要** | Maven 仓库（Nexus 或拷贝的本地仓库） |
+| 构建 DbDesk 控制台（`-Pdbdesk`） | **需要** Node 24.x + npm 11.x | Maven 仓库 + npm 源（Nexus 或离线缓存） |
+| 生成离线依赖包（`-Poffline-bundle`） | 构建控制台时需要 | 一次在线构建 + npm 源 |
+| 运行 DbDesk 的产物 jar | **不需要** | 无 |
+
+关键事实：
+
+1. `dbdesk` 不在默认 `<modules>` 里，必须用 `-Pdbdesk` 显式加入 reactor；因此**普通 `mvn package` 不会碰 Node**。
+2. `dbdesk` 里有自定义前端代码（CodeMirror / ECharts），Vaadin 25 会真的跑 Vite + npm；
+   早期"无自定义前端"时的预编译 bundle 路径已经不再适用。
+3. **运行期永远不需要 Node**：前端产物在构建时打进 jar（`META-INF/VAADIN/`）。
+4. 仓库内置 `-Poffline-bundle` 任务，一条命令即可生成离线依赖包（见 §3.4）；它**不在默认构建里**，
+   不加 profile 时对普通构建零影响。
+
+三种离线拓扑，按现场条件选一种：
+
+| 方案 | 适用 | 做法 | 维护成本 |
+|---|---|---|---|
+| **A. 单机全离线** | 只有一两台机器，没有 Nexus | 在线机做一次全量构建，拷 `~/.m2/repository` + npm cache + Node 安装包 | 低，但每台机器要拷几 GB |
+| **B. Nexus 代理（推荐）** | 团队/CI，Nexus 能出网 | Nexus 代理 maven central 与 npm registry；构建机只指向 Nexus | 最低，长期推荐 |
+| **C. Nexus 无外网** | 完全隔离 | 在线机准备依赖 → 手工上传 Nexus（Maven deploy / npm publish / raw） | 高，npm 传递依赖要格外小心（见 §4.2） |
+
+---
+
+## 1. 版本矩阵
+
+| 组件 | 锁定版本 | 检查命令 |
+|---|---|---|
+| JDK | **21**（实测 21.0.10；`maven.compiler.release=21` 有 enforcer 硬校验） | `java -version` |
+| Maven | **3.9+**（实测 3.9.9 / 3.9.16） | `mvn -v` |
+| Git | 2.4x | `git --version` |
+| Node | **24.x**（实测 v24.19.0 / v24.22.1；Vaadin 25 官方兼容表写 26+，24.x 实测可完成生产构建） | `node -v` |
+| npm | **11.x**（随 Node 24 自带，实测 11.17 / 11.19） | `cmd /c npm -v`（PowerShell 若禁脚本，用 `cmd /c`） |
+| 浏览器（可选） | 系统 Edge（Playwright 直接驱动，不下载 Chromium） | 仅跑 UI 用例时需要 |
+
+> **Node 必须在 PATH 里**。否则 Vaadin 会尝试去 `nodejs.org` 下载自己的 Node（日志出现
+> `Downloading https://nodejs.org/dist/...`），离线环境会直接卡死。
+
+检查 Node 是否真的被 Vaadin 用上：构建日志里应出现
+`Using globally installed Node.js version 24.x`。
+
+---
+
+## 2. Nexus 仓库规划
+
+建议一次建好下面这些仓库（名字可换，后文命令按这套写）：
+
+| 仓库 | 类型 | 用途 |
+|---|---|---|
+| `maven-central` | proxy | 代理 `https://repo1.maven.org/maven2/`（有外网时） |
+| `maven-releases` | hosted (release) | 本仓库的发布版构件 |
+| `maven-snapshots` | hosted (snapshot) | 快照（本项目当前版本号是 `0.2.2`，属发布版） |
+| `maven-public` | group | `maven-releases + maven-snapshots + maven-central`，构建机只认这一个 |
+| `npm-proxy` | proxy | 代理 `https://registry.npmjs.org/`（有外网时） |
+| `npm-hosted` | hosted | 内网自己发布/镜像的 npm 包（方案 C 用） |
+| `npm-group` | group | `npm-hosted + npm-proxy`，构建机只认这一个 |
+| `raw-thirdparty` | raw | Node 安装包、离线包、`dist` zip 等大文件 |
+
+权限：给 CI/构建账号 `nx-repository-view-*-*-read`；发布账号额外给 `*-add`/`*-edit`。
+
+---
+
+## 3. 在线机器：把依赖"抓全"
+
+> 目的：得到一份完整可用的 Maven 本地仓库、一份 npm 缓存、一个 Node 安装包。
+> 如果你走方案 B（Nexus 代理），这一步可以跳过——Nexus 自己会缓存。
+
+### 3.1 Maven：做一次**真实的全量构建**
+
+不要只跑 `dependency:go-offline`：它抓不全插件（尤其是 Vaadin / Spring Boot 的构建插件），
+真正能证明"依赖齐了"的是一次完整构建。**在线机器上**：
+
+```powershell
+# Node 进 PATH（路径按实际安装位置改）
+$env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+
+# 1) 服务端 10 个模块 + 本仓库自身装进本地仓库
+mvn -DskipTests install
+
+# 2) 控制台（会跑 Vite/npm，首次较慢：含下载 + bundle 构建）
+mvn -Pdbdesk -DskipTests install
+```
+
+产物：
+
+- 本地 Maven 仓库：`%USERPROFILE%\.m2\repository`（本机若在 `settings.xml` 里改过
+  `localRepository`，以那个为准；本项目开发机实测在 `C:\work\repository`）。
+- `dbdesk/target/slackerdb-dbdesk-0.2.2.jar`（Spring Boot 可执行 jar，约 40 MB）。
+
+磁盘预算：带 dbdesk 的完整 Maven 仓库约 **1.5–2 GB**（DuckDB JDBC 单个 jar 就 ~80 MB，
+再加 Vaadin / Spring Boot 4 的依赖）；npm 依赖约 **300–500 MB**。
+
+### 3.2 npm：按 lockfile 预热缓存
+
+```powershell
+cd C:\Work\slackerdb\dbdesk
+npm ci --cache D:\offline\npm-cache
+```
+
+- `dbdesk/package.json` + `dbdesk/package-lock.json`（lockfileVersion 3）已入库，
+  `npm ci` 会严格按 lock 安装，不会顺手升级版本。
+- `node_modules` 不必带走；**要带走的是 `--cache` 指定的目录**（里面是 tarball 缓存）。
+- 如果在线机器走 npm 镜像（npmmirror 等），锁文件里的 `resolved` 可能指向镜像地址；
+  换到 Nexus 时 npm 会按 registry 重写，通常无影响；若出现 404，删掉 `node_modules` 与
+  `package-lock.json` 中的 `resolved` 字段重新生成（不建议，优先保持 lock 原样）。
+
+### 3.3 Node 安装包
+
+从 <https://nodejs.org/dist/> 下载与团队约定一致的版本，例如：
+
+- `node-v24.19.0-win-x64.msi`（简单）
+- 或 `node-v24.19.0-win-x64.zip`（免安装，解压后把目录加进 PATH，适合无管理员权限）
+
+Linux 用 `node-v24.x-linux-x64.tar.xz`。
+
+### 3.4 一键生成离线包（Maven 任务，默认不执行）
+
+仓库内置了 profile `offline-bundle`，只有显式激活才会运行：
+
+```powershell
+# 生成到 <仓库根>/offline
+mvn -Poffline-bundle validate
+
+# 生成到指定目录
+mvn -Poffline-bundle validate -Doffline.dir=D:\slackerdb-offline
+```
+
+它会调用 `tools/offline/prepare-offline-bundle.ps1`，产出：
+
+```
+offline/
+  m2/          完整 Maven 本地仓库（按真实构建抓取，含插件与测试依赖）
+  npm-cache/   npm 缓存（npm ci --offline 可用）
+  node/        Node 安装包（Windows x64 zip）
+  docs/        本说明
+  MANIFEST.txt 版本/工具链/大小/恢复步骤
+```
+
+设计要点：
+
+- 绑定在 `validate` 阶段，并且 `<inherited>false</inherited>`：只在根工程跑一次，子模块不会重复执行；
+- **默认的 `mvn package` 完全不受影响**（没有这个 profile 时插件根本不在构建里）；
+- 内部会再跑一次完整构建，并把依赖写进包内 `m2/`——这是"按真实构建抓依赖"，
+  比 `dependency:go-offline` 猜得准；重复执行会复用已有内容，只补缺失；
+- 需要 Node 在 PATH（否则 Vaadin 会尝试联网下载自己的 Node）；
+- 脚本支持 `-Clean`（从零开始）、`-Zip`（额外生成下面两个 zip）、
+  `-SkipBuild` / `-SkipNpm` / `-SkipNode`，需要这些开关时直接调用脚本：
+  `powershell -File tools\offline\prepare-offline-bundle.ps1 -OutputDir D:\offline -Clean -Zip`；
+- 想用 PowerShell 7：`-Doffline.shell=pwsh`。
+
+生成的目录可以直接拷到离线机器，按 §6.3 的方式使用（`-Dmaven.repo.local=<包>\m2` +
+`NPM_CONFIG_CACHE=<包>\npm-cache`）。
+
+### 3.5 把仓库内容打成 zip（Windows / Linux）
+
+Maven 本身没有"导出整个本地仓库"的目标（`deploy` 是上传单个构件、`install` 是写本地仓库），
+npm 也没有"导出缓存"的命令，所以离线包用脚本打包。两个包分开打，用途不同：
+
+| 脚本 | 打包内容 | 默认输出 |
+|---|---|---|
+| `tools/offline/pack-maven-repo.ps1` / `.sh` | `offline/m2`（Maven 本地仓库） | `offline/dist/slackerdb-<version>-m2.zip` |
+| `tools/offline/pack-npm-repo.ps1` / `.sh` | `offline/npm-cache`（npm 缓存） | `offline/dist/slackerdb-<version>-npm-cache.zip` |
+
+Windows：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\offline\pack-maven-repo.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\offline\pack-npm-repo.ps1
+```
+
+Linux / macOS：
+
+```bash
+chmod +x tools/offline/pack-maven-repo.sh tools/offline/pack-npm-repo.sh
+./tools/offline/pack-maven-repo.sh
+./tools/offline/pack-npm-repo.sh
+```
+
+两者都支持指定源目录/输出路径（Windows 用 `-Source` / `-Output` / `-Force`；
+Linux 用位置参数 `[源目录] [输出.zip] [--force]`），实现都基于 JDK 自带的 `jar`
+（标准 zip、支持 Zip64），不依赖 7z/zip 命令。脚本会打印条目数、大小和 SHA256。
+
+> `mvn -Poffline-bundle` 不会自动打 zip；需要 zip 时加脚本参数即可（见 §3.4 的 `-Zip`，
+> 它会调用这两个脚本）。
+
+### 3.6 本地解包与使用
+
+Windows：
+
+```powershell
+Expand-Archive .\slackerdb-0.2.2-m2.zip -DestinationPath D:\offline\m2
+Expand-Archive .\slackerdb-0.2.2-npm-cache.zip -DestinationPath D:\offline\npm-cache
+```
+
+Linux / macOS：
+
+```bash
+unzip slackerdb-0.2.2-m2.zip -d /opt/offline/m2
+unzip slackerdb-0.2.2-npm-cache.zip -d /opt/offline/npm-cache
+```
+
+然后：
+
+```powershell
+# 服务端：只用解开的 Maven 仓库
+mvn -o -Dmaven.repo.local=D:\offline\m2 -DskipTests package
+
+# 控制台：再叠加 npm 缓存
+$env:NPM_CONFIG_CACHE = "D:\offline\npm-cache"
+$env:NPM_CONFIG_OFFLINE = "true"
+mvn -o -Dmaven.repo.local=D:\offline\m2 -Pdbdesk -pl dbdesk -am -DskipTests package
+```
+
+> 解包目录必须保留 `m2/`、`npm-cache/` 的**内容结构**（zip 里没有外层目录），
+> 不要把 zip 解成 `m2/m2/...`。
+
+---
+
+## 4. 上传到 Nexus
+
+### 4.1 Maven 构件（`mvn deploy`）
+
+先在 `%USERPROFILE%\.m2\settings.xml` 里配置发布账号（`<id>` 要与 deploy 命令里的仓库 id 一致）：
+
+```xml
+<settings>
+  <servers>
+    <server>
+      <id>nexus-releases</id>
+      <username>deployer</username>
+      <password>******</password>
+    </server>
+    <server>
+      <id>nexus-snapshots</id>
+      <username>deployer</username>
+      <password>******</password>
+    </server>
+  </servers>
+</settings>
+```
+
+> 本仓库 `pom.xml` **没有** `<distributionManagement>`，所以用 `-DaltDeploymentRepository`
+> 指定目标，不必改 pom。格式：`<仓库id>::default::<仓库URL>`。
+
+发布版（当前 `0.2.2`）：
+
+```powershell
+mvn -DskipTests deploy `
+  -DaltDeploymentRepository=nexus-releases::default::https://nexus.example.com/repository/maven-releases/
+```
+
+带控制台一起发布（需要 Node 在 PATH，且会跑前端构建）：
+
+```powershell
+$env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+mvn -Pdbdesk -DskipTests deploy `
+  -DaltDeploymentRepository=nexus-releases::default::https://nexus.example.com/repository/maven-releases/
+```
+
+要点：
+
+- `deploy` 会把**父 pom + 所有在 reactor 里的模块**（jar/pom）一起上传；`-Pdbdesk` 才包含控制台。
+- 快照版本把 URL 换成 `maven-snapshots`，仓库 id 用 `nexus-snapshots`。
+- 只想上传单个构件（例如 `dist` zip）：
+
+```powershell
+mvn deploy:deploy-file `
+  -DgroupId=org.robotslacker -DartifactId=slackerdb-dist -Dversion=0.2.2 `
+  -Dpackaging=zip -Dfile=build\target\slackerdb-dist_0.2.2.zip `
+  -Durl=https://nexus.example.com/repository/maven-releases/ -DrepositoryId=nexus-releases
+```
+
+验证（用临时本地仓库，强制从 Nexus 取，避免被本机缓存骗过）：
+
+```powershell
+mvn -Dmaven.repo.local=D:\tmp\m2-verify dependency:get `
+  -Dartifact=org.robotslacker:slackerdb-dbserver:0.2.2 `
+  -DremoteRepositories=nexus::default::https://nexus.example.com/repository/maven-public/
+```
+
+### 4.2 npm 包（先想清楚再上传）
+
+**推荐**：让 Nexus 建 `npm-proxy`（Nexus 能出网即可），构建机指向 `npm-group`，
+第三方包由 Nexus 按需缓存——不需要逐个上传。
+
+只有在 **Nexus 完全不能出网**（方案 C）时才需要手工灌 `npm-hosted`。做法与注意点：
+
+1. 认证写进 `%USERPROFILE%\.npmrc`（不要提交到仓库）：
+
+   ```ini
+   registry=http://nexus.example.com/repository/npm-group/
+   //nexus.example.com/repository/npm-hosted/:_authToken=NpmToken-******
+   ```
+
+2. 发布**自己的包**（本项目目前没有要发布的 npm 包，前端产物直接打进 jar）：
+
+   ```powershell
+   npm publish --registry http://nexus.example.com/repository/npm-hosted/
+   ```
+
+3. 镜像**第三方包**：先 `npm pack <name>@<version>` 得到 tarball，再发布 tarball：
+
+   ```powershell
+   npm publish .\echarts-5.6.0.tgz --registry http://nexus.example.com/repository/npm-hosted/
+   ```
+
+   同名同版本重复发布会返回 409；Nexus 的 hosted 仓库不校验包的"所有权"，因此这种方法
+   可以镜像别人的包。
+
+4. **最大的坑是传递依赖**：`package-lock.json` 直接/间接依赖几百个包，只上传顶层包不够，
+   构建时会在某个深层依赖上 404。两种可行做法：
+   - 让 Nexus 走 `npm-proxy`（强烈推荐）；
+   - 或者不要 hosted，直接用 §3.2 的 npm 缓存 + `--offline`（见 §6.3），
+     把"缓存目录"当成离线源，避免手工枚举依赖闭包。
+
+5. 验证：
+
+   ```powershell
+   npm view @vaadin/react-components@25.3.3 version `
+     --registry http://nexus.example.com/repository/npm-group/
+   ```
+
+### 4.3 大文件（Node 安装包、离线包、`dist` zip）
+
+```powershell
+curl.exe -u deployer:****** `
+  --upload-file .\node-v24.19.0-win-x64.zip `
+  https://nexus.example.com/repository/raw-thirdparty/node/node-v24.19.0-win-x64.zip
+```
+
+下载侧就是同一路径。`build/target/slackerdb-dist_<version>.zip`、`slackerdb-src_<version>.zip`
+也可以放 raw（或按 §4.1 用 `deploy:deploy-file`）。
+
+### 4.4 离线依赖包 zip（Maven 仓库 / npm 缓存）
+
+Nexus 的 maven/npm 仓库**不能**从"整包 zip"导入（没有这种导入 API），所以离线包 zip 的
+正确落点是 **raw 仓库**：需要离线构建的人从 raw 下载、解开、按 §3.6 指向本地目录。
+
+```powershell
+curl.exe -u deployer:****** `
+  --upload-file .\offline\dist\slackerdb-0.2.2-m2.zip `
+  https://nexus.example.com/repository/raw-thirdparty/slackerdb/0.2.2/slackerdb-0.2.2-m2.zip
+
+curl.exe -u deployer:****** `
+  --upload-file .\offline\dist\slackerdb-0.2.2-npm-cache.zip `
+  https://nexus.example.com/repository/raw-thirdparty/slackerdb/0.2.2/slackerdb-0.2.2-npm-cache.zip
+```
+
+Linux：
+
+```bash
+curl -u deployer:****** --upload-file ./offline/dist/slackerdb-0.2.2-m2.zip \
+  https://nexus.example.com/repository/raw-thirdparty/slackerdb/0.2.2/slackerdb-0.2.2-m2.zip
+```
+
+> 如果目标是"让团队直接从 Nexus 的 maven/npm 仓库拿依赖"（而不是下载 zip），那不应该上传 zip，
+> 而应该：Maven 让 Nexus `maven-central` **proxy** 缓存、npm 让 Nexus `npm-proxy` 缓存
+> （方案 B）；或者用 §4.1 / §4.2 的方式逐个发布构件。zip 只用于"完全隔离的离线机器"。
+
+---
+
+## 5. 离线机器：配置
+
+### 5.1 安装工具链
+
+1. 安装 JDK 21（`JAVA_HOME` 指向它，`%JAVA_HOME%\bin` 进 PATH）。
+2. 解压 Maven 3.9+（`MAVEN_HOME`，`bin` 进 PATH）。
+3. 安装 Node 24（MSI 或解压 zip），确认 `node -v`、`npm -v` 可用。
+4. 确认：
+
+   ```powershell
+   java -version        # 21.x
+   mvn -v               # 3.9.x + Java 21
+   node -v              # v24.x
+   cmd /c npm -v        # 11.x（PowerShell 执行策略禁 npm.ps1 时用 cmd /c）
+   ```
+
+> Git Bash / WSL 里构建时注意 PATH 顺序：Windows 的 `node` 和 WSL 的 `node` 是两个东西，
+> 统一用 PowerShell 构建最省事。
+
+### 5.2 Maven：指向 Nexus（方案 B/C）
+
+`%USERPROFILE%\.m2\settings.xml`：
+
+```xml
+<settings>
+  <localRepository>C:\work\repository</localRepository>
+
+  <mirrors>
+    <mirror>
+      <id>nexus</id>
+      <mirrorOf>*</mirrorOf>
+      <url>https://nexus.example.com/repository/maven-public/</url>
+    </mirror>
+  </mirrors>
+
+  <servers>
+    <server>
+      <id>nexus-releases</id>
+      <username>deployer</username>
+      <password>******</password>
+    </server>
+  </servers>
+</settings>
+```
+
+- `mirrorOf=*` 会把所有仓库（central、插件仓库）都导到 Nexus 的 group；如果 Nexus 的 group
+  没包含某个上游仓库，把对应 proxy 加进 group，而不是在构建机上放开直连。
+- 公司有 HTTP 代理时，在 `<proxies>` 里配；Nexus 用自签证书时，把 CA 导入 JDK 的
+  `cacerts`（`keytool -importcert`），不要长期用 `-Dmaven.wagon.http.ssl.insecure=true` 绕过。
+
+方案 A（没有 Nexus）：跳过 mirror，把在线机的整个 `~/.m2/repository` 拷到离线机同一路径，
+构建时加 `-o`。
+
+### 5.3 npm：指向 Nexus（方案 B/C）
+
+**不要**把内网地址写进仓库里的 `.npmrc`（会泄露且对开源用户无意义）。用用户级配置：
+
+```powershell
+npm config set registry https://nexus.example.com/repository/npm-group/
+npm config set //nexus.example.com/repository/npm-group/:_authToken NpmToken-******
+```
+
+或环境变量（适合 CI）：
+
+```powershell
+$env:NPM_CONFIG_REGISTRY = "https://nexus.example.com/repository/npm-group/"
+$env:NPM_CONFIG_CACHE    = "D:\offline\npm-cache"   # 方案 A 才需要
+```
+
+Vaadin 的前端构建调用的是 PATH 里的 npm，会继承用户级 `.npmrc` 与环境变量。
+
+### 5.4 常用环境变量
+
+```powershell
+# UI 用例（默认跳过）不要触发 Chromium 下载
+$env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1"
+# Windows 上 Maven 输出中文乱码时
+$env:MAVEN_OPTS = "-Duser.language=en"
+```
+
+---
+
+## 6. 构建
+
+### 6.1 服务端（不需要 Node）
+
+有 Nexus（方案 B/C）：
+
+```powershell
+mvn clean package -DskipTests
+mvn test
+```
+
+全离线（方案 A）：
+
+```powershell
+mvn -o clean package -DskipTests
+mvn -o test
+```
+
+`-o` 是 Maven 离线模式：任何本地仓库缺失的依赖/插件都会**立刻失败**，这正是我们要的"离线自检"。
+
+### 6.2 DbDesk 控制台（需要 Node）
+
+```powershell
+# 1) 确认 Node 在 PATH（必须！否则 Vaadin 会去下载 Node）
+$env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+node -v
+
+# 2) 构建（-Pdbdesk 才把模块加进 reactor）
+mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package
+```
+
+判断成功的日志特征：
+
+- `Using globally installed Node.js version 24.x`（说明用的是系统 Node，没有下载）；
+- `A production mode bundle build is needed`（说明真的跑了 Vite/npm）；
+- 末尾 `BUILD SUCCESS`，产物 `dbdesk/target/slackerdb-dbdesk-0.2.2.jar`（约 40 MB）。
+
+耗时参考（前端缓存热）：首次含 npm 下载约 **168 s**，清 bundle 缓存的冷构建约 **35 s**，
+日常增量 **28–35 s**。
+
+### 6.3 完全无外网、也无 Nexus 的 npm（方案 A）
+
+```powershell
+$env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+$env:NPM_CONFIG_CACHE   = "D:\offline\npm-cache"   # 从在线机拷来的缓存
+$env:NPM_CONFIG_OFFLINE = "true"                   # 强制离线，缺包立即失败
+
+mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package
+```
+
+缓存必须是在线机用**同一份 `package-lock.json`** 跑 `npm ci --cache <dir>` 得到的；换了 lock
+就要重新预热。
+
+### 6.4 运行
+
+```powershell
+java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
+```
+
+默认会起控制台并探测/复用本机 dbserver；浏览器访问日志里的地址（默认 `http://127.0.0.1:8090/`）。
+运行不需要 Node，也不需要 npm。
+
+---
+
+## 7. 常见问题
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 构建卡在 `Downloading https://nodejs.org/dist/...` | PATH 里没有 node，Vaadin 去下自己的 Node | 先把 Node 目录加进 PATH，再重跑 |
+| `npm ERR! 404 ...` 指向某个深层依赖 | 方案 C 只上传了顶层包，传递依赖缺失 | 改用 `npm-proxy`，或改用 npm 缓存 + `--offline` |
+| `Could not resolve dependencies ... was cached in the local repository` | 拷贝来的本地仓库里 `_remote.repositories` 记录了旧仓库 id | 删掉对应构件目录下的 `_remote.repositories` 后重试；或直接用 Nexus |
+| `mvn -o` 报缺插件 | 在线机没跑过对应构建（只跑了 `dependency:go-offline`） | 在线机完整跑一遍 `mvn -Pdbdesk -DskipTests install` |
+| PowerShell 把 `-D` 参数拆开（`Unknown lifecycle phase ".failIfNoSpecifiedTests=false"`） | PowerShell 参数解析 | 每个 `-D` 参数加引号：`"-Dtest=X" "-Dfoo=bar"` |
+| jar 从 34 MB 涨到 40 MB | `dbdesk/src/main/bundles` 缓存累积了旧 chunk | 发布前删掉该目录，强制冷构建 |
+| `frontend/generated` 里几百个文件 | Vaadin 生成物，已 gitignore | 可随时删除，构建会自动重建 |
+| UI 用例卡在下载 Chromium | 没禁 Playwright 浏览器下载 | 设 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，用系统 Edge |
+| `mvn clean` 后网格测试全挂 | `clean` 删掉了 `dbdesk/target/m0db` 里的百万行夹具 | 重跑 `FetchProbe` 生成夹具，再跑用例 |
+
+---
+
+## 8. 验收清单
+
+- [ ] `java -version` = 21.x，`mvn -v` = 3.9.x，`node -v` = 24.x
+- [ ] `mvn -o -DskipTests package` 成功（服务端；证明 Maven 侧离线完整）
+- [ ] `mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package` 成功（Node 在 PATH）
+- [ ] 构建日志含 `Using globally installed Node.js version` 与 `A production mode bundle build is needed`
+- [ ] `dbdesk/target/slackerdb-dbdesk-0.2.2.jar` 存在且约 40 MB
+- [ ] `java -jar` 启动后 `GET /` 返回 200
+- [ ] `git status --short` 干净：没有 `target/`、`node_modules/`、`frontend/generated/`
+- [ ] `mvn -Poffline-bundle validate` 生成 `offline/{m2,npm-cache,node,docs,MANIFEST.txt}`
+- [ ] `pack-maven-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-m2.zip`（脚本打印条目数与 SHA256）
+- [ ] `pack-npm-repo.ps1` / `.sh` 生成 `offline/dist/slackerdb-<version>-npm-cache.zip`
+- [ ] 把两个 zip 解包后，用 `-Dmaven.repo.local` + `NPM_CONFIG_CACHE`/`NPM_CONFIG_OFFLINE` 能离线构建
+- [ ] （走 Nexus 时）用临时本地仓库从 `maven-public` 拉取 `slackerdb-dbserver:0.2.2` 成功
+- [ ] （走 Nexus 时）`npm view @vaadin/react-components@25.3.3` 从 `npm-group` 成功
+- [ ] （走 Nexus 时）两个 zip 已上传到 `raw-thirdparty`，能匿名/授权下载
