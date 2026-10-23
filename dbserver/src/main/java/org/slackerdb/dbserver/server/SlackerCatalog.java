@@ -33,6 +33,40 @@ import java.util.List;
  */
 public final class SlackerCatalog {
 
+    /**
+     * 返回 {@code bigint} 的 PG 统计函数（名字里的 {@code pg_stat_get_} 之后那一段）。
+     *
+     * <p>DuckDB 没有任何运行期统计，但客户端展示"扫描次数 / 增删改行数 / 元组数 / 读写块数 /
+     * VACUUM、ANALYZE 次数"时会直接调这些函数。名字取自 PG 的 {@code pg_stat_all_tables}、
+     * {@code pg_stat_all_indexes}、{@code pg_statio_all_tables} 三张视图所用到的函数，
+     * 覆盖客户端统计面板的实际取数面。</p>
+     */
+    public static final List<String> PG_STAT_COUNTER_FUNCTIONS = List.of(
+            "numscans",            // seq_scan / idx_scan
+            "tuples_returned",     // seq_tup_read / idx_tup_read
+            "tuples_fetched",      // idx_tup_fetch
+            "tuples_inserted",     // n_tup_ins
+            "tuples_updated",      // n_tup_upd
+            "tuples_deleted",      // n_tup_del
+            "tuples_hot_updated",  // n_tup_hot_upd
+            "live_tuples",         // n_live_tup
+            "dead_tuples",         // n_dead_tup
+            "mod_since_analyze",   // n_mod_since_analyze
+            "ins_since_vacuum",    // n_ins_since_vacuum
+            "blocks_fetched",      // heap_blks_read / idx_blks_read
+            "blocks_hit",          // heap_blks_hit / idx_blks_hit
+            "vacuum_count",
+            "autovacuum_count",
+            "analyze_count",
+            "autoanalyze_count");
+
+    /** 返回 {@code timestamptz} 的 PG 统计函数（"最后一次 VACUUM / ANALYZE 是什么时候"）。 */
+    public static final List<String> PG_STAT_TIME_FUNCTIONS = List.of(
+            "last_vacuum_time",
+            "last_autovacuum_time",
+            "last_analyze_time",
+            "last_autoanalyze_time");
+
     private SlackerCatalog() {
     }
 
@@ -173,6 +207,78 @@ public final class SlackerCatalog {
                 )
                 """);
 
+        // pg_aggregate：客户端枚举聚合函数时按 PG 的写法
+        //   pg_proc p JOIN pg_aggregate a ON a.aggfnoid = p.oid
+        // 取聚合标记；DuckDB 没有这张关系，整条查询直接报
+        //   Catalog Error: Table with name pg_aggregate does not exist
+        // 本地 pg_proc 本来就是空表（见上面），所以这里也只建**空表**：
+        // 客户端会得到"没有聚合函数"的空结果，而不是一条报错。
+        baseDdl.add("""
+                create or replace table duck_catalog.pg_aggregate
+                (
+                 aggfnoid        oid,
+                 aggkind         char,
+                 aggnumdirectargs smallint,
+                 aggtransfn      text,
+                 aggfinalfn      text,
+                 aggcombinefn    text,
+                 aggserialfn     text,
+                 aggdeserialfn   text,
+                 aggmtransfn     text,
+                 aggminvtransfn  text,
+                 aggmfinalfn     text,
+                 aggfinalextra   bool,
+                 aggmfinalextra  bool,
+                 aggfinalmodify  char,
+                 aggmfinalmodify char,
+                 aggsortop       oid,
+                 aggtranstype    oid,
+                 aggtransspace   integer,
+                 aggmtranstype   oid,
+                 aggmtransspace  integer,
+                 agginitval      text,
+                 aggminitval     text
+                )
+                """);
+
+        // pg_stat_activity：同样只建**空表**（列与 PG 16 对齐）。
+        //
+        // 为什么不做成实时的：DuckDB 的后端连接看不到 Java 侧的 PG 会话表，要做实时只能
+        // 在每条查询的改写阶段现造 SQL，或者维护一张随登录/退出增删的表 —— 前者把改写器
+        // 变成兼容性运行时，后者要在连接生命周期里做写事务（失败模式、并发、事务归属都很难
+        // 交代）。这两样都不划算：会话的观测与终止已经有明确的权威入口 ——
+        //   * GET  /status                  （sessions 列表：pid/库/用户/应用名/正在执行的 SQL）
+        //   * POST /sessions/{sessionId}/kill
+        //   * SQL  KILL <sessionId>
+        // 所以 PG 侧的这张关系保持零行：客户端面板显示"没有会话"，而不是整条查询失败。
+        baseDdl.add("""
+                create or replace table duck_catalog.pg_stat_activity
+                (
+                 datid            oid,
+                 datname          text,
+                 pid              integer,
+                 leader_pid       integer,
+                 usesysid         oid,
+                 usename          text,
+                 application_name text,
+                 client_addr      text,
+                 client_hostname  text,
+                 client_port      integer,
+                 backend_start    timestamptz,
+                 xact_start       timestamptz,
+                 query_start      timestamptz,
+                 state_change     timestamptz,
+                 wait_event_type  text,
+                 wait_event       text,
+                 state            text,
+                 backend_xid      bigint,
+                 backend_xmin     bigint,
+                 query_id         bigint,
+                 query            text,
+                 backend_type     text
+                )
+                """);
+
         // ------------------------------------------------------------------
         // 3. 客户端会调、DuckDB 没有的函数
         // ------------------------------------------------------------------
@@ -218,6 +324,29 @@ public final class SlackerCatalog {
                             or table_name = try_cast(a as varchar))
                 )
                 """);
+
+        // 运行期统计函数：DuckDB 既没有 pg_stat_* 视图，也没有 pg_stat_get_* 函数
+        // （pg_catalog 下一个都没有）。客户端展示表/索引的统计面板时直接调
+        //   pg_catalog.pg_stat_get_numscans(i.indexrelid)
+        // 旧行为是整条元数据查询报
+        //   Catalog Error: Scalar Function with name pg_stat_get_numscans does not exist
+        // 面板直接空白 —— 缺的不是一列数据，而是整条查询。
+        //
+        // 这里为常用的一组建"空壳宏"，值一律为 NULL（= 未知）。**不要返回 0**：
+        // 在 PG 里 0 表示"确实一次都没有发生过"，会被客户端和人读成"这个索引从未被使用"，
+        // 据此删索引就是被编出来的数字误导了；NULL 才是"SlackerDB 没有这项统计"的诚实表示
+        // （客户端要显示 0 可以自己 coalesce，那是它的选择）。
+        //
+        // 返回类型必须与 PG 一致（bigint / timestamptz），否则客户端按列类型解码会出错；
+        // SQLReplacer 按命名空间前缀改写，所以以后补一个名字只需加进上面两个列表。
+        for (String statistic : PG_STAT_COUNTER_FUNCTIONS) {
+            baseDdl.add("create or replace macro duck_catalog.pg_stat_get_" + statistic
+                    + "(a) as (select cast(null as bigint))");
+        }
+        for (String statistic : PG_STAT_TIME_FUNCTIONS) {
+            baseDdl.add("create or replace macro duck_catalog.pg_stat_get_" + statistic
+                    + "(a) as (select cast(null as timestamptz))");
+        }
 
         // ------------------------------------------------------------------
         // 4. 类型目录（顺序敏感：pg_namespace 的 oid 来自 pg_type）
