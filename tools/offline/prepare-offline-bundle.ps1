@@ -146,10 +146,18 @@ if ($Clean -and (Test-Path $OutputDir)) {
     Write-Step "清理输出目录 $OutputDir"
     Remove-Item -Path $OutputDir -Recurse -Force
 }
-foreach ($dir in @($OutputDir, $m2Dir, $npmCache, $nodeDir, $docsDir)) {
+foreach ($dir in @($OutputDir, $nodeDir, $docsDir)) {
     if (-not (Test-Path $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
+}
+# 只在真要写入时才建目录：交付目录可能"只留 zip"（m2/、npm-cache/ 已删），
+# 无脑 New-Item 会造出空目录，让 MANIFEST 误报"已解包"。
+if (-not $SkipNpm -and -not (Test-Path $npmCache)) {
+    New-Item -ItemType Directory -Path $npmCache -Force | Out-Null
+}
+if (-not $SkipBuild -and -not (Test-Path $m2Dir)) {
+    New-Item -ItemType Directory -Path $m2Dir -Force | Out-Null
 }
 
 # npm 缓存固定指向包内目录：npm ci 与后面的 Vaadin 构建都复用它
@@ -222,7 +230,8 @@ if (-not $SkipBuild) {
 # 离线机上跑 `mvn test` 会直接报
 #   surefire-junit-platform ... has not been downloaded from it before
 # 所以这里按根 pom 里钉住的 surefire 版本单独补一次。
-if (Test-Path $m2Dir) {
+# 只在真正构建（或复用已解包的 m2）时执行；zip-only 的交付目录不需要再动网络。
+if (-not $SkipBuild -and (Test-Path $m2Dir)) {
     $pomText = Get-Content (Join-Path $repoRoot 'pom.xml') -Raw
     $surefireVersion = if ($pomText -match '<artifactId>maven-surefire-plugin</artifactId>\s*<version>([^<]+)</version>') {
         $matches[1].Trim()
@@ -294,12 +303,29 @@ $nodePackage = Get-ChildItem $nodeDir -File -Filter 'node-v*-win-x64.zip' -Error
     Sort-Object Name -Descending | Select-Object -First 1
 $nodePackageLine = if ($nodePackage) { $nodePackage.Name } else { '（未放入）' }
 
+# zip 路径与"交付形态"判断（目录已删、只留 zip 时要如实标注）
+$distDir = Join-Path $OutputDir 'dist'
+$m2ZipName = "slackerdb-{0}-m2.zip" -f $projectVersion
+$npmZipName = "slackerdb-{0}-npm-cache.zip" -f $projectVersion
+$m2Zip = Join-Path $distDir $m2ZipName
+$npmZip = Join-Path $distDir $npmZipName
+
+$m2DirSize = Get-DirectorySizeMb $m2Dir
+$npmDirSize = Get-DirectorySizeMb $npmCache
+$m2ZipSize = if (Test-Path $m2Zip) { [math]::Round((Get-Item $m2Zip).Length / 1MB, 1) } else { 0 }
+$npmZipSize = if (Test-Path $npmZip) { [math]::Round((Get-Item $npmZip).Length / 1MB, 1) } else { 0 }
+$hasM2Dir = Test-Path $m2Dir
+$hasNpmDir = Test-Path $npmCache
+$m2ZipOnly = (-not $hasM2Dir) -and ($m2ZipSize -gt 0)
+
 # 同目录下可能已经放了 JDK/Maven/Node/Git 安装包（手工准备的离线工具链），一并列出。
-$toolchainPackages = Get-ChildItem $OutputDir -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^(jdk|apache-maven|node-v|PortableGit)' } |
+$toolchainPackages = Get-ChildItem $OutputDir -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^(jdk|apache-maven|PortableGit)' } |
     Sort-Object Name
 $toolchainLine = if ($toolchainPackages) {
-    ($toolchainPackages | ForEach-Object { '  - ' + $_.Name }) -join "`r`n"
+    ($toolchainPackages | ForEach-Object {
+        if ($_.PSIsContainer) { '  - ' + $_.Name + '\（目录）' } else { '  - ' + $_.Name }
+    }) -join "`r`n"
 } else { '  （无）' }
 
 # UI 测试（Playwright）：driver-bundle 里带各平台 Node，所以离线机不需要 Node；
@@ -318,15 +344,42 @@ foreach ($candidate in @(
         'C:\Program Files\Microsoft\Edge\Application\msedge.exe')) {
     if (Test-Path $candidate) { $browserPath = $candidate; break }
 }
-$playwrightLine = if ($playwrightJar) { $playwrightJar.Name } else { '未找到（UI 测试不可用）' }
+$playwrightLine = if ($playwrightJar) { $playwrightJar.Name }
+    elseif ($m2ZipOnly) { "在 dist\$m2ZipName 内（未解包）" }
+    else { '未找到（UI 测试不可用）' }
 $driverLine = if ($driverJar) {
     '{0}（{1} MB，内含各平台 Node）' -f $driverJar.Name, [math]::Round($driverJar.Length / 1MB, 1)
-} else { '未找到（UI 测试不可用）' }
+} elseif ($m2ZipOnly) { "在 dist\$m2ZipName 内（未解包；解包后约 205 MB）" }
+else { '未找到（UI 测试不可用）' }
 $browserLine = if ($browserPath) {
     '{0}（{1}）' -f $browserPath, (Get-Item $browserPath).VersionInfo.ProductVersion
 } else { "未找到（用 -Ddbdesk.ui.edge=... 指定 Chrome/Edge）" }
-if (-not $driverJar) {
+if (-not $driverJar -and -not $m2ZipOnly) {
     Write-Host '  [警告] m2 里没有 playwright driver-bundle，离线机上 UI 测试会失败。' -ForegroundColor Yellow
+}
+
+$m2ContentLine = if ($hasM2Dir) { "m2/         已解包（$m2DirSize MB）" }
+    elseif ($m2ZipSize -gt 0) { "dist\$m2ZipName（$m2ZipSize MB，未解包）" }
+    else { 'm2 缺失' }
+$npmContentLine = if ($hasNpmDir) { "npm-cache/  已解包（$npmDirSize MB）" }
+    elseif ($npmZipSize -gt 0) { "dist\$npmZipName（$npmZipSize MB，未解包）" }
+    else { 'npm-cache 缺失' }
+
+$m2Usage = if ($hasM2Dir) {
+    '     mvn -o -Dmaven.repo.local=<本目录>\m2 -DskipTests package'
+} else {
+    "     1) Expand-Archive dist\$m2ZipName -DestinationPath <目标>\m2`r`n" +
+    '     2) mvn -o -Dmaven.repo.local=<目标>\m2 -DskipTests package'
+}
+$npmUsage = if ($hasNpmDir) {
+    "     `$env:NPM_CONFIG_CACHE = `"<本目录>\npm-cache`"`r`n" +
+    "     `$env:NPM_CONFIG_OFFLINE = `"true`"`r`n" +
+    '     mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package'
+} else {
+    "     1) Expand-Archive dist\$npmZipName -DestinationPath <目标>\npm-cache`r`n" +
+    "     2) `$env:NPM_CONFIG_CACHE = `"<目标>\npm-cache`"`r`n" +
+    "        `$env:NPM_CONFIG_OFFLINE = `"true`"`r`n" +
+    '     3) mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package'
 }
 
 $manifest = @"
@@ -345,11 +398,11 @@ Node  : $nodeVersion
 
 内容
 ----
-m2/         Maven 本地仓库（构建本工程所需，含插件与测试依赖）
-npm-cache/  npm 缓存（dbdesk 前端依赖，供 npm ci --offline 使用）
+$m2ContentLine
+$npmContentLine
 node/       $nodePackageLine（离线机安装后加入 PATH）
 docs/       离线环境说明
-dist/       可上传/分发的 zip（m2、npm-cache；用 -Zip 生成）
+dist/       可上传/分发的 zip（m2、npm-cache）
 check-playwright.ps1 / .sh   UI 测试前置条件自检
 
 离线工具链安装包（根目录，若已放入）
@@ -368,19 +421,17 @@ driver-bundle : $driverLine
 
 大小
 ----
-m2/        $((Get-DirectorySizeMb $m2Dir)) MB
-npm-cache/ $((Get-DirectorySizeMb $npmCache)) MB
-node/      $((Get-DirectorySizeMb $nodeDir)) MB
+m2        : $(if ($hasM2Dir) { "$m2DirSize MB（目录）" } else { "未解包；zip $m2ZipSize MB" })
+npm-cache : $(if ($hasNpmDir) { "$npmDirSize MB（目录）" } else { "未解包；zip $npmZipSize MB" })
+node      : $((Get-DirectorySizeMb $nodeDir)) MB
 
 在离线机器上使用
 ----------------
 1) 安装 JDK 21、Maven 3.9+，并把 Node（node/ 目录里的安装包）装好、加入 PATH。
-2) Maven 指向包内仓库（构建时加参数，或写进 settings.xml 的 localRepository）：
-     mvn -o -Dmaven.repo.local=<本目录>\m2 -DskipTests package
-3) 前端依赖使用包内缓存（无 Nexus 时）：
-     `$env:NPM_CONFIG_CACHE = "<本目录>\npm-cache"
-     `$env:NPM_CONFIG_OFFLINE = "true"
-     mvn -o -Pdbdesk -pl dbdesk -am -DskipTests package
+2) Maven 仓库（本项目按真实构建抓取，含插件、测试依赖与 surefire provider）：
+$m2Usage
+3) 前端依赖缓存（无 Nexus 时）：
+$npmUsage
 4) UI 测试（可选）：
      java -jar dbdesk\target\slackerdb-dbdesk-0.2.2.jar
      mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/"
@@ -395,9 +446,6 @@ Set-Content -Path (Join-Path $OutputDir 'MANIFEST.txt') -Value $manifest -Encodi
 #   slackerdb-<version>-m2.zip          Maven 本地仓库（给 -Dmaven.repo.local=... 用）
 #   slackerdb-<version>-npm-cache.zip   npm 缓存（给 NPM_CONFIG_CACHE + --offline 用）
 # 解包/使用/上传见 dbdesk-docs/offline-dev-environment.md。
-$distDir = Join-Path $OutputDir 'dist'
-$m2Zip = Join-Path $distDir ("slackerdb-{0}-m2.zip" -f $projectVersion)
-$npmZip = Join-Path $distDir ("slackerdb-{0}-npm-cache.zip" -f $projectVersion)
 if ($Zip) {
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
@@ -415,10 +463,8 @@ if ($Zip) {
 # ------------------------------------------------------------------ 8. 汇总
 Write-Step '完成'
 Write-Host ("  输出目录 : {0}" -f $OutputDir)
-Write-Host ("  m2       : {0} MB" -f (Get-DirectorySizeMb $m2Dir))
-Write-Host ("  npm-cache: {0} MB" -f (Get-DirectorySizeMb $npmCache))
+Write-Host ("  m2       : {0}" -f $(if ($hasM2Dir) { "$m2DirSize MB（目录）" } else { "未解包（zip $m2ZipSize MB）" }))
+Write-Host ("  npm-cache: {0}" -f $(if ($hasNpmDir) { "$npmDirSize MB（目录）" } else { "未解包（zip $npmZipSize MB）" }))
 Write-Host ("  node     : {0} MB" -f (Get-DirectorySizeMb $nodeDir))
-if ($Zip) {
-    if (Test-Path $m2Zip) { Write-Host ("  m2 zip      : {0}" -f $m2Zip) }
-    if (Test-Path $npmZip) { Write-Host ("  npm zip     : {0}" -f $npmZip) }
-}
+if (Test-Path $m2Zip) { Write-Host ("  m2 zip   : {0} ({1} MB)" -f $m2Zip, $m2ZipSize) }
+if (Test-Path $npmZip) { Write-Host ("  npm zip  : {0} ({1} MB)" -f $npmZip, $npmZipSize) }

@@ -202,6 +202,10 @@ mvn -o -Dmaven.repo.local=D:\offline\m2 -Pdbdesk -pl dbdesk -am -DskipTests pack
 
 > 解包目录必须保留 `m2/`、`npm-cache/` 的**内容结构**（zip 里没有外层目录），
 > 不要把 zip 解成 `m2/m2/...`。
+>
+> 交付目录也可以**只保留 zip**（例如 `D:\1024` 删掉了解包后的 `m2/`、`npm-cache/`）：
+> 用前解包到临时目录即可。`MANIFEST.txt` 会标注 `m2`/`npm-cache` 是"已解包"还是"未解包"，
+> `check-playwright` 检测到未解包时会先给出解包命令。
 
 ### 3.7 UI 测试（Playwright）的离线准备
 

@@ -17,7 +17,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -d "$SCRIPT_DIR/m2" ]; then
+if [ -d "$SCRIPT_DIR/m2" ] || [ -d "$SCRIPT_DIR/dist" ] || [ -f "$SCRIPT_DIR/MANIFEST.txt" ]; then
     BUNDLE_ROOT="$SCRIPT_DIR"
 else
     BUNDLE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)/offline"
@@ -28,6 +28,20 @@ BROWSER="${2:-}"
 
 echo "== Playwright 离线自检 =="
 echo "Maven 仓库: $M2"
+
+# 交付形态可能只保留 zip：先提示解包，而不是只报"缺 jar"。
+if [ ! -d "$M2" ]; then
+    M2_ZIP="$(find "$BUNDLE_ROOT/dist" -maxdepth 1 -name '*-m2.zip' 2>/dev/null | head -n 1 || true)"
+    if [ -n "$M2_ZIP" ]; then
+        echo "  [未解包] Maven 仓库 zip: $M2_ZIP"
+        echo "  先解包再自检："
+        echo "    unzip \"$M2_ZIP\" -d <目标>/m2"
+        echo "    ./check-playwright.sh <目标>/m2"
+    else
+        echo "  [缺失] Maven 仓库不存在: $M2"
+    fi
+    exit 1
+fi
 
 ok=1
 problems=()

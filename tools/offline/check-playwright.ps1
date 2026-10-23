@@ -33,7 +33,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # 兼容两种放置位置：tools/offline/（源码仓库）与离线包根目录（随包拷贝）。
-if (Test-Path (Join-Path $PSScriptRoot 'm2')) {
+# 离线包可能"只留 zip"（没有 m2/），所以不能只靠 m2/ 判断，dist/ 或 MANIFEST.txt 也算。
+if ((Test-Path (Join-Path $PSScriptRoot 'm2')) -or
+        (Test-Path (Join-Path $PSScriptRoot 'dist')) -or
+        (Test-Path (Join-Path $PSScriptRoot 'MANIFEST.txt'))) {
     $bundleRoot = $PSScriptRoot
 } else {
     $bundleRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\offline'))
@@ -46,6 +49,21 @@ $problems = New-Object System.Collections.Generic.List[string]
 
 Write-Host '== Playwright 离线自检 ==' -ForegroundColor Cyan
 Write-Host ("Maven 仓库: {0}" -f $M2)
+
+# 交付形态可能只保留 zip（例如 D:\1024 删掉了原始 m2/ 目录）：先提示解包，而不是只报"缺 jar"。
+if (-not (Test-Path $M2)) {
+    $m2Zip = Get-ChildItem (Join-Path $bundleRoot 'dist') -File -Filter '*-m2.zip' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($m2Zip) {
+        Write-Host ("  [未解包] Maven 仓库 zip：{0}" -f $m2Zip.FullName) -ForegroundColor Yellow
+        Write-Host '  先解包再自检：'
+        Write-Host ("    Expand-Archive `"{0}`" -DestinationPath <目标>\m2" -f $m2Zip.FullName)
+        Write-Host '    powershell -File check-playwright.ps1 -M2 <目标>\m2'
+    } else {
+        Write-Host ("  [缺失] Maven 仓库不存在：{0}" -f $M2) -ForegroundColor Red
+    }
+    exit 1
+}
 
 # ------------------------------------------------------------------ 1. Maven 构件
 $playwrightJar = Get-ChildItem (Join-Path $M2 'com\microsoft\playwright\playwright') `
