@@ -100,9 +100,7 @@ public class PortalView extends VerticalLayout implements BeforeEnterObserver {
                 + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")));
 
         // 访问日志：尽力而为，写失败不影响渲染
-        new org.slackerdb.dbdesk.access.portal.PortalAccessLog(
-                java.nio.file.Path.of(System.getProperty("user.home"), ".dbdesk", "portal-access.jsonl"),
-                System.getProperty("dbdesk.management.url"))
+        org.slackerdb.dbdesk.access.portal.PortalAccessLog.defaultLog()
                 .record(portal.get().id(), portal.get().token(), "/portal/" + portal.get().token());
 
         DashboardData.Result result = new DashboardData(datasets, charts).render(dashboard, null, 2_000);

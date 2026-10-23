@@ -129,7 +129,7 @@
 | M6-2 | 门户页失效原因可区分（过期 vs 撤销），且不渲染图表 | `PortalLifecycleViewTest`（1，浏览器，canvas=0） | ✅ |
 | M6-3 | 访问日志服务端接口：写入 204、按 portalId 过滤、limit 钳位、缺 portalId 400 | `PortalAccessApiTest`（2） | ✅ |
 | M6-4 | 访问日志控制台双后端（服务端/文件），坏行跳过、写失败不影响渲染 | `PortalLifecycleTest#accessLogFileBackend`（+ 端到端手测） | ✅ |
-| M6-5 | 独立日志查看页（过滤/分页） | — | ⏳ M6-3 |
+| M6-5 | 独立日志查看页 `/portal-access`（按门户过滤、条数档位） | `PortalAccessViewTest`（1，浏览器：打开门户→日志页出现该条） | ✅ |
 
 > 范围与接口见 [m6-kickoff.md](m6-kickoff.md)。
 

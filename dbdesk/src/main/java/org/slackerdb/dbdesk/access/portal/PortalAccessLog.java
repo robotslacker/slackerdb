@@ -48,8 +48,11 @@ public final class PortalAccessLog {
     /** 默认：有管理口就写服务端，否则写本机文件。 */
     public static PortalAccessLog defaultLog() {
         String managementUrl = System.getProperty("dbdesk.management.url");
-        return new PortalAccessLog(
-                Path.of(System.getProperty("user.home"), ".dbdesk", "portal-access.jsonl"),
+        String override = System.getProperty("dbdesk.portal-access.file");
+        Path target = override != null && !override.isBlank()
+                ? Path.of(override)
+                : Path.of(System.getProperty("user.home"), ".dbdesk", "portal-access.jsonl");
+        return new PortalAccessLog(target,
                 managementUrl == null || managementUrl.isBlank() ? null : managementUrl);
     }
 

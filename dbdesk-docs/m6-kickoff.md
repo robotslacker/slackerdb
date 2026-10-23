@@ -76,13 +76,14 @@ create table <库名>.sysaux.portal_access (
 
 - [x] 服务端 `POST/GET /portal-access`（`accessed_at` 列、limit 钳位、缺 portalId 400）
 - [x] 控制台 `PortalAccessLog`（服务端/文件双后端、尽力而为、坏行跳过）
-- [x] 门户页渲染时记一条；管理页「最近访问」列
+- [x] 门户页渲染时记一条；管理页「最近访问」列；独立日志页 `/portal-access`
 - 验收：`PortalAccessApiTest`（2，dbserver 契约）、`PortalLifecycleTest#accessLogFileBackend`（文件后端）
 
-### M6-3 日志查看页（可选，未做）
+### M6-3 日志查看页 —— 完成
 
-- [ ] `/portal-access` 独立页：按门户过滤、时间倒序、分页
-- 验收：页面上能按 portalId 过滤并看到条数
+- [x] `/portal-access` 独立页：按门户过滤、条数档位（50/200/500）、时间倒序
+- [x] 日志文件可用 `-Ddbdesk.portal-access.file` 覆盖（测试/多环境隔离）
+- 验收：`PortalAccessViewTest`（1，浏览器：打开门户 → 日志页出现该条记录，含门户名与路径）
 
 ---
 

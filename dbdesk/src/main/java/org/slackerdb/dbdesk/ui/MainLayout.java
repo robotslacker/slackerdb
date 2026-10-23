@@ -67,6 +67,7 @@ public class MainLayout extends AppLayout {
         nav.addItem(new SideNavItem("图表", ChartsView.class, VaadinIcon.CHART.create()));
         nav.addItem(new SideNavItem("仪表板", DashboardsView.class, VaadinIcon.GRID.create()));
         nav.addItem(new SideNavItem("数据门户", PortalsView.class, VaadinIcon.SHARE.create()));
+        nav.addItem(new SideNavItem("门户访问日志", PortalAccessView.class, VaadinIcon.EYE.create()));
         nav.addItem(new SideNavItem("定义存储", DefinitionsView.class, VaadinIcon.CLOUD.create()));
         if (etlDeclared) {
             nav.addItem(new SideNavItem("ETL 调度", SchedulerView.class, VaadinIcon.CALENDAR.create()));
