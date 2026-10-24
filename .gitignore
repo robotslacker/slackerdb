@@ -9,7 +9,8 @@ localtest/
 */*.iml
 dbcli/gen/
 docs
-offline
+/offline
+/.offline.staging-*
 
 # ============================================================
 # dbdesk（Vaadin 控制台）

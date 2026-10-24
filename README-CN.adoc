@@ -40,7 +40,12 @@ SlackerDB 面向的是这样一类团队：想要 DuckDB 的分析性能，但�
 ==== 从源码构建：
 
 ....
-    # 确保已准备好 JDK21 和 maven 3.9+。
+    构建前请确认当前机器上已经存在如下必要的文件：
+    # 1：符合版本要求的JDK （JDK21）
+    # 2：符合版本要求的Maven （Maven 3.9.9）
+    # 3：符合版本要求Node （Node v24）
+    # 上述文件都应该存在于PATH内，可以直接被访问。
+
     # 下载源代码
     git clone ...
     # 编译
@@ -57,12 +62,6 @@ SlackerDB 面向的是这样一类团队：想要 DuckDB 的分析性能，但�
     #        执行同样的 maven 命令，即可从源码重新构建全部产物。
 ....
 
-TIP: 在 zh-CN 的 Windows 上用 **JDK 17 及更早版本** 构建时，建议加上
-`MAVEN_OPTS=-Dfile.encoding=UTF-8`（JDK 21 默认就是 UTF-8，无需设置）。
-否则文档 PDF 阶段会多出一行 `error reading or parsing <M2_HOME>/conf/settings.xml`：
-那是 JRuby 里 jar-dependencies 按 GBK 读 UTF-8 的 Maven 配置导致的告警，
-**不影响产物**（PDF 照常生成），只是看着像构建错误。
-
 ==== 生成离线包
 
 在联网机器上安装一次插件，然后生成 `offline/javarepo` 和 `offline/npmrepo`：
@@ -72,13 +71,80 @@ TIP: 在 zh-CN 的 Windows 上用 **JDK 17 及更早版本** 构建时，建议�
     mvn -Poffline-package validate
 ....
 
-把 `offline/` 拷到离线机器，用其中的 Maven 仓库和 npm 缓存构建
-（`<offline>` 指该目录）：
+命令同时生成 `offline/javarepo.zip` 和 `offline/npmrepo.zip`，并删除未压缩的
+`javarepo/`、`npmrepo/` 目录。把这两个 zip 拷到离线机器，解压到同一目录即可。
+需要保留未压缩目录时加 `-Doffline.zip=false`。
+
+NOTE: `mvn clean` 也会删除项目下的 `offline/` 目录（它是生成物，可用 `-Poffline-package` 重新生成）。
+离线机上请把仓库解压到项目目录之外，或在离线机上省略 `clean`，否则正在被
+`-Dmaven.repo.local.tail=<offline>/javarepo` 使用的仓库会在构建中途被删掉。
+
+构建前请确认当前机器上已经存在如下必要的文件：
+
+* *1：符合版本要求的JDK （JDK21）*
+* *2：符合版本要求的Maven （Maven 3.9.9）*
+* *3：符合版本要求Node （Node v24）*
+
+上述文件都应该存在于PATH内，可以直接被访问。
+
+离线机上先用包内的 Maven 仓库安装插件（先把 `javarepo.zip`、`npmrepo.zip`
+解压到 `<offline>`）：
+
+....
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -f offline-package-maven-plugin/pom.xml install
+
+    NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true \
+      mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -Poffline-package validate
+....
+
+NOTE: 离线机上执行 `validate` 时没有 registry，`offline-package` 会用 `NPM_CONFIG_CACHE`
+指向的上一份 npmrepo 作为种子（缓存 + tarball），不再执行需要联网的 `npm pack`；
+所以要保留上面的 `NPM_CONFIG_CACHE=<offline>/npmrepo`。首次生成离线包时（联网机器）
+不需要设置它。
+
+然后用其中的 Maven 仓库和 npm 缓存构建（`<offline>` 指该目录）：
 
 ....
     mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo clean package
+
     NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
 ....
+
+不涉及 npm 的模块用第一条即可；dbdesk/Vaadin 用第二条。
+单模块构建加 `-am`；`deploy` 到 `file://` 时不要加 `-o`。
+
+NOTE: 离线构建时 Vaadin 可能打印 `POM ... is missing` 警告（针对插件的可选依赖），
+不影响构建结果，以 `BUILD SUCCESS` 为准。
+
+==== UI 测试浏览器（可选）
+
+Playwright 的 driver bundle 已经在离线 Maven 仓库里，不需要 `chromedriver`。
+Windows 和 Linux 的 UI 测试统一使用 Chrome/Chromium（Linux 没有 Edge）。
+把浏览器放到 `<offline>/browsers/` 下，并在测试时显式指定路径：
+
+....
+    # Windows
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -pl dbdesk -am test \
+      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
+      "-Ddbdesk.ui.browser=D:\offline\browsers\chrome-win64\chrome.exe"
+
+    # Linux
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -pl dbdesk -am test \
+      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
+      "-Ddbdesk.ui.browser=/opt/offline/browsers/chrome-linux64/chrome"
+....
+
+不设置 `dbdesk.ui.url` 时 UI 测试会跳过。不设置 `dbdesk.ui.browser` 时，测试会在
+Windows/Linux 自动探测 Chrome，找不到时回退 `channel=chrome`。
+旧属性 `dbdesk.ui.edge` 仍作为兼容别名。
 
 ==== 启动数据库服务器
 

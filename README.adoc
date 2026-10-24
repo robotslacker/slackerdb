@@ -36,7 +36,12 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
 ==== Build from source:
 
 ....
-    # make sure you have JDK21 and maven 3.9+ ready.
+    # Before building, make sure the following are installed and directly available on `PATH`:
+    # 1: JDK 21
+    # 2: Maven 3.9.9
+    # 3: Node v24
+    # All of them must be directly accessible from `PATH`.
+
     # Download source code
     git clone ...
     # compile it
@@ -54,13 +59,6 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
     #        rebuild everything from source.
 ....
 
-TIP: On a zh-CN Windows box building with **JDK 17 or earlier**, add
-`MAVEN_OPTS=-Dfile.encoding=UTF-8` (JDK 21 already defaults to UTF-8, nothing to do).
-Without it the documentation PDF step prints one extra line,
-`error reading or parsing <M2_HOME>/conf/settings.xml`: it comes from the `jar-dependencies`
-gem inside JRuby reading the (UTF-8) Maven settings with the platform GBK charset.
-It is **harmless** (the PDF is produced as usual), but it reads like a build error.
-
 ==== Build an offline package
 
 On a machine with network access, install the offline-package plugin once and generate
@@ -71,13 +69,82 @@ On a machine with network access, install the offline-package plugin once and ge
     mvn -Poffline-package validate
 ....
 
-Copy `offline/` to the offline machine, then build against the packaged Maven repository
-and npm cache (`<offline>` is that directory):
+The command also writes `offline/javarepo.zip` and `offline/npmrepo.zip`, and removes the
+uncompressed `javarepo/` and `npmrepo/` directories. Copy those two zips to the offline
+machine and unzip them into the same directory. Use `-Doffline.zip=false` if you want to
+keep the uncompressed directories.
+
+NOTE: `mvn clean` also deletes the project-local `offline/` directory (it is generated output and
+`-Poffline-package` recreates it). On the offline machine, unzip the repository outside the project
+tree, or omit `clean`, so that a build using `-Dmaven.repo.local.tail=<offline>/javarepo` does not
+delete its own repository mid-build.
+
+Before building, make sure the following are installed and directly available on `PATH`:
+
+* *1: JDK 21*
+* *2: Maven 3.9.9*
+* *3: Node v24*
+
+All of them must be directly accessible from `PATH`.
+
+On the offline machine, install the plugin from the source tree using the packaged repository
+(before this, unzip `javarepo.zip` and `npmrepo.zip` under `<offline>`):
+
+....
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -f offline-package-maven-plugin/pom.xml install
+
+    NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true \
+      mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -Poffline-package validate
+....
+
+NOTE: Without network access, `validate` seeds the new npm cache from the repository named by
+`NPM_CONFIG_CACHE` (cache + tarballs) instead of running a registry-backed `npm pack`; keep
+`NPM_CONFIG_CACHE=<offline>/npmrepo` on that command. It is not needed when the package is first
+generated on a machine with network access.
+
+Then build against the packaged Maven repository and npm cache (`<offline>` is that directory):
 
 ....
     mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo clean package
+
     NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
 ....
+
+The first command is enough for modules without npm; the second is for dbdesk/Vaadin.
+Add `-am` when building a single module; `deploy` to `file://` must omit `-o`.
+
+NOTE: Vaadin may print `POM ... is missing` warnings for optional plugin dependencies
+during an offline build. They are non-fatal; use `BUILD SUCCESS` as the result.
+
+==== UI test browser (optional)
+
+Playwright's driver bundle is already in the packaged Maven repository; no `chromedriver`
+is needed. UI tests use Chrome/Chromium on both Windows and Linux (Linux has no Edge).
+Put the browser under `<offline>/browsers/` and pass its path explicitly:
+
+....
+    # Windows
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -pl dbdesk -am test \
+      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
+      "-Ddbdesk.ui.browser=D:\offline\browsers\chrome-win64\chrome.exe"
+
+    # Linux
+    mvn -o -Dmaven.repo.local=/tmp/m2 \
+      -Dmaven.repo.local.tail=<offline>/javarepo \
+      -pl dbdesk -am test \
+      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
+      "-Ddbdesk.ui.browser=/opt/offline/browsers/chrome-linux64/chrome"
+....
+
+UI tests are skipped when `dbdesk.ui.url` is not set. If `dbdesk.ui.browser` is not set,
+the test auto-detects Chrome on Windows/Linux and falls back to `channel=chrome`.
+The legacy `dbdesk.ui.edge` property is still accepted as an alias.
 
 ==== Start db server
 

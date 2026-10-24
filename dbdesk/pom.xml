@@ -120,7 +120,7 @@
 
         <!--
             M0-V4 浏览器冒烟：用 Playwright 的 Java API，不走 npm 链。
-            浏览器用系统已装的 Edge（executablePath），并置 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ——
+            浏览器统一用系统已装的 Chrome/Chromium（executablePath），并置 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ——
             否则 Playwright 首次 create() 会去下载 ~180 MB 的 Chromium（内网实测会卡住）。
             默认跳过：只有在 -Ddbdesk.ui.url=http://127.0.0.1:8090/ 时才启用（对称 dbcli 的 -Ddbcli.it.url）。
         -->

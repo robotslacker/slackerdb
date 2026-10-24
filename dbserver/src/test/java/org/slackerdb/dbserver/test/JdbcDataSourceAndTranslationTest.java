@@ -98,7 +98,14 @@ public class JdbcDataSourceAndTranslationTest {
         // 英文**没有** bundle（源码里的英文就是原文），所以 getBundle 对 en 必然抛 ——
         // GT 正是靠 catch MissingResourceException 来回退原文。这条断言把这个设计钉住：
         // 谁要是给 GT 加个 "找不到就返回 null" 之类的改动，这里会提醒他英文路径本来就找不到。
+        //
+        // 必须禁止默认 Locale 回退：默认 Locale 是 zh_CN 时，普通 getBundle(en) 会
+        // 回退到 messages_zh_CN，不抛异常，导致测试结果随机器 Locale 变化。
         assertThrows(MissingResourceException.class, () ->
-                ResourceBundle.getBundle("org.slackerdb.jdbc.translation.messages", Locale.ENGLISH));
+                ResourceBundle.getBundle(
+                        "org.slackerdb.jdbc.translation.messages",
+                        Locale.ENGLISH,
+                        ResourceBundle.Control.getNoFallbackControl(
+                                ResourceBundle.Control.FORMAT_DEFAULT)));
     }
 }

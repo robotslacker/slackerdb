@@ -341,6 +341,26 @@
                     </execution>
                 </executions>
             </plugin>
+            <!--
+              `mvn clean` 顺带清掉离线包产物 offline/（-Poffline-package 的 collect 会重建它）。
+              fileset 的 directory 指向 offline 本身，clean 会把整个目录删掉（不只是清空内容）；
+              只挂在根 POM 上（inherited=false），各模块的 clean 行为保持不变。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <inherited>false</inherited>
+                <configuration>
+                    <filesets>
+                        <fileset>
+                            <directory>${project.basedir}/offline</directory>
+                            <includes>
+                                <include>**</include>
+                            </includes>
+                        </fileset>
+                    </filesets>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 
@@ -365,17 +385,14 @@
             dbdesk 已合入默认 reactor，collect 会自动包含它，不需要 -Pdbdesk。
         -->
         <profile>
-            <id>offline-tools</id>
-            <modules>
-                <module>offline-package-maven-plugin</module>
-            </modules>
-        </profile>
-
-        <profile>
             <id>offline-package</id>
             <properties>
                 <offline.dir>${project.basedir}/offline</offline.dir>
             </properties>
+            <!-- 让 collect 也看到插件自身，才能把构建插件所需的 Maven 插件收进 javarepo。 -->
+            <modules>
+                <module>offline-package-maven-plugin</module>
+            </modules>
             <build>
                 <plugins>
                     <plugin>

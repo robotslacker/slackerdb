@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * <p><b>运行方式</b>（先起应用，再指过去；默认不跑，对称 dbcli 的 {@code -Ddbcli.it.url}）：</p>
  * <pre>
  *   java -jar dbdesk/target/slackerdb-dbdesk-0.2.2.jar --server.port=8090
- *   mvn -Pdbdesk -pl dbdesk test -Ddbdesk.ui.url=http://127.0.0.1:8090/
+ *   mvn -pl dbdesk -am test -Ddbdesk.ui.url=http://127.0.0.1:8090/
  * </pre>
  *
  * <p><b>不下载浏览器</b>：Playwright Java 默认会在首次 {@code create()} 时去 cdn.playwright.dev
@@ -39,8 +39,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * <ol>
  *   <li>{@code PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1} —— 禁止自动下载（实测不加这条，
  *       {@code Playwright.create()} 就开始下载，哪怕已指定 executablePath）；</li>
- *   <li>直接用系统已装的 Edge 可执行文件（{@code -Ddbdesk.ui.edge=...} 可覆盖路径），
- *       找不到时回退到 {@code channel=msedge}。</li>
+ *   <li>直接用系统已装的 Chrome/Chromium 可执行文件（{@code -Ddbdesk.ui.browser=...}
+ *       可覆盖路径），找不到时回退到 {@code channel=chrome}。</li>
  * </ol>
  *
  * <p>截图落在 {@code dbdesk/target/ui-smoke.png}，作为"确实渲染过"的证据。</p>

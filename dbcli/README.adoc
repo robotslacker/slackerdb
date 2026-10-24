@@ -80,7 +80,7 @@ dbcli>
 
 === 3.2 Command line history
 
-The console history is kept across sessions in `~/slackerdb/dbcli.history`: it is read at start-up (the
+The console history is kept across sessions in `~/.slackerdb/dbcli.history`: it is read at start-up (the
 up/down keys reach statements from earlier sessions) and written back on exit.
 
 == 4. Command line options
