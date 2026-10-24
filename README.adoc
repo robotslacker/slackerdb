@@ -61,6 +61,24 @@ Without it the documentation PDF step prints one extra line,
 gem inside JRuby reading the (UTF-8) Maven settings with the platform GBK charset.
 It is **harmless** (the PDF is produced as usual), but it reads like a build error.
 
+==== Build an offline package
+
+On a machine with network access, install the offline-package plugin once and generate
+`offline/javarepo` + `offline/npmrepo`:
+
+....
+    mvn -f offline-package-maven-plugin/pom.xml install
+    mvn -Poffline-package validate
+....
+
+Copy `offline/` to the offline machine, then build against the packaged Maven repository
+and npm cache (`<offline>` is that directory):
+
+....
+    mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo clean package
+    NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
+....
+
 ==== Start db server
 
 ....

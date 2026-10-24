@@ -63,6 +63,23 @@ TIP: 在 zh-CN 的 Windows 上用 **JDK 17 及更早版本** 构建时，建议�
 那是 JRuby 里 jar-dependencies 按 GBK 读 UTF-8 的 Maven 配置导致的告警，
 **不影响产物**（PDF 照常生成），只是看着像构建错误。
 
+==== 生成离线包
+
+在联网机器上安装一次插件，然后生成 `offline/javarepo` 和 `offline/npmrepo`：
+
+....
+    mvn -f offline-package-maven-plugin/pom.xml install
+    mvn -Poffline-package validate
+....
+
+把 `offline/` 拷到离线机器，用其中的 Maven 仓库和 npm 缓存构建
+（`<offline>` 指该目录）：
+
+....
+    mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo clean package
+    NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
+....
+
 ==== 启动数据库服务器
 
 ....

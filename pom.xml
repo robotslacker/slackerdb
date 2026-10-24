@@ -34,6 +34,7 @@
         <module>plugin-example</module>
         <module>plugin-scheduler</module>
         <module>build</module>
+        <module>dbdesk</module>
     </modules>
 
     <dependencyManagement>
@@ -258,6 +259,16 @@
                     <artifactId>maven-deploy-plugin</artifactId>
                     <version>3.1.2</version>
                 </plugin>
+                <!--
+                  离线包需要支持 `mvn install`。install 是默认生命周期绑定，
+                  但根 POM 之前没有钉版本，版本会随 Maven 发行版漂移；
+                  这里与 deploy 对齐到 3.1.2。
+                -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-install-plugin</artifactId>
+                    <version>3.1.2</version>
+                </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-jar-plugin</artifactId>
@@ -322,7 +333,8 @@
                                     <version>[21,)</version>
                                 </requireJavaVersion>
                                 <requireMavenVersion>
-                                    <version>[3.9,)</version>
+                                    <!-- 离线包按 Maven 3.9.9 的默认生命周期插件验证，版本固定 -->
+                                    <version>[3.9.9,3.9.10)</version>
                                 </requireMavenVersion>
                             </rules>
                         </configuration>
@@ -334,66 +346,52 @@
 
     <profiles>
         <!--
-            dbdesk（SlackerDB 控制台）用 profile 门控，而不是直接放进 <modules>：
-            它是 Vaadin 应用，构建期需要 Node/npm/Vite，首次还要下载前端依赖（数百 MB）。
-            若放进默认 reactor，任何人跑 `mvn package` 都会被它拖住，其它模块的构建体验一起变差。
-            构建控制台：mvn -Pdbdesk -pl dbdesk -am package
+            dbdesk（SlackerDB 控制台）已经合入默认 reactor，直接参与 `mvn package`。
+            构建期仍需要 Node/npm/Vite，首次会下载前端依赖。
+            保留一个空的 dbdesk profile，仅用于兼容旧脚本/旧命令里的 `-Pdbdesk`；
+            新命令不需要再带这个 profile。
         -->
         <profile>
             <id>dbdesk</id>
-            <modules>
-                <module>dbdesk</module>
-            </modules>
         </profile>
 
         <!--
-            离线依赖包：**不随默认构建执行**，只有显式激活这个 profile 才会准备。
-            一条命令：
-                mvn -Poffline-bundle validate
-            会在仓库根目录的 offline/ 下生成
-                m2/（Maven 本地仓库）、npm-cache/、node/、docs/、MANIFEST.txt
-            供内网/无外网的机器离线编译（见 dbdesk-docs/offline-dev-environment.md）。
+            离线包插件自身：独立 POM，不继承本 POM。
+            用 profile 门控，正常 `mvn package` 不构建它。
+            先安装插件，再执行 collect：
+                mvn -f offline-package-maven-plugin/pom.xml install
+                mvn -Poffline-package validate
 
-            设计要点：
-              * 绑定在 validate 阶段 + <inherited>false</inherited>：只在根工程执行一次，
-                子模块不会各跑一遍；
-              * 默认的 `mvn package` 没有这个 profile，行为完全不变；
-              * 输出目录可用 -Doffline.dir=... 覆盖；Windows 默认用 powershell，
-                需要 PowerShell 7 时加 -Doffline.shell=pwsh；
-              * 真活由 tools/offline/prepare-offline-bundle.ps1 完成（嵌套一次 Maven 构建，
-                把依赖写进包内 m2），这样包是"按真实构建抓出来的"，不是猜出来的。
+            dbdesk 已合入默认 reactor，collect 会自动包含它，不需要 -Pdbdesk。
         -->
         <profile>
-            <id>offline-bundle</id>
+            <id>offline-tools</id>
+            <modules>
+                <module>offline-package-maven-plugin</module>
+            </modules>
+        </profile>
+
+        <profile>
+            <id>offline-package</id>
             <properties>
                 <offline.dir>${project.basedir}/offline</offline.dir>
-                <offline.shell>powershell</offline.shell>
             </properties>
             <build>
                 <plugins>
                     <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>exec-maven-plugin</artifactId>
-                        <version>3.6.3</version>
+                        <groupId>org.robotslacker.tools</groupId>
+                        <artifactId>offline-package-maven-plugin</artifactId>
+                        <version>1.0.0</version>
                         <inherited>false</inherited>
                         <executions>
                             <execution>
-                                <id>prepare-offline-bundle</id>
+                                <id>collect-offline-package</id>
                                 <phase>validate</phase>
                                 <goals>
-                                    <goal>exec</goal>
+                                    <goal>collect</goal>
                                 </goals>
                                 <configuration>
-                                    <executable>${offline.shell}</executable>
-                                    <arguments>
-                                        <argument>-NoProfile</argument>
-                                        <argument>-ExecutionPolicy</argument>
-                                        <argument>Bypass</argument>
-                                        <argument>-File</argument>
-                                        <argument>${project.basedir}/tools/offline/prepare-offline-bundle.ps1</argument>
-                                        <argument>-OutputDir</argument>
-                                        <argument>${offline.dir}</argument>
-                                    </arguments>
+                                    <outputDirectory>${offline.dir}</outputDirectory>
                                 </configuration>
                             </execution>
                         </executions>
