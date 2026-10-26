@@ -7,6 +7,7 @@ import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.test.support.PgWireClient;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -434,14 +435,26 @@ public class CopyOutTest {
         }
     }
 
-    /** FORMAT binary 暂不支持：必须明确报 0A000，而不是发客户端解不开的字节。 */
+    /** FORMAT binary：CopyOutResponse 必须声明二进制，且数据以 PGCOPY 头开始。 */
     @Test
-    void binaryFormatIsExplicitlyRejected() throws Exception {
+    void binaryFormatIsSupported() throws Exception {
         try (PgWireClient client = connect()) {
             seed(client);
             List<PgWireClient.Frame> frames = query(client, "copy co to stdout with (format binary);");
-            assertEquals("0A000", PgWireClient.errorField(frames, 'C'));
-            assertTrue(PgWireClient.types(frames).indexOf('d') < 0, "拒绝时不应发任何 CopyData");
+            assertEquals("COPY 5", commandTag(frames));
+
+            PgWireClient.Frame response = PgWireClient.ofType(frames, 'H').get(0);
+            assertEquals(1, response.body[0], "整体格式应为二进制(1)");
+            assertEquals(4, response.int16(1), "co 表有 4 列");
+
+            ByteArrayOutputStream joined = new ByteArrayOutputStream();
+            for (PgWireClient.Frame frame : PgWireClient.ofType(frames, 'd')) {
+                joined.writeBytes(frame.body);
+            }
+            byte[] payload = joined.toByteArray();
+            assertTrue(payload.length >= 21, "二进制流至少应有 19 字节头 + 2 字节结束标志");
+            assertEquals('P', (char) payload[0], "应以 PGCOPY 签名开头");
+            assertEquals('G', (char) payload[1]);
         }
     }
 

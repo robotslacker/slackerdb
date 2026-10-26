@@ -17,7 +17,7 @@ DuckDB 库 —— 这是单进程的 DuckDB 做不到的。在此之上，它还
 * *PostgreSQL 通讯协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python，以及 DBeaver 这类数据库工具。系统目录兼容层（`pg_catalog` 仿真）保证第三方客户端的元数据查询可用。
 * *多会话访问* —— 一份 DuckDB 库同时服务多个并发客户端会话，具备连接池、会话级状态，SQL 在网络 I/O 线程之外执行。
 * *查询取消* —— 客户端取消与 `KILL SESSION` 能命中真正正在执行的那条语句。
-* *高性能数据导入* —— 支持 PostgreSQL `COPY … FROM STDIN` 的 CSV 与 BINARY 两种形式。
+* *高性能数据搬运* —— 支持 PostgreSQL `COPY … FROM STDIN` 与 `COPY … TO STDOUT` 的 CSV 与 BINARY 两种形式。
 * *注册式 SQL 服务* —— 在运行时把参数化 SQL 注册为具名 HTTP 端点，自带结果缓存、服务版本与按服务设定的搜索路径。
 * *服务器管理接口* —— 管理端口提供状态与指标、数据库备份、日志查看与文件上传下载。
 * *WebSocket 异步 SQL* —— 异步执行 SQL 并分页取回结果，适用于单次请求装不下或太慢的查询。
@@ -2514,6 +2514,7 @@ int、number、double、varchar…… 复杂类型要么仍在
 
 * `COPY ... FROM STDIN` 写入 `BIGNUM`：DuckDB JDBC appender 没有 BIGNUM 的 C API 类型（`unsupported C API type: 35`），SlackerDB 当前无法支持。
 * `COPY ... FROM STDIN` 写入 `BIT`、`INTERVAL`、`TIME_NS`、`VARIANT`：同样缺少 appender 类型，只能拒绝。
+* `COPY ... TO STDOUT (FORMAT binary)` 导出 `INTERVAL`、`BIT`、`TIME_NS`、`BIGNUM`、`VARIANT`，以及嵌套的 `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`：这些类型在编码器里没有 PostgreSQL 的二进制表示，会在发出任何数据之前以 `0A000` 拒绝；这类查询请改用 CSV 或 text 格式。
 * 引擎错误的 SQLSTATE：`duckdb_jdbc` 仍返回 `null`，服务端继续按错误消息自行映射。
 
 ==== 3. postgresql-fdw

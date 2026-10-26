@@ -14,7 +14,7 @@ It runs either as a standalone server (`dbserver`) or embedded directly in a Jav
 * *PostgreSQL Wire Protocol* – Standard PostgreSQL clients connect as‑is: JDBC, ODBC, libpq, psql, Python, and database tools such as DBeaver. A system catalog compatibility layer (`pg_catalog` emulation) keeps third‑party client metadata queries working.
 * *Multi‑Session Access* – One DuckDB database served to many concurrent client sessions, with a connection pool, per‑session state, and SQL executed off the network I/O threads.
 * *Query Cancellation* – Client‑side cancellation and `KILL SESSION` reach the statement that is actually running.
-* *High‑Performance Data Import* – PostgreSQL `COPY … FROM STDIN` in CSV and BINARY form, with a streaming decode path benchmarked at roughly 0.6–2.3 million rows/second depending on shape.
+* *High‑Performance Bulk Transfer* – PostgreSQL `COPY … FROM STDIN` and `COPY … TO STDOUT` in CSV and BINARY form, with a streaming decode path benchmarked at roughly 0.6–2.3 million rows/second depending on shape.
 * *Registered SQL Services* – Register parameterized SQL as named HTTP endpoints at runtime, with result caching, service versioning, and per‑service search paths.
 * *Server Management APIs* – Status and metrics, database backup, log viewing, and file upload/download on the management port.
 * *Asynchronous SQL over WebSocket* – Execute SQL asynchronously and page through results, for queries too large or too slow for a single request.
@@ -2665,6 +2665,7 @@ Upstream blockers as of `duckdb_jdbc` 2.0.0.0 (revisit after DuckDB upgrades):
 
 * `COPY ... FROM STDIN` into `BIGNUM`: DuckDB's JDBC appender has no BIGNUM C API type (`unsupported C API type: 35`), so SlackerDB cannot support it yet.
 * `COPY ... FROM STDIN` into `BIT`, `INTERVAL`, `TIME_NS`, or `VARIANT`: same missing appender type, so they are rejected too.
+* `COPY ... TO STDOUT (FORMAT binary)` for `INTERVAL`, `BIT`, `TIME_NS`, `BIGNUM`, `VARIANT`, and nested `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`: these have no PostgreSQL binary representation in the encoder, so the statement is rejected with `0A000` before any data is sent. Use CSV or text format for such queries.
 * Engine-error SQLSTATE: `duckdb_jdbc` still returns `null` for engine errors, so SlackerDB keeps its own message-based mapping.
 
 ==== 3. postgresql-fdw

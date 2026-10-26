@@ -34,9 +34,9 @@ import java.sql.SQLException;
  * 对 BLOB 会走驱动自己的编码，因此这里按字节手工生成 —— 与
  * {@code RowEncoder} 输出 bytea 的方式保持一致。</p>
  *
- * <p><b>暂不支持 BINARY 格式</b>：{@link CopyDialect} 能解析出 {@code FORMAT binary}，
- * 但二进制 COPY OUT 需要按 DuckDB 实际类型逐列编码（尤其 LIST/MAP/STRUCT 没有 PG 表示），
- * 属于独立一批工作。这里显式报错而不是发一段客户端解不开的字节。</p>
+ * <p><b>BINARY 格式不在本类</b>：{@link CopyDialect} 能解析出 {@code FORMAT binary}，
+ * 但二进制 COPY OUT 没有分隔符/转义，每个值要按 PostgreSQL 各类型的 {@code *send}
+ * 函数编码 —— 见 {@link CopyOutBinaryEncoder}。本类只负责 TEXT / CSV。</p>
  */
 public final class CopyOutEncoder {
 

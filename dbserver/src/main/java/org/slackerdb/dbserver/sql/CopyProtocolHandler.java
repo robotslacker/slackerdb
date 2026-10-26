@@ -36,9 +36,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * {@code COPY ... FROM STDIN} 子协议的统一入口。
+ * {@code COPY ... FROM STDIN} / {@code COPY ... TO STDOUT} 的统一入口。
  *
- * <p><b>为什么需要它</b>：COPY 的识别与建流原先只做在简单查询路径（{@code QueryRequest}）上，
+ * <p><b>为什么需要它（COPY IN）</b>：COPY 的识别与建流原先只做在简单查询路径（{@code QueryRequest}）上，
  * 扩展协议（Parse/Bind/Execute）完全没有这段逻辑。于是同一条 SQL
  * （{@code COPY t FROM STDIN}）会因驱动走哪条协议而结果完全不同：
  * {@code CopyManager.copyIn()} 走简单查询（{@code QueryExecutorImpl.startCopy} 发送 {@code 'Q'}）
@@ -48,7 +48,9 @@ import java.util.Set;
  *
  * <p>把这段逻辑收敛到一处后，两条路径共用同一套校验与建流代码，不会再出现"只修好一条"的情况。</p>
  *
- * <p>子协议建立之后的报文（{@code 'd'} CopyData / {@code 'c'} CopyDone）与协议路径无关，
+ * <p><b>COPY OUT</b>：{@link #beginCopyOut} 同步推完整个导出流：TEXT/CSV 由
+ * {@link CopyOutEncoder} 编码，{@code FORMAT binary} 由 {@link CopyOutBinaryEncoder} 编码。
+ * 子协议建立之后的报文（{@code 'd'} CopyData / {@code 'c'} CopyDone）与协议路径无关，
  * 仍由 {@link CopyDataRequest} / {@link CopyDoneRequest} 处理。</p>
  */
 public final class CopyProtocolHandler {
@@ -415,14 +417,6 @@ public final class CopyProtocolHandler {
             return Result.REJECTED;
         }
 
-        if (copyDialect.binary) {
-            // 二进制 COPY OUT 尚未实现（需要按 DuckDB 实际类型逐列编码）。
-            // 显式报错，而不是发一段客户端解不开的字节。
-            sendErrorAndReady(request, ctx, out, "0A000",
-                    "COPY ... TO STDOUT with FORMAT binary is not supported yet; use text or csv");
-            return Result.REJECTED;
-        }
-
         // 组出等价的结果集查询：表形态 → SELECT（可带列清单）；子查询形态 → 去掉最外层括号的原文
         String querySql;
         if ("table".equalsIgnoreCase(copyType)) {
@@ -453,20 +447,27 @@ public final class CopyProtocolHandler {
             try (PreparedStatement ps = session.dbConnection.prepareStatement(querySql)) {
                 long handleId = session.registerRunningStatement(ps);
                 try {
-                    DuckDBPreparedStatement chunkStatement = unwrapDuckDBStatement(ps);
-                    ResultSetMetaData chunkMetaData = chunkStatement == null ? null : preparedMetaData(ps);
-
-                    // 只要有一列是 chunk 读取器不支持的（BLOB/TIME/UUID/LIST/STRUCT...），
-                    // 整条 COPY 就走原来的 ResultSet 路径：不能"部分列走 chunk、部分列走 ResultSet"，
-                    // 因为 chunk 结果是惰性数据块，没法再回头从同一个查询里按行取值。
-                    boolean chunked = chunkStatement != null && supportsChunkedCopyOut(chunkMetaData);
-                    dbInstance.logger.debug("[SERVER][COPY       ] COPY OUT path=[{}]",
-                            chunked ? "chunk" : "resultset");
-                    if (chunked) {
-                        exportedRows = copyOutChunked(request, ctx, out, chunkStatement,
-                                chunkMetaData, copyDialect);
+                    if (copyDialect.binary) {
+                        // 二进制 COPY OUT：每个值按 PostgreSQL 的 *send 函数编码（见 CopyOutBinaryEncoder）。
+                        // 类型不支持时在发出 CopyOutResponse 之前就抛 0A000，客户端拿到干净的 ErrorResponse。
+                        dbInstance.logger.debug("[SERVER][COPY       ] COPY OUT path=[binary]");
+                        exportedRows = copyOutBinary(request, ctx, out, ps);
                     } else {
-                        exportedRows = copyOutResultSet(request, ctx, out, ps, copyDialect);
+                        DuckDBPreparedStatement chunkStatement = unwrapDuckDBStatement(ps);
+                        ResultSetMetaData chunkMetaData = chunkStatement == null ? null : preparedMetaData(ps);
+
+                        // 只要有一列是 chunk 读取器不支持的（BLOB/TIME/UUID/LIST/STRUCT...），
+                        // 整条 COPY 就走原来的 ResultSet 路径：不能"部分列走 chunk、部分列走 ResultSet"，
+                        // 因为 chunk 结果是惰性数据块，没法再回头从同一个查询里按行取值。
+                        boolean chunked = chunkStatement != null && supportsChunkedCopyOut(chunkMetaData);
+                        dbInstance.logger.debug("[SERVER][COPY       ] COPY OUT path=[{}]",
+                                chunked ? "chunk" : "resultset");
+                        if (chunked) {
+                            exportedRows = copyOutChunked(request, ctx, out, chunkStatement,
+                                    chunkMetaData, copyDialect);
+                        } else {
+                            exportedRows = copyOutResultSet(request, ctx, out, ps, copyDialect);
+                        }
                     }
                 }
                 finally {
@@ -508,6 +509,57 @@ public final class CopyProtocolHandler {
     }
 
     /**
+     * 用 PostgreSQL 二进制 COPY 格式推送 COPY OUT 数据。
+     *
+     * <p>与文本路径的报文序列完全相同（{@code CopyOutResponse} →{@code CopyData} × N →
+     * {@code CopyDone} → {@code CommandComplete}），区别只有两点：</p>
+     * <ol>
+     *   <li>{@code CopyOutResponse} 声明为二进制（整体格式 1、每列格式码 1）；</li>
+     *   <li>{@code CopyData} 的载荷是 {@link CopyOutBinaryEncoder} 逐行写出的二进制行，
+     *       第一帧以 19 字节的 PGCOPY 头开始，最后一帧以 Int16 -1 结束。</li>
+     * </ol>
+     *
+     * <p>{@link CopyOutBinaryEncoder} 在发 {@code CopyOutResponse} <b>之前</b>构造：
+     * 类型不支持时抛 {@code 0A000}，客户端不会收到半截二进制流。</p>
+     */
+    private static long copyOutBinary(PostgresRequest request, ChannelHandlerContext ctx,
+                                      ByteArrayOutputStream out, PreparedStatement ps)
+            throws SQLException, IOException {
+
+        DBInstance dbInstance = request.getDbInstance();
+        long exportedRows = 0;
+        int pendingBytes = 0;
+
+        try (ResultSet rs = ps.executeQuery()) {
+            CopyOutBinaryEncoder encoder = new CopyOutBinaryEncoder(rs.getMetaData());
+            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), true);
+
+            encoder.writeHeader(out);
+            while (rs.next()) {
+                encoder.encodeRow(rs, out);
+                exportedRows++;
+                // 与 chunk 路径同一套合帧策略：按字节阈值发 CopyData，不按行发。
+                if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                    pendingBytes += writeCopyData(ctx, out, dbInstance);
+                    if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                        ctx.flush();
+                        pendingBytes = 0;
+                    }
+                }
+            }
+
+            // 结束标志必须发，哪怕一行都没有：客户端靠它确认数据流完整。
+            encoder.writeTrailer(out);
+            pendingBytes += writeCopyData(ctx, out, dbInstance);
+            if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+                ctx.flush();
+            }
+        }
+
+        return exportedRows;
+    }
+
+    /**
      * 用 DuckDB 的 chunk API 推送 COPY OUT 数据。
      *
      * <p>与 ResultSet 路径的区别只在"取值方式"：这里按 2048 行的列向量批次读取，
@@ -531,7 +583,7 @@ public final class CopyProtocolHandler {
             boolean hasChunk = reader.nextChunk();
 
             CopyOutEncoder encoder = new CopyOutEncoder(metaData, copyDialect);
-            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount());
+            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), false);
 
             // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
             if (copyDialect.csv && copyDialect.header) {
@@ -593,7 +645,7 @@ public final class CopyProtocolHandler {
             // 列数必须先于 CopyOutResponse 拿到（报文里就要带），
             // 因此这里先读一次元数据，再据此构造编码器。
             CopyOutEncoder encoder = new CopyOutEncoder(rs.getMetaData(), copyDialect);
-            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount());
+            sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), false);
 
             // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
             if (copyDialect.csv && copyDialect.header) {
@@ -616,12 +668,13 @@ public final class CopyProtocolHandler {
     }
 
     private static void sendCopyOutResponse(PostgresRequest request, ChannelHandlerContext ctx,
-                                            ByteArrayOutputStream out, int columnCount)
+                                            ByteArrayOutputStream out, int columnCount,
+                                            boolean binary)
             throws IOException {
         DBInstance dbInstance = request.getDbInstance();
         CopyOutResponse copyOutResponse = new CopyOutResponse(dbInstance);
         copyOutResponse.copyColumnCount = (short) columnCount;
-        copyOutResponse.binary = false;
+        copyOutResponse.binary = binary;
         copyOutResponse.process(ctx, request, out);
         PostgresMessage.writeAndFlush(ctx, CopyOutResponse.class.getSimpleName(),
                 out, dbInstance.logger);
