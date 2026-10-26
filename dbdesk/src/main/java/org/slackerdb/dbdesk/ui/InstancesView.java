@@ -9,7 +9,6 @@ import com.vaadin.flow.component.html.H3;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
-import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
 import com.vaadin.flow.router.RouteAlias;
 import org.slackerdb.dbdesk.access.http.Capabilities;
@@ -34,8 +33,7 @@ import java.util.Map;
 @RouteAlias("m1-ops")
 public class InstancesView extends VerticalLayout {
 
-    private final TextField managementUrl = new TextField("管理口地址");
-    private final Button connect = new Button("连接 / 刷新");
+    private final Button connect = new Button("刷新");
     private final com.vaadin.flow.component.checkbox.Checkbox autoRefresh =
             new com.vaadin.flow.component.checkbox.Checkbox("自动刷新（5 s）");
     private final Span capabilitySummary = new Span("未连接");
@@ -62,10 +60,12 @@ public class InstancesView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("实例与状态");
-
-        managementUrl.setValue(ManagementUrls.current());
-        managementUrl.setWidth("320px");
-        managementUrl.setId("mgmt-url");
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接没有管理口，实例状态不可用。");
+            guard.setId("instances-guard");
+            add(title, guard);
+            return;
+        }
 
         connect.setId("connect-button");
         connect.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
@@ -85,7 +85,7 @@ public class InstancesView extends VerticalLayout {
         configureGrids();
 
         add(title,
-                new HorizontalLayout(managementUrl, connect, autoRefresh),
+                new HorizontalLayout(connect, autoRefresh),
                 new HorizontalLayout(new Span("能力："), capabilitySummary),
                 new HorizontalLayout(new Span("健康："), healthStatus),
                 new HorizontalLayout(new Span("菜单："), menuHint),
@@ -98,6 +98,7 @@ public class InstancesView extends VerticalLayout {
                 new H3("扩展"), extensionsGrid,
                 new H3("插件"), pluginGrid);
         setFlexGrow(1, sessionGrid);
+        refresh();
     }
 
     private void configureGrids() {
@@ -182,6 +183,7 @@ public class InstancesView extends VerticalLayout {
     /** 后台轮询：等被杀的会话从 /status 消失后，回 UI 线程刷一次表并把提示写回去。 */
     private void refreshAfterKill(long sessionId, String message) {
         com.vaadin.flow.component.UI ui = getUI().orElse(null);
+        ManagementClient management = client();
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             for (int attempt = 0; attempt < 15; attempt++) {
                 try {
@@ -192,7 +194,7 @@ public class InstancesView extends VerticalLayout {
                 }
                 boolean gone;
                 try {
-                    gone = client().sessions().stream().noneMatch(session -> session.id() == sessionId);
+                    gone = management.sessions().stream().noneMatch(session -> session.id() == sessionId);
                 } catch (Exception e) {
                     gone = true;
                 }
@@ -289,7 +291,7 @@ public class InstancesView extends VerticalLayout {
 
     private ManagementClient client() {
         if (client == null) {
-            client = new ManagementClient(managementUrl.getValue());
+            client = ConnectionManager.current().managementClient();
         }
         return client;
     }

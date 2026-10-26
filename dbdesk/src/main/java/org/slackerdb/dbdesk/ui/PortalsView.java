@@ -14,11 +14,13 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.textfield.IntegerField;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
+import com.vaadin.flow.server.VaadinRequest;
 import org.slackerdb.dbdesk.access.dashboard.Dashboard;
 import org.slackerdb.dbdesk.access.dashboard.DashboardStore;
 import org.slackerdb.dbdesk.access.portal.Portal;
 import org.slackerdb.dbdesk.access.portal.PortalStore;
 
+import java.net.InetAddress;
 import java.util.List;
 
 /**
@@ -37,7 +39,6 @@ public class PortalsView extends HorizontalLayout {
     private final TextField name = new TextField("门户名");
     private final ComboBox<String> dashboard = new ComboBox<>("仪表板");
     private final IntegerField refreshSeconds = new IntegerField("自动刷新（秒，0=不刷新）");
-    private final TextField expiresAt = new TextField("过期时间（ISO-8601，留空=长期）");
     private final com.vaadin.flow.component.checkbox.Checkbox revoked =
             new com.vaadin.flow.component.checkbox.Checkbox("已撤销（链接立即失效）");
     private final Span link = new Span();
@@ -72,8 +73,6 @@ public class PortalsView extends HorizontalLayout {
         list.addColumn(portal -> dashboardName(portal.dashboardId())).setHeader("仪表板").setAutoWidth(true);
         list.addColumn(portal -> portal.statusAt(java.time.Instant.now()))
                 .setHeader("状态").setAutoWidth(true);
-        list.addColumn(Portal::expiresAt).setHeader("过期时间").setAutoWidth(true);
-        list.addColumn(portal -> lastAccess(portal.id())).setHeader("最近访问").setAutoWidth(true);
         list.addSelectionListener(event -> event.getFirstSelectedItem().ifPresent(this::load));
         left.add(title, new HorizontalLayout(create), list);
         left.setFlexGrow(1, list);
@@ -87,9 +86,6 @@ public class PortalsView extends HorizontalLayout {
         refreshSeconds.setId("portal-refresh");
         refreshSeconds.setValue(60);
         refreshSeconds.setWidth("220px");
-        expiresAt.setId("portal-expires");
-        expiresAt.setWidth("260px");
-        expiresAt.setPlaceholder("例如 2026-12-31T23:59:59Z");
         revoked.setId("portal-revoked");
         link.setId("portal-link");
         status.setId("portal-status");
@@ -111,7 +107,7 @@ public class PortalsView extends HorizontalLayout {
         });
 
         right.add(new HorizontalLayout(name, dashboard, refreshSeconds),
-                new HorizontalLayout(expiresAt, revoked),
+                new HorizontalLayout(revoked),
                 new HorizontalLayout(save, remove, copy, status),
                 new H3("分享链接"), link,
                 new H3("说明"));
@@ -129,15 +125,6 @@ public class PortalsView extends HorizontalLayout {
         dashboard.setItems(dashboardItems.stream().map(Dashboard::name).toList());
     }
 
-    /** 最近访问时间：一次取 500 条在内存里按门户分组，避免每个门户一次请求。 */
-    private String lastAccess(String portalId) {
-        var entries = org.slackerdb.dbdesk.access.portal.PortalAccessLog.defaultLog()
-                .recent(null, 500);
-        return entries.stream().filter(entry -> entry.portalId().equals(portalId))
-                .map(org.slackerdb.dbdesk.access.portal.PortalAccessLog.Entry::at)
-                .findFirst().orElse("—");
-    }
-
     private void refreshList() {
         list.setItems(portals.all());
     }
@@ -148,7 +135,45 @@ public class PortalsView extends HorizontalLayout {
     }
 
     private String absoluteUrl(String token) {
-        return "/portal/" + token;
+        String host = null;
+        Integer port = null;
+        String scheme = "http";
+        VaadinRequest request = VaadinRequest.getCurrent();
+        if (request != null) {
+            String hostHeader = request.getHeader("Host");
+            if (hostHeader != null && !hostHeader.isBlank()) {
+                int colon = hostHeader.lastIndexOf(':');
+                if (colon > 0) {
+                    host = hostHeader.substring(0, colon);
+                    try {
+                        port = Integer.parseInt(hostHeader.substring(colon + 1));
+                    } catch (NumberFormatException ignored) {
+                        // 端口写坏就退回默认
+                    }
+                } else {
+                    host = hostHeader;
+                }
+            }
+            String forwardedProto = request.getHeader("X-Forwarded-Proto");
+            if (forwardedProto != null && !forwardedProto.isBlank()) {
+                scheme = forwardedProto.strip().toLowerCase(java.util.Locale.ROOT);
+            }
+        }
+        if (host == null || host.isBlank() || "127.0.0.1".equals(host)
+                || "localhost".equalsIgnoreCase(host) || "0.0.0.0".equals(host)) {
+            try {
+                host = InetAddress.getLocalHost().getHostName();
+            } catch (Exception e) {
+                host = "localhost";
+            }
+        }
+        if (port == null) {
+            port = "https".equals(scheme) ? 443 : 80;
+        }
+        boolean defaultPort = ("http".equals(scheme) && port == 80)
+                || ("https".equals(scheme) && port == 443);
+        String authority = defaultPort ? host : host + ":" + port;
+        return scheme + "://" + authority + "/portal/" + token;
     }
 
     private void newPortal() {
@@ -156,7 +181,6 @@ public class PortalsView extends HorizontalLayout {
         currentToken = null;
         name.setValue("");
         refreshSeconds.setValue(60);
-        expiresAt.setValue("");
         revoked.setValue(false);
         link.setText("（保存后生成）");
         status.setText("新建门户");
@@ -171,7 +195,6 @@ public class PortalsView extends HorizontalLayout {
         currentToken = portal.token();
         name.setValue(portal.name());
         refreshSeconds.setValue(portal.autoRefreshSeconds());
-        expiresAt.setValue(portal.expiresAt() == null ? "" : portal.expiresAt());
         revoked.setValue(portal.revoked());
         dashboard.setValue(dashboardName(portal.dashboardId()));
         link.setText(absoluteUrl(portal.token()));
@@ -187,8 +210,7 @@ public class PortalsView extends HorizontalLayout {
             Portal portal = new Portal(editingId, name.getValue() == null || name.getValue().isBlank()
                     ? "未命名门户" : name.getValue(), target.id(), currentToken,
                     refreshSeconds.getValue() == null ? 0 : refreshSeconds.getValue(), null,
-                    expiresAt.getValue() == null || expiresAt.getValue().isBlank() ? null : expiresAt.getValue(),
-                    revoked.getValue());
+                    null, revoked.getValue());
             portals.save(portal);
             editingId = portal.id();
             currentToken = portal.token();

@@ -32,7 +32,13 @@ public class LogsView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("日志");
-        Span endpoint = new Span("管理口：" + ManagementUrls.current());
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接没有管理口，日志不可用。");
+            guard.setId("log-guard");
+            add(title, guard);
+            return;
+        }
+        Span endpoint = new Span("管理口：" + ConnectionManager.current().managementUrl());
         endpoint.setId("log-endpoint");
 
         lines.setId("log-lines");
@@ -69,9 +75,10 @@ public class LogsView extends VerticalLayout {
         int count = lines.getValue() == null ? 500 : lines.getValue();
         status.setText("读取中…");
         UI ui = getUI().orElse(null);
+        ManagementClient management = client();
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
-                String text = client().logText(count);
+                String text = management.logText(count);
                 if (ui != null) {
                     ui.access(() -> {
                         content.setValue(text == null ? "" : text);
@@ -99,7 +106,7 @@ public class LogsView extends VerticalLayout {
 
     private ManagementClient client() {
         if (client == null) {
-            client = new ManagementClient(ManagementUrls.current());
+            client = ConnectionManager.current().managementClient();
         }
         return client;
     }

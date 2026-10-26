@@ -50,8 +50,14 @@ public class DataServicesView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("数据服务");
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接没有管理口，数据服务不可用。");
+            guard.setId("data-service-guard");
+            add(title, guard);
+            return;
+        }
         endpoint.setId("data-service-endpoint");
-        endpoint.setText(ManagementUrls.current());
+        endpoint.setText(ConnectionManager.current().managementUrl());
         status.setId("data-service-status");
         downloadLinks.setId("data-service-downloads");
 
@@ -288,7 +294,7 @@ public class DataServicesView extends VerticalLayout {
 
     private DataServiceClient client() {
         if (client == null) {
-            client = new DataServiceClient(ManagementUrls.current());
+            client = new DataServiceClient(ConnectionManager.current().managementUrl());
         }
         return client;
     }

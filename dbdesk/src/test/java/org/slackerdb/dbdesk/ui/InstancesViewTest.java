@@ -32,9 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "dbdesk.ui.url", matches = ".+")
 class InstancesViewTest {
 
-    private static final String URL = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "") + "/m1-ops";
+    private static final String BASE = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "");
+    private static final String URL = BASE + "/m1-ops";
     /** 测试自己开一条 JDBC 连接，好让 /status 里必定有一条可识别的会话。 */
     private static final String JDBC_URL = System.getProperty("dbdesk.it.url", "jdbc:postgresql://127.0.0.1:4409/m0");
+    private static final String MANAGEMENT_URL = System.getProperty("dbdesk.management.url", "http://127.0.0.1:8409");
 
     private Playwright playwright;
     private Browser browser;
@@ -74,14 +76,14 @@ class InstancesViewTest {
                 consoleErrors.add(message.text());
             }
         });
+        page.navigate(BASE + "/main");
+        connect();
         page.navigate(URL);
     }
 
     @Test
     void capabilitiesHealthAndSessionsComeFromTheServer() throws Exception {
         page.waitForSelector("#connect-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
-        page.click("#connect-button");
-
         page.waitForFunction("() => document.querySelector('#cap-summary').textContent.startsWith('apiVersion=1')",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
         // 会话必须真的来自 /status：测试自己开的那条连接（applicationName=dbdesk-ui-test）要出现在表里
@@ -102,11 +104,37 @@ class InstancesViewTest {
 
         assertTrue(capabilities.startsWith("apiVersion=1"), "能力摘要应由 /capabilities 驱动，实际：" + capabilities);
         assertTrue(health.contains("UP"), "健康状态应来自 /health，实际：" + health);
-        assertTrue(menu.contains("ETL 调度"), "菜单提示应由 plugins[].contributes.etl 驱动，实际：" + menu);
+        assertTrue(menu.contains("ETL："), "菜单提示应由 capabilities 驱动，实际：" + menu);
         assertTrue(sessionText.contains("dbdesk-ui-test"), "会话表应展示 /status 返回的真实会话");
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 
+    private void connect() {
+        page.waitForSelector("#connect-server");
+        page.click("#connect-server");
+        page.waitForSelector("#connect-alias");
+        String rest = JDBC_URL.substring("jdbc:postgresql://".length());
+        int slash = rest.indexOf('/');
+        String hostPort = slash < 0 ? rest : rest.substring(0, slash);
+        String database = slash < 0 ? "m0" : rest.substring(slash + 1);
+        int query = database.indexOf('?');
+        if (query >= 0) {
+            database = database.substring(0, query);
+        }
+        int colon = hostPort.lastIndexOf(':');
+        String host = colon < 0 ? hostPort : hostPort.substring(0, colon);
+        int port = colon < 0 ? 5432 : Integer.parseInt(hostPort.substring(colon + 1));
+        page.fill("#connect-alias input", "ui-instances-test");
+        page.fill("#connect-host input", host);
+        page.fill("#connect-db-port input", String.valueOf(port));
+        int managementPort = Integer.parseInt(MANAGEMENT_URL.substring(MANAGEMENT_URL.lastIndexOf(':') + 1)
+                .replaceAll("/.*$", ""));
+        page.fill("#connect-mgmt-port input", String.valueOf(managementPort));
+        page.fill("#connect-database input", database);
+        page.click("#connect-submit");
+        page.waitForFunction("() => document.querySelector('#connection-status')"
+                + " && document.querySelector('#connection-status').textContent.includes('ui-instances-test')");
+    }
     @Test
     void killsSessionFromTheGrid() throws Exception {
         // 造一条"别人的"会话，然后在界面上把它杀掉

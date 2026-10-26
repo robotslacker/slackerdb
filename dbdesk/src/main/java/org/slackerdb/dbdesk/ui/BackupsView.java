@@ -41,7 +41,13 @@ public class BackupsView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("备份");
-        Span endpoint = new Span("管理口：" + ManagementUrls.current());
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接没有管理口，备份不可用。");
+            guard.setId("backup-guard");
+            add(title, guard);
+            return;
+        }
+        Span endpoint = new Span("管理口：" + ConnectionManager.current().managementUrl());
         endpoint.setId("backup-endpoint");
         tag.setId("backup-tag");
         tag.setPlaceholder("例如 mybackup（不能包含点或路径符号）");
@@ -110,12 +116,13 @@ public class BackupsView extends VerticalLayout {
             return;
         }
         UI ui = getUI().orElse(null);
+        ManagementClient management = client();
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
                 for (int attempt = 0; attempt < 3600; attempt++) {
                     BackupInfo info;
                     try {
-                        info = client().backup(id);
+                        info = management.backup(id);
                     } catch (Exception e) {
                         if (ui != null) {
                             ui.access(() -> status.setText("查询备份状态失败：" + message(e)));
@@ -156,9 +163,10 @@ public class BackupsView extends VerticalLayout {
     private void download(BackupInfo info) {
         status.setText("下载中…");
         UI ui = getUI().orElse(null);
+        ManagementClient management = client();
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             try {
-                byte[] payload = client().downloadBackup(info.id());
+                byte[] payload = management.downloadBackup(info.id());
                 if (ui != null) {
                     ui.access(() -> {
                         downloads.removeAll();
@@ -187,7 +195,7 @@ public class BackupsView extends VerticalLayout {
 
     private ManagementClient client() {
         if (client == null) {
-            client = new ManagementClient(ManagementUrls.current());
+            client = ConnectionManager.current().managementClient();
         }
         return client;
     }

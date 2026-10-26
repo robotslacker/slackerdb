@@ -14,4 +14,4 @@ if not "%SLACKERDB_JAVA_HOME%"=="" (
 )
 
 REM DbDesk is an independent management UI; it does not start or manage dbserver.
-"%_SLACKERDB_JAVA%" -jar "jlib\slackerdb-dbdesk-0.2.2.jar" %*
+"%_SLACKERDB_JAVA%" -jar "jlib\slackerdb-dbdesk-0.2.2-standalone.jar" %*

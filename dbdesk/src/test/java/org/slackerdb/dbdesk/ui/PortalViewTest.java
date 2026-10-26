@@ -100,10 +100,11 @@ class PortalViewTest {
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 
         String link = page.locator("#portal-link").textContent();
-        assertTrue(link.startsWith("/portal/"), "分享链接应指向 /portal/，实际：" + link);
+        assertTrue(link.startsWith("http://") && link.contains("/portal/"),
+                "分享链接应包含主机、端口和 /portal/，实际：" + link);
 
         // 打开分享链接：只读页应当渲染出看板，且没有任何编辑入口
-        page.navigate(BASE + link);
+        page.navigate(link.startsWith("http") ? link : BASE + link);
         // 判空再取 textContent：元素还没渲染出来时，谓词里直接 .textContent 会抛 TypeError，
         // Playwright 会立刻失败而不是重试（这是踩过的坑）
         page.waitForFunction("() => { const el = document.querySelector('#portal-title');"
@@ -138,7 +139,7 @@ class PortalViewTest {
         page.waitForFunction("() => document.querySelector('#portal-status').textContent.includes('已删除')",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 
-        page.navigate(BASE + link);
+        page.navigate(link.startsWith("http") ? link : BASE + link);
         page.waitForFunction("() => { const el = document.querySelector('#portal-title');"
                         + " return !!el && el.textContent.includes('链接无效'); }",
                 null, new Page.WaitForFunctionOptions().setTimeout(60_000));

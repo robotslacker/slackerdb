@@ -6,13 +6,13 @@ import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.grid.GridVariant;
-import com.vaadin.flow.component.html.Anchor;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.listbox.ListBox;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.component.textfield.TextField;
+import com.vaadin.flow.component.upload.Upload;
 import com.vaadin.flow.data.provider.DataProvider;
-import com.vaadin.flow.server.streams.DownloadHandler;
 import org.slackerdb.dbdesk.access.JdbcPageSource;
 import org.slackerdb.dbdesk.access.sql.JdbcSqlExecutor;
 import org.slackerdb.dbdesk.access.sql.ResultExporter;
@@ -22,6 +22,7 @@ import org.slackerdb.dbdesk.access.sql.StatementResult;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -50,14 +51,14 @@ public class QueryPanel extends VerticalLayout {
     private final Button run = new Button("执行");
     private final Button cancel = new Button("取消");
     private final Button exportCsv = new Button("导出 CSV");
-    private final Button exportJson = new Button("导出 JSON");
     private final Button exportCancel = new Button("取消导出");
     private final Button historyButton = new Button("历史");
+    private final Button saveScript = new Button("保存脚本");
+    private final Upload loadScript;
     private final Span connectionBanner = new Span();
     private final Button reconnect = new Button("重连");
     private final Span status = new Span("就绪");
     private final Span exportStatus = new Span("导出：未执行");
-    private final HorizontalLayout exportLinks = new HorizontalLayout();
     private final Grid<List<Object>> grid = new Grid<>();
 
     private final String jdbcUrl;
@@ -74,7 +75,20 @@ public class QueryPanel extends VerticalLayout {
     private String lastQuerySql;
     /** 最近一次执行的脚本原文（把错误里的"语句内行号"换算成编辑器绝对行号要用）。 */
     private String currentScript = "";
-    private final SqlHistoryStore history = SqlHistoryStore.defaultStore();
+    private final SqlHistoryStore history = sessionHistory();
+
+    private static SqlHistoryStore sessionHistory() {
+        var session = com.vaadin.flow.server.VaadinSession.getCurrent();
+        if (session == null) {
+            return new SqlHistoryStore();
+        }
+        SqlHistoryStore history = session.getAttribute(SqlHistoryStore.class);
+        if (history == null) {
+            history = new SqlHistoryStore();
+            session.setAttribute(SqlHistoryStore.class, history);
+        }
+        return history;
+    }
 
     public QueryPanel(String jdbcUrl, String initialSql) {
         this(jdbcUrl, initialSql, "");
@@ -94,8 +108,7 @@ public class QueryPanel extends VerticalLayout {
         editor.setId("sql-editor" + idSuffix);
         editor.setWidthFull();
         editor.setHeight("200px");
-        editor.addRunListener(event -> execute());
-
+        editor.addRunListener(event -> startExecution(event.getSql()));
         run.setId("run-button" + idSuffix);
         run.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         run.addClickListener(event -> execute());
@@ -108,11 +121,7 @@ public class QueryPanel extends VerticalLayout {
 
         exportCsv.setId("export-csv-button" + idSuffix);
         exportCsv.setEnabled(false);
-        exportCsv.addClickListener(event -> export(ResultExporter.Format.CSV, lastQuerySql));
-
-        exportJson.setId("export-json-button" + idSuffix);
-        exportJson.setEnabled(false);
-        exportJson.addClickListener(event -> export(ResultExporter.Format.JSON, lastQuerySql));
+        exportCsv.addClickListener(event -> openCsvExportDialog(lastQuerySql));
 
         exportCancel.setId("export-cancel-button" + idSuffix);
         exportCancel.setEnabled(false);
@@ -122,12 +131,30 @@ public class QueryPanel extends VerticalLayout {
         });
 
         exportStatus.setId("export-status" + idSuffix);
-        exportLinks.setId("export-links" + idSuffix);
-        exportLinks.setSpacing(true);
 
         historyButton.setId("history-button" + idSuffix);
         historyButton.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
         historyButton.addClickListener(event -> openHistory());
+
+        saveScript.setId("save-script" + idSuffix);
+        saveScript.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        saveScript.addClickListener(event -> editor.readValue(this::openSaveScriptDialog));
+
+        loadScript = new Upload(event -> {
+            try (var input = event.getInputStream()) {
+                editor.setValue(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                status.setText("已加载脚本：" + event.getFileName());
+            } catch (IOException e) {
+                status.setText("加载脚本失败：" + e.getMessage());
+            }
+        });
+        loadScript.setId("load-script" + idSuffix);
+        loadScript.setMaxFiles(1);
+        loadScript.setAcceptedFileTypes(".sql", ".txt");
+        Button loadScriptButton = new Button("加载脚本");
+        loadScriptButton.setId("load-script-button" + idSuffix);
+        loadScriptButton.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        loadScript.setUploadButton(loadScriptButton);
 
         grid.setId("result-grid" + idSuffix);
         grid.setSizeFull();
@@ -147,9 +174,10 @@ public class QueryPanel extends VerticalLayout {
         connectionRow.setVisible(false);
         connectionRow.setSpacing(true);
 
-        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportJson, exportCancel, historyButton, status),
+        add(editor, new HorizontalLayout(run, cancel, exportCsv, exportCancel,
+                        historyButton, saveScript, loadScript, status),
                 connectionRow, grid,
-                new HorizontalLayout(exportStatus, exportLinks));
+                new HorizontalLayout(exportStatus));
         setFlexGrow(1, grid);
     }
 
@@ -192,7 +220,7 @@ public class QueryPanel extends VerticalLayout {
 
     private void startExecution(String script) {
         if (script == null || script.isBlank()) {
-            status.setText("没有可执行的语句");
+            status.setText("请先选中要执行的语句");
             return;
         }
         currentScript = script;
@@ -264,18 +292,15 @@ public class QueryPanel extends VerticalLayout {
 
     private void renderGrid(StatementResult result) {
         grid.removeAllColumns();
-        exportLinks.removeAll();
         if (!result.query() || result.columns().isEmpty()) {
             lastQuerySql = null;
             exportCsv.setEnabled(false);
-            exportJson.setEnabled(false);
             exportStatus.setText("导出：当前没有查询结果");
             grid.setItems(List.of());
             return;
         }
         lastQuerySql = result.sql();
         exportCsv.setEnabled(true);
-        exportJson.setEnabled(true);
         exportStatus.setText("导出：可导出全部行（不含界面截断）");
         for (int i = 0; i < result.columns().size(); i++) {
             int index = i;
@@ -343,23 +368,88 @@ public class QueryPanel extends VerticalLayout {
                 });
     }
 
-    /**
-     * 导出**全部行**：重跑最后一条查询并流式写盘（界面上的表格是截断且限量的，不能拿来导出）。
-     * 跑在后台线程，完成后给出下载链接（链接由用户点，避免被浏览器拦弹窗/下载）。
-     */
-    /** 供别的面板（元数据树"导出该表"）复用同一套导出流程。 */
+    /** 供别的面板（元数据树"导出该表"）复用 CSV 导出流程。 */
     public void exportSql(String sql, ResultExporter.Format format) {
-        export(format, sql);
+        openCsvExportDialog(sql);
     }
 
-    private void export(ResultExporter.Format format, String sql) {
+    private void openCsvExportDialog(String sql) {
         if (sql == null || sql.isBlank()) {
             exportStatus.setText("导出：先执行一条查询");
             return;
         }
+        openPathDialog("导出 CSV", defaultPath("exports", "query", "csv"),
+                path -> exportCsvTo(path, sql));
+    }
+
+    private void openSaveScriptDialog(String sql) {
+        if (sql == null || sql.isBlank()) {
+            status.setText("当前编辑器没有可保存的脚本");
+            return;
+        }
+        openPathDialog("保存脚本", defaultPath("scripts", "query", "sql"), path -> {
+            try {
+                Path parent = path.toAbsolutePath().getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                Files.writeString(path, sql, StandardCharsets.UTF_8);
+                status.setText("已保存脚本：" + path);
+            } catch (IOException e) {
+                throw new IllegalStateException(e.getMessage(), e);
+            }
+        });
+    }
+
+    /** 保存脚本 / 导出 CSV 共用的"选择保存位置"对话框。 */
+    private void openPathDialog(String title, String defaultPath, java.util.function.Consumer<Path> action) {
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle(title);
+        TextField location = new TextField("保存位置");
+        location.setId("save-path" + idSuffix);
+        location.setWidth("620px");
+        location.setValue(defaultPath);
+        Span error = new Span();
+        error.getStyle().set("color", "var(--lumo-error-text-color)");
+        Button confirm = new Button("保存", event -> {
+            String text = location.getValue();
+            if (text == null || text.isBlank()) {
+                error.setText("请填写保存位置");
+                return;
+            }
+            Path path;
+            try {
+                path = Path.of(text.strip());
+            } catch (RuntimeException e) {
+                error.setText("保存位置不合法：" + e.getMessage());
+                return;
+            }
+            try {
+                action.accept(path);
+                dialog.close();
+            } catch (Exception e) {
+                error.setText("保存失败：" + e.getMessage());
+            }
+        });
+        confirm.setId("save-path-confirm" + idSuffix);
+        confirm.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        Button cancelButton = new Button("取消", event -> dialog.close());
+        cancelButton.setId("save-path-cancel" + idSuffix);
+        dialog.add(new VerticalLayout(location, error, new HorizontalLayout(confirm, cancelButton)));
+        dialog.open();
+    }
+
+    private static String defaultPath(String folder, String prefix, String extension) {
+        return Path.of(System.getProperty("user.home"), "dbdesk", folder,
+                prefix + "-" + System.currentTimeMillis() + "." + extension).toString();
+    }
+
+    /**
+     * 导出**全部行**：重跑最后一条查询并流式写盘（界面上的表格是截断且限量的，不能拿来导出）。
+     */
+    private void exportCsvTo(Path target, String sql) {
         exportCancelled.set(false);
         exportCsv.setEnabled(false);
-        exportJson.setEnabled(false);
         exportCancel.setEnabled(true);
         exportStatus.setText("导出中…（全部行）");
 
@@ -367,10 +457,12 @@ public class QueryPanel extends VerticalLayout {
         long[] lastReported = {0};
         CompletableFuture
                 .supplyAsync(() -> {
-                    Path target = null;
                     try {
-                        target = Files.createTempFile("dbdesk-export-", "." + format.extension());
-                        return ResultExporter.export(jdbcUrl, sql, format, target,
+                        Path parent = target.toAbsolutePath().getParent();
+                        if (parent != null) {
+                            Files.createDirectories(parent);
+                        }
+                        return ResultExporter.export(jdbcUrl, sql, ResultExporter.Format.CSV, target,
                                 exportCancelled::get,
                                 rows -> {
                                     // 进度回调在导出线程上：切回 UI 线程，并且只在每 5 万行时刷一次
@@ -380,11 +472,7 @@ public class QueryPanel extends VerticalLayout {
                                                 String.format("导出中… 已写 %,d 行", rows)));
                                     }
                                 });
-                    } catch (ResultExporter.ExportCancelledException cancelled) {
-                        deleteQuietly(target);
-                        throw cancelled;
                     } catch (Exception e) {
-                        deleteQuietly(target);
                         throw new IllegalStateException(e.getMessage(), e);
                     }
                 })
@@ -394,7 +482,6 @@ public class QueryPanel extends VerticalLayout {
                     }
                     ui.access(() -> {
                         exportCsv.setEnabled(true);
-                        exportJson.setEnabled(true);
                         exportCancel.setEnabled(false);
                         if (error != null) {
                             Throwable root = rootCause(error);
@@ -405,26 +492,10 @@ public class QueryPanel extends VerticalLayout {
                             }
                             return;
                         }
-                        exportStatus.setText(String.format("已导出 %,d 行（%,d 字节 / %d ms）",
-                                result.rows(), result.bytes(), result.elapsedMillis()));
-                        Anchor download = new Anchor(DownloadHandler.forFile(result.file().toFile()),
-                                "下载 " + result.file().getFileName());
-                        download.setId("export-download" + idSuffix);
-                        exportLinks.removeAll();
-                        exportLinks.add(download);
+                        exportStatus.setText(String.format("已导出 %,d 行到 %s（%,d 字节 / %d ms）",
+                                result.rows(), target, result.bytes(), result.elapsedMillis()));
                     });
                 });
-    }
-
-    private static void deleteQuietly(Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {
-            // 半截文件删不掉也不影响用户；临时目录会被系统清理
-        }
     }
 
     private static Throwable rootCause(Throwable error) {
@@ -453,11 +524,11 @@ public class QueryPanel extends VerticalLayout {
         return lines;
     }
 
-    /** 本地历史：列出最近 50 条，选中后回填编辑器。 */
+    /** 本地历史：列出当前会话最近 20 条，选中后回填编辑器。 */
     private void openHistory() {
-        List<SqlHistoryStore.Entry> entries = history.recent(50);
+        List<SqlHistoryStore.Entry> entries = history.recent(20);
         Dialog dialog = new Dialog();
-        dialog.setHeaderTitle("SQL 历史（最近 " + entries.size() + " 条）");
+        dialog.setHeaderTitle("SQL 历史（当前会话，最近 " + entries.size() + " 条）");
         dialog.setWidth("720px");
 
         ListBox<SqlHistoryStore.Entry> list = new ListBox<>();
@@ -517,13 +588,6 @@ public class QueryPanel extends VerticalLayout {
         return status.getText();
     }
 
-    /** 把一段 SQL 追加到编辑器末尾（元数据面板"插入到编辑器"用）。 */
-    public void appendSql(String sql) {
-        editor.readValue(current -> {
-            String base = current == null ? "" : current.stripTrailing();
-            editor.setValue(base.isBlank() ? sql : base + "\n" + sql);
-        });
-    }
 
     @Override
     protected void onDetach(com.vaadin.flow.component.DetachEvent detachEvent) {

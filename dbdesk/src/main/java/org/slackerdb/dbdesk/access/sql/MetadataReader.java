@@ -15,15 +15,17 @@ import java.util.List;
  * 服务端将来换存储，这一层不用改。
  *
  * <p>实测 SlackerDB 0.2.2（DuckDB 底座）的 {@code information_schema} 可用：
- * 用户表在 {@code main} schema 下，系统表在 {@code duck_catalog}/{@code information_schema}/{@code pg_catalog}，
- * 这里默认把它们过滤掉。</p>
+ * 用户表在 {@code main} 或其它用户 schema 下，系统表在
+ * {@code sysaux}/{@code duck_catalog}/{@code information_schema}/{@code pg_catalog}，
+ * 这里默认把它们过滤掉 —— 元数据页只展示用户 schema，避免把 sysaux 暴露给使用者。</p>
  *
  * <p>刻意做成**一次性小查询**而不是连接上的 {@code DatabaseMetaData}：后者在不同驱动/服务端上行为差异大，
  * 而且没法保证只查自己需要的 schema。</p>
  */
 public final class MetadataReader {
 
-    private static final String SYSTEM_SCHEMAS = "'information_schema','pg_catalog','duck_catalog','system'";
+    private static final String SYSTEM_SCHEMAS =
+            "'information_schema','pg_catalog','duck_catalog','system','sysaux'";
 
     /** 一张表/视图。 */
     public record TableRef(String schema, String name, String type) {

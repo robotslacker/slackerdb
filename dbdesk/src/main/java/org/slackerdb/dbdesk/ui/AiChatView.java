@@ -12,8 +12,6 @@ import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.router.Route;
 import org.slackerdb.dbdesk.access.ai.AiChatClient;
 import org.slackerdb.dbdesk.access.ai.AiChatMessage;
-import org.slackerdb.dbdesk.access.http.Capabilities;
-import org.slackerdb.dbdesk.access.http.ManagementClient;
 
 /**
  * AI Chat 页：复用 dbserver 的 {@code /aichat} WebSocket。
@@ -41,7 +39,7 @@ public class AiChatView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("AI 助手");
-        Span endpoint = new Span("管理口：" + ManagementUrls.current());
+        Span endpoint = new Span("管理口：" + ConnectionManager.current().managementUrl());
         endpoint.setId("ai-chat-endpoint");
         status.setId("ai-chat-status");
 
@@ -81,13 +79,10 @@ public class AiChatView extends VerticalLayout {
     }
 
     private void checkAvailability() {
-        try (ManagementClient management = new ManagementClient(ManagementUrls.current())) {
-            Capabilities capabilities = management.capabilities();
-            available = capabilities.features().aiChat();
-        } catch (Exception e) {
-            available = false;
-            status.setText("能力探测失败：" + message(e));
-        }
+        ConnectionManager connection = ConnectionManager.current();
+        available = connection.hasManagement()
+                && connection.capabilities() != null
+                && connection.capabilities().features().aiChat();
         if (!available) {
             connect.setEnabled(false);
             send.setEnabled(false);
@@ -104,7 +99,7 @@ public class AiChatView extends VerticalLayout {
         }
         UI ui = getUI().orElse(null);
         status.setText("连接中…");
-        chat = new AiChatClient(ManagementUrls.current());
+        chat = new AiChatClient(ConnectionManager.current().managementUrl());
         chat.connect(new AiChatClient.Listener() {
             @Override
             public void onConnected() {

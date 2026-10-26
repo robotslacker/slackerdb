@@ -37,6 +37,7 @@ class ImportViewTest {
 
     private static final String BASE = System.getProperty("dbdesk.ui.url").replaceAll("/+$", "");
     private static final String JDBC = System.getProperty("dbdesk.it.url");
+    private static final String MANAGEMENT_URL = System.getProperty("dbdesk.management.url", "http://127.0.0.1:8409");
     private static final String TABLE = "dbdesk_import_ui";
 
     private Playwright playwright;
@@ -84,17 +85,46 @@ class ImportViewTest {
                 consoleErrors.add(message.text());
             }
         });
+        connect();
         page.navigate(BASE + "/import");
+    }
+
+    private void connect() {
+        page.navigate(BASE + "/main");
+        page.waitForSelector("#connect-server");
+        page.click("#connect-server");
+        page.waitForSelector("#connect-alias");
+        String rest = JDBC.substring("jdbc:postgresql://".length());
+        int slash = rest.indexOf('/');
+        String hostPort = slash < 0 ? rest : rest.substring(0, slash);
+        String database = slash < 0 ? "m0" : rest.substring(slash + 1);
+        int query = database.indexOf('?');
+        if (query >= 0) {
+            database = database.substring(0, query);
+        }
+        int colon = hostPort.lastIndexOf(':');
+        String host = colon < 0 ? hostPort : hostPort.substring(0, colon);
+        int port = colon < 0 ? 5432 : Integer.parseInt(hostPort.substring(colon + 1));
+        int managementPort = Integer.parseInt(MANAGEMENT_URL.substring(MANAGEMENT_URL.lastIndexOf(':') + 1)
+                .replaceAll("/.*$", ""));
+        page.fill("#connect-alias input", "ui-import-test");
+        page.fill("#connect-host input", host);
+        page.fill("#connect-db-port input", String.valueOf(port));
+        page.fill("#connect-mgmt-port input", String.valueOf(managementPort));
+        page.fill("#connect-database input", database);
+        page.click("#connect-submit");
+        page.waitForFunction("() => document.querySelector('#connection-status')"
+                + " && document.querySelector('#connection-status').textContent.includes('ui-import-test')");
     }
 
     @Test
     void importsCsvIntoTable() throws Exception {
         page.waitForSelector("#import-upload", new Page.WaitForSelectorOptions().setTimeout(30_000));
 
-        // Vaadin 25 的 Upload 不把 file input 放在可访问的 DOM 里（文件选择器也接不住），
-        // 测试改走"服务器上的文件路径"入口 —— 它本来也是大文件导入的推荐方式
-        page.fill("#import-local-path input", csv.toAbsolutePath().toString());
-        page.waitForTimeout(500);
+        page.locator("#import-upload input[type=file]").setInputFiles(csv);
+        page.waitForFunction("() => document.querySelector('#import-status')"
+                + " && document.querySelector('#import-status').textContent.includes('已上传到暂存目录')",
+                null, new Page.WaitForFunctionOptions().setTimeout(60_000));
 
         // 必须从下拉里**选中**：只填文本不会提交值，会落到默认的第一张表上（实测踩到）
         page.click("#import-table input");

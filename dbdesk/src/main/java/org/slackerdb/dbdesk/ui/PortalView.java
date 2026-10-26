@@ -99,10 +99,6 @@ public class PortalView extends VerticalLayout implements BeforeEnterObserver {
         subtitle.setText("数据门户 · 只读 · 最后刷新 "
                 + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")));
 
-        // 访问日志：尽力而为，写失败不影响渲染
-        org.slackerdb.dbdesk.access.portal.PortalAccessLog.defaultLog()
-                .record(portal.get().id(), portal.get().token(), "/portal/" + portal.get().token());
-
         DashboardData.Result result = new DashboardData(datasets, charts).render(dashboard, null, 2_000);
         canvas.removeAll();
         for (DashboardData.CardResult card : result.cards()) {

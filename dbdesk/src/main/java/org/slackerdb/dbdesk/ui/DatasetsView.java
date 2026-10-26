@@ -11,8 +11,6 @@ import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
-import org.slackerdb.dbdesk.access.ConnectionProfile;
-import org.slackerdb.dbdesk.access.ConnectionStore;
 import org.slackerdb.dbdesk.access.dataset.Dataset;
 import org.slackerdb.dbdesk.access.dataset.DatasetRunner;
 import org.slackerdb.dbdesk.access.dataset.DatasetStore;
@@ -38,8 +36,6 @@ public class DatasetsView extends HorizontalLayout {
 
     private final Grid<Dataset> list = new Grid<>(Dataset.class, false);
     private final TextField name = new TextField("名称");
-    private final ComboBox<String> profile = new ComboBox<>("已保存的连接");
-    private final TextField jdbcUrl = new TextField("JDBC URL");
     private final SqlEditor sql = new SqlEditor("select 1 as a, 'x' as b");
     private final Grid<ParamRow> params = new Grid<>(ParamRow.class, false);
     private final Grid<Dataset.Column> columns = new Grid<>(Dataset.Column.class, false);
@@ -84,6 +80,12 @@ public class DatasetsView extends HorizontalLayout {
         left.setPadding(false);
         H2 title = new H2("数据集");
         title.getStyle().set("margin", "0");
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接不可用，请先连接带管理口的服务端。");
+            guard.setId("dataset-guard");
+            add(title, guard);
+            return;
+        }
         create.setId("dataset-new");
         create.addClickListener(event -> newDataset());
 
@@ -102,17 +104,6 @@ public class DatasetsView extends HorizontalLayout {
 
         name.setId("dataset-name");
         name.setWidth("260px");
-        profile.setId("dataset-profile");
-        profile.setWidth("320px");
-        profile.setItems(ConnectionStore.defaultStore().load().stream().map(ConnectionProfile::name).toList());
-        profile.addValueChangeListener(event -> {
-            ConnectionStore.defaultStore().load().stream()
-                    .filter(p -> p.name().equals(event.getValue()))
-                    .findFirst()
-                    .ifPresent(p -> jdbcUrl.setValue(p.jdbcUrl()));
-        });
-        jdbcUrl.setId("dataset-url");
-        jdbcUrl.setWidth("460px");
 
         sql.setId("dataset-sql");
         sql.setWidthFull();
@@ -182,7 +173,7 @@ public class DatasetsView extends HorizontalLayout {
         preview.setWidthFull();
         preview.setHeight("240px");
 
-        right.add(new HorizontalLayout(name, profile, jdbcUrl),
+        right.add(new HorizontalLayout(name),
                 sql,
                 new H3("参数"), new HorizontalLayout(addParam), params,
                 new H3("列（试跑后自动推断，可调整角色）"), columns,
@@ -208,10 +199,6 @@ public class DatasetsView extends HorizontalLayout {
     private void newDataset() {
         editingId = null;
         name.setValue("");
-        if (jdbcUrl.getValue() == null || jdbcUrl.getValue().isBlank()) {
-            List<ConnectionProfile> profiles = ConnectionStore.defaultStore().load();
-            jdbcUrl.setValue(profiles.isEmpty() ? "" : profiles.get(0).jdbcUrl());
-        }
         sql.setValue("select 1 as a, 'x' as b");
         paramRows.clear();
         params.setItems(paramRows);
@@ -225,7 +212,6 @@ public class DatasetsView extends HorizontalLayout {
     private void load(Dataset dataset) {
         editingId = dataset.id();
         name.setValue(dataset.name());
-        jdbcUrl.setValue(dataset.jdbcUrl());
         sql.setValue(dataset.sql());
         paramRows.clear();
         for (Dataset.Param param : dataset.params()) {
@@ -243,7 +229,7 @@ public class DatasetsView extends HorizontalLayout {
     private void saveCurrent() {
         sql.readValue(sqlText -> {
             try {
-                Dataset dataset = new Dataset(editingId, name.getValue(), sqlText, jdbcUrl.getValue(),
+                Dataset dataset = new Dataset(editingId, name.getValue(), sqlText, activeJdbcUrl(),
                         currentParams(), columns.getListDataView().getItems().toList(), null);
                 store.save(dataset);
                 editingId = dataset.id();
@@ -276,7 +262,7 @@ public class DatasetsView extends HorizontalLayout {
         sql.readValue(sqlText -> {
             try {
                 Dataset probe = new Dataset(editingId, name.getValue() == null || name.getValue().isBlank()
-                        ? "临时" : name.getValue(), sqlText, jdbcUrl.getValue(),
+                        ? "临时" : name.getValue(), sqlText, activeJdbcUrl(),
                         currentParams(), List.of(), null);
                 DatasetRunner.Result result = DatasetRunner.run(probe, Map.of(), 1000);
                 showPreview(result);
@@ -315,6 +301,10 @@ public class DatasetsView extends HorizontalLayout {
             result.add(new Dataset.Param(row.name, row.type, row.defaultValue, ""));
         }
         return result;
+    }
+
+    private static String activeJdbcUrl() {
+        return ConnectionManager.current().jdbcUrl();
     }
 
     private static String message(Throwable error) {

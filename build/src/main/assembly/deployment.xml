@@ -188,7 +188,7 @@
             <directory>${project.basedir}/../dbdesk/target</directory>
             <outputDirectory>jlib</outputDirectory>
             <includes>
-                <include>slackerdb-dbdesk-*.jar</include>
+                <include>slackerdb-dbdesk-*-standalone.jar</include>
             </includes>
             <excludes>
                 <exclude>*-sources.jar</exclude>

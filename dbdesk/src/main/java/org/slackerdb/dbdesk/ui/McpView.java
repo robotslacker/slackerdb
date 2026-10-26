@@ -42,7 +42,13 @@ public class McpView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("MCP");
-        Span endpoint = new Span("管理口：" + ManagementUrls.current());
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接没有管理口，MCP 不可用。");
+            guard.setId("mcp-guard");
+            add(title, guard);
+            return;
+        }
+        Span endpoint = new Span("管理口：" + ConnectionManager.current().managementUrl());
         endpoint.setId("mcp-endpoint");
 
         TabSheet tabs = new TabSheet();
@@ -79,7 +85,7 @@ public class McpView extends VerticalLayout {
             setSizeFull();
             setPadding(false);
             setSpacing(true);
-            this.client = new McpAdminClient(ManagementUrls.current());
+            this.client = new McpAdminClient(ConnectionManager.current().managementUrl());
             this.grid = new Grid<>();
             this.grid.setId(idPrefix + "-grid");
             this.grid.setWidthFull();

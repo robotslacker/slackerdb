@@ -19,7 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * M6：门户生命周期在页面上的表现 —— 过期与撤销必须给出**不同的**明确提示，而不是笼统的"无效"。
+ * M6：门户生命周期在页面上的表现 —— 历史过期时间不再生效，撤销仍立即失效。
  *
  * <p>直接写 portals 文件（与其它 M4/M5 用例同一手法），不依赖管理页操作。</p>
  */
@@ -107,23 +107,22 @@ class PortalLifecycleViewTest {
     }
 
     @Test
-    void expiredAndRevokedTokensShowDifferentReasons() {
-        String expired = openAndReadTitle(EXPIRED_TOKEN);
-        int canvasesExpired = ((Number) page.evaluate(
+    void longTermLinkStillWorksAndRevokedLinkFails() {
+        String longTerm = openAndReadTitle(EXPIRED_TOKEN);
+        int canvasesLongTerm = ((Number) page.evaluate(
                 "() => document.querySelectorAll('#portal-canvas canvas').length")).intValue();
 
         String revoked = openAndReadTitle(REVOKED_TOKEN);
         int canvasesRevoked = ((Number) page.evaluate(
                 "() => document.querySelectorAll('#portal-canvas canvas').length")).intValue();
 
-        System.out.printf("[M6] expired='%s' (canvas=%d) | revoked='%s' (canvas=%d)%n",
-                expired, canvasesExpired, revoked, canvasesRevoked);
+        System.out.printf("[M6] longTerm='%s' (canvas=%d) | revoked='%s' (canvas=%d)%n",
+                longTerm, canvasesLongTerm, revoked, canvasesRevoked);
 
-        assertTrue(expired.contains("已过期"), "过期链接应明确提示已过期，实际：" + expired);
-        // 页面文案是"该分享链接已被撤销"（已被撤销），断言用"撤销"更稳
+        assertTrue(longTerm.contains("生命周期看板"), "历史过期时间不应再让链接失效，实际：" + longTerm);
         assertTrue(revoked.contains("撤销"), "撤销链接应明确提示撤销，实际：" + revoked);
-        assertTrue(expired.contains("已过期") != revoked.contains("已过期"), "两种状态必须可区分");
-        assertTrue(canvasesExpired == 0 && canvasesRevoked == 0, "失效链接不应渲染任何图表");
+        assertTrue(canvasesLongTerm > 0, "长期有效链接应正常渲染图表");
+        assertTrue(canvasesRevoked == 0, "撤销后的链接不应渲染任何图表");
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 }

@@ -9,13 +9,12 @@ import java.util.UUID;
 /**
  * 数据门户：某个仪表板的**只读分享**。
  *
- * <p>门户 = 仪表板 + 随机 token + 自动刷新间隔 + **生命周期**（过期时间 / 撤销标记）。</p>
+ * <p>门户 = 仪表板 + 随机 token + 自动刷新间隔 + 撤销标记。门户链接一律长期有效，
+ * 不引入过期时间；需要失效时直接撤销。</p>
  *
- * <p>为什么用 token 而不是账号：内网场景下"拿到链接就能看"已经够用，引入账号体系会把 M6 拖成大工程；
- * 要收紧时先有"过期 + 撤销"，这比账号更贴合"临时分享给业务方看一次"的真实用法。</p>
+ * <p>为什么用 token 而不是账号：内网场景下"拿到链接就能看"已经够用，引入账号体系会把 M6 拖成大工程。</p>
  *
- * <p>{@code expiresAt} 为空 = 永不过期；{@code revoked=true} = 立即失效但保留记录
- * （删记录会让"这个链接曾经存在过"这件事无从追溯）。</p>
+ * <p>{@code revoked=true} = 立即失效但保留记录（删记录会让"这个链接曾经存在过"这件事无从追溯）。</p>
  */
 public record Portal(String id, String name, String dashboardId, String token,
                      int autoRefreshSeconds, String updatedAt,
@@ -52,31 +51,14 @@ public record Portal(String id, String name, String dashboardId, String token,
         return HexFormat.of().formatHex(bytes);
     }
 
-    /** 链接当前是否可用（未撤销且未过期）。 */
+    /** 链接当前是否可用（只看撤销标记；门户一律长期有效）。 */
     public boolean usableAt(Instant now) {
-        if (revoked) {
-            return false;
-        }
-        if (expiresAt == null) {
-            return true;
-        }
-        try {
-            return Instant.parse(expiresAt).isAfter(now);
-        } catch (RuntimeException unparsableTimestamp) {
-            // 时间格式写坏了：宁可判为过期，也不要"意外长期可访问"
-            return false;
-        }
+        return !revoked;
     }
 
     /** 状态文案（管理页展示）。 */
     public String statusAt(Instant now) {
-        if (revoked) {
-            return "已撤销";
-        }
-        if (!usableAt(now)) {
-            return "已过期";
-        }
-        return expiresAt == null ? "有效（长期）" : "有效";
+        return revoked ? "已撤销" : "有效（长期）";
     }
 
     public Portal withAutoRefresh(int seconds) {

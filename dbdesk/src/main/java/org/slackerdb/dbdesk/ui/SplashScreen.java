@@ -2,6 +2,7 @@ package org.slackerdb.dbdesk.ui;
 
 import com.vaadin.flow.component.UI;
 import com.vaadin.flow.component.html.H1;
+import com.vaadin.flow.component.html.Image;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.FlexComponent;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
@@ -34,6 +35,11 @@ public class SplashScreen extends VerticalLayout {
                 .set("background", "radial-gradient(circle at 50% 35%, #2f6f8f 0%, #173042 55%, #0d1b24 100%)")
                 .set("color", "white");
 
+        Image icon = new Image(Branding.ICON, "DbDesk");
+        icon.setWidth("96px");
+        icon.setHeight("96px");
+        icon.getStyle().set("border-radius", "16px").set("object-fit", "cover");
+
         H1 title = new H1("DbDesk");
         title.setId("splash-title");
         title.getStyle()
@@ -48,12 +54,13 @@ public class SplashScreen extends VerticalLayout {
                 .set("opacity", "0.85")
                 .set("letter-spacing", "0.08em");
 
-        add(title, subtitle);
+        add(icon, title, subtitle);
     }
 
     @Override
     protected void onAttach(com.vaadin.flow.component.AttachEvent attachEvent) {
         super.onAttach(attachEvent);
+        Branding.installFavicon();
         UI ui = attachEvent.getUI();
         CompletableFuture.delayedExecutor(2, TimeUnit.SECONDS).execute(() -> {
             if (!navigated.compareAndSet(false, true)) {

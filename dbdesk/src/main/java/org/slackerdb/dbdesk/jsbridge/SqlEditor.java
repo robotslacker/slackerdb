@@ -43,7 +43,6 @@ public class SqlEditor extends Component implements HasSize {
         setValue(initialSql);
         // 客户端每次改内容（300 ms 防抖）都回传一份，供状态提示/草稿用
         addChangeListener(event -> lastKnownValue = event.getSql());
-        addRunListener(event -> lastKnownValue = event.getSql());
     }
 
     /** 服务端 → 客户端：替换编辑器内容。 */

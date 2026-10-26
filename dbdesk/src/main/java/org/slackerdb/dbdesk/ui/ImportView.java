@@ -14,8 +14,7 @@ import com.vaadin.flow.component.textfield.IntegerField;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.component.upload.Upload;
 import com.vaadin.flow.router.Route;
-import org.slackerdb.dbdesk.access.ConnectionProfile;
-import org.slackerdb.dbdesk.access.ConnectionStore;
+import org.slackerdb.dbdesk.access.DbDeskPaths;
 import org.slackerdb.dbdesk.access.sql.CsvImporter;
 import org.slackerdb.dbdesk.access.sql.MetadataReader;
 
@@ -40,20 +39,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Route(value = "import", layout = MainLayout.class)
 public class ImportView extends VerticalLayout {
 
-    private final TextField jdbcUrl = new TextField("JDBC URL");
     private final ComboBox<String> table = new ComboBox<>("目标表");
     private final TextField newTable = new TextField("或新建表（DDL，可选）");
     private final Button loadTables = new Button("读取表");
 
-    private final Upload upload;
-    private final TextField localPath = new TextField("或服务器上的文件路径");
+    private Upload upload;
     private final ComboBox<String> delimiter = new ComboBox<>("分隔符");
     private final Checkbox header = new Checkbox("首行是表头");
     private final TextField nullText = new TextField("NULL 文本");
     private final ComboBox<String> charset = new ComboBox<>("编码");
     private final IntegerField batchSize = new IntegerField("每批提交行数");
     private final ComboBox<String> errorPolicy = new ComboBox<>("错误策略");
-    private final Checkbox fastCopy = new Checkbox("极速模式（COPY）");
 
     private final Grid<List<String>> preview = new Grid<>();
     private final Grid<Mapping> mapping = new Grid<>(Mapping.class, false);
@@ -94,10 +90,13 @@ public class ImportView extends VerticalLayout {
         setHeightFull();
 
         H2 title = new H2("数据导入（CSV → 表）");
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接不可用，请先连接带管理口的服务端。");
+            guard.setId("import-guard");
+            add(title, guard);
+            return;
+        }
 
-        jdbcUrl.setId("import-jdbc");
-        jdbcUrl.setWidth("420px");
-        jdbcUrl.setValue(defaultJdbcUrl());
         table.setId("import-table");
         table.setAllowCustomValue(true);
         table.addValueChangeListener(event -> refreshPreview());
@@ -110,13 +109,16 @@ public class ImportView extends VerticalLayout {
         // Vaadin 24 的 Upload 走 UploadHandler：事件里直接拿 InputStream（SucceededEvent 没有）
         upload = new Upload(event -> {
             try (var in = event.getInputStream()) {
-                Path temp = Files.createTempFile("dbdesk-import-", ".csv");
-                Files.copy(in, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                csvFile = temp;
-                String name = event.getFileName();
-                long size = Files.size(temp);
+                Path dir = DbDeskPaths.uploadsDir();
+                Files.createDirectories(dir);
+                String original = event.getFileName() == null ? "upload.csv" : event.getFileName();
+                String safeName = original.replaceAll("[^0-9A-Za-z._-]", "_");
+                Path target = dir.resolve("upload-" + System.nanoTime() + "-" + safeName);
+                Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                csvFile = target;
+                long size = Files.size(target);
                 getUI().ifPresent(ui -> ui.access(() -> {
-                    status.setText("已选择文件：" + name + "（" + size + " 字节）");
+                    status.setText("已上传到暂存目录：" + target + "（" + size + " 字节）");
                     refreshPreview();
                 }));
             } catch (Exception e) {
@@ -143,15 +145,7 @@ public class ImportView extends VerticalLayout {
         errorPolicy.setId("import-policy");
         errorPolicy.setItems("遇到错误停止", "跳过错误行继续");
         errorPolicy.setValue("遇到错误停止");
-        // COPY FROM STDIN：10 万行从 ~128 s 降到 ~0.1 s；某块失败会自动回落逐行，坏行照样能定位
-        fastCopy.setId("import-fast-copy");
-        fastCopy.setValue(true);
 
-        localPath.setId("import-local-path");
-        localPath.setWidth("420px");
-        localPath.setPlaceholder("例如 dbdesk/target/data.csv（大文件走这条，省一次上传）");
-        // 填路径也要触发预览/映射：否则映射表是空的，点导入会报"至少要映射一列"
-        localPath.addValueChangeListener(event -> refreshPreview());
         preview.setId("import-preview");
         preview.setWidthFull();
         preview.setHeight("200px");
@@ -179,10 +173,10 @@ public class ImportView extends VerticalLayout {
         status.setId("import-status");
 
         add(title,
-                new HorizontalLayout(jdbcUrl, loadTables),
+                new HorizontalLayout(loadTables),
                 new HorizontalLayout(table, newTable),
-                new HorizontalLayout(upload, localPath),
-                new HorizontalLayout(delimiter, header, nullText, charset, batchSize, errorPolicy, fastCopy),
+                new HorizontalLayout(upload),
+                new HorizontalLayout(delimiter, header, nullText, charset, batchSize, errorPolicy),
                 new H3("预览"), preview,
                 new H3("列映射"), mapping,
                 new HorizontalLayout(run, cancel, status));
@@ -191,9 +185,8 @@ public class ImportView extends VerticalLayout {
         loadTables();
     }
 
-    private static String defaultJdbcUrl() {
-        List<ConnectionProfile> profiles = ConnectionStore.defaultStore().load();
-        return profiles.isEmpty() ? "jdbc:postgresql://127.0.0.1:4409/m0" : profiles.get(0).jdbcUrl();
+    private String jdbcUrl() {
+        return ConnectionManager.current().jdbcUrl();
     }
 
     private CsvImporter.Options options() {
@@ -204,12 +197,12 @@ public class ImportView extends VerticalLayout {
         return new CsvImporter.Options(separator, header.getValue(),
                 nullText.getValue() == null ? "" : nullText.getValue(),
                 size, "遇到错误停止".equals(errorPolicy.getValue()), cs,
-                fastCopy.getValue(), 10_000);
+                true, 10_000);
     }
 
     private void loadTables() {
         try {
-            List<MetadataReader.TableRef> tables = MetadataReader.tables(jdbcUrl.getValue());
+            List<MetadataReader.TableRef> tables = MetadataReader.tables(jdbcUrl());
             List<String> names = tables.stream().map(MetadataReader.TableRef::qualifiedName).toList();
             table.setItems(names);
             if (table.getValue() == null && !names.isEmpty()) {
@@ -223,11 +216,8 @@ public class ImportView extends VerticalLayout {
         }
     }
 
-    /** 优先用"服务器路径"（大文件不用上传），否则用上传得到的临时文件。 */
+    /** 只使用上传到 dbdesk 暂存目录的文件。 */
     private Path resolvedFile() {
-        if (localPath.getValue() != null && !localPath.getValue().isBlank()) {
-            return Path.of(localPath.getValue().strip());
-        }
         return csvFile;
     }
 
@@ -270,7 +260,7 @@ public class ImportView extends VerticalLayout {
         }
         String[] parts = value.split("\\.", 2);
         try {
-            return MetadataReader.columns(jdbcUrl.getValue(), parts[0], parts[1]);
+            return MetadataReader.columns(jdbcUrl(), parts[0], parts[1]);
         } catch (Exception e) {
             return List.of();
         }
@@ -279,14 +269,14 @@ public class ImportView extends VerticalLayout {
     private void startImport() {
         Path file = resolvedFile();
         if (file == null) {
-            status.setText("先选一个 CSV 文件（上传，或填服务器上的路径）");
+            status.setText("先上传一个 CSV 文件");
             return;
         }
         String target = table.getValue();
         if ((target == null || target.isBlank()) && newTable.getValue() != null && !newTable.getValue().isBlank()) {
             try {
                 String ddl = newTable.getValue();
-                org.slackerdb.dbdesk.access.sql.SqlDdl.execute(jdbcUrl.getValue(), ddl);
+                org.slackerdb.dbdesk.access.sql.SqlDdl.execute(jdbcUrl(), ddl);
                 target = org.slackerdb.dbdesk.access.sql.SqlDdl.tableNameFromDdl(ddl);
                 table.setValue(target);
             } catch (Exception e) {
@@ -310,7 +300,7 @@ public class ImportView extends VerticalLayout {
 
         String tableName = target;
         CsvImporter.Options opts = options();
-        String url = jdbcUrl.getValue();
+        String url = jdbcUrl();
         var ui = getUI().orElse(null);
         CompletableFuture.supplyAsync(() -> {
             try {

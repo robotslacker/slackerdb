@@ -17,7 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 元数据面板的浏览器验收：树里能看到表、选中后能看到列、能插入到编辑器。
+ * 元数据面板的浏览器验收：树里能看到表、选中后能看到列。
  *
  * <pre>
  *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/" "-Dtest=MetadataPanelTest"
@@ -65,7 +65,7 @@ class MetadataPanelTest {
     }
 
     @Test
-    void showsTablesColumnsAndInsertsIntoSql() throws Exception {
+    void showsTablesAndColumns() throws Exception {
         page.waitForFunction("() => document.querySelector('#metadata-status')"
                         + " && document.querySelector('#metadata-status').textContent.includes('张表')",
                 null, new Page.WaitForFunctionOptions().setTimeout(60_000));
@@ -79,24 +79,17 @@ class MetadataPanelTest {
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
         String columnsText = page.locator("#metadata-columns").textContent();
 
-        // 插入到编辑器
-        page.click("#metadata-insert");
-        page.waitForFunction("() => document.querySelector('sql-editor').sql.includes('select * from main.m0_probe')",
-                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
-        String editorSql = (String) page.evaluate("() => document.querySelector('sql-editor').sql");
 
         Files.createDirectories(Paths.get("target"));
         page.screenshot(new Page.ScreenshotOptions()
                 .setPath(Paths.get("target", "m1-metadata.png")).setFullPage(true));
 
-        System.out.printf("[M1] metadata status='%s' | columns contain BIGINT=%s | editor tail='%s'%n",
-                status, columnsText.contains("BIGINT"),
-                editorSql.substring(Math.max(0, editorSql.length() - 60)));
+        System.out.printf("[M1] metadata status='%s' | columns contain BIGINT=%s%n",
+                status, columnsText.contains("BIGINT"));
 
         assertTrue(status.contains("张表"), "元数据状态应报告表数，实际：" + status);
         assertTrue(columnsText.contains("BIGINT"), "列面板应显示 id 的类型，实际：" + columnsText);
-        assertTrue(editorSql.contains("select * from main.m0_probe limit 100"),
-                "插入后编辑器应包含该表查询，实际：" + editorSql);
+
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 }

@@ -13,8 +13,6 @@ import com.vaadin.flow.component.textfield.IntegerField;
 import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
-import org.slackerdb.dbdesk.access.ConnectionProfile;
-import org.slackerdb.dbdesk.access.ConnectionStore;
 import org.slackerdb.dbdesk.access.scheduler.SchedulerClient;
 
 import java.util.LinkedHashMap;
@@ -33,7 +31,6 @@ import java.util.Map;
 @Route(value = "scheduler", layout = MainLayout.class)
 public class SchedulerView extends VerticalLayout {
 
-    private final TextField managementUrl = new TextField("管理口");
     private final Button refresh = new Button("刷新");
     private final Span capabilityInfo = new Span("未连接");
     private final Span errorText = new Span();
@@ -93,11 +90,12 @@ public class SchedulerView extends VerticalLayout {
         setSpacing(true);
 
         H2 title = new H2("调度中心（ETL）");
-
-        managementUrl.setId("sched-mgmt-url");
-        managementUrl.setWidth("300px");
-        managementUrl.setValue(defaultManagementUrl());
-        managementUrl.setValue(defaultManagementUrl());
+        if (!ConnectionManager.current().hasManagement()) {
+            Span guard = new Span("当前连接不可用，请先连接带管理口的服务端。");
+            guard.setId("scheduler-guard");
+            add(title, guard);
+            return;
+        }
 
         refresh.setId("sched-refresh");
         refresh.addClickListener(event -> reloadAll());
@@ -234,18 +232,9 @@ public class SchedulerView extends VerticalLayout {
         body.setFlexGrow(1, right);
 
         buildTemplatePanel();
-        add(title, new HorizontalLayout(managementUrl, refresh, historyButton, capabilityInfo), errorText, body, templatePanel);
+        add(title, new HorizontalLayout(refresh, historyButton, capabilityInfo), errorText, body, templatePanel);
 
         reloadAll();
-    }
-
-    private static String defaultManagementUrl() {
-        List<ConnectionProfile> profiles = ConnectionStore.defaultStore().load();
-        return profiles.stream()
-                .map(ConnectionProfile::managementUrl)
-                .filter(url -> url != null && !url.isBlank())
-                .findFirst()
-                .orElse("http://127.0.0.1:8409");
     }
 
     private void buildRunGrid() {
@@ -288,7 +277,7 @@ public class SchedulerView extends VerticalLayout {
 
     private SchedulerClient client() {
         if (client == null) {
-            client = new SchedulerClient(managementUrl.getValue());
+            client = new SchedulerClient(ConnectionManager.current().managementUrl());
         }
         return client;
     }

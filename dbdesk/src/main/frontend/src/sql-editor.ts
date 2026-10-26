@@ -80,7 +80,11 @@ class SqlEditorElement extends HTMLElement {
             key: 'Ctrl-Enter',
             mac: 'Cmd-Enter',
             run: () => {
-                this.fire('run');
+                const selection = this.view?.state.selection.main;
+                const selected = selection && !selection.empty
+                    ? this.view!.state.sliceDoc(selection.from, selection.to)
+                    : '';
+                this.fire('run', selected);
                 return true;
             }
         }]));
@@ -139,10 +143,10 @@ class SqlEditorElement extends HTMLElement {
         this.view.dom.style.height = target + 'px';
     }
 
-    private fire(name: string): void {
+    private fire(name: string, value: string = this.sql): void {
         // shadow DOM 里 dispatch 的事件要 composed 才能穿透到 Vaadin 的监听器
         this.dispatchEvent(new CustomEvent(name, {
-            detail: { value: this.sql },
+            detail: { value },
             bubbles: true,
             composed: true
         }));

@@ -109,10 +109,14 @@
     </dependencies>
 
     <build>
+        <finalName>slackerdb-dbdesk-${project.version}-standalone</finalName>
         <plugins>
             <plugin>
                 <groupId>com.vaadin</groupId>
                 <artifactId>vaadin-maven-plugin</artifactId>
+                <configuration>
+                    <forceProductionBuild>true</forceProductionBuild>
+                </configuration>
                 <executions>
                     <execution>
                         <goals>

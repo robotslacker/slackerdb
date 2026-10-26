@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * 左侧元数据浏览器：schema → 表（树）+ 选中表的列（表格）+ "插入到编辑器"。
+ * 左侧元数据浏览器：schema → 表（树）+ 选中表的列（表格）+ "导出该表"。
  *
  * <p>为什么用 {@link TreeGrid} 而不是自己拼节点：树 + 展开/折叠 + 键盘导航都是现成的；
  * 数据量在 M1 只有"几十张表"的量级，**一次性把表读全**比懒加载更简单，也不会出现"展开一半卡住"。</p>
@@ -37,22 +37,15 @@ public class MetadataPanel extends VerticalLayout {
     private final Grid<MetadataReader.ColumnRef> columns = new Grid<>(MetadataReader.ColumnRef.class, false);
     private final Span status = new Span("未加载");
     private final Button refresh = new Button("刷新");
-    private final Button insert = new Button("插入到编辑器");
     private final Button exportTable = new Button("导出该表");
 
     private String jdbcUrl;
-    private final Consumer<String> onInsert;
     /** "导出该表"：交给工作台复用同一套导出流程（进度/取消/下载链接都在那边）。 */
     private final Consumer<String> onExportTable;
     private Node selectedTable;
 
-    public MetadataPanel(String jdbcUrl, Consumer<String> onInsert) {
-        this(jdbcUrl, onInsert, sql -> { });
-    }
-
-    public MetadataPanel(String jdbcUrl, Consumer<String> onInsert, Consumer<String> onExportTable) {
+    public MetadataPanel(String jdbcUrl, Consumer<String> onExportTable) {
         this.jdbcUrl = jdbcUrl;
-        this.onInsert = onInsert;
         this.onExportTable = onExportTable;
         setWidth("340px");
         setHeightFull();
@@ -80,18 +73,13 @@ public class MetadataPanel extends VerticalLayout {
         columns.addColumn(MetadataReader.ColumnRef::type).setHeader("类型").setAutoWidth(true);
         columns.addColumn(c -> c.nullable() ? "YES" : "NO").setHeader("可空").setAutoWidth(true);
 
-        insert.setId("metadata-insert");
-        insert.setEnabled(false);
-        insert.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_PRIMARY);
-        insert.addClickListener(event -> insertSelected());
-
         exportTable.setId("metadata-export-table");
         exportTable.setEnabled(false);
         exportTable.addThemeVariants(ButtonVariant.LUMO_SMALL);
         exportTable.addClickListener(event -> exportSelected());
 
         add(title, new HorizontalLayout(refresh, status), tree, columns,
-                new HorizontalLayout(insert, exportTable));
+                new HorizontalLayout(exportTable));
         setFlexGrow(1, tree);
 
         reload();
@@ -133,7 +121,6 @@ public class MetadataPanel extends VerticalLayout {
             return;
         }
         selectedTable = node;
-        insert.setEnabled(true);
         exportTable.setEnabled(true);
         try {
             columns.setItems(MetadataReader.columns(jdbcUrl, node.schema(), node.table()));
@@ -148,12 +135,6 @@ public class MetadataPanel extends VerticalLayout {
             return;
         }
         onExportTable.accept("select * from " + selectedTable.schema() + "." + selectedTable.table());
-    }
-
-    private void insertSelected() {
-        if (selectedTable != null) {
-            onInsert.accept("select * from " + selectedTable.schema() + "." + selectedTable.table() + " limit 100;");
-        }
     }
 
     /** 测试用：状态文案。 */

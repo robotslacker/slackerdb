@@ -138,15 +138,11 @@ public class McpServer {
                 STATEMENT_TIMEOUT_MS,
                 MAX_STATEMENT_TIMEOUT_MS,
                 mcpDefaultSchema), logger);
-        if (!serverReadOnly) {
-            logger.info("[SERVER][MCP    ] MCP tools are read-only by default. "
-                    + "Write access requires an explicit session: open_session(read_only=false).");
-        }
         sessionReaper.scheduleWithFixedDelay(() -> {
             try {
                 sessionStore.reapIdle();
             } catch (Exception e) {
-                logger.warn("[SERVER][MCP] session reaper failed", e);
+                logger.warn("[SERVER][MCP        ] session reaper failed", e);
             }
         }, 60, 60, TimeUnit.SECONDS);
     }

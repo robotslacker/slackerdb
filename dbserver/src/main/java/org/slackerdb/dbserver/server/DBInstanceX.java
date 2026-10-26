@@ -2,6 +2,9 @@ package org.slackerdb.dbserver.server;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.core.Appender;
+import ch.qos.logback.core.FileAppender;
 import com.alibaba.fastjson2.JSONException;
 import com.alibaba.fastjson2.JSONObject;
 import io.javalin.Javalin;
@@ -584,24 +587,9 @@ public class DBInstanceX {
 
         // 日志文件服务（返回纯文本）
         this.managementApp.unsafe.routes.get("/logfile", ctx -> {
-            String logConfig = this.dbInstance.serverConfiguration.getLog();
-            // 分割逗号分隔的配置
-            String[] parts = logConfig.split(",");
-            String filePath = null;
-            for (String part : parts) {
-                String trimmed = part.trim();
-                if (!trimmed.equalsIgnoreCase("CONSOLE") && !trimmed.isEmpty()) {
-                    filePath = trimmed;
-                    break;
-                }
-            }
-            if (filePath == null) {
+            Path file = resolveLogFile();
+            if (file == null) {
                 ctx.result("Logging to console, no log file.");
-                return;
-            }
-            Path file = Path.of(filePath).toAbsolutePath();
-            if (!Files.exists(file) || !Files.isRegularFile(file)) {
-                ctx.status(404).result("Log file not found: " + filePath);
                 return;
             }
             try {
@@ -794,6 +782,46 @@ public class DBInstanceX {
      */
     private String readServerVersion() {
         return BuildInfo.version();
+    }
+
+    /**
+     * 找到当前进程实际写入的日志文件。先按配置路径找；配置写成 console 时回退到
+     * logback 已挂载的 FileAppender，避免“日志文件明明存在、界面却只显示 console”。
+     */
+    private Path resolveLogFile() {
+        String logConfig = this.dbInstance.serverConfiguration.getLog();
+        if (logConfig != null) {
+            for (String part : logConfig.split(",")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("CONSOLE")) {
+                    continue;
+                }
+                Path candidate = Path.of(trimmed).toAbsolutePath();
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        if (logger instanceof Logger logbackLogger
+                && logbackLogger.getLoggerContext() instanceof LoggerContext context) {
+            for (Logger candidateLogger : context.getLoggerList()) {
+                java.util.Iterator<Appender<ch.qos.logback.classic.spi.ILoggingEvent>> appenders =
+                        candidateLogger.iteratorForAppenders();
+                while (appenders.hasNext()) {
+                    Appender<?> appender = appenders.next();
+                    if (appender instanceof FileAppender<?> fileAppender) {
+                        String file = fileAppender.getFile();
+                        if (file != null && !file.isBlank()) {
+                            Path candidate = Path.of(file).toAbsolutePath();
+                            if (Files.isRegularFile(candidate)) {
+                                return candidate;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private JSONObject getStatusJson() {

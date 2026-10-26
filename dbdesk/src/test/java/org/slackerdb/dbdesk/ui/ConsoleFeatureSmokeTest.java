@@ -59,6 +59,7 @@ class ConsoleFeatureSmokeTest {
 
     @Test
     void instancesBackupAndLogsRender() {
+        connect();
         page.navigate(BASE + "/instances");
         page.waitForSelector("#session-grid");
         page.waitForSelector("#parameters-grid");
@@ -67,6 +68,7 @@ class ConsoleFeatureSmokeTest {
 
     @Test
     void dataServicesAndMcpRender() {
+        connect();
         page.navigate(BASE + "/data-services");
         page.waitForSelector("#data-service-grid");
         assertTrue(!page.locator("#data-service-status").textContent().contains("失败"),
@@ -81,9 +83,41 @@ class ConsoleFeatureSmokeTest {
         page.waitForSelector("#backup-grid");
         page.navigate(BASE + "/logs");
         page.waitForSelector("#log-content");
+        page.waitForFunction("() => document.querySelector('#log-status')"
+                + " && document.querySelector('#log-status').textContent.includes('已加载')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        String logText = page.locator("#log-content textarea").inputValue();
+        assertTrue(!logText.isBlank(), "日志页不应显示空内容");
+        System.out.println("[logs] " + logText.lines().findFirst().orElse(""));
         page.navigate(BASE + "/ai-chat");
         page.waitForSelector("#ai-chat-status");
 
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    @Test
+    void sqlConsoleHasNoLegacyConnectionControls() {
+        connect();
+        page.navigate(BASE + "/sql");
+        page.waitForSelector("#run-button");
+        assertTrue(page.locator("#jdbc-url").count() == 0, "SQL 控制台不应再显示 JDBC URL");
+        assertTrue(page.locator("#connection-selector").count() == 0, "SQL 控制台不应再有历史连接下拉");
+        assertTrue(page.locator("#manage-connections-button").count() == 0, "SQL 控制台不应再有管理连接按钮");
+        assertTrue(page.locator("#metadata-panel").isVisible(), "SQL 控制台应使用当前连接加载元数据");
+    }
+    private void connect() {
+        page.navigate(BASE + "/main");
+        page.waitForSelector("#connect-server");
+        page.click("#connect-server");
+        page.waitForSelector("#connect-alias");
+        page.fill("#connect-alias input", "ui-feature-test");
+        page.fill("#connect-host input", "127.0.0.1");
+        page.fill("#connect-db-port input", "4409");
+        page.fill("#connect-mgmt-port input", "8409");
+        page.fill("#connect-database input", "m0");
+        page.click("#connect-submit");
+        page.waitForFunction("() => document.querySelector('#connection-status')"
+                        + " && document.querySelector('#connection-status').textContent.includes('ui-feature-test')",
+                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
     }
 }
