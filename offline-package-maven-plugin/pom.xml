@@ -18,16 +18,16 @@
     <description>Collect a clean Maven repository and npm cache for offline development.</description>
 
     <prerequisites>
-        <maven>3.9.9</maven>
+        <maven>3.9.16</maven>
     </prerequisites>
 
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.api.version>3.9.9</maven.api.version>
-        <maven.resolver.version>1.9.22</maven.resolver.version>
+        <maven.api.version>3.9.16</maven.api.version>
+        <maven.resolver.version>1.9.27</maven.resolver.version>
         <jackson.version>2.18.2</jackson.version>
-        <junit.version>5.12.2</junit.version>
+        <junit.version>6.0.3</junit.version>
     </properties>
 
     <dependencies>

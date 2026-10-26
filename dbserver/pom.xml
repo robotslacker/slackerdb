@@ -18,11 +18,11 @@
 
     <dependencies>
         <!-- Quartz：plugin-scheduler 把 quartz 声明成 provided（由宿主提供）。
-             不在这里带上，插件启动时会 NoClassDefFoundError，/scheduler/* 路由静默不注册。 -->
+             不在这里带上，插件启动时会 NoClassDefFoundError，/scheduler/* 路由静默不注册。
+             版本由 Boot 4.1.1 BOM 统一管理（2.5.2），与 plugin-scheduler 编译版本一致。 -->
         <dependency>
             <groupId>org.quartz-scheduler</groupId>
             <artifactId>quartz</artifactId>
-            <version>2.5.0</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -93,14 +93,20 @@
             <artifactId>antlr4-runtime</artifactId>
             <version>4.13.2</version>
         </dependency>
-        <!-- javalin 用来实现portX请求-->
+        <!-- javalin 用来实现portX请求；不需要 Brotli 压缩，排除 bundle 里的 brotli4j，回退到 gzip -->
         <dependency>
             <groupId>io.javalin</groupId>
             <artifactId>javalin-bundle</artifactId>
-            <version>7.2.2</version>
+            <version>7.2.3</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.aayushatharva.brotli4j</groupId>
+                    <artifactId>brotli4j</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <!--
-          Jetty 版本由父 POM 的 jetty-bom 统一为 12.1.8（与 Javalin 7.2.2 一致）。
+          Jetty 版本由父 POM 的 jetty-bom 统一为 12.1.12（与 Javalin 7.2.3 一致）。
           这里只声明代码直接使用的 API，不写版本，避免 12.0/12.1 混用。
         -->
         <dependency>
@@ -142,12 +148,22 @@
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-starter-tomcat</artifactId>
                 </exclusion>
-                <!-- Exclude JUnit 4 vintage engine since we use JUnit 5 -->
+                <!-- Exclude JUnit 4 vintage engine since we use JUnit 6 -->
                 <exclusion>
                     <groupId>org.junit.vintage</groupId>
                     <artifactId>junit-vintage-engine</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+        <!--
+            Boot 4 把自动配置拆到了独立模块：SpringBootDBTest 用到的
+            DataSourceAutoConfiguration / DataSourceInitializationAutoConfiguration
+            都在 spring-boot-jdbc，必须显式加入 test classpath。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-jdbc</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
     <build>
@@ -238,7 +254,6 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
-                <version>3.6.3</version>
             </plugin>
                         <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

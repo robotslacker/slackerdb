@@ -3,19 +3,17 @@
     <modelVersion>4.0.0</modelVersion>
 
     <properties>
-        <!-- 方案 B：构建与产物都要求 JDK 21（HOP 2.19 的硬前提） -->
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <postgres.version>42.7.2</postgres.version>
-        <spring-boot.version>3.5.14</spring-boot.version>
+        <spring-boot.version>4.1.1</spring-boot.version>
 
         <!-- JDK21 关键运行时组件：版本在这里统一仲裁，模块里不再各写各的 -->
         <jna.version>5.17.0</jna.version>
         <waffle.version>3.5.1</waffle.version>
-        <jetty.version>12.1.8</jetty.version>
-        <brotli4j.version>1.23.0</brotli4j.version>
-        <!-- 调度器插件的编译版本；宿主（dbserver）运行时提供的必须是同一份，见 dependencyManagement -->
-        <quartz.version>2.5.0</quartz.version>
+        <jetty.version>12.1.12</jetty.version>
+        <!-- dbdesk 的 Vaadin 版本；BOM 与 vaadin-maven-plugin 共用 -->
+        <vaadin.version>25.3.2</vaadin.version>
     </properties>
 
     <groupId>org.robotslacker</groupId>
@@ -33,8 +31,8 @@
         <module>plugin</module>
         <module>plugin-example</module>
         <module>plugin-scheduler</module>
-        <module>build</module>
         <module>dbdesk</module>
+        <module>build</module>
     </modules>
 
     <dependencyManagement>
@@ -42,25 +40,8 @@
             <dependency>
                 <groupId>org.slf4j</groupId>
                 <artifactId>slf4j-api</artifactId>
-                <version>2.0.17</version>
+                <version>2.0.18</version>
             </dependency>
-            <!--
-              Quartz：plugin-scheduler 编译时锁的是 2.5.0，宿主 dbserver 运行时要提供同一份。
-              不在这里管版本的话，凡是传递依赖到 quartz 的模块（例如把 dbserver 声明成 test
-              依赖的 dbproxy）会被 Spring Boot BOM 提到 2.5.2 —— 与插件编译版本不一致，也让
-              "本机仓库里只有 2.5.0" 的离线构建解析失败。同 Netty/Jetty，必须放在
-              spring-boot-dependencies 之前。
-            -->
-            <dependency>
-                <groupId>org.quartz-scheduler</groupId>
-                <artifactId>quartz</artifactId>
-                <version>${quartz.version}</version>
-            </dependency>
-            <!--
-              BOM 导入是“先到先得”（Maven 3.9 行为，见 MNG-7906）：
-              要覆盖 Spring Boot 管理的组件，必须放在 spring-boot-dependencies 之前。
-              Netty 与 Boot 同为 4.1.132；Jetty 必须用 12.1.8 覆盖 Boot 的 12.0.34。
-            -->
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
@@ -114,34 +95,6 @@
                 <version>${waffle.version}</version>
             </dependency>
 
-            <!-- Jetty BOM 已在上方（Spring Boot BOM 之前）导入，确保 12.1.8 覆盖 Boot 的 12.0.34 -->
-
-            <!--
-              Brotli4j：core 与 native 必须同版。
-              Javalin bundle 7.2.2 带 core 1.23.0；native 也统一到 1.23.0，
-              否则运行期 Brotli 压缩可能 UnsatisfiedLinkError。
-            -->
-            <dependency>
-                <groupId>com.aayushatharva.brotli4j</groupId>
-                <artifactId>brotli4j</artifactId>
-                <version>${brotli4j.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.aayushatharva.brotli4j</groupId>
-                <artifactId>native-linux-x86_64</artifactId>
-                <version>${brotli4j.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.aayushatharva.brotli4j</groupId>
-                <artifactId>native-linux-aarch64</artifactId>
-                <version>${brotli4j.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.aayushatharva.brotli4j</groupId>
-                <artifactId>native-windows-x86_64</artifactId>
-                <version>${brotli4j.version}</version>
-            </dependency>
-
             <!-- dbcli：命令行客户端专用依赖（版本在此统一仲裁） -->
             <!-- 命令行参数解析 -->
             <dependency>
@@ -161,13 +114,8 @@
                 <artifactId>jsch</artifactId>
                 <version>0.2.18</version>
             </dependency>
-
             <!--
               跨进程会合点（_JOB 的 mode=process）：SQLite 单文件库。
-              选它的理由：无服务端、不占端口、跨进程可见、事务保证"放行"原子且幂等。
-              会合点只是它在本客户端的一个用途：`_CONNECT jdbc:sqlite:…` 同样能用
-              （其它 jdbc:<scheme>: URL 也按同一规则交给对应驱动）。
-              版本与本机仓库里已有的 3.51.1.0 一致（可离线解析）。
             -->
             <dependency>
                 <groupId>org.xerial</groupId>
@@ -195,17 +143,12 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-core</artifactId>
-            <version>1.5.32</version>
+            <version>1.5.38</version>
         </dependency>
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
-            <version>1.5.32</version>
-        </dependency>
-        <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-api</artifactId>
-            <version>2.0.17</version>
+            <version>1.5.38</version>
         </dependency>
 
         <!-- 以下为测试组件 -->
@@ -218,19 +161,16 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-engine</artifactId>
-            <version>5.12.2</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>
-            <version>5.12.2</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.platform</groupId>
             <artifactId>junit-platform-launcher</artifactId>
-            <version>1.12.2</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -238,7 +178,18 @@
     <build>
         <pluginManagement>
             <plugins>
-                <!-- ========== Apache Maven Plugins ========== -->
+                <!--
+                  ============================================================
+                  产品各模块的 Maven 插件版本统一在此维护（含 Vaadin 和
+                  offline-package 插件的使用版本）；各模块 POM 只写配置，
+                  不再写 <version>。
+                  offline-package-maven-plugin 作为独立构建工具不继承本 POM，
+                  它自身构建插件（compiler/plugin/surefire）的版本留在其 POM。
+                  plugin-example 是独立示例（无 parent），版本集中在它自己的
+                  pluginManagement 中，刻意与其他模块同版。
+                  ============================================================
+                -->
+                <!-- 核心生命周期插件 -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-clean-plugin</artifactId>
@@ -259,11 +210,6 @@
                     <artifactId>maven-deploy-plugin</artifactId>
                     <version>3.1.2</version>
                 </plugin>
-                <!--
-                  离线包需要支持 `mvn install`。install 是默认生命周期绑定，
-                  但根 POM 之前没有钉版本，版本会随 Maven 发行版漂移；
-                  这里与 deploy 对齐到 3.1.2。
-                -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-install-plugin</artifactId>
@@ -284,7 +230,13 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.5.5</version>
                 </plugin>
-                <!-- ========== Other Plugins ========== -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.5.0</version>
+                </plugin>
+
+                <!-- Spring Boot / 文档 / 构建辅助插件 -->
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
@@ -305,18 +257,23 @@
                     <artifactId>antlr4-maven-plugin</artifactId>
                     <version>4.13.2</version>
                 </plugin>
-                <!-- 依赖方向约束：各模块按需启用，把"不许依赖谁"变成构建失败（仅靠代码评审守不住） -->
                 <plugin>
-                    <groupId>org.apache.maven.plugins</groupId>
-                    <artifactId>maven-enforcer-plugin</artifactId>
-                    <version>3.5.0</version>
+                    <groupId>com.vaadin</groupId>
+                    <artifactId>vaadin-maven-plugin</artifactId>
+                    <version>${vaadin.version}</version>
+                </plugin>
+
+                <!-- 项目内构建插件 -->
+                <plugin>
+                    <groupId>org.robotslacker.tools</groupId>
+                    <artifactId>offline-package-maven-plugin</artifactId>
+                    <version>1.0.0</version>
                 </plugin>
             </plugins>
         </pluginManagement>
         <plugins>
             <!--
               JDK/Maven 硬门槛：避免在 17 或旧 Maven 上误构建。
-              release=21 后，用 17 构建会得到难读的 javac 报错；这里提前给出明确信息。
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -333,19 +290,13 @@
                                     <version>[21,)</version>
                                 </requireJavaVersion>
                                 <requireMavenVersion>
-                                    <!-- 离线包按 Maven 3.9.9 的默认生命周期插件验证，版本固定 -->
-                                    <version>[3.9.9,3.9.10)</version>
+                                    <version>[3.9.16]</version>
                                 </requireMavenVersion>
                             </rules>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
-            <!--
-              `mvn clean` 顺带清掉离线包产物 offline/（-Poffline-package 的 collect 会重建它）。
-              fileset 的 directory 指向 offline 本身，clean 会把整个目录删掉（不只是清空内容）；
-              只挂在根 POM 上（inherited=false），各模块的 clean 行为保持不变。
-            -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-clean-plugin</artifactId>
@@ -366,23 +317,11 @@
 
     <profiles>
         <!--
-            dbdesk（SlackerDB 控制台）已经合入默认 reactor，直接参与 `mvn package`。
-            构建期仍需要 Node/npm/Vite，首次会下载前端依赖。
-            保留一个空的 dbdesk profile，仅用于兼容旧脚本/旧命令里的 `-Pdbdesk`；
-            新命令不需要再带这个 profile。
-        -->
-        <profile>
-            <id>dbdesk</id>
-        </profile>
-
-        <!--
             离线包插件自身：独立 POM，不继承本 POM。
             用 profile 门控，正常 `mvn package` 不构建它。
             先安装插件，再执行 collect：
                 mvn -f offline-package-maven-plugin/pom.xml install
                 mvn -Poffline-package validate
-
-            dbdesk 已合入默认 reactor，collect 会自动包含它，不需要 -Pdbdesk。
         -->
         <profile>
             <id>offline-package</id>
@@ -398,7 +337,6 @@
                     <plugin>
                         <groupId>org.robotslacker.tools</groupId>
                         <artifactId>offline-package-maven-plugin</artifactId>
-                        <version>1.0.0</version>
                         <inherited>false</inherited>
                         <executions>
                             <execution>

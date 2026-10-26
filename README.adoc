@@ -38,7 +38,7 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
 ....
     # Before building, make sure the following are installed and directly available on `PATH`:
     # 1: JDK 21
-    # 2: Maven 3.9.9
+    # 2: Maven 3.9.16
     # 3: Node v24
     # All of them must be directly accessible from `PATH`.
 
@@ -52,11 +52,17 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
     #    slackerdb-dist_0.2.2.zip
     #        distribution package - standalone jar packages, plugin jar,
     #        default configuration files and start/stop scripts.
+    #        dbdesk is included as jlib/slackerdb-dbdesk-0.2.2.jar;
+    #        start it with bin/dbdesk.bat or bin/dbdesk.sh.
     #    slackerdb-src_0.2.2.zip
     #        source package - the complete multi-module Maven project, the same
     #        content a shallow clone would give you (no git history, no build
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
+
+    # PDF documentation is not built by default. To generate the PDFs and
+    # include them in dist/ and the distribution zip, add -Ppdf:
+    #    mvn -Ppdf clean compile package -Dmaven.test.skip=true
 ....
 
 ==== Build an offline package
@@ -82,7 +88,7 @@ delete its own repository mid-build.
 Before building, make sure the following are installed and directly available on `PATH`:
 
 * *1: JDK 21*
-* *2: Maven 3.9.9*
+* *2: Maven 3.9.16*
 * *3: Node v24*
 
 All of them must be directly accessible from `PATH`.

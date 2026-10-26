@@ -25,11 +25,10 @@
             <version>2.0.0.0</version>
             <scope>test</scope>
         </dependency>
-        <!-- 数据驱动一致性测试（@ParameterizedTest） -->
+        <!-- 数据驱动一致性测试（@ParameterizedTest）；版本由父 pom 的 Boot BOM 统一管理 -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-params</artifactId>
-            <version>5.12.2</version>
             <scope>test</scope>
         </dependency>
         <!-- PLSQL语法解析 -->

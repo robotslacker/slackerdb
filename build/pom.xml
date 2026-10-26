@@ -13,6 +13,14 @@
         <relativePath>../pom.xml</relativePath>
     </parent>
 
+    <properties>
+        <!-- 默认不生成 PDF；-Ppdf 才打开 asciidoctor -->
+        <asciidoctor.skip>true</asciidoctor.skip>
+        <!-- 默认指向空目录，发布包因此不带文档；-Ppdf 时指向生成目录 -->
+        <docs.main.dir>${project.basedir}/src/main/assembly/empty-docs</docs.main.dir>
+        <docs.dbcli.dir>${project.basedir}/src/main/assembly/empty-docs</docs.dbcli.dir>
+    </properties>
+
     <build>
         <plugins>
             <!--
@@ -67,6 +75,7 @@
                     </dependency>
                 </dependencies>
                 <configuration>
+                    <skip>${asciidoctor.skip}</skip>
                     <sourceDirectory>${project.basedir}/..</sourceDirectory>
                     <outputDirectory>${project.build.directory}/generated-docs</outputDirectory>
                     <backend>pdf</backend>
@@ -219,4 +228,60 @@
             </plugin>
         </plugins>
     </build>
+
+    <!--
+        PDF profile：
+          mvn -Ppdf clean package
+        - 打开 asciidoctor，生成 README / README-CN 与 dbcli 中英文 PDF；
+        - 把 PDF 复制到 dist/ 根目录（dbcli 放 dist/doc/dbcli/）；
+        - 发布包描述符此时从 generated-docs 收取文档，默认构建则从空目录收取。
+    -->
+    <profiles>
+        <profile>
+            <id>pdf</id>
+            <properties>
+                <asciidoctor.skip>false</asciidoctor.skip>
+                <docs.main.dir>${project.build.directory}/generated-docs</docs.main.dir>
+                <docs.dbcli.dir>${project.build.directory}/generated-docs-dbcli</docs.dbcli.dir>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>copy-pdf-to-dist</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.basedir}/../dist</outputDirectory>
+                                    <overwrite>true</overwrite>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.build.directory}/generated-docs</directory>
+                                            <includes>
+                                                <include>README.pdf</include>
+                                                <include>README-CN.pdf</include>
+                                            </includes>
+                                        </resource>
+                                        <resource>
+                                            <directory>${project.build.directory}/generated-docs-dbcli</directory>
+                                            <targetPath>doc/dbcli</targetPath>
+                                            <includes>
+                                                <include>README.pdf</include>
+                                                <include>README-CN.pdf</include>
+                                            </includes>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

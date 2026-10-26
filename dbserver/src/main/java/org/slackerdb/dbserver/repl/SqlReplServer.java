@@ -1,8 +1,8 @@
 package org.slackerdb.dbserver.repl;
 
 import ch.qos.logback.classic.Logger;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.type.TypeReference;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.TypeReference;
 import io.javalin.Javalin;
 import io.javalin.websocket.WsContext;
 import org.duckdb.DuckDBConnection;
@@ -32,7 +32,6 @@ public class SqlReplServer {
      */
     private final Map<String, List<String>> connectionSessions = new ConcurrentHashMap<>();
     private final ExecutorService sqlExecutor = Executors.newCachedThreadPool();
-    private final ObjectMapper mapper = new ObjectMapper();
     /** 连接标识 -> 连接上第一次 onConnect 拿到的 WsContext（用于探活/ping）。 */
     private final Map<String, WsContext> activeConnections = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor();
@@ -72,9 +71,9 @@ public class SqlReplServer {
                         return;
                     }
 
-                    Map<String, Object> msg = mapper.readValue(
+                    Map<String, Object> msg = JSON.parseObject(
                             ctx.message(),
-                            new TypeReference<>() {}
+                            new TypeReference<Map<String, Object>>() {}
                     );
                     handleWebSocketMessage(ctx, msg);
                 } catch (Exception e) {
@@ -249,7 +248,7 @@ public class SqlReplServer {
     private void sendJson(WsContext ctx, Map<String, Object> response) {
         String payload;
         try {
-            payload = mapper.writeValueAsString(response);
+            payload = JSON.toJSONString(response);
         } catch (Exception e) {
             logger.error("Failed to encode WebSocket response", e);
             sendError(ctx, "Failed to encode response: " + e.getMessage());
@@ -732,7 +731,7 @@ public class SqlReplServer {
         try {
             Map<String, Object> err = new HashMap<>();
             err.put("error", error);
-            ctx.send(mapper.writeValueAsString(err));
+            ctx.send(JSON.toJSONString(err));
         } catch (Exception e) {
             // 忽略
         }
