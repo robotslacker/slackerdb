@@ -168,15 +168,17 @@ public final class CopyProtocolHandler {
         }
 
         String copyTableName = parseObject.getString("table");
-        String targetTableName;
-        String targetSchemaName;
-        if (copyTableName.split("\\.").length > 1) {
-            targetSchemaName = copyTableName.split("\\.")[0];
-            targetTableName = copyTableName.split("\\.")[1];
-        } else {
-            targetSchemaName = "";
-            targetTableName = copyTableName;
-        }
+        // copyTableName 是客户端的原始文本，可能带引号：
+        //   COPY "main"."t2" FROM STDIN ...
+        // DuckDBAppender.createAppender(schema, table) 要的是**去引号后的标识符**，
+        // 而拼 SELECT 时保留原始文本（引号、点号）最稳妥。
+        List<String> qualifiedName = splitQualifiedName(copyTableName);
+        String targetTableName = unquoteIdentifier(qualifiedName.get(qualifiedName.size() - 1));
+        // 支持 catalog.schema.table：createAppender 只有 schema/table 两个参数，
+        // 取紧邻表名的前一段作为 schema（catalog 由当前连接决定）。
+        String targetSchemaName = qualifiedName.size() > 1
+                ? unquoteIdentifier(qualifiedName.get(qualifiedName.size() - 2))
+                : "";
 
         Map<String, Integer> targetColumnMap = new HashMap<>();
         JSONArray columnsJson = parseObject.getJSONArray("columns");
@@ -222,7 +224,7 @@ public final class CopyProtocolHandler {
         List<String> copyTableDbColumnName = new ArrayList<>();
 
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT * FROM " + (targetSchemaName.isEmpty() ? "" : targetSchemaName + ".") + targetTableName + " LIMIT 0");
+                "SELECT * FROM " + copyTableName + " LIMIT 0");
              ResultSet rs = ps.executeQuery()) {
 
             int columnCount = rs.getMetaData().getColumnCount();
@@ -798,5 +800,62 @@ public final class CopyProtocolHandler {
 
         out.close();
         return message;
+    }
+
+    /**
+     * 按顶层 "." 切分 qualified name，忽略引号内的点。
+     *
+     * <p>例如 {@code "main"."t2"} → ["\"main\"", "\"t2\""]，
+     * {@code "a.b"."c"} → ["\"a.b\"", "\"c\""]，{@code main.t2} → ["main", "t2"]。</p>
+     */
+    private static List<String> splitQualifiedName(String name) {
+        List<String> parts = new ArrayList<>();
+        if (name == null || name.isEmpty()) {
+            parts.add("");
+            return parts;
+        }
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (quote != 0) {
+                current.append(ch);
+                if (ch == quote) {
+                    if (i + 1 < name.length() && name.charAt(i + 1) == quote) {
+                        // 双写引号（"" / ''）是转义，继续留在同一段
+                        current.append(name.charAt(++i));
+                    } else {
+                        quote = 0;
+                    }
+                }
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+                current.append(ch);
+            } else if (ch == '.') {
+                parts.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(ch);
+            }
+        }
+        parts.add(current.toString());
+        return parts;
+    }
+
+    /** 去掉标识符两端的引号，并还原双写引号；未加引号的原样返回。 */
+    private static String unquoteIdentifier(String identifier) {
+        if (identifier == null) {
+            return "";
+        }
+        String value = identifier.trim();
+        if (value.length() >= 2) {
+            char first = value.charAt(0);
+            char last = value.charAt(value.length() - 1);
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                value = value.substring(1, value.length() - 1);
+                value = value.replace(String.valueOf(first) + first, String.valueOf(first));
+            }
+        }
+        return value;
     }
 }

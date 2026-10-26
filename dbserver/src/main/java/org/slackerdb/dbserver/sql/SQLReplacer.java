@@ -759,6 +759,62 @@ public class SQLReplacer {
         return replacedSQL;
     }
 
+    /** 未限定的 pg_namespace / pg_attribute / pg_type（前面不能是 "." 或标识符字符）。 */
+    private static final Pattern BARE_PG_NAMESPACE =
+            Pattern.compile("(?<![.\\w])pg_namespace\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BARE_PG_ATTRIBUTE =
+            Pattern.compile("(?<![.\\w])pg_attribute\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BARE_PG_TYPE =
+            Pattern.compile("(?<![.\\w])pg_type\\b", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 把 catalog introspection 查询里的未限定 {@code pg_namespace} / {@code pg_attribute} /
+     * {@code pg_type} 指到 fake catalog。
+     *
+     * <p>为什么需要单独一遍：{@link #replaceSQL} 的 REGEX 规则是<b>整串匹配</b>
+     * （{@link ReplacerRule.Kind#REGEX} 用 {@code matches()} 判断），无法做
+     * "语句中间出现的裸表名"替换；而 DuckDB postgres 扩展加载 catalog 时发的正是
+     * {@code pg_class JOIN pg_namespace JOIN pg_attribute JOIN pg_type} 这种未限定名。</p>
+     *
+     * <p>只在语句具备 catalog introspection 的特征时才改写（有 pg_class/attrelid/attnum/
+     * nspname/relnamespace/pg_indexes/typnamespace 等），避免把普通 SQL 里恰好出现的字符串改坏。</p>
+     */
+    public static String rewriteCatalogIntrospection(DBInstance pDbInstance, String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return sql;
+        }
+        String lower = sql.toLowerCase(Locale.ROOT);
+        boolean namespace = lower.contains("pg_namespace")
+                && (lower.contains("nspname") || lower.contains("relnamespace")
+                || lower.contains("pg_class") || lower.contains("pg_indexes"));
+        boolean attribute = lower.contains("pg_attribute")
+                && (lower.contains("attrelid") || lower.contains("atttypid")
+                || lower.contains("attnum") || lower.contains("pg_class"));
+        boolean type = lower.contains("pg_type")
+                && (lower.contains("pg_class") || lower.contains("atttypid")
+                || lower.contains("typnamespace"));
+        if (!namespace && !attribute && !type) {
+            return sql;
+        }
+        String catalogName = pDbInstance.catalogName;
+        if (catalogName == null || catalogName.isBlank()) {
+            catalogName = "memory";
+        }
+        if (namespace) {
+            sql = BARE_PG_NAMESPACE.matcher(sql).replaceAll(
+                    Matcher.quoteReplacement(catalogName + ".duck_catalog.pg_namespace"));
+        }
+        if (attribute) {
+            sql = BARE_PG_ATTRIBUTE.matcher(sql).replaceAll(
+                    Matcher.quoteReplacement(catalogName + ".duck_catalog.pg_attribute"));
+        }
+        if (type) {
+            sql = BARE_PG_TYPE.matcher(sql).replaceAll(
+                    Matcher.quoteReplacement(catalogName + ".duck_catalog.pg_type"));
+        }
+        return sql;
+    }
+
     /**
      * 依次应用全部改写规则。
      *
