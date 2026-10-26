@@ -173,6 +173,7 @@ public class InstanceXApiTest {
         registerTestObj.put("serviceType", "GET");
         registerTestObj.put("category", "test");
         registerTestObj.put("sql", "SELECT 1 as col1, 2 as col2, '中国' as col3");
+        registerTestObj.put("snapshotLimit", "300 seconds");
 
         HttpClient client = HttpClient.newHttpClient();
 

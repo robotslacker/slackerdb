@@ -39,7 +39,7 @@ public class APIService {
         public String searchPath;
         public String sql;
         public String description;
-        public Long snapshotLimit = 300*1000L;
+        public Long snapshotLimit = 0L;
         public Map<String, String> parameter = new ConcurrentHashMap<>();
     }
     private final Logger logger;

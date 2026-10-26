@@ -276,7 +276,8 @@ public class FileHandlerHelper {
             Files.copy(is, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
 
-        ctx.json("uploaded: " + target.toAbsolutePath());
+        String relativePath = Path.of("uploads").resolve(safeFilename).toString().replace('\\', '/');
+        ctx.json("uploaded: " + relativePath);
     }
 
     // 把 fileChannel 中 [start, start+count) 部分传输到 HTTP 响应输出流。

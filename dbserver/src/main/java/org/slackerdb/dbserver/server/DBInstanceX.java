@@ -552,7 +552,7 @@ public class DBInstanceX {
                 backupConnection.close();
                 JSONObject result = new JSONObject();
                 result.put("retCode", 0);
-                result.put("retMsg", "Successful. Backup file has placed to [" + new File(backupDbFile).getAbsolutePath() + "].");
+                result.put("retMsg", "Successful.");
                 result.put("success", true);
                 result.put("error", null);
                 result.put("filename", "backup/" + filename);
