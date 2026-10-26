@@ -107,24 +107,28 @@ class MainViewSmokeTest {
     }
 
     @Test
-    void mainViewRendersAndButtonRoundTrips() throws Exception {
+    void splashScreenThenBlankMainWithNavigation() throws Exception {
         long start = System.nanoTime();
         page.navigate(URL);
 
-        // Flow 的页面是客户端渲染的：等到 h1 出现，才说明 bootstrap + WS 握手 + 组件树都到齐了。
-        page.waitForSelector("h1", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        // 启动画面：不挂 MainLayout，因此没有导航；2 秒后由服务端导航到 /main
+        page.waitForSelector("#splash-title", new Page.WaitForSelectorOptions().setTimeout(30_000));
         long firstPaintMillis = (System.nanoTime() - start) / 1_000_000;
 
-        String heading = page.locator("h1").last().textContent().trim();
-        assertEquals("DbDesk", heading, "首页标题应为 DbDesk（M0-V1 的最后一条断言）");
+        String heading = page.locator("#splash-title").textContent().trim();
+        assertEquals("DbDesk", heading, "启动画面标题应为 DbDesk");
+        assertTrue(page.locator("#splash-subtitle").textContent().contains("SlackerDB"),
+                "启动画面应包含 SlackerDB");
+        assertEquals(0, page.locator("#main-nav").count(), "启动画面阶段不应显示左侧导航");
 
-        String bodyText = page.locator("body").innerText();
-        assertTrue(bodyText.contains("SlackerDB"),
-                "页面应包含 SlackerDB 说明文案，实际内容：" + bodyText);
-        assertTrue(bodyText.contains("Vaadin Flow"),
-                "页面应打印运行时版本，实际内容：" + bodyText);
+        // 2 秒后进入主界面：左侧菜单出现，右侧内容为空
+        page.waitForSelector("#main-nav", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        assertTrue(page.url().endsWith("/main"), "2 秒后应进入 /main，实际：" + page.url());
+        page.waitForSelector("#main-content", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        assertTrue(page.locator("#main-content").textContent().isBlank(),
+                "主界面右侧应为空白，实际：" + page.locator("#main-content").textContent());
 
-        // 交互：从首页进入 SQL 控制台，证明路由与页面组件树都能工作
+        // 交互：从主界面进入 SQL 控制台，证明路由与页面组件树都能工作
         page.navigate(URL.replaceAll("/+$", "") + "/sql");
         page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
         assertTrue(page.url().endsWith("/sql"), "应进入 SQL 控制台，实际：" + page.url());
@@ -132,7 +136,7 @@ class MainViewSmokeTest {
         screenshot(Paths.get("target", "ui-smoke.png"));
 
         // 这行是给人看的证据，用英文标签，避免 Windows 控制台按 GBK 解码时中文变乱码
-        System.out.printf("[M0-V1] first-paint(navigate->h1): %d ms | title: %s | browser: %s"
+        System.out.printf("[splash] first-paint(navigate->splash): %d ms | title: %s | browser: %s"
                         + " | console errors: %d | resource 404: %d | page errors: %d%n",
                 firstPaintMillis, heading, browser.version(),
                 consoleErrors.size(), resourceErrors.size(), pageErrors.size());

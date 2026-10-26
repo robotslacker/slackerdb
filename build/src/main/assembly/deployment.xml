@@ -182,8 +182,7 @@
         <!--
             dbdesk（Vaadin 控制台）：Spring Boot 可执行 jar，随主发行包分发。
             没有 conf；端口用 DBDESK_PORT 环境变量或 port 参数覆盖。
-            默认启动器会在源码树里找 dbserver standalone jar；在发行包中可用
-            server-jar 参数指定 jlib 下的 dbserver standalone jar。
+            它只是管理工具：不启动、不探测、不管理 dbserver，服务端由用户自行启动。
         -->
         <fileSet>
             <directory>${project.basedir}/../dbdesk/target</directory>

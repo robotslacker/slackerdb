@@ -126,7 +126,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <!-- 可执行 jar 的入口是启动器（M0-V4）：它负责"起控制台 → 探测/复用 dbserver → 开浏览器" -->
+                    <!-- 可执行 jar 的入口是启动器：只启动 DbDesk 本机 Web UI，不管理 dbserver -->
                     <mainClass>org.slackerdb.dbdesk.launcher.Launcher</mainClass>
                 </configuration>
                 <executions>

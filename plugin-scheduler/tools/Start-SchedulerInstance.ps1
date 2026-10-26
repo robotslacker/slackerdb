@@ -4,28 +4,27 @@
 
 .DESCRIPTION
     一条命令把"能跑调度器"的环境搭起来：
-      1) 确保插件 jar 已构建，并拷到一个干净的 plugin 目录（不要指向 dbdesk/target/plugins，
-         那是 Vaadin 前端构建的目录，会被当插件扫描）；
+      1) 确保插件 jar 已构建，并拷到一个干净的 plugin 目录；
       2) 准备 scheduler.home / projects（含 default/ 父项目与 demo 模板）；
       3) 解析 HOP：给了 -HopRunScript 就用真的；没给就生成一个 **桩脚本**，
          只用于验证"链路通"，不会真的执行 HOP 工作流（能力里会如实显示 hop.ready）；
-      4) 用正确的 --plugin-scheduler.* 参数启动 dbserver。
+      4) 用正确的 --plugin-scheduler.* 参数启动 dbserver（仅本地测试环境）。
 
 .PARAMETER HopRunScript
     真实的 hop-run.bat / hop-run.sh 绝对路径。不传则使用桩脚本。
 
 .EXAMPLE
-    pwsh -File dbdesk/m2/Start-SchedulerInstance.ps1
-    pwsh -File dbdesk/m2/Start-SchedulerInstance.ps1 -HopRunScript "C:\hop\hop-run.bat"
+    pwsh -File plugin-scheduler/tools/Start-SchedulerInstance.ps1
+    pwsh -File plugin-scheduler/tools/Start-SchedulerInstance.ps1 -HopRunScript "C:\hop\hop-run.bat"
 #>
 param(
     [int]$Port = 4410,
     [int]$PortX = 8410,
-    [string]$DataDir = "dbdesk/target/m2db",
-    [string]$SchedulerHome = "dbdesk/target/sched-home",
-    [string]$Projects = "dbdesk/target/sched-projects",
+    [string]$DataDir = "plugin-scheduler/target/m2db",
+    [string]$SchedulerHome = "plugin-scheduler/target/sched-home",
+    [string]$Projects = "plugin-scheduler/target/sched-projects",
     [string]$HopRunScript = "",
-    [string]$PluginDir = "dbdesk/target/scheduler-plugin",
+    [string]$PluginDir = "plugin-scheduler/target/scheduler-plugin",
     [switch]$NoStart
 )
 
