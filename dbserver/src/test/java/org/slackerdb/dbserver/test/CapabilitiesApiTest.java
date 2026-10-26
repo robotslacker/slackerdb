@@ -85,6 +85,9 @@ public class CapabilitiesApiTest {
         assertNotNull(features, "features must be declared");
         assertTrue(features.getBooleanValue("dataService"), "the data service capability should be available");
         assertTrue(features.getBooleanValue("sqlRepl"), "the SQL REPL capability should be available");
+        assertTrue(features.getBooleanValue("backupTasks"), "async backup tasks should be declared");
+        assertTrue(features.getBooleanValue("logTail"), "log tail support should be declared");
+        assertFalse(features.getBooleanValue("aiChat"), "AI chat is disabled unless mcp_llm_server is configured");
 
         assertNotNull(capabilities.getJSONObject("ports"), "ports must be declared");
         assertTrue(capabilities.containsKey("plugins"), "the plugin list must be present (may be empty)");
@@ -178,8 +181,19 @@ public class CapabilitiesApiTest {
         return found;
     }
 
-    // ========== 契约夹具（W0）：字段只增不减 ==========
+    @Test
+    @DisplayName("legacy web console entry points are gone; the management port stays API-only")
+    void webConsoleUiIsGone() throws Exception {
+        for (String path : new String[] {"/", "/console.html", "/help", "/web/console.js"}) {
+            HttpResponse<String> response = get(path);
+            assertEquals(404, response.statusCode(),
+                    path + " should no longer be served, actual body: " + response.body());
+            assertTrue(response.body().contains("retCode"),
+                    path + " should answer with the JSON error envelope, actual body: " + response.body());
+        }
+    }
 
+    // ========== 契约夹具（W0）：字段只增不减 ==========
     private static void assertContainsAll(Object expected, Object actual, String path,
                                           java.util.List<String> missing) {
         if (!(expected instanceof JSONObject eo) || !(actual instanceof JSONObject ao)) {

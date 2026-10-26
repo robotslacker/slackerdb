@@ -82,8 +82,8 @@ class MainLayoutTest {
         System.out.printf("[M1] nav='%s' | health='%s' | hint='%s' | console errors=%d%n",
                 nav.replace("\n", " "), health, hint, consoleErrors.size());
 
-        assertTrue(nav.contains("SQL 工作台"), "导航应有 SQL 工作台，实际：" + nav);
-        assertTrue(nav.contains("实例与能力"), "导航应有实例与能力，实际：" + nav);
+        assertTrue(nav.contains("SQL 控制台"), "导航应有 SQL 控制台，实际：" + nav);
+        assertTrue(nav.contains("实例与状态"), "导航应有实例与状态，实际：" + nav);
         assertTrue(nav.contains("连接配置"), "导航应有连接配置，实际：" + nav);
         assertTrue(!nav.contains("ETL 调度"), "服务端未声明 ETL 插件时不应渲染 ETL 菜单，实际：" + nav);
         assertTrue(hint.contains("ETL:隐藏"), "顶栏应显示 ETL 的降级结论，实际：" + hint);
@@ -95,9 +95,9 @@ class MainLayoutTest {
     void navigatesBetweenShellPages() throws Exception {
         page.waitForSelector("#main-nav", new Page.WaitForSelectorOptions().setTimeout(30_000));
         // SideNavItem 渲染成 <vaadin-side-nav-item path="…">，不是 <a>
-        page.click("#main-nav vaadin-side-nav-item[path='m1-ops']");
+        page.click("#main-nav vaadin-side-nav-item[path='instances']");
         page.waitForSelector("#cap-summary", new Page.WaitForSelectorOptions().setTimeout(30_000));
-        assertTrue(page.url().endsWith("/m1-ops"), "应导航到实例页，实际：" + page.url());
+        assertTrue(page.url().endsWith("/instances"), "应导航到实例页，实际：" + page.url());
 
         page.click("#main-nav vaadin-side-nav-item[path='connections']");
         page.waitForSelector("#profile-grid", new Page.WaitForSelectorOptions().setTimeout(30_000));

@@ -18,8 +18,8 @@
       1. 只列白名单（而不是排除 .git/.idea/backup 等），新增的临时目录、IDE 目录、
          本地日志目录因此不会被无意打进发行版；列进白名单的目录内部再排除 target/。
       2. build 模块必须保留：根 pom.xml 把它列为 <module>，缺了它 mvn package 直接失败。
-      3. 根目录的 pom.xml/LICENSE/README/*.jpg 与 imgs/ 必须保留：前两者是构建入口与授权，
-         README 与 imgs 是 build 模块生成 PDF 的输入（见 build/pom.xml 的 asciidoctor 配置）。
+      3. 根目录的 pom.xml/LICENSE/README/*.jpg 必须保留：前两者是构建入口与授权，
+         README 与封面图是 build 模块生成 PDF 的输入（见 build/pom.xml 的 asciidoctor 配置）。
       4. .gitignore 也保留（该 fileSet 关掉了默认排除，否则 .gitignore 会被 plexus 默认规则吃掉）：
          开发者重新 git init 时能直接复用，避免把 target/ 与 dist/ 提交进去。
       5. 顶层目录带版本号，多个版本解压到同一父目录时不会互相覆盖。
@@ -45,7 +45,6 @@
                 <include>LICENSE</include>
                 <include>.gitignore</include>
                 <include>robotslacker.jpg</include>
-                <include>imgs/**</include>
             </includes>
         </fileSet>
 

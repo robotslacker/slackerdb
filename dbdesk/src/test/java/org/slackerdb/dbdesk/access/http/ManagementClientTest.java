@@ -84,6 +84,24 @@ class ManagementClientTest {
     }
 
     @Test
+    void readsFullStatusSnapshot() throws ManagementException {
+        ServerStatus status = client.status();
+
+        assertNotNull(status.server(), "status.server 不应为空");
+        assertTrue(status.server().pid() > 0, "status.server.pid 应 > 0");
+        assertNotNull(status.database(), "status.database 不应为空");
+        assertNotNull(status.parameters(), "status.parameters 不应为空");
+        assertNotNull(status.usage(), "status.usage 不应为空");
+        assertNotNull(status.sessions(), "status.sessions 不应为空");
+    }
+
+    @Test
+    void readsLogText() throws ManagementException {
+        String text = client.logText(20);
+        assertNotNull(text, "logText 不应返回 null");
+    }
+
+    @Test
     void killingUnknownSessionFailsWith404() {
         ManagementException error = assertThrows(ManagementException.class,
                 () -> client.killSession(999_999_999L));

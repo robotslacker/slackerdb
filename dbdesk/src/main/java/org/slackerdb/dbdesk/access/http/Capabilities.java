@@ -38,7 +38,8 @@ public record Capabilities(
     /** 功能开关（S-1 的 {@code features}）。 */
     public record Features(boolean dataService, boolean mcp, boolean plugins, boolean sqlRepl,
                            boolean copyOut, boolean sqlHistory, boolean apiHistory,
-                           boolean definitions) {
+                           boolean definitions, boolean aiChat, boolean backupTasks,
+                           boolean logTail) {
     }
 
     /**

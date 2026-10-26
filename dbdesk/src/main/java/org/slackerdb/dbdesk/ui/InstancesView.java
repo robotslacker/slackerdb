@@ -11,28 +11,28 @@ import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
+import com.vaadin.flow.router.RouteAlias;
 import org.slackerdb.dbdesk.access.http.Capabilities;
 import org.slackerdb.dbdesk.access.http.Health;
 import org.slackerdb.dbdesk.access.http.ManagementClient;
 import org.slackerdb.dbdesk.access.http.ManagementException;
+import org.slackerdb.dbdesk.access.http.ServerStatus;
 import org.slackerdb.dbdesk.access.http.SessionInfo;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
- * M1 的第一个真实页面：实例面板（能力、健康、会话）。
+ * 实例状态页：能力、健康、服务器/数据库指标、参数、usage、扩展、插件与会话。
  *
- * <p>它不是"又一个验证页"，而是**降级矩阵的活样板**：菜单/提示由
- * {@code /capabilities} 驱动，健康红点由 {@code /health} 驱动，会话列表来自 {@code /status}，
- * 终止走 {@code POST /sessions/{id}/kill}（带二次确认）。M2 的导航壳会把这几个块搬进正式布局。</p>
- *
- * <p>视图层只做展示与编排：所有 HTTP 调用都在 {@code access.http.ManagementClient}，
- * 这里连 {@code HttpClient} 的 import 都不该出现（ArchUnit 会检查）。</p>
+ * <p>不是"又一个验证页"：菜单/提示由 {@code /capabilities} 驱动，健康红点由 {@code /health}
+ * 驱动，详情与会话来自 {@code /status}，终止走 {@code POST /sessions/{id}/kill}。
+ * 视图层只做展示与编排，HTTP 全部在 {@link ManagementClient}。</p>
  */
-@Route(value = "m1-ops", layout = MainLayout.class)
+@Route(value = "instances", layout = MainLayout.class)
+@RouteAlias("m1-ops")
 public class InstancesView extends VerticalLayout {
-
-    private static final String DEFAULT_MANAGEMENT_URL = "http://127.0.0.1:8409";
 
     private final TextField managementUrl = new TextField("管理口地址");
     private final Button connect = new Button("连接 / 刷新");
@@ -41,19 +41,29 @@ public class InstancesView extends VerticalLayout {
     private final Span capabilitySummary = new Span("未连接");
     private final Span healthStatus = new Span("—");
     private final Span menuHint = new Span("—");
+    private final Span serverSummary = new Span("—");
+    private final Span databaseSummary = new Span("—");
     private final Span errorText = new Span();
     private final Grid<SessionInfo> sessionGrid = new Grid<>(SessionInfo.class, false);
+    private final Grid<MapRow> parametersGrid = new Grid<>(MapRow.class, false);
+    private final Grid<MapRow> usageGrid = new Grid<>(MapRow.class, false);
+    private final Grid<String> extensionsGrid = new Grid<>(String.class, false);
+    private final Grid<ServerStatus.PluginInfo> pluginGrid = new Grid<>(ServerStatus.PluginInfo.class, false);
 
     private transient ManagementClient client;
     private List<SessionInfo> sessions = List.of();
+
+    /** 一行键值。 */
+    public record MapRow(String key, String value) {
+    }
 
     public InstancesView() {
         setPadding(true);
         setSpacing(true);
 
-        H2 title = new H2("实例面板（M1 能力探测 / 健康 / 会话）");
+        H2 title = new H2("实例与状态");
 
-        managementUrl.setValue(defaultManagementUrl());
+        managementUrl.setValue(ManagementUrls.current());
         managementUrl.setWidth("320px");
         managementUrl.setId("mgmt-url");
 
@@ -67,26 +77,33 @@ public class InstancesView extends VerticalLayout {
         capabilitySummary.setId("cap-summary");
         healthStatus.setId("health-status");
         menuHint.setId("menu-hint");
+        serverSummary.setId("server-summary");
+        databaseSummary.setId("database-summary");
         errorText.setId("error-text");
         errorText.getStyle().set("color", "var(--lumo-error-text-color)");
 
-        configureGrid();
+        configureGrids();
 
         add(title,
                 new HorizontalLayout(managementUrl, connect, autoRefresh),
                 new HorizontalLayout(new Span("能力："), capabilitySummary),
                 new HorizontalLayout(new Span("健康："), healthStatus),
                 new HorizontalLayout(new Span("菜单："), menuHint),
+                new HorizontalLayout(new Span("服务器："), serverSummary),
+                new HorizontalLayout(new Span("数据库："), databaseSummary),
                 errorText,
-                new H3("会话"),
-                sessionGrid);
+                new H3("会话"), sessionGrid,
+                new H3("参数"), parametersGrid,
+                new H3("Usage"), usageGrid,
+                new H3("扩展"), extensionsGrid,
+                new H3("插件"), pluginGrid);
         setFlexGrow(1, sessionGrid);
     }
 
-    private void configureGrid() {
+    private void configureGrids() {
         sessionGrid.setId("session-grid");
         sessionGrid.setWidthFull();
-        sessionGrid.setHeight("320px");
+        sessionGrid.setHeight("260px");
         sessionGrid.addColumn(SessionInfo::id).setHeader("id").setAutoWidth(true);
         sessionGrid.addColumn(session -> session.fromConsole()
                         ? nullToDash(session.applicationName()) + "（本机控制台）"
@@ -97,6 +114,31 @@ public class InstancesView extends VerticalLayout {
         sessionGrid.addColumn(SessionInfo::connectedTime).setHeader("连接时间").setAutoWidth(true);
         sessionGrid.addColumn(session -> session.busy() ? "执行中" : "空闲").setHeader("状态").setAutoWidth(true);
         sessionGrid.addComponentColumn(this::killButton).setHeader("").setAutoWidth(true);
+
+        parametersGrid.setId("parameters-grid");
+        parametersGrid.setWidthFull();
+        parametersGrid.setHeight("220px");
+        parametersGrid.addColumn(MapRow::key).setHeader("参数").setAutoWidth(true);
+        parametersGrid.addColumn(MapRow::value).setHeader("值").setAutoWidth(true);
+
+        usageGrid.setId("usage-grid");
+        usageGrid.setWidthFull();
+        usageGrid.setHeight("220px");
+        usageGrid.addColumn(MapRow::key).setHeader("指标").setAutoWidth(true);
+        usageGrid.addColumn(MapRow::value).setHeader("值").setAutoWidth(true);
+
+        extensionsGrid.setId("extensions-grid");
+        extensionsGrid.setWidthFull();
+        extensionsGrid.setHeight("160px");
+        extensionsGrid.addColumn(value -> value).setHeader("扩展").setAutoWidth(true);
+
+        pluginGrid.setId("plugins-grid");
+        pluginGrid.setWidthFull();
+        pluginGrid.setHeight("160px");
+        pluginGrid.addColumn(ServerStatus.PluginInfo::id).setHeader("id").setAutoWidth(true);
+        pluginGrid.addColumn(ServerStatus.PluginInfo::version).setHeader("版本").setAutoWidth(true);
+        pluginGrid.addColumn(ServerStatus.PluginInfo::state).setHeader("状态").setAutoWidth(true);
+        pluginGrid.addColumn(ServerStatus.PluginInfo::mountTime).setHeader("挂载").setAutoWidth(true);
     }
 
     private Button killButton(SessionInfo session) {
@@ -152,7 +194,7 @@ public class InstancesView extends VerticalLayout {
                 try {
                     gone = client().sessions().stream().noneMatch(session -> session.id() == sessionId);
                 } catch (Exception e) {
-                    gone = true; // 查不到也算没了，别让提示卡在"刚杀掉"状态
+                    gone = true;
                 }
                 if (gone) {
                     break;
@@ -174,7 +216,8 @@ public class InstancesView extends VerticalLayout {
             ManagementClient management = client();
             Capabilities capabilities = management.capabilities();
             Health health = management.health();
-            sessions = management.sessions();
+            ServerStatus status = management.status();
+            sessions = status.sessions();
 
             capabilitySummary.setText(String.format("apiVersion=%d · %s %s · %s · pg=%d/mgmt=%d",
                     capabilities.apiVersion(),
@@ -190,19 +233,58 @@ public class InstancesView extends VerticalLayout {
             healthStatus.getStyle().set("color", health.up() ? "var(--lumo-success-text-color)"
                     : "var(--lumo-error-text-color)");
 
-            // 降级矩阵：服务端声明没有 ETL 插件，菜单就不渲染（这里用一句话代替真实菜单）
-            menuHint.setText(capabilities.hasEtl()
-                    ? "ETL 调度：显示"
-                    : "ETL 调度：隐藏（服务端 plugins[].contributes.etl=false）");
+            menuHint.setText(String.format("ETL：%s · AI：%s · 备份任务：%s · 日志尾行：%s",
+                    capabilities.hasEtl() ? "显示" : "隐藏",
+                    capabilities.features().aiChat() ? "显示" : "隐藏",
+                    capabilities.features().backupTasks() ? "可用" : "不可用",
+                    capabilities.features().logTail() ? "可用" : "不可用"));
 
+            serverSummary.setText(status.server() == null ? "—"
+                    : String.format("%s · %s · pid=%d · 运行 %s",
+                    nullToDash(status.server().status()),
+                    nullToDash(status.server().version()),
+                    status.server().pid(),
+                    nullToDash(status.server().runTime())));
+            databaseSummary.setText(status.database() == null ? "—"
+                    : String.format("%s · size=%s · memory=%s · wal=%s",
+                    nullToDash(status.database().version()),
+                    nullToDash(status.database().size()),
+                    nullToDash(status.database().memoryUsage()),
+                    nullToDash(status.database().walSize())));
+
+            parametersGrid.setItems(rows(status.parameters(), "mcpLlmKey"));
+            usageGrid.setItems(rows(status.usage(), null));
+            extensionsGrid.setItems(status.extensions());
+            pluginGrid.setItems(status.plugins());
             sessionGrid.setItems(sessions);
         } catch (ManagementException e) {
             capabilitySummary.setText("不可用");
             healthStatus.setText(e.transportFailure() ? "连不上" : "错误");
             menuHint.setText("—");
+            serverSummary.setText("—");
+            databaseSummary.setText("—");
             sessionGrid.setItems(List.of());
+            parametersGrid.setItems(List.of());
+            usageGrid.setItems(List.of());
+            extensionsGrid.setItems(List.of());
+            pluginGrid.setItems(List.of());
             errorText.setText(e.getMessage());
         }
+    }
+
+    private static List<MapRow> rows(Map<String, Object> values, String hiddenKey) {
+        List<MapRow> rows = new ArrayList<>();
+        if (values == null) {
+            return rows;
+        }
+        values.forEach((key, value) -> {
+            if (hiddenKey != null && hiddenKey.equalsIgnoreCase(key)) {
+                return;
+            }
+            rows.add(new MapRow(key, value == null ? "" : String.valueOf(value)));
+        });
+        rows.sort(java.util.Comparator.comparing(MapRow::key));
+        return rows;
     }
 
     private ManagementClient client() {
@@ -217,15 +299,6 @@ public class InstancesView extends VerticalLayout {
             client.close();
             client = null;
         }
-    }
-
-    /** 默认管理口：优先用连接配置里第一条的 managementUrl。 */
-    private static String defaultManagementUrl() {
-        return org.slackerdb.dbdesk.access.ConnectionStore.defaultStore().load().stream()
-                .map(org.slackerdb.dbdesk.access.ConnectionProfile::managementUrl)
-                .filter(url -> url != null && !url.isBlank())
-                .findFirst()
-                .orElse(DEFAULT_MANAGEMENT_URL);
     }
 
     /** 勾选"自动刷新"就开 5 s 轮询；取消就关掉（页面 detach 时也会关）。 */

@@ -36,6 +36,8 @@ public class SqlReplServer {
     private final Map<String, WsContext> activeConnections = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean heartbeatStarted = new AtomicBoolean(false);
+    /** stop() 的幂等保护：管理口关闭时可能被调用多次。 */
+    private final AtomicBoolean stopping = new AtomicBoolean(false);
     private final Logger logger;
     private final Javalin managementApp;
     private final DBInstance dbInstance;
@@ -102,6 +104,33 @@ public class SqlReplServer {
                 }
             });
         });
+    }
+
+    /**
+     * 关闭 REPL 服务：释放所有会话、停止心跳/执行线程池。
+     *
+     * <p>SQL REPL 与 Web Console UI 无关，是独立的异步 SQL API；但它的线程池是
+     * 非守护线程，管理口停止时必须一起收掉，否则 JVM 会残留线程、连接也不会释放。
+     * 本方法幂等。</p>
+     */
+    public void stop() {
+        if (!stopping.compareAndSet(false, true)) {
+            return;
+        }
+        logger.debug("[REPL] stopping");
+        heartbeatExecutor.shutdownNow();
+        sqlExecutor.shutdownNow();
+
+        for (String key : new ArrayList<>(connectionSessions.keySet())) {
+            releaseConnection(key);
+        }
+        for (SqlSession session : new ArrayList<>(sessions.values())) {
+            closeSessionQuietly(session);
+        }
+        sessions.clear();
+        connectionSessions.clear();
+        activeConnections.clear();
+        logger.debug("[REPL] stopped");
     }
 
     private void handleWebSocketMessage(WsContext ctx, Map<String, Object> msg) {

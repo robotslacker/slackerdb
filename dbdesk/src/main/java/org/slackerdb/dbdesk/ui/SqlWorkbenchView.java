@@ -11,6 +11,7 @@ import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.router.Route;
+import com.vaadin.flow.router.RouteAlias;
 import org.slackerdb.dbdesk.access.ConnectionProfile;
 import org.slackerdb.dbdesk.access.ConnectionStore;
 
@@ -27,6 +28,7 @@ import org.slackerdb.dbdesk.access.ConnectionStore;
  * {@link AppShell} 上（必须写在 {@code AppShellConfigurator} 实现类上）。</p>
  */
 @Route(value = "sql", layout = MainLayout.class)
+@RouteAlias("console")
 public class SqlWorkbenchView extends VerticalLayout {
 
     private static final String DEFAULT_JDBC_URL = "jdbc:postgresql://127.0.0.1:4409/m0";
@@ -56,7 +58,7 @@ public class SqlWorkbenchView extends VerticalLayout {
         setPadding(true);
         setSpacing(true);
 
-        H2 title = new H2("SQL 工作台");
+        H2 title = new H2("SQL 控制台");
 
         jdbcUrl.setValue(DEFAULT_JDBC_URL);
         jdbcUrl.setWidth("420px");

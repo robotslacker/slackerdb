@@ -115,7 +115,7 @@ class MainViewSmokeTest {
         page.waitForSelector("h1", new Page.WaitForSelectorOptions().setTimeout(30_000));
         long firstPaintMillis = (System.nanoTime() - start) / 1_000_000;
 
-        String heading = page.locator("h1").textContent().trim();
+        String heading = page.locator("h1").last().textContent().trim();
         assertEquals("DbDesk", heading, "首页标题应为 DbDesk（M0-V1 的最后一条断言）");
 
         String bodyText = page.locator("body").innerText();
@@ -124,10 +124,10 @@ class MainViewSmokeTest {
         assertTrue(bodyText.contains("Vaadin Flow"),
                 "页面应打印运行时版本，实际内容：" + bodyText);
 
-        // 交互：按钮点击会走一次客户端 → 服务端 → 客户端的往返，能证明 Flow 链路是通的，
-        // 而不是只渲染了一份静态 HTML。
-        page.getByText("验证交互", new Page.GetByTextOptions().setExact(true)).click();
-        page.waitForSelector("text=交互正常", new Page.WaitForSelectorOptions().setTimeout(10_000));
+        // 交互：从首页进入 SQL 控制台，证明路由与页面组件树都能工作
+        page.navigate(URL.replaceAll("/+$", "") + "/sql");
+        page.waitForSelector("#run-button", new Page.WaitForSelectorOptions().setTimeout(30_000));
+        assertTrue(page.url().endsWith("/sql"), "应进入 SQL 控制台，实际：" + page.url());
 
         screenshot(Paths.get("target", "ui-smoke.png"));
 

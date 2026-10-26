@@ -52,8 +52,6 @@ SlackerDB is aimed at teams that want DuckDB's analytical performance but need i
     #    slackerdb-dist_0.2.2.zip
     #        distribution package - standalone jar packages, plugin jar,
     #        default configuration files and start/stop scripts.
-    #        dbdesk is included as jlib/slackerdb-dbdesk-0.2.2.jar;
-    #        start it with bin/dbdesk.bat or bin/dbdesk.sh.
     #    slackerdb-src_0.2.2.zip
     #        source package - the complete multi-module Maven project, the same
     #        content a shallow clone would give you (no git history, no build
@@ -120,37 +118,11 @@ Then build against the packaged Maven repository and npm cache (`<offline>` is t
     NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
 ....
 
-The first command is enough for modules without npm; the second is for dbdesk/Vaadin.
+The first command is enough for modules without npm; the second is for builds that include front-end modules.
 Add `-am` when building a single module; `deploy` to `file://` must omit `-o`.
 
-NOTE: Vaadin may print `POM ... is missing` warnings for optional plugin dependencies
-during an offline build. They are non-fatal; use `BUILD SUCCESS` as the result.
-
-==== UI test browser (optional)
-
-Playwright's driver bundle is already in the packaged Maven repository; no `chromedriver`
-is needed. UI tests use Chrome/Chromium on both Windows and Linux (Linux has no Edge).
-Put the browser under `<offline>/browsers/` and pass its path explicitly:
-
-....
-    # Windows
-    mvn -o -Dmaven.repo.local=/tmp/m2 \
-      -Dmaven.repo.local.tail=<offline>/javarepo \
-      -pl dbdesk -am test \
-      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
-      "-Ddbdesk.ui.browser=D:\offline\browsers\chrome-win64\chrome.exe"
-
-    # Linux
-    mvn -o -Dmaven.repo.local=/tmp/m2 \
-      -Dmaven.repo.local.tail=<offline>/javarepo \
-      -pl dbdesk -am test \
-      "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
-      "-Ddbdesk.ui.browser=/opt/offline/browsers/chrome-linux64/chrome"
-....
-
-UI tests are skipped when `dbdesk.ui.url` is not set. If `dbdesk.ui.browser` is not set,
-the test auto-detects Chrome on Windows/Linux and falls back to `channel=chrome`.
-The legacy `dbdesk.ui.edge` property is still accepted as an alias.
+NOTE: Frontend build tooling may print `POM ... is missing` warnings for optional plugin
+dependencies during an offline build. They are non-fatal; use `BUILD SUCCESS` as the result.
 
 ==== Start db server
 
@@ -242,7 +214,7 @@ port=
 # default: false
 data_encrypt=false
 
-# Data service API port
+# Management API port
 # 0 = random port assignment
 # -1 = disable interface (default)
 port_x=
@@ -417,7 +389,7 @@ daemon=
 # Default: 0 (disabled)
 port=0
 
-# Data service API port
+# Management API port
 # 0 = random port assignment
 # -1 = disable interface (default)
 port_x=0
@@ -629,11 +601,11 @@ Key points:
 * The host portion of the URL is ignored when using UDS; use `///database` format
 
 ==== Basic Services
-The following HTTP endpoints provide basic administrative functions, such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available when the Data Services API port (port_x) is enabled.
+The following HTTP endpoints provide basic administrative functions, such as backup, file upload/download, log viewing, and status monitoring. These endpoints are available when the management port (port_x) is enabled.
 
 ===== /backup (POST)
 
-Performs a database backup. The backup file is saved in the `backup/` directory with the naming pattern `\{database\}_\{backupTag\}.db`.
+Performs a synchronous database backup. The backup file is saved in the `backup/` directory as `\{backupTag\}.db`.
 
 .Request body (JSON):
 [source,json]
@@ -648,13 +620,32 @@ Performs a database backup. The backup file is saved in the `backup/` directory 
 ----
 {
   "retCode": 0,
-  "retMsg": "Successful. Backup file has placed to [C:\\Work\\slackerdb\\backup\\mydb_mybackup.db]."
+  "retMsg": "Successful. Backup file has placed to [C:\\Work\\slackerdb\\backup\\mybackup.db]."
 }
 ----
 
+===== /backups (POST/GET)
+
+Asynchronous backup tasks, for callers that need progress and a downloadable result.
+
+* `POST /backups` with `{"backupTag":"mybackup"}` returns `202` and `{"id":"...","status":"RUNNING"}`.
+* `GET /backups` lists known tasks.
+* `GET /backups/{id}` returns the task status (`RUNNING`, `COMPLETED`, `FAILED`).
+* `GET /backups/{id}/download` downloads a completed backup file.
+
+===== /logfile (GET)
+
+Returns the configured server log as plain text.
+
+.Query parameters:
+* `lines` (optional) – return only the last N lines (max 10000). Without it the whole file is returned.
+
+.Example:
+ GET /logfile?lines=500
+
 ===== /download (GET)
 
-Downloads a file from the server's working directory.
+Downloads a file from the server's `downloads/` directory.
 
 .Query parameters:
 * `filename` (required) – relative path to the file.
@@ -666,7 +657,7 @@ The endpoint supports Range requests for partial downloads.
 
 ===== /upload (POST)
 
-Uploads a file to the server's working directory.
+Uploads a file to the server's `uploads/` directory.
 
 .Query parameters:
 * `filename` (required) – target file path.
@@ -1441,7 +1432,7 @@ each item contains `serviceName`, `serviceVersion`, `serviceType`, `category`,
 Related management endpoints (all POST, empty body):
 
 * `/api/dumpRegisteredService` - same array, returned as a JSON attachment;
-* `/api/downloadRegisteredService` - same payload (the endpoint the web console uses);
+* `/api/downloadRegisteredService` - same payload (for download clients);
 * `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
   (a single file, or one `<category>.service` file per category when it is a directory);
 * `/api/loadRegisterService` - loads definitions from the request body (a single object or an array).
@@ -1740,7 +1731,7 @@ Two things to keep in mind:
 ==== MCP Tool administration
 
 The endpoints in this section register and manage MCP tool definitions at runtime. They are
-administration operations used by scripts and by the web console, and are not part of the MCP protocol
+administration operations used by scripts and administrative clients, and are not part of the MCP protocol
 surface described under *MCP Server*.
 
 ===== registerMCPTool
@@ -2256,7 +2247,7 @@ Response: JSON file download with Content-Disposition header.
 SQL REPL Server provides an asynchronous WebSocket interface for executing SQL queries and fetching results in pages.
 It is useful for long-running queries where you want to avoid blocking the client, and aligns with the MCP (Model Context Protocol) philosophy of using WebSocket for bidirectional communication.
 
-To use it, ensure the data service API port (port_x) is enabled in server configuration.
+To use it, ensure the management port (port_x) is enabled in server configuration.
 
 ===== WebSocket Endpoint
 
@@ -2582,47 +2573,6 @@ ws.send(JSON.stringify({
 ----
 
 *Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.
-
-==== Web-based SQL Console
-
-image::imgs/console.png[Console]
-
-*Note: The web console is **not a production‑ready feature**. It is a demonstration tool designed to help you understand and verify the backend services (Data Service, MCP Tool, and MCP Resource) in a visual, interactive way.*
-
-SlackerDB includes a web‑based SQL console that provides an interactive interface for executing SQL queries, viewing results, and performing administrative tasks directly from your browser. In addition to the core SQL REPL, the console offers dedicated panels for managing **Data Service**, **MCP Tool**, and **MCP Resource** – three key extension mechanisms of the SlackerDB ecosystem.
-
-*Access:* After starting the server with the data‑service API port (`port_x`) enabled, open `http://<server>:<port_x>/console.html` in a modern browser.
-
-*Features:*
-
-* **Interactive SQL Shell:** Type SQL statements at the prompt and execute them with Enter. Command history is available with up/down arrows.
-* **WebSocket Connection:** The console automatically connects to the SQL REPL server via WebSocket (`/sql/ws`) and manages sessions.
-* **Tabular Results:** Query results are displayed as formatted tables with column names and types.
-* **Sidebar Tools Panel:** Provides quick access to:
-** *Server Status* – detailed modal with server metrics, database parameters, usage statistics, extensions, and active sessions.
-** *Backup Database* – modal to create a backup with optional download of the resulting file.
-** *Log Viewer* – modal to inspect server logs in real time.
-* **Connection Indicator:** Visual indicator shows whether the console is connected to the server.
-* **Asynchronous Execution:** Long‑running queries are executed asynchronously; results can be fetched in pages.
-* **Data Service Management Panel:** Register, list, load, save, and unregister data services. You can also download the service definitions as a JSON file (the download will prompt you to choose a save location via the browser’s file‑picker dialog).
-* **MCP Tool Management Panel:** List, load, save, and unregister MCP (Model Context Protocol) tools. Download the tool definitions as JSON (with file‑picker dialog).
-* **MCP Resource Management Panel:** List, load, save, and unregister MCP resources. Download the resource definitions as JSON (with file‑picker dialog).
-
-*Usage:*
-
-1. Ensure the server is running with `port_x` configured (e.g., `port_x=8080`).
-2. Navigate to `http://localhost:8080/console.html`.
-3. The console will attempt to connect automatically. Once connected, you can start typing SQL.
-4. Use the left‑sidebar buttons to switch between the **Console**, **Data Service**, **MCP Tool**, and **MCP Resource** views.
-5. In each management panel you can:
-   * Refresh the list of registered items.
-   * Select items with checkboxes and perform batch operations (unregister, download).
-   * Load definitions from a JSON file.
-   * Save definitions to the server’s configuration directory.
-   * Download definitions as a JSON file – the browser will show a file‑save dialog, allowing you to choose the location and filename.
-6. Use the right‑sidebar buttons to open status, backup, or log modals.
-
-The console is built with plain HTML/JavaScript and requires no additional installation. It is intended for development, testing, and administrative purposes in trusted environments. Its primary goal is to demonstrate how the backend services work and to provide a convenient way to experiment with the Data Service, MCP Tool, and MCP Resource subsystems.
 
 ==== Embed the db server in your code
 
