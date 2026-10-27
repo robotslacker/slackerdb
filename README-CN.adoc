@@ -425,11 +425,12 @@ instances/
 |===
 
 管理口对应端点（代理自身）：`GET /status`、`GET /capabilities`、`GET /admin/databases`、
-`GET /admin/databases/{alias}`、`POST /admin/databases`、`POST /admin/databases/{alias}/start|shutdown|restart`、
-`DELETE /admin/databases/{alias}`、`GET /admin/databases/{alias}/logs?lines=200`。
-其余 `/<alias>/**` 路径原样转发到该实例的管理口，dbDesk 只需把管理口地址填成
-`http://<代理>:<port_x>/<alias>`；连接对话框里的"管理口路径"留空时会自动探测（根 `/capabilities`
-声明 `role=proxy` 时自动填 `/<数据库名>`），所以通常只需要填主机、端口和数据库名。
+`GET /admin/databases/别名`、`POST /admin/databases`、
+`POST /admin/databases/别名/start`（以及 `/shutdown`、`/restart`）、
+`DELETE /admin/databases/别名`、`GET /admin/databases/别名/logs?lines=200`。
+其余路径中以 `/别名/` 开头的部分原样转发到该实例的管理口；dbDesk 只需把管理口地址填成
+`http://代理主机:port_x/别名`。连接对话框里的“管理口路径”留空时会自动探测
+（根 `/capabilities` 声明 `role=proxy` 时自动追加数据库名），所以通常只需要填主机、端口和数据库名。
 
 行为约定：
 
