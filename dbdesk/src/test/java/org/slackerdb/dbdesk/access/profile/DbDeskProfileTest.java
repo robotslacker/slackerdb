@@ -4,64 +4,75 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DbDeskProfileTest {
 
     @Test
-    @DisplayName("managementUrl: 直连时没有路径，经代理时带 /<别名>")
-    void managementUrlIncludesPath() {
+    @DisplayName("managementUrl: 管理口就是根地址，不再有路径")
+    void managementUrlIsRoot() {
         DbDeskProfile direct = new DbDeskProfile("local", "127.0.0.1", 4409, 8409, "m0");
         assertEquals("http://127.0.0.1:8409", direct.managementUrl());
-        assertNull(direct.managementPath());
+        assertTrue(direct.hasManagement());
 
-        DbDeskProfile viaProxy = new DbDeskProfile("proxy", "127.0.0.1", 4409, 8409, "sales", "/sales");
-        assertEquals("http://127.0.0.1:8409/sales", viaProxy.managementUrl());
+        DbDeskProfile cluster = new DbDeskProfile("proxy", "127.0.0.1", null, 8409, null);
+        assertEquals("http://127.0.0.1:8409", cluster.managementUrl());
+        assertFalse(cluster.hasDatabase());
+        assertNull(cluster.jdbcUrl());
     }
 
     @Test
-    @DisplayName("managementPath: 自动补前导斜杠、去掉尾部斜杠")
-    void pathIsNormalized() {
-        assertEquals("/sales", profile("/sales").managementPath());
-        assertEquals("/sales", profile("sales").managementPath());
-        assertEquals("/sales", profile("/sales/").managementPath());
-        assertEquals("/a/b", profile("/a/b/").managementPath());
-        assertNull(profile("/").managementPath());
-        assertNull(profile("  ").managementPath());
-    }
-
-    @Test
-    @DisplayName("managementPath: 拒绝路径穿越、查询串与空白")
-    void invalidPathIsRejected() {
-        assertThrows(IllegalArgumentException.class, () -> profile("/a/../b"));
-        assertThrows(IllegalArgumentException.class, () -> profile("/a?x=1"));
-        assertThrows(IllegalArgumentException.class, () -> profile("/a b"));
-    }
-
-    @Test
-    @DisplayName("managementPath: 有路径必须有管理端口")
-    void pathRequiresPort() {
+    @DisplayName("端口: 两个都空拒绝；只填管理口允许")
+    void atLeastOnePort() {
         assertThrows(IllegalArgumentException.class,
-                () -> new DbDeskProfile("x", "127.0.0.1", 4409, null, "m0", "/m0"));
+                () -> new DbDeskProfile("x", "127.0.0.1", null, null, "m0"));
+
+        DbDeskProfile cluster = new DbDeskProfile("proxy", "127.0.0.1", null, 8409, null);
+        assertTrue(cluster.hasManagement());
+        assertFalse(cluster.hasDatabasePort());
     }
 
     @Test
-    @DisplayName("withAlias: 改别名不会丢掉管理口路径")
-    void withAliasKeepsPath() {
-        DbDeskProfile renamed = profile("/sales").withAlias("报表库");
+    @DisplayName("数据库名: 填数据库端口时必填，只填管理口时可空")
+    void databaseNameRequiredOnlyWithDatabasePort() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new DbDeskProfile("x", "127.0.0.1", 4409, 8409, " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DbDeskProfile("x", "127.0.0.1", 4409, null, null));
+
+        DbDeskProfile cluster = new DbDeskProfile("proxy", "127.0.0.1", null, 8409, " ");
+        assertNull(cluster.database());
+    }
+
+    @Test
+    @DisplayName("端口范围仍然校验")
+    void portRangesAreValidated() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new DbDeskProfile("x", "127.0.0.1", 0, null, "m0"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DbDeskProfile("x", "127.0.0.1", 65536, null, "m0"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DbDeskProfile("x", "127.0.0.1", null, 0, null));
+    }
+
+    @Test
+    @DisplayName("withAlias: 改别名不会丢掉端口和数据库")
+    void withAliasKeepsOtherFields() {
+        DbDeskProfile renamed = new DbDeskProfile("p", "127.0.0.1", 4409, 8409, "sales")
+                .withAlias("报表库");
         assertEquals("报表库", renamed.alias());
-        assertEquals("/sales", renamed.managementPath());
-        assertEquals("http://127.0.0.1:8409/sales", renamed.managementUrl());
+        assertEquals(4409, renamed.databasePort());
+        assertEquals(8409, renamed.managementPort());
+        assertEquals("sales", renamed.database());
     }
 
     @Test
-    @DisplayName("jdbcUrl: 路径不影响 SQL 连接串")
+    @DisplayName("jdbcUrl: 只由主机/端口/库名决定")
     void jdbcUrlIsUnchanged() {
-        assertEquals("jdbc:postgresql://127.0.0.1:4409/sales", profile("/sales").jdbcUrl());
-    }
-
-    private static DbDeskProfile profile(String path) {
-        return new DbDeskProfile("p", "127.0.0.1", 4409, 8409, "sales", path);
+        assertEquals("jdbc:postgresql://127.0.0.1:4409/sales",
+                new DbDeskProfile("p", "127.0.0.1", 4409, 8409, "sales").jdbcUrl());
     }
 }
