@@ -48,6 +48,10 @@ final class ConnectDialog {
         managementPort.setId("connect-mgmt-port");
         managementPort.setMin(1);
         managementPort.setMax(65535);
+        TextField managementPath = new TextField("管理口路径（经代理）");
+        managementPath.setId("connect-mgmt-path");
+        managementPath.setPlaceholder("/别名，留空自动识别");
+        managementPath.setHelperText("直连 dbserver 时留空；经 dbProxy 时自动填 /数据库名");
         TextField database = new TextField("数据库名");
         database.setId("connect-database");
         database.setRequiredIndicatorVisible(true);
@@ -63,6 +67,7 @@ final class ConnectDialog {
                 host.setValue(selected.host());
                 databasePort.setValue(selected.databasePort());
                 managementPort.setValue(selected.managementPort());
+                managementPath.setValue(selected.managementPath());
                 database.setValue(selected.database());
                 status.setText("");
             }
@@ -92,9 +97,19 @@ final class ConnectDialog {
 
             DbDeskProfile candidate;
             try {
+                String path = managementPath.getValue();
+                if ((path == null || path.isBlank()) && managementPort.getValue() != null) {
+                    // 经代理时管理 API 的 base 必须带 /<别名>；让程序先探一次，用户不用记规则
+                    String detected = ConnectionProbe.detectManagementPath(
+                            host.getValue(), managementPort.getValue(), database.getValue());
+                    if (detected != null) {
+                        managementPath.setValue(detected);
+                        path = detected;
+                    }
+                }
                 candidate = new DbDeskProfile(
                         alias.getValue(), host.getValue(), databasePort.getValue(),
-                        managementPort.getValue(), database.getValue());
+                        managementPort.getValue(), database.getValue(), path);
             } catch (IllegalArgumentException e) {
                 status.setText(e.getMessage());
                 return;
@@ -124,6 +139,7 @@ final class ConnectDialog {
                 history,
                 new HorizontalLayout(alias, host),
                 new HorizontalLayout(databasePort, managementPort),
+                managementPath,
                 database,
                 status,
                 new HorizontalLayout(connect, cancel)));

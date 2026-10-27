@@ -63,7 +63,8 @@ public final class DbDeskProfileStore {
                                 text(item, "host"),
                                 item.path("databasePort").asInt(),
                                 managementPort,
-                                text(item, "database")));
+                                text(item, "database"),
+                                text(item, "managementPath")));
                     } catch (RuntimeException ignored) {
                         // 单条坏记录跳过
                     }
@@ -110,6 +111,9 @@ public final class DbDeskProfileStore {
             item.put("databasePort", profile.databasePort());
             if (profile.managementPort() != null) {
                 item.put("managementPort", profile.managementPort());
+            }
+            if (profile.managementPath() != null) {
+                item.put("managementPath", profile.managementPath());
             }
             item.put("database", profile.database());
             profiles.add(item);

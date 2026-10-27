@@ -101,6 +101,18 @@ public final class ManagementClient implements AutoCloseable {
                 Map.copyOf(contracts));
     }
 
+    /**
+     * 该地址是不是 dbProxy（而不是 dbserver）。
+     *
+     * <p>连接对话框用它来自动判断"是否需要给管理口加 {@code /<别名>} 前缀"：
+     * 代理的 {@code /capabilities} 里 {@code role=proxy}，dbserver 没有这个字段。</p>
+     */
+    public boolean isProxy() throws ManagementException {
+        JsonNode root = getJson("/capabilities");
+        JsonNode role = root.path("role");
+        return role.isTextual() && "proxy".equals(role.asText());
+    }
+
     /** S-3：轻量存活（状态栏 5 s 轮询用）。 */
     public Health health() throws ManagementException {
         JsonNode root = getJson("/health");

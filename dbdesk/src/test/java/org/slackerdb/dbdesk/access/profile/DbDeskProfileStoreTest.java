@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,5 +50,32 @@ class DbDeskProfileStoreTest {
     void databaseNameIsRequired() {
         assertThrows(IllegalArgumentException.class,
                 () -> new DbDeskProfile("x", "127.0.0.1", 4409, 8409, " "));
+    }
+
+    @Test
+    void remembersManagementPathForProxyConnections() throws Exception {
+        Path file = tempDir.resolve("profiles.json");
+        DbDeskProfileStore store = new DbDeskProfileStore(file);
+
+        store.recordSuccessful(new DbDeskProfile("proxy", "127.0.0.1", 4409, 8409, "sales", "/sales"));
+
+        DbDeskProfile loaded = store.load().profiles().get(0);
+        assertEquals("/sales", loaded.managementPath());
+        assertEquals("http://127.0.0.1:8409/sales", loaded.managementUrl());
+    }
+
+    @Test
+    void loadsProfilesWrittenBeforeManagementPathExisted() throws Exception {
+        Path file = tempDir.resolve("profiles.json");
+        Files.writeString(file, """
+                {"version":1,"lastAlias":"local","profiles":[
+                  {"alias":"local","host":"127.0.0.1","databasePort":4409,"managementPort":8409,"database":"m0"}
+                ]}
+                """);
+
+        DbDeskProfile loaded = new DbDeskProfileStore(file).load().profiles().get(0);
+        assertEquals("local", loaded.alias());
+        assertNull(loaded.managementPath(), "旧记录没有路径，应按直连处理");
+        assertEquals("http://127.0.0.1:8409", loaded.managementUrl());
     }
 }

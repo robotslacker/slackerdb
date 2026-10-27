@@ -62,6 +62,38 @@ public final class ConnectionProbe {
         return error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
     }
 
+    /**
+     * 自动判断管理口是否需要 {@code /<别名>} 前缀。
+     *
+     * <p>规则很简单：根 {@code /capabilities} 声明 {@code role=proxy} 时，再探一次
+     * {@code /<database>/capabilities}；通了就返回该路径。不是代理、或目标库不存在，
+     * 返回 {@code null}（调用方按直连处理）。</p>
+     *
+     * <p>任何网络错误都返回 {@code null}：这只是"自动填表"，不能因为它让连接失败。</p>
+     */
+    public static String detectManagementPath(String host, Integer managementPort, String database) {
+        if (managementPort == null || managementPort <= 0
+                || database == null || database.isBlank()) {
+            return null;
+        }
+        String baseUrl = "http://" + host + ":" + managementPort;
+        try (ManagementClient root = new ManagementClient(baseUrl, MANAGEMENT_TIMEOUT)) {
+            if (!root.isProxy()) {
+                return null;
+            }
+        } catch (ManagementException e) {
+            return null;
+        }
+
+        String path = "/" + database.trim();
+        try (ManagementClient target = new ManagementClient(baseUrl + path, MANAGEMENT_TIMEOUT)) {
+            target.capabilities();
+            return path;
+        } catch (ManagementException e) {
+            return null;
+        }
+    }
+
     /** 探测成功的结果。 */
     public record Result(
             DbDeskProfile profile,

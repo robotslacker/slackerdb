@@ -358,6 +358,11 @@ bind=0.0.0.0
 # 必须与 dbserver 的 advertise_address **逐字一致**
 listener_address=
 
+# 实例根目录。每个子目录是一个数据库实例，子目录名即别名。
+# 留空 = 不启用实例管理（行为与旧版本一致）。
+# 目录结构见"实例管理"一节。
+data_dir=
+
 # 客户端连接空闲超时（秒）
 client_timeout=600
 
@@ -385,6 +390,59 @@ UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代
 | dbserver `advertise_nic=<网卡名或本机IP>` | 留空自动选第一块可用网卡
 | dbproxy `listener_address=<组IP>:<端口>` | 必须与 dbserver 的 `advertise_address` 逐字一致
 |===
+
+==== 实例管理（process 模式）
+
+配置 `data_dir` 后，代理可以在本机托管多个数据库实例：**每个实例是一个独立的 dbserver 进程**。
+没有 catalog 文件——`data_dir` 下的每个子目录就是一个实例，子目录名就是别名。
+
+....
+instances/
+  sales/                     # 目录名 = 别名（连接串里的 database）
+    instance.conf            # 唯一事实源：库名、两个端口、pid、日志路径
+    bin/start.sh|bat         # 前台启动
+    bin/start-daemon.sh|bat  # 后台启动
+    bin/stop.sh|bat          # 优雅停止（PG 口管理帧）
+    bin/status.sh|bat
+    data/sales.db
+    logs/server.log          # dbserver 日志
+    logs/console.log         # 子进程 stdout/stderr
+    instance.pid
+....
+
+别名与库名可以不同（`--name` 指定库名，缺省等于别名）；别名唯一，重复创建返回 409。
+
+[cols="1,2",options="header"]
+|===
+| 命令 | 说明
+| `dbproxy create --alias sales [--name sales] [--start false]` | 创建实例并默认启动
+| `dbproxy resume --alias sales` | 启动一个已停止的实例
+| `dbproxy shutdown --alias sales` | 优雅停止（保留数据与目录）
+| `dbproxy restart --alias sales` | 停止后重新启动
+| `dbproxy destroy --alias sales` | 停止并删除整个实例目录
+| `dbproxy list [--json]` | 列出所有实例的**实时**状态
+| `dbproxy status` | 代理状态 + 实例表
+|===
+
+管理口对应端点（代理自身）：`GET /status`、`GET /capabilities`、`GET /admin/databases`、
+`GET /admin/databases/{alias}`、`POST /admin/databases`、`POST /admin/databases/{alias}/start|shutdown|restart`、
+`DELETE /admin/databases/{alias}`、`GET /admin/databases/{alias}/logs?lines=200`。
+其余 `/<alias>/**` 路径原样转发到该实例的管理口，dbDesk 只需把管理口地址填成
+`http://<代理>:<port_x>/<alias>`；连接对话框里的"管理口路径"留空时会自动探测（根 `/capabilities`
+声明 `role=proxy` 时自动填 `/<数据库名>`），所以通常只需要填主机、端口和数据库名。
+
+行为约定：
+
+* **两类后端**：`management` = `data_dir` 下扫描到的实例（代理可治理）；`external` = 通过组播注册进来的后端。
+  状态与 `list` 里的 `SOURCE` 列会区分两者。**外部后端只转发数据**：`start`/`shutdown`/`restart`/`destroy`
+  一律返回 409，也不会出现在实例目录里。
+* **别名冲突内部优先**：`data_dir` 下存在同名实例时，外部通告会被丢弃（代理会打一条节流日志），
+  已存在的同名外部条目会被立即摘除。
+* **不级联**：`dbproxy stop` 只停代理，实例继续运行。
+* **不自动恢复**：代理重启后不会拉起任何实例，只如实回显它们的当前状态。
+* **可绕过代理**：直接执行实例目录下的 `bin/start-daemon`、`bin/stop` 即可；
+  代理每次状态查询都会重新探测（`/health` + pid + 命令行校验），所以手工启停也能被正确识别。
+* **状态不落盘**：失败原因在 `logs/server.log` / `logs/console.log`，代理不保存"上次状态"。
 
 ==== JDBC 支持
 

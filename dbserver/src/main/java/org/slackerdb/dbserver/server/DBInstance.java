@@ -935,13 +935,15 @@ public class DBInstance {
         // 检查PID文件
         if (!this.serverConfiguration.getPid().isEmpty())
         {
-            File pidParentFile = new File(this.serverConfiguration.getPid()).getParentFile();
-            // 如果PID文件目录不存在，则建立这个目录
-            if (!pidParentFile.exists())
+            File pidFile = new File(this.serverConfiguration.getPid());
+            File pidParentFile = pidFile.getParentFile();
+            // 如果PID文件目录不存在，则建立这个目录。
+            // 注意：pid 也可以只是一个文件名（没有父目录），此时 getParentFile() 为 null，
+            // 文件落在进程工作目录下——托管实例用的就是这种写法。
+            if (pidParentFile != null && !pidParentFile.exists())
             {
                 var ignored = pidParentFile.mkdirs();
             }
-            File pidFile = new File(this.serverConfiguration.getPid());
             // 尝试锁定文件
             try {
                 pidRandomAccessFile = new RandomAccessFile(pidFile, "rw");
