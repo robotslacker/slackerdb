@@ -59,10 +59,18 @@ It runs either as a standalone server (`dbserver`, `dbproxy`) or **embedded dire
     #        content a shallow clone would give you (no git history, no build
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
+    #    slackerdb-docs_0.2.2.zip   (only when built with -Ppdf)
+    #        PDF documentation - README.pdf and README-CN.pdf at the top level,
+    #        the dbcli manual (README.pdf / README-CN.pdf) under dbcli/.
 
-    # PDF documentation is not built by default. To generate the PDFs and
-    # include them in dist/ and the distribution zip, add -Ppdf:
+    # PDF documentation is not built by default, and it is not packed into the
+    # distribution package either: the PDFs ship in slackerdb-docs_0.2.2.zip.
+    # To generate them, add -Ppdf:
     #    mvn -Ppdf clean compile package -Dmaven.test.skip=true
+    # To rebuild only the documentation, build the docs module on its own:
+    # that writes dist/slackerdb-docs_0.2.2.zip and leaves the release
+    # packages untouched.
+    #    mvn -Ppdf -pl docs package
 ....
 
 ==== How to develop in an offline environment

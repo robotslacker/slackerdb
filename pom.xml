@@ -32,7 +32,9 @@
         <module>plugin-example</module>
         <module>plugin-scheduler</module>
         <module>dbdesk</module>
-        <module>build</module>
+        <module>docs</module>
+        <!-- 发行物装配：排在最后，各模块 target/ 就绪后才打 dist/src 包 -->
+        <module>release</module>
     </modules>
 
     <dependencyManagement>
@@ -305,6 +307,19 @@
                     <filesets>
                         <fileset>
                             <directory>${project.basedir}/offline</directory>
+                            <includes>
+                                <include>**</include>
+                            </includes>
+                        </fileset>
+                        <!--
+                            发行物输出目录由根项目清理：dist 不再属于某个模块
+                            （文档包由 docs 模块产出，dist/src 包由 release 产出），
+                            放在根项目能保证 `mvn clean package` 一开始就清空，
+                            不会出现"后一个模块的 clean 抹掉前一个模块刚写的包"。
+                            注意 `-pl docs clean` 不会选中根项目，因此不会误删已有发行包。
+                        -->
+                        <fileset>
+                            <directory>${project.basedir}/dist</directory>
                             <includes>
                                 <include>**</include>
                             </includes>
