@@ -50,7 +50,7 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
     git clone ...
     # 编译
     cd slackerdb
-    mvn clean compile package -Dmaven.test.skip=true
+    mvn clean compile package -DskipTests
 
     # 所有编译结果都会放在 dist 目录中：
     #    slackerdb-dist_0.2.2.zip
@@ -66,7 +66,7 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
 
     # 默认不构建 PDF，PDF 也不放进发布包，而是单独放在 slackerdb-docs_0.2.2.zip。
     # 需要生成时加 -Ppdf：
-    #    mvn -Ppdf clean compile package -Dmaven.test.skip=true
+    #    mvn -Ppdf clean compile package -DskipTests
     # 只想重新生成文档时，单独构建 docs 模块
     # （只产出 dist/slackerdb-docs_0.2.2.zip，不动发行包）：
     #    mvn -Ppdf -pl docs package
