@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p><b>范围</b>：只实现下列命令 —— {@code EXIT QUIT USE(仅 SQL) SLEEP START
- * HOST HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
+ * HOST API HELP SET SPOOL ECHO ASSERT WHENEVER COMPARE JOB SSH CONNECT DISCONNECT
  * SESSION IF ELSEIF ELSE ENDIF LOOP ENDLOOP} 与全部 SQL 语句。{@code {% %}} 内嵌脚本、
  * {@code _DATA}/{@code _MONITOR}/{@code _<PLUGIN>}、历史上的"加载"类命令（驱动/脚本/插件/映射文件）
  * 与 {@code _USE} 都不在语法里，因此这里没有对应 visit 方法。</p>
@@ -789,6 +789,21 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
             }
             parsedObject.put("script", script);
         }
+        return apply(tail(ctx, parsedObject));
+    }
+
+    // ---------------------------------------------------------------------- API
+
+    /**
+     * {@code _API ...}：语法层只取出整行原文，URL/header/body/选项全部交给
+     * {@code ApiRequestParser}。因此这里不做任何字段解析，也不因缺参数设置 errorCode。
+     */
+    @Override
+    public Object visitApi(SQLParser.ApiContext ctx) {
+        Map<String, Object> parsedObject = object();
+        parsedObject.put("name", "API");
+        String arguments = ctx.API_EXPRESSION() == null ? "" : ctx.API_EXPRESSION().getText().strip();
+        parsedObject.put("arguments", arguments);
         return apply(tail(ctx, parsedObject));
     }
 

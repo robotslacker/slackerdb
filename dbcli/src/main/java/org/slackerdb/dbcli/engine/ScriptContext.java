@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.engine;
 
+import org.slackerdb.dbcli.api.ApiClient;
 import org.slackerdb.dbcli.assertion.ResultModel;
 import org.slackerdb.dbcli.job.Job;
 import org.slackerdb.dbcli.job.JobManager;
@@ -90,6 +91,9 @@ public final class ScriptContext implements AutoCloseable {
      */
     private boolean jobFailureReporting = true;
 
+    /** {@code _API} 的 HTTP 客户端；懒创建，首次真正调用 API 时才建。 */
+    private ApiClient apiClient;
+
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory) {
         this(sqlExecutor, output, variables, workingDirectory, null);
@@ -143,6 +147,14 @@ public final class ScriptContext implements AutoCloseable {
 
     public ResultModel lastResult() {
         return lastResult;
+    }
+
+    /** {@code _API} 的 HTTP 客户端（懒创建；同一会话复用连接）。 */
+    public ApiClient apiClient() {
+        if (apiClient == null) {
+            apiClient = new ApiClient();
+        }
+        return apiClient;
     }
 
     public void setLastResult(ResultModel lastResult) {
@@ -412,6 +424,9 @@ public final class ScriptContext implements AutoCloseable {
     /** 收尾：关闭 SQL 执行层、作业管理器、SSH 会话与输出（spool/tee 落盘）。 */
     @Override
     public void close() {
+        if (apiClient != null) {
+            apiClient.close();
+        }
         output.close();
         dispatcher.close();
         sqlExecutor.close();

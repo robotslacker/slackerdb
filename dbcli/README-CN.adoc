@@ -8,6 +8,7 @@
 
 * **SQL 客户端**：交互式控制台 + 批处理脚本执行器。语句以 `;` 或单独一行 `/` 收尾，执行中可用 Ctrl-C 取消。
 * **结果校验**：`_assert` 做语句级断言，`--ref` / `_compare` 与参考文件逐行比对。
+* **HTTP 调用**：`_api` 像简化版 curl，调 REST API、取状态/响应头/JSON 字段并参与断言。
 * **可编排**：`_job` 并发跑多个脚本，`_ssh` / SFTP 操作远端，`_host` 执行本地命令。
 
 == 2. 运行环境
@@ -145,6 +146,7 @@ select version();
 
 // BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
 * `<SQL statement>`
+* `_API <METHOD> <URL> [header='Name: Value']... [body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] [allow=<codes>|all] [follow=true|false]`
 * `_ASSERT <l> <op> <r> [, n]`
 * `_COMPARE <work> <ref>`
 * `_CONNECT <host>:<port>/<service>[?k=v]`
@@ -152,6 +154,7 @@ select version();
 * `_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>`
 * `_DISCONNECT`
 * `_ECHO ... echo off`
+* `_ECHO @name ... echo off`
 * `_EXIT [n] | _QUIT [n]`
 * `_HELP [topic]`
 * `_HOST <command>`
@@ -243,6 +246,8 @@ _assert {% 3==3 %}                                // 常量断言
 | `RESULT.HEADERS[i]` / `RESULT.COLUMNS[i]` | 列标签 / 列类型名（0 基）
 | `VAR.<名字>` / `ENV.<名字>` | 脚本变量 / 环境变量
 | `RUN.EXITCODE` / `JOB.<名字>.STATUS` | 子脚本退出码 / 作业状态
+| `API.STATUS` / `API.OK` / `API.BODY` / `API.ERROR` | 最近一次 `_api` 的状态/成功标志/响应体/请求级错误 |
+| `API.HEADER.<头名>` / `API.JSON.<路径>` | 响应头 / JSON 标量；数组下标可用 `[n]` 或 `.n` |
 |===
 
 比较符：`=`（`==`）、`<>`（`!=`）、`>`、`>=`、`<`、`<=`、`CONTAINS`、`NOTCONTAINS`、`MATCHES`（整串正则）、
@@ -316,6 +321,10 @@ echo off
 ----
 
 `_echo` 与 `echo off` 之间的行按数据打印（变量会被替换），`echo off` 那一行不打印。
+
+`_echo @名字` 是同一块的**捕获形态**：块内各行按数据存入脚本变量（变量仍会展开），不打印；
+`_api` 的 `bodyvar=名字` 用它作为多行请求体。空块捕获成空串；名字非法会报可读错误。
+
 `_SPOOL` 必须带文件名或 `OFF`；`OFF` 是关键字，要输出到名字真的叫 `off` 的文件请写路径（`_spool ./off`）。
 
 === 7.7 `_start`
@@ -479,6 +488,56 @@ _endloop
 * `_if` / `_loop` 最多嵌套 64 层；单个循环最多 1,000,000 轮（安全上限，不是超时）。
 * 循环内需要间隔时用 `_sleep`；v1 不提供 `interval` 关键字。
 
+=== 7.13 `_api`
+
+`_api` 是简化版 curl：发一次 HTTP 请求，打印状态与响应体，并把结果放进 `API.*` 运行时变量。
+
+[source,sql]
+----
+_api GET https://api.example.com/health
+_assert {% API.STATUS = 200 %}
+_assert {% API.JSON.status = ok %}
+
+_ECHO @login_body
+{
+  "user": "demo",
+  "password": "${password}"
+}
+echo off
+
+_api POST https://api.example.com/login header='Content-Type: application/json' bodyvar=login_body
+_assert {% API.STATUS = 200 %}
+_set @token ${API.JSON.access_token}
+
+_api GET https://api.example.com/me header='Authorization: Bearer ${token}'
+_assert {% API.JSON.user.name = demo %}
+----
+
+命令写法：
+
+[cols="1,3"]
+|===
+| 选项 | 含义
+
+| `header='Name: Value'` | 追加请求头，可重复
+| `body='...'` | 单行内联请求体（JSON 建议用单引号包住）
+| `bodyfile=<文件>` | 从 UTF-8 文件读取请求体，相对脚本工作目录
+| `bodyvar=<变量>` | 使用 `_echo @变量` 捕获的多行请求体
+| `timeout=<秒>` | 单次请求总超时；0 表示不限；默认 30
+| `allow=404` / `allow=404,409` / `allow=all` | 放宽预期状态码；默认 2xx
+| `follow=true/false` | 是否跟随 3xx；默认 `true`
+|===
+
+* 方法：`GET`、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`；`GET`/`HEAD` 不能带体。
+* 默认先打印 `HTTP <状态码>`，再把响应体按文本逐行作为数据输出；非预期状态会打印
+  `HTTP <状态码> (unexpected status).` 并计一次错误。`_set feedback off` 可只留响应体。
+* 非预期状态、传输失败、超时、重定向循环都只计一次脚本错误；退出码仍按 §9.3。
+* `API.*` 取值：`API.STATUS`、`API.OK`、`API.BODY`、`API.ERROR`、`API.HEADER.<头名>`、
+  `API.JSON.<路径>`。JSON 数组下标写成 `items[0].id` 或 `items.0.id`。
+* `${API.*}` 未命中会报 `Unknown API value [...]`，不会把占位符原样发出去。
+* 默认跟随 3xx（JDK `Redirect.NORMAL`）；`follow=false` 时 3xx 原样返回，可用
+  `API.HEADER.Location` 手工处理。不自动保存 Cookie，不使用代理，不支持上传/二进制下载。
+
 == 8. 变量
 
 脚本里用 `${名字}` 取值，这是唯一的占位符写法：
@@ -492,10 +551,12 @@ echo off
 _start child.sql AAA 123        # 子脚本里 ${ARGV1}=AAA、${ARGV2}=123
 ----
 
-来源与优先级（先命中先用）：脚本变量 `_set @名字 值` → 命令行 `--var NAME=VALUE` →
+来源与优先级（先命中先用）：脚本变量 `_set @名字 值` → 运行时 `API.*` → 命令行 `--var NAME=VALUE` →
 子脚本参数 `${ARGV1}`、`${ARGV2}`… → 同名环境变量。
 
 * 已定义的名字不会再看环境变量；未定义且没有同名环境变量时**原样保留**（不会变成空串）。
+* `_api` 完成后，`API.*`（`API.STATUS`、`API.JSON.token` 等）作为运行时变量参与替换；
+  未命中的 `${API.*}` 会报 `Unknown API value [...]`，不会原样保留。
 * 变量名区分大小写；替换是单遍的（替换结果不会再次扫描）。
 * 要让 `${...}` 原样出现，用反斜杠转义：`\${名字}`。
 * 需要预置一批变量时，用 `--profile <脚本>` 先跑一个设置脚本。

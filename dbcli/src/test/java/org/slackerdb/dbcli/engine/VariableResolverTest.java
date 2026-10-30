@@ -186,4 +186,24 @@ class VariableResolverTest {
         assertEquals("2", snapshot.get("script"));
         assertEquals("first", snapshot.get("ARGV1"));
     }
+
+    @Test
+    @DisplayName("运行时 API.* 变量：优先于 --var、可被脚本变量覆盖、未命中严格报错")
+    void runtimeApiVariables() {
+        VariableResolver resolver = new VariableResolver(Map.of("API.STATUS", "from-var"));
+        resolver.setRuntimeVariables(Map.of("API.STATUS", "200", "API.JSON.token", "abc"));
+
+        assertEquals("200", resolver.resolve("${API.STATUS}"));
+        assertEquals("abc", resolver.resolve("${API.JSON.token}"));
+        assertEquals("200", resolver.snapshot().get("API.STATUS"));
+        assertEquals("abc", resolver.lookup("API.JSON.token"));
+
+        resolver.setVariable("API.STATUS", "script");
+        assertEquals("script", resolver.resolve("${API.STATUS}"));
+
+        VariableExpressionException missing = assertThrows(VariableExpressionException.class,
+                () -> resolver.resolve("${API.JSON.missing}"));
+        assertTrue(missing.getMessage().contains("Unknown API value [${API.JSON.missing}]"),
+                missing.getMessage());
+    }
 }

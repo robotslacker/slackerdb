@@ -61,7 +61,7 @@ class CommandCatalogTest {
         assertSame(CommandCatalog.find("EXIT"), CommandCatalog.find("QUIT"));
         assertFalse(CommandCatalog.supports("NOPE"));
         assertListHasAll(CommandCatalog.names(),
-                List.of("ASSERT", "ECHO", "EXIT", "HELP", "HOST", "LOAD", "QUIT", "SET", "SLEEP", "SPOOL",
+                List.of("API", "ASSERT", "ECHO", "EXIT", "HELP", "HOST", "LOAD", "QUIT", "SET", "SLEEP", "SPOOL",
                         "START", "WHENEVER"));
     }
 

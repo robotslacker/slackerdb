@@ -12,6 +12,8 @@ scripts automatically and verify their results.
   on a line; a running statement can be cancelled with Ctrl-C.
 * **Result checks**: `_assert` for statement-level assertions, `--ref` / `_compare` to compare output with a
   reference file line by line.
+* **HTTP calls**: `_api` is a small curl-like client for REST APIs; status/headers/JSON values can feed
+  assertions and later requests.
 * **Orchestration**: `_job` runs several scripts concurrently, `_ssh` / SFTP works on remote hosts, `_host`
   runs local commands.
 
@@ -162,6 +164,7 @@ sync); use `_help <command>` for the details of one command.
 
 // BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
 * `<SQL statement>`
+* `_API <METHOD> <URL> [header='Name: Value']... [body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] [allow=<codes>|all] [follow=true|false]`
 * `_ASSERT <l> <op> <r> [, n]`
 * `_COMPARE <work> <ref>`
 * `_CONNECT <host>:<port>/<service>[?k=v]`
@@ -169,6 +172,7 @@ sync); use `_help <command>` for the details of one command.
 * `_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>`
 * `_DISCONNECT`
 * `_ECHO ... echo off`
+* `_ECHO @name ... echo off`
 * `_EXIT [n] | _QUIT [n]`
 * `_HELP [topic]`
 * `_HOST <command>`
@@ -261,6 +265,8 @@ _assert {% 3==3 %}                                // constant assertion
 | `RESULT.HEADERS[i]` / `RESULT.COLUMNS[i]` | column label / column type name (0-based)
 | `VAR.<name>` / `ENV.<name>` | script variable / environment variable
 | `RUN.EXITCODE` / `JOB.<name>.STATUS` | child-script exit code / job state
+| `API.STATUS` / `API.OK` / `API.BODY` / `API.ERROR` | last `_api` status / success / body / request error |
+| `API.HEADER.<name>` / `API.JSON.<path>` | response header / JSON scalar; array indexes as `[n]` or `.n` |
 |===
 
 Comparators: `=` (`==`), `<>` (`!=`), `>`, `>=`, `<`, `<=`, `CONTAINS`, `NOTCONTAINS`, `MATCHES` (whole-string
@@ -337,7 +343,13 @@ echo off
 ----
 
 The lines between `_echo` and `echo off` are printed as data (variables are resolved); the `echo off` line
-itself is not printed. `_SPOOL` needs a file name or `OFF`; `OFF` is a keyword, so to write to a file really
+itself is not printed.
+
+`_echo @name` is the **capture form** of the same block: the lines are stored in script variable `name`
+(variables are still resolved) and are not printed. `_api`'s `bodyvar=name` uses that text as a multi-line
+request body. An empty block captures an empty string; an invalid name is a readable error.
+
+`_SPOOL` needs a file name or `OFF`; `OFF` is a keyword, so to write to a file really
 named `off` give a path (`_spool ./off`).
 
 === 7.7 `_start`
@@ -519,6 +531,59 @@ _endloop
   timeout).
 * Use `_sleep` for an interval; v1 has no `interval` keyword.
 
+=== 7.13 `_api`
+
+`_api` is a small curl-like client: one HTTP request, status/body printed, and the result exposed as
+`API.*` runtime values.
+
+[source,sql]
+----
+_api GET https://api.example.com/health
+_assert {% API.STATUS = 200 %}
+_assert {% API.JSON.status = ok %}
+
+_ECHO @login_body
+{
+  "user": "demo",
+  "password": "${password}"
+}
+echo off
+
+_api POST https://api.example.com/login header='Content-Type: application/json' bodyvar=login_body
+_assert {% API.STATUS = 200 %}
+_set @token ${API.JSON.access_token}
+
+_api GET https://api.example.com/me header='Authorization: Bearer ${token}'
+_assert {% API.JSON.user.name = demo %}
+----
+
+Options:
+
+[cols="1,3"]
+|===
+| Option | Meaning
+
+| `header='Name: Value'` | add a request header; may repeat
+| `body='...'` | single-line inline body (single quotes are convenient for JSON)
+| `bodyfile=<file>` | read a UTF-8 body from a file, relative to the script working directory
+| `bodyvar=<name>` | use a multi-line body captured by `_echo @name`
+| `timeout=<seconds>` | total request timeout; 0 means no limit; default 30
+| `allow=404` / `allow=404,409` / `allow=all` | accept extra final status codes; default 2xx
+| `follow=true/false` | follow 3xx; default `true`
+|===
+
+* Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; `GET`/`HEAD` take no body.
+* By default it prints `HTTP <status>` and then the body as data. A final status outside the accepted set
+  prints `HTTP <status> (unexpected status).` and counts one error. `_set feedback off` leaves only the body.
+* Unexpected status, transport errors, timeouts and redirect loops count one script error; exit-code rules
+  are unchanged (see §9.3).
+* Values: `API.STATUS`, `API.OK`, `API.BODY`, `API.ERROR`, `API.HEADER.<name>`, `API.JSON.<path>`.
+  Array indexes may be written as `items[0].id` or `items.0.id`.
+* `${API.*}` fails with `Unknown API value [...]` when missing; it never sends the placeholder literally.
+* Redirects are followed by default (JDK `Redirect.NORMAL`). `follow=false` returns the original 3xx so
+  `API.HEADER.Location` can be handled manually. Cookies are not persisted, no proxy is used, and
+  uploads/binary downloads are not supported.
+
 == 8. Variables
 
 A script reads `${name}`; this is the only placeholder syntax:
@@ -532,12 +597,14 @@ echo off
 _start child.sql AAA 123        # inside the child ${ARGV1}=AAA, ${ARGV2}=123
 ----
 
-Sources and priority (first match wins): script variable `_set @name value` -> command line
-`--var NAME=VALUE` -> child-script arguments `${ARGV1}`, `${ARGV2}`, ... -> the same-named environment
-variable.
+Sources and priority (first match wins): script variable `_set @name value` -> runtime `API.*` ->
+command line `--var NAME=VALUE` -> child-script arguments `${ARGV1}`, `${ARGV2}`, ... -> the same-named
+environment variable.
 
 * A defined name does not look at the environment; an undefined name without an environment variable is left
   **as written** (never an empty string).
+* After `_api`, `API.*` (`API.STATUS`, `API.JSON.token`, ...) participates as runtime variables; a missing
+  `${API.*}` is reported as `Unknown API value [...]` instead of being left as written.
 * Variable names are case-sensitive; substitution happens once (the result is not scanned again).
 * To keep `${...}` literally, escape it with a backslash: `\${name}`.
 * To preset a batch of variables, run a setup script with `--profile <script>`.

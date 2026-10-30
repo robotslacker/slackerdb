@@ -5,11 +5,12 @@
 
 ## 1. 这个模块能做什么
 
-`dbcli` 是 SlackerDB 的命令行客户端，提供四种用法：
+`dbcli` 是 SlackerDB 的命令行客户端，提供五种用法：
 
 - **交互式控制台**：在终端里逐条输入 SQL 与命令；
 - **批处理**：`--execute <脚本>` 或从标准输入读脚本，跑完返回退出码；
 - **结果比对**：把本次运行的数据输出与参考文件比较，作为回归门禁（`--reference`）；
+- **HTTP 调用**：`_API` 调 REST API，响应状态/头/JSON 可进入断言与变量（`api` 包）；
 - **并发与远程**：作业（`_JOB`，线程或独立进程）、同步屏障、SSH/SFTP（`_SSH`）。
 
 依赖方向固定为 `dbcli → plsql → common`，并使用项目自带的 JDBC 驱动。`dbcli` 不被其它模块依赖，
@@ -23,6 +24,7 @@
 | `engine`              | 脚本引擎：逐行累积 → 分析 → 分派 → 输出             |
 | `engine.flow`         | 控制流：`_IF`/`_LOOP` 的块捕获、控制树与解释执行       |
 | `engine.command`      | 一条命令一个类（`_SET`/`_ASSERT`/`_SPOOL`/…） |
+| `api`                 | `_API` 的请求解析、HTTP 客户端、响应与 JSON 变量          |
 | `script`              | 本模块使用的 SQL/命令语法与 IR                  |
 | `sql`                 | 数据库执行层与结果渲染                          |
 | `assertion`           | `_ASSERT` 的求值与结果模型                   |

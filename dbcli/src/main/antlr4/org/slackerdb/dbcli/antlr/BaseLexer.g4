@@ -38,6 +38,9 @@ START               : '_START' -> pushMode(StartMode);
 // 执行主机操作系统命令
 HOST                : '_HOST' -> pushMode(HostMode);
 
+// 调用 HTTP API（类似简化版 curl）：整行原文交给 ApiRequestParser 解析
+API                 : '_API' -> pushMode(ApiMode);
+
 // 指定帮助命令
 HELP                : '_HELP' -> pushMode(HelpMode);
 
@@ -117,12 +120,24 @@ START_SEMICOLON    : ';';
 START_CRLF         : CRLF -> popMode;
 
 mode HostMode;
-HOST_SPACE         : [ \t]+ -> channel (HIDDEN);
+HOST_SPACE         : [ \t]+ -> channel(HIDDEN);
 HOST_EXPRESSION    :
     (OBS_TEXT | UNRESERVED | SUBDELIMS | PCTENCODED | DoubleQuoteString | SingleQuoteString | ':' | '/' | '\\' |' ')+;
 // 同 START_SEMICOLON：`_host echo hi;` 必须能吞掉那个分号（否则报未知命令）。
 HOST_SEMICOLON     : ';';
 HOST_CRLF          : CRLF -> popMode;
+
+/**
+ * HTTP API 参数模式。
+ *
+ * 语法层只负责“整行原样取出”：URL、header、JSON 请求体里可能出现
+ * `:`、`/`、`?`、`&`、`=`、`;`、引号、大括号，全部由 ApiRequestParser 在命令层解析，
+ * 不进入 ANTLR 语法。行尾 `;` 也留在表达式里，由命令层按“最后一个字符且不在引号内”去掉。
+ */
+mode ApiMode;
+API_SPACE          : [ \t]+ -> channel(HIDDEN);
+API_EXPRESSION     : ~[\r\n]+;
+API_CRLF           : CRLF -> popMode;
 
 mode WheneverMode;
 WHENEVER_SPACE      : [ \t]+ -> channel (HIDDEN);

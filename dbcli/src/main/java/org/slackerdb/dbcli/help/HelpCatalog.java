@@ -45,6 +45,10 @@ public final class HelpCatalog {
                     "SELECT/INSERT/UPDATE/DELETE/CREATE/DROP/REPLACE/DECLARE/BEGIN/",
                     "PROCEDURE/COMMIT/ROLLBACK; end with ';' (or a line with '/' for blocks)",
                     "several statements may share one line: 'select 1; select 2;'")),
+            new Entry("_API <METHOD> <URL> [header='Name: Value']... "
+                    + "[body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] "
+                    + "[allow=<codes>|all] [follow=true|false]", List.of(
+                    "call an HTTP API; print 'HTTP <status>' and the response body")),
             new Entry("_ASSERT <l> <op> <r> [, n]", List.of(
                     "evaluate an assertion against the last SQL result")),
             new Entry("_COMPARE <work> <ref>", List.of(
@@ -59,6 +63,8 @@ public final class HelpCatalog {
                     "close the current connection")),
             new Entry("_ECHO ... echo off", List.of(
                     "echo the following lines as data")),
+            new Entry("_ECHO @name ... echo off", List.of(
+                    "capture the following lines into a script variable (no output)")),
             new Entry("_EXIT [n] | _QUIT [n]", List.of(
                     "stop the script with exit code n")),
             new Entry("_HELP [topic]", List.of(
@@ -217,6 +223,18 @@ public final class HelpCatalog {
 
     private static Map<String, List<String>> buildTopics() {
         Map<String, List<String>> topics = new LinkedHashMap<>();
+        topics.put("API", List.of(
+                "_API <METHOD> <URL> [header='<Name>: <Value>']...",
+                "     [body='<text>' | bodyfile=<file> | bodyvar=<name>]",
+                "     [timeout=<seconds>] [allow=<codes>|all] [follow=true|false]",
+                "  sends one HTTP request and prints 'HTTP <status>' plus the body.",
+                "  header= may repeat; bodyfile is UTF-8; bodyvar names a variable captured by",
+                "  '_ECHO @name ... echo off'. GET/HEAD take no body.",
+                "  timeout defaults to 30 seconds; 0 means no limit.",
+                "  redirects are followed by default; follow=false returns the original 3xx.",
+                "  a final status outside 2xx counts as an error unless allow= lists it (or all).",
+                "  after the call, API.STATUS / API.OK / API.BODY / API.ERROR /",
+                "  API.HEADER.<name> / API.JSON.<path> are available to _ASSERT, _IF and ${...}."));
         topics.put("ASSERT", List.of(
                 "_ASSERT <selector|literal> <comparator> <literal> [, <label>]",
                 "  selectors: RESULT.ERRORCODE / RESULT.ROWCOUNT / RESULT.STATUS / RESULT.ROWS.COUNT",
@@ -255,7 +273,12 @@ public final class HelpCatalog {
                 "_ECHO <title>",
                 "  <lines to echo>",
                 "  echo off",
-                "  the lines between _ECHO and 'echo off' are printed as data (variables are resolved)."));
+                "  the lines between _ECHO and 'echo off' are printed as data (variables are resolved).",
+                "_ECHO @name",
+                "  <lines to capture>",
+                "  echo off",
+                "  the same block, but the lines are stored in script variable <name> and not printed;",
+                "  _API bodyvar=<name> uses this text as its request body."));
         topics.put("DISCONNECT", List.of(
                 "_DISCONNECT",
                 "  close the current connection (session names pointing at it expire too)."));
@@ -265,7 +288,7 @@ public final class HelpCatalog {
         topics.put("HELP", List.of(
                 "_HELP [topic]",
                 "  without a topic: this list; with one: the details of that command.",
-                "  topics: ASSERT COMPARE CONNECT DISCONNECT ECHO EXIT HELP HOST IF JOB LOAD LOOP SESSION SET",
+                "  topics: API ASSERT COMPARE CONNECT DISCONNECT ECHO EXIT HELP HOST IF JOB LOAD LOOP SESSION SET",
                 "          SLEEP SPOOL SSH START WHENEVER"));
         topics.put("LOAD", List.of(
                 "_LOAD JDBCDRIVER <jar>",

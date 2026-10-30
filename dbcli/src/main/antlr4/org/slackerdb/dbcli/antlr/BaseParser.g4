@@ -9,6 +9,7 @@ prog: baseCommand EOF;
 baseCommand:
       assert
       | host
+      | api
       | start
       | ifCommand
       | elseIfCommand
@@ -50,6 +51,9 @@ assert  : ASSERT (ASSERT_BRACED | ASSERT_BODY)
 
 // 执行主机操作系统命令
 host    : HOST HOST_EXPRESSION (HOST_SEMICOLON)? CRLF?;
+
+// 调用 HTTP API：语法层只取出整行原文，选项/URL/JSON 由命令层解析。
+api     : API API_EXPRESSION? API_CRLF?;
 
 // 控制流：结构标记只占一行；块配对/嵌套由 engine.flow.ControlFlow 负责。
 ifCommand      : IF (CONDITION_BRACED | CONDITION_TEXT)? CONDITION_SEMICOLON? CRLF?;
