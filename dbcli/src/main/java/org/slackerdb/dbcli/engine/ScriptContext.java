@@ -274,6 +274,11 @@ public final class ScriptContext implements AutoCloseable {
         return "on".equals(option("time"));
     }
 
+    /** {@code _SET LOOPTRACE}（默认 on）：循环每轮是否打印一条进度状态行。 */
+    public boolean loopTraceOn() {
+        return !"off".equals(option("looptrace"));
+    }
+
     /** {@code _SET DIFF_REPORT_HTML}（默认 off）：{@code _COMPARE} 有差异时是否另外写一份 HTML 报告。 */
     public boolean diffReportHtmlOn() {
         return "on".equals(option("diff_report_html"));

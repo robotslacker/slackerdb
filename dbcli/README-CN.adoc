@@ -155,8 +155,15 @@ select version();
 * `_EXIT [n] | _QUIT [n]`
 * `_HELP [topic]`
 * `_HOST <command>`
+* `_IF {% <condition> %}`
+* `_ELSEIF {% <condition> %}`
+* `_ELSE`
+* `_ENDIF`
 * `_JOB ...`
 * `_LOAD JDBCDRIVER <jar>`
+* `_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]`
+* `_LOOP BREAK|CONTINUE`
+* `_ENDLOOP`
 * `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
 * `_SET @name <value>`
 * `_SET ECHO ON|OFF`
@@ -164,6 +171,7 @@ select version();
 * `_SET TERMOUT ON|OFF`
 * `_SET TIMING ON|OFF`
 * `_SET TIME ON|OFF`
+* `_SET LOOPTRACE ON|OFF`
 * `_SET OUTFORMAT table|vertical|csv`
 * `_SET HEADER ON|OFF`
 * `_SET LINEWIDTH <n>`
@@ -275,6 +283,7 @@ _set feedback off       # 摘要与错误都不打印（默认 on）
 _set termout off        # 结果集既不显示、也不进 logfile / _SPOOL（默认 on）
 _set timing on          # 每条语句跑完后打一行耗时（默认 off）
 _set time on            # 每条语句跑完后打一行当前系统时间（默认 off）
+_set looptrace off      # 循环每轮是否打印 Loop iteration 进度行（默认 on）
 _set outformat csv      # 结果格式 table|vertical|csv（默认 table）
 _set header off         # 不打印表头（默认 on）
 _set linewidth 200      # 整行最多多少显示列，超出换行（默认 200，不作用于 csv）
@@ -285,13 +294,14 @@ _set timeout 30         # 单条语句的服务端超时秒数（默认 0 = 不�
 _set @name value        # 定义脚本变量（与 --var 同一种；未定义时取同名环境变量）
 ----
 
-`echo`、`feedback`、`termout`、`autocommit` 默认 `on`，`timing`、`time`、`diff_report_html` 默认 `off`；
+`echo`、`feedback`、`termout`、`autocommit`、`looptrace` 默认 `on`，`timing`、`time`、`diff_report_html` 默认 `off`；
 开关只接受 `on` / `off`。
 
 * `echo`：日志里记不记"跑了什么"（被执行语句的原文）。控制台的日志是整段会话的转录。
 * `feedback`：打不打摘要与错误（`N rows selected.`、`Not connected.` 这类）。关掉不影响错误计数与退出码。
 * `termout`：结果集打不打（关掉后终端、日志、`_SPOOL` 里都没有结果集）。
 * `timing` / `time`：每条语句后补一行耗时 / 当前时间。
+* `looptrace`：循环每轮是否打印一条 `Loop iteration ...` 进度行；`feedback off` 时也会一起关掉。
 
 === 7.6 `_spool` / `_echo`
 
@@ -355,6 +365,7 @@ _job create JOB2 script=child.sql mode=process  # 用独立进程跑（隔离更
 _job start JOB1                                 # 启动
 _job wait JOB1 timeout=10                       # 等它结束（timeout 单位秒；不写就一直等）
 _job show JOB1                                  # name/state/thread/elapsed/exitCode
+_job show                                       # 全部作业（按名字排序）的同一张表
 _job timer GO                                   # 放行定时点 GO
 _job wait TIMER:GO                              # 在定时点 GO 等待
 _job abort JOB1                                 # 请求停止并中断
@@ -365,6 +376,7 @@ _job jobmanager off                             # 停止接受新作业
 * `mode=thread`（默认）跑在同一 JVM 的线程里；`mode=process` 是独立的 dbcli 进程（可以硬超时、杀进程树）。
 * `timeout=` 到点只表示"这次没等到"（作业继续跑、仍是 `RUNNING`），要收掉它得显式 `abort` / `shutdown`。
 * 每个作业写一个输出文件 `<作业名>.out`（stdout + stderr），`_job wait` 返回时可以读。
+* `_job show` 不带名字时列出管理器里的**全部**作业（含已结束），按 `name` 排序；没有作业时只有表头。
 * `_job abort` / `_job shutdown` 是**请求**停止：作业正常响应时立即进入 `ABORTED` / `SHUTDOWN`；
   作业暂时没有响应时状态保持 `RUNNING`（`_job show` 如实显示），并在它真正结束后落到对应终态。
 * 作业 `FAILED` / `TIMEOUT` 算一次错误；没有被 `_job wait` 检查过的失败，脚本收尾时也会报出来
@@ -413,6 +425,59 @@ _ssh disconnect
 默认**不限**远端命令的运行时长；需要上限时用 `_ssh set timeout = <秒>`（0 表示恢复不限）。
 超时会中断远端命令，已产生的输出照常打印，并报一条 `SSH command timed out` 错误。
 没连接就用 `_ssh` 或 SFTP 动作会报 `SSH not connected.` / `SFTP not connected.`。
+
+=== 7.12 `_if` / `_loop`（流程控制）
+
+[source,sql]
+----
+_if {% RESULT.ROWS[0][0] = 0 %}
+  _echo t
+  queue is empty
+  echo off
+_elseif {% RESULT.ROWCOUNT < 10 %}
+  _echo t
+  queue is short
+  echo off
+_else
+  _echo t
+  queue is long
+  echo off
+_endif
+
+_loop 3                          # 固定 3 次
+  insert into t values (1);
+_endloop
+
+_loop while {% VAR.done = 0 %}   # 先判断
+  delete from queue where id = (select min(id) from queue);
+  _if {% RESULT.ROWCOUNT = 0 %}
+    _set @done 1
+  _endif
+_endloop
+
+_loop until {% RESULT.ROWCOUNT = 0 %}   # 先执行，后判断
+  delete from queue where id = (select min(id) from queue);
+_endloop
+
+_loop                            # 无限循环，直到 break / exit / 上限
+  select count(*) as n from queue;
+  _if {% RESULT.ROWS[0][0] = 0 %}
+    _loop break
+  _endif
+  delete from queue where id = (select min(id) from queue);
+_endloop
+----
+
+* 条件必须写成 `{% <左值> <比较符> <右值> %}`，取值器/比较符与 `_assert` 相同；条件里优先用 `VAR.<名字>`。
+* `_if` / `_elseif` / `_else` / `_endif` 与 `_loop` / `_loop break` / `_loop continue` / `_endloop` 都必须**单独一行**（可缩进）。
+* 分支自上而下判断，只执行第一个为真的分支；条件错误会放弃整个 `_if`，并计一次错误。
+* `_loop <n>` 是固定次数；`while` 先判断；`until` 至少执行一次；裸 `_loop` / `_loop forever` 无限循环。
+* 每轮默认打印一条进度状态行：`Loop iteration 1 of 3.`、`Loop iteration 2.`；嵌套时带 `(depth 2)`；
+  一次都不执行时打印 `Loop did not execute (0 iterations).`。`_set looptrace off` 可关闭。
+* `_loop break` / `_loop continue` 只影响最内层循环；循环外执行会报错。
+* 循环体在 `_endloop` 到达后才开始执行；输入回显只出现一次，结果与进度行按轮次重复。
+* `_if` / `_loop` 最多嵌套 64 层；单个循环最多 1,000,000 轮（安全上限，不是超时）。
+* 循环内需要间隔时用 `_sleep`；v1 不提供 `interval` 关键字。
 
 == 8. 变量
 

@@ -122,6 +122,30 @@ public final class VariableResolver {
     }
 
     /**
+     * 把 {@code ${name}} 替换成等长的中性文本 {@code x}，**只用于块内语句的结构探测**。
+     *
+     * <p>控制流在“读取块”时还不知道变量在执行时的值；直接用原文做词法/语法探测，可能因为
+     * {@code ${...}} 里的字符（尤其 {@code _HOST} 等命令模式）被误判成没写完。探测只关心
+     * 语句边界（{@code ;}、行首 {@code /}、{@code $$} 等），变量值不影响边界，因此统一换成
+     * {@code x} 即可；真正执行时仍用原文并展开。</p>
+     */
+    public String maskForAnalysis(String text) {
+        if (text == null || text.isEmpty() || !text.contains("${")) {
+            return text;
+        }
+        Matcher matcher = DOLLAR.matcher(text);
+        StringBuilder builder = new StringBuilder();
+        int copiedUpTo = 0;
+        while (matcher.find()) {
+            builder.append(text, copiedUpTo, matcher.start());
+            builder.append('x');
+            copiedUpTo = matcher.end();
+        }
+        builder.append(text, copiedUpTo, text.length());
+        return builder.toString();
+    }
+
+    /**
      * 单遍扫描并替换。
      *
      * <p>用"手动拼 builder"而不是 {@code appendReplacement}：转义形态要能把

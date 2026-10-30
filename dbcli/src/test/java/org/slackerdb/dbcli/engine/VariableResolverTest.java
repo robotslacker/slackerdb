@@ -165,6 +165,16 @@ class VariableResolverTest {
     }
 
     @Test
+    @DisplayName("maskForAnalysis：只把 ${...} 换成 x，用于块内语句的结构探测")
+    void maskForAnalysis() {
+        VariableResolver resolver = new VariableResolver(Map.of("a", "A"));
+        assertEquals("select x from t;", resolver.maskForAnalysis("select ${a} from t;"));
+        assertEquals("x x", resolver.maskForAnalysis("${a} ${missing}"));
+        assertEquals("keep ${unclosed", resolver.maskForAnalysis("keep ${unclosed"));
+        assertEquals("no placeholders", resolver.maskForAnalysis("no placeholders"));
+    }
+
+    @Test
     @DisplayName("snapshot：给 _ASSERT 的 VAR.<名> 取用（脚本变量 + --var + ARGVn）")
     void snapshotForAssertions() {
         VariableResolver resolver = new VariableResolver(Map.of("cli", "1"));

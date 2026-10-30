@@ -2588,6 +2588,7 @@ ws.send(JSON.stringify({
 
 | SQL 客户端 | 交互式控制台 + 批处理脚本；语句以顶层 `;` 或行首 `/` 收尾，执行中可用 Ctrl-C 取消
 | 结果校验 | `--ref` 把本次输出与参考文件比对；脚本里用 `_assert` 断言、`_compare` 比对
+| 流程控制 | `_if`/`_elseif`/`_else`/`_endif`、`_loop`/`_endloop`、`_loop break` / `continue`；每轮输出进度行
 | 连接 | `_connect` 支持简写、`jdbc:slackerdb://` 与其它 `jdbc:<scheme>:` URL；`_load jdbcdriver` 可动态加载驱动
 | 会话保持 | `_session` 保存/切换多个连接；
 | 任务编排 | `_job` 并发作业；`_ssh`/SFTP、`_host`

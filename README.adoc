@@ -2669,6 +2669,7 @@ started with `bin/dbcli.bat` / `bin/dbcli.sh`.
 
 | SQL client | interactive console plus batch scripts; statements end with `;` or with `/` alone on a line; Ctrl-C cancels a running statement
 | Result checks | `--ref` compares this run with a reference file; `_assert` and `_compare` inside a script
+| Control flow | `_if`/`_elseif`/`_else`/`_endif`, `_loop`/`_endloop`, `_loop break` / `continue`; one progress line per iteration
 | Connection | `_connect` takes the short form, `jdbc:slackerdb://` and any other `jdbc:<scheme>:` URL; `_load jdbcdriver` loads a driver at runtime
 | Session persistence | `_session` keeps/switches connections
 | Task orchestration | `_job` concurrent jobs; `_ssh`/SFTP, `_host`
