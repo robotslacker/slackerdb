@@ -1557,6 +1557,13 @@ the request is rejected with `retCode = -1` and
 `retMsg = "Missing required parameters: <names>"` - the SQL is never executed with a
 literal `${var}` left inside it.
 
+When a cached entry expires, concurrent requests do not all hit the database: for the
+same content (same service and parameters) **exactly one** request refreshes the result
+while the others wait for that refresh and then return the refreshed result (`cached`
+stays `true`). So an expiring `snapshotLimit` never turns into a burst of backend
+queries. A waiter that has waited longer than 30 seconds falls back to querying directly
+so a request is never blocked indefinitely.
+
 ===== Result value types
 
 Both the HTTP data service and the SQL REPL return the same JSON representations,
