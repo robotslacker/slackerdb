@@ -1,6 +1,7 @@
 package org.slackerdb.dbserver.test;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.common.exceptions.ServerException;
@@ -17,7 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * 过短取值在配置阶段报错，以及配置文件读写。
  *
  * <p>断言消息用英文：surefire 在中文控制台上会把非 ASCII 打成乱码。</p>
+ *
+ * <p>归入 {@code live} 组：Quack 依赖额外的 {@code quack} 扩展，默认不参与常规回归。</p>
  */
+@Tag("live")
 class QuackTokenConfigurationTest {
 
     @Test

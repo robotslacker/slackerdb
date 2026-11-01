@@ -1,6 +1,7 @@
 package org.slackerdb.dbserver.server;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -8,7 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * 启动 Quack 服务的 SQL 拼装验收：未配置 token 时不传 {@code token} 参数（让 DuckDB
  * 随机生成），配置了则作为命名参数传入，且引号被正确转义。
+ *
+ * <p>归入 {@code live} 组：Quack 依赖额外的 {@code quack} 扩展，默认不参与常规回归。</p>
  */
+@Tag("live")
 class QuackServeSqlTest {
 
     @Test

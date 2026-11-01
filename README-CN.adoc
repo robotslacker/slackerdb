@@ -157,7 +157,18 @@ data=
 
 # 数据文件保存路径
 # ":memory:" 表示内存模式（重启后数据会丢失）
+# ":ducklake:" 表示 DuckLake 模式（必须配置下方的 ducklake_meta，ducklake_path 可选）
 data_dir=:memory:
+
+# DuckLake 元数据链接
+# 格式：user/password@host:port/database（也可以直接使用 DuckDB/SQLite 元数据文件路径）
+# data_dir=:ducklake: 时必填，其他模式下忽略
+ducklake_meta=
+
+# DuckLake 数据路径
+# 文件系统路径或 s3 路径（例如 s3://my-bucket/my-data/）
+# data_dir=:ducklake: 时可选（为空时使用 DuckLake 默认位置），其他模式下忽略
+ducklake_path=
 
 # 运行期间的临时文件目录
 # 磁盘模式：   未指定时默认为 data_dir

@@ -59,7 +59,11 @@ public class Main {
         System.out.println("  --threads                   Set maximum thread count for server computation layer.");
         System.out.println("  --data                      Specify database name. Default: none (the built-in memory database, named memory)");
         System.out.println("  --data_encrypt              Enable data encryption. Default: false");
-        System.out.println("  --data_dir                  Specify database file directory. Default: :memory:");
+        System.out.println("  --data_dir                  Specify database file directory, or ':ducklake:' for DuckLake mode. Default: :memory:");
+        System.out.println("  --ducklake_meta             DuckLake metadata connection, format: user/password@host:port/database."
+                + " Only used when data_dir=:ducklake: (required in that mode).");
+        System.out.println("  --ducklake_path             DuckLake data path (filesystem path or s3 path)."
+                + " Only used when data_dir=:ducklake: (optional).");
         System.out.println("  --temp_dir                  Specify temporary file directory. Default: same with data_dir(disk mode), OS-dependent(memory mode).");
         System.out.println("  --plugins_dir               Specify plugins file directory. Default: none.");
         System.out.println("  --extension_dir             Specify extension file directory. Default: $HOME/.duckdb/extensions.");
@@ -239,6 +243,14 @@ public class Main {
             if (appOptions.containsKey("data_dir"))
             {
                 serverConfiguration.setData_dir(appOptions.get("data_dir"));
+            }
+            if (appOptions.containsKey("ducklake_meta"))
+            {
+                serverConfiguration.setDucklakeMeta(appOptions.get("ducklake_meta"));
+            }
+            if (appOptions.containsKey("ducklake_path"))
+            {
+                serverConfiguration.setDucklakePath(appOptions.get("ducklake_path"));
             }
             if (appOptions.containsKey("temp_dir"))
             {

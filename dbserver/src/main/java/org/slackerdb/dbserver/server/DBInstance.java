@@ -616,6 +616,10 @@ public class DBInstance {
     // 挂载数据库， 如果数据库的密钥为空，则不对数据库进行加密
     public void attachDatabase(String databaseEncryptKey)
     {
+        // DuckLake 模式的必填项校验必须发生在任何 ATTACH 之前：data_dir=:ducklake:
+        // 但缺少 ducklake_meta 时，程序不能悄悄退回内存模式继续启动。
+        validateDucklakeConfiguration(serverConfiguration);
+
         // 如果数据库开启了加密，但是没有设置环境变量，则不要进行Attach
         // 如果指定了Data，则需要Attach到指定的数据库上
         Statement stmt = null;
@@ -676,7 +680,18 @@ public class DBInstance {
 
             String attachString;
             String dataFilePath;
-            if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
+            boolean ducklakeMode = serverConfiguration.isDucklakeEnabled();
+            if (ducklakeMode) {
+                // DuckLake 不使用本地 .db 文件：元数据库由 ducklake_meta 描述，
+                // 数据文件位置由 ducklake_path 描述（为空时由 DuckLake 使用默认位置）。
+                attachString = buildDucklakeAttachSql(
+                        serverConfiguration.getDucklakeMeta(),
+                        serverConfiguration.getDucklakePath(),
+                        instanceName,
+                        serverConfiguration.getAccess_mode().equals("READ_ONLY"));
+                dataFilePath = "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta());
+                databaseFirstOpened = true;
+            } else if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
                 attachString = "ATTACH ':memory:' AS \"" + instanceName + "\"";
                 dataFilePath = ":memory:";
                 databaseFirstOpened = true;
@@ -698,24 +713,27 @@ public class DBInstance {
                 dataFilePath = dataFile.getAbsolutePath();
                 attachString = "ATTACH '" + dataFile.getAbsolutePath() + "' AS \"" + instanceName + "\"";
             }
-            String attachOptions = "(";
-            if (serverConfiguration.getAccess_mode().equals("READ_ONLY")) {
-                attachOptions = attachOptions + "READ_ONLY";
-            }
-            if (serverConfiguration.getDataEncrypt())
-            {
-                if (attachOptions.equalsIgnoreCase("(")) {
-                    attachOptions = attachOptions + "ENCRYPTION_KEY '" + databaseEncryptKey + "'";
+            String attachOptions = "";
+            if (!ducklakeMode) {
+                attachOptions = "(";
+                if (serverConfiguration.getAccess_mode().equals("READ_ONLY")) {
+                    attachOptions = attachOptions + "READ_ONLY";
                 }
-                else
+                if (serverConfiguration.getDataEncrypt())
                 {
-                    attachOptions = attachOptions + ", ENCRYPTION_KEY '" + databaseEncryptKey + "'";
+                    if (attachOptions.equalsIgnoreCase("(")) {
+                        attachOptions = attachOptions + "ENCRYPTION_KEY '" + databaseEncryptKey + "'";
+                    }
+                    else
+                    {
+                        attachOptions = attachOptions + ", ENCRYPTION_KEY '" + databaseEncryptKey + "'";
+                    }
                 }
-            }
-            attachOptions = attachOptions + ")";
-            if (attachOptions.equalsIgnoreCase("()"))
-            {
-                attachOptions = "";
+                attachOptions = attachOptions + ")";
+                if (attachOptions.equalsIgnoreCase("()"))
+                {
+                    attachOptions = "";
+                }
             }
 
             stmt = backendSysConnection.createStatement();
@@ -756,7 +774,13 @@ public class DBInstance {
             // 就被调用了，所以 duck_catalog 恒在内存主 catalog。不要再根据"实例库已挂载"
             // 去改 catalogName / 改写前缀，否则磁盘模式下所有连接都会在 SET search_path 阶段失败
             // （详见 catalogName 字段说明）。
-            if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
+            if (ducklakeMode) {
+                logger.info("[SERVER][STARTUP    ] Instance mounted at DuckLake '{}' with data path '{}'.",
+                        "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta()),
+                        serverConfiguration.getDucklakePath().isEmpty()
+                                ? "(default)" : serverConfiguration.getDucklakePath());
+            }
+            else if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
                 if (this.serverConfiguration.getDataEncrypt())
                 {
                     logger.info("[SERVER][STARTUP    ] Instance mounted with encrypted feature at ':memory:{}' successful.", instanceName);
@@ -838,8 +862,8 @@ public class DBInstance {
                 }
                 logger.debug("[SERVER][STARTUP    ] Startup {} script(s) execute completed.", startupScriptFiles.size());
 
-                // 检查模板文件是否存在
-                if (databaseFirstOpened && !serverConfiguration.getTemplate().trim().isEmpty()) {
+                // 检查模板文件是否存在（模板用于复制本地 DuckDB 库，不适用于 DuckLake）
+                if (databaseFirstOpened && !ducklakeMode && !serverConfiguration.getTemplate().trim().isEmpty()) {
                     String templateFileName = serverConfiguration.getTemplate().trim();
                     File templateFile = new File(templateFileName);
                     if (!templateFile.exists() || !templateFile.canRead()) {
@@ -903,6 +927,89 @@ public class DBInstance {
             sql.append(", token := '").append(quackToken.replace("'", "''")).append("'");
         }
         sql.append(", allow_other_hostname => true);");
+        return sql.toString();
+    }
+
+    /**
+     * 校验 DuckLake 模式的配置。
+     *
+     * <p>{@code data_dir=:ducklake:} 时，元数据链接必填、实例库名必填
+     * （{@code ATTACH ... AS <data>} 需要它）；数据路径可以为空。数据加密语义与
+     * DuckLake 的存储加密不同，这里直接拒绝而不是静默忽略。</p>
+     *
+     * @param configuration 服务器配置
+     * @throws ServerException 配置不满足 DuckLake 模式要求
+     */
+    static void validateDucklakeConfiguration(ServerConfiguration configuration) {
+        if (!configuration.isDucklakeEnabled()) {
+            return;
+        }
+        if (configuration.getDucklakeMeta() == null || configuration.getDucklakeMeta().isEmpty()) {
+            throw new ServerException(
+                    "ducklake_meta must be specified when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
+        }
+        if (configuration.getData() == null || configuration.getData().isBlank()) {
+            throw new ServerException(
+                    "data must be specified when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
+        }
+        if (configuration.getDataEncrypt()) {
+            throw new ServerException(
+                    "data_encrypt is not supported when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
+        }
+    }
+
+    /** SQL 单引号字面量转义：把 {@code '} 写成 {@code ''}。 */
+    private static String escapeSqlLiteral(String value) {
+        return value == null ? "" : value.replace("'", "''");
+    }
+
+    /**
+     * 日志里隐藏 DuckLake 元数据链接中的密码（{@code user/password@host...}）。
+     */
+    static String redactDucklakeMeta(String ducklakeMeta) {
+        if (ducklakeMeta == null || ducklakeMeta.isEmpty()) {
+            return "";
+        }
+        int at = ducklakeMeta.indexOf('@');
+        if (at <= 0) {
+            return ducklakeMeta;
+        }
+        int slash = ducklakeMeta.lastIndexOf('/', at);
+        if (slash < 0) {
+            return ducklakeMeta;
+        }
+        return ducklakeMeta.substring(0, slash) + "/***" + ducklakeMeta.substring(at);
+    }
+
+    /**
+     * 拼装挂载 DuckLake 的 SQL。
+     *
+     * <p>形如 {@code ATTACH 'ducklake:<meta>' AS "<data>" (DATA_PATH '<path>')}；
+     * {@code ducklake_path} 为空时省略 {@code DATA_PATH}，只读模式追加 {@code READ_ONLY}。</p>
+     *
+     * @param ducklakeMeta 元数据链接
+     * @param ducklakePath 数据路径，可为空
+     * @param instanceName 挂载后的 catalog 名（即配置中的 {@code data}）
+     * @param readOnly     是否以只读方式挂载
+     * @return 可直接执行的 {@code ATTACH} 语句
+     */
+    static String buildDucklakeAttachSql(String ducklakeMeta, String ducklakePath,
+                                         String instanceName, boolean readOnly) {
+        StringBuilder sql = new StringBuilder("ATTACH 'ducklake:");
+        sql.append(escapeSqlLiteral(ducklakeMeta));
+        sql.append("' AS \"")
+                .append(instanceName == null ? "" : instanceName.replace("\"", "\"\""))
+                .append("\"");
+        List<String> options = new ArrayList<>();
+        if (ducklakePath != null && !ducklakePath.isEmpty()) {
+            options.add("DATA_PATH '" + escapeSqlLiteral(ducklakePath) + "'");
+        }
+        if (readOnly) {
+            options.add("READ_ONLY");
+        }
+        if (!options.isEmpty()) {
+            sql.append(" (").append(String.join(", ", options)).append(")");
+        }
         return sql.toString();
     }
 
@@ -971,8 +1078,12 @@ public class DBInstance {
         this.instanceState = "STARTING";
         this.bootTime = LocalDateTime.now();
 
-        // 检查文件目录的可用性
-        if (!serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
+        // DuckLake 模式先校验必填参数，避免把 ":ducklake:" 当成普通目录去检查
+        validateDucklakeConfiguration(serverConfiguration);
+
+        // 检查文件目录的可用性（DuckLake 模式下 data_dir 是标志值，不是真实目录）
+        if (!serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")
+                && !serverConfiguration.isDucklakeEnabled()) {
             if (!new File(serverConfiguration.getData_Dir()).isDirectory()) {
                 throw new ServerException("Data directory [" + serverConfiguration.getData_Dir() + "] does not exist!");
             }
@@ -1534,8 +1645,9 @@ public class DBInstance {
 
     // 检查磁盘空间，更新状态字段
     private void checkDiskSpace() {
-        // 如果是内存数据库，无需检查
-        if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
+        // 如果是内存数据库或 DuckLake 模式，无需检查本地数据目录
+        if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")
+                || serverConfiguration.isDucklakeEnabled()) {
             diskSpaceValid = true;
             lastDiskCheckTime = System.currentTimeMillis();
             return;

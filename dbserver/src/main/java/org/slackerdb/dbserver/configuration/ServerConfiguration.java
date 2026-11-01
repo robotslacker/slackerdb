@@ -25,10 +25,23 @@ public class ServerConfiguration {
      */
     public static final String MEMORY_DATABASE = "memory";
 
+    /**
+     * DuckLake 模式的 {@code data_dir} 取值。
+     *
+     * <p>该模式下实例库不再使用本地 {@code .db} 文件，而是通过
+     * {@code ATTACH 'ducklake:<ducklake_meta>' ...} 挂载数据湖；此时
+     * {@link #getDucklakeMeta()} 必填，{@link #getDucklakePath()} 可选。</p>
+     */
+    public static final String DUCKLAKE_DATA_DIR = ":ducklake:";
+
     // 默认的数据库名称
     private final String default_data = "";
     // 默认启动在内存下
     private final String default_data_dir = ":memory:";
+    // 数据湖元数据链接（仅 data_dir=:ducklake: 时使用）
+    private final String default_ducklake_meta = "";
+    // 数据湖数据路径（仅 data_dir=:ducklake: 时使用，可为空）
+    private final String default_ducklake_path = "";
     // 内存模式和文件模式的默认值不同
     // 内存模式: 系统的临时目录
     // 文件模式: 等同data_dir
@@ -145,6 +158,8 @@ public class ServerConfiguration {
     private String   data;
 
     private String   data_dir;
+    private String   ducklake_meta;
+    private String   ducklake_path;
     private String   temp_dir;
 
     private String   extension_dir;
@@ -199,6 +214,8 @@ public class ServerConfiguration {
         data = default_data;
 
         data_dir = default_data_dir;
+        ducklake_meta = default_ducklake_meta;
+        ducklake_path = default_ducklake_path;
         temp_dir = default_temp_dir;
         extension_dir = default_extension_dir;
 
@@ -303,6 +320,20 @@ public class ServerConfiguration {
                         data_dir = this.default_data_dir;
                     } else {
                         setData_dir(entry.getValue().toString().trim());
+                    }
+                }
+                case "DUCKLAKE_META" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        ducklake_meta = this.default_ducklake_meta;
+                    } else {
+                        setDucklakeMeta(entry.getValue().toString());
+                    }
+                }
+                case "DUCKLAKE_PATH" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        ducklake_path = this.default_ducklake_path;
+                    } else {
+                        setDucklakePath(entry.getValue().toString());
                     }
                 }
                 case "TEMP_DIR" -> {
@@ -722,6 +753,24 @@ public class ServerConfiguration {
         return data_dir;
     }
 
+    /**
+     * 是否启用了 DuckLake 模式（{@code data_dir=:ducklake:}）。
+     */
+    public boolean isDucklakeEnabled()
+    {
+        return data_dir != null && DUCKLAKE_DATA_DIR.equalsIgnoreCase(data_dir.trim());
+    }
+
+    public String getDucklakeMeta()
+    {
+        return ducklake_meta;
+    }
+
+    public String getDucklakePath()
+    {
+        return ducklake_path;
+    }
+
     public String getMemory_limit()
     {
         return memory_limit;
@@ -806,7 +855,7 @@ public class ServerConfiguration {
     {
         if (temp_dir.isEmpty())
         {
-            if (data_dir.isEmpty() || data_dir.equalsIgnoreCase(":MEMORY:"))
+            if (data_dir.isEmpty() || data_dir.equalsIgnoreCase(":MEMORY:") || isDucklakeEnabled())
             {
                 return System.getProperty("java.io.tmpdir");
             }
@@ -1047,6 +1096,22 @@ public class ServerConfiguration {
     public void setData_dir(String pData_dir)
     {
         data_dir = pData_dir;
+    }
+
+    /**
+     * 设置 DuckLake 元数据链接。空值表示未配置；只在 {@code data_dir=:ducklake:} 时使用。
+     */
+    public void setDucklakeMeta(String pDucklakeMeta)
+    {
+        ducklake_meta = pDucklakeMeta == null ? this.default_ducklake_meta : pDucklakeMeta.trim();
+    }
+
+    /**
+     * 设置 DuckLake 数据路径（文件系统或 S3）。允许为空，只在 {@code data_dir=:ducklake:} 时使用。
+     */
+    public void setDucklakePath(String pDucklakePath)
+    {
+        ducklake_path = pDucklakePath == null ? this.default_ducklake_path : pDucklakePath.trim();
     }
 
     public void setMax_workers(String pMax_workers) throws ServerException
