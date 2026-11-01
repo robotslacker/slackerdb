@@ -66,14 +66,14 @@ public class ServerConfiguration {
     private final String default_advertise_address = "";
     // 组播使用的本机网卡（网卡名或本机 IP），留空 = 自动选一块。
     private final String default_advertise_nic = "";
-    // 默认不限制内存使用情况
-    private final String default_memory_limit;
-    // 默认线程数（在构造函数中基于内存计算）
+    // 默认内存上限取系统总内存的 80%（与移除"自动工作负载阈值"之前的默认档位一致）。
+    // 直接交给 DuckDB 按百分比解析后，memory_limit 只剩"绝对大小"和"百分比"两种写法。
+    private static final int DEFAULT_MEMORY_LIMIT_PERCENT = 80;
+    private final String default_memory_limit = DEFAULT_MEMORY_LIMIT_PERCENT + "%";
+    // 默认线程数（在构造函数中基于默认内存限制计算）
     private final int default_threads;
     // 默认数据库可读可写
     private final String default_access_mode = "READ_WRITE";
-    // 默认自动工作负载阈值（用于计算内存限制）
-    private final double default_auto_workload_threshold = 0.8;
 
     // 默认使用全部的CPU作为Netty的后台线程数
     private final int default_max_workers = Runtime.getRuntime().availableProcessors();
@@ -149,7 +149,6 @@ public class ServerConfiguration {
      */
     private String   advertise_host;
     private String   memory_limit;
-    private double   auto_workload_threshold;
     private int      threads;
     private String   access_mode;
     private int      max_workers;
@@ -219,7 +218,6 @@ public class ServerConfiguration {
         mcp_llm_key = default_mcp_llm_key;
         data_encrypt = default_data_encrypt;
         plugins_dir = default_plugins_dir;
-        auto_workload_threshold = default_auto_workload_threshold;
         socket = default_socket;
         quack_addr = default_quack_addr;
 
@@ -230,13 +228,13 @@ public class ServerConfiguration {
             throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
         }
 
-        // 系统默认内存为系统可用内存的auto_workload_threshold比例
+        // 默认内存上限是系统总内存的 80%（与改造前一致），直接交给 DuckDB 按百分比解析；
+        // 线程数按这个默认档位（GB）/ 10 估算。
+        memory_limit = default_memory_limit;
         OperatingSystemMXBean operatingSystemMXBean = (OperatingSystemMXBean)ManagementFactory.getOperatingSystemMXBean();
         long totalMemoryBytes = operatingSystemMXBean.getTotalMemorySize();
-        int memoryLimitGB = (int) ((totalMemoryBytes * auto_workload_threshold) / 1024 / 1024 / 1024);
-        default_memory_limit = memoryLimitGB + "G";
-        memory_limit = default_memory_limit;
-        
+        int memoryLimitGB = (int) ((totalMemoryBytes * (DEFAULT_MEMORY_LIMIT_PERCENT / 100.0)) / 1024 / 1024 / 1024);
+
         // 默认线程数为内存限制（GB）除以10的整数，至少为1
         default_threads = Math.max(1, memoryLimitGB / 10);
         threads = default_threads;
@@ -400,13 +398,6 @@ public class ServerConfiguration {
                         memory_limit = this.default_memory_limit;
                     } else {
                         setMemory_limit(entry.getValue().toString().trim());
-                    }
-                }
-                case "AUTO_WORKLOAD_THRESHOLD" -> {
-                    if (entry.getValue().toString().isEmpty()) {
-                        auto_workload_threshold = this.default_auto_workload_threshold;
-                    } else {
-                        setAuto_workload_threshold(entry.getValue().toString().trim());
                     }
                 }
                 case "INIT_SCRIPT" -> {
@@ -1107,6 +1098,16 @@ public class ServerConfiguration {
         }
     }
 
+    /**
+     * 设置内存使用上限，取值原样交给 DuckDB 执行 {@code SET memory_limit}。
+     *
+     * <p>支持 DuckDB 的两种写法：</p>
+     * <ul>
+     *   <li>绝对大小，带 K/M/G 后缀，例如 {@code 4G}；</li>
+     *   <li>系统总内存的百分比，例如 {@code 60%}（由 DuckDB 在启动时按系统总内存实时解析）。</li>
+     * </ul>
+     * <p>{@code -1} 表示不限制（仅内存模式）。</p>
+     */
     public void setMemory_limit(String pMemory_limit)
     {
         memory_limit = pMemory_limit;
@@ -1287,37 +1288,6 @@ public class ServerConfiguration {
     public String getMcpLlmServer()
     {
         return this.mcp_llm_server;
-    }
-
-    public double getAuto_workload_threshold()
-    {
-        return auto_workload_threshold;
-    }
-
-    public void setAuto_workload_threshold(double threshold) throws ServerException
-    {
-        if (threshold <= 0.0 || threshold > 1.0)
-        {
-            throw new ServerException(
-                Utils.getMessage("SLACKERDB-00005", "auto_workload_threshold", String.valueOf(threshold))
-            );
-        }
-        auto_workload_threshold = threshold;
-    }
-
-    public void setAuto_workload_threshold(String thresholdStr) throws ServerException
-    {
-        double threshold;
-        try {
-            threshold = Double.parseDouble(thresholdStr);
-        }
-        catch (NumberFormatException ignored)
-        {
-            throw new ServerException(
-                Utils.getMessage("SLACKERDB-00005", "auto_workload_threshold", thresholdStr)
-            );
-        }
-        setAuto_workload_threshold(threshold);
     }
 
     public void setMcpLlmKey(String val) {

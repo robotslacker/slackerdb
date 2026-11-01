@@ -241,16 +241,11 @@ max_workers=
 business_threads=
 
 # 数据库引擎线程数
-# 默认：memory_limit (GB) / 10（最小为 1）
+# 默认：系统总内存的 80%（GB）/ 10（最小为 1）
 # 建议：根据工作负载进行调整
 threads=
 
-# 用于计算内存限制的自动工作负载阈值
-# 取值范围：>0 且 <=1，默认：0.8
-# 当未设置 memory_limit 时用于计算默认的 memory_limit
-auto_workload_threshold=
-
-# 内存使用限制（支持 K/M/G 后缀）
+# 内存使用限制：可写绝对大小（K/M/G 后缀），也可写系统总内存的百分比（如 60%）
 # 默认：系统总内存的 80%
 # -1 = 无限制（仅内存模式）
 memory_limit=
