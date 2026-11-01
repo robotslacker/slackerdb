@@ -148,6 +148,8 @@ public class AdminClientRequest  extends PostgresRequest {
                 feedBackMsg.append(String.format("%-20s", "  Plugins_Dir:")).append(this.dbInstance.serverConfiguration.getPlugins_dir()).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Threads:")).append(this.dbInstance.serverConfiguration.getThreads()).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Memory_Limit:")).append(this.dbInstance.serverConfiguration.getMemory_limit()).append("\n");
+                feedBackMsg.append(String.format("%-20s", "  Max_Execution_Time:"))
+                        .append(this.dbInstance.serverConfiguration.getMax_execution_time()).append(" ms\n");
                 feedBackMsg.append(String.format("%-20s", "  Max_Workers:")).append(this.dbInstance.serverConfiguration.getMax_Workers()).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Access_mode:")).append(this.dbInstance.serverConfiguration.getAccess_mode()).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Log:")).append(this.dbInstance.serverConfiguration.getLog()).append("\n");

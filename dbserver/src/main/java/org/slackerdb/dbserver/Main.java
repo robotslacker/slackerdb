@@ -54,6 +54,7 @@ public class Main {
         System.out.println("  --port                      Set data service listener port. Default: random");
         System.out.println("  --portX                     Set management service listener port. Default: none");
         System.out.println("  --memory_limit              Set maximum memory allocation. Format: <value>(K|M|G) or a percentage such as 60%. Default: 80%.");
+        System.out.println("  --max_execution_time        Maximum execution time per query in milliseconds (0 = no limit). Default: 0.");
         System.out.println("  --max_workers               Set maximum concurrent worker processes.");
         System.out.println("  --threads                   Set maximum thread count for server computation layer.");
         System.out.println("  --data                      Specify database name. Default: none (the built-in memory database, named memory)");
@@ -276,6 +277,10 @@ public class Main {
             if (appOptions.containsKey("memory_limit"))
             {
                 serverConfiguration.setMemory_limit(appOptions.get("memory_limit"));
+            }
+            if (appOptions.containsKey("max_execution_time"))
+            {
+                serverConfiguration.setMax_execution_time(appOptions.get("max_execution_time"));
             }
             if (appOptions.containsKey("max_workers"))
             {

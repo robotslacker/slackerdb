@@ -250,6 +250,11 @@ threads=
 # -1 = 无限制（仅内存模式）
 memory_limit=
 
+# 单条查询的最长执行时间（毫秒），0 = 不限制
+# 作为 DuckDB 的 GLOBAL 设置下发；服务定义 / 请求头 maxExecutionTime 可以按查询覆盖。
+# 服务器 backend 连接、初始化/启动脚本、SQL 历史等内部执行始终豁免
+max_execution_time=
+
 # 数据库模板文件
 template=
 
@@ -1313,10 +1318,14 @@ END LOOP outer_loop;
 
 |snapshotLimit |查询结果缓存时长（可选），例如 `3 hours` / `30 minutes` / `45 seconds`；默认空（0），即不缓存
 
+|maxExecutionTime |单条查询的最长执行时间（可选，单位毫秒）。不填 = 继承服务器 `max_execution_time`；
+0 = 该服务显式不限制；负数/非整数会被拒绝
+
 |parameters |参数默认值列表（可选）：JSON **字符串**形式的数组，元素形如 `{"name":"var1","defaultValue":"..."}`；当查询 API 未提供该参数时使用这里的默认值。
 |===
 
 snapshotLimit 格式：3 hours / 30 minutes / 45 seconds
+maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
 
 请求示例：
 
@@ -1448,12 +1457,18 @@ API 查询
 
 |snapshotLimit |可选。用于覆盖服务定义。0 表示
 不缓存结果
+
+|maxExecutionTime |可选。用于覆盖服务定义与服务器 GLOBAL 设置，单位毫秒；
+0 表示本次查询不限制
 |===
 
 这里的令牌信息来自调用 /login 时获得的内容。 +
 令牌是可选的，如果你的 SQL 语句中使用了上下文，
 则必须设置它。 +
-snapshotLimit 格式：3 hours / 30 minutes / 45 seconds
+snapshotLimit 格式：3 hours / 30 minutes / 45 seconds +
+maxExecutionTime 取值优先级：请求头 > 服务定义 > 服务器 `max_execution_time`。
+超时后沿用普通查询失败的响应形态（`retCode = -1`，`retMsg` 为
+`INTERRUPT Error: Query exceeded maximum execution time`）。
 
 GET 请求示例：
 
@@ -1573,7 +1588,8 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 `run_sql`，即可让临时表、事务与会话设置在多次调用之间存活。会话空闲后过期，也可由
 `close_session` 关闭。
 |`close_session` |关闭会话并立即释放其连接。
-|`run_sql` |执行 SQL（默认返回全部行），可通过 `max_rows` 限制返回行数；结果里还带
+|`run_sql` |执行 SQL（默认返回全部行），可通过 `max_rows` 限制返回行数；可选 `maxExecutionTime`
+（毫秒，0 = 不限制）按本次调用覆盖服务器超时。结果里还带
 `read_only`、`statement_type`（`query`/`update`）与 `elapsed_ms`。
 |`list_tables` |以 `tables` 数组返回表与视图，每项为 `{schema, name, type}`，可按 schema 过滤。
 |`describe_table` |某个表或视图的列定义（名称、类型、是否可空、默认值），以 `columns` 结果网格返回，
@@ -1594,7 +1610,8 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
   已不再生效。
 * **返回行数。** `run_sql` 默认返回全部行；可用 `max_rows` 限制返回行数，`0` 或负数表示不限制。
   `truncated` 仅在显式设置正数上限并确实被截断时为 `true`。
-* **无语句超时。** MCP 不再施加应用层语句超时。
+* **语句超时。** 默认跟随服务器 `max_execution_time`（GLOBAL）；`run_sql` 可选
+  `maxExecutionTime`（毫秒，`0` = 不限制）按本次调用覆盖，执行结束后恢复会话原值。
 * **与其它入口同一条执行路径。** 工具调用从 dbserver 的普通连接池取连接，
   因此连接数上限与会话处理对 agent 的作用与对其它客户端完全一致。
 
@@ -2250,7 +2267,8 @@ SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查�
 `Field 'type' must be a string`、`Field 'data' must be an object`、`Unknown type: <type>`、
 `Field 'sessionId' must be a string`、`Field 'sql' must be a string`、
 `Field 'fetchSize' must be a number`、`Field 'maxRows' must be a number`、
-`Field 'maxRows' must be a positive number`、`Invalid session`、
+`Field 'maxRows' must be a positive number`、
+`Field 'maxExecutionTime' must be a non-negative integer (milliseconds)`、`Invalid session`、
 `Invalid taskId`、`Another SQL is already running`。
 
 `maxRows` 是 API 单次返回的行数（分页大小），不是数据库查询上限，必须为正数。
@@ -2305,7 +2323,8 @@ SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查�
   "data": {
     "sessionId": "session-123",
     "sql": "SELECT * FROM large_table",
-    "fetchSize": 100   // 可选，默认 100；仅用于设置底层 Statement 的 fetchSize
+    "fetchSize": 100,           // 可选，默认 100；仅用于设置底层 Statement 的 fetchSize
+    "maxExecutionTime": 30000   // 可选，本次执行的最长毫秒数；0 = 不限制；缺省 = 跟随会话/GLOBAL
   }
 }
 ....
@@ -2318,10 +2337,16 @@ SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查�
   "type": "exec",
   "data": {
     "taskId": "550e8400-e29b-41d4-a716-446655440000",
-    "status": "running"
+    "status": "running",
+    "maxExecutionTime": 30000   // 本次实际生效的值；未带字段时回显会话当前值
   }
 }
 ....
+
+`maxExecutionTime` 只对本次任务生效：执行前把会话值改成该值，任务结束（成功、失败、超时或取消）
+后恢复执行前的会话值，因此不会影响同一会话的后续 `exec`。优先级：`exec.data.maxExecutionTime` >
+客户端 `SET SESSION max_execution_time` > 服务器 `max_execution_time`（GLOBAL）。
+该字段必须是**非负整数毫秒**；负数、小数或非数字会被拒绝（见上面的校验错误列表）。
 
 如果 SQL 执行失败，任务状态会变成 `error`，由 `fetch` 以 `data.status = "error"` 并附带
 `data.error` 返回错误信息（提交 `exec` 的响应本身只表示任务已受理）。

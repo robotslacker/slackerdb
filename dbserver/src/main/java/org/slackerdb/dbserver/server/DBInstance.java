@@ -317,6 +317,8 @@ public class DBInstance {
                 try {
                     sqlHistoryConn = ((DuckDBConnection) backendSysConnection).duplicate();
                     sqlHistoryConn.createStatement().execute("use memory");
+                    // 内部执行豁免：历史写入不能被全局查询超时打断
+                    sqlHistoryConn.createStatement().execute("SET SESSION max_execution_time=0");
                     sqlHistoryConn.setAutoCommit(false);
                     historyInsertStmt = sqlHistoryConn.prepareStatement(historyInsertSQL);
                     historyUpdateStmt = sqlHistoryConn.prepareStatement(historyUpdateSQL);
@@ -1023,6 +1025,14 @@ public class DBInstance {
                 logger.debug("[SERVER][STARTUP    ] SET threads to {}", serverConfiguration.getThreads());
                 stmt.execute("SET threads to " + serverConfiguration.getThreads());
             }
+            // 单条查询的最长执行时间：作为数据库级 GLOBAL 设置下发，服务定义/请求头可按查询覆盖。
+            logger.debug("[SERVER][STARTUP    ] SET GLOBAL max_execution_time to {}",
+                    serverConfiguration.getMax_execution_time());
+            stmt.execute("SET GLOBAL max_execution_time=" + serverConfiguration.getMax_execution_time());
+            // 内部执行豁免：backend 连接（初始化/启动脚本、模板导入、备份、历史、维护）永远不限时。
+            // 注意 duplicate() 会继承这里的会话值，因此内部派生的连接同样豁免；
+            // 面向客户端的 duplicate 连接（SQL REPL）会显式 RESET 回 global。
+            stmt.execute("SET SESSION max_execution_time=0");
             // 默认用后台线程来异步清除未完成的内存分配
             stmt.execute("set allocator_background_threads to true");
             // 禁用插件的自动安装机制，减少不必要的外网访问

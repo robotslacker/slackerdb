@@ -72,6 +72,8 @@ public class ServerConfiguration {
     private final String default_memory_limit = DEFAULT_MEMORY_LIMIT_PERCENT + "%";
     // 默认线程数（在构造函数中基于默认内存限制计算）
     private final int default_threads;
+    // 单条查询的最长执行时间（毫秒），0 表示不限制
+    private final long default_max_execution_time = 0L;
     // 默认数据库可读可写
     private final String default_access_mode = "READ_WRITE";
 
@@ -149,6 +151,7 @@ public class ServerConfiguration {
      */
     private String   advertise_host;
     private String   memory_limit;
+    private long     max_execution_time;
     private int      threads;
     private String   access_mode;
     private int      max_workers;
@@ -231,6 +234,7 @@ public class ServerConfiguration {
         // 默认内存上限是系统总内存的 80%（与改造前一致），直接交给 DuckDB 按百分比解析；
         // 线程数按这个默认档位（GB）/ 10 估算。
         memory_limit = default_memory_limit;
+        max_execution_time = default_max_execution_time;
         OperatingSystemMXBean operatingSystemMXBean = (OperatingSystemMXBean)ManagementFactory.getOperatingSystemMXBean();
         long totalMemoryBytes = operatingSystemMXBean.getTotalMemorySize();
         int memoryLimitGB = (int) ((totalMemoryBytes * (DEFAULT_MEMORY_LIMIT_PERCENT / 100.0)) / 1024 / 1024 / 1024);
@@ -398,6 +402,13 @@ public class ServerConfiguration {
                         memory_limit = this.default_memory_limit;
                     } else {
                         setMemory_limit(entry.getValue().toString().trim());
+                    }
+                }
+                case "MAX_EXECUTION_TIME" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        max_execution_time = this.default_max_execution_time;
+                    } else {
+                        setMax_execution_time(entry.getValue().toString().trim());
                     }
                 }
                 case "INIT_SCRIPT" -> {
@@ -694,6 +705,18 @@ public class ServerConfiguration {
     public String getMemory_limit()
     {
         return memory_limit;
+    }
+
+    /**
+     * 单条查询的最长执行时间，单位毫秒，{@code 0} 表示不限制。
+     *
+     * <p>该值以 DuckDB 的 {@code GLOBAL max_execution_time} 下发，作用于所有未显式覆盖的
+     * 连接；服务定义与 API 请求头可以按查询覆盖。服务器自身的 backend 连接、初始化/启动脚本、
+     * SQL 历史等内部执行始终豁免（会话值固定为 0）。</p>
+     */
+    public long getMax_execution_time()
+    {
+        return max_execution_time;
     }
 
     public int getThreads()
@@ -1111,6 +1134,35 @@ public class ServerConfiguration {
     public void setMemory_limit(String pMemory_limit)
     {
         memory_limit = pMemory_limit;
+    }
+
+    /**
+     * 设置单条查询的最长执行时间（毫秒），{@code 0} 表示不限制；负数/非数字被拒绝。
+     */
+    public void setMax_execution_time(String pMax_execution_time) throws ServerException
+    {
+        long parsed;
+        try {
+            parsed = Long.parseLong(pMax_execution_time.trim());
+        }
+        catch (NumberFormatException ignored)
+        {
+            throw new ServerException(
+                    Utils.getMessage("SLACKERDB-00005", "max_execution_time", pMax_execution_time)
+            );
+        }
+        setMax_execution_time(parsed);
+    }
+
+    public void setMax_execution_time(long pMax_execution_time) throws ServerException
+    {
+        if (pMax_execution_time < 0)
+        {
+            throw new ServerException(
+                    Utils.getMessage("SLACKERDB-00005", "max_execution_time", pMax_execution_time)
+            );
+        }
+        max_execution_time = pMax_execution_time;
     }
 
     public void setInit_script(String pInit_script)
