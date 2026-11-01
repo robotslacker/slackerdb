@@ -168,6 +168,15 @@ public class DBInstance {
     // 实例的状态
     public String instanceState = "IDLE";
 
+    /**
+     * Quack 服务实际生效的认证令牌。
+     *
+     * <p>未配置 {@code quack_token} 时由 DuckDB 随机生成，启动时从
+     * {@code quack_serve} 的返回结果中取得；Quack 未启用时为 {@code null}。
+     * 这里保存的是"实际生效"的值，status 命令直接回显它。</p>
+     */
+    public String quackAuthToken = null;
+
     // 标记数据库是否正在等待输入密钥
     public boolean instanceSuspendForSecretKey = false;
 
@@ -876,6 +885,28 @@ public class DBInstance {
     }
 
     /**
+     * 拼装启动 Quack 服务的 SQL。
+     *
+     * <p>只有显式配置了 token 才拼接 {@code token := '...'}；未配置时省略该参数，
+     * 由 DuckDB 随机生成（见 {@code quack_serve} 的文档）。SQL 字符串中的单引号
+     * 统一成对转义，避免 token/地址里的引号破坏语句结构。</p>
+     *
+     * @param quackAddr Quack 监听地址，格式为 {@code IP:PORT}
+     * @param quackToken 认证令牌；空串或 {@code null} 表示随机生成
+     * @return 可直接执行的 {@code CALL quack_serve(...)} 语句
+     */
+    static String buildQuackServeSql(String quackAddr, String quackToken) {
+        StringBuilder sql = new StringBuilder("CALL quack_serve('quack:");
+        sql.append(quackAddr == null ? "" : quackAddr.replace("'", "''"));
+        sql.append("'");
+        if (quackToken != null && !quackToken.isEmpty()) {
+            sql.append(", token := '").append(quackToken.replace("'", "''")).append("'");
+        }
+        sql.append(", allow_other_hostname => true);");
+        return sql.toString();
+    }
+
+    /**
      * 构造函数，根据服务器配置创建数据库实例。
      *
      * @param pServerConfiguration 服务器配置对象，包含数据库连接参数、监听端口等配置信息
@@ -1043,12 +1074,17 @@ public class DBInstance {
             if (serverConfiguration.getQuackAddr() != null)
             {
                 logger.info("[SERVER] Enable quack remote server on {}.", serverConfiguration.getQuackAddr());
-                ResultSet rs =
-                        stmt.executeQuery("CALL quack_serve('quack:" + serverConfiguration.getQuackAddr() + "', allow_other_hostname => true);");
+                String quackToken = serverConfiguration.getQuackToken();
+                ResultSet rs = stmt.executeQuery(
+                        buildQuackServeSql(serverConfiguration.getQuackAddr(), quackToken));
                 if (rs.next())
                 {
-                    String authToken = rs.getString("auth_token");
-                    logger.info("[SERVER] Quack auth token [{}].", authToken);
+                    quackAuthToken = rs.getString("auth_token");
+                    if (quackToken == null || quackToken.isEmpty()) {
+                        logger.info("[SERVER] Quack auth token [{}] (randomly generated).", quackAuthToken);
+                    } else {
+                        logger.info("[SERVER] Quack auth token [{}] (configured).", quackAuthToken);
+                    }
                 }
                 rs.close();
             }
@@ -1372,6 +1408,7 @@ public class DBInstance {
                 if (serverConfiguration.getQuackAddr() != null)
                 {
                     stmt.execute("CALL quack_stop('quack:" + serverConfiguration.getQuackAddr() + "')");
+                    quackAuthToken = null;
                 }
                 // 数据库强制进行检查点操作
                 stmt.execute("FORCE CHECKPOINT");

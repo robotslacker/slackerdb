@@ -337,6 +337,11 @@ socket=
 # 格式：IP:PORT（例如 0.0.0.0:9494）
 # 默认：无（Quack 禁用）
 quack_addr=
+
+# Quack 认证令牌
+# - 至少 4 个字符
+# - 默认：空（由 DuckDB 随机生成；生成结果会记录在日志中，并可通过 status 命令查看）
+quack_token=
 ....
 
 ==== 代理配置文件模板

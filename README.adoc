@@ -351,6 +351,17 @@ mcp_llm_key=
 # Default: empty (UDS disabled, use TCP)
 # Note: Only supported on Linux/macOS. Ignored on Windows.
 socket=
+
+# Quack remote server address
+# Format: IP:PORT (e.g., 0.0.0.0:9494)
+# Default: none (Quack disabled)
+quack_addr=
+
+# Quack authentication token
+# - Minimum 4 characters
+# - Default: empty (a random token is generated; it is logged and shown by the
+#   status command)
+quack_token=
 ....
 
 ==== Proxy configuration file template

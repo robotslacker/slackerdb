@@ -160,6 +160,18 @@ public class AdminClientRequest  extends PostgresRequest {
                         .append(Utils.formatBytes(this.dbInstance.serverConfiguration.getQuery_result_cache_size())).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Data_Service_Schema:")).append(this.dbInstance.serverConfiguration.getData_service_schema()).append("\n");
                 feedBackMsg.append(String.format("%-20s", "  MCP_Config:")).append(this.dbInstance.serverConfiguration.getMcpConfig()).append("\n");
+                // Quack 未启用时两项都显示 disabled；启用后 token 回显实际生效值
+                // （未显式配置时是 DuckDB 随机生成的那个，与启动日志一致）
+                String quackAddr = this.dbInstance.serverConfiguration.getQuackAddr();
+                boolean quackEnabled = quackAddr != null && !quackAddr.isEmpty();
+                feedBackMsg.append(String.format("%-20s", "  Quack_Addr:"))
+                        .append(quackEnabled ? quackAddr : "(disabled)").append("\n");
+                String quackToken = this.dbInstance.quackAuthToken;
+                feedBackMsg.append(String.format("%-20s", "  Quack_Token:"))
+                        .append(quackEnabled
+                                ? (quackToken == null || quackToken.isEmpty() ? "(unknown)" : quackToken)
+                                : "(disabled)")
+                        .append("\n");
                 feedBackMsg.append(String.format("%-20s", "  Plugin_Properties:"))
                         .append(this.dbInstance.serverConfiguration.getPluginProperties()).append("\n");
 

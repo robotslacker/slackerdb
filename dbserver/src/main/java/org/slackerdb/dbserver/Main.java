@@ -74,6 +74,8 @@ public class Main {
         System.out.println("  --mcp-llm-server            Specify MCP LLM server configuration. Format: <service>:<ip>:<port>:<model>. Default: empty.");
         System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections. Default: empty (TCP mode).");
         System.out.println("  --quack_addr                Specify Quack remote server address. Format: IP:PORT. Default: none.");
+        System.out.println("  --quack_token               Specify Quack authentication token (at least 4 characters)."
+                + " Default: empty (a random token is generated, logged and shown by status).");
         System.out.println("  --<pluginId>.<param>         Specify plugin-specific parameters. Example: --scheduler.home=someDir");
 
     }
@@ -317,6 +319,10 @@ public class Main {
             if (appOptions.containsKey("quack_addr"))
             {
                 serverConfiguration.setQuackAddr(appOptions.get("quack_addr"));
+            }
+            if (appOptions.containsKey("quack_token"))
+            {
+                serverConfiguration.setQuackToken(appOptions.get("quack_token"));
             }
 
             // 处理插件自定义参数（格式为 <pluginId>.<paramName>）

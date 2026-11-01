@@ -131,6 +131,17 @@ public class ServerConfiguration {
     // Quack remote server addr（空表示不启用Quack）
     private final String default_quack_addr = null;
 
+    /**
+     * Quack 认证令牌的最短长度。
+     *
+     * <p>DuckDB 的 {@code quack_serve} 要求显式指定的 token 至少 4 个字符；
+     * 在配置阶段就按这个规则校验，避免启动到一半才由 SQL 报错。</p>
+     */
+    public static final int QUACK_TOKEN_MIN_LENGTH = 4;
+
+    // Quack 认证令牌（空表示由DuckDB随机生成）
+    private final String default_quack_token = "";
+
     private String   data;
 
     private String   data_dir;
@@ -177,6 +188,7 @@ public class ServerConfiguration {
     private String mcp_llm_key;
     private String socket;
     private String quack_addr;
+    private String quack_token;
 
     // 插件自定义参数，格式为 <pluginId>.<paramName>
     private final Map<String, String> pluginProperties = new HashMap<>();
@@ -223,6 +235,7 @@ public class ServerConfiguration {
         plugins_dir = default_plugins_dir;
         socket = default_socket;
         quack_addr = default_quack_addr;
+        quack_token = default_quack_token;
 
         // 初始化默认一个系统的临时端口
         try (ServerSocket socket = new ServerSocket(0)) {
@@ -535,6 +548,13 @@ public class ServerConfiguration {
                         quack_addr = this.default_quack_addr;
                     } else {
                         setQuackAddr(entry.getValue().toString().trim());
+                    }
+                }
+                case "QUACK_TOKEN" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        quack_token = this.default_quack_token;
+                    } else {
+                        setQuackToken(entry.getValue().toString());
                     }
                 }
                 default -> {
@@ -1364,5 +1384,35 @@ public class ServerConfiguration {
 
     public void setQuackAddr(String quack_addr) {
         this.quack_addr = quack_addr;
+    }
+
+    public String getQuackToken() {
+        return quack_token;
+    }
+
+    /**
+     * 设置 Quack 认证令牌。
+     *
+     * <p>空值（或未配置）表示不指定 token，由 DuckDB 在启动时随机生成；非空值直接
+     * 作为 {@code quack_serve} 的 {@code token} 参数，长度不足 4 个字符时在此处
+     * 直接报错，而不是等到启动 SQL 执行失败。</p>
+     */
+    public void setQuackToken(String quackToken) {
+        if (quackToken == null) {
+            quack_token = this.default_quack_token;
+            return;
+        }
+        String token = quackToken.trim();
+        if (token.isEmpty()) {
+            quack_token = this.default_quack_token;
+            return;
+        }
+        if (token.length() < QUACK_TOKEN_MIN_LENGTH) {
+            throw new ServerException(
+                    "SLACKERDB-00005",
+                    Utils.getMessage("SLACKERDB-00005", "quack_token", quackToken)
+            );
+        }
+        quack_token = token;
     }
 }
