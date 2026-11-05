@@ -713,26 +713,26 @@ public class DBInstance {
                 dataFilePath = dataFile.getAbsolutePath();
                 attachString = "ATTACH '" + dataFile.getAbsolutePath() + "' AS \"" + instanceName + "\"";
             }
+            // ATTACH 的选项必须全部写在同一个括号列表里。DuckDB 只解析一段选项，
+            // "ATTACH ... (COMPRESS) (ENCRYPTION_KEY '...')" 这种分两段拼接会报
+            // Parser Error: syntax error at or near "("，因此这里先收集再统一拼接。
             String attachOptions = "";
             if (!ducklakeMode) {
-                attachOptions = "(";
+                List<String> attachOptionItems = new ArrayList<>();
+                if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
+                    // 内存库同样支持压缩
+                    attachOptionItems.add("COMPRESS");
+                }
                 if (serverConfiguration.getAccess_mode().equals("READ_ONLY")) {
-                    attachOptions = attachOptions + "READ_ONLY";
+                    attachOptionItems.add("READ_ONLY");
                 }
                 if (serverConfiguration.getDataEncrypt())
                 {
-                    if (attachOptions.equalsIgnoreCase("(")) {
-                        attachOptions = attachOptions + "ENCRYPTION_KEY '" + databaseEncryptKey + "'";
-                    }
-                    else
-                    {
-                        attachOptions = attachOptions + ", ENCRYPTION_KEY '" + databaseEncryptKey + "'";
-                    }
+                    attachOptionItems.add("ENCRYPTION_KEY '" + databaseEncryptKey + "'");
                 }
-                attachOptions = attachOptions + ")";
-                if (attachOptions.equalsIgnoreCase("()"))
+                if (!attachOptionItems.isEmpty())
                 {
-                    attachOptions = "";
+                    attachOptions = "(" + String.join(", ", attachOptionItems) + ")";
                 }
             }
 
