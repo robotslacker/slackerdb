@@ -1541,6 +1541,21 @@ no result cache
 in milliseconds; 0 means no limit for this query
 |===
 
+request parameters (GET query / POST body):
+
+[width="100%",cols="18%,82%",options="header",]
+|===
+|Attribute |Value
+|filter |Optional. an expression applied to the result set after the SQL has run,
+covering filtering/sorting/paging with syntax close to SQL
+`WHERE` + `ORDER BY` + `LIMIT/OFFSET`; when omitted, behaviour and payload are
+unchanged
+|===
+
+`filter` is not a header: send it as `?filter=` for GET, or as the `"filter"`
+field of the JSON body for POST (it must be a string). This keeps UTF-8 values
+(for example Chinese text) reliable, which HTTP headers are not.
+
 The token information here is obtained when call /login. +
 The token is optional, if you use context in your sql statement, you
 must set it. +
@@ -1601,6 +1616,71 @@ while the others wait for that refresh and then return the refreshed result (`ca
 stays `true`). So an expiring `snapshotLimit` never turns into a burst of backend
 queries. A waiter that has waited longer than 30 seconds falls back to querying directly
 so a request is never blocked indefinitely.
+
+===== filter (result-set filtering)
+
+`filter` is evaluated in memory on the server after the SQL has run and before the
+response is written: **it never rewrites the SQL and never causes another database
+query**. It supports clauses similar to SQL:
+
+* comparisons: `=`, `!=` (`<>`), `>`, `>=`, `<`, `<=`
+* sets: `IN`, `NOT IN`
+* patterns: `LIKE`, `NOT LIKE` (`%` any length, `_` one character, optional `ESCAPE`)
+* logic: `AND`, `OR`, `NOT`, parentheses
+* NULL: `IS NULL`, `IS NOT NULL` (SQL three-valued logic; comparing with NULL yields UNKNOWN)
+* functions: `lower(s)`, `upper(s)`, `trim(s)`, `length(s|list)`, nestable;
+  `trim` removes leading/trailing ASCII spaces only, and `length` counts Unicode code
+  points for strings and elements for lists
+* sorting: `ORDER BY col [ASC|DESC] [NULLS FIRST|LAST], ...`
+  (defaults to `ASC` and `NULLS LAST`; as in DuckDB, `NULLS LAST` does not flip with direction)
+* paging: `LIMIT n`, `LIMIT ALL`, `OFFSET n` (filter/sort first, then `OFFSET`, then `LIMIT`)
+
+Strings use single quotes and an embedded quote is doubled (`'it''s'`); for GET the whole
+expression must be URL-encoded.
+
+GET example:
+
+....
+  GET /api/1.0/orders?filter=lower(city)%20%3D%20%27beijing%27%20ORDER%20BY%20amount%20DESC%20LIMIT%2020
+....
+
+POST example:
+
+....
+  POST /api/1.0/orders
+  {
+    "filter": "status IN ('paid','shipped') AND length(name) > 2 ORDER BY created_at DESC LIMIT 10"
+  }
+....
+
+With a `filter` the response gains exactly one field, `data.totalRows` (rows before
+filtering); `data.affectedRows` is the number of rows actually returned, and `cached` /
+`timestamp` keep their meaning.
+
+**Cache**: `filter` is not part of the cache key; the cache always holds the full SQL
+result. Different filters on the same service therefore share one snapshot and cause only
+one database query (while `snapshotLimit` is valid); `cached` still means "this request did
+not really query the database".
+
+**Errors**: invalid expressions, unknown/ambiguous columns and type mismatches return
+`retCode = -1` with a `retMsg` starting with `Invalid filter: ` and carrying a character
+position; the HTTP status stays 200, like other query failures.
+
+**Non-result statements**: `UPDATE`/`INSERT`/`DELETE`/DDL statements have no result set,
+so a `filter` on them is **ignored completely** (the expression is not parsed, its syntax is
+not validated and no expression error is reported); the response is identical to the one
+without `filter`. The POST `filter` field itself must still be a string (that is a
+request-shape check performed before the statement type is known).
+
+**Interaction with `${filter}`**: if the service SQL itself contains a `${filter}`
+placeholder, then `filter` in the query/body remains an SQL parameter (historical
+behaviour) and that service cannot use result-set filtering; rename the placeholder if you
+need both.
+
+**Limits**: only whitelisted functions; no `BETWEEN`, `ILIKE`, arithmetic or subqueries;
+filter columns must be present in the result set; a column whose name is a keyword must be
+quoted (for example `"limit"`); paging order is unstable without `ORDER BY`; filtering
+happens after materialisation and does not reduce database work.
 
 ===== Result value types
 

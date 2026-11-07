@@ -14,6 +14,9 @@ import net.jodah.expiringmap.ExpiringMap;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.server.DBDataSourcePool;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.service.filter.DataFilter;
+import org.slackerdb.dbserver.service.filter.FilterException;
+import org.slackerdb.dbserver.service.filter.FilterAst.FilterProgram;
 import org.slackerdb.dbserver.sql.JsonValues;
 
 import java.io.File;
@@ -252,6 +255,7 @@ public class APIService {
         {
             sqlParameters = new HashMap<>();
         }
+        JSONObject requestBody = null;
         if (dbServiceDefinition.serviceType.equalsIgnoreCase("GET"))
         {
             for (String key : ctx.queryParamMap().keySet())
@@ -259,13 +263,72 @@ public class APIService {
                 sqlParameters.put(key, ctx.queryParam(key));
             }
         }
-        if (dbServiceDefinition.serviceType.equalsIgnoreCase("POST"))
+        else if (dbServiceDefinition.serviceType.equalsIgnoreCase("POST"))
         {
-            JSONObject rawPostParameters = JSONObject.parseObject(ctx.body());
-            for (String key : rawPostParameters.keySet())
+            String bodyText = ctx.body();
+            if (bodyText != null && !bodyText.isBlank())
             {
-                sqlParameters.put(key, rawPostParameters.getString(key));
+                requestBody = JSONObject.parseObject(bodyText);
+                if (requestBody != null)
+                {
+                    for (String key : requestBody.keySet())
+                    {
+                        sqlParameters.put(key, requestBody.getString(key));
+                    }
+                }
             }
+        }
+
+        // 数据集过滤参数 filter：GET 走 query，POST 走 body。
+        //
+        // 若服务 SQL 自己声明了 ${filter} 占位符，则 query/body 里的 filter 仍然是
+        // SQL 参数（保持历史行为），此时该服务不能再使用数据集过滤。
+        boolean filterIsSqlParameter = false;
+        if (dbServiceDefinition.sql != null)
+        {
+            Matcher filterMatcher = SQL_PARAMETER_PATTERN.matcher(dbServiceDefinition.sql);
+            while (filterMatcher.find())
+            {
+                if ("filter".equals(filterMatcher.group(1)))
+                {
+                    filterIsSqlParameter = true;
+                    break;
+                }
+            }
+        }
+        String filterText = null;
+        if (!filterIsSqlParameter)
+        {
+            if (dbServiceDefinition.serviceType.equalsIgnoreCase("GET"))
+            {
+                List<String> filterValues = ctx.queryParamMap().get("filter");
+                if (filterValues != null && !filterValues.isEmpty())
+                {
+                    if (filterValues.size() > 1)
+                    {
+                        respondFailure(ctx, dbServiceDefinition, "filter specified more than once.");
+                        return;
+                    }
+                    filterText = filterValues.get(0);
+                }
+            }
+            else if (requestBody != null && requestBody.get("filter") != null)
+            {
+                Object rawFilter = requestBody.get("filter");
+                if (!(rawFilter instanceof String filterString))
+                {
+                    respondFailure(ctx, dbServiceDefinition, "filter must be a string.");
+                    return;
+                }
+                filterText = filterString;
+            }
+            if (filterText != null && filterText.isBlank())
+            {
+                filterText = null;
+            }
+            // 关键：filter 不能进入 cacheKey，否则每个 filter 都会产生一个缓存条目，
+            // "一份快照服务多个 filter"的缓存共享就失效了。
+            sqlParameters.remove("filter");
         }
         long snapshotLimit;
 
@@ -283,6 +346,11 @@ public class APIService {
         if ((token != null) && expiringMap.containsKey(token))
         {
             sqlParameters.putAll(expiringMap.get(token));
+        }
+        if (filterText != null)
+        {
+            // token 上下文里可能也有同名变量；确保 filter 不进入 cacheKey
+            sqlParameters.remove("filter");
         }
 
         // 请求级执行超时覆盖：优先级 请求头 > 服务定义 > 服务器 GLOBAL。
@@ -319,7 +387,15 @@ public class APIService {
             Map<String, Object> cacheResult = queryResultCache.getFresh(cacheKey, snapshotLimit);
             if (cacheResult != null) {
                 // 数据还没有过时，从缓存中获得
-                respondWithDataset(ctx, dbServiceDefinition, cacheResult, true);
+                Map<String, Object> filteredResult;
+                try {
+                    filteredResult = applyDatasetFilter(cacheResult, filterText);
+                } catch (FilterException filterError) {
+                    respondFailure(ctx, dbServiceDefinition,
+                            "Invalid filter: " + filterError.getMessage());
+                    return;
+                }
+                respondWithDataset(ctx, dbServiceDefinition, filteredResult, true);
                 return;
             }
         }
@@ -434,7 +510,12 @@ public class APIService {
         }
 
         if (outcome.data() == null) {
-            // 非SQL查询语句
+            // 非SQL查询语句（UPDATE/INSERT/DDL…）：filter 没有意义，按设计完全忽略：
+            // 不解析、不校验语法、不报错，响应与不带 filter 完全一致。
+            if (filterText != null) {
+                logger.debug("[SERVER-API] filter ignored for statement without result set. service={}#{}",
+                        dbServiceDefinition.serviceName, dbServiceDefinition.serviceVersion);
+            }
             ctx.attribute("cached", false);
             ctx.attribute("affectedRows", -1);
             ctx.json(
@@ -447,10 +528,33 @@ public class APIService {
                     )
             );
         } else {
+            Map<String, Object> data;
+            try {
+                data = applyDatasetFilter(outcome.data(), filterText);
+            } catch (FilterException filterError) {
+                respondFailure(ctx, dbServiceDefinition,
+                        "Invalid filter: " + filterError.getMessage());
+                return;
+            }
             // 只有真正执行了本次刷新的请求才标记 cached=false，等待刷新的请求算缓存返回
             boolean cached = !(executedByCaller && outcome.fromDatabase());
-            respondWithDataset(ctx, dbServiceDefinition, outcome.data(), cached);
+            respondWithDataset(ctx, dbServiceDefinition, data, cached);
         }
+    }
+
+    /**
+     * 对结果集应用 filter。
+     *
+     * <p>不带 filter 时原样返回（零开销，保证未传 filter 的响应与历史版本一致）；
+     * 带 filter 时返回一份新的 data Map，缓存中的原始快照不会被修改。</p>
+     */
+    private static Map<String, Object> applyDatasetFilter(Map<String, Object> data, String filterText)
+            throws FilterException {
+        if (filterText == null || filterText.isBlank()) {
+            return data;
+        }
+        FilterProgram program = DataFilter.parse(filterText);
+        return DataFilter.apply(data, program);
     }
 
     /**

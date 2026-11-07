@@ -1478,6 +1478,20 @@ API 查询
 0 表示本次查询不限制
 |===
 
+请求参数（GET query / POST body）：
+
+[width="100%",cols="18%,82%",options="header",]
+|===
+|属性 |值
+|filter |可选。SQL 执行后对结果集做过滤/排序/分页的表达式，
+语法接近 SQL 的 `WHERE` + `ORDER BY` + `LIMIT/OFFSET`；
+不传时行为与历史版本完全一致
+|===
+
+`filter` 不是请求头参数：GET 通过 `?filter=` 传递，POST 通过 body 的
+`"filter"` 字段传递（必须是字符串）。这样做的原因是 HTTP 请求头对
+UTF-8（例如中文）不可靠。
+
 这里的令牌信息来自调用 /login 时获得的内容。 +
 令牌是可选的，如果你的 SQL 语句中使用了上下文，
 则必须设置它。 +
@@ -1537,6 +1551,66 @@ POST 请求示例：
 并发请求中**有且仅有一个**会去数据库刷新，其余请求等待刷新结束，再拿刷新结果返回
 （`cached` 仍为 `true`）。因此 `snapshotLimit` 到期瞬间不会对后端数据库形成突发压力。
 等待刷新超过 30 秒时，等待者会降级为自己直接查询，避免请求被无限期挂住。
+
+===== filter（结果集过滤）
+
+`filter` 在 SQL 执行完成之后、返回响应之前，由服务端在内存中对结果集求值：
+**不会改写 SQL，也不会产生额外的数据库查询**。它支持的子句与 SQL 类似：
+
+* 比较：`=`、`!=`（`<>`）、`>`、`>=`、`<`、`<=`
+* 集合：`IN`、`NOT IN`
+* 模糊：`LIKE`、`NOT LIKE`（`%` 任意长度、`_` 单个字符、可选 `ESCAPE`）
+* 逻辑：`AND`、`OR`、`NOT`、括号
+* 空值：`IS NULL`、`IS NOT NULL`（SQL 三值逻辑，与 NULL 比较得到 UNKNOWN）
+* 函数：`lower(s)`、`upper(s)`、`trim(s)`、`length(s|list)`，可嵌套；
+  `trim` 只去首尾 ASCII 空格，`length` 对字符串按 Unicode 码点计数、对列表返回元素个数
+* 排序：`ORDER BY col [ASC|DESC] [NULLS FIRST|LAST], ...`
+  （默认 `ASC`、`NULLS LAST`；与 DuckDB 一致，`NULLS LAST` 不随升/降序翻转）
+* 分页：`LIMIT n`、`LIMIT ALL`、`OFFSET n`（先过滤/排序，再 `OFFSET`，最后 `LIMIT`）
+
+字符串用单引号，内部单引号写成两个（例如 `'it''s'`）；GET 请求时整个
+表达式需要做 URL 编码。
+
+GET 示例：
+
+....
+  GET /api/1.0/orders?filter=lower(city)%20%3D%20%27beijing%27%20ORDER%20BY%20amount%20DESC%20LIMIT%2020
+....
+
+POST 示例：
+
+....
+  POST /api/1.0/orders
+  {
+    "filter": "status IN ('paid','shipped') AND length(name) > 2 ORDER BY created_at DESC LIMIT 10"
+  }
+....
+
+带 `filter` 时响应只多一个字段 `data.totalRows`（过滤前的行数）；
+`data.affectedRows` 是过滤/分页后实际返回的行数；`cached` 与 `timestamp`
+语义不变。
+
+**缓存**：`filter` 不参与缓存键，缓存里保存的始终是 SQL 的完整结果。
+因此同一服务的不同 `filter` 共享同一份快照，只会查库一次
+（`snapshotLimit` 生效时）；`cached` 仍表示"本次是否真的查了库"。
+
+**错误**：非法表达式、未知列、列名歧义、类型不匹配等都会返回
+`retCode = -1`，`retMsg` 以 `Invalid filter: ` 开头并带字符位置；
+HTTP 状态码仍是 200（与其它查询失败保持一致）。
+
+**非结果集语句**：`UPDATE`/`INSERT`/`DELETE`/`DDL` 等没有结果集的语句，
+即使带了 `filter` 也会被**完全忽略**（不解析表达式、不校验表达式语法、
+不报表达式错误），响应与不传 `filter` 完全一致。POST 请求的 `filter`
+字段本身仍必须是字符串（这属于请求格式校验，先于语句类型判断）。
+
+**与 `${filter}` SQL 参数的关系**：如果服务 SQL 自身使用了 `${filter}`
+占位符，则 query/body 里的 `filter` 仍按 SQL 参数处理（保持历史行为），
+该服务不能同时使用数据集过滤——需要两者都要时，请把占位符改名。
+
+**限制**：只支持白名单函数；不支持 `BETWEEN`、`ILIKE`、算术运算、子查询；
+过滤列必须出现在结果集中；与关键字同名的列需要用双引号引用（例如 `"limit"`）；
+没有 `ORDER BY` 时分页顺序不稳定；过滤发生在结果集物化之后，不会减少数据库侧的
+查询/物化工作量。
 
 ===== 返回值类型
 
