@@ -293,11 +293,30 @@ class SchedulerEngineTest {
         assertTrue(rendered.contains("--project biz-[demo]"), "--project 应展开模板: " + rendered);
         assertTrue(rendered.contains("--environment R9-主流程"), "--environment 应每任务唯一: " + rendered);
 
+        // Hop 2.20：项目/环境在子进程内注册，不再依赖 hop-config.json
+        Path expectedVariablesFile = HopCommandBuilder.variablesFile(request);
+        assertTrue(rendered.contains("--project-locations biz-[demo]="
+                        + flow.resolve("demo").toAbsolutePath()),
+                "应传 --project-locations 在进程内注册项目: " + rendered);
+        assertTrue(rendered.contains(",default=" + flow.resolve("default").toAbsolutePath()),
+                "存在 default/ 父项目时也应进程内注册，避免 hop-config 不可写时父项目解析失败: " + rendered);
+        assertTrue(rendered.contains("--environments R9-主流程=biz-[demo]:"
+                        + expectedVariablesFile.toAbsolutePath()),
+                "应传 --environments 在进程内注册环境与变量文件: " + rendered);
+        assertTrue(command.contains("--in-memory"), "应传 --in-memory 禁止写回 hop-config.json: " + rendered);
+
         Map<String, String> env = HopCommandBuilder.environment(request);
         verify("HOP_CONFIG_FOLDER 指向 <runHome>/flow",
                 flow.toAbsolutePath().toString(), env.get("HOP_CONFIG_FOLDER"));
         verify("HOP_AUDIT_FOLDER", runHome.resolve("audit").toAbsolutePath().toString(),
                 env.get("HOP_AUDIT_FOLDER"));
+        assertTrue(env.get("HOP_OPTIONS").contains("-Dstdout.encoding=UTF-8")
+                        && env.get("HOP_OPTIONS").contains("-Dstderr.encoding=UTF-8"),
+                "HOP_OPTIONS 应强制子进程以 UTF-8 输出: " + env.get("HOP_OPTIONS"));
+        if (isWindows()) {
+            verify("Windows 下 hop-run 应切到 UTF-8 代码页", "65001",
+                    env.get("HOP_WINDOWS_SHELL_ENCODING"));
+        }
 
         // 变量文件必须是 Hop 的 JSON 形状（写成 KEY=VALUE 会静默不生效）
         Path variablesFile = HopCommandBuilder.variablesFile(request);
@@ -341,6 +360,90 @@ class SchedulerEngineTest {
         assertEquals(2, after.getJSONObject("projectsConfig")
                 .getJSONArray("projectConfigurations").size(), "项目条目应幂等（业务 + default）");
         assertTrue(!Files.exists(flow.resolve("hop-config.json.tmp")), "不应残留临时文件");
+    }
+
+    @Test
+    @DisplayName("Hop 2.20 进程内注册：hop-config.json 不可写时仍能构造命令")
+    void hopCommandFallsBackWhenHopConfigIsNotWritable(@TempDir Path tempDir) throws Exception {
+        Path runHome = tempDir.resolve("runs/L1");
+        Path flow = runHome.resolve("flow");
+        prepareHopProject(tempDir, flow);
+
+        // 用"非空目录"占住 hop-config.json，确保任何写入都会失败
+        Path blocked = flow.resolve("hop-config.json");
+        Files.createDirectories(blocked);
+        Files.writeString(blocked.resolve("keep"), "x", StandardCharsets.UTF_8);
+
+        TaskRequest request = hopRequest(runHome, flow, fakeHopRun(tempDir), "主流程", "10.0.0.1");
+        List<String> command = HopCommandBuilder.buildCommand(request);
+
+        assertTrue(command.contains("--in-memory"),
+                "hop-config.json 写失败不应阻断任务，且应使用 2.20 的进程内注册: " + command);
+        assertTrue(command.contains("--project-locations") && command.contains("--environments"),
+                "应完整传入 2.20 的项目/环境注册参数: " + command);
+        assertTrue(Files.isDirectory(blocked), "hop-config.json 占位目录不应被替换");
+    }
+
+    @Test
+    @DisplayName("inMemoryProject=false 回退到旧的 hop-config 模式（Hop 2.19 及以前）")
+    void hopCommandLegacyModeKeepsHopConfigEntries(@TempDir Path tempDir) throws Exception {
+        Path runHome = tempDir.resolve("runs/L2");
+        Path flow = runHome.resolve("flow");
+        prepareHopProject(tempDir, flow);
+
+        TaskRequest request = hopRequest(runHome, flow, fakeHopRun(tempDir), "主流程", "10.0.0.1");
+        request.hop.inMemoryProject = false;
+        List<String> command = HopCommandBuilder.buildCommand(request);
+
+        assertTrue(!command.contains("--project-locations")
+                        && !command.contains("--environments") && !command.contains("--in-memory"),
+                "旧版 Hop 不应收到 2.20 才有的参数: " + command);
+
+        JSONObject hopConfig = JSON.parseObject(Files.readString(flow.resolve("hop-config.json"),
+                StandardCharsets.UTF_8));
+        JSONObject projectsConfig = hopConfig.getJSONObject("projectsConfig");
+        assertNotNull(findByKey(projectsConfig.getJSONArray("projectConfigurations"),
+                "projectName", "biz-[demo]"), "旧模式应写入项目条目: " + projectsConfig);
+        assertNotNull(findByKey(projectsConfig.getJSONArray("lifecycleEnvironments"),
+                "name", "R9-主流程"), "旧模式应写入环境条目: " + projectsConfig);
+    }
+
+    @Test
+    @DisplayName("任务名中的 Hop 2.20 选项分隔符不会截断 --environments")
+    void hopCommandSanitizesOptionSeparators(@TempDir Path tempDir) throws Exception {
+        Path runHome = tempDir.resolve("runs/L3");
+        Path flow = runHome.resolve("flow");
+        prepareHopProject(tempDir, flow);
+
+        TaskRequest request = hopRequest(runHome, flow, fakeHopRun(tempDir), "a,b=c;d", "10.0.0.1");
+        List<String> command = HopCommandBuilder.buildCommand(request);
+        String rendered = String.join(" ", command);
+
+        Path variablesFile = HopCommandBuilder.variablesFile(request);
+        verify("变量文件名去掉选项分隔符", "a_b_c_d.env", variablesFile.getFileName().toString());
+        assertTrue(rendered.contains("--environment R9-a_b_c_d"), "环境名应去掉分隔符: " + rendered);
+        assertTrue(rendered.contains("--environments R9-a_b_c_d=biz-[demo]:"
+                        + variablesFile.toAbsolutePath()),
+                "--environments 定义不应被任务名里的逗号/分号/等号截断: " + rendered);
+        assertTrue(!rendered.contains("a,b=c;d"), "命令行里不应残留会破坏解析的原始任务名: " + rendered);
+    }
+
+    /** 生成一个最小 HOP 工程（<flow>/demo/...）供 HOP 命令行用例复用。 */
+    private static void prepareHopProject(Path tempDir, Path flow) throws Exception {
+        Path template = tempDir.resolve("projects/demo");
+        Files.createDirectories(template.resolve("metadata/workflow-run-configuration"));
+        Files.writeString(template.resolve("主流程.hwf"), "<workflow/>", StandardCharsets.UTF_8);
+        Files.writeString(template.resolve("project-config.json"), "{\"parentProjectName\":\"\"}",
+                StandardCharsets.UTF_8);
+        copyDirectory(template, flow.resolve("demo"));
+    }
+
+    /** 一个只用于构造命令的假 hop-run（不会被执行）。 */
+    private static Path fakeHopRun(Path tempDir) throws Exception {
+        Path fakeRun = tempDir.resolve("hop/hop-run.bat");
+        Files.createDirectories(fakeRun.getParent());
+        Files.writeString(fakeRun, "@echo off\r\n", StandardCharsets.UTF_8);
+        return fakeRun;
     }
 
     // ==================================================================
@@ -441,7 +544,7 @@ class SchedulerEngineTest {
     // 5. 真实 Hop 端到端（未安装 Hop 时跳过）
     // ==================================================================
 
-//    @Test
+    @Test
     void realHopRunsWorkflowWithInjectedVariables(@TempDir Path tempDir) throws Exception {
         Path hopRunScript = Path.of(HOP_RUN_SCRIPT);
         assumeTrue(Files.isRegularFile(hopRunScript),
@@ -493,6 +596,9 @@ class SchedulerEngineTest {
         request.hop.runScript = hopRunScript.toString();
         request.hop.projectName = "${PROJECT_TYPE}";
         request.hop.environmentName = "${RUN_ID}";
+        // 本机若装的是 Hop 2.19 及更早版本，可用 -Dscheduler.hop.inMemoryProject=false 回退
+        request.hop.inMemoryProject = Boolean.parseBoolean(
+                System.getProperty("scheduler.hop.inMemoryProject", "true"));
 
         TaskResult result = new ProcessTaskExecutor(logger).execute(request);
         String log = Files.exists(Path.of(result.logFile))
@@ -560,6 +666,87 @@ class SchedulerEngineTest {
         } finally {
             quartz.shutdown();
         }
+    }
+
+    @Test
+    @DisplayName("Quartz -> TaskRequest 应把 hopInMemoryProject 透传给 hop-run 命令行")
+    void hopInMemoryFlagFlowsThroughJobData(@TempDir Path tempDir) throws Exception {
+        var logger = LoggerFactory.getLogger("test-hop-jobdata");
+        Path runHome = tempDir.resolve("runs/H2");
+        Files.createDirectories(runHome.resolve("logs"));
+        Path flow = runHome.resolve("flow");
+        prepareHopProject(tempDir, flow);
+
+        DynamicQuartzScheduler quartz = new DynamicQuartzScheduler(logger, 5);
+        quartz.start();
+        try {
+            Path legacyOut = tempDir.resolve("legacy-args.txt");
+            scheduleRecordingHopJob(quartz, runHome, tempDir, "legacy", legacyOut, "false");
+            assertTrue(waitForFile(legacyOut, 15_000), "legacy HOP 任务应执行并记录参数");
+            // 假脚本由 cmd/sh 写文件，字节编码随平台；断言的都是 ASCII 参数，用 ISO-8859-1 读最稳
+            String legacyArgs = Files.readString(legacyOut, StandardCharsets.ISO_8859_1);
+            assertTrue(legacyArgs.contains("--project demo"), "旧模式应传 --project: " + legacyArgs);
+            assertTrue(!legacyArgs.contains("--in-memory")
+                            && !legacyArgs.contains("--project-locations")
+                            && !legacyArgs.contains("--environments"),
+                    "hopInMemoryProject=false 不应把 2.20 参数传给旧版 Hop: " + legacyArgs);
+
+            Path inMemoryOut = tempDir.resolve("inmemory-args.txt");
+            scheduleRecordingHopJob(quartz, runHome, tempDir, "inmemory", inMemoryOut, "true");
+            assertTrue(waitForFile(inMemoryOut, 15_000), "2.20 HOP 任务应执行并记录参数");
+            String inMemoryArgs = Files.readString(inMemoryOut, StandardCharsets.ISO_8859_1);
+            assertTrue(inMemoryArgs.contains("--in-memory")
+                            && inMemoryArgs.contains("--project-locations demo=")
+                            && inMemoryArgs.contains("--environments H2-inmemory=demo:"),
+                    "hopInMemoryProject=true 应传 2.20 的进程内注册参数: " + inMemoryArgs);
+        } finally {
+            quartz.shutdown();
+        }
+    }
+
+    /** 编排一个 HOP 任务，让假 hop-run 把自己的参数写到 {@code argsFile}。 */
+    private static void scheduleRecordingHopJob(DynamicQuartzScheduler quartz, Path runHome, Path tempDir,
+                                                String taskName, Path argsFile, String inMemoryProject)
+            throws Exception {
+        Path fakeRun = recordingHopRun(tempDir, argsFile);
+        Map<String, String> extras = new LinkedHashMap<>();
+        extras.put("projectType", "demo");
+        extras.put("variablesJson", "{}");
+        extras.put("hopRunScript", fakeRun.toString());
+        extras.put("hopProjectName", "${PROJECT_TYPE}");
+        extras.put("hopEnvironmentName", "${RUN_ID}-${TASK_NAME}");
+        extras.put("hopRunConfig", "local");
+        extras.put("hopInMemoryProject", inMemoryProject);
+
+        quartz.scheduleJob("H2", taskName, "HOP", "主流程.hwf", "logs/" + taskName + ".log",
+                "RUN_ONCE", "CONTINUE", 0, "PARALLEL", "", 30,
+                "MAIN_GROUP", 0, "", runHome.toString(), extras);
+        quartz.startJob("H2", taskName, "RUN_ONCE");
+    }
+
+    /** 假 hop-run：把收到的参数写入 argsFile（内容与该 Hop 版本是否支持 2.20 参数无关）。 */
+    private static Path recordingHopRun(Path tempDir, Path argsFile) throws Exception {
+        Path script = tempDir.resolve("hop/record-hop-run." + (isWindows() ? "bat" : "sh"));
+        Files.createDirectories(script.getParent());
+        String content;
+        if (isWindows()) {
+            content = "@echo off\r\necho %* > \"" + argsFile.toAbsolutePath() + "\"\r\n";
+        } else {
+            content = "#!/bin/sh\necho \"$@\" > \"" + argsFile.toAbsolutePath() + "\"\n";
+        }
+        Files.writeString(script, content, StandardCharsets.UTF_8);
+        return script;
+    }
+
+    private static boolean waitForFile(Path file, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (Files.isRegularFile(file) && Files.size(file) > 0) {
+                return true;
+            }
+            Thread.sleep(100);
+        }
+        return Files.isRegularFile(file) && Files.size(file) > 0;
     }
 
     // ==================================================================

@@ -3,12 +3,15 @@ package org.slackerdb.plugins.scheduler.runner;
 import org.slackerdb.plugins.scheduler.meta.TaskTemplateLoader;
 import org.slf4j.Logger;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>行为对齐历史实现（老 scheduler 的 {@code SingleProcessRunner}），并修正其缺陷：</p>
  * <ul>
- *   <li>stdout+stderr 合并后由泵线程读取，按本地编码解码并以 UTF-8 <b>追加</b>写入本次执行专属日志文件；</li>
+ *   <li>stdout+stderr 合并后由泵线程读取，解码后以 UTF-8 <b>追加</b>写入本次执行专属日志文件
+ *       （HOP 子进程被要求输出 UTF-8；SHELL/COMMAND 按平台本地编码解码）；</li>
  *   <li>超时到点先 {@code destroy()} 再 {@code destroyForcibly()}，最后按平台兜底
  *       （Windows {@code taskkill /F /T}，Unix {@code kill -9}），<b>连同子孙进程一起清理</b>；</li>
  *   <li>{@link #cancel()} 支持用户主动中止（老实现的 {@code terminate()}）；</li>
@@ -106,9 +110,17 @@ public final class ProcessTaskExecutor {
             builder.directory(workDir.toFile());
         }
         builder.redirectErrorStream(true);
-        // 不能把子进程字节流直接 append 到日志：Windows 下 hop-run/cmd 输出本地代码页（GBK），
+        // 不能把子进程字节流直接 append 到日志：子进程可能输出本地代码页（GBK），
         // 而调度器自己的日志是 UTF-8；混写后按 UTF-8 读取会抛 MalformedInputException。
-        // 这里改为管道 + 泵线程，按 native.encoding 解码后统一以 UTF-8 落盘。
+        // 这里改为管道 + 泵线程，解码后统一以 UTF-8 落盘。
+        //
+        // HOP：HopCommandBuilder 通过 HOP_WINDOWS_SHELL_ENCODING 与 HOP_OPTIONS 强制子进程
+        // 以 UTF-8 输出（见 environment()），因此这里必须按 UTF-8 解码。
+        // SHELL/COMMAND：没有编码约定，沿用 native.encoding（Windows 中文为 GBK）。
+        Charset outputCharset = isHop(request) ? StandardCharsets.UTF_8 : nativeCharset();
+        // 逐行解码时的兜底编码：HOP 正常是 UTF-8，万一脚本没按约定输出则回退本地编码；
+        // SHELL/COMMAND 相反（本地编码优先，UTF-8 兜底）。
+        Charset fallbackCharset = isHop(request) ? nativeCharset() : StandardCharsets.UTF_8;
         try {
             process = builder.start();
         } catch (IOException e) {
@@ -125,7 +137,8 @@ public final class ProcessTaskExecutor {
 
         final Process started = process;
         final PrintWriter writer = logWriter;
-        pump = new Thread(() -> pumpOutput(started, writer), "scheduler-task-log-" + pid);
+        pump = new Thread(() -> pumpOutput(started, writer, outputCharset, fallbackCharset),
+                "scheduler-task-log-" + pid);
         pump.setDaemon(true);
         pump.start();
 
@@ -207,6 +220,10 @@ public final class ProcessTaskExecutor {
     // 内部
     // ------------------------------------------------------------------
 
+    private static boolean isHop(TaskRequest request) {
+        return request.scriptType != null && "HOP".equalsIgnoreCase(request.scriptType.trim());
+    }
+
     private static Path resolveWorkDir(TaskRequest request) {
         if (request.workDir != null) {
             return request.workDir;
@@ -279,27 +296,60 @@ public final class ProcessTaskExecutor {
         }
     }
 
-    /** 把子进程输出按本地编码解码后，统一以 UTF-8 写入任务日志。 */
-    private void pumpOutput(Process process, PrintWriter logWriter) {
-        Charset charset = nativeCharset();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(process.getInputStream(), charset))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (logWriter != null) {
-                    synchronized (logWriter) {
-                        logWriter.println(line);
-                    }
+    /**
+     * 把子进程输出逐行解码后，统一以 UTF-8 写入任务日志。
+     *
+     * <p>优先用 {@code primary} 严格解码；某行不是合法 {@code primary} 编码时回退到
+     * {@code fallback}。这样既能正确处理我们强制 UTF-8 的 HOP 输出，也能兼容
+     * 自定义包装脚本/子工具仍按本地代码页输出的情况，不会把整份日志变成乱码。</p>
+     */
+    private void pumpOutput(Process process, PrintWriter logWriter, Charset primary, Charset fallback) {
+        try (BufferedInputStream in = new BufferedInputStream(process.getInputStream());
+             ByteArrayOutputStream line = new ByteArrayOutputStream()) {
+            int b;
+            while ((b = in.read()) != -1) {
+                if (b == '\n') {
+                    writeLogLine(logWriter, line.toByteArray(), primary, fallback);
+                    line.reset();
+                } else {
+                    line.write(b);
                 }
+            }
+            if (line.size() > 0) {
+                writeLogLine(logWriter, line.toByteArray(), primary, fallback);
             }
         } catch (IOException e) {
             logger.debug("[RUNNER] 读取进程输出结束: {}", e.getMessage());
         }
     }
 
+    private static void writeLogLine(PrintWriter logWriter, byte[] bytes, Charset primary, Charset fallback) {
+        if (logWriter == null) {
+            return;
+        }
+        int length = bytes.length;
+        if (length > 0 && bytes[length - 1] == '\r') {
+            length--;
+        }
+        String text;
+        try {
+            text = primary.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes, 0, length))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            text = new String(bytes, 0, length, fallback);
+        }
+        synchronized (logWriter) {
+            logWriter.println(text);
+        }
+    }
+
     /**
-     * 子进程实际使用的本地编码。JDK18+ 的 defaultCharset 默认是 UTF-8（JEP 400），
-     * 但 Windows 的 cmd/hop-run 仍按控制台代码页输出，因此优先用 native.encoding。
+     * SHELL/COMMAND 子进程实际使用的本地编码。JDK18+ 的 defaultCharset 默认是 UTF-8（JEP 400），
+     * 但 Windows 的 cmd 仍按控制台代码页输出，因此优先用 native.encoding。
+     * （HOP 子进程由 {@link HopCommandBuilder} 强制 UTF-8，不依赖这里。）
      */
     private static Charset nativeCharset() {
         String name = System.getProperty("native.encoding");

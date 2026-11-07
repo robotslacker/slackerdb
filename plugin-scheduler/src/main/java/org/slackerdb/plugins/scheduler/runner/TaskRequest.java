@@ -66,6 +66,16 @@ public final class TaskRequest {
         public String environmentName;
         /** {@code --runconfig} 取值，默认 {@code local}。 */
         public String runConfig = "local";
+        /**
+         * 是否使用 Hop 2.20+ 的进程内项目/环境注册
+         * （{@code --project-locations} / {@code --environments} / {@code --in-memory}）。
+         *
+         * <p>默认 {@code true}。开启后 Hop 不再依赖 {@code hop-config.json} 中的条目，
+         * 因此多个任务并发执行时不会互相覆盖环境；该文件仍会被维护（兼容全局配置），
+         * 但写入失败只记告警、不阻断任务。仅在 Hop 2.19 及更早版本上需要设为
+         * {@code false} 回退到旧的 hop-config 模式。</p>
+         */
+        public boolean inMemoryProject = true;
 
         public boolean isUsable() {
             return runScript != null && !runScript.isBlank();

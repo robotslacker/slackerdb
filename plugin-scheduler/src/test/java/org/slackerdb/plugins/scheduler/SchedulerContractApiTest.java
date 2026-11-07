@@ -60,7 +60,7 @@ class SchedulerContractApiTest {
         Path projectHome = tempDir.resolve("projects");
         Files.createDirectories(workHome);
         Files.createDirectories(projectHome.resolve("demo"));
-        // 故意不建 default/ 父项目：用来验证 hop.reasons 会报出来
+        // 不建 default/ 父项目：父项目是可选的，不应影响 HOP 就绪判定
         Files.createDirectories(projectHome.resolve("demo").resolve("conf"));
 
         // 与既有调度器测试保持一致：显式装载驱动、打开自动提交，并**先建 schema**。

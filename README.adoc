@@ -3287,8 +3287,8 @@ It is an **optional plugin**: whether it is loaded is decided by the server's `p
 
 ===== Quick Start
 
-. *Prepare HOP*: the plugin does not bundle HOP. Prepare a HOP 2.19+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
-  HOP 2.19 requires JDK 21. `plugin-scheduler.hop.javaHome` may be left empty; when empty, the JDK running
+. *Prepare HOP*: the plugin does not bundle HOP. Prepare a HOP 2.20+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
+  HOP 2.20 requires JDK 21. `plugin-scheduler.hop.javaHome` may be left empty; when empty, the JDK running
   dbserver (`java.home`) is used — usually the same JDK 21 that started the server. Set it only when a
   separate JDK is required.
 . *Deploy the plugin*: put the plugin JAR into the plugin directory and enable it in the server configuration file:
@@ -3301,6 +3301,8 @@ plugin-scheduler.projectHome=data/scheduler/projects
 plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
 # Optional; leave empty (or remove this line) to use the current JDK
 # plugin-scheduler.hop.javaHome=D:/jdk21
+# Optional; default true (HOP 2.20+). Set false only for HOP 2.19 or older
+# plugin-scheduler.hop.inMemoryProject=true
 ----
 . *Prepare a template*: create a directory named after the template under `data/scheduler/projects/` (see the next section).
 . *Create and start an instance* (`<management port>` is the server's management port):
@@ -3465,8 +3467,17 @@ queried through the API; expired history rows and log files are cleaned up autom
 
 ===== Notes
 
-* HOP is **not** bundled with the plugin; provide a HOP 2.19+ distribution and configure `plugin-scheduler.hop.runScript`.
+* HOP is **not** bundled with the plugin; provide a HOP 2.20+ distribution and configure `plugin-scheduler.hop.runScript`.
   HOP runs as a separate process, so no JVM parameters of the database server need to be changed.
+* Since HOP 2.20 the scheduler registers its project and lifecycle environment inside each `hop-run` process
+  (`--project-locations`, `--environments`, `--in-memory`). It therefore no longer depends on the
+  `hop-config.json` it maintains in the run directory: parallel tasks cannot lose each other's environment,
+  a read-only `hop-config.json` is supported, and a failed `hop-config.json` update only logs a warning.
+  Set `plugin-scheduler.hop.inMemoryProject=false` only to fall back to the old behaviour on HOP 2.19 or older.
+* HOP output is decoded as UTF-8: the scheduler exports `HOP_WINDOWS_SHELL_ENCODING=65001` and appends
+  `-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8` to `HOP_OPTIONS`, so Chinese task
+  names/values no longer garble the task log on Windows. `SHELL`/`COMMAND` output still uses the platform
+  encoding.
 * The HOP project must satisfy the following (the plugin self-checks this when an instance is created and warns):
   **if the template's `project-config.json` declares `"parentProjectName": "default"`, a `default/` project must exist
   under the template root and its own `parentProjectName` must be empty** (a parent project is optional — in that case

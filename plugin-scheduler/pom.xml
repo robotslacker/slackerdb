@@ -13,9 +13,9 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!--
           HOP 运行时版本（仅用于文档/部署对齐；HOP 不是 Maven 依赖）。
-          2.19 起要求 JDK 21；Adoptium 不在官方支持列表，建议用 Microsoft/Oracle JDK 21。
+          2.20 起要求 JDK 21；Adoptium 不在官方支持列表，建议用 Microsoft/Oracle JDK 21。
         -->
-        <hop.version>2.19.0</hop.version>
+        <hop.version>2.20.0</hop.version>
     </properties>
 
     <artifactId>slackerdb-plugin-scheduler</artifactId>

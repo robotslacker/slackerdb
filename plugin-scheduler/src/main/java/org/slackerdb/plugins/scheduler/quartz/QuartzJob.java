@@ -242,6 +242,11 @@ public class QuartzJob implements InterruptableJob {
         if (runConfig != null && !runConfig.isBlank()) {
             hop.runConfig = runConfig;
         }
+        // 该键是后加的：缺失时保留 HopConfig 的默认值（true），老 JobData 也能兼容
+        Object inMemoryProject = jobData.get("hopInMemoryProject");
+        if (inMemoryProject != null) {
+            hop.inMemoryProject = Boolean.parseBoolean(String.valueOf(inMemoryProject).trim());
+        }
         request.hop = hop;
         return request;
     }
@@ -267,7 +272,8 @@ public class QuartzJob implements InterruptableJob {
         }
     }
 
-    private static void markSkipped(JobDataMap jobData, String message) {        jobData.put("exitCode", TaskResult.EXIT_OK);
+    private static void markSkipped(JobDataMap jobData, String message) {
+        jobData.put("exitCode", TaskResult.EXIT_OK);
         jobData.put("exitMsg", message);
         jobData.put("skipped", true);
     }

@@ -36,8 +36,10 @@ import java.util.stream.Stream;
  * mvn -pl plugin-scheduler -am -DskipTests test-compile
  * mvn -pl plugin-scheduler exec:java -Dexec.args="C:/Softwares/hop/hop-run.bat"
  * </pre>
- * <p>参数为 {@code hop-run.bat}/{@code hop-run.sh} 的路径，省略时用系统属性
- * {@code -Dscheduler.hop.runScript=...}，再省略则用默认值 {@value #DEFAULT_HOP_RUN_SCRIPT}。</p>
+ * <p>第一个参数为 {@code hop-run.bat}/{@code hop-run.sh} 的路径，省略时用系统属性
+ * {@code -Dscheduler.hop.runScript=...}，再省略则用默认值 {@value #DEFAULT_HOP_RUN_SCRIPT}。
+ * 第二个参数传 {@code legacy} 时使用旧 hop-config 模式（用于 Hop 2.19 及更早版本）；默认走
+ * Hop 2.20 的进程内项目/环境注册。</p>
  */
 public final class SchedulerHopEndToEndTester {
 
@@ -67,14 +69,20 @@ public final class SchedulerHopEndToEndTester {
     private static SchedulerMeta meta;
     private static HttpClient httpClient;
     private static String hopRunScript;
+    /** 第二个命令行参数为 {@code legacy} 时使用旧 hop-config 模式（用于 Hop 2.19 及更早版本）。 */
+    private static boolean legacyHopConfig;
 
     public static void main(String[] args) {
         try {
             hopRunScript = resolveHopRunScript(args);
+            legacyHopConfig = args != null && args.length > 1
+                    && "legacy".equalsIgnoreCase(args[1].trim());
             System.out.println("============================================================");
             System.out.println(" 调度器端到端验收（真实 HOP）");
             System.out.println("============================================================");
             System.out.println(" hop-run   : " + hopRunScript);
+            System.out.println(" HOP 模式   : " + (legacyHopConfig
+                    ? "legacy hop-config（Hop 2.19 及更早）" : "in-memory project/environment（Hop 2.20+）"));
             System.out.println(" 工作目录   : " + Paths.get("target/e2e-home").toAbsolutePath());
             System.out.println();
 
@@ -116,7 +124,8 @@ public final class SchedulerHopEndToEndTester {
         return cwd.resolve("plugin-scheduler/target/e2e-home");
     }
 
-    /** 解析 hop-run 路径：命令行参数 > 系统属性 > 默认值。 */    private static String resolveHopRunScript(String[] args) {
+    /** 解析 hop-run 路径：命令行参数 > 系统属性 > 默认值。 */
+    private static String resolveHopRunScript(String[] args) {
         String script = args != null && args.length > 0 && !args[0].isBlank()
                 ? args[0].trim()
                 : System.getProperty("scheduler.hop.runScript", DEFAULT_HOP_RUN_SCRIPT);
@@ -214,6 +223,13 @@ public final class SchedulerHopEndToEndTester {
         hopConfig.runScript = hopRunScript;
         hopConfig.projectName = "${PROJECT_TYPE}";
         hopConfig.environmentName = "${RUN_ID}-${TASK_NAME}";
+        // 本机验证 Hop 2.17 时可用 -Dscheduler.hop.inMemoryProject=false（或环境变量
+        // SCHEDULER_HOP_IN_MEMORY=false）回退旧行为；生产默认 true（Hop 2.20+ 的进程内项目/环境注册）。
+        String inMemory = System.getProperty("scheduler.hop.inMemoryProject");
+        if (inMemory == null) {
+            inMemory = System.getenv("SCHEDULER_HOP_IN_MEMORY");
+        }
+        hopConfig.inMemoryProject = !legacyHopConfig && (inMemory == null || Boolean.parseBoolean(inMemory));
         new org.slackerdb.plugins.scheduler.controller.SchedulerController(
                 app, meta, quartzScheduler, logger,
                 home.toString(), projectHome.toString(), hopConfig).registerRoutes();

@@ -21,6 +21,11 @@ import java.nio.file.StandardCopyOption;
  * <p>框架不内置任何业务命名：项目名与环境名都由配置模板（{@code scheduler.hop.projectName} /
  * {@code scheduler.hop.environmentName}）展开而来。</p>
  *
+ * <p><b>Hop 2.20 起</b>：{@link HopCommandBuilder} 同时使用
+ * {@code --project-locations} / {@code --environments} / {@code --in-memory} 在子进程内注册
+ * 项目与环境，本类退化为"保留全局配置 + 兼容旧版 Hop"的兜底。因此它写入失败不应再让
+ * 任务失败；并发任务丢条目也不会影响 Hop 2.20 的执行（命令行注册是权威来源）。</p>
+ *
  * <p><b>并发安全</b>：同一实例的多个任务可能并行执行，因此本类对读写做进程内串行化，
  * 并以"写临时文件 + 原子替换"的方式落盘，避免半截 JSON。</p>
  */
@@ -161,11 +166,20 @@ public final class HopConfigWriter {
 
     private static void writeAtomically(Path configFile, JSONObject root) throws IOException {
         Path temp = configFile.resolveSibling("hop-config.json.tmp");
-        Files.writeString(temp, JSON.toJSONString(root), StandardCharsets.UTF_8);
         try {
-            Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
-            Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(temp, JSON.toJSONString(root), StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            // 失败时不要把半成品 .tmp 留在运行目录（成功时它已经被 move 掉）
+            try {
+                java.nio.file.Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // 清理失败不影响任务；下轮写入会覆盖同名临时文件
+            }
         }
     }
 }

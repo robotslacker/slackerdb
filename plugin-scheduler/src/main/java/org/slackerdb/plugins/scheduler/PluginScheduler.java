@@ -80,14 +80,14 @@ public class PluginScheduler extends DBPlugin {
             // 读取 workHome（工作目录）配置 - 必须配置
             this.workHome = getPluginProperty("home");
             if (workHome == null || workHome.isEmpty()) {
-                throw new RuntimeException("scheduler.home is required but not configured");
+                throw new RuntimeException("plugin-scheduler.home is required but not configured");
             }
             logger.info("[SCHEDULER] workHome: {}", workHome);
 
             // 读取 projectHome（项目目录）配置 - 必须配置
             this.projectHome = getPluginProperty("projectHome");
             if (projectHome == null || projectHome.isEmpty()) {
-                throw new RuntimeException("scheduler.projectHome is required but not configured");
+                throw new RuntimeException("plugin-scheduler.projectHome is required but not configured");
             }
             logger.info("[SCHEDULER] projectHome: {}", projectHome);
 
@@ -101,12 +101,16 @@ public class PluginScheduler extends DBPlugin {
             if (hopRunConfig != null && !hopRunConfig.isBlank()) {
                 hopConfig.runConfig = hopRunConfig;
             }
+            String hopInMemoryProject = getPluginProperty("hop.inMemoryProject");
+            if (hopInMemoryProject != null && !hopInMemoryProject.isBlank()) {
+                hopConfig.inMemoryProject = Boolean.parseBoolean(hopInMemoryProject.trim());
+            }
             if (hopConfig.isUsable()) {
-                logger.info("[SCHEDULER] HOP 运行环境: runScript={}, javaHome={}, projectName={}, environmentName={}, runConfig={}",
+                logger.info("[SCHEDULER] HOP 运行环境: runScript={}, javaHome={}, projectName={}, environmentName={}, runConfig={}, inMemoryProject={}",
                         hopConfig.runScript, hopConfig.javaHome, hopConfig.projectName,
-                        hopConfig.environmentName, hopConfig.runConfig);
+                        hopConfig.environmentName, hopConfig.runConfig, hopConfig.inMemoryProject);
             } else {
-                logger.warn("[SCHEDULER] 未配置 scheduler.hop.runScript，HOP 类型任务将无法执行"
+                logger.warn("[SCHEDULER] 未配置 plugin-scheduler.hop.runScript，HOP 类型任务将无法执行"
                         + "（SHELL/COMMAND 类型不受影响）");
             }
 
@@ -221,14 +225,15 @@ public class PluginScheduler extends DBPlugin {
         try {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
-            logger.warn("[SCHEDULER] 配置 [{}}] 不是整数，按默认值 {} 处理", name, fallback);
+            logger.warn("[SCHEDULER] 配置 [{}] 不是整数，按默认值 {} 处理", name, fallback);
             return fallback;
         }
     }
 
     @Override
     protected void onStop() {
-        stopRetentionTask();        logger.info("[SCHEDULER] Plugin stopping...");
+        stopRetentionTask();
+        logger.info("[SCHEDULER] Plugin stopping...");
         if (quartzScheduler != null) {
             quartzScheduler.shutdown();
         }

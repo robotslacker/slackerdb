@@ -254,18 +254,17 @@ public class SchedulerController {
             Path script = Paths.get(hopConfig.runScript);
             if (!Files.isRegularFile(script)) {
                 reasons.add("hop.runScript points to a missing file: " + hopConfig.runScript);
-            } else if (!Files.isExecutable(script)) {
-                reasons.add("hop.runScript is not executable: " + hopConfig.runScript);
             }
+            // 不检查可执行位：Windows 上 .bat/.cmd 由 cmd /c 执行，Unix 上由 sh 执行，
+            // 二者都不要求脚本自身带 +x；按 isExecutable 判定会把可用的 Hop 误判为未就绪。
         }
         if (hopConfig != null && hopConfig.javaHome != null && !hopConfig.javaHome.isBlank()
                 && !Files.isDirectory(Paths.get(hopConfig.javaHome))) {
             reasons.add("hop.javaHome does not exist: " + hopConfig.javaHome);
         }
-        Path defaultProject = Paths.get(projectHome, "default");
-        if (!Files.isDirectory(defaultProject)) {
-            reasons.add("project templates are missing the default/ parent project: " + defaultProject);
-        }
+        // default/ 父项目是可选的：只有模板的 project-config.json 声明了
+        // parentProjectName=default 时才需要它，创建实例时会自检并告警。
+        // 这里不再把"模板根下没有 default/"当作未就绪。
 
         Map<String, Object> hop = new LinkedHashMap<>();
         hop.put("ready", reasons.isEmpty());
@@ -273,6 +272,8 @@ public class SchedulerController {
         hop.put("runScript", hopConfig == null ? null : hopConfig.runScript);
         hop.put("projectName", hopConfig == null ? null : hopConfig.projectName);
         hop.put("environmentName", hopConfig == null ? null : hopConfig.environmentName);
+        hop.put("runConfig", hopConfig == null ? null : hopConfig.runConfig);
+        hop.put("inMemoryProject", hopConfig != null && hopConfig.inMemoryProject);
         return hop;
     }
 
@@ -1531,6 +1532,7 @@ public class SchedulerController {
         extras.put("hopProjectName", hopConfig.projectName == null ? "" : hopConfig.projectName);
         extras.put("hopEnvironmentName", hopConfig.environmentName == null ? "" : hopConfig.environmentName);
         extras.put("hopRunConfig", hopConfig.runConfig == null ? "" : hopConfig.runConfig);
+        extras.put("hopInMemoryProject", String.valueOf(hopConfig.inMemoryProject));
         extras.put("taskRetryTimes", String.valueOf(task.getTaskRetryTimes()));
         extras.put("taskRetryInterval", String.valueOf(task.getTaskRetryInterval()));
         return extras;

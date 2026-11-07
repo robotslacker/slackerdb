@@ -148,7 +148,8 @@ public class DynamicQuartzScheduler {
      * @param configJson       additional JSON configuration
      * @param workDir          the run home (working directory for execution)
      * @param jobDataExtras    附加 JobData：projectType / variablesJson / hopRunScript / hopJavaHome /
-     *                         hopProjectName / hopEnvironmentName / hopRunConfig（方案 A：HOP 走命令行）
+     *                         hopProjectName / hopEnvironmentName / hopRunConfig / hopInMemoryProject
+     *                         （方案 A：HOP 走命令行）
      */
     public void scheduleJob(
             String runId,
