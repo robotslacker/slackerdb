@@ -361,9 +361,9 @@ public class InstanceXApiTest {
         assertTrue(supplied.body().contains("\"ok\""), "提供参数后应正常替换：" + supplied.body());
     }
 
-    /** 缓存键必须包含服务身份：SQL 文本相同的不同服务不能共用缓存。 */
+    /** 缓存键必须包含 searchPath：不同 schema 的同一条 SQL 不能共用缓存。 */
     @Test
-    void testQueryCacheIsolatedBetweenServices() throws Exception {
+    void testQueryCacheIsolatedBySearchPath() throws Exception {
         post("/api/registerService",
                 serviceJson("regCacheGood", "GET", "SELECT 1 AS v", "regression", "main"));
         HttpResponse<String> good = get("/api/1.0/regCacheGood");
@@ -374,7 +374,7 @@ public class InstanceXApiTest {
                 serviceJson("regCacheBad", "GET", "SELECT 1 AS v", "regression", "no_such_schema_xyz"));
         HttpResponse<String> bad = get("/api/1.0/regCacheBad");
         JSONObject badJson = JSONObject.parseObject(bad.body());
-        assertEquals(-1, badJson.getIntValue("retCode"), "不同服务不得共用缓存：" + bad.body());
+        assertEquals(-1, badJson.getIntValue("retCode"), "不同 searchPath 不得共用缓存：" + bad.body());
         assertFalse(bad.body().contains("\"cached\":true"), bad.body());
     }
 

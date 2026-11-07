@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,10 +57,6 @@ class FilterEvaluatorTest {
         return ids;
     }
 
-    private static int totalRows(Map<String, Object> data) {
-        return ((Number) data.get("totalRows")).intValue();
-    }
-
     private static FilterException assertRejected(String filterText) {
         return assertThrows(FilterException.class, () -> apply(filterText));
     }
@@ -69,7 +66,7 @@ class FilterEvaluatorTest {
         Map<String, Object> result = apply("id >= 2 AND id < 4 ORDER BY amount DESC");
         assertEquals(List.of(3, 2), ids(result));
         assertEquals(2, result.get("affectedRows"));
-        assertEquals(4, totalRows(result));
+        assertFalse(result.containsKey("totalRows"));
     }
 
     @Test
@@ -151,16 +148,13 @@ class FilterEvaluatorTest {
         Map<String, Object> page = apply("ORDER BY id LIMIT 2 OFFSET 1");
         assertEquals(List.of(2, 3), ids(page));
         assertEquals(2, page.get("affectedRows"));
-        assertEquals(4, totalRows(page));
 
         Map<String, Object> empty = apply("LIMIT 0");
         assertEquals(List.of(), ids(empty));
         assertEquals(0, empty.get("affectedRows"));
-        assertEquals(4, totalRows(empty));
 
         Map<String, Object> beyond = apply("OFFSET 10");
         assertEquals(List.of(), ids(beyond));
-        assertEquals(4, totalRows(beyond));
     }
 
     @Test

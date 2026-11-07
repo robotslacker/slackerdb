@@ -14,23 +14,23 @@ import java.util.List;
  */
 final class FilterEvaluator {
 
-    record FilterResult(List<List<Object>> rows, int totalRows) {
+    record FilterResult(List<List<Object>> rows) {
     }
 
     private FilterEvaluator() {
     }
 
     static FilterResult apply(BoundFilter filter, List<List<Object>> dataset) throws FilterException {
-        int totalRows = dataset.size();
+        int datasetSize = dataset.size();
 
         // 快路径：只过滤/分页、不排序
         if (filter.predicate() == null && filter.sortKeys().isEmpty()) {
-            int from = Math.min(filter.offset(), totalRows);
-            int to = pageEnd(from, filter.limit(), totalRows);
-            if (from == 0 && to == totalRows) {
-                return new FilterResult(dataset, totalRows);
+            int from = Math.min(filter.offset(), datasetSize);
+            int to = pageEnd(from, filter.limit(), datasetSize);
+            if (from == 0 && to == datasetSize) {
+                return new FilterResult(dataset);
             }
-            return new FilterResult(new ArrayList<>(dataset.subList(from, to)), totalRows);
+            return new FilterResult(new ArrayList<>(dataset.subList(from, to)));
         }
 
         List<List<Object>> rows = new ArrayList<>();
@@ -50,7 +50,7 @@ final class FilterEvaluator {
 
         int from = Math.min(filter.offset(), rows.size());
         int to = pageEnd(from, filter.limit(), rows.size());
-        return new FilterResult(new ArrayList<>(rows.subList(from, to)), totalRows);
+        return new FilterResult(new ArrayList<>(rows.subList(from, to)));
     }
 
     private static int pageEnd(int from, Integer limit, int size) {

@@ -43,6 +43,16 @@ public class APIService {
         public String searchPath;
         public String sql;
         public String description;
+        /**
+         * 服务级结果集过滤器：注册/加载时配置，之后每次调用自动应用。
+         * {@code null} 表示不过滤。
+         */
+        public String filter;
+        /**
+         * 注册/加载时解析好的 filter（列名在运行时才绑定）；运行时直接复用，
+         * 避免每次请求重复做语法分析。{@code null} 表示不过滤。
+         */
+        public FilterProgram filterProgram;
         public Long snapshotLimit = 0L;
         /**
          * 单条查询的最长执行时间（毫秒）；{@code null} = 未设置、继承服务器 GLOBAL，{@code 0} = 该服务显式不限制。
@@ -255,7 +265,6 @@ public class APIService {
         {
             sqlParameters = new HashMap<>();
         }
-        JSONObject requestBody = null;
         if (dbServiceDefinition.serviceType.equalsIgnoreCase("GET"))
         {
             for (String key : ctx.queryParamMap().keySet())
@@ -268,67 +277,15 @@ public class APIService {
             String bodyText = ctx.body();
             if (bodyText != null && !bodyText.isBlank())
             {
-                requestBody = JSONObject.parseObject(bodyText);
-                if (requestBody != null)
+                JSONObject rawPostParameters = JSONObject.parseObject(bodyText);
+                if (rawPostParameters != null)
                 {
-                    for (String key : requestBody.keySet())
+                    for (String key : rawPostParameters.keySet())
                     {
-                        sqlParameters.put(key, requestBody.getString(key));
+                        sqlParameters.put(key, rawPostParameters.getString(key));
                     }
                 }
             }
-        }
-
-        // 数据集过滤参数 filter：GET 走 query，POST 走 body。
-        //
-        // 若服务 SQL 自己声明了 ${filter} 占位符，则 query/body 里的 filter 仍然是
-        // SQL 参数（保持历史行为），此时该服务不能再使用数据集过滤。
-        boolean filterIsSqlParameter = false;
-        if (dbServiceDefinition.sql != null)
-        {
-            Matcher filterMatcher = SQL_PARAMETER_PATTERN.matcher(dbServiceDefinition.sql);
-            while (filterMatcher.find())
-            {
-                if ("filter".equals(filterMatcher.group(1)))
-                {
-                    filterIsSqlParameter = true;
-                    break;
-                }
-            }
-        }
-        String filterText = null;
-        if (!filterIsSqlParameter)
-        {
-            if (dbServiceDefinition.serviceType.equalsIgnoreCase("GET"))
-            {
-                List<String> filterValues = ctx.queryParamMap().get("filter");
-                if (filterValues != null && !filterValues.isEmpty())
-                {
-                    if (filterValues.size() > 1)
-                    {
-                        respondFailure(ctx, dbServiceDefinition, "filter specified more than once.");
-                        return;
-                    }
-                    filterText = filterValues.get(0);
-                }
-            }
-            else if (requestBody != null && requestBody.get("filter") != null)
-            {
-                Object rawFilter = requestBody.get("filter");
-                if (!(rawFilter instanceof String filterString))
-                {
-                    respondFailure(ctx, dbServiceDefinition, "filter must be a string.");
-                    return;
-                }
-                filterText = filterString;
-            }
-            if (filterText != null && filterText.isBlank())
-            {
-                filterText = null;
-            }
-            // 关键：filter 不能进入 cacheKey，否则每个 filter 都会产生一个缓存条目，
-            // "一份快照服务多个 filter"的缓存共享就失效了。
-            sqlParameters.remove("filter");
         }
         long snapshotLimit;
 
@@ -346,11 +303,6 @@ public class APIService {
         if ((token != null) && expiringMap.containsKey(token))
         {
             sqlParameters.putAll(expiringMap.get(token));
-        }
-        if (filterText != null)
-        {
-            // token 上下文里可能也有同名变量；确保 filter 不进入 cacheKey
-            sqlParameters.remove("filter");
         }
 
         // 请求级执行超时覆盖：优先级 请求头 > 服务定义 > 服务器 GLOBAL。
@@ -375,29 +327,10 @@ public class APIService {
                 ? requestMaxExecutionTime
                 : dbServiceDefinition.maxExecutionTime;
 
-        // 数据结果缓存：TTL 未到期时直接返回
+        // snapshotLimit 取服务定义与请求头中更小的值
         if (snapshotLimit > dbServiceDefinition.snapshotLimit)
         {
             snapshotLimit = dbServiceDefinition.snapshotLimit;
-        }
-        String cacheKey = null;
-        if (queryResultCache != null && snapshotLimit > 0) {
-            cacheKey = generateCacheKey(dbServiceDefinition, sql, sqlParameters);
-
-            Map<String, Object> cacheResult = queryResultCache.getFresh(cacheKey, snapshotLimit);
-            if (cacheResult != null) {
-                // 数据还没有过时，从缓存中获得
-                Map<String, Object> filteredResult;
-                try {
-                    filteredResult = applyDatasetFilter(cacheResult, filterText);
-                } catch (FilterException filterError) {
-                    respondFailure(ctx, dbServiceDefinition,
-                            "Invalid filter: " + filterError.getMessage());
-                    return;
-                }
-                respondWithDataset(ctx, dbServiceDefinition, filteredResult, true);
-                return;
-            }
         }
 
         // 处理传递的SQL语句。
@@ -445,6 +378,26 @@ public class APIService {
         else
         {
             userSearchPath = dbInstanceName;
+        }
+
+        // 缓存键 = searchPath + 实际执行的 SQL。
+        //
+        // 刻意不包含服务名/版本/filter：
+        //   1) 服务名/版本不影响查询结果；
+        //   2) filter 在缓存之外按服务应用，缓存里始终保存**过滤前**的原始结果，
+        //      因此只有 filter 不同的多个服务可以共享同一份缓存快照——
+        //      这正是"同一份缓存服务更多人"的关键。
+        // searchPath 必须保留：不同 schema 上的同一条 SQL 数据不同，不能共用缓存。
+        String cacheKey = null;
+        if (queryResultCache != null && snapshotLimit > 0) {
+            cacheKey = generateCacheKey(userSearchPath, sql);
+
+            Map<String, Object> cacheResult = queryResultCache.getFresh(cacheKey, snapshotLimit);
+            if (cacheResult != null) {
+                // 缓存里是过滤前的原始结果；每个服务在返回前套用自己的 filter。
+                respondWithFilteredDataset(ctx, dbServiceDefinition, cacheResult, true);
+                return;
+            }
         }
 
         // 这里的值是 lambda 捕获的，必须显式 final
@@ -510,12 +463,7 @@ public class APIService {
         }
 
         if (outcome.data() == null) {
-            // 非SQL查询语句（UPDATE/INSERT/DDL…）：filter 没有意义，按设计完全忽略：
-            // 不解析、不校验语法、不报错，响应与不带 filter 完全一致。
-            if (filterText != null) {
-                logger.debug("[SERVER-API] filter ignored for statement without result set. service={}#{}",
-                        dbServiceDefinition.serviceName, dbServiceDefinition.serviceVersion);
-            }
+            // 非SQL查询语句（UPDATE/INSERT/DDL…）：服务级 filter 只针对结果集，忽略。
             ctx.attribute("cached", false);
             ctx.attribute("affectedRows", -1);
             ctx.json(
@@ -528,33 +476,30 @@ public class APIService {
                     )
             );
         } else {
-            Map<String, Object> data;
-            try {
-                data = applyDatasetFilter(outcome.data(), filterText);
-            } catch (FilterException filterError) {
-                respondFailure(ctx, dbServiceDefinition,
-                        "Invalid filter: " + filterError.getMessage());
-                return;
-            }
             // 只有真正执行了本次刷新的请求才标记 cached=false，等待刷新的请求算缓存返回
             boolean cached = !(executedByCaller && outcome.fromDatabase());
-            respondWithDataset(ctx, dbServiceDefinition, data, cached);
+            respondWithFilteredDataset(ctx, dbServiceDefinition, outcome.data(), cached);
         }
     }
 
     /**
-     * 对结果集应用 filter。
+     * 对（缓存或刚查询得到的）原始结果集应用服务级 filter，再写响应。
      *
-     * <p>不带 filter 时原样返回（零开销，保证未传 filter 的响应与历史版本一致）；
-     * 带 filter 时返回一份新的 data Map，缓存中的原始快照不会被修改。</p>
+     * <p>缓存里保存的永远是不带 filter 的原始数据；filter 只影响本次响应，
+     * 既不会污染缓存，也不会阻止"只有 filter 不同"的多个服务共享同一份缓存快照。</p>
      */
-    private static Map<String, Object> applyDatasetFilter(Map<String, Object> data, String filterText)
-            throws FilterException {
-        if (filterText == null || filterText.isBlank()) {
-            return data;
+    private static void respondWithFilteredDataset(Context ctx, DBServiceDefinition service,
+                                                   Map<String, Object> data, boolean cached) {
+        Map<String, Object> responseData = data;
+        if (service.filterProgram != null) {
+            try {
+                responseData = DataFilter.apply(data, service.filterProgram);
+            } catch (FilterException filterError) {
+                respondFailure(ctx, service, "Invalid filter: " + filterError.getMessage());
+                return;
+            }
         }
-        FilterProgram program = DataFilter.parse(filterText);
-        return DataFilter.apply(data, program);
+        respondWithDataset(ctx, service, responseData, cached);
     }
 
     /**
@@ -569,30 +514,23 @@ public class APIService {
     }
 
     /**
-     * 生成稳定的缓存键。
+     * 生成缓存键：{@code searchPath + 实际执行的 SQL}。
      *
-     * <p>键里必须包含服务身份与 searchPath：只按 SQL 文本+参数做键时，
-     * 两个 SQL 文本相同但 searchPath / 定义不同的服务会共用同一个缓存条目，
-     * 结果就是"一个服务返回另一个服务的数据"（实测可复现）。</p>
+     * <p>刻意不包含服务名、版本与 filter：</p>
+     * <ul>
+     *   <li>服务身份不影响数据；</li>
+     *   <li>filter 在缓存之外按服务应用，缓存里保存的是过滤前的原始结果，
+     *       因此"只有 filter 不同"的多个服务可以共享同一份缓存快照；</li>
+     *   <li>searchPath 必须保留：不同 schema 上的同一条 SQL 数据不同，不能共用缓存。</li>
+     * </ul>
+     *
+     * <p>使用参数替换后的"实际执行的 SQL"而不是模板+参数：不同参数只要最终 SQL 相同，
+     * 就应该能命中同一份缓存。</p>
      */
-    private static String generateCacheKey(DBServiceDefinition service, String sql, Map<String, String> parameters) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(service.serviceType == null ? "" : service.serviceType.toUpperCase())
-                .append('#').append(service.serviceName)
-                .append('#').append(service.serviceVersion)
-                .append('|').append(service.searchPath == null ? "" : service.searchPath)
-                .append('|').append(sql);
-        if (parameters != null && !parameters.isEmpty()) {
-            // 按键排序以保证稳定
-            List<String> keys = new ArrayList<>(parameters.keySet());
-            Collections.sort(keys);
-            sb.append('|');
-            for (String key : keys) {
-                sb.append(key).append('=').append(parameters.get(key)).append('&');
-            }
-            sb.deleteCharAt(sb.length() - 1);
-        }
-        return sb.toString();
+    private static String generateCacheKey(String searchPath, String executedSql) {
+        // 用长度前缀 + \u0000 分隔 searchPath 与 SQL：即使文本里出现分隔符也不会产生歧义。
+        String path = searchPath == null ? "" : searchPath;
+        return path.length() + ":" + path + '\u0000' + executedSql;
     }
 
     // 估计对象的大小
@@ -689,6 +627,18 @@ public class APIService {
                 dbService.description = "NO DESCRIPTION.";
             }
             dbService.searchPath = serviceDefinitionJsonObj.getString("searchPath");
+            String filterText = serviceDefinitionJsonObj.getString("filter");
+            if (filterText != null && !filterText.isBlank()) {
+                try {
+                    dbService.filter = filterText;
+                    dbService.filterProgram = DataFilter.parse(filterText);
+                } catch (FilterException invalidFilter) {
+                    logger.warn("[SERVER][LOAD       ] Invalid filter ignored: {} (serviceName={}, serviceVersion={}) from {}",
+                            invalidFilter.getMessage(), dbService.serviceName, dbService.serviceVersion, source);
+                    // 与非法 category/maxExecutionTime 一致：跳过这一条定义
+                    continue;
+                }
+            }
             if (serviceDefinitionJsonObj.containsKey("snapshotLimit")) {
                 dbService.snapshotLimit =
                         Utils.convertDurationStrToSeconds(serviceDefinitionJsonObj.getString("snapshotLimit")) * 1000;
@@ -899,6 +849,17 @@ public class APIService {
                 dbService.description = "NO DESCRIPTION.";
             }
             dbService.searchPath = bodyObject.getString("searchPath");
+            String filterText = bodyObject.getString("filter");
+            if (filterText != null && !filterText.isBlank()) {
+                try {
+                    dbService.filter = filterText;
+                    dbService.filterProgram = DataFilter.parse(filterText);
+                } catch (FilterException invalidFilter) {
+                    ctx.json(Map.of("retCode", -1,
+                            "retMsg", "Rejected. Invalid filter: " + invalidFilter.getMessage()));
+                    return;
+                }
+            }
             if (bodyObject.containsKey("snapshotLimit")) {
                 dbService.snapshotLimit =
                         Utils.convertDurationStrToSeconds(bodyObject.getString("snapshotLimit")) * 1000;
@@ -974,6 +935,9 @@ public class APIService {
                         item.put("serviceVersion", dbServiceDefinition.serviceVersion);
                         item.put("category", dbServiceDefinition.category);
                         item.put("searchPath", dbServiceDefinition.searchPath);
+                        if (dbServiceDefinition.filter != null) {
+                            item.put("filter", dbServiceDefinition.filter);
+                        }
                         item.put("sql", dbServiceDefinition.sql);
                         item.put("description", dbServiceDefinition.description);
                         item.put("serviceType", dbServiceDefinition.serviceType);
@@ -1217,6 +1181,9 @@ public class APIService {
             } else {
                 serviceObj.put("searchPath", "");
             }
+            if (dbService.filter != null && !dbService.filter.isBlank()) {
+                serviceObj.put("filter", dbService.filter);
+            }
             // 将snapshotLimit从毫秒转换为人类可读字符串
             long seconds = dbService.snapshotLimit / 1000;
             serviceObj.put("snapshotLimit", Utils.convertSecondsToHumanTime(seconds));
@@ -1278,6 +1245,9 @@ public class APIService {
                     serviceObj.put("searchPath", dbService.searchPath);
                 } else {
                     serviceObj.put("searchPath", "");
+                }
+                if (dbService.filter != null && !dbService.filter.isBlank()) {
+                    serviceObj.put("filter", dbService.filter);
                 }
                 long seconds = dbService.snapshotLimit / 1000;
                 serviceObj.put("snapshotLimit", Utils.convertSecondsToHumanTime(seconds));

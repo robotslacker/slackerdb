@@ -43,7 +43,6 @@ public final class DataFilter {
         Map<String, Object> filtered = new HashMap<>(data);
         filtered.put("dataset", result.rows());
         filtered.put("affectedRows", result.rows().size());
-        filtered.put("totalRows", result.totalRows());
         return filtered;
     }
 }
