@@ -52,7 +52,7 @@ It runs either as a standalone server (`dbserver`, `dbproxy`) or **embedded dire
 
     # All compiled results will be placed in the dist directory:
     #    slackerdb-dist_0.2.2.zip
-    #        distribution package - standalone jar packages, plugin jar,
+    #        distribution package - standalone jar packages,
     #        default configuration files and start/stop scripts.
     #    slackerdb-src_0.2.2.zip
     #        source package - the complete multi-module Maven project, the same
@@ -3272,27 +3272,38 @@ public class SimplePluginRunner {
 }
 ----
 
-==== Job Scheduler Plugin (plugin-scheduler)
+==== Job Scheduler (built-in capability, config keys plugin-scheduler.*)
 
-SlackerDB can load a job scheduler plugin that **runs HOP workflows or scripts on a schedule, driven by project templates**.
+SlackerDB ships a built-in job scheduler that **runs HOP workflows or scripts on a schedule, driven by project templates**.
 
 Typical usage: put a HOP project (`.hwf`/`.hpl` files, including the steps that execute SQL) into a "project template",
-create an instance and bring it online with one call — the plugin first runs the one-off initialization tasks
+create an instance and bring it online with one call — the scheduler first runs the one-off initialization tasks
 in order, then automatically runs the main flow on its cron schedule, recording logs and history for every run.
 
-It is an **optional plugin**: whether it is loaded is decided by the server's `plugins_dir` setting.
+**When is it available?** Entirely configuration-driven — no plugin directory involved:
+
+* Management port disabled (`port_x=-1`): none of the management capabilities, including the scheduler, exist;
+* Management port enabled but `plugin-scheduler.home` / `plugin-scheduler.projectHome` missing:
+  **the capability does not exist** — no `/scheduler/*` routes, no tables, no Quartz,
+  `/capabilities.features.etl=false`, and `/status.scheduler` explains why;
+* Configured but unusable (directory missing, `hop.runScript` pointing nowhere, ...): **startup is refused**,
+  and a failed startup rolls back the listeners/thread pools that were already started;
+* Read-only instance (`access_mode=READ_ONLY`): **no capability**, and the configuration is not validated
+  (creating the metadata tables cannot work anyway);
+* `plugin-scheduler.hop.runScript` is **not a prerequisite**: without it the scheduler still runs, only HOP tasks
+  are unavailable (`SHELL`/`COMMAND` are unaffected). If it is set, it must be valid;
+* Directories are **never created automatically**: `home` and `projectHome` must already exist.
 
 ===== Quick Start
 
-. *Prepare HOP*: the plugin does not bundle HOP. Prepare a HOP 2.20+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
+. *Prepare HOP*: the distribution does not bundle HOP. Prepare a HOP 2.20+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
   HOP 2.20 requires JDK 21. `plugin-scheduler.hop.javaHome` may be left empty; when empty, the JDK running
   dbserver (`java.home`) is used — usually the same JDK 21 that started the server. Set it only when a
   separate JDK is required.
-. *Deploy the plugin*: put the plugin JAR into the plugin directory and enable it in the server configuration file:
+. *Enable the capability*: set `home` / `projectHome` in the server configuration file (`plugins_dir` is no longer needed):
 +
 [source,properties]
 ----
-plugins_dir=plugins
 plugin-scheduler.home=data/scheduler
 plugin-scheduler.projectHome=data/scheduler/projects
 plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
@@ -3464,7 +3475,7 @@ queried through the API; expired history rows and log files are cleaned up autom
 
 ===== Notes
 
-* HOP is **not** bundled with the plugin; provide a HOP 2.20+ distribution and configure `plugin-scheduler.hop.runScript`.
+* HOP is **not** bundled with the distribution; provide a HOP 2.20+ distribution and configure `plugin-scheduler.hop.runScript`.
   HOP runs as a separate process, so no JVM parameters of the database server need to be changed.
 * Since HOP 2.20 the scheduler registers its project and lifecycle environment inside each `hop-run` process
   (`--project-locations`, `--environments`, `--in-memory`). It therefore no longer depends on the
@@ -3475,7 +3486,7 @@ queried through the API; expired history rows and log files are cleaned up autom
   `-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8` to `HOP_OPTIONS`, so Chinese task
   names/values no longer garble the task log on Windows. `SHELL`/`COMMAND` output still uses the platform
   encoding.
-* The HOP project must satisfy the following (the plugin self-checks this when an instance is created and warns):
+* The HOP project must satisfy the following (the scheduler self-checks this when an instance is created and warns):
   **if the template's `project-config.json` declares `"parentProjectName": "default"`, a `default/` project must exist
   under the template root and its own `parentProjectName` must be empty** (a parent project is optional — in that case
   leave `parentProjectName` empty in the template itself);
@@ -3483,7 +3494,7 @@ queried through the API; expired history rows and log files are cleaned up autom
 * Termination is best-effort: timeouts and aborts terminate `hop-run` and its child processes, but long-running
   transactions inside HOP are not guaranteed to roll back immediately
 * Single-node scheduling only; multiple nodes are not supported
-* The plugin has no built-in authentication — expose the management port only on trusted networks
+* The scheduler has no built-in authentication — expose the management port only on trusted networks
 
 ==== Plugin Management API
 

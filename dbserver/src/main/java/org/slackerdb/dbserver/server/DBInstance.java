@@ -1347,7 +1347,26 @@ public class DBInstance {
                 javalinLogger.setLevel(Level.OFF);
                 jettyLogger.setLevel(Level.OFF);
             }
-            this.dbInstanceX = new DBInstanceX(this);
+            // 管理口装配失败（含内置调度能力的配置错误）必须让启动失败，并且**先回滚**：
+            // 此时 pgwire 监听器、连接池、后台线程都已经起来了，不回滚就会把端口/句柄/线程
+            // 留在同一个 JVM 里（生产上是进程退出，测试与嵌入模式下就是泄漏）。
+            try {
+                this.dbInstanceX = new DBInstanceX(this);
+            } catch (Exception managementException) {
+                logger.error("[SERVER][STARTUP    ] Management server failed, rolling back startup.",
+                        managementException);
+                try {
+                    stop();
+                } catch (Exception stopException) {
+                    logger.warn("[SERVER][STARTUP    ] Cleanup after failed management startup also failed.",
+                            stopException);
+                }
+                if (managementException instanceof ServerException serverException) {
+                    throw serverException;
+                }
+                throw new ServerException("Management server failed. " + managementException.getMessage(),
+                        managementException);
+            }
         }
         else
         {

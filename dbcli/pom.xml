@@ -236,7 +236,7 @@
                                         <exclude>org.robotslacker:slackerdb-dbproxy</exclude>
                                         <exclude>org.robotslacker:slackerdb-plugin</exclude>
                                         <exclude>org.robotslacker:slackerdb-plugin-example</exclude>
-                                        <exclude>org.robotslacker:slackerdb-plugin-scheduler</exclude>
+                                        <exclude>org.robotslacker:slackerdb-dbserver-scheduler</exclude>
                                         <exclude>io.netty:*</exclude>
                                         <exclude>io.javalin:*</exclude>
                                         <exclude>org.duckdb:duckdb_jdbc</exclude>

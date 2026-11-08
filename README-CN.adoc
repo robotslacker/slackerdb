@@ -24,7 +24,7 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
 * *插件系统* —— 基于 PF4J 的可扩展插件框架，用于自定义功能、HTTP 端点与后台任务，支持运行时加载/启动/停止/卸载。
 * *数据加密* —— 利用 DuckDB 原生加密实现静态数据保护。
 * *命令行访问* —— 支持一个类似psql的自定义命令行客户端，不仅可以执行批处理SQL脚本，各种SQL语句，还能进行复杂的并发作业协同，SQL运行结果比对等。
-* *作业编排*  —— 利用插件能力，提供基于HOP运行的作业编排，用来定时执行基于工作流的作业调度。
+* *作业编排*  —— 内置调度能力，提供基于HOP运行的作业编排，用来定时执行基于工作流的作业调度。
 * *控制台访问*  —— 当前工作进展中。 将提供完整的，基于浏览器的图形访问工作台。
 * *数据库代理*   —— 支持通过代理管理多个数据库实例，并通过统一端口来连接到不同的实例上。
 
@@ -54,8 +54,7 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
 
     # 所有编译结果都会放在 dist 目录中：
     #    slackerdb-dist_0.2.2.zip
-    #        发布包 —— standalone 形式的 Jar 包、插件 Jar 包、
-    #        默认配置文件以及启停脚本。
+    #        发布包 —— standalone 形式的 Jar 包、默认配置文件以及启停脚本。
     #    slackerdb-src_0.2.2.zip
     #        源码包 —— 完整的多模块 Maven 工程，内容等同于一次浅克隆
     #        （不含 git 历史，也不含任何编译产物）。解开后在该目录里
@@ -3158,26 +3157,36 @@ public class SimplePluginRunner {
 }
 ----
 
-==== 作业调度器插件（plugin-scheduler）
+==== 作业调度器（内置能力，配置键 plugin-scheduler.*）
 
-SlackerDB 可以加载一个作业调度插件，用于**按项目模板定时执行 HOP 工作流或脚本**。
+SlackerDB 内置作业调度能力，用于**按项目模板定时执行 HOP 工作流或脚本**。
 
 典型用法：把一个 HOP 工程（`.hwf`/`.hpl`，其中包含执行 SQL 的步骤）放进"项目模板"，
-创建实例后一键上线 —— 插件先串行执行初始化类任务，成功后自动按 cron 周期运行主流程，
+创建实例后一键上线 —— 调度器先串行执行初始化类任务，成功后自动按 cron 周期运行主流程，
 并记录每次执行的日志与历史。
 
-它是**可选插件**：是否加载由服务器配置的 `plugins_dir` 决定。
+**启用规则**（能力是否"在场"完全由配置决定，不需要插件目录）：
+
+* 管理端口未启用（`port_x=-1`）：所有管理口能力（含调度器）都不存在；
+* 已启用管理端口，但没有配置 `plugin-scheduler.home` 或 `plugin-scheduler.projectHome`：
+  **没有这个能力** —— 不注册 `/scheduler/*` 路由、不建表、不启动 Quartz，
+  `/capabilities.features.etl=false`，`/status.scheduler` 会给出原因；
+* 配置齐备但不可用（目录不存在、`hop.runScript` 指向不存在的文件等）：**拒绝启动**，
+  启动失败会回滚已启动的监听器/线程池；
+* 只读实例（`access_mode=READ_ONLY`）：**没有这个能力**，且不校验配置（建表本来就做不了）；
+* `plugin-scheduler.hop.runScript` **不是启用前提**：不配置时照常启用，只是 HOP 类型任务不可执行
+  （`SHELL`/`COMMAND` 不受影响）；一旦配置了就必须有效；
+* 目录**不会被自动创建**：`home` 与 `projectHome` 必须事先存在。
 
 ===== 快速开始
 
-. *准备 HOP*：插件包内不含 HOP，需要单独准备一份 HOP 2.20+ 发行版，记下 `hop-run.bat`/`hop-run.sh` 的路径。
+. *准备 HOP*：发行包内不含 HOP，需要单独准备一份 HOP 2.20+ 发行版，记下 `hop-run.bat`/`hop-run.sh` 的路径。
   HOP 2.20 要求 JDK 21。`plugin-scheduler.hop.javaHome` 可留空；留空时使用 dbserver 当前运行的
   JDK（`java.home`），通常就是启动服务端的那个 21。需要单独指定时再填写绝对路径。
-. *部署插件*：把插件 JAR 放进插件目录，并在服务器配置文件中启用：
+. *启用调度能力*：在服务器配置文件中配齐 `home` / `projectHome` 即启用（不再需要 `plugins_dir`）：
 +
 [source,properties]
 ----
-plugins_dir=plugins
 plugin-scheduler.home=data/scheduler
 plugin-scheduler.projectHome=data/scheduler/projects
 plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
@@ -3343,7 +3352,7 @@ DB_PASSWORD=******
 
 ===== 注意事项
 
-* 插件包内**不含 HOP**，必须单独提供 HOP 2.20+ 发行版并配置 `plugin-scheduler.hop.runScript`；
+* 发行包内**不含 HOP**，必须单独提供 HOP 2.20+ 发行版并配置 `plugin-scheduler.hop.runScript`；
   HOP 以独立进程运行，因此不需要为数据库服务器调整任何 JVM 参数；
 * 自 HOP 2.20 起，调度器在每次 `hop-run` 子进程内用 `--project-locations`、`--environments`、
   `--in-memory` 注册项目与环境，不再依赖运行目录里的 `hop-config.json`：并行任务不会互相覆盖环境，
@@ -3359,7 +3368,7 @@ DB_PASSWORD=******
   **`metadata/workflow-run-configuration/local.json` 必须存在**（对应默认 runconfig `local`）
 * 任务是"尽力终止"：超时/中止会终止 `hop-run` 及其子进程，但 HOP 内部的长事务不保证立即回滚
 * 当前为单实例调度，不支持多节点
-* 该插件未内置鉴权，请只在受信网络暴露管理端口
+* 该调度器未内置鉴权，请只在受信网络暴露管理端口
 
 ==== 插件管理 API
 
