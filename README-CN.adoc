@@ -3175,7 +3175,7 @@ SlackerDB 内置作业调度能力，用于**按项目模板定时执行 HOP 工
   启动失败会回滚已启动的监听器/线程池；
 * 只读实例（`access_mode=READ_ONLY`）：**没有这个能力**，且不校验配置（建表本来就做不了）；
 * `plugin-scheduler.hop.runScript` **不是启用前提**：不配置时照常启用，只是 HOP 类型任务不可执行
-  （`SHELL`/`COMMAND` 不受影响）；一旦配置了就必须有效；
+  （`SHELL` 不受影响）；一旦配置了就必须有效；
 * 目录**不会被自动创建**：`home` 与 `projectHome` 必须事先存在。
 
 ===== 快速开始
@@ -3264,8 +3264,8 @@ data/scheduler/projects/                 ← 模板根（projectHome）
 |===
 | 字段 | 说明
 
-| `taskScript` | `HOP` 任务填 `.hwf`/`.hpl` 文件名；`SHELL`/`COMMAND` 任务填命令行
-| `taskScriptType` | `HOP`（默认）/ `SHELL` / `COMMAND`
+| `taskScript` | `HOP` 任务填 `.hwf`/`.hpl` 文件名；`SHELL` 任务填命令行；`DBCLI` 任务填 dbcli 脚本文件名（相对本次 run 的 `flow/<projectType>`，或绝对路径）
+| `taskScriptType` | `HOP`（默认）/ `SHELL` / `DBCLI`
 | `taskRunPolicy` | `RUN_ONCE` 只跑一次（默认）/ `CRONTAB` 按 cron / `INTERVAL` 按固定间隔
 | `taskCrontabExpr` | Quartz cron（6 或 7 段，如 `0 1/2 * * * ? *`）；可用 `describeCrontabExpr` 接口校验
 | `taskInterval` | `INTERVAL` 的间隔秒数
@@ -3282,12 +3282,27 @@ data/scheduler/projects/                 ← 模板根（projectHome）
 找不到清单不会报错，实例就是没有预置任务。任务列表也可以用创建实例接口的 `tasks` 参数直接传入。
 
 上表字段在**两种入口上通用**（模板清单与 `POST /scheduler/run/create` 的内联 `tasks[]`）。内联任务会**先校验后落地**：
-`taskScriptType` 只接受 `HOP`/`SHELL`/`COMMAND`（默认 `HOP`），策略、`taskRetryTimes`/`taskRetryInterval`、`taskMandatory`、
+`taskScriptType` 只接受 `HOP`/`SHELL`/`DBCLI`（默认 `HOP`），策略、`taskRetryTimes`/`taskRetryInterval`、`taskMandatory`、
 `variables`（只支持扁平标量值）同样校验，**字段名拼错（未知字段）也会被拒绝**；任一条不合格返回 `400` 与 `problems`
 清单，且不会创建实例目录与运行记录。模板清单里出现未知字段只记一条 warning（不阻断装载）。
 
 创建实例请求的**顶层**同理：只接受 `projectType` / `configJson` / `runId` / `tasks`，且 `tasks` 必须是数组；
 顶层未知字段（例如把 `tasks` 拼成 `task`）一律 `400`，不会静默回落到模板任务。
+
+===== DBCLI 任务
+
+`taskScriptType=DBCLI` 时，调度器在**进程内**运行一个 dbcli 脚本：与 `dbcli --execute <file>` 走同一条执行路径
+（语句切分、`_SET`/`_WHENEVER`/`_START`/`_ASSERT`、输出格式都相同），不是另起一个 dbcli 进程。
+
+* *脚本位置*：`taskScript` 相对本次 run 的 `flow/<projectType>`（项目模板被复制过去的位置），也可以写绝对路径；
+* *连接*：脚本以普通客户端身份连回**本实例的数据服务端口**（`jdbc:slackerdb://<host>:<port>/<database>`），
+  因此必须启用 `--port`；`port=-1` 时 DBCLI 任务会明确失败。需要连别的地址时用
+  `plugin-scheduler.dbcli.connect=jdbc:slackerdb://host:port/db` 覆盖；脚本里自己写的 `_connect` 会覆盖默认连接；
+* *变量*：调度器变量（框架变量 + 三层业务变量）可在脚本里用 `${NAME}` 引用；
+* *超时与中止*：到 `taskTimeout` 或被中止时，停止信号让脚本在**下一条语句**前停下，并取消正在执行的 SQL；
+* *退出码*：沿用 dbcli 语义——只有脚本里的 `_EXIT n` / `_WHENEVER ERROR EXIT n` 会改变退出码；
+  脚本内部发生过的 SQL 错误只计数（任务日志里会提示），不改变任务成败。要让 SQL 错误导致任务失败，
+  在脚本开头写 `_WHENEVER ERROR EXIT 1`。
 
 ===== 变量：给 HOP 传连接信息
 
@@ -3360,7 +3375,7 @@ DB_PASSWORD=******
   仅在 HOP 2.19 及更早版本上需要设置 `plugin-scheduler.hop.inMemoryProject=false` 回退到旧行为；
 * HOP 输出按 UTF-8 解码：调度器会导出 `HOP_WINDOWS_SHELL_ENCODING=65001`，并在 `HOP_OPTIONS`
   末尾追加 `-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8`，
-  避免 Windows 下中文任务名/变量把任务日志写成乱码；`SHELL`/`COMMAND` 仍按平台本地编码解码；
+  避免 Windows 下中文任务名/变量把任务日志写成乱码；`SHELL` 仍按平台本地编码解码；
 * HOP 工程需要满足（创建实例时会自检并提示）：
   **若模板的 `project-config.json` 写了 `"parentProjectName": "default"`，则模板根下必须有 `default/` 项目，
   且它的 `project-config.json` 里 `parentProjectName` 留空**（也可以不用父项目，此时模板自己的

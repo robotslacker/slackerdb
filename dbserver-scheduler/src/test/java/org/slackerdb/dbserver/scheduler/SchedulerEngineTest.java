@@ -533,11 +533,19 @@ class SchedulerEngineTest {
         assertTrue(unknownResult.errorMessage.contains("不支持的任务类型"),
                 "错误信息应指出类型不受支持，实际: " + unknownResult.errorMessage);
 
-        // SHELL / COMMAND 仍然照常执行
-        TaskRequest command = shell(runHome, "command", "echo HELLO-COMMAND", 30);
-        command.scriptType = "COMMAND";
-        TaskResult commandResult = new ProcessTaskExecutor(logger).execute(command);
-        assertTrue(commandResult.isSuccess(), "COMMAND 应正常执行: " + commandResult.describe());
+        // SHELL 是唯一的命令行类型，照常执行
+        TaskRequest shellTask = shell(runHome, "shell-ok", "echo HELLO-SHELL", 30);
+        TaskResult shellResult = new ProcessTaskExecutor(logger).execute(shellTask);
+        assertTrue(shellResult.isSuccess(), "SHELL 应正常执行: " + shellResult.describe());
+
+        // COMMAND 已移除：和未知类型一样直接拒绝，绝不当成命令行执行
+        TaskRequest removed = shell(runHome, "removed-command", "echo SHOULD-NOT-RUN", 30);
+        removed.scriptType = "COMMAND";
+        TaskResult removedResult = new ProcessTaskExecutor(logger).execute(removed);
+        assertEquals(TaskResult.EXIT_START_FAILED, removedResult.exitCode,
+                "COMMAND 已移除，不应被执行: " + removedResult.describe());
+        assertTrue(removedResult.errorMessage.contains("不支持的任务类型"),
+                "错误信息应指出类型不受支持，实际: " + removedResult.errorMessage);
     }
 
     // ==================================================================

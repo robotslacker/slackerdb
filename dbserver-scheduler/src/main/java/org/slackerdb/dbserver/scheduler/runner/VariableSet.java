@@ -74,7 +74,7 @@ public final class VariableSet {
         return new VariableSet(expanded);
     }
 
-    /** 变量值 → 进程环境变量（SHELL/COMMAND 任务：注入为子进程环境变量）。 */
+    /** 变量值 → 进程环境变量（SHELL 任务：注入为子进程环境变量）。 */
     public Map<String, String> asProcessEnv() {
         return new LinkedHashMap<>(values);
     }

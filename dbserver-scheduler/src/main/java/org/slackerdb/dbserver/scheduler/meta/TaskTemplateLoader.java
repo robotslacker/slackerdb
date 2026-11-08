@@ -48,8 +48,15 @@ public final class TaskTemplateLoader {
     /** 支持的并发策略。 */
     public static final Set<String> PARALLEL_POLICIES =
             Set.of("PARALLEL", "SERIAL_DISCARD", "SERIAL_DELAY", "SERIAL_CATCHUP");
-    /** 支持的脚本类型（SQL 由 HOP 工作流内的 SQL action 执行，不在此列）。 */
-    public static final Set<String> SCRIPT_TYPES = Set.of("HOP", "SHELL", "COMMAND");
+    /**
+     * 支持的脚本类型：{@code HOP}（工作流）、{@code SHELL}（整条命令行）、
+     * {@code DBCLI}（在进程内运行 dbcli 脚本）。
+     *
+     * <p>SQL 由 HOP 工作流内的 SQL action 执行（或写成 DBCLI 脚本），不在此列。类型清单用
+     * {@link List} 而不是 {@link Set}，是为了让错误/告警信息里的枚举顺序稳定
+     * （{@code Set.of} 的迭代顺序不保证）。</p>
+     */
+    public static final List<String> SCRIPT_TYPES = List.of("HOP", "SHELL", "DBCLI");
 
     /**
      * 默认任务类型：模板清单与 API 传入的任务定义**共用**这一个默认值。

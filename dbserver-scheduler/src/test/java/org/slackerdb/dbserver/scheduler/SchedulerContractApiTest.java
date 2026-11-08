@@ -199,7 +199,7 @@ class SchedulerContractApiTest {
                   "projectType": "demo",
                   "tasks": [
                     { "taskName": "no-type", "taskScript": "echo hi" },
-                    { "taskName": "lower-type", "taskScript": "echo hi", "taskScriptType": "command" }
+                    { "taskName": "lower-type", "taskScript": "echo hi", "taskScriptType": "shell" }
                   ]
                 }
                 """.formatted(runId));
@@ -215,7 +215,7 @@ class SchedulerContractApiTest {
                         "taskScriptType should default to HOP (same rule as TaskTemplateLoader), actual: "
                                 + task.getTaskScriptType());
             } else {
-                assertEquals("COMMAND", task.getTaskScriptType(),
+                assertEquals("SHELL", task.getTaskScriptType(),
                         "a lower-case type should be normalised to upper case, actual: " + task.getTaskScriptType());
             }
         }

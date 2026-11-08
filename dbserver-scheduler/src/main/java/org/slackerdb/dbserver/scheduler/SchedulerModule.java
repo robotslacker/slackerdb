@@ -16,7 +16,7 @@ import java.util.Map;
  * 调度能力（ETL）：内置在 dbserver 里，按配置决定是否在场。
  *
  * <p>提供基于 cron 的作业调度：可以运行 HOP 工作流（{@code .hwf}/{@code .hpl}）以及
- * SHELL/COMMAND 类型的任务，项目模板放在文件系统上。（SQL 不是任务类型：SQL 在 HOP 工作流
+ * SHELL / DBCLI 类型的任务，项目模板放在文件系统上。（SQL 不是任务类型：SQL 在 HOP 工作流
  * 的 SQL 动作里执行。）</p>
  *
  * <h2>启用规则（重要）</h2>
@@ -29,7 +29,7 @@ import java.util.Map;
  *   <li><b>只读实例 = 没有这个能力</b>：{@code access_mode=READ_ONLY} 时不启用，也不校验配置
  *       （只读优先于校验；建表本来就做不了）。</li>
  *   <li><b>HOP 不是启用前提</b>：{@code plugin-scheduler.hop.runScript} 为空时照常启用，
- *       只是 HOP 类型任务不可执行（SHELL/COMMAND 不受影响）；一旦给了值就必须有效。</li>
+ *       只是 HOP 类型任务不可执行（SHELL 不受影响）；一旦给了值就必须有效。</li>
  * </ul>
  *
  * <p>配置键沿用 {@code <pluginId>.<param>} 形式（例如 {@code plugin-scheduler.home}）：
@@ -57,6 +57,9 @@ public final class SchedulerModule {
     private final String projectHome;
     /** HOP 运行环境配置（方案 A：Hop 独立目录 + hop-run 命令行，非内嵌）。 */
     private final TaskRequest.HopConfig hopConfig;
+
+    /** DBCLI 任务连回本实例的连接串；为空表示没有可用的数据服务端口。 */
+    private final String dbcliConnect;
 
     private SchedulerMeta meta;
     private DynamicQuartzScheduler quartzScheduler;
@@ -91,6 +94,16 @@ public final class SchedulerModule {
      */
     public SchedulerModule(Javalin app, Logger logger, Connection dbConnection,
                            Map<String, String> properties) throws SchedulerConfigException {
+        this(app, logger, dbConnection, properties, null);
+    }
+
+    /**
+     * @param dbcliConnect DBCLI 任务连回本实例的连接串（由宿主按数据服务端口生成）；
+     *                     {@code null} 表示本实例没有可供 DBCLI 连接的端口，DBCLI 任务会在执行时明确失败
+     */
+    public SchedulerModule(Javalin app, Logger logger, Connection dbConnection,
+                           Map<String, String> properties, String dbcliConnect)
+            throws SchedulerConfigException {
         if (app == null) {
             throw new IllegalArgumentException("management application is required by the scheduler module");
         }
@@ -98,6 +111,7 @@ public final class SchedulerModule {
         this.logger = logger;
         this.dbConnection = dbConnection;
         this.properties = properties == null ? Map.of() : properties;
+        this.dbcliConnect = dbcliConnect;
 
         this.workHome = value(this.properties, "home");
         this.projectHome = value(this.properties, "projectHome");
@@ -133,7 +147,7 @@ public final class SchedulerModule {
                     hopConfig.environmentName, hopConfig.runConfig, hopConfig.inMemoryProject);
         } else {
             logger.warn("[SCHEDULER] 未配置 {}hop.runScript，HOP 类型任务将无法执行"
-                    + "（SHELL/COMMAND 类型不受影响）", KEY_PREFIX);
+                    + "（SHELL 类型不受影响）", KEY_PREFIX);
         }
 
         // 元数据层：sysaux.v$scheduler_* 三张表
@@ -146,7 +160,7 @@ public final class SchedulerModule {
 
         // REST 路由
         this.controller = new SchedulerController(app, meta, quartzScheduler, logger,
-                workHome, projectHome, hopConfig);
+                workHome, projectHome, hopConfig, dbcliConnect);
         controller.registerRoutes();
 
         // 重启 reconcile：Quartz 用 RAMJobStore，重启后调度状态全丢。

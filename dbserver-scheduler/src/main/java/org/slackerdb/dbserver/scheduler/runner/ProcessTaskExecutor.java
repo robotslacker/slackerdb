@@ -25,19 +25,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 外部进程执行器：SHELL / COMMAND 直接跑命令行；HOP 跑 {@code hop-run} 命令行。
+ * 外部进程执行器：SHELL 直接跑命令行；HOP 跑 {@code hop-run} 命令行。
  *
  * <p>行为对齐历史实现（老 scheduler 的 {@code SingleProcessRunner}），并修正其缺陷：</p>
  * <ul>
  *   <li>stdout+stderr 合并后由泵线程读取，解码后以 UTF-8 <b>追加</b>写入本次执行专属日志文件
- *       （HOP 子进程被要求输出 UTF-8；SHELL/COMMAND 按平台本地编码解码）；</li>
+ *       （HOP 子进程被要求输出 UTF-8；SHELL 按平台本地编码解码）；</li>
  *   <li>超时到点先 {@code destroy()} 再 {@code destroyForcibly()}，最后按平台兜底
  *       （Windows {@code taskkill /F /T}，Unix {@code kill -9}），<b>连同子孙进程一起清理</b>；</li>
  *   <li>{@link #cancel()} 支持用户主动中止（老实现的 {@code terminate()}）；</li>
  *   <li>退出码归一化，超时与中止可区分（见 {@link TaskResult}）。</li>
  * </ul>
  *
- * <p>命令既支持参数数组（HOP，避免手工拼串再切词），也支持整条命令行字符串（SHELL/COMMAND，
+ * <p>命令既支持参数数组（HOP，避免手工拼串再切词），也支持整条命令行字符串（SHELL，
  * 复用带引号感知的切词）。</p>
  */
 public final class ProcessTaskExecutor {
@@ -116,10 +116,10 @@ public final class ProcessTaskExecutor {
         //
         // HOP：HopCommandBuilder 通过 HOP_WINDOWS_SHELL_ENCODING 与 HOP_OPTIONS 强制子进程
         // 以 UTF-8 输出（见 environment()），因此这里必须按 UTF-8 解码。
-        // SHELL/COMMAND：没有编码约定，沿用 native.encoding（Windows 中文为 GBK）。
+        // SHELL：没有编码约定，沿用 native.encoding（Windows 中文为 GBK）。
         Charset outputCharset = isHop(request) ? StandardCharsets.UTF_8 : nativeCharset();
         // 逐行解码时的兜底编码：HOP 正常是 UTF-8，万一脚本没按约定输出则回退本地编码；
-        // SHELL/COMMAND 相反（本地编码优先，UTF-8 兜底）。
+        // SHELL 相反（本地编码优先，UTF-8 兜底）。
         Charset fallbackCharset = isHop(request) ? nativeCharset() : StandardCharsets.UTF_8;
         try {
             process = builder.start();
@@ -232,7 +232,7 @@ public final class ProcessTaskExecutor {
     }
 
     /**
-     * 构造命令行：HOP 交给 {@link HopCommandBuilder}，SHELL/COMMAND 按平台包装成"经 shell 执行一条命令行"。
+     * 构造命令行：HOP 交给 {@link HopCommandBuilder}，SHELL 按平台包装成"经 shell 执行一条命令行"。
      *
      * <p>类型白名单只有一处（{@link TaskTemplateLoader#SCRIPT_TYPES}）：不在名单里的一律**明确失败**，
      * 绝不当成命令行去执行。{@code SQL} 曾经是一条独立分支（只会抛错），现已并入这条通用判定——
@@ -347,7 +347,7 @@ public final class ProcessTaskExecutor {
     }
 
     /**
-     * SHELL/COMMAND 子进程实际使用的本地编码。JDK18+ 的 defaultCharset 默认是 UTF-8（JEP 400），
+     * SHELL 子进程实际使用的本地编码。JDK18+ 的 defaultCharset 默认是 UTF-8（JEP 400），
      * 但 Windows 的 cmd 仍按控制台代码页输出，因此优先用 native.encoding。
      * （HOP 子进程由 {@link HopCommandBuilder} 强制 UTF-8，不依赖这里。）
      */
@@ -437,7 +437,7 @@ public final class ProcessTaskExecutor {
     /**
      * 命令行切词：按空白切分，引号内保留（引号本身去掉）。
      *
-     * <p>仅用于 SHELL/COMMAND 类型的整条命令行。HOP 类型走参数数组，不经过这里，
+     * <p>仅用于 SHELL 类型的整条命令行。HOP 类型走参数数组，不经过这里，
      * 因此路径含空格也不会被切错。</p>
      */
     static List<String> splitCommandLine(String commandLine) {

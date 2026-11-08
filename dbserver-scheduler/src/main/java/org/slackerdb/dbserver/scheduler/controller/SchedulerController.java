@@ -44,6 +44,9 @@ public class SchedulerController {
     /** Hop 运行环境配置（方案 A：Hop 独立目录 + 命令行执行）。 */
     private final org.slackerdb.dbserver.scheduler.runner.TaskRequest.HopConfig hopConfig;
 
+    /** DBCLI 任务的连接串（{@code jdbc:slackerdb://host:port/db}）；为空表示本实例没有可连的端口。 */
+    private final String dbcliConnect;
+
     /** 全局变量层：{@code <scheduler.home>/variables.properties}。 */
     private final java.util.Map<String, String> globalVariables;
 
@@ -60,6 +63,14 @@ public class SchedulerController {
                                DynamicQuartzScheduler quartzScheduler,
                                Logger logger, String workHome, String projectHome,
                                org.slackerdb.dbserver.scheduler.runner.TaskRequest.HopConfig hopConfig) {
+        this(app, meta, quartzScheduler, logger, workHome, projectHome, hopConfig, null);
+    }
+
+    public SchedulerController(Javalin app, SchedulerMeta meta,
+                               DynamicQuartzScheduler quartzScheduler,
+                               Logger logger, String workHome, String projectHome,
+                               org.slackerdb.dbserver.scheduler.runner.TaskRequest.HopConfig hopConfig,
+                               String dbcliConnect) {
         this.app = app;
         this.meta = meta;
         this.quartzScheduler = quartzScheduler;
@@ -68,6 +79,7 @@ public class SchedulerController {
         this.projectHome = projectHome;
         this.hopConfig = hopConfig == null
                 ? new org.slackerdb.dbserver.scheduler.runner.TaskRequest.HopConfig() : hopConfig;
+        this.dbcliConnect = dbcliConnect;
         this.globalVariables = org.slackerdb.dbserver.scheduler.runner.VariableSet
                 .loadProperties(Paths.get(workHome, "variables.properties"));
         this.orchestrator = new org.slackerdb.dbserver.scheduler.quartz.RunOrchestrator(
@@ -638,7 +650,7 @@ public class SchedulerController {
      *     {
      *       "taskName": "...",
      *       "taskScript": "...",
-     *       "taskScriptType": "HOP|SHELL|COMMAND",
+     *       "taskScriptType": "HOP|SHELL|DBCLI",
      *       "taskRunPolicy": "RUN_ONCE|CRONTAB|INTERVAL",
      *       "taskFailPolicy": "STOP|CONTINUE|RETRY",
      *       "taskRetryTimes": 0,
@@ -662,7 +674,7 @@ public class SchedulerController {
      *
      * <p>顶层只接受 {@code projectType} / {@code configJson} / {@code runId} / {@code tasks}，且 {@code tasks}
      * 必须是数组；未知字段（例如把 {@code tasks} 拼成 {@code task}）直接 400 —— 否则会静默回落到模板任务。
-     * 内联任务会**先校验后落地**：{@code taskScriptType} 只接受 {@code HOP}/{@code SHELL}/{@code COMMAND}
+     * 内联任务会**先校验后落地**：{@code taskScriptType} 只接受 {@code HOP}/{@code SHELL}/{@code DBCLI}
      * （默认 {@code HOP}），策略与必填项同样校验；**未知字段也直接拒绝**（字段名拼错不再被静默忽略）。
      * 任一条不合格则整单 400，响应形如 {@code {"error":"invalid tasks","problems":[...]}}，
      * 且不会创建实例目录与运行记录。</p>
@@ -1533,6 +1545,7 @@ public class SchedulerController {
         extras.put("hopEnvironmentName", hopConfig.environmentName == null ? "" : hopConfig.environmentName);
         extras.put("hopRunConfig", hopConfig.runConfig == null ? "" : hopConfig.runConfig);
         extras.put("hopInMemoryProject", String.valueOf(hopConfig.inMemoryProject));
+        extras.put("dbcliConnect", dbcliConnect == null ? "" : dbcliConnect);
         extras.put("taskRetryTimes", String.valueOf(task.getTaskRetryTimes()));
         extras.put("taskRetryInterval", String.valueOf(task.getTaskRetryInterval()));
         return extras;

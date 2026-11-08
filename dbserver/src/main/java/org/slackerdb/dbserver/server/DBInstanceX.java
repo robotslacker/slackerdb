@@ -733,7 +733,8 @@ public class DBInstanceX {
         try {
             schedulerConnection = ((DuckDBConnection) this.backendSysConnection).duplicate();
             module = new SchedulerModule(this.managementApp, this.logger,
-                    schedulerConnection, serverConfiguration.getPluginProperties());
+                    schedulerConnection, serverConfiguration.getPluginProperties(),
+                    resolveDbcliConnect(serverConfiguration));
             module.start();
             this.schedulerModule = module;
         } catch (SchedulerConfigException e) {
@@ -764,6 +765,31 @@ public class DBInstanceX {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    /**
+     * DBCLI 任务连回本实例的连接串：默认按数据服务端口推导，可用
+     * {@code plugin-scheduler.dbcli.connect} 覆盖（例如端口只监听在内网地址、或要走代理）。
+     *
+     * <p>返回 {@code null} 表示本实例没有可供 DBCLI 连接的 TCP 端口（{@code port_x=-1} 或
+     * 仅 UDS）：DBCLI 任务会在执行时明确失败，而不是悄悄连到一个不存在的库。</p>
+     */
+    private String resolveDbcliConnect(ServerConfiguration configuration) {
+        String override = configuration.getPluginProperties()
+                .get(org.slackerdb.dbserver.scheduler.runner.DbcliTaskExecutor.CONNECT_KEY);
+        if (override != null && !override.isBlank()) {
+            return override.trim();
+        }
+        int port = configuration.getPort();
+        if (port <= 0) {
+            return null;
+        }
+        String host = configuration.getBindHost();
+        if (host == null || host.isBlank() || "0.0.0.0".equals(host) || "::".equals(host)) {
+            host = "127.0.0.1";
+        }
+        String database = this.dbInstance.instanceName;
+        return "jdbc:slackerdb://" + host + ":" + port + "/" + (database == null ? "" : database);
     }
 
     /**

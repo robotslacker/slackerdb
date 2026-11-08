@@ -8,6 +8,7 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.JobKey;
 import org.quartz.SchedulerException;
+import org.slackerdb.dbserver.scheduler.runner.DbcliTaskExecutor;
 import org.slackerdb.dbserver.scheduler.runner.ProcessTaskExecutor;
 import org.slackerdb.dbserver.scheduler.runner.TaskRequest;
 import org.slackerdb.dbserver.scheduler.runner.TaskResult;
@@ -26,7 +27,8 @@ import java.time.format.DateTimeFormatter;
 
 /**
  * 调度任务执行体：由 Quartz 触发，负责并发策略、变量装配，并把实际执行交给
- * {@link ProcessTaskExecutor}（方案 A：HOP 走 hop-run 命令行，SHELL/COMMAND 直接跑命令行）。
+ * {@link ProcessTaskExecutor}（方案 A：HOP 走 hop-run 命令行，SHELL 直接跑命令行），
+ * DBCLI 交给 {@link DbcliTaskExecutor}（进程内运行 dbcli 脚本）。
  *
  * <p>退出码来自 {@link TaskResult}，写入 JobData 供 {@link QuartzJobListener} 落历史。</p>
  */
@@ -42,6 +44,8 @@ public class QuartzJob implements InterruptableJob {
 
     /** 当前执行器（{@link #interrupt()} 可能来自其它线程）。 */
     private volatile ProcessTaskExecutor executor;
+    /** 正在运行的 DBCLI 执行器（进程内脚本），用于"中止"时协作式停止。 */
+    private volatile DbcliTaskExecutor dbcliExecutor;
     private volatile boolean interrupted = false;
 
     @Override
@@ -96,19 +100,22 @@ public class QuartzJob implements InterruptableJob {
         jobData.put("logFileResolved", logPath.toString());
 
         TaskRequest request = buildRequest(context, runHome, logPath, taskBeginTime);
-        executor = new ProcessTaskExecutor(logger);
+        boolean dbcli = isDbcli(request);
+        executor = dbcli ? null : new ProcessTaskExecutor(logger);
+        dbcliExecutor = dbcli ? new DbcliTaskExecutor(logger) : null;
 
         logger.info("[SCHEDULER] 执行任务[{}/{}]: type={}, script={}, timeout={}s, log={}",
                 runId, taskName, scriptType, script, taskTimeout, logPath);
 
         TaskResult result;
         try {
-            result = executor.execute(request);
+            result = dbcli ? dbcliExecutor.execute(request) : executor.execute(request);
         } catch (Exception e) {
             logger.error("[SCHEDULER] 任务[{}/{}] 执行异常", runId, taskName, e);
             result = TaskResult.failed(e.getMessage(), 0L, logPath.toAbsolutePath().toString());
         } finally {
             executor = null;
+            dbcliExecutor = null;
             QuartzJobStatusManager.unmarkQueued(jobKey);
         }
 
@@ -185,6 +192,11 @@ public class QuartzJob implements InterruptableJob {
             logger.info("[SCHEDULER] 收到中止请求，清理任务进程");
             current.cancel();
         }
+        DbcliTaskExecutor currentDbcli = dbcliExecutor;
+        if (currentDbcli != null) {
+            logger.info("[SCHEDULER] 收到中止请求，停止 dbcli 脚本");
+            currentDbcli.cancel();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -248,7 +260,13 @@ public class QuartzJob implements InterruptableJob {
             hop.inMemoryProject = Boolean.parseBoolean(String.valueOf(inMemoryProject).trim());
         }
         request.hop = hop;
+        request.dbcliConnect = jobData.getString("dbcliConnect");
         return request;
+    }
+
+    /** 任务类型是否是 DBCLI（在进程内跑 dbcli 脚本，不走外部进程执行器）。 */
+    private static boolean isDbcli(TaskRequest request) {
+        return request.scriptType != null && "DBCLI".equalsIgnoreCase(request.scriptType.trim());
     }
 
     /**

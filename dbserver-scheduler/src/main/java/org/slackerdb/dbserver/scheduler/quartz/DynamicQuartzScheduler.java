@@ -134,8 +134,8 @@ public class DynamicQuartzScheduler {
      *
      * @param runId            the run ID (used as group name)
      * @param taskName         the task name (used as job key name)
-     * @param scriptType       the script type (HOP, SHELL, COMMAND)
-     * @param script           HOP: workflow file name relative to PROJECT_HOME; SHELL/COMMAND: command line
+     * @param scriptType       the script type (HOP, SHELL)
+     * @param script           HOP: workflow file name relative to PROJECT_HOME; SHELL: command line
      * @param logFile          the log file path (relative to the run home is allowed)
      * @param taskRunPolicy    RUN_ONCE, CRONTAB, INTERVAL
      * @param taskFailPolicy   STOP, CONTINUE

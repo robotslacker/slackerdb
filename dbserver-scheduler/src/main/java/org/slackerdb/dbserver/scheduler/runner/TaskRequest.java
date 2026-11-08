@@ -7,8 +7,8 @@ import java.util.Map;
 /**
  * 一次任务执行的输入。
  *
- * <p>执行后端（当前只有"外部命令"一种：SHELL/COMMAND 直接执行命令行，HOP 由
- * {@link HopCommandBuilder} 拼出 hop-run 命令行）只依赖本对象，因此后续替换执行方式
+ * <p>执行后端（SHELL 直接执行命令行，HOP 由 {@link HopCommandBuilder} 拼出 hop-run 命令行，
+ * DBCLI 由 {@link DbcliTaskExecutor} 在进程内跑 dbcli 脚本）只依赖本对象，因此后续替换执行方式
  * 不需要改动调度内核。</p>
  */
 public final class TaskRequest {
@@ -19,9 +19,13 @@ public final class TaskRequest {
     public String projectType;
     /** 任务名（框架变量 {@code TASK_NAME}）。 */
     public String taskName;
-    /** 任务类型：HOP | SHELL | COMMAND。 */
+    /** 任务类型：HOP | SHELL | DBCLI。 */
     public String scriptType;
-    /** HOP：相对 {@code PROJECT_HOME} 的 .hwf/.hpl 文件名；SHELL/COMMAND：命令行原文。 */
+    /**
+     * HOP：相对 {@code PROJECT_HOME} 的 .hwf/.hpl 文件名；
+     * SHELL：命令行原文；
+     * DBCLI：dbcli 脚本文件名（相对 run 的 {@code flow/<projectType>}，或绝对路径）。
+     */
     public String script;
 
     /** 实例根目录（{@code RUN_HOME}）。 */
@@ -39,6 +43,14 @@ public final class TaskRequest {
 
     /** HOP 运行环境配置（{@code scheduler.hop.*}）。 */
     public HopConfig hop;
+
+    /**
+     * DBCLI 任务连回本实例的连接串（{@code jdbc:slackerdb://host:port/database}）。
+     *
+     * <p>由宿主按数据服务端口生成（见 {@code DBInstanceX}），也可用
+     * {@code plugin-scheduler.dbcli.connect} 覆盖；为空表示本实例没有可供 DBCLI 连接的数据服务端口。</p>
+     */
+    public String dbcliConnect;
 
     public TaskRequest() {
     }

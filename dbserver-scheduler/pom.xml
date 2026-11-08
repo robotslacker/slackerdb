@@ -22,6 +22,16 @@
     <packaging>jar</packaging>
 
     <dependencies>
+        <!--
+            dbcli：DBCLI 任务类型在进程内运行 dbcli 脚本（DbcliTaskExecutor）。
+            用 compile scope：调度器直接引用 dbcli 的 engine/sql 类。
+        -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-dbcli</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
         <!-- Logging components -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
