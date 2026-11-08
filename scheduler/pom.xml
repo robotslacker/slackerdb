@@ -18,7 +18,7 @@
         <hop.version>2.20.0</hop.version>
     </properties>
 
-    <artifactId>slackerdb-dbserver-scheduler</artifactId>
+    <artifactId>slackerdb-scheduler</artifactId>
     <packaging>jar</packaging>
 
     <dependencies>
