@@ -1356,6 +1356,19 @@ maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
   }
 ....
 
+请求示例（PL/SQL，最后一条 SELECT 的结果作为返回值）：
+
+....
+  {
+    "serviceName": "queryTest3",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "DO $$ BEGIN NULL; END; $$; SELECT 1 AS ok;"
+  }
+....
+
+只有 PL/SQL 块时没有 data；最后一条是 SELECT 时才返回结果集。
+
 请求示例（带参数默认值）：
 
 ....

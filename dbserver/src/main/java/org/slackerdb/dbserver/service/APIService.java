@@ -17,7 +17,7 @@ import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.service.filter.DataFilter;
 import org.slackerdb.dbserver.service.filter.FilterException;
 import org.slackerdb.dbserver.service.filter.FilterAst.FilterProgram;
-import org.slackerdb.dbserver.sql.JsonValues;
+import org.slackerdb.dbserver.sql.SqlTextExecutor;
 
 import java.io.File;
 import java.io.IOException;
@@ -204,38 +204,21 @@ public class APIService {
                     stmt.execute("SET SESSION max_execution_time=" + maxExecutionTimeMs);
                 }
             }
-            try (PreparedStatement preparedStatement = conn.prepareStatement(sql)) {
-                if (!preparedStatement.execute()) {
-                    // 非SQL查询语句
-                    return new RefreshOutcome(null, preparedStatement.getUpdateCount(), true);
+            // 统一交给 SqlTextExecutor：
+            //   - 单条普通 SQL：沿用 PreparedStatement
+            //   - PL/SQL 匿名块：交给 PL/SQL 引擎
+            //   - 多语句脚本：逐条执行，只保留最后一条语句的结果集
+            // 这样 API 与 PG 协议、SQL REPL 对“一段 SQL 文本”的解释保持一致。
+            SqlTextExecutor.Result result = SqlTextExecutor.execute(conn, sql);
+            try {
+                if (!result.hasResultSet()) {
+                    // 非查询语句，或只有 PL/SQL 块：没有结果集
+                    return new RefreshOutcome(null, result.affectedRows(), true);
                 }
-                try (ResultSet rs = preparedStatement.getResultSet()) {
-                    ResultSetMetaData resultSetMetaData = rs.getMetaData();
-                    List<String> columnNames = new ArrayList<>();
-                    List<String> columnTypes = new ArrayList<>();
-                    List<List<Object>> dataset = new ArrayList<>();
-                    for (int nPos = 0; nPos < resultSetMetaData.getColumnCount(); nPos++) {
-                        columnNames.add(resultSetMetaData.getColumnName(nPos + 1));
-                        columnTypes.add(resultSetMetaData.getColumnTypeName(nPos + 1));
-                    }
-                    while (rs.next()) {
-                        List<Object> row = new ArrayList<>();
-                        for (int nPos = 0; nPos < resultSetMetaData.getColumnCount(); nPos++) {
-                            // 统一转成 JSON 安全类型：DATE/TIME/TIMESTAMPTZ/BLOB/LIST/JSON
-                            // 等类型直接交给 Jackson 会失败（内部错误 500 / 类名泄漏），
-                            // 转换后 HTTP 与 SQL REPL 两个端点的取值形态保持一致。
-                            row.add(JsonValues.toJsonValue(rs.getObject(nPos + 1)));
-                        }
-                        dataset.add(row);
-                    }
-                    Map<String, Object> result = new HashMap<>();
-                    result.put("columnTypes", columnTypes);
-                    result.put("columnNames", columnNames);
-                    result.put("timestamp", System.currentTimeMillis());
-                    result.put("dataset", dataset);
-                    result.put("affectedRows", dataset.size());
-                    return new RefreshOutcome(result, dataset.size(), true);
-                }
+                Map<String, Object> data = SqlTextExecutor.materialize(result.resultSet());
+                return new RefreshOutcome(data, affectedRowsOf(data), true);
+            } finally {
+                SqlTextExecutor.closeQuietly(result.resultSet(), result.statement());
             }
         } finally {
             if (conn != null) {

@@ -1417,6 +1417,19 @@ Request example:
   }
 ....
 
+Request example (PL/SQL; the last SELECT provides the result):
+
+....
+  {
+    "serviceName": "queryTest3",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "DO $$ BEGIN NULL; END; $$; SELECT 1 AS ok;"
+  }
+....
+
+A standalone PL/SQL block returns no `data`; only a trailing SELECT produces a result set.
+
 Request example (with a service-level filter):
 
 ....
