@@ -38,6 +38,9 @@ public class SqlReplServer {
     private final AtomicBoolean heartbeatStarted = new AtomicBoolean(false);
     /** stop() 的幂等保护：管理口关闭时可能被调用多次。 */
     private final AtomicBoolean stopping = new AtomicBoolean(false);
+    /** 限制同时存活的 REPL 会话数（每个会话持有独立连接）。 */
+    private final Semaphore sessionSlots;
+    private final int maxSessions;
     private final Logger logger;
     private final Javalin managementApp;
     private final DBInstance dbInstance;
@@ -51,6 +54,8 @@ public class SqlReplServer {
         this.dbInstance = dbInstance;
         this.logger = logger;
         this.managementApp = managementApp;
+        this.maxSessions = Math.max(1, dbInstance.serverConfiguration.getRepl_max_connections());
+        this.sessionSlots = new Semaphore(this.maxSessions, true);
     }
 
     public void run() throws Exception {
@@ -182,10 +187,17 @@ public class SqlReplServer {
     }
 
     private void handleStart(WsContext ctx, String requestId) {
+        if (!sessionSlots.tryAcquire()) {
+            logger.warn("[REPL] Too much connections. limit={}.", maxSessions);
+            sendError(ctx, "Too much connections.");
+            return;
+        }
+
+        Connection localConn = null;
+        boolean sessionCreated = false;
         try {
             String sid = UUID.randomUUID().toString();
-            Connection localConn =
-                    ((DuckDBConnection) this.dbInstance.backendSysConnection).duplicate();
+            localConn = ((DuckDBConnection) this.dbInstance.backendSysConnection).duplicate();
             // REPL 不走连接池：它复制的是 backendSysConnection（该连接被显式设为
             // autoCommit=false），因此必须在这里切回 true；这与 DBDataSourcePoolConfig 无关。
             localConn.setAutoCommit(true);
@@ -197,6 +209,8 @@ public class SqlReplServer {
 
             SqlSession session = new SqlSession(sid, localConn);
             sessions.put(sid, session);
+            // 从这里开始连接归 session 所有；失败时不能在这里关闭它，由 remove 路径负责。
+            sessionCreated = true;
             trackSession(ctx, sid);
 
             Map<String, Object> response = new HashMap<>();
@@ -206,6 +220,16 @@ public class SqlReplServer {
             sendJson(ctx, response);
         } catch (Exception e) {
             sendError(ctx, "Failed to start session: " + e.getMessage());
+        } finally {
+            if (!sessionCreated) {
+                if (localConn != null) {
+                    try {
+                        localConn.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                sessionSlots.release();
+            }
         }
     }
 
@@ -248,6 +272,7 @@ public class SqlReplServer {
             SqlSession session = sessions.remove(id);
             if (session != null) {
                 closeSessionQuietly(session);
+                sessionSlots.release();
             }
         }
         logger.debug("[REPL] released {} session(s) of connection {}", snapshot.size(), key);
@@ -832,6 +857,7 @@ public class SqlReplServer {
         if (session != null) {
             closeSessionQuietly(session);
             forgetTrackedSession(ctx, sid);
+            sessionSlots.release();
         }
 
         Map<String, Object> response = new HashMap<>();
@@ -953,6 +979,7 @@ public class SqlReplServer {
                             session.id, idle, idleTimeoutMillis);
                     closeSessionQuietly(session);
                     forgetSessionFromConnections(session.id);
+                    sessionSlots.release();
                 }
             }
         }
