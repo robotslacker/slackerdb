@@ -567,9 +567,16 @@ public class Cli implements Callable<Integer> {
                 return finish(context.finalExitCode(), scriptOutput, scriptName, actualOutputFile,
                         referenceFile, reportDirectory, context, err);
             }
+            // 主脚本（或控制台）退出前要等所有作业自然结束；profile 已在此前跑完，不受影响
+            context.setWaitForJobsOnExit(true);
             int runCode;
             if (consoleMode) {
                 runCode = runConsole(runner, context, err);
+                // 控制台走的是逐行会话，不经过 ScriptRunner#runScript 的顶层收尾
+                int finalCode = runner.finishTopLevel();
+                if (runCode == 0) {
+                    runCode = finalCode;
+                }
             } else if (scriptFile != null) {
                 runCode = runner.runFile(scriptFile, List.of());
             } else {

@@ -183,6 +183,20 @@ public final class CommandDispatcher implements AutoCloseable {
     }
 
     /**
+     * 等待所有作业**自然结束**（不发出停止请求）。
+     *
+     * <p>供最外层脚本退出前调用：脚本可能因为 {@code _EXIT}/{@code _WHENEVER ERROR EXIT}
+     * 提前收尾，此时仍在跑的作业由这里等完，避免留下"父进程已退出、作业还在工作"的窗口。
+     * 没有用过 {@code _JOB} 时无操作。作业自身的 {@code timeout=} 仍由看门狗负责收掉。</p>
+     */
+    public void awaitAllJobs() {
+        JobManager manager = jobManager();
+        if (manager != null) {
+            manager.awaitAll();
+        }
+    }
+
+    /**
      * 有没有"失败或超时、且脚本没检查过"的作业（引擎收尾时把它算成一次失败）。
      *
      * <p>为什么放在这里而不是让 {@code _JOB WAIT} 一处兜住：脚本完全可能启动一个作业就结束、

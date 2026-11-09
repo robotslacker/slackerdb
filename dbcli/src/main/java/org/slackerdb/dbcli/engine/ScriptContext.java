@@ -91,6 +91,16 @@ public final class ScriptContext implements AutoCloseable {
      */
     private boolean jobFailureReporting = true;
 
+    /**
+     * 本次最外层运行在退出前是否等待所有作业自然结束（默认 false）。
+     *
+     * <p>由 {@code DbcliRunner}/{@code Cli} 在**主脚本**开始前置为 true；{@code --profile}、
+     * {@code --logon} 与作业线程里的上下文保持 false。这样 profile 里故意拉起的后台作业不会被
+     * 提前等掉，而主脚本无论是正常跑完、{@code _EXIT} 还是 {@code _WHENEVER ERROR EXIT} 收尾，
+     * 都会先把还在跑的作业等完再返回。</p>
+     */
+    private boolean waitForJobsOnExit;
+
     /** {@code _API} 的 HTTP 客户端；懒创建，首次真正调用 API 时才建。 */
     private ApiClient apiClient;
 
@@ -190,6 +200,21 @@ public final class ScriptContext implements AutoCloseable {
     /** 本次会话是否负责"作业失败传播"（见字段注释；作业线程为 false）。 */
     public boolean jobFailureReporting() {
         return jobFailureReporting;
+    }
+
+    /** 最外层运行退出前是否等待所有作业自然结束（见字段注释）。 */
+    public boolean waitForJobsOnExit() {
+        return waitForJobsOnExit;
+    }
+
+    /**
+     * 设置最外层运行退出前是否等待所有作业自然结束。
+     *
+     * <p>只应由 {@code --execute}/stdin 的**主脚本**入口打开；profile、{@code --logon}
+     * 与作业上下文不要打开，否则会把"留给主脚本的后台作业"提前等掉。</p>
+     */
+    public void setWaitForJobsOnExit(boolean waitForJobsOnExit) {
+        this.waitForJobsOnExit = waitForJobsOnExit;
     }
 
     /** 请求立刻结束整次运行并返回指定退出码（{@code _EXIT n} / {@code _WHENEVER ERROR EXIT n}）。 */

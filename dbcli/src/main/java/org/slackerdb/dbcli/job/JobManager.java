@@ -662,6 +662,48 @@ public final class JobManager implements AutoCloseable {
     // ------------------------------------------------------------------ 收尾
 
     /**
+     * 等待所有仍在运行的作业**自然结束**，不发出任何停止请求。
+     *
+     * <p>用于最外层脚本的退出前收口：{@code _WHENEVER ERROR EXIT} / {@code _EXIT} 会立刻结束脚本，
+     * 但不应把已经启动的兄弟作业丢在后台。这里对每个还活着的作业线程做无限期 {@code join}；
+     * 进程模式下的作业线程本身就在等子进程退出，因此 {@code join} 返回即代表子进程也已结束。</p>
+     *
+     * <p><b>不会等自己</b>：作业线程也可能间接走到这里，跳过 {@code Thread.currentThread()}，
+     * 否则会自锁。</p>
+     *
+     * <p><b>没有超时</b>：这正是"等它跑完"的语义。要限制单个作业的时长，用 {@code _JOB CREATE ... timeout=}；
+     * 一个既没有 timeout 又永远不结束的作业会让父进程一直等下去，这是调用方需要显式接受的代价。
+     * 同理，作业若在等一个永远不会被放行的 {@code _JOB WAIT TIMER:...}（且没写 {@code timeout=}），
+     * 它也会一直等；这种作业应自己给等待时限。</p>
+     */
+    public void awaitAll() {
+        while (true) {
+            List<Job> snapshot = new ArrayList<>(jobs.values());
+            // 排序只为让等待顺序稳定（并发容器本身不保证顺序），不影响语义
+            snapshot.sort(java.util.Comparator.comparing(Job::name));
+            boolean waited = false;
+            for (Job job : snapshot) {
+                Thread thread = job.thread();
+                if (thread == null || thread == Thread.currentThread() || !thread.isAlive()) {
+                    continue;
+                }
+                waited = true;
+                try {
+                    thread.join();
+                } catch (InterruptedException interrupted) {
+                    // 外部要求停止等待（例如宿主关闭）：恢复中断位后交还给调用方
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            // 等待期间作业还可能再拉起孙作业：再扫一遍，直到没有活着的作业线程
+            if (!waited) {
+                return;
+            }
+        }
+    }
+
+    /**
      * 停掉所有仍在运行的作业（引擎退出时调用）。
      *
      * <p>顺序：先**并行**对所有作业请求停止（进程模式下单个请求可能等子进程约 2 秒，串行会把预算吃光），

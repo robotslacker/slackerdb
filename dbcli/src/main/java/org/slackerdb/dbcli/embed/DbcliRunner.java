@@ -267,6 +267,9 @@ public final class DbcliRunner {
                 if (context.exitRequested()) {
                     return result(context, context.finalExitCode());
                 }
+                // 主脚本退出前要等所有作业自然结束（见 ScriptContext#waitForJobsOnExit）。
+                // profile/--logon 在这之前执行，故意不打开：它们拉起的后台作业属于主脚本。
+                context.setWaitForJobsOnExit(true);
                 int code = script != null
                         ? runner.runFile(script, List.of())
                         : runner.runText(request.scriptText(), scriptName, List.of());
