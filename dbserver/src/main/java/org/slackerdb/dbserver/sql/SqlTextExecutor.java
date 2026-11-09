@@ -6,6 +6,7 @@ import org.slackerdb.plsql.detect.PlSqlDetector;
 import org.slackerdb.plsql.detect.PlSqlScript;
 import org.slackerdb.plsql.detect.PlSqlStatement;
 import org.slackerdb.plsql.spi.DefaultJdbcHost;
+import org.slackerdb.plsql.spi.PlSqlHost;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -68,18 +69,45 @@ public final class SqlTextExecutor {
      * 通过 {@link #closeQuietly(ResultSet, Statement)} 关闭；{@code affectedRows} 是脚本中
      * 普通语句的影响行数之和（PL/SQL 块内部的 DML 不计入）。</p>
      */
-    public record Result(ResultSet resultSet, Statement statement, int affectedRows) {
+    public record Result(ResultSet resultSet, Statement statement, int affectedRows,
+                         Map<String, Object> data) {
+        public Result(ResultSet resultSet, Statement statement, int affectedRows) {
+            this(resultSet, statement, affectedRows, null);
+        }
+
         public boolean hasResultSet() {
             return resultSet != null;
+        }
+
+        /** PL/SQL 动态 SQL 被捕获后的结果（与普通查询的 data 同构）；没有时为 null。 */
+        public boolean hasData() {
+            return data != null;
         }
     }
 
     /**
      * 执行一段 SQL 文本，自动识别普通 SQL、匿名块和多语句脚本。
+     *
+     * <p>数据服务路径使用 {@link CapturingPlSqlHost}，因此块内最后一条不带
+     * {@code INTO} 的 {@code EXECUTE IMMEDIATE} 查询会把结果集带回来；SQL REPL
+     * 走另一个重载并传入自己的 host，语义不变。</p>
      */
     public static Result execute(Connection connection, String sql) throws SQLException {
         PlSqlScript script = PlSqlDetector.analyze(sql);
-        return execute(connection, script, null, Observer.NONE);
+        if (!script.isSingleBlock() && !script.isScript()) {
+            // 普通 SQL / 空脚本不需要 PL/SQL host
+            return execute(connection, script, null, Observer.NONE);
+        }
+        if (script.statements().stream().noneMatch(PlSqlStatement::isBlock)) {
+            // 纯 SQL 多语句脚本也不需要 PL/SQL host
+            return execute(connection, script, null, Observer.NONE);
+        }
+        CapturingPlSqlHost host = new CapturingPlSqlHost(connection);
+        Result result = execute(connection, script, host, Observer.NONE);
+        if (!result.hasResultSet() && !result.hasData() && host.hasResult()) {
+            return new Result(null, null, result.affectedRows(), host.takeResult());
+        }
+        return result;
     }
 
     /**
@@ -90,7 +118,7 @@ public final class SqlTextExecutor {
      * @param observer 活动语句观察者；不需要时传 {@link Observer#NONE}
      */
     public static Result execute(Connection connection, PlSqlScript script,
-                                 DefaultJdbcHost host, Observer observer) throws SQLException {
+                                 PlSqlHost host, Observer observer) throws SQLException {
         if (script.hasError()) {
             throw new SQLException(script.error(), "42601");
         }
@@ -129,12 +157,12 @@ public final class SqlTextExecutor {
 
     /** 匿名块 / 多语句脚本：逐条执行，只保留最后一条语句的结果集。 */
     private static Result executeScript(Connection connection, PlSqlScript script,
-                                        DefaultJdbcHost host, Observer observer) throws SQLException {
+                                        PlSqlHost host, Observer observer) throws SQLException {
         ResultSet lastResultSet = null;
         Statement lastStatement = null;
         long affectedRows = 0;
         boolean handedOff = false;
-        DefaultJdbcHost effectiveHost = host;
+        PlSqlHost effectiveHost = host;
 
         try {
             for (PlSqlStatement statement : script.statements()) {

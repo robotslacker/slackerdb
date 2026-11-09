@@ -984,7 +984,7 @@ $$;
 
 |查询 |`SELECT ... INTO v1[, v2]`（必须恰好一行）、任意 DuckDB SQL 语句、SQL 文本中的 `:name` 绑定变量
 
-|动态 SQL |`EXECUTE IMMEDIATE <SQL 文本> [INTO 目标...] [USING 值...]`：SQL 文本在运行期求值（可用 `\|\|` 拼接），占位符支持 `?` / `:1` / `:name`，`USING` 按出现顺序绑定；无 `INTO` 时结果集被丢弃，有 `INTO` 时按单行语义（`NO_DATA_FOUND` / `TOO_MANY_ROWS` / `24000`），占位符与 `USING` 个数不符报 `07001`
+|动态 SQL |`EXECUTE IMMEDIATE <SQL 文本> [INTO 目标...] [USING 值...]`：SQL 文本在运行期求值（可用 `\|\|` 拼接），占位符支持 `?` / `:1` / `:name`，`USING` 按出现顺序绑定；无 `INTO` 时结果集默认丢弃，但**数据服务 API 会捕获最后一条不带 `INTO` 的动态查询结果并作为响应返回**；有 `INTO` 时按单行语义（`NO_DATA_FOUND` / `TOO_MANY_ROWS` / `24000`），占位符与 `USING` 个数不符报 `07001`
 
 |异常 |`EXCEPTION WHEN NO_DATA_FOUND / TOO_MANY_ROWS / ZERO_DIVIDE / OTHERS / <custom> THEN`、`RAISE`、`RAISE name`、在处理器内部重新抛出、嵌套块（旧式 `EXCEPTION:` 等价于 `WHEN OTHERS`）
 
@@ -1002,7 +1002,7 @@ $$;
 * **字符串字面量**中的 `:name` 不会被替换（`'Hello :name'` 是字面文本；请使用 `||`）。
 * 表达式使用**绑定参数**求值 —— 值绝不会被拼接进 SQL 文本。
 * 除以零会抛出 `ZERO_DIVIDE`，因此 `WHEN ZERO_DIVIDE` 可以正常工作。
-* 块永远不会返回结果集；请把结果写入表。
+* 块本身不返回结果集；数据服务 API 会捕获块内最后一条不带 `INTO` 的 `EXECUTE IMMEDIATE` 查询结果，PG wire / SQL REPL 仍不返回。其他场景请把结果写入表。
 * 失控循环会被语句预算（200000 条语句）中止 → `54000`。
 
 ===== 错误码

@@ -211,6 +211,10 @@ public class APIService {
             // 这样 API 与 PG 协议、SQL REPL 对“一段 SQL 文本”的解释保持一致。
             SqlTextExecutor.Result result = SqlTextExecutor.execute(conn, sql);
             try {
+                if (result.hasData()) {
+                    // PL/SQL 中不带 INTO 的 EXECUTE IMMEDIATE 查询结果
+                    return new RefreshOutcome(result.data(), affectedRowsOf(result.data()), true);
+                }
                 if (!result.hasResultSet()) {
                     // 非查询语句，或只有 PL/SQL 块：没有结果集
                     return new RefreshOutcome(null, result.affectedRows(), true);

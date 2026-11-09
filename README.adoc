@@ -1034,7 +1034,7 @@ when there is no `USING` clause).
 
 |Queries |`SELECT ... INTO v1[, v2]` (exactly one row), any DuckDB SQL statement, `:name` bind variables in SQL text
 
-|Dynamic SQL |`EXECUTE IMMEDIATE <SQL text> [INTO targets...] [USING values...]`: the SQL text is evaluated at run time (build it with `\|\|`), placeholders may be `?` / `:1` / `:name`, and `USING` binds them in order of appearance; without `INTO` a result set is discarded, with `INTO` single-row semantics apply (`NO_DATA_FOUND` / `TOO_MANY_ROWS` / `24000`), and a placeholder/`USING` count mismatch raises `07001`
+|Dynamic SQL |`EXECUTE IMMEDIATE <SQL text> [INTO targets...] [USING values...]`: the SQL text is evaluated at run time (build it with `\|\|`), placeholders may be `?` / `:1` / `:name`, and `USING` binds them in order of appearance; without `INTO` the result set is discarded by default, but the **data service API captures the last dynamic query without `INTO` and returns it as the response**; with `INTO` single-row semantics apply (`NO_DATA_FOUND` / `TOO_MANY_ROWS` / `24000`), and a placeholder/`USING` count mismatch raises `07001`
 
 |Exceptions |`EXCEPTION WHEN NO_DATA_FOUND / TOO_MANY_ROWS / ZERO_DIVIDE / OTHERS / <custom> THEN`, `RAISE`, `RAISE name`, re-raise inside a handler, nested blocks (legacy `EXCEPTION:` = `WHEN OTHERS`)
 
@@ -1052,7 +1052,7 @@ when there is no `USING` clause).
 * `:name` inside **string literals** is not substituted (`'Hello :name'` is literal text; use `||`).
 * Expressions are evaluated with **bind parameters** — values are never spliced into SQL text.
 * Division by zero raises `ZERO_DIVIDE`, so `WHEN ZERO_DIVIDE` works.
-* A block never returns a result set; write results to tables instead.
+* A block itself does not return a result set; the data service API captures the last `EXECUTE IMMEDIATE` query without `INTO`, while PG wire / SQL REPL still do not. In all other cases, write results to tables.
 * Runaway loops are stopped by a statement budget (200000 statements) → `54000`.
 
 ===== Error codes
