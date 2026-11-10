@@ -2,6 +2,7 @@ package org.slackerdb.dbcli.job;
 
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.common.UserNumber;
+import org.slackerdb.dbcli.engine.VariableResolver;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -76,6 +77,14 @@ public final class JobCommandDispatcher {
 
     /** 执行一条 {@code _JOB} 命令；{@code scriptDirectory} 是定义它的脚本所在目录。 */
     public List<CommandOutcome> execute(Map<String, Object> ir, Path scriptDirectory) {
+        return execute(ir, scriptDirectory, null);
+    }
+
+    /**
+     * @param parentVariables 父 job 的变量作用域；{@code _JOB CREATE/START} 用它给子 job 拍 SESSION 快照
+     */
+    public List<CommandOutcome> execute(Map<String, Object> ir, Path scriptDirectory,
+                                        VariableResolver parentVariables) {
         List<CommandOutcome> outcomes = new ArrayList<>();
         String action = String.valueOf(ir.get("action"));
         try {
@@ -90,7 +99,8 @@ public final class JobCommandDispatcher {
                 }
                 case "create" -> {
                     String name = requireText(ir, "jobName");
-                    manager.create(name, parameters(ir), scriptDirectory);
+                    manager.create(name, parameters(ir), scriptDirectory,
+                            parentVariables == null ? Map.of() : parentVariables.sessionSnapshot());
                     outcomes.add(status("Job [" + name + "] created."));
                 }
                 case "set" -> {
@@ -100,7 +110,8 @@ public final class JobCommandDispatcher {
                 }
                 case "start" -> {
                     String name = requireText(ir, "jobName");
-                    manager.start(name);
+                    manager.start(name,
+                            parentVariables == null ? null : parentVariables.sessionSnapshot());
                     outcomes.add(status("Job [" + name + "] started."));
                 }
                 case "wait" -> wait(ir, outcomes);

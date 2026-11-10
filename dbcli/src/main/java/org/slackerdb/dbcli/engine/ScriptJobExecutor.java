@@ -75,7 +75,8 @@ public final class ScriptJobExecutor implements JobExecutor {
         Path workingDirectory = paths.work();
         Map<String, String> options = spec.options();
 
-        VariableResolver variables = new VariableResolver(spec.variables());
+        VariableResolver variables = new VariableResolver(Map.of(), spec.sessionVariables(),
+                spec.variables(), paths.globalVariables());
         try (JdbcSqlExecutor sqlExecutor = new JdbcSqlExecutor();
              ScriptOutput output = new ScriptOutput(job.output().stdout(), job.output().stderr());
              CommandDispatcher dispatcher = new CommandDispatcher(sqlExecutor, paths, job.manager());

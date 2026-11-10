@@ -66,6 +66,8 @@ public final class DbcliRunner {
             String scriptName,
             Path workingDirectory,
             DbcliPaths paths,
+            Map<String, String> sessionVariables,
+            Map<String, String> localVariables,
             String logon,
             Map<String, String> variables,
             List<Path> profiles,
@@ -88,6 +90,8 @@ public final class DbcliRunner {
             private String scriptName;
             private Path workingDirectory;
             private DbcliPaths paths;
+            private Map<String, String> sessionVariables = Map.of();
+            private Map<String, String> localVariables = Map.of();
             private String logon;
             private Map<String, String> variables = Map.of();
             private final List<Path> profiles = new ArrayList<>();
@@ -118,6 +122,20 @@ public final class DbcliRunner {
             /** 本次运行的三目录；不传时用 workingDirectory 造一个兼容目录（测试/旧调用）。 */
             public Builder paths(DbcliPaths paths) {
                 this.paths = paths;
+                return this;
+            }
+
+            /** fork 子 job 时传入的 SESSION 快照（默认空）。 */
+            public Builder sessionVariables(Map<String, String> sessionVariables) {
+                this.sessionVariables = sessionVariables == null ? Map.of()
+                        : new LinkedHashMap<>(sessionVariables);
+                return this;
+            }
+
+            /** LOCAL 初始变量（进程作业的作业参数；默认空）。 */
+            public Builder localVariables(Map<String, String> localVariables) {
+                this.localVariables = localVariables == null ? Map.of()
+                        : new LinkedHashMap<>(localVariables);
                 return this;
             }
 
@@ -184,7 +202,8 @@ public final class DbcliRunner {
             }
 
             public Request build() {
-                return new Request(script, scriptText, scriptName, workingDirectory, paths, logon, variables,
+                return new Request(script, scriptText, scriptName, workingDirectory, paths,
+                        sessionVariables, localVariables, logon, variables,
                         List.copyOf(profiles), logFile, out, err, stopRequested, onCancelReady,
                         abortOnLogonFailure, cleanDirectories);
             }
@@ -274,7 +293,8 @@ public final class DbcliRunner {
                 }
             }
             try (ScriptContext context = new ScriptContext(sql, output,
-                    new VariableResolver(request.variables()), paths)) {
+                    new VariableResolver(request.variables(), request.sessionVariables(),
+                            request.localVariables(), paths.globalVariables()), paths)) {
                 ScriptRunner runner = new ScriptRunner(context, signal);
 
                 // 与 --logon 同一条路径：一行 _connect（多行在 validate 里已拒掉）

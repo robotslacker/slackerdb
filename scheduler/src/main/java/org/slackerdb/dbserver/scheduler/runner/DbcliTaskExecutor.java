@@ -141,18 +141,23 @@ public final class DbcliTaskExecutor {
         Thread worker = new Thread(() -> {
             try {
                 DbcliPaths paths = resolvePaths(request, script);
-                DbcliRunner.Result result = DbcliRunner.run(DbcliRunner.Request.builder()
-                        .script(script)
-                        .workingDirectory(paths.work())
-                        .paths(paths)
-                        .logon(request.dbcliConnect)
-                        .abortOnLogonFailure(true)
-                        .variables(variables)
-                        .out(log)
-                        .err(log)
-                        .stopRequested(stopRequested::get)
-                        .onCancelReady(cancelAction::set)
-                        .build());
+                DbcliRunner.Result result;
+                try {
+                    result = DbcliRunner.run(DbcliRunner.Request.builder()
+                            .script(script)
+                            .workingDirectory(paths.work())
+                            .paths(paths)
+                            .logon(request.dbcliConnect)
+                            .abortOnLogonFailure(true)
+                            .variables(variables)
+                            .out(log)
+                            .err(log)
+                            .stopRequested(stopRequested::get)
+                            .onCancelReady(cancelAction::set)
+                            .build());
+                } finally {
+                    paths.close();
+                }
                 if (result.logonFailed()) {
                     failure.set("DBCLI 无法连接数据库: " + request.dbcliConnect
                             + "（数据服务端口是否可达？）");

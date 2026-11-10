@@ -1,6 +1,7 @@
 package org.slackerdb.dbcli.job;
 
 import org.slackerdb.dbcli.common.DbcliPaths;
+import org.slackerdb.dbcli.common.VariableScopeCodec;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -68,6 +69,10 @@ public final class ProcessJobExecutor implements JobExecutor {
         builder.redirectOutput(stdoutFile.toFile());
         // 加入同一次运行：库路径 + 子 scope；作业名只用于到达记录的显示
         builder.environment().putAll(job.manager().childEnvironment(spec.name()));
+        builder.environment().put(VariableScopeCodec.ENV_SESSION,
+                VariableScopeCodec.encode(resolved.sessionVariables()));
+        builder.environment().put(VariableScopeCodec.ENV_LOCAL,
+                VariableScopeCodec.encode(resolved.variables()));
 
         Process process;
         try {
@@ -123,7 +128,7 @@ public final class ProcessJobExecutor implements JobExecutor {
             options.put("reference", paths.findInput(reference, spec.definitionDirectory()).toString());
         }
         return new JobSpec(spec.name(), script.toString(), spec.variables(), options,
-                paths.work(), spec.definitionDirectory());
+                paths.work(), spec.definitionDirectory(), spec.sessionVariables());
     }
 
     private static void stop(Process process, boolean forced) {

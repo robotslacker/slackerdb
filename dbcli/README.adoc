@@ -193,7 +193,7 @@ sync); use `_help <command>` for the details of one command.
 * `_LOOP BREAK|CONTINUE`
 * `_ENDLOOP`
 * `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
-* `_SET @name <value>`
+* `_SET [LOCAL|SESSION|GLOBAL] @name <value>`
 * `_SET ECHO ON|OFF`
 * `_SET FEEDBACK ON|OFF`
 * `_SET TERMOUT ON|OFF`
@@ -324,11 +324,21 @@ _set colwidth 40        # max display columns per cell, longer cells end with ..
 _set diff_report_html on  # also write HTML when a _compare differs (default off)
 _set autocommit off     # switch JDBC autocommit (default on)
 _set timeout 30         # per-statement server timeout in seconds (default 0 = none)
-_set @name value        # define a script variable (same as --var; falls back to the environment)
+_set @name value        # LOCAL variable (default; visible in this job/script only)
+_set LOCAL @name value  # same as _set @name
+_set SESSION @name value # this job + jobs forked from it; not the parent/parallel jobs
+_set GLOBAL @name value  # all jobs and processes sharing this WORK (SQLite-backed)
 ----
 
 `echo`, `feedback`, `termout`, `autocommit` and `looptrace` default to `on`; `timing`, `time` and
 `diff_report_html` default to `off`; the switches only accept `on` / `off`.
+
+Variable scopes have the priority **LOCAL > SESSION > GLOBAL > `--var`**. `_set @name` and
+`_set LOCAL @name` affect only the current job and are not inherited by forked jobs. `_set SESSION`
+is snapshotted when a job is forked (`_JOB CREATE`/`_JOB START`); a child's changes do not flow back to
+the parent or parallel jobs. `_set GLOBAL` writes `WORK/.dbcli/global-vars.db`, so all thread/process
+jobs in the same WORK (including parent/child) see it; a child's global write is visible to the parent
+on its next variable lookup. Scope prefixes apply to variables only; `_set GLOBAL ECHO OFF` is an error.
 
 * `echo`: whether the log records "what was run" (the text of the executed statements). In the console the log
   is a transcript of the whole session.

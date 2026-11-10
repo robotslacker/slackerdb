@@ -79,6 +79,8 @@ public final class DbcliPaths implements AutoCloseable {
     /** 嵌入/调度器宿主：不持有 root lock。 */
     private final boolean noLock;
     private volatile boolean locked;
+    /** 同一 WORK 的 GLOBAL 变量库（懒创建）。 */
+    private GlobalVariableStore globalVariables;
 
     /** lock 句柄（按真实路径排序后获取；失败时释放已拿到的）。 */
     private LockHandle workLock;
@@ -182,6 +184,19 @@ public final class DbcliPaths implements AutoCloseable {
     /** 本对象是否已经持有/验证过 root lock（决定子进程要不要校验）。 */
     public boolean isLocked() {
         return locked;
+    }
+
+    /**
+     * 同一 WORK 的 GLOBAL 变量存储；线程作业共享本对象，进程作业各自打开同一个 SQLite 文件。
+     */
+    public synchronized GlobalVariableStore globalVariables() {
+        if (globalVariables == null) {
+            globalVariables = legacy
+                    ? GlobalVariableStore.inMemory()
+                    : new GlobalVariableStore(
+                            work.resolve(CONTROL_DIR).resolve(GlobalVariableStore.DATABASE_NAME));
+        }
+        return globalVariables;
     }
 
     public Path work() {
@@ -423,6 +438,10 @@ public final class DbcliPaths implements AutoCloseable {
             releaseLockFile(outputLockPath());
         }
         releaseLocks();
+        if (globalVariables != null) {
+            globalVariables.close();
+            globalVariables = null;
+        }
     }
 
     private void releaseLockFile(Path path) {

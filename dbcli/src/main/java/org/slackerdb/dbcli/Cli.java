@@ -2,6 +2,7 @@ package org.slackerdb.dbcli;
 
 import org.slackerdb.common.utils.AppDaemon;
 import org.slackerdb.dbcli.common.DbcliPaths;
+import org.slackerdb.dbcli.common.VariableScopeCodec;
 import org.slackerdb.dbcli.daemon.CliDaemon;
 import org.slackerdb.dbcli.daemon.PidFile;
 import org.slackerdb.dbcli.embed.DbcliRunner;
@@ -551,8 +552,21 @@ public class Cli implements Callable<Integer> {
         }
 
         Path workingDirectory = paths.work();
+        Map<String, String> sessionVariables;
+        Map<String, String> localVariables;
+        try {
+            sessionVariables = VariableScopeCodec.decode(
+                    System.getenv(VariableScopeCodec.ENV_SESSION));
+            localVariables = VariableScopeCodec.decode(
+                    System.getenv(VariableScopeCodec.ENV_LOCAL));
+        } catch (IllegalArgumentException invalidSession) {
+            err.println("Invalid variable scope payload: " + invalidSession.getMessage());
+            err.flush();
+            return CliDaemon.EXIT_USAGE;
+        }
 
-        VariableResolver resolver = new VariableResolver(variableTable);
+        VariableResolver resolver = new VariableResolver(variableTable, sessionVariables,
+                localVariables, paths.globalVariables());
 
         // --pidfile：真正在跑脚本的进程把自己的 pid 写进去（后台副本就是靠这一步被使用者找到）。
         // 放在这里而不是更早：前面的每一处早退都是"这次运行没跑起来"，那时不该留下一个 pidfile。
@@ -579,7 +593,7 @@ public class Cli implements Callable<Integer> {
             try {
                 return runEmbeddedScripts(runPlan, scriptFile, stdinScript, logFileTarget, referenceFile,
                         reportDirectory, actualOutputFile, paths, resolvedProfiles,
-                        variableTable, out, err);
+                        sessionVariables, localVariables, variableTable, out, err);
             } finally {
                 cleanUpRunArtifacts(pidFileHolder, daemonCopy, daemonScriptTemp, scriptFile);
             }
@@ -923,10 +937,14 @@ public class Cli implements Callable<Integer> {
     private int runEmbeddedScripts(RunPlan runPlan, Path scriptFile, String stdinScript,
                                    Path logFileTarget, Path referenceFile, Path reportDirectory,
                                    Path actualOutputFile, DbcliPaths paths, List<Path> resolvedProfiles,
+                                   Map<String, String> sessionVariables,
+                                   Map<String, String> localVariables,
                                    Map<String, String> variableTable, PrintWriter out, PrintWriter err) {
         DbcliRunner.Request.Builder builder = DbcliRunner.Request.builder()
                 .workingDirectory(paths.work())
                 .paths(paths)
+                .sessionVariables(sessionVariables)
+                .localVariables(localVariables)
                 .variables(variableTable)
                 .out(out)
                 .err(err);

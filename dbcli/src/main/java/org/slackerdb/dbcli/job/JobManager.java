@@ -140,13 +140,19 @@ public final class JobManager implements AutoCloseable {
     }
 
     public Job create(String name, Map<String, String> parameters, Path definitionDirectory) {
+        return create(name, parameters, definitionDirectory, Map.of());
+    }
+
+    public Job create(String name, Map<String, String> parameters, Path definitionDirectory,
+                      Map<String, String> sessionVariables) {
         requireStarted();
         String jobName = requireUsableName(name);
         // 先查一次给出可读文案；真正的唯一性由 (scope,name) 唯一约束兜底（并发下也成立）
         if (store.find(jobName) != null) {
             throw new JobException("Job [" + jobName + "] already exists.");
         }
-        JobSpec spec = define(jobName, parameters, definitionDirectory);
+        JobSpec spec = define(jobName, parameters, definitionDirectory)
+                .withSessionVariables(sessionVariables);
         JobRecord created = store.create(jobName, spec.mode(), timeoutMillisOf(spec));
         definitions.put(created.jobId(), spec);
         return view(created);
@@ -175,6 +181,13 @@ public final class JobManager implements AutoCloseable {
 
     /** {@code _JOB START <名字>}：启动监督线程。 */
     public Job start(String name) {
+        return start(name, null);
+    }
+
+    /**
+     * @param sessionVariables 父 job 在 fork（START）时的 SESSION 快照；null = 沿用定义里的
+     */
+    public Job start(String name, Map<String, String> sessionVariables) {
         requireStarted();
         JobRecord current = require(name);
         if (current.state() != JobState.CREATED) {
@@ -183,6 +196,10 @@ public final class JobManager implements AutoCloseable {
         JobSpec spec = definitions.get(current.jobId());
         if (spec == null) {
             throw new JobException("Job [" + name + "] has no definition to run.");
+        }
+        if (sessionVariables != null) {
+            spec = spec.withSessionVariables(sessionVariables);
+            definitions.put(current.jobId(), spec);
         }
         JobOutput output;
         try {

@@ -74,6 +74,15 @@
 
 > 要让"脚本里出现过错误"变成失败，请在脚本里写 `_WHENEVER ERROR EXIT 1` 或结尾 `_EXIT 1`。
 
+### 变量作用域
+
+- `_SET @x v` / `_SET LOCAL @x v`：LOCAL，只当前 job/脚本（`_START` 子脚本共享）。
+- `_SET SESSION @x v`：当前 job 及 fork/派生 job；fork 时快照，子 job 修改不回传父/并行 job。
+- `_SET GLOBAL @x v`：同一 WORK 内所有 job/进程共享，存 `WORK/.dbcli/global-vars.db`；
+  子进程写 GLOBAL 父进程下一次查询可见。跨 WORK 不共享。
+- 优先级 LOCAL > SESSION > GLOBAL > `--var` > `ARGVn` > 环境变量；`_ASSERT VAR.x` 用同一顺序。
+- 作用域只适用于变量；`_SET GLOBAL ECHO OFF` 是用法错误。
+
 ### 会话与连接
 
 - `_SET` 的选项（含 `AUTOCOMMIT`、`TIMEOUT`、`LOOPTRACE`）在**重连后继续生效**。

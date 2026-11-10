@@ -27,17 +27,22 @@ class DbcliPathsTest {
             assertEquals("dbcli-" + ProcessHandle.current().pid(),
                     paths.work().getFileName().toString());
         } finally {
-            try (var children = Files.list(paths.work())) {
+            deleteTree(paths.work());
+        }
+    }
+
+    private static void deleteTree(Path path) throws Exception {
+        if (path == null || !Files.exists(path)) {
+            return;
+        }
+        if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var children = Files.list(path)) {
                 for (Path child : children.toList()) {
-                    try {
-                        Files.deleteIfExists(child);
-                    } catch (Exception ignored) {
-                        // best effort: 默认 WORK 在系统临时区
-                    }
+                    deleteTree(child);
                 }
             }
-            Files.deleteIfExists(paths.work());
         }
+        Files.deleteIfExists(path);
     }
 
     @Test

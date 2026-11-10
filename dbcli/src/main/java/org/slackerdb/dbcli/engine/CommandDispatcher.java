@@ -99,7 +99,11 @@ public final class CommandDispatcher implements AutoCloseable {
      * @param ir {@code SqlAnalyzer} 给出的 IR（必须有 {@code name}）
      */
     public List<CommandOutcome> dispatch(Map<String, Object> ir) {
-        return dispatch(ir, null);
+        return dispatch(ir, null, null);
+    }
+
+    public List<CommandOutcome> dispatch(Map<String, Object> ir, Path currentScriptDirectory) {
+        return dispatch(ir, currentScriptDirectory, null);
     }
 
     /**
@@ -107,8 +111,10 @@ public final class CommandDispatcher implements AutoCloseable {
      *
      * @param ir {@code SqlAnalyzer} 给出的 IR（必须有 {@code name}）
      * @param currentScriptDirectory 当前脚本所在目录（{@code _JOB} 定义/`_COMPARE`/`_SSH` 的相对解析用）
+     * @param variables 当前 job 的变量作用域（{@code _JOB} fork 时给子 job 拍 SESSION 快照）
      */
-    public List<CommandOutcome> dispatch(Map<String, Object> ir, Path currentScriptDirectory) {
+    public List<CommandOutcome> dispatch(Map<String, Object> ir, Path currentScriptDirectory,
+                                         VariableResolver variables) {
         String name = ir.get("name") == null ? "" : String.valueOf(ir.get("name")).toUpperCase(Locale.ROOT);
         List<CommandOutcome> outcomes = new ArrayList<>();
         try {
@@ -129,7 +135,7 @@ public final class CommandDispatcher implements AutoCloseable {
                         ir.get("action") == null ? null : String.valueOf(ir.get("action")),
                         ir.get("sessionName") == null ? null : String.valueOf(ir.get("sessionName"))));
                 case "COMPARE" -> outcomes.addAll(compare().execute(ir, currentScriptDirectory));
-                case "JOB" -> outcomes.addAll(job().execute(ir, currentScriptDirectory));
+                case "JOB" -> outcomes.addAll(job().execute(ir, currentScriptDirectory, variables));
                 case "SSH" -> outcomes.addAll(ssh().execute(ir, currentScriptDirectory));
                 default -> outcomes.add(new CommandOutcome.Error("Unsupported command [" + name + "]"));
             }
