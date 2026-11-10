@@ -105,6 +105,30 @@ dbcli>
 （`--logfile`/`--report-dir` → OUTPUT；`_spool`/`--pidfile`/SFTP get → WORK）；绝对写路径原样使用。
 `_compare` 产物是 `OUTPUT/<目标基名>.dif|.suc|.html`。
 
+=== 4.1 对外公开的环境变量
+
+[cols="1,3",options="header"]
+|===
+| 变量 | 含义
+
+| `DBCLI_HOME` | 代码目录；命令行 `--home_dir` 优先。默认当前目录。
+| `DBCLI_WORK` | 工作目录，root 启动时清空；命令行 `--work_dir` 优先。默认 `<java.io.tmpdir>/dbcli-<pid>`。
+| `DBCLI_OUTPUT` | 输出目录，root 启动时清空；命令行 `--output_dir` 优先。默认 `<DBCLI_HOME>/output`。
+| `SLACKERDB_LOGON` | 未给 `--logon` 时的默认连接串。
+|===
+
+**启动器变量**（由 `bin/dbcli.sh` / `bin/dbcli.bat` 读取，不是 dbcli 进程读取）：
+`SLACKERDB_JAVA_HOME`（JDK 目录，优先于 `JAVA_HOME`）、`JAVA_HOME`（兜底 JDK 目录）、
+`DBCLI_JAVA_OPTS`（追加的 JVM 参数）、`PATH`（查找 `java`；`_host` 子进程也会继承）。
+
+**JVM/OS 提供的变量**（不属于 dbcli）：`SHELL`（POSIX daemon 的 shell）、`HOME` / `USERPROFILE`
+（JVM `user.home`，`~/.dbcli/history` 与旧 profiles 只读路径使用）、`TMPDIR` / `TEMP` / `TMP`
+（JVM `java.io.tmpdir`，默认 WORK 的父目录）。
+
+另外，`${name}` 会兜底读取**任意同名环境变量**（`_ASSERT ENV.name` 也显式读取），`_host` 会继承
+整个环境；这些名字由使用者定义，不属于 dbcli 自有变量，因此不逐项列出。内部子进程标记属于私有
+实现细节，不是公开接口，不在本文档展开。
+
 == 5. 连接数据库
 
 `_connect` 认三种写法：

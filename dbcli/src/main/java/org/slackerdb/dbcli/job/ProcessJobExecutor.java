@@ -40,7 +40,7 @@ public final class ProcessJobExecutor implements JobExecutor {
      * 作业名的环境变量名（父进程 → 作业进程）：只用于把"谁到了会合点"写清楚
      * （作业库里的 {@code job_arrive.participant} 因此显示 {@code C1}，而不是笼统的 {@code MAIN}）。
      */
-    public static final String ENV_JOB_NAME = "DBCLI_JOB_NAME";
+    public static final String ENV_JOB_NAME = "_DBCLI_JOB_NAME";
 
     private final JobProcessLauncher launcher;
 

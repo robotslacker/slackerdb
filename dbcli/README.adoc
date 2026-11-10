@@ -116,6 +116,31 @@ Relative script names: entry/`--profile` are **WORK → HOME**; `_start` and job
 to the role root (`--logfile`/`--report-dir` → OUTPUT; `_spool`/`--pidfile`/SFTP get → WORK); absolute write
 paths are used verbatim. `_compare` products are `OUTPUT/<target-base>.dif|.suc|.html`.
 
+=== 4.1 Public environment variables
+
+[cols="1,3",options="header"]
+|===
+| Variable | Meaning
+
+| `DBCLI_HOME` | code directory; CLI `--home_dir` wins. Default: the current directory.
+| `DBCLI_WORK` | working directory, cleared at root startup; CLI `--work_dir` wins. Default: `<java.io.tmpdir>/dbcli-<pid>`.
+| `DBCLI_OUTPUT` | output directory, cleared at root startup; CLI `--output_dir` wins. Default: `<DBCLI_HOME>/output`.
+| `SLACKERDB_LOGON` | default `--logon` value when the option is absent.
+|===
+
+**Launcher environment variables** (read by `bin/dbcli.sh` / `bin/dbcli.bat`, not by the dbcli process):
+`SLACKERDB_JAVA_HOME` (JDK home, wins over `JAVA_HOME`), `JAVA_HOME` (fallback JDK home),
+`DBCLI_JAVA_OPTS` (extra JVM options), `PATH` (locate `java`; also inherited by `_host`).
+
+**JVM/OS-provided variables** (not dbcli-owned): `SHELL` (POSIX daemon shell), `HOME` / `USERPROFILE`
+(JVM `user.home`, used by `~/.dbcli/history` and the read-only legacy profiles path), and
+`TMPDIR` / `TEMP` / `TMP` (JVM `java.io.tmpdir`, the default WORK parent).
+
+In addition, `${name}` falls back to **any same-named environment variable** (and `_ASSERT ENV.name`
+reads it explicitly); `_host` inherits the whole environment. Those names are user-defined, not
+dbcli-owned, so they are not listed above. Internal child-process markers are a private implementation
+detail and are not part of the public interface.
+
 == 5. Connecting to the database
 
 `_connect` accepts three shapes:

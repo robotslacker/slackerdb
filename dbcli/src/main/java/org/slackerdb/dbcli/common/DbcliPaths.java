@@ -43,12 +43,12 @@ public final class DbcliPaths implements AutoCloseable {
     public static final String ENV_HOME = "DBCLI_HOME";
     public static final String ENV_WORK = "DBCLI_WORK";
     public static final String ENV_OUTPUT = "DBCLI_OUTPUT";
-    public static final String ENV_RUN_CHILD = "DBCLI_RUN_CHILD";
-    public static final String ENV_RUN_ID = "DBCLI_RUN_ID";
+    public static final String ENV_RUN_CHILD = "_DBCLI_RUN_CHILD";
+    public static final String ENV_RUN_ID = "_DBCLI_RUN_ID";
     /** 嵌入/调度器宿主：不持有 root lock，进程作业子进程也不要校验 lock。 */
-    public static final String ENV_NO_LOCK = "DBCLI_NO_LOCK";
-    /** 内部兼容标记：旧构造器/测试的“三目录同根”模式，不参与清空/锁校验。 */
-    public static final String ENV_LEGACY = "DBCLI_LEGACY_PATHS";
+    public static final String ENV_NO_LOCK = "_DBCLI_NO_LOCK";
+    /** 仅测试/旧构造器使用的兼容标记（生产线不会设置）。 */
+    public static final String ENV_TEST_LEGACY = "_DBCLI_TEST_LEGACY_PATHS";
 
     public static final String CONTROL_DIR = ".dbcli";
     public static final String LOCK_FILE = "lock";
@@ -132,7 +132,7 @@ public final class DbcliPaths implements AutoCloseable {
                 : resolveAgainst(processDirectory, outputValue, "output");
 
         home = realDirectory(home, "home", true);
-        boolean legacy = truthy(System.getenv(ENV_LEGACY));
+        boolean legacy = truthy(System.getenv(ENV_TEST_LEGACY));
         if (!legacy) {
             checkRelations(home, work, output);
         }

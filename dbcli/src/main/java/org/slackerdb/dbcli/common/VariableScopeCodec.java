@@ -16,10 +16,10 @@ import java.util.Map;
 public final class VariableScopeCodec {
 
     /** 进程作业子进程继承的 SESSION 快照。 */
-    public static final String ENV_SESSION = "DBCLI_SESSION_VARS";
+    public static final String ENV_SESSION = "_DBCLI_SESSION_VARS";
 
     /** 进程作业子进程的 LOCAL 初始变量（作业参数；优先级高于继承的 SESSION）。 */
-    public static final String ENV_LOCAL = "DBCLI_LOCAL_VARS";
+    public static final String ENV_LOCAL = "_DBCLI_LOCAL_VARS";
 
     private VariableScopeCodec() {
     }

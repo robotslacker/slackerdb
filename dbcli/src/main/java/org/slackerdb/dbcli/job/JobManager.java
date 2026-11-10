@@ -555,7 +555,7 @@ public final class JobManager implements AutoCloseable {
         environment.put(DbcliPaths.ENV_RUN_CHILD, "1");
         environment.put(DbcliPaths.ENV_RUN_ID, paths.runId());
         if (paths.legacy()) {
-            environment.put(DbcliPaths.ENV_LEGACY, "1");
+            environment.put(DbcliPaths.ENV_TEST_LEGACY, "1");
         }
         if (!paths.isLocked()) {
             environment.put(DbcliPaths.ENV_NO_LOCK, "1");

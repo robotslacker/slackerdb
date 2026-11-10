@@ -49,10 +49,10 @@ public final class SqliteJobStore implements AutoCloseable {
     public static final long WAIT_POLL_MILLIS = 10L;
 
     /** 子进程用来加入本次运行的库路径（绝对路径）。 */
-    public static final String ENV_JOB_DB = "DBCLI_JOB_DB";
+    public static final String ENV_JOB_DB = "_DBCLI_JOB_DB";
 
     /** 子进程的作业命名空间（{@code root/<作业名>[/...]}）。 */
-    public static final String ENV_JOB_SCOPE = "DBCLI_JOB_SCOPE";
+    public static final String ENV_JOB_SCOPE = "_DBCLI_JOB_SCOPE";
 
     /** 表结构版本：{@code --job-db} 指到旧文件时靠它明确报错。 */
     public static final int SCHEMA_VERSION = 1;
