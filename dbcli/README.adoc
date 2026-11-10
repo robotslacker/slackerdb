@@ -459,6 +459,12 @@ _job jobmanager off                             # stop accepting new jobs
 * A `timeout=` on `_job wait` only means "this wait did not get there" (the job keeps running and stays
   `RUNNING`); use `abort` / `shutdown` to actually stop it.
 * Every job writes one output file `<job name>.out` (stdout + stderr), readable once `_job wait` returns.
+* The shared coordination database is `WORK/dbcli_log.db`; it is created on every run even when `_job` is
+  never used, is **not** removed on normal close, and is recycled by the next root run's WORK clear.
+* Audit: every completed job execution appends one row to `job_audit` in that database:
+  `pid`, `script_name`, `started_at_ms`, `finished_at_ms`, `state`, `exit_code` (plus scope/job name/mode/
+  failure). A `mode=process` row uses the child process PID; thread jobs use the current dbcli PID.
+  Repeated runs append new rows.
 * `_job show` without a name lists **all** jobs in the manager (including finished ones) in one table,
   sorted by `name`; with no jobs only the header row is printed.
 * `_job abort` / `_job shutdown` **request** a stop: a job that responds goes to `ABORTED` / `SHUTDOWN`

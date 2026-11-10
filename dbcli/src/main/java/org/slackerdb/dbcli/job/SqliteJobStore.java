@@ -31,9 +31,8 @@ import java.util.UUID;
  * </ul>
  *
  * <h2>库的生命周期</h2>
- * <p>每次运行一个独立文件（临时目录、文件名带 pid 与随机串），因此不再需要"运行代号 / claimRun /
- * 上一代行清理"这套机制，也不会出现"两次运行共用同一库"的互相清空。创建者（owner）负责删库，
- * 作业子进程只关连接。</p>
+ * <p>运行根固定使用 {@code WORK/dbcli_log.db}：启动阶段无论是否出现 {@code _JOB} 都创建，
+ * 正常关闭只释放连接、不删除；root 下一次清空 WORK 时回收。作业子进程只关连接。</p>
  *
  * <h2>并发纪律</h2>
  * <p>SQLite 连接不是线程安全的：所有访问都在 {@link #lock} 下串行。等待（作业终态 / 定时点）是
@@ -62,8 +61,6 @@ public final class SqliteJobStore implements AutoCloseable {
 
     private final Path database;
     private final String scope;
-    private final boolean owner;
-
     /** 库访问串行化（SQLite 连接不是线程安全的）。 */
     private final Object lock = new Object();
 
@@ -82,7 +79,7 @@ public final class SqliteJobStore implements AutoCloseable {
     }
 
     /**
-     * @param owner {@code true} 表示本进程创建了这个库，{@link #close()} 时负责删除文件
+     * @param owner 历史兼容参数；关闭时不再删除库文件
      */
     public SqliteJobStore(Path database, String scope, boolean owner) {
         if (database == null) {
@@ -93,7 +90,6 @@ public final class SqliteJobStore implements AutoCloseable {
         }
         this.database = database.toAbsolutePath().normalize();
         this.scope = scope;
-        this.owner = owner;
         Connection opened = connect();
         try {
             this.connection = opened;
@@ -113,10 +109,6 @@ public final class SqliteJobStore implements AutoCloseable {
 
     public String scope() {
         return scope;
-    }
-
-    public boolean owner() {
-        return owner;
     }
 
     public boolean isClosed() {
@@ -251,6 +243,26 @@ public final class SqliteJobStore implements AutoCloseable {
         }
     }
 
+    /** 全部作业执行审计（按完成时间/自增顺序；跨 scope，进程子作业也在同一库）。 */
+    public List<JobAuditRecord> listAudit() {
+        synchronized (lock) {
+            requireOpen();
+            try (PreparedStatement query = connection.prepareStatement(
+                    "select audit_id, job_id, scope, job_name, script_name, mode, pid, "
+                            + "started_at_ms, finished_at_ms, exit_code, state, failure "
+                            + "from job_audit order by audit_id");
+                 ResultSet rows = query.executeQuery()) {
+                List<JobAuditRecord> audit = new ArrayList<>();
+                while (rows.next()) {
+                    audit.add(readAudit(rows));
+                }
+                return audit;
+            } catch (SQLException failed) {
+                throw readFailure("list job audit", failed);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ 作业：状态机
 
     /**
@@ -375,10 +387,20 @@ public final class SqliteJobStore implements AutoCloseable {
      * <p>终态优先级与既有实现一致：{@code stop_terminal}（ABORTED/SHUTDOWN/TIMEOUT）
      * &gt; {@code timeout_hit} &gt; 退出码。CAS 在 RUNNING 上，重复调用不会改写终态。</p>
      *
+     * <p>这次真正从 RUNNING 迁移到终态时，同时写一行 {@code job_audit}；CAS 失败（已经收尾）
+     * 不会再写审计，因此一次执行恰好一行。</p>
+     *
      * @param exitCode 作业退出码；异常路径传 {@link Integer#MIN_VALUE}（表示"没有退出码"）
      * @param failure  异常/失败原因；正常结束为 null
      */
     public JobRecord finish(long jobId, int exitCode, String failure) {
+        return finish(jobId, exitCode, failure, null);
+    }
+
+    /**
+     * @param scriptName 作业定义里的脚本名（审计用；未知时传 null）
+     */
+    public JobRecord finish(long jobId, int exitCode, String failure, String scriptName) {
         synchronized (lock) {
             requireOpen();
             try {
@@ -393,6 +415,7 @@ public final class SqliteJobStore implements AutoCloseable {
                         ? current.stopTerminal()
                         : current.timeoutHit() ? JobState.TIMEOUT
                         : (failure != null || exitCode != 0) ? JobState.FAILED : JobState.DONE;
+                int changed;
                 try (PreparedStatement update = connection.prepareStatement(
                         "update job set state=?, exit_code=?, failure=?, finished_at_ms=? "
                                 + "where job_id=? and state='RUNNING'")) {
@@ -405,9 +428,16 @@ public final class SqliteJobStore implements AutoCloseable {
                     update.setString(3, failure);
                     update.setLong(4, System.currentTimeMillis());
                     update.setLong(5, jobId);
-                    update.executeUpdate();
+                    changed = update.executeUpdate();
                 }
-                return findByIdLocked(jobId);
+                JobRecord ended = findByIdLocked(jobId);
+                if (ended == null) {
+                    throw new JobException("Job #" + jobId + " disappeared after finishing.");
+                }
+                if (changed > 0) {
+                    insertAuditLocked(ended, scriptName);
+                }
+                return ended;
             } catch (SQLException failed) {
                 throw writeFailure("finish job #" + jobId, failed);
             }
@@ -416,17 +446,33 @@ public final class SqliteJobStore implements AutoCloseable {
 
     /** 启动失败（输出文件都打不开）：直接 FAILED，并且**已经报过**（ack=1，收尾不重复算）。 */
     public void markFailedToStart(long jobId, String message) {
+        markFailedToStart(jobId, message, null);
+    }
+
+    /**
+     * @param scriptName 作业定义里的脚本名（审计用；未知时传 null）
+     */
+    public void markFailedToStart(long jobId, String message, String scriptName) {
         synchronized (lock) {
             requireOpen();
             long now = System.currentTimeMillis();
-            try (PreparedStatement update = connection.prepareStatement(
-                    "update job set state='FAILED', failure=?, ack=1, started_at_ms=?, finished_at_ms=? "
-                            + "where job_id=? and state='CREATED'")) {
-                update.setString(1, message);
-                update.setLong(2, now);
-                update.setLong(3, now);
-                update.setLong(4, jobId);
-                update.executeUpdate();
+            try {
+                int changed;
+                try (PreparedStatement update = connection.prepareStatement(
+                        "update job set state='FAILED', failure=?, ack=1, started_at_ms=?, finished_at_ms=? "
+                                + "where job_id=? and state='CREATED'")) {
+                    update.setString(1, message);
+                    update.setLong(2, now);
+                    update.setLong(3, now);
+                    update.setLong(4, jobId);
+                    changed = update.executeUpdate();
+                }
+                if (changed > 0) {
+                    JobRecord ended = findByIdLocked(jobId);
+                    if (ended != null) {
+                        insertAuditLocked(ended, scriptName);
+                    }
+                }
             } catch (SQLException failed) {
                 throw writeFailure("fail to start job #" + jobId, failed);
             }
@@ -713,7 +759,7 @@ public final class SqliteJobStore implements AutoCloseable {
     // ------------------------------------------------------------------ 关闭
 
     /**
-     * 收尾：关连接；**建库者**再尽力删掉库文件与 WAL 边车文件。
+     * 收尾：只关闭连接；库文件保留，由下一次 root 清空 WORK 回收。
      * 幂等；关闭后所有等待立即返回、状态写入只记日志（不抛给调用方）。
      */
     @Override
@@ -729,12 +775,6 @@ public final class SqliteJobStore implements AutoCloseable {
                 // 关不掉也无法补救：进程即将退出，文件句柄随之释放
             }
         }
-        if (!owner) {
-            return;
-        }
-        deleteQuietly(database);
-        deleteQuietly(Path.of(database + "-wal"));
-        deleteQuietly(Path.of(database + "-shm"));
     }
 
     // ------------------------------------------------------------------ 内部：连接与 schema
@@ -804,6 +844,21 @@ public final class SqliteJobStore implements AutoCloseable {
             ddl.execute("create table if not exists job_arrive ("
                     + "point text not null, scope text not null, participant text not null, "
                     + "arrived_at_ms integer not null)");
+            ddl.execute("create table if not exists job_audit ("
+                    + "audit_id integer primary key autoincrement, "
+                    + "job_id integer not null, "
+                    + "scope text not null, "
+                    + "job_name text not null, "
+                    + "script_name text not null, "
+                    + "mode text not null, "
+                    + "pid integer not null, "
+                    + "started_at_ms integer not null, "
+                    + "finished_at_ms integer not null, "
+                    + "exit_code integer, "
+                    + "state text not null, "
+                    + "failure text)");
+            ddl.execute("create index if not exists job_audit_finished "
+                    + "on job_audit(finished_at_ms)");
         } catch (SQLException schemaFailed) {
             throw new IllegalStateException("Cannot create the job tables in [" + database + "]: "
                     + schemaFailed.getMessage(), schemaFailed);
@@ -911,6 +966,64 @@ public final class SqliteJobStore implements AutoCloseable {
                 row.getInt("ack") != 0);
     }
 
+    /** 一次真正的 RUNNING → 终态迁移写一行审计；调用方已持有 {@link #lock}。 */
+    private void insertAuditLocked(JobRecord record, String scriptName) throws SQLException {
+        long now = System.currentTimeMillis();
+        long started = record.startedAtMillis() == null ? now : record.startedAtMillis();
+        long finished = record.finishedAtMillis() == null ? now : record.finishedAtMillis();
+        try (PreparedStatement insert = connection.prepareStatement(
+                "insert into job_audit(job_id, scope, job_name, script_name, mode, pid, "
+                        + "started_at_ms, finished_at_ms, exit_code, state, failure) "
+                        + "values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            insert.setLong(1, record.jobId());
+            insert.setString(2, record.scope());
+            insert.setString(3, record.name());
+            insert.setString(4, scriptName == null ? "" : scriptName);
+            insert.setString(5, record.mode().name().toLowerCase(Locale.ROOT));
+            insert.setLong(6, auditPid(record));
+            insert.setLong(7, started);
+            insert.setLong(8, finished);
+            if (record.exitCode() == null) {
+                insert.setNull(9, java.sql.Types.INTEGER);
+            } else {
+                insert.setInt(9, record.exitCode());
+            }
+            insert.setString(10, record.state().name());
+            insert.setString(11, record.failure());
+            insert.executeUpdate();
+        }
+    }
+
+    /** 进程作业取真正的子进程 PID；线程作业取当前 dbcli 进程 PID。 */
+    private static long auditPid(JobRecord record) {
+        String runtime = record.runtimeId();
+        if (runtime != null && runtime.startsWith("pid ")) {
+            try {
+                return Long.parseLong(runtime.substring(4).strip());
+            } catch (NumberFormatException ignored) {
+                // 落回 supervisor pid（诊断字段损坏时仍保留一条可读审计）
+            }
+        }
+        Long supervisor = record.supervisorPid();
+        return supervisor == null ? ProcessHandle.current().pid() : supervisor;
+    }
+
+    private static JobAuditRecord readAudit(ResultSet row) throws SQLException {
+        return new JobAuditRecord(
+                row.getLong("audit_id"),
+                row.getLong("job_id"),
+                row.getString("scope"),
+                row.getString("job_name"),
+                row.getString("script_name"),
+                row.getString("mode"),
+                row.getLong("pid"),
+                row.getLong("started_at_ms"),
+                row.getLong("finished_at_ms"),
+                nullableInteger(row, "exit_code"),
+                JobState.valueOf(row.getString("state")),
+                row.getString("failure"));
+    }
+
     private static Long nullableLong(ResultSet row, String column) throws SQLException {
         long value = row.getLong(column);
         return row.wasNull() ? null : value;
@@ -958,14 +1071,6 @@ public final class SqliteJobStore implements AutoCloseable {
             connection.rollback();
         } catch (SQLException ignored) {
             // 回滚失败无法补救：调用方已经在处理真正的失败
-        }
-    }
-
-    private static void deleteQuietly(Path file) {
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException | RuntimeException ignored) {
-            // 尽力清理：删不掉（杀软/句柄）不影响任何结论
         }
     }
 

@@ -209,7 +209,7 @@ public final class JobManager implements AutoCloseable {
                     ? JobOutput.discard(logFile(name, ".out"))
                     : JobOutput.open(logFile(name, ".out"));
         } catch (IOException startFailure) {
-            store.markFailedToStart(current.jobId(), startFailure.getMessage());
+            store.markFailedToStart(current.jobId(), startFailure.getMessage(), spec.script());
             // 这条错误已经由本次 START 报过一次，且作业**根本没跑起来**：不再让收尾补报
             throw new JobException("Job [" + name + "] failed to start: " + startFailure.getMessage(),
                     startFailure);
@@ -327,6 +327,11 @@ public final class JobManager implements AutoCloseable {
     /** 当前的作业库路径（测试与排错用；关闭后仍返回原路径）。 */
     public Path jobDatabase() {
         return store.database();
+    }
+
+    /** 全部作业执行审计（含进程作业的子进程；按完成顺序）。 */
+    public List<JobAuditRecord> audit() {
+        return store.listAudit();
     }
 
     // ------------------------------------------------------------------ 认领与失败
@@ -520,7 +525,8 @@ public final class JobManager implements AutoCloseable {
         if (store.isClosed()) {
             return;
         }
-        store.finish(jobId, exitCode, failure);
+        JobSpec spec = definitions.get(jobId);
+        store.finish(jobId, exitCode, failure, spec == null ? null : spec.script());
     }
 
     /** 监督者收尾写库失败时的诊断（绝不冒到父脚本/别的作业）。 */

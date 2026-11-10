@@ -153,8 +153,8 @@ class JobStoreTimerTest {
     // ------------------------------------------------------------------ 库的归属与清理
 
     @Test
-    @DisplayName("建库者收尾时清理作业库（含 WAL 边车文件）；加入运行的进程只关自己的连接")
-    void theOwnerCleansUpTheJobDatabase() throws Exception {
+    @DisplayName("关闭只释放连接，不删除运行库；子进程加入只关自己的连接")
+    void closingKeepsTheJobDatabase() throws Exception {
         Path database = database();
         try (SqliteJobStore owner = new SqliteJobStore(database, "root", true)) {
             owner.release("GO");
@@ -164,9 +164,7 @@ class JobStoreTimerTest {
             }
             assertTrue(Files.isRegularFile(database), "非建库者不得删掉作业库");
         }
-        assertFalse(Files.exists(database), "建库者收尾时应当删掉作业库");
-        assertFalse(Files.exists(Path.of(database + "-wal")), "WAL 边车文件也要清掉");
-        assertFalse(Files.exists(Path.of(database + "-shm")), "共享内存边车文件也要清掉");
+        assertTrue(Files.exists(database), "正常关闭不删除运行库");
     }
 
     @Test

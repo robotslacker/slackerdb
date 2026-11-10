@@ -19,7 +19,8 @@
  *   <li>线程作业与进程作业走**同一条**编排路径；差异只在 {@code JobExecutor}；</li>
  *   <li>所有状态迁移都是 SQL CAS；**终态只有一个写者**（监督者），停止方只写意图；</li>
  *   <li>作业按 scope 隔离（{@code root} / {@code root/<作业名>}），定时点不分 scope；</li>
- *   <li>每次运行一个作业库文件，建库者负责删除；并发运行互不影响；</li>
+ *   <li>每次运行固定 {@code WORK/dbcli_log.db}；启动阶段无论是否使用 {@code _JOB} 都创建，
+ *       正常关闭不删除，下一次 root 清空 WORK 时回收；</li>
  *   <li><b>先落盘再置终态</b>：父脚本看到 {@code DONE}/{@code FAILED}/{@code TIMEOUT} 时
  *       {@code <作业名>.out} 一定完整；</li>
  *   <li>作业失败只**计入错误数**并报一行；进程退出码仍按 README §9.3；</li>

@@ -8,6 +8,7 @@ import org.slackerdb.dbcli.engine.ScriptRunner;
 import org.slackerdb.dbcli.engine.ScriptStoppedException;
 import org.slackerdb.dbcli.engine.StopSignal;
 import org.slackerdb.dbcli.engine.VariableResolver;
+import org.slackerdb.dbcli.job.JobDatabase;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
 
 import java.io.IOException;
@@ -276,6 +277,16 @@ public final class DbcliRunner {
                 paths.prepareRun(true);
             } catch (DbcliPaths.DirectoryException cannotPrepare) {
                 throw new DbcliException(cannotPrepare.getMessage(), cannotPrepare);
+            }
+        }
+        if (request.paths() != null) {
+            try {
+                JobDatabase.ensure(paths);
+            } catch (RuntimeException cannotInitialize) {
+                if (prepare) {
+                    paths.close();
+                }
+                throw new DbcliException(cannotInitialize.getMessage(), cannotInitialize);
             }
         }
         try {

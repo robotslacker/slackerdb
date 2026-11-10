@@ -100,11 +100,11 @@ class CrossProcessJobBarrierTest {
         for (int job = 1; job <= 3; job++) {
             assertFalse(result.stdout().contains("C" + job + "-before-barrier"), result.stdout);
         }
-        // 作业库在临时目录（每次运行一个文件），工作目录里不该出现它
-        try (java.util.stream.Stream<Path> entries = Files.list(tempDir)) {
-            assertTrue(entries.noneMatch(file -> file.getFileName().toString().endsWith(".db")),
-                    "工作目录里不该出现作业库");
-        }
+        // 运行库固定为 WORK/dbcli_log.db；不再有按 runId 的 .dbcli/jobs 文件
+        assertTrue(Files.isRegularFile(tempDir.resolve("dbcli_log.db")),
+                "工作目录里应当有固定的 dbcli_log.db");
+        assertFalse(Files.exists(tempDir.resolve(".dbcli").resolve("jobs")),
+                "工作目录里不该再有 .dbcli/jobs");
     }
 
     @Test
@@ -160,9 +160,9 @@ class CrossProcessJobBarrierTest {
                 "子进程应当回显自己写的 Go（前缀 Timer: 不算名字），实际:\n" + c2);
         assertTrue(c1.contains("C1-after-barrier"), c1);
         assertTrue(c2.contains("C2-after-barrier"), c2);
-        try (java.util.stream.Stream<Path> entries = Files.list(tempDir)) {
-            assertTrue(entries.noneMatch(file -> file.getFileName().toString().endsWith(".db")),
-                    "工作目录里不该出现作业库");
-        }
+        assertTrue(Files.isRegularFile(tempDir.resolve("dbcli_log.db")),
+                "固定运行库应当存在");
+        assertFalse(Files.exists(tempDir.resolve(".dbcli").resolve("jobs")),
+                "工作目录里不该再有 .dbcli/jobs");
     }
 }

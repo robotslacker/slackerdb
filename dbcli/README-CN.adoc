@@ -424,6 +424,11 @@ _job jobmanager off                             # 停止接受新作业
 * `mode=thread`（默认）跑在同一 JVM 的线程里；`mode=process` 是独立的 dbcli 进程（可以硬超时、杀进程树）。
 * `timeout=` 到点只表示"这次没等到"（作业继续跑、仍是 `RUNNING`），要收掉它得显式 `abort` / `shutdown`。
 * 每个作业写一个输出文件 `<作业名>.out`（stdout + stderr），`_job wait` 返回时可以读。
+* 共享协调库是 `WORK/dbcli_log.db`；即使完全不用 `_job`，每次运行也会创建它；正常关闭**不删除**，
+  由下一次 root 启动清空 WORK 时回收。
+* 审计：每次作业执行结束都会向该库的 `job_audit` 追加一行：`pid`、`script_name`、`started_at_ms`、
+  `finished_at_ms`、`state`、`exit_code`（另有 scope/作业名/mode/failure）。`mode=process` 记真正的
+  子进程 PID；线程作业记当前 dbcli 进程 PID；重复运行各追加一行。
 * `_job show` 不带名字时列出管理器里的**全部**作业（含已结束），按 `name` 排序；没有作业时只有表头。
 * `_job abort` / `_job shutdown` 是**请求**停止：作业正常响应时立即进入 `ABORTED` / `SHUTDOWN`；
   作业暂时没有响应时状态保持 `RUNNING`（`_job show` 如实显示），并在它真正结束后落到对应终态。

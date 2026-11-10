@@ -11,6 +11,12 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -180,6 +186,168 @@ class CliDirectoryModelTest {
         Result result = run("--execute", a.toString());
 
         assertEquals(0, result.exitCode, result.out);
+    }
+
+    @Test
+    @DisplayName("每次运行都创建 WORK/dbcli_log.db，即使完全没有 _JOB；关闭不删除")
+    void runDatabaseIsAlwaysCreatedAndKept() throws Exception {
+        Path a = script("no-job.sql", "_ECHO t\nno-job\necho off\n");
+
+        Result result = run("--execute", a.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(Files.isRegularFile(tempDir.resolve("work").resolve("dbcli_log.db")),
+                "没有 _JOB 也必须创建 WORK/dbcli_log.db");
+        assertFalse(Files.exists(tempDir.resolve("work").resolve(".dbcli").resolve("jobs")),
+                "不再使用 .dbcli/jobs/<runId>.db");
+    }
+
+    @Test
+    @DisplayName("每次 JOB 结束都写 job_audit：线程/进程、失败、重复运行各一行")
+    void jobAuditRecordsEveryRun() throws Exception {
+        script("audit-ok.sql", "_ECHO t\nok\necho off\n");
+        script("audit-fail.sql", "_EXIT 7\n");
+        script("audit-thread.sql", "_ECHO t\nthread\necho off\n");
+        Path parent = script("audit-parent.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE P1 script=audit-ok.sql mode=process
+                _JOB START P1
+                _JOB WAIT P1
+                _JOB CREATE P2 script=audit-ok.sql mode=process
+                _JOB START P2
+                _JOB WAIT P2
+                _JOB CREATE T1 script=audit-thread.sql mode=thread
+                _JOB START T1
+                _JOB WAIT T1
+                _JOB CREATE F1 script=audit-fail.sql mode=process
+                _JOB START F1
+                _JOB WAIT F1
+                """);
+
+        Result result = run("--execute", parent.toString());
+        assertEquals(0, result.exitCode, result.out);
+
+        Class.forName("org.sqlite.JDBC");
+        Path database = tempDir.resolve("work").resolve("dbcli_log.db");
+        Map<String, AuditRow> rows = new HashMap<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                     "select job_name, script_name, mode, pid, started_at_ms, finished_at_ms, "
+                             + "exit_code, state from job_audit order by audit_id")) {
+            while (resultSet.next()) {
+                AuditRow row = new AuditRow(
+                        resultSet.getString("job_name"),
+                        resultSet.getString("script_name"),
+                        resultSet.getString("mode"),
+                        resultSet.getLong("pid"),
+                        resultSet.getLong("started_at_ms"),
+                        resultSet.getLong("finished_at_ms"),
+                        resultSet.getObject("exit_code") == null ? null : resultSet.getInt("exit_code"),
+                        resultSet.getString("state"));
+                rows.put(row.jobName(), row);
+                assertTrue(row.pid() > 0, "审计必须有进程 ID");
+                assertTrue(row.finishedAtMillis() >= row.startedAtMillis());
+            }
+        }
+
+        assertEquals(4, rows.size(), "P1/P2/T1/F1 各一行: " + rows);
+        AuditRow p1 = rows.get("P1");
+        AuditRow p2 = rows.get("P2");
+        assertEquals("audit-ok.sql", p1.scriptName());
+        assertEquals("process", p1.mode());
+        assertEquals("DONE", p1.state());
+        assertEquals(0, p1.exitCode().intValue());
+        assertTrue(p1.pid() != ProcessHandle.current().pid(), "进程作业记子进程 PID");
+        assertEquals("DONE", p2.state(), "重复启动的进程作业也各记一行");
+        assertEquals("audit-ok.sql", p2.scriptName());
+
+        AuditRow t1 = rows.get("T1");
+        assertEquals("thread", t1.mode());
+        assertEquals(ProcessHandle.current().pid(), t1.pid(),
+                "线程作业没有独立子进程，记当前 dbcli PID");
+
+        AuditRow f1 = rows.get("F1");
+        assertEquals("FAILED", f1.state());
+        assertEquals(7, f1.exitCode().intValue(), "退出码要进审计");
+    }
+
+    @Test
+    @DisplayName("进程作业内部再起孙作业：两行审计，子进程 PID 一致")
+    void nestedJobAuditKeepsChildPid() throws Exception {
+        script("audit-ok.sql", "_ECHO t\nok\necho off\n");
+        script("audit-chain.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE G script=audit-ok.sql mode=thread
+                _JOB START G
+                _JOB WAIT G
+                """);
+        Path parent = script("audit-nested.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE C script=audit-chain.sql mode=process
+                _JOB START C
+                _JOB WAIT C
+                """);
+
+        Result result = run("--execute", parent.toString());
+        assertEquals(0, result.exitCode, result.out);
+
+        Class.forName("org.sqlite.JDBC");
+        Path database = tempDir.resolve("work").resolve("dbcli_log.db");
+        Map<String, AuditRow> rows = new HashMap<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                     "select job_name, script_name, mode, pid, started_at_ms, finished_at_ms, "
+                             + "exit_code, state from job_audit order by audit_id")) {
+            while (resultSet.next()) {
+                AuditRow row = new AuditRow(
+                        resultSet.getString("job_name"),
+                        resultSet.getString("script_name"),
+                        resultSet.getString("mode"),
+                        resultSet.getLong("pid"),
+                        resultSet.getLong("started_at_ms"),
+                        resultSet.getLong("finished_at_ms"),
+                        resultSet.getObject("exit_code") == null ? null : resultSet.getInt("exit_code"),
+                        resultSet.getString("state"));
+                rows.put(row.jobName(), row);
+            }
+        }
+
+        assertEquals(2, rows.size(), "父进程作业 C 和孙作业 G 各一行: " + rows);
+        AuditRow c = rows.get("C");
+        AuditRow g = rows.get("G");
+        assertEquals("process", c.mode());
+        assertEquals("audit-chain.sql", c.scriptName());
+        assertEquals("thread", g.mode());
+        assertEquals("audit-ok.sql", g.scriptName());
+        assertEquals(c.pid(), g.pid(), "孙线程作业与父进程作业在同一子 dbcli 进程里");
+        assertTrue(c.pid() != ProcessHandle.current().pid(), "C 记录的是子 dbcli PID");
+    }
+
+    private record AuditRow(String jobName, String scriptName, String mode, long pid,
+                            long startedAtMillis, long finishedAtMillis, Integer exitCode,
+                            String state) {
+    }
+
+    @Test
+    @DisplayName("使用 _JOB 时复用同一个 WORK/dbcli_log.db")
+    void jobManagerReusesRunDatabase() throws Exception {
+        script("child.sql", "_EXIT 0\n");
+        Path parent = script("with-job.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE J script=child.sql mode=thread
+                _JOB START J
+                _JOB WAIT J
+                """);
+
+        Result result = run("--execute", parent.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(Files.isRegularFile(tempDir.resolve("work").resolve("dbcli_log.db")),
+                "JobManager 使用固定运行库");
+        assertFalse(Files.exists(tempDir.resolve("work").resolve(".dbcli").resolve("jobs")),
+                "不再按 runId 建作业库");
     }
 
     @Test

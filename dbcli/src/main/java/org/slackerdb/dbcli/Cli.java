@@ -10,6 +10,7 @@ import org.slackerdb.dbcli.engine.ScriptContext;
 import org.slackerdb.dbcli.engine.ScriptOutput;
 import org.slackerdb.dbcli.engine.ScriptRunner;
 import org.slackerdb.dbcli.engine.VariableResolver;
+import org.slackerdb.dbcli.job.JobDatabase;
 import org.slackerdb.dbcli.repl.InteractiveConsole;
 import org.slackerdb.dbcli.repl.JLineLineSource;
 import org.slackerdb.dbcli.repl.LineSource;
@@ -534,8 +535,15 @@ public class Cli implements Callable<Integer> {
         }
         try {
             paths.prepareRun(true);
+            JobDatabase.ensure(paths);
         } catch (DbcliPaths.DirectoryException cannotPrepare) {
+            paths.close();
             err.println(cannotPrepare.getMessage());
+            err.flush();
+            return CliDaemon.EXIT_USAGE;
+        } catch (RuntimeException cannotInitialize) {
+            paths.close();
+            err.println(cannotInitialize.getMessage());
             err.flush();
             return CliDaemon.EXIT_USAGE;
         }

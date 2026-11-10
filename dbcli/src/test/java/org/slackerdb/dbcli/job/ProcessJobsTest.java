@@ -159,8 +159,8 @@ class ProcessJobsTest {
     }
 
     @Test
-    @DisplayName("进程模式：管理器 close() 收掉仍在跑的作业，并清理自己建的作业库")
-    void closeStopsTheProcessAndCleansTheJobDatabase() throws Exception {
+    @DisplayName("进程模式：管理器 close() 收掉仍在跑的作业，运行库保留不删")
+    void closeStopsTheProcessAndKeepsTheJobDatabase() throws Exception {
         writeScript("sleepy3.sql", "_sleep 60");
         manager.create("P6", params("script", "sleepy3.sql", "mode", "process"));
         Job job = manager.start("P6");
@@ -174,7 +174,7 @@ class ProcessJobsTest {
 
         assertEquals(JobState.SHUTDOWN, job.state());
         assertFalse(isAlive(pid), "close() 之后不得留下子进程");
-        assertFalse(Files.exists(jobDatabase), "建库者收尾时应当清理作业库");
+        assertTrue(Files.exists(jobDatabase), "正常关闭不删除运行库");
     }
 
     @Test

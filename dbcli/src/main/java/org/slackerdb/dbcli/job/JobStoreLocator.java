@@ -14,9 +14,9 @@ import java.util.stream.Stream;
  * 决定"这次运行的作业库在哪儿、是不是我建的、我的 scope 是什么"。
  *
  * <h2>根进程</h2>
- * <p>没有任何 {@code DBCLI_JOB_DB}/{@code DBCLI_JOB_SCOPE} 环境变量时，库放在
- * {@code WORK/.dbcli/jobs/<runId>.db}（WORK 启动时已清空，因此不需要残留清理）；scope 为
- * {@code root}，owner=true。</p>
+ * <p>没有内部作业环境变量时，库固定为 {@code WORK/dbcli_log.db}；scope 为 {@code root}，
+ * owner=false（正常关闭不删文件，下一次 root 清空 WORK 时回收）。该文件由运行启动阶段
+ * 无论是否使用 {@code _JOB} 都创建，JobManager 只是它的使用者之一。</p>
  *
  * <h2>作业子进程</h2>
  * <p>父进程把库路径与自己的子 scope 写进环境变量；这里只打开已有的库，owner=false。
@@ -41,9 +41,9 @@ final class JobStoreLocator {
     }
 
     /**
-     * 打开/创建本次运行或本次作业进程的库。
+     * 打开本次运行共享的库：{@code WORK/dbcli_log.db}。
      *
-     * @param paths 本次运行的目录；root 用 WORK/.dbcli/jobs/<runId>.db，子进程仍读 env
+     * @param paths 本次运行的目录；子进程仍读内部环境变量加入父进程的库
      */
     static SqliteJobStore open(DbcliPaths paths) {
         String database = System.getenv(SqliteJobStore.ENV_JOB_DB);
@@ -51,8 +51,7 @@ final class JobStoreLocator {
         if (database != null || scope != null) {
             return joinExistingRun(database, scope);
         }
-        Path path = paths.jobDatabase();
-        return new SqliteJobStore(path, ROOT_SCOPE, true);
+        return new SqliteJobStore(paths.runDatabase(), ROOT_SCOPE, false);
     }
 
     /** 兼容没有三目录的旧调用（测试/独立管理器）：仍使用系统临时目录。 */
@@ -91,7 +90,7 @@ final class JobStoreLocator {
         String runId = ProcessHandle.current().pid() + "-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toLowerCase(Locale.ROOT);
         Path database = directory.resolve(runId + ".db");
-        return new SqliteJobStore(database, ROOT_SCOPE, true);
+        return new SqliteJobStore(database, ROOT_SCOPE);
     }
 
     /**

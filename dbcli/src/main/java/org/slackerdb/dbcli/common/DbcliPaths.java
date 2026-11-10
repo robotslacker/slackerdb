@@ -54,6 +54,9 @@ public final class DbcliPaths implements AutoCloseable {
     public static final String LOCK_FILE = "lock";
     public static final String LOCK_TEMP = "lock.tmp";
 
+    /** 本次运行共享的 SQLite 文件（JobManager 以及后续其它用途）。 */
+    public static final String RUN_DATABASE_NAME = "dbcli_log.db";
+
     /** 目录/路径策略错误：调用方转成退出码 2（目录问题）或 DbcliException。 */
     public static final class DirectoryException extends Exception {
         private static final long serialVersionUID = 1L;
@@ -356,9 +359,12 @@ public final class DbcliPaths implements AutoCloseable {
     }
 
     public Path jobDatabase() {
-        Path directory = work.resolve(CONTROL_DIR).resolve("jobs");
-        createDirectories(directory);
-        return directory.resolve(runId + ".db");
+        return runDatabase();
+    }
+
+    /** 本次运行共享的 SQLite 文件：{@code WORK/dbcli_log.db}（固定名，不随 runId 变）。 */
+    public Path runDatabase() {
+        return work.resolve(RUN_DATABASE_NAME);
     }
 
     /** 交互控制台历史：`~/.dbcli/history`（只在 consoleMode 使用）。 */
