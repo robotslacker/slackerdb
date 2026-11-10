@@ -2845,6 +2845,7 @@ started with `bin/dbcli.bat` / `bin/dbcli.sh`.
 dbcli                                           # interactive console
 dbcli --execute script.sql                      # run a script
 dbcli --execute script.sql --logfile run.log --ref golden.ref   # run and compare with a reference
+dbcli --home_dir code --work_dir /tmp/work --output_dir out --execute script.sql  # explicit dirs
 ....
 
 Full usage: xref:dbcli/README.adoc[dbcli/README.adoc].

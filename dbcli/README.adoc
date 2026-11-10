@@ -82,8 +82,9 @@ dbcli>
 
 === 3.2 Command line history
 
-The console history is kept across sessions in `~/.slackerdb/dbcli.history`: it is read at start-up (the
-up/down keys reach statements from earlier sessions) and written back on exit.
+The console history is kept across sessions in `~/.dbcli/history`: it is read at start-up (the
+up/down keys reach statements from earlier sessions) and written back on exit. Script/batch runs do not
+create or read history.
 
 == 4. Command line options
 
@@ -96,18 +97,24 @@ up/down keys reach statements from earlier sessions) and written back on exit.
 | `--var NAME=VALUE` | define a script variable, repeatable; used by `${name}`
 | `--profile <script>` | run this script **before** the main script / console, repeatable, in the given order
 | `--silent` | completely silent: nothing on the terminal, only the exit code is left (log files are still written)
-| `--logfile <file>` | write this run to the file: the executed statements plus the same data/status output as the terminal
+| `--home_dir <dir>`, `--home-dir <dir>` | code directory (read-only); default: current directory; env `DBCLI_HOME`
+| `--work_dir <dir>`, `--work-dir <dir>` | writable working directory, **cleared at startup**; default: `<java.io.tmpdir>/dbcli-<pid>`; env `DBCLI_WORK`
+| `--output_dir <dir>`, `--output-dir <dir>` | writable output directory, **cleared at startup**; default: `<HOME>/output`; env `DBCLI_OUTPUT`
+| `--logfile <file>` | write this run to the file: the executed statements plus the same data/status output as the terminal (relative to OUTPUT)
 | `--reference <file>`, `--ref <file>` | compare this run's data output with the reference file line by line (**the ref must already exist**)
-| `--report-dir <dir>` | write the `--ref` products into this directory (by default next to the work file)
+| `--report-dir <dir>` | write the `--ref` products into this directory (default `OUTPUT/ref`; relative to OUTPUT)
 | `--daemon <bool>` | run the script in the background; a bare `--daemon` means `true`
-| `--pidfile <file>` | the process that runs the script writes its pid into this file. A **background copy keeps the file** after it exits (the parent reads it to report the pid); use the pid it holds to tell whether that copy is still alive. A foreground run removes it on exit
+| `--pidfile <file>` | the process that runs the script writes its pid into this file (relative to WORK). A **background copy keeps the file** after it exits (the parent reads it to report the pid); use the pid it holds to tell whether that copy is still alive. A foreground run removes it on exit
 | `-h`, `--help` | list the options and exit
 | `-V`, `--version` | print version and build time and exit
 |===
 
-**Inside a script** relative paths resolve against the directory of the `--execute <file>` file (stdin and the
-console use the process working directory); command line options always resolve against the process working
-directory.
+**Path rules.** `HOME` is the read-only code directory; `WORK` and `OUTPUT` are one-run scratch/output
+directories and are cleared at the start of every root run (job/daemon child processes do not clear them).
+Relative script names: entry/`--profile` are **WORK → HOME**; `_start` and job `script=`/`profile=` are
+**WORK → the calling script's directory → HOME**. Relative inputs use the same lookup. Relative writes go
+to the role root (`--logfile`/`--report-dir` → OUTPUT; `_spool`/`--pidfile`/SFTP get → WORK); absolute write
+paths are used verbatim. `_compare` products are `OUTPUT/<target-base>.dif|.suc|.html`.
 
 == 5. Connecting to the database
 
@@ -292,7 +299,8 @@ _compare RESET                   # back to the defaults, drop every rule
 * Options: `CASE` / `NOCASE` (case-sensitive by default), `TRIM` / `NOTRIM` (whitespace is significant by
   default), `MASK` / `NOMASK` (off by default; when on, a reference line is a regex matched against the whole
   work line), `IGBLANK` / `NOIGBLANK` (off by default; when on, blank lines are not compared).
-* Differences write `<work file without extension>.dif`; a match writes `<work file without extension>.suc`.
+* Differences write `OUTPUT/<work file without extension>.dif`; a match writes
+  `OUTPUT/<work file without extension>.suc`.
   Example: `_compare work.txt ref.txt` writes `work.dif`, or `work.suc` when they match.
 * `_set diff_report_html on` (default off) also writes a `.html` report when there are differences.
 * Line rules apply as soon as they are declared: `MASKLINE "<regex>" => "<replacement>"` replaces the matched
@@ -349,8 +357,8 @@ itself is not printed.
 (variables are still resolved) and are not printed. `_api`'s `bodyvar=name` uses that text as a multi-line
 request body. An empty block captures an empty string; an invalid name is a readable error.
 
-`_SPOOL` needs a file name or `OFF`; `OFF` is a keyword, so to write to a file really
-named `off` give a path (`_spool ./off`).
+`_SPOOL` needs a file name or `OFF`; a relative name is written under **WORK** (absolute paths are used
+verbatim). `OFF` is a keyword, so to write to a file really named `off` give a path (`_spool ./off`).
 
 === 7.7 `_start`
 
@@ -361,7 +369,7 @@ _start child.sql arg1 arg2    # pass arguments: ${ARGV1}, ${ARGV2}, ...
 ----
 
 The child script shares the session state (connections, variables, `_set` options, spool). A relative script
-name is looked up in the working directory first, then next to the current script; nesting is limited to 16
+name is looked up in **WORK**, then next to the current script, then **HOME**; nesting is limited to 16
 levels.
 
 === 7.8 `_whenever`
@@ -642,8 +650,9 @@ reference file line by line; the products are:
 | `<work file without extension>.dif` | it differs | the same format as `_compare`'s `.dif`
 |===
 
-`--report-dir <dir>` sets the directory for those two products (by default next to the work file). Recording a
-reference for the first time:
+`--report-dir <dir>` sets the directory for those two products (default `OUTPUT/ref`; relative paths are
+resolved against OUTPUT). Without `--logfile`, `--ref` writes `OUTPUT/logs/<script-base>.log` as the run
+record. Recording a reference for the first time:
 
 [source,bash]
 ----

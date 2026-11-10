@@ -112,6 +112,9 @@ public final class HostCommand implements ScriptCommand {
                 : List.of("/bin/sh", "-c", command);
         ProcessBuilder builder = new ProcessBuilder(argv);
         builder.directory(call.context().workingDirectory().toFile());
+        builder.environment().put("DBCLI_HOME", call.context().paths().home().toString());
+        builder.environment().put("DBCLI_WORK", call.context().paths().work().toString());
+        builder.environment().put("DBCLI_OUTPUT", call.context().paths().output().toString());
         builder.redirectErrorStream(false);
         Process process = null;
         try {

@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.job;
 
+import org.slackerdb.dbcli.common.DbcliPaths;
 import org.slackerdb.dbcli.common.UserNumber;
 
 import java.io.IOException;
@@ -63,6 +64,7 @@ public final class JobManager implements AutoCloseable {
 
     private final JobSpecFactory specFactory;
     private final JobExecutor executor;
+    private final DbcliPaths paths;
     private final Path logDirectory;
     private final Path workingDirectory;
     private final SqliteJobStore store;
@@ -83,16 +85,35 @@ public final class JobManager implements AutoCloseable {
 
     public JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
                       Path workingDirectory) {
-        this(specFactory, executor, logDirectory, workingDirectory, JobStoreLocator.open());
+        this(specFactory, executor, logDirectory, workingDirectory,
+                DbcliPaths.forDirectory(workingDirectory), JobStoreLocator.open());
+    }
+
+    /** 生产入口：OUTPUT/jobs 存 .out，WORK 是 cwd，作业库在 WORK/.dbcli/jobs。 */
+    public JobManager(JobSpecFactory specFactory, JobExecutor executor, DbcliPaths paths) {
+        this(specFactory, executor,
+                paths.legacy() ? paths.output() : paths.output().resolve("jobs"),
+                paths.work(), paths, JobStoreLocator.open(paths));
     }
 
     JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
                Path workingDirectory, SqliteJobStore store) {
+        this(specFactory, executor, logDirectory, workingDirectory,
+                DbcliPaths.forDirectory(workingDirectory), store);
+    }
+
+    JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
+               Path workingDirectory, DbcliPaths paths, SqliteJobStore store) {
         this.specFactory = specFactory;
         this.executor = executor;
+        this.paths = paths;
         this.logDirectory = logDirectory;
         this.workingDirectory = workingDirectory;
         this.store = store;
+    }
+
+    public DbcliPaths paths() {
+        return paths;
     }
 
     // ------------------------------------------------------------------ 管理器开关
@@ -115,13 +136,17 @@ public final class JobManager implements AutoCloseable {
 
     /** {@code _JOB CREATE <名字> key=value...}：定义作业（不启动）。 */
     public Job create(String name, Map<String, String> parameters) {
+        return create(name, parameters, workingDirectory);
+    }
+
+    public Job create(String name, Map<String, String> parameters, Path definitionDirectory) {
         requireStarted();
         String jobName = requireUsableName(name);
         // 先查一次给出可读文案；真正的唯一性由 (scope,name) 唯一约束兜底（并发下也成立）
         if (store.find(jobName) != null) {
             throw new JobException("Job [" + jobName + "] already exists.");
         }
-        JobSpec spec = define(jobName, parameters);
+        JobSpec spec = define(jobName, parameters, definitionDirectory);
         JobRecord created = store.create(jobName, spec.mode(), timeoutMillisOf(spec));
         definitions.put(created.jobId(), spec);
         return view(created);
@@ -129,13 +154,17 @@ public final class JobManager implements AutoCloseable {
 
     /** {@code _JOB SET <名字> key=value...}：更新定义（运行中不允许改）。 */
     public Job setParameters(String name, Map<String, String> parameters) {
+        return setParameters(name, parameters, workingDirectory);
+    }
+
+    public Job setParameters(String name, Map<String, String> parameters, Path definitionDirectory) {
         requireStarted();
         String jobName = requireUsableName(name);
         JobRecord current = require(jobName);
         if (current.state() == JobState.RUNNING) {
             throw new JobException("Job [" + jobName + "] is running; parameters cannot be changed.");
         }
-        JobSpec spec = define(jobName, parameters);
+        JobSpec spec = define(jobName, parameters, definitionDirectory);
         JobRecord updated = store.redefine(jobName, spec.mode(), timeoutMillisOf(spec));
         if (updated == null) {
             throw new JobException("Job [" + jobName + "] is running; parameters cannot be changed.");
@@ -484,20 +513,37 @@ public final class JobManager implements AutoCloseable {
 
     /** 定义一个作业：走工厂 + 补上管理器的工作目录（编排参数在这里统一校验）。 */
     JobSpec define(String name, Map<String, String> parameters) {
+        return define(name, parameters, workingDirectory);
+    }
+
+    JobSpec define(String name, Map<String, String> parameters, Path definitionDirectory) {
         JobSpec spec = specFactory.specFor(name, parameters);
         if (spec == null || spec.script() == null || spec.script().isBlank()) {
             throw new JobException("Job [" + name + "] has no script to run.");
         }
         validateOrchestration(name, spec);
-        return spec.withWorkingDirectory(workingDirectory);
+        return spec.withWorkingDirectory(workingDirectory)
+                .withDefinitionDirectory(definitionDirectory == null ? workingDirectory : definitionDirectory);
     }
 
-    /** 进程作业的子进程环境：同一个库 + 自己的子 scope + 仅用于排错的作业名。 */
+    /** 进程作业的子进程环境：同一个库 + 自己的子 scope + 三目录 + 子进程标记。 */
     public Map<String, String> childEnvironment(String jobName) {
-        return Map.of(
-                SqliteJobStore.ENV_JOB_DB, store.database().toAbsolutePath().toString(),
-                SqliteJobStore.ENV_JOB_SCOPE, store.scope() + "/" + jobName,
-                ProcessJobExecutor.ENV_JOB_NAME, jobName);
+        java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+        environment.put(SqliteJobStore.ENV_JOB_DB, store.database().toAbsolutePath().toString());
+        environment.put(SqliteJobStore.ENV_JOB_SCOPE, store.scope() + "/" + jobName);
+        environment.put(ProcessJobExecutor.ENV_JOB_NAME, jobName);
+        environment.put(DbcliPaths.ENV_HOME, paths.home().toString());
+        environment.put(DbcliPaths.ENV_WORK, paths.work().toString());
+        environment.put(DbcliPaths.ENV_OUTPUT, paths.output().toString());
+        environment.put(DbcliPaths.ENV_RUN_CHILD, "1");
+        environment.put(DbcliPaths.ENV_RUN_ID, paths.runId());
+        if (paths.legacy()) {
+            environment.put(DbcliPaths.ENV_LEGACY, "1");
+        }
+        if (!paths.isLocked()) {
+            environment.put(DbcliPaths.ENV_NO_LOCK, "1");
+        }
+        return Map.copyOf(environment);
     }
 
     /** 作业定义；不存在返回 null。 */

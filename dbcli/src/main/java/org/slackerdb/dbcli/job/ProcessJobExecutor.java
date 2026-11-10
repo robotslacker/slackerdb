@@ -1,9 +1,14 @@
 package org.slackerdb.dbcli.job;
 
+import org.slackerdb.dbcli.common.DbcliPaths;
+
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * 进程模式的作业执行体：**再起一个 dbcli 进程**跑同一份脚本，并回收它的退出码。
@@ -52,9 +57,10 @@ public final class ProcessJobExecutor implements JobExecutor {
     public int execute(JobContext job) throws Exception {
         JobSpec spec = job.spec();
         Path stdoutFile = job.output().stdoutFile();
-        Path workingDirectory = spec.workingDirectory() == null
-                ? Path.of("").toAbsolutePath() : spec.workingDirectory();
-        List<String> command = launcher.commandFor(spec);
+        DbcliPaths paths = job.manager().paths();
+        JobSpec resolved = resolveSpec(job, paths);
+        Path workingDirectory = paths.work();
+        List<String> command = launcher.commandFor(resolved);
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(workingDirectory.toFile());
@@ -92,6 +98,33 @@ public final class ProcessJobExecutor implements JobExecutor {
     }
 
     // ------------------------------------------------------------------ 内部
+
+    /**
+     * 进程作业的脚本/profile/reference 在父进程按“定义脚本目录”解析成绝对路径，再交给子进程；
+     * 子进程的 WORK/HOME 由环境变量带来，不再自己按相对名猜。
+     */
+    private static JobSpec resolveSpec(JobContext job, DbcliPaths paths) {
+        JobSpec spec = job.spec();
+        Path script = paths.findScript(spec.script(), spec.definitionDirectory());
+        if (script == null) {
+            throw new JobException("Script file [" + spec.script() + "] does not exist.");
+        }
+        Map<String, String> options = new LinkedHashMap<>(spec.options());
+        String profile = options.get("profile");
+        if (profile != null) {
+            Path resolved = paths.findScript(profile, spec.definitionDirectory());
+            if (resolved == null) {
+                throw new JobException("Profile script [" + profile + "] does not exist.");
+            }
+            options.put("profile", resolved.toString());
+        }
+        String reference = options.get("reference");
+        if (reference != null) {
+            options.put("reference", paths.findInput(reference, spec.definitionDirectory()).toString());
+        }
+        return new JobSpec(spec.name(), script.toString(), spec.variables(), options,
+                paths.work(), spec.definitionDirectory());
+    }
 
     private static void stop(Process process, boolean forced) {
         if (forced) {

@@ -1,0 +1,165 @@
+package org.slackerdb.dbcli.common;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 三目录模型的单元测试：默认值、关系拒绝、清空/lock、脚本查找顺序、产物落点。
+ */
+class DbcliPathsTest {
+
+    @Test
+    @DisplayName("默认值：WORK=<tmp>/dbcli-<pid>，OUTPUT=<HOME>/output")
+    void defaultsUseTempWorkAndOutputUnderHome(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), null, null, false);
+        try {
+            assertEquals(home.resolve("output").toRealPath(), paths.output());
+            assertEquals("dbcli-" + ProcessHandle.current().pid(),
+                    paths.work().getFileName().toString());
+        } finally {
+            try (var children = Files.list(paths.work())) {
+                for (Path child : children.toList()) {
+                    try {
+                        Files.deleteIfExists(child);
+                    } catch (Exception ignored) {
+                        // best effort: 默认 WORK 在系统临时区
+                    }
+                }
+            }
+            Files.deleteIfExists(paths.work());
+        }
+    }
+
+    @Test
+    @DisplayName("显式目录：HOME/WORK/OUTPUT 解析为真实路径；WORK/OUTPUT 自动创建")
+    void resolvesAndCreatesWritableRoots(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = dir.resolve("work");
+        Path output = dir.resolve("output");
+
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+
+        assertEquals(home.toRealPath(), paths.home());
+        assertEquals(work.toRealPath(), paths.work());
+        assertEquals(output.toRealPath(), paths.output());
+        assertTrue(Files.isDirectory(paths.work()));
+        assertTrue(Files.isDirectory(paths.output()));
+    }
+
+    @Test
+    @DisplayName("危险关系：HOME==WORK、WORK==OUTPUT、相互嵌套、HOME 在 WORK 内都拒绝")
+    void rejectsDangerousRelations(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+        Files.createDirectories(work.resolve("code"));
+
+        assertThrows(DbcliPaths.DirectoryException.class,
+                () -> DbcliPaths.resolve(home.toString(), home.toString(), output.toString(), false));
+        assertThrows(DbcliPaths.DirectoryException.class,
+                () -> DbcliPaths.resolve(home.toString(), work.toString(), work.toString(), false));
+        assertThrows(DbcliPaths.DirectoryException.class,
+                () -> DbcliPaths.resolve(home.toString(), work.toString(),
+                        work.resolve("nested").toString(), false));
+        assertThrows(DbcliPaths.DirectoryException.class,
+                () -> DbcliPaths.resolve(work.resolve("code").toString(),
+                        work.toString(), output.toString(), false));
+    }
+
+    @Test
+    @DisplayName("root 清空：保留根与 .dbcli/lock，删除旧内容/旧作业库")
+    void clearsContentsAndKeepsLock(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+        Files.writeString(work.resolve("old.txt"), "old");
+        Files.writeString(output.resolve("old.out"), "old");
+
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+        paths.prepareRun(true);
+        try {
+            assertFalse(Files.exists(work.resolve("old.txt")));
+            assertFalse(Files.exists(output.resolve("old.out")));
+            assertTrue(Files.exists(paths.workLock()), "lock 必须保留");
+            assertTrue(Files.exists(paths.outputLock()), "lock 必须保留");
+        } finally {
+            paths.close();
+        }
+        assertFalse(Files.exists(paths.workLock()), "正常退出删锁");
+        assertFalse(Files.exists(paths.outputLock()), "正常退出删锁");
+    }
+
+    @Test
+    @DisplayName("锁冲突：同一个 WORK/OUTPUT 的第二个 root 被拒绝")
+    void secondRootIsRejected(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+
+        DbcliPaths first = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+        first.prepareRun(true);
+        try {
+            DbcliPaths second = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+            assertThrows(DbcliPaths.DirectoryException.class, () -> second.prepareRun(true));
+        } finally {
+            first.close();
+        }
+    }
+
+    @Test
+    @DisplayName("脚本查找：WORK → 调用脚本目录 → HOME；WORK 同名覆盖")
+    void scriptLookupOrder(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+        Path calling = Files.createDirectories(dir.resolve("calling"));
+        Files.writeString(home.resolve("b.sql"), "home");
+        Files.writeString(calling.resolve("b.sql"), "beside");
+        Files.writeString(work.resolve("b.sql"), "work");
+
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+        assertEquals(work.resolve("b.sql"), paths.findScript("b.sql", calling));
+
+        Files.delete(work.resolve("b.sql"));
+        assertEquals(calling.resolve("b.sql"), paths.findScript("b.sql", calling));
+
+        Files.delete(calling.resolve("b.sql"));
+        assertEquals(home.resolve("b.sql"), paths.findScript("b.sql", calling));
+    }
+
+    @Test
+    @DisplayName("相对写路径落角色根；绝对写路径原样")
+    void relativeAndAbsoluteWritePaths(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+
+        assertEquals(work.resolve("a.txt"), paths.workFile("a.txt"));
+        assertEquals(output.resolve("b.txt"), paths.outputFile("b.txt"));
+        Path absolute = dir.resolve("outside.txt");
+        assertEquals(absolute, paths.outputFile(absolute.toString()));
+    }
+
+    @Test
+    @DisplayName("_COMPARE 产物在 OUTPUT/<目标基名>，没有 compare 子目录")
+    void compareArtifactsLiveDirectlyUnderOutput(@TempDir Path dir) throws Exception {
+        Path home = Files.createDirectories(dir.resolve("home"));
+        Path work = Files.createDirectories(dir.resolve("work"));
+        Path output = Files.createDirectories(dir.resolve("output"));
+        DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+
+        assertEquals(output.resolve("work.dif"), paths.compareReportPath(work.resolve("work.txt"), ".dif"));
+        assertEquals(output.resolve("work.suc"), paths.compareReportPath(work.resolve("work.txt"), ".suc"));
+    }
+}

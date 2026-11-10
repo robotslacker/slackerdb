@@ -511,7 +511,8 @@ public final class ScriptRunner implements CommandHost, FlowHost {
             Object statement = ir.get("statement");
             executeSqlText(statement == null ? "" : String.valueOf(statement));
         } else if (CommandDispatcher.supports(name)) {
-            List<CommandOutcome> outcomes = context.dispatcher().dispatch(ir);
+            List<CommandOutcome> outcomes = context.dispatcher()
+                    .dispatch(ir, context.currentScriptDirectory());
             this.outcomes.render(outcomes);
         } else {
             // 命令实现登记在 CommandCatalog（一命令一类）；这里只做"找人/报不认识"

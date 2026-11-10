@@ -2,6 +2,7 @@ package org.slackerdb.dbcli.engine;
 
 import org.slackerdb.dbcli.api.ApiClient;
 import org.slackerdb.dbcli.assertion.ResultModel;
+import org.slackerdb.dbcli.common.DbcliPaths;
 import org.slackerdb.dbcli.job.Job;
 import org.slackerdb.dbcli.job.JobManager;
 import org.slackerdb.dbcli.sql.SqlExecutor;
@@ -59,6 +60,7 @@ public final class ScriptContext implements AutoCloseable {
     private final SqlExecutor sqlExecutor;
     private final ScriptOutput output;
     private final VariableResolver variables;
+    private final DbcliPaths paths;
     private final Path workingDirectory;
     private final CommandDispatcher dispatcher;
 
@@ -106,7 +108,13 @@ public final class ScriptContext implements AutoCloseable {
 
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory) {
-        this(sqlExecutor, output, variables, workingDirectory, null);
+        this(sqlExecutor, output, variables, DbcliPaths.forDirectory(workingDirectory), null, true);
+    }
+
+    /** 生产入口：目录由 CLI/DbcliRunner 解析好后传入。 */
+    public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
+                         DbcliPaths paths) {
+        this(sqlExecutor, output, variables, paths, null, true);
     }
 
     /**
@@ -118,7 +126,7 @@ public final class ScriptContext implements AutoCloseable {
      */
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory, CommandDispatcher dispatcher) {
-        this(sqlExecutor, output, variables, workingDirectory, dispatcher, true);
+        this(sqlExecutor, output, variables, DbcliPaths.forDirectory(workingDirectory), dispatcher, true);
     }
 
     /**
@@ -127,11 +135,18 @@ public final class ScriptContext implements AutoCloseable {
      */
     public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
                          Path workingDirectory, CommandDispatcher dispatcher, boolean jobFailureReporting) {
+        this(sqlExecutor, output, variables, DbcliPaths.forDirectory(workingDirectory), dispatcher,
+                jobFailureReporting);
+    }
+
+    public ScriptContext(SqlExecutor sqlExecutor, ScriptOutput output, VariableResolver variables,
+                         DbcliPaths paths, CommandDispatcher dispatcher, boolean jobFailureReporting) {
         this.sqlExecutor = sqlExecutor;
         this.output = output;
         this.variables = variables;
-        this.workingDirectory = workingDirectory;
-        this.dispatcher = dispatcher != null ? dispatcher : new CommandDispatcher(sqlExecutor, workingDirectory);
+        this.paths = paths;
+        this.workingDirectory = paths.work();
+        this.dispatcher = dispatcher != null ? dispatcher : new CommandDispatcher(sqlExecutor, paths);
         this.jobFailureReporting = jobFailureReporting;
     }
 
@@ -149,6 +164,17 @@ public final class ScriptContext implements AutoCloseable {
 
     public Path workingDirectory() {
         return workingDirectory;
+    }
+
+    /** 本次运行的三目录（自动写点的唯一入口）。 */
+    public DbcliPaths paths() {
+        return paths;
+    }
+
+    /** 当前脚本所在目录（stdin/控制台/无脚本时为 WORK）；用于 `_START`/`_JOB`/输入解析。 */
+    public Path currentScriptDirectory() {
+        Path file = currentScriptFile();
+        return file == null || file.getParent() == null ? workingDirectory : file.getParent();
     }
 
     public CommandDispatcher dispatcher() {

@@ -3,6 +3,7 @@ package org.slackerdb.dbcli.job;
 import org.slackerdb.dbcli.common.CommandOutcome;
 import org.slackerdb.dbcli.common.UserNumber;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,8 +69,13 @@ public final class JobCommandDispatcher {
         return manager;
     }
 
-    /** 执行一条 {@code _JOB} 命令。 */
+    /** 执行一条 {@code _JOB} 命令（兼容旧调用：定义目录取管理器的 WORK）。 */
     public List<CommandOutcome> execute(Map<String, Object> ir) {
+        return execute(ir, null);
+    }
+
+    /** 执行一条 {@code _JOB} 命令；{@code scriptDirectory} 是定义它的脚本所在目录。 */
+    public List<CommandOutcome> execute(Map<String, Object> ir, Path scriptDirectory) {
         List<CommandOutcome> outcomes = new ArrayList<>();
         String action = String.valueOf(ir.get("action"));
         try {
@@ -84,12 +90,12 @@ public final class JobCommandDispatcher {
                 }
                 case "create" -> {
                     String name = requireText(ir, "jobName");
-                    manager.create(name, parameters(ir));
+                    manager.create(name, parameters(ir), scriptDirectory);
                     outcomes.add(status("Job [" + name + "] created."));
                 }
                 case "set" -> {
                     String name = requireText(ir, "jobName");
-                    manager.setParameters(name, parameters(ir));
+                    manager.setParameters(name, parameters(ir), scriptDirectory);
                     outcomes.add(status("Job [" + name + "] parameters updated."));
                 }
                 case "start" -> {

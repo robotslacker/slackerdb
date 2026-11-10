@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.embed;
 
+import org.slackerdb.dbcli.common.DbcliPaths;
 import org.slackerdb.dbcli.compare.LineRules;
 import org.slackerdb.dbcli.engine.ScriptContext;
 import org.slackerdb.dbcli.engine.ScriptOutput;
@@ -64,6 +65,7 @@ public final class DbcliRunner {
             String scriptText,
             String scriptName,
             Path workingDirectory,
+            DbcliPaths paths,
             String logon,
             Map<String, String> variables,
             List<Path> profiles,
@@ -72,7 +74,8 @@ public final class DbcliRunner {
             PrintWriter err,
             BooleanSupplier stopRequested,
             Consumer<Runnable> onCancelReady,
-            boolean abortOnLogonFailure) {
+            boolean abortOnLogonFailure,
+            boolean cleanDirectories) {
 
         public static Builder builder() {
             return new Builder();
@@ -84,6 +87,7 @@ public final class DbcliRunner {
             private String scriptText;
             private String scriptName;
             private Path workingDirectory;
+            private DbcliPaths paths;
             private String logon;
             private Map<String, String> variables = Map.of();
             private final List<Path> profiles = new ArrayList<>();
@@ -93,6 +97,7 @@ public final class DbcliRunner {
             private BooleanSupplier stopRequested;
             private Consumer<Runnable> onCancelReady;
             private boolean abortOnLogonFailure;
+            private boolean cleanDirectories;
 
             public Builder script(Path script) {
                 this.script = script;
@@ -107,6 +112,12 @@ public final class DbcliRunner {
 
             public Builder workingDirectory(Path workingDirectory) {
                 this.workingDirectory = workingDirectory;
+                return this;
+            }
+
+            /** 本次运行的三目录；不传时用 workingDirectory 造一个兼容目录（测试/旧调用）。 */
+            public Builder paths(DbcliPaths paths) {
+                this.paths = paths;
                 return this;
             }
 
@@ -163,10 +174,19 @@ public final class DbcliRunner {
                 return this;
             }
 
+            /**
+             * 嵌入运行是否按 root 规则清空 WORK/OUTPUT（默认 false：宿主目录可能含别的任务）。
+             * CLI 自己已清空，不会打开它；调度器共享 runDir 时保持 false。
+             */
+            public Builder cleanDirectories(boolean cleanDirectories) {
+                this.cleanDirectories = cleanDirectories;
+                return this;
+            }
+
             public Request build() {
-                return new Request(script, scriptText, scriptName, workingDirectory, logon, variables,
+                return new Request(script, scriptText, scriptName, workingDirectory, paths, logon, variables,
                         List.copyOf(profiles), logFile, out, err, stopRequested, onCancelReady,
-                        abortOnLogonFailure);
+                        abortOnLogonFailure, cleanDirectories);
             }
         }
     }
@@ -215,10 +235,15 @@ public final class DbcliRunner {
         validate(request);
 
         Path script = request.script();
-        Path workingDirectory = request.workingDirectory() != null
+        Path requestedDirectory = request.workingDirectory() != null
                 ? request.workingDirectory()
                 : (script != null && script.getParent() != null
                         ? script.getParent() : Path.of("").toAbsolutePath());
+        DbcliPaths paths = request.paths() != null
+                ? request.paths() : DbcliPaths.forDirectory(requestedDirectory);
+        Path workingDirectory = paths.work();
+        Path logFileTarget = request.logFile() == null ? null
+                : paths.outputFile(request.logFile().toString());
         String scriptName = request.scriptName() != null && !request.scriptName().isBlank()
                 ? request.scriptName()
                 : (script != null && script.getFileName() != null
@@ -226,21 +251,30 @@ public final class DbcliRunner {
         BooleanSupplier stop = request.stopRequested() == null ? () -> false : request.stopRequested();
         StopSignal signal = stop::getAsBoolean;
 
+        boolean prepare = request.cleanDirectories();
+        if (prepare) {
+            try {
+                paths.prepareRun(true);
+            } catch (DbcliPaths.DirectoryException cannotPrepare) {
+                throw new DbcliException(cannotPrepare.getMessage(), cannotPrepare);
+            }
+        }
+        try {
         try (JdbcSqlExecutor sql = new JdbcSqlExecutor();
              ScriptOutput output = new ScriptOutput(request.out(), request.err())) {
             if (request.onCancelReady() != null) {
                 request.onCancelReady().accept(sql::cancelCurrentStatement);
             }
-            if (request.logFile() != null) {
+            if (logFileTarget != null) {
                 try {
-                    output.startTee(request.logFile());
+                    output.startTee(logFileTarget);
                 } catch (IOException teeFailed) {
-                    throw new DbcliException("Cannot write the log file [" + request.logFile() + "]: "
+                    throw new DbcliException("Cannot write the log file [" + logFileTarget + "]: "
                             + teeFailed.getMessage(), teeFailed);
                 }
             }
             try (ScriptContext context = new ScriptContext(sql, output,
-                    new VariableResolver(request.variables()), workingDirectory)) {
+                    new VariableResolver(request.variables()), paths)) {
                 ScriptRunner runner = new ScriptRunner(context, signal);
 
                 // 与 --logon 同一条路径：一行 _connect（多行在 validate 里已拒掉）
@@ -279,6 +313,11 @@ public final class DbcliRunner {
             }
         } catch (ScriptStoppedException stopped) {
             throw new StoppedException(stopped);
+        }
+        } finally {
+            if (prepare) {
+                paths.close();
+            }
         }
     }
 
