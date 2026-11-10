@@ -50,8 +50,9 @@ import java.util.Map;
  * 而**其余** {@code k=v} 变成的脚本变量仍然区分大小写。</p>
  *
  * <p><b>作业的执行层</b>由 {@code _JOB CREATE … mode=<thread|process>} 决定（缺省 {@code thread}）：
- * 线程模式与任意深度的作业共享同一个 {@link JobManager}，{@code _JOB TIMER} 因此能唤醒作业脚本里的
- * {@code _JOB WAIT TIMER:…}（零 IPC）；进程模式下同一件事由 SQLite 同步库完成（跨进程）。
+ * 两种模式都把注册表、状态、停止意图与定时点写进**同一个 SQLite 作业库**；线程作业与同进程的
+ * 进程作业共享一个管理器/库文件，进程作业的子进程通过环境变量加入同一次运行。
+ * 因此 {@code _JOB TIMER} 能唤醒任意深度作业脚本里的 {@code _JOB WAIT TIMER:…}。
  * 两种模式下 {@code SHOW} 的 {@code thread} 列都表示"作业的运行身份"：线程模式是线程名
  * （{@code dbcli-job-<作业名>}），进程模式是 {@code pid <n>}，未启动时为空。</p>
  */

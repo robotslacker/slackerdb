@@ -80,7 +80,8 @@ public final class ScriptJobExecutor implements JobExecutor {
              AutoCloseable cancelSsh = job.control().onStop(dispatcher::closeSshSessions)) {
             return runScript(job, context, script, workingDirectory, options);
         } catch (ScriptStoppedException stopped) {
-            // 被 abort/shutdown/管理器关闭停掉：终态由请求方落地（见 JobManager），这里只给一个非 0 退出码
+            // 被 abort/shutdown/管理器关闭停掉：终态由监督者按已写入库的停止意图落地，
+            // 这里只给一个非 0 退出码
             return 1;
         }
     }
