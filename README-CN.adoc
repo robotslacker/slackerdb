@@ -83,6 +83,10 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
 命令同时生成 `offline/javarepo.zip` 和 `offline/npmrepo.zip`，并删除未压缩的
 `javarepo/`、`npmrepo/` 目录。把这两个 zip 拷到离线机器，解压到同一目录即可。
 
+重新生成时，npm 包会优先复用本机已有的缓存（上一版 `offline/npmrepo`、`NPM_CONFIG_CACHE`、
+`npm config get cache` 指向的本机缓存），只有本地确实没有的包才访问 npm registry。需要额外指定缓存目录时加
+`-Doffline.npm.cache.dirs=<dir>`（多个用逗号或分号分隔）。
+
 `javarepo` 里不只有最终会进 classpath 的 jar，还带完整的 POM 描述符闭包：父 POM、
 import 的 BOM，以及 Maven 收集依赖时会读取的每一个候选版本（含被"就近原则"淘汰的
 版本）。因此离线构建不会再出现

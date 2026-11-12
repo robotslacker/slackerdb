@@ -46,7 +46,7 @@ Maven 依赖和 npm 依赖收集成一个自包含的离线包，让目标机器
 
 - 不是“把 Maven Central 全量镜像下来”：只收集**当前 reactor 真正需要**的依赖，加上少量落选版本保险。
 - 不负责构建产品：只准备依赖仓库。
-- 不实现 npm 的依赖解析：lockfile 是事实源，tarball 由 `npm pack` 获取。
+- 不实现 npm 的依赖解析：lockfile 是事实源；tarball 先查本地 npm 缓存，只有本地缺失时才执行 `npm pack`。
 
 ---
 
@@ -121,8 +121,10 @@ mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.0.0:verify \
 | `offline.clean` | `clean` | `false` | 输出目录已存在时是否替换；`false` 直接失败 |
 | `offline.zip` | `zip` | `true` | 是否生成 `javarepo.zip` / `npmrepo.zip`，并删除未压缩目录 |
 | `offline.npm.skip` | `skipNpm` | `false` | 跳过整个 npm 采集 |
-| `offline.npm.tarballs` | `npmTarballs` | `true` | 是否执行 `npm pack` 生成 tarball。`false` 只生成包清单 |
+| `offline.npm.tarballs` | `npmTarballs` | `true` | 是否生成 tarball。`true` 时优先复用本地缓存，缺失的包才执行 `npm pack`；`false` 只生成包清单 |
 | `offline.npm.executable` | `npmExecutable` | 空 | npm 可执行文件。空值时 Windows 用 `npm.cmd`，其他平台用 `npm` |
+| `offline.npm.cache.dirs` | `npmCacheDirs` | 空 | 额外的本地 npm 缓存目录，逗号或分号分隔（见 §4.7）；不会因为列了目录就联网 |
+| `offline.npm.cache.global` | `npmGlobalCache` | `true` | 是否把本机 npm 缓存（`npm config get cache`）也作为复用来源 |
 | `offline.candidate.jars` | `candidateJars` | `true` | 是否打包“落选版本”的 jar（见 §4.6） |
 | `offline.platforms` | `platformIds` | `windows-x86_64,linux-amd64,linux-arm64` | 逗号分隔的目标平台 id |
 
@@ -169,6 +171,7 @@ offline-package-maven-plugin/
     │   ├── ProjectGavFilter.java    # 解析时排除 reactor 自身模块
     │   └── OfflineLog.java          # 与 Maven Log 解耦的最小日志接口
     └── test/java/org/robotslacker/tools/offline/
+        ├── NpmCollectorTest.java    # 本地 npm 缓存复用（不启动 npm）
         └── PomGraphTest.java        # POM 引用闭包的单元测试
 ```
 
@@ -184,7 +187,7 @@ offline-package-maven-plugin/
 | `VerifyMojo` | 用 `javarepo` 建 offline 会话，逐项目解析依赖，审计 POM 闭包 | 报告按 os/arch 命名；profile-only 缺口只告警 |
 | `MavenCollector` | 三平台循环采集依赖/插件/ surefire provider；展开原生 family；物化仓库 | 每个平台独立 session 缓存；POM 缺口直接失败 |
 | `PomGraph` | 从一个 POM 找出所有会被 Maven 读取的 POM 引用 | 父链、import BOM、relocation、compile/runtime 依赖、profile 依赖 |
-| `NpmCollector` | 读 lockfile、按平台筛选、`npm pack`、校验 integrity、写 `packages.json` | lockfile 是事实源；支持从 `NPM_CONFIG_CACHE` 播种 |
+| `NpmCollector` | 读 lockfile、按平台筛选、复用本地 npm 缓存、必要时 `npm pack`、校验 integrity、写 `packages.json` | lockfile 是事实源；本地命中不启动 npm |
 | `ManifestWriter` | 统计文件数/大小，写 `manifest.json`、`MANIFEST.txt`、`gaps.txt`、`README-offline.md`、`checksums.sha256` | manifest 是稳定契约，字段变更需同步本文 |
 | `ZipPackager` | 把目录压成 zip，保留顶层目录名 | `BEST_SPEED`；Zip64 由 JDK 自动处理 |
 | `Platform` | 三个目标平台的 Maven/npm 属性 | `id` 是外部参数；`osName`/`osArch`/`npmOs`/`npmCpu`/`glibc` 供两个 collector 共用 |
@@ -397,22 +400,42 @@ Maven 的就近原则会让某些版本只被“读 POM”而不被解析 jar。
 4. 按 `os` / `cpu` / `libc` 过滤：数组为空视为匹配；`libc` 非空时只接受含 `glibc` 的包（三个目标平台
    都是 glibc）；
 5. 按真实 `name@version` 去重，合并 `platforms`；
-6. 需要 tarball 时，文件不存在才执行：
+6. 需要 tarball 时**先查本地缓存**，按以下顺序（重复的目录会去重）：
+
+   1. 上一版 `offline/npmrepo`（在同一个 `offline.dir` 里重新生成时自动加入）；
+   2. 环境变量 `NPM_CONFIG_CACHE` 指向的目录；
+   3. `-Doffline.npm.cache.dirs` 列出的目录（逗号或分号分隔）；
+   4. 本机 npm 缓存：运行时执行 `npm config get cache` 得到；取不到时用平台默认值
+      （Windows 为 `%LOCALAPPDATA%\npm-cache`，其他平台为 `~/.npm`）。可用
+      `-Doffline.npm.cache.global=false` 关闭。
+
+   每个目录既可以是 npm cache 根（含 `_cacache/`），也可以是旧 `npmrepo`，或只是放 tarball 的目录
+   （tarball 直接放在根下或 `tarballs/` 下都行）。命中方式：
+
+   - `_cacache/content-v2/<algo>/<aa>/<bb>/<rest>` 与 integrity 匹配 → 直接复用内容，不启动 npm；
+   - 目录里已有 `<name>-<version>.tgz` → 直接复用，不启动 npm。
+
+   命中后把 tarball 硬链接/复制到 `<npmrepo>/tarballs/`，并把内容写进 `<npmrepo>/_cacache/content-v2/`；
+   如果源缓存的 `index-v5` 里有对应条目，还会把 tarball 的索引项和该包的 packument（最新的一条）一起带过来，
+   这样离线机的 `npm ci` / `npm install` 仍然能用这份缓存。
+7. 只有本地缓存都没有时才联网执行：
 
    ```text
    npm pack <name>@<version> --pack-destination <npmrepo>/tarballs \
-     --cache <npmrepo> --ignore-scripts --no-audit --no-fund --loglevel error
+     --cache <npmrepo> --prefer-offline \
+     --ignore-scripts --no-audit --no-fund --loglevel error
    ```
 
-   并强制设置 `NPM_CONFIG_CACHE`、`NPM_CONFIG_IGNORE_SCRIPTS` 等环境变量；
-7. 校验 `sha512-` integrity，不匹配直接失败；目前不支持其他算法；
-8. 写 `<npmrepo>/packages.json`：`lockfileVersion: 3` + `packages[]`，每项包含
+   并强制设置 `NPM_CONFIG_CACHE`、`NPM_CONFIG_IGNORE_SCRIPTS` 等环境变量。`--prefer-offline` 让 npm 优先
+   使用已经播种的缓存，只有确实缺文件时才访问 registry；
+8. 校验 `sha512-` integrity，不匹配直接失败；目前不支持其他算法；
+9. 写 `<npmrepo>/packages.json`：`lockfileVersion: 3` + `packages[]`，每项包含
    `name`、可选 `installName`、`version`、`resolved`、`integrity`、`tarball`、`platforms`；
-9. 删除 npm 的 `_logs`、`_update-notifier-last-checked`，保持包干净。
+10. 删除 npm 的 `_logs`、`_update-notifier-last-checked`，保持包干净。
 
-**播种（seed）：** 如果环境变量 `NPM_CONFIG_CACHE` 指向一个已有的 npmrepo（含 `_cacache`），且不是当前正在
-生成的目录，则把它的 `_cacache` 和 `tarballs` 硬链接/复制进来。这样离线机重新生成包时可以复用上一版缓存，
-已有 tarball 时完全跳过 `npm pack`。
+日志会打印实际使用的缓存目录，以及 `N reused from local cache` / `N fetched with npm pack` 的计数。本地
+缓存只包含部分元数据时（例如只有 tarball、没有 packument），包本身仍可离线安装；如果离线机修改了
+`package.json` 需要重新解析依赖，缺失的元数据仍需要联网补齐。
 
 没有找到任何 `package-lock.json` 时返回 0 包并记录 warning，不失败。
 
@@ -463,8 +486,10 @@ POM 闭包统计和 `RESULT: OK/FAIL`。
 
 - JDK 17 或更高（插件按 release 17 编译；用 JDK 21 构建也可以）。
 - Maven 3.9.16（POM 的 `<prerequisites>` 与 API 版本都锁在这个版本）。
-- 首次构建/生成离线包需要网络。
-- 只有跑 npm 采集时需要 Node/npm 在 `PATH` 中（或用 `offline.npm.executable` 指定）。
+- 首次构建/生成离线包需要网络；之后本地缓存（Maven 本地仓库、npm 缓存、上一版 `npmrepo`）里已有的文件
+  不会重新下载。
+- 只有 npm 采集遇到本地缓存没有的包、或需要查询 `npm config get cache` 时才需要 Node/npm 在 `PATH` 中
+  （或用 `offline.npm.executable` 指定）；查不到 npm 时会退回平台默认缓存路径。
 
 ### 5.2 常用命令
 
@@ -598,7 +623,7 @@ private boolean foo;
 | `Platform family ... is missing variants for [...]` | 该依赖没有为某个目标平台发布变体；换依赖/排除/新增平台 |
 | `The offline Maven repository would be incomplete` | 先联网构建一次，确认依赖可解析；查看异常列出的 GAV 与引用者 |
 | `POM was resolved to a missing file` | `-Dmaven.repo.local.tail` 指向了多一层/少一层；tail 必须直接包含 `io/`、`org/` 等目录 |
-| npm `pack` 失败 | 检查网络/npm；离线机需让 `NPM_CONFIG_CACHE` 指向上一版 `npmrepo` 以复用缓存 |
+| npm `pack` 失败 | 说明本地缓存没有这个包；检查网络/npm，或让 `NPM_CONFIG_CACHE` / `-Doffline.npm.cache.dirs` 指向含该 tarball 的旧 `npmrepo` |
 | `Integrity mismatch` | 删除对应 tarball 和缓存条目后重跑；不要手改 tarball |
 | `verify` 失败但 collect 成功 | 看 `verify-report-*.txt` 的 MISSING POMs 段；通常是生成后手工删了 POM 或 tail 路径错误 |
 
@@ -723,7 +748,8 @@ profile-only 相关的问题不会进入 `gaps.txt`：坐标无法解析时 coll
 7. **npm registry 字段未实现**，manifest 中恒为空。
 8. **`mvn deploy` 不能用 `-o`**（Maven deploy 插件限制）；离线包文档里已明确说明，其他命令可以用 `-o`。
 9. **zip 使用 `BEST_SPEED`**，体积会比最高压缩率大，换取生成速度。
-10. **模块内没有 collect/verify 的自动化集成测试**，依赖真实 Maven 解析与网络；由生成和离线构建验证。
+10. **collect/verify 没有端到端自动化测试**，依赖真实 Maven 解析与网络；由生成和离线构建验证。
+    `NpmCollector` 的本地缓存复用有单元测试（不启动 npm）。
 
 ---
 
@@ -732,10 +758,10 @@ profile-only 相关的问题不会进入 `gaps.txt`：坐标无法解析时 coll
 1. `CollectMojo`：先看一次 `collect` 的完整流程和 staging/替换语义；
 2. `MavenCollector.collect()`：三平台循环 → family → materialize 的主线；
 3. `MavenCollector.materialize()` + `PomGraph`：理解“为什么要 POM 闭包”和“缺口为什么必须失败”；
-4. `NpmCollector.collect()`：lockfile → 过滤 → pack → integrity → packages.json；
+4. `NpmCollector.collect()`：lockfile → 过滤 → 本地缓存优先 → 必要时 pack → integrity → packages.json；
 5. `VerifyMojo`：离线解析与 POM 审计的双重检查；
 6. `ManifestWriter` / `ZipPackager`：输出契约和打包细节；
-7. `PomGraphTest`：看现有测试如何构造假仓库、锁定引用集合。
+7. `NpmCollectorTest` / `PomGraphTest`：看测试如何构造假 npm 缓存/假仓库，锁定复用与引用集合。
 
 遇到“这个 GAV 为什么在/不在包里”的问题，按这个顺序定位最快：
 `CollectMojo`（是否执行/输出目录）→ `MavenCollector`（哪个采集入口/哪个平台）→ `PomGraph`（是否被引用、
