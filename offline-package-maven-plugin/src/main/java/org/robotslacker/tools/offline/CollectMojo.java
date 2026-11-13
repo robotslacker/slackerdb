@@ -161,9 +161,11 @@ public class CollectMojo extends AbstractMojo {
                 getLog().info("Packing javarepo.zip ...");
                 new ZipPackager().zip(staging.resolve("javarepo"),
                         staging.resolve("javarepo.zip"));
-                getLog().info("Packing npmrepo.zip ...");
-                new ZipPackager().zip(staging.resolve("npmrepo"),
-                        staging.resolve("npmrepo.zip"));
+                if (!skipNpm) {
+                    getLog().info("Packing npmrepo.zip ...");
+                    new ZipPackager().zip(staging.resolve("npmrepo"),
+                            staging.resolve("npmrepo.zip"));
+                }
             }
 
             String mavenVersion = session.getSystemProperties()
