@@ -1,0 +1,140 @@
+package org.slackerdb.dbsyncer.config;
+
+import org.junit.jupiter.api.Test;
+import org.slackerdb.dbsyncer.DbSyncerConfigException;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SyncConfigLoaderTest {
+
+    @Test
+    void loadsValidConfiguration() throws Exception {
+        SyncConfig config = SyncConfigLoader.load(Path.of("src/test/resources/dbsyncer-valid.yml"));
+        assertEquals(1, config.version);
+        assertEquals(1, config.jobs.size());
+        assertEquals("pg_orders", config.jobs.get(0).name);
+        assertEquals("sync", config.targets.get("duck_local").schema);
+        assertEquals(100, config.defaults.batch.maxRows);
+        assertEquals(1, config.jobs.get(0).tables.include.size());
+    }
+
+    @Test
+    void rejectsUnknownKey() {
+        String yaml = baseYaml().replace("    schema: sync", "    schema: sync\n    unknownKey: 1");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("unknown key"), error.getMessage());
+    }
+
+    @Test
+    void rejectsLegacyTargetType() {
+        String yaml = baseYaml().replace("    schema: sync", "    type: duckdb\n    schema: sync");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("unknown key"), error.getMessage());
+    }
+
+    @Test
+    void rejectsInvalidMatchPattern() {
+        String yaml = baseYaml().replace("match: \"public.orders\"", "match: \"public.orders{.*\"");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("invalid table pattern"), error.getMessage());
+    }
+
+    @Test
+    void requiresTargetSchema() {
+        String yaml = baseYaml().replace("    schema: sync", "    createSchema: true");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("schema"), error.getMessage());
+    }
+
+    @Test
+    void rejectsMissingJobReference() {
+        String yaml = baseYaml().replace("    target: duck_local", "    target: missing");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("unknown target"), error.getMessage());
+    }
+
+    @Test
+    void rejectsMultipleDocuments() {
+        String yaml = baseYaml() + "\n---\nversion: 1\n";
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("exactly one"), error.getMessage());
+    }
+
+    @Test
+    void appliesDefaultsToJob() throws Exception {
+        String yaml = baseYaml().replace(
+                "    mode: snapshot+cdc\n",
+                "    mode: snapshot+cdc\n    snapshot:\n      fetchSize: 50\n");
+        SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
+        SyncConfig.JobConfig job = config.jobs.get(0);
+        assertEquals(50, job.snapshot.fetchSize);
+    }
+
+    @Test
+    void acceptsMySqlJobWithBinlogOptions() throws Exception {
+        String yaml = """
+                version: 1
+                connections:
+                  my:
+                    type: mysql
+                    url: jdbc:mysql://127.0.0.1:3306/appdb
+                    username: sync_user
+                    password: secret
+                targets:
+                  duck:
+                    schema: sync
+                jobs:
+                  - name: mysql_orders
+                    source: my
+                    target: duck
+                    binlog:
+                      serverId: 7312
+                    tables:
+                      include:
+                        - match: "appdb.orders"
+                          target: "orders"
+                          primaryKey: [id]
+                """;
+        SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
+        assertEquals(SyncConfig.SourceType.MYSQL, config.connections.get("my").type);
+        assertEquals(7312L, config.jobs.get(0).binlog.serverId);
+    }
+
+    @Test
+    void rejectsPasswordVariableSubstitution() {
+        String yaml = baseYaml().replace("password: secret", "password: ${FILE:/tmp/secret}");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("plaintext"), error.getMessage());
+    }
+
+    @Test
+    void rejectsDdlConfig() {
+        String yaml = baseYaml().replace("    mode: snapshot+cdc\n",
+                "    mode: snapshot+cdc\n    ddl:\n      policy: apply\n");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("unknown key"), error.getMessage());
+    }
+
+    private static String baseYaml() {
+        try {
+            return Files.readString(Path.of("src/test/resources/dbsyncer-valid.yml"), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

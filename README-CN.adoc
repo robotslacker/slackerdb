@@ -3755,6 +3755,26 @@ DB_PASSWORD=******
 * 当前为单实例调度，不支持多节点
 * 该调度器未内置鉴权，请只在受信网络暴露管理端口
 
+==== CDC 数据同步（PG/MySQL → DuckDB）
+
+内置 `slackerdb-dbsyncer`：把 PostgreSQL 逻辑复制或 MySQL ROW binlog 的增量变更同步到
+当前实例的内嵌 DuckDB。缺配置时能力完全不存在。
+
+启用（`dbserver.conf`）：
+
+[source,properties]
+----
+plugin-dbsyncer.config=conf/dbsyncer.example.yml
+# 可选：autoStart / maxJobs / stopTimeoutMs
+----
+
+* 一个作业一个目标，`targets.<name>.schema` 必填；
+* 默认 `mvn test` 不连接外部 PG/MySQL，live 验收非默认回归；
+* 管理口无鉴权，只应暴露在内网。
+
+详细说明、YAML 字段、API、源库准备、排障与 live 验收：
+link:dbsyncer/README.md[dbsyncer/README.md]。
+
 ==== 插件管理 API
 
 SlackerDB 提供一组用于在运行时管理插件的 HTTP 端点。这些端点允许你在不重启服务器的情况下加载、卸载、启动、停止和列出插件。所有端点都返回标准格式的 JSON 响应：`{"retCode": 0/-1, "retMsg": "message"}`。

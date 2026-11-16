@@ -126,6 +126,14 @@
                 <exclude>target/**</exclude>
             </excludes>
         </fileSet>
+        <!-- dbsyncer：PG/MySQL CDC → DuckDB 内置模块。 -->
+        <fileSet>
+            <directory>${project.basedir}/../dbsyncer</directory>
+            <outputDirectory>/dbsyncer</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+            </excludes>
+        </fileSet>
         <!--
             docs 模块：文档构建（PDF 与 slackerdb-docs 文档包），含中文 PDF 的主题与字体。
             根 pom 把它列为 <module>，缺了它解压后的 mvn package 会在解析反应堆时
