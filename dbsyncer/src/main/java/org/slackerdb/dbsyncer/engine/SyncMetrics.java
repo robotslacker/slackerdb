@@ -1,5 +1,8 @@
 package org.slackerdb.dbsyncer.engine;
 
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+
 import java.util.concurrent.atomic.AtomicLong;
 
 /** 作业计数器；全部为无锁累加，API 只读快照。 */

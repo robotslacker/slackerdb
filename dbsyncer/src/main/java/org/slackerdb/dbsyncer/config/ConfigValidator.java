@@ -1,7 +1,7 @@
 package org.slackerdb.dbsyncer.config;
 
 import org.slackerdb.dbsyncer.DbSyncerConfigException;
-import org.slackerdb.dbsyncer.target.TablePattern;
+import org.slackerdb.dbsyncer.util.TablePattern;
 import org.slackerdb.dbsyncer.util.ReplicationNames;
 
 import java.util.HashSet;

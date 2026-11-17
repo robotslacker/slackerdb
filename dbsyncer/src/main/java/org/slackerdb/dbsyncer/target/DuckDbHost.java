@@ -12,9 +12,4 @@ public interface DuckDbHost {
 
     /** 实例库 catalog 名（没有 --data 时是 memory）。 */
     String catalog();
-
-    /** 是否 DuckLake 实例（v1 拒绝作为同步目标）。 */
-    default boolean isDuckLake() {
-        return false;
-    }
 }

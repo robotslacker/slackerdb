@@ -1,11 +1,11 @@
 package org.slackerdb.dbsyncer.source.mysql;
 
-import org.slackerdb.dbsyncer.source.SourceTable;
-import org.slackerdb.dbsyncer.engine.TxPosition;
-import org.slackerdb.dbsyncer.target.DuckDbWriter;
-import org.slackerdb.dbsyncer.target.TableMapping;
-import org.slackerdb.dbsyncer.target.TargetTable;
-import org.slackerdb.dbsyncer.target.TypeMapper;
+import org.slackerdb.dbsyncer.model.DdlWriter;
+import org.slackerdb.dbsyncer.model.SourceTable;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
+import org.slackerdb.dbsyncer.model.TxPosition;
+import org.slackerdb.dbsyncer.model.TypeMapper;
 import org.slf4j.Logger;
 
 import java.sql.Types;
@@ -27,12 +27,12 @@ public final class MySqlDdlApplier {
 
     private final List<TableMapping> mappingList;
     private final Map<String, TableMapping> mappings;
-    private final DuckDbWriter writer;
+    private final DdlWriter writer;
     private final MappingFactory mappingFactory;
     private final Logger logger;
 
     public MySqlDdlApplier(List<TableMapping> mappingList, Map<String, TableMapping> mappings,
-                            DuckDbWriter writer, MappingFactory mappingFactory, Logger logger) {
+                            DdlWriter writer, MappingFactory mappingFactory, Logger logger) {
         this.mappingList = mappingList;
         this.mappings = mappings;
         this.writer = writer;
@@ -49,14 +49,7 @@ public final class MySqlDdlApplier {
     public void apply(String defaultDatabase, String sql) throws Exception {
         String statement = trim(sql);
         String lower = statement.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("create index ") || lower.startsWith("create unique index ")
-                || lower.startsWith("drop index ") || lower.startsWith("create view ")
-                || lower.startsWith("drop view ") || lower.startsWith("create database ")
-                || lower.startsWith("drop database ") || lower.startsWith("create trigger ")
-                || lower.startsWith("drop trigger ") || lower.startsWith("create function ")
-                || lower.startsWith("drop function ") || lower.startsWith("create procedure ")
-                || lower.startsWith("drop procedure ") || lower.startsWith("create event ")
-                || lower.startsWith("drop event ")) {
+        if (isNonTableDdl(lower)) {
             logger.info("[DBSYNCER] ignoring non-table DDL: {}", statement);
             return;
         }
@@ -100,7 +93,42 @@ public final class MySqlDdlApplier {
             applyAlter(defaultDatabase, statement.substring("alter table ".length()).trim());
             return;
         }
-        throw new UnsupportedOperationException("DDL cannot be translated to DuckDB: " + statement);
+        // 既不是已知的非表对象，也不是我们认识的表级 DDL。
+        // 被同步的表只会通过上面那些语句形式改结构，所以这里按"与本作业无关"忽略，
+        // 不能因为同实例里别的业务执行了 CREATE USER/ALTER INSTANCE 就把同步作业暂停。
+        logger.warn("[DBSYNCER] ignoring unrecognized DDL (no synced table involved): {}", statement);
+    }
+
+    /**
+     * 与"被同步的表"无关的对象级 DDL。
+     *
+     * <p>MySQL 的 binlog 会记录整个实例的 DDL（没有 {@code binlog_do_db} 时尤其如此），
+     * 所以这些语句必须显式忽略，否则会误触发"DDL 无法翻译 → 暂停作业"。</p>
+     */
+    private static boolean isNonTableDdl(String lower) {
+        if (lower.startsWith("create temporary table ") || lower.startsWith("drop temporary table ")) {
+            return true;
+        }
+        for (String prefix : new String[]{
+                "create index ", "create unique index ", "create fulltext index ", "create spatial index ",
+                "drop index ", "create view ", "drop view ", "create or replace view ",
+                "create database ", "drop database ", "alter database ",
+                "create trigger ", "drop trigger ", "create function ", "drop function ",
+                "create procedure ", "drop procedure ", "create event ", "drop event ",
+                "create user ", "alter user ", "drop user ", "rename user ", "create role ",
+                "drop role ", "set default role ", "set role ", "grant ", "revoke ",
+                "create tablespace ", "alter tablespace ", "drop tablespace ",
+                "create undo tablespace ", "alter undo tablespace ", "drop undo tablespace ",
+                "create logfile group ", "alter logfile group ", "drop logfile group ",
+                "create server ", "alter server ", "drop server ",
+                "create resource group ", "alter resource group ", "drop resource group ",
+                "create spatial reference system ", "drop spatial reference system ",
+                "create directory ", "drop directory ", "alter instance ", "install ", "uninstall "}) {
+            if (lower.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applyCreate(String defaultDatabase, String rest) throws Exception {
@@ -246,15 +274,18 @@ public final class MySqlDdlApplier {
                 return;
             }
             String name = firstToken(body);
-            String type = body.substring(name.length()).trim();
             String columnName = unquote(name);
-            type = cleanType(type);
+            PositionClause position = splitPosition(body.substring(name.length()).trim());
+            String type = cleanType(position.definition());
             if (mapping.target().target(columnName) != null) {
                 alterType(mapping, columnName, type);
+                repositionSource(mapping, columnName, position);
                 return;
             }
             SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, type);
-            mapping.source().columns.add(sourceColumn);
+            // 行事件是按「表的列顺序」按位置解码的，新增列必须落到它在源表里的真实下标，
+            // 否则 AFTER/FIRST 之后的所有列都会错位（静默写错列）。
+            mapping.source().columns.add(insertionIndex(mapping.source(), position), sourceColumn);
             TargetTable.TargetColumn targetColumn = new TargetTable.TargetColumn(
                     columnName, TypeMapper.map("mysql", sourceColumn), columnName, null);
             mapping.target().add(targetColumn);
@@ -287,9 +318,11 @@ public final class MySqlDdlApplier {
             if (body.toLowerCase(Locale.ROOT).startsWith("column ")) {
                 body = body.substring("column ".length()).trim();
             }
-            String name = unquote(firstToken(body));
-            String type = cleanType(body.substring(firstToken(body).length()).trim());
-            alterType(mapping, name, type);
+            String token = firstToken(body);
+            String name = unquote(token);
+            PositionClause position = splitPosition(body.substring(token.length()).trim());
+            alterType(mapping, name, cleanType(position.definition()));
+            repositionSource(mapping, name, position);
             return;
         }
         if (lower.startsWith("change ")) {
@@ -300,7 +333,7 @@ public final class MySqlDdlApplier {
             String oldToken = firstToken(body);
             String remainder = body.substring(oldToken.length()).trim();
             String newToken = firstToken(remainder);
-            String type = cleanType(remainder.substring(newToken.length()).trim());
+            PositionClause position = splitPosition(remainder.substring(newToken.length()).trim());
             String oldName = unquote(oldToken);
             String newName = unquote(newToken);
             if (!oldName.equalsIgnoreCase(newName)) {
@@ -308,7 +341,8 @@ public final class MySqlDdlApplier {
                 mapping.target().rename(oldName, newName);
                 renameSource(mapping, oldName, newName);
             }
-            alterType(mapping, newName, type);
+            alterType(mapping, newName, cleanType(position.definition()));
+            repositionSource(mapping, newName, position);
             return;
         }
         if (lower.startsWith("alter column ")) {
@@ -450,6 +484,145 @@ public final class MySqlDdlApplier {
     private static String cut(String value, String marker) {
         int index = value.toLowerCase(Locale.ROOT).indexOf(marker);
         return index < 0 ? value : value.substring(0, index);
+    }
+
+    // ------------------------------------------------------------------ 列位置
+
+    /**
+     * 列定义末尾的 {@code FIRST} / {@code AFTER col} 子句。
+     *
+     * <p>MySQL 的行事件是**按表的列顺序**给值的，所以这里必须把列放到它在源表里的真实下标；
+     * 否则 {@code ADD/MODIFY/CHANGE ... AFTER|FIRST} 之后，它后面的所有列都会错位。</p>
+     */
+    private record PositionClause(boolean specified, boolean first, String afterColumn, String definition) {
+    }
+
+    private static PositionClause splitPosition(String definition) {
+        List<int[]> words = topLevelWords(definition);
+        if (words.isEmpty()) {
+            return new PositionClause(false, false, null, definition);
+        }
+        int[] last = words.get(words.size() - 1);
+        String lastText = definition.substring(last[0], last[1]);
+        if ("first".equalsIgnoreCase(lastText)) {
+            return new PositionClause(true, true, null, definition.substring(0, last[0]).trim());
+        }
+        if (words.size() >= 2) {
+            int[] previous = words.get(words.size() - 2);
+            if ("after".equalsIgnoreCase(definition.substring(previous[0], previous[1]))) {
+                return new PositionClause(true, false, unquote(lastText),
+                        definition.substring(0, previous[0]).trim());
+            }
+        }
+        return new PositionClause(false, false, null, definition);
+    }
+
+    /** 顶层（引号外、括号外）的"词"区间；括号里的空格和逗号不切词。 */
+    private static List<int[]> topLevelWords(String text) {
+        List<int[]> words = new ArrayList<>();
+        int depth = 0;
+        char quote = 0;
+        int start = -1;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                if (start < 0) {
+                    start = i;
+                }
+                quote = c;
+                continue;
+            }
+            if (c == '(') {
+                if (start < 0) {
+                    start = i;
+                }
+                depth++;
+                continue;
+            }
+            if (c == ')') {
+                if (depth > 0) {
+                    depth--;
+                }
+                continue;
+            }
+            if (depth == 0 && Character.isWhitespace(c)) {
+                if (start >= 0) {
+                    words.add(new int[]{start, i});
+                    start = -1;
+                }
+                continue;
+            }
+            if (start < 0) {
+                start = i;
+            }
+        }
+        if (start >= 0) {
+            words.add(new int[]{start, text.length()});
+        }
+        return words;
+    }
+
+    private int insertionIndex(SourceTable source, PositionClause position) {
+        if (!position.specified()) {
+            return source.columns.size();
+        }
+        if (position.first()) {
+            return 0;
+        }
+        int after = indexOfColumn(source.columns, position.afterColumn());
+        if (after < 0) {
+            logger.warn("[DBSYNCER] ADD COLUMN ... AFTER [{}] on {}.{}: reference column not found,"
+                            + " appending at the end (row decoding may misalign)",
+                    position.afterColumn(), source.schema, source.table);
+            return source.columns.size();
+        }
+        return after + 1;
+    }
+
+    private void repositionSource(TableMapping mapping, String column, PositionClause position) {
+        if (!position.specified()) {
+            return;
+        }
+        List<SourceTable.SourceColumn> columns = mapping.source().columns;
+        int current = indexOfColumn(columns, column);
+        if (current < 0) {
+            return;
+        }
+        SourceTable.SourceColumn moved = columns.remove(current);
+        int target;
+        if (position.first()) {
+            target = 0;
+        } else {
+            int after = indexOfColumn(columns, position.afterColumn());
+            if (after < 0) {
+                logger.warn("[DBSYNCER][{}] ALTER TABLE ... AFTER [{}] on {}.{}: reference column not found,"
+                                + " keeping the column at the end",
+                        mapping.jobName(), position.afterColumn(),
+                        mapping.source().schema, mapping.source().table);
+                target = columns.size();
+            } else {
+                target = after + 1;
+            }
+        }
+        columns.add(Math.min(target, columns.size()), moved);
+    }
+
+    private static int indexOfColumn(List<SourceTable.SourceColumn> columns, String name) {
+        if (name == null) {
+            return -1;
+        }
+        for (int i = 0; i < columns.size(); i++) {
+            if (columns.get(i).name.equalsIgnoreCase(name)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static List<String> splitClauses(String text) {

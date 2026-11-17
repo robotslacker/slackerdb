@@ -1,7 +1,7 @@
 package org.slackerdb.dbsyncer.source.mysql;
 
 import com.github.shyiko.mysql.binlog.event.deserialization.json.JsonBinary;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.SourceTable;
 
 import java.math.BigInteger;
 import java.nio.charset.Charset;

@@ -39,7 +39,7 @@ public final class PgOutputDecoder {
 
         void onBegin(long finalLsn);
 
-        void onCommit(long commitLsn);
+        void onCommit(long endLsn);
 
         default void onRelation(RelationInfo relation) {
         }
@@ -168,10 +168,12 @@ public final class PgOutputDecoder {
 
     private void decodeCommit(ByteBuffer buffer, Callback callback) {
         buffer.get(); // flags
-        long commitLsn = readInt64(buffer);
-        readInt64(buffer); // end LSN
+        readInt64(buffer); // commit LSN（事务提交记录的位置）
+        long endLsn = readInt64(buffer); // 事务结束 LSN
         readInt64(buffer); // commit timestamp
-        callback.onCommit(commitLsn);
+        // 检查点用事务结束 LSN：从它开始解码不会重放刚提交的事务
+        // （INSERT 是 append，重放会撞主键）。
+        callback.onCommit(endLsn);
     }
 
     private Tuple readTuple(ByteBuffer buffer, RelationInfo relation) {

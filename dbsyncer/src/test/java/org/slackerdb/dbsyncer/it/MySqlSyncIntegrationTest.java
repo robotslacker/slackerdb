@@ -82,6 +82,25 @@ class MySqlSyncIntegrationTest {
                     () -> "x1".equals(IntegrationSupport.queryString(started.duckDb(),
                             "SELECT extra FROM \"memory\".\"sync\".\"" + orders + "\" WHERE id = 1")));
 
+            // 3b) ADD COLUMN ... AFTER：行事件是按位置解码的，插到中间后必须仍然对齐
+            //     （曾经的 bug：b/c 两列的值会被互换，且不报错）
+            IntegrationSupport.execute(mysql,
+                    "ALTER TABLE " + DATABASE + "." + orders
+                            + " ADD COLUMN mid VARCHAR(16) NULL AFTER id");
+            started.await("mid column", 30_000, () -> IntegrationSupport.columnExists(
+                    started.duckDb(), targetSchema, orders, "mid"));
+            IntegrationSupport.execute(mysql, "INSERT INTO " + DATABASE + "." + orders
+                    + " (id, mid, name, note) VALUES (200, 'MID', 'NAME', 'NOTE')");
+            started.await("row after mid column", 30_000,
+                    () -> "MID".equals(IntegrationSupport.queryString(started.duckDb(),
+                            "SELECT mid FROM \"memory\".\"sync\".\"" + orders + "\" WHERE id = 200")));
+            assertEquals("NAME", IntegrationSupport.queryString(started.duckDb(),
+                    "SELECT name FROM \"memory\".\"sync\".\"" + orders + "\" WHERE id = 200"));
+            assertEquals("NOTE", IntegrationSupport.queryString(started.duckDb(),
+                    "SELECT note FROM \"memory\".\"sync\".\"" + orders + "\" WHERE id = 200"));
+            IntegrationSupport.execute(mysql,
+                    "DELETE FROM " + DATABASE + "." + orders + " WHERE id = 200");
+
             // 4) CREATE TABLE（动态建目标表；曾因单写线程自锁而挂死）
             IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + created
                     + " (id BIGINT PRIMARY KEY, name VARCHAR(64)) ENGINE=InnoDB");

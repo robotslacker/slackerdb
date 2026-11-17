@@ -51,7 +51,7 @@ final class ConfigBinder {
             List<Object> jobs = asList(jobsObject, "$.jobs");
             for (int i = 0; i < jobs.size(); i++) {
                 String path = "$.jobs[" + i + "]";
-                config.jobs.add(bindJob(asMap(jobs.get(i), path), path));
+                config.jobs.add(bindJob(asMap(jobs.get(i), path), path, config.defaults.snapshot));
             }
         }
 
@@ -158,7 +158,9 @@ final class ConfigBinder {
 
     // ------------------------------------------------------------------ jobs
 
-    private SyncConfig.JobConfig bindJob(Map<String, Object> map, String path) throws DbSyncerConfigException {
+    private SyncConfig.JobConfig bindJob(Map<String, Object> map, String path,
+                                         SyncConfig.SnapshotConfig inheritedSnapshot)
+            throws DbSyncerConfigException {
         checkKeys(map, path, "name", "description", "source", "target", "mode", "autoStart",
                 "replication", "tables", "snapshot");
         SyncConfig.JobConfig job = new SyncConfig.JobConfig();
@@ -178,7 +180,9 @@ final class ConfigBinder {
         }
         Object snapshot = map.get("snapshot");
         if (snapshot != null) {
-            job.snapshot = new SyncConfig.SnapshotConfig();
+            // 作业级只覆盖显式写出的键，没写的继续继承 defaults（否则只写 fetchSize 会把
+            // mode 重置成 replace，目标表会被悄悄 TRUNCATE）。
+            job.snapshot = inheritedSnapshot.copy();
             bindSnapshot(asMap(snapshot, path + ".snapshot"), path + ".snapshot", job.snapshot);
         }
         return job;

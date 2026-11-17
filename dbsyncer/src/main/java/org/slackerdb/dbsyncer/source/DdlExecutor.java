@@ -1,5 +1,7 @@
 package org.slackerdb.dbsyncer.source;
 
+import org.slackerdb.dbsyncer.model.DdlAction;
+
 /**
  * 源线程应用 DDL 的准入点。
  *
@@ -10,9 +12,4 @@ package org.slackerdb.dbsyncer.source;
 public interface DdlExecutor {
 
     void applyDdl(DdlAction action) throws Exception;
-
-    @FunctionalInterface
-    interface DdlAction {
-        void run() throws Exception;
-    }
 }

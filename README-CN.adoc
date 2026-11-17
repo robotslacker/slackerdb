@@ -3765,11 +3765,12 @@ DB_PASSWORD=******
 [source,properties]
 ----
 plugin-dbsyncer.config=conf/dbsyncer.example.yml
-# 可选：autoStart / maxJobs / stopTimeoutMs
+# 可选：autoStart / maxJobs / stopTimeoutMs / queryTimeoutMs（未列出的 plugin-dbsyncer.* 键会被拒绝）
 ----
 
 * 一个作业一个目标，`targets.<name>.schema` 必填；
-* 默认 `mvn test` 不连接外部 PG/MySQL，live 验收非默认回归；
+* 默认 `mvn test` 不连接外部 PG/MySQL，live 验收非默认回归：
+  `mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none`；
 * 管理口无鉴权，只应暴露在内网。
 
 详细说明、YAML 字段、API、源库准备、排障与 live 验收：

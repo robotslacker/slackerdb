@@ -31,10 +31,14 @@ public final class SourceConnections {
     }
 
     /** 连接配置 → 驱动属性；不含连接特有的覆盖项。 */
-    public static Properties driverProperties(SyncConfig.ConnectionConfig config) {
+    private static Properties driverProperties(SyncConfig.ConnectionConfig config) {
         Properties properties = new Properties();
         properties.setProperty("user", config.username);
         properties.setProperty("password", config.password == null ? "" : config.password);
+        // 默认的超时只约束"建连"，不设 socketTimeout：快照/复制连接会有长时间静默的合法场景。
+        // 需要更短超时的探测（例如状态接口里的 lag 查询）通过 overrides 单独指定。
+        properties.setProperty("connectTimeout",
+                config.type == SyncConfig.SourceType.POSTGRES ? "5" : "5000");
         if (config.type == SyncConfig.SourceType.POSTGRES) {
             properties.setProperty("ApplicationName", "slackerdb-dbsyncer");
         }
@@ -46,7 +50,7 @@ public final class SourceConnections {
      * Spring Boot fat jar 下 DriverManager 的自动发现依赖线程上下文/驱动类加载，
      * 这里显式加载，避免 "No suitable driver found"。
      */
-    public static void loadDriver(SyncConfig.ConnectionConfig config) throws SQLException {
+    private static void loadDriver(SyncConfig.ConnectionConfig config) throws SQLException {
         String className = config.type == SyncConfig.SourceType.POSTGRES
                 ? "org.postgresql.Driver"
                 : "com.mysql.cj.jdbc.Driver";

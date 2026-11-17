@@ -10,8 +10,10 @@ import org.slackerdb.dbsyncer.config.SyncConfigLoader;
 import org.slackerdb.dbsyncer.engine.JobManager;
 import org.slackerdb.dbsyncer.engine.JobRuntime;
 import org.slackerdb.dbsyncer.engine.JobState;
+import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slf4j.Logger;
 
+import java.sql.SQLException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -47,6 +49,7 @@ public final class SyncController {
         app.unsafe.routes.get(base + "/status", this::status);
         app.unsafe.routes.get(base + "/jobs", this::listJobs);
         app.unsafe.routes.get(base + "/jobs/{name}", this::getJob);
+        app.unsafe.routes.get(base + "/jobs/{name}/runs", this::listRuns);
         app.unsafe.routes.post(base + "/jobs/{name}/start", this::startJob);
         app.unsafe.routes.post(base + "/jobs/{name}/stop", this::stopJob);
         app.unsafe.routes.post(base + "/validate", this::validate);
@@ -104,6 +107,46 @@ public final class SyncController {
         ctx.status(503).json(envelope(503,
                 "another job status request is in progress; retry later", null));
         return false;
+    }
+
+    /** 最近的运行历史（v$dbsync_run）。 */
+    private void listRuns(Context ctx) {
+        String name = ctx.pathParam("name");
+        JobRuntime runtime = module.jobManager().job(name);
+        if (runtime == null) {
+            notFound(ctx, "job [" + name + "] not found");
+            return;
+        }
+        int limit = 20;
+        String rawLimit = ctx.queryParam("limit");
+        if (rawLimit != null && !rawLimit.isBlank()) {
+            try {
+                limit = Math.min(200, Math.max(1, Integer.parseInt(rawLimit.trim())));
+            } catch (NumberFormatException e) {
+                badRequest(ctx, "limit must be an integer between 1 and 200");
+                return;
+            }
+        }
+        try {
+            JSONArray runs = new JSONArray();
+            for (SyncStateStore.RunRecord run : module.loadRuns(name, limit)) {
+                JSONObject json = new JSONObject();
+                json.put("runId", run.runId);
+                json.put("startedAt", run.startedAt == null ? null : run.startedAt.toInstant().toString());
+                json.put("endedAt", run.endedAt == null ? null : run.endedAt.toInstant().toString());
+                json.put("state", run.state);
+                json.put("error", run.error);
+                json.put("rowsRead", run.rowsRead);
+                json.put("rowsApplied", run.rowsApplied);
+                runs.add(json);
+            }
+            JSONObject data = new JSONObject();
+            data.put("job", name);
+            data.put("runs", runs);
+            ok(ctx, data);
+        } catch (SQLException e) {
+            internal(ctx, e);
+        }
     }
 
     private void startJob(Context ctx) {
@@ -195,7 +238,8 @@ public final class SyncController {
             data.put("valid", false);
             data.put("errors", errors);
             data.put("warnings", new JSONArray());
-            ok(ctx, data);
+            // 与 README 的状态码约定一致：配置非法 = 400（响应体仍带结构化 errors）。
+            ctx.status(400).json(envelope(400, e.getMessage(), data));
         }
     }
 

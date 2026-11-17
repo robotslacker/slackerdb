@@ -12,12 +12,10 @@ import java.util.Map;
  * 快照读取：在一张表的查询结果上流式分块回调。
  *
  * <p>PostgreSQL / MySQL 的快照共用同一套分块逻辑，只在 SQL 引号风格上不同，避免两处各写一遍
- * "读行 + 攒块 + 尾块回调"。</p>
+ * "读行 + 攒块 + 尾块回调"。块大小直接取 {@code snapshot.fetchSize}：它同时决定 JDBC fetch size
+ * 和每块提交的行数（块越大提交次数越少）。</p>
  */
 public final class TableSnapshotReader {
-
-    /** 单次回调最多携带的行数；与 {@code snapshot.fetchSize} 一起决定提交粒度。 */
-    private static final int MAX_ROWS_PER_CHUNK = 2000;
 
     private TableSnapshotReader() {
     }
@@ -33,7 +31,7 @@ public final class TableSnapshotReader {
      */
     public static long read(java.sql.Connection connection, TableMappingRef table, String sql,
                             int fetchSize, RowConsumer consumer) throws Exception {
-        int chunkSize = Math.max(1, Math.min(fetchSize, MAX_ROWS_PER_CHUNK));
+        int chunkSize = Math.max(1, fetchSize);
         long total = 0;
         try (Statement statement = connection.createStatement()) {
             statement.setFetchSize(Math.max(1, fetchSize));

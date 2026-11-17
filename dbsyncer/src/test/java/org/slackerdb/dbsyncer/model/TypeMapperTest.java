@@ -1,7 +1,6 @@
-package org.slackerdb.dbsyncer.target;
+package org.slackerdb.dbsyncer.model;
 
 import org.junit.jupiter.api.Test;
-import org.slackerdb.dbsyncer.source.SourceTable;
 
 import java.sql.Types;
 

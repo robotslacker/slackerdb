@@ -1,9 +1,13 @@
 package org.slackerdb.dbsyncer.target;
 
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.engine.ChangeBatch;
-import org.slackerdb.dbsyncer.engine.ChangeEvent;
-import org.slackerdb.dbsyncer.engine.TxPosition;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.DdlAction;
+import org.slackerdb.dbsyncer.model.DdlWriter;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
+import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 import org.slf4j.Logger;
@@ -26,12 +30,12 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * DuckDB 写入器：集合式 INSERT / INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
+ * DuckDB 写入器：集合式 INSERT（append）/ INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
  *
  * <p>所有方法都必须经由 {@link DuckDbTarget} 的单写线程执行；DDL 事务上下文按线程保存，
  * 保证一个作业的 DDL 不会被另一个作业看到。</p>
  */
-public final class DuckDbWriter {
+public final class DuckDbWriter implements DdlWriter {
 
     private static final int MAX_ROWS_PER_STATEMENT = 1000;
     private static final int MAX_PARAMS_PER_STATEMENT = 32_000;
@@ -286,6 +290,7 @@ public final class DuckDbWriter {
         for (ChangeEvent event : events) {
             rows.add(mapping.mapRow(event.after(), true));
         }
+        // 一律 append：不做主键冲突检查（比 upsert 快得多）；源端主键保证同一段不会重复。
         insertRows(connection, mapping, rows, "INSERT INTO ");
         return rows.size();
     }
@@ -619,8 +624,33 @@ public final class DuckDbWriter {
                 return false;
             }
             if (mode == SyncConfig.SnapshotMode.REPLACE) {
-                DuckDbDdlGenerator.truncate(connection, mapping.target());
+                // TRUNCATE + 状态重置同事务：重灌期间 /jobs 不应继续显示上一次的行数，
+                // 也不能出现"表已清空但状态还是已完成"。
+                boolean previous = connection.getAutoCommit();
+                connection.setAutoCommit(false);
+                try {
+                    DuckDbDdlGenerator.truncate(connection, mapping.target());
+                    stateStore.upsertTableState(connection, mapping.jobName(), mapping.source().schema,
+                            mapping.source().table, mapping.target().schema, mapping.target().table,
+                            false, 0, null, null);
+                    connection.commit();
+                } catch (Exception e) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException ignored) {
+                    }
+                    if (e instanceof SQLException sqlException) {
+                        throw sqlException;
+                    }
+                    throw new SQLException("begin snapshot failed: " + e.getMessage(), e);
+                } finally {
+                    connection.setAutoCommit(previous);
+                }
+                return true;
             }
+            stateStore.upsertTableState(connection, mapping.jobName(), mapping.source().schema,
+                    mapping.source().table, mapping.target().schema, mapping.target().table,
+                    false, 0, null, null);
             return true;
         });
     }
@@ -683,10 +713,5 @@ public final class DuckDbWriter {
                 connection.setAutoCommit(previous);
             }
         });
-    }
-
-    @FunctionalInterface
-    public interface DdlAction {
-        void run() throws Exception;
     }
 }

@@ -1,6 +1,6 @@
 package org.slackerdb.dbsyncer.state;
 
-import org.slackerdb.dbsyncer.engine.TxPosition;
+import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 
 import java.sql.Connection;
@@ -9,7 +9,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -66,9 +68,6 @@ public final class SyncStateStore {
                       updated_at TIMESTAMP
                     )
                     """.formatted(table("v$dbsync_checkpoint")));
-            // 旧状态库迁移：GTID 已不再支持。
-            statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
-                    + " DROP COLUMN IF EXISTS gtid_set");
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS %s (
                       job_name VARCHAR,
@@ -95,17 +94,24 @@ public final class SyncStateStore {
                       rows_applied BIGINT
                     )
                     """.formatted(table("v$dbsync_run")));
-
         }
     }
 
-    /** 服务重启后，把上次残留的运行态统一标为 FAILED。 */
+    /** 服务重启后，把上次残留的运行态统一标为 FAILED，并关闭未结束的运行记录。 */
     public synchronized void recoverInterruptedJobs() throws SQLException {
-        String sql = "UPDATE " + table("v$dbsync_job")
-                + " SET state = 'FAILED', phase = 'STOPPED', last_error = 'server restart', updated_at = ?"
-                + " WHERE state IN ('STARTING','SNAPSHOT','STREAMING','STOPPING')";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setTimestamp(1, Timestamp.from(Instant.now()));
+        Timestamp now = Timestamp.from(Instant.now());
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE " + table("v$dbsync_job")
+                        + " SET state = 'FAILED', phase = 'FAILED', last_error = 'server restart', updated_at = ?"
+                        + " WHERE state IN ('STARTING','SNAPSHOT','STREAMING','STOPPING')")) {
+            statement.setTimestamp(1, now);
+            statement.executeUpdate();
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE " + table("v$dbsync_run")
+                        + " SET ended_at = ?, state = 'FAILED', error = 'server restart'"
+                        + " WHERE ended_at IS NULL")) {
+            statement.setTimestamp(1, now);
             statement.executeUpdate();
         }
     }
@@ -120,7 +126,8 @@ public final class SyncStateStore {
                 + " ON CONFLICT (job_name) DO UPDATE SET"
                 + "  config_hash=excluded.config_hash, state=excluded.state, phase=excluded.phase,"
                 + "  source_type=excluded.source_type, target_catalog=excluded.target_catalog,"
-                + "  target_schema=excluded.target_schema, updated_at=excluded.updated_at";
+                + "  target_schema=excluded.target_schema, started_at=excluded.started_at,"
+                + "  stopped_at=NULL, updated_at=excluded.updated_at";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             Timestamp now = Timestamp.from(Instant.now());
             statement.setString(1, jobName);
@@ -154,13 +161,15 @@ public final class SyncStateStore {
 
     public synchronized void markStopped(String jobName, String state) throws SQLException {
         String sql = "UPDATE " + table("v$dbsync_job")
-                + " SET state=?, phase='STOPPED', stopped_at=?, updated_at=? WHERE job_name=?";
+                + " SET state=?, phase=?, stopped_at=?, updated_at=? WHERE job_name=?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             Timestamp now = Timestamp.from(Instant.now());
             statement.setString(1, state);
-            statement.setTimestamp(2, now);
+            // phase 与 state 保持一致（历史上这里固定写 'STOPPED'，和 state 会矛盾）。
+            statement.setString(2, state);
             statement.setTimestamp(3, now);
-            statement.setString(4, jobName);
+            statement.setTimestamp(4, now);
+            statement.setString(5, jobName);
             statement.executeUpdate();
         }
     }
@@ -322,6 +331,30 @@ public final class SyncStateStore {
         }
     }
 
+    /** 最近的运行记录（新到旧）。 */
+    public synchronized List<RunRecord> loadRuns(String jobName, int limit) throws SQLException {        List<RunRecord> result = new ArrayList<>();
+        String sql = "SELECT run_id, started_at, ended_at, state, error, rows_read, rows_applied"
+                + " FROM " + table("v$dbsync_run")
+                + " WHERE job_name=? ORDER BY started_at DESC LIMIT ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, jobName);
+            statement.setInt(2, Math.max(1, limit));
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new RunRecord(
+                            rs.getString(1),
+                            rs.getTimestamp(2),
+                            rs.getTimestamp(3),
+                            rs.getString(4),
+                            rs.getString(5),
+                            rs.getLong(6),
+                            rs.getLong(7)));
+                }
+            }
+        }
+        return result;
+    }
+
     private static String key(String schema, String table) {
         return (schema + "." + table).toLowerCase(Locale.ROOT);
     }
@@ -331,6 +364,27 @@ public final class SyncStateStore {
             return value;
         }
         return value.substring(0, max);
+    }
+
+    public static final class RunRecord {
+        public final String runId;
+        public final Timestamp startedAt;
+        public final Timestamp endedAt;
+        public final String state;
+        public final String error;
+        public final long rowsRead;
+        public final long rowsApplied;
+
+        RunRecord(String runId, Timestamp startedAt, Timestamp endedAt, String state, String error,
+                  long rowsRead, long rowsApplied) {
+            this.runId = runId;
+            this.startedAt = startedAt;
+            this.endedAt = endedAt;
+            this.state = state;
+            this.error = error;
+            this.rowsRead = rowsRead;
+            this.rowsApplied = rowsApplied;
+        }
     }
 
     public static final class Checkpoint {

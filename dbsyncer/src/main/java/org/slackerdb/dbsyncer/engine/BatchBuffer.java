@@ -1,5 +1,9 @@
 package org.slackerdb.dbsyncer.engine;
 
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.TxPosition;
+
 import java.util.ArrayList;
 import java.util.List;
 

@@ -5,10 +5,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.engine.ChangeBatch;
-import org.slackerdb.dbsyncer.engine.ChangeEvent;
-import org.slackerdb.dbsyncer.engine.TxPosition;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.TxPosition;
+import org.slackerdb.dbsyncer.model.SourceTable;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
 import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slf4j.LoggerFactory;
 
@@ -23,7 +25,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +82,23 @@ class DuckDbWriterTest {
     }
 
     @Test
+    void snapshotResetsTableState() throws Exception {
+        assertTrue(writer.beginSnapshot(mapping, SyncConfig.SnapshotMode.REPLACE));
+        SyncStateStore.TableState during = stateStore.loadTableStates("job1").get("public.t");
+        assertNotNull(during, "beginSnapshot 必须重置表状态");
+        assertFalse(during.snapshotDone, "重灌开始后应标记为未完成");
+        assertEquals(0, during.snapshotRows, "重灌开始后行数应清零");
+
+        writer.snapshotChunk(mapping, List.of(row(1, "a"), row(2, "b")), 2);
+        writer.finishSnapshot(mapping, 2);
+
+        SyncStateStore.TableState done = stateStore.loadTableStates("job1").get("public.t");
+        assertTrue(done.snapshotDone);
+        assertEquals(2, done.snapshotRows);
+        assertEquals(2, count());
+    }
+
+    @Test
     void appliesInsertUpdateDeleteInOneTransaction() throws Exception {
         writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "a"), 1), 1), byKey(),
                 Integer.MAX_VALUE);
@@ -113,13 +134,15 @@ class DuckDbWriterTest {
     }
 
     @Test
-    void insertIsAppendAndDuplicateFails() throws Exception {
+    void insertIsAppendAndDuplicateKeyFailsTheBatch() throws Exception {
         List<ChangeEvent> events = new ArrayList<>();
         events.add(ChangeEvent.insert("public", "t", row(1, "old"), 1));
         events.add(ChangeEvent.insert("public", "t", row(1, "new"), 2));
+        // INSERT 一律 append，不做冲突检查：同一段里出现同主键会整批失败（不会静默覆盖）。
         assertThrows(SQLException.class, () -> writer.apply("job1",
                 new ChangeBatch(events, TxPosition.pg(2)), byKey(), Integer.MAX_VALUE));
         assertEquals(0, count());
+        assertNull(stateStore.loadCheckpoint("job1"));
     }
 
     @Test

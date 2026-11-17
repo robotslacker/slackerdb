@@ -1,4 +1,4 @@
-package org.slackerdb.dbsyncer.engine;
+package org.slackerdb.dbsyncer.model;
 
 import java.util.Map;
 import java.util.Set;

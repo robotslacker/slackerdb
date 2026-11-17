@@ -1,6 +1,6 @@
 package org.slackerdb.dbsyncer.source;
 
-import org.slackerdb.dbsyncer.engine.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
 
 @FunctionalInterface
 public interface BatchConsumer {

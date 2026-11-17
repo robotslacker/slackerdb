@@ -810,11 +810,6 @@ public class DBInstanceX {
                 public String catalog() {
                     return dbInstance.instanceName;
                 }
-
-                @Override
-                public boolean isDuckLake() {
-                    return serverConfiguration.isDucklakeEnabled();
-                }
             };
             module = new DbSyncerModule(this.managementApp, this.logger, host,
                     serverConfiguration.getPluginProperties());

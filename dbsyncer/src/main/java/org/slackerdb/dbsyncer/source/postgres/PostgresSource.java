@@ -6,19 +6,18 @@ import org.postgresql.replication.PGReplicationStream;
 import org.postgresql.replication.fluent.logical.ChainedLogicalStreamBuilder;
 import org.slackerdb.dbsyncer.config.ConfigMerge;
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.engine.ChangeBatch;
-import org.slackerdb.dbsyncer.engine.ChangeEvent;
-import org.slackerdb.dbsyncer.engine.SyncPauseException;
-import org.slackerdb.dbsyncer.engine.TxPosition;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.SyncPauseException;
+import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.FlushHandler;
-import org.slackerdb.dbsyncer.source.SnapshotConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
 import org.slackerdb.dbsyncer.source.TableSnapshotReader;
-import org.slackerdb.dbsyncer.target.TableMapping;
+import org.slackerdb.dbsyncer.model.TableMapping;
 import org.slackerdb.dbsyncer.util.ReplicationNames;
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 import org.slf4j.Logger;
@@ -77,7 +76,7 @@ public final class PostgresSource {
         if (appliedLsn <= 0) {
             return null;
         }
-        try (Connection connection = openJdbc();
+        try (Connection connection = openProbeJdbc();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), ?::pg_lsn)")) {
             statement.setString(1, LogSequenceNumber.valueOf(appliedLsn).asString());
@@ -339,7 +338,7 @@ public final class PostgresSource {
                 continue;
             }
             char messageType = (char) (buffer.get() & 0xFF);
-            long[] commitLsn = {0};
+            long[] commitEndLsn = {0};
             PgOutputDecoder.Callback callback = new PgOutputDecoder.Callback() {
                 @Override
                 public void onInsert(PgOutputDecoder.RelationInfo relation, Map<String, Object> after) {
@@ -387,17 +386,18 @@ public final class PostgresSource {
 
                 @Override
                 public void onBegin(long finalLsn) {
-                    // finalLsn 是事务最终 LSN；检查点用 commit LSN。
+                    // 事务最终 LSN；检查点用 Commit 的 end LSN（与它一致）。
                 }
 
                 @Override
-                public void onCommit(long lsn) {
-                    commitLsn[0] = lsn;
+                public void onCommit(long endLsn) {
+                    commitEndLsn[0] = endLsn;
                 }
             };
             decoder.decode(messageType, buffer, callback);
-            if (commitLsn[0] != 0) {
-                ChangeBatch batch = new ChangeBatch(new ArrayList<>(events), TxPosition.pg(commitLsn[0]));
+            if (commitEndLsn[0] != 0) {
+                ChangeBatch batch = new ChangeBatch(new ArrayList<>(events),
+                        TxPosition.pg(commitEndLsn[0]));
                 consumer.accept(batch);
                 events.clear();
             }
@@ -539,35 +539,6 @@ public final class PostgresSource {
         }
     }
 
-    /** 单表快照（非 resync）：独立一致性读事务。 */
-    public long snapshotTable(TableMapping mapping, SyncConfig.SnapshotConfig snapshot,
-                              SnapshotConsumer consumer) throws Exception {
-        try (Connection connection = openJdbc()) {
-            connection.setAutoCommit(false);
-            try {
-                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            } catch (SQLException ignored) {
-            }
-            try {
-                TableMappingRef table = ref(mapping);
-                long total = TableSnapshotReader.read(connection, table,
-                        "SELECT * FROM " + SqlIdentifiers.quote(mapping.source().schema) + "."
-                                + SqlIdentifiers.quote(mapping.source().table),
-                        snapshot.fetchSize, consumer::accept);
-                connection.rollback();
-                logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                        mapping.source().qualifiedName(), total);
-                return total;
-            } catch (Exception e) {
-                try {
-                    connection.rollback();
-                } catch (SQLException ignored) {
-                }
-                throw e;
-            }
-        }
-    }
-
     private static TableMappingRef ref(TableMapping mapping) {
         return new TableMappingRef(mapping.source().schema, mapping.source().table);
     }
@@ -605,7 +576,7 @@ public final class PostgresSource {
         if (pid <= 0) {
             return;
         }
-        try (Connection admin = openJdbc();
+        try (Connection admin = openProbeJdbc();
              PreparedStatement statement = admin.prepareStatement("SELECT pg_terminate_backend(?)")) {
             statement.setInt(1, pid);
             statement.execute();
@@ -638,6 +609,17 @@ public final class PostgresSource {
     private Connection openJdbc() throws SQLException {
         return SourceConnections.open(connectionConfig,
                 Map.of("ApplicationName", "slackerdb-dbsyncer/" + job.name));
+    }
+
+    /**
+     * 状态接口/停止用的短超时连接：源库半死时不能让 HTTP 线程或 abort 线程挂住。
+     * PG 驱动的 {@code connectTimeout}/{@code socketTimeout} 单位都是秒。
+     */
+    private Connection openProbeJdbc() throws SQLException {
+        return SourceConnections.open(connectionConfig, Map.of(
+                "ApplicationName", "slackerdb-dbsyncer/" + job.name,
+                "connectTimeout", "3",
+                "socketTimeout", "5"));
     }
 
     private Connection openReplication() throws SQLException {

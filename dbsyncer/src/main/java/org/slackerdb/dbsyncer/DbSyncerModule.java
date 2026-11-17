@@ -31,12 +31,18 @@ public final class DbSyncerModule {
     public static final String KEY_PREFIX = "plugin-dbsyncer.";
     public static final int CONTRACT_VERSION = 1;
 
+    /** 模块认识的 {@code plugin-dbsyncer.*} 键；其它键一律报错，避免拼写错误被静默忽略。 */
+    private static final List<String> KNOWN_PROPERTIES = List.of(
+            "config", "autoStart", "maxJobs", "stopTimeoutMs", "queryTimeoutMs");
+
     private final Javalin app;
     private final Logger logger;
     private final DuckDbHost host;
     private final Path configPath;
     private final boolean autoStart;
     private final long stopTimeoutMs;
+    private final int maxJobs;
+    private final long queryTimeoutMs;
 
     private final Connection stateConnection;
     private final SyncStateStore stateStore;
@@ -59,20 +65,22 @@ public final class DbSyncerModule {
         if (host == null) {
             throw new IllegalArgumentException("DuckDB host is required");
         }
-        if (host.isDuckLake()) {
-            throw new DbSyncerConfigException("plugin-dbsyncer.config",
-                    "dbsyncer does not support DuckLake instances as the sync target");
-        }
         this.app = app;
         this.logger = logger;
         this.host = host;
+        // 先校验并解析全部 plugin-dbsyncer.*，再做任何有副作用的动作（读配置、建状态表），
+        // 这样配置写错时不会留下"建了 schema / 把残留作业标成 FAILED"的痕迹。
+        checkProperties(properties);
         String configValue = value(properties, "config");
         if (configValue == null) {
             throw new DbSyncerConfigException(KEY_PREFIX + "config", "is required to enable dbsyncer");
         }
         this.configPath = Path.of(configValue);
         this.autoStart = booleanProperty(properties, "autoStart", false);
-        this.stopTimeoutMs = longProperty(properties, "stopTimeoutMs", 10_000);
+        this.stopTimeoutMs = longProperty(properties, "stopTimeoutMs", 10_000, 1_000, 3_600_000);
+        this.maxJobs = intProperty(properties, "maxJobs", 16, 1, 1_024);
+        this.queryTimeoutMs = longProperty(properties, "queryTimeoutMs",
+                DuckDbTarget.DEFAULT_QUERY_TIMEOUT_MS, 0, 86_400_000);
         this.config = SyncConfigLoader.load(configPath);
         this.configHash = ConfigFingerprint.ofConfig(config);
 
@@ -95,12 +103,26 @@ public final class DbSyncerModule {
                     "cannot initialize dbsync state tables: " + e.getMessage(), e);
         }
 
-        this.target = new DuckDbTarget(host, logger,
-                longProperty(properties, "queryTimeoutMs", DuckDbTarget.DEFAULT_QUERY_TIMEOUT_MS));
+        this.target = new DuckDbTarget(host, logger, queryTimeoutMs);
         this.writer = new DuckDbWriter(target, stateStore, logger);
-        this.jobManager = new JobManager(config, target, stateStore, writer, logger,
-                intProperty(properties, "maxJobs", 16));
+        this.jobManager = new JobManager(config, target, stateStore, writer, logger, maxJobs);
         this.controller = new SyncController(this, app, logger);
+    }
+
+    /** 未知的 {@code plugin-dbsyncer.*} 键直接拒绝：拼写错误不应被静默忽略。 */
+    private static void checkProperties(Map<String, String> properties) throws DbSyncerConfigException {
+        if (properties == null) {
+            return;
+        }
+        for (String key : properties.keySet()) {
+            if (key == null || !key.startsWith(KEY_PREFIX)) {
+                continue;
+            }
+            if (!KNOWN_PROPERTIES.contains(key.substring(KEY_PREFIX.length()))) {
+                throw new DbSyncerConfigException(key, "unknown dbsyncer property; known keys are "
+                        + KNOWN_PROPERTIES.stream().map(name -> KEY_PREFIX + name).toList());
+            }
+        }
     }
 
     public static String disabledReason(Map<String, String> properties, boolean readOnly,
@@ -233,22 +255,28 @@ public final class DbSyncerModule {
         throw new DbSyncerConfigException(KEY_PREFIX + name, "must be true or false");
     }
 
-    private static long longProperty(Map<String, String> properties, String name, long fallback)
-            throws DbSyncerConfigException {
+    private static long longProperty(Map<String, String> properties, String name, long fallback,
+                                     long min, long max) throws DbSyncerConfigException {
         String value = value(properties, name);
         if (value == null) {
             return fallback;
         }
+        long parsed;
         try {
-            return Long.parseLong(value);
+            parsed = Long.parseLong(value);
         } catch (NumberFormatException e) {
-            throw new DbSyncerConfigException(KEY_PREFIX + name, "must be an integer");
+            throw new DbSyncerConfigException(KEY_PREFIX + name, "must be an integer", e);
         }
+        if (parsed < min || parsed > max) {
+            throw new DbSyncerConfigException(KEY_PREFIX + name,
+                    "must be between " + min + " and " + max + ", got " + parsed);
+        }
+        return parsed;
     }
 
-    private static int intProperty(Map<String, String> properties, String name, int fallback)
-            throws DbSyncerConfigException {
-        return (int) longProperty(properties, name, fallback);
+    private static int intProperty(Map<String, String> properties, String name, int fallback,
+                                   int min, int max) throws DbSyncerConfigException {
+        return (int) longProperty(properties, name, fallback, min, max);
     }
 
     private static void closeQuietly(Connection connection) {
@@ -270,5 +298,10 @@ public final class DbSyncerModule {
     /** 供 Controller 做统一错误响应。 */
     public List<JobRuntime> jobs() {
         return jobManager.jobs();
+    }
+
+    /** 最近的运行记录（状态表只读，供 /jobs/{name}/runs 使用）。 */
+    public List<SyncStateStore.RunRecord> loadRuns(String jobName, int limit) throws SQLException {
+        return stateStore.loadRuns(jobName, limit);
     }
 }

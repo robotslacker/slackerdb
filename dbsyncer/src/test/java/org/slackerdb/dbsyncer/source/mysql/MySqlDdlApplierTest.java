@@ -4,14 +4,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.slackerdb.dbsyncer.engine.TxPosition;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.TxPosition;
+import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slackerdb.dbsyncer.target.DuckDbHost;
 import org.slackerdb.dbsyncer.target.DuckDbTarget;
 import org.slackerdb.dbsyncer.target.DuckDbWriter;
-import org.slackerdb.dbsyncer.target.TableMapping;
-import org.slackerdb.dbsyncer.target.TargetTable;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
 import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -135,14 +136,57 @@ class MySqlDdlApplierTest {
     }
 
     @Test
+    void addColumnAfterKeepsSourceColumnOrder() throws Exception {
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN mid VARCHAR(16) AFTER id");
+        assertEquals(List.of("id", "mid", "name"), sourceColumns("orders"));
+        assertTrue(columnExists("orders", "mid"));
+
+        // MODIFY ... AFTER 也要搬动位置
+        applier.apply("db", "ALTER TABLE db.orders MODIFY mid VARCHAR(32) AFTER name");
+        assertEquals(List.of("id", "name", "mid"), sourceColumns("orders"));
+
+        // CHANGE ... FIRST：改名 + 换类型 + 挪到最前
+        applier.apply("db", "ALTER TABLE db.orders CHANGE COLUMN name title VARCHAR(64) FIRST");
+        assertEquals(List.of("title", "id", "mid"), sourceColumns("orders"));
+        assertTrue(columnExists("orders", "title"));
+        assertFalse(columnExists("orders", "name"));
+
+        // 没有位置子句时保持追加语义
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN tail INT");
+        assertEquals(List.of("title", "id", "mid", "tail"), sourceColumns("orders"));
+    }
+
+    @Test
+    void unsupportedClauseOnMappedTableStillFails() {
+        // 无关语句忽略，但"命中映射表 + 无法翻译的子句"仍必须报错（作业暂停而不是静默漂移）。
+        assertThrows(UnsupportedOperationException.class, () -> applier.apply("db",
+                "ALTER TABLE db.orders PARTITION BY HASH(id)"));
+    }
+
+    @Test
     void ignoresNonTableDdl() throws Exception {
         applier.apply("db", "CREATE INDEX idx_name ON db.orders (name)");
         applier.apply("db", "DROP VIEW IF EXISTS db.v");
         applier.apply("db", "CREATE DATABASE other");
+        // 同实例里别的业务对象级 DDL 不能把同步作业卡停（曾经会抛 UnsupportedOperationException）
+        applier.apply("db", "CREATE USER 'someone'@'%' IDENTIFIED BY 'x'");
+        applier.apply("db", "ALTER USER 'someone'@'%' IDENTIFIED BY 'y'");
+        applier.apply("db", "DROP USER 'someone'@'%'");
+        applier.apply("db", "CREATE ROLE r1");
+        applier.apply("db", "CREATE TABLESPACE ts ADD DATAFILE 'ts.ibd'");
+        applier.apply("db", "ALTER INSTANCE ROTATE INNODB MASTER KEY");
+        applier.apply("db", "SOME FUTURE STATEMENT");
         assertEquals(1, mappingList.size());
+        assertEquals(2, mappingList.get(0).source().columns.size(), "非表 DDL 不应改动映射");
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private List<String> sourceColumns(String table) {
+        return mappings.get("db." + table).source().columns.stream()
+                .map(column -> column.name)
+                .toList();
+    }
 
     private static TableMapping mapping(String schema, String table) {
         SourceTable source = new SourceTable(schema, table, "mysql");

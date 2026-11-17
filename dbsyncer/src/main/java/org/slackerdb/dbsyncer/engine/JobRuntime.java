@@ -3,8 +3,12 @@ package org.slackerdb.dbsyncer.engine;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.source.DdlExecutor;
-import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.DdlAction;
+import org.slackerdb.dbsyncer.model.SyncPauseException;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
+import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
@@ -15,7 +19,6 @@ import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slackerdb.dbsyncer.target.DuckDbDdlGenerator;
 import org.slackerdb.dbsyncer.target.DuckDbTarget;
 import org.slackerdb.dbsyncer.target.DuckDbWriter;
-import org.slackerdb.dbsyncer.target.TableMapping;
 import org.slackerdb.dbsyncer.target.TableRouter;
 import org.slf4j.Logger;
 
@@ -23,11 +26,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -121,6 +122,11 @@ public final class JobRuntime {
         this.orphaned = true;
     }
 
+    /** 被删掉的作业重新回到配置里时解除 orphan，否则它永远不能 start。 */
+    public void clearOrphaned() {
+        this.orphaned = false;
+    }
+
     /** 仅对未运行的作业替换定义（reload 时使用）。 */
     public void replaceDefinition(SyncConfig config, SyncConfig.JobConfig job, String configHash) {
         this.config = config;
@@ -128,6 +134,15 @@ public final class JobRuntime {
         this.targetConfig = config.targets.get(job.target);
         this.configHash = configHash;
         this.orphaned = false;
+        // 上一次运行的临时状态（映射、错误、计时、计数）都属于旧定义，必须清掉，
+        // 否则 /jobs 会显示已经不存在于新定义里的表或旧的失败原因。
+        this.mappings = List.of();
+        this.currentByKey = null;
+        this.lastFailedDdl = null;
+        this.lastError = null;
+        this.startedAt = 0;
+        this.completedAt = 0;
+        this.metrics.reset();
     }
 
     // ------------------------------------------------------------------ start/stop
@@ -284,12 +299,26 @@ public final class JobRuntime {
         }
 
         Map<String, TableMapping> byKey = new ConcurrentHashMap<>();
-        Set<TableMapping> forcedSnapshots = new LinkedHashSet<>();
         List<TableMapping> active = new ArrayList<>();
 
         Map<String, SyncStateStore.TableState> startupStates = stateStore.loadTableStates(job.name);
-        // cdc 模式没有快照：既不因为"表状态为空"触发 resync，也不会重建目标表。
+        // 只支持整作业 resync：任何"需要快照"的情形（显式 resync、无检查点、有表状态缺失/未完成）
+        // 都清检查点并重建全部目标表。不做逐表补快照——那会与重放重叠，而 INSERT 是 append，
+        // 重叠的 INSERT 会撞主键。
         boolean resync = snapshotMode && (requestedResync || needsSnapshot(startupStates));
+        if (!resync && snapshotMode) {
+            for (TableMapping mapping : mappings) {
+                boolean missing = target.call(() -> !DuckDbDdlGenerator.tableExists(
+                        target.connection(), mapping.target().catalog, mapping.target().schema,
+                        mapping.target().table));
+                if (missing) {
+                    logger.info("[DBSYNCER][{}] target {} does not exist; full resync required",
+                            job.name, mapping.target().qualifiedName());
+                    resync = true;
+                    break;
+                }
+            }
+        }
         logger.info("[DBSYNCER][{}] resync decision: requested={}, checkpoint={}, states={}, resync={}",
                 job.name, requestedResync, startupCheckpoint != null, startupStates.size(), resync);
         if (resync) {
@@ -297,7 +326,6 @@ public final class JobRuntime {
             logger.info("[DBSYNCER][{}] resync: clearing checkpoint and rebuilding all target tables",
                     job.name);
             active.addAll(mappings);
-            forcedSnapshots.addAll(mappings);
         } else {
             for (TableMapping mapping : mappings) {
                 SchemaCheck check = target.call(() -> {
@@ -306,18 +334,12 @@ public final class JobRuntime {
                             mapping.target().catalog, mapping.target().schema, mapping.target().table)) {
                         return new SchemaCheck(true, List.of("table missing"));
                     }
-                    return new SchemaCheck(false,
-                            DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target()));
+                    return new SchemaCheck(false, schemaDifferences(targetConnection, mapping.target()));
                 });
                 if (check.missing()) {
-                    if (snapshotMode) {
-                        forcedSnapshots.add(mapping);
-                        logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
-                                job.name, mapping.target().qualifiedName());
-                    } else {
-                        logger.info("[DBSYNCER][{}] target {} does not exist, creating it empty for CDC",
-                                job.name, mapping.target().qualifiedName());
-                    }
+                    // 只有 cdc 模式会走到这里（snapshot 模式已在上面升级为整作业 resync）。
+                    logger.info("[DBSYNCER][{}] target {} does not exist, creating it empty for CDC",
+                            job.name, mapping.target().qualifiedName());
                     active.add(mapping);
                 } else if (!check.differences().isEmpty()) {
                     logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
@@ -341,43 +363,42 @@ public final class JobRuntime {
             writer.prepare(mappings);
         }
         if (connection.type == SyncConfig.SourceType.POSTGRES) {
-            runPostgres(connection, byKey, forcedSnapshots, resync);
+            runPostgres(connection, byKey, resync);
         } else {
-            runMySql(connection, byKey, forcedSnapshots, resync);
+            runMySql(connection, byKey, resync);
         }
     }
 
     private record SchemaCheck(boolean missing, List<String> differences) {
     }
 
+    /** 列/类型 + 主键都要一致，否则写入的定位假设不成立。 */
+    private static List<String> schemaDifferences(Connection connection, TargetTable table)
+            throws SQLException {
+        List<String> differences = new ArrayList<>(
+                DuckDbDdlGenerator.schemaMismatch(connection, table));
+        differences.addAll(DuckDbDdlGenerator.primaryKeyMismatch(connection, table));
+        return differences;
+    }
+
     private void runPostgres(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
-                             Set<TableMapping> forcedSnapshots, boolean resync) throws Exception {
+                             boolean resync) throws Exception {
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         source = new PostgresSource(connection, job, mappings, config.defaults.reconnect,
                 this::flushBuffer, logger);
         PostgresSource.Prepared prepared = source.prepare(
                 checkpoint == null ? 0 : checkpoint.toPosition().lsn);
-        Map<String, SyncStateStore.TableState> tableStates = stateStore.loadTableStates(job.name);
         TxPosition checkpointPosition = checkpoint == null
                 ? TxPosition.pg(prepared.startLsn())
                 : checkpoint.toPosition();
         position = checkpointPosition;
 
-        boolean forcedSnapshot = !forcedSnapshots.isEmpty();
-        if (forcedSnapshot || (job.mode.includesSnapshot() && needsSnapshot(tableStates))) {
+        if (resync) {
             transition(JobState.SNAPSHOT);
-            if (resync) {
-                long snapshotLsn = source.snapshotAll(job.snapshot, resyncConsumer(byKey));
-                checkpointPosition = TxPosition.pg(snapshotLsn);
-                position = checkpointPosition;
-                saveCheckpoint(checkpointPosition);
-            } else {
-                if (checkpoint == null) {
-                    saveCheckpoint(checkpointPosition);
-                }
-                snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
-                        source.snapshotTable(mapping, job.snapshot, consumer));
-            }
+            long snapshotLsn = source.snapshotAll(job.snapshot, resyncConsumer(byKey));
+            checkpointPosition = TxPosition.pg(snapshotLsn);
+            position = checkpointPosition;
+            saveCheckpoint(checkpointPosition);
             if (job.mode == SyncConfig.JobMode.SNAPSHOT) {
                 transition(JobState.COMPLETED);
                 return;
@@ -408,8 +429,7 @@ public final class JobRuntime {
     }
 
     private void runMySql(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
-                          Set<TableMapping> forcedSnapshots, boolean resync)
-            throws Exception {
+                          boolean resync) throws Exception {
         TableRouter dynamicRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
         MySqlDdlApplier ddlApplier = new MySqlDdlApplier(mappings, byKey, writer,
                 (schema, table) -> {
@@ -421,26 +441,16 @@ public final class JobRuntime {
                 this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
-        Map<String, SyncStateStore.TableState> tableStates = stateStore.loadTableStates(job.name);
         TxPosition checkpointPosition = checkpoint == null
                 ? TxPosition.mysql(prepared.file(), prepared.position())
                 : checkpoint.toPosition();
         position = checkpointPosition;
 
-        boolean forcedSnapshot = !forcedSnapshots.isEmpty();
-        if (forcedSnapshot || (job.mode.includesSnapshot() && needsSnapshot(tableStates))) {
+        if (resync) {
             transition(JobState.SNAPSHOT);
-            if (resync) {
-                checkpointPosition = mysqlSource.snapshotAll(job.snapshot, resyncConsumer(byKey));
-                position = checkpointPosition;
-                saveCheckpoint(checkpointPosition);
-            } else {
-                if (checkpoint == null) {
-                    saveCheckpoint(checkpointPosition);
-                }
-                snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
-                        mysqlSource.snapshotTable(mapping, job.snapshot, consumer));
-            }
+            checkpointPosition = mysqlSource.snapshotAll(job.snapshot, resyncConsumer(byKey));
+            position = checkpointPosition;
+            saveCheckpoint(checkpointPosition);
             if (job.mode == SyncConfig.JobMode.SNAPSHOT) {
                 transition(JobState.COMPLETED);
                 return;
@@ -468,43 +478,6 @@ public final class JobRuntime {
     }
 
     // ------------------------------------------------------------------ 快照
-
-    @FunctionalInterface
-    private interface SnapshotTable {
-        long snapshot(TableMapping mapping, SnapshotConsumer consumer) throws Exception;
-    }
-
-    /**
-     * 非 resync 快照：只补做未完成的表（或目标表缺失的表），逐表独立一致性读事务。
-     */
-    private void snapshotAll(Map<String, TableMapping> byKey,
-                             Map<String, SyncStateStore.TableState> tableStates,
-                             Set<TableMapping> forcedSnapshots,
-                             SnapshotTable snapshotTable) throws Exception {
-        for (TableMapping mapping : mappings) {
-            SyncStateStore.TableState tableState = tableStates.get(mapping.sourceKey());
-            if (!forcedSnapshots.contains(mapping) && tableState != null && tableState.snapshotDone) {
-                continue;
-            }
-            if (stopRequested) {
-                throw new InterruptedException("stopped during snapshot");
-            }
-            if (!writer.beginSnapshot(mapping, job.snapshot.mode)) {
-                logger.info("[DBSYNCER][{}] snapshot skipped (skipIfExists) for {}", job.name,
-                        mapping.source().qualifiedName());
-                continue;
-            }
-            long rows = snapshotTable.snapshot(mapping, (ref, batch, totalRows) -> {
-                TableMapping targetMapping = byKey.get(keyOf(ref));
-                if (targetMapping != null) {
-                    writer.snapshotChunk(targetMapping, batch, totalRows);
-                }
-            });
-            writer.finishSnapshot(mapping, rows);
-            logger.info("[DBSYNCER][{}] snapshot done for {} rows={}", job.name,
-                    mapping.source().qualifiedName(), rows);
-        }
-    }
 
     /** resync 快照：源端在同一个一致性事务内逐表回调。 */
     private SnapshotTableConsumer resyncConsumer(Map<String, TableMapping> byKey) {
@@ -716,7 +689,7 @@ public final class JobRuntime {
      * DDL 准入：独占 flush 锁（定时 flush 线程会在锁上等待），先提交 DDL 之前的行事件，
      * 再执行「DDL + 位点」的原子提交。这样 DDL 不会与批写入并发修改同一份 {@code TargetTable}。
      */
-    private void applyDdl(DdlExecutor.DdlAction action) throws Exception {
+    private void applyDdl(DdlAction action) throws Exception {
         flushLock.lock();
         try {
             flushBuffer();
@@ -782,8 +755,8 @@ public final class JobRuntime {
         json.put("configHash", configHash);
         json.put("orphaned", orphaned);
         json.put("startedAt", startedAt <= 0 ? null : Instant.ofEpochMilli(startedAt).toString());
-        json.put("uptimeSeconds", startedAt <= 0 ? 0
-                : Math.max(0, (System.currentTimeMillis() - startedAt) / 1000));
+        json.put("stoppedAt", completedAt <= 0 ? null : Instant.ofEpochMilli(completedAt).toString());
+        json.put("uptimeSeconds", uptimeSeconds());
         json.put("lastError", lastError);
         json.put("lastFailedDdl", lastFailedDdl);
         json.put("source", sourceStatus());
@@ -792,6 +765,15 @@ public final class JobRuntime {
         json.put("metrics", metricsStatus());
         json.put("tables", tableStatus());
         return json;
+    }
+
+    /** 运行中按当前时间算，已结束的运行按 stoppedAt 冻结（停止后不再增长）。 */
+    private long uptimeSeconds() {
+        if (startedAt <= 0) {
+            return 0;
+        }
+        long end = completedAt > 0 ? completedAt : System.currentTimeMillis();
+        return Math.max(0, (end - startedAt) / 1000);
     }
 
     private JSONObject sourceStatus() {

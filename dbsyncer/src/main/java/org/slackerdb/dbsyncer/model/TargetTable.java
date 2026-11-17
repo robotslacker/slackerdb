@@ -1,4 +1,4 @@
-package org.slackerdb.dbsyncer.target;
+package org.slackerdb.dbsyncer.model;
 
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 

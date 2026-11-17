@@ -13,20 +13,19 @@ import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.engine.ChangeBatch;
-import org.slackerdb.dbsyncer.engine.ChangeEvent;
-import org.slackerdb.dbsyncer.engine.SyncPauseException;
-import org.slackerdb.dbsyncer.engine.TxPosition;
+import org.slackerdb.dbsyncer.model.ChangeBatch;
+import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.SyncPauseException;
+import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.DdlExecutor;
 import org.slackerdb.dbsyncer.source.FlushHandler;
-import org.slackerdb.dbsyncer.source.SnapshotConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
 import org.slackerdb.dbsyncer.source.TableSnapshotReader;
-import org.slackerdb.dbsyncer.target.TableMapping;
+import org.slackerdb.dbsyncer.model.TableMapping;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -47,11 +46,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * MySQL binlog 源：ROW 格式、file+position 位点、快照 + 增量。
  */
 public final class MySqlSource {
+
+    private static final Pattern BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private final SyncConfig.ConnectionConfig connectionConfig;
     private final SyncConfig.JobConfig job;
@@ -98,7 +101,7 @@ public final class MySqlSource {
             return null;
         }
         try {
-            String[] current = currentPosition();
+            String[] current = probePosition();
             if (!file.equals(current[0])) {
                 return null;
             }
@@ -109,10 +112,24 @@ public final class MySqlSource {
         }
     }
 
+    /**
+     * 状态接口用的短超时读取：源库半死时不能让 HTTP 线程挂住。
+     * MySQL 驱动的 {@code connectTimeout}/{@code socketTimeout} 单位是毫秒。
+     */
+    private String[] probePosition() throws SQLException {
+        try (Connection connection = SourceConnections.open(connectionConfig, Map.of(
+                "connectTimeout", "3000",
+                "socketTimeout", "5000"))) {
+            return readPosition(connection);
+        }
+    }
+
     /** 校验源库配置并返回当前 binlog 位点。 */
     public Prepared prepare() throws SQLException {
+        warnUnlessCursorFetch();
         try (Connection connection = SourceConnections.open(connectionConfig)) {
             validate(connection);
+            validateBinlogFilters(connection);
         }
         String[] position = currentPosition();
         long serverId = deriveServerId();
@@ -141,6 +158,18 @@ public final class MySqlSource {
         if (!"FULL".equalsIgnoreCase(rowImage)) {
             throw new SQLException("binlog_row_image must be FULL, got " + rowImage);
         }
+        // 压缩事务会包在 TRANSACTION_PAYLOAD 里，行事件的位点语义与普通事件不同，当前不支持。
+        String compression = variable(connection, "binlog_transaction_compression");
+        if ("ON".equalsIgnoreCase(compression) || "1".equals(compression)) {
+            throw new SQLException("binlog_transaction_compression must be OFF: compressed transactions"
+                    + " are not supported");
+        }
+        // 部分 JSON 更新会在行事件里放 JSON_DIFF，当前解码器不支持。
+        String rowValueOptions = variable(connection, "binlog_row_value_options");
+        if (rowValueOptions != null && !rowValueOptions.isBlank()) {
+            throw new SQLException("binlog_row_value_options must be empty (found ["
+                    + rowValueOptions + "]); partial JSON updates are not supported");
+        }
     }
 
     private static String variable(Connection connection, String name) throws SQLException {
@@ -150,6 +179,79 @@ public final class MySqlSource {
                 return rs.next() ? rs.getString(2) : null;
             }
         }
+    }
+
+    /**
+     * 没有 {@code useCursorFetch=true} 时 mysql-connector 会把整个结果集读进内存，
+     * 大表快照可能直接把服务端打爆。这里只告警（小表仍然能正常工作），把选择权留给用户。
+     */
+    private void warnUnlessCursorFetch() {
+        String url = connectionConfig.url == null ? "" : connectionConfig.url.toLowerCase(Locale.ROOT);
+        boolean enabled = url.contains("usecursorfetch=true") || url.contains("usecursorfetch=1");
+        if (!enabled) {
+            logger.warn("[DBSYNCER][{}] JDBC URL has no useCursorFetch=true; large table snapshots"
+                    + " will buffer the whole result set in memory", job.name);
+        }
+    }
+
+    /**
+     * 源端配置了 {@code --binlog-do-db}/{@code --binlog-ignore-db} 时，被同步的库必须在允许范围内，
+     * 否则 binlog 里根本没有这些表的行事件（作业会一直 STREAMING 但什么都不同步）。
+     */
+    private void validateBinlogFilters(Connection connection) throws SQLException {
+        String[] filters = readBinlogFilters(connection);
+        String doDb = filters[0];
+        String ignoreDb = filters[1];
+        if ((doDb == null || doDb.isBlank()) && (ignoreDb == null || ignoreDb.isBlank())) {
+            return;
+        }
+        for (String schema : sourceSchemas()) {
+            if (doDb != null && !doDb.isBlank() && !listContains(doDb, schema)) {
+                throw new SQLException("source filters binlog to [" + doDb + "] but schema ["
+                        + schema + "] is not included; the synced databases must be listed in"
+                        + " --binlog-do-db");
+            }
+            if (ignoreDb != null && !ignoreDb.isBlank() && listContains(ignoreDb, schema)) {
+                throw new SQLException("source ignores binlog for schema [" + schema
+                        + "] (--binlog-ignore-db=" + ignoreDb + "); remove it from the ignore list");
+            }
+        }
+    }
+
+    private java.util.Set<String> sourceSchemas() {
+        Set<String> schemas = new LinkedHashSet<>();
+        for (TableMapping mapping : mappings) {
+            schemas.add(mapping.source().schema);
+        }
+        return schemas;
+    }
+
+    private static boolean listContains(String list, String value) {
+        for (String item : list.split(",")) {
+            if (item.trim().equalsIgnoreCase(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return {Binlog_Do_DB, Binlog_Ignore_DB}；取不到时返回 null（不因此让作业启动失败）。 */
+    private String[] readBinlogFilters(Connection connection) {
+        String[] result = new String[]{null, null};
+        for (String sql : new String[]{"SHOW BINARY LOG STATUS", "SHOW MASTER STATUS"}) {
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery(sql)) {
+                if (rs.next() && rs.getMetaData().getColumnCount() >= 4) {
+                    result[0] = rs.getString(3);
+                    result[1] = rs.getString(4);
+                }
+                return result;
+            } catch (SQLException e) {
+                // 老版本没有 SHOW BINARY LOG STATUS，继续试 SHOW MASTER STATUS。
+            }
+        }
+        logger.debug("[DBSYNCER][{}] cannot read binlog filters (both status statements failed)", job.name);
+        return result;
     }
 
     private String[] currentPosition() throws SQLException {
@@ -190,6 +292,9 @@ public final class MySqlSource {
         int failures = 0;
         while (!stopped && !Thread.currentThread().isInterrupted()) {
             failure = null;
+            // 上次连接可能读到半个事务就断了：这些事件既没提交也不能保留，
+            // 重连后从 currentPosition 重新读取，所以必须清空，否则同一批行会被应用两次。
+            events.clear();
             try {
                 BinaryLogClient current = new BinaryLogClient(endpoint.host(), endpoint.port(),
                         connectionConfig.username,
@@ -280,6 +385,9 @@ public final class MySqlSource {
                 case EXT_UPDATE_ROWS, PRE_GA_UPDATE_ROWS, UPDATE_ROWS -> handleUpdateRows(event.getData());
                 case EXT_DELETE_ROWS, PRE_GA_DELETE_ROWS, DELETE_ROWS -> handleDeleteRows(event.getData());
                 case QUERY -> handleQuery(event.getData(), nextPosition);
+                case TRANSACTION_PAYLOAD -> throw new SyncPauseException(
+                        "compressed transaction (binlog_transaction_compression=ON) is not supported;"
+                                + " set binlog_transaction_compression=OFF and restart the job");
                 case XID -> {
                     flush(nextPosition);
                     logger.debug("[DBSYNCER][{}] commit xid event at {}", job.name, nextPosition);
@@ -431,6 +539,14 @@ public final class MySqlSource {
                     TxPosition.mysql(currentFile, nextPosition)));
             currentPosition = nextPosition;
             logger.info("[DBSYNCER][{}] DDL applied and checkpoint advanced: {}", job.name, sql);
+        } catch (InterruptedException e) {
+            // 作业正在停止：不是 DDL 失败。
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (SyncPauseException e) {
+            // 前置 flush 已经判定要暂停（写入失败等），不要改写成"DDL apply failed"。
+            // 真正由 DDL 翻译失败抛出的异常不会走到这里。
+            throw e;
         } catch (Exception e) {
             if (ddlFailure != null) {
                 ddlFailure.accept(sql);
@@ -442,12 +558,15 @@ public final class MySqlSource {
     }
 
     private static boolean isCommit(String sql) {
-        String lower = sql.trim().toLowerCase(Locale.ROOT);
+        String lower = BLOCK_COMMENT.matcher(sql).replaceAll(" ");
+        lower = WHITESPACE.matcher(lower).replaceAll(" ").trim().toLowerCase(Locale.ROOT);
         while (lower.endsWith(";")) {
             lower = lower.substring(0, lower.length() - 1).trim();
         }
-        return lower.equals("commit") || lower.equals("commit work")
-                || lower.equals("commit and chain");
+        return switch (lower) {
+            case "commit", "commit work", "commit and chain", "commit and no chain", "commit release" -> true;
+            default -> false;
+        };
     }
 
     private static boolean isDdl(String sql) {
@@ -476,13 +595,24 @@ public final class MySqlSource {
     public TxPosition snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer)
             throws Exception {
         try (Connection connection = SourceConnections.open(connectionConfig)) {
+            // 关掉 autocommit：整段快照都在同一个显式事务里，最后 rollback 结束（快照只读）。
             connection.setAutoCommit(false);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-                statement.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+            // 与 mysqldump --single-transaction --master-data 相同的顺序：
+            //   全局读锁 → 开一致性快照 → 读 binlog 位点 → 解锁。
+            // 如果先开快照再读位点，两条语句之间提交的事务既不在快照里、又早于位点，
+            // CDC 会永久跳过它们（静默漏数据）。
+            lockForConsistentSnapshot(connection);
+            String[] snapshotPos;
+            try {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                    statement.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+                }
+                snapshotPos = readPosition(connection);
+            } finally {
+                unlockTables(connection);
             }
             try {
-                String[] snapshotPos = readPosition(connection);
                 TxPosition snapshotPosition = TxPosition.mysql(snapshotPos[0],
                         Long.parseLong(snapshotPos[1]));
                 for (TableMapping mapping : mappings) {
@@ -508,27 +638,24 @@ public final class MySqlSource {
         }
     }
 
-    /** 单表快照（非 resync）：独立一致性读事务。 */
-    public long snapshotTable(TableMapping mapping, SyncConfig.SnapshotConfig snapshot,
-                              SnapshotConsumer consumer) throws Exception {
-        try (Connection connection = SourceConnections.open(connectionConfig)) {
-            connection.setAutoCommit(false);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-                statement.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
-            }
-            long total;
-            try {
-                total = TableSnapshotReader.read(connection, ref(mapping),
-                        "SELECT * FROM " + quote(mapping.source().schema) + "."
-                                + quote(mapping.source().table),
-                        snapshot.fetchSize, consumer::accept);
-            } finally {
-                connection.rollback();
-            }
-            logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                    mapping.source().qualifiedName(), total);
-            return total;
+    /**
+     * 取全局读锁，保证"一致性快照点"和"binlog 位点"之间没有事务提交。
+     * 需要 {@code RELOAD} 权限；没有权限时给出可操作的报错，而不是退回有漏数据风险的旧顺序。
+     */
+    private void lockForConsistentSnapshot(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("FLUSH TABLES WITH READ LOCK");
+        } catch (SQLException e) {
+            throw new SQLException("cannot start a consistent snapshot: FLUSH TABLES WITH READ LOCK failed ("
+                    + e.getMessage() + "); the sync account needs the RELOAD privilege", e);
+        }
+    }
+
+    private void unlockTables(Connection connection) {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("UNLOCK TABLES");
+        } catch (SQLException e) {
+            logger.warn("[DBSYNCER][{}] cannot release the snapshot read lock: {}", job.name, e.getMessage());
         }
     }
 
@@ -537,8 +664,11 @@ public final class MySqlSource {
     }
 
     private long deriveServerId() {
-        long value = 100_000L + Math.floorMod(job.name.hashCode(), 1_000_000);
-        return value & 0xFFFFFFFFL;
+        // 把连接串也算进散列：不同服务器/库上同名作业不会再共用一个 server-id。
+        // range 100_000..900_100_000 落在 MySQL 的 unsigned 32-bit 范围内。
+        String key = connectionConfig.url + "|" + job.name;
+        long hash = key.hashCode() & 0xFFFFFFFFL;
+        return 100_000L + (hash % 900_000_000L);
     }
 
     private static String quote(String identifier) {

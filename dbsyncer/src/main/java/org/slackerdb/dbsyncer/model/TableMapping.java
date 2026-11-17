@@ -1,6 +1,5 @@
-package org.slackerdb.dbsyncer.target;
+package org.slackerdb.dbsyncer.model;
 
-import org.slackerdb.dbsyncer.source.SourceTable;
 
 import java.util.LinkedHashMap;
 import java.util.Locale;

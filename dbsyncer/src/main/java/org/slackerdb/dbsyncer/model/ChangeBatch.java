@@ -1,4 +1,4 @@
-package org.slackerdb.dbsyncer.engine;
+package org.slackerdb.dbsyncer.model;
 
 import java.util.ArrayList;
 import java.util.List;

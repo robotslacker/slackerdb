@@ -18,7 +18,7 @@ class PgOutputDecoderTest {
     private final List<Map<String, Object>> updates = new ArrayList<>();
     private final List<Map<String, Object>> deletes = new ArrayList<>();
     private final List<String> truncated = new ArrayList<>();
-    private long commitLsn;
+    private long commitEndLsn;
 
     private final PgOutputDecoder decoder = new PgOutputDecoder();
 
@@ -27,12 +27,13 @@ class PgOutputDecoderTest {
         PgOutputDecoder.Callback callback = callback();
         decoder.decode('R', relation(1, "public", "t", 20, "id", 25, "name"), callback);
         decoder.decode('I', insert(1, 7L, "alice"), callback);
-        decoder.decode('C', commit(12345L), callback);
+        decoder.decode('C', commit(12345L, 12399L), callback);
 
         assertEquals(1, inserts.size());
         assertEquals(7L, inserts.get(0).get("id"));
         assertEquals("alice", inserts.get(0).get("name"));
-        assertEquals(12345L, commitLsn);
+        // 检查点用事务结束 LSN（不是 commit LSN），否则重启会重放刚提交的事务
+        assertEquals(12399L, commitEndLsn);
     }
 
     @Test
@@ -94,8 +95,8 @@ class PgOutputDecoderTest {
             }
 
             @Override
-            public void onCommit(long lsn) {
-                commitLsn = lsn;
+            public void onCommit(long endLsn) {
+                commitEndLsn = endLsn;
             }
         };
     }
@@ -156,11 +157,11 @@ class PgOutputDecoderTest {
         return buffer;
     }
 
-    private static ByteBuffer commit(long lsn) {
+    private static ByteBuffer commit(long commitLsn, long endLsn) {
         ByteBuffer buffer = ByteBuffer.allocate(32);
         buffer.put((byte) 0);
-        buffer.putLong(lsn);
-        buffer.putLong(lsn);
+        buffer.putLong(commitLsn);
+        buffer.putLong(endLsn);
         buffer.putLong(System.currentTimeMillis());
         buffer.flip();
         return buffer;

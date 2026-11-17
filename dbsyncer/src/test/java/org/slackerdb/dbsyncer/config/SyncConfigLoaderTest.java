@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -202,6 +201,30 @@ class SyncConfigLoaderTest {
                 "example config not present");
         SyncConfig config = SyncConfigLoader.load(example);
         assertEquals(2, config.jobs.size());
+    }
+
+    @Test
+    void jobSnapshotPartiallyOverridesDefaults() throws Exception {
+        // 作业只写 fetchSize：mode 必须继续继承 defaults（曾经会被重置成 replace，
+        // 导致目标表被 TRUNCATE）。
+        String yaml = baseYaml()
+                .replace("    mode: replace\n    fetchSize: 100",
+                        "    mode: skipIfExists\n    fetchSize: 100")
+                .replace("    mode: snapshot+cdc\n",
+                        "    mode: snapshot+cdc\n    snapshot:\n      fetchSize: 50\n");
+        SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
+        assertEquals(SyncConfig.SnapshotMode.SKIP_IF_EXISTS, config.jobs.get(0).snapshot.mode);
+        assertEquals(50, config.jobs.get(0).snapshot.fetchSize);
+    }
+
+    @Test
+    void jobSnapshotOverridesModeOnly() throws Exception {
+        String yaml = baseYaml()
+                .replace("    mode: snapshot+cdc\n",
+                        "    mode: snapshot+cdc\n    snapshot:\n      mode: append\n");
+        SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
+        assertEquals(SyncConfig.SnapshotMode.APPEND, config.jobs.get(0).snapshot.mode);
+        assertEquals(100, config.jobs.get(0).snapshot.fetchSize, "fetchSize 应继续继承 defaults");
     }
 
     private static String baseYaml() {

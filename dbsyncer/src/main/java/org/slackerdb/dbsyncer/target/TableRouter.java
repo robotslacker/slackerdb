@@ -1,7 +1,11 @@
 package org.slackerdb.dbsyncer.target;
 
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.model.SourceTable;
+import org.slackerdb.dbsyncer.model.TableMapping;
+import org.slackerdb.dbsyncer.model.TargetTable;
+import org.slackerdb.dbsyncer.model.TypeMapper;
+import org.slackerdb.dbsyncer.util.TablePattern;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -188,7 +192,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         for (Map.Entry<String, String> entry : rule.columns.constants.entrySet()) {
             String targetColumn = entry.getKey();
             requireUniqueColumn(targetColumns, targetColumn, source);
-            String duckType = types.getOrDefault(targetColumn.toLowerCase(Locale.ROOT), "VARCHAR");
+            String duckType = types.getOrDefault(targetColumn.toLowerCase(Locale.ROOT),
+                    inferConstantType(entry.getValue()));
             target.add(new TargetTable.TargetColumn(targetColumn, duckType, null, entry.getValue()));
         }
 
@@ -249,6 +254,48 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             result.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue());
         }
         return result;
+    }
+
+    /**
+     * 常量列的类型推导（配置没写 {@code columns.types} 时用）。
+     *
+     * <p>YAML 里的数字/布尔在模型里已经是字符串了，这里按字面量形状推断：
+     * 整数 → BIGINT（超出 long 用 DECIMAL(38,0)）、小数 → DECIMAL(p,s)、科学计数法 → DOUBLE、
+     * true/false → BOOLEAN，其余 → VARCHAR。需要别的类型时用 {@code columns.types} 覆盖。</p>
+     */
+    static String inferConstantType(String value) {
+        if (value == null) {
+            return "VARCHAR";
+        }
+        String text = value.trim();
+        if (text.isEmpty()) {
+            return "VARCHAR";
+        }
+        if ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text)) {
+            return "BOOLEAN";
+        }
+        if (text.matches("[+-]?\\d+")) {
+            try {
+                Long.parseLong(text);
+                return "BIGINT";
+            } catch (NumberFormatException e) {
+                return text.replaceFirst("^[+-]", "").length() <= 38 ? "DECIMAL(38,0)" : "VARCHAR";
+            }
+        }
+        if (text.matches("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?")) {
+            if (text.contains("e") || text.contains("E")) {
+                return "DOUBLE";
+            }
+            String unsigned = text.replaceFirst("^[+-]", "");
+            int dot = unsigned.indexOf('.');
+            int precision = dot < 0 ? unsigned.length() : unsigned.length() - 1;
+            int scale = dot < 0 ? 0 : unsigned.length() - dot - 1;
+            if (precision <= 38) {
+                return "DECIMAL(" + precision + "," + scale + ")";
+            }
+            return "DOUBLE";
+        }
+        return "VARCHAR";
     }
 
     private record SourceRef(String schema, String table) {

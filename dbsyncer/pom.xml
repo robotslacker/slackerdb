@@ -24,12 +24,6 @@
     </properties>
 
     <dependencies>
-        <dependency>
-            <groupId>org.robotslacker</groupId>
-            <artifactId>slackerdb-common</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-
         <!-- Management API: host provides the running Javalin instance. -->
         <dependency>
             <groupId>io.javalin</groupId>
@@ -97,14 +91,6 @@
 
     <build>
         <finalName>${project.artifactId}-${project.version}</finalName>
-        <resources>
-            <resource>
-                <directory>src/main/resources</directory>
-                <includes>
-                    <include>**/*</include>
-                </includes>
-            </resource>
-        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

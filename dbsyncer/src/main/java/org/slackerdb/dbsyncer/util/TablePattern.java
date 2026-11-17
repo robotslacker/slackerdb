@@ -1,4 +1,4 @@
-package org.slackerdb.dbsyncer.target;
+package org.slackerdb.dbsyncer.util;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
