@@ -105,6 +105,7 @@ jobs:
 | 键                          | 类型     | 默认          | 说明                                                     |
 |----------------------------|--------|-------------|--------------------------------------------------------|
 | `batch.maxRows`            | int    | `2000`      | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                       |
+| `batch.flushIntervalMs`    | long   | `10000`     | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                          |
 | `reconnect.maxAttempts`    | int    | `10`        | 源库断线连续重连次数                                             |
 | `reconnect.intervalMs`     | long   | `3000`      | 重连间隔                                                   |
 | `snapshot.mode`            | enum   | `replace`   | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过    |
@@ -142,7 +143,7 @@ MySQL 连接没有 `binlog` 配置：server-id 自动派生，且要求 `binlog_
 | `createSchema`     | bool   | 否     | `true`         | schema 不存在时自动创建                                            |
 | `createTable`      | bool   | 否     | `true`         | 目标表不存在时自动创建                                                |
 
-DML 固定：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；DML 失败记录日志后继续下一个事务。
+DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`；无主键表跳过 UPDATE/DELETE 并告警；DML 失败记录日志后继续下一个事务。
 
 ### 3.5 `jobs[]`
 
@@ -256,6 +257,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 ## 6. 检查点与一致性
 
 - 检查点表位于 `"<实例库>".sysaux.v$dbsync_*`，**与目标数据同库**；
+- 增量事件先按 `defaults.batch.flushIntervalMs`（默认 10 秒）攒批，跨多个源事务统一提交；检查点推进到该批最后一个事务位点；
 - 增量批的所有 SQL 块与检查点写在同一个 DuckDB 事务里，**中间块不提交**；任一块失败会整批回滚；
 - 大事务按 `defaults.batch.maxRows` 拆成多个 SQL 块，仅用于控制单条语句大小，不会产生中间提交或半个事务；
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。

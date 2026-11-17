@@ -29,6 +29,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  *
@@ -51,6 +54,9 @@ public final class JobRuntime {
     private volatile String lastError;
     private volatile String lastFailedDdl;
     private volatile boolean resyncRequested;
+    private volatile Map<String, TableMapping> currentByKey;
+    private volatile ScheduledExecutorService flusher;
+    private final BatchBuffer buffer = new BatchBuffer();
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
     private volatile TxPosition position;
@@ -216,6 +222,8 @@ public final class JobRuntime {
             if (currentMysql != null) {
                 currentMysql.stop();
             }
+            stopFlusher();
+            flushBufferQuietly();
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
             }
@@ -349,13 +357,13 @@ public final class JobRuntime {
         if (startLsn <= 0) {
             startLsn = prepared.startLsn();
         }
+        currentByKey = byKey;
+        startFlusher();
         source.startWal(startLsn, batch -> {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
-            long applied = applyBatch(batch, byKey);
-            metrics.recordBatch(batch, applied);
-            position = batch.position;
+            buffer.add(batch);
         });
     }
 
@@ -403,13 +411,13 @@ public final class JobRuntime {
 
         transition(JobState.STREAMING);
         TxPosition start = position == null ? checkpointPosition : position;
+        currentByKey = byKey;
+        startFlusher();
         mysqlSource.startWal(start.binlogFile, start.binlogPosition, batch -> {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
-            long applied = applyBatch(batch, byKey);
-            metrics.recordBatch(batch, applied);
-            position = batch.position;
+            buffer.add(batch);
         });
     }
 
@@ -471,6 +479,47 @@ public final class JobRuntime {
                 writer.finishSnapshot(mapping, totalRows);
             }
         };
+    }
+
+    private void startFlusher() {
+        long interval = Math.max(100, config.defaults.batch.flushIntervalMs);
+        flusher = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "dbsync-flush-" + job.name);
+            thread.setDaemon(true);
+            return thread;
+        });
+        flusher.scheduleWithFixedDelay(this::flushBufferQuietly, interval, interval, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopFlusher() {
+        ScheduledExecutorService current = flusher;
+        flusher = null;
+        if (current != null) {
+            current.shutdownNow();
+        }
+    }
+
+    private void flushBufferQuietly() {
+        try {
+            flushBuffer();
+        } catch (Exception e) {
+            lastError = "batch flush failed: " + e.getMessage();
+            logger.error("[DBSYNCER][{}] batch flush failed: {}", job.name, e.getMessage(), e);
+        }
+    }
+
+    private synchronized void flushBuffer() throws Exception {
+        BatchBuffer.Pending pending = buffer.take();
+        if (pending == null) {
+            return;
+        }
+        ChangeBatch combined = new ChangeBatch(pending.events(), pending.position(), 0);
+        long applied = applyBatch(combined, currentByKey);
+        metrics.recordBatch(combined, applied);
+        position = pending.position();
+        if (source != null && pending.position().isPg()) {
+            source.acknowledge(pending.position().lsn);
+        }
     }
 
     private long applyBatch(ChangeBatch batch, Map<String, TableMapping> byKey) throws Exception {

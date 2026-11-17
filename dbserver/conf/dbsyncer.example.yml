@@ -7,6 +7,7 @@ version: 1
 defaults:
   batch:
     maxRows: 2000
+    flushIntervalMs: 10000
   reconnect:
     maxAttempts: 10
     intervalMs: 3000

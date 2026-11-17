@@ -92,8 +92,10 @@ final class ConfigBinder {
 
     private void bindBatch(Map<String, Object> map, String path, SyncConfig.BatchConfig target)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "maxRows");
+        checkKeys(map, path, "maxRows", "flushIntervalMs");
         target.maxRows = intValue(map, "maxRows", path, target.maxRows, 1, 1_000_000);
+        target.flushIntervalMs = longValue(map, "flushIntervalMs", path, target.flushIntervalMs,
+                100, 3_600_000);
     }
 
     private void bindReconnect(Map<String, Object> map, String path, SyncConfig.ReconnectConfig target)

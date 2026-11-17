@@ -339,15 +339,21 @@ public final class PostgresSource {
             if (commitLsn[0] != 0) {
                 ChangeBatch batch = new ChangeBatch(new ArrayList<>(events), TxPosition.pg(commitLsn[0]), txEventsBytes);
                 consumer.accept(batch);
-                appliedLsn = commitLsn[0];
-                feedback(appliedLsn);
                 events.clear();
                 txEventsBytes = 0;
             }
         }
     }
 
-    private void feedback(long lsn) {
+    /** 目标批提交/检查点完成后由 writer 调用，避免提前 ACK 未落盘事务。 */
+    public void acknowledge(long lsn) {
+        if (lsn > appliedLsn) {
+            appliedLsn = lsn;
+            feedback(lsn);
+        }
+    }
+
+    private synchronized void feedback(long lsn) {
         PGReplicationStream current = stream;
         if (current == null || lsn <= 0) {
             return;

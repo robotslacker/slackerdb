@@ -33,6 +33,7 @@ public final class SyncConfig {
 
     public static final class BatchConfig {
         public int maxRows = 2000;
+        public long flushIntervalMs = 10_000;
     }
 
     public static final class ReconnectConfig {
