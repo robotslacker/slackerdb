@@ -146,6 +146,8 @@ public final class PgOutputDecoder {
 
     private void decodeTruncate(ByteBuffer buffer, Callback callback) {
         int count = readInt32(buffer);
+        // pgoutput 的 Truncate 只有**一个** option 字节（0x01 CASCADE / 0x02 RESTART IDENTITY），
+        // 后面紧跟 count 个 Relation OID，没有逐表的 option。
         byte options = buffer.get();
         List<RelationInfo> targets = new ArrayList<>();
         for (int i = 0; i < count; i++) {

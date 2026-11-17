@@ -17,6 +17,7 @@ class PgOutputDecoderTest {
     private final List<Map<String, Object>> inserts = new ArrayList<>();
     private final List<Map<String, Object>> updates = new ArrayList<>();
     private final List<Map<String, Object>> deletes = new ArrayList<>();
+    private final List<String> truncated = new ArrayList<>();
     private long commitLsn;
 
     private final PgOutputDecoder decoder = new PgOutputDecoder();
@@ -53,6 +54,16 @@ class PgOutputDecoderTest {
         assertEquals(7L, deletes.get(0).get("id"));
     }
 
+    @Test
+    void decodesTruncateWithMultipleRelations() {
+        PgOutputDecoder.Callback callback = callback();
+        decoder.decode('R', relation(1, "public", "a", 20, "id", 25, "name"), callback);
+        decoder.decode('R', relation(2, "public", "b", 20, "id", 25, "name"), callback);
+        decoder.decode('T', truncate(1, 2), callback);
+
+        assertEquals(List.of("public.a", "public.b"), truncated);
+    }
+
     private PgOutputDecoder.Callback callback() {
         return new PgOutputDecoder.Callback() {
             @Override
@@ -73,6 +84,9 @@ class PgOutputDecoderTest {
 
             @Override
             public void onTruncate(List<PgOutputDecoder.RelationInfo> relations, boolean cascade) {
+                for (PgOutputDecoder.RelationInfo relation : relations) {
+                    truncated.add(relation.schema + "." + relation.table);
+                }
             }
 
             @Override
@@ -148,6 +162,17 @@ class PgOutputDecoderTest {
         buffer.putLong(lsn);
         buffer.putLong(lsn);
         buffer.putLong(System.currentTimeMillis());
+        buffer.flip();
+        return buffer;
+    }
+
+    private static ByteBuffer truncate(long... relationIds) {
+        ByteBuffer buffer = ByteBuffer.allocate(16 + relationIds.length * 4);
+        buffer.putInt(relationIds.length);
+        buffer.put((byte) 0);
+        for (long relationId : relationIds) {
+            buffer.putInt((int) relationId);
+        }
         buffer.flip();
         return buffer;
     }

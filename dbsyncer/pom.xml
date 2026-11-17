@@ -15,6 +15,14 @@
     <name>slackerdb-dbsyncer</name>
     <description>PostgreSQL/MySQL CDC to embedded DuckDB synchronization module</description>
 
+    <properties>
+        <!--
+          端到端测试（@Tag("integration")）需要外部 PostgreSQL / MySQL，默认不进回归。
+          显式运行：mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none
+        -->
+        <dbsyncer.it.excludedGroups>integration</dbsyncer.it.excludedGroups>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.robotslacker</groupId>
@@ -119,6 +127,9 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludedGroups>${dbsyncer.it.excludedGroups}</excludedGroups>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

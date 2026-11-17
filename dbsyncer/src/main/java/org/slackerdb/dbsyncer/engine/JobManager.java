@@ -42,10 +42,6 @@ public final class JobManager {
         }
     }
 
-    public SyncConfig config() {
-        return config;
-    }
-
     public List<JobRuntime> jobs() {
         return new ArrayList<>(runtimes.values());
     }

@@ -3,6 +3,7 @@ package org.slackerdb.dbsyncer.target;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.engine.ChangeBatch;
 import org.slackerdb.dbsyncer.engine.ChangeEvent;
@@ -57,13 +58,15 @@ class DuckDbWriterTest {
                 LoggerFactory.getLogger(DuckDbWriterTest.class));
 
         SourceTable source = new SourceTable("public", "t", "postgres");
-        source.columns.add(new SourceTable.SourceColumn("id", "int8", java.sql.Types.BIGINT, 0, 0, false));
-        source.columns.add(new SourceTable.SourceColumn("name", "text", java.sql.Types.VARCHAR, 0, 0, true));
+        source.columns.add(new SourceTable.SourceColumn("id", "int8", java.sql.Types.BIGINT, 0, 0));
+        source.columns.add(new SourceTable.SourceColumn("name", "text", java.sql.Types.VARCHAR, 0, 0));
+        source.columns.add(new SourceTable.SourceColumn("note", "text", java.sql.Types.VARCHAR, 0, 0));
         source.primaryKey.add("id");
 
         TargetTable targetTable = new TargetTable("memory", "sync", "t");
         targetTable.add(new TargetTable.TargetColumn("id", "BIGINT", "id", null));
         targetTable.add(new TargetTable.TargetColumn("name", "VARCHAR", "name", null));
+        targetTable.add(new TargetTable.TargetColumn("note", "VARCHAR", "note", null));
         targetTable.primaryKey.add("id");
         this.mapping = new TableMapping(source, targetTable, "job1");
         writer.prepare(List.of(mapping));
@@ -76,14 +79,16 @@ class DuckDbWriterTest {
 
     @Test
     void appliesInsertUpdateDeleteInOneTransaction() throws Exception {
-        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "a"), 1), 1), byKey());
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "a"), 1), 1), byKey(),
+                Integer.MAX_VALUE);
         assertEquals("a", value(1, "name"));
 
         writer.apply("job1", batch(ChangeEvent.update("public", "t", row(1, "a"), row(1, "b"),
-                java.util.Set.of(), 2), 2), byKey());
+                java.util.Set.of(), 2), 2), byKey(), Integer.MAX_VALUE);
         assertEquals("b", value(1, "name"));
 
-        writer.apply("job1", batch(ChangeEvent.delete("public", "t", row(1, "b"), 3), 3), byKey());
+        writer.apply("job1", batch(ChangeEvent.delete("public", "t", row(1, "b"), 3), 3), byKey(),
+                Integer.MAX_VALUE);
         assertEquals(null, value(1, "name"));
         assertEquals(0, count());
 
@@ -113,7 +118,7 @@ class DuckDbWriterTest {
         events.add(ChangeEvent.insert("public", "t", row(1, "old"), 1));
         events.add(ChangeEvent.insert("public", "t", row(1, "new"), 2));
         assertThrows(SQLException.class, () -> writer.apply("job1",
-                new ChangeBatch(events, TxPosition.pg(2)), byKey()));
+                new ChangeBatch(events, TxPosition.pg(2)), byKey(), Integer.MAX_VALUE));
         assertEquals(0, count());
     }
 
@@ -132,7 +137,8 @@ class DuckDbWriterTest {
 
     @Test
     void failedChunkRollsBackWholeBatchWithoutAdvancingCheckpoint() throws Exception {
-        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(0, "base"), 1), 1), byKey());
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(0, "base"), 1), 1), byKey(),
+                Integer.MAX_VALUE);
         List<ChangeEvent> events = new ArrayList<>();
         events.add(ChangeEvent.insert("public", "t", row(1, "ok"), 2));
         events.add(ChangeEvent.insert("public", "t", Map.of("id", "bad", "name", "bad"), 3));
@@ -140,6 +146,55 @@ class DuckDbWriterTest {
                 new ChangeBatch(events, TxPosition.pg(2)), byKey(), 1));
         assertEquals(1, count());
         assertEquals(1, stateStore.loadCheckpoint("job1").lsn);
+    }
+
+    @Test
+    void updateKeepsColumnsThatAreMissingFromTheEvent() throws Exception {
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "keep-me"), 1), 1),
+                byKey(), Integer.MAX_VALUE);
+
+        // PG 的未变化 TOAST 列不会出现在 after 里，只出现在 missingColumns 中。
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("id", 1L);
+        after.put("note", "changed");
+        ChangeEvent update = ChangeEvent.update("public", "t", row(1, "keep-me"), after,
+                java.util.Set.of("name"), 2);
+        writer.apply("job1", batch(update, 2), byKey(), Integer.MAX_VALUE);
+
+        assertEquals("keep-me", value(1, "name"));
+        assertEquals("changed", value(1, "note"));
+        assertEquals(1, count());
+    }
+
+    @Test
+    void updateWithMissingColumnsInsertsWhenTargetRowIsAbsent() throws Exception {
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("id", 99L);
+        after.put("note", "new");
+        ChangeEvent update = ChangeEvent.update("public", "t", Map.of(), after,
+                java.util.Set.of("name"), 1);
+        writer.apply("job1", batch(update, 1), byKey(), Integer.MAX_VALUE);
+
+        assertEquals(1, count());
+        assertEquals(null, value(99, "name"));
+        assertEquals("new", value(99, "note"));
+    }
+
+    @Test
+    @Timeout(30)
+    void ddlInsideTransactionRunsInlineAndCommitsCheckpoint() throws Exception {
+        // MySQL DDL 在单写线程的 DuckDB 事务里执行；期间再调用 prepare() 必须就地执行，
+        // 而不是再次提交到同一个单线程执行器（那会自锁）。
+        TableMapping other = mappingFor("u");
+        writer.applyDdlTransaction("job1", TxPosition.pg(7), () -> writer.prepare(List.of(other)));
+
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT count(*) FROM information_schema.tables WHERE table_name='u'")) {
+            rs.next();
+            assertEquals(1, rs.getInt(1));
+        }
+        assertEquals(7, stateStore.loadCheckpoint("job1").lsn);
     }
 
     private ChangeBatch batch(ChangeEvent event, long lsn) {
@@ -150,6 +205,16 @@ class DuckDbWriterTest {
         Map<String, TableMapping> result = new LinkedHashMap<>();
         result.put("public.t", mapping);
         return result;
+    }
+
+    private static TableMapping mappingFor(String table) {
+        SourceTable source = new SourceTable("public", table, "postgres");
+        source.columns.add(new SourceTable.SourceColumn("id", "int8", java.sql.Types.BIGINT, 0, 0));
+        source.primaryKey.add("id");
+        TargetTable targetTable = new TargetTable("memory", "sync", table);
+        targetTable.add(new TargetTable.TargetColumn("id", "BIGINT", "id", null));
+        targetTable.primaryKey.add("id");
+        return new TableMapping(source, targetTable, "job1");
     }
 
     private static Map<String, Object> row(long id, String name) {

@@ -37,21 +37,18 @@ public final class SourceTable {
         public final int jdbcType;
         public final int size;
         public final int decimalDigits;
-        public final boolean nullable;
         public boolean generated;
         public String typeDefinition;
         public String characterSet;
         /** PostgreSQL pg_type OID；运行期由 Relation 消息补齐。 */
         public int pgTypeOid;
 
-        public SourceColumn(String name, String typeName, int jdbcType, int size, int decimalDigits,
-                            boolean nullable) {
+        public SourceColumn(String name, String typeName, int jdbcType, int size, int decimalDigits) {
             this.name = name;
             this.typeName = typeName == null ? "" : typeName;
             this.jdbcType = jdbcType;
             this.size = size;
             this.decimalDigits = decimalDigits;
-            this.nullable = nullable;
         }
 
     }

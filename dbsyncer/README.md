@@ -20,10 +20,18 @@
 - MySQL 8.0 / 8.4：ROW binlog，快照 + binlog 增量，`(file, position)` 检查点；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
 - DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；
+  源表没有主键时可以用 `tables.include[].primaryKey` 指定业务主键，此时 UPDATE/DELETE 照常生效；
 - DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
 - 断点续传：检查点与目标数据同事务提交；至少一次投递 + 幂等写入；
 - 可观测：状态、位点、lag、行数、最近错误、最后失败 DDL；
 - 热加载：`reload` 处理新增作业、更新当前未运行的作业；
+
+### 不支持
+
+- 目标只能是本实例的内嵌 DuckDB；DuckLake 实例会被直接拒绝（`plugin-dbsyncer.config` 报错，宿主启动失败）；
+- MySQL GTID 位点、MySQL 5.7 及更早版本、语句级 binlog（非 ROW）；
+- PostgreSQL 复制协议版本 2 / 并行流式事务；
+- 目标表改名、列重命名等 PG 运行期 schema evolution（MySQL 通过 binlog DDL 支持）。
 
 ## 2. 启用
 
@@ -38,6 +46,7 @@ plugin-dbsyncer.config=conf/dbsyncer.example.yml
 plugin-dbsyncer.autoStart=false
 plugin-dbsyncer.maxJobs=16
 plugin-dbsyncer.stopTimeoutMs=10000
+plugin-dbsyncer.queryTimeoutMs=600000
 ```
 
 ### 2.1 `dbserver.conf` 配置项
@@ -48,6 +57,7 @@ plugin-dbsyncer.stopTimeoutMs=10000
 | `plugin-dbsyncer.autoStart`     | bool   | `false` | 模块启动时是否自动拉起 `autoStart=true` 的作业        |
 | `plugin-dbsyncer.maxJobs`       | int    | `16`    | 同时运行的作业数上限                              |
 | `plugin-dbsyncer.stopTimeoutMs` | long   | `10000` | 停止作业时等待读/写线程退出的超时                       |
+| `plugin-dbsyncer.queryTimeoutMs` | long  | `600000` | 目标 DuckDB 单条语句上限（毫秒，`0` = 不限）；通过会话变量 `max_execution_time` 生效 |
 
 ---
 
@@ -108,6 +118,8 @@ jobs:
 | `batch.flushIntervalMs` | long | `10000`   | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                      |
 | `batch.maxBufferedEvents` | int | `100000` | 缓冲事件上限；达到上限立即 flush，避免高吞吐时内存无限增长 |
 | `batch.maxBufferedBytes` | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush |
+| `batch.maxAttempts`     | int  | `3`       | 单批写入失败后的最大尝试次数；用尽即暂停作业（不推进检查点）                     |
+| `batch.retryIntervalMs` | long | `1000`    | 两次尝试之间的间隔                                           |
 | `reconnect.maxAttempts` | int  | `10`      | 源库断线连续重连次数                                          |
 | `reconnect.intervalMs`  | long | `3000`    | 重连间隔                                                |
 | `snapshot.mode`         | enum | `replace` | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过 |
@@ -125,6 +137,8 @@ jobs:
 | `replication` | object | 否  | 仅 PostgreSQL，见下表                                                 |
 
 MySQL 连接没有 `binlog` 配置：server-id 自动派生，且要求 `binlog_row_image=FULL`。
+同一个连接上不能有两个作业落到同一个 publication / 复制槽（派生名会归一化大小写和标点，
+`a-b` 与 `a_b` 会撞名），配置校验阶段直接拒绝。
 
 `replication`（PostgreSQL）：
 
@@ -134,16 +148,21 @@ MySQL 连接没有 `binlog` 配置：server-id 自动派生，且要求 `binlog_
 | `slot`              | 按作业名派生     | 复制槽名，`[a-z0-9_]{1,63}`             |
 | `statusIntervalMs`  | `10000`    | LSN 反馈/状态刷新间隔                      |
 
-| 键                             | 默认      | 说明                                            |
-|-------------------------------|---------|-----------------------------------------------|
-
 ### 3.4 `targets.<name>`
 
 | 键                  | 类型     | 必填    | 默认             | 说明                                                         |
 |--------------------|--------|-------|----------------|------------------------------------------------------------|
 | `schema`           | string | **是** | —              | 目标 schema                                                  |
 
-DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`；无主键表跳过 UPDATE/DELETE 并告警；DML 失败记录日志后继续下一个事务。
+DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`；
+无主键表跳过 UPDATE/DELETE 并告警。
+
+写入失败语义：整批目标事务回滚后按 `batch.maxAttempts` 重试同一批（失败不提交，重试安全）；
+重试用尽则**不推进检查点**、清空内存缓冲并暂停作业（`PAUSED`）。修复后重新 `start` 会从上一个成功提交的
+检查点重放，**不会丢数据**；`lastError` 里能看到失败批次与原因。
+
+UPDATE 里带有"未下发列"（PostgreSQL 未变化的 TOAST 值）时改为只更新事件里的列，
+不会把目标表里未随事件下发的列写成 `NULL`；目标行不存在时按可用列补插一行。
 
 ### 3.5 `jobs[]`
 
@@ -153,7 +172,7 @@ DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLAC
 | `description` | string | 否       | 空              | 展示用                                             |
 | `source`      | string | 是       | —              | 引用 `connections` 的 key                          |
 | `target`      | string | 是       | —              | 引用 `targets` 的 key；一个作业只能一个                     |
-| `mode`        | enum   | 否       | `snapshot+cdc` | `snapshot+cdc` / `snapshot` / `cdc`             |
+| `mode`        | enum   | 否       | `snapshot+cdc` | `snapshot+cdc` / `snapshot` / `cdc`；`cdc` 不做快照、也不重建目标表 |
 | `autoStart`   | bool   | 否       | `false`        | 模块启动时自动拉起；仍受 `plugin-dbsyncer.autoStart` 总开关约束  |
 | `replication` | object | PG 否    | 继承连接           | 覆盖 `publication`/`slot`/`statusIntervalMs`      |
 | `tables`      | object | 是       | —              | 表匹配、目标映射、列规则                                    |
@@ -167,7 +186,7 @@ DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLAC
 | `tables.include[].target`     | 目标表名模板：`{table}`、`{$1}`/`${1}`/`$1`；默认 `{table}`                            |
 | `tables.include[].primaryKey` | 覆盖源主键（列名列表）；不写则用源库主键                                                        |
 | `tables.include[].columns`    | 列规则，见下表                                                                     |
-| `tables.exclude[]`            | 排除模式，优先于 include；支持 `*`/`?`                                                 |
+| `tables.exclude[]`            | 排除模式，优先于 include；与 `match` 使用同一套语法（`*`/`?`/`{}`/`/.../`）        |
 | `tables.caseSensitive`        | 默认 `false`；PG 存在大小写混用表名时设 `true`                                            |
 
 `columns`：
@@ -184,9 +203,8 @@ DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLAC
 
 - `snapshot`：作业级覆盖 `defaults`；
 - `replication`：连接级给默认值，作业级只覆盖显式出现的键；
-- `batch.maxRows` 目前只有全局 `defaults.batch`，作业级没有 batch 覆盖；
-- `defaults.target` 当前不自动合并到 `targets`，目标值请直接写在 `targets.<name>`；
-- `defaults.target` 已移除，目标配置直接写在 `targets.<name>`。
+- `batch` 只有全局 `defaults.batch`，作业级没有 batch 覆盖；
+- 目标配置只写在 `targets.<name>`，没有全局 `defaults.target`。
 
 ---
 
@@ -219,6 +237,9 @@ Base：`http://<host>:<port_x>/dbsyncer`
 
 作业详情中的 `lastError` 是最近一次失败原因，`lastFailedDdl` 是最近一次 DDL 应用失败的 SQL 文本。
 
+`/jobs` 与 `/jobs/{name}` 会访问源库取样 lag，因此**串行执行**：同一时刻只处理一个状态查询，
+同时到达的请求最多等待 5 秒，仍排不上返回 `503`（避免轮询把源库连接数打满）。
+
 示例：
 
 ```bash
@@ -235,7 +256,8 @@ curl -s -X POST $BASE/jobs/pg_orders/stop  -H 'Content-Type: application/json' -
 {"retCode":0,"retMsg":"OK","data":{}}
 ```
 
-状态码：`200` 成功、`202` 过渡中、`400` 参数/配置非法、`404` 作业不存在、`409` 状态冲突、`500` 内部/源/目标错误。
+状态码：`200` 成功、`202` 过渡中、`400` 参数/配置非法、`404` 作业不存在、`409` 状态冲突、
+`500` 内部/源/目标错误、`503` 停机中或状态查询排队超时。
 
 ---
 
@@ -250,7 +272,9 @@ snapshot-only: SNAPSHOT → COMPLETED
 - `start` 对运行中作业幂等；`STOPPING` 时返回 409；
 - 停止时先停读、停止攒批线程，再 flush 缓冲并关闭连接；
 - 源库断开按 `defaults.reconnect` 重连，状态保持 `STREAMING`；连续失败后 `FAILED`；
-- DML 批次失败：回滚当前批次，记录 ERROR 日志，推进到该批最后位点后继续后续事件（不重试）。
+- DML 批次失败：整批回滚 → 按 `batch.maxAttempts` 重试 → 仍失败则**不推进检查点**、清空缓冲、`PAUSED`；
+- 目标语句卡住：DuckDB `max_execution_time`（`plugin-dbsyncer.queryTimeoutMs`）会中断它，
+  这次写入按失败处理（重试 / 暂停），不会把作业线程永久挂住。
 
 ---
 
@@ -259,6 +283,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 检查点表位于 `"<实例库>".sysaux.v$dbsync_*`，**与目标数据同库**；
 - 增量事件先按 `defaults.batch.flushIntervalMs`（默认 10 秒）攒批，跨多个源事务统一提交；检查点推进到该批最后一个事务位点；
 - 增量批的所有 SQL 块与检查点写在同一个 DuckDB 事务里，**中间块不提交**；任一块失败会整批回滚；
+- 回滚后按 `batch.maxAttempts` 重试；重试用尽则暂停并且**检查点停在上一个成功批次**（不跳位点、不丢数据）；
 - 大事务按 `defaults.batch.maxRows` 拆成多个 SQL 块，仅用于控制单条语句大小，不会产生中间提交或半个事务；
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
 
@@ -334,6 +359,8 @@ snapshot-only: SNAPSHOT → COMPLETED
 - `time`、`timetz`、`interval`、`bit(n)`、数组等以 `VARCHAR` 保留文本，避免有损转换；需要类型化时用 `columns.types` 覆盖。
 - 未识别类型按 JDBC 类型兜底，最终通常是 `VARCHAR`；不会拼接源库原始类型。
 - `columns.types` 的 key 是**目标列名**（先按 `columns.rename` 转换），value 必须是合法 DuckDB 类型表达式。
+- 类型覆盖请写 DuckDB 的规范名（`DECIMAL(10,2)`、`TIMESTAMP WITH TIME ZONE`）：启动结构校验按
+  `information_schema.columns.data_type` 逐字比较，写 `NUMERIC(10,2)` 会被判定为"类型不一致"并放弃该表。
 - 常量列类型由 `columns.types` 或字面量推导。
 
 ## 8. DDL 行为
@@ -344,9 +371,11 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 | 情况         | 行为                                   |
 |------------|--------------------------------------|
-| 源有、目标表不存在  | 记录 INFO，**强制执行全量快照**（即使检查点/表状态显示已完成） |
+| 源有、目标表不存在  | 记录 INFO；`snapshot+cdc`/`snapshot` 强制全量快照，`cdc` 只建空表 |
 | 源有、目标结构一致  | 继续按检查点增量同步；需要时补快照                    |
 | 源有、目标结构不一致 | 记录 **WARN**，本次运行**放弃该表**，不写入、不应用后续变更 |
+
+`mode: cdc` 从源端当前位点开始，不读快照、也不 `DROP` 目标表；第一次启动时目标表为空。
 
 结构比较至少覆盖列名和列类型；目标多列、少列、类型不一致都算不一致。
 被放弃的表在下次作业重启时会重新检查；修好目标结构（或调整 `tables` 配置）后重启即可恢复。
@@ -373,6 +402,12 @@ MySQL DDL 在 binlog 中，模块**自动应用**，不需要配置策略，也�
 - 常见表选项（ENGINE/CHARSET/COLLATE/COMMENT/PARTITION/ALGORITHM/LOCK）忽略
 
 无法安全翻译的 DDL 会抛错并暂停作业，不会静默跳过。
+
+DDL 应用期间会**暂停目标 flush**（先提交 DDL 之前的行事件），避免 DDL 与增量写入并发修改同一份目标结构。
+binlog 里服务端追加的 `/* generated by server */` 注释会被忽略。
+
+DuckDB 不允许修改**主键列**的类型：MySQL 对主键列做 `MODIFY`/`CHANGE` 会导致 DDL 失败并按上一条暂停，
+需要先调整配置或手工重建目标表。
 
 `CREATE TABLE` 只保证建表后的 binlog 行事件；表内已有行不会自动补快照。`RENAME TABLE`新名不再命中 `match` 时移除映射；冲突/重名不额外校验，由用户自行保证。
 
@@ -415,9 +450,21 @@ GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
 ## 10. 构建与测试
 
 ```bash
-# 模块单测（不连接外部库）
+# 模块单测（不连接外部库；端到端测试默认被排除）
 mvn -o -pl dbsyncer -am test
+
+# 端到端测试（需要可连的 PostgreSQL / MySQL，会建/删自己的 schema、库、slot）
+mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none
 
 # 打包 dbserver（含 dbsyncer）
 mvn -o -pl dbserver -am -DskipTests package
 ```
+
+端到端测试默认指向内网测试实例，可用系统属性覆盖：
+
+| 属性 | 默认 |
+|------|------|
+| `dbsyncer.it.pg.url` / `.user` / `.password` | `jdbc:postgresql://192.168.183.147:5432/postgres` / `postgres` / `123456` |
+| `dbsyncer.it.mysql.url` / `.user` / `.password` | `jdbc:mysql://192.168.183.147:3406/` / `root` / `123456` |
+
+例如：`mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Ddbsyncer.it.pg.url=jdbc:postgresql://127.0.0.1:5432/postgres`。

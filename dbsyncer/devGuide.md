@@ -37,7 +37,7 @@ dbsyncer/
    ├─ api/                   管理 API
    ├─ config/                YAML 模型、绑定、校验
    ├─ engine/                作业、攒批、状态、检查点模型
-   ├─ source/                数据源抽象、PG/MySQL 实现
+   ├─ source/                数据源抽象、快照读取、PG/MySQL 实现
    ├─ state/                 状态表访问
    ├─ target/                DuckDB 目标、表映射、写入
    └─ util/                  标识符转义
@@ -45,83 +45,96 @@ dbsyncer/
 
 ### 2.1 `api`
 
-| 文件 | 职责 |
-| --- | --- |
+| 文件               | 职责                                                                                         |
+|------------------|--------------------------------------------------------------------------------------------|
 | `SyncController` | 注册 `/dbsyncer/status`、`/jobs`、`/jobs/{name}`、`start`、`stop`、`validate`、`reload`；统一响应信封和状态码 |
 
 `start` 是异步接口，固定返回 `202`，不等待快照或 CDC 启动；请求体只接受 `resync` 布尔值。
 
 ### 2.2 `config`
 
-| 文件 | 职责 |
-| --- | --- |
-| `SyncConfig` | 配置模型；`Defaults`、`ConnectionConfig`、`TargetConfig`、`JobConfig`、`TablesConfig`、`TableRule`、`ColumnRule`、`ReplicationConfig`、`SnapshotConfig` |
-| `SyncConfigLoader` | 读取 YAML、要求单文档、转交绑定和校验 |
-| `ConfigBinder` | 手写严格绑定；未知键报错；密码只接受明文；处理默认值和作业级快照继承 |
-| `ConfigValidator` | 跨对象校验：作业名、引用、target schema、表规则、目标表归属 |
-| `ConfigFingerprint` | 配置哈希，用于 `reload` 判断定义是否变化 |
-| `ConfigMerge` | PG 连接级 `replication` 默认值 + 作业级覆盖 |
+| 文件                  | 职责                                                                                                                                         |
+|---------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| `SyncConfig`        | 配置模型；`Defaults`、`ConnectionConfig`、`TargetConfig`、`JobConfig`、`TablesConfig`、`TableRule`、`ColumnRule`、`ReplicationConfig`、`SnapshotConfig` |
+| `SyncConfigLoader`  | 读取 YAML、要求单文档、转交绑定和校验                                                                                                                      |
+| `ConfigBinder`      | 手写严格绑定；未知键报错；密码只接受明文；处理默认值和作业级快照继承                                                                                                         |
+| `ConfigValidator`   | 跨对象校验：作业名、引用、target schema、表规则、目标表归属                                                                                                       |
+| `ConfigFingerprint` | 配置哈希，用于 `reload` 判断定义是否变化                                                                                                                  |
+| `ConfigMerge`       | PG 连接级 `replication` 默认值 + 作业级覆盖                                                                                                           |
 
 配置模型只保留当前支持的键。`targets.<name>` 只有 `schema`；不再有 `type`、`createSchema`、`createTable`、`conflict`、`includeMetadata`、`updateMissingRow` 等字段。
 
 ### 2.3 `engine`
 
-| 文件 | 职责 |
-| --- | --- |
-| `JobManager` | 作业注册表、`reload`、`maxJobs`、自动启动、全部停止 |
-| `JobRuntime` | 单作业状态机、快照、CDC、攒批、flush、检查点、错误处理 |
-| `BatchBuffer` | 跨源事务事件缓冲；按时间/事件数/字节数触发 flush |
-| `ChangeEvent` | 单条逻辑变更：INSERT/UPDATE/DELETE/TRUNCATE |
-| `ChangeBatch` | 一个源事务或多次 flush 聚合后的事件集合 + 结束位点 |
-| `BatchBuffer.Pending` | flush 快照，含事件、位点、估算字节数 |
-| `TxPosition` | 统一位点：PG LSN 或 MySQL `(file, position)` |
-| `JobState` | `STOPPED/STARTING/SNAPSHOT/STREAMING/STOPPING/PAUSED/FAILED/COMPLETED` |
-| `SyncMetrics` | 无锁计数器和最近提交时间 |
-| `SyncPauseException` | 需要暂停作业的业务异常（如 MySQL DDL 失败） |
+| 文件                    | 职责                                                                     |
+|-----------------------|------------------------------------------------------------------------|
+| `JobManager`          | 作业注册表、`reload`、`maxJobs`、自动启动、全部停止                                     |
+| `JobRuntime`          | 单作业状态机、快照、CDC、攒批、flush（含重试/暂停）、检查点、错误处理                              |
+| `BatchBuffer`         | 跨源事务事件缓冲；按时间/事件数/字节数触发 flush；暂停时整体丢弃                                |
+| `ChangeEvent`         | 单条逻辑变更：INSERT/UPDATE/DELETE/TRUNCATE                                   |
+| `ChangeBatch`         | 一个源事务或多次 flush 聚合后的事件集合 + 结束位点                                         |
+| `BatchBuffer.Pending` | flush 快照，含事件与结束位点                                                     |
+| `TxPosition`          | 统一位点：PG LSN 或 MySQL `(file, position)`                                 |
+| `JobState`            | `STOPPED/STARTING/SNAPSHOT/STREAMING/STOPPING/PAUSED/FAILED/COMPLETED` |
+| `SyncMetrics`         | 无锁计数器和最近提交时间                                                           |
+| `SyncPauseException`  | 需要暂停作业的业务异常（MySQL DDL 失败、写入重试用尽）                                      |
+
+`JobRuntime` 里有两把锁：`stateLock` 保护状态机，`flushLock` 串行化"批写入"和"DDL"。
+`applyDdl()` 持有 `flushLock` 执行"先 flush → 再 DDL"，因此定时 flush 线程在 DDL 期间自然被挡住，
+不需要暂停/恢复线程池。
 
 ### 2.4 `source`
 
-| 文件 | 职责 |
-| --- | --- |
-| `SourceConnections` | 按连接配置打开 JDBC 连接，设置超时和属性 |
-| `SourceTable` / `SourceColumn` | 源表元数据 |
-| `TableMappingRef` | 快照回调里只暴露源 schema/table，避免 source 反向依赖 target |
-| `BatchConsumer` | CDC 批次回调 |
-| `SnapshotConsumer` | 单表快照行回调 |
-| `SnapshotTableConsumer` | resync 全表一致性快照的 begin/rows/end 回调 |
-| `FlushHandler` | 重连或 DDL 前要求 `JobRuntime` flush 缓冲的回调 |
+| 文件                             | 职责                                           |
+|--------------------------------|----------------------------------------------|
+| `SourceConnections`            | 按连接配置打开 JDBC 连接（驱动加载、凭据与属性合并、连接级覆盖）          |
+| `SourceTable` / `SourceColumn` | 源表元数据                                        |
+| `TableMappingRef`              | 快照回调里只暴露源 schema/table，避免 source 反向依赖 target |
+| `TableSnapshotReader`          | PG/MySQL 共用的快照流式读取与分块回调                       |
+| `BatchConsumer`                | CDC 批次回调                                     |
+| `SnapshotConsumer`             | 单表快照行回调                                      |
+| `SnapshotTableConsumer`        | resync 全表一致性快照的 begin/rows/end 回调（只接收 `TableMappingRef`） |
+| `FlushHandler`                 | 重连或 DDL 前要求 `JobRuntime` flush 缓冲的回调         |
+| `DdlExecutor`                  | 源线程应用 DDL 的准入点：独占目标 flush + 提交 DDL 前的行事件    |
 
 #### PostgreSQL
 
-| 文件 | 职责 |
-| --- | --- |
-| `PostgresSource` | publication/slot 管理、快照、WAL 读取、LSN 反馈、无主键表 `REPLICA IDENTITY FULL` |
+| 文件                | 职责                                                                  |
+|-------------------|---------------------------------------------------------------------|
+| `PostgresSource`  | publication/slot 管理、快照、WAL 读取、LSN 反馈、无主键表 `REPLICA IDENTITY FULL`   |
 | `PgOutputDecoder` | 解析 `pgoutput` 的 Begin/Commit/Relation/Insert/Update/Delete/Truncate |
 
 - 使用 `pgoutput`、协议版本 1；
-- 启动时自动创建/更新 publication、创建 slot；
+- 启动时自动创建/更新 publication、创建 slot（名字由 `util.ReplicationNames` 从作业名派生，配置校验阶段判重）；
 - 无主键表自动设置 `REPLICA IDENTITY FULL`；
 - 运行期 Relation 变化：WARN 并放弃该表，直到重启；
 - 检查点存在但 slot 丢失：**直接失败**，不重建、不静默处理；用户显式 `resync`；
-- slot 位点领先检查点：直接失败，避免跳过 WAL。
+- slot 位点领先检查点：直接失败，避免跳过 WAL；
+- WAL 用**阻塞** `stream.read()` + `withStatusInterval` 读取（不再 50ms 轮询）；
+  `stop()` 会异步关闭复制连接并 `pg_terminate_backend` 掉本次 walsender，
+  因为 pgjdbc 的阻塞读和 `close()` 会互相抢锁，直接 close 可能卡到下一次心跳。
 
 #### MySQL
 
-| 文件 | 职责 |
-| --- | --- |
-| `MySqlSource` | binlog 连接、ROW 事件解码、快照、位点推进、重连 |
-| `MySqlDdlApplier` | 解析 binlog 中的 DDL 并映射到目标 DuckDB |
-| `MySqlValueDecoder` | MySQL 二进制值转 Java/DuckDB 可绑定值 |
+| 文件                  | 职责                             |
+|---------------------|--------------------------------|
+| `MySqlSource`       | binlog 连接、ROW 事件解码、快照、位点推进、重连  |
+| `MySqlDdlApplier`   | 解析 binlog 中的 DDL 并映射到目标 DuckDB |
+| `MySqlValueDecoder` | MySQL 二进制值转 Java/DuckDB 可绑定值   |
 
 - 要求 `binlog_format=ROW`、`binlog_row_image=FULL`；
+- 源端若配置了 `--binlog-do-db`，被同步的库必须在允许列表内，否则收不到增量事件（集成测试会在前置检查里直接报错）；
 - server-id 由作业名自动派生；
 - 无主键表跳过 UPDATE/DELETE 并告警；
-- DDL 自动应用，且 DDL 与检查点在同一 DuckDB 事务中提交。
+- 事务边界：`XID` 事件与 `COMMIT` 语句（非事务表只有后者）都会 flush；
+- DDL 自动应用，且 DDL 与检查点在同一 DuckDB 事务中提交；应用前通过 `DdlExecutor` 独占目标写入；
+- DDL 文本会先去掉 `/* ... */` 注释：MySQL 8 会给服务端生成的 DDL 追加 `/* generated by server */`，
+  不处理会把最后一个标识符污染成"未映射的表"而静默跳过。
 
 ### 2.5 `state`
 
-| 文件 | 职责 |
-| --- | --- |
+| 文件               | 职责                                   |
+|------------------|--------------------------------------|
 | `SyncStateStore` | `sysaux` 状态表的建表、迁移、作业/检查点/表状态/运行记录读写 |
 
 状态表：
@@ -131,28 +144,39 @@ dbsyncer/
 - `v$dbsync_table`：每张表的快照完成状态、最近操作、最近事件时间；
 - `v$dbsync_run`：每次运行的历史记录。
 
-检查点写入必须传入目标事务连接，由 `DuckDbWriter` 在数据提交的同一事务中调用。
+**写连接归属**（DuckDB 不允许两个连接同时写同一张表）：
+
+| 表 | 唯一写者 |
+|----|---------|
+| `v$dbsync_job` / `v$dbsync_run` | 状态连接（`DuckDbHost.duplicate()`） |
+| 目标数据表 / `v$dbsync_checkpoint` / `v$dbsync_table` | `DuckDbTarget` 单写线程 |
+
+因此 `saveCheckpoint` / `upsertTableState` / `clearCheckpoint` / `clearTableStates` 都要求传入目标写连接，
+`JobRuntime.clearState()` 用 `target.call(...)` 包住清理动作。读取可以用任一连接。
 
 ### 2.6 `target`
 
-| 文件 | 职责 |
-| --- | --- |
-| `DuckDbHost` | 宿主 DuckDB 入口：复制连接、catalog 名 |
-| `DuckDbTarget` | 单线程写执行器；所有目标操作串行化到 `dbsync-writer` |
-| `DuckDbWriter` | 数据批、快照、DDL、表重建、检查点写入 |
-| `DuckDbDdlGenerator` | 建 schema/表、truncate、列操作、结构比较 |
-| `TypeMapper` | 源类型 → 受控 DuckDB 类型 |
-| `TablePattern` | 表匹配（精确/glob/内联正则/完整正则）和目标名模板 |
-| `TableRouter` | 根据 `tables.include/exclude/columns` 生成 `TableMapping` |
-| `TableMapping` | 源表、目标表、作业名的组合 |
-| `TargetTable` / `TargetColumn` | 目标表结构和列定义 |
+| 文件                             | 职责                                                    |
+|--------------------------------|-------------------------------------------------------|
+| `DuckDbHost`                   | 宿主 DuckDB 入口：复制连接、catalog 名、`isDuckLake()`（true 时模块拒绝启动） |
+| `DuckDbTarget`                 | 单线程写执行器；所有目标操作串行化到 `dbsync-writer`；连接上设 `max_execution_time`                    |
+| `DuckDbWriter`                 | 数据批、快照、DDL、表重建、检查点写入；DDL 事务上下文按线程保存                  |
+| `DuckDbDdlGenerator`           | 建 schema/表、truncate、列操作、结构比较                          |
+| `TypeMapper`                   | 源类型 → 受控 DuckDB 类型                                    |
+| `TablePattern`                 | 表匹配（精确/glob/内联正则/完整正则）和目标名模板；include/exclude 共用 |
+| `TableRouter`                  | 根据 `tables.include/exclude/columns` 生成 `TableMapping` |
+| `TableMapping`                 | 源表、目标表、作业名的组合                                         |
+| `TargetTable` / `TargetColumn` | 目标表结构和列定义                                             |
 
 `DuckDbTarget` 是并发边界：即使多个作业同时同步，所有 DuckDB 写操作都通过同一个单线程执行器。
+`DuckDbWriter` 只在 `applyDdlTransaction()` 内部把"当前线程正处于 DDL 事务"记进 ThreadLocal，
+其他线程（其他作业）看不到这个上下文；DDL 期间再调用 `prepare()`/`addColumn()` 等会就地执行，
+不会再次提交到同一个单线程执行器而自锁。
 
 ### 2.7 `util`
 
-| 文件 | 职责 |
-| --- | --- |
+| 文件               | 职责                                     |
+|------------------|----------------------------------------|
 | `SqlIdentifiers` | schema/table/column 的安全引用和 catalog 限定名 |
 
 ---
@@ -211,10 +235,13 @@ STOPPED
 
 ```text
 requestedResync = start(resync=true) || 无检查点
-resync = requestedResync || 存在未完成快照的表
+resync = snapshotMode && (requestedResync || 存在未完成快照的表)
 ```
 
 `requestedResync` 为真时，会在解析源表之前清空检查点和表状态。这样即使后续解析/建表失败，下次 start 仍会自动 resync。
+
+`mode: cdc` 的 `snapshotMode` 为 false：既不因为"表状态为空"触发 resync，也不会 `DROP` 目标表；
+表缺失时只建空表，从复制槽/binlog 当前位点开始。`mode: snapshot` 完成一次后再次 start 会直接进入 `COMPLETED`。
 
 ### 4.2 表映射
 
@@ -225,21 +252,22 @@ resync = requestedResync || 存在未完成快照的表
 
 ### 4.3 目标结构
 
-- 非 resync：逐表检查目标结构；
-  - 表缺失：加入强制快照集合；
+- 非 resync：
+  - 表缺失：`snapshot+cdc`/`snapshot` 加入强制快照集合，`cdc` 只建空表；
   - 结构不一致：WARN，本次运行放弃该表；
   - 全部放弃：作业 PAUSED；
   - `DuckDbWriter.prepare()` 补建缺失的 schema/表。
-- resync：跳过结构比较，`DuckDbWriter.rebuild()` 在一个事务内 DROP/CREATE 所有目标表。
+- resync（仅 `snapshot+cdc`/`snapshot`）：跳过结构比较，`DuckDbWriter.rebuild()` 在一个事务内 DROP/CREATE 所有目标表。
 
 ### 4.4 快照
 
-非 resync 快照按表进行，每张表使用源端一致性读事务。
-
-resync 使用全表一致性快照：
+非 resync 快照按表进行，每张表使用源端一致性读事务；resync 使用全表一致性快照：
 
 - PG：同一个 `REPEATABLE READ` 事务读取所有表，并在事务内取 `pg_current_wal_lsn()` 作为 CDC 起点；
 - MySQL：同一个 `REPEATABLE READ + CONSISTENT SNAPSHOT` 事务读取所有表，并取 binlog position 作为 CDC 起点。
+
+两种快照都复用 `TableSnapshotReader`（读行、按 `fetchSize`/2000 分块、尾块回调），
+源实现只负责方言化的 `SELECT *` 与事务边界。`skipIfExists` 命中时该表整体跳过（不写行、不标完成）。
 
 快照完成后才写入 resync 的检查点；快照失败则检查点保持为空，下次 start 重新 resync。普通启动的检查点可能在快照前写入起点，但未完成的表状态会让下次启动继续快照/触发 resync。
 
@@ -270,11 +298,12 @@ BatchBuffer.take()
 
 达到 `maxBufferedEvents` 或 `maxBufferedBytes` 也会立即 flush。
 
-flush 失败：
+flush 失败（不丢数据）：
 
-- 当前批回滚；
-- 事件重新入队；
-- 连续失败 3 次：停止源、暂停作业并记录 `lastError`。
+1. `DuckDbWriter.apply()` 整批回滚，检查点不动；
+2. 同一批按 `batch.maxAttempts` 重试（间隔 `batch.retryIntervalMs`）；事务回滚后重试是安全的；
+3. 重试用尽：`pauseAfterApplyFailure()` 停源、`buffer.clear()`（丢弃内存事件）、置 `PAUSED`，
+   记录 `lastError`。重启后从**上一个成功提交的检查点**重放。
 
 ### 4.6 PG ACK
 
@@ -286,11 +315,12 @@ PG 的 `appliedLsn` 不在源读取线程推进，而是在目标批提交并写
 
 DDL 在 binlog 中到达时：
 
-1. `beforeDdl.flush()` 提交 DDL 前的行事件；
-2. `DuckDbWriter.applyDdlTransaction()` 开启一个 DuckDB 事务；
-3. `MySqlDdlApplier.apply()` 修改目标结构；
-4. 同一事务写 DDL 位点；
-5. commit。
+1. `DdlExecutor.applyDdl()` 取得 `flushLock`（定时 flush 线程被挡住）；
+2. 先 `flushBuffer()` 提交 DDL 之前的行事件；
+3. `DuckDbWriter.applyDdlTransaction()` 开启一个 DuckDB 事务；
+4. `MySqlDdlApplier.apply()` 修改目标结构；
+5. 同一事务写 DDL 位点；
+6. commit，释放 `flushLock`。
 
 DDL 失败整体回滚并暂停作业，`lastFailedDdl` 保留 SQL。
 
@@ -299,24 +329,25 @@ DDL 失败整体回滚并暂停作业，`lastFailedDdl` 保留 SQL。
 `POST /jobs/{name}/stop`：
 
 1. 状态置 `STOPPING`；
-2. 停止源读取；
+2. 停止源读取（PG：异步关连接 + `pg_terminate_backend` 打断阻塞读；MySQL：`disconnect()`）；
 3. 中断 runner；
 4. runner finally 中停止 flush 线程；
-5. flush 剩余缓冲；
+5. flush 剩余缓冲（写入已进入失败暂停时不重试）；
 6. 关闭源连接，状态置 `STOPPED`。
 
 ---
 
 ## 5. 数据写入语义
 
-| 源操作 | 目标操作 |
-| --- | --- |
-| INSERT | `INSERT INTO`，append |
-| UPDATE | `INSERT OR REPLACE INTO`，按目标主键整行替换 |
-| DELETE | 按目标主键 `DELETE FROM` |
-| TRUNCATE | 目标表 `TRUNCATE` |
-| 无主键 UPDATE/DELETE | 跳过并 WARN |
-| 主键变更 UPDATE | 删除旧主键行 + 替换新主键行 |
+| 源操作               | 目标操作                                          |
+|-------------------|-----------------------------------------------|
+| INSERT            | `INSERT INTO`，append                          |
+| UPDATE            | `INSERT OR REPLACE INTO`，按目标主键整行替换            |
+| UPDATE（事件缺列）      | 只 `UPDATE` 事件里出现的列，保留目标表已有值（PG 未变化 TOAST）     |
+| DELETE            | 按目标主键 `DELETE FROM`                           |
+| TRUNCATE          | 目标表 `TRUNCATE`                                |
+| 无主键 UPDATE/DELETE | 跳过并 WARN（作业级 `primaryKey` 覆盖会写进目标主键，因此不算无主键） |
+| 主键变更 UPDATE       | 删除旧主键行 + 替换新主键行                               |
 
 所有 DML 都在一个目标事务内完成，检查点与数据同事务提交。
 
@@ -347,26 +378,31 @@ PG 重连/MySQL 重连
 关键并发约束：
 
 - DuckDB 只有一个写线程；
-- `JobRuntime.mappings` 使用 `CopyOnWriteArrayList`；
-- `byKey` 使用 `ConcurrentHashMap`；
-- DDL 和 flush 都通过 DuckDB 单写线程串行化；
-- 源连接重连前必须 flush，避免缓冲事件与重放重复。
+- `JobRuntime.mappings` 是 volatile + `CopyOnWriteArrayList`，`byKey` 是 `ConcurrentHashMap`；
+- DDL 和 flush 都通过 DuckDB 单写线程串行化，并且在 `JobRuntime` 层由 `flushLock` 互斥
+  （DDL 持有锁期间 flush 线程等待）；
+- 源连接重连前必须 flush，避免缓冲事件与重放重复；
+- 同一个作业同一时刻只能有一个 runner：上一个 runner 的 finally 没跑完时 `start()` 直接报错；
+- `/jobs`、`/jobs/{name}` 通过 `SyncController` 的锁串行化（lag 会新开源库连接），
+  排队超过 5 秒返回 `503`。
 
 ---
 
 ## 7. 错误处理
 
-| 场景 | 行为 |
-| --- | --- |
-| 源库暂时断线 | 按 `defaults.reconnect` 重连，状态保持 `STREAMING` |
-| 重连前缓冲 | 先 flush，再重连 |
-| DML 批次失败 | 回滚该批、记录 ERROR、推进到最后位点后继续 |
-| 连续 flush 失败 3 次 | 停止源、转 `PAUSED` |
-| MySQL DDL 失败 | 回滚 DDL+检查点，转 `PAUSED`，记录 `lastFailedDdl` |
-| PG 运行期结构变化 | WARN，本次运行放弃该表 |
-| PG slot 丢失且已有检查点 | 直接 FAILED，不重建 slot；用户显式 resync |
-| PG slot 位点领先检查点 | 直接 FAILED，避免跳 WAL |
-| 所有表因结构不匹配被放弃 | `PAUSED` |
+| 场景               | 行为                                         |
+|------------------|--------------------------------------------|
+| 源库暂时断线           | 按 `defaults.reconnect` 重连，状态保持 `STREAMING` |
+| 重连前缓冲            | 先 flush，再重连                                |
+| DML 批次失败         | 整批回滚 → 按 `batch.maxAttempts` 重试同一批；**不推进检查点** |
+| 写入重试用尽          | 停源、清空内存缓冲、`PAUSED`；重启从上一个成功检查点重放（不丢数据）      |
+| 目标语句超时           | `max_execution_time` 中断语句（`SQLTimeoutException`），按写入失败处理 |
+| MySQL DDL 失败     | 回滚 DDL+检查点，转 `PAUSED`，记录 `lastFailedDdl`   |
+| PG 运行期结构变化       | WARN，本次运行放弃该表                              |
+| PG slot 丢失且已有检查点 | 直接 FAILED，不重建 slot；用户显式 resync             |
+| PG slot 位点领先检查点  | 直接 FAILED，避免跳 WAL                          |
+| 所有表因结构不匹配被放弃     | `PAUSED`                                   |
+| MySQL 事件线程捕获的致命错误 | 直接失败，不再当作可重连故障                            |
 
 ---
 
@@ -416,15 +452,29 @@ PG 重连/MySQL 重连
 ## 10. 本地验证
 
 ```bash
+# 单测（不连外部库；端到端测试默认排除）
 mvn -o -pl dbsyncer test
+
+# 端到端测试（真实 PG/MySQL，默认指向 192.168.183.147 的测试实例）
+mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none
+
+# 打包 dbserver（含 dbsyncer）
 mvn -o -pl dbserver -am -DskipTests package
 ```
 
-测试不依赖外部 PG/MySQL；`DuckDbWriterTest`、`DuckDbDdlGeneratorTest`、`TablePatternTest`、`TypeMapperTest` 使用内存 DuckDB。
+单测不依赖外部库：`DuckDbWriterTest`、`DuckDbDdlGeneratorTest`、`DuckDbDdlApplierTest`、
+`TablePatternTest`、`TypeMapperTest`、`PgOutputDecoderTest` 都只用内存 DuckDB 或纯字节缓冲。
+
+端到端测试（`@Tag("integration")`，文件名带 `IntegrationTest`）用真实源库跑完整链路：
+
+- `PostgresSyncIntegrationTest`：快照 → INSERT/UPDATE/DELETE → 未变化 TOAST → TRUNCATE；
+- `MySqlSyncIntegrationTest`：快照 → DML → ALTER/CREATE/RENAME/DROP/TRUNCATE（DDL 自动应用）；
+- 源库地址用系统属性覆盖（`dbsyncer.it.pg.*` / `dbsyncer.it.mysql.*`），默认值见 README；
+- MySQL 测试库必须在源端 `--binlog-do-db` 列表内（默认 `jtls_sdc`），测试只建/删自己前缀的表。
 
 外部 live 测试需要：
 
-- PostgreSQL：`wal_level=logical`，账号可建 publication/slot；
+- PostgreSQL：`wal_level=logical`，账号可建 publication/slot，能终止自己的复制后端；
 - MySQL：`binlog_format=ROW`、`binlog_row_image=FULL`，账号有 REPLICATION 权限。
 
 ---
@@ -436,3 +486,11 @@ mvn -o -pl dbserver -am -DskipTests package
 3. 检查点必须与目标数据同事务，不能在 `JobRuntime` 层单独写。
 4. 源重连、MySQL DDL 前必须 flush 缓冲。
 5. 任何“静默跳过 WAL/事件”的优化都必须先证明不会漏数据；PG slot 丢失就是反例。
+6. 不保留“暂时用不到”的公开方法与配置字段：无调用方的 API 直接删除，恢复成本远低于维护成本。
+7. 跨层依赖只允许 `api/engine → source|target|state → config/util`；`source` 的回调参数只用
+   `TableMappingRef`，不要为了少写一次查表而把 `TableMapping` 塞回接口签名。
+8. 两处相同逻辑（快照分块、连接属性、表名匹配）优先合并到 `source`/`target` 的一个实现里，
+   不要在两个数据源各写一份。
+9. 写入失败**永远不推进检查点**：要么重试成功，要么暂停等人处理。任何“跳过坏事务并推进位点”的改动都算数据丢失。
+10. 新增/修改解析类逻辑（PG 消息、MySQL DDL）必须同时补单测和一条端到端用例；
+    pgoutput 的 Truncate 格式、MySQL 的 `/* generated by server */` 都是单测写错、端到端才发现的反例。

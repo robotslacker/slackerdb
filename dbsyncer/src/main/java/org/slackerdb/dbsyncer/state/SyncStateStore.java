@@ -29,10 +29,6 @@ public final class SyncStateStore {
         this.catalog = catalog;
     }
 
-    public String catalog() {
-        return catalog;
-    }
-
     private String sysaux() {
         return SqlIdentifiers.qualifiedSchema(catalog, "sysaux");
     }
@@ -169,29 +165,9 @@ public final class SyncStateStore {
         }
     }
 
-    public synchronized String loadJobState(String jobName) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT state FROM " + table("v$dbsync_job") + " WHERE job_name=?")) {
-            statement.setString(1, jobName);
-            try (ResultSet rs = statement.executeQuery()) {
-                return rs.next() ? rs.getString(1) : null;
-            }
-        }
-    }
-
-    public synchronized String loadConfigHash(String jobName) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT config_hash FROM " + table("v$dbsync_job") + " WHERE job_name=?")) {
-            statement.setString(1, jobName);
-            try (ResultSet rs = statement.executeQuery()) {
-                return rs.next() ? rs.getString(1) : null;
-            }
-        }
-    }
-
     public synchronized Checkpoint loadCheckpoint(String jobName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT source_type, lsn, binlog_file, binlog_pos, rows_applied, updated_at"
+                "SELECT source_type, lsn, binlog_file, binlog_pos"
                         + " FROM " + table("v$dbsync_checkpoint") + " WHERE job_name=?")) {
             statement.setString(1, jobName);
             try (ResultSet rs = statement.executeQuery()) {
@@ -202,9 +178,7 @@ public final class SyncStateStore {
                         rs.getString(1),
                         rs.getLong(2),
                         rs.getString(3),
-                        rs.getLong(4),
-                        rs.getLong(5),
-                        rs.getTimestamp(6)
+                        rs.getLong(4)
                 );
             }
         }
@@ -232,16 +206,23 @@ public final class SyncStateStore {
         }
     }
 
-    public synchronized void clearCheckpoint(String jobName) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
+    /**
+     * 必须在目标写入连接上调用。
+     *
+     * <p>{@code v$dbsync_checkpoint} / {@code v$dbsync_table} 也由批次事务写；DuckDB 不允许两个连接
+     * 同时写同一张表，所以这两张表的写入（含清理）只能走 {@code DuckDbTarget} 的单写线程。</p>
+     */
+    public void clearCheckpoint(Connection tx, String jobName) throws SQLException {
+        try (PreparedStatement statement = tx.prepareStatement(
                 "DELETE FROM " + table("v$dbsync_checkpoint") + " WHERE job_name=?")) {
             statement.setString(1, jobName);
             statement.executeUpdate();
         }
     }
 
-    public synchronized void clearTableStates(String jobName) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
+    /** 必须在目标写入连接上调用，理由见 {@link #clearCheckpoint(Connection, String)}。 */
+    public void clearTableStates(Connection tx, String jobName) throws SQLException {
+        try (PreparedStatement statement = tx.prepareStatement(
                 "DELETE FROM " + table("v$dbsync_table") + " WHERE job_name=?")) {
             statement.setString(1, jobName);
             statement.executeUpdate();
@@ -357,17 +338,12 @@ public final class SyncStateStore {
         public final long lsn;
         public final String binlogFile;
         public final long binlogPosition;
-        public final long rowsApplied;
-        public final Timestamp updatedAt;
 
-        Checkpoint(String sourceType, long lsn, String binlogFile, long binlogPosition,
-                   long rowsApplied, Timestamp updatedAt) {
+        Checkpoint(String sourceType, long lsn, String binlogFile, long binlogPosition) {
             this.sourceType = sourceType;
             this.lsn = lsn;
             this.binlogFile = binlogFile;
             this.binlogPosition = binlogPosition;
-            this.rowsApplied = rowsApplied;
-            this.updatedAt = updatedAt;
         }
 
         public TxPosition toPosition() {

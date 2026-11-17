@@ -2,11 +2,12 @@ package org.slackerdb.dbsyncer.engine;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
-import org.slackerdb.dbsyncer.config.ConfigFingerprint;
 import org.slackerdb.dbsyncer.config.SyncConfig;
-import org.slackerdb.dbsyncer.source.SourceConnections;
+import org.slackerdb.dbsyncer.source.DdlExecutor;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
+import org.slackerdb.dbsyncer.source.SourceConnections;
+import org.slackerdb.dbsyncer.source.TableMappingRef;
 import org.slackerdb.dbsyncer.source.mysql.MySqlDdlApplier;
 import org.slackerdb.dbsyncer.source.mysql.MySqlSource;
 import org.slackerdb.dbsyncer.source.postgres.PostgresSource;
@@ -26,17 +27,20 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
+ * 单作业运行时：状态机、表映射解析、快照、CDC 读取、攒批 flush、检查点与错误处理。
  *
- *
+ * <p>线程模型：一个 runner 线程负责快照与源读取，一个定时 flusher 线程负责攒批写入，
+ * 目标写入统一交给 {@link DuckDbTarget} 的单写线程。</p>
  */
 public final class JobRuntime {
 
@@ -50,6 +54,8 @@ public final class JobRuntime {
     private final Logger logger;
     private final SyncMetrics metrics = new SyncMetrics();
     private final Object stateLock = new Object();
+    /** 目标 flush 互斥：DDL 期间由源线程持有，暂停 flush 线程。 */
+    private final ReentrantLock flushLock = new ReentrantLock();
 
     private volatile JobState state = JobState.STOPPED;
     private volatile String lastError;
@@ -58,7 +64,6 @@ public final class JobRuntime {
     private volatile Map<String, TableMapping> currentByKey;
     private volatile ScheduledExecutorService flusher;
     private final BatchBuffer buffer = new BatchBuffer();
-    private volatile int flushFailures;
     private volatile boolean flushFailed;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
@@ -67,10 +72,10 @@ public final class JobRuntime {
     private volatile String runId;
     private volatile long completedAt;
 
-    private Thread runner;
-    private PostgresSource source;
-    private MySqlSource mysqlSource;
-    private List<TableMapping> mappings = new ArrayList<>();
+    private volatile Thread runner;
+    private volatile PostgresSource source;
+    private volatile MySqlSource mysqlSource;
+    private volatile List<TableMapping> mappings = List.of();
 
     public JobRuntime(SyncConfig config, SyncConfig.JobConfig job, String configHash,
                       DuckDbTarget target, SyncStateStore stateStore, DuckDbWriter writer, Logger logger) {
@@ -104,18 +109,19 @@ public final class JobRuntime {
         return job;
     }
 
-    public void cleanupReplication() {
-        PostgresSource.cleanupReplication(job, config.connections.get(job.source), logger);
-    }
-
     public String configHash() {
         return configHash;
+    }
+
+    public void cleanupReplication() {
+        PostgresSource.cleanupReplication(job, config.connections.get(job.source), logger);
     }
 
     public void markOrphaned() {
         this.orphaned = true;
     }
 
+    /** 仅对未运行的作业替换定义（reload 时使用）。 */
     public void replaceDefinition(SyncConfig config, SyncConfig.JobConfig job, String configHash) {
         this.config = config;
         this.job = job;
@@ -140,10 +146,13 @@ public final class JobRuntime {
             if (orphaned) {
                 return state;
             }
+            // 上一轮 runner 的 finally 还没跑完时再起一轮会出现两个线程共享同一组字段。
+            if (runner != null && runner.isAlive()) {
+                throw new IllegalStateException("job is still finishing the previous run; retry later");
+            }
             stopRequested = false;
             lastError = null;
             resyncRequested = resync;
-            flushFailures = 0;
             flushFailed = false;
             completedAt = 0;
             startedAt = System.currentTimeMillis();
@@ -168,9 +177,7 @@ public final class JobRuntime {
             if (state == JobState.STOPPED && runner == null) {
                 return state;
             }
-            //
-            //
-            if (state.isTerminal() && state != JobState.STOPPING) {
+            if (state.isTerminal()) {
                 setState(JobState.STOPPED);
                 markStopped();
                 return state;
@@ -233,7 +240,9 @@ public final class JobRuntime {
                 currentMysql.stop();
             }
             stopFlusher();
-            flushBufferQuietly();
+            if (!flushFailed) {
+                flushBufferQuietly();
+            }
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
             }
@@ -251,6 +260,8 @@ public final class JobRuntime {
         }
     }
 
+    // ------------------------------------------------------------------ 启动流程
+
     private void runJob() throws Exception {
         logger.info("[DBSYNCER][{}] starting (source={}, target={}, mode={})",
                 job.name, job.source, job.target, job.mode.yaml);
@@ -258,30 +269,31 @@ public final class JobRuntime {
         if (connection == null) {
             throw new IllegalStateException("unknown source connection [" + job.source + "]");
         }
+        boolean snapshotMode = job.mode.includesSnapshot();
         SyncStateStore.Checkpoint startupCheckpoint = stateStore.loadCheckpoint(job.name);
         boolean requestedResync = resyncRequested || startupCheckpoint == null;
         resyncRequested = false;
         if (requestedResync) {
             // Clear before mapping resolution: a failed resync leaves no checkpoint,
             // so the next start retries resync automatically.
-            stateStore.clearCheckpoint(job.name);
-            stateStore.clearTableStates(job.name);
+            clearState();
         }
         try (Connection sourceConnection = SourceConnections.open(connection)) {
             TableRouter router = new TableRouter(config, connection, targetConfig, job, target.catalog());
             mappings = router.resolve(sourceConnection);
         }
+
         Map<String, TableMapping> byKey = new ConcurrentHashMap<>();
         Set<TableMapping> forcedSnapshots = new LinkedHashSet<>();
         List<TableMapping> active = new ArrayList<>();
 
         Map<String, SyncStateStore.TableState> startupStates = stateStore.loadTableStates(job.name);
-        boolean resync = requestedResync || needsSnapshot(startupStates);
+        // cdc 模式没有快照：既不因为"表状态为空"触发 resync，也不会重建目标表。
+        boolean resync = snapshotMode && (requestedResync || needsSnapshot(startupStates));
         logger.info("[DBSYNCER][{}] resync decision: requested={}, checkpoint={}, states={}, resync={}",
                 job.name, requestedResync, startupCheckpoint != null, startupStates.size(), resync);
         if (resync) {
-            stateStore.clearCheckpoint(job.name);
-            stateStore.clearTableStates(job.name);
+            clearState();
             logger.info("[DBSYNCER][{}] resync: clearing checkpoint and rebuilding all target tables",
                     job.name);
             active.addAll(mappings);
@@ -298,13 +310,19 @@ public final class JobRuntime {
                             DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target()));
                 });
                 if (check.missing()) {
-                    forcedSnapshots.add(mapping);
+                    if (snapshotMode) {
+                        forcedSnapshots.add(mapping);
+                        logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
+                                job.name, mapping.target().qualifiedName());
+                    } else {
+                        logger.info("[DBSYNCER][{}] target {} does not exist, creating it empty for CDC",
+                                job.name, mapping.target().qualifiedName());
+                    }
                     active.add(mapping);
-                    logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
-                            job.name, mapping.target().qualifiedName());
                 } else if (!check.differences().isEmpty()) {
                     logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
-                            job.name, mapping.target().qualifiedName(), String.join("; ", check.differences()));
+                            job.name, mapping.target().qualifiedName(),
+                            String.join("; ", check.differences()));
                 } else {
                     active.add(mapping);
                 }
@@ -400,7 +418,7 @@ public final class JobRuntime {
                     }
                 }, logger);
         mysqlSource = new MySqlSource(connection, job, mappings, config.defaults.reconnect,
-                this::flushBuffer, this::flushBuffer, ddlApplier, this::recordFailedDdl, logger);
+                this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         Map<String, SyncStateStore.TableState> tableStates = stateStore.loadTableStates(job.name);
@@ -449,18 +467,22 @@ public final class JobRuntime {
         });
     }
 
-    private void snapshotAll(Map<String, TableMapping> byKey,
-                             Map<String, SyncStateStore.TableState> tableStates,
-                             SnapshotTable snapshotTable) throws Exception {
-        snapshotAll(byKey, tableStates, Set.of(), snapshotTable);
+    // ------------------------------------------------------------------ 快照
+
+    @FunctionalInterface
+    private interface SnapshotTable {
+        long snapshot(TableMapping mapping, SnapshotConsumer consumer) throws Exception;
     }
 
+    /**
+     * 非 resync 快照：只补做未完成的表（或目标表缺失的表），逐表独立一致性读事务。
+     */
     private void snapshotAll(Map<String, TableMapping> byKey,
                              Map<String, SyncStateStore.TableState> tableStates,
                              Set<TableMapping> forcedSnapshots,
                              SnapshotTable snapshotTable) throws Exception {
         for (TableMapping mapping : mappings) {
-            SyncStateStore.TableState tableState = tableStates.get(tableKey(mapping));
+            SyncStateStore.TableState tableState = tableStates.get(mapping.sourceKey());
             if (!forcedSnapshots.contains(mapping) && tableState != null && tableState.snapshotDone) {
                 continue;
             }
@@ -473,8 +495,7 @@ public final class JobRuntime {
                 continue;
             }
             long rows = snapshotTable.snapshot(mapping, (ref, batch, totalRows) -> {
-                TableMapping targetMapping = byKey.get((ref.sourceSchema() + "." + ref.sourceTable())
-                        .toLowerCase(Locale.ROOT));
+                TableMapping targetMapping = byKey.get(keyOf(ref));
                 if (targetMapping != null) {
                     writer.snapshotChunk(targetMapping, batch, totalRows);
                 }
@@ -485,29 +506,52 @@ public final class JobRuntime {
         }
     }
 
+    /** resync 快照：源端在同一个一致性事务内逐表回调。 */
     private SnapshotTableConsumer resyncConsumer(Map<String, TableMapping> byKey) {
         return new SnapshotTableConsumer() {
-            @Override
-            public void begin(TableMapping mapping) throws Exception {
-                writer.beginSnapshot(mapping, job.snapshot.mode);
-            }
+            /** 当前表是否命中 skipIfExists；逐表顺序回调，因此可以是普通字段。 */
+            private boolean skipped;
 
             @Override
-            public void rows(org.slackerdb.dbsyncer.source.TableMappingRef table,
-                             java.util.List<java.util.Map<String, Object>> rows, long totalRows) throws Exception {
-                TableMapping targetMapping = byKey.get((table.sourceSchema() + "." + table.sourceTable())
-                        .toLowerCase(Locale.ROOT));
-                if (targetMapping != null) {
-                    writer.snapshotChunk(targetMapping, rows, totalRows);
+            public void begin(TableMappingRef table) throws Exception {
+                TableMapping mapping = require(byKey, table);
+                skipped = !writer.beginSnapshot(mapping, job.snapshot.mode);
+                if (skipped) {
+                    logger.info("[DBSYNCER][{}] snapshot skipped (skipIfExists) for {}", job.name,
+                            mapping.source().qualifiedName());
                 }
             }
 
             @Override
-            public void end(TableMapping mapping, long totalRows) throws Exception {
-                writer.finishSnapshot(mapping, totalRows);
+            public void rows(TableMappingRef table, List<Map<String, Object>> rows, long totalRows)
+                    throws Exception {
+                if (!skipped) {
+                    writer.snapshotChunk(require(byKey, table), rows, totalRows);
+                }
+            }
+
+            @Override
+            public void end(TableMappingRef table, long totalRows) throws Exception {
+                if (!skipped) {
+                    writer.finishSnapshot(require(byKey, table), totalRows);
+                }
             }
         };
     }
+
+    private static TableMapping require(Map<String, TableMapping> byKey, TableMappingRef table) {
+        TableMapping mapping = byKey.get(keyOf(table));
+        if (mapping == null) {
+            throw new IllegalStateException("no target mapping for source table " + table);
+        }
+        return mapping;
+    }
+
+    private static String keyOf(TableMappingRef table) {
+        return (table.sourceSchema() + "." + table.sourceTable()).toLowerCase(Locale.ROOT);
+    }
+
+    // ------------------------------------------------------------------ 攒批
 
     private void startFlusher() {
         long interval = Math.max(100, config.defaults.batch.flushIntervalMs);
@@ -530,81 +574,122 @@ public final class JobRuntime {
     private void flushBufferQuietly() {
         try {
             flushBuffer();
-            flushFailures = 0;
+        } catch (SyncPauseException e) {
+            // 暂停流程已经在 flushBuffer 内完成（源已停、状态已置 PAUSED）。
+            logger.warn("[DBSYNCER][{}] flush paused: {}", job.name, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             lastError = "batch flush failed: " + e.getMessage();
             logger.error("[DBSYNCER][{}] batch flush failed: {}", job.name, e.getMessage(), e);
-            if (++flushFailures >= 3) {
-                flushFailed = true;
-                stopRequested = true;
-                PostgresSource currentPg = source;
-                if (currentPg != null) {
-                    currentPg.stop();
-                }
-                MySqlSource currentMySql = mysqlSource;
-                if (currentMySql != null) {
-                    currentMySql.stop();
-                }
-                Thread currentRunner = runner;
-                if (currentRunner != null) {
-                    currentRunner.interrupt();
-                }
-                transition(JobState.PAUSED);
+        }
+    }
+
+    /**
+     * 取出缓冲批次并写入目标。
+     *
+     * <p>整批失败时**不推进检查点**：先按 {@code batch.maxAttempts} 重试同一批（{@code writer.apply}
+     * 失败会整批回滚，所以重试是安全的）；重试用尽后清空内存缓冲、停止源、置 {@code PAUSED}，
+     * 由操作者修复后重新 start —— 重启会从上一个成功提交的检查点重放，不会丢数据。</p>
+     */
+    private void flushBuffer() throws Exception {
+        flushLock.lock();
+        try {
+            BatchBuffer.Pending pending = buffer.take();
+            if (pending == null) {
+                return;
             }
+            ChangeBatch combined = new ChangeBatch(pending.events(), pending.position());
+            long applied = applyBatchWithRetry(combined);
+            metrics.recordBatch(combined, applied);
+            position = pending.position();
+            if (source != null && pending.position().isPg()) {
+                source.acknowledge(pending.position().lsn);
+            }
+        } finally {
+            flushLock.unlock();
         }
     }
 
-    private synchronized void flushBuffer() throws Exception {
-        BatchBuffer.Pending pending = buffer.take();
-        if (pending == null) {
-            return;
-        }
-        ChangeBatch combined = new ChangeBatch(pending.events(), pending.position());
-        long applied;
-        try {
-            applied = applyBatch(combined, currentByKey);
-        } catch (Exception e) {
-            buffer.requeue(pending);
-            throw e;
-        }
-        metrics.recordBatch(combined, applied);
-        position = pending.position();
-        if (source != null && pending.position().isPg()) {
-            source.acknowledge(pending.position().lsn);
-        }
-    }
-
-    private long applyBatch(ChangeBatch batch, Map<String, TableMapping> byKey) throws Exception {
-        try {
-            return writer.apply(job.name, batch, byKey, config.defaults.batch.maxRows);
-        } catch (SQLException e) {
+    private long applyBatchWithRetry(ChangeBatch batch) throws Exception {
+        int maxAttempts = Math.max(1, config.defaults.batch.maxAttempts);
+        long retryInterval = Math.max(0, config.defaults.batch.retryIntervalMs);
+        for (int attempt = 1; ; attempt++) {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
-            logger.error("[DBSYNCER][{}] apply failed at {}, skipping this transaction and continuing: {}",
-                    job.name, batch.position(), e.getMessage(), e);
-            saveCheckpoint(batch.position());
-            return 0;
+            try {
+                return writer.apply(job.name, batch, currentByKey, config.defaults.batch.maxRows);
+            } catch (SQLException e) {
+                if (stopRequested) {
+                    throw new InterruptedException("stopped");
+                }
+                lastError = "batch apply failed (" + attempt + "/" + maxAttempts + "): " + e.getMessage();
+                if (attempt >= maxAttempts) {
+                    logger.error("[DBSYNCER][{}] batch apply failed at {} after {} attempt(s); "
+                                    + "checkpoint NOT advanced, pausing job: {}",
+                            job.name, batch.position(), maxAttempts, e.getMessage(), e);
+                    pauseAfterApplyFailure();
+                    throw new SyncPauseException("batch apply failed after " + maxAttempts
+                            + " attempt(s) at " + batch.position() + ": " + e.getMessage());
+                }
+                logger.warn("[DBSYNCER][{}] batch apply failed at {} ({}/{}): {}; retrying in {} ms",
+                        job.name, batch.position(), attempt, maxAttempts, e.getMessage(), retryInterval);
+                if (!sleepRetry(retryInterval)) {
+                    throw new InterruptedException("stopped");
+                }
+            }
         }
     }
 
-    @FunctionalInterface
-    private interface SnapshotTable {
-        long snapshot(TableMapping mapping, SnapshotConsumer consumer) throws Exception;
+    /**
+     * 写入持续失败：停读源、丢弃内存缓冲（检查点未推进，重启后重放），进入 PAUSED。
+     */
+    private void pauseAfterApplyFailure() {
+        flushFailed = true;
+        stopRequested = true;
+        PostgresSource currentPg = source;
+        if (currentPg != null) {
+            currentPg.stop();
+        }
+        MySqlSource currentMySql = mysqlSource;
+        if (currentMySql != null) {
+            currentMySql.stop();
+        }
+        buffer.clear();
+        Thread currentRunner = runner;
+        if (currentRunner != null && currentRunner != Thread.currentThread()) {
+            currentRunner.interrupt();
+        }
+        transition(JobState.PAUSED);
+    }
+
+    private boolean sleepRetry(long millis) {
+        long remaining = millis;
+        while (remaining > 0) {
+            if (stopRequested) {
+                return false;
+            }
+            long chunk = Math.min(remaining, 200);
+            try {
+                Thread.sleep(chunk);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            remaining -= chunk;
+        }
+        return !stopRequested;
     }
 
     private boolean needsSnapshot(Map<String, SyncStateStore.TableState> states) {
         for (TableMapping mapping : mappings) {
-            SyncStateStore.TableState tableState = states.get(tableKey(mapping));
+            SyncStateStore.TableState tableState = states.get(mapping.sourceKey());
             if (tableState == null || !tableState.snapshotDone) {
                 return true;
             }
         }
         return false;
-    }
-
-    private String tableKey(TableMapping mapping) {
-        return (mapping.source().schema + "." + mapping.source().table).toLowerCase(Locale.ROOT);
     }
 
     private void saveCheckpoint(TxPosition checkpointPosition) throws SQLException {
@@ -614,7 +699,34 @@ public final class JobRuntime {
         });
     }
 
-    // ------------------------------------------------------------------ state
+    /**
+     * 清理检查点与表状态：这两张表也由批次事务写，必须走目标单写连接
+     * （DuckDB 不允许两个连接同时写同一张表）。
+     */
+    private void clearState() throws SQLException {
+        target.call(() -> {
+            Connection connection = target.connection();
+            stateStore.clearCheckpoint(connection, job.name);
+            stateStore.clearTableStates(connection, job.name);
+            return null;
+        });
+    }
+
+    /**
+     * DDL 准入：独占 flush 锁（定时 flush 线程会在锁上等待），先提交 DDL 之前的行事件，
+     * 再执行「DDL + 位点」的原子提交。这样 DDL 不会与批写入并发修改同一份 {@code TargetTable}。
+     */
+    private void applyDdl(DdlExecutor.DdlAction action) throws Exception {
+        flushLock.lock();
+        try {
+            flushBuffer();
+            action.run();
+        } finally {
+            flushLock.unlock();
+        }
+    }
+
+    // ------------------------------------------------------------------ 状态
 
     private void transition(JobState next) {
         synchronized (stateLock) {
@@ -654,93 +766,108 @@ public final class JobRuntime {
         }
     }
 
-    // ------------------------------------------------------------------ status
-
     private void recordFailedDdl(String ddl) {
         this.lastFailedDdl = ddl;
     }
 
+    // ------------------------------------------------------------------ 状态快照
+
     public JSONObject status() {
         JSONObject json = new JSONObject();
         json.put("name", job.name);
+        json.put("description", job.description);
         json.put("state", state.name());
         json.put("phase", state == JobState.STREAMING ? "CDC" : state.name());
         json.put("mode", job.mode.yaml);
         json.put("configHash", configHash);
         json.put("orphaned", orphaned);
         json.put("startedAt", startedAt <= 0 ? null : Instant.ofEpochMilli(startedAt).toString());
-        json.put("uptimeSeconds", startedAt <= 0 ? 0 : Math.max(0, (System.currentTimeMillis() - startedAt) / 1000));
+        json.put("uptimeSeconds", startedAt <= 0 ? 0
+                : Math.max(0, (System.currentTimeMillis() - startedAt) / 1000));
         json.put("lastError", lastError);
         json.put("lastFailedDdl", lastFailedDdl);
-
-        JSONObject sourceJson = new JSONObject();
-        sourceJson.put("name", job.source);
-        SyncConfig.ConnectionConfig connection = config.connections.get(job.source);
-        sourceJson.put("type", connection == null ? null : connection.type.name().toLowerCase(Locale.ROOT));
-        json.put("source", sourceJson);
-
-        JSONObject targetJson = new JSONObject();
-        targetJson.put("name", job.target);
-        targetJson.put("catalog", target.catalog());
-        targetJson.put("schema", targetConfig.schema);
-        json.put("target", targetJson);
-
-        TxPosition current = position;
-        if (current != null) {
-            JSONObject checkpoint = new JSONObject();
-            checkpoint.put("type", current.typeName());
-            checkpoint.put("value", current.display());
-            json.put("checkpoint", checkpoint);
-            Long lag = null;
-            try {
-                if (current.isPg() && source != null) {
-                    lag = source.lagBytes(current.lsn);
-                } else if (!current.isPg() && mysqlSource != null) {
-                    lag = mysqlSource.lagBytes(current.binlogFile, current.binlogPosition);
-                }
-            } catch (Exception e) {
-                logger.debug("[DBSYNCER][{}] lag calculation failed: {}", job.name, e.getMessage());
-            }
-            if (lag != null) {
-                JSONObject lagJson = new JSONObject();
-                lagJson.put("bytes", lag);
-                lagJson.put("updatedAt", Instant.now().toString());
-                json.put("lag", lagJson);
-            }
-        }
-
-        JSONObject metricsJson = new JSONObject();
-        metricsJson.put("eventsRead", metrics.eventsRead.get());
-        metricsJson.put("eventsApplied", metrics.eventsApplied.get());
-        metricsJson.put("inserts", metrics.inserts.get());
-        metricsJson.put("updates", metrics.updates.get());
-        metricsJson.put("deletes", metrics.deletes.get());
-        metricsJson.put("batches", metrics.batches.get());
-        metricsJson.put("lastCommitAt", metrics.lastCommitAt <= 0 ? null
-                : Instant.ofEpochMilli(metrics.lastCommitAt).toString());
-        json.put("metrics", metricsJson);
-
-        JSONArray tables = new JSONArray();
-        try {
-            Map<String, SyncStateStore.TableState> states = stateStore.loadTableStates(job.name);
-            for (TableMapping mapping : mappings) {
-                JSONObject table = new JSONObject();
-                table.put("source", mapping.source().qualifiedName());
-                table.put("target", mapping.target().schema + "." + mapping.target().table);
-                SyncStateStore.TableState tableState = states.get(tableKey(mapping));
-                table.put("snapshotDone", tableState != null && tableState.snapshotDone);
-                table.put("snapshotRows", tableState == null ? 0 : tableState.snapshotRows);
-                table.put("lastOp", tableState == null ? null : tableState.lastOp);
-                tables.add(table);
-            }
-        } catch (SQLException e) {
-            json.put("tableError", e.getMessage());
-        }
-        json.put("tables", tables);
+        json.put("source", sourceStatus());
+        json.put("target", targetStatus());
+        putCheckpointAndLag(json);
+        json.put("metrics", metricsStatus());
+        json.put("tables", tableStatus());
         return json;
     }
 
-    public String fingerprint() {
-        return ConfigFingerprint.of(config, job);
+    private JSONObject sourceStatus() {
+        JSONObject json = new JSONObject();
+        json.put("name", job.source);
+        SyncConfig.ConnectionConfig connection = config.connections.get(job.source);
+        json.put("type", connection == null ? null : connection.type.name().toLowerCase(Locale.ROOT));
+        return json;
+    }
+
+    private JSONObject targetStatus() {
+        JSONObject json = new JSONObject();
+        json.put("name", job.target);
+        json.put("catalog", target.catalog());
+        json.put("schema", targetConfig.schema);
+        return json;
+    }
+
+    private void putCheckpointAndLag(JSONObject json) {
+        TxPosition current = position;
+        if (current == null) {
+            return;
+        }
+        JSONObject checkpoint = new JSONObject();
+        checkpoint.put("type", current.typeName());
+        checkpoint.put("value", current.display());
+        json.put("checkpoint", checkpoint);
+        Long lag = null;
+        try {
+            if (current.isPg() && source != null) {
+                lag = source.lagBytes(current.lsn);
+            } else if (!current.isPg() && mysqlSource != null) {
+                lag = mysqlSource.lagBytes(current.binlogFile, current.binlogPosition);
+            }
+        } catch (Exception e) {
+            logger.debug("[DBSYNCER][{}] lag calculation failed: {}", job.name, e.getMessage());
+        }
+        if (lag != null) {
+            JSONObject lagJson = new JSONObject();
+            lagJson.put("bytes", lag);
+            lagJson.put("updatedAt", Instant.now().toString());
+            json.put("lag", lagJson);
+        }
+    }
+
+    private JSONObject metricsStatus() {
+        JSONObject json = new JSONObject();
+        json.put("eventsRead", metrics.eventsRead.get());
+        json.put("eventsApplied", metrics.eventsApplied.get());
+        json.put("inserts", metrics.inserts.get());
+        json.put("updates", metrics.updates.get());
+        json.put("deletes", metrics.deletes.get());
+        json.put("batches", metrics.batches.get());
+        json.put("lastCommitAt", metrics.lastCommitAt <= 0 ? null
+                : Instant.ofEpochMilli(metrics.lastCommitAt).toString());
+        return json;
+    }
+
+    private JSONArray tableStatus() {
+        JSONArray tables = new JSONArray();
+        Map<String, SyncStateStore.TableState> states;
+        try {
+            states = stateStore.loadTableStates(job.name);
+        } catch (SQLException e) {
+            return tables;
+        }
+        for (TableMapping mapping : mappings) {
+            JSONObject table = new JSONObject();
+            table.put("source", mapping.source().qualifiedName());
+            table.put("target", mapping.target().schema + "." + mapping.target().table);
+            SyncStateStore.TableState tableState = states.get(mapping.sourceKey());
+            table.put("snapshotDone", tableState != null && tableState.snapshotDone);
+            table.put("snapshotRows", tableState == null ? 0 : tableState.snapshotRows);
+            table.put("lastOp", tableState == null ? null : tableState.lastOp);
+            tables.add(table);
+        }
+        return tables;
     }
 }

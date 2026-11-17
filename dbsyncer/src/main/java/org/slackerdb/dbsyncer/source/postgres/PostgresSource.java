@@ -11,33 +11,34 @@ import org.slackerdb.dbsyncer.engine.ChangeEvent;
 import org.slackerdb.dbsyncer.engine.SyncPauseException;
 import org.slackerdb.dbsyncer.engine.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
-import org.slackerdb.dbsyncer.source.SnapshotConsumer;
 import org.slackerdb.dbsyncer.source.FlushHandler;
+import org.slackerdb.dbsyncer.source.SnapshotConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SourceTable;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
+import org.slackerdb.dbsyncer.source.TableSnapshotReader;
 import org.slackerdb.dbsyncer.target.TableMapping;
+import org.slackerdb.dbsyncer.util.ReplicationNames;
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 import org.slf4j.Logger;
 
 import java.nio.ByteBuffer;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
+ * PostgreSQL 源：publication/slot 维护、快照、WAL（pgoutput）读取、LSN 反馈。
  */
 public final class PostgresSource {
 
@@ -50,10 +51,13 @@ public final class PostgresSource {
     private final Logger logger;
     private final Set<String> abandonedTables = new HashSet<>();
     private final Set<String> noPkWarned = new HashSet<>();
+    private final java.util.concurrent.atomic.AtomicBoolean abortRequested =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private volatile boolean stopped;
     private volatile PGReplicationStream stream;
     private volatile Connection replicationConnection;
+    private volatile int replicationBackendPid;
     private volatile long appliedLsn;
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
@@ -66,10 +70,6 @@ public final class PostgresSource {
         this.reconnect = reconnect;
         this.beforeReconnect = beforeReconnect;
         this.logger = logger;
-    }
-
-    public SyncConfig.ReplicationConfig replication() {
-        return replication;
     }
 
     /** 当前 WAL 与已应用 LSN 的字节差；用于 /dbsyncer/jobs 状态。 */
@@ -100,8 +100,8 @@ public final class PostgresSource {
                 || !job.replication.specified.isEmpty() || !connection.replication.specified.isEmpty()) {
             return;
         }
-        String publication = derive("sdb_pub_", job.name);
-        String slot = derive("sdb_slot_", job.name);
+        String publication = ReplicationNames.publication(job.name);
+        String slot = ReplicationNames.slot(job.name);
         try (Connection jdbc = SourceConnections.open(connection)) {
             try (PreparedStatement statement = jdbc.prepareStatement(
                     "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=?")) {
@@ -119,20 +119,18 @@ public final class PostgresSource {
         }
     }
 
-    private static String derive(String prefix, String jobName) {
-        String cleaned = jobName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
-        String value = prefix + cleaned;
-        return value.length() > 63 ? value.substring(0, 63) : value;
-    }
-
+    /**
+     * 启动 CDC 前的准备工作：校验 wal_level、维护 publication、无主键表设 REPLICA IDENTITY FULL、
+     * 确认复制槽。返回本次 CDC 的起点。
+     */
     public Prepared prepare(long resumeLsn) throws SQLException {
         String publication = replication.publication == null || replication.publication.isBlank()
-                ? derive("sdb_pub_", job.name)
+                ? ReplicationNames.publication(job.name)
                 : replication.publication;
         String slot = replication.slot == null || replication.slot.isBlank()
-                ? derive("sdb_slot_", job.name)
+                ? ReplicationNames.slot(job.name)
                 : replication.slot;
-        // startWal() reads the derived names back from this config object.
+        // startWal() 从这里读回最终名称。
         replication.publication = publication;
         replication.slot = slot;
 
@@ -145,7 +143,7 @@ public final class PostgresSource {
         long slotLsn = ensureSlot(slot, resumeLsn);
         long startLsn = resumeLsn > 0 ? resumeLsn : slotLsn;
         appliedLsn = startLsn;
-        return new Prepared(publication, slot, startLsn);
+        return new Prepared(startLsn);
     }
 
     private void checkWalLevel(Connection connection) throws SQLException {
@@ -160,7 +158,8 @@ public final class PostgresSource {
     private void ensurePublication(Connection connection, String publication) throws SQLException {
         List<String> tables = new ArrayList<>();
         for (TableMapping mapping : mappings) {
-            tables.add(SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table));
+            tables.add(SqlIdentifiers.quote(mapping.source().schema) + "."
+                    + SqlIdentifiers.quote(mapping.source().table));
         }
         if (tables.isEmpty()) {
             throw new SQLException("no target tables for publication");
@@ -168,12 +167,14 @@ public final class PostgresSource {
         String tableList = String.join(", ", tables);
         if (publicationExists(connection, publication)) {
             try (Statement statement = connection.createStatement()) {
-                statement.execute("ALTER PUBLICATION " + SqlIdentifiers.quote(publication) + " SET TABLE " + tableList);
+                statement.execute("ALTER PUBLICATION " + SqlIdentifiers.quote(publication)
+                        + " SET TABLE " + tableList);
             }
             logger.info("[DBSYNCER][{}] publication [{}] updated: {}", job.name, publication, tables);
         } else {
             try (Statement statement = connection.createStatement()) {
-                statement.execute("CREATE PUBLICATION " + SqlIdentifiers.quote(publication) + " FOR TABLE " + tableList);
+                statement.execute("CREATE PUBLICATION " + SqlIdentifiers.quote(publication)
+                        + " FOR TABLE " + tableList);
             }
             logger.info("[DBSYNCER][{}] publication [{}] created: {}", job.name, publication, tables);
         }
@@ -189,16 +190,22 @@ public final class PostgresSource {
         }
     }
 
+    /**
+     * 无主键表没有稳定行标识，PG 不会为 UPDATE/DELETE 提供 before image；设为 FULL 让逻辑复制
+     * 至少能下发旧行。作业级 {@code primaryKey} 覆盖不影响这里：它不是 PG 的行标识。
+     */
     private void applyReplicaIdentityFull(Connection connection) throws SQLException {
         for (TableMapping mapping : mappings) {
             if (!mapping.source().primaryKey.isEmpty()) {
                 continue;
             }
-            String table = SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table);
+            String table = SqlIdentifiers.quote(mapping.source().schema) + "."
+                    + SqlIdentifiers.quote(mapping.source().table);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + table + " REPLICA IDENTITY FULL");
             }
-            logger.info("[DBSYNCER][{}] set REPLICA IDENTITY FULL on {}", job.name, mapping.source().qualifiedName());
+            logger.info("[DBSYNCER][{}] set REPLICA IDENTITY FULL on {}",
+                    job.name, mapping.source().qualifiedName());
         }
     }
 
@@ -256,7 +263,7 @@ public final class PostgresSource {
         }
     }
 
-    /** */
+    /** 阻塞读取 WAL，按事务回调；连接中断按配置重连。 */
     public void startWal(long startLsn, BatchConsumer consumer) throws Exception {
         long lsn = startLsn;
         int failures = 0;
@@ -266,13 +273,15 @@ public final class PostgresSource {
                 try (Connection replicationConn = openReplication()) {
                     replicationConnection = replicationConn;
                     PGConnection pg = replicationConn.unwrap(PGConnection.class);
+                    replicationBackendPid = pg.getBackendPID();
                     ChainedLogicalStreamBuilder builder = pg.getReplicationAPI()
                             .replicationStream()
                             .logical()
                             .withSlotName(replication.slot)
                             .withSlotOption("proto_version", 1)
                             .withSlotOption("publication_names", replication.publication)
-                            .withStartPosition(LogSequenceNumber.valueOf(lsn));
+                            .withStartPosition(LogSequenceNumber.valueOf(lsn))
+                            .withStatusInterval(statusIntervalMillis(), TimeUnit.MILLISECONDS);
                     stream = builder.start();
                     connectedAt = System.currentTimeMillis();
                     logger.info("[DBSYNCER][{}] logical replication started at {} (slot={}, publication={})",
@@ -311,18 +320,22 @@ public final class PostgresSource {
         }
     }
 
+    private int statusIntervalMillis() {
+        long value = Math.max(100, replication.statusIntervalMs);
+        return (int) Math.min(Integer.MAX_VALUE, value);
+    }
+
     private void readLoop(BatchConsumer consumer) throws Exception {
         PgOutputDecoder decoder = new PgOutputDecoder();
         List<ChangeEvent> events = new ArrayList<>();
-        long lastFeedback = System.currentTimeMillis();
         while (!stopped && !Thread.currentThread().isInterrupted()) {
-            ByteBuffer buffer = stream.readPending();
+            PGReplicationStream current = stream;
+            if (current == null) {
+                return;
+            }
+            // 阻塞读：有数据立即返回，到 statusInterval 仍无数据返回 null（驱动负责发心跳/反馈）。
+            ByteBuffer buffer = current.read();
             if (buffer == null) {
-                sleep(50);
-                if (System.currentTimeMillis() - lastFeedback >= replication.statusIntervalMs) {
-                    feedback(appliedLsn);
-                    lastFeedback = System.currentTimeMillis();
-                }
                 continue;
             }
             char messageType = (char) (buffer.get() & 0xFF);
@@ -333,12 +346,13 @@ public final class PostgresSource {
                     if (isAbandoned(relation)) {
                         return;
                     }
-                    events.add(ChangeEvent.insert(relation.schema, relation.table, after, System.currentTimeMillis()));
+                    events.add(ChangeEvent.insert(relation.schema, relation.table, after,
+                            System.currentTimeMillis()));
                 }
 
                 @Override
                 public void onUpdate(PgOutputDecoder.RelationInfo relation, Map<String, Object> before,
-                                     Map<String, Object> after, java.util.Set<String> missing) {
+                                     Map<String, Object> after, Set<String> missing) {
                     if (isAbandoned(relation) || skipNoPk(relation, "UPDATE")) {
                         return;
                     }
@@ -351,7 +365,8 @@ public final class PostgresSource {
                     if (isAbandoned(relation) || skipNoPk(relation, "DELETE")) {
                         return;
                     }
-                    events.add(ChangeEvent.delete(relation.schema, relation.table, before, System.currentTimeMillis()));
+                    events.add(ChangeEvent.delete(relation.schema, relation.table, before,
+                            System.currentTimeMillis()));
                 }
 
                 @Override
@@ -365,13 +380,14 @@ public final class PostgresSource {
                         if (isAbandoned(relation)) {
                             continue;
                         }
-                        events.add(ChangeEvent.truncate(relation.schema, relation.table, System.currentTimeMillis()));
+                        events.add(ChangeEvent.truncate(relation.schema, relation.table,
+                                System.currentTimeMillis()));
                     }
                 }
 
                 @Override
                 public void onBegin(long finalLsn) {
-                    // finalLsn is the transaction's final LSN; commit LSN is used for checkpoint.
+                    // finalLsn 是事务最终 LSN；检查点用 commit LSN。
                 }
 
                 @Override
@@ -388,7 +404,7 @@ public final class PostgresSource {
         }
     }
 
-    /** 目标批提交/检查点完成后由 writer 调用，避免提前 ACK 未落盘事务。 */
+    /** 目标批提交/检查点完成后由 JobRuntime 调用，避免提前 ACK 未落盘事务。 */
     public void acknowledge(long lsn) {
         if (lsn > appliedLsn) {
             appliedLsn = lsn;
@@ -411,16 +427,14 @@ public final class PostgresSource {
         }
     }
 
+    /**
+     * 目标表没有主键时无法定位行，UPDATE/DELETE 只能跳过；作业级 {@code primaryKey} 覆盖
+     * 同样会写进目标主键，所以这里看目标主键而不是源库主键。
+     */
     private boolean skipNoPk(PgOutputDecoder.RelationInfo relation, String operation) {
         String key = (relation.schema + "." + relation.table).toLowerCase(Locale.ROOT);
-        TableMapping mapping = null;
-        for (TableMapping candidate : mappings) {
-            if (candidate.sourceKey().equals(key)) {
-                mapping = candidate;
-                break;
-            }
-        }
-        if (mapping == null || !mapping.source().primaryKey.isEmpty()) {
+        TableMapping mapping = mappingFor(key);
+        if (mapping == null || mapping.hasPrimaryKey()) {
             return false;
         }
         if (noPkWarned.add(key)) {
@@ -428,6 +442,15 @@ public final class PostgresSource {
                     job.name, mapping.source().qualifiedName(), operation);
         }
         return true;
+    }
+
+    private TableMapping mappingFor(String key) {
+        for (TableMapping candidate : mappings) {
+            if (candidate.sourceKey().equals(key)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private boolean isAbandoned(PgOutputDecoder.RelationInfo relation) {
@@ -443,13 +466,7 @@ public final class PostgresSource {
         if (abandonedTables.contains(key)) {
             return;
         }
-        TableMapping mapping = null;
-        for (TableMapping candidate : mappings) {
-            if (candidate.sourceKey().equals(key)) {
-                mapping = candidate;
-                break;
-            }
-        }
+        TableMapping mapping = mappingFor(key);
         if (mapping == null) {
             return;
         }
@@ -482,7 +499,8 @@ public final class PostgresSource {
     }
 
     /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
-    public long snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
+    public long snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer)
+            throws Exception {
         try (Connection connection = openJdbc()) {
             connection.setAutoCommit(false);
             try {
@@ -499,9 +517,15 @@ public final class PostgresSource {
                     snapshotLsn = LogSequenceNumber.valueOf(rs.getString(1)).asLong();
                 }
                 for (TableMapping mapping : mappings) {
-                    consumer.begin(mapping);
-                    long total = snapshotTableInternal(connection, mapping, snapshot, consumer::rows);
-                    consumer.end(mapping, total);
+                    TableMappingRef table = ref(mapping);
+                    consumer.begin(table);
+                    long total = TableSnapshotReader.read(connection, table,
+                            "SELECT * FROM " + SqlIdentifiers.quote(mapping.source().schema) + "."
+                                    + SqlIdentifiers.quote(mapping.source().table),
+                            snapshot.fetchSize, consumer::rows);
+                    consumer.end(table, total);
+                    logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
+                            mapping.source().qualifiedName(), total);
                 }
                 connection.rollback();
                 return snapshotLsn;
@@ -515,7 +539,7 @@ public final class PostgresSource {
         }
     }
 
-    /** */
+    /** 单表快照（非 resync）：独立一致性读事务。 */
     public long snapshotTable(TableMapping mapping, SyncConfig.SnapshotConfig snapshot,
                               SnapshotConsumer consumer) throws Exception {
         try (Connection connection = openJdbc()) {
@@ -525,8 +549,14 @@ public final class PostgresSource {
             } catch (SQLException ignored) {
             }
             try {
-                long total = snapshotTableInternal(connection, mapping, snapshot, consumer);
+                TableMappingRef table = ref(mapping);
+                long total = TableSnapshotReader.read(connection, table,
+                        "SELECT * FROM " + SqlIdentifiers.quote(mapping.source().schema) + "."
+                                + SqlIdentifiers.quote(mapping.source().table),
+                        snapshot.fetchSize, consumer::accept);
                 connection.rollback();
+                logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
+                        mapping.source().qualifiedName(), total);
                 return total;
             } catch (Exception e) {
                 try {
@@ -538,63 +568,52 @@ public final class PostgresSource {
         }
     }
 
-    private long snapshotTableInternal(Connection connection, TableMapping mapping,
-                                       SyncConfig.SnapshotConfig snapshot,
-                                       SnapshotConsumer consumer) throws Exception {
-        String table = SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table);
-        String sql = "SELECT * FROM " + table;
-        long total = 0;
-        try (Statement statement = connection.createStatement()) {
-            statement.setFetchSize(Math.max(1, snapshot.fetchSize));
-            try (ResultSet rs = statement.executeQuery(sql)) {
-                List<Map<String, Object>> rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
-                while (rs.next()) {
-                    rows.add(readRow(rs));
-                    total++;
-                    if (rows.size() >= Math.min(snapshot.fetchSize, 2000)) {
-                        consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table),
-                                rows, total);
-                        rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
-                    }
-                }
-                if (!rows.isEmpty()) {
-                    consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table), rows, total);
-                }
-            }
-        }
-        logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                mapping.source().qualifiedName(), total);
-        return total;
-    }
-
-    private Map<String, Object> readRow(ResultSet rs) throws SQLException {
-        var metadata = rs.getMetaData();
-        Map<String, Object> row = new LinkedHashMap<>();
-        for (int i = 1; i <= metadata.getColumnCount(); i++) {
-            Object value = rs.getObject(i);
-            row.put(metadata.getColumnName(i), normalize(value));
-        }
-        return row;
-    }
-
-    private Object normalize(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof java.sql.Array array) {
-            return array.toString();
-        }
-        if (value instanceof byte[] || value instanceof Number || value instanceof Boolean
-                || value instanceof String || value instanceof java.util.Date
-                || value instanceof java.time.temporal.Temporal) {
-            return value;
-        }
-        return value.toString();
+    private static TableMappingRef ref(TableMapping mapping) {
+        return new TableMappingRef(mapping.source().schema, mapping.source().table);
     }
 
     public void stop() {
         stopped = true;
-        closeStream();
+        abortReplication();
+    }
+
+    /**
+     * 从其它线程中止阻塞中的 WAL 读。
+     *
+     * <p>pgjdbc 的 {@code read()} 会一直阻塞到服务端发来消息（最坏要等 walsender 的心跳，
+     * 实测可达 60s+），而且 {@code stream.close()}/{@code connection.close()} 会和读线程抢同一把锁、
+     * 同样卡住。所以这里异步关闭，并主动终止本次复制的后端进程（同角色允许），
+     * 让读循环立即出错退出，stop 不会被拖住。</p>
+     */
+    private void abortReplication() {
+        int pid = replicationBackendPid;
+        if (stream == null && pid <= 0) {
+            return;
+        }
+        if (!abortRequested.compareAndSet(false, true)) {
+            return;
+        }
+        Thread closer = new Thread(() -> {
+            terminateBackend(pid);
+            closeStream();
+        }, "dbsync-pg-abort-" + job.name);
+        closer.setDaemon(true);
+        closer.start();
+    }
+
+    private void terminateBackend(int pid) {
+        if (pid <= 0) {
+            return;
+        }
+        try (Connection admin = openJdbc();
+             PreparedStatement statement = admin.prepareStatement("SELECT pg_terminate_backend(?)")) {
+            statement.setInt(1, pid);
+            statement.execute();
+            logger.info("[DBSYNCER][{}] terminated replication backend {} to stop", job.name, pid);
+        } catch (SQLException e) {
+            logger.debug("[DBSYNCER][{}] cannot terminate replication backend {}: {}",
+                    job.name, pid, e.getMessage());
+        }
     }
 
     private void closeStream() {
@@ -617,25 +636,16 @@ public final class PostgresSource {
     }
 
     private Connection openJdbc() throws SQLException {
-        SourceConnections.loadDriver(connectionConfig);
-        Properties properties = new Properties();
-        properties.setProperty("user", connectionConfig.username);
-        properties.setProperty("password", connectionConfig.password == null ? "" : connectionConfig.password);
-        properties.setProperty("ApplicationName", "slackerdb-dbsyncer/" + job.name);
-        connectionConfig.properties.forEach(properties::setProperty);
-        return DriverManager.getConnection(connectionConfig.url, properties);
+        return SourceConnections.open(connectionConfig,
+                Map.of("ApplicationName", "slackerdb-dbsyncer/" + job.name));
     }
 
     private Connection openReplication() throws SQLException {
-        SourceConnections.loadDriver(connectionConfig);
-        Properties properties = new Properties();
-        properties.setProperty("user", connectionConfig.username);
-        properties.setProperty("password", connectionConfig.password == null ? "" : connectionConfig.password);
-        properties.setProperty("replication", "database");
-        properties.setProperty("assumeMinServerVersion", "9.4");
-        properties.setProperty("preferQueryMode", "simple");
-        connectionConfig.properties.forEach(properties::setProperty);
-        return DriverManager.getConnection(connectionConfig.url, properties);
+        return SourceConnections.open(connectionConfig, Map.of(
+                "replication", "database",
+                "assumeMinServerVersion", "9.4",
+                "preferQueryMode", "simple",
+                "ApplicationName", "slackerdb-dbsyncer/" + job.name));
     }
 
     private boolean sleep(long millis) {
@@ -670,6 +680,7 @@ public final class PostgresSource {
         return false;
     }
 
-    public record Prepared(String publication, String slot, long startLsn) {
+    /** 本次 CDC 的起点（复制槽一致点或已有检查点）。 */
+    public record Prepared(long startLsn) {
     }
 }

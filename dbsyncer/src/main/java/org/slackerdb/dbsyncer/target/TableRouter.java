@@ -9,29 +9,32 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * 解析 include/exclude 规则、读取源表元数据、生成目标表结构。
  */
 public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connection,
-                          SyncConfig.TargetConfig targetConfig, SyncConfig.JobConfig job, String targetCatalog) {
+                          SyncConfig.TargetConfig targetConfig, SyncConfig.JobConfig job,
+                          String targetCatalog) {
 
     private static final Pattern TARGET_IDENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_$]{0,127}");
 
     public List<TableMapping> resolve(Connection sourceConnection) throws SQLException {
-        List<SourceRef> sourceTables = listTables(sourceConnection);
+        RuleSet rules = RuleSet.compile(job.tables);
         List<TableMapping> mappings = new ArrayList<>();
-        for (SourceRef ref : sourceTables) {
+        for (SourceRef ref : listTables(sourceConnection)) {
             String fullName = ref.schema + "." + ref.table;
-            if (excluded(fullName)) {
+            if (rules.excluded(fullName)) {
                 continue;
             }
-            RuleMatch rule = matchingRule(fullName);
+            RuleMatch rule = rules.ruleFor(fullName);
             if (rule == null) {
                 continue;
             }
@@ -45,6 +48,27 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             throw new SQLException("no source table matched include/exclude rules for job [" + job.name + "]");
         }
         return mappings;
+    }
+
+    /**
+     * 单表解析：DDL 动态建表/改表时使用。
+     */
+    public TableMapping resolveOne(Connection sourceConnection, String schema, String table)
+            throws SQLException {
+        RuleSet rules = RuleSet.compile(job.tables);
+        String fullName = schema + "." + table;
+        if (rules.excluded(fullName)) {
+            return null;
+        }
+        RuleMatch rule = rules.ruleFor(fullName);
+        if (rule == null) {
+            return null;
+        }
+        SourceTable source = loadSourceTable(sourceConnection, schema, table);
+        if (source.columns.isEmpty()) {
+            return null;
+        }
+        return buildMapping(source, rule);
     }
 
     private List<SourceRef> listTables(Connection connection) throws SQLException {
@@ -71,65 +95,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         return result;
     }
 
-    private boolean excluded(String fullName) {
-        for (String pattern : job.tables.exclude) {
-            if (glob(pattern, fullName)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private RuleMatch matchingRule(String fullName) {
-        for (SyncConfig.TableRule rule : job.tables.include) {
-            TablePattern pattern;
-            try {
-                pattern = TablePattern.compile(rule.match, job.tables.caseSensitive);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("invalid include match [" + rule.match + "]: " + e.getMessage(), e);
-            }
-            if (pattern.matches(fullName)) {
-                return new RuleMatch(rule, pattern);
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 单表解析：DDL 动态建表/改表时使用。
-     */
-    public TableMapping resolveOne(Connection sourceConnection, String schema, String table) throws SQLException {
-        String fullName = schema + "." + table;
-        if (excluded(fullName)) {
-            return null;
-        }
-        RuleMatch rule = matchingRule(fullName);
-        if (rule == null) {
-            return null;
-        }
-        SourceTable source = loadSourceTable(sourceConnection, schema, table);
-        if (source.columns.isEmpty()) {
-            return null;
-        }
-        return buildMapping(source, rule);
-    }
-
-    private boolean glob(String pattern, String value) {
-        StringBuilder regex = new StringBuilder("^");
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
-            switch (c) {
-                case '*' -> regex.append("[^.]*");
-                case '?' -> regex.append("[^.]");
-                default -> regex.append(Pattern.quote(String.valueOf(c)));
-            }
-        }
-        regex.append('$');
-        int flags = job.tables.caseSensitive ? 0 : Pattern.CASE_INSENSITIVE;
-        return Pattern.compile(regex.toString(), flags).matcher(value).matches();
-    }
-
-    private SourceTable loadSourceTable(Connection connection, String schema, String table) throws SQLException {
+    private SourceTable loadSourceTable(Connection connection, String schema, String table)
+            throws SQLException {
         boolean mysql = this.connection.type == SyncConfig.SourceType.MYSQL;
         DatabaseMetaData metaData = connection.getMetaData();
         SourceTable source = new SourceTable(schema, table, mysql ? "mysql" : "postgres");
@@ -143,8 +110,7 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
                         rs.getString("TYPE_NAME"),
                         rs.getInt("DATA_TYPE"),
                         rs.getInt("COLUMN_SIZE"),
-                        rs.getInt("DECIMAL_DIGITS"),
-                        rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls
+                        rs.getInt("DECIMAL_DIGITS")
                 );
                 try {
                     String generated = rs.getString("IS_GENERATEDCOLUMN");
@@ -196,27 +162,32 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         SyncConfig.TableRule rule = ruleMatch.rule();
         String targetName;
         try {
-            targetName = ruleMatch.pattern().expandTarget(rule.target, source.table, source.qualifiedName());
+            targetName = ruleMatch.pattern().expandTarget(rule.target, source.table,
+                    source.qualifiedName());
         } catch (IllegalArgumentException e) {
             throw new SQLException("invalid target table pattern for " + source.qualifiedName() + ": "
                     + e.getMessage(), e);
         }
         if (!TARGET_IDENT.matcher(targetName).matches()) {
-            throw new SQLException("invalid target table name [" + targetName + "] for " + source.qualifiedName());
+            throw new SQLException("invalid target table name [" + targetName + "] for "
+                    + source.qualifiedName());
         }
         TargetTable target = new TargetTable(targetCatalog, targetConfig.schema, targetName);
         Map<String, String> rename = lowerKeys(rule.columns.rename);
         Map<String, String> types = lowerKeys(rule.columns.types);
 
+        Set<String> targetColumns = new HashSet<>();
         List<SourceTable.SourceColumn> selected = selectedColumns(source, rule.columns);
         for (SourceTable.SourceColumn column : selected) {
             String targetColumn = rename.getOrDefault(column.name.toLowerCase(Locale.ROOT), column.name);
+            requireUniqueColumn(targetColumns, targetColumn, source);
             String duckType = types.getOrDefault(targetColumn.toLowerCase(Locale.ROOT),
                     TypeMapper.map(source.dbType, column));
             target.add(new TargetTable.TargetColumn(targetColumn, duckType, column.name, null));
         }
         for (Map.Entry<String, String> entry : rule.columns.constants.entrySet()) {
             String targetColumn = entry.getKey();
+            requireUniqueColumn(targetColumns, targetColumn, source);
             String duckType = types.getOrDefault(targetColumn.toLowerCase(Locale.ROOT), "VARCHAR");
             target.add(new TargetTable.TargetColumn(targetColumn, duckType, null, entry.getValue()));
         }
@@ -224,7 +195,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         List<String> sourcePk = rule.primaryKey.isEmpty() ? source.primaryKey : rule.primaryKey;
         for (String pk : sourcePk) {
             if (source.column(pk) == null) {
-                throw new SQLException("primary key column [" + pk + "] not found in " + source.qualifiedName());
+                throw new SQLException("primary key column [" + pk + "] not found in "
+                        + source.qualifiedName());
             }
             String targetColumn = rename.getOrDefault(pk.toLowerCase(Locale.ROOT), pk);
             if (target.target(targetColumn) == null) {
@@ -235,6 +207,14 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         }
 
         return new TableMapping(source, target, job.name);
+    }
+
+    private static void requireUniqueColumn(Set<String> seen, String targetColumn, SourceTable source)
+            throws SQLException {
+        if (!seen.add(targetColumn.toLowerCase(Locale.ROOT))) {
+            throw new SQLException("duplicate target column [" + targetColumn + "] for "
+                    + source.qualifiedName() + "; check columns.rename / columns.constants");
+        }
     }
 
     private List<SourceTable.SourceColumn> selectedColumns(SourceTable source, SyncConfig.ColumnRule columns) {
@@ -275,5 +255,50 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
     }
 
     private record RuleMatch(SyncConfig.TableRule rule, TablePattern pattern) {
+    }
+
+    /** include/exclude 规则编译结果；表匹配与排除共用同一套 {@link TablePattern} 语义。 */
+    private record RuleSet(List<RuleMatch> includes, List<TablePattern> excludes) {
+
+        static RuleSet compile(SyncConfig.TablesConfig tables) {
+            List<RuleMatch> includes = new ArrayList<>();
+            for (SyncConfig.TableRule rule : tables.include) {
+                try {
+                    includes.add(new RuleMatch(rule,
+                            TablePattern.compile(rule.match, tables.caseSensitive)));
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("invalid include match [" + rule.match + "]: "
+                            + e.getMessage(), e);
+                }
+            }
+            List<TablePattern> excludes = new ArrayList<>();
+            for (String exclude : tables.exclude) {
+                try {
+                    excludes.add(TablePattern.compile(exclude, tables.caseSensitive));
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("invalid exclude match [" + exclude + "]: "
+                            + e.getMessage(), e);
+                }
+            }
+            return new RuleSet(includes, excludes);
+        }
+
+        boolean excluded(String fullName) {
+            for (TablePattern pattern : excludes) {
+                if (pattern.matches(fullName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        RuleMatch ruleFor(String fullName) {
+            for (RuleMatch match : includes) {
+                if (match.pattern().matches(fullName)) {
+                    return match;
+                }
+            }
+            return null;
+        }
     }
 }

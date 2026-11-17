@@ -86,14 +86,4 @@ public final class SyncConfigLoader {
         String message = current.getMessage();
         return message == null ? current.getClass().getSimpleName() : message;
     }
-
-    /** 仅用于测试/诊断：把解析后的关键结构转成可读文本。 */
-    public static String describe(SyncConfig config) {
-        List<String> jobs = new ArrayList<>();
-        for (SyncConfig.JobConfig job : config.jobs) {
-            jobs.add(job.name + "(" + job.source + "→" + job.target + ")");
-        }
-        return "jobs=" + jobs + ", connections=" + config.connections.keySet()
-                + ", targets=" + config.targets.keySet();
-    }
 }

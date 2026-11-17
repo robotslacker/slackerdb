@@ -2,6 +2,7 @@ package org.slackerdb.dbsyncer.config;
 
 import org.slackerdb.dbsyncer.DbSyncerConfigException;
 import org.slackerdb.dbsyncer.target.TablePattern;
+import org.slackerdb.dbsyncer.util.ReplicationNames;
 
 import java.util.HashSet;
 import java.util.Locale;
@@ -26,6 +27,9 @@ public final class ConfigValidator {
         }
         if (config.targets.isEmpty()) {
             throw new DbSyncerConfigException("$.targets", "at least one target is required");
+        }
+        if (config.jobs.isEmpty()) {
+            throw new DbSyncerConfigException("$.jobs", "at least one job is required");
         }
 
         Set<String> jobNames = new HashSet<>();
@@ -72,6 +76,60 @@ public final class ConfigValidator {
         }
 
         validateTargetTableOwnership(config);
+        validateReplicationNames(config);
+        validateConnectionReplication(config);
+    }
+
+    /** 连接级 replication 默认值同样是对外契约，必须一起校验。 */
+    private static void validateConnectionReplication(SyncConfig config) throws DbSyncerConfigException {
+        for (var entry : config.connections.entrySet()) {
+            SyncConfig.ReplicationConfig replication = entry.getValue().replication;
+            String path = "$.connections." + entry.getKey() + ".replication";
+            validatePgObject(replication.publication, path + ".publication");
+            validatePgObject(replication.slot, path + ".slot");
+        }
+    }
+
+    /**
+     * publication / 复制槽名按作业名派生，派生时会归一化大小写和标点，
+     * 因此 {@code a-b} 与 {@code a_b} 会抢同一个槽。这里按"同一条连接"判重，
+     * 显式写了名字的也要和派生名一起比较。
+     */
+    private static void validateReplicationNames(SyncConfig config) throws DbSyncerConfigException {
+        Set<String> slots = new HashSet<>();
+        Set<String> publications = new HashSet<>();
+        for (int i = 0; i < config.jobs.size(); i++) {
+            SyncConfig.JobConfig job = config.jobs.get(i);
+            SyncConfig.ConnectionConfig connection = config.connections.get(job.source);
+            if (connection.type != SyncConfig.SourceType.POSTGRES) {
+                continue;
+            }
+            String path = "$.jobs[" + i + "]";
+            String publication = firstNonBlank(job.replication.publication,
+                    connection.replication.publication, ReplicationNames.publication(job.name));
+            String slot = firstNonBlank(job.replication.slot,
+                    connection.replication.slot, ReplicationNames.slot(job.name));
+            String scope = connection.url;
+            if (!publications.add(scope + "|" + publication)) {
+                throw new DbSyncerConfigException(path + ".replication.publication",
+                        "another job on connection [" + job.source + "] already uses publication ["
+                                + publication + "]; set a distinct job name or replication.publication");
+            }
+            if (!slots.add(scope + "|" + slot)) {
+                throw new DbSyncerConfigException(path + ".replication.slot",
+                        "another job on connection [" + job.source + "] already uses replication slot ["
+                                + slot + "]; set a distinct job name or replication.slot");
+            }
+        }
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return "";
     }
 
     private static void validatePgJob(SyncConfig.JobConfig job, String path) throws DbSyncerConfigException {
@@ -133,6 +191,12 @@ public final class ConfigValidator {
         for (String exclude : job.tables.exclude) {
             if (exclude == null || exclude.isBlank()) {
                 throw new DbSyncerConfigException(path + ".tables.exclude", "exclude pattern must not be blank");
+            }
+            try {
+                TablePattern.compile(exclude, job.tables.caseSensitive);
+            } catch (IllegalArgumentException e) {
+                throw new DbSyncerConfigException(path + ".tables.exclude",
+                        "invalid exclude pattern: " + e.getMessage());
             }
         }
     }

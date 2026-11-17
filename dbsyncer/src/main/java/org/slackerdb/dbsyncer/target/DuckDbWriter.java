@@ -18,6 +18,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.temporal.Temporal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -26,6 +27,9 @@ import java.util.Objects;
 
 /**
  * DuckDB 写入器：集合式 INSERT / INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
+ *
+ * <p>所有方法都必须经由 {@link DuckDbTarget} 的单写线程执行；DDL 事务上下文按线程保存，
+ * 保证一个作业的 DDL 不会被另一个作业看到。</p>
  */
 public final class DuckDbWriter {
 
@@ -35,7 +39,8 @@ public final class DuckDbWriter {
     private final DuckDbTarget target;
     private final SyncStateStore stateStore;
     private final Logger logger;
-    private Connection ddlTransaction;
+    /** 当前线程正在执行的 DDL 事务连接；非 DDL 场景为 null。 */
+    private final ThreadLocal<Connection> ddlTransaction = new ThreadLocal<>();
 
     public DuckDbWriter(DuckDbTarget target, SyncStateStore stateStore, Logger logger) {
         this.target = target;
@@ -43,11 +48,11 @@ public final class DuckDbWriter {
         this.logger = logger;
     }
 
+    // ------------------------------------------------------------------ DDL
+
     public void addColumn(TableMapping mapping, TargetTable.TargetColumn column) throws SQLException {
-        runDdl(() -> {
-            Connection connection = target.connection();
-            DuckDbDdlGenerator.addColumnIfMissing(connection, mapping.target(), column.name(), column.duckType());
-        });
+        runDdl(() -> DuckDbDdlGenerator.addColumnIfMissing(target.connection(), mapping.target(),
+                column.name(), column.duckType()));
         logger.info("[DBSYNCER][{}] target column added: {}.{} {}",
                 mapping.jobName(), mapping.target().table, column.name(), column.duckType());
     }
@@ -107,12 +112,13 @@ public final class DuckDbWriter {
         });
     }
 
+    /** DDL 与检查点在同一 DuckDB 事务内提交，避免 DDL 已生效但位点未推进。 */
     public void applyDdlTransaction(String jobName, TxPosition position, DdlAction action) throws SQLException {
         target.run(() -> {
             Connection connection = target.connection();
             boolean previous = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            ddlTransaction = connection;
+            ddlTransaction.set(connection);
             try {
                 action.run();
                 stateStore.saveCheckpoint(connection, jobName, position, 0);
@@ -127,25 +133,29 @@ public final class DuckDbWriter {
                 }
                 throw new SQLException("DDL transaction failed: " + e.getMessage(), e);
             } finally {
-                ddlTransaction = null;
+                ddlTransaction.remove();
                 connection.setAutoCommit(previous);
             }
         });
     }
 
+    /** DDL 已在事务中就地执行；否则提交到 DuckDB 单写线程。 */
     private void runDdl(DuckDbTarget.SqlRunnable action) throws SQLException {
-        if (ddlTransaction != null) {
+        if (ddlTransaction.get() != null) {
             action.run();
         } else {
             target.run(action);
         }
     }
 
+    // ------------------------------------------------------------------ 建表
+
     public void prepare(List<TableMapping> mappings) throws SQLException {
-        target.run(() -> {
+        runDdl(() -> {
             Connection connection = target.connection();
             for (TableMapping mapping : mappings) {
-                DuckDbDdlGenerator.ensureSchema(connection, mapping.target().catalog, mapping.target().schema);
+                DuckDbDdlGenerator.ensureSchema(connection, mapping.target().catalog,
+                        mapping.target().schema);
                 DuckDbDdlGenerator.createTable(connection, mapping.target());
             }
         });
@@ -153,13 +163,17 @@ public final class DuckDbWriter {
 
     /** resync：在同一事务内删除并重建所有目标表。 */
     public void rebuild(List<TableMapping> mappings) throws SQLException {
+        if (ddlTransaction.get() != null) {
+            throw new IllegalStateException("rebuild() must not run inside a DDL transaction");
+        }
         target.run(() -> {
             Connection connection = target.connection();
             boolean previous = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
                 for (TableMapping mapping : mappings) {
-                    DuckDbDdlGenerator.ensureSchema(connection, mapping.target().catalog, mapping.target().schema);
+                    DuckDbDdlGenerator.ensureSchema(connection, mapping.target().catalog,
+                            mapping.target().schema);
                     try (Statement statement = connection.createStatement()) {
                         statement.execute("DROP TABLE IF EXISTS " + mapping.target().qualifiedName());
                     }
@@ -180,17 +194,14 @@ public final class DuckDbWriter {
         });
     }
 
-    public long apply(String jobName, ChangeBatch batch, Map<String, TableMapping> mappings) throws SQLException {
-        return apply(jobName, batch, mappings, Integer.MAX_VALUE);
-    }
+    // ------------------------------------------------------------------ DML
 
     /**
      * 按 maxRows 拆成多个 SQL 块执行，但所有块处于同一个 DuckDB 事务：中间块不提交，
      * 只有整个源事务应用成功后才统一提交数据和检查点。任一块失败则整批回滚。
      */
     public long apply(String jobName, ChangeBatch batch, Map<String, TableMapping> mappings, int maxRows)
-            throws SQLException
-    {
+            throws SQLException {
         return target.call(() -> {
             Connection connection = target.connection();
             boolean previousAutoCommit = connection.getAutoCommit();
@@ -238,6 +249,8 @@ public final class DuckDbWriter {
             ChangeEvent first = events.get(index);
             TableMapping mapping = mappingFor(mappings, first);
             if (mapping == null) {
+                logger.debug("[DBSYNCER][{}] skip event for unmapped table {}.{}", jobName,
+                        first.sourceSchema(), first.sourceTable());
                 index++;
                 continue;
             }
@@ -267,54 +280,123 @@ public final class DuckDbWriter {
         return mappings.get((event.sourceSchema() + "." + event.sourceTable()).toLowerCase(Locale.ROOT));
     }
 
-    // ------------------------------------------------------------------ insert/replace
-
     private long applyInsert(Connection connection, TableMapping mapping, List<ChangeEvent> events)
             throws SQLException {
         List<Map<String, Object>> rows = new ArrayList<>(events.size());
         for (ChangeEvent event : events) {
-            rows.add(rowForEvent(mapping, event, true));
+            rows.add(mapping.mapRow(event.after(), true));
         }
-        insertRows(connection, mapping, rows);
+        insertRows(connection, mapping, rows, "INSERT INTO ");
         return rows.size();
     }
 
     private long applyUpdate(Connection connection, TableMapping mapping, List<ChangeEvent> events)
             throws SQLException {
-        if (mapping.target().primaryKey.isEmpty()) {
-            logger.warn("[DBSYNCER][{}] skip UPDATE for {}: no primary key", mapping.jobName(), mapping.display());
+        if (!mapping.hasPrimaryKey()) {
+            logger.warn("[DBSYNCER][{}] skip UPDATE for {}: no primary key",
+                    mapping.jobName(), mapping.display());
             return 0;
         }
         long applied = 0;
         List<Map<String, Object>> replaced = new ArrayList<>();
         for (ChangeEvent event : events) {
             if (primaryKeyChanged(mapping, event)) {
-                if (!replaced.isEmpty()) {
-                    replaceRows(connection, mapping, replaced);
-                    applied += replaced.size();
-                    replaced.clear();
-                }
-                deleteByPrimaryKey(connection, mapping, List.of(mapping.mapRow(event.before(), true)));
+                applied += flushReplaced(connection, mapping, replaced);
+                deleteByPrimaryKey(connection, mapping,
+                        List.of(mapping.mapRow(event.before(), true)));
                 replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)));
                 applied++;
-            } else {
+            } else if (event.missingColumns().isEmpty()) {
                 replaced.add(mapping.mapRow(event.after(), true));
+            } else {
+                // 事件里缺少未变化的列（PG 未变化的 TOAST）：整行替换会把它们写成 null。
+                applied += flushReplaced(connection, mapping, replaced);
+                applied += updatePartialRow(connection, mapping, event);
             }
         }
-        if (!replaced.isEmpty()) {
-            replaceRows(connection, mapping, replaced);
-            applied += replaced.size();
-        }
+        applied += flushReplaced(connection, mapping, replaced);
         return applied;
     }
 
+    private long flushReplaced(Connection connection, TableMapping mapping,
+                               List<Map<String, Object>> replaced) throws SQLException {
+        if (replaced.isEmpty()) {
+            return 0;
+        }
+        long size = replaced.size();
+        replaceRows(connection, mapping, replaced);
+        replaced.clear();
+        return size;
+    }
+
+    /**
+     * 只更新事件里真实出现的列，保留目标表里未随事件下发的值；目标行不存在时补插一行。
+     */
+    private long updatePartialRow(Connection connection, TableMapping mapping, ChangeEvent event)
+            throws SQLException {
+        Map<String, Object> row = mapping.mapRow(event.after(), false);
+        for (String pk : mapping.target().primaryKey) {
+            if (row.get(pk) == null) {
+                logger.warn("[DBSYNCER][{}] skip UPDATE for {}: primary key [{}] missing from event",
+                        mapping.jobName(), mapping.display(), pk);
+                return 0;
+            }
+        }
+        List<String> assignments = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (isPrimaryKeyColumn(mapping, entry.getKey())) {
+                continue;
+            }
+            assignments.add(SqlIdentifiers.quote(entry.getKey()) + " = CAST(? AS "
+                    + mapping.target().target(entry.getKey()).duckType() + ")");
+            values.add(entry.getValue());
+        }
+        if (assignments.isEmpty()) {
+            return 0;
+        }
+        StringBuilder sql = new StringBuilder("UPDATE ").append(mapping.target().qualifiedName())
+                .append(" SET ").append(String.join(", ", assignments)).append(" WHERE ");
+        appendPkWhere(sql, mapping);
+        int updated;
+        try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            int index = 1;
+            for (Object value : values) {
+                bind(statement, index++, value);
+            }
+            for (String pk : mapping.target().primaryKey) {
+                bind(statement, index++, row.get(pk));
+            }
+            updated = statement.executeUpdate();
+        }
+        if (updated == 0) {
+            // 目标行不存在（例如快照未覆盖该行）：按事件里的已知列补插，缺失列为 null。
+            replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)));
+            return 1;
+        }
+        return updated;
+    }
+
+    private static boolean isPrimaryKeyColumn(TableMapping mapping, String column) {
+        for (String pk : mapping.target().primaryKey) {
+            if (pk.equalsIgnoreCase(column)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean primaryKeyChanged(TableMapping mapping, ChangeEvent event) {
-        if (event.before().isEmpty() || mapping.source().primaryKey.isEmpty()) {
+        if (event.before().isEmpty() || !mapping.hasPrimaryKey()) {
             return false;
         }
-        for (String pk : mapping.source().primaryKey) {
-            Object before = event.before().get(pk);
-            Object after = event.after().get(pk);
+        for (String pk : mapping.target().primaryKey) {
+            String sourceColumn = mapping.sourceColumnOf(pk);
+            if (sourceColumn == null) {
+                continue;
+            }
+            Object before = event.before().get(sourceColumn);
+            Object after = event.after().get(sourceColumn);
             if (!Objects.equals(stringValue(before), stringValue(after))) {
                 return true;
             }
@@ -322,12 +404,11 @@ public final class DuckDbWriter {
         return false;
     }
 
-    // ------------------------------------------------------------------ delete
-
     private long applyDelete(Connection connection, TableMapping mapping, List<ChangeEvent> events)
             throws SQLException {
-        if (mapping.target().primaryKey.isEmpty()) {
-            logger.warn("[DBSYNCER][{}] skip DELETE for {}: no primary key", mapping.jobName(), mapping.display());
+        if (!mapping.hasPrimaryKey()) {
+            logger.warn("[DBSYNCER][{}] skip DELETE for {}: no primary key",
+                    mapping.jobName(), mapping.display());
             return 0;
         }
         long applied = 0;
@@ -343,7 +424,8 @@ public final class DuckDbWriter {
                 }
                 int deleted = statement.executeUpdate();
                 if (deleted == 0) {
-                    logger.warn("[DBSYNCER][{}] DELETE affected 0 rows for {}", mapping.jobName(), mapping.display());
+                    logger.warn("[DBSYNCER][{}] DELETE affected 0 rows for {}",
+                            mapping.jobName(), mapping.display());
                 }
                 applied += deleted;
             }
@@ -351,31 +433,20 @@ public final class DuckDbWriter {
         return applied;
     }
 
-    private void deleteByPrimaryKey(Connection connection, TableMapping mapping, List<Map<String, Object>> rows)
-            throws SQLException {
+    private void deleteByPrimaryKey(Connection connection, TableMapping mapping,
+                                    List<Map<String, Object>> rows) throws SQLException {
         List<Map<String, Object>> deduplicated = deduplicate(mapping, rows);
         if (deduplicated.isEmpty()) {
             return;
         }
         int columns = mapping.target().primaryKey.size();
-        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT, MAX_PARAMS_PER_STATEMENT / columns));
+        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT,
+                MAX_PARAMS_PER_STATEMENT / columns));
         for (int offset = 0; offset < deduplicated.size(); offset += chunkRows) {
             int size = Math.min(chunkRows, deduplicated.size() - offset);
             StringBuilder sql = new StringBuilder("DELETE FROM ").append(mapping.target().qualifiedName())
                     .append(" AS t USING (VALUES ");
-            for (int i = 0; i < size; i++) {
-                if (i > 0) {
-                    sql.append(',');
-                }
-                sql.append('(');
-                for (int c = 0; c < columns; c++) {
-                    if (c > 0) {
-                        sql.append(',');
-                    }
-                    sql.append('?');
-                }
-                sql.append(')');
-            }
+            appendValueRows(sql, size, columns);
             sql.append(") AS v(");
             for (int c = 0; c < columns; c++) {
                 if (c > 0) {
@@ -390,8 +461,8 @@ public final class DuckDbWriter {
                 }
                 String pk = mapping.target().primaryKey.get(c);
                 sql.append("t.").append(SqlIdentifiers.quote(pk)).append(" = CAST(v.")
-                        .append(SqlIdentifiers.quote(pk)).append(" AS ").append(mapping.target().target(pk).duckType())
-                        .append(')');
+                        .append(SqlIdentifiers.quote(pk)).append(" AS ")
+                        .append(mapping.target().target(pk).duckType()).append(')');
             }
             try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
                 int index = 1;
@@ -408,13 +479,8 @@ public final class DuckDbWriter {
 
     // ------------------------------------------------------------------ SQL builders
 
-    private void insertRows(Connection connection, TableMapping mapping, List<Map<String, Object>> rows)
-            throws SQLException {
-        insertRows(connection, mapping, rows, "INSERT INTO ");
-    }
-
-    private void replaceRows(Connection connection, TableMapping mapping, List<Map<String, Object>> rows)
-            throws SQLException {
+    private void replaceRows(Connection connection, TableMapping mapping,
+                             List<Map<String, Object>> rows) throws SQLException {
         insertRows(connection, mapping, rows, "INSERT OR REPLACE INTO ");
     }
 
@@ -424,17 +490,13 @@ public final class DuckDbWriter {
             return;
         }
         List<TargetTable.TargetColumn> columns = mapping.target().columns;
-        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT, MAX_PARAMS_PER_STATEMENT / columns.size()));
+        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT,
+                MAX_PARAMS_PER_STATEMENT / columns.size()));
         for (int offset = 0; offset < rows.size(); offset += chunkRows) {
             int size = Math.min(chunkRows, rows.size() - offset);
             StringBuilder sql = new StringBuilder(prefix).append(mapping.target().qualifiedName())
                     .append(" (");
-            for (int i = 0; i < columns.size(); i++) {
-                if (i > 0) {
-                    sql.append(',');
-                }
-                sql.append(SqlIdentifiers.quote(columns.get(i).name()));
-            }
+            appendColumnList(sql, columns);
             sql.append(") SELECT ");
             for (int i = 0; i < columns.size(); i++) {
                 if (i > 0) {
@@ -444,26 +506,9 @@ public final class DuckDbWriter {
                         .append(" AS ").append(columns.get(i).duckType()).append(')');
             }
             sql.append(" FROM (VALUES ");
-            for (int r = 0; r < size; r++) {
-                if (r > 0) {
-                    sql.append(',');
-                }
-                sql.append('(');
-                for (int c = 0; c < columns.size(); c++) {
-                    if (c > 0) {
-                        sql.append(',');
-                    }
-                    sql.append('?');
-                }
-                sql.append(')');
-            }
+            appendValueRows(sql, size, columns.size());
             sql.append(") AS v(");
-            for (int i = 0; i < columns.size(); i++) {
-                if (i > 0) {
-                    sql.append(',');
-                }
-                sql.append(SqlIdentifiers.quote(columns.get(i).name()));
-            }
+            appendColumnList(sql, columns);
             sql.append(')');
             try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
                 int index = 1;
@@ -478,6 +523,31 @@ public final class DuckDbWriter {
         }
     }
 
+    private static void appendColumnList(StringBuilder sql, List<TargetTable.TargetColumn> columns) {
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                sql.append(',');
+            }
+            sql.append(SqlIdentifiers.quote(columns.get(i).name()));
+        }
+    }
+
+    private static void appendValueRows(StringBuilder sql, int rows, int columns) {
+        for (int r = 0; r < rows; r++) {
+            if (r > 0) {
+                sql.append(',');
+            }
+            sql.append('(');
+            for (int c = 0; c < columns; c++) {
+                if (c > 0) {
+                    sql.append(',');
+                }
+                sql.append('?');
+            }
+            sql.append(')');
+        }
+    }
+
     private void appendPkWhere(StringBuilder sql, TableMapping mapping) {
         for (int i = 0; i < mapping.target().primaryKey.size(); i++) {
             if (i > 0) {
@@ -489,18 +559,8 @@ public final class DuckDbWriter {
         }
     }
 
-    // ------------------------------------------------------------------ rows
-
-    private Map<String, Object> rowForEvent(TableMapping mapping, ChangeEvent event, boolean includeMissing) {
-        return mapping.mapRow(event.after(), includeMissing);
-    }
-
-    private Map<String, Object> mapRow(TableMapping mapping, Map<String, Object> sourceRow) {
-        return mapping.mapRow(sourceRow, true);
-    }
-
     private List<Map<String, Object>> deduplicate(TableMapping mapping, List<Map<String, Object>> rows) {
-        if (mapping.target().primaryKey.isEmpty() || rows.size() <= 1) {
+        if (!mapping.hasPrimaryKey() || rows.size() <= 1) {
             return rows;
         }
         Map<String, Map<String, Object>> result = new LinkedHashMap<>();
@@ -519,7 +579,7 @@ public final class DuckDbWriter {
             return null;
         }
         if (value instanceof byte[] bytes) {
-            return java.util.Arrays.toString(bytes);
+            return Arrays.toString(bytes);
         }
         return value.toString();
     }
@@ -543,7 +603,7 @@ public final class DuckDbWriter {
         }
     }
 
-    // ------------------------------------------------------------------ snapshot
+    // ------------------------------------------------------------------ 快照
 
     /** @return true 表示需要执行快照；false 表示 skipIfExists 命中、已直接标记完成。 */
     public boolean beginSnapshot(TableMapping mapping, SyncConfig.SnapshotMode mode) throws SQLException {
@@ -578,9 +638,9 @@ public final class DuckDbWriter {
             try {
                 List<Map<String, Object>> targetRows = new ArrayList<>(rows.size());
                 for (Map<String, Object> row : rows) {
-                    targetRows.add(mapRow(mapping, row));
+                    targetRows.add(mapping.mapRow(row, true));
                 }
-                insertRows(connection, mapping, targetRows);
+                insertRows(connection, mapping, targetRows, "INSERT INTO ");
                 stateStore.upsertTableState(connection, mapping.jobName(), mapping.source().schema,
                         mapping.source().table, mapping.target().schema, mapping.target().table,
                         false, totalRows, null, null);

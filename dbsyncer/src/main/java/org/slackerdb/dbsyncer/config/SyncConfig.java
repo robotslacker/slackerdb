@@ -36,6 +36,10 @@ public final class SyncConfig {
         public long flushIntervalMs = 10_000;
         public int maxBufferedEvents = 100_000;
         public long maxBufferedBytes = 64L * 1024 * 1024;
+        /** 单批写入目标的最大尝试次数；用尽后暂停作业且不推进检查点。 */
+        public int maxAttempts = 3;
+        /** 两次尝试之间的间隔。 */
+        public long retryIntervalMs = 1000;
     }
 
     public static final class ReconnectConfig {

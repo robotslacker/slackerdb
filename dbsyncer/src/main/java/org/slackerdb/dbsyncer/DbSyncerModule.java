@@ -56,6 +56,13 @@ public final class DbSyncerModule {
         if (app == null) {
             throw new IllegalArgumentException("management Javalin app is required");
         }
+        if (host == null) {
+            throw new IllegalArgumentException("DuckDB host is required");
+        }
+        if (host.isDuckLake()) {
+            throw new DbSyncerConfigException("plugin-dbsyncer.config",
+                    "dbsyncer does not support DuckLake instances as the sync target");
+        }
         this.app = app;
         this.logger = logger;
         this.host = host;
@@ -88,7 +95,8 @@ public final class DbSyncerModule {
                     "cannot initialize dbsync state tables: " + e.getMessage(), e);
         }
 
-        this.target = new DuckDbTarget(host, logger);
+        this.target = new DuckDbTarget(host, logger,
+                longProperty(properties, "queryTimeoutMs", DuckDbTarget.DEFAULT_QUERY_TIMEOUT_MS));
         this.writer = new DuckDbWriter(target, stateStore, logger);
         this.jobManager = new JobManager(config, target, stateStore, writer, logger,
                 intProperty(properties, "maxJobs", 16));

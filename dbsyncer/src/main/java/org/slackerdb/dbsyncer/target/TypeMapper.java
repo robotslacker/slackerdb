@@ -22,7 +22,6 @@ public final class TypeMapper {
         boolean unsigned = column.typeDefinition != null
                 && column.typeDefinition.toLowerCase(Locale.ROOT).contains("unsigned");
         boolean mysql = "mysql".equalsIgnoreCase(dbType);
-        boolean postgres = "postgres".equalsIgnoreCase(dbType) || "postgresql".equalsIgnoreCase(dbType);
 
         if (unsigned) {
             return switch (base) {
@@ -61,9 +60,6 @@ public final class TypeMapper {
             default -> {
                 if (base.startsWith("_") || base.endsWith("[]") || base.contains("array")) {
                     yield "VARCHAR";
-                }
-                if (postgres && (base.startsWith("int") || base.startsWith("float"))) {
-                    yield fallback(column.jdbcType);
                 }
                 yield fallback(column.jdbcType);
             }

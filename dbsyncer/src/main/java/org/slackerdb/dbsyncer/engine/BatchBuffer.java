@@ -18,22 +18,18 @@ final class BatchBuffer {
         position = batch.position();
     }
 
-    synchronized void requeue(Pending pending) {
-        if (pending == null || pending.events().isEmpty()) {
-            return;
-        }
-        events.addAll(0, pending.events());
-        bytes += pending.bytes();
-        if (position == null) {
-            position = pending.position();
-        }
+    /** 丢弃缓冲：写入持续失败并暂停作业时使用，重放交给检查点。 */
+    synchronized void clear() {
+        events.clear();
+        position = null;
+        bytes = 0;
     }
 
     synchronized Pending take() {
         if (events.isEmpty()) {
             return null;
         }
-        Pending pending = new Pending(new ArrayList<>(events), position, bytes);
+        Pending pending = new Pending(new ArrayList<>(events), position);
         events.clear();
         position = null;
         bytes = 0;
@@ -69,6 +65,6 @@ final class BatchBuffer {
         return total;
     }
 
-    record Pending(List<ChangeEvent> events, TxPosition position, long bytes) {
+    record Pending(List<ChangeEvent> events, TxPosition position) {
     }
 }

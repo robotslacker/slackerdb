@@ -28,11 +28,4 @@ public final class SqlIdentifiers {
         }
         return quote(catalog) + "." + quote(schema);
     }
-
-    public static String quoteLiteral(String value) {
-        if (value == null) {
-            return "NULL";
-        }
-        return "'" + value.replace("'", "''") + "'";
-    }
 }

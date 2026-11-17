@@ -5,6 +5,7 @@ import org.slackerdb.dbsyncer.config.SyncConfig;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Map;
 import java.util.Properties;
 
 /** 源库 JDBC 连接（元数据/快照/回源补齐共用）。 */
@@ -14,7 +15,23 @@ public final class SourceConnections {
     }
 
     public static Connection open(SyncConfig.ConnectionConfig config) throws SQLException {
+        return open(config, Map.of());
+    }
+
+    /**
+     * @param overrides 仅对本次连接生效的属性（例如 PG 逻辑复制的 {@code replication=database}），
+     *                  优先级高于连接配置里的 {@code properties}
+     */
+    public static Connection open(SyncConfig.ConnectionConfig config, Map<String, String> overrides)
+            throws SQLException {
         loadDriver(config);
+        Properties properties = driverProperties(config);
+        overrides.forEach(properties::setProperty);
+        return DriverManager.getConnection(config.url, properties);
+    }
+
+    /** 连接配置 → 驱动属性；不含连接特有的覆盖项。 */
+    public static Properties driverProperties(SyncConfig.ConnectionConfig config) {
         Properties properties = new Properties();
         properties.setProperty("user", config.username);
         properties.setProperty("password", config.password == null ? "" : config.password);
@@ -22,7 +39,7 @@ public final class SourceConnections {
             properties.setProperty("ApplicationName", "slackerdb-dbsyncer");
         }
         config.properties.forEach(properties::setProperty);
-        return DriverManager.getConnection(config.url, properties);
+        return properties;
     }
 
     /**

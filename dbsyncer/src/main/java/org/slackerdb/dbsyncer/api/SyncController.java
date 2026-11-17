@@ -12,14 +12,24 @@ import org.slackerdb.dbsyncer.engine.JobRuntime;
 import org.slackerdb.dbsyncer.engine.JobState;
 import org.slf4j.Logger;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
 /**
  * /dbsyncer/* REST 路由。
  */
 public final class SyncController {
 
+    /**
+     * 作业状态查询会访问源库（lag 需要新开连接），必须串行化：
+     * 同一时刻只允许一个 /jobs 或 /jobs/{name} 请求在跑，避免轮询打爆源库连接数。
+     */
+    private static final long STATUS_LOCK_WAIT_MS = 5_000;
+
     private final DbSyncerModule module;
     private final Javalin app;
     private final Logger logger;
+    private final ReentrantLock statusLock = new ReentrantLock();
     private boolean registered;
 
     public SyncController(DbSyncerModule module, Javalin app, Logger logger) {
@@ -33,13 +43,14 @@ public final class SyncController {
             return;
         }
         registered = true;
-        app.unsafe.routes.get("/dbsyncer/status", this::status);
-        app.unsafe.routes.get("/dbsyncer/jobs", this::listJobs);
-        app.unsafe.routes.get("/dbsyncer/jobs/{name}", this::getJob);
-        app.unsafe.routes.post("/dbsyncer/jobs/{name}/start", this::startJob);
-        app.unsafe.routes.post("/dbsyncer/jobs/{name}/stop", this::stopJob);
-        app.unsafe.routes.post("/dbsyncer/validate", this::validate);
-        app.unsafe.routes.post("/dbsyncer/reload", this::reload);
+        String base = DbSyncerModule.ROUTE_PREFIX;
+        app.unsafe.routes.get(base + "/status", this::status);
+        app.unsafe.routes.get(base + "/jobs", this::listJobs);
+        app.unsafe.routes.get(base + "/jobs/{name}", this::getJob);
+        app.unsafe.routes.post(base + "/jobs/{name}/start", this::startJob);
+        app.unsafe.routes.post(base + "/jobs/{name}/stop", this::stopJob);
+        app.unsafe.routes.post(base + "/validate", this::validate);
+        app.unsafe.routes.post(base + "/reload", this::reload);
     }
 
     private void status(Context ctx) {
@@ -50,22 +61,49 @@ public final class SyncController {
         if (controlUnavailable(ctx)) {
             return;
         }
-        JSONArray jobs = new JSONArray();
-        for (JobRuntime runtime : module.jobs()) {
-            jobs.add(runtime.status());
+        if (!acquireStatusLock(ctx)) {
+            return;
         }
-        JSONObject data = new JSONObject();
-        data.put("jobs", jobs);
-        ok(ctx, data);
+        try {
+            JSONArray jobs = new JSONArray();
+            for (JobRuntime runtime : module.jobs()) {
+                jobs.add(runtime.status());
+            }
+            JSONObject data = new JSONObject();
+            data.put("jobs", jobs);
+            ok(ctx, data);
+        } finally {
+            statusLock.unlock();
+        }
     }
 
     private void getJob(Context ctx) {
-        JobRuntime runtime = module.jobManager().job(ctx.pathParam("name"));
-        if (runtime == null) {
-            notFound(ctx, "job [" + ctx.pathParam("name") + "] not found");
+        if (!acquireStatusLock(ctx)) {
             return;
         }
-        ok(ctx, runtime.status());
+        try {
+            JobRuntime runtime = module.jobManager().job(ctx.pathParam("name"));
+            if (runtime == null) {
+                notFound(ctx, "job [" + ctx.pathParam("name") + "] not found");
+                return;
+            }
+            ok(ctx, runtime.status());
+        } finally {
+            statusLock.unlock();
+        }
+    }
+
+    private boolean acquireStatusLock(Context ctx) {
+        try {
+            if (statusLock.tryLock(STATUS_LOCK_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        ctx.status(503).json(envelope(503,
+                "another job status request is in progress; retry later", null));
+        return false;
     }
 
     private void startJob(Context ctx) {
@@ -232,11 +270,11 @@ public final class SyncController {
         ctx.status(400).json(envelope(400, message, null));
     }
 
-    private static void internal(Context ctx, Exception e) {
+    private void internal(Context ctx, Exception e) {
+        logger.warn("[DBSYNCER] {} {} failed: {}", ctx.method(), ctx.path(), e.getMessage(), e);
         ctx.status(500).json(envelope(-1, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                 null));
     }
-
     private static JSONObject envelope(int retCode, String retMsg, Object data) {
         JSONObject object = new JSONObject();
         object.put("retCode", retCode);

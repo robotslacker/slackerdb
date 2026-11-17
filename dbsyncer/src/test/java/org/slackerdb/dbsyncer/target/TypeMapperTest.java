@@ -31,6 +31,6 @@ class TypeMapperTest {
     }
 
     private static SourceTable.SourceColumn column(String type, int jdbcType, int size, int digits) {
-        return new SourceTable.SourceColumn("c", type, jdbcType, size, digits, true);
+        return new SourceTable.SourceColumn("c", type, jdbcType, size, digits);
     }
 }

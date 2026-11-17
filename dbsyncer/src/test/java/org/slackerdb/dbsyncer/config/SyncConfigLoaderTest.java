@@ -127,6 +127,83 @@ class SyncConfigLoaderTest {
         assertTrue(error.getMessage().contains("unknown key"), error.getMessage());
     }
 
+    @Test
+    void rejectsDerivedReplicationSlotCollision() {
+        // 派生名会归一化：orders-eu 与 orders_eu 都会得到 sdb_pub_orders_eu / sdb_slot_orders_eu。
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(twoJobsYaml("orders-eu", "orders_eu", null), "test"));
+        assertTrue(error.getMessage().contains("already uses"), error.getMessage());
+    }
+
+    @Test
+    void rejectsExplicitReplicationSlotCollision() {
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(twoJobsYaml("a1", "a2", "shared_slot"), "test"));
+        assertTrue(error.getMessage().contains("replication slot"), error.getMessage());
+    }
+
+    @Test
+    void rejectsInvalidConnectionLevelReplicationName() {
+        String yaml = baseYaml().replace("      statusIntervalMs: 5000",
+                "      statusIntervalMs: 5000\n      slot: BadSlot");
+        DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
+                () -> SyncConfigLoader.loadText(yaml, "test"));
+        assertTrue(error.getMessage().contains("must match"), error.getMessage());
+    }
+
+    @Test
+    void allowsDistinctJobsOnPostgres() throws Exception {
+        SyncConfig config = SyncConfigLoader.loadText(twoJobsYaml("job_one", "job_two", null), "test");
+        assertEquals(2, config.jobs.size());
+    }
+
+    /**
+     * 两个 PG 作业共用一个连接，各同步不同的源表/目标表；slot 为 null 时都走派生名。
+     */
+    private static String twoJobsYaml(String firstName, String secondName, String slot) {
+        StringBuilder yaml = new StringBuilder("""
+                version: 1
+                connections:
+                  pg:
+                    type: postgres
+                    url: jdbc:postgresql://127.0.0.1:5432/appdb
+                    username: sync_user
+                    password: secret
+                targets:
+                  duck:
+                    schema: sync
+                jobs:
+                """);
+        yaml.append(job(firstName, "a", slot));
+        yaml.append(job(secondName, "b", slot));
+        return yaml.toString();
+    }
+
+    private static String job(String name, String table, String slot) {
+        StringBuilder job = new StringBuilder()
+                .append("  - name: ").append(name).append('\n')
+                .append("    source: pg\n")
+                .append("    target: duck\n");
+        if (slot != null) {
+            job.append("    replication:\n").append("      slot: ").append(slot).append('\n');
+        }
+        return job
+                .append("    tables:\n")
+                .append("      include:\n")
+                .append("        - match: \"public.").append(table).append("\"\n")
+                .append("          target: \"").append(table).append("\"\n")
+                .toString();
+    }
+
+    @Test
+    void shippedExampleConfigurationIsValid() throws Exception {
+        Path example = Path.of("..", "dbserver", "conf", "dbsyncer.example.yml");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(example),
+                "example config not present");
+        SyncConfig config = SyncConfigLoader.load(example);
+        assertEquals(2, config.jobs.size());
+    }
+
     private static String baseYaml() {
         try {
             return Files.readString(Path.of("src/test/resources/dbsyncer-valid.yml"), StandardCharsets.UTF_8);
