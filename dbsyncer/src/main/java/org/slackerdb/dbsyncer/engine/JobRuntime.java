@@ -6,6 +6,7 @@ import org.slackerdb.dbsyncer.config.ConfigFingerprint;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.mysql.MySqlDdlApplier;
 import org.slackerdb.dbsyncer.source.mysql.MySqlSource;
 import org.slackerdb.dbsyncer.source.postgres.PostgresSource;
@@ -49,6 +50,7 @@ public final class JobRuntime {
     private volatile JobState state = JobState.STOPPED;
     private volatile String lastError;
     private volatile String lastFailedDdl;
+    private volatile boolean resyncRequested;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
     private volatile TxPosition position;
@@ -111,9 +113,12 @@ public final class JobRuntime {
 
     // ------------------------------------------------------------------ start/stop
 
-    public JobState start(boolean wait, long timeoutMs) {
+    public JobState start(boolean resync) {
         synchronized (stateLock) {
             if (state.isRunning()) {
+                if (resync) {
+                    throw new IllegalStateException("job is running; stop it before resync");
+                }
                 return state;
             }
             if (state == JobState.STOPPING) {
@@ -124,6 +129,7 @@ public final class JobRuntime {
             }
             stopRequested = false;
             lastError = null;
+            resyncRequested = resync;
             completedAt = 0;
             startedAt = System.currentTimeMillis();
             metrics.reset();
@@ -138,10 +144,7 @@ public final class JobRuntime {
             runner = new Thread(this::run, "dbsync-" + job.name);
             runner.setDaemon(true);
             runner.start();
-            if (!wait) {
-                return state;
-            }
-            return awaitState(timeoutMs);
+            return state;
         }
     }
 
@@ -186,40 +189,6 @@ public final class JobRuntime {
                 }
             }
             return state;
-        }
-    }
-
-    public void resync(long timeoutMs) {
-        synchronized (stateLock) {
-            if (state.isRunning()) {
-                throw new IllegalStateException("job is running; stop it before resync");
-            }
-            if (!job.mode.includesSnapshot()) {
-                throw new IllegalStateException("resync requires snapshot mode");
-            }
-        }
-        try {
-            stateStore.clearCheckpoint(job.name);
-            stateStore.clearTableStates(job.name);
-        } catch (SQLException e) {
-            throw new IllegalStateException("cannot clear checkpoint: " + e.getMessage(), e);
-        }
-        start(true, timeoutMs);
-    }
-
-    public void resetCheckpoint() {
-        synchronized (stateLock) {
-            if (state.isRunning()) {
-                throw new IllegalStateException("job is running; stop it before reset");
-            }
-        }
-        try {
-            stateStore.clearCheckpoint(job.name);
-            stateStore.clearTableStates(job.name);
-            stateStore.updateJobState(job.name, "STOPPED", "STOPPED", null);
-            setState(JobState.STOPPED);
-        } catch (SQLException e) {
-            throw new IllegalStateException("cannot clear checkpoint: " + e.getMessage(), e);
         }
     }
 
@@ -268,6 +237,15 @@ public final class JobRuntime {
         if (connection == null) {
             throw new IllegalStateException("unknown source connection [" + job.source + "]");
         }
+        SyncStateStore.Checkpoint startupCheckpoint = stateStore.loadCheckpoint(job.name);
+        boolean requestedResync = resyncRequested || startupCheckpoint == null;
+        resyncRequested = false;
+        if (requestedResync) {
+            // Clear before mapping resolution: a failed resync leaves no checkpoint,
+            // so the next start retries resync automatically.
+            stateStore.clearCheckpoint(job.name);
+            stateStore.clearTableStates(job.name);
+        }
         try (Connection sourceConnection = SourceConnections.open(connection)) {
             TableRouter router = new TableRouter(config, connection, targetConfig, job, target.catalog());
             mappings = router.resolve(sourceConnection);
@@ -275,26 +253,40 @@ public final class JobRuntime {
         Map<String, TableMapping> byKey = new LinkedHashMap<>();
         Set<TableMapping> forcedSnapshots = new LinkedHashSet<>();
         List<TableMapping> active = new ArrayList<>();
-        for (TableMapping mapping : mappings) {
-            SchemaCheck check = target.call(() -> {
-                Connection targetConnection = target.connection();
-                if (!DuckDbDdlGenerator.tableExists(targetConnection,
-                        mapping.target.catalog, mapping.target.schema, mapping.target.table)) {
-                    return new SchemaCheck(true, List.of("table missing"));
+
+        Map<String, SyncStateStore.TableState> startupStates = stateStore.loadTableStates(job.name);
+        boolean resync = requestedResync || needsSnapshot(startupStates);
+        logger.info("[DBSYNCER][{}] resync decision: requested={}, checkpoint={}, states={}, resync={}",
+                job.name, requestedResync, startupCheckpoint != null, startupStates.size(), resync);
+        if (resync) {
+            stateStore.clearCheckpoint(job.name);
+            stateStore.clearTableStates(job.name);
+            logger.info("[DBSYNCER][{}] resync: clearing checkpoint and rebuilding all target tables",
+                    job.name);
+            active.addAll(mappings);
+            forcedSnapshots.addAll(mappings);
+        } else {
+            for (TableMapping mapping : mappings) {
+                SchemaCheck check = target.call(() -> {
+                    Connection targetConnection = target.connection();
+                    if (!DuckDbDdlGenerator.tableExists(targetConnection,
+                            mapping.target.catalog, mapping.target.schema, mapping.target.table)) {
+                        return new SchemaCheck(true, List.of("table missing"));
+                    }
+                    return new SchemaCheck(false,
+                            DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target));
+                });
+                if (check.missing()) {
+                    forcedSnapshots.add(mapping);
+                    active.add(mapping);
+                    logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
+                            job.name, mapping.target.qualifiedName());
+                } else if (!check.differences().isEmpty()) {
+                    logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
+                            job.name, mapping.target.qualifiedName(), String.join("; ", check.differences()));
+                } else {
+                    active.add(mapping);
                 }
-                return new SchemaCheck(false,
-                        DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target));
-            });
-            if (check.missing()) {
-                forcedSnapshots.add(mapping);
-                active.add(mapping);
-                logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
-                        job.name, mapping.target.qualifiedName());
-            } else if (!check.differences().isEmpty()) {
-                logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
-                        job.name, mapping.target.qualifiedName(), String.join("; ", check.differences()));
-            } else {
-                active.add(mapping);
             }
         }
         if (active.isEmpty()) {
@@ -304,11 +296,15 @@ public final class JobRuntime {
         for (TableMapping mapping : mappings) {
             byKey.put(mapping.sourceKey(), mapping);
         }
-        writer.prepare(mappings);
-        if (connection.type == SyncConfig.SourceType.POSTGRES) {
-            runPostgres(connection, byKey, forcedSnapshots);
+        if (resync) {
+            writer.rebuild(mappings);
         } else {
-            runMySql(connection, byKey, forcedSnapshots);
+            writer.prepare(mappings);
+        }
+        if (connection.type == SyncConfig.SourceType.POSTGRES) {
+            runPostgres(connection, byKey, forcedSnapshots, resync);
+        } else {
+            runMySql(connection, byKey, forcedSnapshots, resync);
         }
     }
 
@@ -316,7 +312,7 @@ public final class JobRuntime {
     }
 
     private void runPostgres(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
-                             Set<TableMapping> forcedSnapshots) throws Exception {
+                             Set<TableMapping> forcedSnapshots, boolean resync) throws Exception {
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         source = new PostgresSource(connection, job, mappings, config.defaults.reconnect, logger);
         PostgresSource.Prepared prepared = source.prepare(checkpoint != null);
@@ -332,8 +328,12 @@ public final class JobRuntime {
             if (checkpoint == null) {
                 saveCheckpoint(checkpointPosition);
             }
-            snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
-                    source.snapshotTable(mapping, job.snapshot, consumer));
+            if (resync) {
+                source.snapshotAll(job.snapshot, resyncConsumer(byKey));
+            } else {
+                snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
+                        source.snapshotTable(mapping, job.snapshot, consumer));
+            }
             if (job.mode == SyncConfig.JobMode.SNAPSHOT) {
                 transition(JobState.COMPLETED);
                 return;
@@ -360,7 +360,7 @@ public final class JobRuntime {
     }
 
     private void runMySql(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
-                          Set<TableMapping> forcedSnapshots)
+                          Set<TableMapping> forcedSnapshots, boolean resync)
             throws Exception {
         TableRouter dynamicRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
         MySqlDdlApplier ddlApplier = new MySqlDdlApplier(mappings, byKey, writer,
@@ -385,8 +385,12 @@ public final class JobRuntime {
             if (checkpoint == null) {
                 saveCheckpoint(checkpointPosition);
             }
-            snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
-                    mysqlSource.snapshotTable(mapping, job.snapshot, consumer));
+            if (resync) {
+                mysqlSource.snapshotAll(job.snapshot, resyncConsumer(byKey));
+            } else {
+                snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
+                        mysqlSource.snapshotTable(mapping, job.snapshot, consumer));
+            }
             if (job.mode == SyncConfig.JobMode.SNAPSHOT) {
                 transition(JobState.COMPLETED);
                 return;
@@ -445,6 +449,30 @@ public final class JobRuntime {
         }
     }
 
+    private SnapshotTableConsumer resyncConsumer(Map<String, TableMapping> byKey) {
+        return new SnapshotTableConsumer() {
+            @Override
+            public void begin(TableMapping mapping) throws Exception {
+                writer.beginSnapshot(mapping, job.snapshot.mode);
+            }
+
+            @Override
+            public void rows(org.slackerdb.dbsyncer.source.TableMappingRef table,
+                             java.util.List<java.util.Map<String, Object>> rows, long totalRows) throws Exception {
+                TableMapping targetMapping = byKey.get((table.sourceSchema + "." + table.sourceTable)
+                        .toLowerCase(Locale.ROOT));
+                if (targetMapping != null) {
+                    writer.snapshotChunk(targetMapping, rows, totalRows);
+                }
+            }
+
+            @Override
+            public void end(TableMapping mapping, long totalRows) throws Exception {
+                writer.finishSnapshot(mapping, totalRows);
+            }
+        };
+    }
+
     private long applyBatch(ChangeBatch batch, Map<String, TableMapping> byKey) throws Exception {
         try {
             return writer.apply(job.name, batch, byKey, config.defaults.batch.maxRows);
@@ -452,7 +480,10 @@ public final class JobRuntime {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
-            throw new SyncPauseException("apply failed at " + batch.position + ": " + e.getMessage());
+            logger.error("[DBSYNCER][{}] apply failed at {}, skipping this transaction and continuing: {}",
+                    job.name, batch.position, e.getMessage(), e);
+            saveCheckpoint(batch.position);
+            return 0;
         }
     }
 
@@ -495,19 +526,6 @@ public final class JobRuntime {
 
     private void setState(JobState next) {
         this.state = next;
-    }
-
-    private JobState awaitState(long timeoutMs) {
-        long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
-        while (state == JobState.STARTING && System.currentTimeMillis() < deadline) {
-            try {
-                stateLock.wait(Math.max(50, deadline - System.currentTimeMillis()));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        return state;
     }
 
     private void persistJob() {

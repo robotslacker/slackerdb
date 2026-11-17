@@ -13,7 +13,6 @@ import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.XidEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
-import org.slackerdb.dbsyncer.config.ConfigMerge;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.engine.ChangeBatch;
 import org.slackerdb.dbsyncer.engine.ChangeEvent;
@@ -21,6 +20,7 @@ import org.slackerdb.dbsyncer.engine.SyncPauseException;
 import org.slackerdb.dbsyncer.engine.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SourceTable;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
@@ -51,7 +51,6 @@ public final class MySqlSource {
 
     private final SyncConfig.ConnectionConfig connectionConfig;
     private final SyncConfig.JobConfig job;
-    private final SyncConfig.BinlogConfig binlog;
     private final SyncConfig.ReconnectConfig reconnect;
     private final List<TableMapping> mappings;
     private final MySqlDdlApplier ddlApplier;
@@ -68,6 +67,7 @@ public final class MySqlSource {
 
     private final Map<Long, TableMapping> tableMap = new HashMap<>();
     private final List<ChangeEvent> events = new ArrayList<>();
+    private final java.util.Set<String> noPkWarned = new java.util.HashSet<>();
 
     public MySqlSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                        List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
@@ -76,15 +76,10 @@ public final class MySqlSource {
         this.connectionConfig = connectionConfig;
         this.job = job;
         this.mappings = mappings;
-        this.binlog = ConfigMerge.binlog(connectionConfig, job);
         this.reconnect = reconnect;
         this.ddlApplier = ddlApplier;
         this.ddlFailure = ddlFailure;
         this.logger = logger;
-    }
-
-    public SyncConfig.BinlogConfig binlog() {
-        return binlog;
     }
 
     /** 同一 binlog 文件内的字节差；跨文件无法用字节表达，返回 null。 */
@@ -109,13 +104,13 @@ public final class MySqlSource {
             validate(connection);
         }
         String[] position = currentPosition();
-        long serverId = binlog.serverId == null ? deriveServerId() : binlog.serverId;
+        long serverId = deriveServerId();
         try (Connection connection = SourceConnections.open(connectionConfig)) {
             try (Statement statement = connection.createStatement();
                  ResultSet rs = statement.executeQuery("SELECT @@server_id")) {
                 if (rs.next() && rs.getLong(1) == serverId) {
-                    throw new SQLException("binlog.serverId [" + serverId
-                            + "] equals the source @@server_id; choose a unique value");
+                    throw new SQLException("derived serverId [" + serverId
+                            + "] equals the source @@server_id; choose a different job name");
                 }
             }
         }
@@ -132,8 +127,8 @@ public final class MySqlSource {
             throw new SQLException("binlog_format must be ROW, got " + format);
         }
         String rowImage = variable(connection, "binlog_row_image");
-        if (!"FULL".equalsIgnoreCase(rowImage) && !binlog.allowPartialRowImage) {
-            throw new SQLException("binlog_row_image must be FULL (or set allowPartialRowImage=true), got " + rowImage);
+        if (!"FULL".equalsIgnoreCase(rowImage)) {
+            throw new SQLException("binlog_row_image must be FULL, got " + rowImage);
         }
     }
 
@@ -180,7 +175,7 @@ public final class MySqlSource {
             try {
                 BinaryLogClient current = new BinaryLogClient(host(), port(), connectionConfig.username,
                         connectionConfig.password == null ? "" : connectionConfig.password);
-                current.setServerId(binlog.serverId == null ? deriveServerId() : binlog.serverId);
+                current.setServerId(deriveServerId());
                 current.setBinlogFilename(currentFile);
                 current.setBinlogPosition(currentPosition);
                 EventDeserializer deserializer = new EventDeserializer();
@@ -329,6 +324,18 @@ public final class MySqlSource {
         return null;
     }
 
+    private boolean skipNoPk(TableMapping mapping, String operation) {
+        if (!mapping.source.primaryKey.isEmpty()) {
+            return false;
+        }
+        String key = mapping.sourceKey();
+        if (noPkWarned.add(key)) {
+            logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
+                    job.name, mapping.source.qualifiedName(), operation);
+        }
+        return true;
+    }
+
     private void handleWriteRows(WriteRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
         if (mapping == null) {
@@ -342,7 +349,7 @@ public final class MySqlSource {
 
     private void handleUpdateRows(UpdateRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
-        if (mapping == null) {
+        if (mapping == null || skipNoPk(mapping, "UPDATE")) {
             return;
         }
         BitSet beforeColumns = data.getIncludedColumnsBeforeUpdate();
@@ -363,7 +370,7 @@ public final class MySqlSource {
 
     private void handleDeleteRows(DeleteRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
-        if (mapping == null) {
+        if (mapping == null || skipNoPk(mapping, "DELETE")) {
             return;
         }
         for (Object[] row : data.getRows()) {
@@ -438,6 +445,53 @@ public final class MySqlSource {
             try {
                 current.disconnect();
             } catch (IOException ignored) {
+            }
+        }
+    }
+
+    /** resync：所有表在同一个 REPEATABLE READ + CONSISTENT SNAPSHOT 事务内读取。 */
+    public void snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
+        try (Connection connection = SourceConnections.open(connectionConfig)) {
+            connection.setAutoCommit(false);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                statement.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+            }
+            try {
+                for (TableMapping mapping : mappings) {
+                    consumer.begin(mapping);
+                    String table = quote(mapping.source.schema) + "." + quote(mapping.source.table);
+                    long total = 0;
+                    try (Statement statement = connection.createStatement()) {
+                        statement.setFetchSize(Math.max(1, snapshot.fetchSize));
+                        try (ResultSet rs = statement.executeQuery("SELECT * FROM " + table)) {
+                            List<Map<String, Object>> rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
+                            while (rs.next()) {
+                                rows.add(readRow(rs));
+                                total++;
+                                if (rows.size() >= Math.min(snapshot.fetchSize, 2000)) {
+                                    consumer.rows(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                                            rows, total);
+                                    rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
+                                }
+                            }
+                            if (!rows.isEmpty()) {
+                                consumer.rows(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                                        rows, total);
+                            }
+                        }
+                    }
+                    consumer.end(mapping, total);
+                    logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
+                            mapping.source.qualifiedName(), total);
+                }
+                connection.rollback();
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
             }
         }
     }

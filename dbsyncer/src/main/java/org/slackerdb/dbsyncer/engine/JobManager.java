@@ -62,7 +62,7 @@ public final class JobManager {
         return runtime;
     }
 
-    public JobState start(String name, boolean wait, long timeoutMs) {
+    public JobState start(String name, boolean resync) {
         JobRuntime runtime = require(name);
         if (runtime.orphaned()) {
             throw new IllegalStateException("job [" + name + "] is orphaned; reload its definition first");
@@ -73,32 +73,18 @@ public final class JobManager {
         if (!runtime.state().isRunning() && runningCount() >= maxJobs) {
             throw new IllegalStateException("too many running jobs (maxJobs=" + maxJobs + ")");
         }
-        return runtime.start(wait, timeoutMs);
+        return runtime.start(resync);
     }
 
     public JobState stop(String name, boolean wait, long timeoutMs) {
         return require(name).stop(wait, timeoutMs);
     }
 
-    public JobState restart(String name, boolean wait, long timeoutMs) {
-        JobRuntime runtime = require(name);
-        runtime.stop(true, Math.max(5000, timeoutMs));
-        return runtime.start(wait, timeoutMs);
-    }
-
-    public void resync(String name, long timeoutMs) {
-        require(name).resync(timeoutMs);
-    }
-
-    public void resetCheckpoint(String name) {
-        require(name).resetCheckpoint();
-    }
-
     public void startAutoStart() {
         for (JobRuntime runtime : runtimes.values()) {
             if (runtime.job().autoStart && !runtime.orphaned()) {
                 try {
-                    runtime.start(false, 0);
+                    runtime.start(false);
                 } catch (Exception e) {
                     logger.error("[DBSYNCER][{}] autoStart failed: {}", runtime.name(), e.getMessage(), e);
                 }

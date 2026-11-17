@@ -19,11 +19,11 @@
 - PostgreSQL 10+（建议 12+）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
 - MySQL 8.0 / 8.4：ROW binlog，快照 + binlog 增量，`(file, position)` 检查点；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
-- 冲突策略：`upsert` / `append` / `delete-insert` / `auto`；
+- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；
 - DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
 - 断点续传：检查点与目标数据同事务提交；至少一次投递 + 幂等写入；
 - 可观测：状态、位点、lag、行数、最近错误、最后失败 DDL；
-- 热加载：`reload` 只新增作业、更新当前未运行的作业；运行中的作业保持旧定义，日志提示跳过。
+- 热加载：`reload` 处理新增作业、更新当前未运行的作业；
 
 ## 2. 启用
 
@@ -110,8 +110,6 @@ jobs:
 | `snapshot.mode`            | enum   | `replace`   | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过    |
 | `snapshot.fetchSize`       | int    | `10000`     | 快照 JDBC fetch size                                     |
 
-> PG 快照一致性固定为 `transaction`，MySQL 固定为 `per-table`，不可配置。
-
 ### 3.3 `connections.<name>`
 
 | 键             | 类型     | 必填 | 说明                                                               |
@@ -119,10 +117,11 @@ jobs:
 | `type`        | enum   | 是  | `postgres`/`postgresql` 或 `mysql`                                |
 | `url`         | string | 是  | JDBC URL；MySQL 建议带 `useCursorFetch=true&useServerPrepStmts=true` |
 | `username`    | string | 是  | 源库账号                                                             |
-| `password`    | string | 否  | 仅支持明文                                                            |
+| `password`    | string | 否  | 源库密码                                                             |
 | `properties`  | map    | 否  | 额外 JDBC 属性，值为字符串                                                 |
 | `replication` | object | 否  | 仅 PostgreSQL，见下表                                                 |
-| `binlog`      | object | 否  | 仅 MySQL，见下表                                                      |
+
+MySQL 连接没有 `binlog` 配置：server-id 自动派生，且要求 `binlog_row_image=FULL`。
 
 `replication`（PostgreSQL）：
 
@@ -132,32 +131,18 @@ jobs:
 | `slot`              | 按作业名派生     | 复制槽名，`[a-z0-9_]{1,63}`             |
 | `statusIntervalMs`  | `10000`    | LSN 反馈/状态刷新间隔                      |
 
-> PostgreSQL 固定使用 `pgoutput` / protocol 1，始终自动创建/更新 publication 和 slot；
-> 无主键表自动执行 `REPLICA IDENTITY FULL`；TRUNCATE 始终同步。这些均不可配置。
-
-`binlog`（MySQL）：
-
 | 键                             | 默认      | 说明                                            |
 |-------------------------------|---------|-----------------------------------------------|
-| `serverId`                    | 自动派生    | 复制客户端 server-id；同一源实例内必须唯一且不等于源 `@@server_id` |
-| `snapshotLock`                | `true`  | 预留；当前快照实现未使用 FTWRL                            |
-| `heartbeatIntervalMs`         | `30000` | 预留                                            |
-| `allowPartialRowImage`        | `false` | 为 true 才允许 `binlog_row_image=MINIMAL`         |
-
-> MySQL 首次位点固定取当前 binlog 末尾；不支持配置起始文件/位点或 GTID 集。
 
 ### 3.4 `targets.<name>`
 
-目标固定为宿主内嵌 DuckDB，**不再配置 `type`**。
-
 | 键                  | 类型     | 必填    | 默认             | 说明                                                         |
 |--------------------|--------|-------|----------------|------------------------------------------------------------|
-| `schema`           | string | **是** | —              | 目标 schema，显式配置，无默认值                                        |
+| `schema`           | string | **是** | —              | 目标 schema                                                  |
 | `createSchema`     | bool   | 否     | `true`         | schema 不存在时自动创建                                            |
 | `createTable`      | bool   | 否     | `true`         | 目标表不存在时自动创建                                                |
-| `conflict`         | enum   | 否     | `upsert`       | 默认冲突策略：`upsert`/`append`/`delete-insert`/`auto`            |
-| `includeMetadata`  | bool   | 否     | `false`        | 追加 `_cdc_op VARCHAR`、`_cdc_ts TIMESTAMP`                   |
-| `updateMissingRow` | enum   | 否     | `fetch-source` | UPDATE 未命中：`fetch-source` 回源补齐 / `fail` / `insert-partial` |
+
+DML 固定：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；DML 失败记录日志后继续下一个事务。
 
 ### 3.5 `jobs[]`
 
@@ -170,11 +155,8 @@ jobs:
 | `mode`        | enum   | 否       | `snapshot+cdc` | `snapshot+cdc` / `snapshot` / `cdc`             |
 | `autoStart`   | bool   | 否       | `true`         | 模块启动时自动拉起；仍受 `plugin-dbsyncer.autoStart` 总开关约束  |
 | `replication` | object | PG 否    | 继承连接           | 覆盖 `publication`/`slot`/`statusIntervalMs`      |
-| `binlog`      | object | MySQL 否 | 继承连接           | 覆盖 `serverId`/`snapshotLock` 等                  |
 | `tables`      | object | 是       | —              | 表匹配、目标映射、列规则                                    |
-| `conflict`    | object | 否       | 继承 target      | `strategy` 覆盖目标默认策略                             |
 | `snapshot`    | object | 否       | 继承 defaults    | 快照参数覆盖                                          |
-| `tags`        | list   | 否       | `[]`           | 仅展示/过滤                                          |
 
 ### 3.6 `tables` 与 `columns`
 
@@ -184,7 +166,6 @@ jobs:
 | `tables.include[].target`     | 目标表名模板：`{table}`、`{$1}`/`${1}`/`$1`；默认 `{table}`                            |
 | `tables.include[].primaryKey` | 覆盖源主键（列名列表）；不写则用源库主键                                                        |
 | `tables.include[].columns`    | 列规则，见下表                                                                     |
-| `tables.include[].conflict`   | 该表冲突策略，优先级最高                                                                |
 | `tables.exclude[]`            | 排除模式，优先于 include；支持 `*`/`?`                                                 |
 | `tables.caseSensitive`        | 默认 `false`；PG 存在大小写混用表名时设 `true`                                            |
 
@@ -201,8 +182,7 @@ jobs:
 ### 3.7 继承与优先级
 
 - `snapshot`：作业级覆盖 `defaults`；
-- `replication` / `binlog`：连接级给默认值，作业级只覆盖显式出现的键；
-- 冲突策略：`tables.include[].conflict` > `jobs[].conflict.strategy` > `targets.<name>.conflict`；
+- `replication`：连接级给默认值，作业级只覆盖显式出现的键；
 - `batch.maxRows` 目前只有全局 `defaults.batch`，作业级没有 batch 覆盖；
 - `defaults.target` 当前不自动合并到 `targets`，目标值请直接写在 `targets.<name>`；
 - `defaults.target` 已移除，目标配置直接写在 `targets.<name>`。
@@ -213,21 +193,30 @@ jobs:
 
 Base：`http://<host>:<port_x>/dbsyncer`
 
-| 方法   | 路径                              | 说明                                            |
-|------|---------------------------------|-----------------------------------------------|
-| GET  | `/status`                       | 模块状态、配置路径/哈希、作业数                              |
-| GET  | `/jobs`                         | 作业列表                                          |
-| GET  | `/jobs/{name}`                  | 作业详情：状态、位点、lag、计数、表状态、lastError、lastFailedDdl |
-| POST | `/jobs/{name}/start`            | 启动（幂等）                                        |
-| POST | `/jobs/{name}/stop`             | 停止（幂等）                                        |
-| POST | `/jobs/{name}/restart`          | 重启                                            |
-| POST | `/jobs/{name}/resync`           | 整作业重做快照，需 `{"confirm":"<jobName>"}`           |
-| POST | `/jobs/{name}/checkpoint/reset` | 清检查点，需 `confirm`，不删目标数据                       |
-| POST | `/validate`                     | 校验 YAML（可传 `content`，不落盘）                     |
-| POST | `/reload`                       | 从磁盘热加载：仅新增/更新未运行作业；运行中作业跳过并日志提示               |
+| 方法   | 路径                   | 参数                                   | 说明                                            |
+|------|----------------------|--------------------------------------|-----------------------------------------------|
+| GET  | `/status`            | 无                                    | 模块状态、配置路径/哈希、作业数                              |
+| GET  | `/jobs`              | 无                                    | 作业列表                                          |
+| GET  | `/jobs/{name}`       | 路径 `name`                            | 作业详情：状态、位点、lag、计数、表状态、lastError、lastFailedDdl |
+| POST | `/jobs/{name}/start` | 路径 `name`；body 可选 `resync`           | **异步启动**，立即返回 `202`；`resync` 默认 `false`       |
+| POST | `/jobs/{name}/stop`  | 路径 `name`；body 可选 `wait`、`timeoutMs` | 停止（幂等）                                        |
+| POST | `/validate`          | body 可选 `content`                    | 校验 YAML；不传 `content` 则校验配置文件                  |
+| POST | `/reload`            | 无                                    | 从磁盘热加载：仅新增/更新未运行作业；运行中作业跳过并日志提示               |
 
-作业详情中的 `lastError` 是最近一次失败原因，`lastFailedDdl` 是最近一次 DDL 应用失败的 SQL 文本；
-失败只记录日志和这两个字段，不提供 `/errors`、`/ddl`、`/ddl/ack` 接口。
+参数说明：
+
+- 路径 `{name}`：作业名，必填；不存在返回 `404`。
+- `start`：**不等待、无 `timeoutMs`**，固定异步；返回 `202 Accepted`。
+  - `body` 可省略，或传 `{"resync":true}`。
+  - `resync=false`：首次启动或缺少检查点时自动执行 resync；已有检查点则续传。
+  - `resync=true`：删除并重建所有目标表，重新拉取全量快照，再进入增量同步。
+  - resync 失败后检查点保持为空，下次 `start` 会自动重新 resync。
+  - 运行中的作业再次传 `resync=true` 返回 `409`。
+- `stop`：`body` 可省略。`wait` 默认 `true`；`timeoutMs` 默认 `10000`，最小 `1000`。
+- `validate`：`content` 为 YAML 文本；为空时读取当前配置文件。
+- `reload`：不需要请求体。
+
+作业详情中的 `lastError` 是最近一次失败原因，`lastFailedDdl` 是最近一次 DDL 应用失败的 SQL 文本。
 
 示例：
 
@@ -235,9 +224,8 @@ Base：`http://<host>:<port_x>/dbsyncer`
 BASE=http://127.0.0.1:8080/dbsyncer
 
 curl -s $BASE/jobs
-curl -s -X POST $BASE/jobs/pg_orders/start -d '{"wait":true}'
-curl -s -X POST $BASE/jobs/pg_orders/stop  -d '{"wait":true}'
-curl -s -X POST $BASE/jobs/pg_orders/resync -d '{"confirm":"pg_orders"}'
+curl -s -X POST $BASE/jobs/pg_orders/start -H 'Content-Type: application/json' -d '{"resync":true}'
+curl -s -X POST $BASE/jobs/pg_orders/stop  -H 'Content-Type: application/json' -d '{"wait":true}'
 ```
 
 响应统一为：
@@ -246,8 +234,7 @@ curl -s -X POST $BASE/jobs/pg_orders/resync -d '{"confirm":"pg_orders"}'
 {"retCode":0,"retMsg":"OK","data":{}}
 ```
 
-状态码：`200` 成功、`202` 过渡中、`400` 参数/配置非法、`404` 作业不存在、
-`409` 状态冲突、`500` 内部/源/目标错误。管理口**无鉴权**，只应暴露在内网。
+状态码：`200` 成功、`202` 过渡中、`400` 参数/配置非法、`404` 作业不存在、`409` 状态冲突、`500` 内部/源/目标错误。
 
 ---
 
@@ -262,7 +249,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 - `start` 对运行中作业幂等；`STOPPING` 时返回 409；
 - 停止时先停读、排空/提交队列，再关闭连接；
 - 源库断开按 `defaults.reconnect` 重连；连续失败后 `FAILED`；
-- 应用错误不重试、不跳过，记录日志并停止该作业。
+- DML 应用失败：回滚当前事务，记录 ERROR 日志，推进到该事务位点后继续后续事件（不重试）。
 
 ---
 
@@ -271,8 +258,6 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 检查点表位于 `"<实例库>".sysaux.v$dbsync_*`，**与目标数据同库**；
 - 增量批的所有 SQL 块与检查点写在同一个 DuckDB 事务里，**中间块不提交**；任一块失败会整批回滚；
 - 大事务按 `defaults.batch.maxRows` 拆成多个 SQL 块，仅用于控制单条语句大小，不会产生中间提交或半个事务；
-- PG 只从已提交 LSN 反馈 `setAppliedLSN/forceUpdateStatus`；
-- MySQL 使用事务提交后的 `(binlog file, next position)`；
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
 
 ---
@@ -347,11 +332,9 @@ snapshot-only: SNAPSHOT → COMPLETED
 - `time`、`timetz`、`interval`、`bit(n)`、数组等以 `VARCHAR` 保留文本，避免有损转换；需要类型化时用 `columns.types` 覆盖。
 - 未识别类型按 JDBC 类型兜底，最终通常是 `VARCHAR`；不会拼接源库原始类型。
 - `columns.types` 的 key 是**目标列名**（先按 `columns.rename` 转换），value 必须是合法 DuckDB 类型表达式。
-- 常量列类型由 `columns.types` 或字面量推导；`includeMetadata` 固定追加 `_cdc_op VARCHAR`、`_cdc_ts TIMESTAMP`。
+- 常量列类型由 `columns.types` 或字面量推导。
 
 ## 8. DDL 行为
-
-不再支持 `ddl.policy` / `ddl.schemaEvolution` 配置。行为固定如下。
 
 ### 8.1 启动时结构校验（PG / MySQL）
 
@@ -370,10 +353,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 ### 8.2 PostgreSQL 运行期
 
 PostgreSQL 逻辑复制不传 DDL。运行期通过 `Relation` 消息发现源表结构变化：
-
 - 新增列、删除列、改类型：记录 **WARN**，该表本次运行内**放弃**，后续行事件全部忽略；
-- 不自动 `ADD COLUMN`，不暂停等待，也不做任何目标结构修改；
-- 唯一恢复方式：停止作业，修正目标表结构或调整 `tables` 配置，然后重新启动。
 
 ### 8.3 MySQL 运行期
 
@@ -386,11 +366,9 @@ MySQL DDL 在 binlog 中，模块**自动应用**，不需要配置策略，也�
 - `TRUNCATE TABLE`
 - 常见表选项（ENGINE/CHARSET/COLLATE/COMMENT）忽略
 
-`CREATE TABLE` 只保证建表后的 binlog 行事件；表内已有行不会自动补快照。`RENAME TABLE`
-新名不再命中 `match` 时移除映射；冲突/重名不额外校验，由用户自行保证。
+`CREATE TABLE` 只保证建表后的 binlog 行事件；表内已有行不会自动补快照。`RENAME TABLE`新名不再命中 `match` 时移除映射；冲突/重名不额外校验，由用户自行保证。
 
 自动应用失败时记录 ERROR 日志并暂停，作业详情的 `lastFailedDdl` 保留失败的 DDL；
-人工修正目标结构后重启作业恢复。不提供待决 DDL/ack 接口。
 
 ## 9. 源库准备
 
@@ -420,8 +398,7 @@ GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
 ```
 
-**重要**：如果源端配置了 `binlog_do_db`，被同步的库必须在列表内，否则 binlog
-根本不会记录该库的 DML，连接器表现为“没有事件”而不是报错。
+**重要**：如果源端配置了 `binlog_do_db`，被同步的库必须在列表内，否则 binlog不会记录该库的 DML。
 
 ---
 

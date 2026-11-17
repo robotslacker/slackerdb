@@ -41,9 +41,6 @@ public final class SyncController {
         app.unsafe.routes.get("/dbsyncer/jobs/{name}", this::getJob);
         app.unsafe.routes.post("/dbsyncer/jobs/{name}/start", this::startJob);
         app.unsafe.routes.post("/dbsyncer/jobs/{name}/stop", this::stopJob);
-        app.unsafe.routes.post("/dbsyncer/jobs/{name}/restart", this::restartJob);
-        app.unsafe.routes.post("/dbsyncer/jobs/{name}/resync", this::resync);
-        app.unsafe.routes.post("/dbsyncer/jobs/{name}/checkpoint/reset", this::resetCheckpoint);
         app.unsafe.routes.post("/dbsyncer/validate", this::validate);
         app.unsafe.routes.post("/dbsyncer/reload", this::reload);
     }
@@ -92,19 +89,14 @@ public final class SyncController {
             return;
         }
         try {
-            boolean wait = bool(body, "wait", true);
-            long timeout = Math.max(1000, longValue(body, "timeoutMs", 10_000));
-            JobState state = module.jobManager().start(runtime.name(), wait, timeout);
+            boolean resync = bool(body, "resync", false);
+            JobState state = module.jobManager().start(runtime.name(), resync);
             JSONObject data = new JSONObject();
             data.put("job", runtime.name());
             data.put("state", state.name());
-            data.put("phase", state == JobState.STREAMING ? "CDC" : state.name());
+            data.put("phase", state.name());
             data.put("lastError", runtime.lastError());
-            if (state == JobState.STARTING || state == JobState.RETRYING || state == JobState.STOPPING) {
-                ctx.status(202).json(envelope(0, "Accepted", data));
-            } else {
-                ok(ctx, data);
-            }
+            ctx.status(202).json(envelope(0, "Accepted", data));
         } catch (IllegalStateException e) {
             conflict(ctx, e.getMessage());
         } catch (Exception e) {
@@ -137,92 +129,6 @@ public final class SyncController {
             } else {
                 ok(ctx, data);
             }
-        } catch (Exception e) {
-            internal(ctx, e);
-        }
-    }
-
-    private void restartJob(Context ctx) {
-        if (controlUnavailable(ctx)) {
-            return;
-        }
-        JSONObject body = body(ctx);
-        if (body == null) {
-            return;
-        }
-        JobRuntime runtime = module.jobManager().job(ctx.pathParam("name"));
-        if (runtime == null) {
-            notFound(ctx, "job [" + ctx.pathParam("name") + "] not found");
-            return;
-        }
-        try {
-            boolean wait = bool(body, "wait", true);
-            long timeout = Math.max(1000, longValue(body, "timeoutMs", 15_000));
-            JobState state = module.jobManager().restart(runtime.name(), wait, timeout);
-            JSONObject data = new JSONObject();
-            data.put("job", runtime.name());
-            data.put("state", state.name());
-            ok(ctx, data);
-        } catch (Exception e) {
-            internal(ctx, e);
-        }
-    }
-
-    private void resync(Context ctx) {
-        if (controlUnavailable(ctx)) {
-            return;
-        }
-        JSONObject body = body(ctx);
-        if (body == null) {
-            return;
-        }
-        JobRuntime runtime = module.jobManager().job(ctx.pathParam("name"));
-        if (runtime == null) {
-            notFound(ctx, "job [" + ctx.pathParam("name") + "] not found");
-            return;
-        }
-        if (!runtime.name().equals(body.getString("confirm"))) {
-            badRequest(ctx, "confirm must equal the job name [" + runtime.name() + "]");
-            return;
-        }
-        try {
-            module.jobManager().resync(runtime.name(), Math.max(5000, longValue(body, "timeoutMs", 15_000)));
-            JSONObject data = new JSONObject();
-            data.put("job", runtime.name());
-            data.put("state", runtime.state().name());
-            ctx.status(202).json(envelope(0, "Accepted", data));
-        } catch (IllegalStateException e) {
-            conflict(ctx, e.getMessage());
-        } catch (Exception e) {
-            internal(ctx, e);
-        }
-    }
-
-    private void resetCheckpoint(Context ctx) {
-        if (controlUnavailable(ctx)) {
-            return;
-        }
-        JSONObject body = body(ctx);
-        if (body == null) {
-            return;
-        }
-        JobRuntime runtime = module.jobManager().job(ctx.pathParam("name"));
-        if (runtime == null) {
-            notFound(ctx, "job [" + ctx.pathParam("name") + "] not found");
-            return;
-        }
-        if (!runtime.name().equals(body.getString("confirm"))) {
-            badRequest(ctx, "confirm must equal the job name [" + runtime.name() + "]");
-            return;
-        }
-        try {
-            module.jobManager().resetCheckpoint(runtime.name());
-            JSONObject data = new JSONObject();
-            data.put("job", runtime.name());
-            data.put("state", runtime.state().name());
-            ok(ctx, data);
-        } catch (IllegalStateException e) {
-            conflict(ctx, e.getMessage());
         } catch (Exception e) {
             internal(ctx, e);
         }

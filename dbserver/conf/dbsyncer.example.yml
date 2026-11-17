@@ -29,9 +29,6 @@ connections:
     url: jdbc:mysql://127.0.0.1:3306/appdb?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&serverTimezone=UTC&tinyInt1isBit=false
     username: app_user
     password: change_me
-    binlog:
-      snapshotLock: true
-      allowPartialRowImage: false
 
 targets:
   duck_local:
@@ -70,8 +67,6 @@ jobs:
     target: duck_local
     mode: snapshot+cdc
     autoStart: false
-    binlog:
-      serverId: 7312
     tables:
       include:
         - match: "appdb.customers"

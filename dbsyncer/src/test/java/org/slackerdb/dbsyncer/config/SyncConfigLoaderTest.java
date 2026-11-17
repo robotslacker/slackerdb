@@ -84,7 +84,7 @@ class SyncConfigLoaderTest {
     }
 
     @Test
-    void acceptsMySqlJobWithBinlogOptions() throws Exception {
+    void acceptsMySqlJob() throws Exception {
         String yaml = """
                 version: 1
                 connections:
@@ -100,8 +100,6 @@ class SyncConfigLoaderTest {
                   - name: mysql_orders
                     source: my
                     target: duck
-                    binlog:
-                      serverId: 7312
                     tables:
                       include:
                         - match: "appdb.orders"
@@ -110,7 +108,6 @@ class SyncConfigLoaderTest {
                 """;
         SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
         assertEquals(SyncConfig.SourceType.MYSQL, config.connections.get("my").type);
-        assertEquals(7312L, config.jobs.get(0).binlog.serverId);
     }
 
     @Test

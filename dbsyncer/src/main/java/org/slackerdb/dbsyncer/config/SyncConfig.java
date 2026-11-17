@@ -57,9 +57,6 @@ public final class SyncConfig {
         public String schema;
         public boolean createSchema = true;
         public boolean createTable = true;
-        public ConflictStrategy conflict = ConflictStrategy.UPSERT;
-        public boolean includeMetadata = false;
-        public MissingRowPolicy updateMissingRow = MissingRowPolicy.FETCH_SOURCE;
     }
 
     public static final class ConnectionConfig {
@@ -69,7 +66,6 @@ public final class SyncConfig {
         public String password;
         public Map<String, String> properties = new LinkedHashMap<>();
         public ReplicationConfig replication = new ReplicationConfig();
-        public BinlogConfig binlog = new BinlogConfig();
     }
 
     /** PG 复制参数；connection 级给默认，job 级覆盖 publication/slot。 */
@@ -78,14 +74,6 @@ public final class SyncConfig {
         public String publication;
         public String slot;
         public long statusIntervalMs = 10_000;
-    }
-
-    public static final class BinlogConfig {
-        public final java.util.Set<String> specified = new java.util.LinkedHashSet<>();
-        public Long serverId;
-        public boolean snapshotLock = true;
-        public long heartbeatIntervalMs = 30_000;
-        public boolean allowPartialRowImage = false;
     }
 
     public static final class TablesConfig {
@@ -99,8 +87,6 @@ public final class SyncConfig {
         public String target;
         public List<String> primaryKey = new ArrayList<>();
         public ColumnRule columns = new ColumnRule();
-        /** 覆盖该表的冲突策略；null 表示继承。 */
-        public ConflictStrategy conflict;
     }
 
     public static final class ColumnRule {
@@ -111,11 +97,6 @@ public final class SyncConfig {
         public Map<String, String> types = new LinkedHashMap<>();
     }
 
-    public static final class ConflictConfig {
-        /** null = 继承 target。 */
-        public ConflictStrategy strategy;
-    }
-
     public static final class JobConfig {
         public String name;
         public String description;
@@ -124,12 +105,9 @@ public final class SyncConfig {
         public JobMode mode = JobMode.SNAPSHOT_CDC;
         public boolean autoStart = true;
         public ReplicationConfig replication = new ReplicationConfig();
-        public BinlogConfig binlog = new BinlogConfig();
         public TablesConfig tables = new TablesConfig();
-        public ConflictConfig conflict = new ConflictConfig();
         /** null = 继承 defaults。 */
         public SnapshotConfig snapshot;
-        public List<String> tags = new ArrayList<>();
     }
 
     // ------------------------------------------------------------------ enums
@@ -180,47 +158,6 @@ public final class SyncConfig {
 
         public boolean includesCdc() {
             return this != SNAPSHOT;
-        }
-    }
-
-    public enum ConflictStrategy {
-        UPSERT("upsert"), APPEND("append"), DELETE_INSERT("delete-insert"), AUTO("auto");
-
-        public final String yaml;
-
-        ConflictStrategy(String yaml) {
-            this.yaml = yaml;
-        }
-
-        public static ConflictStrategy from(String value) {
-            if (value == null) {
-                return null;
-            }
-            return switch (value.trim().toLowerCase()) {
-                case "upsert" -> UPSERT;
-                case "append" -> APPEND;
-                case "delete-insert" -> DELETE_INSERT;
-                case "auto" -> AUTO;
-                default -> throw new IllegalArgumentException(
-                        "conflict strategy must be upsert|append|delete-insert|auto: " + value);
-            };
-        }
-    }
-
-    public enum MissingRowPolicy {
-        FETCH_SOURCE, FAIL, INSERT_PARTIAL;
-
-        public static MissingRowPolicy from(String value) {
-            if (value == null) {
-                return FETCH_SOURCE;
-            }
-            return switch (value.trim().toLowerCase()) {
-                case "fetch-source" -> FETCH_SOURCE;
-                case "fail" -> FAIL;
-                case "insert-partial" -> INSERT_PARTIAL;
-                default -> throw new IllegalArgumentException(
-                        "updateMissingRow must be fetch-source|fail|insert-partial: " + value);
-            };
         }
     }
 

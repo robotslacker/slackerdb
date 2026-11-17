@@ -114,7 +114,7 @@ final class ConfigBinder {
 
     private SyncConfig.ConnectionConfig bindConnection(Map<String, Object> map, String path)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "type", "url", "username", "password", "properties", "replication", "binlog");
+        checkKeys(map, path, "type", "url", "username", "password", "properties", "replication");
         SyncConfig.ConnectionConfig connection = new SyncConfig.ConnectionConfig();
         connection.type = enumValue(map, "type", path, SyncConfig.SourceType::from, null);
         if (connection.type == null) {
@@ -138,25 +138,16 @@ final class ConfigBinder {
         if (replication != null) {
             bindReplication(asMap(replication, path + ".replication"), path + ".replication", connection.replication);
         }
-        Object binlog = map.get("binlog");
-        if (binlog != null) {
-            bindBinlog(asMap(binlog, path + ".binlog"), path + ".binlog", connection.binlog);
-        }
         return connection;
     }
 
     private SyncConfig.TargetConfig bindTarget(Map<String, Object> map, String path)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "schema", "createSchema", "createTable", "conflict",
-                "includeMetadata", "updateMissingRow");
+        checkKeys(map, path, "schema", "createSchema", "createTable");
         SyncConfig.TargetConfig target = new SyncConfig.TargetConfig();
         target.schema = requiredString(map, "schema", path);
         target.createSchema = boolValue(map, "createSchema", path, target.createSchema);
         target.createTable = boolValue(map, "createTable", path, target.createTable);
-        target.conflict = enumValue(map, "conflict", path, SyncConfig.ConflictStrategy::from, target.conflict);
-        target.includeMetadata = boolValue(map, "includeMetadata", path, target.includeMetadata);
-        target.updateMissingRow = enumValue(map, "updateMissingRow", path,
-                SyncConfig.MissingRowPolicy::from, target.updateMissingRow);
         return target;
     }
 
@@ -164,7 +155,7 @@ final class ConfigBinder {
 
     private SyncConfig.JobConfig bindJob(Map<String, Object> map, String path) throws DbSyncerConfigException {
         checkKeys(map, path, "name", "description", "source", "target", "mode", "autoStart",
-                "replication", "binlog", "tables", "conflict", "snapshot", "tags");
+                "replication", "tables", "snapshot");
         SyncConfig.JobConfig job = new SyncConfig.JobConfig();
         job.name = requiredString(map, "name", path);
         job.description = stringValue(map, "description", path, "");
@@ -176,29 +167,14 @@ final class ConfigBinder {
         if (replication != null) {
             bindReplication(asMap(replication, path + ".replication"), path + ".replication", job.replication);
         }
-        Object binlog = map.get("binlog");
-        if (binlog != null) {
-            bindBinlog(asMap(binlog, path + ".binlog"), path + ".binlog", job.binlog);
-        }
         Object tables = map.get("tables");
         if (tables != null) {
             bindTables(asMap(tables, path + ".tables"), path + ".tables", job.tables);
-        }
-        Object conflict = map.get("conflict");
-        if (conflict != null) {
-            Map<String, Object> object = asMap(conflict, path + ".conflict");
-            checkKeys(object, path + ".conflict", "strategy");
-            job.conflict.strategy = enumValue(object, "strategy", path + ".conflict",
-                    SyncConfig.ConflictStrategy::from, null);
         }
         Object snapshot = map.get("snapshot");
         if (snapshot != null) {
             job.snapshot = new SyncConfig.SnapshotConfig();
             bindSnapshot(asMap(snapshot, path + ".snapshot"), path + ".snapshot", job.snapshot);
-        }
-        Object tags = map.get("tags");
-        if (tags != null) {
-            job.tags = stringList(tags, path + ".tags");
         }
         return job;
     }
@@ -212,7 +188,7 @@ final class ConfigBinder {
             for (int i = 0; i < list.size(); i++) {
                 String itemPath = path + ".include[" + i + "]";
                 Map<String, Object> item = asMap(list.get(i), itemPath);
-                checkKeys(item, itemPath, "match", "target", "primaryKey", "columns", "conflict");
+                checkKeys(item, itemPath, "match", "target", "primaryKey", "columns");
                 SyncConfig.TableRule rule = new SyncConfig.TableRule();
                 rule.match = requiredString(item, "match", itemPath);
                 rule.target = stringValue(item, "target", itemPath, null);
@@ -224,7 +200,6 @@ final class ConfigBinder {
                 if (columns != null) {
                     bindColumns(asMap(columns, itemPath + ".columns"), itemPath + ".columns", rule.columns);
                 }
-                rule.conflict = enumValue(item, "conflict", itemPath, SyncConfig.ConflictStrategy::from, null);
                 tables.include.add(rule);
             }
         }
@@ -274,29 +249,6 @@ final class ConfigBinder {
         if (map.containsKey("statusIntervalMs")) {
             target.statusIntervalMs = longValue(map, "statusIntervalMs", path, target.statusIntervalMs, 100, 3_600_000);
             target.specified.add("statusIntervalMs");
-        }
-    }
-
-    private void bindBinlog(Map<String, Object> map, String path, SyncConfig.BinlogConfig target)
-            throws DbSyncerConfigException {
-        checkKeys(map, path, "serverId", "snapshotLock", "heartbeatIntervalMs", "allowPartialRowImage");
-        if (map.containsKey("serverId")) {
-            target.serverId = longValue(map, "serverId", path, 0, 1, 4_294_967_295L);
-            target.specified.add("serverId");
-        }
-        if (map.containsKey("snapshotLock")) {
-            target.snapshotLock = boolValue(map, "snapshotLock", path, target.snapshotLock);
-            target.specified.add("snapshotLock");
-        }
-        if (map.containsKey("heartbeatIntervalMs")) {
-            target.heartbeatIntervalMs = longValue(map, "heartbeatIntervalMs", path,
-                    target.heartbeatIntervalMs, 1000, 3_600_000);
-            target.specified.add("heartbeatIntervalMs");
-        }
-        if (map.containsKey("allowPartialRowImage")) {
-            target.allowPartialRowImage = boolValue(map, "allowPartialRowImage", path,
-                    target.allowPartialRowImage);
-            target.specified.add("allowPartialRowImage");
         }
     }
 

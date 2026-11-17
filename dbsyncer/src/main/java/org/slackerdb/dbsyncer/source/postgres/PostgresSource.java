@@ -12,6 +12,7 @@ import org.slackerdb.dbsyncer.engine.SyncPauseException;
 import org.slackerdb.dbsyncer.engine.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SourceTable;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
@@ -47,6 +48,7 @@ public final class PostgresSource {
     private final List<TableMapping> mappings;
     private final Logger logger;
     private final Set<String> abandonedTables = new HashSet<>();
+    private final Set<String> noPkWarned = new HashSet<>();
 
     private volatile boolean stopped;
     private volatile PGReplicationStream stream;
@@ -293,7 +295,7 @@ public final class PostgresSource {
                 @Override
                 public void onUpdate(PgOutputDecoder.RelationInfo relation, Map<String, Object> before,
                                      Map<String, Object> after, java.util.Set<String> missing) {
-                    if (isAbandoned(relation)) {
+                    if (isAbandoned(relation) || skipNoPk(relation, "UPDATE")) {
                         return;
                     }
                     events.add(ChangeEvent.update(relation.schema, relation.table, before, after, missing,
@@ -302,7 +304,7 @@ public final class PostgresSource {
 
                 @Override
                 public void onDelete(PgOutputDecoder.RelationInfo relation, Map<String, Object> before) {
-                    if (isAbandoned(relation)) {
+                    if (isAbandoned(relation) || skipNoPk(relation, "DELETE")) {
                         return;
                     }
                     events.add(ChangeEvent.delete(relation.schema, relation.table, before, System.currentTimeMillis()));
@@ -358,6 +360,25 @@ public final class PostgresSource {
         } catch (Exception e) {
             logger.debug("[DBSYNCER][{}] feedback failed: {}", job.name, e.getMessage());
         }
+    }
+
+    private boolean skipNoPk(PgOutputDecoder.RelationInfo relation, String operation) {
+        String key = (relation.schema + "." + relation.table).toLowerCase(Locale.ROOT);
+        TableMapping mapping = null;
+        for (TableMapping candidate : mappings) {
+            if (candidate.sourceKey().equals(key)) {
+                mapping = candidate;
+                break;
+            }
+        }
+        if (mapping == null || !mapping.source.primaryKey.isEmpty()) {
+            return false;
+        }
+        if (noPkWarned.add(key)) {
+            logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
+                    job.name, mapping.source.qualifiedName(), operation);
+        }
+        return true;
     }
 
     private boolean isAbandoned(PgOutputDecoder.RelationInfo relation) {
@@ -431,6 +452,31 @@ public final class PostgresSource {
                         connection.rollback();
                     }
                 }
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException ignored) {
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
+    public void snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
+        try (Connection connection = openJdbc()) {
+            connection.setAutoCommit(false);
+            try {
+                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            } catch (SQLException ignored) {
+            }
+            try {
+                for (TableMapping mapping : mappings) {
+                    consumer.begin(mapping);
+                    long total = snapshotTableInternal(connection, mapping, snapshot, consumer::rows);
+                    consumer.end(mapping, total);
+                }
+                connection.rollback();
             } catch (Exception e) {
                 try {
                     connection.rollback();

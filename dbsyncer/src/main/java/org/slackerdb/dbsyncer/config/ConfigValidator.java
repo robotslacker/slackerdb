@@ -47,11 +47,6 @@ public final class ConfigValidator {
             }
             SyncConfig.ConnectionConfig connection = config.connections.get(job.source);
             SyncConfig.TargetConfig target = config.targets.get(job.target);
-            if (connection.type == SyncConfig.SourceType.POSTGRES
-                    && !connection.binlog.specified.isEmpty()) {
-                throw new DbSyncerConfigException(path + ".source",
-                        "binlog options only apply to MySQL connections");
-            }
             if (connection.type == SyncConfig.SourceType.MYSQL
                     && !connection.replication.specified.isEmpty()) {
                 throw new DbSyncerConfigException(path + ".source",
@@ -80,9 +75,6 @@ public final class ConfigValidator {
     }
 
     private static void validatePgJob(SyncConfig.JobConfig job, String path) throws DbSyncerConfigException {
-        if (!job.binlog.specified.isEmpty()) {
-            throw new DbSyncerConfigException(path + ".binlog", "binlog options only apply to MySQL sources");
-        }
         validatePgObject(job.replication.publication, path + ".replication.publication");
         validatePgObject(job.replication.slot, path + ".replication.slot");
     }
@@ -91,11 +83,6 @@ public final class ConfigValidator {
         if (!job.replication.specified.isEmpty()) {
             throw new DbSyncerConfigException(path + ".replication",
                     "replication options only apply to PostgreSQL sources");
-        }
-        if (job.conflict.strategy == SyncConfig.ConflictStrategy.APPEND
-                && job.mode == SyncConfig.JobMode.SNAPSHOT) {
-            throw new DbSyncerConfigException(path + ".conflict.strategy",
-                    "append is meaningless for snapshot-only jobs");
         }
     }
 
