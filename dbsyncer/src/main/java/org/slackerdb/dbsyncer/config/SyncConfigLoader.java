@@ -11,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * dbsyncer.yml 加载入口：安全加载 → 手写绑定 → 交叉校验。
@@ -64,18 +63,16 @@ public final class SyncConfigLoader {
         } catch (RuntimeException e) {
             throw new DbSyncerConfigException(source, "invalid YAML: " + rootMessage(e), e);
         }
-        if (documents.isEmpty() || documents.get(0) == null) {
+        if (documents.isEmpty() || documents.getFirst() == null) {
             throw new DbSyncerConfigException(source, "empty YAML document");
         }
         if (documents.size() != 1) {
             throw new DbSyncerConfigException(source, "exactly one YAML document is required, found " + documents.size());
         }
         try {
-            SyncConfig config = new ConfigBinder().bind(documents.get(0));
+            SyncConfig config = new ConfigBinder().bind(documents.getFirst());
             ConfigValidator.validate(config);
             return config;
-        } catch (DbSyncerConfigException e) {
-            throw e;
         } catch (RuntimeException e) {
             throw new DbSyncerConfigException(source, rootMessage(e), e);
         }

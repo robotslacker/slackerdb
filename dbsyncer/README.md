@@ -395,6 +395,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
 
 账号需要能创建 publication/slot；模块始终自动管理。无主键表自动执行 `REPLICA IDENTITY FULL`。
 
+> PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
+
 ### MySQL
 
 ```sql

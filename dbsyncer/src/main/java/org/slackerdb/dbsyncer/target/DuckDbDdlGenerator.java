@@ -60,7 +60,7 @@ public final class DuckDbDdlGenerator {
         }
         Map<String, String> expected = new LinkedHashMap<>();
         for (TargetTable.TargetColumn column : table.columns) {
-            expected.put(column.name.toLowerCase(Locale.ROOT), normalizeType(column.duckType));
+            expected.put(column.name().toLowerCase(Locale.ROOT), normalizeType(column.duckType()));
         }
         List<String> differences = new ArrayList<>();
         for (Map.Entry<String, String> entry : expected.entrySet()) {
@@ -101,7 +101,7 @@ public final class DuckDbDdlGenerator {
         sql.append(table.qualifiedName()).append(" (");
         List<String> definitions = new ArrayList<>();
         for (TargetTable.TargetColumn column : table.columns) {
-            definitions.add(SqlIdentifiers.quote(column.name) + " " + column.duckType);
+            definitions.add(SqlIdentifiers.quote(column.name()) + " " + column.duckType());
         }
         if (!table.primaryKey.isEmpty()) {
             List<String> pk = new ArrayList<>();

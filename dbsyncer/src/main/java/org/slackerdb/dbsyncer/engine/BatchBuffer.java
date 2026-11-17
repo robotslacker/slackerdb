@@ -11,11 +11,11 @@ final class BatchBuffer {
     private long bytes;
 
     synchronized void add(ChangeBatch batch) {
-        for (ChangeEvent event : batch.events) {
+        for (ChangeEvent event : batch.events()) {
             events.add(event);
             bytes += estimate(event);
         }
-        position = batch.position;
+        position = batch.position();
     }
 
     synchronized void requeue(Pending pending) {
@@ -50,8 +50,8 @@ final class BatchBuffer {
 
     private static long estimate(ChangeEvent event) {
         long total = 64;
-        total += estimate(event.before);
-        total += estimate(event.after);
+        total += estimate(event.before());
+        total += estimate(event.after());
         return total;
     }
 

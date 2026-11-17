@@ -11,7 +11,6 @@ import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
-import com.github.shyiko.mysql.binlog.event.XidEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.engine.ChangeBatch;
@@ -340,13 +339,13 @@ public final class MySqlSource {
     }
 
     private boolean skipNoPk(TableMapping mapping, String operation) {
-        if (!mapping.source.primaryKey.isEmpty()) {
+        if (!mapping.source().primaryKey.isEmpty()) {
             return false;
         }
         String key = mapping.sourceKey();
         if (noPkWarned.add(key)) {
             logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
-                    job.name, mapping.source.qualifiedName(), operation);
+                    job.name, mapping.source().qualifiedName(), operation);
         }
         return true;
     }
@@ -357,7 +356,7 @@ public final class MySqlSource {
             return;
         }
         for (Object[] row : data.getRows()) {
-            events.add(ChangeEvent.insert(mapping.source.schema, mapping.source.table,
+            events.add(ChangeEvent.insert(mapping.source().schema, mapping.source().table,
                     rowToMap(mapping, row, data.getIncludedColumns()), System.currentTimeMillis()));
         }
     }
@@ -373,12 +372,12 @@ public final class MySqlSource {
             Map<String, Object> before = rowToMap(mapping, row.getKey(), beforeColumns);
             Map<String, Object> after = rowToMap(mapping, row.getValue(), afterColumns);
             Set<String> missing = new LinkedHashSet<>();
-            for (SourceTable.SourceColumn column : mapping.source.columns) {
+            for (SourceTable.SourceColumn column : mapping.source().columns) {
                 if (!after.containsKey(column.name)) {
                     missing.add(column.name);
                 }
             }
-            events.add(ChangeEvent.update(mapping.source.schema, mapping.source.table, before, after,
+            events.add(ChangeEvent.update(mapping.source().schema, mapping.source().table, before, after,
                     missing, System.currentTimeMillis()));
         }
     }
@@ -389,7 +388,7 @@ public final class MySqlSource {
             return;
         }
         for (Object[] row : data.getRows()) {
-            events.add(ChangeEvent.delete(mapping.source.schema, mapping.source.table,
+            events.add(ChangeEvent.delete(mapping.source().schema, mapping.source().table,
                     rowToMap(mapping, row, data.getIncludedColumns()), System.currentTimeMillis()));
         }
     }
@@ -401,8 +400,8 @@ public final class MySqlSource {
         }
         int i = included.nextSetBit(0);
         while (i >= 0) {
-            if (i < mapping.source.columns.size() && i < row.length) {
-                SourceTable.SourceColumn column = mapping.source.columns.get(i);
+            if (i < mapping.source().columns.size() && i < row.length) {
+                SourceTable.SourceColumn column = mapping.source().columns.get(i);
                 result.put(column.name, MySqlValueDecoder.decode(column, row[i]));
             }
             i = included.nextSetBit(i + 1);
@@ -473,7 +472,7 @@ public final class MySqlSource {
                 TxPosition snapshotPosition = TxPosition.mysql(snapshotPos[0], Long.parseLong(snapshotPos[1]));
                 for (TableMapping mapping : mappings) {
                     consumer.begin(mapping);
-                    String table = quote(mapping.source.schema) + "." + quote(mapping.source.table);
+                    String table = quote(mapping.source().schema) + "." + quote(mapping.source().table);
                     long total = 0;
                     try (Statement statement = connection.createStatement()) {
                         statement.setFetchSize(Math.max(1, snapshot.fetchSize));
@@ -483,20 +482,20 @@ public final class MySqlSource {
                                 rows.add(readRow(rs));
                                 total++;
                                 if (rows.size() >= Math.min(snapshot.fetchSize, 2000)) {
-                                    consumer.rows(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                                    consumer.rows(new TableMappingRef(mapping.source().schema, mapping.source().table),
                                             rows, total);
                                     rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
                                 }
                             }
                             if (!rows.isEmpty()) {
-                                consumer.rows(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                                consumer.rows(new TableMappingRef(mapping.source().schema, mapping.source().table),
                                         rows, total);
                             }
                         }
                     }
                     consumer.end(mapping, total);
                     logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                            mapping.source.qualifiedName(), total);
+                            mapping.source().qualifiedName(), total);
                 }
                 connection.rollback();
                 return snapshotPosition;
@@ -521,20 +520,20 @@ public final class MySqlSource {
             long total = 0;
             try (Statement statement = connection.createStatement()) {
                 statement.setFetchSize(Math.max(1, snapshot.fetchSize));
-                String table = quote(mapping.source.schema) + "." + quote(mapping.source.table);
+                String table = quote(mapping.source().schema) + "." + quote(mapping.source().table);
                 try (ResultSet rs = statement.executeQuery("SELECT * FROM " + table)) {
                     List<Map<String, Object>> rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
                     while (rs.next()) {
                         rows.add(readRow(rs));
                         total++;
                         if (rows.size() >= Math.min(snapshot.fetchSize, 2000)) {
-                            consumer.accept(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                            consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table),
                                     rows, total);
                             rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
                         }
                     }
                     if (!rows.isEmpty()) {
-                        consumer.accept(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                        consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table),
                                 rows, total);
                     }
                 }
@@ -542,7 +541,7 @@ public final class MySqlSource {
                 connection.rollback();
             }
             logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                    mapping.source.qualifiedName(), total);
+                    mapping.source().qualifiedName(), total);
             return total;
         }
     }

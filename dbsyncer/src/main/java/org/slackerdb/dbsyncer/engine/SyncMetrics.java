@@ -15,13 +15,13 @@ public final class SyncMetrics {
 
     public void recordBatch(ChangeBatch batch, long applied) {
         batches.incrementAndGet();
-        eventsRead.addAndGet(batch.events.size());
+        eventsRead.addAndGet(batch.events().size());
         eventsApplied.addAndGet(applied);
         long insert = 0;
         long update = 0;
         long delete = 0;
-        for (ChangeEvent event : batch.events) {
-            switch (event.op) {
+        for (ChangeEvent event : batch.events()) {
+            switch (event.op()) {
                 case INSERT -> insert++;
                 case UPDATE -> update++;
                 case DELETE -> delete++;

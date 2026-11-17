@@ -17,8 +17,6 @@ import java.util.Map;
 /**
  * MySQL DDL → 目标 DuckDB 的直接应用器。
  *
- * <p>不做语句白名单：所有 DDL 都会进入解析；能翻译的列/表操作立即对目标执行，
- * 无法安全翻译的语法会抛错并让作业暂停，而不是静默忽略。</p>
  */
 public final class MySqlDdlApplier {
 
@@ -78,7 +76,7 @@ public final class MySqlDdlApplier {
             TableMapping mapping = mapping(defaultDatabase, firstToken(tableToken));
             if (mapping != null) {
                 writer.truncateTable(mapping);
-                logger.info("[DBSYNCER][{}] applied TRUNCATE to {}", mapping.jobName, mapping.target.table);
+                logger.info("[DBSYNCER][{}] applied TRUNCATE to {}", mapping.jobName(), mapping.target().table);
             }
             return;
         }
@@ -92,8 +90,8 @@ public final class MySqlDdlApplier {
                 if (mapping != null) {
                     writer.dropTable(mapping);
                     unregister(mapping);
-                    logger.info("[DBSYNCER][{}] applied DROP TABLE {}", mapping.jobName,
-                            mapping.target.table);
+                    logger.info("[DBSYNCER][{}] applied DROP TABLE {}", mapping.jobName(),
+                            mapping.target().table);
                 }
             }
             return;
@@ -120,7 +118,7 @@ public final class MySqlDdlApplier {
         TableMapping existing = mapping(defaultDatabase, tableToken);
         if (existing != null) {
             logger.info("[DBSYNCER][{}] CREATE TABLE ignored, already mapped: {}.{}",
-                    existing.jobName, schema, parts[1]);
+                    existing.jobName(), schema, parts[1]);
             return;
         }
         TableMapping mapping = mappingFactory.create(schema, parts[1]);
@@ -132,7 +130,7 @@ public final class MySqlDdlApplier {
         writer.prepare(List.of(mapping));
         register(mapping);
         logger.info("[DBSYNCER][{}] applied CREATE TABLE {} -> {}",
-                mapping.jobName, mapping.source.qualifiedName(), mapping.target.qualifiedName());
+                mapping.jobName(), mapping.source().qualifiedName(), mapping.target().qualifiedName());
     }
 
     private void applyRename(String defaultDatabase, String rest) throws Exception {
@@ -155,16 +153,16 @@ public final class MySqlDdlApplier {
             if (newMapping == null) {
                 unregister(oldMapping);
                 logger.info("[DBSYNCER][{}] table renamed out of include rules, mapping removed: {} -> {}",
-                        oldMapping.jobName, oldMapping.source.qualifiedName(), newSchema + "." + parts[1]);
+                        oldMapping.jobName(), oldMapping.source().qualifiedName(), newSchema + "." + parts[1]);
                 continue;
             }
-            if (!oldMapping.target.table.equalsIgnoreCase(newMapping.target.table)) {
-                writer.renameTable(oldMapping, newMapping.target);
+            if (!oldMapping.target().table.equalsIgnoreCase(newMapping.target().table)) {
+                writer.renameTable(oldMapping, newMapping.target());
             }
             replace(oldMapping, newMapping);
             logger.info("[DBSYNCER][{}] applied RENAME TABLE {} -> {} (target {})",
-                    newMapping.jobName, oldMapping.source.qualifiedName(), newMapping.source.qualifiedName(),
-                    newMapping.target.qualifiedName());
+                    newMapping.jobName(), oldMapping.source().qualifiedName(), newMapping.source().qualifiedName(),
+                    newMapping.target().qualifiedName());
         }
     }
 
@@ -218,15 +216,15 @@ public final class MySqlDdlApplier {
         if (newMapping == null) {
             unregister(oldMapping);
             logger.info("[DBSYNCER][{}] table renamed out of include rules, mapping removed: {} -> {}",
-                    oldMapping.jobName, oldMapping.source.qualifiedName(), newSchema + "." + parts[1]);
+                    oldMapping.jobName(), oldMapping.source().qualifiedName(), newSchema + "." + parts[1]);
             return;
         }
-        if (!oldMapping.target.table.equalsIgnoreCase(newMapping.target.table)) {
-            writer.renameTable(oldMapping, newMapping.target);
+        if (!oldMapping.target().table.equalsIgnoreCase(newMapping.target().table)) {
+            writer.renameTable(oldMapping, newMapping.target());
         }
         replace(oldMapping, newMapping);
-        logger.info("[DBSYNCER][{}] applied ALTER TABLE RENAME {} -> {}", newMapping.jobName,
-                oldMapping.source.qualifiedName(), newMapping.source.qualifiedName());
+        logger.info("[DBSYNCER][{}] applied ALTER TABLE RENAME {} -> {}", newMapping.jobName(),
+                oldMapping.source().qualifiedName(), newMapping.source().qualifiedName());
     }
 
     private void applyClause(TableMapping mapping, String clause) throws Exception {
@@ -244,22 +242,22 @@ public final class MySqlDdlApplier {
                     || lowerBody.startsWith("unique") || lowerBody.startsWith("primary")
                     || lowerBody.startsWith("constraint") || lowerBody.startsWith("foreign")
                     || lowerBody.startsWith("fulltext") || lowerBody.startsWith("spatial")) {
-                logger.info("[DBSYNCER][{}] ignoring index/constraint DDL: {}", mapping.jobName, clause);
+                logger.info("[DBSYNCER][{}] ignoring index/constraint DDL: {}", mapping.jobName(), clause);
                 return;
             }
             String name = firstToken(body);
             String type = body.substring(name.length()).trim();
             String columnName = unquote(name);
             type = cleanType(type);
-            if (mapping.target.target(columnName) != null) {
+            if (mapping.target().target(columnName) != null) {
                 alterType(mapping, columnName, type);
                 return;
             }
             SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, type);
-            mapping.source.columns.add(sourceColumn);
+            mapping.source().columns.add(sourceColumn);
             TargetTable.TargetColumn targetColumn = new TargetTable.TargetColumn(
                     columnName, TypeMapper.map("mysql", sourceColumn), columnName, null);
-            mapping.target.add(targetColumn);
+            mapping.target().add(targetColumn);
             writer.addColumn(mapping, targetColumn);
             return;
         }
@@ -269,7 +267,7 @@ public final class MySqlDdlApplier {
             if (lowerBody.startsWith("index") || lowerBody.startsWith("key")
                     || lowerBody.startsWith("primary") || lowerBody.startsWith("foreign")
                     || lowerBody.startsWith("constraint") || lowerBody.startsWith("check")) {
-                logger.info("[DBSYNCER][{}] ignoring index/constraint drop: {}", mapping.jobName, clause);
+                logger.info("[DBSYNCER][{}] ignoring index/constraint drop: {}", mapping.jobName(), clause);
                 return;
             }
             if (lowerBody.startsWith("column ")) {
@@ -279,8 +277,8 @@ public final class MySqlDdlApplier {
                 body = body.substring("if exists ".length()).trim();
             }
             String column = unquote(firstToken(body));
-            mapping.source.columns.removeIf(c -> c.name.equalsIgnoreCase(column));
-            mapping.target.remove(column);
+            mapping.source().columns.removeIf(c -> c.name.equalsIgnoreCase(column));
+            mapping.target().remove(column);
             writer.dropColumn(mapping, column);
             return;
         }
@@ -307,14 +305,14 @@ public final class MySqlDdlApplier {
             String newName = unquote(newToken);
             if (!oldName.equalsIgnoreCase(newName)) {
                 writer.renameColumn(mapping, oldName, newName);
-                mapping.target.rename(oldName, newName);
+                mapping.target().rename(oldName, newName);
                 renameSource(mapping, oldName, newName);
             }
             alterType(mapping, newName, type);
             return;
         }
         if (lower.startsWith("alter column ")) {
-            logger.info("[DBSYNCER][{}] ignoring column default/nullability DDL: {}", mapping.jobName, clause);
+            logger.info("[DBSYNCER][{}] ignoring column default/nullability DDL: {}", mapping.jobName(), clause);
             return;
         }
         if (lower.startsWith("rename column ")) {
@@ -326,7 +324,7 @@ public final class MySqlDdlApplier {
             String oldName = unquote(body.substring(0, to).trim());
             String newName = unquote(body.substring(to + 4).trim());
             writer.renameColumn(mapping, oldName, newName);
-            mapping.target.rename(oldName, newName);
+            mapping.target().rename(oldName, newName);
             renameSource(mapping, oldName, newName);
             return;
         }
@@ -340,48 +338,48 @@ public final class MySqlDdlApplier {
                 || lowerClause.startsWith("add partition") || lowerClause.startsWith("drop partition")
                 || lowerClause.startsWith("enable keys") || lowerClause.startsWith("disable keys")
                 || lowerClause.startsWith("rename index")) {
-            logger.info("[DBSYNCER][{}] ignoring table option: {}", mapping.jobName, clause);
+            logger.info("[DBSYNCER][{}] ignoring table option: {}", mapping.jobName(), clause);
             return;
         }
         throw new UnsupportedOperationException("unsupported ALTER TABLE clause: " + clause);
     }
 
     private void alterType(TableMapping mapping, String column, String type) throws Exception {
-        TargetTable.TargetColumn targetColumn = mapping.target.target(column);
+        TargetTable.TargetColumn targetColumn = mapping.target().target(column);
         if (targetColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in target");
         }
-        SourceTable.SourceColumn sourceColumn = mapping.source.column(column);
+        SourceTable.SourceColumn sourceColumn = mapping.source().column(column);
         if (sourceColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in source metadata");
         }
         SourceTable.SourceColumn updated = sourceColumn(column, type);
         replaceSource(mapping, updated);
         String duckType = TypeMapper.map("mysql", updated);
-        boolean primaryKey = mapping.target.primaryKey.stream()
-                .anyMatch(pk -> pk.equalsIgnoreCase(targetColumn.name));
-        writer.alterColumnType(mapping, targetColumn.name, duckType);
-        mapping.target.remove(targetColumn.name);
-        mapping.target.add(new TargetTable.TargetColumn(targetColumn.name, duckType,
-                targetColumn.sourceName, targetColumn.constant));
+        boolean primaryKey = mapping.target().primaryKey.stream()
+                .anyMatch(pk -> pk.equalsIgnoreCase(targetColumn.name()));
+        writer.alterColumnType(mapping, targetColumn.name(), duckType);
+        mapping.target().remove(targetColumn.name());
+        mapping.target().add(new TargetTable.TargetColumn(targetColumn.name(), duckType,
+                targetColumn.sourceName(), targetColumn.constant()));
         if (primaryKey) {
-            mapping.target.primaryKey.add(targetColumn.name);
+            mapping.target().primaryKey.add(targetColumn.name());
         }
     }
 
     private void replaceSource(TableMapping mapping, SourceTable.SourceColumn updated) {
-        for (int i = 0; i < mapping.source.columns.size(); i++) {
-            if (mapping.source.columns.get(i).name.equalsIgnoreCase(updated.name)) {
-                mapping.source.columns.set(i, updated);
+        for (int i = 0; i < mapping.source().columns.size(); i++) {
+            if (mapping.source().columns.get(i).name.equalsIgnoreCase(updated.name)) {
+                mapping.source().columns.set(i, updated);
                 return;
             }
         }
-        mapping.source.columns.add(updated);
+        mapping.source().columns.add(updated);
     }
 
     private void renameSource(TableMapping mapping, String oldName, String newName) {
-        for (int i = 0; i < mapping.source.columns.size(); i++) {
-            SourceTable.SourceColumn column = mapping.source.columns.get(i);
+        for (int i = 0; i < mapping.source().columns.size(); i++) {
+            SourceTable.SourceColumn column = mapping.source().columns.get(i);
             if (column.name.equalsIgnoreCase(oldName)) {
                 SourceTable.SourceColumn renamed = new SourceTable.SourceColumn(newName, column.typeName,
                         column.jdbcType, column.size, column.decimalDigits, column.nullable);
@@ -389,7 +387,7 @@ public final class MySqlDdlApplier {
                 renamed.typeDefinition = column.typeDefinition;
                 renamed.characterSet = column.characterSet;
                 renamed.pgTypeOid = column.pgTypeOid;
-                mapping.source.columns.set(i, renamed);
+                mapping.source().columns.set(i, renamed);
                 return;
             }
         }

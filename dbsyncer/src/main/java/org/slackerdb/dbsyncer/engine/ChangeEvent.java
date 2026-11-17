@@ -6,25 +6,18 @@ import java.util.Set;
 /**
  * 一条逻辑变更。before/after 使用源列名；目标列映射在写入阶段完成。
  */
-public final class ChangeEvent {
+public record ChangeEvent(Op op, String sourceSchema, String sourceTable, Map<String, Object> before,
+                          Map<String, Object> after, Set<String> missingColumns, long timestamp) {
 
     public enum Op {
         INSERT, UPDATE, DELETE, TRUNCATE
     }
 
-    public final Op op;
-    public final String sourceSchema;
-    public final String sourceTable;
-    public final Map<String, Object> before;
-    public final Map<String, Object> after;
-    public final Set<String> missingColumns;
-    public final long timestamp;
-
-    public ChangeEvent(Op op, String schema, String table, Map<String, Object> before,
+    public ChangeEvent(Op op, String sourceSchema, String sourceTable, Map<String, Object> before,
                        Map<String, Object> after, Set<String> missingColumns, long timestamp) {
         this.op = op;
-        this.sourceSchema = schema;
-        this.sourceTable = table;
+        this.sourceSchema = sourceSchema;
+        this.sourceTable = sourceTable;
         this.before = before == null ? Map.of() : before;
         this.after = after == null ? Map.of() : after;
         this.missingColumns = missingColumns == null ? Set.of() : missingColumns;

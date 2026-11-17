@@ -28,7 +28,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -161,7 +160,7 @@ public final class PostgresSource {
     private void ensurePublication(Connection connection, String publication) throws SQLException {
         List<String> tables = new ArrayList<>();
         for (TableMapping mapping : mappings) {
-            tables.add(SqlIdentifiers.quote(mapping.source.schema) + "." + SqlIdentifiers.quote(mapping.source.table));
+            tables.add(SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table));
         }
         if (tables.isEmpty()) {
             throw new SQLException("no target tables for publication");
@@ -192,14 +191,14 @@ public final class PostgresSource {
 
     private void applyReplicaIdentityFull(Connection connection) throws SQLException {
         for (TableMapping mapping : mappings) {
-            if (!mapping.source.primaryKey.isEmpty()) {
+            if (!mapping.source().primaryKey.isEmpty()) {
                 continue;
             }
-            String table = SqlIdentifiers.quote(mapping.source.schema) + "." + SqlIdentifiers.quote(mapping.source.table);
+            String table = SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + table + " REPLICA IDENTITY FULL");
             }
-            logger.info("[DBSYNCER][{}] set REPLICA IDENTITY FULL on {}", job.name, mapping.source.qualifiedName());
+            logger.info("[DBSYNCER][{}] set REPLICA IDENTITY FULL on {}", job.name, mapping.source().qualifiedName());
         }
     }
 
@@ -207,9 +206,22 @@ public final class PostgresSource {
         try (Connection connection = openJdbc()) {
             Long existing = existingSlotLsn(connection, slot);
             if (existing != null) {
+                if (resumeLsn > 0 && existing > resumeLsn) {
+                    throw new SQLException("replication slot [" + slot + "] is at "
+                            + LogSequenceNumber.valueOf(existing).asString()
+                            + ", ahead of checkpoint LSN "
+                            + LogSequenceNumber.valueOf(resumeLsn).asString()
+                            + "; refusing to skip WAL. Run resync.");
+                }
                 logger.info("[DBSYNCER][{}] reusing replication slot [{}] at {}", job.name, slot,
                         LogSequenceNumber.valueOf(existing).asString());
                 return existing;
+            }
+            if (resumeLsn > 0) {
+                throw new SQLException("replication slot [" + slot + "] is missing but checkpoint LSN "
+                        + LogSequenceNumber.valueOf(resumeLsn).asString()
+                        + " exists; PostgreSQL cannot recreate a logical slot at a historical LSN. "
+                        + "Run resync explicitly to rebuild the target and restart CDC.");
             }
             try (Connection replicationConn = openReplication()) {
                 PGConnection pg = replicationConn.unwrap(PGConnection.class);
@@ -220,15 +232,8 @@ public final class PostgresSource {
                         .withOutputPlugin("pgoutput")
                         .make()
                         .getConsistentPoint();
-                if (resumeLsn > 0) {
-                    logger.warn("[DBSYNCER][{}] replication slot [{}] was missing; recreated at current LSN {}. "
-                                    + "CDC will start from checkpoint LSN {}",
-                            job.name, slot, consistent.asString(),
-                            LogSequenceNumber.valueOf(resumeLsn).asString());
-                } else {
-                    logger.info("[DBSYNCER][{}] replication slot [{}] created at {}", job.name, slot,
-                            consistent.asString());
-                }
+                logger.info("[DBSYNCER][{}] replication slot [{}] created at {}", job.name, slot,
+                        consistent.asString());
                 return consistent.asLong();
             }
         }
@@ -415,12 +420,12 @@ public final class PostgresSource {
                 break;
             }
         }
-        if (mapping == null || !mapping.source.primaryKey.isEmpty()) {
+        if (mapping == null || !mapping.source().primaryKey.isEmpty()) {
             return false;
         }
         if (noPkWarned.add(key)) {
             logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
-                    job.name, mapping.source.qualifiedName(), operation);
+                    job.name, mapping.source().qualifiedName(), operation);
         }
         return true;
     }
@@ -451,18 +456,18 @@ public final class PostgresSource {
         List<String> differences = new ArrayList<>();
         Set<String> relationNames = new HashSet<>();
         for (PgOutputDecoder.ColumnInfo column : relation.columns) {
-            relationNames.add(column.name);
-            SourceTable.SourceColumn existing = mapping.source.column(column.name);
+            relationNames.add(column.name());
+            SourceTable.SourceColumn existing = mapping.source().column(column.name());
             if (existing == null) {
-                differences.add("new column " + column.name);
+                differences.add("new column " + column.name());
             } else if (existing.pgTypeOid == 0) {
-                existing.pgTypeOid = column.typeOid;
-            } else if (existing.pgTypeOid != column.typeOid) {
-                differences.add("type changed " + column.name + " (" + existing.pgTypeOid
-                        + " -> " + column.typeOid + ")");
+                existing.pgTypeOid = column.typeOid();
+            } else if (existing.pgTypeOid != column.typeOid()) {
+                differences.add("type changed " + column.name() + " (" + existing.pgTypeOid
+                        + " -> " + column.typeOid() + ")");
             }
         }
-        for (SourceTable.SourceColumn column : mapping.source.columns) {
+        for (SourceTable.SourceColumn column : mapping.source().columns) {
             if (!column.generated && !relationNames.contains(column.name)) {
                 differences.add("removed column " + column.name);
             }
@@ -473,7 +478,7 @@ public final class PostgresSource {
         abandonedTables.add(key);
         logger.warn("[DBSYNCER][{}] source schema changed for {}: {}; table abandoned for this run. "
                         + "Fix target/job config and restart the job to resume.",
-                job.name, mapping.source.qualifiedName(), String.join("; ", differences));
+                job.name, mapping.source().qualifiedName(), String.join("; ", differences));
     }
 
     /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
@@ -536,7 +541,7 @@ public final class PostgresSource {
     private long snapshotTableInternal(Connection connection, TableMapping mapping,
                                        SyncConfig.SnapshotConfig snapshot,
                                        SnapshotConsumer consumer) throws Exception {
-        String table = SqlIdentifiers.quote(mapping.source.schema) + "." + SqlIdentifiers.quote(mapping.source.table);
+        String table = SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table);
         String sql = "SELECT * FROM " + table;
         long total = 0;
         try (Statement statement = connection.createStatement()) {
@@ -547,18 +552,18 @@ public final class PostgresSource {
                     rows.add(readRow(rs));
                     total++;
                     if (rows.size() >= Math.min(snapshot.fetchSize, 2000)) {
-                        consumer.accept(new TableMappingRef(mapping.source.schema, mapping.source.table),
+                        consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table),
                                 rows, total);
                         rows = new ArrayList<>(Math.min(snapshot.fetchSize, 2000));
                     }
                 }
                 if (!rows.isEmpty()) {
-                    consumer.accept(new TableMappingRef(mapping.source.schema, mapping.source.table), rows, total);
+                    consumer.accept(new TableMappingRef(mapping.source().schema, mapping.source().table), rows, total);
                 }
             }
         }
         logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
-                mapping.source.qualifiedName(), total);
+                mapping.source().qualifiedName(), total);
         return total;
     }
 

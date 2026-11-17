@@ -12,11 +12,8 @@ import org.slackerdb.dbsyncer.engine.JobRuntime;
 import org.slackerdb.dbsyncer.engine.JobState;
 import org.slf4j.Logger;
 
-import java.util.List;
-import java.util.Map;
-
 /**
- * /dbsyncer/* REST 路由。内网使用，不做鉴权。
+ * /dbsyncer/* REST 路由。
  */
 public final class SyncController {
 
@@ -197,7 +194,7 @@ public final class SyncController {
 
     private JSONObject body(Context ctx) {
         String text = ctx.body();
-        if (text == null || text.isBlank()) {
+        if (text.isBlank()) {
             return new JSONObject();
         }
         try {
@@ -217,18 +214,6 @@ public final class SyncController {
     private static long longValue(JSONObject body, String key, long fallback) {
         Long value = body.getLong(key);
         return value == null ? fallback : value;
-    }
-
-    private static int queryInt(Context ctx, String name, int fallback) {
-        String value = ctx.queryParam(name);
-        if (value == null || value.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 
     private static void ok(Context ctx, Object data) {

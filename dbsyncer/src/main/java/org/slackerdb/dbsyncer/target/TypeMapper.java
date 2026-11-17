@@ -14,8 +14,7 @@ public final class TypeMapper {
     }
 
     public static String map(String dbType, SourceTable.SourceColumn column) {
-        String raw = column.typeName == null ? "" : column.typeName.trim().toLowerCase(Locale.ROOT);
-        String base = raw;
+        String base = column.typeName == null ? "" : column.typeName.trim().toLowerCase(Locale.ROOT);
         int paren = base.indexOf('(');
         if (paren > 0) {
             base = base.substring(0, paren).trim();
@@ -39,29 +38,26 @@ public final class TypeMapper {
             case "bool", "boolean" -> "BOOLEAN";
             case "bit" -> bitType(column);
             case "tinyint" -> "TINYINT";
-            case "int2", "smallint", "smallserial" -> "SMALLINT";
-            case "int4", "integer", "int", "serial" -> "INTEGER";
+            case "int2", "smallint", "smallserial", "year" -> "SMALLINT";
+            case "int4", "integer", "int", "serial", "mediumint" -> "INTEGER";
             case "int8", "bigint", "bigserial" -> "BIGINT";
-            case "mediumint" -> "INTEGER";
             case "numeric", "decimal", "number" -> decimal(column);
             case "float4", "real", "float" -> "FLOAT";
             case "float8", "double", "double precision" -> "DOUBLE";
             case "money" -> "DECIMAL(19,2)";
             case "char", "bpchar", "character", "varchar", "character varying", "text", "tinytext",
-                    "mediumtext", "longtext", "name", "citext", "enum", "set", "xml", "inet", "cidr",
-                    "macaddr", "macaddr8", "tsvector", "tsquery", "hstore", "ltree", "unknown" -> "VARCHAR";
+                 "mediumtext", "longtext", "name", "citext", "enum", "set", "xml", "inet", "cidr",
+                 "macaddr", "macaddr8", "tsvector", "tsquery", "hstore", "ltree", "unknown", "timetz",
+                 "time with time zone", "interval" -> "VARCHAR";
             case "date" -> "DATE";
             case "time" -> mysql ? "VARCHAR" : "TIME";
-            case "timetz", "time with time zone" -> "VARCHAR";
-            case "timestamp", "datetime" -> mysql ? "TIMESTAMP" : "TIMESTAMP";
+            case "timestamp", "datetime" -> "TIMESTAMP";
             case "timestamptz", "timestamp with time zone" -> "TIMESTAMP WITH TIME ZONE";
-            case "year" -> "SMALLINT";
-            case "interval" -> "VARCHAR";
-            case "bytea", "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob" -> "BLOB";
+            case "bytea", "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob", "geometry", "geography",
+                 "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
+                 "geometrycollection" -> "BLOB";
             case "json", "jsonb" -> "JSON";
             case "uuid", "uniqueidentifier" -> "UUID";
-            case "geometry", "geography", "point", "linestring", "polygon", "multipoint",
-                    "multilinestring", "multipolygon", "geometrycollection" -> "BLOB";
             default -> {
                 if (base.startsWith("_") || base.endsWith("[]") || base.contains("array")) {
                     yield "VARCHAR";
@@ -107,11 +103,9 @@ public final class TypeMapper {
             case Types.NUMERIC, Types.DECIMAL -> "DECIMAL(38,9)";
             case Types.DATE -> "DATE";
             case Types.TIME -> "TIME";
-            case Types.TIME_WITH_TIMEZONE -> "VARCHAR";
             case Types.TIMESTAMP -> "TIMESTAMP";
             case Types.TIMESTAMP_WITH_TIMEZONE -> "TIMESTAMP WITH TIME ZONE";
             case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY, Types.BLOB -> "BLOB";
-            case Types.CLOB, Types.NCLOB -> "VARCHAR";
             default -> "VARCHAR";
         };
     }

@@ -62,18 +62,9 @@ public final class TargetTable {
         return byTargetName.get(name.toLowerCase(Locale.ROOT));
     }
 
-    public static final class TargetColumn {
-        public final String name;
-        public final String duckType;
-        /** null 表示常量列。 */
-        public final String sourceName;
-        public final Object constant;
-
-        public TargetColumn(String name, String duckType, String sourceName, Object constant) {
-            this.name = name;
-            this.duckType = duckType;
-            this.sourceName = sourceName;
-            this.constant = constant;
-        }
+    /**
+     * @param sourceName null 表示常量列。
+     */
+    public record TargetColumn(String name, String duckType, String sourceName, Object constant) {
     }
 }

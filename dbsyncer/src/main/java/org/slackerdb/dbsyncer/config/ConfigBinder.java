@@ -4,7 +4,6 @@ import org.slackerdb.dbsyncer.DbSyncerConfigException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -12,8 +11,6 @@ import java.util.Set;
 
 /**
  * 严格、手写的 YAML→模型绑定器。
- *
- * <p>不接受未知键；所有错误都带 YAML 路径（如 jobs[0].tables.include[0].match）。</p>
  */
 final class ConfigBinder {
 

@@ -18,25 +18,10 @@ import java.util.regex.Pattern;
 /**
  * 解析 include/exclude 规则、读取源表元数据、生成目标表结构。
  */
-public final class TableRouter {
+public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connection,
+                          SyncConfig.TargetConfig targetConfig, SyncConfig.JobConfig job, String targetCatalog) {
 
     private static final Pattern TARGET_IDENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_$]{0,127}");
-
-    private final SyncConfig config;
-    private final SyncConfig.ConnectionConfig connection;
-    private final SyncConfig.TargetConfig targetConfig;
-    private final SyncConfig.JobConfig job;
-    private final String targetCatalog;
-
-    public TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connection,
-                       SyncConfig.TargetConfig targetConfig, SyncConfig.JobConfig job,
-                       String targetCatalog) {
-        this.config = config;
-        this.connection = connection;
-        this.targetConfig = targetConfig;
-        this.job = job;
-        this.targetCatalog = targetCatalog;
-    }
 
     public List<TableMapping> resolve(Connection sourceConnection) throws SQLException {
         List<SourceRef> sourceTables = listTables(sourceConnection);
@@ -110,7 +95,9 @@ public final class TableRouter {
         return null;
     }
 
-    /** 单表解析：DDL 动态建表/改表时使用。 */
+    /**
+     * 单表解析：DDL 动态建表/改表时使用。
+     */
     public TableMapping resolveOne(Connection sourceConnection, String schema, String table) throws SQLException {
         String fullName = schema + "." + table;
         if (excluded(fullName)) {
@@ -161,7 +148,7 @@ public final class TableRouter {
                 );
                 try {
                     String generated = rs.getString("IS_GENERATEDCOLUMN");
-                    column.generated = generated != null && ("YES".equalsIgnoreCase(generated) || "1".equals(generated));
+                    column.generated = ("YES".equalsIgnoreCase(generated) || "1".equals(generated));
                 } catch (SQLException ignored) {
                     // 某些驱动没有该列
                 }
@@ -244,7 +231,7 @@ public final class TableRouter {
                 throw new SQLException("primary key column [" + pk + "] is excluded from target "
                         + target.qualifiedName());
             }
-            target.primaryKey.add(target.target(targetColumn).name);
+            target.primaryKey.add(target.target(targetColumn).name());
         }
 
         return new TableMapping(source, target, job.name);

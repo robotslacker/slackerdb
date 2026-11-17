@@ -58,16 +58,7 @@ public final class PgOutputDecoder {
         }
     }
 
-    public static final class ColumnInfo {
-        public final String name;
-        public final boolean key;
-        public final int typeOid;
-
-        ColumnInfo(String name, boolean key, int typeOid) {
-            this.name = name;
-            this.key = key;
-            this.typeOid = typeOid;
-        }
+    public record ColumnInfo(String name, boolean key, int typeOid) {
     }
 
     private final Map<Long, RelationInfo> relations = new HashMap<>();
@@ -191,10 +182,8 @@ public final class PgOutputDecoder {
             String name = column == null ? "col_" + i : column.name;
             switch (tag) {
                 case 'n' -> row.put(name, null);
-                case 'u' -> {
-                    // Unchanged TOAST value: not carried by logical replication.
-                    missing.add(name);
-                }
+                case 'u' -> // Unchanged TOAST value: not carried by logical replication.
+                        missing.add(name);
                 case 't', 'b' -> {
                     int length = readInt32(buffer);
                     byte[] data = new byte[length];

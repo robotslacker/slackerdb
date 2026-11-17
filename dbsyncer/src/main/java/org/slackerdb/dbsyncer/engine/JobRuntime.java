@@ -291,20 +291,20 @@ public final class JobRuntime {
                 SchemaCheck check = target.call(() -> {
                     Connection targetConnection = target.connection();
                     if (!DuckDbDdlGenerator.tableExists(targetConnection,
-                            mapping.target.catalog, mapping.target.schema, mapping.target.table)) {
+                            mapping.target().catalog, mapping.target().schema, mapping.target().table)) {
                         return new SchemaCheck(true, List.of("table missing"));
                     }
                     return new SchemaCheck(false,
-                            DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target));
+                            DuckDbDdlGenerator.schemaMismatch(targetConnection, mapping.target()));
                 });
                 if (check.missing()) {
                     forcedSnapshots.add(mapping);
                     active.add(mapping);
                     logger.info("[DBSYNCER][{}] target {} does not exist, full snapshot required",
-                            job.name, mapping.target.qualifiedName());
+                            job.name, mapping.target().qualifiedName());
                 } else if (!check.differences().isEmpty()) {
                     logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
-                            job.name, mapping.target.qualifiedName(), String.join("; ", check.differences()));
+                            job.name, mapping.target().qualifiedName(), String.join("; ", check.differences()));
                 } else {
                     active.add(mapping);
                 }
@@ -469,11 +469,11 @@ public final class JobRuntime {
             }
             if (!writer.beginSnapshot(mapping, job.snapshot.mode)) {
                 logger.info("[DBSYNCER][{}] snapshot skipped (skipIfExists) for {}", job.name,
-                        mapping.source.qualifiedName());
+                        mapping.source().qualifiedName());
                 continue;
             }
             long rows = snapshotTable.snapshot(mapping, (ref, batch, totalRows) -> {
-                TableMapping targetMapping = byKey.get((ref.sourceSchema + "." + ref.sourceTable)
+                TableMapping targetMapping = byKey.get((ref.sourceSchema() + "." + ref.sourceTable())
                         .toLowerCase(Locale.ROOT));
                 if (targetMapping != null) {
                     writer.snapshotChunk(targetMapping, batch, totalRows);
@@ -481,7 +481,7 @@ public final class JobRuntime {
             });
             writer.finishSnapshot(mapping, rows);
             logger.info("[DBSYNCER][{}] snapshot done for {} rows={}", job.name,
-                    mapping.source.qualifiedName(), rows);
+                    mapping.source().qualifiedName(), rows);
         }
     }
 
@@ -495,7 +495,7 @@ public final class JobRuntime {
             @Override
             public void rows(org.slackerdb.dbsyncer.source.TableMappingRef table,
                              java.util.List<java.util.Map<String, Object>> rows, long totalRows) throws Exception {
-                TableMapping targetMapping = byKey.get((table.sourceSchema + "." + table.sourceTable)
+                TableMapping targetMapping = byKey.get((table.sourceSchema() + "." + table.sourceTable())
                         .toLowerCase(Locale.ROOT));
                 if (targetMapping != null) {
                     writer.snapshotChunk(targetMapping, rows, totalRows);
@@ -582,8 +582,8 @@ public final class JobRuntime {
                 throw new InterruptedException("stopped");
             }
             logger.error("[DBSYNCER][{}] apply failed at {}, skipping this transaction and continuing: {}",
-                    job.name, batch.position, e.getMessage(), e);
-            saveCheckpoint(batch.position);
+                    job.name, batch.position(), e.getMessage(), e);
+            saveCheckpoint(batch.position());
             return 0;
         }
     }
@@ -604,7 +604,7 @@ public final class JobRuntime {
     }
 
     private String tableKey(TableMapping mapping) {
-        return (mapping.source.schema + "." + mapping.source.table).toLowerCase(Locale.ROOT);
+        return (mapping.source().schema + "." + mapping.source().table).toLowerCase(Locale.ROOT);
     }
 
     private void saveCheckpoint(TxPosition checkpointPosition) throws SQLException {
@@ -725,8 +725,8 @@ public final class JobRuntime {
             Map<String, SyncStateStore.TableState> states = stateStore.loadTableStates(job.name);
             for (TableMapping mapping : mappings) {
                 JSONObject table = new JSONObject();
-                table.put("source", mapping.source.qualifiedName());
-                table.put("target", mapping.target.schema + "." + mapping.target.table);
+                table.put("source", mapping.source().qualifiedName());
+                table.put("target", mapping.target().schema + "." + mapping.target().table);
                 SyncStateStore.TableState tableState = states.get(tableKey(mapping));
                 table.put("snapshotDone", tableState != null && tableState.snapshotDone);
                 table.put("snapshotRows", tableState == null ? 0 : tableState.snapshotRows);
