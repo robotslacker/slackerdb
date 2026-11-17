@@ -3,7 +3,6 @@ package org.slackerdb.dbsyncer.engine;
 public enum JobState {
     STOPPED,
     STARTING,
-    RETRYING,
     SNAPSHOT,
     STREAMING,
     STOPPING,
@@ -12,7 +11,7 @@ public enum JobState {
     COMPLETED;
 
     public boolean isRunning() {
-        return this == STARTING || this == RETRYING || this == SNAPSHOT
+        return this == STARTING || this == SNAPSHOT
                 || this == STREAMING || this == STOPPING;
     }
 

@@ -51,7 +51,7 @@ class SyncConfigLoaderTest {
 
     @Test
     void requiresTargetSchema() {
-        String yaml = baseYaml().replace("    schema: sync", "    createSchema: true");
+        String yaml = baseYaml().replace("    schema: sync", "    schema: \"\"");
         DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,
                 () -> SyncConfigLoader.loadText(yaml, "test"));
         assertTrue(error.getMessage().contains("schema"), error.getMessage());

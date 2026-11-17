@@ -15,26 +15,28 @@ public final class TxPosition {
     public final long lsn;
     public final String binlogFile;
     public final long binlogPosition;
-    public final String gtidSet;
 
-    private TxPosition(Kind kind, long lsn, String binlogFile, long binlogPosition, String gtidSet) {
+    private TxPosition(Kind kind, long lsn, String binlogFile, long binlogPosition) {
         this.kind = kind;
         this.lsn = lsn;
         this.binlogFile = binlogFile;
         this.binlogPosition = binlogPosition;
-        this.gtidSet = gtidSet;
     }
 
     public static TxPosition pg(long lsn) {
-        return new TxPosition(Kind.PG_LSN, lsn, null, 0, null);
+        return new TxPosition(Kind.PG_LSN, lsn, null, 0);
     }
 
-    public static TxPosition mysql(String file, long position, String gtidSet) {
-        return new TxPosition(Kind.MYSQL_BINLOG, 0, file, position, gtidSet);
+    public static TxPosition mysql(String file, long position) {
+        return new TxPosition(Kind.MYSQL_BINLOG, 0, file, position);
     }
 
     public boolean isPg() {
         return kind == Kind.PG_LSN;
+    }
+
+    public String typeName() {
+        return kind == Kind.PG_LSN ? "pg_lsn" : "mysql_binlog";
     }
 
     public String display() {
@@ -44,23 +46,18 @@ public final class TxPosition {
         return binlogFile + ":" + binlogPosition;
     }
 
-    public String typeName() {
-        return kind == Kind.PG_LSN ? "pg_lsn" : "mysql_binlog";
-    }
-
     @Override
     public boolean equals(Object other) {
         if (!(other instanceof TxPosition that)) {
             return false;
         }
         return kind == that.kind && lsn == that.lsn && binlogPosition == that.binlogPosition
-                && Objects.equals(binlogFile, that.binlogFile)
-                && Objects.equals(gtidSet, that.gtidSet);
+                && Objects.equals(binlogFile, that.binlogFile);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(kind, lsn, binlogFile, binlogPosition, gtidSet);
+        return Objects.hash(kind, lsn, binlogFile, binlogPosition);
     }
 
     @Override

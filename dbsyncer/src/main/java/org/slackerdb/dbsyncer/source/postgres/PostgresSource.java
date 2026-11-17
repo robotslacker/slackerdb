@@ -12,6 +12,7 @@ import org.slackerdb.dbsyncer.engine.SyncPauseException;
 import org.slackerdb.dbsyncer.engine.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.source.FlushHandler;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SourceTable;
@@ -45,6 +46,7 @@ public final class PostgresSource {
     private final SyncConfig.JobConfig job;
     private final SyncConfig.ReplicationConfig replication;
     private final SyncConfig.ReconnectConfig reconnect;
+    private final FlushHandler beforeReconnect;
     private final List<TableMapping> mappings;
     private final Logger logger;
     private final Set<String> abandonedTables = new HashSet<>();
@@ -56,12 +58,14 @@ public final class PostgresSource {
     private volatile long appliedLsn;
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
-                          List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect, Logger logger) {
+                          List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
+                          FlushHandler beforeReconnect, Logger logger) {
         this.connectionConfig = connectionConfig;
         this.job = job;
         this.mappings = mappings;
         this.replication = ConfigMerge.replication(connectionConfig, job);
         this.reconnect = reconnect;
+        this.beforeReconnect = beforeReconnect;
         this.logger = logger;
     }
 
@@ -90,7 +94,39 @@ public final class PostgresSource {
         return null;
     }
 
-    public Prepared prepare(boolean requireExistingSlot) throws SQLException {
+    /** 删除作业时清理自动派生的 slot/publication；显式配置的名称不自动删除。 */
+    public static void cleanupReplication(SyncConfig.JobConfig job, SyncConfig.ConnectionConfig connection,
+                                          Logger logger) {
+        if (connection == null || connection.type != SyncConfig.SourceType.POSTGRES
+                || !job.replication.specified.isEmpty() || !connection.replication.specified.isEmpty()) {
+            return;
+        }
+        String publication = derive("sdb_pub_", job.name);
+        String slot = derive("sdb_slot_", job.name);
+        try (Connection jdbc = SourceConnections.open(connection)) {
+            try (PreparedStatement statement = jdbc.prepareStatement(
+                    "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=?")) {
+                statement.setString(1, slot);
+                statement.execute();
+            }
+            try (Statement statement = jdbc.createStatement()) {
+                statement.execute("DROP PUBLICATION IF EXISTS " + SqlIdentifiers.quote(publication));
+            }
+            logger.info("[DBSYNCER][{}] dropped PostgreSQL publication [{}] and slot [{}]",
+                    job.name, publication, slot);
+        } catch (Exception e) {
+            logger.warn("[DBSYNCER][{}] cannot clean PostgreSQL replication objects: {}",
+                    job.name, e.getMessage());
+        }
+    }
+
+    private static String derive(String prefix, String jobName) {
+        String cleaned = jobName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
+        String value = prefix + cleaned;
+        return value.length() > 63 ? value.substring(0, 63) : value;
+    }
+
+    public Prepared prepare(long resumeLsn) throws SQLException {
         String publication = replication.publication == null || replication.publication.isBlank()
                 ? derive("sdb_pub_", job.name)
                 : replication.publication;
@@ -107,7 +143,8 @@ public final class PostgresSource {
             applyReplicaIdentityFull(connection);
         }
 
-        long startLsn = ensureSlot(slot, requireExistingSlot);
+        long slotLsn = ensureSlot(slot, resumeLsn);
+        long startLsn = resumeLsn > 0 ? resumeLsn : slotLsn;
         appliedLsn = startLsn;
         return new Prepared(publication, slot, startLsn);
     }
@@ -166,18 +203,13 @@ public final class PostgresSource {
         }
     }
 
-    private long ensureSlot(String slot, boolean requireExisting) throws SQLException {
+    private long ensureSlot(String slot, long resumeLsn) throws SQLException {
         try (Connection connection = openJdbc()) {
             Long existing = existingSlotLsn(connection, slot);
             if (existing != null) {
                 logger.info("[DBSYNCER][{}] reusing replication slot [{}] at {}", job.name, slot,
                         LogSequenceNumber.valueOf(existing).asString());
                 return existing;
-            }
-            if (requireExisting) {
-                throw new SQLException("replication slot [" + slot + "] is missing but a checkpoint exists; "
-                        + "refusing to recreate from the current LSN (would lose data). "
-                        + "Recreate the slot manually or run resync.");
             }
             try (Connection replicationConn = openReplication()) {
                 PGConnection pg = replicationConn.unwrap(PGConnection.class);
@@ -188,8 +220,15 @@ public final class PostgresSource {
                         .withOutputPlugin("pgoutput")
                         .make()
                         .getConsistentPoint();
-                logger.info("[DBSYNCER][{}] replication slot [{}] created at {}", job.name, slot,
-                        consistent.asString());
+                if (resumeLsn > 0) {
+                    logger.warn("[DBSYNCER][{}] replication slot [{}] was missing; recreated at current LSN {}. "
+                                    + "CDC will start from checkpoint LSN {}",
+                            job.name, slot, consistent.asString(),
+                            LogSequenceNumber.valueOf(resumeLsn).asString());
+                } else {
+                    logger.info("[DBSYNCER][{}] replication slot [{}] created at {}", job.name, slot,
+                            consistent.asString());
+                }
                 return consistent.asLong();
             }
         }
@@ -259,6 +298,7 @@ public final class PostgresSource {
                 if (!sleep(reconnect.intervalMs)) {
                     return;
                 }
+                beforeReconnect.flush();
                 lsn = appliedLsn > 0 ? appliedLsn : lsn;
             } finally {
                 closeStream();
@@ -270,7 +310,6 @@ public final class PostgresSource {
         PgOutputDecoder decoder = new PgOutputDecoder();
         List<ChangeEvent> events = new ArrayList<>();
         long lastFeedback = System.currentTimeMillis();
-        long txEventsBytes = 0;
         while (!stopped && !Thread.currentThread().isInterrupted()) {
             ByteBuffer buffer = stream.readPending();
             if (buffer == null) {
@@ -337,10 +376,9 @@ public final class PostgresSource {
             };
             decoder.decode(messageType, buffer, callback);
             if (commitLsn[0] != 0) {
-                ChangeBatch batch = new ChangeBatch(new ArrayList<>(events), TxPosition.pg(commitLsn[0]), txEventsBytes);
+                ChangeBatch batch = new ChangeBatch(new ArrayList<>(events), TxPosition.pg(commitLsn[0]));
                 consumer.accept(batch);
                 events.clear();
-                txEventsBytes = 0;
             }
         }
     }
@@ -438,38 +476,8 @@ public final class PostgresSource {
                 job.name, mapping.source.qualifiedName(), String.join("; ", differences));
     }
 
-    public void snapshot(SyncConfig.SnapshotConfig snapshot, SnapshotConsumer consumer) throws Exception {
-        boolean singleTransaction = true;
-        try (Connection connection = openJdbc()) {
-            connection.setAutoCommit(false);
-            try {
-                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            } catch (SQLException ignored) {
-            }
-            try {
-                if (singleTransaction) {
-                    for (TableMapping mapping : mappings) {
-                        snapshotTableInternal(connection, mapping, snapshot, consumer);
-                    }
-                    connection.rollback();
-                } else {
-                    for (TableMapping mapping : mappings) {
-                        snapshotTableInternal(connection, mapping, snapshot, consumer);
-                        connection.rollback();
-                    }
-                }
-            } catch (Exception e) {
-                try {
-                    connection.rollback();
-                } catch (SQLException ignored) {
-                }
-                throw e;
-            }
-        }
-    }
-
     /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
-    public void snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
+    public long snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
         try (Connection connection = openJdbc()) {
             connection.setAutoCommit(false);
             try {
@@ -477,12 +485,21 @@ public final class PostgresSource {
             } catch (SQLException ignored) {
             }
             try {
+                long snapshotLsn;
+                try (Statement statement = connection.createStatement();
+                     ResultSet rs = statement.executeQuery("SELECT pg_current_wal_lsn()")) {
+                    if (!rs.next()) {
+                        throw new SQLException("cannot read snapshot LSN");
+                    }
+                    snapshotLsn = LogSequenceNumber.valueOf(rs.getString(1)).asLong();
+                }
                 for (TableMapping mapping : mappings) {
                     consumer.begin(mapping);
                     long total = snapshotTableInternal(connection, mapping, snapshot, consumer::rows);
                     consumer.end(mapping, total);
                 }
                 connection.rollback();
+                return snapshotLsn;
             } catch (Exception e) {
                 try {
                     connection.rollback();
@@ -614,15 +631,6 @@ public final class PostgresSource {
         properties.setProperty("preferQueryMode", "simple");
         connectionConfig.properties.forEach(properties::setProperty);
         return DriverManager.getConnection(connectionConfig.url, properties);
-    }
-
-    private static String derive(String prefix, String jobName) {
-        String normalized = jobName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
-        String name = prefix + normalized;
-        if (name.length() > 63) {
-            name = name.substring(0, 63);
-        }
-        return name;
     }
 
     private boolean sleep(long millis) {

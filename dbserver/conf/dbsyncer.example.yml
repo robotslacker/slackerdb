@@ -8,6 +8,8 @@ defaults:
   batch:
     maxRows: 2000
     flushIntervalMs: 10000
+    maxBufferedEvents: 100000
+    maxBufferedBytes: 67108864
   reconnect:
     maxAttempts: 10
     intervalMs: 3000

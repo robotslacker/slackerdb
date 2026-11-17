@@ -1,11 +1,7 @@
 package org.slackerdb.dbsyncer.source;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /** 源表结构（由 JDBC 元数据/系统表读取）。 */
 public final class SourceTable {
@@ -29,18 +25,6 @@ public final class SourceTable {
             }
         }
         return null;
-    }
-
-    public SourceColumn requiredColumn(String name) {
-        SourceColumn column = column(name);
-        if (column == null) {
-            throw new IllegalArgumentException("column [" + name + "] not found in " + schema + "." + table);
-        }
-        return column;
-    }
-
-    public boolean hasPrimaryKey() {
-        return !primaryKey.isEmpty();
     }
 
     public String qualifiedName() {
@@ -70,30 +54,6 @@ public final class SourceTable {
             this.nullable = nullable;
         }
 
-        public static List<SourceColumn> from(ResultSet rs) throws SQLException {
-            List<SourceColumn> columns = new ArrayList<>();
-            while (rs.next()) {
-                columns.add(new SourceColumn(
-                        rs.getString("COLUMN_NAME"),
-                        rs.getString("TYPE_NAME"),
-                        rs.getInt("DATA_TYPE"),
-                        rs.getInt("COLUMN_SIZE"),
-                        rs.getInt("DECIMAL_DIGITS"),
-                        rs.getInt("NULLABLE") != java.sql.DatabaseMetaData.columnNoNulls
-                ));
-            }
-            return columns;
-        }
-    }
-
-    public Map<String, Object> mapByName(Map<String, Object> sourceRow) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : sourceRow.entrySet()) {
-            SourceColumn column = column(entry.getKey());
-            if (column != null) {
-                result.put(column.name, entry.getValue());
-            }
-        }
-        return result;
     }
 }
+

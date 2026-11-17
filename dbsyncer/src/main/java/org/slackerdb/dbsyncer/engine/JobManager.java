@@ -151,6 +151,7 @@ public final class JobManager {
                 next.put(entry.getKey(), old);
                 warnings.add("job [" + entry.getKey() + "] was removed; it keeps running until stopped");
             } else {
+                old.cleanupReplication();
                 removed.add(entry.getKey());
             }
         }

@@ -11,16 +11,12 @@ public final class SyncMetrics {
     public final AtomicLong updates = new AtomicLong();
     public final AtomicLong deletes = new AtomicLong();
     public final AtomicLong batches = new AtomicLong();
-    public final AtomicLong rowsApplied = new AtomicLong();
     public volatile long lastCommitAt;
-    public volatile long lastEventAt;
-    public volatile int queueDepth;
 
     public void recordBatch(ChangeBatch batch, long applied) {
         batches.incrementAndGet();
         eventsRead.addAndGet(batch.events.size());
         eventsApplied.addAndGet(applied);
-        rowsApplied.addAndGet(applied);
         long insert = 0;
         long update = 0;
         long delete = 0;
@@ -37,7 +33,6 @@ public final class SyncMetrics {
         updates.addAndGet(update);
         deletes.addAndGet(delete);
         lastCommitAt = System.currentTimeMillis();
-        lastEventAt = lastCommitAt;
     }
 
     public void reset() {
@@ -47,8 +42,6 @@ public final class SyncMetrics {
         updates.set(0);
         deletes.set(0);
         batches.set(0);
-        rowsApplied.set(0);
         lastCommitAt = 0;
-        lastEventAt = 0;
     }
 }

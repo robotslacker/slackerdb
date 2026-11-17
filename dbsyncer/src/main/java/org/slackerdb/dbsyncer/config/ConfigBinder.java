@@ -92,10 +92,14 @@ final class ConfigBinder {
 
     private void bindBatch(Map<String, Object> map, String path, SyncConfig.BatchConfig target)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "maxRows", "flushIntervalMs");
+        checkKeys(map, path, "maxRows", "flushIntervalMs", "maxBufferedEvents", "maxBufferedBytes");
         target.maxRows = intValue(map, "maxRows", path, target.maxRows, 1, 1_000_000);
         target.flushIntervalMs = longValue(map, "flushIntervalMs", path, target.flushIntervalMs,
                 100, 3_600_000);
+        target.maxBufferedEvents = intValue(map, "maxBufferedEvents", path,
+                target.maxBufferedEvents, 100, 10_000_000);
+        target.maxBufferedBytes = longValue(map, "maxBufferedBytes", path,
+                target.maxBufferedBytes, 1_048_576, 1_073_741_824);
     }
 
     private void bindReconnect(Map<String, Object> map, String path, SyncConfig.ReconnectConfig target)
@@ -145,11 +149,9 @@ final class ConfigBinder {
 
     private SyncConfig.TargetConfig bindTarget(Map<String, Object> map, String path)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "schema", "createSchema", "createTable");
+        checkKeys(map, path, "schema");
         SyncConfig.TargetConfig target = new SyncConfig.TargetConfig();
         target.schema = requiredString(map, "schema", path);
-        target.createSchema = boolValue(map, "createSchema", path, target.createSchema);
-        target.createTable = boolValue(map, "createTable", path, target.createTable);
         return target;
     }
 

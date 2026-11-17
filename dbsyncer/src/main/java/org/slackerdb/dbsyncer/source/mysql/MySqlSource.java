@@ -20,6 +20,7 @@ import org.slackerdb.dbsyncer.engine.SyncPauseException;
 import org.slackerdb.dbsyncer.engine.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
 import org.slackerdb.dbsyncer.source.SnapshotConsumer;
+import org.slackerdb.dbsyncer.source.FlushHandler;
 import org.slackerdb.dbsyncer.source.SnapshotTableConsumer;
 import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.SourceTable;
@@ -52,6 +53,8 @@ public final class MySqlSource {
     private final SyncConfig.ConnectionConfig connectionConfig;
     private final SyncConfig.JobConfig job;
     private final SyncConfig.ReconnectConfig reconnect;
+    private final FlushHandler beforeReconnect;
+    private final FlushHandler beforeDdl;
     private final List<TableMapping> mappings;
     private final MySqlDdlApplier ddlApplier;
     private final java.util.function.Consumer<String> ddlFailure;
@@ -71,12 +74,15 @@ public final class MySqlSource {
 
     public MySqlSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                        List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
+                       FlushHandler beforeReconnect, FlushHandler beforeDdl,
                        MySqlDdlApplier ddlApplier, java.util.function.Consumer<String> ddlFailure,
                        Logger logger) {
         this.connectionConfig = connectionConfig;
         this.job = job;
         this.mappings = mappings;
         this.reconnect = reconnect;
+        this.beforeReconnect = beforeReconnect;
+        this.beforeDdl = beforeDdl;
         this.ddlApplier = ddlApplier;
         this.ddlFailure = ddlFailure;
         this.logger = logger;
@@ -151,6 +157,14 @@ public final class MySqlSource {
                 second.addSuppressed(first);
                 throw second;
             }
+        }
+    }
+
+    private String[] readPositionCompat(Connection connection) throws SQLException {
+        try {
+            return readPosition(connection, "SHOW BINARY LOG STATUS");
+        } catch (SQLException first) {
+            return readPosition(connection, "SHOW MASTER STATUS");
         }
     }
 
@@ -243,6 +257,7 @@ public final class MySqlSource {
             if (!sleep(reconnect.intervalMs)) {
                 return;
             }
+            beforeReconnect.flush();
         }
     }
 
@@ -401,9 +416,12 @@ public final class MySqlSource {
             return;
         }
         try {
-            ddlApplier.apply(data.getDatabase(), sql);
-            logger.info("[DBSYNCER][{}] DDL applied: {}", job.name, sql);
-            flushWithDdl(data.getDatabase(), sql, nextPosition);
+            // 先把 DDL 之前的行事件提交并推进检查点，避免 DDL 后旧结构事件写入新表结构。
+            beforeDdl.flush();
+            ddlApplier.applyAtomically(data.getDatabase(), sql, job.name,
+                    TxPosition.mysql(currentFile, nextPosition));
+            currentPosition = nextPosition;
+            logger.info("[DBSYNCER][{}] DDL applied and checkpoint advanced: {}", job.name, sql);
         } catch (Exception e) {
             if (ddlFailure != null) {
                 ddlFailure.accept(sql);
@@ -412,13 +430,6 @@ public final class MySqlSource {
             throw new SyncPauseException("DDL apply failed at " + currentFile + ":" + nextPosition
                     + " (" + e.getMessage() + "); fix the target schema and restart the job");
         }
-    }
-
-    private void flushWithDdl(String database, String ddl, long position) throws Exception {
-        List<ChangeEvent> ddlEvents = new ArrayList<>();
-        ddlEvents.add(ChangeEvent.ddl(database, null, ddl, System.currentTimeMillis()));
-        consumer.accept(new ChangeBatch(ddlEvents, TxPosition.mysql(currentFile, position, null), 0));
-        currentPosition = position;
     }
 
     private static boolean isDdl(String sql) {
@@ -434,7 +445,7 @@ public final class MySqlSource {
         }
         List<ChangeEvent> batchEvents = new ArrayList<>(events);
         events.clear();
-        consumer.accept(new ChangeBatch(batchEvents, TxPosition.mysql(currentFile, nextPosition, null), 0));
+        consumer.accept(new ChangeBatch(batchEvents, TxPosition.mysql(currentFile, nextPosition)));
         currentPosition = nextPosition;
     }
 
@@ -450,7 +461,7 @@ public final class MySqlSource {
     }
 
     /** resync：所有表在同一个 REPEATABLE READ + CONSISTENT SNAPSHOT 事务内读取。 */
-    public void snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
+    public TxPosition snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer) throws Exception {
         try (Connection connection = SourceConnections.open(connectionConfig)) {
             connection.setAutoCommit(false);
             try (Statement statement = connection.createStatement()) {
@@ -458,6 +469,8 @@ public final class MySqlSource {
                 statement.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
             }
             try {
+                String[] snapshotPos = readPositionCompat(connection);
+                TxPosition snapshotPosition = TxPosition.mysql(snapshotPos[0], Long.parseLong(snapshotPos[1]));
                 for (TableMapping mapping : mappings) {
                     consumer.begin(mapping);
                     String table = quote(mapping.source.schema) + "." + quote(mapping.source.table);
@@ -486,6 +499,7 @@ public final class MySqlSource {
                             mapping.source.qualifiedName(), total);
                 }
                 connection.rollback();
+                return snapshotPosition;
             } catch (Exception e) {
                 try {
                     connection.rollback();

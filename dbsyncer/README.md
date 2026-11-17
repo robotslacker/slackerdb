@@ -72,7 +72,7 @@ jobs:
     source: pg_app
     target: duck
     mode: snapshot+cdc    # snapshot+cdc | snapshot | cdc
-    autoStart: true
+    autoStart: false
     replication:
       publication: sdb_pub_pg_orders
       slot: sdb_slot_pg_orders
@@ -102,14 +102,16 @@ jobs:
 
 ### 3.2 `defaults`
 
-| 键                          | 类型     | 默认          | 说明                                                     |
-|----------------------------|--------|-------------|--------------------------------------------------------|
-| `batch.maxRows`            | int    | `2000`      | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                       |
-| `batch.flushIntervalMs`    | long   | `10000`     | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                          |
-| `reconnect.maxAttempts`    | int    | `10`        | 源库断线连续重连次数                                             |
-| `reconnect.intervalMs`     | long   | `3000`      | 重连间隔                                                   |
-| `snapshot.mode`            | enum   | `replace`   | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过    |
-| `snapshot.fetchSize`       | int    | `10000`     | 快照 JDBC fetch size                                     |
+| 键                       | 类型   | 默认        | 说明                                                  |
+|-------------------------|------|-----------|-----------------------------------------------------|
+| `batch.maxRows`         | int  | `2000`    | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                    |
+| `batch.flushIntervalMs` | long | `10000`   | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                      |
+| `batch.maxBufferedEvents` | int | `100000` | 缓冲事件上限；达到上限立即 flush，避免高吞吐时内存无限增长 |
+| `batch.maxBufferedBytes` | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush |
+| `reconnect.maxAttempts` | int  | `10`      | 源库断线连续重连次数                                          |
+| `reconnect.intervalMs`  | long | `3000`    | 重连间隔                                                |
+| `snapshot.mode`         | enum | `replace` | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过 |
+| `snapshot.fetchSize`    | int  | `10000`   | 快照 JDBC fetch size                                  |
 
 ### 3.3 `connections.<name>`
 
@@ -140,8 +142,6 @@ MySQL 连接没有 `binlog` 配置：server-id 自动派生，且要求 `binlog_
 | 键                  | 类型     | 必填    | 默认             | 说明                                                         |
 |--------------------|--------|-------|----------------|------------------------------------------------------------|
 | `schema`           | string | **是** | —              | 目标 schema                                                  |
-| `createSchema`     | bool   | 否     | `true`         | schema 不存在时自动创建                                            |
-| `createTable`      | bool   | 否     | `true`         | 目标表不存在时自动创建                                                |
 
 DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`；无主键表跳过 UPDATE/DELETE 并告警；DML 失败记录日志后继续下一个事务。
 
@@ -154,7 +154,7 @@ DML 固定：INSERT 一律 append；有主键的 UPDATE 使用 `INSERT OR REPLAC
 | `source`      | string | 是       | —              | 引用 `connections` 的 key                          |
 | `target`      | string | 是       | —              | 引用 `targets` 的 key；一个作业只能一个                     |
 | `mode`        | enum   | 否       | `snapshot+cdc` | `snapshot+cdc` / `snapshot` / `cdc`             |
-| `autoStart`   | bool   | 否       | `true`         | 模块启动时自动拉起；仍受 `plugin-dbsyncer.autoStart` 总开关约束  |
+| `autoStart`   | bool   | 否       | `false`        | 模块启动时自动拉起；仍受 `plugin-dbsyncer.autoStart` 总开关约束  |
 | `replication` | object | PG 否    | 继承连接           | 覆盖 `publication`/`slot`/`statusIntervalMs`      |
 | `tables`      | object | 是       | —              | 表匹配、目标映射、列规则                                    |
 | `snapshot`    | object | 否       | 继承 defaults    | 快照参数覆盖                                          |
@@ -243,14 +243,14 @@ curl -s -X POST $BASE/jobs/pg_orders/stop  -H 'Content-Type: application/json' -
 
 ```text
 STOPPED → STARTING → SNAPSHOT → STREAMING → STOPPING → STOPPED
-                ↘ RETRYING ↗          ↘ PAUSED / FAILED
+                              ↘ PAUSED / FAILED
 snapshot-only: SNAPSHOT → COMPLETED
 ```
 
 - `start` 对运行中作业幂等；`STOPPING` 时返回 409；
-- 停止时先停读、排空/提交队列，再关闭连接；
-- 源库断开按 `defaults.reconnect` 重连；连续失败后 `FAILED`；
-- DML 应用失败：回滚当前事务，记录 ERROR 日志，推进到该事务位点后继续后续事件（不重试）。
+- 停止时先停读、停止攒批线程，再 flush 缓冲并关闭连接；
+- 源库断开按 `defaults.reconnect` 重连，状态保持 `STREAMING`；连续失败后 `FAILED`；
+- DML 批次失败：回滚当前批次，记录 ERROR 日志，推进到该批最后位点后继续后续事件（不重试）。
 
 ---
 
@@ -362,11 +362,17 @@ PostgreSQL 逻辑复制不传 DDL。运行期通过 `Relation` 消息发现源�
 MySQL DDL 在 binlog 中，模块**自动应用**，不需要配置策略，也不设白名单：
 
 - `ALTER TABLE ... ADD / DROP / MODIFY / CHANGE / RENAME COLUMN`
+- `ALTER TABLE ... RENAME TO new_table`
 - `CREATE TABLE`：按 `match` 动态解析并建目标表，注册映射
 - `RENAME TABLE`：新表名仍命中 `match` 时保留映射，并按 `target` 模板重命名目标表
-- `DROP TABLE`
+- `DROP TABLE`（支持逗号分隔多表）
 - `TRUNCATE TABLE`
-- 常见表选项（ENGINE/CHARSET/COLLATE/COMMENT）忽略
+- 索引/约束相关：`ADD/DROP INDEX|KEY|PRIMARY KEY|FOREIGN KEY|CONSTRAINT|CHECK` 忽略
+- 非表对象：`CREATE/DROP INDEX|VIEW|DATABASE|TRIGGER|FUNCTION|PROCEDURE|EVENT` 忽略
+- 列默认值/可空性：`ALTER COLUMN ... SET/DROP DEFAULT` 忽略
+- 常见表选项（ENGINE/CHARSET/COLLATE/COMMENT/PARTITION/ALGORITHM/LOCK）忽略
+
+无法安全翻译的 DDL 会抛错并暂停作业，不会静默跳过。
 
 `CREATE TABLE` 只保证建表后的 binlog 行事件；表内已有行不会自动补快照。`RENAME TABLE`新名不再命中 `match` 时移除映射；冲突/重名不额外校验，由用户自行保证。
 

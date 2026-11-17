@@ -34,6 +34,8 @@ public final class SyncConfig {
     public static final class BatchConfig {
         public int maxRows = 2000;
         public long flushIntervalMs = 10_000;
+        public int maxBufferedEvents = 100_000;
+        public long maxBufferedBytes = 64L * 1024 * 1024;
     }
 
     public static final class ReconnectConfig {
@@ -56,8 +58,6 @@ public final class SyncConfig {
     public static final class TargetConfig {
         /** 必填、无默认值。 */
         public String schema;
-        public boolean createSchema = true;
-        public boolean createTable = true;
     }
 
     public static final class ConnectionConfig {
@@ -104,7 +104,7 @@ public final class SyncConfig {
         public String source;
         public String target;
         public JobMode mode = JobMode.SNAPSHOT_CDC;
-        public boolean autoStart = true;
+        public boolean autoStart = false;
         public ReplicationConfig replication = new ReplicationConfig();
         public TablesConfig tables = new TablesConfig();
         /** null = 继承 defaults。 */
@@ -127,9 +127,6 @@ public final class SyncConfig {
             };
         }
 
-        public boolean isPostgres() {
-            return this == POSTGRES;
-        }
     }
 
     public enum JobMode {

@@ -1,0 +1,181 @@
+package org.slackerdb.dbsyncer.target;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slackerdb.dbsyncer.config.SyncConfig;
+import org.slackerdb.dbsyncer.engine.ChangeBatch;
+import org.slackerdb.dbsyncer.engine.ChangeEvent;
+import org.slackerdb.dbsyncer.engine.TxPosition;
+import org.slackerdb.dbsyncer.source.SourceTable;
+import org.slackerdb.dbsyncer.state.SyncStateStore;
+import org.slf4j.LoggerFactory;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DuckDbWriterTest {
+
+    private Connection connection;
+    private DuckDbTarget target;
+    private SyncStateStore stateStore;
+    private DuckDbWriter writer;
+    private TableMapping mapping;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        connection = DriverManager.getConnection("jdbc:duckdb:");
+        SyncStateStore state = new SyncStateStore(connection, "memory");
+        state.initialize();
+        this.stateStore = state;
+
+        DuckDbHost host = new DuckDbHost() {
+            @Override
+            public Connection duplicate() {
+                return connection;
+            }
+
+            @Override
+            public String catalog() {
+                return "memory";
+            }
+        };
+        this.target = new DuckDbTarget(host, LoggerFactory.getLogger(DuckDbWriterTest.class));
+        this.writer = new DuckDbWriter(target, stateStore,
+                LoggerFactory.getLogger(DuckDbWriterTest.class));
+
+        SourceTable source = new SourceTable("public", "t", "postgres");
+        source.columns.add(new SourceTable.SourceColumn("id", "int8", java.sql.Types.BIGINT, 0, 0, false));
+        source.columns.add(new SourceTable.SourceColumn("name", "text", java.sql.Types.VARCHAR, 0, 0, true));
+        source.primaryKey.add("id");
+
+        TargetTable targetTable = new TargetTable("memory", "sync", "t");
+        targetTable.add(new TargetTable.TargetColumn("id", "BIGINT", "id", null));
+        targetTable.add(new TargetTable.TargetColumn("name", "VARCHAR", "name", null));
+        targetTable.primaryKey.add("id");
+        this.mapping = new TableMapping(source, targetTable, "job1");
+        writer.prepare(List.of(mapping));
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        target.close();
+    }
+
+    @Test
+    void appliesInsertUpdateDeleteInOneTransaction() throws Exception {
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "a"), 1), 1), byKey());
+        assertEquals("a", value(1, "name"));
+
+        writer.apply("job1", batch(ChangeEvent.update("public", "t", row(1, "a"), row(1, "b"),
+                java.util.Set.of(), 2), 2), byKey());
+        assertEquals("b", value(1, "name"));
+
+        writer.apply("job1", batch(ChangeEvent.delete("public", "t", row(1, "b"), 3), 3), byKey());
+        assertEquals(null, value(1, "name"));
+        assertEquals(0, count());
+
+        SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint("job1");
+        assertNotNull(checkpoint);
+        assertEquals(TxPosition.pg(3).lsn, checkpoint.lsn);
+    }
+
+    @Test
+    void snapshotWritesChunksAndMarksDone() throws Exception {
+        writer.beginSnapshot(mapping, SyncConfig.SnapshotMode.REPLACE);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(sourceRow(10, "x"));
+        rows.add(sourceRow(11, "y"));
+        writer.snapshotChunk(mapping, rows, 2);
+        writer.finishSnapshot(mapping, 2);
+
+        assertEquals(2, count());
+        Map<String, SyncStateStore.TableState> states = stateStore.loadTableStates("job1");
+        assertNotNull(states.get("public.t"));
+        assertTrue(states.get("public.t").snapshotDone);
+    }
+
+    @Test
+    void insertIsAppendAndDuplicateFails() throws Exception {
+        List<ChangeEvent> events = new ArrayList<>();
+        events.add(ChangeEvent.insert("public", "t", row(1, "old"), 1));
+        events.add(ChangeEvent.insert("public", "t", row(1, "new"), 2));
+        assertThrows(SQLException.class, () -> writer.apply("job1",
+                new ChangeBatch(events, TxPosition.pg(2)), byKey()));
+        assertEquals(0, count());
+    }
+
+    @Test
+    void splitsLargeTransactionsByMaxRows() throws Exception {
+        List<ChangeEvent> events = new ArrayList<>();
+        for (int i = 10; i < 15; i++) {
+            events.add(ChangeEvent.insert("public", "t", row(i, "n" + i), 100 + i));
+        }
+        long applied = writer.apply("job1", new ChangeBatch(events, TxPosition.pg(200)),
+                byKey(), 2);
+        assertEquals(5, applied);
+        assertEquals(5, count());
+        assertEquals(200, stateStore.loadCheckpoint("job1").lsn);
+    }
+
+    @Test
+    void failedChunkRollsBackWholeBatchWithoutAdvancingCheckpoint() throws Exception {
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(0, "base"), 1), 1), byKey());
+        List<ChangeEvent> events = new ArrayList<>();
+        events.add(ChangeEvent.insert("public", "t", row(1, "ok"), 2));
+        events.add(ChangeEvent.insert("public", "t", Map.of("id", "bad", "name", "bad"), 3));
+        assertThrows(SQLException.class, () -> writer.apply("job1",
+                new ChangeBatch(events, TxPosition.pg(2)), byKey(), 1));
+        assertEquals(1, count());
+        assertEquals(1, stateStore.loadCheckpoint("job1").lsn);
+    }
+
+    private ChangeBatch batch(ChangeEvent event, long lsn) {
+        return new ChangeBatch(List.of(event), TxPosition.pg(lsn));
+    }
+
+    private Map<String, TableMapping> byKey() {
+        Map<String, TableMapping> result = new LinkedHashMap<>();
+        result.put("public.t", mapping);
+        return result;
+    }
+
+    private static Map<String, Object> row(long id, String name) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", id);
+        row.put("name", name);
+        return row;
+    }
+
+    private static Map<String, Object> sourceRow(long id, String name) {
+        return row(id, name);
+    }
+
+    private Object value(long id, String column) throws Exception {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT " + column + " FROM \"memory\".\"sync\".\"t\" WHERE id=" + id)) {
+            return rs.next() ? rs.getObject(1) : null;
+        }
+    }
+
+    private int count() throws Exception {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT count(*) FROM \"memory\".\"sync\".\"t\"")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+}

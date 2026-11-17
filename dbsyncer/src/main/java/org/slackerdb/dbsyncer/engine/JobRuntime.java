@@ -22,11 +22,12 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -57,6 +58,8 @@ public final class JobRuntime {
     private volatile Map<String, TableMapping> currentByKey;
     private volatile ScheduledExecutorService flusher;
     private final BatchBuffer buffer = new BatchBuffer();
+    private volatile int flushFailures;
+    private volatile boolean flushFailed;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
     private volatile TxPosition position;
@@ -101,6 +104,10 @@ public final class JobRuntime {
         return job;
     }
 
+    public void cleanupReplication() {
+        PostgresSource.cleanupReplication(job, config.connections.get(job.source), logger);
+    }
+
     public String configHash() {
         return configHash;
     }
@@ -136,6 +143,8 @@ public final class JobRuntime {
             stopRequested = false;
             lastError = null;
             resyncRequested = resync;
+            flushFailures = 0;
+            flushFailed = false;
             completedAt = 0;
             startedAt = System.currentTimeMillis();
             metrics.reset();
@@ -208,10 +217,11 @@ public final class JobRuntime {
             logger.warn("[DBSYNCER][{}] paused: {}", job.name, e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            transition(JobState.STOPPED);
+            transition(flushFailed ? JobState.PAUSED : JobState.STOPPED);
         } catch (Exception e) {
             lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            transition(stopRequested ? JobState.STOPPED : JobState.FAILED);
+            transition(flushFailed ? JobState.PAUSED
+                    : stopRequested ? JobState.STOPPED : JobState.FAILED);
             logger.error("[DBSYNCER][{}] job failed: {}", job.name, lastError, e);
         } finally {
             PostgresSource current = source;
@@ -226,6 +236,9 @@ public final class JobRuntime {
             flushBufferQuietly();
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
+            }
+            if (orphaned) {
+                cleanupReplication();
             }
             completedAt = System.currentTimeMillis();
             try {
@@ -258,7 +271,7 @@ public final class JobRuntime {
             TableRouter router = new TableRouter(config, connection, targetConfig, job, target.catalog());
             mappings = router.resolve(sourceConnection);
         }
-        Map<String, TableMapping> byKey = new LinkedHashMap<>();
+        Map<String, TableMapping> byKey = new ConcurrentHashMap<>();
         Set<TableMapping> forcedSnapshots = new LinkedHashSet<>();
         List<TableMapping> active = new ArrayList<>();
 
@@ -300,7 +313,7 @@ public final class JobRuntime {
         if (active.isEmpty()) {
             throw new SyncPauseException("all tables abandoned due to target schema mismatch");
         }
-        mappings = active;
+        mappings = new CopyOnWriteArrayList<>(active);
         for (TableMapping mapping : mappings) {
             byKey.put(mapping.sourceKey(), mapping);
         }
@@ -322,8 +335,10 @@ public final class JobRuntime {
     private void runPostgres(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
                              Set<TableMapping> forcedSnapshots, boolean resync) throws Exception {
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
-        source = new PostgresSource(connection, job, mappings, config.defaults.reconnect, logger);
-        PostgresSource.Prepared prepared = source.prepare(checkpoint != null);
+        source = new PostgresSource(connection, job, mappings, config.defaults.reconnect,
+                this::flushBuffer, logger);
+        PostgresSource.Prepared prepared = source.prepare(
+                checkpoint == null ? 0 : checkpoint.toPosition().lsn);
         Map<String, SyncStateStore.TableState> tableStates = stateStore.loadTableStates(job.name);
         TxPosition checkpointPosition = checkpoint == null
                 ? TxPosition.pg(prepared.startLsn())
@@ -333,12 +348,15 @@ public final class JobRuntime {
         boolean forcedSnapshot = !forcedSnapshots.isEmpty();
         if (forcedSnapshot || (job.mode.includesSnapshot() && needsSnapshot(tableStates))) {
             transition(JobState.SNAPSHOT);
-            if (checkpoint == null) {
-                saveCheckpoint(checkpointPosition);
-            }
             if (resync) {
-                source.snapshotAll(job.snapshot, resyncConsumer(byKey));
+                long snapshotLsn = source.snapshotAll(job.snapshot, resyncConsumer(byKey));
+                checkpointPosition = TxPosition.pg(snapshotLsn);
+                position = checkpointPosition;
+                saveCheckpoint(checkpointPosition);
             } else {
+                if (checkpoint == null) {
+                    saveCheckpoint(checkpointPosition);
+                }
                 snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
                         source.snapshotTable(mapping, job.snapshot, consumer));
             }
@@ -364,6 +382,10 @@ public final class JobRuntime {
                 throw new InterruptedException("stopped");
             }
             buffer.add(batch);
+            if (buffer.size() >= config.defaults.batch.maxBufferedEvents
+                    || buffer.sizeBytes() >= config.defaults.batch.maxBufferedBytes) {
+                flushBuffer();
+            }
         });
     }
 
@@ -378,24 +400,26 @@ public final class JobRuntime {
                     }
                 }, logger);
         mysqlSource = new MySqlSource(connection, job, mappings, config.defaults.reconnect,
-                ddlApplier, this::recordFailedDdl, logger);
+                this::flushBuffer, this::flushBuffer, ddlApplier, this::recordFailedDdl, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         Map<String, SyncStateStore.TableState> tableStates = stateStore.loadTableStates(job.name);
         TxPosition checkpointPosition = checkpoint == null
-                ? TxPosition.mysql(prepared.file(), prepared.position(), null)
+                ? TxPosition.mysql(prepared.file(), prepared.position())
                 : checkpoint.toPosition();
         position = checkpointPosition;
 
         boolean forcedSnapshot = !forcedSnapshots.isEmpty();
         if (forcedSnapshot || (job.mode.includesSnapshot() && needsSnapshot(tableStates))) {
             transition(JobState.SNAPSHOT);
-            if (checkpoint == null) {
-                saveCheckpoint(checkpointPosition);
-            }
             if (resync) {
-                mysqlSource.snapshotAll(job.snapshot, resyncConsumer(byKey));
+                checkpointPosition = mysqlSource.snapshotAll(job.snapshot, resyncConsumer(byKey));
+                position = checkpointPosition;
+                saveCheckpoint(checkpointPosition);
             } else {
+                if (checkpoint == null) {
+                    saveCheckpoint(checkpointPosition);
+                }
                 snapshotAll(byKey, tableStates, forcedSnapshots, (mapping, consumer) ->
                         mysqlSource.snapshotTable(mapping, job.snapshot, consumer));
             }
@@ -418,6 +442,10 @@ public final class JobRuntime {
                 throw new InterruptedException("stopped");
             }
             buffer.add(batch);
+            if (buffer.size() >= config.defaults.batch.maxBufferedEvents
+                    || buffer.sizeBytes() >= config.defaults.batch.maxBufferedBytes) {
+                flushBuffer();
+            }
         });
     }
 
@@ -502,9 +530,27 @@ public final class JobRuntime {
     private void flushBufferQuietly() {
         try {
             flushBuffer();
+            flushFailures = 0;
         } catch (Exception e) {
             lastError = "batch flush failed: " + e.getMessage();
             logger.error("[DBSYNCER][{}] batch flush failed: {}", job.name, e.getMessage(), e);
+            if (++flushFailures >= 3) {
+                flushFailed = true;
+                stopRequested = true;
+                PostgresSource currentPg = source;
+                if (currentPg != null) {
+                    currentPg.stop();
+                }
+                MySqlSource currentMySql = mysqlSource;
+                if (currentMySql != null) {
+                    currentMySql.stop();
+                }
+                Thread currentRunner = runner;
+                if (currentRunner != null) {
+                    currentRunner.interrupt();
+                }
+                transition(JobState.PAUSED);
+            }
         }
     }
 
@@ -513,8 +559,14 @@ public final class JobRuntime {
         if (pending == null) {
             return;
         }
-        ChangeBatch combined = new ChangeBatch(pending.events(), pending.position(), 0);
-        long applied = applyBatch(combined, currentByKey);
+        ChangeBatch combined = new ChangeBatch(pending.events(), pending.position());
+        long applied;
+        try {
+            applied = applyBatch(combined, currentByKey);
+        } catch (Exception e) {
+            buffer.requeue(pending);
+            throw e;
+        }
         metrics.recordBatch(combined, applied);
         position = pending.position();
         if (source != null && pending.position().isPg()) {

@@ -1,7 +1,5 @@
 package org.slackerdb.dbsyncer.engine;
 
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -11,7 +9,7 @@ import java.util.Set;
 public final class ChangeEvent {
 
     public enum Op {
-        INSERT, UPDATE, DELETE, TRUNCATE, DDL
+        INSERT, UPDATE, DELETE, TRUNCATE
     }
 
     public final Op op;
@@ -21,7 +19,6 @@ public final class ChangeEvent {
     public final Map<String, Object> after;
     public final Set<String> missingColumns;
     public final long timestamp;
-    public String ddl;
 
     public ChangeEvent(Op op, String schema, String table, Map<String, Object> before,
                        Map<String, Object> after, Set<String> missingColumns, long timestamp) {
@@ -51,17 +48,5 @@ public final class ChangeEvent {
         return new ChangeEvent(Op.TRUNCATE, schema, table, Map.of(), Map.of(), Set.of(), timestamp);
     }
 
-    public static ChangeEvent ddl(String schema, String table, String ddl, long timestamp) {
-        ChangeEvent event = new ChangeEvent(Op.DDL, schema, table, Map.of(), Map.of(), Set.of(), timestamp);
-        event.ddl = ddl;
-        return event;
-    }
 
-    public Map<String, Object> copyAfter() {
-        return new LinkedHashMap<>(after);
-    }
-
-    public Set<String> missing() {
-        return new LinkedHashSet<>(missingColumns);
-    }
 }

@@ -68,11 +68,13 @@ public final class SyncStateStore {
                       lsn BIGINT,
                       binlog_file VARCHAR,
                       binlog_pos BIGINT,
-                      gtid_set VARCHAR,
                       rows_applied BIGINT,
                       updated_at TIMESTAMP
                     )
                     """.formatted(table("v$dbsync_checkpoint")));
+            // 旧状态库迁移：GTID 已不再支持。
+            statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
+                    + " DROP COLUMN IF EXISTS gtid_set");
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS %s (
                       job_name VARCHAR,
@@ -107,7 +109,7 @@ public final class SyncStateStore {
     public synchronized void recoverInterruptedJobs() throws SQLException {
         String sql = "UPDATE " + table("v$dbsync_job")
                 + " SET state = 'FAILED', phase = 'STOPPED', last_error = 'server restart', updated_at = ?"
-                + " WHERE state IN ('STARTING','RETRYING','SNAPSHOT','STREAMING','STOPPING')";
+                + " WHERE state IN ('STARTING','SNAPSHOT','STREAMING','STOPPING')";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setTimestamp(1, Timestamp.from(Instant.now()));
             statement.executeUpdate();
@@ -191,7 +193,7 @@ public final class SyncStateStore {
 
     public synchronized Checkpoint loadCheckpoint(String jobName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT source_type, lsn, binlog_file, binlog_pos, gtid_set, rows_applied, updated_at"
+                "SELECT source_type, lsn, binlog_file, binlog_pos, rows_applied, updated_at"
                         + " FROM " + table("v$dbsync_checkpoint") + " WHERE job_name=?")) {
             statement.setString(1, jobName);
             try (ResultSet rs = statement.executeQuery()) {
@@ -203,9 +205,8 @@ public final class SyncStateStore {
                         rs.getLong(2),
                         rs.getString(3),
                         rs.getLong(4),
-                        rs.getString(5),
-                        rs.getLong(6),
-                        rs.getTimestamp(7)
+                        rs.getLong(5),
+                        rs.getTimestamp(6)
                 );
             }
         }
@@ -215,21 +216,20 @@ public final class SyncStateStore {
     public void saveCheckpoint(Connection tx, String jobName, TxPosition position, long rowsApplied)
             throws SQLException {
         String sql = "INSERT INTO " + table("v$dbsync_checkpoint")
-                + " (job_name, source_type, lsn, binlog_file, binlog_pos, gtid_set, rows_applied, updated_at)"
-                + " VALUES (?,?,?,?,?,?,?,?)"
+                + " (job_name, source_type, lsn, binlog_file, binlog_pos, rows_applied, updated_at)"
+                + " VALUES (?,?,?,?,?,?,?)"
                 + " ON CONFLICT (job_name) DO UPDATE SET"
                 + "  source_type=excluded.source_type, lsn=excluded.lsn, binlog_file=excluded.binlog_file,"
-                + "  binlog_pos=excluded.binlog_pos, gtid_set=excluded.gtid_set,"
-                + "  rows_applied=excluded.rows_applied, updated_at=excluded.updated_at";
+                + "  binlog_pos=excluded.binlog_pos, rows_applied=excluded.rows_applied,"
+                + "  updated_at=excluded.updated_at";
         try (PreparedStatement statement = tx.prepareStatement(sql)) {
             statement.setString(1, jobName);
             statement.setString(2, position.typeName());
             statement.setLong(3, position.lsn);
             statement.setString(4, position.binlogFile);
             statement.setLong(5, position.binlogPosition);
-            statement.setString(6, position.gtidSet);
-            statement.setLong(7, rowsApplied);
-            statement.setTimestamp(8, Timestamp.from(Instant.now()));
+            statement.setLong(6, rowsApplied);
+            statement.setTimestamp(7, Timestamp.from(Instant.now()));
             statement.executeUpdate();
         }
     }
@@ -359,17 +359,15 @@ public final class SyncStateStore {
         public final long lsn;
         public final String binlogFile;
         public final long binlogPosition;
-        public final String gtidSet;
         public final long rowsApplied;
         public final Timestamp updatedAt;
 
         Checkpoint(String sourceType, long lsn, String binlogFile, long binlogPosition,
-                   String gtidSet, long rowsApplied, Timestamp updatedAt) {
+                   long rowsApplied, Timestamp updatedAt) {
             this.sourceType = sourceType;
             this.lsn = lsn;
             this.binlogFile = binlogFile;
             this.binlogPosition = binlogPosition;
-            this.gtidSet = gtidSet;
             this.rowsApplied = rowsApplied;
             this.updatedAt = updatedAt;
         }
@@ -378,7 +376,7 @@ public final class SyncStateStore {
             if ("pg_lsn".equalsIgnoreCase(sourceType)) {
                 return TxPosition.pg(lsn);
             }
-            return TxPosition.mysql(binlogFile, binlogPosition, gtidSet);
+            return TxPosition.mysql(binlogFile, binlogPosition);
         }
     }
 

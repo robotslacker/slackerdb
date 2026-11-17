@@ -12,7 +12,6 @@ import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slackerdb.dbsyncer.target.DuckDbHost;
 import org.slackerdb.dbsyncer.target.DuckDbTarget;
 import org.slackerdb.dbsyncer.target.DuckDbWriter;
-import org.slackerdb.dbsyncer.target.SourceRowFetcher;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
@@ -42,7 +41,6 @@ public final class DbSyncerModule {
     private final Connection stateConnection;
     private final SyncStateStore stateStore;
     private final DuckDbTarget target;
-    private final SourceRowFetcher rowFetcher;
     private final DuckDbWriter writer;
     private final JobManager jobManager;
     private final SyncController controller;
@@ -91,8 +89,7 @@ public final class DbSyncerModule {
         }
 
         this.target = new DuckDbTarget(host, logger);
-        this.rowFetcher = new SourceRowFetcher(config);
-        this.writer = new DuckDbWriter(target, stateStore, logger, rowFetcher);
+        this.writer = new DuckDbWriter(target, stateStore, logger);
         this.jobManager = new JobManager(config, target, stateStore, writer, logger,
                 intProperty(properties, "maxJobs", 16));
         this.controller = new SyncController(this, app, logger);
@@ -170,10 +167,6 @@ public final class DbSyncerModule {
         return jobManager;
     }
 
-    public SyncStateStore stateStore() {
-        return stateStore;
-    }
-
     public JobManager.ReloadResult reload() throws DbSyncerConfigException {
         if (closed) {
             throw new DbSyncerConfigException("plugin-dbsyncer.config", "dbsyncer module is closed");
@@ -182,7 +175,6 @@ public final class DbSyncerModule {
         JobManager.ReloadResult result = jobManager.reload(newConfig);
         this.config = newConfig;
         this.configHash = ConfigFingerprint.ofConfig(newConfig);
-        this.rowFetcher.updateConfig(newConfig);
         logger.info("[DBSYNCER] reloaded: added={}, updated={}, staleRunning={}, removed={}",
                 result.added(), result.updated(), result.staleRunning(), result.removed());
         for (String warning : result.warnings()) {
