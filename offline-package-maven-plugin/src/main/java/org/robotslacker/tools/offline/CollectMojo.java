@@ -67,6 +67,15 @@ public class CollectMojo extends AbstractMojo {
     @Parameter(property = "offline.npm.cache.global", defaultValue = "true")
     private boolean npmGlobalCache;
 
+    /**
+     * Keep an empty npm repository instead of failing. The npm side can only collect what a
+     * {@code package-lock.json} describes; when no module has one, the package would advertise a
+     * successful build with zero frontend dependencies. A pure Java reactor has no npm
+     * dependencies at all and can set this to {@code true}.
+     */
+    @Parameter(property = "offline.npm.allow.empty", defaultValue = "false")
+    private boolean npmAllowEmpty;
+
     @Parameter(property = "offline.zip", defaultValue = "true")
     private boolean zip;
 
@@ -152,7 +161,7 @@ public class CollectMojo extends AbstractMojo {
                     npmSeeds.add(previousNpmRepo);
                 }
                 NpmCollector npm = new NpmCollector(log, npmExecutable, npmSeeds,
-                        npmCacheDirectories, npmGlobalCache);
+                        npmCacheDirectories, npmGlobalCache, !npmAllowEmpty);
                 npmResult = npm.collect(staging.resolve("npmrepo"),
                         session.getProjects(), platforms, npmTarballs);
             }

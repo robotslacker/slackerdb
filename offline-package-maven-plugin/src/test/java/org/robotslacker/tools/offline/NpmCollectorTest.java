@@ -17,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -131,6 +132,83 @@ class NpmCollectorTest {
                 "make-fetch-happen:request-cache:https://registry.npmjs.org/@babel/core"));
     }
 
+    @Test
+    void collectsAliasedPackageUnderItsRegistryName() throws Exception {
+        // package.json maps "@typescript/native" to "npm:typescript@7.0.2"; the lockfile keeps
+        // the alias as the install key and the registry package in "name".
+        String resolved = "https://registry.npmjs.org/typescript/-/typescript-7.0.2.tgz";
+        byte[] tarball = "a tarball fetched as a typescript alias".getBytes(StandardCharsets.UTF_8);
+        String integrity = integrity(tarball);
+        Path cache = root.resolve("cache");
+        writeContent(cache, integrity, tarball);
+
+        String lockfile = """
+                {
+                  "name": "test-project",
+                  "version": "1.0.0",
+                  "lockfileVersion": 3,
+                  "packages": {
+                    "": {"name": "test-project", "version": "1.0.0"},
+                    "node_modules/@typescript/native": {
+                      "name": "typescript",
+                      "version": "7.0.2",
+                      "resolved": "%s",
+                      "integrity": "%s"
+                    }
+                  }
+                }
+                """.formatted(resolved, integrity);
+        Path project = projectWithLockfile(lockfile);
+
+        Path output = root.resolve("npmrepo");
+        collector(List.of(), List.of(cache)).collect(output, List.of(asProject(project)),
+                List.of(Platform.byId("windows-x86_64")), true);
+
+        JsonNode pkg = packages(output).get(0);
+        assertEquals("typescript", pkg.path("name").asText());
+        assertEquals("@typescript/native", pkg.path("installName").asText());
+        assertEquals("tarballs/typescript-7.0.2.tgz", pkg.path("tarball").asText());
+    }
+
+    @Test
+    void failsWhenOnlyPackageJsonExistsAndFailureIsRequested() throws Exception {
+        Path project = root.resolve("frontend-module");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("package.json"), "{\"name\":\"frontend-module\"}",
+                StandardCharsets.UTF_8);
+        MavenProject mavenProject = asProject(project);
+        mavenProject.setArtifactId("frontend-module");
+
+        Path output = root.resolve("npmrepo");
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> new NpmCollector(log, "npm-executable-that-does-not-exist",
+                        List.of(), List.of(), false, true)
+                        .collect(output, List.of(mavenProject),
+                                List.of(Platform.byId("windows-x86_64")), true));
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("package-lock.json"), message);
+        assertTrue(message.contains("frontend-module"), message);
+        assertTrue(message.contains("-Doffline.npm.allow.empty=true"), message);
+    }
+
+    @Test
+    void reportsEmptyNpmRepositoryAsWarningWhenFailureIsNotRequested() throws Exception {
+        Path project = root.resolve("no-npm-module");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("package.json"), "{\"name\":\"plain\"}",
+                StandardCharsets.UTF_8);
+
+        Path output = root.resolve("npmrepo");
+        NpmCollector.NpmSummary summary = collector(List.of(), List.of())
+                .collect(output, List.of(asProject(project)),
+                        List.of(Platform.byId("windows-x86_64")), true);
+
+        assertEquals(0, summary.packageCount());
+        assertFalse(summary.warnings().isEmpty());
+        assertTrue(summary.warnings().get(0).contains("package-lock.json"));
+    }
+
     private NpmCollector collector(List<Path> seeds, List<Path> extraCaches) {
         return new NpmCollector(log, "npm-executable-that-does-not-exist",
                 seeds, extraCaches, false);
@@ -142,9 +220,7 @@ class NpmCollectorTest {
 
     private Path projectWithLockfile(String name, String version, String resolved,
                                      String integrity) throws Exception {
-        Path project = root.resolve("project");
-        Files.createDirectories(project);
-        String lockfile = """
+        return projectWithLockfile("""
                 {
                   "name": "test-project",
                   "version": "1.0.0",
@@ -158,7 +234,12 @@ class NpmCollectorTest {
                     }
                   }
                 }
-                """.formatted(name, version, resolved, integrity);
+                """.formatted(name, version, resolved, integrity));
+    }
+
+    private Path projectWithLockfile(String lockfile) throws Exception {
+        Path project = root.resolve("project");
+        Files.createDirectories(project);
         Files.writeString(project.resolve("package-lock.json"), lockfile,
                 StandardCharsets.UTF_8);
         return project;

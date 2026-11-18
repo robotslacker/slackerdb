@@ -125,6 +125,7 @@ mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.0.0:verify \
 | `offline.npm.executable` | `npmExecutable` | 空 | npm 可执行文件。空值时 Windows 用 `npm.cmd`，其他平台用 `npm` |
 | `offline.npm.cache.dirs` | `npmCacheDirs` | 空 | 额外的本地 npm 缓存目录，逗号或分号分隔（见 §4.7）；不会因为列了目录就联网 |
 | `offline.npm.cache.global` | `npmGlobalCache` | `true` | 是否把本机 npm 缓存（`npm config get cache`）也作为复用来源 |
+| `offline.npm.allow.empty` | `npmAllowEmpty` | `false` | 采集不到任何 npm 依赖时是否只记 warning。`false`（默认）直接失败：空的 `npmrepo` 看起来像成功，实际离线机一个前端依赖都没有（见 §4.7） |
 | `offline.candidate.jars` | `candidateJars` | `true` | 是否打包“落选版本”的 jar（见 §4.6） |
 | `offline.platforms` | `platformIds` | `windows-x86_64,linux-amd64,linux-arm64` | 逗号分隔的目标平台 id |
 
@@ -393,6 +394,13 @@ Maven 的就近原则会让某些版本只被“读 POM”而不被解析 jar。
 `NpmCollector` 的输入是 reactor 各模块根目录下的 `package-lock.json`，需要 lockfile v2/v3 的 `packages`
 映射。
 
+> **lockfile 必须在磁盘上，而且要入库。** npm 只在安装时写 `package-lock.json`；Vaadin/Flow 还会在
+> `build-frontend` 结束时删掉“自己生成”的 `package.json` + `package-lock.json`。所以没有入库 lockfile 的
+> 前端模块在两次构建之间是没有 lockfile 的，`collect` 只能采到 0 个包。做法：模块根目录提交
+> `package.json` 和 `package-lock.json`（Flow 会把新依赖合进已存在的 `package.json` 并保留它），
+> 升级依赖后重新跑一次 `mvn package` 再提交。`-Doffline.npm.allow.empty=true` 可以把“采不到就不报错”
+> 的旧行为放回来。
+
 1. 只处理 `packages` 里以 `node_modules/` 开头的条目；
 2. `version`、`resolved`、`integrity` 任一为空 → warning 并跳过；
 3. npm alias（`"@scope/x": "npm:real@1.2.3"`）用条目里的 `name` 作为真实包名，lockfile key 只作为
@@ -437,7 +445,10 @@ Maven 的就近原则会让某些版本只被“读 POM”而不被解析 jar。
 缓存只包含部分元数据时（例如只有 tarball、没有 packument），包本身仍可离线安装；如果离线机修改了
 `package.json` 需要重新解析依赖，缺失的元数据仍需要联网补齐。
 
-没有找到任何 `package-lock.json` 时返回 0 包并记录 warning，不失败。
+没有找到任何 `package-lock.json` 时：默认失败，异常信息列出扫过多少模块、哪些模块只有 `package.json`
+没有 lockfile，并给出修法（先构建一次让 npm 写 lockfile，再把 `package.json` + `package-lock.json` 入库）；
+`-Doffline.npm.allow.empty=true` 时返回 0 包并只记 warning。lockfile 存在但按 `offline.platforms`
+过滤后一个包都不剩，同样按这个开关处理。
 
 ### 4.8 打包与替换输出
 
@@ -741,9 +752,10 @@ profile-only 相关的问题不会进入 `gaps.txt`：坐标无法解析时 coll
 3. **profile 依赖不保证打包**。坐标无法解析时只记 note、不打包；坐标可解析但目标 POM 缺失时 collect 仍会
    失败；verify 中 profile-only 缺口只告警，不失败。
 4. **落选 jar 是尽力而为**。解析失败不会让 collect 失败，manifest 的计数会体现实际复制数量。
-5. **npm 只读取 `package-lock.json` 的 `packages` 映射**（lockfile v2/v3）；不读取 `npm-shrinkwrap.json`，
-   也不支持 yarn/pnpm 的 lockfile。只扫描各 Maven 模块根目录的 `package-lock.json`，嵌套 workspace 需要
-   也是 Maven 模块才会被收集。
+5. **npm 只读取模块根目录里已经在磁盘上的 `package-lock.json`**（lockfile v2/v3）；不读取
+   `npm-shrinkwrap.json`，也不支持 yarn/pnpm 的 lockfile。插件不会自己跑 `npm install` 去造 lockfile，
+   所以前端模块必须把 `package.json` + `package-lock.json` 入库（Vaadin/Flow 会删掉自己生成的临时文件，
+   见 §4.7）。嵌套 workspace 需要也是 Maven 模块才会被收集。
 6. **npm integrity 只支持 `sha512-`**；其他算法直接失败。
 7. **npm registry 字段未实现**，manifest 中恒为空。
 8. **`mvn deploy` 不能用 `-o`**（Maven deploy 插件限制）；离线包文档里已明确说明，其他命令可以用 `-o`。

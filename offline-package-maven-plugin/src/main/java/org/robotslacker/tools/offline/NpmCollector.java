@@ -43,13 +43,27 @@ public final class NpmCollector {
     private final List<Path> seedDirectories;
     private final List<Path> extraCacheDirectories;
     private final boolean useGlobalCache;
+    private final boolean failOnEmpty;
 
     public NpmCollector(OfflineLog log, String npmExecutable) {
-        this(log, npmExecutable, List.of(), List.of(), true);
+        this(log, npmExecutable, List.of(), List.of(), true, false);
     }
 
     public NpmCollector(OfflineLog log, String npmExecutable, List<Path> seedDirectories,
                         List<Path> extraCacheDirectories, boolean useGlobalCache) {
+        this(log, npmExecutable, seedDirectories, extraCacheDirectories, useGlobalCache, false);
+    }
+
+    /**
+     * @param failOnEmpty turn "no npm dependency could be determined" into a build failure. An
+     *                    empty npm repository looks like a successful package but leaves the
+     *                    offline machine without a single frontend dependency, so the packaging
+     *                    build asks for a failure while a pure Java reactor may pass
+     *                    {@code offline.npm.allow.empty=true} to keep the lenient behaviour.
+     */
+    public NpmCollector(OfflineLog log, String npmExecutable, List<Path> seedDirectories,
+                        List<Path> extraCacheDirectories, boolean useGlobalCache,
+                        boolean failOnEmpty) {
         this.log = log;
         this.npmExecutable = npmExecutable == null || npmExecutable.isBlank()
                 ? defaultNpm() : npmExecutable;
@@ -57,6 +71,7 @@ public final class NpmCollector {
         this.extraCacheDirectories = extraCacheDirectories == null
                 ? List.of() : List.copyOf(extraCacheDirectories);
         this.useGlobalCache = useGlobalCache;
+        this.failOnEmpty = failOnEmpty;
     }
 
     public NpmSummary collect(Path npmrepo, List<MavenProject> projects,
@@ -68,18 +83,32 @@ public final class NpmCollector {
         Files.createDirectories(tarballs);
 
         List<Path> lockfiles = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        List<String> modulesWithoutLockfile = new ArrayList<>();
         for (MavenProject project : projects) {
-            Path lock = project.getBasedir().toPath().resolve("package-lock.json");
+            Path basedir = project.getBasedir().toPath();
+            Path lock = basedir.resolve("package-lock.json");
             if (Files.isRegularFile(lock)) {
                 lockfiles.add(lock);
+            } else if (Files.isRegularFile(basedir.resolve("package.json"))) {
+                // A package.json without a lockfile is never usable here: npm only writes the
+                // lockfile on install, and the offline package needs the lockfile as its source
+                // of truth. Naming the module makes the gap actionable instead of mysterious.
+                String module = project.getArtifactId() == null || project.getArtifactId().isBlank()
+                        ? basedir.toString() : project.getArtifactId();
+                modulesWithoutLockfile.add(module + " (" + basedir + ")");
             }
         }
         if (lockfiles.isEmpty()) {
-            return new NpmSummary(0, 0, "", List.of("No package-lock.json found in reactor modules"));
+            String message = emptyNpmReason(modulesWithoutLockfile, projects);
+            if (failOnEmpty) {
+                throw new IllegalStateException(message);
+            }
+            log.warn(message);
+            return new NpmSummary(0, 0, "", List.of(message));
         }
 
         Map<String, SelectedPackage> selected = new LinkedHashMap<>();
-        List<String> warnings = new ArrayList<>();
         for (Path lockfile : lockfiles) {
             JsonNode root = mapper.readTree(lockfile.toFile());
             JsonNode packages = root.get("packages");
@@ -124,6 +153,14 @@ public final class NpmCollector {
                         k -> new SelectedPackage(actualName, aliasName, version, resolved, integrity));
                 pkg.platforms.addAll(matched);
             }
+        }
+
+        if (selected.isEmpty() && failOnEmpty) {
+            throw new IllegalStateException("Read " + lockfiles.size() + " package-lock.json "
+                    + "file(s) but no package matched the configured platforms ("
+                    + platforms.stream().map(Platform::id).toList() + "). Check offline.platforms "
+                    + "or the os/cpu fields of the lockfile, or pass "
+                    + "-Doffline.npm.allow.empty=true.");
         }
 
         // Prefer an existing local cache over the network: the previous offline package, the
@@ -193,6 +230,33 @@ public final class NpmCollector {
         log.info("npm collection: " + selected.size() + " package(s), "
                 + tarballCount + " tarball(s) for " + platforms.size() + " platform(s)");
         return new NpmSummary(selected.size(), tarballCount, "", warnings);
+    }
+
+    /**
+     * Explains why no npm dependency could be determined. The usual cause is a Vaadin/Flow
+     * module: Flow writes package.json and package-lock.json only while the frontend build runs
+     * and deletes both again when it created them itself, so a module whose npm files are not
+     * committed has no lockfile between builds and the offline package ends up empty.
+     */
+    private static String emptyNpmReason(List<String> modulesWithoutLockfile,
+                                         List<MavenProject> projects) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("No package-lock.json in the scanned Maven modules (")
+                .append(projects.size()).append(" module(s)), so the npm repository is empty.");
+        if (!modulesWithoutLockfile.isEmpty()) {
+            sb.append(" These modules have package.json but no package-lock.json: ")
+                    .append(String.join(", ", modulesWithoutLockfile))
+                    .append(". Run one full build so npm writes the lockfile, and commit both")
+                    .append(" package.json and package-lock.json in the module root; otherwise")
+                    .append(" every build starts without a lockfile.")
+                    .append(" A Vaadin/Flow module also drops the pair when Flow generated it")
+                    .append(" itself, so only a committed copy survives the build.");
+        } else {
+            sb.append(" Add the module that owns the frontend (package.json), or commit its")
+                    .append(" package-lock.json; no reactor module declares one today.");
+        }
+        sb.append(" Pass -Doffline.npm.allow.empty=true if this reactor has no npm dependencies.");
+        return sb.toString();
     }
 
     /**
