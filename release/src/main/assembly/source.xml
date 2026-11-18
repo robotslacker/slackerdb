@@ -106,6 +106,13 @@
             </excludes>
         </fileSet>
         <fileSet>
+            <directory>${project.basedir}/../scheduler</directory>
+            <outputDirectory>/scheduler</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+            </excludes>
+        </fileSet>
+        <fileSet>
             <directory>${project.basedir}/../plugin</directory>
             <outputDirectory>/plugin</outputDirectory>
             <excludes>
