@@ -435,6 +435,11 @@ listener_address=
 # See the "Multi-instance management" section below.
 data_dir=
 
+# File-name pattern of the dbserver runtime jar, searched in the proxy directory, jlib, etc.
+# Example: slackerdb-dbserver-*-standalone.jar
+# No default: when empty, creating new instances is refused (existing instances still work).
+dbserver_jar=
+
 # Client connection idle timeout (seconds)
 client_timeout=600
 
@@ -488,6 +493,10 @@ UDP multicast discovery: dbserver periodically announces "I am here" to a multic
 ==== Multi-instance Management
 
 With `data_dir` configured, the proxy can manage multiple database instances on the local machine: **each instance is a separate dbserver process**.
+
+Creating an instance also requires `dbserver_jar` (the file-name pattern of the dbserver runtime jar,
+for example `slackerdb-dbserver-*-standalone.jar`). It has no default: without it `create` returns 503,
+while existing instances can still be listed, stopped and destroyed.
 
 ....
 instances/

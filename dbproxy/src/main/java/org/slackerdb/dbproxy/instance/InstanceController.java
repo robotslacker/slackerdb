@@ -102,6 +102,14 @@ public final class InstanceController {
             throw new InstanceException(InstanceException.CONFLICT,
                     "Alias [" + alias + "] is reserved by the proxy management endpoint.");
         }
+        // dbserver_jar 没有默认值：没有它就无从确定"用哪个 dbserver 来建实例"，
+        // 与其猜一个，不如明确拒绝创建（已有实例的 list/stop/destroy 不受影响）。
+        if (!launcher.hasJarPattern()) {
+            throw new InstanceException(InstanceException.UNAVAILABLE,
+                    "Cannot create instance [" + alias + "]: 'dbserver_jar' is not configured. "
+                            + "Set it (for example slackerdb-dbserver-*-standalone.jar) in the proxy "
+                            + "configuration file and restart the proxy.");
+        }
         if (!spec.name().matches("[A-Za-z][A-Za-z0-9_-]{0,62}")) {
             throw new InstanceException(InstanceException.BAD_REQUEST,
                     "Invalid database name [" + spec.name() + "]. Expected [A-Za-z][A-Za-z0-9_-]{0,62}.");

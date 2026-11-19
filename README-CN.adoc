@@ -410,6 +410,11 @@ listener_address=
 # 目录结构见"实例管理"一节。
 data_dir=
 
+# dbserver 运行时 jar 的文件名模式（在代理目录、jlib 等目录下按此模式查找）
+# 示例：slackerdb-dbserver-*-standalone.jar
+# 没有默认值：留空时拒绝创建实例（已有实例的启动/停止/销毁不受影响）
+dbserver_jar=
+
 # 客户端连接空闲超时（秒）
 client_timeout=600
 
@@ -441,6 +446,9 @@ UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代
 ==== 多实例管理
 
 配置 `data_dir` 后，代理可以在本机托管多个数据库实例：**每个实例是一个独立的 dbserver 进程**。
+
+创建实例还要求配置 `dbserver_jar`（dbserver 运行时 jar 的文件名模式，例如 `slackerdb-dbserver-*-standalone.jar`）。
+它没有默认值：未配置时 `create` 返回 503，已有的实例仍可 list/stop/destroy。
 
 ....
 instances/
