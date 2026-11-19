@@ -102,21 +102,12 @@ public final class InstanceConf {
         return get("PID", "instance.pid");
     }
 
-    public String logFile() {
-        return get("LOG", "logs/server.log");
-    }
-
     public String bind() {
         return get("BIND", "127.0.0.1");
     }
 
     public String accessMode() {
         return get("ACCESS_MODE", "READ_WRITE");
-    }
-
-    /** 只读视图（键大写）。 */
-    public Map<String, String> asMap() {
-        return Map.copyOf(values);
     }
 
     /** 给 JSON 用的只读视图（键小写，便于阅读）。 */

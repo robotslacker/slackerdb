@@ -125,7 +125,7 @@ public class Main {
             Logger daemonLogger = AppLogger.createLogger("SLACKER-PROXY", "INFO", logTarget);
             try {
                 if (AppDaemon.startInBackground(Main.class, subCommand, orderedOptions,
-                        logTarget, "log", daemonLogger)) {
+                        "log", daemonLogger)) {
                     System.exit(0);
                 }
             } catch (Exception se) {

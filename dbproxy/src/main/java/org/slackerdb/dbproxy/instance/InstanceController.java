@@ -94,8 +94,7 @@ public final class InstanceController {
                 observed.uptimeSeconds(), observed.error(), observed.conf());
     }
 
-    // ------------------------------------------------------------------ 创建
-
+    // 创建数据库实例
     public ObservedInstance create(InstanceSpec spec) {
         String alias = requireAlias(spec.alias());
         if (InstancePaths.RESERVED_ALIASES.contains(alias)) {
@@ -107,8 +106,7 @@ public final class InstanceController {
         if (!launcher.hasJarPattern()) {
             throw new InstanceException(InstanceException.UNAVAILABLE,
                     "Cannot create instance [" + alias + "]: 'dbserver_jar' is not configured. "
-                            + "Set it (for example slackerdb-dbserver-*-standalone.jar) in the proxy "
-                            + "configuration file and restart the proxy.");
+                            + "Set it in the proxy configuration file and restart the proxy.");
         }
         if (!spec.name().matches("[A-Za-z][A-Za-z0-9_-]{0,62}")) {
             throw new InstanceException(InstanceException.BAD_REQUEST,
@@ -162,7 +160,8 @@ public final class InstanceController {
             return observed;
         }
 
-        try {
+        try
+        {
             return start(alias);
         } catch (InstanceException startFailure) {
             throw new InstanceException(startFailure.status(),
@@ -200,8 +199,7 @@ public final class InstanceController {
         return values;
     }
 
-    // ------------------------------------------------------------------ 启动
-
+    // 启动数据库实例
     public ObservedInstance start(String alias) {
         String normalized = requireAlias(alias);
         InstancePaths paths = requireInstance(normalized);
@@ -235,7 +233,7 @@ public final class InstanceController {
             }
 
             long deadline = System.currentTimeMillis() + START_TIMEOUT_MS;
-            ObservedInstance observed = before;
+            ObservedInstance observed;
             while (System.currentTimeMillis() < deadline) {
                 if (!process.isAlive()) {
                     throw new InstanceException(InstanceException.INTERNAL,
@@ -379,8 +377,10 @@ public final class InstanceController {
             }
         }
         if (!deleted) {
-            logger.warn("[PROXY][INSTANCE   ] Instance [{}] was detached but its directory could not be fully "
-                    + "deleted ({}). It will be garbage-collected on the next proxy start.", normalized, lastError);
+            logger.warn(
+                    "[PROXY][INSTANCE   ] Instance {} was detached but its directory could not be fully deleted. " +
+                            "It will be garbage-collected on the next proxy start.",
+                    normalized, lastError);
         }
 
         logger.info("[PROXY][INSTANCE   ] Instance [{}] destroyed (directory {}).", normalized, paths.dir());
@@ -403,7 +403,7 @@ public final class InstanceController {
         sb.append(tailOf(paths.serverLog(), lines));
         sb.append(tailOf(paths.consoleLog(), Math.min(lines, 50)));
         sb.append(tailOf(paths.launchLog(), 4));
-        if (sb.length() == 0) {
+        if (sb.isEmpty()) {
             return "(no log file at " + paths.logsDir() + ")";
         }
         return sb.toString();

@@ -324,13 +324,12 @@ public final class AppDaemon {
      * @param subCommand    子命令
      * @param options       有序选项（已经剥掉 {@code --daemon}）
      * @param logTarget     日志落盘目标，仅用于提示；可为 null（表示只写控制台）
-     * @param logOptionName 日志选项名（如 {@code log}），仅用于提示；可为 null
      * @param logger        用于记录启动信息的 logger；可为 null（此时只打印到控制台）
      * @return true 表示后台副本已启动（调用方应当立即退出）；false 表示开发模式，调用方应继续前台运行
      * @throws Exception 启动后台进程失败
      */
     public static boolean startInBackground(Class<?> anchor, String subCommand, List<Option> options,
-                                            String logTarget, String logOptionName,
+                                            String logTarget,
                                             Logger logger) throws Exception {
         List<String> command = buildDaemonCommand(anchor, subCommand, options);
         if (command == null) {

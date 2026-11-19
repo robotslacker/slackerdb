@@ -316,7 +316,7 @@ class AppDaemonTest {
         Console console = captureConsole(() -> started[0] = AppDaemon.startInBackground(
                 AppDaemonTest.class, "start",
                 AppDaemon.parse(new String[]{"--daemon", "true", "start"}).options(),
-                null, "log", null));
+                "log", null));
         assertFalse(started[0],
                 "startInBackground must report false in dev mode so the caller does not exit");
 
