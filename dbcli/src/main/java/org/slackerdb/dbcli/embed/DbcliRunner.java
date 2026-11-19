@@ -262,8 +262,14 @@ public final class DbcliRunner {
         DbcliPaths paths = request.paths() != null
                 ? request.paths() : DbcliPaths.forDirectory(requestedDirectory);
         Path workingDirectory = paths.work();
-        Path logFileTarget = request.logFile() == null ? null
-                : paths.outputFile(request.logFile().toString());
+        Path logFileTarget;
+        try {
+            logFileTarget = request.logFile() == null ? null
+                    : paths.outputFile(request.logFile().toString());
+        } catch (RuntimeException cannotPrepareOutput) {
+            // OUTPUT 按需创建：建不出来/锁不上时给一行可读错误（DbcliException 的既有约定）
+            throw new DbcliException(cannotPrepareOutput.getMessage(), cannotPrepareOutput);
+        }
         String scriptName = request.scriptName() != null && !request.scriptName().isBlank()
                 ? request.scriptName()
                 : (script != null && script.getFileName() != null

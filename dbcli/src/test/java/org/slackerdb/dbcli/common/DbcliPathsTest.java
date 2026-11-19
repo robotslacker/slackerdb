@@ -18,12 +18,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DbcliPathsTest {
 
     @Test
-    @DisplayName("默认值：WORK=<tmp>/dbcli-<pid>，OUTPUT=<HOME>/output")
+    @DisplayName("默认值：WORK=<tmp>/dbcli-<pid>，OUTPUT=<HOME>/output（不创建，按需）")
     void defaultsUseTempWorkAndOutputUnderHome(@TempDir Path dir) throws Exception {
         Path home = Files.createDirectories(dir.resolve("home"));
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), null, null, false);
         try {
-            assertEquals(home.resolve("output").toRealPath(), paths.output());
+            assertEquals(home.toRealPath().resolve("output"), paths.output());
+            assertFalse(Files.exists(paths.output()), "普通运行不创建 OUTPUT");
             assertEquals("dbcli-" + ProcessHandle.current().pid(),
                     paths.work().getFileName().toString());
         } finally {
@@ -46,19 +47,30 @@ class DbcliPathsTest {
     }
 
     @Test
-    @DisplayName("显式目录：HOME/WORK/OUTPUT 解析为真实路径；WORK/OUTPUT 自动创建")
+    @DisplayName("显式目录：HOME/WORK 解析为真实路径并创建；OUTPUT 等到真要写时才建")
     void resolvesAndCreatesWritableRoots(@TempDir Path dir) throws Exception {
         Path home = Files.createDirectories(dir.resolve("home"));
         Path work = dir.resolve("work");
         Path output = dir.resolve("output");
 
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
+        paths.prepareRun(true);
+        try {
+            assertEquals(home.toRealPath(), paths.home());
+            assertEquals(work.toRealPath(), paths.work());
+            assertTrue(Files.isDirectory(paths.work()));
+            assertEquals(dir.toRealPath().resolve("output"), paths.output());
+            assertFalse(Files.exists(output), "没有往 OUTPUT 写东西时不建它");
+            assertFalse(Files.exists(paths.outputLock()), "没建 OUTPUT 也就不锁它");
 
-        assertEquals(home.toRealPath(), paths.home());
-        assertEquals(work.toRealPath(), paths.work());
-        assertEquals(output.toRealPath(), paths.output());
-        assertTrue(Files.isDirectory(paths.work()));
-        assertTrue(Files.isDirectory(paths.output()));
+            // 第一次真要写（--logfile/_COMPARE/_JOB 都走这一条）才创建并锁住
+            paths.ensureOutput();
+            assertTrue(Files.isDirectory(output));
+            assertEquals(output.toRealPath(), paths.output());
+            assertTrue(Files.exists(paths.outputLock()), "按需创建后立刻锁住");
+        } finally {
+            paths.close();
+        }
     }
 
     @Test

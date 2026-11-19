@@ -89,7 +89,7 @@ dbcli>
 | `--silent` | 完全静默：终端上什么都不打印，只留退出码（日志等文件产物照常写）
 | `--home_dir <目录>`、`--home-dir <目录>` | 代码目录（只读）；默认当前目录；环境变量 `DBCLI_HOME`
 | `--work_dir <目录>`、`--work-dir <目录>` | 可写工作目录，**启动时清空**；默认 `<java.io.tmpdir>/dbcli-<pid>`；环境变量 `DBCLI_WORK`
-| `--output_dir <目录>`、`--output-dir <目录>` | 可写输出目录，**启动时清空**；默认 `<HOME>/output`；环境变量 `DBCLI_OUTPUT`
+| `--output_dir <目录>`、`--output-dir <目录>` | 可写输出目录，**只在本次运行真要往里写时才创建**；启动时已存在则清空；默认 `<HOME>/output`；环境变量 `DBCLI_OUTPUT`
 | `--logfile <文件>` | 把本次运行写进文件：被执行语句的原文 + 与终端相同的数据/状态输出（相对路径按 OUTPUT）
 | `--reference <文件>`、`--ref <文件>` | 把本次运行的数据输出与参考文件逐行比对（**ref 必须已存在**）
 | `--report-dir <目录>` | `--ref` 产物写进该目录（默认 `OUTPUT/ref`；相对路径按 OUTPUT）
@@ -99,8 +99,10 @@ dbcli>
 | `-V`、`--version` | 打印版本与构建时间后退出
 |===
 
-**路径规则。** `HOME` 是只读代码目录；`WORK` 与 `OUTPUT` 是单次运行的工作/输出目录，root 启动时清空
-（作业/daemon 子进程不清空）。相对脚本名：入口/`--profile` 为 **WORK → HOME**；`_start` 与作业
+**路径规则。** `HOME` 是只读代码目录；`WORK` 与 `OUTPUT` 是单次运行的工作/输出目录。`WORK` 由每次 root
+启动时创建并清空（作业/daemon 子进程不清空）。`OUTPUT` **按需创建**：本次运行没有往它写东西
+（`--logfile`、`--ref`、`_compare`、`_job`）时，磁盘上不会多出 `output/`、`output/ref/` 这类目录；
+root 启动时它已存在则照旧加锁并清空。相对脚本名：入口/`--profile` 为 **WORK → HOME**；`_start` 与作业
 `script=`/`profile=` 为 **WORK → 调用脚本所在目录 → HOME**。相对输入用同样的查找。相对写路径按角色根
 （`--logfile`/`--report-dir` → OUTPUT；`_spool`/`--pidfile`/SFTP get → WORK）；绝对写路径原样使用。
 `_compare` 产物是 `OUTPUT/<目标基名>.dif|.suc|.html`。
@@ -113,7 +115,7 @@ dbcli>
 
 | `DBCLI_HOME` | 代码目录；命令行 `--home_dir` 优先。默认当前目录。
 | `DBCLI_WORK` | 工作目录，root 启动时清空；命令行 `--work_dir` 优先。默认 `<java.io.tmpdir>/dbcli-<pid>`。
-| `DBCLI_OUTPUT` | 输出目录，root 启动时清空；命令行 `--output_dir` 优先。默认 `<DBCLI_HOME>/output`。
+| `DBCLI_OUTPUT` | 输出目录，按需创建；root 启动时已存在则清空；命令行 `--output_dir` 优先。默认 `<DBCLI_HOME>/output`。
 | `SLACKERDB_LOGON` | 未给 `--logon` 时的默认连接串。
 |===
 

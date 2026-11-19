@@ -514,10 +514,34 @@ instances/
 
 An alias and a database name may differ (`--name` sets the database name; it defaults to the alias). Aliases are unique; creating a duplicate returns 409.
 
+`create` accepts any dbserver setting as a `--key value` pair: ports, log, data path, pid, bind, multicast
+registration, access mode, plugin parameters, and so on are all owned by the user. The proxy only fills in the
+settings the user did not mention and does not judge the values — a port conflict, an unwritable directory or an
+invalid value shows up as a dbserver startup error. CLI values travel over the admin channel (the `!` frame on the
+PG port) and therefore cannot contain spaces; the HTTP API has no such restriction.
+
+....
+dbproxy create --alias sales --conf dbproxy.conf \
+    --port 15433 --port_x 15434 --log logs/sales.log --data_dir /data/sales
+....
+
+* `port` / `port_x` set to `0` (or omitted) means "let the proxy pick a free port": the real port is written into
+  `instance.conf` and is available afterwards from `list`, `GET /admin/databases/<alias>` or the create response.
+  `port_x=-1` disables the management port of that instance.
+* An instance always lives in `<data_dir>/<alias>` and `instance.conf` is written there; every other setting
+  (`data`, `data_dir`, `pid`, `log`, `bind`, `advertise_address`, `access_mode`, `max_connections`,
+  `<pluginId>.<param>`, ...) is copied into that file verbatim. Relative paths resolve against the instance
+  directory, because the dbserver is started with it as its working directory.
+* `--name` is shorthand for `data`; when both are given, `--data` wins.
+* For `create`, `--conf` still means the proxy client config (used to locate the proxy); every other `--key value`
+  describes the new instance, e.g. `dbproxy create --alias sales --conf dbproxy.conf --port 15433`.
+* Proxy-managed processes always run in the foreground: even if `daemon=true` is passed, the launch overrides it
+  with `--daemon false` (`bin/start-daemon` can still be used for a manual background start).
+
 [cols="1,2",options="header"]
 |===
 | Command | Description
-| `dbproxy create --alias sales [--name sales] [--start false]` | Create an instance and start it by default
+| `dbproxy create --alias sales [--name sales] [--start false] [--<conf_key> <value> ...]` | Create an instance and start it by default
 | `dbproxy resume --alias sales` | Start a stopped instance
 | `dbproxy shutdown --alias sales` | Graceful stop (data and directory are kept)
 | `dbproxy restart --alias sales` | Stop, then start again
@@ -534,6 +558,8 @@ Behavior:
 * **Internal aliases win conflicts**: when an instance with the same name exists under `data_dir`, external announcements are discarded and an existing external entry with the same name is removed immediately.
 * **No cascade**: `dbproxy stop` stops only the proxy; instances keep running.
 * **No automatic recovery**: restarting the proxy does not start any instance.
+* **Destroy only removes the instance directory**: `destroy` deletes `<data_dir>/<alias>`. If the instance's
+  `data_dir` points outside that directory, it is ignored (the data is kept; clean it up yourself if needed).
 * **Proxy bypass is allowed**: run `bin/start-daemon` / `bin/stop` in the instance directory directly; every status query re-probes the instance (`/health` + pid + command-line validation), so manual starts and stops are recognized correctly.
 
 [[proxy-http-api]]
@@ -760,6 +786,9 @@ Creates an instance directory and, by default, starts it immediately.
   "name": "sales",
   "start": true,
   "conf": {
+    "port": 0,
+    "port_x": 0,
+    "log": "logs/sales.log",
     "access_mode": "READ_ONLY"
   }
 }
@@ -771,12 +800,16 @@ Creates an instance directory and, by default, starts it immediately.
 | `alias` | yes | Directory name / routing key, lowercased, pattern `[a-z][a-z0-9_-]{0,62}`; a reserved or existing alias returns 409
 | `name` | no | Database name, defaults to `alias`, pattern `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | no | Whether to start right after creation, default `true`
-| `conf` | no | Extra dbserver settings written into `instance.conf`; keys must match `[a-z][a-z0-9_]*`
+| `conf` | no | dbserver settings written into `instance.conf`; every key can be overridden (ports, log, data path, pid, bind, `advertise_address`, `access_mode`, plugin parameters, ...)
 |===
 
-Keys managed by the proxy cannot be overridden through `conf`: `data`, `data_dir`, `port`, `port_x`, `pid`, `log`, `bind`, `daemon` and `advertise_address`.
+`conf` key rules: standard keys match `[a-z][a-z0-9_]*`; plugin parameters use `<pluginId>.<paramName>` (case is
+preserved). Values must be single-line. The proxy does not validate the values; a bad setting fails at dbserver startup.
 
-Success returns `201` with the instance object (including `conf`). If `start=true` and the start fails, the instance directory is kept and the response carries the start failure status; `retMsg` explains that it was created but failed to start, and why.
+`port` / `port_x` set to `0` (or omitted) makes the proxy allocate a free port; the real port is written into
+`instance.conf` and returned by the response and by later queries. `port_x=-1` disables that instance's management port.
+
+Success returns `201` with the instance object (including `conf` and the real ports). If `start=true` and the start fails, the instance directory is kept and the response carries the start failure status; `retMsg` explains that it was created but failed to start, and why.
 
 ====== POST /admin/databases/<alias>/start|shutdown|restart
 
@@ -794,6 +827,9 @@ Stops the instance if it is running and deletes the whole instance directory, re
 ----
 { "alias": "sales", "destroyed": true }
 ----
+
+Only `<data_dir>/<alias>` itself is deleted. If the instance's `data_dir` points outside that directory, it is
+ignored (the data is kept).
 
 An external backend returns 409 (forward only, not manageable); a missing directory returns 404; a pid that is still alive but cannot be verified as this instance, or an instance that is still running, returns 409.
 

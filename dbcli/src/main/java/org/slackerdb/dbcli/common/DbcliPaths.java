@@ -37,6 +37,13 @@ import java.util.stream.Stream;
  * <p>{@link #resolve} 只做“解析 + 校验 + 创建 + 写探针”，不产生清空副作用；
  * root 随后调用 {@link #prepareRun(boolean)} 抢 lock 并清空；子进程（作业/daemon）用
  * {@code DBCLI_RUN_CHILD}/{@code --run-child} 走“只校验 lock”的路径，绝不清空。</p>
+ *
+ * <h2>OUTPUT 按需创建</h2>
+ * <p><b>普通运行不创建 OUTPUT</b>：没有 {@code --logfile}/{@code --ref}/{@code _COMPARE}/
+ * {@code _JOB} 这些"要往 OUTPUT 写东西"的动作时，磁盘上不会多出 {@code output/}、{@code output/ref/}
+ * 这类空目录（以前每次运行都建，CI/调度器的工作区因此被垃圾目录填满）。</p>
+ * <p>第一次真正要写时由 {@link #ensureOutput()} 创建并抢 OUTPUT 的 lock（子进程沿用 root 的 lock）；
+ * 如果 OUTPUT 在启动时就已存在，则保持原语义：root 抢 lock 并清空。</p>
  */
 public final class DbcliPaths implements AutoCloseable {
 
@@ -72,7 +79,10 @@ public final class DbcliPaths implements AutoCloseable {
 
     private final Path home;
     private final Path work;
-    private final Path output;
+    /** 按需创建：{@link #resolve} 只在它已存在时解析成真实路径，{@link #ensureOutput()} 建好后会更新。 */
+    private volatile Path output;
+    /** OUTPUT 是否已经准备好（created + locked）；并发作业会一起调用 {@link #ensureOutput()}。 */
+    private volatile boolean outputPrepared;
     private final String runId;
     private final boolean runChild;
     private final boolean daemonChild;
@@ -140,14 +150,17 @@ public final class DbcliPaths implements AutoCloseable {
             checkRelations(home, work, output);
         }
         work = prepareRoot(work, "work", runChild);
-        output = prepareRoot(output, "output", runChild);
+        output = prepareOutputRoot(output, runChild);
         if (!legacy) {
             checkRelations(home, work, output);
         }
 
         if (!runChild) {
             probeWritable(work, "work");
-            probeWritable(output, "output");
+            // OUTPUT 不存在是正常状态（按需创建）；存在时仍做写探针，把"不可写"挡在启动阶段
+            if (Files.isDirectory(output)) {
+                probeWritable(output, "output");
+            }
         }
 
         String envRunId = firstNonBlank(null, System.getenv(ENV_RUN_ID));
@@ -229,6 +242,9 @@ public final class DbcliPaths implements AutoCloseable {
      * root：抢 WORK/OUTPUT 的 lock → 清空两目录（保留 lock/lock.tmp）。
      * 子进程：只校验两个 lock 存在且 runId 一致；不清空、不抢锁、不扫陈旧 WORK。
      *
+     * <p>OUTPUT 按需创建（见类注释）：启动时它不存在就<b>不建、不锁、不清</b>，等第一次真正
+     * 要写时由 {@link #ensureOutput()} 建好并抢 lock；启动时已存在则照旧抢 lock + 清空。</p>
+     *
      * @param clean {@code false} 时完全跳过（嵌入式调用方自己管理目录）；root 正常为 true
      */
     public void prepareRun(boolean clean) throws DirectoryException {
@@ -242,7 +258,10 @@ public final class DbcliPaths implements AutoCloseable {
             validateChildLocks();
             if (daemonChild) {
                 rewriteLockOwner(workLockPath());
-                rewriteLockOwner(outputLockPath());
+                // OUTPUT 可能是按需创建的：父进程没建过它时这里没有可接管的 lock
+                if (Files.isRegularFile(outputLockPath())) {
+                    rewriteLockOwner(outputLockPath());
+                }
             }
             locked = true;
             return;
@@ -253,7 +272,12 @@ public final class DbcliPaths implements AutoCloseable {
         if (defaultWork) {
             cleanStaleDefaultWorks();
         }
-        List<Path> roots = new ArrayList<>(List.of(work, output));
+        boolean outputExists = Files.isDirectory(output);
+        List<Path> roots = new ArrayList<>();
+        roots.add(work);
+        if (outputExists) {
+            roots.add(output);
+        }
         roots.sort(Comparator.comparing(Path::toString));
         try {
             for (Path root : roots) {
@@ -276,14 +300,25 @@ public final class DbcliPaths implements AutoCloseable {
 
     private void validateChildLocks() throws DirectoryException {
         LockInfo workInfo = readLock(work.resolve(CONTROL_DIR).resolve(LOCK_FILE));
-        LockInfo outputInfo = readLock(output.resolve(CONTROL_DIR).resolve(LOCK_FILE));
-        if (workInfo == null || outputInfo == null) {
-            throw new DirectoryException("The job run lock is missing under [" + work + "] or ["
-                    + output + "]; refusing to run without a root run.");
+        if (workInfo == null) {
+            throw new DirectoryException("The job run lock is missing under [" + work + "]; "
+                    + "refusing to run without a root run.");
         }
-        if (!runId.equals(workInfo.runId()) || !runId.equals(outputInfo.runId())) {
+        if (!runId.equals(workInfo.runId())) {
             throw new DirectoryException("The run id [" + runId + "] does not match the job run lock ["
                     + workInfo.runId() + "]; refusing to clear/join another run.");
+        }
+        // OUTPUT 在启动时不存在就意味着 root 没有锁它（按需创建）；只要它存在就必须是本次运行的
+        LockInfo outputInfo = readLock(output.resolve(CONTROL_DIR).resolve(LOCK_FILE));
+        if (Files.isDirectory(output)) {
+            if (outputInfo == null) {
+                throw new DirectoryException("The job run lock is missing under [" + output + "]; "
+                        + "refusing to run without a root run.");
+            }
+            if (!runId.equals(outputInfo.runId())) {
+                throw new DirectoryException("The run id [" + runId + "] does not match the job run lock ["
+                        + outputInfo.runId() + "]; refusing to clear/join another run.");
+            }
         }
     }
 
@@ -334,12 +369,57 @@ public final class DbcliPaths implements AutoCloseable {
         return target;
     }
 
+    /**
+     * 确保 OUTPUT 已存在并且被本次运行锁住。
+     *
+     * <p>只在"真的要往 OUTPUT 写东西"时调用：{@code --logfile}/{@code --ref}/{@code _COMPARE}/
+     * {@code _JOB} 的 {@code .out}。普通脚本运行因此不会在磁盘上留下空的 {@code output/}。</p>
+     *
+     * <ul>
+     *   <li>root：建目录（如果还没有）+ 抢 OUTPUT 的 lock；启动时已存在的 OUTPUT 已经锁过，幂等。</li>
+     *   <li>daemon 副本：它接管了这次运行，和 root 一样建目录 + 抢 lock。</li>
+     *   <li>作业子进程：<b>不建、不锁</b>——父进程在拉起子进程之前已经建好并锁好了 OUTPUT
+     *       （有作业就一定有 {@code OUTPUT/jobs}）；目录不在说明调用方式错了，直接报可读错误。</li>
+     *   <li>legacy（{@link #forDirectory}，OUTPUT 就是 WORK）/ noLock（宿主自管）/ 宿主没调用
+     *       {@link #prepareRun}（嵌入式，自己管并发）：只保证目录存在，不抢 lock。</li>
+     * </ul>
+     *
+     * @throws IllegalStateException 目录建不出来或抢不到 lock（调用方转成一行可读错误）
+     */
+    public synchronized void ensureOutput() {
+        if (legacy || outputPrepared) {
+            return;
+        }
+        boolean child = runChild && !daemonChild;
+        if (child && !noLock && !Files.isDirectory(output)) {
+            throw new IllegalStateException("The output directory [" + output
+                    + "] does not exist; the parent run must create it.");
+        }
+        try {
+            if (!Files.isDirectory(output)) {
+                Files.createDirectories(output);
+                output = output.toRealPath();
+            }
+            // 只有为这次运行抢过 lock 的进程才锁 OUTPUT：宿主（没走 prepareRun）自己管并发
+            if (!noLock && locked && !child && outputLock == null) {
+                outputLock = acquireLock(output);
+            }
+            outputPrepared = true;
+        } catch (IOException failed) {
+            throw new IllegalStateException("Cannot create the output directory [" + output + "]: "
+                    + failed.getMessage(), failed);
+        } catch (DirectoryException failed) {
+            throw new IllegalStateException(failed.getMessage(), failed);
+        }
+    }
+
     /** 用户写路径：相对 OUTPUT（自动建父目录）；绝对原样（不校验/不建父目录）。 */
     public Path outputFile(String raw) {
         Path value = parse(raw);
         if (value.isAbsolute()) {
             return value.normalize();
         }
+        ensureOutput();
         Path target = output.resolve(value).normalize();
         createParent(target);
         return target;
@@ -398,6 +478,7 @@ public final class DbcliPaths implements AutoCloseable {
     }
 
     public Path jobOutputPath(String jobName) {
+        ensureOutput();
         Path directory = output.resolve("jobs");
         createDirectories(directory);
         return directory.resolve(jobName + ".out");
@@ -405,12 +486,14 @@ public final class DbcliPaths implements AutoCloseable {
 
     /** `--ref` 默认 log：OUTPUT/logs/<脚本基名>.log。 */
     public Path refLog(Path script) {
+        ensureOutput();
         Path directory = output.resolve("logs");
         createDirectories(directory);
         return directory.resolve(baseName(script) + ".log");
     }
 
     public Path refReportDir() {
+        ensureOutput();
         Path directory = output.resolve("ref");
         createDirectories(directory);
         return directory;
@@ -427,6 +510,7 @@ public final class DbcliPaths implements AutoCloseable {
 
     /** 参考比对的临时输出（同一 run 内可带作业名，避免并发作业共用一个文件）。 */
     public Path referenceTempFile(String name) {
+        ensureOutput();
         Path directory = output.resolve("tmp");
         createDirectories(directory);
         String safe = name == null ? runId : name.replaceAll("[^A-Za-z0-9._-]", "_");
@@ -525,6 +609,17 @@ public final class DbcliPaths implements AutoCloseable {
         }
     }
 
+    /**
+     * OUTPUT 的 root 解析：存在就照旧校验（符号链接/非目录/真实路径），
+     * <b>不存在也不创建</b>——它是按需创建的（见类注释），这里只把它规范成可与 WORK 比较的绝对路径。
+     */
+    private static Path prepareOutputRoot(Path path, boolean runChild) throws DirectoryException {
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return prepareRoot(path, "output", runChild);
+        }
+        return canonicalize(path);
+    }
+
     private static Path realDirectory(Path path, String role, boolean mustExist)
             throws DirectoryException {
         try {
@@ -609,6 +704,10 @@ public final class DbcliPaths implements AutoCloseable {
                 if (info == null) {
                     throw new DirectoryException("Cannot use [" + root
                             + "]: its lock file is unreadable; remove [" + lock + "] or choose another directory.");
+                }
+                if (runId.equals(info.runId())) {
+                    // 同一次运行重复准备（例如 --logfile 先按需建了 OUTPUT，prepareRun 随后又要锁它）
+                    return new LockHandle(lock);
                 }
                 if (info.alive()) {
                     throw new DirectoryException("Directory [" + root

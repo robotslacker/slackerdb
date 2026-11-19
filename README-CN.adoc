@@ -466,10 +466,32 @@ instances/
 
 别名与库名可以不同（`--name` 指定库名，缺省等于别名）；别名唯一，重复创建返回 409。
 
+`create` 支持用 `--key value` 的方式直接传入任意 dbserver 配置项：端口、日志、数据路径、pid、bind、
+组播注册地址、访问模式、插件参数等都由用户自己决定。代理只给用户没有提到的项填默认值，
+不做合理性判断——端口冲突、目录不可写、参数取值非法等会在启动时由 dbserver 自己报错。
+CLI 的取值经管理通道（PG 口的 `!` 帧）传输，不能含空格；HTTP 接口没有这个限制。
+
+....
+dbproxy create --alias sales --conf dbproxy.conf \
+    --port 15433 --port_x 15434 --log logs/sales.log --data_dir /data/sales
+....
+
+* `port` / `port_x` 传 `0`（或不传）表示"由代理挑一个空闲端口"：实际端口会写进 `instance.conf`，
+  之后可以从 `list`、`GET /admin/databases/<别名>` 或创建响应里查到真实端口。
+  `port_x=-1` 表示不启用该实例的管理口。
+* 每个实例固定占用 `<data_dir>/<别名>` 目录，`instance.conf` 就落在这里；其余配置项（`data`、`data_dir`、
+  `pid`、`log`、`bind`、`advertise_address`、`access_mode`、`max_connections`、`<pluginId>.<param>` 等）
+  都原样写入该文件。相对路径按实例目录解析（dbserver 以实例目录为工作目录启动）。
+* `--name` 是 `data` 的简写；同时给 `--data` 时以 `--data` 为准。
+* `create` 下 `--conf` 仍然表示"代理客户端配置"（用于定位代理），其余 `--key value` 才是新实例的配置。
+  例如 `dbproxy create --alias sales --conf dbproxy.conf --port 15433`。
+* 代理托管的进程始终以前台方式启动：即使传了 `daemon=true`，拉起时也会被 `--daemon false` 覆盖
+  （`bin/start-daemon` 仍可自行后台启动）。
+
 [cols="1,2",options="header"]
 |===
 | 命令 | 说明
-| `dbproxy create --alias sales [--name sales] [--start false]` | 创建实例并默认启动
+| `dbproxy create --alias sales [--name sales] [--start false] [--<conf_key> <value> ...]` | 创建实例并默认启动
 | `dbproxy resume --alias sales` | 启动一个已停止的实例
 | `dbproxy shutdown --alias sales` | 优雅停止（保留数据与目录）
 | `dbproxy restart --alias sales` | 停止后重新启动
@@ -489,6 +511,8 @@ instances/
   已存在的同名外部条目会被立即摘除。
 * **不级联**：`dbproxy stop` 只停代理，实例会继续运行。
 * **不自动恢复**：代理重启后不会自动拉起任何实例。
+* **删除只针对实例目录**：`destroy` 只删除 `<data_dir>/<别名>`。实例的 `data_dir` 如果指向这个目录之外，
+  删除时会忽略它（数据保留，需要时请自行清理）。
 * **可绕过代理**：直接执行实例目录下的 `bin/start-daemon`、`bin/stop` 即可；
   代理每次状态查询都会重新探测（`/health` + pid + 命令行校验），所以手工启停也能被正确识别。
 
@@ -716,6 +740,9 @@ instances/
   "name": "sales",
   "start": true,
   "conf": {
+    "port": 0,
+    "port_x": 0,
+    "log": "logs/sales.log",
     "access_mode": "READ_ONLY"
   }
 }
@@ -727,12 +754,16 @@ instances/
 | `alias` | 是 | 目录名/路由键，统一转小写，规则 `[a-z][a-z0-9_-]{0,62}`；保留名或已存在的别名返回 409
 | `name` | 否 | 数据库名，默认等于 `alias`，规则 `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | 否 | 创建后是否立即启动，默认 `true`
-| `conf` | 否 | 额外写入 `instance.conf` 的 dbserver 配置项；键名规则 `[a-z][a-z0-9_]*`
+| `conf` | 否 | 写入 `instance.conf` 的 dbserver 配置项，可覆盖任意键（端口、日志、数据路径、pid、bind、`advertise_address`、`access_mode`、插件参数等）
 |===
 
-`conf` 中不允许覆盖由代理管理的键：`data`、`data_dir`、`port`、`port_x`、`pid`、`log`、`bind`、`daemon`、`advertise_address`。
+`conf` 的键名规则：标准配置项为 `[a-z][a-z0-9_]*`；插件参数写成 `<pluginId>.<paramName>`（大小写保留）。
+取值不能含换行。代理不校验取值是否合理，写错了由 dbserver 在启动时报错。
 
-成功返回 `201` 和实例对象（含 `conf`）。`start=true` 且启动失败时，实例目录仍然保留，响应为启动失败的状态码，`retMsg` 会说明“已创建但启动失败”及原因。
+`port` / `port_x` 传 `0`（或不传）时由代理分配空闲端口，实际端口写入 `instance.conf`，并出现在响应与后续查询里。
+`port_x=-1` 表示不启用该实例的管理口。
+
+成功返回 `201` 和实例对象（含 `conf` 与真实端口）。`start=true` 且启动失败时，实例目录仍然保留，响应为启动失败的状态码，`retMsg` 会说明“已创建但启动失败”及原因。
 
 ====== POST /admin/databases/<别名>/start|shutdown|restart
 
@@ -750,6 +781,8 @@ instances/
 ----
 { "alias": "sales", "destroyed": true }
 ----
+
+删除的只有 `<data_dir>/<别名>` 目录本身。如果实例的 `data_dir` 指向该目录之外，它会被忽略（数据保留）。
 
 外部后端返回 409（只转发、不可治理）；目录不存在返回 404；pid 仍存活但无法确认属于该实例、或实例仍在运行时返回 409。
 

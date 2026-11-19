@@ -54,12 +54,57 @@ public record InstancePaths(String alias, Path dir) {
         return dir.resolve(PID_FILE);
     }
 
+    /**
+     * 实例实际使用的 pid 文件。
+     *
+     * <p>{@code instance.conf} 里的 {@code pid=} 是 dbserver 真正写入的文件；用户通过 key/value
+     * 覆盖它时可能不叫 {@code instance.pid}，也可能指向实例目录之外。相对路径按实例目录解析
+     * （与 dbserver 的进程工作目录一致），未配置时退回 {@link #pid()}。</p>
+     */
+    public Path pid(InstanceConf conf) {
+        if (conf != null) {
+            String configured = conf.pidFile();
+            if (configured != null && !configured.isBlank()) {
+                try {
+                    Path resolved = Path.of(configured.trim());
+                    return (resolved.isAbsolute() ? resolved : dir.resolve(resolved)).normalize();
+                } catch (RuntimeException ignored) {
+                    // 非法路径不在探测层兜底：按默认位置处理，启动失败会由 dbserver 报出来
+                }
+            }
+        }
+        return pid();
+    }
+
     public Path binDir() {
         return dir.resolve("bin");
     }
 
     public Path dataDir() {
         return dir.resolve("data");
+    }
+
+    /**
+     * 实例实际使用的数据目录。
+     *
+     * <p>取 {@code instance.conf} 里的 {@code data_dir=}；相对路径按实例目录解析，未配置时退回
+     * {@link #dataDir()}。{@code :memory:} / {@code :ducklake:} 这类标志值不是真实目录，返回 {@code null}。</p>
+     */
+    public Path dataDir(InstanceConf conf) {
+        String configured = conf == null ? null : conf.get("DATA_DIR");
+        if (configured == null || configured.isBlank()) {
+            return dataDir();
+        }
+        String value = configured.trim();
+        if (value.startsWith(":")) {
+            return null;
+        }
+        try {
+            Path resolved = Path.of(value);
+            return (resolved.isAbsolute() ? resolved : dir.resolve(resolved)).normalize();
+        } catch (RuntimeException invalidPath) {
+            return null;
+        }
     }
 
     public Path logsDir() {

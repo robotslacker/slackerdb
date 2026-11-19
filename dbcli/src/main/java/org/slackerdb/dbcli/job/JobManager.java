@@ -203,12 +203,14 @@ public final class JobManager implements AutoCloseable {
         }
         JobOutput output;
         try {
+            // 作业输出落 OUTPUT/jobs：这时才真正需要 OUTPUT（普通运行不会建它，见 DbcliPaths）
+            paths.ensureOutput();
             Files.createDirectories(logDirectory);
             // 进程模式：输出由子进程自己重定向写入，父进程不能同时持有写句柄（Windows 共享冲突）
             output = current.mode() == JobMode.PROCESS
                     ? JobOutput.discard(logFile(name, ".out"))
                     : JobOutput.open(logFile(name, ".out"));
-        } catch (IOException startFailure) {
+        } catch (IOException | RuntimeException startFailure) {
             store.markFailedToStart(current.jobId(), startFailure.getMessage(), spec.script());
             // 这条错误已经由本次 START 报过一次，且作业**根本没跑起来**：不再让收尾补报
             throw new JobException("Job [" + name + "] failed to start: " + startFailure.getMessage(),

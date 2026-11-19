@@ -61,6 +61,19 @@ class CliDirectoryModelTest {
     }
 
     @Test
+    @DisplayName("普通脚本运行不创建 OUTPUT/output、ref 等目录（只有 _COMPARE/--ref 才需要）")
+    void plainRunDoesNotCreateOutputDirectories() throws Exception {
+        Path a = script("plain.sql", "_ECHO t\nplain-ok\necho off\n");
+
+        Result result = run("--execute", a.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("plain-ok"), result.out);
+        assertFalse(Files.exists(tempDir.resolve("output")), "普通运行不该留下 output/");
+        assertFalse(Files.exists(tempDir.resolve("output").resolve("ref")), "不该留下 output/ref");
+    }
+
+    @Test
     @DisplayName("_START：sub/a.sql 里的 b.sql 命中 sub/b.sql（不需要 HOME 指向 sub）")
     void startResolvesBesideTheCallingScript() throws Exception {
         script("sub/b.sql", "_ECHO t\nbeside-ok\necho off\n");

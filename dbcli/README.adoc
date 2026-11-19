@@ -99,7 +99,7 @@ create or read history.
 | `--silent` | completely silent: nothing on the terminal, only the exit code is left (log files are still written)
 | `--home_dir <dir>`, `--home-dir <dir>` | code directory (read-only); default: current directory; env `DBCLI_HOME`
 | `--work_dir <dir>`, `--work-dir <dir>` | writable working directory, **cleared at startup**; default: `<java.io.tmpdir>/dbcli-<pid>`; env `DBCLI_WORK`
-| `--output_dir <dir>`, `--output-dir <dir>` | writable output directory, **cleared at startup**; default: `<HOME>/output`; env `DBCLI_OUTPUT`
+| `--output_dir <dir>`, `--output-dir <dir>` | writable output directory, **created only when the run writes there** and cleared at startup if it already exists; default: `<HOME>/output`; env `DBCLI_OUTPUT`
 | `--logfile <file>` | write this run to the file: the executed statements plus the same data/status output as the terminal (relative to OUTPUT)
 | `--reference <file>`, `--ref <file>` | compare this run's data output with the reference file line by line (**the ref must already exist**)
 | `--report-dir <dir>` | write the `--ref` products into this directory (default `OUTPUT/ref`; relative to OUTPUT)
@@ -110,7 +110,10 @@ create or read history.
 |===
 
 **Path rules.** `HOME` is the read-only code directory; `WORK` and `OUTPUT` are one-run scratch/output
-directories and are cleared at the start of every root run (job/daemon child processes do not clear them).
+directories. `WORK` is created and cleared at the start of every root run (job/daemon child processes do not
+clear it). `OUTPUT` is **created on demand**: a run that never writes there (`--logfile`, `--ref`,
+`_compare`, `_job`) leaves no `output/`, `output/ref/` or similar directories behind; if it already exists
+when a root starts, it is locked and cleared then.
 Relative script names: entry/`--profile` are **WORK → HOME**; `_start` and job `script=`/`profile=` are
 **WORK → the calling script's directory → HOME**. Relative inputs use the same lookup. Relative writes go
 to the role root (`--logfile`/`--report-dir` → OUTPUT; `_spool`/`--pidfile`/SFTP get → WORK); absolute write
@@ -124,7 +127,7 @@ paths are used verbatim. `_compare` products are `OUTPUT/<target-base>.dif|.suc|
 
 | `DBCLI_HOME` | code directory; CLI `--home_dir` wins. Default: the current directory.
 | `DBCLI_WORK` | working directory, cleared at root startup; CLI `--work_dir` wins. Default: `<java.io.tmpdir>/dbcli-<pid>`.
-| `DBCLI_OUTPUT` | output directory, cleared at root startup; CLI `--output_dir` wins. Default: `<DBCLI_HOME>/output`.
+| `DBCLI_OUTPUT` | output directory, created on demand and cleared at root startup if it exists; CLI `--output_dir` wins. Default: `<DBCLI_HOME>/output`.
 | `SLACKERDB_LOGON` | default `--logon` value when the option is absent.
 |===
 

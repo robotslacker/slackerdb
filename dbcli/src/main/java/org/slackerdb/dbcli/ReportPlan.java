@@ -69,15 +69,19 @@ public record ReportPlan(Path logFileTarget, Path referenceFile, Path reportDire
                 throw new InvalidUsageException("--report-dir requires --reference.",
                         CliDaemon.EXIT_USAGE);
             }
-            Path reportDirectory;
-            if (reportDir != null) {
-                reportDirectory = paths.outputDirectory(reportDir);
-            } else {
-                reportDirectory = paths.refReportDir();
+            // 只有真的要比对时才需要产物目录：普通运行不建 OUTPUT/ref（按需创建，见 DbcliPaths）
+            Path reportDirectory = null;
+            if (referenceFile != null) {
+                reportDirectory = reportDir != null
+                        ? paths.outputDirectory(reportDir)
+                        : paths.refReportDir();
             }
             return new ReportPlan(logFileTarget, referenceFile, reportDirectory);
         } catch (IllegalArgumentException invalidPath) {
             throw new InvalidUsageException(invalidPath.getMessage(), 1);
+        } catch (IllegalStateException cannotPrepareOutput) {
+            // OUTPUT 是按需创建的：建不出来/锁不上时给一行可读错误，而不是一路冒成未捕获异常
+            throw new InvalidUsageException(cannotPrepareOutput.getMessage(), 1);
         }
     }
 

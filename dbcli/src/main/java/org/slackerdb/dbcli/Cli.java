@@ -365,12 +365,12 @@ public class Cli implements Callable<Integer> {
     )
     private String workDir;
 
-    /** 输出目录（可写、启动清空）；默认 <HOME>/output。 */
+    /** 输出目录（可写、按需创建；启动时已存在则清空）；默认 <HOME>/output。 */
     @Option(
             names = {"--output_dir", "--output-dir"},
             paramLabel = "<dir>",
-            description = "Writable output directory, cleared at startup. Default: <HOME>/output; "
-                    + "env DBCLI_OUTPUT."
+            description = "Writable output directory: created only when this run writes there and cleared at "
+                    + "startup if it already exists. Default: <HOME>/output; env DBCLI_OUTPUT."
     )
     private String outputDir;
 

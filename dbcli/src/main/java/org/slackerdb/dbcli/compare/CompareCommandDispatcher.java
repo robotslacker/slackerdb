@@ -322,6 +322,15 @@ public final class CompareCommandDispatcher {
         Path artifactBase = paths.legacy()
                 ? CompareReporter.artifactBase(target)
                 : paths.compareReportPath(target, "");
+        // 产物落 OUTPUT 根：只有真的要写时才发现/创建它（普通脚本运行不该多出 output/）
+        if (!paths.legacy()) {
+            try {
+                paths.ensureOutput();
+            } catch (RuntimeException cannotPrepare) {
+                outcomes.add(new CommandOutcome.Error(messageOf(cannotPrepare)));
+                return;
+            }
+        }
         try {
             CompareResult result = FileComparer.compare(reference, target, request, rules);
             CompareReporter reporter = new CompareReporter(result, result.targetFileLines(), artifactBase);

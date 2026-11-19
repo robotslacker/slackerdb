@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -135,14 +134,13 @@ public final class InstanceController {
             Files.createDirectories(tempPaths.dataDir());
             Files.createDirectories(tempPaths.logsDir());
 
-            int[] ports = PortAllocator.allocate(root, 2, Set.of());
-            Map<String, String> confValues = buildConf(spec, ports[0], ports[1]);
+            Map<String, String> confValues = buildConf(spec);
             Files.writeString(tempPaths.conf(), InstanceConf.render(confValues), StandardCharsets.UTF_8);
             BinScripts.write(tempPaths, specRuntime);
 
             move(tempDir, finalDir);
             logger.info("[PROXY][INSTANCE   ] Created instance [{}] at {} (pg={}, mgmt={}, data={}).",
-                    alias, finalDir, ports[0], ports[1], spec.name());
+                    alias, finalDir, confValues.get("port"), confValues.get("port_x"), confValues.get("data"));
         } catch (IOException ioe) {
             cleanupQuietly(tempDir);
             throw new InstanceException(InstanceException.INTERNAL,
@@ -170,33 +168,110 @@ public final class InstanceController {
         }
     }
 
-    private Map<String, String> buildConf(InstanceSpec spec, int pgPort, int mgmtPort) {
+    /**
+     * 组装 {@code instance.conf}。
+     *
+     * <p>用户通过 key/value 传入的项优先：端口、日志、数据路径、pid、组播地址等全部可以覆盖，
+     * 代理只给"用户没提到"的项填默认值（端口会自动分配空闲端口）。这里不做业务校验，
+     * 端口冲突、路径不可写、参数不合法等由 dbserver 在启动时自己报错。</p>
+     */
+    private Map<String, String> buildConf(InstanceSpec spec) {
+        Map<String, String> overrides = normalizeOverrides(spec.overrides());
+
         Map<String, String> values = new LinkedHashMap<>();
         values.put("data", spec.name());
         values.put("data_dir", "data");
-        values.put("port", String.valueOf(pgPort));
-        values.put("port_x", String.valueOf(mgmtPort));
         values.put("pid", "instance.pid");
         values.put("log", "logs/server.log");
         values.put("bind", "127.0.0.1");
         values.put("daemon", "false");
-        // 托管实例绝不参与组播：否则它会以自己的 data 名再次注册，与别名的路由打架
+        // 托管实例默认不参与组播（否则会以自己的 data 名再次注册，与别名的路由打架）；
+        // 用户显式给了 advertise_address 就按用户的写。
         values.put("advertise_address", "");
         values.put("access_mode", "READ_WRITE");
 
-        for (Map.Entry<String, String> entry : spec.overrides().entrySet()) {
-            String key = entry.getKey() == null ? "" : entry.getKey().trim().toLowerCase(Locale.ROOT);
-            if (!key.matches("[a-z][a-z0-9_]*")) {
-                throw new InstanceException(InstanceException.BAD_REQUEST,
-                        "Invalid configuration key [" + entry.getKey() + "]. Expected [a-z][a-z0-9_]*.");
+        // 端口：没给、或给 0，都表示"由代理挑一个空闲端口"（这样启动后 API 里能查到真实端口）；
+        // 其它值原样使用（-1 表示不启用对应监听），分配时避开用户已经点名的端口。
+        List<String> autoPorts = new ArrayList<>();
+        List<Integer> taken = new ArrayList<>();
+        for (String key : List.of("port", "port_x")) {
+            String requested = overrides.get(key);
+            if (requested == null) {
+                autoPorts.add(key);
+                continue;
             }
-            if (InstanceConf.MANAGED_KEYS.contains(key)) {
-                throw new InstanceException(InstanceException.BAD_REQUEST,
-                        "Configuration key [" + key + "] is managed by the proxy and cannot be overridden.");
+            if (requested.isBlank()) {
+                autoPorts.add(key);
+                overrides.remove(key);   // 空值同样表示"请自动分配"
+                continue;
             }
-            values.put(key, entry.getValue() == null ? "" : entry.getValue().trim());
+            Integer parsed = parseIntOrNull(requested);
+            if (parsed == null) {
+                // 写错的端口不做纠正，交给 dbserver 报错
+                continue;
+            }
+            if (parsed == 0) {
+                autoPorts.add(key);
+                overrides.remove(key);   // 0 只是"请自动分配"的占位，不写进配置文件
+            } else if (parsed > 0) {
+                taken.add(parsed);
+            }
         }
+        if (!autoPorts.isEmpty()) {
+            int[] allocated = PortAllocator.allocate(root, autoPorts.size(), taken);
+            for (int index = 0; index < autoPorts.size(); index++) {
+                values.put(autoPorts.get(index), String.valueOf(allocated[index]));
+            }
+        }
+
+        values.putAll(overrides);
         return values;
+    }
+
+    /**
+     * 规范化用户传入的 key/value。
+     *
+     * <p>只做两个结构性检查：键必须能安全地写成一行 properties（字母开头，允许点号/下划线/连字符），
+     * 取值不能含换行。其它一切（端口范围、路径是否存在、参数取值是否合法）都不在这里判断。</p>
+     */
+    private Map<String, String> normalizeOverrides(Map<String, String> overrides) {
+        Map<String, String> normalized = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : overrides.entrySet()) {
+            String rawKey = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (rawKey.isEmpty()) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "Configuration key must not be empty.");
+            }
+            // 标准配置项大小写不敏感（dbserver 也是）；插件参数 <pluginId>.<param> 必须保留大小写。
+            String key = rawKey.contains(".") ? rawKey : rawKey.toLowerCase(Locale.ROOT);
+            // --portX 是命令行习惯写法，dbserver 的配置键是 port_x。
+            if ("portx".equals(key)) {
+                key = "port_x";
+            }
+            if (!key.matches("[A-Za-z][A-Za-z0-9_.-]*")) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "Invalid configuration key [" + rawKey + "]. Expected a dbserver configuration key "
+                                + "or a <pluginId>.<paramName> plugin parameter.");
+            }
+            String value = entry.getValue() == null ? "" : entry.getValue().trim();
+            if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "Configuration value for [" + key + "] must be a single line.");
+            }
+            normalized.put(key, value);
+        }
+        return normalized;
+    }
+
+    private static Integer parseIntOrNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException numberFormatException) {
+            return null;
+        }
     }
 
     // 启动数据库实例
@@ -214,11 +289,21 @@ public final class InstanceController {
                     "Cannot start [" + normalized + "]: " + before.error());
         }
 
+        // port=0 / port_x=0 表示"交给代理分配"：启动前把实际端口补进 instance.conf，
+        // 这样启动后管理 API 查到的就是真实端口，而不是 0。
+        try {
+            ensureConcretePorts(normalized, paths, before.conf());
+        } catch (IOException ioe) {
+            throw new InstanceException(InstanceException.INTERNAL,
+                    "Failed to allocate a port for [" + normalized + "]: " + ioe.getMessage(), ioe);
+        }
+
         activeOperations.put(normalized, InstanceState.STARTING);
         try {
             try {
-                // 陈旧 pid 文件会让"进程存活"误判；真正启动后 dbserver 会重新写入
-                Files.deleteIfExists(paths.pid());
+                // 陈旧 pid 文件会让"进程存活"误判；真正启动后 dbserver 会重新写入。
+                // pid 位置来自 conf（用户可以用 pid= 覆盖它）。
+                Files.deleteIfExists(paths.pid(before.conf()));
             } catch (IOException ignored) {
                 // 删不掉也不影响启动，探测仍以 /health 为准
             }
@@ -259,6 +344,40 @@ public final class InstanceController {
         } finally {
             activeOperations.remove(normalized);
         }
+    }
+
+    /**
+     * 把配置里显式写着的 {@code port=0} / {@code port_x=0} 换成实际分配的端口。
+     *
+     * <p>0 表示"由代理挑一个空闲端口"（dbserver 自己也会随机，但那样代理和 API 都不知道真实端口）。
+     * 缺省或非法值不在这里猜，仍交给 dbserver 自己报错。</p>
+     */
+    private void ensureConcretePorts(String alias, InstancePaths paths, InstanceConf conf) throws IOException {
+        if (conf == null) {
+            return;
+        }
+        boolean pgZero = conf.port() == 0;
+        boolean mgmtZero = conf.portX() == 0;
+        if (!pgZero && !mgmtZero) {
+            return;
+        }
+
+        List<Integer> taken = new ArrayList<>();
+        if (!pgZero && conf.port() > 0) {
+            taken.add(conf.port());
+        }
+        if (!mgmtZero && conf.portX() > 0) {
+            taken.add(conf.portX());
+        }
+        int count = (pgZero ? 1 : 0) + (mgmtZero ? 1 : 0);
+        int[] allocated = PortAllocator.allocate(root, count, taken);
+        int index = 0;
+        Integer pgPort = pgZero ? allocated[index++] : null;
+        Integer mgmtPort = mgmtZero ? allocated[index] : null;
+        InstanceConf.rewritePorts(paths.conf(), pgPort, mgmtPort);
+        logger.info("[PROXY][INSTANCE   ] Instance [{}] asked for port=0; allocated pg={}, mgmt={} in {}.",
+                alias, pgPort == null ? conf.port() : pgPort,
+                mgmtPort == null ? conf.portX() : mgmtPort, paths.conf());
     }
 
     // ------------------------------------------------------------------ 停止
@@ -337,6 +456,12 @@ public final class InstanceController {
 
         ObservedInstance observed = probe.probe(normalized, paths.dir());
 
+        // 数据目录可能被 data_dir= 指到实例目录之外（甚至代理的 data_dir 之外）。
+        // destroy 只删实例目录本身：外部数据目录既不删除、也不参与失败判断，删除后单独记一条日志。
+        Path dataDir = paths.dataDir(observed.conf());
+        boolean externalData = dataDir != null
+                && !dataDir.startsWith(paths.dir().toAbsolutePath().normalize());
+
         // 只在"确实可能在跑"的时候才去停止：
         //   - 可路由（RUNNING/DEGRADED）→ 走 shutdown；
         //   - pid 活着但命令行校验不通过 → 拒绝删除（可能杀错进程，也说明状态不明）。
@@ -384,6 +509,10 @@ public final class InstanceController {
         }
 
         logger.info("[PROXY][INSTANCE   ] Instance [{}] destroyed (directory {}).", normalized, paths.dir());
+        if (externalData) {
+            logger.info("[PROXY][INSTANCE   ] Instance [{}] data_dir {} is outside the instance directory; "
+                    + "it was left in place.", normalized, dataDir);
+        }
         registry.refresh();
     }
 

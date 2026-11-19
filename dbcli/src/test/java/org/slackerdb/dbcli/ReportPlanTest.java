@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,7 +51,7 @@ class ReportPlanTest {
     }
 
     @Test
-    @DisplayName("没有 --ref：不落 log、不比对")
+    @DisplayName("没有 --ref：不落 log、不比对、也不建产物目录（OUTPUT/ref 按需创建）")
     void withoutReferenceNothingIsPlanned(@TempDir Path dir) throws Exception {
         ReportPlan plan = ReportPlan.resolve(null, null, null,
                 DbcliPaths.forDirectory(dir), null);
@@ -58,6 +59,8 @@ class ReportPlanTest {
         assertNull(plan.referenceFile());
         assertNull(plan.logFileTarget());
         assertNull(plan.actualOutputFile());
+        assertNull(plan.reportDirectory(), "没有比对就没有产物目录");
+        assertFalse(Files.exists(dir.resolve("ref")), "不该建 ref 目录");
     }
 
     @Test

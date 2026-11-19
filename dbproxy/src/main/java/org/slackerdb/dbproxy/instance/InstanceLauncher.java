@@ -69,6 +69,11 @@ public final class InstanceLauncher {
         Files.createDirectories(paths.consoleLog().getParent());
         LaunchSpec spec = resolve();
         List<String> command = spec.command("start", paths.conf().toAbsolutePath());
+        // 代理托管的一定是"前台进程"，这样"等 /health"才是有效的启动确认。
+        // 用户可能通过 key/value 写了 daemon=true；dbserver 里命令行参数优先于配置文件，
+        // 所以这里显式覆盖掉，不去改用户写下的值。
+        command.add("--daemon");
+        command.add("false");
 
         // 把实际命令行写进 launch.log：排查"起不来"时第一眼要看的就是它。
         // 单独一个文件，避免把超长的 classpath 混进 console.log 和错误信息里。
