@@ -471,8 +471,31 @@ public final class DbcliPaths implements AutoCloseable {
         if (path == null) {
             return false;
         }
-        Path absolute = path.toAbsolutePath().normalize();
-        return absolute.startsWith(work) || absolute.startsWith(output);
+        // 两边都解析到真实路径再比较：Windows 8.3 短名（如 ADMINI~1 vs Administrator）会让
+        // 纯词法 startsWith 判断漏判，预置在工作/输出目录里的输入就能绕过清空前的拒绝检查。
+        Path target = canonicalize(path);
+        return target.startsWith(canonicalize(work)) || target.startsWith(canonicalize(output));
+    }
+
+    /**
+     * 解析真实路径；文件/目录不存在时，把存在的最近父目录解析成真实路径后再拼回文件名，
+     * 保证与 {@code resolve()} 里用 {@code toRealPath()} 规范化过的 work/output 可比。
+     */
+    private static Path canonicalize(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException | RuntimeException notResolvable) {
+            Path absolute = path.toAbsolutePath().normalize();
+            Path parent = absolute.getParent();
+            if (parent == null) {
+                return absolute;
+            }
+            try {
+                return parent.toRealPath().resolve(absolute.getFileName());
+            } catch (IOException | RuntimeException parentNotResolvable) {
+                return absolute;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 内部：目录/关系

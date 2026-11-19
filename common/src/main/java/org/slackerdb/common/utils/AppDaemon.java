@@ -349,19 +349,9 @@ public final class AppDaemon {
 
         OSUtil.launchDaemon(command.toArray(new String[0]));
 
-        // 直接打到启动终端：日志可能已经只写文件了，但"父进程已退出、后台副本在跑"这件事用户必须看得见。
-        //
-        // 这里刻意<b>不打印 pid</b>：Windows 上后台副本是经 {@code cmd /c start} 拉起来的，
-        // 拿到的是那个中间 shell 的 pid，不是真正干活的那个 java 进程；把它当"服务 pid"报出去
-        // 只会误导（用它去 stop/kill 会打错目标）。真正的服务 pid 由 {@code --pid} 文件提供，
-        // 由副本自己写入。
+        // 控制台上显只显示启动信息
         String logDesc = logTarget == null || logTarget.isBlank() ? "CONSOLE" : logTarget;
         System.out.println("Daemon started in background (log: " + logDesc + ").");
-        if (logTarget == null || logTarget.isBlank()) {
-            // 这一条是"提醒"，属于诊断信息 -> stderr（"副本已经起来"那句状态行才是命令产物，留 stdout）
-            System.err.println("Warn: --" + (logOptionName == null ? "log" : logOptionName)
-                    + " was not given; background output stays on this console and may be lost when it closes.");
-        }
         if (logger != null) {
             logger.info("[DAEMON] Daemon started in background (log:{})."
                     + " Check the --pid file for the service pid.", logDesc);

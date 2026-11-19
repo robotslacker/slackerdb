@@ -133,13 +133,13 @@ class DbcliPathsTest {
         Files.writeString(work.resolve("b.sql"), "work");
 
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
-        assertEquals(work.resolve("b.sql"), paths.findScript("b.sql", calling));
+        assertEquals(paths.work().resolve("b.sql"), paths.findScript("b.sql", calling));
 
         Files.delete(work.resolve("b.sql"));
         assertEquals(calling.resolve("b.sql"), paths.findScript("b.sql", calling));
 
         Files.delete(calling.resolve("b.sql"));
-        assertEquals(home.resolve("b.sql"), paths.findScript("b.sql", calling));
+        assertEquals(paths.home().resolve("b.sql"), paths.findScript("b.sql", calling));
     }
 
     @Test
@@ -150,8 +150,8 @@ class DbcliPathsTest {
         Path output = Files.createDirectories(dir.resolve("output"));
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
 
-        assertEquals(work.resolve("a.txt"), paths.workFile("a.txt"));
-        assertEquals(output.resolve("b.txt"), paths.outputFile("b.txt"));
+        assertEquals(paths.work().resolve("a.txt"), paths.workFile("a.txt"));
+        assertEquals(paths.output().resolve("b.txt"), paths.outputFile("b.txt"));
         Path absolute = dir.resolve("outside.txt");
         assertEquals(absolute, paths.outputFile(absolute.toString()));
     }
@@ -164,7 +164,7 @@ class DbcliPathsTest {
         Path output = Files.createDirectories(dir.resolve("output"));
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
 
-        assertEquals(output.resolve("work.dif"), paths.compareReportPath(work.resolve("work.txt"), ".dif"));
-        assertEquals(output.resolve("work.suc"), paths.compareReportPath(work.resolve("work.txt"), ".suc"));
+        assertEquals(paths.output().resolve("work.dif"), paths.compareReportPath(work.resolve("work.txt"), ".dif"));
+        assertEquals(paths.output().resolve("work.suc"), paths.compareReportPath(work.resolve("work.txt"), ".suc"));
     }
 }
