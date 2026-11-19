@@ -459,9 +459,9 @@ instances/
     bin/stop.sh|bat          # 优雅停止（PG 口管理帧）
     bin/status.sh|bat
     data/sales.db
-    logs/server.log          # dbserver 日志
+    logs/server.log          # dbserver 日志（默认位置，可用 log= 改到别处）
     logs/console.log         # 子进程 stdout/stderr
-    instance.pid
+    instance.pid             # 默认 pid 文件（可用 pid= 改名）
 ....
 
 别名与库名可以不同（`--name` 指定库名，缺省等于别名）；别名唯一，重复创建返回 409。
@@ -482,6 +482,11 @@ dbproxy create --alias sales --conf dbproxy.conf \
 * 每个实例固定占用 `<data_dir>/<别名>` 目录，`instance.conf` 就落在这里；其余配置项（`data`、`data_dir`、
   `pid`、`log`、`bind`、`advertise_address`、`access_mode`、`max_connections`、`<pluginId>.<param>` 等）
   都原样写入该文件。相对路径按实例目录解析（dbserver 以实例目录为工作目录启动）。
+* 用户配置的 `pid` 和 `log` 会被全程遵守：探测读取 `pid=` 指定的文件（改名、绝对路径都可以），
+  `GET /admin/databases/<别名>/logs` 读取 `log=` 指定的文件（逗号分隔的多个目标都会读，`CONSOLE` 跳过，
+  `${data}` 会替换成库名）。代理不会假定文件名一定是默认的 `instance.pid` / `logs/server.log`。
+  `logfile` 是 dbserver 对 `log` 的别名，创建时会被归一化成 `log`（两个都给时 `log` 优先），
+  避免 `instance.conf` 里同时出现两个键而"谁生效"不确定。
 * `--name` 是 `data` 的简写；同时给 `--data` 时以 `--data` 为准。
 * `create` 下 `--conf` 仍然表示"代理客户端配置"（用于定位代理），其余 `--key value` 才是新实例的配置。
   例如 `dbproxy create --alias sales --conf dbproxy.conf --port 15433`。
@@ -521,18 +526,19 @@ dbproxy create --alias sales --conf dbproxy.conf \
 
 代理的管理口（配置项 `port_x`，命令行 `--portX`）承载三类请求：代理自身状态、托管实例的生命周期管理，以及把 `/<别名>/**` 原样转发到该实例的管理口。
 `port_x=0`（默认）表示随机分配端口，实际值见启动日志；`port_x=-1` 关闭管理口，本节所有端点都不可用。
+管理口**只提供 API**：代理自身不再提供任何 HTML/Web 页面，界面统一由 dbdesk 负责。
 
 [cols="1,3,3",options="header"]
 |===
 | 优先级 | 路径 | 去向
-| 1 | `/status`、`/capabilities`、`/web/**` | 代理自身
+| 1 | `/status`、`/capabilities` | 代理自身
 | 2 | `/admin/databases/**` | 代理的实例管理
 | 3 | `/<别名>/**` | 该别名实例的管理口（HTTP 透传）
 | 4 | `/<别名>/aichat` | 该别名实例的 `/aichat`（WebSocket 双向管道）
 |===
 
 优先级由注册顺序决定，`/admin/**` 不会被当成别名转发。别名只取路径的第一段，其余部分（含 query string）原样拼到目标地址。
-`admin`、`web`、`status`、`capabilities`、`health`、`favicon.ico` 是保留名，不能用于实例。
+`admin`、`status`、`capabilities`、`health` 是保留名，不能用于实例。
 
 **通用约定**
 
@@ -790,7 +796,10 @@ dbproxy create --alias sales --conf dbproxy.conf \
 
 以 `text/plain` 返回实例日志尾部。查询参数 `lines` 默认 `200`，上限 `5000`。
 
-内容依次是 `logs/server.log` 的最后 N 行、`logs/console.log` 的最后 `min(N, 50)` 行、`logs/launch.log` 的最后 4 行，每段前有 `---- <文件> (last K lines) ----` 分隔行。缺失的日志文件对应的段落会被省略；三个文件都不存在时返回 `(no log file at <目录>)`。
+内容依次是 `instance.conf` 里 `log=` 指定的 dbserver 日志文件（默认 `logs/server.log`；逗号分隔的多个目标
+都会读，`CONSOLE` 与不存在的文件跳过）的最后 N 行、`logs/console.log` 的最后 `min(N, 50)` 行、
+`logs/launch.log` 的最后 4 行，每段前有 `---- <文件> (last K lines) ----` 分隔行。上述文件都不存在时返回
+`(no log file at <文件列表>)`。
 
 .示例：
  GET /admin/databases/sales/logs?lines=100
@@ -799,7 +808,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
 
 ===== 前缀转发 `/<别名>/**`
 
-除 `/status`、`/capabilities`、`/admin/**`、`/web/**` 之外的请求，都会按第一段路径解析别名并转发到该实例的管理口；GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS 走同一套实现。
+除 `/status`、`/capabilities`、`/admin/**` 之外的请求，都会按第一段路径解析别名并转发到该实例的管理口；GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS 走同一套实现。
 
 * 第一段之后的路径与 query string 原样保留：`/sales/logfile?lines=50` 转发到 `http://127.0.0.1:42002/logfile?lines=50`。
 * 请求头除逐跳头（`Connection`、`Keep-Alive`、`Upgrade`、`Transfer-Encoding` 等）和 `Host`、`Content-Length`、`Expect` 外原样转发；请求体与响应体都是流式的，适合上传/下载大文件。
@@ -847,9 +856,8 @@ const ws = new WebSocket('ws://127.0.0.1:18080/sales/aichat');
 
 ===== 其他
 
-* `GET /web/**`：从 classpath 的 `web/` 目录提供静态页面（当前是占位页）。
 * `GET /`：返回 404 JSON，提示使用 `/<database>/<path>` 或 `/admin/**`。
-* 未匹配到任何路由时的 404 使用 `web/404.html`；若响应体已经由转发层写入 JSON，则保留 JSON 不覆盖。
+* 未匹配到任何路由时返回 JSON 信封 `{"retCode":404,"retMsg":"Nothing is served at [...]."}`；若响应体已经由转发层写入 JSON，则保留 JSON 不覆盖。
 * 处理过程中未捕获的异常返回 `500` 和纯文本 `Internal Server Error`。
 
 .完整调用示例：

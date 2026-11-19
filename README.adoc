@@ -507,9 +507,9 @@ instances/
     bin/stop.sh|bat          # graceful stop (PG port management frame)
     bin/status.sh|bat
     data/sales.db
-    logs/server.log          # dbserver log
+    logs/server.log          # dbserver log (default; log= may point elsewhere)
     logs/console.log         # child process stdout/stderr
-    instance.pid
+    instance.pid             # default pid file (pid= may use another name)
 ....
 
 An alias and a database name may differ (`--name` sets the database name; it defaults to the alias). Aliases are unique; creating a duplicate returns 409.
@@ -532,6 +532,11 @@ dbproxy create --alias sales --conf dbproxy.conf \
   (`data`, `data_dir`, `pid`, `log`, `bind`, `advertise_address`, `access_mode`, `max_connections`,
   `<pluginId>.<param>`, ...) is copied into that file verbatim. Relative paths resolve against the instance
   directory, because the dbserver is started with it as its working directory.
+* The configured `pid` and `log` are followed everywhere: probing reads the pid file named by `pid=`
+  (renamed or absolute paths are fine), and `GET /admin/databases/<alias>/logs` tails the file(s) named by
+  `log=` (`CONSOLE` entries are skipped, `${data}` is substituted with the database name). Nothing assumes the
+  default `instance.pid` / `logs/server.log`. `logfile` is dbserver's alias for `log`; it is normalized to
+  `log` on create (an explicit `log` wins), so `instance.conf` never contains both keys with an ambiguous winner.
 * `--name` is shorthand for `data`; when both are given, `--data` wins.
 * For `create`, `--conf` still means the proxy client config (used to locate the proxy); every other `--key value`
   describes the new instance, e.g. `dbproxy create --alias sales --conf dbproxy.conf --port 15433`.
@@ -567,18 +572,19 @@ Behavior:
 
 The proxy management port (config `port_x`, CLI `--portX`) serves three kinds of requests: the proxy's own status, lifecycle management for managed instances, and transparent forwarding of `/<alias>/**` to that instance's management port.
 `port_x=0` (the default) assigns a random port; the actual value is in the startup log. `port_x=-1` disables the management port, and every endpoint in this section becomes unavailable.
+The management port is **API-only**: the proxy serves no HTML/Web UI of its own (dbdesk is the UI).
 
 [cols="1,3,3",options="header"]
 |===
 | Priority | Path | Target
-| 1 | `/status`, `/capabilities`, `/web/**` | The proxy itself
+| 1 | `/status`, `/capabilities` | The proxy itself
 | 2 | `/admin/databases/**` | The proxy's instance management
 | 3 | `/<alias>/**` | The management port of that alias (HTTP passthrough)
 | 4 | `/<alias>/aichat` | `/aichat` of that alias (WebSocket pipe)
 |===
 
 Priority follows registration order, so `/admin/**` is never treated as an alias. Only the first path segment is the alias; the rest of the path (including the query string) is appended to the target URL unchanged.
-`admin`, `web`, `status`, `capabilities`, `health` and `favicon.ico` are reserved names and cannot be used for instances.
+`admin`, `status`, `capabilities` and `health` are reserved names and cannot be used for instances.
 
 **General conventions**
 
@@ -837,7 +843,11 @@ An external backend returns 409 (forward only, not manageable); a missing direct
 
 Returns the tail of the instance log as `text/plain`. The query parameter `lines` defaults to `200` and is capped at `5000`.
 
-The body contains the last N lines of `logs/server.log`, then the last `min(N, 50)` lines of `logs/console.log`, then the last 4 lines of `logs/launch.log`; each section starts with a `---- <file> (last K lines) ----` separator. Missing log files are skipped; when none of the three exists, the body is `(no log file at <directory>)`.
+The body contains the last N lines of the dbserver log file(s) named by `log=` in `instance.conf` (default
+`logs/server.log`; comma-separated targets are all included, `CONSOLE` entries and missing files are skipped),
+then the last `min(N, 50)` lines of `logs/console.log`, then the last 4 lines of `logs/launch.log`; each section
+starts with a `---- <file> (last K lines) ----` separator. When none of the files exists, the body is
+`(no log file at <files>)`.
 
 .Example:
  GET /admin/databases/sales/logs?lines=100
@@ -846,7 +856,7 @@ An external backend returns 409; a missing instance returns 404; a non-integer `
 
 ===== Prefix forwarding `/<alias>/**`
 
-Every request outside `/status`, `/capabilities`, `/admin/**` and `/web/**` is resolved by its first path segment and forwarded to that instance's management port. GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS share one implementation.
+Every request outside `/status`, `/capabilities` and `/admin/**` is resolved by its first path segment and forwarded to that instance's management port. GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS share one implementation.
 
 * The path after the first segment and the query string are preserved verbatim: `/sales/logfile?lines=50` is forwarded to `http://127.0.0.1:42002/logfile?lines=50`.
 * Request headers are forwarded as-is except hop-by-hop headers (`Connection`, `Keep-Alive`, `Upgrade`, `Transfer-Encoding`, ...) and `Host`, `Content-Length`, `Expect`; request and response bodies are streamed, so large uploads and downloads work.
@@ -894,9 +904,8 @@ Other WebSocket endpoints (for example `/sql/ws` of the SQL REPL) are not proxie
 
 ===== Misc
 
-* `GET /web/**`: serves static pages from the classpath `web/` directory (currently a placeholder).
 * `GET /`: returns a 404 JSON body suggesting `/<database>/<path>` or `/admin/**`.
-* An unmatched 404 uses `web/404.html`; if the forwarding layer already wrote a JSON body, that body is preserved.
+* An unmatched route returns the JSON envelope `{"retCode":404,"retMsg":"Nothing is served at [...]."}`; a body already written by the forwarding layer is preserved.
 * An uncaught exception returns `500` with the plain text `Internal Server Error`.
 
 .Complete example:

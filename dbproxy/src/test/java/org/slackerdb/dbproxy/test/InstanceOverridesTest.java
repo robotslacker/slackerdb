@@ -26,6 +26,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -123,6 +124,44 @@ class InstanceOverridesTest {
         assertEquals(String.valueOf(created.mgmtPort()), conf.get("port_x"));
 
         controller.destroy("overrides");
+    }
+
+    @Test
+    @DisplayName("create: 'web' is a normal alias now that the proxy is API-only")
+    void webAliasIsAvailable() {
+        ObservedInstance created = controller.create(new InstanceSpec("web", null, false, Map.of()));
+
+        assertEquals("web", created.alias());
+        assertEquals(InstanceState.STOPPED, created.state());
+        controller.destroy("web");
+    }
+
+    @Test
+    @DisplayName("overrides: logfile= is normalized to log= so dbserver and the proxy agree")
+    void logfileAliasIsNormalized() throws Exception {
+        controller.create(new InstanceSpec("logalias", null, false,
+                Map.of("logfile", "mylogs/alias.log")));
+        InstanceConf aliasConf = InstanceConf.load(root.resolve("logalias").resolve("instance.conf"));
+        assertEquals("mylogs/alias.log", aliasConf.get("log"));
+        assertNull(aliasConf.get("logfile"), "only the canonical log key may be written");
+        controller.destroy("logalias");
+
+        // 同时给出两个键时，规范键 log 胜出，与 portX/port_x 的规则一致（与传入顺序无关）
+        for (String alias : new String[]{"logboth", "logreversed"}) {
+            Map<String, String> both = new LinkedHashMap<>();
+            if ("logboth".equals(alias)) {
+                both.put("logfile", "mylogs/alias.log");
+                both.put("log", "mylogs/explicit.log");
+            } else {
+                both.put("log", "mylogs/explicit.log");
+                both.put("logfile", "mylogs/alias.log");
+            }
+            controller.create(new InstanceSpec(alias, null, false, both));
+            InstanceConf conf = InstanceConf.load(root.resolve(alias).resolve("instance.conf"));
+            assertEquals("mylogs/explicit.log", conf.get("log"), alias);
+            assertNull(conf.get("logfile"), alias);
+            controller.destroy(alias);
+        }
     }
 
     @Test
@@ -245,6 +284,42 @@ class InstanceOverridesTest {
 
         assertFalse(Files.exists(root.resolve("intdata")),
                 "everything under the instance directory, including an internal data_dir, must be removed");
+    }
+
+    @Test
+    @DisplayName("overrides: a custom pid file and log file are followed by status, logs and shutdown")
+    void customPidAndLogAreFollowed() throws Exception {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        overrides.put("pid", "run/custom.pid");
+        overrides.put("log", "mylogs/custom.log");
+
+        ObservedInstance created = controller.create(new InstanceSpec("customfiles", null, true, overrides));
+
+        assertEquals(InstanceState.RUNNING, created.state());
+        Path dir = root.resolve("customfiles");
+        Path customPid = dir.resolve("run").resolve("custom.pid");
+        assertTrue(Files.isRegularFile(customPid),
+                "dbserver must write the pid file named by pid=, got: " + dir);
+        assertFalse(Files.exists(dir.resolve("instance.pid")),
+                "the proxy must not assume the default instance.pid");
+        assertEquals(String.valueOf(created.pid()),
+                Files.readString(customPid, StandardCharsets.UTF_8).trim(),
+                "the pid reported by the API must come from the configured file");
+        assertEquals(created.pid(), controller.status("customfiles").pid());
+
+        assertTrue(Files.isRegularFile(dir.resolve("mylogs").resolve("custom.log")),
+                "dbserver must write the log file named by log=");
+        assertFalse(Files.exists(dir.resolve("logs").resolve("server.log")),
+                "the proxy must not assume the default logs/server.log");
+        String logs = controller.logs("customfiles", 200);
+        assertTrue(logs.contains("custom.log"), "the configured log file must be read: " + logs);
+        assertFalse(logs.startsWith("(no log file"), logs);
+
+        controller.shutdown("customfiles");
+        assertEquals(InstanceState.STOPPED, controller.status("customfiles").state());
+        assertFalse(Files.exists(customPid), "the configured pid file is removed on graceful shutdown");
+
+        controller.destroy("customfiles");
     }
 
     @Test

@@ -65,7 +65,7 @@ public final class InstanceLauncher {
      *
      * @return 子进程句柄（用于"启动失败时快速失败"，不用于长期托管）
      */
-    public Process start(InstancePaths paths, InstanceConf conf) throws IOException {
+    public Process start(InstancePaths paths) throws IOException {
         Files.createDirectories(paths.consoleLog().getParent());
         LaunchSpec spec = resolve();
         List<String> command = spec.command("start", paths.conf().toAbsolutePath());
@@ -75,7 +75,7 @@ public final class InstanceLauncher {
         command.add("--daemon");
         command.add("false");
 
-        // 把实际命令行写进 launch.log：排查"起不来"时第一眼要看的就是它。
+        // 把实际命令行写进 launch.log：用来排查启动故障
         // 单独一个文件，避免把超长的 classpath 混进 console.log 和错误信息里。
         Files.writeString(paths.launchLog(),
                 "==== " + java.time.LocalDateTime.now() + " (" + spec.description() + ") ====\n"

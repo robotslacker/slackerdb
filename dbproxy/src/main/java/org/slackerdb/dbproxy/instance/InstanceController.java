@@ -10,10 +10,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -248,6 +250,13 @@ public final class InstanceController {
             if ("portx".equals(key)) {
                 key = "port_x";
             }
+            // logfile 是 dbserver 对 log 的别名。两个键同时写进 instance.conf 时，Properties 的
+            // 迭代顺序不保证"谁生效"，代理读日志也会和 dbserver 实际写入的位置不一致；
+            // 这里统一成 log，并让显式的 log 优先于 logfile（与 portX/port_x 的规则一致）。
+            boolean logAlias = "logfile".equals(key);
+            if (logAlias) {
+                key = "log";
+            }
             if (!key.matches("[A-Za-z][A-Za-z0-9_.-]*")) {
                 throw new InstanceException(InstanceException.BAD_REQUEST,
                         "Invalid configuration key [" + rawKey + "]. Expected a dbserver configuration key "
@@ -258,7 +267,11 @@ public final class InstanceController {
                 throw new InstanceException(InstanceException.BAD_REQUEST,
                         "Configuration value for [" + key + "] must be a single line.");
             }
-            normalized.put(key, value);
+            if (logAlias) {
+                normalized.putIfAbsent(key, value);
+            } else {
+                normalized.put(key, value);
+            }
         }
         return normalized;
     }
@@ -310,11 +323,11 @@ public final class InstanceController {
 
             Process process;
             try {
-                process = launcher.start(paths, before.conf());
+                process = launcher.start(paths);
             } catch (IOException ioe) {
                 throw new InstanceException(InstanceException.INTERNAL,
                         "Failed to launch instance [" + normalized + "]: " + ioe.getMessage()
-                                + ". " + tail(paths, 20), ioe);
+                                + ". " + tail(paths, before.conf(), 20), ioe);
             }
 
             long deadline = System.currentTimeMillis() + START_TIMEOUT_MS;
@@ -323,7 +336,7 @@ public final class InstanceController {
                 if (!process.isAlive()) {
                     throw new InstanceException(InstanceException.INTERNAL,
                             "Instance [" + normalized + "] exited during startup (exit code "
-                                    + process.exitValue() + "). " + tail(paths, 30));
+                                    + process.exitValue() + "). " + tail(paths, before.conf(), 30));
                 }
                 observed = probe.probe(normalized, paths.dir());
                 if (observed.state() == InstanceState.RUNNING) {
@@ -340,7 +353,7 @@ public final class InstanceController {
             throw new InstanceException(InstanceException.GATEWAY_TIMEOUT,
                     "Instance [" + normalized + "] did not become ready within "
                             + (START_TIMEOUT_MS / 1000) + "s. It may still be starting; check "
-                            + "'list' and " + paths.consoleLog() + ". " + tail(paths, 30));
+                            + "'list' and " + paths.consoleLog() + ". " + tail(paths, before.conf(), 30));
         } finally {
             activeOperations.remove(normalized);
         }
@@ -518,24 +531,55 @@ public final class InstanceController {
 
     // ------------------------------------------------------------------ 日志
 
+    /**
+     * 读取实例日志尾部。
+     *
+     * <p>dbserver 的日志文件位置来自 {@code instance.conf} 的 {@code log=}（用户可在 create 时覆盖），
+     * 所以这里不能写死 {@code logs/server.log}，必须按 conf 解析；{@code console.log}/{@code launch.log}
+     * 是代理自己的文件，位置固定。</p>
+     */
     public String logs(String alias, int lines) {
         String normalized = requireAlias(alias);
         InstancePaths paths = requireInstance(normalized);
         int count = lines <= 0 ? 200 : Math.min(lines, 5_000);
-        return tail(paths, count);
+        return tail(paths, loadConfQuietly(paths), count);
     }
 
-    private String tail(InstancePaths paths, int lines) {
-        // 三个文件各有分工：dbserver 的报错在 server.log，JVM 级失败在 console.log，
+    /** 读日志时 conf 只用于定位文件；读不到就按默认位置取，不因此让 logs 失败。 */
+    private InstanceConf loadConfQuietly(InstancePaths paths) {
+        try {
+            return InstanceConf.load(paths.conf());
+        } catch (IOException ioe) {
+            return null;
+        }
+    }
+
+    private String tail(InstancePaths paths, InstanceConf conf, int lines) {
+        // 三个来源各有分工：conf 的 log= 指向 dbserver 自己的日志（默认 logs/server.log，
+        // 用户可能改成别的文件甚至多处输出），JVM 级失败在 console.log，
         // 我们拉起的命令行在 launch.log。错误信息里都要看到。
         StringBuilder sb = new StringBuilder();
-        sb.append(tailOf(paths.serverLog(), lines));
-        sb.append(tailOf(paths.consoleLog(), Math.min(lines, 50)));
-        sb.append(tailOf(paths.launchLog(), 4));
+        Set<Path> seen = new HashSet<>();
+        List<Path> checked = new ArrayList<>();
+        for (Path file : paths.logFiles(conf)) {
+            appendTail(sb, seen, checked, file, lines);
+        }
+        appendTail(sb, seen, checked, paths.consoleLog(), Math.min(lines, 50));
+        appendTail(sb, seen, checked, paths.launchLog(), 4);
         if (sb.isEmpty()) {
-            return "(no log file at " + paths.logsDir() + ")";
+            return "(no log file at " + String.join(", ",
+                    checked.stream().map(Path::toString).toList()) + ")";
         }
         return sb.toString();
+    }
+
+    /** 追加一个日志文件的尾部；同一个文件（按绝对路径判断）只追加一次。 */
+    private void appendTail(StringBuilder target, Set<Path> seen, List<Path> checked, Path file, int lines) {
+        if (!seen.add(file.toAbsolutePath().normalize())) {
+            return;
+        }
+        checked.add(file);
+        target.append(tailOf(file, lines));
     }
 
     private String tailOf(Path file, int lines) {

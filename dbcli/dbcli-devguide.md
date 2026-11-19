@@ -18,24 +18,24 @@
 
 ## 2. 目录与包
 
-| 包                     | 内容                                   |
-|-----------------------|--------------------------------------|
-| `org.slackerdb.dbcli` | 进程入口、命令行参数、运行形态、收尾（退出码与比对）           |
-| `engine`              | 脚本引擎：逐行累积 → 分析 → 分派 → 输出             |
-| `engine.flow`         | 控制流：`_IF`/`_LOOP` 的块捕获、控制树与解释执行       |
-| `engine.command`      | 一条命令一个类（`_SET`/`_ASSERT`/`_SPOOL`/…） |
-| `api`                 | `_API` 的请求解析、HTTP 客户端、响应与 JSON 变量          |
-| `script`              | 本模块使用的 SQL/命令语法与 IR                  |
-| `sql`                 | 数据库执行层与结果渲染                          |
-| `assertion`           | `_ASSERT` 的求值与结果模型                   |
-| `job`                 | 作业的定义、启动、等待、停止、超时与统一状态库              |
-| `compare`             | `_COMPARE` 的文件比对与报告                  |
-| `report`              | `--reference` 的收尾比对                  |
-| `ssh`                 | SSH 远端命令与 SFTP                       |
-| `repl`                | 交互式控制台的取行与循环                         |
-| `daemon`              | 后台运行（`--daemon`）与 pid 文件             |
-| `help`                | `_HELP` 文案（与 README 同源）              |
-| `common`              | 多个包共用的小类型（三目录模型 `DbcliPaths`、路径/数值解析、命令结果项）             |
+| 包                     | 内容                                          |
+|-----------------------|---------------------------------------------|
+| `org.slackerdb.dbcli` | 进程入口、命令行参数、运行形态、收尾（退出码与比对）                  |
+| `engine`              | 脚本引擎：逐行累积 → 分析 → 分派 → 输出                    |
+| `engine.flow`         | 控制流：`_IF`/`_LOOP` 的块捕获、控制树与解释执行             |
+| `engine.command`      | 一条命令一个类（`_SET`/`_ASSERT`/`_SPOOL`/…）        |
+| `api`                 | `_API` 的请求解析、HTTP 客户端、响应与 JSON 变量           |
+| `script`              | 本模块使用的 SQL/命令语法与 IR                         |
+| `sql`                 | 数据库执行层与结果渲染                                 |
+| `assertion`           | `_ASSERT` 的求值与结果模型                          |
+| `job`                 | 作业的定义、启动、等待、停止、超时与统一状态库                     |
+| `compare`             | `_COMPARE` 的文件比对与报告                         |
+| `report`              | `--reference` 的收尾比对                         |
+| `ssh`                 | SSH 远端命令与 SFTP                              |
+| `repl`                | 交互式控制台的取行与循环                                |
+| `daemon`              | 后台运行（`--daemon`）与 pid 文件                    |
+| `help`                | `_HELP` 文案（与 README 同源）                     |
+| `common`              | 多个包共用的小类型（三目录模型 `DbcliPaths`、路径/数值解析、命令结果项） |
 
 每个包都有 `package-info.java`，说明该包的职责、阅读顺序与关键约定，建议从那里开始读。
 

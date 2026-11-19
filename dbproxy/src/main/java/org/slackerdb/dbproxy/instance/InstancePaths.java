@@ -1,6 +1,8 @@
 package org.slackerdb.dbproxy.instance;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -21,9 +23,14 @@ public record InstancePaths(String alias, Path dir) {
     /** 删除中的目录前缀（扫描时忽略，启动时 GC）。 */
     public static final String TRASH_PREFIX = ".trash-";
 
-    /** 代理管理口自己的路径段，避免和实例别名抢路由。 */
+    /**
+     * 代理管理口自己的路径段，避免和实例别名抢路由。
+     *
+     * <p>代理只提供 API（{@code /status}、{@code /capabilities}、{@code /admin/**} 与
+     * {@code /<别名>/**} 转发），不提供任何界面；{@code web} / {@code favicon.ico} 因此不再是保留名。</p>
+     */
     public static final Set<String> RESERVED_ALIASES =
-            Set.of("admin", "web", "status", "capabilities", "health", "favicon.ico");
+            Set.of("admin", "status", "capabilities", "health");
 
     /**
      * 别名规则：小写字母开头，后续为小写字母/数字/下划线/连字符，最长 63。
@@ -111,9 +118,59 @@ public record InstancePaths(String alias, Path dir) {
         return dir.resolve("logs");
     }
 
-    /** dbserver 自己的 logback 日志（路径也写在 conf 的 log= 里）。 */
+    /**
+     * dbserver 日志的默认位置。
+     *
+     * <p>这个路径只是代理创建实例时写进 {@code log=} 的默认值；用户可以用 {@code log=} 覆盖它，
+     * 所以读日志必须走 {@link #logFiles(InstanceConf)}，不能写死这里。</p>
+     */
     public Path serverLog() {
         return logsDir().resolve("server.log");
+    }
+
+    /**
+     * 实例实际写入的 dbserver 日志文件（可能有多个）。
+     *
+     * <p>{@code instance.conf} 里的 {@code log=}（或它的别名 {@code logfile=}）才是 dbserver 真正
+     * 写入的目标，按逗号分隔；{@code CONSOLE} 表示标准输出（代理已经把它收进
+     * {@link #consoleLog()}），不是文件。相对路径按实例目录解析（与 dbserver 的进程工作目录一致），
+     * {@code ${data}} 按 dbserver 的规则替换成库名。</p>
+     *
+     * <p>没有配置 {@code log=} 时退回约定位置 {@link #serverLog()}；显式配置成 {@code CONSOLE}
+     * 时返回空列表（确实没有文件）。</p>
+     */
+    public List<Path> logFiles(InstanceConf conf) {
+        String configured = conf == null ? null : conf.get("LOG");
+        if (configured == null || configured.isBlank()) {
+            configured = conf == null ? null : conf.get("LOGFILE");
+        }
+        if (configured == null || configured.isBlank()) {
+            return List.of(serverLog());
+        }
+
+        String dataName = conf.dataName();
+        List<Path> files = new ArrayList<>();
+        for (String part : configured.split(",")) {
+            String value = part.trim();
+            if (value.isEmpty() || "CONSOLE".equalsIgnoreCase(value)) {
+                continue;
+            }
+            // dbserver 加载配置时会把 ${data} 换成库名，代理读文件时要按同样的规则解析。
+            value = value.replace("${data}", dataName);
+            if (value.isEmpty()) {
+                continue;
+            }
+            try {
+                Path resolved = Path.of(value);
+                Path file = (resolved.isAbsolute() ? resolved : dir.resolve(resolved)).normalize();
+                if (!files.contains(file)) {
+                    files.add(file);
+                }
+            } catch (RuntimeException invalidPath) {
+                // 非法路径不在探测层兜底：日志接口忽略它，启动失败会由 dbserver 报出来
+            }
+        }
+        return files;
     }
 
     /** 子进程 stdout/stderr：启动失败时唯一的持久证据。 */
