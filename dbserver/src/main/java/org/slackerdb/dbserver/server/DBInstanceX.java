@@ -1099,6 +1099,8 @@ public class DBInstanceX {
             parameters.put("memoryLimit", config.getMemory_limit());
             parameters.put("maxExecutionTime", config.getMax_execution_time());
             parameters.put("maxWorkers", config.getMax_Workers());
+            parameters.put("maxApiConcurrentQueries", config.getMax_api_concurrent_queries());
+            parameters.put("maxReplConcurrentQueries", config.getMax_repl_concurrent_queries());
             parameters.put("accessMode", config.getAccess_mode());
             parameters.put("log", config.getLog());
             parameters.put("logLevel", config.getLog_level().levelStr);
@@ -1115,6 +1117,14 @@ public class DBInstanceX {
             usage.put("maxConnections", this.dbInstance.dbDataSourcePool.getHighWaterMark());
             usage.put("currentConnections", this.dbInstance.dbDataSourcePool.getUsedConnectionPoolSize());
             usage.put("idleConnections", this.dbInstance.dbDataSourcePool.getIdleConnectionPoolSize());
+            QueryConcurrencyGate apiQueryGate = this.dbInstance.getApiQueryGate();
+            usage.put("maxApiConcurrentQueries", apiQueryGate.getMax());
+            usage.put("activeApiQueries", apiQueryGate.getActive());
+            usage.put("waitingApiQueries", apiQueryGate.getWaiting());
+            QueryConcurrencyGate replQueryGate = this.dbInstance.getReplQueryGate();
+            usage.put("maxReplConcurrentQueries", replQueryGate.getMax());
+            usage.put("activeReplQueries", replQueryGate.getActive());
+            usage.put("waitingReplQueries", replQueryGate.getWaiting());
             usage.put("activeSessions", this.dbInstance.activeSessions);
             usage.put("activeChannels", this.dbInstance.getRegisteredConnectionsCount());
             // 历史落库的可观测性：
