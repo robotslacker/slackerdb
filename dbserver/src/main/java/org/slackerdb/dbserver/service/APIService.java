@@ -243,10 +243,12 @@ public class APIService {
         boolean gateHeld = false;
         Connection conn = null;
         try {
+            long gateStart = System.nanoTime();
             gateHeld = gate != null && gate.tryAcquire(gateWaitMs);
             if (!gateHeld) {
                 throw new QueryBusyException("Server busy: too many concurrent queries, retry later.");
             }
+            long waitedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - gateStart);
             conn = dbDataSourcePool.getConnection();
             // 把查询路径指向默认数据库
             try (Statement stmt = conn.createStatement()) {
@@ -254,9 +256,15 @@ public class APIService {
             }
             // 只有用户显式设置了（服务定义或请求头）才下发会话级覆盖：
             // 连接归还时连接池会 RESET，因此未显式设置时它自然跟随 GLOBAL。
+            // 排队时间计入请求预算：客户端拿到的是"端到端 maxExecutionTime"，不是"执行 60s + 排队 30s"。
             if (maxExecutionTimeMs != null) {
+                long remainingMs = QueryConcurrencyGate.remainingBudgetMs(maxExecutionTimeMs, waitedMs);
+                if (remainingMs <= 0) {
+                    throw new QueryBusyException(
+                            "Server busy: request budget exhausted while queued, retry later.");
+                }
                 try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("SET SESSION max_execution_time=" + maxExecutionTimeMs);
+                    stmt.execute("SET SESSION max_execution_time=" + remainingMs);
                 }
             }
             // 统一交给 SqlTextExecutor：

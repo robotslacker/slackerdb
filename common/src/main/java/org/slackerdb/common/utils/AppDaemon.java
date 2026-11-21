@@ -3,6 +3,7 @@ package org.slackerdb.common.utils;
 import org.slf4j.Logger;
 
 import java.io.File;
+import java.lang.management.ManagementFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -274,8 +275,37 @@ public final class AppDaemon {
      * @param jarPath 可执行 jar 的路径；null 表示开发模式（无法转后台）
      * @return 前景命令；开发模式返回 null
      */
+    /**
+     * JVM flags of the current process that a daemon child must keep.
+     *
+     * <p>Debug-agent flags are dropped: reusing a JDWP port in the child would fail to bind
+     * and the daemon would exit immediately. Everything else ({@code -Xmx}, {@code -XX},
+     * {@code -Xlog}, {@code -D...}) is carried over so the daemon is sized and configured
+     * exactly like the launcher process.</p>
+     */
+    static List<String> inheritableJvmArguments() {
+        List<String> result = new ArrayList<>();
+        for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            String lower = argument.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("-agentlib:jdwp") || lower.startsWith("-xrunjdwp")) {
+                continue;
+            }
+            result.add(argument);
+        }
+        return result;
+    }
+
     static List<String> buildForegroundCommand(String jarPath, String subCommand,
                                                List<Option> options) {
+        return buildForegroundCommand(jarPath, subCommand, options, inheritableJvmArguments());
+    }
+
+    /**
+     * Same as above but with an explicit JVM flag list, so callers/tests can control exactly
+     * what the daemon child inherits.
+     */
+    static List<String> buildForegroundCommand(String jarPath, String subCommand,
+                                               List<Option> options, List<String> jvmArguments) {
         if (jarPath == null) {
             return null;
         }
@@ -285,6 +315,12 @@ public final class AppDaemon {
 
         List<String> foreground = new ArrayList<>();
         foreground.add(javaExecutable);
+        // JVM flags (-Xmx/-XX/-Xlog/...) are process-level and are NOT part of the app
+        // argument list, so a plain re-exec would silently drop them and the daemon child
+        // would run with the JVM default heap. Carry them over explicitly.
+        if (jvmArguments != null) {
+            foreground.addAll(jvmArguments);
+        }
         foreground.add("-jar");
         foreground.add(jarPath);
 

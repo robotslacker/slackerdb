@@ -82,4 +82,15 @@ public final class QueryConcurrencyGate {
             slots.release();
         }
     }
+
+    /**
+     * Execution budget left after queueing for a slot.
+     *
+     * <p>The caller's {@code maxExecutionTime} is an end-to-end promise, so time spent
+     * waiting for admission must be deducted from it. A non-positive result means the
+     * request should fail fast instead of running with a meaningless timeout.</p>
+     */
+    public static long remainingBudgetMs(long budgetMs, long waitedMs) {
+        return budgetMs - Math.max(0, waitedMs);
+    }
 }

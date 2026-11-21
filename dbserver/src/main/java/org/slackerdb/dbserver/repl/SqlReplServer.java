@@ -473,16 +473,30 @@ public class SqlReplServer {
                 // 上一次恢复还在等事务结束时，以那个原值为准，避免把被污染的当前值当成会话值
                 baseline = session.pendingMaxExecutionTimeRestore != null
                         ? session.pendingMaxExecutionTimeRestore
-                        : MaxExecutionTime.read(session.conn);
-                MaxExecutionTime.apply(session.conn, perExecMaxExecutionTime);
+                        : withConnectionRetry(session, MaxExecutionTime::read);
             }
-            long gateWaitMs = perExecMaxExecutionTime != null && perExecMaxExecutionTime > 0
+            long gateWaitMs = overridden && perExecMaxExecutionTime > 0
                     ? Math.min(gate.getWaitMs(), perExecMaxExecutionTime)
                     : gate.getWaitMs();
+            long gateStart = System.nanoTime();
             gateHeld = gate.tryAcquire(gateWaitMs);
+            long waitedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - gateStart);
             if (!gateHeld) {
                 failTask(session, "Server busy: too many concurrent SQL REPL queries, retry later.");
                 return;
+            }
+            if (overridden) {
+                // 排队时间计入本次请求预算，避免"排队 30s + 执行 60s"
+                long remainingMs = QueryConcurrencyGate.remainingBudgetMs(perExecMaxExecutionTime, waitedMs);
+                if (remainingMs <= 0) {
+                    failTask(session, "Server busy: request budget exhausted while queued, retry later.");
+                    return;
+                }
+                final long budgetMs = remainingMs;
+                withConnectionRetry(session, conn -> {
+                    MaxExecutionTime.apply(conn, budgetMs);
+                    return null;
+                });
             }
             executeTaskBody(session, sql, fetchSize);
         } catch (Exception e) {
@@ -492,9 +506,13 @@ public class SqlReplServer {
                 gate.release();
             }
             if (overridden && baseline != null) {
+                final long baselineMs = baseline;
                 try {
-                    MaxExecutionTime.restore(session.conn, baseline,
-                            dbInstance.serverConfiguration.getMax_execution_time());
+                    withConnectionRetry(session, conn -> {
+                        MaxExecutionTime.restore(conn, baselineMs,
+                                dbInstance.serverConfiguration.getMax_execution_time());
+                        return null;
+                    });
                     session.pendingMaxExecutionTimeRestore = null;
                 } catch (Exception restoreFailure) {
                     // 典型：超时把事务置为 aborted，此时 SET/RESET 也会失败。
@@ -514,8 +532,12 @@ public class SqlReplServer {
             return;
         }
         try {
-            MaxExecutionTime.restore(session.conn, pending,
-                    dbInstance.serverConfiguration.getMax_execution_time());
+            final long baselineMs = pending;
+            withConnectionRetry(session, conn -> {
+                MaxExecutionTime.restore(conn, baselineMs,
+                        dbInstance.serverConfiguration.getMax_execution_time());
+                return null;
+            });
             session.pendingMaxExecutionTimeRestore = null;
         } catch (Exception e) {
             logger.warn("[SERVER][SQL REPL   ] Still cannot restore max_execution_time ({}).", e.getMessage());
@@ -681,6 +703,37 @@ public class SqlReplServer {
         try {
             closeable.close();
         } catch (Exception ignored) {
+        }
+    }
+
+    /** A statement executed on the session connection. */
+    @FunctionalInterface
+    private interface ConnectionCall<T> {
+        T run(Connection connection) throws SQLException;
+    }
+
+    /**
+     * Run a session-level statement, repairing the connection once if DuckDB reports a
+     * leftover open result. max_execution_time bookkeeping and the user statement share
+     * the same connection, so they all need this protection.
+     */
+    private <T> T withConnectionRetry(SqlSession session, ConnectionCall<T> call) throws SQLException {
+        try {
+            return call.run(session.conn);
+        } catch (SQLException failure) {
+            if (!isOpenResultFailure(failure)) {
+                throw failure;
+            }
+            logger.warn("[SERVER][SQL REPL   ] Session {} hit an open result on a session statement; "
+                    + "resetting connection and retrying.", session.id);
+            closeQuietlyForRepair(session.taskStatement);
+            closeQuietlyForRepair(session.taskResultSet);
+            session.taskStatement = null;
+            session.taskResultSet = null;
+            session.activeStatement = null;
+            session.taskResourcesDirty = true;
+            repairSessionConnection(session);
+            return call.run(session.conn);
         }
     }
 

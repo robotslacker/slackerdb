@@ -85,6 +85,16 @@ class QueryConcurrencyGateTest {
     }
 
     @Test
+    void queueingConsumesTheExecutionBudget() {
+        assertEquals(60_000L, QueryConcurrencyGate.remainingBudgetMs(60_000L, 0L));
+        assertEquals(35_000L, QueryConcurrencyGate.remainingBudgetMs(60_000L, 25_000L));
+        assertEquals(0L, QueryConcurrencyGate.remainingBudgetMs(60_000L, 60_000L));
+        assertTrue(QueryConcurrencyGate.remainingBudgetMs(60_000L, 61_000L) < 0);
+        // a negative wait (clock oddity) must not inflate the budget
+        assertEquals(60_000L, QueryConcurrencyGate.remainingBudgetMs(60_000L, -5L));
+    }
+
+    @Test
     void configurationParsesAndRejectsNegativeValues() throws Exception {
         ServerConfiguration configuration = new ServerConfiguration();
         assertEquals(0, configuration.getMax_api_concurrent_queries());
