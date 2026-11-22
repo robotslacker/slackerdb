@@ -262,6 +262,7 @@ public class APIService {
     private static RefreshOutcome executeQuery(DBDataSourcePool dbDataSourcePool,
                                                QueryConcurrencyGate gate,
                                                Long deadlineNanos,
+                                               Long maxExecutionTimeMs,
                                                String userSearchPath, String sql)
             throws SQLException, InterruptedException {
         boolean gateHeld = false;
@@ -287,14 +288,21 @@ public class APIService {
             // 只有用户显式设置了（服务定义或请求头）才下发会话级覆盖：
             // 连接归还时连接池会 RESET，因此未显式设置时它自然跟随 GLOBAL。
             // 预算是端到端的：这里剩下的时间才允许用于执行。
-            if (deadlineNanos != null) {
-                Long remainingMs = remainingMillis(deadlineNanos);
-                if (remainingMs == null || remainingMs <= 0) {
-                    throw new QueryBusyException(
-                            "Server busy: request budget exhausted while queued, retry later.");
+            if (maxExecutionTimeMs != null) {
+                long value;
+                if (maxExecutionTimeMs > 0) {
+                    Long remainingMs = remainingMillis(deadlineNanos);
+                    if (remainingMs == null || remainingMs <= 0) {
+                        throw new QueryBusyException(
+                                "Server busy: request budget exhausted while queued, retry later.");
+                    }
+                    value = remainingMs;
+                } else {
+                    // 显式 0 = 本次不限制（覆盖 GLOBAL）；必须下发 0，不能"不设置"
+                    value = 0L;
                 }
                 try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("SET SESSION max_execution_time=" + remainingMs);
+                    stmt.execute("SET SESSION max_execution_time=" + value);
                 }
             }
             // 统一交给 SqlTextExecutor：
@@ -510,7 +518,7 @@ public class APIService {
         try {
             if (key == null) {
                 // 未开启缓存：每个请求各自查询
-                outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, searchPath, executedSql);
+                outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, effectiveMaxExecutionTime, searchPath, executedSql);
                 executedByCaller = true;
             } else {
                 SingleFlight.Result<RefreshOutcome> refreshed = queryResultCache.refresh(
@@ -523,7 +531,7 @@ public class APIService {
                             if (landed != null) {
                                 return new RefreshOutcome(landed, affectedRowsOf(landed.data()), false);
                             }
-                            RefreshOutcome loaded = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, searchPath, executedSql);
+                            RefreshOutcome loaded = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, effectiveMaxExecutionTime, searchPath, executedSql);
                             if (loaded.entry() != null) {
                                 queryResultCache.put(key, loaded.entry());
                             }
@@ -534,7 +542,7 @@ public class APIService {
                 if (outcome.entry() == null && !executedByCaller) {
                     // 非结果集语句（UPDATE/INSERT 等）本来就不进缓存：等待者不能拿 leader 的
                     // 更新行数当作自己的结果，自己执行一次。
-                    outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, searchPath, executedSql);
+                    outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, effectiveMaxExecutionTime, searchPath, executedSql);
                     executedByCaller = true;
                 }
             }
@@ -552,7 +560,7 @@ public class APIService {
             logger.warn("[SERVER-API] Timed out after {} ms waiting for cache refresh, querying directly. key={}",
                     CACHE_REFRESH_WAIT_TIMEOUT_MS, key);
             try {
-                outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, searchPath, executedSql);
+                outcome = executeQuery(dbDataSourcePool, gate, requestDeadlineNanos, effectiveMaxExecutionTime, searchPath, executedSql);
                 executedByCaller = true;
             } catch (Exception e) {
                 logger.trace("[SERVER-API] Query failed: ", e);
