@@ -199,10 +199,10 @@ class CliSqliteTest {
     }
 
     @Test
-    @DisplayName("_load RDBMS + _use：从 metadata JSON 取连接，${...} 在 _USE 时解析")
-    void loadRdbmsAndUseResolvesVariables() throws Exception {
+    @DisplayName("自动 metadata/rdbms + _use：${...} 在 _USE 时解析，无需 _LOAD RDBMS")
+    void autoRdbmsMetadataAndUseResolvesVariables() throws Exception {
         Path database = tempDir.resolve("metadata.db");
-        Path metadata = tempDir.resolve("md");
+        Path metadata = tempDir.resolve("metadata").resolve("rdbms");
         Files.createDirectories(metadata);
         Files.writeString(metadata.resolve("sqlite.json"), """
                 {"name":"SQLITE_MD","rdbms":{"GENERIC":{"manualUrl":"jdbc:sqlite:${DBFILE}"}}}
@@ -210,7 +210,6 @@ class CliSqliteTest {
         Path script = tempDir.resolve("metadata.sql");
         Files.writeString(script, """
                 _set @DBFILE %s
-                _load RDBMS md
                 _use SQLITE_MD
                 create table t (v text);
                 insert into t values ('from-metadata');

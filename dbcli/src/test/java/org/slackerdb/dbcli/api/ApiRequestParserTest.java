@@ -118,4 +118,36 @@ class ApiRequestParserTest {
                 () -> ApiRequestParser.parse(arguments, tempDir, name -> null));
         assertEquals(expected, error.getMessage());
     }
+
+    @Test
+    @DisplayName("USING：按 metadata 的 base_url 拼 URL，并带默认认证头；显式 header 覆盖")
+    void usingConnectionResolvesBaseUrlAndAuth() throws Exception {
+        ApiConnection connection = new ApiConnection("svc", "http://example.com/base",
+                "Authorization", "token", "Bearer ");
+        ApiRequest request = ApiRequestParser.parse(
+                "USING svc GET /items?q=1",
+                tempDir,
+                name -> null,
+                name -> "svc".equals(name) ? connection : null);
+
+        assertEquals("GET", request.method());
+        assertEquals("http://example.com/base/items?q=1", request.uri().toString());
+        assertEquals("Bearer token", request.headers().stream()
+                .filter(header -> "Authorization".equalsIgnoreCase(header.name()))
+                .findFirst().orElseThrow().value());
+
+        ApiRequest overridden = ApiRequestParser.parse(
+                "USING svc GET /items header='Authorization: Custom'",
+                tempDir,
+                name -> null,
+                name -> "svc".equals(name) ? connection : null);
+        assertEquals("Custom", overridden.headers().stream()
+                .filter(header -> "Authorization".equalsIgnoreCase(header.name()))
+                .findFirst().orElseThrow().value());
+
+        ApiParseException unknown = assertThrows(ApiParseException.class,
+                () -> ApiRequestParser.parse("USING missing GET /x", tempDir, name -> null,
+                        name -> null));
+        assertTrue(unknown.getMessage().contains("Unknown API connection [missing]"), unknown.getMessage());
+    }
 }

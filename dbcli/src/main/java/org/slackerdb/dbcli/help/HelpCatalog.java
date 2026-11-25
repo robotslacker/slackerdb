@@ -49,6 +49,8 @@ public final class HelpCatalog {
                     + "[body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] "
                     + "[allow=<codes>|all] [follow=true|false]", List.of(
                     "call an HTTP API; print 'HTTP <status>' and the response body")),
+            new Entry("_API USING <name> <METHOD> <path> [header=...] [body=...] ...", List.of(
+                    "call a REST connection from automatic metadata (base_url + default auth)")),
             new Entry("_ASSERT <l> <op> <r> [, n]", List.of(
                     "evaluate an assertion against the last SQL result")),
             new Entry("_COMPARE <work> <ref>", List.of(
@@ -85,8 +87,7 @@ public final class HelpCatalog {
                     "concurrent jobs (see _HELP JOB)")),
             new Entry("_LOAD JDBCDRIVER <jar>", List.of(
                     "load a JDBC driver from a jar (_CONNECT can then use its URLs)")),
-            new Entry("_LOAD RDBMS <dir|file>", List.of(
-                    "load Hop metadata/rdbms/*.json so _USE <name> can connect to them")),
+
             new Entry("_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]", List.of(
                     "start a loop block (see _HELP LOOP)")),
             new Entry("_LOOP BREAK|CONTINUE", List.of(
@@ -139,7 +140,7 @@ public final class HelpCatalog {
             new Entry("_START <script> [args...]", List.of(
                     "run a child script; args are ${ARGV1}, ${ARGV2}…")),
             new Entry("_USE <name>", List.of(
-                    "switch to a named connection (_CONNECT ... AS or _LOAD RDBMS)")),
+                    "switch to a named connection (_CONNECT ... AS or automatic metadata/rdbms)")),
             new Entry("_WHENEVER ERROR CONTINUE|FAIL|EXIT <n>", List.of()));
 
     /** 总览末尾的变量说明（不是命令，因此不参与 README 速查表）。 */
@@ -236,6 +237,10 @@ public final class HelpCatalog {
                 "_API <METHOD> <URL> [header='<Name>: <Value>']...",
                 "     [body='<text>' | bodyfile=<file> | bodyvar=<name>]",
                 "     [timeout=<seconds>] [allow=<codes>|all] [follow=true|false]",
+                "_API USING <name> <METHOD> <path> [header=...] [body=...] ...",
+                "  use a REST connection: base_url + path, plus the metadata auth header",
+                "  (explicit header= overrides the same header). Metadata is loaded automatically",
+                "  from metadata/api or metadata/restconnection via WORK -> script dir -> HOME.",
                 "  sends one HTTP request and prints 'HTTP <status>' plus the body.",
                 "  header= may repeat; bodyfile is UTF-8; bodyvar names a variable captured by",
                 "  '_ECHO @name ... echo off'. GET/HEAD take no body.",
@@ -309,15 +314,14 @@ public final class HelpCatalog {
                 "  accepts the URLs that driver understands (the jar stays open for this run).",
                 "  the same jar is loaded only once ('already loaded'); a relative path resolves",
                 "  against the script working directory, and a path with spaces may be quoted.",
-                "_LOAD RDBMS <dir|file>",
-                "  read Hop metadata/rdbms/*.json (one file or a whole directory) and register the",
-                "  named connections for _USE; ${...} inside the JSON is resolved when the connection",
-                "  is used, not when it is loaded.",
+                "  RDBMS metadata is read automatically by _USE; REST metadata by _API USING;",
+                "  there is no _LOAD RDBMS / _LOAD API command.",
                 "  other targets are reported as 'Unsupported _LOAD target [...]'."));
         topics.put("USE", List.of(
                 "_USE <name>",
                 "  switch to a named connection: a live session created by _CONNECT ... AS <name>",
-                "  (or _SESSION SAVE), or an RDBMS definition loaded with _LOAD RDBMS.",
+                "  (or _SESSION SAVE), or the metadata/rdbms definition automatically found via",
+                "  WORK -> current script dir -> HOME.",
                 "  an unknown name is an error; the current connection is left untouched."));
         topics.put("SLEEP", List.of(
                 "_SLEEP <seconds>",

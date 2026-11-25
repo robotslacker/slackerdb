@@ -97,15 +97,14 @@ spool   : SPOOL
 //
 // 取值写成 (LOAD_EXPRESSION)+ 而不是一个：未加引号的文件名里有空格时，词法会在空格处拆开，
 // 访问器再用单个空格拼回（要保留连续空格就整段加引号）。
-load    : LOAD (loadJdbcDriver | loadRdbms | loadTarget)? (LOAD_SEMICOLON)? LOAD_CRLF?;
+load    : LOAD (loadJdbcDriver | loadTarget)? (LOAD_SEMICOLON)? LOAD_CRLF?;
 
 loadJdbcDriver : LOAD_JDBCDRIVER (LOAD_EXPRESSION)*;
 
 loadTarget : LOAD_EXPRESSION+;
 
-loadRdbms : LOAD_RDBMS (LOAD_EXPRESSION)*;
 
-// _USE <name>：切换命名连接（_CONNECT ... AS <name>，或 _LOAD RDBMS 载入的定义）
+// _USE <name>：切换命名连接（_CONNECT ... AS <name>，或自动查到的 metadata/rdbms 定义）
 useConnection : USE USE_NAME? (USE_SEMICOLON)? CRLF?;
 
 // 回显指定的文件

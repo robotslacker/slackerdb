@@ -115,7 +115,7 @@ class SqlScriptParseTest {
     }
 
     @Test
-    @DisplayName("_LOAD JDBCDRIVER / RDBMS：两个语法目标（其余目标由引擎报不支持）")
+    @DisplayName("_LOAD JDBCDRIVER：唯一的语法目标（其余目标由引擎报不支持）")
     void loadJdbcDriverParses() {
         assertTrue(ScriptParseProbe.parseOnce("_load jdbcdriver /opt/drivers/pg.jar\n").ok(),
                 "_LOAD JDBCDRIVER <jar> 必须能解析");

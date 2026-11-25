@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -13,6 +14,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ApiScriptIntegrationTest {
+
+    @TempDir
+    Path tempDir;
 
     private HttpServer server;
     private String base;
@@ -281,8 +286,12 @@ class ApiScriptIntegrationTest {
         private final ScriptRunner runner;
 
         Harness() {
+            this(Path.of("."));
+        }
+
+        Harness(Path workingDirectory) {
             this.context = new ScriptContext(sql, new ScriptOutput(new PrintWriter(out, true),
-                    new PrintWriter(err, true)), new VariableResolver(Map.of()), Path.of("."));
+                    new PrintWriter(err, true)), new VariableResolver(Map.of()), workingDirectory);
             this.runner = new ScriptRunner(context);
         }
 
@@ -301,6 +310,32 @@ class ApiScriptIntegrationTest {
         @Override
         public void close() {
             context.close();
+        }
+    }
+
+    @Test
+    @DisplayName("_LOAD API 自动读 metadata/restconnection；_API USING 用 base_url 与默认认证头")
+    void loadApiMetadataAndUseIt() throws Exception {
+        Path metadata = Files.createDirectories(tempDir.resolve("metadata").resolve("restconnection"));
+        Files.writeString(metadata.resolve("local.json"), """
+                {"name":"local","base_url":"%s/","auth_header_name":"Authorization",
+                 "auth_header_value":"tok","auth_header_prefix":"Bearer "}
+                """.formatted(base), StandardCharsets.UTF_8);
+
+        Harness harness = new Harness(tempDir);
+        try {
+            int code = harness.run("""
+                    _api USING local GET /me
+                    _assert {% API.STATUS = 200 %}
+                    _assert {% API.BODY = ok %}
+                    """);
+
+            assertEquals(0, code);
+            assertEquals("Bearer tok", lastAuthorization);
+            assertTrue(harness.stdout().contains("Loaded 1 API connection"), harness.stdout());
+            assertTrue(harness.stdout().contains("HTTP 200"), harness.stdout());
+        } finally {
+            harness.close();
         }
     }
 }

@@ -862,9 +862,6 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (ctx.loadJdbcDriver() != null) {
             parsedObject.put("target", "JDBCDRIVER");
             parsedObject.put("file", joinExpressions(ctx.loadJdbcDriver().LOAD_EXPRESSION()));
-        } else if (ctx.loadRdbms() != null) {
-            parsedObject.put("target", "RDBMS");
-            parsedObject.put("file", joinExpressions(ctx.loadRdbms().LOAD_EXPRESSION()));
         } else if (ctx.loadTarget() != null) {
             parsedObject.put("target", joinExpressions(ctx.loadTarget().LOAD_EXPRESSION()));
         }

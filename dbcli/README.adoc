@@ -201,6 +201,7 @@ sync); use `_help <command>` for the details of one command.
 // BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
 * `<SQL statement>`
 * `_API <METHOD> <URL> [header='Name: Value']... [body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] [allow=<codes>|all] [follow=true|false]`
+* `_API USING <name> <METHOD> <path> [header=...] [body=...] ...`
 * `_ASSERT <l> <op> <r> [, n]`
 * `_COMPARE <work> <ref>`
 * `_CONNECT <host>:<port>/<service>[?k=v]`
@@ -219,7 +220,6 @@ sync); use `_help <command>` for the details of one command.
 * `_ENDIF`
 * `_JOB ...`
 * `_LOAD JDBCDRIVER <jar>`
-* `_LOAD RDBMS <dir|file>`
 * `_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]`
 * `_LOOP BREAK|CONTINUE`
 * `_ENDLOOP`
@@ -282,7 +282,7 @@ _session SHOW                # result set: name / url / current
 _connect 127.0.0.1:3175/db1 AS ODS        # connect and register a named connection (also current)
 _connect jdbc:sqlite:/data/x.db AS LITE   # other drivers accept AS too (the name may be quoted)
 _use ODS                                  # switch to a named connection
-_load RDBMS metadata/rdbms                # read Hop metadata/rdbms/*.json
+# metadata/rdbms is found automatically: WORK -> script dir -> HOME
 _use SDC_database                         # connect/switch using a name from the metadata
 ----
 
@@ -290,13 +290,13 @@ Reconnecting (`_connect` / `RESTORE`) keeps the current `_set autocommit` value.
 
 `_connect ... AS <name>` registers the new connection under that name and makes it current; switch later
 with `_USE <name>`. `_USE` first looks for a live named session (same as `_SESSION RESTORE`; a SAVEURL entry
-reconnects), then for a definition loaded by `_LOAD RDBMS <dir|file>` and connects it. An unknown name is a
-readable error and leaves the current connection untouched.
+reconnects), then automatically looks for `metadata/rdbms` via **WORK -> current script directory -> HOME** and
+connects the matching definition. If the directory is absent, nothing is loaded. An unknown name is a readable
+error and leaves the current connection untouched.
 
-`_LOAD RDBMS` reads Hop's `metadata/rdbms/*.json` (a directory or a single file); a relative path is looked
-up as WORK, then the current script directory, then HOME. `${...}` inside the JSON is **not** expanded at
-load time: it is resolved by `_USE` with the variables of that moment (`--var`, environment, `_SET`). A later
-definition with the same name replaces an earlier one; a file that fails to parse is skipped with a notice.
+`${...}` inside `metadata/rdbms/*.json` is **not** expanded at load time: it is resolved by `_USE` with the
+variables of that moment (`--var`, environment, `_SET`). A later definition with the same name replaces an
+earlier one; a file that fails to parse is skipped with a notice.
 
 === 7.3 `_assert`
 
@@ -675,6 +675,17 @@ Options:
 | `allow=404` / `allow=404,409` / `allow=all` | accept extra final status codes; default 2xx
 | `follow=true/false` | follow 3xx; default `true`
 |===
+
+`_api USING <name>` loads REST metadata on first use: it looks for `metadata/api`, then
+`metadata/restconnection`, via **WORK -> current script directory -> HOME**; if neither exists it simply
+skips loading. It joins the metadata `base_url` with the path and adds `auth_header_name/value/prefix`;
+an explicit `header=` overrides the same auth header.
+
+[source,sql]
+----
+_api USING local GET /health
+_assert {% API.STATUS = 200 %}
+----
 
 * Methods: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; `GET`/`HEAD` take no body.
 * By default it prints `HTTP <status>` and then the body as data. A final status outside the accepted set

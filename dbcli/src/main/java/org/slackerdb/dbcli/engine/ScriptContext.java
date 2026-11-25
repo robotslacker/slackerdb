@@ -9,10 +9,12 @@ import org.slackerdb.dbcli.sql.SqlExecutor;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 脚本执行的会话状态：一次运行中最容易被"跨语句"使用的那些东西都集中在这里。
@@ -62,8 +64,17 @@ public final class ScriptContext implements AutoCloseable {
     private final VariableResolver variables;
     private final DbcliPaths paths;
 
-    /** `_LOAD RDBMS` 载入的命名连接定义；每个会话一份，`_USE` 用。 */
+    /** 自动从 `metadata/rdbms` 载入的命名连接定义；每个会话一份，`_USE` 用。 */
     private final ConnectionCatalog connections = new ConnectionCatalog();
+
+    /** `_API USING` 自动加载的 REST 连接定义；每个会话一份。 */
+    private final ApiCatalog apis = new ApiCatalog();
+
+    /** 已自动载入过 RDBMS metadata 的目录（避免每次 `_USE` 重复解析）。 */
+    private final Set<Path> loadedRdbmsDirectories = new HashSet<>();
+
+    /** 已自动载入过 API metadata 的目录（避免每次 `_API USING` 重复解析）。 */
+    private final Set<Path> loadedApiDirectories = new HashSet<>();
     private final Path workingDirectory;
     private final CommandDispatcher dispatcher;
 
@@ -174,9 +185,24 @@ public final class ScriptContext implements AutoCloseable {
         return paths;
     }
 
-    /** 命名连接定义（`_LOAD RDBMS` 填，`_USE` 读）。 */
+    /** 命名连接定义（`_USE` 自动从 metadata/rdbms 填）。 */
     public ConnectionCatalog connections() {
         return connections;
+    }
+
+    /** REST 连接定义（`_API USING` 自动填/读）。 */
+    public ApiCatalog apis() {
+        return apis;
+    }
+
+    /** 自动载入器去重用的目录集合（包外只读语义，实际只由 `UseCommand` 使用）。 */
+    public Set<Path> loadedRdbmsDirectories() {
+        return loadedRdbmsDirectories;
+    }
+
+    /** API metadata 自动载入去重用的目录集合。 */
+    public Set<Path> loadedApiDirectories() {
+        return loadedApiDirectories;
     }
 
     /** 当前脚本所在目录（stdin/控制台/无脚本时为 WORK）；用于 `_START`/`_JOB`/输入解析。 */

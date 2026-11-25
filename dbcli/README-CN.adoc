@@ -181,6 +181,7 @@ select version();
 // BEGIN GENERATED: help-catalog (source: help/HelpCatalog.java; checked by HelpCatalogReadmeTest)
 * `<SQL statement>`
 * `_API <METHOD> <URL> [header='Name: Value']... [body='...'|bodyfile=<file>|bodyvar=<name>] [timeout=<s>] [allow=<codes>|all] [follow=true|false]`
+* `_API USING <name> <METHOD> <path> [header=...] [body=...] ...`
 * `_ASSERT <l> <op> <r> [, n]`
 * `_COMPARE <work> <ref>`
 * `_CONNECT <host>:<port>/<service>[?k=v]`
@@ -199,7 +200,6 @@ select version();
 * `_ENDIF`
 * `_JOB ...`
 * `_LOAD JDBCDRIVER <jar>`
-* `_LOAD RDBMS <dir|file>`
 * `_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]`
 * `_LOOP BREAK|CONTINUE`
 * `_ENDLOOP`
@@ -261,19 +261,19 @@ _session SHOW                # 结果集：name / url / current
 _connect 127.0.0.1:3175/db1 AS ODS        # 连接并登记成命名连接（同时成为当前连接）
 _connect jdbc:sqlite:/data/x.db AS LITE   # 其它驱动也支持 AS（名字可加引号）
 _use ODS                                  # 切换到命名连接
-_load RDBMS metadata/rdbms                # 读 Hop 的 metadata/rdbms/*.json
-_use SDC数据库                             # 用在 metadata 里登记的名字现连并切换
+# metadata/rdbms 自动查找：WORK → 当前脚本目录 → HOME
+_use SDC数据库                             # 按 metadata 里的名字现连并切换
 ----
 
 连接中途重连（`_connect` / `RESTORE`）会继承 `_set autocommit` 的当前取值。
 
 `_connect ... AS <名字>` 在连接成功的同时把它登记成命名连接并设为当前连接；之后用 `_USE <名字>` 切换。
 `_USE` 先找活着的命名会话（等价于 `_SESSION RESTORE`，`SAVEURL` 的会按 URL 重连）；没有活会话时，
-再看 `_LOAD RDBMS <目录或文件>` 载入的定义，按定义现连一条。名字不存在时报可读错误，当前连接保持不变。
+自动按 **WORK → 当前脚本目录 → HOME** 查找 `metadata/rdbms`，用同名定义现连一条。目录不存在就不做任何事；
+名字不存在时才报可读错误，当前连接保持不变。
 
-`_LOAD RDBMS` 读 Hop 的 `metadata/rdbms/*.json`（目录或单个文件），相对路径按 **WORK → 当前脚本目录 → HOME**
-查找；JSON 里的 `${...}` **不在载入时展开**，而是在 `_USE` 时用当时的变量解析（`--var` / 环境变量 / `_SET`
-都生效）。同名定义后载入的覆盖先载入的；单个文件解析失败只跳过并提示，不影响其它文件。
+`metadata/rdbms/*.json` 里的 `${...}` **不在载入时展开**，而是在 `_USE` 时用当时的变量解析（`--var` / 环境变量 /
+`_SET` 都生效）。同名定义以后载入的为准；单个文件解析失败只跳过并提示，不影响其它文件。
 
 === 7.3 `_assert`
 
@@ -619,6 +619,16 @@ _assert {% API.JSON.user.name = demo %}
 | `allow=404` / `allow=404,409` / `allow=all` | 放宽预期状态码；默认 2xx
 | `follow=true/false` | 是否跟随 3xx；默认 `true`
 |===
+
+`_api USING <名字>` 首次使用时自动按 **WORK → 当前脚本目录 → HOME** 查找 `metadata/api`、再找
+`metadata/restconnection`；找到就加载，两处都没有就跳过、不报错。它用 metadata 的 `base_url`
+拼 URL，并自动带上 `auth_header_name/value/prefix`；显式 `header=` 可以覆盖同名认证头。
+
+[source,sql]
+----
+_api USING local GET /health
+_assert {% API.STATUS = 200 %}
+----
 
 * 方法：`GET`、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`；`GET`/`HEAD` 不能带体。
 * 默认先打印 `HTTP <状态码>`，再把响应体按文本逐行作为数据输出；非预期状态会打印

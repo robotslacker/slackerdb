@@ -272,15 +272,12 @@ class SqlIrContractTest {
     }
 
     @Test
-    @DisplayName("Use / Load RDBMS —— _USE 的名字与 _LOAD RDBMS 的目录/文件取值")
-    void sqlAnalyzeUseAndLoadRdbms() {
+    @DisplayName("Use —— _USE 的名字（RDBMS/API metadata 由使用方自动加载）")
+    void sqlAnalyzeUseNames() {
         assertAnalyze("_use ODS", true, ir("name", "USE", "sessionName", "ODS"), 0, null);
         assertAnalyze("_use \"My DB\"", true, ir("name", "USE", "sessionName", "My DB"), 0, null);
         assertAnalyze("_use", true, ir("name", "USE", "sessionName", null), 0, null);
-        assertAnalyze("_load RDBMS metadata/rdbms", true,
-                ir("name", "LOAD", "target", "RDBMS", "file", "metadata/rdbms"), 0, null);
-        assertAnalyze("_load rdbms \"C:\\meta dir\\rdbms\"", true,
-                ir("name", "LOAD", "target", "RDBMS", "file", "C:\\meta dir\\rdbms"), 0, null);
+
     }
     // ---------------------------------------------------------------------- Exit/Quit
     @Test

@@ -1,6 +1,7 @@
 package org.slackerdb.dbcli.engine.command;
 
 import org.slackerdb.dbcli.api.ApiCancelledException;
+import org.slackerdb.dbcli.api.ApiConnection;
 import org.slackerdb.dbcli.api.ApiException;
 import org.slackerdb.dbcli.api.ApiParseException;
 import org.slackerdb.dbcli.api.ApiRequest;
@@ -8,14 +9,16 @@ import org.slackerdb.dbcli.api.ApiRequestParser;
 import org.slackerdb.dbcli.api.ApiResponse;
 import org.slackerdb.dbcli.api.ApiResult;
 
+import org.slackerdb.dbcli.engine.ScriptContext;
+
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * {@code _API}：发一次 HTTP 请求，打印状态/响应体，并刷新 {@code API.*} 运行时变量。
  *
- * <p>命令实现只负责编排：文本解析在 {@link ApiRequestParser}，网络在 {@link ApiClient}，
- * 结果投影在 {@link ApiResult}。错误一律走 {@link CommandCall#reportError} / {@link CommandCall#countFailure}。</p>
  */
 public final class ApiCommand implements ScriptCommand {
 
@@ -27,11 +30,19 @@ public final class ApiCommand implements ScriptCommand {
     @Override
     public void execute(CommandCall call, Map<String, Object> ir) {
         String arguments = ir.get("arguments") == null ? "" : String.valueOf(ir.get("arguments"));
+        if (arguments.strip().regionMatches(true, 0, "USING ", 0, "USING ".length())) {
+            String metadataError = autoLoadApi(call.context());
+            if (metadataError != null) {
+                call.reportError(metadataError);
+                return;
+            }
+        }
         ApiRequest request;
         try {
             request = ApiRequestParser.parse(arguments, call.context().paths(),
                     call.context().currentScriptDirectory(),
-                    call.context().variables()::lookup);
+                    call.context().variables()::lookup,
+                    name -> resolveConnection(call, name));
         } catch (ApiParseException invalid) {
             call.reportError(invalid.getMessage());
             return;
@@ -67,6 +78,58 @@ public final class ApiCommand implements ScriptCommand {
             call.countFailure("HTTP " + response.status() + " (unexpected status).");
         }
         printBody(call, response.body());
+    }
+
+    /**
+     * `_API USING` 首次使用时自动加载 REST metadata：按 WORK → 当前脚本目录 → HOME 依次找
+     * `metadata/api`、`metadata/restconnection`；找到第一个就加载，两处都没有则静默跳过。
+     */
+    private static String autoLoadApi(ScriptContext context) {
+        for (String candidate : List.of("metadata/api", "metadata/restconnection")) {
+            Path path = context.paths().findPath(candidate, context.currentScriptDirectory());
+            if (path == null) {
+                continue;
+            }
+            Path key = path.toAbsolutePath().normalize();
+            if (context.loadedApiDirectories().contains(key)) {
+                return null;
+            }
+            ApiMetadataLoader.Loaded loaded;
+            try {
+                loaded = ApiMetadataLoader.load(path, context.apis());
+            } catch (RuntimeException failed) {
+                String message = failed.getMessage();
+                return message == null || message.isBlank()
+                        ? "Cannot load API metadata [" + path + "]." : message;
+            }
+            context.loadedApiDirectories().add(key);
+            if (loaded.names().isEmpty()) {
+                // 这个候选目录存在但没有 JSON：继续看下一个候选
+                continue;
+            }
+            context.output().printStatus("Loaded " + loaded.names().size() + " API connection"
+                    + (loaded.names().size() > 1 ? "s" : "") + " from [" + path + "]: "
+                    + String.join(", ", loaded.names()) + ".");
+            for (String ignored : loaded.ignored()) {
+                context.output().printStatus("Ignored API metadata [" + ignored + "].");
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /** `_API USING` 的元数据：base_url/认证头里的 `${...}` 在这里按当前变量解析。 */
+    private static ApiConnection resolveConnection(CommandCall call, String name) {
+        ApiConnection connection = call.context().apis().get(name);
+        if (connection == null) {
+            return null;
+        }
+        return new ApiConnection(
+                connection.name(),
+                call.context().variables().resolve(connection.baseUrl()),
+                call.context().variables().resolve(connection.authHeaderName()),
+                call.context().variables().resolve(connection.authHeaderValue()),
+                call.context().variables().resolve(connection.authHeaderPrefix()));
     }
 
     private static ApiResult apply(CommandCall call, ApiRequest request, ApiResponse response) {

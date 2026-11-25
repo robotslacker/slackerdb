@@ -369,7 +369,7 @@ public final class DbcliPaths implements AutoCloseable {
      * 与 {@link #findInput(String, Path)} 同一查找顺序（WORK → 调用脚本目录 → HOME），
      * 但**文件或目录**都算命中。
      *
-     * <p>`_LOAD RDBMS metadata/rdbms` 要给一个目录，而 findInput 只认普通文件；
+     * <p>自动 metadata 查找要给一个目录（`metadata/rdbms`），而 findInput 只认普通文件；
      * 单独一个方法，避免把"输入文件"的语义放宽成"目录也行"。</p>
      *
      * @return 命中的路径；都没命中返回 null

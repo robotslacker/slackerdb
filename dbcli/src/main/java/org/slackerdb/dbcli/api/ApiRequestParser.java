@@ -47,6 +47,12 @@ public final class ApiRequestParser {
         String lookup(String name);
     }
 
+    /** {@code _API USING <name> ...} 的连接查找；返回 null 表示该名字未加载。 */
+    @FunctionalInterface
+    public interface ApiConnectionLookup {
+        ApiConnection lookup(String name);
+    }
+
     /**
      * 解析 {@code _API} 之后的整行原文。
      *
@@ -62,7 +68,19 @@ public final class ApiRequestParser {
             } catch (PathArguments.InvalidPathException invalidPath) {
                 throw new ApiParseException(invalidPath.getMessage());
             }
-        }, variables);
+        }, variables, null);
+    }
+
+    /** 同 {@link #parse(String, Path, VariableLookup)}，再加 {@code _API USING} 的连接查找。 */
+    public static ApiRequest parse(String arguments, Path workingDirectory, VariableLookup variables,
+                                   ApiConnectionLookup connections) throws ApiParseException {
+        return parse(arguments, value -> {
+            try {
+                return PathArguments.resolve(workingDirectory, value);
+            } catch (PathArguments.InvalidPathException invalidPath) {
+                throw new ApiParseException(invalidPath.getMessage());
+            }
+        }, variables, connections);
     }
 
     /** 生产入口：bodyfile 相对路径按 WORK → 当前脚本目录 → HOME（绝对原样）。 */
@@ -74,7 +92,20 @@ public final class ApiRequestParser {
             } catch (IllegalArgumentException invalidPath) {
                 throw new ApiParseException(invalidPath.getMessage());
             }
-        }, variables);
+        }, variables, null);
+    }
+
+    /** 生产入口 + {@code _API USING} 的 REST 连接查找。 */
+    public static ApiRequest parse(String arguments, DbcliPaths paths, Path scriptDirectory,
+                                   VariableLookup variables, ApiConnectionLookup connections)
+            throws ApiParseException {
+        return parse(arguments, value -> {
+            try {
+                return paths.findInput(value, scriptDirectory);
+            } catch (IllegalArgumentException invalidPath) {
+                throw new ApiParseException(invalidPath.getMessage());
+            }
+        }, variables, connections);
     }
 
     /** bodyfile 的相对路径解析（允许抛可读的解析错误）。 */
@@ -84,19 +115,40 @@ public final class ApiRequestParser {
     }
 
     private static ApiRequest parse(String arguments, BodyFileResolver bodyFile,
-                                    VariableLookup variables) throws ApiParseException {
+                                    VariableLookup variables, ApiConnectionLookup connections)
+            throws ApiParseException {
         String text = stripTrailingSemicolon(arguments == null ? "" : arguments.strip());
         List<String> tokens = tokenize(text);
         if (tokens.size() < 2) {
             throw new ApiParseException("_API requires a method and a URL.");
         }
 
-        String method = tokens.get(0).toUpperCase(Locale.ROOT);
-        if (!METHODS.contains(method)) {
-            throw new ApiParseException("Unsupported _API method [" + tokens.get(0) + "].");
+        ApiConnection connection = null;
+        int methodIndex = 0;
+        int optionsStart = 2;
+        if ("USING".equalsIgnoreCase(tokens.get(0))) {
+            if (tokens.size() < 4) {
+                throw new ApiParseException("_API USING requires <name> <METHOD> <path>.");
+            }
+            if (connections == null) {
+                throw new ApiParseException("_API USING is not available in this context.");
+            }
+            String connectionName = unquote(tokens.get(1));
+            connection = connections.lookup(connectionName);
+            if (connection == null) {
+                throw new ApiParseException("Unknown API connection [" + connectionName + "].");
+            }
+            methodIndex = 2;
+            optionsStart = 4;
         }
 
-        URI uri = parseUri(unquote(tokens.get(1)));
+        String method = tokens.get(methodIndex).toUpperCase(Locale.ROOT);
+        if (!METHODS.contains(method)) {
+            throw new ApiParseException("Unsupported _API method [" + tokens.get(methodIndex) + "].");
+        }
+
+        String target = unquote(tokens.get(methodIndex + 1));
+        URI uri = parseUri(connection == null ? target : connection.resolve(target));
 
         List<ApiRequest.Header> headers = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -107,7 +159,7 @@ public final class ApiRequestParser {
         boolean allowAll = false;
         Set<Integer> allowedStatuses = new LinkedHashSet<>();
 
-        for (int index = 2; index < tokens.size(); index++) {
+        for (int index = optionsStart; index < tokens.size(); index++) {
             String token = tokens.get(index);
             int equals = token.indexOf('=');
             if (equals <= 0) {
@@ -161,6 +213,15 @@ public final class ApiRequestParser {
         if ("GET".equals(method) || "HEAD".equals(method)) {
             if (hasBody) {
                 throw new ApiParseException("_API option [body] cannot be used with GET or HEAD.");
+            }
+        }
+
+        ApiConnection selected = connection;
+        if (selected != null && selected.hasAuthHeader()) {
+            boolean supplied = headers.stream()
+                    .anyMatch(header -> header.name().equalsIgnoreCase(selected.authHeaderName()));
+            if (!supplied) {
+                headers.add(new ApiRequest.Header(selected.authHeaderName(), selected.authValue()));
             }
         }
 

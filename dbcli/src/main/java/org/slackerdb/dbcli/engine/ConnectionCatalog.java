@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code _LOAD RDBMS} 载入的**命名连接定义**（来自 Hop 的 {@code metadata/rdbms/*.json}）。
+ * `_USE` 自动读取的**命名连接定义**（来自 Hop 的 {@code metadata/rdbms/*.json}）。
  *
  * <p>这里只保存 JSON 里的**原文**（{@code manualUrl} / {@code hostname} / {@code port} /
  * {@code databaseName} / {@code username} / {@code password}）。{@code ${...}} 在 {@code _USE}
