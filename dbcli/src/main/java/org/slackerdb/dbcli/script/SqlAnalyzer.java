@@ -65,17 +65,22 @@ public final class SqlAnalyzer {
         // 去除语句可能的前导换行或者空格
         String sqlText = sqlCommandPlainText == null ? "" : sqlCommandPlainText.strip();
 
+        // `_CONNECT ... AS <name>` 在进解析器之前摘掉别名：连接语法与错误文案都不动，
+        // 分析成功后再把 sessionName 补回 IR（见 ConnectAlias）。
+        ConnectAlias.Split connectAlias = ConnectAlias.split(sqlText);
+        String analysisText = connectAlias == null ? sqlText : connectAlias.body();
+
         // 通用 JDBC 形态（jdbc:<scheme>:…，scheme 不是 slackerdb）先认：它是**驱动自己的语法**，
         // 连接语法（host:port/service、jdbc:slackerdb://…）表达不了，见 {@link JdbcUrlConnect}。
         // 命中时 URL 原样透传，不经过 ANTLR，也不会被连接模式的 token 改写。
-        Result jdbcUrl = JdbcUrlConnect.analyze(sqlText);
+        Result jdbcUrl = JdbcUrlConnect.analyze(analysisText);
         if (jdbcUrl != null) {
-            return jdbcUrl;
+            return withConnectAlias(jdbcUrl, connectAlias);
         }
 
         // 调用 Antlr 进行语法解析，并自定义错误监听
         IrErrorListener lexerListener = new IrErrorListener();
-        SQLLexer lexer = new SQLLexer(CharStreams.fromString(sqlText));
+        SQLLexer lexer = new SQLLexer(CharStreams.fromString(analysisText));
         lexer.removeErrorListeners();
         lexer.addErrorListener(lexerListener);
 
@@ -142,10 +147,19 @@ public final class SqlAnalyzer {
             errorCode = 1;
             errorMsg = "unclosed dollar-quoted string";
         }
-        return new Result(isFinished, ir.parsedObject(), errorCode, errorMsg, parserError,
-                incompleteInput);
+        return withConnectAlias(new Result(isFinished, ir.parsedObject(), errorCode, errorMsg, parserError,
+                incompleteInput), connectAlias);
     }
 
+    /** 把 {@code _CONNECT ... AS <name>} 的别名补进 IR（只有 CONNECT 且解析出对象才补）。 */
+    private static Result withConnectAlias(Result result, ConnectAlias.Split alias) {
+        if (alias == null || result == null || result.parsedObject() == null
+                || !"CONNECT".equals(result.parsedObject().get("name"))) {
+            return result;
+        }
+        result.parsedObject().put("sessionName", alias.alias());
+        return result;
+    }
     /** 词法流里是否出现过"落单的 '$$'"（= 美元引号体没写完）。 */
     private static boolean hasUnclosedDollarQuote(CommonTokenStream tokenStream) {
         for (Token token : tokenStream.getTokens()) {

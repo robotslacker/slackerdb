@@ -64,7 +64,7 @@ end;
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.2
+[CLIENT] VERSION: 0.2.3
 [CLIENT] Build Time: 2026-10-17 01:17:02 +08:00
 
 $ dbcli
@@ -85,6 +85,7 @@ dbcli>
 | `--execute <脚本>` | 执行该脚本后退出；`--execute -` 表示从 stdin 读脚本
 | `--logon <连接串>` | 跑脚本前先连接（写法同 `_connect`）；默认取环境变量 `SLACKERDB_LOGON`，命令行优先
 | `--var NAME=VALUE` | 定义脚本变量，可重复；供 `${名字}` 取值
+| `--onerror fail|continue` | 主脚本错误策略：`fail` 首个错误立即以 1 结束；`continue`（默认）只计数、不改退出码
 | `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序
 | `--silent` | 完全静默：终端上什么都不打印，只留退出码（日志等文件产物照常写）
 | `--home_dir <目录>`、`--home-dir <目录>` | 代码目录（只读）；默认当前目录；环境变量 `DBCLI_HOME`
@@ -185,6 +186,7 @@ select version();
 * `_CONNECT <host>:<port>/<service>[?k=v]`
 * `_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]`
 * `_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>`
+* `_CONNECT <connect-string> AS <name>`
 * `_DISCONNECT`
 * `_ECHO ... echo off`
 * `_ECHO @name ... echo off`
@@ -197,11 +199,13 @@ select version();
 * `_ENDIF`
 * `_JOB ...`
 * `_LOAD JDBCDRIVER <jar>`
+* `_LOAD RDBMS <dir|file>`
 * `_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]`
 * `_LOOP BREAK|CONTINUE`
 * `_ENDLOOP`
 * `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
 * `_SET [LOCAL|SESSION|GLOBAL] @name <value>`
+* `_SET @name = <selector>`
 * `_SET ECHO ON|OFF`
 * `_SET FEEDBACK ON|OFF`
 * `_SET TERMOUT ON|OFF`
@@ -219,7 +223,8 @@ select version();
 * `_SPOOL <file>`
 * `_SSH ...`
 * `_START <script> [args...]`
-* `_WHENEVER ERROR CONTINUE|EXIT <n>`
+* `_USE <name>`
+* `_WHENEVER ERROR CONTINUE|FAIL|EXIT <n>`
 // END GENERATED: help-catalog
 
 === 7.1 SQL 语句
@@ -253,9 +258,22 @@ _session SAVEURL url1        # 只记住当前连接的 URL
 _session RESTORE url1        # 按该 URL 重新连接
 _session RELEASE name1       # 删掉这个名字（没有名字再引用该连接时才真正关闭）
 _session SHOW                # 结果集：name / url / current
+_connect 127.0.0.1:3175/db1 AS ODS        # 连接并登记成命名连接（同时成为当前连接）
+_connect jdbc:sqlite:/data/x.db AS LITE   # 其它驱动也支持 AS（名字可加引号）
+_use ODS                                  # 切换到命名连接
+_load RDBMS metadata/rdbms                # 读 Hop 的 metadata/rdbms/*.json
+_use SDC数据库                             # 用在 metadata 里登记的名字现连并切换
 ----
 
 连接中途重连（`_connect` / `RESTORE`）会继承 `_set autocommit` 的当前取值。
+
+`_connect ... AS <名字>` 在连接成功的同时把它登记成命名连接并设为当前连接；之后用 `_USE <名字>` 切换。
+`_USE` 先找活着的命名会话（等价于 `_SESSION RESTORE`，`SAVEURL` 的会按 URL 重连）；没有活会话时，
+再看 `_LOAD RDBMS <目录或文件>` 载入的定义，按定义现连一条。名字不存在时报可读错误，当前连接保持不变。
+
+`_LOAD RDBMS` 读 Hop 的 `metadata/rdbms/*.json`（目录或单个文件），相对路径按 **WORK → 当前脚本目录 → HOME**
+查找；JSON 里的 `${...}` **不在载入时展开**，而是在 `_USE` 时用当时的变量解析（`--var` / 环境变量 / `_SET`
+都生效）。同名定义后载入的覆盖先载入的；单个文件解析失败只跳过并提示，不影响其它文件。
 
 === 7.3 `_assert`
 
@@ -285,6 +303,10 @@ _assert {% 3==3 %}                                // 常量断言
 
 比较符：`=`（`==`）、`<>`（`!=`）、`>`、`>=`、`<`、`<=`、`CONTAINS`、`NOTCONTAINS`、`MATCHES`（整串正则）、
 `EXISTS`（左值非 NULL 即成立，不写右值）。两侧都是数字时按数值比，否则按文本比（区分大小写）。
+
+与 `TRUE`/`FALSE` 比较时，值按"人写的布尔"解释：`Y`、`1`、`yes`、`on`、`t` 为真，
+`N`、`0`、`no`、`off`、`f` 为假（不区分大小写）。未定义的 `VAR.<名字>` 是 NULL 而不是语法错：
+`_assert {% VAR.x = NULL %}` 判"没定义"，`_assert {% VAR.x EXISTS %}` 判"已定义"（空串也算已定义）。
 
 通过时打印 `Assert successful.`（有名字时为 `Assert [名字] successful.`），失败时打印
 `Assert [名字] fail.` 并计一次错误；失败会触发 `_whenever error exit n`。
@@ -333,10 +355,21 @@ _set @name value        # LOCAL 变量（默认；只当前 job/脚本可见）
 _set LOCAL @name value  # 同 _set @name
 _set SESSION @name value # 当前 job 及其 fork/派生 job；不影响父/并行 job
 _set GLOBAL @name value  # 同一 WORK 内所有 job/进程（SQLite 文件同步）
+_set @name = RESULT.ROWS[0][0]  # 从上一条 SQL 的结果取值（取值器见下）
 ----
 
 `echo`、`feedback`、`termout`、`autocommit`、`looptrace` 默认 `on`，`timing`、`time`、`diff_report_html` 默认 `off`；
 开关只接受 `on` / `off`。
+
+`_set @name = <取值器>` 的取值器与 `_assert` 完全相同（`RESULT.*` / `RUN.*` / `JOB.*` / `VAR.*` /
+`ENV.*` / `API.*`），值来自**最近一条 SQL 的结果**；`=` 只是分隔符（`_set @x = 5` 与 `_set @x 5`
+等价）。取值器求值为 NULL、或行/列下标越界时，按一条可读错误处理，且不写入变量。例：
+
+[source,sql]
+----
+select max(name::int) from ods_jtls.ex_aar_run;
+_set @CURRENT_RUN = RESULT.ROWS[0][0]
+----
 
 变量作用域优先级为 **LOCAL > SESSION > GLOBAL > `--var`**。`_set @name` / `_set LOCAL @name` 只影响
 当前 job，不传给 fork 出来的 job。`_set SESSION` 在 fork（`_JOB CREATE`/`_JOB START`）时做快照；
@@ -384,10 +417,12 @@ _start child.sql arg1 arg2    # 传参数：${ARGV1}、${ARGV2} …
 [source,sql]
 ----
 _whenever error continue    # 出错继续（默认）
+_whenever error fail        # 出错立即以 1 结束（等价 exit 1；语义是“作业失败”）
 _whenever error exit 3      # 出错以退出码 3 结束
 ----
 
-每次错误都会打印并计数；没有 `_whenever error exit n` 时脚本继续跑，退出码不受影响（仍是 0）。
+每次错误都会打印并计数；`continue` 下脚本继续跑、退出码不受影响（仍是 0）。
+`fail` / `exit n` 都会**立即停**，不再执行后面的语句；`fail` 只是把“作业失败”的意图写清楚，等价于 `exit 1`。
 
 === 7.9 `_sleep` / `_host` / `_help` / `_exit`
 
@@ -412,9 +447,10 @@ stdout 行作为数据行、stderr 行作为错误行都写到 stdout；退出�
 _job jobmanager on                              # 打开作业管理器
 _job create JOB1 script=child.sql k1=v1         # 定义作业（script 必需；其余 k=v 是变量）
 _job create JOB2 script=child.sql mode=process  # 用独立进程跑（隔离更硬）
+_job create JOB3 script=child.sql onerror=continue  # 出错只计数（旧行为）；默认 onerror=fail
 _job start JOB1                                 # 启动
 _job wait JOB1 timeout=10                       # 等它结束（timeout 单位秒；不写就一直等）
-_job show JOB1                                  # name/state/thread/elapsed/exitCode
+_job show JOB1                                  # name/state/thread/elapsed/exitCode/run/attempt/dir
 _job show                                       # 全部作业（按名字排序）的同一张表
 _job timer GO                                   # 放行定时点 GO
 _job wait TIMER:GO                              # 在定时点 GO 等待
@@ -423,9 +459,17 @@ _job shutdown JOB1                              # 先请求，宽限期内没停
 _job jobmanager off                             # 停止接受新作业
 ----
 
+* `onerror=fail`（**默认**）：子脚本第一个错误就按 `_whenever error exit 1` 收尾，作业 `FAILED`；子脚本不用再写 `_whenever`。
+  `onerror=continue` 保留旧行为（错误只计数，作业成败由脚本自己的退出码决定）。脚本里显式的 `_whenever` 仍覆盖这个初始策略。
+* 作业日志目录稳定：`OUTPUT/jobs/<scope>/<作业名>/<run>.<attempt>.out`。`<scope>` 是 `root` 或进程作业里的
+  `root/<父作业名>`；`<run>` 是轮次标签，`<attempt>` 是同一作业的 `001`、`002`…。目录不随轮次变化，
+  `_job show` 的 `run`/`attempt`/`dir` 三列给出定位，完整路径 = `OUTPUT/jobs/<dir>/<run>.<attempt>.out`。
+  `OUTPUT/jobs/index.tsv` 追加 `START`/`END`（时间、run、scope、job、attempt、mode、dir、state、exit、
+  failure）。root 启动会**清空整个 OUTPUT（包括 `jobs`）**，所以日志只属于本次运行；下一轮开始前旧文件就没了，
+  需要跨轮保留时请在运行结束后自行归档。
 * `mode=thread`（默认）跑在同一 JVM 的线程里；`mode=process` 是独立的 dbcli 进程（可以硬超时、杀进程树）。
 * `timeout=` 到点只表示"这次没等到"（作业继续跑、仍是 `RUNNING`），要收掉它得显式 `abort` / `shutdown`。
-* 每个作业写一个输出文件 `<作业名>.out`（stdout + stderr），`_job wait` 返回时可以读。
+* 每个作业的 stdout + stderr 写进同一个 `.out`（路径见上）；`_job wait` 返回后即可读取。
 * 共享协调库是 `WORK/dbcli_log.db`；即使完全不用 `_job`，每次运行也会创建它；正常关闭**不删除**，
   由下一次 root 启动清空 WORK 时回收。
 * 审计：每次作业执行结束都会向该库的 `job_audit` 追加一行：`pid`、`script_name`、`started_at_ms`、
@@ -435,7 +479,7 @@ _job jobmanager off                             # 停止接受新作业
 * `_job abort` / `_job shutdown` 是**请求**停止：作业正常响应时立即进入 `ABORTED` / `SHUTDOWN`；
   作业暂时没有响应时状态保持 `RUNNING`（`_job show` 如实显示），并在它真正结束后落到对应终态。
 * 作业 `FAILED` / `TIMEOUT` 算一次错误；没有被 `_job wait` 检查过的失败，脚本收尾时也会报出来
-  （退出码仍按 §9.3：脚本内部错误不改退出码，要门禁就写 `_whenever error exit 1`）。
+  （父脚本退出码仍按 §9.3：要门禁就在父脚本写 `_whenever error fail` / `exit 1`）。
 * 同步屏障：一个脚本 `_job timer X` 放行，另一个脚本 `_job wait TIMER:X` 等待；两种模式都可用。
 
 === 7.11 `_ssh` 与 SFTP
@@ -524,6 +568,8 @@ _endloop
 ----
 
 * 条件必须写成 `{% <左值> <比较符> <右值> %}`，取值器/比较符与 `_assert` 相同；条件里优先用 `VAR.<名字>`。
+* 布尔开关可以直接和 `true`/`false` 比：变量值是 `Y`/`1`/`yes`/`on` 算真，`N`/`0`/`no`/`off` 算假；
+  未定义的 `VAR.<名字>` 是 NULL（条件为假），不会因为"变量没定义"报条件错误。
 * `_if` / `_elseif` / `_else` / `_endif` 与 `_loop` / `_loop break` / `_loop continue` / `_endloop` 都必须**单独一行**（可缩进）。
 * 分支自上而下判断，只执行第一个为真的分支；条件错误会放弃整个 `_if`，并计一次错误。
 * `_loop <n>` 是固定次数；`while` 先判断；`until` 至少执行一次；裸 `_loop` / `_loop forever` 无限循环。
@@ -601,8 +647,10 @@ _start child.sql AAA 123        # 子脚本里 ${ARGV1}=AAA、${ARGV2}=123
 子脚本参数 `${ARGV1}`、`${ARGV2}`… → 同名环境变量。
 
 * 已定义的名字不会再看环境变量；未定义且没有同名环境变量时**原样保留**（不会变成空串）。
+* 默认值：`${名字:-默认值}` 在名字未定义**或值为空串**时取默认值（与 shell 的 `:-` 一致）；
+  默认值是普通文本，不做二次替换、不能嵌套 `${}`。没有默认值时保持上面的"原样保留"语义。
 * `_api` 完成后，`API.*`（`API.STATUS`、`API.JSON.token` 等）作为运行时变量参与替换；
-  未命中的 `${API.*}` 会报 `Unknown API value [...]`，不会原样保留。
+  未命中的 `${API.*}` 会报 `Unknown API value [...]`，不会原样保留（写了 `:-默认值` 则用默认值）。
 * 变量名区分大小写；替换是单遍的（替换结果不会再次扫描）。
 * 要让 `${...}` 原样出现，用反斜杠转义：`\${名字}`。
 * 需要预置一批变量时，用 `--profile <脚本>` 先跑一个设置脚本。

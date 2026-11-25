@@ -622,6 +622,17 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         return apply(tail(ctx, parsedObject));
     }
 
+    // ---------------------------------------------------------------------- USE
+
+    @Override
+    public Object visitUseConnection(SQLParser.UseConnectionContext ctx) {
+        Map<String, Object> parsedObject = object();
+        parsedObject.put("name", "USE");
+        parsedObject.put("sessionName", ctx.USE_NAME() == null ? null
+                : trimMatchingQuote(ctx.USE_NAME().getText().strip()));
+        return apply(tail(ctx, parsedObject));
+    }
+
     // -------------------------------------------------------------------- ASSERT
 
     @Override
@@ -817,6 +828,9 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (ctx.WHENEVER_CONTINUE() != null) {
             parsedObject.put("action", "continue");
         }
+        if (ctx.WHENEVER_FAIL() != null) {
+            parsedObject.put("action", "fail");
+        }
         if (ctx.WHENEVER_EXIT() != null) {
             parsedObject.put("action", "exit");
         }
@@ -848,6 +862,9 @@ public class SqlIrVisitor extends SQLParserBaseVisitor<Object> {
         if (ctx.loadJdbcDriver() != null) {
             parsedObject.put("target", "JDBCDRIVER");
             parsedObject.put("file", joinExpressions(ctx.loadJdbcDriver().LOAD_EXPRESSION()));
+        } else if (ctx.loadRdbms() != null) {
+            parsedObject.put("target", "RDBMS");
+            parsedObject.put("file", joinExpressions(ctx.loadRdbms().LOAD_EXPRESSION()));
         } else if (ctx.loadTarget() != null) {
             parsedObject.put("target", joinExpressions(ctx.loadTarget().LOAD_EXPRESSION()));
         }

@@ -238,7 +238,7 @@ class CliRealProcessTest {
         assertEquals(0, result.exitCode(), result.stdout());
         String[] lines = result.stdout().split("\\R");
         assertEquals(2, lines.length, "版本输出正好两行:\n" + result.stdout());
-        assertTrue(lines[0].matches("\\[CLIENT\\] VERSION: " + PROJECT_VERSION),
+        assertTrue(lines[0].matches("\\[CLIENT] VERSION: " + PROJECT_VERSION),
                 "第一行必须是纯项目版本号 <major>.<minor>.<patch>，实际: " + lines[0]);
         assertFalse(lines[0].matches("(?s).*\\+\\d{8}\\.\\d{6}.*"),
                 "构建时刻不该再混进第一行: " + lines[0]);
@@ -246,7 +246,7 @@ class CliRealProcessTest {
         assertFalse(lines[0].matches(".*\\+\\d{8}\\.\\d{6}-.*"),
                 "版本号里不该再追加 git 短提交: " + lines[0]);
         assertTrue(lines[1].matches(
-                        "\\[CLIENT\\] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{2}:\\d{2}"),
+                        "\\[CLIENT] Build Time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{2}:\\d{2}"),
                 "第二行必须是本地构建时间并带偏移（存储是 UTC 瞬时）: " + lines[1]);
     }
 
@@ -336,8 +336,8 @@ class CliRealProcessTest {
         assertTrue(result.stdout().contains("Job [CHILD] finished with exit code 0."),
                 "无限等待应当被放行后正常返回:\n" + result.stdout());
         // 作业自己的输出在 <作业名>.out 里（工作目录 = 父脚本所在目录）
-        String childOut = Files.readString(OUTPUT_DIR.resolve("output").resolve("jobs")
-                .resolve("CHILD.out"), StandardCharsets.UTF_8);
+        String childOut = Files.readString(TestJobLogs.latest(OUTPUT_DIR.resolve("output"), "CHILD"),
+                StandardCharsets.UTF_8);
         assertTrue(childOut.contains("child-passed-the-gate"), childOut);
     }
 

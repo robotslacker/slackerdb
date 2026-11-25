@@ -8,18 +8,16 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Objects;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * {@link JdbcPageSource} 的集成测试：**分页语义**是这个类的全部价值，所以逐条钉住。
  *
  * <p>开关式运行（对称 dbcli 的 {@code -Ddbcli.it.url}，默认跳过）：</p>
  * <pre>
- *   java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start --port 4409 --portX 8409 --data m0 --data_dir dbdesk/target/m0db
+ *   java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --port 4409 --portX 8409 --data m0 --data_dir dbdesk/target/m0db
  *   java -cp &lt;pgjdbc&gt; dbdesk/m0/FetchProbe.java 127.0.0.1 4409 m0      # 造 m0_probe / m0_big
  *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:4409/m0" "-Dtest=JdbcPageSourceTest"
  * </pre>
@@ -53,7 +51,7 @@ class JdbcPageSourceTest {
         assertEquals(5, page.rowCount(), "深分页应正好返回 5 行");
         assertEquals(50, page.columns().size(), "m0_probe 有 50 列");
         assertEquals(page.columns().size(), page.columnTypes().size(), "列类型必须与列一一对应");
-        assertTrue(page.columnTypes().stream().noneMatch(t -> t == null), "列类型不应为空");
+        assertTrue(page.columnTypes().stream().noneMatch(Objects::isNull), "列类型不应为空");
 
         // 子查询包装不能破坏顺序：offset=999000 的第一行 id 必须是 999000
         assertEquals("999000", String.valueOf(page.rows().get(0).get(0)), "深分页首行 id 不对（子查询丢序？）");
@@ -95,7 +93,7 @@ class JdbcPageSourceTest {
 
         assertEquals(List.of("nothing", "answer"), page.columns());
         assertEquals(1, page.rowCount());
-        assertEquals(null, page.rows().get(0).get(0), "SQL NULL 应保持为 null，不要变成字符串 \"null\"");
+        assertNull(page.rows().getFirst().getFirst(), "SQL NULL 应保持为 null，不要变成字符串 \"null\"");
         assertEquals(42, ((Number) page.rows().get(0).get(1)).intValue());
         assertFalse(page.truncated());
         assertNotNull(page.columnTypes().get(1));

@@ -59,6 +59,8 @@ public final class HelpCatalog {
                     "open a connection from the full driver URL (user/password and database optional)")),
             new Entry("_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>", List.of(
                     "open a connection with another JDBC driver (the URL is passed through verbatim)")),
+            new Entry("_CONNECT <connect-string> AS <name>", List.of(
+                    "connect and register the connection under a name (switch with _USE)")),
             new Entry("_DISCONNECT", List.of(
                     "close the current connection")),
             new Entry("_ECHO ... echo off", List.of(
@@ -83,6 +85,8 @@ public final class HelpCatalog {
                     "concurrent jobs (see _HELP JOB)")),
             new Entry("_LOAD JDBCDRIVER <jar>", List.of(
                     "load a JDBC driver from a jar (_CONNECT can then use its URLs)")),
+            new Entry("_LOAD RDBMS <dir|file>", List.of(
+                    "load Hop metadata/rdbms/*.json so _USE <name> can connect to them")),
             new Entry("_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]", List.of(
                     "start a loop block (see _HELP LOOP)")),
             new Entry("_LOOP BREAK|CONTINUE", List.of(
@@ -93,6 +97,8 @@ public final class HelpCatalog {
             new Entry("_SET [LOCAL|SESSION|GLOBAL] @name <value>", List.of(
                     "set a variable; default/local = this job only, session = this job +",
                     "forked jobs, global = all jobs in this WORK (SQLite-backed)")),
+            new Entry("_SET @name = <selector>", List.of(
+                    "assign the last SQL result (or RUN/JOB/VAR/ENV/API value) to a variable")),
             new Entry("_SET ECHO ON|OFF", List.of(
                     "echo each statement/command as it runs (default ON)")),
             new Entry("_SET FEEDBACK ON|OFF", List.of(
@@ -132,13 +138,15 @@ public final class HelpCatalog {
                     "remote SSH/SFTP (see _HELP SSH)")),
             new Entry("_START <script> [args...]", List.of(
                     "run a child script; args are ${ARGV1}, ${ARGV2}…")),
-            new Entry("_WHENEVER ERROR CONTINUE|EXIT <n>", List.of()));
+            new Entry("_USE <name>", List.of(
+                    "switch to a named connection (_CONNECT ... AS or _LOAD RDBMS)")),
+            new Entry("_WHENEVER ERROR CONTINUE|FAIL|EXIT <n>", List.of()));
 
     /** 总览末尾的变量说明（不是命令，因此不参与 README 速查表）。 */
     private static final List<String> TRAILER = List.of(
-            "Variables: ${name}; sources = _SET [LOCAL|SESSION|GLOBAL] @name, --var, ${ARGVn}, environment;",
-            "  an undefined name falls back to the same-named environment variable, else it is",
-            "  left as written (no error, no empty string).");
+            "Variables: ${name} or ${name:-default}; sources = _SET [LOCAL|SESSION|GLOBAL] @name, --var, ${ARGVn}, environment;",
+            "  an unset (or empty) name falls back to the same-named environment variable, then to",
+            "  :-default, and only then is left as written (no error, no empty string).");
 
     private HelpCatalog() {
     }
@@ -243,6 +251,8 @@ public final class HelpCatalog {
                 "             VAR.<name> / ENV.<name> / RUN.EXITCODE",
                 "             JOB.<name>.STATUS / JOB.<name>.EXITCODE",
                 "  comparators: = == <> != > >= < <= CONTAINS NOTCONTAINS MATCHES EXISTS",
+                "  a value compared with TRUE/FALSE treats Y/1/yes/on and N/0/no/off as booleans;",
+                "  an undefined VAR.<name> is NULL ('VAR.x = NULL' is true, 'VAR.x EXISTS' is false).",
                 "  [, <label>] is a name for this assert: it only shows up in the status line",
                 "             (Assert [<label>] successful. / fail.), it is not a variable or alias.",
                 "  a failing assert counts as an error (so _WHENEVER ERROR applies)."));
@@ -257,6 +267,8 @@ public final class HelpCatalog {
                 "_CONNECT <host>:<port>/<service>[?k=v&k2=v2]",
                 "_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]",
                 "_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>",
+                "  add ' AS <name>' to connect and register the connection under that name (it also",
+                "  becomes current); switch later with _USE <name>. The name may be quoted.",
                 "  the short form has no defaults: host, port and service are all required, and the",
                 "  client does not accept a user name or a password there.",
                 "  the slackerdb form is the driver URL: the scheme must be jdbc:slackerdb:, host and",
@@ -297,8 +309,16 @@ public final class HelpCatalog {
                 "  accepts the URLs that driver understands (the jar stays open for this run).",
                 "  the same jar is loaded only once ('already loaded'); a relative path resolves",
                 "  against the script working directory, and a path with spaces may be quoted.",
-                "  only JDBCDRIVER is supported: other targets are reported as",
-                "  'Unsupported _LOAD target [...]'."));
+                "_LOAD RDBMS <dir|file>",
+                "  read Hop metadata/rdbms/*.json (one file or a whole directory) and register the",
+                "  named connections for _USE; ${...} inside the JSON is resolved when the connection",
+                "  is used, not when it is loaded.",
+                "  other targets are reported as 'Unsupported _LOAD target [...]'."));
+        topics.put("USE", List.of(
+                "_USE <name>",
+                "  switch to a named connection: a live session created by _CONNECT ... AS <name>",
+                "  (or _SESSION SAVE), or an RDBMS definition loaded with _LOAD RDBMS.",
+                "  an unknown name is an error; the current connection is left untouched."));
         topics.put("SLEEP", List.of(
                 "_SLEEP <seconds>",
                 "  sleep for that many seconds (fractions allowed); a job stop request interrupts it."));
@@ -315,7 +335,9 @@ public final class HelpCatalog {
                 "_ENDIF",
                 "  branches are tested top-down; only the first true branch runs (ELSE runs when none",
                 "  is true); conditions use the same selectors/comparators as _ASSERT (RESULT.*, VAR.*,",
-                "  ENV.*, RUN.EXITCODE, JOB.*). A condition error aborts the whole IF and counts once.",
+                "  ENV.*, RUN.EXITCODE, JOB.*). TRUE/FALSE comparisons accept Y/1/yes/on/N/0/no/off,",
+                "  and an undefined VAR.<name> is NULL (false) instead of an error.",
+                "  A condition error aborts the whole IF and counts once.",
                 "  blocks may be nested; _ENDIF closes the innermost IF."));
         topics.put("LOOP", List.of(
                 "_LOOP [<count> | WHILE {% <condition> %} | UNTIL {% <condition> %} | FOREVER]",
@@ -328,9 +350,12 @@ public final class HelpCatalog {
         topics.put("JOB", List.of(
                 "_JOB JOBMANAGER ON|OFF",
                 "  start/stop accepting new jobs (jobs that are already running are not touched);",
-                "_JOB CREATE <name> script=<file> [k=v...] [mode=thread|process] [timeout=s]",
+                "_JOB CREATE <name> script=<file> [k=v...] [mode=thread|process] [timeout=s] [onerror=fail|continue]",
                 "  define a job: a script plus the variables its script can read (${k});",
                 "  mode=thread (default) runs it as a thread here, mode=process as its own dbcli process;",
+                "  onerror=fail (default) stops the job at its first error (exit 1 => FAILED), so the",
+                "  child script does not need its own _WHENEVER; onerror=continue keeps the old behavior",
+                "  (errors only count; the script's own exit code decides);",
                 "  logon/profile/logfile/reference are run options, not variables;",
                 "_JOB SET <name> k=v...       redefine a job that is not running",
                 "_JOB START <name>            start it (it runs concurrently with this script)",
@@ -340,8 +365,15 @@ public final class HelpCatalog {
                 "  a FAILED/TIMEOUT job or a wait timeout counts as an error (the exit code stays 0",
                 "  unless _WHENEVER ERROR EXIT is set); a job that fails and is never waited for is",
                 "  reported at the end of the script as an error, so it cannot fail silently;",
-                "_JOB SHOW [<name>]           state / thread / elapsed / exitCode; without a name,",
+                "_JOB SHOW [<name>]           state / thread / elapsed / exitCode / run / attempt / dir; without a name,",
                 "                             list every job in one table (sorted by name)",
+                "  each job writes OUTPUT/jobs/<scope>/<job>/<run>.<attempt>.out; directories are stable",
+                "  (scope/job), only the run/attempt parts change. SHOW's run/attempt/dir columns plus",
+                "  full path = OUTPUT/jobs/<dir>/<run>.<attempt>.out. <scope> is root, or root/<parent",
+                "  job> for a process job's children; <attempt> is 001, 002, ... for repeated STARTs.",
+                "  OUTPUT/jobs/index.tsv appends START/END rows (time/run/scope/job/attempt/mode/dir/",
+                "  state/exit/failure), so the verdict survives after WORK is cleared. Root startup",
+                "  clears the whole OUTPUT (including jobs); archive the logs before the next run.",
                 "_JOB ABORT <name>            stop it now",
                 "_JOB SHUTDOWN <name>         stop it gracefully (waits briefly, then forces)",
                 "_JOB TIMER <point>           release a timer point: one barrier shared by every job",
@@ -355,6 +387,12 @@ public final class HelpCatalog {
         topics.put("SET", List.of(
                 "_SET                         print the option table",
                 "_SET @name <value>           set a script variable (${name})",
+                "_SET @name = <selector>      set a variable from the last SQL result",
+                "  selectors: RESULT.ERRORCODE / RESULT.ROWCOUNT / RESULT.STATUS / RESULT.ROWS.COUNT",
+                "             RESULT.ROWS[r][c] (also RESULT.ROWS.<r>.<c>) / RUN.EXITCODE",
+                "             JOB.<name>.STATUS / VAR.<name> / ENV.<name> / API.<json.path>",
+                "  '=' is optional (it is just a separator); a NULL selector value is an error.",
+                "_SET @name ${other:-default} use 'default' when 'other' is unset or empty",
                 "_SET ECHO ON|OFF             write the executed statements to the log file (default ON;",
                 "                             scripts and console alike)",
                 "_SET FEEDBACK ON|OFF         print summaries and errors, e.g. 'N rows selected.'",
@@ -397,6 +435,7 @@ public final class HelpCatalog {
                 "  args are visible as ${ARGV1}, ${ARGV2}…; nesting is limited to {depth} levels."));
         topics.put("WHENEVER", List.of(
                 "_WHENEVER ERROR CONTINUE     keep going after an error (default)",
+                "_WHENEVER ERROR FAIL         stop right away with exit code 1 (same as EXIT 1)",
                 "_WHENEVER ERROR EXIT <n>     stop right away with exit code <n>",
                 "  errors only count unless an explicit exit says otherwise: without it the script",
                 "  keeps going and the exit code stays 0 (set _WHENEVER or _EXIT to change that)."));

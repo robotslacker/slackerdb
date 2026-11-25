@@ -1,5 +1,6 @@
 package org.slackerdb.dbcli.engine.command;
 
+import org.slackerdb.dbcli.assertion.AssertEvaluator;
 import org.slackerdb.dbcli.engine.ScriptContext;
 import org.slackerdb.dbcli.engine.SetOption;
 
@@ -7,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * {@code _SET}：无参打印选项表；{@code _SET @名字 值} 定义脚本变量；其它则按 {@link SetOption} 校验并生效。
@@ -18,6 +20,13 @@ public final class SetCommand implements ScriptCommand {
 
     /** 变量作用域关键字（大小写不敏感）。不带作用域的 {@code _SET @x v} 等价 LOCAL。 */
     private static final Set<String> SCOPES = Set.of("GLOBAL", "SESSION", "LOCAL");
+
+    /**
+     * 取值器命名空间：值以这些前缀开头时，按"最近一条 SQL 的结果"求值（语法与 {@code _ASSERT} 相同），
+     * 而不是存字面量。
+     */
+    private static final Pattern SELECTOR =
+            Pattern.compile("(?i)^(RESULT|RUN|JOB|VAR|ENV|API)\\..+$");
 
     @Override
     public Set<String> names() {
@@ -49,7 +58,12 @@ public final class SetCommand implements ScriptCommand {
                 call.reportError("Missing value for variable [" + variableName + "].");
                 return;
             }
-            context.variables().setVariable(variableName, String.valueOf(rawOptionValue));
+            String value = resolveValue(call, String.valueOf(rawOptionValue));
+            if (value == null) {
+                // 取值器求值失败：已经报过可读错误，不要再写一个空值
+                return;
+            }
+            context.variables().setVariable(variableName, value);
             return;
         }
         SetOption option = SetOption.of(optionName);
@@ -107,6 +121,11 @@ public final class SetCommand implements ScriptCommand {
                 || (value.startsWith("'") && value.endsWith("'")))) {
             value = value.substring(1, value.length() - 1);
         }
+        String resolved = resolveValue(call, value);
+        if (resolved == null) {
+            return;
+        }
+        value = resolved;
         try {
             switch (scope) {
                 case "GLOBAL" -> call.context().variables().setGlobalVariable(variableName, value);
@@ -115,6 +134,39 @@ public final class SetCommand implements ScriptCommand {
             }
         } catch (RuntimeException cannotSet) {
             call.reportError(messageOf(cannotSet));
+        }
+    }
+
+    /**
+     * 把 {@code _SET} 的值变成最终字符串。
+     *
+     * <ol>
+     *   <li>可选的单个前导 {@code =} 只是分隔符（{@code _SET @x = 5} 与 {@code _SET @x 5} 等价）；</li>
+     *   <li>剩余文本形如取值器（{@code RESULT.*} / {@code RUN.*} / {@code JOB.*} / {@code VAR.*} /
+     *       {@code ENV.*} / {@code API.*}）时，按最近一条 SQL 的结果求值；</li>
+     *   <li>否则按字面量。</li>
+     * </ol>
+     *
+     * @return 要写入变量的值；{@code null} 表示已经报错，调用方不要赋值
+     */
+    private static String resolveValue(CommandCall call, String raw) {
+        String text = raw == null ? "" : raw.strip();
+        String candidate = text.startsWith("=") ? text.substring(1).strip() : text;
+        if (!SELECTOR.matcher(candidate).matches()) {
+            return candidate;
+        }
+        try {
+            Object selected = AssertEvaluator.select(candidate, call.context().assertModel());
+            if (selected == null) {
+                call.reportError("Selector [" + candidate + "] returned NULL.");
+                return null;
+            }
+            return AssertEvaluator.textOf(selected);
+        } catch (RuntimeException failure) {
+            String message = failure.getMessage();
+            call.reportError("Cannot evaluate selector [" + candidate + "]: "
+                    + (message == null || message.isBlank() ? failure.getClass().getSimpleName() : message));
+            return null;
         }
     }
 

@@ -4,7 +4,6 @@ import org.slackerdb.dbcli.common.DbcliPaths;
 import org.slackerdb.dbcli.common.VariableScopeCodec;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,17 +12,6 @@ import java.util.Map;
 
 /**
  * 进程模式的作业执行体：**再起一个 dbcli 进程**跑同一份脚本，并回收它的退出码。
- *
- * <p>编排（注册表/状态/停止意图/超时/终态）全部由 {@link JobManager} 与
- * {@link SqliteJobStore} 负责；本类只做执行层的事：拼命令行、设置工作目录与输出重定向、
- * 传递"加入本次运行"的环境变量、等待并（必要时）杀掉整棵进程树。</p>
- *
- * <h2>输出为什么是"父进程不持有写句柄"</h2>
- * <p>子进程的 stdout 与 stderr 由 {@link ProcessBuilder#redirectOutput} 与
- * {@link ProcessBuilder#redirectErrorStream} **一起**落到 {@code <作业名>.out}（只有这一个文件）。
- * 父进程不打开这个文件（{@link JobManager} 在进程模式下给的是丢弃型 {@link JobOutput}），
- * 于是 Windows 上不会出现"父进程持有写句柄、子进程重定向打不开"的共享冲突；
- * 长跑作业也不会因为没人读管道而阻塞。</p>
  *
  * <h2>停止与硬超时</h2>
  * <ul>
@@ -115,6 +103,8 @@ public final class ProcessJobExecutor implements JobExecutor {
             throw new JobException("Script file [" + spec.script() + "] does not exist.");
         }
         Map<String, String> options = new LinkedHashMap<>(spec.options());
+        // 作业默认 onerror=fail：显式落到子进程命令行（Cli --onerror），不依赖子进程的默认值
+        options.putIfAbsent(JobOnError.OPTION, spec.onError().optionValue());
         String profile = options.get("profile");
         if (profile != null) {
             Path resolved = paths.findScript(profile, spec.definitionDirectory());

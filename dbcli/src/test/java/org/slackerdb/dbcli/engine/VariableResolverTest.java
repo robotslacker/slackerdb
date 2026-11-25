@@ -273,4 +273,39 @@ class VariableResolverTest {
         assertTrue(missing.getMessage().contains("Unknown API value [${API.JSON.missing}]"),
                 missing.getMessage());
     }
+
+    @Test
+    @DisplayName("默认值 ${x:-d}：未定义/空串用默认值；已定义用自身；不嵌套、不二次替换")
+    void defaultValues() {
+        VariableResolver resolver = new VariableResolver(Map.of("set", "value", "empty", "", "b", "B"));
+
+        assertEquals("value", resolver.resolve("${set:-fallback}"));
+        assertEquals("fallback", resolver.resolve("${unset:-fallback}"));
+        assertEquals("fallback", resolver.resolve("${empty:-fallback}"));
+        assertEquals("", resolver.resolve("${unset:-}"));
+        assertEquals("a b", resolver.resolve("${unset:-a b}"));
+        // 默认值是普通文本：内层 ${b} 先被替换，外层保持字面量（单遍、不嵌套）
+        assertEquals("${unset:-B}", resolver.resolve("${unset:-${b}}"));
+        // 转义优先于默认值
+        assertEquals("\\${unset:-fallback}", resolver.resolve("\\${unset:-fallback}"));
+        // 空名字不是变量引用
+        assertEquals("${:-fallback}", resolver.resolve("${:-fallback}"));
+    }
+
+    @Test
+    @DisplayName("默认值也覆盖 API / ARGV / 环境变量兜底")
+    void defaultValuesAcrossSources() {
+        VariableResolver resolver = new VariableResolver(Map.of());
+        resolver.setArgv(List.of("one"));
+
+        assertEquals("one", resolver.resolve("${ARGV1:-d}"));
+        assertEquals("d", resolver.resolve("${ARGV2:-d}"));
+        assertEquals("d", resolver.resolve("${API.JSON.missing:-d}"));
+        assertEquals("d", resolver.resolve("${NO_SUCH_VARIABLE_XYZ:-d}"));
+
+        assertThrows(VariableExpressionException.class,
+                () -> resolver.resolve("${API.JSON.missing}"));
+        assertThrows(VariableExpressionException.class,
+                () -> resolver.resolve("${a+b:-d}"));
+    }
 }

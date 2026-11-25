@@ -42,7 +42,7 @@ import java.util.function.Consumer;
  * </ul>
  *
  * <h2>退出码</h2>
- * <p>与 CLI 完全一致：只有脚本里的显式 {@code _EXIT n} / {@code _WHENEVER ERROR EXIT n} 会改变退出码；
+ * <p>与 CLI 完全一致：只有脚本里的显式 {@code _EXIT n} / {@code _WHENEVER ERROR FAIL} / {@code EXIT n} 会改变退出码；
  * 脚本内部发生过的错误只计数（见 {@link Result#errorCount()}）。</p>
  *
  * <h2>停止</h2>
@@ -78,7 +78,8 @@ public final class DbcliRunner {
             BooleanSupplier stopRequested,
             Consumer<Runnable> onCancelReady,
             boolean abortOnLogonFailure,
-            boolean cleanDirectories) {
+            boolean cleanDirectories,
+            String errorPolicy) {
 
         public static Builder builder() {
             return new Builder();
@@ -103,6 +104,8 @@ public final class DbcliRunner {
             private Consumer<Runnable> onCancelReady;
             private boolean abortOnLogonFailure;
             private boolean cleanDirectories;
+            /** 主脚本错误策略（{@code fail|continue}；默认 continue）。 */
+            private String errorPolicy = "continue";
 
             public Builder script(Path script) {
                 this.script = script;
@@ -202,11 +205,21 @@ public final class DbcliRunner {
                 return this;
             }
 
+            /**
+             * 主脚本错误策略：{@code fail}（首个错误以 1 结束）或 {@code continue}（默认；只计数）。
+             *
+             * <p>与 CLI 的 {@code --onerror}、作业的 {@code onerror=} 同一口径。</p>
+             */
+            public Builder errorPolicy(String errorPolicy) {
+                this.errorPolicy = errorPolicy;
+                return this;
+            }
+
             public Request build() {
                 return new Request(script, scriptText, scriptName, workingDirectory, paths,
                         sessionVariables, localVariables, logon, variables,
                         List.copyOf(profiles), logFile, out, err, stopRequested, onCancelReady,
-                        abortOnLogonFailure, cleanDirectories);
+                        abortOnLogonFailure, cleanDirectories, errorPolicy);
             }
         }
     }
@@ -314,6 +327,10 @@ public final class DbcliRunner {
                             request.localVariables(), paths.globalVariables()), paths)) {
                 ScriptRunner runner = new ScriptRunner(context, signal);
 
+                if ("fail".equalsIgnoreCase(request.errorPolicy())) {
+                    context.setWhenever(new ScriptContext.Whenever("error", "fail", 1));
+                }
+
                 // 与 --logon 同一条路径：一行 _connect（多行在 validate 里已拒掉）
                 if (request.logon() != null) {
                     int errorsBefore = context.errorCount();
@@ -383,6 +400,12 @@ public final class DbcliRunner {
             if (!Files.isRegularFile(profile)) {
                 throw new DbcliException("Profile script [" + profile + "] does not exist.");
             }
+        }
+        if (request.errorPolicy() != null && !request.errorPolicy().isBlank()
+                && !request.errorPolicy().equalsIgnoreCase("fail")
+                && !request.errorPolicy().equalsIgnoreCase("continue")) {
+            throw new DbcliException("Invalid --onerror [" + request.errorPolicy()
+                    + "]: expected fail or continue.");
         }
     }
 }

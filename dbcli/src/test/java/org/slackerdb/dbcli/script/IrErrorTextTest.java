@@ -84,13 +84,12 @@ class IrErrorTextTest {
     }
 
     @Test
-    @DisplayName("契约 3：_use 已从语法删除 —— 不再产生 USE 语句（引擎按未知命令/无效 SQL 处理）")
-    void useIsGone() {
+    @DisplayName("契约 3：_use 重新引入 —— _USE <name> 产生 USE 会话切换")
+    void useIsBack() {
         SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use sql");
 
-        assertTrue(result.parsedObject() == null
-                        || !"USE".equals(result.parsedObject().get("name")),
-                "语法里不该再有 USE 语句: " + result.parsedObject());
+        assertEquals("USE", result.parsedObject().get("name"));
+        assertEquals("sql", result.parsedObject().get("sessionName"));
     }
 
     @Test

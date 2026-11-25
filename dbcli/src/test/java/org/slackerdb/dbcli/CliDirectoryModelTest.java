@@ -99,7 +99,7 @@ class CliDirectoryModelTest {
         Result result = run("--execute", a.toString());
 
         assertEquals(0, result.exitCode, result.out);
-        String jobOut = Files.readString(tempDir.resolve("output").resolve("jobs").resolve("J.out"),
+        String jobOut = Files.readString(TestJobLogs.latest(tempDir.resolve("output"), "J"),
                 StandardCharsets.UTF_8);
         assertTrue(jobOut.contains("job-beside-ok"), jobOut);
     }
@@ -118,7 +118,7 @@ class CliDirectoryModelTest {
         Result result = run("--execute", a.toString());
 
         assertEquals(0, result.exitCode, result.out);
-        String jobOut = Files.readString(tempDir.resolve("output").resolve("jobs").resolve("J.out"),
+        String jobOut = Files.readString(TestJobLogs.latest(tempDir.resolve("output"), "J"),
                 StandardCharsets.UTF_8);
         assertTrue(jobOut.contains("process-beside-ok"), jobOut);
     }
@@ -177,7 +177,7 @@ class CliDirectoryModelTest {
         Result result = run("--execute", a.toString());
 
         assertEquals(0, result.exitCode, result.out);
-        String jobOut = Files.readString(tempDir.resolve("output").resolve("jobs").resolve("TMP.out"),
+        String jobOut = Files.readString(TestJobLogs.latest(tempDir.resolve("output"), "TMP"),
                 StandardCharsets.UTF_8);
         assertFalse(jobOut.contains("does not exist"), jobOut);
     }

@@ -1,6 +1,7 @@
 package org.slackerdb.dbcli.common;
 
 import java.io.IOException;
+import java.io.Serial;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -10,6 +11,8 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -52,6 +55,8 @@ public final class DbcliPaths implements AutoCloseable {
     public static final String ENV_OUTPUT = "DBCLI_OUTPUT";
     public static final String ENV_RUN_CHILD = "_DBCLI_RUN_CHILD";
     public static final String ENV_RUN_ID = "_DBCLI_RUN_ID";
+    /** 同一轮作业日志目录名的时间戳；父子进程必须一致，否则进程作业会写到另一个 run 目录。 */
+    public static final String ENV_RUN_TIMESTAMP = "_DBCLI_RUN_TIMESTAMP";
     /** 嵌入/调度器宿主：不持有 root lock，进程作业子进程也不要校验 lock。 */
     public static final String ENV_NO_LOCK = "_DBCLI_NO_LOCK";
     /** 仅测试/旧构造器使用的兼容标记（生产线不会设置）。 */
@@ -66,6 +71,7 @@ public final class DbcliPaths implements AutoCloseable {
 
     /** 目录/路径策略错误：调用方转成退出码 2（目录问题）或 DbcliException。 */
     public static final class DirectoryException extends Exception {
+        @Serial
         private static final long serialVersionUID = 1L;
 
         public DirectoryException(String message) {
@@ -84,6 +90,8 @@ public final class DbcliPaths implements AutoCloseable {
     /** OUTPUT 是否已经准备好（created + locked）；并发作业会一起调用 {@link #ensureOutput()}。 */
     private volatile boolean outputPrepared;
     private final String runId;
+    /** 本次运行的本地时间戳（yyyyMMdd-HHmmss），用于作业日志目录名。 */
+    private final String runTimestamp;
     private final boolean runChild;
     private final boolean daemonChild;
     private final boolean defaultWork;
@@ -99,12 +107,14 @@ public final class DbcliPaths implements AutoCloseable {
     private LockHandle workLock;
     private LockHandle outputLock;
 
-    private DbcliPaths(Path home, Path work, Path output, String runId, boolean runChild,
-                       boolean daemonChild, boolean defaultWork, boolean legacy, boolean noLock) {
+    private DbcliPaths(Path home, Path work, Path output, String runId, String runTimestamp,
+                       boolean runChild, boolean daemonChild, boolean defaultWork, boolean legacy,
+                       boolean noLock) {
         this.home = home;
         this.work = work;
         this.output = output;
         this.runId = runId;
+        this.runTimestamp = runTimestamp;
         this.runChild = runChild;
         this.daemonChild = daemonChild;
         this.defaultWork = defaultWork;
@@ -176,7 +186,13 @@ public final class DbcliPaths implements AutoCloseable {
             }
         }
         boolean noLock = truthy(System.getenv(ENV_NO_LOCK));
-        return new DbcliPaths(home, work, output, runId, runChild, daemonChild, defaultWork, legacy, noLock);
+        String runTimestamp = firstNonBlank(null, System.getenv(ENV_RUN_TIMESTAMP));
+        if (runTimestamp == null) {
+            runTimestamp = LocalDateTime.now()
+                    .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        }
+        return new DbcliPaths(home, work, output, runId, runTimestamp, runChild, daemonChild,
+                defaultWork, legacy, noLock);
     }
 
     public Path home() {
@@ -190,12 +206,18 @@ public final class DbcliPaths implements AutoCloseable {
     public static DbcliPaths forDirectory(Path directory) {
         Path real = directory.toAbsolutePath().normalize();
         return new DbcliPaths(real, real, real,
-                currentPid() + "-fixture", false, false, false, true, true);
+                currentPid() + "-fixture", "fixture", false, false, false, true, true);
     }
 
     public boolean legacy() {
         return legacy;
     }
+
+    /** 本轮的日志目录时间戳（父子进程共享）。 */
+    public String runTimestamp() {
+        return runTimestamp;
+    }
+
 
     /** 本对象是否已经持有/验证过 root lock（决定子进程要不要校验）。 */
     public boolean isLocked() {
@@ -343,6 +365,33 @@ public final class DbcliPaths implements AutoCloseable {
         return found == null ? work.resolve(value).normalize() : found;
     }
 
+    /**
+     * 与 {@link #findInput(String, Path)} 同一查找顺序（WORK → 调用脚本目录 → HOME），
+     * 但**文件或目录**都算命中。
+     *
+     * <p>`_LOAD RDBMS metadata/rdbms` 要给一个目录，而 findInput 只认普通文件；
+     * 单独一个方法，避免把"输入文件"的语义放宽成"目录也行"。</p>
+     *
+     * @return 命中的路径；都没命中返回 null
+     */
+    public Path findPath(String raw, Path callingScriptDirectory) {
+        Path value = parse(raw);
+        if (value.isAbsolute()) {
+            return value.normalize();
+        }
+        Path inWork = work.resolve(value).normalize();
+        if (Files.exists(inWork)) {
+            return inWork;
+        }
+        if (callingScriptDirectory != null) {
+            Path beside = callingScriptDirectory.resolve(value).normalize();
+            if (Files.exists(beside)) {
+                return beside;
+            }
+        }
+        Path inHome = home.resolve(value).normalize();
+        return Files.exists(inHome) ? inHome : null;
+    }
     private Path firstExisting(Path value, Path callingScriptDirectory) {
         Path inWork = work.resolve(value).normalize();
         if (Files.isRegularFile(inWork)) {
@@ -477,11 +526,20 @@ public final class DbcliPaths implements AutoCloseable {
         }
     }
 
-    public Path jobOutputPath(String jobName) {
-        ensureOutput();
-        Path directory = output.resolve("jobs");
-        createDirectories(directory);
-        return directory.resolve(jobName + ".out");
+    /**
+     * 作业日志的**固定根目录**：{@code OUTPUT/jobs}。
+     *
+     * <p>不再按轮次建动态目录：轮次只进文件名（{@code <run>.<attempt>.out}），目录只按
+     * scope/作业名稳定分层。这样后续脚本永远可以用固定路径
+     * {@code OUTPUT/jobs/<scope>/<job>/} 找某个作业的全部历史。</p>
+     */
+    public Path jobLogRoot() {
+        return output.resolve("jobs");
+    }
+
+    /** 本轮的稳定标签（{@code yyyyMMdd-HHmmss-<pid>-<8hex>}）：写进文件名与索引，不作为目录名。 */
+    public String runLabel() {
+        return runTimestamp + "-" + runId;
     }
 
     /** `--ref` 默认 log：OUTPUT/logs/<脚本基名>.log。 */

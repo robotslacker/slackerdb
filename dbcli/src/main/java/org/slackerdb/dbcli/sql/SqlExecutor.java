@@ -57,6 +57,25 @@ public interface SqlExecutor extends AutoCloseable {
      */
     void connect(Map<String, Object> ir);
 
+    /**
+     * {@code _CONNECT ... AS <name>}：连接并登记在 {@code sessionName} 下（同时成为当前连接）。
+     *
+     * <p>命名连接是 {@code _USE <name>} 的落点；默认实现退化为 {@link #connect(Map)}
+     * （没有命名会话能力的执行器不需要关心名字）。</p>
+     */
+    default void connectAs(Map<String, Object> ir, String sessionName) {
+        connect(ir);
+    }
+
+    /**
+     * {@code _USE <name>}：切换到命名连接（与 {@code _SESSION RESTORE} 同一语义，含 SAVEURL 重连）。
+     *
+     * @return {@code null} 表示成功；否则是一条可打印的错误（名字不存在、重连失败）
+     */
+    default String useSession(String sessionName) {
+        return "Connection [" + sessionName + "] is not defined.";
+    }
+
     /** 关闭**当前**会话的连接；名字是引用语义（与 {@code SshSessionRegistry.disconnectCurrent} 同风格）。 */
     void disconnect();
 

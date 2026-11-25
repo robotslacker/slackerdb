@@ -108,7 +108,7 @@ public final class Job {
         return record().elapsedMillis();
     }
 
-    /** 只读的行摘要（{@code _JOB SHOW} 用）：{@code name/state/thread/elapsed/exitCode}。 */
+    /** 只读的行摘要（{@code _JOB SHOW} 用）：{@code name/state/thread/elapsed/exitCode}；run/attempt/dir 由调度器补。 */
     public List<String> describe() {
         JobRecord current = record();
         return List.of(

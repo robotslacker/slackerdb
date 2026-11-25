@@ -43,6 +43,11 @@ import org.slackerdb.dbcli.common.GlobalVariableStore;
  *       例外：{@code API.*} 命名空间查不到时严格报错，见 {@link #resolve(String)}。</li>
  * </ol>
  *
+ * <h2>默认值</h2>
+ * <p>{@code ${name:-default}}：{@code name} 未定义**或值为空串**时用 {@code default}
+ * （与 shell 的 {@code :-} 语义一致）。默认值是普通文本：不做二次替换、不能嵌套 {@code ${}}
+ * （花括号会截断占位符）。没写默认值时保持原语义（未定义→原样保留，定义为空→空串）。</p>
+ *
  * <p><b>不是变量引用的形态一律按普通文本原样保留</b>（不替换、不报错、也不会去取环境变量）：
  * 空名字 {@code ${}}/{@code ${ }}、反斜杠转义 {@code \${name}}、{@code ${} 与 {@code {} 之间被
  * 拆开的怪形态（如 {@code $ {name}}、{@code $\{name\}}），以及双花括号写法。</p>
@@ -305,6 +310,10 @@ public final class VariableResolver {
     /**
      * 解析一个占位符的值：已定义的变量 → 同名环境变量 → 未命中。
      *
+     * <p>支持默认值写法 {@code ${name:-default}}：名字未定义**或值为空**时用 {@code default}
+     * （与 shell 的 {@code :-} 语义一致）；没有默认值且未命中时返回 null，调用方保持原样。
+     * 默认值本身不再做变量替换（单遍），也不能嵌套 {@code ${}}（花括号会截断占位符）。</p>
+     *
      * @return 命中时返回值；<b>未命中返回 null</b>（调用方保持原样）
      * @throws VariableExpressionException 不是普通变量名（含表达式/函数调用）
      */
@@ -313,56 +322,68 @@ public final class VariableResolver {
             // 空名字（${} / ${ }）不是变量引用：原样保留，绝不走"同名环境变量"那条路
             return null;
         }
-        if (!PLAIN_NAME.matcher(name).matches()) {
+        String variableName = name;
+        String fallback = null;
+        int separator = name.indexOf(":-");
+        if (separator >= 0) {
+            variableName = name.substring(0, separator);
+            fallback = name.substring(separator + 2);
+        }
+        if (variableName.isEmpty()) {
+            // ${:-x}：空名字不是变量引用，原样保留
+            return null;
+        }
+        if (!PLAIN_NAME.matcher(variableName).matches()) {
             // 历史上的 ${ENV(NAME)} 写法已移除：它不再是特殊形态，也不属于表达式，
             // 因此与"不认识的变量"一样原样保留（不报错），要取环境变量直接写 ${NAME}
-            if (name.regionMatches(true, 0, "ENV(", 0, 4) && name.endsWith(")")) {
+            if (variableName.regionMatches(true, 0, "ENV(", 0, 4) && variableName.endsWith(")")) {
                 return null;
             }
             throw new VariableExpressionException("Unsupported variable expression [" + token
-                    + "]: only a plain variable name such as ${name} is supported.");
+                    + "]: only a plain variable name such as ${name} or ${name:-default} is supported.");
         }
-        String value = scriptVariables.get(name);
-        if (value != null) {
-            return value;
+        String value = scriptVariables.get(variableName);
+        if (value == null) {
+            value = runtimeVariables.get(variableName);
         }
-        value = runtimeVariables.get(name);
-        if (value != null) {
-            return value;
+        if (value == null) {
+            value = sessionVariables.get(variableName);
         }
-        value = sessionVariables.get(name);
-        if (value != null) {
-            return value;
+        if (value == null && globalVariables != null) {
+            value = globalVariables.get(variableName);
         }
-        value = globalVariables == null ? null : globalVariables.get(name);
-        if (value != null) {
-            return value;
-        }
-        // API 命名空间是“动态变量”：查不到时严格报错，避免把 ${API.JSON.token}
-        // 原样发给服务端（普通变量仍保持“未定义原样保留”的既有语义）。
-        if (name.startsWith("API.")) {
-            throw new VariableExpressionException("Unknown API value [" + token + "].");
-        }
-        value = commandLineVariables.get(name);
-        if (value != null) {
-            return value;
-        }
-        Matcher argvMatcher = ARGV_NAME.matcher(name);
-        if (argvMatcher.matches()) {
-            int index;
-            try {
-                index = Integer.parseInt(argvMatcher.group(1));
-            } catch (NumberFormatException overflow) {
-                // 序号超出 int（例如 ${ARGV99999999999999}）：等同于"未定义"，
-                // 而不是把一次脚本笔误升级成未捕获异常（进程 255 + Java 栈）。
-                return null;
+        if (value == null) {
+            // API 命名空间是“动态变量”：查不到时严格报错；写了默认值则用默认值。
+            if (variableName.startsWith("API.")) {
+                if (fallback != null) {
+                    return fallback;
+                }
+                throw new VariableExpressionException("Unknown API value [" + token + "].");
             }
-            if (index >= 1 && index <= argv.size()) {
-                return argv.get(index - 1);
-            }
-            return null;
+            value = commandLineVariables.get(variableName);
         }
-        return System.getenv(name);
+        if (value == null) {
+            Matcher argvMatcher = ARGV_NAME.matcher(variableName);
+            if (argvMatcher.matches()) {
+                try {
+                    int index = Integer.parseInt(argvMatcher.group(1));
+                    if (index >= 1 && index <= argv.size()) {
+                        value = argv.get(index - 1);
+                    }
+                } catch (NumberFormatException overflow) {
+                    // 序号超出 int（例如 ${ARGV99999999999999}）：等同于"未定义"，
+                    // 而不是把一次脚本笔误升级成未捕获异常（进程 255 + Java 栈）。
+                }
+            }
+        }
+        if (value == null) {
+            value = System.getenv(variableName);
+        }
+        if (value != null && !value.isEmpty()) {
+            return value;
+        }
+        // 未定义，或定义为空：有默认值就用默认值；否则保持原语义（未定义→原样，空值→空串）
+        return fallback != null ? fallback : value;
     }
 
 }

@@ -496,11 +496,23 @@ public final class InstanceController {
         }
 
         Path trash = root.resolve(InstancePaths.TRASH_PREFIX + normalized + "-" + System.currentTimeMillis());
-        try {
-            move(paths.dir(), trash);
-        } catch (IOException ioe) {
+        // Windows 上 dbserver 刚退出时日志/数据文件句柄可能还没释放，紧接着 move 会失败；
+        // stop 的 probe 已经确认"不可路由且 pid 不存活"，这里做有界重试，避免把正常的
+        // 退出延迟报成 destroy 失败（测试与运维都会偶发看到）。
+        IOException moveFailure = null;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                move(paths.dir(), trash);
+                moveFailure = null;
+                break;
+            } catch (IOException ioe) {
+                moveFailure = ioe;
+                sleepQuietly(200);
+            }
+        }
+        if (moveFailure != null) {
             throw new InstanceException(InstanceException.INTERNAL,
-                    "Failed to remove [" + normalized + "]: " + ioe.getMessage(), ioe);
+                    "Failed to remove [" + normalized + "]: " + moveFailure.getMessage(), moveFailure);
         }
 
         boolean deleted = false;

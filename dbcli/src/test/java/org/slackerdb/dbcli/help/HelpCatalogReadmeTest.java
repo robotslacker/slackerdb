@@ -48,7 +48,7 @@ class HelpCatalogReadmeTest {
         for (String usage : HelpCatalog.usages()) {
             assertTrue(overview.contains(usage), "总览缺少用法 [" + usage + "]");
         }
-        assertEquals("Available commands:", HelpCatalog.overview().get(0), "总览第一行是契约：" + HelpCatalog.overview().get(0));
+        assertEquals("Available commands:", HelpCatalog.overview().getFirst(), "总览第一行是契约：" + HelpCatalog.overview().getFirst());
     }
 
     @Test
@@ -66,7 +66,7 @@ class HelpCatalogReadmeTest {
     @DisplayName("每个主题都有内容；未知主题返回 null；嵌套上限由调用方注入")
     void topicsExist() {
         for (String name : new String[] {"API", "ASSERT", "COMPARE", "CONNECT", "DISCONNECT", "ECHO", "EXIT",
-                "HELP", "HOST", "IF", "JOB", "LOAD", "LOOP", "SESSION", "SET", "SLEEP", "SPOOL", "SSH", "START",
+                "HELP", "HOST", "IF", "JOB", "LOAD", "LOOP", "SESSION", "SET", "SLEEP", "SPOOL", "SSH", "START", "USE",
                 "WHENEVER"}) {
             List<String> lines = HelpCatalog.topic(name, 16);
             assertNotNull(lines, name);

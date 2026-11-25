@@ -5,8 +5,11 @@ import org.slackerdb.dbcli.common.UserNumber;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -69,6 +72,21 @@ public final class JobManager implements AutoCloseable {
     private final Path workingDirectory;
     private final SqliteJobStore store;
 
+    /**
+     * 生产模式：作业日志按 {@code <run>/<scope>/<job>.<attempt>.out} 分文件；测试/旧调用给的
+     * 显式 logDirectory 仍用扁平的 {@code <job>.out}（保持既有测试与兼容语义）。
+     */
+    private final boolean scopedLogs;
+
+    /** 每个作业名在本进程里启动过几次（attempt 从 1 开始）。 */
+    private final Map<String, Integer> attempts = new ConcurrentHashMap<>();
+
+    /** jobId → 本次启动实际使用的日志文件（{@code Job} 视图/停止报错都要指向它）。 */
+    private final Map<Long, Path> jobOutputPaths = new ConcurrentHashMap<>();
+
+    /** jobId → 本次启动的 attempt（写 run/index.tsv 用）。 */
+    private final Map<Long, Integer> jobAttempts = new ConcurrentHashMap<>();
+
     /** 作业定义：只有本进程需要（变量/选项可能含连接信息，刻意不落库）。 */
     private final Map<Long, JobSpec> definitions = new ConcurrentHashMap<>();
 
@@ -89,11 +107,11 @@ public final class JobManager implements AutoCloseable {
                 DbcliPaths.forDirectory(workingDirectory), JobStoreLocator.open());
     }
 
-    /** 生产入口：OUTPUT/jobs 存 .out，WORK 是 cwd，作业库在 WORK/.dbcli/jobs。 */
+    /** 生产入口：OUTPUT/jobs/<scope>/<job>/<run>.<attempt>.out，WORK 是 cwd，作业库在 WORK/.dbcli/jobs。 */
     public JobManager(JobSpecFactory specFactory, JobExecutor executor, DbcliPaths paths) {
         this(specFactory, executor,
-                paths.legacy() ? paths.output() : paths.output().resolve("jobs"),
-                paths.work(), paths, JobStoreLocator.open(paths));
+                paths.legacy() ? paths.output() : paths.jobLogRoot(),
+                paths.work(), paths, JobStoreLocator.open(paths), !paths.legacy());
     }
 
     JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
@@ -104,16 +122,37 @@ public final class JobManager implements AutoCloseable {
 
     JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
                Path workingDirectory, DbcliPaths paths, SqliteJobStore store) {
+        this(specFactory, executor, logDirectory, workingDirectory, paths, store, false);
+    }
+
+    JobManager(JobSpecFactory specFactory, JobExecutor executor, Path logDirectory,
+               Path workingDirectory, DbcliPaths paths, SqliteJobStore store, boolean scopedLogs) {
         this.specFactory = specFactory;
         this.executor = executor;
         this.paths = paths;
         this.logDirectory = logDirectory;
         this.workingDirectory = workingDirectory;
         this.store = store;
+        this.scopedLogs = scopedLogs;
     }
 
     public DbcliPaths paths() {
         return paths;
+    }
+
+    /** 作业日志根（生产 = 固定的 {@code OUTPUT/jobs}；测试 = 显式 logDirectory）。 */
+    Path logDirectory() {
+        return logDirectory;
+    }
+
+    /** 是否按 run/scope/attempt 分文件（生产 true；测试的显式 logDirectory 为 false）。 */
+    boolean scopedLogs() {
+        return scopedLogs;
+    }
+
+    /** 某次启动的 attempt（0 = 尚未 START；写 SHOW 列用）。 */
+    int attemptOf(long jobId) {
+        return jobAttempts.getOrDefault(jobId, 0);
     }
 
     // ------------------------------------------------------------------ 管理器开关
@@ -202,14 +241,18 @@ public final class JobManager implements AutoCloseable {
             definitions.put(current.jobId(), spec);
         }
         JobOutput output;
+        int attempt = 0;
         try {
             // 作业输出落 OUTPUT/jobs：这时才真正需要 OUTPUT（普通运行不会建它，见 DbcliPaths）
             paths.ensureOutput();
             Files.createDirectories(logDirectory);
+            attempt = attempts.merge(name, 1, Integer::sum);
+            Path jobOutput = logFile(name, attempt);
             // 进程模式：输出由子进程自己重定向写入，父进程不能同时持有写句柄（Windows 共享冲突）
             output = current.mode() == JobMode.PROCESS
-                    ? JobOutput.discard(logFile(name, ".out"))
-                    : JobOutput.open(logFile(name, ".out"));
+                    ? JobOutput.discard(jobOutput)
+                    : JobOutput.open(jobOutput);
+            jobOutputPaths.put(current.jobId(), jobOutput);
         } catch (IOException | RuntimeException startFailure) {
             store.markFailedToStart(current.jobId(), startFailure.getMessage(), spec.script());
             // 这条错误已经由本次 START 报过一次，且作业**根本没跑起来**：不再让收尾补报
@@ -226,6 +269,9 @@ public final class JobManager implements AutoCloseable {
             throw new JobException("Job [" + name + "] is already "
                     + (latest == null ? "changed." : latest.state() + "."));
         }
+
+        jobAttempts.put(current.jobId(), attempt);
+        appendIndexQuietly("START", current, attempt, "RUNNING", Integer.MIN_VALUE);
 
         LocalJobRuntime runtime = new LocalJobRuntime(current.jobId(), name);
         runtimes.put(current.jobId(), runtime);
@@ -529,6 +575,11 @@ public final class JobManager implements AutoCloseable {
         }
         JobSpec spec = definitions.get(jobId);
         store.finish(jobId, exitCode, failure, spec == null ? null : spec.script());
+        JobRecord completed = store.findById(jobId);
+        if (completed != null) {
+            appendIndexQuietly("END", completed, jobAttempts.getOrDefault(jobId, 0),
+                    completed.state().name(), completed.exitCodeOrMin());
+        }
     }
 
     /** 监督者收尾写库失败时的诊断（绝不冒到父脚本/别的作业）。 */
@@ -562,6 +613,7 @@ public final class JobManager implements AutoCloseable {
         environment.put(DbcliPaths.ENV_OUTPUT, paths.output().toString());
         environment.put(DbcliPaths.ENV_RUN_CHILD, "1");
         environment.put(DbcliPaths.ENV_RUN_ID, paths.runId());
+        environment.put(DbcliPaths.ENV_RUN_TIMESTAMP, paths.runTimestamp());
         if (paths.legacy()) {
             environment.put(DbcliPaths.ENV_TEST_LEGACY, "1");
         }
@@ -640,11 +692,106 @@ public final class JobManager implements AutoCloseable {
     }
 
     private Job view(JobRecord record) {
-        return new Job(this, record.jobId(), record.name(), logFile(record.name(), ".out"));
+        Path outputFile = jobOutputPaths.get(record.jobId());
+        if (outputFile == null) {
+            // 还没 START 的作业：给出下一次启动会用的路径（show 时也能看到它将来落在哪儿）
+            outputFile = logPath(record.name(), attempts.getOrDefault(record.name(), 0) + 1);
+        }
+        return new Job(this, record.jobId(), record.name(), outputFile);
     }
 
-    private Path logFile(String name, String suffix) {
-        return logDirectory.resolve(name + suffix);
+    /**
+     * 作业日志路径。
+     *
+     * <p>生产模式：{@code <run>/<scope>/<job>.<attempt:03d>.out}。scope 用目录表达，父作业与
+     * 进程作业里的孙作业不会因为同名而互相覆盖；attempt 让同一作业的多次 START 各留一份。
+     * 显式 logDirectory 的测试模式保持 {@code <job>.out}。</p>
+     */
+    /** 启动时真正落盘用的路径：先算路径，再按需创建 scope 目录。 */
+    private Path logFile(String name, int attempt) {
+        Path file = logPath(name, attempt);
+        if (scopedLogs) {
+            try {
+                Files.createDirectories(file.getParent());
+            } catch (IOException failed) {
+                throw new IllegalStateException("Cannot create the job log directory ["
+                        + file.getParent() + "]: " + failed.getMessage(), failed);
+            }
+        }
+        return file;
+    }
+
+    /**
+     * 纯路径计算（不建目录）：{@code _JOB CREATE}/{@code _JOB SHOW} 只看到"将来会落在哪"，
+     * 不能因此提前创建 OUTPUT（普通运行没有作业时不该产生 output/）。
+     */
+    private Path logPath(String name, int attempt) {
+        if (!scopedLogs) {
+            return logDirectory.resolve(name + ".out");
+        }
+        Path directory = logDirectory;
+        for (String segment : store.scope().split("/")) {
+            directory = directory.resolve(safeLogSegment(segment));
+        }
+        directory = directory.resolve(safeLogSegment(name));
+        return directory.resolve(paths.runLabel() + "."
+                + String.format("%03d", attempt) + ".out");
+    }
+
+    /**
+     * 把作业名/scope 段变成安全的文件名：Windows 不允许的字符替换成 {@code _}；
+     * 替换发生后追加原名的短哈希，避免 {@code A:B} 与 {@code A?B} 撞到同一个文件。
+     */
+    /**
+     * 往本轮的 {@code index.tsv} 追加一行 START/END：日志文件只说明"跑过什么"，这一行补上
+     * 时间、scope、attempt、mode、log、state、exit 与 failure，日后不必再翻已清空的 WORK 库。
+     *
+     * <p>列：{@code event\ttime\trun\tscope\tjob\tattempt\tmode\tlog\tstate\texit\tfailure}。
+     * 写失败不影响作业结论（排查设施不能反过来改变作业状态）。</p>
+     */
+    private void appendIndexQuietly(String event, JobRecord record, int attempt,
+                                    String state, int exitCode) {
+        if (!scopedLogs || attempt <= 0 || record == null) {
+            return;
+        }
+        Path log = jobOutputPaths.get(record.jobId());
+        String relative = log == null ? "" : logDirectory.relativize(log).toString();
+        String failure = record.failure() == null ? ""
+                : record.failure().replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+        String line = String.join("\t",
+                event,
+                OffsetDateTime.now().toString(),
+                paths.runLabel(),
+                store.scope(),
+                record.name(),
+                String.format("%03d", attempt),
+                record.mode().name(),
+                relative,
+                state,
+                exitCode == Integer.MIN_VALUE ? "" : String.valueOf(exitCode),
+                failure);
+        try {
+            Files.writeString(logDirectory.resolve("index.tsv"), line + "\n",
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND,
+                    StandardOpenOption.WRITE);
+        } catch (IOException | RuntimeException ignored) {
+            // 见方法注释：索引写不进去不改变作业结论
+        }
+    }
+    private static String safeLogSegment(String value) {
+        String trimmed = value == null ? "" : value.strip();
+        String safe = trimmed.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        if (safe.isEmpty()) {
+            return "job";
+        }
+        if (safe.endsWith(".")) {
+            safe = safe + "_";
+        }
+        if (!safe.equals(trimmed)) {
+            safe = safe + "-" + Integer.toHexString(trimmed.hashCode());
+        }
+        return safe;
     }
 
     private void acknowledge(long jobId, long definitionVersion) {

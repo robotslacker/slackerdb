@@ -139,6 +139,20 @@ class SqlIrContractTest {
                 "port", "5432",
                 "service", "db1"), 0, null);
 
+        // 命名连接：`AS <name>` 从连接串里剥掉，只落到 sessionName（名字可带引号）
+        assertAnalyze("_connect 127.0.0.1:43175/db1 AS ODS", true,
+                ir("connectString", "127.0.0.1:43175/db1",
+                        "host", "127.0.0.1", "name", "CONNECT", "port", "43175",
+                        "service", "db1", "sessionName", "ODS"), 0, null);
+        assertAnalyze("_connect dbhost AS \"My DB\"", true,
+                ir("connectString", "dbhost", "host", "dbhost", "name", "CONNECT",
+                        "sessionName", "My DB"), 0, null);
+        // 通用 JDBC URL 也支持 AS：URL 原样，别名单独字段
+        assertAnalyze("_connect jdbc:sqlite:/tmp/a.db AS LITE", true,
+                ir("connectString", "jdbc:sqlite:/tmp/a.db",
+                        "driver", "jdbc", "driverSchema", "sqlite",
+                        "jdbcUrl", "jdbc:sqlite:/tmp/a.db", "name", "CONNECT",
+                        "sessionName", "LITE"), 0, null);
         // slackerdb 全写形态：jdbc:slackerdb://（用户名/口令与库名都可省略）
         assertAnalyze("_connect main/secret@jdbc:slackerdb://127.0.0.1:43175/db1", true, ir(
                 "connectString", "main/secret@jdbc:slackerdb://127.0.0.1:43175/db1",
@@ -257,6 +271,17 @@ class SqlIrContractTest {
                 ir("name", "LOAD", "target", "map rules.map"), 0, null);
     }
 
+    @Test
+    @DisplayName("Use / Load RDBMS —— _USE 的名字与 _LOAD RDBMS 的目录/文件取值")
+    void sqlAnalyzeUseAndLoadRdbms() {
+        assertAnalyze("_use ODS", true, ir("name", "USE", "sessionName", "ODS"), 0, null);
+        assertAnalyze("_use \"My DB\"", true, ir("name", "USE", "sessionName", "My DB"), 0, null);
+        assertAnalyze("_use", true, ir("name", "USE", "sessionName", null), 0, null);
+        assertAnalyze("_load RDBMS metadata/rdbms", true,
+                ir("name", "LOAD", "target", "RDBMS", "file", "metadata/rdbms"), 0, null);
+        assertAnalyze("_load rdbms \"C:\\meta dir\\rdbms\"", true,
+                ir("name", "LOAD", "target", "RDBMS", "file", "C:\\meta dir\\rdbms"), 0, null);
+    }
     // ---------------------------------------------------------------------- Exit/Quit
     @Test
     @DisplayName("ExitWithCode")
@@ -396,11 +421,9 @@ class SqlIrContractTest {
     }
 
     @Test
-    @DisplayName("_USE 已删除：不再有 USE 语句（交给引擎报 Unknown command）")
-    void sqlAnalyzeUseIsGone() {
-        SqlAnalyzer.Result result = SqlAnalyzer.analyze("_use sql");
-        assertFalse(result.parsedObject() != null && "USE".equals(result.parsedObject().get("name")),
-                "语法里不该再有 USE 语句: " + result.parsedObject());
+    @DisplayName("_USE 已重新引入：_USE <name> 解析成命名连接切换")
+    void sqlAnalyzeUse() {
+        assertAnalyze("_use sql", true, ir("name", "USE", "sessionName", "sql"), 0, null);
     }
 
     @Test
@@ -509,6 +532,8 @@ class SqlIrContractTest {
 
         assertAnalyze("_WHENEVER ERROR EXIT 3", true,
                 ir("action", "exit", "condition", "error", "exitCode", 3, "name", "WHENEVER"), 0, null);
+        assertAnalyze("_WHENEVER ERROR FAIL", true,
+                ir("action", "fail", "condition", "error", "exitCode", 0, "name", "WHENEVER"), 0, null);
     }
 
     // --------------------------------------------------------------------- SSH

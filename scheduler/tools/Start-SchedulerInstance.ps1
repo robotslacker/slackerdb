@@ -106,7 +106,7 @@ exit /b 0
 $hopAbsolute = (Resolve-Path $HopRunScript).Path
 
 # 3) 启动
-$serverJar = "dbserver\target\slackerdb-dbserver-0.2.2-standalone.jar"
+$serverJar = "dbserver\target\slackerdb-dbserver-0.2.3-standalone.jar"
 if (-not (Test-Path $serverJar)) {
     throw "找不到 $serverJar，请先 mvn -pl dbserver -am -DskipTests package"
 }

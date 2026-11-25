@@ -53,4 +53,21 @@ class ConditionEvaluatorTest {
         assertFalse(unknown.ok());
         assertTrue(unknown.error().contains("unknown selector"), unknown.error());
     }
+
+    @Test
+    @DisplayName("布尔写法：Y/1/on 为真；未定义 VAR 为 false 且不是 error")
+    void lenientBooleansAndUndefinedVariables() {
+        ResultModel on = new ResultModel(0, 1, null, List.of(List.of(1)),
+                List.of("A"), List.of("INTEGER"), Map.of("FLAG", "on"));
+        assertTrue(ConditionEvaluator.evaluate("VAR.FLAG = true", on).value());
+        assertTrue(ConditionEvaluator.evaluate("VAR.DONE = true", model()).value());
+
+        ConditionEvaluator.Condition missing = ConditionEvaluator.evaluate("VAR.NOPE = true", model());
+        assertTrue(missing.ok(), missing.error());
+        assertFalse(missing.value());
+
+        ConditionEvaluator.Condition defined = ConditionEvaluator.evaluate("VAR.DONE EXISTS", model());
+        assertTrue(defined.ok(), defined.error());
+        assertTrue(defined.value());
+    }
 }

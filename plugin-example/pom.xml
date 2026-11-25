@@ -4,7 +4,7 @@
 
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-plugin-example</artifactId>
-    <version>0.2.2</version>
+    <version>0.2.3</version>
     <packaging>jar</packaging>
 
     <properties>
@@ -73,7 +73,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-plugin</artifactId>
-            <version>0.2.2</version>
+            <version>0.2.3</version>
             <scope>provided</scope>
         </dependency>
 
@@ -81,7 +81,7 @@
         <dependency>
             <groupId>org.robotslacker</groupId>
             <artifactId>slackerdb-dbserver</artifactId>
-            <version>0.2.2</version>
+            <version>0.2.3</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -183,7 +183,7 @@
 
             <!--
               集成测试要验证“真正发布出去的插件 JAR”，因此放在 verify 阶段：
-              package 先产出 target/slackerdb-plugin-example-0.2.2.jar，
+              package 先产出 target/slackerdb-plugin-example-0.2.3.jar，
               failsafe 再把这个路径通过 plugin.jar 传给 PluginManagerIT。
             -->
             <plugin>
@@ -307,7 +307,7 @@
                 <dependency>
                     <groupId>org.robotslacker</groupId>
                     <artifactId>slackerdb-plugin</artifactId>
-                    <version>0.2.2</version>
+                    <version>0.2.3</version>
                     <scope>compile</scope>
                 </dependency>
             </dependencies>

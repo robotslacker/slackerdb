@@ -12,7 +12,7 @@ package org.slackerdb.dbcli.engine;
  * </ul>
  *
  * <p>退出码口径见 {@link ScriptContext#finalExitCode()}：默认错误**不**改变进程退出码，
- * 只有 {@code _WHENEVER ERROR EXIT n} 或 {@code _EXIT n} 才改。README §9.3 与这里必须一致。</p>
+ * 只有 {@code _WHENEVER ERROR FAIL}/{@code EXIT n} 或 {@code _EXIT n} 才改。README §9.3 与这里必须一致。</p>
  */
 final class ErrorReporter {
 
@@ -44,6 +44,9 @@ final class ErrorReporter {
         ScriptContext.Whenever whenever = context.whenever();
         if ("exit".equalsIgnoreCase(whenever.action())) {
             context.requestExit(whenever.exitCode());
+        } else if ("fail".equalsIgnoreCase(whenever.action())) {
+            // `_WHENEVER ERROR FAIL` = 失败并**立即收尾**（等价于 `EXIT 1`）：不在错误后继续跑
+            context.requestExit(1);
         }
     }
 

@@ -66,6 +66,16 @@ public record JobSpec(String name, String script, Map<String, String> variables,
     }
 
     /**
+     * 错误策略（{@code onerror=fail|continue}）。
+     *
+     * <p>缺省 {@link JobOnError#FAIL}：首个错误让作业以退出码 1 结束（{@code FAILED}）。
+     * 进程模式会把它翻译成 {@code --onerror <值>} 传给子进程。</p>
+     */
+    public JobOnError onError() {
+        return JobOnError.fromOption(options.get(JobOnError.OPTION));
+    }
+
+    /**
      * 运行时限（**秒**，允许小数）；{@code null} 表示不限时。
      *
      * <p>语义在两种模式下有区别：进程模式是**硬超时**

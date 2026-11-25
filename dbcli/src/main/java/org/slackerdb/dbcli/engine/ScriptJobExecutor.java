@@ -1,8 +1,8 @@
 package org.slackerdb.dbcli.engine;
 
-import org.slackerdb.dbcli.common.PathArguments;
 import org.slackerdb.dbcli.job.JobContext;
 import org.slackerdb.dbcli.job.JobExecutor;
+import org.slackerdb.dbcli.job.JobOnError;
 import org.slackerdb.dbcli.job.JobSpec;
 import org.slackerdb.dbcli.report.ReferenceCheck;
 import org.slackerdb.dbcli.sql.JdbcSqlExecutor;
@@ -86,6 +86,10 @@ public final class ScriptJobExecutor implements JobExecutor {
                      dispatcher, false);
              AutoCloseable cancelStatements = job.control().onStop(sqlExecutor::cancelCurrentStatement);
              AutoCloseable cancelSsh = job.control().onStop(dispatcher::closeSshSessions)) {
+            // 作业默认 onerror=fail：在 logon/profile/脚本之前就设好，避免"连不上库还继续跑"
+            if (spec.onError() == JobOnError.FAIL) {
+                context.setWhenever(new ScriptContext.Whenever("error", "fail", 1));
+            }
             return runScript(job, context, script, options);
         } catch (ScriptStoppedException stopped) {
             // 被 abort/shutdown/管理器关闭停掉：终态由监督者按已写入库的停止意图落地，

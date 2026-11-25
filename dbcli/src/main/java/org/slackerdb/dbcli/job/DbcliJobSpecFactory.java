@@ -27,6 +27,9 @@ import java.util.Map;
  *   <tr><td>{@code timeout}</td><td>编排参数（{@link JobSpec#options()}）</td>
  *       <td>作业运行时限（**秒**，允许小数）：到点进程模式杀进程树、线程模式请求停止 + 中断；
  *           终态 {@code TIMEOUT}。**不透传**给子进程</td></tr>
+ *   <tr><td>{@code onerror}</td><td>运行选项（{@link JobSpec#options()}）</td>
+ *       <td>{@code fail}（默认：首个错误让作业 {@code FAILED}）/ {@code continue}；进程模式
+ *           翻译成 {@code --onerror <值>}，不透传原名</td></tr>
  *   <tr><td>其余 {@code k=v}</td><td>{@link JobSpec#variables()}</td>
  *       <td>{@code ${k}}（{@code _SET @k} 也能改）</td></tr>
  * </table>
@@ -61,7 +64,7 @@ public final class DbcliJobSpecFactory implements JobSpecFactory {
      */
     private static final List<String> RUN_OPTIONS =
             List.of("logon", "profile", "logfile", "reference", JobMode.OPTION,
-                    JobSpec.OPTION_TIMEOUT);
+                    JobSpec.OPTION_TIMEOUT, JobOnError.OPTION);
 
     @Override
     public JobSpec specFor(String jobName, Map<String, String> parameters) {
@@ -92,7 +95,10 @@ public final class DbcliJobSpecFactory implements JobSpecFactory {
             throw new JobException("Job [" + jobName + "] needs a 'script' parameter, "
                     + "for example: _JOB CREATE " + jobName + " script=child.sql");
         }
-        return new JobSpec(jobName, script, remaining, options, null);
+        JobSpec spec = new JobSpec(jobName, script, remaining, options, null);
+        // 早校验 onerror：写错时在 _JOB CREATE/SET 就报，而不是等到 START 后作业线程里才失败
+        spec.onError();
+        return spec;
     }
 
     /**

@@ -9,7 +9,7 @@ else
     _SLACKERDB_JAVA="java"
 fi
 
-APP_NAME=jlib/slackerdb-dbserver-0.2.2-standalone.jar
+APP_NAME=jlib/slackerdb-dbserver-0.2.3-standalone.jar
 PID_FILE=pid/slackerdb-dbserver.pid
 
 # ---------------------------------------------------------------------------

@@ -264,11 +264,11 @@ class ScriptRunnerTest {
     @Test
     @DisplayName("已删除的 _use 现在按未知命令处理：Unknown command，不打印解析文案、也不送执行层")
     void malformedKnownCommandUsesTheCommandFallback() {
-        // `_use` 已从语法删除：整行认不出来，按未知命令报一条可读错误（不打印解析层文案）
-        int code = harness.run("_use XXX\n");
+        // `_monitor` 已从语法删除：整行认不出来，按未知命令报一条可读错误（不打印解析层文案）
+        int code = harness.run("_monitor XXX\n");
 
         assertEquals(0, code);
-        assertTrue(harness.stderr().contains("Unknown command [_use]"), harness.stderr());
+        assertTrue(harness.stderr().contains("Unknown command [_monitor]"), harness.stderr());
         assertTrue(harness.sql.statements.isEmpty(),
                 "命令名认得出来也仍然不是 SQL，不得送执行层: " + harness.sql.statements);
         assertNoParserText(harness.stderr());
@@ -468,6 +468,17 @@ class ScriptRunnerTest {
 
         assertEquals(0, code);
         assertTrue(harness.stdout().contains("Assert successful."), harness.stdout());
+    }
+
+    @Test
+    @DisplayName("_WHENEVER ERROR FAIL：出错立即以 1 结束，后续语句不执行（等价 EXIT 1）")
+    void wheneverFailStopsImmediately() {
+        harness.sql.setError("select broken", "ERROR: boom");
+
+        int code = harness.run("_whenever error fail\nselect broken;\n_assert 1 = 1;\n");
+
+        assertEquals(1, code);
+        assertFalse(harness.stdout().contains("Assert successful."), harness.stdout());
     }
 
     @Test
@@ -783,6 +794,52 @@ class ScriptRunnerTest {
             assertTrue(third.stderr().contains("Missing value for variable [x]."), third.stderr());
         } finally {
             third.close();
+        }
+    }
+
+    @Test
+    @DisplayName("_SET @x = <取值器>：从最近 SQL 结果赋值；'=' 只是分隔符；越界/NULL 给可读错误")
+    void setVariableFromSelector() {
+        harness.sql.setDefaultResult(FakeSqlExecutor.query(List.of("n"), List.of("INTEGER"),
+                List.of(List.of(42)), "1 row selected."));
+
+        assertEquals(0, harness.run("select n from t;\n"
+                + "_set @x = RESULT.ROWS[0][0]\n"
+                + "_assert {% VAR.x = 42 %}, picked;\n"));
+        assertTrue(harness.stdout().contains("Assert [picked] successful."), harness.stdout());
+
+        // '=' 只是分隔符：_SET @y = 5 得到 5（而不是旧行为 "= 5"）
+        Harness second = new Harness(tempDir);
+        try {
+            assertEquals(0, second.run("_set @y = 5\n_assert {% VAR.y = 5 %}\n"));
+            assertTrue(second.stdout().contains("Assert successful."), second.stdout());
+        } finally {
+            second.close();
+        }
+
+        // 空结果集：select 的结果行越界 → 可读错误，不写入变量
+        Harness third = new Harness(tempDir);
+        try {
+            third.sql.setDefaultResult(FakeSqlExecutor.query(List.of("n"), List.of("INTEGER"),
+                    List.of(), "0 row selected."));
+            assertEquals(0, third.run("select n from t;\n_set @z = RESULT.ROWS[0][0]\n"));
+            assertTrue(third.stderr().contains("Cannot evaluate selector [RESULT.ROWS[0][0]]"),
+                    third.stderr());
+        } finally {
+            third.close();
+        }
+
+        // NULL 单元格：默认报错（不把 NULL 写成一个空串）
+        Harness fourth = new Harness(tempDir);
+        try {
+            fourth.sql.setDefaultResult(new org.slackerdb.dbcli.assertion.ResultModel(
+                    0, 1, null, List.of(java.util.Arrays.asList((Object) null)),
+                    List.of("n"), List.of("INTEGER"), Map.of()));
+            assertEquals(0, fourth.run("select n from t;\n_set @z = RESULT.ROWS[0][0]\n"));
+            assertTrue(fourth.stderr().contains("Selector [RESULT.ROWS[0][0]] returned NULL."),
+                    fourth.stderr());
+        } finally {
+            fourth.close();
         }
     }
 

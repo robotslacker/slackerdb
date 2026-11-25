@@ -24,6 +24,7 @@ baseCommand:
       | sleep
       | spool
       | load
+      | useConnection
       | echo
       | ssh
       | job
@@ -74,7 +75,7 @@ loopCommand    : LOOP
 endloopCommand : ENDLOOP SEMICOLON? CRLF?;
 
 // 错误处理操作
-whenever:   WHENEVER WHENEVER_ERROR (WHENEVER_CONTINUE|(WHENEVER_EXIT WHENEVER_EXITCODE)) WHENEVER_SEMICOLON? CRLF?;
+whenever:   WHENEVER WHENEVER_ERROR (WHENEVER_CONTINUE|WHENEVER_FAIL|(WHENEVER_EXIT WHENEVER_EXITCODE)) WHENEVER_SEMICOLON? CRLF?;
 
 // 输出重定向：`_SPOOL <file>` 开始，`_SPOOL OFF` 停止。
 //
@@ -96,11 +97,16 @@ spool   : SPOOL
 //
 // 取值写成 (LOAD_EXPRESSION)+ 而不是一个：未加引号的文件名里有空格时，词法会在空格处拆开，
 // 访问器再用单个空格拼回（要保留连续空格就整段加引号）。
-load    : LOAD (loadJdbcDriver | loadTarget)? (LOAD_SEMICOLON)? LOAD_CRLF?;
+load    : LOAD (loadJdbcDriver | loadRdbms | loadTarget)? (LOAD_SEMICOLON)? LOAD_CRLF?;
 
 loadJdbcDriver : LOAD_JDBCDRIVER (LOAD_EXPRESSION)*;
 
 loadTarget : LOAD_EXPRESSION+;
+
+loadRdbms : LOAD_RDBMS (LOAD_EXPRESSION)*;
+
+// _USE <name>：切换命名连接（_CONNECT ... AS <name>，或 _LOAD RDBMS 载入的定义）
+useConnection : USE USE_NAME? (USE_SEMICOLON)? CRLF?;
 
 // 回显指定的文件
 echo

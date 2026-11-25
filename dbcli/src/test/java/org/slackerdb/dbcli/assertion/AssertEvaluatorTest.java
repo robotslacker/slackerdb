@@ -3,11 +3,13 @@ package org.slackerdb.dbcli.assertion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -108,7 +110,7 @@ class AssertEvaluatorTest {
         assertTrue(AssertEvaluator.evaluate("RESULT.ROWS[0][1] MATCHES 'a.*a'", model(), null).passed());
         assertTrue(AssertEvaluator.evaluate("RESULT.STATUS EXISTS", model(), null).passed());
         assertFalse(AssertEvaluator.evaluate("RESULT.ERRORCODE = NULL", model(), null).passed());
-        ResultModel withNull = new ResultModel(0, 1, null, List.of(java.util.Arrays.asList((Object) null)),
+        ResultModel withNull = new ResultModel(0, 1, null, List.of(Collections.singletonList((Object) null)),
                 List.of("A"), List.of("VARCHAR"), Map.of());
         assertTrue(AssertEvaluator.evaluate("RESULT.ROWS[0][0] = NULL", withNull, null).passed(), "= NULL 用来判空");
     }
@@ -159,5 +161,48 @@ class AssertEvaluatorTest {
         assertEquals("Assert successful.",
                 AssertEvaluator.evaluate((String) braced.parsedObject().get("expression"), model(),
                         (String) braced.parsedObject().get("assertName")).status());
+    }
+
+    @Test
+    @DisplayName("布尔写法：与 TRUE/FALSE 比较时 Y/1/yes/on 为真、N/0/no/off 为假")
+    void booleanWordsAreAccepted() {
+        ResultModel flags = new ResultModel(0, 1, null, List.of(List.of(1)),
+                List.of("A"), List.of("INTEGER"),
+                Map.of("ON", "Y", "ONE", "1", "YES", "yes", "OFF", "N", "ZERO", "0", "NO", "no"));
+
+        assertTrue(AssertEvaluator.evaluate("VAR.ON = true", flags, null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.ONE = TRUE", flags, null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.YES = true", flags, null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.OFF = false", flags, null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.ZERO = false", flags, null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.NO = false", flags, null).passed());
+        assertFalse(AssertEvaluator.evaluate("VAR.ON = false", flags, null).passed());
+        assertFalse(AssertEvaluator.evaluate("VAR.OFF = true", flags, null).passed());
+    }
+
+    @Test
+    @DisplayName("未定义 VAR.<名>：是 NULL（不是语法错），可用 = NULL / EXISTS 判断")
+    void undefinedVariablesAreNull() {
+        AssertEvaluator.Verdict missing = AssertEvaluator.evaluate("VAR.NOPE = 1", model(), null);
+        assertFalse(missing.passed());
+        assertFalse(missing.status().contains("SyntaxError"), missing.status());
+        assertTrue(AssertEvaluator.evaluate("VAR.NOPE = NULL", model(), null).passed());
+        assertFalse(AssertEvaluator.evaluate("VAR.NOPE EXISTS", model(), null).passed());
+        assertTrue(AssertEvaluator.evaluate("VAR.MYVAR EXISTS", model(), null).passed());
+    }
+
+    @Test
+    @DisplayName("点号下标 RESULT.ROWS.0.1 与 [0][1] 等价；select()/textOf 给 _SET 取值")
+    void dottedRowsAndSelect() {
+        assertTrue(AssertEvaluator.evaluate("RESULT.ROWS.0.1 = alpha", model(), null).passed());
+        assertTrue(AssertEvaluator.evaluate("RESULT.ROWS.1.0 = 2", model(), null).passed());
+        assertEquals(1, AssertEvaluator.select("RESULT.ROWS.0.0", model()));
+        assertEquals("alpha", AssertEvaluator.select("RESULT.ROWS.0.1", model()));
+        assertEquals("2", AssertEvaluator.textOf(AssertEvaluator.select("RESULT.ROWS.COUNT", model())));
+        assertEquals("10", AssertEvaluator.textOf(new java.math.BigDecimal("10")));
+        assertThrows(AssertSyntaxException.class,
+                () -> AssertEvaluator.select("RESULT.ROWS.9.9", model()));
+        assertThrows(AssertSyntaxException.class,
+                () -> AssertEvaluator.select("RESULT.ROWS.nope", model()));
     }
 }

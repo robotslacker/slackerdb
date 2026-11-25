@@ -105,6 +105,7 @@ channels {SQLSTATEMENT_CHANNEL }
 // 关键字
 CONNECT: '_CONNECT' -> pushMode(ConnectMode);
 SESSION: '_SESSION' -> pushMode(SessionMode);
+USE: '_USE' -> pushMode(UseMode);
 
 DISCONNECT: '_DISCONNECT';
 
@@ -255,6 +256,7 @@ CONNECT_STRING
             ;
 
 
+
 /**
  * 注释模式
  */
@@ -321,6 +323,20 @@ SESSION_NAME
             ;
 SESSION_END
         : ';'->mode(DEFAULT_MODE)
+        ;
+
+mode UseMode;
+USE_SPACE
+        : [ \t]+ -> channel(HIDDEN)
+        ;
+USE_NAME
+        : String
+        ;
+USE_SEMICOLON
+        : ';'
+        ;
+USE_CRLF
+        : CRLF -> popMode
         ;
 
 /**

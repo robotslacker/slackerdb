@@ -58,7 +58,7 @@ class SqlScriptParseTest {
         List<String> chunks = ScriptParseProbe.parseWholeScript(readScript("start.sql"));
 
         assertEquals(1, chunks.size(), "该脚本应只解析出一块命令，实际: " + chunks);
-        assertTrue(chunks.get(0).contains("_start"), "应包含 _start，实际: " + chunks);
+        assertTrue(chunks.getFirst().contains("_start"), "应包含 _start，实际: " + chunks);
     }
 
     @Test
@@ -99,9 +99,7 @@ class SqlScriptParseTest {
         assertFalse(ScriptParseProbe.parseOnce("> {% i=0 %}\n").ok(), "内嵌脚本 {% %} 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_DATA SET SEEDFILE DIR /tmp;\n").ok(), "_DATA 已从语法删除，应当解析失败");
         assertFalse(ScriptParseProbe.parseOnce("_MONITOR MANAGER ON\n").ok(), "_MONITOR 已从语法删除，应当解析失败");
-        // API 命名空间：整个 APILexer/APIParser 已删除
-        assertFalse(ScriptParseProbe.parseOnce("_USE API\n").ok(), "_USE API 已删除，应当解析失败");
-        assertFalse(ScriptParseProbe.parseOnce("_use sql\n").ok(), "_USE 已整体删除（只剩 SQL 命名空间），应当解析失败");
+
         // 作业的 worker 注册表：语句已删除
         assertFalse(ScriptParseProbe.parseOnce("_JOB REGISTER WORKER TO W1\n").ok(),
                 "_JOB REGISTER 已从语法删除，应当解析失败");
@@ -110,10 +108,21 @@ class SqlScriptParseTest {
     }
 
     @Test
-    @DisplayName("_LOAD JDBCDRIVER：只有这一个目标是语法认得的目标（其余目标是引擎报不支持）")
+    @DisplayName("_USE：命名连接切换，名字可带引号")
+    void useParses() {
+        assertTrue(ScriptParseProbe.parseOnce("_USE ODS\n").ok(), "_USE <name> 必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_USE \"My DB\";\n").ok(), "带引号的名字也必须能解析");
+    }
+
+    @Test
+    @DisplayName("_LOAD JDBCDRIVER / RDBMS：两个语法目标（其余目标由引擎报不支持）")
     void loadJdbcDriverParses() {
         assertTrue(ScriptParseProbe.parseOnce("_load jdbcdriver /opt/drivers/pg.jar\n").ok(),
                 "_LOAD JDBCDRIVER <jar> 必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_LOAD RDBMS metadata/rdbms\n").ok(),
+                "_LOAD RDBMS <dir|file> 必须能解析");
+        assertTrue(ScriptParseProbe.parseOnce("_LOAD RDBMS \"C:\\meta dir\\rdbms\";\n").ok(),
+                "带引号（含空格）的 metadata 路径也必须能解析");
         assertTrue(ScriptParseProbe.parseOnce("_LOAD JDBCDRIVER \"C:\\my dir\\pg driver.jar\";\n").ok(),
                 "带引号（含空格）的路径也必须能解析");
         assertTrue(ScriptParseProbe.parseOnce("_load jdbcdriver\n").ok(),

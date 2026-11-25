@@ -13,7 +13,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -105,7 +104,7 @@ class CliVariableScopeTest {
 
         assertEquals(0, result.exitCode, result.out);
         String childOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("J.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "J"),
                 StandardCharsets.UTF_8);
         assertTrue(childOut.contains("CHILD:global/session/${l}"), childOut);
         assertTrue(childOut.contains("CS:child"), childOut);
@@ -140,7 +139,7 @@ class CliVariableScopeTest {
 
         assertEquals(0, result.exitCode, result.out);
         String childOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("J.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "J"),
                 StandardCharsets.UTF_8);
         assertTrue(childOut.contains("CHILD:parent-session/${l}"), childOut);
         assertTrue(result.out.contains(
@@ -178,10 +177,10 @@ class CliVariableScopeTest {
 
         assertEquals(0, result.exitCode, result.out);
         String childOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("C.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "C"),
                 StandardCharsets.UTF_8);
         String grandOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("G.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "G"),
                 StandardCharsets.UTF_8);
         assertTrue(childOut.contains("CHILD:session/${l}"), childOut);
         assertTrue(grandOut.contains("GRAND:session/${l}"), grandOut);
@@ -212,7 +211,7 @@ class CliVariableScopeTest {
 
         assertEquals(0, result.exitCode, result.out);
         String readerOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("B.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "B"),
                 StandardCharsets.UTF_8);
         assertTrue(readerOut.contains("B:A"), readerOut);
     }
@@ -237,7 +236,7 @@ class CliVariableScopeTest {
 
         assertEquals(0, result.exitCode, result.out);
         String childOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("J.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "J"),
                 StandardCharsets.UTF_8);
         assertTrue(childOut.contains("V:job-param"), childOut);
     }

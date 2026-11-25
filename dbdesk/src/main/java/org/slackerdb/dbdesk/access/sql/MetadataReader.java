@@ -14,7 +14,7 @@ import java.util.List;
  * 元数据读取（库 → 表 → 列）。走标准 {@code information_schema}，不碰 DuckDB 私有函数 ——
  * 服务端将来换存储，这一层不用改。
  *
- * <p>实测 SlackerDB 0.2.2（DuckDB 底座）的 {@code information_schema} 可用：
+ * <p>实测 SlackerDB 0.2.3（DuckDB 底座）的 {@code information_schema} 可用：
  * 用户表在 {@code main} 或其它用户 schema 下，系统表在
  * {@code sysaux}/{@code duck_catalog}/{@code information_schema}/{@code pg_catalog}，
  * 这里默认把它们过滤掉 —— 元数据页只展示用户 schema，避免把 sysaux 暴露给使用者。</p>

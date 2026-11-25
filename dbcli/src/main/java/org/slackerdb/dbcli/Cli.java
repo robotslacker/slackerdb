@@ -200,16 +200,23 @@ public class Cli implements Callable<Integer> {
     private List<String> variables = new ArrayList<>();
 
     /**
+     * 主脚本的错误策略：{@code fail}（首个错误以 1 结束）或 {@code continue}（默认；只计数）。
+     *
+     * <p>作业的 {@code onerror=} 在进程模式下就翻译成这个选项；普通 CLI 运行默认仍是
+     * {@code continue}（脚本内部错误不改进程退出码，见 README §9.3）。</p>
+     */
+    @Option(
+            names = "--onerror",
+            paramLabel = "fail|continue",
+            description = "Error policy for the main script: fail (stop at the first error with exit code 1) "
+                    + "or continue (default: count only)."
+    )
+    private String onError;
+
+    /**
      * 完全静默：**终端上什么都不打印**——数据、状态行、错误、诊断、横幅一概不出现在
      * 终端（stdout 与 stderr；dbcli 实际只写 stdout），这次运行唯一留下的结果是**进程退出码**。
      *
-     * <p>实现是一条"总闸"：进 {@link #call()} 就把两个输出流换成丢弃流（{@link Writer#nullWriter()}），
-     * 再加上 {@link ScriptOutput} 自己的 silent 判断与日志后端降级 —— 三处一起保证
-     * "除了退出码，屏幕上什么都没有"。</p>
-     *
-     * <p><b>文件产物不受影响</b>：{@code --logfile} / {@code --reference} 的 log 与 {@code _SPOOL}
-     * 照常写（它们不是"打印"）。因此"同一次运行的 log"与是否 {@code --silent} 无关，
-     * 静默跑 CI 时证据仍然完整。</p>
      */
     @Option(
             names = "--silent",
@@ -423,6 +430,16 @@ public class Cli implements Callable<Integer> {
         PrintWriter out = terminal.out();
         PrintWriter err = terminal.err();
 
+        String errorPolicy = "continue";
+        if (onError != null && !onError.isBlank()) {
+            errorPolicy = onError.strip().toLowerCase(java.util.Locale.ROOT);
+            if (!errorPolicy.equals("fail") && !errorPolicy.equals("continue")) {
+                err.println("Invalid --onerror [" + onError + "]: expected fail or continue.");
+                err.flush();
+                return 2;
+            }
+        }
+
         // 输出格式不在这里选：`_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 是脚本/控制台里的开关
         // （见 §7.5）。命令行只负责"跑哪个脚本、连哪里"，不再有"怎么打印"的参数。
 
@@ -601,7 +618,7 @@ public class Cli implements Callable<Integer> {
             try {
                 return runEmbeddedScripts(runPlan, scriptFile, stdinScript, logFileTarget, referenceFile,
                         reportDirectory, actualOutputFile, paths, resolvedProfiles,
-                        sessionVariables, localVariables, variableTable, out, err);
+                        sessionVariables, localVariables, variableTable, out, err, errorPolicy);
             } finally {
                 cleanUpRunArtifacts(pidFileHolder, daemonCopy, daemonScriptTemp, scriptFile);
             }
@@ -610,6 +627,9 @@ public class Cli implements Callable<Integer> {
         try (SqlExecutor executor = new JdbcSqlExecutor();
              ScriptOutput scriptOutput = terminal.scriptOutput();
              ScriptContext context = new ScriptContext(executor, scriptOutput, resolver, paths)) {
+            if ("fail".equalsIgnoreCase(errorPolicy)) {
+                context.setWhenever(new ScriptContext.Whenever("error", "fail", 1));
+            }
             // 输出格式走默认值（table / 带表头 / 单格 40 列 / 整行 200 列）；
             // 脚本或 profile 里的 `_SET OUTFORMAT|HEADER|LINEWIDTH|COLWIDTH` 会按需改它
             // --logfile（或 --ref 隐含的 <脚本>.log）：把这次运行的数据输出写进文件
@@ -947,13 +967,15 @@ public class Cli implements Callable<Integer> {
                                    Path actualOutputFile, DbcliPaths paths, List<Path> resolvedProfiles,
                                    Map<String, String> sessionVariables,
                                    Map<String, String> localVariables,
-                                   Map<String, String> variableTable, PrintWriter out, PrintWriter err) {
+                                   Map<String, String> variableTable, PrintWriter out, PrintWriter err,
+                                   String errorPolicy) {
         DbcliRunner.Request.Builder builder = DbcliRunner.Request.builder()
                 .workingDirectory(paths.work())
                 .paths(paths)
                 .sessionVariables(sessionVariables)
                 .localVariables(localVariables)
                 .variables(variableTable)
+                .errorPolicy(errorPolicy)
                 .out(out)
                 .err(err);
         if (logFileTarget != null) {

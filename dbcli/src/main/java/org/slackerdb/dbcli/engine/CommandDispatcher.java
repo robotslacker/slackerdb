@@ -120,8 +120,16 @@ public final class CommandDispatcher implements AutoCloseable {
         try {
             switch (name) {
                 case "CONNECT" -> {
-                    sqlExecutor.connect(ir);
-                    outcomes.add(new CommandOutcome.Status("Database connected."));
+                    String sessionName = ir.get("sessionName") == null
+                            ? "" : String.valueOf(ir.get("sessionName")).strip();
+                    if (sessionName.isEmpty()) {
+                        sqlExecutor.connect(ir);
+                        outcomes.add(new CommandOutcome.Status("Database connected."));
+                    } else {
+                        sqlExecutor.connectAs(ir, sessionName);
+                        outcomes.add(new CommandOutcome.Status(
+                                "Database connected as [" + sessionName + "]."));
+                    }
                 }
                 case "DISCONNECT" -> {
                     if (!sqlExecutor.isConnected()) {
@@ -131,6 +139,7 @@ public final class CommandDispatcher implements AutoCloseable {
                         outcomes.add(new CommandOutcome.Status("Database disconnected."));
                     }
                 }
+
                 case "SESSION" -> outcomes.addAll(sqlExecutor.session(
                         ir.get("action") == null ? null : String.valueOf(ir.get("action")),
                         ir.get("sessionName") == null ? null : String.valueOf(ir.get("sessionName"))));

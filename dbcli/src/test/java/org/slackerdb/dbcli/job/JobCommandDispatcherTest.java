@@ -158,7 +158,7 @@ class JobCommandDispatcherTest {
     }
 
     @Test
-    @DisplayName("SHOW 产出结果集：表头 name/state/thread/elapsed/exitCode")
+    @DisplayName("SHOW 产出结果集：表头 name/state/thread/elapsed/exitCode/run/attempt/dir")
     void showProducesTable() {
         dispatcher.execute(ir("action", "startJobmanager"));
         dispatcher.execute(ir("action", "create", "jobName", "J2", "param", params()));
@@ -166,7 +166,7 @@ class JobCommandDispatcherTest {
 
         assertEquals(1, outcomes.size());
         CommandOutcome.Table table = (CommandOutcome.Table) outcomes.get(0);
-        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode"), table.headers());
+        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode", "run", "attempt", "dir"), table.headers());
         assertEquals(1, table.rows().size());
         List<Object> row = new ArrayList<>(table.rows().get(0));
         assertEquals("J2", row.get(0));
@@ -185,7 +185,7 @@ class JobCommandDispatcherTest {
 
         assertEquals(1, outcomes.size());
         CommandOutcome.Table table = (CommandOutcome.Table) outcomes.get(0);
-        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode"), table.headers());
+        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode", "run", "attempt", "dir"), table.headers());
         assertEquals(List.of("J1", "J2"),
                 table.rows().stream().map(row -> row.get(0)).toList());
         assertEquals("CREATED", table.rows().get(0).get(1));
@@ -197,7 +197,7 @@ class JobCommandDispatcherTest {
         CommandOutcome.Table table = (CommandOutcome.Table)
                 dispatcher.execute(ir("action", "show")).get(0);
 
-        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode"), table.headers());
+        assertEquals(List.of("name", "state", "thread", "elapsed", "exitCode", "run", "attempt", "dir"), table.headers());
         assertTrue(table.rows().isEmpty(), table.rows().toString());
     }
 

@@ -72,7 +72,7 @@ end;
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.2
+[CLIENT] VERSION: 0.2.3
 [CLIENT] Build Time: 2026-10-17 01:17:02 +08:00
 
 $ dbcli
@@ -95,6 +95,7 @@ create or read history.
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
 | `--logon <connect-string>` | connect before running the script (same shapes as `_connect`); the default comes from `SLACKERDB_LOGON`, the command line wins
 | `--var NAME=VALUE` | define a script variable, repeatable; used by `${name}`
+| `--onerror fail|continue` | error policy for the main script: `fail` stops at the first error with exit code 1; `continue` (default) only counts and leaves the exit code alone
 | `--profile <script>` | run this script **before** the main script / console, repeatable, in the given order
 | `--silent` | completely silent: nothing on the terminal, only the exit code is left (log files are still written)
 | `--home_dir <dir>`, `--home-dir <dir>` | code directory (read-only); default: current directory; env `DBCLI_HOME`
@@ -205,6 +206,7 @@ sync); use `_help <command>` for the details of one command.
 * `_CONNECT <host>:<port>/<service>[?k=v]`
 * `_CONNECT [<user>[/<password>]@]jdbc:slackerdb://<host>:<port>/[<database>]`
 * `_CONNECT [<user>[/<password>]@]jdbc:<scheme>:<url>`
+* `_CONNECT <connect-string> AS <name>`
 * `_DISCONNECT`
 * `_ECHO ... echo off`
 * `_ECHO @name ... echo off`
@@ -217,11 +219,13 @@ sync); use `_help <command>` for the details of one command.
 * `_ENDIF`
 * `_JOB ...`
 * `_LOAD JDBCDRIVER <jar>`
+* `_LOAD RDBMS <dir|file>`
 * `_LOOP [<count>|WHILE {% <condition> %}|UNTIL {% <condition> %}|FOREVER]`
 * `_LOOP BREAK|CONTINUE`
 * `_ENDLOOP`
 * `_SESSION SAVE|RESTORE|RELEASE|SAVEURL|SHOW <name>`
 * `_SET [LOCAL|SESSION|GLOBAL] @name <value>`
+* `_SET @name = <selector>`
 * `_SET ECHO ON|OFF`
 * `_SET FEEDBACK ON|OFF`
 * `_SET TERMOUT ON|OFF`
@@ -239,7 +243,8 @@ sync); use `_help <command>` for the details of one command.
 * `_SPOOL <file>`
 * `_SSH ...`
 * `_START <script> [args...]`
-* `_WHENEVER ERROR CONTINUE|EXIT <n>`
+* `_USE <name>`
+* `_WHENEVER ERROR CONTINUE|FAIL|EXIT <n>`
 // END GENERATED: help-catalog
 
 === 7.1 SQL statements
@@ -274,9 +279,24 @@ _session SAVEURL url1        # remember only the URL of the current connection
 _session RESTORE url1        # reconnect with that URL
 _session RELEASE name1       # drop the name (the connection closes when no name refers to it any more)
 _session SHOW                # result set: name / url / current
+_connect 127.0.0.1:3175/db1 AS ODS        # connect and register a named connection (also current)
+_connect jdbc:sqlite:/data/x.db AS LITE   # other drivers accept AS too (the name may be quoted)
+_use ODS                                  # switch to a named connection
+_load RDBMS metadata/rdbms                # read Hop metadata/rdbms/*.json
+_use SDC_database                         # connect/switch using a name from the metadata
 ----
 
 Reconnecting (`_connect` / `RESTORE`) keeps the current `_set autocommit` value.
+
+`_connect ... AS <name>` registers the new connection under that name and makes it current; switch later
+with `_USE <name>`. `_USE` first looks for a live named session (same as `_SESSION RESTORE`; a SAVEURL entry
+reconnects), then for a definition loaded by `_LOAD RDBMS <dir|file>` and connects it. An unknown name is a
+readable error and leaves the current connection untouched.
+
+`_LOAD RDBMS` reads Hop's `metadata/rdbms/*.json` (a directory or a single file); a relative path is looked
+up as WORK, then the current script directory, then HOME. `${...}` inside the JSON is **not** expanded at
+load time: it is resolved by `_USE` with the variables of that moment (`--var`, environment, `_SET`). A later
+definition with the same name replaces an earlier one; a file that fails to parse is skipped with a notice.
 
 === 7.3 `_assert`
 
@@ -307,6 +327,11 @@ _assert {% 3==3 %}                                // constant assertion
 Comparators: `=` (`==`), `<>` (`!=`), `>`, `>=`, `<`, `<=`, `CONTAINS`, `NOTCONTAINS`, `MATCHES` (whole-string
 regex), `EXISTS` (left side is not NULL; no right side). Two numbers compare numerically, otherwise as text
 (case-sensitive).
+
+When one side is the boolean literal `TRUE`/`FALSE`, the other side is read as a human-written boolean:
+`Y`, `1`, `yes`, `on`, `t` are true; `N`, `0`, `no`, `off`, `f` are false (case-insensitive). An undefined
+`VAR.<name>` is NULL instead of a syntax error: `_assert {% VAR.x = NULL %}` tests "not defined",
+`_assert {% VAR.x EXISTS %}` tests "defined" (an empty string still counts as defined).
 
 A passing assertion prints `Assert successful.` (`Assert [name] successful.` when named); a failing one prints
 `Assert [name] fail.` and counts as an error; a failure triggers `_whenever error exit n`.
@@ -356,10 +381,22 @@ _set @name value        # LOCAL variable (default; visible in this job/script on
 _set LOCAL @name value  # same as _set @name
 _set SESSION @name value # this job + jobs forked from it; not the parent/parallel jobs
 _set GLOBAL @name value  # all jobs and processes sharing this WORK (SQLite-backed)
+_set @name = RESULT.ROWS[0][0]  # take the value from the last SQL result (selectors below)
 ----
 
 `echo`, `feedback`, `termout`, `autocommit` and `looptrace` default to `on`; `timing`, `time` and
 `diff_report_html` default to `off`; the switches only accept `on` / `off`.
+
+`_set @name = <selector>` takes the same selectors as `_assert` (`RESULT.*`, `RUN.*`, `JOB.*`, `VAR.*`,
+`ENV.*`, `API.*`) and reads them from the **last SQL result**; `=` is only a separator (`_set @x = 5` is
+the same as `_set @x 5`). A NULL selector value or an out-of-range row/column is reported as one readable
+error and the variable is not assigned. Example:
+
+[source,sql]
+----
+select max(name::int) from ods_jtls.ex_aar_run;
+_set @CURRENT_RUN = RESULT.ROWS[0][0]
+----
 
 Variable scopes have the priority **LOCAL > SESSION > GLOBAL > `--var`**. `_set @name` and
 `_set LOCAL @name` affect only the current job and are not inherited by forked jobs. `_set SESSION`
@@ -415,11 +452,12 @@ levels.
 [source,sql]
 ----
 _whenever error continue    # keep going after an error (default)
+_whenever error fail        # stop right away with exit code 1 (same as exit 1; intent: job failed)
 _whenever error exit 3      # stop with exit code 3 on an error
 ----
 
-Every error is printed and counted; without `_whenever error exit n` the script keeps going and the exit code
-is unaffected (still 0).
+Every error is printed and counted; with `continue` the script keeps going and the exit code is unaffected
+(still 0). `fail` / `exit n` stop immediately; `fail` is the intent-revealing spelling of `exit 1`.
 
 === 7.9 `_sleep` / `_host` / `_help` / `_exit`
 
@@ -446,9 +484,10 @@ output file.
 _job jobmanager on                              # enable the job manager
 _job create JOB1 script=child.sql k1=v1         # define a job (script is required; other k=v are variables)
 _job create JOB2 script=child.sql mode=process  # run it as its own process (harder isolation)
+_job create JOB3 script=child.sql onerror=continue  # errors only count (old behavior); onerror=fail is the default
 _job start JOB1                                 # start it
 _job wait JOB1 timeout=10                       # wait for it (seconds; without a timeout it waits forever)
-_job show JOB1                                  # name/state/thread/elapsed/exitCode
+_job show JOB1                                  # name/state/thread/elapsed/exitCode/run/attempt/dir
 _job show                                       # the same table for every job (sorted by name)
 _job timer GO                                   # release timer point GO
 _job wait TIMER:GO                              # wait at timer point GO
@@ -457,11 +496,22 @@ _job shutdown JOB1                              # request a stop, interrupt if i
 _job jobmanager off                             # stop accepting new jobs
 ----
 
+* `onerror=fail` (**default**): the child script stops at its first error as if it had `_whenever error exit 1`,
+  and the job becomes `FAILED`; the child script needs no `_whenever` of its own. `onerror=continue` keeps the
+  old behavior (errors only count; the script's own exit code decides). An explicit `_whenever` in the child
+  still overrides this initial policy.
+* Job log directories are stable: `OUTPUT/jobs/<scope>/<job>/<run>.<attempt>.out`. `<scope>` is `root`, or
+  `root/<parent job>` for children started by a process job; `<run>` is the round label and `<attempt>` is
+  `001`, `002`, ... for repeated starts of that job. Only the file name changes per round; the directory is
+  predictable. `_job show` exposes `run`/`attempt`/`dir`; the full path is
+  `OUTPUT/jobs/<dir>/<run>.<attempt>.out`. `OUTPUT/jobs/index.tsv` appends `START`/`END` rows (time, run,
+  scope, job, attempt, mode, dir, state, exit, failure). Root startup **clears all of OUTPUT, including
+  `jobs`**: the logs belong to the current run only. Archive them yourself before the next run if you need them.
 * `mode=thread` (default) runs in a thread of the same JVM; `mode=process` is its own dbcli process (it can be
   hard-timed out and the process tree killed).
 * A `timeout=` on `_job wait` only means "this wait did not get there" (the job keeps running and stays
   `RUNNING`); use `abort` / `shutdown` to actually stop it.
-* Every job writes one output file `<job name>.out` (stdout + stderr), readable once `_job wait` returns.
+* A job writes its stdout + stderr into one `.out` (path above), readable once `_job wait` returns.
 * The shared coordination database is `WORK/dbcli_log.db`; it is created on every run even when `_job` is
   never used, is **not** removed on normal close, and is recycled by the next root run's WORK clear.
 * Audit: every completed job execution appends one row to `job_audit` in that database:
@@ -474,8 +524,8 @@ _job jobmanager off                             # stop accepting new jobs
   immediately; a job that does not respond yet stays `RUNNING` (as `_job show` reports) and lands on the
   requested state once it actually ends.
 * A `FAILED` / `TIMEOUT` job counts as an error; a failure that no `_job wait` ever checked is reported at the
-  end of the run (the process exit code still follows §9.3: errors inside a script do not change it — write
-  `_whenever error exit 1` if you want a gate).
+  end of the run (the parent script's exit code still follows §9.3 — write
+  `_whenever error fail` / `exit 1` in the parent if you want a gate).
 * Synchronization barrier: one script releases `_job timer X`, another waits with `_job wait TIMER:X`; this
   works in both modes.
 
@@ -567,6 +617,8 @@ _endloop
 
 * Conditions must be written as `{% <left> <operator> <right> %}`; the selectors/comparators are the same as
   `_assert`. Prefer `VAR.<name>` inside conditions.
+* Boolean switches can be compared with `true`/`false` directly: `Y`/`1`/`yes`/`on` count as true and
+  `N`/`0`/`no`/`off` as false. An undefined `VAR.<name>` is NULL (false), not a condition error.
 * `_if` / `_elseif` / `_else` / `_endif` and `_loop` / `_loop break` / `_loop continue` / `_endloop` each take
   their own line (indentation is allowed).
 * Branches are tested top-down and only the first true branch runs. A condition error abandons the whole
@@ -655,8 +707,12 @@ environment variable.
 
 * A defined name does not look at the environment; an undefined name without an environment variable is left
   **as written** (never an empty string).
+* Defaults: `${name:-default}` uses `default` when the name is undefined **or empty** (same as the shell's
+  `:-`); the default is plain text (no second substitution, no nested `${}`). Without a default the
+  left-as-written rule above applies.
 * After `_api`, `API.*` (`API.STATUS`, `API.JSON.token`, ...) participates as runtime variables; a missing
-  `${API.*}` is reported as `Unknown API value [...]` instead of being left as written.
+  `${API.*}` is reported as `Unknown API value [...]` instead of being left as written (with `:-default`
+  the default is used).
 * Variable names are case-sensitive; substitution happens once (the result is not scanned again).
 * To keep `${...}` literally, escape it with a backslash: `\${name}`.
 * To preset a batch of variables, run a setup script with `--profile <script>`.

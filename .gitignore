@@ -30,3 +30,6 @@ dbdesk/vite.generated.ts
 dbdesk/vite.config.ts
 dbdesk/tsconfig.json
 dbdesk/types.d.ts
+
+/jtls
+/dbclijtls

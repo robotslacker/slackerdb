@@ -155,6 +155,13 @@ public final class JdbcSqlExecutor implements SqlExecutor {
 
     @Override
     public void connect(Map<String, Object> ir) {
+        connectAs(ir, currentSessionName);
+    }
+
+    @Override
+    public void connectAs(Map<String, Object> ir, String sessionName) {
+        String targetSession = sessionName == null || sessionName.isBlank()
+                ? currentSessionName : sessionName.strip();
         ConnectionTarget target = buildTarget(ir);
         Connection connection;
         try {
@@ -165,10 +172,35 @@ public final class JdbcSqlExecutor implements SqlExecutor {
                     + connectFailed.getMessage(), connectFailed);
         }
         // 先建好新连接再替换当前槽位：连接失败时旧会话不受影响
-        SavedSession previous = sessions.put(currentSessionName, new SavedSession(target, connection));
+        SavedSession previous = sessions.put(targetSession, new SavedSession(target, connection));
         // 旧连接只在**没有别的名字还指着它**时才关：`_connect` 之前 `_session SAVE A` 过的名字
         // 仍然代表那条活的连接，直接关掉会让 RESTORE A 得到一个已关闭的连接（报"connection is closed"）。
         closeIfUnreferenced(previous);
+        currentSessionName = targetSession;
+    }
+
+    @Override
+    public String useSession(String sessionName) {
+        if (sessionName == null || sessionName.isBlank()) {
+            return "Connection name is missing for _USE.";
+        }
+        String name = sessionName.strip();
+        SavedSession saved = sessions.get(name);
+        if (saved == null) {
+            return "Connection [" + name + "] is not defined.";
+        }
+        if (saved.connection() != null) {
+            currentSessionName = name;
+            return null;
+        }
+        // SAVEURL：按记下的 URL 重新连一条（与 _SESSION RESTORE 同一语义）
+        try {
+            sessions.put(name, new SavedSession(saved.target(), openWithState(saved.target())));
+            currentSessionName = name;
+            return null;
+        } catch (SQLException reconnectFailed) {
+            return "Cannot use connection [" + name + "]: " + reconnectFailed.getMessage();
+        }
     }
 
     @Override

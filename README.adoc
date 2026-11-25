@@ -51,24 +51,24 @@ It runs either as a standalone server (`dbserver`, `dbproxy`) or **embedded dire
     mvn clean compile package -DskipTests
 
     # All compiled results will be placed in the dist directory:
-    #    slackerdb-dist_0.2.2.zip
+    #    slackerdb-dist_0.2.3.zip
     #        distribution package - standalone jar packages,
     #        default configuration files and start/stop scripts.
-    #    slackerdb-src_0.2.2.zip
+    #    slackerdb-src_0.2.3.zip
     #        source package - the complete multi-module Maven project, the same
     #        content a shallow clone would give you (no git history, no build
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
-    #    slackerdb-docs_0.2.2.zip   (only when built with -Ppdf)
+    #    slackerdb-docs_0.2.3.zip   (only when built with -Ppdf)
     #        PDF documentation - README.pdf and README-CN.pdf at the top level,
     #        the dbcli manual (README.pdf / README-CN.pdf) under dbcli/.
 
     # PDF documentation is not built by default, and it is not packed into the
-    # distribution package either: the PDFs ship in slackerdb-docs_0.2.2.zip.
+    # distribution package either: the PDFs ship in slackerdb-docs_0.2.3.zip.
     # To generate them, add -Ppdf:
     #    mvn -Ppdf clean compile package -DskipTests
     # To rebuild only the documentation, build the docs module on its own:
-    # that writes dist/slackerdb-docs_0.2.2.zip and leaves the release
+    # that writes dist/slackerdb-docs_0.2.3.zip and leaves the release
     # packages untouched.
     #    mvn -Ppdf -pl docs package
 ....
@@ -128,37 +128,37 @@ Run the following commands to complete the build:
 ==== Start db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start
 ....
 
 ==== Stop db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar stop
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar stop
 ....
 
 ==== Check db status
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar status
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar status
 ....
 
 ==== Start db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar start
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar start
 ....
 
 ==== Stop db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar stop
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar stop
 ....
 
 ==== Check proxy status
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.2-standalone.jar status
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar status
 ....
 
 ==== Server configuration file template
@@ -601,7 +601,7 @@ The proxy's own status plus every currently registered backend. It uses the late
 ----
 {
   "role": "proxy",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "pid": 12345,
   "uptimeSeconds": 3600,
   "managementPort": 18080,
@@ -658,7 +658,7 @@ Declares the management API contract version and the proxy's capabilities so cli
 ----
 {
   "apiVersion": 1,
-  "proxy": { "version": "0.2.2", "pid": 12345 },
+  "proxy": { "version": "0.2.3", "pid": 12345 },
   "ports": { "pg": 15432, "management": 18080, "managementEnabled": true },
   "managementForwarding": { "enabled": true, "prefixMode": "alias" },
   "provisioning": {
@@ -1001,7 +1001,7 @@ socket=/tmp/.s.slackerdb.4309
 Alternatively, use the `--socket` command-line parameter:
 
 ....
-java -jar dbserver/target/slackerdb-dbserver-0.2.2-standalone.jar start --socket /tmp/.s.slackerdb.4309
+java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --socket /tmp/.s.slackerdb.4309
 ....
 
 When `socket` is configured, the server listens on both the TCP port and the UDS socket simultaneously. Clients can connect via either method.
@@ -1216,7 +1216,7 @@ Returns comprehensive server status information, including server details, datab
 {
   "server": {
     "status": "RUNNING",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "build": "2025-12-04 10:00:00.000 UTC",
     "pid": 12345,
     "now": "2025-12-04 15:20:00",
@@ -2273,7 +2273,7 @@ port that a client configuration cannot address.
 
 [source,shell]
 ----
-java -jar slackerdb-dbserver-0.2.2-standalone.jar --conf conf/dbserver.conf \
+java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
   --port 15432 --portx 18080 start
 ----
 
@@ -3401,7 +3401,7 @@ The plugin project needs to depend on the `slackerdb‑plugin` module. Add the f
 <dependency>
     <groupId>org.slackerdb</groupId>
     <artifactId>slackerdb-plugin</artifactId>
-    <version>0.2.2</version>
+    <version>0.2.3</version>
     <scope>provided</scope>
 </dependency>
 ----
@@ -3596,7 +3596,7 @@ cd plugin-example
 mvn clean package
 ----
 +
-The resulting JAR file (`plugin‑example‑0.2.2.jar`) will be placed in the `target` directory.
+The resulting JAR file (`plugin‑example‑0.2.3.jar`) will be placed in the `target` directory.
 
 2. *Deploy to a SlackerDB server*:
    - Copy the JAR file to the server's plugin directory (configured via `plugins_dir` parameter).
@@ -3631,7 +3631,7 @@ The `src/main/resources/plugin.properties` file contains the plugin metadata:
 ----
 plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.2.2
+plugin.version=0.2.3
 plugin.requires=*
 ----
 

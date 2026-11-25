@@ -11,7 +11,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * 不直接探测、不直接杀 dbserver 进程</b>；集群实例的创建/启停/销毁全部委托给 dbproxy
  * 的管理 API。因此它既能管理远端实例，也不会与服务端版本节奏绑死。</p>
  *
- * <p>技术基线：仓库 0.2.2 起整仓 **Java 21**；本模块额外要求 **Spring Boot 4.1.x**（Vaadin 25 的前提），
+ * <p>技术基线：仓库 0.2.3 起整仓 **Java 21**；本模块额外要求 **Spring Boot 4.1.x**（Vaadin 25 的前提），
  * 用自包含 BOM 导入，只在模块内生效（见 {@code pom.xml} 的说明）。</p>
  */
 @SpringBootApplication

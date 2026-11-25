@@ -147,7 +147,7 @@ class CliJobFailureTest {
         assertEquals(0, result.exitCode, "没被检查的 BAD 仍要让整次运行失败; stderr: " + result.out);
         assertTrue(result.out.contains("Job [GOOD] finished with exit code 0."), result.out);
         String goodOut = Files.readString(
-                tempDir.resolve("output").resolve("jobs").resolve("GOOD.out"),
+                TestJobLogs.latest(tempDir.resolve("output"), "GOOD"),
                 StandardCharsets.UTF_8);
         assertFalse(goodOut.contains("Job [BAD]"), "兄弟作业的失败不该写进 GOOD.out: " + goodOut);
         assertFalse(goodOut.contains("never checked"), goodOut);
@@ -171,5 +171,94 @@ class CliJobFailureTest {
         assertEquals(0, result.exitCode, "TIMEOUT 是失败; stderr: " + result.out);
         assertTrue(result.out.contains("Job [j1] timeout."), result.out);
 
+    }
+    // ------------------------------------------------------ 作业默认错误策略
+
+    /** 子脚本：先制造一个 SQL 错误，再 echo 一行（用来判断错误后有没有继续跑）。 */
+    private Path sqlErrorChild(String name) throws Exception {
+        Path script = tempDir.resolve(name);
+        Files.writeString(script, """
+                select * from no_such_table;
+                _echo
+                after-error
+                echo off
+                """, StandardCharsets.UTF_8);
+        return script;
+    }
+
+    @Test
+    @DisplayName("作业默认 onerror=fail：SQL 错误让作业 FAILED，子脚本不用写 _WHENEVER")
+    void jobSqlErrorFailsByDefault() throws Exception {
+        sqlErrorChild("child.sql");
+        Path script = parent("default.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE j1 script=child.sql
+                _JOB START j1
+                _JOB WAIT j1
+                """);
+
+        Result result = run("--execute", script.toString());
+
+        assertEquals(0, result.exitCode, "父脚本自身仍按 §9.3 退出 0; " + result.out);
+        assertTrue(result.out.contains("Job [j1] finished with exit code 1."), result.out);
+        String jobOut = Files.readString(
+                TestJobLogs.latest(tempDir.resolve("output"), "j1"),
+                StandardCharsets.UTF_8);
+        assertTrue(jobOut.contains("Not connected."), jobOut);
+        assertFalse(jobOut.contains("after-error"), "默认 fail 必须在首个错误处停下: " + jobOut);
+    }
+
+    @Test
+    @DisplayName("onerror=continue：保留旧行为（错误只计数，脚本继续跑，作业 DONE）")
+    void jobOnErrorContinueKeepsOldBehavior() throws Exception {
+        sqlErrorChild("child.sql");
+        Path script = parent("continue.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE j1 script=child.sql onerror=continue
+                _JOB START j1
+                _JOB WAIT j1
+                """);
+
+        Result result = run("--execute", script.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Job [j1] finished with exit code 0."), result.out);
+        String jobOut = Files.readString(
+                TestJobLogs.latest(tempDir.resolve("output"), "j1"),
+                StandardCharsets.UTF_8);
+        assertTrue(jobOut.contains("after-error"), "continue 出错后应继续跑: " + jobOut);
+    }
+
+    @Test
+    @DisplayName("onerror 取值写错：_JOB CREATE 立刻报可读错误，不创建作业")
+    void invalidOnErrorIsRejected() throws Exception {
+        sqlErrorChild("child.sql");
+        Path script = parent("bad.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE j1 script=child.sql onerror=ignore
+                """);
+
+        Result result = run("--execute", script.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("onerror must be 'fail' or 'continue', but was [ignore]."), result.out);
+        assertFalse(result.out.contains("Job [j1] created."), result.out);
+    }
+
+    @Test
+    @DisplayName("进程模式同样默认 onerror=fail（--onerror 透传到子进程）")
+    void processJobSqlErrorFailsByDefault() throws Exception {
+        sqlErrorChild("child.sql");
+        Path script = parent("process.sql", """
+                _JOB JOBMANAGER ON
+                _JOB CREATE p script=child.sql mode=process
+                _JOB START p
+                _JOB WAIT p
+                """);
+
+        Result result = run("--execute", script.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Job [p] finished with exit code 1."), result.out);
     }
 }

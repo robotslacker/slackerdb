@@ -23,7 +23,7 @@ import java.util.Map;
  *                             （终态不是 DONE/FAILED 时按状态词："Job [名] aborted."/"… shutdown."/
  *                              "… timeout."）
  *                             定时点："Timer point [名] released." / "… wait timed out."
- *   SHOW &lt;名&gt;             → 结果集（表头 name/state/thread/elapsed/exitCode；thread 列在两种执行层下的
+ *   SHOW &lt;名&gt;             → 结果集（表头 name/state/thread/elapsed/exitCode/run/attempt/dir；thread 列在两种执行层下的
  *                              取值见类注释末尾）
  *   SHOW（无参数）          → 同样的表头，列出**全部**作业（按 name 排序）
  *   ABORT &lt;名&gt;            → "Job [名] aborted."
@@ -156,16 +156,39 @@ public final class JobCommandDispatcher {
         List<List<Object>> rows = new ArrayList<>();
         if (requested != null && !String.valueOf(requested).isBlank()) {
             Job job = manager.show(String.valueOf(requested));
-            rows.add(new ArrayList<>(job.describe()));
+            rows.add(showRow(job));
         } else {
             List<Job> jobs = new ArrayList<>(manager.jobs());
             jobs.sort(java.util.Comparator.comparing(Job::name));
             for (Job job : jobs) {
-                rows.add(new ArrayList<>(job.describe()));
+                rows.add(showRow(job));
             }
         }
         outcomes.add(new CommandOutcome.Table(
-                List.of("name", "state", "thread", "elapsed", "exitCode"), rows));
+                List.of("name", "state", "thread", "elapsed", "exitCode", "run", "attempt", "dir"), rows));
+    }
+
+    /**
+     * 一行 SHOW：原有 5 列 + {@code run}/{@code attempt}/{@code dir}。
+     *
+     * <p>目录只按 scope/作业名稳定分层，轮次/attempt 在文件名里：
+     * {@code OUTPUT/jobs/<dir>/<run>.<attempt>.out}。三列都不长，表格默认宽度下不会被截断；
+     * 测试的旧 logDirectory 没有 run/attempt 概念，这三列留空。</p>
+     */
+    private List<Object> showRow(Job job) {
+        List<Object> row = new ArrayList<>(job.describe());
+        Path log = job.stdoutFile();
+        if (log == null || !manager.scopedLogs()) {
+            row.add("");
+            row.add("");
+            row.add("");
+            return row;
+        }
+        row.add(manager.paths().runLabel());
+        int attempt = manager.attemptOf(job.jobId());
+        row.add(attempt <= 0 ? "" : String.format("%03d", attempt));
+        row.add(manager.logDirectory().relativize(log.getParent()).toString());
+        return row;
     }
 
     private void wait(Map<String, Object> ir, List<CommandOutcome> outcomes) {

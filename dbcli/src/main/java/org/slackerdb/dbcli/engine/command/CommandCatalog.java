@@ -27,6 +27,7 @@ public final class CommandCatalog {
             new SleepCommand(),
             new SpoolCommand(),
             new StartCommand(),
+            new UseCommand(),
             new WheneverCommand());
 
     private static final Map<String, ScriptCommand> BY_NAME;

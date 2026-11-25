@@ -43,15 +43,15 @@ public final class ScriptContext implements AutoCloseable {
      */
 
     /**
-     * {@code _WHENEVER ERROR CONTINUE|EXIT n} 的设置。
+     * {@code _WHENEVER ERROR CONTINUE|FAIL|EXIT n} 的设置。
      *
      * @param condition IR 的 {@code condition}（当前只有 {@code error}）
-     * @param action    {@code continue} / {@code exit}
+     * @param action    {@code continue} / {@code fail} / {@code exit}
      * @param exitCode  {@code exit} 时使用的退出码
      */
     public record Whenever(String condition, String action, int exitCode) {
 
-        /** 默认行为：错误计数后继续（{@code _WHENEVER ERROR EXIT n} 才会中断）。 */
+        /** 默认行为：错误计数后继续（{@code _WHENEVER ERROR FAIL} / {@code EXIT n} 才会中断）。 */
         public static Whenever continueOnError() {
             return new Whenever("error", "continue", 0);
         }
@@ -61,6 +61,9 @@ public final class ScriptContext implements AutoCloseable {
     private final ScriptOutput output;
     private final VariableResolver variables;
     private final DbcliPaths paths;
+
+    /** `_LOAD RDBMS` 载入的命名连接定义；每个会话一份，`_USE` 用。 */
+    private final ConnectionCatalog connections = new ConnectionCatalog();
     private final Path workingDirectory;
     private final CommandDispatcher dispatcher;
 
@@ -169,6 +172,11 @@ public final class ScriptContext implements AutoCloseable {
     /** 本次运行的三目录（自动写点的唯一入口）。 */
     public DbcliPaths paths() {
         return paths;
+    }
+
+    /** 命名连接定义（`_LOAD RDBMS` 填，`_USE` 读）。 */
+    public ConnectionCatalog connections() {
+        return connections;
     }
 
     /** 当前脚本所在目录（stdin/控制台/无脚本时为 WORK）；用于 `_START`/`_JOB`/输入解析。 */

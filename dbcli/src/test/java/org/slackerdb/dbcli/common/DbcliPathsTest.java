@@ -94,19 +94,23 @@ class DbcliPathsTest {
     }
 
     @Test
-    @DisplayName("root 清空：保留根与 .dbcli/lock，删除旧内容/旧作业库")
+    @DisplayName("root 清空：保留根/.dbcli/lock，删除包括 jobs 在内的一切旧内容")
     void clearsContentsAndKeepsLock(@TempDir Path dir) throws Exception {
         Path home = Files.createDirectories(dir.resolve("home"));
         Path work = Files.createDirectories(dir.resolve("work"));
         Path output = Files.createDirectories(dir.resolve("output"));
         Files.writeString(work.resolve("old.txt"), "old");
         Files.writeString(output.resolve("old.out"), "old");
+        Path oldJobLog = Files.createDirectories(output.resolve("jobs").resolve("oldrun"));
+        Files.writeString(oldJobLog.resolve("x.out"), "keep");
 
         DbcliPaths paths = DbcliPaths.resolve(home.toString(), work.toString(), output.toString(), false);
         paths.prepareRun(true);
         try {
             assertFalse(Files.exists(work.resolve("old.txt")));
             assertFalse(Files.exists(output.resolve("old.out")));
+            assertFalse(Files.exists(oldJobLog.resolve("x.out")),
+                    "OUTPUT 必须整轮清空，不能残留 job 日志");
             assertTrue(Files.exists(paths.workLock()), "lock 必须保留");
             assertTrue(Files.exists(paths.outputLock()), "lock 必须保留");
         } finally {

@@ -9,11 +9,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 /**
- * 一个作业的**输出目标**：只知道一个文件 {@code <日志目录>/<作业名>.out}。
+ * 一个作业的**输出目标**：只知道一个文件（生产路径由 {@code JobManager} 决定：
+ * {@code OUTPUT/jobs/<scope>/<job>/<run>.<attempt>.out}；测试的显式 logDirectory 仍是扁平名）。
  *
  * <h2>为什么必须是文件而不是父进程的 stdout</h2>
  * <p>并发作业共享一个 JVM，如果都往父脚本的 stdout 写，行就会交错，父脚本的输出也不再是"父脚本的产出"。
- * 因此每个作业的输出落到 {@code <日志目录>/<作业名>.out}。</p>
+ * 因此每个作业的输出落到自己的文件（见类注释的路径）。</p>
  *
  * <h2>为什么只有 .out，没有 .err</h2>
  * <p>作业的 stdout 与 stderr **写进同一个文件**（按发生顺序逐行追加）：一个作业的"输出"是一份记录，

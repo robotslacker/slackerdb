@@ -68,6 +68,15 @@ public final class AssertEvaluator {
 
     private static final Pattern INDEX_PATTERN = Pattern.compile("\\[(\\d+)]");
 
+    /** 点号下标：{@code RESULT.ROWS.0.1} 等价于 {@code RESULT.ROWS[0][1]}（{@code _SET} 取值用）。 */
+    private static final Pattern DOTTED_CELL_PATTERN = Pattern.compile("(\\d+)\\.(\\d+)");
+
+    /** 与 {@code TRUE}/{@code FALSE} 比较时，这些写法按布尔解释（不区分大小写）。 */
+    private static final java.util.Set<String> TRUE_WORDS = java.util.Set.of(
+            "true", "t", "y", "yes", "on", "1");
+    private static final java.util.Set<String> FALSE_WORDS = java.util.Set.of(
+            "false", "f", "n", "no", "off", "0");
+
     private AssertEvaluator() {
     }
 
@@ -86,6 +95,26 @@ public final class AssertEvaluator {
             // （例如 MATCHES 里写了非法正则会抛 PatternSyntaxException）。
             return new Verdict(false, "Assert fail. SyntaxError =>[" + evaluationError.getMessage() + "]");
         }
+    }
+
+    /**
+     * 取值器求值（{@code _SET @x = <selector>} 用）：语法与 {@code _ASSERT} 完全相同。
+     *
+     * <p>与 {@link #evaluate} 的区别只有两点：没有断言名/状态文案，失败时抛可读异常；
+     * 未定义的 {@code VAR.<名>} 返回 {@code null}（与断言里的 NULL 语义一致）。</p>
+     *
+     * @param model 结果模型（可为 null，等价于空模型）
+     * @return 取值器的值（可能是 null）
+     * @throws AssertSyntaxException 取值器不认识 / 下标越界
+     */
+    public static Object select(String selector, ResultModel model) {
+        ResultModel effective = model == null ? ResultModel.empty() : model;
+        return resolveSelector(selector == null ? "" : selector.strip(), effective);
+    }
+
+    /** 取值器值的文本形态：与 {@code ${}} 替换一致（BigDecimal 用手写十进制，不出现科学计数法）。 */
+    public static String textOf(Object value) {
+        return asText(value);
     }
 
     /** 只求布尔值（供引擎在"断言失败要计错误"时判断用）。 */
@@ -216,14 +245,16 @@ public final class AssertEvaluator {
     private static Object parseLiteral(String text) {
         String trimmed = text.strip();
         String upper = trimmed.toUpperCase(Locale.ROOT);
-        if ("NULL".equals(upper)) {
-            return null;
-        }
-        if ("TRUE".equals(upper)) {
-            return Boolean.TRUE;
-        }
-        if ("FALSE".equals(upper)) {
-            return Boolean.FALSE;
+        switch (upper) {
+            case "NULL" -> {
+                return null;
+            }
+            case "TRUE" -> {
+                return Boolean.TRUE;
+            }
+            case "FALSE" -> {
+                return Boolean.FALSE;
+            }
         }
         if (isQuoted(trimmed)) {
             return trimmed.substring(1, trimmed.length() - 1);
@@ -237,14 +268,16 @@ public final class AssertEvaluator {
     private static Operand parseOperand(String text) {
         String trimmed = text.strip();
         String upper = trimmed.toUpperCase(Locale.ROOT);
-        if ("NULL".equals(upper)) {
-            return new Literal(null);
-        }
-        if ("TRUE".equals(upper)) {
-            return new Literal(Boolean.TRUE);
-        }
-        if ("FALSE".equals(upper)) {
-            return new Literal(Boolean.FALSE);
+        switch (upper) {
+            case "NULL" -> {
+                return new Literal(null);
+            }
+            case "TRUE" -> {
+                return new Literal(Boolean.TRUE);
+            }
+            case "FALSE" -> {
+                return new Literal(Boolean.FALSE);
+            }
         }
         if (isQuoted(trimmed)) {
             return new Literal(trimmed.substring(1, trimmed.length() - 1));
@@ -302,6 +335,14 @@ public final class AssertEvaluator {
         if (upper.startsWith("RESULT.COLUMNS[")) {
             return result.columnTypes().get(indexOf(selector, "RESULT.COLUMNS", result.columnTypes().size()));
         }
+        if (upper.startsWith("RESULT.ROWS.")) {
+            // 点号下标（_SET 的零语法写法）：RESULT.ROWS.0.1 == RESULT.ROWS[0][1]
+            Matcher dotted = DOTTED_CELL_PATTERN.matcher(selector.substring("RESULT.ROWS.".length()).strip());
+            if (!dotted.matches()) {
+                throw new AssertSyntaxException("unknown selector [" + selector + "]");
+            }
+            return resolveCell("RESULT.ROWS[" + dotted.group(1) + "][" + dotted.group(2) + "]", result);
+        }
         if (upper.startsWith("RESULT.ROWS[")) {
             return resolveCell(selector, result);
         }
@@ -309,7 +350,9 @@ public final class AssertEvaluator {
             return lookupApiValue(selector, result.variables());
         }
         if (upper.startsWith("VAR.")) {
-            return lookupVariable(selector.substring(4), result.variables());
+            // 未定义的 VAR.<名> 按 NULL 处理（而不是语法错）：_IF 里就是 false，
+            // _ASSERT 里可以用 `= NULL` / `EXISTS` 显式判断"有没有定义"。
+            return lookupVariableOrNull(selector.substring(4), result.variables());
         }
         if (upper.startsWith("ENV.")) {
             return System.getenv(selector.substring(4));
@@ -332,6 +375,19 @@ public final class AssertEvaluator {
             }
         }
         throw new AssertSyntaxException("unknown variable [" + name + "]");
+    }
+
+    /** 与 {@link #lookupVariable} 相同，但缺失时返回 null（{@code VAR.*} 专用）。 */
+    private static Object lookupVariableOrNull(String name, Map<String, String> variables) {
+        if (variables.containsKey(name)) {
+            return variables.get(name);
+        }
+        for (Map.Entry<String, String> entry : variables.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(name)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /**
@@ -419,7 +475,12 @@ public final class AssertEvaluator {
         }
     }
 
-    /** 相等语义：都是数字按数值比；否则按字符串比；NULL 只与 NULL 相等（便于 {@code RESULT.X = NULL}）。 */
+    /**
+     * 相等语义：都是数字按数值比；否则按字符串比；NULL 只与 NULL 相等（便于 {@code RESULT.X = NULL}）。
+     *
+     * <p>与布尔字面量比较时按"人写的布尔"解释：{@code Y/1/yes/on/t} 为真，{@code N/0/no/off/f} 为假
+     * （不区分大小写）。这样 Hop 习惯的开关值（{@code Y}/{@code 1}）在 dbcli 里也能直接比较。</p>
+     */
     private static boolean equalsValue(Object left, Object right) {
         if (left == null || right == null) {
             return left == null && right == null;
@@ -428,9 +489,32 @@ public final class AssertEvaluator {
             return new BigDecimal(asText(left)).compareTo(new BigDecimal(asText(right))) == 0;
         }
         if (left instanceof Boolean || right instanceof Boolean) {
+            Boolean leftBoolean = toBoolean(left);
+            Boolean rightBoolean = toBoolean(right);
+            if (leftBoolean != null && rightBoolean != null) {
+                return leftBoolean.equals(rightBoolean);
+            }
             return asText(left).equalsIgnoreCase(asText(right));
         }
         return asText(left).equals(asText(right));
+    }
+
+    /** 宽松布尔解释：认识的写法返回 TRUE/FALSE，其它（含 null）返回 null。 */
+    private static Boolean toBoolean(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        String word = asText(value).strip().toLowerCase(Locale.ROOT);
+        if (TRUE_WORDS.contains(word)) {
+            return Boolean.TRUE;
+        }
+        if (FALSE_WORDS.contains(word)) {
+            return Boolean.FALSE;
+        }
+        return null;
     }
 
     private static int compareOrder(Object left, Object right) {

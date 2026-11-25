@@ -152,4 +152,108 @@ class CliSqliteTest {
         assertTrue(Files.isRegularFile(database),
                 "URL 必须整段到达驱动（库文件不见了说明被 ';' 截断了）: " + result.out);
     }
+
+    @Test
+    @DisplayName("--var 直接进 SQL 与 _SET（回归：命令行变量不该被空值顶掉）")
+    void commandLineVariableIsVisible() {
+        Result result = run("""
+                _set @X ${FOO}
+                _assert VAR.X = bar, var-visible
+                select '${X}' as set_foo;
+                """, "--logon", "jdbc:sqlite::memory:", "--var", "FOO=bar", "--execute", "-");
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Assert [var-visible] successful."), result.out);
+        assertTrue(result.out.contains("bar"), result.out);
+        assertFalse(result.out.contains("Missing value for variable"), result.out);
+    }
+
+    @Test
+    @DisplayName("_connect ... AS / _use：两条命名连接互不串库，切换后各查各的")
+    void namedConnectionsSwitchIsolated() throws Exception {
+        Path first = tempDir.resolve("named-a.db");
+        Path second = tempDir.resolve("named-b.db");
+        Path script = tempDir.resolve("named.sql");
+        Files.writeString(script, """
+                _connect jdbc:sqlite:%s AS A
+                create table ta (v text);
+                insert into ta values ('from-a');
+                _connect jdbc:sqlite:%s AS B
+                create table tb (v text);
+                insert into tb values ('from-b');
+                _use A
+                select v as a_value from ta;
+                _use B
+                select v as b_value from tb;
+                """.formatted(first, second));
+
+        Result result = run(null, "--execute", script.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Database connected as [A]."), result.out);
+        assertTrue(result.out.contains("Database connected as [B]."), result.out);
+        assertTrue(result.out.contains("Using connection [A]."), result.out);
+        assertTrue(result.out.contains("Using connection [B]."), result.out);
+        assertTrue(result.out.contains("from-a"), result.out);
+        assertTrue(result.out.contains("from-b"), result.out);
+    }
+
+    @Test
+    @DisplayName("_load RDBMS + _use：从 metadata JSON 取连接，${...} 在 _USE 时解析")
+    void loadRdbmsAndUseResolvesVariables() throws Exception {
+        Path database = tempDir.resolve("metadata.db");
+        Path metadata = tempDir.resolve("md");
+        Files.createDirectories(metadata);
+        Files.writeString(metadata.resolve("sqlite.json"), """
+                {"name":"SQLITE_MD","rdbms":{"GENERIC":{"manualUrl":"jdbc:sqlite:${DBFILE}"}}}
+                """);
+        Path script = tempDir.resolve("metadata.sql");
+        Files.writeString(script, """
+                _set @DBFILE %s
+                _load RDBMS md
+                _use SQLITE_MD
+                create table t (v text);
+                insert into t values ('from-metadata');
+                select v as md_value from t;
+                """.formatted(database));
+
+        Result result = run(null, "--execute", script.toString());
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Loaded 1 RDBMS connection"), result.out);
+        assertTrue(result.out.contains("SQLITE_MD"), result.out);
+        assertTrue(result.out.contains("Using connection [SQLITE_MD]."), result.out);
+        assertTrue(result.out.contains("from-metadata"), result.out);
+    }
+
+    @Test
+    @DisplayName("_use 指向不存在的名字：可读错误，当前连接保持可用")
+    void unknownUseIsReadableAndKeepsConnection() {
+        Result result = run("""
+                _connect jdbc:sqlite::memory:
+                _use NOPE
+                select 3 as three;
+                """, "--execute", "-");
+
+        assertEquals(0, result.exitCode, result.out);
+        assertTrue(result.out.contains("Connection [NOPE] is not defined."), result.out);
+        assertTrue(result.out.contains("three"), "报错后当前连接必须仍然可用: " + result.out);
+    }
+    @Test
+    @DisplayName("--onerror fail：首个错误立即 exit 1，后续行不执行；默认 continue 仍跑完")
+    void commandLineOnErrorPolicy() {
+        String script = """
+                select * from no_such_table;
+                _echo
+                after-error
+                echo off
+                """;
+        Result fail = run(script, "--onerror", "fail", "--execute", "-");
+        assertEquals(1, fail.exitCode, fail.out);
+        assertFalse(fail.out.contains("after-error"), fail.out);
+
+        Result cont = run(script, "--execute", "-");
+        assertEquals(0, cont.exitCode, cont.out);
+        assertTrue(cont.out.contains("after-error"), cont.out);
+    }
 }
