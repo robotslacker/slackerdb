@@ -18,7 +18,11 @@ REM # Settings
 set APP_NAME=SLACKERDB-proxy
 set JAR_FILE=jlib\slackerdb-dbproxy-0.2.3-standalone.jar
 set PID_FILE=pid\slackerdb-dbproxy.pid
-set JAVA_OPTS=
+REM JVM options for the proxy itself. Managed database instances inherit these by default;
+REM override them with instance_jvm_options in the config file or per instance with
+REM create --javavm_options. Example:
+REM   set DBPROXY_JAVA_OPTS=-Xms256m -Xmx1g -XX:+UseG1GC
+set "JAVA_OPTS=%DBPROXY_JAVA_OPTS%"
 set CONF_FILE=conf\dbproxy.conf
 
 :: === read parameter ===

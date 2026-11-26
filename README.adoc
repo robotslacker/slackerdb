@@ -440,6 +440,11 @@ data_dir=
 # No default: when empty, creating new instances is refused (existing instances still work).
 dbserver_jar=
 
+# Default JVM options for managed instances (comma or space separated).
+# Empty = inherit the proxy's own JVM options (set via DBPROXY_JAVA_OPTS or the proxy command line).
+# A per-instance `create --javavm_options ...` replaces this value as a whole.
+instance_jvm_options=
+
 # Client connection idle timeout (seconds)
 client_timeout=600
 
@@ -502,6 +507,7 @@ while existing instances can still be listed, stopped and destroyed.
 instances/
   sales/                     # directory name = alias (database in the connection string)
     instance.conf            # single source of truth: database name, both ports, pid, log paths
+    jvm.options              # per-instance JVM options (optional; one argument per line)
     bin/start.sh|bat         # foreground start
     bin/start-daemon.sh|bat  # background start
     bin/stop.sh|bat          # graceful stop (PG port management frame)
@@ -514,6 +520,30 @@ instances/
 
 An alias and a database name may differ (`--name` sets the database name; it defaults to the alias). Aliases are unique; creating a duplicate returns 409.
 
+Instance JVM options are resolved in this order (highest first):
+
+. the instance's `javavm_options` (set on `create`, stored in `<instance>/jvm.options`);
+. the proxy setting `instance_jvm_options` (a common default for all instances);
+. the proxy process's own JVM options (set through `DBPROXY_JAVA_OPTS` or the proxy command line).
+
+* **Specifying replaces the defaults as a whole**; there is no per-flag merge. If the proxy runs with
+  `-Xmx1g` and the instance specifies `-Xmx8g`, the instance gets only `-Xmx8g`. Write every default you
+  still want. This avoids combinations such as inherited `-Xms8g` plus instance `-Xmx4g` that the JVM
+  refuses to start.
+* A **missing** `jvm.options` means "keep inheriting on every start" (proxy restarts are followed).
+  An **existing but empty** file means "no JVM options at all" (except the launcher's fixed
+  `-Dfile.encoding=UTF-8`). Delete the file to inherit again.
+* The CLI admin channel cannot carry spaces, so `--javavm_options` separates arguments with **commas**:
+  `--javavm_options "-Xms4g,-Xmx4g,-XX:+UseG1GC"`. Escape a comma inside one argument as `\,`.
+  For options that need spaces, or for a very complex set, create the instance and then edit
+  `<data_dir>/<alias>/jvm.options` followed by `dbproxy restart`. The HTTP `javavm_options` field has no
+  space restriction; quote an individual argument when it contains spaces (for example `-Dpath="C:\Program Files"`).
+* Options that change *what* is launched (`-jar`, `-cp`, `-classpath`, `--module`, ...) are rejected (400).
+* `stop` / `status` do not carry instance JVM options; the generated `bin/start*` scripts hold a snapshot
+  of the effective options at create time — the proxy-launched path is authoritative.
+* A bad option makes the process exit during startup; the error message includes the real command line
+  from `launch.log` and the tail of `console.log`, so the rejected flag is directly visible.
+
 `create` accepts any dbserver setting as a `--key value` pair: ports, log, data path, pid, bind, multicast
 registration, access mode, plugin parameters, and so on are all owned by the user. The proxy only fills in the
 settings the user did not mention and does not judge the values — a port conflict, an unwritable directory or an
@@ -523,6 +553,10 @@ PG port) and therefore cannot contain spaces; the HTTP API has no such restricti
 ....
 dbproxy create --alias sales --conf dbproxy.conf \
     --port 15433 --port_x 15434 --log logs/sales.log --data_dir /data/sales
+
+# Per-instance JVM options (comma separated; no spaces on the CLI)
+dbproxy create --alias sales2 --conf dbproxy.conf \
+    --javavm_options "-Xms4g,-Xmx4g,-XX:+UseG1GC"
 ....
 
 * `port` / `port_x` set to `0` (or omitted) means "let the proxy pick a free port": the real port is written into
@@ -546,7 +580,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
 [cols="1,2",options="header"]
 |===
 | Command | Description
-| `dbproxy create --alias sales [--name sales] [--start false] [--<conf_key> <value> ...]` | Create an instance and start it by default
+| `dbproxy create --alias sales [--name sales] [--start false] [--javavm_options <opts>] [--<conf_key> <value> ...]` | Create an instance and start it by default; `--javavm_options` is comma separated and replaces the default JVM options as a whole
 | `dbproxy resume --alias sales` | Start a stopped instance
 | `dbproxy shutdown --alias sales` | Graceful stop (data and directory are kept)
 | `dbproxy restart --alias sales` | Stop, then start again
@@ -746,7 +780,7 @@ When `instanceManagementEnabled=false`, `storage.dataDir` is `null` and `databas
 
 ====== GET /admin/databases/<alias>
 
-Returns one backend. Managed instances additionally carry `conf` (the lowercase key/value view of `instance.conf`); external backends only have address information. Managed instances are returned from the latest scan snapshot without a forced re-probe; use the list endpoint when the freshest state matters.
+Returns one backend. Managed instances additionally carry `conf` (the lowercase key/value view of `instance.conf`) and `jvmOptions` / `jvmSource` (the JVM options the next start will use and their origin); external backends only have address information. Managed instances are returned from the latest scan snapshot without a forced re-probe; use the list endpoint when the freshest state matters.
 
 [source,json]
 ----
@@ -791,6 +825,7 @@ Creates an instance directory and, by default, starts it immediately.
   "alias": "sales",
   "name": "sales",
   "start": true,
+  "javavm_options": "-Xms4g -Xmx4g -XX:+UseG1GC",
   "conf": {
     "port": 0,
     "port_x": 0,
@@ -806,6 +841,7 @@ Creates an instance directory and, by default, starts it immediately.
 | `alias` | yes | Directory name / routing key, lowercased, pattern `[a-z][a-z0-9_-]{0,62}`; a reserved or existing alias returns 409
 | `name` | no | Database name, defaults to `alias`, pattern `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | no | Whether to start right after creation, default `true`
+| `javavm_options` | no | JVM options for the new instance (space or comma separated). Replaces `instance_jvm_options` and the inherited proxy flags as a whole; an empty string means no JVM options. Written to `<instance>/jvm.options`, never to `instance.conf`
 | `conf` | no | dbserver settings written into `instance.conf`; every key can be overridden (ports, log, data path, pid, bind, `advertise_address`, `access_mode`, plugin parameters, ...)
 |===
 
@@ -815,7 +851,7 @@ preserved). Values must be single-line. The proxy does not validate the values; 
 `port` / `port_x` set to `0` (or omitted) makes the proxy allocate a free port; the real port is written into
 `instance.conf` and returned by the response and by later queries. `port_x=-1` disables that instance's management port.
 
-Success returns `201` with the instance object (including `conf` and the real ports). If `start=true` and the start fails, the instance directory is kept and the response carries the start failure status; `retMsg` explains that it was created but failed to start, and why.
+Success returns `201` with the instance object (including `conf`, the real ports, and `jvmOptions` / `jvmSource` — the JVM options the next start will use and where they come from: `instance`, `proxy` or `inherit`). If `start=true` and the start fails, the instance directory is kept and the response carries the start failure status; `retMsg` explains that it was created but failed to start, and why.
 
 ====== POST /admin/databases/<alias>/start|shutdown|restart
 

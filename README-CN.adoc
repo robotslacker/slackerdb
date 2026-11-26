@@ -415,6 +415,11 @@ data_dir=
 # 没有默认值：留空时拒绝创建实例（已有实例的启动/停止/销毁不受影响）
 dbserver_jar=
 
+# 托管实例的默认 JVM 参数（逗号或空格分隔）
+# 留空 = 继承代理进程自身的 JVM 参数（通过 DBPROXY_JAVA_OPTS 或启动命令行设置）
+# 单个实例用 create --javavm_options 整体覆盖它
+instance_jvm_options=
+
 # 客户端连接空闲超时（秒）
 client_timeout=600
 
@@ -454,6 +459,7 @@ UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代
 instances/
   sales/                     # 目录名 = 别名（连接串里的 database）
     instance.conf            # 唯一事实源：库名、两个端口、pid、日志路径
+    jvm.options              # 实例级 JVM 参数（可选；一行一个参数）
     bin/start.sh|bat         # 前台启动
     bin/start-daemon.sh|bat  # 后台启动
     bin/stop.sh|bat          # 优雅停止（PG 口管理帧）
@@ -466,6 +472,28 @@ instances/
 
 别名与库名可以不同（`--name` 指定库名，缺省等于别名）；别名唯一，重复创建返回 409。
 
+实例的 JVM 参数按以下优先级取值（高 → 低）：
+
+. 实例的 `javavm_options`（`create` 时指定，落在 `<实例>/jvm.options`）；
+. 代理配置项 `instance_jvm_options`（统一的实例默认值）；
+. 代理进程自身的 JVM 参数（由 `DBPROXY_JAVA_OPTS` 或代理启动命令行决定）。
+
+* **指定即整体替换**：不做逐项合并。代理用 `-Xmx1g`、实例写 `-Xmx8g` 时，实例只会得到
+  `-Xmx8g`；需要保留默认值里的某项，就把它一起写上。这样可以避免
+  “继承的 `-Xms8g` + 实例的 `-Xmx4g`”让 JVM 直接拒绝启动。
+* `jvm.options` **不存在** = 每次启动实时继承默认值（代理重启后改了参数也能跟上）；
+  **存在但为空** = 显式不传任何 JVM 参数（启动器固定加的 `-Dfile.encoding=UTF-8` 除外）；
+  删除该文件即可恢复继承。
+* CLI 的管理通道不能携带空格，所以 `--javavm_options` 用**逗号**分隔多个参数：
+  `--javavm_options "-Xms4g,-Xmx4g,-XX:+UseG1GC"`。参数自身含逗号时写成 `\,`；
+  需要空格或非常复杂的参数集时，可以创建后直接编辑 `<data_dir>/<别名>/jvm.options`
+  再 `dbproxy restart`。HTTP 接口的 `javavm_options` 没有空格限制，参数自身含空格时用双引号包住该参数。
+* `-jar`、`-cp`、`-classpath`、`--module` 等会改变“启动什么”的参数会被拒绝（返回 400）。
+* `stop` / `status` 不携带实例级 JVM 参数；`bin/start*` 脚本保存的是**创建时**的有效参数快照，
+  日常运维以代理发起的启动为准。
+* JVM 参数写错时进程会在启动阶段退出，错误信息会带上 `launch.log` 里的实际命令行与
+  `console.log` 尾部，便于直接看到是哪个参数不被 JVM 接受。
+
 `create` 支持用 `--key value` 的方式直接传入任意 dbserver 配置项：端口、日志、数据路径、pid、bind、
 组播注册地址、访问模式、插件参数等都由用户自己决定。代理只给用户没有提到的项填默认值，
 不做合理性判断——端口冲突、目录不可写、参数取值非法等会在启动时由 dbserver 自己报错。
@@ -474,6 +502,10 @@ CLI 的取值经管理通道（PG 口的 `!` 帧）传输，不能含空格；HT
 ....
 dbproxy create --alias sales --conf dbproxy.conf \
     --port 15433 --port_x 15434 --log logs/sales.log --data_dir /data/sales
+
+# 指定实例 JVM 参数（逗号分隔，不能有空格）
+dbproxy create --alias sales2 --conf dbproxy.conf \
+    --javavm_options "-Xms4g,-Xmx4g,-XX:+UseG1GC"
 ....
 
 * `port` / `port_x` 传 `0`（或不传）表示"由代理挑一个空闲端口"：实际端口会写进 `instance.conf`，
@@ -496,7 +528,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
 [cols="1,2",options="header"]
 |===
 | 命令 | 说明
-| `dbproxy create --alias sales [--name sales] [--start false] [--<conf_key> <value> ...]` | 创建实例并默认启动
+| `dbproxy create --alias sales [--name sales] [--start false] [--javavm_options <opts>] [--<conf_key> <value> ...]` | 创建实例并默认启动；`--javavm_options` 用逗号分隔，整体覆盖默认 JVM 参数
 | `dbproxy resume --alias sales` | 启动一个已停止的实例
 | `dbproxy shutdown --alias sales` | 优雅停止（保留数据与目录）
 | `dbproxy restart --alias sales` | 停止后重新启动
@@ -700,7 +732,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
 
 ====== GET /admin/databases/<别名>
 
-返回单个后端。托管实例额外带 `conf`（`instance.conf` 的小写键值视图）；外部后端只有地址信息。托管实例按最近一次扫描快照返回，不强制重探；需要最新状态时请用列表接口。
+返回单个后端。托管实例额外带 `conf`（`instance.conf` 的小写键值视图）以及 `jvmOptions` / `jvmSource`（实例本次启动会用的 JVM 参数与来源）；外部后端只有地址信息。托管实例按最近一次扫描快照返回，不强制重探；需要最新状态时请用列表接口。
 
 [source,json]
 ----
@@ -745,6 +777,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
   "alias": "sales",
   "name": "sales",
   "start": true,
+  "javavm_options": "-Xms4g -Xmx4g -XX:+UseG1GC",
   "conf": {
     "port": 0,
     "port_x": 0,
@@ -760,6 +793,7 @@ dbproxy create --alias sales --conf dbproxy.conf \
 | `alias` | 是 | 目录名/路由键，统一转小写，规则 `[a-z][a-z0-9_-]{0,62}`；保留名或已存在的别名返回 409
 | `name` | 否 | 数据库名，默认等于 `alias`，规则 `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | 否 | 创建后是否立即启动，默认 `true`
+| `javavm_options` | 否 | 新实例的 JVM 参数（空格或逗号分隔）。整体替换 `instance_jvm_options` 与代理继承值；空串表示显式不传任何 JVM 参数。写入实例目录的 `jvm.options`，不写入 `instance.conf`
 | `conf` | 否 | 写入 `instance.conf` 的 dbserver 配置项，可覆盖任意键（端口、日志、数据路径、pid、bind、`advertise_address`、`access_mode`、插件参数等）
 |===
 
@@ -769,7 +803,8 @@ dbproxy create --alias sales --conf dbproxy.conf \
 `port` / `port_x` 传 `0`（或不传）时由代理分配空闲端口，实际端口写入 `instance.conf`，并出现在响应与后续查询里。
 `port_x=-1` 表示不启用该实例的管理口。
 
-成功返回 `201` 和实例对象（含 `conf` 与真实端口）。`start=true` 且启动失败时，实例目录仍然保留，响应为启动失败的状态码，`retMsg` 会说明“已创建但启动失败”及原因。
+成功返回 `201` 和实例对象（含 `conf`、真实端口，以及 `jvmOptions` / `jvmSource`：本次启动会用的 JVM 参数与来源
+`instance`/`proxy`/`inherit`）。`start=true` 且启动失败时，实例目录仍然保留，响应为启动失败的状态码，`retMsg` 会说明“已创建但启动失败”及原因。
 
 ====== POST /admin/databases/<别名>/start|shutdown|restart
 

@@ -12,6 +12,11 @@ fi
 APP_NAME=jlib/slackerdb-dbproxy-0.2.3-standalone.jar
 PID_FILE=pid/slackerdb-dbproxy.pid
 
+# JVM options for the proxy itself. Managed database instances inherit these by default;
+# override them with instance_jvm_options in the config file or per instance with
+# `create --javavm_options`. Example:
+#   export DBPROXY_JAVA_OPTS="-Xms256m -Xmx1g -XX:+UseG1GC"
+
 usage(){
   echo ""
   echo "*********************************************************"
@@ -60,7 +65,7 @@ start(){
     else
         mkdir -p pid
         mkdir -p logs
-        ${_SLACKERDB_JAVA} -jar $APP_NAME \
+        ${_SLACKERDB_JAVA} ${DBPROXY_JAVA_OPTS} -jar $APP_NAME \
             --daemon true \
             --conf conf/dbproxy.conf \
             --pid  ${PID_FILE} \
@@ -88,7 +93,7 @@ stop(){
     pid=$(getPid)
     if [ ${pid} -ne 0 ]; then
         timeout 30 \
-            ${_SLACKERDB_JAVA} -jar $APP_NAME \
+            ${_SLACKERDB_JAVA} ${DBPROXY_JAVA_OPTS} -jar $APP_NAME \
                  --conf conf/dbproxy.conf \
                  stop > /dev/null
     fi
@@ -113,7 +118,7 @@ stop(){
 status(){
     pid=$(getPid)
     if [ ${pid} -ne 0 ]; then
-        ${_SLACKERDB_JAVA} -jar $APP_NAME \
+        ${_SLACKERDB_JAVA} ${DBPROXY_JAVA_OPTS} -jar $APP_NAME \
             --conf conf/dbproxy.conf \
             status
         echo ""

@@ -22,13 +22,31 @@ public final class BinScripts {
     }
 
     public static void write(InstancePaths paths, LaunchSpec spec) throws IOException {
+        write(paths, spec, List.of());
+    }
+
+    /**
+     * 生成实例的运维脚本。
+     *
+     * <p>JVM 参数只在 {@code start}/{@code start-daemon} 上生效（控制命令保持精简）。
+     * 脚本是<b>创建时</b>的快照：代理每次启动都会重新解析 {@code jvm.options} 与被继承的
+     * 代理参数，所以以代理路径为准；改了 {@code jvm.options} 后手工运维请重新
+     * {@code create}，或直接编辑脚本。</p>
+     *
+     * @param jvmOptions 创建时计算出的有效 JVM 参数（实例显式值，或代理默认/继承值）
+     */
+    public static void write(InstancePaths paths, LaunchSpec spec, List<String> jvmOptions) throws IOException {
         Files.createDirectories(paths.binDir());
         Path conf = Path.of(InstancePaths.CONF_FILE);
 
-        writePair(paths, "start", spec.command("start", conf), "Start the instance in the foreground.");
-        writePair(paths, "start-daemon", spec.daemonCommand(conf), "Start the instance in the background.");
-        writePair(paths, "stop", spec.command("stop", conf), "Ask the instance to stop (graceful, keeps data).");
-        writePair(paths, "status", spec.command("status", conf), "Print the instance status from its own CLI.");
+        writePair(paths, "start", spec.command("start", conf, jvmOptions),
+                "Start the instance in the foreground.");
+        writePair(paths, "start-daemon", spec.daemonCommand(conf, jvmOptions),
+                "Start the instance in the background.");
+        writePair(paths, "stop", spec.command("stop", conf),
+                "Ask the instance to stop (graceful, keeps data).");
+        writePair(paths, "status", spec.command("status", conf),
+                "Print the instance status from its own CLI.");
     }
 
     private static void writePair(InstancePaths paths, String name, List<String> command, String description)
@@ -88,6 +106,8 @@ public final class BinScripts {
     }
 
     private static String batchQuote(String value) {
-        return "\"" + value.replace("\"", "\\\"") + "\"";
+        // cmd 会在引号内展开 %VAR%：JVM 参数里出现 %p（例如 -Xlog:...:file=gc-%p.log）时
+        // 必须写成 %% 才能原样到达子进程。其它 cmd 元字符在双引号内不再有特殊含义。
+        return "\"" + value.replace("%", "%%").replace("\"", "\\\"") + "\"";
     }
 }

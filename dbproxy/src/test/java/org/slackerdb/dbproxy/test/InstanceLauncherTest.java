@@ -9,13 +9,16 @@ import org.slackerdb.dbproxy.configuration.ServerConfiguration;
 import org.slackerdb.dbproxy.instance.InstanceController;
 import org.slackerdb.dbproxy.instance.InstanceException;
 import org.slackerdb.dbproxy.instance.InstanceLauncher;
+import org.slackerdb.dbproxy.instance.InstancePaths;
 import org.slackerdb.dbproxy.instance.InstanceProbe;
 import org.slackerdb.dbproxy.instance.InstanceRegistry;
 import org.slackerdb.dbproxy.instance.InstanceScanner;
 import org.slackerdb.dbproxy.instance.InstanceSpec;
+import org.slackerdb.dbproxy.instance.JvmOptions;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,5 +85,40 @@ class InstanceLauncherTest {
         assertFalse(new InstanceLauncher(null).hasJarPattern());
         assertFalse(new InstanceLauncher("  ").hasJarPattern());
         assertTrue(new InstanceLauncher("slackerdb-dbserver-*-standalone.jar").hasJarPattern());
+    }
+
+    @Test
+    @DisplayName("config: instance_jvm_options is loaded and validated during configuration load")
+    void configurationLoadsInstanceJvmOptions() throws Exception {
+        Path conf = root.resolve("jvm.conf");
+        Files.writeString(conf, "instance_jvm_options=-Xms1g,-Xmx2g\n");
+
+        ServerConfiguration configuration = new ServerConfiguration();
+        configuration.loadConfigurationFile(conf.toString());
+
+        assertEquals("-Xms1g,-Xmx2g", configuration.getInstance_Jvm_Options());
+    }
+
+    @Test
+    @DisplayName("config: an invalid instance_jvm_options is rejected before the proxy starts")
+    void invalidInstanceJvmOptionsIsRejected() throws Exception {
+        Path conf = root.resolve("broken-jvm.conf");
+        Files.writeString(conf, "instance_jvm_options=-jar evil.jar\n");
+
+        ServerConfiguration configuration = new ServerConfiguration();
+        assertThrows(ServerException.class, () -> configuration.loadConfigurationFile(conf.toString()));
+    }
+
+    @Test
+    @DisplayName("launcher: the proxy-level default is used when the instance has no jvm.options")
+    void launcherUsesProxyDefault() {
+        InstancePaths paths = new InstancePaths("sales", root.resolve("sales"));
+        InstanceLauncher launcher = new InstanceLauncher(
+                "slackerdb-dbserver-*-standalone.jar", "-Xmx777m");
+
+        JvmOptions.Resolved resolved = launcher.resolveJvmOptions(paths);
+
+        assertEquals(JvmOptions.Source.PROXY, resolved.source());
+        assertEquals(List.of("-Xmx777m"), resolved.options());
     }
 }

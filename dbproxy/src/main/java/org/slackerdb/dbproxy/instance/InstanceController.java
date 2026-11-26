@@ -85,6 +85,17 @@ public final class InstanceController {
         return withActiveOperation(observed);
     }
 
+    /**
+     * 某个实例本次启动会使用的 JVM 参数（含来源）。
+     *
+     * <p>管理 API 的详情接口与排障用；每次调用都重新解析，能反映手工修改后的
+     * {@code jvm.options}。</p>
+     */
+    public JvmOptions.Resolved resolveJvmOptions(String alias) {
+        String normalized = requireAlias(alias);
+        return launcher.resolveJvmOptions(requireInstance(normalized));
+    }
+
     private ObservedInstance withActiveOperation(ObservedInstance observed) {
         InstanceState operation = activeOperations.get(observed.alias());
         if (operation == null || observed.state() == operation) {
@@ -113,6 +124,18 @@ public final class InstanceController {
             throw new InstanceException(InstanceException.BAD_REQUEST,
                     "Invalid database name [" + spec.name() + "]. Expected [A-Za-z][A-Za-z0-9_-]{0,62}.");
         }
+
+        // 配置项与 JVM 参数都在建目录之前完成校验：非法配置不能留下任何残留。
+        Map<String, String> overrides = normalizeOverrides(spec.overrides());
+        // 这个键不能留在 instance.conf 里：dbserver 会把它当成未知配置项并拒绝启动。
+        // 兼容直接走 overrides 的调用方（以及从 HTTP conf 传进来的写法）；显式字段优先。
+        String fromOverrides = overrides.remove(JvmOptions.OPTION_KEY);
+        boolean jvmOptionsSpecified = spec.javavmOptions() != null || fromOverrides != null;
+        String explicitJvmOptions = spec.javavmOptions() != null ? spec.javavmOptions() : fromOverrides;
+        List<String> instanceJvmOptions = jvmOptionsSpecified
+                ? JvmOptions.parse(explicitJvmOptions)
+                : null;
+
         Path finalDir = root.resolve(alias);
         if (Files.exists(finalDir) || existingAliasIgnoringCase(alias)) {
             throw new InstanceException(InstanceException.CONFLICT,
@@ -136,13 +159,20 @@ public final class InstanceController {
             Files.createDirectories(tempPaths.dataDir());
             Files.createDirectories(tempPaths.logsDir());
 
-            Map<String, String> confValues = buildConf(spec);
+            Map<String, String> confValues = buildConf(spec, overrides);
             Files.writeString(tempPaths.conf(), InstanceConf.render(confValues), StandardCharsets.UTF_8);
-            BinScripts.write(tempPaths, specRuntime);
+            if (instanceJvmOptions != null) {
+                // 显式指定就落盘；文件存在即"整体替换"，空文件表示显式不传任何 JVM 参数。
+                Files.writeString(tempPaths.jvmOptions(), JvmOptions.render(instanceJvmOptions),
+                        StandardCharsets.UTF_8);
+            }
+            JvmOptions.Resolved jvmOptions = launcher.resolveJvmOptions(tempPaths);
+            BinScripts.write(tempPaths, specRuntime, jvmOptions.options());
 
             move(tempDir, finalDir);
-            logger.info("[PROXY][INSTANCE   ] Created instance [{}] at {} (pg={}, mgmt={}, data={}).",
-                    alias, finalDir, confValues.get("port"), confValues.get("port_x"), confValues.get("data"));
+            logger.info("[PROXY][INSTANCE   ] Created instance [{}] at {} (pg={}, mgmt={}, data={}, jvm={}).",
+                    alias, finalDir, confValues.get("port"), confValues.get("port_x"), confValues.get("data"),
+                    jvmOptions.source().wireName());
         } catch (IOException ioe) {
             cleanupQuietly(tempDir);
             throw new InstanceException(InstanceException.INTERNAL,
@@ -177,9 +207,7 @@ public final class InstanceController {
      * 代理只给"用户没提到"的项填默认值（端口会自动分配空闲端口）。这里不做业务校验，
      * 端口冲突、路径不可写、参数不合法等由 dbserver 在启动时自己报错。</p>
      */
-    private Map<String, String> buildConf(InstanceSpec spec) {
-        Map<String, String> overrides = normalizeOverrides(spec.overrides());
-
+    private Map<String, String> buildConf(InstanceSpec spec, Map<String, String> overrides) {
         Map<String, String> values = new LinkedHashMap<>();
         values.put("data", spec.name());
         values.put("data_dir", "data");
@@ -311,6 +339,10 @@ public final class InstanceController {
                     "Failed to allocate a port for [" + normalized + "]: " + ioe.getMessage(), ioe);
         }
 
+        // 启动前解析一次 JVM 参数：文件写坏了（例如被手工改成非法选项）在这里就以 400 报出来，
+        // 而不是把一个注定起不来的进程拉起来再等超时。
+        JvmOptions.Resolved jvmOptions = launcher.resolveJvmOptions(paths);
+
         activeOperations.put(normalized, InstanceState.STARTING);
         try {
             try {
@@ -323,7 +355,7 @@ public final class InstanceController {
 
             Process process;
             try {
-                process = launcher.start(paths);
+                process = launcher.start(paths, jvmOptions);
             } catch (IOException ioe) {
                 throw new InstanceException(InstanceException.INTERNAL,
                         "Failed to launch instance [" + normalized + "]: " + ioe.getMessage()
@@ -341,8 +373,9 @@ public final class InstanceController {
                 observed = probe.probe(normalized, paths.dir());
                 if (observed.state() == InstanceState.RUNNING) {
                     registry.refreshAlias(normalized);
-                    logger.info("[PROXY][INSTANCE   ] Instance [{}] is running (pid={}, pg={}, mgmt={}).",
-                            normalized, observed.pidText(), observed.pgPort(), observed.mgmtPort());
+                    logger.info("[PROXY][INSTANCE   ] Instance [{}] is running (pid={}, pg={}, mgmt={}, jvm={}).",
+                            normalized, observed.pidText(), observed.pgPort(), observed.mgmtPort(),
+                            jvmOptions.source().wireName());
                     // 注意：这里返回原始观察态。STARTING 只是"操作进行中"的展示态，
                     // 由 list()/status() 叠加；操作结果本身必须是 RUNNING。
                     return observed;

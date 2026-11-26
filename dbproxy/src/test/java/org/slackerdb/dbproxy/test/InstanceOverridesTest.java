@@ -6,12 +6,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.common.utils.JvmArguments;
 import org.slackerdb.dbproxy.configuration.ServerConfiguration;
 import org.slackerdb.dbproxy.instance.InstanceConf;
 import org.slackerdb.dbproxy.instance.InstanceController;
 import org.slackerdb.dbproxy.instance.InstanceException;
 import org.slackerdb.dbproxy.instance.InstanceSpec;
 import org.slackerdb.dbproxy.instance.InstanceState;
+import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
 import org.slackerdb.dbproxy.instance.PortAllocator;
 import org.slackerdb.dbproxy.server.ProxyInstance;
@@ -20,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -351,5 +354,130 @@ class InstanceOverridesTest {
         assertTrue(controller.listFresh().stream()
                         .noneMatch(instance -> instance.alias().equals("launched")),
                 "destroy must remove the instance from the fresh listing");
+    }
+
+    // ------------------------------------------------------------------ JVM 参数
+
+    @Test
+    @DisplayName("jvm: javavm_options goes to jvm.options (not instance.conf) and replaces inherited flags")
+    void javavmOptionsArePersistedAndApplied() throws Exception {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        overrides.put("port", "0");
+        overrides.put("port_x", "0");
+
+        ObservedInstance created = controller.create(new InstanceSpec("jvmopts", null, true, overrides,
+                "-Xmx128m,-Dslackerdb.test.jvm=yes"));
+
+        assertEquals(InstanceState.RUNNING, created.state());
+        Path dir = root.resolve("jvmopts");
+        assertEquals(List.of("-Xmx128m", "-Dslackerdb.test.jvm=yes"),
+                Files.readAllLines(dir.resolve(JvmOptions.FILE_NAME), StandardCharsets.UTF_8));
+        assertNull(InstanceConf.load(dir.resolve("instance.conf")).get(JvmOptions.OPTION_KEY),
+                "javavm_options must not be written into instance.conf");
+
+        String launchLog = Files.readString(dir.resolve("logs").resolve("launch.log"),
+                StandardCharsets.UTF_8);
+        assertTrue(launchLog.contains("-Xmx128m"));
+        assertTrue(launchLog.contains("-Dslackerdb.test.jvm=yes"));
+        assertTrue(launchLog.contains("jvm=instance"));
+        // 显式指定 = 整体替换：代理自身被继承的参数不应再出现在实例命令行里
+        for (String inherited : JvmArguments.inheritable()) {
+            if (!inherited.startsWith("-Dfile.encoding")) {
+                assertFalse(launchLog.contains(inherited),
+                        "explicit javavm_options must replace inherited flags: " + inherited);
+            }
+        }
+
+        controller.destroy("jvmopts");
+    }
+
+    @Test
+    @DisplayName("jvm: without javavm_options the proxy's own JVM flags are inherited")
+    void jvmOptionsAreInheritedByDefault() throws Exception {
+        controller.create(new InstanceSpec("jvminherit", null, true, Map.of()));
+
+        Path dir = root.resolve("jvminherit");
+        assertFalse(Files.exists(dir.resolve(JvmOptions.FILE_NAME)),
+                "no explicit options means no file: the defaults must stay live");
+        String launchLog = Files.readString(dir.resolve("logs").resolve("launch.log"),
+                StandardCharsets.UTF_8);
+        assertTrue(launchLog.contains("jvm=inherit"));
+        for (String inherited : JvmArguments.inheritable()) {
+            assertTrue(launchLog.contains(inherited),
+                    "missing inherited flag in the launched command: " + inherited);
+        }
+
+        controller.destroy("jvminherit");
+    }
+
+    @Test
+    @DisplayName("jvm: an empty javavm_options explicitly opts out of inheritance")
+    void emptyJvmOptionsDisableInheritance() throws Exception {
+        controller.create(new InstanceSpec("jvmnone", null, true, Map.of(), ""));
+
+        Path dir = root.resolve("jvmnone");
+        assertTrue(Files.isRegularFile(dir.resolve(JvmOptions.FILE_NAME)),
+                "an explicit empty value is persisted as an empty file");
+        assertEquals("", Files.readString(dir.resolve(JvmOptions.FILE_NAME), StandardCharsets.UTF_8));
+
+        String launchLog = Files.readString(dir.resolve("logs").resolve("launch.log"),
+                StandardCharsets.UTF_8);
+        assertTrue(launchLog.contains("jvm=instance"));
+        for (String inherited : JvmArguments.inheritable()) {
+            if (!inherited.startsWith("-Dfile.encoding")) {
+                assertFalse(launchLog.contains(inherited),
+                        "an empty jvm.options must not inherit: " + inherited);
+            }
+        }
+
+        controller.destroy("jvmnone");
+    }
+
+    @Test
+    @DisplayName("jvm: a launcher-hijacking option is rejected before the instance directory exists")
+    void invalidJvmOptionsAreRejected() {
+        InstanceException failure = assertThrows(InstanceException.class,
+                () -> controller.create(new InstanceSpec("jvmbad", null, false, Map.of(), "-jar evil.jar")));
+
+        assertEquals(400, failure.status());
+        assertFalse(Files.exists(root.resolve("jvmbad")),
+                "a rejected create must not leave anything behind");
+    }
+
+    @Test
+    @DisplayName("jvm: editing jvm.options takes effect on the next start")
+    void editedJvmOptionsTakeEffectOnRestart() throws Exception {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        overrides.put("port", "0");
+        overrides.put("port_x", "0");
+        controller.create(new InstanceSpec("jvmedit", null, true, overrides, "-Xmx128m"));
+
+        Path file = root.resolve("jvmedit").resolve(JvmOptions.FILE_NAME);
+        Files.writeString(file, "-Xmx192m\n", StandardCharsets.UTF_8);
+        controller.restart("jvmedit");
+
+        String launchLog = Files.readString(root.resolve("jvmedit").resolve("logs").resolve("launch.log"),
+                StandardCharsets.UTF_8);
+        int lastLaunch = launchLog.lastIndexOf("jvm=instance");
+        assertTrue(lastLaunch >= 0, launchLog);
+        assertTrue(launchLog.substring(lastLaunch).contains("-Xmx192m"),
+                "the restart must use the edited jvm.options: " + launchLog.substring(lastLaunch));
+
+        controller.destroy("jvmedit");
+    }
+
+    @Test
+    @DisplayName("jvm: generated start scripts carry the flags, stop/status scripts do not")
+    void generatedScriptsCarryJvmOptions() throws Exception {
+        controller.create(new InstanceSpec("jvmbin", null, false, Map.of(), "-Xmx128m"));
+
+        Path bin = root.resolve("jvmbin").resolve("bin");
+        assertTrue(Files.readString(bin.resolve("start.sh"), StandardCharsets.UTF_8).contains("-Xmx128m"));
+        assertTrue(Files.readString(bin.resolve("start-daemon.bat"), StandardCharsets.UTF_8)
+                .contains("-Xmx128m"));
+        assertFalse(Files.readString(bin.resolve("stop.sh"), StandardCharsets.UTF_8).contains("-Xmx128m"));
+        assertFalse(Files.readString(bin.resolve("status.bat"), StandardCharsets.UTF_8).contains("-Xmx128m"));
+
+        controller.destroy("jvmbin");
     }
 }

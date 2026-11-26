@@ -36,10 +36,22 @@ public final class InstanceLauncher {
     /** 文件名模式；空字符串表示未配置，此时不做 jar 目录扫描。 */
     private final String jarPattern;
 
+    /**
+     * 代理级默认 JVM 参数（配置项 {@code instance_jvm_options}）。
+     *
+     * <p>空字符串表示未配置：实例默认继承代理进程自身的 JVM 参数。</p>
+     */
+    private final String instanceJvmOptions;
+
     private volatile LaunchSpec cached;
 
     public InstanceLauncher(String dbserverJarPattern) {
+        this(dbserverJarPattern, "");
+    }
+
+    public InstanceLauncher(String dbserverJarPattern, String instanceJvmOptions) {
         this.jarPattern = dbserverJarPattern == null ? "" : dbserverJarPattern.trim();
+        this.instanceJvmOptions = instanceJvmOptions == null ? "" : instanceJvmOptions.trim();
     }
 
     /** 是否配置了 dbserver jar 的文件名模式（未配置时不允许创建实例）。 */
@@ -61,14 +73,31 @@ public final class InstanceLauncher {
     }
 
     /**
+     * 计算某个实例本次启动要用的 JVM 参数。
+     *
+     * <p>顺序：实例的 {@code jvm.options} → 代理级 {@code instance_jvm_options} →
+     * 代理进程自身的 JVM 参数。</p>
+     */
+    public JvmOptions.Resolved resolveJvmOptions(InstancePaths paths) {
+        return JvmOptions.resolve(paths.jvmOptions(), instanceJvmOptions);
+    }
+
+    /**
      * 启动实例进程。
      *
      * @return 子进程句柄（用于"启动失败时快速失败"，不用于长期托管）
      */
     public Process start(InstancePaths paths) throws IOException {
+        return start(paths, resolveJvmOptions(paths));
+    }
+
+    /**
+     * 启动实例进程，使用已经解析好的 JVM 参数（调用方需要记录来源时用这个重载，避免重复读文件）。
+     */
+    public Process start(InstancePaths paths, JvmOptions.Resolved jvmOptions) throws IOException {
         Files.createDirectories(paths.consoleLog().getParent());
         LaunchSpec spec = resolve();
-        List<String> command = spec.command("start", paths.conf().toAbsolutePath());
+        List<String> command = spec.command("start", paths.conf().toAbsolutePath(), jvmOptions.options());
         // 代理托管的一定是"前台进程"，这样"等 /health"才是有效的启动确认。
         // 用户可能通过 key/value 写了 daemon=true；dbserver 里命令行参数优先于配置文件，
         // 所以这里显式覆盖掉，不去改用户写下的值。
@@ -78,7 +107,8 @@ public final class InstanceLauncher {
         // 把实际命令行写进 launch.log：用来排查启动故障
         // 单独一个文件，避免把超长的 classpath 混进 console.log 和错误信息里。
         Files.writeString(paths.launchLog(),
-                "==== " + java.time.LocalDateTime.now() + " (" + spec.description() + ") ====\n"
+                "==== " + java.time.LocalDateTime.now() + " (" + spec.description()
+                        + ", jvm=" + jvmOptions.source().wireName() + ") ====\n"
                         + String.join(" ", command) + "\n",
                 java.nio.charset.StandardCharsets.UTF_8,
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);

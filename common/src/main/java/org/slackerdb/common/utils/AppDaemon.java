@@ -3,7 +3,6 @@ package org.slackerdb.common.utils;
 import org.slf4j.Logger;
 
 import java.io.File;
-import java.lang.management.ManagementFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -284,15 +283,9 @@ public final class AppDaemon {
      * exactly like the launcher process.</p>
      */
     static List<String> inheritableJvmArguments() {
-        List<String> result = new ArrayList<>();
-        for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
-            String lower = argument.toLowerCase(Locale.ROOT);
-            if (lower.startsWith("-agentlib:jdwp") || lower.startsWith("-xrunjdwp")) {
-                continue;
-            }
-            result.add(argument);
-        }
-        return result;
+        // 策略集中在 JvmArguments：dbserver/dbproxy 的 daemon 副本与 dbproxy 托管的
+        // 数据库实例必须用同一套"哪些 JVM 参数可以继承"的规则。
+        return JvmArguments.inheritable();
     }
 
     static List<String> buildForegroundCommand(String jarPath, String subCommand,

@@ -618,7 +618,8 @@ public class ProxyInstance {
             InstanceProbe probe = new InstanceProbe();
             this.instanceRegistry = new InstanceRegistry(instanceRoot, new InstanceScanner(probe));
             this.instanceController = new InstanceController(instanceRoot, this.instanceRegistry, probe,
-                    new InstanceLauncher(serverConfiguration.getDbserver_Jar()), this.logger);
+                    new InstanceLauncher(serverConfiguration.getDbserver_Jar(),
+                            serverConfiguration.getInstance_Jvm_Options()), this.logger);
             this.instanceRegistry.start();
             logger.info("[PROXY][STARTUP    ] Instance management enabled. data_dir={}", instanceRoot);
             if (!serverConfiguration.isDbserverJarConfigured()) {

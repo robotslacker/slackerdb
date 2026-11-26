@@ -58,8 +58,15 @@ public class Main {
                 + " Must match the dbserver advertise_address. Default: none (discovery disabled).");
         System.out.println("  --data_dir          Root directory of managed database instances. Each sub-directory"
                 + " is one instance and its name is the alias. Default: empty (instance management disabled).");
+        System.out.println("  --instance_jvm_options  Default JVM options for managed instances (comma or space"
+                + " separated). Empty = inherit the proxy's own JVM flags. A per-instance"
+                + " --javavm_options overrides this completely.");
         System.out.println("  --alias             Alias (directory name) for create/resume/shutdown/restart/destroy.");
         System.out.println("  --name              Database name for create. Default: same as --alias.");
+        System.out.println("  --javavm_options    With 'create': JVM options for the new instance, comma-separated"
+                + " (for example -Xms4g,-Xmx4g,-XX:+UseG1GC). It replaces instance_jvm_options and the"
+                + " proxy's JVM flags as a whole; an empty value means no JVM options. CLI values cannot"
+                + " contain spaces: use commas, or edit <instance>/jvm.options directly.");
         System.out.println("  --<conf_key>        With 'create', every other --key value becomes a dbserver configuration"
                 + " item in instance.conf (for example --port 15433 --port_x 15434 --log logs/sales.log)."
                 + " Ports that are not given (or given as 0) are allocated automatically; the values themselves"
@@ -211,6 +218,11 @@ public class Main {
                 if (appOptions.containsKey("data_dir"))
                 {
                     serverConfiguration.setData_Dir(appOptions.get("data_dir"));
+                }
+                if (appOptions.containsKey("instance_jvm_options"))
+                {
+                    // 只对代理自身生效：这是"托管实例的默认 JVM 参数"，不是代理进程自己的 JVM 参数。
+                    serverConfiguration.setInstance_Jvm_Options(appOptions.get("instance_jvm_options"));
                 }
             }
 

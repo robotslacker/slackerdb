@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Level;
 import org.slackerdb.common.discovery.MulticastAddress;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.Utils;
+import org.slackerdb.dbproxy.instance.InstanceException;
+import org.slackerdb.dbproxy.instance.JvmOptions;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -47,6 +49,8 @@ public class ServerConfiguration extends Throwable {
     // dbserver 运行时 jar 的文件名模式（例如 slackerdb-dbserver-*-standalone.jar）。
     // 刻意没有默认值：缺失时不接受创建实例，避免"探测到哪个 jar 就用哪个"的不确定性。
     private final String default_dbserver_jar = "";
+    // 托管实例的默认 JVM 参数。留空 = 继承代理进程自身的 JVM 参数。
+    private final String default_instance_jvm_options = "";
 
     private String   log;
     private Level    log_level;
@@ -61,6 +65,7 @@ public class ServerConfiguration extends Throwable {
     private boolean  daemonMode;
     private String   data_dir;
     private String   dbserver_jar;
+    private String   instance_jvm_options;
 
     public ServerConfiguration() throws ServerException
     {
@@ -77,6 +82,7 @@ public class ServerConfiguration extends Throwable {
         daemonMode = defaultDaemonMode;
         data_dir = default_data_dir;
         dbserver_jar = default_dbserver_jar;
+        instance_jvm_options = default_instance_jvm_options;
         // 初始化默认一个系统的临时端口
         try (ServerSocket socket = new ServerSocket(0)) {
             port = socket.getLocalPort();
@@ -201,6 +207,13 @@ public class ServerConfiguration extends Throwable {
                         setDbserver_Jar(entry.getValue().toString().trim());
                     }
                 }
+                case "INSTANCE_JVM_OPTIONS" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        instance_jvm_options = this.default_instance_jvm_options;
+                    } else {
+                        setInstance_Jvm_Options(entry.getValue().toString().trim());
+                    }
+                }
                 default ->
                         throw new ServerException(Utils.getMessage("SLACKERDB-00004", entry.getKey().toString(), configurationFileName));
             }
@@ -319,6 +332,41 @@ public class ServerConfiguration extends Throwable {
             );
         }
         dbserver_jar = pattern;
+    }
+
+    /**
+     * 托管实例的默认 JVM 参数（配置原文）。空字符串表示未配置。
+     *
+     * <p>未配置时实例继承代理进程自身的 JVM 参数；配置后优先于继承值，
+     * 但单个实例仍可用 {@code create --javavm_options} 整体覆盖它。</p>
+     */
+    public String getInstance_Jvm_Options()
+    {
+        return this.instance_jvm_options;
+    }
+
+    /**
+     * 设置托管实例的默认 JVM 参数。
+     *
+     * <p>在配置加载期就用与实例创建相同的规则校验，避免代理起来之后才发现写错，
+     * 导致每个新实例都起不来。空值表示恢复"继承代理参数"。</p>
+     */
+    public void setInstance_Jvm_Options(String pInstanceJvmOptions) throws ServerException
+    {
+        if (pInstanceJvmOptions == null || pInstanceJvmOptions.trim().isEmpty()) {
+            instance_jvm_options = this.default_instance_jvm_options;
+            return;
+        }
+        String options = pInstanceJvmOptions.trim();
+        try {
+            JvmOptions.parse(options);
+        } catch (InstanceException instanceException) {
+            throw new ServerException("SLACKERDB-00005",
+                    Utils.getMessage("SLACKERDB-00005", "instance_jvm_options", pInstanceJvmOptions)
+                            + " (" + instanceException.getMessage() + ")"
+            );
+        }
+        instance_jvm_options = options;
     }
 
     /**

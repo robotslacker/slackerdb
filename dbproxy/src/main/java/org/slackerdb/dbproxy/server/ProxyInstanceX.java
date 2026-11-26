@@ -13,6 +13,7 @@ import org.slackerdb.dbproxy.instance.BackendView;
 import org.slackerdb.dbproxy.instance.InstanceController;
 import org.slackerdb.dbproxy.instance.InstanceException;
 import org.slackerdb.dbproxy.instance.InstanceSpec;
+import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
 import org.slf4j.LoggerFactory;
 
@@ -95,6 +96,25 @@ public class ProxyInstanceX {
 
     private JSONObject instanceJson(ObservedInstance instance) {
         return instanceJson(BackendView.management(instance));
+    }
+
+    /**
+     * 把实例本次启动会使用的 JVM 参数附到 JSON 上（详情/创建响应）。
+     *
+     * <p>{@code jvm.options} 写坏时不让整个查询失败：附一条 {@code jvmError}，
+     * 实例列表/详情本身仍然可用。</p>
+     */
+    private void appendJvmInfo(JSONObject json, ObservedInstance instance) {
+        if (json == null || instance == null || instance.dir() == null) {
+            return;
+        }
+        try {
+            JvmOptions.Resolved resolved = controller().resolveJvmOptions(instance.alias());
+            json.put("jvmOptions", resolved.options());
+            json.put("jvmSource", resolved.source().wireName());
+        } catch (RuntimeException runtimeException) {
+            json.put("jvmError", runtimeException.getMessage());
+        }
     }
 
     private JSONObject buildStatusJson() {
@@ -230,6 +250,7 @@ public class ProxyInstanceX {
             if (managed != null) {
                 JSONObject json = instanceJson(managed);
                 json.put("conf", managed.conf() == null ? null : managed.conf().asLowercaseMap());
+                appendJvmInfo(json, managed);
                 return json;
             }
             PostgresProxyTarget external = proxyInstance.findExternal(alias);
@@ -286,18 +307,23 @@ public class ProxyInstanceX {
                 conf.forEach((key, value) -> overrides.put(key, value == null ? "" : String.valueOf(value)));
             }
             boolean start = !request.containsKey("start") || Boolean.TRUE.equals(request.getBoolean("start"));
+            // JVM 参数是启动器配置，不属于 dbserver 的 instance.conf：
+            // 顶层字段与 CLI 的 --javavm_options 是同一个概念（字符串，空格/逗号分隔）。
+            String javavmOptions = request.getString(JvmOptions.OPTION_KEY);
 
             ObservedInstance created = controller().create(new InstanceSpec(
                     request.getString("alias"),
                     request.getString("name"),
                     start,
-                    overrides));
+                    overrides,
+                    javavmOptions));
 
             // 内部实例优先：同名外部注册必须立刻让位
             proxyInstance.pruneShadowedExternal(created.alias());
 
             JSONObject json = instanceJson(created);
             json.put("conf", created.conf() == null ? null : created.conf().asLowercaseMap());
+            appendJvmInfo(json, created);
             ctx.status(201);
             return json;
         }));

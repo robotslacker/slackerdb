@@ -17,6 +17,8 @@ public record InstancePaths(String alias, Path dir) {
 
     public static final String CONF_FILE = "instance.conf";
     public static final String PID_FILE = "instance.pid";
+    /** 实例级 JVM 参数：一行一个 argv；不属于 dbserver 配置，不能写进 {@code instance.conf}。 */
+    public static final String JVM_OPTIONS_FILE = "jvm.options";
 
     /** 创建中的临时目录前缀（扫描时忽略，启动时 GC）。 */
     public static final String TEMP_PREFIX = ".tmp-";
@@ -59,6 +61,16 @@ public record InstancePaths(String alias, Path dir) {
 
     public Path pid() {
         return dir.resolve(PID_FILE);
+    }
+
+    /**
+     * 实例级 JVM 参数文件。
+     *
+     * <p>它不存在表示"继承默认值"，存在但为空表示"显式不传任何 JVM 参数"，
+     * 语义见 {@link JvmOptions}。</p>
+     */
+    public Path jvmOptions() {
+        return dir.resolve(JVM_OPTIONS_FILE);
     }
 
     /**

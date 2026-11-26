@@ -9,6 +9,7 @@ import org.slackerdb.dbproxy.instance.InstanceController;
 import org.slackerdb.dbproxy.instance.InstanceException;
 import org.slackerdb.dbproxy.instance.InstanceSpec;
 import org.slackerdb.dbproxy.instance.InstanceText;
+import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
 import org.slackerdb.dbproxy.message.PostgresMessage;
 import org.slackerdb.dbproxy.message.response.AdminClientResp;
@@ -285,8 +286,12 @@ public class AdminClientRequest extends PostgresRequest {
         // 端口、日志、数据路径、pid、bind、advertise_address、插件参数……都可以由用户指定。
         // 代理不判断这些值是否合理，配置写坏了会在启动时由 dbserver 报错。
         Map<String, String> overrides = collectConfOptions();
+        // JVM 参数属于"启动器配置"，不能写进 instance.conf（dbserver 会拒绝未知键）。
+        // CLI 的值不能含空格，所以这里约定用逗号分隔多个参数。
+        String javavmOptions = options.get(JvmOptions.OPTION_KEY);
         try {
-            ObservedInstance created = controller.create(new InstanceSpec(alias, name, start, overrides));
+            ObservedInstance created = controller.create(
+                    new InstanceSpec(alias, name, start, overrides, javavmOptions));
             // 内部实例优先：同名外部注册立刻让位
             this.proxyInstance.pruneShadowedExternal(created.alias());
             feedBackMsg.append("Instance [").append(created.alias()).append("] created: state=")
@@ -307,7 +312,8 @@ public class AdminClientRequest extends PostgresRequest {
 
     /** create 自己消费、或只属于代理客户端、不能写进实例配置的参数。 */
     private static final Set<String> CREATE_RESERVED_OPTIONS =
-            Set.of("alias", "name", "start", "conf", "host", "dbserver_jar", "listener_address");
+            Set.of("alias", "name", "start", "conf", "host", "dbserver_jar", "listener_address",
+                    JvmOptions.OPTION_KEY);
 
     /**
      * 把 CREATE 的 {@code --key value} 参数转换成 {@code instance.conf} 的配置项。
