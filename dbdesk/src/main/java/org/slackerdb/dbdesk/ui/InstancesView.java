@@ -134,7 +134,7 @@ public class InstancesView extends VerticalLayout {
         sessionGrid.setId("session-grid");
         sessionGrid.setWidthFull();
         sessionGrid.setHeight("260px");
-        sessionGrid.addColumn(SessionInfo::id).setHeader("id").setAutoWidth(true);
+        sessionGrid.addColumn(SessionInfo::displayId).setHeader("id").setAutoWidth(true);
         sessionGrid.addColumn(session -> session.fromConsole()
                         ? I18n.t("instance.source.console", nullToDash(session.applicationName()))
                         : nullToDash(session.applicationName()))
@@ -310,7 +310,7 @@ public class InstancesView extends VerticalLayout {
 
     private void confirmKill(SessionInfo session) {
         ConfirmDialog dialog = new ConfirmDialog();
-        dialog.setHeader(I18n.t("instance.kill.title", session.id()));
+        dialog.setHeader(I18n.t("instance.kill.title", session.displayId()));
         String source = nullToDash(session.applicationName());
         String clientIp = nullToDash(session.clientIp());
         String body;
@@ -339,8 +339,8 @@ public class InstancesView extends VerticalLayout {
             // 先刷新再写提示：refresh() 开头会清空 errorText，顺序反了提示会被自己抹掉（实测踩到）
             refresh();
             String message = killed
-                    ? I18n.t("instance.kill.done", session.id())
-                    : I18n.t("instance.kill.notKilled", session.id());
+                    ? I18n.t("instance.kill.done", session.displayId())
+                    : I18n.t("instance.kill.notKilled", session.displayId());
             errorText.setText(message);
 
             // 服务端把会话从 /status 摘掉有延迟（实测 0.5~2 s 不等），轮询到它真的消失再刷新一次

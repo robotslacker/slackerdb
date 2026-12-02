@@ -10,6 +10,7 @@ import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import org.slackerdb.common.exceptions.ServerException;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.dbproxy.message.PostgresMessage;
 import org.slackerdb.dbproxy.message.request.AdminClientRequest;
 import org.slackerdb.dbproxy.message.request.CancelRequest;
@@ -83,7 +84,7 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
     void registerRouteFromBackendKeyData(int backendPid, int backendSecret) {
         CancelRoute context = this.pendingRouteContext;
         if (context == null) {
-            logger.warn("[PROXY][CANCEL     ] Backend key data received before routing context is ready. pid={}. Cancel will not work for this session.", backendPid);
+            logger.warn("[PROXY][CANCEL     ] Backend key data received before routing context is ready. pid={}. Cancel will not work for this session.", SessionId.format(backendPid));
             return;
         }
 
@@ -167,12 +168,12 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
             CancelRoute route = this.proxyInstance.cancelRouter.find(processId);
             if (route == null) {
                 logger.info("[PROXY][CANCEL     ] Cancel request for unknown backend pid [{}] from [{}]. Ignored.",
-                        processId, ctx.channel().remoteAddress());
+                        SessionId.format(processId), ctx.channel().remoteAddress());
                 return;
             }
 
             logger.debug("[PROXY][CANCEL     ] Forwarding cancel for pid [{}] to {}:{}/{}",
-                    processId, route.upstreamHost, route.upstreamPort, route.database);
+                    SessionId.format(processId), route.upstreamHost, route.upstreamPort, route.database);
 
             final byte[] frame = CancelRequest.buildFrame(processId, cancelRequest.secretKey);
 
@@ -192,7 +193,8 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
                 if (!f.isSuccess()) {
                     // 上游不可达：只记日志，客户端侧仍然是"无响应 + 关闭"
                     logger.warn("[PROXY][CANCEL     ] Failed to connect upstream {}:{} for cancel of pid [{}]. {}",
-                            route.upstreamHost, route.upstreamPort, processId, f.cause() == null ? "" : f.cause().getMessage());
+                            route.upstreamHost, route.upstreamPort, SessionId.format(processId),
+                            f.cause() == null ? "" : f.cause().getMessage());
                     return;
                 }
                 Channel cancelChannel = f.channel();
@@ -203,7 +205,7 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
         }
         catch (Exception e) {
             logger.warn("[PROXY][CANCEL     ] Error while forwarding cancel for pid [{}]: {}",
-                    processId, e.getMessage());
+                    SessionId.format(processId), e.getMessage());
         }
         finally {
             // PG 协议规定：取消不产生任何响应，直接关闭客户端这条连接

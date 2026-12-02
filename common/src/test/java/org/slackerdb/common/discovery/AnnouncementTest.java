@@ -54,15 +54,17 @@ class AnnouncementTest {
     }
 
     @Test
-    @DisplayName("BYE 往返：只需要库名与序号")
+    @DisplayName("BYE 往返：带上别名与 endpoint，代理才能精确摘除一台后端")
     void byeRoundTrip() {
-        Announcement sent = Announcement.bye("mydb", 138);
+        Announcement sent = Announcement.bye("mydb", "mydb-alias", "192.168.1.10", 5432, 138);
         Announcement received = Announcement.decode(sent.encode());
 
         assertTrue(received.isBye());
         assertFalse(received.isHello());
         assertEquals("mydb", received.getName());
-        assertEquals("mydb", received.getAlias(), "BYE 按别名摘除，别名缺省等于库名");
+        assertEquals("mydb-alias", received.getAlias());
+        assertEquals("192.168.1.10", received.getHost());
+        assertEquals(5432, received.getPort());
         assertEquals(138, received.getSeq());
     }
 
@@ -79,7 +81,7 @@ class AnnouncementTest {
     void aliasDefaultsToName() {
         assertEquals("mydb", Announcement.hello("mydb", "", "10.0.0.5", 5432, -1, "", 1).getAlias());
         assertEquals("mydb", Announcement.hello("mydb", null, "10.0.0.5", 5432, -1, "", 1).getAlias());
-        assertEquals("mydb", decode("{\"sd\":1,\"type\":\"HELLO\",\"name\":\"mydb\","
+        assertEquals("mydb", decode("{\"sd\":2,\"type\":\"HELLO\",\"name\":\"mydb\","
                 + "\"host\":\"10.0.0.5\",\"port\":5432}").getAlias());
     }
 
@@ -94,7 +96,7 @@ class AnnouncementTest {
     @Test
     @DisplayName("未知字段被忽略：新版本多发字段不应该让老版本丢弃整条报文")
     void toleratesUnknownFields() {
-        Announcement received = decode("{\"sd\":1,\"type\":\"HELLO\",\"name\":\"mydb\","
+        Announcement received = decode("{\"sd\":2,\"type\":\"HELLO\",\"name\":\"mydb\","
                 + "\"host\":\"10.0.0.5\",\"port\":5432,\"future\":\"whatever\"}");
         assertEquals("mydb", received.getName());
         assertEquals(5432, received.getPort());
@@ -107,7 +109,7 @@ class AnnouncementTest {
         assertTrue(text.contains("mydb"), text);
         assertTrue(text.contains("192.168.1.10"), text);
         assertTrue(text.contains("5432"), text);
-        assertTrue(Announcement.bye("mydb", 8).toString().contains("BYE"));
+        assertTrue(Announcement.bye("mydb", "mydb", "192.168.1.10", 5432, 8).toString().contains("BYE"));
     }
 
     // ------------------------------------------------------------------ 构造期校验
@@ -128,10 +130,18 @@ class AnnouncementTest {
     }
 
     @Test
-    @DisplayName("构造 BYE：库名为空直接拒绝")
-    void byeRejectsEmptyName() {
-        assertThrows(IllegalArgumentException.class, () -> Announcement.bye("", 1));
-        assertThrows(IllegalArgumentException.class, () -> Announcement.bye(null, 1));
+    @DisplayName("构造 BYE：库名/地址为空、端口越界直接拒绝")
+    void byeRejectsInvalidInput() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Announcement.bye("", "a", "10.0.0.5", 5432, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> Announcement.bye(null, "a", "10.0.0.5", 5432, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> Announcement.bye("mydb", "a", "", 5432, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> Announcement.bye("mydb", "a", "10.0.0.5", 0, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> Announcement.bye("mydb", "a", "10.0.0.5", 65536, 1));
     }
 
     // ------------------------------------------------------------------ 解析期校验
@@ -175,11 +185,11 @@ class AnnouncementTest {
     @DisplayName("类型不认识 / 缺库名被拒")
     void rejectsBadTypeAndName() {
         IllegalArgumentException badType = assertThrows(IllegalArgumentException.class,
-                () -> decode("{\"sd\":1,\"type\":\"PING\",\"name\":\"mydb\"}"));
+                () -> decode("{\"sd\":2,\"type\":\"PING\",\"name\":\"mydb\"}"));
         assertTrue(badType.getMessage().contains("PING"), badType.getMessage());
 
         IllegalArgumentException noName = assertThrows(IllegalArgumentException.class,
-                () -> decode("{\"sd\":1,\"type\":\"HELLO\",\"host\":\"10.0.0.5\",\"port\":5432}"));
+                () -> decode("{\"sd\":2,\"type\":\"HELLO\",\"host\":\"10.0.0.5\",\"port\":5432}"));
         assertTrue(noName.getMessage().contains("[name]"), noName.getMessage());
     }
 
@@ -187,23 +197,28 @@ class AnnouncementTest {
     @DisplayName("HELLO 缺 host / port 非法被拒：不能拿一条无法选路的报文去改代理状态")
     void rejectsIncompleteHello() {
         IllegalArgumentException noHost = assertThrows(IllegalArgumentException.class,
-                () -> decode("{\"sd\":1,\"type\":\"HELLO\",\"name\":\"mydb\",\"port\":5432}"));
+                () -> decode("{\"sd\":2,\"type\":\"HELLO\",\"name\":\"mydb\",\"port\":5432}"));
         assertTrue(noHost.getMessage().contains("[host]"), noHost.getMessage());
 
         for (String port : new String[]{"0", "-1", "65536", "abc"}) {
             assertThrows(IllegalArgumentException.class,
-                    () -> decode("{\"sd\":1,\"type\":\"HELLO\",\"name\":\"mydb\","
+                    () -> decode("{\"sd\":2,\"type\":\"HELLO\",\"name\":\"mydb\","
                             + "\"host\":\"10.0.0.5\",\"port\":" + port + "}"),
                     "port must be rejected: " + port);
         }
     }
 
     @Test
-    @DisplayName("BYE 不要求 host/port：停止时数据库可能已经不可用了")
-    void byeNeedsNoEndpoint() {
-        Announcement received = decode("{\"sd\":1,\"type\":\"BYE\",\"name\":\"mydb\"}");
-        assertTrue(received.isBye());
-        assertEquals("mydb", received.getName());
+    @DisplayName("BYE 必须带 endpoint：缺 host/port 的报文无法定位要摘除哪台后端")
+    void byeRequiresEndpoint() {
+        assertThrows(IllegalArgumentException.class,
+                () -> decode("{\"sd\":2,\"type\":\"BYE\",\"name\":\"mydb\"}"));
+        assertThrows(IllegalArgumentException.class,
+                () -> decode("{\"sd\":2,\"type\":\"BYE\",\"name\":\"mydb\","
+                        + "\"host\":\"10.0.0.5\"}"));
+        assertThrows(IllegalArgumentException.class,
+                () -> decode("{\"sd\":2,\"type\":\"BYE\",\"name\":\"mydb\","
+                        + "\"host\":\"10.0.0.5\",\"port\":0}"));
     }
 
     @Test

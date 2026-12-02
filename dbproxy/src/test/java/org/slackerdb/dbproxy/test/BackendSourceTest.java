@@ -112,7 +112,7 @@ class BackendSourceTest {
     @Test
     @DisplayName("conflict: 同名外部通告不会进入路由表，也不会重复出现在状态里")
     void managedAliasWins() {
-        assertFalse(proxy.proxyTarget.containsKey("managed"),
+        assertFalse(proxy.proxyTargets.containsKey("managed"),
                 "an external announcement must be discarded when the alias is managed locally");
         long count = proxy.listBackends(false).stream()
                 .filter(b -> b.alias().equals("managed"))
@@ -120,7 +120,7 @@ class BackendSourceTest {
         assertEquals(1, count);
 
         // 外部先注册、内部后出现的场景：冲突条目必须被摘掉
-        assertFalse(proxy.proxyTarget.containsKey("late"));
+        assertFalse(proxy.proxyTargets.containsKey("late"));
         assertTrue(proxy.listBackends(false).stream()
                 .anyMatch(b -> b.alias().equals("late") && b.source() == BackendSource.MANAGEMENT));
     }
@@ -130,13 +130,13 @@ class BackendSourceTest {
     void managedInstancePrunesPreexistingExternal() throws Exception {
         InetAddress source = InetAddress.getByName("127.0.0.1");
         proxy.applyAnnouncement(Announcement.hello("moved", "moved", "127.0.0.1", 5434, -1, "", 4), source);
-        assertTrue(proxy.proxyTarget.containsKey("moved"),
+        assertTrue(proxy.proxyTargets.containsKey("moved"),
                 "the external entry must exist before the internal one is created");
 
         proxy.getInstanceController().create(new InstanceSpec("moved", null, false, Map.of()));
 
         List<BackendView> backends = proxy.listBackends(true);
-        assertFalse(proxy.proxyTarget.containsKey("moved"),
+        assertFalse(proxy.proxyTargets.containsKey("moved"),
                 "the shadowed external entry must be pruned once the instance directory exists");
         assertTrue(backends.stream().anyMatch(b -> b.alias().equals("moved")
                 && b.source() == BackendSource.MANAGEMENT));

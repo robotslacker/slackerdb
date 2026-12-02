@@ -434,6 +434,7 @@ public final class ManagementClient implements AutoCloseable {
     private static SessionInfo session(JsonNode item) {
         return new SessionInfo(
                 longValue(item, "id"),
+                text(item, "idHex"),
                 text(item, "type"),
                 text(item, "connectedTime"),
                 text(item, "clientIp"),

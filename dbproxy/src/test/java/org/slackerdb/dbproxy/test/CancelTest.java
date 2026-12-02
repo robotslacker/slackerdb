@@ -95,11 +95,11 @@ public class CancelTest {
 
         long deadline = System.currentTimeMillis() + 30_000;
         while (System.currentTimeMillis() < deadline
-                && !(proxyInstance.proxyTarget.containsKey("mem1") && proxyInstance.proxyTarget.containsKey("mem2"))) {
+                && !(proxyInstance.proxyTargets.containsKey("mem1") && proxyInstance.proxyTargets.containsKey("mem2"))) {
             Sleeper.sleep(200);
         }
-        assert proxyInstance.proxyTarget.containsKey("mem1") : "mem1 未注册到代理，用例无效";
-        assert proxyInstance.proxyTarget.containsKey("mem2") : "mem2 未注册到代理，用例无效";
+        assert proxyInstance.proxyTargets.containsKey("mem1") : "mem1 未注册到代理，用例无效";
+        assert proxyInstance.proxyTargets.containsKey("mem2") : "mem2 未注册到代理，用例无效";
     }
 
     @AfterAll
@@ -283,7 +283,7 @@ public class CancelTest {
 
             waitRouteSize(2);
 
-            assert proxyInstance.proxyTarget.get("mem1").port != proxyInstance.proxyTarget.get("mem2").port
+            assert proxyInstance.lookupTarget("mem1").port != proxyInstance.lookupTarget("mem2").port
                     : "mem1 与 mem2 指向同一上游，无法验证路由隔离";
 
             AtomicReference<Throwable> failure = new AtomicReference<>();

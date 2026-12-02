@@ -34,6 +34,7 @@ public class Main {
         System.out.println("  start     Start the Slackerdb server.");
         System.out.println("  stop      Stop the Slackerdb server.");
         System.out.println("  status    Display server status.");
+        System.out.println("  kill      Kill a session by its hex id: kill --sessionid <hex>.");
         System.out.println("  help      Display this help message.");
         System.out.println("  version   Display server version information.");
         System.out.println("Parameters:");

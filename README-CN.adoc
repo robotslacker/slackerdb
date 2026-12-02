@@ -446,6 +446,14 @@ locale=
 
 UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代理加入同一个组收听，并据此维护别名到后端的映射。
 
+一个别名可以同时对应多台 dbserver（典型场景是多机只读副本或湖）。代理按 `host:port` 为每台独立续租，
+新建连接在这些后端之间做**连接级轮询（Round-Robin）**：选定一台后整条连接钉在该后端上，
+事务、临时表、prepared statement 都不会跨节点。已有连接不受后端列表变化影响。
+
+* 某台进程消失后，它的条目在 15 秒租约到期时自动摘除；优雅停止会立即发 `BYE`，并且只摘自己那一台。
+* 代理**不校验**多台后端的数据是否一致，也不做主动健康检查——"它们服务同一份数据"是部署方的前提。
+* 管理口 `/<别名>/**` 固定转发到排序后的第一台，不参与数据面轮询（WebSocket 需要会话粘性）。
+
 [cols="1,2",options="header"]
 |===
 | 模块 | 说明
@@ -552,6 +560,8 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
   一律返回 409，也不会出现在实例目录里。
 * **别名冲突内部优先**：`data_dir` 下存在同名实例时，外部通告会被丢弃。
   已存在的同名外部条目会被立即摘除。
+* **同名多后端轮询**：同一个别名下登记了多台外部后端时，新建连接按连接级轮询分配，
+  已有连接保持不动；某台下线只影响它自己。代理不校验多台之间的数据一致性。
 * **不级联**：`dbproxy stop` 只停代理，实例会继续运行。
 * **不自动恢复**：代理重启后不会自动拉起任何实例。
 * **删除只针对实例目录**：`destroy` 只删除 `<data_dir>/<别名>`。实例的 `data_dir` 如果指向这个目录之外，
@@ -603,6 +613,7 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
     { "alias": "erp", "target": "http://10.0.0.8:18080", "state": "UNKNOWN" }
   ],
   "backendCount": 1,
+  "endpointCount": 1,
   "databases": [
     {
       "alias": "erp",
@@ -617,7 +628,10 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
       "uptimeSeconds": null,
       "error": null,
       "dir": null,
-      "target": "10.0.0.8:5432"
+      "target": "10.0.0.8:5432",
+      "targets": [
+        { "host": "10.0.0.8", "port": 5432, "portX": 18080, "database": "erp", "leaseRemainingMs": 12000 }
+      ]
     },
     {
       "alias": "sales",
@@ -639,6 +653,7 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 ----
 
 * `backends` 只包含外部登记（组播发现）的转发映射，`state` 固定为 `UNKNOWN`（代理无法进一步探活）；`backendCount` 是它的长度。
+* `endpointCount` 是全部外部 endpoint 的数量：一个别名可以对应多台后端（按连接轮询），此时它大于 `backendCount`。
 * `databases` 是统一视图：`management`（`data_dir` 下扫描到的实例）与 `external`（组播登记的后端）都在这里，字段含义见下面的“后端对象”。
 * 代理自身没有 `/health` 端点（`/health` 是 dbserver 的探活端点）；监控代理请用 `/status`。
 
@@ -731,7 +746,8 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 | `uptimeSeconds` | number/null | 进程运行时长；无法获取时为 `null`
 | `error` | string/null | 无法路由或无法判断状态时的原因
 | `dir` | string/null | 托管实例目录；外部后端为 `null`
-| `target` | string/null | 外部后端的 `host:port`；托管实例为 `null`
+| `target` | string/null | 外部后端代表 endpoint 的 `host:port`（排序第一台）；托管实例为 `null`
+| `targets` | array | 外部后端的全部 endpoint（每项含 `host`/`port`/`portX`/`database`/`leaseRemainingMs`）；托管实例为 `[]`
 |===
 
 `instanceManagementEnabled=false` 时 `storage.dataDir` 为 `null`，`databases` 只包含外部后端。扫描实例目录失败时返回 500 信封。
@@ -1221,6 +1237,11 @@ curl -X POST -F "file=@local.txt" "http://localhost:8080/upload?filename=uploads
   "sessions": []
 }
 ----
+
+会话对象里的 `id` 是数值，`idHex` 是同一会话号的十六进制短写（例如 `1a2b3c4d`）。
+日志、`dbserver status` 的会话列表与 `KILL` 都使用 `idHex` 形式；`KILL` 和
+`POST /sessions/<id>/kill` 同时接受可选的 `0x` 前缀。解析时十六进制优先，
+纯数字输入在按十六进制找不到会话时会回退按十进制处理。
 
 ==== PL/SQL 支持
 

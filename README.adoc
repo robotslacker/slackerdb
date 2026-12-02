@@ -494,6 +494,18 @@ For parameters that are not configured, default values will be used.
 
 UDP multicast discovery: dbserver periodically announces "I am here" to a multicast group; the proxy joins the same group and maintains the alias-to-backend map from those announcements.
 
+One alias may map to several dbservers (typically multi-host read-only replicas or a lake). Each endpoint is
+leased independently by `host:port`, and new connections are distributed across them with **connection-level
+round-robin**: once a connection picks a backend it stays pinned to it, so transactions, temporary tables and
+prepared statements never cross nodes. Existing connections are unaffected when the backend list changes.
+
+* When a process disappears, its endpoint is removed after the 15-second lease expires; a graceful stop sends
+  `BYE` immediately and removes only its own endpoint.
+* The proxy does **not** verify that the backends serve the same data and does not actively health-check them —
+  that is a deployment precondition.
+* The management prefix `/<alias>/**` always targets the first endpoint in sorted order and does not participate
+  in the data-plane rotation (WebSockets need session affinity).
+
 [cols="1,2",options="header"]
 |===
 | Module | Description
@@ -602,6 +614,7 @@ Behavior:
 
 * **Two kinds of backends**: `management` = instances discovered under `data_dir` (managed by the proxy); `external` = backends registered through multicast. The state and the `SOURCE` column in `list` distinguish them. **External backends only forward data**: `start`/`shutdown`/`restart`/`destroy` return 409 and never appear in the instance directory.
 * **Internal aliases win conflicts**: when an instance with the same name exists under `data_dir`, external announcements are discarded and an existing external entry with the same name is removed immediately.
+* **Multiple backends per alias are round-robined**: when several external backends register the same alias, new connections are distributed round-robin and stay pinned to their chosen backend. A single backend going away only affects its own endpoint. The proxy does not verify data consistency across them.
 * **No cascade**: `dbproxy stop` stops only the proxy; instances keep running.
 * **No automatic recovery**: restarting the proxy does not start any instance.
 * **Destroy only removes the instance directory**: `destroy` deletes `<data_dir>/<alias>`. If the instance's
@@ -652,6 +665,7 @@ The proxy's own status plus every currently registered backend. It uses the late
     { "alias": "erp", "target": "http://10.0.0.8:18080", "state": "UNKNOWN" }
   ],
   "backendCount": 1,
+  "endpointCount": 1,
   "databases": [
     {
       "alias": "erp",
@@ -666,7 +680,10 @@ The proxy's own status plus every currently registered backend. It uses the late
       "uptimeSeconds": null,
       "error": null,
       "dir": null,
-      "target": "10.0.0.8:5432"
+      "target": "10.0.0.8:5432",
+      "targets": [
+        { "host": "10.0.0.8", "port": 5432, "portX": 18080, "database": "erp", "leaseRemainingMs": 12000 }
+      ]
     },
     {
       "alias": "sales",
@@ -688,6 +705,7 @@ The proxy's own status plus every currently registered backend. It uses the late
 ----
 
 * `backends` contains only externally registered (multicast-discovered) forward mappings; `state` is always `UNKNOWN` because the proxy cannot probe them further. `backendCount` is its length.
+* `endpointCount` is the total number of external endpoints: one alias may map to several backends (connection-level round-robin), in which case it is larger than `backendCount`.
 * `databases` is the unified view: both `management` (instances scanned under `data_dir`) and `external` (multicast-registered backends) appear here. Field meanings are in "Backend object" below.
 * The proxy itself has no `/health` endpoint (`/health` is the dbserver liveness probe); monitor the proxy through `/status`.
 
@@ -780,7 +798,8 @@ Backend object:
 | `uptimeSeconds` | number/null | Process uptime; `null` when it cannot be determined
 | `error` | string/null | Why the backend cannot be routed or its state cannot be determined
 | `dir` | string/null | Managed instance directory; `null` for external backends
-| `target` | string/null | `host:port` of an external backend; `null` for managed instances
+| `target` | string/null | `host:port` of the representative external endpoint (first in sorted order); `null` for managed instances
+| `targets` | array | All external endpoints (each with `host`/`port`/`portX`/`database`/`leaseRemainingMs`); empty for managed instances
 |===
 
 When `instanceManagementEnabled=false`, `storage.dataDir` is `null` and `databases` contains only external backends. A failure to scan the instance directory returns a 500 envelope.
@@ -1278,6 +1297,11 @@ Returns comprehensive server status information, including server details, datab
   "sessions": []
 }
 ----
+
+In a session object, `id` is the numeric value and `idHex` is the same id in hexadecimal
+(for example `1a2b3c4d`). Logs, the `dbserver status` session list and `KILL` all use the
+`idHex` form; `KILL` and `POST /sessions/<id>/kill` also accept an optional `0x` prefix.
+Hex is tried first; a purely numeric input falls back to decimal when no hex session matches.
 
 ==== PL/SQL Support
 

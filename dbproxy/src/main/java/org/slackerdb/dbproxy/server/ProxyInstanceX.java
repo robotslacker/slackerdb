@@ -17,6 +17,7 @@ import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +92,21 @@ public class ProxyInstanceX {
         json.put("error", backend.error());
         json.put("dir", backend.dir());
         json.put("target", backend.target());
+        // 外部后端可能有多台：target 是代表 endpoint（兼容展示），targets 是完整列表。
+        if (!backend.endpoints().isEmpty()) {
+            JSONArray targets = new JSONArray();
+            for (BackendView.Endpoint endpoint : backend.endpoints()) {
+                JSONObject item = new JSONObject();
+                item.put("host", endpoint.host());
+                item.put("port", endpoint.port());
+                item.put("portX", endpoint.portX());
+                item.put("database", endpoint.database());
+                item.put("leaseRemainingMs", endpoint.leaseRemainingMs());
+                targets.add(item);
+            }
+            json.put("targets", targets);
+            json.put("endpointCount", backend.endpoints().size());
+        }
         return json;
     }
 
@@ -139,9 +155,13 @@ public class ProxyInstanceX {
         status.put("backendCount", backends.size());
 
         JSONArray databases = new JSONArray();
+        int endpointCount = 0;
         for (BackendView backend : safeBackends(false)) {
+            // safeBackends 已经摘掉被内部实例遮蔽的外部别名，这里只统计真正可用的 endpoint
+            endpointCount += backend.endpoints().size();
             databases.add(instanceJson(backend));
         }
+        status.put("endpointCount", endpointCount);
         status.put("databases", databases);
         return status;
     }
@@ -253,10 +273,17 @@ public class ProxyInstanceX {
                 appendJvmInfo(json, managed);
                 return json;
             }
-            PostgresProxyTarget external = proxyInstance.findExternal(alias);
+            ProxyTargetGroup external = proxyInstance.findExternalGroup(alias);
             if (external != null) {
-                return instanceJson(BackendView.external(alias, external.host, external.port,
-                        external.portX, external.database));
+                List<BackendView.Endpoint> endpoints = new ArrayList<>();
+                long now = System.currentTimeMillis();
+                for (PostgresProxyTarget target : external.targets()) {
+                    endpoints.add(new BackendView.Endpoint(target.host, target.port, target.portX,
+                            target.database,
+                            target.leaseExpireAtMs <= 0 ? -1
+                                    : Math.max(0, target.leaseExpireAtMs - now)));
+                }
+                return instanceJson(BackendView.external(alias, endpoints));
             }
             throw new InstanceException(InstanceException.NOT_FOUND,
                     "Database [" + alias + "] does not exist.");

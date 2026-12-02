@@ -1,5 +1,7 @@
 package org.slackerdb.dbproxy.server;
 
+import org.slackerdb.common.utils.SessionId;
+
 import java.time.LocalDateTime;
 
 /**
@@ -35,7 +37,7 @@ public class CancelRoute {
 
     @Override
     public String toString() {
-        return "pid=" + backendPid
+        return "pid=" + SessionId.format(backendPid)
                 + " alias=" + alias
                 + " upstream=" + upstreamHost + ":" + upstreamPort + "/" + database
                 + " clientSession=" + clientSessionId;

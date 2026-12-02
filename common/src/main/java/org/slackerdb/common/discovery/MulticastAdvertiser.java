@@ -280,7 +280,11 @@ public final class MulticastAdvertiser implements AutoCloseable {
 
         for (int i = 0; i < BYE_REPEAT; i++) {
             try {
-                send(Announcement.bye(options.getDatabaseName(), sequence.incrementAndGet()));
+                // BYE 必须带上自己的 host:port：同名别名下可能有多台后端，
+                // 代理据此只摘除这一台，而不是把整个别名都删掉。
+                send(Announcement.bye(options.getDatabaseName(), options.getAlias(),
+                        options.getLocalAddress().getHostAddress(), options.getPort(),
+                        sequence.incrementAndGet()));
             } catch (Exception e) {
                 // 停机路径：网卡可能已经不可用，打一条 debug 就够了，不能因此让进程退不出去
                 logger.debug("[DISCOVERY] Failed to send BYE for [{}]: {}",

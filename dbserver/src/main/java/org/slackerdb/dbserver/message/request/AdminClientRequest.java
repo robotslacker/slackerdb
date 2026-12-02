@@ -3,6 +3,7 @@ package org.slackerdb.dbserver.message.request;
 import io.netty.channel.ChannelHandlerContext;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.exceptions.ServerException;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.message.PostgresMessage;
@@ -211,7 +212,8 @@ public class AdminClientRequest  extends PostgresRequest {
                     if (dbSession == null) {
                         continue;
                     }
-                    feedBackMsg.append("    ").append("Session ID: ").append(sessionId).append("\n");
+                    // 会话号用十六进制短写展示：用户可以直接复制到 KILL 里
+                    feedBackMsg.append("    ").append("Session ID(hex): ").append(SessionId.format(sessionId)).append("\n");
                     feedBackMsg.append("    ").append(" Connected: ").append(dbSession.connectedTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))).append("\n");
                     feedBackMsg.append("    ").append(" Client IP: ").append(dbSession.clientAddress).append("\n");
                     feedBackMsg.append("    ").append("    Status: ").append(dbSession.status).append("\n");
@@ -252,23 +254,25 @@ public class AdminClientRequest  extends PostgresRequest {
         }
         else if (clientRequestCommand.trim().toUpperCase().startsWith("KILL"))
         {
-            String targetSessionIdStr = clientRequestCommand.trim().toUpperCase().replace("KILL", "").trim();
-            int targetSessionId = 0;
-            try
+            // 会话号对外是十六进制短写（如 1a2b3c4d）。这里同时容忍
+            // "KILL 1a2b3c4d" 和 "KILL --sessionid 1a2b3c4d" 两种写法：取最后一个 token。
+            String rawTarget = clientRequestCommand.trim().replaceFirst("(?i)^KILL", "").trim();
+            String[] parts = rawTarget.isEmpty() ? new String[0] : rawTarget.split("\\s+");
+            String targetSessionIdStr = parts.length == 0 ? "" : parts[parts.length - 1];
+
+            Integer targetSessionId = this.dbInstance.resolveSessionId(targetSessionIdStr);
+            if (targetSessionId != null && this.dbInstance.killSession(targetSessionId))
             {
-                targetSessionId = Integer.parseInt(targetSessionIdStr);
-            }
-            catch (NumberFormatException ignored) {}
-            if (this.dbInstance.killSession(targetSessionId))
-            {
-                this.dbInstance.logger.info("[KILL SESSION] Will kill session [{}] ...", targetSessionIdStr);
-                feedBackMsg.append("[KILL SESSION] Will kill session [").append(targetSessionIdStr).append("] ...");
-                this.dbInstance.logger.info("[KILL SESSION] Session [{}] has been killed.", targetSessionIdStr);
-                feedBackMsg.append("[KILL SESSION] Session [").append(targetSessionIdStr).append("] has been killed.");
+                String idText = SessionId.format(targetSessionId);
+                this.dbInstance.logger.info("[KILL SESSION] Will kill session [{}] ...", idText);
+                feedBackMsg.append("[KILL SESSION] Will kill session [").append(idText).append("] ...");
+                this.dbInstance.logger.info("[KILL SESSION] Session [{}] has been killed.", idText);
+                feedBackMsg.append("[KILL SESSION] Session [").append(idText).append("] has been killed.");
             }
             else
             {
-                feedBackMsg.append("[KILL SESSION] Unknown sessionID [").append(targetSessionIdStr).append("].");
+                feedBackMsg.append("[KILL SESSION] Unknown sessionID [").append(targetSessionIdStr)
+                        .append("]. Use the hex id shown by SERVER SESSIONS (for example 1a2b3c4d).");
             }
         }
         else

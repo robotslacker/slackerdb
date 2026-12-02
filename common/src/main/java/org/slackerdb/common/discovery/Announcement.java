@@ -12,7 +12,8 @@ import java.nio.charset.StandardCharsets;
  * <ul>
  *   <li>{@link #TYPE_HELLO} —— "我在 {@code host:port}，库名 {@code name}，别名 {@code alias}"，
  *       周期性发送；</li>
- *   <li>{@link #TYPE_BYE} —— "我下线了"，只在 dbserver 优雅停止时发送，代理收到后立即摘除条目。</li>
+ *   <li>{@link #TYPE_BYE} —— "我这个 endpoint 下线了"，只在 dbserver 优雅停止时发送；必须带上
+ *       自己的 {@code host:port}，代理按它精确摘除，不会误伤同一别名下的其他后端。</li>
  * </ul>
  *
  * <h3>字段</h3>
@@ -22,8 +23,9 @@ import java.nio.charset.StandardCharsets;
  *   <tr><td>{@code type}</td><td>是</td><td>{@code HELLO} / {@code BYE}</td></tr>
  *   <tr><td>{@code name}</td><td>是</td><td>数据库名</td></tr>
  *   <tr><td>{@code alias}</td><td>否</td><td>代理侧别名，缺省等于 {@code name}（与旧 REGISTER 的 {@code AS <data>} 等价）</td></tr>
- *   <tr><td>{@code host}</td><td>HELLO</td><td>dbserver 自报的 IPv4</td></tr>
- *   <tr><td>{@code port} / {@code portX}</td><td>HELLO</td><td>服务端口 / 管理端口，{@code portX = -1} 表示未启用</td></tr>
+ *   <tr><td>{@code host}</td><td>是</td><td>dbserver 自报的 IPv4；HELLO 里只用于排障，BYE 里是摘除依据之一</td></tr>
+ *   <tr><td>{@code port}</td><td>是</td><td>数据服务端口；BYE 用它标识要摘除的 endpoint</td></tr>
+ *   <tr><td>{@code portX}</td><td>HELLO</td><td>管理端口，{@code portX = -1} 表示未启用</td></tr>
  *   <tr><td>{@code ver}</td><td>否</td><td>dbserver 版本号，仅用于排障</td></tr>
  *   <tr><td>{@code seq} / {@code ts}</td><td>是</td><td>单调序号与发送时刻，用于去重、乱序判断和"多久没收到了"</td></tr>
  * </table>
@@ -36,8 +38,13 @@ import java.nio.charset.StandardCharsets;
  * </p>
  */
 public final class Announcement {
-    /** 协议版本。不匹配的报文一律丢弃（记 WARN），而不是猜测。 */
-    public static final int PROTOCOL_VERSION = 1;
+    /**
+     * 协议版本。不匹配的报文一律丢弃（记 WARN），而不是猜测。
+     *
+     * <p>版本 2 起 {@code BYE} 必须携带 {@code alias}/{@code host}/{@code port}：一个别名可以
+     * 同时有多个后端，BYE 必须能指明"是哪一台"要下线，否则会误删同一别名下的其他节点。</p>
+     */
+    public static final int PROTOCOL_VERSION = 2;
 
     public static final String TYPE_HELLO = "HELLO";
     public static final String TYPE_BYE = "BYE";
@@ -114,11 +121,28 @@ public final class Announcement {
                 version == null ? "" : version.trim(), seq, System.currentTimeMillis());
     }
 
-    /** 构造一条 {@code BYE}：只需要库名，代理按别名摘除。 */
-    public static Announcement bye(String name, long seq) {
+    /**
+     * 构造一条 {@code BYE}：必须带上下线 endpoint 的别名、地址与数据端口。
+     *
+     * <p>同名别名可能对应多台后端，只带库名的 BYE 无法区分是哪一台，代理只能整体摘除——
+     * 那样会把仍然存活的兄弟节点一起摘掉。因此从协议版本 2 起 host/port 是必需字段。</p>
+     *
+     * @param name  数据库名
+     * @param alias 代理侧别名，空则等于 {@code name}
+     * @param host  本机对外通告的 IPv4
+     * @param port  数据服务端口
+     * @param seq   单调序号
+     */
+    public static Announcement bye(String name, String alias, String host, int port, long seq) {
         String checkedName = requireText(name, "name");
-        return new Announcement(TYPE_BYE, checkedName, checkedName, "", 0, PORT_X_DISABLED, "",
-                seq, System.currentTimeMillis());
+        String checkedHost = requireText(host, "host");
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException(
+                    "Announcement port [" + port + "] is out of range 1-65535.");
+        }
+        String effectiveAlias = (alias == null || alias.trim().isEmpty()) ? checkedName : alias.trim();
+        return new Announcement(TYPE_BYE, checkedName, effectiveAlias, checkedHost, port,
+                PORT_X_DISABLED, "", seq, System.currentTimeMillis());
     }
 
     private static String requireText(String value, String field) {
@@ -135,10 +159,10 @@ public final class Announcement {
         json.put("sd", PROTOCOL_VERSION);
         json.put("type", type);
         json.put("name", name);
+        json.put("alias", alias);
+        json.put("host", host);
+        json.put("port", port);
         if (isHello()) {
-            json.put("alias", alias);
-            json.put("host", host);
-            json.put("port", port);
             json.put("portX", portX);
             if (!version.isEmpty()) {
                 json.put("ver", version);
@@ -199,27 +223,31 @@ public final class Announcement {
         long seq = readLong(json, "seq", 0L);
         long timestamp = readLong(json, "ts", 0L);
 
-        if (TYPE_BYE.equals(type)) {
-            return new Announcement(TYPE_BYE, name, name, "", 0, PORT_X_DISABLED, "", seq, timestamp);
+        String alias = trimmed(json.getString("alias"));
+        if (alias.isEmpty()) {
+            alias = name;
         }
 
         String host = trimmed(json.getString("host"));
         if (host.isEmpty()) {
-            throw new IllegalArgumentException("HELLO announcement is missing the [host] field.");
+            throw new IllegalArgumentException("Announcement is missing the [host] field.");
         }
         int port = readInt(json, "port", 0);
         if (port < 1 || port > 65535) {
-            throw new IllegalArgumentException("HELLO announcement has an invalid [port] value ["
+            throw new IllegalArgumentException("Announcement has an invalid [port] value ["
                     + json.get("port") + "].");
         }
+
+        if (TYPE_BYE.equals(type)) {
+            // BYE 的身份是 host:port：同名别名下可能有多台后端，缺了就不知道摘哪一台。
+            return new Announcement(TYPE_BYE, name, alias, host, port, PORT_X_DISABLED, "",
+                    seq, timestamp);
+        }
+
         int portX = readInt(json, "portX", PORT_X_DISABLED);
         if (portX < PORT_X_DISABLED || portX > 65535) {
             throw new IllegalArgumentException("HELLO announcement has an invalid [portX] value ["
                     + json.get("portX") + "].");
-        }
-        String alias = trimmed(json.getString("alias"));
-        if (alias.isEmpty()) {
-            alias = name;
         }
 
         return new Announcement(TYPE_HELLO, name, alias, host, port, portX,
@@ -299,7 +327,8 @@ public final class Announcement {
     @Override
     public String toString() {
         if (isBye()) {
-            return "BYE name=" + name + " seq=" + seq;
+            return "BYE name=" + name + " alias=" + alias + " host=" + host
+                    + " port=" + port + " seq=" + seq;
         }
         return "HELLO name=" + name + " alias=" + alias + " host=" + host
                 + " port=" + port + " portX=" + portX + " seq=" + seq;

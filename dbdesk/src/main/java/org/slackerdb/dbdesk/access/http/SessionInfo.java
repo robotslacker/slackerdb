@@ -9,6 +9,7 @@ package org.slackerdb.dbdesk.access.http;
  */
 public record SessionInfo(
         long id,
+        String idHex,
         String type,
         String connectedTime,
         String clientIp,
@@ -17,6 +18,13 @@ public record SessionInfo(
         String status,
         String executingFunction,
         String executingSql) {
+
+    /**
+     * 会话号展示形式：dbserver 给的是十六进制短写；老服务端没有该字段时本地换算。
+     */
+    public String displayId() {
+        return idHex == null || idHex.isEmpty() ? Long.toHexString(id) : idHex;
+    }
 
     /** 是不是本控制台自己开的会话（终止前要提示"别误杀自己"）。 */
     public boolean fromConsole() {

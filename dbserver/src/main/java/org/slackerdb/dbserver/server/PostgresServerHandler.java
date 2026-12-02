@@ -7,6 +7,7 @@ import io.netty.channel.unix.DomainSocketAddress;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.request.SyncRequest;
@@ -79,7 +80,8 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
         // 启用业务线程组后，channelRegistered 跑在业务线程上，而一个业务线程会被多个连接复用，
         // 重命名会把共享线程的名字改来改去（日志格式本来也不打印线程名，改了只会误导排查的人）。
         // 需要在日志里定位会话时，请直接打印 sessionId。
-        logger.trace("[SERVER][PG PROTOCOL]: Accepted connection from {} (session {})", remoteAddressStr, sessionId);
+        logger.trace("[SERVER][PG PROTOCOL]: Accepted connection from {} (session {})",
+                remoteAddressStr, SessionId.format(sessionId));
 
         // 传递消息
         super.channelRegistered(ctx);
@@ -114,7 +116,7 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
                     session.clearSkipUntilSync();
                 } else if (!(msg instanceof TerminateRequest)) {
                     logger.debug("[SERVER][PG PROTOCOL]: Discarding {} (session {} is in error state, waiting for Sync).",
-                            msg.getClass().getSimpleName(), sessionId);
+                            msg.getClass().getSimpleName(), SessionId.format(sessionId));
                     return;
                 }
             }

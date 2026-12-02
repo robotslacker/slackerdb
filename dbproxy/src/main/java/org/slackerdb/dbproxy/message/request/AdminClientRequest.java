@@ -15,6 +15,7 @@ import org.slackerdb.dbproxy.message.PostgresMessage;
 import org.slackerdb.dbproxy.message.response.AdminClientResp;
 import org.slackerdb.dbproxy.server.PostgresProxyTarget;
 import org.slackerdb.dbproxy.server.ProxyInstance;
+import org.slackerdb.dbproxy.server.ProxyTargetGroup;
 import org.slackerdb.dbproxy.message.PostgresRequest;
 
 import java.io.ByteArrayOutputStream;
@@ -147,9 +148,14 @@ public class AdminClientRequest extends PostgresRequest {
                     Utils.formatBytes(Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()),
                     Utils.formatBytes(ManagementFactory.getMemoryMXBean().getNonHeapMemoryUsage().getUsed()))).append("\n");
 
-            // 显示当前的数据库会话情况
+            // 显示当前的数据库会话情况。一个别名可能对应多台后端：逐台打印，
+            // 同一别名出现多行就表示数据面正在按连接轮询。
             feedBackMsg.append("PROXY SESSIONS: \n");
-            feedBackMsg.append("  Total ").append(this.proxyInstance.proxyTarget.size()).append(" forwarders working.\n");
+            int aliasCount = this.proxyInstance.proxyTargets.size();
+            int endpointCount = this.proxyInstance.proxyTargets.values().stream()
+                    .mapToInt(ProxyTargetGroup::size).sum();
+            feedBackMsg.append("  Total ").append(aliasCount).append(" alias(es), ")
+                    .append(endpointCount).append(" backend(s) working.\n");
             feedBackMsg.append("    ")
                     .append(String.format("%-10s", "AliasName"))
                     .append(String.format("%-25s", "Created Time"))
@@ -157,25 +163,27 @@ public class AdminClientRequest extends PostgresRequest {
                     .append(String.format("%-16s", "Lease"))
                     .append("Target URL")
                     .append("\n");
-            for (String aliasName : this.proxyInstance.proxyTarget.keySet()) {
-                PostgresProxyTarget postgresProxyTarget = this.proxyInstance.proxyTarget.get(aliasName);
-                // 租约一栏是排查"发现为什么不通"的关键：正常应显示还剩多久到期
-                // （组播每 5 秒续租一次，不会接近 0）；none 表示该条目没有租约、不参与过期清理
-                String leaseText;
-                if (postgresProxyTarget.leaseExpireAtMs <= 0) {
-                    leaseText = "none";
-                } else {
-                    long remaining = postgresProxyTarget.leaseExpireAtMs - System.currentTimeMillis();
-                    leaseText = remaining > 0 ? remaining + "ms" : "expiring";
+            for (Map.Entry<String, ProxyTargetGroup> entry : this.proxyInstance.proxyTargets.entrySet()) {
+                String aliasName = entry.getKey();
+                for (PostgresProxyTarget postgresProxyTarget : entry.getValue().targets()) {
+                    // 租约一栏是排查"发现为什么不通"的关键：正常应显示还剩多久到期
+                    // （组播每 5 秒续租一次，不会接近 0）；none 表示该条目没有租约、不参与过期清理
+                    String leaseText;
+                    if (postgresProxyTarget.leaseExpireAtMs <= 0) {
+                        leaseText = "none";
+                    } else {
+                        long remaining = postgresProxyTarget.leaseExpireAtMs - System.currentTimeMillis();
+                        leaseText = remaining > 0 ? remaining + "ms" : "expiring";
+                    }
+                    feedBackMsg.append("    ")
+                            .append(String.format("%-10s", aliasName))
+                            .append(String.format("%-25s", postgresProxyTarget.createdDateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
+                            .append(String.format("%-25s", postgresProxyTarget.lastActivatedTIme.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
+                            .append(String.format("%-16s", leaseText))
+                            .append(postgresProxyTarget.host).append(":").append(postgresProxyTarget.port)
+                            .append("/").append(postgresProxyTarget.database)
+                            .append("\n");
                 }
-                feedBackMsg.append("    ")
-                        .append(String.format("%-10s", aliasName))
-                        .append(String.format("%-25s", postgresProxyTarget.createdDateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
-                        .append(String.format("%-25s", postgresProxyTarget.lastActivatedTIme.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
-                        .append(String.format("%-16s", leaseText))
-                        .append(postgresProxyTarget.host).append(":").append(postgresProxyTarget.port)
-                        .append("/").append(postgresProxyTarget.database)
-                        .append("\n");
             }
             feedBackMsg.append("\n");
             appendDatabases(feedBackMsg);

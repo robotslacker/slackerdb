@@ -89,7 +89,8 @@ class MulticastListenerTest {
         RecordingHandler handler = new RecordingHandler();
         MulticastListener listener = listenerFor(handler);
 
-        listener.handleDatagram(Announcement.bye("mydb", 2).encode(), InetAddress.getByName("192.168.1.50"));
+        listener.handleDatagram(Announcement.bye("mydb", "mydb", "10.9.9.9", 5432, 2).encode(),
+                InetAddress.getByName("192.168.1.50"));
 
         assertEquals(List.of("BYE mydb from 192.168.1.50"), handler.events);
         assertEquals(1, listener.getReceivedCount());

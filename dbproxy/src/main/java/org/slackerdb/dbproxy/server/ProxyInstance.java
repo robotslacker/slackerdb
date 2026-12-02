@@ -97,7 +97,8 @@ public class ProxyInstance {
     private RandomAccessFile pidRandomAccessFile;
     private FileLock pidFileLockHandler;
 
-    public final ConcurrentHashMap<String,PostgresProxyTarget> proxyTarget = new ConcurrentHashMap<>();
+    // 别名 → 一组后端 endpoint。组里有多台时，新连接按连接级 Round-Robin 选一台并钉住。
+    public final ConcurrentHashMap<String, ProxyTargetGroup> proxyTargets = new ConcurrentHashMap<>();
 
     // 外部通告被内部别名挡掉时的日志节流（同一别名 60 秒最多一条）
     private static final long SHADOW_LOG_INTERVAL_MS = 60_000L;
@@ -156,20 +157,22 @@ public class ProxyInstance {
 
     // ------------------------------------------------------------------ 目标登记
     //
-    // "把某个别名指向某台 dbserver"只有一条路径：组播发现收到的 HELLO。曾经的遗留单播
-    // REGISTER 通道已被删除。之所以把登记收敛到下面这几个方法，是因为登记要同时做几件事
-    // （写别名、维护 portX 的 HTTP 转发映射、处理重名与搬家），分散在多处迟早会漂移——
-    // 历史上 REGISTER 与 UNREGISTER 就各自维护了一份 forwarderPathMappings，漏掉一边就会出现
-    // "别名删了但 HTTP 转发还指着旧地址"。
+    // 后端登记只有一条路径：组播发现收到的 HELLO。曾经的遗留单播 REGISTER 通道已被删除。
+    // 一个别名可以对应多台 dbserver，每台按 host:port 独立续租、独立摘除；数据面选路由
+    // ProxyTargetGroup 的连接级轮询完成。登记要同时做几件事（写组、维护 portX 的 HTTP
+    // 转发映射、处理内部实例遮蔽），分散在多处迟早会漂移——历史上 REGISTER 与 UNREGISTER
+    // 就各自维护了一份 forwarderPathMappings，漏掉一边就会出现"别名删了但 HTTP 转发还指着旧地址"。
 
     /**
-     * 按别名找目标。转发路径唯一的查表入口。
+     * 按别名取<b>代表 endpoint</b>（组内排序第一台）。
      *
-     * <p>将来若要支持"一个别名对应多台 dbserver 并做负载/故障转移"，改这里一处即可。</p>
+     * <p>只用于状态展示、排障与需要"看一台"的调用方；数据面选路请用
+     * {@link #resolveTarget(String)}，它会推进轮询游标。</p>
      */
     public PostgresProxyTarget lookupTarget(String alias)
     {
-        return proxyTarget.get(alias);
+        ProxyTargetGroup group = alias == null ? null : proxyTargets.get(alias);
+        return group == null ? null : group.primary();
     }
 
     /**
@@ -194,6 +197,29 @@ public class ProxyInstance {
                 announcement.getPort(), announcement.getPortX(),
                 System.currentTimeMillis() + Announcement.LEASE_MILLIS,
                 "announced by " + sourceAddress);
+    }
+
+    /**
+     * 应用一条 {@code BYE}：只摘除报文指定的那一台后端。
+     *
+     * <p>优先用数据报源地址匹配：HELLO 登记的就是源地址，它才是代理视角的可达地址；
+     * 自报 host 只在多网卡导致两者不一致时兜底。重复到达或已经过期的 BYE 是正常时序，
+     * 静默忽略即可——租约扫描会兜住任何遗漏。</p>
+     */
+    public void applyBye(Announcement announcement, InetAddress sourceAddress)
+    {
+        String alias = announcement.getAlias();
+        String sourceHost = sourceAddress == null ? "" : sourceAddress.getHostAddress();
+        String reason = "BYE from " + sourceAddress;
+        if (!sourceHost.isEmpty()
+                && removeEndpoint(alias, sourceHost, announcement.getPort(), reason)) {
+            return;
+        }
+        if (removeEndpoint(alias, announcement.getHost(), announcement.getPort(), reason)) {
+            return;
+        }
+        logger.debug("[PROXY][DISCOVERY  ] BYE for unknown endpoint {}:{} (alias [{}]). Ignored.",
+                sourceHost, announcement.getPort(), alias);
     }
 
     /** 别名是否由本地实例目录占用（只看扫描快照，不在注册热路径上触发探测）。 */
@@ -225,18 +251,21 @@ public class ProxyInstance {
         if (alias == null) {
             return;
         }
-        PostgresProxyTarget removed = proxyTarget.remove(alias);
+        ProxyTargetGroup removed = proxyTargets.remove(alias);
         if (removed != null) {
             if (proxyInstanceX != null) {
                 proxyInstanceX.forwarderPathMappings.remove("/" + alias);
             }
-            logger.info("[PROXY][DISCOVERY  ] External alias [{}] ({}:{}) removed: the alias is now managed locally.",
-                    alias, removed.host, removed.port);
+            logger.info("[PROXY][DISCOVERY  ] External alias [{}] ({} backend(s)) removed: the alias is now managed locally.",
+                    alias, removed.size());
         }
     }
 
     /**
-     * 登记/刷新一个目标别名。
+     * 登记/刷新一个 endpoint。
+     *
+     * <p>同一个别名可以登记多台后端：每台按 {@code host:port} 独立续租，互不覆盖。
+     * 只有首次出现的 endpoint 打日志；每 5 秒一次的租约续期必须保持静默，否则日志会被刷爆。</p>
      *
      * @param leaseExpireAtMs 租约到期时刻；{@code 0} 表示<b>无租约</b>、不会被动过期
      * @param origin          日志里的来源说明
@@ -252,44 +281,42 @@ public class ProxyInstance {
             return;
         }
 
-        PostgresProxyTarget previous = proxyTarget.get(alias);
-        boolean unchangedEndpoint = previous != null
-                && host.equals(previous.host)
-                && port == previous.port
-                && portX == previous.portX
-                && database.equals(previous.database);
+        final boolean[] added = {false};
+        final int[] groupSize = {0};
+        proxyTargets.compute(alias, (key, existing) -> {
+            ProxyTargetGroup group = existing == null ? ProxyTargetGroup.empty() : existing;
+            PostgresProxyTarget previous = group.find(host, port);
+            PostgresProxyTarget target = new PostgresProxyTarget();
+            // 创建时间沿用该 endpoint 首次登记的，便于看出它是什么时候出现的
+            target.createdDateTime = previous != null ? previous.createdDateTime : LocalDateTime.now();
+            target.lastActivatedTIme = LocalDateTime.now();
+            target.host = host;
+            target.port = port;
+            target.portX = portX;
+            target.database = database;
+            target.leaseExpireAtMs = leaseExpireAtMs;
+            added[0] = previous == null;
+            ProxyTargetGroup updated = group.withEndpoint(target);
+            groupSize[0] = updated.size();
+            return updated;
+        });
 
-        PostgresProxyTarget target = new PostgresProxyTarget();
-        // 创建时间沿用首次登记的，便于看出"这个别名是什么时候出现的"
-        target.createdDateTime = previous != null ? previous.createdDateTime : LocalDateTime.now();
-        target.lastActivatedTIme = LocalDateTime.now();
-        target.host = host;
-        target.port = port;
-        target.portX = portX;
-        target.database = database;
-        target.leaseExpireAtMs = leaseExpireAtMs;
+        updateForwarderMapping(alias);
 
-        proxyTarget.put(alias, target);
-
-        if (unchangedEndpoint) {
-            // 幂等刷新：组播每 5 秒来一条，这里绝不能打日志，否则日志会被刷爆
-            return;
-        }
-
-        updateForwarderMapping(alias, target);
-
-        if (previous != null) {
-            logger.warn("[PROXY][DISCOVERY  ] Alias [{}] moved from {}:{}/{} to {}:{}/{} ({}).",
-                    alias, previous.host, previous.port, previous.database,
-                    host, port, database, origin);
-        } else {
-            logger.info("[PROXY][DISCOVERY  ] Alias [{}] now points to {}:{}/{} ({}).",
-                    alias, host, port, database, origin);
+        if (added[0]) {
+            // 首次出现的 endpoint 才值得一条 INFO；续租是每 5 秒一条的高频路径，不能打日志。
+            // 一个别名出现第二台后端时，这里也是运维唯一能看见"轮询开始生效"的地方。
+            logger.info("[PROXY][DISCOVERY  ] Alias [{}] now has {} backend(s), new connections are round-robined. "
+                            + "Added {}:{}/{} ({}).",
+                    alias, groupSize[0], host, port, database, origin);
         }
     }
 
     /**
-     * 摘除一个别名（收到 BYE、或过期扫描判定对方已消失）。
+     * 摘除一个别名下的所有后端。
+     *
+     * <p>用于内部实例接管同名别名（external 被整体遮蔽）以及测试清理。BYE 与租约过期走
+     * {@link #removeEndpoint}，只摘一台。</p>
      *
      * @param reason 日志里的原因说明
      */
@@ -298,51 +325,159 @@ public class ProxyInstance {
         if (alias == null || alias.isEmpty()) {
             return;
         }
-        PostgresProxyTarget removed = proxyTarget.remove(alias);
+        ProxyTargetGroup removed = proxyTargets.remove(alias);
         if (proxyInstanceX != null) {
             proxyInstanceX.forwarderPathMappings.remove("/" + alias);
         }
         if (removed != null) {
-            logger.info("[PROXY][DISCOVERY  ] Alias [{}] at {}:{}/{} removed ({}).",
-                    alias, removed.host, removed.port, removed.database, reason);
+            logger.info("[PROXY][DISCOVERY  ] Alias [{}] with {} backend(s) removed ({}).",
+                    alias, removed.size(), reason);
         }
+    }
+
+    /**
+     * 摘除某个别名下的一个具体 endpoint（BYE 的身份化路径）。
+     *
+     * @return 是否真的摘掉了；{@code false} 表示组里没有这个 {@code host:port}（可能已经过期
+     *         或被另一条 BYE 摘掉），调用方可以回退到别的定位方式
+     */
+    public boolean removeEndpoint(String alias, String host, int port, String reason)
+    {
+        if (alias == null || alias.isEmpty() || host == null || host.isEmpty() || port <= 0) {
+            return false;
+        }
+
+        final boolean[] removed = {false};
+        final int[] remaining = {0};
+        proxyTargets.computeIfPresent(alias, (key, group) -> {
+            List<PostgresProxyTarget> kept = new ArrayList<>(group.size());
+            for (PostgresProxyTarget target : group.targets()) {
+                if (!removed[0] && target.port == port && host.equals(target.host)) {
+                    removed[0] = true;
+                    continue;
+                }
+                kept.add(target);
+            }
+            if (!removed[0]) {
+                return group;
+            }
+            remaining[0] = kept.size();
+            return kept.isEmpty() ? null : group.withTargets(kept);
+        });
+
+        if (removed[0]) {
+            updateForwarderMapping(alias);
+            logger.info("[PROXY][DISCOVERY  ] Alias [{}] endpoint {}:{} removed ({}); {} backend(s) left.",
+                    alias, host, port, reason, remaining[0]);
+        }
+        return removed[0];
+    }
+
+    /**
+     * 按主机摘除该别名下所有来自这台机器的 endpoint。
+     *
+     * <p>兜底路径：需要一次性清掉某台机器上的全部实例时使用。</p>
+     */
+    public boolean removeEndpointsByHost(String alias, String host, String reason)
+    {
+        if (alias == null || alias.isEmpty() || host == null || host.isEmpty()) {
+            return false;
+        }
+
+        final boolean[] removed = {false};
+        final int[] remaining = {0};
+        proxyTargets.computeIfPresent(alias, (key, group) -> {
+            List<PostgresProxyTarget> kept = new ArrayList<>(group.size());
+            for (PostgresProxyTarget target : group.targets()) {
+                if (host.equals(target.host)) {
+                    removed[0] = true;
+                    continue;
+                }
+                kept.add(target);
+            }
+            if (!removed[0]) {
+                return group;
+            }
+            remaining[0] = kept.size();
+            return kept.isEmpty() ? null : group.withTargets(kept);
+        });
+
+        if (removed[0]) {
+            updateForwarderMapping(alias);
+            logger.info("[PROXY][DISCOVERY  ] Alias [{}] backend(s) on host {} removed ({}); {} backend(s) left.",
+                    alias, host, reason, remaining[0]);
+        }
+        return removed[0];
     }
 
     /**
      * 维护 portX 的 HTTP 转发映射。
      *
+     * <p>数据面是连接级轮询，但管理口必须固定在<b>一台</b>上：{@code /<别名>/aichat} 是长连接
+     * WebSocket，按请求轮询会让握手和帧落到不同实例。这里固定跟排序后的第一台。</p>
+     *
      * <p>dbserver 的 portX 未启用时通告 {@code -1}，此时必须把旧映射删掉——否则会出现
      * "别名已经不指向那台机器了，HTTP 转发还指着它的管理端口"这种半死状态。</p>
      */
-    private void updateForwarderMapping(String alias, PostgresProxyTarget target)
+    private void updateForwarderMapping(String alias)
     {
         if (proxyInstanceX == null) {
             // 代理自身也没有启用管理端口，谈不上转发
             return;
         }
         String path = "/" + alias;
-        if (target.portX > 0) {
-            proxyInstanceX.forwarderPathMappings.put(path, "http://" + target.host + ":" + target.portX);
+        ProxyTargetGroup group = proxyTargets.get(alias);
+        PostgresProxyTarget primary = group == null ? null : group.primary();
+        if (primary != null && primary.portX > 0) {
+            proxyInstanceX.forwarderPathMappings.put(path, "http://" + primary.host + ":" + primary.portX);
         } else {
             proxyInstanceX.forwarderPathMappings.remove(path);
         }
     }
 
     /**
-     * 摘除所有租约已过期的目标。
+     * 摘除所有租约已过期的 endpoint。
      *
      * <p>{@code leaseExpireAtMs == 0} 表示"无租约"，不会被清理。组播发现的条目一定带租约，
-     * 这个约定是给直接写入 {@link #proxyTarget} 的调用方（插件、将来的管理接口、测试）留的：
+     * 这个约定是给直接写入 {@link #proxyTargets} 的调用方（插件、将来的管理接口、测试）留的：
      * 否则它们放进来的目标会在 15 秒后被静默摘掉，而原因完全看不出来。</p>
+     *
+     * <p>逐个 endpoint 判断：一个别名下死掉一台不影响其他台继续提供服务。</p>
      */
     public void expireLeases()
     {
         long now = System.currentTimeMillis();
-        for (Map.Entry<String, PostgresProxyTarget> entry : proxyTarget.entrySet()) {
-            PostgresProxyTarget target = entry.getValue();
-            if (target.leaseExpireAtMs > 0 && target.leaseExpireAtMs <= now) {
-                removeAnnouncement(entry.getKey(), "no announcement for "
-                        + Announcement.LEASE_MILLIS + " ms");
+        for (String alias : List.copyOf(proxyTargets.keySet())) {
+            ProxyTargetGroup group = proxyTargets.get(alias);
+            if (group == null) {
+                continue;
+            }
+
+            List<PostgresProxyTarget> alive = new ArrayList<>(group.size());
+            for (PostgresProxyTarget target : group.targets()) {
+                if (target.leaseExpireAtMs == 0 || target.leaseExpireAtMs > now) {
+                    alive.add(target);
+                }
+            }
+            if (alive.size() == group.size()) {
+                continue;
+            }
+
+            if (alive.isEmpty()) {
+                if (proxyTargets.remove(alias, group)) {
+                    if (proxyInstanceX != null) {
+                        proxyInstanceX.forwarderPathMappings.remove("/" + alias);
+                    }
+                    logger.info("[PROXY][DISCOVERY  ] Alias [{}] removed: every backend lease expired "
+                            + "({} ms without an announcement).", alias, Announcement.LEASE_MILLIS);
+                }
+            } else {
+                ProxyTargetGroup replacement = group.withTargets(alive);
+                if (proxyTargets.replace(alias, group, replacement)) {
+                    updateForwarderMapping(alias);
+                    logger.info("[PROXY][DISCOVERY  ] Alias [{}] now has {} backend(s) after lease expiry.",
+                            alias, replacement.size());
+                }
             }
         }
     }
@@ -373,7 +508,7 @@ public class ProxyInstance {
 
                         @Override
                         public void onBye(Announcement announcement, InetAddress sourceAddress) {
-                            removeAnnouncement(announcement.getAlias(), "BYE from " + sourceAddress);
+                            applyBye(announcement, sourceAddress);
                         }
 
                         @Override
@@ -430,6 +565,10 @@ public class ProxyInstance {
     /**
      * 数据面选路：托管实例优先于组播发现的别名。
      *
+     * <p>组播发现的目标有多台时，每次调用推进该别名的轮询游标，取下一台。调用方是
+     * "新建连接"的握手路径（每个连接只调用一次），因此天然是连接级 Round-Robin：
+     * 选定后整条连接钉在这台后端上。</p>
+     *
      * @return 找不到、或实例存在但未运行时返回 {@code null}
      */
     public RouteTarget resolveTarget(String alias)
@@ -446,7 +585,8 @@ public class ProxyInstance {
                 return new RouteTarget("127.0.0.1", managed.pgPort(), managed.dataName());
             }
         }
-        PostgresProxyTarget discovered = proxyTarget.get(alias);
+        ProxyTargetGroup group = proxyTargets.get(alias);
+        PostgresProxyTarget discovered = group == null ? null : group.next();
         if (discovered == null) {
             return null;
         }
@@ -493,10 +633,10 @@ public class ProxyInstance {
         return instanceRegistry == null ? null : instanceRegistry.get(alias);
     }
 
-    /** 外部后端（组播注册结果）；不存在时返回 {@code null}。 */
-    public PostgresProxyTarget findExternal(String alias)
+    /** 外部后端的整组 endpoint；不存在时返回 {@code null}。 */
+    public ProxyTargetGroup findExternalGroup(String alias)
     {
-        return alias == null ? null : proxyTarget.get(alias);
+        return alias == null ? null : proxyTargets.get(alias);
     }
 
     /**
@@ -514,7 +654,7 @@ public class ProxyInstance {
         if (findManaged(alias) != null) {
             return false;
         }
-        return proxyTarget.containsKey(alias);
+        return proxyTargets.containsKey(alias);
     }
 
     /**
@@ -540,14 +680,20 @@ public class ProxyInstance {
         }
 
         List<String> shadowed = new ArrayList<>();
-        for (Map.Entry<String, PostgresProxyTarget> entry : proxyTarget.entrySet()) {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, ProxyTargetGroup> entry : proxyTargets.entrySet()) {
             if (merged.containsKey(entry.getKey()) || isManagedAlias(entry.getKey())) {
                 shadowed.add(entry.getKey());
                 continue;
             }
-            PostgresProxyTarget target = entry.getValue();
-            merged.put(entry.getKey(), BackendView.external(entry.getKey(),
-                    target.host, target.port, target.portX, target.database));
+            List<BackendView.Endpoint> endpoints = new ArrayList<>();
+            for (PostgresProxyTarget target : entry.getValue().targets()) {
+                long leaseRemaining = target.leaseExpireAtMs <= 0
+                        ? -1 : Math.max(0, target.leaseExpireAtMs - now);
+                endpoints.add(new BackendView.Endpoint(target.host, target.port, target.portX,
+                        target.database, leaseRemaining));
+            }
+            merged.put(entry.getKey(), BackendView.external(entry.getKey(), endpoints));
         }
         shadowed.forEach(this::pruneShadowedExternal);
 

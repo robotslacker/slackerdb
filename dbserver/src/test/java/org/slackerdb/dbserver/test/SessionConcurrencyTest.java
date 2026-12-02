@@ -141,6 +141,13 @@ public class SessionConcurrencyTest {
         assert sessionId > 0;
         assert dbInstance.getSession(sessionId) != null : "会话未注册，用例无效";
 
+        // 会话号对外是十六进制短写：KILL 必须能直接使用日志/状态里的形式
+        String hexId = Integer.toHexString(sessionId);
+        assert dbInstance.resolveSessionId(hexId) == sessionId
+                : "hex session id [" + hexId + "] must resolve to " + sessionId;
+        assert dbInstance.resolveSessionId("0x" + hexId) == sessionId
+                : "0x-prefixed session id [" + hexId + "] must resolve to " + sessionId;
+
         assert dbInstance.killSession(sessionId) : "killSession 应返回 true";
 
         // 关闭会在目标会话自己的线程上触发 channelInactive -> abortSession，因此这里轮询等待

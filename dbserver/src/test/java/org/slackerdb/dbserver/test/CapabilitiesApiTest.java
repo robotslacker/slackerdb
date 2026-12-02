@@ -148,9 +148,10 @@ public class CapabilitiesApiTest {
             Integer sessionId = findSessionIdByApplicationName("capabilities-api-test");
             assertNotNull(sessionId, "/status.sessions should find this connection by applicationName");
 
-            // 通过 HTTP 终止它（UI 走这条路径，而不是自定义 TCP 管理协议）
+            // 通过 HTTP 终止它（UI 走这条路径，而不是自定义 TCP 管理协议）。
+            // 会话号对外是十六进制短写：这里直接用 hex 形式，验证服务端解析。
             HttpResponse<String> killResponse = CLIENT.send(
-                    HttpRequest.newBuilder(URI.create(baseUrl + "/sessions/" + sessionId + "/kill"))
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/sessions/" + Integer.toHexString(sessionId) + "/kill"))
                             .POST(HttpRequest.BodyPublishers.noBody()).build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, killResponse.statusCode(),
@@ -172,6 +173,8 @@ public class CapabilitiesApiTest {
             assertTrue(session.containsKey("applicationName"), "the session must carry the applicationName field");
             if (applicationName.equals(session.getString("applicationName"))) {
                 found = session.getInteger("id");
+                assertEquals(Integer.toHexString(found), session.getString("idHex"),
+                        "sessions must expose the hex short form used by KILL");
             }
         }
         if (found == null) {

@@ -15,6 +15,7 @@ import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.logger.AppLogger;
 import org.slackerdb.common.utils.Sleeper;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
@@ -42,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 
 /**
@@ -240,9 +242,10 @@ public class DBInstance {
         return content.toString();
     }
 
-    // 为每个连接创建一个会话ID
-    private final AtomicInteger maxSessionId = new AtomicInteger(100000);
-
+    // 会话号不再是"每进程从 100000 递增"：它会作为 PG 的 BackendKeyData.pid 发给客户端，
+    // 而 dbproxy 用 pid 索引取消路由。多个同 data 的 dbserver 若都从同一个基数递增，
+    // 同一别名下的两台后端会同时出现 100001、100002……，取消报文必然被送到错误的后端。
+    // 改成随机正数后，跨进程/跨主机的会话号碰撞概率降到可忽略（见 newSession）。
     // 记录连接会话列表
     public final ConcurrentHashMap<Integer, DBSession> dbSessions = new ConcurrentHashMap<>();
 
@@ -570,6 +573,35 @@ public class DBInstance {
             // 关闭会话
             dbSession.closeSession();
         }
+    }
+
+    /**
+     * 把用户输入的会话号文本解析成当前存在的会话。
+     *
+     * <p>对外展示统一是十六进制短写（见 {@link SessionId}），所以这里<b>先按十六进制</b>解析；
+     * 纯数字输入如果按十六进制找不到会话，再回退按十进制解析——这样既支持复制日志里的
+     * {@code 1a2b3c4d}，也不至于让习惯十进制的人直接失败。显式 {@code 0x} 前缀只按十六进制。</p>
+     *
+     * @return 会话号；格式不对或会话不存在时返回 {@code null}
+     */
+    public Integer resolveSessionId(String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String value = text.trim();
+        boolean explicitHex = value.startsWith("0x") || value.startsWith("0X");
+
+        Integer hex = SessionId.parseHex(value);
+        if (hex != null && dbSessions.containsKey(hex)) {
+            return hex;
+        }
+        if (!explicitHex) {
+            Integer decimal = SessionId.parseDecimal(value);
+            if (decimal != null && dbSessions.containsKey(decimal)) {
+                return decimal;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1906,8 +1938,15 @@ public class DBInstance {
     // 初始化一个新的数据库会话
     public int newSession(DBSession dbSession)
     {
-        int currentSessionId = maxSessionId.incrementAndGet();
-        dbSessions.put(currentSessionId, dbSession);
+        // 会话号对外表现为 PG 的 BackendKeyData.pid，也是 dbproxy 取消路由的键：
+        //   * 必须是正数（代理会忽略 <=0 的 pid）；
+        //   * 必须跨后端唯一，否则同一别名轮询到多台时取消会杀错会话。
+        // 随机 31 位在"同时活跃会话数几千"的量级下碰撞概率已经可以忽略；
+        // putIfAbsent 再兜住同进程内的极小概率重复。
+        int currentSessionId;
+        do {
+            currentSessionId = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
+        } while (dbSessions.putIfAbsent(currentSessionId, dbSession) != null);
         return currentSessionId;
     }
 

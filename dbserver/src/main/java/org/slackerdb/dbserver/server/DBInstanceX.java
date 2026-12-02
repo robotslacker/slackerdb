@@ -13,6 +13,7 @@ import io.javalin.plugin.bundled.CorsPluginConfig;
 import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.common.utils.BoundedQueue;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.service.APIService;
@@ -662,25 +663,26 @@ public class DBInstanceX {
         // 轻量存活检查：供启动器与客户端轮询，刻意不做 /status 那套重逻辑
         this.managementApp.unsafe.routes.get("/health", ctx -> ctx.json(getHealthJson()));
 
-        // 终止会话（HTTP 版）：UI/自动化使用；TCP 管理协议的 KILL 保留给 CLI/运维脚本
+        // 终止会话（HTTP 版）：UI/自动化使用；TCP 管理协议的 KILL 保留给 CLI/运维脚本。
+        // 会话号接受十六进制短写（如 1a2b3c4d，可带 0x），也兼容十进制数字。
         this.managementApp.unsafe.routes.post("/sessions/{sessionId}/kill", ctx -> {
             String rawSessionId = ctx.pathParam("sessionId");
-            int sessionId;
-            try {
-                sessionId = Integer.parseInt(rawSessionId);
-            } catch (NumberFormatException nfe) {
+            if (SessionId.parseHex(rawSessionId) == null && SessionId.parseDecimal(rawSessionId) == null) {
                 ctx.status(400).json(Map.of(
                         "retCode", 400,
-                        "retMsg", "Invalid session id [" + rawSessionId + "]; expected an integer.",
+                        "retMsg", "Invalid session id [" + rawSessionId + "]; expected a hex id such as 1a2b3c4d.",
                         "errorClass", "VALIDATION"));
                 return;
             }
-            if (this.dbInstance.killSession(sessionId)) {
-                ctx.json(Map.of("killed", true, "sessionId", sessionId));
+            Integer sessionId = this.dbInstance.resolveSessionId(rawSessionId);
+            if (sessionId != null && this.dbInstance.killSession(sessionId)) {
+                ctx.json(Map.of("killed", true,
+                        "sessionId", sessionId,
+                        "sessionIdHex", SessionId.format(sessionId)));
             } else {
                 ctx.status(404).json(Map.of(
                         "retCode", 404,
-                        "retMsg", "Session [" + sessionId + "] not found.",
+                        "retMsg", "Session [" + rawSessionId + "] not found.",
                         "errorClass", "NOT_FOUND"));
             }
         });
@@ -1224,6 +1226,8 @@ public class DBInstanceX {
                 }
                 JSONObject session = new JSONObject();
                 session.put("id", sessionId);
+                // 对外展示与 KILL 使用十六进制短写；id 保留数值，供程序化调用
+                session.put("idHex", SessionId.format(sessionId));
                 // 会话类型：目前只列 pgwire 会话；WS/REPL 会话尚未纳入（见契约文档的偏差记录）
                 session.put("type", "pgwire");
                 session.put("connectedTime", dbSession.connectedTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));

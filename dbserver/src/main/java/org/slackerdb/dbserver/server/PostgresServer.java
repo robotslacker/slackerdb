@@ -24,6 +24,7 @@ import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.request.*;
 import org.slackerdb.common.utils.OSUtil;
+import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.File;
@@ -160,7 +161,8 @@ public class PostgresServer {
             return;
         }
         logger.debug("[SERVER][PG PROTOCOL]: Connection of session {} is gone. " +
-                "Cancelling its running statement so cleanup is not blocked behind it.", sessionId);
+                "Cancelling its running statement so cleanup is not blocked behind it.",
+                SessionId.format(sessionId));
         session.cancelRunningStatements();
     }
 
