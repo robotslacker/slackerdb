@@ -174,13 +174,18 @@ data=
 data_dir=:memory:
 
 # DuckLake metadata connection
-# Format: user/password@host:port/database (a DuckDB/SQLite metadata file path also works)
+# Format: quack:host:port, postgres:..., or a DuckDB/SQLite metadata file path.
+# The leading "ducklake:" is optional; it is added automatically.
+# Optional query parameters are passed to the metadata catalog as META_* options:
+#   quack:meta-host:4054?token=...&disable_ssl=true
+#   postgres:dbname=lake host=meta-host port=5432?user=lake&password=...
 # Required when data_dir=:ducklake:, ignored otherwise
 ducklake_meta=
 
 # DuckLake data path
 # Filesystem path or s3 path (e.g., s3://my-bucket/my-data/)
 # Optional when data_dir=:ducklake: (DuckLake uses its default location when empty)
+# For multiple servers sharing one metadata, point this at shared storage (NFS/S3)
 # Ignored otherwise
 ducklake_path=
 
@@ -378,6 +383,8 @@ socket=
 
 # Quack remote server address
 # Format: IP:PORT (e.g., 0.0.0.0:9494)
+# Optional query: ?disable_ssl=true to serve plain HTTP. Non-local addresses
+# otherwise serve HTTPS with a self-signed certificate.
 # Default: none (Quack disabled)
 quack_addr=
 

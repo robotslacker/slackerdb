@@ -28,7 +28,10 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
@@ -139,9 +142,9 @@ public class DBInstance {
     public DBDataSourcePool dbDataSourcePool = null;
 
     // Admission gate for data-service API queries (0 = unlimited).
-    private QueryConcurrencyGate apiQueryGate = null;
-    // Admission gate for SQL REPL statements (0 = unlimited); independent from the API gate.
-    private QueryConcurrencyGate replQueryGate = null;
+    private final QueryConcurrencyGate apiQueryGate;
+    // Admission gate for SQL REPL statements (0 = unlimited); independent of the API gate.
+    private final QueryConcurrencyGate replQueryGate;
 
     // SQL/API 历史记录队列的容量
     public static final int HISTORY_QUEUE_CAPACITY = 10 * 1000;
@@ -914,22 +917,85 @@ public class DBInstance {
     }
 
     /**
+     * Quack 监听地址的解析结果。
+     *
+     * @param address    监听地址（{@code host:port}，不含 query）
+     * @param disableSsl 是否以明文 HTTP 提供服务
+     */
+    record QuackListenSpec(String address, boolean disableSsl) {
+    }
+
+    /**
+     * 解析 {@code quack_addr}，允许带 {@code ?disable_ssl=true} 这类监听选项。
+     *
+     * <p>选项放在监听地址上而不是 {@code quack_token} 上：token 是密钥，可能包含
+     * {@code ?}/{@code &}，不能当作连接串解析。</p>
+     */
+    static QuackListenSpec parseQuackListen(String quackAddr) {
+        if (quackAddr == null || quackAddr.isBlank()) {
+            throw new ServerException("quack_addr must not be empty!");
+        }
+        String raw = quackAddr.trim();
+        int queryStart = raw.indexOf('?');
+        if (queryStart < 0) {
+            return new QuackListenSpec(raw, false);
+        }
+        String address = raw.substring(0, queryStart).trim();
+        if (address.isEmpty()) {
+            throw new ServerException("quack_addr listen address must not be empty!");
+        }
+        boolean disableSsl = false;
+        for (String part : raw.substring(queryStart + 1).split("&", -1)) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int eq = part.indexOf('=');
+            String rawKey = eq < 0 ? part : part.substring(0, eq);
+            String rawValue = eq < 0 ? "" : part.substring(eq + 1);
+            String key;
+            String value;
+            try {
+                key = URLDecoder.decode(rawKey, StandardCharsets.UTF_8)
+                        .trim().toLowerCase(Locale.ROOT);
+                value = URLDecoder.decode(rawValue, StandardCharsets.UTF_8).trim();
+            } catch (IllegalArgumentException e) {
+                throw new ServerException("Invalid quack_addr option: " + part);
+            }
+            if (!"disable_ssl".equals(key)) {
+                throw new ServerException("Unsupported quack_addr option: " + key);
+            }
+            if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+                throw new ServerException("quack_addr option 'disable_ssl' must be true or false!");
+            }
+            disableSsl = Boolean.parseBoolean(value);
+        }
+        return new QuackListenSpec(address, disableSsl);
+    }
+
+    /**
      * 拼装启动 Quack 服务的 SQL。
      *
      * <p>只有显式配置了 token 才拼接 {@code token := '...'}；未配置时省略该参数，
      * 由 DuckDB 随机生成（见 {@code quack_serve} 的文档）。SQL 字符串中的单引号
      * 统一成对转义，避免 token/地址里的引号破坏语句结构。</p>
      *
-     * @param quackAddr Quack 监听地址，格式为 {@code IP:PORT}
+     * <p>{@code quack_addr} 可带 {@code ?disable_ssl=true}；该选项会作为
+     * {@code disable_ssl := true} 传给 {@code quack_serve}。</p>
+     *
+     * @param quackAddr Quack 监听地址，格式为 {@code IP:PORT[?disable_ssl=true]}
      * @param quackToken 认证令牌；空串或 {@code null} 表示随机生成
      * @return 可直接执行的 {@code CALL quack_serve(...)} 语句
      */
     static String buildQuackServeSql(String quackAddr, String quackToken) {
+        QuackListenSpec listen = parseQuackListen(quackAddr);
         StringBuilder sql = new StringBuilder("CALL quack_serve('quack:");
-        sql.append(quackAddr == null ? "" : quackAddr.replace("'", "''"));
+        sql.append(listen.address().replace("'", "''"));
         sql.append("'");
         if (quackToken != null && !quackToken.isEmpty()) {
             sql.append(", token := '").append(quackToken.replace("'", "''")).append("'");
+        }
+        if (listen.disableSsl()) {
+            sql.append(", disable_ssl := true");
         }
         sql.append(", allow_other_hostname => true);");
         return sql.toString();
@@ -941,6 +1007,9 @@ public class DBInstance {
      * <p>{@code data_dir=:ducklake:} 时，元数据链接必填、实例库名必填
      * （{@code ATTACH ... AS <data>} 需要它）；数据路径可以为空。数据加密语义与
      * DuckLake 的存储加密不同，这里直接拒绝而不是静默忽略。</p>
+     *
+     * <p>元数据通过 Quack 提供时必须带 {@code ?token=...}：Quack 客户端没有 token
+     * 就连不上元数据服务，等到 ATTACH 才报错会让启动失败原因很难定位。这里前置检查。</p>
      *
      * @param configuration 服务器配置
      * @throws ServerException 配置不满足 DuckLake 模式要求
@@ -957,9 +1026,159 @@ public class DBInstance {
             throw new ServerException(
                     "data must be specified when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
         }
+        DucklakeMetaSpec meta = parseDucklakeMeta(configuration.getDucklakeMeta());
+        if (isQuackMetadataPath(meta.path())
+                && !meta.options().containsKey("token")
+                && !meta.options().containsKey("secret")) {
+            throw new ServerException(
+                    "ducklake_meta must include '?token=...' when it uses a Quack server!");
+        }
+        if (isSelfQuackMetadata(configuration.getDucklakeMeta(), configuration.getQuackAddr())) {
+            throw new ServerException(
+                    "ducklake_meta points to this server's own Quack endpoint ("
+                            + parseQuackListen(configuration.getQuackAddr()).address() + "). "
+                            + "DuckLake metadata must be served by a separate process or host; "
+                            + "for a single node use a local metadata file instead "
+                            + "(e.g. ducklake_meta=/path/to/metadata.ducklake).");
+        }
         if (configuration.getDataEncrypt()) {
             throw new ServerException(
                     "data_encrypt is not supported when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
+        }
+    }
+
+    /**
+     * {@code ducklake_meta} 的解析结果。
+     *
+     * @param path    元数据地址（不含 {@code ?} 查询串）
+     * @param options 元数据 catalog 的选项，会转换成 {@code META_*} ATTACH 选项
+     */
+    record DucklakeMetaSpec(String path, Map<String, String> options) {
+    }
+
+    /** 只对网络元数据后端解析查询串；本地文件路径里的 {@code ?} 保持原样。 */
+    private static boolean supportsMetaQuery(String path) {
+        String p = path.toLowerCase(Locale.ROOT);
+        return p.startsWith("quack:") || p.startsWith("postgres:")
+                || p.startsWith("postgresql:") || p.startsWith("mysql:");
+    }
+
+    /**
+     * 解析 {@code ducklake_meta}：
+     * {@code quack:localhost:4054?token=123456&disable_ssl=true}。
+     *
+     * <p>{@code ?} 后面的参数统一转换成 {@code META_*}，因此接 PostgreSQL 时
+     * 可以直接写 {@code ?user=...&password=...}，不需要再增加新的配置项。</p>
+     */
+    static DucklakeMetaSpec parseDucklakeMeta(String ducklakeMeta) {
+        String meta = stripDucklakePrefix(ducklakeMeta);
+        int queryStart = meta.indexOf('?');
+        if (queryStart < 0 || !supportsMetaQuery(meta.substring(0, queryStart))) {
+            return new DucklakeMetaSpec(meta, Map.of());
+        }
+        String path = meta.substring(0, queryStart);
+        if (path.isBlank()) {
+            throw new ServerException("ducklake_meta path must not be empty!");
+        }
+        Map<String, String> options = new LinkedHashMap<>();
+        for (String part : meta.substring(queryStart + 1).split("&", -1)) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int eq = part.indexOf('=');
+            String rawKey = eq < 0 ? part : part.substring(0, eq);
+            String rawValue = eq < 0 ? "" : part.substring(eq + 1);
+            String key;
+            String value;
+            try {
+                key = URLDecoder.decode(rawKey, StandardCharsets.UTF_8)
+                        .trim().toLowerCase(Locale.ROOT);
+                value = URLDecoder.decode(rawValue, StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                throw new ServerException("Invalid ducklake_meta option: " + part);
+            }
+            if (key.startsWith("meta_")) {
+                key = key.substring("meta_".length());
+            }
+            if (!key.matches("[a-z][a-z0-9_]*")) {
+                throw new ServerException("Invalid ducklake_meta option name: " + rawKey);
+            }
+            options.put(key, value);
+        }
+        return new DucklakeMetaSpec(path, options);
+    }
+
+    /**
+     * 去掉用户可能已经写在 {@code ducklake_meta} 里的 {@code ducklake:} 前缀。
+     *
+     * <p>配置里既可以写完整的 DuckLake 路径（{@code ducklake:quack:host:port}），
+     * 也可以只写元数据路径（{@code quack:host:port}）。拼 SQL 时统一只加一次
+     * {@code ducklake:}，避免出现 {@code ducklake:ducklake:...} 这种嵌套元数据。</p>
+     */
+    static String stripDucklakePrefix(String ducklakeMeta) {
+        if (ducklakeMeta == null) {
+            return "";
+        }
+        String trimmed = ducklakeMeta.trim();
+        if (trimmed.regionMatches(true, 0, "ducklake:", 0, "ducklake:".length())) {
+            return trimmed.substring("ducklake:".length());
+        }
+        return trimmed;
+    }
+
+    /** metadata 是否由 Quack 服务提供（{@code quack:host:port}）。 */
+    static boolean isQuackMetadataPath(String ducklakeMeta) {
+        return ducklakeMeta.regionMatches(true, 0, "quack:", 0, "quack:".length());
+    }
+
+    /**
+     * 判断 {@code ducklake_meta} 是否指向本进程刚刚启动的 Quack 端点。
+     *
+     * <p>同一个 DuckDB 实例在 ATTACH 中等待自己启动的 Quack 返回元数据，轻则协议
+     * 不匹配（服务端按非 localhost 默认 HTTPS，客户端按 localhost 用 HTTP），重则
+     * 在 catalog 锁上自锁。这种配置不可能正常工作，应在启动前明确拒绝。</p>
+     *
+     * @param ducklakeMeta 元数据链接
+     * @param quackAddr    本机 Quack 监听地址（{@code host:port}），未启用时为 null
+     * @return 是否指向自己
+     */
+    static boolean isSelfQuackMetadata(String ducklakeMeta, String quackAddr) {
+        DucklakeMetaSpec spec = parseDucklakeMeta(ducklakeMeta);
+        if (!isQuackMetadataPath(spec.path()) || quackAddr == null || quackAddr.isBlank()) {
+            return false;
+        }
+        URI metadata = parseQuackUri(spec.path());
+        URI local = parseQuackUri(parseQuackListen(quackAddr).address());
+        if (metadata == null || local == null) {
+            return false;
+        }
+        int metadataPort = metadata.getPort() > 0 ? metadata.getPort() : 9494;
+        int localPort = local.getPort() > 0 ? local.getPort() : 9494;
+        if (metadataPort != localPort) {
+            return false;
+        }
+        String host = metadata.getHost();
+        if (host == null) {
+            return false;
+        }
+        host = host.toLowerCase(Locale.ROOT);
+        return host.equals("localhost") || host.equals("127.0.0.1")
+                || host.equals("::1") || host.equals("0.0.0.0") || host.equals("[::1]");
+    }
+
+    /** 把 {@code quack:host:port} / {@code quack://host:port} / {@code host:port} 解析为 URI。 */
+    private static URI parseQuackUri(String value) {
+        String rest = stripDucklakePrefix(value);
+        if (rest.regionMatches(true, 0, "quack:", 0, "quack:".length())) {
+            rest = rest.substring("quack:".length());
+        }
+        if (rest.startsWith("//")) {
+            rest = rest.substring(2);
+        }
+        try {
+            return URI.create("quack://" + rest);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 
@@ -968,31 +1187,70 @@ public class DBInstance {
         return value == null ? "" : value.replace("'", "''");
     }
 
+    /** 需要按 BOOLEAN 字面量下发的 META 选项。 */
+    private static final Set<String> BOOLEAN_META_OPTIONS = Set.of("disable_ssl");
+    /** 需要按整数下发的 META 选项。 */
+    private static final Set<String> INTEGER_META_OPTIONS = Set.of("heartbeat_timeout");
+
+    /** 把 query 里的一个键值转换成 DuckLake 的 {@code META_*} ATTACH 选项。 */
+    private static String metaOptionSql(String key, String value) {
+        String name = "META_" + key.toUpperCase(Locale.ROOT);
+        if (BOOLEAN_META_OPTIONS.contains(key)) {
+            if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+                throw new ServerException("ducklake_meta option '" + key + "' must be true or false!");
+            }
+            return name + " " + value.toLowerCase(Locale.ROOT);
+        }
+        if (INTEGER_META_OPTIONS.contains(key)) {
+            if (!value.matches("\\d+")) {
+                throw new ServerException("ducklake_meta option '" + key + "' must be an integer!");
+            }
+            return name + " " + value;
+        }
+        return name + " '" + escapeSqlLiteral(value) + "'";
+    }
+
     /**
-     * 日志里隐藏 DuckLake 元数据链接中的密码（{@code user/password@host...}）。
+     * 日志里隐藏 DuckLake 元数据链接中的密码和 token。
+     *
+     * <p>支持两种形态：{@code user/password@host...} 和
+     * {@code ...?token=...&password=...}。</p>
      */
     static String redactDucklakeMeta(String ducklakeMeta) {
         if (ducklakeMeta == null || ducklakeMeta.isEmpty()) {
             return "";
         }
-        int at = ducklakeMeta.indexOf('@');
-        if (at <= 0) {
-            return ducklakeMeta;
+        // 调用方统一在前面补 "ducklake:"，这里先去掉用户可能已经写上的前缀。
+        String meta = stripDucklakePrefix(ducklakeMeta);
+        int queryStart = meta.indexOf('?');
+        String path = queryStart < 0 ? meta : meta.substring(0, queryStart);
+        String query = queryStart < 0 ? null : meta.substring(queryStart + 1);
+
+        int at = path.indexOf('@');
+        if (at > 0) {
+            int slash = path.lastIndexOf('/', at);
+            if (slash >= 0) {
+                path = path.substring(0, slash) + "/***" + path.substring(at);
+            }
         }
-        int slash = ducklakeMeta.lastIndexOf('/', at);
-        if (slash < 0) {
-            return ducklakeMeta;
+        if (query == null) {
+            return path;
         }
-        return ducklakeMeta.substring(0, slash) + "/***" + ducklakeMeta.substring(at);
+        query = query.replaceAll("(?i)(token|password|secret)=([^&]*)", "$1=***");
+        return path + "?" + query;
     }
 
     /**
      * 拼装挂载 DuckLake 的 SQL。
      *
-     * <p>形如 {@code ATTACH 'ducklake:<meta>' AS "<data>" (DATA_PATH '<path>')}；
-     * {@code ducklake_path} 为空时省略 {@code DATA_PATH}，只读模式追加 {@code READ_ONLY}。</p>
+     * <p>形如 {@code ATTACH 'ducklake:<meta>' AS "<data>" (DATA_PATH '<path>',
+     * META_TOKEN '<token>')}；{@code ducklake_path} 为空时省略 {@code DATA_PATH}，
+     * query 参数为空时省略 {@code META_*}，只读模式追加 {@code READ_ONLY}。</p>
      *
-     * @param ducklakeMeta 元数据链接
+     * <p>{@code ducklake_meta} 允许带 {@code ducklake:} 前缀，拼装前会统一去掉
+     * 再补一次，避免生成 {@code ducklake:ducklake:...}。</p>
+     *
+     * @param ducklakeMeta 元数据链接，可带 {@code ?key=value&...} 选项
      * @param ducklakePath 数据路径，可为空
      * @param instanceName 挂载后的 catalog 名（即配置中的 {@code data}）
      * @param readOnly     是否以只读方式挂载
@@ -1000,14 +1258,20 @@ public class DBInstance {
      */
     static String buildDucklakeAttachSql(String ducklakeMeta, String ducklakePath,
                                          String instanceName, boolean readOnly) {
+        DucklakeMetaSpec meta = parseDucklakeMeta(ducklakeMeta);
         StringBuilder sql = new StringBuilder("ATTACH 'ducklake:");
-        sql.append(escapeSqlLiteral(ducklakeMeta));
+        sql.append(escapeSqlLiteral(meta.path()));
         sql.append("' AS \"")
                 .append(instanceName == null ? "" : instanceName.replace("\"", "\"\""))
                 .append("\"");
         List<String> options = new ArrayList<>();
         if (ducklakePath != null && !ducklakePath.isEmpty()) {
             options.add("DATA_PATH '" + escapeSqlLiteral(ducklakePath) + "'");
+        }
+        for (Map.Entry<String, String> entry : meta.options().entrySet()) {
+            // DuckLake 会把 META_ 前缀的参数透传给元数据 catalog；quack/PostgreSQL
+            // 的客户端选项因此可以统一写在 ducklake_meta 的 query 里。
+            options.add(metaOptionSql(entry.getKey(), entry.getValue()));
         }
         if (readOnly) {
             options.add("READ_ONLY");
@@ -1203,7 +1467,9 @@ public class DBInstance {
             // 如果启用了quack，则打开quack
             if (serverConfiguration.getQuackAddr() != null)
             {
-                logger.info("[SERVER] Enable quack remote server on {}.", serverConfiguration.getQuackAddr());
+                QuackListenSpec quackListen = parseQuackListen(serverConfiguration.getQuackAddr());
+                logger.info("[SERVER] Enable quack remote server on {}{}.",
+                        quackListen.address(), quackListen.disableSsl() ? " (plain HTTP)" : "");
                 String quackToken = serverConfiguration.getQuackToken();
                 ResultSet rs = stmt.executeQuery(
                         buildQuackServeSql(serverConfiguration.getQuackAddr(), quackToken));
@@ -1404,9 +1670,9 @@ public class DBInstance {
         {
             dbPluginContext.setJavalin(null);
         }
-        logger.info("[SERVER][PLUGIN     ] Plugin manager started ...");
         if (!serverConfiguration.getPlugins_dir().isEmpty() && Path.of(serverConfiguration.getPlugins_dir()).toFile().isDirectory())
         {
+            logger.info("[SERVER][PLUGIN     ] Plugin manager starting ...");
             logger.info("[SERVER][PLUGIN     ] Will scan directory [{}] for plugin ...", Path.of(serverConfiguration.getPlugins_dir()));
             this.dbPluginManager = new DBPluginManager(Path.of(serverConfiguration.getPlugins_dir()), dbPluginContext);
 
@@ -1425,13 +1691,16 @@ public class DBInstance {
                     // 插件启动失败（依赖缺失、配置错误等）由插件自己负责，
                     // 不应连带把数据库服务器本身拖垮
                     logger.error("[SERVER][PLUGIN     ] start plugin [{}] failed: {}", pluginId, e.getMessage(), e);
+                    throw e;
                 }
             }
+            logger.info("[SERVER][PLUGIN     ] Plugin manager started.");
         }
         else
         {
             this.dbPluginManager = new DBPluginManager(dbPluginContext);
         }
+        logger.info("[SERVER] Server is fully operational.");
 
         // 标记服务已经启动完成
         this.instanceState = "RUNNING";
@@ -1451,22 +1720,6 @@ public class DBInstance {
         this.start(appLogger);
     }
 
-    /**
-     * 停止数据库实例。
-     * 该方法执行以下操作：
-     * <ol>
-     *   <li>检查实例状态，如果已经是IDLE状态则直接返回</li>
-     *   <li>设置实例状态为SHUTTING DOWN</li>
-     *   <li>停止管理服务</li>
-     *   <li>停止监控线程</li>
-     *   <li>停止SQL历史记录处理线程</li>
-     *   <li>停止PostgreSQL协议服务器</li>
-     *   <li>关闭数据库连接池</li>
-     *   <li>释放文件锁</li>
-     * </ol>
-     *
-     * @throws ServerException 如果停止过程中发生错误
-     */
     /**
      * 停止并卸载所有插件。
      *
@@ -1556,7 +1809,8 @@ public class DBInstance {
                 // 如果quack服务在运行，需要停止
                 if (serverConfiguration.getQuackAddr() != null)
                 {
-                    stmt.execute("CALL quack_stop('quack:" + serverConfiguration.getQuackAddr() + "')");
+                    QuackListenSpec quackListen = parseQuackListen(serverConfiguration.getQuackAddr());
+                    stmt.execute("CALL quack_stop('quack:" + quackListen.address() + "')");
                     quackAuthToken = null;
                 }
                 // 数据库强制进行检查点操作

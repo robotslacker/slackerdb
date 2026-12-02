@@ -54,14 +54,14 @@ class DucklakeConfigFileTest {
     void loadsFromConfigurationFile(@TempDir Path tempDir) throws Exception {
         Path conf = tempDir.resolve("dbserver.conf");
         Files.writeString(conf, "data_dir=:ducklake:\n"
-                + "ducklake_meta=myuser/secret@dbhost:5432/lakedb\n"
+                + "ducklake_meta=quack:meta-host:4054?token=my-token\n"
                 + "ducklake_path=s3://bucket/data/\n");
 
         ServerConfiguration configuration = new ServerConfiguration();
         configuration.loadConfigurationFile(conf.toString());
 
         assertTrue(configuration.isDucklakeEnabled(), "data_dir=:ducklake: enables DuckLake mode");
-        assertEquals("myuser/secret@dbhost:5432/lakedb", configuration.getDucklakeMeta());
+        assertEquals("quack:meta-host:4054?token=my-token", configuration.getDucklakeMeta());
         assertEquals("s3://bucket/data/", configuration.getDucklakePath());
         assertEquals(":ducklake:", configuration.getData_Dir());
     }

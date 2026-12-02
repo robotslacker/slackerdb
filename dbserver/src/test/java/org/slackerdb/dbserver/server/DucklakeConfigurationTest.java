@@ -101,6 +101,92 @@ class DucklakeConfigurationTest {
     }
 
     @Test
+    @DisplayName("A user-supplied ducklake: prefix is not duplicated")
+    void stripsDuplicateDucklakePrefix() {
+        assertEquals(
+                "ATTACH 'ducklake:quack:localhost:4054' AS \"my_lake\" (DATA_PATH '/data')",
+                DBInstance.buildDucklakeAttachSql(
+                        "ducklake:quack:localhost:4054", "/data", "my_lake", false));
+
+        assertEquals(
+                "ATTACH 'ducklake:quack:localhost:4054' AS \"my_lake\" (DATA_PATH '/data')",
+                DBInstance.buildDucklakeAttachSql(
+                        "quack:localhost:4054", "/data", "my_lake", false));
+    }
+
+    @Test
+    @DisplayName("query options are translated to META_* ATTACH options")
+    void passesQueryOptions() {
+        assertEquals(
+                "ATTACH 'ducklake:quack:meta-host:4054' AS \"my_lake\" "
+                        + "(DATA_PATH 's3://bucket/data/', META_TOKEN 'my-token')",
+                DBInstance.buildDucklakeAttachSql(
+                        "quack:meta-host:4054?token=my-token",
+                        "s3://bucket/data/", "my_lake", false));
+
+        assertEquals(
+                "ATTACH 'ducklake:quack:meta-host:4054' AS \"my_lake\" "
+                        + "(META_TOKEN 'o''brien', META_DISABLE_SSL true)",
+                DBInstance.buildDucklakeAttachSql(
+                        "quack:meta-host:4054?token=o'brien&disable_ssl=true",
+                        "", "my_lake", false));
+
+        // URL decoding: token=a b
+        assertEquals(
+                "ATTACH 'ducklake:quack:meta-host:4054' AS \"my_lake\" (META_TOKEN 'a b')",
+                DBInstance.buildDucklakeAttachSql(
+                        "quack:meta-host:4054?token=a%20b", "", "my_lake", false));
+    }
+
+    @Test
+    @DisplayName("PostgreSQL metadata options stay in the native metadata path")
+    void supportsPostgresMetadata() {
+        assertEquals(
+                "ATTACH 'ducklake:postgres:dbname=lake host=meta-host port=5432' AS \"my_lake\" "
+                        + "(DATA_PATH '/data', META_USER 'lake', META_PASSWORD 'p''w')",
+                DBInstance.buildDucklakeAttachSql(
+                        "postgres:dbname=lake host=meta-host port=5432?user=lake&password=p%27w",
+                        "/data", "my_lake", false));
+    }
+
+    @Test
+    @DisplayName("Quack metadata must carry ?token=... in ducklake_meta")
+    void requiresQuackMetaToken() throws Exception {
+        ServerConfiguration configuration = new ServerConfiguration();
+        configuration.setData_dir(":ducklake:");
+        configuration.setData("my_lake");
+        configuration.setDucklakeMeta("ducklake:quack:meta-host:4054");
+
+        ServerException e = assertThrows(ServerException.class,
+                () -> DBInstance.validateDucklakeConfiguration(configuration));
+        assertTrue(e.getMessage().contains("?token="), e.getMessage());
+
+        configuration.setDucklakeMeta("ducklake:quack:meta-host:4054?token=my-token");
+        DBInstance.validateDucklakeConfiguration(configuration);
+    }
+
+    @Test
+    @DisplayName("Metadata pointing at this server's own Quack endpoint is rejected")
+    void rejectsSelfQuackMetadata() throws Exception {
+        ServerConfiguration configuration = new ServerConfiguration();
+        configuration.setData_dir(":ducklake:");
+        configuration.setData("my_lake");
+        configuration.setDucklakeMeta("quack:localhost:4054?token=my-token");
+        configuration.setQuackAddr("0.0.0.0:4054");
+
+        ServerException e = assertThrows(ServerException.class,
+                () -> DBInstance.validateDucklakeConfiguration(configuration));
+        assertTrue(e.getMessage().contains("own Quack endpoint"), e.getMessage());
+
+        // 不同的端口 / 远端 host 仍允许（由独立的 metadata 服务提供）。
+        configuration.setQuackAddr("0.0.0.0:4055");
+        DBInstance.validateDucklakeConfiguration(configuration);
+        configuration.setQuackAddr("0.0.0.0:4054");
+        configuration.setDucklakeMeta("quack:meta-host:4054?token=my-token");
+        DBInstance.validateDucklakeConfiguration(configuration);
+    }
+
+    @Test
     @DisplayName("Quotes in the metadata link and data path are escaped")
     void escapesQuotes() {
         assertEquals(
@@ -110,13 +196,24 @@ class DucklakeConfigurationTest {
     }
 
     @Test
-    @DisplayName("Passwords in the metadata link are redacted in logs")
-    void redactsPassword() {
+    @DisplayName("Passwords and tokens in the metadata link are redacted in logs")
+    void redactsSecrets() {
         assertEquals(
                 "myuser/***@dbhost:5432/lakedb",
                 DBInstance.redactDucklakeMeta("myuser/secret@dbhost:5432/lakedb"));
         assertEquals(
                 "my_lake_metadata.db",
                 DBInstance.redactDucklakeMeta("my_lake_metadata.db"));
+        assertEquals(
+                "quack:localhost:4054",
+                DBInstance.redactDucklakeMeta("ducklake:quack:localhost:4054"));
+        assertEquals(
+                "quack:meta-host:4054?token=***&disable_ssl=true",
+                DBInstance.redactDucklakeMeta(
+                        "quack:meta-host:4054?token=secret&disable_ssl=true"));
+        assertEquals(
+                "postgres:dbname=lake host=meta-host?user=lake&password=***",
+                DBInstance.redactDucklakeMeta(
+                        "postgres:dbname=lake host=meta-host?user=lake&password=secret"));
     }
 }

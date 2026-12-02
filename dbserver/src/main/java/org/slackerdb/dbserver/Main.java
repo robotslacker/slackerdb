@@ -60,8 +60,8 @@ public class Main {
         System.out.println("  --data                      Specify database name. Default: none (the built-in memory database, named memory)");
         System.out.println("  --data_encrypt              Enable data encryption. Default: false");
         System.out.println("  --data_dir                  Specify database file directory, or ':ducklake:' for DuckLake mode. Default: :memory:");
-        System.out.println("  --ducklake_meta             DuckLake metadata connection, format: user/password@host:port/database."
-                + " Only used when data_dir=:ducklake: (required in that mode).");
+        System.out.println("  --ducklake_meta             DuckLake metadata connection. Optional query options are"
+                + " translated to META_* (e.g. quack:host:4054?token=...&disable_ssl=true).");
         System.out.println("  --ducklake_path             DuckLake data path (filesystem path or s3 path)."
                 + " Only used when data_dir=:ducklake: (optional).");
         System.out.println("  --temp_dir                  Specify temporary file directory. Default: same with data_dir(disk mode), OS-dependent(memory mode).");

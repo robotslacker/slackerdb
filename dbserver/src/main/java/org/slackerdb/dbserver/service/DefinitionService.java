@@ -59,6 +59,10 @@ public class DefinitionService {
         // 表名用 <库名>.sysaux.definitions 全限定：池里的连接默认不在实例库上，不限定会落到 memory。
         // 注意库名必须走 sysauxSchema()：直接拼 getData() 在没有 --data 时会得到 ".sysaux"，
         // DuckDB 报 Parser Error: syntax error at or near "."，管理接口整个起不来。
+        //
+        // 不能加 PRIMARY KEY/UNIQUE：DuckLake 模式下列表位于数据湖中，DuckLake 不支持
+        // PRIMARY KEY/UNIQUE 约束，建表会失败并导致管理服务整体回滚。唯一性由下面的
+        // read()/nameTaken() 在应用层检查。
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
              Statement statement = connection.createStatement()) {
             statement.execute("create schema if not exists " + dbInstance.sysauxSchema());
@@ -67,8 +71,7 @@ public class DefinitionService {
                     + "id varchar not null, "
                     + "name varchar not null, "
                     + "payload varchar not null, "
-                    + "updated_at varchar not null, "
-                    + "primary key (kind, id))");
+                    + "updated_at varchar not null)");
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to prepare sysaux.definitions: " + e.getMessage(), e);
         }

@@ -164,13 +164,18 @@ data=
 data_dir=:memory:
 
 # DuckLake 元数据链接
-# 格式：user/password@host:port/database（也可以直接使用 DuckDB/SQLite 元数据文件路径）
+# 格式：quack:host:port、postgres:...，或 DuckDB/SQLite 元数据文件路径
+# 开头的 "ducklake:" 可写可不写，程序会自动补一次
+# 可选 query 参数会转换成元数据 catalog 的 META_* 选项，例如：
+#   quack:meta-host:4054?token=...&disable_ssl=true
+#   postgres:dbname=lake host=meta-host port=5432?user=lake&password=...
 # data_dir=:ducklake: 时必填，其他模式下忽略
 ducklake_meta=
 
 # DuckLake 数据路径
 # 文件系统路径或 s3 路径（例如 s3://my-bucket/my-data/）
 # data_dir=:ducklake: 时可选（为空时使用 DuckLake 默认位置），其他模式下忽略
+# 多台机器共用一个 metadata 时，应指向所有机器都能访问的共享存储（NFS/S3）
 ducklake_path=
 
 # 运行期间的临时文件目录
@@ -354,6 +359,7 @@ socket=
 
 # Quack 远程服务地址
 # 格式：IP:PORT（例如 0.0.0.0:9494）
+# 可选 query：?disable_ssl=true 表示使用明文 HTTP；非本地地址默认使用 HTTPS 自签名证书
 # 默认：无（Quack 禁用）
 quack_addr=
 
