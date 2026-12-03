@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.slackerdb.common.discovery.Announcement;
 import org.slackerdb.dbproxy.server.PostgresProxyTarget;
 import org.slackerdb.dbproxy.server.ProxyInstance;
-import org.slackerdb.dbproxy.server.ProxyInstanceX;
 import org.slackerdb.dbproxy.server.ProxyTargetGroup;
 import org.slf4j.LoggerFactory;
 
@@ -15,7 +14,6 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -62,6 +60,18 @@ class ProxyInstanceDiscoveryTest {
         ProxyInstance.RouteTarget route = proxyInstance.resolveTarget(alias);
         assertNotNull(route, "alias [" + alias + "] must be routable");
         assertEquals(expectedHost, route.host(), "unexpected round-robin target for [" + alias + "]");
+    }
+
+    /** 管理面下一次选路的 base URL；没有可用管理口时返回 null。 */
+    private static String managementUrl(ProxyInstance proxyInstance, String alias) {
+        ProxyInstance.ManagementTarget target = proxyInstance.resolveManagementTarget(alias);
+        return target == null ? null : target.baseUrl();
+    }
+
+    /** WebSocket 握手下一次选路的 base URL；没有可用管理口时返回 null。 */
+    private static String webSocketManagementUrl(ProxyInstance proxyInstance, String alias) {
+        ProxyInstance.ManagementTarget target = proxyInstance.resolveWebSocketTarget(alias);
+        return target == null ? null : target.baseUrl();
     }
 
     // ------------------------------------------------------------------ 登记
@@ -193,42 +203,98 @@ class ProxyInstanceDiscoveryTest {
         assertEquals("192.168.1.60", proxyInstance.proxyTargets.get("mydb").primary().host);
     }
 
-    // ------------------------------------------------------------------ portX 转发映射
+    // ------------------------------------------------------------------ 管理面选路
 
     @Test
-    @DisplayName("portX 有效时建立 HTTP 转发映射，portX=-1 时删除；映射固定跟代表 endpoint")
-    void maintainsForwarderMapping() throws Exception {
+    @DisplayName("只有 portX>0 的 endpoint 参与管理面转发；portX=-1 时管理面没有入口")
+    void managementTargetsRequirePortX() throws Exception {
         ProxyInstance proxyInstance = newProxyInstance();
-        proxyInstance.proxyInstanceX = new ProxyInstanceX(proxyInstance.logger, proxyInstance);
         InetAddress source = InetAddress.getByName("192.168.1.50");
 
         proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000), source);
-        assertEquals("http://192.168.1.50:8000",
-                proxyInstance.proxyInstanceX.forwarderPathMappings.get("/mydb"));
+        assertEquals("http://192.168.1.50:8000", managementUrl(proxyInstance, "mydb"));
 
-        // 同一台机器换成"管理端口未启用"：旧映射必须被删掉，否则会指着已经不存在的端口
+        // 同一台机器换成"管理端口未启用"：管理面必须立刻不可用
         proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, -1), source);
-        assertFalse(proxyInstance.proxyInstanceX.forwarderPathMappings.containsKey("/mydb"));
+        assertNull(managementUrl(proxyInstance, "mydb"));
+        assertNull(webSocketManagementUrl(proxyInstance, "mydb"));
     }
 
     @Test
-    @DisplayName("多后端时管理口固定跟排序第一台，不参与数据面轮询")
-    void forwarderMappingFollowsPrimaryOnly() throws Exception {
+    @DisplayName("管理 HTTP 按请求轮询：每次 resolveManagementTarget 取下一台")
+    void managementRequestsRoundRobin() throws Exception {
         ProxyInstance proxyInstance = newProxyInstance();
-        proxyInstance.proxyInstanceX = new ProxyInstanceX(proxyInstance.logger, proxyInstance);
+
+        // 排序按 host:port：192.168.1.50 在 192.168.1.60 之前
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000),
+                InetAddress.getByName("192.168.1.60"));
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 9000),
+                InetAddress.getByName("192.168.1.50"));
+
+        assertEquals("http://192.168.1.50:9000", managementUrl(proxyInstance, "mydb"));
+
+        // 续租会替换组对象，但管理面游标必须沿用，不能重置回第一台
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 9000),
+                InetAddress.getByName("192.168.1.50"));
+
+        assertEquals("http://192.168.1.60:8000", managementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.50:9000", managementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.60:8000", managementUrl(proxyInstance, "mydb"));
+    }
+
+    @Test
+    @DisplayName("管理轮询跳过没有启用 portX 的 endpoint")
+    void managementRoundRobinSkipsDisabledPortX() throws Exception {
+        ProxyInstance proxyInstance = newProxyInstance();
+
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, -1),
+                InetAddress.getByName("192.168.1.50"));
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000),
+                InetAddress.getByName("192.168.1.60"));
+
+        assertEquals("http://192.168.1.60:8000", managementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.60:8000", managementUrl(proxyInstance, "mydb"));
+    }
+
+    @Test
+    @DisplayName("WebSocket 按握手轮询：每次 resolveWebSocketTarget 取下一台")
+    void webSocketHandshakesRoundRobin() throws Exception {
+        ProxyInstance proxyInstance = newProxyInstance();
 
         proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000),
                 InetAddress.getByName("192.168.1.60"));
         proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 9000),
                 InetAddress.getByName("192.168.1.50"));
 
-        assertEquals("http://192.168.1.50:9000",
-                proxyInstance.proxyInstanceX.forwarderPathMappings.get("/mydb"));
+        assertEquals("http://192.168.1.50:9000", webSocketManagementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.60:8000", webSocketManagementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.50:9000", webSocketManagementUrl(proxyInstance, "mydb"));
     }
 
     @Test
-    @DisplayName("代理自身没启用管理端口时，登记与摘除都不应因缺少转发器而 NPE")
-    void toleratesMissingForwarder() throws Exception {
+    @DisplayName("管理面游标与数据面游标互相独立：管理请求不能推进 PG 连接轮询")
+    void managementCursorIsIndependentFromDataCursor() throws Exception {
+        ProxyInstance proxyInstance = newProxyInstance();
+
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000),
+                InetAddress.getByName("192.168.1.50"));
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8001),
+                InetAddress.getByName("192.168.1.60"));
+
+        // 数据面取第一台；管理 HTTP 与 WebSocket 各自从自己的 0 开始，都取排序第一台
+        assertNext(proxyInstance, "mydb", "192.168.1.50");
+        assertEquals("http://192.168.1.50:8000", managementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.50:8000", webSocketManagementUrl(proxyInstance, "mydb"));
+
+        // 数据面取第二台；管理 HTTP/WS 也都走到第二台，三套游标互不干扰
+        assertNext(proxyInstance, "mydb", "192.168.1.60");
+        assertEquals("http://192.168.1.60:8001", managementUrl(proxyInstance, "mydb"));
+        assertEquals("http://192.168.1.60:8001", webSocketManagementUrl(proxyInstance, "mydb"));
+    }
+
+    @Test
+    @DisplayName("代理自身没启用管理端口时，登记与摘除都不应因缺少管理面而 NPE")
+    void toleratesMissingManagementPlane() throws Exception {
         ProxyInstance proxyInstance = newProxyInstance();
         assertNull(proxyInstance.proxyInstanceX);
 
@@ -237,6 +303,7 @@ class ProxyInstanceDiscoveryTest {
         proxyInstance.removeAnnouncement("mydb", "test");
 
         assertNull(proxyInstance.lookupTarget("mydb"));
+        assertNull(managementUrl(proxyInstance, "mydb"));
     }
 
     // ------------------------------------------------------------------ BYE

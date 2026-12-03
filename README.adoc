@@ -503,8 +503,9 @@ prepared statements never cross nodes. Existing connections are unaffected when 
   `BYE` immediately and removes only its own endpoint.
 * The proxy does **not** verify that the backends serve the same data and does not actively health-check them —
   that is a deployment precondition.
-* The management prefix `/<alias>/**` always targets the first endpoint in sorted order and does not participate
-  in the data-plane rotation (WebSockets need session affinity).
+* The management prefix `/<alias>/**` also rotates: each HTTP request picks the next endpoint with a
+  management port (`portX > 0`), and a WebSocket handshake picks the next one and stays pinned to it for
+  the lifetime of the connection. HTTP, WebSocket and the PG data plane each use an independent cursor.
 
 [cols="1,2",options="header"]
 |===
@@ -635,9 +636,11 @@ The management port is **API-only**: the proxy serves no HTML/Web UI of its own 
 | 2 | `/admin/databases/**` | The proxy's instance management
 | 3 | `/<alias>/**` | The management port of that alias (HTTP passthrough)
 | 4 | `/<alias>/aichat` | `/aichat` of that alias (WebSocket pipe)
+| 5 | `/<alias>/sql/ws` | `/sql/ws` of that alias (WebSocket pipe)
 |===
 
 Priority follows registration order, so `/admin/**` is never treated as an alias. Only the first path segment is the alias; the rest of the path (including the query string) is appended to the target URL unchanged.
+When an external alias has several backends, each management HTTP request rotates to the next available management port; both WebSocket endpoints rotate at handshake and stay pinned to that connection.
 `admin`, `status`, `capabilities` and `health` are reserved names and cannot be used for instances.
 
 **General conventions**
@@ -662,7 +665,12 @@ The proxy's own status plus every currently registered backend. It uses the late
   "pgPort": 15432,
   "instanceManagementEnabled": true,
   "backends": [
-    { "alias": "erp", "target": "http://10.0.0.8:18080", "state": "UNKNOWN" }
+    {
+      "alias": "erp",
+      "target": "http://10.0.0.8:18080",
+      "targets": ["http://10.0.0.8:18080", "http://10.0.0.9:18080"],
+      "state": "UNKNOWN"
+    }
   ],
   "backendCount": 1,
   "endpointCount": 1,
@@ -704,7 +712,9 @@ The proxy's own status plus every currently registered backend. It uses the late
 }
 ----
 
-* `backends` contains only externally registered (multicast-discovered) forward mappings; `state` is always `UNKNOWN` because the proxy cannot probe them further. `backendCount` is its length.
+* `backends` lists external aliases that have at least one endpoint with `portX > 0`; `target` is the
+  first one (kept for compatibility) and `targets` holds every management URL used by the HTTP/WS rotation.
+  `backendCount` is the number of aliases.
 * `endpointCount` is the total number of external endpoints: one alias may map to several backends (connection-level round-robin), in which case it is larger than `backendCount`.
 * `databases` is the unified view: both `management` (instances scanned under `data_dir`) and `external` (multicast-registered backends) appear here. Field meanings are in "Backend object" below.
 * The proxy itself has no `/health` endpoint (`/health` is the dbserver liveness probe); monitor the proxy through `/status`.
@@ -948,9 +958,10 @@ curl -X POST http://127.0.0.1:18080/sales/api/registerService \
 
 The endpoints of the instance management port itself (`/status`, `/health`, `/logfile`, `/backup`, `/api/...`, `/mcp`, ...) are described in "HTTP Management Services" and related sections; the proxy only adds the alias prefix and forwards.
 
-===== WebSocket `/<alias>/aichat`
+===== WebSocket `/<alias>/aichat` and `/<alias>/sql/ws`
 
-Only the single management WebSocket endpoint of dbserver is proxied today, at the fixed path `/<alias>/aichat` (a query string may follow).
+The proxy forwards both management WebSocket endpoints of dbserver: `/aichat` and `/sql/ws`, at fixed paths `/<alias>/<endpoint>` (a query string may follow).
+When an external alias has several backends, the handshake rotates with an independent cursor; the connection stays pinned to that backend afterwards.
 
 [source,javascript]
 ----

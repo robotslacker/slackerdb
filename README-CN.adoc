@@ -452,7 +452,8 @@ UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代
 
 * 某台进程消失后，它的条目在 15 秒租约到期时自动摘除；优雅停止会立即发 `BYE`，并且只摘自己那一台。
 * 代理**不校验**多台后端的数据是否一致，也不做主动健康检查——"它们服务同一份数据"是部署方的前提。
-* 管理口 `/<别名>/**` 固定转发到排序后的第一台，不参与数据面轮询（WebSocket 需要会话粘性）。
+* 管理口 `/<别名>/**` 也参与轮询：HTTP 每个请求取下一台可用管理口（跳过 `portX` 未启用的），
+  WebSocket 在握手时取下一台并在整个连接生命周期内钉住。HTTP、WebSocket、PG 数据面各用独立游标，互不干扰。
 
 [cols="1,2",options="header"]
 |===
@@ -583,10 +584,12 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 | 2 | `/admin/databases/**` | 代理的实例管理
 | 3 | `/<别名>/**` | 该别名实例的管理口（HTTP 透传）
 | 4 | `/<别名>/aichat` | 该别名实例的 `/aichat`（WebSocket 双向管道）
+| 5 | `/<别名>/sql/ws` | 该别名实例的 `/sql/ws`（WebSocket 双向管道）
 |===
 
 优先级由注册顺序决定，`/admin/**` 不会被当成别名转发。别名只取路径的第一段，其余部分（含 query string）原样拼到目标地址。
 `admin`、`status`、`capabilities`、`health` 是保留名，不能用于实例。
+外部别名有多台后端时，管理 HTTP 每个请求轮询下一台可用管理口；两个 WebSocket 端点都在握手时轮询并钉住该连接。
 
 **通用约定**
 
@@ -610,7 +613,12 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
   "pgPort": 15432,
   "instanceManagementEnabled": true,
   "backends": [
-    { "alias": "erp", "target": "http://10.0.0.8:18080", "state": "UNKNOWN" }
+    {
+      "alias": "erp",
+      "target": "http://10.0.0.8:18080",
+      "targets": ["http://10.0.0.8:18080", "http://10.0.0.9:18080"],
+      "state": "UNKNOWN"
+    }
   ],
   "backendCount": 1,
   "endpointCount": 1,
@@ -652,7 +660,8 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 }
 ----
 
-* `backends` 只包含外部登记（组播发现）的转发映射，`state` 固定为 `UNKNOWN`（代理无法进一步探活）；`backendCount` 是它的长度。
+* `backends` 列出外部登记、且至少有一个 `portX>0` endpoint 的别名；`target` 是第一台（兼容字段），
+  `targets` 是管理面 HTTP/WS 轮询的全部 URL；`backendCount` 是别名数。
 * `endpointCount` 是全部外部 endpoint 的数量：一个别名可以对应多台后端（按连接轮询），此时它大于 `backendCount`。
 * `databases` 是统一视图：`management`（`data_dir` 下扫描到的实例）与 `external`（组播登记的后端）都在这里，字段含义见下面的“后端对象”。
 * 代理自身没有 `/health` 端点（`/health` 是 dbserver 的探活端点）；监控代理请用 `/status`。
@@ -895,9 +904,10 @@ curl -X POST http://127.0.0.1:18080/sales/api/registerService \
 
 实例管理口自身的端点（`/status`、`/health`、`/logfile`、`/backup`、`/api/...`、`/mcp` 等）见“HTTP 管理服务”等章节；代理只负责加别名前缀和转发。
 
-===== WebSocket `/<别名>/aichat`
+===== WebSocket `/<别名>/aichat` 与 `/<别名>/sql/ws`
 
-目前只代理 dbserver 唯一的管理口 WebSocket 端点 `/aichat`，路径固定为 `/<别名>/aichat`（可带 query string）。
+代理 dbserver 管理口的两个 WebSocket 端点：`/aichat` 与 `/sql/ws`，路径固定为 `/<别名>/<端点>`（可带 query string）。
+外部别名有多台后端时，握手会按独立游标轮询；连接建立后固定在该后端上，帧不会跨实例。
 
 [source,javascript]
 ----

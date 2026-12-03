@@ -159,9 +159,8 @@ public class ProxyInstance {
     //
     // 后端登记只有一条路径：组播发现收到的 HELLO。曾经的遗留单播 REGISTER 通道已被删除。
     // 一个别名可以对应多台 dbserver，每台按 host:port 独立续租、独立摘除；数据面选路由
-    // ProxyTargetGroup 的连接级轮询完成。登记要同时做几件事（写组、维护 portX 的 HTTP
-    // 转发映射、处理内部实例遮蔽），分散在多处迟早会漂移——历史上 REGISTER 与 UNREGISTER
-    // 就各自维护了一份 forwarderPathMappings，漏掉一边就会出现"别名删了但 HTTP 转发还指着旧地址"。
+    // ProxyTargetGroup 的连接级轮询完成，管理面则在该组内按 portX 可用的 endpoint 轮询
+    // （HTTP 每请求、WebSocket 每握手）。登记逻辑集中在这里，避免"别名删了但转发还指着旧地址"。
 
     /**
      * 按别名取<b>代表 endpoint</b>（组内排序第一台）。
@@ -253,9 +252,6 @@ public class ProxyInstance {
         }
         ProxyTargetGroup removed = proxyTargets.remove(alias);
         if (removed != null) {
-            if (proxyInstanceX != null) {
-                proxyInstanceX.forwarderPathMappings.remove("/" + alias);
-            }
             logger.info("[PROXY][DISCOVERY  ] External alias [{}] ({} backend(s)) removed: the alias is now managed locally.",
                     alias, removed.size());
         }
@@ -301,8 +297,6 @@ public class ProxyInstance {
             return updated;
         });
 
-        updateForwarderMapping(alias);
-
         if (added[0]) {
             // 首次出现的 endpoint 才值得一条 INFO；续租是每 5 秒一条的高频路径，不能打日志。
             // 一个别名出现第二台后端时，这里也是运维唯一能看见"轮询开始生效"的地方。
@@ -326,9 +320,6 @@ public class ProxyInstance {
             return;
         }
         ProxyTargetGroup removed = proxyTargets.remove(alias);
-        if (proxyInstanceX != null) {
-            proxyInstanceX.forwarderPathMappings.remove("/" + alias);
-        }
         if (removed != null) {
             logger.info("[PROXY][DISCOVERY  ] Alias [{}] with {} backend(s) removed ({}).",
                     alias, removed.size(), reason);
@@ -366,7 +357,6 @@ public class ProxyInstance {
         });
 
         if (removed[0]) {
-            updateForwarderMapping(alias);
             logger.info("[PROXY][DISCOVERY  ] Alias [{}] endpoint {}:{} removed ({}); {} backend(s) left.",
                     alias, host, port, reason, remaining[0]);
         }
@@ -403,36 +393,10 @@ public class ProxyInstance {
         });
 
         if (removed[0]) {
-            updateForwarderMapping(alias);
             logger.info("[PROXY][DISCOVERY  ] Alias [{}] backend(s) on host {} removed ({}); {} backend(s) left.",
                     alias, host, reason, remaining[0]);
         }
         return removed[0];
-    }
-
-    /**
-     * 维护 portX 的 HTTP 转发映射。
-     *
-     * <p>数据面是连接级轮询，但管理口必须固定在<b>一台</b>上：{@code /<别名>/aichat} 是长连接
-     * WebSocket，按请求轮询会让握手和帧落到不同实例。这里固定跟排序后的第一台。</p>
-     *
-     * <p>dbserver 的 portX 未启用时通告 {@code -1}，此时必须把旧映射删掉——否则会出现
-     * "别名已经不指向那台机器了，HTTP 转发还指着它的管理端口"这种半死状态。</p>
-     */
-    private void updateForwarderMapping(String alias)
-    {
-        if (proxyInstanceX == null) {
-            // 代理自身也没有启用管理端口，谈不上转发
-            return;
-        }
-        String path = "/" + alias;
-        ProxyTargetGroup group = proxyTargets.get(alias);
-        PostgresProxyTarget primary = group == null ? null : group.primary();
-        if (primary != null && primary.portX > 0) {
-            proxyInstanceX.forwarderPathMappings.put(path, "http://" + primary.host + ":" + primary.portX);
-        } else {
-            proxyInstanceX.forwarderPathMappings.remove(path);
-        }
     }
 
     /**
@@ -465,16 +429,12 @@ public class ProxyInstance {
 
             if (alive.isEmpty()) {
                 if (proxyTargets.remove(alias, group)) {
-                    if (proxyInstanceX != null) {
-                        proxyInstanceX.forwarderPathMappings.remove("/" + alias);
-                    }
                     logger.info("[PROXY][DISCOVERY  ] Alias [{}] removed: every backend lease expired "
                             + "({} ms without an announcement).", alias, Announcement.LEASE_MILLIS);
                 }
             } else {
                 ProxyTargetGroup replacement = group.withTargets(alive);
                 if (proxyTargets.replace(alias, group, replacement)) {
-                    updateForwarderMapping(alias);
                     logger.info("[PROXY][DISCOVERY  ] Alias [{}] now has {} backend(s) after lease expiry.",
                             alias, replacement.size());
                 }
@@ -604,12 +564,30 @@ public class ProxyInstance {
     }
 
     /**
-     * 管理口选路。
+     * 管理 HTTP 选路：外部别名按<b>请求</b>轮询所有 {@code portX > 0} 的 endpoint。
+     *
+     * <p>托管实例只有一个管理口，不参与轮询。HTTP 与管理 WebSocket 使用各自独立的游标，
+     * 二者也都不会推进数据面 PG 连接的轮询。</p>
      *
      * <p>返回 {@code state != null && baseUrl == null} 表示实例存在但当前不可转发
-     * （例如 STOPPED），调用方应回 503 而不是 404。</p>
+     * （例如 STOPPED），调用方应回 503 而不是 404；外部别名没有任何可用管理口时返回
+     * {@code baseUrl == null && state == null}，调用方按 404 处理。</p>
      */
     public ManagementTarget resolveManagementTarget(String alias)
+    {
+        return resolveManagementTarget(alias, false);
+    }
+
+    /**
+     * 管理 WebSocket 选路：外部别名按<b>握手</b>轮询所有 {@code portX > 0} 的 endpoint；
+     * 握手完成后由调用方把上游地址钉在该连接上。
+     */
+    public ManagementTarget resolveWebSocketTarget(String alias)
+    {
+        return resolveManagementTarget(alias, true);
+    }
+
+    private ManagementTarget resolveManagementTarget(String alias, boolean webSocket)
     {
         if (alias == null || alias.isEmpty()) {
             return new ManagementTarget(null, null, alias);
@@ -623,8 +601,13 @@ public class ProxyInstance {
                 return new ManagementTarget(null, managed.state(), alias);
             }
         }
-        String baseUrl = proxyInstanceX == null ? null : proxyInstanceX.forwarderPathMappings.get("/" + alias);
-        return new ManagementTarget(baseUrl, null, alias);
+        ProxyTargetGroup group = proxyTargets.get(alias);
+        PostgresProxyTarget next = group == null ? null
+                : (webSocket ? group.nextWebSocketManagement() : group.nextManagement());
+        if (next == null) {
+            return new ManagementTarget(null, null, alias);
+        }
+        return new ManagementTarget("http://" + next.host + ":" + next.portX, null, alias);
     }
 
     /** 内部实例（目录扫描结果）；不存在时返回 {@code null}。 */

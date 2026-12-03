@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
@@ -49,14 +48,6 @@ public class ProxyInstanceX {
         this.logger = logger;
         this.proxyInstance = proxyInstance;
     }
-
-    /**
-     * 前缀转发映射：{@code "/alias" → "http://host:port"}。
-     *
-     * <p>托管实例的映射由扫描结果实时推导，不写这里；这张表只保留"外部登记"的旧通道
-     * （测试与将来的手工登记），保持既有行为不变。</p>
-     */
-    public ConcurrentHashMap<String, String> forwarderPathMappings = new ConcurrentHashMap<>();
 
     private String getClientIp(Context ctx) {
         String xff = ctx.header("X-Forwarded-For");
@@ -144,10 +135,26 @@ public class ProxyInstanceX {
         status.put("instanceManagementEnabled", proxyInstance.isInstanceManagementEnabled());
 
         JSONArray backends = new JSONArray();
-        for (Map.Entry<String, String> entry : forwarderPathMappings.entrySet()) {
+        for (Map.Entry<String, ProxyTargetGroup> entry : proxyInstance.proxyTargets.entrySet()) {
+            if (proxyInstance.isManagedAlias(entry.getKey())) {
+                // 托管实例不在这张表里：它们的管理口由扫描结果推导，/admin/databases 会展示
+                continue;
+            }
+            List<String> targets = new ArrayList<>();
+            for (PostgresProxyTarget target : entry.getValue().targets()) {
+                if (target.portX > 0) {
+                    targets.add("http://" + target.host + ":" + target.portX);
+                }
+            }
+            if (targets.isEmpty()) {
+                // 外部别名存在但没有启用管理口：数据面可转发，管理面没有入口
+                continue;
+            }
             JSONObject backend = new JSONObject();
             backend.put("alias", entry.getKey());
-            backend.put("target", entry.getValue());
+            // target 保留为第一台，兼容旧消费者；targets 是管理面轮询的全部候选
+            backend.put("target", targets.get(0));
+            backend.put("targets", targets);
             backend.put("state", "UNKNOWN");
             backends.add(backend);
         }

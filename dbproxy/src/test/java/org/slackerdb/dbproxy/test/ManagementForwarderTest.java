@@ -9,11 +9,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.common.discovery.Announcement;
 import org.slackerdb.dbproxy.configuration.ServerConfiguration;
 import org.slackerdb.dbproxy.server.ProxyInstance;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -44,9 +46,11 @@ class ManagementForwarderTest {
     static Path root;
 
     private static HttpServer backend;
+    private static HttpServer backendB;
     private static ProxyInstance proxy;
     private static int proxyPortX;
     private static int backendPort;
+    private static int backendPortB;
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -66,6 +70,7 @@ class ManagementForwarderTest {
             json.put("length", body.length);
             respond(exchange, 200, json.toString());
         });
+        backend.createContext("/who", exchange -> respond(exchange, 200, "A"));
         backend.createContext("/big", exchange -> {
             exchange.getResponseHeaders().add("Content-Type", "application/octet-stream");
             exchange.sendResponseHeaders(200, BIG_BYTES);
@@ -84,6 +89,11 @@ class ManagementForwarderTest {
         backend.start();
         backendPort = backend.getAddress().getPort();
 
+        backendB = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        backendB.createContext("/who", exchange -> respond(exchange, 200, "B"));
+        backendB.start();
+        backendPortB = backendB.getAddress().getPort();
+
         int closedPort = freePort();
         writeInstance("demo", backendPort);
         writeInstance("stopped", closedPort);
@@ -96,6 +106,12 @@ class ManagementForwarderTest {
         proxy.start();
         proxyPortX = configuration.getPortX();
 
+        // 外部别名 rr 注册两台后端，管理 HTTP 应该按请求轮询（排序按 host:port）
+        proxy.applyAnnouncement(Announcement.hello("rr", "rr", "127.0.0.1", 5432, backendPort, "", 1),
+                InetAddress.getByName("127.0.0.1"));
+        proxy.applyAnnouncement(Announcement.hello("rr", "rr", "127.0.0.1", 5433, backendPortB, "", 2),
+                InetAddress.getByName("127.0.0.1"));
+
         awaitReady();
     }
 
@@ -106,6 +122,9 @@ class ManagementForwarderTest {
         }
         if (backend != null) {
             backend.stop(0);
+        }
+        if (backendB != null) {
+            backendB.stop(0);
         }
     }
 
@@ -143,6 +162,18 @@ class ManagementForwarderTest {
 
         assertEquals(200, response.statusCode());
         assertEquals(BIG_BYTES, response.body().length);
+    }
+
+    @Test
+    @DisplayName("forward: external multi-backend HTTP requests round-robin per request")
+    void externalHttpRoundRobinsPerRequest() throws Exception {
+        // 排序按 host:port：5432(A) 在 5433(B) 之前，因此 6 次请求应为 A,B,A,B,A,B
+        assertEquals("A", get("/rr/who").body());
+        assertEquals("B", get("/rr/who").body());
+        assertEquals("A", get("/rr/who").body());
+        assertEquals("B", get("/rr/who").body());
+        assertEquals("A", get("/rr/who").body());
+        assertEquals("B", get("/rr/who").body());
     }
 
     @Test
@@ -245,7 +276,16 @@ class ManagementForwarderTest {
         JSONObject body = JSON.parseObject(response.body());
         assertEquals("proxy", body.getString("role"));
         assertTrue(body.getBooleanValue("instanceManagementEnabled"));
-        assertEquals(2, body.getJSONArray("databases").size());
+        // demo / stopped 是托管实例，rr 是外部别名
+        assertEquals(3, body.getJSONArray("databases").size());
+
+        // rr 的两台后端都开了管理口：backends 里应能看到两个管理 URL
+        JSONObject rrBackend = body.getJSONArray("backends").stream()
+                .map(item -> (JSONObject) item)
+                .filter(item -> "rr".equals(item.getString("alias")))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(2, rrBackend.getJSONArray("targets").size());
     }
 
     // ------------------------------------------------------------------ helpers

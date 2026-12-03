@@ -110,13 +110,9 @@ public class SpringBootProxyTest {
             e.printStackTrace();
         }
 
-        // 配置proxy转发规则：将/mem路径转发到数据库的/api路径
-        String dbApiUrl = "http://127.0.0.1:" + dbPortX + "/api";
-        proxyInstance.proxyInstanceX.forwarderPathMappings.put("/mem", dbApiUrl);
-
+        // 登记后，/<别名>/api/... 会原样转发到该实例管理口的 /api/...
         System.out.println("TEST:: Proxy started on port " + proxyPort + ", management on " + proxyPortX);
         System.out.println("TEST:: DB started on port " + dbPort + ", management on " + dbPortX);
-        System.out.println("TEST:: Forwarding configured: /mem -> " + dbApiUrl);
     }
 
     @AfterAll
@@ -147,9 +143,9 @@ public class SpringBootProxyTest {
                 .build();
         var ignored = client.send(registerRequest, HttpResponse.BodyHandlers.ofString());
 
-        // 通过proxy调用API，使用/mem前缀
+        // 通过proxy调用API，使用/mem/api前缀
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/1.0/springBootProxyQuery/"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/1.0/springBootProxyQuery/"))
                 .GET()
                 .header("Content-Type", "application/json")
                 .build();
@@ -170,7 +166,7 @@ public class SpringBootProxyTest {
 
         // 通过proxy调用预定义的数据服务
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/v1/getUsers/"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/v1/getUsers/"))
                 .GET()
                 .header("Content-Type", "application/json")
                 .build();

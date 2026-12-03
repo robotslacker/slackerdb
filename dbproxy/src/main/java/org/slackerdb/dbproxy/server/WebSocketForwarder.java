@@ -103,7 +103,7 @@ public final class WebSocketForwarder {
 
     private void onConnect(WsConnectContext ctx, String endpoint) {
         String alias = ctx.pathParam("alias");
-        ProxyInstance.ManagementTarget target = proxy.resolveManagementTarget(alias);
+        ProxyInstance.ManagementTarget target = proxy.resolveWebSocketTarget(alias);
         if (target == null || target.baseUrl() == null) {
             logger.info("[PROXY][WS         ] Rejecting websocket for [{}]: database is not running.", alias);
             ctx.closeSession(CLOSE_UPSTREAM_FAILED,

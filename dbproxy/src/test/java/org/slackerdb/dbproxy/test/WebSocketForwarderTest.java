@@ -9,10 +9,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.common.discovery.Announcement;
 import org.slackerdb.dbproxy.configuration.ServerConfiguration;
 import org.slackerdb.dbproxy.server.ProxyInstance;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -48,9 +50,11 @@ class WebSocketForwarderTest {
     static Path root;
 
     private static Javalin backend;
+    private static Javalin backendB;
     private static ProxyInstance proxy;
     private static int proxyPortX;
     private static int backendPort;
+    private static int backendPortB;
 
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
@@ -65,6 +69,15 @@ class WebSocketForwarderTest {
         });
         backend.start("127.0.0.1", backendPort);
 
+        backendPortB = freePort();
+        backendB = Javalin.create();
+        backendB.unsafe.routes.get("/health", ctx -> ctx.json(Map.of("status", "UP")));
+        backendB.unsafe.routes.ws("/aichat", ws -> {
+            ws.onConnect(ctx -> ctx.send("welcomeB"));
+            ws.onMessage(ctx -> ctx.send("echoB:" + ctx.message()));
+        });
+        backendB.start("127.0.0.1", backendPortB);
+
         writeInstance("demo", backendPort);
         writeInstance("stopped", freePort());
 
@@ -76,6 +89,12 @@ class WebSocketForwarderTest {
         proxy.start();
         proxyPortX = configuration.getPortX();
 
+        // 外部别名 rrws 注册两台后端：WS 应在握手时轮询，并在连接生命周期内钉住
+        proxy.applyAnnouncement(Announcement.hello("rrws", "rrws", "127.0.0.1", 5432, backendPort, "", 1),
+                InetAddress.getByName("127.0.0.1"));
+        proxy.applyAnnouncement(Announcement.hello("rrws", "rrws", "127.0.0.1", 5433, backendPortB, "", 2),
+                InetAddress.getByName("127.0.0.1"));
+
         awaitRunning();
     }
 
@@ -86,6 +105,9 @@ class WebSocketForwarderTest {
         }
         if (backend != null) {
             backend.stop();
+        }
+        if (backendB != null) {
+            backendB.stop();
         }
     }
 
@@ -106,6 +128,27 @@ class WebSocketForwarderTest {
     }
 
     @Test
+    @DisplayName("ws: external multi-backend handshakes round-robin and stay pinned per connection")
+    void externalWebSocketsRoundRobinAtHandshake() throws Exception {
+        // 排序按 host:port：5432(A) 在 5433(B) 之前
+        assertEquals("welcome", connectAndFirstMessage("/rrws/aichat"));
+        assertEquals("welcomeB", connectAndFirstMessage("/rrws/aichat"));
+        assertEquals("welcome", connectAndFirstMessage("/rrws/aichat"));
+        assertEquals("welcomeB", connectAndFirstMessage("/rrws/aichat"));
+
+        // 第 5 次握手回到 A；同一连接上的后续帧必须仍然由 A 处理
+        BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+        WebSocket socket = connect("/rrws/aichat", messages, new AtomicInteger(), new CountDownLatch(1));
+        assertEquals("welcome", messages.poll(5, TimeUnit.SECONDS));
+        socket.sendText("hello", true).join();
+        assertEquals("echo:hello", messages.poll(5, TimeUnit.SECONDS),
+                "the connection must stay pinned to the backend chosen at handshake");
+        socket.sendText("again", true).join();
+        assertEquals("echo:again", messages.poll(5, TimeUnit.SECONDS));
+        socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+    }
+
+    @Test
     @DisplayName("ws: a stopped instance is rejected with close code 1011")
     void stoppedInstanceIsRejected() throws Exception {
         AtomicInteger closeCode = new AtomicInteger(-1);
@@ -118,6 +161,16 @@ class WebSocketForwarderTest {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private static String connectAndFirstMessage(String path) throws Exception {
+        BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+        WebSocket socket = connect(path, messages, new AtomicInteger(), new CountDownLatch(1));
+        try {
+            return messages.poll(5, TimeUnit.SECONDS);
+        } finally {
+            socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        }
+    }
 
     private static WebSocket connect(String path, BlockingQueue<String> messages,
                                      AtomicInteger closeCode, CountDownLatch closed) throws Exception {

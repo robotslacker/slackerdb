@@ -78,14 +78,9 @@ public class ProxyApiTest {
             e.printStackTrace();
         }
 
-        // 配置proxy转发规则：将/mem路径转发到数据库的/api路径
-        // ProxyInstanceX只匹配第一个路径段（如/mem），然后移除该前缀进行转发
-        String dbApiUrl = "http://127.0.0.1:" + dbPortX + "/api";
-        proxyInstance.proxyInstanceX.forwarderPathMappings.put("/mem", dbApiUrl);
-        
+        // 登记后，/<别名>/<path> 会把 path 原样转发到该实例的管理口
         System.out.println("TEST:: Proxy started on port " + proxyPort + ", management on " + proxyPortX);
         System.out.println("TEST:: DB started on port " + dbPort + ", management on " + dbPortX);
-        System.out.println("TEST:: Forwarding configured: /mem -> " + dbApiUrl);
     }
 
     @AfterAll
@@ -149,9 +144,9 @@ public class ProxyApiTest {
                 .build();
         var ignored = client.send(registerRequest, HttpResponse.BodyHandlers.ofString());
 
-        // 通过proxy调用API，使用/mem前缀（/mem会被移除，转发到/api/1.0/queryTest1/）
+        // 通过 proxy 调用 API：/mem 前缀被移除，/api/1.0/queryTest1/ 原样转发到后端
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/1.0/queryTest1/"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/1.0/queryTest1/"))
                 .GET()
                 .header("Content-Type", "application/json")
                 .build();
@@ -188,7 +183,7 @@ public class ProxyApiTest {
 
         // 登录获取token
         HttpRequest requestLogin = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/login"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/login"))
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .header("Content-Type", "application/json")
                 .build();
@@ -200,7 +195,7 @@ public class ProxyApiTest {
         contextObj.put("context1", "abc");
         contextObj.put("context2", "def");
         HttpRequest requestContext = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/setContext"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/setContext"))
                 .header("Content-Type", "application/json")
                 .header("Authorization", userToken)
                 .POST(HttpRequest.BodyPublishers.ofString(contextObj.toString()))
@@ -209,7 +204,7 @@ public class ProxyApiTest {
 
         // 通过proxy调用服务
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/1.0/testApiQueryWithContext/"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/1.0/testApiQueryWithContext/"))
                 .GET()
                 .header("Content-Type", "application/json")
                 .header("Authorization", userToken)
@@ -231,7 +226,7 @@ public class ProxyApiTest {
         
         // 通过proxy调用预定义的数据服务
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/v1/getUsers/"))
+                .uri(new URI("http://127.0.0.1:" + proxyPortX + "/mem/api/v1/getUsers/"))
                 .GET()
                 .header("Content-Type", "application/json")
                 .build();
