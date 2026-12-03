@@ -1,0 +1,127 @@
+== Getting Started
+
+=== Build from source:
+
+....
+    # Before building, make sure the following are installed and directly available on `PATH`:
+    # 1: JDK 21
+    # 2: Maven 3.9.16
+    # 3: Node v24 (web console only; ignore it if you do not need the console)
+    # All of them must be directly accessible from `PATH`.
+
+    # Download source code
+    git clone ...
+    # compile it
+    cd slackerdb
+    mvn clean compile package -DskipTests
+
+    # All compiled results will be placed in the dist directory:
+    #    slackerdb-dist_0.2.3.zip
+    #        distribution package - standalone jar packages,
+    #        default configuration files and start/stop scripts.
+    #    slackerdb-src_0.2.3.zip
+    #        source package - the complete multi-module Maven project, the same
+    #        content a shallow clone would give you (no git history, no build
+    #        output). Unzip it and run the very same maven command inside to
+    #        rebuild everything from source.
+    #    slackerdb-docs_0.2.3.zip   (only when built with -Ppdf)
+    #        PDF documentation - slackerdb-en.pdf and slackerdb-zh_cn.pdf at the top level,
+    #        the dbcli manual (README.pdf / README-CN.pdf) under dbcli/.
+
+    # PDF documentation is not built by default, and it is not packed into the
+    # distribution package either: the PDFs ship in slackerdb-docs_0.2.3.zip.
+    # To generate them, add -Ppdf:
+    #    mvn -Ppdf clean compile package -DskipTests
+    # To rebuild only the documentation, build the docs module on its own:
+    # that writes dist/slackerdb-docs_0.2.3.zip and leaves the release
+    # packages untouched.
+    #    mvn -Ppdf -pl docs package
+....
+
+=== How to develop in an offline environment
+
+On a machine with network access, install the plugin once and generate `offline/javarepo` and
+`offline/npmrepo`:
+
+....
+    mvn -f offline-package-maven-plugin/pom.xml install
+    mvn -Poffline-package validate
+....
+
+The command also writes `offline/javarepo.zip` and `offline/npmrepo.zip`, and removes the
+uncompressed `javarepo/` and `npmrepo/` directories. Copy those two zips to the offline
+machine and unzip them into the same directory.
+
+When regenerating, npm packages are taken from existing local caches first (the previous
+`offline/npmrepo`, `NPM_CONFIG_CACHE`, and the machine-wide cache reported by
+`npm config get cache`). Only packages that no local cache contains are fetched from the npm
+registry. Add `-Doffline.npm.cache.dirs=<dir>` (comma or semicolon separated) for extra cache
+directories.
+
+`javarepo` does not only contain the jars that end up on the classpath: it carries the complete
+POM descriptor closure (parent POMs, imported BOMs, and every candidate dependency version Maven
+reads while collecting, including the ones dropped by nearest-wins mediation). An offline build
+therefore never degrades to `[WARNING] The POM for ... is missing, no dependency information
+available`; if a required POM cannot be packaged, the collection fails instead of shipping an
+incomplete package. Unpack `javarepo.zip` and re-check the closure on the generating machine
+with `mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.0.0:verify`.
+
+The jars of the losing candidate versions are packaged as well (`offline.candidate.jars`, on by
+default, about 25 MB). Maven never resolves them for this reactor, but they keep the repository
+usable if a module POM is edited offline or another resolution order picks such a version. Use
+`-Doffline.candidate.jars=false` to skip them.
+
+`mvn clean` does not delete `offline/`: the offline package is also the `-Dmaven.repo.local.tail`
+repository of the offline build, so cleaning it would delete the repository the build depends on.
+Regenerating replaces the directory by itself (`offline-package:collect` stages the new package
+and swaps it in).
+
+Before building, make sure the required JDK, Maven, and Node are installed and available on `PATH`.
+
+On the offline machine, use the packaged Maven repository (first unzip `javarepo.zip` and
+`npmrepo.zip` under `<offline>`):
+
+Run the following commands to complete the build:
+
+....
+    mvn -o -Dmaven.repo.local.tail=<offline>/javarepo clean package -pl !dbdesk -am
+
+    # or
+    NPM_CONFIG_CACHE=<offline>/npmrepo NPM_CONFIG_OFFLINE=true mvn -o -Dmaven.repo.local=/tmp/m2 -Dmaven.repo.local.tail=<offline>/javarepo package
+....
+
+=== Start db server
+
+....
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start
+....
+
+=== Stop db server
+
+....
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar stop
+....
+
+=== Check db status
+
+....
+    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar status
+....
+
+=== Start db proxy
+
+....
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar start
+....
+
+=== Stop db proxy
+
+....
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar stop
+....
+
+=== Check proxy status
+
+....
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar status
+....

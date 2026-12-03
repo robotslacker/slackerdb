@@ -1,0 +1,142 @@
+== Operations and Management
+
+=== Performance Tuning
+
+* Where objective conditions allow, use COPY for import and export whenever possible; it is much faster than plain SELECT and INSERT.
+
+=== HTTP Management Services
+
+* The following HTTP endpoints provide basic management functions such as backup, file upload/download, log viewing, and status monitoring. They are available when the management port (`port_x`) is enabled.
+  These endpoints belong to the dbserver management port; when going through the proxy, prefix the path with `/<alias>` (for example `GET /sales/status`); see <<proxy-http-api>> for the forwarding rules.
+
+==== /backup (POST)
+
+Performs a synchronous database backup. The backup file is saved in the `backup/` directory as `\{backupTag\}.db`.
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "backupTag": "mybackup"
+}
+----
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Successful."
+}
+----
+
+==== /backups (POST/GET)
+
+Asynchronous backup tasks, for callers that need progress and a downloadable result.
+
+* `POST /backups` with `{"backupTag":"mybackup"}` returns `202` and `{"id":"...","status":"RUNNING"}`.
+* `GET /backups` lists known tasks.
+* `GET /backups/{id}` returns the task status (`RUNNING`, `COMPLETED`, `FAILED`).
+* `GET /backups/{id}/download` downloads a completed backup file.
+
+==== /logfile (GET)
+
+Returns the configured server log as plain text.
+
+.Query parameters:
+* `lines` (optional) – return only the last N lines (max 10000). Without it the whole file is returned.
+
+.Example:
+ GET /logfile?lines=500
+
+==== /download (GET)
+
+Downloads a file from the server's directory.
+
+.Query parameters:
+* `filename` (required) – path to the file.
+
+.Example:
+ GET /download?filename=logs/slackerdb.log
+
+The endpoint supports Range requests for partial downloads.
+
+==== /upload (POST)
+
+Uploads a file to the server's `uploads/` directory.
+
+.Query parameters:
+* `filename` (required) – target file path.
+
+.Form data:
+* `file` (required) – the file to upload.
+
+.Example using curl:
+[source,bash]
+----
+curl -X POST -F "file=@local.txt" "http://localhost:8080/upload?filename=uploads/remote.txt"
+----
+
+.Response:
+[source,json]
+----
+"uploaded: uploads/remote.txt"
+----
+
+==== /viewLog (GET)
+
+Retrieves the last N lines of a log file.
+
+.Query parameters:
+* `filename` (required) – path to the log file.
+* `lines` (optional) – number of lines to return (default 100, max 10000).
+
+.Example:
+ GET /viewLog?filename=logs/slackerdb.log&lines=50
+
+.Response (JSON array of strings):
+[source,json]
+----
+[
+  "2025-12-04 10:00:00 INFO  Server started",
+  "2025-12-04 10:00:01 INFO  Listening on port 8080"
+]
+----
+
+==== /status (GET)
+
+Returns comprehensive server status information, including server details, database metrics, configuration parameters, usage statistics, installed extensions, and active sessions.
+
+.Example:
+ GET /status
+
+.Response (abbreviated):
+[source,json]
+----
+{
+  "server": {
+    "status": "RUNNING",
+    "version": "0.2.3",
+    "build": "2025-12-04 10:00:00.000 UTC",
+    "pid": 12345,
+    "now": "2025-12-04 15:20:00",
+    "bootTime": "2025-12-04 10:00:00",
+    "runTime": "5 hours, 20 minutes, 0 seconds"
+  },
+  "database": {
+    "version": "v1.0.0",
+    "size": "1.2 GB",
+    "memoryUsage": "256 MB",
+    "walSize": "0 B"
+  },
+  "parameters": {},
+  "usage": {},
+  "extensions": [],
+  "sessions": []
+}
+----
+
+In a session object, `id` is the numeric value and `idHex` is the same id in hexadecimal
+(for example `1a2b3c4d`). Logs, the `dbserver status` session list and `KILL` all use the
+`idHex` form; `KILL` and `POST /sessions/<id>/kill` also accept an optional `0x` prefix.
+Hex is tried first; a purely numeric input falls back to decimal when no hex session matches.

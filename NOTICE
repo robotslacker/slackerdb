@@ -1,0 +1,22 @@
+SlackerDB
+=========
+
+This distribution contains SlackerDB and third-party software.
+
+SlackerDB itself is released into the public domain under the Unlicense.
+See the LICENSE file for the full text.
+
+Third-party components remain under their own licenses.  The inventory and
+license summary is in THIRD-PARTY-NOTICES.md.  Full license texts are retained
+in the bundled JAR files under META-INF/; the EPL-2.0 text is also provided at
+LICENSES/EPL-2.0.txt.
+
+Planned addition (not bundled in this release)
+----------------------------------------------
+EclipseStore (org.eclipse.store:storage-embedded and related modules)
+License: Eclipse Public License 2.0 (EPL-2.0)
+
+EclipseStore is planned to be introduced at a stable upstream version in a
+future release.  When it is bundled, THIRD-PARTY-NOTICES.md will list the exact
+coordinates and version, and the EPL-2.0 source-availability obligation will be
+satisfied by pointing recipients at the corresponding EclipseStore sources.

@@ -1,0 +1,47 @@
+== 嵌入与安全
+
+=== 在你的代码中嵌入数据库服务器
+
+....
+  // 创建配置，并按需修改
+  ServerConfiguration serverConfiguration = new ServerConfiguration();
+  serverConfiguration.setPort(4309);
+  serverConfiguration.setData("data1");
+
+  // 初始化数据库
+  DBInstance dbInstance = new DBInstance(serverConfiguration);
+
+  // 启动数据库
+  dbInstance.start();
+
+  // 关闭数据库
+  dbInstance.stop();
+
+  // 目前支持同时启动多个实例。
+  // 但每个实例必须有自己的端口和实例名。
+....
+
+=== 在你的代码中嵌入数据库代理
+
+....
+    ServerConfiguration proxyConfiguration = new ServerConfiguration();
+    proxyConfiguration.setPort(dbPort);
+    ProxyInstance proxyInstance = new ProxyInstance(proxyConfiguration);
+    proxyInstance.start();
+
+    // 等待服务器就绪
+    while (!proxyInstance.instanceState.equalsIgnoreCase("RUNNING")) {
+        Sleeper.sleep(1000);
+    }
+....
+
+=== 数据安全
+基于 DuckDB 的安全加密机制，我们支持数据加密。
+
+要使用此功能，你需要：
+
+1. 将参数 data_encrypt 设置为 true。
+2. 通过以下三种方式之一设置数据库密钥：
+     . 环境变量：SLACKERDB_<dbName>_KEY（其中 <dbName> 替换为你的数据库实例名称）。
+     . Java 属性：启动程序时以 -DSLACKERDB_<dbName>_KEY=... 指定。
+     . 启动后通过语句指定：ALTER DATABASE <dbName> SET Encrypt Key <key>。

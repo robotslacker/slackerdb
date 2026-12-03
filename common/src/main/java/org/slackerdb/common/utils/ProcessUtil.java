@@ -3,20 +3,31 @@ package org.slackerdb.common.utils;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * 进程管理工具类，支持在 Windows 和 Linux 上查找和终止进程。
+ * 进程管理工具类，支持在 Windows、Linux 和 macOS 上查找和终止进程。
  * 提供了基于进程名、命令行参数等多种查找方式。
  *
  * <p>该类封装了操作系统差异，为上层提供统一的进程管理API：</p>
  * <ul>
  *   <li>Windows: 使用 {@code tasklist}、{@code wmic}、{@code taskkill} 命令</li>
- *   <li>Linux: 使用 {@code ps}、{@code kill} 命令</li>
+ *   <li>POSIX（Linux / macOS）: 使用 {@code ps}、{@code kill} 命令</li>
  *   <li>同时提供基于 Java 9+ ProcessHandle 的现代实现</li>
+ * </ul>
+ *
+ * <p><b>macOS 与 Linux 的 ps 差异（本类必须处理）：</b></p>
+ * <ul>
+ *   <li>macOS 的 {@code ps -e} 是“同时显示环境变量”，<b>不是</b>“列出所有进程”；
+ *       Linux 的 {@code -e} 才是 all processes。因此统一改用两边都支持的 {@code -A}。</li>
+ *   <li>macOS 的 {@code comm} 往往给完整路径（如 {@code /usr/bin/java}），
+ *       匹配进程名时要同时比较 basename。</li>
+ *   <li>macOS 在非终端输出时会按宽度截断 {@code args}，加 {@code -ww} 取完整命令行。</li>
+ *   <li>用 {@code pid=} / {@code args=} 抑制表头，两个平台都不需要再“跳过第一行”。</li>
  * </ul>
  *
  * <p>注意：基于命令的实现可能受限于操作系统权限和环境配置。</p>
@@ -31,9 +42,8 @@ public class ProcessUtil {
     public static List<Long> findProcessIdsByName(String processName) throws IOException, InterruptedException {
         if (OSUtil.isWindows()) {
             return findProcessIdsByNameWindows(processName);
-        } else {
-            return findProcessIdsByNameLinux(processName);
         }
+        return findProcessIdsByNamePosix(processName);
     }
 
     /**
@@ -44,9 +54,8 @@ public class ProcessUtil {
     public static List<Long> findProcessIdsByCommandLine(String commandLineArg) throws IOException, InterruptedException {
         if (OSUtil.isWindows()) {
             return findProcessIdsByCommandLineWindows(commandLineArg);
-        } else {
-            return findProcessIdsByCommandLineLinux(commandLineArg);
         }
+        return findProcessIdsByCommandLinePosix(commandLineArg);
     }
 
     /**
@@ -57,9 +66,8 @@ public class ProcessUtil {
     public static boolean killProcess(long pid) throws IOException, InterruptedException {
         if (OSUtil.isWindows()) {
             return killProcessWindows(pid);
-        } else {
-            return killProcessLinux(pid);
         }
+        return killProcessPosix(pid);
     }
 
     /**
@@ -169,78 +177,143 @@ public class ProcessUtil {
         return exitCode == 0;
     }
 
-    // Linux 实现
+    // POSIX（Linux / macOS）实现
     /**
-     * Linux平台：根据进程名查找进程ID。
-     * 使用 {@code ps -e -o pid,comm} 命令获取进程列表。
+     * POSIX平台：根据进程名查找进程ID。
+     *
+     * <p>命令固定为 {@code ps -A -ww -o pid=,comm=}：</p>
+     * <ul>
+     *   <li>{@code -A} 在两个平台都表示 all processes（macOS 的 {@code -e} 不是这个意思）；</li>
+     *   <li>{@code -ww} 防止 macOS 按输出宽度截断；</li>
+     *   <li>{@code pid=,comm=} 的等号抑制表头，解析时不需要跳过第一行；</li>
+     *   <li>macOS 的 {@code comm} 可能是完整路径，所以同时比较 basename。</li>
+     * </ul>
      */
-    private static List<Long> findProcessIdsByNameLinux(String processName) throws IOException, InterruptedException {
-        List<Long> pids = new ArrayList<>();
-        ProcessBuilder pb = new ProcessBuilder("ps", "-e", "-o", "pid,comm");
-        Process process = pb.start();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            reader.readLine(); // 跳过标题行
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty()) continue;
-                String[] parts = line.split("\\s+", 2);
-                if (parts.length >= 2) {
-                    String name = parts[1].trim();
-                    if (name.equals(processName) || name.contains(processName)) {
-                        try {
-                            pids.add(Long.parseLong(parts[0].trim()));
-                        } catch (NumberFormatException e) {
-                            // 忽略格式错误
-                        }
-                    }
-                }
-            }
-        }
-        process.waitFor();
-        return pids;
+    private static List<Long> findProcessIdsByNamePosix(String processName) throws IOException, InterruptedException {
+        return parsePsNameLines(runPs("-A", "-ww", "-o", "pid=,comm="), processName);
     }
 
     /**
-     * Linux平台：根据命令行参数查找进程ID。
-     * 使用 {@code ps -e -o pid,args} 命令获取进程命令行信息。
+     * POSIX平台：根据命令行参数查找进程ID。
+     *
+     * <p>使用 {@code ps -A -ww -o pid=,args=}。{@code -ww} 很关键：macOS 在
+     * 非终端输出时会截断命令行，导致长路径/靠后的参数匹配不到。</p>
      */
-    private static List<Long> findProcessIdsByCommandLineLinux(String commandLineArg) throws IOException, InterruptedException {
-        List<Long> pids = new ArrayList<>();
-        ProcessBuilder pb = new ProcessBuilder("ps", "-e", "-o", "pid,args");
-        Process process = pb.start();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            reader.readLine(); // 跳过标题行
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty()) continue;
-                String[] parts = line.split("\\s+", 2);
-                if (parts.length >= 2) {
-                    String cmdLine = parts[1].trim();
-                    if (cmdLine.contains(commandLineArg)) {
-                        try {
-                            pids.add(Long.parseLong(parts[0].trim()));
-                        } catch (NumberFormatException e) {
-                            // 忽略格式错误
-                        }
-                    }
-                }
-            }
-        }
-        process.waitFor();
-        return pids;
+    private static List<Long> findProcessIdsByCommandLinePosix(String commandLineArg)
+            throws IOException, InterruptedException {
+        return parsePsCommandLineLines(runPs("-A", "-ww", "-o", "pid=,args="), commandLineArg);
     }
 
     /**
-     * Linux平台：终止指定进程ID的进程。
-     * 使用 {@code kill -9 [pid]} 命令强制终止进程。
+     * POSIX平台：终止指定进程ID的进程。
+     * 使用系统自带的 {@code kill -9 [pid]}（macOS 的 /bin/kill 同样支持）。
      */
-    private static boolean killProcessLinux(long pid) throws IOException, InterruptedException {
+    private static boolean killProcessPosix(long pid) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder("kill", "-9", String.valueOf(pid));
         Process process = pb.start();
         int exitCode = process.waitFor();
         return exitCode == 0;
+    }
+
+    /** 执行 ps 并收集全部输出行。 */
+    private static List<String> runPs(String... psArguments) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(psArguments.length + 1);
+        command.add("ps");
+        for (String argument : psArguments) {
+            command.add(argument);
+        }
+
+        Process process = new ProcessBuilder(command).start();
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lines.add(line);
+            }
+        }
+        process.waitFor();
+        return lines;
+    }
+
+    /**
+     * 解析 {@code ps -o pid=,comm=} 的输出（Linux 与 macOS 兼容）。
+     *
+     * <p>包级可见是为了让单元测试能在非 macOS 机器上喂 macOS 形态的样例数据。</p>
+     *
+     * @param lines       ps 输出行
+     * @param processName 目标进程名（如 {@code java}）
+     * @return 匹配的 pid
+     */
+    static List<Long> parsePsNameLines(List<String> lines, String processName) {
+        List<Long> pids = new ArrayList<>();
+        for (String rawLine : lines) {
+            if (rawLine == null) {
+                continue;
+            }
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            String[] parts = line.split("\\s+", 2);
+            if (parts.length < 2) {
+                continue;
+            }
+            Long pid = parsePid(parts[0]);
+            if (pid == null) {
+                continue;
+            }
+            String name = parts[1].trim();
+            String baseName = baseName(name);
+            if (baseName.equals(processName) || name.equals(processName) || name.contains(processName)) {
+                pids.add(pid);
+            }
+        }
+        return pids;
+    }
+
+    /**
+     * 解析 {@code ps -o pid=,args=} 的输出（Linux 与 macOS 兼容）。
+     *
+     * <p>{@code split("\\s+", 2)} 只切第一个空白段，命令行里的空格原样保留。</p>
+     */
+    static List<Long> parsePsCommandLineLines(List<String> lines, String commandLineArg) {
+        List<Long> pids = new ArrayList<>();
+        for (String rawLine : lines) {
+            if (rawLine == null) {
+                continue;
+            }
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            String[] parts = line.split("\\s+", 2);
+            if (parts.length < 2) {
+                continue;
+            }
+            Long pid = parsePid(parts[0]);
+            if (pid == null) {
+                continue;
+            }
+            if (parts[1].contains(commandLineArg)) {
+                pids.add(pid);
+            }
+        }
+        return pids;
+    }
+
+    private static Long parsePid(String token) {
+        try {
+            return Long.parseLong(token.trim());
+        } catch (NumberFormatException e) {
+            // 表头、"PID" 等非数字行：忽略
+            return null;
+        }
+    }
+
+    private static String baseName(String path) {
+        int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return slash >= 0 ? path.substring(slash + 1) : path;
     }
 
     /**

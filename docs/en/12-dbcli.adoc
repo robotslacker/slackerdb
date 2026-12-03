@@ -1,0 +1,32 @@
+== dbcli (command line client)
+
+The distribution also ships a command line client, `dbcli` (Java 21+): connect interactively to write SQL, or
+run scripts in CI/batch and verify their output. It is `jlib/slackerdb-dbcli-<version>-standalone.jar` and is
+started with `bin/dbcli.bat` / `bin/dbcli.sh`.
+
+[cols="1,3",options="header"]
+|===
+| Feature | Description
+
+| SQL client | interactive console plus batch scripts; statements end with `;` or with `/` alone on a line; Ctrl-C cancels a running statement
+| Result checks | `--ref` compares this run with a reference file; `_assert` and `_compare` inside a script
+| HTTP calls | `_api` calls REST APIs; status/headers/JSON values are available as `API.*` for assertions/chaining
+| Control flow | `_if`/`_elseif`/`_else`/`_endif`, `_loop`/`_endloop`, `_loop break` / `continue`; one progress line per iteration
+| Connection | `_connect` takes the short form, `jdbc:slackerdb://` and any other `jdbc:<scheme>:` URL; `_load jdbcdriver` loads a driver at runtime
+| Session persistence | `_session` keeps/switches connections
+| Task orchestration | `_job` concurrent jobs; `_ssh`/SFTP, `_host`
+| Remote access | `_ssh`/SFTP, `_host`
+| System commands | `_host`
+| Output | `_set` controls echo/summaries/result sets; `table`/`vertical`/`csv`; `_spool` to a file
+|===
+
+....
+dbcli                                           # interactive console
+dbcli --execute script.sql                      # run a script
+dbcli --execute script.sql --logfile run.log --ref golden.ref   # run and compare with a reference
+dbcli --home_dir code --work_dir /tmp/work --output_dir out --execute script.sql  # explicit dirs
+....
+
+Full usage: link:../../dbcli/README.adoc[dbcli/README.adoc].
+
+image::../images/img/dbcli-select42.png[dbcli connected and running select 42]

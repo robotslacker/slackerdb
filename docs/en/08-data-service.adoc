@@ -1,0 +1,521 @@
+== Data Service
+
+* Data service work with port_x, please make sure you have enabled it in
+server configuration or from command parameter. It’s important to note
+that we have no consider on data security. This means data services must
+work in a **trusted environment**.
+
+=== user login
+
+User login (note: this is optional). After success, a token will be
+provided. +
+Context operations or SQL access that requires context variables will
+require token. +
+If your program does not involve context feature, you can ignore this
+login. +
+Put it simplify, the token is currently used as the user ID.
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/login+`
+|===
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "token": “yJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9”,
+    "retMsg": "Login successful."
+  }
+....
+
+=== user logout
+
+User logout
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/logout+`
+|===
+
+headers:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+The token information here is obtained when call /login in earlier
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== set context
+
+set context
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/setContext+`
+|===
+
+headers:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+The token information here is obtained when call /login in earlier
+
+request body:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|key1 |value1
+|key2 |value2
+|… |…
+|keyx |valuex
+|===
+
+You can set one or more key-value pairs at once, or you can set multiple
+key-value pairs by calling setContext multiple times.
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== removeContext
+
+remove context
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/removeContext+`
+|===
+
+headers:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+The token information here is obtained when call /login in earlier
+
+request body:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|removedKeyList |[key1,key2, ….]
+|===
+
+You can remove one or more key-value pairs at once, or you can remove
+multiple key-value pairs by calling removeContext multiple times.
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== registerService
+
+register a service
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/registerService+`
+|===
+
+request body:
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|Attribute |Value
+|serviceName |service name
+
+|serviceVersion |service version
+
+|serviceType |service type, GET/POST
+
+|category |Optional. Grouping label; when services are saved into a directory it becomes the file name
+(`<category>.service`, services without a category go to `uncategorized.service`).
+
+|searchPath |sql default search path, Optional parameter
+
+|sql |SQL statement, can contain such $\{var1} variable information
+
+|filter |Optional result-set filter expression. Configured at registration time and applied
+automatically on every call; syntax is close to SQL `WHERE` + `ORDER BY` + `LIMIT/OFFSET`.
+Invalid expressions are rejected at registration
+
+|description |description
+
+|snapshotLimit |how long the query result will be cached (optional), for example `3 hours` / `30 minutes` / `45 seconds`; default empty (0), i.e. no caching
+
+|maxExecutionTime |maximum execution time for this service's queries (optional, milliseconds).
+Unset = inherit the server `max_execution_time`; 0 = explicitly unlimited; negative or
+non-integer values are rejected
+
+|parameter |parameter default value when query api not provide parameter
+value
+|===
+
+snapshotLimit format: 3 hours / 30 minutes / 45 seconds
+maxExecutionTime format: integer milliseconds (for example 30000 = 30 seconds)
+
+Request example:
+
+....
+  {
+    "serviceName": "queryTest1",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT 1"
+  }
+....
+
+Request example (PL/SQL; the last SELECT provides the result):
+
+....
+  {
+    "serviceName": "queryTest3",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "DO $$ BEGIN NULL; END; $$; SELECT 1 AS ok;"
+  }
+....
+
+A standalone PL/SQL block returns no `data`; only a trailing SELECT produces a result set.
+
+Request example (with a service-level filter):
+
+....
+  {
+    "serviceName": "paidOrders",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT * FROM orders",
+    "filter": "status IN ('paid','shipped') ORDER BY created_at DESC LIMIT 100"
+  }
+....
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+Registering a service name + version that is already registered is rejected with
+`retCode = -1` and `retMsg = "Rejected. [<name>#<version>] is already registered."`.
+There is no "update" semantic: unregister first (`/api/unRegisterService`) and register again.
+
+=== unRegisterService
+
+unregister a service
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST
+|Path |`+/api/unRegisterService+`
+|===
+
+request body:
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|Attribute |Value
+|serviceName |service name
+|serviceVersion |service version
+|serviceType |service type, GET/POST
+|===
+
+Request example:
+
+....
+  {
+    "serviceName": "queryTest1",
+    "serviceVersion": "1.0",
+    "serviceType": "GET"
+  }
+....
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== listRegisteredService
+
+list all service
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |GET
+|Path |`+/api/listRegisteredService+`
+|===
+
+Response example:
+
+....
+Success response (200)
+
+  [
+    {
+      "serviceName" : "Query1",
+      "serviceVersion" : "1.0",
+      "serviceType" : "GET",
+      "category" : "test",
+      "searchPath" : "main",
+      "sql" : "SELECT 1",
+      "description" : "NO DESCRIPTION.",
+      "snapshotLimit" : "0 seconds",
+      "parameter" : {}
+    }
+  ]
+....
+
+The response is a bare JSON **array** of service definitions (no `retCode` wrapper):
+each item contains `serviceName`, `serviceVersion`, `serviceType`, `category`,
+`searchPath`, `sql`, `description`, `snapshotLimit` and `parameter` (plus `filter` when
+the service defines one).
+
+Related management endpoints (all POST, empty body):
+
+* `/api/dumpRegisteredService` - same array, returned as a JSON attachment;
+* `/api/downloadRegisteredService` - same payload (for download clients);
+* `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
+  (a single file, or one `<category>.service` file per category when it is a directory);
+* `/api/loadRegisterService` - loads definitions from the request body (a single object or an array).
+
+=== /api/\{apiVersion}/\{apiName}
+
+API query
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |HTTP
+|Method |POST or GET
+|Path |`+/api/{apiVersion}/{apiName}+`
+|===
+
+headers:
+
+[width="100%",cols="18%,82%",options="header",]
+|===
+|Attribute |Value
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+
+|snapshotLimit |Optional. used to overwrite service definition. 0 means
+no result cache
+
+|maxExecutionTime |Optional. overrides the service definition and the server GLOBAL setting,
+in milliseconds; 0 means no limit for this query
+|===
+
+The token information here is obtained when call /login. +
+The token is optional, if you use context in your sql statement, you
+must set it. +
+snapshotLimit format: 3 hours / 30 minutes / 45 seconds +
+maxExecutionTime precedence: request header > service definition > server `max_execution_time`.
+On timeout the response keeps the normal failure shape (`retCode = -1` with
+`retMsg = "INTERRUPT Error: Query exceeded maximum execution time"`).
+
+GET Request example:
+
+....
+  GET /api/1.0/queryApi?context1=xxx&context2=yyy
+....
+
+POST Request example:
+
+....
+  POST /api/1.0/queryApi
+
+  {
+    "context1": "xxx",
+    "context2": "yyy",
+  }
+....
+
+Response example:
+
+....
+Success response (200)
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful.",
+    "description": "test 1",
+    "cached": false,
+    "timestamp": 17777700,
+    "data":
+      {
+        "columnNames":["col1","col2","col3"],
+        "columnTypes":["INTEGER","INTEGER","VARCHAR"],
+        "dataset":[[1,2,"中国"]]
+      }
+  }
+....
+
+Requesting a service that is not registered answers **HTTP 404** with
+`{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`.
+
+`${var}` placeholders are always validated: when a placeholder has no value
+(no request parameter, no default in `parameters`, no token/context variable),
+the request is rejected with `retCode = -1` and
+`retMsg = "Missing required parameters: <names>"` - the SQL is never executed with a
+literal `${var}` left inside it.
+
+When a cached entry expires, concurrent requests do not all hit the database: for the
+same content (same service and parameters) **exactly one** request refreshes the result
+while the others wait for that refresh and then return the refreshed result (`cached`
+stays `true`). So an expiring `snapshotLimit` never turns into a burst of backend
+queries. A waiter that has waited longer than 30 seconds falls back to querying directly
+so a request is never blocked indefinitely.
+
+=== filter (service-level result-set filtering)
+
+`filter` is part of the **service definition**: set it in `/api/registerService` (or in a
+`.service` file) and every call to `/api/{apiVersion}/{apiName}` applies it automatically.
+Callers do not send a filter parameter.
+
+It is evaluated in memory on the server after the SQL has run and before the response is
+written: **it never rewrites the SQL and never causes another database query**. Supported
+clauses are similar to SQL:
+
+* comparisons: `=`, `!=` (`<>`), `>`, `>=`, `<`, `<=`
+* sets: `IN`, `NOT IN`
+* patterns: `LIKE`, `NOT LIKE` (`%` any length, `_` one character, optional `ESCAPE`)
+* logic: `AND`, `OR`, `NOT`, parentheses
+* NULL: `IS NULL`, `IS NOT NULL` (SQL three-valued logic; comparing with NULL yields UNKNOWN)
+* functions: `lower(s)`, `upper(s)`, `trim(s)`, `length(s|list)`, nestable;
+  `trim` removes leading/trailing ASCII spaces only, and `length` counts Unicode code
+  points for strings and elements for lists
+* sorting: `ORDER BY col [ASC|DESC] [NULLS FIRST|LAST], ...`
+  (defaults to `ASC` and `NULLS LAST`; as in DuckDB, `NULLS LAST` does not flip with direction)
+* paging: `LIMIT n`, `LIMIT ALL`, `OFFSET n` (filter/sort first, then `OFFSET`, then `LIMIT`)
+
+Strings use single quotes and an embedded quote is doubled (`'it''s'`).
+
+Registration example:
+
+....
+  POST /api/registerService
+  {
+    "serviceName": "paidOrders",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT * FROM orders",
+    "filter": "status IN ('paid','shipped') AND length(name) > 2 ORDER BY created_at DESC LIMIT 100"
+  }
+....
+
+After that, `GET /api/1.0/paidOrders` returns the filtered result with no extra parameters.
+
+**Registration validation**: invalid expressions are rejected when registering
+(`retCode = -1`, `retMsg` starts with `Rejected. Invalid filter: `); definitions loaded from
+a `.service` file are skipped with a warning. Errors that depend on result columns
+(unknown/ambiguous columns, type mismatches) are returned at request time with
+`retCode = -1` and a `retMsg` starting with `Invalid filter: ` (HTTP status stays 200).
+
+**Cache**: the cache holds the **unfiltered** result; the filter is applied per response.
+Services that share the same SQL and `searchPath` but differ only in `filter` therefore
+share one cached snapshot and cause only one database query (while `snapshotLimit` is
+valid); `cached` keeps its meaning. Re-registering with a different filter does not
+invalidate the raw cache. The cache key contains `searchPath` plus the parameter-substituted
+SQL, not the service name/version or the filter.
+
+**Non-result statements**: `UPDATE`/`INSERT`/`DELETE`/DDL statements have no result set, so a
+configured filter is ignored at runtime.
+
+**Limits**: only whitelisted functions; no `BETWEEN`, `ILIKE`, arithmetic or subqueries;
+filter columns must be present in the result set; a column whose name is a keyword must be
+quoted (for example `"limit"`); paging order is unstable without `ORDER BY`; filtering
+happens after materialisation and does not reduce database work.
+
+=== Result value types
+
+Both the HTTP data service and the SQL REPL return the same JSON representations,
+so a client never needs driver-specific knowledge:
+
+[cols="1,2",options="header",]
+|===
+|Value type |JSON representation
+
+|INTEGER/BIGINT/HUGEINT/DECIMAL/DOUBLE |number
+|VARCHAR/UUID/INTERVAL |string
+|BOOLEAN |true/false
+|DATE/TIME |ISO-8601 string (`2026-10-09`, `12:34:56`)
+|TIMESTAMP |ISO-8601 string without zone (`2026-10-09T12:34:56`)
+|TIMESTAMP WITH TIME ZONE |ISO-8601 string with offset (`2026-10-09T20:34:56+08:00`)
+|BLOB |Base64 string
+|LIST/ARRAY |JSON array
+|STRUCT |JSON object keyed by field name
+|MAP |JSON object
+|JSON |the JSON value itself (not a string-escaped copy, not driver internals)
+|NULL |null
+|===
+
+A result set is materialised into a single response: the data service API has no
+cursor/streaming variant, so very large results are bounded by memory.

@@ -43,6 +43,58 @@ usage(){
   exit 1
 }
 
+# ---------------------------------------------------------------------------
+# 带超时执行 + 优雅升级（Linux / macOS 通用）
+#
+# macOS 自带系统没有 timeout(1)（只有 brew 安装 GNU coreutils 后才有 gtimeout）。
+# 原先 stop() 直接调用 `timeout 30 ...`，在 macOS 上会得到 "command not found"，
+# 优雅停止被跳过、紧接着就 kill -9。这里不再依赖任何外部 timeout 实现：
+#   - 命令放后台执行；
+#   - 看门狗等满指定秒数后先 SIGTERM，宽限 5 秒再 SIGKILL；
+#   - 命令若提前退出，立即收掉看门狗，不会白等。
+# 这样同一段脚本在 Linux 与 macOS 上语义完全一致。
+# ---------------------------------------------------------------------------
+db_run_with_timeout() {
+    db_rwt_seconds=$1
+    shift
+
+    "$@" &
+    db_rwt_child=$!
+
+    (
+        db_rwt_waited=0
+        while [ "${db_rwt_waited}" -lt "${db_rwt_seconds}" ]; do
+            if ! kill -0 "${db_rwt_child}" 2>/dev/null; then
+                exit 0
+            fi
+            sleep 1
+            db_rwt_waited=$((db_rwt_waited + 1))
+        done
+
+        # 到时：先请求优雅退出，宽限 5 秒，仍未退出才强杀。
+        kill -TERM "${db_rwt_child}" 2>/dev/null || exit 0
+        db_rwt_waited=0
+        while [ "${db_rwt_waited}" -lt 5 ]; do
+            if ! kill -0 "${db_rwt_child}" 2>/dev/null; then
+                exit 0
+            fi
+            sleep 1
+            db_rwt_waited=$((db_rwt_waited + 1))
+        done
+        kill -KILL "${db_rwt_child}" 2>/dev/null
+    ) &
+    db_rwt_watchdog=$!
+
+    wait "${db_rwt_child}"
+    db_rwt_status=$?
+
+    # 命令正常退出时看门狗通常还在 sleep；主动收掉，避免留下后台进程。
+    kill "${db_rwt_watchdog}" 2>/dev/null
+    wait "${db_rwt_watchdog}" 2>/dev/null
+
+    return "${db_rwt_status}"
+}
+
 getPid(){
     local pid_file="${PID_FILE}"
 
@@ -109,24 +161,56 @@ start(){
 
 stop(){
     pid=$(getPid)
-    if [ ${pid} -ne 0 ]; then
-        timeout 30 \
-            ${_SLACKERDB_JAVA} ${CTRL_OPTS} -jar $APP_NAME \
-                 --conf conf/dbserver.conf \
-                 stop > /dev/null
-    fi
-    pid=$(getPid)
-    if [ ${pid} -ne 0 ]; then
-        kill -9 $pid
+    if [ "${pid}" -eq 0 ]; then
         echo ""
         echo "*********************************************"
-        echo "${APP_NAME} stoped."
+        echo "${APP_NAME} is not running."
+        echo "*********************************************"
+        echo ""
+        return
+    fi
+
+    # 先走服务自带的优雅停止；最多等 30 秒，不依赖 timeout/gtimeout。
+    # shellcheck disable=SC2086
+    db_run_with_timeout 30 \
+        "${_SLACKERDB_JAVA}" ${CTRL_OPTS} -jar "${APP_NAME}" \
+        --conf conf/dbserver.conf \
+        stop > /dev/null
+    _stop_client_status=$?
+
+    pid=$(getPid)
+    if [ "${pid}" -ne 0 ]; then
+        # 优雅停止没有生效（超时、或客户端连不上/报错）：先 SIGTERM，给 10 秒收尾，仍不退才 SIGKILL。
+        echo "${APP_NAME} is still running after the graceful stop request (client exit ${_stop_client_status}). Sending SIGTERM to Pid ${pid}."
+        kill -TERM "${pid}" 2>/dev/null
+        db_rwt_waited=0
+        while [ "${db_rwt_waited}" -lt 10 ] && kill -0 "${pid}" 2>/dev/null; do
+            sleep 1
+            db_rwt_waited=$((db_rwt_waited + 1))
+        done
+        if kill -0 "${pid}" 2>/dev/null; then
+            echo "${APP_NAME} ignored SIGTERM. Sending SIGKILL to Pid ${pid}."
+            kill -KILL "${pid}" 2>/dev/null
+            # 强杀后给它一点时间消失，避免状态行误报"还在跑"。
+            db_rwt_waited=0
+            while [ "${db_rwt_waited}" -lt 5 ] && kill -0 "${pid}" 2>/dev/null; do
+                sleep 1
+                db_rwt_waited=$((db_rwt_waited + 1))
+            done
+        fi
+    fi
+
+    pid=$(getPid)
+    if [ "${pid}" -ne 0 ]; then
+        echo ""
+        echo "*********************************************"
+        echo "${APP_NAME} could not be stopped, Pid is ${pid}."
         echo "*********************************************"
         echo ""
     else
         echo ""
         echo "*********************************************"
-        echo "${APP_NAME} is not running."
+        echo "${APP_NAME} stopped."
         echo "*********************************************"
         echo ""
     fi

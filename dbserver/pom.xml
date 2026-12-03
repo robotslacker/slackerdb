@@ -109,8 +109,9 @@
             <version>4.1.132.Final</version>
             <!--
               Linux UDS 依赖 Netty epoll native，必须保留 epoll 分类器；
-              Windows 不使用 epoll（回退 NIO），macOS 不在目标范围。
-              kqueue / resolver-dns-native-macos 只服务 macOS，排除。
+              Windows/macOS 不使用 epoll（回退 NIO）。macOS 的 UDS 当前仍走
+              epoll 分支，因此会被忽略并告警（见 docs/MACOS-VERIFICATION.md）。
+              kqueue / resolver-dns-native-macos 只服务 macOS，暂排除。
             -->
             <exclusions>
                 <exclusion>

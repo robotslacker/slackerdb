@@ -1,0 +1,106 @@
+== Known Issues
+
+=== 1. User and password authorization
+
+**We do not support user password authentication; these two options are kept only for compatibility.** +
+You can fill in anything; they have no effect.
+
+=== 2. Limited support for duckdb datatype
+
+Only some DuckDB data types are supported, mainly simple types such as int, number, double, varchar, … Complex types are either still under development or cannot be represented in the PG protocol (blob, list, map…); they are rejected with an explicit error rather than silently converted.
+
+Upstream blockers as of `duckdb_jdbc` 2.0.1.0 (DuckDB is expected to be upgraded soon; we will follow):
+
+* `COPY ... FROM STDIN` into `BIGNUM`: DuckDB's JDBC appender has no BIGNUM C API type (`unsupported C API type: 35`), so SlackerDB cannot support it yet.
+* `COPY ... FROM STDIN` into `BIT`, `INTERVAL`, `TIME_NS`, or `VARIANT`: same missing appender type, so they are rejected too.
+* `COPY ... TO STDOUT (FORMAT binary)` for `INTERVAL`, `BIT`, `TIME_NS`, `BIGNUM`, `VARIANT`, and nested `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`: these have no PostgreSQL binary representation in the encoder, so the statement is rejected with `0A000` before any data is sent. Use CSV or text format for such queries.
+
+=== 3. postgresql-fdw
+
+SlackerDB speaks the PostgreSQL wire protocol, so `postgres_fdw` can attach a SlackerDB
+instance as a foreign server. The protocol layer handles the FDW's session and statement
+traffic, including the cursor-based data path it uses to read rows.
+
+Statements PostgreSQL 17's `postgres_fdw` actually sends, and where we stand:
+
+*Supported*
+
+* Connection setup: `SET search_path`, `SET timezone`, `SET datestyle`,
+  `SET intervalstyle`, `SET extra_float_digits`; `application_name` and
+  `client_encoding` in the startup packet; `GSSENCRequest` is answered with `N`.
+* Extended protocol: Parse / Bind / Describe / Execute / Close / Sync / Flush —
+  named and unnamed statements and portals, per-column result-format negotiation
+  (the `Int16[R]` list in Bind is honoured, text or binary), `PortalSuspended`
+  paging, `RETURNING`, `DEALLOCATE ALL` / `DEALLOCATE <name>`, `RESET ALL`,
+  `DISCARD ALL`.
+* Cursors: `DECLARE ... CURSOR [WITH HOLD] FOR`, `FETCH` (`NEXT` / `FORWARD n` /
+  `ALL` / bare count), `MOVE`, `CLOSE [ALL]` — on both the simple and the extended
+  protocol path. Cursors without `WITH HOLD` are dropped when the transaction ends,
+  as in PostgreSQL; `WITH HOLD` cursors survive `COMMIT` and are materialised in
+  memory to do so. Only forward directions are supported: `BACKWARD` / `ABSOLUTE` /
+  `RELATIVE` explicitly return `0A000`, because a DuckDB JDBC result set cannot
+  scroll backwards.
+* Transactions: `BEGIN` / `START TRANSACTION [ISOLATION LEVEL ...]` really open a DuckDB
+  transaction, and `COMMIT` / `COMMIT TRANSACTION` / `END` / `ROLLBACK` / `ABORT` end it
+  (a `COMMIT` inside a failed transaction rolls back, as in PostgreSQL; `COMMIT` with no
+  transaction in progress only raises a `NOTICE`). Isolation levels: `READ ONLY` is passed
+  through and enforced by DuckDB, `READ COMMITTED` / `REPEATABLE READ` are treated as
+  satisfied, `SERIALIZABLE` / `DEFERRABLE` are accepted with a `NOTICE` saying they are not
+  enforced. `SET TRANSACTION ...` is accepted inside a transaction block (with a `NOTICE`)
+  and rejected with `25P01` outside one.
+* `SET <PostgreSQL-only parameter>` (for example `statement_timeout`, `lock_timeout`,
+  `server_version_num`) is accepted, remembered per session and answered with a
+  `NOTICE` saying it has no effect; DuckDB's own parameters still pass through.
+* `ANALYZE <foreign table>` works: SlackDB answers both statements PostgreSQL sends for it
+  (`SELECT pg_catalog.pg_relation_size('schema.table'::pg_catalog.regclass) / 8192` and
+  `SELECT reltuples, relkind FROM pg_catalog.pg_class WHERE oid = …`) by translating the
+  `regclass` cast into a real OID lookup, and serves the row sample through a cursor.
+  `relpages` comes from DuckDB's own `estimated_size`, so it stays 0 for small tables.
+* Errors follow the protocol: after an extended-protocol error the backend discards
+  messages until `Sync`; `Describe`/`Close` of an unknown statement or portal return
+  `26000`/`34000`; a malformed Bind message returns `08P01`.
+
+*Not implemented yet*
+
+* `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT`: DuckDB has no subtransactions,
+  so these fail predictably. In particular `ROLLBACK TO SAVEPOINT` does **not** roll back the
+  whole transaction. Consequence for the FDW: `postgres_fdw` emits `SAVEPOINT sN` whenever a
+  remote statement runs inside a local subtransaction, so **foreign tables cannot be used inside
+  a subtransaction** (an explicit `SAVEPOINT`, or a PL/pgSQL `EXCEPTION` block), and the failure
+  additionally leaves that foreign server's connection unusable for the rest of the transaction
+  (`connection to server "sdb" cannot be used due to abort cleanup failure`).
+* `SELECT ... FOR UPDATE` / `FOR SHARE`: `postgres_fdw` pushes the locking clause to the remote,
+  and DuckDB rejects it (`Parser Error: SELECT locking clause is not supported!`), so such queries
+  fail. `ctid` matters only if you declare `OPTIONS (rowid 'ctid')` on a foreign table; ordinary
+  `UPDATE`/`DELETE` works without a remote key — the FDW does not need a transaction id (`ctid`).
+* `SELECT ... FOR UPDATE` / `FOR SHARE` (DuckDB has no row locks), and
+  `UPDATE`/`DELETE ... WHERE ctid = $1` (DuckDB has no `ctid`).
+* `IMPORT FOREIGN SCHEMA` only works with `import_collate 'false'`
+  (`pg_collation.collnamespace` is not exposed); column defaults are not imported
+  because `pg_get_expr` is unavailable.
+
+*Example*
+
+[source,sql]
+----
+CREATE EXTENSION postgres_fdw;
+CREATE SERVER sdb FOREIGN DATA WRAPPER postgres_fdw
+  OPTIONS (host '127.0.0.1', port '15499', dbname 'fdwdb',
+           use_remote_estimate 'false');
+CREATE USER MAPPING FOR CURRENT_USER SERVER sdb OPTIONS (user 'main', password 'main');
+CREATE FOREIGN TABLE orders (id integer, amount numeric(38,4))
+  SERVER sdb OPTIONS (schema_name 'main', table_name 'orders');
+
+-- IMPORT FOREIGN SCHEMA can also import the tables directly (requires import_collate 'false')
+IMPORT FOREIGN SCHEMA "main" FROM SERVER sdb INTO public
+  OPTIONS (import_collate 'false');
+----
+
+Other limitations:
+
+* `dbname` is the **instance name** the server was started with (`--data fdwdb`), not a
+  PostgreSQL-style database name.
+* `import_collate` is an option of `IMPORT FOREIGN SCHEMA`, **not** of `CREATE SERVER`;
+  PostgreSQL rejects it in the server options (`invalid option "import_collate"`).
+* Keep `use_remote_estimate` off: it makes `postgres_fdw` parse PostgreSQL's
+  `EXPLAIN (cost=... rows=... width=...)` text, which DuckDB does not produce.

@@ -21,8 +21,10 @@
       2. docs 与 release 模块必须保留：根 pom.xml 把它们列为 <module>，缺了
          解压后的 mvn package 会在解析反应堆时报"找不到子模块"直接失败
          （docs 生成文档、release 装配发行物）。
-      3. 根目录的 pom.xml/LICENSE/README/*.jpg 必须保留：前两者是构建入口与授权，
-         README 与封面图是 docs 模块生成 PDF 的输入（见 docs/pom.xml 的 asciidoctor 配置）。
+      3. 根目录的 pom.xml/LICENSE/NOTICE/THIRD-PARTY-NOTICES.md/LICENSES/README
+         必须保留：pom.xml 是构建入口，LICENSE/NOTICE/THIRD-PARTY/LICENSES 是授权与
+         第三方声明，README 是仓库入口。主手册的封面图已移到 docs/images/，随
+         docs 模块目录一起打包（见 docs/pom.xml 的 asciidoctor 配置）。
       4. .gitignore 也保留（该 fileSet 关掉了默认排除，否则 .gitignore 会被 plexus 默认规则吃掉）：
          开发者重新 git init 时能直接复用，避免把 target/ 与 dist/ 提交进去。
       5. 顶层目录带版本号，多个版本解压到同一父目录时不会互相覆盖。
@@ -46,8 +48,11 @@
                 <include>README.adoc</include>
                 <include>README-CN.adoc</include>
                 <include>LICENSE</include>
+                <include>NOTICE</include>
+                <include>THIRD-PARTY-NOTICES.md</include>
+                <include>LICENSES/**</include>
+                <include>.gitattributes</include>
                 <include>.gitignore</include>
-                <include>robotslacker.jpg</include>
             </includes>
         </fileSet>
 

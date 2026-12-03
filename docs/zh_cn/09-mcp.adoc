@@ -1,0 +1,681 @@
+== MCP
+
+=== MCP 服务器
+
+SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下文协议，MCP）服务器，
+让 AI 助手与其他 MCP 客户端能够查看和查询数据库。
+
+本实现以规范的 **`2026-07-28`** 修订版为目标，同时接受更早的修订版（双代兼容），
+因为已安装的客户端普遍滞后于规范。
+
+==== 协议面
+
+[cols="1,3",options="header",]
+|===
+|项 |行为
+
+|传输 |Streamable HTTP：所有消息都是对 `/mcp` 的 `POST`（`/jsonrpc` 保留为兼容别名）。
+|会话 |**协议层面没有会话。** `initialize` 握手与 `Mcp-Session-Id` 已在 `2026-07-28` 中移除。
+每个请求都在 `params._meta` 里自带协议版本与客户端能力
+（`io.modelcontextprotocol/protocolVersion`、`.../clientCapabilities`）。
+版本不匹配返回 `UnsupportedProtocolVersionError`（`-32020`）。
+|`server/discover` |已按规范强制要求实现。公布支持的协议版本、能力、服务器身份与使用说明。
+以普通 `POST` 发送。
+|GET 请求 |返回 `405 Method Not Allowed`（并带 `Allow: POST`）。规范已移除 GET 端点，
+而已安装的客户端会探测它来判断服务端是否提供 SSE 流——405 正是文档规定的"不提供"答复，
+因此这样能让较旧的 SDK 客户端正常连上。
+|结果信封 |所有结果都带 `resultType`（`complete` 或 `input_required`）。
+|缓存 |`tools/list`、`prompts/list`、`resources/list`、`resources/read` 与
+`resources/templates/list` 都带 `ttlMs` 与 `cacheScope`。
+|`tools/list` |确定性顺序（按名字排序），以保证客户端缓存与 LLM 提示词缓存持续生效。
+|已移除的方法 |`ping` 与 `logging/setLevel` 会明确返回"已在 2026-07-28 移除"的错误，
+而不是被静默接受。`GET /sse` 端点已删除；日志级别改为按请求通过 `_meta` 指定。
+|===
+
+==== 内置工具
+
+[cols="1,3",options="header",]
+|===
+|工具 |说明
+
+|`open_session` |打开一个有状态的 SQL 会话并返回**服务端铸造的 handle**。把该 handle 传给
+`run_sql`，即可让临时表、事务与会话设置在多次调用之间存活。会话空闲后过期，也可由
+`close_session` 关闭。
+|`close_session` |关闭会话并立即释放其连接。
+|`run_sql` |执行 SQL（默认返回全部行），可通过 `max_rows` 限制返回行数；可选 `maxExecutionTime`
+（毫秒，0 = 不限制）按本次调用覆盖服务器超时。结果里还带
+`read_only`、`statement_type`（`query`/`update`）与 `elapsed_ms`。
+|`list_tables` |以 `tables` 数组返回表与视图，每项为 `{schema, name, type}`，可按 schema 过滤。
+|`describe_table` |某个表或视图的列定义（名称、类型、是否可空、默认值），以 `columns` 结果网格返回，
+并带上解析后的 `schema`/`table`。
+|`sample_rows` |从表中取少量真实数据样本。
+|`list_services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、可缓存、
+带版本的服务，而不是随手写 ad-hoc SQL。每条都会给出调用端点与其参数；服务的 SQL 文本刻意不下发。
+同一份清单也可以作为资源 `slackerdb://services` 读取，因为并非所有 MCP 客户端都会消费资源。
+|===
+
+由于协议级会话已不存在，跨调用状态按规范规定的方式表达：作为普通工具参数传递的**显式 handle**
+（规范自己的指导里举的动机案例就是"一个数据库事务"）。
+
+==== 执行策略
+
+* **权限跟随服务器。** MCP 是内部工具，不再额外施加只读限制；`run_sql` 可以执行读写语句，
+  最终权限由服务器自身的 `access_mode` 决定。`open_session(read_only)` 仅为兼容旧客户端保留，
+  已不再生效。
+* **返回行数。** `run_sql` 默认返回全部行；可用 `max_rows` 限制返回行数，`0` 或负数表示不限制。
+  `truncated` 仅在显式设置正数上限并确实被截断时为 `true`。
+* **语句超时。** 默认跟随服务器 `max_execution_time`（GLOBAL）；`run_sql` 可选
+  `maxExecutionTime`（毫秒，`0` = 不限制）按本次调用覆盖，执行结束后恢复会话原值。
+* **与其它入口同一条执行路径。** 工具调用从 dbserver 的普通连接池取连接，
+  因此连接数上限与会话处理对 agent 的作用与对其它客户端完全一致。
+
+==== 资源与提示词
+
+[cols="1,2",options="header",]
+|===
+|URI / 名称 |内容
+
+|`slackerdb://schema/tables` |所有表与视图及其 schema 和类型。
+|`slackerdb://schema/table/{table}` |某个表的列定义（资源模板）。
+|`slackerdb://services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、
+可缓存、带版本的服务，而不是随手写 ad-hoc SQL。服务的 SQL 文本刻意不下发。
+|`answer_with_services`（提示词）|一条"优先使用服务"的作答策略，可直接交给模型。
+|===
+
+==== 配置
+
+定义可以在启动时从 `mcp_config` 加载（单个 JSON 文件，或一个包含 `*.mcp` / `*.service` 文件的目录）：
+
+[source,properties]
+----
+mcp_config=conf/mcp_config_example.service
+----
+
+工具条目可以绑定到内置实现，而不是挂一个回显桩：
+
+[source,json]
+----
+{
+  "name": "query",
+  "description": "Execute SQL",
+  "handler": "builtin:run_sql"
+}
+----
+
+可识别的 `builtin:` handler 有 `run_sql`、`list_tables`、`describe_table`、`sample_rows`、
+`open_session`、`close_session` 与 `list_services`；旧别名 `query`、`sql`、`runquery`、`tables`、
+`show_tables`、`describe` 与 `sample` 会映射到对应实现。
+
+发行包里的 `conf/mcp_config_example.service` 就是这样一份可用样例：一个回显桩、两个把内置工具挂到自定义
+名字下的绑定（`top_tables` -> `list_tables`、`peek_rows` -> `sample_rows`），以及一个静态资源。内置工具
+本身始终存在，永远不需要声明。带 `handler` 的条目无需自带 `inputSchema`：服务端改用内置实现的真实
+schema（含 `outputSchema`），声明因此不会与实现漂移。
+
+命名与保存另有两条规则。**内置工具已用的名字是保留的**：配置里这样的声明会在加载时被跳过，
+`/mcp/registerMCPTool` 与 `/mcp/loadMCPTool` 的单对象形式会以 `retCode = -1` 拒绝，数组形式则跳过该条
+——否则 `tools/list` 会同时列出两条同名工具，而调用永远落到内置实现上。绑定关系也能安全往返：`saveMCPTool` / `dumpMCPTool` 会把
+`"handler": "builtin:<名字>"` 写回文件，因此保存后重启，工具仍然挂在真实实现上，不会退化成回显桩。
+
+可选的 `mcp_llm_server` / `mcp_llm_key` 用于启用私有的 `/aichat` WebSocket 端点，
+它把自然语言问题路由到已注册的数据服务（`<service>:<ip>:<port>:<model>`；
+支持 `ollama` 与 `openai`）。它与 MCP 协议面相互独立。
+
+==== 接入 MCP 客户端（以 DeepSeek Harness 为例）
+
+端点在**管理端口**上，因此要启用管理接口（配置项 `port_x` / 命令行 `--portx`，默认 `-1` 表示关闭），
+并把端口写死——留空会随机分配，客户端配置无法指向它。
+
+**1. 带 MCP 启动服务端。**
+
+[source,shell]
+----
+java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
+  --port 15432 --portx 18080 start
+----
+
+`--mcp-config` 这里刻意不写：它本就可选，内置工具无需任何配置即可使用，它只是用来额外声明自己的工具与资源
+（见上面的 `mcp_config` 配置项）。
+
+**2. 让客户端连到 `http://<host>:18080/mcp`**，传输方式选 Streamable HTTP。以 DeepSeek Harness 为例，
+在 profile 补丁（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）里加一行：
+
+[source,yaml]
+----
+- insert:
+    - id: mcp-slacker
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: slacker
+        transport: streamable-http
+        url: 'http://127.0.0.1:18080/mcp'
+----
+
+每台服务器要用不同的 `serverName`；该命名空间属于本地配置，不采用服务端自称的名字。
+
+**3. 在客户端里提问验证。** 服务器上的工具会以 `+mcp__<serverName>__<工具名>+` 的形式交给模型，
+直接点名工具最省事：
+
+[source,text]
+----
+用 mcp__slacker__run_sql 执行 SELECT 42 AS answer，把结果告诉我。
+----
+
+// 下面两处写法不是笔误，既避开严格解析器的报错，也保证 HTML/PDF 渲染正确：
+// 1) `+...+` 是单加号行内透传：行内代码里的双下划线仍会触发强调替换（渲染成 mcp*slacker*run_sql，
+//    下划线被吃掉），透传只做特殊字符替换，既保住下划线也照常转义 < >。
+// 2) 两个相邻方括号会被当成块 ID 定界符，而 `42` 作 ID 不合法（ID 不能以数字开头），
+//    严格的解析器会报 "Block ID pattern invalid"；故首方括号改用字符引用 &#91;，渲染结果不变。
+模型会调用 `+mcp__slacker__run_sql+`，拿到 `rows = &#91;[42]]`。不点名也能用
+（"用 SlackerDB 的 MCP 工具查一下 SELECT 42 AS answer"），但把工具名写出来命中率最稳。
+
+=== MCP 工具管理
+
+本节中的端点用于在运行时注册和管理 MCP 工具定义。它们是供脚本与管理客户端使用的管理操作，
+不属于 *MCP 服务器* 所描述的 MCP 协议面。
+
+==== registerMCPTool
+
+注册一个 MCP 工具。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/registerMCPTool+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |工具名称（必填）。与内置工具同名的会被拒绝。
+
+|description |工具描述（必填）
+
+|inputSchema |入参的 JSON Schema（此处必填；从 `mcp_config` 加载的条目在声明了 `handler` 时可省略）
+
+|category |工具分类（可选）；保存到目录时用作文件名
+|===
+
+由此注册的工具是回显桩：没有 `handler`，调用时只会把入参回显回来。绑定真实实现的工具来自 `mcp_config`。
+
+请求示例：
+
+....
+  {
+    "name": "queryDatabase",
+    "description": "Echo the request back, for connectivity checks",
+    "category": "database",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"sql": {"type": "string"}},
+      "required": ["sql"]
+    }
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Tool registered successfully"
+  }
+....
+
+==== unregisterMCPTool
+
+注销一个 MCP 工具。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/unregisterMCPTool+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |工具名称（必填）
+|===
+
+请求示例：
+
+....
+  {
+    "name": "queryDatabase"
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Tool unregistered successfully"
+  }
+....
+
+==== loadMCPTool
+
+从 JSON 加载 MCP 工具定义。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/loadMCPTool+`
+|===
+
+请求体：工具定义的 JSON 数组或单个工具定义对象。名字已被内置工具占用的定义，在数组形式下会被跳过，
+在单对象形式下以 `retCode = -1` 拒绝。
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Tools loaded successfully"
+  }
+....
+
+==== saveMCPTool
+
+将 MCP 工具定义保存到配置文件。
+
+绑定到内置实现的工具会带着 `"handler": "builtin:<名字>"` 一起写回，因此加载保存后的文件仍保持绑定，
+不会退化成回显桩。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/saveMCPTool+`
+|===
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Tools saved successfully",
+    "savedPath": "/path/to/config/file"
+  }
+....
+
+==== dumpMCPTool
+
+将 MCP 工具定义导出为 JSON 以供下载。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/dumpMCPTool+`
+|===
+
+响应：带 Content-Disposition 头的 JSON 文件下载。
+
+=== MCP 资源
+
+MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP 协议注册、管理和访问资源的方式。这些资源可供 AI 助手和其他支持 MCP 的客户端使用，以访问数据、文件或其他资源。
+
+==== registerMCPResource
+
+注册一个 MCP 资源。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/registerMCPResource+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |资源名称（必填）
+
+|type |资源类型（必填，例如 "file"、"database"、"api"）
+
+|description |资源描述（必填）
+
+|uri |资源 URI 或路径（必填）
+
+|metadata |附加元数据（可选对象）
+
+|access_method |访问方式（可选，例如 "read"、"write"、"both"）
+|===
+
+请求示例：
+
+....
+  {
+    "name": "customerData",
+    "type": "database",
+    "description": "Customer database table",
+    "uri": "duckdb://localhost/customers",
+    "metadata": {
+      "schema": "public",
+      "table": "customers"
+    },
+    "access_method": "read"
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Resource registered successfully"
+  }
+....
+
+==== unregisterMCPResource
+
+注销一个 MCP 资源。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/unregisterMCPResource+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |资源名称（必填）
+|===
+
+请求示例：
+
+....
+  {
+    "name": "customerData"
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Resource unregistered successfully"
+  }
+....
+
+==== loadMCPResource
+
+从 JSON 加载 MCP 资源定义。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/loadMCPResource+`
+|===
+
+请求体：资源定义的 JSON 数组或单个资源定义对象。
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Resources loaded successfully"
+  }
+....
+
+==== saveMCPResource
+
+将 MCP 资源定义保存到配置文件。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/saveMCPSource+`
+|===
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Resources saved successfully",
+    "savedPath": "/path/to/config/file"
+  }
+....
+
+==== dumpMCPResource
+
+将 MCP 资源定义导出为 JSON 以供下载。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/dumpMCPSource+`
+|===
+
+响应：带 Content-Disposition 头的 JSON 文件下载。
+
+=== MCP 服务
+
+MCP（Model Context Protocol，模型上下文协议）服务提供了通过 MCP 协议注册、管理和调用服务的方式。这些服务可供 AI 助手和其他支持 MCP 的客户端使用。
+
+==== registerMCPService
+
+注册一个 MCP 服务。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/registerMCPService+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |服务名称（必填）
+
+|apiName |API 名称（必填）
+
+|version |服务版本（必填）
+
+|method |服务方法，GET/POST（必填）
+
+|description |服务描述（必填）
+
+|category |服务分类（可选）
+
+|capabilities |能力列表（可选数组）
+
+|use_cases |使用场景列表（可选数组）
+
+|parameters |参数列表（可选的对象数组，包含 name、type、required、description）
+
+|examples |示例列表（可选的对象数组，包含 user_query、parameters）
+|===
+
+请求示例：
+
+....
+  {
+    "name": "queryCustomer",
+    "apiName": "queryCustomer",
+    "version": "1.0",
+    "method": "GET",
+    "description": "Query customer information",
+    "category": "database",
+    "capabilities": ["query", "filter"],
+    "use_cases": ["customer lookup", "data analysis"],
+    "parameters": [
+      {
+        "name": "customer_id",
+        "type": "integer",
+        "required": true,
+        "description": "Customer ID to query"
+      }
+    ],
+    "examples": [
+      {
+        "user_query": "Get customer with ID 123",
+        "parameters": {"customer_id": 123}
+      }
+    ]
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Service registered successfully"
+  }
+....
+
+==== unregisterMCPService
+
+注销一个 MCP 服务。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/unregisterMCPService+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|name |服务名称（必填）
+|===
+
+请求示例：
+
+....
+  {
+    "name": "queryCustomer"
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Service unregistered successfully"
+  }
+....
+
+==== loadMCPService
+
+从 JSON 加载 MCP 服务定义。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/loadMCPService+`
+|===
+
+请求体：服务定义的 JSON 数组或单个服务定义对象。
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Services loaded successfully"
+  }
+....
+
+==== saveMCPService
+
+将 MCP 服务定义保存到配置文件。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/saveMCPService+`
+|===
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Services saved successfully",
+    "savedPath": "/path/to/config/file"
+  }
+....
+
+==== dumpMCPService
+
+将 MCP 服务定义导出为 JSON 以供下载。
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/mcp/dumpMCPService+`
+|===
+
+响应：带 Content-Disposition 头的 JSON 文件下载。

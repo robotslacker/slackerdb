@@ -14,9 +14,12 @@
     </parent>
 
     <!--
-        文档模块：把仓库根的 README 与 dbcli 用户手册渲染成 PDF，再打成一个文档包
-        dist/slackerdb-docs_<version>.zip。发行包（dist/src）不在这里，在 release 模块。
+        文档模块：把 docs/{en,zh_cn}/index.adoc 与 dbcli 用户手册渲染成 PDF，
+        再打成一个文档包 dist/slackerdb-docs_<version>.zip。发行包（dist/src）不在
+        这里，在 release 模块。
 
+        - docs/{en,zh_cn}/index.adoc 是主手册的唯一入口：TOC + include:: 各章；
+        - 主手册 PDF 固定输出为 slackerdb-en.pdf / slackerdb-zh_cn.pdf；
         - 默认不生成 PDF，也不产出文档包；-Ppdf 才打开 asciidoctor 并打文档包；
         - 因为装配不在本模块，`mvn -Ppdf -pl docs package` 只重生成文档，
           不会用别的模块的旧 target 产物重打发行包。
@@ -41,7 +44,8 @@
 
                     MAVEN_OPTS=-Dfile.encoding=UTF-8 mvn clean package
 
-                或者直接用当前最低要求的 JDK 21（默认字符集已是 UTF-8）。详见 README 的“从源码构建”。
+                或者直接用当前最低要求的 JDK 21（默认字符集已是 UTF-8）。构建步骤见
+                docs/{en,zh_cn} 的 Getting Started / 快速开始章节。
             -->
             <plugin>
                 <groupId>org.asciidoctor</groupId>
@@ -65,58 +69,69 @@
                 </dependencies>
                 <configuration>
                     <skip>${asciidoctor.skip}</skip>
-                    <sourceDirectory>${project.basedir}/..</sourceDirectory>
+                    <!--
+                        主手册以 docs/ 为源目录：index.adoc 与各章 .adoc 同在一个
+                        语言目录下，include:: 相对于源目录解析。
+                        dbcli 手册在仓库根的 dbcli/ 下，由下面两个 execution 单独
+                        覆盖 sourceDirectory。
+                    -->
+                    <sourceDirectory>${project.basedir}</sourceDirectory>
                     <outputDirectory>${project.build.directory}/generated-docs</outputDirectory>
                     <backend>pdf</backend>
                     <!--
-                        只把 README 及其封面图复制到输出目录。
-                        如不限定 resources，插件会把整个 sourceDirectory（仓库根目录，
-                        含各模块 target 与 dist 压缩包）整体复制进 generated-docs，
-                        且输出目录位于被复制目录之内，会随每次构建自我嵌套。
+                        只复制主手册的 adoc 与图片到输出目录。
+                        如不限定 resources，插件会把整个 sourceDirectory 复制进
+                        generated-docs；这里只保留渲染 PDF 需要的输入。
                     -->
                     <resources>
                         <resource>
-                            <directory>${project.basedir}/..</directory>
+                            <directory>${project.basedir}</directory>
                             <includes>
-                                <include>README.adoc</include>
-                                <include>README-CN.adoc</include>
-                                <include>robotslacker.jpg</include>
-                                <!-- dbcli 用户手册（中英双语，决策 13/15） -->
-                                <include>dbcli/README.adoc</include>
-                                <include>dbcli/README-CN.adoc</include>
+                                <include>en/**/*.adoc</include>
+                                <include>zh_cn/**/*.adoc</include>
+                                <include>images/**</include>
                             </includes>
                         </resource>
                     </resources>
                 </configuration>
                 <executions>
-                    <!-- 英文 PDF：README.adoc -> README.pdf -->
+                    <!--
+                        英文主手册：docs/en/index.adoc -> slackerdb-en.pdf
+                        sourceDirectory 指到具体语言目录，这样 index.adoc 里的
+                        include::00-introduction.adoc[] 与 image::../images/...
+                        都按 docs/en 解析；两个语言入口都叫 index.adoc，默认输出名
+                        都是 index.pdf，因此 outputFile 必须显式给出。
+                    -->
                     <execution>
-                        <id>generate-pdf-documentation</id>
+                        <id>generate-pdf-documentation-en</id>
                         <phase>prepare-package</phase>
                         <goals>
                             <goal>process-asciidoc</goal>
                         </goals>
                         <configuration>
-                            <sourceDocumentName>README.adoc</sourceDocumentName>
+                            <sourceDirectory>${project.basedir}/en</sourceDirectory>
+                            <sourceDocumentName>index.adoc</sourceDocumentName>
+                            <outputFile>${project.build.directory}/generated-docs/slackerdb-en.pdf</outputFile>
                             <attributes>
                                 <icons>font</icons>
                             </attributes>
                         </configuration>
                     </execution>
                     <!--
-                        中文 PDF：README-CN.adoc -> README-CN.pdf
-                        （文档名去掉 .adoc 后缀即输出文件名，两次执行互不覆盖）
+                        中文主手册：docs/zh_cn/index.adoc -> slackerdb-zh_cn.pdf
                         中文必须换用带 CJK 回退字体的主题，否则简体字会整片缺字——
                         原因与字体来源见 src/main/resources/pdf/README-CN-theme.yml 的注释。
                     -->
                     <execution>
-                        <id>generate-pdf-documentation-cn</id>
+                        <id>generate-pdf-documentation-zh_cn</id>
                         <phase>prepare-package</phase>
                         <goals>
                             <goal>process-asciidoc</goal>
                         </goals>
                         <configuration>
-                            <sourceDocumentName>README-CN.adoc</sourceDocumentName>
+                            <sourceDirectory>${project.basedir}/zh_cn</sourceDirectory>
+                            <sourceDocumentName>index.adoc</sourceDocumentName>
+                            <outputFile>${project.build.directory}/generated-docs/slackerdb-zh_cn.pdf</outputFile>
                             <attributes>
                                 <icons>font</icons>
                                 <pdf-theme>${project.basedir}/src/main/resources/pdf/README-CN-theme.yml</pdf-theme>
@@ -124,12 +139,10 @@
                         </configuration>
                     </execution>
                     <!--
-                        dbcli 用户手册（中英双语）：源文件在 dbcli/ 下。
-                        **必须给独立输出目录**：asciidoctor-maven-plugin 的输出名取自
-                        sourceDocumentName 的**文件名**（README.adoc → README.pdf），不保留子目录，
-                        若沿用顶层 generated-docs 会把工程主手册的 README.pdf/README-CN.pdf 覆盖掉
-                        （实测发生过）。产物由 docs.xml 放到文档包的 dbcli/ 目录。
-                        中文同样要换 CJK 主题。
+                        dbcli 用户手册（中英双语）：源文件仍在仓库根的 dbcli/ 下，
+                        因此单独把 sourceDirectory 指回仓库根；主手册的源目录是 docs/。
+                        输出目录独立，避免 README.pdf 覆盖主手册；产物由 docs.xml
+                        放到文档包的 dbcli/ 目录。中文同样要换 CJK 主题。
                     -->
                     <execution>
                         <id>generate-pdf-documentation-dbcli</id>
@@ -138,6 +151,7 @@
                             <goal>process-asciidoc</goal>
                         </goals>
                         <configuration>
+                            <sourceDirectory>${project.basedir}/..</sourceDirectory>
                             <sourceDocumentName>dbcli/README.adoc</sourceDocumentName>
                             <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
                             <attributes>
@@ -152,6 +166,7 @@
                             <goal>process-asciidoc</goal>
                         </goals>
                         <configuration>
+                            <sourceDirectory>${project.basedir}/..</sourceDirectory>
                             <sourceDocumentName>dbcli/README-CN.adoc</sourceDocumentName>
                             <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
                             <attributes>
@@ -168,8 +183,9 @@
         PDF profile：
           mvn -Ppdf package                       完整构建：dist 包 + src 包 + docs 包
           mvn -Ppdf -pl docs package              只重生成文档：只产出 docs 包
-        - 打开 asciidoctor，生成 README / README-CN 与 dbcli 中英文 PDF；
-        - 把四个 PDF 收进 dist/slackerdb-docs_<version>.zip（README*.pdf 在根，dbcli 手册在 dbcli/）。
+        - 打开 asciidoctor，生成 slackerdb-en / slackerdb-zh_cn 与 dbcli 中英文 PDF；
+        - 把四个 PDF 收进 dist/slackerdb-docs_<version>.zip
+          （主手册在根，dbcli 手册在 dbcli/）。
     -->
     <profiles>
         <profile>

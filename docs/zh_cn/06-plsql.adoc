@@ -1,0 +1,359 @@
+== PL/SQL 支持
+
+SlackerDB 内置了一个用于**匿名块**的 PL/SQL 引擎：声明变量、分支、循环、遍历游标、
+将数据取入变量并处理异常 —— 这一切都构建在 DuckDB 之上。
+
+=== 运行一个块
+
+将块包裹在 `DO $$ ... $$`（PostgreSQL 风格）中，然后像发送其他语句一样发送它：
+
+[source,sql]
+----
+DO $$
+DECLARE
+    CURSOR cur IS SELECT id, name FROM users WHERE active = true;
+    v_id   BIGINT;
+    v_name TEXT;
+    total  INTEGER := 0;
+BEGIN
+    OPEN cur;
+    LOOP
+        FETCH cur INTO v_id, v_name;
+        EXIT WHEN cur%NOTFOUND;
+
+        IF v_name IS NULL THEN
+            CONTINUE;
+        ELSIF length(v_name) > 20 THEN
+            UPDATE users SET name = substr(:v_name, 1, 20) WHERE id = :v_id;
+        ELSE
+            INSERT INTO audit(user_id, note) VALUES (:v_id, 'ok: ' || :v_name);
+        END IF;
+
+        total := total + 1;
+        EXIT WHEN total >= 1000;
+    END LOOP;
+    CLOSE cur;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        INSERT INTO audit(user_id, note) VALUES (NULL, 'no rows');
+    WHEN OTHERS THEN
+        ROLLBACK;
+        RAISE;
+END;
+$$;
+----
+
+支持的包裹形式：`DO $$ ... $$`、`DO $tag$ ... $tag$`、裸 `$$ ... $$`，以及未包裹的
+`DECLARE ... BEGIN ... END;` 脚本（后者需要客户端不拆分语句 ——
+参见下面的 *客户端注意事项*）。一个查询字符串可以包含多条语句；它们会按顺序执行。
+
+=== 典型示例
+
+下面四个例子都是**自包含**的：每个都自己建表，复制到任意客户端即可直接执行。
+注意两个约定：结构部分（`IF`、`WHILE`、`FETCH INTO`、赋值）里变量可以裸写；而**内嵌 SQL
+里的变量必须写成 `:name`**（绑定参数）。
+
+*变量、IF/ELSIF 分支与 WHILE 循环*：
+
+[source,sql]
+----
+DO $$
+DECLARE
+    i     INTEGER := 1;
+    total INTEGER := 0;
+BEGIN
+    CREATE OR REPLACE TABLE demo_numbers(n INTEGER, kind TEXT);
+
+    WHILE i <= 6 LOOP
+        IF i % 2 = 0 THEN
+            INSERT INTO demo_numbers VALUES (:i, 'even');
+        ELSIF i % 3 = 0 THEN
+            INSERT INTO demo_numbers VALUES (:i, 'multiple of 3');
+        ELSE
+            INSERT INTO demo_numbers VALUES (:i, 'other');
+        END IF;
+        total := total + i;
+        i := i + 1;
+    END LOOP;
+
+    INSERT INTO demo_numbers VALUES (:total, 'sum');
+END;
+$$;
+----
+
+结果：`demo_numbers` 里有 6 行分类（`other`/`even`/`multiple of 3`）以及 1 行汇总
+`(21, 'sum')`。
+
+*游标遍历 + `%NOTFOUND` + 异常处理*：
+
+[source,sql]
+----
+DO $$
+DECLARE
+    CURSOR cur IS SELECT id, name FROM demo_emp ORDER BY id;
+    v_id    INTEGER;
+    v_name  TEXT;
+    v_total INTEGER := 0;
+BEGIN
+    CREATE OR REPLACE TABLE demo_emp(id INTEGER, name TEXT);
+    INSERT INTO demo_emp VALUES (1, 'alice'), (2, 'bob'), (3, 'carol');
+    CREATE OR REPLACE TABLE demo_audit(id INTEGER, note TEXT);
+
+    OPEN cur;
+    LOOP
+        FETCH cur INTO v_id, v_name;
+        EXIT WHEN cur%NOTFOUND;
+
+        IF v_name IS NULL THEN
+            CONTINUE;
+        END IF;
+
+        INSERT INTO demo_audit VALUES (:v_id, 'ok: ' || :v_name);
+        v_total := v_total + 1;
+    END LOOP;
+    CLOSE cur;
+
+    INSERT INTO demo_audit VALUES (0, 'count = ' || CAST(:v_total AS TEXT));
+EXCEPTION
+    WHEN OTHERS THEN
+        INSERT INTO demo_audit VALUES (-1, 'failed');
+END;
+$$;
+----
+
+结果：`demo_audit` 得到 `1/2/3` 三条 `ok: <name>`，外加 `(0, 'count = 3')`。
+
+*`SELECT ... INTO` 与按错误码分支的异常处理*：
+
+[source,sql]
+----
+DO $$
+DECLARE
+    v_name TEXT;
+    v_cnt  INTEGER;
+BEGIN
+    CREATE OR REPLACE TABLE demo_dept(id INTEGER, name TEXT);
+    INSERT INTO demo_dept VALUES (1, 'sales'), (2, 'hr');
+
+    SELECT count(*) INTO v_cnt FROM demo_dept;
+
+    BEGIN
+        SELECT name INTO v_name FROM demo_dept WHERE id = 99;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            v_name := '(not found)';
+        WHEN TOO_MANY_ROWS THEN
+            v_name := '(too many rows)';
+    END;
+
+    CREATE OR REPLACE TABLE demo_result(cnt INTEGER, name TEXT);
+    INSERT INTO demo_result VALUES (:v_cnt, :v_name);
+END;
+$$;
+----
+
+结果：`demo_result` 得到 `(2, '(not found)')` —— 查不到行时 `SELECT INTO` 抛
+`NO_DATA_FOUND`，被内层块接住。
+
+*动态 SQL：`EXECUTE IMMEDIATE` + `USING` + `INTO`*：
+
+[source,sql]
+----
+DO $$
+DECLARE
+    v_table TEXT := 'demo_dyn';
+    v_id    INTEGER := 7;
+    v_cnt   INTEGER;
+BEGIN
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE TABLE ' || v_table || '(id INTEGER)';
+    EXECUTE IMMEDIATE 'INSERT INTO ' || v_table || ' VALUES (?)' USING v_id;
+    EXECUTE IMMEDIATE 'SELECT count(*) FROM ' || v_table INTO v_cnt;
+    EXECUTE IMMEDIATE 'INSERT INTO ' || v_table || ' VALUES (?)' USING v_cnt * 10;
+END;
+$$;
+----
+
+结果：`demo_dyn` 得到 `7` 和 `10` 两行；`USING` 的值按占位符出现顺序绑定（`?`、`:1`、
+`:name` 都可以，也支持没有 `USING` 时的 `:name` 作用域取值）。
+
+=== 支持的内容
+
+[cols="22%,78%",options="header",]
+|===
+|范围 |支持情况
+
+|声明 |`DECLARE` 变量，类型包括 `INTEGER`/`SMALLINT`/`BIGINT`/`DECIMAL(p,s)`/`REAL`/`DOUBLE`/`VARCHAR(n)`/`CHAR(n)`/`TEXT`/`BOOLEAN`/`DATE`/`TIME`/`TIMESTAMP [WITH TIME ZONE]`/`INTERVAL`，支持 `NOT NULL`、默认值，以及 `CURSOR name [(params)] IS <query>`
+
+|赋值 |`x := expr;` 和 `LET x = expr;`
+
+|条件控制 |`IF / ELSIF / ELSE / END IF`（也支持 `ELSEIF`、`ENDIF`、`==`、`!=`、`&&`、`!`）
+
+|循环 |`LOOP`、`WHILE cond LOOP`、`FOR i IN [REVERSE] a..b LOOP`（包含边界）、`FOR i IN [v1, v2] LOOP`、`EXIT [WHEN cond]`、`CONTINUE [WHEN cond]`、带标签的循环
+
+|游标 |`OPEN` / `FETCH ... INTO` / `CLOSE`、`%FOUND`、`%NOTFOUND`、`%ROWCOUNT`、`%ISOPEN`
+
+|查询 |`SELECT ... INTO v1[, v2]`（必须恰好一行）、任意 DuckDB SQL 语句、SQL 文本中的 `:name` 绑定变量
+
+|动态 SQL |`EXECUTE IMMEDIATE <SQL 文本> [INTO 目标...] [USING 值...]`：SQL 文本在运行期求值（可用 `\|\|` 拼接），占位符支持 `?` / `:1` / `:name`，`USING` 按出现顺序绑定；无 `INTO` 时结果集默认丢弃，但**数据服务 API 会捕获最后一条不带 `INTO` 的动态查询结果并作为响应返回**；有 `INTO` 时按单行语义（`NO_DATA_FOUND` / `TOO_MANY_ROWS` / `24000`），占位符与 `USING` 个数不符报 `07001`
+
+|异常 |`EXCEPTION WHEN NO_DATA_FOUND / TOO_MANY_ROWS / ZERO_DIVIDE / OTHERS / <custom> THEN`、`RAISE`、`RAISE name`、在处理器内部重新抛出、嵌套块（旧式 `EXCEPTION:` 等价于 `WHEN OTHERS`）
+
+|表达式 |算术运算、`\|\|` 连接、比较、`IS [NOT] NULL`、`LIKE`、`IN`、`BETWEEN`、`CASE`、带短路求值的逻辑 `AND`/`OR`/`NOT`，以及任意 DuckDB 函数
+|===
+
+=== 值得了解的语义
+
+* 变量初始值为 `NULL`（而不是 `0`）。
+* `FOR i IN 1..5` 迭代 **1,2,3,4,5**（两端边界都包含）；
+  `FOR i IN REVERSE 5..1` 迭代 5,4,3,2,1。
+* `EXIT` 只跳出最内层循环；`EXIT label` 跳出指定名称的循环。
+* `SELECT ... INTO` 返回 0 行时抛出 `NO_DATA_FOUND`，多于一行时抛出 `TOO_MANY_ROWS` ——
+  它绝不会静默地选取某一行。
+* **字符串字面量**中的 `:name` 不会被替换（`'Hello :name'` 是字面文本；请使用 `||`）。
+* 表达式使用**绑定参数**求值 —— 值绝不会被拼接进 SQL 文本。
+* 除以零会抛出 `ZERO_DIVIDE`，因此 `WHEN ZERO_DIVIDE` 可以正常工作。
+* 块本身不返回结果集；数据服务 API 会捕获块内最后一条不带 `INTO` 的 `EXECUTE IMMEDIATE` 查询结果，PG wire / SQL REPL 仍不返回。其他场景请把结果写入表。
+* 失控循环会被语句预算（200000 条语句）中止 → `54000`。
+
+=== 错误码
+
+[cols="22%,78%",options="header",]
+|===
+|SQLSTATE |含义
+
+|`42601` |语法或语义错误（未知变量/游标、重复声明、不支持的类型）—— 会附带 `行:列` 报告
+|`P0002` / `P0003` |`NO_DATA_FOUND` / `TOO_MANY_ROWS`
+|`22012` |`ZERO_DIVIDE`
+|`22001` / `22003` / `22P02` / `22007` / `42804` |字符串过长 / 数值超出范围 / 数值文本非法 / 日期时间非法 / 数据类型不匹配
+|`24000` |游标状态无效；`INTO` 目标数量不匹配
+|`P0001` |用户 `RAISE`
+|`57014` |被 `CancelRequest` / `KILL SESSION` 取消（长时间运行的 PL/SQL 循环可被中断）
+|`54000` |超出语句预算（可能是无限循环）
+|===
+
+=== 客户端注意事项
+
+PL/SQL 块必须**不被拆分**地到达服务器。SlackerDB 自带的 JDBC 驱动在扩展协议中
+会按顶层分号拆分语句；它能识别$$引用，因此 `DO $$ ... $$` 会作为一条语句发送，
+而未包裹的 `DECLARE ... END;` 块则不会。
+
+[cols=",",options="header",]
+|===
+|块形式 |扩展协议（默认） |简单查询协议（`preferQueryMode=simple`、psql）
+
+|`DO $$ ... $$` |正常 |正常
+|裸 `$$ ... $$` |正常 |正常
+|未包裹的 `DECLARE ... END;` |会被驱动拆分 —— 请改用 `DO $$` |正常
+|===
+
+=== 类型与隐式转换
+
+变量在声明时确定类型。每次赋值都会按以下规则把值转换为声明的类型：
+
+[cols="30%,70%",options="header",]
+|===
+|源类型 → 目标类型 |结果
+
+|NULL → 任意类型 |正常（保持为 NULL）
+|数值类型之间 |正常；拓宽是无损的，收窄按四舍五入，**溢出会抛出 `22003`**
+|字符串 → 数值/日期/时间/时间戳 |当文本能按该字面量解析时正常，否则为 `22P02`（日期时间则为 `22007`）
+|数值/日期/时间/时间戳 → 字符串 |正常（标准文本形式）
+|字符串 → `VARCHAR(n)`/`CHAR(n)` 且长度超过 `n` |**`22001` —— 绝不静默截断**
+|任何涉及 `BOOLEAN` 的情况（NULL 除外） |`42804` —— 请使用显式函数或 `CAST`
+|其他任何情况 |`42804`
+|===
+
+标识符不区分大小写，默认折叠为小写，除非使用引号（`"Mixed"` 会保留大小写）。
+未初始化的变量为 `NULL`；`NOT NULL` 声明会拒绝 NULL 赋值（`22004`）。
+
+=== 循环边界
+
+[cols="45%,55%",options="header",]
+|===
+|形式 |迭代次数
+
+|`FOR i IN 1..1` |1（i = 1）
+|`FOR i IN 1..5` |5 —— **两端边界都包含**
+|`FOR i IN 1..0`、`FOR i IN 5..1` |0
+|`FOR i IN REVERSE 5..1` |5 → 5,4,3,2,1
+|`FOR i IN REVERSE 1..5` |0
+|`FOR i IN -3..-1` |3 → -3,-2,-1
+|`FOR i IN [v1, v2, v3]` |列表每个元素迭代一次（兼容形式）
+|`WHILE NULL LOOP` |0（NULL 视为 false）
+|永不退出的 `LOOP` |被语句预算中止 → `54000`
+|===
+
+循环变量是隐式的、只读的，并且在循环外部不可见。`EXIT` / `CONTINUE`
+只影响最内层循环；`EXIT name` 跳出带有该标签的循环：
+
+[source,sql]
+----
+<<outer_loop>>
+LOOP
+    ...
+    EXIT outer_loop WHEN done = 1;
+END LOOP outer_loop;
+----
+
+=== 表达式语义
+
+* 优先级由高到低：`**` → 一元 `-` / `NOT` → `* / %` → `+ -` → `||` → 比较
+  （`= <> < <= > >=`、`IS [NOT] NULL`、`LIKE`、`IN`、`BETWEEN`）→ `AND` → `OR`。
+* 条件中的 `NULL` 视为 false；`AND`/`OR` 会短路求值，因此 `false AND (1/0 = 1)` 是合法的。
+* `||` 是**字符串连接**（SQL 语义）—— 逻辑或请使用 `OR`。
+* 每个变量值都作为绑定参数传递；值绝不会被拼接进 SQL 文本。
+* 函数调用会委托给 DuckDB，因此任意 DuckDB 标量函数都可用（接受 `schema.func`
+  这类限定名）。
+
+保留自早期版本的兼容别名：
+
+[cols="30%,70%",options="header",]
+|===
+|别名 |等价形式
+
+|`LET x = e` |`x := e`
+|`PASS` |`NULL;`
+|`BREAK` |`EXIT`
+|`==` `!=` `&&` `!` |`=` `<>` `AND` `NOT`
+|`ELSEIF` / `ENDIF` |`ELSIF` / `END IF`
+|`EXCEPTION:` + 语句 |`EXCEPTION WHEN OTHERS THEN`
+|`FOR :i IN 1 TO 5` |`FOR i IN 1..5`
+|`FOR i IN [v1, v2]` |列表迭代
+|`%notfound`、`%found`、`%rowcount`、`%isopen` |不区分大小写的游标属性
+|===
+
+=== 游标状态机
+
+|===
+|状态 \ 操作 |OPEN |FETCH |CLOSE |`%ISOPEN` |`%FOUND` |`%NOTFOUND` |`%ROWCOUNT`
+
+|已关闭（已声明，未打开） |正常 |`24000` |`24000` |false |`24000` |`24000` |`24000`
+|已打开，有可用行 |`24000` |正常，计数 +1 |正常 |true |true |false |n
+|已打开，无行 |`24000` |正常 → EOF，notFound=true |正常 |true |false |true |0
+|已打开，到达 EOF 之后 |`24000` |正常（保持 EOF，变量保留其值） |正常 |true |false |true |n
+|取值后已关闭 |正常 |`24000` |`24000` |false |`24000` |`24000` |`24000`
+|===
+
+在块中打开的游标会在该块结束时自动关闭（包括异常路径）；
+允许在 `CLOSE` 之后再次 `OPEN`，这会重置 `%ROWCOUNT`。
+
+=== 语句路由
+
+* 包裹形式：`DO $$ … $$`、`DO $tag$ … $tag$`、裸 `$$ … $$`，或未包裹的 `DECLARE … END;` 脚本。
+* 美元引用（dollar quoting）遵循 PostgreSQL 规则：内部没有转义，匹配的标签结束字符串 ——
+  当主体本身需要包含 `$$` 时，请使用其他标签（`$body$ … $body$`）。
+* 在简单查询协议中，一个查询字符串可以包含由分号分隔的多条语句；
+  它们会按顺序执行，每条语句返回自己的 `CommandComplete`（以及结果集）。
+* PL/SQL 块本身不返回行：`CommandComplete` 报告 `DO`。请使用 `DESCRIBE` 可见的
+  语句（普通查询）或将结果写入表来获得输出。
+* 在扩展协议中，PL/SQL 门户被描述为 `NoData`，并且不绑定任何参数。
+
+=== 限制与已知缺口
+
+存储过程、函数、触发器、包、记录/`%ROWTYPE`、集合、游标 `FOR` 循环和 `GOTO` **均不受**支持。
+
+* 除以零只在除数可以在本地解析（字面量、变量、游标
+  属性）时被检测到；由查询计算出的除数会保留后端行为（`Infinity`）。
+* `TIMESTAMP WITH TIME ZONE` 保留后端表示形式；值不会被规范化为 UTC。
+* 失败的块不会自行回滚 —— 请在 `EXCEPTION` 处理器中或从客户端发出 `ROLLBACK`，
+  这与 PostgreSQL 的 `DO` 完全一致。

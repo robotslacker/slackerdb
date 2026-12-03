@@ -1,37 +1,90 @@
 package org.slackerdb.common.utils;
 
-import java.io.*;
+import java.io.File;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 操作系统工具类。
  * 提供跨平台的操作系统相关功能，包括操作系统检测、后台进程启动和磁盘空间检查。
  *
- * <p>该类封装了Windows和Linux系统的差异，为上层提供统一的API。</p>
+ * <p>该类封装了Windows、Linux和macOS系统的差异，为上层提供统一的API。
+ * macOS 与 Linux 同属 POSIX 分支：用 {@code /bin/sh -c "nohup ... &"} 转后台。</p>
  *
  * <p>功能包括：</p>
  * <ul>
- *   <li>操作系统类型检测（Windows/Linux）</li>
+ *   <li>操作系统类型检测（Windows/Linux/macOS）</li>
  *   <li>跨平台的后台进程启动（{@link #buildDaemonCommand(String[])} 负责拼装，
  *       {@link #launchDaemon(String[])} 负责拉起）</li>
  *   <li>磁盘剩余空间查询</li>
  * </ul>
  *
- * <p>注意：后台进程启动方法依赖于系统命令（Windows: cmd /c start, Linux: nohup），
+ * <p>注意：后台进程启动方法依赖于系统命令（Windows: cmd /c start, POSIX: sh + nohup），
  * 在某些受限环境中可能无法正常工作。</p>
  *
  * <p>{@code --daemon} 的取值解析、与配置文件的优先级、子进程参数复制见
  * {@link AppDaemon}；本类只负责"给定命令，怎么脱离当前进程"这一层。</p>
  */
 public class OSUtil {
+    /** 小写的 {@code os.name}；属性缺失时返回空串，避免 NPE。 */
+    static String osName() {
+        String name = System.getProperty("os.name");
+        return name == null ? "" : name.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * 判断给定 {@code os.name} 是否为 Windows。
+     *
+     * <p>这里必须匹配完整的 {@code windows}，不能匹配 {@code win}：
+     * macOS 的 JVM 在部分实现/启动方式下会报告 {@code os.name=Darwin}，
+     * 而 {@code "darwin".contains("win")} 为 true —— 那会把 macOS 误判成 Windows，
+     * 后台启动随即走 {@code cmd /c start}，在 Mac 上必然失败。</p>
+     */
+    static boolean isWindows(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).contains("windows");
+    }
+
+    /**
+     * 判断给定 {@code os.name} 是否为 macOS。
+     *
+     * <p>兼容两种常见取值：{@code Mac OS X}（Oracle/OpenJDK 默认）与
+     * {@code Darwin}（部分发行版/容器环境）。</p>
+     */
+    static boolean isMac(String osName) {
+        String name = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        return name.contains("mac") || name.contains("darwin");
+    }
+
+    /** 判断给定 {@code os.name} 是否为 Linux。 */
+    static boolean isLinux(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).contains("linux");
+    }
+
     /**
      * 检测当前操作系统是否为Windows。
-     *
-     * <p>该方法通过检查系统属性"os.name"是否包含"win"（不区分大小写）来判断是否为Windows系统。</p>
      *
      * @return 如果当前操作系统是Windows则返回true，否则返回false
      */
     public static boolean isWindows() {
-        return System.getProperty("os.name").toLowerCase().contains("win");
+        return isWindows(osName());
+    }
+
+    /**
+     * 检测当前操作系统是否为macOS。
+     *
+     * @return 如果当前操作系统是macOS则返回true，否则返回false
+     */
+    public static boolean isMac() {
+        return isMac(osName());
+    }
+
+    /**
+     * 检测当前操作系统是否为Linux。
+     *
+     * @return 如果当前操作系统是Linux则返回true，否则返回false
+     */
+    public static boolean isLinux() {
+        return isLinux(osName());
     }
 
     /**
@@ -63,11 +116,33 @@ public class OSUtil {
         if (isWindows()) {
             return buildWindowsDaemonCommand(command);
         }
-        String shellPath = System.getenv("SHELL");
-        if (shellPath == null || shellPath.isEmpty()) {
-            shellPath = new File("/bin/sh").exists() ? "/bin/sh" : null;
+        return buildPosixDaemonCommand(resolvePosixShell(), command);
+    }
+
+    /**
+     * 选择 POSIX 分支使用的 shell。
+     *
+     * <p><b>优先 {@code /bin/sh}，而不是 {@code $SHELL}。</b>
+     * Linux 与 macOS 都自带 {@code /bin/sh}，且它保证支持
+     * {@code nohup cmd >/dev/null 2>&1 &} 这套 POSIX 写法；而 {@code $SHELL}
+     * 只是"用户登录 shell"：macOS 默认是 zsh，开发机上还可能是 fish 等
+     * 不兼容该重定向语法的 shell。把交互式 shell 用于 daemon 启动是没必要的风险。</p>
+     *
+     * <p>{@code $SHELL} 仅在 {@code /bin/sh} 不可用时兜底（例如裁剪过的容器镜像）。</p>
+     *
+     * @return 可执行的 shell 路径；null 表示找不到
+     */
+    static String resolvePosixShell() {
+        File sh = new File("/bin/sh");
+        return resolvePosixShell(sh.isFile() && sh.canExecute(), System.getenv("SHELL"));
+    }
+
+    /** {@link #resolvePosixShell()} 的纯逻辑部分，便于单测覆盖 macOS/Linux 两种取值。 */
+    static String resolvePosixShell(boolean shAvailable, String envShell) {
+        if (shAvailable) {
+            return "/bin/sh";
         }
-        return buildPosixDaemonCommand(shellPath, command);
+        return envShell == null || envShell.isBlank() ? null : envShell;
     }
 
     /**
@@ -138,43 +213,38 @@ public class OSUtil {
     }
 
     /**
-     * Linux平台的后台进程启动实现。
+     * POSIX（Linux / macOS）平台的后台进程启动实现。
      *
      * <p>通过 {@code nohup} 命令启动进程，并将输出重定向到 {@code /dev/null} 实现后台运行。
-     * 该方法会等待进程启动完成（最多10秒），确保进程成功启动后返回进程ID。</p>
+     * 该方法会等待包装 shell 退出（最多10秒），确认 nohup 已把子进程放到后台后返回。</p>
      *
      * <p>实现原理：</p>
      * <ol>
-     *   <li>检测可用的shell（SHELL环境变量或/bin/sh）</li>
+     *   <li>用 {@link #resolvePosixShell()} 选择可用的 POSIX shell（优先 /bin/sh）</li>
      *   <li>将原始命令包装为 {@code nohup [command] >/dev/null 2>&1 &}</li>
      *   <li>通过shell执行包装后的命令</li>
-     *   <li>等待启动进程退出（nohup进程本身）</li>
+     *   <li>等待包装 shell 退出（后台 java 进程不会被等待）</li>
      * </ol>
      *
-     * <p>注意：该方法依赖于 {@code Sleeper.sleep()} 进行等待，需要确保Sleeper类可用。</p>
+     * <p>macOS 与 Linux 在这一层没有差异：{@code /bin/sh}、{@code nohup}、
+     * {@code kill} 都是系统自带的。</p>
      *
      * @param command 要执行的命令及其参数数组
-     * @return 启动的进程ID
+     * @return 启动的进程ID（包装 shell 的 pid；daemon 真正的 pid 由子进程自己写 pidfile）
      * @throws Exception 如果进程启动失败或超时
      */
-    // Linux处理：使用nohup+&实现后台运行
-    private static long launchDaemonLinux(String[] command) throws Exception {
-        String[] linuxCmd = buildDaemonCommand(command);
-        Process process = new ProcessBuilder(linuxCmd).start();
-        // 等待进程启动完毕，等待最多10秒
-        int waitForTimes = 10;
-        while (process.isAlive()) {
-            if (waitForTimes < 0) {
-                throw new RuntimeException("[OS] Daemon start fail, something panic. \n" +
-                        " Command: [" + String.join(" ", linuxCmd) + "]");
-            }
-            waitForTimes = waitForTimes - 1;
-            Sleeper.sleep(1000);
+    private static long launchDaemonPosix(String[] command) throws Exception {
+        String[] posixCmd = buildDaemonCommand(command);
+        Process process = new ProcessBuilder(posixCmd).start();
+        // 等待包装 shell 退出；nohup 已经把 java 进程放到后台，正常几十毫秒内返回。
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new RuntimeException("[OS] Daemon start fail, something panic. \n" +
+                    " Command: [" + String.join(" ", posixCmd) + "]");
         }
-        if (process.exitValue() != 0)
-        {
+        if (process.exitValue() != 0) {
             throw new RuntimeException("[OS] Daemon start fail, exit with [" + process.exitValue() + "]. \n" +
-                    " Command: [" + String.join(" ", linuxCmd) + "]");
+                    " Command: [" + String.join(" ", posixCmd) + "]");
         }
         process.getInputStream().close();
         return process.pid();
@@ -186,23 +256,22 @@ public class OSUtil {
      * <p>该方法根据操作系统类型调用相应的后台进程启动实现：</p>
      * <ul>
      *   <li>Windows: 使用 {@code cmd /c start /B} 在后台启动进程</li>
-     *   <li>Linux: 使用 {@code nohup} 和重定向到 {@code /dev/null} 在后台启动进程</li>
+     *   <li>POSIX（Linux / macOS）: 使用 {@code nohup} 和重定向到 {@code /dev/null} 在后台启动进程</li>
      * </ul>
      *
-     * <p>注意：该方法会阻塞直到确认进程成功启动（Linux）或立即返回进程ID（Windows）。</p>
+     * <p>注意：该方法会阻塞直到确认进程成功启动（POSIX）或立即返回进程ID（Windows）。</p>
      *
      * @param command 要执行的命令及其参数数组
      * @return 启动的进程ID
      * @throws Exception 如果进程启动失败或发生其他错误
      * @see #launchDaemonWindows(String[])
-     * @see #launchDaemonLinux(String[])
+     * @see #launchDaemonPosix(String[])
      */
     public static long launchDaemon(String[] command) throws Exception {
         if (isWindows()) {
             return launchDaemonWindows(command);
-        } else {
-            return launchDaemonLinux(command);
         }
+        return launchDaemonPosix(command);
     }
 
     /**

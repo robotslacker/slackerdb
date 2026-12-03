@@ -1,0 +1,45 @@
+= SlackerDB (DuckDB PostgreSQL Proxy)
+
+:doctype: book
+:lang: en
+:toc:
+:toclevels: 3
+:sectnums:
+:icons: font
+
+.RobotSlacker
+image::../images/robotslacker.jpg[RobotSlacker,220]
+
+This manual is built from the chapter files in ``docs/en``. The PDF is generated from this index with ``mvn -Ppdf -pl docs package``.
+
+include::00-introduction.adoc[]
+
+include::01-getting-started.adoc[]
+
+include::02-configuration.adoc[]
+
+include::03-dbproxy.adoc[]
+
+include::04-jdbc.adoc[]
+
+include::05-operations.adoc[]
+
+include::06-plsql.adoc[]
+
+include::07-connection-pool.adoc[]
+
+include::08-data-service.adoc[]
+
+include::09-mcp.adoc[]
+
+include::10-sql-repl.adoc[]
+
+include::11-embedding-and-security.adoc[]
+
+include::12-dbcli.adoc[]
+
+include::13-known-issues.adoc[]
+
+include::14-plugins.adoc[]
+
+include::15-roadmap.adoc[]

@@ -1,0 +1,738 @@
+== 插件系统
+
+SlackerDB 提供基于 PF4J 的插件框架，允许开发者扩展数据库服务器的功能。插件可以访问数据库连接、日志记录器和 Javalin Web 应用实例，从而能够注册自定义 HTTP 端点、执行后台任务或集成外部服务。
+
+=== 插件机制概览
+
+插件系统构建在 PF4J（Plugin Framework for Java）之上，并经过定制以提供数据库特定的上下文。核心组件包括：
+
+* *DBPlugin* —— 抽象插件基类，继承 PF4J 的 `Plugin` 类并实现 `IDBPluginContext` 接口。插件必须继承该类并实现生命周期方法。
+* *DBPluginContext* —— 插件上下文对象，包含数据库连接、日志记录器和 Javalin 应用实例。插件管理器会在插件启动前注入该上下文。
+* *DBPluginManager* —— 自定义插件管理器，负责加载、启动、停止和卸载插件。它使用自定义的 `DBPluginFactory` 来确保插件创建时自动注入上下文。
+* *DBPluginFactory* —— 自定义插件工厂，在创建插件实例后检查插件是否实现了 `IDBPluginContext`，如果是则注入 `DBPluginContext`。
+
+插件生命周期：
+1. *启动扫描* —— 服务器启动时扫描配置的插件目录（`plugins_dir`），加载所有符合 PF4J 规范的 JAR，并自动启动。
+2. *运行期加载* —— 管理口的 `POST /plugin/load` 可以在不重启服务器的情况下加载新插件；该操作**只加载，不自动启动**，加载后需要再调用 `/plugin/start`。
+3. *创建* —— 通过 `DBPluginFactory` 创建插件实例，并注入 `DBPluginContext`。
+4. *启动* —— 调用插件的 `start()` 方法，该方法会依次执行 `beforeStart()`、`onStart()` 和 `afterStart()`。
+5. *运行* —— 插件在 `onStart()` 中执行自定义逻辑，例如注册 Javalin 路由、初始化数据库表等。
+6. *停止* —— 通过 `/plugin/stop` 停止；`/plugin/unload` 会先停止；服务器关闭时也会停止已启动的插件。停止会调用 `beforeStop()`、`onStop()` 和 `afterStop()`。
+7. *卸载* —— 通过 `/plugin/unload` 卸载。卸载会停止插件、释放 PF4J 类加载器，但**不会删除 JAR，也不会调用 `delete()`**；
+
+运行期加载的插件不会持久化：重启后只有 `plugins_dir` 中存在的 JAR 会被重新扫描和启动。
+
+插件可以访问以下资源：
+* *数据库连接* —— 通过 `getDbConnection()` 获取后端数据库的新连接（通过 `DuckDBConnection.duplicate()` 创建）。
+* *日志记录器* —— 通过 `getLogger()` 获取已配置的 SLF4J 日志记录器。
+* *Web 应用实例* —— 通过 `getJavalinApp()` 获取 Javalin 应用实例，可用于注册 HTTP 路由和中间件。
+
+=== 如何编写插件
+
+以下步骤基于 `plugin‑example` 模块，演示如何编写一个 SlackerDB 插件。
+
+==== 1. 创建 Maven 项目
+
+插件项目需要依赖 `slackerdb‑plugin` 模块。在 `pom.xml` 中添加以下依赖：
+
+[source,xml]
+----
+<dependency>
+    <groupId>org.slackerdb</groupId>
+    <artifactId>slackerdb-plugin</artifactId>
+    <version>0.2.3</version>
+    <scope>provided</scope>
+</dependency>
+----
+
+还需要 PF4J 核心库（通常已经是 `slackerdb‑plugin` 的传递依赖）。
+
+==== 2. 实现插件主类
+
+创建一个继承 `DBPlugin` 并实现必要生命周期方法的类。示例：
+
+[source,java]
+----
+package org.slackerdb.myplugin;
+
+import io.javalin.Javalin;
+import org.pf4j.PluginWrapper;
+import org.slackerdb.plugin.DBPlugin;
+import org.slf4j.Logger;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+
+public class MyPlugin extends DBPlugin {
+    private Connection conn;
+    private Javalin app;
+    private Logger logger;
+
+    public MyPlugin(PluginWrapper wrapper) {
+        super(wrapper);
+    }
+
+    @Override
+    protected void onStart() {
+        // 获取资源
+        try {
+            this.conn = getDbConnection();
+        } catch (SQLException e) {
+            // 处理异常
+        }
+        this.logger = getLogger();
+        this.app = getJavalinApp();
+
+        // 注册自定义 HTTP 端点
+        app.get("/myplugin/hello", ctx -> ctx.result("Hello from MyPlugin!"));
+
+        // 初始化数据库表
+        try (var stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS myplugin_data (id INTEGER, name VARCHAR)");
+        } catch (SQLException e) {
+            logger.error("Failed to create table", e);
+        }
+
+        logger.info("MyPlugin started successfully");
+    }
+
+    @Override
+    protected void onStop() {
+        // 清理资源
+        if (conn != null) {
+            try { conn.close(); } catch (SQLException ignored) {}
+        }
+        logger.info("MyPlugin stopped");
+    }
+
+    // 可选：覆盖其他生命周期钩子方法
+    // beforeStart、afterStart、beforeStop、afterStop、beforeDelete、afterDelete
+}
+----
+
+==== 3. 配置插件描述文件
+
+在 `src/main/resources` 目录中创建 `plugin.properties` 文件，内容如下：
+
+[source,properties]
+----
+# 插件唯一标识，必须与插件 JAR 文件名一致（不含扩展名）
+plugin.id=myplugin
+
+# 插件主类的全限定名，必须继承 org.slackerdb.plugin.DBPlugin
+plugin.class=org.slackerdb.myplugin.MyPlugin
+
+# 插件版本号，遵循语义化版本规范
+plugin.version=1.0.0
+
+# 插件依赖要求，* 表示没有特定依赖
+plugin.requires=*
+----
+
+==== 4. 构建插件
+
+使用 Maven 打包插件：
+
+[source,bash]
+----
+mvn clean package
+----
+
+生成的 JAR 文件（例如 `myplugin‑1.0.0.jar`）应包含插件类和 `plugin.properties` 文件。
+
+==== 5. 部署插件
+
+将插件 JAR 文件放入 SlackerDB 服务器的插件目录（由服务器中的 `plugins_dir` 参数指定）。该参数默认为**空**，此时不会扫描任何插件目录；请显式配置它，并确保目录存在且服务器具有读权限。
+
+==== 6. 启动服务器
+
+启动 SlackerDB 服务器；只要正确配置了 `plugins_dir`，插件就会被自动加载并启动。用 `status` 命令或管理端口可以确认插件状态。检查服务器日志以确认插件加载成功：
+
+[source]
+----
+[SERVER][PLUGIN     ] Load plugin [myplugin] ...
+[SERVER][PLUGIN     ] start plugin [myplugin] ...
+----
+
+如果插件注册了 HTTP 端点，你可以在 `http://localhost:<port_x>/myplugin/hello` 访问它（假设管理端口 `port_x` 已启用）。
+
+==== 插件说明
+
+* *日志* —— 插件可以通过 `getLogger()` 输出日志；日志级别由服务器的 `log_level` 配置控制。
+* *错误处理* —— 插件启动生命周期方法中的异常会被捕获并包装为 `RuntimeException`，导致插件启动失败。错误消息会记录在服务器日志中。
+* *运行期管理* —— 支持通过管理口 `/plugin/load`、`/plugin/unload`、`/plugin/start`、`/plugin/stop` 动态管理插件；`/plugin/load` 只加载，不自动启动。
+* *插件更新* —— 程序不会监听 JAR 变化，也不自动热替换已加载的插件。更新插件时应自行先 `/plugin/stop`、`/plugin/unload`，替换 JAR 后再 `/plugin/load`、`/plugin/start`；
+* *路由限制* —— `/plugin/unload` 由于是完全的信任机制，不会替插件撤销插件已经注册到 Javalin 的路由，如果插件自身不再unload逻辑中添加路由撤销，则卸载后访问旧路径通常返回 `500 Internal Server Error`。
+
+==== 模块结构
+
+plugin‑example 模块包含以下关键组件：
+
+* *插件主类* —— 继承 `DBPlugin` 并实现所有生命周期方法。其完整源码
+  在本节中复现。
+* *调试模式* —— 演示如何在不使用完整 PF4J 框架的情况下执行插件
+* *插件描述文件* —— 定义插件元数据的 `plugin.properties` 文件。
+* *Maven 构建* —— 依赖 `slackerdb‑plugin` 的配置。
+
+==== PluginExample 类概览
+
+`PluginExample` 类继承 `DBPlugin` 并为所有生命周期方法提供实现：
+
+[source,java]
+----
+public class PluginExample extends DBPlugin {
+    private Connection conn;
+    private Javalin    app = null;
+    private Logger     logger = null;
+
+    public PluginExample(PluginWrapper wrapper) {
+        super(wrapper);
+    }
+
+    @Override
+    protected void onStart() {
+        // 示例：获取插件资源
+        // try {
+        //     this.conn = getDbConnection();
+        // } catch (SQLException ignored) {}
+        // this.logger = getLogger();
+        // this.app = getJavalinApp();
+
+        // 在此添加插件启动逻辑
+    }
+
+    protected void onStop() {
+        // 清理资源
+    }
+
+    protected void onDelete() {
+        // 永久性清理操作
+    }
+
+    // 生命周期钩子方法：beforeStart、afterStart、beforeStop、afterStop、
+    // beforeDelete、afterDelete
+
+    // 调试模式支持
+    public static PluginExample standAloneInstance() throws Exception {
+        return DBPlugin.Standalone.createInstance(PluginExample.class);
+    }
+}
+----
+
+==== 演示的关键特性
+
+1. *资源访问* —— 展示如何通过 `getDbConnection()`、`getLogger()` 和 `getJavalinApp()` 获取数据库连接、日志记录器和 Javalin 应用实例。
+2. *生命周期管理* —— 实现所有生命周期方法（`onStart`、`onStop`、`onDelete`）及其对应的钩子方法（`beforeStart`、`afterStart` 等）。
+3. *调试模式* —— 包含一个 `standAloneInstance()` 方法，使插件可以在没有 PF4J 框架的情况下执
+
+==== 构建并运行示例
+
+1. *构建插件*：
++
+[source,bash]
+----
+cd plugin-example
+mvn clean package
+----
++
+生成的 JAR 文件（`plugin‑example‑0.2.3.jar`）会放在 `target` 目录中。
+
+2. *部署到 SlackerDB 服务器*：
+   - 将 JAR 文件复制到服务器的插件目录（通过 `plugins_dir` 参数配置）。
+   - 启动服务器；插件会被自动加载。
+   - 检查服务器日志中的插件加载消息。
+
+3. *以调试模式运行*：
++
+[source,bash]
+----
+cd plugin-example
+mvn compile exec:java -Dexec.mainClass="org.slackerdb.pluginExample.SimplePluginRunner"
+----
++
+这会执行 `SimplePluginRunner` 类，它演示如何在没有完整 SlackerDB 服务器的情况下运行插件。
+
+==== 定制该示例
+
+要基于此示例创建你自己的插件：
+
+1. *重命名包和类* —— 将 `org.slackerdb.pluginExample` 改为你自己的包名。
+2. *更新 plugin.properties* —— 相应修改 `plugin.id`、`plugin.class` 和 `plugin.version`。
+3. *实现业务逻辑* —— 取消 `onStart()` 中获取资源代码的注释，并添加你的自定义功能。
+4. *添加依赖* —— 在 `pom.xml` 中补充插件所需的任何额外库。
+5. *充分测试* —— 在部署到生产服务器之前，使用调试模式进行测试。
+
+==== 插件描述文件
+
+`src/main/resources/plugin.properties` 文件包含插件元数据：
+
+[source,properties]
+----
+plugin.id=plugin-example
+plugin.class=org.slackerdb.pluginExample.PluginExample
+plugin.version=0.2.3
+plugin.requires=*
+----
+
+* `plugin.id` 是插件的唯一标识，PF4J 以 `plugin.properties` 中的取值为准（实测：JAR 文件名不必与之一致，但建议保持一致以便识别）。
+* `plugin.class` 必须是插件主类的全限定名。
+* `plugin.version` 遵循语义化版本规范。
+* `plugin.requires` 指定插件依赖（`*` 表示没有特定依赖）。
+
+==== 插件调试
+
+除了标准的基于 PF4J 的插件加载机制之外，SlackerDB 还提供*调试模式*，允许插件在不需要完整 PF4J 框架的情况下直接执行。这对于测试、调试或将插件逻辑嵌入自定义应用非常有用。
+
+调试模式的工作方式：
+1. 通过 `standAloneInstance()` 方法创建插件实例（该方法在继承 `DBPlugin` 的插件中可用）
+2. 使用所需资源（数据库连接、日志记录器、Javalin 应用）手动构建 `DBPluginContext`
+3. 通过 `setDBPluginContext()` 将上下文注入插件
+4. 直接调用插件的生命周期方法（`start()`、`stop()`）
+
+`plugin-example` 模块包含一个 `SimplePluginRunner` 类，演示如何以调试模式运行插件。以下是一个简化版本：
+
+[source,java]
+----
+package org.slackerdb.pluginExample;
+
+import io.javalin.Javalin;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slackerdb.plugin.DBPluginContext;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+
+public class SimplePluginRunner {
+    public static void main(String[] args) throws Exception {
+        // 1. 创建数据库连接
+        Connection conn = DriverManager.getConnection("jdbc:duckdb:memory:");
+
+        // 2. 创建 Javalin 应用实例
+        Javalin javalin = Javalin.create();
+
+        // 3. 创建日志记录器
+        Logger pluginLogger = LoggerFactory.getLogger(PluginExample.class);
+
+        // 4. 创建并配置 DBPluginContext
+        DBPluginContext ctx = new DBPluginContext();
+        ctx.setDbBackendConn(conn);
+        ctx.setLogger(pluginLogger);
+        ctx.setJavalin(javalin);
+
+        // 5. 通过调试模式创建插件实例
+        PluginExample plugin = PluginExample.standAloneInstance();
+
+        // 6. 注入上下文
+        plugin.setDBPluginContext(ctx);
+
+        // 7. 启动插件
+        plugin.start();
+
+        // 8. （可选）等待后停止
+        Thread.sleep(1000);
+        plugin.stop();
+
+        // 9. 清理资源
+        conn.close();
+    }
+}
+----
+
+=== 作业调度器（内置能力，配置键 plugin-scheduler.*）
+
+SlackerDB 内置作业调度能力，用于**按项目模板定时执行 HOP 工作流或脚本**。
+
+典型用法：把一个 HOP 工程（`.hwf`/`.hpl`，其中包含执行 SQL 的步骤）放进"项目模板"，
+创建实例后一键上线 —— 调度器先串行执行初始化类任务，成功后自动按 cron 周期运行主流程，
+并记录每次执行的日志与历史。
+
+**启用规则**（能力是否"在场"完全由配置决定，不需要插件目录）：
+
+* 管理端口未启用（`port_x=-1`）：所有管理口能力（含调度器）都不存在；
+* 已启用管理端口，但没有配置 `plugin-scheduler.home` 或 `plugin-scheduler.projectHome`：
+  **没有这个能力** —— 不注册 `/scheduler/*` 路由、不建表、不启动 Quartz，
+  `/capabilities.features.etl=false`，`/status.scheduler` 会给出原因；
+* 配置齐备但不可用（目录不存在、`hop.runScript` 指向不存在的文件等）：**拒绝启动**，
+  启动失败会回滚已启动的监听器/线程池；
+* 只读实例（`access_mode=READ_ONLY`）：**没有这个能力**，且不校验配置（建表本来就做不了）；
+* `plugin-scheduler.hop.runScript` **不是启用前提**：不配置时照常启用，只是 HOP 类型任务不可执行
+  （`SHELL` 不受影响）；一旦配置了就必须有效；
+* 目录**不会被自动创建**：`home` 与 `projectHome` 必须事先存在。
+
+==== 快速开始
+
+. *准备 HOP*：发行包内不含 HOP，需要单独准备一份 HOP 2.20+ 发行版，记下 `hop-run.bat`/`hop-run.sh` 的路径。
+  HOP 2.20 要求 JDK 21。`plugin-scheduler.hop.javaHome` 可留空；留空时使用 dbserver 当前运行的
+  JDK（`java.home`），通常就是启动服务端的那个 21。需要单独指定时再填写绝对路径。
+. *启用调度能力*：在服务器配置文件中配齐 `home` / `projectHome` 即启用（不再需要 `plugins_dir`）：
++
+[source,properties]
+----
+plugin-scheduler.home=data/scheduler
+plugin-scheduler.projectHome=data/scheduler/projects
+plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
+# 可选；留空（或删除本行）表示使用当前 JDK
+# plugin-scheduler.hop.javaHome=D:/jdk21
+# 可选；默认 true（HOP 2.20+）。仅 HOP 2.19 及更早版本设为 false
+# plugin-scheduler.hop.inMemoryProject=true
+----
+. *准备模板*：在 `data/scheduler/projects/` 下建一个以模板名命名的目录（见下一节）。
+. *创建并启动实例*（`<管理端口>` 为服务器管理端口）：
++
+[source,bash]
+----
+# 创建实例：projectType 就是模板目录名
+curl -X POST http://127.0.0.1:<管理端口>/scheduler/run/create \
+     -H "Content-Type: application/json" \
+     -d '{"projectType":"proj1"}'
+
+# 启动（按模板顺序编排：先跑一次性任务，成功后激活周期任务）
+curl -X POST http://127.0.0.1:<管理端口>/scheduler/run/<runId>/start
+
+# 查看任务状态与下次触发时间
+curl http://127.0.0.1:<管理端口>/scheduler/run/<runId>/task/list
+
+# 查看某个任务的日志尾部
+curl "http://127.0.0.1:<管理端口>/scheduler/run/<runId>/log?taskName=主流程&tail=200"
+----
+
+==== 准备项目模板
+
+每个模板是一个目录，名字就是模板名（`projectType`）。**模板目录本身就是 HOP 工程目录**：
+
+[source]
+----
+data/scheduler/projects/                 ← 模板根（projectHome）
+├── default/                             ← HOP 的"父项目"（可选，供多个模板共用公共配置）
+│   ├── project-config.json
+│   └── metadata/
+└── proj1/                                ← 模板名，同时就是 HOP 工程目录
+    ├── conf/
+    │   ├── defaultSchedulerTask.json     ← 任务清单
+    │   └── variables.properties          ← 变量（可选，见下一节）
+    ├── project-config.json               ← HOP 项目配置
+    ├── metadata/                         ← HOP 元数据（数据库连接、run configuration）
+    ├── sql/                              ← 工作流引用的 SQL 脚本
+    └── *.hwf / *.hpl                     ← 工作流与管道
+----
+
+任务清单 `conf/defaultSchedulerTask.json` 用**任务名作为键**，示例：
+
+[source,json]
+----
+{
+  "groups": ["SETUP_GROUP", "MAIN_GROUP"],
+  "初始化": {
+    "taskScript": "初始化.hwf",
+    "taskRunPolicy": "RUN_ONCE",
+    "taskTimeout": 600,
+    "taskGroup": "SETUP_GROUP",
+    "taskMandatory": true
+  },
+  "主流程": {
+    "taskScript": "主流程.hwf",
+    "taskRunPolicy": "CRONTAB",
+    "taskCrontabExpr": "0 1/2 * * * ? *",
+    "taskParallelPolicy": "SERIAL_DISCARD",
+    "taskFailPolicy": "CONTINUE",
+    "taskTimeout": 600,
+    "taskGroup": "MAIN_GROUP"
+  }
+}
+----
+
+[cols="1,3"]
+|===
+| 字段 | 说明
+
+| `taskScript` | `HOP` 任务填 `.hwf`/`.hpl` 文件名；`SHELL` 任务填命令行；`DBCLI` 任务填 dbcli 脚本文件名（相对本次 run 的 `flow/<projectType>`，或绝对路径）
+| `taskScriptType` | `HOP`（默认）/ `SHELL` / `DBCLI`
+| `taskRunPolicy` | `RUN_ONCE` 只跑一次（默认）/ `CRONTAB` 按 cron / `INTERVAL` 按固定间隔
+| `taskCrontabExpr` | Quartz cron（6 或 7 段，如 `0 1/2 * * * ? *`）；可用 `describeCrontabExpr` 接口校验
+| `taskInterval` | `INTERVAL` 的间隔秒数
+| `taskTimeout` | 超时秒数，0 表示不限；超时会终止该任务（含其子进程）
+| `taskGroup` / `taskStartupOrder` | 分组与组内顺序；`groups` 声明组的先后
+| `taskMandatory` | 必选任务：失败则实例被标记为失败并停止后续推进
+| `taskParallelPolicy` | 同一任务重入策略：`PARALLEL` 并发 / `SERIAL_DISCARD` 丢弃本次 / `SERIAL_DELAY`、`SERIAL_CATCHUP` 排队
+| `taskFailPolicy` | `CONTINUE` 继续（默认）/ `STOP` 失败即暂停该任务 / `RETRY` 重试（配 `taskRetryTimes`、`taskRetryInterval`）
+| `taskEnabled` | 是否启用，默认 `true`
+| `variables` | 该任务专属变量（可选）
+|===
+
+清单文件也可以放在模板根目录（`projects/conf/defaultSchedulerTask.json`）供所有模板共用；
+找不到清单不会报错，实例就是没有预置任务。任务列表也可以用创建实例接口的 `tasks` 参数直接传入。
+
+上表字段在**两种入口上通用**（模板清单与 `POST /scheduler/run/create` 的内联 `tasks[]`）。内联任务会**先校验后落地**：
+`taskScriptType` 只接受 `HOP`/`SHELL`/`DBCLI`（默认 `HOP`），策略、`taskRetryTimes`/`taskRetryInterval`、`taskMandatory`、
+`variables`（只支持扁平标量值）同样校验，**字段名拼错（未知字段）也会被拒绝**；任一条不合格返回 `400` 与 `problems`
+清单，且不会创建实例目录与运行记录。模板清单里出现未知字段只记一条 warning（不阻断装载）。
+
+创建实例请求的**顶层**同理：只接受 `projectType` / `configJson` / `runId` / `tasks`，且 `tasks` 必须是数组；
+顶层未知字段（例如把 `tasks` 拼成 `task`）一律 `400`，不会静默回落到模板任务。
+
+==== DBCLI 任务
+
+`taskScriptType=DBCLI` 时，调度器在**进程内**运行一个 dbcli 脚本：与 `dbcli --execute <file>` 走同一条执行路径
+（语句切分、`_SET`/`_WHENEVER`/`_START`/`_ASSERT`、输出格式都相同），不是另起一个 dbcli 进程。
+
+* *脚本位置*：`taskScript` 相对本次 run 的 `flow/<projectType>`（项目模板被复制过去的位置），也可以写绝对路径；
+* *连接*：脚本以普通客户端身份连回**本实例的数据服务端口**（`jdbc:slackerdb://<host>:<port>/<database>`），
+  因此必须启用 `--port`；`port=-1` 时 DBCLI 任务会明确失败。需要连别的地址时用
+  `plugin-scheduler.dbcli.connect=jdbc:slackerdb://host:port/db` 覆盖；脚本里自己写的 `_connect` 会覆盖默认连接；
+* *变量*：调度器变量（框架变量 + 三层业务变量）可在脚本里用 `${NAME}` 引用；
+* *超时与中止*：到 `taskTimeout` 或被中止时，停止信号让脚本在**下一条语句**前停下，并取消正在执行的 SQL；
+* *退出码*：沿用 dbcli 语义——只有脚本里的 `_EXIT n` / `_WHENEVER ERROR EXIT n` 会改变退出码；
+  脚本内部发生过的 SQL 错误只计数（任务日志里会提示），不改变任务成败。要让 SQL 错误导致任务失败，
+  在脚本开头写 `_WHENEVER ERROR EXIT 1`。
+
+==== 变量：给 HOP 传连接信息
+
+HOP 工作流里的 `${XXX}` 与 HOP 连接元数据（`metadata/rdbms/*.json` 中的 `${HOST}`、`${PORT}` 等）
+都由这里取值。可以写在四个地方，后面的覆盖前面的：
+
+. `data/scheduler/variables.properties`（全局）
+. 模板目录 `proj1/conf/variables.properties`
+. 创建实例时请求体的 `configJson`
+. 任务清单里该任务的 `variables`
+
+[source,properties]
+----
+DB_HOST=10.0.0.5
+DB_PORT=5432
+DB_USER=main
+DB_PASSWORD=******
+----
+
+变量值可以引用其它变量，例如 `TEST_CODE=${RUN_ID}`（引用 `RUN_ID`、`PROJECT_TYPE`、`TASK_NAME` 等内置变量）。
+内置变量包括 `PROJECT_HOME`、`RUN_HOME`、`RUN_ID`、`PROJECT_TYPE`、`TASK_NAME`、`LOG_DIR`、`AUDIT_DIR`。
+`GET /scheduler/run/{runId}/variables` 可查看当前生效的变量（口令类自动打码）。
+
+==== 实例与任务的生命周期
+
+[cols="1,3"]
+|===
+| 操作 | 说明
+
+| 创建实例 | 按模板生成独立运行目录（`runs/<runId>/`）并读取模板任务清单
+| 启动 | 按组与顺序编排：先串行执行一次性任务，成功后激活该组的周期任务
+| 停止 | 暂停所有任务（定义保留，可再次启动）
+| 中止 | 中断正在执行的任务并暂停
+| 删除 | 删除实例、任务定义与运行目录
+| 服务器重启后 | 实例被置为"已停止"，不会自动重跑一次性任务；人工启动即可恢复
+|===
+
+单个任务也可以单独操作：编排、启动、暂停、中止。
+
+日志与历史：每次执行写入 `runs/<runId>/logs/<taskName>.log`，历史记录可通过接口查询；
+插件可按配置的保留天数自动清理过期历史与日志。
+
+==== 接口一览
+
+[cols="1,1"]
+|===
+| 端点 | 说明
+
+| `GET /scheduler/status` | 调度器状态
+| `GET /scheduler/project/list`、`GET /scheduler/project/{projectType}` | 模板列表 / 模板详情（含解析后的任务清单与告警）
+| `POST /scheduler/run/create` | 创建实例
+| `GET /scheduler/run/list`、`GET /scheduler/run/{runId}` | 实例列表 / 详情
+| `POST /scheduler/run/{runId}/start\|stop\|abort\|drop` | 启动 / 停止 / 中止 / 删除实例
+| `POST /scheduler/run/{runId}/task/schedule` | 编排单个任务
+| `POST /scheduler/run/{runId}/task/start\|stop\|abort` | 启动 / 暂停 / 中止单个任务
+| `GET /scheduler/run/{runId}/task/list` | 任务列表：状态、下次触发时间、上次结果、是否运行中
+| `GET /scheduler/run/{runId}/task/history` | 执行历史
+| `GET /scheduler/run/{runId}/log?taskName=&tail=200` | 查看任务日志；不传 `taskName` 返回日志文件清单
+| `GET /scheduler/run/{runId}/variables?taskName=` | 查看变量（口令已打码）
+| `GET /scheduler/describeCrontabExpr?expr=` | 校验 cron 表达式并给出未来 5 次触发时间
+|===
+
+==== 注意事项
+
+* 发行包内**不含 HOP**，必须单独提供 HOP 2.20+ 发行版并配置 `plugin-scheduler.hop.runScript`；
+  HOP 以独立进程运行，因此不需要为数据库服务器调整任何 JVM 参数；
+* 自 HOP 2.20 起，调度器在每次 `hop-run` 子进程内用 `--project-locations`、`--environments`、
+  `--in-memory` 注册项目与环境，不再依赖运行目录里的 `hop-config.json`：并行任务不会互相覆盖环境，
+  `hop-config.json` 只读也能执行，维护失败只记告警、不阻断任务。
+  仅在 HOP 2.19 及更早版本上需要设置 `plugin-scheduler.hop.inMemoryProject=false` 回退到旧行为；
+* HOP 输出按 UTF-8 解码：调度器会导出 `HOP_WINDOWS_SHELL_ENCODING=65001`，并在 `HOP_OPTIONS`
+  末尾追加 `-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8`，
+  避免 Windows 下中文任务名/变量把任务日志写成乱码；`SHELL` 仍按平台本地编码解码；
+* HOP 工程需要满足（创建实例时会自检并提示）：
+  **若模板的 `project-config.json` 写了 `"parentProjectName": "default"`，则模板根下必须有 `default/` 项目，
+  且它的 `project-config.json` 里 `parentProjectName` 留空**（也可以不用父项目，此时模板自己的
+  `parentProjectName` 直接留空）；
+  **`metadata/workflow-run-configuration/local.json` 必须存在**（对应默认 runconfig `local`）
+* 任务是"尽力终止"：超时/中止会终止 `hop-run` 及其子进程，但 HOP 内部的长事务不保证立即回滚
+* 当前为单实例调度，不支持多节点
+* 该调度器未内置鉴权，请只在受信网络暴露管理端口
+
+=== CDC 数据同步（PG/MySQL → DuckDB）
+
+内置 `slackerdb-dbsyncer`：把 PostgreSQL 逻辑复制或 MySQL ROW binlog 的增量变更同步到
+当前实例的内嵌 DuckDB。缺配置时能力完全不存在。
+
+启用（`dbserver.conf`）：
+
+[source,properties]
+----
+plugin-dbsyncer.config=conf/dbsyncer.example.yml
+# 可选：autoStart / maxJobs / stopTimeoutMs / queryTimeoutMs（未列出的 plugin-dbsyncer.* 键会被拒绝）
+----
+
+* 一个作业一个目标，`targets.<name>.schema` 必填；
+* 默认 `mvn test` 不连接外部 PG/MySQL，live 验收非默认回归：
+  `mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none`；
+* 管理口无鉴权，只应暴露在内网。
+
+详细说明、YAML 字段、API、源库准备、排障与 live 验收：
+link:../../dbsyncer/README.md[dbsyncer/README.md]。
+
+=== 插件管理 API
+
+SlackerDB 提供一组用于在运行时管理插件的 HTTP 端点。这些端点允许你在不重启服务器的情况下加载、卸载、启动、停止和列出插件。所有端点都返回标准格式的 JSON 响应：`{"retCode": 0/-1, "retMsg": "message"}`。
+
+注意：这些端点的业务失败通常仍然返回 HTTP 200，只是 `retCode=-1`；调用方必须检查 `retCode`，不能只看 HTTP 状态码。
+
+==== /plugin/load (POST)
+
+从插件目录或指定路径加载 JAR。加载后插件处于 `RESOLVED` 状态，**不会自动启动**；需要再调用 `/plugin/start`。
+
+.请求体（JSON）：
+[source,json]
+----
+{
+  "filename": "myplugin.jar"
+}
+----
+
+* `filename` —— 插件 JAR 文件名（例如 "myplugin.jar"）或 JAR 文件的完整路径。如果提供的是简单文件名，将从服务器的插件目录（通过 `plugins_dir` 参数配置）加载；如果 `plugins_dir` 为空，简单文件名会报错。完整路径直接从该位置加载，不要求 `plugins_dir`。
+* 运行期加载的插件不写入配置，也不会自动复制到 `plugins_dir`；重启服务器后是否还能加载，取决于 JAR 是否仍在 `plugins_dir` 中。
+
+.响应示例（成功）：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin loaded successfully",
+  "pluginId": "myplugin"
+}
+----
+
+.响应示例（错误）：
+[source,json]
+----
+{
+  "retCode": -1,
+  "retMsg": "Plugin file does not exist: /path/to/plugins/myplugin.jar"
+}
+----
+
+==== /plugin/unload (POST)
+
+停止并卸载之前加载的插件。如果插件正在运行，会先被停止。
+
+* 卸载会释放 PF4J 的类加载器，但**不会删除 JAR**，也**不会调用 `delete()`/`onDelete()`**。
+* 卸载**不会撤销**插件已经注册到 Javalin 的路由。卸载后访问旧路径通常返回 `500 Internal Server Error`，也可能继续返回旧插件结果；更新路由型插件或需要彻底清理时建议重启服务器。
+
+.请求体（JSON）：
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.响应示例（成功）：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin unloaded successfully"
+}
+----
+
+==== /plugin/start (POST)
+
+启动已加载的插件。会调用插件的 `start()` 方法，从而触发插件的生命周期钩子（`beforeStart()`、`onStart()`、`afterStart()`）。
+
+.请求体（JSON）：
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.响应示例（成功）：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin started successfully"
+}
+----
+
+==== /plugin/stop (POST)
+
+停止正在运行的插件。会调用插件的 `stop()` 方法，从而触发插件的生命周期钩子（`beforeStop()`、`onStop()`、`afterStop()`）。
+
+.请求体（JSON）：
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.响应示例（成功）：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin stopped successfully"
+}
+----
+
+==== /plugin/list (GET)
+
+列出当前加载的所有插件及其详情。
+
+.响应示例：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Success",
+  "plugins": [
+    {
+      "pluginId": "myplugin",
+      "version": "1.0.0",
+      "state": "STARTED",
+      "file": "/path/to/plugins/myplugin.jar",
+      "description": "My example plugin",
+      "mountTime": 1761520800000,
+      "mountTimeFormatted": "2026-10-27 10:00:00"
+    },
+    {
+      "pluginId": "anotherplugin",
+      "version": "2.0.0",
+      "state": "STOPPED",
+      "file": "/path/to/plugins/anotherplugin.jar",
+      "description": "Another plugin",
+      "mountTime": 0,
+      "mountTimeFormatted": ""
+    }
+  ]
+}
+----
+
+`state` 字段使用 PF4J 的状态值：`CREATED`、`DISABLED`、`RESOLVED`、`STARTED`、`STOPPED`、`FAILED`、`UNLOADED`。
+`/plugin/list` 只列出当前已加载的插件，因此通常不会看到 `UNLOADED`；`pluginState` 不是实际字段名。
+
+=== 注意事项
+
+1. *线程安全* —— 在服务器生命周期内，插件实例是单例；请确保 `onStart()` 之类的方法线程安全。
+2. *资源管理* —— 通过 `getDbConnection()` 获取的数据库连接插件需要自行管理，并注意主动关闭。
+3. *依赖冲突* —— 避免引入与服务器依赖冲突的库版本；对于服务器已提供的库，建议使用 `provided` 作用域。
+4. *性能影响* —— 插件执行会消耗服务器资源；避免在插件中执行长时间阻塞的操作。

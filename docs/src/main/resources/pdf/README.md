@@ -1,6 +1,6 @@
 # 中文 PDF 的字体与主题
 
-本目录的东西只服务于 `docs/pom.xml` 里的中文 PDF 构建（`README-CN.adoc` → `README-CN.pdf`）。
+本目录的东西只服务于 `docs/pom.xml` 里的中文 PDF 构建（`docs/zh_cn/index.adoc` → `slackerdb-zh_cn.pdf`）。
 
 | 文件 | 用途 |
 |---|---|
@@ -10,7 +10,7 @@
 
 ## 为什么必须自带字体
 
-asciidoctor-pdf 自带的回退字体 M+ 1p 是**日文字体**。实测 `README-CN.adoc` 的 767 个不同码位中有
+asciidoctor-pdf 自带的回退字体 M+ 1p 是**日文字体**。实测 `docs/zh_cn` 各章节合计的 767 个不同码位中有
 224 个简体字（如「说、这、简、单、为、么」）它没有字形，直接渲染会缺字。
 
 ## 为什么必须是 TrueType(glyf) 而不是 .otf(CFF)
@@ -61,7 +61,7 @@ base:
   text_align: left
 ```
 
-英文 PDF（`README.adoc`）继续用默认主题的 justify，不受影响——`docs/pom.xml` 里两个
+英文 PDF（`docs/en/index.adoc`）继续用默认主题的 justify，不受影响——`docs/pom.xml` 里两个
 asciidoctor 执行各自指定主题，EN 那份没有 `<pdf-theme>`。
 
 需要换字体（例如换更小的子集、或补一份 Bold）时，重复上面这一步，然后把新文件放进本目录并改

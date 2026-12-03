@@ -1,0 +1,7 @@
+== Connection Pool
+
+* Data service API: uses the main pool.
+* MCP: uses the main pool and shares its connection limit with the data service API.
+* PostgreSQL-protocol clients (dbcli/psql/JDBC): use the main pool.
+* Management definitions and portal access records: use the main pool.
+* SQL REPL: does not use the pool. Each session duplicates `backendSysConnection` and closes it at session end, so it does not consume the pool's `max_connections`. At most `repl_max_connections` sessions may exist; excess sessions are rejected immediately with `Too much connections.`

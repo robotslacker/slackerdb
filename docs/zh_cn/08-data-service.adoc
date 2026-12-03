@@ -1,0 +1,504 @@
+== 数据服务
+
+* 数据服务依赖 port_x 工作，请确保你已在
+服务器配置中或通过命令参数启用它。需要特别注意的是，
+我们并未考虑数据安全性。这意味着数据服务必须在**可信环境**中工作。
+
+=== 用户登录
+
+用户登录（注意：这是可选的）。登录成功后服务器返回一个令牌，之后需要携带它才能使用上下文功能。 +
+令牌是一串不透明的随机字符串（UUID 的 Base64URL 编码），**不是 JWT**，服务器只把它当作内存中的会话 ID 使用 +
+（也就是说，令牌仅用于关联该会话的上下文变量；没有它，`/api/setContext`、`/api/removeContext` 等接口会直接报错）。 +
+如果你的程序不使用上下文功能，可以完全忽略登录这一步。 +
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/login+`
+|===
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "token": "yJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "retMsg": "Login successful."
+  }
+....
+
+=== 用户登出
+
+用户登出
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/logout+`
+|===
+
+请求头：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+这里的令牌信息来自之前调用 /login 时获得的内容
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== 设置上下文
+
+设置上下文
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/setContext+`
+|===
+
+请求头：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+这里的令牌信息来自之前调用 /login 时获得的内容
+
+请求体：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|key1 |value1
+|key2 |value2
+|… |…
+|keyx |valuex
+|===
+
+你可以一次设置一个或多个键值对，也可以通过多次
+调用 setContext 来设置多个键值对。
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== removeContext
+
+移除上下文
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/removeContext+`
+|===
+
+请求头：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+|===
+
+这里的令牌信息来自之前调用 /login 时获得的内容
+
+请求体：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|removedKeyList |[key1,key2, ….]
+|===
+
+你可以一次移除一个或多个键值对，也可以通过多次
+调用 removeContext 来移除多个键值对。
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== registerService
+
+注册一个服务
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/registerService+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|serviceName |服务名称
+
+|serviceVersion |服务版本
+
+|serviceType |服务类型，GET/POST
+
+|searchPath |SQL 默认搜索路径，可选参数
+
+|sql |SQL 语句，可以用 `${var1}` 这样的占位符引用上下文变量或请求参数
+
+|filter |结果集过滤表达式（可选）。在注册时配置，之后每次调用自动应用；
+语法接近 SQL 的 `WHERE` + `ORDER BY` + `LIMIT/OFFSET`。非法表达式会被拒绝注册
+
+|description |描述（可选，缺省为 `NO DESCRIPTION.`）
+
+|category |服务分类（可选，用于按分类分组保存；不能包含 `\ / : * ? " < > \|` 等字符）
+
+|snapshotLimit |查询结果缓存时长（可选），例如 `3 hours` / `30 minutes` / `45 seconds`；默认空（0），即不缓存
+
+|maxExecutionTime |单条查询的最长执行时间（可选，单位毫秒）。不填 = 继承服务器 `max_execution_time`；
+0 = 该服务显式不限制；负数/非整数会被拒绝
+
+|parameters |参数默认值列表（可选）：JSON **字符串**形式的数组，元素形如 `{"name":"var1","defaultValue":"..."}`；当查询 API 未提供该参数时使用这里的默认值。
+|===
+
+snapshotLimit 格式：3 hours / 30 minutes / 45 seconds
+maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
+
+请求示例：
+
+....
+  {
+    "serviceName": "queryTest1",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT 1"
+  }
+....
+
+请求示例（PL/SQL，最后一条 SELECT 的结果作为返回值）：
+
+....
+  {
+    "serviceName": "queryTest3",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "DO $$ BEGIN NULL; END; $$; SELECT 1 AS ok;"
+  }
+....
+
+只有 PL/SQL 块时没有 data；最后一条是 SELECT 时才返回结果集。
+
+请求示例（带参数默认值）：
+
+....
+  {
+    "serviceName": "queryTest2",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT * FROM t WHERE id = ${id}",
+    "parameters": "[{\"name\":\"id\",\"defaultValue\":\"1\"}]"
+  }
+....
+
+请求示例（带服务级 filter）：
+
+....
+  {
+    "serviceName": "paidOrders",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT * FROM orders",
+    "filter": "status IN ('paid','shipped') ORDER BY created_at DESC LIMIT 100"
+  }
+....
+
+注册响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== unRegisterService
+
+注销一个服务
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST
+|路径 |`+/api/unRegisterService+`
+|===
+
+请求体：
+
+[width="100%",cols="20%,80%",options="header",]
+|===
+|属性 |值
+|serviceName |服务名称
+|serviceVersion |服务版本
+|serviceType |服务类型，GET/POST
+|===
+
+请求示例：
+
+....
+  {
+    "serviceName": "queryTest1",
+    "serviceVersion": "1.0",
+    "serviceType": "GET"
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful."
+  }
+....
+
+=== listRegisteredService
+
+列出所有服务
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |GET
+|路径 |`+/api/listRegisteredService+`
+|===
+
+响应示例：JSON 数组（**不含** `retCode` / `retMsg` 包装），每个元素是一个已注册服务：
+
+....
+成功响应（200）
+
+  [
+    {
+      "serviceName": "Query1",
+      "serviceVersion": "1.0",
+      "category": null,
+      "searchPath": "",
+      "sql": "SELECT 1",
+      "description": "NO DESCRIPTION.",
+      "serviceType": "GET",
+      "snapshotLimit": "0 seconds",
+      "parameter": {}
+    }
+  ]
+....
+
+带 `filter` 的服务在列表/导出结果中会额外包含 `filter` 字段。
+
+=== /api/\{apiVersion}/\{apiName}
+
+API 查询
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |HTTP
+|方法 |POST 或 GET
+|路径 |`+/api/{apiVersion}/{apiName}+`
+|===
+
+请求头：
+
+[width="100%",cols="18%,82%",options="header",]
+|===
+|属性 |值
+|Authorization |NzJjYjE3NmQtN2Y2ZC00OWMyLWIwODAtYTU1MDE3YzVmZDU1
+
+|snapshotLimit |可选。用于覆盖服务定义。0 表示
+不缓存结果
+
+|maxExecutionTime |可选。用于覆盖服务定义与服务器 GLOBAL 设置，单位毫秒；
+0 表示本次查询不限制
+|===
+
+这里的令牌信息来自调用 /login 时获得的内容。 +
+令牌是可选的，如果你的 SQL 语句中使用了上下文，
+则必须设置它。 +
+snapshotLimit 格式：3 hours / 30 minutes / 45 seconds +
+maxExecutionTime 取值优先级：请求头 > 服务定义 > 服务器 `max_execution_time`。
+超时后沿用普通查询失败的响应形态（`retCode = -1`，`retMsg` 为
+`INTERRUPT Error: Query exceeded maximum execution time`）。
+
+GET 请求示例：
+
+....
+  GET /api/1.0/queryApi?context1=xxx&context2=yyy
+....
+
+POST 请求示例：
+
+....
+  POST /api/1.0/queryApi
+
+  {
+    "context1": "xxx",
+    "context2": "yyy",
+  }
+....
+
+响应示例：
+
+....
+成功响应（200）
+
+  {
+    "retCode": 0,
+    "retMsg": "Successful",
+    "description": "test 1",
+    "cached": false,
+    "timestamp": "2025-12-04 15:20:00",
+    "data":
+      {
+        "columnNames":["col1","col2","col3"],
+        "columnTypes":["INTEGER","INTEGER","VARCHAR"],
+        "dataset":[[1,2,"中国"]],
+        "timestamp": 1777770000000,
+        "affectedRows": 1
+      }
+  }
+....
+
+请求未注册的服务时返回 **HTTP 404**，响应体为
+`{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`。
+
+`${var}` 占位符**始终**会被校验：如果某个占位符取不到值（请求里没带、`parameters`
+里没有默认值、也没有对应的令牌上下文变量），请求会以 `retCode = -1`、
+`retMsg = "Missing required parameters: <名称列表>"` 被拒绝——SQL 绝不会带着字面量
+`${var}` 被执行。
+
+缓存到期时不会"所有请求一起打库"：同一份内容（同一服务 + 同一参数）过期后，
+并发请求中**有且仅有一个**会去数据库刷新，其余请求等待刷新结束，再拿刷新结果返回
+（`cached` 仍为 `true`）。因此 `snapshotLimit` 到期瞬间不会对后端数据库形成突发压力。
+等待刷新超过 30 秒时，等待者会降级为自己直接查询，避免请求被无限期挂住。
+
+=== filter（服务级结果集过滤）
+
+`filter` 是**服务定义的一部分**：在 `/api/registerService` 或 `.service` 文件的
+`filter` 字段里配置，之后每次调用 `/api/{apiVersion}/{apiName}` 都会自动应用。
+调用方不需要、也不应该再传任何 filter 参数。
+
+过滤发生在 SQL 执行完成之后、返回响应之前，由服务端在内存中对结果集求值：
+**不会改写 SQL，也不会产生额外的数据库查询**。它支持的子句与 SQL 类似：
+
+* 比较：`=`、`!=`（`<>`）、`>`、`>=`、`<`、`<=`
+* 集合：`IN`、`NOT IN`
+* 模糊：`LIKE`、`NOT LIKE`（`%` 任意长度、`_` 单个字符、可选 `ESCAPE`）
+* 逻辑：`AND`、`OR`、`NOT`、括号
+* 空值：`IS NULL`、`IS NOT NULL`（SQL 三值逻辑，与 NULL 比较得到 UNKNOWN）
+* 函数：`lower(s)`、`upper(s)`、`trim(s)`、`length(s|list)`，可嵌套；
+  `trim` 只去首尾 ASCII 空格，`length` 对字符串按 Unicode 码点计数、对列表返回元素个数
+* 排序：`ORDER BY col [ASC|DESC] [NULLS FIRST|LAST], ...`
+  （默认 `ASC`、`NULLS LAST`；与 DuckDB 一致，`NULLS LAST` 不随升/降序翻转）
+* 分页：`LIMIT n`、`LIMIT ALL`、`OFFSET n`（先过滤/排序，再 `OFFSET`，最后 `LIMIT`）
+
+字符串用单引号，内部单引号写成两个（例如 `'it''s'`）。
+
+注册示例：
+
+....
+  POST /api/registerService
+  {
+    "serviceName": "paidOrders",
+    "serviceVersion": "1.0",
+    "serviceType": "GET",
+    "sql": "SELECT * FROM orders",
+    "filter": "status IN ('paid','shipped') AND length(name) > 2 ORDER BY created_at DESC LIMIT 100"
+  }
+....
+
+之后直接访问 `GET /api/1.0/paidOrders` 即可得到过滤后的结果，无需任何额外参数。
+
+**注册时校验**：非法表达式会在注册时被拒绝
+（`retCode = -1`，`retMsg` 以 `Rejected. Invalid filter: ` 开头）；
+从 `.service` 文件加载时，非法定义的该条服务会被跳过并记录 warning。
+未知列、列名歧义、类型不匹配等依赖结果集列的错误在运行时返回
+`retCode = -1`，`retMsg` 以 `Invalid filter: ` 开头并带字符位置；HTTP 状态码仍是 200。
+
+**缓存**：缓存里保存的是**过滤前**的原始结果，filter 只在返回前应用。
+因此 SQL 与 `searchPath` 相同、只有 filter 不同的多个服务可以共享同一份缓存快照，
+只会查库一次（`snapshotLimit` 生效时）；`cached` 语义不变。
+修改 filter 重新注册不会让原始缓存失效。缓存键包含 `searchPath` 与参数替换后的
+实际 SQL，不包含服务名、版本与 filter。
+
+**非结果集语句**：`UPDATE`/`INSERT`/`DELETE`/`DDL` 等没有结果集可过滤，
+即使配置了 filter 也会在运行时忽略。
+
+**限制**：只支持白名单函数；不支持 `BETWEEN`、`ILIKE`、算术运算、子查询；
+过滤列必须出现在结果集中；与关键字同名的列需要用双引号引用（例如 `"limit"`）；
+没有 `ORDER BY` 时分页顺序不稳定；过滤发生在结果集物化之后，不会减少数据库侧的
+查询/物化工作量。
+
+=== 返回值类型
+
+HTTP 数据服务与 SQL REPL 使用同一套 JSON 表示，客户端不需要了解驱动差异：
+
+[cols="1,2",options="header",]
+|===
+|值类型 |JSON 表示
+
+|INTEGER/BIGINT/HUGEINT/DECIMAL/DOUBLE |数字
+|VARCHAR/UUID/INTERVAL |字符串
+|BOOLEAN |true/false
+|DATE/TIME |ISO-8601 字符串（`2026-10-09`、`12:34:56`）
+|TIMESTAMP |不带时区的 ISO-8601 字符串（`2026-10-09T12:34:56`）
+|TIMESTAMP WITH TIME ZONE |带偏移量的 ISO-8601 字符串（`2026-10-09T20:34:56+08:00`）
+|BLOB |Base64 字符串
+|LIST/ARRAY |JSON 数组
+|STRUCT |以字段名为键的 JSON 对象
+|MAP |JSON 对象
+|JSON |真实 JSON 值（不是被转义的字符串，也不是驱动内部结构）
+|NULL |null
+|===
+
+结果集会一次性物化到单个响应里：数据服务 API 没有游标/流式变体，超大结果受内存限制。

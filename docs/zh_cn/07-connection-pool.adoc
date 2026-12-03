@@ -1,0 +1,7 @@
+== 连接池
+
+* 数据服务 API：使用主连接池。
+* MCP：使用主连接池，与数据服务 API 共享连接上限。
+* PostgreSQL 协议客户端（dbcli/psql/JDBC）：使用主连接池。
+* 管理端的定义存储（Definition）和 Portal 访问记录：使用主连接池。
+* SQL REPL：不使用连接池；每个会话复制 `backendSysConnection`，会话结束即关闭，不占用池的 `max_connections`。最多 `repl_max_connections` 个并发会话，超出立即返回 `Too much connections.`。

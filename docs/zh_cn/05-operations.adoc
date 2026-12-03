@@ -1,0 +1,140 @@
+== 运维与管理
+
+=== 性能调整
+* 在能满足客观条件的情况下，尽可能的使用COPY来导出，导入数据，其处理速度远超过标准SELECT和INSERT
+
+=== HTTP管理服务
+* 以下 HTTP 端点提供基础的管理功能，例如备份、文件上传/下载、日志查看和状态监控。当管理端口（port_x）启用时，这些端点可用。
+  这些端点属于 dbserver 的管理口；通过代理访问时，在路径前加 `/<别名>`（例如 `GET /sales/status`），转发规则见 <<proxy-http-api>>。
+
+==== /backup (POST)
+
+执行同步数据库备份。备份文件保存在服务器工作目录的 `backup/` 子目录中，文件名为 `<backupTag>.db`。`backupTag` 不能为空，也不能包含路径符号或点号（`<>:"|?*\/.`）。
+
+.请求体（JSON）：
+[source,json]
+----
+{
+  "backupTag": "mybackup"
+}
+----
+
+.响应示例（成功）：
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Successful."
+}
+----
+
+==== /backups (POST/GET)
+
+异步备份任务，适用于需要查看进度并下载结果的调用方。
+
+* `POST /backups`，请求体 `{"backupTag":"mybackup"}`，返回 `202` 与 `{"id":"...","status":"RUNNING"}`。
+* `GET /backups` 列出已知任务。
+* `GET /backups/{id}` 返回任务状态（`RUNNING`、`COMPLETED`、`FAILED`）。
+* `GET /backups/{id}/download` 下载已完成的备份文件。
+
+==== /logfile (GET)
+
+以纯文本返回配置的服务端日志。
+
+.查询参数：
+* `lines`（可选）—— 只返回最后 N 行（最大 10000）。不传则返回整个文件。
+
+.示例：
+ GET /logfile?lines=500
+
+==== /download (GET)
+
+从服务器的目录下载文件。
+
+.查询参数：
+* `filename`（必填）—— 目录的文件路径。
+
+.示例：
+ GET /download?filename=logs/slackerdb.log
+
+该端点支持 Range 请求，用于分片下载。
+
+==== /upload (POST)
+
+将文件上传到服务器的 `./uploads/` 目录。
+
+.查询参数：
+* `filename`（必填）—— 目标文件名。只取其中的文件名部分（不含目录），其中的 `\ / : * ? " < > |` 等非法字符会被替换为 `_`。
+
+.表单数据：
+* `file`（必填）—— 要上传的文件。
+
+.使用 curl 的示例：
+[source,bash]
+----
+curl -X POST -F "file=@local.txt" "http://localhost:8080/upload?filename=uploads/remote.txt"
+----
+
+.响应：
+[source,json]
+----
+"uploaded: uploads/remote.txt"
+----
+
+==== /viewLog (GET)
+
+从服务器的 `./logs/` 目录读取日志文件的最后 N 行。
+
+.查询参数：
+* `filename`（必填）—— 相对 `./logs/` 目录的日志文件路径。
+* `lines`（可选）—— 要返回的行数（默认 100，最大 10000）。
+
+.示例：
+ GET /viewLog?filename=logs/slackerdb.log&lines=50
+
+.响应（字符串 JSON 数组）：
+[source,json]
+----
+[
+  "2025-12-04 10:00:00 INFO  Server started",
+  "2025-12-04 10:00:01 INFO  Listening on port 8080"
+]
+----
+
+==== /status (GET)
+
+返回全面的服务器状态信息，包括服务器详情、数据库指标、配置参数、使用统计、已安装扩展和活跃会话。
+
+.示例：
+ GET /status
+
+.响应（节选）：
+[source,json]
+----
+{
+  "server": {
+    "status": "RUNNING",
+    "version": "0.2.3",
+    "build": "2025-12-04 10:00:00.000 UTC",
+    "pid": 12345,
+    "now": "2025-12-04 15:20:00",
+    "bootTime": "2025-12-04 10:00:00",
+    "runTime": "5 hours, 20 minutes, 0 seconds"
+  },
+  "database": {
+    "version": "v1.0.0",
+    "size": "1.2 GB",
+    "memoryUsage": "256 MB",
+    "walSize": "0 B"
+  },
+  "parameters": {},
+  "usage": {},
+  "extensions": [],
+  "sessions": []
+}
+----
+
+会话对象里的 `id` 是数值，`idHex` 是同一会话号的十六进制短写（例如 `1a2b3c4d`）。
+日志、`dbserver status` 的会话列表与 `KILL` 都使用 `idHex` 形式；`KILL` 和
+`POST /sessions/<id>/kill` 同时接受可选的 `0x` 前缀。解析时十六进制优先，
+纯数字输入在按十六进制找不到会话时会回退按十进制处理。

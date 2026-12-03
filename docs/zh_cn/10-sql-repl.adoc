@@ -1,0 +1,328 @@
+== SQL REPL 服务器
+
+SQL REPL 服务器提供了一个异步 WebSocket 接口，用于执行 SQL 查询并分页获取结果。
+它适用于希望避免阻塞客户端的长时间运行查询，并使用双向 WebSocket 通道，
+使客户端能够取消正在执行的语句并分页取回结果。
+
+要使用它，请确保在服务器配置中启用了管理端口（port_x）。
+
+=== WebSocket 端点
+
+连接到 WebSocket 端点：
+
+[cols=",",options="header",]
+|===
+|属性 |值
+|协议 |WebSocket（ws:// 或 wss://）
+|路径 |`+/sql/ws+`
+|===
+
+连接后，你可以发送具有以下通用格式的 JSON 消息：
+
+....
+{
+  "id": "unique-request-id",   // 用于匹配响应，会被原样回显
+  "type": "message-type",      // 取值之一：start、exec、fetch、cancel、close
+  "data": { ... }              // 该消息类型特有的负载，缺省为 {}
+}
+....
+
+服务器返回的消息同样由 `id`、`type`（与请求相同）和 `data` 三部分组成；
+**没有** `retCode` / `retMsg` 字段，成败通过 `data.status` 判断。
+参数校验失败或会话无效时，服务器返回一个不含 `id`、`type` 的错误对象：
+
+....
+{ "error": "Field 'sessionId' must be a string" }
+....
+
+可能出现的校验错误（都以这种不含 `id`/`type` 的形式返回）：`Field 'id' must be a string`、
+`Field 'type' must be a string`、`Field 'data' must be an object`、`Unknown type: <type>`、
+`Field 'sessionId' must be a string`、`Field 'sql' must be a string`、
+`Field 'fetchSize' must be a number`、`Field 'maxRows' must be a number`、
+`Field 'maxRows' must be a positive number`、
+`Field 'maxExecutionTime' must be a non-negative integer (milliseconds)`、`Invalid session`、
+`Invalid taskId`、`Another SQL is already running`。
+
+`maxRows` 是 API 单次返回的行数（分页大小），不是数据库查询上限，必须为正数。
+
+=== 会话管理
+
+会话通过发送 `start` 消息创建。服务器会返回一个 `sessionId`，后续属于同一会话的消息都必须包含它。
+
+会话各自持有一条后端连接，回收路径有三条：
+
+* 显式发送 `close` 消息（该 `sessionId` 立即失效）；
+* 创建会话的连接消失——由 10 秒一次的心跳探活发现（当前使用的 Jetty/Javalin
+  组合不会回调 WebSocket 的 `onClose`，所以不能依赖关闭回调）；
+* 会话空闲（无 `start`/`exec`/`fetch`/`cancel`）超过 `client_timeout` 秒（默认 600）。
+  正在执行任务的会话不会被空闲回收。
+
+启动消息：
+
+....
+{
+  "id": "1",
+  "type": "start",
+  "data": {}
+}
+....
+
+响应：
+
+....
+{
+  "id": "1",
+  "type": "start",
+  "data": { "sessionId": "session-123" }
+}
+....
+
+该会话的所有后续消息（`exec`、`fetch`、`cancel`、`close`）都必须在其 `data` 字段中包含 `"sessionId": "session-123"`。
+
+一个会话持有自己的后端连接，同一时刻**只能有一个任务在运行**；任务还没结束时再次发送 `exec`，
+服务器返回 `{"error": "Another SQL is already running"}`。
+
+=== 执行 SQL（异步）
+
+提交一条 SQL 语句以异步执行。返回一个任务 ID，之后可用它来获取结果。
+
+消息：
+
+....
+{
+  "id": "2",
+  "type": "exec",
+  "data": {
+    "sessionId": "session-123",
+    "sql": "SELECT * FROM large_table",
+    "fetchSize": 100,           // 可选，默认 100；仅用于设置底层 Statement 的 fetchSize
+    "maxExecutionTime": 30000   // 可选，本次执行的最长毫秒数；0 = 不限制；缺省 = 跟随会话/GLOBAL
+  }
+}
+....
+
+响应（任务提交后立即返回，此时任务仍在运行）：
+
+....
+{
+  "id": "2",
+  "type": "exec",
+  "data": {
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "status": "running",
+    "maxExecutionTime": 30000   // 本次实际生效的值；未带字段时回显会话当前值
+  }
+}
+....
+
+`maxExecutionTime` 只对本次任务生效：执行前把会话值改成该值，任务结束（成功、失败、超时或取消）
+后恢复执行前的会话值，因此不会影响同一会话的后续 `exec`。优先级：`exec.data.maxExecutionTime` >
+客户端 `SET SESSION max_execution_time` > 服务器 `max_execution_time`（GLOBAL）。
+该字段必须是**非负整数毫秒**；负数、小数或非数字会被拒绝（见上面的校验错误列表）。
+
+如果 SQL 执行失败，任务状态会变成 `error`，由 `fetch` 以 `data.status = "error"` 并附带
+`data.error` 返回错误信息（提交 `exec` 的响应本身只表示任务已受理）。
+
+`exec` 接受与 PostgreSQL 协议路径相同的 SQL，包括：
+
+* **PL/SQL 匿名块**：`DO $$ ... $$`、裸 `$$ ... $$`，以及不带包装的
+  `DECLARE ... BEGIN ... END;` 脚本，与 PG 路径使用同一个引擎执行；
+* **多语句脚本**：按顺序逐条执行；若最后一条语句产生结果集，则 `fetch` 分页读取的就是
+  该结果集，否则把脚本中 DML 的影响行数汇总为 `updateCount`。
+  前面语句的结果集会被丢弃，因此脚本不是"一次拿多个结果集"的手段。
+
+取值表示见上文 *返回值类型*（日期时间用 ISO-8601、BLOB 用 Base64、
+LIST 用 JSON 数组、STRUCT/MAP 用 JSON 对象）。
+
+=== 获取结果
+
+获取指定任务 ID 的一页结果。每次最多返回 `maxRows` 行，并指示是否还有更多行。
+
+消息：
+
+....
+{
+  "id": "3",
+  "type": "fetch",
+  "data": {
+    "sessionId": "session-123",
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "maxRows": 100   // 可选，默认 100
+  }
+}
+....
+
+响应（`data` 中的 `status` 取值为 `running` / `completed` / `error` / `idle`）：
+
+....
+{
+  "id": "3",
+  "type": "fetch",
+  "data": {
+    "status": "completed",
+    "columns": ["id", "name"],
+    "rows": [
+      {"id": 1, "name": "Alice"},
+      {"id": 2, "name": "Bob"}
+    ],
+    "hasMore": false,     // 还有更多行时为 true
+    "fetched": 2          // 该任务累计已读取的行数
+  }
+}
+....
+
+`data.status` 的取值与对应负载：
+
+* `running` —— 任务仍在执行，负载**只有** `{"status": "running"}`（此时还没有 `rows` / `hasMore`）；
+* `error` —— 执行失败，负载为 `{"status": "error", "error": "<错误信息>"}`；
+* `completed` + 有结果集 —— 负载含 `columns`、`rows`、`hasMore`、`fetched`；`hasMore` 为 true 时继续 `fetch` 下一页；
+* `completed` + 无结果集（INSERT/UPDATE/DDL 等）—— 负载为 `{"status": "completed", "updateCount": <影响行数>}`，不含 `rows`；
+* `idle` —— 任务已结束且结果集/语句已关闭（行已取完），此时再 `fetch` 会得到这个状态。
+
+你可以持续发送多条 `fetch` 消息，直到 `hasMore` 变为 false。每次调用返回下一页行。
+
+=== 取消任务
+
+取消当前会话正在执行的任务。该消息只读取 `sessionId`（`taskId` 会被忽略）：
+服务器会中断正在执行的线程并调用 `Statement.cancel()`。
+
+消息：
+
+....
+{
+  "id": "4",
+  "type": "cancel",
+  "data": {
+    "sessionId": "session-123"
+  }
+}
+....
+
+响应：
+
+....
+{
+  "id": "4",
+  "type": "cancel",
+  "data": {
+    "status": "canceled",   // 没有可取消的任务时为 "no-running-statement"
+    "detail": "statement canceled"
+  }
+}
+....
+
+`status` 为 `canceled` 时，`detail` 是 `"future canceled"`（中断了执行线程）或
+`"statement canceled"`（命中并取消了正在执行的语句）；没有可取消的任务时 `status` 为
+`no-running-statement`、`detail` 为空字符串。取消成功后任务会被重置，之后再用旧的 `taskId`
+`fetch` 会得到 `Invalid taskId` 错误。
+
+=== 关闭会话
+
+关闭会话并释放所有相关资源（包括任何待处理的任务）。
+
+消息：
+
+....
+{
+  "id": "5",
+  "type": "close",
+  "data": {
+    "sessionId": "session-123"
+  }
+}
+....
+
+响应：
+
+....
+{
+  "id": "5",
+  "type": "close",
+  "data": {
+    "status": "closed"
+  }
+}
+....
+
+关闭后，该会话 ID 不再有效。
+
+=== 工作流示例（使用 JavaScript/Node.js）
+
+1. 连接到 WebSocket 端点：
++
+[source,javascript]
+----
+const WebSocket = require('ws');
+const ws = new WebSocket('ws://localhost:8080/sql/ws');
+----
+
+2. 创建一个会话：
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "1",
+  type: "start",
+  data: {}
+}));
+----
+
+3. 执行一个长查询：
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "2",
+  type: "exec",
+  data: {
+    sessionId: "session-123",
+    sql: "SELECT * FROM huge_table",
+    fetchSize: 500
+  }
+}));
+----
+
+4. 获取第一页：
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "3",
+  type: "fetch",
+  data: {
+    sessionId: "session-123",
+    taskId: "abc123",
+    maxRows: 100
+  }
+}));
+----
+
+5. 继续获取后续页，直到 `hasMore` 变为 false。
+
+6. 如有需要，可选择取消（`cancel` 只认 `sessionId`，取消该会话当前的任务）：
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "4",
+  type: "cancel",
+  data: {
+    sessionId: "session-123"
+  }
+}));
+----
+
+7. 完成后关闭会话：
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "5",
+  type: "close",
+  data: {
+    sessionId: "session-123"
+  }
+}));
+----
+
+*注意：* 上述示例假定你以异步方式处理收到的消息。在真实客户端中，你应按 `id` 匹配响应。

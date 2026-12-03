@@ -1,0 +1,731 @@
+== Plugin System
+
+SlackerDB provides a PF4J‑based plugin framework that allows developers to extend the database server's functionality. Plugins can access database connections, loggers, and the Javalin web application instance, enabling them to register custom HTTP endpoints, execute background tasks, or integrate external services.
+
+=== Plugin Mechanism Overview
+
+The plugin system is built on top of PF4J (Plugin Framework for Java) and is customized to provide database‑specific context. The core components are:
+
+* *DBPlugin* – Abstract plugin base class that extends PF4J's `Plugin` class and implements the `IDBPluginContext` interface. Plugins must extend this class and implement lifecycle methods.
+* *DBPluginContext* – Plugin context object that contains a database connection, a logger, and the Javalin application instance. The plugin manager injects this context before the plugin starts.
+* *DBPluginManager* – Custom plugin manager responsible for loading, starting, stopping, and unloading plugins. It uses a custom `DBPluginFactory` to ensure the context is automatically injected when a plugin is created.
+* *DBPluginFactory* – Custom plugin factory that, after creating a plugin instance, checks whether the plugin implements `IDBPluginContext` and, if so, injects the `DBPluginContext`.
+
+Plugin lifecycle:
+1. *Startup scan* – When the server starts, it scans the configured plugin directory (`plugins_dir`), loads all JARs that conform to the PF4J specification, and starts them automatically.
+2. *Runtime load* – The management endpoint `POST /plugin/load` can load a new plugin without restarting the server. It **only loads the plugin and does not start it**; call `/plugin/start` afterwards.
+3. *Create* – The plugin instance is created via `DBPluginFactory`, and the `DBPluginContext` is injected.
+4. *Start* – The plugin's `start()` method is called, which executes `beforeStart()`, `onStart()`, and `afterStart()` in order.
+5. *Run* – The plugin executes its custom logic in `onStart()`, e.g., registering Javalin routes, initializing database tables, etc.
+6. *Stop* – Stop the plugin via `/plugin/stop`; `/plugin/unload` stops it first; shutting down the server also stops plugins that are running. Stopping executes `beforeStop()`, `onStop()`, and `afterStop()`.
+7. *Unload* – Unload the plugin via `/plugin/unload`. Unloading stops the plugin and releases the PF4J class loader, but **does not delete the JAR and does not call `delete()`**.
+
+Plugins loaded at runtime are not persisted: after a restart, only JARs present in `plugins_dir` are scanned and started again.
+
+Plugins can access the following resources:
+* *Database connection* – Obtain a new connection to the backend database via `getDbConnection()` (created via `DuckDBConnection.duplicate()`).
+* *Logger* – Obtain a configured SLF4J logger via `getLogger()`.
+* *Web application instance* – Obtain the Javalin application instance via `getJavalinApp()`, which can be used to register HTTP routes and middleware.
+
+=== How to Write a Plugin
+
+The following steps are based on the `plugin‑example` module and demonstrate how to write a SlackerDB plugin.
+
+==== 1. Create a Maven Project
+
+The plugin project needs to depend on the `slackerdb‑plugin` module. Add the following dependency to your `pom.xml`:
+
+[source,xml]
+----
+<dependency>
+    <groupId>org.slackerdb</groupId>
+    <artifactId>slackerdb-plugin</artifactId>
+    <version>0.2.3</version>
+    <scope>provided</scope>
+</dependency>
+----
+
+The PF4J core library is also required (usually already a transitive dependency of `slackerdb‑plugin`).
+
+==== 2. Implement the Plugin Main Class
+
+Create a class that extends `DBPlugin` and implements the necessary lifecycle methods. Example:
+
+[source,java]
+----
+package org.slackerdb.myplugin;
+
+import io.javalin.Javalin;
+import org.pf4j.PluginWrapper;
+import org.slackerdb.plugin.DBPlugin;
+import org.slf4j.Logger;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+
+public class MyPlugin extends DBPlugin {
+    private Connection conn;
+    private Javalin app;
+    private Logger logger;
+
+    public MyPlugin(PluginWrapper wrapper) {
+        super(wrapper);
+    }
+
+    @Override
+    protected void onStart() {
+        // Obtain resources
+        try {
+            this.conn = getDbConnection();
+        } catch (SQLException e) {
+            // Handle exception
+        }
+        this.logger = getLogger();
+        this.app = getJavalinApp();
+
+        // Register a custom HTTP endpoint
+        app.get("/myplugin/hello", ctx -> ctx.result("Hello from MyPlugin!"));
+
+        // Initialize a database table
+        try (var stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS myplugin_data (id INTEGER, name VARCHAR)");
+        } catch (SQLException e) {
+            logger.error("Failed to create table", e);
+        }
+
+        logger.info("MyPlugin started successfully");
+    }
+
+    @Override
+    protected void onStop() {
+        // Clean up resources
+        if (conn != null) {
+            try { conn.close(); } catch (SQLException ignored) {}
+        }
+        logger.info("MyPlugin stopped");
+    }
+
+    // Optional: override other lifecycle hook methods
+    // beforeStart, afterStart, beforeStop, afterStop, beforeDelete, afterDelete
+}
+----
+
+==== 3. Configure the Plugin Descriptor File
+
+Create a `plugin.properties` file in the `src/main/resources` directory with the following content:
+
+[source,properties]
+----
+# Plugin unique identifier, must match the plugin JAR filename (without extension)
+plugin.id=myplugin
+
+# Fully qualified name of the plugin main class, must extend org.slackerdb.plugin.DBPlugin
+plugin.class=org.slackerdb.myplugin.MyPlugin
+
+# Plugin version number, follows semantic versioning
+plugin.version=1.0.0
+
+# Plugin dependency requirement, * means no specific dependency
+plugin.requires=*
+----
+
+==== 4. Build the Plugin
+
+Package the plugin with Maven:
+
+[source,bash]
+----
+mvn clean package
+----
+
+The resulting JAR file (e.g., `myplugin‑1.0.0.jar`) should contain the plugin class and the `plugin.properties` file.
+
+==== 5. Deploy the Plugin
+
+Place the plugin JAR file into the SlackerDB server's plugin directory (specified by the server's `plugins_dir` parameter). The default is **empty**, so no plugin directory is scanned; configure it explicitly and make sure the directory exists and the server can read it.
+
+==== 6. Start the Server
+
+Start the SlackerDB server; the plugin will be loaded and started automatically. Check the server logs to confirm successful plugin loading:
+
+[source]
+----
+[SERVER][PLUGIN     ] Load plugin [myplugin] ...
+[SERVER][PLUGIN     ] start plugin [myplugin] ...
+----
+
+If the plugin registered an HTTP endpoint, you can access it at `http://localhost:<port_x>/myplugin/hello` (assuming the management port `port_x` is enabled).
+
+==== Plugin Notes
+
+* *Logging* – Plugins can output logs via `getLogger()`; the log level is controlled by the server's `log_level` configuration.
+* *Error handling* – Exceptions in a plugin's startup lifecycle methods are caught and wrapped as `RuntimeException`, causing the plugin to fail to start. Error messages are recorded in the server log.
+* *Runtime management* – Plugins can be managed through the management endpoints `/plugin/load`, `/plugin/unload`, `/plugin/start`, and `/plugin/stop`; `/plugin/load` only loads a plugin and does not start it automatically.
+* *Plugin updates* – The server does not watch JAR files or automatically hot‑replace loaded plugins. To update a plugin, call `/plugin/stop` and `/plugin/unload` yourself, replace the JAR, then call `/plugin/load` and `/plugin/start`.
+* *Route limitation* – Because `/plugin/unload` is a fully trusted mechanism, it does not unregister routes that the plugin has already registered with Javalin. Unless the plugin removes them in its own unload logic, accessing the old paths after unload usually returns `500 Internal Server Error`.
+
+==== Module Structure
+
+The plugin‑example module contains the following key components:
+
+* *The main plugin class* – extends `DBPlugin` and implements all lifecycle methods. Its full source
+  is reproduced in this section.
+* *A debug mode* – demonstrates how to execute a plugin without the full PF4J framework.
+* *The plugin descriptor* – a `plugin.properties` file that defines the plugin's metadata.
+* *The Maven build* – configuration with a dependency on `slackerdb‑plugin`.
+
+==== PluginExample Class Overview
+
+The `PluginExample` class extends `DBPlugin` and provides implementations for all lifecycle methods:
+
+[source,java]
+----
+public class PluginExample extends DBPlugin {
+    private Connection conn;
+    private Javalin    app = null;
+    private Logger     logger = null;
+
+    public PluginExample(PluginWrapper wrapper) {
+        super(wrapper);
+    }
+
+    @Override
+    protected void onStart() {
+        // Example: Obtain plugin resources
+        // try {
+        //     this.conn = getDbConnection();
+        // } catch (SQLException ignored) {}
+        // this.logger = getLogger();
+        // this.app = getJavalinApp();
+
+        // Add plugin startup logic here
+    }
+
+    protected void onStop() {
+        // Clean up resources
+    }
+
+    protected void onDelete() {
+        // Permanent cleanup operations
+    }
+
+    // Lifecycle hook methods: beforeStart, afterStart, beforeStop, afterStop,
+    // beforeDelete, afterDelete
+
+    // Debug mode support
+    public static PluginExample standAloneInstance() throws Exception {
+        return DBPlugin.Standalone.createInstance(PluginExample.class);
+    }
+}
+----
+
+==== Key Features Demonstrated
+
+1. *Resource Access* – Shows how to obtain database connections, loggers, and Javalin application instances via `getDbConnection()`, `getLogger()`, and `getJavalinApp()`.
+2. *Lifecycle Management* – Implements all lifecycle methods (`onStart`, `onStop`, `onDelete`) and their corresponding hook methods (`beforeStart`, `afterStart`, etc).
+3. *Debug Mode* – Includes a `standAloneInstance()` method that lets the plugin run without the PF4J framework.
+
+==== Building and Running the Example
+
+1. *Build the plugin*:
++
+[source,bash]
+----
+cd plugin-example
+mvn clean package
+----
++
+The resulting JAR file (`plugin‑example‑0.2.3.jar`) will be placed in the `target` directory.
+
+2. *Deploy to a SlackerDB server*:
+   - Copy the JAR file to the server's plugin directory (configured via `plugins_dir` parameter).
+   - Start the server; the plugin will be loaded automatically.
+   - Check server logs for plugin loading messages.
+
+3. *Run in debug mode*:
++
+[source,bash]
+----
+cd plugin-example
+mvn compile exec:java -Dexec.mainClass="org.slackerdb.pluginExample.SimplePluginRunner"
+----
++
+This executes the `SimplePluginRunner` class, which demonstrates how to run the plugin without a full SlackerDB server.
+
+==== Customizing the Example
+
+To create your own plugin based on this example:
+
+1. *Rename the package and class* – Change `org.slackerdb.pluginExample` to your own package name.
+2. *Update plugin.properties* – Modify `plugin.id`, `plugin.class`, and `plugin.version` accordingly.
+3. *Implement business logic* – Uncomment the resource acquisition code in `onStart()` and add your custom functionality.
+4. *Add dependencies* – Update `pom.xml` with any additional libraries your plugin requires.
+5. *Test thoroughly* – Use debug mode for testing before deploying to a production server.
+
+==== Plugin Descriptor File
+
+The `src/main/resources/plugin.properties` file contains the plugin metadata:
+
+[source,properties]
+----
+plugin.id=plugin-example
+plugin.class=org.slackerdb.pluginExample.PluginExample
+plugin.version=0.2.3
+plugin.requires=*
+----
+
+* `plugin.id` is the unique plugin identifier and is read from `plugin.properties` by PF4J (in practice the JAR filename does not have to match it, though keeping them consistent is recommended for clarity).
+* `plugin.class` must be the fully qualified name of the plugin main class.
+* `plugin.version` follows semantic versioning.
+* `plugin.requires` specifies plugin dependencies (`*` means no specific dependency).
+
+==== Plugin Debugging
+
+In addition to the standard PF4J‑based plugin loading mechanism, SlackerDB provides a *debug mode* that allows plugins to be executed directly without the full PF4J framework. This is useful for testing, debugging, or embedding plugin logic in custom applications.
+
+Debug mode works by:
+1. Creating a plugin instance via the `standAloneInstance()` method (available in plugins that extend `DBPlugin`)
+2. Manually constructing a `DBPluginContext` with the required resources (database connection, logger, Javalin app)
+3. Injecting the context into the plugin via `setDBPluginContext()`
+4. Calling the plugin's lifecycle methods (`start()`, `stop()`) directly
+
+The `plugin-example` module includes a `SimplePluginRunner` class that demonstrates how to run a plugin in debug mode. Here's a simplified version:
+
+[source,java]
+----
+package org.slackerdb.pluginExample;
+
+import io.javalin.Javalin;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slackerdb.plugin.DBPluginContext;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+
+public class SimplePluginRunner {
+    public static void main(String[] args) throws Exception {
+        // 1. Create database connection
+        Connection conn = DriverManager.getConnection("jdbc:duckdb:memory:");
+
+        // 2. Create Javalin app instance
+        Javalin javalin = Javalin.create();
+
+        // 3. Create logger
+        Logger pluginLogger = LoggerFactory.getLogger(PluginExample.class);
+
+        // 4. Create and configure DBPluginContext
+        DBPluginContext ctx = new DBPluginContext();
+        ctx.setDbBackendConn(conn);
+        ctx.setLogger(pluginLogger);
+        ctx.setJavalin(javalin);
+
+        // 5. Create plugin instance via debug mode
+        PluginExample plugin = PluginExample.standAloneInstance();
+
+        // 6. Inject context
+        plugin.setDBPluginContext(ctx);
+
+        // 7. Start the plugin
+        plugin.start();
+
+        // 8. (Optional) Wait and then stop
+        Thread.sleep(1000);
+        plugin.stop();
+
+        // 9. Clean up resources
+        conn.close();
+    }
+}
+----
+
+=== Job Scheduler (built-in capability, config keys plugin-scheduler.*)
+
+SlackerDB ships a built-in job scheduler that **runs HOP workflows or scripts on a schedule, driven by project templates**.
+
+Typical usage: put a HOP project (`.hwf`/`.hpl` files, including the steps that execute SQL) into a "project template",
+create an instance and bring it online with one call — the scheduler first runs the one-off initialization tasks
+in order, then automatically runs the main flow on its cron schedule, recording logs and history for every run.
+
+**When is it available?** Entirely configuration-driven — no plugin directory involved:
+
+* Management port disabled (`port_x=-1`): none of the management capabilities, including the scheduler, exist;
+* Management port enabled but `plugin-scheduler.home` / `plugin-scheduler.projectHome` missing:
+  **the capability does not exist** — no `/scheduler/*` routes, no tables, no Quartz,
+  `/capabilities.features.etl=false`, and `/status.scheduler` explains why;
+* Configured but unusable (directory missing, `hop.runScript` pointing nowhere, ...): **startup is refused**,
+  and a failed startup rolls back the listeners/thread pools that were already started;
+* Read-only instance (`access_mode=READ_ONLY`): **no capability**, and the configuration is not validated
+  (creating the metadata tables cannot work anyway);
+* `plugin-scheduler.hop.runScript` is **not a prerequisite**: without it the scheduler still runs, only HOP tasks
+  are unavailable (`SHELL` is unaffected). If it is set, it must be valid;
+* Directories are **never created automatically**: `home` and `projectHome` must already exist.
+
+==== Quick Start
+
+. *Prepare HOP*: the distribution does not bundle HOP. Prepare a HOP 2.20+ distribution and note the path of `hop-run.bat`/`hop-run.sh`.
+  HOP 2.20 requires JDK 21. `plugin-scheduler.hop.javaHome` may be left empty; when empty, the JDK running
+  dbserver (`java.home`) is used — usually the same JDK 21 that started the server. Set it only when a
+  separate JDK is required.
+. *Enable the capability*: set `home` / `projectHome` in the server configuration file (`plugins_dir` is no longer needed):
++
+[source,properties]
+----
+plugin-scheduler.home=data/scheduler
+plugin-scheduler.projectHome=data/scheduler/projects
+plugin-scheduler.hop.runScript=D:/hop/hop-run.bat
+# Optional; leave empty (or remove this line) to use the current JDK
+# plugin-scheduler.hop.javaHome=D:/jdk21
+# Optional; default true (HOP 2.20+). Set false only for HOP 2.19 or older
+# plugin-scheduler.hop.inMemoryProject=true
+----
+. *Prepare a template*: create a directory named after the template under `data/scheduler/projects/` (see the next section).
+. *Create and start an instance* (`<management port>` is the server's management port):
++
+[source,bash]
+----
+# Create an instance: projectType is the template directory name
+curl -X POST http://127.0.0.1:<management port>/scheduler/run/create \
+     -H "Content-Type: application/json" \
+     -d '{"projectType":"proj1"}'
+
+# Start it (orchestrated in template order: one-off tasks first, then periodic ones)
+curl -X POST http://127.0.0.1:<management port>/scheduler/run/<runId>/start
+
+# Check task status and the next fire time
+curl http://127.0.0.1:<management port>/scheduler/run/<runId>/task/list
+
+# Read the tail of a task log
+curl "http://127.0.0.1:<management port>/scheduler/run/<runId>/log?taskName=main&tail=200"
+----
+
+==== Preparing a Project Template
+
+Each template is a directory whose name is the template name (`projectType`).
+**The template directory itself is the HOP project directory**:
+
+[source]
+----
+data/scheduler/projects/                 ← template root (projectHome)
+├── default/                             ← HOP "parent project" (optional, shared configuration)
+│   ├── project-config.json
+│   └── metadata/
+└── proj1/                                ← template name, also the HOP project directory
+    ├── conf/
+    │   ├── defaultSchedulerTask.json     ← task list
+    │   └── variables.properties          ← variables (optional, see next section)
+    ├── project-config.json               ← HOP project configuration
+    ├── metadata/                         ← HOP metadata (database connections, run configurations)
+    ├── sql/                              ← SQL scripts referenced by the workflows
+    └── *.hwf / *.hpl                     ← workflows and pipelines
+----
+
+The task list `conf/defaultSchedulerTask.json` is **keyed by task name**:
+
+[source,json]
+----
+{
+  "groups": ["SETUP_GROUP", "MAIN_GROUP"],
+  "setup": {
+    "taskScript": "setup.hwf",
+    "taskRunPolicy": "RUN_ONCE",
+    "taskTimeout": 600,
+    "taskGroup": "SETUP_GROUP",
+    "taskMandatory": true
+  },
+  "main": {
+    "taskScript": "main.hwf",
+    "taskRunPolicy": "CRONTAB",
+    "taskCrontabExpr": "0 1/2 * * * ? *",
+    "taskParallelPolicy": "SERIAL_DISCARD",
+    "taskFailPolicy": "CONTINUE",
+    "taskTimeout": 600,
+    "taskGroup": "MAIN_GROUP"
+  }
+}
+----
+
+[cols="1,3"]
+|===
+| Field | Description
+
+| `taskScript` | For `HOP` tasks: the `.hwf`/`.hpl` file name; for `SHELL` tasks: the command line; for `DBCLI` tasks: the dbcli script file (relative to this run's `flow/<projectType>`, or an absolute path)
+| `taskScriptType` | `HOP` (default) / `SHELL` / `DBCLI`
+| `taskRunPolicy` | `RUN_ONCE` run once (default) / `CRONTAB` on a cron schedule / `INTERVAL` at a fixed interval
+| `taskCrontabExpr` | Quartz cron (6 or 7 fields, e.g. `0 1/2 * * * ? *`); validate it with the `describeCrontabExpr` endpoint
+| `taskInterval` | Interval in seconds for `INTERVAL`
+| `taskTimeout` | Timeout in seconds, 0 means unlimited; on timeout the task (including its child processes) is terminated
+| `taskGroup` / `taskStartupOrder` | Grouping and order inside a group; `groups` declares the order of the groups
+| `taskMandatory` | Mandatory task: if it fails the instance is marked failed and later stages are not started
+| `taskParallelPolicy` | Re-entrancy policy: `PARALLEL` / `SERIAL_DISCARD` skip this fire / `SERIAL_DELAY`, `SERIAL_CATCHUP` queue it
+| `taskFailPolicy` | `CONTINUE` (default) / `STOP` pause the task on failure / `RETRY` retry (with `taskRetryTimes`, `taskRetryInterval`)
+| `taskEnabled` | Whether the task is enabled, default `true`
+| `variables` | Task-specific variables (optional)
+|===
+
+The task list may also be placed at the template root (`projects/conf/defaultSchedulerTask.json`) and shared by all
+templates; a missing task list is not an error — the instance simply has no pre-configured tasks. Tasks can also be
+supplied directly through the `tasks` parameter of the create-instance endpoint.
+
+The field set above applies to **both** entry points (template list and the inline `tasks[]` of
+`POST /scheduler/run/create`). Inline tasks are validated before anything is created: `taskScriptType` only accepts
+`HOP`/`SHELL`/`DBCLI` (default `HOP`), and policies, `taskRetryTimes`/`taskRetryInterval`, `taskMandatory` and
+`variables` (flat scalar values only) are checked too — **unknown field names are rejected as well**. Any invalid
+entry yields `400` with a `problems` array and no instance directory or run record is created. In a template list an
+unknown field only produces a warning (loading is not blocked).
+
+The same applies to the **top level** of the create-instance request: only `projectType` / `configJson` / `runId` /
+`tasks` are accepted and `tasks` must be an array; an unknown top-level field (e.g. `task` instead of `tasks`) yields
+`400` instead of silently falling back to the template task list.
+
+==== DBCLI tasks
+
+With `taskScriptType=DBCLI` the scheduler runs a dbcli script **in-process**: exactly the same execution path as
+`dbcli --execute <file>` (same statement splitting, `_SET`/`_WHENEVER`/`_START`/`_ASSERT` semantics and output
+format) — no separate dbcli process is spawned.
+
+* *Script location*: `taskScript` is resolved against this run's `flow/<projectType>` (where the project template was
+  copied), or may be an absolute path;
+* *Connection*: the script connects back to **this instance's data service port** as an ordinary client
+  (`jdbc:slackerdb://<host>:<port>/<database>`), so `--port` must be enabled; with `port=-1` a DBCLI task fails with a
+  clear message. Override with `plugin-scheduler.dbcli.connect=jdbc:slackerdb://host:port/db` when needed; a `_connect`
+  inside the script still wins;
+* *Variables*: scheduler variables (framework + the three business layers) are available as `${NAME}`;
+* *Timeout / abort*: the stop signal makes the script stop **before the next statement** and cancels the running SQL;
+* *Exit code*: dbcli semantics — only an explicit `_EXIT n` / `_WHENEVER ERROR EXIT n` changes it; SQL errors inside the
+  script are only counted (the task log mentions them) and do not fail the task. To fail on SQL errors, put
+  `_WHENEVER ERROR EXIT 1` at the top of the script.
+
+==== Variables: Passing Connection Information to HOP
+
+Both the `${XXX}` placeholders inside HOP workflows and the HOP connection metadata (`${HOST}`, `${PORT}`, ... in
+`metadata/rdbms/*.json`) are resolved from these variables. They can be defined in four places; later ones win:
+
+. `data/scheduler/variables.properties` (global)
+. template directory `proj1/conf/variables.properties`
+. the `configJson` field of the create-instance request
+. the `variables` object of a specific task in the task list
+
+[source,properties]
+----
+DB_HOST=10.0.0.5
+DB_PORT=5432
+DB_USER=main
+DB_PASSWORD=******
+----
+
+A variable value may reference other variables, for example `TEST_CODE=${RUN_ID}` (built-in variables such as
+`RUN_ID`, `PROJECT_TYPE` and `TASK_NAME` are available). The built-in variables are `PROJECT_HOME`, `RUN_HOME`,
+`RUN_ID`, `PROJECT_TYPE`, `TASK_NAME`, `LOG_DIR` and `AUDIT_DIR`.
+`GET /scheduler/run/{runId}/variables` shows the currently effective values (secrets are masked).
+
+==== Instance and Task Lifecycle
+
+[cols="1,3"]
+|===
+| Operation | Description
+
+| Create instance | Creates an isolated run directory (`runs/<runId>/`) from the template and loads its task list
+| Start | Orchestrates by group and order: runs one-off tasks one after another, then activates that group's periodic tasks
+| Stop | Pauses all tasks (definitions are kept, the instance can be started again)
+| Abort | Interrupts running tasks and pauses everything
+| Drop | Deletes the instance, its task definitions and its run directory
+| After a server restart | Instances are put into the "stopped" state; one-off tasks are **not** re-run automatically — start the instance manually to resume
+|===
+
+Individual tasks can also be scheduled, started, paused and aborted on their own.
+
+Logs and history: every run writes to `runs/<runId>/logs/<taskName>.log` and is recorded in the history, which can be
+queried through the API; expired history rows and log files are cleaned up automatically after the configured number of days.
+
+==== API Reference
+
+[cols="1,1"]
+|===
+| Endpoint | Description
+
+| `GET /scheduler/status` | Scheduler status
+| `GET /scheduler/project/list`, `GET /scheduler/project/{projectType}` | Template list / template details (including the parsed task list and warnings)
+| `POST /scheduler/run/create` | Create an instance
+| `GET /scheduler/run/list`, `GET /scheduler/run/{runId}` | Instance list / details
+| `POST /scheduler/run/{runId}/start\|stop\|abort\|drop` | Start / stop / abort / drop an instance
+| `POST /scheduler/run/{runId}/task/schedule` | Schedule a single task
+| `POST /scheduler/run/{runId}/task/start\|stop\|abort` | Start / pause / abort a single task
+| `GET /scheduler/run/{runId}/task/list` | Task list: state, next fire time, last result, whether it is running
+| `GET /scheduler/run/{runId}/task/history` | Execution history
+| `GET /scheduler/run/{runId}/log?taskName=&tail=200` | Read task logs; without `taskName` it lists the log files
+| `GET /scheduler/run/{runId}/variables?taskName=` | Show variables (secrets masked)
+| `GET /scheduler/describeCrontabExpr?expr=` | Validate a cron expression and return the next 5 fire times
+|===
+
+==== Notes
+
+* HOP is **not** bundled with the distribution; provide a HOP 2.20+ distribution and configure `plugin-scheduler.hop.runScript`.
+  HOP runs as a separate process, so no JVM parameters of the database server need to be changed.
+* Since HOP 2.20 the scheduler registers its project and lifecycle environment inside each `hop-run` process
+  (`--project-locations`, `--environments`, `--in-memory`). It therefore no longer depends on the
+  `hop-config.json` it maintains in the run directory: parallel tasks cannot lose each other's environment,
+  a read-only `hop-config.json` is supported, and a failed `hop-config.json` update only logs a warning.
+  Set `plugin-scheduler.hop.inMemoryProject=false` only to fall back to the old behaviour on HOP 2.19 or older.
+* HOP output is decoded as UTF-8: the scheduler exports `HOP_WINDOWS_SHELL_ENCODING=65001` and appends
+  `-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8` to `HOP_OPTIONS`, so Chinese task
+  names/values no longer garble the task log on Windows. `SHELL` output still uses the platform
+  encoding.
+* The HOP project must satisfy the following (the scheduler self-checks this when an instance is created and warns):
+  **if the template's `project-config.json` declares `"parentProjectName": "default"`, a `default/` project must exist
+  under the template root and its own `parentProjectName` must be empty** (a parent project is optional — in that case
+  leave `parentProjectName` empty in the template itself);
+  **`metadata/workflow-run-configuration/local.json` must exist** (it corresponds to the default runconfig `local`)
+* Termination is best-effort: timeouts and aborts terminate `hop-run` and its child processes, but long-running
+  transactions inside HOP are not guaranteed to roll back immediately
+* Single-node scheduling only; multiple nodes are not supported
+* The scheduler has no built-in authentication — expose the management port only on trusted networks
+
+=== Plugin Management API
+
+SlackerDB provides a set of HTTP endpoints for managing plugins at runtime. These endpoints allow you to load, unload, start, stop, and list plugins without restarting the server. All endpoints return JSON responses with a standard format: `{"retCode": 0/-1, "retMsg": "message"}`.
+
+NOTE: Business failures on these endpoints usually still return HTTP 200 with `retCode=-1`; callers must check `retCode`, not only the HTTP status code.
+
+==== /plugin/load (POST)
+
+Loads a JAR from the plugin directory or a specified path. After loading, the plugin is in the `RESOLVED` state and is **not started automatically**; call `/plugin/start` afterwards.
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "filename": "myplugin.jar"
+}
+----
+
+* `filename` – Plugin JAR filename (e.g., "myplugin.jar") or full path to the JAR file. If a simple filename is provided, it is loaded from the server's plugin directory (configured via `plugins_dir`); if `plugins_dir` is empty, a simple filename fails. A full path is loaded directly from that location and does not require `plugins_dir`.
+* Plugins loaded at runtime are not written to configuration and are not copied into `plugins_dir`; whether they can be loaded after a restart depends on whether the JAR is still in `plugins_dir`.
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin loaded successfully",
+  "pluginId": "myplugin"
+}
+----
+
+.Response example (error):
+[source,json]
+----
+{
+  "retCode": -1,
+  "retMsg": "Plugin file does not exist: /path/to/plugins/myplugin.jar"
+}
+----
+
+==== /plugin/unload (POST)
+
+Stops and unloads a previously loaded plugin. If the plugin is running, it is stopped first.
+
+* Unloading releases the PF4J class loader, but **does not delete the JAR and does not call `delete()`/`onDelete()`**.
+* Unloading **does not unregister** routes that the plugin has already registered with Javalin. After unload, accessing the old paths usually returns `500 Internal Server Error`, and may continue to return old plugin results; when updating a route-based plugin or when a complete cleanup is required, restart the server.
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin unloaded successfully"
+}
+----
+
+==== /plugin/start (POST)
+
+Starts a loaded plugin. The plugin's `start()` method will be called, which triggers the plugin's lifecycle hooks (`beforeStart()`, `onStart()`, `afterStart()`).
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin started successfully"
+}
+----
+
+==== /plugin/stop (POST)
+
+Stops a running plugin. The plugin's `stop()` method will be called, which triggers the plugin's lifecycle hooks (`beforeStop()`, `onStop()`, `afterStop()`).
+
+.Request body (JSON):
+[source,json]
+----
+{
+  "plugid": "myplugin"
+}
+----
+
+.Response example (success):
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Plugin stopped successfully"
+}
+----
+
+==== /plugin/list (GET)
+
+Lists all currently loaded plugins with their details.
+
+.Response example:
+[source,json]
+----
+{
+  "retCode": 0,
+  "retMsg": "Success",
+  "plugins": [
+    {
+      "pluginId": "myplugin",
+      "version": "1.0.0",
+      "state": "STARTED",
+      "file": "/path/to/plugins/myplugin.jar",
+      "description": "My example plugin",
+      "mountTime": 1761520800000,
+      "mountTimeFormatted": "2026-10-27 10:00:00"
+    },
+    {
+      "pluginId": "anotherplugin",
+      "version": "2.0.0",
+      "state": "STOPPED",
+      "file": "/path/to/plugins/anotherplugin.jar",
+      "description": "Another plugin",
+      "mountTime": 0,
+      "mountTimeFormatted": ""
+    }
+  ]
+}
+----
+
+The `state` field uses PF4J state values: `CREATED`, `DISABLED`, `RESOLVED`, `STARTED`, `STOPPED`, `FAILED`, `UNLOADED`.
+`/plugin/list` lists only currently loaded plugins, so `UNLOADED` is normally not visible; `pluginState` is not the real field name.
+
+=== Notes
+
+1. *Thread safety* – The plugin instance is a singleton during the server's lifetime; ensure that methods like `onStart()` are thread‑safe.
+2. *Resource management* – Database connections obtained via `getDbConnection()` must be managed by the plugin itself; close them proactively.
+3. *Dependency conflicts* – Avoid introducing library versions that conflict with server dependencies; it is recommended to use the `provided` scope for libraries already provided by the server.
+4. *Performance impact* – Plugin execution consumes server resources; avoid performing long‑blocking operations in plugins.

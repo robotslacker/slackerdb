@@ -1,0 +1,313 @@
+== 配置
+
+=== 服务器配置文件模板
+
+....
+# 数据库名称。留空表示使用内置的内存库（名字固定为 memory，不落盘）：
+# 管理接口、sysaux 等内部表都会建在 memory 库里，不需要额外指定。
+data=
+
+# 数据文件保存路径
+# ":memory:" 表示内存模式（重启后数据会丢失）
+# ":ducklake:" 表示 DuckLake 模式（必须配置下方的 ducklake_meta，ducklake_path 可选）
+data_dir=:memory:
+
+# DuckLake 元数据链接
+# 格式：quack:host:port、postgres:...，或 DuckDB/SQLite 元数据文件路径
+# 开头的 "ducklake:" 可写可不写，程序会自动补一次
+# 可选 query 参数会转换成元数据 catalog 的 META_* 选项，例如：
+#   quack:meta-host:4054?token=...&disable_ssl=true
+#   postgres:dbname=lake host=meta-host port=5432?user=lake&password=...
+# data_dir=:ducklake: 时必填，其他模式下忽略
+ducklake_meta=
+
+# DuckLake 数据路径
+# 文件系统路径或 s3 路径（例如 s3://my-bucket/my-data/）
+# data_dir=:ducklake: 时可选（为空时使用 DuckLake 默认位置），其他模式下忽略
+# 多台机器共用一个 metadata 时，应指向所有机器都能访问的共享存储（NFS/S3）
+ducklake_path=
+
+# 运行期间的临时文件目录
+# 磁盘模式：   未指定时默认为 data_dir
+# 内存模式：   未指定时默认为系统临时目录
+# 建议：       为 temp_dir 使用高性能存储
+temp_dir=
+
+# 扩展插件目录
+# 默认：$HOME/.duckdb/extensions
+extension_dir=
+
+# 自定义插件目录
+# 默认：无
+plugins_dir=
+
+# 以后台守护进程方式运行（true/false）。默认是false
+daemon=
+
+# PID 文件位置
+# - 服务器运行期间独占锁定
+# - 如果文件已被其他进程锁定，启动会中止
+# - 未配置则不创建文件，也不加锁。
+pid=
+
+# 日志输出目标（逗号分隔）
+# "CONSOLE" 表示标准输出，文件路径表示写入文件日志
+log=CONSOLE,logs/slackerdb.log
+
+# 日志详细级别
+log_level=INFO
+
+# 主服务端口
+#  0 = 随机分配端口
+# -1 = 禁用网络接口
+# 默认：0（即随机分配端口）
+port=
+
+# 用于指示是否启用数据加密。
+# 如果启用，访问数据库前必须提供密钥。
+# 默认：false
+data_encrypt=false
+
+# 管理 API 端口
+#  0 = 随机分配端口
+# -1 = 禁用接口（默认）
+port_x=
+
+# 网络绑定地址
+bind=0.0.0.0
+
+# 客户端连接空闲超时（秒）
+client_timeout=600
+
+# 组播服务发现：本服务向哪个组播组通报自己。
+# 格式：<组IP>:<端口>（IPv6 组需加方括号：[ff02::1]:46666）
+# IPv4 组必须在 224.0.0.0/4 之内，其中 224.0.0.0/24 为保留段会被拒绝。
+# 默认：不启用服务发现。
+advertise_address=
+
+# 发送组播通告所用的本机网卡。
+# 可填网卡名（eth0、Ethernet）或本机 IPv4 地址；留空则自动选择第一块可用网卡
+# advertise_address 为空时本参数被忽略。
+advertise_nic=
+
+# 数据库打开模式。
+# 默认：READ_WRITE
+access_mode=READ_WRITE
+
+# 最大并发连接数
+# 默认：256
+max_connections=
+
+# SQL REPL 最大并发会话数
+# 每个会话持有一条池外私有连接；超出后新会话立即返回 "Too much connections."
+# 默认：64
+repl_max_connections=64
+
+# 最大工作线程数
+# 默认：CPU 核心数
+max_workers=
+
+# 业务处理线程（在 Netty I/O 线程之外执行 SQL）
+# 默认：0 = 跟随 max_connections（每个会话一个业务线程）
+#  >0 = 显式指定线程数
+# 该值建议应接近并发活跃会话数。
+business_threads=
+
+# 数据库引擎线程数
+# 默认：系统总内存的 80%（GB）/ 10（最小为 1）
+# 建议：根据工作负载进行调整
+threads=
+
+# 内存使用限制：可写绝对大小（K/M/G 后缀），也可写系统总内存的百分比（如 60%）
+# 默认：系统总内存的 80%
+# -1 = 无限制（仅内存模式）
+memory_limit=
+
+# 单条查询的最长执行时间（毫秒），0 = 不限制
+# 作为 DuckDB 的 GLOBAL 设置下发；服务定义 / 请求头 maxExecutionTime 可以按查询覆盖。
+# 服务器 backend 连接、初始化/启动脚本、SQL 历史等内部执行始终豁免
+max_execution_time=
+
+# 数据库模板文件
+template=
+
+# 初始化脚本
+# 仅在首次启动时执行
+# 接受：.sql 文件或目录
+# 若指定目录，该目录下所有文件都会被执行
+init_script=
+
+# 启动脚本
+# 每次启动时执行
+# 接受：.sql 文件或目录
+# 若指定目录，该目录下所有文件都会被执行
+startup_script=
+
+# 系统区域设置
+# 默认：操作系统设置
+locale=
+
+# SQL 命令历史
+# ON = 启用跟踪
+# OFF = 禁用（默认）
+sql_history=OFF
+
+# 连接池中的最小空闲连接数
+connection_pool_minimum_idle=3
+
+# 连接池中的最大空闲连接数
+connection_pool_maximum_idle=10
+
+# 连接生命周期（毫秒）
+connection_pool_maximum_lifecycle_time=900000
+
+# 查询结果缓存配置（单位：字节）
+# - 仅缓存 API 请求结果（JDBC 查询不受影响）
+# - 默认：1GB（1073741824 字节）
+# - 设置为 0 可禁用缓存
+query_result_cache_size=
+
+# 数据服务历史
+#  ON = 启用跟踪
+# OFF = 禁用（默认）
+data_service_history=
+
+# 数据服务 schema 初始化文件/路径
+# - 接受：
+#   * JSON 文件路径（单个 schema）
+#   * 目录路径（加载所有 *.service 文件）
+# - Schema 文件应包含 JSON 格式的服务定义
+data_service_schema=
+
+# 启动时加载的 MCP 定义
+# - 接受：
+#   * JSON 文件路径（单个配置）
+#   * 目录路径（按名字顺序加载所有 *.mcp 文件）
+# - 每个工具条目可设置 "handler": "builtin:<名称>" 以绑定到真实实现
+#   （run_sql、list_tables、describe_table、sample_rows、list_services、
+#    open_session、close_session）。未设置 "handler" 的工具只会回显入参。
+# 默认：空（不加载 MCP 定义；内置工具始终可用）
+mcp_config=
+
+# MCP LLM 服务器配置
+# 格式：<service>:<ip>:<port>:<model>
+# 示例：openai:api.openai.com:443:gpt-4
+# 默认：空（无 LLM 服务器配置）
+mcp_llm_server=
+
+# 用于需要身份验证的服务的 MCP LLM API 密钥
+# 示例：sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# 默认：空（无 API 密钥）
+mcp_llm_key=
+
+# Unix 域套接字文件路径
+# 用于 UDS（Unix Domain Socket）连接，替代 TCP
+# 默认：空（UDS 禁用，使用 TCP）
+# 注意：仅在 Linux/macOS 上支持。在 Windows 上会被忽略。
+socket=
+
+# Quack 远程服务地址
+# 格式：IP:PORT（例如 0.0.0.0:9494）
+# 可选 query：?disable_ssl=true 表示使用明文 HTTP；非本地地址默认使用 HTTPS 自签名证书
+# 默认：无（Quack 禁用）
+quack_addr=
+
+# Quack 认证令牌
+# - 至少 4 个字符
+# - 默认：空（由 DuckDB 随机生成；生成结果会记录在日志中，并可通过 status 命令查看）
+quack_token=
+....
+
+=== 代理配置文件模板
+
+....
+# PID 文件位置
+# - 服务器运行期间独占锁定
+# - 如果文件已被其他进程锁定，启动会中止
+# - 未配置则不创建文件，也不加锁。
+pid=
+
+# 日志输出目标（逗号分隔）
+# "CONSOLE" 表示标准输出，文件路径表示写入文件日志
+log=CONSOLE,logs/slackerdb-proxy.log
+
+# 日志级别
+log_level=INFO
+
+# 以后台守护进程方式运行（true/false）
+# 命令行写法：--daemon true|false，裸写 --daemon 等价于 true。
+# 命令行上显式给出 --daemon 时以此为准，覆盖本配置项。
+# 只有 start 子命令支持后台运行。
+daemon=
+
+# 主服务端口
+#  0 = 随机分配端口
+# -1 = 禁用网络接口
+# 默认：0（随机分配端口）
+port=0
+
+# 管理 API 端口
+#  0 = 随机分配端口（默认）
+# -1 = 禁用接口
+port_x=
+
+# 网络绑定地址
+bind=0.0.0.0
+
+# 组播服务发现：从哪个组播组接收后端数据库的通告。
+# 格式：<组IP>:<端口>（IPv6 组需加方括号：[ff02::1]:46666）
+# 没有默认值：留空即不启用发现
+# 必须与 dbserver 的 advertise_address **逐字一致**
+listener_address=
+
+# 实例根目录。每个子目录是一个数据库实例，子目录名即别名。
+# 留空 = 不启用实例管理
+# 目录结构见"实例管理"一节。
+data_dir=
+
+# dbserver 运行时 jar 的文件名模式（在代理目录、jlib 等目录下按此模式查找）
+# 示例：slackerdb-dbserver-*-standalone.jar
+# 没有默认值：留空时拒绝创建实例（已有实例的启动/停止/销毁不受影响）
+dbserver_jar=
+
+# 托管实例的默认 JVM 参数（逗号或空格分隔）
+# 留空 = 继承代理进程自身的 JVM 参数（通过 DBPROXY_JAVA_OPTS 或启动命令行设置）
+# 单个实例用 create --javavm_options 整体覆盖它
+instance_jvm_options=
+
+# 客户端连接空闲超时（秒）
+client_timeout=600
+
+# 最大工作线程数
+# 默认：CPU 核心数
+max_workers=
+
+# 系统区域设置
+# 默认：操作系统设置
+locale=
+....
+
+注意：所有参数都是可选的。 +
+你可以只保留需要修改的参数。 +
+未配置的参数将使用默认值。
+
+=== 服务发现
+
+UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代理加入同一个组收听，并据此维护别名到后端的映射。
+
+一个别名可以同时对应多台 dbserver（典型场景是多机只读副本或湖）。代理按 `host:port` 为每台独立续租，
+新建连接在这些后端之间做**连接级轮询（Round-Robin）**：选定一台后整条连接钉在该后端上，
+事务、临时表、prepared statement 都不会跨节点。已有连接不受后端列表变化影响。
+
+* 某台进程消失后，它的条目在 15 秒租约到期时自动摘除；优雅停止会立即发 `BYE`，并且只摘自己那一台。
+* 代理**不校验**多台后端的数据是否一致，也不做主动健康检查——"它们服务同一份数据"是部署方的前提。
+* 管理口 `/<别名>/**` 也参与轮询：HTTP 每个请求取下一台可用管理口（跳过 `portX` 未启用的），
+  WebSocket 在握手时取下一台并在整个连接生命周期内钉住。HTTP、WebSocket、PG 数据面各用独立游标，互不干扰。
+
+[cols="1,2",options="header"]
+|===
+| 模块 | 说明
+| dbserver `advertise_address=<组IP>:<端口>` | 一个网段内的组播组
+| dbserver `advertise_nic=<网卡名或本机IP>` | 留空自动选第一块可用网卡
+| dbproxy `listener_address=<组IP>:<端口>` | 必须与 dbserver 的 `advertise_address` 逐字一致
+|===

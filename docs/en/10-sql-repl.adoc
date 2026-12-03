@@ -1,0 +1,341 @@
+== SQL REPL Server
+
+SQL REPL Server provides an asynchronous WebSocket interface for executing SQL queries and fetching results in pages.
+It is useful for long-running queries where you want to avoid blocking the client, and aligns with the MCP (Model Context Protocol) philosophy of using WebSocket for bidirectional communication.
+
+To use it, ensure the management port (port_x) is enabled in server configuration.
+
+=== WebSocket Endpoint
+
+Connect to the WebSocket endpoint:
+
+[cols=",",options="header",]
+|===
+|Attribute |Value
+|Protocol |WebSocket (ws:// or wss://)
+|Path |`+/sql/ws+`
+|===
+
+Once connected, you can send JSON messages with the following general format:
+
+....
+{
+  "id": "unique-request-id",   // used to match responses, echoed back unchanged
+  "type": "message-type",      // one of: start, exec, fetch, cancel, close
+  "data": { ... }              // payload specific to the message type; defaults to {}
+}
+....
+
+The server replies with the same three fields: `id`, `type` (same as the request) and `data`.
+There is **no** `retCode` / `retMsg` — success or failure is reported by `data.status`.
+When a message fails validation or refers to an unknown session, the server replies with an error
+object that carries neither `id` nor `type`:
+
+....
+{ "error": "Field 'sessionId' must be a string" }
+....
+
+Validation errors you may see: `Field 'id' must be a string`, `Field 'type' must be a string`,
+`Field 'data' must be an object`, `Unknown type: <type>`, `Field 'sessionId' must be a string`,
+`Field 'sql' must be a string`, `Field 'fetchSize' must be a number`,
+`Field 'maxRows' must be a number`, `Field 'maxRows' must be a positive number`,
+`Field 'maxExecutionTime' must be a non-negative integer (milliseconds)`,
+`Invalid session`, `Invalid taskId`, `Another SQL is already running`.
+
+`maxRows` is the number of rows the API returns per call (page size), not a database query limit, and must be
+positive.
+
+=== Session Management
+
+A session is created by sending a `start` message. The server returns a `sessionId` that must be included in subsequent messages for the same session.
+
+A session owns its own backend connection. Sessions are released in three ways:
+
+* explicitly, with a `close` message (the session id stops being valid immediately);
+* when the connection that created them disappears - detected by a 10-second heartbeat,
+  because the WebSocket `onClose` callback is not delivered by the Jetty/Javalin
+  combination in use;
+* when a session stays idle (no `start`/`exec`/`fetch`/`cancel`) for longer than
+  `client_timeout` seconds (default 600). Sessions with a running task are never
+  collected this way.
+
+A session that is still running a task is not collected by the idle rule.
+
+Start message:
+
+....
+{
+  "id": "1",
+  "type": "start",
+  "data": {}
+}
+....
+
+Response:
+
+....
+{
+  "id": "1",
+  "type": "start",
+  "data": { "sessionId": "session-123" }
+}
+....
+
+All further messages for this session must include `"sessionId": "session-123"` in their `data` field.
+
+A session owns its own backend connection and can run **one task at a time**; sending `exec` while a
+task is still running answers `{"error": "Another SQL is already running"}`.
+
+=== Execute SQL (async)
+
+Submits a SQL statement for asynchronous execution. Returns a task ID that can be used to fetch results later.
+
+Message:
+
+....
+{
+  "id": "2",
+  "type": "exec",
+  "data": {
+    "sessionId": "session-123",
+    "sql": "SELECT * FROM large_table",
+    "fetchSize": 100,           // optional, default 100; applied to the underlying Statement
+    "maxExecutionTime": 30000   // optional, milliseconds for this execution; 0 = no limit; omit = session/GLOBAL
+  }
+}
+....
+
+Response (returned as soon as the task is accepted, while it is still running):
+
+....
+{
+  "id": "2",
+  "type": "exec",
+  "data": {
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "status": "running",
+    "maxExecutionTime": 30000   // the effective value; echoes the session value when the field is omitted
+  }
+}
+....
+
+`maxExecutionTime` applies to this task only: the server sets the session value before executing and
+restores the previous value when the task ends (success, failure, timeout or cancel), so it never leaks
+into later `exec` calls on the same session. Precedence: `exec.data.maxExecutionTime` >
+client `SET SESSION max_execution_time` > server `max_execution_time` (GLOBAL). The field must be a
+**non-negative integer number of milliseconds**; negative, fractional or non-numeric values are
+rejected (see the validation error list above).
+
+If the SQL fails while executing, the task status becomes `error` and `fetch` reports it as
+`data.status = "error"` with the message in `data.error` (the `exec` response itself only means the
+task was accepted).
+
+`exec` accepts the same SQL as the PostgreSQL wire protocol, including:
+
+* **PL/SQL anonymous blocks** - `DO $$ ... $$`, bare `$$ ... $$` and unwrapped
+  `DECLARE ... BEGIN ... END;` scripts, executed by the same engine the PG path uses;
+* **multi-statement scripts** - every statement is executed in order; if the last statement
+  returns a result set, that result set is the one `fetch` pages through, otherwise the
+  affected-row count of the script's DML statements is reported as `updateCount`.
+  Earlier result sets are discarded, so a script is not a way to get several result sets.
+
+Result values use the representations listed in *Result value types* above
+(ISO-8601 dates/times, Base64 BLOBs, JSON arrays for LIST, JSON objects for STRUCT/MAP).
+
+=== Fetch Results
+
+Retrieves a page of results for a given task ID. The endpoint returns a fixed number of rows (up to `fetchSize` specified in execute) and indicates whether more rows are available.
+
+Message:
+
+....
+{
+  "id": "3",
+  "type": "fetch",
+  "data": {
+    "sessionId": "session-123",
+    "taskId": "550e8400-e29b-41d4-a716-446655440000",
+    "maxRows": 100   // optional, overrides the default page size
+  }
+}
+....
+
+Response:
+
+....
+{
+  "id": "3",
+  "type": "fetch",
+  "data": {
+    "status": "completed",
+    "columns": ["id", "name"],
+    "rows": [
+      {"id": 1, "name": "Alice"},
+      {"id": 2, "name": "Bob"}
+    ],
+    "hasMore": false,     // true while there are more rows
+    "fetched": 2          // rows read so far for this task
+  }
+}
+....
+
+The values of `data.status` and the payload that comes with them:
+
+* `running` — the task is still executing; the payload is **only** `{"status": "running"}`
+  (there are no `rows` / `hasMore` yet);
+* `error` — execution failed: `{"status": "error", "error": "<message>"}`;
+* `completed` with a result set — `columns`, `rows`, `hasMore` and `fetched`; keep calling `fetch`
+  while `hasMore` is true;
+* `completed` without a result set (INSERT/UPDATE/DDL) — `{"status": "completed", "updateCount": <n>}`,
+  with no `rows`;
+* `idle` — the task has finished and its result set/statement have been closed (all rows consumed);
+  a later `fetch` answers with this status.
+
+You can send multiple `fetch` messages until `hasMore` becomes false. Each call returns the next page of rows.
+
+=== Cancel Task
+
+Cancels the task that is currently running in the session. Only `sessionId` is read — `taskId` is
+ignored (a session has at most one running task): the server interrupts the executing thread and
+calls `Statement.cancel()`.
+
+Message:
+
+....
+{
+  "id": "4",
+  "type": "cancel",
+  "data": {
+    "sessionId": "session-123"
+  }
+}
+....
+
+Response:
+
+....
+{
+  "id": "4",
+  "type": "cancel",
+  "data": {
+    "status": "canceled",   // "no-running-statement" when there was nothing to cancel
+    "detail": "statement canceled"
+  }
+}
+....
+
+When `status` is `canceled`, `detail` is either `"future canceled"` (the executing thread was
+interrupted) or `"statement canceled"` (the running statement was cancelled); when there was nothing
+to cancel, `status` is `no-running-statement` and `detail` is an empty string. A successful cancel
+resets the task, so a later `fetch` with the old `taskId` answers `Invalid taskId`.
+
+=== Close Session
+
+Closes the session and releases all associated resources (including any pending tasks).
+
+Message:
+
+....
+{
+  "id": "5",
+  "type": "close",
+  "data": {
+    "sessionId": "session-123"
+  }
+}
+....
+
+Response:
+
+....
+{
+  "id": "5",
+  "type": "close",
+  "data": {
+    "status": "closed"
+  }
+}
+....
+
+After closing, the session ID is no longer valid.
+
+=== Example Workflow (using JavaScript/Node.js)
+
+1. Connect to WebSocket endpoint:
++
+[source,javascript]
+----
+const WebSocket = require('ws');
+const ws = new WebSocket('ws://localhost:8080/sql/ws');
+----
+
+2. Create a session:
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "1",
+  type: "start",
+  data: {}
+}));
+----
+
+3. Execute a long query:
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "2",
+  type: "exec",
+  data: {
+    sessionId: "session-123",
+    sql: "SELECT * FROM huge_table",
+    fetchSize: 500
+  }
+}));
+----
+
+4. Fetch first page:
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "3",
+  type: "fetch",
+  data: {
+    sessionId: "session-123",
+    taskId: "abc123",
+    maxRows: 100
+  }
+}));
+----
+
+5. Fetch subsequent pages until `hasMore` becomes false.
+
+6. Optionally cancel (only `sessionId` is read — it cancels the session's current task):
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "4",
+  type: "cancel",
+  data: {
+    sessionId: "session-123"
+  }
+}));
+----
+
+7. Close the session when done:
++
+[source,javascript]
+----
+ws.send(JSON.stringify({
+  id: "5",
+  type: "close",
+  data: {
+    sessionId: "session-123"
+  }
+}));
+----
+
+*Note:* The examples above assume you handle incoming messages asynchronously. In a real client you would match responses by their `id`.

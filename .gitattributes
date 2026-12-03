@@ -1,0 +1,37 @@
+# ============================================================
+# 换行符策略
+# ============================================================
+# Windows 开发机通常开启 core.autocrlf=true：没有这些规则时，工作区里的
+# *.sh 会被检出成 CRLF，装配进 dist 后在 macOS/Linux 上直接报
+#   bad interpreter: /bin/sh^M
+# 这里按文件类型钉死行尾，让 git 在 add / checkout 两侧都做归一化：
+#   - 脚本类源码进仓库与进工作区都保持 LF（macOS/Linux 可直接执行）
+#   - Windows 批处理检出为 CRLF（cmd.exe 对 LF-only 的 .bat 有已知怪癖）
+* text=auto
+
+# 本文件自身也保持 LF，避免 core.autocrlf=true 的开发机反复改写
+/.gitattributes text eol=lf
+
+*.sh      text eol=lf
+*.bash    text eol=lf
+*.command text eol=lf
+
+# 许可与说明文件统一 LF：发行包里不希望出现 CRLF 的许可证文本
+*.adoc       text eol=lf
+*.md         text eol=lf
+NOTICE       text eol=lf
+LICENSES/**  text eol=lf
+
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+
+# 二进制文件：不做行尾转换，也不参与文本 diff
+*.jar     binary
+*.zip     binary
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.ico     binary
+*.ttf     binary
+*.otf     binary

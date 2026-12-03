@@ -1,0 +1,6 @@
+== Roadmap
+
+* *dbdesk* – planned… a web-based management console and application platform for datasets, dashboards, and data portals.
+* *dbInstall* – planned… a graphical deployment wizard.
+
+…
