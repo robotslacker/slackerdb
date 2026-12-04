@@ -237,12 +237,12 @@ public class CatalogNameTest {
      * 管理接口 + 没有 {@code --data}（发行版最常见的手工启动方式，例如
      * {@code java -jar slackerdb-dbserver-*.jar --portx 43090 start}）。
      *
-     * <p>这是用户报的启动崩溃：{@code DefinitionService} / {@code PortalAccessService} 早期直接拿
+     * <p>这是用户报的启动崩溃：{@code DefinitionService} 早期直接拿
      * {@code ServerConfiguration.getData()} 拼 SQL，空值拼出 {@code create schema if not exists .sysaux}，
      * DuckDB 报 {@code Parser Error: syntax error at or near "."}，<b>整个实例起不来</b>
      * （异常从 {@code DBInstanceX} 构造一路冒到 {@code Main}）。</p>
      *
-     * <p>断言三件事：实例能起来、实例名回落到 {@code memory}、两张内部表真的建在
+     * <p>断言三件事：实例能起来、实例名回落到 {@code memory}、内部定义表真的建在
      * {@code memory.sysaux} 下。</p>
      */
     @Test
@@ -251,7 +251,7 @@ public class CatalogNameTest {
 
         ServerConfiguration cfg = new ServerConfiguration();
         cfg.setPort(0);
-        cfg.setPortX(0);                    // 打开管理接口，才会创建定义/门户访问两个服务
+        cfg.setPortX(0);                    // 打开管理接口，才会创建定义服务
         cfg.setData("");                    // 模拟没传 --data
         cfg.setData_dir(dataDir.toString()); // 磁盘 data_dir + 空 data：不会 ATTACH 任何实例库
         cfg.setSqlHistory("OFF");
@@ -272,10 +272,10 @@ public class CatalogNameTest {
                  ResultSet rs = stmt.executeQuery(
                          "SELECT count(*) FROM information_schema.tables "
                                  + "WHERE table_catalog = 'memory' AND table_schema = 'sysaux' "
-                                 + "AND table_name IN ('definitions', 'portal_access')")) {
+                                 + "AND table_name = 'definitions'")) {
                 assert rs.next() : "information_schema.tables 没有返回行";
-                assert rs.getLong(1) == 2
-                        : "memory.sysaux 下应同时存在 definitions 与 portal_access，实际命中 "
+                assert rs.getLong(1) == 1
+                        : "memory.sysaux 下应存在 definitions，实际命中 "
                                 + rs.getLong(1) + " 张（内部服务建表失败）";
             }
         } finally {
