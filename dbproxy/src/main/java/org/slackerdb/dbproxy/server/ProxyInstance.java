@@ -786,6 +786,7 @@ public class ProxyInstance {
                 }
                 throw new ServerException("Start listener error. " + listenerException.getMessage(), listenerException);
             }
+            serverConfiguration.setPort(protocolServer.getPort());
         }
         else
         {

@@ -30,9 +30,8 @@
   1. 用 Netty NIO 的 `NioServerDomainSocketChannel` 实现 macOS UDS；或
   2. 把文档改成 "Linux only；macOS 忽略并告警"。
 
-  另外 `UdsTest` 目前只按 `!isWindows()` 跳过，所以在 macOS 上会运行并失败
-  （服务端 UDS 被忽略）。在实现 NIO UDS 或改文档之前，不要把它计入 macOS 的
-  通过项；修完后应把它纳入阶段 D 的回归。
+  另外 `UdsTest` 在 epoll 不可用的平台（包括 macOS）上会跳过，不要把它计入 macOS 的
+  通过项；实现 NIO UDS 后应放开跳过条件，并纳入阶段 D 的回归。
 * **dbproxy 自带服务可以在 Intel Mac 运行**（它不加载 DuckDB），但它托管的
   dbserver 实例仍受 0.1 的限制。
 * **Vaadin/dbdesk 的构建**需要 Node/npm（Vaadin Maven 插件会下载前端工具链）；

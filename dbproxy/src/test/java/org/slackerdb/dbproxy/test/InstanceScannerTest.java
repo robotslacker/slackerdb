@@ -128,6 +128,9 @@ class InstanceScannerTest {
         Path upper = root.resolve("Dup");
         writeConf(upper, "data=dup1\nport=31006\nport_x=-1\n");
         Path lower = root.resolve("dup");
+        // macOS 默认的文件系统同样大小写不敏感，两个名字指向同一个目录
+        Assumptions.assumeFalse(Files.exists(lower),
+                "the file system is case-insensitive");
         writeConf(lower, "data=dup2\nport=31007\nport_x=-1\n");
 
         Map<String, ObservedInstance> instances = scanner().scan(root);
@@ -135,6 +138,27 @@ class InstanceScannerTest {
         assertEquals(InstanceState.UNKNOWN, instances.get("Dup").state());
         assertEquals(InstanceState.UNKNOWN, instances.get("dup").state());
         assertNotNull(instances.get("dup").error());
+    }
+
+    @Test
+    @DisplayName("collision check: runs on any file system, leaves other aliases untouched")
+    void caseCollisionsAreMarkedWithoutTheFileSystem() {
+        Map<String, ObservedInstance> instances = InstanceScanner.markCaseCollisions(Map.of(
+                "Dup", stopped("Dup"),
+                "dup", stopped("dup"),
+                "other", stopped("other")));
+
+        assertEquals(InstanceState.UNKNOWN, instances.get("Dup").state());
+        assertEquals(InstanceState.UNKNOWN, instances.get("dup").state());
+        assertNotNull(instances.get("Dup").error());
+        assertNotNull(instances.get("dup").error());
+        assertEquals(InstanceState.STOPPED, instances.get("other").state());
+        assertNull(instances.get("other").error());
+    }
+
+    private static ObservedInstance stopped(String alias) {
+        return new ObservedInstance(alias, Path.of(alias), InstanceState.STOPPED,
+                alias, null, 31000, -1, InstanceProbe.HEALTH_UNKNOWN, null, null, null);
     }
 
     @Test

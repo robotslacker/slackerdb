@@ -1,5 +1,6 @@
 package org.slackerdb.dbproxy.server;
 
+import org.slackerdb.common.exceptions.ServerException;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import com.alibaba.fastjson2.JSONArray;
@@ -424,6 +425,13 @@ public class ProxyInstanceX {
                 .create(config -> config.bundledPlugins.enableCors(
                         cors -> cors.addRule(corsConfig -> corsConfig.anyHost())))
                 .start(serverConfiguration.getBindHost(), serverConfiguration.getPortX());
+
+        // port_x 为 0 时回写实际端口
+        try {
+            serverConfiguration.setPortX(this.managementApp.port());
+        } catch (ServerException e) {
+            throw new IllegalStateException(e);
+        }
 
         this.managementApp.unsafe.routes.before(ctx ->
                 ctx.attribute("startTime", System.currentTimeMillis()));

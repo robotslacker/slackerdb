@@ -404,6 +404,8 @@ public class PostgresProxyServer {
                 }
                 throw bindFailure;
             }
+            // port 为 0 时由操作系统在 bind 时分配，这里取回实际端口
+            port = ((InetSocketAddress) future.channel().localAddress()).getPort();
             logger.info("[PROXY] Listening on {}:{}", bind, port);
             portReady = true;
             future.channel().closeFuture().sync();
@@ -411,6 +413,12 @@ public class PostgresProxyServer {
             workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
             bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
         }
+    }
+
+    /** 监听端口；就绪后为实际绑定的端口。 */
+    public int getPort()
+    {
+        return port;
     }
 
     public boolean isPortReady()

@@ -11,7 +11,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -83,17 +82,6 @@ public class ServerConfiguration extends Throwable {
         data_dir = default_data_dir;
         dbserver_jar = default_dbserver_jar;
         instance_jvm_options = default_instance_jvm_options;
-        // 初始化默认一个系统的临时端口
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        } catch (IOException e) {
-            throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-        }
-        try (ServerSocket socket = new ServerSocket(0)) {
-            portX = socket.getLocalPort();
-        } catch (IOException e) {
-            throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-        }
     }
 
     // 读取参数配置文件
@@ -438,14 +426,6 @@ public class ServerConfiguration extends Throwable {
                     Utils.getMessage("SLACKERDB-00005", "port", pPort)
             );
         }
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
-
         if (tempPort < -1)
         {
             throw new ServerException(
@@ -458,13 +438,6 @@ public class ServerConfiguration extends Throwable {
     public void setPort(int pPort) throws ServerException
     {
         int tempPort = pPort;
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
         if (tempPort < -1)
         {
             throw new ServerException(
@@ -486,14 +459,6 @@ public class ServerConfiguration extends Throwable {
                     Utils.getMessage("SLACKERDB-00005", "port", pPort)
             );
         }
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
-
         if (tempPort < -1)
         {
             throw new ServerException(
@@ -506,13 +471,6 @@ public class ServerConfiguration extends Throwable {
     public void setPortX(int pPort) throws ServerException
     {
         int tempPort = pPort;
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
         if (tempPort < -1)
         {
             throw new ServerException(

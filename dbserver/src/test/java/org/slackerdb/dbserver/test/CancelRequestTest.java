@@ -79,7 +79,7 @@ public class CancelRequestTest {
      * 用 count(*) 包住以避免客户端侧传输成为瓶颈。
      */
     private static String longQuery() {
-        return "SELECT count(*) FROM (SELECT sum(a.i * b.i) FROM range(200000) a(i), range(200000) b(i)) t";
+        return "SELECT count(*) FROM (SELECT sum(a.i * b.i) FROM range(600000) a(i), range(600000) b(i)) t";
     }
 
     private static int sessionCount() {

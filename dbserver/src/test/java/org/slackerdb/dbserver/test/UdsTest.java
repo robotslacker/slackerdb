@@ -6,11 +6,11 @@
 
 package org.slackerdb.dbserver.test;
 
+import io.netty.channel.epoll.Epoll;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slackerdb.common.exceptions.ServerException;
-import org.slackerdb.common.utils.OSUtil;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slf4j.Logger;
@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>清理资源</li>
  * </ol>
  * <p>
- * 注意：此测试仅在 Linux/macOS 上运行，Windows 下直接返回成功（避免 mvn test skipped 告警）。
+ * 注意：此测试仅在 Linux（epoll 可用）上运行，其它平台跳过。
  */
 public class UdsTest {
 
@@ -54,8 +54,8 @@ public class UdsTest {
 
     @BeforeAll
     static void initAll() throws ServerException {
-        // Windows 不支持 UDS，直接跳过
-        assumeTrue(!OSUtil.isWindows(), "UDS is not supported on Windows");
+        // 服务端 UDS 依赖 epoll，Windows / macOS 上直接跳过
+        assumeTrue(Epoll.isAvailable(), "UDS requires Netty epoll (Linux only)");
 
         // 确保之前的 socket 文件已清理
         File socketFile = new File(SOCKET_PATH);
@@ -90,7 +90,7 @@ public class UdsTest {
 
     @AfterAll
     static void tearDownAll() {
-        // 如果 Windows 下未初始化，直接返回
+        // 如果测试被跳过、实例未初始化，直接返回
         if (dbInstance == null) {
             return;
         }

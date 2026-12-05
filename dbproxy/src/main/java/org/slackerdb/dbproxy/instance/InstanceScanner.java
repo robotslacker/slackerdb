@@ -70,6 +70,15 @@ public final class InstanceScanner {
             probed.put(alias, probe.probe(alias, dir));
         });
 
+        return markCaseCollisions(probed);
+    }
+
+    /**
+     * 把忽略大小写后重名的别名全部标为 {@code UNKNOWN}，结果按别名排序。
+     *
+     * <p>独立成方法是为了在大小写不敏感的文件系统上也能测试：那里建不出这样的两个目录。</p>
+     */
+    public static Map<String, ObservedInstance> markCaseCollisions(Map<String, ObservedInstance> probed) {
         // 大小写不敏感的系统上它们是同一个名字；Linux 上允许并存，但代理路由无法区分，只能都标 UNKNOWN
         Map<String, List<String>> byLowerCase = new LinkedHashMap<>();
         for (String alias : probed.keySet()) {

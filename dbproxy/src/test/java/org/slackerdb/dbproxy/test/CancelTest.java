@@ -123,7 +123,7 @@ public class CancelTest {
 
     /** 一条自然耗时约 11 秒的查询（尺寸沿用 dbserver 侧实测标定）。 */
     private static String longQuery() {
-        return "SELECT count(*) FROM (SELECT sum(a.i * b.i) FROM range(200000) a(i), range(200000) b(i)) t";
+        return "SELECT count(*) FROM (SELECT sum(a.i * b.i) FROM range(600000) a(i), range(600000) b(i)) t";
     }
 
     private static boolean isCancelError(SQLException e) {
