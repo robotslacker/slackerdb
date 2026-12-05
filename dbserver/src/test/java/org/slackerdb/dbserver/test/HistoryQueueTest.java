@@ -42,15 +42,15 @@ public class HistoryQueueTest {
     static DBInstance dbInstance;
 
     private static final String HISTORY_TABLE_DDL = """
-            CREATE TABLE memory.sysaux.SQL_HISTORY
+            CREATE TABLE hist.sysaux.SQL_HISTORY
             (
                 ID             BIGINT PRIMARY KEY,
                 ServerID       INT,
                 SessionID      INT,
                 ClientIP       TEXT,
-                StartTime      DateTime,
-                EndTime        DateTime,
-                Elapsed        INT GENERATED ALWAYS AS (DATEDIFF('SECOND', StartTime, EndTime)),
+                StartTime      TIMESTAMP,
+                EndTime        TIMESTAMP,
+                Elapsed        INT,
                 SqlID          INT,
                 SQL            TEXT,
                 SqlCode        INT,
@@ -208,15 +208,17 @@ public class HistoryQueueTest {
         awaitTrue(() -> historyRowCount() > 0, 20_000, "历史记录未能正常落库");
 
         int n = 0;
+        int firstBroken = 0;
         boolean restoreLogging = false;
         try {
-            // 2) 破坏历史表结构，使后续历史写入必然失败（列不匹配 -> prepare/execute 抛异常）。
+            // 2) 让 histProbe 的历史写入在 execute 阶段必然失败（CHECK 约束），整批回滚。
             //    这是预期内的失败，先静音日志再动手，避免 ERROR 堆栈干扰阅读。
             silenceExpectedFailureLogs();
             restoreLogging = true;
             breakHistoryTable();
 
             // 3) 持续产生历史记录，让消费线程真实撞上写入失败，并跨过多个重试周期
+            firstBroken = n + 1;
             long deadline = System.currentTimeMillis() + 8_000;
             try (Connection conn = connect()) {
                 conn.setAutoCommit(false);
@@ -240,35 +242,31 @@ public class HistoryQueueTest {
             }
         }
 
-        // 残缺表期间的历史记录全部丢失，因此这里必然是 0；
-        // 后面只要能重新落库，就证明消费线程真的自愈了，而不是靠残留数据碰巧达标。
-        long rowsBeforeRestore = historyRowCount();
-        assert rowsBeforeRestore == 0
-                : "残缺表期间不应有任何历史记录落库，实际 " + rowsBeforeRestore + " 条";
-
-        long recoveredDeadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < recoveredDeadline && historyRowCount() == 0) {
-            try (Connection conn = connect()) {
-                conn.setAutoCommit(false);
-                try (Statement stmt = conn.createStatement()) {
-                    stmt.execute("INSERT INTO histProbe VALUES (" + (++n) + ")");
-                }
-                conn.commit();
-            }
-            Thread.sleep(200);
-        }
-
-        assert historyRowCount() > 0 : "后端恢复后历史记录应能继续落库";
+        // 契约："审计记录不能丢"。残缺表期间产生的记录必须留在消费端（pending 或队列里），
+        // 表恢复后全部补写进去 —— 而不是像改造前那样随回滚整批丢弃。
+        final int lastBroken = n;
+        final int brokenFrom = firstBroken;
+        final int expected = lastBroken - brokenFrom + 1;
+        assert expected > 0 : "残缺表期间没有产生任何历史记录，用例无效";
+        awaitTrue(() -> probeHistoryCount(brokenFrom, lastBroken) == expected, 30_000,
+                "残缺表期间产生的 " + expected + " 条历史记录在恢复后应全部落库");
         assert historyThreadAlive() : "历史消费线程应持续存活";
     }
 
-    /** 故意把历史表换成缺少 ServerID 等列的残缺结构，用来触发写入失败。 */
+    /**
+     * 故意让历史写入在 <b>execute 阶段</b>失败：列结构完全正确（prepare 能成功、记录会被取出队列），
+     * 但 CHECK 约束拒绝 histProbe 的语句。
+     *
+     * <p>必须是 execute 阶段失败才测得到"丢数据"：改造前的消费端在这里 rollback 并整批丢弃已取出的记录；
+     * 若只是把表结构改坏，prepare 就会失败、记录根本没出队，新旧代码都不会丢，区分不出来。</p>
+     */
     private static void breakHistoryTable() throws Exception {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute("DROP TABLE IF EXISTS memory.sysaux.SQL_HISTORY");
-                stmt.execute("CREATE TABLE memory.sysaux.SQL_HISTORY (ID BIGINT)");
+                stmt.execute("DROP TABLE IF EXISTS hist.sysaux.SQL_HISTORY");
+                stmt.execute(HISTORY_TABLE_DDL.replace("SQL            TEXT,",
+                        "SQL            TEXT CHECK (SQL NOT LIKE 'INSERT INTO histProbe%'),"));
             }
             conn.commit();
         }
@@ -279,17 +277,33 @@ public class HistoryQueueTest {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute("DROP TABLE IF EXISTS memory.sysaux.SQL_HISTORY");
+                stmt.execute("DROP TABLE IF EXISTS hist.sysaux.SQL_HISTORY");
                 stmt.execute(HISTORY_TABLE_DDL);
             }
             conn.commit();
         }
     }
 
+    /** 统计 histProbe 的 INSERT 语句里，取值落在 [from, to] 的那些在历史表中出现了几条（按 SQL 原文去重）。 */
+    private static long probeHistoryCount(int from, int to) {
+        try (Connection conn = connect();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(
+                     "SELECT COUNT(DISTINCT SQL) FROM hist.sysaux.SQL_HISTORY "
+                             + "WHERE SQL LIKE 'INSERT INTO histProbe VALUES (%' "
+                             + "AND TRY_CAST(regexp_extract(SQL, '\\((\\d+)\\)', 1) AS INTEGER) "
+                             + "BETWEEN " + from + " AND " + to)) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
+        catch (Exception e) {
+            return 0;
+        }
+    }
+
     private static long historyRowCount() {
         try (Connection conn = connect();
              Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM memory.sysaux.SQL_HISTORY")) {
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM hist.sysaux.SQL_HISTORY")) {
             return rs.next() ? rs.getLong(1) : 0;
         }
         catch (Exception e) {

@@ -53,7 +53,8 @@ public class ProxyInstance {
     public LocalDateTime bootTime = null;
 
     // 实例的状态
-    public String instanceState = "IDLE";
+    // volatile：启动/停止线程写，监控、管理口与调用方轮询它（while (!"RUNNING".equals(...))）
+    public volatile String instanceState = "IDLE";
 
     // 监听器（Netty）启动的最长等待时间。正常情况下 1 秒内就绪；60 秒是给
     // "起不来但也没立刻报错"的情况兜底，保证 start() 最终一定会返回而不是永久挂住。

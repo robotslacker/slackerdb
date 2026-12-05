@@ -1,7 +1,9 @@
 package org.slackerdb.common.utils;
 
+import java.util.Collection;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -75,6 +77,23 @@ public class BoundedQueue<T> {
      */
     public T poll() {
         return queue.poll();
+    }
+
+    /**
+     * 等待最多 {@code timeout}，取出队首元素；超时仍为空返回 {@code null}。
+     *
+     * <p>消费端用它代替"排空后固定 sleep"：有数据立刻处理，生产者被背压阻塞的时间不会被白白拉长。</p>
+     */
+    public T poll(long timeout, TimeUnit unit) throws InterruptedException {
+        return queue.poll(timeout, unit);
+    }
+
+    /**
+     * 一次最多取出 {@code maxElements} 个元素放进 {@code target}，返回实际取出的个数。
+     * 取出后会唤醒因队列满而阻塞的生产者。
+     */
+    public int drainTo(Collection<? super T> target, int maxElements) {
+        return queue.drainTo(target, maxElements);
     }
 
     /**

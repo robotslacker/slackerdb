@@ -5,7 +5,7 @@
 # 布局约定：
 #   发行包：<dist>/bin/dbcli.sh       -> 包根 <dist>/      jar 在 jlib/
 #   开发树：dbcli/bin/dbcli.sh        -> 模块根 dbcli/     jar 在 target/
-# 因此脚本先切到"包根"，再按 jlib/ -> target/ 的顺序找 jar。
+# 因此脚本先算出"包根"，再按 jlib/ -> target/ 的顺序找 jar（不改变当前目录）。
 #
 # 用法：本脚本把所有参数原样透传给 dbcli。没有 start/stop/status 子命令，
 # 后台运行就是给 dbcli 加 --daemon true 与 --pidfile：
@@ -18,8 +18,10 @@
 # 环境变量：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java；
 # DBCLI_JAVA_OPTS 里的内容会作为 JVM 参数追加到 java 命令行。
 
-SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)
-cd "${SCRIPT_PATH}/.." || exit 1
+# 包根的绝对路径。注意：**不要 cd 过去** —— dbcli 的相对路径（--execute 的脚本、--home_dir 等）
+# 和 HOME 的默认值都以"调用者的当前目录"为准（见 --home_dir 的帮助）。改造前这里 cd 到包根，
+# "bin/dbcli.sh --execute soak.sql" 会去包根找 soak.sql，输出目录也默认落进安装目录。
+PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 
 # 选 java：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java
 if [ -n "${SLACKERDB_JAVA_HOME}" ]; then
@@ -48,14 +50,14 @@ esac
 
 # jar 名不要硬编版本号：用 glob 取第一个匹配
 JAR_FILE=""
-for f in jlib/slackerdb-dbcli-*.jar; do
+for f in "${PKG_ROOT}"/jlib/slackerdb-dbcli-*.jar; do
     if [ -f "$f" ]; then
         JAR_FILE="$f"
         break
     fi
 done
 if [ -z "${JAR_FILE}" ]; then
-    for f in target/slackerdb-dbcli-*-standalone.jar; do
+    for f in "${PKG_ROOT}"/target/slackerdb-dbcli-*-standalone.jar; do
         if [ -f "$f" ]; then
             JAR_FILE="$f"
             break

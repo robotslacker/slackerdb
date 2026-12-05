@@ -150,6 +150,8 @@ locale=
 # SQL 命令历史
 # ON = 启用跟踪
 # OFF = 禁用（默认）
+# 记录写入实例库的 <data>.sysaux.SQL_HISTORY，随 data 持久化（纯内存实例则在该内存库中）。
+# 只读实例（access_mode=READ_ONLY）不支持，配置为 ON 时忽略并告警。
 sql_history=OFF
 
 # 连接池中的最小空闲连接数
@@ -170,6 +172,7 @@ query_result_cache_size=
 # 数据服务历史
 #  ON = 启用跟踪
 # OFF = 禁用（默认）
+# 记录写入实例库的 <data>.sysaux.API_HISTORY，存放规则与 sql_history 相同。
 data_service_history=
 
 # 数据服务 schema 初始化文件/路径
@@ -201,7 +204,7 @@ mcp_llm_server=
 mcp_llm_key=
 
 # Unix 域套接字文件路径
-# 用于 UDS（Unix Domain Socket）连接，替代 TCP
+# 用于 UDS（Unix Domain Socket）连接，替代 TCP（仅支持 Linux；macOS/Windows 上忽略并告警）
 # 默认：空（UDS 禁用，使用 TCP）
 # 注意：仅在 Linux/macOS 上支持。在 Windows 上会被忽略。
 socket=

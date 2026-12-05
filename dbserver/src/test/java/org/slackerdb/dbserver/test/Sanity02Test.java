@@ -67,7 +67,7 @@ public class Sanity02Test {
             TimeUnit.SECONDS.sleep(3);
         }
         catch (InterruptedException ignored) {}
-        ResultSet rs = pgConn1.createStatement().executeQuery("Select Count(*) From memory.sysaux.SQL_HISTORY");
+        ResultSet rs = pgConn1.createStatement().executeQuery("Select Count(*) From mem.sysaux.SQL_HISTORY");
         if (rs.next())
         {
             assert rs.getInt(1) > 20;

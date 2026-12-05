@@ -18,12 +18,12 @@
 | 2 | 客户端断开后代理不关闭上游，后端会话/事务/连接悬挂 600 秒 | dbproxy | 高 | ✅ 已复现 + 修复 |
 | 3 | 代理双向转发没有背压，大结果集全部堆在代理内存 | dbproxy | 高 | ✅ 已复现 + 修复 |
 | 4 | 空闲超时会误杀长查询（dbserver 查完即断并回滚；dbproxy 查询中途断开） | dbserver / dbproxy | 高 | ✅ 已复现 + 修复 |
-| 5 | 审计队列"满则阻塞"+ 消费端持续失败时退化到 1 条/5 秒，可拖垮整个服务 | dbserver / common | 高 | ❌ 需要产品决策 |
+| 5 | 审计记录会在写库失败、停机时丢失，且审计表在纯内存库里、重启即清空 | dbserver / common | 高 | ✅ 已修复（含存放位置，按决定随 data 存放） |
 | 6 | 会话清理不是异常安全的，任一步出错都会泄漏连接池连接 | dbserver | 中 | ✅ 修复（无专门用例） |
-| 7 | macOS 平台缺口：UDS 不可用、Intel Mac 缺原生库，且测试统计里看不出来 | dbserver / 发行 | 中 | ❌ 需要产品决策 |
+| 7 | macOS 平台缺口：UDS 不可用、Intel Mac 缺原生库，且测试统计里看不出来 | dbserver / 发行 | 中 | ✅ 已决定：文档改为"UDS 仅支持 Linux" |
 | 8 | `e.getMessage().contains(...)` 在 message 为 null 时抛 NPE，掩盖真实错误 | dbserver | 中 | ✅ 修复 |
 | 9 | 代理会话号类型混用（Long 当 int 强转）、共享线程被改名、TRACE 下 ByteBuf 泄漏 | dbproxy | 低 | ✅ 修复 |
-| 10 | `activeSessions` 实际统计的是"正在处理的请求数"，监控口径错误 | dbserver | 低 | ❌ 改名会影响对外字段 |
+| 10 | `activeSessions` 实际统计的是"正在处理的请求数"，监控口径错误 | dbserver | 低 | ⏸ 已决定：暂不改动 |
 
 ---
 
@@ -95,24 +95,49 @@
   回归用例：`ConnectionRobustnessTest#queryLongerThanClientTimeoutKeepsConnection`、
   `ProxyConnectionRobustnessTest#proxyIdleTimeoutDoesNotCutLongQuery`。
 
-## 5. 审计队列"满则阻塞"可拖垮整个服务
+## 5. 审计记录会丢失（决定：审计记录不能丢，高优先）
 
-* **位置**：`common/.../utils/BoundedQueue.java:40-70`（`offer` 用 `put` 一直等到有空位）；
-  `dbserver/.../server/DBInstance.java:326-434`（消费线程），以及 `330`、`1896` 两处注释。
-* **证据**：
-  * 生产者（所有协议路径，每条语句 INSERT 和 UPDATE 各一条记录）在队列满（1 万条）时会**无限期阻塞**。
-  * 消费者每次排空后 `sleep(1s)`，突发流量下生产者至少要等这一秒。
-  * 消费者写库持续失败时（磁盘满、`sysaux.SQL_HISTORY` 被改动），每轮失败会丢掉当前这条记录，再退避 5 秒重连，
-    **实际消费速度退化到约 1 条/5 秒**，队列很快写满，所有业务线程卡在 `offer`，整个服务看起来像挂死。
-  * `DBInstance.java:330, 1896` 的注释写的是"队列满后生产者丢数据"，和代码的实际行为相反。
-* **影响面**：审计写入出故障时，整个数据库服务不可用（不只是审计受影响）。
-* **修法（建议）**：
-  1. 消费端改为阻塞式 `poll(timeout)`，去掉固定的 `sleep(1s)`（纯性能改进，没有争议）；
-  2. 生产端改为"有限等待"（例如最多等 `N` 毫秒），超时后按策略**丢弃并计数/告警**，或**拒绝语句**；
-  3. 消费端持续失败时进入"熔断"状态，并在 `/status` 中暴露出来。
-* **本轮修不修**：不修。
-* **理由**：`BoundedQueue` 的注释明确写着"审计数据任何情况下都不能丢"，这是产品层面的取舍
-  （优先审计完整还是优先服务可用），需要负责人决定策略后再改。只改第 1 点不能解决根本问题，所以本轮不单独改。
+* **位置**：`common/.../utils/BoundedQueue.java:40-70`；`dbserver/.../server/DBInstance.java:300-434`（消费线程）、
+  `1789-1820`（`stop()`）、`1549-1596`（审计表建在 `memory` 库）。
+* **证据**（共四处，前三处会在进程运行期间丢记录）：
+  1. **写库失败时整批丢弃**：消费端每 1000 条提交一次。`execute` 失败后执行 `rollback`，已取出队列的本批记录
+     （最多 999 条，加上出错的那一条）随之丢失。**复现**：用 CHECK 约束让探针语句的审计写入失败约 8 秒，
+     恢复后原代码丢了 **137 条**。
+  2. **停机时丢弃**：`stop()` 先中断消费线程，再停协议服务。消费线程退出时队列里还没写的记录直接丢失；
+     如果会话仍在运行、队列又已写满，生产者会永久阻塞在 `offer` 上。
+  3. **吞吐浪费**：消费端每次排空后固定 `sleep(1s)`，突发流量下生产者至少被多卡一秒。
+  4. **跨重启丢失**：`SYSAUX.SQL_HISTORY` 建在 DuckDB 的 `memory` 库里（实例数据文件另行 `ATTACH`），
+     **进程一重启（包括崩溃）审计记录就全部清空**。
+  另外，`DBInstance` 的两处注释写的是"队列满后生产者丢数据"，与实际的"满则阻塞"相反。
+* **影响面**：审计不完整，而且丢失没有任何告警。
+* **修法与处理**：
+  * 已修（1）：消费端维护 `pending` 批次，提交成功才清空；失败时保留整批，重连后按原顺序重放
+    （INSERT 在回滚后重放是安全的，UPDATE 按 ID 覆盖、天然幂等）。
+  * 已修（2）：`stop()` 改为先停协议服务（管理服务本来就先停），再请求消费线程"写完剩余记录后退出"，最多等 30 秒。
+    超时后强制停止，未落库的记录逐条以 `[SQLHistory][UNPERSISTED]` 写入 ERROR 日志，作为最后一道兜底，可事后补录。
+  * 已修（3）：改为阻塞式 `poll(200ms)` 加 `drainTo`，有数据立刻处理。
+  * 修正了两处错误注释。
+  * **保留**"队列满则阻塞"：这是"不能丢"的必然代价。后端持续写不进去时业务会被拖慢，由背压告警日志和
+    `/status` 的 `usage.sqlHistoryThreadAlive` 暴露出来。
+  * 已修（4），按决定"随 data 放在实例库里，不单独建库"：`SQL_HISTORY`、`API_HISTORY` 都建在
+    `"<data>".sysaux` 下（`DBInstance#sysauxSchema()`），所有语句写明库名。磁盘实例写进 `<data>.db`，重启后仍在，
+    ID 接着库里的最大值编号；纯内存实例写进那个内存实例库；只读实例两个功能都不启用（配置为 ON 时告警）。
+    API_HISTORY 原来没写库名，同样落在 `memory` 里，一并修正。
+  * 两类审计的消费线程合并为 `AuditHistoryWriter`：API_HISTORY 原来也有"写失败整批丢弃、停机直接中断"的问题，
+    现在与 SQL_HISTORY 同样保留重放、停机先写完。另外修了 `Cached` 为 null 时拆箱 NPE 让整批失败的问题。
+  * DuckLake 兼容：DuckLake 不支持 `PRIMARY KEY` 和生成列（已实测：`Not implemented Error`），照搬原 DDL 会让
+    DuckLake 实例开启审计时启动失败。处理方式：`Elapsed` 改为普通列、写入时按原来的 `DATEDIFF('SECOND', StartTime, EndTime)`
+    计算（所有模式统一）；主键只在非 DuckLake 模式下声明，ID 由服务端单调分配，不会重复。
+    以前两张表每次启动都重建、从未落盘，所以改表结构不涉及迁移。
+    注意：DuckLake 下每条审计都会执行一次 UPDATE（补结束时间），会产生较多小文件，已按每 1000 条一个事务合并提交；
+    数据量大时需要定期做 DuckLake 的文件合并。
+  * 审计表现在会随实例持续增长，目前没有保留期或清理机制。
+* **验证**：`HistoryQueueTest#historyThreadSurvivesBackendFailureAndRecovers` 的契约从"故障期间的记录全部丢失"
+  改为"故障期间产生的每一条都要在恢复后落库"，并把故障注入点改到 `execute` 阶段
+  （原来的注入方式是把表结构改坏，`prepare` 阶段就失败，记录根本没出队，测不出丢失）。原代码失败（丢 137 条），新代码通过。
+  新增 `AuditHistoryPlacementTest`：磁盘实例重启两次后直接打开 `.db` 文件核对两轮的 SQL/API 审计都在且 ID 不重复
+  （同时覆盖了停机排空和 `Elapsed` 计算）；纯内存实例的表在实例库而不在 `memory`；只读实例不建表、照常启动；
+  DuckLake 实例能建表、能写，停机后重新挂载数据湖核对记录完整。
 
 ## 6. 会话清理不是异常安全的
 
@@ -128,20 +153,16 @@
 * **理由**：行为不变（仍然一律回滚，仍然向上抛异常），只补上异常路径，同时去掉重复代码。
   没有专门的故障注入用例（要让 DuckDB Appender 稳定地在 close 时失败比较困难），由现有的会话、COPY、事务相关用例做回归。
 
-## 7. macOS 平台缺口
+## 7. macOS 平台缺口（决定：UDS 仅支持 Linux，macOS 支持日后再议）
 
 * **位置**：`dbserver/.../server/PostgresServer.java:717`（UDS 只走 epoll）；DuckDB JDBC 只带 `macos_arm64` 原生库；
   `dbserver/src/test/.../UdsTest.java:58`。
 * **证据**：在 macOS 上 `Epoll.isAvailable()` 为 false，`--socket` 被忽略，只打印一条告警，但手册写的是"Linux and macOS"。
-  `UdsTest` 在 `@BeforeAll` 里用 assumption 跳过，surefire 报告记为 **"Tests run: 0"，不计入 Skipped**，所以在测试统计里看不到这个缺口。
+  `UdsTest` 在 `@BeforeAll` 里用 assumption 跳过，surefire 报告记为 "Tests run: 0"，不计入 Skipped。
   Intel Mac 加载 DuckDB 时直接失败（详见 `docs/MACOS-VERIFICATION.md` §0.1）。
-* **影响面**：macOS 上使用 UDS 的部署会悄悄退化为"没有监听"；Intel Mac 完全不可用。
-* **修法（建议）**：(a) 用 Netty `KQueue`（`netty-transport-native-kqueue`）实现 macOS 的 UDS，或者
-  (b) 修改文档，写明"Linux only"，并让 `--socket` 在不支持的平台上**启动失败**而不是只告警。
-  另外，`UdsTest` 应改为方法级 assumption，让"跳过"出现在统计里。
-* **本轮修不修**：不修。
-* **理由**：(a) 要新增原生依赖，属于平台支持范围的决策，(b) 是对外行为变更。本轮只把它写进测试基线
-  （`docs/MACOS-TEST-BASELINE.md`），保证不被遗漏。
+* **处理**：按决定修改文档：`docs/en|zh_cn/04-jdbc.adoc`、`02-configuration.adoc`、`--socket` 帮助文本，以及
+  `docs/MACOS-VERIFICATION.md` 都改为"UDS 仅支持 Linux；macOS/Windows 忽略并告警"。代码行为不变。
+* **遗留**：Intel Mac 原生库问题仍需在发布说明中写明。
 
 ## 8. `e.getMessage().contains(...)` 的 NPE
 
@@ -179,10 +200,151 @@
 * **影响面**：运维和 dbdesk 看到的 "Active Sessions" 几乎总是 0 或 1，容量判断会因此失真。
 * **修法（建议）**：新增 `inFlightRequests` 字段承载现在的含义，`activeSessions` 改为"有请求正在执行的会话数"，
   或者直接取 `dbSessions.size()`，并同步更新 dbdesk 和文档。
-* **本轮修不修**：不修。
+* **本轮修不修**：不修（已决定暂不改动）。
 * **理由**：这是对外的状态接口字段，改含义会影响 dbdesk 和外部监控，需要和接口使用方一起改。
 
 ---
+
+## 第二轮：dbcli 审计与重构前置问题（2026-12-05）
+
+范围：按要求重点看 dbcli，并找出"后期重构之前必须先修或先补"的问题。本节的"位置"行号以提交 `0f5bb4ce`（第一轮修复）为准。
+标注 **【前置】** 的是重构的阻碍项：不先处理，重构就缺少安全网，或者会把隐患带进新结构。
+
+### 总览
+
+| # | 问题 | 模块 | 严重度 | 本轮 |
+|---|------|------|--------|------|
+| 11 | `dbcli.sh` 切到包根再启动，用户给的相对路径全部失效 | dbcli | 高 | ✅ 已复现 + 修复 |
+| 12 | `_HOST` 拉起后台进程时卡 30 秒并误报失败、输出丢失；读标准输入的命令永久挂起 | dbcli | 高 | ✅ 已复现 + 修复 |
+| 13 | 启动包上限 1024 字节（PG 是 10000），超出无声断开；长度小于 4 的帧会抛异常 | dbserver / dbproxy | 中 | ✅ 已复现 + 修复 |
+| 14 | `common` / `plugin` / `dbproxy` 的二进制 jar 里打进了 `.java` 源码 | 构建 | 中 | ✅ 修复 |
+| 15 | 启动脚本写死版本号；`cd` 没加引号，安装路径带空格就启动失败 | dbserver / dbproxy | 中 | ✅ 已复现 + 修复 |
+| 16 | `instanceState` 被跨线程轮询却不是 volatile；状态机用裸字符串 | dbserver / dbproxy | 中 | 🟡 加 volatile；改枚举留给重构 **【前置】** |
+| 17 | `_HOST` 输出用 `Charset.defaultCharset()` 解码（JDK 18+ 恒为 UTF-8），中文 Windows 乱码 | dbcli | 低 | ✅ 修复 |
+| 18 | 随包 JDBC 驱动（6.4 万行）自身 0 个测试，服务端测试大多走官方 pgjdbc | dbdriver | 高 | ❌ **【前置】** 重构协议前先补 |
+| 19 | 协议层在 dbserver / dbproxy 各有一份（9 个消息类 + 帧编解码），已经出现分叉 | dbserver / dbproxy | 中 | ❌ **【前置】** |
+| 20 | 契约测试依赖仓库里不存在的 `dbdesk-docs/contract/`，在任何平台上都不会执行 | 测试 | 中 | ❌ **【前置】** |
+| 21 | dbcli 把整个结果集读进内存；退出码约定的文档与实现矛盾 | dbcli | 中 | ❌ 需要决策 **【前置】** |
+| 22 | 管理服务停止时不关闭自己复制出来的系统连接，同一进程内无法重启同一个磁盘实例 | dbserver | 中 | ✅ 已复现 + 修复 |
+| 23 | 只读实例只要开着管理端口就启动失败（`sysaux.definitions` 无条件建表） | dbserver | 高 | ✅ 已复现 + 修复 |
+
+### 11. `dbcli.sh` 破坏相对路径
+
+* **位置**：`dbcli/bin/dbcli.sh:21-22`（`cd "${SCRIPT_PATH}/.."`）；同类写法还有 `dbcli/bin/dbcli.bat:27-28`。
+* **证据**：脚本先 `cd` 到包根再 `exec java`。`--home_dir` 的帮助文本明确写着"默认当前目录"，脚本注释里的示例
+  `bin/dbcli.sh --execute soak.sql` 也是相对路径。**复现**：在 `/tmp/x` 下执行 `dbcli.sh --execute rel.sql`，报
+  `Script file [rel.sql] does not exist (searched [...]/dbcli/rel.sql)`，dbcli 是在包根下找的文件。
+* **影响面**：所有用相对路径的调用方式都会失败。HOME 和 OUTPUT 的默认值还会落进安装目录（可能只读）。
+* **修法**：脚本只计算包根的绝对路径用来找 jar，不再改变当前目录。
+* **本轮修不修**：修（`.sh`）。`.bat` 有相同问题，但本机无法验证 Windows，留给 Windows 回归时一起改。
+* **理由**：实测修复后相对路径正常，路径带空格也正常。
+
+### 12. `_HOST` 的子进程处理
+
+* **位置**：`dbcli/.../engine/command/HostCommand.java:122-140`。
+* **证据**：
+  * 命令退出后，每路输出最多等 30 秒，等的是管道 EOF。命令如果拉起了后台进程（测试脚本里常见的
+    `server.sh start &`），后台进程继承了管道写端，EOF 一直不来。**复现**：`_HOST sleep 40 &` 耗时 **30.6 秒**，
+    最后报 `Host command failed: TimeoutException`，而 shell 实际已经成功退出，输出也全部丢失。
+  * 子进程的标准输入是一个永远不会关闭的管道。**复现**：`_HOST cat` 永久挂起。
+* **影响面**：自动化脚本里"拉起服务再继续"的写法每次多卡 30 秒，而且被判为失败。
+* **修法**：标准输入改接空设备（`/dev/null` 或 `NUL`）；进程退出后只给输出管道 2 秒收尾时间，之后使用已读到的内容并关闭管道。
+* **本轮修不修**：修。
+* **验证**：新增 `ScriptRunnerTest#hostCommandWithBackgroundChildReturnsPromptly`、`#hostCommandDoesNotWaitOnStdin`。
+  旧代码两个都失败（耗时 20 秒，以及挂起），新代码通过。修复后 `_HOST sleep 40 &` 耗时 2.3 秒，不再报错。
+
+### 13. 启动包长度上限
+
+* **位置**：`dbserver/.../server/PostgresServer.java:387`（`messageLen > 1024`）、`429`；
+  `dbproxy/.../server/PostgresProxyServer.java:270-271`、`316`。
+* **证据**：上限 1024 字节，超出时直接 `ctx.close()`，不回任何错误。**复现**：pgjdbc 带 1.5KB 的 `options` 连接，
+  客户端只看到 `The connection attempt failed.`。普通消息长度为 1 到 3 时会走到 `new byte[负数]`。
+* **修法**：上限改为 10000（与 PG 的 `MAX_STARTUP_PACKET_LENGTH` 一致），拒绝长度小于 4 的帧。
+* **本轮修不修**：修。新增 `StartupPacketLimitTest`（修复前失败，修复后通过）。
+
+### 14. 二进制 jar 里混入源码
+
+* **位置**：`common/pom.xml:31`、`plugin/pom.xml:51`、`dbproxy/pom.xml:99-104`（把 `src/main/java` 整个声明为资源）。
+* **证据**：`slackerdb-dbproxy-0.2.3.jar` 里有 44 个 `.java`，`slackerdb-common-0.2.3.jar` 里有 24 个；
+  dbserver、dbcli 的 standalone jar 通过依赖把它们一并带上。`src/main/java` 下没有任何非 Java 文件需要这样打包，源码另有 `-sources.jar`。
+* **修法**：删除这三处资源声明。
+* **本轮修不修**：修。全量回归通过，运行时没有代码从 classpath 读取 `.java`。
+
+### 15. 启动脚本的两个问题
+
+* **位置**：`dbserver/bin/dbserver.sh:12`、`240-241`；`dbproxy/bin/dbproxy.sh:12`、`222-223`。
+* **证据**：`APP_NAME=jlib/slackerdb-dbserver-0.2.3-standalone.jar` 写死了版本号（发行装配虽然开了资源过滤，
+  但这里写的是字面量，过滤替换不了）；`cd ${SCRIPT_PATH}/..` 没加引号。**复现**：安装到 `My Apps/pkg` 下，
+  旧脚本报 `cd: .../My: No such file or directory`。
+* **修法**：切到包根后按 glob 解析 jar，`cd` 加引号，`-jar` 参数加引号。
+* **本轮修不修**：修。实测在带空格的路径下 start、status、stop 全部正常。
+
+### 16. 实例状态的可见性与类型 **【前置】**
+
+* **位置**：`dbserver/.../server/DBInstance.java:179`、`dbproxy/.../server/ProxyInstance.java:56`。
+* **证据**：`public String instanceState` 不是 volatile，但启动流程、管理口和大量测试都用
+  `while (!instanceState.equalsIgnoreCase("RUNNING"))` 跨线程轮询，理论上可能永远看不到新值。
+  状态值是 "IDLE" / "RUNNING" / "SHUTTING DOWN" 这样的裸字符串，分散在 43 个文件里比较。
+* **修法**：本轮加 `volatile`（零风险）。重构时改成枚举并收起成私有字段，这是重构前要先把 43 处调用点理清的地方。
+
+### 17. `_HOST` 输出编码
+
+* **位置**：`dbcli/.../engine/command/HostCommand.java:184`。
+* **证据**：注释说"用 JVM 默认字符集兼容中文 Windows 的 GBK"，但 JDK 18 起（JEP 400）`defaultCharset()` 恒为 UTF-8，
+  实际做不到。scheduler 的 `ProcessTaskExecutor` 已经正确使用 `native.encoding`，两处不一致。
+* **修法**：与 scheduler 对齐，改用 `native.encoding`。macOS/Linux 上行为不变。
+
+### 18. 随包 JDBC 驱动没有测试 **【前置】**
+
+* **位置**：`dbdriver/`（6.4 万行，派生自 pgjdbc），没有 `src/test`。
+* **证据**：全仓 93 个连接数据库的测试文件里，只有 20 个走 `jdbc:slackerdb`（大多在 dbcli），
+  其余 73 个用的是测试依赖里的官方 `org.postgresql`。服务端协议的任何改动，都没法证明随包驱动仍然可用。
+* **修法（建议）**：重构协议层之前，先把 dbserver 的核心协议用例（Sanity、扩展协议、COPY、取消、事务状态）
+  参数化为"官方驱动 + 随包驱动"两套各跑一遍，成本主要在用例改造，不改产品代码。
+* **本轮修不修**：不修。这是测试工程，不是缺陷修复，建议作为重构的第一步。
+
+### 19. 协议层重复 **【前置】**
+
+* **位置**：`dbproxy/.../message/**` 与 `dbserver/.../message/**`，以及两边的 `RawMessageDecoder` / `RawMessageEncoder`。
+* **证据**：9 个同名消息类，差异从 6 行到 563 行不等。本轮修的 Long/int 强转（第 9 条）、
+  启动包上限和短帧检查（第 13 条）都要在两边各改一次，说明已经在分叉。
+* **修法（建议）**：等第 18 条的安全网就位后，再把帧编解码和启动包、取消包的解析抽到 `common`。
+* **本轮修不修**：不修（属于重构本身）。
+
+### 20. 永远不会执行的契约测试 **【前置】**
+
+* **位置**：`dbserver/src/test/.../CapabilitiesApiTest.java:218-221`、`scheduler/src/test/.../SchedulerContractApiTest.java:708`。
+* **证据**：fixture 路径是 `../dbdesk-docs/contract/`，仓库里没有这个目录。两条用例在任何平台上都会被 assumption 跳过，
+  但跳过原因写的是"module only checkout?"，看起来像是环境问题。
+* **影响面**：对外接口（dbdesk 依赖的 `/capabilities` 等）的契约实际上没有被验证，重构时容易在无意中破坏。
+* **修法（建议）**：把 fixture 放进仓库（例如 `dbserver/src/test/resources/contract/`），或者确认已经废弃后删掉这两条用例。
+* **本轮修不修**：不修。fixture 的内容需要接口负责人提供或确认。
+
+### 21. dbcli 的两处设计问题 **【前置】**
+
+* **整表读入内存**：`dbcli/.../sql/JdbcSqlExecutor.java:514` 把整个 `ResultSet` 读进 `List<List<Object>>`，
+  不设 fetchSize 和 maxRows。在 dbcli 里 `select * from 大表` 会直接 OOM。
+  修法需要把"表格渲染"改成流式、"断言取值"单独处理，涉及 `ResultModel` 的使用方式，属于重构范围。
+* **退出码约定前后矛盾**：`dbcli/.../Main.java:13-14` 写"有错误则 1"，但 `--onerror` 默认是 `continue`，
+  脚本出错时退出码仍是 0（实测：连接失败、未连接就执行 SQL 都返回 0）。CI 里直接调用 dbcli 很容易把失败当成成功。
+  需要先决定：保持类 sqlplus 的"默认继续"语义（只改注释和文档），还是把默认改成 `fail`（会改变现有脚本的行为）。
+
+### 22. 管理服务的连接泄漏
+
+* **位置**：`dbserver/.../server/DBInstanceX.java:95`（构造时 `duplicate()`），`stop()` 从不关闭。
+* **证据**：在同一个 JVM 里 `stop()` 后再 `start()` 同一个磁盘实例，报
+  `Unique file handle conflict: Cannot attach "auditdisk" - the database file ... is already attached`。
+  这条连接让后端 DuckDB 库一直不能释放，数据文件也就一直挂着。
+* **影响面**：嵌入式使用、测试、以及任何"进程内重启实例"的场景；每次启停泄漏一个 DuckDB 库实例。
+* **修法**：`DBInstanceX.stop()` 最后关闭这条连接。**本轮修**，由 `AuditHistoryPlacementTest` 覆盖。
+
+### 23. 只读实例无法启动管理服务
+
+* **位置**：`dbserver/.../service/DefinitionService.java:58-77`。
+* **证据**：`create schema/table if not exists` 在只读库上也会被拒绝
+  （`Cannot execute statement of type "CREATE" on database ... attached in read-only mode`），
+  异常向上抛出，导致整个管理服务启动失败。默认配置会开启管理端口，所以只读实例基本无法启动。
+* **修法**：只读时跳过建表（表已存在则照常可读，写接口本来就会被只读库拒绝）。**本轮修**，由 `AuditHistoryPlacementTest#readOnlyInstanceDisablesAudit` 覆盖。
 
 ## 本轮改动与验证
 
@@ -197,3 +359,8 @@
 新增用例在**修复前的代码**上运行结果：dbserver 3 个用例里 1 个失败、1 个报错（296 MB / EOF），
 dbproxy 3 个用例里 2 个失败、1 个报错（会话泄漏 / 548 MB / EOF）。修复后 6 个全部通过。
 全量回归结果见 `docs/MACOS-TEST-BASELINE.md`。
+
+**第二轮**（第 5、7、11 至 17 条）：改动涉及 `DBInstance`（审计消费端与停机顺序）、`BoundedQueue`、`HostCommand`、
+`dbcli.sh` / `dbserver.sh` / `dbproxy.sh`、两个服务端的帧解码器、三个 `pom.xml`，以及 UDS 相关文档。
+新增或改写的用例：`HistoryQueueTest`（原代码失败，丢 137 条）、`ScriptRunnerTest` 的两个 `_HOST` 用例（原代码失败）、
+`StartupPacketLimitTest`（原代码失败）。全量 2652 个测试，0 失败、0 错误。

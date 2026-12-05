@@ -63,6 +63,39 @@ mvn -o -fae -Dmaven.test.failure.ignore=true -pl '!docs,!release' test
 
 两个模块多出的耗时来自新增用例（每个类约 20 秒，主要花在约 3 秒以上的长查询和空闲超时等待上）。
 
+## 4b. 第二轮修复后结果（审计第 5、11 至 17 条）
+
+整体结果：**BUILD SUCCESS，用时 5 分 52 秒，0 失败 / 0 错误。** 跳过项与基线完全一致（104 个）。
+
+| 模块 | Tests | Failures | Errors | Skipped | 与上一轮对比 |
+|------|------:|---------:|-------:|--------:|------|
+| common | 127 | 0 | 0 | 0 | 不变 |
+| plsql | 617 | 0 | 0 | 0 | 不变 |
+| dbcli | 781 | 0 | 0 | 12 | +2（`ScriptRunnerTest` 的两个 `_HOST` 用例） |
+| scheduler | 50 | 0 | 0 | 2 | 不变 |
+| dbsyncer | 60 | 0 | 0 | 0 | 不变 |
+| dbserver | 690 | 0 | 0 | 1 | +1（`StartupPacketLimitTest`）；`HistoryQueueTest` 契约改为"不丢" |
+| dbproxy | 136 | 0 | 0 | 1 | 不变 |
+| dbdesk | 191 | 0 | 0 | 88 | 不变 |
+| **合计** | **2652** | **0** | **0** | **104** | +3 |
+
+### 启动脚本与打包（手工验证，macOS）
+
+| 项 | 结果 |
+|----|------|
+| `dbserver.sh start / status / stop`（`SLACKERDB_JAVA_OPTS="-Xms256m -Xmx1g"`） | 启动正常，端口可连；停止耗时 0.25 秒，端口和进程都已释放 |
+| 同上，安装路径含空格（`My Apps/pkg`） | 修复后正常；旧脚本报 `cd: .../My: No such file or directory` |
+| `dbcli.sh --execute rel.sql`（在任意目录下用相对路径） | 修复后正常；旧脚本去包根下找文件 |
+| `common` / `plugin` / `dbproxy` 的 jar 不含 `.java` | 修复后 0 个（修复前分别为 24、6、44 个）；dbproxy standalone jar 冒烟启动正常 |
+
+> 注意：去掉 `src/main/java` 资源声明后，**必须 `clean` 一次**，否则 `target/classes` 里残留的 `.java` 还会被打进 jar。
+
+## 4c. 审计表随 data 存放后的结果（审计第 5、22、23 条）
+
+**BUILD SUCCESS，用时 5 分 53 秒，0 失败 / 0 错误，共 2656 个测试，跳过 104 个（与基线一致）。**
+dbserver 694 个（+4，即 `AuditHistoryPlacementTest`：磁盘重启、纯内存、只读、DuckLake 各一个），其余模块不变。
+`ClientTest` 的元数据期望已同步更新：`sysaux` 从 `memory` 目录移到实例库 `mem`。
+
 ## 5. 跳过项清单（必须逐项知道为什么跳过）
 
 | 模块 | 用例 | 数量 | 原因 | 在 macOS 上能否放开 |
@@ -79,7 +112,7 @@ mvn -o -fae -Dmaven.test.failure.ignore=true -pl '!docs,!release' test
 **不出现在 Skipped 里、但实际没有执行的测试：**
 
 * `dbserver` 的 `UdsTest`：`@BeforeAll` 里 `assumeTrue(Epoll.isAvailable())`，macOS 上整类中止，
-  surefire 记为 `Tests run: 0`。**macOS 上 UDS 完全没有被验证**（见审计第 7 条）。
+  surefire 记为 `Tests run: 0`。按决定 UDS 仅支持 Linux，macOS 上不执行属于预期（见审计第 7 条）。
 * `TPCDSTest`、`CustomerEndToEndTest` 在 `dbserver/pom.xml` 中被永久排除（需要外部数据集和环境）。
 
 ## 6. 使用约定

@@ -161,6 +161,9 @@ locale=
 # SQL command history
 # ON = enable tracking
 # OFF = disable (default)
+# Records go to <data>.sysaux.SQL_HISTORY inside the instance database and persist with it
+# (an in-memory instance keeps them in its in-memory database).
+# Not supported on READ_ONLY instances: ON is ignored with a warning.
 sql_history=OFF
 
 # Minimum idle connections in pool
@@ -181,6 +184,7 @@ query_result_cache_size=
 # Data service history
 # ON = enable tracking
 # OFF = disable (default)
+# Records go to <data>.sysaux.API_HISTORY; same placement rules as sql_history.
 data_service_history=
 
 # Data service schema initialization file/path
@@ -215,7 +219,7 @@ mcp_llm_server=
 mcp_llm_key=
 
 # Unix Domain Socket file path
-# Used for UDS (Unix Domain Socket) connections instead of TCP
+# Used for UDS (Unix Domain Socket) connections instead of TCP (Linux only; ignored with a warning on macOS/Windows)
 # Default: empty (UDS disabled, use TCP)
 # Note: Only supported on Linux/macOS. Ignored on Windows.
 socket=

@@ -120,11 +120,15 @@ public final class HostCommand implements ScriptCommand {
         builder.environment().put(DbcliPaths.ENV_OUTPUT,
                 call.context().paths().output().toString());
         builder.redirectErrorStream(false);
+        // 子进程不从 dbcli 读输入：否则一条会读标准输入的命令会一直挂到被 _JOB/Ctrl-C 停掉
+        builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File(OSUtil.isWindows() ? "NUL" : "/dev/null")));
         Process process = null;
         try {
             process = builder.start();
-            CompletableFuture<List<String>> stdoutLines = pump(process.getInputStream(), "dbcli-host-stdout");
-            CompletableFuture<List<String>> stderrLines = pump(process.getErrorStream(), "dbcli-host-stderr");
+            List<String> stdoutLines = java.util.Collections.synchronizedList(new ArrayList<>());
+            List<String> stderrLines = java.util.Collections.synchronizedList(new ArrayList<>());
+            CompletableFuture<Void> stdoutDone = pump(process.getInputStream(), stdoutLines, "dbcli-host-stdout");
+            CompletableFuture<Void> stderrDone = pump(process.getErrorStream(), stderrLines, "dbcli-host-stderr");
             while (!process.waitFor(CommandHost.STOP_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
                 if (call.host().stopRequested()) {
                     destroyProcess(process);
@@ -133,10 +137,16 @@ public final class HostCommand implements ScriptCommand {
                 }
             }
             int exitCode = process.exitValue();
-            for (String line : stdoutLines.get(30, TimeUnit.SECONDS)) {
+            // 命令本身已经结束。输出管道正常会立刻读到 EOF；但命令若拉起了后台进程（"server.sh start &"），
+            // 后台进程继承了管道写端，EOF 要等它退出才来。改造前这里每路等 30 秒后整条命令判失败、输出全丢。
+            // 现在只给一个短暂的收尾时间，之后用已读到的内容，并关掉管道让抽水线程退出。
+            awaitOutput(stdoutDone, stderrDone);
+            closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
+            for (String line : snapshot(stdoutLines)) {
                 call.context().output().printData(line);
             }
-            for (String line : stderrLines.get(30, TimeUnit.SECONDS)) {
+            for (String line : snapshot(stderrLines)) {
                 call.context().output().printError(line);
             }
             return exitCode;
@@ -155,13 +165,61 @@ public final class HostCommand implements ScriptCommand {
         }
     }
 
-    /** 起一条 daemon 抽水线程读走一路输出（线程名固定，便于线程卫生排查）。 */
-    private static CompletableFuture<List<String>> pump(InputStream stream, String threadName) {
-        CompletableFuture<List<String>> lines = new CompletableFuture<>();
-        Thread pump = new Thread(() -> lines.complete(readLines(stream)), threadName);
+    /**
+     * 本地命令输出的解码字符集：平台原生编码（{@code native.encoding}）。
+     *
+     * <p>不能用 {@link Charset#defaultCharset()}：JDK 18 起（JEP 400）它恒为 UTF-8，
+     * 中文 Windows 上 {@code cmd.exe} 的 GBK 输出会被解成乱码。macOS/Linux 上两者都是 UTF-8。</p>
+     */
+    private static final Charset NATIVE_CHARSET = nativeCharset();
+
+    private static Charset nativeCharset() {
+        String name = System.getProperty("native.encoding");
+        try {
+            return name == null ? Charset.defaultCharset() : Charset.forName(name);
+        } catch (RuntimeException unsupported) {
+            return Charset.defaultCharset();
+        }
+    }
+
+    /** 命令结束后等输出管道收尾的最长时间（两路合计）。 */
+    private static final long OUTPUT_DRAIN_MILLIS = 2_000L;
+
+    /** 起一条 daemon 抽水线程把一路输出逐行读进 {@code sink}（线程名固定，便于线程卫生排查）。 */
+    private static CompletableFuture<Void> pump(InputStream stream, List<String> sink, String threadName) {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        Thread pump = new Thread(() -> {
+            readLines(stream, sink);
+            done.complete(null);
+        }, threadName);
         pump.setDaemon(true);
         pump.start();
-        return lines;
+        return done;
+    }
+
+    private static void awaitOutput(CompletableFuture<Void> stdoutDone, CompletableFuture<Void> stderrDone)
+            throws InterruptedException {
+        try {
+            CompletableFuture.allOf(stdoutDone, stderrDone).get(OUTPUT_DRAIN_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException stillHeldByBackgroundProcess) {
+            // 管道被后台进程占着：不是错误，用已读到的内容
+        } catch (java.util.concurrent.ExecutionException impossible) {
+            // 抽水线程不会异常完成
+        }
+    }
+
+    private static List<String> snapshot(List<String> lines) {
+        synchronized (lines) {
+            return new ArrayList<>(lines);
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // 收尾动作，失败无所谓
+        }
     }
 
     /**
@@ -175,21 +233,19 @@ public final class HostCommand implements ScriptCommand {
     /**
      * 读子进程的一路输出。
      *
-     * <p>解码用 **JVM 默认字符集**：本地命令按平台编码输出（中文 Windows 的 {@code cmd.exe} 是 GBK），
+     * <p>解码用**平台原生编码**（见 {@link #NATIVE_CHARSET}）：本地命令按平台编码输出（中文 Windows 的 {@code cmd.exe} 是 GBK），
      * 硬按 UTF-8 解会把中文命令输出变成乱码；这与"脚本/期望文件只支持 UTF-8"不冲突。</p>
      */
-    private static List<String> readLines(InputStream stream) {
-        List<String> lines = new ArrayList<>();
+    private static void readLines(InputStream stream, List<String> lines) {
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(stream, Charset.defaultCharset()))) {
+                new InputStreamReader(stream, NATIVE_CHARSET))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 lines.add(line);
             }
         } catch (IOException readFailed) {
-            // 进程输出读不完时保留已读到的行（异常不冒出去）
+            // 进程输出读不完（含收尾时被主动关闭）时保留已读到的行（异常不冒出去）
         }
-        return lines;
     }
 
     private static String messageOf(Throwable failure) {

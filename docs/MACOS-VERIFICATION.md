@@ -24,14 +24,11 @@
 * **UDS（Unix Domain Socket）在 macOS 上不生效。** `PostgresServer` 的 UDS 分支
   依赖 Netty epoll（`Epoll.isAvailable()`），macOS 上会打印
   `UDS is not supported on this platform (epoll not available)` 并忽略 `--socket`。
-  但主手册的 UDS 章节（`docs/en/04-jdbc.adoc` / `docs/zh_cn/04-jdbc.adoc`）
-  写的是 "Linux and macOS"。
-  在发布前需要二选一：
-  1. 用 Netty NIO 的 `NioServerDomainSocketChannel` 实现 macOS UDS；或
-  2. 把文档改成 "Linux only；macOS 忽略并告警"。
+  **决定（2026-12-05）：UDS 仅支持 Linux**，macOS 支持日后再议。主手册的 UDS 章节
+  （`docs/en/04-jdbc.adoc` / `docs/zh_cn/04-jdbc.adoc`）、配置说明和 `--socket` 帮助文本已改为 "Linux only"。
 
   另外 `UdsTest` 在 epoll 不可用的平台（包括 macOS）上会跳过，不要把它计入 macOS 的
-  通过项；实现 NIO UDS 后应放开跳过条件，并纳入阶段 D 的回归。
+  通过项；日后实现 macOS UDS 时再放开跳过条件，并纳入阶段 D 的回归。
 * **dbproxy 自带服务可以在 Intel Mac 运行**（它不加载 DuckDB），但它托管的
   dbserver 实例仍受 0.1 的限制。
 * **Vaadin/dbdesk 的构建**需要 Node/npm（Vaadin Maven 插件会下载前端工具链）；
@@ -409,7 +406,7 @@ JDBC 驱动可复用 dbcli 已验证的连接（dbcli 使用同一个驱动包�
 
 | 用例 | 操作 | 期望 |
 | --- | --- | --- |
-| `--socket` on macOS | `dbserver --socket /tmp/sdb.sock ... start` | 记录警告并回退 TCP（当前实现）；与主手册 UDS 章节的差异写入发布说明/待办 |
+| `--socket` on macOS | `dbserver --socket /tmp/sdb.sock ... start` | 记录警告并回退 TCP（与手册一致：UDS 仅支持 Linux） |
 | Intel Mac 加载 DuckDB | 在 x86_64 Mac 启动 dbserver | 明确报"找不到 macos x86_64 原生库"；**不要**当作通过 |
 | 没有 `timeout` | `PATH=/usr/bin:/bin` 下 stop | 正常优雅停止（阶段 6.1） |
 | 路径含空格/中文 | `data_dir`、`--log` 指向带空格路径 | 服务能启动、日志能写、dbcli 能连 |

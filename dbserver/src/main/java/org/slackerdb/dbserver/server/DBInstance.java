@@ -176,7 +176,8 @@ public class DBInstance {
     public final ResourceBundle resourceBundle;
 
     // 实例的状态
-    public String instanceState = "IDLE";
+    // volatile：启动/停止线程写，监控、管理口与调用方轮询它（while (!"RUNNING".equals(...))）
+    public volatile String instanceState = "IDLE";
 
     /**
      * Quack 服务实际生效的认证令牌。
@@ -296,188 +297,8 @@ public class DBInstance {
      */
     private MulticastAdvertiser advertiser = null;
 
-    // SQL历史记录线程
-    class DBInstanceSQLHistoryThread extends Thread
-    {
-        // 上一次告警时记录的丢弃数量，用于避免重复刷屏
-        private long lastReportedBlocked = 0;
-
-        @Override
-        public void run()
-        {
-            // 设置线程名称
-            setName("Session-SQLHistory");
-
-            String historyInsertSQL = """
-                    Insert INTO sysaux.SQL_HISTORY(
-                        ID, ServerID, SessionId, ClientIP, SQL, SqlId, StartTime, EndTime,
-                        SQLCode, AffectedRows, ErrorMsg)
-                        VALUES(?,?, ?,?,?,?, ?,? , ?, ?, ?)
-                    """;
-            String historyUpdateSQL = """
-                    Update  sysaux.SQL_HISTORY
-                    SET     EndTime = ?,
-                            SqlCode = ?,
-                            AffectedRows = ?,
-                            ErrorMsg = ?
-                    WHERE ID = ?
-                    """;
-
-            // 外层循环：任何一次写入异常都不允许让消费线程退出。
-            // 历史写入失败（磁盘满、DuckDB 写冲突、sysaux.SQL_HISTORY 被外部改动等）时，
-            // 记录日志、丢弃当前这批、退避后重建连接继续消费。
-            // 注意：如果这里因为异常而退出线程，队列将永远不再被排空，
-            // 生产者会在队列满之后持续丢数据（改造前是阻塞 —— 整个服务挂死）。
-            while (!isInterrupted()) {
-                Connection sqlHistoryConn = null;
-                PreparedStatement historyInsertStmt = null;
-                PreparedStatement historyUpdateStmt = null;
-                int nProcessedRows = 0;
-
-                try {
-                    sqlHistoryConn = ((DuckDBConnection) backendSysConnection).duplicate();
-                    sqlHistoryConn.createStatement().execute("use memory");
-                    // 内部执行豁免：历史写入不能被全局查询超时打断
-                    sqlHistoryConn.createStatement().execute("SET SESSION max_execution_time=0");
-                    sqlHistoryConn.setAutoCommit(false);
-                    historyInsertStmt = sqlHistoryConn.prepareStatement(historyInsertSQL);
-                    historyUpdateStmt = sqlHistoryConn.prepareStatement(historyUpdateSQL);
-
-                    while (!isInterrupted()) {
-                        while (!sqlHistoryList.isEmpty() && !isInterrupted()) {
-                            SQLHistoryRecord sqlHistoryRecord = sqlHistoryList.poll();
-                            if (sqlHistoryRecord == null) {
-                                // 极小概率下被其他消费者取走，直接跳过，避免空指针
-                                continue;
-                            }
-                            if (sqlHistoryRecord.type().equalsIgnoreCase("INSERT")) {
-                                historyInsertStmt.setLong(1, sqlHistoryRecord.ID());
-                                historyInsertStmt.setLong(2, sqlHistoryRecord.ServerID());
-                                historyInsertStmt.setLong(3, sqlHistoryRecord.SessionId());
-                                historyInsertStmt.setString(4, sqlHistoryRecord.ClientIP());
-                                historyInsertStmt.setString(5, sqlHistoryRecord.SQL());
-                                historyInsertStmt.setLong(6, sqlHistoryRecord.SqlId());
-                                if (sqlHistoryRecord.StartTime() != null) {
-                                    historyInsertStmt.setTimestamp(7, Timestamp.valueOf(sqlHistoryRecord.StartTime()));
-                                }
-                                else
-                                {
-                                    historyInsertStmt.setTimestamp(7, null);
-                                }
-                                if (sqlHistoryRecord.EndTime() != null) {
-                                    historyInsertStmt.setTimestamp(8, Timestamp.valueOf(sqlHistoryRecord.EndTime()));
-                                }
-                                else
-                                {
-                                    historyInsertStmt.setTimestamp(8, null);
-                                }
-                                historyInsertStmt.setInt(9, sqlHistoryRecord.SQLCode());
-                                historyInsertStmt.setLong(10, sqlHistoryRecord.AffectedRows());
-                                historyInsertStmt.setString(11, sqlHistoryRecord.ErrorMsg());
-                                historyInsertStmt.execute();
-                                nProcessedRows = nProcessedRows + 1;
-                            } else if (sqlHistoryRecord.type().equalsIgnoreCase("UPDATE")) {
-                                if (sqlHistoryRecord.EndTime() != null) {
-                                    historyUpdateStmt.setTimestamp(1, Timestamp.valueOf(sqlHistoryRecord.EndTime()));
-                                }
-                                else
-                                {
-                                    historyUpdateStmt.setTimestamp(1, null);
-                                }
-                                historyUpdateStmt.setInt(2, sqlHistoryRecord.SQLCode());
-                                historyUpdateStmt.setLong(3, sqlHistoryRecord.AffectedRows());
-                                historyUpdateStmt.setString(4, sqlHistoryRecord.ErrorMsg());
-                                historyUpdateStmt.setLong(5, sqlHistoryRecord.ID());
-                                historyUpdateStmt.execute();
-                                nProcessedRows = nProcessedRows + 1;
-                            }
-                            if (nProcessedRows % 1000 == 0) {
-                                sqlHistoryConn.commit();
-                                nProcessedRows = 0;
-                            }
-                        }
-                        if (nProcessedRows != 0)
-                        {
-                            sqlHistoryConn.commit();
-                            nProcessedRows = 0;
-                        }
-                        reportQueuePressure();
-                        try {
-                            TimeUnit.SECONDS.sleep(1);
-                        }
-                        catch (InterruptedException ignored) {
-                            return;
-                        }
-                    }
-                }
-                catch (SQLException | RuntimeException historyException)
-                {
-                    // 单次失败不能让消费线程退出，否则队列永远不会被排空
-                    logger.error("[SQLHistory] Save sql history failed. Will reconnect and retry.", historyException);
-                    rollbackQuietly(sqlHistoryConn);
-                }
-                finally {
-                    closeQuietly(historyInsertStmt);
-                    closeQuietly(historyUpdateStmt);
-                    closeQuietly(sqlHistoryConn);
-                }
-
-                if (isInterrupted()) {
-                    return;
-                }
-
-                // 退避，避免后端持续失败时空转刷日志
-                try {
-                    TimeUnit.SECONDS.sleep(5);
-                }
-                catch (InterruptedException ignored) {
-                    return;
-                }
-            }
-        }
-
-        /**
-         * 给出历史队列的背压信号（每个排空周期最多一条，避免刷屏）。
-         *
-         * <p>入队按设计"满了就阻塞、绝不丢弃"，所以这里唯一需要告警的就是
-         * <b>生产者被迫等待</b>：说明消费端跟不上，业务线程已经被拖慢
-         * （数据没丢，但不能一直这样）。</p>
-         */
-        private void reportQueuePressure() {
-            long blocked = sqlHistoryList.getBlockedTotal();
-            if (blocked > lastReportedBlocked) {
-                logger.warn("[SQLHistory] History queue is full. Producers blocked {} time(s), {} ms in total "
-                                + "(queue capacity = {}, current size = {}). The consumer is slower than the producers; "
-                                + "audit records are NOT dropped, the producers wait instead.",
-                        blocked, sqlHistoryList.getBlockedMillis(),
-                        HISTORY_QUEUE_CAPACITY, sqlHistoryList.size());
-                lastReportedBlocked = blocked;
-            }
-        }
-
-        private void rollbackQuietly(Connection connection) {
-            if (connection == null) {
-                return;
-            }
-            try {
-                connection.rollback();
-            }
-            catch (SQLException ignored) {
-            }
-        }
-
-        private void closeQuietly(AutoCloseable closeable) {
-            if (closeable == null) {
-                return;
-            }
-            try {
-                closeable.close();
-            }
-            catch (Exception ignored) {
-            }
-        }
-    }
-    private DBInstanceSQLHistoryThread dbInstanceSQLHistoryThread = null;
+    /** SQL 审计落库线程（写进实例库的 sysaux.SQL_HISTORY，见 {@link AuditHistoryWriter}）。 */
+    private AuditHistoryWriter<SQLHistoryRecord> dbInstanceSQLHistoryThread = null;
 
     /**
      * 解析并启动组播通告。
@@ -1544,53 +1365,26 @@ public class DBInstance {
                 throw new ServerException("Init connection pool error [" + instanceName + "]", sqlException);
             }
 
-            // 初始化SQLHistory
-            if (!serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                    serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+            // 初始化SQLHistory：表建在实例库（data 对应的库）的 sysaux 下，跟着 data 持久化；
+            // 纯内存实例就在那个内存实例库里；只读实例不启用。详见 AuditHistoryWriter。
+            if (serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+                String unsupported = AuditHistoryWriter.isSupported(this);
+                if (unsupported != null) {
+                    logger.warn("[SERVER][STARTUP    ] sql_history=ON is ignored: {}.", unsupported);
+                } else {
+                    long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, sysauxSchema(),
+                            AuditHistoryWriter.sqlHistoryDdl(sysauxSchema(), serverConfiguration.isDucklakeEnabled()),
+                            "SQL_HISTORY");
+                    backendSysConnection.commit();
+                    // 表随实例持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
+                    this.backendSqlHistoryId.set(maxId);
+                    logger.info("[SERVER][STARTUP    ] Sql history feature enabled ({}.SQL_HISTORY).", sysauxSchema());
 
-                // SQL History会保存在数据库内部。
-                Statement sqlHistoryStmt = backendSysConnection.createStatement();
-                sqlHistoryStmt.execute("use memory");
-                sqlHistoryStmt.execute("CREATE SCHEMA IF NOT EXISTS sysaux");
-                sqlHistoryStmt.execute(
-                        """
-                                CREATE TABLE IF NOT EXISTS SYSAUX.SQL_HISTORY
-                                (
-                                    ID             BIGINT PRIMARY KEY,
-                                    ServerID       INT,
-                                    SessionID      INT,
-                                    ClientIP       TEXT,
-                                    StartTime      DateTime,
-                                    EndTime        DateTime,
-                                    Elapsed        INT GENERATED ALWAYS AS (DATEDIFF('SECOND', StartTime, EndTime)),
-                                    SqlID          INT,
-                                    SQL            TEXT,
-                                    SqlCode        INT,
-                                    AffectedRows   BIGINT,
-                                    ErrorMsg       TEXT
-                                );""");
-                sqlHistoryStmt.close();
-                logger.info("[SERVER][STARTUP    ] Sql history feature enabled.");
-
-                // 获取之前最大的SqlHistory的ID
-                String sql = "Select Max(ID) From sysaux.SQL_HISTORY";
-                Statement statement = backendSysConnection.createStatement();
-                ResultSet resultSet = statement.executeQuery(sql);
-                if (resultSet.next())
-                {
-                    this.backendSqlHistoryId.set(resultSet.getLong(1) + 1);
-                }
-                resultSet.close();
-                statement.close();
-                backendSysConnection.commit();
-
-                // 开启后台异步线程，用来同步SQL历史
-                if (dbInstanceSQLHistoryThread == null)
-                {
-                    dbInstanceSQLHistoryThread = new DBInstanceSQLHistoryThread();
-                    // 守护线程：消费端即使卡住也不能阻止 JVM 退出（必须在 start() 之前设置）
-                    dbInstanceSQLHistoryThread.setDaemon(true);
-                    dbInstanceSQLHistoryThread.start();
+                    // 开启后台异步线程，用来同步SQL历史
+                    if (dbInstanceSQLHistoryThread == null) {
+                        dbInstanceSQLHistoryThread = AuditHistoryWriter.forSqlHistory(this, backendSysConnection);
+                        dbInstanceSQLHistoryThread.start();
+                    }
                 }
             }
         }
@@ -1812,16 +1606,16 @@ public class DBInstance {
             interruptAndJoin(dbInstanceMonitorThread, 10, "Session-Mon");
             dbInstanceMonitorThread = null;
         }
-        // 关闭SQLHistory的后台进程
-        if (dbInstanceSQLHistoryThread != null) {
-            interruptAndJoin(dbInstanceSQLHistoryThread, 10, "Session-SQLHistory");
-            dbInstanceSQLHistoryThread = null;
-        }
-
         // 停止数据库对外网络服务
         if (protocolServer != null) {
             protocolServer.stop();
         }
+
+        // 关闭SQLHistory的后台进程。
+        // 必须放在协议服务（以及上面的管理服务）停止**之后**：生产者都停了，队列不会再增长，
+        // 消费线程才能把剩余记录写完再退出。改造前先中断消费线程，队列里尚未落库的记录随之丢失，
+        // 而仍在运行的会话一旦把队列写满还会永久阻塞在 offer 上。
+        stopSqlHistoryThread();
 
         // 停止组播通告（会连发 BYE，让代理立刻摘除本实例，而不是等租约超时）
         stopAdvertise();
@@ -1891,9 +1685,21 @@ public class DBInstance {
         return this.protocolServer.getRegisteredConnectionsCount();
     }
 
+    /** 停机时最多等审计消费线程写完剩余记录的时间。 */
+    static final long HISTORY_DRAIN_TIMEOUT_SECONDS = 30;
+
+    private void stopSqlHistoryThread() {
+        AuditHistoryWriter<SQLHistoryRecord> historyThread = this.dbInstanceSQLHistoryThread;
+        if (historyThread == null) {
+            return;
+        }
+        historyThread.stopGracefully(HISTORY_DRAIN_TIMEOUT_SECONDS);
+        this.dbInstanceSQLHistoryThread = null;
+    }
+
     /**
      * SQL 历史消费线程是否存活。
-     * 为 false 表示历史记录已不再落库（生产者会在队列满之后持续丢弃记录），
+     * 为 false 表示历史记录已不再落库（队列写满后生产者会被阻塞），
      * 用于运维侧观测，见 /status 的 usage.sqlHistoryThreadAlive。
      */
     public boolean isSqlHistoryThreadAlive()

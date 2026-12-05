@@ -57,7 +57,7 @@ SlackerDB also supports ODBC and Python connections via the same PostgreSQL wire
 
 SlackerDB supports Unix Domain Socket (UDS) connections for local inter-process communication. UDS provides lower latency and higher throughput compared to TCP loopback connections, making it ideal for local client-server communication on the same machine.
 
-NOTE: UDS is only supported on Linux and macOS. On Windows, the `socket` parameter is ignored and a log message is printed.
+NOTE: UDS is supported on Linux only (it relies on Netty's epoll transport). On macOS and Windows the `socket` parameter is ignored and a warning is logged; clients must connect over TCP.
 
 ==== Server Configuration
 

@@ -77,7 +77,7 @@ public class Main {
         System.out.println("  --data_service_history      Enable/disable API history feature (ON|OFF). Default: OFF.");
         System.out.println("  --mcp-config                Specify MCP configuration file path. Default: empty.");
         System.out.println("  --mcp-llm-server            Specify MCP LLM server configuration. Format: <service>:<ip>:<port>:<model>. Default: empty.");
-        System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections. Default: empty (TCP mode).");
+        System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections (Linux only). Default: empty (TCP mode).");
         System.out.println("  --quack_addr                Specify Quack remote server address. Format: IP:PORT. Default: none.");
         System.out.println("  --quack_token               Specify Quack authentication token (at least 4 characters)."
                 + " Default: empty (a random token is generated, logged and shown by status).");

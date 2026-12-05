@@ -9,7 +9,9 @@ else
     _SLACKERDB_JAVA="java"
 fi
 
-APP_NAME=jlib/slackerdb-dbserver-0.2.3-standalone.jar
+# jar 名不写死版本号：在切到包根之后按 glob 解析（见文件末尾 resolve_app_name）。
+# 改造前这里写死 0.2.3，而发行装配的资源过滤并不会替换它，每次发版都要手工改脚本。
+APP_NAME=jlib/slackerdb-dbserver-standalone.jar
 PID_FILE=pid/slackerdb-dbserver.pid
 
 # ---------------------------------------------------------------------------
@@ -135,7 +137,7 @@ start(){
         mkdir -p pid
         mkdir -p logs
         echo "JVM options: ${JAVA_OPTS}"
-        ${_SLACKERDB_JAVA} ${JAVA_OPTS} -jar $APP_NAME \
+        ${_SLACKERDB_JAVA} ${JAVA_OPTS} -jar "$APP_NAME" \
             --daemon true \
             --conf conf/dbserver.conf \
             --pid  ${PID_FILE} \
@@ -220,7 +222,7 @@ stop(){
 status(){
     pid=$(getPid)
     if [ ${pid} -ne 0 ]; then
-        ${_SLACKERDB_JAVA} ${CTRL_OPTS} -jar $APP_NAME \
+        ${_SLACKERDB_JAVA} ${CTRL_OPTS} -jar "$APP_NAME" \
             --conf conf/dbserver.conf \
             status
         echo ""
@@ -237,8 +239,21 @@ status(){
     fi
 }
 
+resolve_app_name(){
+    for _jar in jlib/slackerdb-dbserver-*-standalone.jar; do
+        if [ -f "$_jar" ]; then
+            APP_NAME="$_jar"
+            return 0
+        fi
+    done
+    echo "[dbserver] jar not found: expected jlib/slackerdb-dbserver-<version>-standalone.jar" 1>&2
+    exit 255
+}
+
 SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
-cd ${SCRIPT_PATH}/.. || exit 255
+# 必须加引号：安装路径里有空格（macOS 上很常见）时，不加引号的 cd 会失败
+cd "${SCRIPT_PATH}/.." || exit 255
+resolve_app_name
 case "$1" in
     "start")
      start

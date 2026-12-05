@@ -30,6 +30,9 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 public class PostgresProxyServer {
+    /** 与 PostgreSQL 的 MAX_STARTUP_PACKET_LENGTH 一致。 */
+    static final int MAX_STARTUP_PACKET_LENGTH = 10000;
+
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
 
@@ -267,8 +270,9 @@ public class PostgresProxyServer {
                     in.readBytes(data);
                     int messageLen = Utils.bytesToInt32(data);
 
-                    // 如果消息体长度超过1024，或者小于0. 明显是一个不合理的消息，直接拒绝
-                    if (messageLen <= 0 || messageLen > 1024)
+                    // 长度不合理（小于自身 4 字节，或超过 PG 的 MAX_STARTUP_PACKET_LENGTH = 10000）直接拒绝。
+                    // 改造前上限是 1024：带较长 options（如 -c search_path=...）的正常客户端会被无声断开。
+                    if (messageLen < 4 || messageLen > MAX_STARTUP_PACKET_LENGTH)
                     {
                         if (logger.isTraceEnabled()) {
                             logger.trace("[PROXY] Invalid startup message from [{}]. Content header: [{}]. Refused.",
@@ -310,6 +314,13 @@ public class PostgresProxyServer {
 
                 byte messageType = byteBuffer.get();
                 int messageLen = byteBuffer.getInt();
+
+                // 长度包含自身 4 字节，小于 4 的帧不合法（与 dbserver 一致；否则 new byte[负数] 抛异常）
+                if (messageLen < 4) {
+                    in.clear();
+                    ctx.close();
+                    return;
+                }
 
                 // 等待消息体发送结束, 4字节的字节长度也是消息体长度的一部分
                 if (in.readableBytes() < (messageLen - 4)) {

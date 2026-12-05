@@ -42,6 +42,9 @@ import org.slf4j.LoggerFactory;
  * POSTGRES V3 协议处理
  */
 public class PostgresServer {
+    /** 与 PostgreSQL 的 MAX_STARTUP_PACKET_LENGTH 一致。 */
+    static final int MAX_STARTUP_PACKET_LENGTH = 10000;
+
     /** 客户端连接的出站水位，供结果集循环做背压判断（见 {@link PostgresMessage#flushWithBackpressure}）。 */
     static final WriteBufferWaterMark WRITE_BUFFER_WATER_MARK = new WriteBufferWaterMark(
             PostgresMessage.WRITE_BUFFER_LOW_WATER_MARK, PostgresMessage.WRITE_BUFFER_HIGH_WATER_MARK);
@@ -383,8 +386,9 @@ public class PostgresServer {
                     in.readBytes(data);
                     int messageLen = Utils.bytesToInt32(data);
 
-                    // 如果消息体长度超过1024，或者小于0. 明显是一个不合理的消息，直接拒绝
-                    if (messageLen <= 0 || messageLen > 1024)
+                    // 长度不合理（小于自身 4 字节，或超过 PG 的 MAX_STARTUP_PACKET_LENGTH = 10000）直接拒绝。
+                    // 改造前上限是 1024：带较长 options（如 -c search_path=...）的正常客户端会被无声断开。
+                    if (messageLen < 4 || messageLen > MAX_STARTUP_PACKET_LENGTH)
                     {
                         logger.trace("[SERVER] Invalid startup message from [{}]. Content header: [{}]. Refused.",
                                 ctx.channel().remoteAddress().toString(),
@@ -425,8 +429,8 @@ public class PostgresServer {
                 char messageType = (char) byteBuffer.get();
                 int messageLen = byteBuffer.getInt();
 
-                // 如果消息体长度小于0. 明显是一个不合理的消息，直接拒绝
-                if (messageLen <= 0 )
+                // 长度包含自身 4 字节，小于 4 的帧不合法（否则下面 new byte[messageLen - 4] 会抛 NegativeArraySizeException）
+                if (messageLen < 4)
                 {
                     logger.trace("[SERVER] Invalid package message from [{}]. Content header: [{}]. Refused.",
                             ctx.channel().remoteAddress().toString(),

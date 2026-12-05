@@ -994,6 +994,46 @@ class ScriptRunnerTest {
     }
 
     @Test
+    @DisplayName("_HOST 拉起后台进程：命令一结束就返回、输出保留、不判失败（后台进程占着输出管道）")
+    void hostCommandWithBackgroundChildReturnsPromptly() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(org.slackerdb.common.utils.OSUtil.isWindows(),
+                "POSIX shell 的后台语法");
+        Path workDir = Path.of("target", "dbcli-host-background-test");
+        Files.createDirectories(workDir);
+        try (Harness background = new Harness(workDir)) {
+            long startedAt = System.nanoTime();
+            int code = background.run("_host echo host-before && (sleep 20 &) && echo host-after\n");
+            long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+
+            assertEquals(0, code);
+            assertTrue(elapsedMillis < 10_000L, "后台进程不应拖住 _HOST，实际 " + elapsedMillis + "ms");
+            assertTrue(background.stdout().contains("host-before"), background.stdout());
+            assertTrue(background.stdout().contains("host-after"), background.stdout());
+            assertFalse(background.stderr().contains("Host command failed"), background.stderr());
+        }
+    }
+
+    @Test
+    @DisplayName("_HOST 的子进程拿不到 dbcli 的标准输入：读 stdin 的命令立刻读到 EOF，不会挂住")
+    void hostCommandDoesNotWaitOnStdin() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(org.slackerdb.common.utils.OSUtil.isWindows(),
+                "POSIX 的 cat");
+        try (Harness stdin = new Harness(tempDir)) {
+            java.util.concurrent.atomic.AtomicInteger exitCode = new java.util.concurrent.atomic.AtomicInteger(-1);
+            Thread worker = new Thread(() -> exitCode.set(stdin.run("_host cat\n")), "dbcli-host-stdin-probe");
+            worker.start();
+            worker.join(10_000L);
+            boolean hung = worker.isAlive();
+            if (hung) {
+                worker.interrupt();
+                worker.join(5_000L);
+            }
+            assertFalse(hung, "_HOST cat 不应等待标准输入");
+            assertEquals(0, exitCode.get());
+        }
+    }
+
+    @Test
     @DisplayName("_SLEEP 是可中断的长操作：中断线程后立刻返回，并把 'Sleep interrupted.' 记成一次错误")
     void sleepIsInterruptible() throws Exception {
         try (Harness harness = new Harness(tempDir)) {

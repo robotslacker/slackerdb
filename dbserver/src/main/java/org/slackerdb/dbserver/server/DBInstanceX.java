@@ -81,187 +81,8 @@ public class DBInstanceX {
                 : ctx.ip();
     }
 
-    // SQL历史记录线程
-    class DBInstanceXAPIHistoryThread extends Thread
-    {
-        // 上一次告警时记录的丢弃数量，用于避免重复刷屏
-        private long lastReportedBlocked = 0;
-
-        @Override
-        public void run()
-        {
-            // 设置线程名称
-            setName("Session-APIHistory");
-
-            String historyInsertSQL = """
-                    Insert INTO sysaux.API_HISTORY(
-                        ID, ServerID, ClientIP, Method, Path,
-                        RequestHeader, RequestBody, StartTime, EndTime, AffectedRows,
-                        Cached, RetCode, ErrorMsg)
-                        VALUES(?,?,?,?,?,  ?,?,?,?,?,  ?,?,?)
-                    """;
-            String historyUpdateSQL = """
-                    Update  sysaux.API_HISTORY
-                    SET     EndTime = ?,
-                            RetCode = ?,
-                            AffectedRows = ?,
-                            Cached = ?,
-                            ErrorMsg = ?
-                    WHERE ID = ?
-                    """;
-
-            // 外层循环：任何一次写入异常都不允许让消费线程退出。
-            // 否则队列永远不会被排空，生产者会持续丢弃记录
-            // （改造前 offer 是阻塞的，会直接把 Jetty/业务线程挂住）。
-            while (!isInterrupted()) {
-                Connection apiHistoryConn = null;
-                PreparedStatement historyInsertStmt = null;
-                PreparedStatement historyUpdateStmt = null;
-                int nProcessedRows = 0;
-
-                try {
-                    apiHistoryConn = ((DuckDBConnection) backendSysConnection).duplicate();
-                    apiHistoryConn.setAutoCommit(false);
-                    historyInsertStmt = apiHistoryConn.prepareStatement(historyInsertSQL);
-                    historyUpdateStmt = apiHistoryConn.prepareStatement(historyUpdateSQL);
-
-                    while (!isInterrupted()) {
-                        while (!apiHistoryList.isEmpty() && !isInterrupted()) {
-                            APIHistoryRecord apiHistoryRecord = apiHistoryList.poll();
-                            if (apiHistoryRecord == null) {
-                                // 极小概率下被其他消费者取走，直接跳过，避免空指针
-                                continue;
-                            }
-                            if (apiHistoryRecord.type().equalsIgnoreCase("INSERT")) {
-                                historyInsertStmt.setLong(1, apiHistoryRecord.ID());
-                                historyInsertStmt.setLong(2, apiHistoryRecord.ServerID());
-                                historyInsertStmt.setString(3, apiHistoryRecord.ClientIP());
-                                historyInsertStmt.setString(4, apiHistoryRecord.Method());
-                                historyInsertStmt.setString(5, apiHistoryRecord.Path());
-                                historyInsertStmt.setString(6, apiHistoryRecord.RequestHeader());
-                                historyInsertStmt.setString(7, apiHistoryRecord.RequestBody());
-                                if (apiHistoryRecord.StartTime() != null) {
-                                    historyInsertStmt.setTimestamp(8, Timestamp.valueOf(apiHistoryRecord.StartTime()));
-                                }
-                                else
-                                {
-                                    historyInsertStmt.setTimestamp(8, null);
-                                }
-                                if (apiHistoryRecord.EndTime() != null) {
-                                    historyInsertStmt.setTimestamp(9, Timestamp.valueOf(apiHistoryRecord.EndTime()));
-                                }
-                                else
-                                {
-                                    historyInsertStmt.setTimestamp(9, null);
-                                }
-                                historyInsertStmt.setLong(10, apiHistoryRecord.AffectedRows());
-                                historyInsertStmt.setBoolean(11, apiHistoryRecord.Cached());
-                                historyInsertStmt.setInt(12, apiHistoryRecord.RetCode());
-                                historyInsertStmt.setString(13, apiHistoryRecord.ErrorMsg());
-                                historyInsertStmt.execute();
-                                nProcessedRows = nProcessedRows + 1;
-                            } else if (apiHistoryRecord.type().equalsIgnoreCase("UPDATE")) {
-                                if (apiHistoryRecord.EndTime() != null) {
-                                    historyUpdateStmt.setTimestamp(1, Timestamp.valueOf(apiHistoryRecord.EndTime()));
-                                }
-                                else
-                                {
-                                    historyUpdateStmt.setTimestamp(1, null);
-                                }
-                                historyUpdateStmt.setInt(2, apiHistoryRecord.RetCode());
-                                historyUpdateStmt.setLong(3, apiHistoryRecord.AffectedRows());
-                                historyUpdateStmt.setBoolean(4, apiHistoryRecord.Cached());
-                                historyUpdateStmt.setString(5, apiHistoryRecord.ErrorMsg());
-                                historyUpdateStmt.setLong(6, apiHistoryRecord.ID());
-                                historyUpdateStmt.execute();
-                                nProcessedRows = nProcessedRows + 1;
-                            }
-                            if (nProcessedRows % 1000 == 0) {
-                                apiHistoryConn.commit();
-                                nProcessedRows = 0;
-                            }
-                        }
-                        if (nProcessedRows != 0)
-                        {
-                            apiHistoryConn.commit();
-                            nProcessedRows = 0;
-                        }
-                        reportQueuePressure();
-                        try {
-                            TimeUnit.SECONDS.sleep(1);
-                        }
-                        catch (InterruptedException ignored) {
-                            return;
-                        }
-                    }
-                }
-                catch (SQLException | RuntimeException historyException)
-                {
-                    // 单次失败不能让消费线程退出，否则队列永远不会被排空
-                    logger.error("[APIHistory] Save api history failed. Will reconnect and retry.", historyException);
-                    rollbackQuietly(apiHistoryConn);
-                    nProcessedRows = 0;
-                }
-                finally {
-                    closeQuietly(historyInsertStmt);
-                    closeQuietly(historyUpdateStmt);
-                    closeQuietly(apiHistoryConn);
-                }
-
-                if (isInterrupted()) {
-                    return;
-                }
-
-                // 退避，避免后端持续失败时空转刷日志
-                try {
-                    TimeUnit.SECONDS.sleep(5);
-                }
-                catch (InterruptedException ignored) {
-                    return;
-                }
-            }
-        }
-
-        /**
-         * 给出历史队列的背压信号（每个排空周期最多一条，避免刷屏）。
-         *
-         * <p>入队按设计"满了就阻塞、绝不丢弃"，所以唯一需要告警的是<b>生产者被迫等待</b>。</p>
-         */
-        private void reportQueuePressure() {
-            long blocked = apiHistoryList.getBlockedTotal();
-            if (blocked > lastReportedBlocked) {
-                logger.warn("[APIHistory] History queue is full. Producers blocked {} time(s), {} ms in total "
-                                + "(queue capacity = {}, current size = {}). The consumer is slower than the producers; "
-                                + "audit records are NOT dropped, the producers wait instead.",
-                        blocked, apiHistoryList.getBlockedMillis(),
-                        DBInstance.HISTORY_QUEUE_CAPACITY, apiHistoryList.size());
-                lastReportedBlocked = blocked;
-            }
-        }
-
-        private void rollbackQuietly(Connection connection) {
-            if (connection == null) {
-                return;
-            }
-            try {
-                connection.rollback();
-            }
-            catch (SQLException ignored) {
-            }
-        }
-
-        private void closeQuietly(AutoCloseable closeable) {
-            if (closeable == null) {
-                return;
-            }
-            try {
-                closeable.close();
-            }
-            catch (Exception ignored) {
-            }
-        }
-    }
-    private DBInstanceXAPIHistoryThread dbInstanceXAPIHistoryThread = null;
+    /** API 审计落库线程（写进实例库的 sysaux.API_HISTORY，见 {@link AuditHistoryWriter}）。 */
+    private AuditHistoryWriter<APIHistoryRecord> dbInstanceXAPIHistoryThread = null;
 
     public DBInstanceX(
             DBInstance dbInstance
@@ -288,60 +109,37 @@ public class DBInstanceX {
             jettyLogger.setLevel(Level.OFF);
         }
 
-        // 创建API的日志信息表，如果有必要
-        // 初始化APIHistory
-        if (!serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
-            try {
-                // API History会保存在数据库内部。
-                Statement sqlHistoryStmt = backendSysConnection.createStatement();
-                sqlHistoryStmt.execute("CREATE SCHEMA IF NOT EXISTS sysaux");
-                sqlHistoryStmt.execute(
-                        """
-                                CREATE TABLE IF NOT EXISTS SYSAUX.API_HISTORY
-                                (
-                                    ID             BIGINT PRIMARY KEY,
-                                    ServerID       INT,
-                                    ClientIP       VARCHAR,
-                                    StartTime      DateTime,
-                                    EndTime        DateTime,
-                                    Elapsed        INT GENERATED ALWAYS AS (DATEDIFF('SECOND', StartTime, EndTime)),
-                                    Method         VARCHAR,
-                                    Path           VARCHAR,
-                                    RequestHeader  VARCHAR,
-                                    RequestBody    VARCHAR,
-                                    AffectedRows   Long,
-                                    Cached         INT,
-                                    RetCode        INT,
-                                    ErrorMsg       VARCHAR
-                                );""");
-                sqlHistoryStmt.close();
-                logger.info("[SERVER][STARTUP    ] Sql history feature enabled.");
-
-                // 获取之前最大的SqlHistory的ID
-                String sql = "Select Max(ID) From sysaux.API_HISTORY";
-                Statement statement = backendSysConnection.createStatement();
-                ResultSet resultSet = statement.executeQuery(sql);
-                if (resultSet.next()) {
-                    this.backendApiHistoryId.set(resultSet.getLong(1) + 1);
-                }
-                resultSet.close();
-                statement.close();
+        // 初始化 APIHistory：与 SQL_HISTORY 相同，表建在实例库（data 对应的库）的 sysaux 下，
+        // 跟着 data 持久化；纯内存实例就在那个内存实例库里；只读实例不启用。
+        // 改造前 DDL 没写库名，落在系统连接的默认目录 memory 里，进程重启即清空。
+        if (serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
+            String unsupported = AuditHistoryWriter.isSupported(this.dbInstance);
+            if (unsupported != null) {
+                logger.warn("[SERVER][STARTUP    ] data_service_history=ON is ignored: {}.", unsupported);
+            } else {
+                String sysauxSchema = this.dbInstance.sysauxSchema();
                 try {
-                    this.backendSysConnection.commit();
+                    long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, sysauxSchema,
+                            AuditHistoryWriter.apiHistoryDdl(sysauxSchema, serverConfiguration.isDucklakeEnabled()),
+                            "API_HISTORY");
+                    try {
+                        this.backendSysConnection.commit();
+                    }
+                    catch (SQLException ignored) {}
+                    // 表随实例持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
+                    this.backendApiHistoryId.set(maxId);
+                    logger.info("[SERVER][STARTUP    ] API history feature enabled ({}.API_HISTORY).", sysauxSchema);
+                } catch (SQLException sqlException) {
+                    this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init api history table.", sqlException);
+                    throw new ServerException("Management server failed. Can't init api history table. ", sqlException);
                 }
-                catch (SQLException ignored) {}
-            } catch (SQLException sqlException) {
-                this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init api history table.", sqlException);
-                throw new ServerException("Management server failed. Can't init sql history table. ", sqlException);
-            }
 
-            // 开启后台异步线程，用来同步SQL历史
-            if (dbInstanceXAPIHistoryThread == null) {
-                dbInstanceXAPIHistoryThread = new DBInstanceXAPIHistoryThread();
-                // 守护线程：消费端即使卡住也不能阻止 JVM 退出（必须在 start() 之前设置）
-                dbInstanceXAPIHistoryThread.setDaemon(true);
-                dbInstanceXAPIHistoryThread.start();
+                // 开启后台异步线程，用来同步 API 历史
+                if (dbInstanceXAPIHistoryThread == null) {
+                    dbInstanceXAPIHistoryThread =
+                            AuditHistoryWriter.forApiHistory(this.dbInstance, backendSysConnection, apiHistoryList);
+                    dbInstanceXAPIHistoryThread.start();
+                }
             }
         }
 
@@ -1304,10 +1102,11 @@ public class DBInstanceX {
         // 关闭服务器
         this.managementApp.stop();
 
-        // 关闭API历史记录：中断并等待消费线程退出，确保收尾提交有机会完成
+        // 关闭API历史记录：管理口（唯一的生产者）已经停了，让消费线程把剩余记录写完再退出。
+        // 改造前直接中断，队列里尚未落库的记录随之丢失。
         if (this.dbInstanceXAPIHistoryThread != null)
         {
-            this.dbInstance.interruptAndJoin(this.dbInstanceXAPIHistoryThread, 10, "Session-APIHistory");
+            this.dbInstanceXAPIHistoryThread.stopGracefully(DBInstance.HISTORY_DRAIN_TIMEOUT_SECONDS);
             this.dbInstanceXAPIHistoryThread = null;
         }
 
@@ -1320,6 +1119,17 @@ public class DBInstanceX {
         // 关闭MCP服务器
         if (this.mcpServer != null) {
             this.mcpServer.shutdown();
+        }
+
+        // 关闭构造时 duplicate 出来的系统连接。改造前从不关闭：DuckDB 库因此在本进程内一直不释放，
+        // 同一进程里再次启动同一个实例会报 "Unique file handle conflict ... is already attached"。
+        try {
+            if (!this.backendSysConnection.isClosed()) {
+                this.backendSysConnection.close();
+            }
+        }
+        catch (SQLException sqlException) {
+            this.logger.warn("[SERVER] Close management connection failed.", sqlException);
         }
     }
 

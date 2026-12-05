@@ -55,6 +55,11 @@ public class DefinitionService {
     }
 
     private void ensureTable() {
+        // 只读实例不能执行任何 CREATE（哪怕是 IF NOT EXISTS），改造前这里会让只读实例的管理口整体启动失败。
+        // 只读时不建表：表已存在就能照常读取；写接口本来就会被只读库拒绝。
+        if ("READ_ONLY".equals(dbInstance.serverConfiguration.getAccess_mode())) {
+            return;
+        }
         // sysaux 是服务端自己的 schema：由服务端保证存在（插件也这么干）。
         // 表名用 <库名>.sysaux.definitions 全限定：池里的连接默认不在实例库上，不限定会落到 memory。
         // 注意库名必须走 sysauxSchema()：直接拼 getData() 在没有 --data 时会得到 ".sysaux"，

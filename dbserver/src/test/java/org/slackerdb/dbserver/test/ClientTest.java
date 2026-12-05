@@ -129,7 +129,8 @@ public class ClientTest {
         Collections.sort(schemasInfo);
         // 每个 catalog 下的 main schema 都会出现一次，另外还有 DuckDB 的 duck_catalog/pg_catalog/
         // information_schema，以及用例创建的 schema1~schema6。
-        assert schemasInfo.toString().equals("[TABLE_CATALOG: mem, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: temp, TABLE_SCHEM: duck_catalog, TABLE_SCHEM: information_schema, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: pg_catalog, TABLE_SCHEM: schema1, TABLE_SCHEM: schema2, TABLE_SCHEM: schema3, TABLE_SCHEM: schema4, TABLE_SCHEM: schema5, TABLE_SCHEM: schema6, TABLE_SCHEM: sysaux]")
+        // sysaux（SQL_HISTORY 所在）属于实例库 mem，而不是 memory：审计表随 data 存放。
+        assert schemasInfo.toString().equals("[TABLE_CATALOG: mem, TABLE_CATALOG: mem, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: temp, TABLE_SCHEM: duck_catalog, TABLE_SCHEM: information_schema, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: pg_catalog, TABLE_SCHEM: schema1, TABLE_SCHEM: schema2, TABLE_SCHEM: schema3, TABLE_SCHEM: schema4, TABLE_SCHEM: schema5, TABLE_SCHEM: schema6, TABLE_SCHEM: sysaux]")
                 : "getSchemas 实际返回：" + schemasInfo;
 
         // getTables
@@ -150,7 +151,7 @@ public class ClientTest {
         }
         rs.close();
         assert tableDefines.toJSONString(JSONWriter.Feature.MapSortField).trim().equals("""
-                [{"TABLE_CAT":"memory","TABLE_SCHEM":"schema5","TABLE_NAME":"tab1","TABLE_TYPE":"TABLE"},{"TABLE_CAT":"memory","TABLE_SCHEM":"sysaux","TABLE_NAME":"SQL_HISTORY","TABLE_TYPE":"TABLE"}]
+                [{"TABLE_CAT":"memory","TABLE_SCHEM":"schema5","TABLE_NAME":"tab1","TABLE_TYPE":"TABLE"}]
                 """.trim()) : "getTables 实际返回：" + tableDefines;
 
         // getColumns
