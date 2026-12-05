@@ -544,7 +544,7 @@ public final class CopyProtocolHandler {
                 if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
                     pendingBytes += writeCopyData(ctx, out, dbInstance);
                     if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                        ctx.flush();
+                        PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                         pendingBytes = 0;
                     }
                 }
@@ -554,7 +554,7 @@ public final class CopyProtocolHandler {
             encoder.writeTrailer(out);
             pendingBytes += writeCopyData(ctx, out, dbInstance);
             if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                ctx.flush();
+                PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
             }
         }
 
@@ -604,7 +604,7 @@ public final class CopyProtocolHandler {
                     if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
                         pendingBytes += writeCopyData(ctx, out, dbInstance);
                         if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                            ctx.flush();
+                            PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                             pendingBytes = 0;
                         }
                     }
@@ -616,7 +616,7 @@ public final class CopyProtocolHandler {
             if (out.size() > 0) {
                 pendingBytes += writeCopyData(ctx, out, dbInstance);
                 if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                    ctx.flush();
+                    PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                     pendingBytes = 0;
                 }
             }
@@ -660,7 +660,7 @@ public final class CopyProtocolHandler {
                 pendingBytes += writeCopyData(ctx, out, dbInstance);
                 exportedRows++;
                 if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                    ctx.flush();
+                    PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                     pendingBytes = 0;
                 }
             }

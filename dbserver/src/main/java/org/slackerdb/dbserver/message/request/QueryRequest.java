@@ -461,7 +461,7 @@ public class QueryRequest  extends PostgresRequest {
                     simpleQuerySession.refreshTimeZoneIfSet(sql);
                 }
                 catch (SQLException e) {
-                    if (!e.getMessage().contains("no transaction is active"))
+                    if (!DBSession.isNoActiveTransaction(e))
                     {
                         preparedStatement.close();
                         throw e;
@@ -496,7 +496,7 @@ public class QueryRequest  extends PostgresRequest {
                         // 避免整个结果集都堆在 Netty 出站缓冲区里
                         pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
                         if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                            ctx.flush();
+                            PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                             pendingBytes = 0;
                         }
                     }
@@ -744,7 +744,7 @@ public class QueryRequest  extends PostgresRequest {
                         session.refreshTimeZoneIfSet(statementSql);
                     }
                     catch (SQLException e) {
-                        if (!e.getMessage().contains("no transaction is active")) {
+                        if (!DBSession.isNoActiveTransaction(e)) {
                             throw e;
                         }
                         hasResultSet = false;
@@ -771,7 +771,7 @@ public class QueryRequest  extends PostgresRequest {
                             rows++;
                             pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
                             if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                                ctx.flush();
+                                PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                                 pendingBytes = 0;
                             }
                         }

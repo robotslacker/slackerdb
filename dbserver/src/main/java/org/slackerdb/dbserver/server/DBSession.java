@@ -316,6 +316,22 @@ public class DBSession {
     // 由那条线程完成清理，避免跨线程直接改本会话的状态。
     public volatile Channel channel = null;
 
+    /**
+     * 最近一次"客户端有动静"的时刻（{@link System#nanoTime()}）：收到请求、以及请求处理完成时更新。
+     *
+     * <p>空闲断开以它为准，而不是只看 Netty 的 IdleStateEvent —— 那个事件在长查询期间产生、
+     * 却要等查询结束后才轮到业务线程处理，此时连接其实刚刚活动过。</p>
+     */
+    private volatile long lastActivityNanos = System.nanoTime();
+
+    public void touchActivity() {
+        lastActivityNanos = System.nanoTime();
+    }
+
+    public long nanosSinceLastActivity() {
+        return System.nanoTime() - lastActivityNanos;
+    }
+
     public DBSession(DBInstance pDbInstance)
     {
         dbInstance = pDbInstance;
@@ -494,105 +510,116 @@ public class DBSession {
      */
     public void closeSession() throws SQLException
     {
-        // 关闭 PG 游标（DECLARE ... CURSOR）：它们持有独立于协议级语句缓存的 JDBC 结果集
-        closeAllCursors();
-
-        // 关闭所有连接，并释放所有资源
-        for (ParsedStatement parsedStatement : parsedStatements.values())
-        {
-            if (parsedStatement != null) {
-                if (parsedStatement.preparedStatement != null && !parsedStatement.preparedStatement.isClosed()) {
-                    parsedStatement.preparedStatement.close();
-                }
-                if (parsedStatement.resultSet != null && !parsedStatement.resultSet.isClosed()) {
-                    parsedStatement.resultSet.close();
-                }
-            }
-        }
-        parsedStatements.clear();
-        // 注销所有"正在执行"的句柄，避免会话回收后残留引用
-        runningStatements.clear();
-        executingPreparedStatement = null;
-
-        // COPY 若没等到 CopyDone 就断开，审计记录也要收尾
-        closeCopySqlHistory(0, "COPY did not complete: session closed before CopyDone");
-
-        if (copyTableAppender != null)
-        {
-            copyTableAppender.close();
-            copyTableAppender = null;
-        }
-        if (dbConnection != null && !dbConnection.isClosed())
-        {
-            if (!dbConnection.isReadOnly())
-            {
-                // 一律回滚：客户端没提交的就是没提交。
-                // copyOwnTransaction 为 true 时说明服务端为 COPY 开的事务还没正常收尾，
-                // 也必须回滚，否则已经 append 的"半截数据"会落库。
-                copyOwnTransaction = false;
-                try {
-                    dbConnection.rollback();
-                }
-                catch (SQLException e) {
-                    if (!e.getMessage().contains("no transaction is active"))
-                    {
-                        throw e;
-                    }
-                }
-            }
-            dbInstance.dbDataSourcePool.releaseConnection(dbConnection);
-        }
-        transactionState = TransactionState.IDLE;
+        releaseSessionResources("COPY did not complete: session closed before CopyDone");
     }
 
     public void abortSession() throws SQLException
     {
-        // 关闭 PG 游标（DECLARE ... CURSOR）：它们持有独立的 JDBC 结果集
-        closeAllCursors();
+        releaseSessionResources("COPY did not complete: session aborted before CopyDone");
+    }
 
-        // 关闭所有连接，并释放所有资源
-        // 默认abort的时候要执行Rollback操作
-        for (ParsedStatement parsedStatement : parsedStatements.values())
-        {
-            if (parsedStatement != null) {
-                if (parsedStatement.preparedStatement != null && !parsedStatement.preparedStatement.isClosed()) {
-                    parsedStatement.preparedStatement.close();
+    /**
+     * {@link #closeSession()} 与 {@link #abortSession()} 的共同实现：关游标/语句/Appender，回滚，归还连接。
+     *
+     * <p><b>异常安全</b>：每一步都单独兜住，<b>连接无论如何都会归还连接池</b>，第一个异常在最后再抛出。
+     * 改造前任何一步抛异常（例如 COPY 出错后 {@code appender.close()} 刷出坏数据失败、
+     * 语句关闭失败、回滚报真实错误）都会跳过 {@code releaseConnection}：会话已从 {@code dbSessions}
+     * 摘除，连接却永远留在 "used" 集合里，连接池容量就此少一条，泄漏多了新连接只能等到获取超时。</p>
+     *
+     * <p>回滚失败也照样归还：连接池归还时会再回滚一次，仍失败就把这条连接退役，不会把脏连接交给下一个人。</p>
+     *
+     * <p>注意这里<b>不</b> close {@link #runningStatements} 里的句柄 —— 会话线程可能正在用，
+     * 跨线程关闭语句违反 JDBC 的线程安全约定，交给那条线程自己的 finally。</p>
+     */
+    private void releaseSessionResources(String copyAbortReason) throws SQLException
+    {
+        SQLException firstFailure = null;
+        try {
+            // 关闭 PG 游标（DECLARE ... CURSOR）：它们持有独立于协议级语句缓存的 JDBC 结果集
+            closeAllCursors();
+
+            for (ParsedStatement parsedStatement : parsedStatements.values()) {
+                if (parsedStatement == null) {
+                    continue;
                 }
-                if (parsedStatement.resultSet != null && !parsedStatement.resultSet.isClosed()) {
-                    parsedStatement.resultSet.close();
+                try {
+                    closeResultSet(parsedStatement.resultSet);
+                    if (parsedStatement.preparedStatement != null && !parsedStatement.preparedStatement.isClosed()) {
+                        parsedStatement.preparedStatement.close();
+                    }
+                } catch (SQLException e) {
+                    firstFailure = keepFirst(firstFailure, e);
                 }
             }
-        }
-        // 注销所有"正在执行"的句柄，避免会话回收后残留引用。
-        // 注意：这里刻意**不去 close()** 这些句柄——会话线程正在使用它们，
-        // 跨线程关闭语句违反 JDBC 的线程安全约定，清理交给那条线程自己的 finally。
-        runningStatements.clear();
-        executingPreparedStatement = null;
-        // COPY 若没等到 CopyDone 就断开，审计记录也要收尾
-        closeCopySqlHistory(0, "COPY did not complete: session aborted before CopyDone");
-        if (copyTableAppender != null)
-        {
-            copyTableAppender.close();
-            copyTableAppender = null;
-        }
-        if (dbConnection != null && !dbConnection.isClosed())
-        {
-            if (!dbConnection.isReadOnly())
-            {
+            parsedStatements.clear();
+            runningStatements.clear();
+            executingPreparedStatement = null;
+
+            // COPY 若没等到 CopyDone 就断开，审计记录也要收尾
+            closeCopySqlHistory(0, copyAbortReason);
+
+            if (copyTableAppender != null) {
+                try {
+                    copyTableAppender.close();
+                } catch (SQLException e) {
+                    firstFailure = keepFirst(firstFailure, e);
+                } finally {
+                    copyTableAppender = null;
+                }
+            }
+
+            if (dbConnection != null && !dbConnection.isClosed() && !dbConnection.isReadOnly()) {
+                // 一律回滚：PG 语义下"没有显式 COMMIT 就等于没提交"，与客户端是否礼貌断开无关。
+                // copyOwnTransaction 为 true 说明服务端为 COPY 开的事务没有正常收尾，同样必须回滚。
                 try {
                     dbConnection.rollback();
-                }
-                catch (SQLException e) {
-                    if (!e.getMessage().contains("no transaction is active"))
-                    {
-                        throw e;
+                } catch (SQLException e) {
+                    if (!isNoActiveTransaction(e)) {
+                        firstFailure = keepFirst(firstFailure, e);
                     }
                 }
             }
+        } catch (SQLException | RuntimeException e) {
+            if (e instanceof SQLException sqlException) {
+                firstFailure = keepFirst(firstFailure, sqlException);
+            } else {
+                firstFailure = keepFirst(firstFailure, new SQLException(e));
+            }
+        } finally {
             copyOwnTransaction = false;
-            dbInstance.dbDataSourcePool.releaseConnection(dbConnection);
+            transactionState = TransactionState.IDLE;
+            if (dbConnection != null) {
+                try {
+                    if (!dbConnection.isClosed()) {
+                        dbInstance.dbDataSourcePool.releaseConnection(dbConnection);
+                    }
+                } catch (SQLException | RuntimeException e) {
+                    dbInstance.logger.warn("[SERVER] Release connection while closing session failed.", e);
+                }
+            }
         }
-        transactionState = TransactionState.IDLE;
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    private static SQLException keepFirst(SQLException first, SQLException next) {
+        if (first == null) {
+            return next;
+        }
+        first.addSuppressed(next);
+        return first;
+    }
+
+    /**
+     * DuckDB 在没有活动事务时回滚的固定报错（{@code cannot rollback - no transaction is active}）。
+     *
+     * <p>统一在这里判断，避免各处 {@code e.getMessage().contains(...)} 在 message 为 {@code null}
+     * 时抛 NPE —— 那会把原本的 SQLException 换成一个看不出原因的空指针。</p>
+     */
+    public static boolean isNoActiveTransaction(SQLException e) {
+        String message = e == null ? null : e.getMessage();
+        return message != null && message.contains("no transaction is active");
     }
 
     /**

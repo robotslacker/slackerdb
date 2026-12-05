@@ -1950,6 +1950,16 @@ public class DBInstance {
         return currentSessionId;
     }
 
+    /**
+     * 客户端持续不读结果时，业务线程最多等多久（毫秒）就放弃并断开连接。
+     *
+     * <p>与 {@code client_timeout} 同口径：一个连接在这么长时间里既不读也不写，本来就会被空闲检测判定为死连接。</p>
+     */
+    public long clientWriteStallMillis()
+    {
+        return TimeUnit.SECONDS.toMillis(Math.max(1, serverConfiguration.getClient_timeout()));
+    }
+
     // 根据SessionID获取对应的Session信息
     public DBSession getSession(int sessionId)
     {

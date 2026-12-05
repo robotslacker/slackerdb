@@ -4,7 +4,6 @@ import ch.qos.logback.classic.Logger;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.unix.DomainSocketAddress;
-import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import org.slackerdb.common.utils.SessionId;
@@ -18,6 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.time.LocalDateTime;
+import java.util.concurrent.TimeUnit;
 
 public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
     private final DBInstance dbInstance;
@@ -110,6 +110,9 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
             // "上一条已经失败"这个会话状态。
             int sessionId = getSessionIdSafe(ctx);
             DBSession session = sessionId > 0 ? dbInstance.getSession(sessionId) : null;
+            if (session != null) {
+                session.touchActivity();
+            }
             if (session != null && session.isSkipUntilSync()) {
                 if (msg instanceof SyncRequest) {
                     // Sync 是同步点：恢复正常处理，由 SyncRequest 自己回 ReadyForQuery
@@ -155,6 +158,11 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
             }
         }
         finally {
+            // 请求处理完成也算一次活动：长查询结束时刻才是"客户端最后一次有动静"的时刻
+            DBSession finishedSession = dbInstance.getSession(getSessionIdSafe(ctx));
+            if (finishedSession != null) {
+                finishedSession.touchActivity();
+            }
             // 结束处理，标记活跃会话数减一
             dbInstance.activeSessions.decrementAndGet();
         }
@@ -235,26 +243,33 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-        // 关闭会话
-        int sessionId = getSessionIdSafe(ctx);
-        if (sessionId > 0) {
-            dbInstance.abortSession(sessionId);
-        }
-
-        if (evt instanceof IdleStateEvent event) {
-            if (event.state() == IdleState.READER_IDLE) {
-                logger.trace("[SERVER][PG PROTOCOL]: Connection {} error. Read timeout. ", ctx.channel().remoteAddress());
-            } else if (event.state() == IdleState.WRITER_IDLE) {
-                logger.trace("[SERVER][PG PROTOCOL]: Connection {} error. Write timeout. ", ctx.channel().remoteAddress());
-            } else if (event.state() == IdleState.ALL_IDLE) {
-                logger.trace("[SERVER][PG PROTOCOL]: Connection {} error. All timeout. ", ctx.channel().remoteAddress());
-            }
-
-            // 释放资源
+        // 只处理空闲检测事件；其它用户事件（半关闭、TLS 握手等）原样往后传，绝不能顺手终止会话。
+        // 改造前这里对**任何**事件都先 abortSession()：会话被回滚、连接被还回连接池，
+        // 而客户端连接还开着 —— 后续请求会落在一个已被注销的会话上。
+        if (!(evt instanceof IdleStateEvent event)) {
             super.userEventTriggered(ctx, evt);
-
-            // 清理会话
-            ctx.close();
+            return;
         }
+
+        // 空闲事件由 I/O 线程产生，但本 handler 跑在业务线程上：长查询执行期间（没有读也没有写），
+        // 事件会排在这条查询后面，等查询结束才被处理。若此时直接断开，刚跑完 client_timeout 以上的
+        // 查询会在返回结果后立刻被断开、事务被回滚。所以要以"最近一次活动"为准重新判定一次。
+        int sessionId = getSessionIdSafe(ctx);
+        DBSession dbSession = sessionId > 0 ? dbInstance.getSession(sessionId) : null;
+        //
+        // 阈值取超时的一半而不是整个超时：IdleStateHandler 从"最后一次读"开始计时，而活动时刻记在请求
+        // **处理完成**时（晚了一个处理耗时）。普通空闲连接的事件到达时距上次活动约等于整个超时，
+        // 会被正常断开；被长查询压住的陈旧事件则是在查询刚结束时处理的，距上次活动接近 0。
+        long recentNanos = TimeUnit.MILLISECONDS.toNanos(dbInstance.clientWriteStallMillis()) / 2;
+        if (dbSession != null && dbSession.nanosSinceLastActivity() < recentNanos) {
+            logger.trace("[SERVER][PG PROTOCOL]: Ignore stale idle event ({}) for session {}: it was active recently.",
+                    event.state(), SessionId.format(sessionId));
+            return;
+        }
+
+        logger.trace("[SERVER][PG PROTOCOL]: Connection {} idle timeout ({}). Closing.",
+                ctx.channel().remoteAddress(), event.state());
+        // 关闭连接即可：channelInactive 会在本线程上完成 abortSession（回滚 + 归还连接）
+        ctx.close();
     }
 }

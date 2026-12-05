@@ -25,7 +25,10 @@ public abstract class PostgresMessage {
     {
         if (ctx.channel().hasAttr(AttributeKey.valueOf("SessionId")))
         {
-            return (int) ctx.channel().attr(AttributeKey.valueOf("SessionId")).get();
+            // 代理把会话号存成 Long（见 PostgresProxyServerHandler#channelRegistered）；
+            // 直接 (int) 强转 Object 会按 Integer 拆箱，抛 ClassCastException。
+            Object value = ctx.channel().attr(AttributeKey.valueOf("SessionId")).get();
+            return value instanceof Number number ? number.intValue() : 0;
         }
         else
         {

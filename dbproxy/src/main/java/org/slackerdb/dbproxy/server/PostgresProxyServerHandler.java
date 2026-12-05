@@ -6,7 +6,6 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.*;
 import io.netty.channel.socket.nio.NioSocketChannel;
-import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import org.slackerdb.common.exceptions.ServerException;
@@ -63,9 +62,8 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
         long sessionId = proxyInstance.nextSessionId();
         ctx.channel().attr(AttributeKey.valueOf("SessionId")).set(sessionId);
 
-        // 设置线程名称，并打印调试信息
-        Thread.currentThread().setName("Proxy-" + sessionId);
-        logger.trace("[PROXY] Accepted connection from {}", remoteAddress.toString());
+        // 不改线程名：事件循环线程被多个连接共享
+        logger.trace("[PROXY] Accepted connection from {} (session {})", remoteAddress, sessionId);
     }
 
     /** 本会话的代理侧会话号（通道属性在 channelRegistered 中写入）。 */
@@ -305,6 +303,13 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
                 // 确保连接成功后，继续处理
                 future.addListener((ChannelFutureListener) f -> {
                     if (f.isSuccess()) {
+                        if (!inboundChannel.isActive()) {
+                            // 客户端在上游建连期间已经断开：这条刚建好的上游连接没有主人，必须立刻关掉，
+                            // 否则后端会多出一个永远等不到 Startup 的连接，直到它自己的空闲超时。
+                            this.pendingRouteContext = null;
+                            f.channel().close();
+                            return;
+                        }
                         outboundChannel = f.channel();
 
                         // 记录远程端口号，便于日志信息
@@ -371,19 +376,53 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
         // 处理各种转发请求
         if (msg instanceof ProxyRequest proxyRequest)
         {
+            if (outboundChannel == null || !outboundChannel.isActive()) {
+                // 上游还没连上（或已断开）：协议上客户端不应在此时发送数据，丢弃即可；
+                // 改造前这里直接解引用 outboundChannel，会以 NPE 的形式走到 exceptionCaught。
+                return;
+            }
             // 处理代理转发消息
             ByteBuf byteBuf = Unpooled.buffer();
             byteBuf.writeByte(proxyRequest.getMessageType());
             byteBuf.writeBytes(Utils.int32ToBytes(proxyRequest.getRequestContent().length + 4));
             byteBuf.writeBytes(proxyRequest.getRequestContent());
-            outboundChannel.writeAndFlush(byteBuf);
+            forwardToBackend(inboundChannel, byteBuf);
             return;
         }
 
         if (outboundChannel != null && outboundChannel.isActive()) {
             // 转发后续的消息
-            outboundChannel.writeAndFlush(msg);
+            forwardToBackend(inboundChannel, msg);
         }
+        else {
+            io.netty.util.ReferenceCountUtil.release(msg);
+        }
+    }
+
+    /**
+     * 客户端 → 后端方向的转发（带背压）。
+     *
+     * <p>后端读得慢（例如大批量 COPY IN 时后端正忙着写库）时，暂停读取客户端 socket，
+     * 等后端连接重新可写（{@link OutboundHandler#channelWritabilityChanged}）再恢复。
+     * 否则客户端灌进来的数据会全部堆在代理的出站缓冲里。</p>
+     */
+    private void forwardToBackend(Channel inboundChannel, Object msg) {
+        outboundChannel.writeAndFlush(msg);
+        if (!outboundChannel.isWritable()) {
+            inboundChannel.config().setAutoRead(false);
+        }
+    }
+
+    /**
+     * 后端 → 客户端方向的背压恢复：客户端连接重新可写时，恢复读取后端。
+     * 暂停发生在 {@link OutboundHandler#channelRead}。
+     */
+    @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+        if (ctx.channel().isWritable() && outboundChannel != null && outboundChannel.isActive()) {
+            outboundChannel.config().setAutoRead(true);
+        }
+        super.channelWritabilityChanged(ctx);
     }
 
     @Override
@@ -393,67 +432,47 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        // 设置线程名称
-        long sessionId = 0;
-        if (ctx.channel().hasAttr(AttributeKey.valueOf("SessionId"))) {
-            sessionId = (long) ctx.channel().attr(AttributeKey.valueOf("SessionId")).get();
-        }
-        Thread.currentThread().setName("Session-" + sessionId);
+        // 注意：不要在这里改线程名 —— 事件循环线程被很多连接共享，改名只会误导排查的人。
+        logger.trace("[PROXY] Connection {} (session {}) disconnected.",
+                ctx.channel().remoteAddress(), currentSessionId(ctx));
 
-        // 获取远端的 IP 地址和端口号
-        InetSocketAddress remoteAddress = (InetSocketAddress) ctx.channel().remoteAddress();
-        logger.trace("[PROXY] Connection {} disconnected.", remoteAddress.toString());
+        // 客户端断开 = 这条会话结束：上游连接必须跟着关掉。
+        // 改造前这里只关了入向连接，后端会话会一直挂着（持有 DuckDB 连接、未提交事务的锁、
+        // 甚至还在跑的长查询），直到后端自己的空闲超时（默认 600 秒）才被回收。
+        closeOutbound();
 
-        // 释放资源
         super.channelInactive(ctx);
-
-        // 清理会话
-        ctx.close();
     }
 
     @Override
-    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception{
-        // 设置线程名称
-        long sessionId = 0;
-        if (ctx.channel().hasAttr(AttributeKey.valueOf("SessionId"))) {
-            sessionId = (long) ctx.channel().attr(AttributeKey.valueOf("SessionId")).get();
-        }
-        Thread.currentThread().setName("Session-" + sessionId);
-
-        // 获取远端的 IP 地址和端口号
-        InetSocketAddress remoteAddress = (InetSocketAddress) ctx.channel().remoteAddress();
-        logger.trace("[PROXY] Connection {} error.", remoteAddress.toString(), cause);
-
-        // 释放资源
-        super.exceptionCaught(ctx, cause);
-
-        // 清理会话
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+        logger.trace("[PROXY] Connection {} (session {}) error.",
+                ctx.channel().remoteAddress(), currentSessionId(ctx), cause);
+        closeOutbound();
         ctx.close();
     }
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-        // 设置线程名称
-        int sessionId = 0;
-        if (ctx.channel().hasAttr(AttributeKey.valueOf("SessionId"))) {
-            sessionId = (int) ctx.channel().attr(AttributeKey.valueOf("SessionId")).get();
-        }
-        Thread.currentThread().setName("Session-" + sessionId);
-
-        if (evt instanceof IdleStateEvent event) {
-            if (event.state() == IdleState.READER_IDLE) {
-                logger.trace("[PROXY] Connection {} error. Read timeout. ", ctx.channel().remoteAddress());
-            } else if (event.state() == IdleState.WRITER_IDLE) {
-                logger.trace("[PROXY] Connection {} error. Write timeout. ", ctx.channel().remoteAddress());
-            } else if (event.state() == IdleState.ALL_IDLE) {
-                logger.trace("[PROXY] Connection {} error. all timeout. ", ctx.channel().remoteAddress());
-            }
-
-            // 释放资源
+        if (!(evt instanceof IdleStateEvent event)) {
             super.userEventTriggered(ctx, evt);
+            return;
+        }
+        // 已经接上后端的会话，空闲判定交给后端：后端知道这条连接上是否有查询正在执行，代理不知道。
+        // 改造前代理按"两个方向都没有字节"判空闲，长查询（> client_timeout）执行期间恰好两边都没字节，
+        // 于是代理会在查询中途把客户端断开，而后端的查询照跑不误。
+        // 后端超时断开时 OutboundHandler#channelInactive 会把客户端一并关掉。
+        if (outboundChannel != null && outboundChannel.isActive()) {
+            return;
+        }
+        logger.trace("[PROXY] Connection {} idle timeout ({}). Closing.", ctx.channel().remoteAddress(), event.state());
+        ctx.close();
+    }
 
-            // 清理会话
-            ctx.close();
+    private void closeOutbound() {
+        Channel upstream = this.outboundChannel;
+        if (upstream != null && upstream.isActive()) {
+            upstream.close();
         }
     }
 
@@ -610,11 +629,10 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
                 handshakeSniffer.process((ByteBuf) msg);
             }
 
-            if (logger.getLevel() != null && logger.getLevel().levelStr.equals("TRACE")) {
-                // 打印发送日志
-                ByteBuf byteBuf = (ByteBuf) msg;
-                byte[] data = new byte[byteBuf.readableBytes()];
-                byteBuf.copy().getBytes(0, data);
+            if (logger.getLevel() != null && logger.getLevel().levelStr.equals("TRACE")
+                    && msg instanceof ByteBuf byteBuf && byteBuf.isReadable()) {
+                // 打印发送日志。只读不消费：不能用 copy()（拷贝出的 ByteBuf 没人释放，TRACE 下每个包泄漏一份）
+                byte[] data = io.netty.buffer.ByteBufUtil.getBytes(byteBuf);
                 logger.trace("[PROXY][TX CONTENT ]: {},{} {} {}->{}",
                         (char)data[0], data.length,
                         ProxyResponse.getMessageClass(data[0]),
@@ -625,6 +643,20 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
                     }
             }
             inboundChannel.writeAndFlush(msg);
+            // 客户端读得慢：暂停读取后端，等客户端连接可写后由 channelWritabilityChanged 恢复。
+            // 否则后端吐出的整个结果集都会堆在代理内存里。
+            if (!inboundChannel.isWritable()) {
+                ctx.channel().config().setAutoRead(false);
+            }
+        }
+
+        @Override
+        public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+            // 后端连接重新可写：恢复读取客户端（暂停发生在 forwardToBackend）
+            if (ctx.channel().isWritable() && inboundChannel.isActive()) {
+                inboundChannel.config().setAutoRead(true);
+            }
+            super.channelWritabilityChanged(ctx);
         }
 
         @Override
@@ -638,6 +670,7 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
 
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            logger.debug("[PROXY] Upstream connection error: {}", cause.toString());
             ctx.close();
         }
 

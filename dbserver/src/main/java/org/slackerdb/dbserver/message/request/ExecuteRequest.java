@@ -410,7 +410,7 @@ public class ExecuteRequest extends PostgresRequest {
                     // 既避免逐行 flush 带来的每行一次 TCP 系统调用，也避免整个结果集堆在出站缓冲区。
                     pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
                     if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                        ctx.flush();
+                        PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                         pendingBytes = 0;
                     }
 
@@ -455,7 +455,7 @@ public class ExecuteRequest extends PostgresRequest {
                     executeSession.refreshTimeZoneIfSet(executeSQL);
                 }
                 catch (SQLException e) {
-                    if (!e.getMessage().contains("no transaction is active"))
+                    if (!DBSession.isNoActiveTransaction(e))
                     {
                         throw e;
                     }
@@ -493,7 +493,7 @@ public class ExecuteRequest extends PostgresRequest {
                         // 既避免逐行 flush 带来的每行一次 TCP 系统调用，也避免整个结果集堆在出站缓冲区。
                         pendingBytes += PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, this.dbInstance.logger);
                         if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                            ctx.flush();
+                            PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
                             pendingBytes = 0;
                         }
 
@@ -673,7 +673,7 @@ public class ExecuteRequest extends PostgresRequest {
                         session.refreshTimeZoneIfSet(statementSql);
                     }
                     catch (SQLException e) {
-                        if (!e.getMessage().contains("no transaction is active")) {
+                        if (!DBSession.isNoActiveTransaction(e)) {
                             throw e;
                         }
                         hasResultSet = false;

@@ -21,6 +21,7 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.EventExecutorGroup;
 import org.slackerdb.common.exceptions.ServerException;
+import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.request.*;
 import org.slackerdb.common.utils.OSUtil;
@@ -41,6 +42,10 @@ import org.slf4j.LoggerFactory;
  * POSTGRES V3 协议处理
  */
 public class PostgresServer {
+    /** 客户端连接的出站水位，供结果集循环做背压判断（见 {@link PostgresMessage#flushWithBackpressure}）。 */
+    static final WriteBufferWaterMark WRITE_BUFFER_WATER_MARK = new WriteBufferWaterMark(
+            PostgresMessage.WRITE_BUFFER_LOW_WATER_MARK, PostgresMessage.WRITE_BUFFER_HIGH_WATER_MARK);
+
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private EventLoopGroup udsBossGroup;
@@ -677,6 +682,8 @@ public class PostgresServer {
                         // 扩大客户端连接的收发缓冲区，承载大结果集并减少TCP分片
                         .childOption(ChannelOption.SO_RCVBUF, 262144)
                         .childOption(ChannelOption.SO_SNDBUF, 262144)
+                        // 出站背压水位：结果集循环据此判断"客户端是否跟得上"（见 PostgresMessage#flushWithBackpressure）
+                        .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, WRITE_BUFFER_WATER_MARK)
                         .childHandler(new ChannelInitializer<SocketChannel>() {
                             @Override
                             protected void initChannel(SocketChannel ch) {
@@ -741,6 +748,7 @@ public class PostgresServer {
                             // 同 TCP：不在此处设置 ALLOCATOR。option() 只作用于监听 socket，
                             // 客户端连接的分配器由 childOption 决定，未设置时即 Netty 默认的池化分配器。
                             .option(ChannelOption.SO_BACKLOG, 1024)
+                            .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, WRITE_BUFFER_WATER_MARK)
                             .childHandler(new ChannelInitializer<DomainSocketChannel>() {
                                 @Override
                                 protected void initChannel(DomainSocketChannel ch) {
