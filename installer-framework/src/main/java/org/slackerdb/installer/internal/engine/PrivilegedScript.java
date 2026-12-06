@@ -36,6 +36,8 @@ public final class PrivilegedScript {
         StringBuilder sb = new StringBuilder();
         if (platform.isWindows()) {
             sb.append("@echo off\r\n");
+            // 脚本是 UTF-8：中文注释、以及包含中文的安装路径都要靠 UTF-8 代码页才能正确解析
+            sb.append("chcp 65001 >NUL\r\n");
             sb.append("rem ").append(I18n.t("script.generated", product, stamp, node)).append("\r\n");
             sb.append("rem ").append(I18n.t("script.runAsAdmin")).append("\r\n");
             for (Item i : items) {

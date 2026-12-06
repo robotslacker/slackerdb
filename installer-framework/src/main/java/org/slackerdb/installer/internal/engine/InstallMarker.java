@@ -52,7 +52,8 @@ public class InstallMarker {
             m.setUpdatedAt(str(data.get("updatedAt")));
             return Optional.of(m);
         } catch (RuntimeException e) {
-            return Optional.of(new InstallMarker());
+            // 标记损坏时不能当作“本程序的安装”：否则会把别人的目录当成可覆盖/可删除的
+            return Optional.empty();
         }
     }
 

@@ -250,10 +250,11 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 
 | 测试 | 覆盖 |
 |---|---|
-| `internal/BuildingBlocksTest` | 组件清单、Glob、容量、KvConf、模板、Redactor 等基础构件 |
+| `internal/BuildingBlocksTest` | 组件清单、Glob、容量、KvConf、模板、Redactor、Windows 路径比较、只读文件删除等基础构件 |
 | `internal/i18n/I18nTest` | 消息资源：中英文 key 一致、代码中的 key 都有定义、占位符一致、没有硬编码中文、语言解析 |
 | `internal/flow/PageFlowTest` | Web 背后的流程（不启动浏览器）：逐页翻页、警告确认、条件页、加载部分响应文件后快进、保存再加载、后台安装 |
-| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 23 个场景（见下文） |
+| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 29 个场景（其中 1 个只在 Windows 上执行） |
+| `windows/WindowsLocalInstallTest` | **只在 Windows 上执行**：真实 `LocalTarget` + `WindowsProbe`，盘符/中文路径、Windows tar 解压、安装标记、失败回滚 |
 | `example/.../HelloInstallerTest` | 示例产品，同时验证公开 API 对外部模块够用 |
 
 `FullDemoTest` 的场景包括：
@@ -279,7 +280,9 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 - 平台、root、端口、内存都可以模拟；
 - 需要 root 的命令只记录下来，不真正执行。
 
-所以**它测不到真实的 systemd、WinSW 和 SSH**，这些需要实机验证（见第 7 节）。
+所以**它测不到真实的 systemd、WinSW 和 SSH**，这些需要实机验证（见第 8 节）。Windows 本机安装由
+`WindowsLocalInstallTest` 用真实 `LocalTarget` / `WindowsProbe` 覆盖；WinSW 目前只验证 XML 生成和 root 脚本，
+没有真正注册系统服务。
 
 ### 5.1 Web 界面的验证
 
@@ -306,13 +309,33 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 
 ---
 
-## 7. 已知缺口与待办
+## 7. Windows 注意事项
+
+在 Windows 上维护/扩展框架时，下面这些点已经有专门的实现和测试，不要改回去：
+
+- **路径比较区分大小写会出数据事故**：`TargetPaths.isSameOrUnder` 对盘符路径和 UNC 路径按不区分大小写比较。
+  `C:/App` 和 `c:/app/data` 必须被判为同一棵树，否则回滚时可能把数据目录当成程序目录删掉。
+- **`isWritable` 用探针文件**：`Files.isWritable` 在 Windows 上按 ACL 判断，受限令牌 / 低完整性级别下会误报。
+  `LocalTarget.isWritable` 在最近的已存在上级目录里创建再删除一个临时文件。
+- **`.bat` 用 UTF-8 + `chcp 65001`**：`PrivilegedScript` 生成的 root 脚本和 `install.bat` 都这样处理；
+  否则中文安装路径在 `cmd.exe` 里会解析失败。
+- **WinSW 不能直接启动 `.cmd`/`.bat`**：`WinswServiceManager.renderXml` 会把这类命令改成 `cmd.exe /c ...`。
+- **只读文件也要能回滚**：`LocalTarget.delete` / `deleteRecursive` 在 Windows 上先清掉 `dos:readonly`。
+- **UNC 与盘符根**：`TargetPaths.normalize` 保留 `//server/share`，`parent` 不会越过共享根；`isRoot` 拒绝删除共享根。
+- **打包脚本仍依赖 bash**：Windows 原生没有 `pack.bat`；用 Git Bash / WSL 执行 `pack.sh`。打 Windows 包时
+  `zip` 不是必需的：脚本会退回使用 Windows 10 / Server 2019+ 自带的 `tar.exe -a` 生成 zip。
+
+## 8. 已知缺口与待办
 
 | 项 | 说明 |
 |---|---|
-| 实机验证 | systemd / WinSW 注册、SSH 集群、`install.bat` 还没有在真实 Linux / Windows 上跑过。`dbInstall` 联调时验证 |
+| 实机验证 | systemd / SSH 集群、WinSW 真正注册服务还没有在真实 Linux / Windows 服务上跑过；`install.bat`、真实 Windows 本机安装已实测 |
 | 浏览器自动化测试 | 见 5.1 |
 | `RunReport` 暴露在公开 API 中 | 应该提供公开的只读视图 |
 | 卸载 / 升级 | 目前只有安装（重复安装会覆盖程序文件，保留数据）。卸载可以基于 `.installed` 安装标记实现 |
 | 更多语言 | 目前只有中文和英文。增加语言需要：`Language` 加一个常量（带文件后缀），加一份消息文件，`install.sh` 加提示 |
 | Web 多会话 | 设计上就是单一全局会话（安装程序一次只服务一个安装者） |
+| 文件编码 | 生成的配置、安装标记、日志统一 UTF-8；编辑目标机上已有的 GBK/ANSI 配置文件时不做转码 |
+| Windows 原生打包 | `pack.sh` 需要 bash；没有 `pack.ps1`。Windows 包可以在 Linux / macOS / Git Bash 上打 |
+| 安装包完整性 | `install.sh` / `install.bat` 解压 JDK 时不校验 `SHA256SUMS`；Java 侧只校验 payload |
+| tar 路径穿越 | 解压前没有拒绝 payload 中的 `..` / 绝对路径条目，恶意安装包可写出安装目录 |

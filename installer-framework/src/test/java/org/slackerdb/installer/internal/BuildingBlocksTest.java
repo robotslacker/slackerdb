@@ -146,6 +146,18 @@ class BuildingBlocksTest {
     }
 
     @Test
+    void deletesReadOnlyFiles() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Platform.local().isWindows());
+        LocalTarget t = new LocalTarget();
+        Path dir = Files.createDirectories(tmp.resolve("ro"));
+        Path f = Files.writeString(dir.resolve("a.txt"), "x");
+        Files.setAttribute(f, "dos:readonly", true);
+        t.delete(dir.resolve("missing.txt").toString());
+        t.deleteRecursive(dir.toString());
+        assertFalse(Files.exists(dir), "只读文件也要能删掉（回滚/卸载）");
+    }
+
+    @Test
     void journalNeverDeletesData() throws Exception {
         LocalTarget t = new LocalTarget();
         String dir = tmp.resolve("app").toString();
@@ -169,11 +181,43 @@ class BuildingBlocksTest {
         assertFalse(TargetPaths.isSameOrUnder("/opt/ab", "/opt/a"));
         assertTrue(TargetPaths.isAbsolute("C:\\x"));
         assertTrue(TargetPaths.isRoot("/"));
+        // Windows 不区分大小写：数据红线与“安装目录不能放在数据目录里”必须按同一规则比较
+        assertTrue(TargetPaths.isSameOrUnder("C:/Data/App", "c:/data"));
+        assertTrue(TargetPaths.isSameOrUnder("c:/data", "C:/Data"));
+        assertFalse(TargetPaths.isSameOrUnder("C:/data2", "c:/data"));
+        assertFalse(TargetPaths.isSameOrUnder("/opt/Data", "/opt/data"), "POSIX 仍然区分大小写");
+        assertTrue(TargetPaths.isRoot("C:/"));
+        assertNull(TargetPaths.parent("C:/"), "盘符根没有上级，否则向上找目录会死循环");
+        assertEquals("C:/", TargetPaths.parent("C:/demo"));
+        assertEquals("//server/share", TargetPaths.normalize("\\\\server\\share\\"));
+        assertEquals("//server/share/dir", TargetPaths.join("//server/share", "dir"));
+        assertNull(TargetPaths.parent("//server/share"));
+        assertEquals("//server/share", TargetPaths.parent("//server/share/dir"));
+        assertTrue(TargetPaths.isRoot("//server/share"));
+        assertFalse(TargetPaths.isRoot("//server/share/dir"));
         assertEquals("'a b'", Shell.quote("a b"));
+        assertEquals("\"100%%\"", Shell.quoteCmd("100%"), ".bat 里 % 要写成 %%");
+        assertEquals("\"a b\"", Shell.quoteCmd("a b"));
+    }
+
+    @Test
+    void posixShellQuoting() {
         // Shell.quote 生成 POSIX 引号，Windows 的 cmd.exe 不支持 printf/单引号
         org.junit.jupiter.api.Assumptions.assumeFalse(Platform.local().isWindows());
         assertEquals("it's", new LocalTarget().execShell("printf %s " + Shell.quote("it's"),
                 java.time.Duration.ofSeconds(10)).out());
+    }
+
+    @Test
+    void privilegedScriptUsesUtf8OnWindows() {
+        org.slackerdb.installer.internal.engine.PrivilegedScript s =
+                new org.slackerdb.installer.internal.engine.PrivilegedScript();
+        s.add("更新服务", "C:\\中文 目录\\service.exe refresh");
+        String bat = s.render(Platform.WINDOWS_X64, "demo", "local");
+        assertTrue(bat.startsWith("@echo off\r\nchcp 65001 >NUL\r\n"), bat);
+        assertTrue(bat.contains("C:\\中文 目录\\service.exe refresh"), bat);
+        String sh = s.render(Platform.LINUX_X64, "demo", "local");
+        assertTrue(sh.startsWith("#!/bin/sh\n"), sh);
     }
 
     @Test
@@ -196,6 +240,12 @@ class BuildingBlocksTest {
         String xml = WinswServiceManager.renderXml(s, "C:/demo/logs");
         assertTrue(xml.contains("<arguments>%JAVA_OPTS% -jar \"/opt/demo/a b.jar\" \"--x=100%\"</arguments>"), xml);
         assertTrue(xml.contains("<depend>other</depend>"));
+        // .cmd/.bat 不能直接交给 WinSW 的 CreateProcess，要用 cmd.exe /c
+        String batch = WinswServiceManager.renderXml(ServiceSpec.builder("demo-batch")
+                .command("C:\\demo\\bin\\start server.cmd", "--port", "7000")
+                .build(), "C:/demo/logs");
+        assertTrue(batch.contains("<executable>cmd.exe</executable>"), batch);
+        assertTrue(batch.contains("<arguments>/c \"C:\\demo\\bin\\start server.cmd\" --port 7000</arguments>"), batch);
         assertThrows(IllegalArgumentException.class, () -> ServiceSpec.builder("bad name").command("x").build());
     }
 

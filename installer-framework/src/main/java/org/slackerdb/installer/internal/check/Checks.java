@@ -120,10 +120,15 @@ public final class Checks {
 
     /** F-CHK-11：安装目录规则（与 {@code Steps.ensureInstallDir} 相同）。 */
     public static BuiltinCheck installDir() {
-        return pre("dir.install", I18n.t("page.target.dir"), Severity.ERROR, always(), ctx -> checkInstallDir(ctx.target(), ctx.installDir(), ctx.platform().id()));
+        return pre("dir.install", I18n.t("page.target.dir"), Severity.ERROR, always(),
+                ctx -> checkInstallDir(ctx.target(), ctx.installDir(), ctx.platform().id(), ctx.product().id()));
     }
 
     public static CheckResult checkInstallDir(Target t, String dir, String platformId) {
+        return checkInstallDir(t, dir, platformId, null);
+    }
+
+    public static CheckResult checkInstallDir(Target t, String dir, String platformId, String productId) {
         if (TargetPaths.isRoot(dir)) {
             return CheckResult.fail(dir, I18n.t("check.installDir.root"));
         }
@@ -139,6 +144,10 @@ public final class Checks {
             String p = marker.get().getPlatform();
             if (p != null && !p.equals(platformId)) {
                 return CheckResult.fail(I18n.t("check.installDir.otherPlatform", p), I18n.t("check.installDir.otherPlatformHint"));
+            }
+            String product = marker.get().getProduct();
+            if (productId != null && product != null && !product.equals(productId)) {
+                return CheckResult.fail(I18n.t("check.installDir.otherProduct", product), I18n.t("check.installDir.otherProductHint"));
             }
             if (!t.isWritable(dir)) {
                 return CheckResult.fail(I18n.t("check.installDir.notWritable"), I18n.t("check.installDir.grant", dir, t.user()));

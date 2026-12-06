@@ -64,7 +64,7 @@ public class SelectSoftwareTargetPage extends InstallerPage {
 
     /** 检查目录能否安装。重载时建议先调用 {@code super.checkAccess(host, dir)}。 */
     public Result checkAccess(Host host, String dir) {
-        CheckResult r = Checks.checkInstallDir(((HostImpl) host).target(), TargetPaths.normalize(dir), host.platform());
+        CheckResult r = Checks.checkInstallDir(((HostImpl) host).target(), TargetPaths.normalize(dir), host.platform(), getProductId());
         if (!r.passed()) {
             return Result.error(DIR, r.actual() + (r.hint() == null ? "" : I18n.t("common.hintSuffix", r.hint())));
         }

@@ -33,7 +33,8 @@ public final class Shell {
         if (!arg.isEmpty() && CMD_SAFE.matcher(arg).matches()) {
             return arg;
         }
-        return "\"" + arg.replace("\"", "\"\"") + "\"";
+        // .bat 里 % 会触发变量展开，写成 %% 才是字面量；引号按 MSVCRT 规则用 \" 转义。
+        return "\"" + arg.replace("%", "%%").replace("\"", "\\\"") + "\"";
     }
 
     public static String joinCmd(List<String> cmd) {

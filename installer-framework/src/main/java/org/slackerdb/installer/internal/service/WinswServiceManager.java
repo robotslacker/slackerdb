@@ -114,10 +114,20 @@ public class WinswServiceManager implements ServiceManager {
         tag(sb, "id", spec.name());
         tag(sb, "name", spec.name());
         tag(sb, "description", spec.description());
-        tag(sb, "executable", spec.command().getFirst());
-        String args = spec.command().stream().skip(1).map(WinswServiceManager::winArg).collect(Collectors.joining(" "));
-        if (!args.isEmpty()) {
-            tag(sb, "arguments", args);
+        List<String> command = spec.command();
+        String executable = command.getFirst();
+        List<String> args = command.subList(1, command.size());
+        if (isBatch(executable)) {
+            // WinSW 直接 CreateProcess 不能启动 .cmd/.bat，交给 cmd.exe /c
+            tag(sb, "executable", "cmd.exe");
+            String rest = args.stream().map(WinswServiceManager::winArg).collect(Collectors.joining(" "));
+            tag(sb, "arguments", ("/c " + winArg(executable) + (rest.isEmpty() ? "" : " " + rest)).strip());
+        } else {
+            tag(sb, "executable", executable);
+            String rendered = args.stream().map(WinswServiceManager::winArg).collect(Collectors.joining(" "));
+            if (!rendered.isEmpty()) {
+                tag(sb, "arguments", rendered);
+            }
         }
         if (spec.workDir() != null) {
             tag(sb, "workingdirectory", spec.workDir().replace('/', '\\'));
@@ -138,6 +148,11 @@ public class WinswServiceManager implements ServiceManager {
         sb.append("  </log>\n");
         sb.append("</service>\n");
         return sb.toString();
+    }
+
+    private static boolean isBatch(String executable) {
+        String e = executable.toLowerCase(java.util.Locale.ROOT);
+        return e.endsWith(".cmd") || e.endsWith(".bat");
     }
 
     private static String winArg(String arg) {

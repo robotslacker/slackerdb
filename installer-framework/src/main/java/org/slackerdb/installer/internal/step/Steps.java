@@ -121,6 +121,10 @@ public final class Steps {
                         if (p != null && !p.equals(ctx.platform().id())) {
                             throw new StepException(I18n.t("step.otherPlatform", dir, p, ctx.platform().id()));
                         }
+                        String product = marker.get().getProduct();
+                        if (product != null && !product.equals(ctx.product().id())) {
+                            throw new StepException(I18n.t("step.otherProduct", dir, product, ctx.product().id()));
+                        }
                         ctx.log().info(I18n.t("step.overwrite"), dir, marker.get().getVersion());
                     } else if (!t.list(dir).isEmpty()) {
                         throw new StepException(I18n.t("step.foreignDir", dir, InstallMarker.FILE));

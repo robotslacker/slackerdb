@@ -20,8 +20,8 @@
   - 敏感值不落盘。
 - **集群**：通过 SSH 密钥在多台 Linux 节点上并行安装；单个节点失败只回滚该节点。
 - **中文 / 英文**：Web 向导每页右上角可以切换语言，终端安装用 `--lang`。框架的全部文字都来自消息资源；产品用同样的方式（`msg(key)`、`i18n/messages*.properties`）提供自己的文字，也可以覆盖框架的文字。
-- **测试工具**：`InstallerTester` 在临时目录里真实执行安装，不需要 root、虚拟机或浏览器。
-- **打包**：`pack/pack.sh` + `pack.conf` 打出自带 JDK 的离线安装包。
+- **测试工具**：`InstallerTester` 在临时目录里真实执行安装，不需要 root、虚拟机或浏览器；Windows 上另外用 `WindowsLocalInstallTest` 走真实的 `LocalTarget` / `WindowsProbe`。
+- **打包**：`pack/pack.sh` + `pack.conf` 打出自带 JDK 的离线安装包；打 Windows 包时如果没有 `zip`，用 Windows 自带的 `tar.exe` 生成 zip。
 
 ## 文档
 
@@ -30,6 +30,7 @@
 | [example/README.md](example/README.md) | 第一次使用：最简单的完整安装程序，复制即可开始 |
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | 使用手册：用框架做安装程序的人（页面、字段、动作、检查、测试、打包） |
 | [docs/DEV-GUIDE.md](docs/DEV-GUIDE.md) | 维护手册：继续完善框架的人（架构、数据流、扩展方法、约束、待办） |
+| [docs/WINDOWS-REVIEW.md](docs/WINDOWS-REVIEW.md) | Windows 实测记录、已修问题与改进建议 |
 
 ## 最小示例
 

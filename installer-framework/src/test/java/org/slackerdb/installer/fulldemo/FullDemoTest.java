@@ -3,8 +3,6 @@ package org.slackerdb.installer.fulldemo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.installer.Language;
 import org.slackerdb.installer.Result;
@@ -22,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 用全部默认页面跑终端安装：页面校验、回调、动作、回滚、数据红线、集群、无 root。 */
-@DisabledOnOs(OS.WINDOWS)
 class FullDemoTest {
 
     static final String LOCAL = """
@@ -300,6 +297,41 @@ class FullDemoTest {
         assertTrue(page.checkUid(t.host("local")).isWarn());
         t.root(false);
         assertTrue(t.page(FullDemoInstaller.DemoTargetPage.class, LOCAL).checkUid(t.host("local")).isOk());
+    }
+
+    @Test
+    void installDirOfAnotherProductIsRefused() throws Exception {
+        Path dir = Files.createDirectories(t.root().resolve("demo"));
+        Files.writeString(dir.resolve(".installed"), """
+                product: other-product
+                version: 9.9.9
+                platform: linux-x64
+                """);
+        TestRun run = t.run(LOCAL);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("其他产品"), run.output());
+        assertFalse(run.exists("demo/conf/demo.conf"), "拒绝后不能写入任何文件");
+    }
+
+    @Test
+    void corruptedMarkerIsNotTreatedAsOwnInstallation() throws Exception {
+        Path dir = Files.createDirectories(t.root().resolve("demo"));
+        Files.writeString(dir.resolve(".installed"), "product: [unclosed\n");
+        TestRun run = t.run(LOCAL);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("不是本程序的安装目录"), run.output());
+    }
+
+    @Test
+    void installDirInsideDataDirIsCaseInsensitiveOnWindows() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                org.slackerdb.installer.internal.target.Platform.local().isWindows());
+        String base = t.root().toAbsolutePath().toString().replace('\\', '/');
+        TestRun run = t.run(LOCAL
+                .replace("dir: ${root}/demo", "dir: " + base + "/DATA/demo")
+                .replace("dir: ${root}/data", "dir: " + base + "/data"));
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("不能放在数据目录"), run.output());
     }
 
     @Test

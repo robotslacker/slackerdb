@@ -2,8 +2,6 @@ package org.slackerdb.example.hello;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.installer.Language;
 import org.slackerdb.installer.Result;
@@ -23,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 安装程序的测试：在临时目录里像 install.sh -f 一样真实执行，不需要虚拟机、root 或浏览器。
  * 响应文件里的 ${root} 会替换成临时目录。
  */
-@DisabledOnOs(OS.WINDOWS)
 class HelloInstallerTest {
 
     static final String RESPONSE = """

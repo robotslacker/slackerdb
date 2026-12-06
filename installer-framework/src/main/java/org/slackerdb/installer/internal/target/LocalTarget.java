@@ -169,7 +169,26 @@ public class LocalTarget extends AbstractTarget {
         while (cur != null && !Files.exists(cur)) {
             cur = cur.getParent();
         }
-        return cur != null && Files.isWritable(cur);
+        if (cur == null || !Files.isDirectory(cur)) {
+            return false;
+        }
+        // Files.isWritable 在 Windows 上按 ACL 判断，受限令牌、低完整性级别或继承的 DENY
+        // 规则下会和实际能否写入不一致（测试沙箱里就出现过“能创建文件却报告不可写”）。
+        // 直接建一个探针文件再删掉，才能得到真实结果。
+        Path probe = cur.resolve(".installer-write-test-" + ProcessHandle.current().pid()
+                + "-" + System.nanoTime());
+        try {
+            Files.createFile(probe);
+            return true;
+        } catch (IOException | SecurityException e) {
+            return false;
+        } finally {
+            try {
+                Files.deleteIfExists(probe);
+            } catch (IOException | SecurityException ignored) {
+                // 探针清理失败不影响判断结果
+            }
+        }
     }
 
     @Override
@@ -209,7 +228,7 @@ public class LocalTarget extends AbstractTarget {
     public void delete(String path) {
         refuseRoot(path);
         try {
-            Files.deleteIfExists(p(path));
+            deleteOne(p(path));
         } catch (IOException e) {
             throw new TargetException(I18n.t("target.deleteFailed", path, e.getMessage()), e);
         }
@@ -225,11 +244,23 @@ public class LocalTarget extends AbstractTarget {
         try (Stream<Path> walk = Files.walk(root)) {
             List<Path> all = walk.sorted(Comparator.reverseOrder()).toList();
             for (Path x : all) {
-                Files.deleteIfExists(x);
+                deleteOne(x);
             }
         } catch (IOException | UncheckedIOException e) {
             throw new TargetException(I18n.t("target.deleteFailed", path, e.getMessage()), e);
         }
+    }
+
+    /** 删除一个路径；Windows 上先去掉只读属性（tar 解压出来的 0444 文件会带这个属性）。 */
+    private static void deleteOne(Path path) throws IOException {
+        if (Platform.local().isWindows() && Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.setAttribute(path, "dos:readonly", false, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            } catch (IOException | UnsupportedOperationException | IllegalArgumentException ignored) {
+                // 属性不可改时让下面的 delete 报出真实原因
+            }
+        }
+        Files.deleteIfExists(path);
     }
 
     @Override

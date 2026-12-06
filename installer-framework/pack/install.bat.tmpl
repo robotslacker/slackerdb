@@ -15,15 +15,35 @@ if not exist "%PAYLOAD%" (
     exit /b 1
 )
 set "RT=%HERE%\.runtime\windows-x64"
-if not exist "%RT%\jdk\bin\java.exe" (
-    echo 正在准备安装程序运行环境… / Preparing the installer runtime…
-    if not exist "%RT%" mkdir "%RT%"
-    tar -xzf "%PAYLOAD%" -C "%RT%" jdk
-    if errorlevel 1 (
-        echo 解压 JDK 失败。需要 Windows 10 / Server 2019 或更高版本自带的 tar.exe。
-        echo Failed to extract the JDK. tar.exe from Windows 10 / Server 2019 or later is required.
-        exit /b 2
-    )
-)
+if exist "%RT%\jdk\bin\java.exe" goto :run
+echo 正在准备安装程序运行环境… / Preparing the installer runtime…
+call :prepare_runtime
+if errorlevel 1 exit /b 2
+
+:run
 "%RT%\jdk\bin\java.exe" @JAVA_OPTS@ -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 "-Dinstaller.home=%HERE%" -Dinstaller.launcher=install.bat -jar "%HERE%\installer\@JAR@" %*
 exit /b %ERRORLEVEL%
+
+:prepare_runtime
+rem 安装包目录可能只读（CD、Program Files、只读共享）：这时解压到用户缓存目录
+set "RT=%HERE%\.runtime\windows-x64"
+if exist "%HERE%\.runtime" if not exist "%HERE%\.runtime\*" goto :fallback_runtime
+if not exist "%RT%" mkdir "%RT%" >NUL 2>&1
+copy /y NUL "%RT%\.write-test" >NUL 2>&1
+if exist "%RT%\.write-test" (
+    del "%RT%\.write-test" >NUL 2>&1
+    goto :extract_runtime
+)
+:fallback_runtime
+if not defined LOCALAPPDATA set "LOCALAPPDATA=%TEMP%"
+set "RT=%LOCALAPPDATA%\@PRODUCT_ID@-installer-@VERSION@\windows-x64"
+if not exist "%RT%" mkdir "%RT%" >NUL 2>&1
+:extract_runtime
+if exist "%RT%\jdk\bin\java.exe" exit /b 0
+tar -xzf "%PAYLOAD%" -C "%RT%" jdk
+if errorlevel 1 (
+    echo 解压 JDK 失败。需要 Windows 10 / Server 2019 或更高版本自带的 tar.exe。
+    echo Failed to extract the JDK. tar.exe from Windows 10 / Server 2019 or later is required.
+    exit /b 2
+)
+exit /b 0

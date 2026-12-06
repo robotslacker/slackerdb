@@ -297,6 +297,11 @@ Web 向导可以在首页加载响应文件，**允许不完整**：加载后直
 
 本机和 SSH 远程节点用的是同一套接口。
 
+> **Windows 默认目录**：`SelectSoftwareTargetPage` 默认 `C:\<productId>`，`DataDirectoryPage` 默认
+> `C:\<productId>-data`。普通用户在 Windows 上通常没有 `C:\` 根目录写权限；产品可以用
+> `setDefaultTargetDirectory` / `setDefaultDataDirectory` 改到 `%LOCALAPPDATA%` 或 `%ProgramData%` 下，
+> 否则用户会看到“父目录不可写”。
+
 ### 4.1 组件与安装类型
 
 如果产品可以分组件安装，在 classpath 根目录放一个 `components.yaml`（或用 `setComponentsResource` 指定位置）：
@@ -517,7 +522,8 @@ checks:
 完整的例子：
 
 - `example/src/test/.../HelloInstallerTest.java`
-- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 23 个场景。
+- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 29 个场景。
+- `windows/WindowsLocalInstallTest.java`：只在 Windows 上执行，用真实本机目标机验证盘符/中文路径和回滚。
 
 ---
 
@@ -540,6 +546,18 @@ hello-installer-1.0.0-linux-x64/
 1. 在产品模块的 `pom.xml` 中配置 `vaadin-maven-plugin`（`forceProductionBuild`）和 `spring-boot-maven-plugin`（`mainClass`、`repackage`）。照抄 `example/pom.xml` 即可。
 2. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
 3. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
+
+Windows 包：
+
+```bash
+# 需要 bash（Linux / macOS / Windows 的 Git Bash 或 WSL）
+pack/pack.sh --conf pack.conf --host windows-x64
+# 产物：hello-installer-1.0.0-windows-x64.zip
+```
+
+- 打 Windows 包不需要额外安装 `zip`：没有 `zip` 时脚本用 Windows 10 / Server 2019+ 自带的 `tar.exe -a` 生成 zip。
+- `install.bat` 只需要包内的 JDK；包目录只读（CD、Program Files、只读共享）时，运行时会解压到
+  `%LOCALAPPDATA%\<productId>-installer-<version>\windows-x64`。
 
 ---
 

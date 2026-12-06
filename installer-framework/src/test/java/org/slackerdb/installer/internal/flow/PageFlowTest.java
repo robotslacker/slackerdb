@@ -3,8 +3,6 @@ package org.slackerdb.installer.internal.flow;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.installer.AdminAccountPage;
 import org.slackerdb.installer.FinishPage;
@@ -37,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Web 向导背后的页面流程（不启动浏览器）：翻页、校验、可见性、回退、加载响应文件后快进、后台安装。 */
-@DisabledOnOs(OS.WINDOWS)
 class PageFlowTest {
 
     @TempDir

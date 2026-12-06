@@ -27,7 +27,8 @@
 #
 # hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）。
 #
-# 依赖：bash、tar、unzip、zip（打 Windows 包时）、sha256sum 或 shasum。
+# 依赖：bash、tar、unzip、sha256sum 或 shasum；打 Windows 包时需要 zip，
+# 没有 zip 时用 Windows 10 / Server 2019+ 自带的 tar.exe 生成 zip。
 set -euo pipefail
 
 FRAMEWORK_PACK_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -261,9 +262,15 @@ fi
 OUT="$(abs "$OUTPUT_DIR")"
 mkdir -p "$OUT"
 if is_windows "$HOST"; then
-    command -v zip >/dev/null 2>&1 || die "打 Windows 包需要 zip 命令"
     rm -f "$OUT/$PKG.zip"
-    (cd "$WORK" && zip -qr "$OUT/$PKG.zip" "$PKG")
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$WORK" && zip -qr "$OUT/$PKG.zip" "$PKG")
+    else
+        # Windows 自带的 bsdtar（Windows 10 / Server 2019+）可以直接写 zip，不要求另外安装 zip
+        WIN_TAR="${WINDIR:-C:\\Windows}\\system32\\tar.exe"
+        [ -x "$WIN_TAR" ] || die "打 Windows 包需要 zip 命令（或 Windows 自带的 tar.exe）"
+        "$WIN_TAR" -a -c -f "$OUT/$PKG.zip" -C "$WORK" "$PKG"
+    fi
     info "完成：$OUT/$PKG.zip"
 else
     tar -czf "$OUT/$PKG.tar.gz" -C "$WORK" "$PKG"
