@@ -4,7 +4,15 @@
 
 ....
 # Database name. Empty means the built-in memory database (named memory, nothing written
-# to disk); the management API and internal tables such as sysaux live in it.
+# to disk).
+# The server's own metadata (SQL_HISTORY, API_HISTORY, dashboard and other definitions) is not
+# kept in the business database but in a separate system database (catalog name sys):
+#   - local instance: <data_dir>/<data>.sys.db
+#   - in-memory instance or no data: an in-memory system database, gone with the instance
+#   - DuckLake: a separate system lake. A local metadata file x.ducklake maps to x_sys.ducklake;
+#     a network metadata service uses the slackerdb_sys metadata schema of the same service;
+#     data goes to ducklake_path/_sys/
+# The system database is always writable, also when the business database is READ_ONLY.
 data=
 
 # Path where data files are saved
@@ -161,9 +169,8 @@ locale=
 # SQL command history
 # ON = enable tracking
 # OFF = disable (default)
-# Records go to <data>.sysaux.SQL_HISTORY inside the instance database and persist with it
-# (an in-memory instance keeps them in its in-memory database).
-# Not supported on READ_ONLY instances: ON is ignored with a warning.
+# Records go to sys.main.SQL_HISTORY in the system database (see data for its location).
+# Also recorded on READ_ONLY instances.
 sql_history=OFF
 
 # Minimum idle connections in pool
@@ -184,7 +191,7 @@ query_result_cache_size=
 # Data service history
 # ON = enable tracking
 # OFF = disable (default)
-# Records go to <data>.sysaux.API_HISTORY; same placement rules as sql_history.
+# Records go to sys.main.API_HISTORY in the system database; same placement rules as sql_history.
 data_service_history=
 
 # Data service schema initialization file/path

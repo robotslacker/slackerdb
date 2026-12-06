@@ -42,7 +42,7 @@ public class HistoryQueueTest {
     static DBInstance dbInstance;
 
     private static final String HISTORY_TABLE_DDL = """
-            CREATE TABLE hist.sysaux.SQL_HISTORY
+            CREATE TABLE sys.main.SQL_HISTORY
             (
                 ID             BIGINT PRIMARY KEY,
                 ServerID       INT,
@@ -185,7 +185,7 @@ public class HistoryQueueTest {
      * 历史写入失败时消费线程必须存活并在后端恢复后继续落库。
      * 改造前该线程会直接退出，测试中的线程存活断言会失败。
      *
-     * <p><b>本用例会故意制造一次写入失败</b>：{@link #breakHistoryTable} 把 {@code sysaux.SQL_HISTORY}
+     * <p><b>本用例会故意制造一次写入失败</b>：{@link #breakHistoryTable} 把 {@code sys.main.SQL_HISTORY}
      * 换成只有 {@code ID} 一列的残缺表，历史消费线程随即抛出
      * <pre>Binder Error: Table "SQL_HISTORY" does not have a column with name "ServerID"</pre>
      * 这正是被验证的容错路径（{@code DBInstance.DBInstanceSQLHistoryThread} 捕获异常、回滚、
@@ -264,7 +264,7 @@ public class HistoryQueueTest {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute("DROP TABLE IF EXISTS hist.sysaux.SQL_HISTORY");
+                stmt.execute("DROP TABLE IF EXISTS sys.main.SQL_HISTORY");
                 stmt.execute(HISTORY_TABLE_DDL.replace("SQL            TEXT,",
                         "SQL            TEXT CHECK (SQL NOT LIKE 'INSERT INTO histProbe%'),"));
             }
@@ -277,7 +277,7 @@ public class HistoryQueueTest {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute("DROP TABLE IF EXISTS hist.sysaux.SQL_HISTORY");
+                stmt.execute("DROP TABLE IF EXISTS sys.main.SQL_HISTORY");
                 stmt.execute(HISTORY_TABLE_DDL);
             }
             conn.commit();
@@ -289,7 +289,7 @@ public class HistoryQueueTest {
         try (Connection conn = connect();
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(
-                     "SELECT COUNT(DISTINCT SQL) FROM hist.sysaux.SQL_HISTORY "
+                     "SELECT COUNT(DISTINCT SQL) FROM sys.main.SQL_HISTORY "
                              + "WHERE SQL LIKE 'INSERT INTO histProbe VALUES (%' "
                              + "AND TRY_CAST(regexp_extract(SQL, '\\((\\d+)\\)', 1) AS INTEGER) "
                              + "BETWEEN " + from + " AND " + to)) {
@@ -303,7 +303,7 @@ public class HistoryQueueTest {
     private static long historyRowCount() {
         try (Connection conn = connect();
              Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM hist.sysaux.SQL_HISTORY")) {
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM sys.main.SQL_HISTORY")) {
             return rs.next() ? rs.getLong(1) : 0;
         }
         catch (Exception e) {

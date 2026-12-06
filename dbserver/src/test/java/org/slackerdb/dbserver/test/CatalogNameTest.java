@@ -242,8 +242,8 @@ public class CatalogNameTest {
      * DuckDB 报 {@code Parser Error: syntax error at or near "."}，<b>整个实例起不来</b>
      * （异常从 {@code DBInstanceX} 构造一路冒到 {@code Main}）。</p>
      *
-     * <p>断言三件事：实例能起来、实例名回落到 {@code memory}、内部定义表真的建在
-     * {@code memory.sysaux} 下。</p>
+     * <p>断言三件事：实例能起来、实例名回落到 {@code memory}、内部定义表建在
+     * 系统库 {@code sys.main} 下（没有实例库时系统库在内存里）。</p>
      */
     @Test
     void managementServicesDefaultToMemoryWhenDataIsEmpty(@TempDir Path dataDir) throws Exception {
@@ -257,7 +257,7 @@ public class CatalogNameTest {
         cfg.setSqlHistory("OFF");
         cfg.setLog_level("WARN");
 
-        // 修复前：这里直接抛 IllegalStateException("Failed to prepare sysaux.definitions ...")
+        // 修复前：这里直接抛 IllegalStateException("Failed to prepare ... definitions ...")
         DBInstance instance = new DBInstance(cfg);
         instance.start();
         try {
@@ -271,11 +271,11 @@ public class CatalogNameTest {
                  Statement stmt = conn.createStatement();
                  ResultSet rs = stmt.executeQuery(
                          "SELECT count(*) FROM information_schema.tables "
-                                 + "WHERE table_catalog = 'memory' AND table_schema = 'sysaux' "
+                                 + "WHERE table_catalog = 'sys' AND table_schema = 'main' "
                                  + "AND table_name = 'definitions'")) {
                 assert rs.next() : "information_schema.tables 没有返回行";
                 assert rs.getLong(1) == 1
-                        : "memory.sysaux 下应存在 definitions，实际命中 "
+                        : "sys.main 下应存在 definitions，实际命中 "
                                 + rs.getLong(1) + " 张（内部服务建表失败）";
             }
         } finally {

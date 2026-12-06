@@ -40,37 +40,27 @@ public class DefinitionService {
     private final DBInstance dbInstance;
     private final Logger logger;
     /**
-     * 全限定表名：连接池里的连接默认不在实例库上（内部服务都要自己 set search_path），
-     * 所以这里用 {@code <库名>.sysaux.definitions} 写死，避免落到 memory 目录去。
-     * 库名统一取 {@link DBInstance#sysauxSchema()}（没有 {@code --data} 时是 memory，且带引号）。
+     * 全限定表名 {@code "sys".main.definitions}：定义存放在系统库（与业务库分开，见
+     * {@link DBInstance#systemSchema()}）。连接池里的连接默认 catalog 是 memory，必须全限定。
      */
     private final String qualifiedTable;
 
     public DefinitionService(DBInstance dbInstance, Javalin managementApp, Logger logger) {
         this.dbInstance = dbInstance;
         this.logger = logger;
-        this.qualifiedTable = dbInstance.sysauxSchema() + ".definitions";
+        this.qualifiedTable = dbInstance.systemSchema() + ".definitions";
         ensureTable();
         registerRoutes(managementApp);
     }
 
     private void ensureTable() {
-        // 只读实例不能执行任何 CREATE（哪怕是 IF NOT EXISTS），改造前这里会让只读实例的管理口整体启动失败。
-        // 只读时不建表：表已存在就能照常读取；写接口本来就会被只读库拒绝。
-        if ("READ_ONLY".equals(dbInstance.serverConfiguration.getAccess_mode())) {
-            return;
-        }
-        // sysaux 是服务端自己的 schema：由服务端保证存在（插件也这么干）。
-        // 表名用 <库名>.sysaux.definitions 全限定：池里的连接默认不在实例库上，不限定会落到 memory。
-        // 注意库名必须走 sysauxSchema()：直接拼 getData() 在没有 --data 时会得到 ".sysaux"，
-        // DuckDB 报 Parser Error: syntax error at or near "."，管理接口整个起不来。
+        // 系统库总是以读写方式挂载，业务库只读时同样可以建表、保存定义。
         //
-        // 不能加 PRIMARY KEY/UNIQUE：DuckLake 模式下列表位于数据湖中，DuckLake 不支持
+        // 不能加 PRIMARY KEY/UNIQUE：DuckLake 模式下系统库是一个 lake，DuckLake 不支持
         // PRIMARY KEY/UNIQUE 约束，建表会失败并导致管理服务整体回滚。唯一性由下面的
         // read()/nameTaken() 在应用层检查。
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
              Statement statement = connection.createStatement()) {
-            statement.execute("create schema if not exists " + dbInstance.sysauxSchema());
             statement.execute("create table if not exists " + qualifiedTable + " ("
                     + "kind varchar not null, "
                     + "id varchar not null, "
@@ -78,7 +68,7 @@ public class DefinitionService {
                     + "payload varchar not null, "
                     + "updated_at varchar not null)");
         } catch (SQLException e) {
-            throw new IllegalStateException("Failed to prepare sysaux.definitions: " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to prepare system definitions table: " + e.getMessage(), e);
         }
     }
 

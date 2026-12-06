@@ -112,8 +112,8 @@ public class ClientTest {
         rs.close();
         Collections.sort(catalogsInfo);
         // 驱动通过 information_schema.schemata 的 catalog_name 枚举目录，因此除了 DuckDB 自身的
-        // system/temp 之外，还包括连接库 mem 以及 ATTACH 上去的 newdb1/newdb2。
-        assert catalogsInfo.toString().equals("[TABLE_CAT: mem, TABLE_CAT: memory, TABLE_CAT: newdb1, TABLE_CAT: newdb2, TABLE_CAT: system, TABLE_CAT: temp]")
+        // system/temp 之外，还包括连接库 mem、服务端系统库 sys 以及 ATTACH 上去的 newdb1/newdb2。
+        assert catalogsInfo.toString().equals("[TABLE_CAT: mem, TABLE_CAT: memory, TABLE_CAT: newdb1, TABLE_CAT: newdb2, TABLE_CAT: sys, TABLE_CAT: system, TABLE_CAT: temp]")
                 : "getCatalogs 实际返回：" + catalogsInfo;
 
         // getSchemas
@@ -129,8 +129,8 @@ public class ClientTest {
         Collections.sort(schemasInfo);
         // 每个 catalog 下的 main schema 都会出现一次，另外还有 DuckDB 的 duck_catalog/pg_catalog/
         // information_schema，以及用例创建的 schema1~schema6。
-        // sysaux（SQL_HISTORY 所在）属于实例库 mem，而不是 memory：审计表随 data 存放。
-        assert schemasInfo.toString().equals("[TABLE_CATALOG: mem, TABLE_CATALOG: mem, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: temp, TABLE_SCHEM: duck_catalog, TABLE_SCHEM: information_schema, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: pg_catalog, TABLE_SCHEM: schema1, TABLE_SCHEM: schema2, TABLE_SCHEM: schema3, TABLE_SCHEM: schema4, TABLE_SCHEM: schema5, TABLE_SCHEM: schema6, TABLE_SCHEM: sysaux]")
+        // SQL_HISTORY 在服务端系统库 sys 的 main 下，业务库 mem 里不再有 sysaux。
+        assert schemasInfo.toString().equals("[TABLE_CATALOG: mem, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: memory, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb1, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: newdb2, TABLE_CATALOG: sys, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: system, TABLE_CATALOG: temp, TABLE_SCHEM: duck_catalog, TABLE_SCHEM: information_schema, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: main, TABLE_SCHEM: pg_catalog, TABLE_SCHEM: schema1, TABLE_SCHEM: schema2, TABLE_SCHEM: schema3, TABLE_SCHEM: schema4, TABLE_SCHEM: schema5, TABLE_SCHEM: schema6]")
                 : "getSchemas 实际返回：" + schemasInfo;
 
         // getTables

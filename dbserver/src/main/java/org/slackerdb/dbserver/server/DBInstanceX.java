@@ -81,7 +81,7 @@ public class DBInstanceX {
                 : ctx.ip();
     }
 
-    /** API 审计落库线程（写进实例库的 sysaux.API_HISTORY，见 {@link AuditHistoryWriter}）。 */
+    /** API 审计落库线程（写进系统库的 API_HISTORY，见 {@link AuditHistoryWriter}）。 */
     private AuditHistoryWriter<APIHistoryRecord> dbInstanceXAPIHistoryThread = null;
 
     public DBInstanceX(
@@ -109,37 +109,31 @@ public class DBInstanceX {
             jettyLogger.setLevel(Level.OFF);
         }
 
-        // 初始化 APIHistory：与 SQL_HISTORY 相同，表建在实例库（data 对应的库）的 sysaux 下，
-        // 跟着 data 持久化；纯内存实例就在那个内存实例库里；只读实例不启用。
-        // 改造前 DDL 没写库名，落在系统连接的默认目录 memory 里，进程重启即清空。
+        // 初始化 APIHistory：与 SQL_HISTORY 相同，表建在系统库（见 DBInstance#attachSystemDatabase）里，
+        // 与业务库分开；业务库只读时同样可用。
         if (serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
-            String unsupported = AuditHistoryWriter.isSupported(this.dbInstance);
-            if (unsupported != null) {
-                logger.warn("[SERVER][STARTUP    ] data_service_history=ON is ignored: {}.", unsupported);
-            } else {
-                String sysauxSchema = this.dbInstance.sysauxSchema();
+            String systemSchema = this.dbInstance.systemSchema();
+            try {
+                long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, systemSchema,
+                        AuditHistoryWriter.apiHistoryDdl(systemSchema, serverConfiguration.isDucklakeEnabled()),
+                        "API_HISTORY");
                 try {
-                    long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, sysauxSchema,
-                            AuditHistoryWriter.apiHistoryDdl(sysauxSchema, serverConfiguration.isDucklakeEnabled()),
-                            "API_HISTORY");
-                    try {
-                        this.backendSysConnection.commit();
-                    }
-                    catch (SQLException ignored) {}
-                    // 表随实例持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
-                    this.backendApiHistoryId.set(maxId);
-                    logger.info("[SERVER][STARTUP    ] API history feature enabled ({}.API_HISTORY).", sysauxSchema);
-                } catch (SQLException sqlException) {
-                    this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init api history table.", sqlException);
-                    throw new ServerException("Management server failed. Can't init api history table. ", sqlException);
+                    this.backendSysConnection.commit();
                 }
+                catch (SQLException ignored) {}
+                // 表随系统库持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
+                this.backendApiHistoryId.set(maxId);
+                logger.info("[SERVER][STARTUP    ] API history feature enabled ({}.API_HISTORY).", systemSchema);
+            } catch (SQLException sqlException) {
+                this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init api history table.", sqlException);
+                throw new ServerException("Management server failed. Can't init api history table. ", sqlException);
+            }
 
-                // 开启后台异步线程，用来同步 API 历史
-                if (dbInstanceXAPIHistoryThread == null) {
-                    dbInstanceXAPIHistoryThread =
-                            AuditHistoryWriter.forApiHistory(this.dbInstance, backendSysConnection, apiHistoryList);
-                    dbInstanceXAPIHistoryThread.start();
-                }
+            // 开启后台异步线程，用来同步 API 历史
+            if (dbInstanceXAPIHistoryThread == null) {
+                dbInstanceXAPIHistoryThread =
+                        AuditHistoryWriter.forApiHistory(this.dbInstance, backendSysConnection, apiHistoryList);
+                dbInstanceXAPIHistoryThread.start();
             }
         }
 
@@ -185,8 +179,7 @@ public class DBInstanceX {
         this.managementApp.unsafe.routes.before(ctx -> {
             // 设置请求开始时间作为属性
             ctx.attribute("startTime", System.currentTimeMillis());
-            if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                    this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
+            if (this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
                 long apiHistoryId = this.backendApiHistoryId.incrementAndGet();
                 APIHistoryRecord apiHistoryRecord =
                         new APIHistoryRecord(
@@ -219,8 +212,7 @@ public class DBInstanceX {
             }
             logger.trace("Response: {} {} from {} - Status: {} - Time: {}ms",
                     ctx.method(), ctx.path(), this.getClientIp(ctx), ctx.status(), duration);
-            if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                    this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
+            if (this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
                 Map<String, Object> ctxAttributeMap = ctx.attributeMap();
                 long trackingHistoryId = 0;
                 boolean cached = false;
@@ -499,8 +491,7 @@ public class DBInstanceX {
 
         logger.info("[SERVER][STARTUP    ] Management server listening on {}:{}.",
                 serverConfiguration.getBindHost(), serverConfiguration.getPortX());
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
+        if (this.dbInstance.serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
             logger.info("[SERVER][STARTUP    ] Data service history feature enabled.");
         }
     }

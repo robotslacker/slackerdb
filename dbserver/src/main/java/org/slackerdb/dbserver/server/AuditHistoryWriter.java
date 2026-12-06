@@ -22,16 +22,14 @@ import java.util.concurrent.TimeUnit;
  * 审计记录（{@code SQL_HISTORY} / {@code API_HISTORY}）的落库线程。两类审计共用这一份实现。
  *
  * <h2>存放位置</h2>
- * <p>两张表都建在<b>实例库</b>的 {@code sysaux} schema 下（{@link DBInstance#sysauxSchema()}），
- * 跟着 {@code data} 走，不单独建库：</p>
+ * <p>两张表都建在<b>系统库</b>里（{@link DBInstance#systemSchema()}，挂载见
+ * {@link DBInstance#attachSystemDatabase}），与业务实例库分开：</p>
  * <ul>
- *   <li>磁盘实例：写进 {@code <data_dir>/<data>.db}，重启后仍在；</li>
- *   <li>纯内存实例（{@code data_dir=:memory:}）：写进那个内存实例库，随实例消失；</li>
- *   <li>DuckLake：写进数据湖；</li>
- *   <li>只读实例：<b>不启用</b>这两个功能（由调用方判断，见 {@link #isSupported}）。</li>
+ *   <li>磁盘实例：写进 {@code <data_dir>/<data>.sys.db}，重启后仍在；</li>
+ *   <li>纯内存实例：写进内存系统库，随实例消失；</li>
+ *   <li>DuckLake：写进独立的系统 lake；</li>
+ *   <li>只读实例：系统库以读写方式挂载，审计照常启用。</li>
  * </ul>
- * <p>改造前两张表都落在 DuckDB 自带的 {@code memory} 目录（SQL_HISTORY 显式 {@code use memory}，
- * API_HISTORY 没写库名、跟随系统连接的默认目录），无论实例是否落盘，进程一重启审计全部清空。</p>
  *
  * <h2>不丢记录</h2>
  * <ul>
@@ -93,26 +91,14 @@ final class AuditHistoryWriter<T> extends Thread {
         setDaemon(true);
     }
 
-    // ------------------------------------------------------------------ 启用条件与建表
-
-    /**
-     * 审计能否启用：只读实例不启用（实例库写不进去，审计也没有意义）。
-     *
-     * @return {@code null} 表示可以启用，否则是不启用的原因
-     */
-    static String isSupported(DBInstance dbInstance) {
-        if ("READ_ONLY".equals(dbInstance.serverConfiguration.getAccess_mode())) {
-            return "instance is READ_ONLY";
-        }
-        return null;
-    }
+    // ------------------------------------------------------------------ 建表
 
     private static String primaryKey(boolean ducklake) {
         return ducklake ? "" : " PRIMARY KEY";
     }
 
-    static String sqlHistoryDdl(String sysauxSchema, boolean ducklake) {
-        return "CREATE TABLE IF NOT EXISTS " + sysauxSchema + ".SQL_HISTORY\n"
+    static String sqlHistoryDdl(String schema, boolean ducklake) {
+        return "CREATE TABLE IF NOT EXISTS " + schema + ".SQL_HISTORY\n"
                 + "(\n"
                 + "    ID             BIGINT" + primaryKey(ducklake) + ",\n"
                 + "    ServerID       INT,\n"
@@ -129,8 +115,8 @@ final class AuditHistoryWriter<T> extends Thread {
                 + ")";
     }
 
-    static String apiHistoryDdl(String sysauxSchema, boolean ducklake) {
-        return "CREATE TABLE IF NOT EXISTS " + sysauxSchema + ".API_HISTORY\n"
+    static String apiHistoryDdl(String schema, boolean ducklake) {
+        return "CREATE TABLE IF NOT EXISTS " + schema + ".API_HISTORY\n"
                 + "(\n"
                 + "    ID             BIGINT" + primaryKey(ducklake) + ",\n"
                 + "    ServerID       INT,\n"
@@ -150,16 +136,16 @@ final class AuditHistoryWriter<T> extends Thread {
     }
 
     /**
-     * 在实例库里准备好审计表，返回表里已有的最大 ID（空表为 0），调用方据此续号：
-     * 表现在随实例持久化，重启后必须接着编号，否则会产生重复 ID。
+     * 在系统库里准备好审计表，返回表里已有的最大 ID（空表为 0），调用方据此续号：
+     * 表随系统库持久化，重启后必须接着编号，否则会产生重复 ID。
      */
-    static long prepareTable(Connection connection, String sysauxSchema, String ddl, String table)
+    static long prepareTable(Connection connection, String schema, String ddl, String table)
             throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("CREATE SCHEMA IF NOT EXISTS " + sysauxSchema);
+            statement.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
             statement.execute(ddl);
             try (ResultSet resultSet = statement.executeQuery(
-                    "SELECT COALESCE(MAX(ID), 0) FROM " + sysauxSchema + "." + table)) {
+                    "SELECT COALESCE(MAX(ID), 0) FROM " + schema + "." + table)) {
                 return resultSet.next() ? resultSet.getLong(1) : 0L;
             }
         }
@@ -168,7 +154,7 @@ final class AuditHistoryWriter<T> extends Thread {
     // ------------------------------------------------------------------ 两类审计的写入器
 
     static AuditHistoryWriter<SQLHistoryRecord> forSqlHistory(DBInstance dbInstance, Connection source) {
-        String table = dbInstance.sysauxSchema() + ".SQL_HISTORY";
+        String table = dbInstance.systemSchema() + ".SQL_HISTORY";
         String insert = "INSERT INTO " + table + "(\n"
                 + "    ID, ServerID, SessionId, ClientIP, SQL, SqlId, StartTime, EndTime, Elapsed,\n"
                 + "    SQLCode, AffectedRows, ErrorMsg)\n"
@@ -209,7 +195,7 @@ final class AuditHistoryWriter<T> extends Thread {
 
     static AuditHistoryWriter<APIHistoryRecord> forApiHistory(DBInstance dbInstance, Connection source,
                                                               BoundedQueue<APIHistoryRecord> queue) {
-        String table = dbInstance.sysauxSchema() + ".API_HISTORY";
+        String table = dbInstance.systemSchema() + ".API_HISTORY";
         String insert = "INSERT INTO " + table + "(\n"
                 + "    ID, ServerID, ClientIP, Method, Path, RequestHeader, RequestBody,\n"
                 + "    StartTime, EndTime, Elapsed, AffectedRows, Cached, RetCode, ErrorMsg)\n"

@@ -259,8 +259,7 @@ public class DBSession {
             return;
         }
         copySqlHistoryId = -1;
-        if (dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY")
-                || !dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+        if (!dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
             return;
         }
         dbInstance.sqlHistoryList.offer(new SQLHistoryRecord(

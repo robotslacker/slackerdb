@@ -422,8 +422,7 @@ public class ParseRequest extends PostgresRequest {
             }
 
             // 插入SQL执行历史
-            if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                    this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+            if (this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
                 SQLHistoryRecord sqlHistoryRecord =
                         new SQLHistoryRecord(
                                 "INSERT",

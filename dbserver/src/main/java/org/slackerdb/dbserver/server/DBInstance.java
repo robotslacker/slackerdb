@@ -73,22 +73,25 @@ public class DBInstance {
     public String instanceName;
 
     /**
-     * 内部表所在的 schema 的全限定写法：{@code "<实例库>".sysaux}。
+     * 系统库的 catalog 名。系统库存放服务端自己的元数据（SQL_HISTORY、API_HISTORY、definitions），
+     * 与业务实例库分开，见 {@link #attachSystemDatabase}。
      *
-     * <p>两件事都必须在这里保证，不要让调用方各自拼接：</p>
-     * <ul>
-     *   <li><b>全限定</b>：连接池里的连接默认 catalog 是 {@code memory}，不限定就会落到
-     *       memory 目录，而不是实例库（内部服务都踩过这个坑）；</li>
-     *   <li><b>加引号</b>：实例名允许 {@code -}（见 {@link #attachDatabase} 的校验），
-     *       不加引号会被 DuckDB 当成减号；没有 {@code --data} 时名字是 {@code memory}，
-     *       以前直接用 {@link org.slackerdb.dbserver.configuration.ServerConfiguration#getData()}
-     *       拼出过 {@code .sysaux}，启动时直接 {@code Parser Error}。</li>
-     * </ul>
+     * <p>{@code SYS} 早已是保留的实例名（{@link #attachDatabase} 的校验），不会与实例库重名。</p>
      */
-    public String sysauxSchema()
+    public static final String SYSTEM_CATALOG = "sys";
+
+    /**
+     * 系统库里放元数据的 schema 的全限定写法：{@code "sys".main}。
+     *
+     * <p>必须全限定：连接池里的连接默认 catalog 是 {@code memory}，不限定就会落到 memory 目录。</p>
+     */
+    public String systemSchema()
     {
-        return "\"" + instanceName + "\".sysaux";
+        return "\"" + SYSTEM_CATALOG + "\".main";
     }
+
+    /** 系统库是否已经挂载；等待密钥时 {@link #attachDatabase} 会被调用两次，系统库只挂一次。 */
+    private boolean systemDatabaseAttached = false;
 
     /** DuckDB 内存主 catalog 的名字，也是 fake catalog 的唯一归属地。 */
     private static final String MEMORY_CATALOG = ServerConfiguration.MEMORY_DATABASE;
@@ -498,7 +501,8 @@ public class DBInstance {
             String instanceName = this.serverConfiguration.getData();
             if (instanceName.isEmpty())
             {
-                // 没有数据库名，则不需要Attach操作，直接跳过
+                // 没有数据库名，则不需要Attach操作，直接跳过；系统库仍然需要（放在内存里）
+                attachSystemDatabase(null);
                 return;
             }
             if (!Character.isLetter(instanceName.charAt(0)))
@@ -661,6 +665,9 @@ public class DBInstance {
                 }
             }
 
+            // 实例库挂载成功后再挂系统库：加密实例的系统库使用同一把密钥。
+            attachSystemDatabase(databaseEncryptKey);
+
             // 数据库已经被打开
             this.instanceSuspendForSecretKey = false;
 
@@ -767,6 +774,124 @@ public class DBInstance {
             refreshCatalogName();
             SQLReplacer.load(this);
         }
+    }
+
+    /**
+     * 挂载系统库（catalog {@value #SYSTEM_CATALOG}），用于存放服务端自己的元数据。
+     *
+     * <p>系统库与业务实例库分开，解决三个问题：元数据不再写进业务库；业务库只读时元数据照样可写；
+     * DuckLake 模式下元数据是一个独立的 lake，不与业务表混在一起。存放位置见
+     * {@link #buildSystemAttachSql}。</p>
+     *
+     * @param encryptKey 实例库的加密密钥；本地文件模式且开启加密时，系统库用同一把密钥
+     */
+    void attachSystemDatabase(String encryptKey) throws SQLException {
+        if (systemDatabaseAttached) {
+            return;
+        }
+        String attachSql = buildSystemAttachSql(serverConfiguration, encryptKey);
+        if (attachSql.startsWith("ATTACH ':memory:'") && !isMemoryInstance(serverConfiguration)) {
+            logger.warn("[SERVER][STARTUP    ] Data directory [{}] is not writable. "
+                    + "System database falls back to memory; history and definitions will not survive a restart.",
+                    serverConfiguration.getData_Dir());
+        }
+        try (Statement statement = backendSysConnection.createStatement()) {
+            statement.execute(attachSql);
+        }
+        systemDatabaseAttached = true;
+        logger.info("[SERVER][STARTUP    ] System database mounted as '{}' ({}).",
+                SYSTEM_CATALOG, describeSystemDatabase(serverConfiguration));
+    }
+
+    private static boolean isMemoryInstance(ServerConfiguration configuration) {
+        return configuration.getData() == null || configuration.getData().isBlank()
+                || configuration.getData_Dir().trim().equalsIgnoreCase(":memory:");
+    }
+
+    /** 本地文件模式下系统库的文件：与实例库同目录，{@code <实例名>.sys.db}。 */
+    static File systemDatabaseFile(ServerConfiguration configuration) {
+        return new File(configuration.getData_Dir(), configuration.getData() + ".sys.db");
+    }
+
+    /**
+     * 生成挂载系统库的 SQL。系统库总是以读写方式挂载，与实例库的 {@code access_mode} 无关。
+     *
+     * <ul>
+     *   <li>没有 {@code data}，或 {@code data_dir=:memory:}：内存库，随实例消失；</li>
+     *   <li>DuckLake：独立的 lake，见 {@link #systemDucklakeMeta} 与 {@link #systemDucklakePath}；</li>
+     *   <li>本地文件：{@code <data_dir>/<实例名>.sys.db}；目录不可写且文件不存在时退回内存库。</li>
+     * </ul>
+     */
+    static String buildSystemAttachSql(ServerConfiguration configuration, String encryptKey) {
+        String alias = "\"" + SYSTEM_CATALOG + "\"";
+        if (isMemoryInstance(configuration)) {
+            return "ATTACH ':memory:' AS " + alias;
+        }
+        if (configuration.isDucklakeEnabled()) {
+            DucklakeMetaSpec meta = parseDucklakeMeta(configuration.getDucklakeMeta());
+            List<String> extraOptions = new ArrayList<>();
+            if (supportsMetaQuery(meta.path())) {
+                // 网络元数据服务：同一个元数据库里用单独的 schema 存放系统 lake。
+                extraOptions.add("METADATA_SCHEMA '" + SYSTEM_DUCKLAKE_METADATA_SCHEMA + "'");
+            }
+            return buildDucklakeAttachSql(systemDucklakeMeta(configuration.getDucklakeMeta()),
+                    systemDucklakePath(configuration.getDucklakePath()),
+                    SYSTEM_CATALOG, false, extraOptions);
+        }
+        File file = systemDatabaseFile(configuration);
+        if (!file.exists() && !new File(configuration.getData_Dir()).canWrite()) {
+            return "ATTACH ':memory:' AS " + alias;
+        }
+        String sql = "ATTACH '" + escapeSqlLiteral(file.getAbsolutePath()) + "' AS " + alias;
+        if (configuration.getDataEncrypt() && encryptKey != null) {
+            sql += " (ENCRYPTION_KEY '" + escapeSqlLiteral(encryptKey) + "')";
+        }
+        return sql;
+    }
+
+    /** 网络元数据服务下，系统 lake 使用的元数据 schema。 */
+    static final String SYSTEM_DUCKLAKE_METADATA_SCHEMA = "slackerdb_sys";
+
+    /**
+     * 系统 lake 的元数据地址。
+     *
+     * <p>网络元数据服务（quack/postgres/mysql）沿用同一个地址，靠 {@code METADATA_SCHEMA} 隔开。
+     * 本地元数据文件不行：同一进程不能把一个元数据文件挂两次（DuckDB 报 Unique file handle conflict），
+     * 所以用同目录下的另一个文件，在扩展名前加 {@code _sys}：{@code meta.ducklake} → {@code meta_sys.ducklake}。</p>
+     */
+    static String systemDucklakeMeta(String ducklakeMeta) {
+        String meta = stripDucklakePrefix(ducklakeMeta);
+        if (supportsMetaQuery(meta)) {
+            return meta;
+        }
+        // 本地路径里的 '?' 是文件名的一部分（与 parseDucklakeMeta 的口径一致），不截断
+        String path = meta;
+        int nameStart = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
+        int dot = path.lastIndexOf('.');
+        if (dot <= nameStart) {
+            return path + "_sys";
+        }
+        return path.substring(0, dot) + "_sys" + path.substring(dot);
+    }
+
+    /** 系统 lake 的数据目录：业务 lake 数据目录下的 {@code _sys/}；业务 lake 未指定时交给 DuckLake 默认。 */
+    static String systemDucklakePath(String ducklakePath) {
+        if (ducklakePath == null || ducklakePath.isEmpty()) {
+            return "";
+        }
+        String separator = ducklakePath.endsWith("/") || ducklakePath.endsWith("\\") ? "" : "/";
+        return ducklakePath + separator + "_sys/";
+    }
+
+    /** 日志用的系统库位置描述，不含元数据服务的凭据。 */
+    private static String describeSystemDatabase(ServerConfiguration configuration) {
+        if (isMemoryInstance(configuration)) {
+            return ":memory:";
+        }
+        if (configuration.isDucklakeEnabled()) {
+            return "ducklake:" + redactDucklakeMeta(systemDucklakeMeta(configuration.getDucklakeMeta()));
+        }
+        return systemDatabaseFile(configuration).getAbsolutePath();
     }
 
     /**
@@ -1111,6 +1236,14 @@ public class DBInstance {
      */
     static String buildDucklakeAttachSql(String ducklakeMeta, String ducklakePath,
                                          String instanceName, boolean readOnly) {
+        return buildDucklakeAttachSql(ducklakeMeta, ducklakePath, instanceName, readOnly, List.of());
+    }
+
+    /**
+     * @param extraOptions 追加的 DuckLake 选项（原样拼接，例如 {@code METADATA_SCHEMA '...'}）
+     */
+    static String buildDucklakeAttachSql(String ducklakeMeta, String ducklakePath,
+                                         String instanceName, boolean readOnly, List<String> extraOptions) {
         DucklakeMetaSpec meta = parseDucklakeMeta(ducklakeMeta);
         StringBuilder sql = new StringBuilder("ATTACH 'ducklake:");
         sql.append(escapeSqlLiteral(meta.path()));
@@ -1126,6 +1259,7 @@ public class DBInstance {
             // 的客户端选项因此可以统一写在 ducklake_meta 的 query 里。
             options.add(metaOptionSql(entry.getKey(), entry.getValue()));
         }
+        options.addAll(extraOptions);
         if (readOnly) {
             options.add("READ_ONLY");
         }
@@ -1365,26 +1499,21 @@ public class DBInstance {
                 throw new ServerException("Init connection pool error [" + instanceName + "]", sqlException);
             }
 
-            // 初始化SQLHistory：表建在实例库（data 对应的库）的 sysaux 下，跟着 data 持久化；
-            // 纯内存实例就在那个内存实例库里；只读实例不启用。详见 AuditHistoryWriter。
+            // 初始化SQLHistory：表建在系统库（见 attachSystemDatabase）里，与业务库分开；
+            // 业务库只读时同样可用。详见 AuditHistoryWriter。
             if (serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
-                String unsupported = AuditHistoryWriter.isSupported(this);
-                if (unsupported != null) {
-                    logger.warn("[SERVER][STARTUP    ] sql_history=ON is ignored: {}.", unsupported);
-                } else {
-                    long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, sysauxSchema(),
-                            AuditHistoryWriter.sqlHistoryDdl(sysauxSchema(), serverConfiguration.isDucklakeEnabled()),
-                            "SQL_HISTORY");
-                    backendSysConnection.commit();
-                    // 表随实例持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
-                    this.backendSqlHistoryId.set(maxId);
-                    logger.info("[SERVER][STARTUP    ] Sql history feature enabled ({}.SQL_HISTORY).", sysauxSchema());
+                long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, systemSchema(),
+                        AuditHistoryWriter.sqlHistoryDdl(systemSchema(), serverConfiguration.isDucklakeEnabled()),
+                        "SQL_HISTORY");
+                backendSysConnection.commit();
+                // 表随系统库持久化：接着库里已有的最大 ID 继续编号（生产端先 incrementAndGet）
+                this.backendSqlHistoryId.set(maxId);
+                logger.info("[SERVER][STARTUP    ] Sql history feature enabled ({}.SQL_HISTORY).", systemSchema());
 
-                    // 开启后台异步线程，用来同步SQL历史
-                    if (dbInstanceSQLHistoryThread == null) {
-                        dbInstanceSQLHistoryThread = AuditHistoryWriter.forSqlHistory(this, backendSysConnection);
-                        dbInstanceSQLHistoryThread.start();
-                    }
+                // 开启后台异步线程，用来同步SQL历史
+                if (dbInstanceSQLHistoryThread == null) {
+                    dbInstanceSQLHistoryThread = AuditHistoryWriter.forSqlHistory(this, backendSysConnection);
+                    dbInstanceSQLHistoryThread.start();
                 }
             }
         }

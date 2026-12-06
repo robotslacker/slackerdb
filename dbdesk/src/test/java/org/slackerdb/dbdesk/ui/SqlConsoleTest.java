@@ -151,6 +151,8 @@ class SqlConsoleTest {
             page.waitForFunction("() => document.querySelector('#metadata-tree').textContent.includes('dbdesk_meta_test')");
             String metadata = page.locator("#metadata-tree").textContent();
             assertTrue(!metadata.contains("sysaux"), "元数据不应暴露 sysaux，实际：" + metadata);
+            assertTrue(!metadata.contains("SQL_HISTORY") && !metadata.contains("definitions"),
+                    "元数据不应暴露系统库里的表，实际：" + metadata);
             assertTrue(metadata.contains("ui_probe"), "元数据应能读取其他 schema，实际：" + metadata);
         } finally {
             try (var connection = java.sql.DriverManager.getConnection(JDBC_URL, "", "");

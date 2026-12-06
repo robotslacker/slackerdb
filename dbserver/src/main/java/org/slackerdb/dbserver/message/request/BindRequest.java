@@ -644,8 +644,7 @@ public class BindRequest extends PostgresRequest {
         // 并进入"丢弃到 Sync"状态（扩展协议语义）。
         this.dbInstance.getSession(getCurrentSessionId(ctx)).markExtendedProtocolError();
 
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+        if (this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
             SQLHistoryRecord sqlHistoryRecord =
                     new SQLHistoryRecord(
                             "INSERT",

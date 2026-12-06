@@ -93,8 +93,7 @@ public abstract class PostgresRequest {
     {
         // 插入SQL执行历史
         long sqlHistoryId = 0;
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+        if (this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
             sqlHistoryId = this.dbInstance.backendSqlHistoryId.incrementAndGet();
             SQLHistoryRecord sqlHistoryRecord =
                     new SQLHistoryRecord(
@@ -127,8 +126,7 @@ public abstract class PostgresRequest {
     public void updateSqlHistory(long sqlHistoryId, int sqlCode, long affectedRows, String errorMsg)
     {
         // 更新SQL执行历史
-        if (!this.dbInstance.serverConfiguration.getAccess_mode().equals("READ_ONLY") &&
-                this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+        if (this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
             SQLHistoryRecord sqlHistoryRecord =
                     new SQLHistoryRecord(
                             "UPDATE",

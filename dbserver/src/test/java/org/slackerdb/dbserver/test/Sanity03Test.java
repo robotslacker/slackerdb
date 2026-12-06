@@ -52,7 +52,7 @@ public class Sanity03Test {
             String[] parts = rs.getString(1).split(",");
             Arrays.sort(parts);
             String target = String.join(",", parts);
-            assert target.equalsIgnoreCase("mem,memory,system,temp");
+            assert target.equalsIgnoreCase("mem,memory,sys,system,temp") : target;
         }
         else
         {
@@ -96,7 +96,7 @@ public class Sanity03Test {
             String[] parts = rs.getString(1).split(",");
             Arrays.sort(parts);
             String target = String.join(",", parts);
-            assert target.equalsIgnoreCase("mem,memory,system,temp");
+            assert target.equalsIgnoreCase("mem,memory,sys,system,temp") : target;
         }
         else
         {

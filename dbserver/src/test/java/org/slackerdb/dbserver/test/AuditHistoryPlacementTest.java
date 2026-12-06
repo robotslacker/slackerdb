@@ -16,20 +16,18 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 审计表（{@code SQL_HISTORY} / {@code API_HISTORY}）的存放位置：随 {@code data} 放在实例库的 sysaux 下。
+ * 审计表（{@code SQL_HISTORY} / {@code API_HISTORY}）的存放位置：系统库（catalog {@code sys}），
+ * 与业务实例库分开，业务库里不再出现任何审计表。
  *
  * <ul>
- *   <li>磁盘实例：写进 {@code <data>.db}，重启后仍在，ID 接着编号；</li>
- *   <li>纯内存实例：写进那个内存实例库，而不是 DuckDB 自带的 {@code memory} 目录；</li>
- *   <li>只读实例：两个功能都不启用，实例照常启动；</li>
- *   <li>DuckLake：照样能建表、能写（DuckLake 不支持主键和生成列，原 DDL 会让实例启动失败）。</li>
+ *   <li>磁盘实例：写进 {@code <data>.sys.db}，重启后仍在，ID 接着编号；</li>
+ *   <li>纯内存实例：写进内存系统库；</li>
+ *   <li>只读实例：业务库只读，系统库可写，审计照常启用；</li>
+ *   <li>DuckLake：写进独立的系统 lake（DuckLake 不支持主键和生成列）。</li>
  * </ul>
- *
- * <p>改造前两张表都在 {@code memory} 目录里，进程一重启审计全部清空。</p>
  */
 public class AuditHistoryPlacementTest {
 
@@ -71,11 +69,11 @@ public class AuditHistoryPlacementTest {
         }
     }
 
-    /** 实例运行期间，通过系统连接看审计表落在哪个 catalog。 */
+    /** 实例运行期间，通过系统连接看审计表落在哪个 catalog（任意 schema）。 */
     private static long tablesIn(DBInstance instance, String catalog) throws Exception {
         return queryLong(instance.backendSysConnection,
                 "SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = '" + catalog + "' "
-                        + "AND schema_name = 'sysaux' AND table_name IN ('SQL_HISTORY', 'API_HISTORY')");
+                        + "AND table_name IN ('SQL_HISTORY', 'API_HISTORY')");
     }
 
     @Test
@@ -84,7 +82,8 @@ public class AuditHistoryPlacementTest {
         DBInstance instance = new DBInstance(cfg);
         instance.start();
         try {
-            assertEquals(2, tablesIn(instance, "auditdisk"), "both audit tables live in the instance database");
+            assertEquals(2, tablesIn(instance, DBInstance.SYSTEM_CATALOG), "both audit tables live in the system database");
+            assertEquals(0, tablesIn(instance, "auditdisk"), "the business database stays clean");
             assertEquals(0, tablesIn(instance, "memory"), "nothing goes to DuckDB's memory catalog");
             runSql(cfg, "select 4242 as first_run");
             callStatus(cfg);
@@ -103,36 +102,37 @@ public class AuditHistoryPlacementTest {
             instance.stop();
         }
 
-        // 实例停了之后直接打开数据文件核对
-        String file = tempDir.resolve("auditdisk.db").toString();
+        // 实例停了之后直接打开系统库文件核对
+        String file = tempDir.resolve("auditdisk.sys.db").toString();
         try (Connection connection = DriverManager.getConnection("jdbc:duckdb:" + file)) {
             assertTrue(queryLong(connection,
-                    "SELECT COUNT(*) FROM sysaux.SQL_HISTORY WHERE SQL LIKE '%first_run%'") >= 1,
+                    "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE SQL LIKE '%first_run%'") >= 1,
                     "audit from the first run survives the restart");
             assertTrue(queryLong(connection,
-                    "SELECT COUNT(*) FROM sysaux.SQL_HISTORY WHERE SQL LIKE '%second_run%'") >= 1);
+                    "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE SQL LIKE '%second_run%'") >= 1);
             assertTrue(queryLong(connection,
-                    "SELECT COUNT(*) FROM sysaux.API_HISTORY WHERE Path = '/status'") >= 2,
+                    "SELECT COUNT(*) FROM main.API_HISTORY WHERE Path = '/status'") >= 2,
                     "API audit from both runs is persisted");
             for (String table : new String[]{"SQL_HISTORY", "API_HISTORY"}) {
                 assertEquals(
-                        queryLong(connection, "SELECT COUNT(*) FROM sysaux." + table),
-                        queryLong(connection, "SELECT COUNT(DISTINCT ID) FROM sysaux." + table),
+                        queryLong(connection, "SELECT COUNT(*) FROM main." + table),
+                        queryLong(connection, "SELECT COUNT(DISTINCT ID) FROM main." + table),
                         table + " IDs continue after restart instead of starting over");
             }
             assertEquals(0, queryLong(connection,
-                    "SELECT COUNT(*) FROM sysaux.SQL_HISTORY WHERE EndTime IS NOT NULL AND Elapsed IS NULL"),
+                    "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE EndTime IS NOT NULL AND Elapsed IS NULL"),
                     "Elapsed is filled once the statement has finished");
         }
     }
 
     @Test
-    void memoryInstanceKeepsAuditInItsOwnDatabase() throws Exception {
+    void memoryInstanceKeepsAuditInSystemDatabase() throws Exception {
         ServerConfiguration cfg = baseConfig("auditmem", ":memory:");
         DBInstance instance = new DBInstance(cfg);
         instance.start();
         try {
-            assertEquals(2, tablesIn(instance, "auditmem"));
+            assertEquals(2, tablesIn(instance, DBInstance.SYSTEM_CATALOG));
+            assertEquals(0, tablesIn(instance, "auditmem"));
             assertEquals(0, tablesIn(instance, "memory"));
             runSql(cfg, "select 77 as mem_probe");
             assertTrue(instance.isSqlHistoryThreadAlive());
@@ -142,7 +142,7 @@ public class AuditHistoryPlacementTest {
     }
 
     @Test
-    void readOnlyInstanceDisablesAudit() throws Exception {
+    void readOnlyInstanceStillRecordsAudit() throws Exception {
         // 先建出数据文件（只读实例要求文件已存在）
         ServerConfiguration create = baseConfig("auditro", tempDir.toString());
         create.setSqlHistory("OFF");
@@ -157,13 +157,21 @@ public class AuditHistoryPlacementTest {
         instance.start();
         try {
             assertEquals("RUNNING", instance.instanceState);
-            assertFalse(instance.isSqlHistoryThreadAlive(), "sql history is not enabled on a read-only instance");
+            assertTrue(instance.isSqlHistoryThreadAlive(), "sql history works although the business database is read-only");
+            assertEquals(2, tablesIn(instance, DBInstance.SYSTEM_CATALOG));
             assertEquals(0, tablesIn(instance, "auditro"));
-            assertEquals(0, tablesIn(instance, "memory"));
-            runSql(cfg, "select 1");
+            runSql(cfg, "select 515 as ro_probe");
             callStatus(cfg);
         } finally {
             instance.stop();
+        }
+
+        String file = tempDir.resolve("auditro.sys.db").toString();
+        try (Connection connection = DriverManager.getConnection("jdbc:duckdb:" + file)) {
+            assertTrue(queryLong(connection,
+                    "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE SQL LIKE '%ro_probe%'") >= 1);
+            assertTrue(queryLong(connection,
+                    "SELECT COUNT(*) FROM main.API_HISTORY WHERE Path = '/status'") >= 1);
         }
     }
 
@@ -175,23 +183,25 @@ public class AuditHistoryPlacementTest {
         DBInstance instance = new DBInstance(cfg);
         instance.start();
         try {
-            assertEquals(2, tablesIn(instance, "auditlake"));
+            assertEquals(2, tablesIn(instance, DBInstance.SYSTEM_CATALOG));
+            assertEquals(0, tablesIn(instance, "auditlake"));
             assertEquals(0, tablesIn(instance, "memory"));
             runSql(cfg, "select 99 as lake_probe");
             callStatus(cfg);
         } finally {
             instance.stop();   // 停机会把队列写完
         }
-        // 重新挂载数据湖核对：记录在、耗时已计算
+        // 重新挂载系统 lake 核对：元数据文件在业务元数据旁边（lake_meta_sys.ducklake），
+        // 数据在业务数据目录下的 _sys/；记录在、耗时已计算
         try (Connection connection = DriverManager.getConnection("jdbc:duckdb:");
              Statement statement = connection.createStatement()) {
-            statement.execute("ATTACH 'ducklake:" + tempDir.resolve("lake_meta.ducklake")
-                    + "' AS lk (DATA_PATH '" + tempDir.resolve("lake_data") + "/')");
+            statement.execute("ATTACH 'ducklake:" + tempDir.resolve("lake_meta_sys.ducklake")
+                    + "' AS lk (DATA_PATH '" + tempDir.resolve("lake_data") + "/_sys/')");
             assertTrue(queryLong(connection,
-                    "SELECT COUNT(*) FROM lk.sysaux.SQL_HISTORY "
+                    "SELECT COUNT(*) FROM lk.main.SQL_HISTORY "
                             + "WHERE SQL LIKE '%lake_probe%' AND EndTime IS NOT NULL AND Elapsed IS NOT NULL") >= 1);
             assertTrue(queryLong(connection,
-                    "SELECT COUNT(*) FROM lk.sysaux.API_HISTORY WHERE Path = '/status' AND EndTime IS NOT NULL") >= 1);
+                    "SELECT COUNT(*) FROM lk.main.API_HISTORY WHERE Path = '/status' AND EndTime IS NOT NULL") >= 1);
         }
     }
 }

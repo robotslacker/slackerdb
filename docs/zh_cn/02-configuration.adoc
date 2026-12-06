@@ -3,8 +3,14 @@
 === 服务器配置文件模板
 
 ....
-# 数据库名称。留空表示使用内置的内存库（名字固定为 memory，不落盘）：
-# 管理接口、sysaux 等内部表都会建在 memory 库里，不需要额外指定。
+# 数据库名称。留空表示使用内置的内存库（名字固定为 memory，不落盘）。
+# 服务端自己的元数据（SQL_HISTORY、API_HISTORY、仪表板等定义）不放在业务库里，
+# 而是放在单独的系统库（catalog 名 sys）中：
+#   - 本地实例：<data_dir>/<data>.sys.db
+#   - 纯内存实例或未指定 data：内存系统库，随实例消失
+#   - DuckLake：独立的系统 lake。本地元数据文件 x.ducklake 对应 x_sys.ducklake，
+#     网络元数据服务使用同一服务的 slackerdb_sys 元数据 schema；数据放在 ducklake_path/_sys/
+# 系统库总是可写，业务库只读（access_mode=READ_ONLY）时同样可用。
 data=
 
 # 数据文件保存路径
@@ -150,8 +156,8 @@ locale=
 # SQL 命令历史
 # ON = 启用跟踪
 # OFF = 禁用（默认）
-# 记录写入实例库的 <data>.sysaux.SQL_HISTORY，随 data 持久化（纯内存实例则在该内存库中）。
-# 只读实例（access_mode=READ_ONLY）不支持，配置为 ON 时忽略并告警。
+# 记录写入系统库的 sys.main.SQL_HISTORY（系统库位置见 data 的说明）。
+# 只读实例同样记录。
 sql_history=OFF
 
 # 连接池中的最小空闲连接数
@@ -172,7 +178,7 @@ query_result_cache_size=
 # 数据服务历史
 #  ON = 启用跟踪
 # OFF = 禁用（默认）
-# 记录写入实例库的 <data>.sysaux.API_HISTORY，存放规则与 sql_history 相同。
+# 记录写入系统库的 sys.main.API_HISTORY，存放规则与 sql_history 相同。
 data_service_history=
 
 # 数据服务 schema 初始化文件/路径

@@ -87,24 +87,24 @@ public class SqlHistoryCoverageTest {
      * 用来决定"插入新行 / 更新已有行"的记录类型，落库后同一个语句只会有一行。</p>
      */
     private static long historyCount(String sqlFragment) {
-        return queryLong("SELECT COUNT(*) FROM histcov.sysaux.SQL_HISTORY WHERE SQL LIKE ?", sqlFragment);
+        return queryLong("SELECT COUNT(*) FROM sys.main.SQL_HISTORY WHERE SQL LIKE ?", sqlFragment);
     }
 
     /** 该语句的审计是否已经收尾（EndTime 已回填）。 */
     private static long historyClosedCount(String sqlFragment) {
-        return queryLong("SELECT COUNT(*) FROM histcov.sysaux.SQL_HISTORY "
+        return queryLong("SELECT COUNT(*) FROM sys.main.SQL_HISTORY "
                 + "WHERE EndTime IS NOT NULL AND SQL LIKE ?", sqlFragment);
     }
 
     /** 该语句的审计是否带上了错误信息。 */
     private static long historyErrorCount(String sqlFragment) {
-        return queryLong("SELECT COUNT(*) FROM histcov.sysaux.SQL_HISTORY "
+        return queryLong("SELECT COUNT(*) FROM sys.main.SQL_HISTORY "
                 + "WHERE ErrorMsg IS NOT NULL AND ErrorMsg <> '' AND SQL LIKE ?", sqlFragment);
     }
 
     /** 该语句审计里记录的影响行数（取最大值）。 */
     private static long historyAffectedRows(String sqlFragment) {
-        return queryLong("SELECT COALESCE(MAX(AffectedRows), 0) FROM histcov.sysaux.SQL_HISTORY "
+        return queryLong("SELECT COALESCE(MAX(AffectedRows), 0) FROM sys.main.SQL_HISTORY "
                 + "WHERE SQL LIKE ?", sqlFragment);
     }
 
@@ -280,7 +280,7 @@ public class SqlHistoryCoverageTest {
     private static String auditRow(String sqlFragment) {
         try (Connection conn = connect();
              PreparedStatement ps = conn.prepareStatement(
-                     "SELECT SQL, EndTime, SqlCode, ErrorMsg FROM histcov.sysaux.SQL_HISTORY "
+                     "SELECT SQL, EndTime, SqlCode, ErrorMsg FROM sys.main.SQL_HISTORY "
                              + "WHERE SQL LIKE ? ORDER BY ID")) {
             ps.setString(1, "%" + sqlFragment + "%");
             try (ResultSet rs = ps.executeQuery()) {
@@ -356,7 +356,7 @@ public class SqlHistoryCoverageTest {
         try (Connection conn = connect();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT SQL FROM histcov.sysaux.SQL_HISTORY ORDER BY ID")) {
+                     "SELECT SQL FROM sys.main.SQL_HISTORY ORDER BY ID")) {
             while (rs.next()) {
                 statements.add(rs.getString(1));
             }
