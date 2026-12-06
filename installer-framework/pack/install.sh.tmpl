@@ -49,6 +49,10 @@ if [ ! -f "$PAYLOAD" ]; then
     exit 1
 fi
 
+# 安装器运行时的 JDK 在 payload/runtime-<平台>.tar.gz（不装进产品目录）；老式安装包里它在平台 payload 中
+RT_PAYLOAD="$HERE/payload/runtime-$HOST.tar.gz"
+[ -f "$RT_PAYLOAD" ] || RT_PAYLOAD="$PAYLOAD"
+
 # 安装程序自己用的 JDK：解压到 .runtime/（只解压一次）；安装包目录只读时改用用户缓存目录
 RT="$HERE/.runtime/$HOST"
 if ! mkdir -p "$RT" 2>/dev/null || [ ! -w "$RT" ]; then
@@ -58,7 +62,7 @@ fi
 if [ ! -x "$RT/jdk/bin/java" ]; then
     say "正在准备安装程序运行环境…" "Preparing the installer runtime…"
     rm -rf "$RT/jdk"
-    tar -xzf "$PAYLOAD" -C "$RT" jdk
+    tar -xzf "$RT_PAYLOAD" -C "$RT" jdk
 fi
 
 exec "$RT/jdk/bin/java" @JAVA_OPTS@ \

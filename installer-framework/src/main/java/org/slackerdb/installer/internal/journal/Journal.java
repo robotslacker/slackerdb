@@ -26,6 +26,7 @@ public final class Journal {
 
     private final List<JournalEntry> entries = new ArrayList<>();
     private final List<String> protectedPaths = new ArrayList<>();
+    private final List<String> knownServices = new ArrayList<>();
     private final java.util.Map<JournalEntry, Runnable> undos = new java.util.IdentityHashMap<>();
 
     public synchronized void createdDir(String path) {
@@ -38,6 +39,21 @@ public final class Journal {
 
     public synchronized void registeredService(String name, String managerId) {
         entries.add(new JournalEntry(JournalEntry.Kind.REGISTERED_SERVICE, name, managerId, Instant.now()));
+    }
+
+    /**
+     * 记下“本安装目录对应一个服务”（无论本次是否真正注册成功：没有权限时注册命令在 root 脚本里，之后才会执行）。
+     * 只用于生成 {@code .install/services} 供卸载使用，失败回滚时不会据此注销。
+     */
+    public synchronized void knownService(String name, String managerId) {
+        String ref = name + " " + managerId;
+        if (!knownServices.contains(ref)) {
+            knownServices.add(ref);
+        }
+    }
+
+    public synchronized List<String> knownServices() {
+        return List.copyOf(knownServices);
     }
 
     /** 登记一项自定义撤销：失败回滚时按逆序调用。 */

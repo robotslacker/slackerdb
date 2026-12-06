@@ -160,9 +160,13 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 
 ## 4. 仍存在的不足与改进建议
 
+> **处理状态（后续提交）**：4.1 第 1 项为**已知限制，不处理，已写入 USER-GUIDE 2.4**；
+> 第 6、7、10、11 项和 4.2 第 4、5、6、7、8 项已修复；卸载流程已提供（`--uninstall`，见 USER-GUIDE §3）。
+> 下面各项保留原始描述，修复项标题后标注“已修”。
+
 ### 4.1 安全 / 数据正确性（优先级高）
 
-1. **覆盖已有文件不能回滚**
+1. **覆盖已有文件不能回滚**（已知限制：不处理，文档已说明）
    `Journal` 只记录 `CREATED_DIR` / `CREATED_FILE`；`TargetFiles.write(..., OVERWRITE)` 覆盖已有配置、
    `.installed`、服务 XML 时没有保存旧内容。安装进行到后面的步骤失败时，回滚只删除“本次新建”的文件，
    被覆盖的原文件保持被改后的内容。这与 R1（撤销本次新建或修改的内容）不一致。
@@ -187,11 +191,11 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
    已补产品比较；但 `InstallMarker` 仍是纯文本 YAML，任何程序都能伪造。对“防误删”够用，对“防恶意”不够。
    卸载/升级功能落地时应加入产品 ID、版本、安装时间、组件列表的校验，并考虑签名。
 
-6. **符号链接 / junction**
+6. **符号链接 / junction**（已修：自写递归删除，不进入重解析点）
    `deleteRecursive` 使用 `Files.walk`，不跟随符号链接，但 Windows junction 在 NIO 里不一定是 `isSymbolicLink`，
    极端情况下可能被当作普通目录遍历。滚动删除前应检测 reparse point，或改用能识别 junction 的删除方式。
 
-7. **进程树终止**
+7. **进程树终止**（已修：先终止后代快照，Windows 再 `taskkill /T /F` 兜底）
    `LocalTarget.exec` 超时只 `destroyForcibly` 直接子进程；`cmd /c` 启动的孙进程可能残留。
    建议 Windows 使用 Job Object，或 `taskkill /T /F` 终止进程树。
 
@@ -204,12 +208,12 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
    通过绑定 `0.0.0.0:port` 判断，会受 TIME_WAIT、IPv6-only 监听、双栈影响。
    建议改为“尝试连接 127.0.0.1:port + 尝试绑定”的组合，或读取 `GetExtendedTcpTable`。
 
-10. **目标机输出编码**
+10. **目标机输出编码**（已修：UTF-8 失败回退本地编码）
     `LocalTarget.exec` 固定按 UTF-8 解码。Windows 上 `cmd` 内建命令、部分工具输出 ANSI/GBK，
     中文输出会乱码（日志、`Host.exec` 结果）。建议按 `native.encoding` 或显式 `chcp 65001` + UTF-8 解码，
     并允许产品覆盖。
 
-11. **编辑已有配置文件不转码**
+11. **编辑已有配置文件不转码**（已修：沿用原编码与 BOM）
     `Target.readText` / `writeText` 统一 UTF-8。目标机上已有的 GBK/ANSI 配置文件被 `EditConfigAction` 读写后，
     非 ASCII 内容会损坏。建议检测 BOM/编码，或提供 `charset` 配置。
 
@@ -229,23 +233,23 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
    脚本内部 `chcp 65001`，但不同终端/重定向组合下仍可能出现乱码（本次测试在 `Start-Process` 重定向时观察到）。
    功能不受影响，但建议关键提示做成英文 + 中文双行，或者把中文写到 UTF-8 日志文件。
 
-4. **没有 `pack.ps1` / `pack.bat`**
+4. **没有 `pack.ps1` / `pack.bat`**（已修：`pack/pack.ps1`；未在真实 Windows 上跑过，见下）
    Windows 原生打包仍要 Git Bash / WSL。`pack.sh` 是 bash 脚本，`pack.conf` 也是 bash 片段。
    如果目标用户是 Windows 开发者，建议提供 PowerShell 版打包脚本，或至少提供 `.cmd` 包装器。
 
-5. **`pack.conf` 里的 Windows 路径**
+5. **`pack.conf` 里的 Windows 路径**（已修：`pack.sh` 识别盘符路径）
    `pack.sh` 的 `abs()` 只认 `/...` 和相对路径；写 `C:/Work/...` 会被拼成 `<conf目录>/C:/Work/...`。
    Windows 用户必须写 MSYS 路径（`/c/Work/...`）。建议自动识别盘符路径并用 `cygpath -u` 转换。
 
-6. **`pack.sh` 的 glob 不支持空格**
+6. **`pack.sh` 的 glob 不支持空格**（已修：`compgen -G`）
    `first_glob` 用 `for f in $pattern` 做词拆分；`COMMON_DIST` 路径含空格会失败。Windows 路径很常见。
    建议用 `compgen -G` + 数组。
 
-7. **长路径 / 保留名**
+7. **长路径 / 保留名**（已修：`dir.install` 检查）
    Windows 260 字符路径限制、`CON`/`NUL`/`AUX` 等保留名、结尾空格/点，框架都没有特殊处理。
    安装目录很深或产品名特殊时可能失败。建议在 `SelectSoftwareTargetPage` 做基本校验。
 
-8. **安装包重复携带 JDK**
+8. **安装包重复携带 JDK**（已修：`runtime-<host>.tar.gz` + `PRODUCT_JDK`）
    `PLATFORM_DIRS_WINDOWS="jdk winsw"` 时，`install.bat` 先把 `payload/windows-x64.tar.gz` 里的 `jdk`
    解压到 `.runtime`，随后 `InstallFilesAction` 又把同一个 payload 的 `jdk` 解压到安装目录。
    产品会多一份完整 JDK。建议：

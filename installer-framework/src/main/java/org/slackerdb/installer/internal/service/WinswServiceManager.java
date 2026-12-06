@@ -63,6 +63,7 @@ public class WinswServiceManager implements ServiceManager {
         } else {
             done = ctx.privileged(I18n.t("step.service.register", spec.name()), List.of(cmd, "install"));
         }
+        ctx.journal().knownService(spec.name(), id());
         if (done && !installedBefore) {
             ctx.journal().registeredService(spec.name(), id());
         }

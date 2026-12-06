@@ -349,4 +349,66 @@ class FullDemoTest {
         assertTrue(p.stream().noneMatch(x -> x.contains("部署方式")), p.toString());
         assertNull(null);
     }
+
+    // ------------------------------------------------------------------ 卸载
+
+    private int uninstall(String... extra) {
+        List<String> args = new java.util.ArrayList<>(List.of("--uninstall", "--install-dir",
+                t.root().resolve("demo").toString(), "--lang", "zh"));
+        args.addAll(List.of(extra));
+        return org.slackerdb.installer.InstallerApp.run(FullDemoInstaller.class, args.toArray(String[]::new));
+    }
+
+    private static final String NO_SERVICE = LOCAL + "service:\n  register: false\n";
+
+    @Test
+    void uninstallKeepsDataByDefault() throws Exception {
+        assertEquals(0, t.run(NO_SERVICE).exitCode());
+        Files.writeString(t.root().resolve("data/keep.db"), "x");
+        assertEquals(0, uninstall("--yes"));
+        assertFalse(Files.exists(t.root().resolve("demo/bin")), "程序文件应删除");
+        assertFalse(Files.exists(t.root().resolve("demo/.installed")));
+        assertTrue(Files.exists(t.root().resolve("data/keep.db")), "数据默认保留");
+    }
+
+    @Test
+    void uninstallRemovesDataOnlyWhenAsked() throws Exception {
+        assertEquals(0, t.run(NO_SERVICE).exitCode());
+        Files.writeString(t.root().resolve("data/keep.db"), "x");
+        assertEquals(0, uninstall("--yes", "--remove-data"));
+        assertFalse(Files.exists(t.root().resolve("demo")));
+        assertFalse(Files.exists(t.root().resolve("data")));
+    }
+
+    @Test
+    void uninstallWithoutYesOnlyPrintsPlan() {
+        assertEquals(0, t.run(NO_SERVICE).exitCode());
+        assertEquals(1, uninstall());
+        assertTrue(Files.exists(t.root().resolve("demo/.installed")));
+        assertEquals(0, uninstall("--dry-run"));
+        assertTrue(Files.exists(t.root().resolve("demo/.installed")));
+    }
+
+    @Test
+    void uninstallRefusesForeignDirectory() throws Exception {
+        Files.createDirectories(t.root().resolve("demo"));
+        Files.writeString(t.root().resolve("demo/mine.txt"), "x");
+        assertEquals(2, uninstall("--yes"));
+        assertTrue(Files.exists(t.root().resolve("demo/mine.txt")));
+    }
+
+    @Test
+    void installRecordsRegisteredServices() {
+        assertEquals(0, t.run(LOCAL).exitCode());
+        assertTrue(t.read("demo/.install/services").contains("demo-server systemd"), t.read("demo/.install/services"));
+    }
+
+    @Test
+    void windowsReservedNameAndLongPathAreRejected() {
+        t.platform("windows-x64");
+        TestRun reserved = t.run(LOCAL.replace("dir: ${root}/demo", "dir: C:/apps/CON/demo"));
+        assertTrue(reserved.checkFailed("dir.install"), reserved.output());
+        TestRun tooLong = t.run(LOCAL.replace("dir: ${root}/demo", "dir: C:/" + "d".repeat(250)));
+        assertTrue(tooLong.checkFailed("dir.install"), tooLong.output());
+    }
 }

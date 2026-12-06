@@ -57,6 +57,11 @@ public interface Target extends AutoCloseable {
 
     boolean isDirectory(String path);
 
+    /** 是否是符号链接或 Windows 联接点等重解析点（只在本机目标上判断，远程目标按否处理）。 */
+    default boolean isLink(String path) {
+        return false;
+    }
+
     /** 路径（或其最近的已存在祖先目录）是否可写。 */
     boolean isWritable(String path);
 

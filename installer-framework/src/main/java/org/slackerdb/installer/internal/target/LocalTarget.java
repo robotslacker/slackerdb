@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -12,10 +14,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 
 /** 本机目标：直接用 {@link ProcessBuilder} 和 {@link Files}，不走 SSH。 */
 public class LocalTarget extends AbstractTarget {
@@ -92,18 +92,40 @@ public class LocalTarget extends AbstractTarget {
         try {
             finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
-                process.destroyForcibly();
+                killTree(process);
                 process.waitFor(5, TimeUnit.SECONDS);
             }
             tOut.join(5000);
             tErr.join(5000);
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            killTree(process);
             Thread.currentThread().interrupt();
-            return new ExecResult(-1, out.toString(StandardCharsets.UTF_8), I18n.t("common.interrupted"), true);
+            return new ExecResult(-1, TextCodec.decodeText(out.toByteArray()), I18n.t("common.interrupted"), true);
         }
         return new ExecResult(finished ? process.exitValue() : -1,
-                out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8), !finished);
+                TextCodec.decodeText(out.toByteArray()), TextCodec.decodeText(err.toByteArray()), !finished);
+    }
+
+    /**
+     * 结束整个进程树。{@code cmd /c} 启动的孙进程不会随父进程退出，所以先取得全部后代的快照
+     * （父进程结束后就枚举不到了），先杀后代再杀自己。
+     */
+    static void killTree(Process process) {
+        List<ProcessHandle> descendants = process.descendants().toList();
+        descendants.forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+        if (Platform.local().isWindows()) {
+            // 兜底：快照之后才被创建的子进程
+            try {
+                new ProcessBuilder("taskkill", "/F", "/T", "/PID", Long.toString(process.pid()))
+                        .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+                        .waitFor(10, TimeUnit.SECONDS);
+            } catch (IOException ignored) {
+                // taskkill 不可用时只能依赖上面的快照
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     private static java.io.File nullDevice() {
@@ -194,7 +216,7 @@ public class LocalTarget extends AbstractTarget {
     @Override
     public String readText(String path) {
         try {
-            return Files.readString(p(path), StandardCharsets.UTF_8);
+            return TextCodec.decodeText(Files.readAllBytes(p(path)));
         } catch (IOException e) {
             throw new TargetException(I18n.t("target.readFailed", path, e.getMessage()), e);
         }
@@ -208,7 +230,11 @@ public class LocalTarget extends AbstractTarget {
                 Files.createDirectories(dest.getParent());
             }
             Path tmp = dest.resolveSibling(dest.getFileName() + ".tmp-" + ProcessHandle.current().pid());
-            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            // 已有文件沿用原编码（如 GBK），否则非 ASCII 内容会被改坏
+            TextCodec.Decoded old = Files.isRegularFile(dest)
+                    ? TextCodec.decode(Files.readAllBytes(dest))
+                    : new TextCodec.Decoded("", StandardCharsets.UTF_8, false);
+            Files.write(tmp, TextCodec.encode(content, old.charset(), old.bom()));
             Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             throw new TargetException(I18n.t("target.writeFailed", path, e.getMessage()), e);
@@ -238,14 +264,11 @@ public class LocalTarget extends AbstractTarget {
     public void deleteRecursive(String path) {
         refuseRoot(path);
         Path root = p(path);
-        if (!Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
-        try (Stream<Path> walk = Files.walk(root)) {
-            List<Path> all = walk.sorted(Comparator.reverseOrder()).toList();
-            for (Path x : all) {
-                deleteOne(x);
-            }
+        try {
+            deleteTree(root);
         } catch (IOException | UncheckedIOException e) {
             throw new TargetException(I18n.t("target.deleteFailed", path, e.getMessage()), e);
         }
@@ -261,6 +284,32 @@ public class LocalTarget extends AbstractTarget {
             }
         }
         Files.deleteIfExists(path);
+    }
+
+    /**
+     * 递归删除，但绝不进入符号链接、Windows 联接点（junction）等重解析点：这类对象只删除链接本身，
+     * 不碰它指向的内容（{@code Files.walk} 会穿过联接点，把别处的文件一起删掉）。
+     */
+    private static void deleteTree(Path p) throws IOException {
+        BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (a.isDirectory() && !a.isSymbolicLink() && !a.isOther()) {
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(p)) {
+                for (Path child : ds) {
+                    deleteTree(child);
+                }
+            }
+        }
+        deleteOne(p);
+    }
+
+    @Override
+    public boolean isLink(String path) {
+        try {
+            BasicFileAttributes a = Files.readAttributes(p(path), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return a.isSymbolicLink() || a.isOther();
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     @Override
