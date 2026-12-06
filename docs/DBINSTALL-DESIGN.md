@@ -2,7 +2,7 @@
 
 > 状态：设计稿，待评审。本文只描述设计，不含实现代码。
 > 目标读者：实现者，以及今后要基于本框架定制其他产品安装程序的开发人员。
-> 框架能力清单与开发手册见 `docs/INSTALLER-FRAMEWORK-GUIDE.md`。
+> 框架能力清单与开发手册见 `installer-framework/README.md`（框架已实现，以代码和该手册为准）。
 > 术语：**终端**指命令行 / headless 方式（`install.sh -f`）；**控制台**专指 `dbdesk`。
 
 ---
@@ -126,25 +126,30 @@ public interface Target extends AutoCloseable {
 ```
 
 - `LocalTarget`：Windows 与 Linux 本机安装用，不走 SSH。
-- `SshTarget`：基于 Apache MINA SSHD（纯 Java，含 SFTP）。只用密钥认证；主机指纹不校验（`AcceptAll`）；连接失败直接报错（D7）。
+- `SshTarget`：基于 JSch（`com.github.mwiede:jsch`，与 dbcli 同一依赖，含 SFTP）。只用密钥认证；主机指纹不校验（`StrictHostKeyChecking=no`）；连接失败直接报错（D7）。
 - 权限探测：Linux 先看 `id -u`，再试 `sudo -n true`；Windows 本机检查是否为管理员。
 
 ### 3.2 Action / Plan / Step
 
 ```java
-public interface Action<R> {                // R = 该动作对应的响应文件模型
-    String name();                          // install / addNodes / createDatabase ...
-    void validate(R response, ValidationErrors errors);    // 纯静态校验，不连节点
-    Plan plan(R response, PlanContext ctx);                // 生成每个节点的 Check 与 Step 列表
+public interface Action<S extends ActionSpec> {   // S = 该动作对应的响应文件模型
+    String name();                                // install / addNodes / createDatabase ...
+    ActionInfo info();                            // 显示名、首页分组、说明、是否基于已有部署
+    Class<S> specType();
+    default void validate(S spec, ValidationErrors errors) {}   // 跨字段业务规则，不连节点
+    Plan plan(S spec, PlanContext ctx);                          // 生成每个节点的 Check 与 Step 列表
+    default S updatedSpec(S spec, RunReport report) { return null; }  // 加减节点后的新模型
 }
 
 public abstract class Step {
     public abstract String id();
-    public abstract String describe(StepContext ctx);      // 用于预览与日志
-    public abstract void execute(StepContext ctx) throws StepException;
+    public abstract String describe(PlanContext ctx);      // 用于预览与日志，不访问目标机
+    public abstract void execute(StepContext ctx);         // 失败抛 StepException
     // 回滚不由各 Step 自己实现，统一通过 Journal（3.5）完成
 }
 ```
+
+（以上为已实现的接口，完整用法见 `installer-framework/README.md`。）
 
 `Plan` 的执行顺序固定：
 
@@ -543,22 +548,24 @@ dbdesk 只连接本节点的数据库实例。它现有的连接列表机制（`
 
 ## 9. Web 向导与通用对话框（installer-framework/ui）
 
-**向导框架：**
-- `WizardPage<M>`：绑定响应文件模型的一部分，提供 `validate()` 和 `isApplicable(model)`（用于条件跳页）。
-- `Wizard`：页面导航、页面级校验、最后一页为"摘要/预览"，内容包括 YAML 预览和 Plan 预览。
-- 保存与加载响应文件：浏览器下载、上传，或填写服务端路径。
+**向导框架（已实现，API 见 `installer-framework/README.md` 第 2.8 节）：**
+- `WizardPage`：声明负责的响应文件路径（`paths()`），用 `PageForm` 按路径绑定字段；"下一步"时框架校验本页路径。
+- `Wizard.create().page(p).page(p, 条件)`：条件页、导航；框架自动追加"环境检查"（预演）和"摘要"（Plan 与 YAML 预览）。
+- 首页、执行页、完成页由框架提供；保存与加载响应文件通过浏览器下载、上传。
 
 **通用页面与组件（产品层直接复用）：**
 
 | 组件 | 用途 |
 |---|---|
-| `NodeListPage` | 节点增删、SSH 参数，"测试连接"后显示平台和权限 |
-| `ComponentTreePage` | 基于 ComponentManifest 的勾选树，联动依赖和必选 |
-| `DirectoryField` | 服务端路径输入，带存在性和可写性校验（浏览器无法浏览远端文件系统，因此不做文件选择器） |
-| `CheckResultPage` | 按节点和检查项的结果表格，显示 ERROR/WARN 并给出修复建议 |
-| `ExecutionPage` | 按节点显示进度和实时日志（通过 Vaadin Push 订阅 ExecutionListener） |
-| `SummaryPage` | 成功/失败汇总、root 脚本提示、下载更新后的响应文件 |
-| `Dialogs` 工具类 | `confirm`、`confirmByTyping(name)`（危险操作需输入名称确认）、`error(msg, details)`、`info` |
+| `StandardPages.deploymentMode()` | 本机/集群、节点平台 |
+| `StandardPages.nodes()` | SSH 参数、节点列表，"测试连接"后显示平台和权限 |
+| `StandardPages.components()` | 基于 ComponentManifest 的勾选树，联动依赖和必选，显示体积 |
+| `StandardPages.installDir()` | 安装目录（节点上的路径，不做文件选择器） |
+| `StandardPages.deploymentInfo()` | 管理类动作：只读显示加载的部署段 |
+| 环境检查页（自动） | 按节点和检查项的结果表格，ERROR/WARN 与处理建议 |
+| 执行页 / 完成页（框架） | 各节点进度和实时日志（Vaadin Push）；结果、root 脚本命令、下载日志和更新后的响应文件 |
+| 字段 | `PortField`、`SizeField`、`PathField`、`SecretField`、`HostListField`、`ParameterGrid` |
+| `Dialogs` 工具类 | `confirm`、`confirmByTyping`（危险操作需输入名称确认）、`error`、`info` |
 
 **slackerdb 产品向导：**
 - 安装：模式 → 节点 → 组件 → 目录 → 共享存储与元数据 → 控制台（dbdesk）→ 检查 → 摘要 → 执行 → 完成。

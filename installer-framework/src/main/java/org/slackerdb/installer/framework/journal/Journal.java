@@ -1,0 +1,176 @@
+package org.slackerdb.installer.framework.journal;
+
+import org.slackerdb.installer.framework.target.Target;
+import org.slackerdb.installer.framework.target.TargetPaths;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * 一个节点一次运行的 Journal（F-JNL-01..04）：只记录本次<b>新建</b>的对象，失败时逆序撤销。
+ *
+ * <p><b>数据红线</b>（框架写死，应用层无法关闭）：登记为数据的路径，以及包含数据路径的目录，
+ * 永远不会被删除；删除目录前必须确认它是本次 Journal 记录的新建目录。</p>
+ */
+public final class Journal {
+
+    /** 撤销服务注册的回调（由引擎提供：调用对应的 ServiceManager）。 */
+    @FunctionalInterface
+    public interface ServiceUndo {
+        void unregister(String serviceName, String managerId);
+    }
+
+    private final List<JournalEntry> entries = new ArrayList<>();
+    private final List<String> protectedPaths = new ArrayList<>();
+
+    public synchronized void createdDir(String path) {
+        entries.add(new JournalEntry(JournalEntry.Kind.CREATED_DIR, TargetPaths.normalize(path), null, Instant.now()));
+    }
+
+    public synchronized void createdFile(String path) {
+        entries.add(new JournalEntry(JournalEntry.Kind.CREATED_FILE, TargetPaths.normalize(path), null, Instant.now()));
+    }
+
+    public synchronized void registeredService(String name, String managerId) {
+        entries.add(new JournalEntry(JournalEntry.Kind.REGISTERED_SERVICE, name, managerId, Instant.now()));
+    }
+
+    /** 登记数据路径（受保护）。 */
+    public synchronized void protect(String path) {
+        String p = TargetPaths.normalize(path);
+        if (!protectedPaths.contains(p)) {
+            protectedPaths.add(p);
+            entries.add(new JournalEntry(JournalEntry.Kind.PROTECTED, p, null, Instant.now()));
+        }
+    }
+
+    /** 额外的受保护路径（例如节点上已有安装登记过的数据目录）。 */
+    public synchronized void protectAll(Collection<String> paths) {
+        paths.forEach(this::protect);
+    }
+
+    public synchronized List<String> protectedPaths() {
+        return List.copyOf(protectedPaths);
+    }
+
+    /** 删除 {@code path} 是否会触及受保护路径（路径本身受保护，或包含受保护路径）。 */
+    public synchronized boolean touchesProtected(String path) {
+        for (String p : protectedPaths) {
+            if (TargetPaths.isSameOrUnder(path, p) || TargetPaths.isSameOrUnder(p, path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public synchronized boolean isCreatedDir(String path) {
+        String n = TargetPaths.normalize(path);
+        return entries.stream().anyMatch(e -> e.kind() == JournalEntry.Kind.CREATED_DIR && e.target().equals(n));
+    }
+
+    public synchronized List<JournalEntry> entries() {
+        return List.copyOf(entries);
+    }
+
+    public synchronized boolean isEmpty() {
+        return entries.isEmpty();
+    }
+
+    public synchronized String render() {
+        StringBuilder sb = new StringBuilder();
+        for (JournalEntry e : entries) {
+            sb.append(e.render()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 逆序撤销本次新建的对象。单项失败不会中断其余撤销，失败信息写入 {@code log}。
+     *
+     * @return 未能撤销的项数
+     */
+    public int rollback(Target target, ServiceUndo services, Consumer<String> log) {
+        List<JournalEntry> list;
+        synchronized (this) {
+            list = new ArrayList<>(entries);
+        }
+        int failures = 0;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            JournalEntry e = list.get(i);
+            try {
+                switch (e.kind()) {
+                    case REGISTERED_SERVICE -> {
+                        services.unregister(e.target(), e.detail());
+                        log.accept("已注销本次注册的服务 " + e.target());
+                    }
+                    case CREATED_FILE -> {
+                        if (touchesProtected(e.target())) {
+                            log.accept("跳过受保护路径 " + e.target());
+                        } else if (target.exists(e.target())) {
+                            target.delete(e.target());
+                            log.accept("已删除本次新建的文件 " + e.target());
+                        }
+                    }
+                    case CREATED_DIR -> {
+                        if (touchesProtected(e.target())) {
+                            if (target.isDirectory(e.target())) {
+                                deleteKeepingProtected(target, e.target(), log);
+                            }
+                            log.accept("目录 " + e.target() + " 中含有数据路径，数据路径保留");
+                        } else if (target.exists(e.target())) {
+                            target.deleteRecursive(e.target());
+                            log.accept("已删除本次新建的目录 " + e.target());
+                        }
+                    }
+                    case PROTECTED -> {
+                        // 只登记，不做任何操作
+                    }
+                }
+            } catch (RuntimeException ex) {
+                failures++;
+                log.accept("撤销失败：" + e.kind() + " " + e.target() + "：" + ex.getMessage());
+            }
+        }
+        return failures;
+    }
+
+    /**
+     * 删除目录内容，但保留受保护路径及其上级目录。用于“目录里混有数据目录”的情况。
+     * 受保护路径本身及其下的内容一律不动。
+     */
+    public void deleteKeepingProtected(Target target, String dir, Consumer<String> log) {
+        String d = TargetPaths.normalize(dir);
+        if (isProtectedItself(d)) {
+            return;
+        }
+        if (!touchesProtected(d)) {
+            target.deleteRecursive(d);
+            return;
+        }
+        for (String child : target.list(d)) {
+            String c = TargetPaths.join(d, child);
+            if (isProtectedItself(c)) {
+                log.accept("保留数据路径 " + c);
+            } else if (touchesProtected(c)) {
+                if (target.isDirectory(c)) {
+                    deleteKeepingProtected(target, c, log);
+                }
+            } else {
+                target.deleteRecursive(c);
+            }
+        }
+    }
+
+    /** 路径本身受保护，或位于受保护路径之下。 */
+    private synchronized boolean isProtectedItself(String path) {
+        for (String p : protectedPaths) {
+            if (TargetPaths.isSameOrUnder(path, p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
