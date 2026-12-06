@@ -42,6 +42,7 @@ public class SystemdServiceManager implements ServiceManager {
                 List.of("install", "-m", "0644", unitSrc, unit));
         ctx.privileged(I18n.t("service.systemd.reload"), List.of("systemctl", "daemon-reload"));
         ctx.privileged(I18n.t("service.systemd.enable", spec.name()), List.of("systemctl", "enable", spec.name()));
+        ctx.journal().knownService(spec.name(), id());
         if (done) {
             ctx.journal().registeredService(spec.name(), id());
         }

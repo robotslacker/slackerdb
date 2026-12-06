@@ -3,6 +3,7 @@ package org.slackerdb.installer.internal.step;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.internal.config.KvConf;
 import org.slackerdb.installer.internal.config.Sizes;
+import org.slackerdb.installer.internal.engine.Engine;
 import org.slackerdb.installer.internal.engine.InstallMarker;
 import org.slackerdb.installer.internal.engine.PlanContext;
 import org.slackerdb.installer.internal.journal.WritePolicy;
@@ -529,6 +530,110 @@ public final class Steps {
         };
     }
 
+    /** 卸载时没有权限注销服务（命令已写入脚本）：此时不能删除程序目录和数据，服务还在用它们。 */
+    static final String UNINSTALL_DEFERRED = "uninstall.deferred";
+
+    /**
+     * 卸载：停止并注销安装时登记的服务（{@code .install/services}；Windows 另外扫描 {@code service/*.exe}）。
+     * 没有权限时命令写入 root 脚本，并标记后续的删除步骤跳过。
+     */
+    public static Step uninstallServices() {
+        return new Step() {
+            @Override
+            public String id() {
+                return "service.uninstallAll";
+            }
+
+            @Override
+            public String describe(PlanContext ctx) {
+                return I18n.t("step.uninstallServices.describe");
+            }
+
+            @Override
+            public void execute(StepContext ctx) {
+                String dir = ctx.installDir();
+                Target t = ctx.target();
+                if (t.exists(dir) && InstallMarker.read(t, dir).isEmpty()) {
+                    throw new StepException(I18n.t("step.removeInstall.refuse", dir, InstallMarker.FILE));
+                }
+                Set<Engine.ServiceRef> refs = new LinkedHashSet<>(Engine.readServices(t, dir));
+                if (ctx.platform().isWindows() && t.isDirectory(ctx.installPath("service"))) {
+                    for (String f : t.list(ctx.installPath("service"))) {
+                        if (f.endsWith(".exe")) {
+                            refs.add(new Engine.ServiceRef(f.substring(0, f.length() - 4), "winsw"));
+                        }
+                    }
+                }
+                if (refs.isEmpty()) {
+                    ctx.log().info(I18n.t("step.uninstallServices.none"));
+                    return;
+                }
+                if (!t.privilege().canElevate()) {
+                    ctx.vars().put(UNINSTALL_DEFERRED, Boolean.TRUE);
+                }
+                for (Engine.ServiceRef r : refs) {
+                    var manager = ctx.runtime().serviceManager(r.managerId());
+                    if (manager.isEmpty()) {
+                        ctx.log().warn(I18n.t("step.uninstallServices.noManager"), r.name(), r.managerId());
+                        continue;
+                    }
+                    try {
+                        manager.get().stop(ctx, r.name());
+                    } catch (StepException e) {
+                        ctx.log().warn(I18n.t("step.uninstallServices.stopFailed"), r.name(), e.getMessage());
+                    }
+                    manager.get().uninstall(ctx, r.name());
+                }
+            }
+        };
+    }
+
+    /** 卸载：按策略处理登记为数据的目录（{@code .install/data-paths}）。默认保留。 */
+    public static Step removeData(boolean remove) {
+        return new Step() {
+            @Override
+            public String id() {
+                return "data.remove";
+            }
+
+            @Override
+            public String describe(PlanContext ctx) {
+                return I18n.t(remove ? "step.removeData.describeRemove" : "step.removeData.describeKeep");
+            }
+
+            @Override
+            public void execute(StepContext ctx) {
+                Target t = ctx.target();
+                String dir = ctx.installDir();
+                List<String> paths = Engine.readDataPaths(t, dir);
+                if (paths.isEmpty()) {
+                    return;
+                }
+                if (!remove) {
+                    paths.forEach(p -> ctx.log().info(I18n.t("step.removeData.kept"), p));
+                    return;
+                }
+                if (Boolean.TRUE.equals(ctx.vars().get(UNINSTALL_DEFERRED))) {
+                    ctx.log().warn(I18n.t("step.removeData.deferred"));
+                    return;
+                }
+                for (String p : paths) {
+                    if (!TargetPaths.isAbsolute(p) || TargetPaths.isRoot(p)
+                            || TargetPaths.isSameOrUnder(dir, p) && !TargetPaths.normalize(dir).equals(TargetPaths.normalize(p))) {
+                        throw new StepException(I18n.t("step.removeData.refuse", p));
+                    }
+                    if (t.isLink(p)) {
+                        // 链接只删除链接本身，不碰指向的内容
+                        t.delete(p);
+                    } else if (t.exists(p)) {
+                        t.deleteRecursive(p);
+                    }
+                    ctx.log().info(I18n.t("step.removeData.removed"), p);
+                }
+            }
+        };
+    }
+
     /**
      * F-STP-12：删除程序目录。只删除带 {@code .installed} 标记的目录，并保留其中登记为数据的路径
      * （包括以往运行登记在 {@code .install/data-paths} 中的）。
@@ -555,6 +660,10 @@ public final class Steps {
                 }
                 if (InstallMarker.read(t, dir).isEmpty()) {
                     throw new StepException(I18n.t("step.removeInstall.refuse", dir, InstallMarker.FILE));
+                }
+                if (Boolean.TRUE.equals(ctx.vars().get(UNINSTALL_DEFERRED))) {
+                    ctx.log().warn(I18n.t("step.removeInstall.deferred"), dir);
+                    return;
                 }
                 ctx.journal().deleteKeepingProtected(t, dir, line -> ctx.log().info(line));
                 if (t.exists(dir) && t.list(dir).isEmpty()) {

@@ -3,6 +3,13 @@ package org.slackerdb.installer.internal;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.InstallerApp;
 import org.slackerdb.installer.internal.cli.CliArgs;
+import org.slackerdb.installer.internal.cli.ConsoleListener;
+import org.slackerdb.installer.internal.engine.RunOptions;
+import org.slackerdb.installer.internal.engine.RunReport;
+import org.slackerdb.installer.internal.engine.UninstallAction;
+import org.slackerdb.installer.internal.engine.UninstallSpec;
+import org.slackerdb.installer.internal.response.DeploymentSpec;
+import org.slackerdb.installer.internal.response.Mode;
 import org.slackerdb.installer.internal.flow.HeadlessRunner;
 import org.slackerdb.installer.internal.flow.PageFlow;
 import org.slackerdb.installer.internal.flow.ResponseFiles;
@@ -59,10 +66,35 @@ public final class Launcher {
             System.out.print(sample(app, runtime));
             return 0;
         }
+        if (cli.uninstall()) {
+            return uninstall(runtime, cli, System.out);
+        }
         if (cli.headless()) {
             return new HeadlessRunner(app, runtime, System.out).run(cli.responseFile(), cli.dryRun(), cli.yes(), null);
         }
         return WebEntry.start(app, runtime, cli);
+    }
+
+    /**
+     * 卸载（{@code --uninstall --install-dir <目录>}）：停止并注销服务，删除程序目录；数据目录默认保留。
+     * 终端从不等待输入：真正执行必须加 {@code --yes}，不加时只列出计划（等同 {@code --dry-run}）并返回 1。
+     */
+    static int uninstall(InstallerRuntime runtime, CliArgs cli, java.io.PrintStream out) {
+        UninstallSpec spec = new UninstallSpec();
+        spec.setAction("uninstall");
+        DeploymentSpec d = spec.getDeployment();
+        d.setMode(Mode.LOCAL);
+        d.setPlatform(runtime.localPlatform().id());
+        d.setInstallDir(cli.installDir());
+        spec.setRemoveData(cli.removeData());
+        boolean dry = cli.dryRun() || !cli.yes();
+        if (!cli.dryRun() && !cli.yes()) {
+            out.println(I18n.t("uninstall.needsYes"));
+        }
+        RunReport report = runtime.engine().run(new UninstallAction(), spec,
+                RunOptions.builder().dryRun(dry).listener(new ConsoleListener(out, false)).build());
+        int code = report.exitCode();
+        return dry && code == RunReport.OK && !cli.dryRun() ? RunReport.NOT_STARTED : code;
     }
 
     /** 产品对应的运行环境构建器。 */

@@ -17,11 +17,13 @@ import java.util.List;
  * install.sh -f x.yaml --dry-run   预演：只校验、连接、检查，不做任何改动
  * install.sh --print-sample       输出响应文件样例
  * install.sh -f x.yaml --yes       终端执行，页面上的确认问题一律回答“是”
+ * install.sh --uninstall --install-dir DIR [--remove-data] --yes
+ *                                  卸载：注销服务、删除程序目录；加 --remove-data 才删除数据目录
  * </pre>
  */
 public record CliArgs(Path responseFile, boolean dryRun, Integer port, String bind, Path packageHome,
                       boolean printSample, boolean yes, boolean noBrowser, boolean help, boolean version, Language lang,
-                      List<String> errors) {
+                      boolean uninstall, String installDir, boolean removeData, List<String> errors) {
 
     public static CliArgs parse(String... args) {
         Path file = null;
@@ -35,6 +37,9 @@ public record CliArgs(Path responseFile, boolean dryRun, Integer port, String bi
         Language lang = null;
         boolean help = false;
         boolean version = false;
+        boolean uninstall = false;
+        String installDir = null;
+        boolean removeData = false;
         List<String> errors = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
@@ -80,18 +85,32 @@ public record CliArgs(Path responseFile, boolean dryRun, Integer port, String bi
                         }
                     }
                 }
+                case "--uninstall" -> uninstall = true;
+                case "--install-dir" -> installDir = value != null ? value : next(args, ++i, a, errors);
+                case "--remove-data" -> removeData = true;
                 case "-h", "--help" -> help = true;
                 case "-v", "--version" -> version = true;
                 default -> errors.add(I18n.t("cli.unknownArg", args[i]));
             }
         }
-        if (yes && file == null) {
+        if (yes && file == null && !uninstall) {
             errors.add(I18n.t("cli.yesNeedsF"));
         }
-        if (dry && file == null) {
+        if (dry && file == null && !uninstall) {
             errors.add(I18n.t("cli.dryRunNeedsF"));
         }
-        return new CliArgs(file, dry, port, bind, home, sample, yes, noBrowser, help, version, lang, List.copyOf(errors));
+        if (uninstall) {
+            if (installDir == null && !errors.stream().anyMatch(e -> e.contains("--install-dir"))) {
+                errors.add(I18n.t("cli.uninstallNeedsDir"));
+            }
+            if (file != null) {
+                errors.add(I18n.t("cli.uninstallNoF"));
+            }
+        } else if (installDir != null || removeData) {
+            errors.add(I18n.t("cli.needsUninstall"));
+        }
+        return new CliArgs(file, dry, port, bind, home, sample, yes, noBrowser, help, version, lang,
+                uninstall, installDir, removeData, List.copyOf(errors));
     }
 
     private static String next(String[] args, int i, String opt, List<String> errors) {

@@ -39,7 +39,9 @@ set "RT=%LOCALAPPDATA%\@PRODUCT_ID@-installer-@VERSION@\windows-x64"
 if not exist "%RT%" mkdir "%RT%" >NUL 2>&1
 :extract_runtime
 if exist "%RT%\jdk\bin\java.exe" exit /b 0
-tar -xzf "%PAYLOAD%" -C "%RT%" jdk
+set "RT_PAYLOAD=%HERE%\payload\runtime-windows-x64.tar.gz"
+if not exist "%RT_PAYLOAD%" set "RT_PAYLOAD=%PAYLOAD%"
+tar -xzf "%RT_PAYLOAD%" -C "%RT%" jdk
 if errorlevel 1 (
     echo 解压 JDK 失败。需要 Windows 10 / Server 2019 或更高版本自带的 tar.exe。
     echo Failed to extract the JDK. tar.exe from Windows 10 / Server 2019 or later is required.

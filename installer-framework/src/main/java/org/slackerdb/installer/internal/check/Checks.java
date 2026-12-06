@@ -6,6 +6,7 @@ import org.slackerdb.installer.internal.engine.InstallMarker;
 import org.slackerdb.installer.internal.engine.PlanContext;
 import org.slackerdb.installer.internal.target.Target;
 import org.slackerdb.installer.internal.target.TargetPaths;
+import org.slackerdb.installer.internal.target.WindowsPaths;
 
 import java.time.Duration;
 import java.util.AbstractMap;
@@ -120,8 +121,45 @@ public final class Checks {
 
     /** F-CHK-11：安装目录规则（与 {@code Steps.ensureInstallDir} 相同）。 */
     public static BuiltinCheck installDir() {
-        return pre("dir.install", I18n.t("page.target.dir"), Severity.ERROR, always(),
-                ctx -> checkInstallDir(ctx.target(), ctx.installDir(), ctx.platform().id(), ctx.product().id()));
+        return pre("dir.install", I18n.t("page.target.dir"), Severity.ERROR, always(), ctx -> {
+            CheckResult windows = checkWindowsPaths(ctx);
+            return windows != null ? windows : checkInstallDir(ctx.target(), ctx.installDir(), ctx.platform().id(), ctx.product().id());
+        });
+    }
+
+    /** Windows 专有限制：保留名与非法字符、MAX_PATH、安装目录本身是联接点/符号链接。不适用或没有问题返回 null。 */
+    private static CheckResult checkWindowsPaths(CheckContext ctx) {
+        if (!ctx.platform().isWindows()) {
+            return null;
+        }
+        String dir = ctx.installDir();
+        List<String> problems = WindowsPaths.problems(dir);
+        if (!problems.isEmpty()) {
+            return CheckResult.fail(dir, I18n.t("check.installDir.winName", problems.getFirst().replaceFirst("^[a-z]+:", "")));
+        }
+        PlanContext plan = new PlanContext(ctx.runtime(), ctx.spec());
+        int longest = 0;
+        String longestPath = null;
+        for (String rel : ctx.payload().fileSizes(ctx.platform().id()).keySet()) {
+            for (String seg : rel.split("/")) {
+                String seg0 = WindowsPaths.segmentProblem(seg);
+                if (seg0 != null) {
+                    return CheckResult.fail(rel, I18n.t("check.installDir.winPayloadName", rel));
+                }
+            }
+            if (rel.length() > longest) {
+                longest = rel.length();
+                longestPath = rel;
+            }
+        }
+        if (longestPath != null && WindowsPaths.tooLong(plan.installDir(), longest)) {
+            return CheckResult.fail(I18n.t("check.installDir.winTooLong", plan.installDir().length() + 1 + longest, WindowsPaths.MAX_PATH),
+                    I18n.t("check.installDir.winTooLongHint", longestPath));
+        }
+        if (ctx.target().exists(dir) && ctx.target().isLink(dir)) {
+            return CheckResult.fail(dir, I18n.t("check.installDir.link"));
+        }
+        return null;
     }
 
     public static CheckResult checkInstallDir(Target t, String dir, String platformId) {

@@ -168,7 +168,10 @@ Result.error("hello.port", "端口被占用")            // 带 key：错误显�
 
 ### 2.4 安全红线（框架保证）
 
-- 安装失败时，只撤销**本次**新建或修改的内容，并恢复被覆盖的文件。
+- 安装失败时，只撤销**本次新建**的文件、目录和服务注册。
+- **已知限制：覆盖已有文件不会回滚。** Journal 只记录“新建”的对象；重复安装时被覆盖的已有文件
+  （程序文件、配置文件、`.installed`、服务 XML 等）在后面步骤失败后保持被改后的内容，不会恢复成旧内容。
+  需要保证可恢复时，请在重复安装前自行备份安装目录中的配置。
 - **永远不删除数据目录**：用 `.dataDirectory()` 声明的目录，以及 `ActionContext.createDataDirectory()` 创建的目录，在回滚时都会保留。
 - 程序目录不能放在数据目录里面（`SelectSoftwareTargetPage` 默认检查）。
 - 修改目标机之前，先执行全部检查；任何 ERROR 都会在**修改之前**阻止安装。
@@ -243,6 +246,7 @@ return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
 | `install.sh -f x.yaml --dry-run` | 预演：只校验和检查，不修改任何东西 |
 | `install.sh -f x.yaml --yes` | 页面上的 `confirm()` 问题一律回答"是" |
 | `install.sh --print-sample` | 输出带注释的完整响应文件样例 |
+| `install.sh --uninstall --install-dir <目录> --yes` | 卸载（见下） |
 
 **退出码**：
 
@@ -252,6 +256,26 @@ return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
 | 1 | 校验或检查失败，没有做任何改动 |
 | 2 | 执行失败，已回滚 |
 | 3 | 集群中部分节点失败 |
+
+### 卸载
+
+```
+install.sh --uninstall --install-dir /opt/hello --yes                 # 卸载，保留数据目录
+install.sh --uninstall --install-dir /opt/hello --remove-data --yes   # 同时删除数据目录
+install.sh --uninstall --install-dir /opt/hello                       # 不加 --yes：只列出计划，不改动（退出码 1）
+```
+
+卸载按顺序做三件事：**停止并注销服务 → 处理数据目录 → 删除程序目录**。
+
+- 只处理带 `.installed` 标记的目录；没有标记（不是本程序装的）一律拒绝，退出码 2。
+- 服务来自安装时写下的 `.install/services`（Windows 另外扫描 `service/*.exe`）。
+- 数据目录来自 `.install/data-paths`。默认**保留**；只有明确加 `--remove-data` 才删除。
+  数据路径是根目录、不是绝对路径或包含安装目录时拒绝删除。
+- 符号链接 / Windows 联接点只删除链接本身，**不会**删除它指向的内容。
+- 没有 root/管理员权限时，注销服务的命令写入脚本，**程序目录和数据暂不删除**（服务的可执行文件还在里面）；
+  以管理员执行脚本后，再手工删除安装目录。
+- 卸载需要保留安装包（`install.sh` 在包里）；目前只有命令行入口，Web 向导没有卸载页面。
+- 在安装前版本留下的目录里没有 `.install/services`：Linux 上的服务需要手工注销，Windows 会按 `service/*.exe` 扫描。
 
 Web 向导可以在首页加载响应文件，**允许不完整**：加载后直接跳到第一个缺值的页面。在任何页面都可以"保存响应文件"，之后用它做终端安装。
 
@@ -370,7 +394,7 @@ public class HelloSettingsPage extends FormPage {
 
 | 动作 | 设置 | 说明 |
 |---|---|---|
-| `InstallFilesAction` | — | 把安装包里（选中组件）的程序文件复制到安装目录；被覆盖的文件可以回滚 |
+| `InstallFilesAction` | — | 把安装包里（选中组件）的程序文件复制到安装目录；新建的文件可以回滚，被覆盖的已有文件不会恢复 |
 | `RenderTemplateAction` | `setTemplate(classpath模板, 目标相对路径)`、`setOverwrite`、`putVariable` | 用 `${变量}` 模板生成文件 |
 | `EditConfigAction` | `setFile`、`put(key, value)` | 修改 `key=value` 格式的配置文件，保留注释 |
 | `ExecAction` | `setCommand(...)`、`setUndoCommand(...)`、`setPrivileged` | 执行命令；`setPrivileged(true)` 表示需要 root，没有 root 时写进 root 脚本 |
@@ -417,7 +441,7 @@ public class InitDataAction extends InstallAction {
 
 | 方法 | 说明 |
 |---|---|
-| `writeText` / `writeTextIfAbsent` / `copy` / `move` / `delete` / `mkdirs` | 文件操作，可回滚 |
+| `writeText` / `writeTextIfAbsent` / `copy` / `move` / `delete` / `mkdirs` | 文件操作；新建的对象可回滚，覆盖已有文件**不会**恢复旧内容 |
 | `createDataDirectory(path)` | 创建数据目录：失败时**不会**删除 |
 | `renderTemplate(resource)` | 渲染 classpath 模板，返回文本 |
 | `exec(...)` / `tryExec(...)` | 执行命令：`exec` 非 0 退出时抛异常；`tryExec` 返回结果 |
@@ -536,7 +560,8 @@ hello-installer-1.0.0-linux-x64/
 ├── install.sh / install.bat         启动脚本：用包内的 JDK 运行安装程序
 ├── installer.jar                    你的安装程序（Spring Boot 可执行 jar）
 ├── payload/common.tar.gz            与平台无关的程序文件
-├── payload/linux-x64.tar.gz         平台相关文件：JDK、WinSW 等，由发布者准备
+├── payload/linux-x64.tar.gz         平台相关文件：WinSW 等，由发布者准备（缺省不含 JDK）
+├── payload/runtime-linux-x64.tar.gz 安装器自己用的 JDK：只给 install.sh/bat 解压，不会装进产品目录
 ├── samples/                         响应文件示例
 └── SHA256SUMS
 ```
@@ -558,6 +583,42 @@ pack/pack.sh --conf pack.conf --host windows-x64
 - 打 Windows 包不需要额外安装 `zip`：没有 `zip` 时脚本用 Windows 10 / Server 2019+ 自带的 `tar.exe -a` 生成 zip。
 - `install.bat` 只需要包内的 JDK；包目录只读（CD、Program Files、只读共享）时，运行时会解压到
   `%LOCALAPPDATA%\<productId>-installer-<version>\windows-x64`。
+
+**Windows 原生打包（不需要 Git Bash / WSL）**：
+
+```powershell
+pack\pack.ps1 -Conf pack.conf          # 产物：hello-installer-1.0.0-windows-x64.zip
+```
+
+- `pack.ps1` 读同一份 `pack.conf`，但只解析单行的 `KEY=value` / `KEY="value"`（可引用前面的 `$VAR`），
+  不支持命令替换：`VERSION` 要写字面值或用 `-Version` 传入。只能打 `windows-x64` 包。
+- `HOOK` 是 bash 脚本：机器上没有 `bash` 时 `pack.ps1` 直接报错，不会跳过校验。
+- 依赖 Windows 10 / Server 2019+ 自带的 `tar.exe`；zip 也由它生成（`Compress-Archive` 在 PowerShell 5.1 下会写出反斜杠路径）。
+
+**`pack.conf` 的路径**：相对路径相对于 `pack.conf` 所在目录；绝对路径可以写 `/x/y`，也可以写 `C:/x/y` 或 `C:\x\y`。
+`COMMON_DIST` 等路径含空格也可以（`pack.sh` 用 `compgen -G` 展开 glob）。
+
+**JDK 与产品目录**：安装器自己需要 JDK 来运行；产品不一定需要。
+
+| `PRODUCT_JDK` | 打包结果 |
+|---|---|
+| `0`（缺省） | `jdk` 单独打进 `payload/runtime-<host>.tar.gz`，只给 `install.sh/bat` 用；平台 payload 里**不含** jdk，产品目录里不会多出一份 JDK |
+| `1` | `jdk` 留在平台 payload 里：既供安装器使用，也会装进产品目录（产品运行时要用这份 JDK 时选这个） |
+
+缺省时 `PLATFORM_DIRS` 里的 `jdk` 会被忽略；平台 payload 没有任何目录时生成空包（安装器仍要求平台 payload 存在）。
+旧安装包（没有 `runtime-*.tar.gz`）的启动脚本会回退到从平台 payload 里解压 jdk，行为不变。
+
+### Windows 注意事项
+
+- **路径限制**：安装前检查 `dir.install` 会拒绝：路径段是保留设备名（`CON`、`NUL`、`COM1`…，含带扩展名的 `nul.txt`）、含 `< > : " | ? *`、
+  以点或空格结尾；安装后最长的文件路径超过 259 个字符（MAX_PATH；`tar.exe`、WinSW 等外部程序不支持长路径）；
+  安装包里的文件名在 Windows 上不可用；安装目录本身是符号链接 / 联接点。
+- **编码**：命令输出先按严格 UTF-8 解码，不是合法 UTF-8 时按系统本地编码（中文 Windows 为 GBK）解码。
+  修改**已有**文件（`EditConfigAction`、模板覆盖）时沿用文件原来的编码（GBK、带 BOM 的 UTF-8 都会保留）；
+  新文件一律是无 BOM 的 UTF-8。新内容在原编码里无法表示时（例如往 GBK 文件里写 emoji）改用 UTF-8，不会丢字符。
+  只有本机目标做这类转换；SSH 目标一律 UTF-8。
+- **超时**：命令超时会结束整个进程树（`cmd /c` 启动的孙进程也会被终止），而不只是直接子进程。
+- **链接与联接点**：递归删除遇到符号链接 / 联接点只删除链接本身，不进入、不删除目标内容；只读文件会先去掉只读属性再删。
 
 ---
 

@@ -29,6 +29,9 @@ public final class PayloadStore {
 
     public static final String COMMON = "common";
 
+    /** 安装器自己运行用的 JDK 包（{@code runtime-<平台>.tar.gz}）：不属于产品，不会安装到目标机。 */
+    public static final String RUNTIME_PREFIX = "runtime-";
+
     private final Path packageHome;
     private final Map<Path, List<TarEntry>> indexCache = new ConcurrentHashMap<>();
     private final Map<Path, Boolean> verified = new ConcurrentHashMap<>();
@@ -77,7 +80,7 @@ public final class PayloadStore {
             for (Path p : ds) {
                 String n = p.getFileName().toString();
                 String id = n.substring(0, n.length() - ".tar.gz".length());
-                if (!id.equals(COMMON)) {
+                if (!id.equals(COMMON) && !id.startsWith(RUNTIME_PREFIX)) {
                     out.add(id);
                 }
             }

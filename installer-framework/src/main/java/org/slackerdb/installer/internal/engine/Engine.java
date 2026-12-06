@@ -59,6 +59,13 @@ public final class Engine {
     /** 节点上记录数据路径的文件（相对安装目录），删除程序目录时据此保留数据。 */
     public static final String DATA_PATHS_FILE = ".install/data-paths";
 
+    /** 节点上记录已注册服务的文件（相对安装目录），卸载时据此注销服务；每行 {@code 服务名 托管方式}。 */
+    public static final String SERVICES_FILE = ".install/services";
+
+    /** 已注册的服务：名称与托管方式 id。 */
+    public record ServiceRef(String name, String managerId) {
+    }
+
     private final InstallerRuntime runtime;
 
     public Engine(InstallerRuntime runtime) {
@@ -386,6 +393,7 @@ public final class Engine {
         } else {
             writePrivilegedScript(target, installDir, script, nr, log, stamp);
             writeDataPaths(target, installDir, journal, log);
+            writeServices(target, installDir, journal, log);
         }
         nr.status(status);
         writeRemoteLogs(target, installDir, journal, log, nr, stamp);
@@ -420,6 +428,47 @@ public final class Engine {
                     .filter(l -> !l.isEmpty() && !l.startsWith("#")).toList();
         } catch (RuntimeException e) {
             return List.of();
+        }
+    }
+
+    public static List<ServiceRef> readServices(Target target, String installDir) {
+        String p = TargetPaths.join(installDir, SERVICES_FILE);
+        try {
+            if (!target.exists(p)) {
+                return List.of();
+            }
+            List<ServiceRef> out = new ArrayList<>();
+            for (String line : target.readText(p).split("\\R")) {
+                String l = line.trim();
+                if (l.isEmpty() || l.startsWith("#")) {
+                    continue;
+                }
+                String[] parts = l.split("\\s+");
+                if (parts.length == 2) {
+                    out.add(new ServiceRef(parts[0], parts[1]));
+                }
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    /** 记录本次新注册的服务（与已有记录合并），卸载时才知道要注销哪些。 */
+    private void writeServices(Target target, String installDir, Journal journal, NodeLog log) {
+        Set<String> all = new LinkedHashSet<>();
+        readServices(target, installDir).forEach(r -> all.add(r.name() + " " + r.managerId()));
+        int before = all.size();
+        all.addAll(journal.knownServices());
+        if (all.size() == before || !target.isDirectory(installDir)) {
+            return;
+        }
+        try {
+            ensureDir(target, TargetPaths.join(installDir, ".install"));
+            target.writeText(TargetPaths.join(installDir, SERVICES_FILE),
+                    I18n.t("engine.servicesFile", String.join("\n", all)));
+        } catch (RuntimeException e) {
+            log.warn(I18n.t("engine.writeFailed"), SERVICES_FILE, e.getMessage());
         }
     }
 
