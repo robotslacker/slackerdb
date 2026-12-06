@@ -46,7 +46,7 @@ public final class UninstallAction implements Action<UninstallSpec> {
         return Plan.builder()
                 .step(Steps.uninstallServices())
                 .step(Steps.removeData(spec.isRemoveData()))
-                .step(Steps.deleteInstallDir())
+                .step(Steps.deleteInstallDir(spec.isRemoveData()))
                 .build();
     }
 }

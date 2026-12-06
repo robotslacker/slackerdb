@@ -197,18 +197,20 @@ public class LocalTarget extends AbstractTarget {
         // Files.isWritable 在 Windows 上按 ACL 判断，受限令牌、低完整性级别或继承的 DENY
         // 规则下会和实际能否写入不一致（测试沙箱里就出现过“能创建文件却报告不可写”）。
         // 直接建一个探针文件再删掉，才能得到真实结果。
-        Path probe = cur.resolve(".installer-write-test-" + ProcessHandle.current().pid()
-                + "-" + System.nanoTime());
+        // 用 createTempFile 生成唯一名字：onEachHost 会并行检查多个节点，固定名字可能撞车。
+        Path probe = null;
         try {
-            Files.createFile(probe);
+            probe = Files.createTempFile(cur, ".installer-write-test-", ".tmp");
             return true;
         } catch (IOException | SecurityException e) {
             return false;
         } finally {
-            try {
-                Files.deleteIfExists(probe);
-            } catch (IOException | SecurityException ignored) {
-                // 探针清理失败不影响判断结果
+            if (probe != null) {
+                try {
+                    Files.deleteIfExists(probe);
+                } catch (IOException | SecurityException ignored) {
+                    // 探针清理失败不影响判断结果
+                }
             }
         }
     }

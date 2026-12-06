@@ -72,7 +72,9 @@ PLATFORM_DIRS="jdk" PLATFORM_DIRS_WINDOWS="" REQUIRED_POSIX="jdk/bin/java" REQUI
 SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK="" OUTPUT_DIR="dist" PRODUCT_JDK=0
 cd "$CONF_DIR"
 # shellcheck disable=SC1090
-source "$CONF_DIR/$(basename "$CONF")"
+# 兼容 core.autocrlf=true 的 Windows 工作区：pack.conf 可能是 CRLF，变量末尾的 \r 会让路径找不到
+CONF_FILE="$CONF_DIR/$(basename "$CONF")"
+source <(sed 's/\r$//' "$CONF_FILE")
 
 [ -n "$VERSION_ARG" ] && VERSION="$VERSION_ARG"
 [ -n "$PRODUCT_ID" ] || die "pack.conf 缺少 PRODUCT_ID"
@@ -250,7 +252,7 @@ fi
 JAR_NAME="$(basename "$JAR")"
 cp "$JAR" "$STAGE/installer/$JAR_NAME"
 render() {
-    sed -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@VERSION@|$VERSION|g" \
+    sed -e 's/\r$//' -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@VERSION@|$VERSION|g" \
         -e "s|@JAR@|$JAR_NAME|g" -e "s|@JAVA_OPTS@|$JAVA_OPTS|g" "$1"
 }
 if is_windows "$HOST"; then

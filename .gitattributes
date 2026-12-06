@@ -15,6 +15,8 @@
 *.sh      text eol=lf
 *.bash    text eol=lf
 *.command text eol=lf
+*.conf    text eol=lf
+*.tmpl    text eol=lf
 
 # 许可与说明文件统一 LF：发行包里不希望出现 CRLF 的许可证文本
 *.adoc       text eol=lf
@@ -24,6 +26,7 @@ LICENSES/**  text eol=lf
 
 *.bat     text eol=crlf
 *.cmd     text eol=crlf
+*.ps1     text eol=crlf
 
 # 二进制文件：不做行尾转换，也不参与文本 diff
 *.jar     binary

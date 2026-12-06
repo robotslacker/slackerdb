@@ -31,6 +31,7 @@
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | 使用手册：用框架做安装程序的人（页面、字段、动作、检查、测试、打包） |
 | [docs/DEV-GUIDE.md](docs/DEV-GUIDE.md) | 维护手册：继续完善框架的人（架构、数据流、扩展方法、约束、待办） |
 | [docs/WINDOWS-REVIEW.md](docs/WINDOWS-REVIEW.md) | Windows 实测记录、已修问题与改进建议 |
+| [docs/LINUX-REVIEW.md](docs/LINUX-REVIEW.md) | Linux（Rocky 9 / aarch64）实测记录与打包问题修复 |
 
 ## 最小示例
 

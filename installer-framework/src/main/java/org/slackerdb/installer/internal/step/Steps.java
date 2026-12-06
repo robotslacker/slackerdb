@@ -639,6 +639,13 @@ public final class Steps {
      * （包括以往运行登记在 {@code .install/data-paths} 中的）。
      */
     public static Step deleteInstallDir() {
+        return deleteInstallDir(false);
+    }
+
+    /**
+     * @param dataRemoved 数据目录是否已在前面被删除；只影响计划里的说明文字
+     */
+    public static Step deleteInstallDir(boolean dataRemoved) {
         return new Step() {
             @Override
             public String id() {
@@ -647,7 +654,8 @@ public final class Steps {
 
             @Override
             public String describe(PlanContext ctx) {
-                return I18n.t("step.removeInstall.describe", ctx.installDir());
+                return I18n.t(dataRemoved ? "step.removeInstall.describeRemoved" : "step.removeInstall.describe",
+                        ctx.installDir());
             }
 
             @Override

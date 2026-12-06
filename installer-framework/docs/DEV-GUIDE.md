@@ -253,7 +253,8 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 | `internal/BuildingBlocksTest` | 组件清单、Glob、容量、KvConf、模板、Redactor、Windows 路径比较、只读文件删除等基础构件 |
 | `internal/i18n/I18nTest` | 消息资源：中英文 key 一致、代码中的 key 都有定义、占位符一致、没有硬编码中文、语言解析 |
 | `internal/flow/PageFlowTest` | Web 背后的流程（不启动浏览器）：逐页翻页、警告确认、条件页、加载部分响应文件后快进、保存再加载、后台安装 |
-| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 31 个场景（其中 1 个只在 Windows 上执行） |
+| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 37 个场景（其中 1 个只在 Windows 上执行） |
+| `internal/PlatformRobustnessTest` | 编码回退、进程树终止、符号链接/联接点删除、Windows 路径限制、空 payload |
 | `windows/WindowsLocalInstallTest` | **只在 Windows 上执行**：真实 `LocalTarget` + `WindowsProbe`，盘符/中文路径、Windows tar 解压、安装标记、失败回滚 |
 | `example/.../HelloInstallerTest` | 示例产品，同时验证公开 API 对外部模块够用 |
 
@@ -265,7 +266,10 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 - 端口占用阻断、警告可豁免、缺少服务托管时阻断；
 - 自定义组件、集群、节点不可达；
 - 从环境变量读密码、保存时不写密码、样例输出；
-- 单独测试页面钩子、安装目录放在数据目录内被拒绝。
+- 单独测试页面钩子、安装目录放在数据目录内被拒绝；
+- 覆盖已有配置后失败能恢复、空/损坏的 `.installed` 被拒绝；
+- 卸载：保留数据、`--remove-data`、外部目录拒绝、未加 `--yes` 只打印计划；
+- Windows 保留名/长路径被拒绝。
 
 运行全部测试：
 
@@ -316,26 +320,33 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 - **路径比较区分大小写会出数据事故**：`TargetPaths.isSameOrUnder` 对盘符路径和 UNC 路径按不区分大小写比较。
   `C:/App` 和 `c:/app/data` 必须被判为同一棵树，否则回滚时可能把数据目录当成程序目录删掉。
 - **`isWritable` 用探针文件**：`Files.isWritable` 在 Windows 上按 ACL 判断，受限令牌 / 低完整性级别下会误报。
-  `LocalTarget.isWritable` 在最近的已存在上级目录里创建再删除一个临时文件。
+  `LocalTarget.isWritable` 在最近的已存在上级目录里创建再删除一个临时文件；用 `createTempFile` 保证
+  `onEachHost` 并行检查多个节点时不会撞名。
 - **`.bat` 用 UTF-8 + `chcp 65001`**：`PrivilegedScript` 生成的 root 脚本和 `install.bat` 都这样处理；
   否则中文安装路径在 `cmd.exe` 里会解析失败。
 - **WinSW 不能直接启动 `.cmd`/`.bat`**：`WinswServiceManager.renderXml` 会把这类命令改成 `cmd.exe /c ...`。
-- **只读文件也要能回滚**：`LocalTarget.delete` / `deleteRecursive` 在 Windows 上先清掉 `dos:readonly`。
+- **只读文件和重解析点**：`LocalTarget.delete` 先清 `dos:readonly`；`deleteRecursive` 用自写递归，不进入符号链接/junction。
+- **Windows 路径限制**：`Checks` 在安装前用 `WindowsPaths` 拒绝保留名（`CON`/`NUL`/`COM1`…）、非法字符、
+  结尾点/空格和超过 `MAX_PATH` 的路径（`install.dir` 与 payload 相对路径组合）。
 - **UNC 与盘符根**：`TargetPaths.normalize` 保留 `//server/share`，`parent` 不会越过共享根；`isRoot` 拒绝删除共享根。
-- **打包脚本仍依赖 bash**：Windows 原生没有 `pack.bat`；用 Git Bash / WSL 执行 `pack.sh`。打 Windows 包时
-  `zip` 不是必需的：脚本会退回使用 Windows 10 / Server 2019+ 自带的 `tar.exe -a` 生成 zip。
+- **文本编码**：`TextCodec` 先严格 UTF-8，失败回退 `native.encoding`；改写已有文件沿用原编码/BOM。
+- **超时杀进程树**：`LocalTarget.exec` 先杀后代快照，Windows 再用 `taskkill /T /F` 兜底。
+- **打包/换行**：`pack.sh` 会去掉 `pack.conf` 和模板里的 CR（兼容 Windows 工作区）；`.gitattributes`
+  把 `*.conf`/`*.tmpl` 固定为 LF，`*.bat`/`*.cmd`/`*.ps1` 为 CRLF；`pack.ps1` 使用 UTF-8 BOM，
+  Windows PowerShell 5.1 也能解析。
 
 ## 8. 已知缺口与待办
 
 | 项 | 说明 |
 |---|---|
-| 实机验证 | systemd / SSH 集群、WinSW 真正注册服务还没有在真实 Linux / Windows 服务上跑过；`install.bat`、真实 Windows 本机安装已实测 |
+| 实机验证 | systemd 单机安装/卸载已在 Rocky Linux 9.5 aarch64 实测；SSH 集群、WinSW 真正注册服务还没有在真实环境跑过 |
 | 浏览器自动化测试 | 见 5.1 |
 | `RunReport` 暴露在公开 API 中 | 应该提供公开的只读视图 |
-| 卸载 / 升级 | 目前只有安装（重复安装会覆盖程序文件，保留数据）。卸载可以基于 `.installed` 安装标记实现 |
+| 卸载 / 升级 | 卸载已实现（停止/注销服务、删除程序目录、可选 `--remove-data`）；升级/迁移仍缺 |
 | 更多语言 | 目前只有中文和英文。增加语言需要：`Language` 加一个常量（带文件后缀），加一份消息文件，`install.sh` 加提示 |
 | Web 多会话 | 设计上就是单一全局会话（安装程序一次只服务一个安装者） |
-| 文件编码 | 生成的配置、安装标记、日志统一 UTF-8；编辑目标机上已有的 GBK/ANSI 配置文件时不做转码 |
-| Windows 原生打包 | `pack.sh` 需要 bash；没有 `pack.ps1`。Windows 包可以在 Linux / macOS / Git Bash 上打 |
+| 文件编码 | 本机目标已按 UTF-8 → 本地编码回退，修改已有文件沿用原编码与 BOM；远程 SSH 目标仍按 UTF-8 |
+| Windows 原生打包 | `pack.ps1` 已提供；`pack.sh` 仍需要 bash。两者共用 `pack.conf` |
 | 安装包完整性 | `install.sh` / `install.bat` 解压 JDK 时不校验 `SHA256SUMS`；Java 侧只校验 payload。产品决定暂不处理 |
 | tar 路径穿越 | 解压前没有拒绝 payload 中的 `..` / 绝对路径条目，恶意安装包可写出安装目录。产品决定暂不处理 |
+| 跨平台换行 | `pack.conf` / `*.tmpl` 用 LF；`pack.sh` 已兼容 CRLF 工作区（source 前去掉 `\r`，render 时去掉模板 `\r`） |

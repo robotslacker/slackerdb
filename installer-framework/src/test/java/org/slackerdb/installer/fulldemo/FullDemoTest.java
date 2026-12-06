@@ -432,9 +432,11 @@ class FullDemoTest {
     @Test
     void windowsReservedNameAndLongPathAreRejected() {
         t.platform("windows-x64");
-        TestRun reserved = t.run(LOCAL.replace("dir: ${root}/demo", "dir: C:/apps/CON/demo"));
+        String base = t.root().toAbsolutePath().toString().replace('\\', '/');
+        // 放在临时目录下：父目录一定可写，才能真正走到引擎的 WindowsPaths 检查
+        TestRun reserved = t.run(LOCAL.replace("dir: ${root}/demo", "dir: " + base + "/CON/demo"));
         assertTrue(reserved.checkFailed("dir.install"), reserved.output());
-        TestRun tooLong = t.run(LOCAL.replace("dir: ${root}/demo", "dir: C:/" + "d".repeat(250)));
+        TestRun tooLong = t.run(LOCAL.replace("dir: ${root}/demo", "dir: " + base + "/" + "d".repeat(250)));
         assertTrue(tooLong.checkFailed("dir.install"), tooLong.output());
     }
 }

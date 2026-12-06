@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   installer-framework 的 Windows 原生打包脚本（不需要 Git Bash / WSL）：把安装程序、发行物和平台资源打成离线安装包 zip。
 

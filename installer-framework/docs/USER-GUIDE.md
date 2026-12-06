@@ -546,7 +546,7 @@ checks:
 完整的例子：
 
 - `example/src/test/.../HelloInstallerTest.java`
-- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 31 个场景。
+- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 37 个场景。
 - `windows/WindowsLocalInstallTest.java`：只在 Windows 上执行，用真实本机目标机验证盘符/中文路径和回滚。
 
 ---

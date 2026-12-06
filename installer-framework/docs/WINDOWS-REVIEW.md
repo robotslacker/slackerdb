@@ -154,7 +154,7 @@ WinSW 通过 `CreateProcess` 启动，`.cmd` / `.bat` 不是可执行映像，�
 ## 3. 本次测试结果
 
 ```text
-installer-framework:  63 tests, 0 failures, 0 errors, 1 skipped
+installer-framework:  78 tests, 0 failures, 0 errors, 3 skipped
 installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 ```
 
@@ -182,12 +182,10 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 
 ### 4.1 安全 / 数据正确性（优先级高）
 
-1. **覆盖已有文件不能回滚**（已知限制：不处理，文档已说明）
-   `Journal` 只记录 `CREATED_DIR` / `CREATED_FILE`；`TargetFiles.write(..., OVERWRITE)` 覆盖已有配置、
-   `.installed`、服务 XML 时没有保存旧内容。安装进行到后面的步骤失败时，回滚只删除“本次新建”的文件，
-   被覆盖的原文件保持被改后的内容。这与 R1（撤销本次新建或修改的内容）不一致。
-   建议给 Journal 增加 `MODIFIED_FILE`，写入前把旧内容备份到 `.install/backup/`（或内存），回滚时恢复；
-   `TargetFiles.copy` 覆盖已有二进制文件也要同样处理。
+1. **二进制文件覆盖仍不能回滚**
+   文本文件（配置、标记、服务 XML）已经会备份旧内容（见 2.11）；`TargetFiles.copy(..., OVERWRITE)`
+   覆盖已有二进制文件时仍不保存旧内容。建议把旧文件复制到 `.install/backup/`，回滚时恢复，
+   或在文档中明确“二进制覆盖不可回滚”。
 
 2. **root 脚本可能落盘敏感命令**
    `PrivilegedScript` 会把特权命令原样写进 `.install/root-actions-*.bat|.sh`。如果产品用
@@ -196,42 +194,17 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 
 3. **`.installed` 可以被伪造**
    已补产品比较和空标记校验；但 `InstallMarker` 仍是纯文本 YAML，任何程序都能伪造。
-   对“防误删”够用，对“防恶意”不够。卸载/升级功能落地时应加入产品 ID、版本、安装时间、组件列表的校验，
+   对“防误删”够用，对“防恶意”不够。升级功能落地时应加入产品 ID、版本、安装时间、组件列表的校验，
    并考虑签名。
 
-4. **符号链接 / junction**
-   `deleteRecursive` 使用 `Files.walk`，不跟随符号链接，但 Windows junction 在 NIO 里不一定是 `isSymbolicLink`，
-   极端情况下可能被当作普通目录遍历。滚动删除前应检测 reparse point，或改用能识别 junction 的删除方式。
-
-6. **符号链接 / junction**（已修：自写递归删除，不进入重解析点）
-   `deleteRecursive` 使用 `Files.walk`，不跟随符号链接，但 Windows junction 在 NIO 里不一定是 `isSymbolicLink`，
-   极端情况下可能被当作普通目录遍历。滚动删除前应检测 reparse point，或改用能识别 junction 的删除方式。
-
-7. **进程树终止**（已修：先终止后代快照，Windows 再 `taskkill /T /F` 兜底）
-   `LocalTarget.exec` 超时只 `destroyForcibly` 直接子进程；`cmd /c` 启动的孙进程可能残留。
-   建议 Windows 使用 Job Object，或 `taskkill /T /F` 终止进程树。
-
-6. **`isWritable` 的探针副作用**
+4. **`isWritable` 的探针副作用**
    探针文件会短暂出现在目标目录里。对数据目录、被监控目录可能有副作用；进程崩溃时可能留下文件。
    可以考虑用 `CreateFile` + `DELETE` 权限做无文件探测（JNA），或至少把探针目录限制在安装/数据目录。
    当前实现对框架场景可接受，但值得在文档中说明。
 
-7. **`WindowsProbe.isPortListening` 的误报**
+5. **`WindowsProbe.isPortListening` 的误报**
    通过绑定 `0.0.0.0:port` 判断，会受 TIME_WAIT、IPv6-only 监听、双栈影响。
    建议改为“尝试连接 127.0.0.1:port + 尝试绑定”的组合，或读取 `GetExtendedTcpTable`。
-
-8. **目标机输出编码**
-   `LocalTarget.exec` 固定按 UTF-8 解码。Windows 上 `cmd` 内建命令、部分工具输出 ANSI/GBK，
-   中文输出会乱码（日志、`Host.exec` 结果）。建议按 `native.encoding` 或显式 `chcp 65001` + UTF-8 解码，
-   并允许产品覆盖。
-
-9. **编辑已有配置文件不转码**
-   `Target.readText` / `writeText` 统一 UTF-8。目标机上已有的 GBK/ANSI 配置文件被 `EditConfigAction` 读写后，
-   非 ASCII 内容会损坏。建议检测 BOM/编码，或提供 `charset` 配置。
-
-11. **编辑已有配置文件不转码**（已修：沿用原编码与 BOM）
-    `Target.readText` / `writeText` 统一 UTF-8。目标机上已有的 GBK/ANSI 配置文件被 `EditConfigAction` 读写后，
-    非 ASCII 内容会损坏。建议检测 BOM/编码，或提供 `charset` 配置。
 
 ### 4.2 Windows 体验 / 兼容性（优先级中）
 
@@ -243,29 +216,9 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
    脚本内部 `chcp 65001`，但不同终端/重定向组合下仍可能出现乱码（本次测试在 `Start-Process` 重定向时观察到）。
    功能不受影响，但建议关键提示做成英文 + 中文双行，或者把中文写到 UTF-8 日志文件。
 
-3. **没有 `pack.ps1` / `pack.bat`**
-   Windows 原生打包仍要 Git Bash / WSL。`pack.sh` 是 bash 脚本，`pack.conf` 也是 bash 片段。
-   如果目标用户是 Windows 开发者，建议提供 PowerShell 版打包脚本，或至少提供 `.cmd` 包装器。
-
-4. **`pack.conf` 里的 Windows 路径**
-   `pack.sh` 的 `abs()` 只认 `/...` 和相对路径；写 `C:/Work/...` 会被拼成 `<conf目录>/C:/Work/...`。
-   Windows 用户必须写 MSYS 路径（`/c/Work/...`）。建议自动识别盘符路径并用 `cygpath -u` 转换。
-
-5. **`pack.sh` 的 glob 不支持空格**
-   `first_glob` 用 `for f in $pattern` 做词拆分；`COMMON_DIST` 路径含空格会失败。Windows 路径很常见。
-   建议用 `compgen -G` + 数组。
-
-6. **长路径 / 保留名**
-   Windows 260 字符路径限制、`CON`/`NUL`/`AUX` 等保留名、结尾空格/点，框架都没有特殊处理。
-   安装目录很深或产品名特殊时可能失败。建议在 `SelectSoftwareTargetPage` 做基本校验。
-
-7 **安装包重复携带 JDK**（已修：`runtime-<host>.tar.gz` + `PRODUCT_JDK`）
-   `PLATFORM_DIRS_WINDOWS="jdk winsw"` 时，`install.bat` 先把 `payload/windows-x64.tar.gz` 里的 `jdk`
-   解压到 `.runtime`，随后 `InstallFilesAction` 又把同一个 payload 的 `jdk` 解压到安装目录。
-   产品会多一份完整 JDK。建议：
-   - 打包时把安装器自用 JDK 和产品运行 JDK 分成两个归档；或
-   - 在 `components.yaml` 里把 `jdk` 排除出产品组件；或
-   - `InstallFilesAction` 支持排除安装器运行时目录。
+3. **`pack.ps1` 只支持 windows-x64**
+   已提供 PowerShell 原生打包，但只支持 `-HostPlatform windows-x64`，且 `pack.conf` 只解析单行 `KEY=value`，
+   不支持命令替换；Linux 包仍需 `pack.sh`（bash / Git Bash / WSL）。
 
 ### 4.3 架构 / 可维护性（优先级中低）
 
@@ -277,9 +230,9 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
    设计如此（D11），但安装程序监听 `0.0.0.0` 时同一网段任何人都能操作安装。
    文档已提示，但建议默认监听 `127.0.0.1`，需要远程时显式 `--bind 0.0.0.0`；或加一次性 token。
 
-3. **没有卸载 / 升级流程**
-   目前重复安装覆盖程序文件、保留数据。`.installed` 已经具备实现卸载的基础，但缺少：
-   服务停止/注销、程序目录删除（保留数据）、数据目录保留策略、升级前备份/迁移。
+3. **升级 / 迁移**
+   卸载已经实现（停止/注销服务、删除程序目录、可选 `--remove-data`）；升级仍只是覆盖程序文件，
+   缺少升级前备份、配置迁移、失败回滚和版本兼容检查。
 
 4. **检查/步骤执行不可恢复**
    安装中断后只能重跑；没有幂等恢复点、没有“从失败步骤继续”。对大型安装/慢网络不友好。
@@ -328,8 +281,8 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 | 优先级 | 事项 |
 |---|---|
 | P0 | 二进制文件覆盖回滚、root 脚本敏感命令、真实 WinSW 服务测试、Windows CI |
-| P1 | UAC 提权入口、进程树终止、编码处理、卸载/升级 |
-| P2 | `pack.ps1`、`pack.conf` Windows 路径/空格、长路径校验、Web 绑定默认值、结构化诊断 |
+| P1 | UAC 提权入口、Web 默认绑定/认证、升级/迁移 |
+| P2 | `pack.ps1` 的 `pack.conf` 子集、结构化诊断、公开 API `RunReport` |
 
 ## 6. 复现命令
 
