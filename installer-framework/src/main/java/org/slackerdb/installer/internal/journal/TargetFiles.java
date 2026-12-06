@@ -99,6 +99,20 @@ public final class TargetFiles {
         if (parent != null) {
             mkdirs(parent, PathKind.PROGRAM);
         }
+        if (exists) {
+            // 覆盖已有文件时保留旧内容，失败回滚时恢复（R1：撤销本次修改的内容）。
+            // 只备份文本：写入接口本身就是文本；二进制覆盖由 copy 负责，目前不回滚。
+            String old;
+            try {
+                old = target.readText(path);
+            } catch (RuntimeException e) {
+                old = null;
+            }
+            if (old != null) {
+                String previous = old;
+                journal.customUndo(I18n.t("journal.restore", path), () -> target.writeText(path, previous));
+            }
+        }
         target.writeText(path, content);
         if (!exists) {
             journal.createdFile(path);

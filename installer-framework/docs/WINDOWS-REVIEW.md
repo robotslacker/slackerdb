@@ -135,10 +135,26 @@ WinSW 通过 `CreateProcess` 启动，`.cmd` / `.bat` 不是可执行映像，�
 - Windows tar 解压、安装标记 `platform: windows-x64`；
 - 失败注入后回滚，数据目录保留。
 
+### 2.11 覆盖已有文件的回滚（已修）
+
+`TargetFiles.write(..., OVERWRITE)` 覆盖已有配置、`.installed`、服务 XML 时，原来只写新内容，不保存旧内容；
+后续步骤失败时无法恢复。现在写入前读取旧文本并登记 `CUSTOM_UNDO`，回滚时恢复。
+
+验证：`FullDemoTest.overwrittenConfigIsRestoredOnRollback`。
+
+注意：`TargetFiles.copy(..., OVERWRITE)` 覆盖二进制文件仍不备份，见 4.1。
+
+### 2.12 空 `.installed` 标记（已修）
+
+空文件/只有注释的 YAML 会被解析成空 Map，原来会被当成“有效安装标记”。现在要求至少有一个
+`product` / `version` / `platform` 字段，否则按没有标记处理。
+
+验证：`FullDemoTest.emptyMarkerIsNotTreatedAsOwnInstallation`。
+
 ## 3. 本次测试结果
 
 ```text
-installer-framework:  61 tests, 0 failures, 0 errors, 1 skipped
+installer-framework:  63 tests, 0 failures, 0 errors, 1 skipped
 installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 ```
 
@@ -160,92 +176,80 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 
 ## 4. 仍存在的不足与改进建议
 
+> 下面三项经产品决定**明确不处理**，仅作为已知风险记录，不再列为待办：
+> tar 路径穿越、JDK 解压完整性校验、Windows 默认安装目录。
+> 其余条目按优先级继续维护。
+
 ### 4.1 安全 / 数据正确性（优先级高）
 
-1. **覆盖已有文件不能回滚**
-   `Journal` 只记录 `CREATED_DIR` / `CREATED_FILE`；`TargetFiles.write(..., OVERWRITE)` 覆盖已有配置、
-   `.installed`、服务 XML 时没有保存旧内容。安装进行到后面的步骤失败时，回滚只删除“本次新建”的文件，
-   被覆盖的原文件保持被改后的内容。这与 R1（撤销本次新建或修改的内容）不一致。
-   建议给 Journal 增加 `MODIFIED_FILE`，写入前把旧内容备份到 `.install/backup/`（或内存），回滚时恢复；
-   `TargetFiles.copy` 覆盖已有二进制文件也要同样处理。
+1. **二进制文件覆盖仍不能回滚**
+   文本文件（配置、标记、服务 XML）已经会备份旧内容（见 2.11）；`TargetFiles.copy(..., OVERWRITE)`
+   覆盖已有二进制文件时仍不保存旧内容。建议把旧文件复制到 `.install/backup/`，回滚时恢复，
+   或在文档中明确“二进制覆盖不可回滚”。
 
-2. **tar 路径穿越**
-   `Steps.deployPayload` 直接调用系统 `tar -xzf`，没有检查条目里的 `..`、绝对路径、盘符路径。
-   恶意/错误安装包可以把文件写到安装目录之外。建议解压前用 `TarIndex` 校验全部条目
-   （拒绝绝对路径、`..`、Windows 盘符/UNC），或改用 Java 解压。
-
-3. **JDK 解压不校验 `SHA256SUMS`**
-   `install.sh` / `install.bat` 直接 `tar -xzf payload/<平台>.tar.gz jdk`。payload 被替换时没有完整性校验。
-   建议安装包启动脚本先校验 payload 的 SHA256（Windows 可用 `certutil -hashfile`），或在 Java 侧解压 JDK。
-
-4. **root 脚本可能落盘敏感命令**
+2. **root 脚本可能落盘敏感命令**
    `PrivilegedScript` 会把特权命令原样写进 `.install/root-actions-*.bat|.sh`。如果产品用
    `ctx.execPrivileged(..., "--password", secret)`，敏感值会落盘，和 R6 冲突。
    建议在生成脚本时检测/拒绝包含敏感值的命令行，或明确文档说明“root 脚本不算日志、但会落盘”。
 
-5. **`.installed` 只认文件存在，不校验产品/版本**
-   已补产品比较；但 `InstallMarker` 仍是纯文本 YAML，任何程序都能伪造。对“防误删”够用，对“防恶意”不够。
-   卸载/升级功能落地时应加入产品 ID、版本、安装时间、组件列表的校验，并考虑签名。
+3. **`.installed` 可以被伪造**
+   已补产品比较和空标记校验；但 `InstallMarker` 仍是纯文本 YAML，任何程序都能伪造。
+   对“防误删”够用，对“防恶意”不够。卸载/升级功能落地时应加入产品 ID、版本、安装时间、组件列表的校验，
+   并考虑签名。
 
-6. **符号链接 / junction**
+4. **符号链接 / junction**
    `deleteRecursive` 使用 `Files.walk`，不跟随符号链接，但 Windows junction 在 NIO 里不一定是 `isSymbolicLink`，
    极端情况下可能被当作普通目录遍历。滚动删除前应检测 reparse point，或改用能识别 junction 的删除方式。
 
-7. **进程树终止**
+5. **进程树终止**
    `LocalTarget.exec` 超时只 `destroyForcibly` 直接子进程；`cmd /c` 启动的孙进程可能残留。
    建议 Windows 使用 Job Object，或 `taskkill /T /F` 终止进程树。
 
-8. **`isWritable` 的探针副作用**
+6. **`isWritable` 的探针副作用**
    探针文件会短暂出现在目标目录里。对数据目录、被监控目录可能有副作用；进程崩溃时可能留下文件。
    可以考虑用 `CreateFile` + `DELETE` 权限做无文件探测（JNA），或至少把探针目录限制在安装/数据目录。
    当前实现对框架场景可接受，但值得在文档中说明。
 
-9. **`WindowsProbe.isPortListening` 的误报**
+7. **`WindowsProbe.isPortListening` 的误报**
    通过绑定 `0.0.0.0:port` 判断，会受 TIME_WAIT、IPv6-only 监听、双栈影响。
    建议改为“尝试连接 127.0.0.1:port + 尝试绑定”的组合，或读取 `GetExtendedTcpTable`。
 
-10. **目标机输出编码**
-    `LocalTarget.exec` 固定按 UTF-8 解码。Windows 上 `cmd` 内建命令、部分工具输出 ANSI/GBK，
-    中文输出会乱码（日志、`Host.exec` 结果）。建议按 `native.encoding` 或显式 `chcp 65001` + UTF-8 解码，
-    并允许产品覆盖。
+8. **目标机输出编码**
+   `LocalTarget.exec` 固定按 UTF-8 解码。Windows 上 `cmd` 内建命令、部分工具输出 ANSI/GBK，
+   中文输出会乱码（日志、`Host.exec` 结果）。建议按 `native.encoding` 或显式 `chcp 65001` + UTF-8 解码，
+   并允许产品覆盖。
 
-11. **编辑已有配置文件不转码**
-    `Target.readText` / `writeText` 统一 UTF-8。目标机上已有的 GBK/ANSI 配置文件被 `EditConfigAction` 读写后，
-    非 ASCII 内容会损坏。建议检测 BOM/编码，或提供 `charset` 配置。
+9. **编辑已有配置文件不转码**
+   `Target.readText` / `writeText` 统一 UTF-8。目标机上已有的 GBK/ANSI 配置文件被 `EditConfigAction` 读写后，
+   非 ASCII 内容会损坏。建议检测 BOM/编码，或提供 `charset` 配置。
 
 ### 4.2 Windows 体验 / 兼容性（优先级中）
 
-1. **默认安装目录在 `C:\` 根下**
-   `SelectSoftwareTargetPage` 默认 `C:\<productId>`，`DataDirectoryPage` 默认 `C:\<productId>-data`。
-   普通用户通常没有 `C:\` 根目录写权限，第一次安装就会看到“父目录不可写”。
-   建议按安装范围选择：`%LOCALAPPDATA%\Programs\<product>`（当前用户）或
-   `%ProgramFiles%\<product>`（需要管理员）；数据目录用 `%LOCALAPPDATA%` 或 `%ProgramData%`。
-
-2. **没有 UAC 提权入口**
+1. **没有 UAC 提权入口**
    `install.bat` 不检测管理员权限，也不自动 `runas`/`elevate`。需要注册服务时只能生成 root 脚本让用户手工执行。
    可以考虑提供“以管理员身份重新启动”的入口（`ShellExecute runas`），或在打包时加 manifest。
 
-3. **`install.bat` 的中文输出依赖控制台代码页**
+2. **`install.bat` 的中文输出依赖控制台代码页**
    脚本内部 `chcp 65001`，但不同终端/重定向组合下仍可能出现乱码（本次测试在 `Start-Process` 重定向时观察到）。
    功能不受影响，但建议关键提示做成英文 + 中文双行，或者把中文写到 UTF-8 日志文件。
 
-4. **没有 `pack.ps1` / `pack.bat`**
+3. **没有 `pack.ps1` / `pack.bat`**
    Windows 原生打包仍要 Git Bash / WSL。`pack.sh` 是 bash 脚本，`pack.conf` 也是 bash 片段。
    如果目标用户是 Windows 开发者，建议提供 PowerShell 版打包脚本，或至少提供 `.cmd` 包装器。
 
-5. **`pack.conf` 里的 Windows 路径**
+4. **`pack.conf` 里的 Windows 路径**
    `pack.sh` 的 `abs()` 只认 `/...` 和相对路径；写 `C:/Work/...` 会被拼成 `<conf目录>/C:/Work/...`。
    Windows 用户必须写 MSYS 路径（`/c/Work/...`）。建议自动识别盘符路径并用 `cygpath -u` 转换。
 
-6. **`pack.sh` 的 glob 不支持空格**
+5. **`pack.sh` 的 glob 不支持空格**
    `first_glob` 用 `for f in $pattern` 做词拆分；`COMMON_DIST` 路径含空格会失败。Windows 路径很常见。
    建议用 `compgen -G` + 数组。
 
-7. **长路径 / 保留名**
+6. **长路径 / 保留名**
    Windows 260 字符路径限制、`CON`/`NUL`/`AUX` 等保留名、结尾空格/点，框架都没有特殊处理。
    安装目录很深或产品名特殊时可能失败。建议在 `SelectSoftwareTargetPage` 做基本校验。
 
-8. **安装包重复携带 JDK**
+7. **安装包重复携带 JDK**
    `PLATFORM_DIRS_WINDOWS="jdk winsw"` 时，`install.bat` 先把 `payload/windows-x64.tar.gz` 里的 `jdk`
    解压到 `.runtime`，随后 `InstallFilesAction` 又把同一个 payload 的 `jdk` 解压到安装目录。
    产品会多一份完整 JDK。建议：
@@ -301,12 +305,20 @@ installer-example:     7 tests, 0 failures, 0 errors, 0 skipped
 4. **没有安装包签名/校验测试**
    `SHA256SUMS` 由 Java 侧校验 payload，但安装器自身、JDK 的解压没有校验；应加篡改测试。
 
+### 4.5 明确不处理（已接受的风险）
+
+| 项 | 风险 | 决定 |
+|---|---|---|
+| tar 路径穿越 | 恶意/错误 payload 可以把文件写出安装目录 | 产品决定不处理；安装包视为可信输入 |
+| JDK 解压不校验 | `install.sh`/`install.bat` 解压 JDK 前不比对 `SHA256SUMS` | 产品决定不处理；依赖分发渠道完整性 |
+| Windows 默认目录 | 默认 `C:\<productId>` / `C:\<productId>-data`，普通用户可能不可写 | 产品决定不处理；由产品在页面里设置合适的默认目录 |
+
 ## 5. 建议的优先级
 
 | 优先级 | 事项 |
 |---|---|
-| P0 | 覆盖已有文件回滚、tar 路径穿越、JDK/payload 完整性校验、真实 WinSW 服务测试、Windows CI |
-| P1 | 默认目录改到用户可写位置、UAC 提权入口、进程树终止、编码处理、卸载/升级 |
+| P0 | 二进制文件覆盖回滚、root 脚本敏感命令、真实 WinSW 服务测试、Windows CI |
+| P1 | UAC 提权入口、进程树终止、编码处理、卸载/升级 |
 | P2 | `pack.ps1`、`pack.conf` Windows 路径/空格、长路径校验、Web 绑定默认值、结构化诊断 |
 
 ## 6. 复现命令

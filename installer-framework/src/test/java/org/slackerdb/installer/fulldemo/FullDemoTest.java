@@ -323,6 +323,32 @@ class FullDemoTest {
     }
 
     @Test
+    void emptyMarkerIsNotTreatedAsOwnInstallation() throws Exception {
+        Path dir = Files.createDirectories(t.root().resolve("demo"));
+        Files.writeString(dir.resolve(".installed"), "");
+        TestRun run = t.run(LOCAL);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("不是本程序的安装目录"), run.output());
+    }
+
+    @Test
+    void overwrittenConfigIsRestoredOnRollback() throws Exception {
+        Path dir = Files.createDirectories(t.root().resolve("demo"));
+        Files.writeString(dir.resolve(".installed"), """
+                product: demo
+                version: 0.1
+                platform: linux-x64
+                """);
+        Path conf = Files.createDirectories(dir.resolve("conf")).resolve("demo.conf");
+        String old = "# old config\nport=1\n";
+        Files.writeString(conf, old);
+
+        TestRun run = t.runFailingAt(LOCAL, "InitDataAction");
+        assertEquals(2, run.exitCode(), run::toString);
+        assertEquals(old, run.read("demo/conf/demo.conf"), "覆盖已有配置后失败，必须恢复原内容");
+    }
+
+    @Test
     void installDirInsideDataDirIsCaseInsensitiveOnWindows() {
         org.junit.jupiter.api.Assumptions.assumeTrue(
                 org.slackerdb.installer.internal.target.Platform.local().isWindows());

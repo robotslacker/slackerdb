@@ -27,7 +27,6 @@ exit /b %ERRORLEVEL%
 :prepare_runtime
 rem 安装包目录可能只读（CD、Program Files、只读共享）：这时解压到用户缓存目录
 set "RT=%HERE%\.runtime\windows-x64"
-if exist "%HERE%\.runtime" if not exist "%HERE%\.runtime\*" goto :fallback_runtime
 if not exist "%RT%" mkdir "%RT%" >NUL 2>&1
 copy /y NUL "%RT%\.write-test" >NUL 2>&1
 if exist "%RT%\.write-test" (

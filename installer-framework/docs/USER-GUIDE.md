@@ -298,9 +298,9 @@ Web 向导可以在首页加载响应文件，**允许不完整**：加载后直
 本机和 SSH 远程节点用的是同一套接口。
 
 > **Windows 默认目录**：`SelectSoftwareTargetPage` 默认 `C:\<productId>`，`DataDirectoryPage` 默认
-> `C:\<productId>-data`。普通用户在 Windows 上通常没有 `C:\` 根目录写权限；产品可以用
-> `setDefaultTargetDirectory` / `setDefaultDataDirectory` 改到 `%LOCALAPPDATA%` 或 `%ProgramData%` 下，
-> 否则用户会看到“父目录不可写”。
+> `C:\<productId>-data`。普通用户在 Windows 上通常没有 `C:\` 根目录写权限；框架暂不修改这两个默认值，
+> 产品应使用 `setDefaultTargetDirectory` / `setDefaultDataDirectory` 改到 `%LOCALAPPDATA%` 或
+> `%ProgramData%` 下，否则用户会看到“父目录不可写”。
 
 ### 4.1 组件与安装类型
 
@@ -522,7 +522,7 @@ checks:
 完整的例子：
 
 - `example/src/test/.../HelloInstallerTest.java`
-- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 29 个场景。
+- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 31 个场景。
 - `windows/WindowsLocalInstallTest.java`：只在 Windows 上执行，用真实本机目标机验证盘符/中文路径和回滚。
 
 ---

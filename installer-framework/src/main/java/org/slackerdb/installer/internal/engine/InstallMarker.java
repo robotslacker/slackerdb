@@ -50,6 +50,10 @@ public class InstallMarker {
             }
             m.setInstalledAt(str(data.get("installedAt")));
             m.setUpdatedAt(str(data.get("updatedAt")));
+            if (m.getProduct() == null && m.getVersion() == null && m.getPlatform() == null) {
+                // 空文件 / 只有注释的 YAML 会被解析成空 Map；不能当作有效安装标记
+                return Optional.empty();
+            }
             return Optional.of(m);
         } catch (RuntimeException e) {
             // 标记损坏时不能当作“本程序的安装”：否则会把别人的目录当成可覆盖/可删除的

@@ -253,7 +253,7 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 | `internal/BuildingBlocksTest` | 组件清单、Glob、容量、KvConf、模板、Redactor、Windows 路径比较、只读文件删除等基础构件 |
 | `internal/i18n/I18nTest` | 消息资源：中英文 key 一致、代码中的 key 都有定义、占位符一致、没有硬编码中文、语言解析 |
 | `internal/flow/PageFlowTest` | Web 背后的流程（不启动浏览器）：逐页翻页、警告确认、条件页、加载部分响应文件后快进、保存再加载、后台安装 |
-| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 29 个场景（其中 1 个只在 Windows 上执行） |
+| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 31 个场景（其中 1 个只在 Windows 上执行） |
 | `windows/WindowsLocalInstallTest` | **只在 Windows 上执行**：真实 `LocalTarget` + `WindowsProbe`，盘符/中文路径、Windows tar 解压、安装标记、失败回滚 |
 | `example/.../HelloInstallerTest` | 示例产品，同时验证公开 API 对外部模块够用 |
 
@@ -337,5 +337,5 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 | Web 多会话 | 设计上就是单一全局会话（安装程序一次只服务一个安装者） |
 | 文件编码 | 生成的配置、安装标记、日志统一 UTF-8；编辑目标机上已有的 GBK/ANSI 配置文件时不做转码 |
 | Windows 原生打包 | `pack.sh` 需要 bash；没有 `pack.ps1`。Windows 包可以在 Linux / macOS / Git Bash 上打 |
-| 安装包完整性 | `install.sh` / `install.bat` 解压 JDK 时不校验 `SHA256SUMS`；Java 侧只校验 payload |
-| tar 路径穿越 | 解压前没有拒绝 payload 中的 `..` / 绝对路径条目，恶意安装包可写出安装目录 |
+| 安装包完整性 | `install.sh` / `install.bat` 解压 JDK 时不校验 `SHA256SUMS`；Java 侧只校验 payload。产品决定暂不处理 |
+| tar 路径穿越 | 解压前没有拒绝 payload 中的 `..` / 绝对路径条目，恶意安装包可写出安装目录。产品决定暂不处理 |
