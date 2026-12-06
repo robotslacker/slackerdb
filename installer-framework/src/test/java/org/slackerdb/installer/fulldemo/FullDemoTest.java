@@ -100,7 +100,7 @@ class FullDemoTest {
         String conf = run.read("demo/conf/demo.conf");
         assertTrue(conf.contains("port=7000"), conf);
         assertTrue(conf.contains("admin_user=admin"), conf);
-        assertTrue(conf.contains("data_dir=" + t.root().resolve("data")), conf);
+        assertTrue(conf.replace('\\', '/').contains("data_dir=" + t.root().resolve("data").toString().replace('\\', '/')), conf);
         assertTrue(run.exists("data/catalog"));
         assertTrue(run.read("demo/.installed").contains("version: 1.0.0"));
         assertTrue(run.privilegedCommands("local").stream().anyMatch(c -> c.contains("systemctl restart demo-server")),

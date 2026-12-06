@@ -170,6 +170,8 @@ class BuildingBlocksTest {
         assertTrue(TargetPaths.isAbsolute("C:\\x"));
         assertTrue(TargetPaths.isRoot("/"));
         assertEquals("'a b'", Shell.quote("a b"));
+        // Shell.quote 生成 POSIX 引号，Windows 的 cmd.exe 不支持 printf/单引号
+        org.junit.jupiter.api.Assumptions.assumeFalse(Platform.local().isWindows());
         assertEquals("it's", new LocalTarget().execShell("printf %s " + Shell.quote("it's"),
                 java.time.Duration.ofSeconds(10)).out());
     }
