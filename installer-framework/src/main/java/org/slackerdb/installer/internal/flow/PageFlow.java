@@ -1,0 +1,978 @@
+package org.slackerdb.installer.internal.flow;
+
+import org.slackerdb.installer.internal.i18n.I18n;
+import org.slackerdb.installer.Field;
+import org.slackerdb.installer.FinishPage;
+import org.slackerdb.installer.Host;
+import org.slackerdb.installer.InstallPage;
+import org.slackerdb.installer.InstallerApp;
+import org.slackerdb.installer.InstallerPage;
+import org.slackerdb.installer.Language;
+import org.slackerdb.installer.Result;
+import org.slackerdb.installer.SummaryPage;
+import org.slackerdb.installer.internal.InstallerRuntime;
+import org.slackerdb.installer.internal.ProductInfo;
+import org.slackerdb.installer.internal.component.ComponentDef;
+import org.slackerdb.installer.internal.component.ComponentManifest;
+import org.slackerdb.installer.internal.engine.AbortSignal;
+import org.slackerdb.installer.internal.engine.ExecutionListener;
+import org.slackerdb.installer.internal.engine.Plan;
+import org.slackerdb.installer.internal.engine.PlanContext;
+import org.slackerdb.installer.internal.engine.RunOptions;
+import org.slackerdb.installer.internal.engine.RunReport;
+import org.slackerdb.installer.internal.response.DeploymentSpec;
+import org.slackerdb.installer.internal.response.EnvRefs;
+import org.slackerdb.installer.internal.response.FieldError;
+import org.slackerdb.installer.internal.response.Mode;
+import org.slackerdb.installer.internal.response.SshSpec;
+import org.slackerdb.installer.internal.response.ValidationErrors;
+import org.slackerdb.installer.internal.target.Platform;
+import org.slackerdb.installer.internal.target.Target;
+import org.slackerdb.installer.internal.target.TargetConnector;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * 页面流程控制器：页面的创建、顺序、可见性、回退、校验流水线、目标机连接、检查与安装的执行。
+ * Web 向导与终端模式共用；不依赖任何界面技术。
+ *
+ * <p>框架调用页面/动作/检查的代码时，通过 {@link #CURRENT} 把自己放进线程上下文，页面基类在构造时取用。</p>
+ */
+public final class PageFlow {
+
+    private static final ThreadLocal<PageFlow> CURRENT = new ThreadLocal<>();
+
+    /** 安装变量：部署模式 local/cluster。 */
+    public static final String MODE = "install.mode";
+    public static final String DIR = "install.dir";
+    public static final String COMPONENTS = "install.components";
+    public static final String NODES = "install.nodes";
+    public static final String SSH_USER = "install.ssh.user";
+    public static final String SSH_PORT = "install.ssh.port";
+    public static final String SSH_KEY = "install.ssh.keyFile";
+    public static final String ROLES = "install.roles.";
+    public static final String OVERRIDE = "checks.override.";
+
+    private final InstallerApp app;
+    private final InstallerRuntime runtime;
+    private final VariableStore vars;
+    private final boolean headless;
+    private volatile Interaction interaction;
+    private final List<InstallerPage> pages = new ArrayList<>();
+    private final Map<InstallerPage, PageStatus> status = new IdentityHashMap<>();
+    private final Deque<Integer> history = new ArrayDeque<>();
+    private int current;
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final HostPool hostPool = new HostPool();
+
+    private volatile RunReport checkReport;
+    private volatile String checkSignature;
+    private volatile InstallRun install;
+
+    public PageFlow(InstallerApp app, InstallerRuntime runtime, Interaction interaction, boolean headless) {
+        this.app = app;
+        this.runtime = runtime;
+        this.interaction = interaction;
+        this.headless = headless;
+        this.vars = new VariableStore(runtime.env());
+        vars.declarePrefix(ROLES);
+        vars.declarePrefix(OVERRIDE);
+        vars.onChange(this::changed);
+    }
+
+    // ================================================================== 线程上下文
+
+    /** 页面/动作/检查基类在构造时调用。 */
+    public static PageFlow current() {
+        PageFlow f = CURRENT.get();
+        if (f == null) {
+            throw new IllegalStateException(I18n.t("flow.notCreatedByFramework"));
+        }
+        return f;
+    }
+
+    /** 在本流程的上下文中执行（页面回调、创建页面/动作都要经过这里）。 */
+    public <T> T call(Supplier<T> body) {
+        PageFlow old = CURRENT.get();
+        CURRENT.set(this);
+        try {
+            return body.get();
+        } finally {
+            if (old == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(old);
+            }
+        }
+    }
+
+    public void run(Runnable body) {
+        call(() -> {
+            body.run();
+            return null;
+        });
+    }
+
+    // ================================================================== 基本信息
+
+    public InstallerApp app() {
+        return app;
+    }
+
+    public InstallerRuntime runtime() {
+        return runtime;
+    }
+
+    public ProductInfo product() {
+        return runtime.product();
+    }
+
+    public VariableStore vars() {
+        return vars;
+    }
+
+    public boolean headless() {
+        return headless;
+    }
+
+    public Interaction interaction() {
+        return interaction;
+    }
+
+    public void interaction(Interaction i) {
+        this.interaction = i;
+    }
+
+    public boolean isCluster() {
+        return "cluster".equals(vars.getString(MODE));
+    }
+
+    public void addListener(Runnable r) {
+        listeners.add(r);
+    }
+
+    public void removeListener(Runnable r) {
+        listeners.remove(r);
+    }
+
+    /** 状态有变化（界面据此刷新）。 */
+    public void changed() {
+        for (Runnable r : listeners) {
+            try {
+                r.run();
+            } catch (RuntimeException ignored) {
+                // 已关闭的界面
+            }
+        }
+    }
+
+    // ================================================================== 页面
+
+    /** 创建全部页面并调用 init()，进入第一个可见页面。 */
+    public void start() {
+        List<InstallerPage> created = createPages();
+        synchronized (this) {
+            for (InstallerPage p : created) {
+                pages.add(p);
+                status.put(p, new PageStatus());
+            }
+        }
+        current = nextVisible(-1);
+        enter(current);
+    }
+
+    /** 按 app 的页面顺序创建页面并执行 init()。 */
+    private List<InstallerPage> createPages() {
+        return call(() -> {
+            List<InstallerPage> list = new ArrayList<>();
+            for (Class<? extends InstallerPage> c : app.getPages()) {
+                try {
+                    list.add(c.getDeclaredConstructor().newInstance());
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException(I18n.t("flow.cannotCreatePage", c.getName(), e), e);
+                }
+            }
+            for (InstallerPage p : list) {
+                p.init();
+            }
+            return list;
+        });
+    }
+
+    /**
+     * 切换界面语言：页面重新创建、重新执行 init()（标题、说明、字段标签换成新语言），已填写的值、当前位置、
+     * 走过的页面都保留；页面上的校验消息清空。系统检查的结果作废，在检查页上时立即重新检查。
+     * 安装过程中已经输出的日志保持原来的语言。
+     */
+    public void setLanguage(Language language) {
+        if (language == I18n.language()) {
+            return;
+        }
+        I18n.setLanguage(language);
+        List<InstallerPage> created = createPages();
+        synchronized (this) {
+            pages.clear();
+            status.clear();
+            for (InstallerPage p : created) {
+                pages.add(p);
+                status.put(p, new PageStatus());
+            }
+            checkReport = null;
+            checkSignature = null;
+        }
+        InstallerPage p = currentPage();
+        if (!(p instanceof InstallPage)) {
+            enter(current);
+        } else {
+            changed();
+        }
+    }
+
+    public List<InstallerPage> pages() {
+        return List.copyOf(pages);
+    }
+
+    public synchronized int currentIndex() {
+        return current;
+    }
+
+    public synchronized InstallerPage currentPage() {
+        return pages.get(current);
+    }
+
+    public PageStatus status(InstallerPage p) {
+        return status.get(p);
+    }
+
+    public boolean isVisible(InstallerPage p) {
+        return call(() -> {
+            try {
+                return p.isVisible();
+            } catch (RuntimeException e) {
+                return true;
+            }
+        });
+    }
+
+    public List<InstallerPage> visiblePages() {
+        return pages.stream().filter(this::isVisible).toList();
+    }
+
+    /** 已经走过（可以点击回去）的页面。 */
+    public synchronized boolean visited(int index) {
+        return history.contains(index);
+    }
+
+    @SuppressWarnings("unchecked")
+    public <P extends InstallerPage> P page(Class<P> type) {
+        for (InstallerPage p : pages) {
+            if (type.isInstance(p)) {
+                return (P) p;
+            }
+        }
+        return null;
+    }
+
+    private int nextVisible(int from) {
+        for (int i = from + 1; i < pages.size(); i++) {
+            if (isVisible(pages.get(i))) {
+                return i;
+            }
+        }
+        return Math.max(0, Math.min(from, pages.size() - 1));
+    }
+
+    private void enter(int index) {
+        InstallerPage p = pages.get(index);
+        run(() -> {
+            try {
+                p.onEnter();
+            } catch (RuntimeException e) {
+                status(p).message(Result.error(I18n.t("flow.enterError", rootMessage(e))));
+            }
+        });
+        changed();
+    }
+
+    // ================================================================== 翻页
+
+    /**
+     * 点“下一步”：校验流水线（字段 → validate → 默认页检查 → 警告确认 → onNext），通过后进入下一个可见页面。
+     *
+     * @return 是否已翻页
+     */
+    public boolean next() {
+        int index;
+        synchronized (this) {
+            index = current;
+        }
+        InstallerPage page = pages.get(index);
+        if (!passes(page, true)) {
+            changed();
+            return false;
+        }
+        int target = nextVisible(index);
+        if (target == index) {
+            return false;
+        }
+        synchronized (this) {
+            history.push(index);
+            current = target;
+        }
+        status(pages.get(target)).clear();
+        enter(target);
+        return true;
+    }
+
+    /** 点“上一步”。 */
+    public boolean prev() {
+        InstallerPage page = currentPage();
+        boolean ok = call(() -> {
+            try {
+                return page.onPrev();
+            } catch (RuntimeException e) {
+                status(page).message(Result.error(rootMessage(e)));
+                return false;
+            }
+        });
+        if (!ok) {
+            changed();
+            return false;
+        }
+        synchronized (this) {
+            if (history.isEmpty()) {
+                return false;
+            }
+            current = history.pop();
+        }
+        status(currentPage()).clear();
+        enter(current);
+        return true;
+    }
+
+    /** 跳回某个已经走过的页面。 */
+    public boolean back(int index) {
+        synchronized (this) {
+            if (!history.contains(index)) {
+                return false;
+            }
+            while (!history.isEmpty() && history.peek() != index) {
+                history.pop();
+            }
+            current = history.pop();
+        }
+        status(currentPage()).clear();
+        enter(current);
+        return true;
+    }
+
+    public boolean cancel() {
+        InstallerPage page = currentPage();
+        return call(() -> {
+            try {
+                return page.onCancel();
+            } catch (RuntimeException e) {
+                return true;
+            }
+        });
+    }
+
+    /**
+     * 一页的校验流水线。
+     *
+     * @param interactive 是否调用 onNext 并对警告询问；加载响应文件后的“快进”不调用 onNext，
+     *                    警告只留在页面上、不阻断
+     */
+    public boolean passes(InstallerPage page, boolean interactive) {
+        PageStatus st = status(page);
+        st.clear();
+        List<Result> problems = evaluate(page);
+        List<Result> errors = problems.stream().filter(Result::isError).toList();
+        List<Result> warnings = problems.stream().filter(Result::isWarn).toList();
+        for (Result r : problems) {
+            if (r.key() != null && r.isError()) {
+                st.fieldError(r.key(), r.message());
+            } else {
+                st.message(r);
+            }
+        }
+        if (!errors.isEmpty()) {
+            return false;
+        }
+        if (!warnings.isEmpty() && interactive) {
+            StringBuilder sb = new StringBuilder(I18n.t("flow.warnHeader"));
+            warnings.forEach(w -> sb.append("  · ").append(w.message()).append('\n'));
+            sb.append(I18n.t("flow.continueAnyway"));
+            if (!interaction.confirm(sb.toString())) {
+                return false;
+            }
+        }
+        if (!interactive) {
+            return true;
+        }
+        return call(() -> {
+            try {
+                return page.onNext();
+            } catch (RuntimeException e) {
+                st.message(Result.error(rootMessage(e)));
+                return false;
+            }
+        });
+    }
+
+    /** 字段校验 → validate() → 默认页面检查；返回全部非 OK 结果。 */
+    public List<Result> evaluate(InstallerPage page) {
+        List<Result> out = new ArrayList<>();
+        for (Field f : page.getFields()) {
+            if (f.isValue() && f.isVisible(vars)) {
+                FieldError e = vars.validate(f);
+                if (e != null) {
+                    out.add(Result.error(f.getKey(), e.message()));
+                }
+            }
+        }
+        if (!out.isEmpty()) {
+            return out;
+        }
+        run(() -> {
+            try {
+                Result r = page.validate();
+                if (r != null && !r.isOk()) {
+                    out.add(r);
+                }
+            } catch (RuntimeException e) {
+                out.add(Result.error(I18n.t("flow.validateError", rootMessage(e))));
+            }
+            if (out.stream().anyMatch(Result::isError)) {
+                return;
+            }
+            try {
+                for (Result r : page.frameworkChecks()) {
+                    if (r != null && !r.isOk()) {
+                        out.add(r);
+                    }
+                }
+            } catch (RuntimeException e) {
+                out.add(Result.error(rootMessage(e)));
+            }
+        });
+        return out;
+    }
+
+    // ================================================================== 响应文件
+
+    /** 加载响应文件（可以不完整），然后从当前页面开始快进到第一个有问题的页面。 */
+    public ValidationErrors load(String text) {
+        ValidationErrors errors = ResponseFiles.load(text, vars, product());
+        boolean unusable = errors.all().stream()
+                .anyMatch(e -> e.path().isEmpty() || e.path().equals(ResponseFiles.PRODUCT));
+        if (!unusable) {
+            fastForward();
+        }
+        return errors;
+    }
+
+    /** 快进：依次检查后面的页面，停在第一个有问题的页面；最远到摘要页。 */
+    public void fastForward() {
+        while (true) {
+            InstallerPage p = currentPage();
+            if (p instanceof SummaryPage || p instanceof InstallPage || p instanceof FinishPage) {
+                break;
+            }
+            if (!passes(p, false)) {
+                break;
+            }
+            int target = nextVisible(current);
+            if (target == current) {
+                break;
+            }
+            synchronized (this) {
+                history.push(current);
+                current = target;
+            }
+            enter(current);
+        }
+        changed();
+    }
+
+    /** 当前内容的响应文件文本。 */
+    public String responseFile(ResponseFiles.Mode mode) {
+        return ResponseFiles.write(vars, product(), mode, this::included, mode == ResponseFiles.Mode.SAVE ? missingCount() : 0);
+    }
+
+    /** 字段是否属于本次配置：所在页面可见、字段本身可见。 */
+    public boolean included(Field f) {
+        for (InstallerPage p : pages) {
+            if (p.getFields().contains(f)) {
+                return isVisible(p) && f.isVisible(vars);
+            }
+        }
+        return true;
+    }
+
+    public int missingCount() {
+        int n = 0;
+        for (Field f : vars.defs()) {
+            if (included(f)) {
+                FieldError e = vars.validate(f);
+                if (e != null && e.kind() == FieldError.Kind.MISSING) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    // ================================================================== 目标机
+
+    /** 目标机（按当前的部署设置连接，设置变化时重连）。 */
+    public List<Host> hosts() {
+        return hostPool.get(this);
+    }
+
+    public Result onEachHost(Function<Host, Result> check) {
+        List<Host> hs;
+        try {
+            hs = hosts();
+        } catch (RuntimeException e) {
+            return Result.error(rootMessage(e));
+        }
+        List<Result> results = hs.parallelStream().map(h -> call(() -> {
+            try {
+                Result r = check.apply(h);
+                return r == null ? Result.ok() : r;
+            } catch (RuntimeException e) {
+                return Result.error(rootMessage(e));
+            }
+        })).toList();
+        Result worst = Result.ok();
+        StringBuilder sb = new StringBuilder();
+        String key = null;
+        for (int i = 0; i < hs.size(); i++) {
+            Result r = results.get(i);
+            if (r.message() == null) {
+                continue;
+            }
+            if (r.level().ordinal() > worst.level().ordinal()) {
+                worst = r;
+            }
+            if (key == null) {
+                key = r.key();
+            }
+            if (!sb.isEmpty()) {
+                sb.append('\n');
+            }
+            sb.append(hs.size() > 1 || isCluster() ? I18n.t("common.keyPrefix", hs.get(i).name()) : "").append(r.message());
+        }
+        if (worst.message() == null) {
+            return Result.ok();
+        }
+        return switch (worst.level()) {
+            case ERROR -> key == null ? Result.error(sb.toString()) : Result.error(key, sb.toString());
+            case WARN -> Result.warn(sb.toString());
+            default -> Result.info(sb.toString());
+        };
+    }
+
+    /** 断开所有目标机。 */
+    public void close() {
+        hostPool.close();
+        InstallRun r = install;
+        if (r != null) {
+            r.abort.request();
+        }
+    }
+
+    // ================================================================== 部署模型
+
+    /** 由安装变量换算出引擎使用的模型。 */
+    public VarSpec spec() {
+        Map<String, Object> tv = new LinkedHashMap<>();
+        for (Field f : vars.defs()) {
+            if (!included(f)) {
+                continue;
+            }
+            Object v = vars.raw(f.getKey());
+            if (v instanceof String s && EnvRefs.isRef(s)) {
+                v = vars.getString(f.getKey());
+            }
+            if (v != null) {
+                tv.put(f.getKey(), v instanceof List<?> l ? String.join(",", l.stream().map(String::valueOf).toList()) : v);
+            }
+        }
+        VarSpec spec = new VarSpec(vars, tv);
+        spec.setApiVersion(product().apiVersion());
+        spec.setAction("install");
+        DeploymentSpec d = spec.getDeployment();
+        d.setMode(isCluster() ? Mode.CLUSTER : Mode.LOCAL);
+        d.setInstallDir(vars.getString(DIR));
+        if (isCluster()) {
+            SshSpec ssh = new SshSpec();
+            ssh.setUser(vars.getString(SSH_USER));
+            Integer port = vars.getInt(SSH_PORT);
+            ssh.setPort(port == null ? 22 : port);
+            ssh.setPrivateKey(vars.getString(SSH_KEY));
+            d.setSsh(ssh);
+            d.setNodes(new ArrayList<>(vars.getList(NODES)));
+            Map<String, List<String>> roles = new LinkedHashMap<>();
+            vars.getMap(ROLES).forEach((node, v) -> roles.put(node, VariableStore.splitList(
+                    v instanceof List<?> l ? String.join(",", l.stream().map(String::valueOf).toList()) : String.valueOf(v))));
+            d.setRoles(roles);
+            String platform = null;
+            try {
+                platform = hosts().getFirst().platform();
+            } catch (RuntimeException ignored) {
+                // 连接失败由引擎在连接阶段报告
+            }
+            d.setPlatform(platform);
+        } else {
+            d.setPlatform(runtime.localPlatform().id());
+        }
+        d.getOptions().setParallelism(runtime.parallelism());
+        d.setComponents(new ArrayList<>(selectedComponents(d.getPlatform())));
+        Map<String, String> overrides = new LinkedHashMap<>();
+        vars.getMap(OVERRIDE).forEach((k, v) -> overrides.put(k, String.valueOf(v)));
+        spec.getChecks().setOverride(overrides);
+        return spec;
+    }
+
+    /** 可见页面上可见的数据目录字段（{@code .dataDirectory()}）的值。 */
+    public List<String> dataDirectories() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (InstallerPage p : pages) {
+            if (!isVisible(p)) {
+                continue;
+            }
+            for (Field f : p.getFields()) {
+                if (f.isDataDirectory() && f.isVisible(vars)) {
+                    String v = vars.getString(f.getKey());
+                    if (v != null && !v.isBlank()) {
+                        out.add(v);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** 本次要安装的组件：组件页的选择 → 安装类型页的预设 → 清单中的全部组件。 */
+    public List<String> selectedComponents(String platform) {
+        org.slackerdb.installer.ComponentsPage cp = page(org.slackerdb.installer.ComponentsPage.class);
+        if (cp != null && isVisible(cp)) {
+            return vars.getList(COMPONENTS);
+        }
+        org.slackerdb.installer.InstallTypePage tp = page(org.slackerdb.installer.InstallTypePage.class);
+        if (tp != null && isVisible(tp)) {
+            List<String> preset = tp.getSelectedComponents();
+            if (preset != null) {
+                return new ArrayList<>(runtime.components().closure(preset, platform));
+            }
+        }
+        return defaultComponents(platform);
+    }
+
+    /** 没有组件页时的组件：清单中全部适用于该平台的组件。 */
+    public List<String> defaultComponents(String platform) {
+        ComponentManifest m = runtime.components();
+        if (m.isEmpty()) {
+            return List.of();
+        }
+        List<String> all = new ArrayList<>();
+        for (ComponentDef c : m.components()) {
+            if (!c.isGroup() && (platform == null || c.appliesTo(platform))) {
+                all.add(c.getId());
+            }
+        }
+        return new ArrayList<>(m.closure(all, platform));
+    }
+
+    public PagesAction action() {
+        return new PagesAction(this);
+    }
+
+    /** 执行计划（摘要页与预演使用）。 */
+    public Map<String, List<String>> planDescription() {
+        VarSpec spec = spec();
+        return call(() -> {
+            Plan plan = runtime.engine().plan(action(), spec);
+            return plan.describe(new PlanContext(runtime, spec));
+        });
+    }
+
+    // ================================================================== 安装前检查
+
+    /** 执行安装前检查（不做任何改动）。 */
+    public RunReport runChecks() {
+        String sig = responseFile(ResponseFiles.Mode.PREVIEW);
+        VarSpec spec = spec();
+        RunReport r = call(() -> runtime.engine().run(action(), spec, RunOptions.builder().dryRun(true).build()));
+        checkReport = r;
+        checkSignature = sig;
+        changed();
+        return r;
+    }
+
+    /** 最近一次检查结果；配置改变后返回 null。 */
+    public RunReport checkReport() {
+        RunReport r = checkReport;
+        if (r == null || !responseFile(ResponseFiles.Mode.PREVIEW).equals(checkSignature)) {
+            return null;
+        }
+        return r;
+    }
+
+    // ================================================================== 安装
+
+    /** 一次安装执行的状态（Web 进度页读取）。 */
+    public static final class InstallRun {
+        private static final int MAX_LOG = 2000;
+        final AbortSignal abort = new AbortSignal();
+        private final Deque<String> log = new ArrayDeque<>();
+        volatile RunReport report;
+        volatile boolean finished;
+
+        public RunReport report() {
+            return report;
+        }
+
+        public boolean finished() {
+            return finished;
+        }
+
+        public boolean succeeded() {
+            return finished && report != null && report.exitCode() == RunReport.OK;
+        }
+
+        public void abort() {
+            abort.request();
+        }
+
+        public boolean abortRequested() {
+            return abort.requested();
+        }
+
+        public List<String> log() {
+            synchronized (log) {
+                return List.copyOf(log);
+            }
+        }
+
+        void append(String line) {
+            synchronized (log) {
+                log.addLast(line);
+                while (log.size() > MAX_LOG) {
+                    log.removeFirst();
+                }
+            }
+        }
+    }
+
+    public InstallRun install() {
+        return install;
+    }
+
+    /**
+     * 开始安装。Web 模式在后台线程执行并立即返回；终端模式同步执行。
+     *
+     * @param extra 额外的执行监听（终端输出）
+     */
+    public synchronized InstallRun startInstall(boolean dryRun, String failAt, ExecutionListener extra) {
+        if (install != null && !install.finished) {
+            return install;
+        }
+        InstallRun run = new InstallRun();
+        install = run;
+        VarSpec spec = spec();
+        Runnable body = () -> {
+            try {
+                RunOptions.Builder b = RunOptions.builder().dryRun(dryRun).abort(run.abort).failAt(failAt)
+                        .listener(new LogCollector(run, this::changed));
+                if (extra != null) {
+                    b.listener(extra);
+                }
+                run.report = call(() -> runtime.engine().run(action(), spec, b.build()));
+            } catch (RuntimeException e) {
+                run.append(I18n.t("flow.execError", rootMessage(e)));
+            } finally {
+                run.finished = true;
+                changed();
+            }
+        };
+        if (headless) {
+            body.run();
+        } else {
+            Thread t = new Thread(body, "installer-run");
+            t.setDaemon(true);
+            t.start();
+        }
+        return run;
+    }
+
+    /** 把执行事件收进进度日志。 */
+    private static final class LogCollector implements ExecutionListener {
+        private final InstallRun run;
+        private final Runnable changed;
+        private final java.time.format.DateTimeFormatter time = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss");
+
+        LogCollector(InstallRun run, Runnable changed) {
+            this.run = run;
+            this.changed = changed;
+        }
+
+        private void add(String node, String level, String line) {
+            run.append(java.time.LocalTime.now().format(time) + " " + ("*".equals(node) ? "" : "[" + node + "] ")
+                    + ("INFO".equals(level) ? "" : level + " ") + line);
+            changed.run();
+        }
+
+        @Override
+        public void runStarted(RunReport r) {
+            run.report = r;
+            changed.run();
+        }
+
+        @Override
+        public void phase(org.slackerdb.installer.internal.engine.RunPhase phase) {
+            add("*", "INFO", "== " + phase.label());
+        }
+
+        @Override
+        public void nodeConnectFailed(String node, String error) {
+            add(node, "ERROR", I18n.t("common.connectFailed", error));
+        }
+
+        @Override
+        public void checkOutcome(org.slackerdb.installer.internal.check.CheckOutcome o) {
+            if (o.notable()) {
+                add(o.node(), o.blocking() ? "ERROR" : "WARN", I18n.t("common.kv", o.description(), o.result().actual()));
+            }
+        }
+
+        @Override
+        public void log(String node, Level level, String line) {
+            add(node, level.name(), line);
+        }
+
+        @Override
+        public void stepFinished(String node, int index, int total, String description, boolean ok,
+                                 java.time.Duration elapsed) {
+            changed.run();
+        }
+
+        @Override
+        public void nodeFinished(org.slackerdb.installer.internal.engine.NodeReport node) {
+            changed.run();
+        }
+    }
+
+    // ================================================================== 工具
+
+    public static String rootMessage(Throwable e) {
+        Throwable t = e;
+        while (t.getCause() != null && t.getCause() != t) {
+            t = t.getCause();
+        }
+        String m = t.getMessage();
+        if (m == null || m.isBlank()) {
+            m = e.getMessage();
+        }
+        return m == null ? t.getClass().getSimpleName() : m;
+    }
+
+    /** 按部署设置连接目标机，设置不变时复用连接。 */
+    private static final class HostPool {
+        private String signature;
+        private List<Host> hosts = List.of();
+        private String platform;
+
+        synchronized List<Host> get(PageFlow flow) {
+            String sig = flow.isCluster()
+                    ? "cluster|" + flow.vars.getList(NODES) + "|" + flow.vars.getString(SSH_USER) + "|"
+                    + flow.vars.getString(SSH_PORT) + "|" + flow.vars.getString(SSH_KEY)
+                    : "local";
+            if (sig.equals(signature) && !hosts.isEmpty()) {
+                return hosts;
+            }
+            close();
+            DeploymentSpec d = new DeploymentSpec();
+            List<String> nodes;
+            if (flow.isCluster()) {
+                d.setMode(Mode.CLUSTER);
+                SshSpec ssh = new SshSpec();
+                ssh.setUser(flow.vars.getString(SSH_USER));
+                Integer port = flow.vars.getInt(SSH_PORT);
+                ssh.setPort(port == null ? 22 : port);
+                ssh.setPrivateKey(flow.vars.getString(SSH_KEY));
+                d.setSsh(ssh);
+                nodes = flow.vars.getList(NODES);
+                if (nodes.isEmpty()) {
+                    throw new IllegalStateException(I18n.t("flow.noNodes"));
+                }
+            } else {
+                d.setMode(Mode.LOCAL);
+                d.setPlatform(flow.runtime.localPlatform().id());
+                nodes = List.of(TargetConnector.LOCAL);
+            }
+            Map<String, Object> results = new LinkedHashMap<>();
+            nodes.parallelStream().forEach(n -> {
+                Object r;
+                try {
+                    r = flow.runtime.connector().connect(n, d);
+                } catch (RuntimeException e) {
+                    r = e;
+                }
+                synchronized (results) {
+                    results.put(n, r);
+                }
+            });
+            List<Host> ok = new ArrayList<>();
+            List<String> failures = new ArrayList<>();
+            for (String n : nodes) {
+                Object r = results.get(n);
+                if (r instanceof Target t) {
+                    ok.add(new HostImpl(t));
+                } else {
+                    failures.add(I18n.t("common.kv", n, rootMessage((Throwable) r)));
+                }
+            }
+            if (!failures.isEmpty()) {
+                ok.forEach(h -> ((HostImpl) h).target().close());
+                throw new IllegalStateException(I18n.t("flow.cannotConnect", String.join("\n", failures)));
+            }
+            hosts = List.copyOf(ok);
+            signature = sig;
+            platform = hosts.getFirst().platform();
+            return hosts;
+        }
+
+        synchronized String connectedPlatform() {
+            return platform;
+        }
+
+        synchronized void close() {
+            for (Host h : hosts) {
+                try {
+                    ((HostImpl) h).target().close();
+                } catch (RuntimeException ignored) {
+                    // 关闭失败不影响
+                }
+            }
+            hosts = List.of();
+            signature = null;
+        }
+    }
+
+    /** 本机平台。 */
+    public Platform localPlatform() {
+        return runtime.localPlatform();
+    }
+}

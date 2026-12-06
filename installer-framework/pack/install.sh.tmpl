@@ -11,6 +11,17 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
+# 启动脚本的提示语言与安装程序一致：--lang 参数优先，其次 LC_ALL / LANG（zh* 为中文，其他为英文）
+UI_LANG="${LC_ALL:-${LANG:-}}"
+prev=""
+for a in "$@"; do
+    case "$a" in --lang=*) UI_LANG="${a#--lang=}" ;; esac
+    [ "$prev" = "--lang" ] && UI_LANG="$a"
+    prev="$a"
+done
+case "$UI_LANG" in zh*|ZH*) UI_LANG=zh ;; *) UI_LANG=en ;; esac
+say() { if [ "$UI_LANG" = zh ]; then echo "$1"; else echo "$2"; fi; }
+
 detect_platform() {
     if [ -n "${INSTALLER_PLATFORM:-}" ]; then
         echo "$INSTALLER_PLATFORM"
@@ -21,19 +32,20 @@ detect_platform() {
     arch="$(uname -m)"
     case "$os" in
         Linux) ;;
-        *) echo "不支持在 $os 上运行本安装程序（需要 Linux）" >&2; exit 1 ;;
+        *) say "不支持在 $os 上运行本安装程序（需要 Linux）" "This installer cannot run on $os (Linux is required)" >&2; exit 1 ;;
     esac
     case "$arch" in
         x86_64|amd64) echo "linux-x64" ;;
         aarch64|arm64) echo "linux-aarch64" ;;
-        *) echo "不支持的 CPU 架构：$arch" >&2; exit 1 ;;
+        *) say "不支持的 CPU 架构：$arch" "Unsupported CPU architecture: $arch" >&2; exit 1 ;;
     esac
 }
 
 HOST="$(detect_platform)"
 PAYLOAD="$HERE/payload/$HOST.tar.gz"
 if [ ! -f "$PAYLOAD" ]; then
-    echo "本安装包不能在 $HOST 上运行（缺少 payload/$HOST.tar.gz），请下载对应平台的安装包。" >&2
+    say "本安装包不能在 $HOST 上运行（缺少 payload/$HOST.tar.gz），请下载对应平台的安装包。" \
+        "This package cannot run on $HOST (payload/$HOST.tar.gz is missing); download the package for your platform." >&2
     exit 1
 fi
 
@@ -44,7 +56,7 @@ if ! mkdir -p "$RT" 2>/dev/null || [ ! -w "$RT" ]; then
     mkdir -p "$RT"
 fi
 if [ ! -x "$RT/jdk/bin/java" ]; then
-    echo "正在准备安装程序运行环境…"
+    say "正在准备安装程序运行环境…" "Preparing the installer runtime…"
     rm -rf "$RT/jdk"
     tar -xzf "$PAYLOAD" -C "$RT" jdk
 fi

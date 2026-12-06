@@ -11,15 +11,17 @@ if "%HERE:~-1%"=="\" set "HERE=%HERE:~0,-1%"
 set "PAYLOAD=%HERE%\payload\windows-x64.tar.gz"
 if not exist "%PAYLOAD%" (
     echo 本安装包不能在 Windows 上运行（缺少 payload\windows-x64.tar.gz）
+    echo This package cannot run on Windows ^(payload\windows-x64.tar.gz is missing^)
     exit /b 1
 )
 set "RT=%HERE%\.runtime\windows-x64"
 if not exist "%RT%\jdk\bin\java.exe" (
-    echo 正在准备安装程序运行环境…
+    echo 正在准备安装程序运行环境… / Preparing the installer runtime…
     if not exist "%RT%" mkdir "%RT%"
     tar -xzf "%PAYLOAD%" -C "%RT%" jdk
     if errorlevel 1 (
         echo 解压 JDK 失败。需要 Windows 10 / Server 2019 或更高版本自带的 tar.exe。
+        echo Failed to extract the JDK. tar.exe from Windows 10 / Server 2019 or later is required.
         exit /b 2
     )
 )

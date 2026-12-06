@@ -1,0 +1,320 @@
+package org.slackerdb.installer.fulldemo;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.installer.Language;
+import org.slackerdb.installer.Result;
+import org.slackerdb.installer.testing.InstallerTester;
+import org.slackerdb.installer.testing.TestPayloads;
+import org.slackerdb.installer.testing.TestRun;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 用全部默认页面跑终端安装：页面校验、回调、动作、回滚、数据红线、集群、无 root。 */
+@DisabledOnOs(OS.WINDOWS)
+class FullDemoTest {
+
+    static final String LOCAL = """
+            license:
+              accepted: true
+            install:
+              mode: local
+              dir: ${root}/demo
+              type: typical
+            data:
+              dir: ${root}/data
+            admin:
+              password: secret123
+            demo:
+              port: 7000
+            """;
+
+    @TempDir
+    Path tmp;
+    InstallerTester t;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path home = TestPayloads.builder(Files.createDirectories(tmp.resolve("pkg")))
+                .common("lib/demo.jar", "jar")
+                .common("docs/readme.txt", "docs")
+                .common("tools/demo-cli", "#!/bin/sh\n")
+                .platform("linux-x64", "bin/demo", "#!/bin/sh\necho demo\n")
+                .build();
+        t = InstallerTester.of(FullDemoInstaller.class, Files.createDirectories(tmp.resolve("root"))).packageHome(home);
+    }
+
+    @AfterEach
+    void resetLanguage() {
+        t.language(Language.ZH).sample();
+    }
+
+    @Test
+    void englishRun() {
+        TestRun run = t.language(Language.EN).run(LOCAL);
+        assertEquals(0, run.exitCode(), run::toString);
+        String out = run.output();
+        assertTrue(out.contains("== Pre-installation checks"), out);
+        assertTrue(out.contains("Free disk space"), out);
+        assertTrue(out.contains("Copy program files … done"), out);
+        assertFalse(out.contains("??"), out);
+        assertFalse(out.contains("安装前检查"), out);
+    }
+
+    @Test
+    void englishValidationSampleAndProductMessages() {
+        t.language(Language.EN);
+        String all = String.join("\n", t.validate("install:\n  dir: ${root}/demo\n"));
+        assertTrue(all.contains("Please fill in Password"), all);
+        assertTrue(t.run(LOCAL.replace("port: 7000", "port: 22")).output().contains("The SSH port cannot be used"));
+        String sample = t.sample();
+        assertTrue(sample.contains("installation response file"), sample);
+        assertTrue(sample.contains("port: 7000   # Service port (required). The port clients connect to"), sample);
+    }
+
+    @Test
+    void messagesAreComplete() {
+        t.run(LOCAL);
+        t.language(Language.EN).run(LOCAL);
+        assertEquals(List.of(), t.missingMessages());
+    }
+
+    @Test
+    void installsLocally() {
+        TestRun run = t.run(LOCAL);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.exists("demo/bin/demo"));
+        assertTrue(run.exists("demo/docs/readme.txt"));
+        assertFalse(run.exists("demo/tools"), "典型安装不含 tools 组件");
+        String conf = run.read("demo/conf/demo.conf");
+        assertTrue(conf.contains("port=7000"), conf);
+        assertTrue(conf.contains("admin_user=admin"), conf);
+        assertTrue(conf.contains("data_dir=" + t.root().resolve("data")), conf);
+        assertTrue(run.exists("data/catalog"));
+        assertTrue(run.read("demo/.installed").contains("version: 1.0.0"));
+        assertTrue(run.privilegedCommands("local").stream().anyMatch(c -> c.contains("systemctl restart demo-server")),
+                () -> String.join("\n", run.privilegedCommands("local")));
+        assertTrue(run.read("demo/service/demo-server.service").contains("--port 7000"));
+        assertTrue(run.output().contains("以 root 运行"), "checkUid 的警告应打印出来");
+        assertTrue(run.output().contains("安装完成，服务端口 7000。"), run.output());
+    }
+
+    @Test
+    void secretIsRedactedInLogs() throws Exception {
+        TestRun run = t.run(LOCAL);
+        assertEquals(0, run.exitCode(), run::toString);
+        try (var files = Files.walk(t.root().resolve("demo/.install"))) {
+            for (Path p : files.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".log")).toList()) {
+                assertFalse(Files.readString(p).contains("secret123"), p.toString());
+            }
+        }
+        assertFalse(run.output().contains("secret123"));
+    }
+
+    @Test
+    void repeatInstallAsksBeforeOverwriting() {
+        assertEquals(0, t.run(LOCAL).exitCode());
+        t.answerYes(false);
+        TestRun no = t.run(LOCAL);
+        assertEquals(1, no.exitCode(), no::toString);
+        assertTrue(no.output().contains("已安装过"), no.output());
+        t.answerYes(true);
+        assertEquals(0, t.run(LOCAL).exitCode());
+    }
+
+    @Test
+    void missingValuesAreAllListed() {
+        List<String> problems = t.validate("""
+                install:
+                  dir: ${root}/demo
+                """);
+        String all = String.join("\n", problems);
+        assertTrue(all.contains("license.accepted"), all);
+        assertTrue(all.contains("admin.password"), all);
+        assertFalse(all.contains("demo.port"), "有默认值的字段不算缺");
+    }
+
+    @Test
+    void unknownKeyIsRejected() {
+        TestRun run = t.run(LOCAL + "  prot: 1\n");
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("demo.prot"), run.output());
+    }
+
+    @Test
+    void businessRuleFromValidate() {
+        TestRun run = t.run(LOCAL.replace("port: 7000", "port: 22"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("不能使用 SSH 端口"), run.output());
+    }
+
+    @Test
+    void conditionalFieldOnlyRequiredWhenVisible() {
+        assertTrue(t.validate(LOCAL).isEmpty());
+        List<String> p = t.validate(LOCAL + "  tls: true\n");
+        assertTrue(String.join("\n", p).contains("demo.certFile"), p.toString());
+    }
+
+    @Test
+    void failureRollsBackButKeepsData() throws Exception {
+        Files.createDirectories(t.root().resolve("data"));
+        Files.writeString(t.root().resolve("data/keep.db"), "x");
+        TestRun run = t.runFailingAt(LOCAL, "DemoService");
+        assertEquals(2, run.exitCode(), run::toString);
+        assertFalse(run.exists("demo"), "本次新建的安装目录应被删除");
+        assertTrue(run.exists("data/keep.db"), "已有数据不能删除");
+        assertTrue(run.exists("data/catalog"), "数据目录里写的东西也不能删");
+    }
+
+    @Test
+    void withoutRootWritesScript() {
+        t.root(false);
+        TestRun run = t.run(LOCAL);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.rootScript("local").stream().anyMatch(c -> c.contains("systemctl")), run.output());
+        assertTrue(run.rootScriptPath("local").endsWith(".sh"));
+        assertTrue(run.output().contains("注册服务的命令会写入脚本"), "服务选项页的提示");
+    }
+
+    @Test
+    void platformWithoutServiceManagerIsBlockedBeforeAnyChange() throws Exception {
+        Path home = TestPayloads.builder(Files.createDirectories(tmp.resolve("pkg2")))
+                .common("lib/demo.jar", "jar").platform("macos-aarch64").build();
+        t.packageHome(home).platform("macos-aarch64");
+        TestRun run = t.run(LOCAL);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.checkFailed("service.manager"), run.output());
+        assertFalse(run.exists("demo"));
+        assertEquals(0, t.run(LOCAL + "service:\n  register: false\n").exitCode(), "不注册服务时不需要服务托管");
+    }
+
+    @Test
+    void serviceNotRegisteredWhenUserSaysNo() {
+        TestRun run = t.run(LOCAL + "service:\n  register: false\n");
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.privilegedCommands("local").stream().noneMatch(c -> c.contains("systemctl")));
+    }
+
+    @Test
+    void busyPortBlocksBeforeAnyChange() {
+        t.target("local").fakeProbe().listeningPorts.add(7000);
+        TestRun run = t.run(LOCAL);
+        assertEquals(1, run.exitCode());
+        assertTrue(run.checkFailed("port.free"));
+        assertFalse(run.exists("demo"));
+    }
+
+    @Test
+    void warnCheckCanBeIgnored() {
+        t.target("local").fakeProbe().totalMemory = 1L << 30;
+        TestRun warned = t.dryRun(LOCAL);
+        assertEquals(0, warned.exitCode(), warned::toString);
+        assertTrue(warned.checkFailed("mem.total"));
+        TestRun ignored = t.dryRun(LOCAL + "checks:\n  override:\n    mem.total: ignore\n");
+        assertEquals(0, ignored.exitCode(), ignored::toString);
+    }
+
+    @Test
+    void customTypeUsesComponentsPage() {
+        TestRun run = t.run(LOCAL.replace("type: typical", "type: custom\n  components: [tools]"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.exists("demo/tools/demo-cli"));
+        assertTrue(run.exists("demo/bin/demo"), "tools 依赖 server，server 自动选中");
+        assertFalse(run.exists("demo/docs"));
+    }
+
+    @Test
+    void minimalTypeSkipsDocs() {
+        TestRun run = t.run(LOCAL.replace("type: typical", "type: minimal"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.exists("demo/docs"));
+    }
+
+    static final String CLUSTER = LOCAL.replace("mode: local", """
+            mode: cluster
+              nodes: [n1, n2]
+              ssh:
+                user: deploy""");
+
+    @Test
+    void clusterInstall() {
+        TestRun run = t.run(CLUSTER);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.nodeSucceeded("n1"));
+        assertTrue(run.nodeSucceeded("n2"));
+    }
+
+    @Test
+    void unreachableNodeIsReportedByNodesPage() {
+        t.unreachable("n2");
+        TestRun run = t.run(CLUSTER);
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("n2"), run.output());
+        assertFalse(run.exists("demo"));
+    }
+
+    @Test
+    void secretFromEnvironment() {
+        t.env("DEMO_PW", "fromenv99");
+        TestRun run = t.run(LOCAL.replace("password: secret123", "password: ${env:DEMO_PW}"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.read("demo/conf/demo.conf").contains("admin_password=fromenv99"));
+    }
+
+    @Test
+    void savedResponseFileOmitsPlainSecret() {
+        String saved = t.saved(LOCAL);
+        assertFalse(saved.contains("secret123"), saved);
+        assertTrue(saved.contains("敏感值未保存"), saved);
+        assertTrue(saved.contains("port: 7000"), saved);
+        assertFalse(saved.contains("passwordConfirm"), "确认密码不保存");
+        assertFalse(saved.contains("nodes"), "本机模式不写节点页的字段");
+    }
+
+    @Test
+    void sampleListsEveryField() {
+        String s = t.sample();
+        assertTrue(s.contains("accepted: false"), s);
+        assertTrue(s.contains("port: 7000"), s);
+        assertTrue(s.contains("password:"), s);
+        assertTrue(s.contains("（必填）"), s);
+    }
+
+    @Test
+    void pageHooksCanBeUnitTested() {
+        FullDemoInstaller.DemoTargetPage page = t.page(FullDemoInstaller.DemoTargetPage.class, LOCAL);
+        Result bad = page.checkAccess(t.host("local"), t.root().resolve("a b").toString());
+        assertTrue(bad.isError());
+        assertEquals("路径不能包含空格", bad.message());
+        assertTrue(page.checkUid(t.host("local")).isWarn());
+        t.root(false);
+        assertTrue(t.page(FullDemoInstaller.DemoTargetPage.class, LOCAL).checkUid(t.host("local")).isOk());
+    }
+
+    @Test
+    void installDirInsideDataDirIsRefused() {
+        TestRun run = t.run(LOCAL.replace("dir: ${root}/demo", "dir: ${root}/data/demo"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("不能放在数据目录"), run.output());
+    }
+
+    @Test
+    void windowsHasNoModePage() {
+        t.platform("windows-x64");
+        List<String> p = t.validate(LOCAL.replace("  mode: local\n", "").replace("${root}/demo", "C:\\\\demo")
+                .replace("${root}/data", "C:\\\\data"));
+        assertTrue(p.stream().noneMatch(x -> x.contains("部署方式")), p.toString());
+        assertNull(null);
+    }
+}

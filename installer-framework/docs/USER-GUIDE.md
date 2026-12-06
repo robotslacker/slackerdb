@@ -1,0 +1,570 @@
+# installer-framework 使用手册
+
+> 读者：用 `installer-framework` 给自己的产品做安装程序的人。
+> 你只需要关心业务：有哪些页面、要用户填什么、装哪些文件、执行什么命令。界面、终端模式、远程执行、检查、回滚、日志都由框架负责。
+>
+> 想修改框架本身的人，请看 [维护手册](DEV-GUIDE.md)。
+
+术语：
+
+- **Web 向导**：不带 `-f` 启动的浏览器界面。
+- **终端安装**：`install.sh -f <响应文件>`，无界面，适合批量和自动化。
+- **响应文件**：一个 YAML 文件，记录用户在向导里填写的全部值。
+
+---
+
+## 1. 五分钟上手
+
+最快的方式是复制 [`example/`](../example/README.md)：它就是一个完整的安装程序，有 8 个页面、3 个安装动作，还有测试和打包配置。
+
+一个安装程序由三部分组成：
+
+```java
+public class HelloInstaller extends InstallerApp {
+    public static void main(String[] args) {
+        launch(HelloInstaller.class, args);
+    }
+
+    @Override
+    public void configure() {
+        // 1. 产品信息
+        setProductId("hello");
+        setProductName("Hello Server");
+        setVersion("1.0.0");
+
+        // 2. 页面：调用顺序就是页面顺序
+        addWelcomePage(HelloWelcomePage.class);
+        addLicensePage(HelloLicensePage.class);
+        addSelectSoftwareTargetPage(HelloTargetPage.class);
+        addPage(HelloSettingsPage.class);
+        addSystemCheckPage(HelloCheckPage.class);
+        addSummaryPage(SummaryPage.class);         // 不用改就直接传默认类
+        addInstallPage(HelloInstallPage.class);    // 3. 安装动作在安装页里列出
+        addFinishPage(FinishPage.class);
+    }
+}
+```
+
+页面类继承框架的默认页面，只重载需要改的方法：
+
+```java
+public class HelloTargetPage extends SelectSoftwareTargetPage {
+    @Override public void init() { setDefaultTargetDirectory("/opt/hello"); }
+
+    @Override public Result checkAccess(Host host, String dir) {
+        Result r = super.checkAccess(host, dir);     // 保留框架的检查
+        if (!r.isOk()) return r;
+        return dir.contains(" ") ? Result.error(DIR, "路径不能包含空格") : Result.ok();
+    }
+}
+
+public class HelloInstallPage extends InstallPage {
+    @Override public void init() {
+        addAction(InstallFilesAction.class);   // 复制程序文件
+        addAction(HelloConfigAction.class);    // 生成配置
+        addAction(HelloService.class);         // 注册服务
+    }
+}
+```
+
+**只需要 import `org.slackerdb.installer.*` 一个包。** 不要使用 `org.slackerdb.installer.internal.*`，那是框架内部实现，随时会变。
+
+---
+
+## 2. 核心概念
+
+### 2.1 页面的生命周期
+
+页面类由框架创建，必须有 public 无参构造。生命周期方法按下面的顺序被调用：
+
+| 方法 | 何时调用 | 典型用途 |
+|---|---|---|
+| `init()` | 创建后调用一次 | 设标题和说明、声明字段、设默认值 |
+| `isVisible()` | 每次计算页面列表时 | 按条件跳过页面，例如"本机模式不显示节点页" |
+| `onEnter()` | 每次进入页面时 | 根据前面页面的值调整显示 |
+| `validate()` | 点"下一步"时，在字段校验之后 | 跨字段的业务规则 |
+| `onNext()` | 校验全部通过之后 | 询问确认、保存派生值；返回 false 则留在本页 |
+| `onPrev()` | 点"上一步"时 | 返回 false 则不允许后退 |
+| `onCancel()` | 点"取消"时 | 返回 false 则不允许取消 |
+
+"下一步"按顺序执行以下步骤，任何一步出错都会停在本页：
+
+```
+字段校验（必填/格式/范围）→ validate() → 框架检查（frameworkChecks）→ 警告需要用户确认 → onNext()
+```
+
+**终端安装也执行同样的回调。** 框架按页面顺序"虚拟地"走一遍可见页面，依次调用 `onEnter`、校验和 `onNext`，把所有页面的问题一次列出来。所以你写的规则在两种模式下都会生效。
+
+两种模式的差别只有两处：
+
+- `confirm()`：在终端模式下，只有加了 `--yes` 才回答"是"，否则回答"否"。
+- 警告：在终端模式下只打印，不阻断。
+
+需要区分模式时，用 `isHeadless()` 判断。
+
+### 2.2 字段与变量
+
+字段在 `init()` 里声明。每个字段有一个 key，它同时是三样东西：
+
+1. **变量名**：用 `getString("hello.greeting")` 读取，用 `set(...)` 写入；
+2. **响应文件路径**：`hello.greeting` 对应 YAML 中的 `hello:` 下的 `greeting:`；
+3. **模板与命令中的占位符**：`${hello.greeting}`。
+
+字段方法：
+
+| 方法 | 类型 | 说明 |
+|---|---|---|
+| `addTextField` / `addTextArea` | 字符串 | |
+| `addIntegerField` | 整数 | 可加 `.range(min, max)` |
+| `addPortField` | 端口 | 1–65535 |
+| `addCheckbox` | 布尔 | 默认 false，默认可选 |
+| `addChoice` | 单选 | 用 `.choice(value, label)` 添加选项 |
+| `addDirectoryField` / `addFileField` | 路径 | |
+| `addSizeField` | 容量 | 如 `512MB`、`2GB` |
+| `addPasswordField` | 敏感值 | 不写日志，保存响应文件时不写明文 |
+| `addListField` | 字符串列表 | Web 上每行一个，YAML 中是列表 |
+| `addLabel` / `addSection` | 只显示 | 不是变量 |
+
+每个 `addXxx(key, label)` 都有单参数版本 `addXxx(key)`：标签取消息 `<key>.label`，说明取 `<key>.help`（如果有），见 2.5。
+
+字段的链式设置：
+
+```java
+addPortField("hello.port", "服务端口")
+    .defaultValue(8080)
+    .help("其他机器通过这个端口访问")
+    .visibleWhen(v -> v.getBool("hello.network"));   // 条件显示：不显示时不校验、不保存
+
+addDirectoryField("hello.dataDir", "数据目录")
+    .dataDirectory();          // 红线：创建、检查可写，永远不会被删除（见 2.4）
+
+addTextField("hello.note", "备注").optional();   // 有值字段默认必填，.optional() 改为可选
+```
+
+- `.readOnly()`：只显示，不能修改。
+- `.notSaved()`：不写入保存的响应文件，例如"确认密码"。
+- `.placeholder(...)`：输入框里的提示文字。
+
+**key 的规则**：
+
+- 用点分隔的小写名字。
+- 同一个 key 不能在两个页面重复声明，否则启动时报错。
+- 顶层的 `product` 和 `version` 由框架保留。
+- 框架页面使用的 key 见第 4 节，自定义页面不要占用。
+
+**环境变量**：响应文件中的任何值都可以写成 `${env:NAME}`，执行时从环境变量读取，适合密码。
+
+### 2.3 Result：给出检查结论
+
+页面钩子、`validate()` 和系统检查都返回 `Result`：
+
+```java
+Result.ok()
+Result.info("当前以普通用户运行")                   // 提示
+Result.warn("内存小于建议值")                       // 警告：Web 上需要用户确认才能继续
+Result.error("路径不能包含空格")                    // 错误：不能继续
+Result.error("hello.port", "端口被占用")            // 带 key：错误显示在该字段旁边
+```
+
+### 2.4 安全红线（框架保证）
+
+- 安装失败时，只撤销**本次**新建或修改的内容，并恢复被覆盖的文件。
+- **永远不删除数据目录**：用 `.dataDirectory()` 声明的目录，以及 `ActionContext.createDataDirectory()` 创建的目录，在回滚时都会保留。
+- 程序目录不能放在数据目录里面（`SelectSoftwareTargetPage` 默认检查）。
+- 修改目标机之前，先执行全部检查；任何 ERROR 都会在**修改之前**阻止安装。
+- 密码类字段不写日志，保存响应文件时也不写明文。
+
+### 2.5 多语言（中文 / 英文）
+
+框架支持中文和英文两种界面语言：
+
+- Web 向导每一页的**右上角**都有"中文 | English"切换。
+- 终端安装用 `--lang zh|en` 选择语言。
+- 没有指定时，依次按 `setDefaultLanguage(...)`、系统语言（`LC_ALL` / `LANG`）决定，最后缺省为中文。
+
+**框架自己的全部文字都来自消息资源**，包括页面、按钮、校验、检查、日志、报告、响应文件注释和命令行帮助。
+
+产品的文字也应该放进消息资源。把下面两个 UTF-8 文件放在 classpath 上，这就是缺省位置，不需要任何配置：
+
+```
+src/main/resources/i18n/messages.properties      中文
+src/main/resources/i18n/messages_en.properties   英文（key 必须与中文一致）
+```
+
+```properties
+# i18n/messages.properties（注意：properties 文件只有行首的 # 是注释，行尾的 # 会成为值的一部分）
+
+# 产品显示名：定义后代替 setProductName，并随语言切换
+product.name=Hello Server
+hello.settings.title=Hello 设置
+# 字段标签 <字段key>.label、字段说明 <字段key>.help（可选）
+hello.greeting.label=问候语
+hello.dataDir.help=已有内容会保留
+# {0} {1}… 按位置替换
+hello.greeting.tooLong=问候语不能超过 {0} 个字
+# 组件显示名 component.<id>.name
+component.server.name=服务端
+```
+
+代码中只写 key：
+
+```java
+setTitle(msg("hello.settings.title"));
+addTextField("hello.greeting");                              // 只给 key：标签、说明自动取消息
+addChoice("hello.mode").choice("fast").choice("safe");       // 选项文字取 hello.mode.fast / hello.mode.safe
+return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
+```
+
+可以使用消息资源的地方：
+
+| 位置 | 方法 |
+|---|---|
+| 页面、动作、检查、`InstallerApp` | `msg(key, 参数...)` |
+| 其他地方 | `Messages.get(key, 参数...)`、`Messages.has(key)`、`Messages.language()` |
+| 许可协议、安装说明这类整段文本 | `setLicenseResource("LICENSE.txt")`：英文界面自动使用同目录下的 `LICENSE_en.txt`，没有就用原文件 |
+
+需要知道的几点：
+
+- **切换语言时页面会重新创建**：`init()` 重新执行，所以在 `init()` 里取的文字也会换成新语言。已经填写的值、当前位置都保留。因此不要在页面对象的字段里保存用户数据，要用 `set(key, value)`。
+- **产品可以覆盖框架的任何一句话**：在自己的消息文件里写同样的 key 即可。例如 `page.summary.next=立即安装`。框架的 key 见 `org/slackerdb/installer/i18n/messages.properties`。
+- **英文缺某个 key 时显示中文；两种语言都缺时显示 `??key??`。** 测试中用 `InstallerTester.missingMessages()` 检查（见第 9 节）。
+- 消息格式不是 `MessageFormat`：单引号、普通的 `{}` 都原样输出，不需要转义。
+
+---
+
+## 3. 运行方式
+
+| 命令 | 作用 |
+|---|---|
+| `install.sh` | 启动 Web 向导（默认端口 8088，监听所有网卡，没有登录保护） |
+| `install.sh --port 9000 --no-browser` | 指定端口，不自动打开浏览器 |
+| `install.sh --lang en` | 英文界面（Web 向导和终端都适用） |
+| `install.sh -f x.yaml` | 终端安装：响应文件必须完整，否则列出全部缺失项并退出 |
+| `install.sh -f x.yaml --dry-run` | 预演：只校验和检查，不修改任何东西 |
+| `install.sh -f x.yaml --yes` | 页面上的 `confirm()` 问题一律回答"是" |
+| `install.sh --print-sample` | 输出带注释的完整响应文件样例 |
+
+**退出码**：
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 成功 |
+| 1 | 校验或检查失败，没有做任何改动 |
+| 2 | 执行失败，已回滚 |
+| 3 | 集群中部分节点失败 |
+
+Web 向导可以在首页加载响应文件，**允许不完整**：加载后直接跳到第一个缺值的页面。在任何页面都可以"保存响应文件"，之后用它做终端安装。
+
+---
+
+## 4. 默认页面
+
+框架提供 16 个页面，每类页面最多添加一次（`addPage` 添加的自定义页面不限数量）。安装页和完成页必须是最后两页。
+
+| 页面 | 添加方法 | 变量 | 可以重载/调用 |
+|---|---|---|---|
+| `WelcomePage` | `addWelcomePage` | — | `setAllowLoadResponseFile(bool)`；不显示"上一步" |
+| `LicensePage` | `addLicensePage` | `license.accepted` | `setLicenseResource(classpath)` / `setLicenseText`；必须接受 |
+| `ReadmePage` | `addReadmePage` | — | `setText` / `setTextResource`：安装须知、版本说明 |
+| `DeploymentModePage` | `addDeploymentModePage` | `install.mode`（local/cluster） | `setDefaultMode`、`setAllowCluster`；在 Windows 上自动隐藏 |
+| `NodesPage` | `addNodesPage` | `install.nodes`、`install.ssh.user/port/keyFile` | 只在集群模式下显示；检查连通性、Linux、平台一致；重载 `checkNode(Host)` |
+| `SelectSoftwareTargetPage` | `addSelectSoftwareTargetPage` | `install.dir` | `setDefaultTargetDirectory`、`getTargetDirectory`；重载 `checkUid(Host)`、`checkAccess(Host, dir)` |
+| `InstallTypePage` | `addInstallTypePage` | `install.type` | `addType(value, label, 组件...)`、`addCustomType(label)`、`isCustom`、`getSelectedComponents` |
+| `ComponentsPage` | `addComponentsPage` | `install.components` | `setDefaultSelected`；没有组件清单或不是"自定义"安装类型时隐藏；自动处理必选与依赖 |
+| `DataDirectoryPage` | `addDataDirectoryPage` | `data.dir`（数据目录） | `setDefaultDataDirectory`；重载 `checkDataDirectory(Host, dir)` |
+| `AdminAccountPage` | `addAdminAccountPage` | `admin.user`、`admin.password`、`admin.passwordConfirm` | `setDefaultUser`、`setUserEditable`、`setMinPasswordLength`；重载 `checkPassword` |
+| `ServiceOptionsPage` | `addServiceOptionsPage` | `service.register`、`service.start`、`service.user` | 用户可以选择不注册服务；`ServiceAction` 自动遵守 |
+| `FormPage` | `addPage` | 自己声明 | 空白页面，用来做自定义页面 |
+| `SystemCheckPage` | `addSystemCheckPage` | — | `addCheck(...)`；进入页面时执行检查，可以"重新检查" |
+| `SummaryPage` | `addSummaryPage` | — | 列出全部设置和执行计划；"下一步"按钮显示为"开始安装"；重载 `summary()` |
+| `InstallPage` | `addInstallPage` | — | `addAction(...)`；显示进度和日志，可以中止；开始安装后不能后退 |
+| `FinishPage` | `addFinishPage` | — | `setSuccessMessage` / `setFailureMessage`（可以用 `${变量}`）；重载 `onFinish()` |
+
+所有页面都可以使用以下 `InstallerPage` 方法：
+
+- 文字：`setTitle`、`setMessage`、`setNextLabel`；消息资源：`msg(key, 参数...)`、`getLanguage()`
+- 按钮：`enablePrev` / `enableNext` / `enableFinish` / `enableCancel(visible, enabled)`
+- 读写变量：`getString` / `getInt` / `getBool` / `getList` / `set`
+- 环境：`getProductName`、`getVersion`、`isCluster`、`isWindows`、`isHeadless`
+- 目标机：`host()` 返回第一个节点，`hosts()` 返回全部节点，`onEachHost(h -> Result)` 对每个节点执行检查并汇总
+- 交互：`confirm(问题)`、`info` / `warn` / `error(消息)`
+
+`Host` 是对目标机的**只读**访问：
+
+- 基本信息：`isRoot`、`canElevate`、`user`、`platform`
+- 文件：`exists`、`isDirectory`、`isEmptyDirectory`、`isWritable`、`readText`、`list`
+- 其他：`isPortInUse`、`commandExists`、`exec`
+
+本机和 SSH 远程节点用的是同一套接口。
+
+### 4.1 组件与安装类型
+
+如果产品可以分组件安装，在 classpath 根目录放一个 `components.yaml`（或用 `setComponentsResource` 指定位置）：
+
+```yaml
+components:
+  - id: server
+    name: 服务端
+    required: true
+    payload: ["bin/**", "lib/**"]      # 这个组件包含安装包里的哪些文件
+  - id: extras
+    name: 附加组件
+    children:
+      - id: tools
+        name: 命令行工具
+        dependsOn: [server]
+        payload: ["tools/**"]
+      - id: docs
+        name: 文档
+        payload: ["docs/**"]
+```
+
+`InstallFilesAction` 只复制选中组件的文件。在动作里可以用 `isComponentSelected("tools")` 判断是否选中了某个组件。
+
+---
+
+## 5. 自定义页面
+
+```java
+public class HelloSettingsPage extends FormPage {
+    @Override public void init() {
+        setTitle("Hello 设置");
+        addTextField("hello.greeting", "问候语").defaultValue("Hello, world");
+        addIntegerField("hello.interval", "间隔（秒）").defaultValue(60).range(1, 3600);
+        addCheckbox("hello.tls", "启用 TLS");
+        addFileField("hello.cert", "证书").visibleWhen(v -> v.getBool("hello.tls"));
+    }
+
+    @Override public Result validate() {
+        return getString("hello.greeting").length() > 80
+                ? Result.error("hello.greeting", "不能超过 80 个字") : Result.ok();
+    }
+
+    @Override public boolean isVisible() {
+        return !isWindows();               // 按条件跳过整页
+    }
+}
+```
+
+需要连接目标机做检查时，用 `onEachHost`。下面的检查在集群模式下会对每个节点执行：
+
+```java
+@Override public Result validate() {
+    int port = getInt("hello.port");
+    return onEachHost(h -> h.isPortInUse(port) ? Result.error("hello.port", "端口 " + port + " 已被占用") : Result.ok());
+}
+```
+
+---
+
+## 6. 安装动作
+
+动作写在安装页里，按 `addAction` 的顺序执行；在集群模式下，每个节点各执行一遍。
+
+### 6.1 框架提供的动作
+
+| 动作 | 设置 | 说明 |
+|---|---|---|
+| `InstallFilesAction` | — | 把安装包里（选中组件）的程序文件复制到安装目录；被覆盖的文件可以回滚 |
+| `RenderTemplateAction` | `setTemplate(classpath模板, 目标相对路径)`、`setOverwrite`、`putVariable` | 用 `${变量}` 模板生成文件 |
+| `EditConfigAction` | `setFile`、`put(key, value)` | 修改 `key=value` 格式的配置文件，保留注释 |
+| `ExecAction` | `setCommand(...)`、`setUndoCommand(...)`、`setPrivileged` | 执行命令；`setPrivileged(true)` 表示需要 root，没有 root 时写进 root 脚本 |
+| `ServiceAction` | `setServiceName`、`setDescription`、`setCommand`、`setUser`、`setWorkDir`、`setEnv`、`setAfter`、`setStartAfterInstall`、`setWaitForPort` | 注册 systemd（Linux）或 WinSW（Windows）服务并启动；服务进程必须在前台运行 |
+
+用法：继承一个动作类，在 `init()` 里调用 setter：
+
+```java
+public class HelloService extends ServiceAction {
+    @Override public void init() {
+        setServiceName("hello-server");
+        setCommand("${installDir}/bin/hello-server", "${installDir}/conf/hello.conf");
+        setWaitForPort("hello.port", Duration.ofSeconds(30));    // 启动后等端口可连
+    }
+    @Override public boolean isEnabled() {
+        return isComponentSelected("server");                    // 按条件跳过
+    }
+}
+```
+
+模板和命令中可以使用的占位符：
+
+- 全部变量（`${hello.port}`）；
+- 内置变量 `${installDir}`、`${node}`、`${platform}`、`${user}`、`${product}`、`${version}`。
+
+### 6.2 自己写动作
+
+```java
+public class InitDataAction extends InstallAction {
+    @Override public void init() { setDisplayName("初始化数据"); }
+
+    @Override public void execute(ActionContext ctx) throws Exception {
+        if (ctx.exists("${hello.dataDir}/catalog")) {
+            ctx.log("已有数据，跳过初始化");               // 重复安装要幂等
+            return;
+        }
+        ctx.writeText("${hello.dataDir}/catalog", "v1");
+        ctx.exec("${installDir}/bin/hello-init", "--data", "${hello.dataDir}");
+    }
+}
+```
+
+`ActionContext` 的文件操作**会自动记录，失败时自动回滚**。路径支持 `${...}`；相对路径相对于安装目录。
+
+| 方法 | 说明 |
+|---|---|
+| `writeText` / `writeTextIfAbsent` / `copy` / `move` / `delete` / `mkdirs` | 文件操作，可回滚 |
+| `createDataDirectory(path)` | 创建数据目录：失败时**不会**删除 |
+| `renderTemplate(resource)` | 渲染 classpath 模板，返回文本 |
+| `exec(...)` / `tryExec(...)` | 执行命令：`exec` 非 0 退出时抛异常；`tryExec` 返回结果 |
+| `execPrivileged(说明, 命令...)` | 需要 root 的命令：有 root 就执行，没有就写进 root 脚本，安装结束时提示用户执行 |
+| `onRollback(说明, Runnable)` | 登记一个自定义撤销操作（例如 exec 创建的东西） |
+| `log` / `warn` | 写节点日志，同时显示在 Web 进度中 |
+| `node()` / `installDir()` / `isWindows()` / `canElevate()` / `components()` / `isAborted()` | 运行信息 |
+
+其他要点：
+
+- 动作的 id 默认是类的简单名。可以用 `setId` 修改，测试里的 `runFailingAt(yaml, id)` 就用这个 id。
+- 需要整体撤销逻辑时，重载 `rollback(ActionContext)`。
+- **永远不要在动作里删除数据目录里的内容。** 框架不会替你删，也不要自己删。
+
+---
+
+## 7. 系统检查
+
+```java
+public class HelloCheckPage extends SystemCheckPage {
+    @Override public void init() {
+        addCheck(Checks.diskSpace("install.dir", "1GB"));        // 参数可以是变量 key，也可以是字面值
+        addCheck(Checks.portFree("hello.port"));
+        addCheck(Checks.memory("4GB"));                           // 内存默认是警告
+        addCheck(Checks.commandExists("tar", "systemctl").warnOnly());
+        addCheck(Checks.of("ntp", "时间同步", h ->
+                h.exec("timedatectl", "show", "-p", "NTPSynchronized").stdout().contains("yes")
+                        ? Result.ok() : Result.warn("时间未同步")));
+        addCheck(MyCheck.class);                                  // 复杂的检查写成 SystemCheck 子类
+    }
+}
+```
+
+内置检查（`Checks`）：
+
+- `diskSpace`、`memory`、`portFree`、`commandExists`、`glibc`、`ulimitNofile`、`selinux`、`writable`、`tcpReachable`。
+- 自定义：`of(id, 说明, 函数)`，或继承 `SystemCheck` 并实现 `check(Host)`。
+- 用 `.warnOnly()` 把检查降级为警告，用 `.describedAs(...)` 修改显示名。
+
+框架**总会**额外执行以下检查：平台、权限、安装目录规则、数据目录可写；有服务要注册时，还检查目标平台有没有服务托管方式（systemd / WinSW）。
+
+用户可以在响应文件中豁免**警告**：
+
+```yaml
+checks:
+  override:
+    mem.total: ignore
+```
+
+错误不能豁免。
+
+---
+
+## 8. 集群安装
+
+添加 `DeploymentModePage` 和 `NodesPage` 就支持集群安装，产品代码通常不需要改。
+
+- 集群只支持 Linux 节点。
+- 只用 SSH 密钥认证：不支持密码，也不检查主机指纹。用户需要自己准备可信环境。
+- 动作在每个节点上执行。某个节点失败时，只回滚该节点，退出码为 3。
+- 想在不同节点上做不同的事：在 `onEnter` / `validate` 里读 `install.nodes`，或在动作里用 `ctx.node()`、`ctx.roles()`。
+  - 角色写在响应文件的 `install.roles.<节点>: [角色...]` 下。
+
+---
+
+## 9. 测试
+
+用 `org.slackerdb.installer.testing.InstallerTester` 在临时目录里**真实执行**安装。它不需要 root、虚拟机或浏览器。目标机是 `TempDirTarget`（本机临时目录），平台和 root 状态都可以模拟。
+
+```java
+@TempDir Path tmp;
+
+@Test void installs() throws Exception {
+    Path pkg = TestPayloads.builder(tmp.resolve("pkg"))           // 生成一个最小安装包
+            .common("bin/hello-server", "#!/bin/sh\n").platform("linux-x64").build();
+    InstallerTester t = InstallerTester.of(HelloInstaller.class, tmp.resolve("root")).packageHome(pkg);
+
+    TestRun run = t.run("""
+            license: { accepted: true }
+            install: { dir: ${root}/hello }
+            hello:   { dataDir: ${root}/data }
+            """);                                                  // ${root} 替换为临时目录
+    assertEquals(0, run.exitCode(), run.output());
+    assertTrue(run.read("hello/conf/hello.conf").contains("greeting=Hello, world"));
+}
+```
+
+| 方法 | 用途 |
+|---|---|
+| `run(yaml)` / `dryRun(yaml)` | 执行或预演 |
+| `runFailingAt(yaml, 动作id)` | 让某个动作失败，用来验证回滚 |
+| `validate(yaml)` | 只做页面校验，返回问题列表 |
+| `page(页面类, yaml)` | 取得已经填好值的页面实例，单独测试钩子方法 |
+| `saved(yaml)` / `sample()` | 保存出的响应文件，以及 `--print-sample` 的输出 |
+| `root(false)` / `platform("windows-x64")` / `env(k, v)` / `answerYes(false)` / `unreachable("n2")` | 模拟环境 |
+| `language(Language.EN)` | 之后的运行都使用英文界面（缺省中文） |
+| `missingMessages()` | 中英文消息文件的 key 是否一致，跑过的场景里有没有未定义的 key；建议每个产品都有一个测试 `assertEquals(List.of(), t.missingMessages())` |
+| `target(node).fakeProbe()` | 模拟内存、端口占用等系统信息 |
+
+`TestRun` 提供：`exitCode`、`output`、`exists`、`read`、`checkFailed(id)`、`nodeSucceeded`、`privilegedCommands(node)`、`rootScript(node)`。
+
+完整的例子：
+
+- `example/src/test/.../HelloInstallerTest.java`
+- 框架测试中的 `fulldemo/FullDemoTest.java`：用到全部 16 个页面，有 23 个场景。
+
+---
+
+## 10. 打包与发布
+
+安装包是一个自包含的离线目录（tar.gz 或 zip）：
+
+```
+hello-installer-1.0.0-linux-x64/
+├── install.sh / install.bat         启动脚本：用包内的 JDK 运行安装程序
+├── installer.jar                    你的安装程序（Spring Boot 可执行 jar）
+├── payload/common.tar.gz            与平台无关的程序文件
+├── payload/linux-x64.tar.gz         平台相关文件：JDK、WinSW 等，由发布者准备
+├── samples/                         响应文件示例
+└── SHA256SUMS
+```
+
+打包步骤：
+
+1. 在产品模块的 `pom.xml` 中配置 `vaadin-maven-plugin`（`forceProductionBuild`）和 `spring-boot-maven-plugin`（`mainClass`、`repackage`）。照抄 `example/pom.xml` 即可。
+2. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
+3. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
+
+---
+
+## 11. 常见问题
+
+**页面里的值在 `init()` 里读不到？**
+
+`init()` 只执行一次，执行时用户还没有填写任何值。依赖用户输入的逻辑要放在 `onEnter` / `validate` / `onNext` 中。
+
+**完成页的消息要显示用户填的端口？**
+
+用 `setSuccessMessage("服务端口 ${hello.port}")`，框架在进入完成页时替换变量。
+
+**终端模式下 `confirm()` 卡住？**
+
+不会卡住。终端模式从不等待输入：不加 `--yes` 时回答"否"，加了时回答"是"。
+
+**切换语言后，我在页面对象字段里保存的东西丢了？**
+
+切换语言时页面会重新创建。用户数据要用 `set(key, value)` 存进变量表，变量表会保留。
+
+**能不能直接用 Vaadin 组件画自己的界面？**
+
+v1 不能。界面由字段声明生成，所以同一个页面才能同时支撑终端模式。需要新的控件时，请让框架维护者增加字段类型。
+
+**响应文件里多写了一个 key？**
+
+会报"未知配置项"。这是为了防止拼写错误被静默忽略。

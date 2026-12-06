@@ -1,0 +1,215 @@
+package org.slackerdb.installer;
+
+import org.slackerdb.installer.internal.config.Templates;
+import org.slackerdb.installer.internal.flow.PageFlow;
+import org.slackerdb.installer.internal.journal.WritePolicy;
+import org.slackerdb.installer.internal.step.StepContext;
+import org.slackerdb.installer.internal.step.StepException;
+import org.slackerdb.installer.internal.target.ExecResult;
+import org.slackerdb.installer.internal.target.PathKind;
+import org.slackerdb.installer.internal.target.TargetPaths;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 安装动作在<b>一个节点</b>上执行时可以用的一切：读变量、文件操作、执行命令、日志。
+ *
+ * <p>通过它做的修改都会自动记账：安装失败时，本次新建的文件和目录、注册的服务会被撤销；
+ * 数据目录（{@code .dataDirectory()} 字段、{@link #createDataDirectory}）永远不会被删除或移动。</p>
+ *
+ * <p>字符串参数中的 {@code ${变量}} 会被替换，可用：所有安装变量（如 {@code ${db.port}}）以及
+ * {@code ${installDir}}、{@code ${node}}、{@code ${platform}}、{@code ${user}}、{@code ${product}}、{@code ${version}}。</p>
+ */
+public final class ActionContext {
+
+    private final PageFlow flow;
+    private final StepContext ctx;
+
+    /** 由框架创建。 */
+    public ActionContext(PageFlow flow, StepContext ctx) {
+        this.flow = flow;
+        this.ctx = ctx;
+    }
+
+    StepContext step() {
+        return ctx;
+    }
+
+    // ------------------------------------------------------------------ 环境
+
+    /** 当前节点名（本机为 {@code local}）。 */
+    public String node() {
+        return ctx.node();
+    }
+
+    /** 当前节点的角色（集群模式下 {@code install.roles.<节点>}）。 */
+    public List<String> roles() {
+        return ctx.roles();
+    }
+
+    /** 当前节点要安装的组件。 */
+    public List<String> components() {
+        return ctx.components();
+    }
+
+    public boolean isWindows() {
+        return ctx.platform().isWindows();
+    }
+
+    /** 能否直接执行 root/管理员命令；不能时 {@link #execPrivileged} 会写入 root 脚本。 */
+    public boolean canElevate() {
+        return ctx.target().privilege().canElevate();
+    }
+
+    public String installDir() {
+        return ctx.installDir();
+    }
+
+    /** 安装目录下的路径。 */
+    public String path(String relative) {
+        return ctx.installPath(relative);
+    }
+
+    /** 用户请求了中止（长时间操作可以自己检查并提前结束）。 */
+    public boolean isAborted() {
+        return ctx.abortRequested();
+    }
+
+    // ------------------------------------------------------------------ 变量
+
+    public String getString(String key) {
+        return flow.vars().getString(key);
+    }
+
+    public Integer getInt(String key) {
+        return flow.vars().getInt(key);
+    }
+
+    public boolean getBool(String key) {
+        return flow.vars().getBool(key);
+    }
+
+    public List<String> getList(String key) {
+        return flow.vars().getList(key);
+    }
+
+    /** 模板可用的全部变量。 */
+    public Map<String, Object> templateVars() {
+        Map<String, Object> m = new LinkedHashMap<>(ctx.templateVars());
+        if (ctx.spec() instanceof org.slackerdb.installer.internal.flow.VarSpec vs) {
+            m.putAll(vs.templateVars());
+        }
+        return m;
+    }
+
+    /** 替换字符串中的 {@code ${变量}}。 */
+    public String expand(String text) {
+        return text == null ? null : Templates.render(text, templateVars());
+    }
+
+    // ------------------------------------------------------------------ 文件
+
+    public boolean exists(String path) {
+        return ctx.target().exists(expand(path));
+    }
+
+    public boolean isDirectory(String path) {
+        return ctx.target().isDirectory(expand(path));
+    }
+
+    public String readText(String path) {
+        return ctx.files().read(expand(path));
+    }
+
+    /** 创建目录（含上级）；新建的目录失败时会被删除。 */
+    public void mkdirs(String path) {
+        ctx.files().mkdirs(abs(path), PathKind.PROGRAM);
+    }
+
+    /** 创建数据目录（如已存在则只登记保护）：永远不会被框架删除。 */
+    public void createDataDirectory(String path) {
+        ctx.files().mkdirs(abs(path), PathKind.DATA);
+    }
+
+    /** 写文本文件（覆盖）。路径可以相对安装目录。 */
+    public void writeText(String path, String content) {
+        ctx.files().write(abs(path), content, WritePolicy.OVERWRITE);
+    }
+
+    /** 文件不存在时才写（可重复安装时不覆盖用户改过的配置）。返回是否写入。 */
+    public boolean writeTextIfAbsent(String path, String content) {
+        return ctx.files().write(abs(path), content, WritePolicy.CREATE_ONLY);
+    }
+
+    public void copy(String from, String to) {
+        ctx.files().copy(abs(from), abs(to), WritePolicy.OVERWRITE);
+    }
+
+    public void move(String from, String to) {
+        ctx.files().move(abs(from), abs(to));
+    }
+
+    /** 删除文件；拒绝删除数据目录及其下的内容。 */
+    public void delete(String path) {
+        ctx.files().delete(abs(path));
+    }
+
+    /** 渲染 classpath 上的模板（{@code ${变量}} 占位）。 */
+    public String renderTemplate(String resource) {
+        return Templates.render(Templates.load(flow.runtime().resourceLoader(), resource), templateVars());
+    }
+
+    private String abs(String path) {
+        String p = expand(path);
+        return TargetPaths.isAbsolute(p) ? p : ctx.installPath(p);
+    }
+
+    // ------------------------------------------------------------------ 命令
+
+    /** 执行命令，失败时抛异常（动作失败、触发回滚）。参数中的 {@code ${变量}} 会被替换。返回标准输出。 */
+    public String exec(String... command) {
+        List<String> cmd = expandAll(command);
+        ExecResult r = ctx.target().exec(cmd, Duration.ofMinutes(30));
+        if (!r.ok()) {
+            throw new StepException(r.describeFailure(String.join(" ", cmd)));
+        }
+        return r.stdout();
+    }
+
+    /** 执行命令，不论成败都返回结果。 */
+    public Host.ExecOutput tryExec(String... command) {
+        ExecResult r = ctx.target().exec(expandAll(command), Duration.ofMinutes(30));
+        return new Host.ExecOutput(r.exitCode(), r.stdout(), r.stderr());
+    }
+
+    /**
+     * 以 root/管理员执行。没有权限时写入 root 脚本（安装结束时告诉用户手工执行），不算失败。
+     *
+     * @return true 已执行；false 已写入 root 脚本
+     */
+    public boolean execPrivileged(String description, String... command) {
+        return ctx.privileged(description, expandAll(command));
+    }
+
+    private List<String> expandAll(String... command) {
+        return java.util.Arrays.stream(command).map(this::expand).toList();
+    }
+
+    // ------------------------------------------------------------------ 撤销与日志
+
+    /** 登记一项撤销操作：安装失败回滚时调用（逆序）。 */
+    public void onRollback(String description, Runnable undo) {
+        ctx.journal().customUndo(description, undo);
+    }
+
+    public void log(String message) {
+        ctx.log().info("{}", message);
+    }
+
+    public void warn(String message) {
+        ctx.log().warn("{}", message);
+    }
+}

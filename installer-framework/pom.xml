@@ -13,8 +13,8 @@
     <packaging>jar</packaging>
     <name>installer-framework</name>
     <description>
-        通用安装程序框架：响应文件驱动的安装、检查、服务托管、失败清理，终端（headless）与 Vaadin Web 向导两种前端。
-        不包含任何具体产品逻辑；产品安装程序依赖本模块开发，见 README.md。
+        通用安装程序框架（install4J 风格）：产品继承默认页面类、只写业务逻辑；框架负责 Web 向导与终端两种运行方式、
+        检查、文件复制、服务注册、失败回滚与数据目录保护。不包含任何具体产品逻辑，见 README.md 与 docs/。
     </description>
 
     <dependencyManagement>
@@ -30,7 +30,7 @@
     </dependencyManagement>
 
     <dependencies>
-        <!-- 响应文件、组件清单、参数目录：YAML -->
+        <!-- 响应文件、组件清单：YAML -->
         <dependency>
             <groupId>org.yaml</groupId>
             <artifactId>snakeyaml</artifactId>
@@ -39,11 +39,6 @@
         <dependency>
             <groupId>com.github.mwiede</groupId>
             <artifactId>jsch</artifactId>
-        </dependency>
-        <!-- 响应文件校验：Jakarta Bean Validation；消息插值不用 EL（ParameterMessageInterpolator） -->
-        <dependency>
-            <groupId>org.hibernate.validator</groupId>
-            <artifactId>hibernate-validator</artifactId>
         </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>
