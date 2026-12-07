@@ -2,7 +2,37 @@
 
 2026-12-07 · 在线版本：<https://claude.ai/artifact/BeAz6R1c6b3pHYVivVkBY9>
 
-PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 SlackerDB 集群在主节点故障后 10 秒内自动恢复写服务，且任何故障注入下都不出现数据写错。前提已满足：moraine 已在 Mac 与 Windows x64 上编译验证通过，双写者 fencing 行为符合预期（见 [技术方案评估](https://claude.ai/artifact/LJ1jCNTVm7w6o3g7hNj8Ut) 与 `moraine/UPSTREAM.md`、`moraine/WINDOWS-BUILD.md`）。
+PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 SlackerDB 集群在主节点故障后 10 秒内自动恢复写服务，且任何故障注入下都不出现数据写错。前提已满足：moraine 已在 Mac 与 Windows x64 上编译验证通过，双写者 fencing 行为符合预期（见 [技术方案评估](https://claude.ai/artifact/LJ1jCNTVm7w6o3g7hNj8Ut) 与 `docs/moraine/UPSTREAM.md`、`docs/moraine/WINDOWS-BUILD.md`）。
+
+## 当前状态（2026-12-07）
+
+**进度**：M0–M4 在 Mac 上全部完成，代码与测试脚本在 gitee 的 `poc/cluster` 分支（`cluster/` 租约模块、`dbserver/.../cluster/`、`poc/m0`–`poc/m4`）。闸口 3 还差 Windows 上的运行和下列待决定事项。
+
+| 里程碑 | 状态 | 结果 |
+| --- | --- | --- |
+| M0 预检 | 完成 | 闸口 A 通过：挂载 p50 19 ms（注入 30 ms 往返延迟后约 1 秒）；发现并修复 moraine 缺陷 2 个 |
+| M1 租约组件 | 完成 | 单元测试 17 个（含 200 种子随机模拟）；SILO 上切换 4.1 秒 |
+| M2 dbserver 集成 | 完成 | 两节点两次换主零写错；查清并修复「凭据错误时 ATTACH 永不返回」 |
+| M3 StandBy 转发 | 完成 | 三节点两次换主零写错；本机转发多一跳的延迟测不出来 |
+| M4 故障注入与对账 | Mac 完成 | 9 类场景各 30 次、S3 中断 120 秒、25 分钟随机混沌：**零写错**；单一故障换主 p99 ≤ 7.7 秒；新主在挂载中崩溃 p50 11.3 秒 |
+| 闸口 3 | 未通过 | 待 Windows 运行与下列决定 |
+
+**待决定**（详细背景见「待确认问题与风险」）
+
+| # | 问题 | 选项 | 建议 |
+| --- | --- | --- | --- |
+| 7 | 新主在挂载中崩溃（连续两次故障）切换 11–12 秒，超过 10 秒 | (a) 闸口 3 的 10 秒只针对单一故障，连续故障单独记录；(b) 租约超时 5 → 4 秒，单一故障约 5 秒、连续故障约 9–10 秒，对存储抖动更敏感，需重跑 M4 | (a) |
+| 8 | 提交延迟随快照与数据文件增长（3 小时内 p50 23 → 228 ms，期间无表维护） | 闸口 3 前加一轮「表维护运行中的故障测试」，或留到工程化阶段 | — |
+| 2 | 客户端接入方式 | PoC 只覆盖 JDBC 多主机串直连节点；经 dbproxy 接入留到工程化阶段 | 按此 |
+| 5 | AWS S3 实测 | 本轮不做；生产选型前在 AWS 上跑一遍一致性探针与 M4 | 按此 |
+
+**待办**
+
+- Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌）。
+- 上游：moraine PR [#556](https://github.com/morainedb/moraine/pull/556)–[#560](https://github.com/morainedb/moraine/pull/560) 与 SlateDB issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 待上游处理。
+- moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
+
+**运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
 
 ## 目标与范围
 
@@ -460,5 +490,5 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
 | 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性 |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
-| 上游 PR #556–#559 未合并 | 需长期维护本地补丁 | 已在 `moraine/UPSTREAM.md` 记录，按既定策略同步 |
+| 上游 PR #556–#560 未合并 | 需长期维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
