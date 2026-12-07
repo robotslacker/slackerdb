@@ -160,11 +160,11 @@ stateDiagram-v2
 
 StandBy 按连接转发：读到客户端的 StartupMessage 后，把整条连接的原始字节流接到当前主节点。StandBy 自己不执行任何 SQL，也不挂载 catalog。会话状态（事务、预处理语句、临时表、COPY 等）全部留在主节点上，和直连主节点完全一致。
 
-- **实现**：复用 dbproxy 的转发代码（StartupMessage 解析、带背压的双向转发、用 BackendKeyData 路由 CancelRequest）。建议把这部分抽到 `common` 模块，供 dbserver 的 StandBy 角色使用。
+- **实现**：原计划复用 dbproxy 的转发代码并抽到 `common` 模块。M3 实际在 dbserver 的 StandBy 监听里另写了一个约 350 行的转发器（阻塞读写、每条连接两个虚拟线程），没有改动 dbproxy，理由见「M3 结果」。
 - **目标地址**：取自租约对象中的主节点 PG 地址。每个节点本来就在轮询租约，直接使用本地缓存的「任期 + 地址」即可。
 - **选主期间的新连接**：暂时没有可用主节点时，StandBy 先挂起这条连接的建立，最多等 10 秒；超时则返回 `57P03`（cannot_connect_now）。这样客户端只是连接变慢，而不是立刻报错。
 - **主节点变化时的已有连接**：StandBy 发现任期变了，就关闭所有连向旧主的转发连接，客户端重连后会被接到新主。进行中的事务在客户端看来就是连接断开：如果断开发生在 COMMIT 期间，结果未知（写入安全规则 5）。
-- **防止转发环路**：只转发给「租约持有者且不是自己」的节点。如果租约持有者是自己但尚未挂载完成，就按「选主期间」处理。
+- **防止转发环路**：只转发给「租约持有者且不是自己」的节点。如果租约持有者是自己但尚未挂载完成，就按「选主期间」处理。转发时在 StartupMessage 里加上 `slackerdb_forwarded_by` 参数；StandBy 收到带这个参数的连接，说明对方把自己当成了主节点，直接回 `57P03`，不再转发。
 - **客户端接入**：推荐 JDBC 多主机串（`jdbc:postgresql://n1:p,n2:p,n3:p/db`），任一节点可用就能连上。经 dbproxy 接入也可以：它轮询到任一节点，再由该节点转发，但会多一跳；后续可以让 dbproxy 直接读租约，换去这一跳。
 - **代价**：连到 StandBy 的客户端多一个网络跳；PoC 中记录这一跳带来的延迟，但不优化。
 
@@ -332,7 +332,7 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 **实现方式**
 
 - **开关与配置**：配置了 `cluster.name` 才进入集群模式；其余参数为 `cluster.address`、`cluster.lease`（`s3://bucket/key`）、`cluster.s3_endpoint`、`cluster.moraine_extension` 等，复用 SlackerDB 已有的「带点参数」机制，`ServerConfiguration` 不改。S3 凭据只取环境变量。`ducklake_meta` 必须是 `moraine:s3://...`，否则拒绝启动——其他 catalog 没有写者 fencing。
-- **只有主节点有 DuckDB 实例**：StandBy、挂载中、降级中的节点不创建 `DBInstance`，PG 端口由一个轻量监听器应答 `FATAL 57P03`，消息里带上当前主节点地址（M3 换成转发）。
+- **只有主节点有 DuckDB 实例**：StandBy、挂载中、降级中的节点不创建 `DBInstance`，PG 端口由一个轻量监听器应答 `FATAL 57P03`，消息里带上当前主节点地址（M3 已换成转发）。
 - **成为主节点**：赢得任期 → 关闭 StandBy 监听 → 新建并启动 `DBInstance`（挂载前加载 moraine/httpfs、创建 S3 secret）→ `confirmPrimary` 复读确认。整个过程受 `cluster.attach_timeout_ms`（默认 4 秒）约束，超时直接 `Runtime.halt`，由服务管理器重启。
 - **写入闸门**：PG 端口上每条前端报文处理前检查 `isPrimaryValid()`，失效即 `FATAL 57P03` 断开。
 - **降级**：失去任期（续约超时、续约冲突、fence、确认失败）→ 以跳过检查点的方式停止整个 `DBInstance` → 回到 StandBy。受 `cluster.demote_timeout_ms`（默认 5 秒）约束，超时同样结束进程。计划内停机先关闭实例，再写入「已交出」，其他节点无需等租约超时。
@@ -361,7 +361,40 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 2. **客户端感知的中断取决于它的 socket 超时。** 主节点「假死」时，客户端会一直等在那条连接上。建议客户端设置 `socketTimeout`；M4 测量时区分「集群恢复时间」与「客户端感知时间」。
 3. **只闸住了 PG 端口。** 管理端口（REST、数据服务 API）不经过写入闸门；正确性仍由 fencing 保证，但旧主可能在 3 秒内接受注定被封的请求。PoC 中集群模式建议关闭管理端口，工程化阶段补上。
 
-**未做**：Windows 上运行 `run-e2e.sh`；fence 路径的端到端触发（M0 已在 moraine 层验证，dbserver 层由单元测试覆盖映射与通知）；StandBy 转发（M3）。
+**未做**：Windows 上运行 `run-e2e.sh`；fence 路径的端到端触发（M0 已在 moraine 层验证，dbserver 层由单元测试覆盖映射与通知）。
+
+## M3 结果：StandBy 转发（Mac · SILO）
+
+StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上完成两次换主，三个写者（两个固定连某个节点、一个用多主机串）**全部 0 写错**。不连在故障节点上的客户端，崩溃换主中断约 6 秒，暂停换主 5.1–6.2 秒；本机回环上多一跳的延迟测不出来。代码在 `poc/cluster` 分支的 `dbserver/.../cluster/StandbyListener.java`，测试脚本与原始结果在 `poc/m3/`。
+
+**实现方式**
+
+- **转发**：StandBy 读到 StartupMessage 后连上租约中的主节点，补上 `slackerdb_forwarded_by=<本节点 ID>` 转发过去，之后双向原样转发字节；会话状态全部在主节点上。SSLRequest 仍回 `N`（dbserver 不支持加密）。
+- **选主期间**：暂时没有可用主节点（租约过期、持有者是自己、主节点连不上）时，新连接最多等 `cluster.forward_wait_ms`（默认 10 秒），每 100 ms 重看一次租约；等不到回 `FATAL 57P03`。实测崩溃换主时，经 StandBy 重连的客户端没有收到错误，只是连接慢了几秒。
+- **换主**：每 200 ms 检查一次，看到新任期就断开所有连向旧任期主节点的连接。读不到租约（存储抖动）不算换主，已有连接保留。
+- **取消**：握手期从主节点回的 BackendKeyData 记下 pid；CancelRequest 按 pid 送回原主节点，且只在该任期仍是当前任期时才送，避免新主上同号会话被误取消。
+- **为什么没有复用 dbproxy**：dbproxy 的转发基于 Netty，与 `ProxyInstance`（别名路由、实例注册、统计）耦合；抽到 `common` 要改动已在生产使用的代码，而 StandBy 需要的只是握手、加一个参数、记 pid、双向转发。工程化阶段若要让 dbproxy 直接读租约，再统一两份实现。
+
+**测试**
+
+- `StandbyForwardingTest` 10 个，用一个真实 `DBInstance` 当主节点：事务与预处理语句经转发正常执行；无主节点时等待后回 `57P03`；等待中主节点出现则连接成功；不转发给自己；已转发的连接不再转发；新任期断开旧连接、读不到租约时保留；取消经转发生效；StartupMessage 编解码与地址解析。dbserver 全量 719 个测试无回归。
+- 端到端（`poc/m3/run-e2e.sh`）：
+
+| 事件 | 结果 |
+| --- | --- |
+| `SELECT 1` 延迟，2000 次 | 直连 p50 165 µs、p99 477 µs；经 StandBy p50 155 µs、p99 320 µs，差异在噪声内 |
+| `kill -9` 主节点 a | c 接管（挂载 670 ms）；多主机串写者中断 6.0 秒；固定连 c 的写者先经 c 转发、后 c 自己成为主节点，中断 6.0 秒；固定连 a 的写者在 a 重启前都连不上 |
+| `SIGSTOP` 主节点 c 9 秒 | b 接管（挂载 716 ms）；StandBy a 在新任期出现后 0.4 秒断开连向 c 的转发连接，固定连 a 的写者经转发写到 b，中断 6.2 秒；多主机串写者 5.1 秒；固定连 c 的写者要等 c 恢复（9.2 秒） |
+| 对账 | 固定连 a：ok 411、fail 92、unknown 2；固定连 c：ok 413、fail 9、unknown 1；多主机串：ok 449、fail 0、unknown 2。**确认成功的行全部存在，确定失败的行没有出现，结果未知的 5 行都不存在** |
+
+**发现的问题**
+
+1. **成为主节点的节点在挂载期间约 0.7 秒拒绝连接。** 它要先关闭 StandBy 监听，`DBInstance` 才能绑定同一端口，这段时间客户端收到 `08001`（连接被拒），设计中「挂载中按选主期间处理、挂起连接」没有做到。语句没有发出，不影响正确性；用多主机串的客户端会换到下一个节点。工程化阶段可让 `DBInstance` 接管已绑定的端口。
+2. **固定连单个节点的客户端，可用性受这个节点限制。** 节点挂掉或暂停时转发帮不上忙，仍然推荐多主机串。
+3. **dbserver 把取消（DuckDB 中断）报成 `XX000`，不是 PG 的 `57014`。** 与转发无关，直连同样如此；取消本身经转发生效。
+4. **转发的代价只在本机测过。** 真实网络上约多一次节点间往返，M4 在注入延迟时一并测。
+
+**未做**：Windows 上运行 `run-e2e.sh`；注入网络延迟下测转发代价（M4）；管理端口的转发（集群模式下仍建议关闭管理端口）。
 
 ## 待确认问题与风险
 
