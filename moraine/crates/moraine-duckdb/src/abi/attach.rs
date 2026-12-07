@@ -315,7 +315,7 @@ pub(super) fn s3_builder(bucket: &str, s3: Option<&S3Creds>) -> AmazonS3Builder 
             && !v.is_empty()
             && !matches!(v, "s3.amazonaws.com" | "https://s3.amazonaws.com")
         {
-            builder = builder.with_endpoint(v);
+            builder = builder.with_endpoint(endpoint_url(v, c.use_ssl));
         }
         if let Some(style @ ("path" | "vhost")) = c.url_style {
             builder = builder.with_virtual_hosted_style_request(style == "vhost");
@@ -325,6 +325,20 @@ pub(super) fn s3_builder(bucket: &str, s3: Option<&S3Creds>) -> AmazonS3Builder 
         }
     }
     builder
+}
+
+/// `endpoint` as a URL. A DuckDB secret names the endpoint without a
+/// scheme and says `USE_SSL` instead; `object_store` needs the scheme.
+fn endpoint_url(endpoint: &str, use_ssl: Option<bool>) -> String {
+    if endpoint.contains("://") {
+        return endpoint.to_owned();
+    }
+    let scheme = if use_ssl == Some(false) {
+        "http"
+    } else {
+        "https"
+    };
+    format!("{scheme}://{endpoint}")
 }
 
 /// Whether `bucket` is an S3 directory bucket — an S3 Express One Zone

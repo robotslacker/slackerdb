@@ -1,4 +1,9 @@
-use std::ptr;
+use std::{
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use moraine::OptionScope;
 
@@ -452,6 +457,59 @@ fn an_options_only_request_reports_no_snapshot() {
     // SAFETY: freed once each; detached once.
     unsafe {
         moraine_commit_receipt_free(&raw mut receipt);
+        moraine_commit_request_free(options);
+        moraine_detach(handle);
+    }
+}
+
+/// A submit cancelled after it began may still land, so it reports an
+/// unknown outcome rather than a plain interrupt.
+#[test]
+fn a_submit_cancelled_after_it_began_reports_an_unknown_outcome() {
+    unsafe extern "C" fn from_the_third_poll(context: *mut c_void) -> bool {
+        // SAFETY: the test passes a live counter.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst) >= 2
+    }
+    let lake = TempDir::new("commit-request-cancelled");
+    let handle = attach_ok(lake.path());
+    let mut arena = StrArena::new();
+    let table_id = seed_table(handle, &mut arena);
+
+    let options = new_request();
+    assert_eq!(
+        add(
+            options,
+            27,
+            &[
+                u64_cell(2),
+                u64_cell(table_id),
+                arena.cell("data_inlining_row_limit"),
+                arena.cell("5")
+            ]
+        ),
+        codes::OK
+    );
+    let polls = AtomicUsize::new(0);
+    crate::runtime::stall_next_commit_after_it_begins(Duration::from_secs(5));
+    let mut receipt = MoraineCommitReceipt::default();
+    let mut err = MoraineError::default();
+    // SAFETY: both handles are live; outputs are valid local slots; the
+    // probe context outlives the call.
+    let code = unsafe {
+        moraine_commit_request_submit(
+            handle,
+            options,
+            head(handle),
+            &raw mut receipt,
+            Some(from_the_third_poll),
+            (&raw const polls).cast_mut().cast(),
+            &raw mut err,
+        )
+    };
+    assert_eq!(code, codes::COMMIT_OUTCOME_UNKNOWN, "{}", message(&err));
+    // SAFETY: freed once each; detached once.
+    unsafe {
+        crate::abi::moraine_error_free(err.message);
         moraine_commit_request_free(options);
         moraine_detach(handle);
     }
