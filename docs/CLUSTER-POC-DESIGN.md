@@ -6,7 +6,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 ## 当前状态（2026-12-07）
 
-**进度**：M0–M4 在 Mac 上全部完成，代码与测试脚本在 gitee 的 `poc/cluster` 分支（`cluster/` 租约模块、`dbserver/.../cluster/`、`poc/m0`–`poc/m4`）。按决定 2，闸口 3 新增「经 dbproxy 接入」的验证（M5）；此外只差 Windows 上的运行。
+**进度**：M0–M4 在 Mac 上全部完成，代码与测试脚本在 gitee 的 `poc/cluster` 分支（`cluster/` 租约模块、`dbserver/.../cluster/`、`poc/m0`–`poc/m4`）。M5（经 dbproxy 接入）在 Mac 上完成。闸口 3 只差 Windows 上的运行。
 
 | 里程碑 | 状态 | 结果 |
 | --- | --- | --- |
@@ -15,8 +15,8 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | M2 dbserver 集成 | 完成 | 两节点两次换主零写错；查清并修复「凭据错误时 ATTACH 永不返回」 |
 | M3 StandBy 转发 | 完成 | 三节点两次换主零写错；本机转发多一跳的延迟测不出来 |
 | M4 故障注入与对账 | Mac 完成 | 9 类场景各 30 次、S3 中断 120 秒、25 分钟随机混沌：**零写错**；单一故障换主 p99 ≤ 7.7 秒；新主在挂载中崩溃 p50 11.3 秒 |
-| M5 经 dbproxy 接入 | 未开始 | 按决定 2 新增，范围见下文「M5：经 dbproxy 接入的验证」 |
-| 闸口 3 | 未通过 | 直连部分 Mac 已满足（10 秒只针对单一故障，见决定 7）；待 M5 与 Windows 运行 |
+| M5 经 dbproxy 接入 | Mac 完成 | 修复后经 dbproxy 与直连同样快（单一故障换主 p99 ≤ 7 秒），恢复后不再有失败；顺带发现并修复写入闸门把已生效的提交报成 `57P03` 的问题，复测零写错 |
+| 闸口 3 | 未通过 | Mac 已满足（直连与经 dbproxy；10 秒只针对单一故障，见决定 7）；待 Windows 运行 |
 
 **已决定（2026-12-07）**
 
@@ -27,9 +27,9 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | 2 | 客户端接入方式 | PoC 除 JDBC 多主机串直连节点外，**还要验证经 dbproxy 接入**（M5），纳入闸口 3 |
 | 5 | AWS S3 实测 | 本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储（SILO）为准 |
 
-**M5：经 dbproxy 接入的验证**
+**M5：经 dbproxy 接入的验证**（结果见「M5 结果」）
 
-客户端连 dbproxy，由它转到集群节点，要求与直连相同：零写错、单一故障切换 ≤ 10 秒。读代码得到的现状（尚未实测）：
+客户端连 dbproxy，由它转到集群节点，要求与直连相同：零写错、单一故障切换 ≤ 10 秒。读代码得到的现状（M5 第 1 步已实测确认）：
 
 1. **dbproxy 只认组播通告的后端**（或本机托管实例）。集群模式下只有主节点的 `DBInstance` 发组播 `HELLO`，StandBy 不发，所以 dbproxy 的后端组里实际上只有当前主节点。
 2. **主节点崩溃时条目要 15 秒才过期**（没有 `BYE`）。这期间新连接仍被转到已死的节点，连不上即回 `SLACKERDB-00023`，**不会换下一台重试**；新主要等它自己的 `HELLO`（每 5 秒）才会被加入。预计经 dbproxy 的切换在 15 秒左右甚至更长。
@@ -46,7 +46,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌）。
+- Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4 与 M5（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
 - 上游：moraine PR [#556](https://github.com/morainedb/moraine/pull/556)–[#560](https://github.com/morainedb/moraine/pull/560) 与 SlateDB issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 待上游处理。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
 
@@ -281,7 +281,7 @@ flowchart TB
     m2["M2 dbserver 集成<br/>ATTACH 前钩子、角色切换、FENCED 与结果未知的识别"]
     m3["M3 StandBy 转发<br/>复用 dbproxy 转发代码，目标地址取自租约"]
     m4["M4 故障注入与对账<br/>每类场景 30 次，Windows 混沌测试 2 小时"]
-    m5["M5 经 dbproxy 接入<br/>先测现状，再让 dbproxy 在换主时找到新主"]
+    m5["M5 经 dbproxy 接入<br/>节点都发通告，dbproxy 连不上或遇 57P03 换下一台"]
     g3{{"闸口 3：单一故障切换 ≤ 10 秒、零写错（直连与经 dbproxy），Mac 与 Windows 均通过"}}
     m0 --> ga --> m1 --> m2 --> m3 --> m4 --> m5 --> g3
 ```
@@ -485,6 +485,47 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 4. **必须有服务管理器**：旧主在 S3 不可用时关闭实例会超过降级时限，由看门狗结束进程（M4 中 60 次），需要 systemd、Windows 服务等把它重新拉起。
 
 **未做**：Windows 上运行（需 PsSuspend，至少连续 2 小时混沌）；AWS S3；在表维护任务运行时重复故障测试。
+
+## M5 结果：经 dbproxy 接入（Mac · SILO）
+
+客户端连 dbproxy 时，单一故障下与直连同样快、同样没有写错。修复前 dbproxy 在旧主节点整机丢失时会继续把新连接转给它，最长 13.5 秒；改为方案 (a) 后与直连一致（6.1 秒）。M5 运行中还发现并修复了一个从 M2 起就存在的问题：写入闸门会把已经生效的提交报成 `57P03`（确定失败），见下文。代码在 `poc/cluster`（`ClusterNode`、dbproxy 的 `PostgresProxyServerHandler`、`PostgresServerHandler`），运行方式与原始数据在 `poc/m4/`（`README.md` 的「M5」一节、`results/m5-*`）。
+
+**测试方式**：在 M4 的程序上加一个 dbproxy（只靠组播发现后端，本身不注入故障）和两个经它的客户端（长连接、每事务新开连接的探针），与直连客户端同时运行、一起对账。新增场景 `crash-stay-down`：杀主节点后 30 秒内不重启，模拟整台机器丢失——其余场景里被杀的节点 1 秒后就以 StandBy 在原端口回来，替 dbproxy 转发，会掩盖问题。另用 `proxy_errors.py` 统计每次注入后「恢复后仍失败」的连接：写入恢复只看第一次成功，看不出 dbproxy 还在把一部分连接转给死节点。
+
+**修复前（现状）**：零写错，第一次成功的时间与直连相同，但：
+
+| 场景（各 10 次） | 探针 | 恢复后仍失败 | 最后一次失败 max |
+| --- | --- | --- | --- |
+| 旧主整机丢失（crash-stay-down） | 直连多主机串 | 0 | 6.1 秒 |
+| 旧主整机丢失（crash-stay-down） | 经 dbproxy | 279 | **13.5 秒** |
+
+原因与读代码的判断一致：dbproxy 只认主节点（只有主节点的实例发组播通告）；旧主崩溃后条目要等 15 秒才过期，期间新连接被轮询到死地址，连不上即报 `SLACKERDB-00023`，不换下一台。主节点到 S3 丢响应时，旧主降级先发 `BYE`、新主挂载后才发 `HELLO`，中间 dbproxy 一台后端都没有，报 `SLACKERDB-00018`（库不存在，10 次共 369 个）。
+
+**修复（方案 a）**
+
+1. 集群节点从启动到停机一直发组播通告，不分角色（`ClusterNode`）；实例自己不再通告，换主时不会出现「旧主已 BYE、新主还没 HELLO」的空档。
+2. dbproxy 对每条新连接按轮询顺序取组内全部后端作为候选：连不上、在回复任何报文之前断开、或第一个回复是 `57P03` 时换下一台。此时客户端还没有收到任何后端字节，后端也只收到了 StartupMessage，重试不会重复执行任何语句；其他错误（如认证失败）与最后一台的回复原样交给客户端。新增 `BackendRetryRoutingTest`。
+
+**修复后（复测各 10 次，pause 30 次；零写错）**
+
+| 场景 | 写入恢复 p50 / max（直连） | 写入恢复 p50 / max（经 dbproxy） | 经 dbproxy 恢复后仍失败 |
+| --- | --- | --- | --- |
+| 旧主整机丢失 | 5.9 / 6.5 秒 | 6.0 / 6.5 秒 | 0（最后一次失败 6.2 秒，直连 6.2 秒） |
+| 主进程崩溃 | 6.0 / 6.8 秒 | 6.0 / 6.7 秒 | 与直连相当 |
+| 主进程暂停 9 秒 | 5.8 / 9.1 秒 | 9.1 / 9.3 秒 | 与直连相当 |
+| 主节点到 S3 丢响应 | 6.8 / 7.0 秒 | 6.8 / 7.0 秒 | 与直连相当 |
+| 新主在挂载中崩溃 | 11.2 / 12.0 秒 | 11.2 / 12.1 秒 | 与直连相当 |
+
+「与直连相当」指两者都只有个位数的 `08006`（连接在恢复后被断开，例如旧主以 StandBy 身份回来时关闭转发连接），数量与直连相同。暂停场景里经 dbproxy 的探针要等暂停的主节点恢复（约 9 秒）：TCP 握手由内核完成，dbproxy 无法区分「暂停的节点」与「正在等主节点出现的 StandBy」（后者最多等 10 秒），与直连客户端的 `socketTimeout` 问题相同。
+
+**M5 中发现并修复：写入闸门把已生效的提交报成 `57P03`**
+
+- **现象**：修复 dbproxy 后的第一轮里，对账发现 2 个「确定失败却已生效」的事务（PHANTOM），都在暂停场景、都不经 dbproxy（多主机串直连与固定连 StandBy 各一个）。
+- **原因**：JDBC 把 COMMIT 作为 Parse/Bind/Execute/Sync 一次发出。主节点在执行 COMMIT 的 16–34 ms 内被暂停，提交在暂停前已写入；恢复时租约已过期，写入闸门拦下了随后的 Sync，回 `57P03`。客户端对 `57P03` 的理解是「语句没有执行」，于是把已生效的提交记为确定失败。M2 起就存在，M4 的 30 次暂停没有碰到这个时序。
+- **修复**：闸门只拦截会开始执行的报文（Query、Parse、Bind、Execute、COPY 数据）；Sync、Flush、Describe、Close、CopyFail 放行。已执行的 COMMIT 得到正常应答，下一条语句才被拒绝。新增 `ClusterGateTest`：闸门在 Execute 之后关闭时提交被正常应答且已生效、下一条语句收到 `57P03`；在 Execute 之前关闭时收到 `57P03` 且未生效。旧规则下前者失败。
+- **复测**：暂停 30 次及其余场景各 10 次，零写错。
+
+**仍未覆盖**：经 dbproxy 的管理请求（集群节点不通告管理端口）；dbproxy 自身故障（客户端可在连接串里写多个 dbproxy）；Windows 上运行。
 
 ## 待确认问题与风险
 
