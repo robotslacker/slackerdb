@@ -6,7 +6,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 ## 当前状态（2026-12-07）
 
-**进度**：M0–M4 在 Mac 上全部完成，代码与测试脚本在 gitee 的 `poc/cluster` 分支（`cluster/` 租约模块、`dbserver/.../cluster/`、`poc/m0`–`poc/m4`）。闸口 3 只差 Windows 上的运行。
+**进度**：M0–M4 在 Mac 上全部完成，代码与测试脚本在 gitee 的 `poc/cluster` 分支（`cluster/` 租约模块、`dbserver/.../cluster/`、`poc/m0`–`poc/m4`）。按决定 2，闸口 3 新增「经 dbproxy 接入」的验证（M5）；此外只差 Windows 上的运行。
 
 | 里程碑 | 状态 | 结果 |
 | --- | --- | --- |
@@ -15,7 +15,8 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | M2 dbserver 集成 | 完成 | 两节点两次换主零写错；查清并修复「凭据错误时 ATTACH 永不返回」 |
 | M3 StandBy 转发 | 完成 | 三节点两次换主零写错；本机转发多一跳的延迟测不出来 |
 | M4 故障注入与对账 | Mac 完成 | 9 类场景各 30 次、S3 中断 120 秒、25 分钟随机混沌：**零写错**；单一故障换主 p99 ≤ 7.7 秒；新主在挂载中崩溃 p50 11.3 秒 |
-| 闸口 3 | 未通过 | Mac 已满足（10 秒只针对单一故障，见决定 7）；待 Windows 运行 |
+| M5 经 dbproxy 接入 | 未开始 | 按决定 2 新增，范围见下文「M5：经 dbproxy 接入的验证」 |
+| 闸口 3 | 未通过 | 直连部分 Mac 已满足（10 秒只针对单一故障，见决定 7）；待 M5 与 Windows 运行 |
 
 **已决定（2026-12-07）**
 
@@ -23,13 +24,25 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | --- | --- | --- |
 | 7 | 新主在挂载中崩溃（连续两次故障）切换 11–12 秒，超过 10 秒 | 闸口 3 的 10 秒只针对单一故障；连续故障单独记录（M4：p50 11.3 秒、max 11.8 秒），租约超时保持 5 秒 |
 | 8 | 提交延迟随快照与数据文件增长（3 小时内 p50 23 → 228 ms，期间无表维护） | 与集群机制无关，移出闸口 3，作为底层（DuckLake / moraine）读写效率问题单独跟踪；「表维护运行中换主」的测试放到工程化阶段 |
+| 2 | 客户端接入方式 | PoC 除 JDBC 多主机串直连节点外，**还要验证经 dbproxy 接入**（M5），纳入闸口 3 |
+| 5 | AWS S3 实测 | 本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储（SILO）为准 |
 
-**仍待确认**（各有建议的默认做法，详细背景见「待确认问题与风险」）
+**M5：经 dbproxy 接入的验证**
 
-| # | 问题 | 建议 |
-| --- | --- | --- |
-| 2 | 客户端接入方式 | PoC 只覆盖 JDBC 多主机串直连节点；经 dbproxy 接入留到工程化阶段 |
-| 5 | AWS S3 实测 | 本轮不做；生产选型前在 AWS 上跑一遍一致性探针与 M4 |
+客户端连 dbproxy，由它转到集群节点，要求与直连相同：零写错、单一故障切换 ≤ 10 秒。读代码得到的现状（尚未实测）：
+
+1. **dbproxy 只认组播通告的后端**（或本机托管实例）。集群模式下只有主节点的 `DBInstance` 发组播 `HELLO`，StandBy 不发，所以 dbproxy 的后端组里实际上只有当前主节点。
+2. **主节点崩溃时条目要 15 秒才过期**（没有 `BYE`）。这期间新连接仍被转到已死的节点，连不上即回 `SLACKERDB-00023`，**不会换下一台重试**；新主要等它自己的 `HELLO`（每 5 秒）才会被加入。预计经 dbproxy 的切换在 15 秒左右甚至更长。
+3. **主节点「假死」时** TCP 连接由内核完成，dbproxy 照样转过去，客户端卡到自己的 `socketTimeout`。
+4. 取消请求：dbproxy 按后端回的 `BackendKeyData` 记路由；经 StandBy 转发时这个 pid 是主节点的，StandBy 再按 pid 转给主节点，按理可用，需实测。
+
+计划：
+
+1. **先测现状**：`ChaosRunner` 增加一类经 dbproxy 的客户端，跑 M4 的主节点故障场景，记录写错与切换时间，确认上面的判断。
+2. **再按结果改**（改的是已在生产使用的 dbproxy，需另行确认）。候选做法：
+    - (a) 集群节点都发组播通告（StandBy 也发），dbproxy 连不上或首个回复是 `57P03` 时换组内下一台重试。复用 M3 的 StandBy 转发，改动小，代价是可能多一跳。
+    - (b) dbproxy 直接读 S3 上的租约，只转给主节点，没有多余的一跳；dbproxy 需要 S3 凭据与集群配置，改动较大。
+3. 改完后重跑经 dbproxy 的 M4 场景与混沌测试，同样对账。
 
 **待办**
 
@@ -268,8 +281,9 @@ flowchart TB
     m2["M2 dbserver 集成<br/>ATTACH 前钩子、角色切换、FENCED 与结果未知的识别"]
     m3["M3 StandBy 转发<br/>复用 dbproxy 转发代码，目标地址取自租约"]
     m4["M4 故障注入与对账<br/>每类场景 30 次，Windows 混沌测试 2 小时"]
-    g3{{"闸口 3：单一故障切换 ≤ 10 秒、零写错，Mac 与 Windows 均通过"}}
-    m0 --> ga --> m1 --> m2 --> m3 --> m4 --> g3
+    m5["M5 经 dbproxy 接入<br/>先测现状，再让 dbproxy 在换主时找到新主"]
+    g3{{"闸口 3：单一故障切换 ≤ 10 秒、零写错（直连与经 dbproxy），Mac 与 Windows 均通过"}}
+    m0 --> ga --> m1 --> m2 --> m3 --> m4 --> m5 --> g3
 ```
 
 M0 不写任何 SlackerDB 代码，只用 DuckDB CLI、JDBC 小程序和本地 S3 存储回答三个问题：挂载要多久、S3 中断时挂载和提交会不会无限等待、Java 的 S3 SDK 能否在 S3 兼容存储上做 `If-Match` 条件写。闸口 A 不通过（例如挂载远超 2 秒，或 S3 中断时只能杀进程才能退出），就先处理这些问题——调整时序、给 moraine 提上游补丁，或重新评估——再进入 M1。
@@ -477,10 +491,10 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 **需要决定**
 
 1. ~~PoC 代码位置~~：已定为 gitee 仓库的 `poc/cluster` 分支，闸口 3 通过前不合入 master。
-2. 客户端接入：PoC 是否只覆盖 JDBC 多主机串直连节点，经 dbproxy 接入留到工程化阶段？
+2. ~~客户端接入：PoC 是否只覆盖 JDBC 多主机串直连节点，经 dbproxy 接入留到工程化阶段？~~：已决定（2026-12-07）需要验证经 dbproxy 接入，纳入闸口 3，见「M5：经 dbproxy 接入的验证」。
 3. ~~`COMMIT_OUTCOME_UNKNOWN` 的 SQLSTATE~~：M2 采用 `40003`（statement_completion_unknown）；被 fence 用 `25006`，非主节点用 `57P03`。
 4. ~~M0 发现的两个 moraine 缺陷~~：已修复并提交上游 PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)。
-5. AWS S3 实测：本轮暂不做；进入生产选型前需要在 AWS 上跑一遍两个探针。
+5. ~~AWS S3 实测~~：已决定（2026-12-07）本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储为准。
 6. ~~凭据错误无限重试的上游修复~~：已按 (a) 提交 [morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，并就 (b) 提了 [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。
 7. ~~新主在挂载中崩溃（连续两次故障）时切换约 11–12 秒，超过闸口 3 的 10 秒~~：已决定闸口 3 的 10 秒只针对单一故障，连续故障单独记录；租约超时保持 5 秒（未采用「降到 4 秒」：对存储抖动更敏感，且需重跑 M4）。
 8. ~~提交延迟随快照与数据文件数增长（3 小时内 23 → 228 ms）~~：与集群机制无关，移出闸口 3，作为底层（DuckLake / moraine）读写效率问题单独跟踪；与集群相关的只剩「表维护（大写事务）进行中换主」，放到工程化阶段测试。
@@ -493,7 +507,7 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 | SlateDB 写失败时无限重试，挂载与提交可能永不返回 | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程 |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
-| 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性 |
+| 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性。短期不在 AWS 上实测（决定 5），将来换用任何存储前先跑 `poc/m0/s3-conformance` |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
 | 上游 PR #556–#560 未合并 | 需长期维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
