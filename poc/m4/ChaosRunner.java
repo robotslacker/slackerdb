@@ -59,6 +59,8 @@ public class ChaosRunner {
     static PrintWriter results;
     static final List<Iteration> done = new ArrayList<>();
     static final Map<String, Scenario> SCENARIOS = new LinkedHashMap<>();
+    /** 专项：只在点名时运行，不进 all 与 chaos。 */
+    static final Set<String> SPECIAL = Set.of("s3-outage-120s");
 
     public static void main(String[] args) throws Exception {
         String ak = env("AWS_ACCESS_KEY_ID", null), sk = env("AWS_SECRET_ACCESS_KEY", null);
@@ -101,7 +103,9 @@ public class ChaosRunner {
                     + ", via standby " + Workload.latency(Workload.node(1), 1000));
             switch (args[0]) {
                 case "scenarios" -> {
-                    List<String> names = "all".equals(args[1]) ? new ArrayList<>(SCENARIOS.keySet()) : List.of(args[1].split(","));
+                    List<String> names = "all".equals(args[1])
+                            ? SCENARIOS.keySet().stream().filter(n -> !SPECIAL.contains(n)).toList()
+                            : List.of(args[1].split(","));
                     int count = Integer.parseInt(args[2]);
                     for (String name : names) {
                         Scenario s = Objects.requireNonNull(SCENARIOS.get(name), "unknown scenario " + name);
@@ -112,7 +116,7 @@ public class ChaosRunner {
                 }
                 case "chaos" -> {
                     long end = System.currentTimeMillis() + Long.parseLong(args[1]) * 60_000;
-                    List<Scenario> pool = new ArrayList<>(SCENARIOS.values());
+                    List<Scenario> pool = SCENARIOS.values().stream().filter(x -> !SPECIAL.contains(x.name())).toList();
                     int i = 0;
                     while (System.currentTimeMillis() < end) {
                         Scenario s = pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
@@ -170,6 +174,16 @@ public class ChaosRunner {
             return () -> toxi.enable("fwd-" + p.id, true);
         }));
         add(new Scenario("s3-outage-30s", true, 30_000, (p, s) -> {
+            for (String id : IDS) {
+                toxi.enable("s3-" + id, false);
+            }
+            return () -> {
+                for (String id : IDS) {
+                    toxi.enable("s3-" + id, true);
+                }
+            };
+        }));
+        add(new Scenario("s3-outage-120s", true, 120_000, (p, s) -> {
             for (String id : IDS) {
                 toxi.enable("s3-" + id, false);
             }
@@ -319,38 +333,63 @@ public class ChaosRunner {
     /**
      * 稳定：三个进程都在；租约有持有者且在续约；经每个节点（含两次转发）都能执行一条语句；最近 2 秒有成功写入。
      */
+    /** 最近一次不稳定的原因，写进事件日志便于排查。 */
+    static volatile String unsteady = "";
+
     static boolean waitSteady(long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long started = System.currentTimeMillis();
+        long deadline = started + timeoutMs;
+        Map<String, Integer> reasons = new TreeMap<>();
         while (System.currentTimeMillis() < deadline) {
             if (steady()) {
+                if (System.currentTimeMillis() - started > 10_000) {
+                    event("steady after " + (System.currentTimeMillis() - started) + " ms; not steady because " + reasons);
+                }
                 return true;
             }
+            reasons.merge(unsteady, 1, Integer::sum);
             sleep(500);
         }
+        event("not steady for " + timeoutMs + " ms because " + reasons);
         return false;
     }
 
     static boolean steady() {
         for (Node n : nodes) {
             if (!n.alive()) {
+                unsteady = "node " + n.id + " not running";
                 return false;
             }
         }
         Optional<LeaseRecord> first = current();
+        long firstAt = System.currentTimeMillis();
         if (first.isEmpty() || first.get().released()) {
+            unsteady = "no lease holder";
             return false;
         }
         for (int i = 0; i < nodes.length; i++) {
-            if (!Workload.probe(Workload.node(i))) {
+            String failure = Workload.probeFailure(Workload.node(i));
+            if (failure != null) {
+                unsteady = "probe via " + IDS[i] + ": " + failure;
                 return false;
             }
+        }
+        // 续约间隔 1 秒：两次读取至少隔 1.2 秒，才能确认租约在续
+        long wait = 1_200 - (System.currentTimeMillis() - firstAt);
+        if (wait > 0) {
+            sleep(wait);
         }
         Optional<LeaseRecord> second = current();
         if (second.isEmpty() || second.get().term() != first.get().term()
                 || second.get().renewCount() <= first.get().renewCount()) {
+            unsteady = "lease not renewing";
             return false;
         }
-        return workload == null || !workload.running || workload.lastOkAgeMs() < 2_000;
+        if (workload != null && workload.running && workload.lastOkAgeMs() >= 2_000) {
+            unsteady = "no successful write for 2 s";
+            return false;
+        }
+        return true;
     }
 
     static void waitFor(String what, long timeoutMs, Supplier<Boolean> condition) {
@@ -570,8 +609,12 @@ public class ChaosRunner {
     static final class Workload {
         static final int ROWS = 5;
         static final String OPTS = "connectTimeout=2&socketTimeout=15&loginTimeout=15";
-        /** 客户端：0–2 用多主机串（起点不同），3 固定连 b、4 固定连 c。 */
-        static final int CLIENTS = 5;
+        /**
+         * 客户端：0–2 用多主机串（起点不同），3 固定连 b、4 固定连 c；5 是探针：每个事务新开一条连接（多主机串，起点轮换），
+         * 用它测「集群恢复时间」——已有连接卡在暂停的主节点上时，0–2 要等连接断开才会重连，测到的是客户端感知时间。
+         */
+        static final int CLIENTS = 6;
+        static final int PROBE = 5;
         final ConcurrentLinkedQueue<Txn> txns = new ConcurrentLinkedQueue<>();
         final List<Thread> threads = new ArrayList<>();
         final PrintWriter log;
@@ -595,7 +638,7 @@ public class ChaosRunner {
         }
 
         static String url(int client) {
-            return client < 3 ? multiHost(client) : node(client - 2);
+            return client < 3 || client == PROBE ? multiHost(client % 3) : node(client - 2);
         }
 
         static boolean multiHostClient(int client) {
@@ -609,13 +652,19 @@ public class ChaosRunner {
         }
 
         static boolean probe(String url) {
+            return probeFailure(url) == null;
+        }
+
+        /** 经 url 执行一条语句；成功返回 null，失败返回 SQLSTATE 与消息。 */
+        static String probeFailure(String url) {
             try (Connection c = DriverManager.getConnection(url.replace("loginTimeout=15", "loginTimeout=3")
                     .replace("socketTimeout=15", "socketTimeout=3"), "u", "p");
                  Statement s = c.createStatement()) {
                 s.execute("SELECT 1");
-                return true;
+                return null;
             } catch (SQLException e) {
-                return false;
+                String m = String.valueOf(e.getMessage());
+                return e.getSQLState() + " " + (m.length() > 120 ? m.substring(0, 120) : m);
             }
         }
 
@@ -654,9 +703,9 @@ public class ChaosRunner {
             return System.currentTimeMillis() - lastOk;
         }
 
-        /** 第一个在 t0 之后开始、并且成功提交的多主机客户端事务的结束时间；没有则 -1。 */
+        /** 第一个在 t0 之后开始、并且成功提交的探针事务的结束时间；没有则 -1。 */
         long firstOkAfter(long t0) {
-            return txns.stream().filter(x -> multiHostClient(x.client()) && x.outcome() == Outcome.OK && x.start() > t0)
+            return txns.stream().filter(x -> x.client() == PROBE && x.outcome() == Outcome.OK && x.start() > t0)
                     .mapToLong(Txn::end).min().orElse(-1);
         }
 
@@ -736,6 +785,14 @@ public class ChaosRunner {
                 }
                 log.printf("%d %d %d %d %d %d %s %s %s %s%n", client, txn, firstSeq, start, end, commitMs, outcome,
                         stage, state, message);
+                if (client == PROBE && c != null) {
+                    try {
+                        c.close();
+                    } catch (SQLException ignored) {
+                    }
+                    c = null;
+                    url = multiHost((int) (txn % 3));
+                }
                 long left = 100 - (System.currentTimeMillis() - start);
                 if (left > 0) {
                     sleep(left);

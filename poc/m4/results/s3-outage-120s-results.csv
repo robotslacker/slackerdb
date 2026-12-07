@@ -1,0 +1,2 @@
+scenario,iteration,t0,primary_before,term_before,term_after,primary_after,recovery_ms,client_max_ms,failover_expected,note
+s3-outage-120s,1,1796655102449,a,1,2,b,122162,122182,true,
