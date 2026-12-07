@@ -170,6 +170,43 @@ fn explicit_s3_endpoint_and_addressing_are_preserved() {
 }
 
 #[test]
+fn a_bare_s3_endpoint_takes_its_scheme_from_use_ssl() {
+    use object_store::aws::AmazonS3ConfigKey;
+
+    let endpoint = |host: &'static CStr, use_ssl: i32| {
+        let config = MoraineS3Config {
+            key_id: ptr::null(),
+            secret: ptr::null(),
+            region: c"us-east-1".as_ptr(),
+            session_token: ptr::null(),
+            endpoint: host.as_ptr(),
+            url_style: c"path".as_ptr(),
+            use_ssl,
+            credential_source: ptr::null(),
+        };
+        // SAFETY: config is live; all string pointers have static lifetime.
+        let credentials = unsafe { borrow_s3_creds(&raw const config) };
+        s3_builder("lake", credentials.as_ref()).get_config_value(&AmazonS3ConfigKey::Endpoint)
+    };
+    assert_eq!(
+        endpoint(c"127.0.0.1:9000", 0).as_deref(),
+        Some("http://127.0.0.1:9000")
+    );
+    assert_eq!(
+        endpoint(c"storage.example", 1).as_deref(),
+        Some("https://storage.example")
+    );
+    assert_eq!(
+        endpoint(c"storage.example", -1).as_deref(),
+        Some("https://storage.example")
+    );
+    assert_eq!(
+        endpoint(c"http://127.0.0.1:9000", 0).as_deref(),
+        Some("http://127.0.0.1:9000")
+    );
+}
+
+#[test]
 fn local_attaches_share_cache_identity_and_memory_attaches_do_not() {
     let root = TempDir::new("cache-identity");
     let path = root.path().to_str().unwrap();

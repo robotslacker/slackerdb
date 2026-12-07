@@ -388,7 +388,7 @@ pub unsafe extern "C" fn moraine_commit_request_submit(
         // SAFETY: `probe`/`probe_ctx` validity is this function's own
         // safety contract.
         let receipt = unsafe {
-            handle_ref.block_on_cancellable(probe, probe_ctx, async {
+            handle_ref.block_on_commit(probe, probe_ctx, async {
                 let writer = handle_ref.catalog.writer()?;
                 match files.store {
                     Some(store) => {

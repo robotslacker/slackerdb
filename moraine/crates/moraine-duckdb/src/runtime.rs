@@ -304,10 +304,14 @@ impl MoraineCatalogHandle {
         AbiError: From<E>,
     {
         let started = std::cell::Cell::new(false);
+        #[cfg(test)]
+        let stall = COMMIT_STALL.replace(Duration::ZERO);
         // SAFETY: forwarded caller contract.
         let result = unsafe {
             self.block_on_cancellable(probe, probe_ctx, async {
                 started.set(true);
+                #[cfg(test)]
+                tokio::time::sleep(stall).await;
                 future.await
             })
         };
@@ -321,6 +325,18 @@ impl MoraineCatalogHandle {
             }
         })
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static COMMIT_STALL: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Holds the next commit on this thread after it begins, where a slow store
+/// would hold a submitted commit.
+#[cfg(test)]
+pub(crate) fn stall_next_commit_after_it_begins(stall: Duration) {
+    COMMIT_STALL.set(stall);
 }
 
 /// Whether `probe` already says the caller has cancelled. For an entry

@@ -50,6 +50,8 @@ git submodule update --init --depth 1 moraine/duckdb moraine/extension-ci-tools
 | 2026-12-07 | `xtask/src/duckdb.rs`：新增 `recipe_path`，`EXT_FLAGS` 中的路径改为正斜杠 | `make` 配方的 shell 会吃掉 Windows 反斜杠，CMake 收到损坏的 `DUCKLAKE_PATCH_SOURCE` | 已提交：[morainedb/moraine#556](https://github.com/morainedb/moraine/pull/556)（2026-12-07，fork main 已合入 `d882e4c`） |
 | 2026-12-07 | `CMakeLists.txt`：非 APPLE/UNIX 分支的 `RUST_PLATFORM_LIBS` 设为 `crypt32` | `rustls-platform-verifier` 调用 Windows `Cert*` API，扩展链接报 `LNK2019` | 已提交：[morainedb/moraine#556](https://github.com/morainedb/moraine/pull/556)（2026-12-07，fork main 已合入 `d882e4c`） |
 | 2026-12-07 | `crates/moraine/src/store/cache_identity.rs`：新增 `CacheIdentity::unrooted_local()`；`crates/moraine-duckdb/src/abi/attach.rs`：本地 `DATA_PATH` 改用它命名缓存 | Windows 上 `CacheIdentity::local(&LocalFileSystem::new())` 无法解析根，本地 `DATA_PATH` 挂载报 `cannot identify local data store`；Unix 上取值不变 | 已提交：[morainedb/moraine#557](https://github.com/morainedb/moraine/pull/557)（2026-12-07，Windows 复验通过后提交；fork main 已合入 `5108154`） |
+| 2026-12-07 | `crates/moraine-duckdb/src/commit_request.rs`：提交改用 `block_on_commit` 等待；`runtime.rs`：新增仅测试用的「提交开始后挂起」注入点；`commit_request/tests.rs`：回归测试 | 提交已发出后被取消，返回 `Interrupted!`（误报失败），但提交实际会生效；应返回 `COMMIT_OUTCOME_UNKNOWN`。集群 PoC M0 在 S3 中断场景发现 | 已准备：fork 分支 `fix/commit-outcome-on-cancel`（`8de8e91`），待提交 PR |
+| 2026-12-07 | `crates/moraine-duckdb/src/abi/attach.rs`：新增 `endpoint_url`，不带协议的 endpoint 按 `USE_SSL` 补 `http://` / `https://`；`abi/tests.rs`：回归测试 | DuckDB S3 secret 惯用不带协议的 endpoint，原样交给 object_store 会 panic，并使整个 DuckDB 实例失效。集群 PoC M0 在 SILO 上发现 | 已准备：fork 分支 `fix/s3-endpoint-scheme`（`dbb7f68`），待提交 PR |
 | 2026-12-07 | `WINDOWS-BUILD.md`：改写为实测通过的版本（环境、构建、验证、已知问题） | 原文件标注「未验证」，Windows 上实测后修订 | 不适用（本仓库自有文档） |
 
 ## 同步上游的方法
