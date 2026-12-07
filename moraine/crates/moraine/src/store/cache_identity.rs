@@ -46,6 +46,22 @@ impl CacheIdentity {
         Ok(Self::from_bytes(&namespace))
     }
 
+    /// Names the unrooted local store, which reaches any absolute path.
+    ///
+    /// [`local`](Self::local) cannot name it on Windows, where no single
+    /// root resolves; this is the identity it resolves to on Unix.
+    ///
+    /// ```
+    /// use moraine::CacheIdentity;
+    /// let identity = CacheIdentity::unrooted_local();
+    /// assert_eq!(identity, CacheIdentity::unrooted_local());
+    /// assert_ne!(identity, CacheIdentity::default());
+    /// ```
+    #[must_use]
+    pub fn unrooted_local() -> Self {
+        Self::from_bytes(b"local:/.moraine-cache-identity")
+    }
+
     /// A fixed-width name suitable for a cache directory component.
     pub(crate) fn directory(self) -> String {
         Uuid::from_u128(self.0).simple().to_string()
@@ -74,6 +90,17 @@ mod tests {
             identity.encode(&mut bytes).unwrap();
             prop_assert_eq!(CacheIdentity::decode(&mut bytes.as_slice()).unwrap(), identity);
         }
+    }
+
+    /// The unrooted local store keeps the identity it resolved to on Unix,
+    /// so existing caches stay valid.
+    #[cfg(unix)]
+    #[test]
+    fn the_unrooted_local_store_keeps_its_resolved_identity() {
+        assert_eq!(
+            CacheIdentity::unrooted_local(),
+            CacheIdentity::local(&LocalFileSystem::new()).unwrap()
+        );
     }
 
     #[test]

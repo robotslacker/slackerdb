@@ -49,6 +49,7 @@ git submodule update --init --depth 1 moraine/duckdb moraine/extension-ci-tools
 | 2026-12-07 | `xtask/src/benchmarks.rs`、`xtask/src/clickbench.rs`、`xtask/src/duckdb.rs`、`xtask/src/s3.rs`：Unix 专属代码加 `cfg(unix)` 门控，`make_executable` 增加 Windows 空实现 | xtask 在 Windows 上无法编译（`process_group`、`PermissionsExt`、`make_executable` 缺失） | 已提交：[morainedb/moraine#556](https://github.com/morainedb/moraine/pull/556)（2026-12-07，fork main 已合入 `d882e4c`） |
 | 2026-12-07 | `xtask/src/duckdb.rs`：新增 `recipe_path`，`EXT_FLAGS` 中的路径改为正斜杠 | `make` 配方的 shell 会吃掉 Windows 反斜杠，CMake 收到损坏的 `DUCKLAKE_PATCH_SOURCE` | 已提交：[morainedb/moraine#556](https://github.com/morainedb/moraine/pull/556)（2026-12-07，fork main 已合入 `d882e4c`） |
 | 2026-12-07 | `CMakeLists.txt`：非 APPLE/UNIX 分支的 `RUST_PLATFORM_LIBS` 设为 `crypt32` | `rustls-platform-verifier` 调用 Windows `Cert*` API，扩展链接报 `LNK2019` | 已提交：[morainedb/moraine#556](https://github.com/morainedb/moraine/pull/556)（2026-12-07，fork main 已合入 `d882e4c`） |
+| 2026-12-07 | `crates/moraine/src/store/cache_identity.rs`：新增 `CacheIdentity::unrooted_local()`；`crates/moraine-duckdb/src/abi/attach.rs`：本地 `DATA_PATH` 改用它命名缓存 | Windows 上 `CacheIdentity::local(&LocalFileSystem::new())` 无法解析根，本地 `DATA_PATH` 挂载报 `cannot identify local data store`；Unix 上取值不变 | 未提交（待 Windows 复验后提交第二个 PR） |
 | 2026-12-07 | `WINDOWS-BUILD.md`：改写为实测通过的版本（环境、构建、验证、已知问题） | 原文件标注「未验证」，Windows 上实测后修订 | 不适用（本仓库自有文档） |
 
 ## 同步上游的方法

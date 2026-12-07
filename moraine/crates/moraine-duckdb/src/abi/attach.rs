@@ -465,13 +465,10 @@ fn open_data_files(path: &str, s3_creds: Option<&S3Creds>) -> Result<DataFiles, 
         })?;
         // A foreign file can carry an absolute path outside DATA_PATH.
         let store = LocalFileSystem::new();
-        let identity = moraine::CacheIdentity::local(&store).map_err(|error| {
-            AbiError::invalid_argument(format!("cannot identify local data store: {error}"))
-        })?;
         return Ok(DataFiles {
             store: Some(moraine::DataStore::with_cache_identity(
                 Arc::new(store),
-                identity,
+                moraine::CacheIdentity::unrooted_local(),
             )),
             prefix: prefix.to_string(),
         });

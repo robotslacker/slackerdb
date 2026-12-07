@@ -18,7 +18,7 @@
 | `cargo test -p moraine --lib` | 通过：1182 passed，0 failed，25 ignored，耗时 107 s |
 | DuckDB CLI 加载、读写、快照 | 通过（见 5.1） |
 | JDBC（`duckdb_jdbc 2.0.1.0`）加载与双写者 fencing | 通过，与 macOS 结果一致（见 5.2） |
-| `DATA_PATH` 指向本地目录 | **失败**：Windows 上 `CacheIdentity::local` 拿到的根是 `/`，见第 6 节 |
+| `DATA_PATH` 指向本地目录 | 2026-12-07 首测**失败**；已修（`CacheIdentity::unrooted_local`），**待 Windows 复验**，步骤见 5.4 |
 
 本机环境（实测）：
 
@@ -308,6 +308,49 @@ cargo test -p moraine --lib
 带 `#[cfg(unix)]` 的测试在 Windows 上被跳过；`cargo xtask e2e` 等辅助任务含 Unix 专属逻辑，
 不作为本阶段的通过条件。全量 `cargo test --workspace --locked` 另需编译十余个集成测试目标，未在本阶段跑完。
 
+### 5.4 本地 `DATA_PATH` 复验（修复后）
+
+先拉取最新代码并重新编译扩展（CRT 相关环境变量同第 4 节）：
+
+```powershell
+cd C:\src\slackerdb
+git pull
+cd moraine
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+$env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
+cargo run --locked -p xtask -- build-extension
+```
+
+1. 单元测试：覆盖以本地 `DATA_PATH` 重新挂载的路径（修复前在 Windows 上应失败）：
+
+   ```powershell
+   cargo test -p moraine-duckdb --lib data_path
+   # 期望：全部通过，0 failed（macOS 上为 9 passed）
+   ```
+
+2. CLI 端到端：写入 5000 行，强制生成 Parquet 数据文件（少量行会被内联进 catalog，覆盖不到数据文件读取），再用新进程读回：
+
+   ```powershell
+   $lake = 'C:/src/slackerdb/moraine/target/lake-dp'
+   $data = 'C:/src/slackerdb/moraine/target/lake-dp-data/'
+   Remove-Item -Recurse -Force ($lake -replace '/', '\'), ($data -replace '/', '\') -ErrorAction SilentlyContinue
+   New-Item -ItemType Directory -Force ($lake -replace '/', '\') | Out-Null
+   $load = "LOAD './build/release/extension/moraine/moraine.duckdb_extension';"
+
+   & .\build\release\duckdb.exe -unsigned -c $load `
+     -c "ATTACH 'ducklake:moraine:$lake' AS lake (DATA_PATH '$data'); CREATE TABLE lake.t(id INT, v VARCHAR); INSERT INTO lake.t SELECT i, 'x' || i FROM range(5000) r(i);"
+
+   Get-ChildItem -Recurse ($data -replace '/', '\') -Filter *.parquet | Select-Object FullName
+
+   & .\build\release\duckdb.exe -unsigned -c $load `
+     -c "ATTACH 'ducklake:moraine:$lake' AS lake; SELECT count(*), sum(id), max(v) FROM lake.t; SELECT data_file FROM ducklake_list_files('lake','t');"
+   ```
+
+   期望（与 macOS 实测一致）：`DATA_PATH` 下生成 1 个 `.parquet` 文件；读回结果为 `5000 | 12497500 | x999`；
+   `ducklake_list_files` 列出该 Parquet 文件的路径。修复前第一条命令会报 `cannot identify local data store`。
+
+3. 请记录：两步是否通过、报错原文（如有）、`data_file` 列显示的路径格式（`C:/...`、`C:\...` 或 `/C:/...`）。
+
 ## 6. 已知问题
 
 | 现象 | 原因 | 处理 |
@@ -324,7 +367,7 @@ cargo test -p moraine --lib
 | `No patched DuckLake source pin for DuckDB v2.0.0-dev1` | 直接运行了 `make release` | 改用 `cargo xtask build-extension` |
 | 补丁应用失败（`patch does not apply`） | `.patch` 文件被转换成 CRLF | `core.autocrlf=false` 后重新检出 `moraine` 目录 |
 | 路径过长、文件找不到 | Windows 260 字符路径限制 | 开启长路径，缩短仓库路径 |
-| `DATA_PATH` 指向本地目录时：`cannot identify local data store: … Unable to convert URL "file:///.moraine-cache-identity"` | `abi/attach.rs` 的 `open_data_files` 用 `LocalFileSystem::new()`（根为 `/`），Windows 上该根不是有效路径 | **未修**：改为 `LocalFileSystem::new_with_prefix(root)` 并相应处理前缀；在此之前避免 `(DATA_PATH '<本地目录>')` |
+| `DATA_PATH` 指向本地目录时：`cannot identify local data store: … Unable to convert URL "file:///.moraine-cache-identity"` | `abi/attach.rs` 的 `open_data_files` 用无根的 `LocalFileSystem::new()`（以便读取 `DATA_PATH` 之外的绝对路径文件），再用 `CacheIdentity::local` 解析其根来命名缓存；Windows 上没有单一的根可解析 | **已修，待 Windows 复验**：新增 `CacheIdentity::unrooted_local()` 直接命名无根本地存储（Unix 上取值与原来相同，已有缓存不失效），`open_data_files` 改用它；见 5.4 |
 | DuckDB 拒绝加载扩展、提示版本或平台不符 | 扩展与 CLI/JDBC 的 DuckDB 版本字符串或平台不一致 | 确认子模块 commit，确认使用 xtask 构建 |
 
 ## 7. 结果记录
@@ -336,5 +379,5 @@ cargo test -p moraine --lib
 3. 为了让它在 Windows 上编译，对 moraine 源码/构建配置做了 4 处本地修改，见 `UPSTREAM.md` 的「本地修改记录」：
    `xtask` 的 `std::os::unix` 平台门控、`make_executable` 的 Windows 空实现、`EXT_FLAGS` 的正斜杠路径、
    `CMakeLists.txt` 的 `crypt32`。是否向上游提交补丁，建议按 UPSTREAM.md 的流程评估。
-4. 尚未处理：第 6 节表格里标「未修」的 `DATA_PATH` 问题；全量 `cargo test --workspace --locked`。
+4. `DATA_PATH` 问题已修，待按 5.4 复验；全量 `cargo test --workspace --locked` 尚未在 Windows 上跑完。
 5. 方案文档里的「前期准备记录」不在本仓库中；Windows 一节的原始记录即本文件与 `UPSTREAM.md`。
