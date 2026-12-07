@@ -1,47 +1,96 @@
 package org.slackerdb.dbserver.cluster;
 
+import org.slackerdb.cluster.lease.LeaderInfo;
 import org.slf4j.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
- * 非主节点（StandBy、挂载中、降级中）在 PG 端口上的监听。
+ * 非主节点（StandBy、挂载中、降级中）在 PG 端口上的监听：把每条客户端连接整条转发到当前主节点。
  *
- * <p>M2：对每个连接回 {@code FATAL 57P03 cannot_connect_now}，消息里带上当前主节点地址
- * （如果知道），客户端用 JDBC 多主机串即可换到下一个节点。M3 把这里换成按连接转发到主节点。</p>
+ * <ul>
+ *   <li><b>握手</b>：SSLRequest / GSSENCRequest 回 {@code N}（dbserver 不支持加密）；读到 StartupMessage 后，
+ *       在其中加上 {@value #FORWARDED_BY} 参数再发给主节点，之后双向原样转发字节。</li>
+ *   <li><b>目标</b>：取自租约（{@link LeaderInfo}），只转发给「持有者不是自己」的节点。暂时没有可用主节点时
+ *       最多等 {@code leaderWait}，仍没有就回 {@code FATAL 57P03}。</li>
+ *   <li><b>不连环转发</b>：带 {@value #FORWARDED_BY} 的连接说明发起方把本节点当作主节点，而本节点不是，
+ *       直接回 {@code 57P03}，不再转发，避免各节点租约视图不一致时形成环路。</li>
+ *   <li><b>换主</b>：后台每 {@value #WATCH_INTERVAL_MS} ms 检查一次，看到新任期就关闭所有连向旧任期主节点的连接；
+ *       客户端看到的是连接断开，重连后接到新主。转发的请求不在新主上重发。</li>
+ *   <li><b>取消</b>：握手期从主节点回的 BackendKeyData 记下 pid，CancelRequest 按 pid 送回该连接的主节点，
+ *       且只在该任期仍是当前任期时才送，避免新主上同号会话被误取消。</li>
+ * </ul>
  *
- * <p>只处理握手阶段：SSLRequest / GSSENCRequest 回 {@code N}，CancelRequest 直接关闭，
- * StartupMessage 回错误后关闭。</p>
+ * <p>每条连接两个虚拟线程，阻塞读写，背压由 TCP 自然提供。</p>
  */
 final class StandbyListener implements AutoCloseable {
 
+    /** 转发时加在 StartupMessage 里的参数，值为转发节点的 ID；dbserver 忽略未知参数。 */
+    static final String FORWARDED_BY = "slackerdb_forwarded_by";
+
+    private static final int PROTOCOL_3 = 196608;
     private static final int SSL_REQUEST = 80877103;
     private static final int GSSENC_REQUEST = 80877104;
     private static final int CANCEL_REQUEST = 80877102;
     private static final int HANDSHAKE_TIMEOUT_MS = 5000;
+    private static final int CONNECT_TIMEOUT_MS = 2000;
+    private static final int MAX_STARTUP_LENGTH = 10_000;
+    private static final long POLL_MS = 100;
+    static final long WATCH_INTERVAL_MS = 200;
 
     private final ServerSocket server;
-    private final Supplier<String> leaderAddress;
+    private final Supplier<Optional<LeaderInfo>> leader;
+    private final String selfId;
+    private final Duration leaderWait;
     private final Logger logger;
     private final Thread acceptor;
+    private final Thread watcher;
+    private final Set<Forwarded> sessions = ConcurrentHashMap.newKeySet();
+    private final Set<Socket> handshaking = ConcurrentHashMap.newKeySet();
+    private final Map<Integer, Forwarded> byPid = new ConcurrentHashMap<>();
+    private volatile boolean closed;
 
-    StandbyListener(String bindHost, int port, Supplier<String> leaderAddress, Logger logger) throws IOException {
-        this.leaderAddress = leaderAddress;
+    StandbyListener(String bindHost, int port, Supplier<Optional<LeaderInfo>> leader, String selfId,
+                    Duration leaderWait, Logger logger) throws IOException {
+        this.leader = leader;
+        this.selfId = selfId;
+        this.leaderWait = leaderWait;
         this.logger = logger;
         this.server = new ServerSocket();
         this.server.setReuseAddress(true);
         this.server.bind(new InetSocketAddress(bindHost, port));
         this.acceptor = Thread.ofPlatform().daemon().name("cluster-standby-" + port).start(this::acceptLoop);
-        logger.info("[CLUSTER] Standby listener opened at {}:{}.", bindHost, port);
+        this.watcher = Thread.ofPlatform().daemon().name("cluster-standby-watch-" + port).start(this::watchLoop);
+        logger.info("[CLUSTER] Standby listener opened at {}:{}; forwarding to the primary.", bindHost, port);
+    }
+
+    /** 本地实际监听的端口（测试用 0 绑定时取实际端口）。 */
+    int port() {
+        return server.getLocalPort();
+    }
+
+    /** 当前转发中的连接数。 */
+    int forwardedCount() {
+        return sessions.size();
     }
 
     private void acceptLoop() {
@@ -59,39 +108,285 @@ final class StandbyListener implements AutoCloseable {
         }
     }
 
-    private void handle(Socket socket) {
-        try (socket) {
-            socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            OutputStream out = socket.getOutputStream();
+    private void handle(Socket client) {
+        handshaking.add(client);
+        boolean handedOff = false;
+        try {
+            if (closed) {
+                return;
+            }
+            client.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
+            client.setTcpNoDelay(true);
+            DataInputStream in = new DataInputStream(client.getInputStream());
+            OutputStream out = client.getOutputStream();
             while (true) {
                 int length = in.readInt();
-                if (length < 8 || length > 10_000) {
+                if (length < 8 || length > MAX_STARTUP_LENGTH) {
                     return;
                 }
                 int code = in.readInt();
-                in.skipNBytes(length - 8L);
+                byte[] body = in.readNBytes(length - 8);
+                if (body.length != length - 8) {
+                    return;
+                }
                 if (code == SSL_REQUEST || code == GSSENC_REQUEST) {
                     out.write('N');
                     out.flush();
                     continue;
                 }
                 if (code == CANCEL_REQUEST) {
+                    forwardCancel(body);
                     return;
                 }
-                String leader = leaderAddress.get();
-                String message = leader == null
-                        ? "this node is not the primary and no primary is known yet; retry shortly"
-                        : "this node is not the primary; the primary is " + leader;
-                out.write(errorResponse("FATAL", "57P03", message));
-                out.flush();
+                if (code != PROTOCOL_3) {
+                    reject(out, "08P01", "unsupported frontend protocol " + (code >>> 16) + "." + (code & 0xffff));
+                    return;
+                }
+                Map<String, String> parameters = startupParameters(body);
+                String via = parameters.get(FORWARDED_BY);
+                if (via != null) {
+                    reject(out, "57P03", "node " + selfId + " is not the primary (forwarded here by " + via
+                            + ", whose view of the lease is stale); retry shortly");
+                    return;
+                }
+                parameters.put(FORWARDED_BY, selfId);
+                Forwarded forwarded = connectToPrimary(client);
+                if (forwarded == null) {
+                    return;
+                }
+                forwarded.upstream.getOutputStream().write(startupMessage(parameters));
+                forwarded.upstream.getOutputStream().flush();
+                client.setSoTimeout(0);
+                sessions.add(forwarded);
+                handedOff = true;
+                if (closed) {
+                    // close() 已遍历过 sessions：本节点正在换角色，不再开始转发
+                    forwarded.close();
+                    return;
+                }
+                forwarded.start(in);
                 return;
             }
-        } catch (SocketException ignored) {
+        } catch (EOFException | SocketException ignored) {
             // 客户端先断开
         } catch (IOException e) {
             logger.debug("[CLUSTER] Standby handshake failed: {}", e.getMessage());
+        } finally {
+            handshaking.remove(client);
+            if (!handedOff) {
+                closeQuietly(client);
+            }
         }
+    }
+
+    /**
+     * 等到有可用主节点并连上它；等不到时已向客户端回了错误，返回 null。
+     */
+    private Forwarded connectToPrimary(Socket client) throws IOException {
+        long deadline = System.nanoTime() + leaderWait.toNanos();
+        String problem = "no primary is known";
+        while (!closed) {
+            Optional<LeaderInfo> current = leader.get();
+            if (current.isPresent() && selfId.equals(current.get().holder())) {
+                problem = "this node is taking over as the primary";
+            } else if (current.isPresent()) {
+                LeaderInfo target = current.get();
+                long remainingMs = Math.max(1, (deadline - System.nanoTime()) / 1_000_000);
+                Socket upstream = new Socket();
+                try {
+                    upstream.connect(socketAddress(target.address()), (int) Math.min(CONNECT_TIMEOUT_MS, remainingMs));
+                    upstream.setTcpNoDelay(true);
+                    return new Forwarded(client, upstream, target);
+                } catch (IOException | IllegalArgumentException e) {
+                    closeQuietly(upstream);
+                    problem = "the primary " + target.holder() + " at " + target.address()
+                            + " is unreachable (" + e.getMessage() + ")";
+                }
+            }
+            if (System.nanoTime() >= deadline) {
+                break;
+            }
+            sleep(POLL_MS);
+        }
+        if (closed) {
+            problem = "this node is changing role";
+        }
+        reject(client.getOutputStream(), "57P03", "node " + selfId + " is not the primary and cannot forward: "
+                + problem + "; retry shortly");
+        return null;
+    }
+
+    private void forwardCancel(byte[] body) {
+        if (body.length != 8) {
+            return;
+        }
+        int pid = ByteBuffer.wrap(body).getInt();
+        Forwarded target = byPid.get(pid);
+        Optional<LeaderInfo> current = leader.get();
+        if (target == null || current.isEmpty() || current.get().term() != target.term) {
+            logger.debug("[CLUSTER] Dropping a cancel for pid {}: no forwarded session in the current term.", pid);
+            return;
+        }
+        try (Socket upstream = new Socket()) {
+            upstream.connect(socketAddress(target.address), CONNECT_TIMEOUT_MS);
+            ByteBuffer cancel = ByteBuffer.allocate(16).putInt(16).putInt(CANCEL_REQUEST).put(body);
+            upstream.getOutputStream().write(cancel.array());
+            upstream.getOutputStream().flush();
+        } catch (IOException | IllegalArgumentException e) {
+            logger.debug("[CLUSTER] Forwarding a cancel to {} failed: {}", target.address, e.getMessage());
+        }
+    }
+
+    /** 看到新任期就断开连向旧任期主节点的连接。看不到主节点（租约读失败、选主中）时不动。 */
+    private void watchLoop() {
+        while (!closed) {
+            sleep(WATCH_INTERVAL_MS);
+            Optional<LeaderInfo> current = leader.get();
+            if (current.isEmpty()) {
+                continue;
+            }
+            long term = current.get().term();
+            for (Forwarded session : sessions) {
+                if (session.term != term) {
+                    logger.info("[CLUSTER] Closing a connection forwarded to {} (term {}): term {} is current.",
+                            session.address, session.term, term);
+                    session.close();
+                }
+            }
+        }
+    }
+
+    /** 一条转发中的连接。 */
+    private final class Forwarded {
+        final Socket client;
+        final Socket upstream;
+        final long term;
+        final String address;
+        final AtomicBoolean closing = new AtomicBoolean();
+        volatile int pid;
+
+        Forwarded(Socket client, Socket upstream, LeaderInfo target) {
+            this.client = client;
+            this.upstream = upstream;
+            this.term = target.term();
+            this.address = target.address();
+        }
+
+        void start(InputStream clientIn) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    clientIn.transferTo(upstream.getOutputStream());
+                } catch (IOException ignored) {
+                    // 任一方断开
+                } finally {
+                    close();
+                }
+            });
+            Thread.ofVirtual().start(() -> {
+                try {
+                    relayFromPrimary();
+                } catch (IOException ignored) {
+                    // 任一方断开
+                } finally {
+                    close();
+                }
+            });
+        }
+
+        /** 握手期逐条转发并记下 BackendKeyData 的 pid，看到第一个 ReadyForQuery 后原样转发。 */
+        private void relayFromPrimary() throws IOException {
+            DataInputStream in = new DataInputStream(upstream.getInputStream());
+            OutputStream out = client.getOutputStream();
+            while (true) {
+                int type = in.read();
+                if (type < 0) {
+                    return;
+                }
+                int length = in.readInt();
+                if (length < 4) {
+                    return;
+                }
+                byte[] body = in.readNBytes(length - 4);
+                if (body.length != length - 4) {
+                    return;
+                }
+                if (type == 'K' && body.length == 8) {
+                    pid = ByteBuffer.wrap(body).getInt();
+                    byPid.put(pid, this);
+                }
+                out.write(ByteBuffer.allocate(1 + length).put((byte) type).putInt(length).put(body).array());
+                out.flush();
+                if (type == 'Z') {
+                    break;
+                }
+            }
+            in.transferTo(out);
+        }
+
+        void close() {
+            if (!closing.compareAndSet(false, true)) {
+                return;
+            }
+            sessions.remove(this);
+            if (pid != 0) {
+                byPid.remove(pid, this);
+            }
+            closeQuietly(upstream);
+            closeQuietly(client);
+        }
+    }
+
+    static Map<String, String> startupParameters(byte[] body) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        int start = 0;
+        String name = null;
+        for (int i = 0; i < body.length; i++) {
+            if (body[i] != 0) {
+                continue;
+            }
+            if (i == start && name == null) {
+                break;
+            }
+            String value = new String(body, start, i - start, StandardCharsets.UTF_8);
+            if (name == null) {
+                name = value;
+            } else {
+                parameters.put(name, value);
+                name = null;
+            }
+            start = i + 1;
+        }
+        return parameters;
+    }
+
+    static byte[] startupMessage(Map<String, String> parameters) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        parameters.forEach((name, value) -> {
+            body.writeBytes(name.getBytes(StandardCharsets.UTF_8));
+            body.write(0);
+            body.writeBytes(value.getBytes(StandardCharsets.UTF_8));
+            body.write(0);
+        });
+        body.write(0);
+        byte[] b = body.toByteArray();
+        return ByteBuffer.allocate(8 + b.length).putInt(8 + b.length).putInt(PROTOCOL_3).put(b).array();
+    }
+
+    static InetSocketAddress socketAddress(String address) {
+        int colon = address == null ? -1 : address.lastIndexOf(':');
+        if (colon <= 0 || colon == address.length() - 1) {
+            throw new IllegalArgumentException("not a host:port address: " + address);
+        }
+        String host = address.substring(0, colon);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        return new InetSocketAddress(host, Integer.parseInt(address.substring(colon + 1)));
+    }
+
+    private static void reject(OutputStream out, String code, String message) throws IOException {
+        out.write(errorResponse("FATAL", code, message));
+        out.flush();
     }
 
     static byte[] errorResponse(String severity, String code, String message) {
@@ -102,15 +397,7 @@ final class StandbyListener implements AutoCloseable {
         field(body, 'M', message);
         body.write(0);
         byte[] b = body.toByteArray();
-        ByteArrayOutputStream msg = new ByteArrayOutputStream();
-        msg.write('E');
-        int len = b.length + 4;
-        msg.write(len >>> 24);
-        msg.write(len >>> 16);
-        msg.write(len >>> 8);
-        msg.write(len);
-        msg.writeBytes(b);
-        return msg.toByteArray();
+        return ByteBuffer.allocate(5 + b.length).put((byte) 'E').putInt(4 + b.length).put(b).array();
     }
 
     private static void field(ByteArrayOutputStream out, char type, String value) {
@@ -119,16 +406,42 @@ final class StandbyListener implements AutoCloseable {
         out.write(0);
     }
 
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** 关闭监听、断开所有转发中的连接与握手中的连接（本节点即将成为主节点或停机）。 */
     @Override
     public void close() {
+        closed = true;
         try {
             server.close();
         } catch (IOException ignored) {
         }
+        for (Forwarded session : sessions) {
+            session.close();
+        }
+        for (Socket socket : handshaking) {
+            closeQuietly(socket);
+        }
+        watcher.interrupt();
         try {
             acceptor.join(2000);
+            watcher.join(2000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        logger.info("[CLUSTER] Standby listener closed.");
     }
 }

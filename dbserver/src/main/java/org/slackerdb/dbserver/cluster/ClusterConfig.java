@@ -24,6 +24,7 @@ import java.util.Map;
  *   <tr><td>cluster.moraine_extension</td><td>moraine 扩展文件路径，必填</td></tr>
  *   <tr><td>cluster.attach_timeout_ms</td><td>挂载上限，超时即结束进程；默认 4000</td></tr>
  *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
+ *   <tr><td>cluster.forward_wait_ms</td><td>StandBy 收到新连接而暂无可用主节点时最多等多久，超时回 57P03；默认 10000</td></tr>
  * </table>
  *
  * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
@@ -41,7 +42,8 @@ public record ClusterConfig(
         String secretKey,
         String moraineExtension,
         Duration attachTimeout,
-        Duration demoteTimeout) {
+        Duration demoteTimeout,
+        Duration forwardWait) {
 
     static final String PREFIX = "cluster";
 
@@ -89,7 +91,8 @@ public record ClusterConfig(
                 secretKey,
                 require(p, "moraine_extension"),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_ms", "4000").trim())),
-                Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())));
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())));
         if (c.attachTimeout().compareTo(c.leaseConfig().ttl()) >= 0) {
             throw new ServerException("cluster.attach_timeout_ms must be shorter than the lease ttl ("
                     + c.leaseConfig().ttl().toMillis() + " ms)");

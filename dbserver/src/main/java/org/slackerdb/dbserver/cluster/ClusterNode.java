@@ -1,6 +1,5 @@
 package org.slackerdb.dbserver.cluster;
 
-import org.slackerdb.cluster.lease.LeaderInfo;
 import org.slackerdb.cluster.lease.LeaseListener;
 import org.slackerdb.cluster.lease.LeaseManager;
 import org.slackerdb.cluster.lease.NodeRole;
@@ -21,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  * 集群中的一个节点：用租约决定本节点是否运行 {@link DBInstance}。
  *
  * <ul>
- *   <li>StandBy / 挂载中 / 降级中：不持有任何 DuckDB 实例，PG 端口由 {@link StandbyListener} 应答。</li>
+ *   <li>StandBy / 挂载中 / 降级中：不持有任何 DuckDB 实例，PG 端口由 {@link StandbyListener} 把连接转发到主节点。</li>
  *   <li>赢得任期（{@link #onAcquired}）：关闭 StandBy 监听，新建并启动 {@link DBInstance}（挂载 catalog），
  *       完成后 {@link LeaseManager#confirmPrimary} 复读确认，才开始接受写入。</li>
  *   <li>失去任期（{@link #onLost}，含 fence、续约超时、确认失败）：以 {@link DBInstance#stopForDemotion()}
@@ -154,7 +153,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         try {
             standby = new StandbyListener(serverConfiguration.getBindHost(), serverConfiguration.getPort(),
-                    () -> lease == null ? null : lease.leader().map(LeaderInfo::address).orElse(null), logger);
+                    () -> lease == null ? java.util.Optional.empty() : lease.leader(), config.nodeId(),
+                    config.forwardWait(), logger);
         } catch (IOException e) {
             halt("cannot open the standby listener on port " + serverConfiguration.getPort() + ": " + e.getMessage());
         }

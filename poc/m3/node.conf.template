@@ -1,0 +1,16 @@
+# M3 端到端测试的节点配置模板，run-e2e.sh 替换 @...@ 后使用。S3 凭据只走环境变量。
+data=lake
+data_dir=:ducklake:
+ducklake_meta=moraine:s3://@BUCKET@/@PREFIX@/lake
+ducklake_path=s3://@BUCKET@/@PREFIX@/data/
+bind=127.0.0.1
+port=@PORT@
+log=@LOG@
+log_level=INFO
+pid=
+cluster.name=m3
+cluster.node_id=@NODE@
+cluster.address=127.0.0.1:@PORT@
+cluster.lease=s3://@BUCKET@/@PREFIX@/lease.json
+cluster.s3_endpoint=@ENDPOINT@
+cluster.moraine_extension=@MORAINE_EXT@
