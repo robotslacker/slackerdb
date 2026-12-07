@@ -19,6 +19,8 @@
 | DuckDB CLI 加载、读写、快照 | 通过（见 5.1） |
 | JDBC（`duckdb_jdbc 2.0.1.0`）加载与双写者 fencing | 通过，与 macOS 结果一致（见 5.2） |
 | `DATA_PATH` 指向本地目录 | 2026-12-07 首测**失败**；修复（`CacheIdentity::unrooted_local`）后**复验通过**：单测 9 passed、CLI 端到端 5000 行回读一致，见 5.4 |
+| 提交被取消报 unknown outcome（`block_on_commit`） | 通过：单测 `a_submit_cancelled_after_it_began_reports_an_unknown_outcome`，见 5.5 |
+| S3 secret 的不带协议 endpoint（`endpoint_url`） | 通过：单测 + RustFS 上 `s3://` catalog 端到端读写，修复前同一命令会 panic，见 5.5 |
 
 本机环境（实测）：
 
@@ -368,6 +370,49 @@ cargo run --locked -p xtask -- build-extension
    - 同一脚本用**官方发布版 `duckdb v2.0.1` CLI**（`duckdb-cli-windows-amd64.tar.gz`，自报 `v2.0.1`）重跑，
      结果逐字相同——即验证不依赖自建的 `build/release/duckdb.exe`。
 
+### 5.5 集群 PoC 发现的两个修复（`0d3fabee`，Windows 复验）
+
+两个修复分别是「提交已发出后被取消要报 unknown outcome」与「DuckDB S3 secret 的不带协议 endpoint 按
+`USE_SSL` 补协议」，见 `UPSTREAM.md` 的两条记录。
+
+1. 单元测试（`cargo test -p moraine-duckdb --lib`，130 passed / 0 failed / 1 ignored，2.2 s）：
+
+   ```text
+   test abi::tests::a_bare_s3_endpoint_takes_its_scheme_from_use_ssl ... ok
+   test commit_request::tests::a_submit_cancelled_after_it_began_reports_an_unknown_outcome ... ok
+   ```
+
+   取消类修复的触发点是竞态：只有测试用的「提交开始后挂起」注入点能让它确定复现，所以这一类只能用单测验证；
+   S3 endpoint 的修复另做了端到端。
+
+2. S3 endpoint 端到端（本机 RustFS 1.0.0，`rustfs-windows-x86_64-v1.0.0.zip`，SHA-256 与发布页
+   `SHA256SUMS` 一致）：建 bucket 后，用**不带协议**的 DuckDB secret 挂载 `s3://` catalog：
+
+   ```sql
+   CREATE SECRET s3minio (TYPE S3, KEY_ID 'moraineadmin', SECRET 'moraineadmin',
+     REGION 'us-east-1', ENDPOINT '127.0.0.1:9130', USE_SSL false, URL_STYLE 'path');
+   ATTACH 'ducklake:moraine:s3://lake/meta' AS lake (DATA_PATH 'C:/.../target/lake-s3-data/');
+   CREATE TABLE lake.t(id INT, v VARCHAR); INSERT INTO lake.t VALUES (1,'a'),(2,'b');
+   ```
+
+   实测：写侧 `write-exit=0`，新进程（不再传 `DATA_PATH`）读回 `1/a`、`2/b`，快照 `0,1,2`，`read-exit=0`，
+   stderr 为空。作为对照，**修复前的扩展**（`1042ce8a` 构建）在同一条命令上 panic：
+
+   ```text
+   thread '<unnamed>' panicked at object_store-0.14.2/src/aws/credential.rs:461:43:
+   request valid: InvalidUri(InvalidUri(InvalidFormat))
+   INTERNAL Error: Failed to attach DuckLake MetaData ... moraine-duckdb: internal error
+   (a panic was caught at the FFI boundary)
+   ```
+
+   即所述「原样交给 object_store 会 panic，并使整个 DuckDB 实例失效」在 Windows 上同样成立，修复后消失。
+
+   环境注意：DuckDB 的 `s3` secret 类型在 `httpfs` 扩展里，需先 `INSTALL httpfs; LOAD httpfs;`；
+   受限环境下把 `extension_directory` 指到仓库内（本机 `target/duckdb-ext`），否则会去写
+   `%USERPROFILE%\.duckdb` 而被拒绝。
+
+3. 回归（同一制品，`moraine` 版本号即 `0d3fabee49`）：5.1、5.4、5.2 全部照旧通过。
+
 ## 6. 已知问题
 
 | 现象 | 原因 | 处理 |
@@ -384,6 +429,7 @@ cargo run --locked -p xtask -- build-extension
 | `No patched DuckLake source pin for DuckDB v2.0.0-dev1` | 直接运行了 `make release` | 改用 `cargo xtask build-extension` |
 | 补丁应用失败（`patch does not apply`） | `.patch` 文件被转换成 CRLF | `core.autocrlf=false` 后重新检出 `moraine` 目录 |
 | 路径过长、文件找不到 | Windows 260 字符路径限制 | 开启长路径，缩短仓库路径 |
+| `cargo xtask s3` 在 Windows 上直接报 `no pinned rustfs mapping for windows/x86_64` | 该任务只映射了 macOS/Linux：除 `rustfs_download_platform` 缺 Windows 一条外，`sha256_of` 依赖 `sha256sum`/`shasum`、解压用 `unzip`、并期望解出的文件名是 `rustfs`（Windows 上是 `rustfs.exe`） | 本阶段的 S3 验证手工完成：直接下载 `rustfs-windows-x86_64-v1.0.0.zip`、用 `tar -xf` 解压、用 SigV4 `PUT /bucket` 建桶（见 5.5）；要把该任务移植到 Windows 需处理上述四处 |
 | `DATA_PATH` 指向本地目录时：`cannot identify local data store: … Unable to convert URL "file:///.moraine-cache-identity"` | `abi/attach.rs` 的 `open_data_files` 用无根的 `LocalFileSystem::new()`（以便读取 `DATA_PATH` 之外的绝对路径文件），再用 `CacheIdentity::local` 解析其根来命名缓存；Windows 上没有单一的根可解析 | **已修并复验**：新增 `CacheIdentity::unrooted_local()` 直接命名无根本地存储（Unix 上取值与原来相同，已有缓存不失效），`open_data_files` 改用它；Windows 结果见 5.4 |
 | DuckDB 拒绝加载扩展、提示版本或平台不符 | 扩展与 CLI/JDBC 的 DuckDB 版本字符串或平台不一致 | 确认子模块 commit，确认使用 xtask 构建 |
 
@@ -397,5 +443,7 @@ cargo run --locked -p xtask -- build-extension
    `xtask` 的 `std::os::unix` 平台门控、`make_executable` 的 Windows 空实现、`EXT_FLAGS` 的正斜杠路径、
    `CMakeLists.txt` 的 `crypt32`。是否向上游提交补丁，建议按 UPSTREAM.md 的流程评估。
 4. `DATA_PATH` 问题（上游 `CacheIdentity::unrooted_local`）已按 5.4 复验通过，CLI 端到端结果与 macOS 一致；
-   5.1 / 5.2 在修复后重跑无回归；全量 `cargo test --workspace --locked` 尚未在 Windows 上跑完。
+   集群 PoC 发现的两个修复（取消提交的 unknown outcome、S3 secret 的裸 endpoint）已按 5.5 在 Windows 上复验通过
+   （后者有修复前 panic / 修复后通过的对照）；5.1 / 5.4 / 5.2 在 `0d3fabee` 上重跑无回归；
+   全量 `cargo test --workspace --locked` 尚未在 Windows 上跑完。
 5. 方案文档里的「前期准备记录」不在本仓库中；Windows 一节的原始记录即本文件与 `UPSTREAM.md`。
