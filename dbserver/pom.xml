@@ -68,6 +68,12 @@
             <artifactId>slackerdb-common</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- 集群 PoC（poc/cluster 分支）：租约选主。仅在配置了 cluster.name 时启用 -->
+        <dependency>
+            <groupId>org.robotslacker</groupId>
+            <artifactId>slackerdb-cluster</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!--
             slackerdb JDBC 驱动：**运行时**需要（不再只是测试）。
             调度器的 DBCLI 任务以普通客户端身份连回本实例（jdbc:slackerdb://），

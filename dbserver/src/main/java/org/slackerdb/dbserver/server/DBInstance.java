@@ -57,6 +57,19 @@ public class DBInstance {
     // 当程序为独占模式的时候，退出端口的同时程序也将退出
     private boolean exclusiveMode = false;
 
+    // ---- 集群模式（poc/cluster），见 org.slackerdb.dbserver.cluster.ClusterNode ----
+    /**
+     * 集群写入闸门：非空时，PG 端口上每条前端报文处理前都要求它返回 true，
+     * 否则以 FATAL 57P03 断开连接。为 null 表示非集群模式。
+     */
+    private volatile java.util.function.BooleanSupplier clusterGate;
+    /** 挂载 DuckLake 之前执行的语句（加载扩展、创建 secret）。含凭据，不得记日志。 */
+    private List<String> clusterPreAttachSql = List.of();
+    /** 正在因失去租约而关闭：跳过检查点等一切可能写 catalog 的收尾动作。 */
+    private volatile boolean clusterDemoting;
+    /** 集群模式下挂载期间临时开启了自动提交，见 attachDatabase。 */
+    private boolean clusterAttachAutoCommit;
+
     // 记录服务器启动的时间，用作日志显示
     public LocalDateTime bootTime = null;
 
@@ -628,6 +641,20 @@ public class DBInstance {
                     catch (SQLException ignored) {}
                 }
             }
+            if (ducklakeMode && !clusterPreAttachSql.isEmpty()) {
+                // 集群模式：moraine 的 ATTACH 在显式事务中（autoCommit=false）永不返回（实测，
+                // duckdb_jdbc 2.0.1.0 + moraine，新建与已有 catalog 皆然），因此挂载实例库与系统库期间
+                // 临时改为自动提交，挂载后恢复。见 docs/CLUSTER-POC-DESIGN.md「M2 结果」。
+                backendSysConnection.commit();
+                backendSysConnection.setAutoCommit(true);
+                clusterAttachAutoCommit = true;
+                // 加载 moraine / httpfs 并创建 S3 secret。语句含凭据，不记录。
+                try (Statement preAttach = backendSysConnection.createStatement()) {
+                    for (String sql : clusterPreAttachSql) {
+                        preAttach.execute(sql);
+                    }
+                }
+            }
             stmt = backendSysConnection.createStatement();
             stmt.execute(attachString + " " + attachOptions);
             stmt.close();
@@ -667,6 +694,7 @@ public class DBInstance {
 
             // 实例库挂载成功后再挂系统库：加密实例的系统库使用同一把密钥。
             attachSystemDatabase(databaseEncryptKey);
+            restoreClusterAttachAutoCommit();
 
             // 数据库已经被打开
             this.instanceSuspendForSecretKey = false;
@@ -771,8 +799,21 @@ public class DBInstance {
             // 加密模式启动分两段：第一段（等密钥）会从这里返回，客户端随后发
             // ALTER DATABASE ... SET ENCRYPT KEY 会再次进入本方法；两次都走这里，
             // 因此无需再去记忆"实例库到底挂上了没有"。
+            try {
+                restoreClusterAttachAutoCommit();
+            } catch (SQLException e) {
+                logger.warn("[SERVER][STARTUP    ] Restoring autocommit after attach failed.", e);
+            }
             refreshCatalogName();
             SQLReplacer.load(this);
+        }
+    }
+
+    /** 见 attachDatabase 中集群模式的说明。 */
+    private void restoreClusterAttachAutoCommit() throws SQLException {
+        if (clusterAttachAutoCommit) {
+            clusterAttachAutoCommit = false;
+            backendSysConnection.setAutoCommit(false);
         }
     }
 
@@ -1768,8 +1809,11 @@ public class DBInstance {
                     stmt.execute("CALL quack_stop('quack:" + quackListen.address() + "')");
                     quackAuthToken = null;
                 }
-                // 数据库强制进行检查点操作
-                stmt.execute("FORCE CHECKPOINT");
+                // 数据库强制进行检查点操作。集群降级时跳过：本节点已不是写者，
+                // 检查点可能写 catalog（会被 fence），也可能在 S3 中断时挂住。
+                if (!clusterDemoting) {
+                    stmt.execute("FORCE CHECKPOINT");
+                }
                 stmt.close();
             }
 
@@ -1899,6 +1943,28 @@ public class DBInstance {
     public DBSession getSession(int sessionId)
     {
         return dbSessions.get(sessionId);
+    }
+
+    /** 集群写入闸门，见字段说明。 */
+    public java.util.function.BooleanSupplier getClusterGate() {
+        return clusterGate;
+    }
+
+    public void setClusterGate(java.util.function.BooleanSupplier clusterGate) {
+        this.clusterGate = clusterGate;
+    }
+
+    public void setClusterPreAttachSql(List<String> sql) {
+        this.clusterPreAttachSql = List.copyOf(sql);
+    }
+
+    /**
+     * 因失去租约而停止实例：跳过检查点，其余与 {@link #stop()} 相同。
+     * 调用方负责超时（卡住时结束进程），见 ClusterNode。
+     */
+    public void stopForDemotion() throws ServerException {
+        this.clusterDemoting = true;
+        stop();
     }
 
     // 返回程序为独占模式

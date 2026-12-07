@@ -124,6 +124,23 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
                 }
             }
 
+            // 集群模式：本节点不再是有效主节点（租约未及时续上、已降级）时，任何报文都不再处理，
+            // 以 FATAL 57P03 断开。客户端用多主机串重连到新主；进行中的事务未提交，即未生效。
+            // 正确性不靠这里（靠 moraine 的写者 fencing），这里只减少注定被 fence 的提交。
+            java.util.function.BooleanSupplier clusterGate = dbInstance.getClusterGate();
+            if (clusterGate != null && !(msg instanceof TerminateRequest) && !clusterGate.getAsBoolean()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                ErrorResponse errorResponse = new ErrorResponse(dbInstance);
+                errorResponse.setErrorFile("PostgresServerHandler");
+                errorResponse.setErrorResponse("57P03", "this node is no longer the primary; reconnect");
+                errorResponse.setErrorSeverity("FATAL");
+                errorResponse.process(ctx, msg, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, dbInstance.logger);
+                out.close();
+                ctx.close();
+                return;
+            }
+
             postgresRequest.process(ctx, msg);
         } catch (Exception e) {
             logger.error("[SERVER][PG PROTOCOL]: Error processing request", e);

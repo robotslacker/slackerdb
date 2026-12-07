@@ -10,6 +10,8 @@ import ch.qos.logback.classic.Logger;
 import org.slackerdb.common.utils.AppDaemon;
 import org.slackerdb.common.utils.Sleeper;
 import org.slackerdb.dbserver.client.AdminClient;
+import org.slackerdb.dbserver.cluster.ClusterConfig;
+import org.slackerdb.dbserver.cluster.ClusterNode;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.common.logger.AppLogger;
 import org.slackerdb.dbserver.server.DBInstance;
@@ -360,6 +362,15 @@ public class Main {
                 logger.info("[SERVER] SlackerDB server starting (PID:{})...", ProcessHandle.current().pid());
                 logger.info("[SERVER] VERSION: {}", version);
                 logger.info("[SERVER] Build Time: {}", localBuildDate);
+
+                if (ClusterConfig.isEnabled(serverConfiguration)) {
+                    // 集群模式（poc/cluster）：由租约决定本节点何时运行实例
+                    ClusterNode clusterNode = new ClusterNode(serverConfiguration,
+                            ClusterConfig.from(serverConfiguration, System.getenv()), logger);
+                    Runtime.getRuntime().addShutdownHook(new Thread(clusterNode::close, "cluster-shutdown"));
+                    clusterNode.start();
+                    Sleeper.sleep(Long.MAX_VALUE);
+                }
 
                 // 初始化后端的DuckDB数据库
                 DBInstance dbInstance = new DBInstance(serverConfiguration);

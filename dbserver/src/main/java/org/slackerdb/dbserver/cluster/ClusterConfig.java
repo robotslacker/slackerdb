@@ -1,0 +1,146 @@
+package org.slackerdb.dbserver.cluster;
+
+import org.slackerdb.cluster.lease.LeaseConfig;
+import org.slackerdb.common.exceptions.ServerException;
+import org.slackerdb.dbserver.configuration.ServerConfiguration;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 集群模式的配置，取自 {@code cluster.*} 参数（配置文件或命令行 {@code --cluster.xxx=...}）。
+ * 配置了 {@code cluster.name} 才启用集群模式。
+ *
+ * <table>
+ *   <caption>参数</caption>
+ *   <tr><td>cluster.name</td><td>集群名，必填</td></tr>
+ *   <tr><td>cluster.node_id</td><td>节点 ID，集群内唯一；默认 {@code address}</td></tr>
+ *   <tr><td>cluster.address</td><td>其他节点与客户端访问本节点的 host:port，必填</td></tr>
+ *   <tr><td>cluster.lease</td><td>租约对象，{@code s3://bucket/key}，必填</td></tr>
+ *   <tr><td>cluster.s3_endpoint</td><td>S3 兼容存储地址（含协议）；为空时用 AWS</td></tr>
+ *   <tr><td>cluster.s3_region</td><td>默认 us-east-1</td></tr>
+ *   <tr><td>cluster.moraine_extension</td><td>moraine 扩展文件路径，必填</td></tr>
+ *   <tr><td>cluster.attach_timeout_ms</td><td>挂载上限，超时即结束进程；默认 4000</td></tr>
+ *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
+ * </table>
+ *
+ * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
+ * {@code ducklake_meta} 必须是 {@code moraine:s3://...}：只有 moraine 的写者 fencing 能保证换主时不写错。</p>
+ */
+public record ClusterConfig(
+        String name,
+        String nodeId,
+        String address,
+        String leaseBucket,
+        String leaseKey,
+        String s3Endpoint,
+        String s3Region,
+        String accessKey,
+        String secretKey,
+        String moraineExtension,
+        Duration attachTimeout,
+        Duration demoteTimeout) {
+
+    static final String PREFIX = "cluster";
+
+    /** 是否配置了集群模式。 */
+    public static boolean isEnabled(ServerConfiguration configuration) {
+        String name = configuration.getPluginProperties(PREFIX).get("name");
+        return name != null && !name.isBlank();
+    }
+
+    public static ClusterConfig from(ServerConfiguration configuration, Map<String, String> env) {
+        Map<String, String> p = configuration.getPluginProperties(PREFIX);
+        String name = require(p, "name");
+        String address = require(p, "address");
+        String nodeId = p.getOrDefault("node_id", address).trim();
+        URI lease = URI.create(require(p, "lease"));
+        if (!"s3".equalsIgnoreCase(lease.getScheme()) || lease.getHost() == null
+                || lease.getPath() == null || lease.getPath().length() <= 1) {
+            throw new ServerException("cluster.lease must look like s3://bucket/key, got " + lease);
+        }
+        String accessKey = env.get("AWS_ACCESS_KEY_ID");
+        String secretKey = env.get("AWS_SECRET_ACCESS_KEY");
+        if (accessKey == null || accessKey.isEmpty() || secretKey == null || secretKey.isEmpty()) {
+            throw new ServerException("cluster mode needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment");
+        }
+        if (!configuration.isDucklakeEnabled()) {
+            throw new ServerException("cluster mode needs data_dir=" + ServerConfiguration.DUCKLAKE_DATA_DIR);
+        }
+        String meta = configuration.getDucklakeMeta().trim();
+        String lower = meta.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("moraine:s3://") && !lower.startsWith("ducklake:moraine:s3://")) {
+            throw new ServerException("cluster mode needs ducklake_meta=moraine:s3://..., got " + meta);
+        }
+        if (!"READ_WRITE".equalsIgnoreCase(configuration.getAccess_mode())) {
+            throw new ServerException("cluster mode needs access_mode=READ_WRITE");
+        }
+        ClusterConfig c = new ClusterConfig(
+                name.trim(),
+                nodeId,
+                address.trim(),
+                lease.getHost(),
+                lease.getPath().substring(1),
+                p.getOrDefault("s3_endpoint", "").trim(),
+                p.getOrDefault("s3_region", "us-east-1").trim(),
+                accessKey,
+                secretKey,
+                require(p, "moraine_extension"),
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_ms", "4000").trim())),
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())));
+        if (c.attachTimeout().compareTo(c.leaseConfig().ttl()) >= 0) {
+            throw new ServerException("cluster.attach_timeout_ms must be shorter than the lease ttl ("
+                    + c.leaseConfig().ttl().toMillis() + " ms)");
+        }
+        return c;
+    }
+
+    public LeaseConfig leaseConfig() {
+        return LeaseConfig.defaults(name, nodeId, address);
+    }
+
+    /**
+     * 挂载 catalog 之前执行的语句：加载 moraine 与 httpfs，创建 S3 secret。
+     * 含凭据，调用方不得记录到日志。
+     */
+    public java.util.List<String> preAttachSql() {
+        StringBuilder secret = new StringBuilder("CREATE OR REPLACE SECRET slackerdb_cluster_s3 (TYPE s3")
+                .append(", KEY_ID '").append(literal(accessKey)).append("'")
+                .append(", SECRET '").append(literal(secretKey)).append("'")
+                .append(", REGION '").append(literal(s3Region)).append("'");
+        if (!s3Endpoint.isEmpty()) {
+            URI endpoint = URI.create(s3Endpoint);
+            String hostPort = endpoint.getAuthority();
+            secret.append(", ENDPOINT '").append(literal(hostPort)).append("'")
+                    .append(", URL_STYLE 'path'")
+                    .append(", USE_SSL ").append("https".equalsIgnoreCase(endpoint.getScheme()));
+        }
+        secret.append(")");
+        return java.util.List.of(
+                "LOAD httpfs",
+                "LOAD '" + literal(moraineExtension) + "'",
+                secret.toString());
+    }
+
+    private static String require(Map<String, String> p, String key) {
+        String v = p.get(key);
+        if (v == null || v.isBlank()) {
+            throw new ServerException("cluster." + key + " must be specified in cluster mode");
+        }
+        return v.trim();
+    }
+
+    private static String literal(String s) {
+        return s.replace("'", "''");
+    }
+
+    @Override
+    public String toString() {
+        // 不输出凭据
+        return "ClusterConfig[name=" + name + ", nodeId=" + nodeId + ", address=" + address
+                + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
+                + ", attachTimeout=" + attachTimeout + ", demoteTimeout=" + demoteTimeout + "]";
+    }
+}
