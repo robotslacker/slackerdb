@@ -133,7 +133,8 @@ public final class LeaseManager implements AutoCloseable {
                 return Optional.empty();
             }
             LeaseRecord r = observed.record();
-            return Optional.of(new LeaderInfo(r.term(), r.holder(), r.address()));
+            return Optional.of(new LeaderInfo(r.term(), r.holder(), r.address(),
+                    (nanoClock.getAsLong() - observedSinceNanos) / 1_000_000));
         }
     }
 

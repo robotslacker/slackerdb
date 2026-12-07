@@ -32,7 +32,8 @@ import java.util.function.Supplier;
  *       在其中加上 {@value #FORWARDED_BY} 参数再发给主节点，之后双向原样转发字节。</li>
  *   <li><b>目标</b>：取自租约（{@link LeaderInfo}），只转发给「持有者不是自己」的节点。暂时没有可用主节点时
  *       最多等 {@code leaderWait}，仍没有就回 {@code FATAL 57P03}。目标对握手回 {@code 57P03}（它已不是或还不是主节点）
- *       也算「暂无可用主节点」，继续等。</li>
+ *       也算「暂无可用主节点」，继续等。目标连不上、而它的租约刚续过（{@value #LIVE_LEASE_MS} ms 内）时，主节点活着、
+ *       只是本节点到不了它，再等也不会换主，立即回 {@code 57P03}，让多主机串的客户端换下一个节点。</li>
  *   <li><b>不连环转发</b>：带 {@value #FORWARDED_BY} 的连接说明发起方把本节点当作主节点，而本节点不是，
  *       直接回 {@code 57P03}，不再转发，避免各节点租约视图不一致时形成环路。</li>
  *   <li><b>换主</b>：后台每 {@value #WATCH_INTERVAL_MS} ms 检查一次，看到新任期就关闭所有连向旧任期主节点的连接；
@@ -57,6 +58,11 @@ final class StandbyListener implements AutoCloseable {
     private static final int MAX_STARTUP_LENGTH = 10_000;
     private static final long POLL_MS = 100;
     static final long WATCH_INTERVAL_MS = 200;
+    /**
+     * 主节点连不上、而租约在这段时间内刚续过：主节点活着，只是本节点到不了它（节点间断网）。
+     * 再等也不会换主，立即回 57P03，让多主机串的客户端换下一个节点。续约间隔 1 秒、读取间隔 1 秒，取 2.5 秒。
+     */
+    static final long LIVE_LEASE_MS = 2_500;
 
     private final ServerSocket server;
     private final Supplier<Optional<LeaderInfo>> leader;
@@ -217,6 +223,12 @@ final class StandbyListener implements AutoCloseable {
                     closeQuietly(upstream);
                     problem = "the primary " + target.holder() + " at " + target.address()
                             + " is unreachable (" + e.getMessage() + ")";
+                    if (target.renewedAgoMillis() < LIVE_LEASE_MS) {
+                        // 主节点仍在续约：不是换主，是本节点到不了它
+                        problem += " although its lease was renewed " + target.renewedAgoMillis()
+                                + " ms ago; connect to it directly";
+                        break;
+                    }
                 }
             }
             if (System.nanoTime() >= deadline) {

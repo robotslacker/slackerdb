@@ -110,6 +110,43 @@ class StandbyForwardingTest {
     }
 
     @Test
+    void an_unreachable_primary_that_still_renews_is_refused_at_once() throws Exception {
+        // 节点间断网：租约刚续过，但主节点地址连不上 → 不等 forward_wait，立即 57P03
+        int closedPort;
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+            closedPort = probe.getLocalPort();
+        }
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(
+                new LeaderInfo(4, "primary-1", "127.0.0.1:" + closedPort, 300));
+        try (StandbyListener standby = standby(view, Duration.ofSeconds(10))) {
+            long started = System.nanoTime();
+            SQLException e = assertThrows(SQLException.class, () -> connect(standby));
+            long tookMs = (System.nanoTime() - started) / 1_000_000;
+            assertEquals("57P03", e.getSQLState());
+            assertTrue(e.getMessage().contains("connect to it directly"), e.getMessage());
+            assertTrue(tookMs < 2_000, "took " + tookMs + " ms");
+        }
+    }
+
+    @Test
+    void an_unreachable_primary_whose_lease_went_quiet_is_waited_for() throws Exception {
+        // 主节点崩溃：租约不再变化 → 继续等（这里等满 600 ms 后回 57P03）
+        int closedPort;
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+            closedPort = probe.getLocalPort();
+        }
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(
+                new LeaderInfo(4, "primary-1", "127.0.0.1:" + closedPort, 3_000));
+        try (StandbyListener standby = standby(view, Duration.ofMillis(600))) {
+            long started = System.nanoTime();
+            SQLException e = assertThrows(SQLException.class, () -> connect(standby));
+            long tookMs = (System.nanoTime() - started) / 1_000_000;
+            assertEquals("57P03", e.getSQLState());
+            assertTrue(tookMs >= 550, "took " + tookMs + " ms");
+        }
+    }
+
+    @Test
     void a_standby_does_not_forward_to_itself() throws Exception {
         AtomicReference<LeaderInfo> view = new AtomicReference<>(new LeaderInfo(3, "standby-1", primaryAddress));
         try (StandbyListener standby = standby(view, Duration.ofMillis(300))) {
