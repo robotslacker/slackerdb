@@ -642,9 +642,10 @@ public class DBInstance {
                 }
             }
             if (ducklakeMode && !clusterPreAttachSql.isEmpty()) {
-                // 集群模式：moraine 的 ATTACH 在显式事务中（autoCommit=false）永不返回（实测，
-                // duckdb_jdbc 2.0.1.0 + moraine，新建与已有 catalog 皆然），因此挂载实例库与系统库期间
-                // 临时改为自动提交，挂载后恢复。见 docs/CLUSTER-POC-DESIGN.md「M2 结果」。
+                // 集群模式：S3 secret 必须在 ATTACH 之前提交。DuckLake 在自己的内部连接上挂载元数据
+                // catalog，看不到本连接尚未提交的 secret；moraine 拿不到凭据就退回 AWS 默认凭据链，
+                // 鉴权失败后 SlateDB 无限重试，ATTACH 永不返回。因此挂载实例库与系统库期间临时改为
+                // 自动提交，挂载后恢复。见 docs/CLUSTER-POC-DESIGN.md「M2 结果」问题 1。
                 backendSysConnection.commit();
                 backendSysConnection.setAutoCommit(true);
                 clusterAttachAutoCommit = true;
