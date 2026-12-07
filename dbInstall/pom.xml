@@ -16,7 +16,7 @@
 
     <artifactId>slackerdb-dbinstall</artifactId>
     <packaging>jar</packaging>
-    <name>dbInstall</name>
+    <name>slackerdb-dbinstall</name>
 
     <dependencyManagement>
         <dependencies>
