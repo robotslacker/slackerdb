@@ -1,0 +1,406 @@
+package org.slackerdb.cluster.lease;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+
+/**
+ * 基于租约对象的选主：竞选、续约、自我降级。
+ *
+ * <p>本类只负责「谁应该是主」，即可用性；写入正确性由 moraine 的写者 fencing 保证。
+ * 规则（docs/CLUSTER-POC-DESIGN.md「写入安全」）：
+ * <ol>
+ *   <li>先拿租约再挂载：赢得任期后进入 {@link NodeRole#ATTACHING}，调用方挂载完成后
+ *       调用 {@link #confirmPrimary(long)}，复读确认任期仍属于自己才成为主节点。</li>
+ *   <li>被封即降级、不自动重挂：{@link #reportFenced(long)} 进入 {@link NodeRole#DEMOTING}，
+ *       直到调用方断开 catalog 并调用 {@link #demotionComplete(boolean)} 才回到 StandBy。</li>
+ *   <li>续约失败即自我降级：自上次续约成功的写入发起时刻起超过 {@code demoteAfter}，立即降级。</li>
+ * </ol>
+ *
+ * <p>线程模型：{@link #tick()} 由单个租约线程按 {@code renewInterval} 调用（{@link #start()}），
+ * 也可由测试直接调用。S3 读写在锁外进行；状态变更在锁内进行，并用代数（generation）
+ * 丢弃在 I/O 期间已经过时的结果。{@link #isPrimaryValid()} 不加锁，可在每个事务前调用。
+ */
+public final class LeaseManager implements AutoCloseable {
+
+    private static final Logger logger = LoggerFactory.getLogger(LeaseManager.class);
+
+    private final LeaseConfig config;
+    private final LeaseStore store;
+    private final LeaseListener listener;
+    private final LongSupplier nanoClock;
+    private final long ttlNanos;
+    private final long demoteAfterNanos;
+
+    /** 保护以下可变状态。 */
+    private final Object lock = new Object();
+    /** 串行化 tick，保证同一时刻只有一组 I/O 在推进状态。 */
+    private final Object tickLock = new Object();
+
+    private volatile NodeRole role = NodeRole.STANDBY;
+    /** 主节点可以接受写入的截止时刻（单调时钟纳秒）；非主节点为 0。 */
+    private volatile long primaryUntilNanos;
+    private long generation;
+
+    /** 本节点持有的任期、最近一次写入的内容与 ETag、最近一次成功续约的写入发起时刻。 */
+    private long myTerm;
+    private LeaseRecord myRecord;
+    private String myEtag;
+    private long lastRenewStartNanos;
+
+    /** 观察到的租约版本，以及本节点第一次读到这个版本的时刻。 */
+    private VersionedLease observed;
+    private long observedSinceNanos;
+
+    private ScheduledExecutorService scheduler;
+
+    public LeaseManager(LeaseConfig config, LeaseStore store, LeaseListener listener, LongSupplier nanoClock) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.store = Objects.requireNonNull(store, "store");
+        this.listener = Objects.requireNonNull(listener, "listener");
+        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
+        this.ttlNanos = config.ttl().toNanos();
+        this.demoteAfterNanos = config.demoteAfter().toNanos();
+    }
+
+    public LeaseManager(LeaseConfig config, LeaseStore store, LeaseListener listener) {
+        this(config, store, listener, System::nanoTime);
+    }
+
+    /** 启动租约线程，按 renewInterval 周期调用 {@link #tick()}。 */
+    public synchronized void start() {
+        if (scheduler != null) {
+            return;
+        }
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "lease-" + config.nodeId());
+            t.setDaemon(true);
+            return t;
+        });
+        long period = config.renewInterval().toMillis();
+        scheduler.scheduleWithFixedDelay(() -> {
+            try {
+                tick();
+            } catch (RuntimeException e) {
+                logger.error("[LEASE] tick failed", e);
+            }
+        }, 0, period, TimeUnit.MILLISECONDS);
+    }
+
+    /** 停止租约线程。不会交出租约：调用方应先降级、断开 catalog，再用 demotionComplete(true) 交出。 */
+    @Override
+    public synchronized void close() {
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+            scheduler = null;
+        }
+    }
+
+    public NodeRole role() {
+        return role;
+    }
+
+    /** 本节点此刻是否可以接受写入：是主节点，且自上次续约成功起未超过 demoteAfter。 */
+    public boolean isPrimaryValid() {
+        return role == NodeRole.PRIMARY && nanoClock.getAsLong() - primaryUntilNanos < 0;
+    }
+
+    /** 本节点持有的任期；未持有时为 0。 */
+    public long term() {
+        synchronized (lock) {
+            return role == NodeRole.ATTACHING || role == NodeRole.PRIMARY ? myTerm : 0;
+        }
+    }
+
+    /**
+     * 当前主节点，供 StandBy 转发：最近读到的租约未交出且未超时时返回其持有者。
+     * 本节点是主节点时返回自己。选主期间返回空。
+     */
+    public Optional<LeaderInfo> leader() {
+        synchronized (lock) {
+            if (role == NodeRole.PRIMARY) {
+                return Optional.of(new LeaderInfo(myTerm, config.nodeId(), config.address()));
+            }
+            if (observed == null || observed.record().released()
+                    || nanoClock.getAsLong() - observedSinceNanos >= ttlNanos) {
+                return Optional.empty();
+            }
+            LeaseRecord r = observed.record();
+            return Optional.of(new LeaderInfo(r.term(), r.holder(), r.address()));
+        }
+    }
+
+    /** 一轮工作：主节点与挂载中的节点续约，StandBy 观察并在租约到期时竞选。 */
+    public void tick() {
+        synchronized (tickLock) {
+            NodeRole current = role;
+            switch (current) {
+                case ATTACHING, PRIMARY -> renew();
+                case STANDBY -> observe(true);
+                case DEMOTING -> observe(false);
+            }
+        }
+    }
+
+    /**
+     * 调用方挂载完成后确认成为主节点：复读租约，任期仍属于自己且未超过降级时限才返回 true。
+     * 返回 false 时本节点已进入 DEMOTING（或本就不在 ATTACHING），调用方必须断开 catalog。
+     */
+    public boolean confirmPrimary(long term) {
+        long gen;
+        synchronized (lock) {
+            if (role != NodeRole.ATTACHING || myTerm != term) {
+                return false;
+            }
+            gen = generation;
+        }
+        Optional<VersionedLease> current;
+        try {
+            current = store.read();
+        } catch (LeaseStoreException e) {
+            lose(gen, "cannot confirm term " + term + ": " + e.getMessage());
+            return false;
+        }
+        synchronized (lock) {
+            if (generation != gen || role != NodeRole.ATTACHING) {
+                return false;
+            }
+            boolean ours = current.isPresent()
+                    && current.get().record().term() == myTerm
+                    && current.get().record().holder().equals(config.nodeId())
+                    && !current.get().record().released();
+            long until = lastRenewStartNanos + demoteAfterNanos;
+            if (ours && nanoClock.getAsLong() - until < 0) {
+                role = NodeRole.PRIMARY;
+                primaryUntilNanos = until;
+                generation++;
+                logger.info("[LEASE] node {} is primary for term {}", config.nodeId(), myTerm);
+                return true;
+            }
+        }
+        lose(gen, "term " + term + " no longer held at confirmation");
+        return false;
+    }
+
+    /** 调用方的提交报 FENCED：立即降级。 */
+    public void reportFenced(long term) {
+        long gen;
+        synchronized (lock) {
+            if (myTerm != term || (role != NodeRole.ATTACHING && role != NodeRole.PRIMARY)) {
+                return;
+            }
+            gen = generation;
+        }
+        lose(gen, "writer fenced");
+    }
+
+    /** 主动交出主节点身份（计划内切换或停机）：进入 DEMOTING，之后照常 demotionComplete(true)。 */
+    public void stepDown(String reason) {
+        long gen;
+        synchronized (lock) {
+            if (role != NodeRole.ATTACHING && role != NodeRole.PRIMARY) {
+                return;
+            }
+            gen = generation;
+        }
+        lose(gen, "step down: " + reason);
+    }
+
+    /**
+     * 调用方已断开 catalog，回到 StandBy。{@code release} 为 true 时，若租约仍是本节点上次写入的版本，
+     * 就写入「已交出」，其他节点无需等待超时即可竞选。回到 StandBy 后至少再等一个完整租约周期
+     * 才会重新竞选。
+     */
+    public void demotionComplete(boolean release) {
+        LeaseRecord toRelease = null;
+        String etag = null;
+        synchronized (lock) {
+            if (role != NodeRole.DEMOTING) {
+                return;
+            }
+            if (release && myRecord != null && myEtag != null) {
+                toRelease = withWrite(myRecord, myRecord.renewCount(), true);
+                etag = myEtag;
+            }
+        }
+        if (toRelease != null) {
+            WriteOutcome outcome = store.replace(toRelease, etag);
+            logger.info("[LEASE] node {} released term {}: {}", config.nodeId(), toRelease.term(), outcome);
+        }
+        synchronized (lock) {
+            role = NodeRole.STANDBY;
+            generation++;
+            myRecord = null;
+            myEtag = null;
+            observed = null;
+        }
+    }
+
+    private void observe(boolean mayElect) {
+        Optional<VersionedLease> current;
+        try {
+            current = store.read();
+        } catch (LeaseStoreException e) {
+            logger.debug("[LEASE] read failed: {}", e.getMessage());
+            return;
+        }
+        long now = nanoClock.getAsLong();
+        long gen;
+        boolean expired;
+        synchronized (lock) {
+            if (current.isPresent()) {
+                VersionedLease v = current.get();
+                if (observed == null || !observed.etag().equals(v.etag())) {
+                    observed = v;
+                    observedSinceNanos = now;
+                }
+            } else {
+                observed = null;
+            }
+            if (!mayElect || role != NodeRole.STANDBY) {
+                return;
+            }
+            gen = generation;
+            expired = current.isEmpty()
+                    || current.get().record().released()
+                    || now - observedSinceNanos >= ttlNanos;
+        }
+        if (!expired) {
+            return;
+        }
+        if (current.isPresent() && !current.get().record().cluster().equals(config.cluster())) {
+            logger.error("[LEASE] lease object belongs to cluster {}, not {}; refusing to elect",
+                    current.get().record().cluster(), config.cluster());
+            return;
+        }
+        long term = current.map(v -> v.record().term() + 1).orElse(1L);
+        LeaseRecord mine = new LeaseRecord(config.cluster(), term, config.nodeId(), config.address(),
+                0, config.ttl().toMillis(), newWriteId(), false);
+        long start = nanoClock.getAsLong();
+        WriteOutcome outcome = current.isEmpty()
+                ? store.create(mine)
+                : store.replace(mine, current.get().etag());
+        String etag = resolve(outcome, mine);
+        if (etag == null) {
+            synchronized (lock) {
+                observed = null;
+            }
+            return;
+        }
+        synchronized (lock) {
+            if (generation != gen || role != NodeRole.STANDBY) {
+                return;
+            }
+            role = NodeRole.ATTACHING;
+            generation++;
+            myTerm = term;
+            myRecord = mine;
+            myEtag = etag;
+            lastRenewStartNanos = start;
+            observed = new VersionedLease(mine, etag);
+            observedSinceNanos = start;
+        }
+        logger.info("[LEASE] node {} won term {}", config.nodeId(), term);
+        listener.onAcquired(term);
+    }
+
+    private void renew() {
+        long gen;
+        LeaseRecord next;
+        String expected;
+        synchronized (lock) {
+            if (role != NodeRole.ATTACHING && role != NodeRole.PRIMARY) {
+                return;
+            }
+            gen = generation;
+            if (nanoClock.getAsLong() - lastRenewStartNanos >= demoteAfterNanos) {
+                next = null;
+                expected = null;
+            } else {
+                next = withWrite(myRecord, myRecord.renewCount() + 1, false);
+                expected = myEtag;
+            }
+        }
+        if (next == null) {
+            lose(gen, "renewal overdue");
+            return;
+        }
+        long start = nanoClock.getAsLong();
+        WriteOutcome outcome = store.replace(next, expected);
+        if (outcome instanceof WriteOutcome.Conflict c) {
+            lose(gen, "lease taken: " + c.detail());
+            return;
+        }
+        String etag = resolve(outcome, next);
+        synchronized (lock) {
+            if (generation != gen) {
+                return;
+            }
+            if (etag != null) {
+                myRecord = next;
+                myEtag = etag;
+                lastRenewStartNanos = start;
+                if (role == NodeRole.PRIMARY) {
+                    primaryUntilNanos = start + demoteAfterNanos;
+                }
+                return;
+            }
+            if (nanoClock.getAsLong() - lastRenewStartNanos < demoteAfterNanos) {
+                return;
+            }
+        }
+        lose(gen, "renewal overdue");
+    }
+
+    /**
+     * 把写入结果归结为「写入生效时的 ETag」或 null（未生效或无法确认）。
+     * 结果未知时重读对象：内容的 writeId 等于本次写入的，就说明写入已生效。
+     */
+    private String resolve(WriteOutcome outcome, LeaseRecord written) {
+        return switch (outcome) {
+            case WriteOutcome.Written w -> w.etag();
+            case WriteOutcome.Conflict c -> null;
+            case WriteOutcome.Unknown u -> {
+                try {
+                    Optional<VersionedLease> after = store.read();
+                    yield after.isPresent() && after.get().record().writeId().equals(written.writeId())
+                            ? after.get().etag()
+                            : null;
+                } catch (LeaseStoreException e) {
+                    yield null;
+                }
+            }
+        };
+    }
+
+    private void lose(long gen, String reason) {
+        long term;
+        synchronized (lock) {
+            if (generation != gen || (role != NodeRole.ATTACHING && role != NodeRole.PRIMARY)) {
+                return;
+            }
+            role = NodeRole.DEMOTING;
+            primaryUntilNanos = 0;
+            generation++;
+            term = myTerm;
+        }
+        logger.warn("[LEASE] node {} lost term {}: {}", config.nodeId(), term, reason);
+        listener.onLost(term, reason);
+    }
+
+    private LeaseRecord withWrite(LeaseRecord base, long renewCount, boolean released) {
+        return new LeaseRecord(base.cluster(), base.term(), base.holder(), base.address(),
+                renewCount, base.ttlMillis(), newWriteId(), released);
+    }
+
+    private static String newWriteId() {
+        return UUID.randomUUID().toString();
+    }
+}

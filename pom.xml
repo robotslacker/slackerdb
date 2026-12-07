@@ -26,6 +26,8 @@
 
     <modules>
         <module>common</module>
+        <!-- 集群 PoC（poc/cluster 分支）：基于 S3 条件写的租约选主 -->
+        <module>cluster</module>
         <module>plsql</module>
         <module>dbdriver</module>
         <module>dbserver</module>
