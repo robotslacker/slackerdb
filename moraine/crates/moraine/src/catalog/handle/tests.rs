@@ -830,3 +830,114 @@ async fn decoded_snapshots_are_owned_only_by_the_caller() {
     assert_eq!(catalog.memory_tally().projection_bytes, 0);
     catalog.close().await.unwrap();
 }
+
+/// Refuses every request, as a store reached with rejected credentials does.
+#[derive(Debug)]
+struct RefusingStore;
+
+impl std::fmt::Display for RefusingStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RefusingStore")
+    }
+}
+
+fn unauthenticated(path: &object_store::path::Path) -> object_store::Error {
+    object_store::Error::Unauthenticated {
+        path: path.to_string(),
+        source: "the access key was rejected".into(),
+    }
+}
+
+#[async_trait::async_trait]
+impl object_store::ObjectStore for RefusingStore {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        _payload: object_store::PutPayload,
+        _opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        Err(unauthenticated(location))
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        _opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        Err(unauthenticated(location))
+    }
+
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        _options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        Err(unauthenticated(location))
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        use futures::StreamExt;
+        locations
+            .map(|location| Err(unauthenticated(&location?)))
+            .boxed()
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        use futures::StreamExt;
+        let error = unauthenticated(&prefix.cloned().unwrap_or_default());
+        futures::stream::once(async move { Err(error) }).boxed()
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        Err(unauthenticated(&prefix.cloned().unwrap_or_default()))
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        _to: &object_store::path::Path,
+        _options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        Err(unauthenticated(from))
+    }
+}
+
+/// An open the store turns away for its credentials fails, naming the
+/// refusal, instead of retrying without end.
+#[tokio::test]
+async fn an_open_the_store_refuses_fails_on_its_credentials() {
+    let refusing: Arc<dyn object_store::ObjectStore> = Arc::new(RefusingStore);
+    let bound = std::time::Duration::from_secs(30);
+
+    let writer = tokio::time::timeout(
+        bound,
+        Catalog::open(Arc::clone(&refusing), CatalogOptions::default()),
+    )
+    .await
+    .expect("a refused open returns");
+    let message = writer.expect_err("a refused open fails").to_string();
+    assert!(message.contains("credentials"), "{message}");
+
+    let reader = tokio::time::timeout(
+        bound,
+        Catalog::open_read_only(refusing, CatalogOptions::default()),
+    )
+    .await
+    .expect("a refused read-only open returns");
+    let message = reader
+        .expect_err("a refused read-only open fails")
+        .to_string();
+    assert!(message.contains("credentials"), "{message}");
+}
