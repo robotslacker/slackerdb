@@ -24,15 +24,42 @@ public record NodeLayout(String installDir, boolean windows) {
 
     /** 安装目录下的路径。 */
     public String path(String relative) {
-        String sep = windows ? "\\" : "/";
-        String base = installDir == null ? "" : installDir.trim();
-        // 框架把安装目录统一成 / 分隔；Windows 节点上统一成 \，避免生成 C:/a\b 这种混合路径
-        base = windows ? base.replace('/', '\\') : base.replace('\\', '/');
+        String base = nativePath(installDir == null ? "" : installDir.trim());
         while (base.endsWith("/") || base.endsWith("\\")) {
             base = base.substring(0, base.length() - 1);
         }
-        String rel = windows ? relative.replace('/', '\\') : relative.replace('\\', '/');
-        return base + sep + rel;
+        return base + separator() + (backslash() ? relative.replace('/', '\\') : relative.replace('\\', '/'));
+    }
+
+    /**
+     * 把节点上的路径统一成节点的分隔符：Linux 一律用 {@code /}；Windows 只有盘符或 UNC 路径才换成 {@code \}
+     * （框架把路径统一成 {@code /}，换回来避免生成 {@code C:/a\b} 这种混合路径）。
+     * Windows 节点上的 {@code /xxx} 不是 Windows 路径（只出现在本机模拟 Windows 的测试里），保持原样——
+     * 否则 {@code /tmp/x} 会变成 {@code \tmp\x}，在 POSIX 文件系统上成了当前目录下名字带反斜杠的文件。
+     */
+    public String nativePath(String p) {
+        if (p == null) {
+            return null;
+        }
+        if (!windows) {
+            return p.replace('\\', '/');
+        }
+        return isWindowsPath(p) ? p.replace('/', '\\') : p;
+    }
+
+    /** 安装目录下路径用的分隔符。 */
+    public String separator() {
+        return backslash() ? "\\" : "/";
+    }
+
+    private boolean backslash() {
+        return windows && isWindowsPath(installDir == null ? "" : installDir.trim());
+    }
+
+    /** 盘符路径（{@code C:...}）或 UNC 路径（{@code \\server\share}、{@code //server/share}）。 */
+    public static boolean isWindowsPath(String p) {
+        return (p.length() >= 2 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':')
+                || p.startsWith("\\\\") || p.startsWith("//");
     }
 
     public String databasesDir() {

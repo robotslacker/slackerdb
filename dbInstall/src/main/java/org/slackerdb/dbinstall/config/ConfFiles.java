@@ -23,7 +23,7 @@ public final class ConfFiles {
     /** dbserver.conf 的键值（顺序即写出顺序）。 */
     public static Map<String, String> serverEntries(Instance i, NodeLayout l, SharedSettings shared) {
         Map<String, String> m = new LinkedHashMap<>();
-        String dataDir = targetPath(i.dataDir(), l);
+        String dataDir = l.nativePath(i.dataDir());
         m.put("data", i.name());
         switch (i.type()) {
             case STANDALONE -> {
@@ -33,8 +33,8 @@ public final class ConfFiles {
             }
             case STANDALONE_LAKE -> {
                 m.put("data_dir", ":ducklake:");
-                m.put("ducklake_meta", join(dataDir, i.name() + ".ducklake", l.windows()));
-                m.put("ducklake_path", join(dataDir, i.name() + "_lake", l.windows()) + (l.windows() ? "\\" : "/"));
+                m.put("ducklake_meta", join(dataDir, i.name() + ".ducklake", l));
+                m.put("ducklake_path", join(dataDir, i.name() + "_lake", l) + sep(dataDir, l));
             }
             case CLUSTER_LAKE -> {
                 m.put("data_dir", ":ducklake:");
@@ -44,7 +44,7 @@ public final class ConfFiles {
         }
         m.put("extension_dir", l.extensionsDir());
         m.put("daemon", "false");
-        m.put("log", "CONSOLE," + join(l.logDir(i.name()), "dbserver.log", l.windows()));
+        m.put("log", "CONSOLE," + join(l.logDir(i.name()), "dbserver.log", l));
         m.put("port", Integer.toString(i.port()));
         m.put("port_x", Integer.toString(i.portX()));
         m.put("bind", "0.0.0.0");
@@ -57,7 +57,7 @@ public final class ConfFiles {
     /** dbproxy.conf 的键值。代理通过组播（listener_address）发现同一个库在各节点上的 dbserver。 */
     public static Map<String, String> proxyEntries(Instance i, NodeLayout l) {
         Map<String, String> m = new LinkedHashMap<>();
-        m.put("log", "CONSOLE," + join(l.logDir(i.name()), "dbproxy.log", l.windows()));
+        m.put("log", "CONSOLE," + join(l.logDir(i.name()), "dbproxy.log", l));
         m.put("daemon", "false");
         m.put("port", Integer.toString(i.proxyPort()));
         m.put("port_x", Integer.toString(i.proxyPortX()));
@@ -88,19 +88,15 @@ public final class ConfFiles {
         return t.isSingleNode();
     }
 
-    static String join(String dir, String name, boolean windows) {
+    static String join(String dir, String name, NodeLayout l) {
         if (dir == null) {
             return name;
         }
-        String sep = windows ? "\\" : "/";
-        return dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + sep + name;
+        return dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + sep(dir, l) + name;
     }
 
-    /** 响应文件里的路径按目标平台的分隔符写入配置（Windows 安装器也可能管理 Linux 节点）。 */
-    static String targetPath(String path, NodeLayout layout) {
-        if (path == null) {
-            return null;
-        }
-        return layout.windows() ? path.replace('/', '\\') : path.replace('\\', '/');
+    /** {@code dir} 下的分隔符：Windows 节点上的 Windows 路径用 {@code \}，其余用 {@code /}。 */
+    private static String sep(String dir, NodeLayout l) {
+        return l.windows() && NodeLayout.isWindowsPath(dir) ? "\\" : "/";
     }
 }

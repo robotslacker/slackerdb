@@ -25,8 +25,8 @@ public class DbTargetPage extends SelectSoftwareTargetPage {
         if (op == Operation.INSTALL || (op == Operation.ADD_NODES && getList(Keys.ADD_NODES).contains(host.name()))) {
             return super.checkAccess(host, dir);
         }
-        String sep = host.isWindows() ? "\\" : "/";
-        if (!host.exists(dir + sep + MARKER)) {
+        // 框架的路径统一用 / 分隔（Windows 也接受）；按平台拼 \ 会让本机模拟的 Windows 节点找错文件
+        if (!host.exists(dir + "/" + MARKER)) {
             return Result.error(DIR, msg("page.target.notInstalled", host.name(), dir));
         }
         return Result.ok();

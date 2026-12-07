@@ -2,8 +2,6 @@ package org.slackerdb.dbinstall;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbinstall.pages.DatabasePage;
 import org.slackerdb.installer.Language;
@@ -170,9 +168,9 @@ class DbInstallTest {
         ok(INSTALL);
     }
 
+    /** 本机模拟 Windows 节点（任何 OS 上都跑）：路径、WinSW 服务 XML。 */
     @Test
-    @EnabledOnOs(OS.WINDOWS)
-    void windowsInstallAndCreate() {
+    void windowsInstallAndCreate() throws Exception {
         tester.platform("windows-x64");
         TestRun install = ok(INSTALL);
         assertTrue(install.exists("slackerdb/jdk/bin/java.exe"));
@@ -186,6 +184,11 @@ class DbInstallTest {
         assertTrue(conf.contains("extension_dir=" + tester.root().resolve("slackerdb/extensions")), conf);
         assertTrue(create.exists("slackerdb/service/slackerdb-sales-server.xml"));
         assertTrue(create.read("slackerdb/service/slackerdb-sales-server.xml").contains("java.exe"));
+        assertTrue(create.exists("slackerdb/node/dbdesk-profiles.json"));
+        // 回归：POSIX 安装目录被换成 \var\... 后，文件会写到当前目录下名字带反斜杠的文件里
+        try (Stream<Path> cwd = Files.list(Path.of("").toAbsolutePath())) {
+            assertEquals(List.of(), cwd.map(p -> p.getFileName().toString()).filter(n -> n.contains("\\")).toList());
+        }
     }
 
     @Test

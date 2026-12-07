@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.slackerdb.dbinstall.config.DeskProfiles;
 import org.slackerdb.dbinstall.config.KvEditor;
 import org.slackerdb.dbinstall.model.Instance;
+import org.slackerdb.dbinstall.model.NodeLayout;
 import org.slackerdb.dbinstall.model.ParamDef;
 import org.slackerdb.dbinstall.model.Parameters;
 import org.slackerdb.dbinstall.model.SharedSettings;
@@ -97,5 +98,20 @@ class ConfigTest {
             }
         }
         assertThrows(IllegalStateException.class, () -> Parameters.parse("parameters:\n  - key: x\n    type: float\n"));
+    }
+
+    @Test
+    void nodeLayoutPaths() {
+        // 真实 Windows：框架给的 C:/ 路径换成 \
+        assertEquals("C:\\slackerdb\\databases\\sales\\dbserver.conf",
+                new NodeLayout("C:/slackerdb/", true).serverConf("sales"));
+        assertEquals("\\\\srv\\share\\x\\jdk\\bin\\java.exe", new NodeLayout("//srv/share/x", true).java());
+        assertEquals("D:\\data", new NodeLayout("C:/x", true).nativePath("D:/data"));
+        // 本机模拟 Windows：POSIX 路径保持原样（回归：曾变成 \tmp\x，在当前目录下生成怪文件）
+        assertEquals("/tmp/x/node/dbdesk.env", new NodeLayout("/tmp/x", true).deskEnv());
+        assertEquals("/tmp/data", new NodeLayout("/tmp/x", true).nativePath("/tmp/data"));
+        // Linux：一律 /
+        assertEquals("/opt/slackerdb/jdk/bin/java", new NodeLayout("/opt/slackerdb", false).java());
+        assertEquals("/data/a", new NodeLayout("/opt/slackerdb", false).nativePath("\\data\\a"));
     }
 }
