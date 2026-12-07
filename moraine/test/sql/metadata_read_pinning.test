@@ -1,0 +1,407 @@
+# name: test/sql/metadata_read_pinning.test
+# group: [moraine]
+#
+# One DuckLake transaction's view of the metadata catalog, while another
+# connection commits under it.
+#
+# DuckLake resolves a transaction's snapshot by reading `ducklake_snapshot`
+# twice in one statement — the row whose id is the maximum, and the maximum
+# itself. Each scan of a synthesized `ducklake_*` table is one dump, and two
+# dumps observe two committed heads, so a commit or an expiry landing between
+# them leaves the maximum naming a row the other scan never saw. DuckLake
+# reports the tear as "No snapshot found" and cannot re-resolve, because it
+# was handed an empty result rather than a typed error.
+#
+# Each DuckDB transaction holds one fixed store read scope. Independent scans
+# from that scope observe the same rows. That is what this pins:
+# a commit landing under an open reader does not change what the reader's
+# transaction sees, and the reader's next transaction sees it.
+#
+# Two connections over one instance are the only way to overlap a commit with
+# an open reader, which is what this runner gives and the CLI cannot.
+#
+# Skipped unless the packaged Moraine extension is named in the
+# environment; `cargo xtask e2e` supplies it.
+
+require-env MORAINE_DUCKDB_EXT
+
+require-env MORAINE_EXTENSION_DIR
+
+# As in commit_concurrency.test: pin one thread so the connections, not the
+# scheduler, are the concurrency.
+statement ok
+SET threads=1;
+
+statement ok
+SET extension_directory='{MORAINE_EXTENSION_DIR}';
+
+statement ok
+LOAD parquet;
+
+statement ok
+LOAD '{MORAINE_DUCKDB_EXT}';
+
+statement ok
+ATTACH 'ducklake:moraine:{TEST_DIR}/pin-store' AS lake (DATA_PATH '{TEST_DIR}/pin-data/');
+
+statement ok
+CREATE TABLE lake.main.t(a BIGINT);
+
+statement ok con1
+BEGIN;
+
+# con1's first read materializes `ducklake_snapshot` for its transaction.
+# Held in a connection-local variable so every comparison below is against
+# what con1 itself saw, and none needs an absolute snapshot id.
+statement ok con1
+SET VARIABLE baseline = (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot);
+
+statement ok con2
+INSERT INTO lake.main.t VALUES (1);
+
+# The commit landed under con1, and con1 still reads the rows it took. A
+# second dump here would have returned con2's snapshot as well.
+query I con1
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot) = getvariable('baseline');
+----
+true
+
+# The shape DuckLake's own resolution uses, inside the same transaction: one
+# statement, two scans of the table. Both are the same row set, so the
+# maximum resolves to a row rather than to nothing.
+query I con1
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot);
+----
+1
+
+statement ok con1
+COMMIT;
+
+# The pin is the transaction's, not the connection's: con1's next
+# transaction sees the commit.
+query I con1
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot) > getvariable('baseline');
+----
+true
+
+query I con1
+SELECT count(*) FROM lake.main.t;
+----
+1
+
+# A writing transaction is not pinned this way: it reads through its staged
+# transaction, so it must still see its own uncommitted rows across
+# statements. One INSERT, then a read of the table it wrote, both inside one
+# transaction — DuckLake's commit path depends on exactly this.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO lake.main.t VALUES (2);
+
+query I con1
+SELECT count(*) FROM lake.main.t;
+----
+2
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM lake.main.t;
+----
+2
+
+# Every snapshot the exchange minted is intact and consecutive.
+query I
+SELECT count(*) = max(snapshot_id) + 1 FROM __ducklake_metadata_lake.ducklake_snapshot;
+----
+true
+
+# Rows dumped for one transaction are held for the next, keyed on the store's
+# head stamp, so a quiet catalog re-crosses the ABI once per commit rather
+# than once per transaction. Held rows must never outlive the state they
+# stand at, which is what the rest of this file pins: each round commits on
+# one connection and reads on the other, so a stamp that failed to
+# invalidate would serve the round's reader the previous round's rows.
+statement ok con2
+INSERT INTO lake.main.t VALUES (3);
+
+query I con1
+SELECT count(*) FROM lake.main.t;
+----
+3
+
+statement ok con2
+INSERT INTO lake.main.t VALUES (4);
+
+query I con1
+SELECT count(*) FROM lake.main.t;
+----
+4
+
+# Two held tables read in one statement, so a stale hold on either would
+# disagree with the other: every data file the file table names belongs to a
+# snapshot the snapshot table has, and the snapshot lineage is unbroken.
+query II con1
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file f
+        WHERE f.begin_snapshot > (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot)),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot) = max(snapshot_id) + 1
+FROM __ducklake_metadata_lake.ducklake_snapshot;
+----
+0	true
+
+# A batch that mints no snapshot still moves the stamp's other half. Setting
+# an option is such a batch: the snapshot id is unchanged, so rows held under
+# it would keep serving if the batch count were not part of the key.
+statement ok con2
+CALL lake.set_option('parquet_compression', 'zstd');
+
+query I con1
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_metadata
+WHERE key = 'parquet_compression' AND value = 'zstd';
+----
+1
+
+# The block cache reports what it served, so the budgets can be sized from
+# measured curves instead of from the defaults. Handle-free, because the
+# budget is the process's: every attached store reads through the one cache.
+query I
+SELECT count(*) FROM moraine_cache_tally();
+----
+1
+
+# Disk-tier hits are a subset of the hits, and none without a disk tier.
+query I
+SELECT metadata_disk_hits <= metadata_hits AND block_disk_hits <= block_hits
+       AND metadata_disk_hits + block_disk_hits = 0
+FROM moraine_cache_tally();
+----
+true
+
+# Named a lake, the same row is that attach's share of the one cache —
+# which is what says who is spending the budget the process-wide numbers
+# report.
+query I
+SELECT count(*) FROM moraine_cache_tally('lake');
+----
+1
+
+# Cache sizing is process-wide and exposes actual in-memory occupancy.
+query I
+SELECT count(*) FROM moraine_cache_status();
+----
+1
+
+query I
+SELECT metadata_occupancy_bytes <= metadata_capacity_bytes
+   AND block_occupancy_bytes <= block_capacity_bytes
+   AND auxiliary_metadata_occupancy_bytes <= auxiliary_metadata_capacity_bytes
+FROM moraine_cache_status();
+----
+true
+
+# SlateDB's physical object-store requests are reported per attach. Local
+# storage uses the same instrumentation seam as S3, so this contract proves
+# the SQL surface without making the ordinary e2e gate network-dependent.
+query I
+SELECT count(*) FROM moraine_object_store_tally('lake');
+----
+1
+
+query I
+SELECT main_gets > 0 AND main_puts > 0
+   AND errors <= main_gets + main_puts + main_deletes + main_heads + main_lists
+              + wal_gets + wal_puts + wal_deletes + wal_heads + wal_lists
+   AND main_get_ms >= 0 AND main_put_ms >= 0 AND main_delete_ms >= 0
+   AND wal_get_ms >= 0 AND wal_put_ms >= 0 AND wal_delete_ms >= 0
+   AND main_head_ms >= 0 AND wal_head_ms >= 0
+FROM moraine_object_store_tally('lake');
+----
+true
+
+# An open lists the manifest directory and probes for the end of the
+# write-ahead log; neither is a read that returns bytes.
+query I
+SELECT main_lists > 0 AND main_heads > 0 FROM moraine_object_store_tally('lake');
+----
+true
+
+# An attach cannot have served more than the process it reads through.
+query I
+SELECT (SELECT metadata_hits + block_hits FROM moraine_cache_tally('lake'))
+    <= (SELECT metadata_hits + block_hits FROM moraine_cache_tally());
+----
+true
+
+# The per-lake form reports absence the same way the process-wide one
+# does: a rate is NULL exactly when nothing was looked up, never zero.
+# (A catalog this small is served from the memtable, so an attach can
+# genuinely have looked nothing up.)
+query I
+SELECT (metadata_hit_rate IS NOT NULL) = ((metadata_hits + metadata_misses) > 0)
+FROM moraine_cache_tally('lake');
+----
+true
+
+# Rates are NULL before a lookup and a fraction after — never zero for
+# "nothing asked", which a monitoring query would read as a cold cache.
+query I
+SELECT metadata_hit_rate IS NULL OR metadata_hit_rate BETWEEN 0 AND 1
+FROM moraine_cache_tally();
+----
+true
+
+# Hits and misses are counted apart per slot and add up to the lookups.
+query I
+SELECT metadata_hit_rate IS NOT NULL
+   = ((metadata_hits + metadata_misses) > 0)
+FROM moraine_cache_tally();
+----
+true
+
+# Data files are DuckDB's to cache, not moraine's, and DuckDB does cache
+# them: a lake read goes through its caching file system, which is what
+# keeps the data tier inside `memory_limit`. This pins that, and pins the
+# two shapes that make a working cache look like an absent one.
+#
+# Past the inlining row limit deliberately — below it a table has no
+# Parquet file at all and every reading below would be vacuous.
+statement ok con1
+SET enable_external_file_cache = true;
+
+# DuckDB leaves local files to the OS page cache unless asked otherwise,
+# and this harness reads local files; a deployment's `s3://` path is cached
+# either way.
+statement ok con1
+SET cache_local_files = true;
+
+statement ok con1
+CREATE TABLE lake.main.wide AS SELECT range AS a FROM range(500);
+
+# First shape: a lake `count(*)` is answered from catalog statistics and
+# opens no data file, so it caches nothing no matter how the reader works.
+query I con1
+SELECT count(*) FROM lake.main.wide;
+----
+500
+
+query I con1
+SELECT count(*) FROM duckdb_external_file_cache()
+WHERE path LIKE '%pin-data%';
+----
+0
+
+# A read that touches data does cache — the lake path reaches the caching
+# file system. A regression that routes lake reads around it fails here.
+statement ok con1
+SELECT sum(a) FROM lake.main.wide WHERE a % 7 = 3;
+
+query I con1
+SELECT count(*) > 0 FROM duckdb_external_file_cache()
+WHERE path LIKE '%pin-data%';
+----
+true
+
+# Second shape: what the cache holds is the whole file, not a reading to
+# compare against. A file this small is one cache block, so the read above
+# already holds all of it and forcing the prefetch a deployment's `s3://`
+# path takes anyway adds nothing. Against the size the catalog recorded
+# rather than a byte count: how large DuckLake writes a 500-row file is not
+# this test's business.
+statement ok con1
+SET prefetch_all_parquet_files = true;
+
+statement ok con1
+SELECT sum(a) FROM lake.main.wide WHERE a % 11 = 5;
+
+query I con1
+SELECT (SELECT coalesce(sum(nr_bytes), 0) FROM duckdb_external_file_cache()
+        WHERE path LIKE '%pin-data%')
+     = (SELECT sum(data_file.file_size_bytes)
+        FROM __ducklake_metadata_lake.ducklake_data_file AS data_file
+        JOIN __ducklake_metadata_lake.ducklake_table AS tables USING (table_id)
+        WHERE tables.table_name = 'wide' AND tables.end_snapshot IS NULL
+          AND data_file.end_snapshot IS NULL);
+----
+true
+
+# A scan narrowed to one table is held the same way, under the scope as
+# well as the kind and the stamp. A hold that ignored the stamp would serve
+# the table's files from before a commit; one that ignored the scope would
+# serve another table's rows for them. Inlining off, so every insert writes
+# a data file for the narrowed scan to find.
+statement ok
+ATTACH 'ducklake:moraine:{TEST_DIR}/pin-scope-store' AS scoped (
+  DATA_PATH '{TEST_DIR}/pin-scope-data/', DATA_INLINING_ROW_LIMIT 0);
+
+statement ok
+CREATE TABLE scoped.main.one(a BIGINT);
+
+statement ok
+CREATE TABLE scoped.main.two(a BIGINT);
+
+statement ok
+INSERT INTO scoped.main.one VALUES (1);
+
+statement ok
+INSERT INTO scoped.main.two VALUES (1);
+
+# Narrowing needs the table id as a literal, so it is pinned rather than
+# assumed.
+query IT
+SELECT table_id, table_name FROM __ducklake_metadata_scoped.ducklake_table
+WHERE end_snapshot IS NULL ORDER BY table_id;
+----
+1	one
+2	two
+
+statement ok con1
+SET VARIABLE one_files = (
+  SELECT count(*) FROM __ducklake_metadata_scoped.ducklake_data_file
+  WHERE table_id = 1 AND end_snapshot IS NULL
+);
+
+statement ok con2
+INSERT INTO scoped.main.one VALUES (2);
+
+# The narrowed rows con1 held stand at the stamp before con2's commit, so
+# this re-reads rather than serving them.
+query I con1
+SELECT (SELECT count(*) FROM __ducklake_metadata_scoped.ducklake_data_file
+        WHERE table_id = 1 AND end_snapshot IS NULL) = getvariable('one_files') + 1;
+----
+true
+
+# And the other table's narrowed read is its own run, not the one just
+# held for table 1.
+query I con1
+SELECT count(*) FROM __ducklake_metadata_scoped.ducklake_data_file
+WHERE table_id = 2 AND end_snapshot IS NULL;
+----
+1
+
+# The narrowed read and the whole one agree inside one transaction, which a
+# hold keyed by kind alone could not promise once either had run.
+query I con1
+SELECT (SELECT count(*) FROM __ducklake_metadata_scoped.ducklake_data_file WHERE table_id = 1)
+     = (SELECT count(*) FROM (SELECT * FROM __ducklake_metadata_scoped.ducklake_data_file)
+        WHERE table_id = 1);
+----
+true
+
+# Completed transactions do not leave decoded metadata rows on the attach.
+query I
+SELECT held_metadata_bytes = 0 FROM moraine_memory_tally('scoped');
+----
+true
+
+# The auxiliary slot's share is configurable and comes out of the budget it
+# divides rather than adding to it, so a caller sets the whole size.
+query I
+SELECT auxiliary_metadata_capacity_bytes > 0
+   AND auxiliary_metadata_capacity_bytes < metadata_capacity_bytes + block_capacity_bytes
+FROM moraine_cache_status();
+----
+true

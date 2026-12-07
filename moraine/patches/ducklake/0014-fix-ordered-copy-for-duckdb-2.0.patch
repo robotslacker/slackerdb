@@ -1,0 +1,88 @@
+diff --git a/src/functions/ducklake_compaction_functions.cpp b/src/functions/ducklake_compaction_functions.cpp
+index 3a42ffac3..9553c09de 100644
+--- a/src/functions/ducklake_compaction_functions.cpp
++++ b/src/functions/ducklake_compaction_functions.cpp
+@@ -86,9 +86,6 @@ PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context,
+ 		}
+ 		transaction.ReleaseMetadataTransaction();
+ 	}
+-	if (ordered_input) {
+-		DuckLakeInsert::PreserveSortedOrder(child.Cast<PhysicalCopyToFile>());
+-	}
+ 	return planner.Make<DuckLakeCompaction>(types, table, std::move(source_files), std::move(encryption_key),
+ 	                                        partition_id, std::move(partition_values), row_id_start, child, type);
+ }
+@@ -769,7 +766,9 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
+ 	bool merge_in_order = type == CompactionType::MERGE_ADJACENT_TABLES && files_are_adjacent;
+ 	copy->table_index = binder.GenerateTableIndex();
+ 	if (!merge_in_order) {
+-		copy->preserve_order = PreserveOrderType::DONT_PRESERVE_ORDER;
++		// a sorted rewrite keeps its order across the files it rotates
++		copy->preserve_order =
++		    sort_applied ? PreserveOrderType::PRESERVE_ORDER : PreserveOrderType::DONT_PRESERVE_ORDER;
+ 	} else {
+ 		auto &fs = FileSystem::GetFileSystem(context);
+ 		copy->file_path = copy->filename_pattern.CreateFilename(fs, copy->file_path, "parquet", 0);
+@@ -789,7 +788,6 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
+ 	auto compaction = make_uniq<DuckLakeLogicalCompaction>(
+ 	    binder.GenerateTableIndex(), table, std::move(actionable_source_files), std::move(copy_input.encryption_key),
+ 	    partition_id, std::move(partition_values), target_row_id_start, type);
+-	compaction->ordered_input = sort_applied && !merge_in_order;
+ 	compaction->children.push_back(std::move(copy));
+ 	return std::move(compaction);
+ }
+diff --git a/src/include/functions/ducklake_compaction_functions.hpp b/src/include/functions/ducklake_compaction_functions.hpp
+index 75861c2ad..effacf847 100644
+--- a/src/include/functions/ducklake_compaction_functions.hpp
++++ b/src/include/functions/ducklake_compaction_functions.hpp
+@@ -58,8 +58,6 @@ public:
+ 	vector<Value> partition_values;
+ 	optional_idx row_id_start;
+ 	CompactionType type;
+-	//! Whether the rows reach the rotating copy in the order they must be written in
+-	bool ordered_input = false;
+
+ public:
+ 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override;
+diff --git a/src/include/storage/ducklake_insert.hpp b/src/include/storage/ducklake_insert.hpp
+index f5d98ad12..1d976951c 100644
+--- a/src/include/storage/ducklake_insert.hpp
++++ b/src/include/storage/ducklake_insert.hpp
+@@ -139,8 +139,6 @@ public:
+ 	                                                 idx_t data_inlining_row_limit);
+ 	static PhysicalOperator &PlanCopyForInsert(ClientContext &context, PhysicalPlanGenerator &planner,
+ 	                                           DuckLakeCopyInput &copy_input, optional_ptr<PhysicalOperator> plan);
+-	//! Makes the copy write sorted input in order, even when it rotates files
+-	static void PreserveSortedOrder(PhysicalCopyToFile &physical_copy);
+ 	static PhysicalOperator &PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
+ 	                                    DuckLakeTableEntry &table, string encryption_key);
+ 	static void RemoveEmptyFiles(ClientContext &context, DuckLakeInsertGlobalState &gstate);
+diff --git a/src/storage/ducklake_insert.cpp b/src/storage/ducklake_insert.cpp
+index 7d6e9e98a..e642c52a9 100644
+--- a/src/storage/ducklake_insert.cpp
++++ b/src/storage/ducklake_insert.cpp
+@@ -676,20 +676,11 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
+
+ 	copy.SetEstimatedCardinality(1);
+ 	copy.ResolveOperatorTypes();
+-	auto &physical_copy = planner.CreatePlan(copy, *plan).Cast<PhysicalCopyToFile>();
+-	if (copy_input.ordered_input) {
+-		PreserveSortedOrder(physical_copy);
++	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
++		// the rows are sorted: the copy keeps their order across the files it rotates
++		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
+ 	}
+-	return physical_copy;
+-}
+-
+-void DuckLakeInsert::PreserveSortedOrder(PhysicalCopyToFile &physical_copy) {
+-	if (!physical_copy.function.execution_mode) {
+-		return;
+-	}
+-	// the rows are sorted and the batch copy operator does not rotate files by size
+-	auto execution_mode = physical_copy.function.execution_mode(true, false);
+-	physical_copy.parallel = execution_mode == CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
++	return planner.CreatePlan(copy, *plan);
+ }
+
+ PhysicalOperator &DuckLakeInsert::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,

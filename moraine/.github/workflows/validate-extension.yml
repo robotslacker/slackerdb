@@ -1,0 +1,67 @@
+name: Validate the extension
+# Prove every uploaded build in the engine its users run: load the artifact
+# into the stock CLI for the DuckDB it was built for, on a runner of that
+# platform, and exercise the bundled DuckLake's patch series. Called by the
+# two workflows that publish, each after its build, with the releases that
+# build covered.
+on:
+  workflow_dispatch:
+    inputs:
+      duckdb_versions:
+        description: JSON array of DuckDB releases to validate.
+        required: true
+        default: '["v2.0.1"]'
+        type: string
+      source_run_id:
+        description: Workflow run containing the built extension artifacts.
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      duckdb_versions:
+        description: JSON array of the DuckDB releases to prove a build for.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    name: Validate ${{ matrix.duckdb_version }} on ${{ matrix.target.platform }}
+    strategy:
+      fail-fast: false
+      # Every release the manifest supports, on every platform a release
+      # publishes: a build nothing loads is a build nobody proved.
+      matrix:
+        duckdb_version: ${{ fromJson(inputs.duckdb_versions) }}
+        target:
+          - platform: linux_amd64
+            runner: ubuntu-24.04
+          - platform: linux_arm64
+            runner: ubuntu-24.04-arm
+          - platform: osx_arm64
+            runner: macos-15
+          - platform: osx_amd64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.target.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: moraine-${{ matrix.duckdb_version }}-extension-${{ matrix.target.platform }}
+          path: artifact
+          run-id: ${{ inputs.source_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Declared after rust-cache so this save fires before rust-cache's
+      # post-step cleanup of unrecognized target/ directories.
+      - uses: actions/cache@v6
+        with:
+          path: target/duckdb-cli
+          key: duckdb-cli-${{ matrix.target.platform }}-${{ matrix.duckdb_version }}
+      - run: >-
+          cargo run -q -p xtask -- validate-release-artifact
+          ${{ matrix.duckdb_version }} ${{ matrix.target.platform }}
+          artifact/moraine.duckdb_extension

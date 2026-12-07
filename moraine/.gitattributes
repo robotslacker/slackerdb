@@ -1,0 +1,3 @@
+# 本目录为上游 moraine 源码副本：不做任何行尾转换，保持与上游逐字节一致。
+# 否则 Windows 上 core.autocrlf=true 会把 patches/ducklake/*.patch 等检出为 CRLF，导致补丁应用失败。
+* -text

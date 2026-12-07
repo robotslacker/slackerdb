@@ -1,0 +1,62 @@
+# moraine 来源说明
+
+本目录是 moraine 的源码副本（vendored），由 SlackerDB 工程统一维护。
+**只在 https://gitee.com/RobotSlacker/slackerdb 中维护本目录**，不再单独维护 fork 仓库。
+
+## 来源
+
+| 项目 | 值 |
+| --- | --- |
+| 来源仓库 | https://github.com/robotslacker/moraine （fork 自 https://github.com/morainedb/moraine ） |
+| 分支 | main |
+| 来源 commit | `92356318ba51c8ca5722cbcd7492833674093a7e` |
+| commit 时间 | 2026-12-05 21:55:04 -0500 |
+| commit 标题 | test: name the key-spreading offset and borrow handles in one place (#555) |
+| moraine 版本 | 0.10.0（`Cargo.toml` workspace 版本） |
+| 引入 SlackerDB 的时间 | 2026-12-06 |
+| 许可 | MIT OR Apache-2.0（见本目录 `LICENSE-MIT`、`LICENSE-APACHE`） |
+
+## 子模块（在 SlackerDB 仓库根目录的 `.gitmodules` 中登记）
+
+| 路径 | 仓库 | 固定的 commit | 说明 |
+| --- | --- | --- | --- |
+| `moraine/duckdb` | https://github.com/duckdb/duckdb | `8d78114e90a53823803660bf821f6073ac87da8c` | 即 tag `v2.0.1`，与 SlackerDB 使用的 `duckdb_jdbc 2.0.1.0` 一致 |
+| `moraine/extension-ci-tools` | https://github.com/duckdb/extension-ci-tools | `71304ce91a20127650bb65335da5b8dadc28a3ea` | 位于 `v2.0-cyanoptera` 分支（v2.0.x 系列分支，上游无单独的 v2.0.1 分支） |
+
+这两个 commit 与 `.github/duckdb-versions` 中的主 pin `v2.0.1` 一致，`cargo xtask check-pins` 会校验。
+
+初始化子模块（在 SlackerDB 仓库根目录执行）：
+
+```sh
+git submodule update --init --depth 1 moraine/duckdb moraine/extension-ci-tools
+```
+
+## 与上游相比的差异
+
+引入时对上游文件不做修改，只做了以下调整：
+
+1. 去掉了 moraine 自身的 `.git` 与 `.gitmodules`。子模块改由 SlackerDB 根目录的 `.gitmodules` 管理，路径前缀为 `moraine/`。
+2. 未引入上游的编辑器配置 `.claude/settings.json`、`.vscode/*`（被 SlackerDB 根 `.gitignore` 排除）。
+3. 新增本文件 `UPSTREAM.md`、Windows 编译说明 `WINDOWS-BUILD.md`、`.gitattributes`（禁止行尾转换，保证 Windows 检出后补丁文件与上游逐字节一致）。
+
+之后对 moraine 源码的每一处本地修改，都要在下面的「本地修改记录」中登记，便于将来与上游比对、提交上游补丁或同步上游。
+
+## 本地修改记录
+
+| 日期 | 修改 | 原因 | 是否已提交上游 |
+| --- | --- | --- | --- |
+| 2026-12-06 | 无（初次引入） | — | — |
+
+## 同步上游的方法
+
+1. 在临时目录 clone 上游，检出目标 commit。
+2. 用目录比对工具将其与本目录比较，合入上游改动，保留「本地修改记录」中的改动。
+3. 若上游改变了 DuckDB pin（`.github/duckdb-versions`），同步更新 SlackerDB 根目录 `.gitmodules` 对应子模块的 commit，并确认与 SlackerDB 的 `duckdb_jdbc` 版本一致。
+4. 更新本文件「来源」表格中的 commit。
+
+注意：上游的 `cargo xtask bump-duckdb` 会改写 moraine 自身的 `.gitmodules`，该文件在本仓库中已不存在；升级 DuckDB 时请手工更新 SlackerDB 根目录的 `.gitmodules` 与子模块 commit。
+
+## 编译
+
+- macOS：见 `CONTRIBUTING.md`；已验证的步骤记录在方案文档「前期准备记录：Mac」一节。核心命令为 `cargo xtask build-extension`（不要直接 `make release`）。
+- Windows：见 `WINDOWS-BUILD.md`。

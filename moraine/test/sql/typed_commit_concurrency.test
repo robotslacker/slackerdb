@@ -1,0 +1,278 @@
+# name: test/sql/typed_commit_concurrency.test
+# group: [moraine]
+#
+# Two DuckLake transactions racing over one moraine lake while append-only
+# commits take the typed route.
+#
+# An append publishes as one commit request against the transaction's
+# snapshot: the core replays a benign race itself
+# and refuses a true conflict before staging anything. This runs through
+# DuckDB's sqllogictest runner, the one harness with several connections over
+# one instance, so two transactions can overlap.
+#
+# Skipped unless the packaged Moraine extension is named in the
+# environment; `cargo xtask e2e` supplies it.
+
+require-env MORAINE_DUCKDB_EXT
+
+require-env MORAINE_EXTENSION_DIR
+
+statement ok
+SET threads=1;
+
+statement ok
+SET extension_directory='{MORAINE_EXTENSION_DIR}';
+
+statement ok
+LOAD parquet;
+
+statement ok
+LOAD '{MORAINE_DUCKDB_EXT}';
+
+statement ok
+ATTACH 'ducklake:moraine:{TEST_DIR}/typed-race-store' AS lake (DATA_PATH '{TEST_DIR}/typed-race-data/');
+
+statement ok
+CREATE TABLE lake.main.t(a BIGINT);
+
+statement ok
+CREATE TABLE lake.main.u(a BIGINT);
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10);
+
+# A benign race: two typed appends to the same table, one above the inlining
+# limit and one below. The loser replays against the winner's premise and
+# both sets of rows survive with dense, unique row ids.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO lake.main.t SELECT i FROM range(50) t(i);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+INSERT INTO lake.main.t VALUES (100), (101), (102);
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM lake.main.t;
+----
+53
+
+query III
+SELECT count(DISTINCT rowid), min(rowid), max(rowid) FROM lake.main.t;
+----
+53	0	52
+
+# Statistics merged across the race: the exact count answers without a
+# scan, and the bounds cover both appends.
+query III
+SELECT record_count, (SELECT min(a) FROM lake.main.t), (SELECT max(a) FROM lake.main.t)
+FROM __ducklake_metadata_lake.ducklake_table_stats WHERE table_id = 1;
+----
+53	0	102
+
+# A benign race across different tables.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO lake.main.t VALUES (1000);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+INSERT INTO lake.main.u VALUES (2000);
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT (SELECT count(*) FROM lake.main.t), (SELECT count(*) FROM lake.main.u);
+----
+54	1
+
+# Deletes of different data files are benign at file grain: both land.
+statement ok
+INSERT INTO lake.main.t SELECT i + 5000 FROM range(50) t(i);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM lake.main.t WHERE a = 1;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+DELETE FROM lake.main.t WHERE a = 5001;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM lake.main.t WHERE a IN (1, 5001);
+----
+0
+
+# Deletes from one data file conflict, as do a delete and an insert into
+# the same table.
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM lake.main.t WHERE a = 2;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+DELETE FROM lake.main.t WHERE a = 3;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*(Conflict|conflict|TransactionContext Error).*
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM lake.main.t WHERE a = 4;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+INSERT INTO lake.main.t VALUES (6000);
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*(Conflict|conflict|TransactionContext Error).*
+
+query I
+SELECT count(*) FROM lake.main.t WHERE a IN (2, 3, 4, 6000);
+----
+3
+
+# A true conflict: a typed append against a concurrent drop of the same
+# table. The core's baseline check refuses the request before it stages.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO lake.main.u VALUES (3000);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+DROP TABLE lake.main.u;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*(Conflict|conflict|TransactionContext Error).*
+
+# The lake survives: the drop stands and a fresh typed append lands.
+statement ok
+INSERT INTO lake.main.t VALUES (4000);
+
+query I
+SELECT count(*) FROM lake.main.t;
+----
+103
+
+query I
+SELECT count(*) FROM (SHOW ALL TABLES) WHERE name = 'u';
+----
+0
+
+# Catalog changes take the typed route too: a table created and filled in
+# one transaction, and two transactions creating the same name, where the
+# second finds the name taken.
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE lake.main.v(a BIGINT);
+
+statement ok con1
+INSERT INTO lake.main.v VALUES (1), (2);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE TABLE lake.main.v(a BIGINT);
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*(exists|Conflict|conflict|TransactionContext Error).*
+
+query I
+SELECT count(*) FROM lake.main.v;
+----
+0
+
+# An append races an alteration of the same table and refuses.
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO lake.main.t VALUES (7000);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+ALTER TABLE lake.main.t ADD COLUMN b INTEGER;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*(Conflict|conflict|TransactionContext Error).*
+
+query I
+SELECT count(*) FROM lake.main.t WHERE a = 7000;
+----
+0
+
+# Every snapshot the race minted is intact and consecutive.
+query I
+SELECT count(*) = max(snapshot_id) + 1 FROM __ducklake_metadata_lake.ducklake_snapshot;
+----
+true
