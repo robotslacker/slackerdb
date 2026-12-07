@@ -1,0 +1,23 @@
+# 创建数据库（本机部署）。集群部署：把 install 段换成集群安装时的那一段，type 用 cluster-lake。
+# Create a database (local deployment). For a cluster use the install/shared sections of the cluster
+# installation and type: cluster-lake.
+operation: createDatabase
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales
+  type: standalone                 # standalone | standalone-lake | cluster-lake
+  server:
+    port: 4309
+    portX: 4310
+    dataDir: /data/slackerdb       # standalone / standalone-lake
+    memoryLimit: 8G
+    jvmOpts: "-Xms4g -Xmx4g"
+  params:                          # dbserver.conf 的其他参数（parameters.yaml）
+    threads: 8
+  proxy:
+    enabled: true
+    port: 4320
+    portX: 4321

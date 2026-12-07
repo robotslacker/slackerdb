@@ -531,7 +531,7 @@ public final class Steps {
     }
 
     /** 卸载时没有权限注销服务（命令已写入脚本）：此时不能删除程序目录和数据，服务还在用它们。 */
-    static final String UNINSTALL_DEFERRED = "uninstall.deferred";
+    public static final String UNINSTALL_DEFERRED = "uninstall.deferred";
 
     /**
      * 卸载：停止并注销安装时登记的服务（{@code .install/services}；Windows 另外扫描 {@code service/*.exe}）。

@@ -21,6 +21,13 @@ import java.util.List;
  *
  * <p>框架自动在前后加上：准备安装目录、创建数据目录（红线保护）、写安装标记。任何动作失败时，
  * 本节点上本次新建的内容会被撤销（数据目录除外）。</p>
+ *
+ * <p>管理类操作（在已有安装上加库、删节点……）可以重载两个钩子：</p>
+ * <ul>
+ *   <li>{@link #getTargetNodes()}：集群模式下只在部分节点上执行；</li>
+ *   <li>{@link #isProgramInstall()}：返回 false 时不新建安装目录、不写安装标记，
+ *       安装前检查改为要求目录里已有本产品的安装。</li>
+ * </ul>
  */
 public class InstallPage extends InstallerPage {
 
@@ -69,6 +76,23 @@ public class InstallPage extends InstallerPage {
             out.add(a);
         }
         return out;
+    }
+
+    /**
+     * 集群模式下本次要执行的节点（必须都在 {@code install.nodes} 中）。缺省返回 null：全部节点。
+     * 在生成计划时调用（终端与 Web 相同），可以读取变量。本机模式下忽略。
+     */
+    public List<String> getTargetNodes() {
+        return null;
+    }
+
+    /**
+     * 本次是否安装或更新程序（缺省 true）。返回 false 表示只在<b>已有的安装</b>上操作：
+     * 不新建安装目录、不写安装标记；安装前检查 {@code dir.installed} 要求目录里已有本产品同平台的安装。
+     * 在生成计划时调用，可以读取变量。
+     */
+    public boolean isProgramInstall() {
+        return true;
     }
 
     /** 安装是否已结束。 */

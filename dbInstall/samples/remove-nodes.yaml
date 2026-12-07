@@ -1,0 +1,15 @@
+# 移除节点：注销被移除节点上的全部服务并删除其安装目录（数据目录保留）。被移除节点上不能有单机类型的库，
+# 每个 cluster-lake 库至少还要留在一个节点上。成功后写出 remove-nodes.new.yaml。终端执行时加 --yes。
+# Remove nodes: unregisters every service on them and deletes the installation directory (data is kept).
+# Writes remove-nodes.new.yaml afterwards. Run with --yes in the terminal.
+operation: removeNodes
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13]
+  ssh:
+    user: slacker
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+cluster:
+  removeNodes: [10.0.0.13]

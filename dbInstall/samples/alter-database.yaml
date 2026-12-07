@@ -1,0 +1,15 @@
+# 修改数据库：只写要改的项，其余保持节点上的当前值。不会重启服务，完成后按提示重启。
+# Alter a database: give only what changes; the rest keeps the current value on the nodes.
+# Services are not restarted; restart them as shown at the end.
+operation: alterDatabase
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales
+  server:
+    memoryLimit: 16G
+    jvmOpts: "-Xms8g -Xmx8g"
+  params:
+    threads: 16

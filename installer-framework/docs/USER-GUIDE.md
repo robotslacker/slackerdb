@@ -446,12 +446,17 @@ public class InitDataAction extends InstallAction {
 | `renderTemplate(resource)` | 渲染 classpath 模板，返回文本 |
 | `exec(...)` / `tryExec(...)` | 执行命令：`exec` 非 0 退出时抛异常；`tryExec` 返回结果 |
 | `execPrivileged(说明, 命令...)` | 需要 root 的命令：有 root 就执行，没有就写进 root 脚本，安装结束时提示用户执行 |
+| `list(dir)` | 目录下的文件名（目录不存在时为空），例如按版本号查找 jar |
+| `startService` / `stopService(name)` | 启动（已运行时重启）/ 停止服务；没有权限时写进 root 脚本 |
+| `unregisterService(name)` | 停止并注销服务，同时从 `.install/services` 中去掉它（卸载时不再处理）；不会被回滚 |
+| `removeInstallation()` | 删除本节点上的整个安装：注销登记的全部服务，删除安装目录（数据目录保留）。没有权限时返回 false（目录等用户执行 root 脚本后再删）。放在最后一个动作 |
 | `onRollback(说明, Runnable)` | 登记一个自定义撤销操作（例如 exec 创建的东西） |
 | `log` / `warn` | 写节点日志，同时显示在 Web 进度中 |
 | `node()` / `installDir()` / `isWindows()` / `canElevate()` / `components()` / `isAborted()` | 运行信息 |
 
 其他要点：
 
+- 服务的个数在安装时才知道（例如每个数据库实例一个服务）时，可以在 `execute` 里创建 `ServiceAction` 的子类实例并直接调用它的 `execute(ctx)`。
 - 动作的 id 默认是类的简单名。可以用 `setId` 修改，测试里的 `runFailingAt(yaml, id)` 就用这个 id。
 - 需要整体撤销逻辑时，重载 `rollback(ActionContext)`。
 - **永远不要在动作里删除数据目录里的内容。** 框架不会替你删，也不要自己删。
@@ -504,6 +509,19 @@ checks:
 - 动作在每个节点上执行。某个节点失败时，只回滚该节点，退出码为 3。
 - 想在不同节点上做不同的事：在 `onEnter` / `validate` 里读 `install.nodes`，或在动作里用 `ctx.node()`、`ctx.roles()`。
   - 角色写在响应文件的 `install.roles.<节点>: [角色...]` 下。
+
+### 8.1 安装之后的管理操作
+
+同一个安装程序也可以做安装之后的事（加库、增删节点……），例如 dbInstall 用响应文件里的 `operation` 区分。框架提供：
+
+| 钩子 | 作用 |
+|---|---|
+| `InstallPage.getTargetNodes()` | 集群模式下本次只在这些节点上执行（必须都在 `install.nodes` 中）；返回 null 表示全部 |
+| `InstallPage.isProgramInstall()` | 返回 false：不新建安装目录、不写安装标记，安装前检查 `dir.installed` 要求目录里已有本产品同平台的安装 |
+| `FinishPage.setResponseFileChanged()` | 本次执行改变了部署（如增删节点）：先在完成页 `onEnter` 里用 `set` 更新变量，再调用它。终端模式在原响应文件旁写出 `<原名>.new.yaml`；Web 完成页提示下载更新后的响应文件。敏感值同样不写明文 |
+| 未声明的变量 | 页面可以 `set` 任意没有声明为字段的 key（例如 `_internal.xxx`）在页面和动作之间传递数据；它们不写入响应文件和样例 |
+
+所有页面和动作都会在每次运行时执行（终端模式也一样），按 `operation` 决定 `isVisible` / `isEnabled` 即可。
 
 ---
 

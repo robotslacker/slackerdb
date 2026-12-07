@@ -7,6 +7,8 @@ cd ..
 
 if not "%SLACKERDB_JAVA_HOME%"=="" (
     set "_SLACKERDB_JAVA=%SLACKERDB_JAVA_HOME%\bin\java"
+) else if exist "%~dp0..\jdk\bin\java.exe" (
+    set "_SLACKERDB_JAVA=%~dp0..\jdk\bin\java"
 ) else if not "%JAVA_HOME%"=="" (
     set "_SLACKERDB_JAVA=%JAVA_HOME%\bin\java"
 ) else (

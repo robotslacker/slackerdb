@@ -1,6 +1,9 @@
 package org.slackerdb.installer;
 
 import org.slackerdb.installer.internal.config.Templates;
+import org.slackerdb.installer.internal.engine.Engine;
+import org.slackerdb.installer.internal.i18n.I18n;
+import org.slackerdb.installer.internal.step.Steps;
 import org.slackerdb.installer.internal.flow.PageFlow;
 import org.slackerdb.installer.internal.journal.WritePolicy;
 import org.slackerdb.installer.internal.step.StepContext;
@@ -134,6 +137,12 @@ public final class ActionContext {
         ctx.files().mkdirs(abs(path), PathKind.DATA);
     }
 
+    /** 目录下的文件名（不含路径）；目录不存在时为空。路径可以相对安装目录。 */
+    public List<String> list(String dir) {
+        String p = abs(dir);
+        return ctx.target().isDirectory(p) ? ctx.target().list(p) : List.of();
+    }
+
     /** 写文本文件（覆盖）。路径可以相对安装目录。 */
     public void writeText(String path, String content) {
         ctx.files().write(abs(path), content, WritePolicy.OVERWRITE);
@@ -196,6 +205,56 @@ public final class ActionContext {
 
     private List<String> expandAll(String... command) {
         return java.util.Arrays.stream(command).map(this::expand).toList();
+    }
+
+    // ------------------------------------------------------------------ 服务
+
+    /**
+     * 启动服务（已在运行时重启）。没有 root/管理员权限时命令写入 root 脚本，不算失败。
+     * 注册服务请用 {@link ServiceAction}。
+     */
+    public void startService(String name) {
+        Steps.startService(name).execute(ctx);
+    }
+
+    /** 停止服务。没有权限时写入 root 脚本。 */
+    public void stopService(String name) {
+        Steps.stopService(name).execute(ctx);
+    }
+
+    /**
+     * 停止并注销服务，同时从安装目录的服务登记（{@code .install/services}）中去掉它，卸载时不再处理。
+     * 服务不存在时只记日志。没有权限时命令写入 root 脚本。注销不会被回滚。
+     */
+    public void unregisterService(String name) {
+        try {
+            Steps.stopService(name).execute(ctx);
+        } catch (RuntimeException e) {
+            ctx.log().warn(I18n.t("action.service.stopFailed"), name, e.getMessage());
+        }
+        Steps.unregisterService(name).execute(ctx);
+        List<Engine.ServiceRef> refs = Engine.readServices(ctx.target(), ctx.installDir());
+        if (refs.stream().anyMatch(r -> r.name().equals(name))) {
+            List<String> left = refs.stream().filter(r -> !r.name().equals(name))
+                    .map(r -> r.name() + " " + r.managerId()).toList();
+            ctx.files().write(ctx.installPath(Engine.SERVICES_FILE),
+                    I18n.t("engine.servicesFile", String.join("\n", left)), WritePolicy.OVERWRITE);
+        }
+    }
+
+    /**
+     * 删除本节点上的整个安装：停止并注销安装时登记的全部服务，再删除安装目录（只删除带安装标记的目录，
+     * 登记为数据的路径一律保留）。
+     *
+     * <p>没有 root/管理员权限时，注销命令写入 root 脚本，安装目录<b>暂不删除</b>（服务的可执行文件还在里面），
+     * 返回 false；用户执行脚本后再手工删除目录。删除不会被回滚，请把它放在最后一个动作。</p>
+     *
+     * @return true 已删除；false 等待用户执行 root 脚本
+     */
+    public boolean removeInstallation() {
+        Steps.uninstallServices().execute(ctx);
+        Steps.deleteInstallDir().execute(ctx);
+        return !Boolean.TRUE.equals(ctx.vars().get(Steps.UNINSTALL_DEFERRED));
     }
 
     // ------------------------------------------------------------------ 撤销与日志

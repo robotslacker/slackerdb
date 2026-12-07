@@ -1,0 +1,29 @@
+# 添加节点：install.nodes 写已有节点，cluster.addNodes 写新节点。新节点安装程序，并复建参考节点上的
+# 全部 cluster-lake 数据库。成功后安装器写出 add-nodes.new.yaml（install.nodes 已含新节点），之后请用它。
+# Add nodes: install.nodes lists the existing nodes, cluster.addNodes the new ones. The installer writes
+# add-nodes.new.yaml afterwards; use it from then on.
+operation: addNodes
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12]
+  ssh:
+    user: slacker
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+shared:
+  storage:
+    type: s3
+    path: s3://lake-bucket/slackerdb/
+    endpoint: http://10.0.0.50:9000
+    region: us-east-1
+    accessKey: ${env:S3_ACCESS_KEY}
+    secretKey: ${env:S3_SECRET_KEY}
+  metadata:
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+console:
+  port: 8080
+cluster:
+  addNodes: [10.0.0.13]
+  referenceNode: 10.0.0.11

@@ -1,0 +1,10 @@
+# 删除数据库：停止并注销服务，配置移到 databases/.dropped/。数据（本地数据目录、共享存储、元数据库）全部保留。
+# Drop a database: services are stopped and unregistered, the configuration moves to databases/.dropped/.
+# All data is kept. Run with --yes in the terminal.
+operation: dropDatabase
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales

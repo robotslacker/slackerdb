@@ -622,7 +622,7 @@ public final class PageFlow {
             ssh.setPort(port == null ? 22 : port);
             ssh.setPrivateKey(vars.getString(SSH_KEY));
             d.setSsh(ssh);
-            d.setNodes(new ArrayList<>(vars.getList(NODES)));
+            d.setNodes(targetNodes());
             Map<String, List<String>> roles = new LinkedHashMap<>();
             vars.getMap(ROLES).forEach((node, v) -> roles.put(node, VariableStore.splitList(
                     v instanceof List<?> l ? String.join(",", l.stream().map(String::valueOf).toList()) : String.valueOf(v))));
@@ -643,6 +643,55 @@ public final class PageFlow {
         vars.getMap(OVERRIDE).forEach((k, v) -> overrides.put(k, String.valueOf(v)));
         spec.getChecks().setOverride(overrides);
         return spec;
+    }
+
+    /**
+     * 集群模式下本次执行的节点：安装页 {@link InstallPage#getTargetNodes()} 给出的子集（保持 install.nodes 的顺序），
+     * 没有给出时为全部节点。不在 install.nodes 中的节点直接报错，避免在未连接检查过的机器上执行。
+     */
+    public List<String> targetNodes() {
+        List<String> all = new ArrayList<>(vars.getList(NODES));
+        InstallPage ip = page(InstallPage.class);
+        if (ip == null) {
+            return all;
+        }
+        List<String> chosen = call(ip::getTargetNodes);
+        if (chosen == null) {
+            return all;
+        }
+        for (String n : chosen) {
+            if (!all.contains(n)) {
+                throw new IllegalStateException(I18n.t("flow.targetNotInNodes", n, String.join(", ", all)));
+            }
+        }
+        List<String> out = new ArrayList<>();
+        for (String n : all) {
+            if (chosen.contains(n)) {
+                out.add(n);
+            }
+        }
+        if (out.isEmpty()) {
+            throw new IllegalStateException(I18n.t("flow.noTargetNodes"));
+        }
+        return out;
+    }
+
+    private volatile boolean responseChanged;
+
+    /** 产品声明：本次执行改变了部署，保存的响应文件需要更新（终端模式写出 {@code <原名>.new.yaml}）。 */
+    public void markResponseChanged() {
+        responseChanged = true;
+        changed();
+    }
+
+    public boolean isResponseChanged() {
+        return responseChanged;
+    }
+
+    /** 本次是否安装/更新程序（{@link InstallPage#isProgramInstall()}）。 */
+    public boolean isProgramInstall() {
+        InstallPage ip = page(InstallPage.class);
+        return ip == null || Boolean.TRUE.equals(call(ip::isProgramInstall));
     }
 
     /** 可见页面上可见的数据目录字段（{@code .dataDirectory()}）的值。 */
@@ -791,9 +840,10 @@ public final class PageFlow {
         }
         InstallRun run = new InstallRun();
         install = run;
-        VarSpec spec = spec();
+        responseChanged = false;
         Runnable body = () -> {
             try {
+                VarSpec spec = spec();
                 RunOptions.Builder b = RunOptions.builder().dryRun(dryRun).abort(run.abort).failAt(failAt)
                         .listener(new LogCollector(run, this::changed));
                 if (extra != null) {

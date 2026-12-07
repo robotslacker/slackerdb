@@ -1,0 +1,32 @@
+# SlackerDB 的组件清单（installer-framework 读取）。
+# 显示名在 i18n/messages*.properties 中：component.<id>.name（随界面语言切换）。不属于任何组件的文件（LICENSE 等）总会安装。
+# payload 是相对安装目录的路径模式：common 来自 release 的 dist，jdk/extensions/winsw 来自发布者准备的 resource/<平台>/。
+components:
+  - id: runtime
+    name: Java 运行时
+    required: true
+    payload: ["jdk/**", "winsw/**"]
+  - id: dbserver
+    name: 数据库服务
+    required: true
+    dependsOn: [runtime]
+    payload: ["jlib/slackerdb-dbserver-*-standalone.jar", "jlib/slackerdb-plugin-*.jar", "extensions/**",
+              "bin/dbserver.*", "conf/dbserver.conf", "conf/*.example.yml", "conf/*_example.service"]
+  - id: dbproxy
+    name: 代理服务
+    dependsOn: [dbserver]
+    payload: ["jlib/slackerdb-dbproxy-*-standalone.jar", "bin/dbproxy.*", "conf/dbproxy.conf"]
+  - id: dbdesk
+    name: Web 控制台
+    dependsOn: [dbserver]
+    payload: ["jlib/slackerdb-dbdesk-*-standalone.jar", "bin/dbdesk.*"]
+  - id: dbcli
+    name: 命令行客户端
+    dependsOn: [runtime]
+    payload: ["jlib/slackerdb-dbcli-*-standalone.jar", "bin/dbcli.*"]
+  - id: tools
+    name: 工具
+    children:
+      - id: jdbc-driver
+        name: JDBC 驱动
+        payload: ["jlib/slackerdb-dbdriver-*.jar"]

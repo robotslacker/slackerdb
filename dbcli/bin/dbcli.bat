@@ -21,15 +21,17 @@ REM
 REM The background copy writes its own pid into --pidfile; how to look at or stop that
 REM process is up to you (taskkill /PID <n>).
 REM
-REM Environment: SLACKERDB_JAVA_HOME -> JAVA_HOME -> java on PATH;
+REM Environment: SLACKERDB_JAVA_HOME -> bundled jdk\ -> JAVA_HOME -> java on PATH;
 REM DBCLI_JAVA_OPTS is passed to java as extra JVM options.
 
 cd /D %~dp0
 cd ..
 
-REM Pick java: SLACKERDB_JAVA_HOME -> JAVA_HOME -> java on PATH
+REM Pick java: SLACKERDB_JAVA_HOME -> bundled jdk\ -> JAVA_HOME -> java on PATH
 if not "%SLACKERDB_JAVA_HOME%"=="" (
     set "_DBCLI_JAVA=%SLACKERDB_JAVA_HOME%\bin\java"
+) else if exist "%~dp0..\jdk\bin\java.exe" (
+    set "_DBCLI_JAVA=%~dp0..\jdk\bin\java"
 ) else if not "%JAVA_HOME%"=="" (
     set "_DBCLI_JAVA=%JAVA_HOME%\bin\java"
 ) else (

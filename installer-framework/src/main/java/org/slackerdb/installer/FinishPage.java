@@ -69,6 +69,20 @@ public class FinishPage extends InstallerPage {
         return sb.toString();
     }
 
+    /**
+     * 声明本次执行改变了部署（例如增删了节点），用户需要保存更新后的响应文件。在 {@link #onEnter()} 中先用
+     * {@code set(...)} 更新变量，再调用本方法：终端模式会在原响应文件旁写出 {@code <原名>.new.yaml}
+     * （敏感值不写明文）；Web 完成页的“下载响应文件”下载的就是更新后的内容。
+     */
+    protected final void setResponseFileChanged() {
+        flow().markResponseChanged();
+    }
+
+    /** 本次执行是否声明了响应文件需要更新。 */
+    public final boolean isResponseFileChanged() {
+        return flow().isResponseChanged();
+    }
+
     /** 点“完成”时调用。 */
     public void onFinish() {
     }

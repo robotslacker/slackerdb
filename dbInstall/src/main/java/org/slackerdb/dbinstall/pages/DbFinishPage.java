@@ -1,0 +1,84 @@
+package org.slackerdb.dbinstall.pages;
+
+import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.Operation;
+import org.slackerdb.dbinstall.actions.SharedProbeAction;
+import org.slackerdb.dbinstall.model.SharedSettings;
+import org.slackerdb.installer.FinishPage;
+import org.slackerdb.installer.Host;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 完成页：按操作给出下一步提示。增删节点成功后，部署（{@code install.nodes}）变了：
+ * 更新变量并声明响应文件已改变，用户保存新的响应文件，之后的操作都用它。
+ */
+public class DbFinishPage extends FinishPage {
+
+    @Override
+    public void onEnter() {
+        Operation op = OperationPage.op(this::getString);
+        String db = getString(Keys.DB_NAME);
+        setSuccessMessage(msg("finish." + op.value(), db == null ? "" : db));
+        setFailureMessage(msg("finish.failed"));
+        super.onEnter();
+        if (!isSucceeded()) {
+            return;
+        }
+        switch (op) {
+            case ADD_NODES -> {
+                set(Keys.ADD_NODES, null);
+                set(Keys.REFERENCE_NODE, null);
+                setResponseFileChanged();
+            }
+            case REMOVE_NODES -> {
+                List<String> removed = getList(Keys.REMOVE_NODES);
+                set(Keys.NODES, new ArrayList<>(getList(Keys.NODES).stream().filter(n -> !removed.contains(n)).toList()));
+                set(Keys.REMOVE_NODES, null);
+                setResponseFileChanged();
+            }
+            case ALTER_DATABASE -> info(msg("finish.alter.restart", restartCommand(db)));
+            default -> {
+            }
+        }
+        if (op.installsProgram() && isCluster()) {
+            checkSharedVisibility();
+        }
+    }
+
+    private String restartCommand(String db) {
+        return isWindows()
+                ? "<dir>\\service\\slackerdb-" + db + "-server.exe restart"
+                : "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy";
+    }
+
+    /**
+     * {@code shared.fs.visibility}（共享文件系统）：每个节点都应该能看到其他节点写的探针文件；看不到说明各节点挂载的不是同一个存储。
+     * S3 的可见性已由各节点的探针保证。只提示，不回滚。
+     */
+    private void checkSharedVisibility() {
+        SharedSettings s = SharedSettings.fromVars(this::getString);
+        if (s.isS3()) {
+            return;
+        }
+        List<Host> hosts;
+        try {
+            hosts = hosts();
+        } catch (RuntimeException e) {
+            return;
+        }
+        List<String> problems = new ArrayList<>();
+        for (Host h : hosts) {
+            for (Host other : hosts) {
+                String f = s.probeDir() + SharedProbeAction.probeFileName(other.name());
+                if (!h.exists(f)) {
+                    problems.add(msg("finish.fsInvisible", h.name(), other.name(), f));
+                }
+            }
+        }
+        if (!problems.isEmpty()) {
+            warn(String.join("\n", problems));
+        }
+    }
+}

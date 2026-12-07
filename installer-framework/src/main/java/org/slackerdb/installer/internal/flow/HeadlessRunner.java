@@ -33,6 +33,7 @@ public final class HeadlessRunner {
     private final InstallerRuntime runtime;
     private final PrintStream out;
     private PageFlow lastFlow;
+    private String updatedResponse;
 
     public HeadlessRunner(InstallerApp app, InstallerRuntime runtime, PrintStream out) {
         this.app = app;
@@ -56,6 +57,14 @@ public final class HeadlessRunner {
         };
     }
 
+    /**
+     * 最近一次运行后更新了的响应文件（保存模式，敏感值不写明文）；没有更新时为 null。
+     * 只有产品在完成页调用了 {@code FinishPage.setResponseFileChanged()}（例如增删节点改变了部署）时才会有。
+     */
+    public String updatedResponse() {
+        return updatedResponse;
+    }
+
     /** 最近一次运行的流程（测试检查变量用）。 */
     public PageFlow flow() {
         return lastFlow;
@@ -69,12 +78,24 @@ public final class HeadlessRunner {
             out.println(I18n.t("headless.cannotRead", file, e.getMessage()));
             return RunReport.NOT_STARTED;
         }
-        return runText(text, dryRun, yes, failAt);
+        int code = runText(text, dryRun, yes, failAt);
+        if (updatedResponse != null) {
+            String name = file.getFileName().toString().replaceFirst("\\.(ya?ml)$", "");
+            Path target = file.toAbsolutePath().resolveSibling(name + ".new.yaml");
+            try {
+                Files.writeString(target, updatedResponse, StandardCharsets.UTF_8);
+                out.println(I18n.t("headless.updatedResponse", target));
+            } catch (IOException e) {
+                out.println(I18n.t("headless.updatedResponseFailed", target, e.getMessage()));
+            }
+        }
+        return code;
     }
 
     public int runText(String text, boolean dryRun, boolean yes, String failAt) {
         PageFlow flow = new PageFlow(app, runtime, interaction(yes, out), true);
         lastFlow = flow;
+        updatedResponse = null;
         try {
             flow.start();
             ValidationErrors loadErrors = ResponseFiles.load(text, flow.vars(), runtime.product());
@@ -89,8 +110,15 @@ public final class HeadlessRunner {
                 problems.forEach(p -> out.println("  " + p.replace("\n", "\n    ")));
                 return RunReport.NOT_STARTED;
             }
+            int nodes;
+            try {
+                nodes = flow.spec().getDeployment().targetNodes().size();
+            } catch (RuntimeException e) {
+                out.println(I18n.t("headless.cannotRun"));
+                out.println("  " + PageFlow.rootMessage(e));
+                return RunReport.NOT_STARTED;
+            }
             printPlan(flow);
-            int nodes = flow.spec().getDeployment().targetNodes().size();
             PageFlow.InstallRun run = flow.startInstall(dryRun, failAt, new ConsoleListener(out, nodes > 1));
             RunReport report = run.report();
             if (report == null) {
@@ -111,6 +139,9 @@ public final class HeadlessRunner {
                             out.println(I18n.t("headless.finishError", PageFlow.rootMessage(e)));
                         }
                     });
+                }
+                if (flow.isResponseChanged()) {
+                    updatedResponse = flow.responseFile(ResponseFiles.Mode.SAVE);
                 }
             }
             return report.exitCode();

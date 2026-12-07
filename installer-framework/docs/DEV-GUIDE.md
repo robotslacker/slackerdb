@@ -105,6 +105,8 @@ org.slackerdb.installer.internal           内部实现：产品不能用，可�
 | 页面上的声明 | 计划中的内容 |
 |---|---|
 | 永远有 | 检查 `dir.install`；步骤 `ensureInstallDir`，最后一步 `writeMarker` |
+| `InstallPage.isProgramInstall()` 返回 false | 上一行换成检查 `dir.installed`（已有本产品同平台的安装），不加 `ensureInstallDir` / `writeMarker` |
+| `InstallPage.getTargetNodes()` 不为 null | 部署信息里的节点换成这些节点（保持 `install.nodes` 中的顺序；不在其中的报 `flow.targetNotInNodes`） |
 | 字段 `.dataDirectory()` | 检查 `dir.writable`；步骤 `ensureDir(DATA)`（登记为数据，受红线保护） |
 | `SystemCheckPage.addCheck` | `CheckAdapter`：把 `SystemCheck` 包装成引擎的 `Check` |
 | `InstallPage.addAction` | `ActionStep`（step id = `action.getId()`）；`isEnabled()` 为 false 的动作不进入计划 |
@@ -132,6 +134,8 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 2. `validatePages`：依次对摘要页之前的每个可见页面调用 `onEnter` → `passes(interactive=true)`，把**全部**问题收集起来，有问题就以退出码 1 结束。
 3. `flow.startInstall`（同步执行）运行引擎，用 `ConsoleListener` 打印。
 4. 依次调用完成页的 `onEnter` 和 `onFinish`，打印完成页消息。
+5. 完成页调用了 `setResponseFileChanged()`（`PageFlow.markResponseChanged`，每次 `startInstall` 时清除）时，
+   把当前变量按保存规则写到原响应文件旁的 `<原名>.new.yaml`（`HeadlessRunner.updatedResponse()` 也返回这段内容，测试里用 `TestRun.updatedResponse()`）。
 
 ### 3.6 Web 模式（`ui/web`）
 

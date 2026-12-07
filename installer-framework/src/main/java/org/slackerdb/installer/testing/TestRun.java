@@ -14,12 +14,21 @@ public final class TestRun {
     private final int exitCode;
     private final String output;
     private final RunReport report;
+    private final String updatedResponse;
 
-    TestRun(InstallerTester tester, int exitCode, String output, RunReport report) {
+    TestRun(InstallerTester tester, int exitCode, String output, RunReport report, String updatedResponse) {
         this.tester = tester;
         this.exitCode = exitCode;
         this.output = output;
         this.report = report;
+        this.updatedResponse = updatedResponse;
+    }
+
+    /**
+     * 执行后更新了的响应文件（终端模式会写成 {@code <原名>.new.yaml}）；变量没有变化时为 null。
+     */
+    public String updatedResponse() {
+        return updatedResponse;
     }
 
     /** 0 成功；1 校验或检查未通过（未做改动）；2 失败（已回滚）；3 部分节点失败。 */

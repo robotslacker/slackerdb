@@ -15,7 +15,7 @@
 #
 # 后台副本的 pid 写在 --pidfile 里；怎么处置它由使用者决定（kill <n>）。
 #
-# 环境变量：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java；
+# 环境变量：SLACKERDB_JAVA_HOME -> 包内的 jdk/ -> JAVA_HOME -> PATH 上的 java；
 # DBCLI_JAVA_OPTS 里的内容会作为 JVM 参数追加到 java 命令行。
 
 # 包根的绝对路径。注意：**不要 cd 过去** —— dbcli 的相对路径（--execute 的脚本、--home_dir 等）
@@ -23,9 +23,11 @@
 # "bin/dbcli.sh --execute soak.sql" 会去包根找 soak.sql，输出目录也默认落进安装目录。
 PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 
-# 选 java：SLACKERDB_JAVA_HOME -> JAVA_HOME -> PATH 上的 java
+# 选 java：SLACKERDB_JAVA_HOME -> 包内的 jdk/（安装器安装的目录里一定有）-> JAVA_HOME -> PATH 上的 java
 if [ -n "${SLACKERDB_JAVA_HOME}" ]; then
     _DBCLI_JAVA="${SLACKERDB_JAVA_HOME}/bin/java"
+elif [ -x "${PKG_ROOT}/jdk/bin/java" ]; then
+    _DBCLI_JAVA="${PKG_ROOT}/jdk/bin/java"
 elif [ -n "${JAVA_HOME}" ]; then
     _DBCLI_JAVA="${JAVA_HOME}/bin/java"
 else

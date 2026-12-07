@@ -127,6 +127,33 @@ public final class Checks {
         });
     }
 
+    /**
+     * 管理类操作（{@code InstallPage.isProgramInstall() == false}）用：安装目录必须已有本产品同平台的安装，并且可写。
+     */
+    public static BuiltinCheck existingInstall() {
+        return pre("dir.installed", I18n.t("check.existingInstall.title"), Severity.ERROR, always(), ctx -> {
+            Target t = ctx.target();
+            String dir = ctx.installDir();
+            Optional<InstallMarker> marker = t.isDirectory(dir) ? InstallMarker.read(t, dir) : Optional.empty();
+            if (marker.isEmpty()) {
+                return CheckResult.fail(I18n.t("check.existingInstall.none", dir), I18n.t("check.existingInstall.hint"));
+            }
+            String product = marker.get().getProduct();
+            if (product != null && !product.equals(ctx.product().id())) {
+                return CheckResult.fail(I18n.t("check.installDir.otherProduct", product), I18n.t("check.existingInstall.hint"));
+            }
+            String p = marker.get().getPlatform();
+            if (p != null && !p.equals(ctx.platform().id())) {
+                return CheckResult.fail(I18n.t("check.installDir.otherPlatform", p), I18n.t("check.installDir.otherPlatformHint"));
+            }
+            if (!t.isWritable(dir)) {
+                return CheckResult.fail(I18n.t("check.installDir.notWritable"), I18n.t("check.installDir.grant", dir, t.user()));
+            }
+            String v = marker.get().getVersion();
+            return CheckResult.pass(I18n.t("check.existingInstall.ok", v == null ? "" : v));
+        });
+    }
+
     /** Windows 专有限制：保留名与非法字符、MAX_PATH、安装目录本身是联接点/符号链接。不适用或没有问题返回 null。 */
     private static CheckResult checkWindowsPaths(CheckContext ctx) {
         if (!ctx.platform().isWindows()) {

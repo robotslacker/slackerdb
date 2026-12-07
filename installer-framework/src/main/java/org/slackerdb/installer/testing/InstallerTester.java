@@ -218,7 +218,7 @@ public final class InstallerTester {
         int code = runner.runText(expand(yaml), dryRun, yes, failAt);
         PageFlow f = runner.flow();
         return new TestRun(this, code, buf.toString(StandardCharsets.UTF_8),
-                f == null || f.install() == null ? null : f.install().report());
+                f == null || f.install() == null ? null : f.install().report(), runner.updatedResponse());
     }
 
     /** 只检查响应文件（不连接执行）：返回所有问题；为空表示可以在终端直接执行。 */

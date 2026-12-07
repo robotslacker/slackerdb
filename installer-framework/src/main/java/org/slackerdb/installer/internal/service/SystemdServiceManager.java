@@ -38,12 +38,14 @@ public class SystemdServiceManager implements ServiceManager {
         ctx.files().write(envFile, renderEnvFile(spec.env()), WritePolicy.OVERWRITE);
         ctx.files().write(unitSrc, renderUnit(spec, user, envFile), WritePolicy.OVERWRITE);
         String unit = UNIT_DIR + "/" + spec.name() + ".service";
+        // 已经注册过的服务（重复安装、修改配置）只是更新：失败回滚时不能把它注销
+        boolean installedBefore = ctx.target().exists(unit);
         boolean done = ctx.privileged(I18n.t("service.systemd.install", spec.name()),
                 List.of("install", "-m", "0644", unitSrc, unit));
         ctx.privileged(I18n.t("service.systemd.reload"), List.of("systemctl", "daemon-reload"));
         ctx.privileged(I18n.t("service.systemd.enable", spec.name()), List.of("systemctl", "enable", spec.name()));
         ctx.journal().knownService(spec.name(), id());
-        if (done) {
+        if (done && !installedBefore) {
             ctx.journal().registeredService(spec.name(), id());
         }
     }

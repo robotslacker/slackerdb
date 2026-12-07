@@ -882,6 +882,12 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
             root.add(problem(Result.warn(w)));
         }
         HorizontalLayout links = new HorizontalLayout();
+        if (page.isResponseFileChanged()) {
+            PageFlow f = WebSession.flow();
+            String name = f.product().id() + "-install.new.yaml";
+            root.add(problem(Result.warn(I18n.t("web.finish.responseChanged"))));
+            links.add(Downloads.text(name, f.responseFile(ResponseFiles.Mode.SAVE), I18n.t("web.finish.downloadResponse")));
+        }
         if (r.localLog() != null && r.localLog().toFile().exists()) {
             links.add(Downloads.file(r.localLog(), I18n.t("web.finish.downloadLog")));
         }

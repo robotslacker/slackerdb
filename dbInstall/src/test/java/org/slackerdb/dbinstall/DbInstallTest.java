@@ -1,0 +1,513 @@
+package org.slackerdb.dbinstall;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbinstall.pages.DatabasePage;
+import org.slackerdb.installer.Language;
+import org.slackerdb.installer.testing.InstallerTester;
+import org.slackerdb.installer.testing.TestPayloads;
+import org.slackerdb.installer.testing.TestRun;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 安装器端到端测试：在临时目录里像 {@code install.sh -f} 一样真实执行（不需要虚拟机、root 或 DuckDB）。
+ *
+ * <p>安装包里的 {@code jdk/bin/java} 是一个脚本，代替真正的 JDK 执行共享存储探针：它在共享路径下写探针文件、
+ * 记下收到的环境变量，输出 PROBE_OK（共享路径下有 FAIL 文件时失败）。</p>
+ *
+ * <p>注意：测试里的“集群节点”共用本机文件系统（同一个安装目录），所以多节点场景只检查各节点的结果和命令，
+ * 不检查节点之间文件是否独立。</p>
+ */
+class DbInstallTest {
+
+    static final String FAKE_JAVA = """
+            #!/bin/sh
+            # args: -cp <jar> <probe> <extDir> <storageRoot> <metaUrl> <node> <token>
+            root="$5"
+            case "$root" in
+              s3://*) echo PROBE_OK; exit 0 ;;
+            esac
+            if [ -f "$root/FAIL" ]; then echo "PROBE_FAILED storage write: denied"; exit 1; fi
+            mkdir -p "$root/_install_probe"
+            echo "$8" > "$root/_install_probe/$7.parquet"
+            env | grep -E '^(AWS_|DUCKDB_|SLACKERDB_PROBE)' > "$root/_install_probe/$7.env"
+            echo PROBE_OK
+            """;
+
+    static final String INSTALL = """
+            operation: install
+            install:
+              dir: ${root}/slackerdb
+            console:
+              port: 18080
+            """;
+
+    static final String CREATE = """
+            operation: createDatabase
+            install:
+              dir: ${root}/slackerdb
+            database:
+              name: sales
+              server:
+                port: 14309
+                portX: 14310
+                dataDir: ${root}/data
+            """;
+
+    static final String CLUSTER = """
+            operation: install
+            install:
+              mode: cluster
+              nodes: [n1, n2]
+              dir: ${root}/slackerdb
+            shared:
+              storage:
+                type: fs
+                path: ${root}/shared
+              metadata:
+                url: postgres:dbname=lake host=pg.local?user=slacker
+                password: ${env:META_PW}
+            console:
+              port: 18080
+            """;
+
+    @TempDir
+    Path tmp;
+    InstallerTester tester;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path pkg = TestPayloads.builder(Files.createDirectories(tmp.resolve("pkg")))
+                .common("LICENSE", "Apache-2.0")
+                .common("jlib/slackerdb-dbserver-0.9-standalone.jar", "server")
+                .common("jlib/slackerdb-dbproxy-0.9-standalone.jar", "proxy")
+                .common("jlib/slackerdb-dbdesk-0.9-standalone.jar", "desk")
+                .common("jlib/slackerdb-dbcli-0.9-standalone.jar", "cli")
+                .common("bin/dbserver.sh", "#!/bin/sh\n")
+                .common("conf/dbserver.conf", "port=4309\n")
+                .platform("linux-x64", "jdk/bin/java", FAKE_JAVA)
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/httpfs.duckdb_extension", "ext")
+                .build();
+        tester = InstallerTester.of(DbInstallApp.class, Files.createDirectories(tmp.resolve("root")))
+                .packageHome(pkg)
+                .env("META_PW", "pg-secret-1");
+    }
+
+    private TestRun ok(String yaml) {
+        TestRun run = tester.run(yaml);
+        assertEquals(0, run.exitCode(), run::toString);
+        return run;
+    }
+
+    private boolean anyPrivileged(TestRun run, String node, String text) {
+        return run.privilegedCommands(node).stream().anyMatch(c -> c.contains(text));
+    }
+
+    /** 测试目标机上累计的特权命令数（用来只看某一次执行新增的命令）。 */
+    private int privilegedCount(String node) {
+        return tester.target(node).privilegedCommands().size();
+    }
+
+    private List<String> privilegedSince(String node, int before) {
+        List<String> all = tester.target(node).privilegedCommands();
+        return all.subList(before, all.size());
+    }
+
+    // ------------------------------------------------------------------ 安装
+
+    @Test
+    void installsProgramAndConsole() {
+        TestRun run = ok(INSTALL);
+        assertTrue(run.exists("slackerdb/jlib/slackerdb-dbserver-0.9-standalone.jar"));
+        assertTrue(run.exists("slackerdb/jdk/bin/java"));
+        assertTrue(run.exists("slackerdb/databases"));
+        assertTrue(run.read("slackerdb/node/dbdesk.env").contains("DBDESK_PORT=18080"));
+        assertTrue(run.read("slackerdb/node/dbdesk-profiles.json").contains("\"profiles\""));
+        String unit = run.read("slackerdb/service/slackerdb-desk.service");
+        assertTrue(unit.contains("-Ddbdesk.profiles.file=" + tester.root().resolve("slackerdb/node/dbdesk-profiles.json")), unit);
+        assertTrue(unit.contains("--port 18080"), unit);
+        assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-desk"));
+        assertFalse(run.exists("slackerdb/.install/probe"), "本机模式不探测共享存储");
+    }
+
+    @Test
+    void installCanBeRepeated() {
+        ok(INSTALL);
+        ok(INSTALL);
+    }
+
+    @Test
+    void installWithoutConsole() {
+        TestRun run = ok(INSTALL.replace("  dir:", "  components: [dbserver, dbcli]\n  dir:"));
+        assertFalse(run.exists("slackerdb/jlib/slackerdb-dbdesk-0.9-standalone.jar"));
+        assertFalse(run.exists("slackerdb/node/dbdesk.env"));
+    }
+
+    // ------------------------------------------------------------------ 建库
+
+    @Test
+    void createStandaloneDatabase() throws Exception {
+        ok(INSTALL);
+        TestRun run = ok(CREATE);
+        String conf = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("data=sales\n"), conf);
+        assertTrue(conf.contains("data_dir=" + tester.root().resolve("data") + "\n"), conf);
+        assertTrue(conf.contains("daemon=false\n"), conf);
+        assertTrue(conf.contains("port=14309\n"), conf);
+        assertTrue(conf.contains("port_x=14310\n"), conf);
+        assertTrue(conf.contains("extension_dir=" + tester.root().resolve("slackerdb/extensions")), conf);
+        assertTrue(conf.contains("advertise_address=239.255.66.66:14309\n"), conf);
+        String proxy = run.read("slackerdb/databases/sales/dbproxy.conf");
+        assertTrue(proxy.contains("listener_address=239.255.66.66:14309\n"), proxy);
+        assertTrue(proxy.contains("port=4320\n"), proxy);
+        assertTrue(run.read("slackerdb/databases/sales/instance.yaml").contains("type: standalone"));
+        assertTrue(run.exists("data"), "数据目录已创建");
+        assertEquals("rw-------", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(tester.root().resolve("slackerdb/databases/sales/dbserver.conf"))));
+        assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-sales-server"));
+        assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-sales-proxy"));
+        String unit = run.read("slackerdb/service/slackerdb-sales-server.service");
+        assertTrue(unit.contains("$SLACKERDB_JAVA_OPTS"), unit);
+        assertTrue(unit.contains("--conf " + tester.root().resolve("slackerdb/databases/sales/dbserver.conf") + " start"), unit);
+        assertTrue(run.read("slackerdb/service/slackerdb-sales-server.env").contains("SLACKERDB_JAVA_OPTS=\"-Xms4g -Xmx4g\""));
+        assertTrue(run.read("slackerdb/service/slackerdb-sales-proxy.service").contains("After=network-online.target slackerdb-sales-server.service"));
+        String profiles = run.read("slackerdb/node/dbdesk-profiles.json");
+        assertTrue(profiles.contains("\"alias\" : \"sales\"") && profiles.contains("\"databasePort\" : 14309"), profiles);
+    }
+
+    @Test
+    void createIsRepeatableButNotSilentlyChanged() {
+        ok(INSTALL);
+        TestRun first = ok(CREATE);
+        String inst = first.read("slackerdb/databases/sales/instance.yaml");
+        int before = privilegedCount("local");
+        TestRun again = ok(CREATE);
+        assertEquals(inst, again.read("slackerdb/databases/sales/instance.yaml"), "已存在且相同：跳过");
+        assertTrue(privilegedSince("local", before).isEmpty(), "没有重新注册服务");
+        TestRun changed = tester.run(CREATE.replace("port: 14309", "port: 14399"));
+        assertNotEquals(0, changed.exitCode());
+        assertTrue(changed.output().contains("alterDatabase"), changed.output());
+    }
+
+    @Test
+    void createStandaloneLake() {
+        ok(INSTALL);
+        TestRun run = ok(CREATE.replace("  name: sales", "  name: sales\n  type: standalone-lake"));
+        String conf = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("data_dir=:ducklake:\n"), conf);
+        assertTrue(conf.contains("ducklake_meta=" + tester.root().resolve("data/sales.ducklake") + "\n"), conf);
+        assertTrue(conf.contains("ducklake_path=" + tester.root().resolve("data/sales_lake") + "/\n"), conf);
+    }
+
+    @Test
+    void portClashWithAnotherDatabase() {
+        ok(INSTALL);
+        ok(CREATE);
+        TestRun run = tester.run(CREATE.replace("name: sales", "name: hr").replace("portX: 14310", "portX: 14311"));
+        assertNotEquals(0, run.exitCode());
+        assertTrue(run.output().contains("14309") && run.output().contains("sales"), run.output());
+    }
+
+    @Test
+    void databaseNameRules() {
+        DatabasePage page = tester.page(DatabasePage.class, CREATE.replace("name: sales", "name: Sales"));
+        assertTrue(page.validate().isError());
+        page = tester.page(DatabasePage.class, CREATE.replace("name: sales", "name: admin"));
+        assertTrue(page.validate().message().contains("保留"), page.validate().message());
+        TestRun run = tester.run(CREATE.replace("name: sales", "name: sales\n  type: cluster-lake"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("cluster-lake 只能用于集群部署"), run.output());
+    }
+
+    @Test
+    void managementNeedsExistingInstall() {
+        TestRun run = tester.run(CREATE);
+        assertNotEquals(0, run.exitCode());
+        assertFalse(run.exists("slackerdb/databases"));
+    }
+
+    // ------------------------------------------------------------------ 删库 / 改库
+
+    @Test
+    void dropKeepsData() throws Exception {
+        ok(INSTALL);
+        ok(CREATE);
+        Files.writeString(tester.root().resolve("data/sales.db"), "data");
+        TestRun run = ok(CREATE.replace("operation: createDatabase", "operation: dropDatabase"));
+        assertFalse(run.exists("slackerdb/databases/sales"));
+        try (Stream<Path> s = Files.list(tester.root().resolve("slackerdb/databases/.dropped"))) {
+            Path moved = s.findFirst().orElseThrow();
+            assertTrue(moved.getFileName().toString().startsWith("sales-"));
+            assertTrue(Files.exists(moved.resolve("instance.yaml")));
+        }
+        assertEquals("data", Files.readString(tester.root().resolve("data/sales.db")), "数据保留");
+        assertTrue(anyPrivileged(run, "local", "systemctl disable --now slackerdb-sales-server"));
+        assertTrue(anyPrivileged(run, "local", "systemctl disable --now slackerdb-sales-proxy"));
+        assertFalse(run.read("slackerdb/node/dbdesk-profiles.json").contains("sales"));
+        assertFalse(run.read("slackerdb/.install/services").contains("slackerdb-sales-server"));
+        TestRun missing = tester.run(CREATE.replace("operation: createDatabase", "operation: dropDatabase"));
+        assertEquals(1, missing.exitCode());
+    }
+
+    @Test
+    void alterChangesOnlyWhatIsGiven() throws Exception {
+        ok(INSTALL);
+        ok(CREATE);
+        Path conf = tester.root().resolve("slackerdb/databases/sales/dbserver.conf");
+        Files.writeString(conf, Files.readString(conf) + "# mine\ncustom_key=1\n");
+        int before = privilegedCount("local");
+        TestRun run = ok("""
+                operation: alterDatabase
+                install:
+                  dir: ${root}/slackerdb
+                database:
+                  name: sales
+                  server:
+                    memoryLimit: 8G
+                    jvmOpts: -Xms8g -Xmx8g
+                  params:
+                    threads: 8
+                """);
+        String text = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(text.contains("memory_limit=8G\n"), text);
+        assertTrue(text.contains("threads=8\n"), text);
+        assertTrue(text.contains("port=14309\n"), "没写的设置保持节点上的值");
+        assertTrue(text.contains("# mine\ncustom_key=1\n"), "手工加的内容保留");
+        String inst = run.read("slackerdb/databases/sales/instance.yaml");
+        assertTrue(inst.contains("memoryLimit: 8G") && inst.contains("threads: '8'"), inst);
+        assertTrue(run.read("slackerdb/service/slackerdb-sales-server.env").contains("-Xms8g -Xmx8g"));
+        assertFalse(privilegedSince("local", before).stream().anyMatch(c -> c.contains("systemctl restart slackerdb-sales")),
+                "修改不重启服务");
+        assertTrue(run.output().contains("systemctl restart slackerdb-sales-server"), run.output());
+        assertTrue(run.read("slackerdb/databases/sales/dbproxy.conf").contains("port=4320"));
+    }
+
+    @Test
+    void alterUnknownDatabaseFails() {
+        ok(INSTALL);
+        TestRun run = tester.run(CREATE.replace("operation: createDatabase", "operation: alterDatabase"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("没有数据库 sales"), run.output());
+    }
+
+    // ------------------------------------------------------------------ 集群
+
+    @Test
+    void clusterInstallProbesSharedStorage() throws Exception {
+        TestRun run = ok(CLUSTER);
+        assertTrue(run.nodeSucceeded("n1") && run.nodeSucceeded("n2"));
+        assertTrue(run.exists("shared/_install_probe/n1.parquet"));
+        assertTrue(run.exists("shared/_install_probe/n2.parquet"));
+        assertTrue(run.read("shared/_install_probe/n1.env").contains("SLACKERDB_PROBE_META_PASSWORD=pg-secret-1"));
+        assertFalse(run.exists("slackerdb/.install/probe/probe.env"), "探针用的凭据文件用完即删");
+        assertFalse(run.output().contains("看不到"), run.output());
+        String saved = tester.saved(CLUSTER);
+        assertFalse(saved.contains("pg-secret-1"), saved);
+        assertTrue(saved.contains("${env:META_PW}"), saved);
+        assertFalse(run.output().contains("pg-secret-1"), "口令不出现在日志里");
+    }
+
+    @Test
+    void failedProbeRollsBackTheNode() throws Exception {
+        Files.createDirectories(tester.root().resolve("shared"));
+        Files.writeString(tester.root().resolve("shared/FAIL"), "");
+        TestRun run = tester.run(CLUSTER);
+        assertEquals(2, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("无法访问共享存储"), run.output());
+        assertFalse(run.exists("slackerdb/jlib"), "失败节点的程序文件被撤销");
+    }
+
+    @Test
+    void sharedStorageValidation() {
+        TestRun run = tester.run(CLUSTER.replace("url: postgres:", "url: mysql:"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("PostgreSQL"), run.output());
+        run = tester.run(CLUSTER.replace("type: fs", "type: s3"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("s3://"), run.output());
+    }
+
+    static final String CLUSTER_S3 = """
+            operation: install
+            install:
+              mode: cluster
+              nodes: [n1, n2]
+              dir: ${root}/slackerdb
+            shared:
+              storage:
+                type: s3
+                path: s3://lake/slackerdb
+                endpoint: http://minio.local:9000
+                region: us-east-1
+                accessKey: AKIA123
+                secretKey: ${env:S3_SECRET}
+              metadata:
+                url: quack:meta.local:7777
+                password: tok-1
+            console:
+              port: 18080
+            """;
+
+    @Test
+    void clusterLakeDatabaseOnS3() throws Exception {
+        tester.env("S3_SECRET", "s3-secret-9");
+        ok(CLUSTER_S3);
+        TestRun run = ok(CLUSTER_S3.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: sales
+                  type: cluster-lake
+                  server:
+                    port: 14309
+                    portX: 14310
+                """);
+        String conf = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("ducklake_meta=quack:meta.local:7777?token=tok-1\n"), conf);
+        assertTrue(conf.contains("ducklake_path=s3://lake/slackerdb/sales/\n"), conf);
+        Path env = tester.root().resolve("slackerdb/service/slackerdb-sales-server.env");
+        String envText = Files.readString(env);
+        assertTrue(envText.contains("AWS_SECRET_ACCESS_KEY=s3-secret-9"), envText);
+        assertTrue(envText.contains("DUCKDB_S3_ENDPOINT=minio.local:9000"), envText);
+        assertTrue(envText.contains("DUCKDB_S3_USE_SSL=false"), envText);
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(env)));
+        assertTrue(anyPrivileged(run, "n1", "systemctl restart slackerdb-sales-server"));
+    }
+
+    @Test
+    void singleNodeTypeInClusterNeedsOneNode() {
+        ok(CLUSTER);
+        String create = CLUSTER.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: sales
+                  type: standalone
+                  server:
+                    dataDir: ${root}/data
+                """;
+        TestRun run = tester.run(create);
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("只能部署在一个节点上"), run.output());
+        int n1Before = privilegedCount("n1");
+        run = ok(create.replace("  type: standalone", "  type: standalone\n  nodes: [n2]"));
+        assertTrue(anyPrivileged(run, "n2", "slackerdb-sales-server"));
+        assertTrue(privilegedSince("n1", n1Before).isEmpty(), "只在指定节点上执行");
+    }
+
+    @Test
+    void addNodesRecreatesClusterDatabasesAndUpdatesResponse() {
+        String one = CLUSTER.replace("nodes: [n1, n2]", "nodes: [n1]");
+        ok(one);
+        ok(one.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: sales
+                  type: cluster-lake
+                """);
+        int n1Before = privilegedCount("n1");
+        TestRun run = ok(one.replace("operation: install", "operation: addNodes") + """
+                cluster:
+                  addNodes: [n2]
+                """);
+        assertTrue(run.output().contains("将从 n1 复建数据库：sales"), run.output());
+        assertTrue(run.nodeSucceeded("n2"));
+        assertTrue(anyPrivileged(run, "n2", "slackerdb-desk"), "新节点安装了程序");
+        assertTrue(privilegedSince("n1", n1Before).isEmpty(), "已有节点不受影响");
+        String updated = run.updatedResponse();
+        assertTrue(updated != null && updated.contains("- n1") && updated.contains("- n2"), String.valueOf(updated));
+        assertFalse(updated.contains("addNodes:\n    - n2"), "新节点已并入 install.nodes，addNodes 清空");
+        assertFalse(updated.contains("pg-secret-1"), updated);
+    }
+
+    @Test
+    void removeNodesRules() {
+        ok(CLUSTER);
+        String remove = CLUSTER.replace("operation: install", "operation: removeNodes") + "cluster:\n  removeNodes: [%s]\n";
+        TestRun run = tester.run(remove.formatted("n1, n2"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("至少要保留一个节点"), run.output());
+        run = tester.run(remove.formatted("n9"));
+        assertEquals(1, run.exitCode());
+
+        ok(CLUSTER.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: sales
+                  type: standalone
+                  nodes: [n2]
+                  server:
+                    dataDir: ${root}/data
+                """);
+        run = tester.run(remove.formatted("n2"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("单节点数据库 sales"), run.output());
+    }
+
+    @Test
+    void removeNodeUpdatesResponse() {
+        ok(CLUSTER);
+        int n1Before = privilegedCount("n1");
+        int n2Before = privilegedCount("n2");
+        TestRun run = ok(CLUSTER.replace("operation: install", "operation: removeNodes") + "cluster:\n  removeNodes: [n2]\n");
+        assertTrue(privilegedSince("n2", n2Before).stream().anyMatch(c -> c.contains("disable --now slackerdb-desk")),
+                "注销了 n2 的服务");
+        assertTrue(privilegedSince("n1", n1Before).isEmpty());
+        String updated = run.updatedResponse();
+        assertTrue(updated != null && updated.contains("- n1") && !updated.contains("- n2"), String.valueOf(updated));
+    }
+
+    // ------------------------------------------------------------------ 语言与示例
+
+    /**
+     * samples/ 里的响应文件：本机的几个按顺序真实执行一遍，集群的在已有安装上通过校验
+     * （路径换到临时目录；测试里任何节点名都连到本机）。
+     */
+    @Test
+    void samplesWork() throws Exception {
+        tester.env("S3_ACCESS_KEY", "a").env("S3_SECRET_KEY", "b").env("LAKE_META_PASSWORD", "c");
+        java.util.function.Function<String, String> sample = name -> {
+            try {
+                return Files.readString(Path.of("samples", name))
+                        .replace("/opt/slackerdb", "${root}/slackerdb").replace("/data/slackerdb", "${root}/data")
+                        .replace("~/.ssh/id_ed25519", "");
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        };
+        ok(sample.apply("install-local.yaml"));
+        ok(sample.apply("create-database.yaml"));
+        TestRun alter = ok(sample.apply("alter-database.yaml"));
+        assertTrue(alter.read("slackerdb/databases/sales/dbserver.conf").contains("threads=16"));
+        ok(sample.apply("drop-database.yaml"));
+        for (String f : List.of("install-cluster.yaml", "add-nodes.yaml", "remove-nodes.yaml")) {
+            assertEquals(List.of(), tester.validate(sample.apply(f)), f);
+        }
+        try (Stream<Path> files = Files.list(Path.of("samples"))) {
+            assertEquals(7, files.count(), "新增示例时把它加进本测试");
+        }
+    }
+
+    @Test
+    void englishAndMessagesComplete() {
+        ok(INSTALL);
+        ok(CREATE);
+        tester.language(Language.EN);
+        TestRun run = tester.run(CREATE.replace("port: 14309", "port: 14399"));
+        assertTrue(run.output().contains("use alterDatabase"), run.output());
+        ok(CREATE.replace("operation: createDatabase", "operation: alterDatabase").replace("port: 14309", "port: 14309\n    memoryLimit: 4G"));
+        ok(CREATE.replace("operation: createDatabase", "operation: dropDatabase"));
+        ok(CLUSTER);
+        String sample = tester.sample();
+        assertTrue(sample.contains("operation: install"), sample);
+        assertTrue(sample.contains("threads:"), sample);
+        tester.language(Language.ZH);
+        ok(CLUSTER.replace("operation: install", "operation: removeNodes") + "cluster:\n  removeNodes: [n2]\n");
+        assertEquals(List.of(), tester.missingMessages());
+    }
+}

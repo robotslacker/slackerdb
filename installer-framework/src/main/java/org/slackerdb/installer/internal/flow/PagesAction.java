@@ -37,6 +37,8 @@ import java.util.Set;
  *   <li>检查：安装目录规则、数据目录可写、{@link SystemCheckPage} 上的检查；</li>
  *   <li>步骤：准备安装目录 → 创建数据目录（红线保护）→ {@link InstallPage} 上的动作 → 写安装标记。</li>
  * </ul>
+ * <p>{@link InstallPage#isProgramInstall()} 为 false 时（管理类操作）：不准备安装目录、不写安装标记，
+ * 安装目录检查换成 {@code dir.installed}（必须已有本产品的安装）。</p>
  */
 public final class PagesAction implements Action<VarSpec> {
 
@@ -65,7 +67,8 @@ public final class PagesAction implements Action<VarSpec> {
     public Plan plan(VarSpec spec, PlanContext ctx) {
         return flow.call(() -> {
             Plan.Builder b = Plan.builder();
-            b.check(Checks.installDir());
+            boolean programInstall = flow.isProgramInstall();
+            b.check(programInstall ? Checks.installDir() : Checks.existingInstall());
             List<String> dataDirs = flow.dataDirectories();
             for (String d : dataDirs) {
                 b.check(Checks.dirWritable(d));
@@ -76,7 +79,9 @@ public final class PagesAction implements Action<VarSpec> {
                     b.check(new CheckAdapter(flow, c));
                 }
             }
-            b.step(Steps.ensureInstallDir());
+            if (programInstall) {
+                b.step(Steps.ensureInstallDir());
+            }
             for (String d : dataDirs) {
                 b.step(Steps.ensureDir(d, PathKind.DATA));
             }
@@ -101,7 +106,9 @@ public final class PagesAction implements Action<VarSpec> {
             for (InstallAction a : enabledActions) {
                 b.step(new ActionStep(flow, a));
             }
-            b.step(Steps.writeMarker());
+            if (programInstall) {
+                b.step(Steps.writeMarker());
+            }
             return b.build();
         });
     }

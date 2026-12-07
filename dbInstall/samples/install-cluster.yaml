@@ -1,0 +1,26 @@
+# 集群安装：每个节点安装程序和 Web 控制台，并验证共享存储与元数据库。
+# Cluster installation: program and web console on every node; shared storage and metadata are verified.
+# 敏感值写成 ${env:变量名}，执行前 export。Secrets as ${env:NAME}; export them before running.
+operation: install
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12]
+  ssh:
+    user: slacker
+    port: 22
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+shared:
+  storage:
+    type: s3                       # s3 | fs
+    path: s3://lake-bucket/slackerdb/
+    endpoint: http://10.0.0.50:9000
+    region: us-east-1
+    accessKey: ${env:S3_ACCESS_KEY}
+    secretKey: ${env:S3_SECRET_KEY}
+  metadata:
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+console:
+  port: 8080

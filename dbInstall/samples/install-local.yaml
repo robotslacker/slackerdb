@@ -1,0 +1,10 @@
+# 本机安装（单机）。之后用 create-database.yaml 创建数据库。
+# Local installation on this machine. Then create a database with create-database.yaml.
+operation: install
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+console:
+  port: 8080
+  jvmOpts: "-Xms1g -Xmx1g"
