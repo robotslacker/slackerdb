@@ -48,9 +48,13 @@ public class DbFinishPage extends FinishPage {
     }
 
     private String restartCommand(String db) {
-        return isWindows()
-                ? "<dir>\\service\\slackerdb-" + db + "-server.exe restart"
-                : "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy";
+        if (!isWindows()) {
+            return "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy";
+        }
+        String dir = getString(Keys.DIR);
+        String exe = new org.slackerdb.dbinstall.model.NodeLayout(dir, true)
+                .path("service/slackerdb-" + db + "-server.exe");
+        return exe + " restart";
     }
 
     /**

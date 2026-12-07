@@ -11,6 +11,7 @@ import org.slackerdb.installer.testing.TestRun;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.FileSystems;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.stream.Stream;
@@ -35,13 +36,18 @@ class DbInstallTest {
             #!/bin/sh
             # args: -cp <jar> <probe> <extDir> <storageRoot> <metaUrl> <node> <token>
             root="$5"
+            # Windows 上用 Git Bash 的 sh 执行时，把 C:/... 转成 /c/... 再写文件
+            if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -u "$root")"; fi
+            count=$#
+            eval "node=\\${$((count - 1))}"
+            eval "token=\\${$count}"
             case "$root" in
               s3://*) echo PROBE_OK; exit 0 ;;
             esac
             if [ -f "$root/FAIL" ]; then echo "PROBE_FAILED storage write: denied"; exit 1; fi
             mkdir -p "$root/_install_probe"
-            echo "$8" > "$root/_install_probe/$7.parquet"
-            env | grep -E '^(AWS_|DUCKDB_|SLACKERDB_PROBE)' > "$root/_install_probe/$7.env"
+            echo "$token" > "$root/_install_probe/$node.parquet"
+            env | grep -E '^(AWS_|DUCKDB_|SLACKERDB_PROBE)' > "$root/_install_probe/$node.env"
             echo PROBE_OK
             """;
 
@@ -98,6 +104,9 @@ class DbInstallTest {
                 .common("conf/dbserver.conf", "port=4309\n")
                 .platform("linux-x64", "jdk/bin/java", FAKE_JAVA)
                 .platform("linux-x64", "extensions/v1.4.0/linux_amd64/httpfs.duckdb_extension", "ext")
+                .platform("windows-x64", "jdk/bin/java.exe", "stub")
+                .platform("windows-x64", "winsw/WinSW-x64.exe", "stub")
+                .platform("windows-x64", "extensions/v1.4.0/windows_amd64/httpfs.duckdb_extension", "ext")
                 .build();
         tester = InstallerTester.of(DbInstallApp.class, Files.createDirectories(tmp.resolve("root")))
                 .packageHome(pkg)
@@ -124,6 +133,18 @@ class DbInstallTest {
         return all.subList(before, all.size());
     }
 
+    /** 安装器生成的配置/服务文件用 / 分隔（目标是 Linux）；测试在 Windows 上跑时要归一化。 */
+    private static String slash(Path p) {
+        return p.toAbsolutePath().toString().replace('\\', '/');
+    }
+
+    /** 只有文件系统支持 POSIX 权限时才检查 600；Windows 的 ACL 在 TempDirTarget 上不模拟。 */
+    private static void assertPrivate(Path p) throws Exception {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(p)), p.toString());
+        }
+    }
+
     // ------------------------------------------------------------------ 安装
 
     @Test
@@ -135,7 +156,7 @@ class DbInstallTest {
         assertTrue(run.read("slackerdb/node/dbdesk.env").contains("DBDESK_PORT=18080"));
         assertTrue(run.read("slackerdb/node/dbdesk-profiles.json").contains("\"profiles\""));
         String unit = run.read("slackerdb/service/slackerdb-desk.service");
-        assertTrue(unit.contains("-Ddbdesk.profiles.file=" + tester.root().resolve("slackerdb/node/dbdesk-profiles.json")), unit);
+        assertTrue(unit.contains("-Ddbdesk.profiles.file=" + slash(tester.root().resolve("slackerdb/node/dbdesk-profiles.json"))), unit);
         assertTrue(unit.contains("--port 18080"), unit);
         assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-desk"));
         assertFalse(run.exists("slackerdb/.install/probe"), "本机模式不探测共享存储");
@@ -145,6 +166,23 @@ class DbInstallTest {
     void installCanBeRepeated() {
         ok(INSTALL);
         ok(INSTALL);
+    }
+
+    @Test
+    void windowsInstallAndCreate() {
+        tester.platform("windows-x64");
+        TestRun install = ok(INSTALL);
+        assertTrue(install.exists("slackerdb/jdk/bin/java.exe"));
+        assertTrue(install.exists("slackerdb/service/slackerdb-desk.xml"));
+        assertTrue(install.read("slackerdb/service/slackerdb-desk.xml").contains("java.exe"),
+                install.read("slackerdb/service/slackerdb-desk.xml"));
+
+        TestRun create = ok(CREATE);
+        String conf = create.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("data_dir=" + tester.root().resolve("data") + "\n"), conf);
+        assertTrue(conf.contains("extension_dir=" + tester.root().resolve("slackerdb/extensions")), conf);
+        assertTrue(create.exists("slackerdb/service/slackerdb-sales-server.xml"));
+        assertTrue(create.read("slackerdb/service/slackerdb-sales-server.xml").contains("java.exe"));
     }
 
     @Test
@@ -162,24 +200,23 @@ class DbInstallTest {
         TestRun run = ok(CREATE);
         String conf = run.read("slackerdb/databases/sales/dbserver.conf");
         assertTrue(conf.contains("data=sales\n"), conf);
-        assertTrue(conf.contains("data_dir=" + tester.root().resolve("data") + "\n"), conf);
+        assertTrue(conf.contains("data_dir=" + slash(tester.root().resolve("data")) + "\n"), conf);
         assertTrue(conf.contains("daemon=false\n"), conf);
         assertTrue(conf.contains("port=14309\n"), conf);
         assertTrue(conf.contains("port_x=14310\n"), conf);
-        assertTrue(conf.contains("extension_dir=" + tester.root().resolve("slackerdb/extensions")), conf);
+        assertTrue(conf.contains("extension_dir=" + slash(tester.root().resolve("slackerdb/extensions"))), conf);
         assertTrue(conf.contains("advertise_address=239.255.66.66:14309\n"), conf);
         String proxy = run.read("slackerdb/databases/sales/dbproxy.conf");
         assertTrue(proxy.contains("listener_address=239.255.66.66:14309\n"), proxy);
         assertTrue(proxy.contains("port=4320\n"), proxy);
         assertTrue(run.read("slackerdb/databases/sales/instance.yaml").contains("type: standalone"));
         assertTrue(run.exists("data"), "数据目录已创建");
-        assertEquals("rw-------", PosixFilePermissions.toString(
-                Files.getPosixFilePermissions(tester.root().resolve("slackerdb/databases/sales/dbserver.conf"))));
+        assertPrivate(tester.root().resolve("slackerdb/databases/sales/dbserver.conf"));
         assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-sales-server"));
         assertTrue(anyPrivileged(run, "local", "systemctl restart slackerdb-sales-proxy"));
         String unit = run.read("slackerdb/service/slackerdb-sales-server.service");
         assertTrue(unit.contains("$SLACKERDB_JAVA_OPTS"), unit);
-        assertTrue(unit.contains("--conf " + tester.root().resolve("slackerdb/databases/sales/dbserver.conf") + " start"), unit);
+        assertTrue(unit.contains("--conf " + slash(tester.root().resolve("slackerdb/databases/sales/dbserver.conf")) + " start"), unit);
         assertTrue(run.read("slackerdb/service/slackerdb-sales-server.env").contains("SLACKERDB_JAVA_OPTS=\"-Xms4g -Xmx4g\""));
         assertTrue(run.read("slackerdb/service/slackerdb-sales-proxy.service").contains("After=network-online.target slackerdb-sales-server.service"));
         String profiles = run.read("slackerdb/node/dbdesk-profiles.json");
@@ -206,8 +243,8 @@ class DbInstallTest {
         TestRun run = ok(CREATE.replace("  name: sales", "  name: sales\n  type: standalone-lake"));
         String conf = run.read("slackerdb/databases/sales/dbserver.conf");
         assertTrue(conf.contains("data_dir=:ducklake:\n"), conf);
-        assertTrue(conf.contains("ducklake_meta=" + tester.root().resolve("data/sales.ducklake") + "\n"), conf);
-        assertTrue(conf.contains("ducklake_path=" + tester.root().resolve("data/sales_lake") + "/\n"), conf);
+        assertTrue(conf.contains("ducklake_meta=" + slash(tester.root().resolve("data/sales.ducklake")) + "\n"), conf);
+        assertTrue(conf.contains("ducklake_path=" + slash(tester.root().resolve("data/sales_lake")) + "/\n"), conf);
     }
 
     @Test
@@ -307,8 +344,8 @@ class DbInstallTest {
     void clusterInstallProbesSharedStorage() throws Exception {
         TestRun run = ok(CLUSTER);
         assertTrue(run.nodeSucceeded("n1") && run.nodeSucceeded("n2"));
-        assertTrue(run.exists("shared/_install_probe/n1.parquet"));
-        assertTrue(run.exists("shared/_install_probe/n2.parquet"));
+        assertTrue(run.exists("shared/_install_probe/n1.parquet"), run::toString);
+        assertTrue(run.exists("shared/_install_probe/n2.parquet"), run::toString);
         assertTrue(run.read("shared/_install_probe/n1.env").contains("SLACKERDB_PROBE_META_PASSWORD=pg-secret-1"));
         assertFalse(run.exists("slackerdb/.install/probe/probe.env"), "探针用的凭据文件用完即删");
         assertFalse(run.output().contains("看不到"), run.output());
@@ -379,7 +416,7 @@ class DbInstallTest {
         assertTrue(envText.contains("AWS_SECRET_ACCESS_KEY=s3-secret-9"), envText);
         assertTrue(envText.contains("DUCKDB_S3_ENDPOINT=minio.local:9000"), envText);
         assertTrue(envText.contains("DUCKDB_S3_USE_SSL=false"), envText);
-        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(env)));
+        assertPrivate(env);
         assertTrue(anyPrivileged(run, "n1", "systemctl restart slackerdb-sales-server"));
     }
 

@@ -55,16 +55,37 @@ public class SharedProbeAction extends DbAction {
         String envFile = l.path(".install/probe/probe.env");
         StringBuilder sb = new StringBuilder();
         env.forEach((k, v) -> sb.append(k).append("='").append(v.replace("'", "'\\''")).append("'\n"));
-        ctx.writeText(envFile, sb.toString());
         Host.ExecOutput out;
-        try {
-            ctx.tryExec("chmod", "600", envFile);
-            List<String> cmd = new ArrayList<>(List.of("sh", "-c", "set -a; . \"$0\"; set +a; exec \"$@\"", envFile));
-            cmd.addAll(List.of(l.java(), "-cp", jar, probe, l.extensionsDir(), shared.root(),
-                    shared.metaUrl() == null ? "" : shared.metaUrl(), ctx.node(), UUID.randomUUID().toString()));
-            out = ctx.tryExec(cmd.toArray(String[]::new));
-        } finally {
-            ctx.delete(envFile);
+        if (ctx.isWindows()) {
+            // Windows 没有 sh：生成一个 .cmd，把环境变量和 java 命令写进去，再用 cmd.exe 执行。
+            String script = l.path(".install/probe/probe.cmd");
+            StringBuilder cmd = new StringBuilder("@echo off\r\nchcp 65001 >NUL\r\n");
+            env.forEach((k, v) -> cmd.append("set \"").append(k).append("=").append(cmdSet(v)).append("\"\r\n"));
+            cmd.append(cmdQuote(l.java())).append(" -cp ").append(cmdQuote(jar))
+                    .append(' ').append(cmdQuote(probe))
+                    .append(' ').append(cmdQuote(l.extensionsDir()))
+                    .append(' ').append(cmdQuote(shared.root()))
+                    .append(' ').append(cmdQuote(shared.metaUrl() == null ? "" : shared.metaUrl()))
+                    .append(' ').append(cmdQuote(ctx.node()))
+                    .append(' ').append(cmdQuote(UUID.randomUUID().toString()))
+                    .append("\r\nexit /b %ERRORLEVEL%\r\n");
+            ctx.writeText(script, cmd.toString());
+            try {
+                out = ctx.tryExec("cmd.exe", "/c", script);
+            } finally {
+                ctx.delete(script);
+            }
+        } else {
+            ctx.writeText(envFile, sb.toString());
+            try {
+                ctx.tryExec("chmod", "600", envFile);
+                List<String> cmd = new ArrayList<>(List.of("sh", "-c", "set -a; . \"$0\"; set +a; exec \"$@\"", envFile));
+                cmd.addAll(List.of(l.java(), "-cp", jar, probe, l.extensionsDir(), shared.root(),
+                        shared.metaUrl() == null ? "" : shared.metaUrl(), ctx.node(), UUID.randomUUID().toString()));
+                out = ctx.tryExec(cmd.toArray(String[]::new));
+            } finally {
+                ctx.delete(envFile);
+            }
         }
         String text = (out.stdout() + "\n" + out.stderr()).trim();
         if (!out.ok() || !out.stdout().contains("PROBE_OK")) {
@@ -87,5 +108,15 @@ public class SharedProbeAction extends DbAction {
     /** 节点名在探针文件名中的写法（与 SharedProbe.java 一致）。 */
     public static String probeFileName(String node) {
         return node.replaceAll("[^A-Za-z0-9_.-]", "_") + ".parquet";
+    }
+
+    /** .cmd 的 set "K=V" 值：% 要写成 %%，否则会被当变量展开。 */
+    private static String cmdSet(String value) {
+        return value == null ? "" : value.replace("%", "%%");
+    }
+
+    /** .cmd 的命令行参数：始终加引号，避免空格和 cmd 元字符。 */
+    private static String cmdQuote(String value) {
+        return "\"" + (value == null ? "" : value.replace("%", "%%").replace("\"", "\\\"")) + "\"";
     }
 }

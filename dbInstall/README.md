@@ -53,6 +53,8 @@ src/main/resources/
 ```bash
 # 测试（离线；-Dvaadin.skip 跳过前端构建）
 mvn -o test -pl installer-framework,dbInstall -Dvaadin.skip=true
+# Windows 平台路径/服务 XML 由 DbInstallTest.windowsInstallAndCreate 覆盖；
+# 真实 Windows 本机安装/建库/改库/删库已用 LocalTarget 手工验证（非管理员时服务命令写入 .bat）
 
 # 安装器 jar：dbInstall/target/dbinstall.jar
 mvn -pl dbInstall -am package -DskipTests
@@ -90,3 +92,8 @@ postgres_scanner 时打包失败（可以用 `DUCKDB_VERSION=x.y.z` 指定版本
 - 代理通过组播发现后端（`advertise_address` = `listener_address`，缺省 `239.255.66.66:<服务端口>`），节点之间需要允许组播。
 - addNodes 时新节点的组件沿用响应文件中的 `install.components`（与原有节点一致）。
 - 测试中的“集群节点”共用本机文件系统，多节点场景只检查各节点的结果和命令；SSH 集群需要实机验证。
+- Windows 本机安装/建库/改库/删库已用真实 `LocalTarget` 验证（非管理员时服务注册命令写入 root `.bat`）。
+  WinSW 服务本身还没有在真实 Windows 服务管理器里注册/启动过；Windows 上敏感文件仍依赖目录 ACL，
+  `writePrivate` 没有像 POSIX 那样显式设置 600。
+- Windows 的 dbdesk/数据库服务路径、WinSW XML 由 `DbInstallTest.windowsInstallAndCreate` 覆盖；
+  真实 Windows 的共享存储探针不属于支持范围（集群只支持 Linux 节点）。

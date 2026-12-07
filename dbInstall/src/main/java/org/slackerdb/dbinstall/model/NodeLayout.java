@@ -25,9 +25,14 @@ public record NodeLayout(String installDir, boolean windows) {
     /** 安装目录下的路径。 */
     public String path(String relative) {
         String sep = windows ? "\\" : "/";
-        String base = installDir.endsWith("/") || installDir.endsWith("\\")
-                ? installDir.substring(0, installDir.length() - 1) : installDir;
-        return base + sep + (windows ? relative.replace('/', '\\') : relative);
+        String base = installDir == null ? "" : installDir.trim();
+        // 框架把安装目录统一成 / 分隔；Windows 节点上统一成 \，避免生成 C:/a\b 这种混合路径
+        base = windows ? base.replace('/', '\\') : base.replace('\\', '/');
+        while (base.endsWith("/") || base.endsWith("\\")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String rel = windows ? relative.replace('/', '\\') : relative.replace('\\', '/');
+        return base + sep + rel;
     }
 
     public String databasesDir() {

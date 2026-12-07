@@ -23,17 +23,18 @@ public final class ConfFiles {
     /** dbserver.conf 的键值（顺序即写出顺序）。 */
     public static Map<String, String> serverEntries(Instance i, NodeLayout l, SharedSettings shared) {
         Map<String, String> m = new LinkedHashMap<>();
+        String dataDir = targetPath(i.dataDir(), l);
         m.put("data", i.name());
         switch (i.type()) {
             case STANDALONE -> {
-                m.put("data_dir", i.dataDir());
+                m.put("data_dir", dataDir);
                 m.put("ducklake_meta", "");
                 m.put("ducklake_path", "");
             }
             case STANDALONE_LAKE -> {
                 m.put("data_dir", ":ducklake:");
-                m.put("ducklake_meta", join(i.dataDir(), i.name() + ".ducklake", l.windows()));
-                m.put("ducklake_path", join(i.dataDir(), i.name() + "_lake", l.windows()) + (l.windows() ? "\\" : "/"));
+                m.put("ducklake_meta", join(dataDir, i.name() + ".ducklake", l.windows()));
+                m.put("ducklake_path", join(dataDir, i.name() + "_lake", l.windows()) + (l.windows() ? "\\" : "/"));
             }
             case CLUSTER_LAKE -> {
                 m.put("data_dir", ":ducklake:");
@@ -93,5 +94,13 @@ public final class ConfFiles {
         }
         String sep = windows ? "\\" : "/";
         return dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + sep + name;
+    }
+
+    /** 响应文件里的路径按目标平台的分隔符写入配置（Windows 安装器也可能管理 Linux 节点）。 */
+    static String targetPath(String path, NodeLayout layout) {
+        if (path == null) {
+            return null;
+        }
+        return layout.windows() ? path.replace('/', '\\') : path.replace('\\', '/');
     }
 }
