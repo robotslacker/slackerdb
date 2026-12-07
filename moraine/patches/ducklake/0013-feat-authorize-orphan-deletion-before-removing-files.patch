@@ -1,0 +1,97 @@
+diff --git a/src/functions/ducklake_cleanup_files.cpp b/src/functions/ducklake_cleanup_files.cpp
+index d5a486c3..0b3f2d05 100644
+--- a/src/functions/ducklake_cleanup_files.cpp
++++ b/src/functions/ducklake_cleanup_files.cpp
+@@ -105,28 +105,44 @@ static unique_ptr<FunctionData> DuckLakeCleanupOrphanedFilesBind(ClientContext &
+ 	return CleanupBind(context, input, return_types, names, CleanupType::ORPHANED_FILES);
+ }
+
++struct CleanupState : public GlobalTableFunctionState {
++	bool executed = false;
++	idx_t offset = 0;
++	vector<vector<Value>> rows;
++
++	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &) {
++		return make_uniq<CleanupState>();
++	}
++};
++
+ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+ 	auto &data = data_p.bind_data->Cast<CleanupBindData>();
+-	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
+-	if (state.offset >= data.files.size()) {
+-		return;
+-	}
+-	if (!state.executed && !data.dry_run) {
+-		// delete the files
+-		auto &fs = FileSystem::GetFileSystem(context);
+-		vector<string> paths;
+-		paths.reserve(data.files.size());
+-		for (const auto &file : data.files) {
+-			paths.push_back(file.path);
++	auto &state = data_p.global_state->Cast<CleanupState>();
++	if (!state.executed) {
++		auto files = data.files;
++		if (!data.dry_run && !files.empty()) {
++			auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
++			auto &metadata_manager = transaction.GetMetadataManager();
++			if (data.type == CleanupType::ORPHANED_FILES) {
++				files = metadata_manager.PrepareOrphanDeletion(files);
++			}
++			vector<string> paths;
++			for (const auto &file : files) {
++				paths.push_back(file.path);
++			}
++			if (!paths.empty()) {
++				FileSystem::GetFileSystem(context).RemoveFiles(paths);
++			}
++			if (data.type == CleanupType::OLD_FILES) {
++				transaction.RemoveFilesScheduledForCleanup(files);
++			}
+ 		}
+-		fs.RemoveFiles(paths);
+-		if (data.type == CleanupType::OLD_FILES) {
+-			// If we are removing old files, we need to remove them from the catalog
+-			DuckLakeTransaction::Get(context, data.catalog).RemoveFilesScheduledForCleanup(data.files);
++		for (const auto &file : files) {
++			state.rows.push_back({Value(file.path)});
+ 		}
+ 		state.executed = true;
+ 	}
+-	DuckLakeBaseMetadataFunction::ScanRows(data.rows, state.offset, output);
++	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
+ }
+
+ static FunctionSignature CleanupSignature() {
+@@ -141,12 +157,12 @@ static FunctionSignature CleanupSignature() {
+
+ DuckLakeCleanupOldFilesFunction::DuckLakeCleanupOldFilesFunction()
+     : TableFunction("ducklake_cleanup_old_files", CleanupSignature(), DuckLakeCleanupExecute,
+-                    DuckLakeCleanupOldFilesBind, DuckLakeRunOnceState::Init) {
++                    DuckLakeCleanupOldFilesBind, CleanupState::Init) {
+ }
+
+ DuckLakeCleanupOrphanedFilesFunction::DuckLakeCleanupOrphanedFilesFunction()
+     : TableFunction("ducklake_delete_orphaned_files", CleanupSignature(), DuckLakeCleanupExecute,
+-                    DuckLakeCleanupOrphanedFilesBind, DuckLakeRunOnceState::Init) {
++                    DuckLakeCleanupOrphanedFilesBind, CleanupState::Init) {
+ }
+
+ } // namespace duckdb
+diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
+index 9db37eb6..bd62dd45 100644
+--- a/src/include/storage/ducklake_metadata_manager.hpp
++++ b/src/include/storage/ducklake_metadata_manager.hpp
+@@ -475,6 +475,12 @@ public:
+ 	                                                              DuckLakeSnapshot snapshot);
+ 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
+ 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than);
++
++	//! Durably authorize orphan deletion before removing files.
++	virtual vector<DuckLakeFileForCleanup> PrepareOrphanDeletion(const vector<DuckLakeFileForCleanup> &files) {
++		return files;
++	}
++
+ 	//! The files in the data path that are not referenced by the metadata
+ 	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
+ 	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);

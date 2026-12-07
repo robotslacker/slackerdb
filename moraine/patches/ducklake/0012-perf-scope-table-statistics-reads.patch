@@ -1,0 +1,43 @@
+diff --git a/src/include/storage/ducklake_metadata_manager.hpp b/src/include/storage/ducklake_metadata_manager.hpp
+index 3d2da046..10ac0702 100644
+--- a/src/include/storage/ducklake_metadata_manager.hpp
++++ b/src/include/storage/ducklake_metadata_manager.hpp
+@@ -622,6 +622,10 @@ public:
+ 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} placeholders, shared with the
+ 	//! server-side commit path.
+ 	static string InsertSnapshotSql();
++	//! Whether a lookup of one table's statistics should load that table alone.
++	virtual bool ScopesTableStats() const {
++		return false;
++	}
+ 	static string WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
+ 	                                      const DuckLakeSnapshotCommit &commit_info);
+ 	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+diff --git a/src/storage/ducklake_catalog.cpp b/src/storage/ducklake_catalog.cpp
+index 3319c121..7324ec98 100644
+--- a/src/storage/ducklake_catalog.cpp
++++ b/src/storage/ducklake_catalog.cpp
+@@ -1137,7 +1137,12 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
+ 	}
+ 	// one query for the whole snapshot or for the given tables, caching the tables without stats as well
+ 	vector<TableIndex> cache_tables;
+-	if (!load_tables) {
++	auto &manager = transaction.GetMetadataManager();
++	bool scoped = load_tables || manager.ScopesTableStats();
++	if (!load_tables && manager.ScopesTableStats()) {
++		// a metadata catalog that narrows a read by table serves this one table instead of every table
++		cache_tables.push_back(table_id);
++	} else if (!load_tables) {
+ 		for (auto &table_entry : table_map) {
+ 			cache_tables.push_back(table_entry.first);
+ 		}
+@@ -1151,8 +1156,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
+ 			}
+ 		}
+ 	}
+-	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
+-	    snapshot, load_tables ? cache_tables : vector<TableIndex>());
++	auto global_stats = manager.GetGlobalTableStats(snapshot, scoped ? cache_tables : vector<TableIndex>());
+ 	auto lake_stats = ConstructStatsMap(global_stats, schema_entry->catalog_set);
+ 
+ 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;

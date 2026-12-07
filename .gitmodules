@@ -1,0 +1,11 @@
+# moraine 的两个依赖，固定在 DuckDB v2.0.1 对应的 commit（见 moraine/UPSTREAM.md）。
+[submodule "moraine/duckdb"]
+	path = moraine/duckdb
+	url = https://github.com/duckdb/duckdb.git
+	branch = v2.0-cyanoptera
+	shallow = true
+[submodule "moraine/extension-ci-tools"]
+	path = moraine/extension-ci-tools
+	url = https://github.com/duckdb/extension-ci-tools.git
+	branch = v2.0-cyanoptera
+	shallow = true

@@ -1,0 +1,24 @@
+{
+  "name": "site",
+  "type": "module",
+  "version": "0.0.1",
+  "scripts": {
+    "sync-rfcs": "node scripts/sync-rfcs.mjs",
+    "sync-releases": "node scripts/sync-releases.mjs",
+    "sync-extension-repository": "node scripts/sync-extension-repository.mjs",
+    "sync": "npm run sync-rfcs && npm run sync-releases && npm run sync-extension-repository",
+    "test": "node --test scripts/*.test.mjs",
+    "dev": "npm run sync && astro dev",
+    "start": "npm run dev",
+    "build": "npm run sync && astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.2",
+    "astro": "^7.4.14",
+    "sharp": "^0.35.6",
+    "starlight-blog": "^0.31.0",
+    "starlight-theme-nova": "^0.12.3"
+  }
+}
