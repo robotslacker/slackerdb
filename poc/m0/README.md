@@ -23,7 +23,7 @@
 | 本地 S3 | SILO RELEASE.2026-12-07T07-00-00Z（MinIO 的维护分支，AGPLv3） | <https://github.com/pgsty/silo/releases>：`silo_*_darwin_arm64.tar.gz`、`silo_*_windows_amd64.zip`，下载后核对 `checksums.txt` |
 | 故障注入 | Toxiproxy 2.13.0 | Mac：`brew install toxiproxy`；Windows：<https://github.com/Shopify/toxiproxy/releases> 的 `toxiproxy-server-windows-amd64.exe` |
 | JDK / Maven | 21 / 3.9 | 与 SlackerDB 相同 |
-| moraine 扩展 | `moraine/build/release/extension/moraine/moraine.duckdb_extension` | 按 `moraine/WINDOWS-BUILD.md` 构建 |
+| moraine 扩展 | moraine 克隆（`~/work/moraine`）中的 `build/release/extension/moraine/moraine.duckdb_extension` | 在克隆中执行 `cargo xtask build-extension`；Windows 见 `docs/moraine/WINDOWS-BUILD.md` |
 | DuckDB httpfs | v2.0.1 官方扩展 | 第一次运行前用 DuckDB CLI 执行 `INSTALL httpfs;` |
 
 MinIO 不再可用：开源仓库已归档，官方二进制下载返回 410；Homebrew 中最后一个版本（2025-10-15）在当前 macOS 上启动即崩溃（go-m1cpu 段错误）。
