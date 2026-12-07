@@ -56,7 +56,7 @@ flowchart TB
         a["节点 A · 主节点<br/>SlackerDB + DuckDB<br/>读写挂载 moraine"]
         c["节点 C · StandBy<br/>按连接转发到主节点<br/>不挂载 catalog"]
     end
-    subgraph s3["S3 / MinIO（同一个 bucket）"]
+    subgraph s3["S3 / SILO（同一个 bucket）"]
         lease["租约对象<br/>主节点 ID、任期、PG 地址<br/>条件写更新（If-Match）"]
         catalog["moraine catalog<br/>SlateDB 存储<br/>写者 epoch fencing"]
         data["Parquet 数据文件<br/>位于 DATA_PATH 下<br/>只由主节点写入"]
@@ -188,9 +188,9 @@ StandBy 按连接转发：读到客户端的 StartupMessage 后，把整条连�
 
 | 组件 | 做法 |
 | --- | --- |
-| 对象存储 | 单实例 MinIO（Mac 与 Windows 都有原生二进制），一个 bucket 同时存放租约、catalog 和数据 |
+| 对象存储 | 单实例 SILO（MinIO 的维护分支，Mac 与 Windows 都有原生二进制；MinIO 已不可用），一个 bucket 同时存放租约、catalog 和数据 |
 | 集群节点 | 3 个 SlackerDB JVM 进程，端口不同，各自的本地目录不共享 |
-| 网络故障 | Toxiproxy：每个节点到 MinIO、每个节点间的转发连接各走一个代理，可单独断开、加延迟或黑洞 |
+| 网络故障 | Toxiproxy：每个节点到存储、每个节点间的转发连接各走一个代理，可单独断开、加延迟或黑洞 |
 | 进程故障 | 崩溃：Mac 用 `kill -9`，Windows 用 `taskkill /F`。挂起：Mac 用 SIGSTOP/SIGCONT，Windows 用 Sysinternals PsSuspend |
 | 负载与对账 | 独立的 Java 测试驱动：多个客户端用多主机 JDBC 串持续写入，记录每条写入的结果 |
 
@@ -213,7 +213,7 @@ StandBy 按连接转发：读到客户端的 StartupMessage 后，把整条连�
 | 指标 | 用途 |
 | --- | --- |
 | 切换时间的分布（最大值、P99） | 判断是否 ≤ 10 秒 |
-| moraine 在 MinIO 上的挂载耗时 | 决定租约超时与挂载超时的取值 |
+| moraine 在 S3 兼容存储上的挂载耗时 | 决定租约超时与挂载超时的取值 |
 | 提交延迟 P50 / P99 | 与上游 S3 Standard 约 30 毫秒的数据对比 |
 | 经 StandBy 转发的额外延迟 | 评估多一跳的代价 |
 | 结果未知的事务数 | 评估客户端对账的负担 |
@@ -223,7 +223,7 @@ StandBy 按连接转发：读到客户端的 StartupMessage 后，把整条连�
 
 ```mermaid
 flowchart TB
-    m0["M0 预检<br/>MinIO 上实测 moraine 挂载耗时、S3 中断行为、Java SDK 条件写"]
+    m0["M0 预检<br/>SILO 上实测 moraine 挂载耗时、S3 中断行为、Java SDK 条件写"]
     ga{{"闸口 A：挂载 ≤ 2 秒；S3 中断时能按超时退出"}}
     m1["M1 租约组件<br/>独立 Java 模块：竞选、续约、自我降级，用 Toxiproxy 测试"]
     m2["M2 dbserver 集成<br/>ATTACH 前钩子、角色切换、FENCED 与结果未知的识别"]
@@ -233,17 +233,59 @@ flowchart TB
     m0 --> ga --> m1 --> m2 --> m3 --> m4 --> g3
 ```
 
-M0 不写任何 SlackerDB 代码，只用 DuckDB CLI、JDBC 小程序和 MinIO 回答三个问题：挂载要多久、S3 中断时挂载和提交会不会无限等待、Java 的 S3 SDK 能否在 MinIO 上做 `If-Match` 条件写。闸口 A 不通过（例如挂载远超 2 秒，或 S3 中断时只能杀进程才能退出），就先处理这些问题——调整时序、给 moraine 提上游补丁，或重新评估——再进入 M1。
+M0 不写任何 SlackerDB 代码，只用 DuckDB CLI、JDBC 小程序和本地 S3 存储回答三个问题：挂载要多久、S3 中断时挂载和提交会不会无限等待、Java 的 S3 SDK 能否在 S3 兼容存储上做 `If-Match` 条件写。闸口 A 不通过（例如挂载远超 2 秒，或 S3 中断时只能杀进程才能退出），就先处理这些问题——调整时序、给 moraine 提上游补丁，或重新评估——再进入 M1。
 
 M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立分支（如 `poc/cluster`），新增一个租约模块，对 dbserver 的改动放在配置开关后面，不合入 master，直到闸口 3 通过。
+
+## S3 兼容存储与 AWS S3 的差异
+
+方案的正确性依赖几条 S3 语义：条件写（租约，以及 SlateDB 的 manifest 与 WAL）、用户元数据（SlateDB 用来识别「写成功但响应丢失」）、强一致的读与 LIST。本地存储和 AWS S3 在这些语义上并不完全一致，所以**任何存储在被支持之前，都必须通过 `poc/m0/s3-conformance` 一致性探针**。探针对两者都能运行，以下「SILO 实测」来自 Mac 上的运行，AWS S3 一列来自 AWS 文档与 object_store 源码中的注释，尚未实测。
+
+| 语义 | AWS S3 | SILO 实测 | 方案中的处理 |
+| --- | --- | --- | --- |
+| `If-None-Match: *` 条件创建 | 支持，冲突时返回 412 | 支持，412，内容不变（C1、C2） | 无差异 |
+| `If-Match` 条件更新 | 支持，ETag 不符返回 412 | 支持，412（C3、C4） | 无差异 |
+| 并发条件写 | 可能对同一键的并发条件写返回 **409 ConditionalRequestConflict**；object_store 对 `If-Match` 自动重试 409 | 只返回 412；8 写者 × 100 轮，每轮恰好 1 个赢家（C12、C13） | 租约代码把 409 当作「没有赢」，重读租约后再判断；不能把 409 当作错误重试成功 |
+| `If-Match` 对不存在的对象 | 返回 404（不是 412） | 404（C5） | 租约代码把 404 与 412 同样当作「条件不满足」 |
+| 用户元数据 | 支持 | 读回一致（C6） | SlateDB 依赖它，无差异 |
+| 写后读、写后 LIST | 强一致 | 跨客户端 100 次均一致（C9、C10）；单节点部署 | 分布式部署的 SILO 需重测 |
+| 延迟 | 同区域每次请求约 20–30 ms | 本机 < 1 ms（C14：p50 0.7 ms） | 只在本地测会严重低估挂载与切换时间；必须用 Toxiproxy 注入延迟，最终在 AWS 上实测 |
+| 限流 | 每前缀约 3,500 PUT/s，超出返回 503 SlowDown | 无 | 租约每节点每秒 1 次，影响很小；SlateDB 自带重试 |
+| SDK 默认校验头 | 支持新版 SDK 默认的 CRC 校验头 | 未单独测试 | 探针与租约客户端都设为「仅在必需时计算」，避免部分兼容存储拒绝请求 |
+| 地址与协议 | 虚拟主机风格、HTTPS | 路径风格、HTTP | moraine 要求 endpoint 带 `http://` / `https://`，见下节 |
+| 维护状态 | 托管服务 | MinIO 开源仓库已归档、二进制下载 410；SILO 是社区维护的 MinIO 分支（AGPLv3），本次用的版本当天发布 | 生产选型时需评估 SILO 的维护持续性与 AGPL 对分发方式的影响 |
+
+## M0 结果（Mac · SILO）
+
+原始输出在 `poc/cluster` 分支的 `poc/m0/results-mac-silo-*.md`。Windows 上的复测待进行。
+
+| 项目 | 结果 | 对方案的影响 |
+| --- | --- | --- |
+| 挂载已有 catalog（每次新实例，同时封住上一写者） | 直连 p50 19 ms；注入往返约 30 ms 延迟后 p50 981 ms、最大 1.1 秒 | 闸口 A「≤ 2 秒」通过，但切换估算变为约 7–9 秒，余量很小；M1 考虑把租约超时从 5 秒降到 4 秒 |
+| 单行提交 | 直连 p50 12 ms；30 ms 往返下 p50 39 ms | 与上游在 S3 Standard 上约 30 ms 的数据相符 |
+| fencing | 旧写者提交立即失败（`writer fenced`），数据为 1,2,3 | 与本地文件系统上的结果一致 |
+| 旧主提交途中断网、新主接管、旧主恢复 | 新主 17 ms 挂载并写入；旧主恢复后那次提交报 `writer fenced`，数据中没有旧主的写入 | 写入安全的核心假设在 S3 上成立 |
+| S3 中断时提交（连接被拒或黑洞） | **一直不返回**；`Statement.cancel()` 约 100 ms 后返回 `Failed to commit: Interrupted!`；**但恢复后这次写入实际生效了** | 见下方问题 1 |
+| S3 中断时挂载 | **一直不返回，cancel 无效**；恢复后约 25 秒才完成挂载 | 见下方问题 2 |
+| endpoint 不带协议（`127.0.0.1:9000`） | moraine 内部 panic，整个 DuckDB 实例失效 | 见下方问题 3 |
+
+**问题 1：被取消的提交报「失败」，实际却生效了。** moraine 的设计是：提交一旦发出后被取消，应报 `COMMIT_OUTCOME_UNKNOWN`（`runtime.rs` 中的 `block_on_commit` 就是为此存在）。但主提交路径 `commit_request.rs` 用的是 `block_on_cancellable`，因此报的是普通的 `Interrupted!`。这是 moraine 的缺陷，直接违反「任何时候都不能写错」：客户端会以为没写进去。处理：(a) 修复 moraine 并提交上游 PR；(b) 在修复之前，SlackerDB 把 COMMIT 期间收到的 `Interrupted!` 一律当作结果未知。
+
+**问题 2：S3 中断时挂载无法取消。** 卡住的挂载在 S3 恢复后仍会完成，并封住当时的合法主节点。因此写入安全规则 6 补充一条：挂载超时后，节点必须**结束整个进程**（由服务管理器重启），而不是放弃一个 DuckDB 实例了事。
+
+**问题 3：endpoint 写法。** DuckDB 的 S3 secret 惯用不带协议的 endpoint，moraine 直接交给 object_store 解析导致 panic。处理：SlackerDB 生成 secret 时始终带协议；同时修复 moraine（不带协议时按 `USE_SSL` 补上），提交上游。
+
+**闸口 A 结论**：挂载耗时达标；「S3 中断时能按超时退出」在 moraine 层面不满足，但可由 SlackerDB 用「提交可取消 + 按结果未知处理」和「挂载超时即退出进程」覆盖。问题 1 修复前不进入 M2。
 
 ## 待确认问题与风险
 
 **需要决定**
 
-1. PoC 代码位置：是否同意放在 gitee 仓库的独立分支 `poc/cluster`，闸口 3 通过前不合入 master？
+1. ~~PoC 代码位置~~：已定为 gitee 仓库的 `poc/cluster` 分支，闸口 3 通过前不合入 master。
 2. 客户端接入：PoC 是否只覆盖 JDBC 多主机串直连节点，经 dbproxy 接入留到工程化阶段？
 3. `COMMIT_OUTCOME_UNKNOWN` 返回给客户端时使用哪个 SQLSTATE：建议用 `40003`（statement_completion_unknown），PostgreSQL 本身用它表示同样的含义。
+4. M0 发现的两个 moraine 缺陷（取消的提交误报为失败、endpoint 不带协议时 panic）：是否修复并提交上游 PR？
+5. AWS S3 实测：本轮暂不做；进入生产选型前需要在 AWS 上跑一遍两个探针。
 
 **风险**
 
@@ -253,7 +295,7 @@ M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立�
 | SlateDB 写失败时无限重试，挂载与提交可能永不返回 | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程 |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
-| MinIO 或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性 |
+| 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性 |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
 | 上游 PR #556、#557 未合并 | 需长期维护本地补丁 | 已在 `moraine/UPSTREAM.md` 记录，按既定策略同步 |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
