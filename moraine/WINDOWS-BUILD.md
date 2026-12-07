@@ -18,7 +18,7 @@
 | `cargo test -p moraine --lib` | 通过：1182 passed，0 failed，25 ignored，耗时 107 s |
 | DuckDB CLI 加载、读写、快照 | 通过（见 5.1） |
 | JDBC（`duckdb_jdbc 2.0.1.0`）加载与双写者 fencing | 通过，与 macOS 结果一致（见 5.2） |
-| `DATA_PATH` 指向本地目录 | 2026-12-07 首测**失败**；已修（`CacheIdentity::unrooted_local`），**待 Windows 复验**，步骤见 5.4 |
+| `DATA_PATH` 指向本地目录 | 2026-12-07 首测**失败**；修复（`CacheIdentity::unrooted_local`）后**复验通过**：单测 9 passed、CLI 端到端 5000 行回读一致，见 5.4 |
 
 本机环境（实测）：
 
@@ -189,6 +189,13 @@ Get-ChildItem build\release\extension\moraine\moraine.duckdb_extension, build\re
   Select-Object Name, Length
 ```
 
+`duckdb.exe` 不是额外要求，而是 `make release` 的默认产物（DuckDB 的 `BUILD_SHELL=1`）：与扩展共享同一次
+DuckDB 编译，只多一次链接。真正必需且耗时的是 `src/duckdb_static.lib`（loadable 扩展链接它）。
+验证阶段用官方发布版也可以：扩展 footer 里 stamped 的是 `v2.0.1` 与 `windows_amd64`，与官方二进制一致，
+上一轮的 JDBC 验证用的就是官方 `duckdb_jdbc 2.0.1.0`。自建 CLI 的价值在于同树、同编译器、同 pin 的自洽验证，
+以及 `cargo xtask e2e` 硬性要求 `build/release/duckdb.exe` 且其 `SELECT version()` 必须等于
+`.github/duckdb-versions` 的 pin。只想省编译时间可以 `EXT_RELEASE_FLAGS` 里加 `-DBUILD_SHELL=0`。
+
 ## 5. 验证
 
 ### 5.1 DuckDB CLI 加载与读写
@@ -308,7 +315,7 @@ cargo test -p moraine --lib
 带 `#[cfg(unix)]` 的测试在 Windows 上被跳过；`cargo xtask e2e` 等辅助任务含 Unix 专属逻辑，
 不作为本阶段的通过条件。全量 `cargo test --workspace --locked` 另需编译十余个集成测试目标，未在本阶段跑完。
 
-### 5.4 本地 `DATA_PATH` 复验（修复后）
+### 5.4 本地 `DATA_PATH` 复验（已通过）
 
 先拉取最新代码并重新编译扩展（CRT 相关环境变量同第 4 节）：
 
@@ -349,7 +356,17 @@ cargo run --locked -p xtask -- build-extension
    期望（与 macOS 实测一致）：`DATA_PATH` 下生成 1 个 `.parquet` 文件；读回结果为 `5000 | 12497500 | x999`；
    `ducklake_list_files` 列出该 Parquet 文件的路径。修复前第一条命令会报 `cannot identify local data store`。
 
-3. 请记录：两步是否通过、报错原文（如有）、`data_file` 列显示的路径格式（`C:/...`、`C:\...` 或 `/C:/...`）。
+3. 实测记录（2026-12-07，`1042ce8a` 之后的扩展，92.6 MB）：
+
+   - 单元测试：`9 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out`（0.76 s），与 macOS 的 9 passed 一致；
+     修复前这批 ABI 测试在 Windows 上会因 `cannot identify local data store` 失败。
+   - CLI 端到端：写侧 `exit=0`（不再报 `cannot identify local data store`），`DATA_PATH` 下生成 1 个 42 KB 的
+     `.parquet`；新进程读回 `5000 | 12497500 | x999`，与 macOS 完全相同。
+   - `data_file` 列显示 **Windows 原生反斜杠路径**：
+     `C:\Work\slackerdb\moraine\target\lake-dp-data\main\t\ducklake-<uuid>.parquet`
+     （不是 `C:/...`，也不是 `/C:/...`；macOS 上为 POSIX 绝对路径）。
+   - 同一脚本用**官方发布版 `duckdb v2.0.1` CLI**（`duckdb-cli-windows-amd64.tar.gz`，自报 `v2.0.1`）重跑，
+     结果逐字相同——即验证不依赖自建的 `build/release/duckdb.exe`。
 
 ## 6. 已知问题
 
@@ -367,17 +384,18 @@ cargo run --locked -p xtask -- build-extension
 | `No patched DuckLake source pin for DuckDB v2.0.0-dev1` | 直接运行了 `make release` | 改用 `cargo xtask build-extension` |
 | 补丁应用失败（`patch does not apply`） | `.patch` 文件被转换成 CRLF | `core.autocrlf=false` 后重新检出 `moraine` 目录 |
 | 路径过长、文件找不到 | Windows 260 字符路径限制 | 开启长路径，缩短仓库路径 |
-| `DATA_PATH` 指向本地目录时：`cannot identify local data store: … Unable to convert URL "file:///.moraine-cache-identity"` | `abi/attach.rs` 的 `open_data_files` 用无根的 `LocalFileSystem::new()`（以便读取 `DATA_PATH` 之外的绝对路径文件），再用 `CacheIdentity::local` 解析其根来命名缓存；Windows 上没有单一的根可解析 | **已修，待 Windows 复验**：新增 `CacheIdentity::unrooted_local()` 直接命名无根本地存储（Unix 上取值与原来相同，已有缓存不失效），`open_data_files` 改用它；见 5.4 |
+| `DATA_PATH` 指向本地目录时：`cannot identify local data store: … Unable to convert URL "file:///.moraine-cache-identity"` | `abi/attach.rs` 的 `open_data_files` 用无根的 `LocalFileSystem::new()`（以便读取 `DATA_PATH` 之外的绝对路径文件），再用 `CacheIdentity::local` 解析其根来命名缓存；Windows 上没有单一的根可解析 | **已修并复验**：新增 `CacheIdentity::unrooted_local()` 直接命名无根本地存储（Unix 上取值与原来相同，已有缓存不失效），`open_data_files` 改用它；Windows 结果见 5.4 |
 | DuckDB 拒绝加载扩展、提示版本或平台不符 | 扩展与 CLI/JDBC 的 DuckDB 版本字符串或平台不一致 | 确认子模块 commit，确认使用 xtask 构建 |
 
 ## 7. 结果记录
 
 2026-12-07，DuckDB v2.0.1，Windows 11 x64。逐项结果见开头表格。要点：
 
-1. 首次编译耗时约 55 分钟；只换 CRT 参数时 Rust 重编 15 分钟、重链 85 秒；`cargo test -p moraine --lib` 107 s。
-2. 成品 `moraine.duckdb_extension` 92.7 MB，`dumpbin /dependents` 只剩系统 DLL：目标机不需要 VC++ 运行库。
+1. 首次编译耗时约 55 分钟；只换 CRT 参数时 Rust 重编 13–15 分钟、重链 85 秒；`cargo test -p moraine --lib` 107 s。
+2. 成品 `moraine.duckdb_extension` 92.6–92.7 MB，`dumpbin /dependents` 只剩系统 DLL：目标机不需要 VC++ 运行库。
 3. 为了让它在 Windows 上编译，对 moraine 源码/构建配置做了 4 处本地修改，见 `UPSTREAM.md` 的「本地修改记录」：
    `xtask` 的 `std::os::unix` 平台门控、`make_executable` 的 Windows 空实现、`EXT_FLAGS` 的正斜杠路径、
    `CMakeLists.txt` 的 `crypt32`。是否向上游提交补丁，建议按 UPSTREAM.md 的流程评估。
-4. `DATA_PATH` 问题已修，待按 5.4 复验；全量 `cargo test --workspace --locked` 尚未在 Windows 上跑完。
+4. `DATA_PATH` 问题（上游 `CacheIdentity::unrooted_local`）已按 5.4 复验通过，CLI 端到端结果与 macOS 一致；
+   5.1 / 5.2 在修复后重跑无回归；全量 `cargo test --workspace --locked` 尚未在 Windows 上跑完。
 5. 方案文档里的「前期准备记录」不在本仓库中；Windows 一节的原始记录即本文件与 `UPSTREAM.md`。
