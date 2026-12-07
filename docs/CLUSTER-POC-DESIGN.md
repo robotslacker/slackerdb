@@ -109,11 +109,15 @@ stateDiagram-v2
   "cluster": "poc",
   "term": 42,
   "holder": "node-a",
-  "pg_address": "10.0.0.11:5432",
+  "address": "10.0.0.11:5432",
   "renew_count": 1873,
-  "ttl_ms": 5000
+  "ttl_ms": 5000,
+  "write_id": "6f1c…",
+  "released": false
 }
 ```
+
+`write_id` 是每次写入的唯一 ID：条件写结果未知（超时、响应丢失）时，重读对象比对它就能判断那次写入是否生效。`released` 为 true 表示持有者已主动交出（计划内切换或停机），其他节点无需等待超时即可竞选。
 
 **时序参数**（PoC 初始值，实测后调整）
 
@@ -269,13 +273,57 @@ M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立�
 | S3 中断时挂载 | **一直不返回，cancel 无效**；恢复后约 25 秒才完成挂载 | 见下方问题 2 |
 | endpoint 不带协议（`127.0.0.1:9000`） | moraine 内部 panic，整个 DuckDB 实例失效 | 见下方问题 3 |
 
-**问题 1：被取消的提交报「失败」，实际却生效了。** moraine 的设计是：提交一旦发出后被取消，应报 `COMMIT_OUTCOME_UNKNOWN`（`runtime.rs` 中的 `block_on_commit` 就是为此存在）。但主提交路径 `commit_request.rs` 用的是 `block_on_cancellable`，因此报的是普通的 `Interrupted!`。这是 moraine 的缺陷，直接违反「任何时候都不能写错」：客户端会以为没写进去。处理：(a) 修复 moraine 并提交上游 PR；(b) 在修复之前，SlackerDB 把 COMMIT 期间收到的 `Interrupted!` 一律当作结果未知。
+**问题 1：被取消的提交报「失败」，实际却生效了。**（已修复：[morainedb/moraine#558](https://github.com/morainedb/moraine/pull/558)，本地已合入，Mac 端到端与 Windows 单测复验通过。） moraine 的设计是：提交一旦发出后被取消，应报 `COMMIT_OUTCOME_UNKNOWN`（`runtime.rs` 中的 `block_on_commit` 就是为此存在）。但主提交路径 `commit_request.rs` 用的是 `block_on_cancellable`，因此报的是普通的 `Interrupted!`。这是 moraine 的缺陷，直接违反「任何时候都不能写错」：客户端会以为没写进去。处理：(a) 修复 moraine 并提交上游 PR；(b) 在修复之前，SlackerDB 把 COMMIT 期间收到的 `Interrupted!` 一律当作结果未知。
 
 **问题 2：S3 中断时挂载无法取消。** 卡住的挂载在 S3 恢复后仍会完成，并封住当时的合法主节点。因此写入安全规则 6 补充一条：挂载超时后，节点必须**结束整个进程**（由服务管理器重启），而不是放弃一个 DuckDB 实例了事。
 
-**问题 3：endpoint 写法。** DuckDB 的 S3 secret 惯用不带协议的 endpoint，moraine 直接交给 object_store 解析导致 panic。处理：SlackerDB 生成 secret 时始终带协议；同时修复 moraine（不带协议时按 `USE_SSL` 补上），提交上游。
+**问题 3：endpoint 写法。**（已修复：[morainedb/moraine#559](https://github.com/morainedb/moraine/pull/559)，本地已合入，Mac 与 Windows 端到端复验通过。） DuckDB 的 S3 secret 惯用不带协议的 endpoint，moraine 直接交给 object_store 解析导致 panic。处理：SlackerDB 生成 secret 时始终带协议；同时修复 moraine（不带协议时按 `USE_SSL` 补上），提交上游。
 
 **闸口 A 结论**：挂载耗时达标；「S3 中断时能按超时退出」在 moraine 层面不满足，但可由 SlackerDB 用「提交可取消 + 按结果未知处理」和「挂载超时即退出进程」覆盖。问题 1 修复前不进入 M2。
+
+## M1 结果：租约组件（Mac · SILO）
+
+代码在 `poc/cluster` 分支的 `cluster` 模块（`org.slackerdb.cluster.lease`），尚未接入 dbserver。
+
+**组成**
+
+| 类 | 作用 |
+| --- | --- |
+| `LeaseManager` | 竞选、续约、自我降级；状态 STANDBY → ATTACHING → PRIMARY → DEMOTING |
+| `S3LeaseStore` | S3 条件写：412、409、If-Match 时的 404 归为「确定未写入」，其余错误归为「结果未知」；SDK 重试关闭，校验和仅在必需时计算 |
+| `LeaseConfig` | 时序参数，构造时检查「自我降级 < 租约超时」「续约间隔 < 自我降级」 |
+| `LeaseListener` | 通知调用方挂载（`onAcquired`）或断开（`onLost`） |
+
+**与调用方（M2 的 dbserver）的约定**
+
+- 赢得任期只进入 ATTACHING，此时不得接受写入；挂载完成后调用 `confirmPrimary(term)`，复读确认租约仍属于自己且未超过降级时限，才成为 PRIMARY。
+- 每个事务开始前调用 `isPrimaryValid()`：只用本机单调时钟判断，不加锁、不做 I/O。超过自上次续约成功的写入**发起**时刻 3 秒即返回 false，不必等下一次续约失败。
+- 提交报 `writer fenced` 时调用 `reportFenced(term)`；计划内切换调用 `stepDown`。两者以及续约冲突、续约超时都会进入 DEMOTING。DEMOTING 期间不参与竞选，直到调用方断开 catalog 并调用 `demotionComplete(release)`；`release=true` 时写入「已交出」。
+- 写入结果未知时不盲目重试：重读对象比对 `write_id`。重读也失败时按「未写入」处理，下一轮用原 ETag 重试；若那次写入其实已生效，下一轮会冲突并降级——只损失一次切换，不会写错。
+- 租约对象的 `cluster` 与本节点配置不符时拒绝竞选，防止误用其他集群的对象。
+
+**测试结果**
+
+| 测试 | 结果 |
+| --- | --- |
+| 单元测试（内存存储 + 可控时钟） | 17 个通过：首次创建、跟随、超时接管、自我降级、响应丢失但已生效、请求丢失、结果未知且无法确认、挂载期间被抢、确认超时、被 fence 后不重选、主动交出、两节点同时竞选只有一个胜出、他集群对象、参数校验、JSON 往返 |
+| 随机故障模拟 | 3 节点、200 个种子、每个 2000 步：随机存储中断、请求或响应丢失、进程停顿、挂载耗时、fence。断言任意时刻至多一个节点 `isPrimaryValid()`、任期单调递增、一个任期只有一个持有者。**全部通过**。把自我降级时限去掉后，第 0 个种子第 195 步即报「2 个节点可写」，说明模拟能抓到这类错误 |
+| `S3LeaseStoreIT`（SILO） | 条件写语义（If-None-Match 已存在、If-Match 旧 ETag 均为冲突）通过；两个节点真实计时切换：主节点停止续约到新主 `isPrimaryValid()` 三次分别为 **4108 / 4106 / 4117 ms**（挂载按瞬时完成计） |
+
+**切换时间**：约 4.1 秒由租约超时决定——StandBy 从首次读到最后一个版本起计 5 秒，而该版本最多在崩溃前约 1 秒写入。加上 M0 实测的挂载（30 ms 往返下约 1 秒）和确认复读，预计约 5–6 秒，比 M0 时估算的 7–9 秒宽松，**暂不把租约超时降到 4 秒**，留到 M3 在注入延迟下实测后再定。
+
+**未做**：Windows 上运行 `S3LeaseStoreIT`；在 Toxiproxy 延迟或中断下运行 `S3LeaseStoreIT`（M1 原计划内容，单元测试已覆盖相同的故障类型，真实网络留到 M3 的整体测试）；AWS S3。
+
+运行方式：
+
+```bash
+# 单元测试
+mvn -pl cluster test
+# 集成测试（需要 S3 兼容存储；不设置 LEASE_S3_BUCKET 时跳过）
+LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=<bucket> \
+AWS_ACCESS_KEY_ID=<key> AWS_SECRET_ACCESS_KEY=<secret> \
+mvn -pl cluster test -Dtest=S3LeaseStoreIT
+```
 
 ## 待确认问题与风险
 
@@ -284,7 +332,7 @@ M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立�
 1. ~~PoC 代码位置~~：已定为 gitee 仓库的 `poc/cluster` 分支，闸口 3 通过前不合入 master。
 2. 客户端接入：PoC 是否只覆盖 JDBC 多主机串直连节点，经 dbproxy 接入留到工程化阶段？
 3. `COMMIT_OUTCOME_UNKNOWN` 返回给客户端时使用哪个 SQLSTATE：建议用 `40003`（statement_completion_unknown），PostgreSQL 本身用它表示同样的含义。
-4. M0 发现的两个 moraine 缺陷（取消的提交误报为失败、endpoint 不带协议时 panic）：是否修复并提交上游 PR？
+4. ~~M0 发现的两个 moraine 缺陷~~：已修复并提交上游 PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)。
 5. AWS S3 实测：本轮暂不做；进入生产选型前需要在 AWS 上跑一遍两个探针。
 
 **风险**
@@ -297,5 +345,5 @@ M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立�
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
 | 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性 |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
-| 上游 PR #556、#557 未合并 | 需长期维护本地补丁 | 已在 `moraine/UPSTREAM.md` 记录，按既定策略同步 |
+| 上游 PR #556–#559 未合并 | 需长期维护本地补丁 | 已在 `moraine/UPSTREAM.md` 记录，按既定策略同步 |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
