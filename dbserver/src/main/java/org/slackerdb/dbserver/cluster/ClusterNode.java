@@ -4,6 +4,9 @@ import org.slackerdb.cluster.lease.LeaseListener;
 import org.slackerdb.cluster.lease.LeaseManager;
 import org.slackerdb.cluster.lease.NodeRole;
 import org.slackerdb.cluster.lease.S3LeaseStore;
+import org.slackerdb.common.discovery.MulticastAdvertiser;
+import org.slackerdb.common.discovery.NetworkAddressUtil;
+import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slf4j.Logger;
@@ -30,6 +33,10 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <p>角色切换全部在单个线程上串行执行；租约线程只负责投递，不做耗时操作。</p>
+ *
+ * <p>配置了 {@code advertise_address} 时，节点从启动到停机一直以本节点的 PG 端口发组播通告，不分角色：
+ * dbproxy 因此认识全部节点，连到 StandBy 时由它转发，连不上或收到 {@code 57P03} 时换下一台。
+ * 实例自己不再通告，换主时不会出现「旧主已 BYE、新主还没 HELLO」的空档。</p>
  */
 public final class ClusterNode implements LeaseListener, AutoCloseable {
 
@@ -49,6 +56,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     /** 以下只在 roles 线程上访问。 */
     private DBInstance instance;
     private StandbyListener standby;
+    private MulticastAdvertiser advertiser;
     private volatile boolean shuttingDown;
 
     public ClusterNode(ServerConfiguration serverConfiguration, ClusterConfig config, Logger logger) {
@@ -73,7 +81,31 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             }
         });
         runOnRoles(this::openStandby);
+        startAdvertise();
         lease.start();
+    }
+
+    /**
+     * 节点级组播通告。管理端口不通告（{@code portX = -1}）：StandBy 不提供管理服务，经 dbproxy 的管理请求
+     * 不在集群 PoC 范围内。通告失败只记日志：直连与多主机串不依赖它。
+     */
+    private void startAdvertise() {
+        if (!serverConfiguration.isAdvertiseEnabled()) {
+            return;
+        }
+        try {
+            NetworkAddressUtil.Candidate candidate = NetworkAddressUtil.resolveForAdvertise(
+                    serverConfiguration.getAdvertiseNic(), serverConfiguration.getBindHost());
+            serverConfiguration.setAdvertiseHost(candidate.getAddress().getHostAddress());
+            advertiser = new MulticastAdvertiser(logger, new MulticastAdvertiser.Options(
+                    serverConfiguration.getAdvertiseAddress(), candidate.getNic(), candidate.getAddress(),
+                    serverConfiguration.getInstanceName(), serverConfiguration.getPort(), -1)
+                    .version(BuildInfo.version()));
+            advertiser.start();
+        } catch (IOException | IllegalArgumentException e) {
+            logger.error("[CLUSTER] Cannot advertise this node; dbproxy will not find it: {}", e.getMessage());
+            advertiser = null;
+        }
     }
 
     /** 当前角色，供管理接口与测试使用。 */
@@ -107,6 +139,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         candidate.setExclusiveMode(true);
         candidate.setClusterPreAttachSql(config.preAttachSql());
         candidate.setClusterGate(lease::isPrimaryValid);
+        candidate.setClusterAdvertisedByNode(true);
         instance = candidate;
         try {
             candidate.start((ch.qos.logback.classic.Logger) logger);
@@ -189,6 +222,11 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             return;
         }
         shuttingDown = true;
+        // 先发 BYE：dbproxy 立即摘除本节点，停机期间不再把新连接转过来
+        if (advertiser != null) {
+            advertiser.close();
+            advertiser = null;
+        }
         lease.stepDown("shutdown");
         runOnRoles(() -> {
             // stepDown 投递的降级任务已在此之前执行完

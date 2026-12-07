@@ -90,6 +90,26 @@ public final class ProxyTargetGroup {
         return current.get(index);
     }
 
+    /**
+     * 本次连接的候选顺序：从轮询游标指向的那台开始，依次是组内其余各台。
+     *
+     * <p>每次调用推进一次游标（与 {@link #next()} 相同），所以第一台仍是连接级轮询；
+     * 其余各台用于第一台连不上或拒绝服务时依次重试。组为空时返回空列表。</p>
+     */
+    public List<PostgresProxyTarget> rotation() {
+        List<PostgresProxyTarget> current = targets;
+        int size = current.size();
+        if (size == 0) {
+            return List.of();
+        }
+        int start = (int) Math.floorMod(cursor.getAndIncrement(), (long) size);
+        List<PostgresProxyTarget> order = new ArrayList<>(size);
+        for (int k = 0; k < size; k++) {
+            order.add(current.get((start + k) % size));
+        }
+        return order;
+    }
+
     public PostgresProxyTarget find(String host, int port) {
         for (PostgresProxyTarget target : targets) {
             if (sameEndpoint(target, host, port)) {

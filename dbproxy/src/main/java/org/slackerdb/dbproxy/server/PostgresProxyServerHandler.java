@@ -25,6 +25,8 @@ import org.slackerdb.common.utils.Utils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
@@ -44,6 +46,11 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
 
     // 本会话在转发 StartupMessage 时使用的"上游真实库名"
     private String forwardedDatabase;
+
+    // 握手期选路状态：客户端的 StartupMessage、请求的别名、本次连接可依次尝试的后端（见 connectUpstream）
+    private StartupRequest startupRequest;
+    private String aliasName;
+    private List<ProxyInstance.RouteTarget> candidates = List.of();
 
     public PostgresProxyServerHandler(Logger pLogger, ProxyInstance proxyInstance)
     {
@@ -151,6 +158,103 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
         // 不能改用 writeAndFlush(EMPTY_BUFFER)+CLOSE —— 空 ByteBuf 不是
         // RawMessageEncoder(MessageToByteEncoder<ByteBuffer>) 接受的类型。
         ctx.close();
+    }
+
+    /**
+     * 连接第 {@code index} 个候选后端并转发 StartupMessage。
+     *
+     * <p>还有后续候选时，以下三种情况换下一台重试：连不上；连上后在回复任何报文之前就断开；
+     * 第一个回复是 {@code 57P03}（cannot_connect_now，例如集群中刚失去主节点身份的节点）。
+     * 这些情况下客户端还没有收到任何后端字节，后端也只收到了 StartupMessage，重试不会重复执行任何语句。
+     * 最后一台的回复原样交给客户端。</p>
+     */
+    private void connectUpstream(ChannelHandlerContext ctx, int index) {
+        final Channel inboundChannel = ctx.channel();
+        if (!inboundChannel.isActive()) {
+            return;
+        }
+        final ProxyInstance.RouteTarget target = candidates.get(index);
+        final boolean hasNext = index + 1 < candidates.size();
+        final Runnable tryNext = hasNext ? () -> connectUpstream(ctx, index + 1) : null;
+        final String upstreamHost = target.host();
+        final int upstreamPort = target.port();
+        final String upstreamDatabase = target.database();
+        try {
+            // 构建一个目的转发器
+            Bootstrap bootstrap = new Bootstrap();
+            bootstrap.group(inboundChannel.eventLoop())
+                    .channel(NioSocketChannel.class)
+                    // 后端不可达时不能把客户端挂死
+                    .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, UPSTREAM_CONNECT_TIMEOUT_MS)
+                    .handler(new ChannelInitializer<>() {
+                        @Override
+                        protected void initChannel(Channel ch) {
+                            ch.pipeline().addLast(new OutboundHandler(inboundChannel, logger,
+                                    PostgresProxyServerHandler.this, tryNext));
+                        }
+                    });
+            ChannelFuture future = bootstrap.connect(upstreamHost, upstreamPort);
+
+            // 记录握手上下文：后端回 BackendKeyData 时据此登记取消路由。
+            // 必须在 writeAndFlush(StartupMessage) 之前设置好（同一个 EventLoop 上顺序执行）。
+            CancelRoute routeContext = new CancelRoute();
+            routeContext.upstreamHost = upstreamHost;
+            routeContext.upstreamPort = upstreamPort;
+            routeContext.database = upstreamDatabase;
+            routeContext.alias = aliasName;
+            routeContext.clientSessionId = this.currentSessionId(ctx);
+            this.pendingRouteContext = routeContext;
+
+            // 确保连接成功后，继续处理
+            future.addListener((ChannelFutureListener) f -> {
+                if (f.isSuccess()) {
+                    if (!inboundChannel.isActive()) {
+                        // 客户端在上游建连期间已经断开：这条刚建好的上游连接没有主人，必须立刻关掉，
+                        // 否则后端会多出一个永远等不到 Startup 的连接，直到它自己的空闲超时。
+                        this.pendingRouteContext = null;
+                        f.channel().close();
+                        return;
+                    }
+                    outboundChannel = f.channel();
+
+                    // 记录远程端口号，便于日志信息
+                    ctx.channel().attr(AttributeKey.valueOf("ForwardTarget"))
+                            .set(outboundChannel.remoteAddress().toString());
+
+                    // Startup消息要重新拼接内容, database用新的来覆盖
+                    Map<String, String> oldStartupOptions = startupRequest.getStartupOptions();
+                    oldStartupOptions.put("database", upstreamDatabase);
+                    byte[] newStartupOption = startupRequest.rebuildData();
+                    this.forwardedDatabase = upstreamDatabase;
+
+                    // 转发Startup消息
+                    ByteBuf byteBuf = Unpooled.buffer();
+                    byteBuf.writeBytes(Utils.int32ToBytes(newStartupOption.length + 4));
+                    byteBuf.writeBytes(newStartupOption);
+                    outboundChannel.writeAndFlush(byteBuf);
+                } else {
+                    this.pendingRouteContext = null;
+                    logger.warn("[PROXY][STARTUP    ] Cannot connect upstream {}:{} for [{}]: {}{}",
+                            upstreamHost, upstreamPort, aliasName,
+                            f.cause() == null ? "unknown" : f.cause().getMessage(),
+                            hasNext ? "; trying the next backend" : "");
+                    if (hasNext) {
+                        tryNext.run();
+                        return;
+                    }
+                    sendErrorAndClose(ctx, "SLACKERDB-00023",
+                            Utils.getMessage("SLACKERDB-00023", aliasName, upstreamHost,
+                                    String.valueOf(upstreamPort),
+                                    f.cause() == null ? "" : f.cause().getMessage()));
+                }
+            });
+        }
+        catch (Exception e)
+        {
+            this.pendingRouteContext = null;
+            String code = e instanceof ServerException se ? se.getErrorCode() : "SLACKERDB-00023";
+            sendErrorAndClose(ctx, code, e.getMessage());
+        }
     }
 
     /**
@@ -262,8 +366,8 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
             }
 
             // 托管实例优先于组播发现的别名（两者同名时以磁盘上的实例目录为准）
-            ProxyInstance.RouteTarget routeTarget = this.proxyInstance.resolveTarget(aliasName);
-            if (routeTarget == null)
+            List<ProxyInstance.RouteTarget> candidates = this.proxyInstance.resolveTargets(aliasName);
+            if (candidates.isEmpty())
             {
                 // 没有指定的服务，直接返回Error
                 // 通过统一的 sendErrorAndClose 保证"先写出响应、再关闭连接"
@@ -271,91 +375,10 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
                         Utils.getMessage("SLACKERDB-00018", aliasName));
                 return;
             }
-
-            final String upstreamHost = routeTarget.host();
-            final int upstreamPort = routeTarget.port();
-            final String upstreamDatabase = routeTarget.database();
-            try {
-                // 构建一个目的转发器
-                Bootstrap bootstrap = new Bootstrap();
-                bootstrap.group(inboundChannel.eventLoop())
-                        .channel(NioSocketChannel.class)
-                        // 后端不可达时不能把客户端挂死
-                        .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, UPSTREAM_CONNECT_TIMEOUT_MS)
-                        .handler(new ChannelInitializer<>() {
-                            @Override
-                            protected void initChannel(Channel ch) {
-                                ch.pipeline().addLast(new OutboundHandler(inboundChannel, logger, PostgresProxyServerHandler.this));
-                            }
-                        });
-                ChannelFuture future = bootstrap.connect(upstreamHost, upstreamPort);
-
-                // 记录握手上下文：后端回 BackendKeyData 时据此登记取消路由。
-                // 必须在 writeAndFlush(StartupMessage) 之前设置好（同一个 EventLoop 上顺序执行）。
-                CancelRoute routeContext = new CancelRoute();
-                routeContext.upstreamHost = upstreamHost;
-                routeContext.upstreamPort = upstreamPort;
-                routeContext.database = upstreamDatabase;
-                routeContext.alias = aliasName;
-                routeContext.clientSessionId = this.currentSessionId(ctx);
-                this.pendingRouteContext = routeContext;
-
-                // 确保连接成功后，继续处理
-                future.addListener((ChannelFutureListener) f -> {
-                    if (f.isSuccess()) {
-                        if (!inboundChannel.isActive()) {
-                            // 客户端在上游建连期间已经断开：这条刚建好的上游连接没有主人，必须立刻关掉，
-                            // 否则后端会多出一个永远等不到 Startup 的连接，直到它自己的空闲超时。
-                            this.pendingRouteContext = null;
-                            f.channel().close();
-                            return;
-                        }
-                        outboundChannel = f.channel();
-
-                        // 记录远程端口号，便于日志信息
-                        ctx.channel().attr(AttributeKey.valueOf("ForwardTarget"))
-                                .set(outboundChannel.remoteAddress().toString());
-
-                        // Startup消息要重新拼接内容, database用新的来覆盖
-                        Map<String, String> oldStartupOptions = startupRequest.getStartupOptions();
-                        oldStartupOptions.put("database", upstreamDatabase);
-                        byte[] newStartupOption = startupRequest.rebuildData();
-                        this.forwardedDatabase = upstreamDatabase;
-
-                        // 转发Startup消息
-                        ByteBuf byteBuf = Unpooled.buffer();
-                        byteBuf.writeBytes(Utils.int32ToBytes(newStartupOption.length + 4));
-                        byteBuf.writeBytes(newStartupOption);
-                        outboundChannel.writeAndFlush(byteBuf);
-                    } else {
-                        this.pendingRouteContext = null;
-                        logger.warn("[PROXY][STARTUP    ] Cannot connect upstream {}:{} for [{}]: {}",
-                                upstreamHost, upstreamPort, aliasName,
-                                f.cause() == null ? "unknown" : f.cause().getMessage());
-                        sendErrorAndClose(ctx, "SLACKERDB-00023",
-                                Utils.getMessage("SLACKERDB-00023", aliasName, upstreamHost,
-                                        String.valueOf(upstreamPort),
-                                        f.cause() == null ? "" : f.cause().getMessage()));
-                    }
-                });
-            }
-            catch (ServerException se)
-            {
-                // 转发错误
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-
-                // ErrorResponse并不需要知道请求的request信息
-                ErrorResponse errorResponse = new ErrorResponse(null);
-                errorResponse.setErrorResponse(se.getErrorCode(), se.getMessage());
-                errorResponse.process(ctx, null, out);
-
-                // 发送并刷新返回消息
-                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, logger);
-
-                // 关闭连接
-                out.close();
-                ctx.close();
-            }
+            this.startupRequest = startupRequest;
+            this.aliasName = aliasName;
+            this.candidates = candidates;
+            connectUpstream(ctx, 0);
             return;
         }
 
@@ -603,10 +626,20 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
     }
 
     private static class OutboundHandler extends ChannelInboundHandlerAdapter {
+        /** 第一个回复超过这个长度就不再拦截检查（正常的首个回复只有几十字节）。 */
+        private static final int MAX_FIRST_REPLY_BYTES = 64 * 1024;
+
         private final Channel inboundChannel;
         private final Logger logger;
         private final PostgresProxyServerHandler owner;
         private final BackendHandshakeSniffer handshakeSniffer;
+        /** 还有下一个候选后端时非空：第一个回复到达之前，本连接失败可以换下一台。 */
+        private final Runnable tryNext;
+        /** 第一个完整回复到达之前暂存的后端字节（只在 tryNext 非空时使用）。 */
+        private ByteBuf firstReply;
+        private boolean firstReplySeen;
+        /** 已放弃本后端、改连下一台：本连接关闭时不能连带关闭客户端。 */
+        private boolean abandoned;
 
         private void closeOnFlush(Channel ch) {
             if (ch.isActive()) {
@@ -615,14 +648,80 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
         }
 
         public OutboundHandler(Channel inboundChannel, Logger logger, PostgresProxyServerHandler owner) {
+            this(inboundChannel, logger, owner, null);
+        }
+
+        OutboundHandler(Channel inboundChannel, Logger logger, PostgresProxyServerHandler owner, Runnable tryNext) {
             this.inboundChannel = inboundChannel;
             this.logger = logger;
             this.owner = owner;
             this.handshakeSniffer = owner == null ? null : new BackendHandshakeSniffer(owner, logger);
+            this.tryNext = tryNext;
+            this.firstReplySeen = tryNext == null;
+        }
+
+        /** 放弃本后端、改连下一台。 */
+        private void retryNext(ChannelHandlerContext ctx, String why) {
+            abandoned = true;
+            logger.info("[PROXY][STARTUP    ] Backend {} {}; trying the next backend.", ctx.channel().remoteAddress(), why);
+            ctx.close();
+            tryNext.run();
+        }
+
+        /**
+         * 第一个回复是否是 SQLSTATE 57P03 的 ErrorResponse。
+         * ErrorResponse 正文是若干「1 字节字段类型 + 以 0 结尾的字符串」，以单个 0 结束；'C' 是 SQLSTATE。
+         */
+        static boolean isCannotConnectNow(ByteBuf buf, int length) {
+            if (buf.getByte(buf.readerIndex()) != 'E') {
+                return false;
+            }
+            int pos = buf.readerIndex() + 5, end = buf.readerIndex() + 1 + length;
+            while (pos < end && buf.getByte(pos) != 0) {
+                byte field = buf.getByte(pos++);
+                int zero = buf.indexOf(pos, end, (byte) 0);
+                if (zero < 0) {
+                    return false;
+                }
+                if (field == 'C') {
+                    return "57P03".equals(buf.toString(pos, zero - pos, StandardCharsets.US_ASCII));
+                }
+                pos = zero + 1;
+            }
+            return false;
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            if (abandoned) {
+                io.netty.util.ReferenceCountUtil.release(msg);
+                return;
+            }
+            if (!firstReplySeen && msg instanceof ByteBuf chunk) {
+                // 还能换下一台：先收齐第一个回复，确认它不是 57P03 再交给客户端
+                if (firstReply == null) {
+                    firstReply = ctx.alloc().buffer();
+                }
+                firstReply.writeBytes(chunk);
+                chunk.release();
+                if (firstReply.readableBytes() < 5) {
+                    return;
+                }
+                int length = firstReply.getInt(firstReply.readerIndex() + 1);
+                if (length >= 4 && length <= MAX_FIRST_REPLY_BYTES && firstReply.readableBytes() < length + 1) {
+                    return;
+                }
+                firstReplySeen = true;
+                ByteBuf whole = firstReply;
+                firstReply = null;
+                if (length >= 4 && length <= MAX_FIRST_REPLY_BYTES && isCannotConnectNow(whole, length)) {
+                    whole.release();
+                    retryNext(ctx, "cannot serve now (57P03)");
+                    return;
+                }
+                msg = whole;
+            }
+
             // 握手期嗅探 BackendKeyData，用于登记取消路由。
             // 只读不改：无论解析成功或失败，下面都原样透传给客户端。
             if (handshakeSniffer != null && !handshakeSniffer.isFinished() && msg instanceof ByteBuf) {
@@ -661,6 +760,18 @@ public class PostgresProxyServerHandler  extends ChannelInboundHandlerAdapter {
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) {
+            if (firstReply != null) {
+                firstReply.release();
+                firstReply = null;
+            }
+            if (abandoned) {
+                return;
+            }
+            if (!firstReplySeen && inboundChannel.isActive()) {
+                // 后端在回复任何报文之前就断开（例如正在关闭的节点）：客户端什么都没收到，换下一台
+                retryNext(ctx, "closed before replying");
+                return;
+            }
             // 出向连接结束 = 该会话结束，摘除它的取消路由
             if (owner != null) {
                 owner.unregisterRoute();

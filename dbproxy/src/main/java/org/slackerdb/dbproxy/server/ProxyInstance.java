@@ -555,6 +555,37 @@ public class ProxyInstance {
     }
 
     /**
+     * 数据面选路（带重试候选）：与 {@link #resolveTarget} 相同的规则，但返回本次连接可依次尝试的全部后端。
+     *
+     * <p>托管实例只有一个候选。组播发现的别名从轮询游标指向的那台开始，其后是组内其余各台：
+     * 第一台连不上、握手前就断开、或回 {@code 57P03}（例如集群中暂时不能服务的节点）时，换下一台。</p>
+     *
+     * @return 找不到、或实例存在但未运行时返回空列表
+     */
+    public java.util.List<RouteTarget> resolveTargets(String alias)
+    {
+        if (alias == null || alias.isEmpty()) {
+            return java.util.List.of();
+        }
+        if (instanceRegistry != null) {
+            ObservedInstance managed = instanceRegistry.get(alias);
+            if (managed != null) {
+                if (!managed.routable()) {
+                    return java.util.List.of();
+                }
+                return java.util.List.of(new RouteTarget("127.0.0.1", managed.pgPort(), managed.dataName()));
+            }
+        }
+        ProxyTargetGroup group = proxyTargets.get(alias);
+        if (group == null) {
+            return java.util.List.of();
+        }
+        return group.rotation().stream()
+                .map(target -> new RouteTarget(target.host, target.port, target.database))
+                .toList();
+    }
+
+    /**
      * 查托管实例的观察态；不是托管实例时返回 {@code null}。
      *
      * <p>数据面用它区分"别名不存在"和"实例存在但没启动"，以便回不同的错误码。</p>

@@ -67,6 +67,11 @@ public class DBInstance {
     private List<String> clusterPreAttachSql = List.of();
     /** 正在因失去租约而关闭：跳过检查点等一切可能写 catalog 的收尾动作。 */
     private volatile boolean clusterDemoting;
+    /**
+     * 集群模式下组播通告由 {@code ClusterNode} 负责（节点在 StandBy 与主节点期间一直通告），
+     * 实例自己不再通告：否则每次换主都会先发 BYE 再发 HELLO，dbproxy 在两者之间找不到这个节点。
+     */
+    private boolean clusterAdvertisedByNode;
     /** 集群模式下挂载期间临时开启了自动提交，见 attachDatabase。 */
     private boolean clusterAttachAutoCommit;
 
@@ -329,6 +334,10 @@ public class DBInstance {
      */
     private void startAdvertise() throws ServerException
     {
+        if (clusterAdvertisedByNode) {
+            logger.info("[SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.");
+            return;
+        }
         if (!serverConfiguration.isAdvertiseEnabled()) {
             logger.info("[SERVER][DISCOVERY  ] Service discovery is disabled (advertise_address is not set).");
             return;
@@ -1949,6 +1958,11 @@ public class DBInstance {
     /** 集群写入闸门，见字段说明。 */
     public java.util.function.BooleanSupplier getClusterGate() {
         return clusterGate;
+    }
+
+    /** 集群模式：组播通告交给节点，实例不自行通告。 */
+    public void setClusterAdvertisedByNode(boolean advertisedByNode) {
+        this.clusterAdvertisedByNode = advertisedByNode;
     }
 
     public void setClusterGate(java.util.function.BooleanSupplier clusterGate) {
