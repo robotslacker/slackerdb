@@ -138,7 +138,9 @@ public abstract class PostgresMessage {
             }
             // 空写的 future 在它之前排队的数据全部写进 socket 后才完成，正好用作"缓冲已排空"的信号。
             // 按 1 秒切片等待，期间连接断开或超时都能及时退出。
-            ChannelFuture drained = ctx.writeAndFlush(Unpooled.EMPTY_BUFFER);
+            // future 必须绑定在通道的 I/O 线程上（channel.newPromise()）：ctx.writeAndFlush 默认给的 future
+            // 绑定在处理器所在的业务线程，而等待正发生在这个线程上，Netty 会判定为死锁并抛 BlockingOperationException。
+            ChannelFuture drained = ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, channel.newPromise());
             drained.awaitUninterruptibly(Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos) + 1, 1000L));
         }
     }
