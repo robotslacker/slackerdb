@@ -10,7 +10,8 @@ use std::{sync::Arc, time::Duration};
 use futures::{StreamExt, stream, stream::BoxStream};
 use object_store::{
     CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, path::Path,
+    ObjectStore, ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    path::Path,
 };
 use tracing::warn;
 
@@ -56,6 +57,29 @@ where
         }
     }
     attempt().await
+}
+
+/// Reads the store once before SlateDB opens it, so an open whose
+/// credentials the store rejects fails instead of retrying without bound.
+/// Any other outcome, a missing object included, leaves the open to SlateDB.
+pub(crate) async fn check_credentials(
+    object_store: &dyn ObjectStore,
+    path: &str,
+) -> crate::Result<()> {
+    let location = Path::from(path).join("manifest");
+    match retrying("a credential check", &location, || {
+        object_store.head(&location)
+    })
+    .await
+    {
+        Err(
+            error @ (object_store::Error::PermissionDenied { .. }
+            | object_store::Error::Unauthenticated { .. }),
+        ) => Err(crate::Error::Configuration(format!(
+            "the store rejected this open's credentials: {error}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// How long to wait after a read's `spent`th attempt: exponential from

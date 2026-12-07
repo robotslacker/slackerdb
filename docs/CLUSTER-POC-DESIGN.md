@@ -356,7 +356,7 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 1. **S3 凭据无效或缺失时，moraine 的 ATTACH 永不返回。** 第一次集成时 ATTACH 卡满 4 秒，被看门狗结束进程。根因分两层（线程栈与对照实验见下）：
     - **触发**：dbserver 的后台连接是 `autoCommit=false`，`CREATE SECRET` 尚未提交。DuckLake 在自己的内部连接上挂载元数据 catalog，看不到这个 secret；moraine 拿不到凭据，退回 AWS 默认凭据链。在同一事务里先 `COMMIT` 再 `ATTACH`，22–42 ms 即完成。
     - **缺陷**：凭据错误被当作临时错误无限重试。object_store 把 403、401 映射为 `PermissionDenied`、`Unauthenticated`，而 SlateDB 0.18.1 的 `should_retry` 只把 AlreadyExists、Precondition、NotModified、NotFound、NotImplemented、NotSupported 视为不可重试；moraine 打开写者时不限重试次数。实测：没有 secret 时超过 400 秒不返回；secret 密码错误（SILO 返回 403）时超过 60 秒不返回，都没有报错。SlateDB 上游 main 未修改。
-    - **处理**：SlackerDB 在挂载期间开启自动提交（已提交）。上游修复待定，见下方「需要决定」第 6 项。
+    - **处理**：SlackerDB 在挂载期间开启自动提交（已提交）。moraine 修复：挂载时先做一次凭据检查，被拒绝立即报错（[morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，本地已合入，Mac 端到端：错误密码 2 秒内报错）；SlateDB 侧提了 issue [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。完全没有凭据（AWS 默认凭据链连不上实例元数据）时仍会无限等待，不在本次修复范围内。
     - **对集群的影响**：运行中的主节点若凭据失效，提交同样会无限挂起。租约续约会因 403 失败，3 秒后降级，关闭实例卡住时由降级看门狗结束进程，不会写错；但正在提交的客户端只能等到连接断开，结果未知。M4 要覆盖这个场景。
 2. **客户端感知的中断取决于它的 socket 超时。** 主节点「假死」时，客户端会一直等在那条连接上。建议客户端设置 `socketTimeout`；M4 测量时区分「集群恢复时间」与「客户端感知时间」。
 3. **只闸住了 PG 端口。** 管理端口（REST、数据服务 API）不经过写入闸门；正确性仍由 fencing 保证，但旧主可能在 3 秒内接受注定被封的请求。PoC 中集群模式建议关闭管理端口，工程化阶段补上。
@@ -372,7 +372,7 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 3. ~~`COMMIT_OUTCOME_UNKNOWN` 的 SQLSTATE~~：M2 采用 `40003`（statement_completion_unknown）；被 fence 用 `25006`，非主节点用 `57P03`。
 4. ~~M0 发现的两个 moraine 缺陷~~：已修复并提交上游 PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)。
 5. AWS S3 实测：本轮暂不做；进入生产选型前需要在 AWS 上跑一遍两个探针。
-6. 凭据错误无限重试的上游修复：(a) 给 moraine 提 PR，挂载时先用原始 object_store 做一次读取，凭据或权限错误立即报错，不改变运行中的重试行为；(b) 给 SlateDB 提 issue，讨论是否把 `PermissionDenied`、`Unauthenticated` 视为不可重试——运行中的凭据轮换可能短暂返回 403，SlateDB 未必愿意改。建议先做 (a)，同时提 (b) 的 issue。
+6. ~~凭据错误无限重试的上游修复~~：已按 (a) 提交 [morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，并就 (b) 提了 [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。
 
 **风险**
 

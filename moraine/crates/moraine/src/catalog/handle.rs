@@ -1429,6 +1429,7 @@ impl Catalog {
                     .to_string(),
             ));
         }
+        crate::store::retry::check_credentials(object_store.as_ref(), &options.path).await?;
         // A logged open takes a writer only if the log needs adoption.
         if let Some(provider) = commit_log_provider(&options) {
             return Box::pin(Self::open_as_committer(object_store, options, provider)).await;
@@ -1775,6 +1776,7 @@ impl Catalog {
         object_store: Arc<dyn ObjectStore>,
         options: CatalogOptions,
     ) -> Result<ReadOnlyCatalog> {
+        crate::store::retry::check_credentials(object_store.as_ref(), &options.path).await?;
         Self::open_reader_catalog(object_store, options, false, None).await
     }
 
