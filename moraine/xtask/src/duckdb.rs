@@ -304,7 +304,6 @@ fn unpack_released_duckdb_cli(
     fs::rename(&unpacked, cli).with_context(|| format!("moving the CLI to {}", cli.display()))?;
     let _ = fs::remove_dir_all(&staged);
     let _ = fs::remove_file(&archive);
-    #[cfg(unix)]
     make_executable(cli)?;
     Ok(())
 }
@@ -355,11 +354,11 @@ fn run_extension_make(
     let mut extension_flags = match &compilers {
         Some(compilers) => format!(
             "-DDUCKLAKE_PATCH_SOURCE={} -DCMAKE_C_COMPILER={} -DCMAKE_CXX_COMPILER={}",
-            bundled.source.display(),
+            recipe_path(&bundled.source),
             compilers.c,
             compilers.cxx
         ),
-        None => format!("-DDUCKLAKE_PATCH_SOURCE={}", bundled.source.display()),
+        None => format!("-DDUCKLAKE_PATCH_SOURCE={}", recipe_path(&bundled.source)),
     };
     // A wrapping crate's manifest, when a build links one in place of the
     // open core; the cmake tree calls its load hook.
@@ -367,7 +366,7 @@ fn run_extension_make(
         let manifest = std::path::absolute(&manifest)
             .with_context(|| format!("resolving {}", Path::new(&manifest).display()))?;
         extension_flags.push_str(" -DMORAINE_ENTERPRISE_MANIFEST=");
-        extension_flags.push_str(&manifest.display().to_string());
+        extension_flags.push_str(&recipe_path(&manifest));
     }
     // CMake clears its cache and reconfigures when an existing build tree
     // changes compiler. That internal reconfigure drops the extension-config
@@ -385,6 +384,12 @@ fn run_extension_make(
         run(&mut build)?;
     }
     Ok(())
+}
+
+/// The path as a `make` recipe argument renders it: on Windows a backslash
+/// is an escape the recipe's shell eats before `CMake` sees the argument.
+fn recipe_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// Downloads `url` to `dest` via the system `curl`, removing any partial
@@ -424,6 +429,13 @@ pub fn make_executable(path: &Path) -> anyhow::Result<()> {
     perms.set_mode(perms.mode() | 0o111);
     fs::set_permissions(path, perms)
         .with_context(|| format!("marking {} executable", path.display()))?;
+    Ok(())
+}
+
+/// Windows carries no executable bit: a downloaded binary runs as written.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Shares the Unix signature so callers stay platform-free.
+pub fn make_executable(_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 

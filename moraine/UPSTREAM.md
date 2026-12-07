@@ -46,6 +46,10 @@ git submodule update --init --depth 1 moraine/duckdb moraine/extension-ci-tools
 | 日期 | 修改 | 原因 | 是否已提交上游 |
 | --- | --- | --- | --- |
 | 2026-12-06 | 无（初次引入） | — | — |
+| 2026-12-07 | `xtask/src/benchmarks.rs`、`xtask/src/clickbench.rs`、`xtask/src/duckdb.rs`、`xtask/src/s3.rs`：Unix 专属代码加 `cfg(unix)` 门控，`make_executable` 增加 Windows 空实现 | xtask 在 Windows 上无法编译（`process_group`、`PermissionsExt`、`make_executable` 缺失） | 未提交 |
+| 2026-12-07 | `xtask/src/duckdb.rs`：新增 `recipe_path`，`EXT_FLAGS` 中的路径改为正斜杠 | `make` 配方的 shell 会吃掉 Windows 反斜杠，CMake 收到损坏的 `DUCKLAKE_PATCH_SOURCE` | 未提交 |
+| 2026-12-07 | `CMakeLists.txt`：非 APPLE/UNIX 分支的 `RUST_PLATFORM_LIBS` 设为 `crypt32` | `rustls-platform-verifier` 调用 Windows `Cert*` API，扩展链接报 `LNK2019` | 未提交 |
+| 2026-12-07 | `WINDOWS-BUILD.md`：改写为实测通过的版本（环境、构建、验证、已知问题） | 原文件标注「未验证」，Windows 上实测后修订 | 不适用（本仓库自有文档） |
 
 ## 同步上游的方法
 
@@ -59,4 +63,4 @@ git submodule update --init --depth 1 moraine/duckdb moraine/extension-ci-tools
 ## 编译
 
 - macOS：见 `CONTRIBUTING.md`；已验证的步骤记录在方案文档「前期准备记录：Mac」一节。核心命令为 `cargo xtask build-extension`（不要直接 `make release`）。
-- Windows：见 `WINDOWS-BUILD.md`。
+- Windows：见 `WINDOWS-BUILD.md`（2026-12-07 在 Windows 11 x64 + DuckDB v2.0.1 上实测通过：工作区编译、扩展编译、CLI 与 JDBC 加载、双写者 fencing）。核心命令为 `cargo xtask build-extension`（不要直接 `make release`）。

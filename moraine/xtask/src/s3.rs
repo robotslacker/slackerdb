@@ -164,7 +164,6 @@ fn ensure_rustfs_binary(root: &Path) -> anyhow::Result<PathBuf> {
     let _ = fs::remove_dir_all(&staged);
     let _ = fs::remove_file(&archive);
 
-    #[cfg(unix)]
     make_executable(&binary)?;
 
     Ok(binary)

@@ -91,7 +91,9 @@ if(APPLE)
 elseif(UNIX)
     set(RUST_PLATFORM_LIBS m c resolv)
 else()
-    set(RUST_PLATFORM_LIBS "")
+    # rustls-platform-verifier reaches the Windows certificate store through
+    # the Cert* APIs, which live in crypt32.
+    set(RUST_PLATFORM_LIBS crypt32)
 endif()
 
 foreach(EXT_TARGET ${TARGET_NAME}_extension ${TARGET_NAME}_loadable_extension)

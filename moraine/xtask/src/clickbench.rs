@@ -556,6 +556,7 @@ mod tests {
     /// The staged directory has to be what upstream's driver expects: the
     /// entry's files, the suite out of the checkout, the contract scripts
     /// executable, and this repository's own results left behind.
+    #[cfg(unix)]
     #[test]
     fn staging_assembles_the_entry_and_the_suite_from_the_checkout() {
         let root = std::env::temp_dir().join(format!("clickbench-stage-{}", std::process::id()));
