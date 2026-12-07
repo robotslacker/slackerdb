@@ -46,13 +46,17 @@ import java.util.stream.Stream;
 public class ChaosRunner {
 
     static final String[] IDS = {"a", "b", "c"};
-    static final int PG_BASE = 15432, FWD_BASE = 25432, S3_BASE = 19100;
+    static final int PG_BASE = 15432, FWD_BASE = 25432, S3_BASE = 19100, PROXY_PORT = 15440;
+    /** M5：设置了 PROXY_CP（dbproxy 的 classpath）时启动一个 dbproxy，节点发组播通告，另加两个经 dbproxy 的客户端。 */
+    static final boolean PROXY = System.getenv("PROXY_CP") != null && !System.getenv("PROXY_CP").isEmpty();
+    static final String MCAST = System.getenv().getOrDefault("MCAST", "239.255.66.77:46677");
     static final boolean WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
 
     static Path work;
     static String prefix;
     static Toxi toxi;
     static Node[] nodes;
+    static Proxy proxy;
     static S3LeaseStore lease;
     static Workload workload;
     static PrintWriter events;
@@ -71,7 +75,7 @@ public class ChaosRunner {
         events = new PrintWriter(Files.newBufferedWriter(work.resolve("events.log")), true);
         results = new PrintWriter(Files.newBufferedWriter(work.resolve("results.csv")), true);
         results.println("scenario,iteration,t0,primary_before,term_before,term_after,primary_after,"
-                + "recovery_ms,client_max_ms,failover_expected,note");
+                + "recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms");
         say("prefix " + prefix + ", work " + work);
 
         toxi = new Toxi(env("TOXIPROXY", "http://127.0.0.1:8474"));
@@ -88,19 +92,27 @@ public class ChaosRunner {
 
         int rc = 2;
         try {
+            if (PROXY) {
+                proxy = new Proxy();
+                proxy.start();
+            }
             nodes[0].start();
             waitFor("a to become primary", 60_000, () -> holder().filter("a"::equals).isPresent()
                     && Workload.probe(Workload.node(0)));
             nodes[1].start();
             nodes[2].start();
             Workload.setup(Workload.multiHost(0));
+            if (PROXY) {
+                waitFor("dbproxy to route to the primary", 60_000, () -> Workload.probe(Workload.proxyUrl()));
+            }
             if (!waitSteady(90_000)) {
                 throw new IllegalStateException("the cluster never became steady");
             }
             workload = new Workload();
             workload.start();
             say("cluster steady; latency direct " + Workload.latency(Workload.node(0), 1000)
-                    + ", via standby " + Workload.latency(Workload.node(1), 1000));
+                    + ", via standby " + Workload.latency(Workload.node(1), 1000)
+                    + (PROXY ? ", via dbproxy " + Workload.latency(Workload.proxyUrl(), 1000) : ""));
             switch (args[0]) {
                 case "scenarios" -> {
                     List<String> names = "all".equals(args[1])
@@ -139,6 +151,9 @@ public class ChaosRunner {
             for (Node n : nodes) {
                 n.stop();
             }
+            if (proxy != null) {
+                proxy.stop();
+            }
             Summary.write(rc);
             lease.close();
         }
@@ -156,6 +171,12 @@ public class ChaosRunner {
 
     static void registerScenarios() {
         add(new Scenario("crash", true, 0, (p, s) -> {
+            p.kill();
+            return () -> {};
+        }));
+        // 主节点所在机器丢失：杀掉后 30 秒内不重启（其余场景里被杀的节点 1 秒后就以 StandBy 回来）
+        add(new Scenario("crash-stay-down", true, 0, (p, s) -> {
+            p.holdRestartMs = 30_000;
             p.kill();
             return () -> {};
         }));
@@ -235,14 +256,15 @@ public class ChaosRunner {
     }
 
     record Iteration(String scenario, int n, long t0, String before, long termBefore, long termAfter, String after,
-                     long recoveryMs, long clientMaxMs, boolean expectFailover, String note) {}
+                     long recoveryMs, long clientMaxMs, boolean expectFailover, String note,
+                     long proxyRecoveryMs, long proxyClientMaxMs) {}
 
     static void runIteration(Scenario s, int n) throws Exception {
         sleep(1_000);
         if (!waitSteady(120_000)) {
             event(s.name() + " #" + n + ": cluster not steady after 120 s; skipping");
             record(new Iteration(s.name(), n, System.currentTimeMillis(), "?", -1, -1, "?", -1, -1,
-                    s.expectFailover(), "not steady"));
+                    s.expectFailover(), "not steady", -1, -1));
             return;
         }
         LeaseRecord before = current().orElseThrow();
@@ -254,15 +276,16 @@ public class ChaosRunner {
         long healAt = t0 + s.healAfterMs();
         boolean healed = false;
         long deadline = t0 + Math.max(60_000, s.healAfterMs() + 45_000);
-        long recovery = -1;
+        long recovery = -1, proxyRecovery = -1;
         while (System.currentTimeMillis() < deadline) {
             if (!healed && System.currentTimeMillis() >= healAt) {
                 heal.run();
                 healed = true;
                 event(s.name() + " #" + n + ": healed");
             }
-            recovery = workload.firstOkAfter(t0);
-            if (healed && recovery >= 0) {
+            recovery = workload.firstOkAfter(t0, Workload.PROBE);
+            proxyRecovery = PROXY ? workload.firstOkAfter(t0, Workload.PROXY_PROBE) : -1;
+            if (healed && recovery >= 0 && (!PROXY || proxyRecovery >= 0)) {
                 break;
             }
             sleep(100);
@@ -272,7 +295,8 @@ public class ChaosRunner {
         }
         sleep(2_000);
         LeaseRecord after = current().orElse(before);
-        long clientMax = workload.maxMultiHostGapAround(t0, System.currentTimeMillis());
+        long clientMax = workload.maxGapAround(t0, System.currentTimeMillis(), 0, 1, 2);
+        long proxyClientMax = PROXY ? workload.maxGapAround(t0, System.currentTimeMillis(), Workload.PROXY_CLIENT) : -1;
         String note = "";
         if (s.expectFailover() && after.term() == before.term()) {
             note = "no failover";
@@ -282,18 +306,23 @@ public class ChaosRunner {
         if (recovery < 0) {
             note = (note.isEmpty() ? "" : note + "; ") + "no write within " + (deadline - t0) / 1000 + " s";
         }
+        if (PROXY && proxyRecovery < 0) {
+            note = (note.isEmpty() ? "" : note + "; ") + "no write via dbproxy within " + (deadline - t0) / 1000 + " s";
+        }
         record(new Iteration(s.name(), n, t0, before.holder(), before.term(), after.term(), after.holder(),
-                recovery < 0 ? -1 : recovery - t0, clientMax, s.expectFailover(), note));
+                recovery < 0 ? -1 : recovery - t0, clientMax, s.expectFailover(), note,
+                proxyRecovery < 0 ? -1 : proxyRecovery - t0, proxyClientMax));
     }
 
     static void record(Iteration it) {
         done.add(it);
-        results.printf("%s,%d,%d,%s,%d,%d,%s,%d,%d,%s,%s%n", it.scenario(), it.n(), it.t0(), it.before(),
+        results.printf("%s,%d,%d,%s,%d,%d,%s,%d,%d,%s,%s,%d,%d%n", it.scenario(), it.n(), it.t0(), it.before(),
                 it.termBefore(), it.termAfter(), it.after(), it.recoveryMs(), it.clientMaxMs(), it.expectFailover(),
-                it.note());
-        say(String.format("%s #%d: %s(t%d) -> %s(t%d), writes back after %d ms, client max gap %d ms %s",
+                it.note(), it.proxyRecoveryMs(), it.proxyClientMaxMs());
+        say(String.format("%s #%d: %s(t%d) -> %s(t%d), writes back after %d ms, client max gap %d ms%s %s",
                 it.scenario(), it.n(), it.before(), it.termBefore(), it.after(), it.termAfter(), it.recoveryMs(),
-                it.clientMaxMs(), it.note()));
+                it.clientMaxMs(), PROXY ? String.format("; via dbproxy: back after %d ms, client max gap %d ms",
+                        it.proxyRecoveryMs(), it.proxyClientMaxMs()) : "", it.note()));
     }
 
     // ---------------------------------------------------------------- cluster state
@@ -374,6 +403,13 @@ public class ChaosRunner {
                 return false;
             }
         }
+        if (PROXY) {
+            String failure = Workload.probeFailure(Workload.proxyUrl());
+            if (failure != null) {
+                unsteady = "probe via dbproxy: " + failure;
+                return false;
+            }
+        }
         // 续约间隔 1 秒：两次读取至少隔 1.2 秒，才能确认租约在续
         long wait = 1_200 - (System.currentTimeMillis() - firstAt);
         if (wait > 0) {
@@ -413,6 +449,8 @@ public class ChaosRunner {
         volatile Process process;
         volatile boolean supervised;
         volatile boolean wipeOnRestart;
+        /** 下次重启前额外等待的毫秒数（模拟整台机器丢失），用一次即清零。 */
+        volatile long holdRestartMs;
         volatile long startedAt;
         Thread supervisor;
 
@@ -430,7 +468,9 @@ public class ChaosRunner {
                     "data_dir=:ducklake:",
                     "ducklake_meta=moraine:s3://" + bucket + "/" + prefix + "/lake",
                     "ducklake_path=s3://" + bucket + "/" + prefix + "/data/",
-                    "bind=127.0.0.1",
+                    // dbproxy 以组播报文的源地址为后端地址（Mac 上即使从 lo0 发出，源地址也是网卡地址），
+                    // 所以 dbproxy 模式下节点要监听全部地址
+                    "bind=" + (PROXY ? "0.0.0.0" : "127.0.0.1"),
                     "port=" + pgPort,
                     "log=" + work.resolve(id + ".log"),
                     "log_level=INFO",
@@ -441,6 +481,7 @@ public class ChaosRunner {
                     "cluster.lease=s3://" + bucket + "/" + prefix + "/lease.json",
                     "cluster.s3_endpoint=http://127.0.0.1:" + s3Port,
                     "cluster.moraine_extension=" + env("MORAINE_EXT", null),
+                    PROXY ? "advertise_address=" + MCAST : "",
                     ""));
         }
 
@@ -474,6 +515,12 @@ public class ChaosRunner {
                     }
                     if (supervised) {
                         sleep(1_000);
+                        long hold = holdRestartMs;
+                        if (hold > 0) {
+                            holdRestartMs = 0;
+                            event("node " + id + ": held down for " + hold + " ms");
+                            sleep(hold);
+                        }
                     }
                 }
             });
@@ -504,6 +551,65 @@ public class ChaosRunner {
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
+        }
+
+        void stop() {
+            supervised = false;
+            Process p = process;
+            if (p != null) {
+                p.destroy();
+                try {
+                    if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        p.destroyForcibly();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    /** M5：一个 dbproxy 进程，只从组播发现后端；本身不注入故障，退出后同样 1 秒重启。 */
+    static final class Proxy {
+        final Path conf = work.resolve("proxy.conf"), out = work.resolve("proxy.out");
+        volatile Process process;
+        volatile boolean supervised;
+
+        Proxy() throws IOException {
+            Files.writeString(conf, String.join("\n",
+                    "bind=127.0.0.1",
+                    "port=" + PROXY_PORT,
+                    "log=" + work.resolve("proxy.log"),
+                    "log_level=INFO",
+                    "pid=",
+                    "listener_address=" + MCAST,
+                    ""));
+        }
+
+        void start() {
+            supervised = true;
+            Thread.ofPlatform().daemon().name("supervise-proxy").start(() -> {
+                while (supervised) {
+                    try {
+                        String java = ProcessHandle.current().info().command().orElse("java");
+                        process = new ProcessBuilder(java, "-cp", env("PROXY_CP", null),
+                                "org.slackerdb.dbproxy.Main", "start", "--conf", conf.toString())
+                                .directory(work.toFile())
+                                .redirectErrorStream(true)
+                                .redirectOutput(ProcessBuilder.Redirect.appendTo(out.toFile()))
+                                .start();
+                        event("dbproxy: started pid " + process.pid());
+                        event("dbproxy: exited with " + process.waitFor());
+                    } catch (IOException e) {
+                        event("dbproxy: cannot start: " + e.getMessage());
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (supervised) {
+                        sleep(1_000);
+                    }
+                }
+            });
         }
 
         void stop() {
@@ -613,8 +719,10 @@ public class ChaosRunner {
          * 客户端：0–2 用多主机串（起点不同），3 固定连 b、4 固定连 c；5 是探针：每个事务新开一条连接（多主机串，起点轮换），
          * 用它测「集群恢复时间」——已有连接卡在暂停的主节点上时，0–2 要等连接断开才会重连，测到的是客户端感知时间。
          */
-        static final int CLIENTS = 6;
         static final int PROBE = 5;
+        /** M5：6 经 dbproxy 的长连接客户端，7 经 dbproxy 的探针（每个事务新开连接）。 */
+        static final int PROXY_CLIENT = 6, PROXY_PROBE = 7;
+        static final int CLIENTS = PROXY ? 8 : 6;
         final ConcurrentLinkedQueue<Txn> txns = new ConcurrentLinkedQueue<>();
         final List<Thread> threads = new ArrayList<>();
         final PrintWriter log;
@@ -637,7 +745,14 @@ public class ChaosRunner {
             return "jdbc:postgresql://" + hosts + "/lake?" + OPTS;
         }
 
+        static String proxyUrl() {
+            return "jdbc:postgresql://127.0.0.1:" + PROXY_PORT + "/lake?" + OPTS;
+        }
+
         static String url(int client) {
+            if (client == PROXY_CLIENT || client == PROXY_PROBE) {
+                return proxyUrl();
+            }
             return client < 3 || client == PROBE ? multiHost(client % 3) : node(client - 2);
         }
 
@@ -704,15 +819,15 @@ public class ChaosRunner {
         }
 
         /** 第一个在 t0 之后开始、并且成功提交的探针事务的结束时间；没有则 -1。 */
-        long firstOkAfter(long t0) {
-            return txns.stream().filter(x -> x.client() == PROBE && x.outcome() == Outcome.OK && x.start() > t0)
+        long firstOkAfter(long t0, int probe) {
+            return txns.stream().filter(x -> x.client() == probe && x.outcome() == Outcome.OK && x.start() > t0)
                     .mapToLong(Txn::end).min().orElse(-1);
         }
 
-        /** 多主机客户端在 [t0, t1] 内相邻两次成功提交（以结束时间计）之间的最大间隔，按客户端取最大。 */
-        long maxMultiHostGapAround(long t0, long t1) {
+        /** 给定客户端在 [t0, t1] 内相邻两次成功提交（以结束时间计）之间的最大间隔，按客户端取最大。 */
+        long maxGapAround(long t0, long t1, int... clients) {
             long worst = 0;
-            for (int client = 0; client < 3; client++) {
+            for (int client : clients) {
                 int c = client;
                 List<Long> ends = txns.stream().filter(x -> x.client() == c && x.outcome() == Outcome.OK)
                         .map(Txn::end).sorted().toList();
@@ -785,13 +900,13 @@ public class ChaosRunner {
                 }
                 log.printf("%d %d %d %d %d %d %s %s %s %s%n", client, txn, firstSeq, start, end, commitMs, outcome,
                         stage, state, message);
-                if (client == PROBE && c != null) {
+                if ((client == PROBE || client == PROXY_PROBE) && c != null) {
                     try {
                         c.close();
                     } catch (SQLException ignored) {
                     }
                     c = null;
-                    url = multiHost((int) (txn % 3));
+                    url = client == PROBE ? multiHost((int) (txn % 3)) : proxyUrl();
                 }
                 long left = 100 - (System.currentTimeMillis() - start);
                 if (left > 0) {
@@ -922,8 +1037,10 @@ public class ChaosRunner {
     static final class Summary {
         static void write(int rc) throws IOException {
             StringBuilder md = new StringBuilder("# M4 run " + prefix + "\n\n");
-            md.append("| 场景 | 次数 | 应换主 | 换主次数 | 写入恢复 p50 / p99 / max (ms) | 多主机客户端最大间隔 max (ms) | 备注 |\n");
-            md.append("| --- | --- | --- | --- | --- | --- | --- |\n");
+            md.append("| 场景 | 次数 | 应换主 | 换主次数 | 写入恢复 p50 / p99 / max (ms) | 多主机客户端最大间隔 max (ms) | "
+                    + (PROXY ? "经 dbproxy 写入恢复 p50 / p99 / max (ms) | 经 dbproxy 客户端最大间隔 max (ms) | " : "")
+                    + "备注 |\n");
+            md.append("| --- | --- | --- | --- | --- | --- | " + (PROXY ? "--- | --- | " : "") + "--- |\n");
             Map<String, List<Iteration>> by = done.stream().collect(Collectors.groupingBy(Iteration::scenario,
                     LinkedHashMap::new, Collectors.toList()));
             for (var e : by.entrySet()) {
@@ -936,8 +1053,14 @@ public class ChaosRunner {
                 md.append("| ").append(e.getKey()).append(" | ").append(its.size()).append(" | ")
                         .append(its.get(0).expectFailover() ? "是" : "否").append(" | ").append(failovers).append(" | ")
                         .append(rec.length == 0 ? "-" : pct(rec, 50) + " / " + pct(rec, 99) + " / " + rec[rec.length - 1])
-                        .append(" | ").append(clientMax).append(" | ").append(notes.isEmpty() ? "" : notes.toString())
-                        .append(" |\n");
+                        .append(" | ").append(clientMax).append(" | ");
+                if (PROXY) {
+                    long[] prec = its.stream().mapToLong(Iteration::proxyRecoveryMs).filter(x -> x >= 0).sorted().toArray();
+                    md.append(prec.length == 0 ? "-" : pct(prec, 50) + " / " + pct(prec, 99) + " / " + prec[prec.length - 1])
+                            .append(" | ").append(its.stream().mapToLong(Iteration::proxyClientMaxMs).max().orElse(-1))
+                            .append(" | ");
+                }
+                md.append(notes.isEmpty() ? "" : notes.toString()).append(" |\n");
             }
             long[] commits = workload == null ? new long[0] : workload.txns.stream()
                     .filter(t -> t.outcome() == Outcome.OK).mapToLong(Txn::commitMs).sorted().toArray();

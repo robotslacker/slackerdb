@@ -23,6 +23,7 @@
 | `attach-crash` | 杀主节点；新任期一出现就杀新持有者（挂载中） | 重启 | 是 |
 | `slow-attach` | 杀主节点；新持有者到 S3 加 1.5 秒延迟（接管互相封锁专项） | 移除 | 是 |
 | `standby-crash` | `kill -9` 一个 StandBy | 重启 | 否 |
+| `crash-stay-down` | `kill -9` 主节点，30 秒内不重启（机器丢失） | 30 秒后重启 | 是 |
 | `standby-restart-wiped` | 杀一个 StandBy，清空它的本地目录后重启 | 重启 | 否 |
 | `s3-outage-120s`（专项） | 所有节点到 S3 断开 120 秒 | 恢复 | 是 |
 
@@ -44,6 +45,28 @@ java -cp "$CP" ChaosRunner.java scenarios all 30          # 每类 30 次
 java -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1
 java -cp "$CP" ChaosRunner.java chaos 120                 # 随机混沌 120 分钟
 ```
+
+### M5：经 dbproxy 接入
+
+设置 `PROXY_CP`（dbproxy 的 classpath）即启用，其余用法不变：
+
+```bash
+mvn -q -pl dbproxy dependency:build-classpath -Dmdep.outputFile=/tmp/dbproxy.cp
+export PROXY_CP="$PWD/../../dbproxy/target/classes:$(cat /tmp/dbproxy.cp)"
+# 可选：MCAST（组播组，默认 239.255.66.77:46677）
+java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole 10
+```
+
+- 另起一个 dbproxy（端口 15440，只靠组播发现后端），不对它注入故障，退出后同样 1 秒重启。
+- 节点配置加 `advertise_address`，并监听全部地址：dbproxy 以组播报文的源地址为后端地址，Mac 上即使从 `lo0`
+  发出，源地址也是网卡地址。运行期间节点的 PG 端口在局域网内可达。
+- 另加两个客户端：6 经 dbproxy 长连接，7 是经 dbproxy 的探针（每个事务新开连接）。稳定判定也要求经 dbproxy 能执行语句。
+- `results.csv` 多两列 `proxy_recovery_ms`（经 dbproxy 的写入恢复）与 `proxy_client_max_ms`（客户端 6 的最大间隔），
+  `summary.md` 多两列对应的汇总。对账覆盖全部客户端。
+- `proxy_errors.py <WORK>`：每次注入后（到下一次注入为止、最多 30 秒）两个探针的失败数，以及「恢复后仍失败」的次数——
+  写入恢复只看第一次成功，看不出 dbproxy 还在把一部分新连接转给连不上的后端。
+- 场景 `crash-stay-down`：杀主节点后 30 秒内不重启（模拟整台机器丢失）。其余场景里被杀的节点 1 秒后就以 StandBy
+  在原端口回来、替 dbproxy 转发，掩盖了 dbproxy 指向旧地址的问题。
 
 需要先启动 SILO 与 `toxiproxy-server`（默认端口 8474）。程序占用端口 15432–15434（PG）、25432–25434（转发代理）、
 19100–19102（S3 代理）。Windows 上 `pause` 需要 Sysinternals PsSuspend（`PSSUSPEND` 指向 `pssuspend.exe`，首次运行需接受许可）。

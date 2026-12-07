@@ -1,0 +1,11 @@
+scenario,iteration,t0,primary_before,term_before,term_after,primary_after,recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms
+crash-stay-down,1,1796660353294,a,1,2,b,5784,5923,true,,5658,5523
+crash-stay-down,2,1796660386213,b,2,3,a,5386,5392,true,,5576,5392
+crash-stay-down,3,1796660418850,a,3,4,b,5706,5844,true,,5995,5946
+crash-stay-down,4,1796660451489,b,4,5,a,5639,5754,true,,5639,6170
+crash-stay-down,5,1796660484242,a,5,6,b,5594,5629,true,,5824,5629
+crash-stay-down,6,1796660517234,b,6,7,a,5415,5466,true,,5415,5466
+crash-stay-down,7,1796660550188,a,7,8,c,5728,5926,true,,5831,6682
+crash-stay-down,8,1796660583149,c,8,9,a,5408,5435,true,,5685,5536
+crash-stay-down,9,1796660615950,a,9,10,b,6358,6417,true,,6294,0
+crash-stay-down,10,1796660648883,b,10,11,c,6056,6226,true,,6283,6116
