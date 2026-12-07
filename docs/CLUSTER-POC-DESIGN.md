@@ -325,13 +325,47 @@ AWS_ACCESS_KEY_ID=<key> AWS_SECRET_ACCESS_KEY=<secret> \
 mvn -pl cluster test -Dtest=S3LeaseStoreIT
 ```
 
+## M2 结果：dbserver 集成（Mac · SILO）
+
+集群模式已接入 dbserver：两个真实节点在 SILO 上完成两次换主，确认成功的 431 行全部存在，确定失败的行一行都没出现。崩溃换主客户端写入中断 5.2 秒，主节点暂停换主时新主 5.9 秒后可写。代码在 `poc/cluster` 分支：`dbserver/.../cluster/`（`ClusterNode`、`ClusterConfig`、`StandbyListener`、`ClusterSignals`），测试脚本与原始结果在 `poc/m2/`。
+
+**实现方式**
+
+- **开关与配置**：配置了 `cluster.name` 才进入集群模式；其余参数为 `cluster.address`、`cluster.lease`（`s3://bucket/key`）、`cluster.s3_endpoint`、`cluster.moraine_extension` 等，复用 SlackerDB 已有的「带点参数」机制，`ServerConfiguration` 不改。S3 凭据只取环境变量。`ducklake_meta` 必须是 `moraine:s3://...`，否则拒绝启动——其他 catalog 没有写者 fencing。
+- **只有主节点有 DuckDB 实例**：StandBy、挂载中、降级中的节点不创建 `DBInstance`，PG 端口由一个轻量监听器应答 `FATAL 57P03`，消息里带上当前主节点地址（M3 换成转发）。
+- **成为主节点**：赢得任期 → 关闭 StandBy 监听 → 新建并启动 `DBInstance`（挂载前加载 moraine/httpfs、创建 S3 secret）→ `confirmPrimary` 复读确认。整个过程受 `cluster.attach_timeout_ms`（默认 4 秒）约束，超时直接 `Runtime.halt`，由服务管理器重启。
+- **写入闸门**：PG 端口上每条前端报文处理前检查 `isPrimaryValid()`，失效即 `FATAL 57P03` 断开。
+- **降级**：失去任期（续约超时、续约冲突、fence、确认失败）→ 以跳过检查点的方式停止整个 `DBInstance` → 回到 StandBy。受 `cluster.demote_timeout_ms`（默认 5 秒）约束，超时同样结束进程。计划内停机先关闭实例，再写入「已交出」，其他节点无需等租约超时。
+- **错误码**：`commit outcome unknown` → `40003`（待确认问题 3 按建议采用）；`writer fenced` → `25006`（与 PG 备库拒绝写入一致），并立即通知租约降级；闸门与 StandBy 拒绝 → `57P03`。
+
+**端到端测试**（`poc/m2/run-e2e.sh`，客户端每 100 ms 经多主机串自动提交一行）
+
+| 事件 | 结果 |
+| --- | --- |
+| 直连 StandBy | `FATAL 57P03 … the primary is 127.0.0.1:15432` |
+| `kill -9` 主节点 a | b 接管，写入中断 **5.2 秒**（实例启动 + 两个 catalog 挂载 669 ms）；进行中的一行报 `08006`，归为结果未知，对账时不存在 |
+| 重启 a | 约 1 秒后以 StandBy 加入 |
+| `SIGSTOP` 主节点 b 9 秒 | a 在暂停后 **5.9 秒**可写（挂载 689 ms）；客户端卡在暂停节点的连接上，到 b 恢复断连才重连，感知 9.1 秒 |
+| `SIGCONT` b | b 判定续约超时，未处理任何请求即关闭实例、回到 StandBy |
+| 对账 | ok 431、fail 47、unknown 1；**确认成功的行全部存在，确定失败的行没有出现** |
+
+单元测试：`ClusterUnitTest` 8 个（配置校验、secret 拼装与转义、错误码映射与 fence 通知、57P03 报文格式），dbserver 原有测试套件无回归。
+
+**发现的问题**
+
+1. **moraine 在显式事务中挂载 S3 catalog 永不返回。** dbserver 的后台连接是 `autoCommit=false`，第一次集成时 ATTACH 卡满 4 秒被看门狗结束进程。对照实测：同一语句在自动提交下 22 ms；在事务中挂载普通 DuckLake 或本地路径的 moraine 都正常（约 70 ms），只有 moraine + S3 卡住。处理：集群模式挂载两个 catalog 期间临时开启自动提交。根因待查，查清后向上游提 issue 或 PR。
+2. **客户端感知的中断取决于它的 socket 超时。** 主节点「假死」时，客户端会一直等在那条连接上。建议客户端设置 `socketTimeout`；M4 测量时区分「集群恢复时间」与「客户端感知时间」。
+3. **只闸住了 PG 端口。** 管理端口（REST、数据服务 API）不经过写入闸门；正确性仍由 fencing 保证，但旧主可能在 3 秒内接受注定被封的请求。PoC 中集群模式建议关闭管理端口，工程化阶段补上。
+
+**未做**：Windows 上运行 `run-e2e.sh`；fence 路径的端到端触发（M0 已在 moraine 层验证，dbserver 层由单元测试覆盖映射与通知）；StandBy 转发（M3）。
+
 ## 待确认问题与风险
 
 **需要决定**
 
 1. ~~PoC 代码位置~~：已定为 gitee 仓库的 `poc/cluster` 分支，闸口 3 通过前不合入 master。
 2. 客户端接入：PoC 是否只覆盖 JDBC 多主机串直连节点，经 dbproxy 接入留到工程化阶段？
-3. `COMMIT_OUTCOME_UNKNOWN` 返回给客户端时使用哪个 SQLSTATE：建议用 `40003`（statement_completion_unknown），PostgreSQL 本身用它表示同样的含义。
+3. ~~`COMMIT_OUTCOME_UNKNOWN` 的 SQLSTATE~~：M2 采用 `40003`（statement_completion_unknown）；被 fence 用 `25006`，非主节点用 `57P03`。
 4. ~~M0 发现的两个 moraine 缺陷~~：已修复并提交上游 PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)。
 5. AWS S3 实测：本轮暂不做；进入生产选型前需要在 AWS 上跑一遍两个探针。
 
