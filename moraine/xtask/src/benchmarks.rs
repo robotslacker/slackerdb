@@ -5,15 +5,14 @@
 //! behind. They run in sequence because they contend for the machine and
 //! would otherwise measure each other.
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
-
-#[cfg(unix)]
-use std::os::unix::process::CommandExt as _;
 
 use anyhow::Context;
 
