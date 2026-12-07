@@ -31,7 +31,8 @@ import java.util.function.Supplier;
  *   <li><b>握手</b>：SSLRequest / GSSENCRequest 回 {@code N}（dbserver 不支持加密）；读到 StartupMessage 后，
  *       在其中加上 {@value #FORWARDED_BY} 参数再发给主节点，之后双向原样转发字节。</li>
  *   <li><b>目标</b>：取自租约（{@link LeaderInfo}），只转发给「持有者不是自己」的节点。暂时没有可用主节点时
- *       最多等 {@code leaderWait}，仍没有就回 {@code FATAL 57P03}。</li>
+ *       最多等 {@code leaderWait}，仍没有就回 {@code FATAL 57P03}。目标对握手回 {@code 57P03}（它已不是或还不是主节点）
+ *       也算「暂无可用主节点」，继续等。</li>
  *   <li><b>不连环转发</b>：带 {@value #FORWARDED_BY} 的连接说明发起方把本节点当作主节点，而本节点不是，
  *       直接回 {@code 57P03}，不再转发，避免各节点租约视图不一致时形成环路。</li>
  *   <li><b>换主</b>：后台每 {@value #WATCH_INTERVAL_MS} ms 检查一次，看到新任期就关闭所有连向旧任期主节点的连接；
@@ -150,12 +151,10 @@ final class StandbyListener implements AutoCloseable {
                     return;
                 }
                 parameters.put(FORWARDED_BY, selfId);
-                Forwarded forwarded = connectToPrimary(client);
+                Forwarded forwarded = connectToPrimary(client, startupMessage(parameters));
                 if (forwarded == null) {
                     return;
                 }
-                forwarded.upstream.getOutputStream().write(startupMessage(parameters));
-                forwarded.upstream.getOutputStream().flush();
                 client.setSoTimeout(0);
                 sessions.add(forwarded);
                 handedOff = true;
@@ -180,9 +179,12 @@ final class StandbyListener implements AutoCloseable {
     }
 
     /**
-     * 等到有可用主节点并连上它；等不到时已向客户端回了错误，返回 null。
+     * 等到有可用主节点、连上它并发出 StartupMessage；等不到时已向客户端回了错误，返回 null。
+     *
+     * <p>目标对 StartupMessage 的第一个回复若是 {@code 57P03}，说明它已不是（或还不是）主节点——
+     * 例如换主期间本节点的租约视图仍指向刚重启的旧主——此时按「暂无可用主节点」继续等，而不是把错误交给客户端。</p>
      */
-    private Forwarded connectToPrimary(Socket client) throws IOException {
+    private Forwarded connectToPrimary(Socket client, byte[] startup) throws IOException {
         long deadline = System.nanoTime() + leaderWait.toNanos();
         String problem = "no primary is known";
         while (!closed) {
@@ -196,7 +198,21 @@ final class StandbyListener implements AutoCloseable {
                 try {
                     upstream.connect(socketAddress(target.address()), (int) Math.min(CONNECT_TIMEOUT_MS, remainingMs));
                     upstream.setTcpNoDelay(true);
-                    return new Forwarded(client, upstream, target);
+                    upstream.setSoTimeout((int) Math.min(HANDSHAKE_TIMEOUT_MS, remainingMs));
+                    upstream.getOutputStream().write(startup);
+                    upstream.getOutputStream().flush();
+                    byte[] first = readMessage(new DataInputStream(upstream.getInputStream()));
+                    if (first == null) {
+                        throw new EOFException("closed before replying");
+                    }
+                    if (isNotPrimary(first)) {
+                        closeQuietly(upstream);
+                        problem = "the lease names " + target.holder() + " at " + target.address()
+                                + ", which is not the primary (yet)";
+                    } else {
+                        upstream.setSoTimeout(0);
+                        return new Forwarded(client, upstream, target, first);
+                    }
                 } catch (IOException | IllegalArgumentException e) {
                     closeQuietly(upstream);
                     problem = "the primary " + target.holder() + " at " + target.address()
@@ -263,13 +279,15 @@ final class StandbyListener implements AutoCloseable {
         final long term;
         final String address;
         final AtomicBoolean closing = new AtomicBoolean();
+        final byte[] firstReply;
         volatile int pid;
 
-        Forwarded(Socket client, Socket upstream, LeaderInfo target) {
+        Forwarded(Socket client, Socket upstream, LeaderInfo target, byte[] firstReply) {
             this.client = client;
             this.upstream = upstream;
             this.term = target.term();
             this.address = target.address();
+            this.firstReply = firstReply;
         }
 
         void start(InputStream clientIn) {
@@ -297,30 +315,20 @@ final class StandbyListener implements AutoCloseable {
         private void relayFromPrimary() throws IOException {
             DataInputStream in = new DataInputStream(upstream.getInputStream());
             OutputStream out = client.getOutputStream();
-            while (true) {
-                int type = in.read();
-                if (type < 0) {
-                    return;
-                }
-                int length = in.readInt();
-                if (length < 4) {
-                    return;
-                }
-                byte[] body = in.readNBytes(length - 4);
-                if (body.length != length - 4) {
-                    return;
-                }
-                if (type == 'K' && body.length == 8) {
-                    pid = ByteBuffer.wrap(body).getInt();
+            byte[] message = firstReply;
+            while (message != null) {
+                if (message[0] == 'K' && message.length == 13) {
+                    pid = ByteBuffer.wrap(message, 5, 4).getInt();
                     byPid.put(pid, this);
                 }
-                out.write(ByteBuffer.allocate(1 + length).put((byte) type).putInt(length).put(body).array());
+                out.write(message);
                 out.flush();
-                if (type == 'Z') {
-                    break;
+                if (message[0] == 'Z') {
+                    in.transferTo(out);
+                    return;
                 }
+                message = readMessage(in);
             }
-            in.transferTo(out);
         }
 
         void close() {
@@ -334,6 +342,32 @@ final class StandbyListener implements AutoCloseable {
             closeQuietly(upstream);
             closeQuietly(client);
         }
+    }
+
+    /** 读一条后端消息（类型 + 长度 + 内容）；对端关闭或格式不对时返回 null。 */
+    static byte[] readMessage(DataInputStream in) throws IOException {
+        int type = in.read();
+        if (type < 0) {
+            return null;
+        }
+        int length = in.readInt();
+        if (length < 4 || length > 64 * 1024 * 1024) {
+            return null;
+        }
+        byte[] body = in.readNBytes(length - 4);
+        if (body.length != length - 4) {
+            return null;
+        }
+        return ByteBuffer.allocate(1 + length).put((byte) type).putInt(length).put(body).array();
+    }
+
+    /** 是否是 {@code 57P03}（cannot_connect_now）的 ErrorResponse。 */
+    static boolean isNotPrimary(byte[] message) {
+        if (message[0] != 'E') {
+            return false;
+        }
+        String body = new String(message, 5, message.length - 5, StandardCharsets.UTF_8);
+        return body.startsWith("C57P03\0") || body.contains("\0C57P03\0");
     }
 
     static Map<String, String> startupParameters(byte[] body) {

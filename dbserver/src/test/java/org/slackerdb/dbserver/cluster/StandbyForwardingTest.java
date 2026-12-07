@@ -129,8 +129,28 @@ class StandbyForwardingTest {
                      Duration.ofSeconds(2), LOG)) {
             SQLException e = assertThrows(SQLException.class, () -> connect(b));
             assertEquals("57P03", e.getSQLState());
-            assertTrue(e.getMessage().contains("forwarded here by standby-2"), e.getMessage());
+            // B 把 A 的拒绝当作「暂无可用主节点」，等满自己的时限后回 57P03
+            assertTrue(e.getMessage().contains("which is not the primary"), e.getMessage());
             assertEquals(0, a.forwardedCount());
+        }
+    }
+
+    @Test
+    void a_target_that_refuses_is_retried_until_the_lease_names_the_real_primary() throws Exception {
+        // 换主期间：B 的租约视图还指向刚重启、已是 StandBy 的旧主 A；随后视图更新为真正的主节点
+        AtomicReference<LeaderInfo> viewOfA = new AtomicReference<>();
+        try (StandbyListener a = standby(viewOfA, Duration.ofMillis(200))) {
+            AtomicReference<LeaderInfo> viewOfB = new AtomicReference<>(
+                    new LeaderInfo(1, "old-primary", "127.0.0.1:" + a.port()));
+            try (StandbyListener b = new StandbyListener("127.0.0.1", 0, () -> Optional.ofNullable(viewOfB.get()),
+                    "standby-2", Duration.ofSeconds(5), LOG)) {
+                CompletableFuture.delayedExecutor(500, TimeUnit.MILLISECONDS)
+                        .execute(() -> viewOfB.set(leaderAt(2, primaryAddress)));
+                try (Connection c = connect(b); Statement s = c.createStatement(); ResultSet r = s.executeQuery("select 3")) {
+                    assertTrue(r.next());
+                    assertEquals(3, r.getInt(1));
+                }
+            }
         }
     }
 
