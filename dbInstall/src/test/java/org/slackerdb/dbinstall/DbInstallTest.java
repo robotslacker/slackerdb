@@ -2,6 +2,8 @@ package org.slackerdb.dbinstall;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbinstall.pages.DatabasePage;
 import org.slackerdb.installer.Language;
@@ -169,6 +171,7 @@ class DbInstallTest {
     }
 
     @Test
+    @EnabledOnOs(OS.WINDOWS)
     void windowsInstallAndCreate() {
         tester.platform("windows-x64");
         TestRun install = ok(INSTALL);
