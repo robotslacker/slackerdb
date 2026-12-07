@@ -1,0 +1,3 @@
+reconcile: txns ok=35934 fail=8544 unknown=260 (present 40); rows=179880; lost=0 phantom=2 torn=0 duplicate=0 stray=0; snapshots=35978 increasing=true gaps=0 ; ERRORS=2
+PHANTOM definite failure Txn[client=3, txn=3820, firstSeq=19096, rows=5, start=1796661515243, end=1796661524369, commitMs=-1, outcome=FAIL, stage=commit, sqlState=57P03, message=FATAL: this node is no longer the primary; reconnect]
+PHANTOM definite failure Txn[client=1, txn=3640, firstSeq=18196, rows=5, start=1796661515225, end=1796661524370, commitMs=-1, outcome=FAIL, stage=commit, sqlState=57P03, message=FATAL: this node is no longer the primary; reconnect]
