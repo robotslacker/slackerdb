@@ -32,3 +32,24 @@ moraine 的 info 日志（`writer_open_ms` / `elapsed_ms` / `warmed=`）和每�
 L0 / sorted run（详见报告 4.2 节）。
 
 结论和 attach 时间增长的证据见 `docs/CLUSTER-POC-WINDOWS-RESULTS.md`。
+
+## 第二轮（8MB `moraine_store_memory` 修复后）
+
+修复是 `poc/cluster` `471642cd`；本目录的 `m4-fix-*` 都是在这个修复之后跑的：
+
+| 目录 | 内容 |
+| --- | --- |
+| `m4-fix-smoke` | 冒烟 `crash` ×25，默认线程；挂载 lake 466–1086 ms，不随任期增长 |
+| `m4-fix-D` | `THREADS=4`，`crash,pause` ×10；0 次 halt，无栈溢出 |
+| `m4-fix-A` | 全部场景 ×30，直连，默认线程；300 次注入全部完成，零写错；`attach-phases.csv` 是 211 次挂载的分段 |
+| `m4-fix-C` | 随机混沌 120 分钟，127 次注入，零写错 |
+| `m4-fix-E` | 维护开启的 120 分钟混沌；`e-check.out` 是跑完后对湖的维护状态/快照检查 |
+| `m4-fix-M5F` | 经 dbproxy 的 `crash,pause,blackhole,crash-stay-down` ×10，零写错 |
+
+- `m4-fix-*-analysis.md` 是 `analyze.py` 输出，`m4-fix-M5F-proxy-errors.md` 是 `proxy_errors.py` 输出。
+- `m4-fix-A` 的 `txns.log`、`rows.csv`、`snapshots.csv` 没有提交（分别为 21 MB / 9.5 MB / 0.85 MB）；
+  程序内对账在 68 万行时读超时，`reconcile.txt` 是用这三个文件 + `reconcile_post.py` 复算的。
+- `m4-fix-E/e-check.out`：16 个维护周期里 `sweep_*` 都 ran，**`expire_snapshots` 16 次全部 failed**
+  （`commit conflict`，#595 的签名），快照 36.2 万个没有回收——本轮扩展 `b20c4052` 早于 #595。
+
+结论见 `docs/CLUSTER-POC-WINDOWS-RETEST2.md`。

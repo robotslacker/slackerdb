@@ -1,0 +1,329 @@
+2026-12-09 01:27:49.198 INFO  SLACKER-PROXY - [SLACKER-PROXY] SlackerDB CDB starting (PID:18748)...
+2026-12-09 01:27:49.204 INFO  SLACKER-PROXY - [SLACKER-PROXY] VERSION：0.2.3
+2026-12-09 01:27:49.204 INFO  SLACKER-PROXY - [SLACKER-PROXY] Build Time: 2026-12-08 21:45:31 +08:00
+2026-12-09 01:27:49.233 INFO  PROXY - [PROXY] Starting ...
+2026-12-09 01:27:49.233 INFO  PROXY - [PROXY][STARTUP    ] Instance management disabled (data_dir is not set).
+2026-12-09 01:27:49.945 INFO  PROXY - [PROXY] Listening on 127.0.0.1:15440
+2026-12-09 01:27:51.784 INFO  PROXY - [PROXY][STARTUP    ] Management server listening on 127.0.0.1:47225.
+2026-12-09 01:27:51.786 INFO  PROXY - [PROXY][STARTUP    ] Instance management is disabled (data_dir is not set).
+2026-12-09 01:27:51.850 INFO  PROXY - [DISCOVERY] Listening on 239.255.66.77:46677 via NICs ethernet_32774, loopback_0, iftype53_32768, wireless_32768.
+2026-12-09 01:27:51.850 INFO  PROXY - [PROXY] Server is running.
+2026-12-09 01:27:56.000 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 1 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).
+2026-12-09 01:27:57.119 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s), new connections are round-robined. Added 192.168.56.1:15433/lake (announced by /192.168.56.1).
+2026-12-09 01:27:57.144 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-09 01:28:10.376 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:10.378 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:12.396 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:28:12.399 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:12.407 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:12.424 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:28:16.052 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:16.075 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:21.619 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:23.664 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:28:23.757 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:28:25.758 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-09 01:28:26.176 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:26.381 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:32.243 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:32.252 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:32.346 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:34.292 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:28:34.385 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:28:34.393 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:34.395 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:38.140 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:38.141 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:38.142 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:43.660 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:43.664 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:43.704 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:45.727 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:28:45.748 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:28:45.756 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:45.760 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:48.800 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:49.251 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:49.256 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:55.272 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:28:55.276 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:55.360 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:55.363 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:55.386 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:57.397 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:28:57.428 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:28:57.435 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:28:57.438 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:00.338 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:00.886 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:00.888 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:06.751 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:06.754 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:06.831 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:08.792 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:29:08.869 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:29:08.876 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:08.878 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:12.547 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:12.549 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:17.920 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:19.962 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:29:19.968 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:19.993 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:29:22.113 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:29:22.579 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:28.833 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:28.836 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:30.764 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:29:30.767 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:30.774 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:30.860 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:29:34.506 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:34.509 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:34.514 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:34.520 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:40.059 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:40.062 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:40.083 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:42.113 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:29:42.129 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:29:42.135 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:42.138 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:46.076 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:46.086 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:46.089 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:52.059 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:52.062 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:54.064 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:29:54.066 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:54.072 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:54.111 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:29:57.862 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:29:57.911 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:12.355 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:21.807 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:25.823 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:25.833 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:26.077 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:26.380 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:35.316 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:39.322 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:39.328 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:30:48.760 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:31:07.139 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:31:15.866 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:31:34.090 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:31:47.422 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:31:56.775 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:00.860 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:14.258 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:20.974 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:20.978 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:20.978 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:23.011 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:32:23.011 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:32:25.056 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:32:27.018 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:32:37.738 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:37.742 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:39.772 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:32:39.787 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:32:40.819 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:32:41.020 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:43.047 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:32:43.064 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:32:45.338 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:32:54.016 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:54.021 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:56.054 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:32:56.054 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:32:57.199 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-09 01:32:57.901 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:32:59.939 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:32:59.970 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:33:09.413 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:09.417 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:09.422 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:11.448 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:33:11.462 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:33:13.517 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:33:17.306 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:33:26.362 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:28.384 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:33:28.416 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:33:29.514 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:33:29.932 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:31.975 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:33:33.852 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:33:42.780 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:42.786 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:44.814 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:33:44.829 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:33:46.133 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-09 01:33:46.774 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:33:48.811 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:33:48.887 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:33:58.401 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:00.426 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:34:00.426 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:34:01.921 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:34:02.234 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:04.267 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:34:15.144 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:34:15.151 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:15.157 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:15.163 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:15.244 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:17.218 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:34:17.286 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:34:19.250 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:34:22.269 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:34:31.541 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:31.548 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:31.548 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:33.593 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:34:33.593 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:34:35.632 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:34:47.201 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:49.200 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:34:49.231 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:34:50.616 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:34:50.830 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:34:52.873 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:35:01.537 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:01.540 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:03.473 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:03.582 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:35:03.586 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:05.623 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:06.010 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:35:08.048 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:10.329 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:12.648 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:13.169 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:35:14.929 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:35:34.439 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).
+2026-12-09 01:35:35.689 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:35.697 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:35.732 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:35:37.754 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:35:37.785 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:39.810 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:44.054 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:46.339 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:48.654 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:50.972 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:35:51.174 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:36:08.446 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15433/lake (announced by /192.168.56.1).
+2026-12-09 01:36:09.827 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:09.834 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:09.869 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:11.863 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:36:11.911 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:11.915 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:11.917 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:13.908 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:13.956 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:36:14.758 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:36:14.982 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:17.009 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:17.009 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:19.311 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:20.459 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:36:21.633 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:36:42.855 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-09 01:36:44.029 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:44.031 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:44.118 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:46.061 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:36:46.139 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:36:46.144 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:46.147 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:48.089 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:36:48.168 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-09 01:36:48.789 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:36:49.415 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:36:51.442 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:36:51.442 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:36:53.739 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:36:54.465 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:36:56.009 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:37:16.512 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).
+2026-12-09 01:37:17.924 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:17.927 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:17.927 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:19.981 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:37:19.981 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:19.988 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:19.991 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:22.037 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:22.037 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-09 01:37:22.629 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-09 01:37:22.961 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:24.979 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:25.011 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:27.406 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:28.877 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:37:29.712 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:37:50.480 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15433/lake (announced by /192.168.56.1).
+2026-12-09 01:37:51.629 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:53.663 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:37:53.668 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:53.670 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:53.709 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:37:53.712 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:53.717 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:37:55.720 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:37:55.751 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:37:57.760 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:38:00.586 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:38:02.950 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:38:03.531 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:38:05.266 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:38:24.559 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-09 01:38:25.903 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:38:27.946 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:28.008 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:30.120 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:38:31.047 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:38:33.095 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:34.287 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:36.623 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:37.493 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:38:38.975 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:38:58.504 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).
+2026-12-09 01:38:59.721 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:01.774 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:39:01.820 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:39:04.362 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-09 01:39:04.882 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:06.917 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:39:08.579 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:39:10.575 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:39:10.861 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-09 01:39:32.194 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15433/lake (announced by /192.168.56.1).
+2026-12-09 01:39:33.498 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:33.501 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:35.503 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:35.506 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:35.516 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:35.533 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-09 01:39:37.545 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:37.575 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:38.186 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-09 01:39:38.599 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:39:40.638 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:42.341 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:44.692 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:39:45.530 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:39:46.978 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-09 01:40:06.105 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-09 01:40:07.236 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:40:09.254 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:40:09.331 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:40:11.819 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-09 01:40:12.539 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-09 01:40:14.575 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:40:16.108 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-09 01:40:19.209 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-09 01:40:39.580 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).

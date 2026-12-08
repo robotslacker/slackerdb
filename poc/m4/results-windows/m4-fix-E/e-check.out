@@ -1,0 +1,54 @@
+┌─────────┐
+│ Success │
+│ boolean │
+├─────────┤
+│ true    │
+└─────────┘
+WARNING:
+moraine::catalog::handle: opening this store read what no cache directory kept, and every process that opens it reads the same bytes again. Set `CACHE_DIR` to a local directory to keep them on disk across restarts. (path="m4-1796751657/lake", elapsed_ms=694)
+
+┌────────────────────────────┬──────────────────┬─────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│         started_at         │       step       │ status  │                                                                                                  detail                                                                                                  │
+│         timestamp          │     varchar      │ varchar │                                                                                                 varchar                                                                                                  │
+├────────────────────────────┼──────────────────┼─────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 2026-12-08 19:04:35.273172 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:05:39.648398 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:06:34.355793 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:07:27.732851 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:09:01.787093 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:11:53.663909 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:12:51.408968 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:17:10.52636  │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:18:44.403383 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:22:06.495716 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:29:19.109888 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:32:21.113601 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:33:32.138566 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:34:37.922433 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:36:55.264148 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+│ 2026-12-08 19:39:38.227036 │ expire_snapshots │ failed  │ processed 0 selected snapshots in 0 batches; expiry batch beginning at snapshot 0 failed: TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the h │
+└────────────────────────────┴──────────────────┴─────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  16 rows                                                                                                                                                                                                                                                  4 columns
+┌───────────────────────┬─────────┬───────┐
+│         step          │ status  │   n   │
+│        varchar        │ varchar │ int64 │
+├───────────────────────┼─────────┼───────┤
+│ cleanup_old_files     │ skipped │    16 │
+│ compact_store         │ skipped │    16 │
+│ delete_orphaned_files │ skipped │    16 │
+│ expire_snapshots      │ failed  │    16 │
+│ flush_inlined_data    │ skipped │    16 │
+│ merge_adjacent_files  │ skipped │    16 │
+│ rewrite_data_files    │ skipped │    16 │
+│ sweep_file_stats      │ ran     │    16 │
+│ sweep_indexes         │ ran     │    16 │
+│ sweep_inline_tables   │ ran     │    16 │
+│ sweep_row_summaries   │ ran     │    16 │
+└───────────────────────┴─────────┴───────┘
+  11 rows                       3 columns
+┌───────────┬──────────┬──────────┐
+│ snapshots │ min_snap │ max_snap │
+│   int64   │  int64   │  int64   │
+├───────────┼──────────┼──────────┤
+│    362005 │      448 │   362452 │
+└───────────┴──────────┴──────────┘

@@ -1,0 +1,73 @@
+23:25:24.784 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 2
+23:25:26.198 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 2
+23:26:28.228 [pg-biz-4-245] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 2: writer fenced
+23:27:19.408 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 4
+23:27:20.007 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 4
+23:30:55.668 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 7
+23:30:57.383 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 7
+23:34:37.621 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 11
+23:34:39.399 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 11
+23:37:55.357 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 14
+23:37:57.243 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 14
+23:42:27.208 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 16
+23:42:29.064 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 16
+23:44:21.003 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 18
+23:44:22.798 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 18
+23:45:08.601 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 18: renewal overdue
+23:48:07.208 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 21
+23:49:19.827 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 23
+23:49:21.379 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 23
+23:54:16.054 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 27
+23:54:17.628 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 27
+23:55:53.085 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 27: renewal overdue
+23:56:49.957 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 29
+23:56:51.657 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 29
+00:05:01.361 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 33
+00:05:03.410 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 33
+00:09:06.920 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 36
+00:09:08.633 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 36
+00:12:03.617 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 39
+00:12:05.391 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 39
+00:12:56.217 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 39: renewal overdue
+00:16:59.311 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 42
+00:17:01.295 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 42
+00:21:32.431 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 46
+00:21:34.199 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 46
+00:24:56.717 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 48
+00:24:58.753 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 48
+00:24:59.879 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 48: lease taken: 412 PreconditionFailed
+00:27:18.430 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 52
+00:27:19.146 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 52
+00:28:26.430 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 52: renewal overdue
+00:30:25.417 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 55
+00:30:27.452 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 55
+00:34:42.735 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 59
+00:34:44.611 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 59
+00:38:54.999 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 62
+00:38:56.950 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 62
+00:40:13.632 [pg-biz-4-5] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 62: writer fenced
+00:41:07.886 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 64
+00:41:08.685 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 64
+00:41:48.143 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 64: renewal overdue
+00:44:49.605 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 67
+00:44:51.573 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 67
+00:48:23.529 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 71
+00:54:55.536 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 78
+00:59:14.556 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 84
+00:59:16.363 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 84
+00:59:54.720 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 84: renewal overdue
+01:06:49.252 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 90
+01:06:51.207 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 90
+01:07:54.147 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 90: renewal overdue
+01:10:09.611 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 94
+01:10:11.385 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 94
+01:11:08.721 [pg-biz-4-5] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 94: writer fenced
+01:12:15.086 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 96
+01:12:15.556 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 96
+01:14:43.497 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 99
+01:14:45.477 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 99
+01:15:29.895 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 99: renewal overdue
+01:17:23.080 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 101
+01:17:25.139 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 101
+01:23:16.097 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 104
+01:23:18.013 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 104
