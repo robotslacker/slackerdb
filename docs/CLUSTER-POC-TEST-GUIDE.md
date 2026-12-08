@@ -111,6 +111,8 @@ cargo test -p moraine --lib schema_versions
 
 第 2、3 条都应为 `ok`。有条件的话再跑一次 `cargo test -p moraine-duckdb --lib`，记下通过数。
 
+更完整的做法是运行 fork 里的 `slackerdb/check.sh`：它包含上面的检查，还会用 SlackerDB 同版本的 `duckdb_jdbc` 跑契约测试，覆盖写者 fencing、`commit outcome unknown`、栈溢出、自动维护和 S3。用法见 moraine 克隆里的 `slackerdb/README.md`；Windows 上在 Git Bash 里用 `SKIP_BUILD=1` 运行，S3 部分要指向 SILO。
+
 ## 5. 编译 SlackerDB
 
 在 SlackerDB 仓库根目录执行。
