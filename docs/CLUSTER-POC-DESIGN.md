@@ -594,7 +594,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 
 ## 自动维护：`lake.moraine.*` 参数（设计，未实现）
 
-工程化阶段默认开启自动维护（见「提交延迟增长」）。做法是在 dbserver 配置里加一组 `lake.moraine.*` 参数，dbserver 把它们翻译成 moraine 的 `META_MAINTENANCE_*` 挂载选项，写进业务湖和系统湖的 `ATTACH` 语句。SlackerDB 只负责翻译，维护线程、调度、重试和记录全部由 moraine 负责；SlackerDB 不另起定时任务，也不自己执行 `CALL ducklake_*`。
+工程化阶段默认开启自动维护（见「提交延迟增长」）。做法是在 dbserver 配置里加一个总开关和一个透传前缀（`lake.moraine.*`），dbserver 把它们变成 moraine 的 `META_*` 挂载选项，写进业务湖和系统湖的 `ATTACH` 语句。SlackerDB 只负责拼选项，维护线程、调度、重试和记录全部由 moraine 负责；SlackerDB 不另起定时任务，也不自己执行 `CALL ducklake_*`。
 
 **为什么这样做**
 
@@ -605,33 +605,44 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 
 **参数**
 
-只在 `ducklake_meta` 为 `moraine:` 时生效；其他元数据后端忽略这组参数（启动日志给出提示）。
+只有两类，不与 dbserver 的其他参数交叉，也不逐项翻译 moraine 的选项：
 
-| 参数 | 默认 | 翻译为 | 说明 |
-| --- | --- | --- | --- |
-| `lake.moraine.maintenance` | `true` | （总开关） | `false` 时不传任何 `META_MAINTENANCE_*`，下面的参数全部不生效 |
-| `lake.moraine.maintenance_interval` | `10m` | `META_MAINTENANCE_INTERVAL` 加固定的 `META_MAINTENANCE_KIND 'routine'` | 两次维护的最小间隔；时长写法 `30s` / `10m` / `1h` / `7d` |
-| `lake.moraine.maintenance_after_snapshots` | `20000` | `META_MAINTENANCE_AFTER_SNAPSHOTS` | 距上次维护新增这么多快照就提前执行，不必等满间隔；`0` 关闭 |
-| `lake.moraine.expire_snapshots_older_than` | `1h` | `META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '…'` | 保留多久的快照，即时间回溯能回到多久以前；空值关闭这一步 |
-| `lake.moraine.flush_inlined_data` | `true` | `META_MAINTENANCE_FLUSH_INLINED_DATA` | 把内联在 catalog 里的小批数据写成 Parquet，控制 catalog 大小 |
-| `lake.moraine.merge_adjacent_files` | `true` | `META_MAINTENANCE_MERGE_ADJACENT_FILES` | 合并小文件 |
-| `lake.moraine.cleanup_old_files_older_than` | `1h` | `META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '…'` | 删除已过期快照不再引用的文件；必须长于最长的查询，否则查询读到一半文件被删；空值关闭 |
-| `lake.moraine.delete_orphaned_files_older_than` | 空（关闭） | `META_MAINTENANCE_DELETE_ORPHANED_FILES_OLDER_THAN INTERVAL '…'` | 删除没有任何快照引用的文件（如被 fence 的旧主节点写了一半的文件）；必须远长于最长的写事务，否则会删掉还没提交的事务写好的文件，造成数据丢失。默认关闭，开启时建议不短于 `1d` |
-| `lake.moraine.compact_store` | `false` | `META_MAINTENANCE_COMPACT_STORE` | 合并 SlateDB 存储；成本高，与 moraine 默认一致 |
-| `lake.moraine.option.<NAME>` | — | `META_<NAME>` 原样透传 | 兜底：使用上面没列出的 moraine 选项而不必改代码，如 `lake.moraine.option.MAINTENANCE_PROGRESS=true` |
+| 参数 | 默认 | 作用 |
+| --- | --- | --- |
+| `lake.moraine.maintenance` | `true` | 总开关：`true` 时加上自动维护选项，`false` 时不加任何 `META_MAINTENANCE_*` |
+| `lake.moraine.option.<NAME>` | — | 原样透传为挂载选项 `META_<NAME> <值>`；值按 SQL 字面量原样写入，如 `lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '30 minutes'` |
+
+只在 `ducklake_meta` 为 `moraine:` 时生效；其他元数据后端忽略这两类参数（启动日志给出提示）。
+
+**内置的默认维护选项**：总开关为 `true`，且没有配置任何 `lake.moraine.option.MAINTENANCE_*` 时使用。
+
+```
+META_MAINTENANCE_INTERVAL                    INTERVAL '10 minutes'
+META_MAINTENANCE_KIND                        'routine'
+META_MAINTENANCE_AFTER_SNAPSHOTS             20000
+META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour'
+META_MAINTENANCE_FLUSH_INLINED_DATA          true
+META_MAINTENANCE_MERGE_ADJACENT_FILES        true
+META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour'
+```
+
+不包含的两项：`DELETE_ORPHANED_FILES` 时长设短了会删掉还没提交的事务写好的文件，造成数据丢失，需要时自行配置，建议不短于 `1 day`；`COMPACT_STORE` 成本高，与 moraine 的默认一致。
 
 规则：
 
-- **两个湖用同一组设置**：业务湖和系统湖（审计历史等）都按这组参数维护。系统湖也会持续产生快照，同样需要维护。
-- **不允许重复**：同一个选项不能既由上表参数生成，又出现在 `lake.moraine.option.*` 或 `ducklake_meta` 的 query 里，否则启动时报错，不静默覆盖。
-- **启动时校验**：时长格式错误、间隔不大于 0，都在启动时报错。时长一律翻译成 `INTERVAL`，不用时间戳：挂载选项只求值一次，时间戳会固定在挂载那一刻，`INTERVAL` 每次维护都按当时重新计算。
-- **可观测**：启动日志打印翻译后的维护选项（不含凭据）。维护结果通过 `moraine_maintenance_status('<库名>')` 和 `moraine_maintenance_progress('<库名>')` 查询；后续可接入 SlackerDB 的监控接口。
+- **整组替换，不合并**：只要配置了任意一个 `lake.moraine.option.MAINTENANCE_*`，内置的默认维护选项就整组不用，只用配置的这些。这样不会出现「默认值和自己配的混在一起」的情况，也避开 moraine 对「同一步骤既关闭又给参数」的报错。想在默认之上改一项，就把整组抄过去再改。
+- **总开关为 `false` 时**又配置了 `lake.moraine.option.MAINTENANCE_*`，启动时报错，不猜哪个算数。不以 `MAINTENANCE_` 开头的 `lake.moraine.option.*` 不受总开关影响，照常透传。
+- **自定义时缺 `MAINTENANCE_KIND`**：启动日志给出警告，因为这样换主后维护计时会从头算。
+- **不允许重复**：同一个选项同时出现在 `lake.moraine.option.*` 和 `ducklake_meta` 的 query 里时，启动报错，不静默覆盖。
+- **两个湖用同一组选项**：业务湖和系统湖（审计历史等）都按这组选项维护。系统湖也会持续产生快照，同样需要维护。
+- **校验交给 moraine**：dbserver 不检查选项名和值，拼进 `ATTACH`；写错了由 moraine 在挂载时报错，启动失败。时长要写 `INTERVAL`，不要写时间戳：挂载选项只求值一次，时间戳会固定在挂载那一刻。
+- **可观测**：启动日志打印实际使用的维护选项（不含凭据）。维护结果通过 `moraine_maintenance_status('<库名>')` 和 `moraine_maintenance_progress('<库名>')` 查询。
 
 **默认值的依据**
 
 - **快照保留 1 小时、间隔 10 分钟**：快照数在「30 TPS × 1 小时」到「30 TPS × 1 小时 10 分」之间波动，约 11–13 万。上游合并 [#581](https://github.com/morainedb/moraine/pull/581) 之前，提交耗时随快照数增长，每 1000 个约 0.55–0.78 ms，这相当于每次提交稳定多出约 60–100 ms；合并之后与快照数无关。#581 合并前，写入量大的部署可把保留时间降到 `10m`。
-- **`after_snapshots` 20000**：写入突增时不必等满 10 分钟。但它只会让维护提前执行，并不能多清理快照，因为过期仍按保留时间判断。
-- **两类删除的时长**：`cleanup_old_files` 和 `delete_orphaned_files` 的时长是安全边界，不是性能参数，宁长勿短。
+- **`AFTER_SNAPSHOTS` 20000**：写入突增时不必等满 10 分钟。但它只会让维护提前执行，并不能多清理快照，因为过期仍按保留时间判断。
+- **两类删除的时长**：`CLEANUP_OLD_FILES` 和 `DELETE_ORPHANED_FILES` 的时长是安全边界，不是性能参数，宁长勿短。
 
 **风险与需要验证的事项**（工程化阶段，接在 M4 混沌测试之后）
 
