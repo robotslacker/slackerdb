@@ -47,7 +47,8 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 **待办**
 
 - Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4 与 M5（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
-- 上游：moraine PR [#556](https://github.com/morainedb/moraine/pull/556)–[#560](https://github.com/morainedb/moraine/pull/560) 与 SlateDB issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 待上游处理。
+- 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
+- 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
 
 **运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
@@ -405,7 +406,7 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 1. **S3 凭据无效或缺失时，moraine 的 ATTACH 永不返回。** 第一次集成时 ATTACH 卡满 4 秒，被看门狗结束进程。根因分两层（线程栈与对照实验见下）：
     - **触发**：dbserver 的后台连接是 `autoCommit=false`，`CREATE SECRET` 尚未提交。DuckLake 在自己的内部连接上挂载元数据 catalog，看不到这个 secret；moraine 拿不到凭据，退回 AWS 默认凭据链。在同一事务里先 `COMMIT` 再 `ATTACH`，22–42 ms 即完成。
     - **缺陷**：凭据错误被当作临时错误无限重试。object_store 把 403、401 映射为 `PermissionDenied`、`Unauthenticated`，而 SlateDB 0.18.1 的 `should_retry` 只把 AlreadyExists、Precondition、NotModified、NotFound、NotImplemented、NotSupported 视为不可重试；moraine 打开写者时不限重试次数。实测：没有 secret 时超过 400 秒不返回；secret 密码错误（SILO 返回 403）时超过 60 秒不返回，都没有报错。SlateDB 上游 main 未修改。
-    - **处理**：SlackerDB 在挂载期间开启自动提交（已提交）。moraine 修复：挂载时先做一次凭据检查，被拒绝立即报错（[morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，本地已合入，Mac 端到端：错误密码 2 秒内报错）；SlateDB 侧提了 issue [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。完全没有凭据（AWS 默认凭据链连不上实例元数据）时仍会无限等待，不在本次修复范围内。
+    - **处理**：SlackerDB 在挂载期间开启自动提交（已提交）。moraine 修复：挂载时先做一次凭据检查，被拒绝立即报错（[morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，本地已合入，Mac 端到端：错误密码 2 秒内报错）；SlateDB 侧提的 issue [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320) 已以「设计如此」关闭：SlateDB 默认无限重试是有意的，调用方可通过 `object_store_max_retries` 设上限（moraine 用的 SlateDB 0.18.1 已有此选项；moraine 只在只读模式下设为 1，写者仍为无限重试）。完全没有凭据（AWS 默认凭据链连不上实例元数据）时仍会无限等待，不在本次修复范围内。
     - **对集群的影响**：运行中的主节点若凭据失效，提交同样会无限挂起。租约续约会因 403 失败，3 秒后降级，关闭实例卡住时由降级看门狗结束进程，不会写错；但正在提交的客户端只能等到连接断开，结果未知。M4 要覆盖这个场景。
 2. **客户端感知的中断取决于它的 socket 超时。** 主节点「假死」时，客户端会一直等在那条连接上。建议客户端设置 `socketTimeout`；M4 测量时区分「集群恢复时间」与「客户端感知时间」。
 3. **只闸住了 PG 端口。** 管理端口（REST、数据服务 API）不经过写入闸门；正确性仍由 fencing 保证，但旧主可能在 3 秒内接受注定被封的请求。PoC 中集群模式建议关闭管理端口，工程化阶段补上。
@@ -598,7 +599,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 3. ~~`COMMIT_OUTCOME_UNKNOWN` 的 SQLSTATE~~：M2 采用 `40003`（statement_completion_unknown）；被 fence 用 `25006`，非主节点用 `57P03`。
 4. ~~M0 发现的两个 moraine 缺陷~~：已修复并提交上游 PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)。
 5. ~~AWS S3 实测~~：已决定（2026-12-07）本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储为准。
-6. ~~凭据错误无限重试的上游修复~~：已按 (a) 提交 [morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，并就 (b) 提了 [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。
+6. ~~凭据错误无限重试的上游修复~~：已按 (a) 提交 [morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)；(b) [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320) 已被上游以「设计如此」关闭（默认无限重试是有意的，可用 `object_store_max_retries` 设上限），SlateDB 侧不会改，快速失败只能靠 #560。
 7. ~~新主在挂载中崩溃（连续两次故障）时切换约 11–12 秒，超过闸口 3 的 10 秒~~：已决定闸口 3 的 10 秒只针对单一故障，连续故障单独记录；租约超时保持 5 秒（未采用「降到 4 秒」：对存储抖动更敏感，且需重跑 M4）。
 8. ~~提交延迟随快照数增长（3 小时内 23 → 228 ms）~~：与集群机制无关，移出闸口 3。根因在 moraine（每次提交扫一遍全部快照），issue [#578](https://github.com/morainedb/moraine/issues/578)，修复 PR [#581](https://github.com/morainedb/moraine/pull/581)；工程化阶段默认开启定期过期快照。见「提交延迟增长：根因与修复」。与集群相关的只剩「表维护（大写事务）进行中换主」，放到工程化阶段测试。
 
@@ -608,7 +609,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 | --- | --- | --- |
 | moraine 在 S3 上挂载耗时超过 2 秒 | 切换时间超过 10 秒 | M0 实测；必要时缩短租约超时，或研究让挂载提速的上游改动 |
 | 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；修法（`Box::pin`）已在本地验证 |
-| SlateDB 写失败时无限重试，挂载与提交可能永不返回 | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程 |
+| SlateDB 写失败时无限重试，挂载与提交可能永不返回（SlateDB 确认这是设计如此，[#2320](https://github.com/slatedb/slatedb/issues/2320) 已关闭） | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程。凭据错误由 moraine [#560](https://github.com/morainedb/moraine/pull/560) 在挂载时快速报错；SlateDB 的 `object_store_max_retries` 可设重试上限，但 moraine 目前只对只读模式设置，写者是否设上限待定（设了之后存储短暂不可用会直接报错，而不是等它恢复） |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
 | 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性。短期不在 AWS 上实测（决定 5），将来换用任何存储前先跑 `poc/m0/s3-conformance` |
