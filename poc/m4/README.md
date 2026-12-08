@@ -41,6 +41,8 @@ export CP="$PWD/../../dbserver/target/classes:$(cat /tmp/dbserver.cp)"
 export MORAINE_EXT=<moraine.duckdb_extension 路径>
 export AWS_ACCESS_KEY_ID=<key> AWS_SECRET_ACCESS_KEY=<secret>
 # 可选：S3_UPSTREAM（默认 127.0.0.1:9000）、S3_BUCKET（默认 m0-probe）、TOXIPROXY（默认 http://127.0.0.1:8474）、WORK
+#       LAKE_MAINTENANCE（默认 false：节点不开自动维护，与之前的运行可比；true：用 dbserver 内置的默认维护，验证维护中换主）
+#       THREADS（节点的 DuckDB 线程数；不设时按 dbserver 默认，随内存变化。设为 4 可验证显式 COMMIT 不再栈溢出，moraine #579）
 java -cp "$CP" ChaosRunner.java scenarios all 30          # 每类 30 次
 java -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1
 java -cp "$CP" ChaosRunner.java chaos 120                 # 随机混沌 120 分钟

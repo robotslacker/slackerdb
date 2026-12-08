@@ -14,3 +14,4 @@ cluster.address=127.0.0.1:@PORT@
 cluster.lease=s3://@BUCKET@/@PREFIX@/lease.json
 cluster.s3_endpoint=@ENDPOINT@
 cluster.moraine_extension=@MORAINE_EXT@
+# 自动维护（lake.moraine.*）不配置即按 dbserver 内置默认开启；M2 运行时间短，第一次维护前就已结束

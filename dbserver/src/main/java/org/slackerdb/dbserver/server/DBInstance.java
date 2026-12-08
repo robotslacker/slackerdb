@@ -571,11 +571,21 @@ public class DBInstance {
             if (ducklakeMode) {
                 // DuckLake 不使用本地 .db 文件：元数据库由 ducklake_meta 描述，
                 // 数据文件位置由 ducklake_path 描述（为空时由 DuckLake 使用默认位置）。
+                boolean ducklakeReadOnly = serverConfiguration.getAccess_mode().equals("READ_ONLY");
+                MoraineLakeOptions moraineOptions = moraineLakeOptions(serverConfiguration, ducklakeReadOnly);
+                for (String warning : moraineOptions.warnings()) {
+                    logger.warn("[SERVER][STARTUP    ] {}", warning);
+                }
+                if (!moraineOptions.options().isEmpty()) {
+                    // 维护选项是 SQL 字面量，不含凭据，可以记录
+                    logger.info("[SERVER][STARTUP    ] moraine attach options: {}", moraineOptions.options());
+                }
                 attachString = buildDucklakeAttachSql(
                         serverConfiguration.getDucklakeMeta(),
                         serverConfiguration.getDucklakePath(),
                         instanceName,
-                        serverConfiguration.getAccess_mode().equals("READ_ONLY"));
+                        ducklakeReadOnly,
+                        moraineOptions.options());
                 dataFilePath = "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta());
                 databaseFirstOpened = true;
             } else if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
@@ -885,6 +895,8 @@ public class DBInstance {
                 // 网络元数据服务：同一个元数据库里用单独的 schema 存放系统 lake。
                 extraOptions.add("METADATA_SCHEMA '" + SYSTEM_DUCKLAKE_METADATA_SCHEMA + "'");
             }
+            // 系统湖（审计历史等）同样持续产生快照，与业务湖用同一组 moraine 选项
+            extraOptions.addAll(moraineLakeOptions(configuration, false).options());
             return buildDucklakeAttachSql(systemDucklakeMeta(configuration.getDucklakeMeta()),
                     systemDucklakePath(configuration.getDucklakePath()),
                     SYSTEM_CATALOG, false, extraOptions);
@@ -898,6 +910,12 @@ public class DBInstance {
             sql += " (ENCRYPTION_KEY '" + escapeSqlLiteral(encryptKey) + "')";
         }
         return sql;
+    }
+
+    /** {@code lake.moraine.*} 参数对应的挂载选项；查重时对照 {@code ducklake_meta} 查询串里的选项。 */
+    static MoraineLakeOptions moraineLakeOptions(ServerConfiguration configuration, boolean readOnly) {
+        return MoraineLakeOptions.from(configuration,
+                parseDucklakeMeta(configuration.getDucklakeMeta()).options().keySet(), readOnly);
     }
 
     /** 网络元数据服务下，系统 lake 使用的元数据 schema。 */
@@ -1056,6 +1074,8 @@ public class DBInstance {
                     "data must be specified when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
         }
         DucklakeMetaSpec meta = parseDucklakeMeta(configuration.getDucklakeMeta());
+        // lake.moraine.* 写错时在挂载前报错
+        moraineLakeOptions(configuration, false);
         if (isQuackMetadataPath(meta.path())
                 && !meta.options().containsKey("token")
                 && !meta.options().containsKey("secret")) {

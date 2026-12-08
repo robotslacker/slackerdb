@@ -481,6 +481,10 @@ public class ChaosRunner {
                     "cluster.lease=s3://" + bucket + "/" + prefix + "/lease.json",
                     "cluster.s3_endpoint=http://127.0.0.1:" + s3Port,
                     "cluster.moraine_extension=" + env("MORAINE_EXT", null),
+                    // 自动维护默认关闭，闸口 3 的基线与之前的运行可比；LAKE_MAINTENANCE=true 时开启（验证维护中换主）
+                    "lake.moraine.maintenance=" + env("LAKE_MAINTENANCE", "false"),
+                    // DuckDB 线程数；不设时按 dbserver 默认（与内存有关）。设为 ≥ 2 可验证显式 COMMIT 不再栈溢出（moraine #579）
+                    env("THREADS", "").isEmpty() ? "" : "threads=" + env("THREADS", ""),
                     PROXY ? "advertise_address=" + MCAST : "",
                     ""));
         }
