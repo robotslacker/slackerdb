@@ -241,7 +241,11 @@ LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster
 
 - **时间不够时**：先跑 C，再跑 A 的子集（`scenarios crash,pause,primary-s3-blackhole,attach-crash 30`）。B、D 用时短，都跑。
 - **轮次 D 的判据**：各节点日志（`a.log`、`a.out` 等）和 `events.log` 里不能出现 `has overflowed its stack`、`STATUS_STACK_OVERFLOW`、`0xC00000FD`，也不能出现非注入造成的进程退出。崩溃时进程退出码在 Windows 上通常是 `-1073741571`（`0xC00000FD`），在 Linux 上是 SIGSEGV 或 SIGABRT（139 / 134）。
-- **轮次 E 的额外判据**：在节点日志中搜索 `maintenance`。启动时应打印 `moraine attach options: [...]`；运行期间不应反复出现 `maintenance decision failed` 或维护失败。对账要求与 A–C 相同。
+- **轮次 E 的额外判据**：
+    - 节点日志启动时应打印 `moraine attach options: [...]`。
+    - 维护的执行记录在湖里，不在节点日志中（moraine 的日志进 DuckDB 的 `duckdb_logs`）。运行期间或结束后，经任一节点（多主机串）执行：`SELECT started_at, step, status, left(detail, 200) FROM moraine_maintenance_status('lake') WHERE status NOT IN ('ran','skipped')`。
+    - 对账要求与 A–C 相同。
+    - **已知问题**：运行满 1 小时后 `expire_snapshots` 会反复失败，报 `commit conflict: a concurrent commit moved the head on every attempt`，快照不被回收。Mac 上也是如此，原因见设计文档「快照过期在持续写入下无法完成」，记录下来即可，不算本轮失败。其他步骤失败则要记录并反馈。
 
 **每轮结束后**：
 
