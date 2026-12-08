@@ -3,6 +3,12 @@
 按 [CLUSTER-POC-TEST-GUIDE.md](CLUSTER-POC-TEST-GUIDE.md) 在 Windows 11 x64 上复跑。设计、macOS 结果和决定见
 [CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)。
 
+> **版本说明（2026-12-08 追加）**：本次用的 moraine 扩展是 artifact `b20c4052`（构建于 2026-12-08 09:59Z）。
+> 分支当前的测试说明（`2ad16711`）要求 fork `main` 不早于 `e50d89f`，它包含 #593（S3 LIST 返回 401/403 时
+> ATTACH 立即报错）和 #595（持续写入下快照过期能完成）。本报告用的构建早于这两个修复：A 轮的 attach 增长
+> 需要在 `e50d89f` 上重测后，再下「闸口 3 在 Windows 不成立」的最终结论；E 轮的判据也应按新版指南用
+> `moraine_maintenance_status('lake')` 和 `ducklake_snapshots('lake')` 查（维护记录在湖里，不在节点日志）。
+
 **结论**
 
 1. **正确性全部通过**：所有跑完的对账轮次都是**零写错**（lost / phantom / torn / duplicate / stray 全 0，
@@ -136,7 +142,7 @@ mvn -pl cluster,dbserver test                              → BUILD SUCCESS，1
 - **C（随机混沌 120 分钟）**：未单独跑。按 A 的失败点推算，约 40 次换主（30–40 分钟）后就会进入 halt 循环，
   跑满 2 小时只会得到大量「不满足稳定判定」的空记录。已有的 12 分钟混沌（E 冒烟）和 56 次注入的 A-1
   已经覆盖随机场景。
-- **E（维护中换主 120 分钟）**：只跑了 12 分钟冒烟（见上）。
+- **E（维护中换主 120 分钟）**：只跑了 12 分钟冒烟（见上）。新版指南的维护判据（`moraine_maintenance_status('lake')`、`ducklake_snapshots('lake')`、快照回收）没有查。
 - **M5 专项轮次**（`crash,pause,primary-s3-blackhole,crash-stay-down` ×10 与 `chaos 120`）：未单独跑；
   但 B、D、冒烟和 A-1/A-2 都是带 dbproxy 的模式，`results.csv` 里 `proxy_recovery_ms` / `proxy_client_max_ms`
   两列有数据，对账也覆盖了经 dbproxy 的客户端。`proxy_errors.py` 的「恢复后仍失败」统计没有做。
