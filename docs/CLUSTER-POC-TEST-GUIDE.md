@@ -26,18 +26,15 @@
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
 | SlackerDB | gitee `poc/cluster` 分支 | 不早于 `015ed022`（含 `lake.moraine.*` 自动维护、M4 的 `LAKE_MAINTENANCE` / `THREADS`） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `171e974` |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `b20c405` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
-moraine fork 的 `main` 在上游之上合入了以下尚未被上游合并的修复。**不要用上游 moraine 或旧的构建**：
+moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修复。**不要用上游 moraine 或旧的构建**：
 
-- #556：Windows MSVC 编译；
-- #557：Windows 本地 `DATA_PATH`；
-- #560：凭据被拒立即报错；
 - #581：提交延迟不随快照数增长；
-- #583：提交不再栈溢出。
+- `fix/s3-list-auth-refusal`：S3 对 LIST 返回 401/403 时 ATTACH 立即报错。上游重写 #560 后漏了这种情况，密钥错误时挂载会一直卡住。
 
-#558 和 #559 已经在上游合并。
+#556（Windows MSVC 编译）、#557（Windows 本地 `DATA_PATH`）、#558、#559、#560（凭据被拒立即报错）和 #583（提交与 ATTACH 不栈溢出）都已经在上游合并。
 
 ## 3. 环境准备
 
@@ -65,7 +62,7 @@ moraine fork 的 `main` 在上游之上合入了以下尚未被上游合并的�
 git clone https://github.com/robotslacker/moraine C:\src\moraine
 cd C:\src\moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 171e974
+git log --oneline -1          # 不早于 b20c405
 # 按 WINDOWS-BUILD.md 第 3 节打开构建终端后：
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
@@ -84,7 +81,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y        # 版本由仓库的 rust-to
 git clone https://github.com/robotslacker/moraine ~/work/moraine
 cd ~/work/moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 171e974
+git log --oneline -1          # 不早于 b20c405
 export CC=gcc-14 CXX=g++-14   # 与上游 Linux CI 一致
 cargo xtask build-extension
 ```
