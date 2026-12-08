@@ -25,8 +25,8 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | 7 | 新主在挂载中崩溃（连续两次故障）切换 11–12 秒，超过 10 秒 | 闸口 3 的 10 秒只针对单一故障；连续故障单独记录（M4：p50 11.3 秒、max 11.8 秒），租约超时保持 5 秒 |
 | 8 | 提交延迟随快照数增长（3 小时内 p50 23 → 228 ms，期间无表维护） | 与集群机制无关，移出闸口 3；「表维护运行中换主」的测试放到工程化阶段。根因在 moraine，issue [#578](https://github.com/morainedb/moraine/issues/578)，修复 PR [#581](https://github.com/morainedb/moraine/pull/581)；**工程化阶段默认开启定期过期快照**。见「提交延迟增长：根因与修复」 |
 | 2 | 客户端接入方式 | PoC 除 JDBC 多主机串直连节点外，**还要验证经 dbproxy 接入**（M5），纳入闸口 3 |
-| 6 | SlateDB 写者是否设重试上限（[slatedb#2320](https://github.com/slatedb/slatedb/issues/2320) 以「设计如此」关闭后） | 不设，保持现状（无限重试）。凭据错误由 moraine [#560](https://github.com/morainedb/moraine/pull/560) 在挂载时快速报错；存储不可用时靠 SlackerDB 自身的超时、租约与看门狗降级 |
 | 5 | AWS S3 实测 | 本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储（SILO）为准 |
+| 6 | SlateDB 写者是否设重试上限（[slatedb#2320](https://github.com/slatedb/slatedb/issues/2320) 以「设计如此」关闭后） | 不设，保持现状（无限重试）。凭据错误由 moraine [#560](https://github.com/morainedb/moraine/pull/560) 在挂载时快速报错；存储不可用时靠 SlackerDB 自身的超时、租约与看门狗降级 |
 
 **M5：经 dbproxy 接入的验证**（结果见「M5 结果」）
 
