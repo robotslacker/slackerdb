@@ -81,3 +81,10 @@ java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole 10
 单进程复现「持续写入下快照过期一直提交冲突」（M4 轮次 E 发现），用法与结果见文件开头的注释。
 
 `expiry-under-load.sql` 是同一问题的纯 SQL 复现（DuckDB CLI，在空目录运行 `duckdb -unsigned < expiry-under-load.sql`），已贴在上游 issue [#594](https://github.com/morainedb/moraine/issues/594)。
+
+## 诊断 attach 变慢（2026-12-08）
+
+- `attach-phases.awk`：把节点日志里每次 `is primary for term N (attach M ms)` 拆成「DuckDB 启动和加载扩展 / 挂载 lake / 挂载 sys / 其余」几段：
+  `for f in a.log b.log c.log; do awk -f poc/m4/attach-phases.awk WORK/$f; done | sort -t, -k2 -n`
+  输出列：`file,term,attach,duckdb_start,lake_mount,sys_mount,rest`（毫秒）。
+- `attach-diagnose.sql`：对一个已停掉所有节点的 lake 单独做一次 ATTACH，统计 S3 请求、挂载耗时和每个子空间的 L0 / sorted run 数；用法写在文件头。
