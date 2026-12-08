@@ -201,14 +201,47 @@ A-3 在第 48 任期后调用方等待稳定超过 4 分钟没有输出，A-1/A-
 - **在 Mac 上排除了 WAL 的 LIST**：单独挂载时没有 LIST 请求。挂载期间的 S3 请求几乎都是读 `compacted/*.sst`，
   这是 moraine 挂载时的预热（`warmed every written segment`）。预热要读到每个数据段涉及的所有 L0 SST 和 sorted run。
 
-**推测**：换主太频繁，主节点进程里的压缩跟不上，L0 和 sorted run 越积越多，预热要读的 SST 随之增加；
+**当时的推测**：换主太频繁，主节点进程里的压缩跟不上，L0 和 sorted run 越积越多，预热要读的 SST 随之增加；
 Windows 上每次读取更慢，同样的积压放大成数秒。回落对应压缩追上的时刻。
-这还缺直接证据（Windows lake 上的 L0 / sorted run 数），诊断步骤见测试说明 7.6 节。
+
+4.2 节的单独挂载诊断**否定了这个推测**：积压的是 WAL，不是 L0 / sorted run。
+
+### 4.2 单独挂载诊断：是 WAL 积压，不是压缩积压（2026-12-08 追加）
+
+按测试说明 7.6 节第 2 步，对 A-3 中止时留下的 lake（`moraine:s3://m0-probe/m4-1796731046/lake`）单独做一次
+ATTACH。先确认没有残留节点进程，重新拉起 SILO 和 Toxiproxy（在 Toxiproxy 上重建 `s3-a`：19100 → 9000，无 toxic），
+`MORAINE_LOG=debug`，直连 9000 和经 19100 各跑两次。原始输出在
+`poc/m4/results-windows/attach-diagnose/`。
+
+| 端口 | 第几次 | ATTACH wall | writer_open_ms | elapsed_ms | S3 GET（按对象种类） | L0 / sorted run | store_wal_bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 9000 直连 | 1 | 1.872 s | 1766 | 1844 | **wal 484**, compacted 23, manifest 1, gc 1 | 1 / 0 | 22,829,457 |
+| 9000 直连 | 2 | 0.418 s | 334 | 409 | compacted 40, gc 16, manifest 9, wal 9, compactions 4 | 1 / 0 | 14,721,553 |
+| 19100 代理 | 1 | 0.400 s | 315 | 391 | compacted 40, gc 22, manifest 14, wal 10, compactions 5 | 2 / 0 | 0 |
+| 19100 代理 | 2 | 0.461 s | 377 | 453 | compacted 40, gc 24, manifest 16, wal 12, compactions 5 | 2 / 0 | 0 |
+
+（四次都是 `warmed=7, failed=0`；L0 是每个子空间 1–2 个，sorted run 全为 0。）
+
+- **压缩积压的推测不成立**：L0 只有 1–2 个、sorted run 为 0、`compacted/*.sst` GET 只有 23–40 次，
+  比 Mac 对照（约 180 次）还少。
+- **慢的是第一次挂载的 WAL 回放**：这个 lake 是被 `kill -9` 中止的，留下 22.8 MB 未落盘 WAL；
+  第一次 ATTACH 发了 **484 次 `wal/*` GET**，`writer_open_ms=1766`、`elapsed_ms=1844`，
+  和集群里任期 48 的 `lake_mount=2454 ms` 是同一量级。
+- 同一次挂载把 WAL 排干后，第二次只剩 9–12 次 WAL GET，挂载降到 **0.39–0.45 秒**；
+  之后经 Toxiproxy 也一样快，说明瓶颈是要读的 WAL 对象数，不是代理。
+- **Windows 上每次 S3 GET 约 3.6 ms**（1844 ms / 约 510 次），Mac 对照约 0.7 ms（120 ms / 约 180 次），
+  慢约 5 倍。同样的 WAL 积压，Windows 要付 5 倍时间。
+- SILO 日志在诊断期间没有再出现 `.metacache/.../xl.meta: Access is denied`；第一次复测时的出现频率无法回放。
+
+因果链（推测，但有 WAL GET 数是直接证据）：`flush_on_commit=false`、每 100 ms 落一次 WAL，
+频繁 kill 主节点让未落盘 WAL 越积越多；新主 ATTACH 要把这些 WAL 读回来，对象数随换主次数增长，
+Windows 的单次读取又慢，于是 `lake_mount` 线性增长并最终撞上 4 秒。
 
 ## 5. 建议
 
-1. **先查 attach 增长**：按测试说明 7.6 节拆分 attach，并对留下的 lake 单独挂载一次，
-   看 L0 / sorted run 是否积压、每次读取有多慢（4.1 节已排除 WAL 的 LIST）。
+1. **先修 WAL 积压**：单独挂载已定位到第一次 ATTACH 要读 484 个 `wal/*` 对象（22.8 MB 未落盘 WAL），
+   排干后挂载降到 0.4 秒；L0 / sorted run 没有积压。方向：换主/降级前把 WAL 落盘或压缩，
+   或让 ATTACH 的 WAL 回放不阻塞打开（moraine 侧）；Windows 单次 S3 读取约 3.6 ms（Mac 约 0.7 ms）也要一起看。
 2. **重新评估超时**：4 秒 attach / 5 秒 TTL 在 Windows 上没有余量。要么把 attach 降到 1 秒级，
    要么把 attach 超时和 TTL 一起放大（放大 TTL 会让 10 秒目标更难满足，需要一起算）。
 3. **修 Windows 适配点**：`ChaosRunner` 写配置的路径转义（本报告已给补丁）；PsSuspend 在
@@ -232,6 +265,11 @@ Windows 上每次读取更慢，同样的积压放大成数秒。回落对应压
 | `m4-E-short` | 维护开启的 12 分钟混沌 |
 | `m4-*-analysis.md` | `analyze.py` 输出 |
 | `m4-A-direct-attach.csv` | 每次换主的 attach 耗时序列 |
+
+同目录的 `poc/m4/results-windows/` 里有提交进版本库的副本：每个轮次的 `summary.md`、`results.csv`、
+`reconcile.txt`、`events.log`、节点日志，以及 `attach-phases.csv`（4.1 节的分段结果）；
+`attach-diagnose/attach-diagnose-<端口>-run<次数>.out` 是 4.2 节的四次单独挂载输出。
+`txns.log` 没有提交（单轮最大 4.8 MB）。
 
 M0/M1/M2/M3 的原始输出：`C:\Work\slackerdb\.tools\m0-probe.log`、`m0-conformance.log`、`m1-lease.log`、
 `poc-runs\m2-run.log`、`poc-runs\m3-run.log`。M0 的整理版在 `poc/m0/results-windows-silo*.md`。
