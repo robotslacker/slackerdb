@@ -27,7 +27,7 @@ Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CL
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
 | SlackerDB | gitee `poc/cluster` 分支 | 不早于 `015ed022`（含 `lake.moraine.*` 自动维护、M4 的 `LAKE_MAINTENANCE` / `THREADS`） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `e50d89f` |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `0b36664` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
 moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修复。**不要用上游 moraine 或旧的构建**：
@@ -35,6 +35,7 @@ moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修
 - #581：提交延迟不随快照数增长；
 - #593（`fix/s3-list-auth-refusal`）：S3 对 LIST 返回 401/403 时 ATTACH 立即报错。上游重写 #560 后漏了这种情况，密钥错误时挂载会一直卡住。
 - #595（`fix/expiry-rebase`）：持续写入下快照过期能完成（#594）。没有它，开启维护后快照永远不会被回收。
+- #596（`fix/flush-replayed-wal`）：新主挂载后把回放的内存表写成 L0，挂载耗时不随换主增长（Windows A 轮 attach 超时的根因，见 7.6 节）。
 
 #556（Windows MSVC 编译）、#557（Windows 本地 `DATA_PATH`）、#558、#559、#560（凭据被拒立即报错）和 #583（提交与 ATTACH 不栈溢出）都已经在上游合并。
 
@@ -64,7 +65,7 @@ moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修
 git clone https://github.com/robotslacker/moraine C:\src\moraine
 cd C:\src\moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 e50d89f
+git log --oneline -1          # 不早于 0b36664
 # 按 WINDOWS-BUILD.md 第 3 节打开构建终端后：
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
@@ -83,7 +84,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y        # 版本由仓库的 rust-to
 git clone https://github.com/robotslacker/moraine ~/work/moraine
 cd ~/work/moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 e50d89f
+git log --oneline -1          # 不早于 0b36664
 export CC=gcc-14 CXX=g++-14   # 与上游 Linux CI 一致
 cargo xtask build-extension
 ```
@@ -295,7 +296,7 @@ python3 proxy_errors.py <WORK>
 
 **Windows 复测步骤**：
 
-1. `git pull` 到 `poc/cluster` 不早于 `471642cd`（如果用新的 moraine 构建，fork `main` 不早于 `e50d89f`），重新编译 SlackerDB（第 5 节）。
+1. `git pull` 到 `poc/cluster` 不早于 `471642cd`，重新编译 SlackerDB（第 5 节）。moraine 扩展最好换成 fork `main` 不早于 `0b36664` 的构建（含 #596）；旧构建加 8MB 设置也能绕开问题。
 2. 先跑一轮冒烟确认设置生效：`WORK=<目录> java -cp "$CP" ChaosRunner.java scenarios crash 25`。
     - 按下面第 1 步拆分 attach，`lake_mount` 应当不随任期增长（Windows 上预计稳定在 1 秒以内）。
     - 对留下的 lake 跑下面第 2 步，`l0_ssts` 应当大于 0（修复前是 0）。

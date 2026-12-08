@@ -54,7 +54,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
     - [#583](https://github.com/morainedb/moraine/pull/583) 已合并（2026-12-08）：上游先合并了 [#582](https://github.com/morainedb/moraine/pull/582)，只给 `block_on`、`block_on_cancellable`、`block_on_commit` 装箱；实测只有 #582 时，ATTACH 用的 `block_on_cancellable_in` 在 512 KiB 栈上仍会溢出（debug 与 release 都会）。维护者把 #582 合进 #583 并重构，覆盖全部 4 个阻塞入口。
     - #560 被上游重写：放弃挂载前的 HEAD 检查，改为挂载期间把 401/403 标为不可重试。但 object_store 0.14.2 的 S3 客户端把 LIST 被拒报成 `Generic`，而新库挂载的第一个请求就是 LIST，所以密钥错误时仍无限重试（fork 的契约测试在同步时发现）。修复在 fork 分支 `fix/s3-list-auth-refusal`（`2b8fd04`），用真实 S3 客户端的测试复现并验证；已提交上游 PR [#593](https://github.com/morainedb/moraine/pull/593)。
     - issue [#579](https://github.com/morainedb/moraine/issues/579) 已随 #583 关闭；[#578](https://github.com/morainedb/moraine/issues/578) 等 #581。
-    - fork 的 `main`（`e50d89f`）= 上游 `main`（`dcd4f26`）加 #581、#593、#595，`slackerdb/check.sh` 全部通过。
+    - fork 的 `main`（`0b36664`）= 上游 `main`（`dcd4f26`）加 #581、#593、#595、#596，`slackerdb/check.sh` 全部通过。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - 自动维护参数 `lake.moraine.*` 已在 `poc/cluster` 实现（`015ed022`）；该节列出的验证随 Windows / Linux 测试进行（测试说明 7.4 轮次 E）。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
