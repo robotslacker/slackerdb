@@ -1,0 +1,58 @@
+┌─────────┐
+│ Success │
+│ boolean │
+├─────────┤
+│ true    │
+└─────────┘
+WARNING:
+The logging settings have been changed so you may lose warnings printed in the CLI.
+To continue printing warnings to the console, set storage='shell_log_sink'.
+For more info see https://duckdb.org/docs/current/operations_manual/logging/overview.
+
+┌─────────┐
+│ Success │
+│ boolean │
+└─────────┘
+  0 rows 
+Run Time (s): real 0.461 user 0.093750 sys 0.359375
+┌─────────┬─────────────┬──────────┐
+│   op    │    kind     │ requests │
+│ varchar │   varchar   │  int64   │
+├─────────┼─────────────┼──────────┤
+│ GET     │ compacted   │       40 │
+│ GET     │ gc          │       24 │
+│ GET     │ manifest    │       16 │
+│ GET     │ wal         │       12 │
+│ GET     │ compactions │        5 │
+└─────────┴─────────────┴──────────┘
+┌──────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│      at      │                                                                             message                                                                              │
+│   varchar    │                                                                             varchar                                                                              │
+├──────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 20:51:26.693 │ moraine::store::cache: settled the process's cache sizing (shared_bytes=578813952, metadata_ceiling=520932556, auxiliary_metadata_bytes=8388608, disk=false)     │
+│ 20:51:26.693 │ moraine::store::cache: opened a store's block cache (identity=CacheIdentity(68484814419872233652354463652508414306), path=m4-1796731046/lake, disk=false)        │
+│ 20:51:26.694 │ moraine::transaction::commit: opened the store read-write (writer_open_ms=377)                                                                                   │
+│ 20:51:26.694 │ moraine::store::open: warmed every written segment (warmed=7, failed=0)                                                                                          │
+│ 20:51:26.694 │ moraine::catalog::handle: opened catalog read-write (path="m4-1796731046/lake", flush_interval_ms=100, flush_on_commit=false, elapsed_ms=453)                    │
+│ 20:51:26.694 │ moraine::catalog::handle::row_location::publication: publication read scope released (table_context_loads=0, table_context_reuses=0)                             │
+│ 20:51:26.694 │ moraine::catalog::handle::row_location::publication: row summary publication completed (self.counts=PublicationCounts { discovered: 0, published: 0, skipped: 0, │
+│ 20:51:26.694 │ moraine::background: background publication completed (elapsed_seconds=0.0003541)                                                                                │
+│ 20:51:26.696 │ moraine::catalog::handle::maintenance: no inlined schema version needed re-registering (markers=0, without_rows=0, without_schema=0)                             │
+└──────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────┬──────────┬─────────┬─────────────┬─────────────────┬─────────────────┐
+│    subspace     │  bytes   │ l0_ssts │ sorted_runs │ sorted_run_ssts │ store_wal_bytes │
+│     varchar     │  uint64  │ uint32  │   uint32    │     uint32      │     uint64      │
+├─────────────────┼──────────┼─────────┼─────────────┼─────────────────┼─────────────────┤
+│ system          │      368 │       2 │           0 │               0 │               0 │
+│ snapshot        │  1639445 │       2 │           0 │               0 │               0 │
+│ current         │     1089 │       2 │           0 │               0 │               0 │
+│ history         │        0 │       0 │           0 │               0 │               0 │
+│ inline          │ 16389444 │       2 │           0 │               0 │               0 │
+│ index           │        0 │       0 │           0 │               0 │               0 │
+│ schema_version  │      175 │       1 │           0 │               0 │               0 │
+│ changelog       │   576187 │       2 │           0 │               0 │               0 │
+│ name            │      214 │       1 │           0 │               0 │               0 │
+│ delete_target   │        0 │       0 │           0 │               0 │               0 │
+│ orphan_deletion │        0 │       0 │           0 │               0 │               0 │
+└─────────────────┴──────────┴─────────┴─────────────┴─────────────────┴─────────────────┘
+  11 rows                                                                      6 columns
