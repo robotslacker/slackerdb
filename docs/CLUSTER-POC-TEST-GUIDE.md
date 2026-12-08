@@ -26,13 +26,14 @@
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
 | SlackerDB | gitee `poc/cluster` 分支 | 不早于 `015ed022`（含 `lake.moraine.*` 自动维护、M4 的 `LAKE_MAINTENANCE` / `THREADS`） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `b20c405` |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `e50d89f` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
 moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修复。**不要用上游 moraine 或旧的构建**：
 
 - #581：提交延迟不随快照数增长；
 - #593（`fix/s3-list-auth-refusal`）：S3 对 LIST 返回 401/403 时 ATTACH 立即报错。上游重写 #560 后漏了这种情况，密钥错误时挂载会一直卡住。
+- #595（`fix/expiry-rebase`）：持续写入下快照过期能完成（#594）。没有它，开启维护后快照永远不会被回收。
 
 #556（Windows MSVC 编译）、#557（Windows 本地 `DATA_PATH`）、#558、#559、#560（凭据被拒立即报错）和 #583（提交与 ATTACH 不栈溢出）都已经在上游合并。
 
@@ -62,7 +63,7 @@ moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修
 git clone https://github.com/robotslacker/moraine C:\src\moraine
 cd C:\src\moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 b20c405
+git log --oneline -1          # 不早于 e50d89f
 # 按 WINDOWS-BUILD.md 第 3 节打开构建终端后：
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
@@ -81,7 +82,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y        # 版本由仓库的 rust-to
 git clone https://github.com/robotslacker/moraine ~/work/moraine
 cd ~/work/moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 b20c405
+git log --oneline -1          # 不早于 e50d89f
 export CC=gcc-14 CXX=g++-14   # 与上游 Linux CI 一致
 cargo xtask build-extension
 ```
@@ -245,7 +246,8 @@ LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster
     - 节点日志启动时应打印 `moraine attach options: [...]`。
     - 维护的执行记录在湖里，不在节点日志中（moraine 的日志进 DuckDB 的 `duckdb_logs`）。运行期间或结束后，经任一节点（多主机串）执行：`SELECT started_at, step, status, left(detail, 200) FROM moraine_maintenance_status('lake') WHERE status NOT IN ('ran','skipped')`。
     - 对账要求与 A–C 相同。
-    - **已知问题**：运行满 1 小时后 `expire_snapshots` 会反复失败，报 `commit conflict: a concurrent commit moved the head on every attempt`，快照不被回收。Mac 上也是如此，原因见设计文档「快照过期在持续写入下无法完成」（上游 [#594](https://github.com/morainedb/moraine/issues/594)），记录下来即可，不算本轮失败。其他步骤失败则要记录并反馈。
+    - **快照必须被回收**（需要 #595）：运行满 1 小时后，`expire_snapshots` 应当成功（`status = 'ran'`，`detail` 里 `processed N selected snapshots`，N > 0），快照数应稳定在约 1 小时的提交量，不再持续增长。查快照数：`SELECT count(*), min(snapshot_id) FROM ducklake_snapshots('lake')`。
+    - 如果仍反复出现 `commit conflict: a concurrent commit moved the head on every attempt`，说明用的构建不含 #595（检查 fork 版本），或者修复在这个平台上不够用，记录并反馈。其他步骤失败也要记录并反馈。
 
 **每轮结束后**：
 
