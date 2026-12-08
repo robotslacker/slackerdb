@@ -259,14 +259,17 @@ Windows 的单次读取又慢，于是 `lake_mount` 线性增长并最终撞上 
     - 代价：未写成 L0 的数据超过 8MB 时写入会等 L0 落盘（背压），影响大批量写入的吞吐，不影响正确性。
 - **Mac 验证**：`scenarios crash 25`，对账零写错（`ok=6238`，lost / phantom / torn / duplicate / stray 全 0）；
   「挂载 lake」稳定在 47–186 ms，不随任期增长（`poc/m4/results/mac-crash8mb-*`）；lake 里各子空间都有 L0（修复前为 0）。
-- **moraine 侧的正式修复**（进行中）：新主挂载回放完 WAL 后，在后台立即把内存表写成 L0，
-  使下一个主节点最多只回放上一任主节点自己写的 WAL，不依赖字节阈值。本地验证后再提上游。
+- **moraine 侧的正式修复**：上游 PR [#596](https://github.com/morainedb/moraine/pull/596)（分支 `fix/flush-replayed-wal`）。
+    - 新主挂载回放完 WAL 后，在后台立即把内存表写成 L0，使下一个主节点最多只回放上一任主节点自己写的 WAL，不依赖字节阈值。
+    - Mac 验证：默认内存设置下，同样的 10 次「挂载 → 写 300 次提交 → `kill -9`」，`writer_open_ms` 为 18–27 ms，不再增长（修复前 7 → 116）；数据 3000 行完整；`slackerdb/check.sh` 全部通过。
+    - 尚未合入 fork 的 `main`。在它合入之前，SlackerDB 的 8MB 设置已经足以绕开问题。
+- **SlateDB 侧**：已提 issue [slatedb#2324](https://github.com/slatedb/slatedb/issues/2324)，根因是交接时回放点不前移，与 [slatedb#1914](https://github.com/slatedb/slatedb/issues/1914)（反复换主后回放慢）同源。本地不等它。
 - **对实际业务的影响**：与换主频率无关，取决于两次写 L0 之间写了多少。默认设置下，即使很少换主，那一次挂载最多也要回放 64 MiB 的 WAL；
   按 4.2 节实测（22.8 MB 回放 1.8 秒）推算，Windows 上约 5 秒。所以这个修复对生产同样需要。
 
 ## 5. 建议
 
-1. **WAL 回放积压**：已修（4.3 节），SlackerDB 集群模式默认 `moraine_store_memory = 8MB`；moraine 侧的正式修复进行中。按测试说明 7.6 节复测。
+1. **WAL 回放积压**：已修（4.3 节），SlackerDB 集群模式默认 `moraine_store_memory = 8MB`；moraine 侧的正式修复为上游 PR #596。按测试说明 7.6 节复测。
 2. **重新评估超时**：4 秒 attach / 5 秒 TTL 在 Windows 上没有余量。要么把 attach 降到 1 秒级，
    要么把 attach 超时和 TTL 一起放大（放大 TTL 会让 10 秒目标更难满足，需要一起算）。
 3. **修 Windows 适配点**：`ChaosRunner` 写配置的路径转义（本报告已给补丁）；PsSuspend 在
