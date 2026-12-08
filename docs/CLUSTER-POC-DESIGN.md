@@ -673,7 +673,7 @@ META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour'
 **快照过期在持续写入下无法完成（上游 moraine 问题，[#594](https://github.com/morainedb/moraine/issues/594)）**
 
 - **原因**：维护按每批 64 个快照调用 `ducklake_expire_snapshots(versions => [...])`（`maintenance.cpp` 的 `RunSnapshotExpiryBatches`）。自上游 #580 起，每批是一次「保持 head 的提交」：按当前 head 规划，必须在下一次业务提交移动 head 之前落地，最多试 10 次（`MAX_HEAD_PRESERVING_ATTEMPTS`）。一批的耗时随湖里的快照总数增长（无写入、2 万个快照时约 64 ms 一批），而 50 TPS 时 head 约每 20 ms 移动一次，所以每次都输掉。快照越多越清不掉，问题会自我加剧。
-- **单进程复现**（`poc/m4/ExpiryUnderLoad.java`，本地湖，先积压 2 万个快照）：1 TPS 时约 20 秒清完；50 TPS 时每次都在第一批失败，积压只增不减。积压很小时（每 3 秒清一次），50 TPS 也能正常过期。
+- **单进程复现**（`poc/m4/expiry-under-load.sql` 为纯 SQL 版，在 DuckDB CLI 中连续提交 3000 次，10 次维护全部失败；`poc/m4/ExpiryUnderLoad.java` 可按固定速率提交。均为本地湖，先积压 2 万个快照）：1 TPS 时约 20 秒清完；50 TPS 时每次都在第一批失败，积压只增不减。积压很小时（每 3 秒清一次），50 TPS 也能正常过期。
 - **对 SlackerDB 的影响**：写入正确性不受影响。但写入量持续较高时快照不会被回收：存储一直增长，挂载变慢，进而拉长换主时间。上游 #581 合并后提交延迟已与快照数无关，所以不影响提交延迟。
 - **应对**：
     - 需要上游修复，例如让过期不与无关的新提交冲突，或给过期留出提交窗口。已提 issue [#594](https://github.com/morainedb/moraine/issues/594)（附单进程复现）。
