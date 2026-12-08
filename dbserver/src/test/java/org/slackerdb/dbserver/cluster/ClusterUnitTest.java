@@ -47,10 +47,21 @@ class ClusterUnitTest {
 
     @Test
     void the_secret_names_the_endpoint_without_a_scheme_and_escapes_quotes() {
-        String secret = ClusterConfig.from(config("moraine:s3://bkt/c1/lake"), ENV).preAttachSql().get(2);
+        String secret = ClusterConfig.from(config("moraine:s3://bkt/c1/lake"), ENV).preAttachSql().get(3);
         assertTrue(secret.contains("ENDPOINT '127.0.0.1:9000'"), secret);
         assertTrue(secret.contains("USE_SSL false"), secret);
         assertTrue(secret.contains("SECRET 's''x'"), secret);
+    }
+
+    @Test
+    void the_store_memory_is_set_globally_before_the_secret_and_defaults_to_8mb() {
+        var sql = ClusterConfig.from(config("moraine:s3://bkt/c1/lake"), ENV).preAttachSql();
+        assertEquals("SET GLOBAL moraine_store_memory = '8MB'", sql.get(2));
+        ServerConfiguration c = config("moraine:s3://bkt/c1/lake");
+        c.setPluginProperty("cluster.moraine_store_memory", "16MiB");
+        assertEquals("SET GLOBAL moraine_store_memory = '16MiB'", ClusterConfig.from(c, ENV).preAttachSql().get(2));
+        c.setPluginProperty("cluster.moraine_store_memory", "8MB'; DROP");
+        assertThrows(ServerException.class, () -> ClusterConfig.from(c, ENV));
     }
 
     @Test

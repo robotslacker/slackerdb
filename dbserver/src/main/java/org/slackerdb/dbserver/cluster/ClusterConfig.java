@@ -25,6 +25,9 @@ import java.util.Map;
  *   <tr><td>cluster.attach_timeout_ms</td><td>挂载上限，超时即结束进程；默认 4000</td></tr>
  *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
  *   <tr><td>cluster.forward_wait_ms</td><td>StandBy 收到新连接而暂无可用主节点时最多等多久，超时回 57P03；默认 10000</td></tr>
+ *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
+ *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
+ *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
  * </table>
  *
  * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
@@ -43,9 +46,16 @@ public record ClusterConfig(
         String moraineExtension,
         Duration attachTimeout,
         Duration demoteTimeout,
-        Duration forwardWait) {
+        Duration forwardWait,
+        String moraineStoreMemory) {
 
     static final String PREFIX = "cluster";
+
+    /** 默认的 {@code moraine_store_memory}：L0 每 4 MiB 写一次，新主挂载最多回放约 4 MiB 的 WAL。 */
+    static final String DEFAULT_MORAINE_STORE_MEMORY = "8MB";
+
+    private static final java.util.regex.Pattern MEMORY_SIZE =
+            java.util.regex.Pattern.compile("(?i)\\d+(\\.\\d+)?\\s*(B|KB|MB|GB|KIB|MIB|GIB)");
 
     /** 是否配置了集群模式。 */
     public static boolean isEnabled(ServerConfiguration configuration) {
@@ -92,7 +102,12 @@ public record ClusterConfig(
                 require(p, "moraine_extension"),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_ms", "4000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
-                Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())));
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
+                p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim());
+        if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
+            throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
+                    + c.moraineStoreMemory());
+        }
         if (c.attachTimeout().compareTo(c.leaseConfig().ttl()) >= 0) {
             throw new ServerException("cluster.attach_timeout_ms must be shorter than the lease ttl ("
                     + c.leaseConfig().ttl().toMillis() + " ms)");
@@ -105,7 +120,9 @@ public record ClusterConfig(
     }
 
     /**
-     * 挂载 catalog 之前执行的语句：加载 moraine 与 httpfs，创建 S3 secret。
+     * 挂载 catalog 之前执行的语句：加载 moraine 与 httpfs，设置 moraine 的未写成 L0 的数据上限，创建 S3 secret。
+     * 上限用 {@code SET GLOBAL}：DuckLake 在自己的内部连接上挂载 moraine，看不到本连接的会话设置；
+     * moraine 在本进程第一次挂载时读取它，之后不再变。
      * 含凭据，调用方不得记录到日志。
      */
     public java.util.List<String> preAttachSql() {
@@ -124,6 +141,7 @@ public record ClusterConfig(
         return java.util.List.of(
                 "LOAD httpfs",
                 "LOAD '" + literal(moraineExtension) + "'",
+                "SET GLOBAL moraine_store_memory = '" + literal(moraineStoreMemory) + "'",
                 secret.toString());
     }
 
