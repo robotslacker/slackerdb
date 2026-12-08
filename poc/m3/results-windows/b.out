@@ -1,0 +1,3 @@
+18:48:03.510 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 2
+18:48:06.900 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 2
+      0 [sig] bash 2086! sigpacket::process: Suppressing signal 17 to win32 process (pid 12096)

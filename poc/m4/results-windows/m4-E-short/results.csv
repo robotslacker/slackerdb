@@ -1,0 +1,13 @@
+scenario,iteration,t0,primary_before,term_before,term_after,primary_after,recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms
+pause,1,1796731966747,a,1,2,b,51,9073,true,,-1,-1
+pause,2,1796732029513,b,2,3,c,9874,9942,true,,-1,-1
+slow-attach,3,1796732094367,c,3,4,b,5973,6063,true,,-1,-1
+standby-restart-wiped,4,1796732161604,b,4,4,b,126,290,false,,-1,-1
+s3-outage-30s,5,1796732211594,b,4,5,a,32691,32735,true,,-1,-1
+primary-s3-blackhole,6,1796732285340,a,5,6,c,10467,10656,true,,-1,-1
+pause,7,1796732361224,c,6,7,b,9232,9386,true,,-1,-1
+attach-crash,8,1796732417966,b,7,9,b,12440,12570,true,,-1,-1
+attach-crash,9,1796732473657,b,9,11,a,12335,12389,true,,-1,-1
+standby-restart-wiped,10,1796732530282,a,11,11,a,169,303,false,,-1,-1
+s3-outage-30s,11,1796732583541,a,11,12,c,34792,34944,true,,-1,-1
+primary-partition,12,1796732656446,c,12,12,c,201,315,false,,-1,-1

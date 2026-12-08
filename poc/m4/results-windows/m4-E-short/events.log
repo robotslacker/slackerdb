@@ -1,0 +1,101 @@
+1796731946400 20:12:26.400770100 prefix m4-1796731946, work C:\Work\slackerdb\poc-runs\m4-E-short
+1796731947880 20:12:27.880235800 node a: started pid 7916
+1796731953363 20:12:33.363933200 node c: started pid 2680
+1796731953397 20:12:33.397219 node b: started pid 20504
+1796731964532 20:12:44.532673500 cluster steady; latency direct p50 2594 us, p99 12676 us, via standby p50 2563 us, p99 11012 us
+1796731966750 20:12:46.750972600 pause #1: inject on primary a (term 1)
+1796731966750 20:12:46.750972600 node a: pause
+1796731975799 20:12:55.799562 node a: resume
+1796731975801 20:12:55.801573800 pause #1: healed
+1796731977812 20:12:57.812415 pause #1: a(t1) -> b(t2), writes back after 51 ms, client max gap 9073 ms 
+1796732029513 20:13:49.513004 pause #2: inject on primary b (term 2)
+1796732029527 20:13:49.527879900 node b: pause
+1796732038603 20:13:58.603649100 node b: resume
+1796732038606 20:13:58.606029100 pause #2: healed
+1796732041480 20:14:01.480751 pause #2: b(t2) -> c(t3), writes back after 9874 ms, client max gap 9942 ms 
+1796732094367 20:14:54.367335400 slow-attach #3: inject on primary c (term 3)
+1796732094374 20:14:54.374702200 node c: kill -9 pid 2680
+1796732094425 20:14:54.425195800 node c: exited with 1
+1796732095438 20:14:55.438664100 node c: started pid 24660
+1796732098767 20:14:58.767975300 slow-attach: 1500 ms latency on s3-b
+1796732098768 20:14:58.768878900 toxiproxy: s3-b +latency {latency=1500}
+1796732098796 20:14:58.796828900 toxiproxy: s3-b -slow
+1796732098797 20:14:58.797935200 slow-attach #3: healed
+1796732102411 20:15:02.411124500 slow-attach #3: c(t3) -> b(t4), writes back after 5973 ms, client max gap 6063 ms 
+1796732161604 20:16:01.604738800 standby-restart-wiped #4: inject on primary b (term 4)
+1796732161604 20:16:01.604738800 node c: kill -9 pid 24660
+1796732161606 20:16:01.606820100 standby-restart-wiped #4: healed
+1796732161628 20:16:01.628844600 node c: exited with 1
+1796732162638 20:16:02.638886800 node c: local directory wiped
+1796732162653 20:16:02.653089800 node c: started pid 8632
+1796732163843 20:16:03.843307700 standby-restart-wiped #4: b(t4) -> b(t4), writes back after 126 ms, client max gap 290 ms 
+1796732211594 20:16:51.594249100 s3-outage-30s #5: inject on primary b (term 4)
+1796732211595 20:16:51.595775400 toxiproxy: s3-a disabled
+1796732211600 20:16:51.600780100 toxiproxy: s3-b disabled
+1796732211604 20:16:51.604386600 toxiproxy: s3-c disabled
+1796732219483 20:16:59.483739100 node b: exited with 3
+1796732220508 20:17:00.508326900 node b: started pid 25016
+1796732241596 20:17:21.596635500 toxiproxy: s3-a enabled
+1796732241602 20:17:21.602207900 toxiproxy: s3-b enabled
+1796732241605 20:17:21.605132500 toxiproxy: s3-c enabled
+1796732241608 20:17:21.608549200 s3-outage-30s #5: healed
+1796732246402 20:17:26.402304800 s3-outage-30s #5: b(t4) -> a(t5), writes back after 32691 ms, client max gap 32735 ms 
+1796732285340 20:18:05.340822200 primary-s3-blackhole #6: inject on primary a (term 5)
+1796732285340 20:18:05.340822200 toxiproxy: s3-a +timeout {timeout=0}
+1796732293189 20:18:13.189390800 node a: exited with 3
+1796732294343 20:18:14.343658500 node a: started pid 15056
+1796732297410 20:18:17.410542 toxiproxy: s3-a -bh
+1796732297413 20:18:17.413752900 primary-s3-blackhole #6: healed
+1796732299452 20:18:19.452132900 primary-s3-blackhole #6: a(t5) -> c(t6), writes back after 10467 ms, client max gap 10656 ms 
+1796732361224 20:19:21.224976500 pause #7: inject on primary c (term 6)
+1796732361224 20:19:21.224976500 node c: pause
+1796732370323 20:19:30.323387900 node c: resume
+1796732370323 20:19:30.324406300 pause #7: healed
+1796732372544 20:19:32.544444800 pause #7: c(t6) -> b(t7), writes back after 9232 ms, client max gap 9386 ms 
+1796732417966 20:20:17.966550200 attach-crash #8: inject on primary b (term 7)
+1796732417968 20:20:17.968388200 node b: kill -9 pid 25016
+1796732418030 20:20:18.030599300 node b: exited with 1
+1796732419043 20:20:19.043404300 node b: started pid 10024
+1796732422613 20:20:22.613184200 attach-crash: killing c while it attaches
+1796732422613 20:20:22.613184200 node c: kill -9 pid 8632
+1796732422614 20:20:22.614192700 attach-crash #8: healed
+1796732422654 20:20:22.654355800 node c: exited with 1
+1796732423659 20:20:23.659742600 node c: started pid 15860
+1796732432435 20:20:32.435713800 attach-crash #8: b(t7) -> b(t9), writes back after 12440 ms, client max gap 12570 ms 
+1796732473657 20:21:13.657456300 attach-crash #9: inject on primary b (term 9)
+1796732473659 20:21:13.659122700 node b: kill -9 pid 10024
+1796732473730 20:21:13.730059800 node b: exited with 1
+1796732474735 20:21:14.735847700 node b: started pid 22860
+1796732478128 20:21:18.128882500 attach-crash: killing c while it attaches
+1796732478128 20:21:18.128882500 node c: kill -9 pid 15860
+1796732478128 20:21:18.128882500 attach-crash #9: healed
+1796732478151 20:21:18.151425300 node c: exited with 1
+1796732479162 20:21:19.162264100 node c: started pid 16480
+1796732488051 20:21:28.051074 attach-crash #9: b(t9) -> a(t11), writes back after 12335 ms, client max gap 12389 ms 
+1796732530282 20:22:10.282422600 standby-restart-wiped #10: inject on primary a (term 11)
+1796732530282 20:22:10.282422600 node b: kill -9 pid 22860
+1796732530282 20:22:10.282949700 standby-restart-wiped #10: healed
+1796732530301 20:22:10.301099300 node b: exited with 1
+1796732531302 20:22:11.302259600 node b: local directory wiped
+1796732531309 20:22:11.309611600 node b: started pid 792
+1796732532497 20:22:12.497232800 standby-restart-wiped #10: a(t11) -> a(t11), writes back after 169 ms, client max gap 303 ms 
+1796732583541 20:23:03.541424700 s3-outage-30s #11: inject on primary a (term 11)
+1796732583541 20:23:03.541424700 toxiproxy: s3-a disabled
+1796732583545 20:23:03.545288700 toxiproxy: s3-b disabled
+1796732583546 20:23:03.546485700 toxiproxy: s3-c disabled
+1796732591317 20:23:11.317942100 node a: exited with 3
+1796732592336 20:23:12.336267400 node a: started pid 9484
+1796732613552 20:23:33.552764300 toxiproxy: s3-a enabled
+1796732613558 20:23:33.558903700 toxiproxy: s3-b enabled
+1796732613562 20:23:33.562037800 toxiproxy: s3-c enabled
+1796732613565 20:23:33.565506300 s3-outage-30s #11: healed
+1796732620429 20:23:40.429592100 s3-outage-30s #11: a(t11) -> c(t12), writes back after 34792 ms, client max gap 34944 ms 
+1796732656446 20:24:16.446441800 primary-partition #12: inject on primary c (term 12)
+1796732656446 20:24:16.446441800 toxiproxy: fwd-c disabled
+1796732671469 20:24:31.469030 toxiproxy: fwd-c enabled
+1796732671474 20:24:31.474024900 primary-partition #12: healed
+1796732673504 20:24:33.504215 primary-partition #12: c(t12) -> c(t12), writes back after 201 ms, client max gap 315 ms 
+1796732728237 20:25:28.237971400 reconcile: txns ok=35196 fail=1745 unknown=44 (present 13); rows=176045; lost=0 phantom=0 torn=0 duplicate=0 stray=0; snapshots=35214 increasing=true gaps=0 ; ERRORS=0
+1796732728275 20:25:28.275212300 node a: exited with 1
+1796732728275 20:25:28.275212300 node b: exited with 1
+1796732728301 20:25:28.301576100 summary written to C:\Work\slackerdb\poc-runs\m4-E-short\summary.md

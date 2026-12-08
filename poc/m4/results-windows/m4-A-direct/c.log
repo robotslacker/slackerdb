@@ -1,0 +1,215 @@
+2026-12-08 19:57:32.878 INFO  lake - [SERVER] SlackerDB server starting (PID:9004)...
+2026-12-08 19:57:32.880 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 19:57:32.880 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 19:57:32.892 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 19:57:33.583 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 19:57:46.544 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 19:57:47.529 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 19:57:48.306 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 19:57:48.392 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 19:57:48.764 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 19:57:48.782 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 19:57:48.782 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 19:57:48.782 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 19:57:48.807 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 19:57:48.815 INFO  lake - [CLUSTER] Node c is primary for term 2 (attach 2262 ms).
+2026-12-08 19:57:54.993 INFO  lake - [SERVER] SlackerDB server starting (PID:14428)...
+2026-12-08 19:57:55.000 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 19:57:55.000 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 19:57:55.007 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 19:57:55.461 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 19:58:21.598 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 19:58:22.502 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 19:58:23.338 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 19:58:23.423 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 19:58:23.756 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 19:58:23.788 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 19:58:23.788 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 19:58:23.788 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 19:58:23.827 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 19:58:23.831 INFO  lake - [CLUSTER] Node c is primary for term 5 (attach 2225 ms).
+2026-12-08 19:58:30.052 INFO  lake - [SERVER] SlackerDB server starting (PID:8396)...
+2026-12-08 19:58:30.055 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 19:58:30.055 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 19:58:30.062 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 19:58:30.507 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 19:59:08.712 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 19:59:09.793 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 19:59:10.912 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 19:59:11.006 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 19:59:11.353 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 19:59:11.408 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 19:59:11.408 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 19:59:11.408 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 19:59:11.433 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 19:59:11.448 INFO  lake - [CLUSTER] Node c is primary for term 9 (attach 2722 ms).
+2026-12-08 19:59:17.606 INFO  lake - [SERVER] SlackerDB server starting (PID:10604)...
+2026-12-08 19:59:17.613 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 19:59:17.613 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 19:59:17.619 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 19:59:18.045 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 19:59:33.756 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 19:59:34.673 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 19:59:35.643 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 19:59:35.749 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 19:59:36.074 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 19:59:36.087 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 19:59:36.087 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 19:59:36.087 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 19:59:36.134 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 19:59:36.155 INFO  lake - [CLUSTER] Node c is primary for term 11 (attach 2373 ms).
+2026-12-08 19:59:42.489 INFO  lake - [SERVER] SlackerDB server starting (PID:26000)...
+2026-12-08 19:59:42.493 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 19:59:42.493 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 19:59:42.497 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 19:59:42.931 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:00:19.895 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:00:20.895 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:00:21.960 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:00:22.084 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:00:22.505 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:00:22.534 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:00:22.534 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:00:22.534 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:00:22.572 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:00:22.580 INFO  lake - [CLUSTER] Node c is primary for term 15 (attach 2673 ms).
+2026-12-08 20:00:28.848 INFO  lake - [SERVER] SlackerDB server starting (PID:21644)...
+2026-12-08 20:00:28.850 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:00:28.851 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:00:28.857 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:00:29.318 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:01:08.560 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:01:09.539 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:01:10.691 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:01:10.801 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:01:11.155 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:01:11.170 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:01:11.170 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:01:11.170 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:01:11.199 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:01:11.205 INFO  lake - [CLUSTER] Node c is primary for term 19 (attach 2632 ms).
+2026-12-08 20:01:17.359 INFO  lake - [SERVER] SlackerDB server starting (PID:15340)...
+2026-12-08 20:01:17.361 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:01:17.361 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:01:17.366 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:01:17.800 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:02:47.916 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:02:48.980 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:02:50.327 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:02:50.483 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:02:50.860 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:02:50.881 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:02:50.882 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:02:50.882 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:02:50.924 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:02:50.931 INFO  lake - [CLUSTER] Node c is primary for term 27 (attach 3005 ms).
+2026-12-08 20:02:57.217 INFO  lake - [SERVER] SlackerDB server starting (PID:16620)...
+2026-12-08 20:02:57.221 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:02:57.221 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:02:57.229 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:02:57.721 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:03:13.510 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:03:14.431 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:03:16.737 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:03:16.950 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:03:17.476 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:03:17.505 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:03:17.505 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:03:17.505 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:03:17.526 ERROR lake - [CLUSTER] Halting the process: attaching term 29 took longer than 4000 ms
+2026-12-08 20:03:20.360 INFO  lake - [SERVER] SlackerDB server starting (PID:9712)...
+2026-12-08 20:03:20.363 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:03:20.364 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:03:20.376 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:03:21.372 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:03:31.388 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:03:32.682 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:03:34.520 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:03:34.749 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:03:35.290 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:03:35.309 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:03:35.309 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:03:35.309 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:03:35.360 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:03:35.372 INFO  lake - [CLUSTER] Node c is primary for term 31 (attach 3972 ms).
+2026-12-08 20:03:41.817 INFO  lake - [SERVER] SlackerDB server starting (PID:25224)...
+2026-12-08 20:03:41.820 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:03:41.820 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:03:41.826 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:03:42.316 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:04:10.342 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:04:11.237 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:04:12.802 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:04:12.946 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:04:13.351 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:04:13.368 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:04:13.369 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:04:13.369 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:04:13.409 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:04:13.424 INFO  lake - [CLUSTER] Node c is primary for term 34 (attach 3067 ms).
+2026-12-08 20:05:10.773 INFO  lake - [SERVER] SlackerDB server starting (PID:11416)...
+2026-12-08 20:05:10.775 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:05:10.775 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:05:10.781 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:05:11.328 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:05:52.597 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:05:53.801 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:05:54.795 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:05:54.919 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:05:55.287 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:05:55.343 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:05:55.344 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:05:55.344 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:05:55.374 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:05:55.379 INFO  lake - [CLUSTER] Node c is primary for term 38 (attach 2775 ms).
+2026-12-08 20:06:52.527 INFO  lake - [SERVER] SlackerDB server starting (PID:3160)...
+2026-12-08 20:06:52.530 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:06:52.530 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:06:52.538 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:06:53.010 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:06:59.749 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:07:00.585 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:07:01.955 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:07:02.054 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:07:02.434 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:07:02.494 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:07:02.494 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:07:02.494 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:07:02.518 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:07:02.523 INFO  lake - [CLUSTER] Node c is primary for term 40 (attach 2768 ms).
+2026-12-08 20:08:00.418 INFO  lake - [SERVER] SlackerDB server starting (PID:5184)...
+2026-12-08 20:08:00.422 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:08:00.422 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:08:00.430 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:08:00.974 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:08:07.612 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:08:08.932 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:08:10.423 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:08:10.560 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:08:10.905 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:08:10.914 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:08:10.914 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:08:10.914 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:08:10.943 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:08:10.949 INFO  lake - [CLUSTER] Node c is primary for term 42 (attach 3330 ms).
+2026-12-08 20:09:08.448 INFO  lake - [SERVER] SlackerDB server starting (PID:5100)...
+2026-12-08 20:09:08.452 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:09:08.452 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:09:08.464 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:09:08.997 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:09:48.894 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 20:09:49.846 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 20:09:51.711 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake' with data path 's3://m0-probe/m4-1796731046/data/'.
+2026-12-08 20:09:51.832 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796731046/lake_sys).
+2026-12-08 20:09:52.179 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15434
+2026-12-08 20:09:52.233 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15434 successful.
+2026-12-08 20:09:52.233 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 20:09:52.233 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 20:09:52.281 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 20:09:52.290 INFO  lake - [CLUSTER] Node c is primary for term 45 (attach 3387 ms).
+2026-12-08 20:10:49.973 INFO  lake - [SERVER] SlackerDB server starting (PID:21560)...
+2026-12-08 20:10:49.975 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 20:10:49.975 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 20:10:49.980 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796731046/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 20:10:50.492 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 20:12:05.799 INFO  lake - [CLUSTER] Standby listener closed.

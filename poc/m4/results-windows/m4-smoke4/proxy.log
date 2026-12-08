@@ -1,0 +1,213 @@
+2026-12-08 19:33:09.999 INFO  SLACKER-PROXY - [SLACKER-PROXY] SlackerDB CDB starting (PID:7928)...
+2026-12-08 19:33:10.005 INFO  SLACKER-PROXY - [SLACKER-PROXY] VERSION：0.2.3
+2026-12-08 19:33:10.006 INFO  SLACKER-PROXY - [SLACKER-PROXY] Build Time: 2026-12-08 18:32:23 +08:00
+2026-12-08 19:33:10.022 INFO  PROXY - [PROXY] Starting ...
+2026-12-08 19:33:10.022 INFO  PROXY - [PROXY][STARTUP    ] Instance management disabled (data_dir is not set).
+2026-12-08 19:33:10.374 INFO  PROXY - [PROXY] Listening on 127.0.0.1:15440
+2026-12-08 19:33:11.290 INFO  PROXY - [PROXY][STARTUP    ] Management server listening on 127.0.0.1:7780.
+2026-12-08 19:33:11.290 INFO  PROXY - [PROXY][STARTUP    ] Instance management is disabled (data_dir is not set).
+2026-12-08 19:33:11.364 INFO  PROXY - [DISCOVERY] Listening on 239.255.66.77:46677 via NICs ethernet_32774, loopback_0, iftype53_32768, wireless_32768.
+2026-12-08 19:33:11.365 INFO  PROXY - [PROXY] Server is running.
+2026-12-08 19:33:15.205 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 1 backend(s), new connections are round-robined. Added 192.168.56.1:15433/lake (announced by /192.168.56.1).
+2026-12-08 19:33:15.207 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-08 19:33:15.791 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15432/lake (announced by /192.168.56.1).
+2026-12-08 19:33:27.032 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:27.042 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:27.120 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:29.080 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-08 19:33:29.138 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-08 19:33:31.862 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:32.864 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:32.945 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:39.463 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:41.495 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:33:41.500 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:41.500 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:41.560 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:33:41.564 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:41.574 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:43.541 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-08 19:33:43.604 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:33:45.553 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:33:46.261 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:46.320 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:33:49.502 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:33:50.976 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 2 backend(s) after lease expiry.
+2026-12-08 19:33:51.799 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:34:12.828 INFO  PROXY - [PROXY][DISCOVERY  ] Alias [lake] now has 3 backend(s), new connections are round-robined. Added 192.168.56.1:15434/lake (announced by /192.168.56.1).
+2026-12-08 19:34:22.930 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:29.913 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:31.917 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:34:31.951 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:34:33.105 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-08 19:34:33.228 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:35.138 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-08 19:34:35.143 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:35.262 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend
+2026-12-08 19:34:37.175 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434
+2026-12-08 19:34:43.868 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:43.871 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:43.967 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.203 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.221 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.327 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.557 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.561 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.673 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.923 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:44.940 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.027 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.241 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.257 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.336 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.542 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.544 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.661 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.907 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:45.910 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.037 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.253 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.257 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.409 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.641 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.657 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.762 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.961 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:46.977 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.083 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.294 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.294 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.413 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.646 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.648 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.746 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.938 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:47.940 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.052 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.264 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.284 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.411 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.600 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.616 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.712 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.929 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:48.951 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.032 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.248 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.264 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.358 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.571 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.586 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.671 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.897 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:49.912 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.002 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.222 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.225 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.337 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.532 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.536 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.629 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.865 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.867 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:50.962 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.194 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.196 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.294 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.504 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.520 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.596 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.815 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.818 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:51.936 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.142 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.158 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.237 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.476 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.508 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.618 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.822 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.824 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:52.949 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.141 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.153 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.265 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.503 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.506 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.615 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.836 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.839 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:53.920 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.151 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.154 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.295 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.515 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.532 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.614 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.848 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.864 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:54.960 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.181 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.197 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.294 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.499 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.515 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.611 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.834 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.837 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:55.944 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.159 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.174 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.264 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.495 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.512 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.625 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.842 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.843 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:56.941 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.176 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.201 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.273 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.492 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.508 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.592 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.811 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.812 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:57.919 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.153 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.156 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.247 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.453 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.480 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:34:58.585 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:15.338 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:15.354 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:30.411 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:30.411 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:33.319 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 closed before replying; trying the next backend.
+2026-12-08 19:35:38.993 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:38.995 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:41.021 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-08 19:35:41.021 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-08 19:35:41.026 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:43.648 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 closed before replying; trying the next backend.
+2026-12-08 19:35:44.563 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:44.612 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:49.173 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:49.205 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:51.210 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432
+2026-12-08 19:35:51.241 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15432 for [lake]: Connection refused: getsockopt: /192.168.56.1:15432; trying the next backend
+2026-12-08 19:35:51.248 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:51.250 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:56.539 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 closed before replying; trying the next backend.
+2026-12-08 19:35:56.544 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:56.637 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15433 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:56.641 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:35:56.656 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:36:02.195 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:36:02.198 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:36:04.229 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433; trying the next backend
+2026-12-08 19:36:04.229 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15433 for [lake]: Connection refused: getsockopt: /192.168.56.1:15433
+2026-12-08 19:36:04.236 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15434 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:36:04.237 INFO  PROXY - [PROXY][STARTUP    ] Backend /192.168.56.1:15432 cannot serve now (57P03); trying the next backend.
+2026-12-08 19:36:11.807 WARN  PROXY - [PROXY][STARTUP    ] Cannot connect upstream 192.168.56.1:15434 for [lake]: Connection refused: getsockopt: /192.168.56.1:15434; trying the next backend

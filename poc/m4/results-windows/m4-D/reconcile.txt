@@ -1,0 +1,2 @@
+reconcile: txns ok=7805 fail=2499 unknown=96 (present 11); rows=39080; lost=0 phantom=0 torn=0 duplicate=0 stray=0; snapshots=7818 increasing=true gaps=0 ; ERRORS=0
+

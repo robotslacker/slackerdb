@@ -1,0 +1,121 @@
+1796727696627 19:01:36.627662700 prefix m4-1796727696, work C:\Work\slackerdb\poc-runs\m4-D
+1796727697939 19:01:37.939297200 dbproxy: started pid 20864
+1796727697962 19:01:37.962202400 node a: started pid 10608
+1796727703187 19:01:43.187906900 node c: started pid 8968
+1796727703209 19:01:43.209183 node b: started pid 11784
+1796727715084 19:01:55.084909400 cluster steady; latency direct p50 2022 us, p99 9185 us, via standby p50 1629 us, p99 5343 us, via dbproxy p50 2844 us, p99 10642 us
+1796727717303 19:01:57.303986100 crash #1: inject on primary a (term 1)
+1796727717304 19:01:57.304492300 node a: kill -9 pid 10608
+1796727717306 19:01:57.306028100 crash #1: healed
+1796727717367 19:01:57.367936900 node a: exited with 1
+1796727718395 19:01:58.395940900 node a: started pid 20248
+1796727726277 19:02:06.277296400 crash #1: a(t1) -> b(t2), writes back after 6810 ms, client max gap 6956 ms; via dbproxy: back after 6902 ms, client max gap 6944 ms 
+1796727728526 19:02:08.526754100 crash #2: inject on primary b (term 2)
+1796727728526 19:02:08.526754100 node b: kill -9 pid 11784
+1796727728528 19:02:08.528113100 crash #2: healed
+1796727728576 19:02:08.576444800 node b: exited with 1
+1796727729584 19:02:09.584787200 node b: started pid 21388
+1796727737560 19:02:17.560726400 crash #2: b(t2) -> c(t3), writes back after 6863 ms, client max gap 6968 ms; via dbproxy: back after 6952 ms, client max gap 6856 ms 
+1796727739775 19:02:19.775374200 crash #3: inject on primary c (term 3)
+1796727739775 19:02:19.775374200 node c: kill -9 pid 8968
+1796727739775 19:02:19.775915700 crash #3: healed
+1796727739869 19:02:19.869793400 node c: exited with 1
+1796727740883 19:02:20.883729400 node c: started pid 22264
+1796727748864 19:02:28.864039900 crash #3: c(t3) -> a(t4), writes back after 6961 ms, client max gap 7072 ms; via dbproxy: back after 7049 ms, client max gap 7161 ms 
+1796727751081 19:02:31.081819900 crash #4: inject on primary a (term 4)
+1796727751081 19:02:31.081819900 node a: kill -9 pid 20248
+1796727751082 19:02:31.082830100 crash #4: healed
+1796727751128 19:02:31.128333 node a: exited with 1
+1796727752138 19:02:32.138988 node a: started pid 4780
+1796727760965 19:02:40.965717500 crash #4: a(t4) -> b(t5), writes back after 7757 ms, client max gap 7902 ms; via dbproxy: back after 7855 ms, client max gap 7900 ms 
+1796727763183 19:02:43.183097 crash #5: inject on primary b (term 5)
+1796727763183 19:02:43.183097 node b: kill -9 pid 21388
+1796727763185 19:02:43.185105 crash #5: healed
+1796727763240 19:02:43.240114 node b: exited with 1
+1796727764245 19:02:44.245757600 node b: started pid 17900
+1796727772079 19:02:52.079478 crash #5: b(t5) -> a(t6), writes back after 6735 ms, client max gap 6904 ms; via dbproxy: back after 6849 ms, client max gap 6961 ms 
+1796727774300 19:02:54.300279 crash #6: inject on primary a (term 6)
+1796727774300 19:02:54.300279 node a: kill -9 pid 4780
+1796727774301 19:02:54.301289 crash #6: healed
+1796727774362 19:02:54.362395700 node a: exited with 1
+1796727775367 19:02:55.367099600 node a: started pid 7216
+1796727784383 19:03:04.383415200 crash #6: a(t6) -> c(t7), writes back after 7830 ms, client max gap 7913 ms; via dbproxy: back after 8066 ms, client max gap 8042 ms 
+1796727786595 19:03:06.595447800 crash #7: inject on primary c (term 7)
+1796727786595 19:03:06.595447800 node c: kill -9 pid 22264
+1796727786596 19:03:06.596587700 crash #7: healed
+1796727786668 19:03:06.668083400 node c: exited with 1
+1796727787675 19:03:07.675046 node c: started pid 14696
+1796727795625 19:03:15.625489 crash #7: c(t7) -> b(t8), writes back after 6878 ms, client max gap 6903 ms; via dbproxy: back after 6875 ms, client max gap 6817 ms 
+1796727797885 19:03:17.885043 crash #8: inject on primary b (term 8)
+1796727797885 19:03:17.885043 node b: kill -9 pid 17900
+1796727797886 19:03:17.886329300 crash #8: healed
+1796727797969 19:03:17.969215200 node b: exited with 1
+1796727798975 19:03:18.975226300 node b: started pid 11568
+1796727807710 19:03:27.710561600 crash #8: b(t8) -> a(t9), writes back after 7590 ms, client max gap 7698 ms; via dbproxy: back after 7732 ms, client max gap 7932 ms 
+1796727809932 19:03:29.932289200 crash #9: inject on primary a (term 9)
+1796727809932 19:03:29.932289200 node a: kill -9 pid 7216
+1796727809933 19:03:29.933946400 crash #9: healed
+1796727810005 19:03:30.005009500 node a: exited with 1
+1796727811014 19:03:31.014130500 node a: started pid 15792
+1796727819764 19:03:39.764353200 crash #9: a(t9) -> c(t10), writes back after 7785 ms, client max gap 7950 ms; via dbproxy: back after 7782 ms, client max gap 7846 ms 
+1796727821978 19:03:41.978556400 crash #10: inject on primary c (term 10)
+1796727821978 19:03:41.978556400 node c: kill -9 pid 14696
+1796727821979 19:03:41.979565200 crash #10: healed
+1796727822061 19:03:42.061583900 node c: exited with 1
+1796727823072 19:03:43.072400800 node c: started pid 22136
+1796727831663 19:03:51.663522 crash #10: c(t10) -> b(t11), writes back after 7581 ms, client max gap 7723 ms; via dbproxy: back after 7584 ms, client max gap 7624 ms 
+1796727833877 19:03:53.877402900 pause #1: inject on primary b (term 11)
+1796727833877 19:03:53.877402900 node b: pause
+1796727842882 19:04:02.882683200 node b: resume
+1796727842884 19:04:02.884180200 pause #1: healed
+1796727845106 19:04:05.106170400 pause #1: b(t11) -> a(t12), writes back after 9134 ms, client max gap 9062 ms; via dbproxy: back after 97 ms, client max gap 9012 ms 
+1796727847322 19:04:07.322087800 pause #2: inject on primary a (term 12)
+1796727847322 19:04:07.322087800 node a: pause
+1796727856390 19:04:16.390217500 node a: resume
+1796727856392 19:04:16.392254900 pause #2: healed
+1796727858603 19:04:18.603202500 pause #2: a(t12) -> c(t13), writes back after 9181 ms, client max gap 9264 ms; via dbproxy: back after 9170 ms, client max gap 9203 ms 
+1796727860819 19:04:20.819246400 pause #3: inject on primary c (term 13)
+1796727860819 19:04:20.819866500 node c: pause
+1796727869819 19:04:29.819065 node c: resume
+1796727869820 19:04:29.820914700 pause #3: healed
+1796727872133 19:04:32.133504200 pause #3: c(t13) -> b(t14), writes back after 9131 ms, client max gap 9357 ms; via dbproxy: back after 9212 ms, client max gap 9236 ms 
+1796727874348 19:04:34.348610600 pause #4: inject on primary b (term 14)
+1796727874348 19:04:34.348610600 node b: pause
+1796727883360 19:04:43.360734300 node b: resume
+1796727883361 19:04:43.361745800 pause #4: healed
+1796727885483 19:04:45.483828 pause #4: b(t14) -> a(t15), writes back after 9119 ms, client max gap 9229 ms; via dbproxy: back after 9103 ms, client max gap 9229 ms 
+1796727887696 19:04:47.696499300 pause #5: inject on primary a (term 15)
+1796727887696 19:04:47.696499300 node a: pause
+1796727896785 19:04:56.785737800 node a: resume
+1796727896789 19:04:56.789516300 pause #5: healed
+1796727898922 19:04:58.922420600 pause #5: a(t15) -> c(t16), writes back after 9168 ms, client max gap 9419 ms; via dbproxy: back after 9166 ms, client max gap 9342 ms 
+1796727901153 19:05:01.153534800 pause #6: inject on primary c (term 16)
+1796727901153 19:05:01.153534800 node c: pause
+1796727910253 19:05:10.253795100 node c: resume
+1796727910254 19:05:10.254668300 pause #6: healed
+1796727912368 19:05:12.368526200 pause #6: c(t16) -> b(t17), writes back after 5758 ms, client max gap 9340 ms; via dbproxy: back after 9180 ms, client max gap 6109 ms 
+1796727914582 19:05:14.582532400 pause #7: inject on primary b (term 17)
+1796727914583 19:05:14.583621900 node b: pause
+1796727923626 19:05:23.626390500 node b: resume
+1796727923626 19:05:23.626390500 pause #7: healed
+1796727925735 19:05:25.735948400 pause #7: b(t17) -> a(t18), writes back after 9137 ms, client max gap 9218 ms; via dbproxy: back after 6210 ms, client max gap 9184 ms 
+1796727927952 19:05:27.952111900 pause #8: inject on primary a (term 18)
+1796727927952 19:05:27.952111900 node a: pause
+1796727937024 19:05:37.024910200 node a: resume
+1796727937024 19:05:37.024910200 pause #8: healed
+1796727939138 19:05:39.138876100 pause #8: a(t18) -> c(t19), writes back after 9134 ms, client max gap 9307 ms; via dbproxy: back after 9126 ms, client max gap 9308 ms 
+1796727941349 19:05:41.349242600 pause #9: inject on primary c (term 19)
+1796727941349 19:05:41.349242600 node c: pause
+1796727950388 19:05:50.388727300 node c: resume
+1796727950389 19:05:50.390770500 pause #9: healed
+1796727952504 19:05:52.504899900 pause #9: c(t19) -> b(t20), writes back after 9113 ms, client max gap 9230 ms; via dbproxy: back after 9097 ms, client max gap 9292 ms 
+1796727954718 19:05:54.718666700 pause #10: inject on primary b (term 20)
+1796727954719 19:05:54.719676 node b: pause
+1796727963749 19:06:03.749304200 node b: resume
+1796727963750 19:06:03.750320300 pause #10: healed
+1796727965966 19:06:05.966858600 pause #10: b(t20) -> a(t21), writes back after 9186 ms, client max gap 9235 ms; via dbproxy: back after 9087 ms, client max gap 9136 ms 
+1796727968260 19:06:08.260722100 reconcile: txns ok=7805 fail=2499 unknown=96 (present 11); rows=39080; lost=0 phantom=0 torn=0 duplicate=0 stray=0; snapshots=7818 increasing=true gaps=0 ; ERRORS=0
+1796727968322 19:06:08.322345700 dbproxy: exited with 1
+1796727968340 19:06:08.340109800 node c: exited with 1
+1796727968344 19:06:08.344064700 node b: exited with 1
+1796727968353 19:06:08.353178900 summary written to C:\Work\slackerdb\poc-runs\m4-D\summary.md

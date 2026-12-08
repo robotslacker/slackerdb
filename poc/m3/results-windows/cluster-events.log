@@ -1,0 +1,8 @@
+2026-12-08 18:47:30.388 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m3, nodeId=b, address=127.0.0.1:15433, lease=s3://m0-probe/m3-1796726845/lease.json, s3Endpoint=http://127.0.0.1:9000, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 18:47:30.415 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m3, nodeId=c, address=127.0.0.1:15434, lease=s3://m0-probe/m3-1796726845/lease.json, s3Endpoint=http://127.0.0.1:9000, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 18:47:31.141 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-08 18:47:31.166 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-08 18:48:03.510 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 18:48:06.900 INFO  lake - [CLUSTER] Node b is primary for term 2 (attach 3384 ms).
+2026-12-08 18:48:11.951 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m3, nodeId=a, address=127.0.0.1:15432, lease=s3://m0-probe/m3-1796726845/lease.json, s3Endpoint=http://127.0.0.1:9000, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 18:48:12.502 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15432; forwarding to the primary.

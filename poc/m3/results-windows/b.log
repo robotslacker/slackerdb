@@ -1,0 +1,16 @@
+2026-12-08 18:47:30.373 INFO  lake - [SERVER] SlackerDB server starting (PID:12096)...
+2026-12-08 18:47:30.377 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-08 18:47:30.377 INFO  lake - [SERVER] Build Time: 2026-12-08 18:34:31 +08:00
+2026-12-08 18:47:30.388 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m3, nodeId=b, address=127.0.0.1:15433, lease=s3://m0-probe/m3-1796726845/lease.json, s3Endpoint=http://127.0.0.1:9000, attachTimeout=PT4S, demoteTimeout=PT5S]
+2026-12-08 18:47:31.141 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-08 18:48:03.510 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-08 18:48:04.900 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-08 18:48:05.097 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-08 18:48:06.237 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m3-1796726845/lake' with data path 's3://m0-probe/m3-1796726845/data/'.
+2026-12-08 18:48:06.314 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m3-1796726845/lake_sys).
+2026-12-08 18:48:06.795 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-08 18:48:06.857 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-08 18:48:06.857 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-08 18:48:06.857 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-08 18:48:06.895 INFO  lake - [SERVER] Server is fully operational.
+2026-12-08 18:48:06.900 INFO  lake - [CLUSTER] Node b is primary for term 2 (attach 3384 ms).

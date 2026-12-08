@@ -1,0 +1,2 @@
+scenario,iteration,t0,primary_before,term_before,term_after,primary_after,recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms
+s3-outage-120s,1,1796727551585,a,1,2,a,127598,127739,true,,127694,127738

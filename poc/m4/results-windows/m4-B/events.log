@@ -1,0 +1,21 @@
+1796727530385 18:58:50.385493900 prefix m4-1796727530, work C:\Work\slackerdb\poc-runs\m4-B
+1796727531389 18:58:51.389453 dbproxy: started pid 27196
+1796727531413 18:58:51.413018600 node a: started pid 20980
+1796727535794 18:58:55.794835 node c: started pid 15488
+1796727535821 18:58:55.821632100 node b: started pid 8632
+1796727549365 18:59:09.365001700 cluster steady; latency direct p50 2733 us, p99 11279 us, via standby p50 2813 us, p99 12910 us, via dbproxy p50 2451 us, p99 11161 us
+1796727551588 18:59:11.588716300 s3-outage-120s #1: inject on primary a (term 1)
+1796727551589 18:59:11.589232300 toxiproxy: s3-a disabled
+1796727551595 18:59:11.595287 toxiproxy: s3-b disabled
+1796727551600 18:59:11.600539900 toxiproxy: s3-c disabled
+1796727560082 18:59:20.082254700 node a: exited with 3
+1796727561132 18:59:21.132592400 node a: started pid 4716
+1796727671612 19:01:11.612651 toxiproxy: s3-a enabled
+1796727671622 19:01:11.622916200 toxiproxy: s3-b enabled
+1796727671625 19:01:11.625586700 toxiproxy: s3-c enabled
+1796727671630 19:01:11.630810300 s3-outage-120s #1: healed
+1796727681370 19:01:21.370906400 s3-outage-120s #1: a(t1) -> a(t2), writes back after 127598 ms, client max gap 127739 ms; via dbproxy: back after 127694 ms, client max gap 127738 ms 
+1796727682899 19:01:22.899976300 reconcile: txns ok=1101 fail=152 unknown=8 (present 0); rows=5505; lost=0 phantom=0 torn=0 duplicate=0 stray=0; snapshots=1103 increasing=true gaps=0 ; ERRORS=0
+1796727682938 19:01:22.938707 node b: exited with 1
+1796727682942 19:01:22.942637900 node c: exited with 1
+1796727682970 19:01:22.970530800 summary written to C:\Work\slackerdb\poc-runs\m4-B\summary.md

@@ -1,0 +1,7 @@
+19:33:11.209 [lease-a] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a won term 1
+19:33:13.090 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a is primary for term 1
+19:34:33.104 [lease-a] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a won term 5
+19:34:35.496 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a is primary for term 5
+19:35:05.300 [lease-a] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node a lost term 5: renewal overdue
+19:35:49.154 [lease-a] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a won term 8
+19:35:51.776 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node a is primary for term 8

@@ -1,0 +1,5 @@
+18:56:01.806 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 3
+18:56:03.406 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 3
+18:56:41.972 [pg-biz-4-12] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 3: writer fenced
+18:58:19.869 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 9
+18:58:20.636 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 9

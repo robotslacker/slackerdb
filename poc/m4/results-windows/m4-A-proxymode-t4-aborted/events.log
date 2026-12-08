@@ -1,0 +1,392 @@
+1796729790740 19:36:30.740224400 prefix m4-1796729790, work C:\Work\slackerdb\poc-runs\m4-A
+1796729792275 19:36:32.275931700 dbproxy: started pid 14376
+1796729792303 19:36:32.303741600 node a: started pid 3364
+1796729796797 19:36:36.797025200 node c: started pid 11444
+1796729796817 19:36:36.817492800 node b: started pid 5892
+1796729807871 19:36:47.871536100 cluster steady; latency direct p50 2003 us, p99 8142 us, via standby p50 1688 us, p99 4207 us, via dbproxy p50 2652 us, p99 7295 us
+1796729810110 19:36:50.110190500 crash #1: inject on primary a (term 1)
+1796729810110 19:36:50.110998300 node a: kill -9 pid 3364
+1796729810115 19:36:50.115730500 crash #1: healed
+1796729810166 19:36:50.166450400 node a: exited with 1
+1796729811187 19:36:51.187315900 node a: started pid 768
+1796729820056 19:37:00.056233 crash #1: a(t1) -> b(t2), writes back after 7880 ms, client max gap 7926 ms; via dbproxy: back after 7882 ms, client max gap 7918 ms 
+1796729822303 19:37:02.303941300 crash #2: inject on primary b (term 2)
+1796729822303 19:37:02.303941300 node b: kill -9 pid 5892
+1796729822307 19:37:02.307045200 crash #2: healed
+1796729822354 19:37:02.354552300 node b: exited with 1
+1796729823371 19:37:03.371118600 node b: started pid 22424
+1796729831670 19:37:11.670909 crash #2: b(t2) -> a(t3), writes back after 7317 ms, client max gap 7375 ms; via dbproxy: back after 7312 ms, client max gap 7374 ms 
+1796729833914 19:37:13.914547600 crash #3: inject on primary a (term 3)
+1796729833914 19:37:13.914547600 node a: kill -9 pid 768
+1796729833917 19:37:13.917769200 crash #3: healed
+1796729833965 19:37:13.965130500 node a: exited with 1
+1796729834981 19:37:14.981365300 node a: started pid 5608
+1796729843619 19:37:23.619962200 crash #3: a(t3) -> c(t4), writes back after 7578 ms, client max gap 7676 ms; via dbproxy: back after 7685 ms, client max gap 7770 ms 
+1796729845861 19:37:25.861951800 crash #4: inject on primary c (term 4)
+1796729845861 19:37:25.861951800 node c: kill -9 pid 11444
+1796729845864 19:37:25.864973300 crash #4: healed
+1796729845905 19:37:25.905215300 node c: exited with 1
+1796729846927 19:37:26.927719 node c: started pid 9852
+1796729855246 19:37:35.246470100 crash #4: c(t4) -> b(t5), writes back after 7152 ms, client max gap 7233 ms; via dbproxy: back after 7263 ms, client max gap 7423 ms 
+1796729857463 19:37:37.463136900 crash #5: inject on primary b (term 5)
+1796729857463 19:37:37.463136900 node b: kill -9 pid 22424
+1796729857464 19:37:37.464247 crash #5: healed
+1796729857528 19:37:37.528565200 node b: exited with 1
+1796729858532 19:37:38.532638300 node b: started pid 18692
+1796729866070 19:37:46.070791400 crash #5: b(t5) -> a(t6), writes back after 6307 ms, client max gap 6507 ms; via dbproxy: back after 6494 ms, client max gap 6396 ms 
+1796729868290 19:37:48.290767800 crash #6: inject on primary a (term 6)
+1796729868291 19:37:48.291301100 node a: kill -9 pid 5608
+1796729868291 19:37:48.291838600 crash #6: healed
+1796729868367 19:37:48.367740200 node a: exited with 1
+1796729869373 19:37:49.373414 node a: started pid 4072
+1796729879877 19:37:59.877830400 crash #6: a(t6) -> b(t7), writes back after 9403 ms, client max gap 9611 ms; via dbproxy: back after 9506 ms, client max gap 9609 ms 
+1796729882120 19:38:02.120012900 crash #7: inject on primary b (term 7)
+1796729882120 19:38:02.120012900 node b: kill -9 pid 18692
+1796729882121 19:38:02.121554500 crash #7: healed
+1796729882180 19:38:02.180521300 node b: exited with 1
+1796729883189 19:38:03.189294600 node b: started pid 14036
+1796729892055 19:38:12.055071800 crash #7: b(t7) -> c(t8), writes back after 7888 ms, client max gap 8021 ms; via dbproxy: back after 7887 ms, client max gap 7914 ms 
+1796729894293 19:38:14.293220800 crash #8: inject on primary c (term 8)
+1796729894293 19:38:14.293220800 node c: kill -9 pid 9852
+1796729894295 19:38:14.295610100 crash #8: healed
+1796729894341 19:38:14.341097100 node c: exited with 1
+1796729895366 19:38:15.366908 node c: started pid 10676
+1796729904087 19:38:24.087624100 crash #8: c(t8) -> b(t9), writes back after 7731 ms, client max gap 7876 ms; via dbproxy: back after 7731 ms, client max gap 7874 ms 
+1796729906316 19:38:26.316309900 crash #9: inject on primary b (term 9)
+1796729906316 19:38:26.316309900 node b: kill -9 pid 14036
+1796729906319 19:38:26.319224300 crash #9: healed
+1796729906370 19:38:26.370537100 node b: exited with 1
+1796729907386 19:38:27.386461400 node b: started pid 20664
+1796729915487 19:38:35.487687700 crash #9: b(t9) -> a(t10), writes back after 7109 ms, client max gap 7249 ms; via dbproxy: back after 7109 ms, client max gap 7143 ms 
+1796729917723 19:38:37.723359700 crash #10: inject on primary a (term 10)
+1796729917723 19:38:37.723359700 node a: kill -9 pid 4072
+1796729917725 19:38:37.725414900 crash #10: healed
+1796729917771 19:38:37.771512600 node a: exited with 1
+1796729918782 19:38:38.782329300 node a: started pid 1984
+1796729927227 19:38:47.227723600 crash #10: a(t10) -> c(t11), writes back after 7461 ms, client max gap 7382 ms; via dbproxy: back after 7352 ms, client max gap 7380 ms 
+1796729929464 19:38:49.464590700 crash #11: inject on primary c (term 11)
+1796729929464 19:38:49.464590700 node c: kill -9 pid 10676
+1796729929467 19:38:49.467097500 crash #11: healed
+1796729929509 19:38:49.509913700 node c: exited with 1
+1796729930526 19:38:50.526184600 node c: started pid 22304
+1796729939539 19:38:59.539466700 crash #11: c(t11) -> a(t12), writes back after 8051 ms, client max gap 8057 ms; via dbproxy: back after 8049 ms, client max gap 8051 ms 
+1796729941787 19:39:01.787699200 crash #12: inject on primary a (term 12)
+1796729941788 19:39:01.788276400 node a: kill -9 pid 1984
+1796729941790 19:39:01.790428100 crash #12: healed
+1796729941837 19:39:01.837948400 node a: exited with 1
+1796729942858 19:39:02.858878400 node a: started pid 18936
+1796729951579 19:39:11.579504600 crash #12: a(t12) -> c(t13), writes back after 7590 ms, client max gap 7701 ms; via dbproxy: back after 7700 ms, client max gap 7809 ms 
+1796729953830 19:39:13.830082200 crash #13: inject on primary c (term 13)
+1796729953830 19:39:13.830082200 node c: kill -9 pid 22304
+1796729953830 19:39:13.830588 crash #13: healed
+1796729953880 19:39:13.880769600 node c: exited with 1
+1796729954897 19:39:14.897166600 node c: started pid 20280
+1796729964099 19:39:24.099609 crash #13: c(t13) -> b(t14), writes back after 7896 ms, client max gap 8012 ms; via dbproxy: back after 8163 ms, client max gap 8007 ms 
+1796729966335 19:39:26.335188100 crash #14: inject on primary b (term 14)
+1796729966335 19:39:26.335188100 node b: kill -9 pid 20664
+1796729966335 19:39:26.335188100 crash #14: healed
+1796729966393 19:39:26.393390600 node b: exited with 1
+1796729967417 19:39:27.417500500 node b: started pid 8396
+1796729976690 19:39:36.690618200 crash #14: b(t14) -> c(t15), writes back after 8255 ms, client max gap 8397 ms; via dbproxy: back after 8252 ms, client max gap 8287 ms 
+1796729978923 19:39:38.923449900 crash #15: inject on primary c (term 15)
+1796729978923 19:39:38.923449900 node c: kill -9 pid 20280
+1796729978925 19:39:38.925480500 crash #15: healed
+1796729978981 19:39:38.981727700 node c: exited with 1
+1796729979990 19:39:39.990987600 node c: started pid 4204
+1796729988623 19:39:48.623640200 crash #15: c(t15) -> a(t16), writes back after 7466 ms, client max gap 7630 ms; via dbproxy: back after 7612 ms, client max gap 7632 ms 
+1796729990842 19:39:50.842323800 crash #16: inject on primary a (term 16)
+1796729990842 19:39:50.842323800 node a: kill -9 pid 18936
+1796729990845 19:39:50.845363600 crash #16: healed
+1796729990890 19:39:50.890490600 node a: exited with 1
+1796729991906 19:39:51.906505200 node a: started pid 22136
+1796730000856 19:40:00.856151600 crash #16: a(t16) -> b(t17), writes back after 7946 ms, client max gap 7962 ms; via dbproxy: back after 7945 ms, client max gap 7958 ms 
+1796730003088 19:40:03.088302700 crash #17: inject on primary b (term 17)
+1796730003088 19:40:03.088302700 node b: kill -9 pid 8396
+1796730003090 19:40:03.090943900 crash #17: healed
+1796730003132 19:40:03.134500300 node b: exited with 1
+1796730004152 19:40:04.152270100 node b: started pid 2388
+1796730012644 19:40:12.644231600 crash #17: b(t17) -> a(t18), writes back after 7517 ms, client max gap 7554 ms; via dbproxy: back after 7520 ms, client max gap 7550 ms 
+1796730014864 19:40:14.864470600 crash #18: inject on primary a (term 18)
+1796730014864 19:40:14.864470600 node a: kill -9 pid 22136
+1796730014867 19:40:14.867523500 crash #18: healed
+1796730014922 19:40:14.922087 node a: exited with 1
+1796730015934 19:40:15.934545900 node a: started pid 18736
+1796730024370 19:40:24.370470 crash #18: a(t18) -> c(t19), writes back after 7419 ms, client max gap 7497 ms; via dbproxy: back after 7405 ms, client max gap 7492 ms 
+1796730026608 19:40:26.608829100 crash #19: inject on primary c (term 19)
+1796730026609 19:40:26.609395700 node c: kill -9 pid 4204
+1796730026611 19:40:26.611008200 crash #19: healed
+1796730026658 19:40:26.658054500 node c: exited with 1
+1796730027667 19:40:27.667841100 node c: started pid 7792
+1796730036413 19:40:36.413503700 crash #19: c(t19) -> a(t20), writes back after 7490 ms, client max gap 7625 ms; via dbproxy: back after 7753 ms, client max gap 7729 ms 
+1796730038646 19:40:38.646802100 crash #20: inject on primary a (term 20)
+1796730038646 19:40:38.646802100 node a: kill -9 pid 18736
+1796730038648 19:40:38.648102 crash #20: healed
+1796730038694 19:40:38.694578800 node a: exited with 1
+1796730039709 19:40:39.709580600 node a: started pid 18168
+1796730049032 19:40:49.032425800 crash #20: a(t20) -> b(t21), writes back after 8162 ms, client max gap 8329 ms; via dbproxy: back after 8271 ms, client max gap 8431 ms 
+1796730051360 19:40:51.360124900 crash #21: inject on primary b (term 21)
+1796730051360 19:40:51.360124900 node b: kill -9 pid 2388
+1796730051363 19:40:51.363243200 crash #21: healed
+1796730051413 19:40:51.413125200 node b: exited with 1
+1796730052427 19:40:52.427271600 node b: started pid 10620
+1796730061719 19:41:01.719396800 crash #21: b(t21) -> a(t22), writes back after 8106 ms, client max gap 8227 ms; via dbproxy: back after 8260 ms, client max gap 8274 ms 
+1796730064020 19:41:04.020295600 crash #22: inject on primary a (term 22)
+1796730064020 19:41:04.020295600 node a: kill -9 pid 18168
+1796730064020 19:41:04.020295600 crash #22: healed
+1796730064074 19:41:04.074982700 node a: exited with 1
+1796730065093 19:41:05.093826800 node a: started pid 6156
+1796730074627 19:41:14.627348400 crash #22: a(t22) -> b(t23), writes back after 8538 ms, client max gap 8614 ms; via dbproxy: back after 8445 ms, client max gap 8610 ms 
+1796730076884 19:41:16.884315900 crash #23: inject on primary b (term 23)
+1796730076884 19:41:16.884905 node b: kill -9 pid 10620
+1796730076886 19:41:16.886539 crash #23: healed
+1796730076934 19:41:16.934617200 node b: exited with 1
+1796730077949 19:41:17.949676700 node b: started pid 7828
+1796730087266 19:41:27.266852 crash #23: b(t23) -> a(t24), writes back after 8164 ms, client max gap 8280 ms; via dbproxy: back after 8269 ms, client max gap 8388 ms 
+1796730089502 19:41:29.502162600 crash #24: inject on primary a (term 24)
+1796730089502 19:41:29.502162600 node a: kill -9 pid 6156
+1796730089506 19:41:29.506124200 crash #24: healed
+1796730089553 19:41:29.553764200 node a: exited with 1
+1796730090564 19:41:30.564080200 node a: started pid 24916
+1796730100042 19:41:40.042500100 crash #24: a(t24) -> c(t25), writes back after 8346 ms, client max gap 8352 ms; via dbproxy: back after 8452 ms, client max gap 8351 ms 
+1796730102309 19:41:42.309897100 crash #25: inject on primary c (term 25)
+1796730102309 19:41:42.309897100 node c: kill -9 pid 7792
+1796730102313 19:41:42.313081600 crash #25: healed
+1796730102354 19:41:42.354517200 node c: exited with 1
+1796730103375 19:41:43.375683600 node c: started pid 20968
+1796730112895 19:41:52.895332500 crash #25: c(t25) -> b(t26), writes back after 8426 ms, client max gap 8599 ms; via dbproxy: back after 8532 ms, client max gap 8481 ms 
+1796730115140 19:41:55.140321600 crash #26: inject on primary b (term 26)
+1796730115140 19:41:55.140321600 node b: kill -9 pid 7828
+1796730115144 19:41:55.144090800 crash #26: healed
+1796730115197 19:41:55.197770400 node b: exited with 1
+1796730116217 19:41:56.217921700 node b: started pid 14124
+1796730125277 19:42:05.277033600 crash #26: b(t26) -> a(t27), writes back after 8023 ms, client max gap 8129 ms; via dbproxy: back after 8020 ms, client max gap 8001 ms 
+1796730127528 19:42:07.528781800 crash #27: inject on primary a (term 27)
+1796730127528 19:42:07.528781800 node a: kill -9 pid 24916
+1796730127528 19:42:07.528781800 crash #27: healed
+1796730127581 19:42:07.581011 node a: exited with 1
+1796730128594 19:42:08.594085500 node a: started pid 17424
+1796730137570 19:42:17.570009300 crash #27: a(t27) -> c(t28), writes back after 8015 ms, client max gap 8103 ms; via dbproxy: back after 8013 ms, client max gap 8097 ms 
+1796730139865 19:42:19.865083400 crash #28: inject on primary c (term 28)
+1796730139865 19:42:19.865083400 node c: kill -9 pid 20968
+1796730139865 19:42:19.865083400 crash #28: healed
+1796730139916 19:42:19.916072600 node c: exited with 1
+1796730140931 19:42:20.931358600 node c: started pid 4472
+1796730151034 19:42:31.034924 crash #28: c(t28) -> b(t29), writes back after 9045 ms, client max gap 9207 ms; via dbproxy: back after 9046 ms, client max gap 9205 ms 
+1796730153277 19:42:33.277323900 crash #29: inject on primary b (term 29)
+1796730153277 19:42:33.277323900 node b: kill -9 pid 14124
+1796730153280 19:42:33.281259400 crash #29: healed
+1796730153366 19:42:33.366968500 node b: exited with 1
+1796730154386 19:42:34.386876200 node b: started pid 14316
+1796730164625 19:42:44.625930500 crash #29: b(t29) -> c(t30), writes back after 9307 ms, client max gap 9501 ms; via dbproxy: back after 9307 ms, client max gap 9392 ms 
+1796730166882 19:42:46.882362800 crash #30: inject on primary c (term 30)
+1796730166882 19:42:46.882362800 node c: kill -9 pid 4472
+1796730166883 19:42:46.883491400 crash #30: healed
+1796730166935 19:42:46.935627100 node c: exited with 1
+1796730167942 19:42:47.942774800 node c: started pid 16132
+1796730177526 19:42:57.526434300 crash #30: c(t30) -> b(t31), writes back after 8574 ms, client max gap 8591 ms; via dbproxy: back after 8572 ms, client max gap 8588 ms 
+1796730179763 19:42:59.763031600 crash-stay-down #1: inject on primary b (term 31)
+1796730179763 19:42:59.763031600 node b: kill -9 pid 14316
+1796730179765 19:42:59.765386500 crash-stay-down #1: healed
+1796730179818 19:42:59.818254900 node b: exited with 1
+1796730180823 19:43:00.823360400 node b: held down for 30000 ms
+1796730190124 19:43:10.124836700 crash-stay-down #1: b(t31) -> a(t32), writes back after 8205 ms, client max gap 8219 ms; via dbproxy: back after 8305 ms, client max gap 9572 ms 
+1796730210842 19:43:30.842570200 node b: started pid 27016
+1796730213642 19:43:33.642572400 steady after 22502 ms; not steady because {node b not running=40, probe via b: 08001 Connection to 127.0.0.1:15433 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730213647 19:43:33.647610 crash-stay-down #2: inject on primary a (term 32)
+1796730213648 19:43:33.648633200 node a: kill -9 pid 17424
+1796730213652 19:43:33.652820600 crash-stay-down #2: healed
+1796730213709 19:43:33.709989700 node a: exited with 1
+1796730214722 19:43:34.722472800 node a: held down for 30000 ms
+1796730227087 19:43:47.087073900 crash-stay-down #2: a(t32) -> b(t33), writes back after 8851 ms, client max gap 9031 ms; via dbproxy: back after 11359 ms, client max gap 9028 ms 
+1796730244741 19:44:04.741094900 node a: started pid 16940
+1796730247606 19:44:07.606478400 steady after 19514 ms; not steady because {node a not running=33, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=3}
+1796730247610 19:44:07.610897100 crash-stay-down #3: inject on primary b (term 33)
+1796730247610 19:44:07.610897100 node b: kill -9 pid 27016
+1796730247614 19:44:07.614099200 crash-stay-down #3: healed
+1796730247669 19:44:07.669703700 node b: exited with 1
+1796730248681 19:44:08.681298900 node b: held down for 30000 ms
+1796730260772 19:44:20.772718 crash-stay-down #3: b(t33) -> c(t34), writes back after 8270 ms, client max gap 8397 ms; via dbproxy: back after 11031 ms, client max gap 8396 ms 
+1796730278699 19:44:38.699019400 node b: started pid 10092
+1796730281311 19:44:41.311708100 steady after 19526 ms; not steady because {node b not running=34, probe via b: 08001 Connection to 127.0.0.1:15433 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730281317 19:44:41.317238100 crash-stay-down #4: inject on primary c (term 34)
+1796730281317 19:44:41.317238100 node c: kill -9 pid 16132
+1796730281320 19:44:41.320716200 crash-stay-down #4: healed
+1796730281384 19:44:41.384496600 node c: exited with 1
+1796730282387 19:44:42.387995800 node c: held down for 30000 ms
+1796730293778 19:44:53.778648600 crash-stay-down #4: c(t34) -> a(t35), writes back after 9321 ms, client max gap 9476 ms; via dbproxy: back after 10360 ms, client max gap 11625 ms 
+1796730312414 19:45:12.414525200 node c: started pid 24556
+1796730314874 19:45:14.874117600 steady after 20080 ms; not steady because {node c not running=35, probe via c: 08001 Connection to 127.0.0.1:15434 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730314880 19:45:14.880080600 crash-stay-down #5: inject on primary a (term 35)
+1796730314880 19:45:14.880080600 node a: kill -9 pid 16940
+1796730314883 19:45:14.883583700 crash-stay-down #5: healed
+1796730314948 19:45:14.948743400 node a: exited with 1
+1796730315958 19:45:15.958072100 node a: held down for 30000 ms
+1796730326194 19:45:26.194343700 crash-stay-down #5: a(t35) -> c(t36), writes back after 9136 ms, client max gap 9213 ms; via dbproxy: back after 9238 ms, client max gap 9821 ms 
+1796730345974 19:45:45.974337700 node a: started pid 25156
+1796730348632 19:45:48.632877 steady after 21423 ms; not steady because {node a not running=38, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730348641 19:45:48.641154200 crash-stay-down #6: inject on primary c (term 36)
+1796730348641 19:45:48.641154200 node c: kill -9 pid 24556
+1796730348644 19:45:48.644272100 crash-stay-down #6: healed
+1796730348709 19:45:48.709968600 node c: exited with 1
+1796730349717 19:45:49.717106400 node c: held down for 30000 ms
+1796730360390 19:46:00.390112800 crash-stay-down #6: c(t36) -> a(t37), writes back after 9470 ms, client max gap 9485 ms; via dbproxy: back after 9620 ms, client max gap 9557 ms 
+1796730379727 19:46:19.727392600 node c: started pid 15612
+1796730382455 19:46:22.455079900 steady after 21057 ms; not steady because {node c not running=37, probe via c: 08001 Connection to 127.0.0.1:15434 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730382460 19:46:22.460453 crash-stay-down #7: inject on primary a (term 37)
+1796730382460 19:46:22.460453 node a: kill -9 pid 25156
+1796730382462 19:46:22.462490100 crash-stay-down #7: healed
+1796730382539 19:46:22.539077 node a: exited with 1
+1796730383543 19:46:23.543613400 node a: held down for 30000 ms
+1796730393763 19:46:33.763341300 crash-stay-down #7: a(t37) -> b(t38), writes back after 9193 ms, client max gap 9381 ms; via dbproxy: back after 9193 ms, client max gap 9380 ms 
+1796730413567 19:46:53.567950300 node a: started pid 20672
+1796730416702 19:46:56.702372400 steady after 21926 ms; not steady because {node a not running=38, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=3}
+1796730416705 19:46:56.705562900 crash-stay-down #8: inject on primary b (term 38)
+1796730416705 19:46:56.705562900 node b: kill -9 pid 10092
+1796730416706 19:46:56.706093700 crash-stay-down #8: healed
+1796730416765 19:46:56.765532200 node b: exited with 1
+1796730417777 19:46:57.777620400 node b: held down for 30000 ms
+1796730430154 19:47:10.154581300 crash-stay-down #8: b(t38) -> c(t39), writes back after 9372 ms, client max gap 9443 ms; via dbproxy: back after 11393 ms, client max gap 9442 ms 
+1796730447798 19:47:27.798237 node b: started pid 24436
+1796730450623 19:47:30.623075800 steady after 19463 ms; not steady because {node b not running=33, probe via b: 08001 Connection to 127.0.0.1:15433 refused. Check that the hostname and port are correct and that the postmaster is accepting=3}
+1796730450626 19:47:30.626710300 crash-stay-down #9: inject on primary c (term 39)
+1796730450626 19:47:30.626710300 node c: kill -9 pid 15612
+1796730450630 19:47:30.630042 crash-stay-down #9: healed
+1796730450695 19:47:30.695107600 node c: exited with 1
+1796730451708 19:47:31.708862800 node c: held down for 30000 ms
+1796730459867 19:47:39.867259700 node a: exited with 3
+1796730460882 19:47:40.882093800 node a: started pid 9256
+1796730470338 19:47:50.338753800 crash-stay-down #9: c(t39) -> b(t41), writes back after 17678 ms, client max gap 17878 ms; via dbproxy: back after 17676 ms, client max gap 17779 ms 
+1796730481729 19:48:01.729158100 node c: started pid 3160
+1796730484373 19:48:04.373174500 steady after 13030 ms; not steady because {node c not running=21, probe via c: 08001 Connection to 127.0.0.1:15434 refused. Check that the hostname and port are correct and that the postmaster is accepting=2}
+1796730484375 19:48:04.375962200 crash-stay-down #10: inject on primary b (term 41)
+1796730484375 19:48:04.375962200 node b: kill -9 pid 24436
+1796730484378 19:48:04.378617900 crash-stay-down #10: healed
+1796730484442 19:48:04.442872200 node b: exited with 1
+1796730485452 19:48:05.452175600 node b: held down for 30000 ms
+1796730494228 19:48:14.228059600 node c: exited with 3
+1796730495236 19:48:15.236240500 node c: started pid 25192
+1796730503828 19:48:23.828652500 node a: exited with 3
+1796730504834 19:48:24.834688600 node a: started pid 21412
+1796730512387 19:48:32.387267300 node c: exited with 3
+1796730513408 19:48:33.408930100 node c: started pid 13568
+1796730515467 19:48:35.467356800 node b: started pid 4032
+1796730521262 19:48:41.262952500 node a: exited with 3
+1796730522277 19:48:42.277077100 node a: started pid 21576
+1796730529703 19:48:49.703775100 node c: exited with 3
+1796730530725 19:48:50.725336600 node c: started pid 18008
+1796730538394 19:48:58.394864200 node b: exited with 3
+1796730539415 19:48:59.415883400 node b: started pid 11100
+1796730546453 19:49:06.453948 crash-stay-down #10: b(t41) -> c(t48), writes back after -1 ms, client max gap 0 ms; via dbproxy: back after -1 ms, client max gap 0 ms no write within 60 s; no write via dbproxy within 60 s
+1796730547520 19:49:07.520703500 node c: exited with 3
+1796730548538 19:49:08.538912800 node c: started pid 15056
+1796730556251 19:49:16.251919600 node a: exited with 3
+1796730557274 19:49:17.274666100 node a: started pid 15972
+1796730564815 19:49:24.815412100 node b: exited with 3
+1796730565834 19:49:25.834829 node b: started pid 6332
+1796730573730 19:49:33.730432200 node a: exited with 3
+1796730574748 19:49:34.748982100 node a: started pid 1984
+1796730582341 19:49:42.341921900 node b: exited with 3
+1796730583364 19:49:43.364495100 node b: started pid 15568
+1796730591025 19:49:51.025605400 node a: exited with 3
+1796730592042 19:49:52.042477700 node a: started pid 14316
+1796730599743 19:49:59.743329700 node b: exited with 3
+1796730600758 19:50:00.758478300 node b: started pid 12812
+1796730608422 19:50:08.422075400 node a: exited with 3
+1796730609434 19:50:09.434292800 node a: started pid 17860
+1796730617261 19:50:17.261236200 node c: exited with 3
+1796730618279 19:50:18.279662900 node c: started pid 2540
+1796730625792 19:50:25.792322 node a: exited with 3
+1796730626803 19:50:26.803558900 node a: started pid 14568
+1796730634642 19:50:34.642736700 node c: exited with 3
+1796730635654 19:50:35.654490200 node c: started pid 25680
+1796730644068 19:50:44.068138700 node a: exited with 3
+1796730645076 19:50:45.076162400 node a: started pid 20428
+1796730653302 19:50:53.302555200 node b: exited with 3
+1796730654322 19:50:54.322546 node b: started pid 8124
+1796730662682 19:51:02.682338800 node a: exited with 3
+1796730663692 19:51:03.692428100 node a: started pid 6572
+1796730668484 19:51:08.484458500 not steady for 120000 ms because {node a not running=15, node b not running=8, node c not running=8, probe via a: 08001 Connection attempt timed out.=1, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=69, probe via a: 08001 The connection attempt failed.=7, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary b at 127.0.0.1:25433 is unreachable (Connection reset) =36, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary c at 127.0.0.1:25434 is unreachable (Connection reset) =17}
+1796730668485 19:51:08.485103700 crash-stay-down #11: cluster not steady after 120 s; skipping
+1796730668485 19:51:08.485103700 crash-stay-down #11: ?(t-1) -> ?(t-1), writes back after -1 ms, client max gap -1 ms; via dbproxy: back after -1 ms, client max gap -1 ms not steady
+1796730672031 19:51:12.031411100 node b: exited with 3
+1796730673041 19:51:13.041549300 node b: started pid 2316
+1796730681093 19:51:21.093039200 node a: exited with 3
+1796730682117 19:51:22.117083200 node a: started pid 16020
+1796730689577 19:51:29.577990300 node c: exited with 3
+1796730690591 19:51:30.591862500 node c: started pid 4380
+1796730698465 19:51:38.465409300 node a: exited with 3
+1796730699489 19:51:39.489003 node a: started pid 9472
+1796730707350 19:51:47.350454300 node c: exited with 3
+1796730708364 19:51:48.364557 node c: started pid 13276
+1796730715840 19:51:55.840246100 node b: exited with 3
+1796730716860 19:51:56.860319600 node b: started pid 10548
+1796730724598 19:52:04.598012900 node c: exited with 3
+1796730725607 19:52:05.607417 node c: started pid 15376
+1796730733402 19:52:13.402865500 node b: exited with 3
+1796730734409 19:52:14.409352900 node b: started pid 21316
+1796730742547 19:52:22.547307600 node c: exited with 3
+1796730743565 19:52:23.565938700 node c: started pid 26524
+1796730752212 19:52:32.212421500 node a: exited with 3
+1796730753230 19:52:33.230155600 node a: started pid 4144
+1796730761165 19:52:41.165725300 node c: exited with 3
+1796730762180 19:52:42.180452 node c: started pid 13216
+1796730769836 19:52:49.836192 node b: exited with 3
+1796730770847 19:52:50.847058400 node b: started pid 13492
+1796730778520 19:52:58.520547400 node a: exited with 3
+1796730779540 19:52:59.540632200 node a: started pid 7496
+1796730787749 19:53:07.749024 node b: exited with 3
+1796730788764 19:53:08.764947400 node b: started pid 24488
+1796730789523 19:53:09.523824100 not steady for 120000 ms because {node a not running=9, node b not running=11, node c not running=10, probe via a: 08001 Connection attempt timed out.=1, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=39, probe via a: 08001 The connection attempt failed.=4, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary b at 127.0.0.1:25433 is unreachable (Connection reset) =45, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary c at 127.0.0.1:25434 is unreachable (Connection reset) =46}
+1796730789523 19:53:09.523824100 crash-stay-down #12: cluster not steady after 120 s; skipping
+1796730789523 19:53:09.523824100 crash-stay-down #12: ?(t-1) -> ?(t-1), writes back after -1 ms, client max gap -1 ms; via dbproxy: back after -1 ms, client max gap -1 ms not steady
+1796730797148 19:53:17.148474300 node c: exited with 3
+1796730798159 19:53:18.159043700 node c: started pid 9944
+1796730806532 19:53:26.532881 node b: exited with 3
+1796730807544 19:53:27.544680100 node b: started pid 20052
+1796730815265 19:53:35.265416700 node a: exited with 3
+1796730816280 19:53:36.280082300 node a: started pid 10608
+1796730824016 19:53:44.016723 node c: exited with 3
+1796730825034 19:53:45.034409900 node c: started pid 16944
+1796730832846 19:53:52.846762 node a: exited with 3
+1796730833861 19:53:53.861675 node a: started pid 12336
+1796730841455 19:54:01.455840800 node b: exited with 3
+1796730842472 19:54:02.472314400 node b: started pid 12884
+1796730850059 19:54:10.059848300 node c: exited with 3
+1796730851083 19:54:11.083880900 node c: started pid 21476
+1796730858781 19:54:18.781145200 node a: exited with 3
+1796730859790 19:54:19.790907200 node a: started pid 2248
+1796730867505 19:54:27.505625300 node c: exited with 3
+1796730868514 19:54:28.514361200 node c: started pid 15812
+1796730876239 19:54:36.239033400 node a: exited with 3
+1796730877255 19:54:37.255466600 node a: started pid 7748
+1796730884614 19:54:44.614316800 node b: exited with 3
+1796730885622 19:54:45.622724200 node b: started pid 1728
+1796730893081 19:54:53.081233500 node c: exited with 3
+1796730894094 19:54:54.094461700 node c: started pid 11416
+1796730901779 19:55:01.779755200 node a: exited with 3
+1796730902787 19:55:02.787292300 node a: started pid 18648
+1796730910356 19:55:10.356955800 node b: exited with 3
+1796730910864 19:55:10.864283200 not steady for 120000 ms because {node a not running=10, node b not running=7, node c not running=11, probe via a: 08001 Connection attempt timed out.=1, probe via a: 08001 Connection to 127.0.0.1:15432 refused. Check that the hostname and port are correct and that the postmaster is accepting=51, probe via a: 08001 The connection attempt failed.=5, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary b at 127.0.0.1:25433 is unreachable (Connection reset) =34, probe via a: 57P03 FATAL: node a is not the primary and cannot forward: the primary c at 127.0.0.1:25434 is unreachable (Connection reset) =43}
+1796730910864 19:55:10.864283200 crash-stay-down #13: cluster not steady after 120 s; skipping
+1796730910864 19:55:10.864283200 crash-stay-down #13: ?(t-1) -> ?(t-1), writes back after -1 ms, client max gap -1 ms; via dbproxy: back after -1 ms, client max gap -1 ms not steady
+1796730911368 19:55:11.368331200 node b: started pid 25088
+1796730919330 19:55:19.330920300 node c: exited with 3
+1796730920335 19:55:20.335287700 node c: started pid 6292
+1796730927543 19:55:27.543543300 node b: exited with 3
+1796730928549 19:55:28.549657600 node b: started pid 21388
+1796730935891 19:55:35.891034 node a: exited with 3
+1796730936896 19:55:36.896837400 node a: started pid 11204
+1796730944083 19:55:44.083666900 node c: exited with 3
+1796730945088 19:55:45.088415600 node c: started pid 16744
+1796730952497 19:55:52.497611 node a: exited with 3
+1796730953509 19:55:53.509107 node a: started pid 26532
+1796730961454 19:56:01.454048300 node b: exited with 3
+1796730962459 19:56:02.459112900 node b: started pid 8176
+1796730970451 19:56:10.451137100 node a: exited with 3
+1796730971462 19:56:11.462339200 node a: started pid 20504
+1796730979199 19:56:19.199226300 node b: exited with 3
+1796730980206 19:56:20.206730600 node b: started pid 10588
+1796730988360 19:56:28.360772700 node a: exited with 3
+1796730989367 19:56:29.367121200 node a: started pid 23768
+1796730997449 19:56:37.449862300 node b: exited with 3
+1796730998460 19:56:38.460244200 node b: started pid 1616

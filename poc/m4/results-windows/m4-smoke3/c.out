@@ -1,0 +1,5 @@
+18:55:50.513 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 2
+18:55:52.235 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 2
+18:56:52.263 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 5
+18:56:55.338 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 5
+18:57:24.121 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 5: renewal overdue
