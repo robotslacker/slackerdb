@@ -23,7 +23,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 | # | 问题 | 决定 |
 | --- | --- | --- |
 | 7 | 新主在挂载中崩溃（连续两次故障）切换 11–12 秒，超过 10 秒 | 闸口 3 的 10 秒只针对单一故障；连续故障单独记录（M4：p50 11.3 秒、max 11.8 秒），租约超时保持 5 秒 |
-| 8 | 提交延迟随快照数增长（3 小时内 p50 23 → 228 ms，期间无表维护） | 与集群机制无关，移出闸口 3，作为底层问题单独跟踪；「表维护运行中换主」的测试放到工程化阶段。2026-12-07 查明根因在 moraine，已提上游 issue [#578](https://github.com/morainedb/moraine/issues/578)，本地修复验证有效，见「提交延迟增长：根因与修复」 |
+| 8 | 提交延迟随快照数增长（3 小时内 p50 23 → 228 ms，期间无表维护） | 与集群机制无关，移出闸口 3；「表维护运行中换主」的测试放到工程化阶段。根因在 moraine，issue [#578](https://github.com/morainedb/moraine/issues/578)，修复 PR [#581](https://github.com/morainedb/moraine/pull/581)；**工程化阶段默认开启定期过期快照**。见「提交延迟增长：根因与修复」 |
 | 2 | 客户端接入方式 | PoC 除 JDBC 多主机串直连节点外，**还要验证经 dbproxy 接入**（M5），纳入闸口 3 |
 | 5 | AWS S3 实测 | 本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储（SILO）为准 |
 
@@ -529,7 +529,7 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 
 ## 提交延迟增长：根因与修复（Mac · 本地磁盘）
 
-M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。根因在 moraine：每次带内联数据的提交都把湖里**全部快照记录**扫一遍，提交成本与快照总数成正比，不做维护就没有上限。定期过期快照可以把它压回去；修掉扫描后提交耗时与快照数无关。已向上游提 issue [morainedb/moraine#578](https://github.com/morainedb/moraine/issues/578)（只提 issue，未发 PR）；修复在本地 `~/work/moraine` 的 `perf/schema-versions-complete` 分支（`cd7e978`），未推送。
+M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。根因在 moraine：每次带内联数据的提交都把湖里**全部快照记录**扫一遍，提交成本与快照总数成正比，不做维护就没有上限。定期过期快照可以把它压回去；修掉扫描后提交耗时与快照数无关。已向上游提 issue [morainedb/moraine#578](https://github.com/morainedb/moraine/issues/578)，修复已提交 PR [morainedb/moraine#581](https://github.com/morainedb/moraine/pull/581)（分支 `perf/schema-versions-complete`）。
 
 **定位**
 
@@ -576,9 +576,18 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 | 修复前建的 6 万快照的湖，用修复后的扩展 | p50 34–35 ms，与修复前相同（无标志，走原逻辑，读写正常） |
 | DDL 对比 | 修复前后结果完全一致 |
 
-**顺带发现**：在 DuckDB CLI 里把 `BEGIN; INSERT; COMMIT;` 写在同一行执行时，moraine 的提交在 DuckDB 工作线程上栈溢出（SIGBUS，崩溃报告确认）；DuckDB JDBC 驱动加载同一扩展时进程以 SIGILL 退出，可能同因，未核实；`SET threads = 1` 可避开。SlackerDB 的运行中没有遇到。打 Windows 包前需确认 dbserver 的提交不会在工作线程上执行（Windows 线程默认栈更小），可另向上游报告。修复前后的两个版本在大量清理后重新挂载时都会打印「row summary … not found」等警告，与本修复无关。
+**修复前后的两个版本**在大量清理后重新挂载时都会打印「row summary … not found」等警告，与本修复无关。
 
-**待定**：是否向上游发 PR；工程化阶段的维护策略（建议默认打开定期过期快照，间隔 10 分钟到 1 小时，并在维护运行时重做故障测试；届时 M4 对账的「快照号无空洞」要改为只检查保留下来的快照）。
+### 顺带发现：提交在 DuckDB 工作线程上栈溢出（上游 issue [#579](https://github.com/morainedb/moraine/issues/579)）
+
+- **现象**：DuckDB 执行显式 `COMMIT` 时，如果这条语句的任务恰好落在 DuckDB 的工作线程上，moraine 的提交会把该线程的栈撑爆，进程直接退出（DuckDB CLI 为 SIGBUS，DuckDB JDBC 驱动为 SIGILL，崩溃报告均指向 `MoraineCatalogHandle::block_on_commit`，线程为 `TaskScheduler::ExecuteForever`）。
+- **复现（纯上游 `main` 构建，macOS）**：显式 `BEGIN` / `INSERT` / `COMMIT` 循环 200 次、默认线程数（12）——5 次运行全部崩溃，在第 2–29 次提交之间；`SET threads = 1` 或自动提交时不崩溃。崩溃时机随机，取决于哪个线程执行该任务。
+- **原因**：提交的 future 按值在 `block_on_commit`（190 KB）、`Runtime::block_on`（142 KB）、`poll`（190 KB）三层栈帧里各存一份，合计约 522 KB，超过 macOS 工作线程默认的 512 KB 栈。Linux 默认 8 MB 无问题；**Windows 默认通常 1 MB，只剩约一半余量**，且 MSVC 下的栈帧大小未测。
+- **修法（本地已验证）**：把提交的 future 放到堆上（`Box::pin`）。同一复现 5 次全部通过；上游 e2e 在 macOS 上本身就因这个问题随机失败（`main` 44 个失败，其中 40 个 SIGBUS），加上这个修法后 e2e 全部通过（450 个测试与 263 个 sqllogictest 断言）。修法在本地分支 `fix/commit-future-on-heap`，未推送，未发 PR。
+- **为什么 SlackerDB 的运行没遇到**：dbserver 默认把 DuckDB 线程数设为「80% 内存（GB）÷ 10」，至少 1。测试 Mac 为 16 GB，算出来是 1 个线程，没有工作线程。dbserver 把客户端的 `COMMIT` 作为 SQL 语句交给 DuckDB 执行，线程数 ≥ 2 时就可能落到工作线程上：**内存 ≥ 20 GB 的服务器默认就会是 2 个以上线程**。
+- **对 Windows 验证的要求**：在 Windows 上运行时把线程数设为 ≥ 2（或用内存 ≥ 20 GB 的机器），以显式 `COMMIT` 持续写入，确认不崩溃；在上游修复前，若出现崩溃，临时办法是把 dbserver 的 `threads` 设为 1。
+
+**已决定（2026-12-07）**：工程化阶段**默认开启定期过期快照**（间隔 10 分钟到 1 小时），即使上游合入修复也开启，用于回收存储；并在维护运行时重做故障测试，届时 M4 对账的「快照号无空洞」改为只检查保留下来的快照。修复已提交上游 PR [#581](https://github.com/morainedb/moraine/pull/581)。
 
 ## 待确认问题与风险
 
@@ -591,13 +600,14 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 5. ~~AWS S3 实测~~：已决定（2026-12-07）本轮不做，短期也不考虑；PoC 与闸口 3 只以 S3 兼容存储为准。
 6. ~~凭据错误无限重试的上游修复~~：已按 (a) 提交 [morainedb/moraine#560](https://github.com/morainedb/moraine/pull/560)，并就 (b) 提了 [slatedb/slatedb#2320](https://github.com/slatedb/slatedb/issues/2320)。
 7. ~~新主在挂载中崩溃（连续两次故障）时切换约 11–12 秒，超过闸口 3 的 10 秒~~：已决定闸口 3 的 10 秒只针对单一故障，连续故障单独记录；租约超时保持 5 秒（未采用「降到 4 秒」：对存储抖动更敏感，且需重跑 M4）。
-8. ~~提交延迟随快照数增长（3 小时内 23 → 228 ms）~~：与集群机制无关，移出闸口 3。根因在 moraine（每次提交扫一遍全部快照），已提 issue [#578](https://github.com/morainedb/moraine/issues/578)，本地修复验证有效，见「提交延迟增长：根因与修复」。与集群相关的只剩「表维护（大写事务）进行中换主」，放到工程化阶段测试。
+8. ~~提交延迟随快照数增长（3 小时内 23 → 228 ms）~~：与集群机制无关，移出闸口 3。根因在 moraine（每次提交扫一遍全部快照），issue [#578](https://github.com/morainedb/moraine/issues/578)，修复 PR [#581](https://github.com/morainedb/moraine/pull/581)；工程化阶段默认开启定期过期快照。见「提交延迟增长：根因与修复」。与集群相关的只剩「表维护（大写事务）进行中换主」，放到工程化阶段测试。
 
 **风险**
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
 | moraine 在 S3 上挂载耗时超过 2 秒 | 切换时间超过 10 秒 | M0 实测；必要时缩短租约超时，或研究让挂载提速的上游改动 |
+| 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；修法（`Box::pin`）已在本地验证 |
 | SlateDB 写失败时无限重试，挂载与提交可能永不返回 | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程 |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
