@@ -3,6 +3,9 @@
 > **2026-12-07 起 moraine 改在独立克隆中维护**（https://github.com/robotslacker/moraine ，`main` 分支）。文中的
 > `moraine/...`、`C:/src/slackerdb/moraine/...` 路径指当时 SlackerDB 仓库里的副本，在独立克隆中对应仓库根目录；
 > 子模块在克隆的根目录执行 `git submodule update --init --depth 1 duckdb extension-ci-tools` 初始化。
+>
+> **集群 PoC 测试用 fork `main` 不早于 `171e974` 的构建**（含 #556、#557、#560、#581、#583），步骤与验证项见
+> [../CLUSTER-POC-TEST-GUIDE.md](../CLUSTER-POC-TEST-GUIDE.md)。下文 5.x 的记录是 2026-12-07 的结果，未在新构建上重跑。
 
 状态：**已验证**（2026-12-07，DuckDB v2.0.1）。上游 CI 以「Windows is unverified」为由排除了 `windows_amd64`
 （见 `.github/workflows/extension.yml`），本说明按此机器上的实测结果编写，记录每一步的通过/失败、报错原文与耗时。
