@@ -2,6 +2,7 @@
 
 本文写给在 Windows 或 Linux 上复跑集群 PoC 测试的人。设计、Mac 上的结果和各项决定见
 [CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)。两个平台的步骤相同，差别单独标出。
+Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CLUSTER-POC-WINDOWS-RESULTS.md)。
 
 ## 1. 要证明什么
 
