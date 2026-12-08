@@ -47,7 +47,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 **待办**
 
 - Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4 与 M5（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
-- 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
+- 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581)、[#583](https://github.com/morainedb/moraine/pull/583) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
 
@@ -584,7 +584,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 - **现象**：DuckDB 执行显式 `COMMIT` 时，如果这条语句的任务恰好落在 DuckDB 的工作线程上，moraine 的提交会把该线程的栈撑爆，进程直接退出（DuckDB CLI 为 SIGBUS，DuckDB JDBC 驱动为 SIGILL，崩溃报告均指向 `MoraineCatalogHandle::block_on_commit`，线程为 `TaskScheduler::ExecuteForever`）。
 - **复现（纯上游 `main` 构建，macOS）**：显式 `BEGIN` / `INSERT` / `COMMIT` 循环 200 次、默认线程数（12）——5 次运行全部崩溃，在第 2–29 次提交之间；`SET threads = 1` 或自动提交时不崩溃。崩溃时机随机，取决于哪个线程执行该任务。
 - **原因**：提交的 future 按值在 `block_on_commit`（190 KB）、`Runtime::block_on`（142 KB）、`poll`（190 KB）三层栈帧里各存一份，合计约 522 KB，超过 macOS 工作线程默认的 512 KB 栈。Linux 默认 8 MB 无问题；**Windows 默认通常 1 MB，只剩约一半余量**，且 MSVC 下的栈帧大小未测。
-- **修法（本地已验证）**：把提交的 future 放到堆上（`Box::pin`）。同一复现 5 次全部通过；上游 e2e 在 macOS 上本身就因这个问题随机失败（`main` 44 个失败，其中 40 个 SIGBUS），加上这个修法后 e2e 全部通过（450 个测试与 263 个 sqllogictest 断言）。修法在本地分支 `fix/commit-future-on-heap`，未推送，未发 PR。
+- **修法（本地已验证）**：把提交的 future 放到堆上（`Box::pin`）。同一复现 5 次全部通过；上游 e2e 在 macOS 上本身就因这个问题随机失败（`main` 44 个失败，其中 40 个 SIGBUS），加上这个修法后 e2e 全部通过（450 个测试与 263 个 sqllogictest 断言）。已提交 PR [morainedb/moraine#583](https://github.com/morainedb/moraine/pull/583)：每个 `block_on` 入口先把 future 放到堆上，读路径也一并覆盖；新增回归测试（512 KiB 栈的线程上提交一个状态 128 KiB 的 future，修复前栈溢出、修复后通过）；修复后 `block_on_commit` 栈帧最大 38.5 KB（原 190 KB）。
 - **为什么 SlackerDB 的运行没遇到**：dbserver 默认把 DuckDB 线程数设为「80% 内存（GB）÷ 10」，至少 1。测试 Mac 为 16 GB，算出来是 1 个线程，没有工作线程。dbserver 把客户端的 `COMMIT` 作为 SQL 语句交给 DuckDB 执行，线程数 ≥ 2 时就可能落到工作线程上：**内存 ≥ 20 GB 的服务器默认就会是 2 个以上线程**。
 - **对 Windows 验证的要求**：在 Windows 上运行时把线程数设为 ≥ 2（或用内存 ≥ 20 GB 的机器），以显式 `COMMIT` 持续写入，确认不崩溃；在上游修复前，若出现崩溃，临时办法是把 dbserver 的 `threads` 设为 1。
 
@@ -608,7 +608,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
 | moraine 在 S3 上挂载耗时超过 2 秒 | 切换时间超过 10 秒 | M0 实测；必要时缩短租约超时，或研究让挂载提速的上游改动 |
-| 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；修法（`Box::pin`）已在本地验证 |
+| 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；修复已提交 PR [#583](https://github.com/morainedb/moraine/pull/583) |
 | SlateDB 写失败时无限重试，挂载与提交可能永不返回（SlateDB 确认这是设计如此，[#2320](https://github.com/slatedb/slatedb/issues/2320) 已关闭） | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程。凭据错误由 moraine [#560](https://github.com/morainedb/moraine/pull/560) 在挂载时快速报错；SlateDB 的 `object_store_max_retries` 可设重试上限，但 moraine 目前只对只读模式设置，写者是否设上限待定（设了之后存储短暂不可用会直接报错，而不是等它恢复） |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
