@@ -79,3 +79,5 @@ java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole 10
 ## ExpiryUnderLoad.java
 
 单进程复现「持续写入下快照过期一直提交冲突」（M4 轮次 E 发现），用法与结果见文件开头的注释。
+
+`expiry-under-load.sql` 是同一问题的纯 SQL 复现（DuckDB CLI，在空目录运行 `duckdb -unsigned < expiry-under-load.sql`），已贴在上游 issue [#594](https://github.com/morainedb/moraine/issues/594)。
