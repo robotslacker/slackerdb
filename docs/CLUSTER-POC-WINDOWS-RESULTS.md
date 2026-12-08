@@ -237,11 +237,36 @@ ATTACH。先确认没有残留节点进程，重新拉起 SILO 和 Toxiproxy（�
 频繁 kill 主节点让未落盘 WAL 越积越多；新主 ATTACH 要把这些 WAL 读回来，对象数随换主次数增长，
 Windows 的单次读取又慢，于是 `lake_mount` 线性增长并最终撞上 4 秒。
 
+### 4.3 复核：回放随写入增长，修复为限制未写成 L0 的数据量（2026-12-08 追加）
+
+4.2 节「WAL 积压」的结论是对的。4.1 节「压缩积压」的推测，以及之后我提出的「全量 LIST WAL 目录」，都被实测否定。
+机制和验证如下。
+
+- **机制**：
+    - moraine 默认 `moraine_store_memory` 为 1GB，SlateDB 的内存表要攒到 64 MiB 才写一次 L0 SST，在那之前 WAL 的回放点不前移。
+    - 主节点被 `kill -9` 后，新主挂载要回放自上次写 L0 以来的全部 WAL。SlateDB 读每个 WAL 文件前先发一次 HEAD 确认大小，再发 GET。
+    - 所以回放量随写入一直增长，直到攒满 64 MiB 写一次 L0 才回落，这就是 4.1 节看到的「先涨后回落」。
+- **LIST 不是原因**：一次挂载只有 2 次 LIST，共 44 ms。
+- **Mac 复现**（直连 SILO，同一个 lake 循环「挂载 → 写 300 次提交 → `kill -9`」10 次，记录 moraine 的 `writer_open_ms`）：
+
+| `moraine_store_memory` | 每次挂载的 writer_open_ms | 结束时 L0 | 数据 |
+| --- | --- | --- | --- |
+| 默认 1GB | 7、21、36、43、61、69、79、90、98、116（线性增长） | 0 | 3000 行完整 |
+| 4MB | 6、25、18、13、24、21、18、13、24、22（不增长） | 7 | 3000 行完整 |
+
+- **SlackerDB 侧修复**（`poc/cluster` `471642cd`）：
+    - 集群模式在 ATTACH 前执行 `SET GLOBAL moraine_store_memory = '8MB'`，可用 `cluster.moraine_store_memory` 调整。必须用 `GLOBAL`：DuckLake 在自己的内部连接上挂载 moraine。
+    - 代价：未写成 L0 的数据超过 8MB 时写入会等 L0 落盘（背压），影响大批量写入的吞吐，不影响正确性。
+- **Mac 验证**：`scenarios crash 25`，对账零写错（`ok=6238`，lost / phantom / torn / duplicate / stray 全 0）；
+  「挂载 lake」稳定在 47–186 ms，不随任期增长（`poc/m4/results/mac-crash8mb-*`）；lake 里各子空间都有 L0（修复前为 0）。
+- **moraine 侧的正式修复**（进行中）：新主挂载回放完 WAL 后，在后台立即把内存表写成 L0，
+  使下一个主节点最多只回放上一任主节点自己写的 WAL，不依赖字节阈值。本地验证后再提上游。
+- **对实际业务的影响**：与换主频率无关，取决于两次写 L0 之间写了多少。默认设置下，即使很少换主，那一次挂载最多也要回放 64 MiB 的 WAL；
+  按 4.2 节实测（22.8 MB 回放 1.8 秒）推算，Windows 上约 5 秒。所以这个修复对生产同样需要。
+
 ## 5. 建议
 
-1. **先修 WAL 积压**：单独挂载已定位到第一次 ATTACH 要读 484 个 `wal/*` 对象（22.8 MB 未落盘 WAL），
-   排干后挂载降到 0.4 秒；L0 / sorted run 没有积压。方向：换主/降级前把 WAL 落盘或压缩，
-   或让 ATTACH 的 WAL 回放不阻塞打开（moraine 侧）；Windows 单次 S3 读取约 3.6 ms（Mac 约 0.7 ms）也要一起看。
+1. **WAL 回放积压**：已修（4.3 节），SlackerDB 集群模式默认 `moraine_store_memory = 8MB`；moraine 侧的正式修复进行中。按测试说明 7.6 节复测。
 2. **重新评估超时**：4 秒 attach / 5 秒 TTL 在 Windows 上没有余量。要么把 attach 降到 1 秒级，
    要么把 attach 超时和 TTL 一起放大（放大 TTL 会让 10 秒目标更难满足，需要一起算）。
 3. **修 Windows 适配点**：`ChaosRunner` 写配置的路径转义（本报告已给补丁）；PsSuspend 在

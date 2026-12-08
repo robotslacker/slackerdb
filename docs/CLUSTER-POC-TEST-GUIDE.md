@@ -279,14 +279,30 @@ python3 proxy_errors.py <WORK>
 
 **预期**：对账零写错；`crash-stay-down` 经 dbproxy 的「恢复后仍失败」为 0；其余场景经 dbproxy 的失败数与直连相当（个位数的 `08006`）。Mac 结果：写入恢复 p50 约 6 秒，暂停场景经 dbproxy 约 9 秒（见设计文档「M5 结果」）。
 
-### 7.6 Windows：attach 变慢诊断（当前优先）
+### 7.6 Windows：attach 变慢的修复与复测（当前优先）
 
-Windows 第一次复测（[CLUSTER-POC-WINDOWS-RESULTS.md](CLUSTER-POC-WINDOWS-RESULTS.md)）里，attach 每次换主约 +45 ms，约 45 次换主后超过 4 秒，A 轮三次都没跑完。
-按节点日志拆分后，**增长几乎全在「挂载 lake」这一段**，其余几段不随换主增长（见结果文档 4.1 节）。
-下一步要确认挂载为什么变慢：是 SlateDB 压缩跟不上、L0 SST 和 sorted run 越积越多，还是只是 Windows 上每次 S3 读取慢。
-**在 Windows 上重跑 A、C、E 之前先做这一节**；Linux 上可以顺带跑一次第 1 步做对照。
+**原因已经查清**（详见 [CLUSTER-POC-WINDOWS-RESULTS.md](CLUSTER-POC-WINDOWS-RESULTS.md) 4.3 节）：
 
-所需文件都在 `poc/cluster` 的 `poc/m4` 下（`attach-phases.awk`、`attach-diagnose.sql`），先 `git pull`。
+- moraine 默认 `moraine_store_memory` 为 1GB，即内存表攒到 64 MiB 才写一次 L0 SST。
+- 在那之前，主节点被杀后，新主挂载要把上次写 L0 以来的全部 WAL 回放一遍，每个 WAL 文件一次 HEAD 加一次 GET。
+- 回放量随写入一直增长，直到下一次写 L0。Windows 上每次 S3 请求更慢，约 45 次换主后挂载超过 4 秒。
+
+**修复**：`poc/cluster` 的 `471642cd` 起，集群模式在 ATTACH 之前执行 `SET GLOBAL moraine_store_memory = '8MB'`。
+
+- 内存表每 4 MiB 写一次 L0，新主最多回放约 4 MiB 的 WAL。
+- 可用节点配置 `cluster.moraine_store_memory` 调整，默认 `8MB`。
+- Mac 上 25 次 crash：「挂载 lake」稳定在 47–186 ms，不再增长，零写错。之前同类轮次会涨到 200–600 ms。
+
+**Windows 复测步骤**：
+
+1. `git pull` 到 `poc/cluster` 不早于 `471642cd`（如果用新的 moraine 构建，fork `main` 不早于 `e50d89f`），重新编译 SlackerDB（第 5 节）。
+2. 先跑一轮冒烟确认设置生效：`WORK=<目录> java -cp "$CP" ChaosRunner.java scenarios crash 25`。
+    - 按下面第 1 步拆分 attach，`lake_mount` 应当不随任期增长（Windows 上预计稳定在 1 秒以内）。
+    - 对留下的 lake 跑下面第 2 步，`l0_ssts` 应当大于 0（修复前是 0）。
+3. 通过后按 7.4 节重跑 A（30 次矩阵）、C、E，再跑 7.5 节 M5。每轮都交回 `attach-phases.csv`。
+4. 如果 `lake_mount` 仍然增长，交回第 2 步的诊断输出。
+
+下面是诊断工具的用法。所需文件都在 `poc/cluster` 的 `poc/m4` 下（`attach-phases.awk`、`attach-diagnose.sql`）。
 
 **第 1 步：拆分 attach**（对任意一轮的 `WORK` 目录，用 Git Bash）：
 
