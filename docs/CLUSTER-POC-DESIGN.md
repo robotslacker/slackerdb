@@ -50,6 +50,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 - Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4 与 M5（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
 - 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581)、[#583](https://github.com/morainedb/moraine/pull/583) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
+- 工程化阶段实现自动维护参数 `lake.moraine.*`（设计见「自动维护」一节），并完成该节列出的验证。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
 
 **运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
@@ -590,6 +591,54 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 - **对 Windows 验证的要求**：在 Windows 上运行时把线程数设为 ≥ 2（或用内存 ≥ 20 GB 的机器），以显式 `COMMIT` 持续写入，确认不崩溃；在上游修复前，若出现崩溃，临时办法是把 dbserver 的 `threads` 设为 1。
 
 **已决定（2026-12-07）**：工程化阶段**默认开启定期过期快照**（间隔 10 分钟到 1 小时），即使上游合入修复也开启，用于回收存储；并在维护运行时重做故障测试，届时 M4 对账的「快照号无空洞」改为只检查保留下来的快照。修复已提交上游 PR [#581](https://github.com/morainedb/moraine/pull/581)。
+
+## 自动维护：`lake.moraine.*` 参数（设计，未实现）
+
+工程化阶段默认开启自动维护（见「提交延迟增长」）。做法是在 dbserver 配置里加一组 `lake.moraine.*` 参数，dbserver 把它们翻译成 moraine 的 `META_MAINTENANCE_*` 挂载选项，写进业务湖和系统湖的 `ATTACH` 语句。SlackerDB 只负责翻译，维护线程、调度、重试和记录全部由 moraine 负责；SlackerDB 不另起定时任务，也不自己执行 `CALL ducklake_*`。
+
+**为什么这样做**
+
+- **只在主节点运行**：moraine 只在读写挂载时启动维护线程，StandBy 不挂载湖，因此不会有两个节点同时维护。
+- **换主后接着做**：`META_MAINTENANCE_KIND 'routine'` 把上次成功的时间和覆盖到的快照存在湖里（`sys/maintenance_status`），不放在进程内存中。新主节点挂载后最多 30 秒检查一次，距上次成功超过间隔就立即执行。不设这个选项时，计时器会随进程重置，频繁换主可能导致维护一直不执行。
+- **旧主写不进去**：旧主节点被 fence 后，它正在执行的维护提交会失败，记为一次失败，由新主节点重做。维护的每次提交都是原子的，不会留下半截结果。
+- **不拖慢换主**：挂载时不立即执行维护，第一次检查在挂载后约 30 秒，不影响 10 秒内完成换主。
+
+**参数**
+
+只在 `ducklake_meta` 为 `moraine:` 时生效；其他元数据后端忽略这组参数（启动日志给出提示）。
+
+| 参数 | 默认 | 翻译为 | 说明 |
+| --- | --- | --- | --- |
+| `lake.moraine.maintenance` | `true` | （总开关） | `false` 时不传任何 `META_MAINTENANCE_*`，下面的参数全部不生效 |
+| `lake.moraine.maintenance_interval` | `10m` | `META_MAINTENANCE_INTERVAL` 加固定的 `META_MAINTENANCE_KIND 'routine'` | 两次维护的最小间隔；时长写法 `30s` / `10m` / `1h` / `7d` |
+| `lake.moraine.maintenance_after_snapshots` | `20000` | `META_MAINTENANCE_AFTER_SNAPSHOTS` | 距上次维护新增这么多快照就提前执行，不必等满间隔；`0` 关闭 |
+| `lake.moraine.expire_snapshots_older_than` | `1h` | `META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '…'` | 保留多久的快照，即时间回溯能回到多久以前；空值关闭这一步 |
+| `lake.moraine.flush_inlined_data` | `true` | `META_MAINTENANCE_FLUSH_INLINED_DATA` | 把内联在 catalog 里的小批数据写成 Parquet，控制 catalog 大小 |
+| `lake.moraine.merge_adjacent_files` | `true` | `META_MAINTENANCE_MERGE_ADJACENT_FILES` | 合并小文件 |
+| `lake.moraine.cleanup_old_files_older_than` | `1h` | `META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '…'` | 删除已过期快照不再引用的文件；必须长于最长的查询，否则查询读到一半文件被删；空值关闭 |
+| `lake.moraine.delete_orphaned_files_older_than` | 空（关闭） | `META_MAINTENANCE_DELETE_ORPHANED_FILES_OLDER_THAN INTERVAL '…'` | 删除没有任何快照引用的文件（如被 fence 的旧主节点写了一半的文件）；必须远长于最长的写事务，否则会删掉还没提交的事务写好的文件，造成数据丢失。默认关闭，开启时建议不短于 `1d` |
+| `lake.moraine.compact_store` | `false` | `META_MAINTENANCE_COMPACT_STORE` | 合并 SlateDB 存储；成本高，与 moraine 默认一致 |
+| `lake.moraine.option.<NAME>` | — | `META_<NAME>` 原样透传 | 兜底：使用上面没列出的 moraine 选项而不必改代码，如 `lake.moraine.option.MAINTENANCE_PROGRESS=true` |
+
+规则：
+
+- **两个湖用同一组设置**：业务湖和系统湖（审计历史等）都按这组参数维护。系统湖也会持续产生快照，同样需要维护。
+- **不允许重复**：同一个选项不能既由上表参数生成，又出现在 `lake.moraine.option.*` 或 `ducklake_meta` 的 query 里，否则启动时报错，不静默覆盖。
+- **启动时校验**：时长格式错误、间隔不大于 0，都在启动时报错。时长一律翻译成 `INTERVAL`，不用时间戳：挂载选项只求值一次，时间戳会固定在挂载那一刻，`INTERVAL` 每次维护都按当时重新计算。
+- **可观测**：启动日志打印翻译后的维护选项（不含凭据）。维护结果通过 `moraine_maintenance_status('<库名>')` 和 `moraine_maintenance_progress('<库名>')` 查询；后续可接入 SlackerDB 的监控接口。
+
+**默认值的依据**
+
+- **快照保留 1 小时、间隔 10 分钟**：快照数在「30 TPS × 1 小时」到「30 TPS × 1 小时 10 分」之间波动，约 11–13 万。上游合并 [#581](https://github.com/morainedb/moraine/pull/581) 之前，提交耗时随快照数增长，每 1000 个约 0.55–0.78 ms，这相当于每次提交稳定多出约 60–100 ms；合并之后与快照数无关。#581 合并前，写入量大的部署可把保留时间降到 `10m`。
+- **`after_snapshots` 20000**：写入突增时不必等满 10 分钟。但它只会让维护提前执行，并不能多清理快照，因为过期仍按保留时间判断。
+- **两类删除的时长**：`cleanup_old_files` 和 `delete_orphaned_files` 的时长是安全边界，不是性能参数，宁长勿短。
+
+**风险与需要验证的事项**（工程化阶段，接在 M4 混沌测试之后）
+
+1. **维护与业务提交冲突**：flush、merge 与同一张表的写入可能发生事务冲突。moraine 会重试维护本身，最多 3 次；需要确认业务提交不会因此失败（零写错要求）。验证方法：开启默认维护跑 M4 混沌测试，统计客户端写错。
+2. **降级被维护拖住**：关闭实例时会等正在执行的维护结束。一次长时间的 merge 可能超过 `cluster.demote_timeout_ms`（5 秒），这时会按现有兜底结束进程。结果是安全的，但会多一次进程重启；需要测出维护执行中降级的耗时。
+3. **换主时正在维护**（决定第 8 项转来的「表维护运行中换主」测试）：确认新主节点在约 30 秒内接着维护，且湖内容与对账结果一致。
+4. **维护本身的耗时**：在 10 万级快照、数千个小文件的规模下测一次完整维护的耗时，以及它对同时进行的提交延迟的影响。
 
 ## 待确认问题与风险
 
