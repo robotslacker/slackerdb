@@ -279,13 +279,86 @@ python3 proxy_errors.py <WORK>
 
 **预期**：对账零写错；`crash-stay-down` 经 dbproxy 的「恢复后仍失败」为 0；其余场景经 dbproxy 的失败数与直连相当（个位数的 `08006`）。Mac 结果：写入恢复 p50 约 6 秒，暂停场景经 dbproxy 约 9 秒（见设计文档「M5 结果」）。
 
+### 7.6 Windows：attach 变慢诊断（当前优先）
+
+Windows 第一次复测（[CLUSTER-POC-WINDOWS-RESULTS.md](CLUSTER-POC-WINDOWS-RESULTS.md)）里，attach 每次换主约 +45 ms，约 45 次换主后超过 4 秒，A 轮三次都没跑完。
+按节点日志拆分后，**增长几乎全在「挂载 lake」这一段**，其余几段不随换主增长（见结果文档 4.1 节）。
+下一步要确认挂载为什么变慢：是 SlateDB 压缩跟不上、L0 SST 和 sorted run 越积越多，还是只是 Windows 上每次 S3 读取慢。
+**在 Windows 上重跑 A、C、E 之前先做这一节**；Linux 上可以顺带跑一次第 1 步做对照。
+
+所需文件都在 `poc/cluster` 的 `poc/m4` 下（`attach-phases.awk`、`attach-diagnose.sql`），先 `git pull`。
+
+**第 1 步：拆分 attach**（对任意一轮的 `WORK` 目录，用 Git Bash）：
+
+```bash
+for f in a.log b.log c.log; do awk -f poc/m4/attach-phases.awk <WORK>/$f; done | sort -t, -k2 -n > <WORK>/attach-phases.csv
+```
+
+输出列是 `file,term,attach,duckdb_start,lake_mount,sys_mount,rest`（毫秒）：
+
+| 列 | 含义 | Mac D 轮 | Windows 第一次复测 |
+| --- | --- | --- | --- |
+| `duckdb_start` | 新建 DuckDB 实例、加载扩展 | 约 550–600（同一进程再次成为主时约 20） | 约 900 |
+| `lake_mount` | ATTACH moraine catalog（含预热） | 46 起步，涨到约 200 后回落 | 461 起步，+41 ms/次，最高 2454 |
+| `sys_mount` | 挂载 `sys` 库 | 约 10 | 约 100 |
+| `rest` | 启动监听端口等 | 约 70 | 约 450 |
+
+**第 2 步：单独挂载一次留下的 lake**。
+
+1. 选一个已经出现 attach 变慢的轮次，从它的 `a.conf` 里取 `ducklake_meta`，例如 `m4-A-direct` 是 `moraine:s3://m0-probe/m4-1796731046/lake`。
+2. **先停掉这一轮的所有节点**（ChaosRunner 结束后节点会被停掉；如果中途中止，确认没有残留的 java 进程）。否则这次 ATTACH 会把主节点 fence 掉。
+3. 在 PowerShell 里执行，`<key>`/`<secret>` 用 SILO 的凭据，扩展路径换成本机的：
+
+```powershell
+$env:MORAINE_LOG='debug'
+$ext = 'C:/Work/slackerdb/.tools/moraine-ext/moraine.duckdb_extension'
+$lake = 'ducklake:moraine:s3://m0-probe/m4-1796731046/lake'
+foreach ($ep in @('127.0.0.1:9000', '127.0.0.1:19100')) {   # 先直连 SILO，再经 Toxiproxy
+  duckdb.exe -unsigned -cmd "LOAD httpfs; LOAD '$ext';" `
+    -cmd "CREATE SECRET s (TYPE s3, KEY_ID '<key>', SECRET '<secret>', ENDPOINT '$ep', URL_STYLE 'path', USE_SSL false, REGION 'us-east-1');" `
+    -cmd "SET VARIABLE lake_url = '$lake';" `
+    -f poc/m4/attach-diagnose.sql > "attach-diagnose-$($ep.Split(':')[1]).out"
+}
+```
+
+用 Toxiproxy 端口时要保证 Toxiproxy 在运行且没有残留的 toxic。每个端口各跑两次，第二次的结果更能代表稳定状态。
+
+输出有四部分：
+
+- ATTACH 的 `Run Time`；
+- 挂载期间的 S3 请求数，按对象种类（`compacted`、`wal`、`manifest` 等）分组；
+- moraine 的 info 日志：其中 `opened catalog read-write (... elapsed_ms=N)` 是 moraine 自己测的挂载耗时，`warmed every written segment (warmed=N)` 是预热的数据段数；
+- 每个子空间的 `l0_ssts`、`sorted_runs`、`sorted_run_ssts`。
+
+**Mac 对照**（跑过 2 小时 E 轮、36 万个快照的 lake，直连 SILO）：
+
+- 挂载 `elapsed_ms` 约 120；
+- 预热 7 个数据段；
+- 挂载期间约 180 次 `compacted` GET；
+- 各子空间 L0 不超过 4 个，sorted run 1–4 个。
+
+**怎么判断**：
+
+| 现象 | 结论 | 后续 |
+| --- | --- | --- |
+| L0 或 sorted run 明显多于 Mac，请求数也多 | 压缩积压 | 向 moraine 提 issue：预热不阻塞挂载，或限制 L0 积累 |
+| 数量与 Mac 相近，但 `elapsed_ms` 远大于 120 | Windows 上 S3 读取慢 | 对比 9000 与 19100 两次的差，判断是 SILO 还是 Toxiproxy；评估同时放大 `attach_timeout_ms` 和租约 TTL |
+| 单独挂载很快，但集群里很慢 | 与持续写入或压缩同时进行有关 | 在一轮 A 跑到约 30 次换主时暂停 ChaosRunner、停节点，再做第 2 步 |
+
+**交回**：
+
+- 各轮的 `attach-phases.csv`；
+- `attach-diagnose-9000.out`、`attach-diagnose-19100.out`；
+- SILO 的日志里是否还有 `.metacache/.../xl.meta: Access is denied`。
+
 ## 8. 交回什么
 
 每一轮把 `WORK` 目录里的以下文件打包，文件名标明平台和轮次（如 `windows-A.zip`、`linux-C.zip`）：
 
 - `summary.md`、`results.csv`、`reconcile.txt`、`events.log`；
 - `analyze.py` 的输出；
-- 节点日志（`a.log`、`b.log`、`c.log` 与 `*.out`）。
+- 节点日志（`a.log`、`b.log`、`c.log` 与 `*.out`）；
+- `attach-phases.csv`（7.6 节第 1 步）。
 
 另外附上一段文字，说明：
 
