@@ -52,6 +52,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - 自动维护参数 `lake.moraine.*` 已在 `poc/cluster` 实现（`015ed022`）；该节列出的验证随 Windows / Linux 测试进行（测试说明 7.4 轮次 E）。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
+- fork 同步上游、或 DuckDB / extension-ci-tools 更新后，先在 moraine 克隆里运行 `slackerdb/check.sh`（fork 专用，不提交上游，说明见该目录的 README）：检查扩展的 DuckDB 版本与 SlackerDB 的 `duckdb_jdbc` 一致、SlackerDB 依赖的修复仍在，并用 SlackerDB 同版本的 JDBC 按 SlackerDB 的用法跑契约测试；全部通过才推送 fork 的 `main`。
 
 **运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
 
