@@ -245,7 +245,7 @@ LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster
     - 节点日志启动时应打印 `moraine attach options: [...]`。
     - 维护的执行记录在湖里，不在节点日志中（moraine 的日志进 DuckDB 的 `duckdb_logs`）。运行期间或结束后，经任一节点（多主机串）执行：`SELECT started_at, step, status, left(detail, 200) FROM moraine_maintenance_status('lake') WHERE status NOT IN ('ran','skipped')`。
     - 对账要求与 A–C 相同。
-    - **已知问题**：运行满 1 小时后 `expire_snapshots` 会反复失败，报 `commit conflict: a concurrent commit moved the head on every attempt`，快照不被回收。Mac 上也是如此，原因见设计文档「快照过期在持续写入下无法完成」，记录下来即可，不算本轮失败。其他步骤失败则要记录并反馈。
+    - **已知问题**：运行满 1 小时后 `expire_snapshots` 会反复失败，报 `commit conflict: a concurrent commit moved the head on every attempt`，快照不被回收。Mac 上也是如此，原因见设计文档「快照过期在持续写入下无法完成」（上游 [#594](https://github.com/morainedb/moraine/issues/594)），记录下来即可，不算本轮失败。其他步骤失败则要记录并反馈。
 
 **每轮结束后**：
 
