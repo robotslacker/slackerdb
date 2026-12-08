@@ -48,7 +48,12 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 **待办**
 
 - Windows 与 Linux 上运行 M0–M5，按 [CLUSTER-POC-TEST-GUIDE.md](CLUSTER-POC-TEST-GUIDE.md)（含栈溢出检查与维护中换主两项附加检查；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
-- 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581)、[#583](https://github.com/morainedb/moraine/pull/583) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
+- 上游 moraine（2026-12-08）：
+    - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)。
+    - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
+    - [#583](https://github.com/morainedb/moraine/pull/583) 已由上游维护者接手：上游另合并了 [#582](https://github.com/morainedb/moraine/pull/582)，只给 `block_on`、`block_on_cancellable`、`block_on_commit` 装箱；维护者把 #582 合进 #583 分支并重构，测试改名为 `runtime::tests::large_futures_complete_on_worker_sized_stacks`，覆盖 4 个阻塞入口。实测只有 #582 时，提交路径已不再栈溢出，但 ATTACH 用的 `block_on_cancellable_in` 在 512 KiB 栈上仍会溢出（debug 与 release 都会），所以仍需要 #583。
+    - issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 随 #581、#583 关闭。
+    - #581、#583 合并后，fork 的 `main` 同步上游，运行 `slackerdb/check.sh`，并把 `slackerdb/rust-tests.txt` 里 #583 的测试名换成新名字。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - 自动维护参数 `lake.moraine.*` 已在 `poc/cluster` 实现（`015ed022`）；该节列出的验证随 Windows / Linux 测试进行（测试说明 7.4 轮次 E）。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
@@ -670,11 +675,11 @@ META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour'
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
 | moraine 在 S3 上挂载耗时超过 2 秒 | 切换时间超过 10 秒 | M0 实测；必要时缩短租约超时，或研究让挂载提速的上游改动 |
-| 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；修复已提交 PR [#583](https://github.com/morainedb/moraine/pull/583) |
+| 提交在 DuckDB 工作线程上栈溢出（moraine [#579](https://github.com/morainedb/moraine/issues/579)），DuckDB 线程数 ≥ 2 时进程崩溃 | 主节点崩溃触发换主；内存 ≥ 20 GB 的服务器按 dbserver 默认即为多线程 | Windows 上以线程数 ≥ 2 验证；上游修复前必要时把 `threads` 设为 1；提交路径已由上游 [#582](https://github.com/morainedb/moraine/pull/582) 修复，ATTACH 路径仍等 PR [#583](https://github.com/morainedb/moraine/pull/583) |
 | SlateDB 写失败时无限重试，挂载与提交可能永不返回（SlateDB 确认这是设计如此，[#2320](https://github.com/slatedb/slatedb/issues/2320) 已关闭） | 节点卡死、无法降级 | SlackerDB 侧对挂载和提交设超时；超时后放弃该次操作，必要时重启 DuckDB 实例甚至进程。凭据错误由 moraine [#560](https://github.com/morainedb/moraine/pull/560) 在挂载时快速报错；SlateDB 的 `object_store_max_retries` 可设重试上限，但 moraine 目前只对只读模式设置；**写者不设上限，保持现状**（2026-12-07 决定：设了之后存储短暂不可用会直接报错，而不是等它恢复） |
 | 超时后被放弃的提交仍在后台继续，之后可能才落盘 | 客户端已收到「结果未知」，数据却在稍后出现 | 这正是「结果未知」的语义，对账时按「整体存在或整体不存在」判断；降级后关闭整个 DuckDB 实例，确保不再有后台写入 |
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
 | 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性。短期不在 AWS 上实测（决定 5），将来换用任何存储前先跑 `poc/m0/s3-conformance` |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
-| 上游 PR #556–#560 未合并 | 需长期维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
+| 上游 PR [#581](https://github.com/morainedb/moraine/pull/581)、[#583](https://github.com/morainedb/moraine/pull/583) 未合并（#556–#560 已合并） | 需维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
