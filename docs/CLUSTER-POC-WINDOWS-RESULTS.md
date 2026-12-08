@@ -4,7 +4,7 @@
 [CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)。
 
 > **版本说明（2026-12-08 追加）**：本次用的 moraine 扩展是 artifact `b20c4052`（构建于 2026-12-08 09:59Z）。
-> 分支当前的测试说明（`2ad16711`）要求 fork `main` 不早于 `0b36664`，它包含 #593（S3 LIST 返回 401/403 时
+> 分支当前的测试说明（`2ad16711`）要求 fork `main` 不早于 `e50d89f`，它包含 #593（S3 LIST 返回 401/403 时
 > ATTACH 立即报错）和 #595（持续写入下快照过期能完成）。本报告用的构建早于这两个修复：A 轮的 attach 增长
 > 需要在 `e50d89f` 上重测后，再下「闸口 3 在 Windows 不成立」的最终结论；E 轮的判据也应按新版指南用
 > `moraine_maintenance_status('lake')` 和 `ducklake_snapshots('lake')` 查（维护记录在湖里，不在节点日志）。
