@@ -1,0 +1,303 @@
+# 集群 PoC 测试说明（Windows x64 / Linux x64）
+
+本文写给在 Windows 或 Linux 上复跑集群 PoC 测试的人。设计、Mac 上的结果和各项决定见
+[CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)。两个平台的步骤相同，差别单独标出。
+
+## 1. 要证明什么
+
+**闸口 3**：只依赖 S3 兼容存储，1 主 2 StandBy 的集群在**单一故障**后 10 秒内恢复写服务；所有故障注入下**零写错**：
+
+- 确认成功的事务整批存在；
+- 确定失败的事务整批不存在；
+- 结果未知的事务整批存在或整批不存在；
+- 没有重复行，也没有不属于任何事务的行。
+
+直连节点和经 dbproxy 接入两种方式都要满足。连续两次故障（新主在挂载中又崩溃）单独记录，不计入 10 秒（决定第 7 项）。
+
+另有两项附加检查，不计入闸口 3，但这次一并跑：
+
+| 附加项 | 为什么 |
+| --- | --- |
+| **显式 `COMMIT` 不栈溢出**（moraine [#579](https://github.com/morainedb/moraine/issues/579) / [#583](https://github.com/morainedb/moraine/pull/583)） | DuckDB 线程数 ≥ 2 时，显式提交可能在 DuckDB 工作线程上执行。修复前在 macOS 上必崩。Windows 线程默认栈 1 MB，Linux 通常 8 MB，余量比 macOS 大，但没有实测过 |
+| **自动维护中换主**（设计文档「自动维护」的验证项 1–3） | 工程化阶段默认开启维护，需要确认维护与业务写入不冲突、换主后新主接着维护、对账仍然零写错 |
+
+## 2. 用哪个版本
+
+| 组件 | 来源 | 版本 |
+| --- | --- | --- |
+| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `015ed022`（含 `lake.moraine.*` 自动维护、M4 的 `LAKE_MAINTENANCE` / `THREADS`） |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `171e974` |
+| DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
+
+moraine fork 的 `main` 在上游之上合入了以下尚未被上游合并的修复。**不要用上游 moraine 或旧的构建**：
+
+- #556：Windows MSVC 编译；
+- #557：Windows 本地 `DATA_PATH`；
+- #560：凭据被拒立即报错；
+- #581：提交延迟不随快照数增长；
+- #583：提交不再栈溢出。
+
+#558 和 #559 已经在上游合并。
+
+## 3. 环境准备
+
+| 组件 | Windows x64 | Linux x64（以 Ubuntu 24.04 为例） |
+| --- | --- | --- |
+| JDK / Maven | 21 / 3.9 | 21 / 3.9（`apt install openjdk-21-jdk maven`） |
+| Python 3 | 3.12+（`analyze.py`、`proxy_errors.py`） | 系统自带 |
+| Git | Git for Windows（含 Git Bash，跑 M2/M3 脚本用） | `apt install git` |
+| 本地 S3 | SILO `silo_*_windows_amd64.zip` | SILO `silo_*_linux_amd64.tar.gz` |
+| 故障注入 | Toxiproxy 2.13.0 `toxiproxy-server-windows-amd64.exe` | Toxiproxy 2.13.0 `toxiproxy-server-linux-amd64` |
+| 进程暂停 | Sysinternals PsSuspend（`PSSUSPEND` 指向 `pssuspend.exe`，首次运行需接受许可） | 系统自带 `kill -STOP` / `kill -CONT` |
+| moraine 编译 | 见第 4 节 | 见第 4 节 |
+
+- **下载来源**：SILO 从 <https://github.com/pgsty/silo/releases> 下载，并核对 `checksums.txt`；Toxiproxy 从 <https://github.com/Shopify/toxiproxy/releases> 下载。
+- **机器**：建议内存 ≥ 16 GB，可用磁盘 ≥ 40 GB（Mac 上 moraine 的 `target` 与 `build` 目录合计约 25 GB）。
+- **Windows 防火墙**：M5 的节点监听全部地址，第一次启动 java 时会弹出防火墙提示，需要允许专用网络。
+
+## 4. 编译 moraine 扩展
+
+### Windows
+
+按 [moraine/WINDOWS-BUILD.md](moraine/WINDOWS-BUILD.md) 的第 1–4 节准备 MSVC、Rust、CMake、Ninja、GNU Make 并编译。源码换成 fork：
+
+```powershell
+git clone https://github.com/robotslacker/moraine C:\src\moraine
+cd C:\src\moraine
+git submodule update --init --depth 1 duckdb extension-ci-tools
+git log --oneline -1          # 不早于 171e974
+# 按 WINDOWS-BUILD.md 第 3 节打开构建终端后：
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+$env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
+cargo xtask build-extension
+```
+
+已有旧克隆的话，`git pull` 后重新执行最后一行即可，重编约 15–20 分钟。
+
+### Linux
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential gcc-14 g++-14 cmake ninja-build ccache git python3 pkg-config curl zip unzip tar
+curl https://sh.rustup.rs -sSf | sh -s -- -y        # 版本由仓库的 rust-toolchain.toml 固定为 1.96.1，首次构建时自动安装
+. "$HOME/.cargo/env"
+git clone https://github.com/robotslacker/moraine ~/work/moraine
+cd ~/work/moraine
+git submodule update --init --depth 1 duckdb extension-ci-tools
+git log --oneline -1          # 不早于 171e974
+export CC=gcc-14 CXX=g++-14   # 与上游 Linux CI 一致
+cargo xtask build-extension
+```
+
+首次编译会构建 vcpkg 依赖与整个 DuckDB，8 核机器上约 30–60 分钟。
+
+### 两个平台都要做的检查
+
+产物：
+
+- `build/release/extension/moraine/moraine.duckdb_extension`：后面的 `MORAINE_EXT` 指向它；
+- `build/release/duckdb`（Windows 上是 `duckdb.exe`）：同版本的 DuckDB CLI。
+
+```bash
+# 1) 安装 httpfs（集群模式启动时会 LOAD httpfs）
+build/release/duckdb -c "INSTALL httpfs; SELECT version();"      # 应为 v2.0.1
+
+# 2) 栈溢出修复的回归测试：512 KiB 栈的线程上提交一个 128 KiB 状态的 future，修复前栈溢出
+cargo test -p moraine-duckdb --lib runtime::tests::a_large_commit_future_completes_on_a_worker_sized_stack
+
+# 3) 延迟修复的单测
+cargo test -p moraine --lib schema_versions
+```
+
+第 2、3 条都应为 `ok`。有条件的话再跑一次 `cargo test -p moraine-duckdb --lib`，记下通过数。
+
+## 5. 编译 SlackerDB
+
+在 SlackerDB 仓库根目录执行。
+
+### Linux（bash）
+
+```bash
+git clone -b poc/cluster https://gitee.com/RobotSlacker/slackerdb.git && cd slackerdb
+git log --oneline -1          # 不早于 015ed022
+mvn -q -pl cluster,dbserver,dbproxy -am install -DskipTests
+mvn -q -pl dbserver dependency:build-classpath -Dmdep.outputFile=/tmp/dbserver.cp
+mvn -q -pl dbproxy  dependency:build-classpath -Dmdep.outputFile=/tmp/dbproxy.cp
+export CP="$PWD/dbserver/target/classes:$(cat /tmp/dbserver.cp)"
+export PROXY_CP="$PWD/dbproxy/target/classes:$(cat /tmp/dbproxy.cp)"
+export MORAINE_EXT=$HOME/work/moraine/build/release/extension/moraine/moraine.duckdb_extension
+```
+
+### Windows（PowerShell）
+
+classpath 分隔符是 `;`，不是 `:`：
+
+```powershell
+git clone -b poc/cluster https://gitee.com/RobotSlacker/slackerdb.git C:\src\slackerdb; cd C:\src\slackerdb
+git log --oneline -1          # 不早于 015ed022
+mvn -q -pl cluster,dbserver,dbproxy -am install -DskipTests
+mvn -q -pl dbserver dependency:build-classpath "-Dmdep.outputFile=$env:TEMP\dbserver.cp"
+mvn -q -pl dbproxy  dependency:build-classpath "-Dmdep.outputFile=$env:TEMP\dbproxy.cp"
+$env:CP       = "$PWD\dbserver\target\classes;" + (Get-Content $env:TEMP\dbserver.cp -Raw).Trim()
+$env:PROXY_CP = "$PWD\dbproxy\target\classes;"  + (Get-Content $env:TEMP\dbproxy.cp -Raw).Trim()
+$env:MORAINE_EXT = 'C:\src\moraine\build\release\extension\moraine\moraine.duckdb_extension'
+```
+
+### 单元测试
+
+两个平台都跑。
+
+```bash
+mvn -pl cluster,dbserver test
+```
+
+Mac 上的结果为 dbserver 735 个通过、0 失败、3 个跳过。记下失败的测试名；与集群无关的失败也要记下，但不阻塞后续步骤。
+
+## 6. 启动 S3 与 Toxiproxy
+
+两个窗口分别执行，测试期间一直开着。下面的账号密码只用于本机测试存储。
+
+```bash
+# Linux
+MINIO_ROOT_USER=m0admin MINIO_ROOT_PASSWORD=m0secret123 \
+  ./silo server <数据目录> --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
+./toxiproxy-server-linux-amd64 -host 127.0.0.1 -port 8474
+```
+
+```powershell
+# Windows
+$env:MINIO_ROOT_USER='m0admin'; $env:MINIO_ROOT_PASSWORD='m0secret123'
+.\silo.exe server D:\silo-data --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
+.\toxiproxy-server-windows-amd64.exe -host 127.0.0.1 -port 8474
+```
+
+之后所有窗口都设置测试用的凭据：
+
+- Linux：`export AWS_ACCESS_KEY_ID=m0admin AWS_SECRET_ACCESS_KEY=m0secret123`
+- Windows：`$env:AWS_ACCESS_KEY_ID='m0admin'; $env:AWS_SECRET_ACCESS_KEY='m0secret123'`
+
+## 7. 测试步骤
+
+按顺序执行。每步把输出目录（`WORK`，或屏幕输出）留下，第 8 节说明要交回什么。
+
+### 7.1 M0：S3 一致性与 moraine 探针（约 10 分钟）
+
+S3 一致性探针**同时负责建 bucket `m0-probe`**，后面所有步骤都用它，必须先跑。命令见
+[poc/m0/README.md](../poc/m0/README.md)。Windows 上把 `VAR=... java` 改为先 `$env:VAR=...` 再执行 `java`。
+
+```bash
+cd poc/m0/s3-conformance && mvn -q package
+S3_ENDPOINT=http://127.0.0.1:9000 S3_BUCKET=m0-probe S3_CREATE_BUCKET=true java -jar target/s3-conformance-0.1.0.jar
+cd ../moraine-probe && mvn -q package
+S3_ENDPOINT=http://127.0.0.1:9000 S3_BUCKET=m0-probe java -jar target/moraine-probe-0.1.0.jar
+```
+
+**预期**：一致性探针全部通过；moraine 探针中旧写者被 fence（`writer fenced`），S3 中断场景下提交和挂载按超时返回，不会一直卡住。
+
+### 7.2 M1：租约组件（约 1 分钟）
+
+```bash
+LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster test -Dtest=S3LeaseStoreIT
+```
+
+**预期**：条件写冲突语义通过；三次真实切换计时约 4.1 秒（Mac：4108 / 4106 / 4117 ms）。
+
+### 7.3 M2 / M3：端到端脚本（各约 2 分钟）
+
+- **Linux**：直接运行，`kill -STOP` 可用。
+
+  ```bash
+  poc/m2/run-e2e.sh
+  poc/m3/run-e2e.sh
+  ```
+
+- **Windows**：在 Git Bash 里运行。这两个脚本在 Windows 上**没有实测过**，有以下注意事项：
+  - 路径写成 `C:/...` 形式：`MORAINE_EXT` 和输出目录 `WORK` 都会写进节点配置文件，Java 不认识 `/c/...`。
+  - `CP` 用 PowerShell 里得到的那串（以 `;` 分隔），在 Git Bash 里用 `export CP='...'` 原样设置。
+  - `kill -STOP` 在 Git Bash 里对 Windows 进程无效，暂停那一步的结果不算；暂停场景以 M4（PsSuspend）为准。
+
+  ```bash
+  export WORK=C:/temp/m2-run MORAINE_EXT=C:/src/moraine/build/release/extension/moraine/moraine.duckdb_extension
+  poc/m2/run-e2e.sh
+  WORK=C:/temp/m3-run poc/m3/run-e2e.sh
+  ```
+
+  脚本卡住或路径报错就跳过 M2/M3，在结果里注明。M4 覆盖了它们的全部场景。
+
+**预期**：最后对账通过（退出码 0），输出中 `a is primary` / `b is primary` 依次出现。
+
+### 7.4 M4：故障注入与对账（闸口 3 主体）
+
+从 `poc/m4` 目录运行，各场景说明见 [poc/m4/README.md](../poc/m4/README.md)。每一轮都设置**新的** `WORK` 目录。
+
+以下命令以 Linux（bash）为例。Windows 在 PowerShell 里先设 `$env:WORK=...` 等变量，再执行同样的 `java` 命令，另加 `$env:PSSUSPEND='C:\tools\pssuspend.exe'`。
+
+| 轮次 | 命令 | 时长 | 说明 |
+| --- | --- | --- | --- |
+| A. 全部场景各 30 次 | `WORK=<目录A> java -cp "$CP" ChaosRunner.java scenarios all 30` | 约 3–4 小时（Mac 2 小时 56 分钟） | 闸口 3 主体；维护关闭（默认）。附带看提交耗时：有 #581 后应不再随时间增长（Mac 修复前 3 小时内 p50 从 23 ms 升到 228 ms） |
+| B. S3 整体中断 120 秒 | `WORK=<目录B> java -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1` | 约 5 分钟 | 专项 |
+| C. 随机混沌 | `WORK=<目录C> java -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 闸口 3 要求至少连续 2 小时 |
+| D. 栈溢出检查 | `WORK=<目录D> THREADS=4 java -cp "$CP" ChaosRunner.java scenarios crash,pause 10` | 约 20 分钟 | 附加项：线程数 4，客户端都是显式 `COMMIT` |
+| E. 维护中换主 | `WORK=<目录E> LAKE_MAINTENANCE=true java -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 附加项：开启 dbserver 内置默认维护（每 10 分钟一次） |
+
+- **时间不够时**：先跑 C，再跑 A 的子集（`scenarios crash,pause,primary-s3-blackhole,attach-crash 30`）。B、D 用时短，都跑。
+- **轮次 D 的判据**：各节点日志（`a.log`、`a.out` 等）和 `events.log` 里不能出现 `has overflowed its stack`、`STATUS_STACK_OVERFLOW`、`0xC00000FD`，也不能出现非注入造成的进程退出。崩溃时进程退出码在 Windows 上通常是 `-1073741571`（`0xC00000FD`），在 Linux 上是 SIGSEGV 或 SIGABRT（139 / 134）。
+- **轮次 E 的额外判据**：在节点日志中搜索 `maintenance`。启动时应打印 `moraine attach options: [...]`；运行期间不应反复出现 `maintenance decision failed` 或维护失败。对账要求与 A–C 相同。
+
+**每轮结束后**：
+
+```bash
+python3 analyze.py <WORK>          # 生成分析
+```
+
+查看 `summary.md`（按场景汇总的恢复时间）和 `reconcile.txt`（对账结论）。对账失败时程序退出码为 1。
+
+**预期**（与 Mac 对照，见设计文档「M4 结果」）：
+
+- 三轮全部零写错。
+- 单一故障的换主都在 10 秒内（Mac：新主确认 p99 最差 7.7 秒）。
+- `attach-crash`（新主在挂载中崩溃）单独记录（Mac：p50 11.3 秒、max 11.8 秒）。
+
+### 7.5 M5：经 dbproxy 接入
+
+在 7.4 的基础上再设置 `PROXY_CP` 运行：
+
+```bash
+WORK=<目录F> PROXY_CP="$PROXY_CP" java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole,crash-stay-down 10
+WORK=<目录G> PROXY_CP="$PROXY_CP" java -cp "$CP" ChaosRunner.java chaos 120
+python3 proxy_errors.py <WORK>
+```
+
+- dbproxy 靠组播（默认 `239.255.66.77:46677`）发现后端。Linux 上如果 dbproxy 一直找不到后端，检查是否有组播路由：`ip route show | grep 224.0.0.0`，没有的话执行 `sudo ip route add 224.0.0.0/4 dev <网卡>`。另外检查防火墙是否放行 UDP 46677。
+- Windows 需在防火墙中允许 java 的专用网络访问。
+
+**预期**：对账零写错；`crash-stay-down` 经 dbproxy 的「恢复后仍失败」为 0；其余场景经 dbproxy 的失败数与直连相当（个位数的 `08006`）。Mac 结果：写入恢复 p50 约 6 秒，暂停场景经 dbproxy 约 9 秒（见设计文档「M5 结果」）。
+
+## 8. 交回什么
+
+每一轮把 `WORK` 目录里的以下文件打包，文件名标明平台和轮次（如 `windows-A.zip`、`linux-C.zip`）：
+
+- `summary.md`、`results.csv`、`reconcile.txt`、`events.log`；
+- `analyze.py` 的输出；
+- 节点日志（`a.log`、`b.log`、`c.log` 与 `*.out`）。
+
+另外附上一段文字，说明：
+
+- 机器的 CPU、内存、磁盘和操作系统版本；
+- moraine 和 SlackerDB 的 commit（`git log --oneline -1`）；
+- 第 4、5 节单元测试的通过数与失败项；
+- 跳过了哪些步骤，原因是什么。
+
+拿到后，结果整理进设计文档，各平台的原始输出放到 `poc/m4/results-<平台>-silo.md`。
+
+## 9. 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| 节点启动报 `cluster mode needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY` | 当前窗口没设凭据（第 6 节） |
+| 启动报 `Extension ... not found` 或版本不符 | `MORAINE_EXT` 路径不对；或 httpfs 没装：用同一个 `build/release/duckdb` 执行 `INSTALL httpfs` |
+| 启动报 `lake.moraine...` 相关错误 | 配置里的 `lake.moraine.*` 写法不对，见设计文档「自动维护」；M4 不需要手写这组参数 |
+| 挂载很久不返回 | 检查 SILO 是否在运行、bucket `m0-probe` 是否存在（7.1）；凭据错误会在 2 秒内报错（#560） |
+| Windows 上 `pause` 场景报找不到 pssuspend | 设置 `PSSUSPEND` 为 `pssuspend.exe` 的完整路径，先手工运行一次接受许可 |
+| 端口被占用 | M4 用 15432–15434、25432–25434、19100–19102、15440；关闭上一轮残留的 java 进程 |
+| Linux 上 `kill -STOP` 后节点仍在续约 | 检查被暂停的是不是 java 进程本身，而不是包了一层 shell 的进程（M4 直接启动 java，不会有这个问题） |

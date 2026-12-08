@@ -47,10 +47,10 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 上运行 M1 `S3LeaseStoreIT`、M2/M3 端到端、M4 与 M5（`poc/m4/README.md`；`pause` 需 Sysinternals PsSuspend；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
+- Windows 与 Linux 上运行 M0–M5，按 [CLUSTER-POC-TEST-GUIDE.md](CLUSTER-POC-TEST-GUIDE.md)（含栈溢出检查与维护中换主两项附加检查；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
 - 上游 moraine：PR [#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559) 已合并；[#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#560](https://github.com/morainedb/moraine/pull/560)、[#581](https://github.com/morainedb/moraine/pull/581)、[#583](https://github.com/morainedb/moraine/pull/583) 待处理；issue [#578](https://github.com/morainedb/moraine/issues/578)、[#579](https://github.com/morainedb/moraine/issues/579) 待处理。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
-- 工程化阶段实现自动维护参数 `lake.moraine.*`（设计见「自动维护」一节），并完成该节列出的验证。
+- 自动维护参数 `lake.moraine.*` 已在 `poc/cluster` 实现（`015ed022`）；该节列出的验证随 Windows / Linux 测试进行（测试说明 7.4 轮次 E）。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
 
 **运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
@@ -592,7 +592,7 @@ M4 三小时运行中提交 p50 从 23 ms 升到 228 ms（决定第 8 项）。�
 
 **已决定（2026-12-07）**：工程化阶段**默认开启定期过期快照**（间隔 10 分钟到 1 小时），即使上游合入修复也开启，用于回收存储；并在维护运行时重做故障测试，届时 M4 对账的「快照号无空洞」改为只检查保留下来的快照。修复已提交上游 PR [#581](https://github.com/morainedb/moraine/pull/581)。
 
-## 自动维护：`lake.moraine.*` 参数（设计，未实现）
+## 自动维护：`lake.moraine.*` 参数（已在 `poc/cluster` 实现，待验证）
 
 工程化阶段默认开启自动维护（见「提交延迟增长」）。做法是在 dbserver 配置里加一个总开关和一个透传前缀（`lake.moraine.*`），dbserver 把它们变成 moraine 的 `META_*` 挂载选项，写进业务湖和系统湖的 `ATTACH` 语句。SlackerDB 只负责拼选项，维护线程、调度、重试和记录全部由 moraine 负责；SlackerDB 不另起定时任务，也不自己执行 `CALL ducklake_*`。
 
