@@ -52,7 +52,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
     - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)、[#583](https://github.com/morainedb/moraine/pull/583)。
     - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
     - [#583](https://github.com/morainedb/moraine/pull/583) 已合并（2026-12-08）：上游先合并了 [#582](https://github.com/morainedb/moraine/pull/582)，只给 `block_on`、`block_on_cancellable`、`block_on_commit` 装箱；实测只有 #582 时，ATTACH 用的 `block_on_cancellable_in` 在 512 KiB 栈上仍会溢出（debug 与 release 都会）。维护者把 #582 合进 #583 并重构，覆盖全部 4 个阻塞入口。
-    - #560 被上游重写：放弃挂载前的 HEAD 检查，改为挂载期间把 401/403 标为不可重试。但 object_store 0.14.2 的 S3 客户端把 LIST 被拒报成 `Generic`，而新库挂载的第一个请求就是 LIST，所以密钥错误时仍无限重试（fork 的契约测试在同步时发现）。修复在 fork 分支 `fix/s3-list-auth-refusal`（`2b8fd04`），用真实 S3 客户端的测试复现并验证；是否提交上游待定。
+    - #560 被上游重写：放弃挂载前的 HEAD 检查，改为挂载期间把 401/403 标为不可重试。但 object_store 0.14.2 的 S3 客户端把 LIST 被拒报成 `Generic`，而新库挂载的第一个请求就是 LIST，所以密钥错误时仍无限重试（fork 的契约测试在同步时发现）。修复在 fork 分支 `fix/s3-list-auth-refusal`（`2b8fd04`），用真实 S3 客户端的测试复现并验证；已提交上游 PR [#593](https://github.com/morainedb/moraine/pull/593)。
     - issue [#579](https://github.com/morainedb/moraine/issues/579) 已随 #583 关闭；[#578](https://github.com/morainedb/moraine/issues/578) 等 #581。
     - fork 的 `main` 已于 2026-12-08 同步上游（`b20c405`）：上游 `main` 加 #581 和 `fix/s3-list-auth-refusal`，`slackerdb/check.sh` 全部通过。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
@@ -682,5 +682,5 @@ META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour'
 | 只读挂载会写 `manifest/` 下的检查点 | 若将来让 StandBy 只读挂载以提供本地读，就违背了「StandBy 不碰 catalog」 | PoC 中 StandBy 不做任何挂载；本地读不在本次范围内 |
 | 本地 S3 存储或 Java S3 SDK 的条件写行为与 AWS S3 有差异 | 两个节点可能同时认为自己赢得竞选 | M0 用并发竞选测试验证；即使出错，也由 fencing 兜底，只影响可用性。短期不在 AWS 上实测（决定 5），将来换用任何存储前先跑 `poc/m0/s3-conformance` |
 | Windows 上目录不可写时 ATTACH 挂起 | 本地 DATA_PATH 场景卡死 | PoC 只用 S3；挂载超时机制同样覆盖此情况 |
-| 上游 PR [#581](https://github.com/morainedb/moraine/pull/581) 与 S3 LIST 凭据修复未合并（#556–#560、#583 已合并） | 需维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
+| 上游 PR [#581](https://github.com/morainedb/moraine/pull/581)、[#593](https://github.com/morainedb/moraine/pull/593)（S3 LIST 凭据被拒）未合并（#556–#560、#583 已合并） | 需维护本地补丁 | 本地修复都在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的 `main`（2026-12-07 起 moraine 只在该 fork 的独立克隆中维护，SlackerDB 仓库不再保存源码）；vendored 期间的记录见 `docs/moraine/UPSTREAM.md` |
 | 上游测试 `cache::an_open_leaves_its_reads_resident_for_the_next` 偶发失败 | 与本方案无关，但会干扰回归判断 | 已知问题，不阻塞 PoC |
