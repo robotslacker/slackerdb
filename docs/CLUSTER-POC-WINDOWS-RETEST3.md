@@ -102,6 +102,8 @@ WER 转储需要管理员，静默崩溃仍缺 `.dmp`。
 | `java.exe.21436.dmp`（9.4 MB） | 02:50:20 | 第二轮 E |
 | `java.exe.16620.dmp`（9.6 MB） | 03:26:11 | 第二轮 E |
 
+第三轮的两个已经提交到仓库：`poc/m4/results-windows/m4-r3-E/dumps/`（附 README，第二轮的两个仍在本地）。
+
 **WER 事件日志（Application，Event ID 1000）给出故障模块**：
 
 ```
