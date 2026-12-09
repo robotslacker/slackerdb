@@ -137,6 +137,24 @@ flowchart TB
 | moraine catalog（SlateDB 目录） | 只有主节点 | 只有主节点 | 正确性由写者 epoch 保证 |
 | Parquet 数据文件（DATA_PATH） | 只有主节点 | 只有主节点 | moraine 提交时登记 |
 
+## 模块与元数据方式
+
+dbserver 支持多种 DuckLake 元数据方式，其中只有 moraine 需要程序来保证写入的唯一性与换主。按元数据方式分两种运行方式（dbserver 的 `MetadataMode`）：
+
+| 元数据方式 | 条件 | 节点怎么运行 |
+| --- | --- | --- |
+| moraine 集群 | `data_dir=:ducklake:`、`ducklake_meta=moraine:s3://...`、配置了 `cluster.name` | 本文描述的方式：租约选主，只有主节点挂载 catalog 并写入，StandBy 把连接转发到主节点，换主由程序完成 |
+| 其他（PostgreSQL、quack、本地 DuckDB 文件等），以及不配 `cluster.name` 的单节点 moraine | 其余一切情况 | 每个节点直接启动实例、直接挂载、都可读写；不选主、不转发、不做任何切换。元数据的切换与可靠性由元数据服务自己保证（如 PostgreSQL 的主备），程序不处理。配置了 `cluster.*` 时启动记一条警告后忽略 |
+
+代码按这个边界划分模块：
+
+| 模块 | 内容 |
+| --- | --- |
+| `dbmoraine`（`org.slackerdb.dbmoraine`） | moraine 特有的全部代码：`lease`（S3 条件写租约，原 `cluster` 模块）、`cluster`（`ClusterConfig`、`ClusterNode`、`StandbyListener`、`ClusterSignals`）、`MoraineLakeOptions`（`lake.moraine.*`）、`MoraineErrors`（`commit outcome unknown` → 40003、`writer fenced` → 25006 并通知降级）。不依赖 dbserver |
+| `dbserver` | 依赖 `dbmoraine`。`MetadataMode` 按上表分流；`MoraineCluster` 把 `ClusterNode` 接到 `DBInstance`（节点通过 `PrimaryInstance` 接口启动、降级实例）；`DBInstance` 里只留与元数据方式无关的挂钩（写入闸门、挂载前语句、降级时跳过检查点），其他元数据方式下这些挂钩都是默认值，不起作用 |
+
+发布包不变：dbserver 的 standalone jar 包含 `dbmoraine`。
+
 ## 选主与租约
 
 选主只用 S3 的条件写（PUT 带 `If-Match` / `If-None-Match`），不引入 ZooKeeper、etcd 等外部组件，也不依赖节点之间的网络或时钟同步。
@@ -342,7 +360,7 @@ M1 到 M4 是 SlackerDB 中的 PoC 代码。建议放在 gitee 仓库的独立�
 
 ## M1 结果：租约组件（Mac · SILO）
 
-代码在 `poc/cluster` 分支的 `cluster` 模块（`org.slackerdb.cluster.lease`），尚未接入 dbserver。
+代码在 `poc/cluster` 分支的 `cluster` 模块（`org.slackerdb.cluster.lease`），尚未接入 dbserver。（后来并入 `dbmoraine` 模块，包名改为 `org.slackerdb.dbmoraine.lease`，见「模块与元数据方式」；下面的命令相应改为 `-pl dbmoraine`。）
 
 **组成**
 
