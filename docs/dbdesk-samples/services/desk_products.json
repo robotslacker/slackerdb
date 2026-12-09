@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_products",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select 'P' || lpad(i::varchar, 3, '0') as product, (['Hardware', 'Software', 'Service'])[1 + i % 3] as category, round(10 + (abs(hash(i)) % 9000) / 100.0, 2) as price, (abs(hash(i * 7)) % 500)::int as qty, round((abs(hash(i * 13)) % 60) / 100.0, 2) as margin from range(1, 61) t(i) order by product"
+}

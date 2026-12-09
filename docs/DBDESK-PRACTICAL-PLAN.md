@@ -328,7 +328,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 |---|---|---|
 | **D0 Spike** | S0（Vaadin 路线）→ S1–S4 | `DBDESK-SPIKE-RESULTS.md` 给出每项的结论与选型；S0 不通过则先修订第 2 章 |
 | **D1 架构清理** ✅ | 按 3.1 删除数据集/图表/服务端渲染；`DefinitionService` kind 调整；新增 `DataProxyController`；新模型与 Store | 编译通过、测试通过；导航不再有数据集/图表；代理能转发任意已注册服务 |
-| **D2 前端运行时** | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
+| **D2 前端运行时** ✅ | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
 | **D3 仪表板设计器** | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
 | **D4 联动 + 刷新** | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
 | **D5 导出 + 打印** | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
@@ -351,9 +351,21 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **守卫**：`ArchitectureTest` 新增"仪表板/门户/取数类不依赖 `java.sql`"。
 - **验证**：dbdesk 单元测试 166 个通过（86 个需浏览器/服务端的跳过）；dbserver `DefinitionsContractApiTest` 通过；浏览器用例 `D1PortalTest`（导航、按仪表板代理、三级菜单门户发布→访问→撤销→重新发布、重启恢复）与 `S0SpikeTest`、`S4ExportTest` 在 macOS 上全部通过。
 
+### D2 完成记录（2026-12-08）
+
+- **结构**：`desk-dashboard.ts` 只管 DOM / GridStack / ECharts 实例 / 刷新 / 导出；纯逻辑拆到 `frontend/src/desk/`：
+  `types.ts`（组件定义）、`data.ts`（归一化、类型、聚合）、`data-store.ts`（取数与请求合并）、`widgets.ts`（组件注册表：9 类组件 → ECharts option 或视图模型）、`custom.ts`（`$rows` 等占位符注入、`optionOverride` 深合并）、`format.ts`。
+- **组件**：bar、line、pie、scatter、kpi、table（前端分页/排序）、filter（下拉/多选/文本/日期区间；无数据源时从其他组件取候选）、tree（父子表或路径；tree / treemap）、custom（原生 option）。组件面板列出全部 9 类。
+- **取数**：同一服务 + 同一参数的并发请求合并（样例 13 个组件只发 7 个请求）；每组件默认 5 万行上限，超出显示角标；刷新失败保留旧数据、显示 ⚠ 角标；映射错误（字段名不对、未提供的 ECharts 类型）显示在组件内并指出原因。页面回到前台时补刷开了自动刷新的组件。
+- **导出/打印**：KPI 与全部图表类组件可导出 SVG；表格按显示列与排序导出 Excel；打印页里表格打印当前页。
+- **编辑入口**：仪表板页新增"定义 JSON"对话框（D3 设计器之前配置组件的唯一方式，之后作为高级入口保留），非法定义不落盘。
+- **文档与样例**：`docs/DBDESK-WIDGET-DATA-GUIDE.md`；`docs/dbdesk-samples/`（7 个纯 SQL 样例服务、sh/ps1 注册脚本、含全部组件的 `all-widgets.json`）。
+- **联动不在 D2**：筛选器只发出 `filter-changed` 事件，按选择过滤其他组件、图表点击发出选择、清除联动属于 D4。
+- **验证**：前端单测 32 个（`node:test`）；`D2WidgetsTest` 在门户浏览态逐个断言 13 个组件渲染、请求合并、表格排序、SVG 导出与打印页，错误用例检查映射错误与取数错误只影响本组件；截图人工核对过。
+
 ### 测试策略
 
-- TS 部分：字段映射、聚合、联动过滤、`$rows` 注入写成纯函数，用 Vitest 单测（Vaadin 已带 Vite 工具链）；
+- TS 部分：字段映射、聚合、联动过滤、`$rows` 注入写成纯函数（`frontend/src/desk/*.ts`，不碰 DOM、不 import echarts），用 node 自带的 `node:test` 单测（`src/test/frontend/`，node ≥ 23.6 直接跑 TS），由 `FrontendUnitTest` 接进 `mvn test`。不用 Vitest：少一个 npm 依赖，离线包与 npm min-release-age 都省事；
 - Java 部分：Store、代理、发布路径唯一性用 JUnit；
 - 端到端：沿用现有 Playwright（Java API、系统 Chrome、`-Ddbdesk.ui.url` 开关）覆盖拖拽、联动、导出下载、门户发布/撤销。
 
@@ -380,6 +392,6 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 
 - `docs/DBDESK-PRACTICAL-PLAN.md`（本文）
 - `docs/DBDESK-SPIKE-RESULTS.md`（D0）
-- `docs/DBDESK-WIDGET-DATA-GUIDE.md`（D2：各组件数据填充约定与样例）
+- `docs/DBDESK-WIDGET-DATA-GUIDE.md`（D2：各组件数据填充约定与样例）✅，样例在 `docs/dbdesk-samples/`
 - `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）
 - `docs/DBDESK-TEST-GUIDE.md`（D8：三平台验证步骤）

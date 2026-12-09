@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_daily",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select d::date as day, (100 + abs(hash(d::varchar)) % 50)::int as orders from range(date '2026-01-01', date '2026-04-01', interval 1 day) t(d) order by day"
+}
