@@ -31,8 +31,11 @@ public record Portal(String id, String name, String title, String publishPath,
     /** 发布路径：小写字母、数字、连字符，1–63 位，不以连字符开头。 */
     public static final Pattern PUBLISH_PATH = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
 
-    /** 菜单节点。 */
-    public record MenuItem(String id, String label, String dashboardId, List<MenuItem> children) {
+    /**
+     * 菜单节点：分组（{@code group}，可以暂时没有子节点）或页面（叶子，绑定一个仪表板，可以暂未绑定）。
+     * 有子节点的一定是分组；分组不能绑定仪表板。
+     */
+    public record MenuItem(String id, String label, String dashboardId, List<MenuItem> children, boolean group) {
         public MenuItem {
             if (label == null || label.isBlank()) {
                 throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.menuLabelRequired");
@@ -41,21 +44,39 @@ public record Portal(String id, String name, String title, String publishPath,
             label = label.strip();
             dashboardId = dashboardId == null || dashboardId.isBlank() ? null : dashboardId.strip();
             children = children == null ? List.of() : List.copyOf(children);
-            if (dashboardId != null && !children.isEmpty()) {
+            group = group || !children.isEmpty();
+            if (dashboardId != null && group) {
                 throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.menuLeafOrGroup", label);
             }
         }
 
+        /** 有子节点即分组（D1 的写法）。 */
+        public MenuItem(String id, String label, String dashboardId, List<MenuItem> children) {
+            this(id, label, dashboardId, children, false);
+        }
+
         public static MenuItem leaf(String label, String dashboardId) {
-            return new MenuItem(null, label, dashboardId, List.of());
+            return new MenuItem(null, label, dashboardId, List.of(), false);
         }
 
         public static MenuItem group(String label, List<MenuItem> children) {
-            return new MenuItem(null, label, null, children);
+            return new MenuItem(null, label, null, children, true);
         }
 
         public boolean isLeaf() {
-            return children.isEmpty();
+            return !group;
+        }
+
+        public MenuItem withLabel(String newLabel) {
+            return new MenuItem(id, newLabel, dashboardId, children, group);
+        }
+
+        public MenuItem withDashboard(String newDashboardId) {
+            return new MenuItem(id, label, newDashboardId, children, group);
+        }
+
+        public MenuItem withChildren(List<MenuItem> newChildren) {
+            return new MenuItem(id, label, dashboardId, newChildren, group);
         }
     }
 
@@ -127,7 +148,8 @@ public record Portal(String id, String name, String title, String publishPath,
         return flatten(menu).stream().filter(MenuItem::isLeaf).toList();
     }
 
-    private static List<MenuItem> flatten(List<MenuItem> items) {
+    /** 全部节点（深度优先）。 */
+    public static List<MenuItem> flatten(List<MenuItem> items) {
         List<MenuItem> all = new ArrayList<>();
         for (MenuItem item : items) {
             all.add(item);
@@ -159,7 +181,8 @@ public record Portal(String id, String name, String title, String publishPath,
         if (item.dashboardId() != null) {
             map.put("dashboardId", item.dashboardId());
         }
-        if (!item.children().isEmpty()) {
+        if (item.group()) {
+            // 空分组也写 children: []，读回来仍是分组
             map.put("children", item.children().stream().map(Portal::menuToMap).toList());
         }
         return map;
@@ -178,7 +201,7 @@ public record Portal(String id, String name, String title, String publishPath,
                 if (entry instanceof Map<?, ?> node) {
                     items.add(new MenuItem(text(node.get("id")), text(node.get("label")),
                             node.get("dashboardId") == null ? null : text(node.get("dashboardId")),
-                            menuFrom(node.get("children"))));
+                            menuFrom(node.get("children")), node.get("children") instanceof List<?>));
                 }
             }
         }

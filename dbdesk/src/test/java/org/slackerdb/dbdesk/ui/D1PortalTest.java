@@ -16,8 +16,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -89,13 +87,9 @@ class D1PortalTest {
         page.locator("#dashboard-save").click();
         waitUntil("dashboard saved", 10_000,
                 () -> page.locator("#dashboard-status").textContent().contains(name));
-        Page portals = open("/portals");
-        String ids = portals.locator("#portal-dashboard-ids").textContent();
-        Matcher matcher = Pattern.compile("(\\S+)  " + Pattern.quote(name)).matcher(ids);
-        assertTrue(matcher.find(), ids);
+        String id = UiTestSupport.openDashboardId(page);
         page.context().close();
-        portals.context().close();
-        return matcher.group(1);
+        return id;
     }
 
     @Test
@@ -127,7 +121,7 @@ class D1PortalTest {
         Page admin = open("/portals");
         admin.locator("#portal-new").click();
         waitUntil("portal created", 10_000, () -> admin.locator("#portal-name input").inputValue().length() > 0);
-        admin.locator("#portal-menu textarea").fill("[{\"label\":\"Overview\",\"dashboardId\":\"" + dashboardId + "\"},"
+        UiTestSupport.setPortalMenuJson(admin, "[{\"label\":\"Overview\",\"dashboardId\":\"" + dashboardId + "\"},"
                 + "{\"label\":\"Sales\",\"children\":[{\"label\":\"Region\",\"children\":["
                 + "{\"label\":\"Detail\",\"dashboardId\":\"" + dashboardId + "\"}]}]}]");
         admin.locator("#portal-save").click();
@@ -167,7 +161,7 @@ class D1PortalTest {
         Page admin = open("/portals");
         admin.locator("#portal-new").click();
         waitUntil("portal created", 10_000, () -> admin.locator("#portal-name input").inputValue().length() > 0);
-        admin.locator("#portal-menu textarea").fill("[{\"label\":\"Home\",\"dashboardId\":\"" + dashboardId + "\"}]");
+        UiTestSupport.setPortalMenuJson(admin, "[{\"label\":\"Home\",\"dashboardId\":\"" + dashboardId + "\"}]");
         admin.locator("#portal-save").click();
         admin.locator("#portal-publish-path input").fill("restart-" + suffix);
         admin.locator("#portal-publish").click();

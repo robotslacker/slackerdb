@@ -61,6 +61,23 @@ final class UiTestSupport {
         useLanguage(page, "en");
     }
 
+    /** 仪表板设计器里当前打开的仪表板 id（保存后才稳定）。 */
+    static String openDashboardId(com.microsoft.playwright.Page page) {
+        return page.locator("#dashboard-designer").getAttribute("data-dashboard-id");
+    }
+
+    /**
+     * 门户设计器：用"菜单 JSON"对话框整体替换当前门户的菜单（D1 写法，测试里快速搭菜单用）。
+     * 之后仍需点保存或发布（发布会先保存）。
+     */
+    static void setPortalMenuJson(com.microsoft.playwright.Page admin, String json) {
+        admin.locator("#portal-menu-json").click();
+        admin.locator("#portal-menu-json-text textarea").fill(json);
+        admin.locator("#portal-menu-json-apply").click();
+        admin.locator("#portal-menu-json-dialog").waitFor(new com.microsoft.playwright.Locator.WaitForOptions()
+                .setState(com.microsoft.playwright.options.WaitForSelectorState.DETACHED));
+    }
+
     static Playwright createPlaywright() {
         return Playwright.create(new Playwright.CreateOptions()
                 .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));

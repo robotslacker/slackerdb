@@ -374,6 +374,7 @@ class D3DesignerTest {
         assertTrue(stats(page).containsKey(id));
         // 放弃：删除这个仪表板，避免测试数据堆积
         page.locator("#dashboard-delete").click();
+        page.locator("#dashboard-delete-confirm").click();
         waitUntil("deleted", 10_000, () -> page.locator("#dashboard-status").textContent().contains("Deleted"));
     }
 }

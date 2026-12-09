@@ -121,14 +121,11 @@ class D2WidgetsTest {
         assertEquals(9, editor.locator("#dashboard-designer .dd-palette-item").count(), "组件面板列出 9 种组件");
 
         // 2. 门户发布后浏览态打开
+        String dashboardId = UiTestSupport.openDashboardId(editor);
         Page admin = open("/portals");
-        String ids = admin.locator("#portal-dashboard-ids").textContent();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\S+)  " + java.util.regex.Pattern.quote(name)).matcher(ids);
-        assertTrue(m.find(), ids);
         admin.locator("#portal-new").click();
         waitUntil("portal created", 10_000, () -> admin.locator("#portal-name input").inputValue().length() > 0);
-        admin.locator("#portal-menu textarea").fill("[{\"label\":\"All widgets\",\"dashboardId\":\"" + m.group(1) + "\"}]");
-        admin.locator("#portal-save").click();
+        UiTestSupport.setPortalMenuJson(admin, "[{\"label\":\"All widgets\",\"dashboardId\":\"" + dashboardId + "\"}]");
         admin.locator("#portal-publish-path input").fill("d2-" + suffix);
         admin.locator("#portal-publish").click();
         waitUntil("published", 10_000, () -> admin.locator("#portal-link").isVisible());
