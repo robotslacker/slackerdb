@@ -1,0 +1,20 @@
+10:07:57.251 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 2
+10:07:59.026 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 2
+10:08:19.507 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 4
+10:08:21.598 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 4
+10:08:41.247 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 6
+10:08:42.815 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 6
+10:09:13.289 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 9
+10:09:15.738 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 9
+10:09:45.406 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 12
+10:09:47.097 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 12
+10:10:40.941 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 17
+10:10:43.117 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 17
+10:11:16.124 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 20
+10:11:18.330 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 20
+10:11:39.216 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 22
+10:11:41.489 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 22
+10:12:04.897 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 24
+10:12:06.978 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 24
+10:12:27.745 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 26
+10:12:30.348 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 26
