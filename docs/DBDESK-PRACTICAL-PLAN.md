@@ -1,0 +1,385 @@
+# dbDesk 实用化总体方案
+
+> 状态：规划稿（2026-12-08）。定位：slackerdb 的客户端与管理工具，内部使用，**不考虑任何安全特性**（无登录、无鉴权、无 token 校验）。
+> 目标：把当前偏演示的 dbDesk 变成日常可用的工具，重点是 **SQL 控制台** 与 **仪表板 / 门户**。
+
+---
+
+## 1. 现状分析
+
+### 1.1 模块概览
+
+| 区域 | 现有内容 | 评价 |
+|---|---|---|
+| SQL 工作台 | `SqlWorkbenchView` + `QueryPanel` + CodeMirror 6（`sql-editor.ts`，仅 `@codemirror/lang-sql` 关键字高亮/补全） | 可用；无库表列补全、无格式化 |
+| 运维管理 | 集群、实例、备份、日志、调度、插件、MCP、数据服务、导入、AI Chat | 已基本可用，本方案不动 |
+| BI 链路 | 数据集 → 图表 → 仪表板 → 门户 四层（`access/dataset`、`chart`、`dashboard`、`portal`） | **演示性质**，是本方案的改造重点 |
+| 定义存储 | `DefinitionBackend`（file / server 两种实现），服务端 `DefinitionService` 按 kind 存整段 JSON，kind 白名单 `datasets/charts/dashboards/portals` | 机制可复用，kind 需调整 |
+| 前端资源 | `package.json` 已含 `echarts 5.6.0`（按需引入 line/bar/pie）、`codemirror`；Vaadin production bundle 打进 jar | 运行期已离线；新增 npm 依赖需同步进 `offline-package-maven-plugin` 的 `NpmCollector` |
+
+### 1.2 现有 BI 链路的问题
+
+1. **数据集绕开了 API 通道**：`DatasetRunner` 直接用 pgjdbc 执行 SQL，与 dbserver 已有的数据服务（`/api/{version}/{name}`，带缓存、`filter`、超时控制）是两套口径。
+2. **服务端渲染**：`DashboardData` 在 Java 侧逐卡片 取数 → `ChartData` 聚合 → `ChartOptions` 生成 option，再整体推给浏览器。联动、单组件刷新、导出都只能走 Vaadin 往返，做不出"前端内存级"的交互。
+3. **布局不可拖拽**：12 列栅格靠表单填 `x/y/w/h`。
+4. **图表类型少**：只有 line/bar/pie/scatter，没有 KPI、表格、筛选器、树，也没有原生 option 模式。
+5. **门户只是"一个仪表板 + 一个 token"**：没有菜单、没有多仪表板、没有发布/撤销发布的概念（只有 revoke）。
+6. **刷新粒度**：只有门户级 `autoRefreshSeconds`，组件不能各自配置。
+7. **导出**：只有 `getRenderedDataUrl()`（PNG），没有 SVG / Excel / 打印。
+
+---
+
+## 2. 目标架构
+
+### 2.1 核心决定：仪表板运行时整体搬到浏览器
+
+```
+┌──────────────────── 浏览器 ────────────────────┐
+│ <desk-dashboard>  (Vaadin custom element, TS)  │
+│  ├─ GridStack 布局（编辑态可拖拽 / 浏览态静态）    │
+│  ├─ Widget 注册表：line bar pie scatter kpi     │
+│  │   table filter tree custom(原生 option)       │
+│  ├─ DataStore：按 (服务, 参数) 取数 + 去重 + 缓存  │
+│  ├─ LinkageBus：内存级联动（选择 → 过滤 → 重绘）   │
+│  ├─ RefreshScheduler：每组件独立定时器            │
+│  └─ Export：SVG / Excel / 打印 / PDF             │
+└───────────────┬────────────────────────────────┘
+                │ fetch 同源 /desk/data/{version}/{name}
+┌───────────────▼──── dbDesk (Spring + Vaadin) ───┐
+│ DataProxyController：原样转发到 dbserver /api/* │
+│ 定义存储：dashboards / portals（DefinitionBackend）│
+│ 编辑器 UI（Vaadin Java）：仪表板设计器、门户设计器  │
+│ 路由：/p/{publishPath} 门户运行页                 │
+└───────────────┬────────────────────────────────┘
+                │ HTTP
+        dbserver 数据服务 /api/{version}/{name}
+```
+
+理由：
+
+- 联动要求"前端内存级过滤"，数据必须在浏览器里；
+- 每个组件独立刷新，用浏览器定时器 + fetch 最简单，不占 Vaadin 会话推送；
+- SVG 导出、打印都依赖浏览器里的 ECharts 实例；
+- Java 侧只剩"保存定义"和"转发数据"，服务端逻辑大幅变薄。
+
+**同源代理**（`/desk/data/**` → dbserver `/api/**`）而不是浏览器直连 dbserver：避免跨域、门户页不需要知道 dbserver 地址，切换连接时只改 dbDesk 一处。代理不做任何鉴权（内部工具）。
+
+### 2.2 Vaadin 与前端的分工
+
+| 层 | 负责 | 不负责 |
+|---|---|---|
+| Java（`ui`、`access`） | 定义的增删改查、编辑表单、服务列表、发布路径管理、代理 | 取数、聚合、生成 option |
+| TS（`frontend/src/dashboard/*`） | 布局、取数、字段映射、联动、刷新、渲染、导出 | 持久化 |
+| 接口 | 属性 `definitionJson`（Java → TS）、属性 `mode`（edit/view）；事件 `layout-changed`、`widget-selected`（TS → Java） | — |
+
+`ArchitectureTest` 增加规则：dashboard / portal 相关类不得依赖 `java.sql`（防止回退到直连 JDBC）。
+
+### 2.3 数据端点归属
+
+代理需要知道转发到哪个 dbserver。门户访问者没有 dbDesk 会话（也就没有 `ConnectionManager` 里的当前连接），所以端点不能取自会话：
+
+- 仪表板定义里存 `endpoint`（dbserver 管理口地址，如 `http://10.0.0.5:8080`），为空时取"保存定义所在的 dbserver"（server 后端）或 dbDesk 全局默认端点（file 后端）；
+- 代理路径带仪表板 id：`/desk/data/{dashboardId}/{version}/{name}`，由代理查定义得到端点，浏览器不接触 dbserver 地址；
+- 设计器里切换端点后，"试取数"立即生效。
+
+---
+
+## 2A. Vaadin 技术路线可行性评估
+
+结论先行：**Vaadin Flow 能完成本方案的全部功能，前提是采用"Vaadin 做外壳与编辑器、重交互放进 TS 自定义元素"的分工**（即 2.1 的架构）。如果试图用 Vaadin Java 组件直接实现仪表板运行时（每次联动/刷新都走服务端往返），联动延迟、刷新开销、导出都会出问题——这是路线的边界，而不是 Vaadin 做不到。
+
+仓库里已有可行性证据：`chart-view.ts`（ECharts）与 `sql-editor.ts`（CodeMirror）都是"本地 npm + 自定义元素 + `@JsModule` 包装"，并已打进 production bundle 离线运行；`QueryPanel` 已验证"后台线程 + `@Push` + `ui.access`"不占 UI 锁。
+
+### 2A.1 逐项评估
+
+| 功能 | 实现位置 | 依赖 Vaadin 的点 | 风险 | 验证 |
+|---|---|---|---|---|
+| ECharts 全部组件 + 自定义 option | TS 元素 | `@NpmPackage` / `@JsModule`，已有先例 | 低 | S4 |
+| GridStack 拖拽布局 | TS 元素 | 无（元素内部自管 DOM） | **中**：GridStack 依赖全局 CSS，与 Aura 主题、shadow DOM 的关系需实测（CodeMirror 已踩过同类坑）；组件面板必须放在同一元素内，不跨 Vaadin 组件做拖放 | S0-1 |
+| 设计器配置抽屉（Java 表单）与画布同步 | Java + TS | 属性/方法调用：`element.callJsFunction("updateWidget", json)`；事件 `layout-changed`、`widget-selected` 回 Java | 低：只需避免每次改动整体重设 `definitionJson`（会重建全部图表），改为按组件增量调用 | S0-2 |
+| 取数 / 联动 / 刷新 | TS 元素 + 同源代理 | 代理是 Spring `@RestController`，与 Vaadin servlet（映射 `/*`）共存 | **中**：本模块目前没有任何 REST 控制器，需确认 Vaadin 25 下 `/desk/**` 不被 Vaadin 路由吞掉，且不需要 Vaadin 会话 | S0-3 |
+| 数据传输量 | 浏览器 ↔ 代理 | 不经过 Vaadin UIDL | 低：大结果集不进 Vaadin 会话内存，也不受推送消息大小影响 | S0-3 |
+| SVG / Excel 导出 | TS 元素 | 无（Blob + `<a download>`） | 低 | S4 |
+| 打印 / PDF | TS + 打印 CSS | 门户页不套 `AppLayout`；Vaadin 自带的加载条、重连提示需在 `@media print` 中隐藏 | 低 | S4 |
+| 门户运行页 `/p/{path}/{menuId}` | Vaadin 路由 + 菜单（`SideNav` 支持多级） | 每位访问者占一个 Vaadin 会话 | **中**：大屏长期挂着时，dbDesk 重启或会话失效会出现"会话过期"提示且不自动恢复；需配置自动重载（会话过期即刷新页面）并实测 24h 挂机 | S0-4 |
+| 门户并发访问 | 同上 | 会话内存 | 低：门户页 Java 侧只有菜单与一个元素，数据不进会话；内部工具访问量小 | S0-4 |
+| SQL 补全（服务端建议） | CodeMirror + 后端接口 | **不走** `@ClientCallable`：Vaadin 同一会话的请求串行处理，按键级调用会和其它 UI 交互互相排队；改为 REST 接口 `/desk/sql/complete` | 中 → 低（换成 REST 后） | S1 + S0-3 |
+| SQL 格式化 | 前端或后端 | 同上 | 低 | S2 |
+| 离线多平台包 | Vaadin production build | `forceProductionBuild`，新依赖需进 `NpmCollector`；构建机需 npm 缓存 | **中**：每加一个 npm 包都要走一遍离线收集与三平台构建 | S0-5 |
+
+### 2A.2 不选的替代路线
+
+- **整体改用 Hilla / React 前端**：功能上同样可行，但现有 20+ 个 Java 视图要重写，收益只在仪表板一处。不选。
+- **门户做成脱离 Vaadin 的纯静态页**：省会话，但要为 `<desk-dashboard>` 单独建一套 Vite 构建、与 Vaadin bundle 分离维护。先用 Vaadin 路由；若 S0-4 证明长期挂机不可靠，再作为退路。
+
+---
+
+## 3. 架构调整：删除"数据集"
+
+### 3.1 删除清单
+
+| 位置 | 处理 |
+|---|---|
+| `access/dataset/*`（`Dataset`、`DatasetStore`、`DatasetRunner`） | 删除 |
+| `ui/DatasetsView`、导航项 `datasets` | 删除 |
+| `access/chart/ChartData`、`ChartOptions`、`ChartStore`、`ui/ChartsView` | 删除（字段映射与 option 生成迁到 TS；图表不再是独立定义，见 3.2） |
+| `access/dashboard/DashboardData` | 删除（不再服务端渲染） |
+| `access/definitions/DefinitionMigration` 中 datasets/charts 部分 | 删除 |
+| dbserver `DefinitionService.KINDS` | 改为 `dashboards`, `portals` |
+| i18n 中 `dataset.*`、`chart.*` 相关 key、对应测试 | 删除 |
+
+**不做旧定义迁移**：内部工具，旧的数据集/图表/仪表板定义直接作废（服务端表里残留行可在升级时一次性 `delete where kind in ('datasets','charts')`）。
+
+### 3.2 新数据模型
+
+组件（widget）直接内嵌在仪表板定义里，不再有独立的"图表"定义。所有组件的数据来源只有一种：**数据服务**。
+
+```jsonc
+// kind = dashboards
+{
+  "id": "…", "name": "销售看板", "updatedAt": "…",
+  "grid": { "columns": 12, "cellHeight": 80 },
+  "refreshPaused": false,
+  "widgets": [
+    {
+      "id": "w1", "type": "bar", "title": "各区域销售额",
+      "layout": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "source": {
+        "service": "salesByRegion", "version": "1.0", "method": "GET",
+        "params": { "year": "2026" }          // 传给 /api/{v}/{name}
+      },
+      "mapping": { "x": "region", "y": ["amount"], "series": null },
+      "options": { "stack": false, "labels": true },   // 组件级可选项
+      "optionOverride": null,                 // 合并到生成的 option 之上
+      "refreshSeconds": 60,                   // 0 = 关闭自动刷新
+      "linkage": { "emit": true, "listen": true, "fields": null }
+    }
+  ]
+}
+```
+
+```jsonc
+// kind = portals
+{
+  "id": "…", "name": "经营门户",
+  "publishPath": "sales",                     // null = 未发布
+  "title": "经营分析", "logo": null,
+  "menu": [
+    { "id": "m1", "label": "总览", "dashboardId": "d1" },
+    { "id": "m2", "label": "销售", "children": [
+        { "id": "m21", "label": "区域", "dashboardId": "d2" },
+        { "id": "m22", "label": "产品", "dashboardId": "d3" } ] }
+  ],
+  "defaultMenuId": "m1"
+}
+```
+
+---
+
+## 4. 功能设计
+
+### 4.1 组件清单与数据约定
+
+API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端统一先归一成**行对象数组**：
+
+```js
+// /api/1.0/salesByRegion 的返回
+{ columnNames: ["region","amount"], dataset: [["华东",120],["华北",80]] }
+// 归一后
+[{ region: "华东", amount: 120 }, { region: "华北", amount: 80 }]
+```
+
+各组件只通过 `mapping` 声明"哪个字段扮演什么角色"：
+
+| 组件 | mapping | 数据形态要求 |
+|---|---|---|
+| 折线 `line` / 柱状 `bar` | `x`（类目字段）、`y`（一个或多个数值字段）、`series`（可选，分组字段，按其取值拆多条线） | 每行一个点；同一 (x, series) 多行时按 `aggregate`（sum/avg/count/min/max/none）合并 |
+| 饼图 `pie` | `name`、`value` | 每行一个扇区 |
+| 散点 `scatter` | `x`、`y`（数值）、`size`、`series`（可选） | 每行一个点 |
+| KPI 指标卡 `kpi` | `value`、`compare`（可选，对比值）、`label`（可选） | 取第一行；`format` 选项控制千分位/百分比/单位 |
+| 数据表格 `table` | `columns`（可选，默认全部列，可改显示名/宽度/格式） | 原样展示，前端分页/排序 |
+| 全局筛选器 `filter` | `field`（要筛的字段）、`optionsFrom`（可选：另一个服务提供候选值） | 控件类型：下拉（单/多选）、日期区间、文本；只产生联动选择，不显示数据 |
+| 树 `tree` | 父子表：`id`、`parent`、`name`、`value`；或路径式：`path`（`a/b/c`）、`value` | ECharts `tree` / `treemap`（`options.style` 切换） |
+| 高级自定义 `custom` | 无 mapping | 见 4.2 |
+
+完整约定（含类型转换、空值、时间字段、超限行为、每种组件的样例 JSON 与样例服务 SQL）写在专门文档 **`docs/DBDESK-WIDGET-DATA-GUIDE.md`**（阶段 D2 交付）。
+
+### 4.2 高级自定义模式
+
+- 用户直接写原生 ECharts option JSON；
+- 数据注入点约定：option 中出现字符串 `"$rows"` 的位置替换为归一后的行对象数组，`"$columns"` 替换为列名数组，`"$col:amount"` 替换为该列的值数组；最常用写法是配合 ECharts `dataset.source: "$rows"` + `encode`；
+- 不支持 JS 函数（option 是 JSON，`formatter` 只能用字符串模板）——不做 eval；
+- 自定义组件同样参与刷新、导出；联动只作为**接收方**（过滤后的 `$rows` 重新注入），不发出选择。
+
+### 4.3 拖拽布局
+
+- 依赖：`gridstack`（MIT）本地 npm，打入 Vaadin production bundle，**禁止 CDN**；
+- `<desk-dashboard mode="edit">`：可拖动、可缩放、可从组件面板拖入新组件；每次变更触发 `layout-changed`，Java 侧去抖后保存；
+- `mode="view"`（门户、预览）：`grid.setStatic(true)`；
+- 窄屏（< 768px）GridStack 自动单列；
+- 组件尺寸变化时调用 `echart.resize()`（ResizeObserver，沿用现有 `chart-view.ts` 的做法）。
+
+### 4.4 联动（前端内存级）
+
+- **选择**：`{ sourceWidgetId, field, values: [...] }`。点击柱/扇区/散点/表格行/树节点，或操作筛选器，都发出选择；再次点击同一项取消；仪表板工具栏有"清除全部联动"；
+- **过滤**：其它组件若其数据含同名字段（或在 `linkage.fields` 里显式映射了字段名），则对**已缓存的行**做 `field IN values` 过滤后重新生成 option、重绘；**不重新请求服务**；
+- 多个选择之间为 AND；同一字段的新选择覆盖旧选择；发出选择的组件自身不被过滤，只高亮；
+- 每个组件可关闭 `emit` / `listen`；
+- **边界**：联动只能过滤已到达浏览器的数据。服务返回被截断（行数上限，默认每组件 50,000 行，可配置）时，组件右上角显示"数据已截断，联动结果可能不完整"。需要按条件回源的场景，通过 `source.params` 绑定筛选器值来做（后续可选，不在首期）。
+
+### 4.5 自动刷新
+
+- 每组件 `refreshSeconds`（0 = 关闭；下拉 0/10/30/60/300/600/自定义）；
+- 仪表板级"暂停全部刷新"开关；
+- 页面隐藏（`visibilitychange`）时暂停，回到前台立即补刷一次；
+- 同一时刻多个组件引用**同一服务 + 同一参数**时只发一次请求（DataStore 按键合并 in-flight 请求）；
+- 刷新后保留当前联动选择，在新数据上重新过滤；
+- 刷新失败：组件保留旧数据并显示错误角标，不清空。
+
+### 4.6 导出与打印
+
+| 能力 | 方案 |
+|---|---|
+| 组件导出 SVG | 运行时用 Canvas 渲染；导出时用当前 option 在 SSR 模式的 SVG 实例（`echarts.init(null, null, {renderer:'svg', ssr:true})`）上重绘，取 `renderToSVGString()` 后销毁。KPI 用简单 SVG 模板生成；表格不提供 SVG（S4 已验证） |
+| 组件导出 Excel | 导出**当前过滤后的行**（所见即所得），浏览器端生成 xlsx。S4 选定 `write-excel-file`（MIT，懒加载 77 KB，10 万行 0.5 s），锁定版本 |
+| 仪表板打印 | 独立打印页：每个组件导出为 SVG 图片，按原 12 列布局放进 CSS Grid（`break-inside: avoid`），在隐藏 iframe 中 `print()`。不在 Vaadin 页面上直接打印（满高布局只能打出第一屏）（S4 已验证：12 个组件 → 3 页 A4 横向，无截断） |
+| 仪表板导出 PDF | 走同一套打印样式，浏览器打印对话框选"另存为 PDF"。**不引入** jsPDF/html2canvas（栅格化、体积大、中文字体问题多）。如果后续确需"一键生成 PDF 文件"，再评估 |
+
+### 4.7 门户
+
+- **结构**：门户 = 多级菜单树（不限层级，界面建议 ≤ 3 级），**叶子菜单**绑定一个仪表板；
+- **运行页** `/p/{publishPath}`：左侧（或顶部）菜单 + 右侧 `<desk-dashboard mode="view">`；URL 带菜单 id（`/p/sales/m21`），可直接收藏某个页面；不套 `MainLayout`（不出现管理导航）；
+- **发布**：为门户配置 `publishPath`（字母数字与 `-`，全局唯一），保存即生效；
+- **撤销发布**：清空 `publishPath`，原地址立刻返回"门户未发布"页；
+- 现有 token 机制、`revoked` / `expiresAt` 字段全部移除；
+- 门户设计器：菜单树编辑（增删、拖动排序、改名、选仪表板）、预览、发布/撤销按钮、复制访问地址。
+
+### 4.8 SQL 控制台
+
+见第 5 章 Spike 的结论再定实现。目标能力：
+
+1. 补全：关键字、函数、库/表/列（随光标上下文）。`sql_auto_complete` 为主来源；`schema.`、`别名.` 两种上下文由客户端用 `information_schema` + 本语句别名解析补足；`suggestion_start` 是 UTF-8 字节偏移，客户端换算（S1）；
+2. 格式化：选区或全文，快捷键 `Shift+Alt+F`，用 `duckdb_format_sql`（支持 `keyword_case`、`indent_size`）；裸写的 PL/SQL 块跳过；它不做语法检查（S2）；
+3. 两者都来自 DuckDB 的 `autocomplete` 扩展，**slackerdb 默认没有**：随 dbInstall 的扩展目录分发（与 httpfs、ducklake 同一机制），并加入打包脚本的必需扩展清单；服务端没有该扩展时补全退回纯 `information_schema`，格式化按钮置灰；
+4. 经 pgwire 在当前连接的 slackerdb 上执行，dbDesk 不内嵌 DuckDB。
+
+---
+
+## 5. 前置验证（Spike，阶段 D0）
+
+每项产出一页结论写入 `docs/DBDESK-SPIKE-RESULTS.md`，含实测命令与输出。**S0 最先做**：它决定 2A 的结论是否成立；任何一项失败，先修订架构再继续。
+
+### S0：Vaadin 路线验证
+
+> **状态（2026-12-08）：macOS 上通过**，路线成立，架构不需修订。24 h 挂机与 Windows / Linux 断网构建待测试机。详见 `docs/DBDESK-SPIKE-RESULTS.md`；由此确定的实现约束：仪表板运行时用 light DOM、GridStack 网格外包一层容器、拖入源带尺寸。
+
+在 dbdesk 里做一个最小原型页（不进正式导航），逐项验证 2A.1 中标"中"的风险：
+
+1. **GridStack 嵌入**：`<desk-dashboard>` 内含组件面板与 GridStack 画布，light DOM 与 shadow DOM 两种方案各试一次；在 Aura 主题下拖拽、缩放、拖入、`static` 切换、窄屏单列都正常；ECharts 随格子缩放正确 `resize`。
+2. **Java ↔ TS 增量同步**：Java 表单改一个组件的配置 → 只有该组件重绘（其它组件实例不重建，可通过 ECharts 实例 id 不变来验证）；拖拽后 `layout-changed` 事件在 Java 侧去抖保存。
+3. **REST 与 Vaadin 共存**：新增 `@RestController`（`/desk/data/**`、`/desk/sql/complete`），无 Vaadin 会话（curl 直接调）可用；Vaadin 路由、`/p/**` 不受影响；代理转发 10 万行结果的耗时与 dbDesk 内存占用。
+4. **门户长期挂机**：一个已发布门户 `/p/{path}`（D1 起；原型 `/p/demo` 已删除）挂 24h，期间重启 dbDesk 一次、断网一次，页面能自动恢复（会话过期自动重载），组件刷新不中断。
+5. **离线构建**：加入 gridstack、Excel 库、sql-formatter 后，`NpmCollector` 收集齐全，断网环境在 Windows / Linux x64 / Linux AArch64 / macOS 上完成 production 构建并运行。
+
+### S1：DuckDB 2.0.1.0 SQL 补全
+
+> **状态：可用，需分发 `autocomplete` 扩展。** 经 slackerdb 服务端调用待测试机（本机加载下载的扩展被权限策略拦下）。
+
+- 验证 `autocomplete` 扩展的 `sql_auto_complete('select * from my_t')` 是否可用：
+  - 能否经 slackerdb 的 pgwire 调用（表函数、结果列 `suggestion` / `suggestion_start`）；
+  - 是否随 slackerdb 内置/离线可加载（Windows x64、Linux x64/AArch64、macOS）——与集群 PoC 中"CI 构建扩展"的问题同类，需确认离线包里带上；
+  - 对 slackerdb 的 catalog（含 attach 的库、schema）补全是否正确；
+  - 延迟：单次调用 < 50 ms 才适合按键触发。
+- 前端接法：CodeMirror `autocompletion({ override: [source] })`，source 调 REST 接口 `/desk/sql/complete` 取建议（不用 `@ClientCallable`，原因见 2A.1）。接口需知道当前连接：由 Java 把当前连接 id 作为属性写给编辑器元素。
+- **回退方案**：`@codemirror/lang-sql` 的 `schema` 选项 + `MetadataReader`（information_schema）一次性加载库表列，纯前端补全。
+
+### S2：DuckDB 2.0.1.0 SQL 格式化
+
+> **状态：采用 `duckdb_format_sql`**（2.0.1 新增，同在 `autocomplete` 扩展里，保留注释、支持 DML/DDL/多语句）。以下 `json_serialize_sql` 的预期限制已证实，不采用；`sql-formatter` 回退方案取消。
+
+- DuckDB 没有专门的格式化函数；候选是 `json_serialize_sql` → `json_deserialize_sql` 往返：
+  - 预期限制：只支持 SELECT、输出为单行规范化 SQL、**丢失注释**、可能改写写法（大小写、括号、隐式转换）；
+  - 需验证 2.0.1.0 中这几点是否有变化，以及是否有新的 pretty-print 能力。
+- 判定标准：只要丢注释或不能多行缩进，就**不作为默认格式化器**；可保留为"规范化 SQL"的附加动作。
+- **回退方案**：本地 npm `sql-formatter`（MIT，有 DuckDB 方言），纯前端执行。
+
+### S3：GridStack × Vaadin custom element × 离线打包
+
+> **状态：并入 S0，通过。**
+
+- GridStack 放在 custom element 的 light DOM 还是 shadow DOM（CSS 注入方式，参考 `sql-editor.ts` 中 CodeMirror 与 Aura 主题冲突的教训）；
+- 拖拽、缩放、组件拖入、`static` 切换、窄屏单列；
+- `mvn -Pproduction` 打包后在**断网**环境运行正常；`NpmCollector` 收集到新依赖。
+
+### S4：ECharts 导出与 Excel 库
+
+> **状态：通过。** ECharts 升级 6.1.0；SVG 用 SSR 重绘；Excel 用 `write-excel-file`；打印走独立打印页。
+
+- ECharts 升级到当前 5.x 最新或 6.x（评估 API 变化）；按需引入新增的 scatter / tree / treemap / SVGRenderer 后 bundle 体积；
+- 离屏 SVG 导出中文字体、主题一致性；
+- `write-excel-file` vs `exceljs`：体积、中文、数字/日期类型、10 万行耗时；
+- 打印样式在 Chrome / Edge 下的分页效果。
+
+---
+
+## 6. 实施阶段
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| **D0 Spike** | S0（Vaadin 路线）→ S1–S4 | `DBDESK-SPIKE-RESULTS.md` 给出每项的结论与选型；S0 不通过则先修订第 2 章 |
+| **D1 架构清理** ✅ | 按 3.1 删除数据集/图表/服务端渲染；`DefinitionService` kind 调整；新增 `DataProxyController`；新模型与 Store | 编译通过、测试通过；导航不再有数据集/图表；代理能转发任意已注册服务 |
+| **D2 前端运行时** | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
+| **D3 仪表板设计器** | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
+| **D4 联动 + 刷新** | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
+| **D5 导出 + 打印** | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
+| **D6 门户** | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
+| **D7 SQL 控制台** | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
+| **D8 收尾** | 离线包三平台验证（Windows、Linux x64/AArch64、macOS）、用户文档（`docs/zh_cn` / `docs/en` 新增 dbDesk 章节）、测试指南 | 测试机按仓库内文档独立完成验证 |
+
+D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行。
+
+### D1 完成记录（2026-12-08）
+
+- **删除**：`access/dataset/*`、`access/chart/*`、`access/dashboard/DashboardData`、`ui/DatasetsView`、`ui/ChartsView`、原型 `ui/spike/S0PortalView` 及其测试；导航去掉"数据集""图表"；对应 i18n key 全部移除（149 条），换成 D1 的 74 条。
+- **服务端**：`DefinitionService.KINDS` = `dashboards, portals`；`/definitions/datasets` 现在返回 400（契约测试已加断言）。
+- **模型**：`Dashboard{id, name, endpoint, widgets[不透明 JSON], updatedAt}`、`Portal{id, name, title, publishPath, menu[树], updatedAt}`，存储带 `"format": 2`。没有这个标记的旧定义**不迁移**：列表里忽略，页面提示数量并提供一键删除（`legacyIds` / `purgeLegacy`）。
+- **Store**：`DashboardStore` / `PortalStore` 只是 `DefinitionBackend` 的薄封装（文件或服务端由 `DefinitionBackends` 决定）；门户名称、发布路径全局唯一，发布路径 `[a-z0-9][a-z0-9-]{0,62}`。
+- **本地文件位置变了**：`~/.dbdesk/<kind>.json` → `<datadir>/definitions/<kind>.json`（跟随 `--datadir`）。旧位置的文件不再读取。
+- **代理**（第 2 章的 `DataProxyController`，实现为 `web/DeskApiController`）：`GET|POST /desk/data/{dashboardId}/{version}/{name}`，按仪表板的 `endpoint` 转发，空则用 `dbdesk.data.endpoint`（其次 `dbdesk.management.url`）；未知仪表板 404。`/desk/data/{version}/{name}` 只给 S0 原型设计器用，D3 删除。
+- **页面**：`/dashboards` 列表 + 名称/端点 + `<desk-dashboard>` 画布（拖入、移动、缩放即时保存；组件配置抽屉是 D3）；`/portals` 名称/标题/菜单（D1 用 JSON 编辑，D6 换树形设计器）+ 发布/撤销；`/p/{path}/{menuId?}` 多级菜单 + 浏览态仪表板，未发布显示"未发布"。
+- **前端**：`exceljs` 移除（S4 结论），离线包里不再有它；`<desk-dashboard>` 文案由 Java 按语言下发（`labelsJson`）；新拖入的组件不再带演示数据源。
+- **守卫**：`ArchitectureTest` 新增"仪表板/门户/取数类不依赖 `java.sql`"。
+- **验证**：dbdesk 单元测试 166 个通过（86 个需浏览器/服务端的跳过）；dbserver `DefinitionsContractApiTest` 通过；浏览器用例 `D1PortalTest`（导航、按仪表板代理、三级菜单门户发布→访问→撤销→重新发布、重启恢复）与 `S0SpikeTest`、`S4ExportTest` 在 macOS 上全部通过。
+
+### 测试策略
+
+- TS 部分：字段映射、聚合、联动过滤、`$rows` 注入写成纯函数，用 Vitest 单测（Vaadin 已带 Vite 工具链）；
+- Java 部分：Store、代理、发布路径唯一性用 JUnit；
+- 端到端：沿用现有 Playwright（Java API、系统 Chrome、`-Ddbdesk.ui.url` 开关）覆盖拖拽、联动、导出下载、门户发布/撤销。
+
+---
+
+## 7. 风险与待决事项
+
+已确认（2026-12-08）：图表内嵌到仪表板、不再独立复用（提供"复制组件到另一个仪表板"替代）；旧的数据集/图表/仪表板定义直接作废、不迁移。
+
+| # | 事项 | 建议 |
+|---|---|---|
+| 1 | Vaadin 路线的中风险项（GridStack 嵌入、REST 共存、门户长期挂机、离线构建） | S0 逐项验证，见 2A |
+| 2 | 大结果集：数据服务一次性物化、无分页，前端内存过滤有上限 | 每组件行数上限 + 截断提示；建议在服务 SQL 里先聚合 |
+| 3 | `autocomplete` 扩展需随服务端分发（官方已发布四个平台的 2.0.1 版本） | 加进 dbInstall 扩展目录与打包脚本必需清单；服务端缺扩展时补全回退 information_schema、格式化置灰 |
+| 4 | ECharts 升级到 6.1（S4 已在原型中完成，S0/S4 用例通过） | D2 时检查现有 `chart-view` 页面的视觉差异 |
+| 7 | Vaadin 安装 npm 包有 1 天冷却期（`--min-release-age=1`） | `@NpmPackage` 只锁定发布满一天的版本 |
+| 8 | `write-excel-file` 迭代很快 | 锁定版本，升级时重跑导出用例 |
+| 5 | 组件参数与筛选器绑定（回源过滤） | 首期不做，模型里预留 `source.params` 引用筛选器的写法 |
+| 6 | 旧定义作废（已确认） | 升级说明里写清 |
+
+## 8. 文档交付
+
+全部提交到仓库（测试机看不到在线文档）：
+
+- `docs/DBDESK-PRACTICAL-PLAN.md`（本文）
+- `docs/DBDESK-SPIKE-RESULTS.md`（D0）
+- `docs/DBDESK-WIDGET-DATA-GUIDE.md`（D2：各组件数据填充约定与样例）
+- `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）
+- `docs/DBDESK-TEST-GUIDE.md`（D8：三平台验证步骤）
