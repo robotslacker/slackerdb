@@ -26,18 +26,27 @@ Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CL
 
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
-| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `015ed022`（含 `lake.moraine.*` 自动维护、M4 的 `LAKE_MAINTENANCE` / `THREADS`） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `0b36664` |
+| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `d264c76c`（含 8MB 设置 `471642cd` 与租约续约修复 `d264c76c`，见 7.8 节） |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `7297573` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
-moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修复。**不要用上游 moraine 或旧的构建**：
+2026-12-08 起，PoC 需要的修复**全部已被上游合并**，fork 的 `main`（`7297573`）= 上游 `main`（`e05c31f`）加 fork 专用的 CI workflow，代码与上游相同。**不要用 2026-12-08 以前的构建**，它们缺下面这些修复：
 
 - #581：提交延迟不随快照数增长；
-- #593（`fix/s3-list-auth-refusal`）：S3 对 LIST 返回 401/403 时 ATTACH 立即报错。上游重写 #560 后漏了这种情况，密钥错误时挂载会一直卡住。
-- #595（`fix/expiry-rebase`）：持续写入下快照过期能完成（#594）。没有它，开启维护后快照永远不会被回收。
-- #596（`fix/flush-replayed-wal`）：新主挂载后把回放的内存表写成 L0，挂载耗时不随换主增长（Windows A 轮 attach 超时的根因，见 7.6 节）。
+- #593：S3 对 LIST 返回 401/403 时 ATTACH 立即报错，密钥错误时不会一直卡住；
+- #595：持续写入下快照过期能完成（#594）。没有它，开启维护后 `expire_snapshots` 每次都 `commit conflict`，快照永远不会被回收（Windows 第二轮、Linux 基线的 E 轮都是这样）；
+- #596：新主挂载后把回放的内存表写成 L0，挂载耗时不随换主增长（Windows 第一轮 attach 超时的根因，见 7.6 节）。
 
-#556（Windows MSVC 编译）、#557（Windows 本地 `DATA_PATH`）、#558、#559、#560（凭据被拒立即报错）和 #583（提交与 ATTACH 不栈溢出）都已经在上游合并。
+更早的 #556（Windows MSVC 编译）、#557（Windows 本地 `DATA_PATH`）、#558、#559、#560（凭据被拒立即报错）、#583（提交与 ATTACH 不栈溢出）也都在上游。
+
+**fork 的 `main` 在 2026-12-08 被重写过**（以前是上游加未合并的 PR，现在直接等于上游），旧克隆不能 `git pull`，要：
+
+```bash
+git fetch origin && git checkout main && git reset --hard origin/main
+git log --oneline -1          # 7297573 或更新
+```
+
+**不想自己编译**：fork 的 Actions 里手动触发的「Fork Windows x86-64」「Fork Linux AArch64」（以及 Linux x86-64、macOS arm64）会编译扩展，并用官方 DuckDB CLI 加载验证，产物是 `moraine-v2.0.1-extension-<平台>` artifact。`7297573` 的 Windows x86-64 与 Linux AArch64 构建是 run [48204535872](https://github.com/robotslacker/moraine/actions/runs/48204535872) 与 [48204540882](https://github.com/robotslacker/moraine/actions/runs/48204540882)。
 
 ## 3. 环境准备
 
@@ -65,14 +74,14 @@ moraine fork 的 `main` 是上游 `main` 加上以下还没被上游合并的修
 git clone https://github.com/robotslacker/moraine C:\src\moraine
 cd C:\src\moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 0b36664
+git log --oneline -1          # 不早于 7297573
 # 按 WINDOWS-BUILD.md 第 3 节打开构建终端后：
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $env:EXT_RELEASE_FLAGS = '-DCMAKE_SHARED_LINKER_FLAGS=/NODEFAULTLIB:MSVCRT'
 cargo xtask build-extension
 ```
 
-已有旧克隆的话，`git pull` 后重新执行最后一行即可，重编约 15–20 分钟。
+已有旧克隆的话，按第 2 节 `reset --hard origin/main` 后重新执行最后一行，重编约 15–20 分钟。
 
 ### Linux
 
@@ -84,7 +93,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y        # 版本由仓库的 rust-to
 git clone https://github.com/robotslacker/moraine ~/work/moraine
 cd ~/work/moraine
 git submodule update --init --depth 1 duckdb extension-ci-tools
-git log --oneline -1          # 不早于 0b36664
+git log --oneline -1          # 不早于 7297573
 export CC=gcc-14 CXX=g++-14   # 与上游 Linux CI 一致
 cargo xtask build-extension
 ```
@@ -296,7 +305,7 @@ python3 proxy_errors.py <WORK>
 
 **Windows 复测步骤**：
 
-1. `git pull` 到 `poc/cluster` 不早于 `471642cd`，重新编译 SlackerDB（第 5 节）。moraine 扩展最好换成 fork `main` 不早于 `0b36664` 的构建（含 #596）；旧构建加 8MB 设置也能绕开问题。
+1. `git pull` 到 `poc/cluster` 不早于 `471642cd`，重新编译 SlackerDB（第 5 节）。moraine 扩展最好换成 fork `main` 不早于 `7297573` 的构建（含 #596）；旧构建加 8MB 设置也能绕开问题。
 2. 先跑一轮冒烟确认设置生效：`WORK=<目录> java -cp "$CP" ChaosRunner.java scenarios crash 25`。
     - 按下面第 1 步拆分 attach，`lake_mount` 应当不随任期增长（Windows 上预计稳定在 1 秒以内）。
     - 对留下的 lake 跑下面第 2 步，`l0_ssts` 应当大于 0（修复前是 0）。
@@ -380,9 +389,44 @@ foreach ($ep in @('127.0.0.1:9000', '127.0.0.1:19100')) {   # 先直连 SILO，�
   一次「StandBy 活着但不服务、也不退出」的僵尸进程，人工 `kill -9` 后恢复。
 
 结论和原始数据见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)。
-**要在 Linux AARCH64 上关闭闸口 3，仍需按本节上面的步骤，用 `471642cd` + `0b36664` 重跑 C/E/G。**
+**要在 Linux AARCH64 上关闭闸口 3，仍需按 7.8 节，用 `poc/cluster` ≥ `d264c76c` + moraine `7297573` 重跑 C/E/G。**
 Linux 的挂载起点比 Windows 高（约 1.9 秒 vs 1.7 秒），修复后离 4 秒的余量更小，重跑时要重点确认
 `lake_mount` 不随任期增长。
+
+### 7.8 第三轮：新扩展 + 租约续约修复（当前优先，Windows 与 Linux AARCH64）
+
+Windows 第二轮（[CLUSTER-POC-WINDOWS-RETEST2.md](CLUSTER-POC-WINDOWS-RETEST2.md)）和 Linux 基线复核后，还剩三件事要在新版本上确认：
+
+1. **快照回收**：两边用的扩展 `b20c405` 都早于 #595，E 轮 `expire_snapshots` 全部 `commit conflict`。
+2. **租约续约 412**（`poc/cluster` `d264c76c` 已修）：新主确认挂载的同时恰好有一次续约在写 S3，续约结果被丢掉，下一次续约用旧 ETag 得到 `412`，新主约 1 秒后以 `lease taken: 412 PreconditionFailed` 退位，多一次换主（Windows 第二轮 C/E 共 3 次，其中一次 blackhole 写入恢复 16.6 秒）。
+3. **静默崩溃**：Windows E 轮两次在 S3 恢复后几秒，刚降级的旧主以 `0xC0000409`（`-1073740791`）退出，`.out` 里没有任何输出、没有 `hs_err`。只在维护开启时出现，换主本身不受影响，但需要转储才能定位。
+
+**版本**：`poc/cluster` 不早于 `d264c76c`，重新编译 SlackerDB；moraine 用 fork `main` 不早于 `7297573` 的构建（自己编译，或用第 2 节的 Actions artifact）。
+
+**Windows：先打开崩溃转储**（管理员 PowerShell，跑完可删）：
+
+```powershell
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\java.exe'
+New-Item -Path $k -Force | Out-Null
+New-ItemProperty -Path $k -Name DumpFolder -Value 'C:\Work\dumps' -PropertyType ExpandString -Force | Out-Null
+New-ItemProperty -Path $k -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null   # 完整转储
+New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
+```
+
+**轮次**（每轮交回 `attach-phases.csv`）：
+
+| 平台 | 轮次 | 看什么 |
+| --- | --- | --- |
+| 两边 | 冒烟 `scenarios crash 25` | `lake_mount` 不随任期增长 |
+| 两边 | E：维护中换主 120 分钟 | 跑完后的维护检查里 `expire_snapshots` 为 ran、快照数明显少于提交数；`events.log` 里有没有 `exited with -1073740791`（Windows）/ `134`、`139`（Linux） |
+| 两边 | C：混沌 120 分钟 | 节点日志里不再有 `lease taken: 412`（`grep -h "lease taken" <WORK>/*.log`） |
+| Linux AARCH64 | M5-G：经 dbproxy 混沌 120 分钟 | 关闭闸口 3 的 2 小时条件；挂载不越过 4 秒 |
+| Windows | A：全部场景 ×30 | 可选：第二轮已通过，新版本上再确认一次 |
+
+**出现问题时交回**：
+
+- Windows 有 `0xC0000409`：`C:\Work\dumps\java.exe.*.dmp`（只交回一个），以及崩溃前后的 `<节点>.log` / `<节点>.out`。
+- Linux 再次出现「StandBy 活着但不服务」：先别 kill，`jstack <pid> > standby-zombie.jstack`（隔几秒取两次），再 `ss -ltnp | grep java` 看监听端口是否还在，然后再 kill。
 
 ## 8. 交回什么
 

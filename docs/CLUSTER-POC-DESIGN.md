@@ -47,18 +47,18 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。**待办：在 `471642cd` + moraine `0b36664` 上重跑 Linux AARCH64 的 C/E/G（M5-F 已与直连一致），关闭闸口 3 的 2 小时条件。**
+- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。**待办：按测试说明 7.8 节，在 `poc/cluster` ≥ `d264c76c`（含租约续约 412 修复）+ moraine `7297573` 上重跑 Windows 的 E/C 与 Linux AARCH64 的 C/E/G（M5-F 已与直连一致），关闭闸口 3 的 2 小时条件。**
 - 上游 moraine（2026-12-08）：
     - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)、[#583](https://github.com/morainedb/moraine/pull/583)。
     - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
     - [#583](https://github.com/morainedb/moraine/pull/583) 已合并（2026-12-08）：上游先合并了 [#582](https://github.com/morainedb/moraine/pull/582)，只给 `block_on`、`block_on_cancellable`、`block_on_commit` 装箱；实测只有 #582 时，ATTACH 用的 `block_on_cancellable_in` 在 512 KiB 栈上仍会溢出（debug 与 release 都会）。维护者把 #582 合进 #583 并重构，覆盖全部 4 个阻塞入口。
     - #560 被上游重写：放弃挂载前的 HEAD 检查，改为挂载期间把 401/403 标为不可重试。但 object_store 0.14.2 的 S3 客户端把 LIST 被拒报成 `Generic`，而新库挂载的第一个请求就是 LIST，所以密钥错误时仍无限重试（fork 的契约测试在同步时发现）。修复在 fork 分支 `fix/s3-list-auth-refusal`（`2b8fd04`），用真实 S3 客户端的测试复现并验证；已提交上游 PR [#593](https://github.com/morainedb/moraine/pull/593)。
     - issue [#579](https://github.com/morainedb/moraine/issues/579) 已随 #583 关闭；[#578](https://github.com/morainedb/moraine/issues/578) 等 #581。
-    - fork 的 `main`（`0b36664`）= 上游 `main`（`dcd4f26`）加 #581、#593、#595、#596，`slackerdb/check.sh` 全部通过。
+    - 2026-12-08：#581、#593、#595、#596 全部被上游合并（#595 由维护者改写为「规划一次、跨数据提交复用」）。fork 的 `main`（`7297573`）= 上游 `main`（`e05c31f`）加 fork 专用 CI workflow；SlackerDB 的回归检查 `slackerdb/` 移到 fork 的 `poc-slackerdb` 分支；`poc-slackerdb`（`6500e4a`）上 `slackerdb/check.sh` 全部通过（2026-12-09）。
 - 上游 SlateDB：issue [#2320](https://github.com/slatedb/slatedb/issues/2320) 已于 2026-12-07 以「设计如此」关闭——无限重试是有意的默认行为（凭据修好后无需重启即可恢复），不想无限重试的调用方可设置 `object_store_max_retries`（[slatedb#1924](https://github.com/slatedb/slatedb/pull/1924)）。SlateDB 侧不会改，凭据错误快速失败只能靠 moraine [#560](https://github.com/morainedb/moraine/pull/560)。
 - 自动维护参数 `lake.moraine.*` 已在 `poc/cluster` 实现（`015ed022`）；该节列出的验证随 Windows / Linux 测试进行（测试说明 7.4 轮次 E）。
 - moraine 自 2026-12-07 起只在 fork [robotslacker/moraine](https://github.com/robotslacker/moraine) 的独立克隆中维护（`~/work/moraine`），SlackerDB 仓库不再保存其源码；vendored 期间的记录移到 `docs/moraine/`。
-- fork 同步上游、或 DuckDB / extension-ci-tools 更新后，先在 moraine 克隆里运行 `slackerdb/check.sh`（fork 专用，不提交上游，说明见该目录的 README）：检查扩展的 DuckDB 版本与 SlackerDB 的 `duckdb_jdbc` 一致、SlackerDB 依赖的修复仍在，并用 SlackerDB 同版本的 JDBC 按 SlackerDB 的用法跑契约测试；全部通过才推送 fork 的 `main`。
+- fork 同步上游、或 DuckDB / extension-ci-tools 更新后，先在 moraine 克隆的 `poc-slackerdb` 分支（= fork `main` 加 `slackerdb/`）运行 `slackerdb/check.sh`（fork 专用，不提交上游，说明见该目录的 README）：检查扩展的 DuckDB 版本与 SlackerDB 的 `duckdb_jdbc` 一致、SlackerDB 依赖的修复仍在，并用 SlackerDB 同版本的 JDBC 按 SlackerDB 的用法跑契约测试；全部通过才推送 fork 的 `main`。
 
 **运行要求（M4 得出）**：必须有服务管理器（systemd、Windows 服务等）在进程被看门狗结束后把它重新拉起；客户端用多主机 JDBC 串，`socketTimeout` 建议设短（如 3 秒）。
 

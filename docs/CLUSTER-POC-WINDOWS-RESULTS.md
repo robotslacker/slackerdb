@@ -262,7 +262,7 @@ Windows 的单次读取又慢，于是 `lake_mount` 线性增长并最终撞上 
 - **moraine 侧的正式修复**：上游 PR [#596](https://github.com/morainedb/moraine/pull/596)（分支 `fix/flush-replayed-wal`）。
     - 新主挂载回放完 WAL 后，在后台立即把内存表写成 L0，使下一个主节点最多只回放上一任主节点自己写的 WAL，不依赖字节阈值。
     - Mac 验证：默认内存设置下，同样的 10 次「挂载 → 写 300 次提交 → `kill -9`」，`writer_open_ms` 为 18–27 ms，不再增长（修复前 7 → 116）；数据 3000 行完整；`slackerdb/check.sh` 全部通过。
-    - 已合入 fork 的 `main`（`0b36664`，`check.sh` 全部通过，含 #596 的回归测试）。SlackerDB 的 8MB 设置保留，作为双保险。
+    - 已合入 fork 的 `main`（`0b36664`，`check.sh` 全部通过，含 #596 的回归测试），2026-12-08 被上游合并（fork `main` 现为 `7297573`）。SlackerDB 的 8MB 设置保留，作为双保险。
 - **SlateDB 侧**：已提 issue [slatedb#2324](https://github.com/slatedb/slatedb/issues/2324)，根因是交接时回放点不前移，与 [slatedb#1914](https://github.com/slatedb/slatedb/issues/1914)（反复换主后回放慢）同源。本地不等它。
 - **对实际业务的影响**：与换主频率无关，取决于两次写 L0 之间写了多少。默认设置下，即使很少换主，那一次挂载最多也要回放 64 MiB 的 WAL；
   按 4.2 节实测（22.8 MB 回放 1.8 秒）推算，Windows 上约 5 秒。所以这个修复对生产同样需要。
