@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_org",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select * from (values (1, null, 'Company', 0), (2, 1, 'Sales', 0), (3, 1, 'R&D', 0), (4, 1, 'Operations', 0), (5, 2, 'East Sales', 12), (6, 2, 'West Sales', 9), (7, 3, 'Platform', 15), (8, 3, 'Apps', 11), (9, 7, 'Storage', 6), (10, 7, 'Compute', 7), (11, 4, 'Support', 8)) t(id, parent, name, headcount)"
+}

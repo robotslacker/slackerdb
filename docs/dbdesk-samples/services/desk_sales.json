@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_sales",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select r.region, m.month::int as month, c.channel, ((abs(hash(r.region || m.month::varchar || c.channel)) % 900) + 100)::int as amount from (values ('East'), ('North'), ('South'), ('West')) r(region), range(1, 13) m(month), (values ('Online'), ('Store')) c(channel) order by month, region, channel"
+}

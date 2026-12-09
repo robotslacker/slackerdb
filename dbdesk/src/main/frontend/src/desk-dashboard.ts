@@ -2,98 +2,142 @@ import { GridStack } from 'gridstack';
 import type { GridItemHTMLElement, GridStackNode } from 'gridstack';
 import gridstackCss from 'gridstack/dist/gridstack.min.css?inline';
 import * as echarts from 'echarts/core';
-import { BarChart, LineChart } from 'echarts/charts';
-import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components';
+import {
+    BarChart, FunnelChart, GaugeChart, HeatmapChart, LineChart, PieChart, RadarChart, ScatterChart, TreeChart, TreemapChart
+} from 'echarts/charts';
+import {
+    DatasetComponent, DataZoomComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent,
+    MarkPointComponent, PolarComponent, RadarComponent, TitleComponent, TooltipComponent, TransformComponent,
+    VisualMapComponent
+} from 'echarts/components';
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
+import { DataStore } from './desk/data-store';
+import { DEFAULT_MAX_ROWS, toLabel } from './desk/data';
+import { escapeHtml, fill, formatValue } from './desk/format';
+import { buildWidget, kindFor, MappingError, sortRows, WIDGETS } from './desk/widgets';
+import type { FilterModel, KpiModel, TableModel, WidgetKind, WidgetModel } from './desk/widgets';
+import { WIDGET_TYPES } from './desk/types';
+import type { DashboardDef, Frame, WidgetDef, WidgetType } from './desk/types';
 
-echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TitleComponent, TooltipComponent,
-    CanvasRenderer, SVGRenderer]);
+// 内置组件用到的图表 + 高级自定义模式常用的类型与组件（清单见 docs/DBDESK-WIDGET-DATA-GUIDE.md）。
+// 增减图表类型时同步改 desk/widgets.ts 的 SUPPORTED_SERIES / UNSUPPORTED_COMPONENTS。
+echarts.use([
+    BarChart, LineChart, PieChart, ScatterChart, TreeChart, TreemapChart, RadarChart, GaugeChart, FunnelChart, HeatmapChart,
+    GridComponent, LegendComponent, TitleComponent, TooltipComponent, DatasetComponent, TransformComponent, DataZoomComponent,
+    VisualMapComponent, MarkLineComponent, MarkPointComponent, MarkAreaComponent, PolarComponent, RadarComponent,
+    CanvasRenderer, SVGRenderer
+]);
 
 /**
- * S0 原型：仪表板运行时（GridStack 布局 + ECharts 渲染 + 经同源代理取数）。
+ * 仪表板运行时（D2）：GridStack 布局 + 组件注册表（desk/widgets.ts）+ DataStore 取数（经同源代理）。
  *
  * 与 Java 侧 `org.slackerdb.dbdesk.jsbridge.DeskDashboard` 的约定：
  *  - 属性 `definitionJson`：整份仪表板定义（整体重建所有组件）；
  *  - 属性 `mode`：`edit`（可拖拽、显示组件面板）/ `view`（静态）；
- *  - 属性 `dataBase`：取数前缀，默认 `desk/data`（相对于 document.baseURI）；
- *  - 特性 `dom`：`light`（默认）/ `shadow`，S0 用来比较两种挂载方式；
+ *  - 属性 `dataBase`：取数前缀（相对 document.baseURI），如 `desk/data/<仪表板 id>`；
  *  - 属性 `labelsJson`：界面文案（Java 侧按当前语言下发），缺省用英文；
- *  - 方法 `updateWidget(json)`：增量更新一个组件（不重建 ECharts 实例）；
- *  - 方法 `getStats()`：测试用，返回每个组件的实例号、取数次数、最近错误、画布尺寸；
- *  - 事件 `layout-changed`（detail.layout = JSON 字符串）、`widget-selected`（detail.id）、
- *    `widget-added`（detail.widget = JSON 字符串）。
+ *  - 特性 `dom`：`light`（默认）/ `shadow`；
+ *  - 方法 `updateWidget(json)`：增量更新一个组件（同类渲染方式时不重建 ECharts 实例）；
+ *  - 方法 `refreshAll()`：所有组件立即重新取数；
+ *  - 方法 `getStats()` / `getRequestCount()`：测试用；`whenSettled(timeoutMs)`：等所有图表动画结束（截图/测试用）；
+ *  - 方法 `exportSvg(id)` / `downloadSvg(id)` / `exportExcel(id)` / `buildPrintHtml(title)` / `printDashboard(title)`；
+ *  - 事件 `layout-changed`（detail.layout）、`widget-selected`（detail.id）、`widget-added`（detail.widget）、
+ *    `filter-changed`（detail = {widgetId, field, control, values}，D4 的联动在此基础上实现）。
  *
- * S4 增加：
- *  - 方法 `exportSvg(id)`：用当前 option 在 SSR 模式的 SVG 实例上重绘，返回 SVG 字符串（KPI 用模板）；
- *  - 方法 `exportExcel(id)`：把组件当前数据写成 xlsx 并下载（write-excel-file，按需懒加载；
- *    S4 对比后不用 exceljs）；返回 JSON 字符串 {bytes, ms, rows}；
- *  - 方法 `buildPrintHtml(title)` / `printDashboard(title)`：生成只含图片的独立打印页，在隐藏 iframe 里打印，
- *    不受 Vaadin 页面布局（满高、overflow）影响；"导出 PDF"即在打印对话框里另存为 PDF。
+ * 取数失败时保留上一次的数据，只在组件头部显示错误角标；映射错误（字段名不对等）显示在组件内。
  */
-
-interface WidgetDef {
-    id: string;
-    type: 'bar' | 'line' | 'kpi';
-    title?: string;
-    layout: { x: number; y: number; w: number; h: number };
-    source?: { service: string; version: string; params?: Record<string, string> };
-    mapping?: { x?: string; y?: string[]; value?: string };
-    refreshSeconds?: number;
-}
-
-interface DashboardDef {
-    widgets: WidgetDef[];
-    cellHeight?: number;
-}
 
 interface WidgetRuntime {
     def: WidgetDef;
+    kind: WidgetKind | null;
     item: GridItemHTMLElement;
     titleEl: HTMLElement;
+    metaEl: HTMLElement;
+    badgeEl: HTMLElement;
+    actionsEl: HTMLElement;
     body: HTMLElement;
     chart: echarts.ECharts | null;
     instanceSeq: number;
     fetches: number;
     lastError: string | null;
-    rowCount: number;
-    columns: string[];
-    rows: Record<string, unknown>[];
-    option: Record<string, unknown> | null;
-    kpiValue: string;
+    mappingError: string | null;
+    frame: Frame | null;
+    model: WidgetModel | null;
     timer: number | null;
     observer: ResizeObserver | null;
+    loadSeq: number;
+    // 表格状态
+    sortField: string | null;
+    sortDir: 'asc' | 'desc';
+    page: number;
+    // 筛选器当前值
+    filterValues: unknown[];
 }
 
 const LOCAL_CSS = `
 :host, desk-dashboard { display: block; position: relative; }
-.dd-toolbar { display: flex; gap: 8px; padding: 6px 0 10px; align-items: center; font-size: 13px; }
+.dd-toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 10px; align-items: center; font-size: 13px; }
 .dd-toolbar[hidden] { display: none; }
-.dd-palette-item { padding: 4px 10px; border: 1px dashed #8a94a6; border-radius: 4px; cursor: grab;
+.dd-palette-item { padding: 3px 9px; border: 1px dashed #8a94a6; border-radius: 4px; cursor: grab;
   background: #f6f8fb; user-select: none; }
 .dd-grid { min-height: 200px; background: #fafbfc; }
 .grid-stack-item-content { background: #fff; border: 1px solid #d5d9e0; border-radius: 6px;
   display: flex; flex-direction: column; overflow: hidden; }
 .dd-head { padding: 4px 8px; font-size: 13px; font-weight: 600; border-bottom: 1px solid #eef0f3;
-  cursor: move; display: flex; justify-content: space-between; }
-.dd-head .dd-meta { font-weight: 400; color: #8a94a6; }
-.dd-body { flex: 1; min-height: 0; position: relative; }
-.dd-kpi { display: flex; align-items: center; justify-content: center; height: 100%;
-  font-size: 32px; font-weight: 700; }
-.dd-error { color: #c0392b; padding: 8px; font-size: 12px; }
+  display: flex; gap: 6px; align-items: center; min-height: 22px; }
+.dd-edit .dd-head, :host(.dd-edit) .dd-head { cursor: move; }
+.dd-head .dd-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-head .dd-meta { font-weight: 400; color: #8a94a6; font-size: 11px; white-space: nowrap; }
+.dd-badge { font-weight: 400; font-size: 11px; white-space: nowrap; }
+.dd-badge.dd-error-badge { color: #c0392b; }
+.dd-badge.dd-trunc-badge { color: #b9770e; }
+.dd-body { flex: 1; min-height: 0; position: relative; container-type: size; }
+.dd-message { color: #8a94a6; padding: 10px; font-size: 12px; }
+.dd-message.dd-mapping-error { color: #c0392b; }
+.dd-kpi { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 2px; }
+.dd-kpi-label { font-size: 12px; color: #5c6573; }
+.dd-kpi-value { font-size: clamp(18px, 38cqh, 52px); font-weight: 700; line-height: 1.1; }
+.dd-kpi-compare { font-size: 12px; color: #5c6573; }
+.dd-up { color: #1e8e3e; } .dd-down { color: #c0392b; }
+.dd-kpi.dd-invert .dd-up { color: #c0392b; } .dd-kpi.dd-invert .dd-down { color: #1e8e3e; }
+.dd-table-wrap { height: 100%; display: flex; flex-direction: column; }
+.dd-table-scroll { flex: 1; overflow: auto; }
+.dd-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.dd-table th { position: sticky; top: 0; background: #f6f8fb; text-align: left; cursor: pointer; user-select: none;
+  padding: 4px 6px; border-bottom: 1px solid #d5d9e0; white-space: nowrap; }
+.dd-table td { padding: 3px 6px; border-bottom: 1px solid #eef0f3; white-space: nowrap; }
+.dd-table .dd-num { text-align: right; font-variant-numeric: tabular-nums; }
+.dd-pager { display: flex; gap: 6px; align-items: center; justify-content: flex-end; padding: 3px 6px; font-size: 11px;
+  color: #5c6573; border-top: 1px solid #eef0f3; }
+.dd-pager button, .dd-actions button { font-size: 11px; padding: 0 6px; cursor: pointer; border: 1px solid #c8cdd6;
+  background: #fff; border-radius: 3px; }
+.dd-filter { padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; height: 100%; box-sizing: border-box; font-size: 12px; }
+.dd-filter select, .dd-filter input { font-size: 12px; padding: 2px 4px; }
+.dd-filter-multi { overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.dd-filter-range { display: flex; gap: 4px; align-items: center; }
 .dd-selected > .grid-stack-item-content { outline: 2px solid #2f6fed; }
 .dd-actions { display: flex; gap: 4px; }
-.dd-actions button { font-size: 11px; padding: 0 6px; cursor: pointer; border: 1px solid #c8cdd6;
-  background: #fff; border-radius: 3px; }
 `;
 
 const DEFAULT_LABELS: Record<string, string> = {
     palette: 'Drag in:',
-    bar: 'Bar',
-    line: 'Line',
-    kpi: 'KPI',
+    bar: 'Bar', line: 'Line', pie: 'Pie', scatter: 'Scatter', kpi: 'KPI', table: 'Table',
+    filter: 'Filter', tree: 'Tree', custom: 'Custom',
     newWidget: 'New widget',
     noSource: 'No data source configured',
-    rows: '{0} rows · fetch #{1}'
+    rows: '{0} rows · fetch #{1}',
+    loading: 'Loading…',
+    truncated: 'Showing first {0} of {1} rows',
+    fetchFailed: 'Refresh failed: {0}',
+    page: '{0}–{1} of {2}',
+    all: '(all)',
+    vs: 'vs {0}',
+    'err.missingField': 'Field mapping "{0}" is not set',
+    'err.unknownField': 'Field "{0}" is not in the data (columns: {1})',
+    'err.unknownType': 'Unknown widget type "{0}"',
+    'err.missingOption': 'Custom widget has no ECharts option',
+    'err.unsupported': 'ECharts feature "{0}" is not available in dbDesk',
+    'err.render': 'Chart error: {0}'
 };
 
 let instanceCounter = 0;
@@ -111,6 +155,17 @@ class DeskDashboardElement extends HTMLElement {
     private dataBaseValue = 'desk/data';
     private suppressChange = false;
     private labels: Record<string, string> = { ...DEFAULT_LABELS };
+    private readonly store = new DataStore('desk/data', (url, init) => fetch(url, init), document.baseURI);
+    private readonly onVisibility = () => {
+        // 回到前台立即补刷一次开了自动刷新的组件
+        if (document.visibilityState === 'visible') {
+            for (const runtime of this.widgets.values()) {
+                if ((runtime.def.refreshSeconds ?? 0) > 0) {
+                    void this.load(runtime);
+                }
+            }
+        }
+    };
 
     get labelsJson(): string {
         return JSON.stringify(this.labels);
@@ -126,9 +181,7 @@ class DeskDashboardElement extends HTMLElement {
     }
 
     private label(key: string, ...args: unknown[]): string {
-        let text = this.labels[key] ?? key;
-        args.forEach((arg, i) => { text = text.replace(`{${i}}`, String(arg)); });
-        return text;
+        return fill(this.labels[key] ?? DEFAULT_LABELS[key] ?? key, ...args);
     }
 
     get definitionJson(): string {
@@ -157,6 +210,7 @@ class DeskDashboardElement extends HTMLElement {
 
     set dataBase(value: string) {
         this.dataBaseValue = value || 'desk/data';
+        this.store.setBase(this.dataBaseValue);
     }
 
     connectedCallback(): void {
@@ -183,10 +237,10 @@ class DeskDashboardElement extends HTMLElement {
 
         this.toolbar = document.createElement('div');
         this.toolbar.className = 'dd-toolbar';
-        this.toolbar.innerHTML = '<span class="dd-palette-title"></span>'
-            + '<div class="dd-palette-item" data-type="bar" gs-w="4" gs-h="3"></div>'
-            + '<div class="dd-palette-item" data-type="line" gs-w="4" gs-h="3"></div>'
-            + '<div class="dd-palette-item" data-type="kpi" gs-w="4" gs-h="3"></div>';
+        this.toolbar.innerHTML = '<span class="dd-palette-title"></span>' + WIDGET_TYPES.map(type => {
+            const size = WIDGETS[type].defaults;
+            return `<div class="dd-palette-item" data-type="${type}" gs-w="${size.w}" gs-h="${size.h}"></div>`;
+        }).join('');
         this.renderPalette();
         this.gridHost = document.createElement('div');
         this.gridHost.className = 'grid-stack dd-grid';
@@ -204,7 +258,7 @@ class DeskDashboardElement extends HTMLElement {
             margin: 6,
             acceptWidgets: (el: Element) => el.classList.contains('dd-palette-item'),
             columnOpts: { breakpoints: [{ w: 768, c: 1 }] },
-            draggable: { handle: '.dd-head' },
+            draggable: { handle: '.dd-head', cancel: 'button,select,input,label' },
             resizable: { handles: 'se,e,s' }
         }, this.gridHost);
         if (!grid) {
@@ -215,7 +269,7 @@ class DeskDashboardElement extends HTMLElement {
         const paletteItems = Array.from(this.toolbar.querySelectorAll<HTMLElement>('.dd-palette-item'));
         // 拖入源必须带尺寸，否则 GridStack 拖到网格上时没有 w/h 可用
         GridStack.setupDragIn(paletteItems, { appendTo: 'body', helper: 'clone' },
-            paletteItems.map(() => ({ w: 4, h: 3 })));
+            paletteItems.map(item => WIDGETS[item.dataset.type as WidgetType].defaults));
 
         grid.on('change', () => this.emitLayout());
         grid.on('resizestop', (_event: Event, el: GridItemHTMLElement) => {
@@ -229,12 +283,14 @@ class DeskDashboardElement extends HTMLElement {
                 this.onDropped(node);
             }
         });
+        document.addEventListener('visibilitychange', this.onVisibility);
 
         this.applyMode();
         this.rebuild();
     }
 
     disconnectedCallback(): void {
+        document.removeEventListener('visibilitychange', this.onVisibility);
         for (const runtime of this.widgets.values()) {
             this.disposeRuntime(runtime);
         }
@@ -246,77 +302,126 @@ class DeskDashboardElement extends HTMLElement {
         }
     }
 
-    /** 增量更新：只改这一个组件的标题/映射/刷新/取数，不重建 ECharts 实例。 */
+    /** 增量更新：只改这一个组件，渲染方式（图表/HTML）不变时不重建 ECharts 实例。 */
     updateWidget(json: string): void {
         const def = JSON.parse(json) as WidgetDef;
         const runtime = this.widgets.get(def.id);
         if (!runtime) {
             return;
         }
-        const typeChanged = runtime.def.type !== def.type && (runtime.def.type === 'kpi' || def.type === 'kpi');
-        runtime.def = { ...runtime.def, ...def, layout: runtime.def.layout };
+        const previousRender = runtime.kind?.render;
+        runtime.def = { ...def, layout: runtime.def.layout };
+        runtime.kind = this.safeKind(runtime.def.type);
         runtime.titleEl.textContent = runtime.def.title ?? runtime.def.id;
-        if (typeChanged) {
+        this.renderActions(runtime);
+        if (runtime.kind?.render !== previousRender) {
             this.mountBody(runtime);
         }
         this.schedule(runtime);
         void this.load(runtime);
     }
 
+    /** 所有图表都触发过 finished（动画结束）后 resolve；超时也 resolve，返回是否全部结束。 */
+    whenSettled(timeoutMs = 5000): Promise<boolean> {
+        const charts = Array.from(this.widgets.values()).map(r => r.chart).filter((c): c is echarts.ECharts => c !== null);
+        const waits = charts.map(chart => new Promise<void>(resolve => {
+            let timer = 0;
+            const done = () => {
+                window.clearTimeout(timer);
+                chart.off('finished', onFinished);
+                resolve();
+            };
+            // finished 在每次渲染完成后触发；300 ms 内没有新的渲染就认为已结束
+            const onFinished = () => {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(done, 300);
+            };
+            chart.on('finished', onFinished);
+            timer = window.setTimeout(done, 600);
+        }));
+        return Promise.race([
+            Promise.all(waits).then(() => true),
+            new Promise<boolean>(resolve => window.setTimeout(() => resolve(false), timeoutMs))
+        ]);
+    }
+
+    refreshAll(): void {
+        for (const runtime of this.widgets.values()) {
+            void this.load(runtime);
+        }
+    }
+
     getStats(): Record<string, unknown> {
         const result: Record<string, unknown> = {};
         for (const [id, runtime] of this.widgets) {
             result[id] = {
+                type: runtime.def.type,
                 instance: runtime.instanceSeq,
                 fetches: runtime.fetches,
                 lastError: runtime.lastError,
-                rows: runtime.rowCount,
+                mappingError: runtime.mappingError,
+                rows: runtime.frame?.rows.length ?? 0,
+                truncated: runtime.frame?.truncated ?? false,
                 title: runtime.titleEl.textContent,
                 width: runtime.body.clientWidth,
                 height: runtime.body.clientHeight,
-                canvasWidth: runtime.body.querySelector('canvas')?.clientWidth ?? 0
+                canvasWidth: runtime.body.querySelector('canvas')?.clientWidth ?? 0,
+                rendered: runtime.model !== null && runtime.mappingError === null
             };
         }
         return result;
+    }
+
+    /** 实际发出的取数请求数（合并后的），测试用。 */
+    getRequestCount(): number {
+        return this.store.requests;
     }
 
     getLayout(): string {
         return JSON.stringify(this.currentLayout());
     }
 
-    // ------------------------------------------------------------ S4：导出与打印
+    // ------------------------------------------------------------ 导出与打印
 
-    /** 组件的 SVG（带标题），尺寸取组件当前显示尺寸。 */
+    /** 组件的 SVG（带标题），尺寸取组件当前显示尺寸。表格/筛选器没有 SVG。 */
     exportSvg(id: string): string {
         const runtime = this.widgets.get(id);
-        if (!runtime) {
+        if (!runtime || !runtime.model || !runtime.kind?.svg) {
             return '';
         }
         const width = Math.max(runtime.body.clientWidth, 200);
         const height = Math.max(runtime.body.clientHeight, 120) + 32;
         const title = runtime.def.title ?? runtime.def.id;
-        if (runtime.def.type === 'kpi') {
-            const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        if (runtime.model.kind === 'kpi') {
+            const kpi = runtime.model;
+            const compare = kpi.compareText ? `${this.label('vs', kpi.compareText)}  ${kpi.deltaText}` : '';
             return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
                 + `<rect width="100%" height="100%" fill="#fff"/>`
-                + `<text x="${width / 2}" y="22" text-anchor="middle" font-size="14" font-weight="600" font-family="sans-serif">${esc(title)}</text>`
-                + `<text x="${width / 2}" y="${height / 2 + 24}" text-anchor="middle" font-size="36" font-weight="700" font-family="sans-serif">${esc(runtime.kpiValue)}</text>`
+                + `<text x="${width / 2}" y="22" text-anchor="middle" font-size="14" font-weight="600" font-family="sans-serif">${escapeHtml(title)}</text>`
+                + (kpi.label ? `<text x="${width / 2}" y="${height / 2 - 14}" text-anchor="middle" font-size="12" fill="#5c6573" font-family="sans-serif">${escapeHtml(kpi.label)}</text>` : '')
+                + `<text x="${width / 2}" y="${height / 2 + 22}" text-anchor="middle" font-size="36" font-weight="700" font-family="sans-serif">${escapeHtml(kpi.text)}</text>`
+                + (compare ? `<text x="${width / 2}" y="${height / 2 + 46}" text-anchor="middle" font-size="12" fill="#5c6573" font-family="sans-serif">${escapeHtml(compare)}</text>` : '')
                 + `</svg>`;
         }
-        if (!runtime.option) {
+        if (runtime.model.kind !== 'chart') {
             return '';
         }
         const chart = echarts.init(null, undefined, { renderer: 'svg', ssr: true, width, height });
         try {
-            const grid = (runtime.option.grid ?? {}) as Record<string, unknown>;
+            const option = runtime.model.option;
+            const grid = option.grid && !Array.isArray(option.grid) ? option.grid as Record<string, unknown> : undefined;
             chart.setOption({
-                ...runtime.option,
+                ...option,
+                animation: false,
                 backgroundColor: '#fff',
                 title: { text: title, left: 'center', top: 4, textStyle: { fontSize: 14 } },
-                legend: { top: 28 },
-                grid: { ...grid, top: 60 }
+                ...(option.legend && !Array.isArray(option.legend) ? { legend: { ...(option.legend as Record<string, unknown>), top: 28 } } : {}),
+                ...(grid ? { grid: { ...grid, top: 60 } } : {})
             });
             return chart.renderToSVGString();
+        } catch (e) {
+            console.error('desk-dashboard: svg export failed', e);
+            return '';
         } finally {
             chart.dispose();
         }
@@ -329,15 +434,29 @@ class DeskDashboardElement extends HTMLElement {
         }
     }
 
-    /** 当前数据写成 xlsx 并下载。返回 JSON 字符串 {bytes, ms, rows}，测试用。 */
+    /** 当前数据写成 xlsx 并下载（表格按显示列与排序）。返回 JSON 字符串 {bytes, ms, rows}，测试用。 */
     async exportExcel(id: string): Promise<string> {
         const runtime = this.widgets.get(id);
-        if (!runtime) {
+        if (!runtime || !runtime.frame) {
             return '{}';
         }
         const started = performance.now();
-        const header = runtime.columns;
-        const body = runtime.rows.map(row => header.map(column => row[column] as string | number | boolean | null));
+        let header: string[];
+        let fields: string[];
+        let rows = runtime.frame.rows;
+        if (runtime.model?.kind === 'table') {
+            header = runtime.model.columns.map(c => c.label);
+            fields = runtime.model.columns.map(c => c.field);
+            rows = sortRows(rows, runtime.sortField, runtime.sortDir);
+        } else {
+            header = runtime.frame.columns;
+            fields = runtime.frame.columns;
+        }
+        const cell = (value: unknown): string | number | boolean | null =>
+            value === null || value === undefined ? null
+                : typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string' ? value
+                    : JSON.stringify(value);
+        const body = rows.map(row => fields.map(field => cell(row[field])));
         const writeExcelFile = (await import('write-excel-file/browser')).default;
         const blob = await writeExcelFile([header, ...body]).toBlob();
         const ms = Math.round(performance.now() - started);
@@ -345,27 +464,35 @@ class DeskDashboardElement extends HTMLElement {
         return JSON.stringify({ bytes: blob.size, ms, rows: body.length });
     }
 
-    /** 只含组件图片的独立打印页（A4 横向，12 列栅格按原布局摆放）。 */
+    /** 独立打印页（A4 横向，12 列栅格按原布局摆放）：图表/KPI 为 SVG 图片，表格为当前页的 HTML 表。 */
     buildPrintHtml(title: string): string {
-        const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const cells: string[] = [];
         for (const runtime of this.widgets.values()) {
+            const { x, y, w, h } = runtime.def.layout;
+            const place = `grid-column:${x + 1} / span ${w};grid-row:${y + 1} / span ${h}`;
+            if (runtime.model?.kind === 'table') {
+                cells.push(`<div class="cell table" style="${place}"><h2>${escapeHtml(runtime.def.title ?? runtime.def.id)}</h2>`
+                    + this.tableHtml(runtime, runtime.model, false) + `</div>`);
+                continue;
+            }
             const svg = this.exportSvg(runtime.def.id);
             if (!svg) {
                 continue;
             }
-            const { x, y, w, h } = runtime.def.layout;
-            cells.push(`<div class="cell" style="grid-column:${x + 1} / span ${w};grid-row:${y + 1} / span ${h}">`
-                + `<img alt="${esc(runtime.def.title ?? runtime.def.id)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}"></div>`);
+            cells.push(`<div class="cell" style="${place}">`
+                + `<img alt="${escapeHtml(runtime.def.title ?? runtime.def.id)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}"></div>`);
         }
-        return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>`
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>`
             + `@page { size: A4 landscape; margin: 10mm; }`
             + `body { margin: 0; font-family: sans-serif; }`
-            + `h1 { font-size: 16px; margin: 0 0 8px; }`
+            + `h1 { font-size: 16px; margin: 0 0 8px; } h2 { font-size: 13px; margin: 4px 6px; text-align: center; }`
             + `.grid { display: grid; grid-template-columns: repeat(12, 1fr); grid-auto-rows: 60px; gap: 6px; }`
             + `.cell { border: 1px solid #d5d9e0; break-inside: avoid; overflow: hidden; display: flex; }`
+            + `.cell.table { flex-direction: column; }`
             + `.cell img { width: 100%; height: 100%; object-fit: contain; }`
-            + `</style></head><body><h1>${esc(title)}</h1><div class="grid">${cells.join('')}</div></body></html>`;
+            + `table { border-collapse: collapse; width: 100%; font-size: 10px; } th, td { padding: 2px 4px; border-bottom: 1px solid #eee; text-align: left; }`
+            + `.dd-num { text-align: right; }`
+            + `</style></head><body><h1>${escapeHtml(title)}</h1><div class="grid">${cells.join('')}</div></body></html>`;
     }
 
     printDashboard(title: string): void {
@@ -402,7 +529,7 @@ class DeskDashboardElement extends HTMLElement {
         return title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || id;
     }
 
-    // ------------------------------------------------------------ 内部
+    // ------------------------------------------------------------ 构建
 
     private renderPalette(): void {
         if (!this.toolbar) {
@@ -443,6 +570,14 @@ class DeskDashboardElement extends HTMLElement {
         this.suppressChange = false;
     }
 
+    private safeKind(type: string): WidgetKind | null {
+        try {
+            return kindFor(type);
+        } catch {
+            return null;
+        }
+    }
+
     private addRuntime(def: WidgetDef): WidgetRuntime {
         const item = document.createElement('div') as unknown as GridItemHTMLElement;
         item.className = 'grid-stack-item';
@@ -453,57 +588,72 @@ class DeskDashboardElement extends HTMLElement {
         const titleEl = document.createElement('span');
         titleEl.className = 'dd-title';
         titleEl.textContent = def.title ?? def.id;
-        const meta = document.createElement('span');
-        meta.className = 'dd-meta';
-        const actions = document.createElement('span');
-        actions.className = 'dd-actions';
-        for (const [action, label] of [['svg', 'SVG'], ['xlsx', 'XLSX']]) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.dataset.action = action;
-            button.textContent = label;
-            // 按钮不参与拖拽与选中
-            button.addEventListener('mousedown', event => event.stopPropagation());
-            button.addEventListener('click', event => {
-                event.stopPropagation();
-                if (action === 'svg') {
-                    this.downloadSvg(def.id);
-                } else {
-                    void this.exportExcel(def.id);
-                }
-            });
-            actions.appendChild(button);
-        }
-        head.append(titleEl, meta, actions);
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'dd-badge';
+        const metaEl = document.createElement('span');
+        metaEl.className = 'dd-meta';
+        const actionsEl = document.createElement('span');
+        actionsEl.className = 'dd-actions';
+        head.append(titleEl, badgeEl, metaEl, actionsEl);
         const body = document.createElement('div');
         body.className = 'dd-body';
         content.append(head, body);
         item.appendChild(content);
         item.dataset.widgetId = def.id;
+        item.dataset.widgetType = def.type;
         head.addEventListener('click', () => this.select(def.id));
 
-        this.grid!.makeWidget(item, { id: def.id, ...def.layout });
+        const layout = def.layout ?? { x: 0, y: 0, ...(WIDGETS[def.type]?.defaults ?? { w: 4, h: 3 }) };
+        def = { ...def, layout };
+        this.grid!.makeWidget(item, { id: def.id, ...layout });
         const runtime: WidgetRuntime = {
-            def, item, titleEl, body, chart: null, instanceSeq: 0, fetches: 0,
-            lastError: null, rowCount: 0, columns: [], rows: [], option: null, kpiValue: '',
-            timer: null, observer: null
+            def, kind: this.safeKind(def.type), item, titleEl, metaEl, badgeEl, actionsEl, body,
+            chart: null, instanceSeq: 0, fetches: 0, lastError: null, mappingError: null, frame: null, model: null,
+            timer: null, observer: null, loadSeq: 0, sortField: null, sortDir: 'asc', page: 0, filterValues: []
         };
         this.widgets.set(def.id, runtime);
+        this.renderActions(runtime);
         this.mountBody(runtime);
         this.schedule(runtime);
         void this.load(runtime);
         return runtime;
     }
 
+    private renderActions(runtime: WidgetRuntime): void {
+        runtime.actionsEl.replaceChildren();
+        const actions: Array<[string, string]> = [];
+        if (runtime.kind?.svg) {
+            actions.push(['svg', 'SVG']);
+        }
+        if (runtime.kind?.excel) {
+            actions.push(['xlsx', 'XLSX']);
+        }
+        for (const [action, text] of actions) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.action = action;
+            button.textContent = text;
+            // 按钮不参与拖拽与选中
+            button.addEventListener('mousedown', event => event.stopPropagation());
+            button.addEventListener('click', event => {
+                event.stopPropagation();
+                if (action === 'svg') {
+                    this.downloadSvg(runtime.def.id);
+                } else {
+                    void this.exportExcel(runtime.def.id);
+                }
+            });
+            runtime.actionsEl.appendChild(button);
+        }
+    }
+
     private mountBody(runtime: WidgetRuntime): void {
         runtime.observer?.disconnect();
+        runtime.observer = null;
         runtime.chart?.dispose();
         runtime.chart = null;
         runtime.body.replaceChildren();
-        if (runtime.def.type === 'kpi') {
-            const kpi = document.createElement('div');
-            kpi.className = 'dd-kpi';
-            runtime.body.appendChild(kpi);
+        if (runtime.kind?.render !== 'chart') {
             return;
         }
         runtime.chart = echarts.init(runtime.body, undefined, { renderer: 'canvas' });
@@ -527,94 +677,280 @@ class DeskDashboardElement extends HTMLElement {
         }
     }
 
+    // ------------------------------------------------------------ 取数与渲染
+
     private async load(runtime: WidgetRuntime): Promise<void> {
         const source = runtime.def.source;
-        if (!source || !source.service) {
-            const meta = runtime.titleEl.nextElementSibling as HTMLElement;
-            meta.textContent = this.label('noSource');
+        if (!runtime.kind) {
+            this.showMessage(runtime, this.label('err.unknownType', runtime.def.type), true);
             return;
         }
-        const query = new URLSearchParams(source.params ?? {}).toString();
-        const url = new URL(`${this.dataBaseValue}/${encodeURIComponent(source.version)}/${encodeURIComponent(source.service)}`
-            + (query ? `?${query}` : ''), document.baseURI);
-        runtime.fetches++;
-        try {
-            const response = await fetch(url, { credentials: 'same-origin' });
-            const payload = await response.json();
-            if (!response.ok || payload.retCode !== 0) {
-                throw new Error(payload.retMsg ?? `HTTP ${response.status}`);
+        if (!source || !source.service) {
+            if (runtime.def.type === 'filter') {
+                // 没有数据源的筛选器：候选值取自其他组件已到达的数据
+                runtime.frame = this.pooledFrame(runtime.def.mapping?.field);
+                runtime.metaEl.textContent = '';
+                this.render(runtime);
+            } else {
+                runtime.metaEl.textContent = '';
+                this.showMessage(runtime, this.label('noSource'), false);
             }
-            const data = payload.data ?? {};
-            const columns: string[] = data.columnNames ?? [];
-            const rows: Record<string, unknown>[] = (data.dataset ?? []).map((row: unknown[]) => {
-                const record: Record<string, unknown> = {};
-                columns.forEach((column, index) => { record[column] = row[index]; });
-                return record;
-            });
-            runtime.rowCount = rows.length;
-            runtime.columns = columns;
-            runtime.rows = rows;
+            return;
+        }
+        const seq = ++runtime.loadSeq;
+        runtime.fetches++;
+        if (!runtime.frame) {
+            runtime.metaEl.textContent = this.label('loading');
+        }
+        const maxRows = Number(runtime.def.options?.maxRows ?? DEFAULT_MAX_ROWS);
+        try {
+            const frame = await this.store.load(source, maxRows);
+            if (seq !== runtime.loadSeq || !this.widgets.has(runtime.def.id)) {
+                return; // 有更新的请求或组件已删除
+            }
+            runtime.frame = frame;
             runtime.lastError = null;
-            this.render(runtime, rows);
+            this.render(runtime);
+            this.refreshPooledFilters(runtime);
         } catch (e) {
+            if (seq !== runtime.loadSeq) {
+                return;
+            }
+            // 刷新失败：保留旧数据，只显示错误角标
             runtime.lastError = e instanceof Error ? e.message : String(e);
-            const meta = runtime.titleEl.nextElementSibling as HTMLElement;
-            meta.textContent = '⚠ ' + runtime.lastError;
+            this.updateHead(runtime);
+            if (!runtime.frame) {
+                this.showMessage(runtime, this.label('fetchFailed', runtime.lastError), true);
+            }
         }
     }
 
-    private render(runtime: WidgetRuntime, rows: Record<string, unknown>[]): void {
-        const meta = runtime.titleEl.nextElementSibling as HTMLElement;
-        meta.textContent = this.label('rows', rows.length, runtime.fetches);
-        if (runtime.def.type === 'kpi') {
-            const field = runtime.def.mapping?.value;
-            const value = field ? rows.reduce((sum, row) => sum + (Number(row[field]) || 0), 0) : rows.length;
-            runtime.kpiValue = value.toLocaleString();
-            const kpi = runtime.body.querySelector('.dd-kpi');
-            if (kpi) {
-                kpi.textContent = runtime.kpiValue;
+    private render(runtime: WidgetRuntime): void {
+        const frame = runtime.frame;
+        if (!frame || !runtime.kind) {
+            return;
+        }
+        try {
+            runtime.model = buildWidget(runtime.def, frame);
+            runtime.mappingError = null;
+        } catch (e) {
+            runtime.model = null;
+            runtime.mappingError = e instanceof MappingError ? this.label(`err.${e.key}`, ...e.args)
+                : this.label('err.render', e instanceof Error ? e.message : String(e));
+            this.updateHead(runtime);
+            this.showMessage(runtime, runtime.mappingError, true);
+            return;
+        }
+        this.updateHead(runtime);
+        const model = runtime.model;
+        if (model.kind === 'chart') {
+            if (!runtime.chart) {
+                this.mountBody(runtime);
+            }
+            runtime.body.querySelector(':scope > .dd-message')?.remove();
+            try {
+                runtime.chart!.setOption(model.option, true);
+            } catch (e) {
+                runtime.mappingError = this.label('err.render', e instanceof Error ? e.message : String(e));
+                this.showMessage(runtime, runtime.mappingError, true);
             }
             return;
         }
-        const x = runtime.def.mapping?.x ?? '';
-        const ys = runtime.def.mapping?.y ?? [];
-        const categories: unknown[] = [];
-        const index = new Map<unknown, number>();
-        const sums: number[][] = ys.map(() => []);
-        for (const row of rows) {
-            const key = row[x];
-            let i = index.get(key);
-            if (i === undefined) {
-                i = categories.length;
-                index.set(key, i);
-                categories.push(key);
-                sums.forEach(series => series.push(0));
-            }
-            ys.forEach((y, j) => { sums[j][i!] += Number(row[y]) || 0; });
+        if (model.kind === 'kpi') {
+            this.renderKpi(runtime, model);
+        } else if (model.kind === 'table') {
+            this.renderTable(runtime, model);
+        } else {
+            this.renderFilter(runtime, model);
         }
-        runtime.option = {
-            animation: false,
-            tooltip: { trigger: 'axis' },
-            legend: { top: 0 },
-            grid: { left: 48, right: 16, top: 28, bottom: 28 },
-            xAxis: { type: 'category', data: categories },
-            yAxis: { type: 'value' },
-            series: ys.map((y, j) => ({ name: y, type: runtime.def.type, data: sums[j] }))
-        };
-        runtime.chart?.setOption(runtime.option, true);
     }
+
+    private updateHead(runtime: WidgetRuntime): void {
+        const frame = runtime.frame;
+        runtime.metaEl.textContent = frame && runtime.def.source?.service ? this.label('rows', frame.rows.length, runtime.fetches) : '';
+        runtime.badgeEl.className = 'dd-badge';
+        runtime.badgeEl.textContent = '';
+        runtime.badgeEl.title = '';
+        if (runtime.lastError) {
+            runtime.badgeEl.classList.add('dd-error-badge');
+            runtime.badgeEl.textContent = '⚠';
+            runtime.badgeEl.title = this.label('fetchFailed', runtime.lastError);
+        } else if (frame?.truncated) {
+            runtime.badgeEl.classList.add('dd-trunc-badge');
+            runtime.badgeEl.textContent = '⋯';
+            runtime.badgeEl.title = this.label('truncated', frame.rows.length, frame.totalRows);
+        }
+    }
+
+    private showMessage(runtime: WidgetRuntime, text: string, error: boolean): void {
+        let message = runtime.body.querySelector<HTMLElement>(':scope > .dd-message');
+        if (runtime.kind?.render !== 'chart') {
+            runtime.body.replaceChildren();
+            message = null;
+        }
+        if (!message) {
+            message = document.createElement('div');
+            message.className = 'dd-message';
+            if (runtime.chart) {
+                // 图表实例保留（下次成功渲染直接复用），消息盖在上面
+                message.style.cssText = 'position:absolute;inset:0;background:#fff;z-index:1';
+                runtime.chart.clear();
+            }
+            runtime.body.appendChild(message);
+        }
+        message.classList.toggle('dd-mapping-error', error);
+        message.textContent = text;
+    }
+
+    private renderKpi(runtime: WidgetRuntime, model: KpiModel): void {
+        const invert = runtime.def.options?.invertColors === true;
+        const trend = model.delta === null ? '' : model.delta >= 0 ? 'dd-up' : 'dd-down';
+        runtime.body.innerHTML = `<div class="dd-kpi${invert ? ' dd-invert' : ''}">`
+            + (model.label ? `<div class="dd-kpi-label">${escapeHtml(model.label)}</div>` : '')
+            + `<div class="dd-kpi-value">${escapeHtml(model.text)}</div>`
+            + (model.compareText ? `<div class="dd-kpi-compare">${escapeHtml(this.label('vs', model.compareText))} `
+                + `<span class="${trend}">${escapeHtml(model.deltaText)}</span></div>` : '')
+            + `</div>`;
+    }
+
+    private tableHtml(runtime: WidgetRuntime, model: TableModel, interactive: boolean): string {
+        const rows = sortRows(model.rows, runtime.sortField, runtime.sortDir);
+        const start = runtime.page * model.pageSize;
+        const pageRows = rows.slice(start, start + model.pageSize);
+        const head = model.columns.map(c => {
+            const arrow = runtime.sortField === c.field ? (runtime.sortDir === 'asc' ? ' ▲' : ' ▼') : '';
+            const width = c.width ? ` style="width:${Number(c.width)}px"` : '';
+            return `<th data-field="${escapeHtml(c.field)}"${width} class="${c.numeric ? 'dd-num' : ''}">${escapeHtml(c.label)}${interactive ? arrow : ''}</th>`;
+        }).join('');
+        const body = pageRows.map(row => '<tr>' + model.columns.map(c => {
+            const value = row[c.field];
+            const text = value === null || value === undefined ? ''
+                : c.numeric || c.format ? formatValue(value, c.format) : toLabel(value);
+            return `<td class="${c.numeric ? 'dd-num' : ''}">${escapeHtml(text)}</td>`;
+        }).join('') + '</tr>').join('');
+        return `<table class="dd-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    }
+
+    private renderTable(runtime: WidgetRuntime, model: TableModel): void {
+        const total = model.rows.length;
+        const pages = Math.max(1, Math.ceil(total / model.pageSize));
+        runtime.page = Math.min(runtime.page, pages - 1);
+        const start = runtime.page * model.pageSize;
+        runtime.body.innerHTML = `<div class="dd-table-wrap"><div class="dd-table-scroll">${this.tableHtml(runtime, model, true)}</div>`
+            + `<div class="dd-pager"><button type="button" data-page="prev"${runtime.page === 0 ? ' disabled' : ''}>‹</button>`
+            + `<span>${escapeHtml(this.label('page', total ? start + 1 : 0, Math.min(start + model.pageSize, total), total))}</span>`
+            + `<button type="button" data-page="next"${runtime.page >= pages - 1 ? ' disabled' : ''}>›</button></div></div>`;
+        runtime.body.querySelectorAll<HTMLElement>('th[data-field]').forEach(th => th.addEventListener('click', () => {
+            const field = th.dataset.field!;
+            if (runtime.sortField === field) {
+                runtime.sortDir = runtime.sortDir === 'asc' ? 'desc' : 'asc';
+            } else {
+                runtime.sortField = field;
+                runtime.sortDir = 'asc';
+            }
+            runtime.page = 0;
+            this.renderTable(runtime, model);
+        }));
+        runtime.body.querySelectorAll<HTMLButtonElement>('button[data-page]').forEach(button => {
+            button.addEventListener('mousedown', event => event.stopPropagation());
+            button.addEventListener('click', () => {
+                runtime.page += button.dataset.page === 'next' ? 1 : -1;
+                this.renderTable(runtime, model);
+            });
+        });
+    }
+
+    private renderFilter(runtime: WidgetRuntime, model: FilterModel): void {
+        const id = `dd-f-${runtime.def.id}`;
+        const selected = new Set(runtime.filterValues.map(v => JSON.stringify(v)));
+        let control = '';
+        if (model.control === 'multi') {
+            control = `<div class="dd-filter-multi">` + model.choices.map((c, i) =>
+                `<label><input type="checkbox" data-index="${i}"${selected.has(JSON.stringify(c.value)) ? ' checked' : ''}> ${escapeHtml(c.label)}</label>`).join('') + `</div>`;
+        } else if (model.control === 'text') {
+            control = `<input type="search" id="${id}" value="${escapeHtml(String(runtime.filterValues[0] ?? ''))}">`;
+        } else if (model.control === 'date-range') {
+            control = `<div class="dd-filter-range"><input type="date" data-bound="0" value="${escapeHtml(String(runtime.filterValues[0] ?? ''))}">`
+                + `–<input type="date" data-bound="1" value="${escapeHtml(String(runtime.filterValues[1] ?? ''))}"></div>`;
+        } else {
+            control = `<select id="${id}"><option value="-1">${escapeHtml(this.label('all'))}</option>` + model.choices.map((c, i) =>
+                `<option value="${i}"${selected.has(JSON.stringify(c.value)) ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('') + `</select>`;
+        }
+        // 组件有标题时不再重复字段名
+        const caption = runtime.def.title ? '' : `<label for="${id}">${escapeHtml(model.field)}</label>`;
+        runtime.body.innerHTML = `<div class="dd-filter">${caption}${control}</div>`;
+        const emit = (values: unknown[]) => {
+            runtime.filterValues = values;
+            this.dispatchEvent(new CustomEvent('filter-changed', {
+                detail: { widgetId: runtime.def.id, field: model.field, control: model.control, values }
+            }));
+        };
+        runtime.body.querySelectorAll<HTMLElement>('input,select').forEach(el => el.addEventListener('mousedown', e => e.stopPropagation()));
+        if (model.control === 'multi') {
+            runtime.body.querySelectorAll<HTMLInputElement>('input[type=checkbox]').forEach(box => box.addEventListener('change', () => {
+                emit(Array.from(runtime.body.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked'))
+                    .map(b => model.choices[Number(b.dataset.index)].value));
+            }));
+        } else if (model.control === 'text') {
+            runtime.body.querySelector('input')!.addEventListener('change', e => {
+                const text = (e.target as HTMLInputElement).value;
+                emit(text ? [text] : []);
+            });
+        } else if (model.control === 'date-range') {
+            runtime.body.querySelectorAll<HTMLInputElement>('input[type=date]').forEach(input => input.addEventListener('change', () => {
+                const bounds = Array.from(runtime.body.querySelectorAll<HTMLInputElement>('input[type=date]')).map(i => i.value || null);
+                emit(bounds.every(b => b === null) ? [] : bounds);
+            }));
+        } else {
+            runtime.body.querySelector('select')!.addEventListener('change', e => {
+                const index = Number((e.target as HTMLSelectElement).value);
+                emit(index < 0 ? [] : [model.choices[index].value]);
+            });
+        }
+    }
+
+    /** 无数据源筛选器的候选：所有含该字段的组件数据合起来。 */
+    private pooledFrame(field: string | undefined): Frame {
+        const rows: Record<string, unknown>[] = [];
+        if (field) {
+            for (const other of this.widgets.values()) {
+                if (other.frame && other.def.type !== 'filter' && other.frame.columns.includes(field)) {
+                    for (const row of other.frame.rows) {
+                        rows.push({ [field]: row[field] });
+                    }
+                }
+            }
+        }
+        return { columns: field ? [field] : [], types: [''], kinds: ['other'], rows, totalRows: rows.length, truncated: false };
+    }
+
+    private refreshPooledFilters(changed: WidgetRuntime): void {
+        if (changed.def.type === 'filter') {
+            return;
+        }
+        for (const runtime of this.widgets.values()) {
+            const field = runtime.def.mapping?.field;
+            if (runtime.def.type === 'filter' && !runtime.def.source?.service && field && changed.frame?.columns.includes(field)) {
+                runtime.frame = this.pooledFrame(field);
+                this.render(runtime);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 编辑
 
     private onDropped(node: GridStackNode): void {
         const placeholder = node.el;
         const id = 'w' + Date.now().toString(36);
-        const type = (placeholder?.dataset.type ?? 'bar') as WidgetDef['type'];
+        const type = (placeholder?.dataset.type ?? 'bar') as WidgetType;
         if (placeholder) {
             this.grid?.removeWidget(placeholder, true, false);
         }
+        const size = WIDGETS[type]?.defaults ?? { w: 4, h: 3 };
         // 新拖入的组件没有数据源：D3 的配置面板里选数据服务与字段映射
         const def: WidgetDef = {
             id, type, title: `${this.label('newWidget')} ${id}`,
-            layout: { x: node.x ?? 0, y: node.y ?? 0, w: 4, h: 3 },
+            layout: { x: node.x ?? 0, y: node.y ?? 0, w: size.w, h: size.h },
             refreshSeconds: 0
         };
         this.addRuntime(def);
@@ -659,12 +995,14 @@ class DeskDashboardElement extends HTMLElement {
         const view = this.modeValue === 'view';
         this.grid.setStatic(view);
         this.toolbar.hidden = view;
+        this.classList.toggle('dd-edit', !view);
     }
 
     private disposeRuntime(runtime: WidgetRuntime): void {
         if (runtime.timer !== null) {
             window.clearInterval(runtime.timer);
         }
+        runtime.loadSeq++;
         runtime.observer?.disconnect();
         runtime.chart?.dispose();
         runtime.chart = null;

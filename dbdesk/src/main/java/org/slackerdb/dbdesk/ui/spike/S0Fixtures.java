@@ -38,7 +38,10 @@ final class S0Fixtures {
                 Map.of("x", "region", "y", List.of("amount")), 0));
         widgets.add(widget("w2", "line", "Sales by month", 6, 0, 6, 4, "sales",
                 Map.of("x", "month", "y", List.of("amount")), 0));
-        widgets.add(widget("w3", "kpi", "Rows in big (100k)", 0, 4, 4, 2, "big", Map.of(), 0));
+        Map<String, Object> rowCount = widget("w3", "kpi", "Rows in big (100k)", 0, 4, 4, 2, "big", Map.of("value", "id"), 0);
+        // maxRows 0：S0/S4 要测 10 万行整体经代理到达浏览器，不受默认 5 万行上限影响
+        rowCount.put("options", Map.of("aggregate", "count", "maxRows", 0));
+        widgets.add(rowCount);
         widgets.add(widget("w4", "kpi", "Total amount (refresh 2s)", 4, 4, 4, 2, "sales",
                 Map.of("value", "amount"), 2));
         return widgets;

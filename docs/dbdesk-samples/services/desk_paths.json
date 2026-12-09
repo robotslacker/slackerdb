@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_paths",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select * from (values ('Hardware/Servers/Rack', 120), ('Hardware/Servers/Blade', 80), ('Hardware/Storage', 95), ('Software/Database', 150), ('Software/Analytics', 70), ('Service/Consulting', 60), ('Service/Support/Premium', 40), ('Service/Support/Basic', 25)) t(path, amount)"
+}

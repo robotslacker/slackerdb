@@ -1,0 +1,6 @@
+{
+  "serviceName": "desk_kpi",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select 1234567.89::decimal(12, 2) as revenue, 1100000.00::decimal(12, 2) as last_year, 'Revenue 2026' as label"
+}
