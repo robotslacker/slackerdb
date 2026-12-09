@@ -236,3 +236,13 @@ Windows E 轮 `expire_snapshots` 16 次失败 15 次（`lost the head race 10 ti
 6. **Mac 上没有复现**：在 17 万快照的湖上开着维护、保持写入，再在 3 个线程上同时关闭全部连接，试了 3 次，进程都正常存活。另外 24 次维护开启的故障注入也没有出现 abort。
    - 这个问题在 libc++/libstdc++ 下同样会 terminate（SIGABRT，134），只是时序更难碰上。
 7. **影响**：崩溃的是已经降级的节点，服务管理器会把它重启成 StandBy，对换主和数据都没有影响（两轮 E 都零写错）。这是 moraine 的缺陷，已提上游 issue [#610](https://github.com/morainedb/moraine/issues/610)（2026-12-09）：在调度器自己的线程上析构时不能 join，并且要保证 `Loop()` 之后不再访问已释放的对象。
+
+### 7.5 后续（2026-12-09）：#610 根因更正与修复
+
+- **根因更正**：不是「多个连接同时关闭」，DuckDB 的连接关闭是串行的。真正的原因是 DuckLake 的内部连接：
+  - DuckLake 给每个事务开一个内部连接，维护 pass 的这个连接常在 DuckDB 工作线程上打开，moraine 把它误当成主机连接；
+  - 它在事务结束时于维护线程上关闭。主机已经关闭全部连接时，这次关闭被当成「最后一个主机连接关闭」，于是在维护线程上停止调度器、join 自己，进程中止。
+- **Mac 上已稳定复现**：修复前 3 次中 3 次中止，报错与 Windows 转储一致（`thread::join failed: Resource deadlock`）。
+- **修复**：上游 PR [#612](https://github.com/morainedb/moraine/pull/612)，上游 e2e 全过。已 cherry-pick 到 fork 的 `poc-slackerdb`（`7a0560e`，`check.sh` 全过）。
+- **当前测试轮次**：用的扩展不含这个修复，降级节点偶尔的 `0xC0000409` 仍按已知问题记录次数。
+- **#609**：设计（维护连输几次后独占一次进程内提交闸门）已贴到 issue 征求维护者意见，未实现。
