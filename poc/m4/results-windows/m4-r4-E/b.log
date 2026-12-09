@@ -1,0 +1,619 @@
+2026-12-09 18:55:51.547 INFO  lake - [SERVER] SlackerDB server starting (PID:16260)...
+2026-12-09 18:55:51.553 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 18:55:51.553 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 18:55:51.575 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 18:55:52.870 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 18:56:57.170 INFO  lake - [SERVER] SlackerDB server starting (PID:27532)...
+2026-12-09 18:56:57.173 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 18:56:57.174 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 18:56:57.183 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 18:56:57.665 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 18:57:56.205 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 18:57:57.224 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 18:57:57.322 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 18:57:58.351 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 18:57:58.480 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 18:57:58.897 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 18:57:58.925 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 18:57:58.926 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 18:57:58.926 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 18:57:58.966 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 18:57:58.974 INFO  lake - [CLUSTER] Node b is primary for term 3 (attach 2760 ms).
+2026-12-09 18:59:48.108 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:17404 error: java.net.SocketException: Connection reset
+2026-12-09 19:01:01.590 WARN  lake - [CLUSTER] Node b leaves term 3: writer fenced
+2026-12-09 19:01:01.591 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:01:01.592 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:01:01.594 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:11557 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:01:01.595 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:11557 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:01:01.596 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:01:01.684 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:01:01.685 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34423 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:01:01.685 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34423 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:01:01.751 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:02:54.662 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:02:54.742 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:02:54.843 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:02:55.278 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:02:55.368 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:02:55.432 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:02:55.461 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:02:55.461 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:02:55.461 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:02:55.462 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:02:55.466 INFO  lake - [CLUSTER] Node b is primary for term 5 (attach 800 ms).
+2026-12-09 19:04:07.933 WARN  lake - [CLUSTER] Node b leaves term 5: writer fenced
+2026-12-09 19:04:07.934 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:04:07.934 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:04:07.940 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:04:07.967 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:04:07.967 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:40170 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:04:07.967 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:40170 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:04:08.056 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:06:54.711 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:06:54.785 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:06:54.869 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:06:55.430 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:06:55.570 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:06:55.603 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:06:55.643 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:06:55.644 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:06:55.644 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:06:55.644 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:06:55.653 INFO  lake - [CLUSTER] Node b is primary for term 7 (attach 933 ms).
+2026-12-09 19:08:14.231 INFO  lake - [SERVER] SlackerDB server starting (PID:20892)...
+2026-12-09 19:08:14.234 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:08:14.234 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:08:14.244 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:08:14.792 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:09:22.572 INFO  lake - [SERVER] SlackerDB server starting (PID:3756)...
+2026-12-09 19:09:22.575 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:09:22.575 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:09:22.586 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:09:23.178 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:10:28.476 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:10:29.716 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:10:29.785 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:10:30.589 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:10:30.691 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:10:31.029 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:10:31.059 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:10:31.059 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:10:31.059 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:10:31.088 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:10:31.093 INFO  lake - [CLUSTER] Node b is primary for term 10 (attach 2612 ms).
+2026-12-09 19:11:20.984 WARN  lake - [CLUSTER] Node b leaves term 10: writer fenced
+2026-12-09 19:11:20.990 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:11:20.991 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:11:20.998 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:11:21.058 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:55294 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:11:21.072 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:55294 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:11:21.078 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:11:21.079 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:55291 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:11:21.079 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:55291 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:11:21.142 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:13:30.819 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:13:30.872 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:13:30.930 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:13:31.434 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:13:31.531 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:13:31.567 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:13:31.599 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:13:31.599 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:13:31.599 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:13:31.599 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:13:31.603 INFO  lake - [CLUSTER] Node b is primary for term 13 (attach 779 ms).
+2026-12-09 19:15:16.866 INFO  lake - [SERVER] SlackerDB server starting (PID:19860)...
+2026-12-09 19:15:16.868 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:15:16.868 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:15:16.877 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:15:17.403 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:19:38.118 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:19:39.046 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:19:39.180 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:19:40.489 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:19:40.603 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:19:40.891 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:19:40.898 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:19:40.898 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:19:40.898 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:19:40.927 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:19:40.931 INFO  lake - [CLUSTER] Node b is primary for term 17 (attach 2805 ms).
+2026-12-09 19:22:23.111 INFO  lake - [SERVER] SlackerDB server starting (PID:7860)...
+2026-12-09 19:22:23.117 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:22:23.117 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:22:23.121 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:22:23.580 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:23:41.422 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:23:42.553 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:23:42.690 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:23:43.986 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:23:44.104 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:23:44.479 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:23:44.537 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:23:44.537 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:23:44.537 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:23:44.587 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:23:44.598 INFO  lake - [CLUSTER] Node b is primary for term 20 (attach 3162 ms).
+2026-12-09 19:24:40.857 WARN  lake - [CLUSTER] Node b leaves term 20: writer fenced
+2026-12-09 19:24:40.858 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:24:40.858 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:24:40.861 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:8486 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:24:40.861 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:8490 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:24:40.867 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:24:40.886 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:8490 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:24:40.886 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:8486 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:24:40.968 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:26:38.838 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:26:40.536 INFO  lake - [SERVER] SlackerDB server starting (PID:16284)...
+2026-12-09 19:26:40.539 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:26:40.540 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:26:40.546 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:26:41.022 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:28:02.960 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:28:04.046 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:28:04.147 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:28:05.492 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:28:05.628 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:28:06.040 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:28:06.072 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:28:06.073 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:28:06.073 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:28:06.113 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:28:06.124 INFO  lake - [CLUSTER] Node b is primary for term 25 (attach 3153 ms).
+2026-12-09 19:29:09.947 WARN  lake - [CLUSTER] Node b leaves term 25: renewal overdue
+2026-12-09 19:29:09.948 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:29:09.948 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:29:09.958 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:29:10.022 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:29:10.022 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34681 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:29:10.025 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34681 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:10.080 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:29:10.081 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34677 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:29:10.081 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34677 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:10.130 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:29:10.130 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34674 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:29:10.130 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34674 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:10.182 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:29:10.182 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34672 error: java.sql.SQLException: Statement was closed
+2026-12-09 19:29:10.182 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34672 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:10.227 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:29:10.227 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34679 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:29:10.227 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:34679 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:10.331 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:15047 error: java.sql.SQLException: Statement was closed
+2026-12-09 19:29:10.331 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:15047 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:29:14.956 ERROR lake - [CLUSTER] Halting the process: detaching term 25 took longer than 5000 ms
+2026-12-09 19:29:17.262 INFO  lake - [SERVER] SlackerDB server starting (PID:25964)...
+2026-12-09 19:29:17.264 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:29:17.264 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:29:17.277 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:29:17.989 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:30:34.131 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:30:35.146 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:30:35.260 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:30:36.436 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:30:36.542 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:30:36.876 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:30:36.881 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:30:36.882 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:30:36.882 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:30:36.918 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:30:36.924 INFO  lake - [CLUSTER] Node b is primary for term 27 (attach 2786 ms).
+2026-12-09 19:31:31.107 WARN  lake - [CLUSTER] Node b leaves term 27: renewal overdue
+2026-12-09 19:31:31.111 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:31:31.112 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:31:31.119 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:31:31.206 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.207 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39667 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.210 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39667 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:31.232 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.232 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39666 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.232 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39666 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:31.328 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.328 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39672 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.328 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39672 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:31.434 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.434 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39668 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.434 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39668 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:31.539 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.540 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39670 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.540 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:39670 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:31.574 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:31:31.575 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:51098 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:31:31.575 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:51098 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:31:36.122 ERROR lake - [CLUSTER] Halting the process: detaching term 27 took longer than 5000 ms
+2026-12-09 19:31:38.225 INFO  lake - [SERVER] SlackerDB server starting (PID:19284)...
+2026-12-09 19:31:38.228 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:31:38.229 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:31:38.239 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:31:38.703 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:32:41.270 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:32:42.357 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:32:42.581 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:32:43.806 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:32:43.973 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:32:44.337 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:32:44.342 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:32:44.343 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:32:44.343 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:32:44.380 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:32:44.387 INFO  lake - [CLUSTER] Node b is primary for term 29 (attach 3109 ms).
+2026-12-09 19:33:40.964 INFO  lake - [SERVER] SlackerDB server starting (PID:10312)...
+2026-12-09 19:33:40.969 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:33:40.969 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:33:40.977 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:33:41.458 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:34:30.939 INFO  lake - [SERVER] SlackerDB server starting (PID:23568)...
+2026-12-09 19:34:30.942 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:34:30.942 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:34:30.949 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:34:31.434 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:37:05.276 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:37:06.367 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:37:06.459 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:37:07.796 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:37:07.898 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:37:08.292 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:37:08.332 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:37:08.333 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:37:08.333 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:37:08.382 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:37:08.474 INFO  lake - [CLUSTER] Node b is primary for term 32 (attach 3104 ms).
+2026-12-09 19:37:46.905 WARN  lake - [CLUSTER] Node b leaves term 32: renewal overdue
+2026-12-09 19:37:46.905 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:37:46.905 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:37:46.911 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:37:46.992 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:37:46.992 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49245 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:37:46.992 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49245 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:47.080 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:37:47.080 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49243 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:37:47.080 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49243 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:47.096 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:37:47.096 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49246 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:37:47.096 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49246 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:47.175 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:37:47.175 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49244 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:37:47.175 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49244 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:47.193 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 19:37:47.193 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49249 error: java.sql.SQLException: Connection was closed
+2026-12-09 19:37:47.193 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:49249 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:47.242 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:52465 error: java.sql.SQLException: Statement was closed
+2026-12-09 19:37:47.242 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:52465 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 19:37:51.919 ERROR lake - [CLUSTER] Halting the process: detaching term 32 took longer than 5000 ms
+2026-12-09 19:37:54.355 INFO  lake - [SERVER] SlackerDB server starting (PID:4056)...
+2026-12-09 19:37:54.360 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:37:54.360 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:37:54.368 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:37:55.044 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:38:54.089 INFO  lake - [SERVER] SlackerDB server starting (PID:23680)...
+2026-12-09 19:38:54.090 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:38:54.090 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:38:54.096 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:38:54.544 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:39:50.289 INFO  lake - [SERVER] SlackerDB server starting (PID:6332)...
+2026-12-09 19:39:50.292 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:39:50.292 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:39:50.299 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:39:50.824 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:44:24.424 INFO  lake - [SERVER] SlackerDB server starting (PID:18024)...
+2026-12-09 19:44:24.426 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:44:24.426 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:44:24.433 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:44:24.913 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:46:15.073 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25434 (term 37): term 38 is current.
+2026-12-09 19:46:15.073 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25434 (term 37): term 38 is current.
+2026-12-09 19:54:50.531 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:54:51.682 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:54:51.970 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:54:53.680 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:54:53.824 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:54:54.180 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:54:54.204 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:54:54.207 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:54:54.207 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:54:54.246 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:54:54.252 INFO  lake - [CLUSTER] Node b is primary for term 41 (attach 3714 ms).
+2026-12-09 19:55:47.822 WARN  lake - [CLUSTER] Node b leaves term 41: writer fenced
+2026-12-09 19:55:47.830 INFO  lake - [SERVER] Received stop request.
+2026-12-09 19:55:47.830 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 19:55:47.835 INFO  lake - [SERVER] Server stopped.
+2026-12-09 19:55:47.961 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 19:56:59.609 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 19:56:59.609 WARN  lake - [CLUSTER] The previous term never finished attaching; term 44 may attach for up to 8000 ms.
+2026-12-09 19:56:59.714 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 19:56:59.850 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 19:57:00.296 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 19:57:00.448 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 19:57:00.527 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 19:57:00.536 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 19:57:00.536 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 19:57:00.537 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 19:57:00.537 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 19:57:00.547 INFO  lake - [CLUSTER] Node b is primary for term 44 (attach 928 ms).
+2026-12-09 19:58:02.059 INFO  lake - [SERVER] SlackerDB server starting (PID:19548)...
+2026-12-09 19:58:02.063 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 19:58:02.063 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 19:58:02.069 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 19:58:02.646 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:00:45.361 INFO  lake - [SERVER] SlackerDB server starting (PID:10216)...
+2026-12-09 20:00:45.366 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:00:45.366 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:00:45.381 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:00:46.342 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:01:48.819 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:01:49.739 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:01:49.821 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:01:50.789 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:01:50.906 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:01:51.369 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:01:51.387 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:01:51.387 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:01:51.387 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:01:51.434 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:01:51.440 INFO  lake - [CLUSTER] Node b is primary for term 49 (attach 2614 ms).
+2026-12-09 20:02:57.138 INFO  lake - [SERVER] SlackerDB server starting (PID:16964)...
+2026-12-09 20:02:57.142 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:02:57.142 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:02:57.160 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:02:57.774 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:04:02.427 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 51): term 52 is current.
+2026-12-09 20:04:02.428 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 51): term 52 is current.
+2026-12-09 20:08:16.411 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:08:17.305 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:08:17.400 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:08:18.430 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:08:18.523 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:08:18.868 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:08:18.887 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:08:18.887 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:08:18.887 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:08:18.914 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:08:18.919 INFO  lake - [CLUSTER] Node b is primary for term 55 (attach 2502 ms).
+2026-12-09 20:10:53.034 INFO  lake - [SERVER] SlackerDB server starting (PID:8532)...
+2026-12-09 20:10:53.038 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:10:53.038 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:10:53.062 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:10:54.044 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:11:41.427 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 56): term 57 is current.
+2026-12-09 20:11:41.427 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 56): term 57 is current.
+2026-12-09 20:12:50.460 INFO  lake - [SERVER] SlackerDB server starting (PID:20656)...
+2026-12-09 20:12:50.464 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:12:50.464 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:12:50.474 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:12:51.283 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:13:28.280 INFO  lake - [SERVER] SlackerDB server starting (PID:24020)...
+2026-12-09 20:13:28.285 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:13:28.285 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:13:28.295 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:13:29.185 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:14:17.046 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:14:17.834 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:14:17.900 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:14:18.653 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:14:18.743 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:14:19.065 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:14:19.104 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:14:19.104 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:14:19.105 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:14:19.138 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:14:19.143 INFO  lake - [CLUSTER] Node b is primary for term 58 (attach 2092 ms).
+2026-12-09 20:15:08.970 INFO  lake - [SERVER] SlackerDB server starting (PID:18780)...
+2026-12-09 20:15:08.973 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:15:08.973 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:15:08.980 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:15:09.720 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:17:59.958 INFO  lake - [SERVER] SlackerDB server starting (PID:7828)...
+2026-12-09 20:17:59.968 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:17:59.968 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:17:59.980 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:18:01.312 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:19:55.005 INFO  lake - [SERVER] SlackerDB server starting (PID:13608)...
+2026-12-09 20:19:55.010 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:19:55.010 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:19:55.024 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:19:56.054 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:21:46.041 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:21:46.860 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:21:46.917 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:21:47.805 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:21:47.948 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:21:48.343 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:21:48.372 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:21:48.372 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:21:48.372 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:21:48.402 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:21:48.409 INFO  lake - [CLUSTER] Node b is primary for term 63 (attach 2361 ms).
+2026-12-09 20:23:06.937 INFO  lake - [SERVER] SlackerDB server starting (PID:18024)...
+2026-12-09 20:23:06.941 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:23:06.941 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:23:06.952 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:23:07.918 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:23:30.441 INFO  lake - [SERVER] SlackerDB server starting (PID:19420)...
+2026-12-09 20:23:30.445 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:23:30.445 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:23:30.460 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:23:31.858 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:25:20.242 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:25:22.099 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:25:22.197 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:25:23.117 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:25:23.229 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:25:23.680 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:25:23.704 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:25:23.706 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:25:23.706 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:25:23.777 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:25:23.794 INFO  lake - [CLUSTER] Node b is primary for term 65 (attach 3535 ms).
+2026-12-09 20:26:27.560 INFO  lake - [SERVER] SlackerDB server starting (PID:23232)...
+2026-12-09 20:26:27.563 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:26:27.563 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:26:27.571 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:26:28.327 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:27:35.324 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:27:36.173 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:27:36.241 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:27:37.274 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:27:37.374 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:27:37.726 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:27:37.741 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:27:37.741 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:27:37.741 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:27:37.777 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:27:37.787 INFO  lake - [CLUSTER] Node b is primary for term 67 (attach 2452 ms).
+2026-12-09 20:28:26.156 INFO  lake - [SERVER] SlackerDB server starting (PID:10632)...
+2026-12-09 20:28:26.159 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:28:26.159 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:28:26.170 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:28:26.845 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:31:52.305 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:31:53.299 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:31:53.442 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:31:55.597 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:31:55.858 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:31:56.317 ERROR lake - [CLUSTER] Halting the process: attaching term 72 took longer than 4000 ms
+2026-12-09 20:31:58.826 INFO  lake - [SERVER] SlackerDB server starting (PID:15888)...
+2026-12-09 20:31:58.830 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:31:58.830 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:31:58.839 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:31:59.637 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:34:48.043 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:34:49.028 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:34:49.109 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:34:49.948 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:34:50.045 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:34:50.376 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:34:50.412 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:34:50.412 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:34:50.412 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:34:50.446 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:34:50.451 INFO  lake - [CLUSTER] Node b is primary for term 75 (attach 2403 ms).
+2026-12-09 20:35:39.193 INFO  lake - [SERVER] SlackerDB server starting (PID:8356)...
+2026-12-09 20:35:39.197 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:35:39.198 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:35:39.206 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:35:39.851 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:39:07.832 INFO  lake - [SERVER] SlackerDB server starting (PID:5724)...
+2026-12-09 20:39:07.835 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:39:07.835 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:39:07.855 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:39:09.009 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:41:45.823 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:41:46.925 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:41:47.026 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:41:48.098 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:41:48.248 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:41:48.624 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:41:48.673 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:41:48.673 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:41:48.674 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:41:48.710 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:41:48.724 INFO  lake - [CLUSTER] Node b is primary for term 81 (attach 2886 ms).
+2026-12-09 20:42:38.287 WARN  lake - [CLUSTER] Node b leaves term 81: renewal overdue
+2026-12-09 20:42:38.287 INFO  lake - [SERVER] Received stop request.
+2026-12-09 20:42:38.287 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 20:42:38.291 INFO  lake - [SERVER] Server stopped.
+2026-12-09 20:42:38.375 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.375 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31099 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:42:38.376 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31099 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:38.377 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.377 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31100 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:42:38.377 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31100 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:38.480 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.480 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31106 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:42:38.480 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31106 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:38.572 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.573 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31105 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:42:38.573 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31105 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:38.574 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.574 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31107 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:42:38.575 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:31107 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:38.650 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:42:38.650 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:2033 error: java.sql.SQLException: Statement was closed
+2026-12-09 20:42:38.650 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:2033 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:42:43.291 ERROR lake - [CLUSTER] Halting the process: detaching term 81 took longer than 5000 ms
+2026-12-09 20:42:47.014 INFO  lake - [SERVER] SlackerDB server starting (PID:6160)...
+2026-12-09 20:42:47.037 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:42:47.037 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:42:47.054 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:42:48.742 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:44:25.026 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:44:26.048 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:44:26.117 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:44:27.070 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:44:27.182 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:44:27.518 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:44:27.548 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:44:27.549 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:44:27.549 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:44:27.576 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:44:27.590 INFO  lake - [CLUSTER] Node b is primary for term 83 (attach 2550 ms).
+2026-12-09 20:45:10.280 WARN  lake - [CLUSTER] Node b leaves term 83: renewal overdue
+2026-12-09 20:45:10.283 INFO  lake - [SERVER] Received stop request.
+2026-12-09 20:45:10.283 INFO  lake - [SERVER] Server will stop now.
+2026-12-09 20:45:10.287 INFO  lake - [SERVER] Server stopped.
+2026-12-09 20:45:10.349 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:45:10.349 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37011 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:45:10.350 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37011 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:10.409 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:45:10.410 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37012 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:45:10.410 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37012 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:10.458 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:45:10.458 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37002 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:45:10.458 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37002 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:10.478 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37003 error: java.sql.SQLException: Statement was closed
+2026-12-09 20:45:10.478 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:37003 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:10.480 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:45:10.480 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:28712 error: java.sql.SQLException: Statement was closed
+2026-12-09 20:45:10.480 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:28712 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:10.562 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+2026-12-09 20:45:10.562 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:38580 error: java.sql.SQLException: Connection was closed
+2026-12-09 20:45:10.562 WARN  lake - [SERVER][PG PROTOCOL]: Connection /127.0.0.1:38580 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+2026-12-09 20:45:15.297 ERROR lake - [CLUSTER] Halting the process: detaching term 83 took longer than 5000 ms
+2026-12-09 20:45:19.309 INFO  lake - [SERVER] SlackerDB server starting (PID:27256)...
+2026-12-09 20:45:19.321 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:45:19.321 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:45:19.342 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:45:21.566 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:46:07.452 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 84): term 85 is current.
+2026-12-09 20:48:10.410 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25434 (term 85): term 86 is current.
+2026-12-09 20:48:10.411 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25434 (term 85): term 86 is current.
+2026-12-09 20:48:59.851 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:48:59.851 WARN  lake - [CLUSTER] The previous term never finished attaching; term 88 may attach for up to 8000 ms.
+2026-12-09 20:49:00.668 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:49:00.735 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:49:01.696 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:49:01.799 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:49:02.161 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:49:02.212 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:49:02.212 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:49:02.212 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:49:02.258 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:49:02.263 INFO  lake - [CLUSTER] Node b is primary for term 88 (attach 2406 ms).
+2026-12-09 20:49:55.000 INFO  lake - [SERVER] SlackerDB server starting (PID:14120)...
+2026-12-09 20:49:55.009 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:49:55.009 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:49:55.020 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:49:55.942 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:51:04.360 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 90): term 91 is current.
+2026-12-09 20:51:04.360 INFO  lake - [CLUSTER] Closing a connection forwarded to 127.0.0.1:25432 (term 90): term 91 is current.
+2026-12-09 20:52:54.198 INFO  lake - [SERVER] SlackerDB server starting (PID:24216)...
+2026-12-09 20:52:54.204 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:52:54.204 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:52:54.217 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:52:55.100 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.
+2026-12-09 20:54:15.986 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 20:54:16.675 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 20:54:16.727 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-09 20:54:17.502 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://m0-probe/m4-1796813742/lake' with data path 's3://m0-probe/m4-1796813742/data/'.
+2026-12-09 20:54:17.608 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://m0-probe/m4-1796813742/lake_sys).
+2026-12-09 20:54:17.849 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 127.0.0.1:15433
+2026-12-09 20:54:17.863 INFO  lake - [SERVER][STARTUP    ] Instance opened at 127.0.0.1:15433 successful.
+2026-12-09 20:54:17.863 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-09 20:54:17.863 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-09 20:54:17.883 INFO  lake - [SERVER] Server is fully operational.
+2026-12-09 20:54:17.886 INFO  lake - [CLUSTER] Node b is primary for term 93 (attach 1895 ms).
+2026-12-09 20:55:18.376 INFO  lake - [SERVER] SlackerDB server starting (PID:18564)...
+2026-12-09 20:55:18.378 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 20:55:18.378 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 20:55:18.385 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=b, address=127.0.0.1:25433, lease=s3://m0-probe/m4-1796813742/lease.json, s3Endpoint=http://127.0.0.1:19101, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 20:55:18.949 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15433; forwarding to the primary.

@@ -1,0 +1,4 @@
+scenario,iteration,t0,primary_before,term_before,term_after,primary_after,recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms
+slow-machine,1,1796806100780,a,1,4,a,43085,43222,true,,-1,-1
+slow-machine,2,1796806165124,a,4,7,a,43398,43415,true,,-1,-1
+slow-machine,3,1796806229470,a,7,11,b,60783,60862,true,,-1,-1

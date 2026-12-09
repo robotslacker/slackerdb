@@ -63,3 +63,14 @@ L0 / sorted run（详见报告 4.2 节）。
 | `m4-r3-C` | 随机混沌，59 分钟后进入 attaching halt 循环中止；0 次 `lease taken: 412`；`m4-r3-C/rows.csv` 等未提交，`reconcile.txt` 是导出后复算的 |
 
 - 第三轮的问题和结论见 `docs/CLUSTER-POC-WINDOWS-RETEST3.md`。
+## 第四轮（`c08bb10d` 挂载上限加倍 + 含 #610 修复的扩展）
+
+| 目录/文件 | 内容 |
+| --- | --- |
+| `m4-r4-smoke` | 冒烟 `crash` ×25；lake p50 891 / max 1503 ms；0 次 412、0 次 0xC0000409 |
+| `m4-r4-slowmachine` | `slow-machine` ×3，验证挂载上限 8→16→32 秒加倍；写入恢复 43.1 / 43.4 / 60.8 秒 |
+| `m4-r4-C` | 混沌 120 分钟、117 次注入，零写错；attaching halt 2 次（第三轮 22 次）；412=0、0xC0000409=0 |
+| `m4-r4-E` | 维护 120 分钟、121 次注入，零写错；**0xC0000409 = 0**（第三轮 2 次）；`e-check.out` 里 expire_snapshots ran 1 / failed 15（#609 未修） |
+| `perf-C.csv` | C 轮 `typeperf` 采样（java / silo CPU、磁盘） |
+
+结论见 `docs/CLUSTER-POC-WINDOWS-RETEST4.md`。

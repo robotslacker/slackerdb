@@ -1,0 +1,30 @@
+2026-12-09 16:48:12.387 INFO  lake - [SERVER] SlackerDB server starting (PID:12492)...
+2026-12-09 16:48:12.390 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 16:48:12.390 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 16:48:12.403 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796806086/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 16:48:13.071 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-09 16:48:35.254 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 16:48:35.254 WARN  lake - [CLUSTER] The previous term never finished attaching; term 3 may attach for up to 8000 ms.
+2026-12-09 16:48:35.989 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 16:48:43.274 ERROR lake - [CLUSTER] Halting the process: attaching term 3 took longer than 8000 ms
+2026-12-09 16:48:45.322 INFO  lake - [SERVER] SlackerDB server starting (PID:19548)...
+2026-12-09 16:48:45.326 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 16:48:45.326 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 16:48:45.332 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796806086/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 16:48:45.820 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-09 16:49:29.875 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 16:49:30.571 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 16:49:33.880 ERROR lake - [CLUSTER] Halting the process: attaching term 5 took longer than 4000 ms
+2026-12-09 16:49:35.993 INFO  lake - [SERVER] SlackerDB server starting (PID:12884)...
+2026-12-09 16:49:35.995 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 16:49:35.996 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 16:49:36.003 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796806086/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 16:49:36.455 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
+2026-12-09 16:50:34.681 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-09 16:50:35.663 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-09 16:50:38.686 ERROR lake - [CLUSTER] Halting the process: attaching term 8 took longer than 4000 ms
+2026-12-09 16:50:40.684 INFO  lake - [SERVER] SlackerDB server starting (PID:21692)...
+2026-12-09 16:50:40.687 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-09 16:50:40.687 INFO  lake - [SERVER] Build Time: 2026-12-09 16:41:01 +08:00
+2026-12-09 16:50:40.693 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=m4, nodeId=c, address=127.0.0.1:25434, lease=s3://m0-probe/m4-1796806086/lease.json, s3Endpoint=http://127.0.0.1:19102, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S]
+2026-12-09 16:50:41.291 INFO  lake - [CLUSTER] Standby listener opened at 127.0.0.1:15434; forwarding to the primary.
