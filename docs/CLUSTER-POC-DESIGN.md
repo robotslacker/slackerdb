@@ -47,7 +47,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 与 Linux 上运行 M0–M5，按 [CLUSTER-POC-TEST-GUIDE.md](CLUSTER-POC-TEST-GUIDE.md)（含栈溢出检查与维护中换主两项附加检查；至少连续 2 小时混沌，含经 dbproxy 的客户端）。
+- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。**待办：在 `471642cd` + moraine `0b36664` 上重跑 Linux AARCH64 的 C/E/G（M5-F 已与直连一致），关闭闸口 3 的 2 小时条件。**
 - 上游 moraine（2026-12-08）：
     - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)、[#583](https://github.com/morainedb/moraine/pull/583)。
     - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
@@ -495,6 +495,13 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 4. **必须有服务管理器**：旧主在 S3 不可用时关闭实例会超过降级时限，由看门狗结束进程（M4 中 60 次），需要 systemd、Windows 服务等把它重新拉起。
 
 **未做**：Windows 上运行（需 PsSuspend，至少连续 2 小时混沌）；AWS S3；在表维护任务运行时重复故障测试。
+
+**Linux AARCH64（8MB 修复前基线，2026-12-09）**：用 `c407fe58` + `b20c405` 的 linux_arm64 artifact
+跑完 M0–M3、A/B/D 与 M5-F：零写错，单一故障换主 ≤ 10 秒，经 dbproxy 与直连一致；轮次 C/E/G 在
+60–70 分钟后复现 Windows 第一轮的 attach 增长与 4 秒超时墙（WAL 回放积压，`471642cd` 修复前），
+并在 M5-G 观察到一次「StandBy 活着但不服务」的僵尸进程。详见
+[poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)。修复后需在 AARCH64 上
+重跑 C/E/G；Linux 的挂载起点比 Windows 高约 0.2 秒，修复后的余量更小。
 
 ## M5 结果：经 dbproxy 接入（Mac · SILO）
 

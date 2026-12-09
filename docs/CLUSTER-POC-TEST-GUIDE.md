@@ -368,6 +368,22 @@ foreach ($ep in @('127.0.0.1:9000', '127.0.0.1:19100')) {   # 先直连 SILO，�
 - `attach-diagnose-9000.out`、`attach-diagnose-19100.out`；
 - SILO 的日志里是否还有 `.metacache/.../xl.meta: Access is denied`。
 
+### 7.7 Linux AARCH64：8MB 修复前基线（2026-12-09）
+
+一次完整的 Linux AARCH64 复测已经跑过，用的是 `c407fe58`（早于 `471642cd`）+ moraine
+`b20c405` 的 linux_arm64 artifact（artifact 16158822321），即**7.6 修复前的基线**：
+
+- M0–M3、A/B/D、M5-F 零写错；单一故障换主 ≤ 10 秒；`THREADS=4` 显式 `COMMIT` 无栈溢出。
+- C/E/G 在 60–70 分钟后复现与 Windows 第一轮相同的 attach 增长，越过 4 秒后 halt/重启循环；
+  数据仍然零写错。修复 `471642cd` 在这些轮次里还没生效。
+- E 的 `expire_snapshots` 在 1 小时后全部 `commit conflict`（`b20c405` 早于 #595）；M5-G 还观察到
+  一次「StandBy 活着但不服务、也不退出」的僵尸进程，人工 `kill -9` 后恢复。
+
+结论和原始数据见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)。
+**要在 Linux AARCH64 上关闭闸口 3，仍需按本节上面的步骤，用 `471642cd` + `0b36664` 重跑 C/E/G。**
+Linux 的挂载起点比 Windows 高（约 1.9 秒 vs 1.7 秒），修复后离 4 秒的余量更小，重跑时要重点确认
+`lake_mount` 不随任期增长。
+
 ## 8. 交回什么
 
 每一轮把 `WORK` 目录里的以下文件打包，文件名标明平台和轮次（如 `windows-A.zip`、`linux-C.zip`）：
