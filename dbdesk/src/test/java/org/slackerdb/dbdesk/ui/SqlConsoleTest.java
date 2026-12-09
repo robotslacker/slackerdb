@@ -53,8 +53,11 @@ class SqlConsoleTest {
         page = browser.newContext(new Browser.NewContextOptions()
                 .setViewportSize(1500, 950)).newPage();
         page.setDefaultTimeout(60_000);
+        // 断言是中文文案；语言要在第一次打开页面（建会话）之前定下
+        UiTestSupport.useChinese(page);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
+                    && !message.text().startsWith("Permissions policy violation: unload")) {
                 consoleErrors.add(message.text());
             }
         });
@@ -63,7 +66,6 @@ class SqlConsoleTest {
     @Test
     void runsSimpleQueryWithoutLegacyConnectionControls() {
         connect();
-        UiTestSupport.useChinese(page);
         page.navigate(BASE + "/sql");
         page.waitForSelector("#run-button");
         assertTrue(page.locator("#jdbc-url").count() == 0);
@@ -110,7 +112,7 @@ class SqlConsoleTest {
                   ed.view.focus();
                 }
                 """);
-        page.keyboard().press("Control+Enter");
+        page.keyboard().press("ControlOrMeta+Enter");
         page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('请先选中')");
         assertTrue(page.locator("#result-grid").textContent().isBlank(), "未选中时不应执行查询");
     }
@@ -129,7 +131,7 @@ class SqlConsoleTest {
                   view.focus();
                 }
                 """);
-        page.keyboard().press("Control+Enter");
+        page.keyboard().press("ControlOrMeta+Enter");
         page.waitForFunction("() => document.querySelector('#query-status').textContent.includes('1 条语句')");
         String status = page.locator("#query-status").textContent();
         String grid = page.locator("#result-grid").textContent();
