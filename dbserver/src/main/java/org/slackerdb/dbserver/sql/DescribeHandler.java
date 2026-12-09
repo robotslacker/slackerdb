@@ -186,7 +186,7 @@ public final class DescribeHandler {
             "SET", "RESET", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT",
             "CREATE", "DROP", "ALTER", "TRUNCATE", "COMMENT", "GRANT", "REVOKE",
             "VACUUM", "ANALYZE", "ATTACH", "DETACH", "INSTALL", "LOAD", "CHECKPOINT",
-            "EXPORT", "IMPORT", "COPY", "DO", "CALL", "USE", "FORCE"
+            "EXPORT", "IMPORT", "COPY", "DO", "USE", "FORCE"
     };
 
     /** 带行数后缀的 DML（只有配 {@code RETURNING} 时才返回结果集）。 */
@@ -195,7 +195,11 @@ public final class DescribeHandler {
     /** 直接就是查询（返回结果集）的语句。 */
     private static final String[] QUERY_STATEMENTS = {
             "SELECT", "VALUES", "TABLE", "FROM", "WITH", "SHOW", "DESCRIBE", "DESC",
-            "EXPLAIN", "SUMMARIZE", "PIVOT", "UNPIVOT", "PRAGMA"
+            "EXPLAIN", "SUMMARIZE", "PIVOT", "UNPIVOT", "PRAGMA",
+            // DuckDB 的 CALL 调用的是表函数（CALL pragma_version()、CALL ducklake_flush_inlined_data(...)），
+            // 总是返回结果集，Execute 阶段也会照发 DataRow；描述成 NoData 时 pgjdbc 会报
+            // "Received resultset tuples, but no field structure for them"。
+            "CALL"
     };
 
     /**
