@@ -133,6 +133,12 @@
 | B8 并发插入 | 三个节点各 100 次插入同一张表，无错误，行数与去重数都正确 |
 | B9 并发 UPDATE 冲突 | 冲突返回的是 `25000`，已改为 `40001`（`poc/cluster` 7d3a29f2，转发模式同样受益） |
 | D 强杀主节点 | 约 4.9 秒后另一节点接任，挂载 103 毫秒（进程里 DuckDB 已经加载）。第三个节点不重新挂载，换主后立即可读可写。被杀的节点重启后自动以成员身份加入新主 |
+| A1–A5 功能（成员节点上执行，其他节点核对） | schema、表、视图、macro、改名、CTAS、`COPY TO`/`read_csv`、事务回滚、`information_schema`、`ducklake_snapshots()` 正常。内联行之后加列、带默认值加列、改类型、结构体加字段，随后 `UPDATE`/`DELETE`，修复 moraine#616 后正常（见 5.3） |
+| D16–D20 混沌（`poc/m4` ChaosRunner，`CLUSTER_MODE=rest`） | 10 类场景各 2 次，另 4 类各 3 次，共 32 次：零写错。已确认的提交 9007 次无丢失、无幻影、无撕裂；计数器客户端在三个节点上并发 `UPDATE c SET v = v + 1`，最终值落在 [成功次数, 成功 + 未知] 内（2396 ≤ 2404 ≤ 2445）。`primary-partition` 同时切断成员到主节点的 REST，不换主，写入在 0.2 秒内恢复 |
+| D21 换主耗时 | 写入恢复 p50：crash 5.5 秒、主节点 S3 黑洞 6.0 秒、SIGSTOP 9.0 秒（最长 15 秒）、S3 中断 30 秒时 31 秒。与转发模式同一量级：换主由租约决定，与 REST 无关 |
+| C12 长事务 | 成员上一个只读事务保持 17 分钟（超过 moraine 15 分钟的 `READ_WINDOW`），主节点每 2 分钟一次维护，另一节点期间提交 1984 次：事务内始终看到同一快照，提交后再读看到新数据。1 小时与缩短快照保留期的组合尚未测 |
+| E22 小查询延迟 | 成员上 `select 1` 与转发模式相同；读一张小表 p50 618 µs，转发模式经 StandBy 320 µs（多一次 REST 往返取快照）；单行自动提交插入两者都约 12 毫秒 |
+| E24 负载分担 | 3 个节点同时跑 60 秒聚合查询（2000 万行）。REST 模式三个节点 CPU 各 134/129/129 秒；转发模式 388/0/0 秒，全部落在主节点。总吞吐两者都约 30.7 qps，因为三个节点在同一台 Mac 上，CPU 总量不变；吞吐随节点数增长需在多台机器上测 |
 
 ### 5.3 发现的问题
 
@@ -140,7 +146,10 @@
   - 不经过 dbserver、直接用 DuckDB JDBC 加 moraine 也能复现，所以主备转发模式同样有这个问题。
   - 只在内联数据上出现：关闭内联（`DATA_INLINING_ROW_LIMIT 0`）后结果正确；DuckLake 原生的本地文件 catalog 也正确。
   - 两个事务交错提交（A、B 都先 UPDATE 再先后 COMMIT）能正确报冲突；两个连接串行交替更新也正确。只在真正并发提交时出现，疑似同一进程里并发提交合并写入时，漏掉了彼此之间的冲突检查。
-  - 上游截至 `ec6147c` 没有相关修复或 issue，待报给上游。
+  - 根因：同一批合并提交里，后面的请求只和已落地的提交做冲突检查，没有和同批次前面的请求检查。已报上游 morainedb/moraine#614，修复 PR #615；fork 的 `poc-slackerdb` 已带上（327a177）。
+- **REST 成员读不了「内联行 + 之后改过表结构」的表（只影响本模式）。** DuckLake 的 REST 服务把旧结构版本的内联行在投影里演进（`CAST(NULL AS T)`、默认值、嵌套 CAST、`struct_extract`、lambda），moraine 只认列和 CAST(列)，报 `invalid inline column`。改类型后整张表都读不了。把内联数据刷成 Parquet 后恢复。修复：PR morainedb/moraine#616，读出基础列后在独立连接上对这些行求值表达式；`poc-slackerdb` 已带上（bcabd0a）。
+- **成员连不上主节点 REST 时的 SQLSTATE。** 起初新连接报 `3D000`（库不存在），多主机客户端不会换节点。已改为：取快照等读请求失败回 `57P03`，提交请求发出后连接断开回 `40003`（2f4ea783）。
+- **`CALL` 返回行时 pgjdbc 报错（与本模式无关，master 就有）。** `DescribeHandler.NON_ROW_STATEMENTS` 把 `CALL` 当成不返回结果集，`CALL pragma_version()` 这类语句经扩展协议执行时，pgjdbc 报 "Received resultset tuples, but no field structure"。`SELECT * FROM <表函数>` 不受影响。待在 master 修。
 
 ## 6. 完成标准
 
