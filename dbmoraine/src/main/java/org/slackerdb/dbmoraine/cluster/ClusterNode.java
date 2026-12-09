@@ -285,7 +285,6 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             }
             return;
         }
-        closeStandby();
         long started = System.nanoTime();
         long limitMs = config.attachTimeoutMax().toMillis();
         ScheduledFuture<?> guard = watchdog.schedule(
@@ -293,7 +292,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
                 limitMs, TimeUnit.MILLISECONDS);
         PrimaryInstance candidate = members.create(config.preAttachSql(), relay.baseUrl(), config.restToken());
         try {
-            candidate.start();
+            // StandBy 监听一直开着，直到成员实例挂载完成、要监听同一端口的那一刻才关闭
+            candidate.start(this::closeStandby);
         } catch (RuntimeException e) {
             guard.cancel(false);
             joinFailedTerm = leader.get().term();

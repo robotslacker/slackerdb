@@ -919,6 +919,17 @@ public class DBInstance {
      * {@code cluster.mode=rest} 主节点：以 DuckLake REST 服务提供实例库与系统库，前缀即 catalog 名。
      * 两个 catalog 共用一个端口：同一进程在同一端口上再 serve 一个 catalog，会加到同一个服务里。
      */
+    /** 挂载完成、监听 PG 端口之前执行一次，见 {@link #setBeforeListen(Runnable)}。 */
+    private volatile Runnable beforeListen;
+
+    /**
+     * 集群节点用：挂载完成、即将监听 PG 端口之前执行 {@code hook}（关闭占着同一端口的 StandBy 监听），
+     * 让端口不可用的时间只剩绑定端口本身。只执行一次。
+     */
+    public void setBeforeListen(Runnable hook) {
+        this.beforeListen = hook;
+    }
+
     /** {@code cluster.mode=rest} 主节点所服务的实例库名，供 {@link #restartClusterRestServe()} 使用。 */
     private volatile String clusterRestInstanceName;
 
@@ -1700,6 +1711,13 @@ public class DBInstance {
 
         // 标记服务已经挂载成功
         this.instanceState = "MOUNTED";
+
+        // 集群：挂载完成后、监听端口之前，由节点关闭占着同一端口的 StandBy 监听
+        Runnable listenHook = beforeListen;
+        beforeListen = null;
+        if (listenHook != null) {
+            listenHook.run();
+        }
 
         // 启动PG的协议处理程序
         String socketPath = serverConfiguration.getSocket();

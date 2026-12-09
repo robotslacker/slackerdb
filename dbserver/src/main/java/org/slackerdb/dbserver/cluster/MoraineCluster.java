@@ -59,6 +59,12 @@ public final class MoraineCluster {
             }
 
             @Override
+            public void start(Runnable beforeListen) {
+                instance.setBeforeListen(beforeListen);
+                instance.start(logger);
+            }
+
+            @Override
             public void stopForDemotion() {
                 instance.stopForDemotion();
             }

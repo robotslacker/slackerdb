@@ -119,6 +119,18 @@ public class ChaosRunner {
                     && Workload.probe(Workload.node(0)));
             nodes[1].start();
             nodes[2].start();
+            if (REST) {
+                // 成员加入前后 PG 端口有几十毫秒在换手（StandBy 监听关闭、成员实例绑定），等加入完成再测量
+                for (String id : new String[]{IDS[1], IDS[2]}) {
+                    waitFor(id + " to join as a member", 60_000, () -> {
+                        try {
+                            return Files.readString(work.resolve(id + ".log")).contains("serves as a member");
+                        } catch (IOException e) {
+                            return false;
+                        }
+                    });
+                }
+            }
             Workload.setup(Workload.multiHost(0));
             if (PROXY) {
                 waitFor("dbproxy to route to the primary", 60_000, () -> Workload.probe(Workload.proxyUrl()));

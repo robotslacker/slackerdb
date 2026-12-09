@@ -12,6 +12,16 @@ public interface PrimaryInstance {
     void start();
 
     /**
+     * 同 {@link #start()}，但在挂载完成、即将监听 PG 端口之前先执行 {@code beforeListen}。
+     * 节点用它在最后一刻才关闭占着同一端口的 StandBy 监听，端口不可用的时间只剩绑定端口本身。
+     * 挂载失败时 {@code beforeListen} 不会执行。
+     */
+    default void start(Runnable beforeListen) {
+        beforeListen.run();
+        start();
+    }
+
+    /**
      * 因失去任期而关闭实例：跳过检查点等一切可能写 catalog 的收尾动作。
      * 可能卡住，节点负责超时（超时即结束进程）。
      */
