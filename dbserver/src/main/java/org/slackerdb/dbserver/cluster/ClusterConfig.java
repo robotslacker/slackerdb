@@ -22,7 +22,10 @@ import java.util.Map;
  *   <tr><td>cluster.s3_endpoint</td><td>S3 兼容存储地址（含协议）；为空时用 AWS</td></tr>
  *   <tr><td>cluster.s3_region</td><td>默认 us-east-1</td></tr>
  *   <tr><td>cluster.moraine_extension</td><td>moraine 扩展文件路径，必填</td></tr>
- *   <tr><td>cluster.attach_timeout_ms</td><td>挂载上限，超时即结束进程；默认 4000</td></tr>
+ *   <tr><td>cluster.attach_timeout_ms</td><td>挂载的基础上限，超时即结束进程；默认 4000。上一任没能完成挂载
+ *       （超时被结束、挂载中崩溃）时，本任期的上限是上一任的两倍，直到 {@code attach_timeout_max_ms}；
+ *       有一任完成挂载后回到基础值。计数存在租约对象里</td></tr>
+ *   <tr><td>cluster.attach_timeout_max_ms</td><td>挂载上限加倍的封顶值；默认 60000</td></tr>
  *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
  *   <tr><td>cluster.forward_wait_ms</td><td>StandBy 收到新连接而暂无可用主节点时最多等多久，超时回 57P03；默认 10000</td></tr>
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
@@ -45,6 +48,7 @@ public record ClusterConfig(
         String secretKey,
         String moraineExtension,
         Duration attachTimeout,
+        Duration attachTimeoutMax,
         Duration demoteTimeout,
         Duration forwardWait,
         String moraineStoreMemory) {
@@ -101,6 +105,7 @@ public record ClusterConfig(
                 secretKey,
                 require(p, "moraine_extension"),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_ms", "4000").trim())),
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_max_ms", "60000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim());
@@ -108,15 +113,18 @@ public record ClusterConfig(
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
                     + c.moraineStoreMemory());
         }
-        if (c.attachTimeout().compareTo(c.leaseConfig().ttl()) >= 0) {
-            throw new ServerException("cluster.attach_timeout_ms must be shorter than the lease ttl ("
-                    + c.leaseConfig().ttl().toMillis() + " ms)");
+        // 挂载期间租约照常续约、确认时复读租约，所以挂载上限不必短于租约 TTL
+        if (c.attachTimeout().isNegative() || c.attachTimeout().isZero()) {
+            throw new ServerException("cluster.attach_timeout_ms must be positive");
+        }
+        if (c.attachTimeoutMax().compareTo(c.attachTimeout()) < 0) {
+            throw new ServerException("cluster.attach_timeout_max_ms must not be shorter than cluster.attach_timeout_ms");
         }
         return c;
     }
 
     public LeaseConfig leaseConfig() {
-        return LeaseConfig.defaults(name, nodeId, address);
+        return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax);
     }
 
     /**
@@ -162,6 +170,7 @@ public record ClusterConfig(
         // 不输出凭据
         return "ClusterConfig[name=" + name + ", nodeId=" + nodeId + ", address=" + address
                 + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
-                + ", attachTimeout=" + attachTimeout + ", demoteTimeout=" + demoteTimeout + "]";
+                + ", attachTimeout=" + attachTimeout + ", attachTimeoutMax=" + attachTimeoutMax
+                + ", demoteTimeout=" + demoteTimeout + "]";
     }
 }

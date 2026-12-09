@@ -19,6 +19,8 @@ import java.util.Objects;
  * @param ttlMillis  持有者使用的租约超时，供观察者参考
  * @param writeId    本次写入的唯一 ID：写入结果未知时，重读对象比对它即可判断那次写入是否生效
  * @param released   持有者已主动交出租约，观察者无需等待超时即可竞选
+ * @param confirmed  持有者已在本任期确认成为主节点（挂载完成）。下一任据此判断上一任的挂载是否成功
+ * @param attachLimitMillis 本任期允许的挂载时间；0 表示旧版本写入、未记录
  */
 public record LeaseRecord(
         String cluster,
@@ -28,7 +30,15 @@ public record LeaseRecord(
         long renewCount,
         long ttlMillis,
         String writeId,
-        boolean released) {
+        boolean released,
+        boolean confirmed,
+        long attachLimitMillis) {
+
+    /** 不带挂载信息的记录（旧格式、测试）。 */
+    public LeaseRecord(String cluster, long term, String holder, String address,
+                       long renewCount, long ttlMillis, String writeId, boolean released) {
+        this(cluster, term, holder, address, renewCount, ttlMillis, writeId, released, false, 0);
+    }
 
     public LeaseRecord {
         Objects.requireNonNull(cluster, "cluster");
@@ -51,6 +61,8 @@ public record LeaseRecord(
         json.put("ttl_ms", ttlMillis);
         json.put("write_id", writeId);
         json.put("released", released);
+        json.put("confirmed", confirmed);
+        json.put("attach_limit_ms", attachLimitMillis);
         return json.toJSONString().getBytes(StandardCharsets.UTF_8);
     }
 
@@ -78,6 +90,8 @@ public record LeaseRecord(
                 json.getLongValue("renew_count"),
                 json.getLongValue("ttl_ms"),
                 json.getString("write_id"),
-                json.getBooleanValue("released"));
+                json.getBooleanValue("released"),
+                json.getBooleanValue("confirmed"),
+                json.getLongValue("attach_limit_ms"));
     }
 }
