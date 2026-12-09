@@ -1,73 +1,195 @@
 package org.slackerdb.dbdesk.access.portal;
 
-import java.security.SecureRandom;
 import java.time.Instant;
-import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
- * 数据门户：某个仪表板的**只读分享**。
+ * 门户（D1 新模型）：多级菜单，每个叶子菜单绑定一个仪表板；可发布到 {@code /p/{publishPath}}。
  *
- * <p>门户 = 仪表板 + 随机 token + 自动刷新间隔 + 撤销标记。门户链接一律长期有效，
- * 不引入过期时间；需要失效时直接撤销。</p>
+ * <ul>
+ *   <li><b>发布</b> = 配置 {@code publishPath}（全局唯一）；<b>撤销发布</b> = 清空它，原地址立即失效。</li>
+ *   <li>菜单节点要么是叶子（有 {@code dashboardId}、无子节点），要么是分组（有子节点、无仪表板）。</li>
+ *   <li>不做任何访问控制（内部工具）。</li>
+ * </ul>
  *
- * <p>为什么用 token 而不是账号：内网场景下"拿到链接就能看"已经够用，引入账号体系会把 M6 拖成大工程。</p>
- *
- * <p>{@code revoked=true} = 立即失效但保留记录（删记录会让"这个链接曾经存在过"这件事无从追溯）。</p>
+ * <p>存储格式带 {@code "format": 2}；旧版（单仪表板 + token）门户没有这个标记，读取时忽略。</p>
  */
-public record Portal(String id, String name, String dashboardId, String token,
-                     int autoRefreshSeconds, String updatedAt,
-                     String expiresAt, boolean revoked) {
+public record Portal(String id, String name, String title, String publishPath,
+                     List<MenuItem> menu, String updatedAt) {
 
-    private static final SecureRandom RANDOM = new SecureRandom();
+    public static final int FORMAT = 2;
 
-    /** 兼容旧调用：不过期、未撤销。 */
-    public Portal(String id, String name, String dashboardId, String token,
-                  int autoRefreshSeconds, String updatedAt) {
-        this(id, name, dashboardId, token, autoRefreshSeconds, updatedAt, null, false);
+    /** 发布路径：小写字母、数字、连字符，1–63 位，不以连字符开头。 */
+    public static final Pattern PUBLISH_PATH = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
+
+    /** 菜单节点。 */
+    public record MenuItem(String id, String label, String dashboardId, List<MenuItem> children) {
+        public MenuItem {
+            if (label == null || label.isBlank()) {
+                throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.menuLabelRequired");
+            }
+            id = id == null || id.isBlank() ? "m" + UUID.randomUUID().toString().substring(0, 8) : id.strip();
+            label = label.strip();
+            dashboardId = dashboardId == null || dashboardId.isBlank() ? null : dashboardId.strip();
+            children = children == null ? List.of() : List.copyOf(children);
+            if (dashboardId != null && !children.isEmpty()) {
+                throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.menuLeafOrGroup", label);
+            }
+        }
+
+        public static MenuItem leaf(String label, String dashboardId) {
+            return new MenuItem(null, label, dashboardId, List.of());
+        }
+
+        public static MenuItem group(String label, List<MenuItem> children) {
+            return new MenuItem(null, label, null, children);
+        }
+
+        public boolean isLeaf() {
+            return children.isEmpty();
+        }
     }
 
     public Portal {
         if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("portal name must not be blank");
+            throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.nameRequired");
         }
-        if (dashboardId == null || dashboardId.isBlank()) {
-            throw new IllegalArgumentException("portal must reference a dashboard");
-        }
-        id = id == null || id.isBlank() ? UUID.randomUUID().toString() : id.strip();
+        id = id == null ? "" : id.strip();
         name = name.strip();
-        dashboardId = dashboardId.strip();
-        token = token == null || token.isBlank() ? newToken() : token.strip().toLowerCase(Locale.ROOT);
-        autoRefreshSeconds = Math.max(0, Math.min(3_600, autoRefreshSeconds));
-        updatedAt = updatedAt == null || updatedAt.isBlank() ? Instant.now().toString() : updatedAt;
-        expiresAt = expiresAt == null || expiresAt.isBlank() ? null : expiresAt.strip();
+        title = title == null || title.isBlank() ? name : title.strip();
+        publishPath = normalizePath(publishPath);
+        menu = menu == null ? List.of() : List.copyOf(menu);
+        Set<String> ids = new LinkedHashSet<>();
+        for (MenuItem item : flatten(menu)) {
+            if (!ids.add(item.id())) {
+                throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.menuIdDuplicate", item.id());
+            }
+        }
+        updatedAt = updatedAt == null ? "" : updatedAt;
     }
 
-    /** 新的分享 token（32 位十六进制）。 */
-    public static String newToken() {
-        byte[] bytes = new byte[16];
-        RANDOM.nextBytes(bytes);
-        return HexFormat.of().formatHex(bytes);
+    public static Portal create(String name, String title, List<MenuItem> menu) {
+        return new Portal("", name, title, null, menu, Instant.now().toString());
     }
 
-    /** 链接当前是否可用（只看撤销标记；门户一律长期有效）。 */
-    public boolean usableAt(Instant now) {
-        return !revoked;
+    /** 规范化并校验发布路径；空表示未发布。 */
+    public static String normalizePath(String path) {
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        String value = path.strip().toLowerCase(Locale.ROOT);
+        if (!PUBLISH_PATH.matcher(value).matches()) {
+            throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.publishPathInvalid", path);
+        }
+        return value;
     }
 
-    /** 状态文案（管理页展示）：只带 key，由界面层按当前语言渲染。 */
-    public org.slackerdb.dbdesk.i18n.LocalizedMessage statusAt(Instant now) {
-        return org.slackerdb.dbdesk.i18n.LocalizedMessage.of(
-                revoked ? "portal.status.revoked" : "portal.status.valid");
+    public boolean published() {
+        return publishPath != null;
     }
 
-    public Portal withAutoRefresh(int seconds) {
-        return new Portal(id, name, dashboardId, token, seconds, Instant.now().toString(), expiresAt, revoked);
+    public Portal withPublishPath(String path) {
+        return new Portal(id, name, title, path, menu, updatedAt);
     }
 
-    public Portal withLifecycle(String newExpiresAt, boolean newRevoked) {
-        return new Portal(id, name, dashboardId, token, autoRefreshSeconds,
-                Instant.now().toString(), newExpiresAt, newRevoked);
+    public Portal withMenu(List<MenuItem> newMenu) {
+        return new Portal(id, name, title, publishPath, newMenu, updatedAt);
+    }
+
+    public Portal withNameAndTitle(String newName, String newTitle) {
+        return new Portal(id, newName, newTitle, publishPath, menu, updatedAt);
+    }
+
+    /** 按 id 找菜单节点（任意层级）。 */
+    public Optional<MenuItem> findMenu(String menuId) {
+        if (menuId == null) {
+            return Optional.empty();
+        }
+        return flatten(menu).stream().filter(item -> item.id().equals(menuId)).findFirst();
+    }
+
+    /** 第一个叶子菜单（打开门户时的默认页）。 */
+    public Optional<MenuItem> firstLeaf() {
+        return flatten(menu).stream().filter(item -> item.isLeaf() && item.dashboardId() != null).findFirst();
+    }
+
+    /** 所有叶子菜单（深度优先）。 */
+    public List<MenuItem> leaves() {
+        return flatten(menu).stream().filter(MenuItem::isLeaf).toList();
+    }
+
+    private static List<MenuItem> flatten(List<MenuItem> items) {
+        List<MenuItem> all = new ArrayList<>();
+        for (MenuItem item : items) {
+            all.add(item);
+            all.addAll(flatten(item.children()));
+        }
+        return all;
+    }
+
+    // ------------------------------------------------------------ 存储映射
+
+    public Map<String, Object> toMap() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        if (!id.isBlank()) {
+            map.put("id", id);
+        }
+        map.put("format", FORMAT);
+        map.put("name", name);
+        map.put("title", title);
+        map.put("publishPath", publishPath);
+        map.put("menu", menu.stream().map(Portal::menuToMap).toList());
+        map.put("updatedAt", updatedAt);
+        return map;
+    }
+
+    private static Map<String, Object> menuToMap(MenuItem item) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", item.id());
+        map.put("label", item.label());
+        if (item.dashboardId() != null) {
+            map.put("dashboardId", item.dashboardId());
+        }
+        if (!item.children().isEmpty()) {
+            map.put("children", item.children().stream().map(Portal::menuToMap).toList());
+        }
+        return map;
+    }
+
+    public static Portal fromMap(Map<String, Object> map) {
+        return new Portal(text(map.get("id")), text(map.get("name")), text(map.get("title")),
+                map.get("publishPath") == null ? null : text(map.get("publishPath")),
+                menuFrom(map.get("menu")), text(map.get("updatedAt")));
+    }
+
+    private static List<MenuItem> menuFrom(Object value) {
+        List<MenuItem> items = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof Map<?, ?> node) {
+                    items.add(new MenuItem(text(node.get("id")), text(node.get("label")),
+                            node.get("dashboardId") == null ? null : text(node.get("dashboardId")),
+                            menuFrom(node.get("children"))));
+                }
+            }
+        }
+        return items;
+    }
+
+    public static boolean isCurrentFormat(Map<String, Object> map) {
+        return map.get("format") instanceof Number number && number.intValue() == FORMAT;
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 }

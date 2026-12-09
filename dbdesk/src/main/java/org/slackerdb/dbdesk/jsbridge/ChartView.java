@@ -28,7 +28,7 @@ import java.util.Map;
  */
 @Tag("chart-view")
 @JsModule("./src/chart-view.ts")
-@NpmPackage(value = "echarts", version = "5.6.0")
+@NpmPackage(value = "echarts", version = "6.1.0")
 public class ChartView extends Component implements HasSize {
 
     private final ObjectMapper objectMapper = new ObjectMapper();

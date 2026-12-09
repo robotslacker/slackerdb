@@ -19,7 +19,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 本地文件后端（默认）：{@code ~/.dbdesk/<kind>.json}，原子写、坏条目跳过。
+ * 本地文件后端（默认）：{@code <datadir>/definitions/<kind>.json}，原子写、坏条目跳过。
+ * datadir 见 {@link org.slackerdb.dbdesk.access.DbDeskPaths}（{@code --datadir} 优先）。
  *
  * <p>这就是 M4 四个 Store 用的文件格式（{@code {"version":1,"<kind>":[...]}}），
  * 所以"M4 的本地定义"与"M5 的服务端定义"是同一段 JSON，迁移只是搬字节。</p>
@@ -35,7 +36,7 @@ public final class FileDefinitionBackend implements DefinitionBackend {
     }
 
     public static FileDefinitionBackend defaultBackend() {
-        return new FileDefinitionBackend(Path.of(System.getProperty("user.home"), ".dbdesk"));
+        return new FileDefinitionBackend(org.slackerdb.dbdesk.access.DbDeskPaths.datadir().resolve("definitions"));
     }
 
     @Override
