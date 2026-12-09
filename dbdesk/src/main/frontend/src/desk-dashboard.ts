@@ -39,6 +39,7 @@ echarts.use([
  *  - 特性 `dom`：`light`（默认）/ `shadow`；
  *  - 方法 `updateWidget(json)`：增量更新一个组件（同类渲染方式时不重建 ECharts 实例）；
  *  - 方法 `refreshAll()`：所有组件立即重新取数；
+ *  - 方法 `addWidget(json)` / `removeWidget(id)` / `selectWidget(id)`：设计器增删组件、高亮选中（不触发 widget-selected）；
  *  - 方法 `getStats()` / `getRequestCount()`：测试用；`whenSettled(timeoutMs)`：等所有图表动画结束（截图/测试用）；
  *  - 方法 `exportSvg(id)` / `downloadSvg(id)` / `exportExcel(id)` / `buildPrintHtml(title)` / `printDashboard(title)`；
  *  - 事件 `layout-changed`（detail.layout）、`widget-selected`（detail.id）、`widget-added`（detail.widget）、
@@ -343,6 +344,34 @@ class DeskDashboardElement extends HTMLElement {
             Promise.all(waits).then(() => true),
             new Promise<boolean>(resolve => window.setTimeout(() => resolve(false), timeoutMs))
         ]);
+    }
+
+    /** 设计器新增组件（如"复制"）：放到定义里的位置，GridStack 有冲突时自动下移。 */
+    addWidget(json: string): void {
+        const def = JSON.parse(json) as WidgetDef;
+        if (!this.grid || this.widgets.has(def.id)) {
+            return;
+        }
+        this.addRuntime(def);
+        this.selectWidget(def.id);
+        this.emitLayout();
+    }
+
+    removeWidget(id: string): void {
+        const runtime = this.widgets.get(id);
+        if (!runtime || !this.grid) {
+            return;
+        }
+        this.disposeRuntime(runtime);
+        this.widgets.delete(id);
+        this.grid.removeWidget(runtime.item, true, false);
+        this.emitLayout();
+    }
+
+    selectWidget(id: string | null): void {
+        for (const runtime of this.widgets.values()) {
+            runtime.item.classList.toggle('dd-selected', runtime.def.id === id);
+        }
     }
 
     refreshAll(): void {
@@ -941,7 +970,12 @@ class DeskDashboardElement extends HTMLElement {
 
     private onDropped(node: GridStackNode): void {
         const placeholder = node.el;
-        const id = 'w' + Date.now().toString(36);
+        // 与 Java 端 WidgetEdits.nextId 相同：w1、w2……取第一个没用过的
+        let n = this.widgets.size + 1;
+        while (this.widgets.has('w' + n)) {
+            n++;
+        }
+        const id = 'w' + n;
         const type = (placeholder?.dataset.type ?? 'bar') as WidgetType;
         if (placeholder) {
             this.grid?.removeWidget(placeholder, true, false);
@@ -954,14 +988,13 @@ class DeskDashboardElement extends HTMLElement {
             refreshSeconds: 0
         };
         this.addRuntime(def);
+        this.selectWidget(id);
         this.dispatchEvent(new CustomEvent('widget-added', { detail: { widget: JSON.stringify(def) } }));
         this.emitLayout();
     }
 
     private select(id: string): void {
-        for (const runtime of this.widgets.values()) {
-            runtime.item.classList.toggle('dd-selected', runtime.def.id === id);
-        }
+        this.selectWidget(id);
         this.dispatchEvent(new CustomEvent('widget-selected', { detail: { id } }));
     }
 

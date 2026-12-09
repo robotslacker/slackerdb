@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slackerdb.dbdesk.access.dashboard.Dashboard;
 import org.slackerdb.dbdesk.access.dashboard.DashboardStore;
 import org.slackerdb.dbdesk.access.data.ApiForwarder;
+import org.slackerdb.dbdesk.access.data.DataEndpoints;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -40,8 +41,10 @@ public class DeskApiController {
     private final ApiForwarder forwarder = new ApiForwarder(Duration.ofSeconds(120));
     private final DashboardStore dashboards = DashboardStore.defaultStore();
 
-    @Value("${dbdesk.data.endpoint:${dbdesk.management.url:http://127.0.0.1:8080}}")
-    private String defaultEndpoint;
+    /** 默认端点写进 {@link DataEndpoints}：设计器（服务列表、试取数）与代理用同一个值。 */
+    public DeskApiController(@Value("${dbdesk.data.endpoint:${dbdesk.management.url:}}") String defaultEndpoint) {
+        DataEndpoints.configure(defaultEndpoint);
+    }
 
     @GetMapping(value = "/ping", produces = MediaType.TEXT_PLAIN_VALUE)
     public String ping() {
@@ -66,12 +69,12 @@ public class DeskApiController {
     @GetMapping("/data/{version}/{name}")
     public ResponseEntity<byte[]> getDefault(@PathVariable("version") String version, @PathVariable("name") String name,
                                              HttpServletRequest request) {
-        return forward(defaultEndpoint, "GET", version, name, request.getQueryString(), null);
+        return forward(DataEndpoints.defaultEndpoint(), "GET", version, name, request.getQueryString(), null);
     }
 
     /** 端点解析：仪表板定义优先，空则默认端点。 */
     String endpointOf(Dashboard dashboard) {
-        return dashboard.endpoint().isBlank() ? defaultEndpoint : dashboard.endpoint();
+        return DataEndpoints.resolve(dashboard.endpoint());
     }
 
     private ResponseEntity<byte[]> forDashboard(String dashboardId, String method, String version, String name,

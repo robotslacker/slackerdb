@@ -63,6 +63,24 @@ public class DeskDashboard extends Component implements HasSize {
         getElement().callJsFunction("updateWidget", widgetJson);
     }
 
+    /** 新增一个组件（复制等），浏览器端会选中它。 */
+    public void addWidget(String widgetJson) {
+        getElement().callJsFunction("addWidget", widgetJson);
+    }
+
+    public void removeWidget(String id) {
+        getElement().callJsFunction("removeWidget", id);
+    }
+
+    /** 高亮选中（null 取消），不回发 widget-selected。 */
+    public void selectWidget(String id) {
+        getElement().callJsFunction("selectWidget", id);
+    }
+
+    public void refreshAll() {
+        getElement().callJsFunction("refreshAll");
+    }
+
     /** 打开浏览器打印对话框（只打印仪表板；"导出 PDF"即在对话框里另存为 PDF）。 */
     public void print(String title) {
         getElement().callJsFunction("printDashboard", title == null ? "" : title);
