@@ -80,8 +80,6 @@ pause 9028–9281 ms；0 次 halt；没有 `has overflowed its stack` / `STATUS_
 
 ## 7. 轮次 E：维护中换主 120 分钟（`LAKE_MAINTENANCE=true`）
 
-## 7. 轮次 E：维护中换主 120 分钟（`LAKE_MAINTENANCE=true`）
-
 - 120 分钟、123 次注入；零写错：`ok=362283 fail=20933 unknown=370 (present 151) rows=1812170
   lost=0 phantom=0 torn=0 duplicate=0 stray=0 snapshots=362005 increasing=true gaps=0 ERRORS=0`。
 - 写入恢复 p50 / p99 / max（ms）：pause 9125 / 9205 / 9205；crash 7048 / 7535 / 7535；
@@ -99,7 +97,8 @@ pause 9028–9281 ms；0 次 halt；没有 `has overflowed its stack` / `STATUS_
 - 判断：这正是测试说明 7.6/E 节写的「仍出现 commit conflict 说明构建不含 #595」。本轮用的
   `b20c4052` 早于 `e50d89f`（#595），所以 E 的快照回收检查**不能算通过**，需要在 `0b36664`（#596）
   的构建上重跑。fork `0b36664` 的 Windows CI 只上传了 build log，没有扩展 artifact；要完成这一项需要按
-  第 4 节从源码编译 Windows 扩展。
+  第 4 节从源码编译 Windows 扩展。（2026-12-09 更新：上游已合并 #595/#596，fork `main` `7297573` 的
+  「Fork Windows x86-64」workflow 会产出扩展 artifact，见测试说明第 2 节。）
 
 ## 8. 原始数据
 
@@ -107,3 +106,46 @@ pause 9028–9281 ms；0 次 halt；没有 `has overflowed its stack` / `STATUS_
 每个目录含 `summary.md`/`results.csv`/`reconcile.txt`/`events.log`/节点日志/`attach-phases.csv`，
 `m4-fix-*-analysis.md` 是 `analyze.py` 输出，`m4-fix-M5F-proxy-errors.md` 是 `proxy_errors.py` 输出。
 `m4-fix-A` 另含 `rows.csv`/`snapshots.csv`（对账复算的输入）。
+
+## 9. 复核（Mac，2026-12-09）
+
+逐条核对了第二轮的原始数据，结论不变（零写错、attach 不再增长），另有三点：
+
+**9.1 两次超长换主都是「多换了一次主」，其中一类是 SlackerDB 的 bug，已修。**
+
+| 注入 | 写入恢复 | 经过 | 原因 |
+| --- | --- | --- | --- |
+| E `primary-s3-blackhole` #71 | 16.6 秒 | a 被隔离 → c 拿到 term 56、02:50:12.8 成为主 → **1.1 秒后 c 以 `lease taken: 412 PreconditionFailed` 退位** → 等租约过期，b 拿 term 57 | 租约续约竞态（下面） |
+| C `attach-crash` #26 | 21.0 秒 | c 被杀 → a 挂载中被杀 → b 拿 term 21，但 `duckdb_start` 用了 3.5 秒（两个节点同时在重启），超过 4 秒 halt → c 拿 term 22 | 三次连续故障；单独记录，不算单一故障 |
+
+另两次 412（C 的 s3-outage-30s #63、attach-crash #95）发生在本来就长的场景里，没有单独显出来。
+三次 412 的时间线完全一样：赢得任期 → 约 2 秒后确认为主 → 约 1 秒后第一次续约得到 412。
+
+**根因**（`LeaseManager`）：
+- 挂载完成后，cluster-role 线程调用 `confirmPrimary()`，把 ATTACHING 推进为 PRIMARY，同时让代数 `generation` 加一。
+- 租约线程的 `renew()` 如果正好有一次续约在写 S3，写入其实已经生效。但它回来时看到代数变了，就把这次结果当作过时的丢掉，节点手里留的还是旧 ETag。
+- 下一次续约拿旧 ETag 做 If-Match，S3 返回 412。节点以为租约被别人抢了，就自己退位。
+
+这不影响正确性：退位是保守的，fencing 照常生效。但它会多出一次完整的换主，约 7–10 秒。Windows 上 S3 写入慢，两件事撞上的概率更高，所以只在 Windows 上出现过（8 行日志，4 次）。
+
+**修复**：`poc/cluster` `d264c76c`。
+- `renew()` 不再比较代数，改为检查「仍持有本次续约所基于的那条记录」。
+- 新增单元测试 `a_renewal_that_lands_while_the_attach_is_confirmed_keeps_the_lease`：在续约写入途中确认挂载。修复前这个测试复现了 412 退位，修复后通过。
+- `cluster` 模块全部测试通过，包括随机故障下「最多一个节点接受写入」的模拟。
+
+**9.2 E 轮两次静默崩溃（`0xC0000409`）**
+
+| 时间 | 经过 |
+| --- | --- |
+| 02:50:20（blackhole #71） | a 被隔离，以 renewal overdue 降级、停掉实例，回到 StandBy。S3 恢复（02:50:16.6）后约 4 秒，进程以 `-1073740791` 退出 |
+| 03:26:11（s3-outage-30s #108） | 同样是降级后的旧主，在 S3 恢复后约 8 秒退出 |
+
+- `a.out` 是追加写入的，但没有 panic 信息，也没有 JVM 的 `hs_err`。这像是原生代码调用了 abort（MSVC 的 `abort()`/`std::terminate` 就是这种退出码）。
+- 只在维护开启的 E 轮出现，A、C 两轮同样的场景没有。
+- 怀疑是旧实例关闭后，后台的维护任务或 moraine 运行时在 S3 恢复时出错。上游在 #592（存储失败统一重试）、`maintenance.cpp` 都有改动，新扩展上可能已经不同。
+- 对换主没有影响：崩溃的是已经降级的节点，服务管理器会把它重启。
+- 下一轮按测试说明 7.8 节打开 WER 本地转储，抓到一次就能定位。
+
+**9.3 下一轮**
+
+按测试说明 7.8 节：`poc/cluster` ≥ `d264c76c` + moraine fork `main` ≥ `7297573`（上游已合并 #581/#593/#595/#596，`Fork Windows x86-64` workflow 有现成 artifact），重跑冒烟、E、C（A 可选），确认快照回收、412 消失、是否还有 `0xC0000409`。
