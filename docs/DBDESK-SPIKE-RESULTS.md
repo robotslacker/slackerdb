@@ -127,7 +127,7 @@ dbdesk 全量测试（含 `ArchitectureTest`、`HardcodedTextTest`）：201 个�
 - **重启恢复**：页面打开后杀掉 dbDesk，8 秒后重新启动；服务恢复约 3 秒后页面自动重载（服务端构建时间戳从 `03:38:04` 变为 `03:38:21`），两个组件重新出图。
 - Vaadin 25 默认就是会话失效时直接重载、不弹提示；`SessionRecovery` 显式钉住这一行为。
 
-**待测试机完成**：24 h 挂机（每 10 秒刷新的 KPI），期间断网一次、重启 dbDesk 一次，确认页面不停在错误提示、浏览器内存不持续增长。步骤写进测试指南（D8）。
+**待测试机完成**：24 h 挂机（每 10 秒刷新的 KPI），期间断网一次、重启 dbDesk 一次，确认页面不停在错误提示、浏览器内存不持续增长。步骤见 `DBDESK-TEST-GUIDE.md` 第 8 节。
 
 ### S0-5 离线构建
 
@@ -153,7 +153,7 @@ exec "$HOME/.vaadin/node-v24.21.0/bin/node" "$HOME/.vaadin/node-v24.21.0/lib/nod
 
 或直接安装官方 Node.js。仓库文档已要求构建机 PATH 上有 Node/npm，此处只是本机不满足。
 
-**待测试机完成**：在 Windows x64、Linux x64、Linux AArch64 上用新生成的 `offline/*.zip` 断网执行 `mvn -pl dbdesk -DskipTests package`，并打开 `/s0-designer` 确认出图。
+**待测试机完成**：在 Windows x64、Linux x64、Linux AArch64 上用新生成的 `offline/*.zip` 断网执行 `mvn -pl dbdesk -DskipTests package`，并打开 `/s0-designer` 确认出图。（`/s0-designer` 已在 D5 删除；改按 `DBDESK-TEST-GUIDE.md` 第 4、7 节做。）
 
 ### 约束（正式实现必须遵守）
 
