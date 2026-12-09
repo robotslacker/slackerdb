@@ -25,6 +25,7 @@ public final class MoraineCluster {
         ClusterConfig config = ClusterConfig.from(MetadataMode.clusterProperties(configuration),
                 configuration.isDucklakeEnabled(), configuration.getDucklakeMeta(),
                 configuration.getAccess_mode(), System.getenv());
+        boolean rest = config.mode() == ClusterConfig.Mode.REST;
         return new ClusterNode(config, configuration.getBindHost(), configuration.getPort(),
                 (preAttachSql, writeGate) -> {
                     DBInstance instance = new DBInstance(configuration);
@@ -32,19 +33,42 @@ public final class MoraineCluster {
                     instance.setClusterPreAttachSql(preAttachSql);
                     instance.setClusterGate(writeGate);
                     instance.setClusterAdvertisedByNode(true);
-                    return new PrimaryInstance() {
-                        @Override
-                        public void start() {
-                            instance.start(logger);
-                        }
-
-                        @Override
-                        public void stopForDemotion() {
-                            instance.stopForDemotion();
-                        }
-                    };
+                    if (rest) {
+                        instance.setClusterRestServe(new DBInstance.ClusterRest(
+                                restServeHost(configuration), config.restPort(), config.restToken()));
+                    }
+                    return wrap(instance, logger);
                 },
+                rest ? (preAttachSql, restBaseUrl, restToken) -> {
+                    // 成员实例：不设写入闸门，提交经 REST 交给主节点，由 moraine 的 fencing 保证不写错
+                    DBInstance instance = new DBInstance(configuration);
+                    instance.setExclusiveMode(true);
+                    instance.setClusterPreAttachSql(preAttachSql);
+                    instance.setClusterAdvertisedByNode(true);
+                    instance.setClusterRestMember(new DBInstance.ClusterRest(restBaseUrl, 0, restToken));
+                    return wrap(instance, logger);
+                } : null,
                 () -> advertise(configuration, logger), logger);
+    }
+
+    private static PrimaryInstance wrap(DBInstance instance, Logger logger) {
+        return new PrimaryInstance() {
+            @Override
+            public void start() {
+                instance.start(logger);
+            }
+
+            @Override
+            public void stopForDemotion() {
+                instance.stopForDemotion();
+            }
+        };
+    }
+
+    /** REST 服务的监听主机：与 PG 端口相同；未指定时监听全部地址。 */
+    private static String restServeHost(ServerConfiguration configuration) {
+        String host = configuration.getBindHost();
+        return host == null || host.isBlank() ? "0.0.0.0" : host;
     }
 
     /**

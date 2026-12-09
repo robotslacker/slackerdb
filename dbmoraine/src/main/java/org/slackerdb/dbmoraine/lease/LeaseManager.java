@@ -142,7 +142,7 @@ public final class LeaseManager implements AutoCloseable {
     public Optional<LeaderInfo> leader() {
         synchronized (lock) {
             if (role == NodeRole.PRIMARY) {
-                return Optional.of(new LeaderInfo(myTerm, config.nodeId(), config.address()));
+                return Optional.of(new LeaderInfo(myTerm, config.nodeId(), config.address(), 0, config.restAddress()));
             }
             if (observed == null || observed.record().released()
                     || nanoClock.getAsLong() - observedSinceNanos >= ttlNanos) {
@@ -150,7 +150,7 @@ public final class LeaseManager implements AutoCloseable {
             }
             LeaseRecord r = observed.record();
             return Optional.of(new LeaderInfo(r.term(), r.holder(), r.address(),
-                    (nanoClock.getAsLong() - observedSinceNanos) / 1_000_000));
+                    (nanoClock.getAsLong() - observedSinceNanos) / 1_000_000, r.restAddress()));
         }
     }
 
@@ -300,7 +300,7 @@ public final class LeaseManager implements AutoCloseable {
         long term = current.map(v -> v.record().term() + 1).orElse(1L);
         LeaseRecord mine = new LeaseRecord(config.cluster(), term, config.nodeId(), config.address(),
                 0, config.ttl().toMillis(), newWriteId(), false, false,
-                nextAttachLimit(current.map(VersionedLease::record).orElse(null)).toMillis());
+                nextAttachLimit(current.map(VersionedLease::record).orElse(null)).toMillis(), config.restAddress());
         long start = nanoClock.getAsLong();
         WriteOutcome outcome = current.isEmpty()
                 ? createInStore(mine)
@@ -555,7 +555,7 @@ public final class LeaseManager implements AutoCloseable {
     private LeaseRecord withWrite(LeaseRecord base, long renewCount, boolean released, boolean confirmed) {
         return new LeaseRecord(base.cluster(), base.term(), base.holder(), base.address(),
                 renewCount, base.ttlMillis(), newWriteId(), released, base.confirmed() || confirmed,
-                base.attachLimitMillis());
+                base.attachLimitMillis(), base.restAddress());
     }
 
     /**

@@ -66,6 +66,29 @@ public class DBInstance {
     private volatile java.util.function.BooleanSupplier clusterGate;
     /** 挂载 DuckLake 之前执行的语句（加载扩展、创建 secret）。含凭据，不得记日志。 */
     private List<String> clusterPreAttachSql = List.of();
+    /**
+     * {@code cluster.mode=rest} 的成员实例：实例库与系统库都经 DuckLake REST 挂载，地址为
+     * {@code <restBaseUrl>/<catalog>}。为 null 时按 {@code ducklake_meta} 直接挂载。
+     */
+    private ClusterRest clusterRestMember;
+    /** {@code cluster.mode=rest} 的主节点：挂载后以 DuckLake REST 服务提供实例库与系统库。 */
+    private ClusterRest clusterRestServe;
+    /** 正在运行的 REST 服务地址（不含 catalog 路径），停机时用来停止服务。 */
+    private String clusterRestListen;
+
+    /**
+     * REST 挂载或服务的参数。
+     *
+     * @param url   成员：挂载地址（不含 catalog 路径）；主节点：监听主机
+     * @param port  主节点：监听端口；成员不用
+     * @param token 空串表示不用 token；不得记日志
+     */
+    public record ClusterRest(String url, int port, String token) {
+        @Override
+        public String toString() {
+            return "ClusterRest[url=" + url + ", port=" + port + "]";
+        }
+    }
     /** 正在因失去租约而关闭：跳过检查点等一切可能写 catalog 的收尾动作。 */
     private volatile boolean clusterDemoting;
     /**
@@ -573,7 +596,8 @@ public class DBInstance {
                 // DuckLake 不使用本地 .db 文件：元数据库由 ducklake_meta 描述，
                 // 数据文件位置由 ducklake_path 描述（为空时由 DuckLake 使用默认位置）。
                 boolean ducklakeReadOnly = serverConfiguration.getAccess_mode().equals("READ_ONLY");
-                MoraineLakeOptions moraineOptions = moraineLakeOptions(serverConfiguration, ducklakeReadOnly);
+                MoraineLakeOptions moraineOptions = clusterRestMember != null
+                        ? MoraineLakeOptions.NONE : moraineLakeOptions(serverConfiguration, ducklakeReadOnly);
                 for (String warning : moraineOptions.warnings()) {
                     logger.warn("[SERVER][STARTUP    ] {}", warning);
                 }
@@ -581,13 +605,19 @@ public class DBInstance {
                     // 维护选项是 SQL 字面量，不含凭据，可以记录
                     logger.info("[SERVER][STARTUP    ] moraine attach options: {}", moraineOptions.options());
                 }
-                attachString = buildDucklakeAttachSql(
-                        serverConfiguration.getDucklakeMeta(),
-                        serverConfiguration.getDucklakePath(),
-                        instanceName,
-                        ducklakeReadOnly,
-                        moraineOptions.options());
-                dataFilePath = "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta());
+                if (clusterRestMember != null) {
+                    // 成员实例：维护只在主节点执行，数据路径取自服务端
+                    attachString = buildRestAttachSql(clusterRestMember, instanceName);
+                    dataFilePath = "ducklake:rest:" + clusterRestMember.url() + "/" + instanceName;
+                } else {
+                    attachString = buildDucklakeAttachSql(
+                            serverConfiguration.getDucklakeMeta(),
+                            serverConfiguration.getDucklakePath(),
+                            instanceName,
+                            ducklakeReadOnly,
+                            moraineOptions.options());
+                    dataFilePath = "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta());
+                }
                 databaseFirstOpened = true;
             } else if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
                 attachString = "ATTACH ':memory:' AS \"" + instanceName + "\"";
@@ -687,7 +717,10 @@ public class DBInstance {
             // 就被调用了，所以 duck_catalog 恒在内存主 catalog。不要再根据"实例库已挂载"
             // 去改 catalogName / 改写前缀，否则磁盘模式下所有连接都会在 SET search_path 阶段失败
             // （详见 catalogName 字段说明）。
-            if (ducklakeMode) {
+            if (ducklakeMode && clusterRestMember != null) {
+                logger.info("[SERVER][STARTUP    ] Instance mounted at '{}'.", dataFilePath);
+            }
+            else if (ducklakeMode) {
                 logger.info("[SERVER][STARTUP    ] Instance mounted at DuckLake '{}' with data path '{}'.",
                         "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta()),
                         serverConfiguration.getDucklakePath().isEmpty()
@@ -715,6 +748,9 @@ public class DBInstance {
 
             // 实例库挂载成功后再挂系统库：加密实例的系统库使用同一把密钥。
             attachSystemDatabase(databaseEncryptKey);
+            if (ducklakeMode && clusterRestServe != null) {
+                startClusterRestServe(instanceName);
+            }
             restoreClusterAttachAutoCommit();
 
             // 数据库已经被打开
@@ -851,7 +887,9 @@ public class DBInstance {
         if (systemDatabaseAttached) {
             return;
         }
-        String attachSql = buildSystemAttachSql(serverConfiguration, encryptKey);
+        String attachSql = clusterRestMember != null && serverConfiguration.isDucklakeEnabled()
+                ? buildRestAttachSql(clusterRestMember, SYSTEM_CATALOG)
+                : buildSystemAttachSql(serverConfiguration, encryptKey);
         if (attachSql.startsWith("ATTACH ':memory:'") && !isMemoryInstance(serverConfiguration)) {
             logger.warn("[SERVER][STARTUP    ] Data directory [{}] is not writable. "
                     + "System database falls back to memory; history and definitions will not survive a restart.",
@@ -862,7 +900,43 @@ public class DBInstance {
         }
         systemDatabaseAttached = true;
         logger.info("[SERVER][STARTUP    ] System database mounted as '{}' ({}).",
-                SYSTEM_CATALOG, describeSystemDatabase(serverConfiguration));
+                SYSTEM_CATALOG, clusterRestMember != null && serverConfiguration.isDucklakeEnabled()
+                        ? "ducklake:rest:" + clusterRestMember.url() + "/" + SYSTEM_CATALOG
+                        : describeSystemDatabase(serverConfiguration));
+    }
+
+    /** {@code cluster.mode=rest} 成员实例挂载一个 catalog 的 SQL：{@code <url>/<catalog>}，catalog 名即服务端的前缀。 */
+    static String buildRestAttachSql(ClusterRest rest, String catalog) {
+        String sql = "ATTACH 'ducklake:rest:" + escapeSqlLiteral(rest.url() + "/" + catalog) + "' AS \""
+                + catalog.replace("\"", "\"\"") + "\"";
+        if (!rest.token().isEmpty()) {
+            sql += " (META_TOKEN '" + escapeSqlLiteral(rest.token()) + "')";
+        }
+        return sql;
+    }
+
+    /**
+     * {@code cluster.mode=rest} 主节点：以 DuckLake REST 服务提供实例库与系统库，前缀即 catalog 名。
+     * 两个 catalog 共用一个端口：同一进程在同一端口上再 serve 一个 catalog，会加到同一个服务里。
+     */
+    private void startClusterRestServe(String instanceName) throws SQLException {
+        String options = ", host := '" + escapeSqlLiteral(clusterRestServe.url()) + "', port := " + clusterRestServe.port()
+                + (clusterRestServe.token().isEmpty() ? "" : ", token := '" + escapeSqlLiteral(clusterRestServe.token()) + "'");
+        String listen = null;
+        try (Statement statement = backendSysConnection.createStatement()) {
+            for (String catalog : List.of(instanceName, SYSTEM_CATALOG)) {
+                try (ResultSet rs = statement.executeQuery("SELECT listen_uri FROM ducklake_rest_serve('"
+                        + escapeSqlLiteral(catalog) + "'" + options + ")")) {
+                    if (rs.next()) {
+                        String uri = rs.getString(1);
+                        logger.info("[SERVER][STARTUP    ] Catalog '{}' served over REST at {}.", catalog, uri);
+                        int path = uri.indexOf('/', uri.indexOf("://") + 3);
+                        listen = path > 0 ? uri.substring(0, path) : uri;
+                    }
+                }
+            }
+        }
+        clusterRestListen = listen;
     }
 
     private static boolean isMemoryInstance(ServerConfiguration configuration) {
@@ -1841,6 +1915,15 @@ public class DBInstance {
                     stmt.execute("CALL quack_stop('quack:" + quackListen.address() + "')");
                     quackAuthToken = null;
                 }
+                // cluster.mode=rest 主节点：先停 REST 服务，降级后成员不再经本节点提交
+                if (clusterRestListen != null) {
+                    try {
+                        stmt.execute("SELECT * FROM ducklake_rest_stop('" + escapeSqlLiteral(clusterRestListen) + "')");
+                    } catch (SQLException e) {
+                        logger.warn("[CLUSTER] Stopping the REST service at {} failed: {}", clusterRestListen, e.getMessage());
+                    }
+                    clusterRestListen = null;
+                }
                 // 数据库强制进行检查点操作。集群降级时跳过：本节点已不是写者，
                 // 检查点可能写 catalog（会被 fence），也可能在 S3 中断时挂住。
                 if (!clusterDemoting) {
@@ -1989,6 +2072,16 @@ public class DBInstance {
 
     public void setClusterGate(java.util.function.BooleanSupplier clusterGate) {
         this.clusterGate = clusterGate;
+    }
+
+    /** {@code cluster.mode=rest}：成员实例经 REST 挂载。 */
+    public void setClusterRestMember(ClusterRest rest) {
+        this.clusterRestMember = rest;
+    }
+
+    /** {@code cluster.mode=rest}：主节点挂载后提供 REST 服务。 */
+    public void setClusterRestServe(ClusterRest rest) {
+        this.clusterRestServe = rest;
     }
 
     public void setClusterPreAttachSql(List<String> sql) {

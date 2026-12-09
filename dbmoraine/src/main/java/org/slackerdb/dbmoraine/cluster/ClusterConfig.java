@@ -32,12 +32,18 @@ import java.util.Map;
  *   <tr><td>cluster.lease_unreachable_halt_ms</td><td>租约存储这么久没有任何应答（读写都失败，或租约线程卡住）就结束进程，
  *       由服务管理器重启；默认 300000，0 关闭。在此之前每 30 秒重建一次租约存储的客户端。默认值长于 PoC 的
  *       {@code s3-outage-120s} 场景：S3 真的不可达时，重启也无济于事</td></tr>
+ *   <tr><td>cluster.mode</td><td>{@code forward}（默认）：StandBy 把整条连接转发到主节点；
+ *       {@code rest}：主节点以 DuckLake REST 服务提供 catalog，其他节点经 REST 挂载、在本机执行 SQL。
+ *       见 docs/RESTAPI-POC-PLAN.md</td></tr>
+ *   <tr><td>cluster.rest_address</td><td>{@code rest} 模式下本节点当主节点时 REST 服务的地址（host:port），
+ *       其他节点经它挂载，必填。写进租约，其他节点从租约读取；监听的主机为 {@code bind}，端口取这里的端口</td></tr>
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
  *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
  *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
  * </table>
  *
  * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
+ * REST 服务的 token 同样只从环境变量 {@code SLACKERDB_CLUSTER_REST_TOKEN} 读取，可不设。
  * {@code ducklake_meta} 必须是 {@code moraine:s3://...}：只有 moraine 的写者 fencing 能保证换主时不写错。</p>
  */
 public record ClusterConfig(
@@ -56,9 +62,20 @@ public record ClusterConfig(
         Duration demoteTimeout,
         Duration forwardWait,
         Duration leaseUnreachableHalt,
-        String moraineStoreMemory) {
+        String moraineStoreMemory,
+        Mode mode,
+        String restAddress,
+        String restToken) {
 
     public static final String PREFIX = "cluster";
+
+    /** 非主节点怎么服务客户端。 */
+    public enum Mode {
+        /** StandBy 把整条连接转发到主节点。 */
+        FORWARD,
+        /** 非主节点经 DuckLake REST 挂载主节点提供的 catalog，在本机执行 SQL。 */
+        REST
+    }
 
     /** 默认的 {@code moraine_store_memory}：L0 每 4 MiB 写一次，新主挂载最多回放约 4 MiB 的 WAL。 */
     static final String DEFAULT_MORAINE_STORE_MEMORY = "8MB";
@@ -124,7 +141,14 @@ public record ClusterConfig(
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("lease_unreachable_halt_ms", "300000").trim())),
-                p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim());
+                p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
+                parseMode(p.getOrDefault("mode", "forward")),
+                p.getOrDefault("rest_address", "").trim(),
+                env.getOrDefault("SLACKERDB_CLUSTER_REST_TOKEN", ""));
+        if (c.mode() == Mode.REST && portOf(c.restAddress()) <= 0) {
+            throw new ServerException("cluster.mode=rest needs cluster.rest_address as host:port, got '"
+                    + c.restAddress() + "'");
+        }
         if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
                     + c.moraineStoreMemory());
@@ -142,8 +166,47 @@ public record ClusterConfig(
         return c;
     }
 
+    private static Mode parseMode(String value) {
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "forward" -> Mode.FORWARD;
+            case "rest" -> Mode.REST;
+            default -> throw new ServerException("cluster.mode must be forward or rest, got " + value);
+        };
+    }
+
+    /** 主节点 REST 服务的主机：租约里主节点 {@code address}（host:port）的 host 部分。 */
+    public static String hostOf(String address) {
+        String a = address.trim();
+        if (a.startsWith("[")) {
+            int end = a.indexOf(']');
+            return end > 0 ? a.substring(1, end) : a;
+        }
+        int colon = a.lastIndexOf(':');
+        return colon > 0 ? a.substring(0, colon) : a;
+    }
+
+    /** {@code host:port} 的端口；格式不对时返回 -1。 */
+    public static int portOf(String address) {
+        int colon = address.lastIndexOf(':');
+        if (colon <= 0 || colon == address.length() - 1) {
+            return -1;
+        }
+        try {
+            int port = Integer.parseInt(address.substring(colon + 1));
+            return port > 0 && port <= 65535 ? port : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 本节点当主节点时 REST 服务监听的端口。 */
+    public int restPort() {
+        return portOf(restAddress);
+    }
+
     public LeaseConfig leaseConfig() {
-        return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax);
+        return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax)
+                .withRestAddress(mode == Mode.REST ? restAddress : "");
     }
 
     /**
@@ -190,6 +253,8 @@ public record ClusterConfig(
         return "ClusterConfig[name=" + name + ", nodeId=" + nodeId + ", address=" + address
                 + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
                 + ", attachTimeout=" + attachTimeout + ", attachTimeoutMax=" + attachTimeoutMax
-                + ", demoteTimeout=" + demoteTimeout + ", leaseUnreachableHalt=" + leaseUnreachableHalt + "]";
+                + ", demoteTimeout=" + demoteTimeout + ", leaseUnreachableHalt=" + leaseUnreachableHalt
+                + ", mode=" + mode + (mode == Mode.REST ? ", restAddress=" + restAddress
+                + ", restToken=" + (restToken.isEmpty() ? "none" : "set") : "") + "]";
     }
 }

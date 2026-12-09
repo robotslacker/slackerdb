@@ -447,6 +447,15 @@ class LeaseManagerTest {
         assertThrows(IllegalArgumentException.class, () -> LeaseRecord.fromBytes("not json".getBytes()));
     }
 
+    @Test
+    void the_rest_address_round_trips_and_is_empty_in_older_records() {
+        LeaseRecord r = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000, "h:8181");
+        assertEquals(r, LeaseRecord.fromBytes(r.toBytes()));
+        LeaseRecord old = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000);
+        assertFalse(new String(old.toBytes()).contains("rest_address"), "forward mode writes the old format");
+        assertEquals("", LeaseRecord.fromBytes(old.toBytes()).restAddress());
+    }
+
     /**
      * 随机故障下的不变式：任何时刻至多一个节点可以接受写入；任期单调递增；
      * 一个任期只属于一个节点。节点挂载耗时、存储故障、进程停顿都随机发生。

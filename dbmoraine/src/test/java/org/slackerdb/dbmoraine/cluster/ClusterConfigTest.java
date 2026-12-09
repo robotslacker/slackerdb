@@ -123,4 +123,45 @@ class ClusterConfigTest {
         assertTrue(body.contains("SFATAL\0"));
         assertEquals(0, m[m.length - 1]);
     }
+
+    @Test
+    void forward_is_the_default_mode_and_writes_no_rest_address_into_the_lease() {
+        ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), ENV);
+        assertEquals(ClusterConfig.Mode.FORWARD, c.mode());
+        assertEquals("", c.leaseConfig().restAddress());
+    }
+
+    @Test
+    void rest_mode_needs_a_rest_address_and_records_it_in_the_lease() {
+        Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.setPluginProperty("cluster.mode", "rest");
+        assertThrows(ServerException.class, () -> from(conf, ENV));
+        conf.setPluginProperty("cluster.rest_address", "10.0.0.1");
+        assertThrows(ServerException.class, () -> from(conf, ENV));
+        conf.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
+        Map<String, String> env = new HashMap<>(ENV);
+        env.put("SLACKERDB_CLUSTER_REST_TOKEN", "tok'en");
+        ClusterConfig c = from(conf, env);
+        assertEquals(ClusterConfig.Mode.REST, c.mode());
+        assertEquals(8181, c.restPort());
+        assertEquals("10.0.0.1:8181", c.leaseConfig().restAddress());
+        assertEquals("tok'en", c.restToken());
+        assertFalse(c.toString().contains("tok'en"), "the REST token must not be printed");
+    }
+
+    @Test
+    void an_unknown_mode_is_refused() {
+        Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.setPluginProperty("cluster.mode", "proxy");
+        assertThrows(ServerException.class, () -> from(conf, ENV));
+    }
+
+    @Test
+    void host_and_port_are_split_from_an_address() {
+        assertEquals("10.0.0.1", ClusterConfig.hostOf("10.0.0.1:8181"));
+        assertEquals("::1", ClusterConfig.hostOf("[::1]:8181"));
+        assertEquals(8181, ClusterConfig.portOf("[::1]:8181"));
+        assertEquals(-1, ClusterConfig.portOf("host"));
+        assertEquals(-1, ClusterConfig.portOf("host:99999"));
+    }
 }

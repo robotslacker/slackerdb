@@ -36,6 +36,11 @@ import java.util.function.Supplier;
  *       存储客户端；仍不行时，StandBy 既不能竞选也不能转发，留着它只会让经它的连接一直失败。</li>
  * </ul>
  *
+ * <p>{@code cluster.mode=rest}（见 docs/RESTAPI-POC-PLAN.md）：主节点同时以 DuckLake REST 服务提供 catalog；
+ * 非主节点不再整条转发，而是运行自己的实例（{@link MemberInstanceFactory}），经本机 {@link RestRelay} 挂载主节点的
+ * catalog，在本机执行 SQL。非主节点每秒尝试加入一次：看到续约正常的主节点、且其 REST 端口可连，才关闭 StandBy 监听、
+ * 启动成员实例；启动失败就回到 StandBy 监听，下一秒再试。赢得任期时先关闭成员实例，再按原流程挂载。</p>
+ *
  * <p>角色切换全部在单个线程上串行执行；租约线程只负责投递，不做耗时操作。</p>
  *
  * <p>组播通告由调用方在 {@link #start()} 时开启（{@code advertise}）。配置了 {@code advertise_address} 时，
@@ -52,6 +57,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     private final String bindHost;
     private final int port;
     private final PrimaryInstanceFactory instances;
+    /** {@code cluster.mode=rest} 的成员实例；forward 模式为 null。 */
+    private final MemberInstanceFactory members;
     /** 开启组播通告，返回用于停止通告的句柄；不通告时返回 null。 */
     private final Supplier<AutoCloseable> advertise;
     private final Logger logger;
@@ -65,6 +72,9 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     /** 以下只在 roles 线程上访问。 */
     private PrimaryInstance instance;
     private StandbyListener standby;
+    private PrimaryInstance member;
+    private RestRelay relay;
+    private long joinFailures;
     private AutoCloseable advertiser;
     private volatile boolean shuttingDown;
 
@@ -78,6 +88,18 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
      */
     public ClusterNode(ClusterConfig config, String bindHost, int port, PrimaryInstanceFactory instances,
                        Supplier<AutoCloseable> advertise, Logger logger) {
+        this(config, bindHost, port, instances, null, advertise, logger);
+    }
+
+    /**
+     * @param members {@code cluster.mode=rest} 时为非主节点新建实例；forward 模式传 null
+     */
+    public ClusterNode(ClusterConfig config, String bindHost, int port, PrimaryInstanceFactory instances,
+                       MemberInstanceFactory members, Supplier<AutoCloseable> advertise, Logger logger) {
+        if (config.mode() == ClusterConfig.Mode.REST && members == null) {
+            throw new IllegalArgumentException("cluster.mode=rest needs a member instance factory");
+        }
+        this.members = config.mode() == ClusterConfig.Mode.REST ? members : null;
         this.config = config;
         this.bindHost = bindHost;
         this.port = port;
@@ -102,8 +124,18 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             }
         });
         runOnRoles(this::openStandby);
+        if (members != null) {
+            try {
+                relay = new RestRelay(0, () -> lease.leader(), logger);
+            } catch (IOException e) {
+                throw new IllegalStateException("cannot open the REST relay: " + e.getMessage(), e);
+            }
+        }
         advertiser = advertise.get();
         lease.start();
+        if (members != null) {
+            watchdog.scheduleWithFixedDelay(() -> roles.execute(this::tryJoin), 1, 1, TimeUnit.SECONDS);
+        }
         long haltMs = config.leaseUnreachableHalt().toMillis();
         if (haltMs > 0) {
             long period = Math.max(1000, Math.min(5000, haltMs / 10));
@@ -138,6 +170,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         if (lease.role() != NodeRole.ATTACHING || lease.term() != term) {
             return;
         }
+        stopMember("term " + term + " was won");
         closeStandby();
         long started = System.nanoTime();
         long limitMs = lease.attachLimit(term).toMillis();
@@ -186,6 +219,85 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         lease.demotionComplete(shuttingDown);
         if (!shuttingDown) {
             openStandby();
+        }
+    }
+
+    /**
+     * {@code cluster.mode=rest}：非主节点加入当前主节点，见类说明。只在 roles 线程上执行。
+     */
+    private void tryJoin() {
+        if (shuttingDown || member != null || instance != null || lease.role() != NodeRole.STANDBY) {
+            return;
+        }
+        java.util.Optional<org.slackerdb.dbmoraine.lease.LeaderInfo> leader = lease.leader();
+        if (leader.isEmpty() || leader.get().holder().equals(config.nodeId())
+                || leader.get().renewedAgoMillis() > StandbyListener.LIVE_LEASE_MS) {
+            return;
+        }
+        String rest = leader.get().restAddress();
+        if (ClusterConfig.portOf(rest) <= 0) {
+            if (joinFailures++ % 30 == 0) {
+                logger.warn("[CLUSTER] Primary {} (term {}) has no REST address; is it running cluster.mode=rest?",
+                        leader.get().holder(), leader.get().term());
+            }
+            return;
+        }
+        try (java.net.Socket probe = new java.net.Socket()) {
+            probe.connect(new java.net.InetSocketAddress(ClusterConfig.hostOf(rest), ClusterConfig.portOf(rest)), 1000);
+        } catch (IOException e) {
+            if (joinFailures++ % 30 == 0) {
+                logger.info("[CLUSTER] Primary {} (term {}) does not serve REST at {} yet: {}",
+                        leader.get().holder(), leader.get().term(), rest, e.getMessage());
+            }
+            return;
+        }
+        closeStandby();
+        long started = System.nanoTime();
+        long limitMs = config.attachTimeoutMax().toMillis();
+        ScheduledFuture<?> guard = watchdog.schedule(
+                () -> halt("joining term " + leader.get().term() + " over REST took longer than " + limitMs + " ms"),
+                limitMs, TimeUnit.MILLISECONDS);
+        PrimaryInstance candidate = members.create(config.preAttachSql(), relay.baseUrl(), config.restToken());
+        try {
+            candidate.start();
+        } catch (RuntimeException e) {
+            guard.cancel(false);
+            if (joinFailures++ % 30 == 0) {
+                logger.warn("[CLUSTER] Joining primary {} (term {}) over REST failed; retrying: {}",
+                        leader.get().holder(), leader.get().term(), e.getMessage());
+            }
+            try {
+                candidate.stopForDemotion();
+            } catch (RuntimeException ignored) {
+                // 启动失败的实例可能已部分关闭
+            }
+            openStandby();
+            return;
+        }
+        guard.cancel(false);
+        member = candidate;
+        joinFailures = 0;
+        logger.info("[CLUSTER] Node {} serves as a member of term {} (primary {}, join {} ms).", config.nodeId(),
+                leader.get().term(), leader.get().holder(), (System.nanoTime() - started) / 1_000_000);
+    }
+
+    /** 关闭成员实例。只在 roles 线程上执行。 */
+    private void stopMember(String reason) {
+        PrimaryInstance stopping = member;
+        member = null;
+        if (stopping == null) {
+            return;
+        }
+        logger.info("[CLUSTER] Stopping the member instance: {}", reason);
+        ScheduledFuture<?> guard = watchdog.schedule(
+                () -> halt("stopping the member instance took longer than " + config.demoteTimeout().toMillis() + " ms"),
+                config.demoteTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        try {
+            stopping.stopForDemotion();
+        } catch (RuntimeException e) {
+            logger.warn("[CLUSTER] Stopping the member instance failed: {}", e.getMessage());
+        } finally {
+            guard.cancel(false);
         }
     }
 
@@ -243,8 +355,12 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         lease.stepDown("shutdown");
         runOnRoles(() -> {
             // stepDown 投递的降级任务已在此之前执行完
+            stopMember("shutdown");
             closeStandby();
         });
+        if (relay != null) {
+            relay.close();
+        }
         lease.close();
         ClusterSignals.onFenced(null);
         store.close();
