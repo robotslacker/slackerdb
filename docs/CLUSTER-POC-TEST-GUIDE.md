@@ -46,7 +46,16 @@ git fetch origin && git checkout main && git reset --hard origin/main
 git log --oneline -1          # 7297573 或更新
 ```
 
-**不想自己编译**：fork 的 Actions 里手动触发的「Fork Windows x86-64」「Fork Linux AArch64」（以及 Linux x86-64、macOS arm64）会编译扩展，并用官方 DuckDB CLI 加载验证，产物是 `moraine-v2.0.1-extension-<平台>` artifact。`7297573` 的 Windows x86-64 与 Linux AArch64 构建是 run [48204535872](https://github.com/robotslacker/moraine/actions/runs/48204535872) 与 [48204540882](https://github.com/robotslacker/moraine/actions/runs/48204540882)。
+**不想自己编译：直接下载 fork CI 的构建**（推荐，第三轮就用这两个）。fork 的 Actions 里手动触发的「Fork Windows x86-64」「Fork Linux AArch64」（以及 Linux x86-64、macOS arm64）会编译扩展，并用官方 DuckDB CLI 加载验证。`7297573` 的两个构建都已成功：
+
+| 平台 | 下载（需登录 GitHub） | zip 里的文件 | `moraine.duckdb_extension` 的 sha256 |
+| --- | --- | --- | --- |
+| Windows x86-64 | [moraine-v2.0.1-extension-windows_amd64](https://github.com/robotslacker/moraine/actions/runs/48204535872/artifacts/16238523756)（run 48204535872） | `moraine.duckdb_extension`（92.7 MB）；`test-support/` 是 CI 自用的，不用管 | `f841a704070bb762389a905632b4a5823e029cd4ec934e6a93759cbafb36783a` |
+| Linux AArch64 | [moraine-v2.0.1-extension-linux_arm64](https://github.com/robotslacker/moraine/actions/runs/48204540882/artifacts/16238951346)（run 48204540882） | `moraine.duckdb_extension`（228.6 MB） | `989facf9b34617c90bb9fd5eb4f85c6bca4142bd9c4c6f7c2e47a4d5d9fb340b` |
+
+- artifact 保留到 2027-03-09。
+- 解压后先核对 sha256：Windows 用 `Get-FileHash moraine.duckdb_extension`，Linux 用 `sha256sum moraine.duckdb_extension`。然后把 `MORAINE_EXT`（节点配置里的 `cluster.moraine_extension`）指向它，**换掉旧的 `b20c405` 扩展**。
+- 用 artifact 就不需要第 4 节的编译。第 4 节检查里用到的同版本 DuckDB CLI 不在 zip 里，需要的话从 DuckDB 官方下载 v2.0.1 的 CLI。
 
 ## 3. 环境准备
 
@@ -401,7 +410,7 @@ Windows 第二轮（[CLUSTER-POC-WINDOWS-RETEST2.md](CLUSTER-POC-WINDOWS-RETEST2
 2. **租约续约 412**（`poc/cluster` `d264c76c` 已修）：新主确认挂载的同时恰好有一次续约在写 S3，续约结果被丢掉，下一次续约用旧 ETag 得到 `412`，新主约 1 秒后以 `lease taken: 412 PreconditionFailed` 退位，多一次换主（Windows 第二轮 C/E 共 3 次，其中一次 blackhole 写入恢复 16.6 秒）。
 3. **静默崩溃**：Windows E 轮两次在 S3 恢复后几秒，刚降级的旧主以 `0xC0000409`（`-1073740791`）退出，`.out` 里没有任何输出、没有 `hs_err`。只在维护开启时出现，换主本身不受影响，但需要转储才能定位。
 
-**版本**：`poc/cluster` 不早于 `d264c76c`，重新编译 SlackerDB；moraine 用 fork `main` 不早于 `7297573` 的构建（自己编译，或用第 2 节的 Actions artifact）。
+**版本**：`poc/cluster` 不早于 `d264c76c`，重新编译 SlackerDB；moraine 用 fork `main` 不早于 `7297573` 的构建：**直接下载第 2 节表里的 artifact**（Windows：[windows_amd64](https://github.com/robotslacker/moraine/actions/runs/48204535872/artifacts/16238523756)，Linux AARCH64：[linux_arm64](https://github.com/robotslacker/moraine/actions/runs/48204540882/artifacts/16238951346)），核对 sha256 后替换旧扩展；也可以自己编译。
 
 **Windows：先打开崩溃转储**（管理员 PowerShell，跑完可删）：
 
