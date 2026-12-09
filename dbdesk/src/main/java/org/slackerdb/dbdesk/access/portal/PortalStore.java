@@ -2,223 +2,134 @@ package org.slackerdb.dbdesk.access.portal;
 
 import org.slackerdb.dbdesk.access.definitions.DefinitionBackend;
 import org.slackerdb.dbdesk.access.definitions.DefinitionBackends;
-import org.slackerdb.dbdesk.access.definitions.FileDefinitionBackend;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
- * 门户定义的本地存储（{@code ~/.dbdesk/portals.json}，原子写）。
- * token 必须全局唯一：重复的 token 会让"分享链接"指向错误的看板。
+ * 门户定义的读写（D1）：{@link DefinitionBackend} 上 {@code portals} 这一类的薄封装，
+ * 外加两条约束：名称唯一、发布路径全局唯一。
  */
 public final class PortalStore {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    public static final String KIND = "portals";
 
-    private final Path file;
-    /** 只有 {@code defaultStore()} 创建的实例才允许走服务端后端；显式传路径的（测试/迁移）始终用文件。 */
-    private final boolean useRemoteBackend;
+    private final Supplier<DefinitionBackend> backend;
 
-    public PortalStore(Path file) {
-        this(file, false);
+    public PortalStore(DefinitionBackend backend) {
+        this(() -> backend);
     }
 
-    private PortalStore(Path file, boolean useRemoteBackend) {
-        this.file = file;
-        this.useRemoteBackend = useRemoteBackend;
+    private PortalStore(Supplier<DefinitionBackend> backend) {
+        this.backend = backend;
     }
 
-    /** 默认 {@code ~/.dbdesk/portals.json}；可用 {@code -Ddbdesk.portals.file=…} 覆盖。 */
     public static PortalStore defaultStore() {
-        String override = System.getProperty("dbdesk.portals.file");
-        Path path = override != null && !override.isBlank()
-                ? Path.of(override)
-                : Path.of(System.getProperty("user.home"), ".dbdesk", "portals.json");
-        return new PortalStore(path, true);
-    }
-
-    public Path file() {
-        return file;
-    }
-
-    /** 服务端后端（M5）；文件后端时返回 null。 */
-    private DefinitionBackend remote() {
-        if (!useRemoteBackend) {
-            return null;
-        }
-        DefinitionBackend backend = DefinitionBackends.current();
-        return backend instanceof FileDefinitionBackend ? null : backend;
+        return new PortalStore(DefinitionBackends::current);
     }
 
     public List<Portal> all() {
-        DefinitionBackend backend = remote();
-        if (backend != null) {
-            List<Portal> portals = new ArrayList<>();
-            for (java.util.Map<String, Object> item : backend.list("portals")) {
-                portals.add(fromMap(item));
+        List<Portal> portals = new ArrayList<>();
+        for (Map<String, Object> item : backend.get().list(KIND)) {
+            if (!Portal.isCurrentFormat(item)) {
+                continue;
             }
-            portals.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
-            return portals;
+            try {
+                portals.add(Portal.fromMap(item));
+            } catch (RuntimeException ignored) {
+                // 单条坏定义跳过
+            }
         }
-        List<Portal> portals = load();
         portals.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
         return portals;
     }
 
-    /** 门户页面用：按 token 找（大小写不敏感，链接里可能被改大小写）。 */
-    public Optional<Portal> findByToken(String token) {
-        if (token == null || token.isBlank()) {
+    /** 菜单里引用了这个仪表板的门户（删除仪表板前提示用）。 */
+    public List<Portal> referencing(String dashboardId) {
+        return all().stream()
+                .filter(portal -> portal.leaves().stream().anyMatch(item -> dashboardId.equals(item.dashboardId())))
+                .toList();
+    }
+
+    public Optional<Portal> find(String id) {
+        if (id == null || id.isBlank()) {
             return Optional.empty();
         }
-        String normalized = token.strip().toLowerCase(java.util.Locale.ROOT);
-        return all().stream().filter(portal -> portal.token().equals(normalized)).findFirst();
+        return backend.get().find(KIND, id).filter(Portal::isCurrentFormat).map(Portal::fromMap);
     }
 
-    public Optional<Portal> find(String idOrName) {
-        if (idOrName == null || idOrName.isBlank()) {
+    /** 已发布门户按路径查找（门户运行页用）。 */
+    public Optional<Portal> findPublished(String path) {
+        String normalized;
+        try {
+            normalized = Portal.normalizePath(path);
+        } catch (RuntimeException invalid) {
             return Optional.empty();
         }
-        for (Portal portal : all()) {
-            if (portal.id().equals(idOrName) || portal.name().equals(idOrName)) {
-                return Optional.of(portal);
-            }
+        if (normalized == null) {
+            return Optional.empty();
         }
-        return Optional.empty();
+        return all().stream().filter(portal -> normalized.equals(portal.publishPath())).findFirst();
     }
 
-    public Portal save(Portal portal) throws IOException {
-        DefinitionBackend backend = remote();
-        if (backend != null) {
-            return fromMap(backend.save("portals", toMap(portal)));
-        }
-        List<Portal> portals = load();
-        for (Portal existing : portals) {
-            if (!existing.id().equals(portal.id()) && existing.name().equals(portal.name())) {
-                throw new IllegalArgumentException("portal name already exists: " + portal.name());
+    public Portal save(Portal portal) {
+        for (Portal existing : all()) {
+            if (existing.id().equals(portal.id())) {
+                continue;
             }
-            if (!existing.id().equals(portal.id()) && existing.token().equals(portal.token())) {
-                throw new IllegalArgumentException("portal token already exists");
+            if (existing.name().equalsIgnoreCase(portal.name())) {
+                throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.nameTaken", portal.name());
             }
-        }
-        boolean replaced = false;
-        for (int i = 0; i < portals.size(); i++) {
-            if (portals.get(i).id().equals(portal.id())) {
-                portals.set(i, portal);
-                replaced = true;
-                break;
+            if (portal.publishPath() != null && portal.publishPath().equals(existing.publishPath())) {
+                throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.publishPathTaken",
+                        portal.publishPath(), existing.name());
             }
         }
-        if (!replaced) {
-            portals.add(portal);
-        }
-        write(portals);
-        return portal;
+        return Portal.fromMap(backend.get().save(KIND, portal.toMap()));
     }
 
-    public boolean delete(String id) throws IOException {
-        DefinitionBackend backend = remote();
-        if (backend != null) {
-            return backend.delete("portals", id);
+    /** 发布：配置访问地址 {@code /p/{path}}。 */
+    public Portal publish(String id, String path) {
+        Portal portal = find(id).orElseThrow(() ->
+                new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.notFound", id));
+        String normalized = Portal.normalizePath(path);
+        if (normalized == null) {
+            throw new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.publishPathInvalid", path);
         }
-        List<Portal> portals = load();
-        boolean removed = portals.removeIf(portal -> portal.id().equals(id));
-        if (removed) {
-            write(portals);
+        return save(portal.withPublishPath(normalized));
+    }
+
+    /** 撤销发布：清空访问地址，原地址立即失效。 */
+    public Portal unpublish(String id) {
+        Portal portal = find(id).orElseThrow(() ->
+                new org.slackerdb.dbdesk.i18n.LocalizedException("error.portal.notFound", id));
+        return save(portal.withPublishPath(null));
+    }
+
+    public boolean delete(String id) {
+        return backend.get().delete(KIND, id);
+    }
+
+    public List<String> legacyIds() {
+        List<String> ids = new ArrayList<>();
+        for (Map<String, Object> item : backend.get().list(KIND)) {
+            if (!Portal.isCurrentFormat(item) && item.get("id") != null) {
+                ids.add(String.valueOf(item.get("id")));
+            }
+        }
+        return ids;
+    }
+
+    public int purgeLegacy() {
+        int removed = 0;
+        for (String id : legacyIds()) {
+            if (backend.get().delete(KIND, id)) {
+                removed++;
+            }
         }
         return removed;
-    }
-
-    static java.util.Map<String, Object> toMap(Portal portal) {
-        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
-        map.put("id", portal.id());
-        map.put("name", portal.name());
-        map.put("dashboardId", portal.dashboardId());
-        map.put("token", portal.token());
-        map.put("autoRefreshSeconds", portal.autoRefreshSeconds());
-        map.put("expiresAt", portal.expiresAt());
-        map.put("revoked", portal.revoked());
-        map.put("updatedAt", portal.updatedAt());
-        return map;
-    }
-
-    static Portal fromMap(java.util.Map<String, Object> map) {
-        Object refresh = map.get("autoRefreshSeconds");
-        int seconds = refresh instanceof Number number ? number.intValue() : 0;
-        return new Portal(text(map.get("id")), text(map.get("name")), text(map.get("dashboardId")),
-                text(map.get("token")), seconds, text(map.get("updatedAt")),
-                text(map.get("expiresAt")), Boolean.TRUE.equals(map.get("revoked")));
-    }
-
-    private static String text(Object value) {
-        return value == null ? "" : String.valueOf(value);
-    }
-
-    private List<Portal> load() {
-        List<Portal> portals = new ArrayList<>();
-        if (!Files.isRegularFile(file)) {
-            return portals;
-        }
-        try {
-            JsonNode root = JSON.readTree(Files.readString(file, StandardCharsets.UTF_8));
-            JsonNode array = root.path("portals");
-            if (!array.isArray()) {
-                return portals;
-            }
-            for (JsonNode node : array) {
-                try {
-                    portals.add(new Portal(node.path("id").asString(""),
-                            node.path("name").asString(""),
-                            node.path("dashboardId").asString(""),
-                            node.path("token").asString(""),
-                            node.path("autoRefreshSeconds").asInt(0),
-                            node.path("updatedAt").asString(""),
-                            node.path("expiresAt").asString(""),
-                            node.path("revoked").asBoolean(false)));
-                } catch (RuntimeException ignored) {
-                    // 单条坏定义跳过
-                }
-            }
-        } catch (Exception ignored) {
-            // 坏文件当空
-        }
-        return portals;
-    }
-
-    private void write(List<Portal> portals) throws IOException {
-        ObjectNode root = JSON.createObjectNode();
-        root.put("version", 1);
-        ArrayNode array = root.putArray("portals");
-        for (Portal portal : portals) {
-            ObjectNode node = array.addObject();
-            node.put("id", portal.id());
-            node.put("name", portal.name());
-            node.put("dashboardId", portal.dashboardId());
-            node.put("token", portal.token());
-            node.put("autoRefreshSeconds", portal.autoRefreshSeconds());
-            node.put("expiresAt", portal.expiresAt());
-            node.put("revoked", portal.revoked());
-            node.put("updatedAt", portal.updatedAt());
-        }
-        Path parent = file.toAbsolutePath().getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(temp, JSON.writeValueAsString(root), StandardCharsets.UTF_8);
-        try {
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicMoveUnsupported) {
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 }

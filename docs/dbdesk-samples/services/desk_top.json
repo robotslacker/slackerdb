@@ -1,0 +1,12 @@
+{
+  "serviceName": "desk_top",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select 'P' || lpad(i::varchar, 3, '0') as product, (abs(hash(i * 7)) % 500)::int as qty from range(1, 61) t(i) order by qty desc limit ${n}",
+  "parameters": [
+    {
+      "name": "n",
+      "defaultValue": "10"
+    }
+  ]
+}

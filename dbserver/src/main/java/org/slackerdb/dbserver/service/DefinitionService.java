@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 定义存储（M5）：数据集 / 图表 / 仪表板 / 门户四类定义的服务端读写。
+ * 定义存储（M5）：仪表板 / 门户两类定义的服务端读写（dbDesk D1 起不再有数据集/图表）。
  *
  * <p><b>服务端不解析 payload 的业务字段</b>：只认 {@code kind / id / name / updated_at}。
  * 定义的结构由控制台演进，服务端跟着改会变成"每加一个字段就要发一次服务端"。</p>
@@ -29,7 +29,7 @@ import java.util.UUID;
 public class DefinitionService {
 
     /** 允许的定义类型。新增类型只改这里。 */
-    private static final List<String> KINDS = List.of("datasets", "charts", "dashboards", "portals");
+    private static final List<String> KINDS = List.of("dashboards", "portals");
 
     /** id 进 URL，限制字符集避免转义问题。 */
     private static final String ID_PATTERN = "[A-Za-z0-9_-]{1,64}";

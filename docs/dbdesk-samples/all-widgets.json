@@ -1,0 +1,393 @@
+[
+  {
+    "id": "kpi_revenue",
+    "type": "kpi",
+    "title": "Revenue",
+    "layout": {
+      "x": 0,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "source": {
+      "service": "desk_kpi",
+      "version": "1.0"
+    },
+    "mapping": {
+      "value": "revenue",
+      "compare": "last_year",
+      "label": "label"
+    },
+    "options": {
+      "format": {
+        "prefix": "¥",
+        "digits": 0
+      }
+    },
+    "refreshSeconds": 60
+  },
+  {
+    "id": "kpi_products",
+    "type": "kpi",
+    "title": "Products",
+    "layout": {
+      "x": 3,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "source": {
+      "service": "desk_products",
+      "version": "1.0"
+    },
+    "mapping": {
+      "value": "product"
+    },
+    "options": {
+      "aggregate": "count"
+    }
+  },
+  {
+    "id": "filter_region",
+    "type": "filter",
+    "title": "Region",
+    "layout": {
+      "x": 6,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "mapping": {
+      "field": "region"
+    },
+    "options": {
+      "control": "select"
+    }
+  },
+  {
+    "id": "filter_category",
+    "type": "filter",
+    "title": "Category",
+    "layout": {
+      "x": 9,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "source": {
+      "service": "desk_products",
+      "version": "1.0"
+    },
+    "mapping": {
+      "field": "category"
+    },
+    "options": {
+      "control": "multi"
+    }
+  },
+  {
+    "id": "bar_sales",
+    "type": "bar",
+    "title": "Sales by region and channel",
+    "layout": {
+      "x": 0,
+      "y": 2,
+      "w": 6,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_sales",
+      "version": "1.0"
+    },
+    "mapping": {
+      "x": "region",
+      "y": "amount",
+      "series": "channel"
+    },
+    "options": {
+      "stack": true,
+      "labels": true
+    }
+  },
+  {
+    "id": "line_daily",
+    "type": "line",
+    "title": "Daily orders",
+    "layout": {
+      "x": 6,
+      "y": 2,
+      "w": 6,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_daily",
+      "version": "1.0"
+    },
+    "mapping": {
+      "x": "day",
+      "y": [
+        "orders"
+      ]
+    },
+    "options": {
+      "smooth": true,
+      "area": true
+    },
+    "optionOverride": {
+      "dataZoom": [
+        {
+          "type": "inside"
+        }
+      ]
+    }
+  },
+  {
+    "id": "pie_category",
+    "type": "pie",
+    "title": "Quantity by category",
+    "layout": {
+      "x": 0,
+      "y": 6,
+      "w": 4,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_products",
+      "version": "1.0"
+    },
+    "mapping": {
+      "name": "category",
+      "value": "qty"
+    },
+    "options": {
+      "donut": true,
+      "percent": true
+    }
+  },
+  {
+    "id": "scatter_products",
+    "type": "scatter",
+    "title": "Price vs quantity",
+    "layout": {
+      "x": 4,
+      "y": 6,
+      "w": 4,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_products",
+      "version": "1.0"
+    },
+    "mapping": {
+      "x": "price",
+      "y": "qty",
+      "size": "margin",
+      "series": "category"
+    }
+  },
+  {
+    "id": "tree_org",
+    "type": "tree",
+    "title": "Organization",
+    "layout": {
+      "x": 8,
+      "y": 6,
+      "w": 4,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_org",
+      "version": "1.0"
+    },
+    "mapping": {
+      "id": "id",
+      "parent": "parent",
+      "name": "name",
+      "value": "headcount"
+    },
+    "options": {
+      "depth": 3
+    }
+  },
+  {
+    "id": "table_products",
+    "type": "table",
+    "title": "Products",
+    "layout": {
+      "x": 0,
+      "y": 10,
+      "w": 6,
+      "h": 5
+    },
+    "source": {
+      "service": "desk_products",
+      "version": "1.0"
+    },
+    "mapping": {
+      "columns": [
+        "product",
+        "category",
+        {
+          "field": "price",
+          "label": "Price",
+          "format": {
+            "prefix": "¥",
+            "digits": 2
+          }
+        },
+        {
+          "field": "qty",
+          "label": "Qty"
+        },
+        {
+          "field": "margin",
+          "label": "Margin",
+          "format": {
+            "percent": true,
+            "digits": 0
+          }
+        }
+      ]
+    },
+    "options": {
+      "pageSize": 10
+    }
+  },
+  {
+    "id": "treemap_paths",
+    "type": "tree",
+    "title": "Revenue by product line",
+    "layout": {
+      "x": 6,
+      "y": 10,
+      "w": 6,
+      "h": 5
+    },
+    "source": {
+      "service": "desk_paths",
+      "version": "1.0"
+    },
+    "mapping": {
+      "path": "path",
+      "value": "amount"
+    },
+    "options": {
+      "style": "treemap"
+    }
+  },
+  {
+    "id": "custom_gauge",
+    "type": "custom",
+    "title": "Revenue vs target",
+    "layout": {
+      "x": 0,
+      "y": 15,
+      "w": 6,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_kpi",
+      "version": "1.0"
+    },
+    "option": {
+      "series": [
+        {
+          "type": "gauge",
+          "min": 0,
+          "max": 2000000,
+          "splitNumber": 4,
+          "progress": {
+            "show": true,
+            "width": 12
+          },
+          "axisLine": {
+            "lineStyle": {
+              "width": 12
+            }
+          },
+          "axisTick": {
+            "show": false
+          },
+          "splitLine": {
+            "length": 8,
+            "distance": 4
+          },
+          "axisLabel": {
+            "distance": 16,
+            "fontSize": 10
+          },
+          "pointer": {
+            "show": false
+          },
+          "title": {
+            "offsetCenter": [
+              0,
+              "35%"
+            ]
+          },
+          "detail": {
+            "formatter": "{value}",
+            "fontSize": 20,
+            "offsetCenter": [
+              0,
+              "0%"
+            ]
+          },
+          "data": [
+            {
+              "value": "$value:revenue",
+              "name": "Revenue"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "custom_top",
+    "type": "custom",
+    "title": "Top 8 products (dataset + encode)",
+    "layout": {
+      "x": 6,
+      "y": 15,
+      "w": 6,
+      "h": 4
+    },
+    "source": {
+      "service": "desk_top",
+      "version": "1.0",
+      "params": {
+        "n": 8
+      }
+    },
+    "option": {
+      "tooltip": {},
+      "dataset": {
+        "source": "$rows"
+      },
+      "xAxis": {
+        "type": "category"
+      },
+      "yAxis": {},
+      "grid": {
+        "left": 40,
+        "right": 16,
+        "top": 16,
+        "bottom": 24
+      },
+      "series": [
+        {
+          "type": "bar",
+          "encode": {
+            "x": "product",
+            "y": "qty"
+          },
+          "label": {
+            "show": true,
+            "position": "top"
+          }
+        }
+      ]
+    }
+  }
+]

@@ -86,7 +86,7 @@ class DefinitionsContractApiTest {
     @DisplayName("CRUD 往返：POST 201 → GET → PUT(If-Match) → DELETE 204")
     void crudRoundTrip() throws Exception {
         String name = "契约数据集 " + UUID.randomUUID().toString().substring(0, 8);
-        HttpResponse<String> created = send("POST", "/definitions/datasets",
+        HttpResponse<String> created = send("POST", "/definitions/dashboards",
                 "{\"name\":\"" + name + "\",\"sql\":\"select 1\"}", null);
         assertEquals(201, created.statusCode(), "创建应返回 201：" + created.body());
         JSONObject definition = JSON.parseObject(created.body());
@@ -95,24 +95,24 @@ class DefinitionsContractApiTest {
         String updatedAt = definition.getString("updatedAt");
         assertNotNull(updatedAt, "应带 updatedAt 做乐观并发");
 
-        HttpResponse<String> list = send("GET", "/definitions/datasets", null, null);
+        HttpResponse<String> list = send("GET", "/definitions/dashboards", null, null);
         assertEquals(200, list.statusCode());
         JSONArray items = JSON.parseObject(list.body()).getJSONArray("items");
         assertTrue(items.stream().anyMatch(item -> id.equals(((JSONObject) item).getString("id"))),
                 "列表里应包含刚创建的定义");
 
-        HttpResponse<String> one = send("GET", "/definitions/datasets/" + id, null, null);
+        HttpResponse<String> one = send("GET", "/definitions/dashboards/" + id, null, null);
         assertEquals(200, one.statusCode());
         assertEquals(name, JSON.parseObject(one.body()).getString("name"));
 
-        HttpResponse<String> updated = send("PUT", "/definitions/datasets/" + id,
+        HttpResponse<String> updated = send("PUT", "/definitions/dashboards/" + id,
                 "{\"name\":\"" + name + "-改\",\"sql\":\"select 2\"}", updatedAt);
         assertEquals(200, updated.statusCode(), "带正确 If-Match 的更新应成功：" + updated.body());
         assertEquals(name + "-改", JSON.parseObject(updated.body()).getString("name"));
 
-        HttpResponse<String> deleted = send("DELETE", "/definitions/datasets/" + id, null, null);
+        HttpResponse<String> deleted = send("DELETE", "/definitions/dashboards/" + id, null, null);
         assertEquals(204, deleted.statusCode());
-        assertEquals(404, send("GET", "/definitions/datasets/" + id, null, null).statusCode());
+        assertEquals(404, send("GET", "/definitions/dashboards/" + id, null, null).statusCode());
     }
 
     @Test
@@ -120,29 +120,31 @@ class DefinitionsContractApiTest {
     void rejectsInvalidRequests() throws Exception {
         assertEquals(400, send("GET", "/definitions/unknown-kind", null, null).statusCode(),
                 "未知 kind 应 400");
-        assertEquals(400, send("GET", "/definitions/datasets/bad%20id", null, null).statusCode(),
+        assertEquals(400, send("GET", "/definitions/datasets", null, null).statusCode(),
+                "dbDesk D1 删除了数据集：datasets 不再是合法 kind");
+        assertEquals(400, send("GET", "/definitions/dashboards/bad%20id", null, null).statusCode(),
                 "非法 id 应 400");
-        assertEquals(400, send("POST", "/definitions/datasets", "{\"sql\":\"select 1\"}", null).statusCode(),
+        assertEquals(400, send("POST", "/definitions/dashboards", "{\"sql\":\"select 1\"}", null).statusCode(),
                 "缺 name 应 400");
-        assertTrue(send("POST", "/definitions/datasets", "not-json", null).statusCode() >= 400,
+        assertTrue(send("POST", "/definitions/dashboards", "not-json", null).statusCode() >= 400,
                 "非 JSON 应被拒绝");
 
         String name = "同名 " + UUID.randomUUID().toString().substring(0, 8);
-        assertEquals(201, send("POST", "/definitions/datasets",
+        assertEquals(201, send("POST", "/definitions/dashboards",
                 "{\"name\":\"" + name + "\",\"sql\":\"select 1\"}", null).statusCode());
-        assertEquals(409, send("POST", "/definitions/datasets",
+        assertEquals(409, send("POST", "/definitions/dashboards",
                 "{\"name\":\"" + name + "\",\"sql\":\"select 2\"}", null).statusCode(),
                 "同 kind 内重名应 409");
 
-        HttpResponse<String> created = send("POST", "/definitions/datasets",
+        HttpResponse<String> created = send("POST", "/definitions/dashboards",
                 "{\"name\":\"" + name + "-2\",\"sql\":\"select 1\"}", null);
         String id = JSON.parseObject(created.body()).getString("id");
-        assertEquals(409, send("PUT", "/definitions/datasets/" + id,
+        assertEquals(409, send("PUT", "/definitions/dashboards/" + id,
                 "{\"name\":\"" + name + "-2\",\"sql\":\"select 3\"}", "1999-01-01T00:00:00Z").statusCode(),
                 "过期 If-Match 应 409");
 
         String huge = "x".repeat(1024 * 1024 + 10);
-        assertEquals(413, send("POST", "/definitions/charts",
+        assertEquals(413, send("POST", "/definitions/dashboards",
                 "{\"name\":\"huge\",\"data\":\"" + huge + "\"}", null).statusCode(),
                 "超过 1 MB 应 413");
     }

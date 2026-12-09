@@ -1,94 +1,94 @@
 package org.slackerdb.dbdesk.access.portal;
 
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slackerdb.dbdesk.access.definitions.FileDefinitionBackend;
+import org.slackerdb.dbdesk.i18n.LocalizedException;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 门户存储与 token：唯一性、按 token 查、坏文件降级。 */
+/** D1：门户菜单树、发布/撤销发布、路径唯一性。 */
 class PortalStoreTest {
 
     @TempDir
-    Path tempDir;
+    Path dir;
 
-    private PortalStore store() {
-        return new PortalStore(tempDir.resolve("portals.json"));
+    private static List<Portal.MenuItem> threeLevels() {
+        return List.of(
+                Portal.MenuItem.leaf("Overview", "d1"),
+                Portal.MenuItem.group("Sales", List.of(
+                        Portal.MenuItem.leaf("By region", "d2"),
+                        Portal.MenuItem.group("Detail", List.of(Portal.MenuItem.leaf("Orders", "d3"))))));
     }
 
     @Test
-    @DisplayName("保存后能按 token 找到；token 大小写不敏感")
-    void savesAndFindsByToken() throws Exception {
-        PortalStore store = store();
-        Portal portal = store.save(new Portal(null, "运营看板（对外）", "dash-1", null, 60, null));
-
-        assertTrue(store.findByToken(portal.token()).isPresent());
-        assertTrue(store.findByToken(portal.token().toUpperCase(java.util.Locale.ROOT)).isPresent());
-        assertFalse(store.findByToken("deadbeef").isPresent());
-        assertFalse(store.findByToken("").isPresent());
+    void menuTreeRoundTrips() {
+        PortalStore store = new PortalStore(new FileDefinitionBackend(dir));
+        Portal saved = store.save(Portal.create("Ops", "Operations", threeLevels()));
+        Portal loaded = store.find(saved.id()).orElseThrow();
+        assertEquals("Operations", loaded.title());
+        assertEquals(saved.menu(), loaded.menu(), "菜单 id 保存后保持稳定");
+        assertEquals(List.of("d1", "d2", "d3"), loaded.leaves().stream().map(Portal.MenuItem::dashboardId).toList());
+        assertEquals("d1", loaded.firstLeaf().orElseThrow().dashboardId());
+        String ordersId = loaded.menu().get(1).children().get(1).children().get(0).id();
+        assertEquals("Orders", loaded.findMenu(ordersId).orElseThrow().label());
+        assertFalse(loaded.published());
     }
 
     @Test
-    @DisplayName("token 每次生成都不一样（128 位随机）")
-    void tokensAreRandom() {
-        String a = Portal.newToken();
-        String b = Portal.newToken();
-        assertEquals(32, a.length(), "32 个十六进制字符");
-        assertNotEquals(a, b);
+    void publishUnpublishRepublish() {
+        PortalStore store = new PortalStore(new FileDefinitionBackend(dir));
+        Portal portal = store.save(Portal.create("Ops", null, threeLevels()));
+
+        Portal published = store.publish(portal.id(), "  Ops-2026 ");
+        assertEquals("ops-2026", published.publishPath(), "路径规范化为小写、去空白");
+        assertEquals(portal.id(), store.findPublished("ops-2026").orElseThrow().id());
+
+        store.unpublish(portal.id());
+        assertTrue(store.findPublished("ops-2026").isEmpty(), "撤销后原地址立即失效");
+        assertNull(store.find(portal.id()).orElseThrow().publishPath());
+
+        store.publish(portal.id(), "ops-new");
+        assertTrue(store.findPublished("ops-new").isPresent());
+        assertTrue(store.findPublished("ops-2026").isEmpty());
     }
 
     @Test
-    @DisplayName("同名或同 token 的不同门户被拒绝")
-    void rejectsDuplicateNameOrToken() throws Exception {
-        PortalStore store = store();
-        Portal first = store.save(new Portal(null, "门户", "dash-1", null, 0, null));
-
-        assertThrows(IllegalArgumentException.class,
-                () -> store.save(new Portal(null, "门户", "dash-2", null, 0, null)));
-        assertThrows(IllegalArgumentException.class,
-                () -> store.save(new Portal(null, "另一个门户", "dash-2", first.token(), 0, null)));
+    void publishPathIsUniqueAndValidated() {
+        PortalStore store = new PortalStore(new FileDefinitionBackend(dir));
+        Portal a = store.save(Portal.create("A", null, List.of()));
+        Portal b = store.save(Portal.create("B", null, List.of()));
+        store.publish(a.id(), "shared");
+        assertThrows(LocalizedException.class, () -> store.publish(b.id(), "shared"));
+        assertThrows(LocalizedException.class, () -> store.publish(b.id(), "-bad"));
+        assertThrows(LocalizedException.class, () -> store.publish(b.id(), "has/slash"));
+        assertThrows(LocalizedException.class, () -> store.publish(b.id(), ""));
+        assertTrue(store.findPublished("../x").isEmpty());
     }
 
     @Test
-    @DisplayName("删除后链接即失效")
-    void deleteRemovesToken() throws Exception {
-        PortalStore store = store();
-        Portal portal = store.save(new Portal(null, "临时门户", "dash-1", null, 0, null));
-        assertTrue(store.delete(portal.id()));
-        assertFalse(store.findByToken(portal.token()).isPresent());
+    void menuItemIsLeafOrGroup() {
+        assertThrows(LocalizedException.class, () -> new Portal.MenuItem("m1", "Both", "d1",
+                List.of(Portal.MenuItem.leaf("child", "d2"))));
+        assertThrows(LocalizedException.class, () -> Portal.create("Dup", null, List.of(
+                new Portal.MenuItem("m1", "a", "d1", List.of()), new Portal.MenuItem("m1", "b", "d2", List.of()))));
     }
 
     @Test
-    @DisplayName("自动刷新间隔被钳到 0..3600")
-    void clampsRefresh() {
-        assertEquals(0, new Portal(null, "p", "d", null, -10, null).autoRefreshSeconds());
-        assertEquals(3_600, new Portal(null, "p", "d", null, 99_999, null).autoRefreshSeconds());
-    }
-
-    @Test
-    @DisplayName("坏文件降级为空")
-    void degradesOnCorruption() throws Exception {
-        Path file = tempDir.resolve("portals.json");
-        Files.writeString(file, "not-json", StandardCharsets.UTF_8);
-        assertTrue(new PortalStore(file).all().isEmpty());
-    }
-
-    @Test
-    @DisplayName("列表按名字排序")
-    void sortsByName() throws Exception {
-        PortalStore store = store();
-        store.save(new Portal(null, "B 门户", "d1", null, 0, null));
-        store.save(new Portal(null, "A 门户", "d2", null, 0, null));
-        List<Portal> all = store.all();
-        assertEquals("A 门户", all.get(0).name());
+    void legacyTokenPortalsAreIgnored() {
+        FileDefinitionBackend backend = new FileDefinitionBackend(dir);
+        backend.save("portals", Map.of("name", "Old", "dashboardId", "x", "token", "abc"));
+        PortalStore store = new PortalStore(backend);
+        assertTrue(store.all().isEmpty());
+        assertEquals(1, store.legacyIds().size());
+        assertEquals(1, store.purgeLegacy());
     }
 }

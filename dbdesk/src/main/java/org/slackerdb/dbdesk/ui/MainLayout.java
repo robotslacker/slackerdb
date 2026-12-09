@@ -75,8 +75,6 @@ public class MainLayout extends AppLayout {
         addItem("mcp", "nav.mcp", McpView.class, VaadinIcon.PLUG);
         addItem("ai-chat", "nav.aiChat", AiChatView.class, VaadinIcon.COMMENT);
         addItem("import", "nav.import", ImportView.class, VaadinIcon.UPLOAD);
-        addItem("datasets", "nav.datasets", DatasetsView.class, VaadinIcon.TABLE);
-        addItem("charts", "nav.charts", ChartsView.class, VaadinIcon.CHART);
         addItem("dashboards", "nav.dashboards", DashboardsView.class, VaadinIcon.GRID);
         addItem("portals", "nav.portals", PortalsView.class, VaadinIcon.SHARE);
         addItem("scheduler", "nav.scheduler", SchedulerView.class, VaadinIcon.CALENDAR);
@@ -113,8 +111,6 @@ public class MainLayout extends AppLayout {
         navItems.get("mcp").setEnabled(instance && capability(capabilities, "mcp"));
         navItems.get("ai-chat").setEnabled(instance && capability(capabilities, "aiChat"));
         navItems.get("import").setEnabled(instance);
-        navItems.get("datasets").setEnabled(instance);
-        navItems.get("charts").setEnabled(instance);
         navItems.get("dashboards").setEnabled(instance);
         navItems.get("portals").setEnabled(instance);
         navItems.get("scheduler").setEnabled(instance && capabilities != null && capabilities.hasEtl());

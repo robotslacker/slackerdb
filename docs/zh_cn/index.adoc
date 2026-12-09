@@ -42,4 +42,6 @@ include::13-known-issues.adoc[]
 
 include::14-plugins.adoc[]
 
+include::16-dbdesk.adoc[]
+
 include::15-roadmap.adoc[]
