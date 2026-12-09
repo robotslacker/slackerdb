@@ -1,6 +1,8 @@
 import { asList, distinct, groupBy, toLabel, toNumber, aggregateValues } from './data';
 import { deepMerge, injectPlaceholders } from './custom';
 import { formatValue } from './format';
+import { matches } from './linkage';
+import type { Highlight } from './linkage';
 import type { Aggregate, Frame, NumberFormat, Row, TableColumn, WidgetDef, WidgetType } from './types';
 
 /**
@@ -65,7 +67,8 @@ export interface WidgetKind {
     svg: boolean;
     excel: boolean;
     defaults: { w: number; h: number };
-    build(def: WidgetDef, frame: Frame): WidgetModel;
+    /** highlight：本组件自己发出的联动选择（选中项正常显示，其余变淡） */
+    build(def: WidgetDef, frame: Frame, highlight: Highlight[]): WidgetModel;
 }
 
 // ------------------------------------------------------------------ 公共
@@ -131,6 +134,26 @@ export function assertSupported(option: Option): void {
     }
 }
 
+/** 联动高亮：选中项不变、未选中项变淡。 */
+const DIMMED = 0.3;
+
+/** field 上有高亮时返回该值是否选中；没有高亮返回 null。 */
+function highlighted(highlight: Highlight[], field: string | null | undefined, value: unknown): boolean | null {
+    const h = field ? highlight.find(item => item.field === field) : undefined;
+    return h ? matches(value, h.predicate) : null;
+}
+
+/** 按高亮包装一个数据点：未选中的加 itemStyle.opacity。 */
+function dimItem<T>(item: T, selected: boolean | null): T | { value: T; itemStyle: Option } | T & { itemStyle: Option } {
+    if (selected !== false) {
+        return item;
+    }
+    if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        return { ...(item as object), itemStyle: { opacity: DIMMED } } as T & { itemStyle: Option };
+    }
+    return { value: item, itemStyle: { opacity: DIMMED } };
+}
+
 const BASE: Option = {
     animationDuration: 300,
     tooltip: {},
@@ -139,7 +162,7 @@ const BASE: Option = {
 
 // ------------------------------------------------------------------ bar / line
 
-function buildCartesian(def: WidgetDef, frame: Frame): ChartModel {
+function buildCartesian(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): ChartModel {
     const type = def.type === 'line' ? 'line' : 'bar';
     const x = requireField(frame, 'x', def.mapping?.x);
     const ys = asList(def.mapping?.y);
@@ -210,7 +233,7 @@ function buildCartesian(def: WidgetDef, frame: Frame): ChartModel {
         series: series.map(s => ({
             name: s.name,
             type,
-            data: s.data,
+            data: highlight.length ? s.data.map((v, i) => dimItem(v, highlighted(highlight, x, toLabel(categories[i])))) : s.data,
             ...(stack ? { stack: 'total' } : {}),
             ...(labels ? { label: { show: true, position: stack ? 'inside' : (horizontal ? 'right' : 'top') } } : {}),
             ...(type === 'line' ? {
@@ -246,7 +269,7 @@ export function compareValues(a: unknown, b: unknown): number {
 
 // ------------------------------------------------------------------ pie
 
-function buildPie(def: WidgetDef, frame: Frame): ChartModel {
+function buildPie(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): ChartModel {
     const name = requireField(frame, 'name', def.mapping?.name);
     const value = requireField(frame, 'value', def.mapping?.value);
     const fn = opt<Aggregate>(def, 'aggregate', 'sum');
@@ -269,7 +292,7 @@ function buildPie(def: WidgetDef, frame: Frame): ChartModel {
             // 半径留出外侧标签的空间，否则窄组件里标签被截断
             radius: donut ? ['35%', '58%'] : '58%',
             center: ['50%', '48%'],
-            data,
+            data: highlight.length ? data.map(d => dimItem(d, highlighted(highlight, name, d.name))) : data,
             label: { show: labels, formatter: opt(def, 'percent', false) ? '{b}: {d}%' : '{b}' }
         }]
     });
@@ -277,7 +300,7 @@ function buildPie(def: WidgetDef, frame: Frame): ChartModel {
 
 // ------------------------------------------------------------------ scatter
 
-function buildScatter(def: WidgetDef, frame: Frame): ChartModel {
+function buildScatter(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): ChartModel {
     const x = requireField(frame, 'x', def.mapping?.x);
     const y = requireField(frame, 'y', asList(def.mapping?.y)[0]);
     const size = optionalField(frame, def.mapping?.size);
@@ -328,14 +351,19 @@ function buildScatter(def: WidgetDef, frame: Frame): ChartModel {
         grid: { ...(BASE.grid as Option), top: groups.size > 1 ? 52 : 32, bottom: 28 },
         xAxis: { type: xAxisType, scale: true, name: x, nameLocation: 'middle', nameGap: 24 },
         yAxis: { type: 'value', scale: true, name: y },
-        series: Array.from(groups.entries()).map(([name, points]) => ({
-            name,
-            type: 'scatter',
+        series: Array.from(groups.entries()).map(([name, points]) => {
             // 有 size 时用数据级 symbolSize（按第三维线性映射到 minSymbol..maxSymbol）
-            data: size
-                ? points.map(point => ({ value: point, symbolSize: symbolOf(point[2] as number | null) }))
-                : points
-        }))
+            const data = size ? points.map(point => ({ value: point, symbolSize: symbolOf(point[2] as number | null) })) : points;
+            const seriesSelected = seriesField ? highlighted(highlight, seriesField, name) : null;
+            return {
+                name,
+                type: 'scatter',
+                ...(seriesSelected === false ? { itemStyle: { opacity: DIMMED } } : {}),
+                data: highlight.length && seriesSelected === null
+                    ? data.map((d, i) => dimItem(d, highlighted(highlight, x, points[i][0])))
+                    : data
+            };
+        })
     });
 }
 
@@ -419,6 +447,11 @@ function buildFilter(def: WidgetDef, frame: Frame): FilterModel {
 
 export interface TreeNode {
     name: string;
+    /** 联动用：父子表为节点 id，路径式为从根到该节点的路径 */
+    key?: string;
+    /** 联动高亮 */
+    label?: Option;
+    itemStyle?: Option;
     value?: number | null;
     children?: TreeNode[];
 }
@@ -433,10 +466,11 @@ export function buildTreeNodes(def: WidgetDef, frame: Frame): TreeNode[] {
             const parts = toLabel(row[pathField]).split(separator).map(p => p.trim()).filter(p => p);
             let level = roots;
             let node: TreeNode | undefined;
-            for (const part of parts) {
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i];
                 node = level.find(n => n.name === part);
                 if (!node) {
-                    node = { name: part };
+                    node = { name: part, key: parts.slice(0, i + 1).join(separator) };
                     level.push(node);
                 }
                 node.children ??= [];
@@ -457,6 +491,7 @@ export function buildTreeNodes(def: WidgetDef, frame: Frame): TreeNode[] {
         const parent = row[parentField];
         nodes.set(key, {
             name: toLabel(row[nameField]),
+            key,
             ...(valueField ? { value: toNumber(row[valueField]) } : {}),
             parentKey: parent === null || parent === undefined || parent === '' ? null : toLabel(parent)
         });
@@ -496,11 +531,27 @@ function reaches(attached: Map<string, string>, start: string, target: string): 
 }
 
 function prune(nodes: TreeNode[]): TreeNode[] {
-    return nodes.map(n => (n.children && n.children.length ? { ...n, children: prune(n.children) } : { name: n.name, ...(n.value !== undefined ? { value: n.value } : {}) }));
+    return nodes.map(n => (n.children && n.children.length ? { ...n, children: prune(n.children) }
+        : { name: n.name, key: n.key, ...(n.value !== undefined ? { value: n.value } : {}) }));
 }
 
-function buildTree(def: WidgetDef, frame: Frame): ChartModel {
-    const roots = buildTreeNodes(def, frame);
+/** 树的高亮：选中的节点标题加粗变蓝（树没有"变淡"的自然表达）。 */
+function markTree(nodes: TreeNode[], field: string, highlight: Highlight[]): TreeNode[] {
+    return nodes.map(n => {
+        const selected = n.key !== undefined && highlighted(highlight, field, n.key) === true;
+        const children = n.children ? markTree(n.children, field, highlight) : undefined;
+        return {
+            ...n,
+            ...(children ? { children } : {}),
+            ...(selected ? { label: { fontWeight: 'bold', color: '#2f6fed' }, itemStyle: { color: '#2f6fed', borderColor: '#2f6fed' } } : {})
+        };
+    });
+}
+
+function buildTree(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): ChartModel {
+    const keyField = def.mapping?.path ?? def.mapping?.id;
+    const built = buildTreeNodes(def, frame);
+    const roots = highlight.length && keyField ? markTree(built, keyField, highlight) : built;
     const style = opt<string>(def, 'style', 'tree');
     if (style === 'treemap') {
         return withOverride(def, {
@@ -562,6 +613,6 @@ export function kindFor(type: string): WidgetKind {
     return kind;
 }
 
-export function buildWidget(def: WidgetDef, frame: Frame): WidgetModel {
-    return kindFor(def.type).build(def, frame);
+export function buildWidget(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): WidgetModel {
+    return kindFor(def.type).build(def, frame, highlight);
 }

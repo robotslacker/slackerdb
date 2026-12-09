@@ -15,6 +15,8 @@ import { DataStore } from './desk/data-store';
 import { DEFAULT_MAX_ROWS, toLabel } from './desk/data';
 import { escapeHtml, fill, formatValue } from './desk/format';
 import { buildWidget, kindFor, MappingError, sortRows, WIDGETS } from './desk/widgets';
+import { applyLinkage, clickTarget, describe, emits, highlightFor, LinkageState, matches } from './desk/linkage';
+import type { ClickParams, Predicate, Selection } from './desk/linkage';
 import type { FilterModel, KpiModel, TableModel, WidgetKind, WidgetModel } from './desk/widgets';
 import { WIDGET_TYPES } from './desk/types';
 import type { DashboardDef, Frame, WidgetDef, WidgetType } from './desk/types';
@@ -42,8 +44,12 @@ echarts.use([
  *  - 方法 `addWidget(json)` / `removeWidget(id)` / `selectWidget(id)`：设计器增删组件、高亮选中（不触发 widget-selected）；
  *  - 方法 `getStats()` / `getRequestCount()`：测试用；`whenSettled(timeoutMs)`：等所有图表动画结束（截图/测试用）；
  *  - 方法 `exportSvg(id)` / `downloadSvg(id)` / `exportExcel(id)` / `buildPrintHtml(title)` / `printDashboard(title)`；
+ *  - 方法 `getLinkage()` / `clearLinkage()` / `setRefreshPaused(bool)` / `isRefreshPaused()`；测试用 `itemPoint(id, s, i)`；
  *  - 事件 `layout-changed`（detail.layout）、`widget-selected`（detail.id）、`widget-added`（detail.widget）、
- *    `filter-changed`（detail = {widgetId, field, control, values}，D4 的联动在此基础上实现）。
+ *    `filter-changed`（detail = {widgetId, field, control, values}）、`linkage-changed`（detail.selections，JSON）。
+ *
+ * 联动（D4，desk/linkage.ts）：点击柱/扇区/散点/树节点/表格单元格或操作筛选器发出选择，其他组件对已缓存的行
+ * 过滤后重绘、不重新取数；发出者只高亮。组件上方的联动条列出当前选择，可逐个去掉或全部清除，并可暂停全部自动刷新。
  *
  * 取数失败时保留上一次的数据，只在组件头部显示错误角标；映射错误（字段名不对等）显示在组件内。
  */
@@ -63,6 +69,8 @@ interface WidgetRuntime {
     lastError: string | null;
     mappingError: string | null;
     frame: Frame | null;
+    /** 联动过滤后的数据（没有适用的选择时就是 frame） */
+    view: Frame | null;
     model: WidgetModel | null;
     timer: number | null;
     observer: ResizeObserver | null;
@@ -73,6 +81,8 @@ interface WidgetRuntime {
     page: number;
     // 筛选器当前值
     filterValues: unknown[];
+    // 表格当前页的行（点击单元格发出联动用）
+    pageRows: Record<string, unknown>[];
 }
 
 const LOCAL_CSS = `
@@ -118,6 +128,16 @@ const LOCAL_CSS = `
 .dd-filter-range { display: flex; gap: 4px; align-items: center; }
 .dd-selected > .grid-stack-item-content { outline: 2px solid #2f6fed; }
 .dd-actions { display: flex; gap: 4px; }
+.dd-linkbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; padding: 0 0 6px; color: #5c6573; }
+.dd-linkbar[hidden] { display: none; }
+.dd-chip { display: inline-flex; gap: 4px; align-items: center; background: #e8effd; color: #1f4fb5; border-radius: 10px; padding: 1px 4px 1px 8px; }
+.dd-chip button { border: 0; background: transparent; cursor: pointer; color: inherit; padding: 0 3px; font-size: 12px; }
+.dd-linkbar > button { font-size: 12px; padding: 1px 8px; cursor: pointer; border: 1px solid #c8cdd6; background: #fff; border-radius: 3px; }
+.dd-linkbar .dd-spacer { flex: 1; }
+.dd-table td.dd-click { cursor: pointer; }
+.dd-table tr.dd-dim td { opacity: 0.4; }
+.dd-table td.dd-hl { background: #e8effd; font-weight: 600; }
+.dd-head .dd-linked { color: #1f4fb5; font-weight: 400; font-size: 11px; }
 `;
 
 const DEFAULT_LABELS: Record<string, string> = {
@@ -138,7 +158,15 @@ const DEFAULT_LABELS: Record<string, string> = {
     'err.unknownType': 'Unknown widget type "{0}"',
     'err.missingOption': 'Custom widget has no ECharts option',
     'err.unsupported': 'ECharts feature "{0}" is not available in dbDesk',
-    'err.render': 'Chart error: {0}'
+    'err.render': 'Chart error: {0}',
+    rowsFiltered: '{0} of {1} rows · fetch #{2}',
+    truncatedLinked: 'Only the first {0} of {1} rows reached the browser; linked results may be incomplete',
+    linkage: 'Linked:',
+    clearLinkage: 'Clear all',
+    removeSelection: 'Remove',
+    pauseRefresh: 'Pause refresh',
+    resumeRefresh: 'Resume refresh',
+    refreshPaused: 'Auto refresh paused'
 };
 
 let instanceCounter = 0;
@@ -156,10 +184,13 @@ class DeskDashboardElement extends HTMLElement {
     private dataBaseValue = 'desk/data';
     private suppressChange = false;
     private labels: Record<string, string> = { ...DEFAULT_LABELS };
+    private readonly linkage = new LinkageState();
+    private linkBar: HTMLElement | null = null;
+    private refreshPaused = false;
     private readonly store = new DataStore('desk/data', (url, init) => fetch(url, init), document.baseURI);
     private readonly onVisibility = () => {
-        // 回到前台立即补刷一次开了自动刷新的组件
-        if (document.visibilityState === 'visible') {
+        // 回到前台立即补刷一次开了自动刷新的组件（暂停全部刷新时不补）
+        if (document.visibilityState === 'visible' && !this.refreshPaused) {
             for (const runtime of this.widgets.values()) {
                 if ((runtime.def.refreshSeconds ?? 0) > 0) {
                     void this.load(runtime);
@@ -179,6 +210,7 @@ class DeskDashboardElement extends HTMLElement {
             this.labels = { ...DEFAULT_LABELS };
         }
         this.renderPalette();
+        this.renderLinkBar();
     }
 
     private label(key: string, ...args: unknown[]): string {
@@ -250,7 +282,11 @@ class DeskDashboardElement extends HTMLElement {
         const frame = document.createElement('div');
         frame.className = 'dd-frame';
         frame.appendChild(this.gridHost);
+        this.linkBar = document.createElement('div');
+        this.linkBar.className = 'dd-linkbar';
+        this.linkBar.hidden = true;
         this.root.appendChild(this.toolbar);
+        this.root.appendChild(this.linkBar);
         this.root.appendChild(frame);
 
         const grid = GridStack.init({
@@ -312,6 +348,9 @@ class DeskDashboardElement extends HTMLElement {
         }
         const previousRender = runtime.kind?.render;
         runtime.def = { ...def, layout: runtime.def.layout };
+        if (!emits(runtime.def) && this.linkage.removeSource(def.id)) {
+            this.linkageChanged();
+        }
         runtime.kind = this.safeKind(runtime.def.type);
         runtime.titleEl.textContent = runtime.def.title ?? runtime.def.id;
         this.renderActions(runtime);
@@ -365,6 +404,11 @@ class DeskDashboardElement extends HTMLElement {
         this.disposeRuntime(runtime);
         this.widgets.delete(id);
         this.grid.removeWidget(runtime.item, true, false);
+        if (this.linkage.removeSource(id)) {
+            this.linkageChanged();
+        } else {
+            this.renderLinkBar();
+        }
         this.emitLayout();
     }
 
@@ -380,6 +424,68 @@ class DeskDashboardElement extends HTMLElement {
         }
     }
 
+    /** 当前联动选择（JSON 数组：{source, field, predicate}）。 */
+    getLinkage(): string {
+        return JSON.stringify(this.linkage.list());
+    }
+
+    clearLinkage(): void {
+        if (this.linkage.clear()) {
+            this.linkageChanged();
+        }
+    }
+
+    /** 暂停/恢复全部自动刷新；恢复时立即补刷开了自动刷新的组件。 */
+    setRefreshPaused(paused: boolean): void {
+        if (this.refreshPaused === paused) {
+            return;
+        }
+        this.refreshPaused = paused;
+        if (!paused) {
+            for (const runtime of this.widgets.values()) {
+                if ((runtime.def.refreshSeconds ?? 0) > 0) {
+                    void this.load(runtime);
+                }
+            }
+        }
+        this.renderLinkBar();
+    }
+
+    isRefreshPaused(): boolean {
+        return this.refreshPaused;
+    }
+
+    /** 测试用：第 seriesIndex 个系列第 dataIndex 项在页面上的坐标（柱/扇区/散点/树节点的中心）。 */
+    itemPoint(id: string, seriesIndex: number, dataIndex: number): { x: number; y: number } | null {
+        const runtime = this.widgets.get(id);
+        const chart = runtime?.chart as unknown as { getModel(): any } | null;
+        if (!runtime || !chart) {
+            return null;
+        }
+        const layout = chart.getModel().getSeriesByIndex(seriesIndex)?.getData().getItemLayout(dataIndex);
+        if (!layout) {
+            return null;
+        }
+        let x: number;
+        let y: number;
+        if (Array.isArray(layout)) {
+            [x, y] = layout;
+        } else if (layout.cx !== undefined) {
+            const angle = (layout.startAngle + layout.endAngle) / 2;
+            const r = ((layout.r0 ?? 0) + layout.r) / 2;
+            x = layout.cx + r * Math.cos(angle);
+            y = layout.cy + r * Math.sin(angle);
+        } else if (layout.width !== undefined) {
+            x = layout.x + layout.width / 2;
+            y = layout.y + layout.height / 2;
+        } else {
+            x = layout.x;
+            y = layout.y;
+        }
+        const box = runtime.body.getBoundingClientRect();
+        return { x: box.left + x, y: box.top + y };
+    }
+
     getStats(): Record<string, unknown> {
         const result: Record<string, unknown> = {};
         for (const [id, runtime] of this.widgets) {
@@ -390,6 +496,7 @@ class DeskDashboardElement extends HTMLElement {
                 lastError: runtime.lastError,
                 mappingError: runtime.mappingError,
                 rows: runtime.frame?.rows.length ?? 0,
+                viewRows: runtime.view?.rows.length ?? 0,
                 truncated: runtime.frame?.truncated ?? false,
                 title: runtime.titleEl.textContent,
                 width: runtime.body.clientWidth,
@@ -466,20 +573,22 @@ class DeskDashboardElement extends HTMLElement {
     /** 当前数据写成 xlsx 并下载（表格按显示列与排序）。返回 JSON 字符串 {bytes, ms, rows}，测试用。 */
     async exportExcel(id: string): Promise<string> {
         const runtime = this.widgets.get(id);
-        if (!runtime || !runtime.frame) {
+        const data = runtime?.view ?? runtime?.frame;
+        if (!runtime || !data) {
             return '{}';
         }
         const started = performance.now();
         let header: string[];
         let fields: string[];
-        let rows = runtime.frame.rows;
+        // 导出看到的数据：联动过滤后的行
+        let rows = data.rows;
         if (runtime.model?.kind === 'table') {
             header = runtime.model.columns.map(c => c.label);
             fields = runtime.model.columns.map(c => c.field);
             rows = sortRows(rows, runtime.sortField, runtime.sortDir);
         } else {
-            header = runtime.frame.columns;
-            fields = runtime.frame.columns;
+            header = data.columns;
+            fields = data.columns;
         }
         const cell = (value: unknown): string | number | boolean | null =>
             value === null || value === undefined ? null
@@ -581,6 +690,7 @@ class DeskDashboardElement extends HTMLElement {
             this.disposeRuntime(runtime);
         }
         this.widgets.clear();
+        this.linkage.clear();
         this.suppressChange = true;
         this.grid.removeAll(true);
         let def: DashboardDef = { widgets: [] };
@@ -637,14 +747,15 @@ class DeskDashboardElement extends HTMLElement {
         this.grid!.makeWidget(item, { id: def.id, ...layout });
         const runtime: WidgetRuntime = {
             def, kind: this.safeKind(def.type), item, titleEl, metaEl, badgeEl, actionsEl, body,
-            chart: null, instanceSeq: 0, fetches: 0, lastError: null, mappingError: null, frame: null, model: null,
-            timer: null, observer: null, loadSeq: 0, sortField: null, sortDir: 'asc', page: 0, filterValues: []
+            chart: null, instanceSeq: 0, fetches: 0, lastError: null, mappingError: null, frame: null, view: null, model: null,
+            timer: null, observer: null, loadSeq: 0, sortField: null, sortDir: 'asc', page: 0, filterValues: [], pageRows: []
         };
         this.widgets.set(def.id, runtime);
         this.renderActions(runtime);
         this.mountBody(runtime);
         this.schedule(runtime);
         void this.load(runtime);
+        this.renderLinkBar();
         return runtime;
     }
 
@@ -687,6 +798,7 @@ class DeskDashboardElement extends HTMLElement {
         }
         runtime.chart = echarts.init(runtime.body, undefined, { renderer: 'canvas' });
         runtime.instanceSeq = ++instanceCounter;
+        runtime.chart.on('click', params => this.onChartClick(runtime, params as unknown as ClickParams & { event?: { event?: MouseEvent } }));
         runtime.observer = new ResizeObserver(() => runtime.chart?.resize());
         runtime.observer.observe(runtime.body);
     }
@@ -699,11 +811,12 @@ class DeskDashboardElement extends HTMLElement {
         const seconds = runtime.def.refreshSeconds ?? 0;
         if (seconds > 0) {
             runtime.timer = window.setInterval(() => {
-                if (document.visibilityState === 'visible') {
+                if (document.visibilityState === 'visible' && !this.refreshPaused) {
                     void this.load(runtime);
                 }
             }, seconds * 1000);
         }
+        this.renderLinkBar();
     }
 
     // ------------------------------------------------------------ 取数与渲染
@@ -760,7 +873,8 @@ class DeskDashboardElement extends HTMLElement {
             return;
         }
         try {
-            runtime.model = buildWidget(runtime.def, frame);
+            runtime.view = applyLinkage(runtime.def, frame, this.linkage);
+            runtime.model = buildWidget(runtime.def, runtime.view, highlightFor(runtime.def, this.linkage));
             runtime.mappingError = null;
         } catch (e) {
             runtime.model = null;
@@ -796,7 +910,12 @@ class DeskDashboardElement extends HTMLElement {
 
     private updateHead(runtime: WidgetRuntime): void {
         const frame = runtime.frame;
-        runtime.metaEl.textContent = frame && runtime.def.source?.service ? this.label('rows', frame.rows.length, runtime.fetches) : '';
+        const view = runtime.view;
+        const filtered = !!frame && !!view && view !== frame;
+        runtime.metaEl.textContent = !frame || !runtime.def.source?.service ? ''
+            : filtered ? this.label('rowsFiltered', view!.rows.length, frame.rows.length, runtime.fetches)
+                : this.label('rows', frame.rows.length, runtime.fetches);
+        runtime.metaEl.classList.toggle('dd-linked', filtered);
         runtime.badgeEl.className = 'dd-badge';
         runtime.badgeEl.textContent = '';
         runtime.badgeEl.title = '';
@@ -807,7 +926,8 @@ class DeskDashboardElement extends HTMLElement {
         } else if (frame?.truncated) {
             runtime.badgeEl.classList.add('dd-trunc-badge');
             runtime.badgeEl.textContent = '⋯';
-            runtime.badgeEl.title = this.label('truncated', frame.rows.length, frame.totalRows);
+            runtime.badgeEl.title = filtered ? this.label('truncatedLinked', frame.rows.length, frame.totalRows)
+                : this.label('truncated', frame.rows.length, frame.totalRows);
         }
     }
 
@@ -846,17 +966,29 @@ class DeskDashboardElement extends HTMLElement {
         const rows = sortRows(model.rows, runtime.sortField, runtime.sortDir);
         const start = runtime.page * model.pageSize;
         const pageRows = rows.slice(start, start + model.pageSize);
+        if (interactive) {
+            runtime.pageRows = pageRows;
+        }
+        // 本表格发出的选择：选中单元格高亮，同字段未选中的行变淡
+        const own = interactive ? highlightFor(runtime.def, this.linkage) : [];
+        const clickable = interactive && emits(runtime.def);
         const head = model.columns.map(c => {
             const arrow = runtime.sortField === c.field ? (runtime.sortDir === 'asc' ? ' ▲' : ' ▼') : '';
             const width = c.width ? ` style="width:${Number(c.width)}px"` : '';
             return `<th data-field="${escapeHtml(c.field)}"${width} class="${c.numeric ? 'dd-num' : ''}">${escapeHtml(c.label)}${interactive ? arrow : ''}</th>`;
         }).join('');
-        const body = pageRows.map(row => '<tr>' + model.columns.map(c => {
-            const value = row[c.field];
-            const text = value === null || value === undefined ? ''
-                : c.numeric || c.format ? formatValue(value, c.format) : toLabel(value);
-            return `<td class="${c.numeric ? 'dd-num' : ''}">${escapeHtml(text)}</td>`;
-        }).join('') + '</tr>').join('');
+        const body = pageRows.map((row, r) => {
+            const dim = own.length > 0 && own.some(h => model.columns.some(c => c.field === h.field) && !matches(row[h.field], h.predicate));
+            return `<tr${dim ? ' class="dd-dim"' : ''}>` + model.columns.map(c => {
+                const value = row[c.field];
+                const text = value === null || value === undefined ? ''
+                    : c.numeric || c.format ? formatValue(value, c.format) : toLabel(value);
+                const hl = own.some(h => h.field === c.field && matches(value, h.predicate));
+                const cls = [c.numeric ? 'dd-num' : '', clickable ? 'dd-click' : '', hl ? 'dd-hl' : ''].filter(Boolean).join(' ');
+                const data = clickable ? ` data-r="${r}" data-f="${escapeHtml(c.field)}"` : '';
+                return `<td class="${cls}"${data}>${escapeHtml(text)}</td>`;
+            }).join('') + '</tr>';
+        }).join('');
         return `<table class="dd-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
     }
 
@@ -880,6 +1012,13 @@ class DeskDashboardElement extends HTMLElement {
             runtime.page = 0;
             this.renderTable(runtime, model);
         }));
+        runtime.body.querySelectorAll<HTMLElement>('td[data-f]').forEach(td => td.addEventListener('click', event => {
+            const row = runtime.pageRows[Number(td.dataset.r)];
+            const field = td.dataset.f!;
+            if (row && this.linkage.toggle(runtime.def.id, field, row[field], event.ctrlKey || event.metaKey)) {
+                this.linkageChanged();
+            }
+        }));
         runtime.body.querySelectorAll<HTMLButtonElement>('button[data-page]').forEach(button => {
             button.addEventListener('mousedown', event => event.stopPropagation());
             button.addEventListener('click', () => {
@@ -891,11 +1030,12 @@ class DeskDashboardElement extends HTMLElement {
 
     private renderFilter(runtime: WidgetRuntime, model: FilterModel): void {
         const id = `dd-f-${runtime.def.id}`;
-        const selected = new Set(runtime.filterValues.map(v => JSON.stringify(v)));
+        // 按 toLabel 比较：别的组件（如图表点击）发来的值可能是类目文字，候选值是原始类型
+        const selected = new Set(runtime.filterValues.map(v => toLabel(v)));
         let control = '';
         if (model.control === 'multi') {
             control = `<div class="dd-filter-multi">` + model.choices.map((c, i) =>
-                `<label><input type="checkbox" data-index="${i}"${selected.has(JSON.stringify(c.value)) ? ' checked' : ''}> ${escapeHtml(c.label)}</label>`).join('') + `</div>`;
+                `<label><input type="checkbox" data-index="${i}"${selected.has(toLabel(c.value)) ? ' checked' : ''}> ${escapeHtml(c.label)}</label>`).join('') + `</div>`;
         } else if (model.control === 'text') {
             control = `<input type="search" id="${id}" value="${escapeHtml(String(runtime.filterValues[0] ?? ''))}">`;
         } else if (model.control === 'date-range') {
@@ -903,7 +1043,7 @@ class DeskDashboardElement extends HTMLElement {
                 + `–<input type="date" data-bound="1" value="${escapeHtml(String(runtime.filterValues[1] ?? ''))}"></div>`;
         } else {
             control = `<select id="${id}"><option value="-1">${escapeHtml(this.label('all'))}</option>` + model.choices.map((c, i) =>
-                `<option value="${i}"${selected.has(JSON.stringify(c.value)) ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('') + `</select>`;
+                `<option value="${i}"${selected.has(toLabel(c.value)) ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('') + `</select>`;
         }
         // 组件有标题时不再重复字段名
         const caption = runtime.def.title ? '' : `<label for="${id}">${escapeHtml(model.field)}</label>`;
@@ -913,6 +1053,16 @@ class DeskDashboardElement extends HTMLElement {
             this.dispatchEvent(new CustomEvent('filter-changed', {
                 detail: { widgetId: runtime.def.id, field: model.field, control: model.control, values }
             }));
+            if (!emits(runtime.def)) {
+                return;
+            }
+            const predicate: Predicate = model.control === 'text' ? { op: 'contains', text: String(values[0] ?? '') }
+                : model.control === 'date-range' ? { op: 'between', from: (values[0] as string | null) ?? null, to: (values[1] as string | null) ?? null }
+                    : { op: 'in', values };
+            const changed = this.linkage.set({ source: runtime.def.id, field: model.field, predicate });
+            if (changed) {
+                this.linkageChanged();
+            }
         };
         runtime.body.querySelectorAll<HTMLElement>('input,select').forEach(el => el.addEventListener('mousedown', e => e.stopPropagation()));
         if (model.control === 'multi') {
@@ -963,6 +1113,115 @@ class DeskDashboardElement extends HTMLElement {
                 runtime.frame = this.pooledFrame(field);
                 this.render(runtime);
             }
+        }
+    }
+
+    // ------------------------------------------------------------ 联动
+
+    private onChartClick(runtime: WidgetRuntime, params: ClickParams & { event?: { event?: MouseEvent } }): void {
+        const target = clickTarget(runtime.def, params);
+        if (!target) {
+            return;
+        }
+        const native = params.event?.event;
+        const additive = !!native && (native.ctrlKey || native.metaKey);
+        let changed: boolean;
+        if (target.predicate) {
+            // 路径树：再次点击同一节点取消
+            const current = this.linkage.get(target.field);
+            const same = current?.source === runtime.def.id && JSON.stringify(current.predicate) === JSON.stringify(target.predicate);
+            changed = same ? this.linkage.remove(target.field)
+                : this.linkage.set({ source: runtime.def.id, field: target.field, predicate: target.predicate });
+        } else {
+            changed = this.linkage.toggle(runtime.def.id, target.field, target.value, additive);
+        }
+        if (changed) {
+            this.linkageChanged();
+        }
+    }
+
+    /** 选择变了：同步筛选器控件、所有组件在已缓存数据上重绘、更新联动条、通知外部。 */
+    private linkageChanged(): void {
+        for (const runtime of this.widgets.values()) {
+            const field = runtime.def.mapping?.field;
+            if (runtime.def.type === 'filter' && field) {
+                runtime.filterValues = this.filterValuesFor(runtime.def.id, field, runtime.filterValues);
+            }
+        }
+        for (const runtime of this.widgets.values()) {
+            if (runtime.frame) {
+                this.render(runtime);
+            }
+        }
+        this.renderLinkBar();
+        this.dispatchEvent(new CustomEvent('linkage-changed', { detail: { selections: this.getLinkage() } }));
+    }
+
+    /** 筛选器控件应显示的值：别的组件改了同一字段时跟着变，字段的选择被清除时清空。 */
+    private filterValuesFor(id: string, field: string, current: unknown[]): unknown[] {
+        const selection: Selection | undefined = this.linkage.get(field);
+        if (!selection) {
+            return [];
+        }
+        if (selection.source === id) {
+            return current;
+        }
+        return selection.predicate.op === 'in' ? selection.predicate.values : [];
+    }
+
+    private renderLinkBar(): void {
+        const bar = this.linkBar;
+        if (!bar) {
+            return;
+        }
+        const selections = this.linkage.list();
+        const refreshing = Array.from(this.widgets.values()).some(r => (r.def.refreshSeconds ?? 0) > 0);
+        bar.hidden = selections.length === 0 && !refreshing && !this.refreshPaused;
+        bar.replaceChildren();
+        if (selections.length) {
+            const caption = document.createElement('span');
+            caption.textContent = this.label('linkage');
+            bar.appendChild(caption);
+            for (const selection of selections) {
+                const chip = document.createElement('span');
+                chip.className = 'dd-chip';
+                chip.dataset.field = selection.field;
+                const text = document.createElement('span');
+                text.textContent = describe(selection);
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.textContent = '✕';
+                remove.title = this.label('removeSelection');
+                remove.addEventListener('click', () => {
+                    if (this.linkage.remove(selection.field)) {
+                        this.linkageChanged();
+                    }
+                });
+                chip.append(text, remove);
+                bar.appendChild(chip);
+            }
+            const clear = document.createElement('button');
+            clear.type = 'button';
+            clear.className = 'dd-clear-linkage';
+            clear.textContent = this.label('clearLinkage');
+            clear.addEventListener('click', () => this.clearLinkage());
+            bar.appendChild(clear);
+        }
+        const spacer = document.createElement('span');
+        spacer.className = 'dd-spacer';
+        bar.appendChild(spacer);
+        if (refreshing || this.refreshPaused) {
+            if (this.refreshPaused) {
+                const note = document.createElement('span');
+                note.textContent = this.label('refreshPaused');
+                bar.appendChild(note);
+            }
+            const pause = document.createElement('button');
+            pause.type = 'button';
+            pause.className = 'dd-pause-refresh';
+            pause.textContent = this.label(this.refreshPaused ? 'resumeRefresh' : 'pauseRefresh');
+            pause.addEventListener('click', () => this.setRefreshPaused(!this.refreshPaused));
+            bar.appendChild(pause);
         }
     }
 

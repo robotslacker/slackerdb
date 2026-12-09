@@ -330,7 +330,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 | **D1 架构清理** ✅ | 按 3.1 删除数据集/图表/服务端渲染；`DefinitionService` kind 调整；新增 `DataProxyController`；新模型与 Store | 编译通过、测试通过；导航不再有数据集/图表；代理能转发任意已注册服务 |
 | **D2 前端运行时** ✅ | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
 | **D3 仪表板设计器** ✅ | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
-| **D4 联动 + 刷新** | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
+| **D4 联动 + 刷新** ✅ | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
 | **D5 导出 + 打印** | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
 | **D6 门户** | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
 | **D7 SQL 控制台** | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
@@ -372,6 +372,16 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **组件 id**：浏览器拖入与 Java 复制都按 `w1`、`w2`…… 取第一个未用的（原来是时间戳）。
 - **没做**：S0 原型（`ui/spike/*` 与 `/desk/data/{version}/{name}`）**推迟到 D5 删除**——`S0SpikeTest` / `S4ExportTest` 仍是自动刷新开关、窄屏浏览态、10 万行导出的唯一覆盖，D5 把它们改到真实仪表板上再删。组件参数绑定筛选器仍按第 7 章 #5 不做。
 - **验证**：新增 Java 单测 16 个（`WidgetSchemaTest`、`WidgetEditsTest`、`ServicePreviewTest`）；`D3DesignerTest` 只用拖拽与表单搭出柱/线图、带参数的表格、带格式的 KPI，覆盖试取数、映射、改样式不重建实例、改类型、刷新、复制/删除、非法 JSON、未保存确认、保存后重开、离开页面确认，以及端点不可达的提示；浏览器用例 D1/D2/D3/S0/S4 共 18 个连续三轮通过（1 个重启用例按约定手动跑）。
+
+### D4 完成记录（2026-12-08）
+
+- **结构**：联动逻辑是纯模块 `frontend/src/desk/linkage.ts`（`LinkageState`、谓词 `in / contains / between / prefix`、`applyLinkage`、`clickTarget`、`highlightFor`），由 `node:test` 覆盖；`widgets.ts` 的 build 增加 `highlight` 参数（发出者高亮）；`desk-dashboard.ts` 负责点击、重绘与联动条。
+- **行为**：按 4.4 / 4.5 实现，细则写进 `DBDESK-WIDGET-DATA-GUIDE.md` 第 7 章与 3.6、3.9。与 4.4 原文相比的补充：Ctrl/⌘ 单击多选；表格按单元格发出（点哪列筛哪列）；路径树按路径前缀筛子孙；筛选器不按自己字段上的选择收窄候选值（否则选一次就换不了），但随其他字段级联；别的组件改了筛选器的字段时控件同步显示。
+- **刷新**：仪表板级"暂停 / 恢复自动刷新"放在联动条右侧（有组件开了自动刷新才出现）；恢复时立即补刷。请求合并、页面隐藏暂停、失败保留旧数据在 D2 已有。
+- **设计器**：联动段新增"字段对应"（`region=area, month=m` → `linkage.fields`），格式错误就地提示、定义不变。
+- **对外**：`<desk-dashboard>` 新增 `getLinkage()`、`clearLinkage()`、`setRefreshPaused()`、`isRefreshPaused()`、事件 `linkage-changed`；Excel 导出改为导出联动过滤后的行（看到什么导什么）。
+- **不做**：选择不持久化（刷新页面即清空），不回写到服务参数（第 7 章 #5）。
+- **验证**：前端单测 42 个（新增 linkage 10 个）；Java 单测新增字段对应解析；`D4LinkageTest` 两个用例（联动规则逐条 + 请求数不变；自动刷新保留选择、暂停/恢复）；D1–D4、S0、S4 浏览器用例共 20 个连续两轮通过。
 
 ### 测试策略
 

@@ -256,6 +256,38 @@ public final class WidgetEdits {
     }
 
     /**
+     * 联动字段对应（{@code linkage.fields}）：文本 {@code "region=area, month=m"}，空表示去掉；
+     * 格式不对抛 {@link LocalizedException}（error.dashboard.invalidLinkageFields），定义不变。
+     */
+    public static Map<String, Object> setLinkageFields(Map<String, Object> widget, String text) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        if (text != null && !text.isBlank()) {
+            for (String pair : text.split(",")) {
+                if (pair.isBlank()) {
+                    continue;
+                }
+                String[] parts = pair.split("=", -1);
+                if (parts.length != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+                    throw new LocalizedException("error.dashboard.invalidLinkageFields", pair.strip());
+                }
+                fields.put(parts[0].strip(), parts[1].strip());
+            }
+        }
+        Map<String, Object> copy = deepCopy(widget);
+        Map<String, Object> linkage = map(copy.get("linkage"));
+        putOrRemove(linkage, "fields", fields);
+        putOrRemove(copy, "linkage", linkage);
+        return copy;
+    }
+
+    /** {@code linkage.fields} → 编辑框文本。 */
+    public static String linkageFieldsText(Map<String, Object> widget) {
+        Map<String, Object> fields = map(map(widget.get("linkage")).get("fields"));
+        return fields.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue())
+                .collect(java.util.stream.Collectors.joining(", "));
+    }
+
+    /**
      * 写 JSON 对象字段（{@code option} / {@code optionOverride}）：空表示去掉；不是 JSON 对象时抛
      * {@link LocalizedException}（error.dashboard.invalidJson），定义不变。
      */

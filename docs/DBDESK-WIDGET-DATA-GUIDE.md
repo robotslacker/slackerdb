@@ -84,7 +84,7 @@ dbserver 返回列式结构：
 | `optionOverride` | 否 | 图表类组件：深合并到生成的 ECharts option 之上，见 4.2 |
 | `option` | custom 必填 | 原生 ECharts option，见第 4 章 |
 | `refreshSeconds` | 否 | 自动刷新间隔，0 / 不填 = 关闭；页面隐藏时暂停，回到前台立即补刷一次 |
-| `linkage` | 否 | 联动（D4 实现）：`{emit, listen, fields}` |
+| `linkage` | 否 | 联动：`{emit?: false, listen?: false, fields?: {选择的字段: 本组件的列}}`，缺省都开启，见第 7 章 |
 
 **请求合并**：同一时刻多个组件引用同一服务 + 同一参数（参数顺序无关）时只发一次请求。所以"一个服务喂多个组件"是推荐用法（样例里 `desk_products` 同时喂 KPI、筛选器、饼图、散点图、表格，只请求一次）。
 
@@ -194,7 +194,7 @@ select region, month, channel, amount from ... order by month, region, channel
 | `maxChoices` | 1000 | |
 
 候选值：有 `source` 时取该服务结果里 `field` 的去重值（"另一个服务提供候选值"）；**没有 `source` 时取仪表板上其他组件已到达数据里同名字段的去重值**。
-筛选器本身不显示数据。D2 只发出 `filter-changed` 事件；按选择过滤其他组件是 D4（联动）的内容。
+筛选器本身不显示数据，它的选择按第 7 章过滤其他组件：`select` / `multi` 为"等于其中之一"，`text` 为"包含（不分大小写）"，`date-range` 按 `yyyy-mm-dd` 比较（时间戳取日期部分，两端都含）。筛选器的候选值不受自己字段上的选择影响，但受其他字段的选择影响（级联）。别的组件选了同一字段时，筛选器控件跟着显示那个值。
 
 ### 3.7 树 `tree`
 
@@ -232,6 +232,8 @@ select region, month, channel, amount from ... order by month, region, channel
 ### 3.9 刷新
 
 `refreshSeconds`：0/不填关闭。同一服务被多个组件以不同间隔刷新时，各自按自己的间隔请求（同一时刻的会合并）。
+
+有组件开了自动刷新时，画布上方的联动条右侧有"暂停自动刷新"，暂停后所有组件都不再定时取数，恢复时立即补刷一次。页面在后台时同样不刷新、回到前台补刷（暂停中不补）。刷新后保留当前的联动选择，在新数据上重新过滤；刷新失败保留旧数据并显示 ⚠ 角标。
 
 ### 3.10 数值格式 `format`
 
@@ -272,7 +274,7 @@ select region, month, channel, amount from ... order by month, region, channel
   用到别的图表类型（如 sankey）或未提供的顶层组件（geo、toolbox、brush、timeline、graphic、calendar、parallel、singleAxis 等）时，
   组件内显示"dbDesk 未提供 ECharts 功能 xxx"（ECharts 自己遇到未注册类型只会画空白，所以 dbDesk 提前检查）。
   需要时把它加进 `desk-dashboard.ts` 的 `echarts.use` 和 `desk/widgets.ts` 的清单；
-- custom 组件参与刷新与导出；联动只作为接收方（D4）。
+- custom 组件参与刷新与导出；联动只作为接收方（过滤后的 `$rows` 重新注入），点击不发出选择。
 
 ### 4.2 `optionOverride`（内置图表的微调）
 
@@ -323,7 +325,7 @@ select region, month, channel, amount from ... order by month, region, channel
 | 字段映射 | 每个角色一个下拉，选项来自试取数的列（带类型）；也可以直接输入字段名 | `mapping`。带 * 的是必填，缺了会在下方提示。树图先选"数据形态"（父子表 / 路径列），只显示该形态用到的角色 |
 | 样式 | 按组件类型列出第 3 章的 `options` | `options`。只保存改过的项：选回默认值即从定义中删除 |
 | 刷新 | 关闭 / 10 / 30 / 60 / 300 / 600 秒，或直接输入秒数 | `refreshSeconds` |
-| 联动 | "点击本组件筛选其他组件""响应其他组件的筛选" | `linkage.emit` / `linkage.listen`（只在关闭时写 `false`）。D3 只保存设置，行为在 D4 |
+| 联动 | "点击本组件筛选其他组件""响应其他组件的筛选" | `linkage.emit` / `linkage.listen`（只在关闭时写 `false`）；"字段对应"填 `region=area, month=m` 写入 `linkage.fields` |
 | 高级 | 行数上限；图表类的 Option 覆盖 JSON；custom 的 ECharts Option JSON | `options.maxRows`、`optionOverride`、`option`。JSON 不是对象时报错、定义不变 |
 
 抽屉顶部还有**复制**（同样配置放在原组件下方）与**删除**。"定义 JSON"按钮仍保留为高级入口，应用即保存。
@@ -336,4 +338,35 @@ select region, month, channel, amount from ... order by month, region, channel
 - 组件 id 自动按 `w1`、`w2`…… 分配（取第一个没用过的）。
 
 验收（D3）：在空仪表板上只用拖拽与表单完成第 5 章同类的组件（柱/线图按月份 × 区域、带参数 `n=5` 的表格、带 ¥ 前缀与同比的 KPI），保存后重新打开仍一致。自动化见 `D3DesignerTest`（截图写到 `-Ddbdesk.d3.out`，缺省 `target/d3`）。
+
+## 7. 联动
+
+联动只在浏览器里进行：**对已经取到的行过滤后重绘，不重新请求服务**。
+
+**谁发出选择**
+
+| 组件 | 点击什么 | 选择 |
+|---|---|---|
+| 柱状图 / 折线图 | 柱子 / 数据点 | `x` 字段 = 该类目 |
+| 饼图 | 扇区 | `name` 字段 = 该扇区 |
+| 散点图 | 点 | 有 `series` 时为 `series` 字段 = 该系列，否则 `x` 字段 = 该点的 x |
+| 表格 | 任一单元格 | 该列 = 该单元格的值 |
+| 树（父子表） | 节点 | `id` 字段 = 该节点 id |
+| 树（路径式） | 节点 | `path` 字段以该节点的路径开头（含子孙） |
+| 筛选器 | 操作控件 | 见 3.6 |
+
+KPI 与 custom 不发出选择。再次单击已选中的唯一一项取消；按住 Ctrl（macOS 为 ⌘）单击在多个值之间加选/减选。
+
+**谁被过滤**：数据里有同名列的组件（或在 `linkage.fields` 里把选择的字段对应到了自己的列，如 `{"region": "area"}`）。没有这一列的组件不受影响。
+
+**规则**
+
+- 不同字段的选择之间是 AND；同一字段只保留最新一次选择（例如点了柱子 `region = East` 后再在筛选器里选 `West`，以筛选器为准）。
+- 发出选择的组件自己不被这个选择过滤，只高亮：图表里未选中的项变淡，表格里选中的单元格加底色、同列未选中的行变淡，树里选中的节点加粗。
+- `linkage.emit: false`：点击不发出；`linkage.listen: false`：不被任何选择过滤。
+- 画布上方的联动条列出当前所有选择，每项可单独去掉，也可"清除全部"。
+- 组件头部的行数在被过滤时显示为"过滤后 / 全部"（如 `24 of 96 rows`）。
+- **边界**：只能过滤到达浏览器的数据。组件因行数上限（`options.maxRows`，缺省 5 万）被截断时，⋯ 角标的提示会写明"联动结果可能不完整"。需要按条件回源取数的场景要在服务 SQL 里做参数化，联动目前不改服务参数。
+
+验收（D4）：`D4LinkageTest` 用 desk_sales（4 区域 × 12 月 × 2 渠道 = 96 行）搭一个含柱、饼、筛选器、KPI、表格的仪表板，逐条检查上面的规则、请求数不变、自动刷新保留选择、暂停与恢复。截图写到 `-Ddbdesk.d4.out`（缺省 `target/d4`）。
 

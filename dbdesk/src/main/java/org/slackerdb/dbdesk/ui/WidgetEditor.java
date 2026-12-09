@@ -596,7 +596,22 @@ class WidgetEditor extends VerticalLayout {
         listen.setId("widget-linkage-listen");
         emit.addValueChangeListener(e -> change(WidgetEdits.setLinkage(widget, emit.getValue(), listen.getValue()), false));
         listen.addValueChangeListener(e -> change(WidgetEdits.setLinkage(widget, emit.getValue(), listen.getValue()), false));
-        return new Component[] {emit, listen, hint(I18n.t("widget.linkage.help"))};
+        TextField fields = new TextField(I18n.t("widget.linkage.fields"));
+        fields.setId("widget-linkage-fields");
+        fields.setWidthFull();
+        fields.setPlaceholder("region=area");
+        fields.setHelperText(I18n.t("widget.linkage.fields.help"));
+        fields.setValue(WidgetEdits.linkageFieldsText(widget));
+        fields.addValueChangeListener(e -> {
+            try {
+                change(WidgetEdits.setLinkageFields(widget, e.getValue()), false);
+                fields.setInvalid(false);
+            } catch (RuntimeException ex) {
+                fields.setErrorMessage(I18n.message(ex));
+                fields.setInvalid(true);
+            }
+        });
+        return new Component[] {emit, listen, fields, hint(I18n.t("widget.linkage.help"))};
     }
 
     private Component[] advancedSection(WidgetSchema.Type schema) {
