@@ -435,7 +435,19 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 **出现问题时交回**：
 
 - Windows 有 `0xC0000409`：`C:\Work\dumps\java.exe.*.dmp`（只交回一个），以及崩溃前后的 `<节点>.log` / `<节点>.out`。
-- Linux 再次出现「StandBy 活着但不服务」：先别 kill，`jstack <pid> > standby-zombie.jstack`（隔几秒取两次），再 `ss -ltnp | grep java` 看监听端口是否还在，然后再 kill。
+- 再次出现「StandBy 活着但不服务」（经某个节点的探测一直 `08001`）：先别 kill，按顺序取下面几样，再 kill：
+    1. `jstack <pid> > standby-zombie-1.jstack`，隔 5 秒再取一份 `-2`；
+    2. `ss -ltnp | grep java`：哪个 pid 在监听哪个端口；
+    3. `ps -ef | grep '[j]ava'`：同一节点是否有两个进程、被 kill 的旧进程是否还在；
+    4. S3 上的租约对象：路径在节点日志 `Node starting` 一行的 `lease=` 里（例如 `s3://m0-probe/m4-1796798964/lease.json`）。
+       隔 2 秒读两次，看 `holder`、`term`、`renew_count` 是否在变：
+
+       ```bash
+       # AK/SK 用本机 SILO 的凭据（不要写进任何提交的文件）
+       curl -s --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AK:$SK" \
+         http://127.0.0.1:9000/m0-probe/m4-1796798964/lease.json; echo
+       ```
+    5. `events.log` 里出事前最后一个场景（名称、编号、注入的是哪个节点），以及当时三个节点和 dbproxy 的日志。
 
 **2026-12-09 第三轮之后的变化**（Windows 结果见 [CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md) 第 7 节）：
 
