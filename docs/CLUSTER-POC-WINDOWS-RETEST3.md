@@ -77,7 +77,7 @@
 | 冒烟 `lake_mount` 不增长 | 通过：26 次挂载 min 469 / p50 632 / max 1409 ms，无增长趋势 |
 | `lease taken: 412` 消失 | 通过：冒烟、E、C 都是 0 次 |
 | 快照回收 | **部分通过**：16 个维护周期里 `expire_snapshots` ran 1 次、failed 15 次（`lost the head race 10 times`）；那 1 次把快照从约 35.5 万降到 17.5 万，仍有一半没回收 |
-| 静默崩溃 `0xC0000409` | **仍然存在**：E 轮 2 次（节点 c 11:01:16、节点 a 11:34:06），都在「暂停 9 秒 → 恢复 → 降级」之后约 4–5 秒；`.out` 无输出、无 hs_err；没抓到 `.dmp`（无管理员权限） |
+| 静默崩溃 `0xC0000409` | **仍然存在**：E 轮 2 次（节点 c 11:01:16、节点 a 11:34:06），都在「暂停 9 秒 → 恢复 → 降级」之后约 4–5 秒；WER 事件显示 faulting module 都是 `moraine.duckdb_extension+0x4319a5d`（与第二轮同一偏移），转储和定位见第 6 节 |
 | 2 小时混沌（闸口 3） | **未通过**：C 在 59 分钟、slow-attach 场景处进入 attaching halt 循环 |
 
 **与第二轮的对比**：第二轮用的 `b20c4052` + 8MB，C 跑满 120 分钟、attach p50 1835 ms、没有 attach halt 循环；
@@ -89,6 +89,98 @@
 **没能做的**：A（全部场景 ×30，7.8 节标为可选）没跑；C 只跑了 59 分钟，不满足 2 小时条件；
 WER 转储需要管理员，静默崩溃仍缺 `.dmp`。
 
-## 6. 原始数据
 
-`C:\Work\slackerdb\poc-runs\m4-r3-smoke`、`m4-r3-E`、`m4-r3-C`。
+## 6. 静默崩溃的转储与定位（2026-12-09 追加）
+
+打开转储设置时发现：Windows 之前已经把这些崩溃的 minidump 写到了
+`C:\Users\crzx_\AppData\Local\CrashDumps`，四个都在：
+
+| 文件 | 时间 | 对应 |
+| --- | --- | --- |
+| `java.exe.8212.dmp`（9.3 MB） | 11:01:16 | 第三轮 E，节点 c |
+| `java.exe.9004.dmp`（9.6 MB） | 11:34:06 | 第三轮 E，节点 a |
+| `java.exe.21436.dmp`（9.4 MB） | 02:50:20 | 第二轮 E |
+| `java.exe.16620.dmp`（9.6 MB） | 03:26:11 | 第二轮 E |
+
+**WER 事件日志（Application，Event ID 1000）给出故障模块**：
+
+```
+Faulting application name: java.exe, version: 21.0.10.0
+Faulting module name: moraine.duckdb_extension, version: 0.0.0.0
+Exception code: 0xc0000409
+Fault offset: 0x0000000004319a5d
+```
+
+两次（11:01:13 和 11:34:03）的 **faulting module 和 fault offset 完全相同**（都是
+`moraine.duckdb_extension+0x4319a5d`），说明是同一个确定性路径，不是随机的内存破坏。
+崩溃都发生在「旧主降级后 3–5 秒、维护开启」，指向 moraine 在 store 关闭/降级后仍在跑的后台任务。
+
+**新的转储设置已经验证生效**：在 `HKLM\...\LocalDumps\java.exe` 配好 `DumpFolder=C:\Work\dumps`、
+`DumpType=2`（完整转储）之后，用一个故意 `Environment.FailFast` 的 `java.exe` 试了一次，
+`C:\Work\dumps\java.exe.11456.dmp` 正常生成。下一次 0xC0000409 会写完整转储（约 2–4 GB），
+可以直接交给 moraine 侧分析。注意这台机器没有装 cdb/windbg，现有 minidump 只能用 WER 事件里的
+模块+偏移定位，要栈还需要装调试器或用完整转储。
+
+**复现尝试**：配置好之后又跑了一轮维护开启的 40 分钟混沌（`m4-r3-dump`，40 次注入，零写错）。
+这次没有再触发 `0xC0000409`（`C:\Work\dumps` 里没有新转储），但在第 27 次注入（attach-crash）时又进入了
+attaching halt 循环（21 次 halt，term 20→43，60 秒无成功写入），之后自行恢复。说明：
+
+- attach 4 秒余量的问题在维护开启时同样会出现；
+- `0xC0000409` 不是每次 pause+降级都会触发（E 轮 17 次 pause 里 2 次，这轮 4 次 pause 里 0 次），
+  要拿完整转储可能得多跑几轮。
+## 7. 复核（Mac，2026-12-09）
+
+### 7.1 C 轮的 halt 循环：整机变慢，加上 4 秒硬上限
+
+- 挂载各阶段是**一起**变慢的，包括不经过 moraine 的 `duckdb_start`（新建 DuckDB 实例、加载扩展）和 `rest`（确认任期、开监听）：
+
+  | 轮次 | attach p50 | duckdb_start | lake_mount | rest |
+  | --- | --- | --- | --- | --- |
+  | 第二轮冒烟 | 1960 | 752 | 763 | 293 |
+  | 第三轮冒烟 | 2044 | 870 | 644 | 369 |
+  | 第二轮 C | 1839 | 668 | 712 | 283 |
+  | 第三轮 C | 2706 | 983 | 1066 | 457 |
+
+  冒烟两轮几乎相同，所以新扩展本身没有把挂载变慢多少。第三轮 C 里各阶段随时间一起上涨（`duckdb_start` 750 → 1145，`rest` 276 → 595），这是机器整体变慢，原因从日志里看不出来。
+- 13:12:52 起是 21 次连续的 `attaching term N took longer than 4000 ms`：
+  - 每次 `duckdb_start` 约 2 秒、`lake_mount` 约 1.8 秒，正好越过 4 秒；
+  - 每 9 秒有一个节点上任、被 halt、再重启，重启 JVM、加载 92 MB 扩展又让机器更忙；
+  - 集群一直没有主，停不下来。
+- **这暴露的是设计问题**：
+  - 挂载看门狗的初衷是抓「挂载卡死不返回」（凭据错误时的无限重试）；
+  - 挂载期间租约线程照常续约，`confirmPrimary` 也会复读确认，所以「`attach_timeout` 必须小于租约 TTL」并不是安全上的要求；
+  - 4 秒的硬上限把「健康但稍慢」的挂载也杀掉了，机器一慢就从「换主稍慢」变成「永远没有主」。
+- **建议**（待决定）：把看门狗改为只抓卡死（例如 15 秒），4 秒作为目标值只记录、不 halt。代价是机器很慢时单次换主可能超过 10 秒，但不会陷入循环。
+
+### 7.2 快照过期：持续高频写入下，大批量过期仍然落不了地（上游问题，Mac 已复现）
+
+Windows E 轮 `expire_snapshots` 16 次失败 15 次（`lost the head race 10 times`）。在 Mac + SILO 上用同一扩展（`7297573` 的代码）复现：
+- 先用一个写入线程持续写入（4 行一次的内联 INSERT，与 ChaosRunner 相同）；
+- 积累出一个有大量快照的湖；
+- 再在另一个连接上一边写入一边 `ducklake_expire_snapshots(older_than => now())`。
+
+| 积压 | 写入速度 | 结果 |
+| --- | --- | --- |
+| 3 万快照 | 82 次/秒 | 成功，299 ms |
+| 17.3 万快照 | 82 次/秒 | **失败**：1.8–2.7 秒内输掉 10 次（与 Windows 报错相同）；去掉 8MB 设置照样失败 |
+| 17.3 万快照 | 21 次/秒 | 成功，1.3 秒，期间来了 33 次提交（计划确实被复用了） |
+
+- 上游合并的 #595 让失败后的重试不必重新扫描，但每次尝试（校验持有的计划并提交）的耗时随计划大小增长。只要写入间隔比这个耗时短，每次都会被抢先，最多 10 次后放弃。
+- 积压一旦失败，下一次维护要过期的更多，越滚越大：Windows E 轮唯一成功的一次也只回收了一半。
+- 不是 8MB 设置引起的，也不是内联数据导致计划无法复用（只有 INSERT 时不产生内联 key 的写）。
+- **SlackerDB 侧的缓解**（待验证）：让每次维护的选择小一些。默认是每 10 分钟或每 2 万个快照一次、过期 1 小时以前的快照，Windows 上每秒约 50 次提交时，每次要过期 2–3 万个快照。可以试 `lake.moraine.option.MAINTENANCE_AFTER_SNAPSHOTS=2000`（同时设 `MAINTENANCE_KIND`）。
+- **moraine 侧**：需要上游让维护提交在持续写入下也能落地，例如在同一进程的提交队列里给准备好的维护批次让路，而不是靠乐观重试去和写入者抢。待向上游提 issue。
+
+### 7.3 静默崩溃 `0xC0000409`
+
+- 本轮的两次（11:01:16 节点 c、11:34:06 节点 a）都是 pause 恢复后被 fence（`writer fenced`）、实例停止（`Server stopped`）约 6 秒后退出。第二轮是 S3 恢复后。共同点是：维护开启，且刚降级的旧主在关闭实例。
+- 没有任何输出、没有 `hs_err`，这符合 MSVC 发布版里 `abort()`/`std::terminate` 的表现，比如后台线程有 C++ 异常没被捕获。
+  - 一个可疑点是 moraine 的维护线程 `MaintenanceScheduler::Loop()`：它只捕获 `std::exception`，而且 catch 块里还会再调用 `WriteMoraineLog(db_, …)`。实例在关闭时如果这里再抛异常，就会逃出线程。
+  - 这只是推测，要有转储才能确认。
+- Mac 上维护开启跑了 pause / blackhole / s3-outage-30s 各 8 次，没有复现：没有 134 退出，16 次都是正常的看门狗 halt；对账零写错。
+- Windows 正在开着转储重跑。
+- 2026-12-09 追加：WER 事件日志给出了故障模块——两次都是 `moraine.duckdb_extension+0x4319a5d`、`0xC0000409`；Windows 之前已经把四次崩溃的 minidump 收集在 `%LOCALAPPDATA%\CrashDumps`，转储设置也已验证（详见第 6 节）。
+
+## 8. 原始数据
+
+`C:\Work\slackerdb\poc-runs\m4-r3-smoke`、`m4-r3-E`、`m4-r3-C`、`m4-r3-dump`（转储复现尝试）。
