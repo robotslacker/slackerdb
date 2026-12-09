@@ -75,6 +75,12 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     private PrimaryInstance member;
     private RestRelay relay;
     private long joinFailures;
+    /** 成员实例启动失败的连续次数，以及下一次可以再试的时刻（退避，见 {@link #tryJoin()}）。 */
+    private int joinStartFailures;
+    private long nextJoinAtNanos;
+    private long joinFailedTerm = -1;
+
+    static final long JOIN_BACKOFF_MAX_MS = 60_000;
     private AutoCloseable advertiser;
     private volatile boolean shuttingDown;
 
@@ -242,6 +248,15 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             }
             return;
         }
+        if (leader.get().term() != joinFailedTerm) {
+            // 换了主节点：之前的失败不作数，立即尝试
+            joinStartFailures = 0;
+        }
+        if (joinStartFailures > 0 && System.nanoTime() - nextJoinAtNanos < 0) {
+            // 上次启动成员实例失败（如 token 不对、扩展版本不一致）：退避期间不动 StandBy 监听，
+            // 避免每秒关一次监听、刷三行日志。
+            return;
+        }
         try (java.net.Socket probe = new java.net.Socket()) {
             probe.connect(new java.net.InetSocketAddress(ClusterConfig.hostOf(rest), ClusterConfig.portOf(rest)), 1000);
         } catch (IOException e) {
@@ -262,10 +277,11 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             candidate.start();
         } catch (RuntimeException e) {
             guard.cancel(false);
-            if (joinFailures++ % 30 == 0) {
-                logger.warn("[CLUSTER] Joining primary {} (term {}) over REST failed; retrying: {}",
-                        leader.get().holder(), leader.get().term(), e.getMessage());
-            }
+            joinFailedTerm = leader.get().term();
+            long backoffMs = joinBackoffMillis(++joinStartFailures);
+            nextJoinAtNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backoffMs);
+            logger.warn("[CLUSTER] Joining primary {} (term {}) over REST failed (attempt {}); retrying in {} s: {}",
+                    leader.get().holder(), leader.get().term(), joinStartFailures, backoffMs / 1000, causes(e));
             try {
                 candidate.stopForDemotion();
             } catch (RuntimeException ignored) {
@@ -277,8 +293,31 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         guard.cancel(false);
         member = candidate;
         joinFailures = 0;
+        joinStartFailures = 0;
         logger.info("[CLUSTER] Node {} serves as a member of term {} (primary {}, join {} ms).", config.nodeId(),
                 leader.get().term(), leader.get().holder(), (System.nanoTime() - started) / 1_000_000);
+    }
+
+    /** 第 n 次（从 1 起）启动失败后的等待：1、2、4 … 秒，最多 {@value #JOIN_BACKOFF_MAX_MS} ms。 */
+    static long joinBackoffMillis(int failures) {
+        return Math.min(JOIN_BACKOFF_MAX_MS, 1000L << Math.min(16, Math.max(0, failures - 1)));
+    }
+
+    /** 异常及其各层原因的消息，去重后用 " <- " 连接。dbserver 的包装消息不含真正的原因（如 REST 的 401）。 */
+    static String causes(Throwable e) {
+        StringBuilder text = new StringBuilder();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Throwable t = e; t != null && seen.size() < 8; t = t.getCause()) {
+            String message = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage().strip();
+            int newline = message.indexOf('\n');
+            if (newline > 0) {
+                message = message.substring(0, newline).strip();
+            }
+            if (seen.add(message)) {
+                text.append(text.length() == 0 ? "" : " <- ").append(message);
+            }
+        }
+        return text.toString();
     }
 
     /** 关闭成员实例。只在 roles 线程上执行。 */
