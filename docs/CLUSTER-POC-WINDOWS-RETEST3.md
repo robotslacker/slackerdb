@@ -128,10 +128,6 @@ attaching halt 循环（21 次 halt，term 20→43，60 秒无成功写入），
 - attach 4 秒余量的问题在维护开启时同样会出现；
 - `0xC0000409` 不是每次 pause+降级都会触发（E 轮 17 次 pause 里 2 次，这轮 4 次 pause 里 0 次），
   要拿完整转储可能得多跑几轮。
-## 7. 原始数据
-
-`C:\Work\slackerdb\poc-runs\m4-r3-smoke`、`m4-r3-E`、`m4-r3-C`。
-
 ## 7. 复核（Mac，2026-12-09）
 
 ### 7.1 C 轮的 halt 循环：整机变慢，加上 4 秒硬上限
@@ -183,3 +179,8 @@ Windows E 轮 `expire_snapshots` 16 次失败 15 次（`lost the head race 10 ti
   - 这只是推测，要有转储才能确认。
 - Mac 上维护开启跑了 pause / blackhole / s3-outage-30s 各 8 次，没有复现：没有 134 退出，16 次都是正常的看门狗 halt；对账零写错。
 - Windows 正在开着转储重跑。
+- 2026-12-09 追加：WER 事件日志给出了故障模块——两次都是 `moraine.duckdb_extension+0x4319a5d`、`0xC0000409`；Windows 之前已经把四次崩溃的 minidump 收集在 `%LOCALAPPDATA%\CrashDumps`，转储设置也已验证（详见第 6 节）。
+
+## 8. 原始数据
+
+`C:\Work\slackerdb\poc-runs\m4-r3-smoke`、`m4-r3-E`、`m4-r3-C`、`m4-r3-dump`（转储复现尝试）。
