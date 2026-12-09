@@ -329,7 +329,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 | **D0 Spike** | S0（Vaadin 路线）→ S1–S4 | `DBDESK-SPIKE-RESULTS.md` 给出每项的结论与选型；S0 不通过则先修订第 2 章 |
 | **D1 架构清理** ✅ | 按 3.1 删除数据集/图表/服务端渲染；`DefinitionService` kind 调整；新增 `DataProxyController`；新模型与 Store | 编译通过、测试通过；导航不再有数据集/图表；代理能转发任意已注册服务 |
 | **D2 前端运行时** ✅ | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
-| **D3 仪表板设计器** | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
+| **D3 仪表板设计器** ✅ | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
 | **D4 联动 + 刷新** | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
 | **D5 导出 + 打印** | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
 | **D6 门户** | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
@@ -345,7 +345,7 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **模型**：`Dashboard{id, name, endpoint, widgets[不透明 JSON], updatedAt}`、`Portal{id, name, title, publishPath, menu[树], updatedAt}`，存储带 `"format": 2`。没有这个标记的旧定义**不迁移**：列表里忽略，页面提示数量并提供一键删除（`legacyIds` / `purgeLegacy`）。
 - **Store**：`DashboardStore` / `PortalStore` 只是 `DefinitionBackend` 的薄封装（文件或服务端由 `DefinitionBackends` 决定）；门户名称、发布路径全局唯一，发布路径 `[a-z0-9][a-z0-9-]{0,62}`。
 - **本地文件位置变了**：`~/.dbdesk/<kind>.json` → `<datadir>/definitions/<kind>.json`（跟随 `--datadir`）。旧位置的文件不再读取。
-- **代理**（第 2 章的 `DataProxyController`，实现为 `web/DeskApiController`）：`GET|POST /desk/data/{dashboardId}/{version}/{name}`，按仪表板的 `endpoint` 转发，空则用 `dbdesk.data.endpoint`（其次 `dbdesk.management.url`）；未知仪表板 404。`/desk/data/{version}/{name}` 只给 S0 原型设计器用，D3 删除。
+- **代理**（第 2 章的 `DataProxyController`，实现为 `web/DeskApiController`）：`GET|POST /desk/data/{dashboardId}/{version}/{name}`，按仪表板的 `endpoint` 转发，空则用 `dbdesk.data.endpoint`（其次 `dbdesk.management.url`）；未知仪表板 404。`/desk/data/{version}/{name}` 只给 S0 原型设计器用，随原型在 D5 删除（见 D3 完成记录）。
 - **页面**：`/dashboards` 列表 + 名称/端点 + `<desk-dashboard>` 画布（拖入、移动、缩放即时保存；组件配置抽屉是 D3）；`/portals` 名称/标题/菜单（D1 用 JSON 编辑，D6 换树形设计器）+ 发布/撤销；`/p/{path}/{menuId?}` 多级菜单 + 浏览态仪表板，未发布显示"未发布"。
 - **前端**：`exceljs` 移除（S4 结论），离线包里不再有它；`<desk-dashboard>` 文案由 Java 按语言下发（`labelsJson`）；新拖入的组件不再带演示数据源。
 - **守卫**：`ArchitectureTest` 新增"仪表板/门户/取数类不依赖 `java.sql`"。
@@ -362,6 +362,16 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **文档与样例**：`docs/DBDESK-WIDGET-DATA-GUIDE.md`；`docs/dbdesk-samples/`（7 个纯 SQL 样例服务、sh/ps1 注册脚本、含全部组件的 `all-widgets.json`）。
 - **联动不在 D2**：筛选器只发出 `filter-changed` 事件，按选择过滤其他组件、图表点击发出选择、清除联动属于 D4。
 - **验证**：前端单测 32 个（`node:test`）；`D2WidgetsTest` 在门户浏览态逐个断言 13 个组件渲染、请求合并、表格排序、SVG 导出与打印页，错误用例检查映射错误与取数错误只影响本组件；截图人工核对过。
+
+### D3 完成记录（2026-12-08）
+
+- **设计器**：`/dashboards` 改为"列表（可按名称筛选）| 画布 | 组件配置抽屉"。拖入组件自动选中并打开抽屉，点标题栏打开；抽屉按"基本 → 数据 → 字段映射 → 样式 → 刷新 → 联动 → 高级"分段，与定义字段的对应见 `DBDESK-WIDGET-DATA-GUIDE.md` 第 6 章。抽屉改动经 `updateWidget` 增量重绘（ECharts 实例不重建）；新增 `addWidget` / `removeWidget` / `selectWidget` 供复制、删除、高亮。
+- **保存方式变了**：D1/D2 的"布局改动即时保存"改为显式**保存** + "未保存"标记；切换仪表板、新建、离开页面（`BeforeLeaveObserver`）前确认。保存按钮在打开仪表板后始终可用（改名后直接点保存也生效）。
+- **声明与编辑分离**：`access/dashboard/WidgetSchema`（每类组件的映射角色、选项、默认值、拖入尺寸）驱动表单；`WidgetEdits` 是纯函数的编辑规则（改类型保留兼容映射、默认值不落定义、换服务清参数、树形态切换等）。`WidgetSchemaTest` 对照 `types.ts` 的类型清单、`widgets.ts` 实际读取的选项与映射键、两份资源文件的动态文案键。
+- **取数**：`access/data/DataEndpoints`（默认端点，web 层启动时注入，设计器与代理共用）；`access/data/ServicePreview`（试取数，走与浏览器相同的 `ApiForwarder`，返回列、类型、前 20 行、总行数、耗时或错误）。
+- **组件 id**：浏览器拖入与 Java 复制都按 `w1`、`w2`…… 取第一个未用的（原来是时间戳）。
+- **没做**：S0 原型（`ui/spike/*` 与 `/desk/data/{version}/{name}`）**推迟到 D5 删除**——`S0SpikeTest` / `S4ExportTest` 仍是自动刷新开关、窄屏浏览态、10 万行导出的唯一覆盖，D5 把它们改到真实仪表板上再删。组件参数绑定筛选器仍按第 7 章 #5 不做。
+- **验证**：新增 Java 单测 16 个（`WidgetSchemaTest`、`WidgetEditsTest`、`ServicePreviewTest`）；`D3DesignerTest` 只用拖拽与表单搭出柱/线图、带参数的表格、带格式的 KPI，覆盖试取数、映射、改样式不重建实例、改类型、刷新、复制/删除、非法 JSON、未保存确认、保存后重开、离开页面确认，以及端点不可达的提示；浏览器用例 D1/D2/D3/S0/S4 共 18 个连续三轮通过（1 个重启用例按约定手动跑）。
 
 ### 测试策略
 
