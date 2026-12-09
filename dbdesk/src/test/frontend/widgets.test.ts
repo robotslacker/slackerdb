@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTreeNodes, buildWidget, MappingError, sortRows, WIDGETS } from '../../main/frontend/src/desk/widgets';
+import { buildTreeNodes, buildWidget, MappingError, optionFor, PIE_COMPACT_BELOW, sortRows, WIDGETS } from '../../main/frontend/src/desk/widgets';
 import type { ChartModel, FilterModel, KpiModel, TableModel } from '../../main/frontend/src/desk/widgets';
 import type { WidgetDef } from '../../main/frontend/src/desk/types';
 import { WIDGET_TYPES } from '../../main/frontend/src/desk/types';
@@ -63,6 +63,20 @@ test('pie groups by name; top N folds the rest into Other', () => {
     const o = opt(buildWidget(def({ type: 'pie', mapping: { name: 'n', value: 'v' }, options: { top: 3, donut: true } }), f));
     assert.deepEqual(o.series[0].data, [{ name: 'a', value: 6 }, { name: 'b', value: 3 }, { name: 'Other', value: 2 }]);
     assert.deepEqual(o.series[0].radius, ['35%', '58%']);
+});
+
+test('narrow pies move labels into the legend; labels off means no compact variant', () => {
+    const f = frame(['n', 'v'], ['VARCHAR', 'INTEGER'], [['a', 5], ['b', 3]]);
+    const model = buildWidget(def({ type: 'pie', mapping: { name: 'n', value: 'v' }, options: { legend: false } }), f) as ChartModel;
+    assert.equal(optionFor(model, PIE_COMPACT_BELOW + 1), model.option);
+    assert.equal(optionFor(model, 0), model.option, 'unknown width keeps the full option');
+    const narrow = optionFor(model, 300) as Record<string, any>;
+    assert.equal(narrow.series[0].label.show, false);
+    assert.equal(narrow.legend.show, true, 'legend replaces the labels even if turned off');
+    assert.equal(opt(model).series[0].label.show, true);
+    const plain = buildWidget(def({ type: 'pie', mapping: { name: 'n', value: 'v' }, options: { labels: false } }), f) as ChartModel;
+    assert.equal(plain.compact, undefined);
+    assert.equal(optionFor(plain, 300), plain.option);
 });
 
 test('scatter uses value axes for numbers, splits series and maps size', () => {

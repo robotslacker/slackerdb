@@ -28,8 +28,6 @@ import java.util.Optional;
  *   <li>{@code GET|POST /desk/data/{dashboardId}/{version}/{name}}：仪表板组件取数。按仪表板定义里的
  *       {@code endpoint} 转发到 dbserver 的 {@code /api/{version}/{name}}；endpoint 为空时用默认端点。
  *       仪表板不存在返回 404。</li>
- *   <li>{@code GET|POST /desk/data/{version}/{name}}：<b>临时</b>，只给 S0 原型页（{@code /s0-designer}）用，
- *       转发到默认端点；D3 设计器替换原型页时删除。</li>
  * </ul>
  *
  * <p>默认端点：{@code dbdesk.data.endpoint}，其次 {@code dbdesk.management.url}，最后 {@code http://127.0.0.1:8080}。</p>
@@ -63,13 +61,6 @@ public class DeskApiController {
                                        @PathVariable("version") String version, @PathVariable("name") String name,
                                        @RequestBody(required = false) byte[] body, HttpServletRequest request) {
         return forDashboard(dashboardId, "POST", version, name, request.getQueryString(), body);
-    }
-
-    /** 临时：S0 原型页用，D3 删除。 */
-    @GetMapping("/data/{version}/{name}")
-    public ResponseEntity<byte[]> getDefault(@PathVariable("version") String version, @PathVariable("name") String name,
-                                             HttpServletRequest request) {
-        return forward(DataEndpoints.defaultEndpoint(), "GET", version, name, request.getQueryString(), null);
     }
 
     /** 端点解析：仪表板定义优先，空则默认端点。 */

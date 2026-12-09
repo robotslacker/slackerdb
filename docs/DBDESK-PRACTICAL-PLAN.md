@@ -331,7 +331,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 | **D2 前端运行时** ✅ | `<desk-dashboard>`、DataStore、Widget 注册表、8 类组件 + custom 模式；`DBDESK-WIDGET-DATA-GUIDE.md` | 用样例服务搭一个含全部组件的仪表板，浏览态正确渲染 |
 | **D3 仪表板设计器** ✅ | GridStack 编辑态；组件面板；组件配置抽屉（选服务 → 填参数 → 试取数预览 → 字段映射 → 样式 → 刷新 → 联动）；保存 | 纯拖拽 + 表单完成一个仪表板，无需写 JSON（custom 除外） |
 | **D4 联动 + 刷新** ✅ | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
-| **D5 导出 + 打印** | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
+| **D5 导出 + 打印** ✅ | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
 | **D6 门户** | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
 | **D7 SQL 控制台** | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
 | **D8 收尾** | 离线包三平台验证（Windows、Linux x64/AArch64、macOS）、用户文档（`docs/zh_cn` / `docs/en` 新增 dbDesk 章节）、测试指南 | 测试机按仓库内文档独立完成验证 |
@@ -345,7 +345,7 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **模型**：`Dashboard{id, name, endpoint, widgets[不透明 JSON], updatedAt}`、`Portal{id, name, title, publishPath, menu[树], updatedAt}`，存储带 `"format": 2`。没有这个标记的旧定义**不迁移**：列表里忽略，页面提示数量并提供一键删除（`legacyIds` / `purgeLegacy`）。
 - **Store**：`DashboardStore` / `PortalStore` 只是 `DefinitionBackend` 的薄封装（文件或服务端由 `DefinitionBackends` 决定）；门户名称、发布路径全局唯一，发布路径 `[a-z0-9][a-z0-9-]{0,62}`。
 - **本地文件位置变了**：`~/.dbdesk/<kind>.json` → `<datadir>/definitions/<kind>.json`（跟随 `--datadir`）。旧位置的文件不再读取。
-- **代理**（第 2 章的 `DataProxyController`，实现为 `web/DeskApiController`）：`GET|POST /desk/data/{dashboardId}/{version}/{name}`，按仪表板的 `endpoint` 转发，空则用 `dbdesk.data.endpoint`（其次 `dbdesk.management.url`）；未知仪表板 404。`/desk/data/{version}/{name}` 只给 S0 原型设计器用，随原型在 D5 删除（见 D3 完成记录）。
+- **代理**（第 2 章的 `DataProxyController`，实现为 `web/DeskApiController`）：`GET|POST /desk/data/{dashboardId}/{version}/{name}`，按仪表板的 `endpoint` 转发，空则用 `dbdesk.data.endpoint`（其次 `dbdesk.management.url`）；未知仪表板 404。`/desk/data/{version}/{name}` 只给 S0 原型设计器用，已随原型在 D5 删除。
 - **页面**：`/dashboards` 列表 + 名称/端点 + `<desk-dashboard>` 画布（拖入、移动、缩放即时保存；组件配置抽屉是 D3）；`/portals` 名称/标题/菜单（D1 用 JSON 编辑，D6 换树形设计器）+ 发布/撤销；`/p/{path}/{menuId?}` 多级菜单 + 浏览态仪表板，未发布显示"未发布"。
 - **前端**：`exceljs` 移除（S4 结论），离线包里不再有它；`<desk-dashboard>` 文案由 Java 按语言下发（`labelsJson`）；新拖入的组件不再带演示数据源。
 - **守卫**：`ArchitectureTest` 新增"仪表板/门户/取数类不依赖 `java.sql`"。
@@ -382,6 +382,17 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **对外**：`<desk-dashboard>` 新增 `getLinkage()`、`clearLinkage()`、`setRefreshPaused()`、`isRefreshPaused()`、事件 `linkage-changed`；Excel 导出改为导出联动过滤后的行（看到什么导什么）。
 - **不做**：选择不持久化（刷新页面即清空），不回写到服务参数（第 7 章 #5）。
 - **验证**：前端单测 42 个（新增 linkage 10 个）；Java 单测新增字段对应解析；`D4LinkageTest` 两个用例（联动规则逐条 + 请求数不变；自动刷新保留选择、暂停/恢复）；D1–D4、S0、S4 浏览器用例共 20 个连续两轮通过。
+
+### D5 完成记录（2026-12-09）
+
+- **打印分页**：新增纯模块 `frontend/src/desk/print.ts`（`paginate`、`printDocument`，`node:test` 覆盖，含 200 组随机布局"不切组件"的检查）。只在没有组件跨过的行之间分页；连续不可切的一段超过一页时整页缩小行高。打印页第一页带标题、打印时间与联动选择；筛选器打印当前取值；表格打印格子里放得下的行并在页脚写明范围；无数据/出错的组件留位写原因。原来的单一 CSS Grid + `break-inside: avoid` 依赖浏览器分页，无法保证、也无法测试"不截断"。
+- **门户页**新增"打印 / PDF"按钮（标题为"门户标题 · 菜单名"）；设计器的按钮 D2 已有。PDF 仍按 4.6 走浏览器"另存为 PDF"，不引入 PDF 库。
+- **修复**：窄屏单列时 `getLayout()` 会把 GridStack 临时的 1 列坐标写回组件定义，之后打印（以及设计器里取布局）用的就是错的布局；现在只在 12 列时同步。
+- **窄饼图**：组件宽度小于 560 px 时自动隐藏外侧标签、改用图例（`ChartModel.compact`，随组件缩放切换，SVG 导出同规则），解决 D2 以来窄饼图标签被截成"…"的问题。
+- **删除 S0 原型**：`ui/spike/*`、临时代理 `/desk/data/{version}/{name}`、`S0SpikeTest`、`S4ExportTest`。它们的覆盖迁到 `D5ExportTest`，改用真实仪表板与门户：10 万行导出（新样例服务 `desk_big`）、浏览态不可拖动、窄屏单列且不回写布局、Aura 样式不受影响、缩放、单组件刷新开与关。shadow DOM 挂载方式不再有测试（正式页面只用 light DOM，代码保留）。
+- **文档**：`DBDESK-WIDGET-DATA-GUIDE.md` 新增第 8 章"导出与打印"，3.2 饼图、3.5 表格、第 5 章样例同步。
+- **验证**：前端单测 52 个（新增打印分页 9 个、窄饼图 1 个）；dbdesk 单元测试 187 个通过（89 个需浏览器/服务端的跳过）；`D5ExportTest` 5 个用例：每类组件的 SVG/XLSX 按钮下载并校验文件（联动后的行数）、10 万行导出（约 0.5 s，2.3 MB）、14 个组件打印为 4 页且页面与格子都不溢出、PDF 页数一致、门户打印按钮；D1–D5 浏览器用例共 14 个连续两轮通过（1 个重启用例按约定手动跑）。打印页截图人工核对过。
+- **测试注意**：Chrome 对同一标签页连续自动下载有次数限制（第 11 次起静默不下载），用例每 8 次下载重新打开页面。
 
 ### 测试策略
 

@@ -1,5 +1,7 @@
 # dbDesk 前置验证（Spike）结果
 
+> **2026-12-09（D5）**：原型页 `/s0-designer`、`ui/spike/*`、临时代理 `/desk/data/{version}/{name}` 与 `S0SpikeTest` / `S4ExportTest` 已删除，覆盖迁到 `D5ExportTest`（真实仪表板与门户）。下文的复现步骤只作历史记录，不能再按原样执行。
+
 > 对应方案：`docs/DBDESK-PRACTICAL-PLAN.md` 第 2A、5 章。
 > 本文记录每项验证的环境、做法、结果与结论。
 

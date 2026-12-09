@@ -8,7 +8,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 /**
- * 把浏览器对数据服务的请求原样转给 dbserver 的 {@code /api/{version}/{name}}（S0 原型）。
+ * 把浏览器对数据服务的请求原样转给 dbserver 的 {@code /api/{version}/{name}}。
  *
  * <p>只做传输：不解析、不改写响应体，也不做任何鉴权（dbDesk 是内部工具）。
  * 放在 access 层是因为它开 HTTP 连接；Spring 的控制器只负责把请求交给它。</p>

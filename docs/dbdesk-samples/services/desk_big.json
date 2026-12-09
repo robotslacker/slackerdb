@@ -1,0 +1,12 @@
+{
+  "serviceName": "desk_big",
+  "serviceVersion": "1.0",
+  "serviceType": "GET",
+  "sql": "select i as id, 'name_' || i as name, round(i * 1.5, 1) as v, ['East', 'North', 'South', 'West'][(i % 4) + 1] as region from range(0, ${n}) t(i)",
+  "parameters": [
+    {
+      "name": "n",
+      "defaultValue": "100000"
+    }
+  ]
+}
