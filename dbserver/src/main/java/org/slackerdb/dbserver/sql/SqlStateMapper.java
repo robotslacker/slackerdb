@@ -68,6 +68,13 @@ public final class SqlStateMapper {
         }
         String text = message.toLowerCase(Locale.ROOT);
 
+        // ---- 取消 ----
+        // 客户端发 CancelRequest 后 DuckDB 中断语句，报 "INTERRUPT Error: Interrupted!"。
+        // PG 对被取消的语句回 57014 query_canceled，客户端（pgjdbc、psql）按它识别取消。
+        if (text.contains("interrupt error")) {
+            return "57014";
+        }
+
         // ---- 约束类 ----
         if (text.contains("constraint error") || text.contains("constraint failed")) {
             if (text.contains("duplicate key") || text.contains("primary key")
