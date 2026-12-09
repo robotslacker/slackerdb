@@ -1,5 +1,6 @@
 package org.slackerdb.dbserver.server;
 
+import org.slackerdb.dbmoraine.MoraineLakeOptions;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import org.duckdb.DuckDBConnection;
@@ -57,7 +58,7 @@ public class DBInstance {
     // 当程序为独占模式的时候，退出端口的同时程序也将退出
     private boolean exclusiveMode = false;
 
-    // ---- 集群模式（poc/cluster），见 org.slackerdb.dbserver.cluster.ClusterNode ----
+    // ---- moraine 集群模式，见 org.slackerdb.dbmoraine.cluster.ClusterNode；其他元数据方式下全部为默认值 ----
     /**
      * 集群写入闸门：非空时，PG 端口上每条前端报文处理前都要求它返回 true，
      * 否则以 FATAL 57P03 断开连接。为 null 表示非集群模式。
@@ -914,7 +915,8 @@ public class DBInstance {
 
     /** {@code lake.moraine.*} 参数对应的挂载选项；查重时对照 {@code ducklake_meta} 查询串里的选项。 */
     static MoraineLakeOptions moraineLakeOptions(ServerConfiguration configuration, boolean readOnly) {
-        return MoraineLakeOptions.from(configuration,
+        return MoraineLakeOptions.from(configuration.getPluginProperties(MoraineLakeOptions.PREFIX),
+                configuration.getDucklakeMeta(),
                 parseDucklakeMeta(configuration.getDucklakeMeta()).options().keySet(), readOnly);
     }
 

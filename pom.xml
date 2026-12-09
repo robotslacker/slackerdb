@@ -26,10 +26,10 @@
 
     <modules>
         <module>common</module>
-        <!-- 集群 PoC（poc/cluster 分支）：基于 S3 条件写的租约选主 -->
-        <module>cluster</module>
         <module>plsql</module>
         <module>dbdriver</module>
+        <!-- moraine 元数据：租约选主、StandBy 转发、moraine 挂载选项。dbserver 依赖它 -->
+        <module>dbmoraine</module>
         <module>dbserver</module>
         <module>dbproxy</module>
         <module>dbcli</module>

@@ -35,7 +35,7 @@
 ## 运行
 
 ```bash
-mvn -q -pl cluster,dbserver -am install -DskipTests
+mvn -q -pl dbmoraine,dbserver -am install -DskipTests
 mvn -q -pl dbserver dependency:build-classpath -Dmdep.outputFile=/tmp/dbserver.cp
 export CP="$PWD/../../dbserver/target/classes:$(cat /tmp/dbserver.cp)"
 export MORAINE_EXT=<moraine.duckdb_extension 路径>

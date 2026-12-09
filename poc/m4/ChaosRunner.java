@@ -1,6 +1,6 @@
-import org.slackerdb.cluster.lease.LeaseRecord;
-import org.slackerdb.cluster.lease.S3LeaseStore;
-import org.slackerdb.cluster.lease.VersionedLease;
+import org.slackerdb.dbmoraine.lease.LeaseRecord;
+import org.slackerdb.dbmoraine.lease.S3LeaseStore;
+import org.slackerdb.dbmoraine.lease.VersionedLease;
 
 import java.io.IOException;
 import java.io.PrintWriter;

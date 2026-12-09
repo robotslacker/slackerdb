@@ -68,10 +68,13 @@
             <artifactId>slackerdb-common</artifactId>
             <version>${project.version}</version>
         </dependency>
-        <!-- 集群 PoC（poc/cluster 分支）：租约选主。仅在配置了 cluster.name 时启用 -->
+        <!--
+          moraine 元数据的全部代码（租约选主、StandBy 转发、挂载选项、错误映射）。
+          只有 ducklake_meta=moraine:... 时用到；其他元数据方式（PostgreSQL、quack 等）不经过它。
+        -->
         <dependency>
             <groupId>org.robotslacker</groupId>
-            <artifactId>slackerdb-cluster</artifactId>
+            <artifactId>slackerdb-dbmoraine</artifactId>
             <version>${project.version}</version>
         </dependency>
         <!--
