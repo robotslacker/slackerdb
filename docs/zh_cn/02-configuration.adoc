@@ -19,7 +19,8 @@ data=
 data_dir=:memory:
 
 # DuckLake 元数据链接
-# 格式：quack:host:port、postgres:...，或 DuckDB/SQLite 元数据文件路径
+# 格式：quack:host:port、postgres:...、moraine:s3://...，或 DuckDB/SQLite 元数据文件路径
+# moraine 的多节点集群与其他元数据方式的区别见「多节点与集群」一章
 # 开头的 "ducklake:" 可写可不写，程序会自动补一次
 # 可选 query 参数会转换成元数据 catalog 的 META_* 选项，例如：
 #   quack:meta-host:4054?token=...&disable_ssl=true
@@ -300,6 +301,7 @@ locale=
 你可以只保留需要修改的参数。 +
 未配置的参数将使用默认值。
 
+[[service-discovery]]
 === 服务发现
 
 UDP组播发现：dbserver 周期性向一个组播组报告"我在这儿"，代理加入同一个组收听，并据此维护别名到后端的映射。
