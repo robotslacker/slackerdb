@@ -137,6 +137,12 @@ public final class SqlStateMapper {
         }
 
         // ---- 事务 / 并发 ----
+        // DuckLake 提交时检测到并发冲突（moraine："commit conflict"；DuckLake："Transaction conflict"）：
+        // 事务未提交，可以整体重试，按 PG 的 serialization_failure 返回。必须排在 TransactionContext 之前，
+        // 这类报错都包在 "TransactionContext Error: Failed to commit" 里。
+        if (text.contains("transaction conflict") || text.contains("commit conflict")) {
+            return "40001";       // serialization_failure
+        }
         if (text.contains("transactioncontext error") || text.contains("transaction context error")) {
             if (text.contains("aborted")) {
                 return "25P02";   // in_failed_sql_transaction
