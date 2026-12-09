@@ -3,6 +3,7 @@ package org.slackerdb.cluster.lease;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -227,7 +228,7 @@ public final class LeaseManager implements AutoCloseable {
                 return;
             }
             if (release && myRecord != null && myEtag != null) {
-                toRelease = withWrite(myRecord, myRecord.renewCount(), true);
+                toRelease = withWrite(myRecord, myRecord.renewCount(), true, false);
                 etag = myEtag;
             }
         }
@@ -283,7 +284,8 @@ public final class LeaseManager implements AutoCloseable {
         }
         long term = current.map(v -> v.record().term() + 1).orElse(1L);
         LeaseRecord mine = new LeaseRecord(config.cluster(), term, config.nodeId(), config.address(),
-                0, config.ttl().toMillis(), newWriteId(), false);
+                0, config.ttl().toMillis(), newWriteId(), false, false,
+                nextAttachLimit(current.map(VersionedLease::record).orElse(null)).toMillis());
         long start = nanoClock.getAsLong();
         WriteOutcome outcome = current.isEmpty()
                 ? store.create(mine)
@@ -332,7 +334,8 @@ public final class LeaseManager implements AutoCloseable {
                 next = null;
                 expected = null;
             } else {
-                next = withWrite(myRecord, myRecord.renewCount() + 1, false);
+                // 确认成为主节点后的第一次续约起，记录里标明本任期挂载成功
+                next = withWrite(myRecord, myRecord.renewCount() + 1, false, role == NodeRole.PRIMARY);
                 expected = myEtag;
             }
         }
@@ -415,9 +418,38 @@ public final class LeaseManager implements AutoCloseable {
         listener.onLost(term, reason);
     }
 
-    private LeaseRecord withWrite(LeaseRecord base, long renewCount, boolean released) {
+    private LeaseRecord withWrite(LeaseRecord base, long renewCount, boolean released, boolean confirmed) {
         return new LeaseRecord(base.cluster(), base.term(), base.holder(), base.address(),
-                renewCount, base.ttlMillis(), newWriteId(), released);
+                renewCount, base.ttlMillis(), newWriteId(), released, base.confirmed() || confirmed,
+                base.attachLimitMillis());
+    }
+
+    /**
+     * 新任期的挂载上限。上一任确认成为主节点（或没有上一任）时用基础值；上一任没能确认——
+     * 挂载超时被结束进程、挂载中崩溃——时是上一任上限的两倍，封顶 {@code attachLimitMax}。
+     *
+     * <p>计数存在租约对象里，所以被结束的进程不需要再写任何东西，重启也不会丢。机器整体变慢时，
+     * 固定上限会让每个节点都在同一处被结束、永远选不出主；加倍保证总有一次挂载有足够的时间完成。
+     * 挂载期间租约照常续约、确认时复读租约，所以上限超过租约 TTL 不影响安全。
+     */
+    Duration nextAttachLimit(LeaseRecord previous) {
+        Duration base = config.attachLimit();
+        if (previous == null || previous.confirmed()) {
+            return base;
+        }
+        long prior = Math.max(previous.attachLimitMillis(), base.toMillis());
+        long doubled = prior > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : prior * 2;
+        return Duration.ofMillis(Math.min(doubled, config.attachLimitMax().toMillis()));
+    }
+
+    /** 本节点持有的任期 {@code term} 允许的挂载时间；不持有该任期时返回基础值。 */
+    public Duration attachLimit(long term) {
+        synchronized (lock) {
+            if (myRecord != null && myTerm == term && myRecord.attachLimitMillis() > 0) {
+                return Duration.ofMillis(myRecord.attachLimitMillis());
+            }
+            return config.attachLimit();
+        }
     }
 
     private static String newWriteId() {

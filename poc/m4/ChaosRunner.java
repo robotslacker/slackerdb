@@ -52,7 +52,7 @@ import java.util.stream.Stream;
 public class ChaosRunner {
 
     static final String[] IDS = {"a", "b", "c"};
-    static final int PG_BASE = 15432, FWD_BASE = 25432, S3_BASE = 19100, PROXY_PORT = 15440;
+    static final int PG_BASE = Integer.parseInt(env("PG_BASE", "15432")), FWD_BASE = 25432, S3_BASE = 19100, PROXY_PORT = 15440;
     /** M5：设置了 PROXY_CP（dbproxy 的 classpath）时启动一个 dbproxy，节点发组播通告，另加两个经 dbproxy 的客户端。 */
     static final boolean PROXY = System.getenv("PROXY_CP") != null && !System.getenv("PROXY_CP").isEmpty();
     static final String MCAST = System.getenv().getOrDefault("MCAST", "239.255.66.77:46677");
@@ -70,7 +70,7 @@ public class ChaosRunner {
     static final List<Iteration> done = new ArrayList<>();
     static final Map<String, Scenario> SCENARIOS = new LinkedHashMap<>();
     /** 专项：只在点名时运行，不进 all 与 chaos。 */
-    static final Set<String> SPECIAL = Set.of("s3-outage-120s");
+    static final Set<String> SPECIAL = Set.of("s3-outage-120s", "slow-machine");
 
     public static void main(String[] args) throws Exception {
         String ak = env("AWS_ACCESS_KEY_ID", null), sk = env("AWS_SECRET_ACCESS_KEY", null);
@@ -243,6 +243,22 @@ public class ChaosRunner {
             event("slow-attach: 1500 ms latency on s3-" + id);
             toxi.toxic("s3-" + id, "slow", "latency", "downstream", Map.of("latency", 1500));
             return () -> toxi.removeToxic("s3-" + id, "slow");
+        }));
+        // 整机变慢专项（不在 all / chaos 里）：所有节点的 S3 都加 SLOW_MACHINE_LATENCY_MS（默认 250）延迟，
+        // 每个节点的挂载都超过 4 秒基础上限，再杀掉主节点。挂载上限不加倍时每个节点都在同一处被结束、
+        // 一直选不出主；加倍后第二或第三任能挂载完成。延迟持续 60 秒后撤掉
+        add(new Scenario("slow-machine", true, 60_000, (p, s) -> {
+            int latency = Integer.parseInt(env("SLOW_MACHINE_LATENCY_MS", "250"));
+            event("slow-machine: " + latency + " ms latency on every node's S3");
+            for (String id : IDS) {
+                toxi.toxic("s3-" + id, "slowall", "latency", "downstream", Map.of("latency", latency));
+            }
+            p.kill();
+            return () -> {
+                for (String id : IDS) {
+                    toxi.removeToxic("s3-" + id, "slowall");
+                }
+            };
         }));
         add(new Scenario("standby-crash", false, 0, (p, s) -> {
             s.get(ThreadLocalRandom.current().nextInt(s.size())).kill();
@@ -544,6 +560,8 @@ public class ChaosRunner {
                     "lake.moraine.maintenance=" + env("LAKE_MAINTENANCE", "false"),
                     // DuckDB 线程数；不设时按 dbserver 默认（与内存有关）。设为 ≥ 2 可验证显式 COMMIT 不再栈溢出（moraine #579）
                     env("THREADS", "").isEmpty() ? "" : "threads=" + env("THREADS", ""),
+                    // 挂载上限加倍的封顶值；设为 4000 即关闭加倍（旧行为），用于 slow-machine 对照
+                    env("ATTACH_TIMEOUT_MAX_MS", "").isEmpty() ? "" : "cluster.attach_timeout_max_ms=" + env("ATTACH_TIMEOUT_MAX_MS", ""),
                     PROXY ? "advertise_address=" + MCAST : "",
                     ""));
         }
