@@ -1,4 +1,4 @@
-﻿# SlackerDB 集群 PoC 方案设计
+# SlackerDB 集群 PoC 方案设计
 
 2026-12-07 · 在线版本：<https://claude.ai/artifact/BeAz6R1c6b3pHYVivVkBY9>
 
