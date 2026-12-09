@@ -28,6 +28,9 @@ import java.util.Map;
  *   <tr><td>cluster.attach_timeout_max_ms</td><td>挂载上限加倍的封顶值；默认 60000</td></tr>
  *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
  *   <tr><td>cluster.forward_wait_ms</td><td>StandBy 收到新连接而暂无可用主节点时最多等多久，超时回 57P03；默认 10000</td></tr>
+ *   <tr><td>cluster.lease_unreachable_halt_ms</td><td>租约存储这么久没有任何应答（读写都失败，或租约线程卡住）就结束进程，
+ *       由服务管理器重启；默认 300000，0 关闭。在此之前每 30 秒重建一次租约存储的客户端。默认值长于 PoC 的
+ *       {@code s3-outage-120s} 场景：S3 真的不可达时，重启也无济于事</td></tr>
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
  *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
  *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
@@ -51,6 +54,7 @@ public record ClusterConfig(
         Duration attachTimeoutMax,
         Duration demoteTimeout,
         Duration forwardWait,
+        Duration leaseUnreachableHalt,
         String moraineStoreMemory) {
 
     static final String PREFIX = "cluster";
@@ -108,6 +112,7 @@ public record ClusterConfig(
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_max_ms", "60000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
+                Duration.ofMillis(Long.parseLong(p.getOrDefault("lease_unreachable_halt_ms", "300000").trim())),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim());
         if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
@@ -116,6 +121,9 @@ public record ClusterConfig(
         // 挂载期间租约照常续约、确认时复读租约，所以挂载上限不必短于租约 TTL
         if (c.attachTimeout().isNegative() || c.attachTimeout().isZero()) {
             throw new ServerException("cluster.attach_timeout_ms must be positive");
+        }
+        if (c.leaseUnreachableHalt().isNegative()) {
+            throw new ServerException("cluster.lease_unreachable_halt_ms must not be negative");
         }
         if (c.attachTimeoutMax().compareTo(c.attachTimeout()) < 0) {
             throw new ServerException("cluster.attach_timeout_max_ms must not be shorter than cluster.attach_timeout_ms");
@@ -171,6 +179,6 @@ public record ClusterConfig(
         return "ClusterConfig[name=" + name + ", nodeId=" + nodeId + ", address=" + address
                 + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
                 + ", attachTimeout=" + attachTimeout + ", attachTimeoutMax=" + attachTimeoutMax
-                + ", demoteTimeout=" + demoteTimeout + "]";
+                + ", demoteTimeout=" + demoteTimeout + ", leaseUnreachableHalt=" + leaseUnreachableHalt + "]";
     }
 }

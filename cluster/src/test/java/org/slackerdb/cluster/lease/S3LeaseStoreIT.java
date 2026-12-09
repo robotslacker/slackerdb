@@ -56,6 +56,31 @@ class S3LeaseStoreIT {
     }
 
     @Test
+    void a_reconnected_store_keeps_working_and_closes_the_old_client() throws Exception {
+        java.util.List<software.amazon.awssdk.services.s3.S3Client> built = new CopyOnWriteArrayList<>();
+        try (S3LeaseStore own = new S3LeaseStore(() -> {
+            var c = S3LeaseStore.client(
+                    System.getenv("LEASE_S3_ENDPOINT"),
+                    System.getenv().getOrDefault("LEASE_S3_REGION", "us-east-1"),
+                    System.getenv("AWS_ACCESS_KEY_ID"),
+                    System.getenv("AWS_SECRET_ACCESS_KEY"),
+                    Duration.ofMillis(800));
+            built.add(c);
+            return c;
+        }, System.getenv("LEASE_S3_BUCKET"), key + ".reconnect")) {
+            LeaseRecord r1 = new LeaseRecord("it", 1, "a", "a:1", 0, 5000, "w1", false);
+            var created = assertInstanceOf(WriteOutcome.Written.class, own.create(r1));
+            own.reconnect();
+            assertEquals(2, built.size());
+            // 旧客户端已关闭：再用它会失败
+            assertThrows(RuntimeException.class, () -> built.get(0).listBuckets());
+            assertEquals(created.etag(), own.read().orElseThrow().etag());
+            LeaseRecord r2 = new LeaseRecord("it", 2, "b", "b:1", 0, 5000, "w2", false);
+            assertInstanceOf(WriteOutcome.Written.class, own.replace(r2, created.etag()));
+        }
+    }
+
+    @Test
     void two_managers_fail_over_on_real_storage_within_the_ttl() throws Exception {
         S3LeaseStore own = new S3LeaseStore(S3LeaseStore.client(
                 System.getenv("LEASE_S3_ENDPOINT"),

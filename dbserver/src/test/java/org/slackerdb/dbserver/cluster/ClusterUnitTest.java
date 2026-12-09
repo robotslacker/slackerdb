@@ -45,6 +45,7 @@ class ClusterUnitTest {
         assertEquals(60000, c.attachTimeoutMax().toMillis());
         assertEquals(4000, c.leaseConfig().attachLimit().toMillis());
         assertEquals(60000, c.leaseConfig().attachLimitMax().toMillis());
+        assertEquals(300000, c.leaseUnreachableHalt().toMillis());
         assertFalse(c.toString().contains("s'x"), "credentials must not be printed");
     }
 
@@ -76,6 +77,17 @@ class ClusterUnitTest {
     @Test
     void cluster_mode_needs_credentials_from_the_environment() {
         assertThrows(ServerException.class, () -> ClusterConfig.from(config("moraine:s3://bkt/c1/lake"), Map.of()));
+    }
+
+    @Test
+    void the_lease_unreachable_halt_can_be_changed_or_disabled_but_not_negative() {
+        ServerConfiguration c = config("moraine:s3://bkt/c1/lake");
+        c.setPluginProperty("cluster.lease_unreachable_halt_ms", "0");
+        assertEquals(0, ClusterConfig.from(c, ENV).leaseUnreachableHalt().toMillis());
+        c.setPluginProperty("cluster.lease_unreachable_halt_ms", "60000");
+        assertEquals(60000, ClusterConfig.from(c, ENV).leaseUnreachableHalt().toMillis());
+        c.setPluginProperty("cluster.lease_unreachable_halt_ms", "-1");
+        assertThrows(ServerException.class, () -> ClusterConfig.from(c, ENV));
     }
 
     @Test

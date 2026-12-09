@@ -375,6 +375,65 @@ class LeaseManagerTest {
     }
 
     @Test
+    void a_standby_that_cannot_read_the_lease_reconnects_every_30_seconds_until_it_can() {
+        LeaseManager a = node("a", new Events());
+        LeaseManager b = node("b", new Events());
+        makePrimary(a);
+        b.tick();
+        assertTrue(b.sinceStoreAnswered().compareTo(SECOND) < 0);
+        store.readsFail(true);
+        for (int i = 1; i <= 75; i++) {
+            clock.advance(SECOND);
+            b.tick();
+            // 第一次失败在第 1 秒，满 30 秒（第 31 秒）重建，之后每 30 秒一次
+            int expected = i < 31 ? 0 : i < 61 ? 1 : 2;
+            assertEquals(expected, store.reconnects, "reconnects after " + i + " s of failed reads");
+        }
+        assertEquals(Duration.ofSeconds(75), b.sinceStoreAnswered());
+        assertEquals(NodeRole.STANDBY, b.role(), "a node that cannot read the lease must not elect");
+        store.readsFail(false);
+        clock.advance(SECOND);
+        a.tick();
+        b.tick();
+        assertEquals(Duration.ZERO, b.sinceStoreAnswered());
+        // 恢复后重新计时：再失败 29 秒不重建
+        store.readsFail(true);
+        for (int i = 0; i < 29; i++) {
+            clock.advance(SECOND);
+            b.tick();
+        }
+        assertEquals(2, store.reconnects);
+    }
+
+    @Test
+    void a_conflicting_write_counts_as_an_answer_from_the_store() throws Exception {
+        Events e = new Events();
+        LeaseManager a = node("a", e);
+        makePrimary(a);
+        store.unavailable(true);
+        clock.advance(SECOND);
+        a.tick();
+        assertEquals(SECOND, a.sinceStoreAnswered());
+        store.unavailable(false);
+        // 另一个节点抢走了租约：a 下一次续约得到 412，这也是存储的应答
+        VersionedLease current = store.read().orElseThrow();
+        store.replace(new LeaseRecord("c1", current.record().term() + 1, "b", "b:5432", 0, 5000, "w-b", false),
+                current.etag());
+        clock.advance(SECOND);
+        a.tick();
+        assertEquals(NodeRole.DEMOTING, a.role());
+        assertEquals(Duration.ZERO, a.sinceStoreAnswered());
+    }
+
+    @Test
+    void failures_are_described_with_their_causes() {
+        String d = LeaseManager.describe(new LeaseStoreException("cannot read s3://b/k",
+                new RuntimeException("Unable to execute HTTP request", new java.net.SocketTimeoutException("Read timed out"))));
+        assertEquals("LeaseStoreException: cannot read s3://b/k <- RuntimeException: Unable to execute HTTP request"
+                + " <- SocketTimeoutException: Read timed out", d);
+    }
+
+    @Test
     void config_rejects_a_demote_after_not_shorter_than_the_ttl() {
         assertThrows(IllegalArgumentException.class, () -> new LeaseConfig("c", "n", "a",
                 Duration.ofSeconds(3), Duration.ofSeconds(1), Duration.ofSeconds(3)));

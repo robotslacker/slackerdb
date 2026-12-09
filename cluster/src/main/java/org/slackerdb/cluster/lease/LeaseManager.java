@@ -33,6 +33,11 @@ public final class LeaseManager implements AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(LeaseManager.class);
 
+    /** 连续访问租约存储失败时，WARN 日志的最小间隔。 */
+    static final Duration STORE_WARN_INTERVAL = Duration.ofSeconds(30);
+    /** 连续访问租约存储失败这么久后重建存储的客户端，之后每隔这么久再重建一次。 */
+    static final Duration STORE_RECONNECT_AFTER = Duration.ofSeconds(30);
+
     private final LeaseConfig config;
     private final LeaseStore store;
     private final LeaseListener listener;
@@ -62,6 +67,15 @@ public final class LeaseManager implements AutoCloseable {
 
     private ScheduledExecutorService scheduler;
 
+    /** 租约存储最近一次有应答（读成功、写成功或条件不满足）的时刻；volatile，供看门狗读取。 */
+    private volatile long storeAnsweredNanos;
+    /** 以下由 {@code health} 保护：连续失败的次数、开始时刻、上次记 WARN 与上次重建客户端的时刻。 */
+    private final Object health = new Object();
+    private long storeFailures;
+    private long storeFailingSinceNanos;
+    private long storeWarnedNanos;
+    private long storeReconnectedNanos;
+
     public LeaseManager(LeaseConfig config, LeaseStore store, LeaseListener listener, LongSupplier nanoClock) {
         this.config = Objects.requireNonNull(config, "config");
         this.store = Objects.requireNonNull(store, "store");
@@ -69,6 +83,7 @@ public final class LeaseManager implements AutoCloseable {
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         this.ttlNanos = config.ttl().toNanos();
         this.demoteAfterNanos = config.demoteAfter().toNanos();
+        this.storeAnsweredNanos = nanoClock.getAsLong();
     }
 
     public LeaseManager(LeaseConfig config, LeaseStore store, LeaseListener listener) {
@@ -165,7 +180,7 @@ public final class LeaseManager implements AutoCloseable {
         }
         Optional<VersionedLease> current;
         try {
-            current = store.read();
+            current = readStore();
         } catch (LeaseStoreException e) {
             lose(gen, "cannot confirm term " + term + ": " + e.getMessage());
             return false;
@@ -233,7 +248,7 @@ public final class LeaseManager implements AutoCloseable {
             }
         }
         if (toRelease != null) {
-            WriteOutcome outcome = store.replace(toRelease, etag);
+            WriteOutcome outcome = replaceInStore(toRelease, etag);
             logger.info("[LEASE] node {} released term {}: {}", config.nodeId(), toRelease.term(), outcome);
         }
         synchronized (lock) {
@@ -248,9 +263,9 @@ public final class LeaseManager implements AutoCloseable {
     private void observe(boolean mayElect) {
         Optional<VersionedLease> current;
         try {
-            current = store.read();
+            current = readStore();
         } catch (LeaseStoreException e) {
-            logger.debug("[LEASE] read failed: {}", e.getMessage());
+            // 已由 storeFailed 记录（限频的 WARN）
             return;
         }
         long now = nanoClock.getAsLong();
@@ -288,8 +303,8 @@ public final class LeaseManager implements AutoCloseable {
                 nextAttachLimit(current.map(VersionedLease::record).orElse(null)).toMillis());
         long start = nanoClock.getAsLong();
         WriteOutcome outcome = current.isEmpty()
-                ? store.create(mine)
-                : store.replace(mine, current.get().etag());
+                ? createInStore(mine)
+                : replaceInStore(mine, current.get().etag());
         String etag = resolve(outcome, mine);
         if (etag == null) {
             synchronized (lock) {
@@ -344,7 +359,7 @@ public final class LeaseManager implements AutoCloseable {
             return;
         }
         long start = nanoClock.getAsLong();
-        WriteOutcome outcome = store.replace(next, expected);
+        WriteOutcome outcome = replaceInStore(next, expected);
         if (outcome instanceof WriteOutcome.Conflict c) {
             synchronized (lock) {
                 if (!holds(base)) {
@@ -392,7 +407,7 @@ public final class LeaseManager implements AutoCloseable {
             case WriteOutcome.Conflict c -> null;
             case WriteOutcome.Unknown u -> {
                 try {
-                    Optional<VersionedLease> after = store.read();
+                    Optional<VersionedLease> after = readStore();
                     yield after.isPresent() && after.get().record().writeId().equals(written.writeId())
                             ? after.get().etag()
                             : null;
@@ -401,6 +416,125 @@ public final class LeaseManager implements AutoCloseable {
                 }
             }
         };
+    }
+
+    /**
+     * 距租约存储上一次应答过去了多久。StandBy 每个周期读一次、主节点每个周期写一次，正常时不超过一两个周期；
+     * 存储不可达，或租约线程卡在一次请求里，都会让它一直增长。供节点的看门狗判断要不要结束进程。
+     */
+    public Duration sinceStoreAnswered() {
+        return Duration.ofNanos(Math.max(0, nanoClock.getAsLong() - storeAnsweredNanos));
+    }
+
+    private Optional<VersionedLease> readStore() throws LeaseStoreException {
+        Optional<VersionedLease> current;
+        try {
+            current = store.read();
+        } catch (LeaseStoreException e) {
+            storeFailed(e);
+            throw e;
+        }
+        storeAnswered();
+        return current;
+    }
+
+    private WriteOutcome createInStore(LeaseRecord record) {
+        return answered(store.create(record));
+    }
+
+    private WriteOutcome replaceInStore(LeaseRecord record, String expectedEtag) {
+        return answered(store.replace(record, expectedEtag));
+    }
+
+    private WriteOutcome answered(WriteOutcome outcome) {
+        if (outcome instanceof WriteOutcome.Unknown u) {
+            storeFailed(u.cause());
+        } else {
+            storeAnswered();
+        }
+        return outcome;
+    }
+
+    private void storeAnswered() {
+        long now = nanoClock.getAsLong();
+        storeAnsweredNanos = now;
+        long failures;
+        long since;
+        synchronized (health) {
+            failures = storeFailures;
+            since = storeFailingSinceNanos;
+            storeFailures = 0;
+        }
+        if (failures > 0) {
+            logger.info("[LEASE] node {} reaches the lease store again after {} ms ({} failed requests)",
+                    config.nodeId(), (now - since) / 1_000_000, failures);
+        }
+    }
+
+    /**
+     * 记一次失败。第一次立即记 WARN，之后每 {@link #STORE_WARN_INTERVAL} 记一次；连续失败满
+     * {@link #STORE_RECONNECT_AFTER} 后重建存储的客户端（Linux AARCH64 第三轮：一个在 S3 黑洞期间启动的
+     * 进程，黑洞撤掉后仍读不到租约，同一链路上重启的进程立即正常）。
+     */
+    private void storeFailed(Throwable e) {
+        long now = nanoClock.getAsLong();
+        boolean warn;
+        boolean reconnect;
+        long failures;
+        long failingMs;
+        synchronized (health) {
+            if (storeFailures == 0) {
+                storeFailingSinceNanos = now;
+                storeWarnedNanos = now;
+                storeReconnectedNanos = now;
+                warn = true;
+            } else {
+                warn = now - storeWarnedNanos >= STORE_WARN_INTERVAL.toNanos();
+                if (warn) {
+                    storeWarnedNanos = now;
+                }
+            }
+            storeFailures++;
+            reconnect = now - storeReconnectedNanos >= STORE_RECONNECT_AFTER.toNanos();
+            if (reconnect) {
+                storeReconnectedNanos = now;
+            }
+            failures = storeFailures;
+            failingMs = (now - storeFailingSinceNanos) / 1_000_000;
+        }
+        if (warn) {
+            if (failures == 1) {
+                logger.warn("[LEASE] node {} cannot reach the lease store: {}", config.nodeId(), describe(e));
+            } else {
+                logger.warn("[LEASE] node {} still cannot reach the lease store after {} ms ({} failed requests): {}",
+                        config.nodeId(), failingMs, failures, describe(e));
+            }
+        }
+        if (reconnect) {
+            logger.warn("[LEASE] node {} rebuilds its lease store client after {} ms of failures",
+                    config.nodeId(), failingMs);
+            try {
+                store.reconnect();
+            } catch (RuntimeException re) {
+                logger.warn("[LEASE] node {} could not rebuild its lease store client: {}", config.nodeId(), describe(re));
+            }
+        }
+    }
+
+    /** 异常及其原因链，一行。 */
+    static String describe(Throwable e) {
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        for (Throwable t = e; t != null && depth < 5; t = t.getCause() == t ? null : t.getCause(), depth++) {
+            if (depth > 0) {
+                sb.append(" <- ");
+            }
+            sb.append(t.getClass().getSimpleName());
+            if (t.getMessage() != null) {
+                sb.append(": ").append(t.getMessage());
+            }
+        }
+        return sb.toString();
     }
 
     private void lose(long gen, String reason) {

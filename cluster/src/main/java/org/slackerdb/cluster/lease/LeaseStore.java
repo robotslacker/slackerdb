@@ -18,4 +18,11 @@ public interface LeaseStore {
 
     /** 仅当当前版本的 ETag 等于 {@code expectedEtag} 时替换（If-Match）。 */
     WriteOutcome replace(LeaseRecord record, String expectedEtag);
+
+    /**
+     * 丢弃现有连接与客户端状态，重新建立。{@link LeaseManager} 在连续失败一段时间后调用，
+     * 用于从客户端自身卡住的状态里恢复。默认什么也不做。
+     */
+    default void reconnect() {
+    }
 }

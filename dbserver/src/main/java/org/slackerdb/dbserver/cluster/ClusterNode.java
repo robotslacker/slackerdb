@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit;
  *       M0 实测 S3 中断时挂载无法取消，只有结束进程才能保证它不会在之后完成并封住合法主节点。
  *       挂载上限随「上一任没能完成挂载」加倍（{@link LeaseManager#attachLimit}），机器整体变慢时不会每个节点都在
  *       同一处被结束、永远选不出主。</li>
+ *   <li>租约存储连续 {@code cluster.lease_unreachable_halt_ms} 没有应答：同样结束进程。租约线程每 30 秒会先重建一次
+ *       存储客户端；仍不行时，StandBy 既不能竞选也不能转发，留着它只会让经它的连接一直失败。</li>
  * </ul>
  *
  * <p>角色切换全部在单个线程上串行执行；租约线程只负责投递，不做耗时操作。</p>
@@ -72,7 +74,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             throw new IllegalStateException("cluster mode needs a fixed port");
         }
         logger.info("[CLUSTER] Node starting: {}", config);
-        store = new S3LeaseStore(S3LeaseStore.client(
+        store = new S3LeaseStore(() -> S3LeaseStore.client(
                 config.s3Endpoint(), config.s3Region(), config.accessKey(), config.secretKey(),
                 Duration.ofSeconds(1)), config.leaseBucket(), config.leaseKey());
         lease = new LeaseManager(config.leaseConfig(), store, this);
@@ -85,6 +87,16 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         runOnRoles(this::openStandby);
         startAdvertise();
         lease.start();
+        long haltMs = config.leaseUnreachableHalt().toMillis();
+        if (haltMs > 0) {
+            long period = Math.max(1000, Math.min(5000, haltMs / 10));
+            watchdog.scheduleWithFixedDelay(() -> {
+                long silentMs = lease.sinceStoreAnswered().toMillis();
+                if (silentMs >= haltMs && !shuttingDown) {
+                    halt("the lease store has not answered for " + silentMs + " ms");
+                }
+            }, period, period, TimeUnit.MILLISECONDS);
+        }
     }
 
     /**

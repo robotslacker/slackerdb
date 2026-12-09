@@ -5,7 +5,6 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
-import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -22,6 +21,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * S3 上的租约对象。条件写用 If-None-Match / If-Match；SDK 重试关闭，所有失败原样交给
@@ -34,14 +34,42 @@ import java.util.Optional;
  */
 public final class S3LeaseStore implements LeaseStore, AutoCloseable {
 
-    private final S3Client s3;
+    /** 建客户端的方法；为空时 {@link #reconnect()} 不做任何事。 */
+    private final Supplier<S3Client> factory;
     private final String bucket;
     private final String key;
+    private volatile S3Client s3;
 
+    /** 使用给定的客户端；{@link #reconnect()} 不做任何事。 */
     public S3LeaseStore(S3Client s3, String bucket, String key) {
-        this.s3 = Objects.requireNonNull(s3, "s3");
+        this(null, Objects.requireNonNull(s3, "s3"), bucket, key);
+    }
+
+    /** 用 {@code factory} 建客户端；{@link #reconnect()} 时再建一个新的。 */
+    public S3LeaseStore(Supplier<S3Client> factory, String bucket, String key) {
+        this(Objects.requireNonNull(factory, "factory"), factory.get(), bucket, key);
+    }
+
+    private S3LeaseStore(Supplier<S3Client> factory, S3Client s3, String bucket, String key) {
+        this.factory = factory;
+        this.s3 = s3;
         this.bucket = Objects.requireNonNull(bucket, "bucket");
         this.key = Objects.requireNonNull(key, "key");
+    }
+
+    /**
+     * 换一个新建的客户端，再关闭旧的。正在旧客户端上进行的请求会失败（关闭后的客户端抛
+     * {@code RejectedExecutionException}），按读失败或「结果未知」处理，与超时没有区别。
+     */
+    @Override
+    public void reconnect() {
+        if (factory == null) {
+            return;
+        }
+        S3Client fresh = factory.get();
+        S3Client old = s3;
+        s3 = fresh;
+        old.close();
     }
 
     /**
@@ -75,7 +103,8 @@ public final class S3LeaseStore implements LeaseStore, AutoCloseable {
             bytes = s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build());
         } catch (NoSuchKeyException e) {
             return Optional.empty();
-        } catch (SdkException e) {
+        } catch (RuntimeException e) {
+            // SdkException，以及请求途中客户端被 reconnect() 关闭时的 RejectedExecutionException 等
             throw new LeaseStoreException("cannot read s3://" + bucket + "/" + key, e);
         }
         LeaseRecord record;
@@ -112,7 +141,8 @@ public final class S3LeaseStore implements LeaseStore, AutoCloseable {
                 return new WriteOutcome.Conflict(status + " " + errorCode(e));
             }
             return new WriteOutcome.Unknown(e);
-        } catch (SdkException e) {
+        } catch (RuntimeException e) {
+            // SdkException，以及请求途中客户端被 reconnect() 关闭时的 RejectedExecutionException 等
             return new WriteOutcome.Unknown(e);
         }
     }

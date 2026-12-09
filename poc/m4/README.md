@@ -43,9 +43,10 @@ export AWS_ACCESS_KEY_ID=<key> AWS_SECRET_ACCESS_KEY=<secret>
 # 可选：S3_UPSTREAM（默认 127.0.0.1:9000）、S3_BUCKET（默认 m0-probe）、TOXIPROXY（默认 http://127.0.0.1:8474）、WORK
 #       LAKE_MAINTENANCE（默认 false：节点不开自动维护，与之前的运行可比；true：用 dbserver 内置的默认维护，验证维护中换主）
 #       THREADS（节点的 DuckDB 线程数；不设时按 dbserver 默认，随内存变化。设为 4 可验证显式 COMMIT 不再栈溢出，moraine #579）
-java -cp "$CP" ChaosRunner.java scenarios all 30          # 每类 30 次
-java -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1
-java -cp "$CP" ChaosRunner.java chaos 120                 # 随机混沌 120 分钟
+# --enable-preview --source 21：Windows 上用 Java FFM 挂起进程，JDK 21 里 FFM 仍是预览功能；不加则所有平台都编译失败
+java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios all 30          # 每类 30 次
+java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1
+java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120                 # 随机混沌 120 分钟
 ```
 
 ### M5：经 dbproxy 接入
@@ -56,7 +57,7 @@ java -cp "$CP" ChaosRunner.java chaos 120                 # 随机混沌 120 分
 mvn -q -pl dbproxy dependency:build-classpath -Dmdep.outputFile=/tmp/dbproxy.cp
 export PROXY_CP="$PWD/../../dbproxy/target/classes:$(cat /tmp/dbproxy.cp)"
 # 可选：MCAST（组播组，默认 239.255.66.77:46677）
-java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole 10
+java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole 10
 ```
 
 - 另起一个 dbproxy（端口 15440，只靠组播发现后端），不对它注入故障，退出后同样 1 秒重启。

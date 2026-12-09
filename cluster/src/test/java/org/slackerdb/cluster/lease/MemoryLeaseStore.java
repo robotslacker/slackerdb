@@ -25,6 +25,8 @@ final class MemoryLeaseStore implements LeaseStore {
     private Fault nextWriteFault = Fault.NONE;
     private boolean writesUnavailable;
     final List<LeaseRecord> history = new ArrayList<>();
+    /** {@link #reconnect()} 被调用的次数。 */
+    int reconnects;
 
     synchronized void readsFail(boolean fail) {
         readsFail = fail;
@@ -38,6 +40,11 @@ final class MemoryLeaseStore implements LeaseStore {
 
     synchronized void nextWrite(Fault fault) {
         nextWriteFault = fault;
+    }
+
+    @Override
+    public synchronized void reconnect() {
+        reconnects++;
     }
 
     synchronized Optional<LeaseRecord> peek() {
