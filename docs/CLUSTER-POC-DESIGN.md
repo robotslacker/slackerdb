@@ -47,7 +47,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。Windows 第三轮（[CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md)）：412 已消失、挂载不再增长；C 轮因整机变慢撞上固定 4 秒上限陷入 halt 循环（已改为按需加倍，`c08bb10d`）；快照过期在持续高频写入下仍落不了地（上游 [#609](https://github.com/morainedb/moraine/issues/609)）、维护线程在降级后 join 自己导致 `0xC0000409`（上游 [#610](https://github.com/morainedb/moraine/issues/610)），都是 moraine 的问题。**待办：按测试说明 7.8 节，在 `poc/cluster` ≥ `c08bb10d` + moraine `7297573` 上重跑 Windows 的 C 与 Linux AARCH64 的 C/E/G，关闭闸口 3 的 2 小时条件。**
+- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。Windows 第三轮（[CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md)）：412 已消失、挂载不再增长；C 轮因整机变慢撞上固定 4 秒上限陷入 halt 循环（已改为按需加倍，`c08bb10d`）；快照过期在持续高频写入下仍落不了地（上游 [#609](https://github.com/morainedb/moraine/issues/609)）、维护线程在降级后 join 自己导致 `0xC0000409`（上游 [#610](https://github.com/morainedb/moraine/issues/610)），都是 moraine 的问题。**Linux AARCH64 第三轮已在 `5ac32722` + moraine `7297573` 上完成（C/E/M5-G 跑满 2 小时、零写错，闸口 3 的 2 小时条件达成；`c08bb10d` 的自适应 attach 超时未包含在本轮，Linux 本轮没有触发 4 秒上限）。待办：Windows 在 `c08bb10d` 上重跑 C；Linux 如需与 Windows 完全同版本，可在 `c08bb10d` 上补跑 C。**
 - 上游 moraine（2026-12-08）：
     - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)、[#583](https://github.com/morainedb/moraine/pull/583)。
     - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
@@ -502,6 +502,13 @@ StandBy 已能把整条连接转发到主节点：三个真实节点在 SILO 上
 并在 M5-G 观察到一次「StandBy 活着但不服务」的僵尸进程。详见
 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)。修复后需在 AARCH64 上
 重跑 C/E/G；Linux 的挂载起点比 Windows 高约 0.2 秒，修复后的余量更小。
+
+**Linux AARCH64 第三轮（`5ac32722` + moraine `7297573`，2026-12-09）**：8MB 与租约续约修复均验证有效。
+冒烟、E、C、M5-F、M5-G 合计约 604 万行、121 万次成功提交，零写错；C/E/M5-G 都跑满 120 分钟，挂载稳定在
+2.0–2.8 秒、无 attaching halt，`lease taken: 412` 为 0，经 dbproxy 与直连一致 —— **闸口 3 的 Linux AARCH64
+2 小时条件达成**。遗留：`expire_snapshots` 在持续写入下 15 个周期全部失败，只在停止写入后回收；M5-G
+第 90 分钟复现 StandBy 僵尸（已留 jstack 并恢复）。详见
+[poc/m4/results-linux-aarch64-3rd.md](../poc/m4/results-linux-aarch64-3rd.md)。
 
 ## M5 结果：经 dbproxy 接入（Mac · SILO）
 
