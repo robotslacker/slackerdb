@@ -1,0 +1,118 @@
+# REST API 集群 PoC：方案与验证清单
+
+分支：`poc-restapi`，从 `poc/cluster`（c6f44d55）拉出。当前的主备转发模式照常合入 master，在生产中磨合；本分支验证通过后，再用它整体替换主备转发模式。
+
+## 1. 目标
+
+主备转发模式只解决了高可用：客户端连到 StandBy 时，整条连接被转发到主节点，计算和数据读写都落在主节点。
+
+本 PoC 的目标是让每个节点都在本机执行 SQL、直接读写 S3 上的 Parquet，只把元数据请求交给一个元数据服务：
+
+```
+            S3：SlateDB（catalog）  +  Parquet 数据文件
+                 ▲                         ▲   ▲
+                 │ 元数据（唯一写入者）      │   │ 数据读写（各节点直连）
+         ┌───────┴─────────┐               │   │
+         │ 节点 1（主）      │───────────────┘   │
+         │ moraine 读写挂载  │                    │
+         │ + REST 服务       │◀── 元数据请求 ──┐   │
+         └─────────────────┘                 │   │
+                                     ┌───────┴───┴──────┐
+                                     │ 节点 2..N          │
+                                     │ ducklake:rest 挂载 │
+                                     │ SQL 在本机执行      │
+                                     └──────────────────┘
+```
+
+- 主节点：以读写方式挂载 `ducklake:moraine:s3://...`，同时用 DuckLake 自带的 `ducklake_rest_serve` 对外提供这个 catalog。主节点自己的会话直接走 moraine，不经过 REST。
+- 其他节点：`ATTACH 'ducklake:rest:http://<主节点>/<catalog>'`。SQL 规划、执行和 Parquet 读写都在本机；事务开始时取快照、查询时取表结构和文件列表、提交时交给主节点。
+- 元数据服务只能有一个实例在工作（SlateDB 只允许一个写入者），继续用现有的租约选主决定由谁提供服务。
+- 所有节点都可写，不再需要 StandBy 转发，也不需要 `57P03`。
+
+## 2. 已确认的前提
+
+2026-12-09 在本机 SILO 上确认：
+
+- moraine 构建时会把打过补丁的 DuckLake 一起编进 moraine 扩展。所用 DuckLake 由 `patches/ducklake/source-pins` 锁定（DuckDB v2.0.1 对应 DuckLake `32721f5`，即合入 REST API 的那次提交），`LOAD moraine` 时一并注册。不需要另外 fork 或编译 DuckLake，只需跟踪 moraine。
+- `ducklake_rest_serve` 不自己存数据，只调用所挂载 catalog 的 metadata manager。挂的是 moraine，就由 `MoraineMetadataManager` 写进 S3 上的 SlateDB。
+- 验证方法：服务进程以纯内存 DuckDB 运行，启动目录为空。两个客户端经 REST 并发各插入 100 万行。停掉服务后，另起新进程以 moraine 只读方式直接挂载 S3，读到两边各 1,000,000 行，S3 上有 2 个 Parquet 文件，本地目录为空。
+- `ducklake_rest_serve` 是 DuckLake 的参考实现，基于 httplib，单进程运行，生产可用性需要本 PoC 验证（见第 3 节 F）。
+
+## 3. 验证清单
+
+### A. 功能覆盖（经 REST 挂载的节点）
+
+1. DDL：建删 schema、表、视图、macro，各类 `ALTER`。
+2. DML：`INSERT`、`UPDATE`、`DELETE`、`MERGE`、`COPY FROM/TO`、`INSERT ... SELECT`。
+3. 小批量写入走内联数据（`insert_rows`），大批量写入由本节点上传 Parquet（`insert_files`），两条路径都要验证。
+4. 时间旅行（`AT (VERSION => ...)`）、`snapshots()`、`table_changes`、`ducklake_*` 系列函数、`set_option`。
+5. dbserver 自己的元数据视图（`information_schema`、`pg_catalog`）、预处理语句、临时表、游标。
+6. 服务端没有实现的接口（不在 `/v1/config` 的 `endpoints` 列表里）报错是否清楚，SQLSTATE 是否合理。
+7. 数据路径映射（`DATA_PATH`），以及各节点自己的 S3 凭据。
+
+### B. 并发与一致性
+
+8. 多节点并发写不同的表，以及并发写同一张表。
+9. 多节点并发 `UPDATE`/`DELETE` 同一张表：服务端检测到冲突后是自动重试还是返回 409，客户端最终拿到的 SQLSTATE（应为 40001）。
+10. 一个节点做 DDL 的同时，另一个节点在查询这张表：catalog 缓存（`cached_metadata_version`）能否正确失效。
+11. 跨节点可见性：节点 A 提交后，节点 B 立刻开始的新事务能否读到。预期是能读到，因为每个事务开始时都会取最新快照。
+
+### C. 长事务
+
+12. 在非主节点上跑超过 15 分钟、超过 1 小时的查询，确认没有只读挂载那种 15 分钟限制。
+13. 扫描分页过期（`select` 返回 404 后客户端重新规划）的行为。
+14. 快照过期（`MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN`）和旧文件清理（`MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN`）与长查询的关系。
+
+### D. 换主（重点）
+
+15. 非主节点如何切换到新主的 REST 地址。备选做法：
+    - (a) 每个节点在本机起一个小的 HTTP 转发，固定挂载 `ducklake:rest:http://127.0.0.1:<端口>`，由转发按租约里的地址发往当前的主。挂载地址不变，不用重新挂载。
+    - (b) 换主后在节点上 `DETACH` 再 `ATTACH` 新地址，需要处理正在使用这个库的会话。
+
+    选定其一，并确认已有会话是否需要断开。
+16. 换主时正在提交的事务：结果未知，按 `40003` 返回，不自动重试。
+17. 换主时正在执行的查询：报错后客户端重试能否成功。
+18. 隔离（fencing）：旧主被暂停（SIGSTOP）后恢复，它的 REST 服务必须拒绝提交（moraine 隔离，`25006`），并立即停止服务。
+19. 网络分区：非主节点连不上主节点，而主节点本身还活着。
+20. 复用 `poc/m4` 的混沌测试（kill、SIGSTOP、网络黑洞、S3 延迟），判定标准：已确认的提交一条不丢，不出现错写。
+21. 换主耗时：和主备转发模式对比。
+
+### E. 性能
+
+22. 每个事务多出的 HTTP 往返：小查询延迟，和直连 moraine 对比。
+23. 文件很多的表：扫描规划的耗时（`files_per_page`）。
+24. 查询吞吐随节点数的变化：1、2、3 个节点，和主备转发模式对比。这是本 PoC 的核心指标，要能看到负载确实分到了各节点。
+25. 提交吞吐：所有提交都经过一个 REST 服务，测上限和主节点 CPU 占用。
+
+### F. 参考实现的健壮性
+
+26. 并发请求处理（httplib 线程池）、超时、大响应。
+27. 长时间运行：内存、句柄、连接数是否稳定增长。
+28. 服务异常退出后，dbserver 能否发现并处理（重启服务，或放弃主角色）。
+29. 结论：能否直接用于生产；不能的话，评估基于 moraine 的 Rust 库自己写服务端（存储仍是 SlateDB，REST 协议不变）。
+
+### G. 维护
+
+30. 数据维护（`MAINTENANCE_*`、compaction）只在主节点执行。
+31. 非主节点已上传、但还没提交的 Parquet，不能被当成孤儿文件删掉。moraine 的补丁 0013 在删除前做授权，需要实测并发场景。
+
+### H. 运维与安全
+
+32. REST 服务的监听地址、端口、token 鉴权；token 怎么下发到各节点。
+33. 取消请求：查询在本机执行，取消请求应在本机直接生效。
+34. dbproxy：各节点都可读写，直接轮询即可，不再依赖 `57P03` 判断主备。
+35. 各节点 DuckDB JDBC 和 moraine 扩展的版本必须一致：版本不一致时能否发现并拒绝挂载。
+36. 平台：Mac、Windows x64、Linux AArch64。
+
+### I. 迁移
+
+37. 主备转发模式下写入的 catalog，换成本模式后直接可用，回退也直接可用。两种模式用的是同一份 SlateDB 数据。
+
+## 4. 已知限制
+
+- **DuckLake 分支（branching）功能暂不支持。** 它在 DuckLake 主干上，晚于 moraine 锁定的 `32721f5`，中间相差 737 个提交。截至 2026-12-09，moraine 上游仍锁定 `32721f5`，也没有分支相关的开发。分支功能还改了元数据结构和 REST 协议，所以 moraine 不能只更新锁定的版本，还要在自己的 catalog 里实现分支语义。在 moraine 支持之前，本模式和主备转发模式都用不了分支。
+- REST 协议在 DuckLake 正式发布前还可能变动。所有节点用同一个扩展文件，只影响升级，升级时所有节点要一起升。
+
+## 5. 完成标准
+
+第 3 节全部通过，且第 24 项能看到查询吞吐随节点数增长，就用本模式替换主备转发模式：同时更新手册第 17 章和测试说明，删除 StandBy 转发代码。
