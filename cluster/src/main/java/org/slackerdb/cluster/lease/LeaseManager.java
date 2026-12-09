@@ -312,8 +312,14 @@ public final class LeaseManager implements AutoCloseable {
         listener.onAcquired(term);
     }
 
+    /**
+     * 续约。写入期间 {@link #confirmPrimary(long)} 可能把 ATTACHING 推进为 PRIMARY 并改变代数，
+     * 但任期没变，续约结果仍然有效：这里不比较代数，而是比较「仍持有本次续约所基于的记录」。
+     * 如果按代数丢弃一次已生效的续约，节点会留着旧 ETag，下一次续约得到 412 而误以为租约被抢。
+     */
     private void renew() {
         long gen;
+        LeaseRecord base;
         LeaseRecord next;
         String expected;
         synchronized (lock) {
@@ -321,6 +327,7 @@ public final class LeaseManager implements AutoCloseable {
                 return;
             }
             gen = generation;
+            base = myRecord;
             if (nanoClock.getAsLong() - lastRenewStartNanos >= demoteAfterNanos) {
                 next = null;
                 expected = null;
@@ -336,14 +343,21 @@ public final class LeaseManager implements AutoCloseable {
         long start = nanoClock.getAsLong();
         WriteOutcome outcome = store.replace(next, expected);
         if (outcome instanceof WriteOutcome.Conflict c) {
+            synchronized (lock) {
+                if (!holds(base)) {
+                    return;
+                }
+                gen = generation;
+            }
             lose(gen, "lease taken: " + c.detail());
             return;
         }
         String etag = resolve(outcome, next);
         synchronized (lock) {
-            if (generation != gen) {
+            if (!holds(base)) {
                 return;
             }
+            gen = generation;
             if (etag != null) {
                 myRecord = next;
                 myEtag = etag;
@@ -358,6 +372,11 @@ public final class LeaseManager implements AutoCloseable {
             }
         }
         lose(gen, "renewal overdue");
+    }
+
+    /** 调用方须持有 {@code lock}：仍在同一任期里，且最近一次生效的写入仍是 {@code base}。 */
+    private boolean holds(LeaseRecord base) {
+        return (role == NodeRole.ATTACHING || role == NodeRole.PRIMARY) && myRecord == base;
     }
 
     /**

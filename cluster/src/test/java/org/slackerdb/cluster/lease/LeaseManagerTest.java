@@ -140,6 +140,51 @@ class LeaseManagerTest {
     }
 
     @Test
+    void a_renewal_that_lands_while_the_attach_is_confirmed_keeps_the_lease() {
+        // 挂载完成的确认（cluster-role 线程）恰好发生在一次续约写入的途中（租约线程）。
+        // 续约已经生效，它的 ETag 必须保留，否则下一次续约用旧 ETag 得到 412，误判为租约被抢。
+        Events e = new Events();
+        LeaseManager[] self = new LeaseManager[1];
+        boolean[] confirmed = {false};
+        LeaseStore confirmingMidWrite = new LeaseStore() {
+            @Override
+            public java.util.Optional<VersionedLease> read() throws LeaseStoreException {
+                return store.read();
+            }
+
+            @Override
+            public WriteOutcome create(LeaseRecord record) {
+                return store.create(record);
+            }
+
+            @Override
+            public WriteOutcome replace(LeaseRecord record, String expectedEtag) {
+                WriteOutcome outcome = store.replace(record, expectedEtag);
+                if (!confirmed[0] && self[0].role() == NodeRole.ATTACHING) {
+                    confirmed[0] = true;
+                    assertTrue(self[0].confirmPrimary(record.term()));
+                }
+                return outcome;
+            }
+        };
+        LeaseManager a = new LeaseManager(LeaseConfig.defaults("c1", "a", "a:5432"), confirmingMidWrite, e, clock);
+        self[0] = a;
+        a.tick();
+        clock.advance(SECOND);
+        a.tick();
+        assertTrue(confirmed[0]);
+        assertEquals(NodeRole.PRIMARY, a.role());
+        clock.advance(SECOND);
+        a.tick();
+        clock.advance(SECOND);
+        a.tick();
+        assertEquals(NodeRole.PRIMARY, a.role());
+        assertTrue(a.isPrimaryValid());
+        assertEquals(List.of("acquired 1"), e.events);
+        assertEquals(3, store.peek().orElseThrow().renewCount());
+    }
+
+    @Test
     void an_election_whose_response_was_lost_but_landed_is_won() {
         Events e = new Events();
         LeaseManager a = node("a", e);
