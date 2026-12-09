@@ -14,3 +14,19 @@
 
 背景与完整结果：`poc/m4/results-linux-aarch64-3rd.md`。原始日志在工作站的
 `poc-runs/linux-aarch64-round3/results/logs/`。
+
+## 分析（2026-12-09，依据同目录上一级的 `m4r3-M5G/events.log`、`b.log` 与本目录 jstack）
+
+- **集群没有停写，b 也不是租约持有者**。时间线：16:19:41 `primary-s3-blackhole #93` 给主节点 b（t71）
+  的 S3 加黑洞 → 16:19:49 b 降级超过 5 秒自行 halt（`exited with 3`）→ 16:19:51 重启（pid 249328），
+  **此时黑洞还在** → 16:19:54 撤掉黑洞 → 16:19:56 a 接任 t72，之后 c 接任 t73，写入正常。
+  受影响的只是「经 b 的探测」：`probe via b: 08001 Connection 尝试逾时` 连续 4 分半，#95、#96 两次 `not steady`。
+  dbproxy 的 `primary b ... unreachable` 是 #93 换主那几秒里的旧视图。
+- jstack 里 b 是一个各线程都正常的 StandBy：`lease-b` 在两次 tick 之间空闲（CPU 3 秒，说明一直在跑），
+  `cluster-role` 队列为空，`cluster-standby-15433` 在 `accept()`。日志在 `Standby listener opened` 之后没有
+  任何 `[LEASE]` 行，即从未竞选。
+- 由此推断：**这个进程读租约一直失败**（读失败只记 DEBUG，所以日志为空）。`leader()` 因此为空，StandBy 对每条连接
+  最多等 `forward_wait_ms`（10 秒），探测的 `loginTimeout=3` 先到，表现为 `08001` 超时；租约过期后它也不会竞选。
+  16:27 重启后同一个 toxiproxy 端口立即正常（随后 16:27:45 赢得 t74），问题在旧进程内的 S3 客户端，而不是链路。
+- 三轮里「主节点在 S3 黑洞期间重启」约 45 次，只有这一次卡住：是一个低概率的竞态，具体卡在 S3 客户端的哪一步，
+  现有日志无法确定。
