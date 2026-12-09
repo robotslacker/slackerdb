@@ -140,7 +140,7 @@ cargo test -p moraine --lib schema_versions
 ```bash
 git clone -b poc/cluster https://gitee.com/RobotSlacker/slackerdb.git && cd slackerdb
 git log --oneline -1          # 不早于 015ed022
-mvn -q -pl cluster,dbserver,dbproxy -am install -DskipTests
+mvn -q -pl dbmoraine,dbserver,dbproxy -am install -DskipTests
 mvn -q -pl dbserver dependency:build-classpath -Dmdep.outputFile=/tmp/dbserver.cp
 mvn -q -pl dbproxy  dependency:build-classpath -Dmdep.outputFile=/tmp/dbproxy.cp
 export CP="$PWD/dbserver/target/classes:$(cat /tmp/dbserver.cp)"
@@ -155,7 +155,7 @@ classpath 分隔符是 `;`，不是 `:`：
 ```powershell
 git clone -b poc/cluster https://gitee.com/RobotSlacker/slackerdb.git C:\src\slackerdb; cd C:\src\slackerdb
 git log --oneline -1          # 不早于 015ed022
-mvn -q -pl cluster,dbserver,dbproxy -am install -DskipTests
+mvn -q -pl dbmoraine,dbserver,dbproxy -am install -DskipTests
 mvn -q -pl dbserver dependency:build-classpath "-Dmdep.outputFile=$env:TEMP\dbserver.cp"
 mvn -q -pl dbproxy  dependency:build-classpath "-Dmdep.outputFile=$env:TEMP\dbproxy.cp"
 $env:CP       = "$PWD\dbserver\target\classes;" + (Get-Content $env:TEMP\dbserver.cp -Raw).Trim()
@@ -168,7 +168,7 @@ $env:MORAINE_EXT = 'C:\src\moraine\build\release\extension\moraine\moraine.duckd
 两个平台都跑。
 
 ```bash
-mvn -pl cluster,dbserver test
+mvn -pl dbmoraine,dbserver test
 ```
 
 Mac 上的结果为 dbserver 735 个通过、0 失败、3 个跳过。记下失败的测试名；与集群无关的失败也要记下，但不阻塞后续步骤。
@@ -217,7 +217,7 @@ S3_ENDPOINT=http://127.0.0.1:9000 S3_BUCKET=m0-probe java -jar target/moraine-pr
 ### 7.2 M1：租约组件（约 1 分钟）
 
 ```bash
-LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster test -Dtest=S3LeaseStoreIT
+LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl dbmoraine test -Dtest=S3LeaseStoreIT
 ```
 
 **预期**：条件写冲突语义通过；三次真实切换计时约 4.1 秒（Mac：4108 / 4106 / 4117 ms）。
@@ -480,6 +480,11 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 
   出现 `has not answered`（重建无效、靠结束进程恢复）或 `not steady` 时，先按上面的僵尸现场采集步骤取 jstack 等，再交回
   `<WORK>` 整个目录。通过后再按本节的轮次表跑冒烟、E、C、M5-F、M5-G。
+- **模块重组**（`poc/cluster` 在 2026-12-09 之后）：原 `cluster` 模块与 dbserver 里所有 moraine 代码并入新模块
+  `dbmoraine`，编译命令里的 `-pl cluster` 改为 `-pl dbmoraine`（旧命令会报找不到模块）；`ChaosRunner` 的导入随之改为
+  `org.slackerdb.dbmoraine.lease`，用新代码时请用同一提交里的 `ChaosRunner.java`。日志、参数、行为都不变。另外，元数据不是
+  moraine（PostgreSQL、quack 等）时，即使配了 `cluster.*` 也不再选主、不转发，每个节点直接可写（启动日志有一条警告），
+  见设计文档「模块与元数据方式」。
 - **C 轮请记录资源占用**：Windows 第三轮 C 轮里所有挂载阶段一起变慢、原因不明。跑 C 时另开一个 PowerShell：
   `typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\% Disk Time" -si 5 -o C:\Work\perf-C.csv`，跑完交回 `perf-C.csv`。
 - `0xC0000409` 的原因已从转储定位（moraine 维护线程在降级后 join 自己，见 RETEST3 7.4 节），不影响换主与数据；之后再出现只需记录次数，不必再交转储。
