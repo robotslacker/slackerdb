@@ -334,7 +334,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 | **D5 导出 + 打印** ✅ | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
 | **D6 门户** ✅ | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
 | **D7 SQL 控制台** ✅ | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
-| **D8 收尾** | 离线包三平台验证（Windows、Linux x64/AArch64、macOS）、用户文档（`docs/zh_cn` / `docs/en` 新增 dbDesk 章节）、测试指南 | 测试机按仓库内文档独立完成验证 |
+| **D8 收尾** 🟡 | 离线包三平台验证（Windows、Linux x64/AArch64、macOS）、用户文档（`docs/zh_cn` / `docs/en` 新增 dbDesk 章节）、测试指南 | 测试机按仓库内文档独立完成验证 |
 
 D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行。
 
@@ -428,6 +428,26 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
   - `SqlConsoleTest` 7 个和 D1–D6 共 15 个浏览器用例通过（1 个重启用例按约定手动跑）。
   - 截图人工核对过。
 
+### D8 记录（2026-12-09，macOS 部分完成，待测试机）
+
+- **离线构建包重新生成**：原来的 `offline/` 生成于 2026-12-08 20:43，早于 D1，缺 echarts 6.1.0、write-excel-file。用 `mvn -Poffline-package validate -Doffline.clean=true` 重新生成：`gaps.txt` 为 "No gaps recorded"；npm 部分 1003 个文件、218 MB（含 `echarts-6.1.0`、`gridstack-14.1.1`、`write-excel-file-4.1.7`），Maven 部分不变（860 MB）。`offline/` 不入库，测试机需要拷贝。
+- **macOS 上的离线检查**：
+  - macOS 不在离线插件的目标平台里（`Platform.DEFAULTS` 只有 Windows x64、Linux x64、Linux AArch64），在 Mac 上完整离线构建会因缺 Vite（rolldown）的 macOS 原生绑定而失败，这是预期结果。安装器同样不打 macOS 包，所以 macOS 只验证功能与运行期离线。
+  - Maven 侧：干净克隆 + 空本地仓库 + `-o` + `-Dvaadin.skip=true` 构建 dbdesk 成功，Java 依赖齐全。
+  - npm 侧：用离线缓存为三个目标平台各执行一次 `npm ci --offline`（`--os/--cpu`，Linux 加 `--libc=glibc`），都成功，并装上了各自的 `@rolldown/binding-*`。
+  - 三个平台的真实断网构建要在测试机上做。
+- **运行期离线**：新增 `D8OfflineTest`。浏览器上下文拦截发往 dbDesk 以外主机的所有请求，走完连接、SQL 执行与补全、13 个样例组件的仪表板、门户发布与浏览、打印分页，断言零外部请求、控制台无错误。用例末尾主动发一个外部请求，确认拦截确实生效。macOS 上通过。
+- **用户手册**：新增 `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（放在路线图之前），内容包括：
+  - 启动参数、安装器部署时改 JVM 参数的位置、连接；
+  - SQL 控制台的补全与格式化；
+  - 仪表板的取数地址、设计、联动、刷新、导出与打印；
+  - 门户；
+  - 数据保存位置。
+  插图 4 张取自浏览器用例截图（`docs/images/img/dbdesk-*.png`）。两种语言的"数据服务"一章加了锚点 `data-service`，供交叉引用；路线图里 dbdesk 由"计划中"改为已提供。`mvn -Ppdf -pl docs package` 无警告。
+- **测试指南**：`docs/DBDESK-TEST-GUIDE.md`。验证项 A–E 依次为：离线构建、离线安装包、功能用例、运行期离线、24 小时挂机（S0-4 的遗留项）。指南给出四个平台 `autocomplete` 扩展的下载地址与 sha256、各平台命令、期望的用例数和结果记录模板。D7 的"有扩展"分支、S0-5 的三平台断网构建都在这里落地。
+- **验证**：dbdesk 单元测试 206 个通过（97 个需浏览器/服务端的跳过）；`SqlConsoleTest`、D1–D8 浏览器用例共 30 个通过（1 个重启用例按约定手动跑）。
+- **待测试机**：Windows x64、Linux x64、Linux AArch64 上的 A–D，以及任一平台的 E。结果回来后补进本节，D8 再标完成。
+
 ### 测试策略
 
 - TS 部分：字段映射、聚合、联动过滤、`$rows` 注入写成纯函数（`frontend/src/desk/*.ts`，不碰 DOM、不 import echarts），用 node 自带的 `node:test` 单测（`src/test/frontend/`，node ≥ 23.6 直接跑 TS），由 `FrontendUnitTest` 接进 `mvn test`。不用 Vitest：少一个 npm 依赖，离线包与 npm min-release-age 都省事；
@@ -458,5 +478,5 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - `docs/DBDESK-PRACTICAL-PLAN.md`（本文）
 - `docs/DBDESK-SPIKE-RESULTS.md`（D0）
 - `docs/DBDESK-WIDGET-DATA-GUIDE.md`（D2：各组件数据填充约定与样例）✅，样例在 `docs/dbdesk-samples/`
-- `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）
-- `docs/DBDESK-TEST-GUIDE.md`（D8：三平台验证步骤）
+- `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）✅
+- `docs/DBDESK-TEST-GUIDE.md`（D8：三平台验证步骤）✅

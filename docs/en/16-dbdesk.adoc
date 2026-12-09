@@ -1,0 +1,150 @@
+[[dbdesk-chapter]]
+== dbDesk (web console)
+
+dbDesk is the SlackerDB web console: a SQL console, instance and backup management, logs, data services, and the **dashboards** and **portals** you build on data services.
+It is `jlib/slackerdb-dbdesk-<version>-standalone.jar` in the distribution and is started with `bin/dbdesk.sh` / `bin/dbdesk.bat`.
+
+[WARNING]
+====
+dbDesk is an internal tool with **no login and no access control**: anyone who can open the page can run SQL and change dashboards and portals.
+Use it only on a trusted internal network and never expose its port to the internet.
+====
+
+dbDesk runs fully offline: ECharts, GridStack, CodeMirror and the other front-end libraries are bundled in the jar. The browser only talks to dbDesk itself and never loads a CDN, web font or analytics script.
+
+=== Starting
+
+....
+bin/dbdesk.sh                                   # default port 8090
+bin/dbdesk.sh --port 9090 --datadir /data/dbdesk
+bin/dbdesk.sh --dbdesk.data.endpoint=http://10.0.0.5:8080
+....
+
+Then open `http://<host>:<port>/` in a browser. dbDesk does not open a browser for you, and it never starts or stops dbserver.
+
+[cols="2,4",options="header"]
+|===
+| Option | Meaning
+
+| `--port <n>` | console port, default 8090
+| `--datadir <dir>` | local data directory, default `~/.slackerdb/dbdesk-data`. Upload staging lives here, and so do `definitions/*.json` when dashboard and portal definitions are stored locally
+| `--dbdesk.data.endpoint=<URL>` | the default dbserver management address that dashboards fetch data from (see <<dbdesk-dashboard-data>>), default `http://127.0.0.1:8080`
+| `-Ddbdesk.management.url=<URL>` | when set, dashboard and portal definitions are stored on this dbserver (one shared copy for everybody); if the server does not support it or cannot be reached, dbDesk falls back to local files
+| `-Ddbdesk.definitions.backend=auto\|file\|server` | where definitions are stored, default `auto` (decided as in the row above); force `file` when troubleshooting
+|===
+
+Options starting with `-D` are JVM options and go before `-jar`, for example `java -Ddbdesk.management.url=http://127.0.0.1:8080 -jar jlib/slackerdb-dbdesk-<version>-standalone.jar`.
+
+**Installed with the installer**: selecting the dbdesk component registers the service `slackerdb-desk`; its port is set on the console page of the installer wizard. JVM options are the service environment variable `DBDESK_JAVA_OPTS`: on Linux in `service/slackerdb-desk.env` under the installation directory, on Windows in `service\slackerdb-desk.xml`. To set the dashboard data address, add `-Ddbdesk.data.endpoint=http://<host>:<management port>` to `DBDESK_JAVA_OPTS` and restart the service (Linux: `systemctl restart slackerdb-desk`).
+
+=== Connecting to a server
+
+Click **Connect** in the top right corner and fill in:
+
+[cols="1,3",options="header"]
+|===
+| Field | Meaning
+
+| Alias | shown in the top bar, to tell servers apart
+| Host | the host of dbserver or dbproxy
+| Database port | the pgwire port. The SQL console needs it
+| Management port | dbserver's `portX` or the dbproxy management port. Instances, backups, logs and the other management pages need it; with only a management port you get dbproxy cluster management
+| Database | required when a database port is given
+|===
+
+A connection lives only in the current browser session. Viewing dashboards and portals does **not** need a connection: they fetch data from each dashboard's data address.
+
+=== SQL console
+
+image::../images/img/dbdesk-sql-complete.png[Completion in the SQL console]
+
+* Run: Ctrl+Enter (⌘+Enter on macOS) runs the selected statements, **Run** runs everything; statements are split at top-level `;` and the grid shows the result of the last query;
+* several query tabs, run history, save and load scripts, CSV export (all rows, not limited by what the grid shows);
+* on an error the cursor jumps to the failing line and column; when the connection drops you are offered **Reconnect**.
+
+**Completion** pops up as you type; Ctrl+Space opens it by hand.
+
+* after `alias.` or `table.`: that table's columns;
+* after `schema.`: the tables of that schema;
+* after `FROM` / `JOIN`: tables and schemas;
+* elsewhere: columns of the tables the statement uses come first, then tables, functions and keywords.
+
+**Format**: select some lines and click **Format** or press Shift+Alt+F to format just those lines; with no selection the whole text is formatted. PL/SQL blocks starting with `DECLARE` / `BEGIN` are kept as they are; `DO $$ … $$` is formatted normally. Formatting does not check syntax.
+
+[NOTE]
+====
+Most completion candidates, and formatting, come from DuckDB's `autocomplete` extension, which the installer puts in the extension directory. Without it, completion offers tables, columns, functions and keywords only (still usable), and the **Format** button is disabled with the reason in its tooltip.
+After `CREATE`, `DROP` and similar statements, completion uses the new schema the next time you type.
+====
+
+=== Dashboards
+
+A dashboard is made of **widgets**, and each widget fetches from a **data service** (see <<data-service>>: registered on dbserver with SQL and called as `/api/<version>/<name>`). Dashboards never run SQL directly.
+
+image::../images/img/dbdesk-designer.png[Dashboard designer with linkage]
+
+[[dbdesk-dashboard-data]]
+==== Data address
+
+Widgets fetch through dbDesk, which forwards to the dbserver management port. The address is, in this order: the dashboard's own **Data endpoint** (top of the designer); if empty, the `--dbdesk.data.endpoint` start option; then `-Ddbdesk.management.url`; finally `http://127.0.0.1:8080`. One dbDesk can show dashboards from several dbservers.
+
+==== Designing
+
+On the **Dashboards** page:
+
+. click **New** and enter a name;
+. drag widgets from the **Drag in** bar onto the canvas; drag a title bar to move, the bottom-right corner to resize;
+. click a widget title to open its settings on the right:
+** **Data**: pick a data service, fill in parameters, click **Test fetch** to see the first 20 rows and the column types;
+** **Field mapping**: which columns are the category axis, the values, the series, and so on;
+** **Style**, **Refresh** (auto-refresh interval), **Linkage**, **Advanced** (row limit, ECharts option override);
+. click **Save**. Unsaved changes are marked next to the title, and switching dashboards or leaving the page asks first.
+
+There are 9 widget types: bar, line, pie, scatter, KPI, table, filter, tree and custom (a raw ECharts option). What data each type needs and how fields map is in link:../DBDESK-WIDGET-DATA-GUIDE.md[DBDESK-WIDGET-DATA-GUIDE.md] in the repository (in Chinese); `docs/dbdesk-samples/` has sample services you can register right away and a dashboard definition that uses every widget type.
+
+The **Definition JSON** dialog shows and edits the whole widget definition of a dashboard, handy for copying or bulk changes.
+
+==== Linkage and refresh
+
+* Clicking a bar, slice or point of a chart, or a table cell, filters the other widgets by that value; Ctrl/⌘-click selects several;
+* selections in filter widgets apply to the other widgets in the same way;
+* active selections are shown in the linkage bar above the canvas, where you can remove them one by one or **Clear all**;
+* widgets with auto-refresh fetch again at their interval and keep the selection; the right end of the linkage bar pauses and resumes auto-refresh. Refresh pauses while the browser tab is in the background and catches up as soon as it is back.
+
+==== Export and print
+
+* **SVG** (charts and KPIs) and **XLSX** (every widget except filters) in a widget's title bar export what you see, linkage filtering included;
+* **Print / PDF** builds A4 landscape pages without cutting any widget across pages; for a PDF choose "Save as PDF" in the browser's print dialog.
+
+=== Portals
+
+A portal arranges several dashboards into a site with a menu, published at `/p/<address>` for others to view.
+
+image::../images/img/dbdesk-portal-designer.png[Portal designer]
+
+On the **Portals** page:
+
+. click **New** and enter a name and page title;
+. build the menu with **Add page** / **Add group**, up to 3 levels. Drag nodes to reorder, or use the move up, move down, outdent and indent buttons;
+. select a page and choose the dashboard it shows on the right;
+. the problem list below points out pages without a dashboard, deleted dashboards, empty groups and so on (warnings only; saving is never blocked);
+. click **Save**, then **Preview** to check it (works before publishing too);
+. enter an **Address** (lowercase letters, digits, hyphens) and click **Publish**; then **Copy link** to send it around. After **Unpublish** the address shows "Not published".
+
+image::../images/img/dbdesk-portal.png[A published portal]
+
+Portal pages live at `/p/<address>/<menu item>` and can be bookmarked; the side menu highlights the current page, and **Print / PDF** is in the top right corner.
+Before a dashboard is deleted, dbDesk lists the portals that use it.
+
+=== Where data is stored
+
+[cols="2,3",options="header"]
+|===
+| Data | Location
+
+| Dashboard and portal definitions | on the dbserver given by `-Ddbdesk.management.url` when it supports it; otherwise `<datadir>/definitions/dashboards.json` and `portals.json`
+| Connection profiles (servers saved in the Connect dialog) | `~/.slackerdb/profiles.json`; `node/dbdesk-profiles.json` on a node deployed by the installer
+| SQL run history | the current browser session only, never written to disk
+|===
+
+When definitions are stored in local files, back up the files above.

@@ -1,6 +1,6 @@
 == Roadmap
 
-* *dbdesk* – planned… a web-based management console and application platform for datasets, dashboards, and data portals.
+* *dbdesk* – available: SQL console, dashboards and portals, see <<dbdesk-chapter>>. Next: binding widget parameters to filters (server-side filtering).
 * *dbInstall* – planned… a graphical deployment wizard.
 
 …
