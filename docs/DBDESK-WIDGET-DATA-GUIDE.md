@@ -145,6 +145,8 @@ select region, month, channel, amount from ... order by month, region, channel
 | `top` | 0 | >0 时只保留前 top−1 个最大扇区，其余合并为 `otherLabel`（默认 "Other"） |
 | `legend` | 扇区 ≤ 12 时显示 | |
 
+组件宽度小于 560 px（1600 px 宽屏上约 5 列）时外侧标签放不下，会自动隐藏标签与引导线、改为显示图例，组件变宽后恢复；SVG 导出与打印按导出时的宽度用同一规则。`labels: false` 时不做这种切换。
+
 ### 3.3 散点图 `scatter`
 
 | mapping | 说明 |
@@ -179,7 +181,7 @@ select region, month, channel, amount from ... order by month, region, channel
 | `columns` | 可选，缺省 = 全部列。元素为字段名或 `{field, label, width, format}` |
 
 前端分页（`options.pageSize`，默认 20）、点表头排序（再点切换升降序；null 排最后）。数值列右对齐，`format` 见 3.10。
-导出 Excel 时按显示列、显示名、当前排序导出全部行（不只当前页）。表格不提供 SVG；打印页里打印当前页。
+导出 Excel 时按显示列、显示名、当前排序导出全部行（不只当前页）。表格不提供 SVG；打印页从当前页的第一行起，打印格子里放得下的行数，页脚写明打印的是第几行到第几行、共几行（见第 8 章）。
 
 ### 3.6 全局筛选器 `filter`
 
@@ -294,7 +296,7 @@ select region, month, channel, amount from ... order by month, region, channel
 
 | 文件 | 说明 |
 |---|---|
-| `services/*.json` | 7 个样例服务（纯 SQL 造数，不依赖任何表）：`desk_sales` `desk_daily` `desk_kpi` `desk_products` `desk_org` `desk_paths` `desk_top`（带参数 `n`） |
+| `services/*.json` | 8 个样例服务（纯 SQL 造数，不依赖任何表）：`desk_sales` `desk_daily` `desk_kpi` `desk_products` `desk_org` `desk_paths` `desk_top`（带参数 `n`）、`desk_big`（id, name, v, region；参数 `n` 缺省 10 万行，用于大数据量导出） |
 | `register-samples.sh` / `register-samples.ps1` | 注册（已存在先注销，可重复执行） |
 | `all-widgets.json` | 含全部 9 类组件（13 个）的 widgets 数组 |
 
@@ -370,3 +372,22 @@ KPI 与 custom 不发出选择。再次单击已选中的唯一一项取消；�
 
 验收（D4）：`D4LinkageTest` 用 desk_sales（4 区域 × 12 月 × 2 渠道 = 96 行）搭一个含柱、饼、筛选器、KPI、表格的仪表板，逐条检查上面的规则、请求数不变、自动刷新保留选择、暂停与恢复。截图写到 `-Ddbdesk.d4.out`（缺省 `target/d4`）。
 
+## 8. 导出与打印
+
+| 操作 | 入口 | 内容 |
+|---|---|---|
+| 导出 SVG | 组件头部 **SVG** 按钮（KPI、柱、线、饼、散点、树、custom） | 矢量图（文字是 SVG 文本，不含位图），带组件标题，尺寸取组件当前显示尺寸 |
+| 导出 Excel | 组件头部 **XLSX** 按钮（除筛选器外的全部组件） | 组件**当前看到的数据**：联动过滤后的行；表格按显示列、显示名与当前排序，全部行（不只当前页）；图表与 KPI 导出取到的全部列。数值保持数值类型，不带格式 |
+| 打印 / PDF | 仪表板设计器与门户页右上角 **打印 / PDF** | A4 横向打印页，见下；在浏览器的打印对话框里选"另存为 PDF"即得 PDF |
+
+筛选器没有导出按钮。导出与打印都是"所见即所得"：联动选择、发出者的高亮、表格排序都照当前状态。
+
+**打印页**
+
+- 第一页顶部是标题（门户里为"门户标题 · 菜单名"）、打印时间，以及有联动时的当前选择（如 `Linked: region = East`）。
+- 按设计器里的 12 列布局摆放（窄屏单列显示时打印仍按 12 列布局）。图表与 KPI 是 SVG 图片；筛选器打印当前取值（未选为"(all)"）；取数失败或映射错误的组件留位并写明原因。
+- **组件不跨页**：只在没有组件跨过的行之间分页，每页尽量多放。一段连续、无法切开的行本身就超过一页时（例如 14 行高的表格），这一页整体缩小行高放下，而不是切开组件。
+- 表格打印格子里放得下的行（从当前页的第一行起），页脚写明 `1–42 of 125` 这样的范围；要打印更多行请调高表格组件，或导出 Excel。
+- 不引入 PDF 库：PDF 由浏览器打印生成，中文字体与屏幕一致。
+
+验收（D5）：`D5ExportTest` 在门户浏览态逐个点每类组件的 SVG / XLSX 按钮并检查文件（SVG 可解析、无位图；xlsx 行数 = 联动后的行数 + 表头）；`desk_big` 10 万行到达浏览器并导出；14 个组件（含一张超过一页高的表格）的打印页分成 4 页，任何页面与格子都不溢出，生成的 PDF 页数与打印页一致。产物（SVG、xlsx、打印页 HTML/PNG/PDF）写到 `-Ddbdesk.d5.out`（缺省 `target/d5`）。
