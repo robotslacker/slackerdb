@@ -47,7 +47,7 @@ PoC 要证明一件事：只依赖 S3 兼容存储，1 主 2 StandBy 的 Slacker
 
 **待办**
 
-- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。**待办：按测试说明 7.8 节，在 `poc/cluster` ≥ `d264c76c`（含租约续约 412 修复）+ moraine `7297573` 上重跑 Windows 的 E/C 与 Linux AARCH64 的 C/E/G（M5-F 已与直连一致），关闭闸口 3 的 2 小时条件。**
+- Windows 与 Linux：Windows 两轮已完成（[第一轮](CLUSTER-POC-WINDOWS-RESULTS.md)、[8MB 修复后的第二轮](CLUSTER-POC-WINDOWS-RETEST2.md)）；Linux AARCH64 的 8MB 修复前基线也已完成，零写错，并在 60–70 分钟后复现 attach 超时墙（见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)）。Windows 第三轮（[CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md)）：412 已消失、挂载不再增长；C 轮因整机变慢撞上固定 4 秒上限陷入 halt 循环（已改为按需加倍，`c08bb10d`）；快照过期在持续高频写入下仍落不了地、维护线程在降级后 join 自己导致 `0xC0000409`，都是 moraine 的问题。**待办：按测试说明 7.8 节，在 `poc/cluster` ≥ `c08bb10d` + moraine `7297573` 上重跑 Windows 的 C 与 Linux AARCH64 的 C/E/G，关闭闸口 3 的 2 小时条件。**
 - 上游 moraine（2026-12-08）：
     - 已合并：PR [#556](https://github.com/morainedb/moraine/pull/556)、[#557](https://github.com/morainedb/moraine/pull/557)、[#558](https://github.com/morainedb/moraine/pull/558)、[#559](https://github.com/morainedb/moraine/pull/559)、[#560](https://github.com/morainedb/moraine/pull/560)、[#583](https://github.com/morainedb/moraine/pull/583)。
     - [#581](https://github.com/morainedb/moraine/pull/581) 待评审：上游 #580 删除了 overlay 后产生冲突，已变基解决并重新推送，可合并。
@@ -392,7 +392,7 @@ mvn -pl cluster test -Dtest=S3LeaseStoreIT
 
 - **开关与配置**：配置了 `cluster.name` 才进入集群模式；其余参数为 `cluster.address`、`cluster.lease`（`s3://bucket/key`）、`cluster.s3_endpoint`、`cluster.moraine_extension` 等，复用 SlackerDB 已有的「带点参数」机制，`ServerConfiguration` 不改。S3 凭据只取环境变量。`ducklake_meta` 必须是 `moraine:s3://...`，否则拒绝启动——其他 catalog 没有写者 fencing。
 - **只有主节点有 DuckDB 实例**：StandBy、挂载中、降级中的节点不创建 `DBInstance`，PG 端口由一个轻量监听器应答 `FATAL 57P03`，消息里带上当前主节点地址（M3 已换成转发）。
-- **成为主节点**：赢得任期 → 关闭 StandBy 监听 → 新建并启动 `DBInstance`（挂载前加载 moraine/httpfs、创建 S3 secret）→ `confirmPrimary` 复读确认。整个过程受 `cluster.attach_timeout_ms`（默认 4 秒）约束，超时直接 `Runtime.halt`，由服务管理器重启。
+- **成为主节点**：赢得任期 → 关闭 StandBy 监听 → 新建并启动 `DBInstance`（挂载前加载 moraine/httpfs、创建 S3 secret）→ `confirmPrimary` 复读确认。整个过程受挂载上限约束，超时直接 `Runtime.halt`，由服务管理器重启。上限默认 4 秒（`cluster.attach_timeout_ms`）；上一任没能完成挂载（超时被结束、挂载中崩溃）时加倍，封顶 60 秒（`cluster.attach_timeout_max_ms`），有一任完成后复位。计数存在租约对象里（`confirmed`、`attach_limit_ms`）。固定上限在机器整体变慢时会让每个节点都在同一处被结束、永远选不出主（Windows 第三轮 C 轮），见 [CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md) 7.1 节。
 - **写入闸门**：PG 端口上每条前端报文处理前检查 `isPrimaryValid()`，失效即 `FATAL 57P03` 断开。
 - **降级**：失去任期（续约超时、续约冲突、fence、确认失败）→ 以跳过检查点的方式停止整个 `DBInstance` → 回到 StandBy。受 `cluster.demote_timeout_ms`（默认 5 秒）约束，超时同样结束进程。计划内停机先关闭实例，再写入「已交出」，其他节点无需等租约超时。
 - **错误码**：`commit outcome unknown` → `40003`（待确认问题 3 按建议采用）；`writer fenced` → `25006`（与 PG 备库拒绝写入一致），并立即通知租约降级；闸门与 StandBy 拒绝 → `57P03`。
