@@ -13,11 +13,13 @@
     "@vaadin/vaadin-usage-statistics": "2.1.3",
     "codemirror": "6.0.2",
     "date-fns": "4.4.0",
-    "echarts": "5.6.0",
+    "echarts": "6.1.0",
+    "gridstack": "14.1.1",
     "lit": "3.3.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "react-router": "8.4.0"
+    "react-router": "8.4.0",
+    "write-excel-file": "4.1.7"
   },
   "devDependencies": {
     "@babel/core": "7.29.7",
@@ -55,11 +57,13 @@
       "@vaadin/vaadin-usage-statistics": "2.1.3",
       "codemirror": "6.0.2",
       "date-fns": "4.4.0",
-      "echarts": "5.6.0",
+      "echarts": "6.1.0",
+      "gridstack": "14.1.1",
       "lit": "3.3.3",
       "react": "19.3.0",
       "react-dom": "19.3.0",
-      "react-router": "8.4.0"
+      "react-router": "8.4.0",
+      "write-excel-file": "4.1.7"
     },
     "devDependencies": {
       "@babel/core": "7.29.7",
@@ -85,7 +89,7 @@
       "vite": "8.3.2",
       "vite-plugin-checker": "0.14.5"
     },
-    "hash": "4cacde182ac3bd8bf996f67e549b3f436cb43a655fbe2ca8f882cfd7cf639136"
+    "hash": "5561492c9a6842bb999a5e2e4ea402b50f3cf008b661f3a9437e8e60a9ab1302"
   },
   "overrides": {
     "@codemirror/lang-sql": "$@codemirror/lang-sql",
@@ -162,9 +166,11 @@
     "codemirror": "$codemirror",
     "date-fns": "$date-fns",
     "echarts": "$echarts",
+    "gridstack": "$gridstack",
     "lit": "$lit",
     "react": "$react",
     "react-dom": "$react-dom",
-    "react-router": "$react-router"
+    "react-router": "$react-router",
+    "write-excel-file": "$write-excel-file"
   }
 }

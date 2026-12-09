@@ -33,6 +33,13 @@ class ArchitectureTest {
             .because("access 层只走协议（HTTP/WS/JDBC），换 UI 或换服务端都不该动它");
 
     @ArchTest
+    static final ArchRule dashboards_only_use_the_api_channel = noClasses()
+            .that().resideInAnyPackage("..access.dashboard..", "..access.portal..", "..access.data..")
+            .or().haveSimpleNameStartingWith("Dashboard").or().haveSimpleNameStartingWith("Portal")
+            .should().dependOnClassesThat().resideInAPackage("java.sql..")
+            .because("仪表板/门户只走 API 通道（dbserver 数据服务），不直连 JDBC 取数（D1：删除数据集）");
+
+    @ArchTest
     static final ArchRule views_do_not_open_transports = noClasses()
             .that().resideInAPackage("..ui..")
             .should().dependOnClassesThat().haveFullyQualifiedName("java.net.http.HttpClient")

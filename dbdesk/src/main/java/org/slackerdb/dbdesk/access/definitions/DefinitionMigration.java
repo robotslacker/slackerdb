@@ -20,7 +20,7 @@ public final class DefinitionMigration {
         }
     }
 
-    private static final List<String> KINDS = List.of("datasets", "charts", "dashboards", "portals");
+    private static final List<String> KINDS = List.of("dashboards", "portals");
 
     private DefinitionMigration() {
     }
