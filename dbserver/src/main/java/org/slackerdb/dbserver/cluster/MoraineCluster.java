@@ -35,7 +35,7 @@ public final class MoraineCluster {
                     instance.setClusterAdvertisedByNode(true);
                     if (rest) {
                         instance.setClusterRestServe(new DBInstance.ClusterRest(
-                                restServeHost(configuration), config.restPort(), config.restToken()));
+                                restServeHost(configuration), config.restListenPort(), config.restToken()));
                     }
                     return wrap(instance, logger);
                 },

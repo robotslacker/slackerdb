@@ -44,4 +44,14 @@ class MoraineErrorsTest {
         assertFalse(Moraine.isMoraine("/data/meta.ducklake"));
         assertFalse(Moraine.isMoraine(null));
     }
+
+    @org.junit.jupiter.api.Test
+    void a_rest_member_losing_the_primary_reports_unknown_commits_and_unavailable_reads() {
+        org.junit.jupiter.api.Assertions.assertEquals("40003", MoraineErrors.sqlState(("TransactionContext Error: "
+                + "Failed to commit: Failed to send DuckLake REST request \"POST /v1/lake/transactions/commit\" "
+                + "to http://127.0.0.1:50532: Failed to read connection").toLowerCase()));
+        org.junit.jupiter.api.Assertions.assertEquals("57P03", MoraineErrors.sqlState(("IO Error: Failed to send "
+                + "DuckLake REST request \"GET /v1/lake/snapshots/latest?include_catalog=false\" "
+                + "to http://127.0.0.1:50532: Could not establish connection").toLowerCase()));
+    }
 }

@@ -37,6 +37,8 @@ import java.util.Map;
  *       见 docs/RESTAPI-POC-PLAN.md</td></tr>
  *   <tr><td>cluster.rest_address</td><td>{@code rest} 模式下本节点当主节点时 REST 服务的地址（host:port），
  *       其他节点经它挂载，必填。写进租约，其他节点从租约读取；监听的主机为 {@code bind}，端口取这里的端口</td></tr>
+ *   <tr><td>cluster.rest_listen_port</td><td>REST 服务实际监听的端口；默认取 {@code rest_address} 的端口。
+ *       两者不同只用于地址经过转换的部署（NAT、端口映射、测试用的网络故障代理）</td></tr>
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
  *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
  *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
@@ -65,6 +67,7 @@ public record ClusterConfig(
         String moraineStoreMemory,
         Mode mode,
         String restAddress,
+        int restListenPort,
         String restToken) {
 
     public static final String PREFIX = "cluster";
@@ -144,10 +147,15 @@ public record ClusterConfig(
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
                 parseMode(p.getOrDefault("mode", "forward")),
                 p.getOrDefault("rest_address", "").trim(),
+                Integer.parseInt(p.getOrDefault("rest_listen_port", String.valueOf(
+                        portOf(p.getOrDefault("rest_address", "").trim()))).trim()),
                 env.getOrDefault("SLACKERDB_CLUSTER_REST_TOKEN", ""));
         if (c.mode() == Mode.REST && portOf(c.restAddress()) <= 0) {
             throw new ServerException("cluster.mode=rest needs cluster.rest_address as host:port, got '"
                     + c.restAddress() + "'");
+        }
+        if (c.mode() == Mode.REST && (c.restListenPort() <= 0 || c.restListenPort() > 65535)) {
+            throw new ServerException("cluster.rest_listen_port must be a port, got " + c.restListenPort());
         }
         if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
@@ -199,10 +207,6 @@ public record ClusterConfig(
         }
     }
 
-    /** 本节点当主节点时 REST 服务监听的端口。 */
-    public int restPort() {
-        return portOf(restAddress);
-    }
 
     public LeaseConfig leaseConfig() {
         return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax)

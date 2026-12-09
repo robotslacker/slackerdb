@@ -143,10 +143,21 @@ class ClusterConfigTest {
         env.put("SLACKERDB_CLUSTER_REST_TOKEN", "tok'en");
         ClusterConfig c = from(conf, env);
         assertEquals(ClusterConfig.Mode.REST, c.mode());
-        assertEquals(8181, c.restPort());
+        assertEquals(8181, c.restListenPort());
         assertEquals("10.0.0.1:8181", c.leaseConfig().restAddress());
         assertEquals("tok'en", c.restToken());
         assertFalse(c.toString().contains("tok'en"), "the REST token must not be printed");
+    }
+
+    @Test
+    void the_rest_listen_port_can_differ_from_the_advertised_one() {
+        Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.setPluginProperty("cluster.mode", "rest");
+        conf.setPluginProperty("cluster.rest_address", "10.0.0.1:28181");
+        conf.setPluginProperty("cluster.rest_listen_port", "18181");
+        ClusterConfig c = from(conf, ENV);
+        assertEquals(18181, c.restListenPort());
+        assertEquals("10.0.0.1:28181", c.leaseConfig().restAddress());
     }
 
     @Test

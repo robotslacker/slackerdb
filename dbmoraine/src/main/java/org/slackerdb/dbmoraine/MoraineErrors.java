@@ -18,6 +18,12 @@ public final class MoraineErrors {
         if (lowerCaseMessage.contains("commit outcome unknown")) {
             return "40003";
         }
+        // cluster.mode=rest 的成员实例连不上主节点的 REST 服务（多半在换主）。提交请求发出后连接断开：
+        // 主节点可能已经提交，同样是结果未知。其他请求（取快照、取元数据）失败时什么都没提交，
+        // 按 57P03 回：服务暂时不可用，客户端重试或换节点。
+        if (lowerCaseMessage.contains("failed to send ducklake rest request")) {
+            return lowerCaseMessage.contains("/transactions/commit") ? "40003" : "57P03";
+        }
         // 另一个节点以写者身份挂载了同一 catalog，本节点的写入被拒绝且没有写入任何字节。
         // 与 PG 备库拒绝写入时一致，用 25006 read_only_sql_transaction；同时通知集群立即降级。
         if (lowerCaseMessage.contains("writer fenced")) {
