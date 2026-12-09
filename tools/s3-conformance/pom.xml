@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- M0 S3 一致性探针：独立工程，不属于 SlackerDB 的 Maven reactor。 -->
+<!-- S3 一致性探针：独立工程，不属于 SlackerDB 的 Maven reactor。说明见 README.md。 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>org.slackerdb.poc</groupId>
+    <groupId>org.slackerdb.tools</groupId>
     <artifactId>s3-conformance</artifactId>
     <version>0.1.0</version>
     <packaging>jar</packaging>
@@ -58,7 +58,7 @@
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>org.slackerdb.poc.m0.S3Conformance</mainClass>
+                                    <mainClass>org.slackerdb.tools.s3.S3Conformance</mainClass>
                                 </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>

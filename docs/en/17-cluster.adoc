@@ -63,7 +63,7 @@ A failover takes the time for the old lease to expire (about 5–6 seconds) plus
 | Item | Requirement
 
 | Object storage
-| S3-compatible storage with conditional writes (`If-Match` / `If-None-Match`). Validated on SILO; AWS S3 has not been tested. Before using other storage, check its conditional writes with `poc/m0/s3-conformance`
+| S3-compatible storage with conditional writes (`If-Match` / `If-None-Match`). Validated on SILO; AWS S3 has not been tested. Before using other storage, check its conditional writes and consistency with `tools/s3-conformance` (see its README)
 | Nodes
 | At least 2; 3 recommended
 | moraine extension

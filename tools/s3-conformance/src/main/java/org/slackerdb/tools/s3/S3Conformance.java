@@ -1,4 +1,4 @@
-package org.slackerdb.poc.m0;
+package org.slackerdb.tools.s3;
 
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
@@ -33,7 +33,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * M0 S3 一致性探针：逐项验证集群方案依赖的 S3 语义，同一个程序可以对 SILO、AWS S3
+ * S3 一致性探针：逐项验证集群方案依赖的 S3 语义，同一个程序可以对 SILO、AWS S3
  * 或其他 S3 兼容存储运行，用来比较它们之间的差异。
  *
  * <p>依赖的语义来自两处：SlackerDB 的租约（If-Match / If-None-Match 条件写），以及

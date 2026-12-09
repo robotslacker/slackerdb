@@ -12,7 +12,7 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `s3-conformance/` | S3 一致性探针（AWS SDK v2）：条件写、并发竞争、元数据、写后读、LIST 一致性。可对任意 S3 兼容存储或 AWS S3 运行 |
+| `../../tools/s3-conformance/`（已移出） | S3 一致性探针（AWS SDK v2）：条件写、并发竞争、元数据、写后读、LIST 一致性。可对任意 S3 兼容存储或 AWS S3 运行 |
 | `moraine-probe/` | moraine 探针（DuckDB JDBC 2.0.1.0）：挂载与提交耗时、fencing、S3 中断（Toxiproxy 注入） |
 | `results-*.md` | 每次运行的原始输出，文件名标明平台与存储 |
 
@@ -41,7 +41,7 @@ toxiproxy-server -host 127.0.0.1 -port 8474
 S3 一致性探针：
 
 ```bash
-cd s3-conformance && mvn -q package
+cd ../../tools/s3-conformance && mvn -q package   # 已移到 tools/s3-conformance
 S3_ENDPOINT=http://127.0.0.1:9000 S3_BUCKET=m0-probe S3_CREATE_BUCKET=true \
 AWS_ACCESS_KEY_ID=m0admin AWS_SECRET_ACCESS_KEY=m0secret123 \
   java -jar target/s3-conformance-0.1.0.jar

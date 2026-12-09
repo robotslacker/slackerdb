@@ -63,7 +63,7 @@ moraine 是把 DuckLake 元数据存放在 S3 上的 DuckDB 扩展。用它做�
 | 项 | 要求
 
 | 对象存储
-| 支持条件写（`If-Match` / `If-None-Match`）的 S3 兼容存储。PoC 在 SILO 上验证；AWS S3 未实测。换用其他存储前，先用 `poc/m0/s3-conformance` 检查条件写行为
+| 支持条件写（`If-Match` / `If-None-Match`）的 S3 兼容存储。PoC 在 SILO 上验证；AWS S3 未实测。换用其他存储前，先用 `tools/s3-conformance` 检查条件写和一致性（见该目录的 README）
 | 节点数
 | 至少 2 个，建议 3 个
 | moraine 扩展
