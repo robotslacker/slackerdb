@@ -131,4 +131,19 @@ class WidgetEditsTest {
         assertEquals(0, WidgetEdits.setRefresh(w, -5).get("refreshSeconds"));
         assertTrue(WidgetEdits.setRefresh(w, 30).get("refreshSeconds").equals(30));
     }
+
+    @Test
+    void linkageFieldAliases() {
+        Map<String, Object> w = WidgetEdits.setLinkage(bar(), false, true);
+        w = WidgetEdits.setLinkageFields(w, " region = area , month=m,");
+        assertEquals(Map.of("emit", false, "fields", Map.of("region", "area", "month", "m")), w.get("linkage"));
+        assertEquals("region=area, month=m", WidgetEdits.linkageFieldsText(w));
+        assertThrows(LocalizedException.class, () -> WidgetEdits.setLinkageFields(bar(), "region"));
+        assertThrows(LocalizedException.class, () -> WidgetEdits.setLinkageFields(bar(), "=x"));
+        Map<String, Object> cleared = WidgetEdits.setLinkageFields(WidgetEdits.setLinkage(w, true, true), "");
+        assertFalse(cleared.containsKey("linkage"));
+        // 开关回到默认时保留字段对应
+        assertEquals(Map.of("fields", Map.of("region", "area", "month", "m")),
+                WidgetEdits.setLinkage(w, true, true).get("linkage"));
+    }
 }

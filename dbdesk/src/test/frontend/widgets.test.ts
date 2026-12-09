@@ -131,7 +131,8 @@ test('tree from parent/child rows, with a cycle broken', () => {
 test('tree from paths sums leaf values; treemap style', () => {
     const f = frame(['p', 'v'], ['VARCHAR', 'INTEGER'], [['a/b', 1], ['a/c', 2], ['a/b', 3], ['d', 4]]);
     const roots = buildTreeNodes(def({ type: 'tree', mapping: { path: 'p', value: 'v' } }), f);
-    assert.deepEqual(roots, [{ name: 'a', children: [{ name: 'b', value: 4 }, { name: 'c', value: 2 }] }, { name: 'd', value: 4 }]);
+    assert.deepEqual(roots, [{ name: 'a', key: 'a', children: [{ name: 'b', key: 'a/b', value: 4 }, { name: 'c', key: 'a/c', value: 2 }] },
+        { name: 'd', key: 'd', value: 4 }]);
     const o = opt(buildWidget(def({ type: 'tree', mapping: { path: 'p', value: 'v' }, options: { style: 'treemap' } }), f));
     assert.equal(o.series[0].type, 'treemap');
     assert.equal(o.series[0].data.length, 2);

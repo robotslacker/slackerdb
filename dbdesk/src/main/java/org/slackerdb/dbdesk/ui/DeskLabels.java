@@ -37,6 +37,14 @@ final class DeskLabels {
         labels.put("err.missingOption", I18n.t("desk.err.missingOption"));
         labels.put("err.unsupported", I18n.t("desk.err.unsupported"));
         labels.put("err.render", I18n.t("desk.err.render"));
+        labels.put("rowsFiltered", I18n.t("desk.rowsFiltered"));
+        labels.put("truncatedLinked", I18n.t("desk.truncatedLinked"));
+        labels.put("linkage", I18n.t("desk.linkage"));
+        labels.put("clearLinkage", I18n.t("desk.clearLinkage"));
+        labels.put("removeSelection", I18n.t("desk.removeSelection"));
+        labels.put("pauseRefresh", I18n.t("desk.pauseRefresh"));
+        labels.put("resumeRefresh", I18n.t("desk.resumeRefresh"));
+        labels.put("refreshPaused", I18n.t("desk.refreshPaused"));
         return labels;
     }
 }
