@@ -171,6 +171,15 @@ Set `socketTimeout`: when the primary is paused (a frozen VM, for instance) its 
 | `25006` | This node was fenced by a new primary; the write was refused and nothing was written | Reconnect and retry
 |===
 
+[[cluster-reconnect]]
+**A failover closes existing connections; clients must reconnect**:
+
+* On a failover every session on the old primary is closed, and so are the connections a StandBy forwarded to it. Clients get `08006` ("An I/O error occurred while sending to the backend") on them, and any further use of the same connection only returns `08003` ("This connection has been closed").
+* **A closed connection does not come back.** A program that keeps retrying on the connection that failed keeps failing, long after the cluster has recovered. In testing, such a program failed until it was stopped, while one that opened a new connection was writing again about 6 seconds after the failover.
+* Connection pools: HikariCP and the other common pools treat a connection whose error has a SQLSTATE starting with `08` as broken, evict it, and open a new one on the next borrow; no extra setting is needed. A pool of your own must do the same, or validate connections on borrow (with `SELECT 1`, for instance).
+* Programs that manage their own connections: on an error whose SQLSTATE starts with `08`, close the connection, open a new one, then retry. Opening a new connection is also the better answer to `57P03`, since a multi-host connection string then moves to a node that works. Retry with a pause and a limit; a failover normally completes within 10 seconds.
+* If the connection was closed during `COMMIT`, the outcome of that commit is unknown: confirm it as for `40003` above before redoing it.
+
 ==== Automatic maintenance
 
 moraine lakes run maintenance by default every 10 minutes: expire snapshots older than 1 hour, merge small files and clean up old files. The progress is stored in the lake, so after a failover the new primary keeps the same schedule. Tune it with `lake.moraine.*`:
