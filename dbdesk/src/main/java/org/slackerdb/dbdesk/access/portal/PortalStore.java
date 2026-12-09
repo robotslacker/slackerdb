@@ -47,6 +47,13 @@ public final class PortalStore {
         return portals;
     }
 
+    /** 菜单里引用了这个仪表板的门户（删除仪表板前提示用）。 */
+    public List<Portal> referencing(String dashboardId) {
+        return all().stream()
+                .filter(portal -> portal.leaves().stream().anyMatch(item -> dashboardId.equals(item.dashboardId())))
+                .toList();
+    }
+
     public Optional<Portal> find(String id) {
         if (id == null || id.isBlank()) {
             return Optional.empty();

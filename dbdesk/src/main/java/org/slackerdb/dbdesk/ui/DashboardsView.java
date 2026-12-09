@@ -18,6 +18,8 @@ import org.slackerdb.dbdesk.access.dashboard.DashboardStore;
 import org.slackerdb.dbdesk.access.dashboard.WidgetEdits;
 import org.slackerdb.dbdesk.access.data.DataEndpoints;
 import org.slackerdb.dbdesk.access.data.ServicePreview;
+import org.slackerdb.dbdesk.access.portal.Portal;
+import org.slackerdb.dbdesk.access.portal.PortalStore;
 import org.slackerdb.dbdesk.jsbridge.DeskDashboard;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -136,7 +138,7 @@ public class DashboardsView extends HorizontalLayout implements BeforeLeaveObser
         save.addClickListener(event -> saveCurrent());
         remove.setId("dashboard-delete");
         remove.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
-        remove.addClickListener(event -> deleteCurrent());
+        remove.addClickListener(event -> confirmDelete());
         print.setId("dashboard-print");
         print.addClickListener(event -> {
             if (canvas != null && current != null) {
@@ -234,6 +236,7 @@ public class DashboardsView extends HorizontalLayout implements BeforeLeaveObser
         canvasHolder.removeAll();
         canvas = new DeskDashboard(false);
         canvas.setId("dashboard-designer");
+        canvas.getElement().setAttribute("data-dashboard-id", dashboard.id()); // 测试与排查用
         canvas.setLabels(DeskLabels.dashboard());
         canvas.setDataBase("desk/data/" + dashboard.id());
         canvas.setMode("edit");
@@ -420,6 +423,34 @@ public class DashboardsView extends HorizontalLayout implements BeforeLeaveObser
         apply.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         dialog.add(text, error);
         dialog.getFooter().add(new Button(I18n.t("common.cancel"), click -> dialog.close()), apply);
+        dialog.open();
+    }
+
+    /** 删除前确认；被门户菜单引用时列出这些门户（删除后那些菜单项显示"仪表板已删除"）。 */
+    private void confirmDelete() {
+        if (current == null) {
+            return;
+        }
+        List<String> users;
+        try {
+            users = PortalStore.defaultStore().referencing(current.id()).stream().map(Portal::name).toList();
+        } catch (RuntimeException e) {
+            users = List.of();
+        }
+        Dialog dialog = new Dialog();
+        dialog.setId("dashboard-delete-dialog");
+        dialog.setHeaderTitle(I18n.t("dashboard.delete.title", current.name()));
+        Span body = new Span(users.isEmpty() ? I18n.t("dashboard.delete.body")
+                : I18n.t("dashboard.delete.bodyUsed", String.join(", ", users)));
+        body.setId("dashboard-delete-body");
+        dialog.add(body);
+        Button confirm = new Button(I18n.t("common.delete"), e -> {
+            dialog.close();
+            deleteCurrent();
+        });
+        confirm.setId("dashboard-delete-confirm");
+        confirm.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_PRIMARY);
+        dialog.getFooter().add(new Button(I18n.t("common.cancel"), e -> dialog.close()), confirm);
         dialog.open();
     }
 

@@ -63,6 +63,7 @@ class D5ExportTest {
     private Playwright playwright;
     private Browser browser;
     private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
+    private final Map<String, String> dashboardIds = new java.util.concurrent.ConcurrentHashMap<>();
 
     @BeforeAll
     void launch() throws IOException {
@@ -155,6 +156,7 @@ class D5ExportTest {
         waitUntil(count + " widgets in editor", 30_000, () -> allRendered(editor, DESIGN_DASH, count));
         editor.locator("#dashboard-save").click();
         waitUntil("saved", 10_000, () -> editor.locator("#dashboard-dirty").textContent().isBlank());
+        dashboardIds.put(name, UiTestSupport.openDashboardId(editor));
         return editor;
     }
 
@@ -162,13 +164,10 @@ class D5ExportTest {
     private String publish(String dashboardName) {
         String path = "d5-" + UUID.randomUUID().toString().substring(0, 6);
         Page admin = open("/portals", 1500, 950);
-        String ids = admin.locator("#portal-dashboard-ids").textContent();
-        Matcher m = Pattern.compile("(\\S+)  " + Pattern.quote(dashboardName)).matcher(ids);
-        assertTrue(m.find(), ids);
+        String dashboardId = dashboardIds.get(dashboardName);
         admin.locator("#portal-new").click();
         waitUntil("portal created", 10_000, () -> admin.locator("#portal-name input").inputValue().length() > 0);
-        admin.locator("#portal-menu textarea").fill("[{\"label\":\"Overview\",\"dashboardId\":\"" + m.group(1) + "\"}]");
-        admin.locator("#portal-save").click();
+        UiTestSupport.setPortalMenuJson(admin, "[{\"label\":\"Overview\",\"dashboardId\":\"" + dashboardId + "\"}]");
         admin.locator("#portal-publish-path input").fill(path);
         admin.locator("#portal-publish").click();
         waitUntil("published", 10_000, () -> admin.locator("#portal-link").isVisible());
