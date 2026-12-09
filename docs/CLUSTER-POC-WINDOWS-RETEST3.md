@@ -190,7 +190,7 @@ Windows E 轮 `expire_snapshots` 16 次失败 15 次（`lost the head race 10 ti
 - 积压一旦失败，下一次维护要过期的更多，越滚越大：Windows E 轮唯一成功的一次也只回收了一半。
 - 不是 8MB 设置引起的，也不是内联数据导致计划无法复用（只有 INSERT 时不产生内联 key 的写）。
 - **SlackerDB 侧的缓解**（待验证）：让每次维护的选择小一些。默认是每 10 分钟或每 2 万个快照一次、过期 1 小时以前的快照，Windows 上每秒约 50 次提交时，每次要过期 2–3 万个快照。可以试 `lake.moraine.option.MAINTENANCE_AFTER_SNAPSHOTS=2000`（同时设 `MAINTENANCE_KIND`）。
-- **moraine 侧**：需要上游让维护提交在持续写入下也能落地，例如在同一进程的提交队列里给准备好的维护批次让路，而不是靠乐观重试去和写入者抢。待向上游提 issue。
+- **moraine 侧**：需要上游让维护提交在持续写入下也能落地，例如在同一进程的提交队列里给准备好的维护批次让路，而不是靠乐观重试去和写入者抢。已提上游 issue [#609](https://github.com/morainedb/moraine/issues/609)（2026-12-09）。
 
 ### 7.3 静默崩溃 `0xC0000409`
 
@@ -235,4 +235,4 @@ Windows E 轮 `expire_snapshots` 16 次失败 15 次（`lost the head race 10 ti
    这两种情况都可能让防护失效，具体是哪一种还没定。
 6. **Mac 上没有复现**：在 17 万快照的湖上开着维护、保持写入，再在 3 个线程上同时关闭全部连接，试了 3 次，进程都正常存活。另外 24 次维护开启的故障注入也没有出现 abort。
    - 这个问题在 libc++/libstdc++ 下同样会 terminate（SIGABRT，134），只是时序更难碰上。
-7. **影响**：崩溃的是已经降级的节点，服务管理器会把它重启成 StandBy，对换主和数据都没有影响（两轮 E 都零写错）。这是 moraine 的缺陷，应该报给上游：在调度器自己的线程上析构时不能 join，并且要保证 `Loop()` 之后不再访问已释放的对象。
+7. **影响**：崩溃的是已经降级的节点，服务管理器会把它重启成 StandBy，对换主和数据都没有影响（两轮 E 都零写错）。这是 moraine 的缺陷，已提上游 issue [#610](https://github.com/morainedb/moraine/issues/610)（2026-12-09）：在调度器自己的线程上析构时不能 join，并且要保证 `Loop()` 之后不再访问已释放的对象。
