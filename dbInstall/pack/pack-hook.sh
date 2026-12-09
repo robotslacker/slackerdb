@@ -41,7 +41,8 @@ for t in $TARGETS; do
         found="$(ls "$dir" 2>/dev/null | tr '\n' ' ')"
         fail "$t：扩展目录应为 extensions/v$version/$plat/（DuckDB 版本 v$version），实际为：${found:-空}"
     fi
-    for ext in httpfs ducklake postgres_scanner; do
+    # autocomplete：dbDesk SQL 控制台的补全与格式化（sql_auto_complete / duckdb_format_sql，D7）
+    for ext in httpfs ducklake postgres_scanner autocomplete; do
         ls "$want"/$ext.duckdb_extension* >/dev/null 2>&1 || fail "$t：缺少扩展 $ext（$want）"
     done
     extra="$(ls "$dir" | grep -v "^v$version\$" || true)"

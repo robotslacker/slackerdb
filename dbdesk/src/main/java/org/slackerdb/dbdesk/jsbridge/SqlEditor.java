@@ -93,6 +93,25 @@ public class SqlEditor extends Component implements HasSize {
                 """.formatted(line, Math.max(0, column - 1)));
     }
 
+    /**
+     * 打开服务端补全（D7）：{@code key} 来自 {@code SqlAssistService.register(jdbcUrl)}；{@code lang} 是格式化报错的语言。
+     * key 为空时补全退回关键字。
+     */
+    public void setAssist(String key, String lang) {
+        getElement().setProperty("assistKey", key == null ? "" : key);
+        getElement().setProperty("assistLang", lang == null ? "" : lang);
+    }
+
+    /** 格式化选中的行（没有选区时全文），与 Shift+Alt+F 相同；结果经 {@link #addFormatDoneListener} 回来。 */
+    public void format() {
+        getElement().callJsFunction("formatSql");
+    }
+
+    /** 格式化结束（成功或失败）。 */
+    public Registration addFormatDoneListener(ComponentEventListener<FormatDoneEvent> listener) {
+        return addListener(FormatDoneEvent.class, listener);
+    }
+
     /** Ctrl/Cmd+Enter。 */
     public Registration addRunListener(ComponentEventListener<RunEvent> listener) {
         return addListener(RunEvent.class, listener);
@@ -114,6 +133,28 @@ public class SqlEditor extends Component implements HasSize {
 
         public String getSql() {
             return sql;
+        }
+    }
+
+    @DomEvent("format-done")
+    public static class FormatDoneEvent extends ComponentEvent<SqlEditor> {
+        private final boolean ok;
+        private final String message;
+
+        public FormatDoneEvent(SqlEditor source, boolean fromClient,
+                               @EventData("event.detail.ok") boolean ok,
+                               @EventData("event.detail.message") String message) {
+            super(source, fromClient);
+            this.ok = ok;
+            this.message = message;
+        }
+
+        public boolean isOk() {
+            return ok;
+        }
+
+        public String getMessage() {
+            return message;
         }
     }
 

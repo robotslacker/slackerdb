@@ -333,7 +333,7 @@ API 返回的是 `columnNames / columnTypes / dataset`（行数组）。前端�
 | **D4 联动 + 刷新** ✅ | LinkageBus、筛选器组件、RefreshScheduler、请求合并 | 4.4 / 4.5 中所列行为逐条有测试 |
 | **D5 导出 + 打印** ✅ | SVG、Excel、打印、PDF | 每类组件导出可打开；A4 横向打印不截断 |
 | **D6 门户** ✅ | 菜单树模型与设计器、`/p/{path}` 运行页、发布/撤销 | 三级菜单门户发布、访问、撤销、重新发布全流程 |
-| **D7 SQL 控制台** | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
+| **D7 SQL 控制台** ✅ | 按 S1/S2 结论实现补全与格式化 | 表/列补全、格式化快捷键可用 |
 | **D8 收尾** | 离线包三平台验证（Windows、Linux x64/AArch64、macOS）、用户文档（`docs/zh_cn` / `docs/en` 新增 dbDesk 章节）、测试指南 | 测试机按仓库内文档独立完成验证 |
 
 D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行。
@@ -405,6 +405,29 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - **测试**：仪表板设计器画布带 `data-dashboard-id` 属性；`UiTestSupport.setPortalMenuJson` 供 D1/D2/D5 用例快速搭菜单（原来直接填 JSON 文本框）。
 - **验证**：dbdesk 单元测试 194 个通过（90 个需浏览器/服务端的跳过）；`D6PortalDesignerTest` 只用设计器（按钮、拖放、表单，不写 JSON）搭三级菜单门户，走完未保存确认 → 保存 → 预览 → 发布 → 复制地址 → 访问（转到第一个页面、高亮、点开第三级）→ 撤销 → 预览仍可用 → 带未保存改动重新发布到新地址 → 删除被引用的仪表板（确认框列出门户，运行页与设计器都提示）→ 删除门户；D1–D6 浏览器用例共 15 个连续两轮通过（1 个重启用例按约定手动跑）。设计器与运行页截图人工核对过。
 
+### D7 完成记录（2026-12-09）
+
+- **结构**：规则是纯函数，取数单独放。`access/sql/SqlContext` 负责光标上下文：当前语句、前缀、`x.` 限定名、本语句 FROM/JOIN/UPDATE/INTO 的表与别名、光标前的关键字，跳过字符串、注释和 `$$`。`access/sql/SqlAssist` 负责合并、排序和格式化计划，`SqlAssistTest` 覆盖。`access/sql/SqlAssistService` 经 pgwire 取数：每个 JDBC URL 一条专用连接，断了下次重建；目录缓存 30 秒，扩展探测缓存 60 秒；控制台执行过非查询语句后让目录失效。
+- **接口**：`POST /desk/sql/complete` 和 `POST /desk/sql/format`（`web/DeskSqlController`）。编辑器按键时直接调用，不经 Vaadin 往返：按键级请求走 Vaadin 会排进 UI 事件队列，还会和执行中的查询抢会话锁。浏览器只拿到服务端登记的连接 key，拿不到 JDBC URL。补全出错时返回空候选，不打扰输入。
+- **补全规则**：
+  - `别名.` / `表.` / `schema.表.` 给该表的列，`schema.` 只给该 schema 的表。这两类都由目录精确给出，不调用 `sql_auto_complete`（S1：它不识别别名，也不按 schema 过滤）。
+  - 其余位置有扩展时以 `sql_auto_complete` 为主：按前缀过滤，目录对象排在关键字前，前缀为空时不给关键字和符号；本语句所用表的列排最前。
+  - 没有扩展时按上下文从目录给：FROM/JOIN 后给表与 schema，有前缀时给表、函数（`duckdb_functions()`）和关键字（`duckdb_keywords()`）。
+  - 替换范围由 `SqlContext` 按字符算，不使用 `suggestion_start`，因此不需要做 S1 说的 UTF-8 字节换算（`SqlAssistTest` 用含中文的语句钉住）。
+  - 自动触发只在输入标识符或刚敲了 `.` 时；Ctrl+Space 总是触发。
+- **格式化**：工具栏"格式化"按钮和 `Shift+Alt+F`。有选区时格式化选中的整行，否则格式化全文。没有裸 PL/SQL 块时整段交给 `duckdb_format_sql`，语句之间的注释得以保留；有裸块时逐条处理，`DECLARE`/`BEGIN … END;`（含嵌套 BEGIN）整块原样保留，`DO $$ … $$` 照常格式化。等待期间用户改了内容就放弃这次结果。服务端没有扩展时按钮置灰（后台探测，提示原因），接口回 422。
+- **分发**：`dbInstall/pack/pack-hook.sh` 的必需扩展加入 `autocomplete`，README 同步。
+- **修复**：
+  - 补全候选框原来偏到编辑器右下方（实测偏 447/218 px）。原因是 Vaadin 标签页内部的 `vaadin-tabsheet-scroller` 有 `contain: paint`，成了 `position: fixed` 的包含块。现在候选框改用 `absolute` 定位，宿主不再裁溢出，候选框可以伸到编辑器下沿之外；去掉了随之露出的 CodeMirror 虚线焦点框。
+  - `SqlConsoleTest` 原来在建会话之后才设语言，界面仍是英文，中文断言全部超时；运行键在 macOS 上是 Cmd+Enter，用例改按 `ControlOrMeta+Enter`；忽略 Chrome 的 `unload` 策略提示。这些问题都在 D7 之前就有。
+- **没验证**：本机的 slackerdb 没有 `autocomplete` 扩展（下载的原生扩展在本机加载被权限策略拦下，与 S1 相同），所以浏览器用例只跑了"无扩展"分支：来源为 catalog、格式化置灰、接口 422。有扩展的分支（来源为 extension、格式化把关键字转大写）由同一个用例的另一分支覆盖，需要在装好扩展的测试机上跑（D8）。
+- **验证**：
+  - 前端单测 56 个（新增 `sql-assist` 4 个）。
+  - dbdesk 单元测试 205 个通过（96 个需浏览器/服务端的跳过）。
+  - `D7SqlAssistTest` 6 个用例：别名列补全并回车插入、候选框贴着光标、`schema.` 自动触发且只列该 schema、靠近编辑器下沿的候选框不被裁、本语句表的列排前、格式化按扩展有无分支、未知 key 退化为空候选。
+  - `SqlConsoleTest` 7 个和 D1–D6 共 15 个浏览器用例通过（1 个重启用例按约定手动跑）。
+  - 截图人工核对过。
+
 ### 测试策略
 
 - TS 部分：字段映射、聚合、联动过滤、`$rows` 注入写成纯函数（`frontend/src/desk/*.ts`，不碰 DOM、不 import echarts），用 node 自带的 `node:test` 单测（`src/test/frontend/`，node ≥ 23.6 直接跑 TS），由 `FrontendUnitTest` 接进 `mvn test`。不用 Vitest：少一个 npm 依赖，离线包与 npm min-release-age 都省事；
@@ -421,7 +444,7 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 |---|---|---|
 | 1 | Vaadin 路线的中风险项（GridStack 嵌入、REST 共存、门户长期挂机、离线构建） | S0 逐项验证，见 2A |
 | 2 | 大结果集：数据服务一次性物化、无分页，前端内存过滤有上限 | 每组件行数上限 + 截断提示；建议在服务 SQL 里先聚合 |
-| 3 | `autocomplete` 扩展需随服务端分发（官方已发布四个平台的 2.0.1 版本） | 加进 dbInstall 扩展目录与打包脚本必需清单；服务端缺扩展时补全回退 information_schema、格式化置灰 |
+| 3 | `autocomplete` 扩展需随服务端分发（官方已发布四个平台的 2.0.1 版本） | D7 已加入打包脚本必需清单；服务端缺扩展时补全回退 information_schema、格式化置灰。有扩展的分支待 D8 在测试机上跑 `D7SqlAssistTest` |
 | 4 | ECharts 升级到 6.1（S4 已在原型中完成，S0/S4 用例通过） | D2 时检查现有 `chart-view` 页面的视觉差异 |
 | 7 | Vaadin 安装 npm 包有 1 天冷却期（`--min-release-age=1`） | `@NpmPackage` 只锁定发布满一天的版本 |
 | 8 | `write-excel-file` 迭代很快 | 锁定版本，升级时重跑导出用例 |

@@ -19,6 +19,7 @@ import org.slackerdb.dbdesk.access.sql.ResultExporter;
 import org.slackerdb.dbdesk.access.sql.SqlError;
 import org.slackerdb.dbdesk.access.sql.SqlHistoryStore;
 import org.slackerdb.dbdesk.access.sql.StatementResult;
+import org.slackerdb.dbdesk.access.sql.SqlAssistService;
 import org.slackerdb.dbdesk.jsbridge.SqlEditor;
 
 import java.io.IOException;
@@ -63,6 +64,7 @@ public class QueryPanel extends VerticalLayout {
     private final Button exportCancel = new Button(I18n.t("sql.exportCancel"));
     private final Button historyButton = new Button(I18n.t("sql.history"));
     private final Button saveScript = new Button(I18n.t("sql.saveScript"));
+    private final Button format = new Button(I18n.t("sql.format"));
     private final Upload loadScript;
     private final Span connectionBanner = new Span();
     private final Button reconnect = new Button(I18n.t("sql.reconnect"));
@@ -122,6 +124,19 @@ public class QueryPanel extends VerticalLayout {
         editor.setWidthFull();
         editor.setHeight("200px");
         editor.addRunListener(event -> startExecution(event.getSql()));
+        // D7：补全/格式化走 REST（DeskSqlController），浏览器只拿到连接 key
+        editor.setAssist(SqlAssistService.instance().register(jdbcUrl), I18n.isEnglish() ? "en" : "zh");
+        editor.addFormatDoneListener(event -> {
+            if (event.isOk()) {
+                status.setText(I18n.t("sql.format.done"));
+            } else if (event.getMessage() != null && !event.getMessage().isBlank()) {
+                status.setText(I18n.t("sql.format.failed", event.getMessage()));
+            }
+        });
+        format.setId("format-button" + idSuffix);
+        format.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        format.setTooltipText(I18n.t("sql.format.tooltip"));
+        format.addClickListener(event -> editor.format());
         run.setId("run-button" + idSuffix);
         run.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         run.addClickListener(event -> execute());
@@ -189,10 +204,23 @@ public class QueryPanel extends VerticalLayout {
         connectionRow.setSpacing(true);
 
         add(editor, new HorizontalLayout(run, cancel, exportCsv, exportCancel,
-                        historyButton, saveScript, loadScript, status),
+                        format, historyButton, saveScript, loadScript, status),
                 connectionRow, grid,
                 new HorizontalLayout(exportStatus));
         setFlexGrow(1, grid);
+    }
+
+    /** 服务端没有 autocomplete 扩展时格式化按钮置灰（后台探测，不阻塞打开页面）。 */
+    @Override
+    protected void onAttach(com.vaadin.flow.component.AttachEvent attachEvent) {
+        super.onAttach(attachEvent);
+        UI ui = attachEvent.getUI();
+        String key = SqlAssistService.instance().register(jdbcUrl);
+        CompletableFuture.supplyAsync(() -> SqlAssistService.instance().formatAvailable(key))
+                .thenAccept(available -> ui.access(() -> {
+                    format.setEnabled(available);
+                    format.setTooltipText(I18n.t(available ? "sql.format.tooltip" : "sql.format.unavailable"));
+                }));
     }
 
     /** SQLState 08xxx：连接断了/被杀了。此时提示"重连"，而不是让用户怀疑 SQL。 */
@@ -296,6 +324,9 @@ public class QueryPanel extends VerticalLayout {
         }
 
         renderGrid(rendered);
+        if (results.stream().anyMatch(r -> !r.query())) {
+            SqlAssistService.instance().invalidate(jdbcUrl); // 可能有 DDL：补全目录下次重读
+        }
         if (!last.failed()) {
             hideConnectionFailure();
             history.append(currentScript, Instant.now());

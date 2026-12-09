@@ -73,7 +73,9 @@ dbInstall/resource/
 ```
 
 `pack/pack-hook.sh` 从 dbserver 的 jar 识别 DuckDB 版本，扩展目录版本不一致、缺少 httpfs / ducklake /
-postgres_scanner 时打包失败（可以用 `DUCKDB_VERSION=x.y.z` 指定版本）。
+postgres_scanner / autocomplete 时打包失败（可以用 `DUCKDB_VERSION=x.y.z` 指定版本）。
+`autocomplete` 给 dbDesk 的 SQL 控制台用（补全的 `sql_auto_complete`、格式化的 `duckdb_format_sql`）；
+服务端缺它时 dbDesk 的补全退回只用 information_schema，格式化按钮置灰。
 
 ## 与设计文档的差异
 
