@@ -77,7 +77,7 @@
 | 冒烟 `lake_mount` 不增长 | 通过：26 次挂载 min 469 / p50 632 / max 1409 ms，无增长趋势 |
 | `lease taken: 412` 消失 | 通过：冒烟、E、C 都是 0 次 |
 | 快照回收 | **部分通过**：16 个维护周期里 `expire_snapshots` ran 1 次、failed 15 次（`lost the head race 10 times`）；那 1 次把快照从约 35.5 万降到 17.5 万，仍有一半没回收 |
-| 静默崩溃 `0xC0000409` | **仍然存在**：E 轮 2 次（节点 c 11:01:16、节点 a 11:34:06），都在「暂停 9 秒 → 恢复 → 降级」之后约 4–5 秒；`.out` 无输出、无 hs_err；没抓到 `.dmp`（无管理员权限） |
+| 静默崩溃 `0xC0000409` | **仍然存在**：E 轮 2 次（节点 c 11:01:16、节点 a 11:34:06），都在「暂停 9 秒 → 恢复 → 降级」之后约 4–5 秒；WER 事件显示 faulting module 都是 `moraine.duckdb_extension+0x4319a5d`（与第二轮同一偏移），转储和定位见第 6 节 |
 | 2 小时混沌（闸口 3） | **未通过**：C 在 59 分钟、slow-attach 场景处进入 attaching halt 循环 |
 
 **与第二轮的对比**：第二轮用的 `b20c4052` + 8MB，C 跑满 120 分钟、attach p50 1835 ms、没有 attach halt 循环；
@@ -89,6 +89,45 @@
 **没能做的**：A（全部场景 ×30，7.8 节标为可选）没跑；C 只跑了 59 分钟，不满足 2 小时条件；
 WER 转储需要管理员，静默崩溃仍缺 `.dmp`。
 
-## 6. 原始数据
+
+## 6. 静默崩溃的转储与定位（2026-12-09 追加）
+
+打开转储设置时发现：Windows 之前已经把这些崩溃的 minidump 写到了
+`C:\Users\crzx_\AppData\Local\CrashDumps`，四个都在：
+
+| 文件 | 时间 | 对应 |
+| --- | --- | --- |
+| `java.exe.8212.dmp`（9.3 MB） | 11:01:16 | 第三轮 E，节点 c |
+| `java.exe.9004.dmp`（9.6 MB） | 11:34:06 | 第三轮 E，节点 a |
+| `java.exe.21436.dmp`（9.4 MB） | 02:50:20 | 第二轮 E |
+| `java.exe.16620.dmp`（9.6 MB） | 03:26:11 | 第二轮 E |
+
+**WER 事件日志（Application，Event ID 1000）给出故障模块**：
+
+```
+Faulting application name: java.exe, version: 21.0.10.0
+Faulting module name: moraine.duckdb_extension, version: 0.0.0.0
+Exception code: 0xc0000409
+Fault offset: 0x0000000004319a5d
+```
+
+两次（11:01:13 和 11:34:03）的 **faulting module 和 fault offset 完全相同**（都是
+`moraine.duckdb_extension+0x4319a5d`），说明是同一个确定性路径，不是随机的内存破坏。
+崩溃都发生在「旧主降级后 3–5 秒、维护开启」，指向 moraine 在 store 关闭/降级后仍在跑的后台任务。
+
+**新的转储设置已经验证生效**：在 `HKLM\...\LocalDumps\java.exe` 配好 `DumpFolder=C:\Work\dumps`、
+`DumpType=2`（完整转储）之后，用一个故意 `Environment.FailFast` 的 `java.exe` 试了一次，
+`C:\Work\dumps\java.exe.11456.dmp` 正常生成。下一次 0xC0000409 会写完整转储（约 2–4 GB），
+可以直接交给 moraine 侧分析。注意这台机器没有装 cdb/windbg，现有 minidump 只能用 WER 事件里的
+模块+偏移定位，要栈还需要装调试器或用完整转储。
+
+**复现尝试**：配置好之后又跑了一轮维护开启的 40 分钟混沌（`m4-r3-dump`，40 次注入，零写错）。
+这次没有再触发 `0xC0000409`（`C:\Work\dumps` 里没有新转储），但在第 27 次注入（attach-crash）时又进入了
+attaching halt 循环（21 次 halt，term 20→43，60 秒无成功写入），之后自行恢复。说明：
+
+- attach 4 秒余量的问题在维护开启时同样会出现；
+- `0xC0000409` 不是每次 pause+降级都会触发（E 轮 17 次 pause 里 2 次，这轮 4 次 pause 里 0 次），
+  要拿完整转储可能得多跑几轮。
+## 7. 原始数据
 
 `C:\Work\slackerdb\poc-runs\m4-r3-smoke`、`m4-r3-E`、`m4-r3-C`。
