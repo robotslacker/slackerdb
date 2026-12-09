@@ -1,0 +1,62 @@
+10:28:25.019 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 2
+10:28:27.287 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 2
+10:30:04.986 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 2: renewal overdue
+10:33:58.808 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 6
+10:34:01.183 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 6
+10:44:02.066 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 10
+10:44:04.400 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 10
+10:45:10.308 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 10: renewal overdue
+10:45:54.941 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 12
+10:47:48.954 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 14
+10:47:51.509 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 14
+10:49:47.099 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 17
+10:49:49.383 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 17
+10:50:43.865 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 17: renewal overdue
+10:56:35.586 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 22
+10:56:38.033 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 22
+10:57:20.695 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 22: renewal overdue
+10:59:26.823 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 25
+10:59:29.123 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 25
+11:03:50.201 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 29
+11:03:52.402 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 29
+11:08:08.363 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 33
+11:08:10.766 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 33
+11:11:48.448 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 35
+11:11:51.042 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 35
+11:12:42.039 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 35: renewal overdue
+11:14:09.544 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 37
+11:14:11.890 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 37
+11:18:32.786 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 40
+11:18:35.195 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 40
+11:19:33.814 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 42
+11:19:36.062 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 42
+11:25:31.510 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 47
+11:25:33.607 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 47
+11:26:18.381 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 47: renewal overdue
+11:28:57.118 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 49
+11:28:59.152 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 49
+11:34:39.240 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 52
+11:34:41.675 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 52
+11:38:47.941 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 56
+11:38:50.225 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 56
+11:41:55.946 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 58
+11:41:58.155 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 58
+11:45:32.469 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 60
+11:45:34.806 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 60
+11:47:44.855 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 62
+11:47:47.420 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 62
+12:06:29.069 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 76
+12:06:31.259 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 76
+12:07:29.536 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 76: renewal overdue
+12:08:22.817 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 78
+12:08:23.793 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 78
+12:14:09.356 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 81
+12:14:11.809 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 81
+12:15:07.888 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 81: renewal overdue
+12:16:45.214 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 83
+12:16:47.651 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 83
+12:17:57.274 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 83: renewal overdue
+12:18:49.815 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 85
+12:19:43.072 [lease-b] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b won term 88
+12:19:45.418 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node b is primary for term 88
+12:21:45.884 [lease-b] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node b lost term 88: renewal overdue

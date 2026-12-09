@@ -1,0 +1,45 @@
+14:35:10.525 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 2
+14:35:12.462 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 2
+14:35:33.714 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 4
+14:35:35.670 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 4
+14:35:56.843 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 6
+14:35:58.845 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 6
+14:36:19.960 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 8
+14:36:22.104 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 8
+14:36:43.287 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 10
+14:36:45.253 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 10
+14:37:19.823 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 13
+14:37:21.836 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 13
+14:37:37.595 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 13: renewal overdue
+14:37:46.893 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 15
+14:37:47.569 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 15
+14:38:04.449 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 15: renewal overdue
+14:38:26.656 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 18
+14:38:27.379 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 18
+14:38:44.950 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 18: renewal overdue
+14:39:07.175 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 21
+14:39:07.976 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 21
+14:39:18.564 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 21: renewal overdue
+14:39:55.016 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 24
+14:39:57.295 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 24
+14:40:07.451 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 24: renewal overdue
+14:40:27.236 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 26
+14:40:29.203 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 26
+14:40:40.767 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 26: renewal overdue
+14:41:00.825 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 28
+14:41:02.899 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 28
+14:41:13.304 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 28: renewal overdue
+14:41:33.366 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 30
+14:41:35.545 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 30
+14:41:45.847 [lease-c] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 30: renewal overdue
+14:42:04.624 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 32
+14:42:06.661 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 32
+14:43:13.386 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 34
+14:43:15.548 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 34
+14:45:30.196 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 38
+14:45:32.417 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 38
+14:46:38.669 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 40
+14:46:40.952 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c is primary for term 40
+14:47:53.490 [lease-c] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c won term 42
+14:47:53.615 [cluster-shutdown] WARN  o.s.cluster.lease.LeaseManager - [LEASE] node c lost term 42: step down: shutdown
+14:47:56.248 [cluster-role] INFO  o.s.cluster.lease.LeaseManager - [LEASE] node c released term 42: Written[etag="605f3daedee7b589c3952aedeaf27558"]
