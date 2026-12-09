@@ -16,4 +16,13 @@ public interface PrimaryInstance {
      * 可能卡住，节点负责超时（超时即结束进程）。
      */
     void stopForDemotion();
+
+    /**
+     * {@code cluster.mode=rest} 的主节点：重新启动本实例的 REST 服务（服务被停掉或线程异常退出时）。
+     *
+     * @return 重启成功返回 true；不提供 REST 服务或重启失败返回 false
+     */
+    default boolean restartRestService() {
+        return false;
+    }
 }

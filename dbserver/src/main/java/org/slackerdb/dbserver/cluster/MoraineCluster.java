@@ -62,6 +62,11 @@ public final class MoraineCluster {
             public void stopForDemotion() {
                 instance.stopForDemotion();
             }
+
+            @Override
+            public boolean restartRestService() {
+                return instance.restartClusterRestServe();
+            }
         };
     }
 

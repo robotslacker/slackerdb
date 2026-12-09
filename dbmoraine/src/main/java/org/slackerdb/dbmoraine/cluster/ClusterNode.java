@@ -141,6 +141,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         lease.start();
         if (members != null) {
             watchdog.scheduleWithFixedDelay(() -> roles.execute(this::tryJoin), 1, 1, TimeUnit.SECONDS);
+            watchdog.scheduleWithFixedDelay(() -> roles.execute(this::checkOwnRest), 1, 1, TimeUnit.SECONDS);
         }
         long haltMs = config.leaseUnreachableHalt().toMillis();
         if (haltMs > 0) {
@@ -296,6 +297,50 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         joinStartFailures = 0;
         logger.info("[CLUSTER] Node {} serves as a member of term {} (primary {}, join {} ms).", config.nodeId(),
                 leader.get().term(), leader.get().holder(), (System.nanoTime() - started) / 1_000_000);
+    }
+
+    /** 主节点自查 REST 服务连续失败的次数。 */
+    private int ownRestFailures;
+
+    /** 连续这么多次连不上自己的 REST 服务（期间已尝试重启）就让出任期。 */
+    static final int OWN_REST_FAILURES_TO_STEP_DOWN = 3;
+
+    /**
+     * {@code cluster.mode=rest} 的主节点每秒探测自己的 REST 监听端口。REST 服务跑在本进程的 DuckDB 里：
+     * 有人执行了 {@code ducklake_rest_stop}，或服务线程异常退出时，本节点照常续约，所有成员却都取不到元数据，
+     * 整个集群只剩主节点可用。连不上时先就地重启服务；重启失败、或连续 {@value #OWN_REST_FAILURES_TO_STEP_DOWN}
+     * 次连不上，就让出任期，由别的节点接任。
+     *
+     * <p>探测的是本机的监听端口，不是租约里的地址：后者可能经过 NAT 或代理，网络分区时连不上并不代表服务停了。</p>
+     */
+    private void checkOwnRest() {
+        PrimaryInstance current = instance;
+        if (shuttingDown || current == null || lease.role() != NodeRole.PRIMARY) {
+            ownRestFailures = 0;
+            return;
+        }
+        String host = bindHost == null || bindHost.isBlank() || "0.0.0.0".equals(bindHost) ? "127.0.0.1" : bindHost;
+        try (java.net.Socket probe = new java.net.Socket()) {
+            probe.connect(new java.net.InetSocketAddress(host, config.restListenPort()), 1000);
+            ownRestFailures = 0;
+            return;
+        } catch (IOException e) {
+            ownRestFailures++;
+        }
+        if (ownRestFailures >= OWN_REST_FAILURES_TO_STEP_DOWN) {
+            logger.error("[CLUSTER] The REST service at {}:{} is still not reachable; giving term {} up.",
+                    host, config.restListenPort(), lease.term());
+            ownRestFailures = 0;
+            lease.stepDown("the REST service is not reachable");
+            return;
+        }
+        boolean restarted = current.restartRestService();
+        logger.warn("[CLUSTER] The REST service at {}:{} is not reachable; restart {}.", host,
+                config.restListenPort(), restarted ? "succeeded" : "failed");
+        if (!restarted) {
+            ownRestFailures = 0;
+            lease.stepDown("the REST service is not reachable and could not be restarted");
+        }
     }
 
     /** 第 n 次（从 1 起）启动失败后的等待：1、2、4 … 秒，最多 {@value #JOIN_BACKOFF_MAX_MS} ms。 */

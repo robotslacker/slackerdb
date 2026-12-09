@@ -919,7 +919,37 @@ public class DBInstance {
      * {@code cluster.mode=rest} 主节点：以 DuckLake REST 服务提供实例库与系统库，前缀即 catalog 名。
      * 两个 catalog 共用一个端口：同一进程在同一端口上再 serve 一个 catalog，会加到同一个服务里。
      */
+    /** {@code cluster.mode=rest} 主节点所服务的实例库名，供 {@link #restartClusterRestServe()} 使用。 */
+    private volatile String clusterRestInstanceName;
+
+    /**
+     * 重新启动本主节点的 REST 服务：先停掉（可能已经停了），再按原参数启动。
+     *
+     * @return 成功返回 true；不是 REST 主节点或启动失败返回 false
+     */
+    public synchronized boolean restartClusterRestServe() {
+        String instanceName = clusterRestInstanceName;
+        if (clusterRestServe == null || instanceName == null || backendSysConnection == null) {
+            return false;
+        }
+        try (Statement statement = backendSysConnection.createStatement()) {
+            if (clusterRestListen != null) {
+                try {
+                    statement.execute("SELECT * FROM ducklake_rest_stop('" + escapeSqlLiteral(clusterRestListen) + "')");
+                } catch (SQLException ignored) {
+                    // 服务已经不在：继续启动
+                }
+            }
+            startClusterRestServe(instanceName);
+            return true;
+        } catch (SQLException e) {
+            logger.warn("[CLUSTER] Restarting the REST service failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
     private void startClusterRestServe(String instanceName) throws SQLException {
+        clusterRestInstanceName = instanceName;
         String options = ", host := '" + escapeSqlLiteral(clusterRestServe.url()) + "', port := " + clusterRestServe.port()
                 + (clusterRestServe.token().isEmpty() ? "" : ", token := '" + escapeSqlLiteral(clusterRestServe.token()) + "'");
         String listen = null;
