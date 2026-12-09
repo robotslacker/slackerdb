@@ -208,6 +208,8 @@ Playwright 的 `page.mouse()` 在按键按下后的移动中会做"拖放拦截"
 2. **前缀过滤与排序**：按已输入前缀过滤；目录对象（表、列、函数）排在关键字前；前缀为空时只给目录对象。
 3. **`schema.` 与 `别名.` 两种上下文由客户端处理**：用 `information_schema`（`MetadataReader` 已有）+ 本条语句里 FROM/JOIN 的别名解析，给出精确的表、列；其余上下文用 `sql_auto_complete`。
 
+> D7 实现时第 1 条改为不需要：替换范围由 dbDesk 自己的词法（`SqlContext`）按字符算出，`suggestion_start` 不再使用。第 2、3 条照此实现，见 `DBDESK-PRACTICAL-PLAN.md` 的 D7 完成记录。
+
 ### 未完成：经 slackerdb 服务端调用
 
 计划的验证是：把下载的 osx_arm64 扩展 `LOAD` 进运行中的 dbserver，经 pgwire 调 `sql_auto_complete`，确认它看得到 slackerdb 的目录（含 attach 的库）、并测延迟。**这一步被本机权限策略拦下（把下载的原生扩展加载进服务进程），未执行。** 需要在测试机上按正式分发方式做：
