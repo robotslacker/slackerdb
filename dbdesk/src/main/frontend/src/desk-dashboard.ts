@@ -14,10 +14,12 @@ import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 import { DataStore } from './desk/data-store';
 import { DEFAULT_MAX_ROWS, toLabel } from './desk/data';
 import { escapeHtml, fill, formatValue } from './desk/format';
-import { buildWidget, kindFor, MappingError, sortRows, WIDGETS } from './desk/widgets';
+import { buildWidget, kindFor, MappingError, optionFor, sortRows, WIDGETS } from './desk/widgets';
 import { applyLinkage, clickTarget, describe, emits, highlightFor, LinkageState, matches } from './desk/linkage';
 import type { ClickParams, Predicate, Selection } from './desk/linkage';
 import type { FilterModel, KpiModel, TableModel, WidgetKind, WidgetModel } from './desk/widgets';
+import { A4_LANDSCAPE, cellHeight, paginate, printDocument, tableRowsFit } from './desk/print';
+import type { PrintCell } from './desk/print';
 import { WIDGET_TYPES } from './desk/types';
 import type { DashboardDef, Frame, WidgetDef, WidgetType } from './desk/types';
 
@@ -44,6 +46,7 @@ echarts.use([
  *  - 方法 `addWidget(json)` / `removeWidget(id)` / `selectWidget(id)`：设计器增删组件、高亮选中（不触发 widget-selected）；
  *  - 方法 `getStats()` / `getRequestCount()`：测试用；`whenSettled(timeoutMs)`：等所有图表动画结束（截图/测试用）；
  *  - 方法 `exportSvg(id)` / `downloadSvg(id)` / `exportExcel(id)` / `buildPrintHtml(title)` / `printDashboard(title)`；
+ *    测试用 `printPageCount()`。打印分页见 desk/print.ts；
  *  - 方法 `getLinkage()` / `clearLinkage()` / `setRefreshPaused(bool)` / `isRefreshPaused()`；测试用 `itemPoint(id, s, i)`；
  *  - 事件 `layout-changed`（detail.layout）、`widget-selected`（detail.id）、`widget-added`（detail.widget）、
  *    `filter-changed`（detail = {widgetId, field, control, values}）、`linkage-changed`（detail.selections，JSON）。
@@ -72,6 +75,8 @@ interface WidgetRuntime {
     /** 联动过滤后的数据（没有适用的选择时就是 frame） */
     view: Frame | null;
     model: WidgetModel | null;
+    /** 当前画的是不是窄组件的替代 option（ChartModel.compact） */
+    compact: boolean;
     timer: number | null;
     observer: ResizeObserver | null;
     loadSeq: number;
@@ -166,7 +171,9 @@ const DEFAULT_LABELS: Record<string, string> = {
     removeSelection: 'Remove',
     pauseRefresh: 'Pause refresh',
     resumeRefresh: 'Resume refresh',
-    refreshPaused: 'Auto refresh paused'
+    refreshPaused: 'Auto refresh paused',
+    printedAt: 'Printed {0}',
+    noData: 'No data'
 };
 
 let instanceCounter = 0;
@@ -502,7 +509,8 @@ class DeskDashboardElement extends HTMLElement {
                 width: runtime.body.clientWidth,
                 height: runtime.body.clientHeight,
                 canvasWidth: runtime.body.querySelector('canvas')?.clientWidth ?? 0,
-                rendered: runtime.model !== null && runtime.mappingError === null
+                rendered: runtime.model !== null && runtime.mappingError === null,
+                compact: runtime.compact
             };
         }
         return result;
@@ -544,7 +552,7 @@ class DeskDashboardElement extends HTMLElement {
         }
         const chart = echarts.init(null, undefined, { renderer: 'svg', ssr: true, width, height });
         try {
-            const option = runtime.model.option;
+            const option = optionFor(runtime.model, runtime.body.clientWidth);
             const grid = option.grid && !Array.isArray(option.grid) ? option.grid as Record<string, unknown> : undefined;
             chart.setOption({
                 ...option,
@@ -602,35 +610,67 @@ class DeskDashboardElement extends HTMLElement {
         return JSON.stringify({ bytes: blob.size, ms, rows: body.length });
     }
 
-    /** 独立打印页（A4 横向，12 列栅格按原布局摆放）：图表/KPI 为 SVG 图片，表格为当前页的 HTML 表。 */
+    /**
+     * 独立打印页（A4 横向，desk/print.ts 分页，组件不跨页）：图表/KPI 为 SVG 图片，表格从当前页起打印放得下的行，
+     * 筛选器打印当前取值；第一页标题下是打印时间与联动选择。所见即所得：联动过滤、高亮与表格排序都照当前状态。
+     */
     buildPrintHtml(title: string): string {
-        const cells: string[] = [];
-        for (const runtime of this.widgets.values()) {
-            const { x, y, w, h } = runtime.def.layout;
-            const place = `grid-column:${x + 1} / span ${w};grid-row:${y + 1} / span ${h}`;
-            if (runtime.model?.kind === 'table') {
-                cells.push(`<div class="cell table" style="${place}"><h2>${escapeHtml(runtime.def.title ?? runtime.def.id)}</h2>`
-                    + this.tableHtml(runtime, runtime.model, false) + `</div>`);
-                continue;
-            }
-            const svg = this.exportSvg(runtime.def.id);
-            if (!svg) {
-                continue;
-            }
-            cells.push(`<div class="cell" style="${place}">`
-                + `<img alt="${escapeHtml(runtime.def.title ?? runtime.def.id)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}"></div>`);
+        const runtimes = Array.from(this.widgets.values());
+        const boxes = runtimes.map(r => r.def.layout);
+        const pages = paginate(boxes).map(page => ({
+            page,
+            cells: page.items.map(i => this.printCell(runtimes[i], cellHeight(boxes[i].h, page.rowPx, A4_LANDSCAPE.gap)))
+        }));
+        const selections = this.linkage.list();
+        const meta = [
+            this.label('printedAt', new Date().toLocaleString()),
+            selections.length ? `${this.label('linkage')} ${selections.map(describe).join('; ')}` : ''
+        ];
+        return printDocument({ title, meta, pages });
+    }
+
+    /** 打印页的页数（测试用）。 */
+    printPageCount(): number {
+        return paginate(Array.from(this.widgets.values()).map(r => r.def.layout)).length;
+    }
+
+    private printCell(runtime: WidgetRuntime, height: number): PrintCell {
+        const box = runtime.def.layout;
+        const heading = `<h2>${escapeHtml(runtime.def.title ?? runtime.def.id)}</h2>`;
+        const model = runtime.model;
+        if (model?.kind === 'table') {
+            const fit = tableRowsFit(height);
+            const total = model.rows.length;
+            const start = Math.min(runtime.page * model.pageSize, total);
+            const count = Math.min(model.pageSize, fit, total - start);
+            return {
+                box, cls: 'table',
+                html: heading + this.tableHtml(runtime, model, false, count)
+                    + `<div class="foot">${escapeHtml(this.label('page', count ? start + 1 : 0, start + count, total))}</div>`
+            };
         }
-        return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>`
-            + `@page { size: A4 landscape; margin: 10mm; }`
-            + `body { margin: 0; font-family: sans-serif; }`
-            + `h1 { font-size: 16px; margin: 0 0 8px; } h2 { font-size: 13px; margin: 4px 6px; text-align: center; }`
-            + `.grid { display: grid; grid-template-columns: repeat(12, 1fr); grid-auto-rows: 60px; gap: 6px; }`
-            + `.cell { border: 1px solid #d5d9e0; break-inside: avoid; overflow: hidden; display: flex; }`
-            + `.cell.table { flex-direction: column; }`
-            + `.cell img { width: 100%; height: 100%; object-fit: contain; }`
-            + `table { border-collapse: collapse; width: 100%; font-size: 10px; } th, td { padding: 2px 4px; border-bottom: 1px solid #eee; text-align: left; }`
-            + `.dd-num { text-align: right; }`
-            + `</style></head><body><h1>${escapeHtml(title)}</h1><div class="grid">${cells.join('')}</div></body></html>`;
+        if (model?.kind === 'filter') {
+            return { box, cls: 'filter', html: heading + `<div class="value">${escapeHtml(this.filterText(runtime, model))}</div>` };
+        }
+        const svg = this.exportSvg(runtime.def.id);
+        if (svg) {
+            return {
+                box, cls: 'image',
+                html: `<img alt="${escapeHtml(runtime.def.title ?? runtime.def.id)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">`
+            };
+        }
+        // 没有数据或映射错误：仍占位，写明原因
+        const reason = runtime.mappingError ?? (runtime.lastError ? this.label('fetchFailed', runtime.lastError) : this.label('noData'));
+        return { box, cls: 'filter', html: heading + `<div class="value">${escapeHtml(reason)}</div>` };
+    }
+
+    private filterText(runtime: WidgetRuntime, model: FilterModel): string {
+        const values = runtime.filterValues.filter(v => v !== null && v !== undefined && v !== '');
+        if (model.control === 'date-range') {
+            const [from, to] = runtime.filterValues;
+            return from || to ? `${from || '…'} – ${to || '…'}` : this.label('all');
+        }
+        return values.length ? values.map(toLabel).join(', ') : this.label('all');
     }
 
     printDashboard(title: string): void {
@@ -747,7 +787,7 @@ class DeskDashboardElement extends HTMLElement {
         this.grid!.makeWidget(item, { id: def.id, ...layout });
         const runtime: WidgetRuntime = {
             def, kind: this.safeKind(def.type), item, titleEl, metaEl, badgeEl, actionsEl, body,
-            chart: null, instanceSeq: 0, fetches: 0, lastError: null, mappingError: null, frame: null, view: null, model: null,
+            chart: null, instanceSeq: 0, fetches: 0, lastError: null, mappingError: null, frame: null, view: null, model: null, compact: false,
             timer: null, observer: null, loadSeq: 0, sortField: null, sortDir: 'asc', page: 0, filterValues: [], pageRows: []
         };
         this.widgets.set(def.id, runtime);
@@ -799,7 +839,18 @@ class DeskDashboardElement extends HTMLElement {
         runtime.chart = echarts.init(runtime.body, undefined, { renderer: 'canvas' });
         runtime.instanceSeq = ++instanceCounter;
         runtime.chart.on('click', params => this.onChartClick(runtime, params as unknown as ClickParams & { event?: { event?: MouseEvent } }));
-        runtime.observer = new ResizeObserver(() => runtime.chart?.resize());
+        runtime.observer = new ResizeObserver(() => {
+            runtime.chart?.resize();
+            // 跨过窄组件阈值时换 option（例如饼图外侧标签改为图例）
+            const model = runtime.model;
+            if (runtime.chart && model?.kind === 'chart' && model.compact) {
+                const option = optionFor(model, runtime.body.clientWidth);
+                if ((option === model.compact.option) !== runtime.compact) {
+                    runtime.compact = !runtime.compact;
+                    runtime.chart.setOption(option, true);
+                }
+            }
+        });
         runtime.observer.observe(runtime.body);
     }
 
@@ -892,7 +943,9 @@ class DeskDashboardElement extends HTMLElement {
             }
             runtime.body.querySelector(':scope > .dd-message')?.remove();
             try {
-                runtime.chart!.setOption(model.option, true);
+                const option = optionFor(model, runtime.body.clientWidth);
+                runtime.compact = option !== model.option;
+                runtime.chart!.setOption(option, true);
             } catch (e) {
                 runtime.mappingError = this.label('err.render', e instanceof Error ? e.message : String(e));
                 this.showMessage(runtime, runtime.mappingError, true);
@@ -962,10 +1015,11 @@ class DeskDashboardElement extends HTMLElement {
             + `</div>`;
     }
 
-    private tableHtml(runtime: WidgetRuntime, model: TableModel, interactive: boolean): string {
+    /** 当前页的表格；limit 给出时只取前 limit 行（打印页按格子高度裁行）。 */
+    private tableHtml(runtime: WidgetRuntime, model: TableModel, interactive: boolean, limit?: number): string {
         const rows = sortRows(model.rows, runtime.sortField, runtime.sortDir);
         const start = runtime.page * model.pageSize;
-        const pageRows = rows.slice(start, start + model.pageSize);
+        const pageRows = rows.slice(start, start + Math.min(model.pageSize, limit ?? model.pageSize));
         if (interactive) {
             runtime.pageRows = pageRows;
         }
@@ -1259,9 +1313,11 @@ class DeskDashboardElement extends HTMLElement {
 
     private currentLayout(): Array<{ id: string; x: number; y: number; w: number; h: number }> {
         const layout: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
+        // 窄屏 1 列时 GridStack 的坐标是临时重排的结果，定义里的 12 列布局保持不变（打印、保存都用它）
+        const wide = !this.grid || this.grid.getColumn() === 12;
         for (const runtime of this.widgets.values()) {
             const node = runtime.item.gridstackNode;
-            if (node) {
+            if (node && wide) {
                 runtime.def.layout = { x: node.x ?? 0, y: node.y ?? 0, w: node.w ?? 1, h: node.h ?? 1 };
             }
             layout.push({ id: runtime.def.id, ...runtime.def.layout });

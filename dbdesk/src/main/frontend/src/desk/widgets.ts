@@ -17,6 +17,13 @@ export type Option = Record<string, unknown>;
 export interface ChartModel {
     kind: 'chart';
     option: Option;
+    /** 窄组件用的替代 option：组件宽度小于 below（px）时改用它（饼图外侧标签在窄组件里会被截成"…"）。 */
+    compact?: { below: number; option: Option };
+}
+
+/** 按组件当前宽度选 option。 */
+export function optionFor(model: ChartModel, width: number): Option {
+    return model.compact && width > 0 && width < model.compact.below ? model.compact.option : model.option;
 }
 
 export interface KpiModel {
@@ -283,20 +290,32 @@ function buildPie(def: WidgetDef, frame: Frame, highlight: Highlight[] = []): Ch
     }
     const donut = opt(def, 'donut', false);
     const labels = opt(def, 'labels', true);
-    return withOverride(def, {
+    const formatter = opt(def, 'percent', false) ? '{b}: {d}%' : '{b}';
+    const seriesData = highlight.length ? data.map(d => dimItem(d, highlighted(highlight, name, d.name))) : data;
+    const option = (narrow: boolean): Option => ({
         ...BASE,
         tooltip: { trigger: 'item' },
-        legend: { show: opt(def, 'legend', data.length <= 12), type: 'scroll', bottom: 0 },
+        // 窄组件：外侧标签放不下，改由图例给出名称（图例此时总是显示）
+        legend: { show: narrow || opt(def, 'legend', data.length <= 12), type: 'scroll', bottom: 0 },
         series: [{
             type: 'pie',
-            // 半径留出外侧标签的空间，否则窄组件里标签被截断
-            radius: donut ? ['35%', '58%'] : '58%',
-            center: ['50%', '48%'],
-            data: highlight.length ? data.map(d => dimItem(d, highlighted(highlight, name, d.name))) : data,
-            label: { show: labels, formatter: opt(def, 'percent', false) ? '{b}: {d}%' : '{b}' }
+            // 半径留出外侧标签的空间，否则标签被截断
+            radius: narrow ? (donut ? ['38%', '66%'] : '66%') : (donut ? ['35%', '58%'] : '58%'),
+            center: ['50%', narrow ? '44%' : '48%'],
+            data: seriesData,
+            label: { show: labels && !narrow, formatter },
+            labelLine: { show: labels && !narrow }
         }]
     });
+    const model = withOverride(def, option(false));
+    if (labels) {
+        model.compact = { below: PIE_COMPACT_BELOW, option: withOverride(def, option(true)).option };
+    }
+    return model;
 }
+
+/** 饼图宽度低于此值（px）时不画外侧标签：带百分比的外侧标签在 4 列宽（1600 px 屏约 440 px）时已被截断。 */
+export const PIE_COMPACT_BELOW = 560;
 
 // ------------------------------------------------------------------ scatter
 

@@ -45,6 +45,8 @@ final class DeskLabels {
         labels.put("pauseRefresh", I18n.t("desk.pauseRefresh"));
         labels.put("resumeRefresh", I18n.t("desk.resumeRefresh"));
         labels.put("refreshPaused", I18n.t("desk.refreshPaused"));
+        labels.put("printedAt", I18n.t("desk.printedAt"));
+        labels.put("noData", I18n.t("desk.noData"));
         return labels;
     }
 }

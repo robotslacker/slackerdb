@@ -14,7 +14,7 @@ import com.vaadin.flow.dom.DebouncePhase;
 import com.vaadin.flow.shared.Registration;
 
 /**
- * 仪表板运行时的 Vaadin 包装件（S0 原型）。
+ * 仪表板运行时的 Vaadin 包装件。
  *
  * <p>Java 侧只做三件事：下发定义（{@link #setDefinition}）、增量改单个组件（{@link #updateWidget}）、
  * 接收布局/选中/新增事件。取数、渲染、刷新全部在浏览器里（{@code desk-dashboard.ts}），

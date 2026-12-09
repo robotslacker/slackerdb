@@ -1,5 +1,7 @@
 package org.slackerdb.dbdesk.ui;
 
+import com.vaadin.flow.component.button.Button;
+import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.html.Div;
 import com.vaadin.flow.component.html.H1;
 import com.vaadin.flow.component.html.Span;
@@ -35,6 +37,8 @@ public class PortalView extends HorizontalLayout implements BeforeEnterObserver,
     private final SideNav nav = new SideNav();
     private final H1 heading = new H1();
     private final Div content = new Div();
+    private final Button print = new Button(I18n.t("dashboard.print"));
+    private DeskDashboard current;
     private String pageTitle = "";
 
     public PortalView() {
@@ -49,7 +53,19 @@ public class PortalView extends HorizontalLayout implements BeforeEnterObserver,
         heading.getStyle().set("margin", "0").set("font-size", "var(--lumo-font-size-xl)");
         content.setId("portal-content");
         content.setWidthFull();
-        VerticalLayout main = new VerticalLayout(heading, content);
+        // 打印 / PDF：浏览器端生成 A4 横向打印页（组件不跨页），在打印对话框里可另存为 PDF
+        print.setId("portal-print");
+        print.addThemeVariants(ButtonVariant.TERTIARY);
+        print.addClickListener(event -> {
+            if (current != null) {
+                current.print(pageTitle + " · " + heading.getText());
+            }
+        });
+        HorizontalLayout top = new HorizontalLayout(heading, print);
+        top.setWidthFull();
+        top.setAlignItems(Alignment.CENTER);
+        top.setFlexGrow(1, heading);
+        VerticalLayout main = new VerticalLayout(top, content);
         main.setSizeFull();
         add(nav, main);
         setFlexGrow(1, main);
@@ -61,6 +77,8 @@ public class PortalView extends HorizontalLayout implements BeforeEnterObserver,
         String menuId = event.getRouteParameters().get("menu").orElse(null);
         nav.removeAll();
         content.removeAll();
+        current = null;
+        print.setVisible(false);
 
         Optional<Portal> found;
         try {
@@ -103,6 +121,8 @@ public class PortalView extends HorizontalLayout implements BeforeEnterObserver,
         view.setMode("view");
         view.setDefinition(dashboard.get().definitionJson());
         content.add(view);
+        current = view;
+        print.setVisible(true);
     }
 
     private void addItems(Portal portal, List<Portal.MenuItem> items, SideNavItem parent) {
