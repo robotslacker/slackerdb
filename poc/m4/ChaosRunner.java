@@ -5,6 +5,12 @@ import org.slackerdb.cluster.lease.VersionedLease;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UncheckedIOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -440,6 +446,59 @@ public class ChaosRunner {
 
     // ---------------------------------------------------------------- nodes
 
+    /**
+     * Windows 上暂停/恢复节点进程。
+     *
+     * <p>原方案是 Sysinternals PsSuspend，但本机 Windows 11 26100 上 PsSuspend 1.09 对任何进程都报
+     * 「Process does not exist」；并且由 ChaosRunner 启动的外部工具打不开同级的节点进程（受限令牌下
+     * 返回 access denied）。改用 FFM 直接调用 ntdll：ChaosRunner 是节点的父进程，可以 OpenProcess。
+     * 需要以 {@code --enable-preview --source 21} 启动（Java 21 的 FFM 仍是 preview）。
+     */
+    static final class Suspend {
+        static final MethodHandle OPEN, CLOSE, SUS, RES;
+
+        static {
+            try {
+                Linker linker = Linker.nativeLinker();
+                SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32.dll", Arena.global());
+                OPEN = linker.downcallHandle(k32.find("OpenProcess").orElseThrow(),
+                        FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_BOOLEAN, ValueLayout.JAVA_INT));
+                CLOSE = linker.downcallHandle(k32.find("CloseHandle").orElseThrow(),
+                        FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.JAVA_LONG));
+                SymbolLookup nt = SymbolLookup.libraryLookup("ntdll.dll", Arena.global());
+                SUS = linker.downcallHandle(nt.find("NtSuspendProcess").orElseThrow(),
+                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+                RES = linker.downcallHandle(nt.find("NtResumeProcess").orElseThrow(),
+                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+            } catch (Throwable t) {
+                throw new ExceptionInInitializerError(t);
+            }
+        }
+
+        static void apply(long pid, boolean resume) throws IOException {
+            try {
+                long h = (long) OPEN.invoke(0x800, false, (int) pid);
+                if (h == 0) {
+                    throw new IOException((resume ? "resume" : "suspend") + " pid " + pid + ": OpenProcess failed");
+                }
+                try {
+                    int rc = (int) (resume ? RES : SUS).invoke(h);
+                    if (rc != 0) {
+                        throw new IOException((resume ? "resume" : "suspend") + " pid " + pid
+                                + ": ntstatus 0x" + Integer.toHexString(rc));
+                    }
+                } finally {
+                    CLOSE.invoke(h);
+                }
+            } catch (IOException e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new IOException(t);
+            }
+        }
+    }
+
     /** 一个 dbserver 进程，由「服务管理器」线程看护：进程退出后 1 秒重启。 */
     static final class Node {
         final String id;
@@ -472,7 +531,7 @@ public class ChaosRunner {
                     // 所以 dbproxy 模式下节点要监听全部地址
                     "bind=" + (PROXY ? "0.0.0.0" : "127.0.0.1"),
                     "port=" + pgPort,
-                    "log=" + work.resolve(id + ".log"),
+                    "log=" + slashPath(work.resolve(id + ".log")),
                     "log_level=INFO",
                     "pid=",
                     "cluster.name=m4",
@@ -543,15 +602,21 @@ public class ChaosRunner {
 
         void pause() throws IOException, InterruptedException {
             event("node " + id + ": pause");
-            exec(WINDOWS ? List.of(env("PSSUSPEND", "pssuspend"), "-nobanner", String.valueOf(process.pid()))
-                    : List.of("kill", "-STOP", String.valueOf(process.pid())));
+            if (WINDOWS) {
+                Suspend.apply(process.pid(), false);
+            } else {
+                exec(List.of("kill", "-STOP", String.valueOf(process.pid())));
+            }
         }
 
         void resume() {
             event("node " + id + ": resume");
             try {
-                exec(WINDOWS ? List.of(env("PSSUSPEND", "pssuspend"), "-nobanner", "-r", String.valueOf(process.pid()))
-                        : List.of("kill", "-CONT", String.valueOf(process.pid())));
+                if (WINDOWS) {
+                    Suspend.apply(process.pid(), true);
+                } else {
+                    exec(List.of("kill", "-CONT", String.valueOf(process.pid())));
+                }
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
@@ -583,7 +648,7 @@ public class ChaosRunner {
             Files.writeString(conf, String.join("\n",
                     "bind=127.0.0.1",
                     "port=" + PROXY_PORT,
-                    "log=" + work.resolve("proxy.log"),
+                    "log=" + slashPath(work.resolve("proxy.log")),
                     "log_level=INFO",
                     "pid=",
                     "listener_address=" + MCAST,
@@ -747,6 +812,11 @@ public class ChaosRunner {
                 hosts.append(k == 0 ? "" : ",").append("127.0.0.1:").append(PG_BASE + (first + k) % IDS.length);
             }
             return "jdbc:postgresql://" + hosts + "/lake?" + OPTS;
+        }
+
+        /** 对账要把整表读回 Java；15 秒 socketTimeout 在 Windows 上不够（A 轮 68 万行超时），只给对账连接放宽。 */
+        static String reconcileUrl() {
+            return multiHost(0).replace("socketTimeout=15", "socketTimeout=600");
         }
 
         static String proxyUrl() {
@@ -937,7 +1007,7 @@ public class ChaosRunner {
             long total = 0;
             List<Long> snapshots = new ArrayList<>();
             String snapshotNote = "";
-            try (Connection c = DriverManager.getConnection(Workload.multiHost(0), "u", "p");
+            try (Connection c = DriverManager.getConnection(Workload.reconcileUrl(), "u", "p");
                  Statement s = c.createStatement()) {
                 try (ResultSet r = s.executeQuery("SELECT client, seq, txn FROM t")) {
                     while (r.next()) {
@@ -1110,6 +1180,11 @@ public class ChaosRunner {
     }
 
     // ---------------------------------------------------------------- util
+
+    /** Windows 上配置文件按 Properties 解析，反斜杠会被当作转义符；写进配置的路径统一用 / 。 */
+    static String slashPath(Path p) {
+        return p.toString().replace('\\', '/');
+    }
 
     static String env(String name, String fallback) {
         String v = System.getenv(name);
