@@ -26,9 +26,11 @@ Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CL
 
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
-| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `c08bb10d`（含 8MB 设置 `471642cd`、租约续约修复 `d264c76c`、挂载上限按需加倍 `c08bb10d`，见 7.8 节） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `7297573` |
+| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `6dd3ce0a`（模块重组为 `dbmoraine`，含 8MB 设置 `471642cd`、租约续约修复 `d264c76c`、挂载上限按需加倍 `c08bb10d`、租约存储自愈 `1eab3285`，见 7.9 节） |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `poc-slackerdb` 分支 | `7a0560e`（`main` `7297573` 加 #610 修复，即上游 PR #612，尚未合并）。下载地址见 7.9 节 |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
+
+**2026-12-09 更新**：第四轮起用 fork `poc-slackerdb` 分支的 `7a0560e`，它在 `main` 上加了 #610 的修复（维护线程在降级后 join 自己，Windows 上表现为 `0xC0000409`、Linux 上为退出码 134），修复还在上游 PR #612 里。下面这段说的是 `main`。
 
 2026-12-08 起，PoC 需要的修复**全部已被上游合并**，fork 的 `main`（`7297573`）= 上游 `main`（`e05c31f`）加 fork 专用的 CI workflow，代码与上游相同。**不要用 2026-12-08 以前的构建**，它们缺下面这些修复：
 
@@ -46,7 +48,7 @@ git fetch origin && git checkout main && git reset --hard origin/main
 git log --oneline -1          # 7297573 或更新
 ```
 
-**不想自己编译：直接下载 fork CI 的构建**（推荐，第三轮就用这两个）。fork 的 Actions 里手动触发的「Fork Windows x86-64」「Fork Linux AArch64」（以及 Linux x86-64、macOS arm64）会编译扩展，并用官方 DuckDB CLI 加载验证。`7297573` 的两个构建都已成功：
+**不想自己编译：直接下载 fork CI 的构建**（第三轮用的是下表这两个；第四轮起用 7.9 节的 `7a0560e` 构建）。fork 的 Actions 里手动触发的「Fork Windows x86-64」「Fork Linux AArch64」（以及 Linux x86-64、macOS arm64）会编译扩展，并用官方 DuckDB CLI 加载验证。`7297573` 的两个构建都已成功：
 
 | 平台 | 下载（需登录 GitHub） | zip 里的文件 | `moraine.duckdb_extension` 的 sha256 |
 | --- | --- | --- | --- |
@@ -300,7 +302,7 @@ python3 proxy_errors.py <WORK>
 
 **预期**：对账零写错；`crash-stay-down` 经 dbproxy 的「恢复后仍失败」为 0；其余场景经 dbproxy 的失败数与直连相当（个位数的 `08006`）。Mac 结果：写入恢复 p50 约 6 秒，暂停场景经 dbproxy 约 9 秒（见设计文档「M5 结果」）。
 
-### 7.6 Windows：attach 变慢的修复与复测（当前优先）
+### 7.6 Windows：attach 变慢的修复与复测（已完成）
 
 **原因已经查清**（详见 [CLUSTER-POC-WINDOWS-RESULTS.md](CLUSTER-POC-WINDOWS-RESULTS.md) 4.3 节）：
 
@@ -404,7 +406,7 @@ foreach ($ep in @('127.0.0.1:9000', '127.0.0.1:19100')) {   # 先直连 SILO，�
 Linux 的挂载起点比 Windows 高（约 1.9 秒 vs 1.7 秒），修复后离 4 秒的余量更小，重跑时要重点确认
 `lake_mount` 不随任期增长。
 
-### 7.8 第三轮：新扩展 + 租约续约修复（当前优先，Windows 与 Linux AARCH64）
+### 7.8 第三轮：新扩展 + 租约续约修复（已完成，后续见 7.9）
 
 Windows 第二轮（[CLUSTER-POC-WINDOWS-RETEST2.md](CLUSTER-POC-WINDOWS-RETEST2.md)）和 Linux 基线复核后，还剩三件事要在新版本上确认：
 
@@ -489,6 +491,159 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
   `typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\% Disk Time" -si 5 -o C:\Work\perf-C.csv`，跑完交回 `perf-C.csv`。
 - `0xC0000409` 的原因已从转储定位（moraine 维护线程在降级后 join 自己，见 RETEST3 7.4 节），不影响换主与数据；之后再出现只需记录次数，不必再交转储。
 
+### 7.9 第四轮全量：模块重组之后（当前优先，Windows 与 Linux AARCH64）
+
+**这一轮要确认四件事：**
+
+1. **重组后行为不变。** 2026-12-09 起，moraine 的全部代码（含原 `cluster` 模块）移到了新模块 `dbmoraine`，行为、参数、日志内容都没改。这一轮是重组后的第一次全量回归。
+2. **Linux AARCH64 关闭闸口 3。** 用带 #610 修复的扩展和带 `1eab3285` 的 SlackerDB，跑完 C、E、M5-G。上一轮 Linux 只跑了僵尸专项。
+3. **Windows 补上 `1eab3285`。** 第四轮 Windows（[CLUSTER-POC-WINDOWS-RETEST4.md](CLUSTER-POC-WINDOWS-RETEST4.md)）用的是 `cd2bb393`，没有租约存储自愈这个修复。
+4. **新增：非 moraine 元数据直接运行。** 元数据不是 moraine 时（PostgreSQL、quack、本地文件等），即使配了 `cluster.*` 也不选主、不转发，每个节点直接可写，启动日志记一条警告（以前是拒绝启动）。见设计文档「模块与元数据方式」。
+
+#### 版本
+
+| 组件 | 版本 |
+| --- | --- |
+| SlackerDB | `poc/cluster` 不早于 `6dd3ce0a`，**重新编译** |
+| moraine（Windows x86-64） | fork `poc-slackerdb` `7a0560e`，[run 48257145461 的 windows_amd64](https://github.com/robotslacker/moraine/actions/runs/48257145461/artifacts/16262458159)，`moraine.duckdb_extension` sha256 `d73b79135a70a3139bcaab12cbddc84dbd9a84fae219086d3bb3823f9b9f4ecf`（第四轮 Windows 已用过，不用换） |
+| moraine（Linux AARCH64） | fork `poc-slackerdb` `7a0560e`，[run 48283268820 的 linux_arm64](https://github.com/robotslacker/moraine/actions/runs/48283268820/artifacts/16273707825)，zip 的 sha256 `31f583ae7601c00a50002c1ce9ebcb9bd735d8e9fb5a4e52967fd4fcd7dfb5bf`。解压后对 `moraine.duckdb_extension` 本身再算一次 sha256，写进报告 |
+
+三个节点用同一个扩展文件。
+
+#### 编译命令的变化
+
+`-pl cluster` 改成 `-pl dbmoraine`。旧命令会报 `Could not find the selected project in the reactor: cluster`。第 5 节的命令已经改好：
+
+```bash
+mvn -q -pl dbmoraine,dbserver,dbproxy -am install -DskipTests
+mvn -pl dbmoraine,dbserver test        # Mac：dbmoraine 47 个、dbserver 723 个通过，3 个跳过
+```
+
+另外三处变化：
+
+- **ChaosRunner**：要用同一提交里的 `poc/m4/ChaosRunner.java`，它的导入已改为 `org.slackerdb.dbmoraine.lease`。拿旧的 ChaosRunner 配新 classpath 会编译失败。
+- **类名前缀**：节点 `.out` 里的类名前缀从 `o.s.cluster.lease.LeaseManager` 变成 `o.s.dbmoraine.lease.LeaseManager`。本节的 grep 都按 `[LEASE]`、`[CLUSTER]` 后面的文字匹配，不受影响。
+- **C 轮资源记录**：磁盘计数器换掉。上一轮 `% Disk Time` 全是 0，没取到值：
+
+  ```powershell
+  typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\Disk Bytes/sec" "\PhysicalDisk(_Total)\% Idle Time" -si 5 -o C:\Work\perf-C.csv
+  ```
+
+#### 轮次
+
+命令见 7.4、7.5 节。每轮用新的 `WORK` 目录，每轮都交回 `attach-phases.csv`。
+
+| 平台 | 轮次 | 时长 | 说明 |
+| --- | --- | --- | --- |
+| 两边 | 单元测试 `mvn -pl dbmoraine,dbserver test` | 约 10 分钟 | 记下通过数与失败项 |
+| 两边 | 直接运行检查（见下） | 约 5 分钟 | 新增 |
+| 两边 | 冒烟 `scenarios crash 25` | 约 5 分钟 | 重组后先确认换主正常，再开长轮次 |
+| 两边 | C：混沌 120 分钟 | ≥ 2 小时 | Windows 同时用上面的 `typeperf` 记录资源占用 |
+| 两边 | E：维护中换主 120 分钟（`LAKE_MAINTENANCE=true`） | ≥ 2 小时 | 跑完做 7.4 节的维护检查 |
+| Linux AARCH64 | M5-F：经 dbproxy 各场景 ×10 | 约 30 分钟 | |
+| Linux AARCH64 | M5-G：经 dbproxy 混沌 120 分钟 | ≥ 2 小时 | 闸口 3 的 2 小时条件 |
+| 两边（可选） | `scenarios slow-machine 3` | 约 5 分钟 | 时间富余时跑，确认挂载上限加倍 |
+
+建议顺序：单元测试 → 直接运行检查 → 冒烟 → C → E → M5-F → M5-G。冒烟不过就停下，交回结果，不要接着跑长轮次。
+
+#### 判定
+
+| 看什么 | 怎么看 | 通过 |
+| --- | --- | --- |
+| 零写错 | 退出码、`reconcile.txt` | 每轮 `lost=0 phantom=0 torn=0 duplicate=0 stray=0`，快照递增无空洞 |
+| 进程崩溃 | `grep -h "exited with" <WORK>/events.log \| sort \| uniq -c` | 没有 `-1073740791`（Windows）、`134`、`139`（Linux）。注入的 kill 和 `3`（挂载或降级超时 halt）不算 |
+| 续约 412 | `grep -h "lease taken" <WORK>/*.log <WORK>/*.out` | 0 次 |
+| StandBy 僵尸 | `grep -h "cluster not steady after" <WORK>/events.log` | 0 次。`steady after N ms; not steady because ...` 表示超过 10 秒才稳定、但已恢复，只记录 |
+| 租约存储失败 | `grep -hE "rebuilds its lease store client\|reaches the lease store again\|has not answered" <WORK>/*.out` | 只记录次数。出现 `has not answered`，或出现 `rebuilds` 后没有跟着 `reaches ... again` 时，把前后 1 分钟的 `.out` 和 `events.log` 一起交回 |
+| 单一故障换主 | `summary.md` | 各场景写入恢复的 p50 ≤ 10 秒。`s3-outage-30s`（S3 本身断 30 秒）和 `attach-crash`（两次连续故障）不算 |
+| 超过 10 秒的单次换主 | `grep -E "writes back after (1[0-9]{4}\|[2-9][0-9]{4})" <WORK>/events.log` | 逐条列出（除去上面两个场景），按下面的方法分类。偶尔超过不算失败 |
+| 快照回收（#609） | E 的维护检查 | 只记录 `expire_snapshots` 的 ran/failed 次数和快照数。上游没修，失败符合预期 |
+
+**超过 10 秒的换主怎么分类**：看 `events.log` 里这次换主的任期号。
+
+- **任期号跳了**（如 `t56 -> t58`）：说明中间有一任没能完成挂载，这一任的挂载上限被加倍了。这是设计上接受的情况。
+- **任期号连续**（如 `t58 -> t59`）：属于正常换主，只是慢。在 `attach-phases.csv` 里找到这个任期，把各阶段耗时一起列出。
+
+Windows 第四轮的 #72（10.84 秒）就是任期号连续这一类，原因是这个节点进程内第一次当主节点，冷启动多花了约 1.8 秒。这种偶发情况接受，不需要处理。
+
+#### 直接运行检查（新增）
+
+这项检查证明：元数据不是 moraine 时，配了 `cluster.*` 的节点照常启动、可写，并且不选主、不转发。
+
+在一个新的空目录里放下面两个文件，`<DIR>` 换成这个目录的绝对路径（Windows 路径写 `/`）。端口用 26444，不要和 M4 的端口冲突。
+
+`n.conf`：
+
+```properties
+data=lake
+data_dir=:ducklake:
+ducklake_meta=<DIR>/data/meta.ducklake
+ducklake_path=<DIR>/data/files/
+port=26444
+bind=127.0.0.1
+cluster.name=c1
+cluster.address=127.0.0.1:26444
+cluster.lease=s3://m0-probe/direct/lease.json
+```
+
+`Q.java`：
+
+```java
+import java.sql.*;
+public class Q { public static void main(String[] a) throws Exception {
+  try (Connection c = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:26444/lake", "x", "x");
+       Statement s = c.createStatement()) {
+    s.execute("create table t(i int)");
+    s.execute("insert into t values (1),(2)");
+    try (ResultSet r = s.executeQuery("select count(*) from t")) { r.next(); System.out.println("rows=" + r.getInt(1)); }
+  } } }
+```
+
+Linux（bash）：
+
+```bash
+cd <DIR> && mkdir -p data
+java -cp "$CP" org.slackerdb.dbserver.Main --conf n.conf start > n.out 2>&1 &
+sleep 10
+java -cp "$CP" Q.java                         # 期望 rows=2
+grep -c "cluster.* is ignored" n.out          # 期望 1
+grep -c "LEASE\|CLUSTER\|Standby" n.out       # 期望 0
+kill %1
+```
+
+Windows（PowerShell）：
+
+```powershell
+cd <DIR>; New-Item -ItemType Directory -Force data | Out-Null
+$p = Start-Process java -ArgumentList '-cp', "`"$env:CP`"", 'org.slackerdb.dbserver.Main', '--conf', 'n.conf', 'start' -RedirectStandardOutput n.out -RedirectStandardError n.err -PassThru -NoNewWindow
+Start-Sleep 10
+java -cp "$env:CP" Q.java                                          # 期望 rows=2
+(Select-String -Path n.out -SimpleMatch 'cluster.* is ignored').Count   # 期望 1
+(Select-String -Path n.out -Pattern 'LEASE|CLUSTER|Standby').Count       # 期望 0
+Stop-Process -Id $p.Id
+```
+
+通过的标准：
+
+- 能写入（输出 `rows=2`）；
+- 有一条 `cluster.* is ignored ...` 警告；
+- 没有任何租约或 StandBy 日志。
+
+这里不需要 S3 凭据，也不会访问 S3。
+
+**可选：多节点共享 PostgreSQL 元数据。** 手头有 PostgreSQL 时，可以起两个节点（端口 26444、26445），`ducklake_meta` 都写 `postgres:dbname=<库> host=<主机> user=<用户> password=<密码>`，`ducklake_path` 指向同一个目录或 S3 前缀。分别连两个节点建不同的表、写入，再交叉读取。期望两边都可写、都能读到对方写的数据，日志里没有转发。密码不要写进任何提交的文件。这一项 Mac 上没测（本机没有 PostgreSQL），结果对我们很有用，但不强求。
+
+#### 交回
+
+- 按第 8 节打包每一轮的结果。
+- 附一段文字，写明：
+  - SlackerDB 的提交（应 ≥ `6dd3ce0a`）；
+  - 扩展文件的 sha256；
+  - 单元测试结果；
+  - 直接运行检查的三项输出；
+  - 上面判定表的每一项结果，以及超过 10 秒的换主逐条分类。
+- Windows 另交 `perf-C.csv`。
+
 ## 8. 交回什么
 
 每一轮把 `WORK` 目录里的以下文件打包，文件名标明平台和轮次（如 `windows-A.zip`、`linux-C.zip`）：
@@ -516,5 +671,8 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 | 启动报 `lake.moraine...` 相关错误 | 配置里的 `lake.moraine.*` 写法不对，见设计文档「自动维护」；M4 不需要手写这组参数 |
 | 挂载很久不返回 | 检查 SILO 是否在运行、bucket `m0-probe` 是否存在（7.1）；凭据错误会在 2 秒内报错（#560） |
 | Windows 上 `pause` 场景报找不到 pssuspend | 设置 `PSSUSPEND` 为 `pssuspend.exe` 的完整路径，先手工运行一次接受许可 |
+| 编译报 `Could not find the selected project in the reactor: cluster` | 模块已改名，用 `-pl dbmoraine`（7.9 节） |
+| ChaosRunner 编译报 `package org.slackerdb.cluster.lease does not exist` | ChaosRunner 和 SlackerDB 不是同一提交，用 `poc/m4` 里同一提交的 `ChaosRunner.java` |
+| 启动日志有 `cluster.* is ignored: the metadata catalog is not moraine` | `ducklake_meta` 不是 `moraine:` 开头。M4 的节点出现这条说明配置错了；直接运行检查里出现这条是期望的结果 |
 | 端口被占用 | M4 用 15432–15434、25432–25434、19100–19102、15440；关闭上一轮残留的 java 进程 |
 | Linux 上 `kill -STOP` 后节点仍在续约 | 检查被暂停的是不是 java 进程本身，而不是包了一层 shell 的进程（M4 直接启动 java，不会有这个问题） |
