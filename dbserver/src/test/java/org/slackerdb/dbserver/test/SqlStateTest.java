@@ -9,6 +9,8 @@ import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.StringReader;
@@ -90,6 +92,28 @@ public class SqlStateTest {
     // ================================================================
     // 一、约束类错误（扩展协议路径：ExecutonRequest）
     // ================================================================
+
+    /** 客户端取消正在执行的语句 → 57014 query_canceled（DuckDB 报的是 INTERRUPT Error），连接仍可用。 */
+    @Test
+    void aCancelledStatementReportsQueryCanceled() throws Exception {
+        try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
+            Thread canceller = Thread.ofPlatform().start(() -> {
+                try {
+                    Thread.sleep(500);
+                    stmt.cancel();
+                } catch (Exception ignored) {
+                    // 取消失败时下面的断言会失败
+                }
+            });
+            SQLException e = assertThrows(SQLException.class, () -> stmt.executeQuery(
+                    "SELECT count(*) FROM range(1000000000) a, range(100) b WHERE a.range % 7 = b.range"));
+            canceller.join();
+            assertState("57014", e.getSQLState(), "取消");
+            try (var rs = stmt.executeQuery("SELECT 1")) {
+                assertTrue(rs.next());
+            }
+        }
+    }
 
     @Test
     void constraintViolationsReportStandardSqlStates() throws Exception {
