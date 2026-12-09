@@ -250,15 +250,17 @@ LEASE_S3_ENDPOINT=http://127.0.0.1:9000 LEASE_S3_BUCKET=m0-probe mvn -pl cluster
 
 从 `poc/m4` 目录运行，各场景说明见 [poc/m4/README.md](../poc/m4/README.md)。每一轮都设置**新的** `WORK` 目录。
 
-以下命令以 Linux（bash）为例。Windows 在 PowerShell 里先设 `$env:WORK=...` 等变量，再执行同样的 `java` 命令，另加 `$env:PSSUSPEND='C:\tools\pssuspend.exe'`。
+以下命令以 Linux（bash）为例。Windows 在 PowerShell 里先设 `$env:WORK=...` 等变量，再执行同样的 `java` 命令。
+
+`--enable-preview --source 21` 不能省：ChaosRunner 在 Windows 上用 Java FFM 挂起进程（`bade968f`，不再需要 PsSuspend），FFM 在 JDK 21 里还是预览功能，不加这两个参数时三个平台都会编译失败（`Arena is a preview API`）。JDK 22 及以上可以省略。
 
 | 轮次 | 命令 | 时长 | 说明 |
 | --- | --- | --- | --- |
-| A. 全部场景各 30 次 | `WORK=<目录A> java -cp "$CP" ChaosRunner.java scenarios all 30` | 约 3–4 小时（Mac 2 小时 56 分钟） | 闸口 3 主体；维护关闭（默认）。附带看提交耗时：有 #581 后应不再随时间增长（Mac 修复前 3 小时内 p50 从 23 ms 升到 228 ms） |
-| B. S3 整体中断 120 秒 | `WORK=<目录B> java -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1` | 约 5 分钟 | 专项 |
-| C. 随机混沌 | `WORK=<目录C> java -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 闸口 3 要求至少连续 2 小时 |
-| D. 栈溢出检查 | `WORK=<目录D> THREADS=4 java -cp "$CP" ChaosRunner.java scenarios crash,pause 10` | 约 20 分钟 | 附加项：线程数 4，客户端都是显式 `COMMIT` |
-| E. 维护中换主 | `WORK=<目录E> LAKE_MAINTENANCE=true java -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 附加项：开启 dbserver 内置默认维护（每 10 分钟一次） |
+| A. 全部场景各 30 次 | `WORK=<目录A> java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios all 30` | 约 3–4 小时（Mac 2 小时 56 分钟） | 闸口 3 主体；维护关闭（默认）。附带看提交耗时：有 #581 后应不再随时间增长（Mac 修复前 3 小时内 p50 从 23 ms 升到 228 ms） |
+| B. S3 整体中断 120 秒 | `WORK=<目录B> java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios s3-outage-120s 1` | 约 5 分钟 | 专项 |
+| C. 随机混沌 | `WORK=<目录C> java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 闸口 3 要求至少连续 2 小时 |
+| D. 栈溢出检查 | `WORK=<目录D> THREADS=4 java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios crash,pause 10` | 约 20 分钟 | 附加项：线程数 4，客户端都是显式 `COMMIT` |
+| E. 维护中换主 | `WORK=<目录E> LAKE_MAINTENANCE=true java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120` | ≥ 2 小时 | 附加项：开启 dbserver 内置默认维护（每 10 分钟一次） |
 
 - **时间不够时**：先跑 C，再跑 A 的子集（`scenarios crash,pause,primary-s3-blackhole,attach-crash 30`）。B、D 用时短，都跑。
 - **轮次 D 的判据**：各节点日志（`a.log`、`a.out` 等）和 `events.log` 里不能出现 `has overflowed its stack`、`STATUS_STACK_OVERFLOW`、`0xC00000FD`，也不能出现非注入造成的进程退出。崩溃时进程退出码在 Windows 上通常是 `-1073741571`（`0xC00000FD`），在 Linux 上是 SIGSEGV 或 SIGABRT（139 / 134）。
@@ -288,8 +290,8 @@ python3 analyze.py <WORK>          # 生成分析
 在 7.4 的基础上再设置 `PROXY_CP` 运行：
 
 ```bash
-WORK=<目录F> PROXY_CP="$PROXY_CP" java -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole,crash-stay-down 10
-WORK=<目录G> PROXY_CP="$PROXY_CP" java -cp "$CP" ChaosRunner.java chaos 120
+WORK=<目录F> PROXY_CP="$PROXY_CP" java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios crash,pause,primary-s3-blackhole,crash-stay-down 10
+WORK=<目录G> PROXY_CP="$PROXY_CP" java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120
 python3 proxy_errors.py <WORK>
 ```
 
@@ -315,7 +317,7 @@ python3 proxy_errors.py <WORK>
 **Windows 复测步骤**：
 
 1. `git pull` 到 `poc/cluster` 不早于 `471642cd`，重新编译 SlackerDB（第 5 节）。moraine 扩展最好换成 fork `main` 不早于 `7297573` 的构建（含 #596）；旧构建加 8MB 设置也能绕开问题。
-2. 先跑一轮冒烟确认设置生效：`WORK=<目录> java -cp "$CP" ChaosRunner.java scenarios crash 25`。
+2. 先跑一轮冒烟确认设置生效：`WORK=<目录> java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios crash 25`。
     - 按下面第 1 步拆分 attach，`lake_mount` 应当不随任期增长（Windows 上预计稳定在 1 秒以内）。
     - 对留下的 lake 跑下面第 2 步，`l0_ssts` 应当大于 0（修复前是 0）。
 3. 通过后按 7.4 节重跑 A（30 次矩阵）、C、E，再跑 7.5 节 M5。每轮都交回 `attach-phases.csv`。
@@ -452,8 +454,32 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 **2026-12-09 第三轮之后的变化**（Windows 结果见 [CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md) 第 7 节）：
 
 - **挂载上限按需加倍**（`c08bb10d`）：上一任没能完成挂载时，本任期的上限是上一任的两倍（4 → 8 → 16 …，封顶 `cluster.attach_timeout_max_ms`，默认 60 秒），有一任完成后回到 4 秒。日志里会出现 `The previous term never finished attaching; term N may attach for up to M ms.`。机器整体变慢时不再陷入 halt 循环，但那一次换主会超过 10 秒，在结果里单独标出。
-- **新的专项场景 `slow-machine`**（不在 `all`/`chaos` 里）：给所有节点的 S3 加 `SLOW_MACHINE_LATENCY_MS`（默认 250）延迟后杀掉主节点，延迟持续 60 秒，验证加倍生效：`java -cp "$CP" ChaosRunner.java scenarios slow-machine 3`。期望每次都在延迟期间选出主（Mac：42–44 秒恢复）。延迟取多少要看机器：目标是让挂载超过 4 秒、但租约读写不超过 1 秒的请求超时。
+- **新的专项场景 `slow-machine`**（不在 `all`/`chaos` 里）：给所有节点的 S3 加 `SLOW_MACHINE_LATENCY_MS`（默认 250）延迟后杀掉主节点，延迟持续 60 秒，验证加倍生效：`java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios slow-machine 3`。期望每次都在延迟期间选出主（Mac：42–44 秒恢复）。延迟取多少要看机器：目标是让挂载超过 4 秒、但租约读写不超过 1 秒的请求超时。
 - `ATTACH_TIMEOUT_MAX_MS=4000` 可关闭加倍（旧行为），用于对照；`PG_BASE` 可改节点 PG 端口基址（默认 15432）。
+- **租约存储失败可见、可自愈**（`1eab3285`，针对 Linux 第三轮 M5-G 的 StandBy 僵尸）：节点读写租约失败时在 `<节点>.out`
+  里记 `[LEASE] node X cannot reach the lease store: <异常链>`（之后每 30 秒最多一行 `still cannot reach ...`），恢复时记
+  `reaches the lease store again after N ms`；连续失败 30 秒后重建 S3 客户端（`rebuilds its lease store client`），
+  连续 `cluster.lease_unreachable_halt_ms`（默认 300 秒，0 关闭）没有任何应答就以退出码 3 结束进程。跑完后请
+  `grep -h "rebuilds its lease store client\|lease store has not answered" <WORK>/*.out`：出现即说明碰到了僵尸那种情况，
+  连同前后 1 分钟的 `.out` 与 `events.log` 一起交回。
+- **Linux AARCH64 先跑僵尸专项，通过后再跑全量**（`poc/cluster` ≥ `1eab3285`，扩展不变）。第三轮里卡住的那次是
+  「主节点 S3 黑洞 → 降级超时 halt → 黑洞撤掉前重启」，这种重启在三轮里约 45 次中出现 1 次卡住，所以只跑这一个场景：
+
+  ```bash
+  WORK=<目录Z> java --enable-preview --source 21 -cp "$CP" ChaosRunner.java scenarios primary-s3-blackhole 100
+  ```
+
+  约 30 分钟（每次约 16 秒）。按约 1/45 的概率，100 次里至少碰到一次的机会约九成；碰不到不算失败。判定：
+
+  | 看什么 | 命令 | 通过 |
+  | --- | --- | --- |
+  | 零写错 | 退出码、`summary.md` | 对账通过 |
+  | 没有卡住的 StandBy | `grep -h "not steady" <WORK>/events.log` | 没有 `cluster not steady after 120 s` |
+  | 碰到了没有、救回来没有 | `grep -h "rebuilds its lease store client\|reaches the lease store again after\|has not answered" <WORK>/*.out` | 有 `rebuilds` 时，同一节点几秒内跟着 `reaches ... again`：重建客户端救回来了（记下次数） |
+  | 原因 | `grep -h "cannot reach the lease store" <WORK>/*.out \| sort \| uniq -c` | 只记录，交回 |
+
+  出现 `has not answered`（重建无效、靠结束进程恢复）或 `not steady` 时，先按上面的僵尸现场采集步骤取 jstack 等，再交回
+  `<WORK>` 整个目录。通过后再按本节的轮次表跑冒烟、E、C、M5-F、M5-G。
 - **C 轮请记录资源占用**：Windows 第三轮 C 轮里所有挂载阶段一起变慢、原因不明。跑 C 时另开一个 PowerShell：
   `typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\% Disk Time" -si 5 -o C:\Work\perf-C.csv`，跑完交回 `perf-C.csv`。
 - `0xC0000409` 的原因已从转储定位（moraine 维护线程在降级后 join 自己，见 RETEST3 7.4 节），不影响换主与数据；之后再出现只需记录次数，不必再交转储。
