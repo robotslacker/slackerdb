@@ -42,6 +42,9 @@ class ClusterUnitTest {
         assertEquals("bkt", c.leaseBucket());
         assertEquals("c1/lease.json", c.leaseKey());
         assertEquals(4000, c.attachTimeout().toMillis());
+        assertEquals(60000, c.attachTimeoutMax().toMillis());
+        assertEquals(4000, c.leaseConfig().attachLimit().toMillis());
+        assertEquals(60000, c.leaseConfig().attachLimitMax().toMillis());
         assertFalse(c.toString().contains("s'x"), "credentials must not be printed");
     }
 
@@ -76,9 +79,14 @@ class ClusterUnitTest {
     }
 
     @Test
-    void an_attach_timeout_not_shorter_than_the_lease_ttl_is_refused() {
+    void the_attach_timeout_may_exceed_the_lease_ttl_but_not_its_own_cap() {
         ServerConfiguration c = config("moraine:s3://bkt/c1/lake");
-        c.setPluginProperty("cluster.attach_timeout_ms", "5000");
+        c.setPluginProperty("cluster.attach_timeout_ms", "8000");
+        assertEquals(8000, ClusterConfig.from(c, ENV).leaseConfig().attachLimit().toMillis());
+        c.setPluginProperty("cluster.attach_timeout_max_ms", "6000");
+        assertThrows(ServerException.class, () -> ClusterConfig.from(c, ENV));
+        c.setPluginProperty("cluster.attach_timeout_ms", "0");
+        c.setPluginProperty("cluster.attach_timeout_max_ms", "60000");
         assertThrows(ServerException.class, () -> ClusterConfig.from(c, ENV));
     }
 

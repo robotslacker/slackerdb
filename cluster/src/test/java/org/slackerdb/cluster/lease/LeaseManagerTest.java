@@ -184,6 +184,63 @@ class LeaseManagerTest {
         assertEquals(3, store.peek().orElseThrow().renewCount());
     }
 
+    /** 让一个新节点等租约过期后赢得下一任，但不确认（相当于挂载超时被结束进程），返回它的挂载上限（毫秒）。 */
+    private long electWithoutConfirming(String id) {
+        LeaseManager m = node(id, new Events());
+        m.tick();
+        clock.advance(Duration.ofMillis(5100));
+        m.tick();
+        assertEquals(NodeRole.ATTACHING, m.role());
+        return m.attachLimit(m.term()).toMillis();
+    }
+
+    @Test
+    void a_term_that_never_finished_attaching_doubles_the_next_attach_limit_up_to_the_cap() {
+        LeaseManager first = node("n0", new Events());
+        first.tick();
+        assertEquals(4000, first.attachLimit(1).toMillis());
+        // 每一任都在挂载中被结束：上限 8、16、32 秒，之后封顶 60 秒
+        assertEquals(8000, electWithoutConfirming("n1"));
+        assertEquals(16000, electWithoutConfirming("n2"));
+        assertEquals(32000, electWithoutConfirming("n3"));
+        assertEquals(60000, electWithoutConfirming("n4"));
+        assertEquals(60000, electWithoutConfirming("n5"));
+        assertFalse(store.peek().orElseThrow().confirmed());
+        assertEquals(60000, store.peek().orElseThrow().attachLimitMillis(), "a renewal while attaching keeps the limit");
+    }
+
+    @Test
+    void a_term_that_finished_attaching_resets_the_next_attach_limit() {
+        assertEquals(4000, node("n0", new Events()).attachLimit(0).toMillis());
+        LeaseManager first = node("n0", new Events());
+        first.tick();
+        assertEquals(8000, electWithoutConfirming("n1"));
+        // 这一任完成挂载：确认之后的第一次续约在记录里标明 confirmed
+        LeaseManager ok = node("n2", new Events());
+        ok.tick();
+        clock.advance(Duration.ofMillis(5100));
+        ok.tick();
+        assertEquals(16000, ok.attachLimit(ok.term()).toMillis());
+        assertTrue(ok.confirmPrimary(ok.term()));
+        assertFalse(store.peek().orElseThrow().confirmed(), "confirmation is written by the next renewal");
+        clock.advance(SECOND);
+        ok.tick();
+        assertTrue(store.peek().orElseThrow().confirmed());
+        // 它随后崩溃：下一任回到基础上限
+        assertEquals(4000, electWithoutConfirming("n3"));
+    }
+
+    @Test
+    void a_lease_written_before_attach_limits_existed_counts_as_unconfirmed() {
+        LeaseRecord old = LeaseRecord.fromBytes(("{\"cluster\":\"c1\",\"term\":4,\"holder\":\"x\",\"address\":\"x:1\","
+                + "\"renew_count\":3,\"ttl_ms\":5000,\"write_id\":\"w\",\"released\":false}").getBytes());
+        assertFalse(old.confirmed());
+        assertEquals(0, old.attachLimitMillis());
+        assertEquals(old, LeaseRecord.fromBytes(old.toBytes()));
+        assertEquals(store.create(old).getClass(), WriteOutcome.Written.class);
+        assertEquals(8000, electWithoutConfirming("n1"));
+    }
+
     @Test
     void an_election_whose_response_was_lost_but_landed_is_won() {
         Events e = new Events();

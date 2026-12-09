@@ -19,6 +19,9 @@ import java.util.Objects;
  * @param ttl            租约超时
  * @param renewInterval  续约与轮询间隔
  * @param demoteAfter    主节点自我降级的时限
+ * @param attachLimit    挂载的基础上限：上一任确认成为主节点时，本任期按它挂载
+ * @param attachLimitMax 挂载上限加倍的封顶值：上一任没能确认（挂载超时被结束、挂载中崩溃）时，
+ *                       本任期的上限是上一任的两倍，但不超过它
  */
 public record LeaseConfig(
         String cluster,
@@ -26,7 +29,19 @@ public record LeaseConfig(
         String address,
         Duration ttl,
         Duration renewInterval,
-        Duration demoteAfter) {
+        Duration demoteAfter,
+        Duration attachLimit,
+        Duration attachLimitMax) {
+
+    /** 挂载上限的 PoC 默认值：基础 4 秒，加倍封顶 60 秒。 */
+    public static final Duration DEFAULT_ATTACH_LIMIT = Duration.ofSeconds(4);
+    public static final Duration DEFAULT_ATTACH_LIMIT_MAX = Duration.ofSeconds(60);
+
+    public LeaseConfig(String cluster, String nodeId, String address,
+                       Duration ttl, Duration renewInterval, Duration demoteAfter) {
+        this(cluster, nodeId, address, ttl, renewInterval, demoteAfter,
+                DEFAULT_ATTACH_LIMIT, DEFAULT_ATTACH_LIMIT_MAX);
+    }
 
     public LeaseConfig {
         Objects.requireNonNull(cluster, "cluster");
@@ -35,6 +50,14 @@ public record LeaseConfig(
         Objects.requireNonNull(ttl, "ttl");
         Objects.requireNonNull(renewInterval, "renewInterval");
         Objects.requireNonNull(demoteAfter, "demoteAfter");
+        Objects.requireNonNull(attachLimit, "attachLimit");
+        Objects.requireNonNull(attachLimitMax, "attachLimitMax");
+        if (attachLimit.isNegative() || attachLimit.isZero()) {
+            throw new IllegalArgumentException("attachLimit must be positive");
+        }
+        if (attachLimitMax.compareTo(attachLimit) < 0) {
+            throw new IllegalArgumentException("attachLimitMax (" + attachLimitMax + ") must not be shorter than attachLimit (" + attachLimit + ")");
+        }
         if (renewInterval.isNegative() || renewInterval.isZero()) {
             throw new IllegalArgumentException("renewInterval must be positive");
         }
@@ -50,5 +73,10 @@ public record LeaseConfig(
     public static LeaseConfig defaults(String cluster, String nodeId, String address) {
         return new LeaseConfig(cluster, nodeId, address,
                 Duration.ofSeconds(5), Duration.ofSeconds(1), Duration.ofSeconds(3));
+    }
+
+    /** 换成给定的挂载上限（基础值与封顶值）。 */
+    public LeaseConfig withAttachLimits(Duration limit, Duration max) {
+        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, limit, max);
     }
 }

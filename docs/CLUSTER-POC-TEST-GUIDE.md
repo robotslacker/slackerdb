@@ -26,7 +26,7 @@ Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CL
 
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
-| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `d264c76c`（含 8MB 设置 `471642cd` 与租约续约修复 `d264c76c`，见 7.8 节） |
+| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `c08bb10d`（含 8MB 设置 `471642cd`、租约续约修复 `d264c76c`、挂载上限按需加倍 `c08bb10d`，见 7.8 节） |
 | moraine | fork <https://github.com/robotslacker/moraine> 的 `main` 分支 | 不早于 `7297573` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
@@ -398,7 +398,7 @@ foreach ($ep in @('127.0.0.1:9000', '127.0.0.1:19100')) {   # 先直连 SILO，�
   一次「StandBy 活着但不服务、也不退出」的僵尸进程，人工 `kill -9` 后恢复。
 
 结论和原始数据见 [poc/m4/results-linux-aarch64-silo.md](../poc/m4/results-linux-aarch64-silo.md)。
-**要在 Linux AARCH64 上关闭闸口 3，仍需按 7.8 节，用 `poc/cluster` ≥ `d264c76c` + moraine `7297573` 重跑 C/E/G。**
+**要在 Linux AARCH64 上关闭闸口 3，仍需按 7.8 节，用 `poc/cluster` ≥ `c08bb10d` + moraine `7297573` 重跑 C/E/G。**
 Linux 的挂载起点比 Windows 高（约 1.9 秒 vs 1.7 秒），修复后离 4 秒的余量更小，重跑时要重点确认
 `lake_mount` 不随任期增长。
 
@@ -410,7 +410,7 @@ Windows 第二轮（[CLUSTER-POC-WINDOWS-RETEST2.md](CLUSTER-POC-WINDOWS-RETEST2
 2. **租约续约 412**（`poc/cluster` `d264c76c` 已修）：新主确认挂载的同时恰好有一次续约在写 S3，续约结果被丢掉，下一次续约用旧 ETag 得到 `412`，新主约 1 秒后以 `lease taken: 412 PreconditionFailed` 退位，多一次换主（Windows 第二轮 C/E 共 3 次，其中一次 blackhole 写入恢复 16.6 秒）。
 3. **静默崩溃**：Windows E 轮两次在 S3 恢复后几秒，刚降级的旧主以 `0xC0000409`（`-1073740791`）退出，`.out` 里没有任何输出、没有 `hs_err`。只在维护开启时出现，换主本身不受影响，但需要转储才能定位。
 
-**版本**：`poc/cluster` 不早于 `d264c76c`，重新编译 SlackerDB；moraine 用 fork `main` 不早于 `7297573` 的构建：**直接下载第 2 节表里的 artifact**（Windows：[windows_amd64](https://github.com/robotslacker/moraine/actions/runs/48204535872/artifacts/16238523756)，Linux AARCH64：[linux_arm64](https://github.com/robotslacker/moraine/actions/runs/48204540882/artifacts/16238951346)），核对 sha256 后替换旧扩展；也可以自己编译。
+**版本**：`poc/cluster` 不早于 `c08bb10d`（2026-12-09 更新：挂载上限按需加倍，见下），重新编译 SlackerDB；moraine 用 fork `main` 不早于 `7297573` 的构建：**直接下载第 2 节表里的 artifact**（Windows：[windows_amd64](https://github.com/robotslacker/moraine/actions/runs/48204535872/artifacts/16238523756)，Linux AARCH64：[linux_arm64](https://github.com/robotslacker/moraine/actions/runs/48204540882/artifacts/16238951346)），核对 sha256 后替换旧扩展；也可以自己编译。
 
 **Windows：先打开崩溃转储**（管理员 PowerShell，跑完可删）：
 
@@ -436,6 +436,15 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 
 - Windows 有 `0xC0000409`：`C:\Work\dumps\java.exe.*.dmp`（只交回一个），以及崩溃前后的 `<节点>.log` / `<节点>.out`。
 - Linux 再次出现「StandBy 活着但不服务」：先别 kill，`jstack <pid> > standby-zombie.jstack`（隔几秒取两次），再 `ss -ltnp | grep java` 看监听端口是否还在，然后再 kill。
+
+**2026-12-09 第三轮之后的变化**（Windows 结果见 [CLUSTER-POC-WINDOWS-RETEST3.md](CLUSTER-POC-WINDOWS-RETEST3.md) 第 7 节）：
+
+- **挂载上限按需加倍**（`c08bb10d`）：上一任没能完成挂载时，本任期的上限是上一任的两倍（4 → 8 → 16 …，封顶 `cluster.attach_timeout_max_ms`，默认 60 秒），有一任完成后回到 4 秒。日志里会出现 `The previous term never finished attaching; term N may attach for up to M ms.`。机器整体变慢时不再陷入 halt 循环，但那一次换主会超过 10 秒，在结果里单独标出。
+- **新的专项场景 `slow-machine`**（不在 `all`/`chaos` 里）：给所有节点的 S3 加 `SLOW_MACHINE_LATENCY_MS`（默认 250）延迟后杀掉主节点，延迟持续 60 秒，验证加倍生效：`java -cp "$CP" ChaosRunner.java scenarios slow-machine 3`。期望每次都在延迟期间选出主（Mac：42–44 秒恢复）。延迟取多少要看机器：目标是让挂载超过 4 秒、但租约读写不超过 1 秒的请求超时。
+- `ATTACH_TIMEOUT_MAX_MS=4000` 可关闭加倍（旧行为），用于对照；`PG_BASE` 可改节点 PG 端口基址（默认 15432）。
+- **C 轮请记录资源占用**：Windows 第三轮 C 轮里所有挂载阶段一起变慢、原因不明。跑 C 时另开一个 PowerShell：
+  `typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\% Disk Time" -si 5 -o C:\Work\perf-C.csv`，跑完交回 `perf-C.csv`。
+- `0xC0000409` 的原因已从转储定位（moraine 维护线程在降级后 join 自己，见 RETEST3 7.4 节），不影响换主与数据；之后再出现只需记录次数，不必再交转储。
 
 ## 8. 交回什么
 

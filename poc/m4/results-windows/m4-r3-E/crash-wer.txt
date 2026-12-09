@@ -1,0 +1,38 @@
+静默崩溃（0xC0000409）证据 — 2026-12-09
+
+WER 事件日志 Application / Event ID 1000：
+
+11:34:03
+  Faulting application name: java.exe, version: 21.0.10.0
+  Faulting module name: moraine.duckdb_extension, version: 0.0.0.0
+  Exception code: 0xc0000409
+  Fault offset: 0x0000000004319a5d
+  Faulting process id: 0x232C (9004)
+
+11:01:13
+  Faulting application name: java.exe, version: 21.0.10.0
+  Faulting module name: moraine.duckdb_extension, version: 0.0.0.0
+  Exception code: 0xc0000409
+  Fault offset: 0x0000000004319a5d
+  Faulting process id: 0x2014 (8212)
+
+两次崩溃的 faulting module 和 fault offset 完全相同（moraine.duckdb_extension+0x4319a5d）。
+
+转储（Windows 自动收集，minidump）：
+  C:\Users\crzx_\AppData\Local\CrashDumps\java.exe.8212.dmp   9.3 MB  2026-12-09 11:01:16  第三轮 E 节点 c
+  C:\Users\crzx_\AppData\Local\CrashDumps\java.exe.9004.dmp   9.6 MB  2026-12-09 11:34:06  第三轮 E 节点 a
+  C:\Users\crzx_\AppData\Local\CrashDumps\java.exe.21436.dmp  9.4 MB  2026-12-09 02:50:20  第二轮 E
+  C:\Users\crzx_\AppData\Local\CrashDumps\java.exe.16620.dmp  9.6 MB  2026-12-09 03:26:11  第二轮 E
+
+崩溃上下文（events.log）：
+  11:01:00 pause #51 注入主节点 c → 11:01:09 恢复 → 11:01:12 新主 b 拿 term 32（c 降级）→ 11:01:16 c 退出 -1073740791
+  11:33:52 pause #83 注入主节点 a → 11:34:01 恢复 → 11:34:04 新主 b 拿 term 53（a 降级）→ 11:34:06 a 退出 -1073740791
+节点 .out 里只有 `lost term N: writer fenced` 的 WARN，没有 hs_err、没有 panic 输出。
+
+转储设置（2026-12-09 用户以管理员开启）：
+  HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\java.exe
+    DumpFolder = C:\Work\dumps
+    DumpType   = 2 (完整转储)
+    DumpCount  = 3
+  已用一个故意 Environment.FailFast 的 java.exe 验证：C:\Work\dumps\java.exe.11456.dmp 正常生成（测试后已删）。
+  下一次 0xC0000409 会写完整转储到 C:\Work\dumps。

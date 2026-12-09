@@ -29,7 +29,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>失去任期（{@link #onLost}，含 fence、续约超时、确认失败）：以 {@link DBInstance#stopForDemotion()}
  *       关闭整个实例（跳过检查点），再回到 StandBy。降级后不自动重挂，只能经下一轮竞选。</li>
  *   <li>挂载或降级超过上限：直接 {@link Runtime#halt} 结束进程，由服务管理器重启。
- *       M0 实测 S3 中断时挂载无法取消，只有结束进程才能保证它不会在之后完成并封住合法主节点。</li>
+ *       M0 实测 S3 中断时挂载无法取消，只有结束进程才能保证它不会在之后完成并封住合法主节点。
+ *       挂载上限随「上一任没能完成挂载」加倍（{@link LeaseManager#attachLimit}），机器整体变慢时不会每个节点都在
+ *       同一处被结束、永远选不出主。</li>
  * </ul>
  *
  * <p>角色切换全部在单个线程上串行执行；租约线程只负责投递，不做耗时操作。</p>
@@ -132,9 +134,14 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         closeStandby();
         long started = System.nanoTime();
+        long limitMs = lease.attachLimit(term).toMillis();
+        if (limitMs > config.attachTimeout().toMillis()) {
+            logger.warn("[CLUSTER] The previous term never finished attaching; term {} may attach for up to {} ms.",
+                    term, limitMs);
+        }
         ScheduledFuture<?> guard = watchdog.schedule(
-                () -> halt("attaching term " + term + " took longer than " + config.attachTimeout().toMillis() + " ms"),
-                config.attachTimeout().toMillis(), TimeUnit.MILLISECONDS);
+                () -> halt("attaching term " + term + " took longer than " + limitMs + " ms"),
+                limitMs, TimeUnit.MILLISECONDS);
         DBInstance candidate = new DBInstance(serverConfiguration);
         candidate.setExclusiveMode(true);
         candidate.setClusterPreAttachSql(config.preAttachSql());

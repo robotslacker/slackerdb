@@ -1,0 +1,57 @@
+┌─────────┐
+│ Success │
+│ boolean │
+├─────────┤
+│ true    │
+└─────────┘
+WARNING:
+moraine::catalog::handle: opening this store read what no cache directory kept, and every process that opens it reads the same bytes again. Set `CACHE_DIR` to a local directory to keep them on disk across restarts. (path="m4-1796782376/lake", elapsed_ms=10188)
+
+┌────────────────────────────┬──────────────────┬─────────┬────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│         started_at         │       step       │ status  │                                                                                   detail                                                                                   │
+│         timestamp          │     varchar      │ varchar │                                                                                  varchar                                                                                   │
+├────────────────────────────┼──────────────────┼─────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 2026-12-09 03:44:42.643068 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:45:50.369864 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:46:54.697943 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:49:32.799771 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:51:13.614286 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:52:22.385828 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:55:02.462832 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:56:28.065654 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 03:58:30.721559 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:02:03.106566 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:03:12.66136  │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:04:22.80813  │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:07:16.995464 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:09:09.646107 │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+│ 2026-12-09 04:11:46.72736  │ expire_snapshots │ failed  │ TransactionContext Error: Failed to commit: Failed to commit: commit conflict: a concurrent commit moved the head on every attempt; the commit lost the head race 10 times │
+└────────────────────────────┴──────────────────┴─────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  15 rows                                                                                                                                                                                                                    4 columns
+┌───────────────────────┬─────────┬───────┐
+│         step          │ status  │   n   │
+│        varchar        │ varchar │ int64 │
+├───────────────────────┼─────────┼───────┤
+│ cleanup_old_files     │ ran     │     1 │
+│ cleanup_old_files     │ skipped │    15 │
+│ compact_store         │ skipped │    16 │
+│ delete_orphaned_files │ skipped │    16 │
+│ expire_snapshots      │ failed  │    15 │
+│ expire_snapshots      │ ran     │     1 │
+│ flush_inlined_data    │ ran     │     1 │
+│ flush_inlined_data    │ skipped │    15 │
+│ merge_adjacent_files  │ ran     │     1 │
+│ merge_adjacent_files  │ skipped │    15 │
+│ rewrite_data_files    │ skipped │    16 │
+│ sweep_file_stats      │ ran     │    16 │
+│ sweep_indexes         │ ran     │    16 │
+│ sweep_inline_tables   │ ran     │    16 │
+│ sweep_row_summaries   │ ran     │    16 │
+└───────────────────────┴─────────┴───────┘
+  15 rows                       3 columns
+┌───────────┬──────────┬──────────┐
+│ snapshots │ min_snap │ max_snap │
+│   int64   │  int64   │  int64   │
+├───────────┼──────────┼──────────┤
+│    175077 │   179635 │   354711 │
+└───────────┴──────────┴──────────┘

@@ -53,3 +53,13 @@ L0 / sorted run（详见报告 4.2 节）。
   （`commit conflict`，#595 的签名），快照 36.2 万个没有回收——本轮扩展 `b20c4052` 早于 #595。
 
 结论见 `docs/CLUSTER-POC-WINDOWS-RETEST2.md`。
+
+## 第三轮（moraine `7297573` + 租约续约修复 `d264c76c`）
+
+| 目录 | 内容 |
+| --- | --- |
+| `m4-r3-smoke` | 冒烟 `crash` ×25；挂载 lake p50 632 / max 1409 ms，无增长；0 次 412、0 次静默崩溃 |
+| `m4-r3-E` | 维护开启的 120 分钟混沌；`e-check.out` 里 `expire_snapshots` ran 1 / failed 15，快照 17.5 万；2 次 `0xC0000409`（暂停恢复后降级） |
+| `m4-r3-C` | 随机混沌，59 分钟后进入 attaching halt 循环中止；0 次 `lease taken: 412`；`m4-r3-C/rows.csv` 等未提交，`reconcile.txt` 是导出后复算的 |
+
+- 第三轮的问题和结论见 `docs/CLUSTER-POC-WINDOWS-RETEST3.md`。
