@@ -79,6 +79,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     private int joinStartFailures;
     private long nextJoinAtNanos;
     private long joinFailedTerm = -1;
+    private long buildMismatchTerm = -1;
+    private long buildMismatchChecks;
 
     static final long JOIN_BACKOFF_MAX_MS = 60_000;
     private AutoCloseable advertiser;
@@ -239,6 +241,22 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         java.util.Optional<org.slackerdb.dbmoraine.lease.LeaderInfo> leader = lease.leader();
         if (leader.isEmpty() || leader.get().holder().equals(config.nodeId())
                 || leader.get().renewedAgoMillis() > StandbyListener.LIVE_LEASE_MS) {
+            return;
+        }
+        String theirs = leader.get().build();
+        String ours = config.buildId();
+        if (!theirs.isEmpty() && !theirs.equals(ours)) {
+            // 版本不一致：不加入，留在 StandBy 转发（整条连接转给主节点，与版本无关）。每个任期报一次，之后每分钟一次。
+            if (buildMismatchTerm != leader.get().term()) {
+                buildMismatchTerm = leader.get().term();
+                buildMismatchChecks = 0;
+            }
+            if (buildMismatchChecks++ % 60 == 0) {
+                logger.error("[CLUSTER] Not joining primary {} (term {}): it runs build {}, this node runs {}. "
+                                + "Every node must use the same DuckDB JDBC and moraine extension; "
+                                + "connections to this node are forwarded to the primary meanwhile.",
+                        leader.get().holder(), leader.get().term(), theirs, ours);
+            }
             return;
         }
         String rest = leader.get().restAddress();

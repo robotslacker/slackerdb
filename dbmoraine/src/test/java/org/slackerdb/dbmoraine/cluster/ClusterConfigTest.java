@@ -150,6 +150,33 @@ class ClusterConfigTest {
     }
 
     @Test
+    void rest_mode_records_a_build_id_that_follows_the_extension_file() throws Exception {
+        java.nio.file.Path ext = java.nio.file.Files.createTempFile("moraine", ".duckdb_extension");
+        java.nio.file.Path other = java.nio.file.Files.createTempFile("moraine", ".duckdb_extension");
+        try {
+            java.nio.file.Files.writeString(ext, "build one");
+            java.nio.file.Files.writeString(other, "build two");
+            Conf conf = config("moraine:s3://bkt/c1/lake");
+            conf.setPluginProperty("cluster.moraine_extension", ext.toString());
+            ClusterConfig forward = from(conf, ENV);
+            assertEquals("", forward.leaseConfig().build(), "forward mode keeps the old lease format");
+
+            conf.setPluginProperty("cluster.mode", "rest");
+            conf.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
+            ClusterConfig rest = from(conf, ENV);
+            String id = rest.leaseConfig().build();
+            org.junit.jupiter.api.Assertions.assertTrue(id.matches("duckdb=.+;moraine=[0-9a-f]{16}"), id);
+            assertEquals(id, from(conf, ENV).buildId(), "the same file gives the same id");
+
+            conf.setPluginProperty("cluster.moraine_extension", other.toString());
+            org.junit.jupiter.api.Assertions.assertNotEquals(id, from(conf, ENV).buildId());
+        } finally {
+            java.nio.file.Files.deleteIfExists(ext);
+            java.nio.file.Files.deleteIfExists(other);
+        }
+    }
+
+    @Test
     void the_rest_listen_port_can_differ_from_the_advertised_one() {
         Conf conf = config("moraine:s3://bkt/c1/lake");
         conf.setPluginProperty("cluster.mode", "rest");

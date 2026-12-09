@@ -23,6 +23,8 @@ import java.util.Objects;
  * @param attachLimitMillis 本任期允许的挂载时间；0 表示旧版本写入、未记录
  * @param restAddress 持有者 REST 服务的地址（host:port），{@code cluster.mode=rest} 时其他节点据此挂载；
  *                    空串表示不提供（forward 模式或旧版本写入）
+ * @param build      持有者的构建标识（DuckDB 版本与 moraine 扩展文件的摘要），{@code cluster.mode=rest} 时写入；
+ *                   成员与它不一致时不加入。空串表示未记录（forward 模式或旧版本写入）
  */
 public record LeaseRecord(
         String cluster,
@@ -35,7 +37,16 @@ public record LeaseRecord(
         boolean released,
         boolean confirmed,
         long attachLimitMillis,
-        String restAddress) {
+        String restAddress,
+        String build) {
+
+    /** 不带构建标识的记录。 */
+    public LeaseRecord(String cluster, long term, String holder, String address, long renewCount, long ttlMillis,
+                       String writeId, boolean released, boolean confirmed, long attachLimitMillis,
+                       String restAddress) {
+        this(cluster, term, holder, address, renewCount, ttlMillis, writeId, released, confirmed, attachLimitMillis,
+                restAddress, "");
+    }
 
     /** 不带 REST 地址的记录。 */
     public LeaseRecord(String cluster, long term, String holder, String address, long renewCount, long ttlMillis,
@@ -55,6 +66,7 @@ public record LeaseRecord(
         Objects.requireNonNull(address, "address");
         Objects.requireNonNull(writeId, "writeId");
         Objects.requireNonNull(restAddress, "restAddress");
+        Objects.requireNonNull(build, "build");
         if (term < 1) {
             throw new IllegalArgumentException("term must be positive: " + term);
         }
@@ -75,6 +87,9 @@ public record LeaseRecord(
         json.put("attach_limit_ms", attachLimitMillis);
         if (!restAddress.isEmpty()) {
             json.put("rest_address", restAddress);
+        }
+        if (!build.isEmpty()) {
+            json.put("build", build);
         }
         return json.toJSONString().getBytes(StandardCharsets.UTF_8);
     }
@@ -106,6 +121,7 @@ public record LeaseRecord(
                 json.getBooleanValue("released"),
                 json.getBooleanValue("confirmed"),
                 json.getLongValue("attach_limit_ms"),
-                json.containsKey("rest_address") ? json.getString("rest_address") : "");
+                json.containsKey("rest_address") ? json.getString("rest_address") : "",
+                json.containsKey("build") ? json.getString("build") : "");
     }
 }

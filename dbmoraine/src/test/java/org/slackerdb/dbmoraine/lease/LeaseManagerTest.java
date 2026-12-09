@@ -456,6 +456,33 @@ class LeaseManagerTest {
         assertEquals("", LeaseRecord.fromBytes(old.toBytes()).restAddress());
     }
 
+    @Test
+    void the_build_id_round_trips_and_is_empty_in_older_records() {
+        LeaseRecord r = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000, "h:8181",
+                "duckdb=2.0.1;moraine=0123456789abcdef");
+        assertEquals(r, LeaseRecord.fromBytes(r.toBytes()));
+        LeaseRecord noBuild = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000, "h:8181");
+        assertFalse(new String(noBuild.toBytes()).contains("build"));
+        assertEquals("", LeaseRecord.fromBytes(noBuild.toBytes()).build());
+    }
+
+    @Test
+    void an_observer_sees_the_primary_build() {
+        FakeClock clk = new FakeClock();
+        MemoryLeaseStore st = new MemoryLeaseStore();
+        LeaseConfig base = LeaseConfig.defaults("c1", "a", "a:5432").withRestAddress("a:8181").withBuild("b-1");
+        Events ea = new Events();
+        Events eb = new Events();
+        LeaseManager a = new LeaseManager(base, st, ea, clk);
+        LeaseManager b = new LeaseManager(LeaseConfig.defaults("c1", "b", "b:5432"), st, eb, clk);
+        a.tick();
+        a.confirmPrimary(a.term());
+        b.tick();
+        assertEquals("b-1", a.leader().orElseThrow().build());
+        assertEquals("b-1", b.leader().orElseThrow().build());
+        assertEquals("a:8181", b.leader().orElseThrow().restAddress());
+    }
+
     /**
      * 随机故障下的不变式：任何时刻至多一个节点可以接受写入；任期单调递增；
      * 一个任期只属于一个节点。节点挂载耗时、存储故障、进程停顿都随机发生。

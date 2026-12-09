@@ -210,7 +210,60 @@ public record ClusterConfig(
 
     public LeaseConfig leaseConfig() {
         return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax)
-                .withRestAddress(mode == Mode.REST ? restAddress : "");
+                .withRestAddress(mode == Mode.REST ? restAddress : "")
+                .withBuild(mode == Mode.REST ? buildId() : "");
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> BUILD_IDS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 本节点的构建标识：DuckDB JDBC 的版本，加 moraine 扩展文件的 SHA-256 前 16 位，如
+     * {@code duckdb=2.0.1;moraine=3f9c0a1e5b7d2c48}。
+     *
+     * <p>{@code cluster.mode=rest} 下主节点把它写进租约，成员与它不一致时不加入：REST 协议、元数据格式都随
+     * DuckLake 与 moraine 的版本变化，版本不一致时应当明确拒绝，而不是在某个 REST 请求上出错。扩展文件的摘要
+     * 同时覆盖 moraine、它打包的 DuckLake，以及它编译时所针对的 DuckDB。</p>
+     */
+    public String buildId() {
+        return BUILD_IDS.computeIfAbsent(moraineExtension, path -> "duckdb=" + duckdbVersion() + ";moraine=" + fileDigest(path));
+    }
+
+    private static String duckdbVersion() {
+        try {
+            Class<?> driver = Class.forName("org.duckdb.DuckDBDriver");
+            String version = driver.getPackage() == null ? null : driver.getPackage().getImplementationVersion();
+            if (version != null && !version.isBlank()) {
+                return version;
+            }
+            java.security.CodeSource source = driver.getProtectionDomain().getCodeSource();
+            if (source != null && source.getLocation() != null) {
+                String jar = source.getLocation().getPath();
+                jar = jar.substring(jar.lastIndexOf('/') + 1);
+                // duckdb_jdbc-2.0.1.0.jar -> 2.0.1.0
+                if (jar.startsWith("duckdb_jdbc-") && jar.endsWith(".jar")) {
+                    return jar.substring("duckdb_jdbc-".length(), jar.length() - ".jar".length());
+                }
+                return jar;
+            }
+        } catch (ClassNotFoundException | SecurityException ignored) {
+            // 取不到时只比较扩展文件
+        }
+        return "unknown";
+    }
+
+    private static String fileDigest(String path) {
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(java.nio.file.Path.of(path))) {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                sha.update(buffer, 0, n);
+            }
+            return java.util.HexFormat.of().formatHex(sha.digest()).substring(0, 16);
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+            return "unreadable";
+        }
     }
 
     /**

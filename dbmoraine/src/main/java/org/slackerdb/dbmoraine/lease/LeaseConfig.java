@@ -23,6 +23,7 @@ import java.util.Objects;
  * @param attachLimitMax 挂载上限加倍的封顶值：上一任没能确认（挂载超时被结束、挂载中崩溃）时，
  *                       本任期的上限是上一任的两倍，但不超过它
  * @param restAddress    本节点 REST 服务地址（host:port），写进租约；空串表示不提供
+ * @param build          本节点的构建标识，写进租约；空串表示不写
  */
 public record LeaseConfig(
         String cluster,
@@ -33,7 +34,8 @@ public record LeaseConfig(
         Duration demoteAfter,
         Duration attachLimit,
         Duration attachLimitMax,
-        String restAddress) {
+        String restAddress,
+        String build) {
 
     /** 挂载上限的 PoC 默认值：基础 4 秒，加倍封顶 60 秒。 */
     public static final Duration DEFAULT_ATTACH_LIMIT = Duration.ofSeconds(4);
@@ -42,12 +44,12 @@ public record LeaseConfig(
     public LeaseConfig(String cluster, String nodeId, String address,
                        Duration ttl, Duration renewInterval, Duration demoteAfter) {
         this(cluster, nodeId, address, ttl, renewInterval, demoteAfter,
-                DEFAULT_ATTACH_LIMIT, DEFAULT_ATTACH_LIMIT_MAX, "");
+                DEFAULT_ATTACH_LIMIT, DEFAULT_ATTACH_LIMIT_MAX, "", "");
     }
 
     public LeaseConfig(String cluster, String nodeId, String address, Duration ttl, Duration renewInterval,
                        Duration demoteAfter, Duration attachLimit, Duration attachLimitMax) {
-        this(cluster, nodeId, address, ttl, renewInterval, demoteAfter, attachLimit, attachLimitMax, "");
+        this(cluster, nodeId, address, ttl, renewInterval, demoteAfter, attachLimit, attachLimitMax, "", "");
     }
 
     public LeaseConfig {
@@ -60,6 +62,7 @@ public record LeaseConfig(
         Objects.requireNonNull(attachLimit, "attachLimit");
         Objects.requireNonNull(attachLimitMax, "attachLimitMax");
         Objects.requireNonNull(restAddress, "restAddress");
+        Objects.requireNonNull(build, "build");
         if (attachLimit.isNegative() || attachLimit.isZero()) {
             throw new IllegalArgumentException("attachLimit must be positive");
         }
@@ -85,11 +88,16 @@ public record LeaseConfig(
 
     /** 换成给定的挂载上限（基础值与封顶值）。 */
     public LeaseConfig withAttachLimits(Duration limit, Duration max) {
-        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, limit, max, restAddress);
+        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, limit, max, restAddress, build);
     }
 
     /** 换成给定的 REST 服务地址。 */
     public LeaseConfig withRestAddress(String rest) {
-        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, attachLimit, attachLimitMax, rest);
+        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, attachLimit, attachLimitMax, rest, build);
+    }
+
+    /** 换成给定的构建标识。 */
+    public LeaseConfig withBuild(String id) {
+        return new LeaseConfig(cluster, nodeId, address, ttl, renewInterval, demoteAfter, attachLimit, attachLimitMax, restAddress, id);
     }
 }
