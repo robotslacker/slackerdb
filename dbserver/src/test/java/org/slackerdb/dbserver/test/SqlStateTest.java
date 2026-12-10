@@ -115,6 +115,16 @@ public class SqlStateTest {
         }
     }
 
+    /** 长事务的快照被维护过期（moraine 的报错文案）→ 72000 snapshot_too_old，而不是 Catalog Error 的 3F000。 */
+    @Test
+    void anExpiredSnapshotReportsSnapshotTooOld() {
+        assertState("72000", org.slackerdb.dbserver.sql.SqlStateMapper.fromMessage(
+                "Catalog Error: snapshot expired: snapshot 369 is below the retention horizon (head is 371); "
+                        + "re-resolve from head"), "快照过期");
+        assertState("3F000", org.slackerdb.dbserver.sql.SqlStateMapper.fromMessage(
+                "Catalog Error: Cannot drop entry \"s\" because there are entries that depend on it."), "其他 Catalog Error 不受影响");
+    }
+
     @Test
     void constraintViolationsReportStandardSqlStates() throws Exception {
         try (Connection conn = connect()) {
