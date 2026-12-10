@@ -35,7 +35,8 @@ log() { echo "$(date '+%F %T') [$MODE] $*" | tee -a "$STATUS"; }
 # 所以这里只 package、不 install，classpath 全部取本仓库编译出的类。
 classpath() {
     local mod=$1 file=$OUT/$1.deps cp e m
-    (cd "$ROOT" && mvn -q ${MVN_FLAGS:-} -pl "$mod" -am dependency:build-classpath -Dmdep.outputFile="$file") >/dev/null 2>&1 \
+    # 同一次调用里先 package：全新的 ~/.m2 里没有本仓库其他模块的构件，单独 build-classpath 解析不到（不能 install，见上）
+    (cd "$ROOT" && mvn -q ${MVN_FLAGS:-} -pl "$mod" -am package -DskipTests dependency:build-classpath -Dmdep.outputFile="$file") >/dev/null 2>&1 \
         || return 1
     cp=$ROOT/$mod/target/classes
     IFS=: read -r -a parts < "$file"
