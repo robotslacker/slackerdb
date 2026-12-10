@@ -271,6 +271,80 @@ class StandbyForwardingTest {
     }
 
     @Test
+    void stop_accepting_frees_the_port_and_keeps_forwarded_connections() throws Exception {
+        // 转成员：成员实例要监听同一端口，StandBy 已转发的连接继续连着主节点
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(leaderAt(1, primaryAddress));
+        try (StandbyListener standby = standby(view, Duration.ofSeconds(2))) {
+            int port = standby.port();
+            Connection c = connect(standby);
+            try (Statement s = c.createStatement()) {
+                s.execute("select 1");
+                standby.stopAccepting();
+                assertFalse(standby.drained());
+                // 成员实例（netty，SO_REUSEADDR）能绑定同一端口
+                try (java.net.ServerSocket member = new java.net.ServerSocket()) {
+                    member.setReuseAddress(true);
+                    member.bind(new java.net.InetSocketAddress("127.0.0.1", port));
+                    try (ResultSet r = s.executeQuery("select 41 + 1")) {
+                        assertTrue(r.next());
+                        assertEquals(42, r.getInt(1));
+                    }
+                    assertEquals(1, standby.forwardedCount());
+                }
+            }
+            c.close();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!standby.drained() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(standby.drained(), "the listener finishes once its last connection ends");
+        }
+    }
+
+    @Test
+    void stop_accepting_with_no_connections_closes_at_once() throws Exception {
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(leaderAt(1, primaryAddress));
+        try (StandbyListener standby = standby(view, Duration.ofSeconds(2))) {
+            standby.stopAccepting();
+            assertTrue(standby.drained());
+        }
+    }
+
+    @Test
+    void after_stop_accepting_a_new_term_still_closes_connections_to_the_old_primary() throws Exception {
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(leaderAt(1, primaryAddress));
+        try (StandbyListener standby = standby(view, Duration.ofSeconds(2));
+             Connection c = connect(standby);
+             Statement s = c.createStatement()) {
+            s.execute("select 1");
+            standby.stopAccepting();
+            view.set(leaderAt(2, primaryAddress));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!standby.drained() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(standby.drained());
+            SQLException e = assertThrows(SQLException.class, () -> s.execute("select 1"));
+            assertEquals("08006", e.getSQLState(), e.getMessage());
+        }
+    }
+
+    @Test
+    void close_after_stop_accepting_ends_the_remaining_connections() throws Exception {
+        // 转成主节点或停机：保留下来的连接也断开
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(leaderAt(1, primaryAddress));
+        StandbyListener standby = standby(view, Duration.ofSeconds(2));
+        try (Connection c = connect(standby); Statement s = c.createStatement()) {
+            s.execute("select 1");
+            standby.stopAccepting();
+            standby.close();
+            assertTrue(standby.drained());
+            SQLException e = assertThrows(SQLException.class, () -> s.execute("select 1"));
+            assertEquals("08006", e.getSQLState(), e.getMessage());
+        }
+    }
+
+    @Test
     void the_old_term_vanishing_from_view_keeps_connections() throws Exception {
         // 读不到租约（存储抖动）不是换主的证据：已有连接保留
         AtomicReference<LeaderInfo> view = new AtomicReference<>(leaderAt(1, primaryAddress));

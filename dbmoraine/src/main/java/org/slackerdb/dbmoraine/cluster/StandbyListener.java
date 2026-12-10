@@ -40,6 +40,9 @@ import java.util.function.Supplier;
  *       客户端看到的是连接断开，重连后接到新主。转发的请求不在新主上重发。</li>
  *   <li><b>取消</b>：握手期从主节点回的 BackendKeyData 记下 pid，CancelRequest 按 pid 送回该连接的主节点，
  *       且只在该任期仍是当前任期时才送，避免新主上同号会话被误取消。</li>
+ *   <li><b>转成员</b>（{@code cluster.mode=rest}）：{@link #stopAccepting()} 只关监听端口、让成员实例接手，
+ *       已在转发和正在握手的连接照常连着主节点，直到客户端断开或换主；都结束后监听器自行收尾。
+ *       转成主节点或停机时用 {@link #close()}，全部断开。</li>
  * </ul>
  *
  * <p>每条连接两个虚拟线程，阻塞读写，背压由 TCP 自然提供。</p>
@@ -79,6 +82,8 @@ public final class StandbyListener implements AutoCloseable {
     private final Set<Socket> handshaking = ConcurrentHashMap.newKeySet();
     private final Map<Integer, Forwarded> byPid = new ConcurrentHashMap<>();
     private volatile boolean closed;
+    /** {@link #stopAccepting()} 之后为 false：不再接受新连接，已有连接转发到结束。 */
+    private volatile boolean accepting = true;
     /** 上次记录拒绝的时刻（nanoTime），0 表示自上次恢复以来还没记过。 */
     private final java.util.concurrent.atomic.AtomicLong refusalLoggedNanos = new java.util.concurrent.atomic.AtomicLong();
     /** 上次记录以来被拒绝的连接数。 */
@@ -117,6 +122,48 @@ public final class StandbyListener implements AutoCloseable {
         return sessions.size();
     }
 
+    /** 停止接受后，已有连接都已结束、监听器已收尾。 */
+    public boolean drained() {
+        return closed;
+    }
+
+    /**
+     * 本节点转成成员（{@code cluster.mode=rest}）：关闭监听端口，让成员实例监听同一端口；已在转发的连接
+     * 和正在握手的连接不断开，继续连着当前主节点，直到客户端断开或换主（换主照常由后台检查断开）。
+     * 这些连接都结束后监听器自行收尾。转成主节点或停机时用 {@link #close()}。
+     */
+    public void stopAccepting() {
+        if (closed || !accepting) {
+            return;
+        }
+        accepting = false;
+        try {
+            server.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            acceptor.join(2000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        int forwarded = sessions.size() + handshaking.size();
+        if (forwarded == 0) {
+            finishDraining();
+        } else {
+            logger.info("[CLUSTER] Standby listener stopped accepting; {} forwarded connection(s) stay with the primary until they end.",
+                    forwarded);
+        }
+    }
+
+    private void finishDraining() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        watcher.interrupt();
+        logger.info("[CLUSTER] Standby listener closed.");
+    }
+
     private void acceptLoop() {
         while (!server.isClosed()) {
             Socket socket;
@@ -128,12 +175,13 @@ public final class StandbyListener implements AutoCloseable {
                 }
                 continue;
             }
+            // 接受时就登记，stopAccepting 据此判断还有没有连接要转发
+            handshaking.add(socket);
             Thread.ofVirtual().start(() -> handle(socket));
         }
     }
 
     private void handle(Socket client) {
-        handshaking.add(client);
         boolean handedOff = false;
         try {
             if (closed) {
@@ -337,6 +385,10 @@ public final class StandbyListener implements AutoCloseable {
     private void watchLoop() {
         while (!closed) {
             sleep(WATCH_INTERVAL_MS);
+            if (!accepting && sessions.isEmpty() && handshaking.isEmpty()) {
+                finishDraining();
+                return;
+            }
             Optional<LeaderInfo> current = leader.get();
             if (current.isEmpty()) {
                 continue;
@@ -538,6 +590,7 @@ public final class StandbyListener implements AutoCloseable {
     /** 关闭监听、断开所有转发中的连接与握手中的连接（本节点即将成为主节点或停机）。 */
     @Override
     public void close() {
+        boolean wasClosed = closed;
         closed = true;
         try {
             server.close();
@@ -556,6 +609,8 @@ public final class StandbyListener implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        logger.info("[CLUSTER] Standby listener closed.");
+        if (!wasClosed) {
+            logger.info("[CLUSTER] Standby listener closed.");
+        }
     }
 }

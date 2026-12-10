@@ -38,8 +38,9 @@ import java.util.function.Supplier;
  *
  * <p>{@code cluster.mode=rest}（见 docs/RESTAPI-POC-PLAN.md）：主节点同时以 DuckLake REST 服务提供 catalog；
  * 非主节点不再整条转发，而是运行自己的实例（{@link MemberInstanceFactory}），经本机 {@link RestRelay} 挂载主节点的
- * catalog，在本机执行 SQL。非主节点每秒尝试加入一次：看到续约正常的主节点、且其 REST 端口可连，才关闭 StandBy 监听、
- * 启动成员实例；启动失败就回到 StandBy 监听，下一秒再试。赢得任期时先关闭成员实例，再按原流程挂载。</p>
+ * catalog，在本机执行 SQL。非主节点每秒尝试加入一次：看到续约正常的主节点、且其 REST 端口可连，才启动成员实例，
+ * 挂载完成、即将监听同一端口时 StandBy 让出端口；StandBy 已在转发的连接不断开，继续连着主节点直到客户端断开或换主。
+ * 启动失败就回到 StandBy 监听，下一秒再试。赢得任期时先关闭成员实例，再按原流程挂载；这时 StandBy 的连接全部断开。</p>
  *
  * <p>角色切换全部在单个线程上串行执行；租约线程只负责投递，不做耗时操作。</p>
  *
@@ -72,6 +73,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     /** 以下只在 roles 线程上访问。 */
     private PrimaryInstance instance;
     private StandbyListener standby;
+    /** 转成员时停止接受、仍有连接在转发的 StandBy 监听器；转成主节点或停机时全部断开。只在 roles 线程上改。 */
+    private final java.util.List<StandbyListener> draining = new java.util.ArrayList<>();
     private PrimaryInstance member;
     private RestRelay relay;
     private long joinFailures;
@@ -292,8 +295,9 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
                 limitMs, TimeUnit.MILLISECONDS);
         PrimaryInstance candidate = members.create(config.preAttachSql(), relay.baseUrl(), config.restToken());
         try {
-            // StandBy 监听一直开着，直到成员实例挂载完成、要监听同一端口的那一刻才关闭
-            candidate.start(this::closeStandby);
+            // StandBy 监听一直开着，直到成员实例挂载完成、要监听同一端口的那一刻才停止接受；
+            // 已在转发的连接继续连着主节点，直到客户端断开
+            candidate.start(this::handOverStandby);
         } catch (RuntimeException e) {
             guard.cancel(false);
             joinFailedTerm = leader.get().term();
@@ -417,11 +421,28 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
     }
 
+    /** 转成员：让出监听端口，已在转发的连接保留（见 {@link StandbyListener#stopAccepting()}）。 */
+    private void handOverStandby() {
+        draining.removeIf(StandbyListener::drained);
+        if (standby != null) {
+            standby.stopAccepting();
+            if (!standby.drained()) {
+                draining.add(standby);
+            }
+            standby = null;
+        }
+    }
+
+    /** 转成主节点或停机：关闭监听，断开所有转发中的连接，包括转成员时保留下来的。 */
     private void closeStandby() {
         if (standby != null) {
             standby.close();
             standby = null;
         }
+        for (StandbyListener old : draining) {
+            old.close();
+        }
+        draining.clear();
     }
 
     private void halt(String reason) {
