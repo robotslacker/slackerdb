@@ -176,7 +176,14 @@ public class ChaosRunner {
                 workload.stop();
                 toxi.reset();
                 waitSteady(90_000);
-                rc = Reconcile.run(workload);
+                try {
+                    rc = Reconcile.run(workload);
+                } catch (Exception e) {
+                    // 对账失败也要停掉节点，不然残留的进程占着端口，下一轮起不来
+                    say("reconcile failed: " + e);
+                    e.printStackTrace();
+                    rc = 3;
+                }
             }
             for (Node n : nodes) {
                 n.stop();
@@ -870,9 +877,20 @@ public class ChaosRunner {
             return "jdbc:postgresql://" + hosts + "/lake?" + OPTS;
         }
 
-        /** 对账要把整表读回 Java；15 秒 socketTimeout 在 Windows 上不够（A 轮 68 万行超时），只给对账连接放宽。 */
+        /**
+         * 对账要把整表读回 Java；15 秒 socketTimeout 在 Windows 上不够（A 轮 68 万行超时），只给对账连接放宽。
+         * 直接连当前主节点：REST 模式下快照列表在主节点本地读，不经成员的 REST 中继（Windows 第五轮 C 轮
+         * 经成员列 39 万个快照超过 10 分钟）。读不到租约时退回多主机串。
+         */
         static String reconcileUrl() {
-            return multiHost(0).replace("socketTimeout=15", "socketTimeout=600");
+            String url = multiHost(0);
+            Optional<String> primary = holder();
+            for (int i = 0; i < IDS.length; i++) {
+                if (primary.isPresent() && primary.get().equals(IDS[i])) {
+                    url = node(i);
+                }
+            }
+            return url.replace("socketTimeout=15", "socketTimeout=600");
         }
 
         static String proxyUrl() {
@@ -1120,6 +1138,12 @@ public class ChaosRunner {
     // ---------------------------------------------------------------- reconcile
 
     static final class Reconcile {
+        /** 连接层面的失败（08xxx，或 I/O 错误没有 SQLState）：换个连接重读能好。 */
+        static boolean connectionLost(SQLException e) {
+            String state = e.getSQLState();
+            return state == null || state.startsWith("08");
+        }
+
         /** 返回 0 表示零写错。 */
         static int run(Workload w) throws Exception {
             Map<Integer, Map<Long, Integer>> rows = new HashMap<>();
@@ -1129,31 +1153,47 @@ public class ChaosRunner {
             List<Long> snapshots = new ArrayList<>();
             String snapshotNote = "";
             long counter = -1;
-            try (Connection c = DriverManager.getConnection(Workload.reconcileUrl(), "u", "p");
-                 Statement s = c.createStatement()) {
-                try (ResultSet r = s.executeQuery("SELECT client, seq, txn FROM t")) {
-                    while (r.next()) {
-                        total++;
-                        int client = r.getInt(1);
-                        long seq = r.getLong(2);
-                        int count = rows.computeIfAbsent(client, k -> new HashMap<>()).merge(seq, 1, Integer::sum);
-                        if (count > 1) {
-                            duplicates++;
+            // 对账连接可能撞上换角色的节点（例如刚加入的成员）：连接断了就等集群稳定、从头再读，最多 5 次
+            for (int attempt = 1; ; attempt++) {
+                rows.clear(); rowTxn.clear(); duplicates = 0; total = 0; snapshots.clear(); snapshotNote = ""; counter = -1;
+                try {
+                    try (Connection c = DriverManager.getConnection(Workload.reconcileUrl(), "u", "p");
+                         Statement s = c.createStatement()) {
+                        try (ResultSet r = s.executeQuery("SELECT client, seq, txn FROM t")) {
+                            while (r.next()) {
+                                total++;
+                                int client = r.getInt(1);
+                                long seq = r.getLong(2);
+                                int count = rows.computeIfAbsent(client, k -> new HashMap<>()).merge(seq, 1, Integer::sum);
+                                if (count > 1) {
+                                    duplicates++;
+                                }
+                                rowTxn.computeIfAbsent(client, k -> new HashMap<>()).put(seq, r.getLong(3));
+                            }
                         }
-                        rowTxn.computeIfAbsent(client, k -> new HashMap<>()).put(seq, r.getLong(3));
+                        try (ResultSet r = s.executeQuery("SELECT v FROM c WHERE k = 1")) {
+                            if (r.next()) {
+                                counter = r.getLong(1);
+                            }
+                        }
+                        try (ResultSet r = s.executeQuery("SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id")) {
+                            while (r.next()) {
+                                snapshots.add(r.getLong(1));
+                            }
+                        } catch (SQLException e) {
+                            if (connectionLost(e) && attempt < 5) {
+                                throw e;
+                            }
+                            snapshotNote = "snapshot list unavailable: " + e.getMessage();
+                        }
                     }
-                }
-                try (ResultSet r = s.executeQuery("SELECT v FROM c WHERE k = 1")) {
-                    if (r.next()) {
-                        counter = r.getLong(1);
-                    }
-                }
-                try (ResultSet r = s.executeQuery("SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id")) {
-                    while (r.next()) {
-                        snapshots.add(r.getLong(1));
-                    }
+                    break;
                 } catch (SQLException e) {
-                    snapshotNote = "snapshot list unavailable: " + e.getMessage();
+                    if (attempt >= 5 || !connectionLost(e)) {
+                        throw e;
+                    }
+                    event("reconcile attempt " + attempt + " lost its connection (" + e.getMessage() + "); retrying once steady");
+                    waitSteady(90_000);
                 }
             }
             int lost = 0, phantom = 0, torn = 0, unknownPresent = 0;
