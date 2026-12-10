@@ -51,7 +51,8 @@ join 多出的时间减半。剩下约 8 ms 是主节点处理 scan 请求的时
 **修法（原型已验证，只改客户端、不改协议）：** 远端目录先取文件列表、再判断有没有内联数据，后者直接命中缓存。
 补丁草稿约 10 行（`ducklake_multi_file_list.cpp`）。本机实测成员点查的 scan 请求 2 → 1（全量那次消失），
 有内联数据（插入、更新、删除后）时成员与主节点结果一致。PVE 上预计每条查询省约 10 ms（随文件数增长）。
-需要作为 DuckLake 补丁（moraine `patches/ducklake/`）并向上游 duckdb/ducklake 提交。
+已提交（2026-12-10）：上游 issue duckdb/ducklake#2028、PR duckdb/ducklake#2029；
+moraine 补丁 0017 为 PR morainedb/moraine#630（叠在 #628 上），已合进 fork 的 `poc-slackerdb` / `poc-restapi`（8fb6dcc）。
 
 
 
