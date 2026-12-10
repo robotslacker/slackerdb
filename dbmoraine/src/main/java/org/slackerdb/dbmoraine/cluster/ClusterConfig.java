@@ -42,6 +42,9 @@ import java.util.Map;
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
  *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
  *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
+ *   <tr><td>cluster.moraine_cache_memory</td><td>moraine 的 {@code moraine_cache_memory}：进程内块缓存的内存上限，
+ *       不设时用 moraine 的默认 640 MiB。缓存会长到这个上限，节点内存紧张时调小。进程内第一次挂载时生效，
+ *       之后改不了</td></tr>
  * </table>
  *
  * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
@@ -65,6 +68,7 @@ public record ClusterConfig(
         Duration forwardWait,
         Duration leaseUnreachableHalt,
         String moraineStoreMemory,
+        String moraineCacheMemory,
         Mode mode,
         String restAddress,
         int restListenPort,
@@ -145,6 +149,7 @@ public record ClusterConfig(
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("lease_unreachable_halt_ms", "300000").trim())),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
+                p.getOrDefault("moraine_cache_memory", "").trim(),
                 parseMode(p.getOrDefault("mode", "forward")),
                 p.getOrDefault("rest_address", "").trim(),
                 Integer.parseInt(p.getOrDefault("rest_listen_port", String.valueOf(
@@ -160,6 +165,10 @@ public record ClusterConfig(
         if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
                     + c.moraineStoreMemory());
+        }
+        if (!c.moraineCacheMemory().isEmpty() && !MEMORY_SIZE.matcher(c.moraineCacheMemory()).matches()) {
+            throw new ServerException("cluster.moraine_cache_memory must be a size such as 256MB, got "
+                    + c.moraineCacheMemory());
         }
         // 挂载期间租约照常续约、确认时复读租约，所以挂载上限不必短于租约 TTL
         if (c.attachTimeout().isNegative() || c.attachTimeout().isZero()) {
@@ -285,11 +294,15 @@ public record ClusterConfig(
                     .append(", USE_SSL ").append("https".equalsIgnoreCase(endpoint.getScheme()));
         }
         secret.append(")");
-        return java.util.List.of(
+        java.util.List<String> sql = new java.util.ArrayList<>(java.util.List.of(
                 "LOAD httpfs",
                 "LOAD '" + literal(moraineExtension) + "'",
-                "SET GLOBAL moraine_store_memory = '" + literal(moraineStoreMemory) + "'",
-                secret.toString());
+                "SET GLOBAL moraine_store_memory = '" + literal(moraineStoreMemory) + "'"));
+        if (!moraineCacheMemory.isEmpty()) {
+            sql.add("SET GLOBAL moraine_cache_memory = '" + literal(moraineCacheMemory) + "'");
+        }
+        sql.add(secret.toString());
+        return java.util.List.copyOf(sql);
     }
 
     private static String require(Map<String, String> p, String key) {

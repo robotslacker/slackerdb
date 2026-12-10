@@ -75,6 +75,20 @@ class ClusterConfigTest {
     }
 
     @Test
+    void the_cache_memory_is_left_to_moraine_unless_configured() {
+        var sql = from(config("moraine:s3://bkt/c1/lake"), ENV).preAttachSql();
+        assertEquals(4, sql.size());
+        assertFalse(sql.stream().anyMatch(q -> q.contains("moraine_cache_memory")), sql.toString());
+        Conf c = config("moraine:s3://bkt/c1/lake");
+        c.setPluginProperty("cluster.moraine_cache_memory", "256MB");
+        sql = from(c, ENV).preAttachSql();
+        assertEquals("SET GLOBAL moraine_cache_memory = '256MB'", sql.get(3));
+        assertTrue(sql.get(4).startsWith("CREATE"), sql.get(4));
+        c.setPluginProperty("cluster.moraine_cache_memory", "lots");
+        assertThrows(ServerException.class, () -> from(c, ENV));
+    }
+
+    @Test
     void cluster_mode_refuses_a_catalog_without_writer_fencing() {
         assertThrows(ServerException.class, () -> from(config("/tmp/meta.ducklake"), ENV));
         assertThrows(ServerException.class, () -> from(config("postgres:dbname=x"), ENV));
