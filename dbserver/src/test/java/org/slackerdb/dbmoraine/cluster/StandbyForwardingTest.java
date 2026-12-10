@@ -168,6 +168,24 @@ class StandbyForwardingTest {
     }
 
     @Test
+    void a_node_that_cannot_read_the_lease_says_so_to_the_client() throws Exception {
+        // 本节点读不到租约（例如凭据不对）：客户端看到的原因不是笼统的"没有主节点"，而是本节点的问题
+        try (StandbyListener standby = new StandbyListener("127.0.0.1", 0, Optional::empty,
+                () -> Optional.of("this node cannot read the lease store (3 failed requests in 2000 ms: signature mismatch)"),
+                "standby-1", Duration.ofMillis(300), LOG)) {
+            SQLException e = assertThrows(SQLException.class, () -> connect(standby));
+            assertEquals("57P03", e.getSQLState());
+            assertTrue(e.getMessage().contains("no primary is known: this node cannot read the lease store"), e.getMessage());
+            assertTrue(e.getMessage().contains("signature mismatch"), e.getMessage());
+        }
+        try (StandbyListener standby = new StandbyListener("127.0.0.1", 0, Optional::empty, Optional::empty,
+                "standby-1", Duration.ofMillis(300), LOG)) {
+            SQLException e = assertThrows(SQLException.class, () -> connect(standby));
+            assertTrue(e.getMessage().contains("no primary is known; retry shortly"), e.getMessage());
+        }
+    }
+
+    @Test
     void an_unreachable_primary_whose_lease_went_quiet_is_waited_for() throws Exception {
         // 主节点崩溃：租约不再变化 → 继续等（这里等满 600 ms 后回 57P03）
         int closedPort;

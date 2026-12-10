@@ -409,7 +409,8 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         try {
             standby = new StandbyListener(bindHost, port,
-                    () -> lease == null ? java.util.Optional.empty() : lease.leader(), config.nodeId(),
+                    () -> lease == null ? java.util.Optional.empty() : lease.leader(),
+                    () -> lease == null ? java.util.Optional.empty() : lease.storeTrouble(), config.nodeId(),
                     config.forwardWait(), logger);
         } catch (IOException e) {
             halt("cannot open the standby listener on port " + port + ": " + e.getMessage());

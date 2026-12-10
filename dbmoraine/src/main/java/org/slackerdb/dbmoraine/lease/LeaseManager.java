@@ -75,6 +75,8 @@ public final class LeaseManager implements AutoCloseable {
     private long storeFailingSinceNanos;
     private long storeWarnedNanos;
     private long storeReconnectedNanos;
+    /** 最近一次失败的原因（一行），由 {@code health} 保护。 */
+    private String storeLastError;
 
     public LeaseManager(LeaseConfig config, LeaseStore store, LeaseListener listener, LongSupplier nanoClock) {
         this.config = Objects.requireNonNull(config, "config");
@@ -428,6 +430,30 @@ public final class LeaseManager implements AutoCloseable {
         return Duration.ofNanos(Math.max(0, nanoClock.getAsLong() - storeAnsweredNanos));
     }
 
+    /**
+     * 租约存储正连续失败时，返回一句说明（失败了多久、多少次、最近一次的原因），否则为空。
+     * 供 StandBy 拒绝客户端时说清楚：不是集群没有主节点，而是本节点读不到租约（例如本节点的凭据不对）。
+     */
+    public Optional<String> storeTrouble() {
+        long failures;
+        long since;
+        String error;
+        synchronized (health) {
+            failures = storeFailures;
+            since = storeFailingSinceNanos;
+            error = storeLastError;
+        }
+        if (failures == 0) {
+            return Optional.empty();
+        }
+        if (error != null && error.length() > 200) {
+            error = error.substring(0, 200) + "...";
+        }
+        long ms = Math.max(0, nanoClock.getAsLong() - since) / 1_000_000;
+        return Optional.of("this node cannot read the lease store (" + failures + " failed requests in " + ms
+                + " ms: " + error + ")");
+    }
+
     private Optional<VersionedLease> readStore() throws LeaseStoreException {
         Optional<VersionedLease> current;
         try {
@@ -497,6 +523,7 @@ public final class LeaseManager implements AutoCloseable {
                 }
             }
             storeFailures++;
+            storeLastError = describe(e);
             reconnect = now - storeReconnectedNanos >= STORE_RECONNECT_AFTER.toNanos();
             if (reconnect) {
                 storeReconnectedNanos = now;

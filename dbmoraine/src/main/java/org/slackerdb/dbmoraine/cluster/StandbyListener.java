@@ -68,6 +68,8 @@ public final class StandbyListener implements AutoCloseable {
 
     private final ServerSocket server;
     private final Supplier<Optional<LeaderInfo>> leader;
+    /** 本节点读不到租约时的说明（见 {@code LeaseManager.storeTrouble}），读得到时为空。 */
+    private final Supplier<Optional<String>> leaseTrouble;
     private final String selfId;
     private final Duration leaderWait;
     private final Logger logger;
@@ -86,7 +88,14 @@ public final class StandbyListener implements AutoCloseable {
 
     public StandbyListener(String bindHost, int port, Supplier<Optional<LeaderInfo>> leader, String selfId,
                     Duration leaderWait, Logger logger) throws IOException {
+        this(bindHost, port, leader, Optional::empty, selfId, leaderWait, logger);
+    }
+
+    public StandbyListener(String bindHost, int port, Supplier<Optional<LeaderInfo>> leader,
+                    Supplier<Optional<String>> leaseTrouble, String selfId, Duration leaderWait, Logger logger)
+            throws IOException {
         this.leader = leader;
+        this.leaseTrouble = leaseTrouble;
         this.selfId = selfId;
         this.leaderWait = leaderWait;
         this.logger = logger;
@@ -250,6 +259,13 @@ public final class StandbyListener implements AutoCloseable {
             problem = "this node is changing role";
             logger.debug("[CLUSTER] Standby refused a connection: {}", problem);
         } else {
+            if (current.isEmpty()) {
+                // 集群可能好好的，只是本节点读不到租约（凭据错、到存储的网络断了）：告诉客户端换个节点
+                Optional<String> trouble = leaseTrouble.get();
+                if (trouble.isPresent()) {
+                    problem += ": " + trouble.get();
+                }
+            }
             refused(problem, current);
         }
         reject(client.getOutputStream(), "57P03", "node " + selfId + " is not the primary and cannot forward: "
