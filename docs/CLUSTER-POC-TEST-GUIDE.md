@@ -26,11 +26,11 @@ Windows 的实测结果和发现的限制见 [CLUSTER-POC-WINDOWS-RESULTS.md](CL
 
 | 组件 | 来源 | 版本 |
 | --- | --- | --- |
-| SlackerDB | gitee `poc/cluster` 分支 | 不早于 `6dd3ce0a`（模块重组为 `dbmoraine`，含 8MB 设置 `471642cd`、租约续约修复 `d264c76c`、挂载上限按需加倍 `c08bb10d`、租约存储自愈 `1eab3285`，见 7.9 节） |
-| moraine | fork <https://github.com/robotslacker/moraine> 的 `poc-slackerdb` 分支 | `7a0560e`（`main` `7297573` 加 #610 修复，即上游 PR #612，尚未合并）。下载地址见 7.9 节 |
+| SlackerDB | gitee `poc/cluster` 分支；REST 模式用 `poc-restapi` 分支 | 第五轮：`poc/cluster` 不早于 `545a0c14`，`poc-restapi` 不早于 `5d21ad3c`（见 7.11 节）。第四轮为 `6dd3ce0a` |
+| moraine | fork <https://github.com/robotslacker/moraine> 的 `poc-slackerdb` 分支 | 第五轮：`fc54755`（上游 `main` `9296176`，已含 #612；加未合并的 #625、#628），下载地址见 7.11 节。第四轮为 `7a0560e` |
 | DuckDB | moraine 子模块 | v2.0.1（`8d78114e`），JDBC `duckdb_jdbc 2.0.1.0` |
 
-**2026-12-09 更新**：第四轮起用 fork `poc-slackerdb` 分支的 `7a0560e`，它在 `main` 上加了 #610 的修复（维护线程在降级后 join 自己，Windows 上表现为 `0xC0000409`、Linux 上为退出码 134），修复还在上游 PR #612 里。下面这段说的是 `main`。
+**2026-12-09 第五轮**：用 `fc54755` 的 CI 构建，见 7.11 节。**此前**：第四轮起用 fork `poc-slackerdb` 分支的 `7a0560e`，它在 `main` 上加了 #610 的修复（维护线程在降级后 join 自己，Windows 上表现为 `0xC0000409`、Linux 上为退出码 134），修复还在上游 PR #612 里。下面这段说的是 `main`。
 
 2026-12-08 起，PoC 需要的修复**全部已被上游合并**，fork 的 `main`（`7297573`）= 上游 `main`（`e05c31f`）加 fork 专用的 CI workflow，代码与上游相同。**不要用 2026-12-08 以前的构建**，它们缺下面这些修复：
 
@@ -493,7 +493,7 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
   `typeperf "\Process(java*)\% Processor Time" "\Process(silo*)\% Processor Time" "\PhysicalDisk(_Total)\% Disk Time" -si 5 -o C:\Work\perf-C.csv`，跑完交回 `perf-C.csv`。
 - `0xC0000409` 的原因已从转储定位（moraine 维护线程在降级后 join 自己，见 RETEST3 7.4 节），不影响换主与数据；之后再出现只需记录次数，不必再交转储。
 
-### 7.9 第四轮全量：模块重组之后（当前优先，Windows 与 Linux AARCH64）
+### 7.9 第四轮全量：模块重组之后（已完成，第五轮见 7.11）
 
 **这一轮要确认四件事：**
 
@@ -647,7 +647,7 @@ Stop-Process -Id $p.Id
   - 上面判定表的每一项结果，以及超过 10 秒的换主逐条分类。
 - Windows 另交 `perf-C.csv`。
 
-### 7.10 补跑 C：StandBy 僵尸的诊断（Linux AARCH64）
+### 7.10 补跑 C：StandBy 僵尸的诊断（Linux AARCH64；已并入 7.11）
 
 第四轮 C 轮的僵尸（[poc/m4/results/linux-aarch64-round4/C/](../poc/m4/results/linux-aarch64-round4/C/README.md)）：
 节点 b 在 `slow-attach #42` 里被 kill、重启后还能服务，到 `primary-partition #43`（断开到主节点 c 的转发链路 15 秒）
@@ -680,6 +680,186 @@ Stop-Process -Id $p.Id
 3. 采集完再 `kill -9`，确认服务管理器拉起后集群恢复。
 
 没碰到僵尸时，照常交回 C 的结果，并附上 `grep -c "Standby cannot forward" <WORK>/*.log` 的次数。
+
+### 7.11 第五轮：两个分支各跑一套（当前优先，Windows x86-64 与 Linux AARCH64）
+
+**这一轮要确认三件事：**
+
+1. **`poc/cluster`（转发模式，准备合入 master）。** 第四轮之后加的修改不影响换主和零写错。这些修改是：
+   - StandBy 转发不了时记录原因（`8ebd1070`）；
+   - 读不到租约时，`57P03` 写明原因（`cc13ada9`）；
+   - 过期快照报 `72000`（`d8600d63`）；
+   - 新参数 `cluster.moraine_cache_memory`（`bcbb4632`）。
+
+   7.10 节的 C 补跑并入本轮。Linux 上碰到僵尸时，`run5.sh` 会自动取现场，不需要人守着。
+2. **moraine 新构建。** 新构建加入了 [#625](https://github.com/morainedb/moraine/pull/625)（持续写入下快照过期能完成，即 #609）和 [#628](https://github.com/morainedb/moraine/pull/628)（DuckLake 补丁 0016）。E 轮的 `expire_snapshots` 现在**应当成功**；第四轮按 #609 把失败记为预期，这一轮不再是。
+3. **`poc-restapi`（REST 模式，`CLUSTER_MODE=rest`）。** Mac 上通过的混沌测试，在两个平台上复现。方案与 Mac 结果见 [RESTAPI-POC-PLAN.md](RESTAPI-POC-PLAN.md)。
+
+#### 版本
+
+| 组件 | 版本 |
+| --- | --- |
+| SlackerDB，转发模式 | `poc/cluster` 不早于 `545a0c14` |
+| SlackerDB，REST 模式 | `poc-restapi` 不早于 `5d21ad3c` |
+| moraine | fork `poc-slackerdb` `fc54755`，即上游 `main` `9296176` 加 #625、#628。fork 的 `poc-restapi` 分支是同一个提交 |
+
+下表是这次 CI 的构建。artifact 需要登录 GitHub 才能下载。
+
+| 平台 | 用于 | 下载 | zip 的 sha256 | 解压后 `moraine.duckdb_extension` 的 sha256 |
+| --- | --- | --- | --- | --- |
+| Windows x86-64 | `poc/cluster` | [run 48465938646](https://github.com/robotslacker/moraine/actions/runs/48465938646/artifacts/16365113729) | `05608fd9…f35b9` | `dae04cfed2a3fb52555dabde75875f0e9fcd7e339052eb018a422375ae80cdb2` |
+| Windows x86-64 | `poc-restapi` | [run 48465918265](https://github.com/robotslacker/moraine/actions/runs/48465918265/artifacts/16365305376) | `db4b4fff…8393f` | `4dacc672f657266acf48a43b4a4eea499c309bc231c5d9c01ac38749647facc8` |
+| Linux AArch64 | `poc/cluster` | [run 48465876350](https://github.com/robotslacker/moraine/actions/runs/48465876350/artifacts/16365040377) | `36d051cb…d6ed2eb` | `3b39f641af87e401c5f94fc70c9ad2529e55431d18290d58c564e51eeb60d911` |
+| Linux AArch64 | `poc-restapi` | [run 48465893566](https://github.com/robotslacker/moraine/actions/runs/48465893566/artifacts/16365596000) | `fbf7ee34…f41446` | 同上，`3b39f641…0d911` |
+
+- 两个 Linux 构建逐字节相同。两个 Windows 构建源码相同，但 MSVC 的输出不可重现，所以文件不同。两份都能用。
+- **一轮里三个节点必须用同一个文件。** REST 模式会比较扩展文件的 sha256：用了另一份文件的节点不会加入，会留在转发模式（日志 `Not joining primary ... it runs build ...`）。
+- 解压后核对 sha256：Windows 用 `Get-FileHash moraine.duckdb_extension`，Linux 用 `sha256sum moraine.duckdb_extension`。
+
+#### 两个分支在同一台机器上
+
+- **各用一个目录。** 两个分支分别 clone 到两个目录，不要在同一个目录里切换分支。
+- **不要 `mvn install`。** 两个分支的模块版本号相同（0.2.3），install 到 `~/.m2` 时后装的会覆盖先装的；classpath 取自 `~/.m2` 的话，会用到另一个分支的 `dbmoraine` / `dbserver`。下面的做法只 `package`，classpath 取本目录编译出的类。第 5 节的 `install` 写法只适用于机器上只有一个分支的情况。
+- **两个分支不能同时跑。** 端口相同，要依次执行。
+- **用本目录的工具。** 每个分支都用自己目录里 `poc/m4` 下的 `ChaosRunner.java` 和 `run5.sh`。
+
+#### 轮次
+
+| 分支 | 轮次 | 时长 | 平台 |
+| --- | --- | --- | --- |
+| `poc/cluster` | `unit`：`mvn -pl dbmoraine,dbserver test` | 约 10 分钟 | 两边 |
+| `poc/cluster` | `smoke`：`scenarios crash 25` | 约 5 分钟 | 两边 |
+| `poc/cluster` | `C`：`chaos 120` | ≥ 2 小时 | 两边。Windows 同时用 7.9 节的 `typeperf` 记录资源 |
+| `poc/cluster` | `E`：`chaos 120`，`LAKE_MAINTENANCE=true` | ≥ 2 小时 | 两边 |
+| `poc/cluster` | `G`：经 dbproxy，`chaos 120` | ≥ 2 小时 | Linux |
+| `poc-restapi` | `unit` | 约 10 分钟 | 两边 |
+| `poc-restapi` | `smoke`（REST 模式） | 约 5 分钟 | 两边 |
+| `poc-restapi` | `all3`：`scenarios all 3`（REST 模式） | 约 45 分钟 | 两边 |
+| `poc-restapi` | `C`（REST 模式） | ≥ 2 小时 | 两边 |
+| `poc-restapi` | `E`（REST 模式，维护开启） | ≥ 2 小时 | 两边 |
+
+- Linux 全部约 11.5 小时，Windows 约 9 小时。
+- 冒烟不过就停下，交回结果，不要接着跑长轮次。`run5.sh` 不会自动停：冒烟失败时请手动停掉后台任务（见下）。
+
+#### Linux：放到后台执行
+
+`poc/m4/run5.sh` 按顺序跑给定的轮次。它负责：
+
+- 每轮使用新的 `WORK` 目录；
+- 跑完做分析：`analyze.py`、`attach-phases.csv`，经 dbproxy 的轮次还有 `proxy_errors.py`；
+- 把下面判定表要看的 grep 结果写进 `<轮次>/checks.txt`；
+- 把每轮的结果打包成 `<轮次>.tar.gz`；
+- 出现 `cluster not steady after` 时，趁节点还在，自动取现场到 `<轮次>/capture-N/`（最多 3 次），包括 jstack、含虚拟线程的转储、端口、进程和租约对象；
+- E 轮在第 65、115 分钟各查一次维护状态，写到 `maintenance-<分钟>min.txt`。
+
+**1. 准备**（前台执行，几分钟；先确认两边都能编译）：
+
+```bash
+mkdir -p ~/run5 && cd ~/run5
+git clone -b poc/cluster https://gitee.com/RobotSlacker/slackerdb.git cluster
+git clone -b poc-restapi https://gitee.com/RobotSlacker/slackerdb.git restapi
+# 把两个 artifact 分别解压到 ~/run5/ext-cluster/ 和 ~/run5/ext-restapi/，核对 sha256（见上表）
+
+# SILO 与 Toxiproxy 也放到后台（第 6 节的命令，加 nohup）
+nohup env MINIO_ROOT_USER=m0admin MINIO_ROOT_PASSWORD=m0secret123 \
+  ./silo server <数据目录> --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 > ~/run5/silo.log 2>&1 &
+nohup ./toxiproxy-server-linux-arm64 -host 127.0.0.1 -port 8474 > ~/run5/toxiproxy.log 2>&1 &
+
+export AWS_ACCESS_KEY_ID=m0admin AWS_SECRET_ACCESS_KEY=m0secret123
+MORAINE_EXT=$HOME/run5/ext-cluster/moraine.duckdb_extension cluster/poc/m4/run5.sh out-cluster build
+CLUSTER_MODE=rest MORAINE_EXT=$HOME/run5/ext-restapi/moraine.duckdb_extension restapi/poc/m4/run5.sh out-restapi build
+cat out-cluster/env.txt out-restapi/env.txt      # 核对：分支、提交、扩展 sha256、模式
+```
+
+`java` 要是 JDK 21 或更高，`python3` 要在 PATH 里。
+
+**2. 放到后台**（同一个窗口，凭据已经 export）：
+
+```bash
+cd ~/run5
+nohup setsid bash -c '
+  MORAINE_EXT=$HOME/run5/ext-cluster/moraine.duckdb_extension cluster/poc/m4/run5.sh out-cluster unit smoke C E G
+  CLUSTER_MODE=rest MORAINE_EXT=$HOME/run5/ext-restapi/moraine.duckdb_extension restapi/poc/m4/run5.sh out-restapi unit smoke all3 C E
+' > run5.log 2>&1 < /dev/null &
+```
+
+之后可以断开 SSH。
+
+**3. 看进度：**
+
+```bash
+cat ~/run5/out-cluster/status.txt ~/run5/out-restapi/status.txt
+```
+
+每轮开始、结束各一行，结束行带退出码和对账结论。
+
+**4. 中途停止：**
+
+```bash
+pkill -f poc/m4/run5.sh; pkill -f ChaosRunner.java; pkill -f org.slackerdb.dbserver.Main
+```
+
+最后一条会停掉这台机器上所有 dbserver。
+
+#### Windows：手工依次执行
+
+Windows 在 PowerShell 里逐轮执行，命令与 7.4 节相同，差别只在编译和 classpath。
+
+两个分支各 clone 到一个目录，例如 `C:\run5\cluster`、`C:\run5\restapi`。在**每个目录里**执行：
+
+```powershell
+mvn -q -pl dbmoraine,dbserver,dbproxy -am package -DskipTests
+function Get-RunCp($mod) {
+  mvn -q -pl $mod -am dependency:build-classpath "-Dmdep.outputFile=$PWD\$mod.deps" | Out-Null
+  $cp = @("$PWD\$mod\target\classes")
+  foreach ($e in (Get-Content "$PWD\$mod.deps" -Raw).Trim() -split ';') {
+    if ((Split-Path $e -Leaf) -match '^slackerdb-(.+)-[0-9][0-9.]*(-SNAPSHOT)?\.jar$' -and (Test-Path "$PWD\$($Matches[1])\target\classes")) {
+      $cp += "$PWD\$($Matches[1])\target\classes" } else { $cp += $e }
+  }
+  $cp -join ';'
+}
+$env:CP = Get-RunCp dbserver
+$env:MORAINE_EXT = 'C:\run5\ext-cluster\moraine.duckdb_extension'    # restapi 目录里换成 ext-restapi
+($env:CP -split ';')[0..3]      # 前几项应是本目录的 target\classes
+```
+
+切换分支时，必须在新目录里重新设置 `CP` 和 `MORAINE_EXT`。REST 模式的轮次设 `$env:CLUSTER_MODE='rest'`；回到 `poc/cluster` 时设 `$env:CLUSTER_MODE=$null`。
+
+每轮的命令都在本目录的 `poc\m4` 下执行，`WORK` 每轮用新目录：
+
+```powershell
+cd poc\m4
+$env:WORK='C:\run5\w-cluster-C'; java --enable-preview --source 21 -cp "$env:CP" ChaosRunner.java chaos 120
+python analyze.py $env:WORK
+```
+
+- **E 轮的维护检查：** 第 65 分钟和第 115 分钟左右，在另一个窗口（同样设好 `CP`）的 `poc\m4` 下执行 `java -cp "$env:CP" MaintCheck.java > $env:WORK\maintenance-65min.txt`（第二次写到 `maintenance-115min.txt`）。
+- **出现 `cluster not steady after` 时：** 按 7.8 节取现场。`jcmd <pid> Thread.dump_to_file -format=text <路径>` 在 Windows 上同样可用。
+
+#### 判定
+
+7.9 节的判定表照旧，以下几项有变化或是新增：
+
+| 看什么 | 怎么看 | 通过 |
+| --- | --- | --- |
+| 快照回收（#625） | E 的 `maintenance-115min.txt` | `expire_snapshots` 有 `ran`，且最近一次的 `detail` 是 `expired N snapshots`、N > 0；`min_id` 大于 0。不应再出现 `commit conflict: a concurrent commit moved the head on every attempt`。**这一项现在算失败**，不再只是记录 |
+| StandBy 僵尸 | `checks.txt` 的 `cluster not steady` | 0 次。出现时一并交回 `capture-N/` |
+| StandBy 转发不了 | `checks.txt` 的 `standby refusals per node` | 只记录。某个节点只有 `cannot forward` 而没有 `forwards again`、并且对应 `not steady`，就是僵尸 |
+| REST：构建不一致 | `checks.txt` 的 `build mismatch` | 0。不为 0 说明三个节点用的扩展文件不同 |
+| REST：成员加入 | `checks.txt` 的 `joined` / `join failures` | 只记录。换主后成员应当重新加入；`join failures` 少量出现（换主期间）属正常 |
+| REST：服务重启 | `checks.txt` 的 `rest restarts` | 只记录。不为 0 时，把相关节点日志前后 1 分钟交回 |
+| 单元测试 | `unit/summary.txt` | 失败项逐条列出。与集群无关的失败也记下，但不阻塞 |
+
+#### 交回
+
+- **Linux：** 交回 `~/run5/out-cluster/` 与 `~/run5/out-restapi/` 下的 `status.txt`、`env.txt`、`unit/summary.txt` 和各轮的 `*.tar.gz`，每轮约 0.1–1 MB。可以像第四轮一样提交到 `poc/cluster` 的 `poc/m4/results/linux-aarch64-run5/`。
+- **Windows：** 按第 8 节打包每一轮，另交 `perf-C.csv`。
+- **附一段文字，写明：**
+  - 两个分支的提交；
+  - 扩展文件的 sha256；
+  - 机器配置；
+  - 判定表每一项的结果；
+  - 超过 10 秒的换主逐条分类（方法见 7.9 节）。
 
 ## 8. 交回什么
 
