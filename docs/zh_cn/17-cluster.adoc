@@ -118,6 +118,7 @@ advertise_address=239.255.66.77:46677
 | `cluster.forward_wait_ms` | 10000 | StandBy 收到新连接而暂时没有主节点时最多等多久，超时返回 `57P03`
 | `cluster.lease_unreachable_halt_ms` | 300000 | 租约存储这么久没有任何应答就结束进程，0 关闭。在此之前每 30 秒重建一次 S3 客户端
 | `cluster.moraine_store_memory` | `8MB` | moraine 未写成 L0 的数据上限。新主挂载要回放上次写 L0 以来的日志，调大会让换主变慢
+| `cluster.moraine_cache_memory` | moraine 默认（640 MiB） | moraine 块缓存的内存上限，见 <<cluster-memory>>
 |===
 
 所有参数也可以在命令行上用 `--cluster.xxx=...` 指定。
@@ -199,6 +200,50 @@ moraine 湖默认开启自动维护：每 10 分钟一次，过期 1 小时前�
 ....
 SELECT started_at, step, status, left(detail, 200)
 FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20;
+....
+
+[[cluster-memory]]
+==== 内存规划
+
+节点进程的内存由下面几部分组成。其中两块是缓存：持续写入时它们一直长到各自的上限，节点 RSS 因此在开头几十分钟里不断上涨，
+到上限后持平。这不是泄漏，但默认上限很大，**集群节点请显式设置 `memory_limit`**。
+
+[cols="2,2,5",options="header"]
+|===
+| 部分 | 由什么限制 | 说明
+
+| Java 堆 | JVM 参数 `-Xmx` | SlackerDB 本身占用很小，测试中用量一直在 100 MB 以内
+| DuckDB | `memory_limit`，默认物理内存的 80% | 查询执行用的内存，**还包括 DuckLake 的表统计缓存**：每次提交都会为表加一条新的缓存项，旧项不再使用，但只在 DuckDB 内存达到 `memory_limit` 时才被淘汰。不设上限时，高频写入的节点会一直增长到物理内存的 80%
+| moraine 块缓存 | `cluster.moraine_cache_memory`，默认 640 MiB | 主节点写入和维护读写的数据块。进程内第一次挂载时生效，改了要重启
+| moraine 未落盘数据 | `cluster.moraine_store_memory`，默认 8MB | 见上面的参数表
+| 其他 | — | JVM 自身、线程栈、扩展库等，约 300 MB
+|===
+
+估算：**进程内存上限 ≈ `-Xmx` + `memory_limit` + `moraine_cache_memory` + 300 MB**，留出余量后不超过物理内存的 80%。例如 8 GB 的机器：
+
+....
+# JVM 参数：-Xmx2g
+memory_limit=3GB
+cluster.moraine_cache_memory=512MB
+....
+
+上限约 5.8 GB。`memory_limit` 也是查询可用的内存，设得太小会让大查询溢写到磁盘或失败，按实际查询量调整。
+
+实测（单节点，3 个客户端持续单行提交，约 225 次/秒，每次提交一个文件）：
+
+[cols="3,3,3",options="header"]
+|===
+| 设置 | 块缓存 / DuckDB 内存 | 进程 RSS
+
+| 默认（无 `moraine_cache_memory`，`memory_limit` 为 80%） | 块缓存 30 分钟涨到 550 MB 封顶；DuckDB 一直增长 | 持续上涨
+| `moraine_cache_memory=64MB`，`memory_limit=24MB` | 块缓存 51 MB 封顶；DuckDB 达到上限后在 5–19 MB 之间来回 | 第 4 分钟起稳定在 0.9–1.0 GB（含 `-Xmx2g` 的堆），25 分钟零错误
+|===
+
+查看当前用量（`lake` 换成 `data` 配置的名字）：
+
+....
+SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine：块缓存、未落盘数据
+SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB：OBJECT_CACHE 即表统计缓存
 ....
 
 ==== 运维与排查

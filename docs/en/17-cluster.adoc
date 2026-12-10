@@ -118,6 +118,7 @@ advertise_address=239.255.66.77:46677
 | `cluster.forward_wait_ms` | 10000 | How long a StandBy holds a new connection while there is no primary before answering `57P03`
 | `cluster.lease_unreachable_halt_ms` | 300000 | Exit when the lease store has not answered for this long; 0 disables. Until then the S3 client is rebuilt every 30 seconds
 | `cluster.moraine_store_memory` | `8MB` | moraine's limit for data not yet written as L0. A new primary replays the log since the last L0, so a larger value makes failover slower
+| `cluster.moraine_cache_memory` | moraine's default (640 MiB) | Memory cap of moraine's block cache, see <<cluster-memory>>
 |===
 
 Every parameter can also be given on the command line as `--cluster.xxx=...`.
@@ -199,6 +200,49 @@ To see what maintenance did:
 ....
 SELECT started_at, step, status, left(detail, 200)
 FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20;
+....
+
+[[cluster-memory]]
+==== Memory planning
+
+A node process uses memory in the parts below. Two of them are caches: under sustained writes they grow to their caps, so the node's RSS rises for the first tens of minutes and then levels off. This is not a leak, but the default caps are large: **set `memory_limit` explicitly on cluster nodes**.
+
+[cols="2,2,5",options="header"]
+|===
+| Part | Bounded by | Notes
+
+| Java heap | JVM option `-Xmx` | SlackerDB itself uses little; it stayed under 100 MB in the tests
+| DuckDB | `memory_limit`, default 80% of physical memory | Memory for running queries, **and DuckLake's table statistics cache**: every commit adds a new cache entry for the table and the old one is never used again, but entries are evicted only when DuckDB reaches `memory_limit`. Without a cap, a node that commits often keeps growing up to 80% of physical memory
+| moraine block cache | `cluster.moraine_cache_memory`, default 640 MiB | Data blocks the primary writes and maintenance reads and writes. Takes effect at the first attach in the process; a change needs a restart
+| moraine unflushed data | `cluster.moraine_store_memory`, default 8MB | See the parameter table above
+| Other | — | The JVM itself, thread stacks, extension libraries: about 300 MB
+|===
+
+Estimate: **process memory cap ≈ `-Xmx` + `memory_limit` + `moraine_cache_memory` + 300 MB**, and keep it, with headroom, under 80% of physical memory. For example, on an 8 GB machine:
+
+....
+# JVM option: -Xmx2g
+memory_limit=3GB
+cluster.moraine_cache_memory=512MB
+....
+
+That caps the process at about 5.8 GB. `memory_limit` is also the memory queries can use; too small a value makes large queries spill to disk or fail, so size it for the actual queries.
+
+Measured on one node, 3 clients committing single rows continuously (about 225 commits/s, one file per commit):
+
+[cols="3,3,3",options="header"]
+|===
+| Settings | Block cache / DuckDB memory | Process RSS
+
+| Defaults (no `moraine_cache_memory`, `memory_limit` at 80%) | Block cache reached its 550 MB cap in 30 minutes; DuckDB kept growing | Kept rising
+| `moraine_cache_memory=64MB`, `memory_limit=24MB` | Block cache capped at 51 MB; DuckDB reached the cap and then moved between 5 and 19 MB | Flat at 0.9–1.0 GB from minute 4 (including the `-Xmx2g` heap); 25 minutes, zero errors
+|===
+
+To see current usage (replace `lake` with the `data` name):
+
+....
+SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine: block cache, unflushed data
+SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: OBJECT_CACHE is the statistics cache
 ....
 
 ==== Operations and troubleshooting
