@@ -91,10 +91,12 @@ do_check() {
         if [ "${CHECK_BW:-1}" = 1 ]; then
             echo
             echo "== S3 download bandwidth: every node fetches the same ${BW_MB:-1024} MB object at once"
-            local obj=$PREFIX-bwtest/blob
+            local obj=$PREFIX-bwtest/blob code
             dd if=/dev/urandom of="$RESULTS/bw.blob" bs=1048576 count="${BW_MB:-1024}" 2>/dev/null
-            curl -s -m 600 --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
-                -T "$RESULTS/bw.blob" "$S3_ENDPOINT/$BUCKET/$obj" -o /dev/null
+            code=$(curl -s -m 600 --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+                -T "$RESULTS/bw.blob" "$S3_ENDPOINT/$BUCKET/$obj" -o "$RESULTS/bw.put" -w '%{http_code}')
+            [ "$code" = 200 ] || echo "upload failed: HTTP $code $(head -c 300 "$RESULTS/bw.put" 2>/dev/null); curl $(curl -V | head -1 | cut -d' ' -f2) — if SILO says a header is not signed, this curl is too old for --aws-sigv4: use curl 8.x (RUNBOOK-PVE.md 9)"
+            rm -f "$RESULTS/bw.put"
             rm -f "$RESULTS/bw.blob"
             local pids=() tmp=$RESULTS/.bw
             rm -rf "$tmp"; mkdir -p "$tmp"
@@ -153,7 +155,8 @@ judge() {
 # ---------------------------------------------------------------- deploy
 classpath() {
     local mod=$1 file=$RESULTS/.$1.deps cp e m
-    (cd "$ROOT" && mvn -q ${MVN_FLAGS:-} -pl "$mod" -am dependency:build-classpath -Dmdep.outputFile="$file") >/dev/null 2>&1 || return 1
+    # package 与 build-classpath 放在同一次调用里：本地仓库（~/.m2）里没有 slackerdb 的 jar 时，同仓库模块只在本次构建中可解析
+    (cd "$ROOT" && mvn -q ${MVN_FLAGS:-} -pl "$mod" -am package -DskipTests dependency:build-classpath -Dmdep.outputFile="$file") >/dev/null 2>&1 || return 1
     cp=$ROOT/$mod/target/classes
     IFS=: read -r -a parts < "$file"
     for e in "${parts[@]}"; do
@@ -196,6 +199,7 @@ do_deploy() {
             copy_to "$host" "$RESULTS/bundle.tgz" "$REMOTE_DIR/bundle.tgz"
             on "$host" "cd $REMOTE_DIR && tar -xzf bundle.tgz && rm bundle.tgz"
             copy_to "$host" "$MORAINE_EXT" "$REMOTE_DIR/ext/moraine.duckdb_extension"
+            install_httpfs "$host"
             on "$host" "umask 077; printf 'export AWS_ACCESS_KEY_ID=%q AWS_SECRET_ACCESS_KEY=%q\n' '$AWS_ACCESS_KEY_ID' '$AWS_SECRET_ACCESS_KEY' > $REMOTE_DIR/s3.env"
             log "deployed to $host: $(on "$host" "cat $REMOTE_DIR/bundle/VERSION; sha256sum $REMOTE_DIR/ext/moraine.duckdb_extension 2>/dev/null | cut -c1-16 || shasum -a 256 $REMOTE_DIR/ext/moraine.duckdb_extension | cut -c1-16")"
         ) &
@@ -203,6 +207,25 @@ do_deploy() {
     wait
     # 本地（控制机）也需要 classpath 来运行 E24Load
     echo "$cp" > "$RESULTS/driver.cp"
+}
+
+# 集群启动时执行 LOAD httpfs，只认本机扩展目录里已安装的 httpfs。没有就装上：
+# 给了 HTTPFS_EXT（与节点平台一致的 httpfs.duckdb_extension）就复制过去，否则在节点上从 extensions.duckdb.org 下载。
+install_httpfs() {
+    local host=$1 ver plat dir
+    ver=v$(sed -n '/<artifactId>duckdb_jdbc</{n;s/.*<version>\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p;}' "$ROOT/dbserver/pom.xml")
+    plat=$(on "$host" 'case $(uname -s)-$(uname -m) in Linux-x86_64) echo linux_amd64;; Linux-aarch64) echo linux_arm64;; Darwin-arm64) echo osx_arm64;; *) echo unknown;; esac')
+    dir="\$HOME/.duckdb/extensions/$ver/$plat"
+    if on "$host" "[ -s $dir/httpfs.duckdb_extension ]"; then return 0; fi
+    if [ -n "${HTTPFS_EXT:-}" ]; then
+        on "$host" "mkdir -p $dir"
+        copy_to "$host" "$HTTPFS_EXT" "/tmp/httpfs.duckdb_extension.e24"
+        on "$host" "mv /tmp/httpfs.duckdb_extension.e24 $dir/httpfs.duckdb_extension"
+    else
+        on "$host" "mkdir -p $dir && curl -fsS -m 300 https://extensions.duckdb.org/$ver/$plat/httpfs.duckdb_extension.gz | gunzip > $dir/httpfs.duckdb_extension.part && mv $dir/httpfs.duckdb_extension.part $dir/httpfs.duckdb_extension" \
+            || { log "$host: cannot download httpfs $ver/$plat; set HTTPFS_EXT to a copy of https://extensions.duckdb.org/$ver/$plat/httpfs.duckdb_extension.gz (gunzipped)"; return 1; }
+    fi
+    log "$host: httpfs $ver/$plat installed"
 }
 
 # ---------------------------------------------------------------- nodes

@@ -55,6 +55,27 @@ systemctl disable --now firewalld 2>/dev/null; systemctl enable --now chronyd
 java -version 2>&1 | head -1        # 必须是 21；装了多个 JDK 时用 alternatives --config java 选 21
 ```
 
+**`java` 找不到时**（这批 Rocky 9.9 虚拟机上遇到过：`java_sdk_21` 的链接不完整，`/usr/bin/java` 解析不到），直接把 alternatives 指向真实的 JDK，在 driver 和每台节点上执行：
+
+```bash
+j=$(ls -d /usr/lib/jvm/java-21-openjdk-21*/ | head -1)
+alternatives --install /usr/bin/java java ${j}bin/java 2100 && alternatives --set java ${j}bin/java
+[ -x ${j}bin/javac ] && alternatives --install /usr/bin/javac javac ${j}bin/javac 2100 && alternatives --set javac ${j}bin/javac
+java -version 2>&1 | head -1
+```
+
+**curl 要换成 8.x**：Rocky 9 自带的 curl 7.76 用 `--aws-sigv4` 访问 SILO 会被拒绝（`headers present ... not signed`）。`check` 的带宽测试和第 3 节建 bucket 都要用它。在 driver 上装静态版，再发到 6 台节点：
+
+```bash
+mkdir -p /root/curl8 && cd /root/curl8
+curl -fLO https://github.com/stunnel/static-curl/releases/download/8.24.0/curl-linux-x86_64-musl-8.24.0.tar.xz
+tar -xJf curl-linux-x86_64-musl-8.24.0.tar.xz && grep ' curl$' SHA256SUMS | sha256sum -c      # curl: OK
+install -m 755 curl /usr/local/bin/curl && hash -r && curl -V | head -1                          # curl 8.24.0
+for ip in 11 12 13 14 15 16; do scp /usr/local/bin/curl root@192.168.6.$ip:/usr/local/bin/curl; done
+```
+
+`/usr/local/bin` 在 PATH 里排在 `/usr/bin` 前面，装好后 `curl` 就是 8.24。
+
 **Maven 必须是 3.9.16**（项目的 enforcer 规则要求恰好这个版本，dnf 里的版本不行）：
 
 ```bash
@@ -167,7 +188,7 @@ export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
 ## 7. 执行
 
 ```bash
-./e24.sh deploy                     # 编译并把运行包、扩展、凭据发到 6 台节点；第一次要下载依赖，约 5–10 分钟
+./e24.sh deploy                     # 编译并把运行包、扩展、凭据发到 6 台节点，并给节点装好 httpfs；第一次要下载依赖，约 5–10 分钟
 ./e24.sh load 600000000             # 写入 6 亿行；最后打印 facts 的大小，应约 9–10 GB
 nohup ./e24.sh run rest 1,2,3,4,5,6 > run-rest.log 2>&1 &
 ```
@@ -175,6 +196,8 @@ nohup ./e24.sh run rest 1,2,3,4,5,6 > run-rest.log 2>&1 &
 - REST 模式约 45 分钟：启动加预热约 4 分钟，6 个规模各约 5.5 分钟。
 - 看进度：`tail -f run-rest.log`，每个规模结束时有一行 `rest n=K: "qps": ..., errors 0`。
 - 可以断开 SSH，任务在后台继续。
+
+`deploy` 会检查每台节点的 DuckDB 扩展目录（`~/.duckdb/extensions/v2.0.1/linux_amd64/`）里有没有 httpfs，没有就在节点上从 extensions.duckdb.org 下载。节点不能上外网时，先在 driver 上下载并解压 `https://extensions.duckdb.org/v2.0.1/linux_amd64/httpfs.duckdb_extension.gz`，在 `e24.env` 里写 `HTTPFS_EXT=<解压后的文件>`，`deploy` 会把它复制过去。
 
 REST 跑完后，再跑转发模式对照（约 25 分钟）并汇总：
 
@@ -208,7 +231,10 @@ git add results-pve && git commit -m "e24: PVE results" && git push origin HEAD:
 | --- | --- |
 | `mvn` 报 `RequireMavenVersion` | Maven 不是 3.9.16，按第 2 节安装，并确认 `which mvn` 指向 `/opt/apache-maven-3.9.16` |
 | `mvn` 报 `RequireJavaVersion` 或编译错误 `release 21` | driver 的 Java 不是 21：`alternatives --config java`、`alternatives --config javac` 都选 21 |
-| `check` 里某台的 java 显示 `none` | 那台没装 Java，按第 2 节在那台上安装 |
+| `check` 里某台的 java 显示 `none` | 那台没装 Java 或 `/usr/bin/java` 解析不到，按第 2 节处理 |
+| `check` 报 `upload failed`，或建 bucket 返回 400/403 并提到 `not signed` | curl 太旧，按第 2 节装 curl 8.24 |
+| `deploy` 报 `cannot download httpfs` | 节点上不了外网，按第 7 节设 `HTTPFS_EXT` |
+| 节点日志里 attach 一直失败，提到 httpfs | 同上，httpfs 没装到节点上 |
 | `n1 did not become primary in 120 s` | 看 `ssh root@192.168.6.11 tail -50 /opt/e24/nodes/n1/node.out`：凭据错、bucket 不存在、连不上 silo 是最常见的原因 |
 | `no 'serves as a member' in 120 s` | 看那台节点的 `/opt/e24/nodes/<id>/node.log`。成员连不上主节点的 18432 端口时，日志里有 `does not serve REST at ...` |
 | `load` 很慢（每批超过 1 分钟） | 看 silo 的磁盘和 CPU：`ssh root@192.168.6.17 top`；交回时注明 |
