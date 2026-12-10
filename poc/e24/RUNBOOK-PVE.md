@@ -109,12 +109,23 @@ curl -s -o /dev/null -w '%{http_code}\n' --aws-sigv4 "aws:amz:us-east-1:s3" --us
 
 ## 4. moraine 扩展
 
-需要 Linux x86-64 的 `moraine.duckdb_extension`（fork `poc-restapi` 分支的 CI 构建），由负责人提供。放到 driver 上：
+用 fork `poc-restapi` 分支（`fc54755`）的 Linux x86-64 CI 构建：
+
+| 项 | 值 |
+| --- | --- |
+| 下载 | [moraine-v2.0.1-extension-linux_amd64](https://github.com/robotslacker/moraine/actions/runs/48494336340/artifacts/16377179589)（run 48494336340，需登录 GitHub，保留到 2027-03-10） |
+| zip 的 sha256 | `2781905cf0ed89fed811041a8e5d0fa4da82f3d298407e0a054499770214d2f3` |
+| 解压后 `moraine.duckdb_extension` 的 sha256 | `57eb7f58fcb3abc881e29406211c398f847e4cd28d615e439bd48e6d2a1a7556`（241,314,566 字节） |
+
+zip 里还有一个 `test-support/` 目录，是 CI 自用的，不用管。把 zip 传到 driver 后：
 
 ```bash
-mkdir -p /root/e24 && cp moraine.duckdb_extension /root/e24/
-sha256sum /root/e24/moraine.duckdb_extension      # 与负责人给的 sha256 核对
+mkdir -p /root/e24 && cd /root/e24
+unzip -o moraine-v2.0.1-extension-linux_amd64.zip moraine.duckdb_extension
+sha256sum moraine.duckdb_extension      # 57eb7f58fcb3abc881e29406211c398f847e4cd28d615e439bd48e6d2a1a7556
 ```
+
+`unzip` 没装的话：`dnf install -y unzip`。
 
 ## 5. 取代码、填配置
 
