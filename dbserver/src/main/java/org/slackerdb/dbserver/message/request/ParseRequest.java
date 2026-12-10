@@ -15,6 +15,7 @@ import org.slackerdb.dbserver.message.response.ParseComplete;
 import org.slackerdb.dbserver.sql.SQLReplacer;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.sql.ImplicitTransaction;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.plsql.detect.PlSqlDetector;
@@ -135,6 +136,13 @@ public class ParseRequest extends PostgresRequest {
         if (rejectIfStatementCacheFull(ctx, request, out)) {
             out.close();
             return;
+        }
+
+        // 隐式事务只容纳普通查询：其他任何语句（BEGIN/COMMIT、DML、DDL、COPY、维护函数……）之前先提交，
+        // 让它们照旧在自动提交或客户端自己的事务里执行
+        DBSession implicitSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
+        if (implicitSession.inImplicitTransaction() && !ImplicitTransaction.isPlainQuery(parseRequest.sql)) {
+            implicitSession.endImplicitTransaction(true);
         }
 
         if (this.dbInstance.instanceSuspendForSecretKey)
@@ -388,6 +396,10 @@ public class ParseRequest extends PostgresRequest {
 
         try {
             Connection conn = this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection;
+            // 自动提交下的普通查询：prepare 与随后的 execute 共用一个事务，到 Sync 提交
+            if (!implicitSession.inTransaction() && ImplicitTransaction.isPlainQuery(executeSQL)) {
+                implicitSession.beginImplicitTransaction();
+            }
             PreparedStatement preparedStatement = conn.prepareStatement(executeSQL);
 
             ParseComplete parseComplete = new ParseComplete(this.dbInstance);

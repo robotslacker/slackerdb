@@ -115,6 +115,53 @@ public class DBSession {
         transactionState = TransactionState.IN_TRANSACTION;
     }
 
+    /**
+     * 自动提交下一条普通查询的 prepare 与 execute 共用的 DuckDB 事务，见
+     * {@link org.slackerdb.dbserver.sql.ImplicitTransaction}。它不是事务块：
+     * {@link #transactionState} 保持 IDLE，ReadyForQuery 仍回 'I'。
+     */
+    private volatile boolean implicitTransaction = false;
+
+    public boolean inImplicitTransaction() {
+        return implicitTransaction;
+    }
+
+    /** 开启隐式事务；已在事务（显式或隐式）中、或 BEGIN 失败时保持原样（退回自动提交，只是少了优化）。 */
+    public void beginImplicitTransaction() {
+        if (implicitTransaction || transactionState != TransactionState.IDLE || copyOwnTransaction || dbConnection == null) {
+            return;
+        }
+        try (Statement statement = dbConnection.createStatement()) {
+            statement.execute("BEGIN TRANSACTION");
+            implicitTransaction = true;
+        } catch (SQLException e) {
+            dbInstance.logger.debug("[SERVER] Implicit transaction not started: {}", e.getMessage());
+        }
+    }
+
+    /** 结束隐式事务（没有就什么都不做）。提交失败时回滚并记日志：隐式事务里只有只读查询，结果已经发给客户端。 */
+    public void endImplicitTransaction(boolean commit) {
+        if (!implicitTransaction) {
+            return;
+        }
+        implicitTransaction = false;
+        try (Statement statement = dbConnection.createStatement()) {
+            statement.execute(commit ? "COMMIT" : "ROLLBACK");
+        } catch (SQLException e) {
+            if (isNoActiveTransaction(e)) {
+                return;
+            }
+            dbInstance.logger.warn("[SERVER] Ending the implicit query transaction failed: {}", e.getMessage());
+            if (commit) {
+                try (Statement statement = dbConnection.createStatement()) {
+                    statement.execute("ROLLBACK");
+                } catch (SQLException ignored) {
+                    // 已经没有事务
+                }
+            }
+        }
+    }
+
     /** 结束事务块（COMMIT / ROLLBACK / ABORT / END）。 */
     public void endTransaction() {
         transactionState = TransactionState.IDLE;
@@ -132,6 +179,8 @@ public class DBSession {
      * 只有确实处于事务块中时才需要标记，自动提交模式下的单条语句失败不影响会话状态。</p>
      */
     public void markTransactionFailed() {
+        // 隐式事务里出错：回滚（PG 语义下隐式事务块出错即整体放弃），会话仍是空闲状态
+        endImplicitTransaction(false);
         if (transactionState == TransactionState.IN_TRANSACTION) {
             transactionState = TransactionState.FAILED;
         }
@@ -586,6 +635,7 @@ public class DBSession {
             }
         } finally {
             copyOwnTransaction = false;
+            implicitTransaction = false;
             transactionState = TransactionState.IDLE;
             if (dbConnection != null) {
                 try {

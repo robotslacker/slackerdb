@@ -23,6 +23,7 @@ import org.slackerdb.dbserver.sql.SqlCommentStripper;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.sql.ImplicitTransaction;
 import org.slackerdb.dbserver.sql.antlr.CopyVisitor;
 import org.slackerdb.plsql.PlSqlEngine;
 import org.slackerdb.plsql.PlSqlException;
@@ -145,6 +146,9 @@ public class QueryRequest  extends PostgresRequest {
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingTime = LocalDateTime.now();
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        // 扩展协议留下的隐式事务（没等到 Sync 就来了简单查询）：先提交
+        this.dbInstance.getSession(getCurrentSessionId(ctx)).endImplicitTransaction(true);
 
         // 本次语句在 SQL 历史表里的记录 ID：-1 = 还没登记。
         // 声明在 try 之外，这样异常分支也能把它收尾（否则失败的语句会永远停在"进行中"）。
@@ -447,6 +451,11 @@ public class QueryRequest  extends PostgresRequest {
             // 先登记再 prepare/execute：prepare 阶段就可能失败（语法错误），
             // 登记放在前面才能保证"失败的语句也进历史"，并且会被 catch 分支收尾。
             sqlHistoryId = insertSqlHistory(ctx);
+            // 自动提交下的普通查询：prepare 与 execute 共用一个事务（见 ImplicitTransaction）；
+            // 出错时由 catch 分支的 markTransactionFailed() 回滚
+            if (!simpleQuerySession.inTransaction() && ImplicitTransaction.isPlainQuery(sql)) {
+                simpleQuerySession.beginImplicitTransaction();
+            }
             PreparedStatement preparedStatement =
                     simpleQuerySession.dbConnection.prepareStatement(sql);
             // 登记"正在执行"的句柄，让 CancelRequest / KILL SESSION 能真正取消简单查询。
@@ -530,6 +539,9 @@ public class QueryRequest  extends PostgresRequest {
                             closeException.getMessage());
                 }
             }
+
+            // 隐式事务到此结束（只有只读查询，提交不会冲突）
+            simpleQuerySession.endImplicitTransaction(true);
 
             // 执行完成后更新事务状态机。
             // 注意：这里必须放在"错误分支"之外判断失败——事务块内任何语句失败都会
