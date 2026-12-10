@@ -1,0 +1,204 @@
+# E24 执行手册：PVE 测试环境
+
+本文写给执行测试的 Linux 同事，按顺序照做即可。测试目的和原理见 [README.md](README.md)。
+
+## 0. 机器
+
+8 台都是 Rocky Linux 9.9 虚拟机，完全用于测试，可以随意处理；`yum`/`dnf` 可用，root 用户可以免密登录。
+
+| IP | 名称 | 角色 | 配置 |
+| --- | --- | --- | --- |
+| 192.168.6.11 | n1 | dbserver 节点，启动时成为主节点 | 8 vCPU、32 GB |
+| 192.168.6.12 | n2 | dbserver 节点 | 8 vCPU、32 GB |
+| 192.168.6.13 | n3 | dbserver 节点 | 8 vCPU、32 GB |
+| 192.168.6.14 | n4 | dbserver 节点 | 8 vCPU、32 GB |
+| 192.168.6.15 | n5 | dbserver 节点 | 8 vCPU、32 GB |
+| 192.168.6.16 | n6 | dbserver 节点 | 8 vCPU、32 GB |
+| 192.168.6.17 | silo | S3 兼容存储（SILO），数据盘在 SSD 上 | 4 vCPU、16 GB |
+| 192.168.6.18 | driver | 控制机：编译、发布、压测、汇总，**以下命令除第 3 节外都在这台上执行** | 4 vCPU、8 GB |
+
+PVE 宿主机的 CPU 绑定、NUMA 和网卡设置已经做好（见 README 第 2 节），不用再动。
+
+## 1. driver 能免密登录其他 7 台
+
+在 driver 上执行：
+
+```bash
+for ip in 11 12 13 14 15 16 17; do ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new root@192.168.6.$ip hostname; done
+```
+
+7 台都打印出主机名才算通过。若要求输入密码：
+
+```bash
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519
+for ip in 11 12 13 14 15 16 17; do ssh-copy-id root@192.168.6.$ip; done
+```
+
+## 2. 安装软件
+
+**节点和 silo（在 driver 上批量执行）：**
+
+```bash
+for ip in 11 12 13 14 15 16 17; do
+  ssh root@192.168.6.$ip 'dnf install -y java-21-openjdk-headless iproute procps-ng iputils curl tar chrony \
+    && systemctl disable --now firewalld 2>/dev/null; systemctl enable --now chronyd; java -version 2>&1 | head -1'
+done
+```
+
+每台最后都应打印 `openjdk version "21...`。这里把 firewalld 关掉了：节点之间要用 5432（PG）和 18432（REST）端口，所有机器要访问 silo 的 9000 端口。测试机这样处理最省事。
+
+**driver 自己：**
+
+```bash
+dnf install -y java-21-openjdk-devel git python3 bc curl tar iputils chrony
+systemctl disable --now firewalld 2>/dev/null; systemctl enable --now chronyd
+java -version 2>&1 | head -1        # 必须是 21；装了多个 JDK 时用 alternatives --config java 选 21
+```
+
+**Maven 必须是 3.9.16**（项目的 enforcer 规则要求恰好这个版本，dnf 里的版本不行）：
+
+```bash
+cd /opt
+curl -fLO https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz
+echo "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6  apache-maven-3.9.16-bin.tar.gz" | sha512sum -c
+tar -xzf apache-maven-3.9.16-bin.tar.gz
+echo 'export PATH=/opt/apache-maven-3.9.16/bin:$PATH' > /etc/profile.d/maven.sh && . /etc/profile.d/maven.sh
+mvn -v | head -1                    # Apache Maven 3.9.16
+```
+
+driver 编译时要从 Maven Central 下载依赖，需要能上外网。
+
+## 3. 在 silo 上启动 SILO
+
+登录 192.168.6.17。用户名和密码由你自己定，下面以 `<S3用户>`、`<S3密码>` 表示（密码至少 8 位）。它们只用于这套测试存储，**不要写进任何提交的文件**。
+
+```bash
+mkdir -p /opt/silo /data/silo && cd /opt/silo
+curl -fLO https://github.com/pgsty/silo/releases/download/RELEASE.2026-12-07T07-00-00Z/silo_20261207070000.0.0_linux_amd64.tar.gz
+curl -fLO https://github.com/pgsty/silo/releases/download/RELEASE.2026-12-07T07-00-00Z/silo_20261207070000.0.0_checksums.txt
+grep '_linux_amd64.tar.gz$' silo_20261207070000.0.0_checksums.txt | sha256sum -c      # OK
+tar -xzf silo_20261207070000.0.0_linux_amd64.tar.gz
+ls -l /opt/silo                     # 应有可执行文件 silo
+
+cat > /etc/systemd/system/silo.service <<'EOF'
+[Unit]
+Description=SILO (S3) for E24
+After=network-online.target
+[Service]
+Environment=MINIO_ROOT_USER=<S3用户>
+Environment=MINIO_ROOT_PASSWORD=<S3密码>
+ExecStart=/opt/silo/silo server /data/silo --address 0.0.0.0:9000 --console-address 0.0.0.0:9001
+Restart=always
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 600 /etc/systemd/system/silo.service
+systemctl daemon-reload && systemctl enable --now silo
+sleep 3; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9000/minio/health/live    # 200
+```
+
+`/data/silo` 在根盘上，根盘就是 SSD。
+
+回到 driver，建 bucket `e24`：
+
+```bash
+export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
+curl -s -o /dev/null -w '%{http_code}\n' --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT http://192.168.6.17:9000/e24      # 200
+```
+
+## 4. moraine 扩展
+
+需要 Linux x86-64 的 `moraine.duckdb_extension`（fork `poc-restapi` 分支的 CI 构建），由负责人提供。放到 driver 上：
+
+```bash
+mkdir -p /root/e24 && cp moraine.duckdb_extension /root/e24/
+sha256sum /root/e24/moraine.duckdb_extension      # 与负责人给的 sha256 核对
+```
+
+## 5. 取代码、填配置
+
+在 driver 上：
+
+```bash
+cd /root && git clone -b poc-restapi https://gitee.com/RobotSlacker/slackerdb.git
+cd /root/slackerdb/poc/e24
+cp hosts.pve hosts                  # 这套环境的机器清单，不用改
+cp e24.env.example e24.env
+sed -i -e 's|^BUCKET=.*|BUCKET=e24|' -e 's|^PREFIX=.*|PREFIX=e24-1|' \
+       -e 's|^MORAINE_EXT=.*|MORAINE_EXT=/root/e24/moraine.duckdb_extension|' e24.env
+grep -vE '^\s*(#|$)' e24.env        # 核对
+```
+
+`e24.env` 里其他参数保持默认：每节点 4 个并发、`MEMORY_LIMIT=20GB`、`JOPTS=-Xmx4g`。
+
+**以下每次新开终端都要先执行**（凭据只放在环境变量里）：
+
+```bash
+cd /root/slackerdb/poc/e24
+export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
+```
+
+## 6. 检查
+
+```bash
+./e24.sh check
+```
+
+约 2 分钟。会检查每台节点的 CPU、内存、Java、磁盘和到 silo 的延迟，并让 6 台节点同时从 silo 下载 1 GB，测带宽。最后的 `verdict` 部分：
+
+- 有 `FAIL`：先处理。常见原因是 Java 不是 21，或者某台机器连不上；
+- `WARN`：照提示处理，或记录下来；
+- 预期是 `OK: REST connection limit of the primary (32) covers 6 nodes x 4 threads`，S3 带宽是每秒几百 MB 以上。
+
+**把 `results/check.txt` 交给负责人确认后，再继续第 7 节。**
+
+## 7. 执行
+
+```bash
+./e24.sh deploy                     # 编译并把运行包、扩展、凭据发到 6 台节点；第一次要下载依赖，约 5–10 分钟
+./e24.sh load 600000000             # 写入 6 亿行；最后打印 facts 的大小，应约 9–10 GB
+nohup ./e24.sh run rest 1,2,3,4,5,6 > run-rest.log 2>&1 &
+```
+
+- REST 模式约 45 分钟：启动加预热约 4 分钟，6 个规模各约 5.5 分钟。
+- 看进度：`tail -f run-rest.log`，每个规模结束时有一行 `rest n=K: "qps": ..., errors 0`。
+- 可以断开 SSH，任务在后台继续。
+
+REST 跑完后，再跑转发模式对照（约 25 分钟）并汇总：
+
+```bash
+nohup ./e24.sh run forward 1,3,6 > run-forward.log 2>&1 &
+# 跑完后
+./e24.sh report                     # 生成 results/report.md
+```
+
+**中途要停：** `pkill -f e24.sh; pkill -f E24Load; ./e24.sh stop`
+
+**查看状态：** `./e24.sh status` 列出各节点是否在运行、谁是主节点、谁是成员。
+
+## 8. 交回
+
+```bash
+cd /root/slackerdb/poc/e24
+tar -czf /root/e24-results-$(date +%Y%m%d).tgz results run-*.log
+```
+
+把这个 tgz 交给负责人。也可以直接提交到仓库：
+
+```bash
+mkdir -p results-pve && cp -r results/* run-*.log results-pve/ && rm -f results-pve/bundle.tgz results-pve/driver.cp
+git add results-pve && git commit -m "e24: PVE results" && git push origin HEAD:poc-restapi
+```
+
+## 9. 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| `mvn` 报 `RequireMavenVersion` | Maven 不是 3.9.16，按第 2 节安装，并确认 `which mvn` 指向 `/opt/apache-maven-3.9.16` |
+| `mvn` 报 `RequireJavaVersion` 或编译错误 `release 21` | driver 的 Java 不是 21：`alternatives --config java`、`alternatives --config javac` 都选 21 |
+| `check` 里某台的 java 显示 `none` | 那台没装 Java，按第 2 节在那台上安装 |
+| `n1 did not become primary in 120 s` | 看 `ssh root@192.168.6.11 tail -50 /opt/e24/nodes/n1/node.out`：凭据错、bucket 不存在、连不上 silo 是最常见的原因 |
+| `no 'serves as a member' in 120 s` | 看那台节点的 `/opt/e24/nodes/<id>/node.log`。成员连不上主节点的 18432 端口时，日志里有 `does not serve REST at ...` |
+| `load` 很慢（每批超过 1 分钟） | 看 silo 的磁盘和 CPU：`ssh root@192.168.6.17 top`；交回时注明 |
+| 结果里有错误（`errors` 不为 0） | `results/report.md` 末尾列出了最后一次的错误原文，连同 `results/` 一起交回 |
