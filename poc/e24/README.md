@@ -55,6 +55,34 @@ Mac 单机上已经验证过：REST 模式下查询确实分散到 3 个节点�
 
 15 台够用。节点数从 1 到 13，足够画出扩展曲线；压测客户端只取回很小的结果集，一台 `driver` 足够。
 
+### 在一台 PVE 宿主机上（64 核、512 GB）
+
+所有虚拟机共用同一台宿主机的 CPU，因此测到的是「同一份 CPU 分给更多节点时，吞吐能否随之增长」，而不是真正的多机。规则只有一条：**最大规模时所有虚拟机的 vCPU 加起来，不能超过宿主机的物理核数**。一旦超分，节点越多，每个节点越慢，扩展曲线就失去意义。
+
+先在 PVE 宿主机上执行 `lscpu`，看 `Thread(s) per core`：
+
+| 宿主机 | 节点 | SILO | driver | 留给宿主机 | 规模 |
+| --- | --- | --- | --- | --- | --- |
+| 64 个物理核（`Thread(s) per core: 1`，或 128 个逻辑 CPU） | 6 台 × 8 vCPU、32 GB | 4 vCPU、16 GB、SSD 数据盘 ≥ 50 GB | 4 vCPU、8 GB | 8 核 | `run rest 1,2,3,4,6`、`run forward 1,3,6` |
+| 32 核 × 2 超线程（64 个逻辑 CPU） | 4 台 × 8 vCPU、32 GB（占 32 个逻辑 CPU，约 16 个物理核） | 4 vCPU、16 GB | 4 vCPU、8 GB | 其余 | `run rest 1,2,3,4`、`run forward 1,4` |
+
+- **为什么每个节点 8 vCPU，而不是更多、更小的节点。** 单个查询会用满节点的所有 vCPU。8 vCPU 的节点更接近生产上的节点，主节点的 REST 连接上限是 4 × max(8, 7) = 32，6 个节点 × 每节点 4 个并发 = 24，在上限之内。13 台 4 vCPU 的节点能把曲线画得更长，但每个节点太小，主节点的连接上限也只够每节点 2 个并发。
+- **超线程时只用一半。** 同一物理核上的两个超线程合起来只比一个核快约 20–30%。把节点排满全部逻辑 CPU，后面几个规模的增长会被超线程吃掉，看起来像是软件扩展不好。
+- **宿主机要留余量。** 宿主机自己、虚拟网桥和 SILO 的磁盘 I/O 都要 CPU。
+
+PVE 里每台虚拟机的设置：
+
+- **CPU 类型选 `host`。** DuckDB 会用到 AVX2 等指令集，默认的 `kvm64` 会让查询明显变慢。
+- **关闭内存气球（Ballooning）。** 内存固定分配。宿主机 512 GB 足够：6 × 32 + 16 + 8 = 216 GB。
+- **网卡用 VirtIO，接同一个网桥。** 打开 Multiqueue，队列数等于 vCPU 数。虚拟机之间的流量不经过物理网卡，带宽不是问题，`WARM` 用默认的 180 秒即可。
+- **SILO 的数据盘放在 SSD 存储上。** 用 VirtIO SCSI；如果宿主机是 NUMA，SILO 与节点不必刻意分开。
+- **CPU 绑定（可选，建议）。** 在 `CPU affinity` 里，给每台节点固定一组不重叠的物理核，并让同一台虚拟机的核落在同一个 NUMA 节点内。不绑定也能测，只是结果的波动会大一些。
+- **测试期间宿主机不跑其他虚拟机的负载。**
+
+架构是 Linux x86-64，需要 moraine 的 Linux x86-64 构建：在 fork 的 Actions 里触发「Fork Linux x86-64」，ref 选 `poc-restapi`。
+
+按这样分配时，`hosts` 只写 6 行（或 4 行）`node`；`e24.env` 保持 `THREADS_PER_NODE=4`、`MEMORY_LIMIT=20GB`、`JOPTS=-Xmx4g`；数据量照旧用 6 亿行（约 9.4 GB）。
+
 ## 3. 准备
 
 在 `driver` 上：
@@ -75,9 +103,9 @@ export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # SILO 的账号，不�
 ./e24.sh check                    # 检查机器与 S3 带宽，看最后的 verdict：有 FAIL 先解决，WARN 按提示调参数
 ./e24.sh deploy                   # 编译本分支，把运行包、扩展、凭据发到各节点
 ./e24.sh load 600000000           # 写入 6 亿行（几分钟到十几分钟），最后会打印数据量，确认远小于 MEMORY_LIMIT
-nohup ./e24.sh run rest 1,2,4,8,13 > run-rest.log 2>&1 &
+nohup ./e24.sh run rest 1,2,4,8,13 > run-rest.log 2>&1 &      # PVE 上按 2 节的表：1,2,3,4,6
 # 跑完后（约 40 分钟）再跑转发模式的对照
-nohup ./e24.sh run forward 1,4,13 > run-forward.log 2>&1 &
+nohup ./e24.sh run forward 1,4,13 > run-forward.log 2>&1 &     # PVE 上：1,3,6
 ./e24.sh report                   # 汇总到 results/report.md
 ```
 
