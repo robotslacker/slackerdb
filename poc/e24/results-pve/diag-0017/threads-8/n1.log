@@ -1,0 +1,18 @@
+2026-12-10 22:55:36.732 INFO  lake - [SERVER] SlackerDB server starting (PID:78156)...
+2026-12-10 22:55:36.734 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-10 22:55:36.734 INFO  lake - [SERVER] Build Time: 2026-12-10 22:51:02 +08:00
+2026-12-10 22:55:36.743 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=e24, nodeId=n1, address=192.168.6.11:5432, lease=s3://e24/e24-1/lease.json, s3Endpoint=http://192.168.6.17:9000, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, mode=REST, restAddress=192.168.6.11:18432, restToken=none]
+2026-12-10 22:55:38.370 INFO  lake - [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
+2026-12-10 22:55:38.373 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:46145; forwarding to the primary.
+2026-12-10 22:55:38.829 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-10 22:55:39.427 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-10 22:55:39.577 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://e24/e24-1/lake' with data path 's3://e24/e24-1/data/'.
+2026-12-10 22:55:39.644 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://e24/e24-1/lake_sys).
+2026-12-10 22:55:39.651 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://0.0.0.0:18432/lake.
+2026-12-10 22:55:39.652 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://0.0.0.0:18432/sys.
+2026-12-10 22:55:39.823 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 0.0.0.0:5432
+2026-12-10 22:55:39.835 INFO  lake - [SERVER][STARTUP    ] Instance opened at 0.0.0.0:5432 successful.
+2026-12-10 22:55:39.836 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-10 22:55:39.836 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-10 22:55:39.852 INFO  lake - [SERVER] Server is fully operational.
+2026-12-10 22:55:39.856 INFO  lake - [CLUSTER] Node n1 is primary for term 52 (attach 1022 ms).

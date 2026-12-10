@@ -1,0 +1,4 @@
+8
+BIOS Model name:                         pc-i440fx-10.1
+               total        used        free      shared  buff/cache   available
+Mem:              31           1          28           0           2          29

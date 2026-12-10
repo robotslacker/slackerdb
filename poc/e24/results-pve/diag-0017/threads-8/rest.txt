@@ -1,0 +1,9 @@
+REST requests seen on port 18432: 1825
+
+case        queries  REST req/query  server ms/query  per endpoint: count/query, server ms (mean), response KB (mean)
+select1         200            0.00             0.00  
+dim             200            3.00             8.05  /v1/lake/snapshots/latest 2.00, 0.58 ms, 0.2 KB; /v1/lake/tables/1/scan 1.00, 6.89 ms, 6.5 KB
+point           200            3.00            13.91  /v1/lake/snapshots/latest 2.00, 0.68 ms, 0.2 KB; /v1/lake/tables/2/scan 1.00, 12.56 ms, 6.8 KB
+point_txn       200            1.00            12.12  /v1/lake/tables/2/scan 1.00, 12.12 ms, 6.2 KB
+range            50            3.00            14.44  /v1/lake/snapshots/latest 2.00, 0.80 ms, 0.2 KB; /v1/lake/tables/2/scan 1.00, 12.83 ms, 6.6 KB
+join             50            4.00            21.64  /v1/lake/snapshots/latest 2.00, 0.84 ms, 0.2 KB; /v1/lake/tables/1/scan 1.00, 7.42 ms, 6.5 KB; /v1/lake/tables/2/scan 1.00, 12.53 ms, 7.1 KB

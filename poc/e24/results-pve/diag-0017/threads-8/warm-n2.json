@@ -1,0 +1,1 @@
+{"node": "192.168.6.12:5432", "concurrency": 1, "rounds": 2, "wall_s": 18.7, "queries_per_s": 0.107, "errors": 0, "count": 2, "mean_ms": 8790.38, "p50_ms": 5904.5, "p95_ms": 11676.2, "max_ms": 11676.2}

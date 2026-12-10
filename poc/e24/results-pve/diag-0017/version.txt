@@ -1,0 +1,2 @@
+a97a02d3 poc: e24 runbook: re-test with DuckLake patch 0017 on PVE
+moraine extension on 192.168.6.11: a00c87ed6c8c78fe1daf7d0524592a233bbdc7d6007ce6a84a23a3ca2af02c63

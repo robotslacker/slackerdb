@@ -65,7 +65,34 @@ join 1.6（628 / 726 ms）、point 3.4（66 / 106 ms）。主节点 REST 连接�
 - `rest-cluster/`、`forward-cluster/`：启动日志、各节点 `node.log`。
 - `run-steps.log`、`build.log`：执行日志与部署编译日志。
 - `diag/`：第 9 节诊断复测的原始输出（`summary.md`、`threads-default/`、`threads-8/`、本地 DuckDB 基线）。
+- `diag-0017/`：第 10 节补丁 0017 复测的原始输出（`summary.md`、`threads-8/`）。
 - 未提交 `bundle.tgz`（160 MB 构建产物）与 `driver.cp`（classpath 文本）。
+
+## 补丁 0017 复测（第 10 节）
+
+换上 moraine fork `poc-restapi` `8fb6dcc` 的扩展（zip `62ec7c28…`，`moraine.duckdb_extension` sha256
+`a00c87ed6c8c78fe1daf7d0524592a233bbdc7d6007ce6a84a23a3ca2af02c63`，241,314,566 字节），
+只重跑第 9 节 A 部分（`DIAG_THREADS=8 DIAG_CONC=1 DIAG_BASELINE=0`）。原始输出见
+[diag-0017/summary.md](diag-0017/summary.md)，`summary.md` 开头记录了 n1 上实际运行的扩展 sha256。
+
+| 查询 | 上次 req/query | 0017 req/query | 上次 n2 p50 (ms) | 0017 n2 p50 | 上次主节点服务端 ms | 0017 |
+| --- | --- | --- | --- | --- | --- | --- |
+| dim | 4 | **3** | 19.6 | 13.1 | 13.8 | 8.05 |
+| point | 4 | **3** | 36.8 | 28.4 | 21.4 | 13.91 |
+| point_txn | 1 | 1 | 25.6 | 25.2 | 12.3 | 12.12 |
+| range | 4 | **3** | 46.8 | 37.6 | 22.7 | 14.44 |
+| join | 6 | **4** | 126.3 | 110.4 | 35.0 | 21.64 |
+
+- 每条查询少一次不带过滤的 `tables/*/scan`（join 少两次），与第 10 节的预期完全一致；
+  `point_txn` 是显式事务，本来就只有一次，未变。
+- n1 的 p50 没有变化（dim 6.5、point 19.5、point_txn 17.4、range 30.0、join 95.8 ms），补丁只去掉成员多发的请求，
+  不影响主节点路径。
+- 成员短查询开销明显下降：join +30.1 → **+14.6 ms**，point +17.2 → **+8.9 ms**，dim +13.1 → **+6.6 ms**，
+  range +16.7 → **+7.6 ms**；点查 n2 p50 从 36.8 降到 28.4 ms（n1 19.5 ms）。
+- B 部分 threads=8 单连接 5.83 s / 0.165 条/秒 / CPU 87%，与上一轮 5.82 s 一致，补丁不影响全表聚合。
+
+结论：补丁 0017 去掉了成员每次查询多发的整表文件列表请求，成员固定开销约减半；剩余的 1 次带过滤 scan +
+2 次 snapshot 请求是 REST 模式取元数据的最小开销。`RESTAPI-POC-PLAN.md` 中 E24 的结论不变。
 
 ## 诊断复测（第 9 节）
 

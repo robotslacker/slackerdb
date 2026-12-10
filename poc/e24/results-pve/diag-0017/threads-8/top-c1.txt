@@ -1,0 +1,30 @@
+top - 22:57:39 up  7:45,  1 user,  load average: 1.85, 0.70, 0.25
+Threads: 123 total,   8 running, 115 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 93.8 us,  2.3 sy,  0.0 ni,  3.1 id,  0.0 wa,  0.8 hi,  0.0 si,  0.0 st
+MiB Mem :  32091.8 total,  20645.7 free,   9703.9 used,   2165.2 buff/cache
+MiB Swap:  16112.0 total,  16112.0 free,      0.0 used.  22388.0 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+  78307 root      20   0   19.0g   7.9g 120108 R  99.9  25.3   0:26.60 cluster-role
+  78311 root      20   0   19.0g   7.9g 120108 R  99.9  25.3   0:26.99 cluster-role
+  78308 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:26.72 cluster-role
+  78309 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:26.81 cluster-role
+  78310 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:27.20 cluster-role
+  78312 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:27.34 cluster-role
+  78313 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:26.61 cluster-role
+  78729 root      20   0   19.0g   7.9g 120108 R  93.3  25.3   0:05.73 pg-biz-4-6
+  78317 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.36 cluster-role
+  78325 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.36 cluster-role
+  78329 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.38 cluster-role
+  78332 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.35 cluster-role
+  78333 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.37 cluster-role
+  78339 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.38 cluster-role
+  78341 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.37 cluster-role
+  78352 root      20   0   19.0g   7.9g 120108 S   6.7  25.3   0:00.27 moraine-1
+  78156 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.00 java
+  78158 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:02.05 java
+  78160 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.01 GC Thread#0
+  78161 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.00 G1 Main Marker
+  78162 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.00 G1 Conc#0
+  78163 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.00 G1 Refine#0
+  78164 root      20   0   19.0g   7.9g 120108 S   0.0  25.3   0:00.00 G1 Service
