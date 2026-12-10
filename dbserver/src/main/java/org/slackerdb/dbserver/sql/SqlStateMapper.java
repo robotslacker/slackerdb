@@ -81,6 +81,14 @@ public final class SqlStateMapper {
             return "57014";
         }
 
+        // ---- 快照已过期 ----
+        // 长事务读的快照被维护过期掉了（moraine 报 "Catalog Error: snapshot expired: snapshot N is below the
+        // retention horizon ...; re-resolve from head"）。PG 对应 72000 snapshot_too_old：事务不可能再成功，
+        // 客户端应开新事务重试。必须在下面的 Catalog Error 之前判断，否则会落成 3F000。
+        if (text.contains("snapshot expired") || text.contains("retention horizon")) {
+            return "72000";
+        }
+
         // ---- 约束类 ----
         if (text.contains("constraint error") || text.contains("constraint failed")) {
             if (text.contains("duplicate key") || text.contains("primary key")
