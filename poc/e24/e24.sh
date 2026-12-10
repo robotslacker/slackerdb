@@ -9,6 +9,7 @@
 #   e24.sh run <forward|rest> <n,n,...>   按最大的 n 启动集群、预热一次；对每个 n 只压前 n 个节点并采集资源
 #   e24.sh report                汇总 results/ 下的全部结果到 results/report.md
 #   e24.sh status                各节点进程与角色
+#   e24.sh diag                  诊断：成员上短查询多出的延迟（抓 REST 包）、全表聚合的 CPU 利用（线程数对比、脱离 dbserver 的基线）
 #
 # 配置：同目录的 e24.env（从 e24.env.example 复制）与 hosts（从 hosts.example 复制）；
 # S3 凭据只从环境变量 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 读取，deploy 时写到各节点 600 权限的 s3.env。
@@ -95,7 +96,7 @@ do_check() {
             dd if=/dev/urandom of="$RESULTS/bw.blob" bs=1048576 count="${BW_MB:-1024}" 2>/dev/null
             code=$(curl -s -m 600 --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
                 -T "$RESULTS/bw.blob" "$S3_ENDPOINT/$BUCKET/$obj" -o "$RESULTS/bw.put" -w '%{http_code}')
-            [ "$code" = 200 ] || echo "upload failed: HTTP $code $(head -c 300 "$RESULTS/bw.put" 2>/dev/null); curl $(curl -V | head -1 | cut -d' ' -f2) — if SILO says a header is not signed, this curl is too old for --aws-sigv4: use curl 8.x (RUNBOOK-PVE.md 9)"
+            [ "$code" = 200 ] || echo "upload failed: HTTP $code $(head -c 300 "$RESULTS/bw.put" 2>/dev/null); curl $(curl -V | head -1 | cut -d' ' -f2) — if SILO says a header is not signed, this curl is too old for --aws-sigv4: use curl 8.x (RUNBOOK-PVE.md section 2)"
             rm -f "$RESULTS/bw.put"
             rm -f "$RESULTS/bw.blob"
             local pids=() tmp=$RESULTS/.bw
@@ -242,6 +243,7 @@ port=${NODE_PG[$i]}
 log=$dir/node.log
 log_level=INFO
 memory_limit=$MEMORY_LIMIT
+$( [ -n "${DB_THREADS:-}" ] && echo "threads=$DB_THREADS")
 cluster.name=e24
 cluster.node_id=$id
 cluster.address=$host:${NODE_PG[$i]}
@@ -318,10 +320,10 @@ do_load() {
 # ---------------------------------------------------------------- resources
 # 在每台节点机器上每 5 秒采样一次：整机 CPU（/proc/stat）、网卡收发字节、dbserver 进程 RSS、主节点 REST 端口上的连接数
 sample_start() {
-    local tag=$1 i dir
+    local tag=$1 every=${2:-5} i dir
     for ((i = 0; i < N_NODES; i++)); do
         dir=$(node_dir "${NODE_IDS[$i]}")
-        on "${NODE_HOSTS[$i]}" "(exec nohup bash $REMOTE_DIR/bundle/sampler.sh $dir/pid ${NODE_REST[$i]} $dir/sample-$tag.txt) > /dev/null 2>&1 < /dev/null & echo \$! > $dir/sampler.pid" &
+        on "${NODE_HOSTS[$i]}" "(exec nohup bash $REMOTE_DIR/bundle/sampler.sh $dir/pid ${NODE_REST[$i]} $dir/sample-$tag.txt $every) > /dev/null 2>&1 < /dev/null & echo \$! > $dir/sampler.pid" &
     done
     wait
 }
@@ -376,6 +378,108 @@ do_run() {
     do_stop
 }
 
+# ---------------------------------------------------------------- diag
+# 两个问题：
+#   A 成员上的短查询比主节点慢约 30 ms：两边各单线程跑一组短查询（probe），同时在主节点抓 REST 端口的包，
+#     得出成员每条查询发了哪些 REST 请求、主节点各处理多久、回了多少字节。
+#   B 全表聚合 25 s 而 CPU 只有 64%：dbserver 默认 threads = 系统内存 80% 的 GB 数 / 10（32 GB 的机器是 2）。
+#     对每个线程数设置（DIAG_THREADS，默认 "default 8"）各起一次集群，测 1/2/4/8 并发的全表聚合并每秒采 CPU；
+#     再停掉集群，在 n1 上直接用 DuckDB 读同一批 Parquet（从 S3、从本地盘）做基线。
+# 只用前两个节点（n1 主、n2 成员），REST 模式。结果在 results/diag/，汇总是 results/diag/summary.md。
+do_diag() {
+    [ -f "$RESULTS/driver.cp" ] || { log "run deploy first"; exit 1; }
+    [ "$N_NODES" -ge 2 ] || { log "diag needs 2 nodes"; exit 1; }
+    local cpd; cpd=$(cat "$RESULTS/driver.cp")
+    local D=$RESULTS/diag p1=${NODE_HOSTS[0]}:${NODE_PG[0]} p2=${NODE_HOSTS[1]}:${NODE_PG[1]}
+    local h1=${NODE_HOSTS[0]} rest1=${NODE_REST[0]} dir1; dir1=$(node_dir "${NODE_IDS[0]}")
+    local E="$JAVA -cp $cpd $HERE/E24Load.java"
+    rm -rf "$D"; mkdir -p "$D"
+    local have_tcpdump=1
+    on "$h1" "command -v tcpdump >/dev/null" || { have_tcpdump=0; log "tcpdump missing on $h1 (dnf install -y tcpdump): A runs without the REST capture"; }
+    local th
+    for th in ${DIAG_THREADS:-default 8}; do
+        local out=$D/threads-$th
+        mkdir -p "$out"
+        if [ "$th" = default ]; then DB_THREADS=; else DB_THREADS=$th; fi
+        log "== diag threads=$th: starting n1 (primary) and n2 (member)"
+        if ! DB_THREADS=$DB_THREADS do_start rest 2 > "$out/start.txt" 2>&1; then
+            log "start failed, see $out/start.txt"; cat "$out/start.txt"; do_stop; return 1
+        fi
+        $E sql "$p1" "$out/settings-n1.txt" \
+            "SELECT name, value FROM duckdb_settings() WHERE name IN ('threads', 'external_threads', 'memory_limit', 'max_memory', 'enable_external_file_cache', 'enable_object_cache', 'enable_http_metadata_cache', 'preserve_insertion_order', 'worker_threads') ORDER BY 1" \
+            "SELECT version()" > /dev/null 2>&1
+        [ -f "$D/files.txt" ] || $E files "$p1" "$D/files.txt" > /dev/null 2>&1
+        log "threads=$th: warm-up, two full scans on each node"
+        $E full "$p1" 1 2 "$out/warm-n1.json" > /dev/null 2>&1 &
+        $E full "$p2" 1 2 "$out/warm-n2.json" > /dev/null 2>&1 &
+        wait
+        # A：短查询，先主节点、再成员（成员那段在主节点抓 REST 包）
+        log "threads=$th: A, short queries on n1 then n2 (capturing REST on n1)"
+        $E probe "$p1" "${DIAG_ITERS:-200}" "$out/probe-n1.json" > "$out/probe-n1.out" 2>&1
+        if [ $have_tcpdump = 1 ]; then
+            on "$h1" "(exec nohup tcpdump -i any -s 256 -U -w $dir1/rest.pcap 'tcp port $rest1') > $dir1/tcpdump.out 2>&1 < /dev/null & echo \$! > $dir1/tcpdump.pid"
+            sleep 2
+        fi
+        $E probe "$p2" "${DIAG_ITERS:-200}" "$out/probe-n2.json" > "$out/probe-n2.out" 2>&1
+        if [ $have_tcpdump = 1 ]; then
+            sleep 1
+            on "$h1" "kill \$(cat $dir1/tcpdump.pid) 2>/dev/null; sleep 1"
+            if is_local "$h1"; then cp "$dir1/rest.pcap" "$out/rest.pcap"; else scp -q $SSH_OPTS "$h1:$dir1/rest.pcap" "$out/rest.pcap"; fi
+            if [ -s "$out/rest.pcap" ]; then
+                python3 "$HERE/pcap_rest.py" "$out/rest.pcap" "$rest1" "$out/probe-n2.json" > "$out/rest.txt" 2>&1
+            else
+                echo "no capture: $(on "$h1" "cat $dir1/tcpdump.out" 2>&1 | tail -3)" > "$out/rest.txt"
+            fi
+        fi
+        $E sql "$p1" "$out/explain-n1.txt" explain-point explain-full > /dev/null 2>&1
+        $E sql "$p2" "$out/explain-n2.txt" explain-point explain-full > /dev/null 2>&1
+        # B：全表聚合并发 1/2/4/8，主节点上；每秒采样 CPU，并在每档中途截一次线程级 top
+        local c
+        for c in ${DIAG_CONC:-1 2 4 8}; do
+            local rounds=3; [ "$c" -ge 4 ] && rounds=2
+            log "threads=$th: B, $c concurrent full scan(s) x $rounds on n1"
+            sample_start "diag-$th-c$c" 1
+            ( sleep 8; on "$h1" "top -H -b -n 1 -w 200 -p \$(cat $dir1/pid) | head -30" > "$out/top-c$c.txt" 2>&1 ) &
+            $E full "$p1" "$c" "$rounds" "$out/full-n1-c$c.json" > /dev/null 2>&1
+            wait
+            on "$h1" "kill \$(cat $dir1/sampler.pid) 2>/dev/null; cat $dir1/sample-diag-$th-c$c.txt" > "$out/cpu-n1-c$c.txt"
+            local i; for ((i = 1; i < N_NODES; i++)); do on "${NODE_HOSTS[$i]}" "kill \$(cat $(node_dir "${NODE_IDS[$i]}")/sampler.pid) 2>/dev/null; true"; done
+        done
+        log "threads=$th: B, one full scan alone on the member n2"
+        $E full "$p2" 1 3 "$out/full-n2-c1.json" > /dev/null 2>&1
+        on "$h1" "cat $dir1/node.log" > "$out/n1.log" 2>/dev/null
+        on "${NODE_HOSTS[1]}" "cat $(node_dir "${NODE_IDS[1]}")/node.log" > "$out/n2.log" 2>/dev/null
+        do_stop
+    done
+    DB_THREADS=
+    # B 基线：集群已停，在 n1 上直接用 DuckDB 读同一批文件
+    if [ -s "$D/files.txt" ]; then
+        local ldir=$REMOTE_DIR/diag-local
+        copy_to "$h1" "$D/files.txt" "$REMOTE_DIR/diag-files.txt"
+        local LE="cd $REMOTE_DIR && . ./s3.env && S3_ENDPOINT=$S3_ENDPOINT $REMOTE_JAVA $JOPTS -cp \"\$(sed 's|[^:]*|$REMOTE_DIR/bundle/&|g' $REMOTE_DIR/bundle/cp.txt)\" $REMOTE_DIR/bundle/E24Load.java local $REMOTE_DIR/diag-files.txt"
+        for th in ${DIAG_LOCAL_THREADS:-2 8}; do
+            log "baseline: DuckDB on n1 reads the Parquet from S3 directly, threads=$th"
+            on "$h1" "$LE $th $MEMORY_LIMIT 3 $REMOTE_DIR/diag-local-s3-$th.json" > "$D/local-s3-$th.out" 2>&1
+            on "$h1" "cat $REMOTE_DIR/diag-local-s3-$th.json" > "$D/local-s3-$th.json" 2>/dev/null
+        done
+        if [ "${DIAG_DISK:-1}" = 1 ]; then
+            log "baseline: copying $(wc -l < "$D/files.txt" | tr -d ' ') files to the local disk of n1"
+            on "$h1" "mkdir -p $ldir && cd $ldir && . $REMOTE_DIR/s3.env && sed 's|^s3://|$S3_ENDPOINT/|' $REMOTE_DIR/diag-files.txt | xargs -P 4 -n 1 sh -c 'curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user \"\$AWS_ACCESS_KEY_ID:\$AWS_SECRET_ACCESS_KEY\" -o \"\$(basename \"\$0\")\" \"\$0\"' && du -sh $ldir" > "$D/local-copy.out" 2>&1
+            for th in ${DIAG_LOCAL_THREADS:-2 8}; do
+                log "baseline: DuckDB on n1 reads the local copy, threads=$th"
+                on "$h1" "$LE $th $MEMORY_LIMIT 3 $REMOTE_DIR/diag-local-disk-$th.json $ldir" > "$D/local-disk-$th.out" 2>&1
+                on "$h1" "cat $REMOTE_DIR/diag-local-disk-$th.json" > "$D/local-disk-$th.json" 2>/dev/null
+            done
+            on "$h1" "rm -rf $ldir"
+        fi
+    fi
+    on "$h1" "nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread'; free -g | head -2" > "$D/n1-machine.txt" 2>&1
+    git -C "$ROOT" log --oneline -1 > "$D/version.txt"
+    python3 "$HERE/diag_report.py" "$D" > "$D/summary.md" 2>&1
+    log "diag done: $D/summary.md"
+    cat "$D/summary.md"
+}
+
 do_status() {
     local i
     for ((i = 0; i < N_NODES; i++)); do
@@ -392,5 +496,6 @@ case "${1:-}" in
     run)    do_run "${2:?mode}" "${3:?n list}" ;;
     report) python3 "$HERE/report.py" "$RESULTS" ;;
     status) do_status ;;
-    *) sed -n 2,13p "$0"; exit 2 ;;
+    diag)   do_diag ;;
+    *) sed -n 2,14p "$0"; exit 2 ;;
 esac

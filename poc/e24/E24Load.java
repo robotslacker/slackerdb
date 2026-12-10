@@ -15,6 +15,19 @@ import java.util.concurrent.atomic.*;
  *       每个节点开 threadsPerNode 个连接，闭环执行查询，startAtEpochMs 时刻（0 表示立即）开始计时，
  *       结果写成 JSON。mix 形如 full:1,range:3,join:2,point:4（权重）。
  *       环境变量 WRITE_RATE（每秒插入次数，默认 0）与 WRITE_NODE（host:port）可同时加一个写入流。
+ *
+ * 诊断（e24.sh diag 调用）：
+ * probe &lt;host:port&gt; &lt;iters&gt; &lt;out.json&gt;
+ *       单线程依次测各类短查询的延迟（含 SELECT 1、事务内点查），并记下每类的起止时刻，供抓包按时间段归属 REST 请求。
+ * full  &lt;host:port&gt; &lt;concurrency&gt; &lt;rounds&gt; &lt;out.json&gt;
+ *       concurrency 个连接同时跑全表聚合，每个跑 rounds 次。
+ * sql   &lt;host:port&gt; &lt;out.txt&gt; &lt;statement&gt;...
+ *       执行语句，结果按行写成文本（EXPLAIN ANALYZE 只写计划文本）。语句可以是 full / point，表示对应的测试查询。
+ * files &lt;host:port&gt; &lt;out.txt&gt;
+ *       facts 的数据文件列表。
+ * local &lt;files.txt&gt; &lt;threads&gt; &lt;memory_limit&gt; &lt;runs&gt; &lt;out.json&gt; [dir]
+ *       不经 dbserver、DuckLake，直接用 DuckDB 对同一批 Parquet 跑全表聚合；给了 dir 就读本地副本，否则从 S3 读
+ *       （凭据取 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY，端点取 S3_ENDPOINT）。
  * </pre>
  */
 public class E24Load {
@@ -25,6 +38,12 @@ public class E24Load {
             case "load" -> load(a[1], Long.parseLong(a[2]), Long.parseLong(a[3]));
             case "run" -> run(Integer.parseInt(a[1]), Integer.parseInt(a[2]), a[3], Path.of(a[4]), Long.parseLong(a[5]),
                     Arrays.asList(a).subList(6, a.length));
+            case "probe" -> probe(a[1], Integer.parseInt(a[2]), Path.of(a[3]));
+            case "full" -> full(a[1], Integer.parseInt(a[2]), Integer.parseInt(a[3]), Path.of(a[4]));
+            case "sql" -> sql(a[1], Path.of(a[2]), Arrays.asList(a).subList(3, a.length));
+            case "files" -> files(a[1], Path.of(a[2]));
+            case "local" -> local(Path.of(a[1]), Integer.parseInt(a[2]), a[3], Integer.parseInt(a[4]), Path.of(a[5]),
+                    a.length > 6 ? a[6] : null);
             default -> throw new IllegalArgumentException(a[0]);
         }
     }
@@ -231,6 +250,187 @@ public class E24Load {
         Files.writeString(out, j.toString());
         System.out.print(j);
         System.exit(0);
+    }
+
+    // ------------------------------------------------------------ 诊断
+
+    static final String FULL = "SELECT g % 100 AS k, count(*), sum(x), avg(y) FROM facts GROUP BY k ORDER BY k";
+
+    static long maxId(Connection c) throws SQLException {
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT max(id) FROM facts")) {
+            r.next();
+            return Math.max(1, r.getLong(1));
+        }
+    }
+
+    static long timed(Statement s, String q) throws SQLException {
+        long t = System.nanoTime();
+        try (ResultSet r = s.executeQuery(q)) {
+            while (r.next()) {
+                // 读完结果
+            }
+        }
+        return (System.nanoTime() - t) / 1000;
+    }
+
+    static String stats(List<Long> us) {
+        List<Long> l = new ArrayList<>(us);
+        Collections.sort(l);
+        double mean = l.stream().mapToLong(Long::longValue).average().orElse(0) / 1000.0;
+        return "\"count\": " + l.size() + ", \"mean_ms\": " + String.format(Locale.ROOT, "%.2f", mean)
+                + ", \"p50_ms\": " + pct(l, 50) + ", \"p95_ms\": " + pct(l, 95) + ", \"max_ms\": " + pct(l, 100);
+    }
+
+    /** 单线程测各类短查询；每类先跑 5 次不计，再计 iters 次（range、join 计 iters/4 次）。 */
+    static void probe(String node, int iters, Path out) throws Exception {
+        ThreadLocalRandom rnd = ThreadLocalRandom.current();
+        StringBuilder j = new StringBuilder("{\n  \"node\": \"" + node + "\",\n  \"cases\": {");
+        try (Connection c = connect(node); Statement s = c.createStatement()) {
+            long maxId = maxId(c);
+            String[] cases = {"select1", "dim", "point", "point_txn", "range", "join"};
+            boolean first = true;
+            for (String cs : cases) {
+                int n = cs.equals("range") || cs.equals("join") ? Math.max(5, iters / 4) : iters;
+                List<Long> us = new ArrayList<>();
+                if (cs.equals("point_txn")) {
+                    c.setAutoCommit(false);
+                }
+                long from = 0;
+                for (int i = -5; i < n; i++) {
+                    if (i == 0) {
+                        from = System.currentTimeMillis();
+                    }
+                    String q = switch (cs) {
+                        case "select1" -> "SELECT 1";
+                        case "dim" -> "SELECT * FROM dim WHERE g = " + rnd.nextInt(GROUPS);
+                        case "point", "point_txn" -> sql("point", maxId, rnd);
+                        default -> sql(cs, maxId, rnd);
+                    };
+                    long t = timed(s, q);
+                    if (i >= 0) {
+                        us.add(t);
+                    }
+                }
+                long to = System.currentTimeMillis();
+                if (cs.equals("point_txn")) {
+                    c.commit();
+                    c.setAutoCommit(true);
+                }
+                j.append(first ? "\n" : ",\n").append("    \"").append(cs).append("\": {").append(stats(us))
+                        .append(", \"from_ms\": ").append(from).append(", \"to_ms\": ").append(to).append("}");
+                first = false;
+                System.out.printf("%s %s: %s%n", node, cs, stats(us));
+                Thread.sleep(1000); // 两类之间留空，抓包按时间段归属时不串
+            }
+        }
+        j.append("\n  }\n}\n");
+        Files.writeString(out, j.toString());
+    }
+
+    static void full(String node, int conc, int rounds, Path out) throws Exception {
+        List<Long> us = Collections.synchronizedList(new ArrayList<>());
+        AtomicLong errors = new AtomicLong();
+        long begin = System.nanoTime();
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < conc; i++) {
+            ts.add(Thread.ofPlatform().start(() -> {
+                try (Connection c = connect(node); Statement s = c.createStatement()) {
+                    for (int r = 0; r < rounds; r++) {
+                        us.add(timed(s, FULL));
+                    }
+                } catch (SQLException e) {
+                    errors.incrementAndGet();
+                    System.out.println("error: " + e.getMessage().split("\n")[0]);
+                }
+            }));
+        }
+        for (Thread t : ts) {
+            t.join();
+        }
+        double wall = (System.nanoTime() - begin) / 1e9;
+        String j = String.format(Locale.ROOT, "{\"node\": \"%s\", \"concurrency\": %d, \"rounds\": %d, \"wall_s\": %.1f, "
+                + "\"queries_per_s\": %.3f, \"errors\": %d, %s}%n", node, conc, rounds, wall, us.size() / wall, errors.get(), stats(us));
+        Files.writeString(out, j);
+        System.out.print(j);
+    }
+
+    static void sql(String node, Path out, List<String> statements) throws Exception {
+        StringBuilder b = new StringBuilder();
+        try (Connection c = connect(node); Statement s = c.createStatement()) {
+            long maxId = maxId(c);
+            for (String q : statements) {
+                q = switch (q) {
+                    case "full" -> FULL;
+                    case "point" -> sql("point", maxId, ThreadLocalRandom.current());
+                    case "explain-full" -> "EXPLAIN ANALYZE " + FULL;
+                    case "explain-point" -> "EXPLAIN ANALYZE " + sql("point", maxId, ThreadLocalRandom.current());
+                    default -> q;
+                };
+                b.append("-- ").append(q).append('\n');
+                long t = System.nanoTime();
+                try (ResultSet r = s.executeQuery(q)) {
+                    ResultSetMetaData m = r.getMetaData();
+                    boolean explain = q.startsWith("EXPLAIN");
+                    while (r.next()) {
+                        if (explain) {
+                            b.append(r.getString(m.getColumnCount())).append('\n');
+                            continue;
+                        }
+                        for (int i = 1; i <= m.getColumnCount(); i++) {
+                            b.append(i > 1 ? "\t" : "").append(r.getString(i));
+                        }
+                        b.append('\n');
+                    }
+                } catch (SQLException e) {
+                    b.append("error: ").append(e.getMessage().split("\n")[0]).append('\n');
+                }
+                b.append("-- ").append((System.nanoTime() - t) / 1_000_000).append(" ms\n\n");
+            }
+        }
+        Files.writeString(out, b.toString());
+    }
+
+    static void files(String node, Path out) throws Exception {
+        StringBuilder b = new StringBuilder();
+        try (Connection c = connect(node); Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("SELECT data_file FROM ducklake_list_files('lake', 'facts') ORDER BY 1")) {
+            while (r.next()) {
+                b.append(r.getString(1)).append('\n');
+            }
+        }
+        Files.writeString(out, b.toString());
+    }
+
+    static void local(Path list, int threads, String memoryLimit, int runs, Path out, String dir) throws Exception {
+        List<String> files = new ArrayList<>();
+        for (String f : Files.readAllLines(list)) {
+            if (!f.isBlank()) {
+                files.add(dir == null ? f.trim() : dir + "/" + f.trim().substring(f.trim().lastIndexOf('/') + 1));
+            }
+        }
+        String arr = "[" + String.join(", ", files.stream().map(f -> "'" + f.replace("'", "''") + "'").toList()) + "]";
+        List<Long> us = new ArrayList<>();
+        try (Connection c = DriverManager.getConnection("jdbc:duckdb:"); Statement s = c.createStatement()) {
+            s.execute("SET threads = " + threads);
+            s.execute("SET memory_limit = '" + memoryLimit + "'");
+            if (dir == null) {
+                String ep = System.getenv("S3_ENDPOINT").replaceFirst("^https?://", "");
+                s.execute("LOAD httpfs");
+                s.execute("CREATE SECRET (TYPE s3, KEY_ID '" + System.getenv("AWS_ACCESS_KEY_ID") + "', SECRET '"
+                        + System.getenv("AWS_SECRET_ACCESS_KEY") + "', REGION 'us-east-1', ENDPOINT '" + ep
+                        + "', URL_STYLE 'path', USE_SSL " + System.getenv("S3_ENDPOINT").startsWith("https") + ")");
+            }
+            String q = FULL.replace("FROM facts", "FROM read_parquet(" + arr + ")");
+            for (int i = 0; i < runs; i++) {
+                long t = timed(s, q);
+                us.add(t);
+                System.out.printf("local %s threads=%d run %d: %.1f ms%n", dir == null ? "s3" : "disk", threads, i + 1, t / 1000.0);
+            }
+        }
+        String j = String.format(Locale.ROOT, "{\"source\": \"%s\", \"threads\": %d, \"files\": %d, \"runs_ms\": %s}%n",
+                dir == null ? "s3" : "disk", threads, files.size(),
+                us.stream().map(u -> String.format(Locale.ROOT, "%.1f", u / 1000.0)).toList());
+        Files.writeString(out, j);
     }
 
     static String pct(List<Long> sorted, int p) {

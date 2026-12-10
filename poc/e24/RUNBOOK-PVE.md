@@ -225,7 +225,54 @@ mkdir -p results-pve && cp -r results/* run-*.log results-pve/ && rm -f results-
 git add results-pve && git commit -m "e24: PVE results" && git push origin HEAD:poc-restapi
 ```
 
-## 9. 常见问题
+## 9. 诊断复测（第二次上机）
+
+第一次的结果留下两个问题，这一节专门查它们：
+
+- **A：成员上的短查询比主节点慢约 30 ms。** 在主节点上抓 REST 端口的包，看成员每条查询发了哪些请求、主节点各处理了多久。
+- **B：全表聚合 25 秒，而 CPU 只用到 64%。** dbserver 默认的 DuckDB 线程数是「系统内存 80% 的 GB 数 ÷ 10」，32 GB 的节点只有 2 个线程。分别用默认值和 `threads=8` 各测一遍，再在同一台机器上脱离 dbserver，直接用 DuckDB 读同一批 Parquet 做对照。
+
+只用 n1（主节点）和 n2（成员），数据沿用第一次写入的 6 亿行，不用重新 `load`。
+
+**准备**（在 driver 上）：
+
+```bash
+cd /root/slackerdb && git pull                      # 取最新的脚本
+ssh root@192.168.6.11 'dnf install -y tcpdump'      # 抓包只在 n1 上
+cd poc/e24
+export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
+./e24.sh deploy                                     # 代码有更新，重新发布
+```
+
+`e24.env` 和 `hosts` 不用改。
+
+**执行**，约 40 分钟：
+
+```bash
+nohup ./e24.sh diag > diag.log 2>&1 &
+tail -f diag.log
+```
+
+| 步骤 | 内容 | 约用时 |
+| --- | --- | --- |
+| 启动、预热 | 以默认线程数起 n1、n2，各跑两次全表聚合，把数据读进缓存 | 3 分钟 |
+| A | n1、n2 各自单线程跑 6 类短查询，每类 200 次；跑 n2 时在 n1 上抓包 | 2 分钟 |
+| B | n1 上 1、2、4、8 个连接同时跑全表聚合，每秒采一次 CPU；n2 单独跑一次 | 10 分钟 |
+| | 改成 `threads=8`，重启集群，重复上面三步 | 10 分钟 |
+| 基线 | 停掉集群，在 n1 上直接用 DuckDB 读这批 Parquet：先从 S3 读，再复制到本地盘（约 9 GB）读；线程数分别为 2 和 8 | 10 分钟 |
+
+结束时屏幕上会打印汇总，同时写到 `results/diag/summary.md`。n1 上的本地副本会自动删掉。
+
+**交回**：
+
+```bash
+mkdir -p results-pve/diag && cp -r results/diag/* results-pve/diag/ && cp diag.log results-pve/diag/
+git add results-pve/diag && git commit -m "e24: PVE diag" && git push origin HEAD:poc-restapi
+```
+
+抓包文件 `rest.pcap` 只抓了包头（每包 256 字节），一般只有几 MB，可以一起提交；超过 50 MB 就别提交了，在说明里注明。
+
+## 10. 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
@@ -234,6 +281,7 @@ git add results-pve && git commit -m "e24: PVE results" && git push origin HEAD:
 | `check` 里某台的 java 显示 `none` | 那台没装 Java 或 `/usr/bin/java` 解析不到，按第 2 节处理 |
 | `check` 报 `upload failed`，或建 bucket 返回 400/403 并提到 `not signed` | curl 太旧，按第 2 节装 curl 8.24 |
 | `deploy` 报 `cannot download httpfs` | 节点上不了外网，按第 7 节设 `HTTPFS_EXT` |
+| `diag` 汇总里 A 节写着 `no capture` | n1 上没装 tcpdump 或没有 root 权限；A 的延迟表照样有效，只是缺少 REST 请求的拆分 |
 | 节点日志里 attach 一直失败，提到 httpfs | 同上，httpfs 没装到节点上 |
 | `n1 did not become primary in 120 s` | 看 `ssh root@192.168.6.11 tail -50 /opt/e24/nodes/n1/node.out`：凭据错、bucket 不存在、连不上 silo 是最常见的原因 |
 | `no 'serves as a member' in 120 s` | 看那台节点的 `/opt/e24/nodes/<id>/node.log`。成员连不上主节点的 18432 端口时，日志里有 `does not serve REST at ...` |

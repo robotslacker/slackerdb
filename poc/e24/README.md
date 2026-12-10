@@ -137,6 +137,7 @@ nohup ./e24.sh run rest 1,2,4,8,13 > run-rest.log 2>&1 &      # PVE 上按 2 节
 # 跑完后（约 40 分钟）再跑转发模式的对照
 nohup ./e24.sh run forward 1,4,13 > run-forward.log 2>&1 &     # PVE 上：1,3,6
 ./e24.sh report                   # 汇总到 results/report.md
+./e24.sh diag                     # 诊断：成员短查询的 REST 开销、全表聚合的线程数与基线（RUNBOOK-PVE.md 第 9 节）
 ```
 
 - **`WARM`：** 按 `check` 测到的总带宽设置：WARM ≥ 1.5 × 13 × 数据 GB × 1024 / 总带宽 MB/s，且不少于 180 秒。例如 1 GbE（约 110 MB/s）时约 1600 秒。
