@@ -129,6 +129,45 @@ class StandbyForwardingTest {
     }
 
     @Test
+    void refusals_are_logged_with_the_reason_once_per_interval_and_recovery_is_reported() throws Exception {
+        int closedPort;
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+            closedPort = probe.getLocalPort();
+        }
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("standby-refusals");
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        AtomicReference<LeaderInfo> view = new AtomicReference<>(
+                new LeaderInfo(4, "primary-1", "127.0.0.1:" + closedPort, 300));
+        try (StandbyListener standby = new StandbyListener("127.0.0.1", 0, () -> Optional.ofNullable(view.get()),
+                "standby-1", Duration.ofSeconds(10), logger)) {
+            for (int i = 0; i < 3; i++) {
+                assertEquals("57P03", assertThrows(SQLException.class, () -> connect(standby)).getSQLState());
+            }
+            var warns = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+            assertEquals(1, warns.size(), warns.toString());
+            assertTrue(warns.get(0).contains("is unreachable"), warns.get(0));
+            assertTrue(warns.get(0).contains("lease view: term 4, holder primary-1 at 127.0.0.1:" + closedPort),
+                    warns.get(0));
+
+            view.set(leaderAt(5, primaryAddress));
+            try (Connection c = connect(standby); Statement s = c.createStatement()) {
+                s.execute("select 1");
+            }
+            var infos = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.INFO)
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .filter(m -> m.contains("forwards again")).toList();
+            assertEquals(1, infos.size(), appender.list.toString());
+            assertTrue(infos.get(0).contains("after refusing 3 connection(s)"), infos.get(0));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
     void an_unreachable_primary_whose_lease_went_quiet_is_waited_for() throws Exception {
         // 主节点崩溃：租约不再变化 → 继续等（这里等满 600 ms 后回 57P03）
         int closedPort;

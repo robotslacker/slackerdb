@@ -418,6 +418,7 @@ public class ChaosRunner {
      */
     /** 最近一次不稳定的原因，写进事件日志便于排查。 */
     static volatile String unsteady = "";
+    static volatile String lastUnsteady = "";
 
     static boolean waitSteady(long timeoutMs) {
         long started = System.currentTimeMillis();
@@ -430,10 +431,12 @@ public class ChaosRunner {
                 }
                 return true;
             }
-            reasons.merge(unsteady, 1, Integer::sum);
+            // 数字（毫秒、任期）各次不同：归并时换成 #，免得每次都成一条
+            reasons.merge(unsteady.replaceAll("\\d+", "#"), 1, Integer::sum);
+            lastUnsteady = unsteady;
             sleep(500);
         }
-        event("not steady for " + timeoutMs + " ms because " + reasons);
+        event("not steady for " + timeoutMs + " ms because " + reasons + "; last: " + lastUnsteady);
         return false;
     }
 
@@ -901,14 +904,15 @@ public class ChaosRunner {
 
         /** 经 url 执行一条语句；成功返回 null，失败返回 SQLSTATE 与消息。 */
         static String probeFailure(String url) {
-            try (Connection c = DriverManager.getConnection(url.replace("loginTimeout=15", "loginTimeout=3")
-                    .replace("socketTimeout=15", "socketTimeout=3"), "u", "p");
+            // 超过 StandBy 等主节点的 forward_wait（10 秒）：转发不了时能收到 57P03 及其原因，而不是自己先超时
+            try (Connection c = DriverManager.getConnection(url.replace("loginTimeout=15", "loginTimeout=12")
+                    .replace("socketTimeout=15", "socketTimeout=12"), "u", "p");
                  Statement s = c.createStatement()) {
                 s.execute("SELECT 1");
                 return null;
             } catch (SQLException e) {
                 String m = String.valueOf(e.getMessage());
-                return e.getSQLState() + " " + (m.length() > 120 ? m.substring(0, 120) : m);
+                return e.getSQLState() + " " + (m.length() > 300 ? m.substring(0, 300) : m);
             }
         }
 

@@ -441,6 +441,8 @@ New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | 
 - Windows 有 `0xC0000409`：`C:\Work\dumps\java.exe.*.dmp`（只交回一个），以及崩溃前后的 `<节点>.log` / `<节点>.out`。
 - 再次出现「StandBy 活着但不服务」（经某个节点的探测一直 `08001`）：先别 kill，按顺序取下面几样，再 kill：
     1. `jstack <pid> > standby-zombie-1.jstack`，隔 5 秒再取一份 `-2`；
+       **再取一份含虚拟线程的转储**：`jcmd <pid> Thread.dump_to_file -format=text $PWD/standby-zombie-vthreads.txt`。
+       StandBy 处理每条客户端连接用的是虚拟线程，`jstack` 看不到它们（第三轮的 jstack 里「没有 PG 线程」就是这个原因）；
     2. `ss -ltnp | grep java`：哪个 pid 在监听哪个端口；
     3. `ps -ef | grep '[j]ava'`：同一节点是否有两个进程、被 kill 的旧进程是否还在；
     4. S3 上的租约对象：路径在节点日志 `Node starting` 一行的 `lease=` 里（例如 `s3://m0-probe/m4-1796798964/lease.json`）。
@@ -554,6 +556,7 @@ mvn -pl dbmoraine,dbserver test        # Mac：dbmoraine 47 个、dbserver 723 �
 | 进程崩溃 | `grep -h "exited with" <WORK>/events.log \| sort \| uniq -c` | 没有 `-1073740791`（Windows）、`134`、`139`（Linux）。注入的 kill 和 `3`（挂载或降级超时 halt）不算 |
 | 续约 412 | `grep -h "lease taken" <WORK>/*.log <WORK>/*.out` | 0 次 |
 | StandBy 僵尸 | `grep -h "cluster not steady after" <WORK>/events.log` | 0 次。`steady after N ms; not steady because ...` 表示超过 10 秒才稳定、但已恢复，只记录 |
+| StandBy 转发不了 | `grep -h "Standby cannot forward\|Standby forwards again" <WORK>/*.log` | 只记录（≥ `poc/cluster` 中 7.10 节的提交）。换主、断网期间出现属正常；同一节点长时间只有 `cannot forward`、没有 `forwards again`，就是僵尸，见 7.10 |
 | 租约存储失败 | `grep -hE "rebuilds its lease store client\|reaches the lease store again\|has not answered" <WORK>/*.out` | 只记录次数。出现 `has not answered`，或出现 `rebuilds` 后没有跟着 `reaches ... again` 时，把前后 1 分钟的 `.out` 和 `events.log` 一起交回 |
 | 单一故障换主 | `summary.md` | 各场景写入恢复的 p50 ≤ 10 秒。`s3-outage-30s`（S3 本身断 30 秒）和 `attach-crash`（两次连续故障）不算 |
 | 超过 10 秒的单次换主 | `grep -E "writes back after (1[0-9]{4}\|[2-9][0-9]{4})" <WORK>/events.log` | 逐条列出（除去上面两个场景），按下面的方法分类。偶尔超过不算失败 |
@@ -643,6 +646,40 @@ Stop-Process -Id $p.Id
   - 直接运行检查的三项输出；
   - 上面判定表的每一项结果，以及超过 10 秒的换主逐条分类。
 - Windows 另交 `perf-C.csv`。
+
+### 7.10 补跑 C：StandBy 僵尸的诊断（Linux AARCH64）
+
+第四轮 C 轮的僵尸（[poc/m4/results/linux-aarch64-round4/C/](../poc/m4/results/linux-aarch64-round4/C/README.md)）：
+节点 b 在 `slow-attach #42` 里被 kill、重启后还能服务，到 `primary-partition #43`（断开到主节点 c 的转发链路 15 秒）
+之后就再也转发不了，经 b 的探测一直 `08001`，持续到轮次结束。b 的租约线程在正常读租约（没有任何读失败日志，
+300 秒无应答退出也没触发），处理连接的线程空闲。剩下的可能是：b 眼中没有主节点、以为主节点是自己、或主节点地址
+连不上。这三种情况 StandBy 都会在等满 `forward_wait`（10 秒）后回 `57P03` 并写明原因，但原因只发给客户端，
+探测 3 秒就超时了，所以现场没有任何线索。
+
+本节对应的提交补上了两点：
+
+- **StandBy 记录转发不了的原因。** 拒绝客户端时在 `<节点>.log` 记 WARN，最多每 30 秒一条，带上次以来拒绝的次数、原因
+  和本节点眼中的主节点（任期、持有者、地址、多久前续过约）：
+
+  ```
+  [CLUSTER] Standby cannot forward, refusing clients with 57P03 (35 since the last report): <原因>; lease view: term 39, holder c at 127.0.0.1:25434, renewed 412 ms ago
+  ```
+
+  恢复时记一条 INFO：`[CLUSTER] Standby forwards again, to c at 127.0.0.1:25434 (term 39), after refusing N connection(s).`
+- **ChaosRunner 的探测等得比 `forward_wait` 久。** 探测的登录与读超时从 3 秒改为 12 秒，转发不了时能收到 `57P03` 和原因；
+  `events.log` 的 `not steady ... because {...}` 里会是 `probe via b: 57P03 ... cannot forward: <原因>`（数字归并成 `#`），
+  后面的 `last:` 是最后一次的原文。代价是经故障节点的一次探测最长 10 秒，稳定检查的 120 秒内探测次数变少，不影响判定。
+
+**怎么跑**：用含本节提交的 `poc/cluster` 重新编译，扩展不变，按 7.9 节只跑 C（混沌 120 分钟），新的 `WORK` 目录。
+第四轮的僵尸在约 40 分钟出现，2 小时内有较大概率再碰到。
+
+**碰到时交回**（先别 kill）：
+
+1. 该节点 `<节点>.log` 里全部 `Standby cannot forward` / `forwards again` 行，以及 `events.log` 里对应的 `not steady` 行；
+2. 7.8 节的现场采集，**包括 `jcmd ... Thread.dump_to_file` 的虚拟线程转储**；
+3. 采集完再 `kill -9`，确认服务管理器拉起后集群恢复。
+
+没碰到僵尸时，照常交回 C 的结果，并附上 `grep -c "Standby cannot forward" <WORK>/*.log` 的次数。
 
 ## 8. 交回什么
 

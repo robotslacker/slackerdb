@@ -63,6 +63,8 @@ public final class StandbyListener implements AutoCloseable {
      * 再等也不会换主，立即回 57P03，让多主机串的客户端换下一个节点。续约间隔 1 秒、读取间隔 1 秒，取 2.5 秒。
      */
     static final long LIVE_LEASE_MS = 2_500;
+    /** 转发不了而拒绝客户端时，最多每隔这么久记一条 WARN（其间的次数合并进下一条）。 */
+    static final long REFUSAL_LOG_INTERVAL_MS = 30_000;
 
     private final ServerSocket server;
     private final Supplier<Optional<LeaderInfo>> leader;
@@ -75,6 +77,12 @@ public final class StandbyListener implements AutoCloseable {
     private final Set<Socket> handshaking = ConcurrentHashMap.newKeySet();
     private final Map<Integer, Forwarded> byPid = new ConcurrentHashMap<>();
     private volatile boolean closed;
+    /** 上次记录拒绝的时刻（nanoTime），0 表示自上次恢复以来还没记过。 */
+    private final java.util.concurrent.atomic.AtomicLong refusalLoggedNanos = new java.util.concurrent.atomic.AtomicLong();
+    /** 上次记录以来被拒绝的连接数。 */
+    private final java.util.concurrent.atomic.AtomicLong refusalsSinceLog = new java.util.concurrent.atomic.AtomicLong();
+    /** 本轮连续拒绝开始以来的总数，恢复时报告。 */
+    private final java.util.concurrent.atomic.AtomicLong refusalsInRow = new java.util.concurrent.atomic.AtomicLong();
 
     public StandbyListener(String bindHost, int port, Supplier<Optional<LeaderInfo>> leader, String selfId,
                     Duration leaderWait, Logger logger) throws IOException {
@@ -193,8 +201,9 @@ public final class StandbyListener implements AutoCloseable {
     private Forwarded connectToPrimary(Socket client, byte[] startup) throws IOException {
         long deadline = System.nanoTime() + leaderWait.toNanos();
         String problem = "no primary is known";
+        Optional<LeaderInfo> current = Optional.empty();
         while (!closed) {
-            Optional<LeaderInfo> current = leader.get();
+            current = leader.get();
             if (current.isPresent() && selfId.equals(current.get().holder())) {
                 problem = "this node is taking over as the primary";
             } else if (current.isPresent()) {
@@ -217,6 +226,7 @@ public final class StandbyListener implements AutoCloseable {
                                 + ", which is not the primary (yet)";
                     } else {
                         upstream.setSoTimeout(0);
+                        forwardedAgain(target);
                         return new Forwarded(client, upstream, target, first);
                     }
                 } catch (IOException | IllegalArgumentException e) {
@@ -238,6 +248,9 @@ public final class StandbyListener implements AutoCloseable {
         }
         if (closed) {
             problem = "this node is changing role";
+            logger.debug("[CLUSTER] Standby refused a connection: {}", problem);
+        } else {
+            refused(problem, current);
         }
         reject(client.getOutputStream(), "57P03", "node " + selfId + " is not the primary and cannot forward: "
                 + problem + "; retry shortly");
@@ -263,6 +276,45 @@ public final class StandbyListener implements AutoCloseable {
         } catch (IOException | IllegalArgumentException e) {
             logger.debug("[CLUSTER] Forwarding a cancel to {} failed: {}", target.address, e.getMessage());
         }
+    }
+
+    /**
+     * 一个客户端因转发不了而被拒绝：记 WARN，带上原因与本节点眼中的主节点，最多每
+     * {@link #REFUSAL_LOG_INTERVAL_MS} 一条。拒绝原因原本只回给客户端，客户端先超时就看不到，
+     * 节点「活着但不服务」时日志里没有任何线索。
+     */
+    private void refused(String problem, Optional<LeaderInfo> view) {
+        long pending = refusalsSinceLog.incrementAndGet();
+        refusalsInRow.incrementAndGet();
+        long now = System.nanoTime();
+        long last = refusalLoggedNanos.get();
+        if (last != 0 && now - last < REFUSAL_LOG_INTERVAL_MS * 1_000_000L) {
+            return;
+        }
+        if (!refusalLoggedNanos.compareAndSet(last, now == 0 ? 1 : now)) {
+            return;
+        }
+        refusalsSinceLog.addAndGet(-pending);
+        logger.warn("[CLUSTER] Standby cannot forward, refusing clients with 57P03 ({} since the last report): {}; "
+                + "lease view: {}", pending, problem, describe(view));
+    }
+
+    /** 转发成功：之前记过拒绝的话，报告恢复。 */
+    private void forwardedAgain(LeaderInfo target) {
+        if (refusalLoggedNanos.get() == 0) {
+            refusalsInRow.set(0);
+            refusalsSinceLog.set(0);
+            return;
+        }
+        refusalLoggedNanos.set(0);
+        refusalsSinceLog.set(0);
+        logger.info("[CLUSTER] Standby forwards again, to {} at {} (term {}), after refusing {} connection(s).",
+                target.holder(), target.address(), target.term(), refusalsInRow.getAndSet(0));
+    }
+
+    static String describe(Optional<LeaderInfo> view) {
+        return view.map(l -> "term " + l.term() + ", holder " + l.holder() + " at " + l.address()
+                + ", renewed " + l.renewedAgoMillis() + " ms ago").orElse("no primary");
     }
 
     /** 看到新任期就断开连向旧任期主节点的连接。看不到主节点（租约读失败、选主中）时不动。 */
