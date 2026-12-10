@@ -385,6 +385,8 @@ do_run() {
 #   B 全表聚合 25 s 而 CPU 只有 64%：dbserver 默认 threads = 系统内存 80% 的 GB 数 / 10（32 GB 的机器是 2）。
 #     对每个线程数设置（DIAG_THREADS，默认 "default 8"）各起一次集群，测 1/2/4/8 并发的全表聚合并每秒采 CPU；
 #     再停掉集群，在 n1 上直接用 DuckDB 读同一批 Parquet（从 S3、从本地盘）做基线。
+#   可调：DIAG_THREADS、DIAG_CONC（默认 "1 2 4 8"）、DIAG_ITERS（默认 200）、DIAG_LOCAL_THREADS（默认 "2 8"）、
+#     DIAG_DISK=0 不做本地盘基线、DIAG_BASELINE=0 整个基线都不做。
 # 只用前两个节点（n1 主、n2 成员），REST 模式。结果在 results/diag/，汇总是 results/diag/summary.md。
 do_diag() {
     [ -f "$RESULTS/driver.cp" ] || { log "run deploy first"; exit 1; }
@@ -453,7 +455,7 @@ do_diag() {
     done
     DB_THREADS=
     # B 基线：集群已停，在 n1 上直接用 DuckDB 读同一批文件
-    if [ -s "$D/files.txt" ]; then
+    if [ "${DIAG_BASELINE:-1}" = 1 ] && [ -s "$D/files.txt" ]; then
         local ldir=$REMOTE_DIR/diag-local
         copy_to "$h1" "$D/files.txt" "$REMOTE_DIR/diag-files.txt"
         local LE="cd $REMOTE_DIR && . ./s3.env && S3_ENDPOINT=$S3_ENDPOINT $REMOTE_JAVA $JOPTS -cp \"\$(sed 's|[^:]*|$REMOTE_DIR/bundle/&|g' $REMOTE_DIR/bundle/cp.txt)\" $REMOTE_DIR/bundle/E24Load.java local $REMOTE_DIR/diag-files.txt"
@@ -474,7 +476,8 @@ do_diag() {
         fi
     fi
     on "$h1" "nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread'; free -g | head -2" > "$D/n1-machine.txt" 2>&1
-    git -C "$ROOT" log --oneline -1 > "$D/version.txt"
+    { git -C "$ROOT" log --oneline -1
+      echo "moraine extension on $h1: $(on "$h1" "sha256sum $REMOTE_DIR/ext/moraine.duckdb_extension" 2>/dev/null | cut -c1-64)"; } > "$D/version.txt"
     python3 "$HERE/diag_report.py" "$D" > "$D/summary.md" 2>&1
     log "diag done: $D/summary.md"
     cat "$D/summary.md"

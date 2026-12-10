@@ -272,7 +272,70 @@ git add results-pve/diag && git commit -m "e24: PVE diag" && git push origin HEA
 
 抓包文件 `rest.pcap` 只抓了包头（每包 256 字节），一般只有几 MB，可以一起提交；超过 50 MB 就别提交了，在说明里注明。
 
-## 10. 常见问题
+## 10. 补丁 0017 复测（第三次上机）
+
+第二次诊断查出：成员每条查询除了真正带过滤的 scan 请求，还会多发一次不带过滤的 scan，主节点为它返回整张表的文件列表（见 `results-pve/diag/ANALYSIS.md`）。补丁 0017 去掉了这次请求（上游 duckdb/ducklake#2029，moraine PR #630）。这一节换上带 0017 的扩展，只重跑第 9 节的 A 部分，与上次的 `threads-8` 结果对比。
+
+数据、`hosts`、`e24.env` 都沿用，不用重新 `load`。只用 n1、n2。
+
+**换扩展**：用 fork `poc-restapi` 分支（`8fb6dcc`）的 Linux x86-64 CI 构建：
+
+| 项 | 值 |
+| --- | --- |
+| 下载 | [moraine-v2.0.1-extension-linux_amd64](https://github.com/robotslacker/moraine/actions/runs/48566162861/artifacts/16416349104)（run 48566162861，需登录 GitHub，保留到 2027-03-10） |
+| zip 的 sha256 | `62ec7c28ba408d73aa3de86528bd090b105ab48fdc2fa62928d81adc8f961fe4` |
+| 解压后 `moraine.duckdb_extension` 的 sha256 | `a00c87ed6c8c78fe1daf7d0524592a233bbdc7d6007ce6a84a23a3ca2af02c63`（241,314,566 字节，与旧包大小相同，以 sha256 为准） |
+
+把 zip 传到 driver 后，覆盖第 4 节解压出的旧扩展（`e24.env` 里的 `MORAINE_EXT` 指向的就是它）：
+
+```bash
+cd /root/e24
+mv moraine.duckdb_extension moraine.duckdb_extension.fc54755      # 留着旧包，需要时可换回
+unzip -o moraine-v2.0.1-extension-linux_amd64.zip moraine.duckdb_extension
+sha256sum moraine.duckdb_extension      # a00c87ed6c8c78fe1daf7d0524592a233bbdc7d6007ce6a84a23a3ca2af02c63
+```
+
+**准备**（在 driver 上）：
+
+```bash
+cd /root/slackerdb && git pull                      # 取最新的脚本
+cd poc/e24
+export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
+./e24.sh stop                                       # 确认没有节点还在跑旧扩展
+./e24.sh deploy                                     # 把新扩展发到各节点；日志里会打印扩展的 sha256，应为 a00c87ed…
+```
+
+**执行**，约 10 分钟：
+
+```bash
+DIAG_THREADS=8 DIAG_CONC=1 DIAG_BASELINE=0 nohup ./e24.sh diag > diag.log 2>&1 &
+tail -f diag.log
+```
+
+- `DIAG_THREADS=8`：只测 `threads=8` 一种设置，和上次的 `threads-8` 一组对比。
+- `DIAG_CONC=1`：全表聚合只跑单连接一组，做个对照。
+- `DIAG_BASELINE=0`：不做脱离 dbserver 的 DuckDB 基线（上次已经测过，与补丁无关）。汇总里基线一节会显示「无结果」，正常。
+
+**预期**：`summary.md` 的 A 部分里，成员 n2 每条查询的 REST 请求数下降：
+
+| 查询 | 上次 REST req/query | 预期 | 少掉的 |
+| --- | --- | --- | --- |
+| dim、point、range | 4 | 3 | 一次不带过滤的 `tables/*/scan` |
+| join | 6 | 4 | 两张表各一次 |
+| point_txn | 1 | 1 | 显式事务里本来就只有一次 |
+
+n2 的 p50 相应变小，n1 不应有变化。如果请求数没变，先看 `summary.md` 开头记下的 n1 上扩展的 sha256，应为 `a00c87ed…`。
+
+**交回**（放到 `diag-0017`，不覆盖上次的 `diag`）：
+
+```bash
+mkdir -p results-pve/diag-0017 && cp -r results/diag/* results-pve/diag-0017/ && cp diag.log results-pve/diag-0017/
+git add results-pve/diag-0017 && git commit -m "e24: PVE diag with DuckLake patch 0017" && git push origin HEAD:poc-restapi
+```
+
+`rest.pcap` 的处理同第 9 节。
+
+## 11. 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
