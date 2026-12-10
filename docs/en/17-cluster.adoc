@@ -119,6 +119,9 @@ advertise_address=239.255.66.77:46677
 | `cluster.lease_unreachable_halt_ms` | 300000 | Exit when the lease store has not answered for this long; 0 disables. Until then the S3 client is rebuilt every 30 seconds
 | `cluster.moraine_store_memory` | `8MB` | moraine's limit for data not yet written as L0. A new primary replays the log since the last L0, so a larger value makes failover slower
 | `cluster.moraine_cache_memory` | moraine's default (640 MiB) | Memory cap of moraine's block cache, see <<cluster-memory>>
+| `cluster.mode` | `forward` | `forward`: a StandBy forwards connections to the primary. `rest`: the other nodes attach the catalog through the primary's REST service and run SQL locally, see <<cluster-rest>>
+| `cluster.rest_address` | required in `rest` mode | The `host:port` of this node's REST service when it is primary. The primary writes it into the lease and the other nodes read it from there; the listening host is `bind`
+| `cluster.rest_listen_port` | the port of `rest_address` | The port the REST service actually listens on. Differs from the port of `rest_address` only behind NAT or port mapping
 |===
 
 Every parameter can also be given on the command line as `--cluster.xxx=...`.
@@ -245,6 +248,37 @@ SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine: bl
 SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: OBJECT_CACHE is the statistics cache
 ....
 
+[[cluster-rest]]
+==== REST mode (experimental)
+
+With `cluster.mode=rest` the primary serves the catalog through DuckLake's built-in REST service. The other nodes no longer forward connections to the primary: they attach the same catalog over REST and run queries and writes locally. Only snapshot lookups, file listings and commits go to the primary. Query load is thus spread over all nodes, while the primary still commits every write.
+
+Each node additionally sets:
+
+....
+cluster.mode=rest
+cluster.rest_address=10.0.0.1:18432
+....
+
+An optional access token is read only from the environment variable `SLACKERDB_CLUSTER_REST_TOKEN`; give all nodes the same value. Once it is set, REST requests without the token get 401.
+
+How it works:
+
+* A node starts as a StandBy that forwards connections. Once it sees a primary that renews its lease and whose REST port is reachable, it attaches and starts running SQL locally. If the attach fails it keeps forwarding and retries every second; with a wrong token the retry interval grows to 60 seconds.
+* After a failover the other nodes do not attach again; they read and write as soon as the new primary is ready. The node that takes over closes its own member instance, which drops the client connections on it (`08006`); clients must reconnect.
+* The primary probes its own REST port every second and restarts the service in place if it stopped. If the restart fails, or the port is unreachable 3 times in a row, it gives up its term.
+* The primary writes its build identity (the DuckDB JDBC version and a digest of the moraine extension file) into the lease. A node with a different build does not attach and stays in forward mode; clients connected to it keep working.
+
+Limitations:
+
+* **Maintenance runs on the primary only.** On another node `ducklake_expire_snapshots`, `ducklake_cleanup_old_files` and `ducklake_delete_orphaned_files` return `0A000`. Automatic maintenance runs on the primary anyway and is not affected; run manual maintenance on the primary. Merging files and flushing inlined data are ordinary commits and work on any node.
+* **The primary's REST service has a connection limit.** DuckLake's REST service uses httplib's default thread pool: at most 4 × max(8, primary CPUs − 1) threads (32 on 9 CPUs or fewer), not configurable. A node holds roughly one connection per concurrent query, and an idle connection keeps its thread for 5 seconds. Once the connections of all nodes together exceed the limit, some requests stall for about 5 seconds (without failing). Upstream issue https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]. Until it is fixed, keep the total number of concurrent queries on the other nodes below the limit, or give the primary more CPUs.
+* **Small queries make one more round trip.** Each transaction fetches its snapshot from the primary, so reading a small table takes about 0.3 ms longer than on the primary. On a table with many data files, a query that prunes files spends about 5 ms more per thousand files fetching the file list.
+* **The REST service is plain HTTP.** Expose the `rest_address` port only on the internal network, and set a token.
+* **All nodes must run the same build.** Upgrade slackerdb and the moraine extension on all nodes together. Until DuckLake is released, its REST protocol may still change, and different builds are not guaranteed to be compatible.
+* **S3 credentials are per node.** Each node reads and writes data files and the lease with its own credentials. A node with wrong credentials cannot read the lease and stays a StandBy; clients connecting to it get `57P03`, and the message says that this node cannot read the lease and why.
+* **Experimental.** This mode has been verified for correctness with several nodes on one machine and under chaos testing; throughput on multiple machines is still to be measured. The default remains `forward`.
+
 ==== Operations and troubleshooting
 
 * **Which node is primary**: the latest `is primary for term` / `leaves term` in the node logs, or the lease object on S3 (JSON with the holder, the term and the primary's address).
@@ -254,11 +288,13 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 
 ==== Limitations
 
-* **Single writer**: write throughput is bounded by one node. StandBys do not serve local reads; the primary runs every statement.
+* **Single writer**: write throughput is bounded by one node. In `forward` mode StandBys do not serve local reads and the primary runs every statement; in `rest` mode the other nodes run queries locally and the primary still commits (see <<cluster-rest>>).
 * **Failover time**: about 6–10 seconds for a single failure. It takes longer than 10 seconds when:
 ** failures come back to back (the new primary fails while attaching), about 11–17 seconds;
 ** the attach limit has just doubled;
 ** S3 itself is down (writes stop for as long as the outage lasts).
-* **Snapshot expiry**: under a steady high write rate moraine's `expire_snapshots` may keep failing on commit conflicts (upstream issue https://github.com/morainedb/moraine/issues/609[#609]), so not all snapshots are reclaimed. It completes once writes pause.
+* **Snapshot expiry**: under a steady high write rate moraine's `expire_snapshots` may keep failing on commit conflicts (upstream issue https://github.com/morainedb/moraine/issues/609[#609]), so not all snapshots are reclaimed. It completes once writes pause. Fixed in builds that include https://github.com/morainedb/moraine/pull/625[#625].
 * **Management port**: StandBys offer no management service and nodes do not advertise a management port, so management requests through dbproxy do not reach cluster nodes.
-* **moraine version**: the build must include upstream https://github.com/morainedb/moraine/pull/612[#612] (a crash when the maintenance thread joins itself after demotion). Until it is merged upstream, use a build of the `poc-slackerdb` branch of the fork https://github.com/robotslacker/moraine[robotslacker/moraine].
+* **Long transactions and snapshot expiry**: once maintenance expires the snapshot a transaction reads, its next read fails with `72000` (snapshot_too_old) rather than returning wrong data; the client should retry in a new transaction. Keep snapshots for longer than the longest transaction.
+* **DuckLake branches**: neither mode supports DuckLake's branching; moraine does not implement it yet.
+* **moraine version**: the build must include upstream https://github.com/morainedb/moraine/pull/625[#625] (snapshot expiry never completing under a steady writer, i.e. #609) and https://github.com/morainedb/moraine/pull/628[#628] (rebinding prepared statements after DuckLake reloads a schema). Until they are merged upstream, use a build of the `poc-slackerdb` branch of the fork https://github.com/robotslacker/moraine[robotslacker/moraine].

@@ -119,6 +119,9 @@ advertise_address=239.255.66.77:46677
 | `cluster.lease_unreachable_halt_ms` | 300000 | 租约存储这么久没有任何应答就结束进程，0 关闭。在此之前每 30 秒重建一次 S3 客户端
 | `cluster.moraine_store_memory` | `8MB` | moraine 未写成 L0 的数据上限。新主挂载要回放上次写 L0 以来的日志，调大会让换主变慢
 | `cluster.moraine_cache_memory` | moraine 默认（640 MiB） | moraine 块缓存的内存上限，见 <<cluster-memory>>
+| `cluster.mode` | `forward` | `forward`：StandBy 把连接转发给主节点；`rest`：其他节点经主节点的 REST 服务挂载 catalog、在本机执行 SQL，见 <<cluster-rest>>
+| `cluster.rest_address` | `rest` 模式必填 | 本节点当主节点时 REST 服务的 `host:port`。主节点把它写进租约，其他节点从租约读取；监听的主机为 `bind`
+| `cluster.rest_listen_port` | `rest_address` 的端口 | REST 服务实际监听的端口。只在地址经过 NAT 或端口映射时与 `rest_address` 的端口不同
 |===
 
 所有参数也可以在命令行上用 `--cluster.xxx=...` 指定。
@@ -246,6 +249,37 @@ SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine：�
 SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB：OBJECT_CACHE 即表统计缓存
 ....
 
+[[cluster-rest]]
+==== REST 模式（试验）
+
+`cluster.mode=rest` 时，主节点用 DuckLake 自带的 REST 服务提供 catalog；其他节点不再把连接转发给主节点，而是经 REST 挂载同一个 catalog，在本机执行查询和写入，只有取快照、取文件列表和提交经过主节点。查询负载因此分摊到所有节点，写入仍由主节点统一提交。
+
+每个节点另外配置：
+
+....
+cluster.mode=rest
+cluster.rest_address=10.0.0.1:18432
+....
+
+可选的访问令牌只从环境变量 `SLACKERDB_CLUSTER_REST_TOKEN` 读取，所有节点设成同一个值；设置后不带令牌的 REST 请求返回 401。
+
+工作方式：
+
+* 节点启动后先以 StandBy 身份转发连接；看到续约正常的主节点、且它的 REST 端口连得上，才挂载并开始在本机执行 SQL。挂载失败就继续转发，每秒重试，令牌错时重试间隔逐渐拉长到 60 秒。
+* 换主后，其他节点不需要重新挂载，新主可用后立即可读可写。接任新主的节点要关闭自己的成员实例，连在它上面的客户端连接会被断开（`08006`），客户端需要重连。
+* 主节点每秒探测自己的 REST 端口，服务停了就地重启；重启失败或连续 3 次连不上就让出任期。
+* 主节点把自己的构建标识（DuckDB JDBC 版本和 moraine 扩展文件的摘要）写进租约，构建不同的节点不挂载，退回转发模式，连到它的客户端照常可用。
+
+限制：
+
+* **维护只在主节点执行。** 成员上执行 `ducklake_expire_snapshots`、`ducklake_cleanup_old_files`、`ducklake_delete_orphaned_files` 返回 `0A000`。自动维护本来就只在主节点运行，不受影响；手工维护要连到主节点执行。合并文件、刷新内联数据是普通提交，成员上可以执行。
+* **主节点的 REST 并发连接有上限。** DuckLake 的 REST 服务使用 httplib 的默认线程池，最多 4 × max(8, 主节点 CPU 数 − 1) 个线程（9 核及以下为 32），不能配置。每个成员上大致是一个并发查询占一个连接，空闲连接还要占线程 5 秒；所有成员的连接数加起来超过上限后，部分请求会停顿约 5 秒（不出错）。上游 issue https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]。在修复之前，控制所有成员的并发查询总数低于这个上限，或者给主节点更多 CPU。
+* **小查询多一次往返。** 每个事务开始时要从主节点取快照，读一张小表比在主节点上直接执行多约 0.3 毫秒。表的数据文件很多时，按文件裁剪的查询每千个文件多约 5 毫秒（取文件列表）。
+* **REST 服务是明文 HTTP。** 只应在内网开放 `rest_address` 端口，并设置令牌。
+* **所有节点要用同一个构建。** 升级时所有节点一起换 slackerdb 和 moraine 扩展。DuckLake 正式发布前 REST 协议还可能变化，不同构建之间不保证兼容。
+* **S3 凭据按节点。** 每个节点用自己的凭据读写数据文件和租约。凭据错的节点读不到租约，一直停在 StandBy，连到它的客户端收到 `57P03`，消息里写明本节点读不到租约及其原因。
+* **试验状态。** 本模式已在单机多节点和混沌测试中验证正确性；多机部署下的吞吐尚待验证。默认仍是 `forward`。
+
 ==== 运维与排查
 
 * **谁是主节点**：看各节点日志里最近的 `is primary for term` / `leaves term`，或者读 S3 上的租约对象（JSON，含持有者、任期、主节点地址）。
@@ -255,11 +289,13 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 
 ==== 限制
 
-* **单写者**：写吞吐受一个节点限制。StandBy 不提供本地读，所有读写都由主节点执行。
+* **单写者**：写吞吐受一个节点限制。`forward` 模式下 StandBy 不提供本地读，所有读写都由主节点执行；`rest` 模式下其他节点在本机执行查询，提交仍由主节点完成（见 <<cluster-rest>>）。
 * **换主时间**：单一故障约 6–10 秒。下面几种情况会超过 10 秒：
 ** 连续故障（新主挂载中又出故障），约 11–17 秒；
 ** 挂载上限加倍后的那一次换主；
 ** S3 本身中断（中断多久就停多久）。
-* **快照过期**：持续高频写入时，moraine 的 `expire_snapshots` 可能反复因提交冲突失败（上游 issue https://github.com/morainedb/moraine/issues/609[#609]），快照回收不完全。写入停顿时能完成。
+* **快照过期**：持续高频写入时，moraine 的 `expire_snapshots` 可能反复因提交冲突失败（上游 issue https://github.com/morainedb/moraine/issues/609[#609]），快照回收不完全。写入停顿时能完成。包含 https://github.com/morainedb/moraine/pull/625[#625] 的构建已修复。
 * **管理端口**：StandBy 不提供管理服务，节点不通告管理端口，经 dbproxy 的管理请求不支持集群节点。
-* **moraine 版本**：需要包含上游 https://github.com/morainedb/moraine/pull/612[#612]（维护线程在降级后 join 自身导致崩溃）的构建。上游合并前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] 的 `poc-slackerdb` 分支构建。
+* **长事务与快照过期**：事务读到的快照被维护过期后，事务里再读会报 `72000`（snapshot_too_old），不会读到错误数据；客户端应开新事务重试。快照保留期要长于最长的事务。
+* **DuckLake 分支**：DuckLake 的分支（branching）功能两种模式都不支持，moraine 尚未实现。
+* **moraine 版本**：需要包含上游 https://github.com/morainedb/moraine/pull/625[#625]（持续写入时快照过期无法完成，即 #609）和 https://github.com/morainedb/moraine/pull/628[#628]（DuckLake 重新加载表结构后重新绑定预处理语句）的构建。上游合并前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] 的 `poc-slackerdb` 分支构建。
