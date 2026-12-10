@@ -1,0 +1,16 @@
+2026-12-10 17:14:53.048 INFO  lake - [SERVER] SlackerDB server starting (PID:41269)...
+2026-12-10 17:14:53.051 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-10 17:14:53.051 INFO  lake - [SERVER] Build Time: 2026-12-10 17:00:56 +08:00
+2026-12-10 17:14:53.062 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=e24, nodeId=n5, address=192.168.6.15:5432, lease=s3://e24/e24-1/lease.json, s3Endpoint=http://192.168.6.17:9000, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, mode=REST, restAddress=192.168.6.15:18432, restToken=none]
+2026-12-10 17:14:54.709 INFO  lake - [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
+2026-12-10 17:14:54.712 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:41071; forwarding to the primary.
+2026-12-10 17:14:56.343 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-10 17:14:56.454 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:41071/lake'.
+2026-12-10 17:14:56.457 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:41071/sys).
+2026-12-10 17:14:56.489 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-10 17:14:56.628 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 0.0.0.0:5432
+2026-12-10 17:14:56.643 INFO  lake - [SERVER][STARTUP    ] Instance opened at 0.0.0.0:5432 successful.
+2026-12-10 17:14:56.643 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-10 17:14:56.643 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-10 17:14:56.659 INFO  lake - [SERVER] Server is fully operational.
+2026-12-10 17:14:56.659 INFO  lake - [CLUSTER] Node n5 serves as a member of term 48 (primary n1, join 943 ms).

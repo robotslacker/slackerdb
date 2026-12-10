@@ -1,0 +1,20 @@
+{
+  "seconds": 332.5,
+  "threads_per_node": 4,
+  "mix": "full:1,range:3,join:2,point:4",
+  "kinds": {
+    "full": {"count": 43, "qps": 0.13, "p50_ms": 74097.0, "p95_ms": 81328.6, "p99_ms": 82501.5, "max_ms": 82501.5},
+    "range": {"count": 127, "qps": 0.38, "p50_ms": 228.4, "p95_ms": 246.2, "p99_ms": 250.4, "max_ms": 287.4},
+    "join": {"count": 80, "qps": 0.24, "p50_ms": 1146.9, "p95_ms": 1251.6, "p99_ms": 1276.0, "max_ms": 1276.0},
+    "point": {"count": 185, "qps": 0.56, "p50_ms": 58.4, "p95_ms": 72.6, "p99_ms": 80.8, "max_ms": 94.8}
+  },
+  "nodes": {
+    "192.168.6.11:5432": {"count": 183, "errors": 0, "last_error": ""},
+    "192.168.6.12:5432": {"count": 131, "errors": 0, "last_error": ""},
+    "192.168.6.13:5432": {"count": 121, "errors": 0, "last_error": ""}
+  },
+  "queries": 435,
+  "qps": 1.31,
+  "writes": 0,
+  "write_errors": 0
+}

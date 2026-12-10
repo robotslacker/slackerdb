@@ -1,0 +1,23 @@
+== machines
+id         host             arch      cpus  mem_gb java                    disk_free   rtt_ms ntp
+n1         192.168.6.11     x86_64 8 31 21.0.13 160G 0.149 yes
+n2         192.168.6.12     x86_64 8 31 21.0.13 160G 0.192 yes
+n3         192.168.6.13     x86_64 8 31 21.0.13 160G 0.142 yes
+n4         192.168.6.14     x86_64 8 31 21.0.13 160G 0.267 yes
+n5         192.168.6.15     x86_64 8 31 21.0.13 160G 0.180 yes
+n6         192.168.6.16     x86_64 8 31 21.0.13 160G 0.208 yes
+
+== S3 reachable from the driver
+200
+
+== S3 download bandwidth: every node fetches the same 1024 MB object at once
+192.168.6.11          386 MB/s
+192.168.6.12          385 MB/s
+192.168.6.13          376 MB/s
+192.168.6.14          377 MB/s
+192.168.6.15          372 MB/s
+192.168.6.16          385 MB/s
+all nodes together: 2281 MB/s
+== verdict
+OK: REST connection limit of the primary (32) covers 6 nodes x 4 threads
+INFO: S3 bandwidth to all nodes together 2281 MB/s

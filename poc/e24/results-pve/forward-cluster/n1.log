@@ -1,0 +1,129 @@
+2026-12-10 17:56:45.546 INFO  lake - [SERVER] SlackerDB server starting (PID:57029)...
+2026-12-10 17:56:45.549 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-10 17:56:45.549 INFO  lake - [SERVER] Build Time: 2026-12-10 17:00:56 +08:00
+2026-12-10 17:56:45.558 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=e24, nodeId=n1, address=192.168.6.11:5432, lease=s3://e24/e24-1/lease.json, s3Endpoint=http://192.168.6.17:9000, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, mode=FORWARD]
+2026-12-10 17:56:45.969 INFO  lake - [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
+2026-12-10 17:56:46.412 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-10 17:56:47.110 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-10 17:56:47.267 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://e24/e24-1/lake' with data path 's3://e24/e24-1/data/'.
+2026-12-10 17:56:47.355 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://e24/e24-1/lake_sys).
+2026-12-10 17:56:47.557 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 0.0.0.0:5432
+2026-12-10 17:56:47.592 INFO  lake - [SERVER][STARTUP    ] Instance opened at 0.0.0.0:5432 successful.
+2026-12-10 17:56:47.592 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-10 17:56:47.592 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-10 17:56:47.610 INFO  lake - [SERVER] Server is fully operational.
+2026-12-10 17:56:47.617 INFO  lake - [CLUSTER] Node n1 is primary for term 49 (attach 1197 ms).
+2026-12-10 17:56:57.593 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:07.593 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:17.594 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:27.594 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:37.595 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:47.596 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:57:57.596 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:07.597 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:17.597 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:27.598 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:37.599 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:47.600 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:58:57.600 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:07.601 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:17.601 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:27.602 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:37.602 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:47.603 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 17:59:57.603 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:07.604 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:17.604 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:27.605 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:37.606 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:47.606 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 21 and the current maximum worker setting of the system is 8.
+2026-12-10 18:00:57.615 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 21 and the current maximum worker setting of the system is 8.
+2026-12-10 18:01:07.616 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 21 and the current maximum worker setting of the system is 8.
+2026-12-10 18:01:17.616 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 19 and the current maximum worker setting of the system is 8.
+2026-12-10 18:01:27.617 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 19 and the current maximum worker setting of the system is 8.
+2026-12-10 18:01:37.617 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 17 and the current maximum worker setting of the system is 8.
+2026-12-10 18:01:47.618 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 13 and the current maximum worker setting of the system is 8.
+2026-12-10 18:07:57.624 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:08:07.625 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:08:17.625 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:08:27.625 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:08:37.626 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 11 and the current maximum worker setting of the system is 8.
+2026-12-10 18:08:47.626 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 11 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:07.627 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:17.627 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:27.628 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:37.628 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:47.629 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:09:57.629 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:07.629 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:17.630 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:27.630 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:37.631 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:47.631 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:10:57.632 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:07.632 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:17.632 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:27.633 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:37.633 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:47.634 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:11:57.634 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:07.635 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:17.635 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:27.636 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:37.636 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:47.636 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:12:57.637 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:07.637 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:17.638 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:27.638 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:37.638 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:47.639 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:13:57.639 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 12 and the current maximum worker setting of the system is 8.
+2026-12-10 18:14:07.640 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 10 and the current maximum worker setting of the system is 8.
+2026-12-10 18:14:47.640 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:14:57.641 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:07.641 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:17.642 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:27.642 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:37.643 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:47.643 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:15:57.644 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:07.644 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:17.645 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:27.645 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 23 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:37.645 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 22 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:47.646 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 22 and the current maximum worker setting of the system is 8.
+2026-12-10 18:16:57.646 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 21 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:07.647 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 19 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:17.647 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:27.647 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:37.648 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:47.648 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:17:57.649 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:07.649 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:17.650 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:27.650 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:37.650 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:47.651 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:18:57.651 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:07.652 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:17.652 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:27.652 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:37.653 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:47.653 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:19:57.654 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:07.654 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:17.654 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:27.655 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:37.655 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:47.656 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:20:57.656 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:07.657 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:17.657 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:27.657 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:37.658 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:47.658 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:21:57.659 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:22:07.659 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 24 and the current maximum worker setting of the system is 8.
+2026-12-10 18:22:17.660 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 22 and the current maximum worker setting of the system is 8.
+2026-12-10 18:22:27.660 WARN  lake - [SERVER] The system is overloaded. The current number of connection requests is 9 and the current maximum worker setting of the system is 8.

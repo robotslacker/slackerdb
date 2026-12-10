@@ -1,0 +1,3 @@
+mode=forward nodes=6 cluster_nodes=6 threads_per_node=4 secs=300 warm=180 mix=full:1,range:3,join:2,point:4
+version=a1585b49 poc: e24 runbook: the Linux x86-64 extension build to use
+memory_limit=20GB cache=1GB jopts=-Xmx4g write_rate=0

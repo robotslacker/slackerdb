@@ -1,0 +1,5 @@
+2026-12-10 17:56:50.534 INFO  lake - [SERVER] SlackerDB server starting (PID:49820)...
+2026-12-10 17:56:50.537 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-10 17:56:50.538 INFO  lake - [SERVER] Build Time: 2026-12-10 17:00:56 +08:00
+2026-12-10 17:56:50.547 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=e24, nodeId=n6, address=192.168.6.16:5432, lease=s3://e24/e24-1/lease.json, s3Endpoint=http://192.168.6.17:9000, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, mode=FORWARD]
+2026-12-10 17:56:51.009 INFO  lake - [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.

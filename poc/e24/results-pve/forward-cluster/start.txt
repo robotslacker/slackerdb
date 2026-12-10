@@ -1,0 +1,1 @@
+2026-12-10 17:56:53 forward cluster of 6 node(s) up; primary n1
