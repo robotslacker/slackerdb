@@ -1,0 +1,3 @@
+local disk threads=8 run 1: 6018.9 ms
+local disk threads=8 run 2: 6011.9 ms
+local disk threads=8 run 3: 6023.6 ms

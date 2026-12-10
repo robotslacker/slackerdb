@@ -1,0 +1,30 @@
+top - 20:27:43 up  5:15,  1 user,  load average: 3.79, 1.69, 0.67
+Threads: 120 total,   9 running, 111 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 98.4 us,  0.8 sy,  0.0 ni,  0.0 id,  0.0 wa,  0.8 hi,  0.0 si,  0.0 st
+MiB Mem :  32091.8 total,  20748.2 free,   9607.8 used,   2158.8 buff/cache
+MiB Swap:  16112.0 total,  16112.0 free,      0.0 used.  22484.0 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+  67378 root      20   0   18.6g   8.0g 120088 R  93.8  25.6   0:05.28 pg-biz-4-13
+  67380 root      20   0   18.6g   8.0g 120088 R  93.8  25.6   0:05.37 pg-biz-4-16
+  67383 root      20   0   18.6g   8.0g 120088 R  93.8  25.6   0:05.38 pg-biz-4-18
+  67384 root      20   0   18.6g   8.0g 120088 R  93.8  25.6   0:05.01 pg-biz-4-19
+  67385 root      20   0   18.6g   8.0g 120088 R  93.8  25.6   0:05.18 pg-biz-4-20
+  63880 root      20   0   18.6g   8.0g 120088 R  87.5  25.6   3:20.55 cluster-role
+  67381 root      20   0   18.6g   8.0g 120088 R  87.5  25.6   0:05.20 pg-biz-4-15
+  67382 root      20   0   18.6g   8.0g 120088 R  50.0  25.6   0:04.83 pg-biz-4-17
+  67379 root      20   0   18.6g   8.0g 120088 R  43.8  25.6   0:04.44 pg-biz-4-14
+  63854 root      20   0   18.6g   8.0g 120088 S   6.2  25.6   0:00.76 cluster-role
+  63856 root      20   0   18.6g   8.0g 120088 S   6.2  25.6   0:00.71 cluster-role
+  63858 root      20   0   18.6g   8.0g 120088 S   6.2  25.6   0:00.78 cluster-role
+  63879 root      20   0   18.6g   8.0g 120088 S   6.2  25.6   0:00.78 cluster-role
+  63691 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 java
+  63693 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:02.07 java
+  63695 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.02 GC Thread#0
+  63696 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 G1 Main Marker
+  63697 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 G1 Conc#0
+  63698 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 G1 Refine#0
+  63699 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 G1 Service
+  63701 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.08 VM Periodic Tas
+  63702 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.01 VM Thread
+  63703 root      20   0   18.6g   8.0g 120088 S   0.0  25.6   0:00.00 Reference Handl

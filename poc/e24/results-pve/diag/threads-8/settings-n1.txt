@@ -1,0 +1,15 @@
+-- SELECT name, value FROM duckdb_settings() WHERE name IN ('threads', 'external_threads', 'memory_limit', 'max_memory', 'enable_external_file_cache', 'enable_object_cache', 'enable_http_metadata_cache', 'preserve_insertion_order', 'worker_threads') ORDER BY 1
+enable_external_file_cache	true
+enable_http_metadata_cache	false
+external_threads	1
+max_memory	18.6 GiB
+memory_limit	18.6 GiB
+preserve_insertion_order	true
+threads	8
+worker_threads	8
+-- 18 ms
+
+-- SELECT version()
+v2.0.1
+-- 4 ms
+

@@ -1,0 +1,30 @@
+top - 20:32:38 up  5:20,  1 user,  load average: 3.31, 2.77, 1.49
+Threads: 125 total,  10 running, 115 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 96.8 us,  3.2 sy,  0.0 ni,  0.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+MiB Mem :  32091.8 total,  20693.9 free,   9661.7 used,   2159.1 buff/cache
+MiB Swap:  16112.0 total,  16112.0 free,      0.0 used.  22430.1 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+  69698 root      20   0   19.4g   7.9g 119896 R  93.8  25.2   0:43.57 cluster-role
+  69701 root      20   0   19.4g   7.9g 119896 R  93.8  25.2   0:43.69 cluster-role
+  69703 root      20   0   19.4g   7.9g 119896 R  93.8  25.2   0:42.57 cluster-role
+  69704 root      20   0   19.4g   7.9g 119896 R  93.8  25.2   0:42.91 cluster-role
+  70581 root      20   0   19.4g   7.9g 119896 R  93.8  25.2   0:05.25 pg-biz-4-6
+  69700 root      20   0   19.4g   7.9g 119896 R  87.5  25.2   0:43.07 cluster-role
+  69699 root      20   0   19.4g   7.9g 119896 R  81.2  25.2   0:43.42 cluster-role
+  70582 root      20   0   19.4g   7.9g 119896 R  50.0  25.2   0:05.17 pg-biz-4-7
+  69702 root      20   0   19.4g   7.9g 119896 R  43.8  25.2   0:44.00 cluster-role
+  69706 root      20   0   19.4g   7.9g 119896 S   6.2  25.2   0:00.45 cluster-role
+  69548 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 java
+  69550 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:02.07 java
+  69552 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.01 GC Thread#0
+  69553 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 G1 Main Marker
+  69554 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 G1 Conc#0
+  69555 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.05 G1 Refine#0
+  69556 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 G1 Service
+  69558 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.04 VM Periodic Tas
+  69559 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.01 VM Thread
+  69560 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 Reference Handl
+  69561 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 Finalizer
+  69562 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 Signal Dispatch
+  69563 root      20   0   19.4g   7.9g 119896 S   0.0  25.2   0:00.00 Service Thread

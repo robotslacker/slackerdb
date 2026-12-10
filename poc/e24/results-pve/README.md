@@ -64,4 +64,24 @@ join 1.6（628 / 726 ms）、point 3.4（66 / 106 ms）。主节点 REST 连接�
 - `rest-n{1..6}/`、`forward-n{1,3,6}/`：每个规模的 `load.json`、`settle.json`、`params.txt`、`sample-*.txt`。
 - `rest-cluster/`、`forward-cluster/`：启动日志、各节点 `node.log`。
 - `run-steps.log`、`build.log`：执行日志与部署编译日志。
+- `diag/`：第 9 节诊断复测的原始输出（`summary.md`、`threads-default/`、`threads-8/`、本地 DuckDB 基线）。
 - 未提交 `bundle.tgz`（160 MB 构建产物）与 `driver.cp`（classpath 文本）。
+
+## 诊断复测（第 9 节）
+
+`./e24.sh diag`（`9fdf71aa`，只用 n1 主节点和 n2 成员，沿用第一次写入的 6 亿行数据，约 16 分钟）回答第一次结果留下的两个问题，
+原始输出见 [diag/summary.md](diag/summary.md)。
+
+**A：成员短查询多出的约 30 ms 是 REST 元数据开销，不是 dbserver 处理慢。** 在 n1 上抓 REST 端口，
+n2 每条查询要向主节点发 1–6 个请求（`/v1/lake/snapshots/latest` 和 `/v1/lake/tables/<id>/scan`），
+主节点服务端耗时合计：dim 13.8 ms、point 21.4 ms、point_txn 12.3 ms、range 22.7 ms、join 35.0 ms；
+`select1` 不访问 lake，n1/n2 相同。这与 p50 差（dim +13、point +17、point_txn +8、range +17、join +30 ms）一一对应。
+
+**B：全表聚合慢、CPU 低是 DuckDB 默认线程数造成的，dbserver/DuckLake 本身没有明显额外开销。**
+32 GB 节点默认 `threads=2`（内存 80% 的 GB 数 ÷ 10）：单连接 p50 12.33 s、CPU 25%；
+`threads=8` 时 5.82 s、CPU 87%。脱离 dbserver 直接用 DuckDB 读同一批 Parquet：disk 2 线程 12.4 s / 8 线程 6.0 s，
+S3 2 线程 12.3 s / 8 线程 5.8 s，与经 dbserver 的 12.3 s / 5.8 s 基本一致。并发提高到 8 时吞吐都到 0.169 条/秒、
+CPU 92–97%，说明单节点已被 CPU 打满，吞吐不再随并发增长。
+
+结论：REST 的扩展性结论不变；成员上的固定开销适合后续做元数据缓存；全表聚合应显式设置 `threads`
+（默认值对 32 GB 节点偏保守），dbserver/DuckLake 没有可测的额外开销。

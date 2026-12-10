@@ -1,0 +1,1 @@
+9fdf71aa poc: e24 diag for the member latency and the full-scan CPU

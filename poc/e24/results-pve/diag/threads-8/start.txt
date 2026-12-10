@@ -1,0 +1,1 @@
+2026-12-10 20:30:21 rest cluster of 2 node(s) up; primary n1

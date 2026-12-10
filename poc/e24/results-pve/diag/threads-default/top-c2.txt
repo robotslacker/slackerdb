@@ -1,0 +1,30 @@
+top - 20:25:50 up  5:13,  1 user,  load average: 1.60, 0.65, 0.25
+Threads: 108 total,   3 running, 105 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 38.7 us,  0.8 sy,  0.0 ni, 60.5 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+MiB Mem :  32091.8 total,  20852.9 free,   9503.3 used,   2158.6 buff/cache
+MiB Swap:  16112.0 total,  16112.0 free,      0.0 used.  22588.5 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+  63880 root      20   0   18.6g   7.9g 120088 R  99.9  25.3   1:37.08 cluster-role
+  65428 root      20   0   18.6g   7.9g 120088 R  99.9  25.3   0:05.85 pg-biz-4-7
+  65429 root      20   0   18.6g   7.9g 120088 R  99.9  25.3   0:05.84 pg-biz-4-8
+  63691 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 java
+  63693 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:02.07 java
+  63695 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.02 GC Thread#0
+  63696 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 G1 Main Marker
+  63697 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 G1 Conc#0
+  63698 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 G1 Refine#0
+  63699 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 G1 Service
+  63701 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.05 VM Periodic Tas
+  63702 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.01 VM Thread
+  63703 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Reference Handl
+  63704 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Finalizer
+  63705 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Signal Dispatch
+  63706 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Service Thread
+  63707 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Monitor Deflati
+  63708 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:04.19 C2 CompilerThre
+  63709 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:01.85 C1 CompilerThre
+  63710 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Notification Th
+  63711 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.00 Common-Cleaner
+  63764 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.02 GC Thread#1
+  63765 root      20   0   18.6g   7.9g 120088 S   0.0  25.3   0:00.02 GC Thread#2
