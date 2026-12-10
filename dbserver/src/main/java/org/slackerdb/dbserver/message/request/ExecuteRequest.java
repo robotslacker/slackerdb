@@ -23,7 +23,6 @@ import org.slackerdb.plsql.detect.PlSqlStatement;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
 import org.slackerdb.dbserver.server.DBSession;
-import org.slackerdb.dbserver.sql.ImplicitTransaction;
 import org.slackerdb.common.utils.Utils;
 
 import java.io.ByteArrayOutputStream;
@@ -103,12 +102,6 @@ public class ExecuteRequest extends PostgresRequest {
             // 开始处理
             ParsedStatement parsedStatement =
                     this.dbInstance.getSession(getCurrentSessionId(ctx)).getParsedStatement("Portal" + "-" + portalName);
-            // 隐式事务只容纳普通查询（见 ParseRequest）：执行其他语句之前先提交
-            DBSession implicitSession = this.dbInstance.getSession(getCurrentSessionId(ctx));
-            if (implicitSession.inImplicitTransaction()
-                    && (parsedStatement == null || !ImplicitTransaction.isPlainQuery(parsedStatement.sql))) {
-                implicitSession.endImplicitTransaction(true);
-            }
             if (parsedStatement != null && dbInstance.instanceSuspendForSecretKey)
             {
                 // 处理数据库加密的特殊语句

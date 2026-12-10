@@ -25,9 +25,6 @@ public class SyncRequest extends PostgresRequest {
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingFunction = this.getClass().getSimpleName();
         this.dbInstance.getSession(getCurrentSessionId(ctx)).executingTime = LocalDateTime.now();
 
-        // 扩展协议的隐式事务块到 Sync 为止（PG 语义）
-        this.dbInstance.getSession(getCurrentSessionId(ctx)).endImplicitTransaction(true);
-
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         ReadyForQuery readyForQuery = new ReadyForQuery(this.dbInstance);
