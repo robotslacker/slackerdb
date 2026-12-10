@@ -1,0 +1,20 @@
+# E24 的机器清单。每行一台（一个角色），# 开头为注释。
+#   s3     <host:port>                      S3 兼容存储（SILO）
+#   driver <host>                           运行 e24.sh 与压测客户端的控制机
+#   node   <id> <host> [pg_port] [rest_port] dbserver 节点；第一个 node 启动时成为主节点
+# 15 台机器的建议分配：1 台 s3、1 台 driver、13 台 node。
+s3     10.0.0.1:9000
+driver 10.0.0.2
+node   n01 10.0.0.3
+node   n02 10.0.0.4
+node   n03 10.0.0.5
+node   n04 10.0.0.6
+node   n05 10.0.0.7
+node   n06 10.0.0.8
+node   n07 10.0.0.9
+node   n08 10.0.0.10
+node   n09 10.0.0.11
+node   n10 10.0.0.12
+node   n11 10.0.0.13
+node   n12 10.0.0.14
+node   n13 10.0.0.15

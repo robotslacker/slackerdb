@@ -158,7 +158,7 @@
 | F26 并发与大响应 | 大响应：200 行 × 200 KB 内联数据（40 MB）在成员上读回，正确，67 毫秒。并发：两个成员共 8、16、48 个连接各跑 40 秒，零错误，吞吐 2410 / 2962 / 2885 次/秒；48 个连接时出现 3 次约 5 秒的停顿（p99 256 毫秒）。原因见 5.3 |
 | A6 服务端不支持的操作 | 主节点 `/v1/config` 列出 9 个接口（config、snapshots、metadata、scan、changes、compactions、commit 等）。成员上逐个执行 `ducklake_*` 函数与 DDL：建表、插入、`ducklake_add_data_files`、`set_option`、`flush_inlined_data`、`merge_adjacent_files`、`rewrite_data_files`、`table_info`、`list_files`、`table_changes`、`snapshots`、时间旅行、`COMMENT ON`、`SET/RESET PARTITIONED BY` 都正常；只有 `expire_snapshots`、`cleanup_old_files`、`delete_orphaned_files` 被拒，`0A000`，消息写明"run the maintenance functions on the DuckLake that the server serves"。错误清楚，SQLSTATE 合理，不需要改 |
 | A7 数据路径与凭据 | 成员挂载时不带 `DATA_PATH`，数据路径取自服务端（catalog 元数据里的路径），成员自己的 `ducklake_path` 不起作用，不存在映射不一致的问题。凭据：每个节点用自己的 S3 凭据读写数据文件和租约；把 n3 的密钥改错后重启，n3 读不到租约，日志每 30 秒写明 "signature … does not match" 并重建客户端，一直留在 StandBy；连到 n3 的客户端收到 `57P03`，原因原先只写 "no primary is known"，已改为同时写明本节点读不到租约、失败了多久和最近一次的错误（poc/cluster cc13ada9，本分支 a58bbc12），客户端或运维据此换节点或修本节点。按节点分配不同权限（如只读用户）未测：本机 `mc admin` 在这版 macOS 上崩溃，建不了第二个用户 |
-| E24 负载分担 | 3 个节点同时跑 60 秒聚合查询（2000 万行）。REST 模式三个节点 CPU 各 134/129/129 秒；转发模式 388/0/0 秒，全部落在主节点。总吞吐两者都约 30.7 qps，因为三个节点在同一台 Mac 上，CPU 总量不变；吞吐随节点数增长需在多台机器上测 |
+| E24 负载分担 | 3 个节点同时跑 60 秒聚合查询（2000 万行）。REST 模式三个节点 CPU 各 134/129/129 秒；转发模式 388/0/0 秒，全部落在主节点。总吞吐两者都约 30.7 qps，因为三个节点在同一台 Mac 上，CPU 总量不变；吞吐随节点数增长需在多台机器上测，脚本与步骤见 [poc/e24](../poc/e24/README.md) |
 
 ### 5.3 发现的问题
 
