@@ -14,3 +14,4 @@ cluster.address=127.0.0.1:@PORT@
 cluster.lease=s3://@BUCKET@/@PREFIX@/lease.json
 cluster.s3_endpoint=@ENDPOINT@
 cluster.moraine_extension=@MORAINE_EXT@
+cluster.mode=forward

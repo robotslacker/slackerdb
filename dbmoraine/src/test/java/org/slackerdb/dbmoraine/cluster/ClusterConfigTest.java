@@ -28,6 +28,7 @@ class ClusterConfigTest {
         c.setPluginProperty("cluster.lease", "s3://bkt/c1/lease.json");
         c.setPluginProperty("cluster.s3_endpoint", "http://127.0.0.1:9000");
         c.setPluginProperty("cluster.moraine_extension", "/x/moraine.duckdb_extension");
+        c.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
         return c;
     }
 
@@ -139,8 +140,18 @@ class ClusterConfigTest {
     }
 
     @Test
-    void forward_is_the_default_mode_and_writes_no_rest_address_into_the_lease() {
+    void rest_is_the_default_mode() {
         ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), ENV);
+        assertEquals(ClusterConfig.Mode.REST, c.mode());
+        assertEquals("10.0.0.1:8181", c.leaseConfig().restAddress());
+    }
+
+    @Test
+    void forward_mode_writes_no_rest_address_into_the_lease() {
+        Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.p().remove("rest_address");
+        conf.setPluginProperty("cluster.mode", "forward");
+        ClusterConfig c = from(conf, ENV);
         assertEquals(ClusterConfig.Mode.FORWARD, c.mode());
         assertEquals("", c.leaseConfig().restAddress());
     }
@@ -148,6 +159,9 @@ class ClusterConfigTest {
     @Test
     void rest_mode_needs_a_rest_address_and_records_it_in_the_lease() {
         Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.p().remove("rest_address");
+        ServerException e = assertThrows(ServerException.class, () -> from(conf, ENV));
+        assertTrue(e.getMessage().contains("cluster.mode=forward"), "the default mode says how to opt out: " + e.getMessage());
         conf.setPluginProperty("cluster.mode", "rest");
         assertThrows(ServerException.class, () -> from(conf, ENV));
         conf.setPluginProperty("cluster.rest_address", "10.0.0.1");
@@ -172,6 +186,7 @@ class ClusterConfigTest {
             java.nio.file.Files.writeString(other, "build two");
             Conf conf = config("moraine:s3://bkt/c1/lake");
             conf.setPluginProperty("cluster.moraine_extension", ext.toString());
+            conf.setPluginProperty("cluster.mode", "forward");
             ClusterConfig forward = from(conf, ENV);
             assertEquals("", forward.leaseConfig().build(), "forward mode keeps the old lease format");
 

@@ -52,11 +52,11 @@ A moraine cluster runs in one of two modes, chosen with `cluster.mode`:
 |===
 | `cluster.mode` | What the other nodes do | Use it for
 
-| `rest` (recommended)
+| `rest` (default)
 | Attach the same catalog through the primary's REST service, run queries and writes locally, and read and write the Parquet files on S3 directly. Only snapshots, file lists and commits go through the primary
 | Spreading the query load over all nodes. Six nodes measured 5.3 times the throughput of one
 
-| `forward` (default, to be removed)
+| `forward` (to be removed)
 | Attach nothing and forward each client connection whole to the primary, which runs all SQL
 | High availability only, without load sharing. See <<cluster-forward>>
 |===
@@ -156,7 +156,7 @@ advertise_address=239.255.66.77:46677
 | Parameter | Default | Description
 
 | `cluster.name` | required | Cluster name. The lease records it, so a node refuses to campaign on another cluster's lease
-| `cluster.mode` | `forward` | `rest`: members run SQL locally; `forward`: StandBys forward connections to the primary (see <<cluster-forward>>). Must be the same on every node
+| `cluster.mode` | `rest` | `rest`: members run SQL locally; `forward`: StandBys forward connections to the primary (see <<cluster-forward>>). Must be the same on every node
 | `cluster.node_id` | `cluster.address` | Node ID, unique in the cluster
 | `cluster.address` | required | `host:port` at which other nodes and clients reach this node's PG port. A StandBy that has not joined yet forwards there
 | `cluster.rest_address` | required in `rest` mode | `host:port` of the REST service when this node is primary. The primary writes it into the lease and members read it from there; the service listens on `bind`
@@ -344,6 +344,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 ....
 * Upgrade all nodes together, SlackerDB and the moraine extension alike: stop every node, replace the files, start them again. During a rolling upgrade the nodes upgraded first fall back to forwarding; if one of them wins the term, all the others fall back to forwarding, which is still correct but without load sharing. Until DuckLake is released the REST protocol may still change, and different builds are not guaranteed to work together.
 * The `forward` and `rest` modes use the same moraine data, so a cluster can switch from one to the other and back.
+* **The default mode changed from `forward` to `rest`.** A node configured without `cluster.mode` now starts in `rest` mode and refuses to start without `cluster.rest_address` (`cluster.mode=rest (the default) needs cluster.rest_address ...`). When upgrading, add `cluster.rest_address` to every node, or set `cluster.mode=forward` to keep the old behaviour.
 
 ==== Operations and troubleshooting
 
@@ -359,9 +360,9 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 [[cluster-forward]]
 ==== Forwarding mode (`cluster.mode=forward`)
 
-Without `cluster.mode` the cluster runs in forwarding mode: the non-primary nodes (StandBys) attach no catalog and run no SQL. A client connected to a StandBy has its whole connection forwarded unchanged to the primary, where all session state lives. While there is no primary, a new connection waits up to 10 seconds (`cluster.forward_wait_ms`) and then gets `57P03`.
+With `cluster.mode=forward` the cluster runs in forwarding mode and needs no `cluster.rest_address`: the non-primary nodes (StandBys) attach no catalog and run no SQL. A client connected to a StandBy has its whole connection forwarded unchanged to the primary, where all session state lives. While there is no primary, a new connection waits up to 10 seconds (`cluster.forward_wait_ms`) and then gets `57P03`.
 
-It provides high availability only: all computation and S3 I/O happen on the primary, and more nodes do not add throughput. Election, write safety, error codes, maintenance and memory planning are the same as in `rest` mode. Forwarding mode will be removed once `rest` becomes the default; use `rest` for new deployments.
+It provides high availability only: all computation and S3 I/O happen on the primary, and more nodes do not add throughput. Election, write safety, error codes, maintenance and memory planning are the same as in `rest` mode. Forwarding mode will be removed; use `rest` for new deployments.
 
 ==== Limitations
 

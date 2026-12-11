@@ -117,7 +117,7 @@
 
 ### 5.1 实现（第一版）
 
-- 配置：`cluster.mode=rest` 开启本模式，默认仍是 `forward`。`cluster.rest_address`（host:port）是本节点当主节点时 REST 服务的地址，每个节点各自配置，主节点把它写进租约（`rest_address` 字段），其他节点从租约读取。最初打算所有节点共用一个端口，但同一台机器上起多个节点时端口会冲突，所以改为各节点自己配。token 只从环境变量 `SLACKERDB_CLUSTER_REST_TOKEN` 读取，可不设。
+- 配置：`cluster.mode=rest` 开启本模式；2026-12-11 起是默认值，转发模式要显式设 `cluster.mode=forward`。`cluster.rest_address`（host:port）是本节点当主节点时 REST 服务的地址，每个节点各自配置，主节点把它写进租约（`rest_address` 字段），其他节点从租约读取。最初打算所有节点共用一个端口，但同一台机器上起多个节点时端口会冲突，所以改为各节点自己配。token 只从环境变量 `SLACKERDB_CLUSTER_REST_TOKEN` 读取，可不设。
 - 主节点：挂载 moraine 后，在同一端口上用 `ducklake_rest_serve` 提供实例库和系统库（前缀即 catalog 名）。停机或降级时先 `ducklake_rest_stop`。
 - 其他节点：每个节点在本机 `127.0.0.1` 起一个 TCP 中转（`RestRelay`），把连接原样转到租约里主节点的 REST 地址；看到新任期就断开连向旧主的连接。实例库和系统库固定挂载为 `ducklake:rest:http://127.0.0.1:<中转端口>/<catalog>`。即第 3 节第 15 项选了做法 (a)。
 - 加入流程：非主节点启动后先照旧开 StandBy 转发监听；每秒检查一次，看到续约正常的主节点、且它的 REST 端口连得上，才关闭转发监听、启动本机实例（`MemberInstanceFactory`）。启动失败就回到转发监听，下一秒再试。赢得任期时先关闭本机实例，再按原流程以读写方式挂载 moraine。

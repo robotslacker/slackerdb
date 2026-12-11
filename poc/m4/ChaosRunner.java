@@ -605,7 +605,7 @@ public class ChaosRunner {
                     // 挂载上限加倍的封顶值；设为 4000 即关闭加倍（旧行为），用于 slow-machine 对照
                     env("ATTACH_TIMEOUT_MAX_MS", "").isEmpty() ? "" : "cluster.attach_timeout_max_ms=" + env("ATTACH_TIMEOUT_MAX_MS", ""),
                     PROXY ? "advertise_address=" + MCAST : "",
-                    REST ? "cluster.mode=rest" : "",
+                    REST ? "cluster.mode=rest" : "cluster.mode=forward",
                     REST ? "cluster.rest_address=127.0.0.1:" + (RESTFWD_BASE + Arrays.asList(IDS).indexOf(id)) : "",
                     REST ? "cluster.rest_listen_port=" + (REST_BASE + Arrays.asList(IDS).indexOf(id)) : "",
                     ""));

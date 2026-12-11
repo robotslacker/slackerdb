@@ -32,10 +32,10 @@ import java.util.Map;
  *   <tr><td>cluster.lease_unreachable_halt_ms</td><td>租约存储这么久没有任何应答（读写都失败，或租约线程卡住）就结束进程，
  *       由服务管理器重启；默认 300000，0 关闭。在此之前每 30 秒重建一次租约存储的客户端。默认值长于 PoC 的
  *       {@code s3-outage-120s} 场景：S3 真的不可达时，重启也无济于事</td></tr>
- *   <tr><td>cluster.mode</td><td>{@code forward}（默认）：StandBy 把整条连接转发到主节点；
- *       {@code rest}：主节点以 DuckLake REST 服务提供 catalog，其他节点经 REST 挂载、在本机执行 SQL。
+ *   <tr><td>cluster.mode</td><td>{@code rest}（默认）：主节点以 DuckLake REST 服务提供 catalog，其他节点经 REST 挂载、
+ *       在本机执行 SQL；{@code forward}：StandBy 把整条连接转发到主节点（将被移除）。
  *       见 docs/RESTAPI-POC-PLAN.md</td></tr>
- *   <tr><td>cluster.rest_address</td><td>{@code rest} 模式下本节点当主节点时 REST 服务的地址（host:port），
+ *   <tr><td>cluster.rest_address</td><td>{@code rest} 模式（默认）下本节点当主节点时 REST 服务的地址（host:port），
  *       其他节点经它挂载，必填。写进租约，其他节点从租约读取；监听的主机为 {@code bind}，端口取这里的端口</td></tr>
  *   <tr><td>cluster.rest_listen_port</td><td>REST 服务实际监听的端口；默认取 {@code rest_address} 的端口。
  *       两者不同只用于地址经过转换的部署（NAT、端口映射、测试用的网络故障代理）</td></tr>
@@ -150,14 +150,14 @@ public record ClusterConfig(
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("lease_unreachable_halt_ms", "300000").trim())),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
                 p.getOrDefault("moraine_cache_memory", "").trim(),
-                parseMode(p.getOrDefault("mode", "forward")),
+                parseMode(p.getOrDefault("mode", "rest")),
                 p.getOrDefault("rest_address", "").trim(),
                 Integer.parseInt(p.getOrDefault("rest_listen_port", String.valueOf(
                         portOf(p.getOrDefault("rest_address", "").trim()))).trim()),
                 env.getOrDefault("SLACKERDB_CLUSTER_REST_TOKEN", ""));
         if (c.mode() == Mode.REST && portOf(c.restAddress()) <= 0) {
-            throw new ServerException("cluster.mode=rest needs cluster.rest_address as host:port, got '"
-                    + c.restAddress() + "'");
+            throw new ServerException("cluster.mode=rest (the default) needs cluster.rest_address as host:port, got '"
+                    + c.restAddress() + "'; set it, or set cluster.mode=forward");
         }
         if (c.mode() == Mode.REST && (c.restListenPort() <= 0 || c.restListenPort() > 65535)) {
             throw new ServerException("cluster.rest_listen_port must be a port, got " + c.restListenPort());

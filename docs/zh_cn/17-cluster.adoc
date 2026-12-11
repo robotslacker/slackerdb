@@ -52,11 +52,11 @@ moraine 集群有两种运行方式，由 `cluster.mode` 选择：
 |===
 | `cluster.mode` | 其他节点怎么工作 | 适合
 
-| `rest`（推荐）
+| `rest`（默认）
 | 经主节点的 REST 服务挂载同一个 catalog，在本机执行查询和写入，直接读写 S3 上的 Parquet；只有取快照、取文件列表和提交经过主节点
 | 查询负载分摊到所有节点。6 个节点的实测总吞吐是 1 个节点的 5.3 倍
 
-| `forward`（默认，将被移除）
+| `forward`（将被移除）
 | 不挂载 catalog，把客户端连接整条转发给主节点，所有 SQL 都在主节点执行
 | 只需要高可用、不需要分担负载。见 <<cluster-forward>>
 |===
@@ -156,7 +156,7 @@ advertise_address=239.255.66.77:46677
 | 参数 | 默认 | 说明
 
 | `cluster.name` | 必填 | 集群名。租约对象里记有集群名，不同集群误用同一个租约对象时会拒绝竞选
-| `cluster.mode` | `forward` | `rest`：成员在本机执行 SQL；`forward`：StandBy 把连接转发给主节点（见 <<cluster-forward>>）。所有节点必须相同
+| `cluster.mode` | `rest` | `rest`：成员在本机执行 SQL；`forward`：StandBy 把连接转发给主节点（见 <<cluster-forward>>）。所有节点必须相同
 | `cluster.node_id` | `cluster.address` | 节点 ID，集群内唯一
 | `cluster.address` | 必填 | 其他节点和客户端访问本节点 PG 端口的 `host:port`。加入前的 StandBy 按它转发
 | `cluster.rest_address` | `rest` 模式必填 | 本节点当主节点时 REST 服务的 `host:port`。主节点把它写进租约，成员从租约读取；监听的主机为 `bind`
@@ -344,6 +344,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 ....
 * 升级时所有节点一起换 SlackerDB 和 moraine 扩展：停掉全部节点，替换后再启动。滚动升级期间先升级的节点会因构建不同而退回转发；如果先升级的节点赢得任期，其他节点都退回转发，集群仍然正确，但没有负载分担。DuckLake 正式发布前 REST 协议还可能变化，不同构建之间不保证兼容。
 * `forward` 与 `rest` 两种模式用的是同一份 moraine 数据，可以直接切换，也可以切回去。
+* **默认模式已从 `forward` 改为 `rest`。** 以前没有配置 `cluster.mode` 的节点，升级后按 `rest` 启动，缺少 `cluster.rest_address` 时启动报错（`cluster.mode=rest (the default) needs cluster.rest_address ...`）。升级时给每个节点加上 `cluster.rest_address`，或者显式设置 `cluster.mode=forward` 保持原来的行为。
 
 ==== 运维与排查
 
@@ -359,9 +360,9 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 [[cluster-forward]]
 ==== 转发模式（`cluster.mode=forward`）
 
-不配 `cluster.mode` 时是转发模式：非主节点（StandBy）不挂载 catalog，也不执行任何 SQL，客户端连到 StandBy 时，整条连接被原样转发给主节点，会话状态全部留在主节点上。暂时没有主节点时，新连接最多等 10 秒（`cluster.forward_wait_ms`），超时返回 `57P03`。
+设置 `cluster.mode=forward` 时是转发模式，不需要 `cluster.rest_address`：非主节点（StandBy）不挂载 catalog，也不执行任何 SQL，客户端连到 StandBy 时，整条连接被原样转发给主节点，会话状态全部留在主节点上。暂时没有主节点时，新连接最多等 10 秒（`cluster.forward_wait_ms`），超时返回 `57P03`。
 
-它只提供高可用：所有计算和 S3 读写都在主节点上，增加节点不提高吞吐。选主、写入安全、错误码、维护和内存规划与 `rest` 模式相同。转发模式会在 `rest` 模式成为默认之后移除，新部署请使用 `rest`。
+它只提供高可用：所有计算和 S3 读写都在主节点上，增加节点不提高吞吐。选主、写入安全、错误码、维护和内存规划与 `rest` 模式相同。转发模式将被移除，新部署请使用 `rest`。
 
 ==== 限制
 

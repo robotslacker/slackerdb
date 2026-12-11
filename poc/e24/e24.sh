@@ -252,7 +252,7 @@ cluster.s3_endpoint=$S3_ENDPOINT
 cluster.moraine_extension=$REMOTE_DIR/ext/moraine.duckdb_extension
 cluster.moraine_cache_memory=$CACHE_MEM
 lake.moraine.maintenance=false
-$( [ "$mode" = rest ] && printf 'cluster.mode=rest\ncluster.rest_address=%s:%s\n' "$host" "${NODE_REST[$i]}")
+$( if [ "$mode" = rest ]; then printf 'cluster.mode=rest\ncluster.rest_address=%s:%s\n' "$host" "${NODE_REST[$i]}"; else echo cluster.mode=forward; fi )
 EOF"
 }
 
