@@ -28,6 +28,8 @@
         <module>common</module>
         <module>plsql</module>
         <module>dbdriver</module>
+        <!-- moraine 元数据：租约选主、StandBy 转发、moraine 挂载选项。dbserver 依赖它 -->
+        <module>dbmoraine</module>
         <module>dbserver</module>
         <module>dbproxy</module>
         <module>dbcli</module>

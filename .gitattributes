@@ -38,3 +38,6 @@ LICENSES/**  text eol=lf
 *.ico     binary
 *.ttf     binary
 *.otf     binary
+
+# Windows 崩溃转储（minidump）是二进制，禁止换行转换
+*.dmp -text

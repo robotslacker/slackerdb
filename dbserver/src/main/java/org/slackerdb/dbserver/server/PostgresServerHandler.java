@@ -49,6 +49,19 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
     /**
      * 安全地获取 SessionId，如果未设置则返回 0
      */
+    /**
+     * 集群闸门只拦截会开始执行语句（或建立会话）的报文；见 channelRead 中的说明。
+     * 不执行任何语句的报文放行：Sync、Flush、Describe、Close、CopyFail（放弃 COPY）、Terminate。
+     */
+    static boolean startsExecution(Object msg) {
+        return !(msg instanceof TerminateRequest
+                || msg instanceof org.slackerdb.dbserver.message.request.SyncRequest
+                || msg instanceof org.slackerdb.dbserver.message.request.FlushRequest
+                || msg instanceof org.slackerdb.dbserver.message.request.DescribeRequest
+                || msg instanceof org.slackerdb.dbserver.message.request.CloseRequest
+                || msg instanceof org.slackerdb.dbserver.message.request.CopyFailRequest);
+    }
+
     private int getSessionIdSafe(ChannelHandlerContext ctx) {
         AttributeKey<Integer> sessionKey = AttributeKey.valueOf("SessionId");
         if (ctx.channel().hasAttr(sessionKey)) {
@@ -122,6 +135,29 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
                             msg.getClass().getSimpleName(), SessionId.format(sessionId));
                     return;
                 }
+            }
+
+            // 集群模式：本节点不再是有效主节点（租约未及时续上、已降级）时，不再开始执行任何语句，
+            // 以 FATAL 57P03 断开。客户端用多主机串重连到新主。
+            // 正确性不靠这里（靠 moraine 的写者 fencing），这里只减少注定被 fence 的提交。
+            //
+            // 57P03 对客户端的含义是「这条语句没有执行」，所以只拦截会开始执行的报文。
+            // Sync / Flush / Describe / Close 不执行任何语句，必须放行：JDBC 把 COMMIT 作为
+            // Parse/Bind/Execute/Sync 一次发出，主节点若在执行 COMMIT 时被暂停、恢复后租约已过期，
+            // Execute 早已执行（提交已生效），此时再拦下 Sync 回 57P03，客户端会把已生效的提交当成确定失败
+            // （M5 对账中的两条 PHANTOM）。放行后客户端收到 COMMIT 的正常应答，下一条报文再被拦下。
+            java.util.function.BooleanSupplier clusterGate = dbInstance.getClusterGate();
+            if (clusterGate != null && startsExecution(msg) && !clusterGate.getAsBoolean()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                ErrorResponse errorResponse = new ErrorResponse(dbInstance);
+                errorResponse.setErrorFile("PostgresServerHandler");
+                errorResponse.setErrorResponse("57P03", "this node is no longer the primary; reconnect");
+                errorResponse.setErrorSeverity("FATAL");
+                errorResponse.process(ctx, msg, out);
+                PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out, dbInstance.logger);
+                out.close();
+                ctx.close();
+                return;
             }
 
             postgresRequest.process(ctx, msg);

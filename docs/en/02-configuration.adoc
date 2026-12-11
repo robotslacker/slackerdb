@@ -21,7 +21,8 @@ data=
 data_dir=:memory:
 
 # DuckLake metadata connection
-# Format: quack:host:port, postgres:..., or a DuckDB/SQLite metadata file path.
+# Format: quack:host:port, postgres:..., moraine:s3://..., or a DuckDB/SQLite metadata file path.
+# How a moraine cluster differs from the other metadata kinds: see the "Multiple nodes and clusters" chapter.
 # The leading "ducklake:" is optional; it is added automatically.
 # Optional query parameters are passed to the metadata catalog as META_* options:
 #   quack:meta-host:4054?token=...&disable_ssl=true
@@ -340,6 +341,7 @@ Note: All parameters are optional. +
 You can keep only the parameters you need to modify. +
 For parameters that are not configured, default values will be used.
 
+[[service-discovery]]
 === Service Discovery
 
 UDP multicast discovery: dbserver periodically announces "I am here" to a multicast group; the proxy joins the same group and maintains the alias-to-backend map from those announcements.

@@ -1,0 +1,378 @@
+[[cluster-chapter]]
+== 多节点与集群（DuckLake）
+
+多台 dbserver 共用同一个 DuckLake（`data_dir=:ducklake:`）时，节点之间怎么协作，取决于元数据（`ducklake_meta`）放在哪里：
+
+[cols="2,3,4",options="header"]
+|===
+| 元数据方式 | 条件 | 节点怎么运行
+
+| moraine 集群
+| `ducklake_meta=moraine:s3://...`，并配置了 `cluster.name`
+| 由程序选出一个主节点，它是元数据的唯一写者，并对其他节点提供元数据服务。所有节点都可读写，查询在客户端连上的节点本机执行。主节点出故障时自动选出新主（单一故障约 6–10 秒）。见 <<cluster-moraine>>
+
+| 其他元数据（PostgreSQL、quack、本地 DuckDB/SQLite 文件），以及不配 `cluster.name` 的单节点 moraine
+| 其余一切情况
+| 每个节点直接启动、直接挂载，都可读写。程序不选主、不转发、不做任何切换。见 <<cluster-direct>>
+|===
+
+这样划分，是因为 moraine 只允许一个写者，选主和换主必须由 SlackerDB 来完成；PostgreSQL 等元数据服务本身支持多个写者，它的高可用由元数据服务自己负责（例如 PostgreSQL 的主备切换）。
+
+[[cluster-direct]]
+=== 其他元数据方式：每个节点直接读写
+
+所有节点使用同一个 `ducklake_meta` 和 `ducklake_path`，其余配置与单节点完全相同：
+
+....
+data=lake
+data_dir=:ducklake:
+ducklake_meta=postgres:dbname=lake host=pg-host port=5432?user=lake&password=...
+ducklake_path=s3://my-bucket/lake-data/
+port=5432
+....
+
+* 每个节点都可读写，写入直接提交到元数据服务。多个节点同时修改同一张表时，由 DuckLake 的事务机制处理冲突，冲突的事务以错误返回给客户端，由客户端重试。
+* `ducklake_path` 必须指向所有节点都能访问的共享存储（S3 或 NFS）。
+* 元数据服务不可用时，所有节点的读写都会失败，恢复后自动继续。SlackerDB 不做切换，也不重试。
+* 配置了 `cluster.*` 也不起作用。启动日志会记一条警告：
++
+....
+WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it keeps itself available and every node reads and writes directly, without election or forwarding
+....
+* 客户端可以用多主机连接串，也可以经 dbproxy 接入（节点配置 `advertise_address`，见 <<service-discovery>>）。
+
+[[cluster-moraine]]
+=== moraine 集群
+
+moraine 是把 DuckLake 元数据存放在 S3 上的 DuckDB 扩展。用它做元数据时，所有共享状态（元数据、Parquet 数据文件、租约）都在同一个 S3 bucket 里，节点本身没有需要恢复的状态：清空一个节点的本地目录后重启，它照样回到集群。
+
+moraine 集群有两种运行方式，由 `cluster.mode` 选择：
+
+[cols="1,4,4",options="header"]
+|===
+| `cluster.mode` | 其他节点怎么工作 | 适合
+
+| `rest`（默认）
+| 经主节点的 REST 服务挂载同一个 catalog，在本机执行查询和写入，直接读写 S3 上的 Parquet；只有取快照、取文件列表和提交经过主节点
+| 查询负载分摊到所有节点。6 个节点的实测总吞吐是 1 个节点的 5.3 倍
+
+| `forward`（将被移除）
+| 不挂载 catalog，把客户端连接整条转发给主节点，所有 SQL 都在主节点执行
+| 只需要高可用、不需要分担负载。见 <<cluster-forward>>
+|===
+
+本章以 `rest` 模式为准；两种模式的选主、写入安全、看门狗、错误码、维护与内存规划相同。
+
+==== 工作原理
+
+[source]
+....
+            S3：租约 + moraine catalog（SlateDB）+ Parquet 数据文件
+              ▲ 续约、读写元数据              ▲ 读租约    ▲ 直接读写 Parquet
+              │                              │           │
+       ┌──────┴────────────┐                 │           │
+       │ 主节点             │◀── 元数据请求 ──┼───┐       │
+       │ 读写挂载 moraine   │                 │   │       │
+       │ + REST 服务        │           ┌─────┴───┴───────┴──┐
+       └───────────────────┘           │ 成员节点 2..N       │
+                ▲                       │ ducklake:rest 挂载  │
+                │ PG 协议               │ SQL 在本机执行      │
+              客户端 ──────────────────▶└────────────────────┘
+....
+
+* **租约选主**：S3 上有一个很小的租约对象，记录当前主节点、任期号、PG 地址、REST 地址和构建标识。节点用 S3 条件写（`If-Match` / `If-None-Match`）来竞选和续约：主节点每秒续约一次；连续 3 秒续约不成功就自行停止写入；租约 5 秒没有续约就过期，其他节点竞选新的任期。不依赖节点之间的网络，也不需要时钟同步。
+* **主节点**：赢得任期后，加载 moraine 扩展并以读写方式挂载业务湖和系统湖，再读一次租约确认任期仍属于自己，然后才接受写入，并在 `cluster.rest_address` 上用 DuckLake 自带的 REST 服务（`ducklake_rest_serve`）对外提供这两个 catalog。主节点自己的会话直接走 moraine，不经过 REST。
+* **成员节点**：每个非主节点在本机 `127.0.0.1` 上开一个 TCP 中转，把连接原样转到租约里主节点的 REST 地址，并固定挂载 `ducklake:rest:http://127.0.0.1:<中转端口>/<catalog>`。SQL 规划、执行和 Parquet 读写都在本机；事务开始时取快照、查询时取表结构和文件列表、提交时交给主节点。
+* **加入**：节点启动后先打开 PG 端口、以 StandBy 身份把连接转发给主节点；每秒检查一次，看到续约正常的主节点、它的 REST 端口连得上、而且构建标识与自己相同，才挂载并开始在本机执行 SQL（约 0.7 秒）。挂载失败就继续转发，下一秒再试。加入时只让出 PG 端口，已经转发出去的连接继续连着主节点，直到客户端断开或换主。
+* **换主**：成员看到新任期，就断开连向旧主的中转连接，挂载地址不变，不需要重新挂载；新主开始提供 REST 后，成员上的新事务立即可读可写。接任新主的节点要先关闭自己的成员实例，连在它上面的客户端连接会被断开（`08006`），需要重连。
+* **写入安全**：每次读写挂载都会让 moraine 的写者编号加一，编号较低的旧主再写时会被拒绝（fence），不会写入任何字节。所以即使出现两个节点都以为自己是主的情况，也只有一个能写成功。被 fence 的节点立即降级，不会自动重新挂载。
+* **REST 服务自检**：主节点每秒探测自己的 REST 监听端口，服务停了就地重启（约 0.4 秒）；重启失败或连续 3 次连不上就让出任期。
+* **看门狗**：挂载、降级都有时间上限，超过就结束进程（退出码 3），由服务管理器重新拉起。上一任没能完成挂载时，下一任的挂载上限加倍（4 → 8 → 16 … 秒，封顶 60 秒），机器整体变慢时不会每个节点都在同一处被结束。租约存储连续 5 分钟没有应答时，同样结束进程。
+
+一次换主的时间主要由两部分组成：等旧租约过期（约 5–6 秒），加上新主挂载（1–4 秒）。其他成员不重新挂载，新主可用后立即可读可写。
+
+==== 运行要求
+
+[cols="2,5",options="header"]
+|===
+| 项 | 要求
+
+| 对象存储
+| 支持条件写（`If-Match` / `If-None-Match`）的 S3 兼容存储。已在 SILO 上验证；AWS S3 未实测。换用其他存储前，先用 `tools/s3-conformance` 检查条件写和一致性（见该目录的 README）
+| 节点数
+| 至少 2 个，建议 3 个以上
+| moraine 扩展
+| 所有节点使用同一个 `moraine.duckdb_extension` 文件，其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展。扩展需要包含上游 https://github.com/morainedb/moraine/pull/625[#625]、https://github.com/morainedb/moraine/pull/628[#628]、https://github.com/morainedb/moraine/pull/630[#630]；在 https://github.com/morainedb/moraine/pull/646[#646] 合并之前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] `poc-restapi` 分支的构建
+| S3 凭据
+| 只从环境变量 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 读取，不写进配置文件。每个节点用自己的凭据读写租约和数据文件
+| 服务管理器
+| 必须有 systemd、Windows 服务等，在进程退出（包括看门狗以退出码 3 结束进程）后自动重启
+| 端口
+| PG 端口必须固定（不能为 0），`access_mode` 必须为 `READ_WRITE`。`cluster.rest_address` 的端口要对其他节点开放，只在内网开放
+| 版本
+| 所有节点运行同一版本的 SlackerDB 和同一个扩展文件，见 <<cluster-upgrade>>
+|===
+
+==== 部署规划
+
+* **主节点的 CPU**：所有成员的元数据请求都由主节点的 REST 服务处理。它的线程池最多 4 × max(8, CPU 数 − 1) 个线程（9 核及以下为 32），不能配置。成员上大致是一个并发查询占一个到主节点的连接，空闲连接还要占线程 5 秒；**所有成员的并发查询数加起来要低于这个上限**，否则部分请求会停顿约 5 秒（不出错，上游 issue https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]）。并发高时给可能成为主节点的机器更多 CPU。任何节点都可能成为主节点，所以各节点配置相同。
+* **DuckDB 线程数**：`threads` 默认按内存计算（内存 GB × 0.8 ÷ 10），32 GB 的机器只有 2 个线程，全表扫描会很慢。集群节点建议把 `threads` 设为 CPU 核数（实测 8 核节点从 2 改成 8 后，全表聚合从 25 秒降到 5.8 秒，与直接读 Parquet 相同）。
+* **内存**：显式设置 `memory_limit`，见 <<cluster-memory>>。
+* **网络**：成员与主节点之间的往返延迟直接加在每条查询上（每条查询 3–4 次元数据请求）；各节点到 S3 的带宽决定扫描速度。
+* **节点数**：查询吞吐近似随节点数线性增长（实测 2 个节点 1.96 倍，6 个节点 5.3 倍）；写入都由主节点提交，写吞吐不随节点数增长。
+
+==== 配置
+
+每个节点的配置只有 `cluster.node_id`、`cluster.address`、`cluster.rest_address`（以及日志路径等本机项）不同：
+
+....
+data=lake
+data_dir=:ducklake:
+ducklake_meta=moraine:s3://my-bucket/prod/lake
+ducklake_path=s3://my-bucket/prod/data/
+bind=0.0.0.0
+port=5432
+threads=8
+memory_limit=12GB
+
+cluster.name=prod
+cluster.mode=rest
+cluster.node_id=node1
+cluster.address=10.0.0.1:5432
+cluster.rest_address=10.0.0.1:18432
+cluster.lease=s3://my-bucket/prod/lease.json
+cluster.s3_endpoint=http://s3-host:9000
+cluster.moraine_extension=/opt/slackerdb/ext/moraine.duckdb_extension
+cluster.moraine_cache_memory=1GB
+
+# 可选：dbproxy 经组播发现节点
+advertise_address=239.255.66.77:46677
+....
+
+`cluster.*` 参数：
+
+[cols="3,2,5",options="header"]
+|===
+| 参数 | 默认 | 说明
+
+| `cluster.name` | 必填 | 集群名。租约对象里记有集群名，不同集群误用同一个租约对象时会拒绝竞选
+| `cluster.mode` | `rest` | `rest`：成员在本机执行 SQL；`forward`：StandBy 把连接转发给主节点（见 <<cluster-forward>>）。所有节点必须相同
+| `cluster.node_id` | `cluster.address` | 节点 ID，集群内唯一
+| `cluster.address` | 必填 | 其他节点和客户端访问本节点 PG 端口的 `host:port`。加入前的 StandBy 按它转发
+| `cluster.rest_address` | `rest` 模式必填 | 本节点当主节点时 REST 服务的 `host:port`。主节点把它写进租约，成员从租约读取；监听的主机为 `bind`
+| `cluster.rest_listen_port` | `rest_address` 的端口 | REST 服务实际监听的端口。只在地址经过 NAT 或端口映射时与 `rest_address` 的端口不同
+| `cluster.lease` | 必填 | 租约对象，`s3://bucket/key`
+| `cluster.s3_endpoint` | 空（AWS） | S3 兼容存储地址，含协议，如 `http://s3-host:9000`
+| `cluster.s3_region` | `us-east-1` |
+| `cluster.moraine_extension` | 必填 | moraine 扩展文件的路径
+| `cluster.attach_timeout_ms` | 4000 | 主节点挂载的基础上限，超过即结束进程。上一任没能完成挂载时，本任期的上限加倍
+| `cluster.attach_timeout_max_ms` | 60000 | 挂载上限加倍的封顶值
+| `cluster.demote_timeout_ms` | 5000 | 降级（关闭实例）的上限，超过即结束进程
+| `cluster.forward_wait_ms` | 10000 | StandBy 收到新连接而暂时没有主节点时最多等多久，超时返回 `57P03`
+| `cluster.lease_unreachable_halt_ms` | 300000 | 租约存储这么久没有任何应答就结束进程，0 关闭。在此之前每 30 秒重建一次 S3 客户端
+| `cluster.moraine_store_memory` | `8MB` | moraine 未写成 L0 的数据上限。新主挂载要回放上次写 L0 以来的日志，调大会让换主变慢
+| `cluster.moraine_cache_memory` | moraine 默认（640 MiB） | moraine 块缓存的内存上限，见 <<cluster-memory>>
+|===
+
+所有参数也可以在命令行上用 `--cluster.xxx=...` 指定。
+
+REST 服务的访问令牌只从环境变量 `SLACKERDB_CLUSTER_REST_TOKEN` 读取，可以不设；设置时所有节点设成同一个值，不带令牌或令牌不对的 REST 请求返回 401。
+
+==== 启动
+
+把上面的配置写进各节点的 `conf/dbserver.conf`，设置环境变量后正常启动：
+
+....
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export SLACKERDB_CLUSTER_REST_TOKEN=...      # 可选
+sh bin/dbserver.sh start
+# 或者直接指定配置文件
+java -jar slackerdb-dbserver-<版本>-standalone.jar start --conf /etc/slackerdb/node1.conf
+....
+
+作为服务运行时，把这些环境变量放进服务的环境配置（如 systemd 的 `EnvironmentFile`，文件权限只给服务用户），并设置进程退出后自动重启（systemd：`Restart=always`）。
+
+节点没有启动顺序要求。第一个启动的节点成为主节点，之后启动的节点加入为成员。日志里的关键行：
+
+....
+[CLUSTER] Node starting: ClusterConfig[name=prod, nodeId=node2, ..., mode=REST, restAddress=10.0.0.2:18432, restToken=set]
+[CLUSTER] REST relay opened at 127.0.0.1:53817; forwarding to the primary.
+[CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
+[CLUSTER] Node node2 serves as a member of term 7 (primary node1, join 712 ms).
+....
+
+主节点上对应的是 `Node node1 is primary for term 7 (attach 1530 ms).`。
+
+计划内停机（`stop` 或服务停止）时，主节点先停止 REST 服务、关闭实例，再交出租约，其他节点不必等租约过期，立即竞选。成员停机不影响其他节点。
+
+==== 客户端接入
+
+所有节点都可读写，连到哪个节点，查询就在哪个节点执行。
+
+**JDBC 多主机连接串**：任一节点可用就能连上。要让连接分散到各节点，加 `loadBalanceHosts=true`（pgjdbc 随机选择起点）：
+
+....
+jdbc:postgresql://10.0.0.1:5432,10.0.0.2:5432,10.0.0.3:5432/lake?loadBalanceHosts=true&connectTimeout=2&socketTimeout=15&loginTimeout=15
+....
+
+`socketTimeout` 要设：节点被暂停（例如虚拟机冻结）时，TCP 连接不会断开，只有超时才能让客户端换节点。长查询要把它设得比最长的查询更长，或者在会话里另设语句超时。
+
+**经 dbproxy**：节点配置 `advertise_address`，dbproxy 配置相同的 `listener_address`（见 <<service-discovery>>）。每个节点从启动到停机都发组播通告，dbproxy 把新连接轮流分给各节点，也就是负载分担；连接失败或收到 `57P03` 时自动换下一个节点。
+
+**客户端会看到的错误**：
+
+[cols="1,3,4",options="header"]
+|===
+| SQLSTATE | 含义 | 客户端怎么处理
+
+| `57P03` | 本节点暂时不能服务：还没加入、取元数据时连不上主节点、或暂时没有主节点。语句**没有执行**。读不到租约的节点会在消息里写明失败了多久和最近一次的错误 | 换连接重试
+| `08006` 等连接错误 | 连接在换主时被断开 | 重连。断开发生在 `COMMIT` 期间时，按结果未知处理
+| `40003` | 提交已发出但无法确认是否生效（主节点的 `commit outcome unknown`，或成员把提交发给主节点后连接断开） | **不能直接重试**：先查询数据确认这次提交是否生效，再决定是否重做。提交要么整体生效，要么整体不生效
+| `40001` | 与其他事务（可能在其他节点上）冲突，本事务没有提交 | 重做整个事务
+| `25006` | 本节点已被新主 fence，写入被拒绝，没有写入任何内容 | 重连后重试
+| `72000` | 事务读到的快照已被维护过期（snapshot_too_old），不会读到错误数据 | 开新事务重试；快照保留期要长于最长的事务
+| `0A000` | 在成员上执行了只能在主节点执行的维护函数，见 <<cluster-maintenance>> | 连到主节点执行
+| `57014` | 查询被取消 | —
+|===
+
+[[cluster-reconnect]]
+**换主时部分连接会被断开，客户端必须重连**：
+
+* 换主时，旧主节点上的会话全部关闭；接任新主的那个成员上的会话也会关闭（它要从成员换成主节点）。其他成员上的连接不受影响。客户端在被断开的连接上收到 `08006`（"An I/O error occurred while sending to the backend"），之后再用同一个连接只会得到 `08003`（"This connection has been closed"）。
+* **被断开的连接不会自己恢复。** 出错后继续在原连接上重试的程序会一直失败，即使集群早已恢复；重新连接的程序在约 6 秒后恢复写入。
+* 连接池：HikariCP 等主流连接池会把 SQLSTATE 以 `08` 开头的连接判为损坏、从池中剔除，取下一个连接时自动新建，不需要额外配置。自己实现的连接池要做同样的处理，或者在借出连接时校验（例如执行 `SELECT 1`）。
+* 自己管理连接的程序：遇到 `08` 开头的错误就关闭这个连接，新建连接后再重试；`57P03` 同样建议换新连接，多主机连接串会因此换到能用的节点。重试要有间隔和次数上限，换主一般在 10 秒内完成。
+
+==== 性能
+
+实测（6 台 8 vCPU / 32 GB 的虚拟机，6 亿行、8.8 GB Parquet，每个节点 4 个并发查询，混合全表聚合、范围查询、join 和点查）：
+
+[cols="1,2,2,3",options="header"]
+|===
+| 节点数 | `rest` 总吞吐 | `forward` 总吞吐 | 节点 CPU
+
+| 1 | 1.00× | 1.00× | 64–66%
+| 2 | 1.96× | — | 各约 64%
+| 6 | 5.33×（全表聚合 5.56×） | 1.14× | `rest`：各 62–67%；`forward`：主节点 98%，其余 0
+|===
+
+* **成员上的查询多出一段元数据开销**：每条查询要向主节点取快照、表结构和文件列表（3–4 次请求），点查、范围查询比在主节点上多约 8 毫秒，两表 join 多约 15 毫秒；全表扫描这类秒级查询可以忽略。表的数据文件很多时，按文件裁剪的查询每千个文件多约 5 毫秒。
+* **显式事务**里的多条语句共用一次快照和文件列表，比逐条自动提交省掉重复的元数据请求。
+* **写入**：所有提交都由主节点完成，单行自动提交的延迟由 S3 写入决定（约 12 毫秒）；并发提交会合并，吞吐随并发增长（3 个节点共 18 个客户端约 1300 次/秒，主节点约 1.6 核）。大批量写入由执行它的节点直接把 Parquet 写到 S3，只把文件登记交给主节点。
+
+[[cluster-maintenance]]
+==== 自动维护
+
+moraine 湖默认开启自动维护：每 10 分钟一次，过期 1 小时前的快照、刷写内联数据、合并小文件、清理旧文件。维护只在主节点运行，进度存在湖里，换主后新主接着按间隔执行。用 `lake.moraine.*` 参数调整：
+
+[cols="2,5",options="header"]
+|===
+| 参数 | 说明
+
+| `lake.moraine.maintenance` | 总开关，默认 `true`
+| `lake.moraine.option.<NAME>` | 原样透传为挂载选项 `META_<NAME> <值>`，值是 SQL 字面量，如 `lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '30 minutes'`
+|===
+
+配置了任何一个 `option.MAINTENANCE_*` 时，内置的整组默认值都不再使用。这时请同时配置 `MAINTENANCE_KIND`，否则每次换主维护计时都会从头开始。默认不删除孤儿文件：`DELETE_ORPHANED_FILES` 的时长设短了会删掉其他节点已上传、还没提交的文件，需要时自行配置，建议不短于 `1 day`。
+
+手工维护：`ducklake_expire_snapshots`、`ducklake_cleanup_old_files`、`ducklake_delete_orphaned_files` 只能连到主节点执行，在成员上返回 `0A000`；`ducklake_merge_adjacent_files`、`ducklake_flush_inlined_data` 是普通提交，任何节点都可以执行。
+
+查看维护记录（在主节点上）：
+
+....
+SELECT started_at, step, status, left(detail, 200)
+FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20;
+....
+
+[[cluster-memory]]
+==== 内存规划
+
+节点进程的内存由下面几部分组成。其中两块是缓存：持续写入时它们一直长到各自的上限，节点 RSS 因此在开头几十分钟里不断上涨，到上限后持平。这不是泄漏，但默认上限很大，**集群节点请显式设置 `memory_limit`**。
+
+[cols="2,2,5",options="header"]
+|===
+| 部分 | 由什么限制 | 说明
+
+| Java 堆 | JVM 参数 `-Xmx` | SlackerDB 本身占用很小，测试中用量一直在 100 MB 以内
+| DuckDB | `memory_limit`，默认物理内存的 80% | 查询执行用的内存，**还包括 DuckLake 的表统计缓存**：每次提交都会为表加一条新的缓存项，旧项不再使用，但只在 DuckDB 内存达到 `memory_limit` 时才被淘汰。不设上限时，高频写入的节点会一直增长到物理内存的 80%
+| moraine 块缓存 | `cluster.moraine_cache_memory`，默认 640 MiB | 主节点写入和维护读写的数据块。进程内第一次挂载时生效，改了要重启
+| moraine 未落盘数据 | `cluster.moraine_store_memory`，默认 8MB | 见上面的参数表
+| 其他 | — | JVM 自身、线程栈、扩展库等，约 300 MB
+|===
+
+估算：**进程内存上限 ≈ `-Xmx` + `memory_limit` + `moraine_cache_memory` + 300 MB**，留出余量后不超过物理内存的 80%。任何节点都可能成为主节点，所以每个节点都按这个算。例如 8 GB 的机器：
+
+....
+# JVM 参数：-Xmx2g
+memory_limit=3GB
+cluster.moraine_cache_memory=512MB
+....
+
+上限约 5.8 GB。`memory_limit` 也是查询可用的内存，设得太小会让大查询溢写到磁盘或失败，按实际查询量调整。
+
+实测（单节点，3 个客户端持续单行提交，约 225 次/秒，每次提交一个文件）：
+
+[cols="3,3,3",options="header"]
+|===
+| 设置 | 块缓存 / DuckDB 内存 | 进程 RSS
+
+| 默认（无 `moraine_cache_memory`，`memory_limit` 为 80%） | 块缓存 30 分钟涨到 550 MB 封顶；DuckDB 一直增长 | 持续上涨
+| `moraine_cache_memory=64MB`，`memory_limit=24MB` | 块缓存 51 MB 封顶；DuckDB 达到上限后在 5–19 MB 之间来回 | 第 4 分钟起稳定在 0.9–1.0 GB（含 `-Xmx2g` 的堆），25 分钟零错误
+|===
+
+查看当前用量（`lake` 换成 `data` 配置的名字）：
+
+....
+SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine（主节点）：块缓存、未落盘数据
+SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB：OBJECT_CACHE 即表统计缓存
+....
+
+==== 安全
+
+* **REST 服务是明文 HTTP。** `cluster.rest_address` 的端口只在内网开放，并设置 `SLACKERDB_CLUSTER_REST_TOKEN`。持有令牌就能读写整个湖的元数据。
+* REST 服务只提供元数据；数据文件由各节点用自己的 S3 凭据直接读写。
+* 令牌和 S3 凭据只放在环境变量里，不写进配置文件。令牌不对的节点加入失败、留在 StandBy 转发，日志写明 "Missing or invalid token"，重试间隔逐渐拉长到 60 秒；改对后重启即加入。
+
+[[cluster-upgrade]]
+==== 升级与版本一致
+
+* 主节点把自己的构建标识（DuckDB JDBC 版本和 moraine 扩展文件的摘要）写进租约。构建不同的节点不加入，留在 StandBy 转发，连到它的客户端照常可用，只是没有负载分担；日志写明双方的构建：
++
+....
+[CLUSTER] Not joining primary node1 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
+....
+* 升级时所有节点一起换 SlackerDB 和 moraine 扩展：停掉全部节点，替换后再启动。滚动升级期间先升级的节点会因构建不同而退回转发；如果先升级的节点赢得任期，其他节点都退回转发，集群仍然正确，但没有负载分担。DuckLake 正式发布前 REST 协议还可能变化，不同构建之间不保证兼容。
+* `forward` 与 `rest` 两种模式用的是同一份 moraine 数据，可以直接切换，也可以切回去。
+* **默认模式已从 `forward` 改为 `rest`。** 以前没有配置 `cluster.mode` 的节点，升级后按 `rest` 启动，缺少 `cluster.rest_address` 时启动报错（`cluster.mode=rest (the default) needs cluster.rest_address ...`）。升级时给每个节点加上 `cluster.rest_address`，或者显式设置 `cluster.mode=forward` 保持原来的行为。
+
+==== 运维与排查
+
+* **谁是主节点**：看各节点日志里最近的 `is primary for term` / `serves as a member of term` / `leaves term`，或者读 S3 上的租约对象（JSON，含持有者、任期、PG 地址、REST 地址、构建标识）。
+* **租约日志**：`[LEASE]` 开头的行写在进程标准输出里，由服务管理器收集（如 `journalctl`）。租约存储读写失败时会记 `cannot reach the lease store: <原因>`，恢复时记 `reaches the lease store again`。
+* **成员加入不了**：日志里的 `Joining primary ... over REST failed (attempt N); retrying in M s: <原因>` 写明原因，常见的是 REST 端口不通（防火墙、`rest_address` 写错）、令牌不对、构建不同（`Not joining primary`）；`Primary ... has no REST address` 表示主节点运行的是 `forward` 模式。加入之前节点照常转发，客户端可用。
+* **REST 服务重启**：`The REST service at ... is not reachable; restart` 表示主节点发现自己的 REST 服务停了并重启；`still not reachable; giving term N up` 表示重启失败、让出任期。
+* **退出码 3**：看门狗结束了进程。日志最后一行说明原因：挂载超时、降级超时，或者租约存储长时间无应答。服务管理器重启后，节点重新加入集群。
+* **S3 整体不可用**：主节点在 3 秒内停止写入，集群拒绝写入。S3 恢复后约 6 秒内选出新主，不需要人工处理。
+* **查询偶发停顿约 5 秒**：所有成员到主节点的并发连接超过了 REST 服务的线程上限，见「部署规划」。
+* **S3 容量**：存储写满时主节点续约失败、反复换主。监控 bucket 的容量。
+
+[[cluster-forward]]
+==== 转发模式（`cluster.mode=forward`）
+
+设置 `cluster.mode=forward` 时是转发模式，不需要 `cluster.rest_address`：非主节点（StandBy）不挂载 catalog，也不执行任何 SQL，客户端连到 StandBy 时，整条连接被原样转发给主节点，会话状态全部留在主节点上。暂时没有主节点时，新连接最多等 10 秒（`cluster.forward_wait_ms`），超时返回 `57P03`。
+
+它只提供高可用：所有计算和 S3 读写都在主节点上，增加节点不提高吞吐。选主、写入安全、错误码、维护和内存规划与 `rest` 模式相同。转发模式将被移除，新部署请使用 `rest`。
+
+==== 限制
+
+* **单写者**：所有提交由主节点完成，写吞吐受一个节点限制；查询在各节点本机执行。
+* **换主时间**：单一故障约 6–10 秒。下面几种情况会超过 10 秒：
+** 连续故障（新主挂载中又出故障），约 11–17 秒；
+** 挂载上限加倍后的那一次换主；
+** S3 本身中断（中断多久就停多久）。
+* **主节点的 REST 并发上限**：见「部署规划」，上游 https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]。
+* **快照过期后挂载变慢**：快照过期删得多了以后，新主挂载会逐渐变慢（打开存储时要先读过被删快照留下的墓碑），换主时间随之变长。修复是上游 https://github.com/morainedb/moraine/pull/646[moraine#646]，fork `poc-restapi` 分支的构建已包含。
+* **长事务与快照过期**：事务读到的快照被维护过期后，事务里再读会报 `72000`。默认保留 1 小时，即超过 1 小时的事务会这样失败；需要更长的事务时加长 `lake.moraine.option.MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN`（同时要配置整组维护选项，见 <<cluster-maintenance>>）。
+* **管理端口**：节点不通告管理端口，经 dbproxy 的管理请求不支持集群节点。
+* **DuckLake 分支**：DuckLake 的分支（branching）功能不支持，moraine 尚未实现。

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 按顺序跑一组轮次（Linux），适合放到后台无人值守。轮次的定义见 docs/CLUSTER-POC-DESIGN.md「测试方法」。
-# 编译和运行的是 SLACKERDB_SRC 指向的 SlackerDB 源码（含 dbmoraine 模块的分支，如 poc-restapi；master 上没有集群代码）。
+# 按顺序跑一组轮次（Linux），适合放到后台无人值守。轮次的定义见 tools/cluster-poc/README.md。
+# 编译和运行本仓库的代码；SLACKERDB_SRC 可指向另一份源码。
 #
 # 用法（在本仓库根目录或任意目录）：
-#   SLACKERDB_SRC=<源码目录> tools/cluster-poc/chaos/run-rounds.sh <OUT> <轮次>...
+#   tools/cluster-poc/chaos/run-rounds.sh <OUT> <轮次>...
 # 轮次：build unit smoke all3 C E F G（按给出的顺序执行；build 之外的轮次要求先跑过 build）
 #   build  编译本仓库（mvn package，不 install），生成 classpath，记录环境（提交、扩展 sha256、机器）
 #   unit   mvn -pl dbmoraine,dbserver test
@@ -21,9 +21,8 @@
 set -u
 
 M4=$(cd "$(dirname "$0")" && pwd)
-[ $# -ge 2 ] || { sed -n 2,21p "$0"; exit 2; }
-[ -n "${SLACKERDB_SRC:-}" ] || { echo "SLACKERDB_SRC must name a SlackerDB checkout with the dbmoraine module" >&2; exit 2; }
-ROOT=$(cd "$SLACKERDB_SRC" && pwd)
+ROOT=$(cd "${SLACKERDB_SRC:-$M4/../../..}" && pwd)
+[ $# -ge 2 ] || { sed -n 2,20p "$0"; exit 2; }
 mkdir -p "$1" && OUT=$(cd "$1" && pwd) && shift
 STATUS=$OUT/status.txt
 JFLAGS=(--enable-preview --source 21)
@@ -193,7 +192,7 @@ run_chaos() {
     log "$name: exit $rc ($( [ $rc -eq 0 ] && echo 'reconcile passed' || echo 'see reconcile.txt / runner.out')); $(head -c 300 "$work/reconcile.txt" 2>/dev/null | tr '\n' ' ')"
 }
 
-log "run5 start: $*"
+log "run-rounds start: $*"
 for round in "$@"; do
     ENVS=()
     case "$round" in
@@ -208,4 +207,4 @@ for round in "$@"; do
         *)     log "unknown round $round, skipped" ;;
     esac
 done
-log "run5 done"
+log "run-rounds done"

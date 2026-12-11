@@ -68,6 +68,12 @@ public final class SqlStateMapper {
         }
         String text = message.toLowerCase(Locale.ROOT);
 
+        // ---- moraine 特有的错误（提交结果未知、写者被 fence），见 dbmoraine ----
+        String moraine = org.slackerdb.dbmoraine.MoraineErrors.sqlState(text);
+        if (moraine != null) {
+            return moraine;
+        }
+
         // ---- 取消 ----
         // 客户端发 CancelRequest 后 DuckDB 中断语句，报 "INTERRUPT Error: Interrupted!"。
         // PG 对被取消的语句回 57014 query_canceled，客户端（pgjdbc、psql）按它识别取消。
@@ -146,6 +152,12 @@ public final class SqlStateMapper {
         }
 
         // ---- 事务 / 并发 ----
+        // DuckLake 提交时检测到并发冲突（moraine："commit conflict"；DuckLake："Transaction conflict"）：
+        // 事务未提交，可以整体重试，按 PG 的 serialization_failure 返回。必须排在 TransactionContext 之前，
+        // 这类报错都包在 "TransactionContext Error: Failed to commit" 里。
+        if (text.contains("transaction conflict") || text.contains("commit conflict")) {
+            return "40001";       // serialization_failure
+        }
         if (text.contains("transactioncontext error") || text.contains("transaction context error")) {
             if (text.contains("aborted")) {
                 return "25P02";   // in_failed_sql_transaction

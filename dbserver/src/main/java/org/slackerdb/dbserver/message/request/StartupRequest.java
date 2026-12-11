@@ -130,10 +130,20 @@ public class StartupRequest  extends PostgresRequest {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     // 生成一个错误消息
                     ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
-                    errorResponse.setErrorResponse(
-                            "3D000",
-                            "Database [" + startupOptions.get("database") + "] does not exist! \n" +
-                                    sqlException.getMessage());
+                    if (String.valueOf(sqlException.getMessage()).contains("DuckLake REST request")) {
+                        // cluster.mode=rest 的成员实例：库在，只是主节点的 REST 服务暂时连不上（多半在换主）。
+                        // 按 57P03 回，多主机串的客户端会换下一个节点，而不是把它当成库不存在。
+                        errorResponse.setErrorResponse(
+                                "57P03",
+                                "The metadata service of database [" + startupOptions.get("database")
+                                        + "] is not reachable now (the cluster may be failing over); "
+                                        + "retry or use another node. \n" + sqlException.getMessage());
+                    } else {
+                        errorResponse.setErrorResponse(
+                                "3D000",
+                                "Database [" + startupOptions.get("database") + "] does not exist! \n" +
+                                        sqlException.getMessage());
+                    }
                     errorResponse.process(ctx, request, out);
 
                     // 发送并刷新返回消息

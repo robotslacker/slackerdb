@@ -1,0 +1,378 @@
+[[cluster-chapter]]
+== Multiple nodes and clusters (DuckLake)
+
+When several dbservers share one DuckLake (`data_dir=:ducklake:`), how they work together depends on where the metadata (`ducklake_meta`) lives:
+
+[cols="2,3,4",options="header"]
+|===
+| Metadata | Condition | How the nodes run
+
+| moraine cluster
+| `ducklake_meta=moraine:s3://...` and `cluster.name` is set
+| SlackerDB elects one primary, which is the only writer of the metadata and serves it to the other nodes. Every node reads and writes, and a query runs on the node the client is connected to. When the primary fails, a new one is elected automatically (about 6–10 seconds for a single failure). See <<cluster-moraine>>
+
+| Any other metadata (PostgreSQL, quack, a local DuckDB/SQLite file), and a single-node moraine without `cluster.name`
+| Everything else
+| Every node starts and attaches directly, and every node reads and writes. There is no election, no forwarding and no failover. See <<cluster-direct>>
+|===
+
+The split exists because moraine allows a single writer, so SlackerDB has to run the election and the failover itself. PostgreSQL and the other metadata services accept many writers and keep themselves available (for example with PostgreSQL's own primary/replica failover).
+
+[[cluster-direct]]
+=== Other metadata: every node reads and writes directly
+
+All nodes use the same `ducklake_meta` and `ducklake_path`; everything else is configured exactly as for a single node:
+
+....
+data=lake
+data_dir=:ducklake:
+ducklake_meta=postgres:dbname=lake host=pg-host port=5432?user=lake&password=...
+ducklake_path=s3://my-bucket/lake-data/
+port=5432
+....
+
+* Every node accepts reads and writes, and commits go straight to the metadata service. When several nodes change the same table at once, DuckLake's transactions resolve the conflict: the losing transaction fails and the client retries it.
+* `ducklake_path` must point to storage that every node can reach (S3 or NFS).
+* When the metadata service is down, reads and writes fail on every node and resume once it is back. SlackerDB neither fails over nor retries.
+* `cluster.*` settings have no effect. The node logs a warning at startup:
++
+....
+WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it keeps itself available and every node reads and writes directly, without election or forwarding
+....
+* Clients may use a multi-host connection string or go through dbproxy (set `advertise_address` on the nodes, see <<service-discovery>>).
+
+[[cluster-moraine]]
+=== moraine cluster
+
+moraine is a DuckDB extension that keeps DuckLake metadata on S3. With it, all shared state (metadata, Parquet data files, the lease) lives in one S3 bucket and the nodes hold nothing that needs recovering: wipe a node's local directory, restart it, and it rejoins the cluster.
+
+A moraine cluster runs in one of two modes, chosen with `cluster.mode`:
+
+[cols="1,4,4",options="header"]
+|===
+| `cluster.mode` | What the other nodes do | Use it for
+
+| `rest` (default)
+| Attach the same catalog through the primary's REST service, run queries and writes locally, and read and write the Parquet files on S3 directly. Only snapshots, file lists and commits go through the primary
+| Spreading the query load over all nodes. Six nodes measured 5.3 times the throughput of one
+
+| `forward` (to be removed)
+| Attach nothing and forward each client connection whole to the primary, which runs all SQL
+| High availability only, without load sharing. See <<cluster-forward>>
+|===
+
+This chapter describes the `rest` mode. Election, write safety, the watchdog, error codes, maintenance and memory planning are the same in both modes.
+
+==== How it works
+
+[source]
+....
+          S3: lease + moraine catalog (SlateDB) + Parquet data files
+             ▲ renew, read/write metadata    ▲ read lease  ▲ read/write Parquet
+             │                               │             │
+      ┌──────┴────────────┐                  │             │
+      │ primary           │◀── metadata ─────┼───┐         │
+      │ moraine attached  │                  │   │         │
+      │ read-write + REST │           ┌──────┴───┴─────────┴─┐
+      └───────────────────┘           │ member nodes 2..N     │
+               ▲                      │ ducklake:rest attach  │
+               │ PG protocol          │ SQL runs locally      │
+            clients ─────────────────▶└───────────────────────┘
+....
+
+* **Lease election**: a small lease object on S3 records the current primary, its term number, its PG address, its REST address and its build. Nodes campaign and renew with S3 conditional writes (`If-Match` / `If-None-Match`): the primary renews every second and stops writing on its own after 3 seconds without a successful renewal; a lease not renewed for 5 seconds expires and the other nodes campaign for a new term. It needs no network between the nodes and no clock synchronisation.
+* **Primary**: after winning a term it loads the moraine extension, attaches the business lake and the system lake read-write, reads the lease once more to confirm the term is still its own, and only then accepts writes. It serves both catalogs at `cluster.rest_address` with DuckLake's built-in REST service (`ducklake_rest_serve`). The primary's own sessions use moraine directly, not REST.
+* **Members**: every other node opens a TCP relay on `127.0.0.1` that passes connections unchanged to the primary's REST address in the lease, and attaches `ducklake:rest:http://127.0.0.1:<relay port>/<catalog>`. Planning, execution and Parquet I/O run locally; a transaction takes its snapshot from the primary, a query fetches table definitions and file lists from it, and commits go to it.
+* **Joining**: a node starts by opening its PG port as a StandBy that forwards connections to the primary. Every second it checks for a primary whose lease is being renewed, whose REST port answers and whose build matches its own; then it attaches and starts running SQL locally (about 0.7 seconds). If the attach fails it keeps forwarding and tries again a second later. Joining only gives up the listening port: connections already forwarded stay with the primary until the client closes them or the primary changes.
+* **Failover**: when a member sees a new term it drops the relay connections to the old primary. The attach address does not change, so nothing is re-attached; as soon as the new primary serves REST, new transactions on the members read and write. The member that becomes the new primary first closes its member instance, which closes the client connections on it (`08006`); those clients must reconnect.
+* **Write safety**: every read-write attach raises moraine's writer number, and an older primary with a lower number is refused (fenced) on its next write without writing a byte. Even if two nodes both believe they are primary, only one can commit. A fenced node demotes at once and never re-attaches by itself.
+* **REST self-check**: the primary probes its own REST port every second. If the service has stopped it restarts it in place (about 0.4 seconds); if the restart fails, or the port is unreachable 3 times in a row, it gives the term up.
+* **Watchdog**: attaching and demoting have time limits; past them the process exits (exit code 3) and the service manager restarts it. When the previous term never finished attaching, the next term's attach limit doubles (4 → 8 → 16 … seconds, at most 60), so a machine that is slow overall does not get every node killed at the same point. A lease store that has not answered for 5 minutes also ends the process.
+
+A failover takes the time for the old lease to expire (about 5–6 seconds) plus the new primary's attach (1–4 seconds). The other members do not re-attach and read and write as soon as the new primary is up.
+
+==== Requirements
+
+[cols="2,5",options="header"]
+|===
+| Item | Requirement
+
+| Object storage
+| S3-compatible storage with conditional writes (`If-Match` / `If-None-Match`). Validated on SILO; AWS S3 has not been tested. Before using other storage, check its conditional writes and consistency with `tools/s3-conformance` (see its README)
+| Nodes
+| At least 2; 3 or more recommended
+| moraine extension
+| Every node loads the same `moraine.duckdb_extension` file, built for the DuckDB version of SlackerDB's `duckdb_jdbc` (currently 2.0.1). The `httpfs` extension is needed too. The build must include upstream https://github.com/morainedb/moraine/pull/625[#625], https://github.com/morainedb/moraine/pull/628[#628] and https://github.com/morainedb/moraine/pull/630[#630]; until https://github.com/morainedb/moraine/pull/646[#646] is merged, use a build of the `poc-restapi` branch of the fork https://github.com/robotslacker/moraine[robotslacker/moraine]
+| S3 credentials
+| Read only from the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never from the configuration file. Each node uses its own credentials for the lease and the data files
+| Service manager
+| systemd, a Windows service or similar must restart the process whenever it exits, including when the watchdog ends it with exit code 3
+| Ports
+| The PG port must be fixed (not 0) and `access_mode` must be `READ_WRITE`. The port of `cluster.rest_address` must be reachable from the other nodes, and only from inside the network
+| Versions
+| Every node runs the same SlackerDB version and the same extension file, see <<cluster-upgrade>>
+|===
+
+==== Planning
+
+* **Primary CPU**: the primary's REST service handles the metadata requests of every member. Its thread pool has at most 4 × max(8, CPUs − 1) threads (32 with 9 cores or fewer) and cannot be configured. On a member, each concurrent query holds roughly one connection to the primary, and an idle connection keeps its thread for 5 more seconds. **Keep the concurrent queries of all members together below that limit**; beyond it some requests stall for about 5 seconds (without errors, upstream issue https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]). Give the machines more CPU when concurrency is high. Any node can become primary, so configure all nodes alike.
+* **DuckDB threads**: `threads` defaults to a value derived from memory (memory in GB × 0.8 ÷ 10), which gives a 32 GB machine only 2 threads and makes full scans slow. On cluster nodes set `threads` to the number of cores (on 8-core nodes, going from 2 to 8 cut a full-table aggregate from 25 seconds to 5.8, the same as reading the Parquet directly).
+* **Memory**: set `memory_limit` explicitly, see <<cluster-memory>>.
+* **Network**: the round trip between a member and the primary is added to every query (3–4 metadata requests each); each node's bandwidth to S3 bounds its scan speed.
+* **Node count**: query throughput grows close to linearly with the nodes (measured 1.96 times with 2 nodes, 5.3 times with 6). All commits go through the primary, so write throughput does not grow with the nodes.
+
+==== Configuration
+
+Nodes differ only in `cluster.node_id`, `cluster.address` and `cluster.rest_address` (plus local items such as log paths):
+
+....
+data=lake
+data_dir=:ducklake:
+ducklake_meta=moraine:s3://my-bucket/prod/lake
+ducklake_path=s3://my-bucket/prod/data/
+bind=0.0.0.0
+port=5432
+threads=8
+memory_limit=12GB
+
+cluster.name=prod
+cluster.mode=rest
+cluster.node_id=node1
+cluster.address=10.0.0.1:5432
+cluster.rest_address=10.0.0.1:18432
+cluster.lease=s3://my-bucket/prod/lease.json
+cluster.s3_endpoint=http://s3-host:9000
+cluster.moraine_extension=/opt/slackerdb/ext/moraine.duckdb_extension
+cluster.moraine_cache_memory=1GB
+
+# Optional: let dbproxy discover the nodes by multicast
+advertise_address=239.255.66.77:46677
+....
+
+`cluster.*` parameters:
+
+[cols="3,2,5",options="header"]
+|===
+| Parameter | Default | Description
+
+| `cluster.name` | required | Cluster name. The lease records it, so a node refuses to campaign on another cluster's lease
+| `cluster.mode` | `rest` | `rest`: members run SQL locally; `forward`: StandBys forward connections to the primary (see <<cluster-forward>>). Must be the same on every node
+| `cluster.node_id` | `cluster.address` | Node ID, unique in the cluster
+| `cluster.address` | required | `host:port` at which other nodes and clients reach this node's PG port. A StandBy that has not joined yet forwards there
+| `cluster.rest_address` | required in `rest` mode | `host:port` of the REST service when this node is primary. The primary writes it into the lease and members read it from there; the service listens on `bind`
+| `cluster.rest_listen_port` | port of `rest_address` | Port the REST service actually listens on. Differs from the port of `rest_address` only behind NAT or port mapping
+| `cluster.lease` | required | Lease object, `s3://bucket/key`
+| `cluster.s3_endpoint` | empty (AWS) | S3-compatible endpoint including the scheme, e.g. `http://s3-host:9000`
+| `cluster.s3_region` | `us-east-1` |
+| `cluster.moraine_extension` | required | Path of the moraine extension file
+| `cluster.attach_timeout_ms` | 4000 | Base limit for the primary's attach; past it the process exits. Doubles for a term whose predecessor never finished attaching
+| `cluster.attach_timeout_max_ms` | 60000 | Cap on the doubled attach limit
+| `cluster.demote_timeout_ms` | 5000 | Limit for demoting (closing the instance); past it the process exits
+| `cluster.forward_wait_ms` | 10000 | How long a StandBy holds a new connection while there is no primary before answering `57P03`
+| `cluster.lease_unreachable_halt_ms` | 300000 | End the process after the lease store has not answered for this long; 0 disables it. Until then the S3 client is rebuilt every 30 seconds
+| `cluster.moraine_store_memory` | `8MB` | moraine's limit on data not yet written as L0. A new primary replays the log since the last L0 write, so a larger value slows failover
+| `cluster.moraine_cache_memory` | moraine default (640 MiB) | Memory cap of moraine's block cache, see <<cluster-memory>>
+|===
+
+Every parameter can also be given on the command line as `--cluster.xxx=...`.
+
+The REST service's access token is read only from the environment variable `SLACKERDB_CLUSTER_REST_TOKEN` and is optional. When set, set it to the same value on every node; REST requests without the token, or with a wrong one, get 401.
+
+==== Starting
+
+Put the configuration in each node's `conf/dbserver.conf`, set the environment variables and start as usual:
+
+....
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export SLACKERDB_CLUSTER_REST_TOKEN=...      # optional
+sh bin/dbserver.sh start
+# or name the configuration file
+java -jar slackerdb-dbserver-<version>-standalone.jar start --conf /etc/slackerdb/node1.conf
+....
+
+As a service, put these variables in the service environment (for systemd an `EnvironmentFile` readable only by the service user) and restart the process whenever it exits (systemd: `Restart=always`).
+
+The nodes can start in any order. The first node up becomes primary and the later ones join as members. The key log lines:
+
+....
+[CLUSTER] Node starting: ClusterConfig[name=prod, nodeId=node2, ..., mode=REST, restAddress=10.0.0.2:18432, restToken=set]
+[CLUSTER] REST relay opened at 127.0.0.1:53817; forwarding to the primary.
+[CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
+[CLUSTER] Node node2 serves as a member of term 7 (primary node1, join 712 ms).
+....
+
+The primary logs `Node node1 is primary for term 7 (attach 1530 ms).` instead.
+
+On a planned stop (`stop` or stopping the service) the primary stops the REST service, closes its instance and releases the lease, so the other nodes campaign at once instead of waiting for it to expire. Stopping a member does not affect the other nodes.
+
+==== Connecting clients
+
+Every node reads and writes; a query runs on the node the client is connected to.
+
+**JDBC multi-host connection string**: connects as long as any node is up. To spread connections over the nodes add `loadBalanceHosts=true` (pgjdbc then picks a random starting host):
+
+....
+jdbc:postgresql://10.0.0.1:5432,10.0.0.2:5432,10.0.0.3:5432/lake?loadBalanceHosts=true&connectTimeout=2&socketTimeout=15&loginTimeout=15
+....
+
+Set `socketTimeout`: when a node is paused (a frozen virtual machine, for example) its TCP connections stay open, and only a timeout makes the client move on. For long queries set it longer than the longest query, or use a statement timeout in the session instead.
+
+**Through dbproxy**: set `advertise_address` on the nodes and the same `listener_address` on dbproxy (see <<service-discovery>>). Every node advertises from start to stop, and dbproxy hands new connections to the nodes in turn, which is the load sharing; it moves on to the next node when a connection fails or answers `57P03`.
+
+**Errors clients can see**:
+
+[cols="1,3,4",options="header"]
+|===
+| SQLSTATE | Meaning | What the client does
+
+| `57P03` | This node cannot serve right now: it has not joined yet, it cannot reach the primary for metadata, or there is no primary. The statement **did not run**. A node that cannot read the lease says in the message for how long and the latest error | Retry on a new connection
+| `08006` and other connection errors | The connection was closed during a failover | Reconnect. If it was closed during `COMMIT`, treat the outcome as unknown
+| `40003` | The commit was sent but its outcome cannot be confirmed (the primary's `commit outcome unknown`, or a member lost its connection after sending the commit to the primary) | **Do not simply retry**: query the data to see whether the commit took effect, then decide whether to redo it. A commit takes effect entirely or not at all
+| `40001` | Conflict with another transaction, possibly on another node; this transaction did not commit | Redo the whole transaction
+| `25006` | This node has been fenced by a new primary; the write was refused and nothing was written | Reconnect and retry
+| `72000` | The snapshot the transaction reads has been expired by maintenance (snapshot_too_old); no wrong data is returned | Retry in a new transaction; keep snapshots longer than the longest transaction
+| `0A000` | A maintenance function that only the primary can run was called on a member, see <<cluster-maintenance>> | Run it on the primary
+| `57014` | The query was cancelled | —
+|===
+
+[[cluster-reconnect]]
+**A failover closes some connections, and clients must reconnect**:
+
+* On a failover every session on the old primary closes, and so does every session on the member that becomes the new primary (it switches from member to primary). Connections to the other members are not affected. On a closed connection the client gets `08006` ("An I/O error occurred while sending to the backend") and afterwards only `08003` ("This connection has been closed").
+* **A closed connection does not come back.** A program that keeps retrying on the old connection fails forever, even long after the cluster has recovered; a program that reconnects writes again after about 6 seconds.
+* Connection pools: HikariCP and the other common pools treat a connection with an SQLSTATE starting with `08` as broken, drop it, and open a new one on the next borrow; nothing to configure. A home-grown pool must do the same, or validate connections when lending them (for example with `SELECT 1`).
+* Programs that manage their own connections: on an `08` error close the connection, open a new one and retry; do the same on `57P03`, so that a multi-host string moves to a node that works. Retry with a delay and a limit; a failover normally completes within 10 seconds.
+
+==== Performance
+
+Measured on 6 virtual machines with 8 vCPUs and 32 GB each, 600 million rows in 8.8 GB of Parquet, 4 concurrent queries per node mixing full-table aggregates, range queries, joins and point lookups:
+
+[cols="1,2,2,3",options="header"]
+|===
+| Nodes | `rest` throughput | `forward` throughput | Node CPU
+
+| 1 | 1.00× | 1.00× | 64–66%
+| 2 | 1.96× | — | about 64% each
+| 6 | 5.33× (full aggregates 5.56×) | 1.14× | `rest`: 62–67% each; `forward`: primary 98%, others 0
+|===
+
+* **Queries on members carry a metadata cost**: each query fetches the snapshot, table definitions and file lists from the primary (3–4 requests). Point lookups and range queries take about 8 ms more than on the primary, a two-table join about 15 ms more; for queries that take seconds, such as full scans, it does not matter. On a table with many data files, a query that prunes by file takes about 5 ms more per thousand files.
+* **Explicit transactions**: the statements of one transaction share one snapshot and file list, which saves the repeated metadata requests of separate autocommit statements.
+* **Writes**: every commit goes through the primary. A single-row autocommit takes about 12 ms, set by the S3 write; concurrent commits are batched, so throughput grows with concurrency (18 clients over 3 nodes reached about 1,300 commits/s with the primary using about 1.6 cores). Bulk writes upload their Parquet to S3 from the node that runs them and only register the files through the primary.
+
+[[cluster-maintenance]]
+==== Automatic maintenance
+
+moraine lakes run maintenance automatically by default: every 10 minutes, expire snapshots older than 1 hour, flush inlined data, merge small files and clean up old files. Maintenance runs only on the primary, and its progress is kept in the lake, so a new primary continues on schedule after a failover. Tune it with the `lake.moraine.*` parameters:
+
+[cols="2,5",options="header"]
+|===
+| Parameter | Description
+
+| `lake.moraine.maintenance` | Master switch, default `true`
+| `lake.moraine.option.<NAME>` | Passed through as the attach option `META_<NAME> <value>`; the value is an SQL literal, e.g. `lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '30 minutes'`
+|===
+
+Setting any `option.MAINTENANCE_*` replaces the whole built-in default set. Set `MAINTENANCE_KIND` as well in that case, or the maintenance schedule restarts from zero at every failover. Orphaned files are not deleted by default: a short `DELETE_ORPHANED_FILES` age would delete files that another node has uploaded but not committed yet. Configure it yourself if needed, no shorter than `1 day`.
+
+Manual maintenance: `ducklake_expire_snapshots`, `ducklake_cleanup_old_files` and `ducklake_delete_orphaned_files` run only on the primary and return `0A000` on a member; `ducklake_merge_adjacent_files` and `ducklake_flush_inlined_data` are ordinary commits and run on any node.
+
+To see the maintenance record (on the primary):
+
+....
+SELECT started_at, step, status, left(detail, 200)
+FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20;
+....
+
+[[cluster-memory]]
+==== Memory planning
+
+A node process uses memory in the parts below. Two of them are caches: under sustained writes they grow to their caps, so the node's RSS rises for the first tens of minutes and then levels off. This is not a leak, but the default caps are large: **set `memory_limit` explicitly on cluster nodes**.
+
+[cols="2,2,5",options="header"]
+|===
+| Part | Bounded by | Notes
+
+| Java heap | JVM option `-Xmx` | SlackerDB itself uses little; it stayed under 100 MB in the tests
+| DuckDB | `memory_limit`, default 80% of physical memory | Memory for running queries, **and DuckLake's table statistics cache**: every commit adds a new cache entry for the table and the old one is never used again, but entries are evicted only when DuckDB reaches `memory_limit`. Without a cap, a node that commits often keeps growing up to 80% of physical memory
+| moraine block cache | `cluster.moraine_cache_memory`, default 640 MiB | Data blocks the primary writes and maintenance reads and writes. Takes effect at the first attach in the process; a change needs a restart
+| moraine unflushed data | `cluster.moraine_store_memory`, default 8MB | See the parameter table above
+| Other | — | The JVM itself, thread stacks, extension libraries: about 300 MB
+|===
+
+Estimate: **process memory cap ≈ `-Xmx` + `memory_limit` + `moraine_cache_memory` + 300 MB**, and keep it, with headroom, under 80% of physical memory. Any node can become primary, so size every node this way. For example, on an 8 GB machine:
+
+....
+# JVM option: -Xmx2g
+memory_limit=3GB
+cluster.moraine_cache_memory=512MB
+....
+
+That caps the process at about 5.8 GB. `memory_limit` is also the memory queries can use; too small a value makes large queries spill to disk or fail, so size it for the actual queries.
+
+Measured on one node, 3 clients committing single rows continuously (about 225 commits/s, one file per commit):
+
+[cols="3,3,3",options="header"]
+|===
+| Settings | Block cache / DuckDB memory | Process RSS
+
+| Defaults (no `moraine_cache_memory`, `memory_limit` at 80%) | Block cache reached its 550 MB cap in 30 minutes; DuckDB kept growing | Kept rising
+| `moraine_cache_memory=64MB`, `memory_limit=24MB` | Block cache capped at 51 MB; DuckDB reached the cap and then moved between 5 and 19 MB | Flat at 0.9–1.0 GB from minute 4 (including the `-Xmx2g` heap); 25 minutes, zero errors
+|===
+
+To see current usage (replace `lake` with the `data` name):
+
+....
+SELECT * FROM moraine_memory_tally('__ducklake_metadata_lake');   -- moraine (primary): block cache, unflushed data
+SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: OBJECT_CACHE is the statistics cache
+....
+
+==== Security
+
+* **The REST service speaks plain HTTP.** Open the port of `cluster.rest_address` only inside the network, and set `SLACKERDB_CLUSTER_REST_TOKEN`. Whoever holds the token can read and write the whole lake's metadata.
+* The REST service serves metadata only; each node reads and writes the data files with its own S3 credentials.
+* Keep the token and the S3 credentials in environment variables, never in the configuration file. A node with a wrong token fails to join and stays a forwarding StandBy; its log says "Missing or invalid token" and the retry interval grows to 60 seconds. Fix it and restart the node to join.
+
+[[cluster-upgrade]]
+==== Upgrades and matching builds
+
+* The primary writes its build (the DuckDB JDBC version and a digest of the moraine extension file) into the lease. A node with a different build does not join and stays a forwarding StandBy: clients connected to it keep working, without load sharing. Its log names both builds:
++
+....
+[CLUSTER] Not joining primary node1 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
+....
+* Upgrade all nodes together, SlackerDB and the moraine extension alike: stop every node, replace the files, start them again. During a rolling upgrade the nodes upgraded first fall back to forwarding; if one of them wins the term, all the others fall back to forwarding, which is still correct but without load sharing. Until DuckLake is released the REST protocol may still change, and different builds are not guaranteed to work together.
+* The `forward` and `rest` modes use the same moraine data, so a cluster can switch from one to the other and back.
+* **The default mode changed from `forward` to `rest`.** A node configured without `cluster.mode` now starts in `rest` mode and refuses to start without `cluster.rest_address` (`cluster.mode=rest (the default) needs cluster.rest_address ...`). When upgrading, add `cluster.rest_address` to every node, or set `cluster.mode=forward` to keep the old behaviour.
+
+==== Operations and troubleshooting
+
+* **Which node is primary**: the latest `is primary for term` / `serves as a member of term` / `leaves term` line in each node's log, or the lease object on S3 (JSON with the holder, term, PG address, REST address and build).
+* **Lease log**: lines starting with `[LEASE]` go to the process's standard output for the service manager to collect (for example `journalctl`). A failed lease read or write logs `cannot reach the lease store: <reason>`, and recovery logs `reaches the lease store again`.
+* **A member does not join**: `Joining primary ... over REST failed (attempt N); retrying in M s: <reason>` gives the reason. The usual ones are an unreachable REST port (firewall, wrong `rest_address`), a wrong token, or a different build (`Not joining primary`). `Primary ... has no REST address` means the primary runs in `forward` mode. Until it joins, the node keeps forwarding and its clients keep working.
+* **REST service restarts**: `The REST service at ... is not reachable; restart` means the primary found its REST service stopped and restarted it; `still not reachable; giving term N up` means the restart failed and it gave the term up.
+* **Exit code 3**: the watchdog ended the process. The last log line gives the reason: attach timeout, demote timeout, or a lease store that has not answered for a long time. After the service manager restarts it, the node rejoins the cluster.
+* **S3 entirely unavailable**: the primary stops writing within 3 seconds and the cluster refuses writes. Once S3 is back a new primary is elected within about 6 seconds, with no manual action.
+* **Queries occasionally stall for about 5 seconds**: the members together hold more concurrent connections to the primary than its REST service has threads, see Planning.
+* **S3 capacity**: when the storage is full the primary fails to renew and primaries keep changing. Monitor the bucket's capacity.
+
+[[cluster-forward]]
+==== Forwarding mode (`cluster.mode=forward`)
+
+With `cluster.mode=forward` the cluster runs in forwarding mode and needs no `cluster.rest_address`: the non-primary nodes (StandBys) attach no catalog and run no SQL. A client connected to a StandBy has its whole connection forwarded unchanged to the primary, where all session state lives. While there is no primary, a new connection waits up to 10 seconds (`cluster.forward_wait_ms`) and then gets `57P03`.
+
+It provides high availability only: all computation and S3 I/O happen on the primary, and more nodes do not add throughput. Election, write safety, error codes, maintenance and memory planning are the same as in `rest` mode. Forwarding mode will be removed; use `rest` for new deployments.
+
+==== Limitations
+
+* **Single writer**: every commit goes through the primary, so write throughput is limited to one node; queries run on every node.
+* **Failover time**: about 6–10 seconds for a single failure. It takes longer than 10 seconds when:
+** failures follow each other (the new primary fails while attaching), about 11–17 seconds;
+** the failover comes right after the attach limit doubled;
+** S3 itself is down (writes stop for as long as it is down).
+* **REST concurrency on the primary**: see Planning; upstream https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026].
+* **Attach slows down after snapshot expiry**: once many expired snapshots have been deleted, a new primary attaches more and more slowly (opening the store first reads the tombstones they left), and failover takes longer with it. The fix is upstream https://github.com/morainedb/moraine/pull/646[moraine#646]; builds of the fork's `poc-restapi` branch include it.
+* **Long transactions and snapshot expiry**: after maintenance expires the snapshot a transaction reads, further reads in that transaction fail with `72000`. Snapshots are kept for 1 hour by default, so a transaction longer than 1 hour fails this way; for longer transactions raise `lake.moraine.option.MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN` (which means configuring the whole maintenance set, see <<cluster-maintenance>>).
+* **Management port**: nodes do not advertise their management port, and management requests through dbproxy are not supported for cluster nodes.
+* **DuckLake branches**: DuckLake's branching is not supported; moraine does not implement it yet.

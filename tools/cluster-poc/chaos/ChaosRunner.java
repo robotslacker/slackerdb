@@ -48,6 +48,13 @@ import java.util.stream.Stream;
  *
  * 拓扑：节点 x 的 S3 流量（租约、catalog、数据文件）走代理 s3-x；节点 x 对外公布的地址（StandBy 转发的目标）
  * 走代理 fwd-x。客户端直连各节点的 PG 端口。
+ *
+ * <p>CLUSTER_MODE=rest（见 docs/RESTAPI-POC-PLAN.md）：节点以 {@code cluster.mode=rest} 运行，节点 x 的 REST 服务
+ * 监听 REST_BASE+x，写进租约的地址是代理 rest-x（RESTFWD_BASE+x），所以 primary-partition 也切断成员到主节点的
+ * 元数据访问。</p>
+ *
+ * <p>计数器客户端（每个节点一个，固定连该节点）并发执行 {@code UPDATE c SET v = v + 1}；对账时要求
+ * 成功次数 ≤ v ≤ 成功次数 + 结果未知次数，丢更新与幻影更新都会被发现。</p>
  */
 public class ChaosRunner {
 
@@ -57,6 +64,8 @@ public class ChaosRunner {
     static final boolean PROXY = System.getenv("PROXY_CP") != null && !System.getenv("PROXY_CP").isEmpty();
     static final String MCAST = System.getenv().getOrDefault("MCAST", "239.255.66.77:46677");
     static final boolean WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
+    static final boolean REST = "rest".equalsIgnoreCase(System.getenv().getOrDefault("CLUSTER_MODE", "forward"));
+    static final int REST_BASE = 18500, RESTFWD_BASE = 28500;
 
     static Path work;
     static String prefix;
@@ -91,6 +100,9 @@ public class ChaosRunner {
             nodes[i] = new Node(IDS[i], PG_BASE + i, FWD_BASE + i, S3_BASE + i, bucket, ak, sk);
             toxi.proxy("s3-" + IDS[i], "127.0.0.1:" + nodes[i].s3Port, s3Up);
             toxi.proxy("fwd-" + IDS[i], "127.0.0.1:" + nodes[i].fwdPort, "127.0.0.1:" + nodes[i].pgPort);
+            if (REST) {
+                toxi.proxy("rest-" + IDS[i], "127.0.0.1:" + (RESTFWD_BASE + i), "127.0.0.1:" + (REST_BASE + i));
+            }
         }
         lease = new S3LeaseStore(S3LeaseStore.client("http://" + s3Up, "us-east-1", ak, sk, Duration.ofSeconds(2)),
                 bucket, prefix + "/lease.json");
@@ -107,6 +119,18 @@ public class ChaosRunner {
                     && Workload.probe(Workload.node(0)));
             nodes[1].start();
             nodes[2].start();
+            if (REST) {
+                // 成员加入前后 PG 端口有几十毫秒在换手（StandBy 监听关闭、成员实例绑定），等加入完成再测量
+                for (String id : new String[]{IDS[1], IDS[2]}) {
+                    waitFor(id + " to join as a member", 60_000, () -> {
+                        try {
+                            return Files.readString(work.resolve(id + ".log")).contains("serves as a member");
+                        } catch (IOException e) {
+                            return false;
+                        }
+                    });
+                }
+            }
             Workload.setup(Workload.multiHost(0));
             if (PROXY) {
                 waitFor("dbproxy to route to the primary", 60_000, () -> Workload.probe(Workload.proxyUrl()));
@@ -202,10 +226,18 @@ public class ChaosRunner {
             toxi.toxic("s3-" + p.id, "bh", "timeout", "downstream", Map.of("timeout", 0));
             return () -> toxi.removeToxic("s3-" + p.id, "bh");
         }));
-        // 主节点与其他节点之间断开（StandBy 转发不到它），各节点仍能访问 S3：不应换主
+        // 主节点与其他节点之间断开（StandBy 转发不到它；rest 模式下成员也取不到元数据），各节点仍能访问 S3：不应换主
         add(new Scenario("primary-partition", false, 15_000, (p, s) -> {
             toxi.enable("fwd-" + p.id, false);
-            return () -> toxi.enable("fwd-" + p.id, true);
+            if (REST) {
+                toxi.enable("rest-" + p.id, false);
+            }
+            return () -> {
+                toxi.enable("fwd-" + p.id, true);
+                if (REST) {
+                    toxi.enable("rest-" + p.id, true);
+                }
+            };
         }));
         add(new Scenario("s3-outage-30s", true, 30_000, (p, s) -> {
             for (String id : IDS) {
@@ -573,6 +605,9 @@ public class ChaosRunner {
                     // 挂载上限加倍的封顶值；设为 4000 即关闭加倍（旧行为），用于 slow-machine 对照
                     env("ATTACH_TIMEOUT_MAX_MS", "").isEmpty() ? "" : "cluster.attach_timeout_max_ms=" + env("ATTACH_TIMEOUT_MAX_MS", ""),
                     PROXY ? "advertise_address=" + MCAST : "",
+                    REST ? "cluster.mode=rest" : "cluster.mode=forward",
+                    REST ? "cluster.rest_address=127.0.0.1:" + (RESTFWD_BASE + Arrays.asList(IDS).indexOf(id)) : "",
+                    REST ? "cluster.rest_listen_port=" + (REST_BASE + Arrays.asList(IDS).indexOf(id)) : "",
                     ""));
         }
 
@@ -844,7 +879,8 @@ public class ChaosRunner {
 
         /**
          * 对账要把整表读回 Java；15 秒 socketTimeout 在 Windows 上不够（A 轮 68 万行超时），只给对账连接放宽。
-         * 直接连当前主节点，不经 StandBy 转发；读不到租约时退回多主机串。
+         * 直接连当前主节点：REST 模式下快照列表在主节点本地读，不经成员的 REST 中继（Windows 第五轮 C 轮
+         * 经成员列 39 万个快照超过 10 分钟）。读不到租约时退回多主机串。
          */
         static String reconcileUrl() {
             String url = multiHost(0);
@@ -875,6 +911,8 @@ public class ChaosRunner {
         static void setup(String url) throws SQLException {
             try (Connection c = DriverManager.getConnection(url, "u", "p"); Statement s = c.createStatement()) {
                 s.execute("CREATE TABLE IF NOT EXISTS t(client INTEGER, seq BIGINT, txn BIGINT, ts BIGINT)");
+                s.execute("CREATE TABLE IF NOT EXISTS c(k INTEGER, v BIGINT)");
+                s.execute("INSERT INTO c SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM c)");
             }
         }
 
@@ -912,11 +950,26 @@ public class ChaosRunner {
             return "p50 " + us[n / 2] + " us, p99 " + us[n * 99 / 100] + " us";
         }
 
+        /** 确定没有提交的 SQLSTATE：闸门拒绝、被 fence、提交冲突。 */
+        static boolean definiteFailure(String state) {
+            return "57P03".equals(state) || "25006".equals(state) || "40001".equals(state);
+        }
+
+        /** 计数器客户端的结果：成功、确定失败、结果未知。 */
+        final java.util.concurrent.atomic.AtomicLong counterOk = new java.util.concurrent.atomic.AtomicLong(),
+                counterFail = new java.util.concurrent.atomic.AtomicLong(),
+                counterConflict = new java.util.concurrent.atomic.AtomicLong(),
+                counterUnknown = new java.util.concurrent.atomic.AtomicLong();
+
         void start() {
             running = true;
             for (int i = 0; i < CLIENTS; i++) {
                 int client = i;
                 threads.add(Thread.ofPlatform().name("client-" + i).start(() -> loop(client)));
+            }
+            for (int i = 0; i < IDS.length; i++) {
+                int n = i;
+                threads.add(Thread.ofPlatform().name("counter-" + IDS[i]).start(() -> counterLoop(n)));
             }
         }
 
@@ -924,6 +977,52 @@ public class ChaosRunner {
             running = false;
             for (Thread t : threads) {
                 t.join(30_000);
+            }
+        }
+
+        /** 固定连节点 n，自动提交执行 UPDATE c SET v = v + 1，约每 100 ms 一次。 */
+        private void counterLoop(int n) {
+            Connection c = null;
+            String url = node(n);
+            while (running) {
+                long start = System.currentTimeMillis();
+                boolean executing = false;
+                try {
+                    if (c == null) {
+                        c = DriverManager.getConnection(url, "u", "p");
+                    }
+                    try (Statement s = c.createStatement()) {
+                        executing = true;
+                        s.executeUpdate("UPDATE c SET v = v + 1 WHERE k = 1");
+                    }
+                    counterOk.incrementAndGet();
+                } catch (SQLException e) {
+                    String state = String.valueOf(e.getSQLState());
+                    if ("40001".equals(state)) {
+                        counterConflict.incrementAndGet();
+                    } else if (!executing || definiteFailure(state)) {
+                        counterFail.incrementAndGet();
+                    } else {
+                        counterUnknown.incrementAndGet();
+                    }
+                    if (!"40001".equals(state) && c != null) {
+                        try {
+                            c.close();
+                        } catch (SQLException ignored) {
+                        }
+                        c = null;
+                    }
+                }
+                long left = 100 - (System.currentTimeMillis() - start);
+                if (left > 0) {
+                    sleep(left);
+                }
+            }
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (SQLException ignored) {
+                }
             }
         }
 
@@ -990,8 +1089,9 @@ public class ChaosRunner {
                     state = String.valueOf(e.getSQLState());
                     message = String.valueOf(e.getMessage()).replace('\n', ' ');
                     // COMMIT 之前的任何失败：事务没有提交请求，不可能生效。
-                    // COMMIT 时：闸门在执行前拒绝（57P03）、被 fence（25006）为确定失败；其余一律按结果未知。
-                    if (!"commit".equals(stage) || "57P03".equals(state) || "25006".equals(state)) {
+                    // COMMIT 时：闸门在执行前拒绝（57P03）、被 fence（25006）、提交冲突（40001）为确定失败；
+                    // 其余一律按结果未知。
+                    if (!"commit".equals(stage) || definiteFailure(state)) {
                         outcome = Outcome.FAIL;
                     } else {
                         outcome = Outcome.UNKNOWN;
@@ -1052,9 +1152,10 @@ public class ChaosRunner {
             long total = 0;
             List<Long> snapshots = new ArrayList<>();
             String snapshotNote = "";
+            long counter = -1;
             // 对账连接可能撞上换角色的节点（例如刚加入的成员）：连接断了就等集群稳定、从头再读，最多 5 次
             for (int attempt = 1; ; attempt++) {
-                rows.clear(); rowTxn.clear(); duplicates = 0; total = 0; snapshots.clear(); snapshotNote = "";
+                rows.clear(); rowTxn.clear(); duplicates = 0; total = 0; snapshots.clear(); snapshotNote = ""; counter = -1;
                 try {
                     try (Connection c = DriverManager.getConnection(Workload.reconcileUrl(), "u", "p");
                          Statement s = c.createStatement()) {
@@ -1068,6 +1169,11 @@ public class ChaosRunner {
                                     duplicates++;
                                 }
                                 rowTxn.computeIfAbsent(client, k -> new HashMap<>()).put(seq, r.getLong(3));
+                            }
+                        }
+                        try (ResultSet r = s.executeQuery("SELECT v FROM c WHERE k = 1")) {
+                            if (r.next()) {
+                                counter = r.getLong(1);
                             }
                         }
                         try (ResultSet r = s.executeQuery("SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id")) {
@@ -1154,13 +1260,21 @@ public class ChaosRunner {
                     snapshotGaps++;
                 }
             }
-            int errors = lost + phantom + torn + duplicates + stray + (snapshotsIncreasing ? 0 : 1);
+            long cOk = w.counterOk.get(), cUnknown = w.counterUnknown.get();
+            boolean counterOk = counter >= cOk && counter <= cOk + cUnknown;
+            if (!counterOk) {
+                problems.add("COUNTER v=" + counter + " outside [" + cOk + ", " + (cOk + cUnknown) + "]"
+                        + (counter < cOk ? ": acknowledged updates were lost" : ": updates landed that were not sent"));
+            }
+            String counterText = String.format("counter v=%d ok=%d conflict=%d fail=%d unknown=%d %s", counter, cOk,
+                    w.counterConflict.get(), w.counterFail.get(), cUnknown, counterOk ? "consistent" : "INCONSISTENT");
+            int errors = lost + phantom + torn + duplicates + stray + (snapshotsIncreasing ? 0 : 1) + (counterOk ? 0 : 1);
             String text = String.format("reconcile: txns ok=%d fail=%d unknown=%d (present %d); rows=%d; "
                             + "lost=%d phantom=%d torn=%d duplicate=%d stray=%d; snapshots=%d increasing=%s gaps=%d %s; "
-                            + "ERRORS=%d",
+                            + "%s; ERRORS=%d",
                     counts.getOrDefault(Outcome.OK, 0), counts.getOrDefault(Outcome.FAIL, 0),
                     counts.getOrDefault(Outcome.UNKNOWN, 0), unknownPresent, total, lost, phantom, torn, duplicates,
-                    stray, snapshots.size(), snapshotsIncreasing, snapshotGaps, snapshotNote, errors);
+                    stray, snapshots.size(), snapshotsIncreasing, snapshotGaps, snapshotNote, counterText, errors);
             say(text);
             Files.writeString(work.resolve("reconcile.txt"), text + "\n" + String.join("\n", problems) + "\n");
             return errors == 0 ? 0 : 1;

@@ -1,13 +1,14 @@
 # 集群 PoC 的测试工具
 
-验证 moraine 集群（主备转发模式）用的工具，设计与结论见 [`docs/CLUSTER-POC-DESIGN.md`](../../docs/CLUSTER-POC-DESIGN.md)。
+验证 moraine 集群用的工具。REST 模式（默认）的方案与结论见 [`docs/RESTAPI-POC-PLAN.md`](../../docs/RESTAPI-POC-PLAN.md)，主备转发模式的设计存档见 [`docs/CLUSTER-POC-DESIGN.md`](../../docs/CLUSTER-POC-DESIGN.md)，用户手册见第 17 章。
 这些工具都不属于 SlackerDB 的 Maven reactor。
 
 | 目录 | 内容 | 依赖 |
 | --- | --- | --- |
 | `s3-conformance/` | S3 一致性探针：条件写、并发竞争、用户元数据、写后读、LIST 一致性。**换用任何 S3 兼容存储前先跑一遍**，用法见该目录的 README | 只依赖 AWS SDK，任何分支都能用 |
 | `moraine-probe/` | moraine 探针（DuckDB JDBC 2.0.1.0）：挂载与提交耗时、双写者 fencing、S3 中断时挂载和提交的行为（配合 Toxiproxy） | 只依赖 DuckDB JDBC 和 moraine 扩展 |
-| `chaos/` | 故障注入与逐事务对账：`ChaosRunner.java` 起三个节点、注入故障、持续写入、结束后对账；`run-rounds.sh` 按轮次无人值守地跑 | 需要含集群代码（`dbmoraine` 模块）的 SlackerDB 源码，master 上没有 |
+| `chaos/` | 故障注入与逐事务对账：`ChaosRunner.java` 起三个节点、注入故障、持续写入、结束后对账；`run-rounds.sh` 按轮次无人值守地跑 | 本仓库的源码（`dbmoraine`、`dbserver`），`CLUSTER_MODE=rest` 跑 REST 模式，不设是转发模式 |
+| `e24/` | 多机负载分担测试（E24）：`e24.sh` 在控制机上编译、分发、写数据、按节点数逐级压测并出报告；`RUNBOOK-PVE.md` 是 PVE 环境的上机手册 | 本仓库的源码；一台控制机加若干节点机，能免密 SSH |
 
 ## 环境
 
@@ -61,7 +62,7 @@ AWS_ACCESS_KEY_ID=<key> AWS_SECRET_ACCESS_KEY=<secret> \
 | `standby-restart-wiped` | 杀一个 StandBy，清空它的本地目录后重启 | 否 |
 | `slow-machine` | 所有节点到 S3 加延迟（`SLOW_MACHINE_LATENCY_MS`，默认 250），验证挂载上限加倍；不在 `all` 和 `chaos` 里 | 是 |
 
-运行（在含集群代码的 SlackerDB 源码里编译，例如 `poc-restapi` 分支）：
+运行（在本仓库里编译）：
 
 ```bash
 cd <SlackerDB 源码> && mvn -q -pl dbmoraine,dbserver,dbproxy -am package -DskipTests
@@ -75,7 +76,7 @@ java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120
 ```
 
 环境变量：`WORK`（输出目录）、`PG_BASE`（节点 PG 端口起点，默认 15432）、`TOXIPROXY`（默认 `http://127.0.0.1:8474`）、
-`LAKE_MAINTENANCE`（`true` 时节点开默认维护）、`THREADS`（节点的 DuckDB 线程数）、`ATTACH_TIMEOUT_MAX_MS`、`PROXY_CP`。
+`CLUSTER_MODE`（`rest` 或 `forward`，不设是 `forward`；节点配置里总会显式写出 `cluster.mode`）、`LAKE_MAINTENANCE`（`true` 时节点开默认维护）、`THREADS`（节点的 DuckDB 线程数）、`ATTACH_TIMEOUT_MAX_MS`、`PROXY_CP`。
 程序占用端口 15432–15434（PG）、25432–25434（转发代理）、19100–19102（S3 代理）、15440（dbproxy）。
 
 输出（`WORK` 目录）：`summary.md`（按场景汇总）、`results.csv`（每次注入一行）、`txns.log`（每个事务）、
@@ -85,10 +86,14 @@ java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120
 
 | 文件 | 用途 |
 | --- | --- |
-| `run-rounds.sh` | Linux 上按轮次（`build unit smoke all3 C E F G`）依次跑，适合放到后台；`SLACKERDB_SRC` 指向 SlackerDB 源码，只 `package` 不 `install`，用法见文件开头 |
+| `run-rounds.sh` | Linux 上按轮次（`build unit smoke all3 C E F G`）依次跑，适合放到后台；默认编译本仓库，`SLACKERDB_SRC` 可指向另一份源码，只 `package` 不 `install`，用法见文件开头 |
 | `MaintCheck.java` | E 轮的维护检查：快照数和 moraine 维护记录。直连挂载着湖的节点，换主断连时每 5 秒重试，最多 `MAINT_RETRY_SECONDS` 秒 |
 | `analyze.py` | 按节点日志算每次注入后新主确认的时间，按场景给出 p50 / p99 / max，与写入恢复并列 |
 | `proxy_errors.py` | 每次注入后经 dbproxy 的两个探针的失败数，以及「恢复后仍失败」的次数 |
 | `attach-phases.awk` | 把节点日志里每次 `is primary for term N (attach M ms)` 拆成 DuckDB 启动、挂载 lake、挂载 sys 几段 |
 | `attach-diagnose.sql` | 对已停掉所有节点的湖单独做一次 ATTACH，统计 S3 请求、挂载耗时和每个子空间的 SST 数 |
 | `ExpiryUnderLoad.java`、`expiry-under-load.sql` | 单进程复现「持续写入下快照过期一直提交冲突」（moraine #594，已修复） |
+
+## 原始结果
+
+各轮测试的原始结果（Windows/Linux 混沌日志、E24 的 PVE 结果与诊断）不在 master，留在 gitee 的 `poc-restapi` 分支（`poc/m4/results*`、`poc/e24/results-pve/`）。以后的测试只把结论写进 `docs/RESTAPI-POC-PLAN.md`，原始结果打包交回，不提交。

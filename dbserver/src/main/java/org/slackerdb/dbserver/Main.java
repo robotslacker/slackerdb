@@ -10,6 +10,9 @@ import ch.qos.logback.classic.Logger;
 import org.slackerdb.common.utils.AppDaemon;
 import org.slackerdb.common.utils.Sleeper;
 import org.slackerdb.dbserver.client.AdminClient;
+import org.slackerdb.dbmoraine.cluster.ClusterNode;
+import org.slackerdb.dbserver.cluster.MetadataMode;
+import org.slackerdb.dbserver.cluster.MoraineCluster;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.common.logger.AppLogger;
 import org.slackerdb.dbserver.server.DBInstance;
@@ -360,6 +363,18 @@ public class Main {
                 logger.info("[SERVER] SlackerDB server starting (PID:{})...", ProcessHandle.current().pid());
                 logger.info("[SERVER] VERSION: {}", version);
                 logger.info("[SERVER] Build Time: {}", localBuildDate);
+
+                for (String warning : MetadataMode.warnings(serverConfiguration)) {
+                    logger.warn("[SERVER] {}", warning);
+                }
+                if (MetadataMode.of(serverConfiguration) == MetadataMode.MORAINE_CLUSTER) {
+                    // moraine 集群：由租约决定本节点何时运行实例。其他元数据方式走下面的直接启动，
+                    // 每个节点都可读写，切换与可靠性由元数据服务自己保证
+                    ClusterNode clusterNode = MoraineCluster.node(serverConfiguration, logger);
+                    Runtime.getRuntime().addShutdownHook(new Thread(clusterNode::close, "cluster-shutdown"));
+                    clusterNode.start();
+                    Sleeper.sleep(Long.MAX_VALUE);
+                }
 
                 // 初始化后端的DuckDB数据库
                 DBInstance dbInstance = new DBInstance(serverConfiguration);
