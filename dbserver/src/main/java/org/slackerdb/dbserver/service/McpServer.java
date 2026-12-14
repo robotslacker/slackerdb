@@ -55,6 +55,8 @@ public class McpServer {
     );
     private final Logger logger;
     private final String mcpConfigPath;
+    /** {@code ducklake_path}：{@code mcp_config} 只写了 {@code s3://} 时沿用它的端点与区域。 */
+    private final String ducklakePath;
     private final String mcpLlmServer;
     private final String mcpLlmKey;
     private final Javalin managementApp;
@@ -103,6 +105,7 @@ public class McpServer {
         this.logger = logger;
         this.managementApp = managementApp;
         this.mcpConfigPath = dbInstance.serverConfiguration.getMcpConfig();
+        this.ducklakePath = dbInstance.serverConfiguration.getDucklakePath();
         this.mcpLlmServer = dbInstance.serverConfiguration.getMcpLlmServer();
         this.mcpLlmKey = dbInstance.serverConfiguration.getMcpLlmKey();
         this.portX = dbInstance.serverConfiguration.getPortX();
@@ -227,34 +230,38 @@ public class McpServer {
         if (mcpConfigPath == null || mcpConfigPath.isBlank()) {
             return;
         }
-        File path = new File(mcpConfigPath);
-        if (!path.exists()) {
-            logger.warn("[SERVER][MCP    ] mcp_config [{}] does not exist; no tools or resources loaded.",
-                    mcpConfigPath);
+        // 文件名 → 内容，按文件名排序
+        List<Map.Entry<String, JSONObject>> configs = new ArrayList<>();
+        if (S3ConfigReader.isS3(mcpConfigPath)) {
+            List<S3ConfigReader.Source> sources;
+            try {
+                sources = S3ConfigReader.read(mcpConfigPath, ducklakePath, McpServer::isMcpConfigName);
+            } catch (IOException e) {
+                logger.warn("[SERVER][MCP    ] mcp_config [{}] cannot be read; no tools or resources loaded: {}",
+                        mcpConfigPath, e.getMessage());
+                return;
+            }
+            if (sources == null) {
+                logger.warn("[SERVER][MCP    ] mcp_config [{}] does not exist; no tools or resources loaded.",
+                        mcpConfigPath);
+                return;
+            }
+            for (S3ConfigReader.Source source : sources) {
+                configs.add(Map.entry(source.name(), parseConfig(source.content(), source.location())));
+            }
+        } else if (!collectLocalConfigs(configs)) {
             return;
         }
-        List<File> files = new ArrayList<>();
-        if (path.isDirectory()) {
-            File[] found = path.listFiles((dir, name) -> {
-                String lower = name.toLowerCase(Locale.ROOT);
-                return lower.endsWith(".mcp") || lower.endsWith(".service");
-            });
-            if (found != null) {
-                Arrays.sort(found, Comparator.comparing(File::getName));
-                files.addAll(Arrays.asList(found));
-            }
-        } else {
-            files.add(path);
-        }
-        if (files.isEmpty()) {
+        if (configs.isEmpty()) {
             logger.warn("[SERVER][MCP    ] mcp_config directory [{}] contains no *.mcp or *.service file.",
                     mcpConfigPath);
             return;
         }
         int toolCount = 0;
         int resourceCount = 0;
-        for (File file : files) {
-            JSONObject config = readConfigFile(file);
+        for (Map.Entry<String, JSONObject> entry : configs) {
+            String fileName = entry.getKey();
+            JSONObject config = entry.getValue();
             if (config == null || config.isEmpty()) {
                 continue;
             }
@@ -262,7 +269,7 @@ public class McpServer {
             if (toolArray != null) {
                 for (int i = 0; i < toolArray.size(); i++) {
                     JSONObject def = toolArray.getJSONObject(i);
-                    if (registerExternalTool(def, "config:" + file.getName())) {
+                    if (registerExternalTool(def, "config:" + fileName)) {
                         toolCount++;
                     }
                 }
@@ -275,12 +282,12 @@ public class McpServer {
                     String name = def.getString("name");
                     if (uri == null || uri.isBlank() || name == null || name.isBlank()) {
                         logger.warn("[SERVER][MCP    ] skipping resource without uri/name in {}",
-                                file.getName());
+                                fileName);
                         continue;
                     }
                     if (resources.containsKey(uri)) {
                         logger.warn("[SERVER][MCP    ] duplicate resource [{}] in {}; skipped", uri,
-                                file.getName());
+                                fileName);
                         continue;
                     }
                     addResource(uri, name,
@@ -294,6 +301,35 @@ public class McpServer {
         }
         logger.info("[SERVER][MCP    ] loaded {} tool(s) and {} resource(s) from mcp_config [{}].",
                 toolCount, resourceCount, mcpConfigPath);
+    }
+
+    private static boolean isMcpConfigName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mcp") || lower.endsWith(".service");
+    }
+
+    /** 本地的 mcp_config：读入 {@code configs}；位置不存在时记警告并返回 false。 */
+    private boolean collectLocalConfigs(List<Map.Entry<String, JSONObject>> configs) {
+        File path = new File(mcpConfigPath);
+        if (!path.exists()) {
+            logger.warn("[SERVER][MCP    ] mcp_config [{}] does not exist; no tools or resources loaded.",
+                    mcpConfigPath);
+            return false;
+        }
+        List<File> files = new ArrayList<>();
+        if (path.isDirectory()) {
+            File[] found = path.listFiles((dir, name) -> isMcpConfigName(name));
+            if (found != null) {
+                Arrays.sort(found, Comparator.comparing(File::getName));
+                files.addAll(Arrays.asList(found));
+            }
+        } else {
+            files.add(path);
+        }
+        for (File file : files) {
+            configs.add(Map.entry(file.getName(), readConfigFile(file)));
+        }
+        return true;
     }
 
     /**
@@ -1070,6 +1106,13 @@ public class McpServer {
                     )));
                     return;
                 }
+                if (S3ConfigReader.isS3(mcpConfigPath)) {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
+                    )));
+                    return;
+                }
                 File configFile = new File(mcpConfigPath);
                 if (configFile.isFile()) {
                     // Single file: read existing config, update tools, keep resources
@@ -1226,6 +1269,13 @@ public class McpServer {
                     ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mcpConfigPath is not configured."
+                    )));
+                    return;
+                }
+                if (S3ConfigReader.isS3(mcpConfigPath)) {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
                     )));
                     return;
                 }
@@ -1580,6 +1630,13 @@ public class McpServer {
                     ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
                         "retMsg", "Rejected. mcpConfigPath is not configured."
+                    )));
+                    return;
+                }
+                if (S3ConfigReader.isS3(mcpConfigPath)) {
+                    ctx.result(JSON.toJSONString(Map.of(
+                        "retCode", -1,
+                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
                     )));
                     return;
                 }
@@ -1973,8 +2030,19 @@ public class McpServer {
             return new JSONObject();
         }
         try {
-            // Read file content as string
-            String content = Files.readString(configFile.toPath());
+            return parseConfig(Files.readString(configFile.toPath()), configFile.getPath());
+        } catch (Exception e) {
+            logger.warn("[MCP] Failed to read config file, treating as empty", e);
+            return new JSONObject();
+        }
+    }
+
+    /** 解析一个 MCP 配置文件的内容；格式不对时记警告并返回空对象。 */
+    private JSONObject parseConfig(String content, String source) {
+        if (content == null || content.isBlank()) {
+            return new JSONObject();
+        }
+        try {
             Object parsed = JSON.parse(content);
             if (parsed instanceof JSONObject) {
                 return (JSONObject) parsed;
@@ -1985,11 +2053,11 @@ public class McpServer {
                 obj.put("tools", parsed);
                 return obj;
             } else {
-                logger.warn("[MCP] Config file has unexpected format, treating as empty");
+                logger.warn("[MCP] Config file {} has unexpected format, treating as empty", source);
                 return new JSONObject();
             }
         } catch (Exception e) {
-            logger.warn("[MCP] Failed to parse config file, treating as empty", e);
+            logger.warn("[MCP] Failed to parse config file {}, treating as empty", source, e);
             return new JSONObject();
         }
     }

@@ -91,6 +91,18 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 mcp_config=conf/mcp_config_example.service
 ----
 
+也可以放在 S3 上（写法与 `ducklake_path` 相同，见 <<configuration-chapter>> 里的 `mcp_config` 说明），多个节点共用一份定义：
+
+[source,properties]
+----
+# 与数据湖在同一个存储上：沿用 ducklake_path 的端点与区域
+mcp_config=s3://lake/conf/mcp/
+# 或显式指定端点与区域
+mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
+----
+
+S3 上的 `mcp_config` 只读：`saveMCPTool`、`saveMCPSource`、`saveMCPService` 会拒绝写入。
+
 工具条目可以绑定到内置实现，而不是挂一个回显桩：
 
 [source,json]

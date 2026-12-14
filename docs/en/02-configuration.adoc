@@ -229,12 +229,26 @@ data_service_history=
 #   * JSON file path (single schema)
 #   * Directory path (loads all *.service files)
 # - Schema files should contain service definitions in JSON format
+# - May also be on S3, written like ducklake_path:
+#   * s3://bucket/key: the endpoint and region of ducklake_path are used (when it has <region>:<endpoint>),
+#     otherwise the default AWS endpoint
+#   * <region>:http(s)://host:port/bucket/key: explicit endpoint and region
+#   A location ending in / or naming no object is read as a directory. Credentials come only from the
+#   environment variables AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY; without them requests are unsigned.
+#   A location on S3 is read-only: the save endpoints refuse to write to it
 data_service_schema=
 
 # MCP definitions loaded at startup
 # - Accepts:
 #   * JSON file path (single config)
 #   * Directory path (loads all *.mcp and *.service files, in name order)
+# - May also be on S3, written like ducklake_path:
+#   * s3://bucket/key: the endpoint and region of ducklake_path are used (when it has <region>:<endpoint>),
+#     otherwise the default AWS endpoint
+#   * <region>:http(s)://host:port/bucket/key: explicit endpoint and region
+#   A location ending in / or naming no object is read as a directory. Credentials come only from the
+#   environment variables AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY; without them requests are unsigned.
+#   A location on S3 is read-only: the save endpoints refuse to write to it
 # - Each tool entry may set "handler": "builtin:<name>" to bind to a real implementation
 #   (run_sql, list_tables, describe_table, sample_rows, list_services,
 #    open_session, close_session).

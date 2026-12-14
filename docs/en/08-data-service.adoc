@@ -345,7 +345,8 @@ Related management endpoints (all POST, empty body):
 * `/api/dumpRegisteredService` - same array, returned as a JSON attachment;
 * `/api/downloadRegisteredService` - same payload (for download clients);
 * `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
-  (a single file, or one `<category>.service` file per category when it is a directory);
+  (a single file, or one `<category>.service` file per category when it is a directory); it is refused when
+  `data_service_schema` is on S3, which is read-only;
 * `/api/loadRegisterService` - loads definitions from the request body (a single object or an array).
 
 === /api/\{apiVersion}/\{apiName}

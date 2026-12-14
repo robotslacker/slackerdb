@@ -705,6 +705,34 @@ public class APIService {
     private QueryResultCache queryResultCache = null;
 
     // 加载服务定义文件
+    /** 从 S3 加载 data_service_schema：单个对象，或前缀下的所有 {@code *.service}（按名字排序）。 */
+    private void loadServiceDefinitionsFromS3(String location)
+    {
+        List<S3ConfigReader.Source> sources;
+        try {
+            sources = S3ConfigReader.read(location, this.dbInstance.serverConfiguration.getDucklakePath(),
+                    name -> name.endsWith(".service"));
+        } catch (IOException exception) {
+            logger.error("[SERVER][STARTUP    ] API services definition file(s) [{}] cannot be read: {}",
+                    location, exception.getMessage());
+            return;
+        }
+        if (sources == null) {
+            logger.warn("[SERVER][STARTUP    ] API services definition file(s) [{}] does not exist!", location);
+            return;
+        }
+        for (S3ConfigReader.Source source : sources) {
+            try {
+                registerServiceDefinitionFromJsonString(source.content(), "file:" + source.location());
+                logger.info("[SERVER][STARTUP    ] API services definition file [{}] load successful.",
+                        source.location());
+            } catch (Exception exception) {
+                logger.error("[SERVER][STARTUP    ] API services definition file {} load failed.",
+                        source.location(), exception);
+            }
+        }
+    }
+
     private void registerServiceDefinitionFromFile(String serviceDefinitionFile) throws IOException, JSONException
     {
         // 从文件中读取所有内容到字符串
@@ -817,7 +845,10 @@ public class APIService {
 
         // 加载注册服务的预定义文件
         List<String> serviceDefinitionFiles = new ArrayList<>();
-        if (!this.dbInstance.serverConfiguration.getData_service_schema().trim().isEmpty()) {
+        String serviceSchema = this.dbInstance.serverConfiguration.getData_service_schema().trim();
+        if (S3ConfigReader.isS3(serviceSchema)) {
+            loadServiceDefinitionsFromS3(serviceSchema);
+        } else if (!serviceSchema.isEmpty()) {
             File schemaFile = new File(this.dbInstance.serverConfiguration.getData_service_schema());
             if (schemaFile.isFile()) {
                 serviceDefinitionFiles.add(schemaFile.getAbsolutePath());
@@ -1102,6 +1133,11 @@ public class APIService {
             String schemaPath = this.dbInstance.serverConfiguration.getData_service_schema();
             if (schemaPath == null || schemaPath.trim().isEmpty()) {
                 ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema parameter is not configured."));
+                return;
+            }
+            if (S3ConfigReader.isS3(schemaPath)) {
+                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema [" + schemaPath
+                        + "] is on S3, which is read-only; saving is not supported."));
                 return;
             }
             File schemaFile = new File(schemaPath);

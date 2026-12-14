@@ -98,6 +98,19 @@ Definitions can be loaded at startup from `mcp_config` (a single JSON file, or a
 mcp_config=conf/mcp_config_example.service
 ----
 
+It may also be on S3, written like `ducklake_path` (see the `mcp_config` setting in <<configuration-chapter>>), so that
+several nodes share one set of definitions:
+
+[source,properties]
+----
+# On the same storage as the lake: the endpoint and region of ducklake_path are used
+mcp_config=s3://lake/conf/mcp/
+# Or with an explicit endpoint and region
+mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
+----
+
+An `mcp_config` on S3 is read-only: `saveMCPTool`, `saveMCPSource` and `saveMCPService` refuse to write to it.
+
 A tool entry may bind to a built-in implementation instead of being an echo stub:
 
 [source,json]

@@ -215,12 +215,22 @@ data_service_history=
 #   * JSON 文件路径（单个 schema）
 #   * 目录路径（加载所有 *.service 文件）
 # - Schema 文件应包含 JSON 格式的服务定义
+# - 也可以放在 S3 上，写法与 ducklake_path 相同：
+#   * s3://bucket/key：端点与区域沿用 ducklake_path（它写了 <region>:<endpoint> 时），否则用 AWS 默认端点
+#   * <region>:http(s)://host:port/bucket/key：显式指定端点与区域
+#   以 / 结尾、或没有同名对象时按目录处理。凭据只从环境变量 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 读取，
+#   没有时不签名。S3 上的位置只读：保存接口会拒绝写入
 data_service_schema=
 
 # 启动时加载的 MCP 定义
 # - 接受：
 #   * JSON 文件路径（单个配置）
-#   * 目录路径（按名字顺序加载所有 *.mcp 文件）
+#   * 目录路径（按名字顺序加载所有 *.mcp 与 *.service 文件）
+# - 也可以放在 S3 上，写法与 ducklake_path 相同：
+#   * s3://bucket/key：端点与区域沿用 ducklake_path（它写了 <region>:<endpoint> 时），否则用 AWS 默认端点
+#   * <region>:http(s)://host:port/bucket/key：显式指定端点与区域
+#   以 / 结尾、或没有同名对象时按目录处理。凭据只从环境变量 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 读取，
+#   没有时不签名。S3 上的位置只读：保存接口会拒绝写入
 # - 每个工具条目可设置 "handler": "builtin:<名称>" 以绑定到真实实现
 #   （run_sql、list_tables、describe_table、sample_rows、list_services、
 #    open_session、close_session）。未设置 "handler" 的工具只会回显入参。
