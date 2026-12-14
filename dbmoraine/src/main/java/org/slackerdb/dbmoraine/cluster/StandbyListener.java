@@ -13,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -288,13 +289,18 @@ public final class StandbyListener implements AutoCloseable {
                     }
                 } catch (IOException | IllegalArgumentException e) {
                     closeQuietly(upstream);
-                    problem = "the primary " + target.holder() + " at " + target.address()
-                            + " is unreachable (" + e.getMessage() + ")";
-                    if (target.renewedAgoMillis() < LIVE_LEASE_MS) {
-                        // 主节点仍在续约：不是换主，是本节点到不了它
-                        problem += " although its lease was renewed " + target.renewedAgoMillis()
-                                + " ms ago; connect to it directly";
-                        break;
+                    if (e instanceof SocketTimeoutException && budgetLimited(remainingMs) && !problem.equals("no primary is known")) {
+                        // 超时是因为本次只剩这点预算，不说明主节点不可达：保留上一次的结论（例如「还不是主节点」），
+                        // 否则会把客户端误导成「主节点在续约、本节点却连不上」
+                    } else {
+                        problem = "the primary " + target.holder() + " at " + target.address()
+                                + " is unreachable (" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()) + ")";
+                        if (target.renewedAgoMillis() < LIVE_LEASE_MS) {
+                            // 主节点仍在续约：不是换主，是本节点到不了它
+                            problem += " although its lease was renewed " + target.renewedAgoMillis()
+                                    + " ms ago; connect to it directly";
+                            break;
+                        }
                     }
                 }
             }
@@ -548,6 +554,11 @@ public final class StandbyListener implements AutoCloseable {
             host = host.substring(1, host.length() - 1);
         }
         return new InetSocketAddress(host, Integer.parseInt(address.substring(colon + 1)));
+    }
+
+    /** 本次尝试的超时是否被剩余预算压短了（比正常的连接或握手超时短）。 */
+    private static boolean budgetLimited(long remainingMs) {
+        return remainingMs < Math.min(CONNECT_TIMEOUT_MS, HANDSHAKE_TIMEOUT_MS);
     }
 
     private static void reject(OutputStream out, String code, String message) throws IOException {
