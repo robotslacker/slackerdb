@@ -1,0 +1,823 @@
+From fd00a551c2f5c98ca234a8c2c230a631b8052b7f Mon Sep 17 00:00:00 2001
+From: slackerdb <noreply@slackerdb.invalid>
+Date: Sun, 13 Dec 2026 18:35:23 -0700
+Subject: [PATCH] feat(ducklake): plan the scan of a table into tasks other
+ processes run
+
+Patch 0018 adds ducklake_plan_scan, which packs the committed files of a
+table at a snapshot into tasks as Iceberg plans file scan tasks, and
+ducklake_scan_task, which scans one task with the table's own scan. A task
+whose snapshot no longer has the files it was planned with fails.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../0018-feat-plan-scans-into-tasks.patch     | 550 ++++++++++++++++++
+ patches/ducklake/README.md                    |  11 +
+ patches/ducklake/ducklake.cmake               |   1 +
+ test/sql/scan_planning.test                   | 168 ++++++
+ xtask/src/ducklake_patch.rs                   |   3 +-
+ xtask/src/e2e.rs                              |   2 +-
+ 6 files changed, 733 insertions(+), 2 deletions(-)
+ create mode 100644 patches/ducklake/0018-feat-plan-scans-into-tasks.patch
+ create mode 100644 test/sql/scan_planning.test
+
+diff --git a/patches/ducklake/0018-feat-plan-scans-into-tasks.patch b/patches/ducklake/0018-feat-plan-scans-into-tasks.patch
+new file mode 100644
+index 0000000..be11a1d
+--- /dev/null
++++ b/patches/ducklake/0018-feat-plan-scans-into-tasks.patch
+@@ -0,0 +1,550 @@
++diff --git a/src/ducklake_extension.cpp b/src/ducklake_extension.cpp
++index 94fcc87d..cc0879ad 100644
++--- a/src/ducklake_extension.cpp
+++++ b/src/ducklake_extension.cpp
++@@ -7,6 +7,7 @@
++ #include "common/ducklake_version.hpp"
++ #include "storage/ducklake_scan.hpp"
++ #include "functions/ducklake_table_functions.hpp"
+++#include "functions/ducklake_scan_planning.hpp"
++ #include "storage/ducklake_secret.hpp"
++ #include "duckdb/logging/log_manager.hpp"
++ #include "duckdb/function/scalar_function.hpp"
++@@ -124,6 +125,12 @@ static void LoadInternal(ExtensionLoader &loader) {
++ 	DuckLakeListFilesFunction list_files;
++ 	loader.RegisterFunction(list_files);
++
+++	DuckLakePlanScanFunction plan_scan;
+++	loader.RegisterFunction(plan_scan);
+++
+++	auto scan_task = DuckLakeScanTaskFunction::GetFunctions();
+++	loader.RegisterFunction(scan_task);
+++
++ 	auto add_files = DuckLakeAddDataFilesFunction::GetFunctions();
++ 	loader.RegisterFunction(add_files);
++
++diff --git a/src/functions/CMakeLists.txt b/src/functions/CMakeLists.txt
++index aea39d67..e5e910ae 100644
++--- a/src/functions/CMakeLists.txt
+++++ b/src/functions/CMakeLists.txt
++@@ -10,6 +10,7 @@ add_library(
++   ducklake_current_snapshot.cpp
++   ducklake_last_committed_snapshot.cpp
++   ducklake_list_files.cpp
+++  ducklake_scan_planning.cpp
++   ducklake_metadata_table.cpp
++   ducklake_compaction_functions.cpp
++   ducklake_set_commit_message.cpp
++diff --git a/src/functions/ducklake_scan_planning.cpp b/src/functions/ducklake_scan_planning.cpp
++new file mode 100644
++index 00000000..e23731fb
++--- /dev/null
+++++ b/src/functions/ducklake_scan_planning.cpp
++@@ -0,0 +1,438 @@
+++#include "functions/ducklake_scan_planning.hpp"
+++#include "duckdb/common/multi_file/multi_file_data.hpp"
+++#include "duckdb/main/config.hpp"
+++#include "duckdb/planner/tableref/bound_at_clause.hpp"
+++#include "storage/ducklake_catalog.hpp"
+++#include "storage/ducklake_multi_file_list.hpp"
+++#include "storage/ducklake_scan.hpp"
+++#include "storage/ducklake_table_entry.hpp"
+++#include "storage/ducklake_transaction.hpp"
+++
+++namespace duckdb {
+++
+++static constexpr const char *DATA_TASK = "data";
+++static constexpr const char *INLINED_TASK = "inlined";
+++//! Iceberg's read.split.target-size and read.split.open-file-cost
+++static constexpr idx_t DEFAULT_TARGET_SPLIT_SIZE = 128ULL * 1024ULL * 1024ULL;
+++static constexpr idx_t DEFAULT_OPEN_FILE_COST = 4ULL * 1024ULL * 1024ULL;
+++//! How many open bins a file may still be packed into, as Iceberg's read.split.planning-lookback
+++static constexpr idx_t PLANNING_LOOKBACK = 10;
+++
+++//! A task of a plan, as ducklake_scan_task takes it back
+++struct DuckLakeScanTask {
+++	idx_t snapshot_id = 0;
+++	idx_t table_id = 0;
+++	//! The largest data file id visible at the snapshot when the scan was planned, -1 without files
+++	int64_t max_file_id = -1;
+++	string kind;
+++	vector<idx_t> data_file_ids;
+++};
+++
+++LogicalType DuckLakePlanScanFunction::TaskType() {
+++	child_list_t<LogicalType> children;
+++	children.emplace_back(Identifier("snapshot_id"), LogicalType::UBIGINT);
+++	children.emplace_back(Identifier("table_id"), LogicalType::UBIGINT);
+++	children.emplace_back(Identifier("max_file_id"), LogicalType::BIGINT);
+++	children.emplace_back(Identifier("kind"), LogicalType::VARCHAR);
+++	children.emplace_back(Identifier("data_file_ids"), LogicalType::LIST(LogicalType::UBIGINT));
+++	return LogicalType::STRUCT(std::move(children));
+++}
+++
+++static Value TaskValue(const DuckLakeScanTask &task) {
+++	vector<Value> file_ids;
+++	for (auto file_id : task.data_file_ids) {
+++		file_ids.push_back(Value::UBIGINT(file_id));
+++	}
+++	vector<Value> values;
+++	values.push_back(Value::UBIGINT(task.snapshot_id));
+++	values.push_back(Value::UBIGINT(task.table_id));
+++	values.push_back(Value::BIGINT(task.max_file_id));
+++	values.push_back(Value(task.kind));
+++	values.push_back(Value::LIST(LogicalType::UBIGINT, std::move(file_ids)));
+++	return Value::STRUCT(DuckLakePlanScanFunction::TaskType(), std::move(values));
+++}
+++
+++static const Value &TaskField(const Value &task, const LogicalType &type, const string &name) {
+++	auto &children = StructValue::GetChildren(task);
+++	for (idx_t i = 0; i < StructType::GetChildCount(type); i++) {
+++		if (StructType::GetChildName(type, i).GetIdentifierName() == name) {
+++			return children[i];
+++		}
+++	}
+++	throw InvalidInputException("The task has no field \"%s\" - pass a task that ducklake_plan_scan returned", name);
+++}
+++
+++static DuckLakeScanTask ParseTask(const Value &input) {
+++	if (input.IsNull() || input.type().id() != LogicalTypeId::STRUCT) {
+++		throw InvalidInputException("The task must be a task that ducklake_plan_scan returned");
+++	}
+++	string error;
+++	auto cast = input.DefaultTryCastAs(DuckLakePlanScanFunction::TaskType(), &error);
+++	if (!cast) {
+++		throw InvalidInputException("The task must be a task that ducklake_plan_scan returned: %s", error);
+++	}
+++	auto task = *cast;
+++	auto &type = task.type();
+++	auto require = [&](const string &name) -> const Value & {
+++		auto &value = TaskField(task, type, name);
+++		if (value.IsNull()) {
+++			throw InvalidInputException("The task field \"%s\" must not be NULL", name);
+++		}
+++		return value;
+++	};
+++	DuckLakeScanTask result;
+++	result.snapshot_id = require("snapshot_id").GetValue<uint64_t>();
+++	result.table_id = require("table_id").GetValue<uint64_t>();
+++	result.max_file_id = require("max_file_id").GetValue<int64_t>();
+++	result.kind = require("kind").GetValue<string>();
+++	if (result.kind == DATA_TASK) {
+++		for (auto &file_id : ListValue::GetChildren(require("data_file_ids"))) {
+++			if (file_id.IsNull()) {
+++				throw InvalidInputException("The data_file_ids of a task must not be NULL");
+++			}
+++			result.data_file_ids.push_back(file_id.GetValue<uint64_t>());
+++		}
+++	} else if (result.kind != INLINED_TASK) {
+++		throw InvalidInputException("Unknown task kind \"%s\"", result.kind);
+++	}
+++	return result;
+++}
+++
+++static idx_t GetSizeOption(const TableFunctionBindInput &input, const string &name, idx_t default_value) {
+++	Value value;
+++	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, name, "size", value)) {
+++		return default_value;
+++	}
+++	idx_t result;
+++	if (value.type().id() == LogicalTypeId::VARCHAR) {
+++		auto parsed = DBConfig::ParseMemoryLimit(value.GetValue<string>());
+++		if (!parsed.IsValid()) {
+++			throw InvalidInputException("The %s option must be a size such as '128MB', not '%s'", name,
+++			                            value.ToString());
+++		}
+++		result = parsed.GetIndex();
+++	} else {
+++		auto bytes = value.DefaultTryCastAs(LogicalType::UBIGINT);
+++		if (!bytes) {
+++			throw InvalidInputException("The %s option must be a number of bytes or a size such as '128MB'", name);
+++		}
+++		result = bytes->GetValue<uint64_t>();
+++	}
+++	if (result == 0) {
+++		throw InvalidInputException("The %s option must be larger than 0", name);
+++	}
+++	return result;
+++}
+++
+++static int64_t MaxFileId(const vector<DuckLakeFileListEntry> &files) {
+++	int64_t result = -1;
+++	for (auto &file : files) {
+++		if (file.file_id.IsValid()) {
+++			result = MaxValue<int64_t>(result, NumericCast<int64_t>(file.file_id.index));
+++		}
+++	}
+++	return result;
+++}
+++
+++static idx_t FileWeight(const DuckLakeFileListEntry &file, idx_t open_file_cost) {
+++	idx_t bytes = file.file.file_size_bytes;
+++	if (!file.delete_file.path.empty()) {
+++		bytes += file.delete_file.file_size_bytes;
+++	}
+++	return MaxValue<idx_t>(bytes, open_file_cost);
+++}
+++
+++//! The committed files of the table at the snapshot, without the inlined rows of any column
+++static vector<DuckLakeFileListEntry> ListCommittedFiles(DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+++                                                        DuckLakeSnapshot snapshot) {
+++	vector<DuckLakeProjectedColumn> no_columns;
+++	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false, no_columns);
+++	vector<DuckLakeFileListEntry> result;
+++	for (auto &file : files) {
+++		if (file.data_type == DuckLakeDataType::DATA_FILE) {
+++			result.push_back(std::move(file));
+++		}
+++	}
+++	return result;
+++}
+++
+++struct DuckLakeTaskBin {
+++	vector<reference<const DuckLakeFileListEntry>> files;
+++	idx_t weight = 0;
+++};
+++
+++//! Packs the files into bins of about the target weight in the order of the files, as Iceberg plans its tasks
+++static vector<DuckLakeTaskBin> PackFiles(const vector<DuckLakeFileListEntry> &files, idx_t target_size,
+++                                         idx_t open_file_cost) {
+++	vector<DuckLakeTaskBin> result;
+++	vector<DuckLakeTaskBin> open_bins;
+++	for (auto &file : files) {
+++		auto weight = FileWeight(file, open_file_cost);
+++		bool packed = false;
+++		for (auto &bin : open_bins) {
+++			if (bin.weight + weight <= target_size) {
+++				bin.files.push_back(file);
+++				bin.weight += weight;
+++				packed = true;
+++				break;
+++			}
+++		}
+++		if (packed) {
+++			continue;
+++		}
+++		DuckLakeTaskBin bin;
+++		bin.files.push_back(file);
+++		bin.weight = weight;
+++		open_bins.push_back(std::move(bin));
+++		if (open_bins.size() > PLANNING_LOOKBACK) {
+++			result.push_back(std::move(open_bins.front()));
+++			open_bins.erase(open_bins.begin());
+++		}
+++	}
+++	for (auto &bin : open_bins) {
+++		result.push_back(std::move(bin));
+++	}
+++	return result;
+++}
+++
+++static unique_ptr<BoundAtClause> GetSnapshotClause(const TableFunctionBindInput &input) {
+++	Value snapshot_version;
+++	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "snapshot_version", "snapshot id or tag name",
+++	                                                    snapshot_version)) {
+++		return nullptr;
+++	}
+++	if (snapshot_version.type().id() == LogicalTypeId::TIMESTAMP_TZ) {
+++		throw BinderException("The snapshot_version option must be a snapshot id or a tag name");
+++	}
+++	return make_uniq<BoundAtClause>(DuckLakeTableFunctionUtil::VersionAtClauseFromValue(snapshot_version));
+++}
+++
+++static unique_ptr<FunctionData> DuckLakePlanScanBind(ClientContext &context, TableFunctionBindInput &input,
+++                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+++	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+++	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+++	auto target_size = GetSizeOption(input, "target_split_size", DEFAULT_TARGET_SPLIT_SIZE);
+++	auto open_file_cost = GetSizeOption(input, "open_file_cost", DEFAULT_OPEN_FILE_COST);
+++
+++	names.emplace_back("task_id");
+++	return_types.emplace_back(LogicalType::BIGINT);
+++	names.emplace_back("kind");
+++	return_types.emplace_back(LogicalType::VARCHAR);
+++	names.emplace_back("file_count");
+++	return_types.emplace_back(LogicalType::BIGINT);
+++	names.emplace_back("task_bytes");
+++	return_types.emplace_back(LogicalType::UBIGINT);
+++	names.emplace_back("record_count");
+++	return_types.emplace_back(LogicalType::UBIGINT);
+++	names.emplace_back("task");
+++	return_types.emplace_back(DuckLakePlanScanFunction::TaskType());
+++
+++	// a plan is of committed data only: the tasks run in other transactions, which cannot see local changes
+++	auto at_clause = GetSnapshotClause(input);
+++	BoundAtClause latest_clause("version", Value::BIGINT(NumericCast<int64_t>(transaction.GetSnapshot().snapshot_id)));
+++	auto &snapshot_clause = at_clause ? *at_clause : latest_clause;
+++	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema");
+++	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[1]);
+++	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(Identifier(table_name)), snapshot_clause,
+++	                       QueryErrorContext());
+++	auto &table = DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, schema, lookup,
+++	                                                          "ducklake_plan_scan only plans scans of tables.");
+++	auto snapshot = transaction.GetSnapshot(snapshot_clause);
+++
+++	auto files = ListCommittedFiles(transaction, table, snapshot);
+++	DuckLakeScanTask task_base;
+++	task_base.snapshot_id = snapshot.snapshot_id;
+++	task_base.table_id = table.GetTableId().index;
+++	task_base.max_file_id = MaxFileId(files);
+++
+++	auto result = make_uniq<MetadataBindData>();
+++	int64_t task_id = 0;
+++	for (auto &bin : PackFiles(files, target_size, open_file_cost)) {
+++		auto task = task_base;
+++		task.kind = DATA_TASK;
+++		idx_t bytes = 0;
+++		idx_t record_count = 0;
+++		bool record_count_known = true;
+++		for (auto &file_ref : bin.files) {
+++			auto &file = file_ref.get();
+++			task.data_file_ids.push_back(file.file_id.index);
+++			bytes += file.file.file_size_bytes;
+++			if (!file.delete_file.path.empty()) {
+++				bytes += file.delete_file.file_size_bytes;
+++			}
+++			if (file.file.row_count.IsValid()) {
+++				record_count += file.file.row_count.GetIndex();
+++			} else {
+++				record_count_known = false;
+++			}
+++		}
+++		vector<Value> row;
+++		row.push_back(Value::BIGINT(task_id++));
+++		row.push_back(Value(task.kind));
+++		row.push_back(Value::BIGINT(NumericCast<int64_t>(bin.files.size())));
+++		row.push_back(Value::UBIGINT(bytes));
+++		row.push_back(record_count_known ? Value::UBIGINT(record_count) : Value(LogicalType::UBIGINT));
+++		row.push_back(TaskValue(task));
+++		result->rows.push_back(std::move(row));
+++	}
+++	// the inlined rows are one task whatever the catalog splits them into: a REST catalog returns all of them as
+++	// one inlined table, a direct catalog has one inlined table for each schema version
+++	if (!table.GetInlinedDataTables(transaction, snapshot, false).empty()) {
+++		auto task = task_base;
+++		task.kind = INLINED_TASK;
+++		vector<Value> row;
+++		row.push_back(Value::BIGINT(task_id++));
+++		row.push_back(Value(task.kind));
+++		row.push_back(Value::BIGINT(0));
+++		row.push_back(Value::UBIGINT(0));
+++		row.push_back(Value(LogicalType::UBIGINT));
+++		row.push_back(TaskValue(task));
+++		result->rows.push_back(std::move(row));
+++	}
+++	return std::move(result);
+++}
+++
+++DuckLakePlanScanFunction::DuckLakePlanScanFunction()
+++    : DuckLakeBaseMetadataFunction("ducklake_plan_scan", DuckLakePlanScanBind) {
+++	GetSignature()
+++	    .AddPositionalOnly("table_name", LogicalType::VARCHAR)
+++	    .WithTypedKwargs("options", [&](TypedKwargs &options) {
+++		    options.Add("schema", LogicalType::VARCHAR)
+++		        .Add("snapshot_version", LogicalType::ANY)
+++		        .Add("target_split_size", LogicalType::ANY)
+++		        .Add("open_file_cost", LogicalType::ANY);
+++	    });
+++}
+++
+++//! The files of one task: the list is fixed, so filters prune row groups but never re-list the table
+++class DuckLakeScanTaskFileList : public DuckLakeMultiFileList {
+++public:
+++	DuckLakeScanTaskFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeFileListEntry> files)
+++	    : DuckLakeMultiFileList(read_info, files), task_read_info(read_info), task_files(std::move(files)) {
+++	}
+++	DuckLakeScanTaskFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeInlinedTableInfo> inlined_tables)
+++	    : DuckLakeMultiFileList(read_info, inlined_tables), task_read_info(read_info), is_inlined(true),
+++	      inlined_tables(std::move(inlined_tables)) {
+++	}
+++
+++	unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &options,
+++	                                                MultiFilePushdownInfo &info,
+++	                                                vector<unique_ptr<Expression>> &filters) const override {
+++		return nullptr;
+++	}
+++	unique_ptr<MultiFileList> DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdown_info) const override {
+++		return nullptr;
+++	}
+++	unique_ptr<MultiFileList> Copy() const override {
+++		if (is_inlined) {
+++			return make_uniq<DuckLakeScanTaskFileList>(task_read_info, inlined_tables);
+++		}
+++		return make_uniq<DuckLakeScanTaskFileList>(task_read_info, task_files);
+++	}
+++	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override {
+++		if (is_inlined) {
+++			return DuckLakeMultiFileList::GetCardinality(context);
+++		}
+++		idx_t row_count = 0;
+++		for (auto &file : task_files) {
+++			if (!file.file.row_count.IsValid()) {
+++				return DuckLakeMultiFileList::GetCardinality(context);
+++			}
+++			row_count += file.file.row_count.GetIndex();
+++		}
+++		return make_uniq<NodeStatistics>(row_count, row_count);
+++	}
+++
+++private:
+++	DuckLakeFunctionInfo &task_read_info;
+++	vector<DuckLakeFileListEntry> task_files;
+++	bool is_inlined = false;
+++	vector<DuckLakeInlinedTableInfo> inlined_tables;
+++};
+++
+++[[noreturn]] static void ThrowStalePlan(const DuckLakeScanTask &task, const string &reason) {
+++	throw TransactionException("The scan task of snapshot %llu is stale: %s - plan the scan again with "
+++	                           "ducklake_plan_scan",
+++	                           task.snapshot_id, reason);
+++}
+++
+++static unique_ptr<FunctionData> DuckLakeScanTaskBind(ClientContext &context, TableFunctionBindInput &input,
+++                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+++	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+++	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+++	auto task = ParseTask(input.inputs[2]);
+++
+++	BoundAtClause at_clause("version", Value::BIGINT(NumericCast<int64_t>(task.snapshot_id)));
+++	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema");
+++	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[1]);
+++	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(Identifier(table_name)), at_clause,
+++	                       QueryErrorContext());
+++	auto &table = DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, schema, lookup,
+++	                                                          "ducklake_scan_task only scans tables.");
+++	if (table.GetTableId().index != task.table_id) {
+++		throw InvalidInputException("The task was planned for another table than %s", table_name);
+++	}
+++
+++	unique_ptr<FunctionData> bind_data;
+++	auto scan_function = table.GetScanFunction(context, bind_data, lookup);
+++	// the statistics of the table are those of all its files, and would answer count(*) for the whole table
+++	scan_function.statistics = nullptr;
+++	scan_function.statistics_extended = nullptr;
+++	scan_function.get_partition_stats = nullptr;
+++	input.table_function = BoundTableFunction(std::move(scan_function));
+++	auto &read_info = input.table_function.function_info->Cast<DuckLakeFunctionInfo>();
+++
+++	// the files of the snapshot change when a flush or a cleanup ran after the plan, and the plan then misses rows
+++	auto files = ListCommittedFiles(transaction, table, read_info.snapshot);
+++	if (MaxFileId(files) != task.max_file_id) {
+++		ThrowStalePlan(task, "files were written or removed since it was planned");
+++	}
+++	shared_ptr<MultiFileList> file_list;
+++	if (task.kind == DATA_TASK) {
+++		unordered_map<idx_t, idx_t> file_index;
+++		for (idx_t i = 0; i < files.size(); i++) {
+++			if (files[i].file_id.IsValid()) {
+++				file_index[files[i].file_id.index] = i;
+++			}
+++		}
+++		vector<DuckLakeFileListEntry> task_files;
+++		for (auto file_id : task.data_file_ids) {
+++			auto entry = file_index.find(file_id);
+++			if (entry == file_index.end()) {
+++				ThrowStalePlan(task, StringUtil::Format("data file %llu is no longer visible", file_id));
+++			}
+++			task_files.push_back(files[entry->second]);
+++		}
+++		file_list = make_shared_ptr<DuckLakeScanTaskFileList>(read_info, std::move(task_files));
+++	} else {
+++		file_list = make_shared_ptr<DuckLakeScanTaskFileList>(
+++		    read_info, table.GetInlinedDataTables(transaction, read_info.snapshot, false));
+++	}
+++	bind_data->Cast<MultiFileBindData>().file_list = std::move(file_list);
+++
+++	for (auto &column_name : read_info.column_names) {
+++		names.emplace_back(column_name);
+++	}
+++	return_types = read_info.column_types;
+++	return bind_data;
+++}
+++
+++// LCOV_EXCL_START
+++static void DuckLakeScanTaskExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+++	throw InternalException("DuckLakeScanTaskExecute should never be called");
+++}
+++// LCOV_EXCL_STOP
+++
+++TableFunctionSet DuckLakeScanTaskFunction::GetFunctions() {
+++	TableFunctionSet set("ducklake_scan_task");
+++	set.AddFunction(TableFunction(FunctionSignature()
+++	                           .AddPositionalOnly("catalog", LogicalType::VARCHAR)
+++	                           .AddPositionalOnly("table_name", LogicalType::VARCHAR)
+++	                           .AddPositionalOnly("task", LogicalType::ANY)
+++	                           .WithTypedKwargs("options",
+++	                                            [&](TypedKwargs &options) { options.Add("schema", LogicalType::VARCHAR); }),
+++	                              DuckLakeScanTaskExecute, DuckLakeScanTaskBind));
+++	return set;
+++}
+++
+++} // namespace duckdb
++diff --git a/src/include/functions/ducklake_scan_planning.hpp b/src/include/functions/ducklake_scan_planning.hpp
++new file mode 100644
++index 00000000..3e024b57
++--- /dev/null
+++++ b/src/include/functions/ducklake_scan_planning.hpp
++@@ -0,0 +1,30 @@
+++//===----------------------------------------------------------------------===//
+++//                         DuckDB
+++//
+++// functions/ducklake_scan_planning.hpp
+++//
+++//
+++//===----------------------------------------------------------------------===//
+++
+++#pragma once
+++
+++#include "functions/ducklake_table_functions.hpp"
+++
+++namespace duckdb {
+++
+++//! ducklake_plan_scan: splits the scan of a table at one snapshot into tasks of about a target size
+++class DuckLakePlanScanFunction : public DuckLakeBaseMetadataFunction {
+++public:
+++	DuckLakePlanScanFunction();
+++
+++	//! The type of the task column: what ducklake_scan_task takes
+++	static LogicalType TaskType();
+++};
+++
+++//! ducklake_scan_task: scans the rows of one task of ducklake_plan_scan
+++class DuckLakeScanTaskFunction {
+++public:
+++	static TableFunctionSet GetFunctions();
+++};
+++
+++} // namespace duckdb
++diff --git a/src/include/storage/ducklake_multi_file_list.hpp b/src/include/storage/ducklake_multi_file_list.hpp
++index 5a0e77ad..99df5eea 100644
++--- a/src/include/storage/ducklake_multi_file_list.hpp
+++++ b/src/include/storage/ducklake_multi_file_list.hpp
++@@ -29,6 +29,8 @@ public:
++ 	                      unique_ptr<FilterPushdownInfo> filter_info = nullptr);
++ 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeFileListEntry> files_to_scan);
++ 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table);
+++	//! Scans the inlined rows of the given inlined data tables and no files
+++	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, const vector<DuckLakeInlinedTableInfo> &inlined_tables);
++
++ 	unique_ptr<MultiFileList> DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdown_info) const override;
++
++diff --git a/src/storage/ducklake_multi_file_list.cpp b/src/storage/ducklake_multi_file_list.cpp
++index 8f7dac62..c2667ffe 100644
++--- a/src/storage/ducklake_multi_file_list.cpp
+++++ b/src/storage/ducklake_multi_file_list.cpp
++@@ -53,6 +53,15 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
++ 	inlined_data_tables.push_back(inlined_table);
++ }
++
+++DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
+++                                             const vector<DuckLakeInlinedTableInfo> &inlined_tables)
+++    : read_info(read_info), read_file_list(true) {
+++	for (auto &inlined_table : inlined_tables) {
+++		files.push_back(InlinedDataEntry(inlined_table));
+++		inlined_data_tables.push_back(inlined_table);
+++	}
+++}
+++
++ optional_ptr<const DuckLakeFieldId> DuckLakeMultiFileList::ResolveFilterField(const Expression &subject,
++                                                                               column_t column_id) const {
++ 	if (IsVirtualColumn(column_id)) {
+diff --git a/patches/ducklake/README.md b/patches/ducklake/README.md
+index ba276a3..038d911 100644
+--- a/patches/ducklake/README.md
++++ b/patches/ducklake/README.md
+@@ -54,6 +54,17 @@ revision. The build and wire-contract tests validate the resulting pair.
+    inlined rows. Upstream: duckdb/ducklake#2028 and #2029; the patch can be
+    dropped once a DuckLake release has the fix.
+ 
++7. `0018-feat-plan-scans-into-tasks.patch` adds two table functions that split
++   the scan of a table into tasks that other connections or processes run, as
++   Iceberg plans a scan into file scan tasks. `ducklake_plan_scan` lists the
++   committed files of a table at a snapshot and packs them into tasks of about
++   `target_split_size` bytes, each file weighing at least `open_file_cost`;
++   every inlined data table is a task of its own. `ducklake_scan_task` scans
++   the rows of one task with the table's own scan, so deletions, column
++   mappings and schema changes apply as in a scan of the whole table. A task
++   whose snapshot no longer has the files it was planned with fails, and is
++   planned again. Only new functions: no existing scan changes.
++
+ The series is applied in one `git apply` invocation rather than one per file.
+ 
+ The series is pinned to the explicit DuckLake revision paired with each
+diff --git a/patches/ducklake/ducklake.cmake b/patches/ducklake/ducklake.cmake
+index c75a1b2..5c4d369 100644
+--- a/patches/ducklake/ducklake.cmake
++++ b/patches/ducklake/ducklake.cmake
+@@ -38,6 +38,7 @@ else()
+             ${CMAKE_CURRENT_LIST_DIR}/0015-feat-record-whether-a-written-file-carries-row-ids.patch
+             ${CMAKE_CURRENT_LIST_DIR}/0016-fix-rebind-prepared-statements-after-schema-reload.patch
+             ${CMAKE_CURRENT_LIST_DIR}/0017-perf-read-rest-scan-files-before-inlined-rows.patch
++            ${CMAKE_CURRENT_LIST_DIR}/0018-feat-plan-scans-into-tasks.patch
+     )
+     FetchContent_GetProperties(moraine_patched_ducklake)
+     if(NOT moraine_patched_ducklake_POPULATED)
+diff --git a/test/sql/scan_planning.test b/test/sql/scan_planning.test
+new file mode 100644
+index 0000000..0327e0a
+--- /dev/null
++++ b/test/sql/scan_planning.test
+@@ -0,0 +1,168 @@
++# name: test/sql/scan_planning.test
++# group: [moraine]
++#
++# ducklake_plan_scan splits the scan of a table at one snapshot into tasks, and
++# the rows of all its tasks, each read by ducklake_scan_task, are the rows of
++# the table at that snapshot: deletions, a renamed column, a column added with
++# a default, and inlined rows included. A task fails once its snapshot no
++# longer has the files it was planned with.
++#
++# Needs the built extension, which `cargo xtask e2e` supplies.
++
++require-env MORAINE_DUCKDB_EXT
++
++require-env MORAINE_EXTENSION_DIR
++
++statement ok
++SET extension_directory='{MORAINE_EXTENSION_DIR}';
++
++statement ok
++LOAD parquet;
++
++statement ok
++LOAD '{MORAINE_DUCKDB_EXT}';
++
++statement ok
++ATTACH 'ducklake:moraine:{TEST_DIR}/scan-planning-store' AS lake (DATA_PATH '{TEST_DIR}/scan-planning-data/', DATA_INLINING_ROW_LIMIT 10);
++
++statement ok
++CREATE TABLE lake.t AS SELECT i AS id, 'v' || i AS s FROM range(1000) t(i);
++
++statement ok
++INSERT INTO lake.t SELECT i, 'w' || i FROM range(1000, 2000) t(i);
++
++statement ok
++DELETE FROM lake.t WHERE id % 10 = 3;
++
++statement ok
++ALTER TABLE lake.t RENAME COLUMN s TO label;
++
++statement ok
++ALTER TABLE lake.t ADD COLUMN extra INTEGER DEFAULT 42;
++
++statement ok
++INSERT INTO lake.t SELECT i, 'y' || i, 7 FROM range(5000, 5005) t(i);
++
++statement ok
++CREATE TABLE lake.u (id BIGINT);
++
++statement ok
++SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
++
++statement ok
++ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;
++
++# a file per task, and the inlined rows in a task of their own
++query II
++SELECT kind, count(*) FROM ducklake_plan_scan('remote', 't', target_split_size => 1) GROUP BY ALL ORDER BY ALL
++----
++data	2
++inlined	1
++
++# small files share a task
++query I
++SELECT count(*) FROM ducklake_plan_scan('remote', 't', target_split_size => '128MB', open_file_cost => '4MB') WHERE kind = 'data'
++----
++1
++
++query I
++SELECT count(*) FROM ducklake_plan_scan('lake', 't', target_split_size => 1)
++----
++3
++
++statement ok
++SET VARIABLE task0 = (SELECT task FROM ducklake_plan_scan('remote', 't', target_split_size => 1) WHERE task_id = 0);
++
++statement ok
++SET VARIABLE task1 = (SELECT task FROM ducklake_plan_scan('remote', 't', target_split_size => 1) WHERE task_id = 1);
++
++statement ok
++SET VARIABLE task2 = (SELECT task FROM ducklake_plan_scan('remote', 't', target_split_size => 1) WHERE task_id = 2);
++
++statement ok
++CREATE TEMP TABLE parts AS
++SELECT * FROM ducklake_scan_task('remote', 't', getvariable('task0'))
++UNION ALL SELECT * FROM ducklake_scan_task('remote', 't', getvariable('task1'))
++UNION ALL SELECT * FROM ducklake_scan_task('remote', 't', getvariable('task2'));
++
++query III
++SELECT count(*), count(*) FILTER (WHERE extra = 42), count(*) FILTER (WHERE extra = 7) FROM parts
++----
++1805	1800	5
++
++query I
++SELECT count(*) FROM (SELECT * FROM lake.t EXCEPT ALL SELECT * FROM parts)
++----
++0
++
++query I
++SELECT count(*) FROM (SELECT * FROM parts EXCEPT ALL SELECT * FROM lake.t)
++----
++0
++
++# a filter prunes within the files of the task, and never reads the other files of the table
++query I
++SELECT (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task0')) WHERE label LIKE 'w1%')
++     + (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task1')) WHERE label LIKE 'w1%')
++     + (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task2')) WHERE label LIKE 'w1%')
++     = (SELECT count(*) FROM lake.t WHERE label LIKE 'w1%')
++----
++true
++
++# count(*) of a task counts the rows of its files, not of the table
++query III
++SELECT (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task0')))
++     + (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task1'))),
++       (SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task2'))),
++       (SELECT count(*) FROM ducklake_scan_task('lake', 't', getvariable('task0')))
++     + (SELECT count(*) FROM ducklake_scan_task('lake', 't', getvariable('task1')))
++----
++1800	5	1800
++
++# a task planned over REST reads the same rows over a direct catalog, which splits the inlined rows differently
++query II
++SELECT count(*), count(*) FILTER (WHERE extra = 7) FROM ducklake_scan_task('lake', 't', getvariable('task2'))
++----
++5	5
++
++statement error
++SELECT * FROM ducklake_scan_task('remote', 'u', getvariable('task0'))
++----
++planned for another table
++
++statement error
++SELECT * FROM ducklake_scan_task('remote', 't', {'snapshot_id': 1})
++----
++must not be NULL
++
++statement error
++SELECT * FROM ducklake_scan_task('remote', 't', 42)
++----
++a task that ducklake_plan_scan returned
++
++statement error
++SELECT * FROM ducklake_plan_scan('remote', 't', target_split_size => 0)
++----
++must be larger than 0
++
++# a flush writes the inlined rows to a file visible at the planned snapshot, so the plan is stale
++statement ok
++CALL ducklake_flush_inlined_data('lake');
++
++statement error
++SELECT * FROM ducklake_scan_task('remote', 't', getvariable('task2'))
++----
++is stale
++
++statement error
++SELECT * FROM ducklake_scan_task('remote', 't', getvariable('task0'))
++----
++is stale
++
++statement ok
++SET VARIABLE task_all = (SELECT task FROM ducklake_plan_scan('remote', 't') WHERE kind = 'data');
++
++query I
++SELECT count(*) FROM ducklake_scan_task('remote', 't', getvariable('task_all'))
++----
++1805
+diff --git a/xtask/src/ducklake_patch.rs b/xtask/src/ducklake_patch.rs
+index 1c9d34e..765eff4 100644
+--- a/xtask/src/ducklake_patch.rs
++++ b/xtask/src/ducklake_patch.rs
+@@ -20,13 +20,14 @@ const DUCKLAKE_FETCH_DEPTH: &str = "50";
+ const SHALLOW: &str = "1";
+ const VCPKG_URL: &str = "https://github.com/microsoft/vcpkg.git";
+ const VCPKG_REVISION: &str = "ea1a7396b05637a53bf23c078647ecc0edee4b80";
+-pub(crate) const PATCH_PATHS: [&str; 6] = [
++pub(crate) const PATCH_PATHS: [&str; 7] = [
+     "patches/ducklake/0012-perf-scope-table-statistics-reads.patch",
+     "patches/ducklake/0013-feat-authorize-orphan-deletion-before-removing-files.patch",
+     "patches/ducklake/0014-fix-ordered-copy-for-duckdb-2.0.patch",
+     "patches/ducklake/0015-feat-record-whether-a-written-file-carries-row-ids.patch",
+     "patches/ducklake/0016-fix-rebind-prepared-statements-after-schema-reload.patch",
+     "patches/ducklake/0017-perf-read-rest-scan-files-before-inlined-rows.patch",
++    "patches/ducklake/0018-feat-plan-scans-into-tasks.patch",
+ ];
+ pub(crate) const CONFIG_PATH: &str = "patches/ducklake/ducklake.cmake";
+ 
+diff --git a/xtask/src/e2e.rs b/xtask/src/e2e.rs
+index 2f5039f..e7774d9 100644
+--- a/xtask/src/e2e.rs
++++ b/xtask/src/e2e.rs
+@@ -27,7 +27,7 @@ const DUCKLAKE_LOAD_TEST_COUNT: &str = "315 passed";
+ /// the suites above — and a file that *skips* (its `require-env` unmet, or
+ /// an extension download failing) reports no passing case at all, so a
+ /// silent skip fails the gate instead of looking like a pass.
+-const SQLLOGIC_TEST_COUNT: &str = "11 test cases";
++const SQLLOGIC_TEST_COUNT: &str = "12 test cases";
+ 
+ /// Builds Moraine and patched DuckLake, then runs every repository test
+ /// against those artifacts and the CLI the same build produces.
+-- 
+2.54.0 (Apple Git-157)
+
