@@ -208,6 +208,9 @@ mvn -f javatools/offline-package-maven-plugin/pom.xml install    # 第一次需�
 mvn -Poffline-package validate -Doffline.clean=true     # 覆盖已有的 offline/
 ```
 
+使用的插件版本是 offline-package-maven-plugin 1.1.0，由根 `pom.xml` 的 `offline-package-maven-plugin.version` 决定；生成的
+`offline/manifest.json` 中 `generatedBy` 记录了实际使用的插件坐标，可以用来确认离线包是哪个版本生成的。
+
 要求 PATH 上有真正的 `npm`（Vaadin 自带 node 目录里的 `bin/npm` 是 0 字节文件，不能用，见 `DBDESK-SPIKE-RESULTS.md` S0-5）。完成后检查 `offline/gaps.txt` 为 `No gaps recorded.`。
 
 macOS 上能做的离线检查（2026-12-09 在 macOS arm64 上做过，结果见计划文档 D8 记录）：

@@ -52,6 +52,10 @@
 命令同时生成 `offline/javarepo.zip` 和 `offline/npmrepo.zip`，并删除未压缩的
 `javarepo/`、`npmrepo/` 目录。把这两个 zip 拷到离线机器，解压到同一目录即可。
 
+`offline/manifest.json` 的 `generatedBy` 记录生成这份离线包的插件坐标（例如
+`org.robotslacker.tools:offline-package-maven-plugin:1.1.0`）。修改 `offline-package-maven-plugin.version` 后，
+需要先在 javatools 中重新 `mvn install` 对应版本。
+
 重新生成时，npm 包会优先复用本机已有的缓存（上一版 `offline/npmrepo`、`NPM_CONFIG_CACHE`、
 `npm config get cache` 指向的本机缓存），只有本地确实没有的包才访问 npm registry。需要额外指定缓存目录时加
 `-Doffline.npm.cache.dirs=<dir>`（多个用逗号或分号分隔）。

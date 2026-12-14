@@ -60,6 +60,10 @@ The command also writes `offline/javarepo.zip` and `offline/npmrepo.zip`, and re
 uncompressed `javarepo/` and `npmrepo/` directories. Copy those two zips to the offline
 machine and unzip them into the same directory.
 
+`offline/manifest.json` records the coordinates of the plugin that generated the package in
+`generatedBy` (for example `org.robotslacker.tools:offline-package-maven-plugin:1.1.0`). After
+changing `offline-package-maven-plugin.version`, install that version from javatools first.
+
 When regenerating, npm packages are taken from existing local caches first (the previous
 `offline/npmrepo`, `NPM_CONFIG_CACHE`, and the machine-wide cache reported by
 `npm config get cache`). Only packages that no local cache contains are fetched from the npm

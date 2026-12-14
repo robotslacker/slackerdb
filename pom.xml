@@ -222,7 +222,8 @@
                   offline-package 插件的使用版本）；各模块 POM 只写配置，
                   不再写 <version>。
                   offline-package-maven-plugin 是外部构建工具，源码在独立仓库
-                  https://gitee.com/RobotSlacker/javatools，这里只固定使用版本。
+                  https://gitee.com/RobotSlacker/javatools；使用的版本由上面的
+                  offline-package-maven-plugin.version 属性决定（当前 1.1.0）。
                   plugin-example 是独立示例（无 parent），版本集中在它自己的
                   pluginManagement 中，刻意与其他模块同版。
                   ============================================================
@@ -369,7 +370,8 @@
 
     <profiles>
         <!--
-            生成离线包。插件源码在独立仓库 javatools，先安装插件，再执行 collect：
+            生成离线包。插件源码在独立仓库 javatools，先安装插件（javatools 需要包含
+            offline-package-maven-plugin.version 指定的版本，当前 1.1.0），再执行 collect：
                 git clone https://gitee.com/RobotSlacker/javatools.git
                 mvn -f javatools/offline-package-maven-plugin/pom.xml install
                 mvn -Poffline-package validate
