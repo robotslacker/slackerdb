@@ -36,10 +36,12 @@
 
 === 如何在离线环境上进行开发
 
+离线包插件的源码在独立仓库 https://gitee.com/RobotSlacker/javatools 。
 在联网机器上安装一次插件，然后生成 `offline/javarepo` 和 `offline/npmrepo`：
 
 ....
-    mvn -f offline-package-maven-plugin/pom.xml install
+    git clone https://gitee.com/RobotSlacker/javatools.git
+    mvn -f javatools/offline-package-maven-plugin/pom.xml install
     mvn -Poffline-package validate
 ....
 
@@ -68,10 +70,8 @@ Maven 构建本工程时永远不会解析它们，但离线改了模块 POM、�
 
 构建前请确认当前机器上已经安装了必要的JDK，Maven，Node，并且文件都能够被通过PATH的方式正常访问。
 
-离线机上先用包内的 Maven 仓库安装插件（先把 `javarepo.zip`、`npmrepo.zip`
-解压到 `<offline>`）：
-
-执行如下命令完成构建：
+离线机上先把 `javarepo.zip`、`npmrepo.zip` 解压到 `<offline>`，
+然后执行如下命令完成构建：
 ....
     mvn -o -Dmaven.repo.local.tail=<offline>/javarepo clean package -pl !dbdesk -am
     或者

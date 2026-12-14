@@ -40,11 +40,13 @@
 
 === How to develop in an offline environment
 
-On a machine with network access, install the plugin once and generate `offline/javarepo` and
-`offline/npmrepo`:
+The offline-package plugin lives in its own repository,
+https://gitee.com/RobotSlacker/javatools. On a machine with network access, install the plugin
+once and generate `offline/javarepo` and `offline/npmrepo`:
 
 ....
-    mvn -f offline-package-maven-plugin/pom.xml install
+    git clone https://gitee.com/RobotSlacker/javatools.git
+    mvn -f javatools/offline-package-maven-plugin/pom.xml install
     mvn -Poffline-package validate
 ....
 

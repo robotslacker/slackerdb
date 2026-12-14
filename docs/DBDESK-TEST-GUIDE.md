@@ -203,7 +203,8 @@ S0 留下的验证项。
 依赖有变化时（`dbdesk/package.json`、任何 `pom.xml`）需要重新生成，测试机上的 `offline/` 必须与被测提交匹配。
 
 ```bash
-mvn -f offline-package-maven-plugin/pom.xml install     # 第一次需要
+git clone https://gitee.com/RobotSlacker/javatools.git           # 插件源码在独立仓库，第一次需要
+mvn -f javatools/offline-package-maven-plugin/pom.xml install    # 第一次需要
 mvn -Poffline-package validate -Doffline.clean=true     # 覆盖已有的 offline/
 ```
 

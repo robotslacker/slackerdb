@@ -171,17 +171,6 @@
             </excludes>
         </fileSet>
         <!--
-            offline-package 插件：源码包里必须带上，否则目标机器只能构建产品，
-            无法再次生成 offline/javarepo、offline/npmrepo 和对应的 zip。
-        -->
-        <fileSet>
-            <directory>${project.basedir}/../offline-package-maven-plugin</directory>
-            <outputDirectory>/offline-package-maven-plugin</outputDirectory>
-            <excludes>
-                <exclude>target/**</exclude>
-            </excludes>
-        </fileSet>
-        <!--
             dbdesk：控制台模块，已合入默认 reactor。源码包里必须带上，
             否则新环境无法构建控制台。node_modules / frontend/generated / src/main/bundles
             都是构建产物，一律排除。

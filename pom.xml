@@ -213,8 +213,8 @@
                   产品各模块的 Maven 插件版本统一在此维护（含 Vaadin 和
                   offline-package 插件的使用版本）；各模块 POM 只写配置，
                   不再写 <version>。
-                  offline-package-maven-plugin 作为独立构建工具不继承本 POM，
-                  它自身构建插件（compiler/plugin/surefire）的版本留在其 POM。
+                  offline-package-maven-plugin 是外部构建工具，源码在独立仓库
+                  https://gitee.com/RobotSlacker/javatools，这里只固定使用版本。
                   plugin-example 是独立示例（无 parent），版本集中在它自己的
                   pluginManagement 中，刻意与其他模块同版。
                   ============================================================
@@ -293,7 +293,7 @@
                     <version>${vaadin.version}</version>
                 </plugin>
 
-                <!-- 项目内构建插件 -->
+                <!-- 外部构建插件（javatools 仓库，需先 mvn install 到本地仓库） -->
                 <plugin>
                     <groupId>org.robotslacker.tools</groupId>
                     <artifactId>offline-package-maven-plugin</artifactId>
@@ -361,10 +361,9 @@
 
     <profiles>
         <!--
-            离线包插件自身：独立 POM，不继承本 POM。
-            用 profile 门控，正常 `mvn package` 不构建它。
-            先安装插件，再执行 collect：
-                mvn -f offline-package-maven-plugin/pom.xml install
+            生成离线包。插件源码在独立仓库 javatools，先安装插件，再执行 collect：
+                git clone https://gitee.com/RobotSlacker/javatools.git
+                mvn -f javatools/offline-package-maven-plugin/pom.xml install
                 mvn -Poffline-package validate
         -->
         <profile>
@@ -372,10 +371,6 @@
             <properties>
                 <offline.dir>${project.basedir}/offline</offline.dir>
             </properties>
-            <!-- 让 collect 也看到插件自身，才能把构建插件所需的 Maven 插件收进 javarepo。 -->
-            <modules>
-                <module>offline-package-maven-plugin</module>
-            </modules>
             <build>
                 <plugins>
                     <plugin>
