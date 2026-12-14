@@ -1,0 +1,448 @@
+[[dbinstall-chapter]]
+== dbInstall (installation and management)
+
+dbInstall is the SlackerDB offline installer. The same program does the first installation and every management task afterwards: adding and removing cluster nodes, and creating, dropping and altering databases. It runs as a web wizard, or unattended in a terminal from a response file (YAML).
+
+The package ships its own JDK and the DuckDB offline extensions (httpfs, ducklake, postgres_scanner, autocomplete). Target machines need no internet access and no preinstalled Java.
+
+The installer checks the environment first and changes the system only after every check passes. If any step fails, everything it created on that node in this run is undone automatically. No operation ever deletes data in data directories, shared storage or the metadata database.
+
+=== Deployment modes
+
+[cols="1,3",options="header"]
+|===
+| Mode | Description
+
+| Local (`local`)
+| Installs on the machine running the installer. Linux and Windows.
+
+| Cluster (`cluster`)
+| Installs on several Linux nodes over SSH. Every node gets the same components in the same directory.
+|===
+
+Each node can host several *database instances*. Each instance has its own dbserver service and an optional dbproxy service, with their own ports. There are three instance types:
+
+[cols="1,3",options="header"]
+|===
+| Type | Description
+
+| `standalone`
+| A local DuckDB file in the instance's data directory. One node only.
+
+| `standalone-lake`
+| A local DuckLake: metadata in `<data directory>/<name>.ducklake`, data files in `<data directory>/<name>_lake/`. One node only.
+
+| `cluster-lake`
+| DuckLake on shared storage: data in `<shared storage path>/<name>/`, metadata in an external PostgreSQL or quack. Can run on several nodes, each reading and writing directly (see <<cluster-direct>>). Cluster deployments only.
+|===
+
+NOTE: Clusters deployed by the installer use the "every node reads and writes directly" mode, so the metadata database must be PostgreSQL or quack. The installer cannot deploy moraine clusters (<<cluster-moraine>>) yet; configure those by hand as described in <<cluster-chapter>>.
+
+=== Prerequisites
+
+* *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows x86-64 (local deployment only).
+* *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root.
+* *Cluster deployments*:
+** The machine running the installer can log in to every node with an SSH *key*. Password login is not supported and host fingerprints are not checked, so use it on a trusted network.
+** All nodes have the same platform (all x86-64 or all aarch64).
+** You provide the shared storage (S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node) and the DuckLake metadata database (PostgreSQL or quack). The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
+** Multicast is allowed between nodes: dbproxy discovers its backends by multicast.
+
+These checks run before anything is changed (errors must be fixed; warnings let you continue, see <<dbinstall-checks>>):
+
+[cols="2,1,3",options="header"]
+|===
+| Check | Level | Description
+
+| Disk space | Error | At least 2 GB free on the disk holding the installation directory
+| glibc | Error | 2.28 or later (Linux)
+| Memory | Warning | Warns below 8 GB
+| Open files (`ulimit -n`) | Warning | Warns below 65535
+| SELinux | Warning | Warns when enforcing
+| `/tmp` allows exec | Error | With `/tmp` mounted noexec, DuckDB cannot load its native library. Add `-Djava.io.tmpdir=<an exec-enabled directory>` to the JVM options and set `temp_dir` in the advanced parameters
+| Console port | Error | The dbdesk port is free
+| Database ports | Error | The new database's ports are free and not used by another database
+|===
+
+The framework also always checks the platform, privileges, installation directory rules and that data directories are writable. Management operations (anything other than `install`) also require an existing SlackerDB installation in the installation directory.
+
+=== Running the installer
+
+Unpack the package and run, in the package directory (`install.bat` on Windows):
+
+[cols="2,3",options="header"]
+|===
+| Command | Effect
+
+| `./install.sh`
+| Starts the web wizard (port 8088 by default); open the address it prints
+| `./install.sh --port 9000 --no-browser`
+| Sets the wizard port and does not open a browser
+| `./install.sh --lang en`
+| English interface (web wizard and terminal)
+| `./install.sh -f my.yaml`
+| Runs in the terminal. The response file must be complete; otherwise every missing item is listed and the installer exits
+| `./install.sh -f my.yaml --dry-run`
+| Rehearsal: validates and checks only, changes nothing
+| `./install.sh -f my.yaml --yes`
+| Answers "yes" to operations that ask for confirmation (dropping a database, removing nodes). Required for those two in the terminal
+| `./install.sh --print-sample > my.yaml`
+| Prints a commented sample response file with every field
+|===
+
+WARNING: The web wizard listens on all interfaces and has no login. Run it only on a trusted network and stop it when done.
+
+On its first page the web wizard can load a response file, which may be incomplete: it jumps straight to the first page with a missing value. Every page has "Save response file"; use the saved file to run in the terminal or for the next management operation.
+
+*Exit codes* (terminal):
+
+[cols="1,4",options="header"]
+|===
+| Exit code | Meaning
+
+| 0 | Success
+| 1 | Validation or checks failed; nothing was changed
+| 2 | Execution failed and was rolled back
+| 3 | Some cluster nodes failed (the failed nodes were rolled back, the others are kept)
+|===
+
+The package's `samples/` directory has a sample response file for every operation; the examples below come from there.
+
+=== Operations
+
+`operation` in the response file says what this run does. One response file does one thing:
+
+[cols="1,3,2",options="header"]
+|===
+| operation | What it does | Nodes
+
+| `install`
+| Installs the program (including the JDK and offline extensions). With dbdesk selected, registers and starts the web console service `slackerdb-desk`. In a cluster, verifies shared storage and the metadata database on every node
+| All
+
+| `createDatabase`
+| Writes the instance configuration, registers and starts `slackerdb-<name>-server` (and `slackerdb-<name>-proxy`)
+| `database.nodes`, all by default
+
+| `alterDatabase`
+| Changes the instance configuration and service options. Does not restart services; prints the restart command at the end
+| All (nodes without the database are skipped)
+
+| `dropDatabase`
+| Stops and unregisters the services, moves the configuration to `databases/.dropped/`, keeps the data
+| `database.dropNodes`, all by default
+
+| `addNodes`
+| Installs the program on new nodes and recreates every `cluster-lake` database of the reference node
+| `cluster.addNodes`
+
+| `removeNodes`
+| Stops and unregisters every service on the removed nodes and deletes their installation directory; keeps the data
+| `cluster.removeNodes`
+|===
+
+IMPORTANT: For management operations, use the response file of the original installation: keep the `install` section (mode, nodes, SSH, directory, components) and the `shared` section unchanged, and change only `operation` and the matching section. After nodes are added or removed, the installer writes `<name>.new.yaml` next to the original file (the web wizard offers it for download on the finish page) with `install.nodes` updated. Use that file from then on.
+
+=== Installing
+
+==== Local installation
+
+[source,yaml]
+----
+operation: install
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+console:
+  port: 8080
+  jvmOpts: "-Xms1g -Xmx1g"
+----
+
+Components for `install.components`:
+
+[cols="1,1,3",options="header"]
+|===
+| Component | Required | Content
+
+| `runtime` | Yes | The bundled JDK (plus WinSW on Windows)
+| `dbserver` | Yes | Database server, plugins, DuckDB offline extensions, `bin/dbserver.*`
+| `dbproxy` | | Proxy (needs dbserver)
+| `dbdesk` | | Web console (needs dbserver), see <<dbdesk-chapter>>
+| `dbcli` | | Command line client, see <<dbcli-chapter>>
+| `jdbc-driver` | | JDBC driver jar (in the "tools" group)
+|===
+
+With `dbdesk` selected, the installer registers the service `slackerdb-desk` on every node, on port `console.port` (8080 by default) with JVM options `console.jvmOpts`. Its connection list (`node/dbdesk-profiles.json`) automatically contains the databases on that node and is updated when databases are created or dropped; connections you add yourself in dbDesk are kept.
+
+The installed `bin/` scripts prefer the `jdk/` in the installation directory, so `JAVA_HOME` is not needed (`SLACKERDB_JAVA_HOME`, when set, takes precedence).
+
+==== Cluster installation
+
+[source,yaml]
+----
+operation: install
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12]
+  ssh:
+    user: slacker
+    port: 22
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+shared:
+  storage:
+    type: s3                       # s3 | fs
+    path: s3://lake-bucket/slackerdb/
+    endpoint: http://10.0.0.50:9000
+    region: us-east-1
+    accessKey: ${env:S3_ACCESS_KEY}
+    secretKey: ${env:S3_SECRET_KEY}
+  metadata:
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+console:
+  port: 8080
+----
+
+The `shared` section:
+
+[cols="2,4",options="header"]
+|===
+| Field | Description
+
+| `storage.type` | `s3` (S3 or S3-compatible object storage) or `fs` (shared file system mounted at the same path on every node)
+| `storage.path` | `s3://bucket/prefix/` for S3, an absolute path for a shared file system. Each cluster-lake database keeps its data in `<name>/` below it
+| `storage.endpoint` | Leave empty for AWS S3; for MinIO and the like, `http(s)://host:port`
+| `storage.region` | S3 region
+| `storage.accessKey` / `storage.secretKey` | S3 keys; give both
+| `metadata.url` | PostgreSQL: `postgres:dbname=<db> host=<host> port=5432?user=<user>`; quack: `quack:<host>:<port>`. Do not put the password in the URL
+| `metadata.password` | Metadata database password (the token for quack)
+|===
+
+All `cluster-lake` databases share this metadata database; each uses a schema named after the database (`ducklake_metadata_schema` in `dbserver.conf`), and dbserver's system lake uses `slackerdb_sys_<name>`, so they do not interfere. The metadata database user needs permission to create schemas.
+
+During installation, every node runs a probe with the installed JDK, DuckDB and offline extensions: it attaches the metadata database and writes and reads back a probe file on the shared storage. A node that fails is rolled back, with DuckDB's error message. Probe files stay in `<storage.path>/_install_probe/`; you can delete them by hand.
+
+With a shared file system, the finish page also checks that every node can see the probe files the others wrote. If not, it only warns (nothing is rolled back). That usually means the nodes did not mount the same file system; fix it before creating cluster-lake databases.
+
+[[dbinstall-secrets]]
+==== Secrets
+
+The S3 keys and the metadata password are password fields:
+
+* In a response file they can be written as `${env:NAME}`; export the variables before running.
+* Response files saved by the installer (the wizard's "Save response file", and `.new.yaml` after adding or removing nodes) *never* contain the plaintext. When such a file is loaded, the missing secrets must be supplied again, as plaintext or as `${env:NAME}`.
+* On the nodes, `dbserver.conf` (which contains the password) and the service environment file `service/<service>.env` (which contains the S3 credentials) have mode 600. S3 credentials are not written into the systemd unit (units live in `/etc/systemd/system/` and are world-readable).
+* The probe gets its credentials through a temporary file with mode 600, never on the command line, and the file is deleted afterwards.
+* On Windows these files rely on the access permissions (ACL) of the installation directory; the installer does not tighten them further.
+
+=== Creating a database
+
+[source,yaml]
+----
+operation: createDatabase
+install:                           # as for the installation
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales
+  type: standalone                 # standalone | standalone-lake | cluster-lake
+  server:
+    port: 4309
+    portX: 4310
+    dataDir: /data/slackerdb       # standalone / standalone-lake
+    memoryLimit: 8G
+    jvmOpts: "-Xms4g -Xmx4g"
+  params:                          # other dbserver.conf parameters
+    threads: 8
+  proxy:
+    enabled: true
+    port: 4320
+    portX: 4321
+----
+
+For a cluster, use the `install` section of the cluster installation, include the `shared` section, and set `type: cluster-lake`.
+
+[cols="2,1,4",options="header"]
+|===
+| Field | Default | Description
+
+| `name` | | Database name: starts with a lowercase letter, only lowercase letters, digits and underscores, at most 63 characters (49 for `cluster-lake`). Reserved names such as `memory`, `sys`, `system`, `temp`, and names starting with `slackerdb_sys`, are rejected
+| `type` | `standalone` | Instance type, see the table at the start of <<dbinstall-chapter>>
+| `nodes` | All nodes | Which nodes run it. `standalone` and `standalone-lake` need exactly one node
+| `server.port` | 4309 | dbserver port (`port`)
+| `server.portX` | 4310 | dbserver management port (`port_x`, HTTP management and data service)
+| `server.dataDir` | `/var/lib/slackerdb` (Windows: `C:\slackerdb-data`) | Data directory of the single-node types; existing content is kept
+| `server.memoryLimit` | DuckDB default | DuckDB `memory_limit`, such as `8G`, `512M` or `60%`
+| `server.jvmOpts` | `-Xms4g -Xmx4g` | dbserver JVM options: space-separated options starting with `-`, no quotes
+| `params.<key>` | dbserver default | Other `dbserver.conf` parameters, see below
+| `proxy.enabled` | `true` | Also deploy dbproxy
+| `proxy.port` / `proxy.portX` | 4320 / 4321 | dbproxy port and management port
+| `proxy.jvmOpts` | `-Xms1g -Xmx1g` | dbproxy JVM options
+| `proxy.discovery` | `239.255.66.66:<server port>` | Multicast address:port dbproxy uses to discover backends; separate per database
+|===
+
+Parameters allowed in `params` (see <<configuration-chapter>> for their meaning):
+
+`threads`, `max_connections`, `max_workers`, `business_threads`, `max_api_concurrent_queries`, `max_repl_concurrent_queries`, `repl_max_connections`, `max_execution_time`, `client_timeout`, `query_result_cache_size`, `log_level`, `access_mode`, `temp_dir`, `locale`, `sql_history`, `sql_history_stats`, `data_service_history`.
+
+These `dbserver.conf` keys are managed by the installer and cannot go in `params`: `data`, `data_dir`, `ducklake_meta`, `ducklake_path`, `extension_dir`, `daemon`, `log`, `port`, `port_x`, `bind`, `advertise_address`, `memory_limit`.
+
+Running the same `createDatabase` again: a node that already has a database with the same name and settings skips it; different settings are an error (use `alterDatabase` to change settings).
+
+TIP: On cluster nodes, set `threads` to the number of CPU cores and set `memoryLimit` explicitly; see <<cluster-chapter>> for why.
+
+==== What gets created
+
+For each database, on each node (under `<installation directory>`):
+
+----
+databases/<name>/
+    instance.yaml        definition of the instance on this node (no secrets); management operations rely on it
+    dbserver.conf        mode 600
+    dbproxy.conf         when the proxy is enabled
+logs/<name>/             dbserver.log, dbproxy.log
+service/                 service definitions and environment files (JVM options, S3 credentials), mode 600
+----
+
+The services are `slackerdb-<name>-server` and `slackerdb-<name>-proxy`. Linux uses systemd (the installer writes `service/<service>.service` and installs it into `/etc/systemd/system/` with privileges); Windows uses WinSW (`service\<service>.exe` and `.xml`). JVM options are the service environment variable `SLACKERDB_JAVA_OPTS` (Linux: `service/<service>.env`; Windows: `service\<service>.xml`).
+
+After creation the services start in the order server, proxy, and the database is added to the connection list of dbDesk on that node.
+
+=== Altering a database
+
+[source,yaml]
+----
+operation: alterDatabase
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales
+  server:
+    memoryLimit: 16G
+    jvmOpts: "-Xms8g -Xmx8g"
+  params:
+    threads: 16
+----
+
+* Give only what changes; everything else keeps its current value on the nodes. The web wizard fills the form with the current settings read from the node.
+* Can change: server and management ports, `memoryLimit`, JVM options, `params`, and the proxy (enable or disable, ports, JVM options, discovery address). Disabling the proxy unregisters its service.
+* Cannot change: name, type, data directory, nodes (to add the database on more nodes, use `createDatabase` with `database.nodes`).
+* Other entries and comments you added to `dbserver.conf` by hand are kept.
+* *Services are not restarted.* The finish page prints the restart command, for example `sudo systemctl restart slackerdb-sales-server slackerdb-sales-proxy` on Linux or `<installation directory>\service\slackerdb-sales-server.exe restart` on Windows.
+
+=== Dropping a database
+
+[source,yaml]
+----
+operation: dropDatabase
+install:
+  mode: local
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+database:
+  name: sales
+  # dropNodes: [10.0.0.12]       # in a cluster, drop on some nodes only; omit for all nodes
+----
+
+Stops and unregisters the database's services, moves `databases/<name>/` to `databases/.dropped/<name>-<time>/` and removes it from dbDesk's connection list. Data in the local data directory, the shared storage and the metadata database is *all kept*; clean it up by hand if needed.
+
+Dropping asks for confirmation: the web wizard shows a dialog; in the terminal add `--yes`.
+
+=== Adding and removing cluster nodes
+
+==== Adding nodes
+
+[source,yaml]
+----
+operation: addNodes
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12]    # existing nodes
+  ssh:
+    user: slacker
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+shared:
+  # as for the installation
+cluster:
+  addNodes: [10.0.0.13]            # new nodes
+  referenceNode: 10.0.0.11         # read database definitions from this node; defaults to the first node
+----
+
+New nodes use the same SSH user, key, installation directory and components as the existing ones. The installer installs the program on them, verifies shared storage, recreates every `cluster-lake` database defined on the reference node and starts the services. Single-node databases belong to their original node and are not recreated.
+
+On success it writes `<name>.new.yaml`, with the new nodes in `install.nodes`.
+
+==== Removing nodes
+
+[source,yaml]
+----
+operation: removeNodes
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13]
+  ssh:
+    user: slacker
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+cluster:
+  removeNodes: [10.0.0.13]
+----
+
+Stops and unregisters every service on the removed nodes, then deletes the installation directory. Data in data directories, shared storage and the metadata database is not touched.
+
+The installer refuses when:
+
+* no node would be left;
+* a removed node has a `standalone` or `standalone-lake` database (its data lives only on that machine; drop it first);
+* a `cluster-lake` database runs only on removed nodes (create it on another node first, or drop it).
+
+Removing asks for confirmation; in the terminal add `--yes`. On success it writes `<name>.new.yaml`, with the removed nodes taken out of `install.nodes`.
+
+Without root, the commands that unregister the services go to the root script and the installation directory is *not deleted yet* (the service executables are still in it). Run the script as root, then delete the installation directory by hand.
+
+=== Uninstalling
+
+----
+./install.sh --uninstall --install-dir /opt/slackerdb --yes                 # uninstall, keep data directories
+./install.sh --uninstall --install-dir /opt/slackerdb --remove-data --yes   # also delete data directories
+./install.sh --uninstall --install-dir /opt/slackerdb                       # without --yes: list the plan, change nothing
+----
+
+Uninstalling stops and unregisters every service registered by the installer (including each database's services), handles the data directories, and deletes the installation directory. Only directories with the installation marker are touched. Data directories are kept unless `--remove-data` is given. Uninstalling works on the local machine only; for a cluster, remove the nodes with `removeNodes` first, or run it on each node.
+
+[[dbinstall-checks]]
+=== Waiving warnings
+
+*Warnings* from the checks can be waived in the response file (errors cannot):
+
+[source,yaml]
+----
+checks:
+  override:
+    mem.total: ignore
+----
+
+=== Known limitations
+
+* Clusters support Linux nodes only, all with the same platform; Windows supports local deployment only. Registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
+* moraine clusters cannot be deployed; see the note at the start of this chapter.
+* S3 supports only the settings DuckDB reads from environment variables (`AWS_*`, `DUCKDB_S3_ENDPOINT`, `DUCKDB_S3_USE_SSL`); other options such as `url_style` cannot be set.
+* dbproxy discovers backends by multicast, so multicast must be allowed between nodes.
+* The memory and disk checks use fixed thresholds (8 GB memory, warning only; 2 GB disk) rather than the databases' memory settings.
+* Clock synchronization between nodes is not checked; set up NTP yourself.
+* Cross-node visibility of a shared file system is only reported on the finish page and never rolled back.
+
+=== Building the installer package
+
+How release builders prepare the JDK, the DuckDB offline extensions and WinSW, and build the package, is described in <<dbinstall-release-chapter>>.
+
+For development, tests and code structure, see `dbInstall/README.md` in the source tree; the design is in `docs/DBINSTALL-DESIGN.md`.

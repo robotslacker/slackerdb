@@ -1,6 +1,6 @@
 == Roadmap
 
 * *dbdesk* – available: SQL console, dashboards and portals, see <<dbdesk-chapter>>. Next: binding widget parameters to filters (server-side filtering).
-* *dbInstall* – planned… a graphical deployment wizard.
+* *dbInstall* – available: an offline installer, run as a web wizard or from a response file, that installs SlackerDB, adds and removes cluster nodes, and creates, alters and drops databases, see <<dbinstall-chapter>>. Next: deploying moraine clusters.
 
 …

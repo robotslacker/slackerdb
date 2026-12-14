@@ -21,6 +21,10 @@ The split exists because moraine allows a single writer, so SlackerDB has to run
 [[cluster-direct]]
 === Other metadata: every node reads and writes directly
 
+TIP: The installer can deploy and manage this kind of cluster (PostgreSQL or quack metadata), see <<dbinstall-chapter>>.
+
+IMPORTANT: When several *different* databases share one metadata service, give each its own `ducklake_metadata_schema` (for example its name); otherwise they attach the same DuckLake catalog. All nodes of the same database must use the same value.
+
 All nodes use the same `ducklake_meta` and `ducklake_path`; everything else is configured exactly as for a single node:
 
 ....

@@ -1,5 +1,7 @@
 == Getting Started
 
+To deploy on servers (including clusters), use the offline installer dbInstall: it ships its own JDK and the DuckDB offline extensions, and registers system services, see <<dbinstall-chapter>>. This chapter covers building from source and starting the jars directly.
+
 === Build from source:
 
 ....

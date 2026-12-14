@@ -1,0 +1,235 @@
+[[dbinstall-release-chapter]]
+== Building the dbInstall package (release builders)
+
+This chapter is for release builders: how to build the offline installer package used in <<dbinstall-chapter>> from the sources and third-party files. The package is built by `pack.sh` from installer-framework in the javatools repository, *not by Maven*; Maven only produces the program files that go into it.
+
+=== What is in the package
+
+A package targets one host platform (`--host`) and is named `slackerdb-installer-<version>-<host>.tar.gz` (`.zip` for Windows):
+
+----
+slackerdb-installer-0.2.3-linux-x64/
+├── install.sh / install.bat               launcher: runs the installer with the bundled JDK
+├── installer/dbinstall.jar                the installer (dbInstall module, including the web wizard)
+├── payload/common.tar.gz                  platform-independent program files: the unpacked dist/slackerdb-dist_<version>.zip
+├── payload/linux-x64.tar.gz               platform files: jdk/, extensions/ (plus winsw/ on Windows)
+├── payload/linux-aarch64.tar.gz           other platforms added with --targets (when a cluster has aarch64 nodes)
+├── samples/                               sample response files for every operation (dbInstall/samples/)
+├── README.txt                             dbInstall/pack/README.txt
+└── SHA256SUMS                             checksums of the payloads and the installer
+----
+
+Where each part comes from:
+
+[cols="2,2,3",options="header"]
+|===
+| Content | Source | Prepared by
+
+| `installer/dbinstall.jar` | `dbInstall/target/dbinstall.jar` | `mvn package`
+| `payload/common.tar.gz` | `dist/slackerdb-dist_<version>.zip` | `mvn package`
+| `payload/<platform>.tar.gz` | `dbInstall/resource/<platform>/` | *the release builder, by hand* (not in the repository, see <<dbinstall-release-resource>>)
+| `samples/`, `README.txt` | `dbInstall/samples/`, `dbInstall/pack/README.txt` | already in the repository
+|===
+
+`dbInstall/pack/pack.conf` tells `pack.sh` where these are and normally needs no change. The package version comes from the dist file name in `dist/` (`slackerdb-dist_<version>.zip`), or from `--version`.
+
+The product runs on the bundled JDK (`PRODUCT_JDK=1`): the `jdk/` in the platform payload runs the installer and is also installed to `<installation directory>/jdk/` on the target, where the `bin/` scripts use it first.
+
+=== Requirements for the build machine
+
+* JDK 21, Maven and Node as needed to build the sources (see "Build from source" in the Getting Started chapter), with installer-framework installed into the local repository (`mvn -f <javatools>/pom.xml install -DskipTests -Dvaadin.skip=true`, the version given by `installer-framework.version` in the root `pom.xml`).
+* A checkout of the javatools repository (`https://gitee.com/RobotSlacker/javatools`); `pack.sh` is in its `installer-framework/pack/`.
+* `bash`, `tar`, `unzip`, and `sha256sum` or `shasum`. Windows packages also need `zip` (on Windows without `zip`, the script uses the `tar.exe` that ships with Windows 10 / Server 2019 and later).
+* Linux packages can be built on Linux or macOS; Windows packages need bash (Linux, macOS, or Git Bash / WSL on Windows).
+* The resources can be downloaded on a machine with internet access and copied over; packing itself needs no network.
+
+=== Step 1: build the program files
+
+In the source root:
+
+----
+mvn -q clean package -DskipTests
+----
+
+Afterwards you should have:
+
+* `dist/slackerdb-dist_<version>.zip`: the distribution, i.e. the content of `payload/common.tar.gz`;
+* `dbInstall/target/dbinstall.jar`: the installer.
+
+TIP: Keep only one `slackerdb-dist_*.zip` in `dist/`: `pack.conf` takes the first one it finds, so an old version left there would end up in the package. Clean `dist/` before changing versions.
+
+[[dbinstall-release-resource]]
+=== Step 2: prepare the platform resources
+
+Under `dbInstall/resource/`, create one directory per platform to pack (the directory is in `.gitignore`; do not commit it):
+
+----
+dbInstall/resource/
+├── linux-x64/
+│   ├── jdk/                                       bin/java must exist
+│   └── extensions/v<DuckDB version>/linux_amd64/   *.duckdb_extension
+├── linux-aarch64/
+│   ├── jdk/
+│   └── extensions/v<DuckDB version>/linux_arm64/
+└── windows-x64/
+    ├── jdk/                                       bin/java.exe must exist
+    ├── winsw/WinSW-x64.exe
+    └── extensions/v<DuckDB version>/windows_amd64/
+----
+
+Prepare only the platforms you actually pack.
+
+==== JDK
+
+* Version: JDK 21 (matching `maven.compiler.release`), the x64 or aarch64 build for the platform. A full JDK from a common distribution such as Eclipse Temurin is recommended.
+* Put the *contents* of the unpacked JDK under `jdk/` so that `jdk/bin/java` (Windows: `jdk/bin/java.exe`) exists. Do not add an extra level: `jdk/jdk-21.0.x/bin/java` is wrong.
+* Linux JDKs must be glibc builds (not musl / Alpine). When unpacking on macOS, avoid bringing in `._*` files.
+
+==== DuckDB offline extensions
+
+The extensions must match the DuckDB version built into dbserver *exactly*, or dbserver cannot load them. Find the version first:
+
+----
+unzip -o -q dist/slackerdb-dist_*.zip 'jlib/slackerdb-dbserver-*-standalone.jar' -d /tmp/sdb
+unzip -l /tmp/sdb/jlib/slackerdb-dbserver-*-standalone.jar | grep -o 'duckdb_jdbc-[0-9.]*jar'
+# e.g. duckdb_jdbc-2.0.1.0.jar: the DuckDB version is the first three parts, v2.0.1
+----
+
+The pack check script also prints the version it detects (`pack-hook: dbserver 使用 DuckDB v2.0.1`), so a trial pack run confirms it as well.
+
+Four extensions are required:
+
+[cols="1,3",options="header"]
+|===
+| Extension | Used for
+
+| `httpfs` | S3 access (cluster-lake databases, the shared storage probe)
+| `ducklake` | DuckLake (standalone-lake, cluster-lake)
+| `postgres_scanner` | PostgreSQL metadata databases
+| `autocomplete` | Completion and formatting in the dbDesk SQL console (without it completion is reduced and the Format button is disabled)
+|===
+
+Download and decompress them from the DuckDB extension repository on a machine with internet access (v2.0.1 and linux_amd64 as an example; for other platforms replace `linux_amd64` with `linux_arm64` or `windows_amd64`, and the destination directory with the matching platform):
+
+----
+VER=v2.0.1
+PLAT=linux_amd64
+DEST=dbInstall/resource/linux-x64/extensions/$VER/$PLAT
+mkdir -p "$DEST"
+for ext in httpfs ducklake postgres_scanner autocomplete; do
+    curl -fsSL "https://extensions.duckdb.org/$VER/$PLAT/$ext.duckdb_extension.gz" | gunzip > "$DEST/$ext.duckdb_extension"
+done
+ls -l "$DEST"
+----
+
+Notes:
+
+* The repository serves `.gz` files; they *must be decompressed* to `<name>.duckdb_extension`.
+* `extensions/` may contain only the current version's directory. After a DuckDB upgrade, delete the old version directory, or packing fails.
+* Other extensions you need offline can go into the same directory. They are installed with the package into `<installation directory>/extensions/`, which is dbserver's `extension_dir`.
+
+Alternatively, run `SET extension_directory='<dir>'; INSTALL httpfs; INSTALL ducklake; INSTALL postgres; INSTALL autocomplete;` with the same DuckDB version on a machine with internet access and copy `<dir>/v<version>/<platform>/`. This only yields extensions for the platform of that machine.
+
+==== WinSW (Windows only)
+
+Services on Windows are hosted by WinSW. Download the 64-bit executable from the WinSW releases page (`https://github.com/winsw/winsw/releases`) and save it as `winsw/WinSW-x64.exe` (this exact name). The installer copies it to `service\<service>.exe` for each service and writes a matching `.xml`.
+
+=== Step 3: pack
+
+In the source root (`<javatools>` is the javatools checkout):
+
+----
+PACK=<javatools>/installer-framework/pack/pack.sh
+
+# Linux x86-64 package; add the linux-aarch64 payload when the cluster has aarch64 nodes
+$PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
+
+# A package that runs on aarch64 machines
+$PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
+
+# Windows package (windows-x64 only: clusters do not support Windows)
+$PACK --conf dbInstall/pack/pack.conf --host windows-x64
+----
+
+Options:
+
+[cols="1,4",options="header"]
+|===
+| Option | Description
+
+| `--host` | Platform the installer runs on: `linux-x64`, `linux-aarch64` or `windows-x64`. The installer runs on the JDK in that platform's payload
+| `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Linux packages cannot contain Windows; Windows packages contain only `windows-x64`
+| `--version` | Overrides the version (default: the version in the dist file name)
+| `--out` | Output directory (default: `dist/` in the source root)
+|===
+
+During packing, `dbInstall/pack/pack-hook.sh` runs the SlackerDB-specific checks: it detects the DuckDB version from the dbserver jar and checks the extension directory and the four required extensions for every target platform. If the version cannot be detected, set it: `DUCKDB_VERSION=2.0.1 $PACK ...`.
+
+On Windows you can also use the PowerShell `pack.ps1`: `pack\pack.ps1 -Conf dbInstall\pack\pack.conf -Version <version>`. It does not support the command substitution in `pack.conf`, so `-Version` is required; the check script is a bash script, so it fails if `bash` is not available.
+
+On success the last line shows where the package is, for example:
+
+----
+pack: 完成：/path/to/slackerdb/dist/slackerdb-installer-0.2.3-linux-x64.tar.gz
+----
+
+=== Step 4: verify the package
+
+Before publishing, at least:
+
+. Unpack and verify the checksums:
++
+----
+tar -xzf dist/slackerdb-installer-0.2.3-linux-x64.tar.gz -C /tmp
+cd /tmp/slackerdb-installer-0.2.3-linux-x64
+sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
+----
+. Check the version and the sample: `./install.sh --version` prints the right version; `./install.sh --print-sample` prints a complete sample.
+. Rehearse a local installation: `./install.sh -f samples/install-local.yaml --dry-run` should end with exit code 0 (checks only, no changes).
+. Install for real on a clean test machine and create a database; check that the services start, that dbcli or JDBC can connect, and that dbDesk opens:
++
+----
+./install.sh -f samples/install-local.yaml
+./install.sh -f samples/create-database.yaml
+----
+. For a cluster package, also run `samples/install-cluster.yaml` on a test cluster and check that the shared storage probe passes on every node.
+
+=== Common packing errors
+
+The pack scripts currently print Chinese messages; the key part of each is shown here.
+
+[cols="3,3",options="header"]
+|===
+| Error message | Fix
+
+| `找不到安装程序 jar：...dbinstall.jar` (installer jar not found)
+| Run step 1.
+
+| `找不到通用程序文件：...slackerdb-dist_*.zip` (dist not found)
+| Run step 1; check that `dist/` has the dist package.
+
+| `缺少平台资源目录 .../resource/<platform>`, `缺少 .../jdk`, `缺少 .../jdk/bin/java` (missing)
+| Prepare the platform as in <<dbinstall-release-resource>>; check the JDK for an extra directory level.
+
+| `<platform>：扩展目录应为 extensions/v<version>/<platform>/` (wrong extension directory)
+| The extension version or platform directory is wrong; download again for dbserver's DuckDB version.
+
+| `<platform>：缺少扩展 <name>` (missing extension)
+| Add the extension; the file name is `<name>.duckdb_extension`.
+
+| `<platform>：extensions/ 下有其他版本的目录` (other version directories)
+| Delete the old version directories.
+
+| `无法从 ... 识别 DuckDB 版本；请设置 DUCKDB_VERSION` (cannot detect the DuckDB version)
+| Set `DUCKDB_VERSION=x.y.z`.
+
+| `Windows 安装包只能包含 windows-x64`, `Linux 安装包不能包含 Windows 平台` (platform mix)
+| Build the Linux and Windows packages separately.
+|===
+
+=== When versions change
+
+* *New SlackerDB version*: rerun step 1 (clean the old dist package out of `dist/` first); the platform resources can be reused.
+* *DuckDB upgrade* (the `duckdb_jdbc` version of dbserver changes): download all extensions again for the new version and delete the old version directory under `extensions/`. The pack check stops mismatched extensions.
+* *JDK update*: replace the contents of `resource/<platform>/jdk/`.
+* *installer-framework upgrade*: `mvn install` the new version from javatools first, and use `pack.sh` from a javatools checkout of the same version.

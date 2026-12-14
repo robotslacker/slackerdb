@@ -35,7 +35,7 @@ bin/dbdesk.sh --dbdesk.data.endpoint=http://10.0.0.5:8080
 
 `-D` 开头的参数是 JVM 参数，要写在 `-jar` 之前，例如 `java -Ddbdesk.management.url=http://127.0.0.1:8080 -jar jlib/slackerdb-dbdesk-<版本>-standalone.jar`。
 
-**用安装器安装时**：选了 dbdesk 组件会注册服务 `slackerdb-desk`，端口在安装向导的控制台页设定。JVM 参数是服务的环境变量 `DBDESK_JAVA_OPTS`：Linux 在安装目录的 `service/slackerdb-desk.env`，Windows 在 `service\slackerdb-desk.xml`。要指定仪表板的取数地址，把 `-Ddbdesk.data.endpoint=http://<主机>:<管理口>` 加进 `DBDESK_JAVA_OPTS`，然后重启服务（Linux：`systemctl restart slackerdb-desk`）。
+**用安装器安装时**（<<dbinstall-chapter>>）：选了 dbdesk 组件会注册服务 `slackerdb-desk`，端口在安装向导的控制台页设定。JVM 参数是服务的环境变量 `DBDESK_JAVA_OPTS`：Linux 在安装目录的 `service/slackerdb-desk.env`，Windows 在 `service\slackerdb-desk.xml`。要指定仪表板的取数地址，把 `-Ddbdesk.data.endpoint=http://<主机>:<管理口>` 加进 `DBDESK_JAVA_OPTS`，然后重启服务（Linux：`systemctl restart slackerdb-desk`）。
 
 === 连接服务器
 

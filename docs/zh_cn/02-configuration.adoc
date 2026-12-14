@@ -1,3 +1,4 @@
+[[configuration-chapter]]
 == 配置
 
 === 服务器配置文件模板
@@ -9,7 +10,8 @@
 #   - 本地实例：<data_dir>/<data>.sys.db
 #   - 纯内存实例或未指定 data：内存系统库，随实例消失
 #   - DuckLake：独立的系统 lake。本地元数据文件 x.ducklake 对应 x_sys.ducklake，
-#     网络元数据服务使用同一服务的 slackerdb_sys 元数据 schema；数据放在 ducklake_path/_sys/
+#     网络元数据服务使用同一服务的 slackerdb_sys 元数据 schema（设置了 ducklake_metadata_schema=X 时为
+#     slackerdb_sys_X）；数据放在 ducklake_path/_sys/
 # 系统库总是可写，业务库只读（access_mode=READ_ONLY）时同样可用。
 data=
 
@@ -33,6 +35,13 @@ ducklake_meta=
 # data_dir=:ducklake: 时可选（为空时使用 DuckLake 默认位置），其他模式下忽略
 # 多台机器共用一个 metadata 时，应指向所有机器都能访问的共享存储（NFS/S3）
 ducklake_path=
+
+# DuckLake 元数据 schema（仅网络元数据服务：postgres:、quack:、mysql:）
+# 多个数据库共用一个元数据服务时，每个库必须用不同的 schema，否则它们会挂载到同一个 DuckLake catalog。
+# 设置后系统 lake 使用 slackerdb_sys_<schema>。
+# 小写字母开头，只含小写字母、数字和下划线，最长 49 个字符，不能以 slackerdb_sys 开头。
+# 为空表示元数据服务的缺省 schema。
+ducklake_metadata_schema=
 
 # 运行期间的临时文件目录
 # 磁盘模式：   未指定时默认为 data_dir

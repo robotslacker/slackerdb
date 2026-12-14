@@ -21,6 +21,10 @@
 [[cluster-direct]]
 === 其他元数据方式：每个节点直接读写
 
+TIP: 这种集群（元数据库为 PostgreSQL 或 quack）可以用安装器部署和管理，见 <<dbinstall-chapter>>。
+
+IMPORTANT: 多个**不同的**数据库共用同一个元数据服务时，每个库都要设置不同的 `ducklake_metadata_schema`（例如设为库名），否则它们会挂载到同一个 DuckLake catalog。同一个库的各个节点则必须使用相同的值。
+
 所有节点使用同一个 `ducklake_meta` 和 `ducklake_path`，其余配置与单节点完全相同：
 
 ....

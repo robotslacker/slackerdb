@@ -1,0 +1,233 @@
+[[dbinstall-release-chapter]]
+== 制作 dbInstall 安装包（发布人员）
+
+本章面向发布人员：如何从源码和第三方文件制作 <<dbinstall-chapter>> 中使用的离线安装包。安装包由 javatools 仓库中 installer-framework 的打包脚本 `pack.sh` 制作，**不经过 Maven**；Maven 只负责产生其中的程序文件。
+
+=== 安装包里有什么
+
+一个安装包只对应一个运行平台（`--host`），文件名为 `slackerdb-installer-<版本>-<host>.tar.gz`（Windows 为 `.zip`）：
+
+----
+slackerdb-installer-0.2.3-linux-x64/
+├── install.sh / install.bat               启动脚本：用包内的 JDK 运行安装器
+├── installer/dbinstall.jar                安装器（dbInstall 模块，含 Web 向导）
+├── payload/common.tar.gz                  与平台无关的程序文件：解开的 dist/slackerdb-dist_<版本>.zip
+├── payload/linux-x64.tar.gz               平台文件：jdk/、extensions/（Windows 另有 winsw/）
+├── payload/linux-aarch64.tar.gz           用 --targets 加入的其他平台（集群中有 aarch64 节点时）
+├── samples/                               各种操作的示例响应文件（dbInstall/samples/）
+├── README.txt                             dbInstall/pack/README.txt
+└── SHA256SUMS                             payload 和安装器的校验和
+----
+
+各部分的来源：
+
+[cols="2,2,3",options="header"]
+|===
+| 内容 | 来源 | 谁来准备
+
+| `installer/dbinstall.jar` | `dbInstall/target/dbinstall.jar` | `mvn package` 产生
+| `payload/common.tar.gz` | `dist/slackerdb-dist_<版本>.zip` | `mvn package` 产生
+| `payload/<平台>.tar.gz` | `dbInstall/resource/<平台>/` | **发布人员手工准备**（不入库，见 <<dbinstall-release-resource>>）
+| `samples/`、`README.txt` | `dbInstall/samples/`、`dbInstall/pack/README.txt` | 已在仓库中
+|===
+
+`dbInstall/pack/pack.conf` 把这些位置告诉 `pack.sh`，一般不需要修改。安装包的版本号取自 `dist/` 中 dist 文件名里的版本（`slackerdb-dist_<版本>.zip`），也可以用 `--version` 指定。
+
+产品运行时使用包里的 JDK（`PRODUCT_JDK=1`）：平台 payload 中的 `jdk/` 既用来运行安装器，也会装到目标机的 `<安装目录>/jdk/`，`bin/` 下的脚本优先使用它。
+
+=== 打包机器的要求
+
+* 构建源码所需的 JDK 21、Maven、Node（见“快速开始”一章的“从源码构建”），并已在本地仓库中安装 installer-framework（`mvn -f <javatools>/pom.xml install -DskipTests -Dvaadin.skip=true`，版本与根 `pom.xml` 的 `installer-framework.version` 一致）。
+* 一份 javatools 仓库的检出（`https://gitee.com/RobotSlacker/javatools`），`pack.sh` 在其中的 `installer-framework/pack/` 下。
+* `bash`、`tar`、`unzip`、`sha256sum` 或 `shasum`；打 Windows 包时还需要 `zip`（Windows 上没有 `zip` 时，脚本使用 Windows 10 / Server 2019 及以上自带的 `tar.exe`）。
+* 打 Linux 包可以在 Linux 或 macOS 上进行；打 Windows 包需要 bash（Linux、macOS，或 Windows 的 Git Bash / WSL）。
+* 资源文件可以在联网机器上下载好，再拷到打包机器上；打包本身不需要联网。
+
+=== 第一步：构建程序文件
+
+在源码根目录执行：
+
+----
+mvn -q clean package -DskipTests
+----
+
+完成后应当有：
+
+* `dist/slackerdb-dist_<版本>.zip`：发行包，即 `payload/common.tar.gz` 的内容；
+* `dbInstall/target/dbinstall.jar`：安装器。
+
+TIP: `dist/` 中只能有一个 `slackerdb-dist_*.zip`：`pack.conf` 取找到的第一个，旧版本留在那里会被打进包里。换版本前先清理 `dist/`。
+
+[[dbinstall-release-resource]]
+=== 第二步：准备平台资源
+
+在 `dbInstall/resource/` 下为每个要打包的平台建一个目录（该目录已被 `.gitignore` 忽略，不要提交）：
+
+----
+dbInstall/resource/
+├── linux-x64/
+│   ├── jdk/                                       bin/java 必须存在
+│   └── extensions/v<DuckDB版本>/linux_amd64/       *.duckdb_extension
+├── linux-aarch64/
+│   ├── jdk/
+│   └── extensions/v<DuckDB版本>/linux_arm64/
+└── windows-x64/
+    ├── jdk/                                       bin/java.exe 必须存在
+    ├── winsw/WinSW-x64.exe
+    └── extensions/v<DuckDB版本>/windows_amd64/
+----
+
+只需要准备实际要打包的平台。
+
+==== JDK
+
+* 版本：JDK 21（与构建使用的 `maven.compiler.release` 一致），对应平台的 x64 或 aarch64 版本。建议使用 Eclipse Temurin 等常见发行版的完整 JDK。
+* 把 JDK 解压后的**内容**放到 `jdk/` 下，使 `jdk/bin/java`（Windows：`jdk/bin/java.exe`）存在。不要多套一层目录：`jdk/jdk-21.0.x/bin/java` 是错的。
+* Linux 的 JDK 需要 glibc 版本（不是 musl / Alpine 版本）。macOS 上解压时注意不要带入 `._*` 文件。
+
+==== DuckDB 离线扩展
+
+扩展的版本必须与 dbserver 内置的 DuckDB 版本**完全一致**，否则 dbserver 无法加载它们。先确定版本：
+
+----
+unzip -o -q dist/slackerdb-dist_*.zip 'jlib/slackerdb-dbserver-*-standalone.jar' -d /tmp/sdb
+unzip -l /tmp/sdb/jlib/slackerdb-dbserver-*-standalone.jar | grep -o 'duckdb_jdbc-[0-9.]*jar'
+# 例如 duckdb_jdbc-2.0.1.0.jar：DuckDB 版本是前三位，即 v2.0.1
+----
+
+打包时的校验脚本也会输出它识别到的版本（`pack-hook: dbserver 使用 DuckDB v2.0.1`），可以先空跑一次打包来确认。
+
+必须的扩展有四个：
+
+[cols="1,3",options="header"]
+|===
+| 扩展 | 用途
+
+| `httpfs` | 访问 S3（cluster-lake 库、共享存储探针）
+| `ducklake` | DuckLake（standalone-lake、cluster-lake）
+| `postgres_scanner` | PostgreSQL 元数据库
+| `autocomplete` | dbDesk SQL 控制台的补全和格式化（缺少时补全退化、格式化按钮置灰）
+|===
+
+在联网机器上从 DuckDB 的扩展仓库下载并解压（以 v2.0.1、linux_amd64 为例；其他平台把 `linux_amd64` 换成 `linux_arm64` 或 `windows_amd64`，目标目录同时换成对应平台）：
+
+----
+VER=v2.0.1
+PLAT=linux_amd64
+DEST=dbInstall/resource/linux-x64/extensions/$VER/$PLAT
+mkdir -p "$DEST"
+for ext in httpfs ducklake postgres_scanner autocomplete; do
+    curl -fsSL "https://extensions.duckdb.org/$VER/$PLAT/$ext.duckdb_extension.gz" | gunzip > "$DEST/$ext.duckdb_extension"
+done
+ls -l "$DEST"
+----
+
+注意：
+
+* 仓库里的文件是 `.gz` 压缩的，**必须解压**成 `<名称>.duckdb_extension` 再放进去。
+* `extensions/` 下只能有当前版本这一个目录。升级 DuckDB 后要删掉旧版本目录，否则打包失败。
+* 需要离线使用其他扩展时，可以一并放进这个目录。它们会随安装包装到目标机的 `<安装目录>/extensions/`，也就是 dbserver 的 `extension_dir`。
+
+也可以用同一版本的 DuckDB 在联网机器上执行 `SET extension_directory='<目录>'; INSTALL httpfs; INSTALL ducklake; INSTALL postgres; INSTALL autocomplete;`，再把 `<目录>/v<版本>/<平台>/` 拷过来；这只能得到与执行机器相同平台的扩展。
+
+==== WinSW（仅 Windows）
+
+Windows 上的服务由 WinSW 托管。从 WinSW 的发布页（`https://github.com/winsw/winsw/releases`）下载 64 位可执行文件，保存为 `winsw/WinSW-x64.exe`（文件名必须是这个）。安装器为每个服务复制一份为 `service\<服务名>.exe`，并生成同名的 `.xml`。
+
+=== 第三步：打包
+
+在源码根目录执行（`<javatools>` 为 javatools 的检出目录）：
+
+----
+PACK=<javatools>/installer-framework/pack/pack.sh
+
+# Linux x86-64 安装包；集群中有 aarch64 节点时同时带上 linux-aarch64 的 payload
+$PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
+
+# 在 aarch64 机器上运行的安装包
+$PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
+
+# Windows 安装包（只能包含 windows-x64：集群不支持 Windows）
+$PACK --conf dbInstall/pack/pack.conf --host windows-x64
+----
+
+参数：
+
+[cols="1,4",options="header"]
+|===
+| 参数 | 说明
+
+| `--host` | 运行安装器的平台：`linux-x64`、`linux-aarch64` 或 `windows-x64`。安装器使用该平台 payload 里的 JDK 运行
+| `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。Linux 包不能包含 Windows，Windows 包只能包含 `windows-x64`
+| `--version` | 覆盖版本号（缺省取 dist 文件名中的版本）
+| `--out` | 输出目录（缺省是源码根目录下的 `dist/`）
+|===
+
+打包过程中会执行 `dbInstall/pack/pack-hook.sh` 做 SlackerDB 专有的校验：从 dbserver 的 jar 中识别 DuckDB 版本，检查每个目标平台的扩展目录和四个必须的扩展。识别不了版本时，可以用环境变量指定：`DUCKDB_VERSION=2.0.1 $PACK ...`。
+
+在 Windows 上也可以用 PowerShell 版的 `pack.ps1`：`pack\pack.ps1 -Conf dbInstall\pack\pack.conf -Version <版本>`。它不支持 `pack.conf` 里的命令替换，所以必须用 `-Version` 指定版本；校验脚本是 bash 脚本，机器上没有 `bash` 时直接报错。
+
+成功时最后一行输出安装包的位置，例如：
+
+----
+pack: 完成：/path/to/slackerdb/dist/slackerdb-installer-0.2.3-linux-x64.tar.gz
+----
+
+=== 第四步：验证安装包
+
+发布前至少做以下检查：
+
+. 解压并核对校验和：
++
+----
+tar -xzf dist/slackerdb-installer-0.2.3-linux-x64.tar.gz -C /tmp
+cd /tmp/slackerdb-installer-0.2.3-linux-x64
+sha256sum -c SHA256SUMS        # macOS：shasum -a 256 -c SHA256SUMS
+----
+. 确认版本和样例：`./install.sh --version` 输出正确的版本号；`./install.sh --print-sample` 能输出完整样例。
+. 预演一次本机安装：`./install.sh -f samples/install-local.yaml --dry-run`，应当以退出码 0 结束（只检查，不做改动）。
+. 在一台干净的测试机上实际安装，并创建一个库，确认服务启动、能用 dbcli 或 JDBC 连接，dbDesk 可以打开：
++
+----
+./install.sh -f samples/install-local.yaml
+./install.sh -f samples/create-database.yaml
+----
+. 如果要发布集群包，再在测试集群上执行一次 `samples/install-cluster.yaml`，确认每个节点的共享存储探针都通过。
+
+=== 常见的打包错误
+
+[cols="3,3",options="header"]
+|===
+| 错误信息 | 处理
+
+| `找不到安装程序 jar：...dbinstall.jar（请先 mvn package）`
+| 执行第一步。
+
+| `找不到通用程序文件：...slackerdb-dist_*.zip（请先构建发行物）`
+| 执行第一步；确认 `dist/` 里有 dist 包。
+
+| `缺少平台资源目录 .../resource/<平台>`、`缺少 .../jdk`、`缺少 .../jdk/bin/java`
+| 按 <<dbinstall-release-resource>> 准备该平台；检查 JDK 是否多套了一层目录。
+
+| `<平台>：扩展目录应为 extensions/v<版本>/<平台>/（DuckDB 版本 v<版本>）`
+| 扩展的版本或平台目录名不对，按 dbserver 的 DuckDB 版本重新下载。
+
+| `<平台>：缺少扩展 <名称>`
+| 补上这个扩展，注意文件名是 `<名称>.duckdb_extension`。
+
+| `<平台>：extensions/ 下有其他版本的目录`
+| 删除旧版本目录。
+
+| `无法从 ... 识别 DuckDB 版本；请设置 DUCKDB_VERSION`
+| 用 `DUCKDB_VERSION=x.y.z` 指定。
+
+| `Windows 安装包只能包含 windows-x64`、`Linux 安装包不能包含 Windows 平台`
+| 分别打 Linux 包和 Windows 包。
+|===
+
+=== 升级版本时
+
+* **SlackerDB 新版本**：重新执行第一步（先清理 `dist/` 中的旧 dist 包），平台资源可以沿用。
+* **DuckDB 升级**（dbserver 的 `duckdb_jdbc` 版本变化）：按新版本重新下载全部扩展，并删除 `extensions/` 下的旧版本目录。打包校验会拦住版本不一致的扩展。
+* **JDK 更新**：替换 `resource/<平台>/jdk/` 的内容即可。
+* **installer-framework 升级**：先在 javatools 中 `mvn install` 新版本，并使用同一版本 javatools 检出中的 `pack.sh`。

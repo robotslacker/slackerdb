@@ -35,7 +35,7 @@ Then open `http://<host>:<port>/` in a browser. dbDesk does not open a browser f
 
 Options starting with `-D` are JVM options and go before `-jar`, for example `java -Ddbdesk.management.url=http://127.0.0.1:8080 -jar jlib/slackerdb-dbdesk-<version>-standalone.jar`.
 
-**Installed with the installer**: selecting the dbdesk component registers the service `slackerdb-desk`; its port is set on the console page of the installer wizard. JVM options are the service environment variable `DBDESK_JAVA_OPTS`: on Linux in `service/slackerdb-desk.env` under the installation directory, on Windows in `service\slackerdb-desk.xml`. To set the dashboard data address, add `-Ddbdesk.data.endpoint=http://<host>:<management port>` to `DBDESK_JAVA_OPTS` and restart the service (Linux: `systemctl restart slackerdb-desk`).
+**Installed with the installer** (<<dbinstall-chapter>>): selecting the dbdesk component registers the service `slackerdb-desk`; its port is set on the console page of the installer wizard. JVM options are the service environment variable `DBDESK_JAVA_OPTS`: on Linux in `service/slackerdb-desk.env` under the installation directory, on Windows in `service\slackerdb-desk.xml`. To set the dashboard data address, add `-Ddbdesk.data.endpoint=http://<host>:<management port>` to `DBDESK_JAVA_OPTS` and restart the service (Linux: `systemctl restart slackerdb-desk`).
 
 === Connecting to a server
 

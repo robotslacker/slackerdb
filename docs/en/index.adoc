@@ -46,4 +46,8 @@ include::16-dbdesk.adoc[]
 
 include::17-cluster.adoc[]
 
+include::18-dbinstall.adoc[]
+
+include::19-dbinstall-release.adoc[]
+
 include::15-roadmap.adoc[]

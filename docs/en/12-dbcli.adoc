@@ -1,3 +1,4 @@
+[[dbcli-chapter]]
 == dbcli (command line client)
 
 The distribution also ships a command line client, `dbcli` (Java 21+): connect interactively to write SQL, or

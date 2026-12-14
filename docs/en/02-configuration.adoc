@@ -1,3 +1,4 @@
+[[configuration-chapter]]
 == Configuration
 
 === Server configuration file template
@@ -10,7 +11,8 @@
 #   - local instance: <data_dir>/<data>.sys.db
 #   - in-memory instance or no data: an in-memory system database, gone with the instance
 #   - DuckLake: a separate system lake. A local metadata file x.ducklake maps to x_sys.ducklake;
-#     a network metadata service uses the slackerdb_sys metadata schema of the same service;
+#     a network metadata service uses the slackerdb_sys metadata schema of the same service
+#     (slackerdb_sys_X when ducklake_metadata_schema=X);
 #     data goes to ducklake_path/_sys/
 # The system database is always writable, also when the business database is READ_ONLY.
 data=
@@ -36,6 +38,13 @@ ducklake_meta=
 # For multiple servers sharing one metadata, point this at shared storage (NFS/S3)
 # Ignored otherwise
 ducklake_path=
+
+# DuckLake metadata schema (network metadata services only: postgres:, quack:, mysql:)
+# Several databases sharing one metadata service must each use their own schema, otherwise
+# they attach the same DuckLake catalog. The system lake then uses slackerdb_sys_<schema>.
+# Lowercase letter first, lowercase letters/digits/underscores, at most 49 characters,
+# must not start with slackerdb_sys. Empty: the metadata service's default schema.
+ducklake_metadata_schema=
 
 # Temporary files directory during operations
 # Disk mode:   Defaults to data_dir if not specified
