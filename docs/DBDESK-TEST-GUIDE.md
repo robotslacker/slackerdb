@@ -96,7 +96,7 @@ mvn -o "-Dmaven.repo.local=<M2>" "-Dmaven.repo.local.tail=<OFF>\javarepo" -pl db
 
 ```bash
 mvn -q clean package -DskipTests        # 可以接第 4 节的离线参数
-../installer-framework/pack/pack.sh --conf pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64   # 在 dbInstall 目录执行
+<javatools>/installer-framework/pack/pack.sh --conf pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64   # 在 dbInstall 目录执行
 ```
 
 1. 先**故意不放** `autocomplete`，确认打包失败并提示 `缺少扩展 autocomplete`；放回后打包通过。

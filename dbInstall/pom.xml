@@ -5,7 +5,8 @@
     <!--
         dbInstall：slackerdb 的安装与数据库管理程序（产品层），基于 installer-framework。
         设计见 docs/DBINSTALL-DESIGN.md，使用说明见 dbInstall/README.md。
-        打发布包不经过 Maven：mvn package 产生 target/dbinstall.jar，再用 installer-framework/pack/pack.sh。
+        installer-framework 在独立仓库 https://gitee.com/RobotSlacker/javatools，构建前先在该仓库 mvn install。
+        打发布包不经过 Maven：mvn package 产生 target/dbinstall.jar，再用 <javatools>/installer-framework/pack/pack.sh。
     -->
     <parent>
         <groupId>org.robotslacker</groupId>
@@ -32,9 +33,9 @@
 
     <dependencies>
         <dependency>
-            <groupId>org.robotslacker</groupId>
+            <groupId>org.robotslacker.tools</groupId>
             <artifactId>installer-framework</artifactId>
-            <version>${project.version}</version>
+            <version>${installer-framework.version}</version>
         </dependency>
     </dependencies>
 

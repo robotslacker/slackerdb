@@ -3,6 +3,7 @@
 > 状态：设计稿，待评审。本文只描述设计，不含实现代码。
 > 目标读者：实现者，以及今后要基于本框架定制其他产品安装程序的开发人员。
 > 框架能力清单与开发手册见 `installer-framework/README.md`（框架已实现，以代码和该手册为准）。
+> 框架已移到独立仓库 https://gitee.com/RobotSlacker/javatools（坐标 `org.robotslacker.tools:installer-framework`），下文 `installer-framework/...` 路径均指该仓库内的路径。
 > 术语：**终端**指命令行 / headless 方式（`install.sh -f`）；**控制台**专指 `dbdesk`。
 
 ---
@@ -1225,7 +1226,7 @@ mvn -q clean package
 # 2. 发布者准备 dbInstall/resource/<平台>/...（见 4.1）
 
 # 3. 打包
-PACK=installer-framework/pack/pack.sh; CONF=dbInstall/pack/pack.conf
+PACK=<javatools>/installer-framework/pack/pack.sh; CONF=dbInstall/pack/pack.conf
 $PACK --conf $CONF --host linux-x64 --targets linux-x64,linux-aarch64
 $PACK --conf $CONF --host linux-aarch64 --targets linux-aarch64
 $PACK --conf $CONF --host windows-x64            # Windows 只打 windows-x64
