@@ -16,7 +16,6 @@ SlackerDB 是基于 Java 的服务层，把 DuckDB 放到网络上。它实现 P
 * 英文手册：link:docs/en/index.adoc[docs/en/index.adoc]
 * 中文手册：link:docs/zh_cn/index.adoc[docs/zh_cn/index.adoc]
 * dbcli 用户手册：link:dbcli/README.adoc[英文] / link:dbcli/README-CN.adoc[中文]
-* macOS 验证计划：link:docs/MACOS-VERIFICATION.md[docs/MACOS-VERIFICATION.md]
 
 PDF 只在 `pdf` profile 下生成：
 
