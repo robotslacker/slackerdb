@@ -254,6 +254,12 @@ class ProxyInstanceDiscoveryTest {
         assertEquals(List.of("http://192.168.1.60:8000", "http://192.168.1.50:9000"), candidateUrls(proxyInstance, "mydb"));
         assertEquals(List.of("http://192.168.1.50:9000", "http://192.168.1.60:8000"), candidateUrls(proxyInstance, "mydb"));
 
+        // WebSocket 用自己的游标：上面三次 HTTP 不影响握手轮询的起点
+        assertEquals(List.of("http://192.168.1.50:9000", "http://192.168.1.60:8000"),
+                proxyInstance.resolveWebSocketTargets("mydb").stream().map(ProxyInstance.ManagementTarget::baseUrl).toList());
+        assertEquals(List.of("http://192.168.1.60:8000", "http://192.168.1.50:9000"),
+                proxyInstance.resolveWebSocketTargets("mydb").stream().map(ProxyInstance.ManagementTarget::baseUrl).toList());
+
         List<ProxyInstance.ManagementTarget> unknown = proxyInstance.resolveManagementTargets("nope");
         assertEquals(1, unknown.size());
         assertNull(unknown.get(0).baseUrl());

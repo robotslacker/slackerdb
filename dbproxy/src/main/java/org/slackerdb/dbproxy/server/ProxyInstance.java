@@ -618,14 +618,29 @@ public class ProxyInstance {
      */
     public List<ManagementTarget> resolveManagementTargets(String alias)
     {
+        return resolveManagementTargets(alias, false);
+    }
+
+    /**
+     * 管理 WebSocket 握手的候选列表：第一项按握手轮询选出，其余各项供第一项连不上时依次重试。
+     * 其余语义与 {@link #resolveManagementTargets(String)} 相同。
+     */
+    public List<ManagementTarget> resolveWebSocketTargets(String alias)
+    {
+        return resolveManagementTargets(alias, true);
+    }
+
+    private List<ManagementTarget> resolveManagementTargets(String alias, boolean webSocket)
+    {
         if (alias == null || alias.isEmpty()) {
             return List.of(new ManagementTarget(null, null, alias));
         }
         if (instanceRegistry != null && instanceRegistry.get(alias) != null) {
-            return List.of(resolveManagementTarget(alias, false));
+            return List.of(resolveManagementTarget(alias, webSocket));
         }
         ProxyTargetGroup group = proxyTargets.get(alias);
-        List<PostgresProxyTarget> order = group == null ? List.of() : group.managementRotation();
+        List<PostgresProxyTarget> order = group == null ? List.of()
+                : (webSocket ? group.webSocketManagementRotation() : group.managementRotation());
         if (order.isEmpty()) {
             return List.of(new ManagementTarget(null, null, alias));
         }

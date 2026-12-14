@@ -95,6 +95,12 @@ class WebSocketForwarderTest {
         proxy.applyAnnouncement(Announcement.hello("rrws", "rrws", "127.0.0.1", 5433, backendPortB, "", 2),
                 InetAddress.getByName("127.0.0.1"));
 
+        // 外部别名 flakyws：一台管理口已经关闭（节点刚死、组播通告还没过期），一台正常（B）
+        proxy.applyAnnouncement(Announcement.hello("flakyws", "flakyws", "127.0.0.1", 5434, freePort(), "", 3),
+                InetAddress.getByName("127.0.0.1"));
+        proxy.applyAnnouncement(Announcement.hello("flakyws", "flakyws", "127.0.0.1", 5435, backendPortB, "", 4),
+                InetAddress.getByName("127.0.0.1"));
+
         awaitRunning();
     }
 
@@ -146,6 +152,20 @@ class WebSocketForwarderTest {
         socket.sendText("again", true).join();
         assertEquals("echo:again", messages.poll(5, TimeUnit.SECONDS));
         socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+    }
+
+    @Test
+    @DisplayName("ws: when an endpoint refuses the connection, the handshake moves on to the next one")
+    void connectFailureRetriesTheNextEndpoint() throws Exception {
+        // 握手轮询的起点在死的那台和 B 之间交替；不论从哪台开始，都应连到 B，排队的首帧也不能丢
+        for (int i = 0; i < 4; i++) {
+            BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+            WebSocket socket = connect("/flakyws/aichat", messages, new AtomicInteger(), new CountDownLatch(1));
+            socket.sendText("hello" + i, true).join();
+            assertEquals("welcomeB", messages.poll(10, TimeUnit.SECONDS), "connection " + i);
+            assertEquals("echoB:hello" + i, messages.poll(10, TimeUnit.SECONDS), "connection " + i);
+            socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        }
     }
 
     @Test

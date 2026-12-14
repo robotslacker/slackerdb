@@ -136,6 +136,18 @@ public final class ProxyTargetGroup {
      * 其余各台用于第一台连不上时依次重试。没有启用管理口的 endpoint 时返回空列表。
      */
     public List<PostgresProxyTarget> managementRotation() {
+        return rotationWithPortX(managementCursor);
+    }
+
+    /**
+     * 本次 WebSocket 握手的候选顺序：与 {@link #managementRotation()} 相同，但推进的是 WebSocket 游标
+     * （与 {@link #nextWebSocketManagement()} 相同），第一台仍是按握手轮询。
+     */
+    public List<PostgresProxyTarget> webSocketManagementRotation() {
+        return rotationWithPortX(webSocketCursor);
+    }
+
+    private List<PostgresProxyTarget> rotationWithPortX(AtomicLong rotation) {
         List<PostgresProxyTarget> eligible = new ArrayList<>();
         for (PostgresProxyTarget target : targets) {
             if (target.portX > 0) {
@@ -146,7 +158,7 @@ public final class ProxyTargetGroup {
         if (size == 0) {
             return List.of();
         }
-        int start = (int) Math.floorMod(managementCursor.getAndIncrement(), (long) size);
+        int start = (int) Math.floorMod(rotation.getAndIncrement(), (long) size);
         List<PostgresProxyTarget> order = new ArrayList<>(size);
         for (int k = 0; k < size; k++) {
             order.add(eligible.get((start + k) % size));

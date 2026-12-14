@@ -6,13 +6,17 @@ import io.javalin.websocket.WsConnectContext;
 import io.javalin.websocket.WsContext;
 
 import java.io.ByteArrayOutputStream;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -25,6 +29,8 @@ import java.util.concurrent.CompletionStage;
  * <p>实现要点：</p>
  * <ul>
  *   <li>连接建立时先解析别名；实例不在运行就直接以 1011 关闭并带原因；</li>
+ *   <li>外部别名的一台连不上（连接被拒、连接超时）时换下一台重新握手：上游连上之前客户端消息只在排队，
+ *       还没有发出去，所以换一台是安全的；后端已经应答（例如握手被拒）则不再换；</li>
  *   <li>上游未连上时客户端消息先入队，连上后按序补发（客户端不会丢首帧）；</li>
  *   <li>分片消息按 {@code last} 聚合后再转发，避免把半个 JSON 送给对端；</li>
  *   <li>关闭码做归一化：1005/1006/1015 是保留码，不能出现在 {@code sendClose} 里。</li>
@@ -103,7 +109,8 @@ public final class WebSocketForwarder {
 
     private void onConnect(WsConnectContext ctx, String endpoint) {
         String alias = ctx.pathParam("alias");
-        ProxyInstance.ManagementTarget target = proxy.resolveWebSocketTarget(alias);
+        List<ProxyInstance.ManagementTarget> candidates = proxy.resolveWebSocketTargets(alias);
+        ProxyInstance.ManagementTarget target = candidates.isEmpty() ? null : candidates.get(0);
         if (target == null || target.baseUrl() == null) {
             logger.info("[PROXY][WS         ] Rejecting websocket for [{}]: database is not running.", alias);
             ctx.closeSession(CLOSE_UPSTREAM_FAILED,
@@ -111,13 +118,16 @@ public final class WebSocketForwarder {
             return;
         }
 
-        String wsUrl = toWebSocketUrl(target.baseUrl()) + endpoint;
         String query = ctx.queryString();
-        if (query != null && !query.isEmpty()) {
-            wsUrl = wsUrl + "?" + query;
+        String suffix = endpoint + (query != null && !query.isEmpty() ? "?" + query : "");
+        List<String> upstreamUrls = new ArrayList<>(candidates.size());
+        for (ProxyInstance.ManagementTarget candidate : candidates) {
+            if (candidate.baseUrl() != null) {
+                upstreamUrls.add(toWebSocketUrl(candidate.baseUrl()) + suffix);
+            }
         }
 
-        Session session = new Session(ctx, alias, wsUrl);
+        Session session = new Session(ctx, alias, upstreamUrls);
         ctx.attribute(ATTRIBUTE, session);
         session.open();
     }
@@ -144,6 +154,16 @@ public final class WebSocketForwarder {
         return code;
     }
 
+    /** 连接没有建立（被拒或超时）：请求还没到后端，可以换一台。 */
+    private static boolean isConnectFailure(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof ConnectException || t instanceof HttpConnectTimeoutException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String message(Throwable error) {
         if (error == null) {
             return "unknown";
@@ -155,7 +175,7 @@ public final class WebSocketForwarder {
     private final class Session implements WebSocket.Listener {
         private final WsConnectContext client;
         private final String alias;
-        private final String upstreamUrl;
+        private final List<String> upstreamUrls;
 
         private final Deque<String> pendingText = new ArrayDeque<>();
         private final Deque<ByteBuffer> pendingBinary = new ArrayDeque<>();
@@ -165,17 +185,28 @@ public final class WebSocketForwarder {
         private volatile WebSocket upstream;
         private volatile boolean closed;
 
-        private Session(WsConnectContext client, String alias, String upstreamUrl) {
+        private Session(WsConnectContext client, String alias, List<String> upstreamUrls) {
             this.client = client;
             this.alias = alias;
-            this.upstreamUrl = upstreamUrl;
+            this.upstreamUrls = upstreamUrls;
         }
 
         private void open() {
+            open(0);
+        }
+
+        private void open(int index) {
+            String upstreamUrl = upstreamUrls.get(index);
             CLIENT.newWebSocketBuilder()
                     .connectTimeout(Duration.ofSeconds(5))
                     .buildAsync(URI.create(upstreamUrl), this)
                     .whenComplete((webSocket, error) -> {
+                        if (error != null && !closed && index + 1 < upstreamUrls.size() && isConnectFailure(error)) {
+                            logger.info("[PROXY][WS         ] Cannot connect to {} for [{}], trying the next endpoint: {}",
+                                    upstreamUrl, alias, message(error));
+                            open(index + 1);
+                            return;
+                        }
                         if (error != null) {
                             logger.warn("[PROXY][WS         ] Cannot open upstream websocket {} for [{}]: {}",
                                     upstreamUrl, alias, message(error));
