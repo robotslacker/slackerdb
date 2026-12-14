@@ -91,6 +91,24 @@ This chapter describes the `rest` mode. Election, write safety, the watchdog, er
 
 A failover takes the time for the old lease to expire (about 5–6 seconds) plus the new primary's attach (1–4 seconds). The other members do not re-attach and read and write as soon as the new primary is up.
 
+[[cluster-lease-timing]]
+==== Lease timing
+
+The 1, 3 and 5 seconds above are defaults, set by `cluster.lease_renew_interval_ms`, `cluster.lease_demote_after_ms` and `cluster.lease_ttl_ms`; the timeout of one lease store request is `cluster.lease_request_timeout_ms` (1 second by default). The defaults make failover fast but need the object store to read and write small objects within a second, consistently.
+
+When the object store is busy (for example several nodes scanning or writing Parquet heavily at once), a small lease request can hang for more than ten seconds. The primary then demotes itself on an overdue renewal, and every session connected to the cluster is closed, even those that have nothing to do with the load. When that happens (`leaves term N: renewal overdue` in the primary's log, or `cannot reach the lease store` warnings), raise all four together, for example:
+
+----
+cluster.lease_request_timeout_ms=15000
+cluster.lease_ttl_ms=60000
+cluster.lease_renew_interval_ms=1000
+cluster.lease_demote_after_ms=30000
+----
+
+The cost is a slower failover when the primary really fails: the old lease has to expire first, about 60 seconds with these values. Do not make `lease_ttl_ms` very large: after a whole-cluster restart new nodes also wait for the old lease to expire before campaigning; a planned stop hands the lease over and is not affected.
+
+Use the same values on every node. Different values during a rolling change are still safe: a StandBy waits for the longer of its own TTL and the holder's from the lease.
+
 ==== Requirements
 
 [cols="2,5",options="header"]
@@ -169,6 +187,10 @@ advertise_address=239.255.66.77:46677
 | `cluster.attach_timeout_max_ms` | 60000 | Cap on the doubled attach limit
 | `cluster.demote_timeout_ms` | 5000 | Limit for demoting (closing the instance); past it the process exits
 | `cluster.forward_wait_ms` | 10000 | How long a StandBy holds a new connection while there is no primary before answering `57P03`
+| `cluster.lease_ttl_ms` | 5000 | Lease timeout: a StandBy campaigns for a new term after the lease it reads has not changed for this long. A StandBy waits for the longer of its own value and the holder's (written in the lease), so nodes with different settings never campaign early
+| `cluster.lease_renew_interval_ms` | 1000 | Interval between renewals and lease reads
+| `cluster.lease_demote_after_ms` | 3000 | The primary stops writing and demotes itself after this long without a successful renewal. Must satisfy `lease_renew_interval_ms` < `lease_demote_after_ms` < `lease_ttl_ms`
+| `cluster.lease_request_timeout_ms` | 1000 | Timeout of one lease store request (read, conditional write), without retries. Must be shorter than `lease_demote_after_ms`; see <<cluster-lease-timing>>
 | `cluster.lease_unreachable_halt_ms` | 300000 | End the process after the lease store has not answered for this long; 0 disables it. Until then the S3 client is rebuilt every 30 seconds
 | `cluster.moraine_store_memory` | `8MB` | moraine's limit on data not yet written as L0. A new primary replays the log since the last L0 write, so a larger value slows failover
 | `cluster.moraine_cache_memory` | moraine default (640 MiB) | Memory cap of moraine's block cache, see <<cluster-memory>>

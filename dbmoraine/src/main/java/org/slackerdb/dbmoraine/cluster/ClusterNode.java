@@ -7,7 +7,6 @@ import org.slackerdb.dbmoraine.lease.S3LeaseStore;
 import org.slf4j.Logger;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -126,7 +125,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         logger.info("[CLUSTER] Node starting: {}", config);
         store = new S3LeaseStore(() -> S3LeaseStore.client(
                 config.s3Endpoint(), config.s3Region(), config.accessKey(), config.secretKey(),
-                Duration.ofSeconds(1)), config.leaseBucket(), config.leaseKey());
+                config.leaseRequestTimeout()), config.leaseBucket(), config.leaseKey());
         lease = new LeaseManager(config.leaseConfig(), store, this);
         ClusterSignals.onFenced(() -> {
             long term = lease.term();

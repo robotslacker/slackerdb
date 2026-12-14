@@ -96,6 +96,31 @@ class LeaseManagerTest {
     }
 
     @Test
+    void a_standby_with_a_shorter_ttl_waits_for_the_ttl_the_holder_wrote() {
+        // a 用 60 秒 TTL、30 秒降级时限；b 还是默认的 5 秒 TTL（例如滚动修改配置期间）
+        LeaseManager a = new LeaseManager(new LeaseConfig("c1", "a", "a:5432",
+                Duration.ofSeconds(60), SECOND, Duration.ofSeconds(30)), store, new Events(), clock);
+        Events eb = new Events();
+        LeaseManager b = node("b", eb);
+        makePrimary(a);
+        b.tick();
+        // a 停止续约：30 秒内它仍可写入，b 不能按自己的 5 秒竞选
+        for (int i = 0; i < 59; i++) {
+            clock.advance(SECOND);
+            b.tick();
+            assertEquals(NodeRole.STANDBY, b.role(), "elected before the holder's ttl at " + (i + 1) + "s");
+            if (i + 1 >= 5 && i + 1 < 30) {
+                assertTrue(b.leader().isPresent(), "the holder is still the leader at " + (i + 1) + "s");
+            }
+        }
+        clock.advance(SECOND);
+        b.tick();
+        assertEquals(NodeRole.ATTACHING, b.role());
+        assertEquals(List.of("acquired 2"), eb.events);
+        assertFalse(a.isPrimaryValid());
+    }
+
+    @Test
     void a_primary_that_cannot_renew_stops_accepting_writes_after_demote_after() {
         Events e = new Events();
         LeaseManager a = node("a", e);

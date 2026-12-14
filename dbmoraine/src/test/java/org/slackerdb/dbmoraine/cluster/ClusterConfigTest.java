@@ -54,6 +54,46 @@ class ClusterConfigTest {
         assertEquals(60000, c.leaseConfig().attachLimitMax().toMillis());
         assertEquals(300000, c.leaseUnreachableHalt().toMillis());
         assertFalse(c.toString().contains("s'x"), "credentials must not be printed");
+        // 租约时序的默认值与原来写死的相同
+        assertEquals(5000, c.leaseConfig().ttl().toMillis());
+        assertEquals(1000, c.leaseConfig().renewInterval().toMillis());
+        assertEquals(3000, c.leaseConfig().demoteAfter().toMillis());
+        assertEquals(1000, c.leaseRequestTimeout().toMillis());
+    }
+
+    @Test
+    void lease_timing_is_configurable() {
+        Conf conf = config("moraine:s3://bkt/c1/lake");
+        conf.setPluginProperty("cluster.lease_request_timeout_ms", "15000");
+        conf.setPluginProperty("cluster.lease_ttl_ms", "60000");
+        conf.setPluginProperty("cluster.lease_renew_interval_ms", "1000");
+        conf.setPluginProperty("cluster.lease_demote_after_ms", "30000");
+        ClusterConfig c = from(conf, ENV);
+        assertEquals(60000, c.leaseConfig().ttl().toMillis());
+        assertEquals(1000, c.leaseConfig().renewInterval().toMillis());
+        assertEquals(30000, c.leaseConfig().demoteAfter().toMillis());
+        assertEquals(15000, c.leaseRequestTimeout().toMillis());
+        assertTrue(c.toString().contains("leaseTtl=PT1M"));
+    }
+
+    @Test
+    void lease_timing_must_keep_the_safety_order() {
+        // renew_interval < demote_after < ttl，请求超时为正且短于 demote_after
+        String[][] invalid = {
+                {"lease_demote_after_ms", "5000"},                    // demote_after == ttl
+                {"lease_demote_after_ms", "8000"},                    // demote_after > ttl
+                {"lease_renew_interval_ms", "3000"},                  // renew_interval == demote_after
+                {"lease_renew_interval_ms", "0"},
+                {"lease_request_timeout_ms", "3000"},                 // request timeout == demote_after
+                {"lease_request_timeout_ms", "0"},
+                {"lease_ttl_ms", "abc"},
+        };
+        for (String[] kv : invalid) {
+            Conf conf = config("moraine:s3://bkt/c1/lake");
+            conf.setPluginProperty("cluster." + kv[0], kv[1]);
+            ServerException e = assertThrows(ServerException.class, () -> from(conf, ENV), kv[0] + "=" + kv[1]);
+            assertTrue(e.getMessage().contains("cluster.lease_"), e.getMessage());
+        }
     }
 
     @Test

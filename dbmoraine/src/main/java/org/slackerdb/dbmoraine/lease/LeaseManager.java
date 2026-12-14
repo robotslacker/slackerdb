@@ -148,13 +148,22 @@ public final class LeaseManager implements AutoCloseable {
                         config.build()));
             }
             if (observed == null || observed.record().released()
-                    || nanoClock.getAsLong() - observedSinceNanos >= ttlNanos) {
+                    || nanoClock.getAsLong() - observedSinceNanos >= expiryNanos(observed.record())) {
                 return Optional.empty();
             }
             LeaseRecord r = observed.record();
             return Optional.of(new LeaderInfo(r.term(), r.holder(), r.address(),
                     (nanoClock.getAsLong() - observedSinceNanos) / 1_000_000, r.restAddress(), r.build()));
         }
+    }
+
+    /**
+     * 观察到的租约多久没有变化才算过期：本节点的 TTL 与持有者写在租约里的 TTL 中较长的一个。
+     * 安全条件 {@code demoteAfter < ttl} 是跨节点的（持有者的降级时限对观察者的 TTL），
+     * 取较长者后，各节点的租约配置不同（例如滚动修改配置期间）也不会在持有者仍可写入时竞选。
+     */
+    private long expiryNanos(LeaseRecord observedRecord) {
+        return Math.max(ttlNanos, Duration.ofMillis(Math.max(0, observedRecord.ttlMillis())).toNanos());
     }
 
     /** 一轮工作：主节点与挂载中的节点续约，StandBy 观察并在租约到期时竞选。 */
@@ -290,7 +299,7 @@ public final class LeaseManager implements AutoCloseable {
             gen = generation;
             expired = current.isEmpty()
                     || current.get().record().released()
-                    || now - observedSinceNanos >= ttlNanos;
+                    || now - observedSinceNanos >= expiryNanos(current.get().record());
         }
         if (!expired) {
             return;

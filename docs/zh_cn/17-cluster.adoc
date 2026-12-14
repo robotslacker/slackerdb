@@ -91,6 +91,24 @@ moraine 集群有两种运行方式，由 `cluster.mode` 选择：
 
 一次换主的时间主要由两部分组成：等旧租约过期（约 5–6 秒），加上新主挂载（1–4 秒）。其他成员不重新挂载，新主可用后立即可读可写。
 
+[[cluster-lease-timing]]
+==== 租约时序
+
+上面的 1 秒、3 秒、5 秒是默认值，分别由 `cluster.lease_renew_interval_ms`、`cluster.lease_demote_after_ms`、`cluster.lease_ttl_ms` 配置，租约存储单次请求的超时由 `cluster.lease_request_timeout_ms`（默认 1 秒）配置。默认值让换主快，但要求对象存储对小对象的读写稳定在 1 秒以内。
+
+对象存储繁忙时（例如多个节点同时大量扫描或写 Parquet），租约的小对象请求可能卡住十几秒。主节点会因续约超时而降级，连到集群的所有会话都被断开，即使它们与繁忙无关。遇到这种情况（主节点日志里有 `leaves term N: renewal overdue`，或 `cannot reach the lease store` 告警），把四项一起调大，例如：
+
+----
+cluster.lease_request_timeout_ms=15000
+cluster.lease_ttl_ms=60000
+cluster.lease_renew_interval_ms=1000
+cluster.lease_demote_after_ms=30000
+----
+
+代价是主节点真的故障时换主变慢：要等旧租约过期，上面这组约 60 秒。`lease_ttl_ms` 不宜调得过大，重启整个集群时新节点同样要等旧租约过期才竞选；计划内停机会交出租约，不受影响。
+
+各节点应使用同一组值。滚动修改期间配置不一致也是安全的：StandBy 按自己和租约里持有者两者中较长的 TTL 等待。
+
 ==== 运行要求
 
 [cols="2,5",options="header"]
@@ -169,6 +187,10 @@ advertise_address=239.255.66.77:46677
 | `cluster.attach_timeout_max_ms` | 60000 | 挂载上限加倍的封顶值
 | `cluster.demote_timeout_ms` | 5000 | 降级（关闭实例）的上限，超过即结束进程
 | `cluster.forward_wait_ms` | 10000 | StandBy 收到新连接而暂时没有主节点时最多等多久，超时返回 `57P03`
+| `cluster.lease_ttl_ms` | 5000 | 租约超时：StandBy 读到的租约这么久没有变化才竞选新任期。StandBy 按本节点和租约里持有者两者中较长的值等待，各节点配置不一致时也不会提前竞选
+| `cluster.lease_renew_interval_ms` | 1000 | 续约和读取租约的间隔
+| `cluster.lease_demote_after_ms` | 3000 | 主节点这么久没有续约成功就停止写入并降级。须满足 `lease_renew_interval_ms` < `lease_demote_after_ms` < `lease_ttl_ms`
+| `cluster.lease_request_timeout_ms` | 1000 | 租约存储单次请求（读取、条件写）的超时，不重试。须短于 `lease_demote_after_ms`，见 <<cluster-lease-timing>>
 | `cluster.lease_unreachable_halt_ms` | 300000 | 租约存储这么久没有任何应答就结束进程，0 关闭。在此之前每 30 秒重建一次 S3 客户端
 | `cluster.moraine_store_memory` | `8MB` | moraine 未写成 L0 的数据上限。新主挂载要回放上次写 L0 以来的日志，调大会让换主变慢
 | `cluster.moraine_cache_memory` | moraine 默认（640 MiB） | moraine 块缓存的内存上限，见 <<cluster-memory>>

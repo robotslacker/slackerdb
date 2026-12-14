@@ -241,7 +241,7 @@ ducklake_path=s3://$BUCKET/$PREFIX/data/
 bind=0.0.0.0
 port=${NODE_PG[$i]}
 log=$dir/node.log
-log_level=INFO
+log_level=${LOG_LEVEL:-INFO}
 memory_limit=$MEMORY_LIMIT
 $( [ -n "${DB_THREADS:-}" ] && echo "threads=$DB_THREADS")
 cluster.name=e24
@@ -251,6 +251,10 @@ cluster.lease=s3://$BUCKET/$PREFIX/lease.json
 cluster.s3_endpoint=$S3_ENDPOINT
 cluster.moraine_extension=$REMOTE_DIR/ext/moraine.duckdb_extension
 cluster.moraine_cache_memory=$CACHE_MEM
+$( [ -n "${LEASE_REQUEST_TIMEOUT_MS:-}" ] && echo "cluster.lease_request_timeout_ms=$LEASE_REQUEST_TIMEOUT_MS")
+$( [ -n "${LEASE_TTL_MS:-}" ] && echo "cluster.lease_ttl_ms=$LEASE_TTL_MS")
+$( [ -n "${LEASE_RENEW_INTERVAL_MS:-}" ] && echo "cluster.lease_renew_interval_ms=$LEASE_RENEW_INTERVAL_MS")
+$( [ -n "${LEASE_DEMOTE_AFTER_MS:-}" ] && echo "cluster.lease_demote_after_ms=$LEASE_DEMOTE_AFTER_MS")
 lake.moraine.maintenance=false
 $( if [ "$mode" = rest ]; then printf 'cluster.mode=rest\ncluster.rest_address=%s:%s\n' "$host" "${NODE_REST[$i]}"; else echo cluster.mode=forward; fi )
 EOF"

@@ -29,6 +29,14 @@ import java.util.Map;
  *   <tr><td>cluster.attach_timeout_max_ms</td><td>挂载上限加倍的封顶值；默认 60000</td></tr>
  *   <tr><td>cluster.demote_timeout_ms</td><td>降级（关闭实例）上限，超时即结束进程；默认 5000</td></tr>
  *   <tr><td>cluster.forward_wait_ms</td><td>StandBy 收到新连接而暂无可用主节点时最多等多久，超时回 57P03；默认 10000</td></tr>
+ *   <tr><td>cluster.lease_ttl_ms</td><td>租约超时：StandBy 读到的租约这么久没有变化才竞选；默认 5000。
+ *       StandBy 实际等待本节点与持有者（写在租约里）两者中较长的一个，各节点配置不同也不会提前竞选</td></tr>
+ *   <tr><td>cluster.lease_renew_interval_ms</td><td>续约与观察租约的间隔；默认 1000</td></tr>
+ *   <tr><td>cluster.lease_demote_after_ms</td><td>主节点自上次续约成功（的写入发起时刻）起这么久仍未续约成功，就停止写入并降级；
+ *       默认 3000。须满足 {@code lease_renew_interval_ms < lease_demote_after_ms < lease_ttl_ms}</td></tr>
+ *   <tr><td>cluster.lease_request_timeout_ms</td><td>租约存储单次请求（读、条件写）的超时，不重试；默认 1000，
+ *       须短于 {@code lease_demote_after_ms}。对象存储繁忙时小对象请求可能卡住数秒，此时一并调大这四项，
+ *       例如 15000 / 60000 / 1000 / 30000（请求超时 / TTL / 续约间隔 / 降级时限）</td></tr>
  *   <tr><td>cluster.lease_unreachable_halt_ms</td><td>租约存储这么久没有任何应答（读写都失败，或租约线程卡住）就结束进程，
  *       由服务管理器重启；默认 300000，0 关闭。在此之前每 30 秒重建一次租约存储的客户端。默认值长于 PoC 的
  *       {@code s3-outage-120s} 场景：S3 真的不可达时，重启也无济于事</td></tr>
@@ -67,6 +75,10 @@ public record ClusterConfig(
         Duration demoteTimeout,
         Duration forwardWait,
         Duration leaseUnreachableHalt,
+        Duration leaseTtl,
+        Duration leaseRenewInterval,
+        Duration leaseDemoteAfter,
+        Duration leaseRequestTimeout,
         String moraineStoreMemory,
         String moraineCacheMemory,
         Mode mode,
@@ -148,6 +160,10 @@ public record ClusterConfig(
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("forward_wait_ms", "10000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("lease_unreachable_halt_ms", "300000").trim())),
+                millis(p, "lease_ttl_ms", DEFAULT_LEASE.ttl()),
+                millis(p, "lease_renew_interval_ms", DEFAULT_LEASE.renewInterval()),
+                millis(p, "lease_demote_after_ms", DEFAULT_LEASE.demoteAfter()),
+                millis(p, "lease_request_timeout_ms", DEFAULT_LEASE_REQUEST_TIMEOUT),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
                 p.getOrDefault("moraine_cache_memory", "").trim(),
                 parseMode(p.getOrDefault("mode", "rest")),
@@ -180,7 +196,52 @@ public record ClusterConfig(
         if (c.attachTimeoutMax().compareTo(c.attachTimeout()) < 0) {
             throw new ServerException("cluster.attach_timeout_max_ms must not be shorter than cluster.attach_timeout_ms");
         }
+        validateLease(c);
         return c;
+    }
+
+    /** 租约时序的默认值（{@link LeaseConfig#defaults}）：TTL 5 秒、每秒续约、3 秒未续约成功即降级。 */
+    private static final LeaseConfig DEFAULT_LEASE = LeaseConfig.defaults("-", "-", "-");
+
+    /** 租约存储单次请求超时的默认值。 */
+    static final Duration DEFAULT_LEASE_REQUEST_TIMEOUT = Duration.ofSeconds(1);
+
+    private static Duration millis(Map<String, String> p, String key, Duration defaultValue) {
+        String v = p.get(key);
+        if (v == null || v.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Duration.ofMillis(Long.parseLong(v.trim()));
+        } catch (NumberFormatException e) {
+            throw new ServerException("cluster." + key + " must be a number of milliseconds, got " + v);
+        }
+    }
+
+    /**
+     * 租约时序的安全条件（与 {@link LeaseConfig} 相同，报错时用配置项的名字）：
+     * {@code 0 < renew_interval < demote_after < ttl}，单次请求超时为正且短于 {@code demote_after}，
+     * 否则一次卡住的续约就会让主节点降级，续约间隔没有意义。
+     */
+    private static void validateLease(ClusterConfig c) {
+        if (!c.leaseRenewInterval().isPositive()) {
+            throw new ServerException("cluster.lease_renew_interval_ms must be positive");
+        }
+        if (!c.leaseRequestTimeout().isPositive()) {
+            throw new ServerException("cluster.lease_request_timeout_ms must be positive");
+        }
+        if (c.leaseRenewInterval().compareTo(c.leaseDemoteAfter()) >= 0) {
+            throw new ServerException("cluster.lease_renew_interval_ms (" + c.leaseRenewInterval().toMillis()
+                    + ") must be shorter than cluster.lease_demote_after_ms (" + c.leaseDemoteAfter().toMillis() + ")");
+        }
+        if (c.leaseDemoteAfter().compareTo(c.leaseTtl()) >= 0) {
+            throw new ServerException("cluster.lease_demote_after_ms (" + c.leaseDemoteAfter().toMillis()
+                    + ") must be shorter than cluster.lease_ttl_ms (" + c.leaseTtl().toMillis() + ")");
+        }
+        if (c.leaseRequestTimeout().compareTo(c.leaseDemoteAfter()) >= 0) {
+            throw new ServerException("cluster.lease_request_timeout_ms (" + c.leaseRequestTimeout().toMillis()
+                    + ") must be shorter than cluster.lease_demote_after_ms (" + c.leaseDemoteAfter().toMillis() + ")");
+        }
     }
 
     private static Mode parseMode(String value) {
@@ -218,7 +279,8 @@ public record ClusterConfig(
 
 
     public LeaseConfig leaseConfig() {
-        return LeaseConfig.defaults(name, nodeId, address).withAttachLimits(attachTimeout, attachTimeoutMax)
+        return new LeaseConfig(name, nodeId, address, leaseTtl, leaseRenewInterval, leaseDemoteAfter)
+                .withAttachLimits(attachTimeout, attachTimeoutMax)
                 .withRestAddress(mode == Mode.REST ? restAddress : "")
                 .withBuild(mode == Mode.REST ? buildId() : "");
     }
@@ -324,6 +386,8 @@ public record ClusterConfig(
                 + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
                 + ", attachTimeout=" + attachTimeout + ", attachTimeoutMax=" + attachTimeoutMax
                 + ", demoteTimeout=" + demoteTimeout + ", leaseUnreachableHalt=" + leaseUnreachableHalt
+                + ", leaseTtl=" + leaseTtl + ", leaseRenewInterval=" + leaseRenewInterval
+                + ", leaseDemoteAfter=" + leaseDemoteAfter + ", leaseRequestTimeout=" + leaseRequestTimeout
                 + ", mode=" + mode + (mode == Mode.REST ? ", restAddress=" + restAddress
                 + ", restToken=" + (restToken.isEmpty() ? "none" : "set") : "") + "]";
     }
