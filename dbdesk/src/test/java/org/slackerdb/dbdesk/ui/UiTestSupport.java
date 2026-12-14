@@ -61,6 +61,24 @@ final class UiTestSupport {
         useLanguage(page, "en");
     }
 
+    /**
+     * 在列表上方的筛选框里输入 {@code text}，等列表真的只剩匹配的行再返回。
+     *
+     * <p>筛选框是 {@code ValueChangeMode.LAZY}：停顿一会儿服务端才重新加载列表（{@code setItems} 整批替换）。
+     * 在那之前点到的是旧的行，这次点击会被 Grid 丢掉，页面停在原处（D3/D6 偶发"打不开仪表板"就是这样）。
+     * 目标行在筛选前往往已经可见，所以不能只等它出现，要等列表的行数降到匹配的行数。</p>
+     */
+    static void filterGrid(com.microsoft.playwright.Page page, String filterId, String gridId, String text) {
+        page.locator("#" + filterId + " input").fill(text);
+        page.locator("#" + filterId + " input").press("Enter");
+        page.waitForFunction("([grid, text]) => {"
+                + " const g = document.getElementById(grid);"
+                + " if (!g || !(g.size > 0)) return false;"
+                + " const hits = [...g.querySelectorAll('vaadin-grid-cell-content')]"
+                + "   .filter(c => c.textContent.includes(text)).length;"
+                + " return hits >= g.size; }", java.util.List.of(gridId, text));
+    }
+
     /** 仪表板设计器里当前打开的仪表板 id（保存后才稳定）。 */
     static String openDashboardId(com.microsoft.playwright.Page page) {
         return page.locator("#dashboard-designer").getAttribute("data-dashboard-id");

@@ -324,10 +324,10 @@ class D3DesignerTest {
         waitUntil("saved", 10_000, () -> page.locator("#dashboard-dirty").textContent().isBlank()
                 && page.locator("#dashboard-status").textContent().contains(name));
         Page again = open("/dashboards");
-        again.locator("#dashboard-filter input").fill(suffix);
-        again.locator("#dashboard-filter input").press("Enter");
-        waitUntil("filtered", 10_000, () -> again.locator("#dashboard-list").getByText(name).isVisible());
-        again.locator("#dashboard-list").getByText(name).click();
+        UiTestSupport.filterGrid(again, "dashboard-filter", "dashboard-list", suffix);
+        // Grid 会留着隐藏的旧行（文字相同），只点可见的那一行
+        again.locator("#dashboard-list vaadin-grid-cell-content:visible")
+                .filter(new Locator.FilterOptions().setHasText(name)).first().click();
         again.waitForSelector("#dashboard-designer .grid-stack-item");
         waitUntil("reopened", 30_000, () -> rendered(again, bar, 96) && rendered(again, table, 5)
                 && stats(again).size() == 3 && bodyText(again, kpi).contains("¥1,234,568"));

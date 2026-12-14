@@ -85,8 +85,8 @@ class ImportViewTest {
                 consoleErrors.add(message.text());
             }
         });
+        UiTestSupport.useChinese(page); // 语言在会话第一次请求时定下：要在 connect() 打开页面之前设
         connect();
-        UiTestSupport.useChinese(page);
         page.navigate(BASE + "/import");
     }
 

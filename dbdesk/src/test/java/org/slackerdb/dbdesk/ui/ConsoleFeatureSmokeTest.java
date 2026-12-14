@@ -59,8 +59,8 @@ class ConsoleFeatureSmokeTest {
 
     @Test
     void instancesBackupAndLogsRender() {
+        UiTestSupport.useChinese(page); // 语言在会话第一次请求时定下：要在 connect() 打开页面之前设
         connect();
-        UiTestSupport.useChinese(page);
         page.navigate(BASE + "/instances");
         page.waitForSelector("#session-grid");
         page.waitForSelector("#parameters-grid");

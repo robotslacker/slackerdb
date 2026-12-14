@@ -95,7 +95,8 @@ public class DashboardsView extends HorizontalLayout implements BeforeLeaveObser
                 .setAutoWidth(true).setFlexGrow(0);
         list.addItemClickListener(event -> {
             Dashboard target = event.getItem();
-            if (current == null || !current.id().equals(target.id())) {
+            // 筛选后列表重新加载期间点到的旧行取不到条目：忽略这次点击
+            if (target != null && (current == null || !current.id().equals(target.id()))) {
                 confirmDiscard(() -> open(target));
             }
         });

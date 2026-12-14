@@ -306,7 +306,7 @@ class D6PortalDesignerTest {
 
         // 8. 删除被引用的仪表板：确认框列出门户；删除后设计器与运行页都提示
         Page boards = open("/dashboards");
-        boards.locator("#dashboard-filter input").fill(detailBoard);
+        UiTestSupport.filterGrid(boards, "dashboard-filter", "dashboard-list", detailBoard);
         boards.locator("vaadin-grid-cell-content").filter(new Locator.FilterOptions().setHasText(detailBoard)).first().click();
         boards.waitForSelector("#dashboard-designer .dd-toolbar");
         boards.locator("#dashboard-delete").click();
@@ -320,7 +320,7 @@ class D6PortalDesignerTest {
                 () -> gone.locator("#portal-content").innerText().contains("no longer exists"));
 
         Page reopened = open("/portals");
-        reopened.locator("#portal-filter input").fill(portalName);
+        UiTestSupport.filterGrid(reopened, "portal-filter", "portal-list", portalName);
         reopened.locator("vaadin-grid-cell-content").filter(new Locator.FilterOptions().setHasText(portalName)).first().click();
         waitUntil("problem shown", 10_000, () -> problems(reopened).contains("Detail v2: its dashboard has been deleted"));
 

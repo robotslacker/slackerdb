@@ -50,8 +50,10 @@ class D7SqlAssistTest {
                 consoleErrors.add(message.text());
             }
         });
-        connect();
+        // 语言在会话第一次请求时定下来（之后缓存在会话里）：cookie 要在 connect() 打开页面之前设好，
+        // 否则跟随 profile 里存的语言（别的用例可能把它留成中文）
         UiTestSupport.useEnglish(page);
+        connect();
         page.navigate(BASE + "/sql");
         page.waitForSelector("#run-button");
         setSql("create schema if not exists d7;\n"
