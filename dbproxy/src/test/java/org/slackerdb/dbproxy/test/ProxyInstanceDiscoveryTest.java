@@ -243,6 +243,28 @@ class ProxyInstanceDiscoveryTest {
     }
 
     @Test
+    @DisplayName("管理 HTTP 的候选列表：第一台按请求轮询，其余各台用于重试，跳过没有 portX 的 endpoint")
+    void managementCandidatesRotateAndSkipDisabledPortX() throws Exception {
+        ProxyInstance proxyInstance = newProxyInstance();
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 9000), InetAddress.getByName("192.168.1.50"));
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, -1), InetAddress.getByName("192.168.1.55"));
+        proxyInstance.applyAnnouncement(hello("mydb", "10.9.9.9", 5432, 8000), InetAddress.getByName("192.168.1.60"));
+
+        assertEquals(List.of("http://192.168.1.50:9000", "http://192.168.1.60:8000"), candidateUrls(proxyInstance, "mydb"));
+        assertEquals(List.of("http://192.168.1.60:8000", "http://192.168.1.50:9000"), candidateUrls(proxyInstance, "mydb"));
+        assertEquals(List.of("http://192.168.1.50:9000", "http://192.168.1.60:8000"), candidateUrls(proxyInstance, "mydb"));
+
+        List<ProxyInstance.ManagementTarget> unknown = proxyInstance.resolveManagementTargets("nope");
+        assertEquals(1, unknown.size());
+        assertNull(unknown.get(0).baseUrl());
+    }
+
+    private static List<String> candidateUrls(ProxyInstance proxyInstance, String alias) {
+        return proxyInstance.resolveManagementTargets(alias).stream()
+                .map(ProxyInstance.ManagementTarget::baseUrl).toList();
+    }
+
+    @Test
     @DisplayName("管理轮询跳过没有启用 portX 的 endpoint")
     void managementRoundRobinSkipsDisabledPortX() throws Exception {
         ProxyInstance proxyInstance = newProxyInstance();

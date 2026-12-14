@@ -131,6 +131,30 @@ public final class ProxyTargetGroup {
     }
 
     /**
+     * 本次管理 HTTP 请求的候选顺序：只含启用了管理口（{@code portX > 0}）的 endpoint，从管理面游标指向的那台开始，
+     * 依次是其余各台。每次调用推进一次游标（与 {@link #nextManagement()} 相同），所以第一台仍是按请求轮询；
+     * 其余各台用于第一台连不上时依次重试。没有启用管理口的 endpoint 时返回空列表。
+     */
+    public List<PostgresProxyTarget> managementRotation() {
+        List<PostgresProxyTarget> eligible = new ArrayList<>();
+        for (PostgresProxyTarget target : targets) {
+            if (target.portX > 0) {
+                eligible.add(target);
+            }
+        }
+        int size = eligible.size();
+        if (size == 0) {
+            return List.of();
+        }
+        int start = (int) Math.floorMod(managementCursor.getAndIncrement(), (long) size);
+        List<PostgresProxyTarget> order = new ArrayList<>(size);
+        for (int k = 0; k < size; k++) {
+            order.add(eligible.get((start + k) % size));
+        }
+        return order;
+    }
+
+    /**
      * 取下一台“管理口可用”的 endpoint（{@code portX > 0}），用于 WebSocket 握手轮询。
      *
      * <p>与 HTTP 使用不同的游标：HTTP 请求量不会改变 WebSocket 的轮询顺序。握手后由调用方

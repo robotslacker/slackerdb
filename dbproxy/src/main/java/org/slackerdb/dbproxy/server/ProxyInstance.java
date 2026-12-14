@@ -611,6 +611,32 @@ public class ProxyInstance {
     }
 
     /**
+     * 管理 HTTP 请求的候选列表：第一项按请求轮询选出，其余各项供第一项连不上时依次重试。
+     *
+     * <p>内部实例只有一项；外部别名是组内所有启用了管理口的 endpoint。别名不存在或没有可用管理口时，
+     * 返回一项 {@code baseUrl} 为空的结果（{@code state} 说明原因），与 {@link #resolveManagementTarget} 相同。</p>
+     */
+    public List<ManagementTarget> resolveManagementTargets(String alias)
+    {
+        if (alias == null || alias.isEmpty()) {
+            return List.of(new ManagementTarget(null, null, alias));
+        }
+        if (instanceRegistry != null && instanceRegistry.get(alias) != null) {
+            return List.of(resolveManagementTarget(alias, false));
+        }
+        ProxyTargetGroup group = proxyTargets.get(alias);
+        List<PostgresProxyTarget> order = group == null ? List.of() : group.managementRotation();
+        if (order.isEmpty()) {
+            return List.of(new ManagementTarget(null, null, alias));
+        }
+        List<ManagementTarget> targets = new ArrayList<>(order.size());
+        for (PostgresProxyTarget next : order) {
+            targets.add(new ManagementTarget("http://" + next.host + ":" + next.portX, null, alias));
+        }
+        return targets;
+    }
+
+    /**
      * 管理 WebSocket 选路：外部别名按<b>握手</b>轮询所有 {@code portX > 0} 的 endpoint；
      * 握手完成后由调用方把上游地址钉在该连接上。
      */

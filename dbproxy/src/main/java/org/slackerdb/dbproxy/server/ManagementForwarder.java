@@ -7,7 +7,9 @@ import io.javalin.http.HandlerType;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -62,7 +64,8 @@ public final class ManagementForwarder {
         String alias = segment.substring(1);
         String remainder = slash == -1 ? "" : path.substring(slash);
 
-        ProxyInstance.ManagementTarget target = proxy.resolveManagementTarget(alias);
+        java.util.List<ProxyInstance.ManagementTarget> candidates = proxy.resolveManagementTargets(alias);
+        ProxyInstance.ManagementTarget target = candidates.isEmpty() ? null : candidates.get(0);
         if (target == null || (target.baseUrl() == null && target.state() == null)) {
             jsonError(ctx, 404, "Database [" + alias + "] does not exist.", null);
             return;
@@ -76,21 +79,47 @@ public final class ManagementForwarder {
             return;
         }
 
-        String targetUrl = target.baseUrl() + remainder;
         String query = ctx.queryString();
-        if (query != null && !query.isEmpty()) {
-            targetUrl = targetUrl + "?" + query;
+        String suffix = remainder + (query != null && !query.isEmpty() ? "?" + query : "");
+        // 连不上（连接被拒、连接超时）时请求还没送到后端，换下一台重发是安全的，例如节点刚死、
+        // 组播通告还没过期的那几秒。带请求体的请求不重试：请求体是流，可能已被读过。
+        boolean retryable = !hasBody(ctx, ctx.method());
+        for (int i = 0; i < candidates.size(); i++) {
+            ProxyInstance.ManagementTarget candidate = candidates.get(i);
+            if (candidate.baseUrl() == null) {
+                continue;
+            }
+            boolean last = i == candidates.size() - 1 || !retryable;
+            try {
+                forward(ctx, candidate.baseUrl() + suffix);
+                return;
+            } catch (ConnectException | HttpConnectTimeoutException connectFailure) {
+                if (last) {
+                    jsonError(ctx, 502, "Management request to database [" + alias + "] failed: cannot connect to "
+                            + candidate.baseUrl() + describe(connectFailure), null);
+                    return;
+                }
+                // 换下一台
+            } catch (IOException ioException) {
+                jsonError(ctx, 502, "Management request to database [" + alias + "] failed: "
+                        + ioException.getMessage(), null);
+                return;
+            } catch (InterruptedException interruptedException) {
+                Thread.currentThread().interrupt();
+                jsonError(ctx, 502, "Management request to database [" + alias + "] was interrupted.", null);
+                return;
+            }
         }
+    }
 
-        try {
-            forward(ctx, targetUrl);
-        } catch (IOException ioException) {
-            jsonError(ctx, 502, "Management request to database [" + alias + "] failed: "
-                    + ioException.getMessage(), null);
-        } catch (InterruptedException interruptedException) {
-            Thread.currentThread().interrupt();
-            jsonError(ctx, 502, "Management request to database [" + alias + "] was interrupted.", null);
-        }
+    private static String describe(IOException e) {
+        return e.getMessage() == null || e.getMessage().isBlank() ? "" : " (" + e.getMessage() + ")";
+    }
+
+    private static boolean hasBody(Context ctx, HandlerType method) {
+        boolean mayHaveBody = method == HandlerType.POST || method == HandlerType.PUT
+                || method == HandlerType.PATCH || method == HandlerType.DELETE;
+        return mayHaveBody && ctx.req().getContentLengthLong() != 0;
     }
 
     private static void forward(Context ctx, String targetUrl) throws IOException, InterruptedException {

@@ -112,6 +112,13 @@ class ManagementForwarderTest {
         proxy.applyAnnouncement(Announcement.hello("rr", "rr", "127.0.0.1", 5433, backendPortB, "", 2),
                 InetAddress.getByName("127.0.0.1"));
 
+        // 外部别名 flaky：一台管理口已经关闭（节点刚死、组播通告还没过期），一台正常（B）
+        int deadPortX = freePort();
+        proxy.applyAnnouncement(Announcement.hello("flaky", "flaky", "127.0.0.1", 5434, deadPortX, "", 3),
+                InetAddress.getByName("127.0.0.1"));
+        proxy.applyAnnouncement(Announcement.hello("flaky", "flaky", "127.0.0.1", 5435, backendPortB, "", 4),
+                InetAddress.getByName("127.0.0.1"));
+
         awaitReady();
     }
 
@@ -174,6 +181,36 @@ class ManagementForwarderTest {
         assertEquals("B", get("/rr/who").body());
         assertEquals("A", get("/rr/who").body());
         assertEquals("B", get("/rr/who").body());
+    }
+
+    @Test
+    @DisplayName("forward: when an endpoint refuses the connection, the request moves on to the next one")
+    void connectFailureRetriesTheNextEndpoint() throws Exception {
+        // 轮询的起点在死的那台和 B 之间交替；不论从哪台开始，每次都应由 B 应答
+        for (int i = 0; i < 6; i++) {
+            HttpResponse<String> response = get("/flaky/who");
+            assertEquals(200, response.statusCode(), "request " + i + ": " + response.body());
+            assertEquals("B", response.body(), "request " + i);
+        }
+    }
+
+    @Test
+    @DisplayName("forward: a request with a body is not resent after a connect failure")
+    void requestsWithABodyAreNotRetried() throws Exception {
+        java.util.Set<Integer> statuses = new java.util.HashSet<>();
+        for (int i = 0; i < 4; i++) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/flaky/who"))
+                    .timeout(Duration.ofSeconds(10))
+                    .POST(HttpRequest.BodyPublishers.ofString("payload"))
+                    .build();
+            HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            statuses.add(response.statusCode());
+            if (response.statusCode() == 502) {
+                assertTrue(response.body().contains("cannot connect to"), response.body());
+            }
+        }
+        // 从死的那台开始的请求直接 502，从 B 开始的成功
+        assertEquals(java.util.Set.of(200, 502), statuses);
     }
 
     @Test
@@ -276,8 +313,8 @@ class ManagementForwarderTest {
         JSONObject body = JSON.parseObject(response.body());
         assertEquals("proxy", body.getString("role"));
         assertTrue(body.getBooleanValue("instanceManagementEnabled"));
-        // demo / stopped 是托管实例，rr 是外部别名
-        assertEquals(3, body.getJSONArray("databases").size());
+        // demo / stopped 是托管实例，rr 和 flaky 是外部别名
+        assertEquals(4, body.getJSONArray("databases").size());
 
         // rr 的两台后端都开了管理口：backends 里应能看到两个管理 URL
         JSONObject rrBackend = body.getJSONArray("backends").stream()
