@@ -1,6 +1,5 @@
 package org.slackerdb.dbserver.test;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
@@ -18,6 +17,7 @@ import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * 审计表（{@code SQL_HISTORY} / {@code API_HISTORY}）的存放位置：系统库（catalog {@code sys}），
@@ -176,9 +176,24 @@ public class AuditHistoryPlacementTest {
         }
     }
 
-    @Disabled("Requires the ducklake extension to be installed in the environment (fails on Windows CI)")
+    /**
+     * ducklake 扩展是否已安装在 DuckDB 的默认扩展目录里。实例启动时关闭了自动安装
+     * （{@code autoinstall_known_extensions=false}），没装就挂不上 DuckLake，所以这种环境下跳过而不是失败。
+     */
+    private static boolean ducklakeInstalled() {
+        try (Connection connection = DriverManager.getConnection("jdbc:duckdb:");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT installed FROM duckdb_extensions() WHERE extension_name = 'ducklake'")) {
+            return rs.next() && rs.getBoolean(1);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Test
     void ducklakeInstanceCanStoreAudit() throws Exception {
+        assumeTrue(ducklakeInstalled(), "the ducklake extension is not installed in DuckDB's extension directory");
         ServerConfiguration cfg = baseConfig("auditlake", ":ducklake:");
         cfg.setDucklakeMeta(tempDir.resolve("lake_meta.ducklake").toString());
         cfg.setDucklakePath(tempDir.resolve("lake_data") + "/");
