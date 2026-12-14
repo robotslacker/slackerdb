@@ -219,7 +219,7 @@ data_service_history=
 #   * s3://bucket/key：端点与区域沿用 ducklake_path（它写了 <region>:<endpoint> 时），否则用 AWS 默认端点
 #   * <region>:http(s)://host:port/bucket/key：显式指定端点与区域
 #   以 / 结尾、或没有同名对象时按目录处理。凭据只从环境变量 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 读取，
-#   没有时不签名。S3 上的位置只读：保存接口会拒绝写入
+#   没有时不签名。保存接口同样写回 S3：对象按单个文件写，前缀按目录写（每个 category 一个对象）
 data_service_schema=
 
 # 启动时加载的 MCP 定义
@@ -230,7 +230,7 @@ data_service_schema=
 #   * s3://bucket/key：端点与区域沿用 ducklake_path（它写了 <region>:<endpoint> 时），否则用 AWS 默认端点
 #   * <region>:http(s)://host:port/bucket/key：显式指定端点与区域
 #   以 / 结尾、或没有同名对象时按目录处理。凭据只从环境变量 AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY 读取，
-#   没有时不签名。S3 上的位置只读：保存接口会拒绝写入
+#   没有时不签名。保存接口同样写回 S3：对象按单个文件写，前缀按目录写（每个 category 一个对象）
 # - 每个工具条目可设置 "handler": "builtin:<名称>" 以绑定到真实实现
 #   （run_sql、list_tables、describe_table、sample_rows、list_services、
 #    open_session、close_session）。未设置 "handler" 的工具只会回显入参。

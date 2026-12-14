@@ -101,7 +101,7 @@ mcp_config=s3://lake/conf/mcp/
 mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 ----
 
-S3 上的 `mcp_config` 只读：`saveMCPTool`、`saveMCPSource`、`saveMCPService` 会拒绝写入。
+`saveMCPTool`、`saveMCPSource`、`saveMCPService` 同样写回 S3，规则与本地相同：单个对象只替换对应的部分，前缀下按 category 写 `<category>.service`，对象不存在时新建。多个节点共用一份定义时，后保存的会覆盖先保存的。
 
 工具条目可以绑定到内置实现，而不是挂一个回显桩：
 

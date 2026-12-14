@@ -3,11 +3,13 @@ package org.slackerdb.dbserver.service;
 import org.slackerdb.dbmoraine.S3DataPath;
 import org.slackerdb.dbmoraine.lease.S3LeaseStore;
 import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 
@@ -21,7 +23,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * 从 S3 读取配置文件（{@code data_service_schema}、{@code mcp_config}）。
+ * 从 S3 读取配置文件（{@code data_service_schema}、{@code mcp_config}）；保存接口经 {@link ConfigLocation} 写回。
  *
  * <p>位置的写法与 {@code ducklake_path} 相同：</p>
  * <ul>
@@ -61,8 +63,19 @@ public final class S3ConfigReader {
         return read(location, ducklakePath, accept, System.getenv());
     }
 
-    static List<Source> read(String location, String ducklakePath, Predicate<String> accept,
-                             Map<String, String> env) throws IOException {
+    /** 解析后的 S3 位置：桶、键（可能为空或以 {@code /} 结尾），以及要用的端点与区域。 */
+    record Target(String bucket, String key, String endpoint, String region) {
+        String url(String k) {
+            return "s3://" + bucket + "/" + k;
+        }
+
+        /** 把位置当作「目录」时的前缀：空，或以 {@code /} 结尾。 */
+        String directoryPrefix() {
+            return key.isEmpty() || key.endsWith("/") ? key : key + "/";
+        }
+    }
+
+    static Target target(String location, String ducklakePath) throws IOException {
         S3DataPath path = S3DataPath.parse(location.trim());
         if (path.endpoint().isEmpty() && !path.hasRegion() && ducklakePath != null) {
             // 只写了 s3://：和数据湖在同一个存储上时不必再写一遍端点
@@ -78,8 +91,20 @@ public final class S3ConfigReader {
         if (bucket.isEmpty()) {
             throw new IOException("[" + location + "] does not name a bucket");
         }
-        try (S3Client s3 = S3LeaseStore.client(path.endpoint(), path.regionOrDefault(),
-                env.getOrDefault("AWS_ACCESS_KEY_ID", ""), env.getOrDefault("AWS_SECRET_ACCESS_KEY", ""), TIMEOUT)) {
+        return new Target(bucket, key, path.endpoint(), path.regionOrDefault());
+    }
+
+    static S3Client client(Target target, Map<String, String> env) {
+        return S3LeaseStore.client(target.endpoint(), target.region(),
+                env.getOrDefault("AWS_ACCESS_KEY_ID", ""), env.getOrDefault("AWS_SECRET_ACCESS_KEY", ""), TIMEOUT);
+    }
+
+    static List<Source> read(String location, String ducklakePath, Predicate<String> accept,
+                             Map<String, String> env) throws IOException {
+        Target target = target(location, ducklakePath);
+        String bucket = target.bucket();
+        String key = target.key();
+        try (S3Client s3 = client(target, env)) {
             String prefix = key;
             if (!key.isEmpty() && !key.endsWith("/")) {
                 String content = get(s3, bucket, key);
@@ -124,8 +149,20 @@ public final class S3ConfigReader {
         return sources;
     }
 
+    /** 前缀下有没有任何东西（对象或下一层的前缀）。 */
+    static boolean hasAnything(S3Client s3, String bucket, String prefix) {
+        ListObjectsV2Response page = s3.listObjectsV2(ListObjectsV2Request.builder()
+                .bucket(bucket).prefix(prefix).delimiter("/").maxKeys(1).build());
+        return !page.contents().isEmpty() || !page.commonPrefixes().isEmpty();
+    }
+
+    static void put(S3Client s3, String bucket, String key, String content) {
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType("application/json").build(),
+                RequestBody.fromString(content, StandardCharsets.UTF_8));
+    }
+
     /** 对象内容；不存在时返回 {@code null}。 */
-    private static String get(S3Client s3, String bucket, String key) {
+    static String get(S3Client s3, String bucket, String key) {
         try {
             return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build())
                     .asString(StandardCharsets.UTF_8);

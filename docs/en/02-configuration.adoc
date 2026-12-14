@@ -235,7 +235,8 @@ data_service_history=
 #   * <region>:http(s)://host:port/bucket/key: explicit endpoint and region
 #   A location ending in / or naming no object is read as a directory. Credentials come only from the
 #   environment variables AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY; without them requests are unsigned.
-#   A location on S3 is read-only: the save endpoints refuse to write to it
+#   The save endpoints write back to S3 too: an object as a single file, a prefix as a directory
+#   (one object per category)
 data_service_schema=
 
 # MCP definitions loaded at startup
@@ -248,7 +249,8 @@ data_service_schema=
 #   * <region>:http(s)://host:port/bucket/key: explicit endpoint and region
 #   A location ending in / or naming no object is read as a directory. Credentials come only from the
 #   environment variables AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY; without them requests are unsigned.
-#   A location on S3 is read-only: the save endpoints refuse to write to it
+#   The save endpoints write back to S3 too: an object as a single file, a prefix as a directory
+#   (one object per category)
 # - Each tool entry may set "handler": "builtin:<name>" to bind to a real implementation
 #   (run_sql, list_tables, describe_table, sample_rows, list_services,
 #    open_session, close_session).

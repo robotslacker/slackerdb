@@ -1097,85 +1097,9 @@ public class McpServer {
         });
 
         // Save MCP Tool definitions to file
-        this.managementApp.unsafe.routes.post("/mcp/saveMCPTool", ctx -> {
-            try {
-                if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcpConfigPath is not configured."
-                    )));
-                    return;
-                }
-                if (S3ConfigReader.isS3(mcpConfigPath)) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
-                    )));
-                    return;
-                }
-                File configFile = new File(mcpConfigPath);
-                if (configFile.isFile()) {
-                    // Single file: read existing config, update tools, keep resources
-                    synchronized (saveLock) {
-                        JSONObject config = readConfigFile(configFile);
-                        config.put("tools", generateToolDefinitionsJsonArray());
-                        // keep existing resources if any
-                        String json = JSON.toJSONString(config, JSONWriter.Feature.PrettyFormat);
-                        Files.write(configFile.toPath(), json.getBytes());
-                        logger.info("[MCP] Saved {} tools to {}", tools.size(), configFile.getAbsolutePath());
-                    }
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Tools saved successfully",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                } else if (configFile.isDirectory()) {
-                    // Directory: group by category, each category a file named <category>.service
-                    Map<String, JSONArray> byCategory = generateToolDefinitionsByCategory();
-                    int totalFiles = 0;
-                    int totalTools = 0;
-                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
-                        String category = entry.getKey();
-                        JSONArray toolsArray = entry.getValue();
-                        updateToolsInCategoryFile(configFile, category, toolsArray);
-                        totalFiles++;
-                        totalTools += toolsArray.size();
-                        logger.debug("[MCP] Updated tools in category '{}' with {} tools", category, toolsArray.size());
-                    }
-                    logger.info("[MCP] Saved {} tools ({} categories) to directory {}", totalTools, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Tools saved successfully",
-                        "savedPath", configFile.getAbsolutePath(),
-                        "categories", totalFiles,
-                        "tools", totalTools
-                    )));
-                } else {
-                    // Path does not exist, try to create as a file
-                    if (configFile.getParentFile() != null && !configFile.getParentFile().exists()) {
-                        var ignored = configFile.getParentFile().mkdirs();
-                    }
-                    // New file: write both tools and empty resources
-                    JSONObject configObj = new JSONObject();
-                    configObj.put("tools", generateToolDefinitionsJsonArray());
-                    configObj.put("resources", new JSONArray());
-                    String json = JSON.toJSONString(configObj, JSONWriter.Feature.PrettyFormat);
-                    Files.write(configFile.toPath(), json.getBytes());
-                    logger.info("[MCP] Created new file and saved {} tools to {}", tools.size(), configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Tools saved successfully (new file created)",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                }
-            } catch (Exception e) {
-                logger.error("[MCP] Failed to save tools", e);
-                ctx.result(JSON.toJSONString(Map.of(
-                    "retCode", -1,
-                    "retMsg", "Failed to save tools: " + e.getMessage()
-                )));
-            }
-        });
+        this.managementApp.unsafe.routes.post("/mcp/saveMCPTool", ctx ->
+                ctx.result(JSON.toJSONString(saveSection("tools", "Tools",
+                        this::generateToolDefinitionsJsonArray, this::generateToolDefinitionsByCategory))));
 
         // Dump MCP Tool definitions as JSON (download)
         this.managementApp.unsafe.routes.post("/mcp/dumpMCPTool", ctx -> {
@@ -1263,85 +1187,9 @@ public class McpServer {
         });
 
         // Save MCP Resource definitions to file (saveMCPSource)
-        this.managementApp.unsafe.routes.post("/mcp/saveMCPSource", ctx -> {
-            try {
-                if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcpConfigPath is not configured."
-                    )));
-                    return;
-                }
-                if (S3ConfigReader.isS3(mcpConfigPath)) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
-                    )));
-                    return;
-                }
-                File configFile = new File(mcpConfigPath);
-                if (configFile.isFile()) {
-                    // Single file: read existing config, update resources, keep tools
-                    synchronized (saveLock) {
-                        JSONObject config = readConfigFile(configFile);
-                        config.put("resources", generateResourceDefinitionsJsonArray());
-                        // keep existing tools if any
-                        String json = JSON.toJSONString(config, JSONWriter.Feature.PrettyFormat);
-                        Files.write(configFile.toPath(), json.getBytes());
-                        logger.info("[MCP] Saved {} resources to {}", resources.size(), configFile.getAbsolutePath());
-                    }
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Resources saved successfully",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                } else if (configFile.isDirectory()) {
-                    // Directory: group by category, each category a file named <category>.service
-                    Map<String, JSONArray> byCategory = generateResourceDefinitionsByCategory();
-                    int totalFiles = 0;
-                    int totalResources = 0;
-                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
-                        String category = entry.getKey();
-                        JSONArray resourcesArray = entry.getValue();
-                        updateResourcesInCategoryFile(configFile, category, resourcesArray);
-                        totalFiles++;
-                        totalResources += resourcesArray.size();
-                        logger.debug("[MCP] Updated resources in category '{}' with {} resources", category, resourcesArray.size());
-                    }
-                    logger.info("[MCP] Saved {} resources ({} categories) to directory {}", totalResources, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Resources saved successfully",
-                        "savedPath", configFile.getAbsolutePath(),
-                        "categories", totalFiles,
-                        "resources", totalResources
-                    )));
-                } else {
-                    // Path does not exist, try to create as a file
-                    if (configFile.getParentFile() != null && !configFile.getParentFile().exists()) {
-                        var ignored = configFile.getParentFile().mkdirs();
-                    }
-                    // New file: write both resources and empty tools
-                    JSONObject configObj = new JSONObject();
-                    configObj.put("tools", new JSONArray());
-                    configObj.put("resources", generateResourceDefinitionsJsonArray());
-                    String json = JSON.toJSONString(configObj, JSONWriter.Feature.PrettyFormat);
-                    Files.write(configFile.toPath(), json.getBytes());
-                    logger.info("[MCP] Created new file and saved {} resources to {}", resources.size(), configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Resources saved successfully (new file created)",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                }
-            } catch (Exception e) {
-                logger.error("[MCP] Failed to save resources", e);
-                ctx.result(JSON.toJSONString(Map.of(
-                    "retCode", -1,
-                    "retMsg", "Failed to save resources: " + e.getMessage()
-                )));
-            }
-        });
+        this.managementApp.unsafe.routes.post("/mcp/saveMCPSource", ctx ->
+                ctx.result(JSON.toJSONString(saveSection("resources", "Resources",
+                        this::generateResourceDefinitionsJsonArray, this::generateResourceDefinitionsByCategory))));
 
         // Dump MCP Resource definitions as JSON (dumpMCPSource)
         this.managementApp.unsafe.routes.post("/mcp/dumpMCPSource", ctx -> {
@@ -1624,86 +1472,9 @@ public class McpServer {
         });
 
         // Save MCP Service definitions to file
-        this.managementApp.unsafe.routes.post("/mcp/saveMCPService", ctx -> {
-            try {
-                if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcpConfigPath is not configured."
-                    )));
-                    return;
-                }
-                if (S3ConfigReader.isS3(mcpConfigPath)) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. mcp_config [" + mcpConfigPath + "] is on S3, which is read-only; saving is not supported."
-                    )));
-                    return;
-                }
-                File configFile = new File(mcpConfigPath);
-                if (configFile.isFile()) {
-                    // Single file: read existing config, update services, keep tools and resources
-                    synchronized (saveLock) {
-                        JSONObject config = readConfigFile(configFile);
-                        config.put("services", generateServiceDefinitionsJsonArray());
-                        // keep existing tools and resources if any
-                        String json = JSON.toJSONString(config, JSONWriter.Feature.PrettyFormat);
-                        Files.write(configFile.toPath(), json.getBytes());
-                        logger.info("[MCP] Saved {} services to {}", services.size(), configFile.getAbsolutePath());
-                    }
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Services saved successfully",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                } else if (configFile.isDirectory()) {
-                    // Directory: group by category, each category a file named <category>.service
-                    Map<String, JSONArray> byCategory = generateServiceDefinitionsByCategory();
-                    int totalFiles = 0;
-                    int totalServices = 0;
-                    for (Map.Entry<String, JSONArray> entry : byCategory.entrySet()) {
-                        String category = entry.getKey();
-                        JSONArray servicesArray = entry.getValue();
-                        updateServicesInCategoryFile(configFile, category, servicesArray);
-                        totalFiles++;
-                        totalServices += servicesArray.size();
-                        logger.debug("[MCP] Updated services in category '{}' with {} services", category, servicesArray.size());
-                    }
-                    logger.info("[MCP] Saved {} services ({} categories) to directory {}", totalServices, totalFiles, configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Services saved successfully",
-                        "savedPath", configFile.getAbsolutePath(),
-                        "categories", totalFiles,
-                        "services", totalServices
-                    )));
-                } else {
-                    // Path does not exist, try to create as a file
-                    if (configFile.getParentFile() != null && !configFile.getParentFile().exists()) {
-                        var ignored = configFile.getParentFile().mkdirs();
-                    }
-                    // New file: write services, empty tools and resources
-                    JSONObject configObj = new JSONObject();
-                    configObj.put("tools", new JSONArray());
-                    configObj.put("resources", new JSONArray());
-                    configObj.put("services", generateServiceDefinitionsJsonArray());
-                    String json = JSON.toJSONString(configObj, JSONWriter.Feature.PrettyFormat);
-                    Files.write(configFile.toPath(), json.getBytes());
-                    logger.info("[MCP] Created new file and saved {} services to {}", services.size(), configFile.getAbsolutePath());
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", 0,
-                        "retMsg", "Services saved successfully (new file created)",
-                        "savedPath", configFile.getAbsolutePath()
-                    )));
-                }
-            } catch (Exception e) {
-                logger.error("[MCP] Failed to save services", e);
-                ctx.result(JSON.toJSONString(Map.of(
-                    "retCode", -1,
-                    "retMsg", "Failed to save services: " + e.getMessage()
-                )));
-            }
-        });
+        this.managementApp.unsafe.routes.post("/mcp/saveMCPService", ctx ->
+                ctx.result(JSON.toJSONString(saveSection("services", "Services",
+                        this::generateServiceDefinitionsJsonArray, this::generateServiceDefinitionsByCategory))));
 
         // Dump MCP Service definitions as JSON (download)
         this.managementApp.unsafe.routes.post("/mcp/dumpMCPService", ctx -> {
@@ -2063,61 +1834,81 @@ public class McpServer {
     }
 
     /**
-     * Update the tools section in a category .service file.
-     * Reads existing file (if any), merges tools, keeps resources unchanged.
-     * Writes back as a JSON object with "tools" and "resources" fields.
+     * 把注册表里的一部分（{@code tools}、{@code resources} 或 {@code services}）写回 {@code mcp_config}：本地或 S3。
+     *
+     * <ul>
+     *   <li>单个文件：读出现有内容，只替换这一部分，其余保留；</li>
+     *   <li>目录：按 category 分组，每组更新 {@code <category>.service} 里的这一部分；</li>
+     *   <li>不存在：新建一个文件。</li>
+     * </ul>
+     *
+     * @return 接口的应答
      */
-    private void updateToolsInCategoryFile(File configDir, String category, JSONArray newTools) throws IOException {
-        String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
-        String fileName = safeCategory + ".service";
-        File targetFile = new File(configDir, fileName);
-        JSONObject root = readConfigFile(targetFile);
-        root.put("tools", newTools);
-        // Ensure resources field exists (if missing, create empty array)
-        if (!root.containsKey("resources")) {
-            root.put("resources", new JSONArray());
+    private Map<String, Object> saveSection(String section, String noun,
+                                            java.util.function.Supplier<JSONArray> all,
+                                            java.util.function.Supplier<Map<String, JSONArray>> byCategory) {
+        String lower = noun.toLowerCase(Locale.ROOT);
+        if (mcpConfigPath == null || mcpConfigPath.trim().isEmpty()) {
+            return Map.of("retCode", -1, "retMsg", "Rejected. mcpConfigPath is not configured.");
         }
-        String json = JSON.toJSONString(root, JSONWriter.Feature.PrettyFormat);
-        Files.write(targetFile.toPath(), json.getBytes());
-        logger.debug("[MCP] Updated tools in category '{}' to {}", category, targetFile.getAbsolutePath());
+        try (ConfigLocation location = ConfigLocation.of(mcpConfigPath, ducklakePath)) {
+            ConfigLocation.Kind kind = location.kind();
+            if (kind == ConfigLocation.Kind.FILE) {
+                JSONArray entries;
+                synchronized (saveLock) {
+                    JSONObject config = parseConfig(location.read(), location.path());
+                    entries = all.get();
+                    config.put(section, entries);
+                    location.write(JSON.toJSONString(config, JSONWriter.Feature.PrettyFormat));
+                }
+                logger.info("[MCP] Saved {} {} to {}", entries.size(), lower, location.path());
+                return Map.of("retCode", 0, "retMsg", noun + " saved successfully", "savedPath", location.path());
+            }
+            if (kind == ConfigLocation.Kind.DIRECTORY) {
+                int totalFiles = 0;
+                int totalEntries = 0;
+                for (Map.Entry<String, JSONArray> entry : byCategory.get().entrySet()) {
+                    updateSectionInCategoryFile(location, entry.getKey(), section, entry.getValue());
+                    totalFiles++;
+                    totalEntries += entry.getValue().size();
+                    logger.debug("[MCP] Updated {} in category '{}' with {} {}", lower, entry.getKey(),
+                            entry.getValue().size(), lower);
+                }
+                logger.info("[MCP] Saved {} {} ({} categories) to directory {}", totalEntries, lower, totalFiles,
+                        location.path());
+                return Map.of("retCode", 0, "retMsg", noun + " saved successfully", "savedPath", location.path(),
+                        "categories", totalFiles, section, totalEntries);
+            }
+            // 不存在：新建一个文件
+            JSONObject config = new JSONObject();
+            config.put("tools", new JSONArray());
+            config.put("resources", new JSONArray());
+            JSONArray entries = all.get();
+            config.put(section, entries);
+            location.write(JSON.toJSONString(config, JSONWriter.Feature.PrettyFormat));
+            logger.info("[MCP] Created new file and saved {} {} to {}", entries.size(), lower, location.path());
+            return Map.of("retCode", 0, "retMsg", noun + " saved successfully (new file created)",
+                    "savedPath", location.path());
+        } catch (Exception e) {
+            logger.error("[MCP] Failed to save {}", lower, e);
+            return Map.of("retCode", -1, "retMsg", "Failed to save " + lower + ": " + e.getMessage());
+        }
     }
 
-    /**
-     * Update the resources section in a category .service file.
-     */
-    private void updateResourcesInCategoryFile(File configDir, String category, JSONArray newResources) throws IOException {
-        String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
-        String fileName = safeCategory + ".service";
-        File targetFile = new File(configDir, fileName);
-        JSONObject root = readConfigFile(targetFile);
-        root.put("resources", newResources);
+    /** 更新目录里 {@code <category>.service} 的一部分，其余保留；{@code tools}/{@code resources} 缺失时补成空数组。 */
+    private void updateSectionInCategoryFile(ConfigLocation location, String category, String section,
+                                             JSONArray entries) throws IOException {
+        String fileName = category.replaceAll("[\\\\/:*?\"<>|]", "_") + ".service";
+        JSONObject root = parseConfig(location.read(fileName), location.path(fileName));
+        root.put(section, entries);
         if (!root.containsKey("tools")) {
             root.put("tools", new JSONArray());
         }
-        String json = JSON.toJSONString(root, JSONWriter.Feature.PrettyFormat);
-        Files.write(targetFile.toPath(), json.getBytes());
-        logger.debug("[MCP] Updated resources in category '{}' to {}", category, targetFile.getAbsolutePath());
-    }
-
-    /**
-     * Update the services section in a category .service file.
-     */
-    private void updateServicesInCategoryFile(File configDir, String category, JSONArray newServices) throws IOException {
-        String safeCategory = category.replaceAll("[\\\\/:*?\"<>|]", "_");
-        String fileName = safeCategory + ".service";
-        File targetFile = new File(configDir, fileName);
-        JSONObject root = readConfigFile(targetFile);
-        root.put("services", newServices);
-        // Ensure tools and resources fields exist
-        if (!root.containsKey("tools")) {
-            root.put("tools", new JSONArray());
-        }
         if (!root.containsKey("resources")) {
             root.put("resources", new JSONArray());
         }
-        String json = JSON.toJSONString(root, JSONWriter.Feature.PrettyFormat);
-        Files.write(targetFile.toPath(), json.getBytes());
-        logger.debug("[MCP] Updated services in category '{}' to {}", category, targetFile.getAbsolutePath());
+        location.write(fileName, JSON.toJSONString(root, JSONWriter.Feature.PrettyFormat));
+        logger.debug("[MCP] Updated {} in category '{}' to {}", section, category, location.path(fileName));
     }
 
     public void addTool(String name, String description, JSONObject inputSchema, Function<Map<String,Object>, Object> handler, String category) {

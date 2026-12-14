@@ -109,7 +109,9 @@ mcp_config=s3://lake/conf/mcp/
 mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 ----
 
-An `mcp_config` on S3 is read-only: `saveMCPTool`, `saveMCPSource` and `saveMCPService` refuse to write to it.
+`saveMCPTool`, `saveMCPSource` and `saveMCPService` write back to S3 by the same rules as a local path: a single
+object has only its section replaced, a prefix gets one `<category>.service` per category, and a missing object is
+created. When several nodes share the definitions, the last save wins.
 
 A tool entry may bind to a built-in implementation instead of being an echo stub:
 

@@ -1135,26 +1135,16 @@ public class APIService {
                 ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema parameter is not configured."));
                 return;
             }
-            if (S3ConfigReader.isS3(schemaPath)) {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema [" + schemaPath
-                        + "] is on S3, which is read-only; saving is not supported."));
-                return;
-            }
-            File schemaFile = new File(schemaPath);
-            if (schemaFile.isFile()) {
-                // 如果配置的是一个具体文件，将所有服务保存到这个文件
-                try {
-                    String json = dumpRegisteredServiceAsJson();
-                    Files.write(schemaFile.toPath(), json.getBytes());
-                    logger.info("[SERVER-API] Saved {} registered services to {}", registeredDBService.size(), schemaFile.getAbsolutePath());
-                    ctx.json(Map.of("retCode", 0, "retMsg", "Successful", "savedPath", schemaFile.getAbsolutePath()));
-                } catch (Exception e) {
-                    logger.error("[SERVER-API] Failed to save registered services to {}: {}", schemaFile.getAbsolutePath(), e.getMessage());
-                    ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
-                }
-            } else if (schemaFile.isDirectory()) {
-                // 如果配置的是一个目录，按category分组保存，每个category一个文件，文件名为<category>.service
-                try {
+            // 本地或 S3（对象/前缀）：规则与启动时读取一致
+            try (ConfigLocation location = ConfigLocation.of(schemaPath, this.dbInstance.serverConfiguration.getDucklakePath())) {
+                ConfigLocation.Kind kind = location.kind();
+                if (kind == ConfigLocation.Kind.FILE) {
+                    // 如果配置的是一个具体文件，将所有服务保存到这个文件
+                    location.write(dumpRegisteredServiceAsJson());
+                    logger.info("[SERVER-API] Saved {} registered services to {}", registeredDBService.size(), location.path());
+                    ctx.json(Map.of("retCode", 0, "retMsg", "Successful", "savedPath", location.path()));
+                } else if (kind == ConfigLocation.Kind.DIRECTORY) {
+                    // 如果配置的是一个目录，按category分组保存，每个category一个文件，文件名为<category>.service
                     Map<String, JSONArray> categoryMap = generateRegisteredServiceJsonArrayByCategory();
                     int totalFiles = 0;
                     int totalServices = 0;
@@ -1163,27 +1153,24 @@ public class APIService {
                         JSONArray services = entry.getValue();
                         // category已经通过验证，不包含非法字符，直接作为文件名
                         String fileName = category + ".service";
-                        File targetFile = new File(schemaFile, fileName);
-                        String json = services.toJSONString();
-                        Files.write(targetFile.toPath(), json.getBytes());
+                        location.write(fileName, services.toJSONString());
                         totalFiles++;
                         totalServices += services.size();
-                        logger.debug("[SERVER-API] Saved category '{}' with {} services to {}", category, services.size(), targetFile.getAbsolutePath());
+                        logger.debug("[SERVER-API] Saved category '{}' with {} services to {}", category, services.size(), location.path(fileName));
                     }
-                    logger.info("[SERVER-API] Saved {} registered services ({} categories) to directory {}", totalServices, totalFiles, schemaFile.getAbsolutePath());
-                    ctx.json(Map.of("retCode", 0, "retMsg", "Successful", "savedPath", schemaFile.getAbsolutePath(), "categories", totalFiles, "services", totalServices));
-                } catch (IllegalArgumentException e) {
-                    // category包含非法字符，返回错误
-                    logger.error("[SERVER-API] Invalid category detected while saving: {}", e.getMessage());
-                    ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
-                } catch (Exception e) {
-                    logger.error("[SERVER-API] Failed to save registered services to directory {}: {}", schemaFile.getAbsolutePath(), e.getMessage());
-                    ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
+                    logger.info("[SERVER-API] Saved {} registered services ({} categories) to directory {}", totalServices, totalFiles, location.path());
+                    ctx.json(Map.of("retCode", 0, "retMsg", "Successful", "savedPath", location.path(), "categories", totalFiles, "services", totalServices));
+                } else {
+                    // 路径不存在：拒绝，不猜它该是文件还是目录
+                    ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema path does not exist."));
                 }
-            } else {
-                // 路径不存在，尝试创建目录（如果是目录）或文件？
-                // 根据需求，如果路径不存在，我们可能应该拒绝。
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. data_service_schema path does not exist."));
+            } catch (IllegalArgumentException e) {
+                // category包含非法字符，返回错误
+                logger.error("[SERVER-API] Invalid category detected while saving: {}", e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
+            } catch (Exception e) {
+                logger.error("[SERVER-API] Failed to save registered services to {}: {}", schemaPath, e.getMessage());
+                ctx.json(Map.of("retCode", -1, "retMsg", "Failed to save: " + e.getMessage()));
             }
         });
 
