@@ -5,6 +5,7 @@ import org.duckdb.DuckDBConnection;
 import org.slackerdb.common.utils.BoundedQueue;
 import org.slackerdb.dbserver.entity.APIHistoryRecord;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
+import org.slackerdb.dbserver.entity.SqlStats;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -111,7 +112,19 @@ final class AuditHistoryWriter<T> extends Thread {
                 + "    SQL            TEXT,\n"
                 + "    SqlCode        INT,\n"
                 + "    AffectedRows   BIGINT,\n"
-                + "    ErrorMsg       TEXT\n"
+                + "    ErrorMsg       TEXT,\n"
+                // 以下是执行统计，只在 sql_history_stats=ON 时填写（见 SqlStats）
+                + "    ExecTime         DOUBLE,\n"
+                + "    CpuTime          DOUBLE,\n"
+                + "    RowsScanned      BIGINT,\n"
+                + "    BytesScanned     BIGINT,\n"
+                + "    RowGroupsScanned BIGINT,\n"
+                + "    RowGroupsTotal   BIGINT,\n"
+                + "    BytesRead        BIGINT,\n"
+                + "    BytesWritten     BIGINT,\n"
+                + "    MemoryAllocated  BIGINT,\n"
+                + "    PeakBufferMemory BIGINT,\n"
+                + "    BytesSpilled     BIGINT\n"
                 + ")";
     }
 
@@ -159,10 +172,15 @@ final class AuditHistoryWriter<T> extends Thread {
                 + "    ID, ServerID, SessionId, ClientIP, SQL, SqlId, StartTime, EndTime, Elapsed,\n"
                 + "    SQLCode, AffectedRows, ErrorMsg)\n"
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, " + ELAPSED_EXPR + ", ?, ?, ?)";
+        // 不记录统计时 UPDATE 不碰统计列，与原来完全相同
+        boolean stats = dbInstance.serverConfiguration.isSqlHistoryStatsEnabled();
         String update = "UPDATE " + table + "\n"
                 + "SET EndTime = ?, Elapsed = DATEDIFF('SECOND', StartTime, CAST(? AS TIMESTAMP)),\n"
-                + "    SqlCode = ?, AffectedRows = ?, ErrorMsg = ?\n"
-                + "WHERE ID = ?";
+                + "    SqlCode = ?, AffectedRows = ?, ErrorMsg = ?"
+                + (stats ? ",\n    ExecTime = ?, CpuTime = ?, RowsScanned = ?, BytesScanned = ?, RowGroupsScanned = ?,\n"
+                        + "    RowGroupsTotal = ?, BytesRead = ?, BytesWritten = ?, MemoryAllocated = ?,\n"
+                        + "    PeakBufferMemory = ?, BytesSpilled = ?" : "")
+                + "\nWHERE ID = ?";
         return new AuditHistoryWriter<>("Session-SQLHistory", "[SQLHistory]", table, dbInstance.logger,
                 dbInstance.sqlHistoryList, source, insert, update,
                 (r, ins, upd) -> {
@@ -187,10 +205,41 @@ final class AuditHistoryWriter<T> extends Thread {
                         upd.setInt(3, r.SQLCode());
                         upd.setLong(4, r.AffectedRows());
                         upd.setString(5, r.ErrorMsg());
-                        upd.setLong(6, r.ID());
+                        int next = 6;
+                        if (stats) {
+                            SqlStats s = r.Stats();
+                            setDouble(upd, next++, s == null ? null : s.execTime());
+                            setDouble(upd, next++, s == null ? null : s.cpuTime());
+                            setLong(upd, next++, s == null ? null : s.rowsScanned());
+                            setLong(upd, next++, s == null ? null : s.bytesScanned());
+                            setLong(upd, next++, s == null ? null : s.rowGroupsScanned());
+                            setLong(upd, next++, s == null ? null : s.rowGroupsTotal());
+                            setLong(upd, next++, s == null ? null : s.bytesRead());
+                            setLong(upd, next++, s == null ? null : s.bytesWritten());
+                            setLong(upd, next++, s == null ? null : s.memoryAllocated());
+                            setLong(upd, next++, s == null ? null : s.peakBufferMemory());
+                            setLong(upd, next++, s == null ? null : s.bytesSpilled());
+                        }
+                        upd.setLong(next, r.ID());
                         upd.execute();
                     }
                 });
+    }
+
+    private static void setLong(PreparedStatement statement, int index, Long value) throws SQLException {
+        if (value == null) {
+            statement.setNull(index, Types.BIGINT);
+        } else {
+            statement.setLong(index, value);
+        }
+    }
+
+    private static void setDouble(PreparedStatement statement, int index, Double value) throws SQLException {
+        if (value == null) {
+            statement.setNull(index, Types.DOUBLE);
+        } else {
+            statement.setDouble(index, value);
+        }
     }
 
     static AuditHistoryWriter<APIHistoryRecord> forApiHistory(DBInstance dbInstance, Connection source,

@@ -75,6 +75,7 @@ public class Main {
         System.out.println("  --init_script               Specify system initialization script or directory. Default: none.");
         System.out.println("  --startup_script            Specify system startup script or directory. Default: none.");
         System.out.println("  --sql_history               Enable/disable SQL history feature (ON|OFF). Default: OFF.");
+        System.out.println("  --sql_history_stats         Also record execution statistics (rows/bytes scanned, IO, CPU, memory) in SQL history (ON|OFF). Default: OFF.");
         System.out.println("  --query_result_cache_size   Set maximum API query result cache size (bytes).");
         System.out.println("  --data_service_schema       Specify predefined data service schema. Default: none.");
         System.out.println("  --data_service_history      Enable/disable API history feature (ON|OFF). Default: OFF.");
@@ -279,6 +280,10 @@ public class Main {
             if (appOptions.containsKey("sql_history"))
             {
                 serverConfiguration.setSqlHistory(appOptions.get("sql_history"));
+            }
+            if (appOptions.containsKey("sql_history_stats"))
+            {
+                serverConfiguration.setSqlHistoryStats(appOptions.get("sql_history_stats"));
             }
             if (appOptions.containsKey("pid"))
             {

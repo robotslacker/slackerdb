@@ -557,10 +557,11 @@ public class ExecuteRequest extends PostgresRequest {
             // 发送并刷新返回消息
             PostgresMessage.writeAndFlush(ctx, CommandComplete.class.getSimpleName(), out, this.dbInstance.logger);
 
-            // 更新SQL历史信息
+            // 更新SQL历史信息（语句已在会话连接上执行完，可以带上执行统计）。
+            // portal 分批续取时，统计属于整条语句，记在最后一批的历史记录上。
             if (nSqlHistoryId != -1)
             {
-                updateSqlHistory(nSqlHistoryId, 0, nRowsAffected, "");
+                updateSqlHistory(ctx, nSqlHistoryId, 0, nRowsAffected, "", executeSQL);
             }
         }
         catch (PlSqlException e)

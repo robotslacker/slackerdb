@@ -174,6 +174,23 @@ locale=
 # Also recorded on READ_ONLY instances.
 sql_history=OFF
 
+# Also record execution statistics in SQL history (only when sql_history=ON)
+#  ON = record
+# OFF = disable (default)
+# Statements that ran successfully fill these SQL_HISTORY columns, taken from DuckDB's query-level profiling:
+#   ExecTime        execution time in DuckDB (seconds), without sending the result to the client
+#   CpuTime         time summed over threads (seconds); not the CPU time the operating system reports
+#   RowsScanned / BytesScanned          rows / data scanned
+#   RowGroupsScanned / RowGroupsTotal   row groups scanned / before filter pruning
+#   BytesRead / BytesWritten            bytes read from / written to files (S3 included)
+#   MemoryAllocated                     memory the statement allocated in total (cumulative, not a peak)
+#   PeakBufferMemory                    peak buffer memory of the whole process while it ran, concurrent queries included
+#   BytesSpilled                        bytes spilled to the temporary directory
+# The columns stay empty for failed statements and for statements the server answers itself
+# (SET, SHOW, transaction control, statements rewritten to nothing).
+# Overhead: about 0.01 to 0.1 ms per statement.
+sql_history_stats=OFF
+
 # Minimum idle connections in pool
 connection_pool_minimum_idle=3
 

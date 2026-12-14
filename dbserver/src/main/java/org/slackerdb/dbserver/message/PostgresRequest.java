@@ -3,7 +3,10 @@ package org.slackerdb.dbserver.message;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.util.AttributeKey;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
+import org.slackerdb.dbserver.entity.SqlStats;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.server.SqlStatsCollector;
 
 import java.io.IOException;
 import java.text.MessageFormat;
@@ -125,6 +128,27 @@ public abstract class PostgresRequest {
      */
     public void updateSqlHistory(long sqlHistoryId, int sqlCode, long affectedRows, String errorMsg)
     {
+        offerSqlHistoryUpdate(sqlHistoryId, sqlCode, affectedRows, errorMsg, null);
+    }
+
+    /**
+     * 与 {@link #updateSqlHistory(long, int, long, String)} 相同，并在 {@code sql_history_stats=ON} 时
+     * 附上这条语句的执行统计（见 {@link SqlStatsCollector}）。只在语句已经在会话连接上执行完、
+     * 并且执行成功时调用：{@code executedSql} 是交给 DuckDB 执行的那条 SQL，用来核对统计确实属于它。
+     */
+    public void updateSqlHistory(ChannelHandlerContext ctx, long sqlHistoryId, int sqlCode, long affectedRows,
+                                 String errorMsg, String executedSql)
+    {
+        SqlStats stats = null;
+        if (sqlHistoryId > 0 && this.dbInstance.serverConfiguration.isSqlHistoryStatsEnabled()) {
+            DBSession session = this.dbInstance.getSession(getCurrentSessionId(ctx));
+            stats = session == null ? null : SqlStatsCollector.collect(session.dbConnection, executedSql);
+        }
+        offerSqlHistoryUpdate(sqlHistoryId, sqlCode, affectedRows, errorMsg, stats);
+    }
+
+    private void offerSqlHistoryUpdate(long sqlHistoryId, int sqlCode, long affectedRows, String errorMsg, SqlStats stats)
+    {
         // 更新SQL执行历史
         if (this.dbInstance.serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
             SQLHistoryRecord sqlHistoryRecord =
@@ -140,7 +164,8 @@ public abstract class PostgresRequest {
                             LocalDateTime.now(),
                             sqlCode,
                             affectedRows,
-                            errorMsg
+                            errorMsg,
+                            stats
                     );
             this.dbInstance.sqlHistoryList.offer(sqlHistoryRecord);
         }

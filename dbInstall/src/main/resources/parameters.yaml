@@ -96,6 +96,11 @@ parameters:
     type: choice
     choices: ["ON", "OFF"]
     advanced: true
+  - key: sql_history_stats
+    mutability: restart
+    type: choice
+    choices: ["ON", "OFF"]
+    advanced: true
   - key: data_service_history
     mutability: restart
     type: choice

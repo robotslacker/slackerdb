@@ -545,8 +545,8 @@ public class QueryRequest  extends PostgresRequest {
                 querySession.endTransaction();
             }
 
-            // 语句执行完毕（成功），用最终行数收尾审计
-            updateSqlHistory(sqlHistoryId, 0, nAffectedRows, null);
+            // 语句执行完毕（成功），用最终行数收尾审计（并带上执行统计）
+            updateSqlHistory(ctx, sqlHistoryId, 0, nAffectedRows, null, sql);
 
             CommandComplete commandComplete = new CommandComplete(this.dbInstance);
             // 命令标签由 CommandTag 统一生成：只有 DML/查询系列带行数，

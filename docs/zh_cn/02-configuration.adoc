@@ -161,6 +161,22 @@ locale=
 # 只读实例同样记录。
 sql_history=OFF
 
+# SQL 历史是否同时记录执行统计（只在 sql_history=ON 时生效）
+#  ON = 记录
+# OFF = 不记录（默认）
+# 成功执行的语句会填写 SQL_HISTORY 的这些列，取自 DuckDB 的查询级 profiling：
+#   ExecTime        DuckDB 执行耗时（秒），不含把结果发给客户端的时间
+#   CpuTime         各线程耗时之和（秒），不是操作系统统计的 CPU 时间
+#   RowsScanned / BytesScanned          扫描的行数 / 数据量
+#   RowGroupsScanned / RowGroupsTotal   实际扫描的 row group 数 / 过滤裁剪前的总数
+#   BytesRead / BytesWritten            读写文件的字节数（含 S3）
+#   MemoryAllocated                     本条语句累计分配的内存（累计值，不是峰值）
+#   PeakBufferMemory                    执行期间整个进程缓冲区的峰值，有并发查询时包含它们
+#   BytesSpilled                        溢出到临时目录的字节数
+# 执行失败、被改写成空语句或由服务端直接应答的语句（SET、SHOW、事务控制等）这些列为空。
+# 开销：每条语句约多 0.01～0.1 毫秒。
+sql_history_stats=OFF
+
 # 连接池中的最小空闲连接数
 connection_pool_minimum_idle=3
 

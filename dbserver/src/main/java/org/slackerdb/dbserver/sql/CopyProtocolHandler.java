@@ -502,7 +502,7 @@ public final class CopyProtocolHandler {
         copyOutReady.process(ctx, request, out);
         PostgresMessage.writeAndFlush(ctx, ReadyForQuery.class.getSimpleName(), out, dbInstance.logger);
 
-        request.updateSqlHistory(sqlHistoryId, 0, exportedRows, null);
+        request.updateSqlHistory(ctx, sqlHistoryId, 0, exportedRows, null, querySql);
 
         dbInstance.logger.debug("[SERVER][COPY       ] COPY OUT finished: type=[{}] rows={} format=[{}]",
                 copyType, exportedRows, copyDialect.format);

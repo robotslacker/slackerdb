@@ -108,6 +108,7 @@ public class ServerConfiguration {
     private final String default_startup_script = "";
     // 默认不记录SQL执行历史信息
     private final String default_sqlHistory = "OFF";
+    private final String default_sqlHistoryStats = "OFF";
     // 默认不记录API执行历史信息
     private final String default_data_service_history = "OFF";
     // 默认设置系统默认的语言集
@@ -190,6 +191,7 @@ public class ServerConfiguration {
     private String   init_script;
     private String   startup_script;
     private String   sqlHistory;
+    private String   sqlHistoryStats;
     private String   data_service_history;
     private Locale   locale;
     private String   pid;
@@ -241,6 +243,7 @@ public class ServerConfiguration {
         init_script = default_init_script;
         startup_script = default_startup_script;
         sqlHistory = default_sqlHistory;
+        sqlHistoryStats = default_sqlHistoryStats;
         locale = default_locale;
         pid = default_pid;
         max_connections = default_max_connections;
@@ -512,6 +515,13 @@ public class ServerConfiguration {
                         sqlHistory = this.default_sqlHistory;
                     } else {
                         setSqlHistory(entry.getValue().toString().trim());
+                    }
+                }
+                case "SQL_HISTORY_STATS" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        sqlHistoryStats = this.default_sqlHistoryStats;
+                    } else {
+                        setSqlHistoryStats(entry.getValue().toString().trim());
                     }
                 }
                 case "DATA_SERVICE_SCHEMA" -> {
@@ -979,6 +989,18 @@ public class ServerConfiguration {
         return sqlHistory;
     }
 
+    /** {@code sql_history_stats} 的配置值（ON / OFF）。只有 {@code sql_history=ON} 时才生效，见 {@link #isSqlHistoryStatsEnabled()}。 */
+    public String getSqlHistoryStats()
+    {
+        return sqlHistoryStats;
+    }
+
+    /** SQL 历史是否同时记录执行统计：{@code sql_history} 与 {@code sql_history_stats} 都为 ON。 */
+    public boolean isSqlHistoryStatsEnabled()
+    {
+        return "ON".equalsIgnoreCase(sqlHistory) && "ON".equalsIgnoreCase(sqlHistoryStats);
+    }
+
     public String getDataServiceHistory()
     {
         return data_service_history;
@@ -1386,6 +1408,17 @@ public class ServerConfiguration {
         else
         {
             throw new ServerException("[SERVER] Invalid config of sqlHistory. ON or OFF only.");
+        }
+    }
+
+    public void setSqlHistoryStats(String pSqlHistoryStats)
+    {
+        if (pSqlHistoryStats.trim().equalsIgnoreCase("ON") || pSqlHistoryStats.trim().equalsIgnoreCase("OFF")) {
+            sqlHistoryStats = pSqlHistoryStats.trim().toUpperCase();
+        }
+        else
+        {
+            throw new ServerException("[SERVER] Invalid config of sqlHistoryStats. ON or OFF only.");
         }
     }
 

@@ -4,6 +4,7 @@ import io.netty.channel.ChannelHandlerContext;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.*;
+import org.slackerdb.dbserver.server.SqlStatsCollector;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.common.utils.Utils;
 
@@ -194,6 +195,17 @@ public class StartupRequest  extends PostgresRequest {
             // 发送客户端时区，这里一并落到 DuckDB 会话，保证 RETURNING/COPY/SHOW timezone 一致。
             ZoneId effectiveZone = applySessionTimeZone(conn, startupOptions.get("TimeZone"));
             effectiveTimeZone = effectiveZone.getId();
+
+            // sql_history_stats=ON：在会话自己的连接上打开查询级 profiling，供 SQL 历史记录执行统计
+            // 失败只记告警：统计是附加信息，不能让会话因此建立失败
+            if (this.dbInstance.serverConfiguration.isSqlHistoryStatsEnabled()) {
+                try {
+                    SqlStatsCollector.enable(conn);
+                } catch (SQLException statsException) {
+                    this.dbInstance.logger.warn("[SERVER] Cannot enable profiling for SQL history statistics: {}",
+                            statsException.getMessage());
+                }
+            }
 
             // 记录会话信息
             int sessionId = getCurrentSessionId(ctx);
