@@ -40,8 +40,8 @@
 
 === 如何在离线环境上进行开发
 
-离线包插件的源码在独立仓库 https://gitee.com/RobotSlacker/javatools 。
-在联网机器上安装一次插件，然后生成 `offline/javarepo` 和 `offline/npmrepo`：
+离线包插件（offline-package-maven-plugin 1.1.0，版本由根 `pom.xml` 的 `offline-package-maven-plugin.version` 决定）
+的源码在独立仓库 https://gitee.com/RobotSlacker/javatools 。在联网机器上安装一次插件，然后生成 `offline/javarepo` 和 `offline/npmrepo`：
 
 ....
     git clone https://gitee.com/RobotSlacker/javatools.git
@@ -62,7 +62,7 @@ import 的 BOM，以及 Maven 收集依赖时会读取的每一个候选版本�
 `[WARNING] The POM for ... is missing, no dependency information available`；
 若某个必需的 POM 无法打包，生成过程会直接失败，而不是产出一个不完整的离线包。
 在生成机器上解压 `javarepo.zip` 后，可重新校验这份闭包：
-`mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.0.0:verify`。
+`mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.1.0:verify`。
 
 落选候选版本的 jar 也一并打包（`-Doffline.candidate.jars`，默认开启，约 25 MB）。
 Maven 构建本工程时永远不会解析它们，但离线改了模块 POM、或解析顺序换了版本时，

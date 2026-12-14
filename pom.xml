@@ -14,6 +14,8 @@
             版本只在这里维护；升级时先在 javatools 中 mvn install 对应版本，再改这里。
         -->
         <installer-framework.version>1.1.0</installer-framework.version>
+        <!-- 外部工具（javatools 仓库）：生成离线包的 Maven 插件，版本同样只在这里维护 -->
+        <offline-package-maven-plugin.version>1.1.0</offline-package-maven-plugin.version>
         <spring-boot.version>4.1.1</spring-boot.version>
 
         <!-- JDK21 关键运行时组件：版本在这里统一仲裁，模块里不再各写各的 -->
@@ -303,7 +305,7 @@
                 <plugin>
                     <groupId>org.robotslacker.tools</groupId>
                     <artifactId>offline-package-maven-plugin</artifactId>
-                    <version>1.0.0</version>
+                    <version>${offline-package-maven-plugin.version}</version>
                 </plugin>
             </plugins>
         </pluginManagement>

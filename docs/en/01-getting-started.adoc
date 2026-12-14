@@ -45,7 +45,8 @@
 
 === How to develop in an offline environment
 
-The offline-package plugin lives in its own repository,
+The offline-package plugin (offline-package-maven-plugin 1.1.0; the version is set by
+`offline-package-maven-plugin.version` in the root `pom.xml`) lives in its own repository,
 https://gitee.com/RobotSlacker/javatools. On a machine with network access, install the plugin
 once and generate `offline/javarepo` and `offline/npmrepo`:
 
@@ -71,7 +72,7 @@ reads while collecting, including the ones dropped by nearest-wins mediation). A
 therefore never degrades to `[WARNING] The POM for ... is missing, no dependency information
 available`; if a required POM cannot be packaged, the collection fails instead of shipping an
 incomplete package. Unpack `javarepo.zip` and re-check the closure on the generating machine
-with `mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.0.0:verify`.
+with `mvn -o -N org.robotslacker.tools:offline-package-maven-plugin:1.1.0:verify`.
 
 The jars of the losing candidate versions are packaged as well (`offline.candidate.jars`, on by
 default, about 25 MB). Maven never resolves them for this reactor, but they keep the repository
