@@ -18,6 +18,55 @@ When several dbservers share one DuckLake (`data_dir=:ducklake:`), how they work
 
 The split exists because moraine allows a single writer, so SlackerDB has to run the election and the failover itself. PostgreSQL and the other metadata services accept many writers and keep themselves available (for example with PostgreSQL's own primary/replica failover).
 
+[[cluster-compare]]
+=== How the two differ
+
+[cols="2,4,4",options="header"]
+|===
+| | moraine cluster | Other metadata (PostgreSQL, quack, ...)
+
+| Where the metadata lives
+| On object storage (S3) or a local path, with **no dedicated metadata node**. The node that acts as primary and serves the metadata to the others is chosen by the lease; any node can be it
+| In a separate metadata service (PostgreSQL, MySQL, a quack server) that has to be deployed and operated on its own, and kept highly available by you
+
+| Scaling out and in
+| Add and remove nodes at will: a new node joins by starting with the same configuration, a stopped node simply leaves, and the other nodes need no configuration change or restart. Nodes keep no local state: wipe a node's local directory, restart it, and it rejoins
+| SlackerDB nodes can be added and removed at will too; the capacity and availability of the metadata service are planned separately
+
+| Periodic maintenance
+| **Built-in automatic maintenance**: every 10 minutes it expires old snapshots, flushes inlined data, merges small files and cleans up old files. It runs on the primary only and carries on after a failover, see <<cluster-maintenance>>
+| No automatic maintenance. Run DuckLake's maintenance functions yourself on a schedule (such as `ducklake_expire_snapshots`, `ducklake_merge_adjacent_files`, `ducklake_cleanup_old_files`), or the metadata and the small files keep growing
+
+| Writes
+| Single writer: every commit goes through the primary, so write throughput is limited to one node; queries run locally on every node
+| Multiple writers: every node commits to the metadata service directly; DuckLake's transactions handle conflicts (a conflicting transaction gets an error and the client retries)
+
+| Failures and failover
+| When the primary fails SlackerDB elects a new one; writes pause for about 6–10 seconds, and connections on the old primary and on the node taking over must reconnect, see <<cluster-reconnect>>. When the object storage is unavailable the whole cluster stops writing
+| SlackerDB elects nothing and fails over nothing: a failed SlackerDB node does not affect the others. When the metadata service is unavailable no node can read or write; availability depends entirely on the metadata service
+
+| Extra cost per query
+| A member fetches the snapshot, table schema and file list from the primary for each query (3–4 requests), about 8 ms more for a point query
+| Each query fetches the same information from the metadata service; the cost depends on the network to it and its load
+
+| Dependencies
+| Only object storage with conditional writes, and the same moraine extension file on every node
+| The metadata service, plus shared storage every node can reach (S3 or NFS)
+
+| Maturity
+| moraine is a third-party extension that still relies on changes not yet merged upstream (a fork build is used). The DuckLake REST protocol the members use may still change before DuckLake is released, and different builds are not guaranteed to work together. DuckLake branching is not supported
+| **The metadata kinds DuckLake officially supports**, proven by wider use and more robust; services such as PostgreSQL bring mature high availability and backup of their own
+
+| Deployment and upgrades
+| Every node must run the same SlackerDB version and the same extension file; upgrade them together with a full stop. The installer does not support it yet
+| Can be deployed and managed with the installer, see <<dbinstall-chapter>>. Several databases share one metadata service through `ducklake_metadata_schema`
+|===
+
+Choosing:
+
+* For stability, when you already run (or are willing to run) a metadata service such as PostgreSQL, or when writes come from several nodes: use the other metadata kinds.
+* When you do not want to run a metadata service, have only object storage, and want nodes to scale freely with the lake maintained automatically: use a moraine cluster, accepting a single writer and a short pause on failover.
+
 [[cluster-direct]]
 === Other metadata: every node reads and writes directly
 
