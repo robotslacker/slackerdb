@@ -42,6 +42,8 @@ public class ServerConfiguration {
     private final String default_ducklake_meta = "";
     // 数据湖数据路径（仅 data_dir=:ducklake: 时使用，可为空）
     private final String default_ducklake_path = "";
+    // 数据湖在网络元数据服务中使用的 schema（为空：元数据服务的缺省 schema）
+    private final String default_ducklake_metadata_schema = "";
     // 内存模式和文件模式的默认值不同
     // 内存模式: 系统的临时目录
     // 文件模式: 等同data_dir
@@ -165,6 +167,7 @@ public class ServerConfiguration {
     private String   data_dir;
     private String   ducklake_meta;
     private String   ducklake_path;
+    private String   ducklake_metadata_schema;
     private String   temp_dir;
 
     private String   extension_dir;
@@ -225,6 +228,7 @@ public class ServerConfiguration {
         data_dir = default_data_dir;
         ducklake_meta = default_ducklake_meta;
         ducklake_path = default_ducklake_path;
+        ducklake_metadata_schema = default_ducklake_metadata_schema;
         temp_dir = default_temp_dir;
         extension_dir = default_extension_dir;
 
@@ -349,6 +353,7 @@ public class ServerConfiguration {
                         setDucklakePath(entry.getValue().toString());
                     }
                 }
+                case "DUCKLAKE_METADATA_SCHEMA" -> setDucklakeMetadataSchema(entry.getValue().toString());
                 case "TEMP_DIR" -> {
                     if (entry.getValue().toString().isEmpty()) {
                         temp_dir = this.default_temp_dir;
@@ -812,6 +817,12 @@ public class ServerConfiguration {
         return ducklake_path;
     }
 
+    /** 数据湖在网络元数据服务中的 schema；为空表示元数据服务的缺省 schema。 */
+    public String getDucklakeMetadataSchema()
+    {
+        return ducklake_metadata_schema;
+    }
+
     public String getMemory_limit()
     {
         return memory_limit;
@@ -1221,6 +1232,39 @@ public class ServerConfiguration {
     public void setDucklakePath(String pDucklakePath)
     {
         ducklake_path = pDucklakePath == null ? this.default_ducklake_path : pDucklakePath.trim();
+    }
+
+    /** 系统 lake 的 schema 前缀：设置了 ducklake_metadata_schema=X 时，系统 lake 用 slackerdb_sys_X。 */
+    public static final String SYSTEM_METADATA_SCHEMA_PREFIX = "slackerdb_sys";
+
+    /**
+     * PostgreSQL 标识符最长 63 字节，超出会被静默截断（不同的库可能截成同一个 schema）。
+     * 系统 lake 的 schema 是 {@code slackerdb_sys_<schema>}，所以这里最多 63 - 14 = 49 个字符。
+     */
+    public static final int MAX_DUCKLAKE_METADATA_SCHEMA_LENGTH = 63 - SYSTEM_METADATA_SCHEMA_PREFIX.length() - 1;
+
+    /**
+     * 设置数据湖在网络元数据服务（PostgreSQL、quack、MySQL）中使用的 schema。
+     *
+     * <p>多个数据库共用同一个元数据服务时，每个库必须用不同的 schema，否则它们会挂载到同一个 DuckLake catalog。
+     * 只允许小写字母开头、小写字母/数字/下划线，最长 {@value #MAX_DUCKLAKE_METADATA_SCHEMA_LENGTH} 个字符，
+     * 且不能以 {@code slackerdb_sys} 开头（保留给系统 lake）。为空表示元数据服务的缺省 schema。</p>
+     */
+    public void setDucklakeMetadataSchema(String pSchema)
+    {
+        String schema = pSchema == null ? "" : pSchema.trim();
+        if (!schema.isEmpty()) {
+            if (!schema.matches("[a-z][a-z0-9_]*") || schema.length() > MAX_DUCKLAKE_METADATA_SCHEMA_LENGTH) {
+                throw new ServerException("ducklake_metadata_schema must start with a lowercase letter, contain only"
+                        + " lowercase letters, digits and underscores, and be at most "
+                        + MAX_DUCKLAKE_METADATA_SCHEMA_LENGTH + " characters: " + schema);
+            }
+            if (schema.startsWith(SYSTEM_METADATA_SCHEMA_PREFIX)) {
+                throw new ServerException("ducklake_metadata_schema must not start with '"
+                        + SYSTEM_METADATA_SCHEMA_PREFIX + "' (reserved for the system lake): " + schema);
+            }
+        }
+        ducklake_metadata_schema = schema;
     }
 
     public void setMax_workers(String pMax_workers) throws ServerException

@@ -426,6 +426,90 @@ class DbInstallTest {
         assertTrue(anyPrivileged(run, "n1", "systemctl restart slackerdb-sales-server"));
     }
 
+    private static String clusterCreate(String name) {
+        return CLUSTER.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: %s
+                  type: cluster-lake
+                """.formatted(name);
+    }
+
+    /** 回归：多个 cluster-lake 库共用一个元数据库时，每个库必须有自己的 schema，否则挂到同一个 DuckLake catalog。 */
+    @Test
+    void clusterLakeDatabasesGetTheirOwnMetadataSchema() {
+        ok(CLUSTER);
+        TestRun sales = ok(clusterCreate("sales").replace("type: cluster-lake", """
+                type: cluster-lake
+                  server:
+                    port: 14309
+                    portX: 14310"""));
+        TestRun orders = ok(clusterCreate("orders").replace("type: cluster-lake", """
+                type: cluster-lake
+                  server:
+                    port: 14409
+                    portX: 14410
+                  proxy:
+                    port: 4420
+                    portX: 4421"""));
+        String salesConf = sales.read("slackerdb/databases/sales/dbserver.conf");
+        String ordersConf = orders.read("slackerdb/databases/orders/dbserver.conf");
+        assertTrue(salesConf.contains("ducklake_metadata_schema=sales\n"), salesConf);
+        assertTrue(ordersConf.contains("ducklake_metadata_schema=orders\n"), ordersConf);
+        assertTrue(sales.read("slackerdb/databases/sales/instance.yaml").contains("metadataSchema: sales"));
+        // 单机类型的库不需要（本地元数据文件本来就每个库一个）
+        TestRun local = ok(CLUSTER.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: solo
+                  type: standalone-lake
+                  nodes: [n1]
+                  server:
+                    port: 14509
+                    portX: 14510
+                    dataDir: ${root}/data
+                  proxy:
+                    enabled: false
+                """);
+        assertFalse(local.read("slackerdb/databases/solo/dbserver.conf").contains("ducklake_metadata_schema"));
+    }
+
+    /** 修复前创建的库没有 schema：重复创建、在更多节点上创建都沿用“没有 schema”，不会挂到一个空的新 catalog。 */
+    @Test
+    void clusterLakeCreatedBeforeTheFixKeepsNoSchema() throws Exception {
+        ok(CLUSTER);
+        ok(clusterCreate("sales"));
+        Path yaml = tester.root().resolve("slackerdb/databases/sales/instance.yaml");
+        Path conf = tester.root().resolve("slackerdb/databases/sales/dbserver.conf");
+        Files.writeString(yaml, Files.readString(yaml).replace("metadataSchema: sales\n", ""));
+        Files.writeString(conf, Files.readString(conf).replace("ducklake_metadata_schema=sales\n", ""));
+
+        int before = privilegedCount("n1");
+        ok(clusterCreate("sales"));
+        assertTrue(privilegedSince("n1", before).isEmpty(), "定义相同（都没有 schema），跳过");
+        assertFalse(Files.readString(conf).contains("ducklake_metadata_schema"));
+
+        ok(CLUSTER.replace("operation: install", "operation: alterDatabase") + """
+                database:
+                  name: sales
+                  params:
+                    threads: 4
+                """);
+        String altered = Files.readString(conf);
+        assertTrue(altered.contains("threads=4"), altered);
+        assertFalse(altered.contains("ducklake_metadata_schema"), "修改配置也不会加上 schema");
+    }
+
+    @Test
+    void clusterLakeNameRules() {
+        ok(CLUSTER);
+        TestRun run = tester.run(clusterCreate("a".repeat(50)));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("最长 49 个字符"), run.output());
+        ok(clusterCreate("a".repeat(49)));
+        run = tester.run(clusterCreate("slackerdb_sys_x"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("保留"), run.output());
+    }
+
     @Test
     void singleNodeTypeInClusterNeedsOneNode() {
         ok(CLUSTER);

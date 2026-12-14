@@ -39,6 +39,9 @@ src/main/resources/
 节点上的布局（设计 4.3）：`databases/<库>/{instance.yaml,dbserver.conf,dbproxy.conf}`、`node/dbdesk.env`、
 `node/dbdesk-profiles.json`、`service/`、`logs/<库>/`。`instance.yaml` 是实例在该节点上的唯一事实源
 （不含任何敏感值），没有全局 Inventory（D6）。
+cluster-lake 库在共享元数据库中各用一个 schema：`instance.yaml` 的 `metadataSchema`（新建时 = 库名），写入
+`dbserver.conf` 的 `ducklake_metadata_schema`（dbserver 的系统 lake 随之用 `slackerdb_sys_<库名>`）。没有这一项的
+`instance.yaml`（修复前创建的库）保持不设置，createDatabase 在更多节点上建同一个库时沿用已有节点的值。
 
 ## 安全要点
 

@@ -95,6 +95,15 @@ public class DatabasePage extends FormPage {
                 if (existing != null && existing.type() != type) {
                     return Result.error(Keys.DB_NAME, msg("page.database.exists", name, existing.type().value()));
                 }
+                if (name.startsWith(Instance.SYSTEM_SCHEMA_PREFIX)) {
+                    return Result.error(Keys.DB_NAME, msg("page.database.name.reserved", name));
+                }
+                if (type == DbType.CLUSTER_LAKE && name.length() > Instance.MAX_CLUSTER_NAME) {
+                    return Result.error(Keys.DB_NAME, msg("page.database.name.tooLong", Instance.MAX_CLUSTER_NAME));
+                }
+                // 在其他节点上已有这个库时沿用它的元数据 schema（修复前创建的库没有 schema），保证各节点挂到同一个 catalog
+                set(Keys.INTERNAL_METADATA_SCHEMA, existing != null && existing.type() == DbType.CLUSTER_LAKE
+                        ? (existing.metadataSchema() == null ? Keys.NO_METADATA_SCHEMA : existing.metadataSchema()) : null);
             }
             case DROP_DATABASE, ALTER_DATABASE -> {
                 boolean found = inv.entrySet().stream()

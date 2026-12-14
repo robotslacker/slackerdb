@@ -76,5 +76,11 @@ public final class Keys {
     public static final String INTERNAL_ALTER_LOADED = "_internal.alterLoaded";
     /** alterDatabase：修改前的定义（instance.yaml 文本），用来判断哪些项变了。 */
     public static final String INTERNAL_ALTER_BEFORE = "_internal.alterBefore";
-    /** 共享存储探针的本次运行标识。 */
+    /**
+     * createDatabase：这个库在其他节点上已有时，沿用那里的元数据 schema（{@link #NO_METADATA_SCHEMA}：
+     * 没有 schema，即修复前创建的库）。未设置时新建的 cluster-lake 库用库名作 schema。
+     */
+    public static final String INTERNAL_METADATA_SCHEMA = "_internal.metadataSchema";
+    /** {@link #INTERNAL_METADATA_SCHEMA} 的“没有 schema”（变量不能存空串：空串等于未设置）。 */
+    public static final String NO_METADATA_SCHEMA = "-";
 }

@@ -31,6 +31,15 @@ public final class Instance {
     public static final java.util.Set<String> RESERVED = java.util.Set.of("memory", "sys", "system", "temp",
             "main", "admin", "status", "capabilities", "health");
 
+    /**
+     * cluster-lake 库名最长 49 个字符：库名同时是它在共享元数据库里的 schema，dbserver 的系统 lake 用
+     * {@code slackerdb_sys_<库名>}，PostgreSQL 标识符最长 63 字节（超出会被静默截断）。
+     */
+    public static final int MAX_CLUSTER_NAME = 49;
+
+    /** 保留给 dbserver 系统 lake 的 schema 前缀，库名不能以它开头。 */
+    public static final String SYSTEM_SCHEMA_PREFIX = "slackerdb_sys";
+
     /** 代理发现后端用的组播组（端口取数据库服务端口，每个库各用一个）。 */
     public static final String DISCOVERY_GROUP = "239.255.66.66";
 
@@ -48,6 +57,8 @@ public final class Instance {
     private int proxyPortX;
     private String proxyJvmOpts;
     private String discovery;
+    /** cluster-lake：在共享元数据库中的 schema（dbserver 的 ducklake_metadata_schema）；null 表示不设置。 */
+    private String metadataSchema;
 
     /**
      * 按响应文件中的 {@code database.*} 变量生成。
@@ -66,6 +77,12 @@ public final class Instance {
         i.port = intOr(v.apply(Keys.SERVER_PORT), 0);
         i.portX = intOr(v.apply(Keys.SERVER_PORTX), 0);
         i.dataDir = i.type.isSingleNode() ? blankToNull(v.apply(Keys.SERVER_DATADIR)) : null;
+        if (i.type == DbType.CLUSTER_LAKE) {
+            // 多个 cluster-lake 库共用一个元数据库：每个库一个 schema，否则它们会挂到同一个 DuckLake catalog
+            String inherited = v.apply(Keys.INTERNAL_METADATA_SCHEMA);
+            i.metadataSchema = inherited == null ? i.name
+                    : Keys.NO_METADATA_SCHEMA.equals(inherited) ? null : inherited;
+        }
         i.memoryLimit = blankToNull(v.apply(Keys.SERVER_MEMORY));
         i.jvmOpts = blankToNull(v.apply(Keys.SERVER_JVM));
         for (ParamDef p : catalog.all()) {
@@ -117,6 +134,8 @@ public final class Instance {
         i.type = DbType.of(str(m.get("type")))
                 .orElseThrow(() -> new IllegalArgumentException(Messages.get("instance.badType", str(m.get("type")))));
         i.createdAt = str(m.get("createdAt"));
+        // 修复前创建的 cluster-lake 库没有这一项：保持不设置，否则会挂到一个空的新 catalog 上
+        i.metadataSchema = str(m.get("metadataSchema"));
         Map<?, ?> server = map(m.get("server"));
         i.port = intOr(server.get("port"), 0);
         i.portX = intOr(server.get("portX"), 0);
@@ -159,6 +178,9 @@ public final class Instance {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("name", name);
         root.put("type", type.value());
+        if (metadataSchema != null) {
+            root.put("metadataSchema", metadataSchema);
+        }
         Map<String, Object> server = new LinkedHashMap<>();
         server.put("port", port);
         server.put("portX", portX);
@@ -307,6 +329,10 @@ public final class Instance {
 
     public String proxyJvmOpts() {
         return proxyJvmOpts;
+    }
+
+    public String metadataSchema() {
+        return metadataSchema;
     }
 
     public String discovery() {

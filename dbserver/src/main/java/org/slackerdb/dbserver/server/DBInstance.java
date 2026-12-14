@@ -615,7 +615,7 @@ public class DBInstance {
                             serverConfiguration.getDucklakePath(),
                             instanceName,
                             ducklakeReadOnly,
-                            moraineOptions.options());
+                            userLakeOptions(serverConfiguration, moraineOptions.options()));
                     dataFilePath = "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta());
                 }
                 databaseFirstOpened = true;
@@ -1009,7 +1009,7 @@ public class DBInstance {
             List<String> extraOptions = new ArrayList<>();
             if (supportsMetaQuery(meta.path())) {
                 // 网络元数据服务：同一个元数据库里用单独的 schema 存放系统 lake。
-                extraOptions.add("METADATA_SCHEMA '" + SYSTEM_DUCKLAKE_METADATA_SCHEMA + "'");
+                extraOptions.add("METADATA_SCHEMA '" + systemMetadataSchema(configuration) + "'");
             }
             // 系统湖（审计历史等）同样持续产生快照，与业务湖用同一组 moraine 选项
             extraOptions.addAll(moraineLakeOptions(configuration, false).options());
@@ -1035,8 +1035,29 @@ public class DBInstance {
                 parseDucklakeMeta(configuration.getDucklakeMeta()).options().keySet(), readOnly);
     }
 
-    /** 网络元数据服务下，系统 lake 使用的元数据 schema。 */
-    static final String SYSTEM_DUCKLAKE_METADATA_SCHEMA = "slackerdb_sys";
+    /** 网络元数据服务下，系统 lake 使用的元数据 schema（没有设置 ducklake_metadata_schema 时）。 */
+    static final String SYSTEM_DUCKLAKE_METADATA_SCHEMA = ServerConfiguration.SYSTEM_METADATA_SCHEMA_PREFIX;
+
+    /**
+     * 系统 lake 的元数据 schema：设置了 {@code ducklake_metadata_schema=X} 时为 {@code slackerdb_sys_X}，
+     * 这样共用一个元数据服务的多个库，系统 lake 也各自独立；否则为 {@code slackerdb_sys}（与之前相同）。
+     */
+    static String systemMetadataSchema(ServerConfiguration configuration) {
+        String schema = configuration.getDucklakeMetadataSchema();
+        return schema == null || schema.isEmpty()
+                ? SYSTEM_DUCKLAKE_METADATA_SCHEMA : SYSTEM_DUCKLAKE_METADATA_SCHEMA + "_" + schema;
+    }
+
+    /** 业务 lake 的挂载选项：{@code ducklake_metadata_schema} 对应的 METADATA_SCHEMA，加上 moraine 维护选项。 */
+    static List<String> userLakeOptions(ServerConfiguration configuration, List<String> moraineOptions) {
+        List<String> options = new ArrayList<>();
+        String schema = configuration.getDucklakeMetadataSchema();
+        if (schema != null && !schema.isEmpty()) {
+            options.add("METADATA_SCHEMA '" + schema + "'");
+        }
+        options.addAll(moraineOptions);
+        return options;
+    }
 
     /**
      * 系统 lake 的元数据地址。
@@ -1191,6 +1212,12 @@ public class DBInstance {
                     "data must be specified when data_dir is '" + ServerConfiguration.DUCKLAKE_DATA_DIR + "'!");
         }
         DucklakeMetaSpec meta = parseDucklakeMeta(configuration.getDucklakeMeta());
+        String metadataSchema = configuration.getDucklakeMetadataSchema();
+        if (metadataSchema != null && !metadataSchema.isEmpty() && !supportsMetaQuery(meta.path())) {
+            // 本地元数据文件本来就每个库一个；moraine 不是按 schema 组织的
+            throw new ServerException("ducklake_metadata_schema is only supported with a network metadata service"
+                    + " (postgres:, quack:, mysql:), not with " + redactDucklakeMeta(configuration.getDucklakeMeta()));
+        }
         // lake.moraine.* 写错时在挂载前报错
         moraineLakeOptions(configuration, false);
         if (isQuackMetadataPath(meta.path())
