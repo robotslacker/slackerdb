@@ -1,6 +1,8 @@
 package org.slackerdb.dbserver.server;
 
+import org.slackerdb.dbmoraine.Moraine;
 import org.slackerdb.dbmoraine.MoraineLakeOptions;
+import org.slackerdb.dbmoraine.S3DataPath;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import org.duckdb.DuckDBConnection;
@@ -67,11 +69,11 @@ public class DBInstance {
     /** 挂载 DuckLake 之前执行的语句（加载扩展、创建 secret）。含凭据，不得记日志。 */
     private List<String> clusterPreAttachSql = List.of();
     /**
-     * {@code cluster.mode=rest} 的成员实例：实例库与系统库都经 DuckLake REST 挂载，地址为
+     * 集群的成员实例：实例库与系统库都经 DuckLake REST 挂载，地址为
      * {@code <restBaseUrl>/<catalog>}。为 null 时按 {@code ducklake_meta} 直接挂载。
      */
     private ClusterRest clusterRestMember;
-    /** {@code cluster.mode=rest} 的主节点：挂载后以 DuckLake REST 服务提供实例库与系统库。 */
+    /** 集群的主节点：挂载后以 DuckLake REST 服务提供实例库与系统库。 */
     private ClusterRest clusterRestServe;
     /** 正在运行的 REST 服务地址（不含 catalog 路径），停机时用来停止服务。 */
     private String clusterRestListen;
@@ -612,7 +614,7 @@ public class DBInstance {
                 } else {
                     attachString = buildDucklakeAttachSql(
                             serverConfiguration.getDucklakeMeta(),
-                            serverConfiguration.getDucklakePath(),
+                            S3DataPath.dataPathOf(serverConfiguration.getDucklakePath()),
                             instanceName,
                             ducklakeReadOnly,
                             userLakeOptions(serverConfiguration, moraineOptions.options()));
@@ -724,7 +726,7 @@ public class DBInstance {
                 logger.info("[SERVER][STARTUP    ] Instance mounted at DuckLake '{}' with data path '{}'.",
                         "ducklake:" + redactDucklakeMeta(serverConfiguration.getDucklakeMeta()),
                         serverConfiguration.getDucklakePath().isEmpty()
-                                ? "(default)" : serverConfiguration.getDucklakePath());
+                                ? "(default)" : S3DataPath.dataPathOf(serverConfiguration.getDucklakePath()));
             }
             else if (serverConfiguration.getData_Dir().trim().equalsIgnoreCase(":memory:")) {
                 if (this.serverConfiguration.getDataEncrypt())
@@ -905,7 +907,7 @@ public class DBInstance {
                         : describeSystemDatabase(serverConfiguration));
     }
 
-    /** {@code cluster.mode=rest} 成员实例挂载一个 catalog 的 SQL：{@code <url>/<catalog>}，catalog 名即服务端的前缀。 */
+    /** 集群成员实例挂载一个 catalog 的 SQL：{@code <url>/<catalog>}，catalog 名即服务端的前缀。 */
     static String buildRestAttachSql(ClusterRest rest, String catalog) {
         String sql = "ATTACH 'ducklake:rest:" + escapeSqlLiteral(rest.url() + "/" + catalog) + "' AS \""
                 + catalog.replace("\"", "\"\"") + "\"";
@@ -916,7 +918,7 @@ public class DBInstance {
     }
 
     /**
-     * {@code cluster.mode=rest} 主节点：以 DuckLake REST 服务提供实例库与系统库，前缀即 catalog 名。
+     * 集群主节点：以 DuckLake REST 服务提供实例库与系统库，前缀即 catalog 名。
      * 两个 catalog 共用一个端口：同一进程在同一端口上再 serve 一个 catalog，会加到同一个服务里。
      */
     /** 挂载完成、监听 PG 端口之前执行一次，见 {@link #setBeforeListen(Runnable)}。 */
@@ -930,7 +932,7 @@ public class DBInstance {
         this.beforeListen = hook;
     }
 
-    /** {@code cluster.mode=rest} 主节点所服务的实例库名，供 {@link #restartClusterRestServe()} 使用。 */
+    /** 集群主节点所服务的实例库名，供 {@link #restartClusterRestServe()} 使用。 */
     private volatile String clusterRestInstanceName;
 
     /**
@@ -1014,7 +1016,7 @@ public class DBInstance {
             // 系统湖（审计历史等）同样持续产生快照，与业务湖用同一组 moraine 选项
             extraOptions.addAll(moraineLakeOptions(configuration, false).options());
             return buildDucklakeAttachSql(systemDucklakeMeta(configuration.getDucklakeMeta()),
-                    systemDucklakePath(configuration.getDucklakePath()),
+                    systemDucklakePath(S3DataPath.dataPathOf(configuration.getDucklakePath())),
                     SYSTEM_CATALOG, false, extraOptions);
         }
         File file = systemDatabaseFile(configuration);
@@ -1071,14 +1073,20 @@ public class DBInstance {
         if (supportsMetaQuery(meta)) {
             return meta;
         }
+        String query = "";
+        if (Moraine.isMoraine(meta) && meta.indexOf('?') >= 0) {
+            // moraine 的查询串（如 rest_port）不属于路径
+            query = meta.substring(meta.indexOf('?'));
+            meta = meta.substring(0, meta.indexOf('?'));
+        }
         // 本地路径里的 '?' 是文件名的一部分（与 parseDucklakeMeta 的口径一致），不截断
         String path = meta;
         int nameStart = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
         int dot = path.lastIndexOf('.');
         if (dot <= nameStart) {
-            return path + "_sys";
+            return path + "_sys" + query;
         }
-        return path.substring(0, dot) + "_sys" + path.substring(dot);
+        return path.substring(0, dot) + "_sys" + path.substring(dot) + query;
     }
 
     /** 系统 lake 的数据目录：业务 lake 数据目录下的 {@code _sys/}；业务 lake 未指定时交给 DuckLake 默认。 */
@@ -1258,7 +1266,8 @@ public class DBInstance {
 
     /**
      * 解析 {@code ducklake_meta}：
-     * {@code quack:localhost:4054?token=123456&disable_ssl=true}。
+     * {@code quack:localhost:4054?token=123456&disable_ssl=true}。moraine 也可以带查询串，其中
+     * {@code rest_port} 是集群 REST 服务的端口，不转成 {@code META_*}。
      *
      * <p>{@code ?} 后面的参数统一转换成 {@code META_*}，因此接 PostgreSQL 时
      * 可以直接写 {@code ?user=...&password=...}，不需要再增加新的配置项。</p>
@@ -1266,7 +1275,8 @@ public class DBInstance {
     static DucklakeMetaSpec parseDucklakeMeta(String ducklakeMeta) {
         String meta = stripDucklakePrefix(ducklakeMeta);
         int queryStart = meta.indexOf('?');
-        if (queryStart < 0 || !supportsMetaQuery(meta.substring(0, queryStart))) {
+        boolean moraine = queryStart >= 0 && Moraine.isMoraine(meta.substring(0, queryStart));
+        if (queryStart < 0 || !(moraine || supportsMetaQuery(meta.substring(0, queryStart)))) {
             return new DucklakeMetaSpec(meta, Map.of());
         }
         String path = meta.substring(0, queryStart);
@@ -1295,6 +1305,10 @@ public class DBInstance {
             }
             if (!key.matches("[a-z][a-z0-9_]*")) {
                 throw new ServerException("Invalid ducklake_meta option name: " + rawKey);
+            }
+            if (moraine && key.equals(Moraine.REST_PORT_OPTION)) {
+                // 集群 REST 服务的端口，由 ClusterConfig 读取，不传给 moraine
+                continue;
             }
             options.put(key, value);
         }
@@ -1990,7 +2004,7 @@ public class DBInstance {
                     stmt.execute("CALL quack_stop('quack:" + quackListen.address() + "')");
                     quackAuthToken = null;
                 }
-                // cluster.mode=rest 主节点：先停 REST 服务，降级后成员不再经本节点提交
+                // 集群主节点：先停 REST 服务，降级后成员不再经本节点提交
                 if (clusterRestListen != null) {
                     try {
                         stmt.execute("SELECT * FROM ducklake_rest_stop('" + escapeSqlLiteral(clusterRestListen) + "')");
@@ -2149,12 +2163,12 @@ public class DBInstance {
         this.clusterGate = clusterGate;
     }
 
-    /** {@code cluster.mode=rest}：成员实例经 REST 挂载。 */
+    /** 集群：成员实例经 REST 挂载。 */
     public void setClusterRestMember(ClusterRest rest) {
         this.clusterRestMember = rest;
     }
 
-    /** {@code cluster.mode=rest}：主节点挂载后提供 REST 服务。 */
+    /** 集群：主节点挂载后提供 REST 服务。 */
     public void setClusterRestServe(ClusterRest rest) {
         this.clusterRestServe = rest;
     }

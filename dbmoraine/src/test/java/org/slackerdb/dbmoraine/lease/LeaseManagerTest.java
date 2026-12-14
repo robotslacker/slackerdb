@@ -477,7 +477,7 @@ class LeaseManagerTest {
         LeaseRecord r = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000, "h:8181");
         assertEquals(r, LeaseRecord.fromBytes(r.toBytes()));
         LeaseRecord old = new LeaseRecord("c1", 3, "a", "h:1", 9, 5000, "w-1", false, true, 4000);
-        assertFalse(new String(old.toBytes()).contains("rest_address"), "forward mode writes the old format");
+        assertFalse(new String(old.toBytes()).contains("rest_address"), "older versions wrote no rest_address");
         assertEquals("", LeaseRecord.fromBytes(old.toBytes()).restAddress());
     }
 

@@ -10,50 +10,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 只有 moraine 元数据才走选主与转发；PostgreSQL、quack 等其他元数据方式每个节点都直接运行、都可写，
- * 配置了 {@code cluster.*} 也只记警告。
+ * moraine 元数据一律走选主（一个节点也是）；PostgreSQL、quack 等其他元数据方式每个节点都直接运行、都可写。
  */
 class MetadataModeTest {
 
-    private static ServerConfiguration config(String meta, boolean cluster) {
+    private static ServerConfiguration config(String meta) {
         ServerConfiguration c = new ServerConfiguration();
         c.setData("lake");
         c.setData_dir(ServerConfiguration.DUCKLAKE_DATA_DIR);
         c.setDucklakeMeta(meta);
-        if (cluster) {
-            c.setPluginProperty("cluster.name", "c1");
-            c.setPluginProperty("cluster.address", "10.0.0.1:5432");
-        }
         return c;
     }
 
     @Test
-    void a_moraine_catalog_with_a_cluster_name_runs_as_a_moraine_cluster() {
-        assertEquals(MetadataMode.MORAINE_CLUSTER, MetadataMode.of(config("moraine:s3://b/c", true)));
-        assertEquals(MetadataMode.MORAINE_CLUSTER, MetadataMode.of(config("ducklake:moraine:s3://b/c", true)));
-        assertEquals(java.util.List.of(), MetadataMode.warnings(config("moraine:s3://b/c", true)));
+    void every_moraine_catalog_runs_as_a_cluster_even_on_one_node() {
+        for (String meta : new String[]{"moraine:s3://b/c", "ducklake:moraine:s3://b/c", "moraine:/data/lake"}) {
+            assertEquals(MetadataMode.MORAINE_CLUSTER, MetadataMode.of(config(meta)), meta);
+        }
     }
 
     @Test
-    void a_moraine_catalog_without_a_cluster_name_runs_directly() {
-        assertEquals(MetadataMode.DIRECT, MetadataMode.of(config("moraine:s3://b/c", false)));
-        assertEquals(java.util.List.of(), MetadataMode.warnings(config("moraine:s3://b/c", false)));
-    }
-
-    @Test
-    void other_metadata_runs_directly_on_every_node_and_ignores_cluster_settings() {
+    void other_metadata_runs_directly_on_every_node() {
         for (String meta : new String[]{"postgres:dbname=lake host=pg", "quack:meta-host:4054?token=t",
                 "/data/meta.ducklake"}) {
-            ServerConfiguration c = config(meta, true);
+            ServerConfiguration c = config(meta);
+            c.setPluginProperty("cluster.lease_ttl_ms", "5000");
             assertEquals(MetadataMode.DIRECT, MetadataMode.of(c), meta);
-            assertEquals(1, MetadataMode.warnings(c).size(), meta);
-            assertEquals(java.util.List.of(), MetadataMode.warnings(config(meta, false)), meta);
         }
     }
 
     @Test
     void a_moraine_meta_outside_ducklake_mode_is_not_a_cluster() {
-        ServerConfiguration c = config("moraine:s3://b/c", true);
+        ServerConfiguration c = config("moraine:s3://b/c");
         c.setData_dir("/tmp/data");
         assertEquals(MetadataMode.DIRECT, MetadataMode.of(c));
     }

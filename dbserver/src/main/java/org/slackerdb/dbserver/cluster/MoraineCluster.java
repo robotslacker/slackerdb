@@ -10,7 +10,14 @@ import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
 
+import org.slackerdb.common.exceptions.ServerException;
+
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 
 /**
  * 把 dbmoraine 的 {@link ClusterNode} 接到 dbserver：节点每个任期新建一个 {@link DBInstance}，
@@ -22,10 +29,11 @@ public final class MoraineCluster {
     }
 
     public static ClusterNode node(ServerConfiguration configuration, Logger logger) {
-        ClusterConfig config = ClusterConfig.from(MetadataMode.clusterProperties(configuration),
+        ClusterConfig.Local local = new ClusterConfig.Local(configuration.getData(), nodeHost(configuration),
+                configuration.getPort(), moraineExtension(configuration.getExtension_dir()));
+        ClusterConfig config = ClusterConfig.from(MetadataMode.clusterProperties(configuration), local,
                 configuration.isDucklakeEnabled(), configuration.getDucklakeMeta(),
-                configuration.getAccess_mode(), System.getenv());
-        boolean rest = config.mode() == ClusterConfig.Mode.REST;
+                configuration.getDucklakePath(), configuration.getAccess_mode(), System.getenv());
         return new ClusterNode(config, configuration.getBindHost(), configuration.getPort(),
                 (preAttachSql, writeGate) -> {
                     DBInstance instance = new DBInstance(configuration);
@@ -33,13 +41,11 @@ public final class MoraineCluster {
                     instance.setClusterPreAttachSql(preAttachSql);
                     instance.setClusterGate(writeGate);
                     instance.setClusterAdvertisedByNode(true);
-                    if (rest) {
-                        instance.setClusterRestServe(new DBInstance.ClusterRest(
-                                restServeHost(configuration), config.restListenPort(), config.restToken()));
-                    }
+                    instance.setClusterRestServe(new DBInstance.ClusterRest(
+                            restServeHost(configuration), config.restPort(), config.restToken()));
                     return wrap(instance, logger);
                 },
-                rest ? (preAttachSql, restBaseUrl, restToken) -> {
+                (preAttachSql, restBaseUrl, restToken) -> {
                     // 成员实例：不设写入闸门，提交经 REST 交给主节点，由 moraine 的 fencing 保证不写错
                     DBInstance instance = new DBInstance(configuration);
                     instance.setExclusiveMode(true);
@@ -47,7 +53,7 @@ public final class MoraineCluster {
                     instance.setClusterAdvertisedByNode(true);
                     instance.setClusterRestMember(new DBInstance.ClusterRest(restBaseUrl, 0, restToken));
                     return wrap(instance, logger);
-                } : null,
+                },
                 () -> advertise(configuration, logger), logger);
     }
 
@@ -74,6 +80,51 @@ public final class MoraineCluster {
                 return instance.restartClusterRestServe();
             }
         };
+    }
+
+    /**
+     * 其他节点与客户端访问本节点的地址：与组播通告选的相同（{@code advertise_nic}，否则具体的 {@code bind}，
+     * 否则自动选一块网卡）。节点地址与 REST 地址都用它，写进租约。
+     */
+    static String nodeHost(ServerConfiguration configuration) {
+        try {
+            return NetworkAddressUtil.resolveForAdvertise(configuration.getAdvertiseNic(), configuration.getBindHost())
+                    .getAddress().getHostAddress();
+        } catch (IOException | IllegalArgumentException e) {
+            throw new ServerException("cluster mode cannot tell this node's address: " + e.getMessage()
+                    + "; set advertise_nic or bind to the address the other nodes reach this node at");
+        }
+    }
+
+    /**
+     * {@code extension_dir} 下已有的 moraine 扩展文件。只查找，不安装：DuckDB 按
+     * {@code <extension_dir>/<DuckDB 版本>/<平台>/} 列出已安装的扩展；{@code extension_dir} 为空时是 DuckDB 的默认目录。
+     */
+    static String moraineExtension(String extensionDir) {
+        try (Connection c = DriverManager.getConnection("jdbc:duckdb:");
+             Statement st = c.createStatement()) {
+            if (extensionDir != null && !extensionDir.isBlank()) {
+                st.execute("SET extension_directory = '" + extensionDir.replace("'", "''") + "'");
+            }
+            try (ResultSet rs = st.executeQuery("SELECT install_path FROM duckdb_extensions()"
+                    + " WHERE extension_name = 'moraine' AND installed")) {
+                if (rs.next() && rs.getString(1) != null && !rs.getString(1).isBlank()) {
+                    return rs.getString(1);
+                }
+            }
+            String where;
+            try (ResultSet rs = st.executeQuery("SELECT current_setting('extension_directory'), version(),"
+                    + " (SELECT platform FROM pragma_platform())")) {
+                rs.next();
+                String dir = rs.getString(1);
+                where = (dir == null || dir.isBlank() ? "~/.duckdb/extensions" : dir)
+                        + "/" + rs.getString(2) + "/" + rs.getString(3) + "/";
+            }
+            throw new ServerException("cluster mode needs the moraine extension, but " + where
+                    + "moraine.duckdb_extension does not exist; copy it there (it is not installed automatically)");
+        } catch (SQLException e) {
+            throw new ServerException("cannot look for the moraine extension: " + e.getMessage());
+        }
     }
 
     /** REST 服务的监听主机：与 PG 端口相同；未指定时监听全部地址。 */

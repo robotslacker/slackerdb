@@ -21,10 +21,10 @@ import java.util.Objects;
  * @param released   持有者已主动交出租约，观察者无需等待超时即可竞选
  * @param confirmed  持有者已在本任期确认成为主节点（挂载完成）。下一任据此判断上一任的挂载是否成功
  * @param attachLimitMillis 本任期允许的挂载时间；0 表示旧版本写入、未记录
- * @param restAddress 持有者 REST 服务的地址（host:port），{@code cluster.mode=rest} 时其他节点据此挂载；
- *                    空串表示不提供（forward 模式或旧版本写入）
- * @param build      持有者的构建标识（DuckDB 版本与 moraine 扩展文件的摘要），{@code cluster.mode=rest} 时写入；
- *                   成员与它不一致时不加入。空串表示未记录（forward 模式或旧版本写入）
+ * @param restAddress 持有者 REST 服务的地址（host:port），其他节点据此挂载；
+ *                    空串表示不提供（旧版本写入）
+ * @param build      持有者的构建标识（DuckDB 版本与 moraine 扩展文件的摘要）；
+ *                   成员与它不一致时不加入。空串表示未记录（旧版本写入）
  */
 public record LeaseRecord(
         String cluster,

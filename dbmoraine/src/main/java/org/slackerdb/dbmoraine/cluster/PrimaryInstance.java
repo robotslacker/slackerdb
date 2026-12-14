@@ -28,7 +28,7 @@ public interface PrimaryInstance {
     void stopForDemotion();
 
     /**
-     * {@code cluster.mode=rest} 的主节点：重新启动本实例的 REST 服务（服务被停掉或线程异常退出时）。
+     * 主节点：重新启动本实例的 REST 服务（服务被停掉或线程异常退出时）。
      *
      * @return 重启成功返回 true；不提供 REST 服务或重启失败返回 false
      */

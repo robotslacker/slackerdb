@@ -1,5 +1,6 @@
 package org.slackerdb.dbmoraine.lease;
 
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseBytes;
@@ -80,7 +81,10 @@ public final class S3LeaseStore implements LeaseStore, AutoCloseable {
                                   Duration requestTimeout) {
         var builder = S3Client.builder()
                 .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secretKey)))
+                .credentialsProvider(accessKey == null || accessKey.isEmpty() || secretKey == null || secretKey.isEmpty()
+                        // 没有凭据（如不需要认证的内网 S3）：不签名；需要认证时由存储拒绝
+                        ? AnonymousCredentialsProvider.create()
+                        : StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secretKey)))
                 .httpClientBuilder(UrlConnectionHttpClient.builder()
                         .connectionTimeout(requestTimeout)
                         .socketTimeout(requestTimeout))

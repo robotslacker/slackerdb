@@ -27,11 +27,14 @@ data_dir=:memory:
 # 可选 query 参数会转换成元数据 catalog 的 META_* 选项，例如：
 #   quack:meta-host:4054?token=...&disable_ssl=true
 #   postgres:dbname=lake host=meta-host port=5432?user=lake&password=...
+#   moraine:s3://my-bucket/lake?rest_port=18432（rest_port 是 moraine 集群的 REST 端口，不传给 moraine）
 # data_dir=:ducklake: 时必填，其他模式下忽略
 ducklake_meta=
 
 # DuckLake 数据路径
 # 文件系统路径或 s3 路径（例如 s3://my-bucket/my-data/）
+# moraine 集群在前面写 S3 区域与地址：<region>:<endpoint>/<bucket>/...，
+#   例如 us-east-1:http://s3-host:9000/my-bucket/my-data/（AWS 写 us-east-1:s3://my-bucket/my-data/）
 # data_dir=:ducklake: 时可选（为空时使用 DuckLake 默认位置），其他模式下忽略
 # 多台机器共用一个 metadata 时，应指向所有机器都能访问的共享存储（NFS/S3）
 ducklake_path=

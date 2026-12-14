@@ -18,7 +18,7 @@ public final class MoraineErrors {
         if (lowerCaseMessage.contains("commit outcome unknown")) {
             return "40003";
         }
-        // cluster.mode=rest 的成员实例连不上主节点的 REST 服务（多半在换主）。提交请求发出后连接断开：
+        // 集群的成员实例连不上主节点的 REST 服务（多半在换主）。提交请求发出后连接断开：
         // 主节点可能已经提交，同样是结果未知。其他请求（取快照、取元数据）失败时什么都没提交，
         // 按 57P03 回：服务暂时不可用，客户端重试或换节点。
         if (lowerCaseMessage.contains("failed to send ducklake rest request")) {

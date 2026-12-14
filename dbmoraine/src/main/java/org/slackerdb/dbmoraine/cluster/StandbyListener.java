@@ -40,7 +40,7 @@ import java.util.function.Supplier;
  *       客户端看到的是连接断开，重连后接到新主。转发的请求不在新主上重发。</li>
  *   <li><b>取消</b>：握手期从主节点回的 BackendKeyData 记下 pid，CancelRequest 按 pid 送回该连接的主节点，
  *       且只在该任期仍是当前任期时才送，避免新主上同号会话被误取消。</li>
- *   <li><b>转成员</b>（{@code cluster.mode=rest}）：{@link #stopAccepting()} 只关监听端口、让成员实例接手，
+ *   <li><b>转成员</b>：{@link #stopAccepting()} 只关监听端口、让成员实例接手，
  *       已在转发和正在握手的连接照常连着主节点，直到客户端断开或换主；都结束后监听器自行收尾。
  *       转成主节点或停机时用 {@link #close()}，全部断开。</li>
  * </ul>
@@ -128,7 +128,7 @@ public final class StandbyListener implements AutoCloseable {
     }
 
     /**
-     * 本节点转成成员（{@code cluster.mode=rest}）：关闭监听端口，让成员实例监听同一端口；已在转发的连接
+     * 本节点转成成员：关闭监听端口，让成员实例监听同一端口；已在转发的连接
      * 和正在握手的连接不断开，继续连着当前主节点，直到客户端断开或换主（换主照常由后台检查断开）。
      * 这些连接都结束后监听器自行收尾。转成主节点或停机时用 {@link #close()}。
      */

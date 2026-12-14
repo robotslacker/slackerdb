@@ -132,7 +132,7 @@ public class StartupRequest  extends PostgresRequest {
                     // 生成一个错误消息
                     ErrorResponse errorResponse = new ErrorResponse(this.dbInstance);
                     if (String.valueOf(sqlException.getMessage()).contains("DuckLake REST request")) {
-                        // cluster.mode=rest 的成员实例：库在，只是主节点的 REST 服务暂时连不上（多半在换主）。
+                        // 集群的成员实例：库在，只是主节点的 REST 服务暂时连不上（多半在换主）。
                         // 按 57P03 回，多主机串的客户端会换下一个节点，而不是把它当成库不存在。
                         errorResponse.setErrorResponse(
                                 "57P03",

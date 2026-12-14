@@ -14,32 +14,104 @@ class ClusterConfigTest {
 
     private static final Map<String, String> ENV = Map.of("AWS_ACCESS_KEY_ID", "k", "AWS_SECRET_ACCESS_KEY", "s'x");
 
-    /** 一个节点的配置：{@code ducklake_meta} 与 {@code cluster.*} 参数。 */
-    private record Conf(String meta, Map<String, String> p) {
+    private static final ClusterConfig.Local LOCAL =
+            new ClusterConfig.Local("c1", "10.0.0.1", 5432, "/x/moraine.duckdb_extension");
+
+    /** 一个节点的配置：{@code ducklake_meta}、{@code ducklake_path} 与 {@code cluster.*} 参数。 */
+    private record Conf(String meta, String path, Map<String, String> p) {
         void setPluginProperty(String key, String value) {
             p.put(key.substring("cluster.".length()), value);
         }
     }
 
+    /** {@code meta} 不带查询串时补上 {@code ?rest_port=8181}。 */
     private static Conf config(String meta) {
-        Conf c = new Conf(meta, new HashMap<>());
-        c.setPluginProperty("cluster.name", "c1");
-        c.setPluginProperty("cluster.address", "10.0.0.1:5432");
+        Conf c = new Conf(meta.startsWith("moraine:") && !meta.contains("?") ? meta + "?rest_port=8181" : meta,
+                "eu-west-1:http://127.0.0.1:9000/bkt/c1/data/", new HashMap<>());
         c.setPluginProperty("cluster.lease", "s3://bkt/c1/lease.json");
-        c.setPluginProperty("cluster.s3_endpoint", "http://127.0.0.1:9000");
-        c.setPluginProperty("cluster.moraine_extension", "/x/moraine.duckdb_extension");
-        c.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
         return c;
     }
 
     private static ClusterConfig from(Conf c, Map<String, String> env) {
-        return ClusterConfig.from(c.p(), true, c.meta(), "READ_WRITE", env);
+        return from(c, LOCAL, env);
+    }
+
+    private static ClusterConfig from(Conf c, ClusterConfig.Local local, Map<String, String> env) {
+        return ClusterConfig.from(c.p(), local, true, c.meta(), c.path(), "READ_WRITE", env);
     }
 
     @Test
-    void cluster_mode_is_enabled_only_by_cluster_name() {
-        assertFalse(ClusterConfig.isConfigured(Map.of()));
-        assertTrue(ClusterConfig.isConfigured(config("moraine:s3://bkt/c1/lake").p()));
+    void the_lease_sits_next_to_the_moraine_catalog_unless_configured() {
+        Conf s3 = new Conf("moraine:s3://bkt/c1/lake/?rest_port=8181", "", new HashMap<>());
+        ClusterConfig c = from(s3, ENV);
+        assertTrue(c.isS3Lease());
+        assertEquals("s3://bkt/c1/lake.lease.json", c.lease());
+        assertEquals("bkt", c.leaseBucket());
+        assertEquals("c1/lake.lease.json", c.leaseKey());
+        Conf local = new Conf("moraine:/data/lake?rest_port=8181", "/data/files/", new HashMap<>());
+        ClusterConfig l = from(local, ENV);
+        assertFalse(l.isS3Lease());
+        assertEquals(java.nio.file.Path.of("/data/lake.lease.json").toAbsolutePath().toString(), l.lease());
+        local.setPluginProperty("cluster.lease", "/other/lease.json");
+        assertEquals(java.nio.file.Path.of("/other/lease.json").toAbsolutePath().toString(), from(local, ENV).lease());
+        local.setPluginProperty("cluster.lease", "gs://b/lease.json");
+        assertThrows(ServerException.class, () -> from(local, ENV));
+        local.setPluginProperty("cluster.lease", "s3://b");
+        assertThrows(ServerException.class, () -> from(local, ENV));
+    }
+
+    @Test
+    void the_name_and_addresses_come_from_the_server_configuration() {
+        ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), ENV);
+        assertEquals("c1", c.name());
+        assertEquals("c1", c.leaseConfig().cluster());
+        assertEquals("10.0.0.1:5432", c.address());
+        assertEquals("10.0.0.1:5432", c.nodeId());
+        assertEquals("10.0.0.1:8181", c.restAddress());
+        assertEquals(8181, c.restPort());
+        assertEquals("/x/moraine.duckdb_extension", c.moraineExtension());
+        ClusterConfig v6 = from(config("moraine:s3://bkt/c1/lake"),
+                new ClusterConfig.Local("c1", "fd00::1", 5432, "/x/m"), ENV);
+        assertEquals("[fd00::1]:5432", v6.address());
+        assertEquals("[fd00::1]:8181", v6.restAddress());
+        assertEquals(8181, ClusterConfig.portOf(v6.restAddress()));
+        assertEquals("fd00::1", ClusterConfig.hostOf(v6.restAddress()));
+    }
+
+    @Test
+    void the_s3_region_and_endpoint_come_from_the_ducklake_path() {
+        ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), ENV);
+        assertEquals("eu-west-1", c.s3Region());
+        assertEquals("http://127.0.0.1:9000", c.s3Endpoint());
+        Conf aws = new Conf("moraine:s3://bkt/c1/lake?rest_port=8181", "s3://bkt/c1/data/", config("x").p());
+        assertEquals("us-east-1", from(aws, ENV).s3Region());
+        assertEquals("", from(aws, ENV).s3Endpoint());
+        Conf awsRegion = new Conf(aws.meta(), "ap-east-1:s3://bkt/c1/data/", aws.p());
+        assertEquals("ap-east-1", from(awsRegion, ENV).s3Region());
+        assertEquals("", from(awsRegion, ENV).s3Endpoint());
+    }
+
+    @Test
+    void the_rest_port_must_be_in_the_ducklake_meta() {
+        for (String meta : new String[]{"moraine:s3://bkt/c1/lake?x=1", "moraine:s3://bkt/c1/lake?rest_port=abc",
+                "moraine:s3://bkt/c1/lake?rest_port=0", "moraine:s3://bkt/c1/lake?rest_port=70000"}) {
+            Conf c = new Conf(meta, "", config("x").p());
+            ServerException e = assertThrows(ServerException.class, () -> from(c, ENV), meta);
+            assertTrue(e.getMessage().contains("moraine:s3://bkt/c1/lake?rest_port=<port>"), e.getMessage());
+        }
+        Conf same = new Conf("moraine:s3://bkt/c1/lake?rest_port=5432", "", config("x").p());
+        assertThrows(ServerException.class, () -> from(same, ENV));
+        Conf ok = new Conf("ducklake:moraine:s3://bkt/c1/lake?foo=1&REST_PORT=18432", "", config("x").p());
+        assertEquals(18432, from(ok, ENV).restPort());
+    }
+
+    @Test
+    void cluster_mode_needs_a_name_a_host_a_port_and_the_extension() {
+        Conf c = config("moraine:s3://bkt/c1/lake");
+        assertThrows(ServerException.class, () -> from(c, new ClusterConfig.Local("", "10.0.0.1", 5432, "/x/m"), ENV));
+        assertThrows(ServerException.class, () -> from(c, new ClusterConfig.Local("c1", "", 5432, "/x/m"), ENV));
+        assertThrows(ServerException.class, () -> from(c, new ClusterConfig.Local("c1", "10.0.0.1", 0, "/x/m"), ENV));
+        assertThrows(ServerException.class, () -> from(c, new ClusterConfig.Local("c1", "10.0.0.1", 5432, ""), ENV));
     }
 
     @Test
@@ -100,6 +172,7 @@ class ClusterConfigTest {
     void the_secret_names_the_endpoint_without_a_scheme_and_escapes_quotes() {
         String secret = from(config("moraine:s3://bkt/c1/lake"), ENV).preAttachSql().get(3);
         assertTrue(secret.contains("ENDPOINT '127.0.0.1:9000'"), secret);
+        assertTrue(secret.contains("REGION 'eu-west-1'"), secret);
         assertTrue(secret.contains("USE_SSL false"), secret);
         assertTrue(secret.contains("SECRET 's''x'"), secret);
     }
@@ -133,15 +206,24 @@ class ClusterConfigTest {
     void cluster_mode_refuses_a_catalog_without_writer_fencing() {
         assertThrows(ServerException.class, () -> from(config("/tmp/meta.ducklake"), ENV));
         assertThrows(ServerException.class, () -> from(config("postgres:dbname=x"), ENV));
-        assertThrows(ServerException.class, () -> from(config("moraine:/local/catalog"), ENV));
+        // 本地的 moraine 也是集群：租约在本地文件里
+        Conf local = config("moraine:/local/catalog");
+        local.p().remove("lease");
+        assertFalse(from(local, ENV).isS3Lease());
         Conf c = config("moraine:s3://bkt/c1/lake");
-        assertThrows(ServerException.class, () -> ClusterConfig.from(c.p(), false, c.meta(), "READ_WRITE", ENV));
-        assertThrows(ServerException.class, () -> ClusterConfig.from(c.p(), true, c.meta(), "READ_ONLY", ENV));
+        assertThrows(ServerException.class,
+                () -> ClusterConfig.from(c.p(), LOCAL, false, c.meta(), c.path(), "READ_WRITE", ENV));
+        assertThrows(ServerException.class,
+                () -> ClusterConfig.from(c.p(), LOCAL, true, c.meta(), c.path(), "READ_ONLY", ENV));
     }
 
     @Test
-    void cluster_mode_needs_credentials_from_the_environment() {
-        assertThrows(ServerException.class, () -> from(config("moraine:s3://bkt/c1/lake"), Map.of()));
+    void without_credentials_the_secret_carries_none() {
+        String secret = from(config("moraine:s3://bkt/c1/lake"), Map.of()).preAttachSql().get(3);
+        assertTrue(secret.startsWith("CREATE OR REPLACE SECRET"), secret);
+        assertFalse(secret.contains("KEY_ID"), secret);
+        assertFalse(secret.contains("SECRET '"), secret);
+        assertTrue(secret.contains("ENDPOINT '127.0.0.1:9000'"), secret);
     }
 
     @Test
@@ -180,87 +262,33 @@ class ClusterConfigTest {
     }
 
     @Test
-    void rest_is_the_default_mode() {
-        ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), ENV);
-        assertEquals(ClusterConfig.Mode.REST, c.mode());
-        assertEquals("10.0.0.1:8181", c.leaseConfig().restAddress());
-    }
-
-    @Test
-    void forward_mode_writes_no_rest_address_into_the_lease() {
-        Conf conf = config("moraine:s3://bkt/c1/lake");
-        conf.p().remove("rest_address");
-        conf.setPluginProperty("cluster.mode", "forward");
-        ClusterConfig c = from(conf, ENV);
-        assertEquals(ClusterConfig.Mode.FORWARD, c.mode());
-        assertEquals("", c.leaseConfig().restAddress());
-    }
-
-    @Test
-    void rest_mode_needs_a_rest_address_and_records_it_in_the_lease() {
-        Conf conf = config("moraine:s3://bkt/c1/lake");
-        conf.p().remove("rest_address");
-        ServerException e = assertThrows(ServerException.class, () -> from(conf, ENV));
-        assertTrue(e.getMessage().contains("cluster.mode=forward"), "the default mode says how to opt out: " + e.getMessage());
-        conf.setPluginProperty("cluster.mode", "rest");
-        assertThrows(ServerException.class, () -> from(conf, ENV));
-        conf.setPluginProperty("cluster.rest_address", "10.0.0.1");
-        assertThrows(ServerException.class, () -> from(conf, ENV));
-        conf.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
+    void the_lease_records_the_rest_address_and_the_token_is_not_printed() {
         Map<String, String> env = new HashMap<>(ENV);
         env.put("SLACKERDB_CLUSTER_REST_TOKEN", "tok'en");
-        ClusterConfig c = from(conf, env);
-        assertEquals(ClusterConfig.Mode.REST, c.mode());
-        assertEquals(8181, c.restListenPort());
+        ClusterConfig c = from(config("moraine:s3://bkt/c1/lake"), env);
         assertEquals("10.0.0.1:8181", c.leaseConfig().restAddress());
         assertEquals("tok'en", c.restToken());
         assertFalse(c.toString().contains("tok'en"), "the REST token must not be printed");
     }
 
     @Test
-    void rest_mode_records_a_build_id_that_follows_the_extension_file() throws Exception {
+    void the_lease_records_a_build_id_that_follows_the_extension_file() throws Exception {
         java.nio.file.Path ext = java.nio.file.Files.createTempFile("moraine", ".duckdb_extension");
         java.nio.file.Path other = java.nio.file.Files.createTempFile("moraine", ".duckdb_extension");
         try {
             java.nio.file.Files.writeString(ext, "build one");
             java.nio.file.Files.writeString(other, "build two");
             Conf conf = config("moraine:s3://bkt/c1/lake");
-            conf.setPluginProperty("cluster.moraine_extension", ext.toString());
-            conf.setPluginProperty("cluster.mode", "forward");
-            ClusterConfig forward = from(conf, ENV);
-            assertEquals("", forward.leaseConfig().build(), "forward mode keeps the old lease format");
-
-            conf.setPluginProperty("cluster.mode", "rest");
-            conf.setPluginProperty("cluster.rest_address", "10.0.0.1:8181");
-            ClusterConfig rest = from(conf, ENV);
-            String id = rest.leaseConfig().build();
-            org.junit.jupiter.api.Assertions.assertTrue(id.matches("duckdb=.+;moraine=[0-9a-f]{16}"), id);
-            assertEquals(id, from(conf, ENV).buildId(), "the same file gives the same id");
-
-            conf.setPluginProperty("cluster.moraine_extension", other.toString());
-            org.junit.jupiter.api.Assertions.assertNotEquals(id, from(conf, ENV).buildId());
+            ClusterConfig.Local one = new ClusterConfig.Local("c1", "10.0.0.1", 5432, ext.toString());
+            String id = from(conf, one, ENV).leaseConfig().build();
+            assertTrue(id.matches("duckdb=.+;moraine=[0-9a-f]{16}"), id);
+            assertEquals(id, from(conf, one, ENV).buildId(), "the same file gives the same id");
+            ClusterConfig.Local two = new ClusterConfig.Local("c1", "10.0.0.1", 5432, other.toString());
+            assertNotEquals(id, from(conf, two, ENV).buildId());
         } finally {
             java.nio.file.Files.deleteIfExists(ext);
             java.nio.file.Files.deleteIfExists(other);
         }
-    }
-
-    @Test
-    void the_rest_listen_port_can_differ_from_the_advertised_one() {
-        Conf conf = config("moraine:s3://bkt/c1/lake");
-        conf.setPluginProperty("cluster.mode", "rest");
-        conf.setPluginProperty("cluster.rest_address", "10.0.0.1:28181");
-        conf.setPluginProperty("cluster.rest_listen_port", "18181");
-        ClusterConfig c = from(conf, ENV);
-        assertEquals(18181, c.restListenPort());
-        assertEquals("10.0.0.1:28181", c.leaseConfig().restAddress());
-    }
-
-    @Test
-    void an_unknown_mode_is_refused() {
-        Conf conf = config("moraine:s3://bkt/c1/lake");
-        conf.setPluginProperty("cluster.mode", "proxy");
-        assertThrows(ServerException.class, () -> from(conf, ENV));
     }
 
     @Test

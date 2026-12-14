@@ -46,12 +46,13 @@ import java.util.stream.Stream;
  * WORK（输出目录）；可选 S3_UPSTREAM（默认 127.0.0.1:9000）、S3_BUCKET（默认 m0-probe）、
  * TOXIPROXY（默认 http://127.0.0.1:8474）、PSSUSPEND（Windows 上 PsSuspend 的路径，默认 pssuspend）。
  *
- * 拓扑：节点 x 的 S3 流量（租约、catalog、数据文件）走代理 s3-x；节点 x 对外公布的地址（StandBy 转发的目标）
- * 走代理 fwd-x。客户端直连各节点的 PG 端口。
+ * 拓扑：节点 x 的 S3 流量（租约、catalog、数据文件）走代理 s3-x（{@code ducklake_path} 前面写的地址）。
+ * 客户端直连各节点的 PG 端口。节点的 REST 服务监听 REST_BASE+x（{@code ducklake_meta} 的 {@code rest_port}）。
  *
- * <p>CLUSTER_MODE=rest（见 docs/RESTAPI-POC-PLAN.md）：节点以 {@code cluster.mode=rest} 运行，节点 x 的 REST 服务
- * 监听 REST_BASE+x，写进租约的地址是代理 rest-x（RESTFWD_BASE+x），所以 primary-partition 也切断成员到主节点的
- * 元数据访问。</p>
+ * <p>集群只有 REST 方式，节点地址与 REST 地址取自 {@code bind} 与端口，不能再配置成代理的地址。因此代理 fwd-x、
+ * rest-x 虽然还在，节点之间的流量却不再经过它们：依赖它们的场景（primary-partition 等切断节点间连接的故障）
+ * 不再切断 StandBy 转发与成员到主节点的元数据访问，结果不能与之前的运行比较。只经过 s3-x 的场景不受影响。
+ * moraine 扩展从 MORAINE_EXT 复制到 DuckDB 的默认扩展目录（集群模式只加载已有的，不安装）。</p>
  *
  * <p>计数器客户端（每个节点一个，固定连该节点）并发执行 {@code UPDATE c SET v = v + 1}；对账时要求
  * 成功次数 ≤ v ≤ 成功次数 + 结果未知次数，丢更新与幻影更新都会被发现。</p>
@@ -64,8 +65,23 @@ public class ChaosRunner {
     static final boolean PROXY = System.getenv("PROXY_CP") != null && !System.getenv("PROXY_CP").isEmpty();
     static final String MCAST = System.getenv().getOrDefault("MCAST", "239.255.66.77:46677");
     static final boolean WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
-    static final boolean REST = "rest".equalsIgnoreCase(System.getenv().getOrDefault("CLUSTER_MODE", "forward"));
+    /** 集群只有 REST 方式；CLUSTER_MODE 不再起作用。 */
+    static final boolean REST = true;
     static final int REST_BASE = 18500, RESTFWD_BASE = 28500;
+
+    /** 把 MORAINE_EXT 复制到 DuckDB 的默认扩展目录 {@code ~/.duckdb/extensions/<版本>/<平台>/}。 */
+    static void installMoraine() throws Exception {
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection("jdbc:duckdb:");
+             java.sql.Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery("SELECT version(), (SELECT platform FROM pragma_platform())")) {
+            rs.next();
+            Path dir = Path.of(System.getProperty("user.home"), ".duckdb", "extensions", rs.getString(1), rs.getString(2));
+            Files.createDirectories(dir);
+            Files.copy(Path.of(env("MORAINE_EXT", null)), dir.resolve("moraine.duckdb_extension"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            say("moraine extension copied to " + dir);
+        }
+    }
 
     static Path work;
     static String prefix;
@@ -93,6 +109,7 @@ public class ChaosRunner {
                 + "recovery_ms,client_max_ms,failover_expected,note,proxy_recovery_ms,proxy_client_max_ms");
         say("prefix " + prefix + ", work " + work);
 
+        installMoraine();
         toxi = new Toxi(env("TOXIPROXY", "http://127.0.0.1:8474"));
         toxi.reset();
         nodes = new Node[IDS.length];
@@ -583,8 +600,9 @@ public class ChaosRunner {
             Files.writeString(conf, String.join("\n",
                     "data=lake",
                     "data_dir=:ducklake:",
-                    "ducklake_meta=moraine:s3://" + bucket + "/" + prefix + "/lake",
-                    "ducklake_path=s3://" + bucket + "/" + prefix + "/data/",
+                    "ducklake_meta=moraine:s3://" + bucket + "/" + prefix + "/lake?rest_port="
+                            + (REST_BASE + Arrays.asList(IDS).indexOf(id)),
+                    "ducklake_path=us-east-1:http://127.0.0.1:" + s3Port + "/" + bucket + "/" + prefix + "/data/",
                     // dbproxy 以组播报文的源地址为后端地址（Mac 上即使从 lo0 发出，源地址也是网卡地址），
                     // 所以 dbproxy 模式下节点要监听全部地址
                     "bind=" + (PROXY ? "0.0.0.0" : "127.0.0.1"),
@@ -592,12 +610,7 @@ public class ChaosRunner {
                     "log=" + slashPath(work.resolve(id + ".log")),
                     "log_level=INFO",
                     "pid=",
-                    "cluster.name=m4",
-                    "cluster.node_id=" + id,
-                    "cluster.address=127.0.0.1:" + fwdPort,
                     "cluster.lease=s3://" + bucket + "/" + prefix + "/lease.json",
-                    "cluster.s3_endpoint=http://127.0.0.1:" + s3Port,
-                    "cluster.moraine_extension=" + env("MORAINE_EXT", null),
                     // 自动维护默认关闭，闸口 3 的基线与之前的运行可比；LAKE_MAINTENANCE=true 时开启（验证维护中换主）
                     "lake.moraine.maintenance=" + env("LAKE_MAINTENANCE", "false"),
                     // DuckDB 线程数；不设时按 dbserver 默认（与内存有关）。设为 ≥ 2 可验证显式 COMMIT 不再栈溢出（moraine #579）
@@ -605,9 +618,6 @@ public class ChaosRunner {
                     // 挂载上限加倍的封顶值；设为 4000 即关闭加倍（旧行为），用于 slow-machine 对照
                     env("ATTACH_TIMEOUT_MAX_MS", "").isEmpty() ? "" : "cluster.attach_timeout_max_ms=" + env("ATTACH_TIMEOUT_MAX_MS", ""),
                     PROXY ? "advertise_address=" + MCAST : "",
-                    REST ? "cluster.mode=rest" : "cluster.mode=forward",
-                    REST ? "cluster.rest_address=127.0.0.1:" + (RESTFWD_BASE + Arrays.asList(IDS).indexOf(id)) : "",
-                    REST ? "cluster.rest_listen_port=" + (REST_BASE + Arrays.asList(IDS).indexOf(id)) : "",
                     ""));
         }
 

@@ -3,7 +3,7 @@ package org.slackerdb.dbmoraine.cluster;
 import java.util.List;
 
 /**
- * {@code cluster.mode=rest}：为非主节点新建实例（尚未启动）。实例经 DuckLake REST 挂载主节点提供的 catalog，
+ * 为非主节点新建实例（尚未启动）。实例经 DuckLake REST 挂载主节点提供的 catalog，
  * 在本机执行 SQL。由 dbserver 提供。
  */
 @FunctionalInterface

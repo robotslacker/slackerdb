@@ -8,10 +8,10 @@
 | 元数据方式 | 条件 | 节点怎么运行
 
 | moraine 集群
-| `ducklake_meta=moraine:s3://...`，并配置了 `cluster.name`
+| `ducklake_meta=moraine:...`，不论几个节点（一个节点就是只有自己的集群）
 | 由程序选出一个主节点，它是元数据的唯一写者，并对其他节点提供元数据服务。所有节点都可读写，查询在客户端连上的节点本机执行。主节点出故障时自动选出新主（单一故障约 6–10 秒）。见 <<cluster-moraine>>
 
-| 其他元数据（PostgreSQL、quack、本地 DuckDB/SQLite 文件），以及不配 `cluster.name` 的单节点 moraine
+| 其他元数据（PostgreSQL、quack、本地 DuckDB/SQLite 文件）
 | 其余一切情况
 | 每个节点直接启动、直接挂载，都可读写。程序不选主、不转发、不做任何切换。见 <<cluster-direct>>
 |===
@@ -38,11 +38,7 @@ port=5432
 * 每个节点都可读写，写入直接提交到元数据服务。多个节点同时修改同一张表时，由 DuckLake 的事务机制处理冲突，冲突的事务以错误返回给客户端，由客户端重试。
 * `ducklake_path` 必须指向所有节点都能访问的共享存储（S3 或 NFS）。
 * 元数据服务不可用时，所有节点的读写都会失败，恢复后自动继续。SlackerDB 不做切换，也不重试。
-* 配置了 `cluster.*` 也不起作用。启动日志会记一条警告：
-+
-....
-WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it keeps itself available and every node reads and writes directly, without election or forwarding
-....
+* `cluster.*` 参数不起作用。
 * 客户端可以用多主机连接串，也可以经 dbproxy 接入（节点配置 `advertise_address`，见 <<service-discovery>>）。
 
 [[cluster-moraine]]
@@ -50,22 +46,7 @@ WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it 
 
 moraine 是把 DuckLake 元数据存放在 S3 上的 DuckDB 扩展。用它做元数据时，所有共享状态（元数据、Parquet 数据文件、租约）都在同一个 S3 bucket 里，节点本身没有需要恢复的状态：清空一个节点的本地目录后重启，它照样回到集群。
 
-moraine 集群有两种运行方式，由 `cluster.mode` 选择：
-
-[cols="1,4,4",options="header"]
-|===
-| `cluster.mode` | 其他节点怎么工作 | 适合
-
-| `rest`（默认）
-| 经主节点的 REST 服务挂载同一个 catalog，在本机执行查询和写入，直接读写 S3 上的 Parquet；只有取快照、取文件列表和提交经过主节点
-| 查询负载分摊到所有节点。6 个节点的实测总吞吐是 1 个节点的 5.3 倍
-
-| `forward`（将被移除）
-| 不挂载 catalog，把客户端连接整条转发给主节点，所有 SQL 都在主节点执行
-| 只需要高可用、不需要分担负载。见 <<cluster-forward>>
-|===
-
-本章以 `rest` 模式为准；两种模式的选主、写入安全、看门狗、错误码、维护与内存规划相同。
+集群只有一种运行方式：主节点对其他节点提供 REST 元数据服务，其他节点（成员）经它挂载同一个 catalog，在本机执行查询和写入，直接读写 S3 上的 Parquet；只有取快照、取文件列表和提交经过主节点。查询负载因此分摊到所有节点，6 个节点的实测总吞吐是 1 个节点的 5.3 倍。
 
 ==== 工作原理
 
@@ -85,7 +66,7 @@ moraine 集群有两种运行方式，由 `cluster.mode` 选择：
 ....
 
 * **租约选主**：S3 上有一个很小的租约对象，记录当前主节点、任期号、PG 地址、REST 地址和构建标识。节点用 S3 条件写（`If-Match` / `If-None-Match`）来竞选和续约：主节点每秒续约一次；连续 3 秒续约不成功就自行停止写入；租约 5 秒没有续约就过期，其他节点竞选新的任期。不依赖节点之间的网络，也不需要时钟同步。
-* **主节点**：赢得任期后，加载 moraine 扩展并以读写方式挂载业务湖和系统湖，再读一次租约确认任期仍属于自己，然后才接受写入，并在 `cluster.rest_address` 上用 DuckLake 自带的 REST 服务（`ducklake_rest_serve`）对外提供这两个 catalog。主节点自己的会话直接走 moraine，不经过 REST。
+* **主节点**：赢得任期后，加载 moraine 扩展并以读写方式挂载业务湖和系统湖，再读一次租约确认任期仍属于自己，然后才接受写入，并在 REST 端口（`ducklake_meta` 的 `rest_port`）上用 DuckLake 自带的 REST 服务（`ducklake_rest_serve`）对外提供这两个 catalog。主节点自己的会话直接走 moraine，不经过 REST。
 * **成员节点**：每个非主节点在本机 `127.0.0.1` 上开一个 TCP 中转，把连接原样转到租约里主节点的 REST 地址，并固定挂载 `ducklake:rest:http://127.0.0.1:<中转端口>/<catalog>`。SQL 规划、执行和 Parquet 读写都在本机；事务开始时取快照、查询时取表结构和文件列表、提交时交给主节点。
 * **加入**：节点启动后先打开 PG 端口、以 StandBy 身份把连接转发给主节点；每秒检查一次，看到续约正常的主节点、它的 REST 端口连得上、而且构建标识与自己相同，才挂载并开始在本机执行 SQL（约 0.7 秒）。挂载失败就继续转发，下一秒再试。加入时只让出 PG 端口，已经转发出去的连接继续连着主节点，直到客户端断开或换主。
 * **换主**：成员看到新任期，就断开连向旧主的中转连接，挂载地址不变，不需要重新挂载；新主开始提供 REST 后，成员上的新事务立即可读可写。接任新主的节点要先关闭自己的成员实例，连在它上面的客户端连接会被断开（`08006`），需要重连。
@@ -120,17 +101,17 @@ cluster.lease_demote_after_ms=30000
 | 项 | 要求
 
 | 对象存储
-| 支持条件写（`If-Match` / `If-None-Match`）的 S3 兼容存储。已在 SILO 上验证；AWS S3 未实测。换用其他存储前，先用 `tools/s3-conformance` 检查条件写和一致性（见该目录的 README）
+| moraine catalog 在 S3 上时：支持条件写（`If-Match` / `If-None-Match`）的 S3 兼容存储。已在 SILO 上验证；AWS S3 未实测。换用其他存储前，先用 `tools/s3-conformance` 检查条件写和一致性（见该目录的 README）。catalog 也可以在本地路径（`moraine:/data/lake`），这时租约也是本地文件，靠文件锁做条件写，只适合同一台机器上的节点
 | 节点数
-| 至少 2 个，建议 3 个以上
+| 一个节点也按集群运行。要在故障时自动换主，至少 2 个，建议 3 个以上
 | moraine 扩展
-| 所有节点使用同一个 `moraine.duckdb_extension` 文件，其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展。扩展需要包含上游 https://github.com/morainedb/moraine/pull/625[#625]、https://github.com/morainedb/moraine/pull/628[#628]、https://github.com/morainedb/moraine/pull/630[#630]；在 https://github.com/morainedb/moraine/pull/646[#646] 合并之前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] `poc-restapi` 分支的构建
+| 所有节点使用同一个 `moraine.duckdb_extension` 文件，放在 `extension_dir` 下 DuckDB 的扩展目录里：`<extension_dir>/v2.0.1/<平台>/moraine.duckdb_extension`（`extension_dir` 为空时是 `~/.duckdb/extensions`，平台如 `linux_amd64`）。程序不会安装它，找不到时启动报错并写明要放的位置。其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展，放在同一个目录里。扩展需要包含上游 https://github.com/morainedb/moraine/pull/625[#625]、https://github.com/morainedb/moraine/pull/628[#628]、https://github.com/morainedb/moraine/pull/630[#630]；在 https://github.com/morainedb/moraine/pull/646[#646] 合并之前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] `poc-restapi` 分支的构建
 | S3 凭据
-| 只从环境变量 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 读取，不写进配置文件。每个节点用自己的凭据读写租约和数据文件
+| 只从环境变量 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 读取，不写进配置文件。没有设置时不签名访问（不需要认证的内网 S3）；存储需要认证时直接报访问错误
 | 服务管理器
 | 必须有 systemd、Windows 服务等，在进程退出（包括看门狗以退出码 3 结束进程）后自动重启
 | 端口
-| PG 端口必须固定（不能为 0），`access_mode` 必须为 `READ_WRITE`。`cluster.rest_address` 的端口要对其他节点开放，只在内网开放
+| PG 端口必须固定（不能为 0），`access_mode` 必须为 `READ_WRITE`。REST 端口（`rest_port`）要对其他节点开放，只在内网开放，且不能与 PG 端口相同
 | 版本
 | 所有节点运行同一版本的 SlackerDB 和同一个扩展文件，见 <<cluster-upgrade>>
 |===
@@ -145,31 +126,45 @@ cluster.lease_demote_after_ms=30000
 
 ==== 配置
 
-每个节点的配置只有 `cluster.node_id`、`cluster.address`、`cluster.rest_address`（以及日志路径等本机项）不同：
+所有节点的配置相同（日志路径等本机项除外）：
 
 ....
 data=lake
 data_dir=:ducklake:
-ducklake_meta=moraine:s3://my-bucket/prod/lake
-ducklake_path=s3://my-bucket/prod/data/
+ducklake_meta=moraine:s3://my-bucket/prod/lake?rest_port=18432
+ducklake_path=us-east-1:http://s3-host:9000/my-bucket/prod/data/
 bind=0.0.0.0
 port=5432
 threads=8
 memory_limit=12GB
 
-cluster.name=prod
-cluster.mode=rest
-cluster.node_id=node1
-cluster.address=10.0.0.1:5432
-cluster.rest_address=10.0.0.1:18432
-cluster.lease=s3://my-bucket/prod/lease.json
-cluster.s3_endpoint=http://s3-host:9000
-cluster.moraine_extension=/opt/slackerdb/ext/moraine.duckdb_extension
 cluster.moraine_cache_memory=1GB
 
 # 可选：dbproxy 经组播发现节点
 advertise_address=239.255.66.77:46677
 ....
+
+使用 moraine 元数据就按集群运行，没有单独的开关。节点的名字、地址和租约位置都不用配置，程序从上面的配置里得出：
+
+[cols="2,5",options="header"]
+|===
+| 项 | 取自
+
+| 集群名
+| `data`（库名）。租约对象里记有集群名，误用其他库的租约对象时拒绝竞选
+| 本机地址
+| 与组播通告选的地址相同：配置了 `advertise_nic` 时用它，否则 `bind` 是具体地址时用 `bind`，否则自动选一块网卡（私网地址优先，虚拟网卡靠后）。机器有多块网卡时，用 `advertise_nic` 或 `bind` 指定其他节点能访问到的那一块
+| 节点地址与节点 ID
+| `<本机地址>:<port>`。加入前的 StandBy 按它转发
+| REST 服务
+| `<本机地址>:<rest_port>`，端口取自 `ducklake_meta` 的 `?rest_port=`，必填。监听的主机为 `bind`。`ducklake_meta` 查询串里的其他参数照常作为 `META_*` 传给 moraine
+| S3 区域与地址
+| 写在 `ducklake_path` 前面：`<region>:<endpoint>/<bucket>/<路径>`，如 `us-east-1:http://s3-host:9000/my-bucket/prod/data/`，即区域 `us-east-1`、地址 `http://s3-host:9000`（路径风格），数据路径 `s3://my-bucket/prod/data/`。用 AWS S3 时写 `us-east-1:s3://my-bucket/prod/data/`。不写时区域为 `us-east-1`、地址为 AWS。租约对象、catalog 和数据文件都用这个地址
+| 租约
+| moraine catalog 路径后加 `.lease.json`：`moraine:s3://my-bucket/prod/lake` 为 `s3://my-bucket/prod/lake.lease.json`，`moraine:/data/lake` 为本地文件 `/data/lake.lease.json`。要放到别处时设置 `cluster.lease`
+| moraine 扩展
+| `extension_dir` 下已有的扩展，见「运行要求」
+|===
 
 `cluster.*` 参数：
 
@@ -177,20 +172,11 @@ advertise_address=239.255.66.77:46677
 |===
 | 参数 | 默认 | 说明
 
-| `cluster.name` | 必填 | 集群名。租约对象里记有集群名，不同集群误用同一个租约对象时会拒绝竞选
-| `cluster.mode` | `rest` | `rest`：成员在本机执行 SQL；`forward`：StandBy 把连接转发给主节点（见 <<cluster-forward>>）。所有节点必须相同
-| `cluster.node_id` | `cluster.address` | 节点 ID，集群内唯一
-| `cluster.address` | 必填 | 其他节点和客户端访问本节点 PG 端口的 `host:port`。加入前的 StandBy 按它转发
-| `cluster.rest_address` | `rest` 模式必填 | 本节点当主节点时 REST 服务的 `host:port`。主节点把它写进租约，成员从租约读取；监听的主机为 `bind`
-| `cluster.rest_listen_port` | `rest_address` 的端口 | REST 服务实际监听的端口。只在地址经过 NAT 或端口映射时与 `rest_address` 的端口不同
-| `cluster.lease` | 必填 | 租约对象，`s3://bucket/key`
-| `cluster.s3_endpoint` | 空（AWS） | S3 兼容存储地址，含协议，如 `http://s3-host:9000`
-| `cluster.s3_region` | `us-east-1` |
-| `cluster.moraine_extension` | 必填 | moraine 扩展文件的路径
+| `cluster.lease` | catalog 路径加 `.lease.json` | 租约位置，`s3://bucket/key` 或本地路径
 | `cluster.attach_timeout_ms` | 4000 | 主节点挂载的基础上限，超过即结束进程。上一任没能完成挂载时，本任期的上限加倍
 | `cluster.attach_timeout_max_ms` | 60000 | 挂载上限加倍的封顶值
 | `cluster.demote_timeout_ms` | 5000 | 降级（关闭实例）的上限，超过即结束进程
-| `cluster.forward_wait_ms` | 10000 | StandBy 收到新连接而暂时没有主节点时最多等多久，超时返回 `57P03`
+| `cluster.forward_wait_ms` | 10000 | 加入前的 StandBy 收到新连接而暂时没有主节点时最多等多久，超时返回 `57P03`
 | `cluster.lease_ttl_ms` | 5000 | 租约超时：StandBy 读到的租约这么久没有变化才竞选新任期。StandBy 按本节点和租约里持有者两者中较长的值等待，各节点配置不一致时也不会提前竞选
 | `cluster.lease_renew_interval_ms` | 1000 | 续约和读取租约的间隔
 | `cluster.lease_demote_after_ms` | 3000 | 主节点这么久没有续约成功就停止写入并降级。须满足 `lease_renew_interval_ms` < `lease_demote_after_ms` < `lease_ttl_ms`
@@ -209,7 +195,7 @@ REST 服务的访问令牌只从环境变量 `SLACKERDB_CLUSTER_REST_TOKEN` 读�
 把上面的配置写进各节点的 `conf/dbserver.conf`，设置环境变量后正常启动：
 
 ....
-export AWS_ACCESS_KEY_ID=...
+export AWS_ACCESS_KEY_ID=...                 # S3 需要认证时
 export AWS_SECRET_ACCESS_KEY=...
 export SLACKERDB_CLUSTER_REST_TOKEN=...      # 可选
 sh bin/dbserver.sh start
@@ -222,13 +208,13 @@ java -jar slackerdb-dbserver-<版本>-standalone.jar start --conf /etc/slackerdb
 节点没有启动顺序要求。第一个启动的节点成为主节点，之后启动的节点加入为成员。日志里的关键行：
 
 ....
-[CLUSTER] Node starting: ClusterConfig[name=prod, nodeId=node2, ..., mode=REST, restAddress=10.0.0.2:18432, restToken=set]
+[CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=10.0.0.2:5432, ..., restAddress=10.0.0.2:18432, restToken=set, moraineExtension=...]
 [CLUSTER] REST relay opened at 127.0.0.1:53817; forwarding to the primary.
 [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
-[CLUSTER] Node node2 serves as a member of term 7 (primary node1, join 712 ms).
+[CLUSTER] Node 10.0.0.2:5432 serves as a member of term 7 (primary 10.0.0.1:5432, join 712 ms).
 ....
 
-主节点上对应的是 `Node node1 is primary for term 7 (attach 1530 ms).`。
+主节点上对应的是 `Node 10.0.0.1:5432 is primary for term 7 (attach 1530 ms).`。
 
 计划内停机（`stop` 或服务停止）时，主节点先停止 REST 服务、关闭实例，再交出租约，其他节点不必等租约过期，立即竞选。成员停机不影响其他节点。
 
@@ -276,11 +262,11 @@ jdbc:postgresql://10.0.0.1:5432,10.0.0.2:5432,10.0.0.3:5432/lake?loadBalanceHost
 
 [cols="1,2,2,3",options="header"]
 |===
-| 节点数 | `rest` 总吞吐 | `forward` 总吞吐 | 节点 CPU
+| 节点数 | 总吞吐 | 已移除的转发模式（对照） | 节点 CPU
 
 | 1 | 1.00× | 1.00× | 64–66%
 | 2 | 1.96× | — | 各约 64%
-| 6 | 5.33×（全表聚合 5.56×） | 1.14× | `rest`：各 62–67%；`forward`：主节点 98%，其余 0
+| 6 | 5.33×（全表聚合 5.56×） | 1.14× | 各 62–67%；转发模式：主节点 98%，其余 0
 |===
 
 * **成员上的查询多出一段元数据开销**：每条查询要向主节点取快照、表结构和文件列表（3–4 次请求），点查、范围查询比在主节点上多约 8 毫秒，两表 join 多约 15 毫秒；全表扫描这类秒级查询可以忽略。表的数据文件很多时，按文件裁剪的查询每千个文件多约 5 毫秒。
@@ -356,7 +342,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 
 ==== 安全
 
-* **REST 服务是明文 HTTP。** `cluster.rest_address` 的端口只在内网开放，并设置 `SLACKERDB_CLUSTER_REST_TOKEN`。持有令牌就能读写整个湖的元数据。
+* **REST 服务是明文 HTTP。** REST 端口（`rest_port`）只在内网开放，并设置 `SLACKERDB_CLUSTER_REST_TOKEN`。持有令牌就能读写整个湖的元数据。
 * REST 服务只提供元数据；数据文件由各节点用自己的 S3 凭据直接读写。
 * 令牌和 S3 凭据只放在环境变量里，不写进配置文件。令牌不对的节点加入失败、留在 StandBy 转发，日志写明 "Missing or invalid token"，重试间隔逐渐拉长到 60 秒；改对后重启即加入。
 
@@ -366,29 +352,20 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 * 主节点把自己的构建标识（DuckDB JDBC 版本和 moraine 扩展文件的摘要）写进租约。构建不同的节点不加入，留在 StandBy 转发，连到它的客户端照常可用，只是没有负载分担；日志写明双方的构建：
 +
 ....
-[CLUSTER] Not joining primary node1 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
+[CLUSTER] Not joining primary 10.0.0.1:5432 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
 ....
 * 升级时所有节点一起换 SlackerDB 和 moraine 扩展：停掉全部节点，替换后再启动。滚动升级期间先升级的节点会因构建不同而退回转发；如果先升级的节点赢得任期，其他节点都退回转发，集群仍然正确，但没有负载分担。DuckLake 正式发布前 REST 协议还可能变化，不同构建之间不保证兼容。
-* `forward` 与 `rest` 两种模式用的是同一份 moraine 数据，可以直接切换，也可以切回去。
-* **默认模式已从 `forward` 改为 `rest`。** 以前没有配置 `cluster.mode` 的节点，升级后按 `rest` 启动，缺少 `cluster.rest_address` 时启动报错（`cluster.mode=rest (the default) needs cluster.rest_address ...`）。升级时给每个节点加上 `cluster.rest_address`，或者显式设置 `cluster.mode=forward` 保持原来的行为。
 
 ==== 运维与排查
 
 * **谁是主节点**：看各节点日志里最近的 `is primary for term` / `serves as a member of term` / `leaves term`，或者读 S3 上的租约对象（JSON，含持有者、任期、PG 地址、REST 地址、构建标识）。
 * **租约日志**：`[LEASE]` 开头的行写在进程标准输出里，由服务管理器收集（如 `journalctl`）。租约存储读写失败时会记 `cannot reach the lease store: <原因>`，恢复时记 `reaches the lease store again`。
-* **成员加入不了**：日志里的 `Joining primary ... over REST failed (attempt N); retrying in M s: <原因>` 写明原因，常见的是 REST 端口不通（防火墙、`rest_address` 写错）、令牌不对、构建不同（`Not joining primary`）；`Primary ... has no REST address` 表示主节点运行的是 `forward` 模式。加入之前节点照常转发，客户端可用。
+* **成员加入不了**：日志里的 `Joining primary ... over REST failed (attempt N); retrying in M s: <原因>` 写明原因，常见的是 REST 端口不通（防火墙、本机地址选错了网卡）、令牌不对、构建不同（`Not joining primary`）；加入之前节点照常转发，客户端可用。
 * **REST 服务重启**：`The REST service at ... is not reachable; restart` 表示主节点发现自己的 REST 服务停了并重启；`still not reachable; giving term N up` 表示重启失败、让出任期。
 * **退出码 3**：看门狗结束了进程。日志最后一行说明原因：挂载超时、降级超时，或者租约存储长时间无应答。服务管理器重启后，节点重新加入集群。
 * **S3 整体不可用**：主节点在 3 秒内停止写入，集群拒绝写入。S3 恢复后约 6 秒内选出新主，不需要人工处理。
 * **查询偶发停顿约 5 秒**：所有成员到主节点的并发连接超过了 REST 服务的线程上限，见「部署规划」。
 * **S3 容量**：存储写满时主节点续约失败、反复换主。监控 bucket 的容量。
-
-[[cluster-forward]]
-==== 转发模式（`cluster.mode=forward`）
-
-设置 `cluster.mode=forward` 时是转发模式，不需要 `cluster.rest_address`：非主节点（StandBy）不挂载 catalog，也不执行任何 SQL，客户端连到 StandBy 时，整条连接被原样转发给主节点，会话状态全部留在主节点上。暂时没有主节点时，新连接最多等 10 秒（`cluster.forward_wait_ms`），超时返回 `57P03`。
-
-它只提供高可用：所有计算和 S3 读写都在主节点上，增加节点不提高吞吐。选主、写入安全、错误码、维护和内存规划与 `rest` 模式相同。转发模式将被移除，新部署请使用 `rest`。
 
 ==== 限制
 

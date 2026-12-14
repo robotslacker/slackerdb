@@ -29,11 +29,14 @@ data_dir=:memory:
 # Optional query parameters are passed to the metadata catalog as META_* options:
 #   quack:meta-host:4054?token=...&disable_ssl=true
 #   postgres:dbname=lake host=meta-host port=5432?user=lake&password=...
+#   moraine:s3://my-bucket/lake?rest_port=18432 (rest_port is the REST port of a moraine cluster; not passed to moraine)
 # Required when data_dir=:ducklake:, ignored otherwise
 ducklake_meta=
 
 # DuckLake data path
 # Filesystem path or s3 path (e.g., s3://my-bucket/my-data/)
+# A moraine cluster puts the S3 region and endpoint in front: <region>:<endpoint>/<bucket>/...,
+#   e.g. us-east-1:http://s3-host:9000/my-bucket/my-data/ (AWS: us-east-1:s3://my-bucket/my-data/)
 # Optional when data_dir=:ducklake: (DuckLake uses its default location when empty)
 # For multiple servers sharing one metadata, point this at shared storage (NFS/S3)
 # Ignored otherwise

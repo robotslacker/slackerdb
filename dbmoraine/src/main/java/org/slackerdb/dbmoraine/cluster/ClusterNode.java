@@ -3,6 +3,8 @@ package org.slackerdb.dbmoraine.cluster;
 import org.slackerdb.dbmoraine.lease.LeaseListener;
 import org.slackerdb.dbmoraine.lease.LeaseManager;
 import org.slackerdb.dbmoraine.lease.NodeRole;
+import org.slackerdb.dbmoraine.lease.FileLeaseStore;
+import org.slackerdb.dbmoraine.lease.LeaseStore;
 import org.slackerdb.dbmoraine.lease.S3LeaseStore;
 import org.slf4j.Logger;
 
@@ -35,7 +37,7 @@ import java.util.function.Supplier;
  *       存储客户端；仍不行时，StandBy 既不能竞选也不能转发，留着它只会让经它的连接一直失败。</li>
  * </ul>
  *
- * <p>{@code cluster.mode=rest}（见 docs/RESTAPI-POC-PLAN.md）：主节点同时以 DuckLake REST 服务提供 catalog；
+ * <p>REST 方式（见 docs/RESTAPI-POC-PLAN.md）：主节点同时以 DuckLake REST 服务提供 catalog；
  * 非主节点不再整条转发，而是运行自己的实例（{@link MemberInstanceFactory}），经本机 {@link RestRelay} 挂载主节点的
  * catalog，在本机执行 SQL。非主节点每秒尝试加入一次：看到续约正常的主节点、且其 REST 端口可连，才启动成员实例，
  * 挂载完成、即将监听同一端口时 StandBy 让出端口；StandBy 已在转发的连接不断开，继续连着主节点直到客户端断开或换主。
@@ -57,7 +59,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     private final String bindHost;
     private final int port;
     private final PrimaryInstanceFactory instances;
-    /** {@code cluster.mode=rest} 的成员实例；forward 模式为 null。 */
+    /** 为非主节点新建成员实例。 */
     private final MemberInstanceFactory members;
     /** 开启组播通告，返回用于停止通告的句柄；不通告时返回 null。 */
     private final Supplier<AutoCloseable> advertise;
@@ -67,7 +69,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(
             r -> Thread.ofPlatform().daemon().name("cluster-watchdog").unstarted(r));
 
-    private S3LeaseStore store;
+    private LeaseStore store;
     private LeaseManager lease;
     /** 以下只在 roles 线程上访问。 */
     private PrimaryInstance instance;
@@ -93,23 +95,16 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
      * @param bindHost  PG 端口的监听地址（StandBy 期间由 {@link StandbyListener} 占用）
      * @param port      PG 端口，必须固定
      * @param instances 为每个任期新建实例
+     * @param members   为非主节点新建成员实例
      * @param advertise 开启组播通告；不通告时返回 null
      * @param logger    日志
      */
     public ClusterNode(ClusterConfig config, String bindHost, int port, PrimaryInstanceFactory instances,
-                       Supplier<AutoCloseable> advertise, Logger logger) {
-        this(config, bindHost, port, instances, null, advertise, logger);
-    }
-
-    /**
-     * @param members {@code cluster.mode=rest} 时为非主节点新建实例；forward 模式传 null
-     */
-    public ClusterNode(ClusterConfig config, String bindHost, int port, PrimaryInstanceFactory instances,
                        MemberInstanceFactory members, Supplier<AutoCloseable> advertise, Logger logger) {
-        if (config.mode() == ClusterConfig.Mode.REST && members == null) {
-            throw new IllegalArgumentException("cluster.mode=rest needs a member instance factory");
+        if (members == null) {
+            throw new IllegalArgumentException("a cluster node needs a member instance factory");
         }
-        this.members = config.mode() == ClusterConfig.Mode.REST ? members : null;
+        this.members = members;
         this.config = config;
         this.bindHost = bindHost;
         this.port = port;
@@ -123,9 +118,11 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             throw new IllegalStateException("cluster mode needs a fixed port");
         }
         logger.info("[CLUSTER] Node starting: {}", config);
-        store = new S3LeaseStore(() -> S3LeaseStore.client(
-                config.s3Endpoint(), config.s3Region(), config.accessKey(), config.secretKey(),
-                config.leaseRequestTimeout()), config.leaseBucket(), config.leaseKey());
+        store = config.isS3Lease()
+                ? new S3LeaseStore(() -> S3LeaseStore.client(
+                        config.s3Endpoint(), config.s3Region(), config.accessKey(), config.secretKey(),
+                        config.leaseRequestTimeout()), config.leaseBucket(), config.leaseKey())
+                : new FileLeaseStore(java.nio.file.Path.of(config.lease()));
         lease = new LeaseManager(config.leaseConfig(), store, this);
         ClusterSignals.onFenced(() -> {
             long term = lease.term();
@@ -134,19 +131,15 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
             }
         });
         runOnRoles(this::openStandby);
-        if (members != null) {
-            try {
-                relay = new RestRelay(0, () -> lease.leader(), logger);
-            } catch (IOException e) {
-                throw new IllegalStateException("cannot open the REST relay: " + e.getMessage(), e);
-            }
+        try {
+            relay = new RestRelay(0, () -> lease.leader(), logger);
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot open the REST relay: " + e.getMessage(), e);
         }
         advertiser = advertise.get();
         lease.start();
-        if (members != null) {
-            watchdog.scheduleWithFixedDelay(() -> roles.execute(this::tryJoin), 1, 1, TimeUnit.SECONDS);
-            watchdog.scheduleWithFixedDelay(() -> roles.execute(this::checkOwnRest), 1, 1, TimeUnit.SECONDS);
-        }
+        watchdog.scheduleWithFixedDelay(() -> roles.execute(this::tryJoin), 1, 1, TimeUnit.SECONDS);
+        watchdog.scheduleWithFixedDelay(() -> roles.execute(this::checkOwnRest), 1, 1, TimeUnit.SECONDS);
         long haltMs = config.leaseUnreachableHalt().toMillis();
         if (haltMs > 0) {
             long period = Math.max(1000, Math.min(5000, haltMs / 10));
@@ -234,7 +227,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     }
 
     /**
-     * {@code cluster.mode=rest}：非主节点加入当前主节点，见类说明。只在 roles 线程上执行。
+     * 非主节点加入当前主节点，见类说明。只在 roles 线程上执行。
      */
     private void tryJoin() {
         if (shuttingDown || member != null || instance != null || lease.role() != NodeRole.STANDBY) {
@@ -264,7 +257,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         String rest = leader.get().restAddress();
         if (ClusterConfig.portOf(rest) <= 0) {
             if (joinFailures++ % 30 == 0) {
-                logger.warn("[CLUSTER] Primary {} (term {}) has no REST address; is it running cluster.mode=rest?",
+                logger.warn("[CLUSTER] Primary {} (term {}) has no REST address; does it run an older version?",
                         leader.get().holder(), leader.get().term());
             }
             return;
@@ -327,7 +320,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     static final int OWN_REST_FAILURES_TO_STEP_DOWN = 3;
 
     /**
-     * {@code cluster.mode=rest} 的主节点每秒探测自己的 REST 监听端口。REST 服务跑在本进程的 DuckDB 里：
+     * 主节点每秒探测自己的 REST 监听端口。REST 服务跑在本进程的 DuckDB 里：
      * 有人执行了 {@code ducklake_rest_stop}，或服务线程异常退出时，本节点照常续约，所有成员却都取不到元数据，
      * 整个集群只剩主节点可用。连不上时先就地重启服务；重启失败、或连续 {@value #OWN_REST_FAILURES_TO_STEP_DOWN}
      * 次连不上，就让出任期，由别的节点接任。
@@ -342,7 +335,7 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         String host = bindHost == null || bindHost.isBlank() || "0.0.0.0".equals(bindHost) ? "127.0.0.1" : bindHost;
         try (java.net.Socket probe = new java.net.Socket()) {
-            probe.connect(new java.net.InetSocketAddress(host, config.restListenPort()), 1000);
+            probe.connect(new java.net.InetSocketAddress(host, config.restPort()), 1000);
             ownRestFailures = 0;
             return;
         } catch (IOException e) {
@@ -350,14 +343,14 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         if (ownRestFailures >= OWN_REST_FAILURES_TO_STEP_DOWN) {
             logger.error("[CLUSTER] The REST service at {}:{} is still not reachable; giving term {} up.",
-                    host, config.restListenPort(), lease.term());
+                    host, config.restPort(), lease.term());
             ownRestFailures = 0;
             lease.stepDown("the REST service is not reachable");
             return;
         }
         boolean restarted = current.restartRestService();
         logger.warn("[CLUSTER] The REST service at {}:{} is not reachable; restart {}.", host,
-                config.restListenPort(), restarted ? "succeeded" : "failed");
+                config.restPort(), restarted ? "succeeded" : "failed");
         if (!restarted) {
             ownRestFailures = 0;
             lease.stepDown("the REST service is not reachable and could not be restarted");
@@ -486,7 +479,13 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
         }
         lease.close();
         ClusterSignals.onFenced(null);
-        store.close();
+        if (store instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception e) {
+                logger.warn("[CLUSTER] Closing the lease store failed: {}", e.getMessage());
+            }
+        }
         roles.shutdown();
         watchdog.shutdownNow();
         logger.info("[CLUSTER] Node {} stopped.", config.nodeId());

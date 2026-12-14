@@ -65,8 +65,8 @@ Mac 单机上已经验证过：REST 模式下查询确实分散到 3 个节点�
 
 | 宿主机 | 节点 | SILO | driver | 留给宿主机 | 规模 |
 | --- | --- | --- | --- | --- | --- |
-| 64 个物理核（`Thread(s) per core: 1`，或 128 个逻辑 CPU） | 6 台 × 8 vCPU、32 GB | 4 vCPU、16 GB、SSD 数据盘 ≥ 50 GB | 4 vCPU、8 GB | 8 核 | `run rest 1,2,3,4,6`、`run forward 1,3,6` |
-| 32 核 × 2 超线程（64 个逻辑 CPU） | 4 台 × 8 vCPU、32 GB（占 32 个逻辑 CPU，约 16 个物理核） | 4 vCPU、16 GB | 4 vCPU、8 GB | 其余 | `run rest 1,2,3,4`、`run forward 1,4` |
+| 64 个物理核（`Thread(s) per core: 1`，或 128 个逻辑 CPU） | 6 台 × 8 vCPU、32 GB | 4 vCPU、16 GB、SSD 数据盘 ≥ 50 GB | 4 vCPU、8 GB | 8 核 | `run rest 1,2,3,4,6` |
+| 32 核 × 2 超线程（64 个逻辑 CPU） | 4 台 × 8 vCPU、32 GB（占 32 个逻辑 CPU，约 16 个物理核） | 4 vCPU、16 GB | 4 vCPU、8 GB | 其余 | `run rest 1,2,3,4` |
 
 - **为什么每个节点 8 vCPU，而不是更多、更小的节点。** 单个查询会用满节点的所有 vCPU。8 vCPU 的节点更接近生产上的节点，主节点的 REST 连接上限是 4 × max(8, 7) = 32，6 个节点 × 每节点 4 个并发 = 24，在上限之内。13 台 4 vCPU 的节点能把曲线画得更长，但每个节点太小，主节点的连接上限也只够每节点 2 个并发。
 - **超线程时只用一半。** 同一物理核上的两个超线程合起来只比一个核快约 20–30%。把节点排满全部逻辑 CPU，后面几个规模的增长会被超线程吃掉，看起来像是软件扩展不好。
@@ -108,7 +108,7 @@ qm set <vmid> --cores 8 --sockets 1 --cpu host --memory 32768 --balloon 0 --numa
 ```
 
 - **频率。** 这颗 CPU 单核睿频 3.2 GHz，核用得越多，全核频率越低，规模越大，每个节点越慢一点，看起来像软件扩展变差。测试期间可以在宿主机上固定频率，让各个规模可比：`cpupower frequency-set -g performance`，并关闭睿频：`echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo`，测完改回 0。做不了也没关系，报告里注明即可。
-- **规模。** `run rest 1,2,3,4,5,6`、`run forward 1,3,6`。规模 1–3 在同一颗 CPU 上，4–6 跨到第二颗：如果 3 → 4 的增长明显小于 2 → 3，就是跨 NUMA 的影响（REST 请求与 S3 读取要跨到另一颗 CPU）。
+- **规模。** `run rest 1,2,3,4,5,6`。规模 1–3 在同一颗 CPU 上，4–6 跨到第二颗：如果 3 → 4 的增长明显小于 2 → 3，就是跨 NUMA 的影响（REST 请求与 S3 读取要跨到另一颗 CPU）。
 - **REST 连接上限。** 主节点 8 vCPU，上限 4 × max(8, 7) = 32；6 个节点 × 4 个并发 = 24，在上限之内。
 
 按这样分配时，`hosts` 只写 6 行（或 4 行）`node`；`e24.env` 保持 `THREADS_PER_NODE=4`、`MEMORY_LIMIT=20GB`、`JOPTS=-Xmx4g`；数据量照旧用 6 亿行（约 9.4 GB）。
@@ -135,7 +135,6 @@ export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # SILO 的账号，不�
 ./e24.sh load 600000000           # 写入 6 亿行（几分钟到十几分钟），最后会打印数据量，确认远小于 MEMORY_LIMIT
 nohup ./e24.sh run rest 1,2,4,8,13 > run-rest.log 2>&1 &      # PVE 上按 2 节的表：1,2,3,4,6
 # 跑完后（约 40 分钟）再跑转发模式的对照
-nohup ./e24.sh run forward 1,4,13 > run-forward.log 2>&1 &     # PVE 上：1,3,6
 ./e24.sh report                   # 汇总到 results/report.md
 ./e24.sh diag                     # 诊断：成员短查询的 REST 开销、全表聚合的线程数与基线（RUNBOOK-PVE.md 第 9 节）
 ```

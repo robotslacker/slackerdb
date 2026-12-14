@@ -4,9 +4,9 @@
 #   e24.sh check                 检查各机器（CPU、内存、架构、Java、磁盘、到 S3 的连通与带宽），判断是否满足要求
 #   e24.sh deploy                编译本仓库，把运行包、moraine 扩展、节点配置、S3 凭据发到各节点
 #   e24.sh load <rows> [batch]   经第一个节点写入测试数据（facts rows 行、dim 1000 行；每批默认 500 万行）
-#   e24.sh start <forward|rest> <n>   启动前 n 个节点（第一个节点先启动、成为主节点）
+#   e24.sh start rest <n>        启动前 n 个节点（第一个节点先启动、成为主节点）
 #   e24.sh stop                  停止所有节点
-#   e24.sh run <forward|rest> <n,n,...>   按最大的 n 启动集群、预热一次；对每个 n 只压前 n 个节点并采集资源
+#   e24.sh run rest <n,n,...>    按最大的 n 启动集群、预热一次；对每个 n 只压前 n 个节点并采集资源
 #   e24.sh report                汇总 results/ 下的全部结果到 results/report.md
 #   e24.sh status                各节点进程与角色
 #   e24.sh diag                  诊断：成员上短查询多出的延迟（抓 REST 包）、全表聚合的 CPU 利用（线程数对比、脱离 dbserver 的基线）
@@ -196,13 +196,13 @@ do_deploy() {
     local host
     for host in $(unique_hosts); do
         (
-            on "$host" "mkdir -p $REMOTE_DIR/ext $REMOTE_DIR/nodes && rm -rf $REMOTE_DIR/bundle"
+            on "$host" "mkdir -p $REMOTE_DIR/nodes && rm -rf $REMOTE_DIR/bundle"
             copy_to "$host" "$RESULTS/bundle.tgz" "$REMOTE_DIR/bundle.tgz"
             on "$host" "cd $REMOTE_DIR && tar -xzf bundle.tgz && rm bundle.tgz"
-            copy_to "$host" "$MORAINE_EXT" "$REMOTE_DIR/ext/moraine.duckdb_extension"
             install_httpfs "$host"
+            install_moraine "$host"
             on "$host" "umask 077; printf 'export AWS_ACCESS_KEY_ID=%q AWS_SECRET_ACCESS_KEY=%q\n' '$AWS_ACCESS_KEY_ID' '$AWS_SECRET_ACCESS_KEY' > $REMOTE_DIR/s3.env"
-            log "deployed to $host: $(on "$host" "cat $REMOTE_DIR/bundle/VERSION; sha256sum $REMOTE_DIR/ext/moraine.duckdb_extension 2>/dev/null | cut -c1-16 || shasum -a 256 $REMOTE_DIR/ext/moraine.duckdb_extension | cut -c1-16")"
+            log "deployed to $host: $(on "$host" "cat $REMOTE_DIR/bundle/VERSION; f=\$(ls \$HOME/.duckdb/extensions/*/*/moraine.duckdb_extension | head -1); sha256sum \$f 2>/dev/null | cut -c1-16 || shasum -a 256 \$f | cut -c1-16")"
         ) &
     done
     wait
@@ -210,13 +210,29 @@ do_deploy() {
     echo "$cp" > "$RESULTS/driver.cp"
 }
 
+# DuckDB 扩展目录：$HOME/.duckdb/extensions/<版本>/<平台>（节点不配 extension_dir，用 DuckDB 的默认目录）
+ext_dir() {
+    local host=$1 ver plat
+    ver=v$(sed -n '/<artifactId>duckdb_jdbc</{n;s/.*<version>\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p;}' "$ROOT/dbserver/pom.xml")
+    plat=$(on "$host" 'case $(uname -s)-$(uname -m) in Linux-x86_64) echo linux_amd64;; Linux-aarch64) echo linux_arm64;; Darwin-arm64) echo osx_arm64;; *) echo unknown;; esac')
+    echo "\$HOME/.duckdb/extensions/$ver/$plat"
+}
+
+# 集群模式只加载扩展目录里已有的 moraine，不安装：复制过去
+install_moraine() {
+    local host=$1 dir
+    dir=$(ext_dir "$host")
+    on "$host" "mkdir -p $dir"
+    copy_to "$host" "$MORAINE_EXT" "/tmp/moraine.duckdb_extension.e24"
+    on "$host" "mv /tmp/moraine.duckdb_extension.e24 $dir/moraine.duckdb_extension"
+}
+
 # 集群启动时执行 LOAD httpfs，只认本机扩展目录里已安装的 httpfs。没有就装上：
 # 给了 HTTPFS_EXT（与节点平台一致的 httpfs.duckdb_extension）就复制过去，否则在节点上从 extensions.duckdb.org 下载。
 install_httpfs() {
     local host=$1 ver plat dir
-    ver=v$(sed -n '/<artifactId>duckdb_jdbc</{n;s/.*<version>\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p;}' "$ROOT/dbserver/pom.xml")
-    plat=$(on "$host" 'case $(uname -s)-$(uname -m) in Linux-x86_64) echo linux_amd64;; Linux-aarch64) echo linux_arm64;; Darwin-arm64) echo osx_arm64;; *) echo unknown;; esac')
-    dir="\$HOME/.duckdb/extensions/$ver/$plat"
+    dir=$(ext_dir "$host")
+    ver=$(basename "$(dirname "$dir")"); plat=$(basename "$dir")
     if on "$host" "[ -s $dir/httpfs.duckdb_extension ]"; then return 0; fi
     if [ -n "${HTTPFS_EXT:-}" ]; then
         on "$host" "mkdir -p $dir"
@@ -232,31 +248,27 @@ install_httpfs() {
 # ---------------------------------------------------------------- nodes
 write_conf() {
     local i=$1 mode=$2 id=${NODE_IDS[$1]} host=${NODE_HOSTS[$1]} dir
+    # 节点地址取自 bind（具体地址），REST 端口取自 ducklake_meta 的 rest_port；forward 方式已移除
+    [ "$mode" = rest ] || { log "mode $mode is not supported any more: the cluster always runs in REST mode"; return 1; }
     dir=$(node_dir "$id")
     on "$host" "mkdir -p $dir/home && cat > $dir/dbserver.conf <<EOF
 data=lake
 data_dir=:ducklake:
-ducklake_meta=moraine:s3://$BUCKET/$PREFIX/lake
-ducklake_path=s3://$BUCKET/$PREFIX/data/
-bind=0.0.0.0
+ducklake_meta=moraine:s3://$BUCKET/$PREFIX/lake?rest_port=${NODE_REST[$i]}
+ducklake_path=us-east-1:$S3_ENDPOINT/$BUCKET/$PREFIX/data/
+bind=$host
 port=${NODE_PG[$i]}
 log=$dir/node.log
 log_level=${LOG_LEVEL:-INFO}
 memory_limit=$MEMORY_LIMIT
 $( [ -n "${DB_THREADS:-}" ] && echo "threads=$DB_THREADS")
-cluster.name=e24
-cluster.node_id=$id
-cluster.address=$host:${NODE_PG[$i]}
 cluster.lease=s3://$BUCKET/$PREFIX/lease.json
-cluster.s3_endpoint=$S3_ENDPOINT
-cluster.moraine_extension=$REMOTE_DIR/ext/moraine.duckdb_extension
 cluster.moraine_cache_memory=$CACHE_MEM
 $( [ -n "${LEASE_REQUEST_TIMEOUT_MS:-}" ] && echo "cluster.lease_request_timeout_ms=$LEASE_REQUEST_TIMEOUT_MS")
 $( [ -n "${LEASE_TTL_MS:-}" ] && echo "cluster.lease_ttl_ms=$LEASE_TTL_MS")
 $( [ -n "${LEASE_RENEW_INTERVAL_MS:-}" ] && echo "cluster.lease_renew_interval_ms=$LEASE_RENEW_INTERVAL_MS")
 $( [ -n "${LEASE_DEMOTE_AFTER_MS:-}" ] && echo "cluster.lease_demote_after_ms=$LEASE_DEMOTE_AFTER_MS")
 lake.moraine.maintenance=false
-$( if [ "$mode" = rest ]; then printf 'cluster.mode=rest\ncluster.rest_address=%s:%s\n' "$host" "${NODE_REST[$i]}"; else echo cluster.mode=forward; fi )
 EOF"
 }
 
@@ -316,7 +328,7 @@ nodes_arg() { local i out=(); for ((i = 0; i < $1; i++)); do out+=("${NODE_HOSTS
 do_load() {
     local rows=$1 batch=${2:-5000000}
     [ -f "$RESULTS/driver.cp" ] || { log "run deploy first"; exit 1; }
-    do_start forward 1 || exit 1
+    do_start rest 1 || exit 1
     $JAVA -cp "$(cat "$RESULTS/driver.cp")" "$HERE/E24Load.java" load "${NODE_HOSTS[0]}:${NODE_PG[0]}" "$rows" "$batch"
     do_stop
 }
@@ -481,7 +493,7 @@ do_diag() {
     fi
     on "$h1" "nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread'; free -g | head -2" > "$D/n1-machine.txt" 2>&1
     { git -C "$ROOT" log --oneline -1
-      echo "moraine extension on $h1: $(on "$h1" "sha256sum $REMOTE_DIR/ext/moraine.duckdb_extension" 2>/dev/null | cut -c1-64)"; } > "$D/version.txt"
+      echo "moraine extension on $h1: $(on "$h1" "sha256sum $(ext_dir "$h1")/moraine.duckdb_extension" 2>/dev/null | cut -c1-64)"; } > "$D/version.txt"
     python3 "$HERE/diag_report.py" "$D" > "$D/summary.md" 2>&1
     log "diag done: $D/summary.md"
     cat "$D/summary.md"

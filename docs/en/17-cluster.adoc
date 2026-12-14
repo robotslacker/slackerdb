@@ -8,10 +8,10 @@ When several dbservers share one DuckLake (`data_dir=:ducklake:`), how they work
 | Metadata | Condition | How the nodes run
 
 | moraine cluster
-| `ducklake_meta=moraine:s3://...` and `cluster.name` is set
+| `ducklake_meta=moraine:...`, however many nodes (a single node is a cluster of one)
 | SlackerDB elects one primary, which is the only writer of the metadata and serves it to the other nodes. Every node reads and writes, and a query runs on the node the client is connected to. When the primary fails, a new one is elected automatically (about 6–10 seconds for a single failure). See <<cluster-moraine>>
 
-| Any other metadata (PostgreSQL, quack, a local DuckDB/SQLite file), and a single-node moraine without `cluster.name`
+| Any other metadata (PostgreSQL, quack, a local DuckDB/SQLite file)
 | Everything else
 | Every node starts and attaches directly, and every node reads and writes. There is no election, no forwarding and no failover. See <<cluster-direct>>
 |===
@@ -38,11 +38,7 @@ port=5432
 * Every node accepts reads and writes, and commits go straight to the metadata service. When several nodes change the same table at once, DuckLake's transactions resolve the conflict: the losing transaction fails and the client retries it.
 * `ducklake_path` must point to storage that every node can reach (S3 or NFS).
 * When the metadata service is down, reads and writes fail on every node and resume once it is back. SlackerDB neither fails over nor retries.
-* `cluster.*` settings have no effect. The node logs a warning at startup:
-+
-....
-WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it keeps itself available and every node reads and writes directly, without election or forwarding
-....
+* `cluster.*` settings have no effect.
 * Clients may use a multi-host connection string or go through dbproxy (set `advertise_address` on the nodes, see <<service-discovery>>).
 
 [[cluster-moraine]]
@@ -50,22 +46,7 @@ WARN  [SERVER] cluster.* is ignored: the metadata catalog is not moraine, so it 
 
 moraine is a DuckDB extension that keeps DuckLake metadata on S3. With it, all shared state (metadata, Parquet data files, the lease) lives in one S3 bucket and the nodes hold nothing that needs recovering: wipe a node's local directory, restart it, and it rejoins the cluster.
 
-A moraine cluster runs in one of two modes, chosen with `cluster.mode`:
-
-[cols="1,4,4",options="header"]
-|===
-| `cluster.mode` | What the other nodes do | Use it for
-
-| `rest` (default)
-| Attach the same catalog through the primary's REST service, run queries and writes locally, and read and write the Parquet files on S3 directly. Only snapshots, file lists and commits go through the primary
-| Spreading the query load over all nodes. Six nodes measured 5.3 times the throughput of one
-
-| `forward` (to be removed)
-| Attach nothing and forward each client connection whole to the primary, which runs all SQL
-| High availability only, without load sharing. See <<cluster-forward>>
-|===
-
-This chapter describes the `rest` mode. Election, write safety, the watchdog, error codes, maintenance and memory planning are the same in both modes.
+A moraine cluster runs one way only: the primary serves the metadata to the other nodes over REST, and the other nodes (members) attach the same catalog through it, run queries and writes locally, and read and write the Parquet files on S3 directly. Only snapshots, file lists and commits go through the primary, so the query load spreads over all nodes; six nodes measured 5.3 times the throughput of one.
 
 ==== How it works
 
@@ -85,7 +66,7 @@ This chapter describes the `rest` mode. Election, write safety, the watchdog, er
 ....
 
 * **Lease election**: a small lease object on S3 records the current primary, its term number, its PG address, its REST address and its build. Nodes campaign and renew with S3 conditional writes (`If-Match` / `If-None-Match`): the primary renews every second and stops writing on its own after 3 seconds without a successful renewal; a lease not renewed for 5 seconds expires and the other nodes campaign for a new term. It needs no network between the nodes and no clock synchronisation.
-* **Primary**: after winning a term it loads the moraine extension, attaches the business lake and the system lake read-write, reads the lease once more to confirm the term is still its own, and only then accepts writes. It serves both catalogs at `cluster.rest_address` with DuckLake's built-in REST service (`ducklake_rest_serve`). The primary's own sessions use moraine directly, not REST.
+* **Primary**: after winning a term it loads the moraine extension, attaches the business lake and the system lake read-write, reads the lease once more to confirm the term is still its own, and only then accepts writes. It serves both catalogs on the REST port (`rest_port` in `ducklake_meta`) with DuckLake's built-in REST service (`ducklake_rest_serve`). The primary's own sessions use moraine directly, not REST.
 * **Members**: every other node opens a TCP relay on `127.0.0.1` that passes connections unchanged to the primary's REST address in the lease, and attaches `ducklake:rest:http://127.0.0.1:<relay port>/<catalog>`. Planning, execution and Parquet I/O run locally; a transaction takes its snapshot from the primary, a query fetches table definitions and file lists from it, and commits go to it.
 * **Joining**: a node starts by opening its PG port as a StandBy that forwards connections to the primary. Every second it checks for a primary whose lease is being renewed, whose REST port answers and whose build matches its own; then it attaches and starts running SQL locally (about 0.7 seconds). If the attach fails it keeps forwarding and tries again a second later. Joining only gives up the listening port: connections already forwarded stay with the primary until the client closes them or the primary changes.
 * **Failover**: when a member sees a new term it drops the relay connections to the old primary. The attach address does not change, so nothing is re-attached; as soon as the new primary serves REST, new transactions on the members read and write. The member that becomes the new primary first closes its member instance, which closes the client connections on it (`08006`); those clients must reconnect.
@@ -120,17 +101,17 @@ Use the same values on every node. Different values during a rolling change are 
 | Item | Requirement
 
 | Object storage
-| S3-compatible storage with conditional writes (`If-Match` / `If-None-Match`). Validated on SILO; AWS S3 has not been tested. Before using other storage, check its conditional writes and consistency with `tools/s3-conformance` (see its README)
+| With the moraine catalog on S3: S3-compatible storage with conditional writes (`If-Match` / `If-None-Match`). Validated on SILO; AWS S3 has not been tested. Before using other storage, check its conditional writes and consistency with `tools/s3-conformance` (see its README). The catalog can also be a local path (`moraine:/data/lake`); the lease is then a local file whose conditional writes rely on a file lock, so it suits nodes on one machine only
 | Nodes
-| At least 2; 3 or more recommended
+| A single node runs as a cluster too. For automatic failover, at least 2; 3 or more recommended
 | moraine extension
-| Every node loads the same `moraine.duckdb_extension` file, built for the DuckDB version of SlackerDB's `duckdb_jdbc` (currently 2.0.1). The `httpfs` extension is needed too. The build must include upstream https://github.com/morainedb/moraine/pull/625[#625], https://github.com/morainedb/moraine/pull/628[#628] and https://github.com/morainedb/moraine/pull/630[#630]; until https://github.com/morainedb/moraine/pull/646[#646] is merged, use a build of the `poc-restapi` branch of the fork https://github.com/robotslacker/moraine[robotslacker/moraine]
+| Every node loads the same `moraine.duckdb_extension` file from DuckDB's extension directory under `extension_dir`: `<extension_dir>/v2.0.1/<platform>/moraine.duckdb_extension` (`~/.duckdb/extensions` when `extension_dir` is empty; the platform is for example `linux_amd64`). SlackerDB does not install it: when it is missing, startup fails and names the place to put it. It must be built for the DuckDB version of SlackerDB's `duckdb_jdbc` (currently 2.0.1). The `httpfs` extension is needed too, in the same directory. The build must include upstream https://github.com/morainedb/moraine/pull/625[#625], https://github.com/morainedb/moraine/pull/628[#628] and https://github.com/morainedb/moraine/pull/630[#630]; until https://github.com/morainedb/moraine/pull/646[#646] is merged, use a build of the `poc-restapi` branch of the fork https://github.com/robotslacker/moraine[robotslacker/moraine]
 | S3 credentials
-| Read only from the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never from the configuration file. Each node uses its own credentials for the lease and the data files
+| Read only from the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never from the configuration file. Without them S3 is accessed unsigned (internal S3 without authentication); storage that needs authentication then fails with an access error
 | Service manager
 | systemd, a Windows service or similar must restart the process whenever it exits, including when the watchdog ends it with exit code 3
 | Ports
-| The PG port must be fixed (not 0) and `access_mode` must be `READ_WRITE`. The port of `cluster.rest_address` must be reachable from the other nodes, and only from inside the network
+| The PG port must be fixed (not 0) and `access_mode` must be `READ_WRITE`. The REST port (`rest_port`) must be reachable from the other nodes, only from inside the network, and must differ from the PG port
 | Versions
 | Every node runs the same SlackerDB version and the same extension file, see <<cluster-upgrade>>
 |===
@@ -145,31 +126,45 @@ Use the same values on every node. Different values during a rolling change are 
 
 ==== Configuration
 
-Nodes differ only in `cluster.node_id`, `cluster.address` and `cluster.rest_address` (plus local items such as log paths):
+Every node has the same configuration (apart from local items such as log paths):
 
 ....
 data=lake
 data_dir=:ducklake:
-ducklake_meta=moraine:s3://my-bucket/prod/lake
-ducklake_path=s3://my-bucket/prod/data/
+ducklake_meta=moraine:s3://my-bucket/prod/lake?rest_port=18432
+ducklake_path=us-east-1:http://s3-host:9000/my-bucket/prod/data/
 bind=0.0.0.0
 port=5432
 threads=8
 memory_limit=12GB
 
-cluster.name=prod
-cluster.mode=rest
-cluster.node_id=node1
-cluster.address=10.0.0.1:5432
-cluster.rest_address=10.0.0.1:18432
-cluster.lease=s3://my-bucket/prod/lease.json
-cluster.s3_endpoint=http://s3-host:9000
-cluster.moraine_extension=/opt/slackerdb/ext/moraine.duckdb_extension
 cluster.moraine_cache_memory=1GB
 
-# Optional: let dbproxy discover the nodes by multicast
+# Optional: dbproxy discovers the nodes by multicast
 advertise_address=239.255.66.77:46677
 ....
+
+A moraine catalog always runs as a cluster; there is no switch for it. A node's name, addresses and lease location are not configured; they come from the configuration above:
+
+[cols="2,5",options="header"]
+|===
+| Item | Comes from
+
+| Cluster name
+| `data` (the database name). The lease records it, so a node refuses to campaign on another database's lease
+| Host address
+| The address multicast advertising picks: `advertise_nic` if set, else `bind` when it is a concrete address, else an automatically chosen interface (private addresses first, virtual interfaces last). On a machine with several interfaces, set `advertise_nic` or `bind` to the one the other nodes reach
+| Node address and node ID
+| `<host address>:<port>`. A StandBy that has not joined yet forwards there
+| REST service
+| `<host address>:<rest_port>`, the port taken from `?rest_port=` in `ducklake_meta`, required. The service listens on `bind`. Any other query parameters of `ducklake_meta` are passed to moraine as `META_*` options as usual
+| S3 region and endpoint
+| Written in front of `ducklake_path`: `<region>:<endpoint>/<bucket>/<path>`, for example `us-east-1:http://s3-host:9000/my-bucket/prod/data/`, meaning region `us-east-1`, endpoint `http://s3-host:9000` (path style) and data path `s3://my-bucket/prod/data/`. For AWS S3 write `us-east-1:s3://my-bucket/prod/data/`. Without it the region is `us-east-1` and the endpoint is AWS. The lease object, the catalog and the data files all use this endpoint
+| Lease
+| The moraine catalog path plus `.lease.json`: `s3://my-bucket/prod/lake.lease.json` for `moraine:s3://my-bucket/prod/lake`, the local file `/data/lake.lease.json` for `moraine:/data/lake`. Set `cluster.lease` to put it elsewhere
+| moraine extension
+| The extension already in `extension_dir`, see Requirements
+|===
 
 `cluster.*` parameters:
 
@@ -177,16 +172,7 @@ advertise_address=239.255.66.77:46677
 |===
 | Parameter | Default | Description
 
-| `cluster.name` | required | Cluster name. The lease records it, so a node refuses to campaign on another cluster's lease
-| `cluster.mode` | `rest` | `rest`: members run SQL locally; `forward`: StandBys forward connections to the primary (see <<cluster-forward>>). Must be the same on every node
-| `cluster.node_id` | `cluster.address` | Node ID, unique in the cluster
-| `cluster.address` | required | `host:port` at which other nodes and clients reach this node's PG port. A StandBy that has not joined yet forwards there
-| `cluster.rest_address` | required in `rest` mode | `host:port` of the REST service when this node is primary. The primary writes it into the lease and members read it from there; the service listens on `bind`
-| `cluster.rest_listen_port` | port of `rest_address` | Port the REST service actually listens on. Differs from the port of `rest_address` only behind NAT or port mapping
-| `cluster.lease` | required | Lease object, `s3://bucket/key`
-| `cluster.s3_endpoint` | empty (AWS) | S3-compatible endpoint including the scheme, e.g. `http://s3-host:9000`
-| `cluster.s3_region` | `us-east-1` |
-| `cluster.moraine_extension` | required | Path of the moraine extension file
+| `cluster.lease` | catalog path plus `.lease.json` | Lease location, `s3://bucket/key` or a local path
 | `cluster.attach_timeout_ms` | 4000 | Base limit for the primary's attach; past it the process exits. Doubles for a term whose predecessor never finished attaching
 | `cluster.attach_timeout_max_ms` | 60000 | Cap on the doubled attach limit
 | `cluster.demote_timeout_ms` | 5000 | Limit for demoting (closing the instance); past it the process exits
@@ -209,7 +195,7 @@ The REST service's access token is read only from the environment variable `SLAC
 Put the configuration in each node's `conf/dbserver.conf`, set the environment variables and start as usual:
 
 ....
-export AWS_ACCESS_KEY_ID=...
+export AWS_ACCESS_KEY_ID=...                 # when S3 needs authentication
 export AWS_SECRET_ACCESS_KEY=...
 export SLACKERDB_CLUSTER_REST_TOKEN=...      # optional
 sh bin/dbserver.sh start
@@ -222,13 +208,13 @@ As a service, put these variables in the service environment (for systemd an `En
 The nodes can start in any order. The first node up becomes primary and the later ones join as members. The key log lines:
 
 ....
-[CLUSTER] Node starting: ClusterConfig[name=prod, nodeId=node2, ..., mode=REST, restAddress=10.0.0.2:18432, restToken=set]
+[CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=10.0.0.2:5432, ..., restAddress=10.0.0.2:18432, restToken=set, moraineExtension=...]
 [CLUSTER] REST relay opened at 127.0.0.1:53817; forwarding to the primary.
 [CLUSTER] Standby listener opened at 0.0.0.0:5432; forwarding to the primary.
-[CLUSTER] Node node2 serves as a member of term 7 (primary node1, join 712 ms).
+[CLUSTER] Node 10.0.0.2:5432 serves as a member of term 7 (primary 10.0.0.1:5432, join 712 ms).
 ....
 
-The primary logs `Node node1 is primary for term 7 (attach 1530 ms).` instead.
+The primary logs `Node 10.0.0.1:5432 is primary for term 7 (attach 1530 ms).` instead.
 
 On a planned stop (`stop` or stopping the service) the primary stops the REST service, closes its instance and releases the lease, so the other nodes campaign at once instead of waiting for it to expire. Stopping a member does not affect the other nodes.
 
@@ -276,11 +262,11 @@ Measured on 6 virtual machines with 8 vCPUs and 32 GB each, 600 million rows in 
 
 [cols="1,2,2,3",options="header"]
 |===
-| Nodes | `rest` throughput | `forward` throughput | Node CPU
+| Nodes | Throughput | Removed forwarding mode (for comparison) | Node CPU
 
 | 1 | 1.00× | 1.00× | 64–66%
 | 2 | 1.96× | — | about 64% each
-| 6 | 5.33× (full aggregates 5.56×) | 1.14× | `rest`: 62–67% each; `forward`: primary 98%, others 0
+| 6 | 5.33× (full aggregates 5.56×) | 1.14× | 62–67% each; forwarding mode: primary 98%, others 0
 |===
 
 * **Queries on members carry a metadata cost**: each query fetches the snapshot, table definitions and file lists from the primary (3–4 requests). Point lookups and range queries take about 8 ms more than on the primary, a two-table join about 15 ms more; for queries that take seconds, such as full scans, it does not matter. On a table with many data files, a query that prunes by file takes about 5 ms more per thousand files.
@@ -356,7 +342,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 
 ==== Security
 
-* **The REST service speaks plain HTTP.** Open the port of `cluster.rest_address` only inside the network, and set `SLACKERDB_CLUSTER_REST_TOKEN`. Whoever holds the token can read and write the whole lake's metadata.
+* **The REST service speaks plain HTTP.** Open the REST port (`rest_port`) only inside the network, and set `SLACKERDB_CLUSTER_REST_TOKEN`. Whoever holds the token can read and write the whole lake's metadata.
 * The REST service serves metadata only; each node reads and writes the data files with its own S3 credentials.
 * Keep the token and the S3 credentials in environment variables, never in the configuration file. A node with a wrong token fails to join and stays a forwarding StandBy; its log says "Missing or invalid token" and the retry interval grows to 60 seconds. Fix it and restart the node to join.
 
@@ -366,29 +352,20 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 * The primary writes its build (the DuckDB JDBC version and a digest of the moraine extension file) into the lease. A node with a different build does not join and stays a forwarding StandBy: clients connected to it keep working, without load sharing. Its log names both builds:
 +
 ....
-[CLUSTER] Not joining primary node1 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
+[CLUSTER] Not joining primary 10.0.0.1:5432 (term 7): it runs build duckdb=2.0.1.0;moraine=1a2b3c4d5e6f7a8b, this node runs duckdb=2.0.1.0;moraine=9c8d7e6f5a4b3c2d. Every node must use the same DuckDB JDBC and moraine extension; ...
 ....
 * Upgrade all nodes together, SlackerDB and the moraine extension alike: stop every node, replace the files, start them again. During a rolling upgrade the nodes upgraded first fall back to forwarding; if one of them wins the term, all the others fall back to forwarding, which is still correct but without load sharing. Until DuckLake is released the REST protocol may still change, and different builds are not guaranteed to work together.
-* The `forward` and `rest` modes use the same moraine data, so a cluster can switch from one to the other and back.
-* **The default mode changed from `forward` to `rest`.** A node configured without `cluster.mode` now starts in `rest` mode and refuses to start without `cluster.rest_address` (`cluster.mode=rest (the default) needs cluster.rest_address ...`). When upgrading, add `cluster.rest_address` to every node, or set `cluster.mode=forward` to keep the old behaviour.
 
 ==== Operations and troubleshooting
 
 * **Which node is primary**: the latest `is primary for term` / `serves as a member of term` / `leaves term` line in each node's log, or the lease object on S3 (JSON with the holder, term, PG address, REST address and build).
 * **Lease log**: lines starting with `[LEASE]` go to the process's standard output for the service manager to collect (for example `journalctl`). A failed lease read or write logs `cannot reach the lease store: <reason>`, and recovery logs `reaches the lease store again`.
-* **A member does not join**: `Joining primary ... over REST failed (attempt N); retrying in M s: <reason>` gives the reason. The usual ones are an unreachable REST port (firewall, wrong `rest_address`), a wrong token, or a different build (`Not joining primary`). `Primary ... has no REST address` means the primary runs in `forward` mode. Until it joins, the node keeps forwarding and its clients keep working.
+* **A member does not join**: `Joining primary ... over REST failed (attempt N); retrying in M s: <reason>` gives the reason. The usual ones are an unreachable REST port (firewall, the host address picked from the wrong interface), a wrong token, or a different build (`Not joining primary`). Until it joins, the node keeps forwarding and its clients keep working.
 * **REST service restarts**: `The REST service at ... is not reachable; restart` means the primary found its REST service stopped and restarted it; `still not reachable; giving term N up` means the restart failed and it gave the term up.
 * **Exit code 3**: the watchdog ended the process. The last log line gives the reason: attach timeout, demote timeout, or a lease store that has not answered for a long time. After the service manager restarts it, the node rejoins the cluster.
 * **S3 entirely unavailable**: the primary stops writing within 3 seconds and the cluster refuses writes. Once S3 is back a new primary is elected within about 6 seconds, with no manual action.
 * **Queries occasionally stall for about 5 seconds**: the members together hold more concurrent connections to the primary than its REST service has threads, see Planning.
 * **S3 capacity**: when the storage is full the primary fails to renew and primaries keep changing. Monitor the bucket's capacity.
-
-[[cluster-forward]]
-==== Forwarding mode (`cluster.mode=forward`)
-
-With `cluster.mode=forward` the cluster runs in forwarding mode and needs no `cluster.rest_address`: the non-primary nodes (StandBys) attach no catalog and run no SQL. A client connected to a StandBy has its whole connection forwarded unchanged to the primary, where all session state lives. While there is no primary, a new connection waits up to 10 seconds (`cluster.forward_wait_ms`) and then gets `57P03`.
-
-It provides high availability only: all computation and S3 I/O happen on the primary, and more nodes do not add throughput. Election, write safety, error codes, maintenance and memory planning are the same as in `rest` mode. Forwarding mode will be removed; use `rest` for new deployments.
 
 ==== Limitations
 

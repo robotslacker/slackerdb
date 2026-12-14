@@ -375,9 +375,6 @@ public class Main {
                 logger.info("[SERVER] VERSION: {}", version);
                 logger.info("[SERVER] Build Time: {}", localBuildDate);
 
-                for (String warning : MetadataMode.warnings(serverConfiguration)) {
-                    logger.warn("[SERVER] {}", warning);
-                }
                 if (MetadataMode.of(serverConfiguration) == MetadataMode.MORAINE_CLUSTER) {
                     // moraine 集群：由租约决定本节点何时运行实例。其他元数据方式走下面的直接启动，
                     // 每个节点都可读写，切换与可靠性由元数据服务自己保证

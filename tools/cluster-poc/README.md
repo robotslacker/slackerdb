@@ -76,8 +76,11 @@ java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120
 ```
 
 环境变量：`WORK`（输出目录）、`PG_BASE`（节点 PG 端口起点，默认 15432）、`TOXIPROXY`（默认 `http://127.0.0.1:8474`）、
-`CLUSTER_MODE`（`rest` 或 `forward`，不设是 `forward`；节点配置里总会显式写出 `cluster.mode`）、`LAKE_MAINTENANCE`（`true` 时节点开默认维护）、`THREADS`（节点的 DuckDB 线程数）、`ATTACH_TIMEOUT_MAX_MS`、`PROXY_CP`。
+`LAKE_MAINTENANCE`（`true` 时节点开默认维护）、`THREADS`（节点的 DuckDB 线程数）、`ATTACH_TIMEOUT_MAX_MS`、`PROXY_CP`。
 程序占用端口 15432–15434（PG）、25432–25434（转发代理）、19100–19102（S3 代理）、15440（dbproxy）。
+集群只有 REST 方式，节点地址与 REST 地址取自 `bind` 与端口，不能再指向代理：转发代理（fwd-x）与 REST 代理（rest-x）还在，
+但节点之间的流量不再经过它们，切断节点间连接的场景（如 primary-partition）的结果不能与之前的运行比较；只经过 S3 代理的场景不受影响。
+程序把 `MORAINE_EXT` 复制到 `~/.duckdb/extensions/<版本>/<平台>/`（集群模式只加载扩展目录里已有的 moraine）。
 
 输出（`WORK` 目录）：`summary.md`（按场景汇总）、`results.csv`（每次注入一行）、`txns.log`（每个事务）、
 `reconcile.txt`（对账结果）、`events.log`（注入、恢复、进程启停）、节点日志 `a.log` 等。

@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * {@code cluster.mode=rest} 下每个节点本机的 REST 中转：只监听 {@code 127.0.0.1}，把每条 TCP 连接原样转到
+ * 每个节点本机的 REST 中转：只监听 {@code 127.0.0.1}，把每条 TCP 连接原样转到
  * 当前主节点的 REST 端口。
  *
  * <p>非主节点固定挂载 {@code ducklake:rest:http://127.0.0.1:<本端口>/<catalog>}，换主后挂载地址不变，

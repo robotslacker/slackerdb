@@ -3,26 +3,36 @@ package org.slackerdb.dbmoraine.cluster;
 import org.slackerdb.dbmoraine.lease.LeaseConfig;
 import org.slackerdb.common.exceptions.ServerException;
 import org.slackerdb.dbmoraine.Moraine;
+import org.slackerdb.dbmoraine.S3DataPath;
 
 import java.net.URI;
 import java.time.Duration;
-import java.util.Locale;
 import java.util.Map;
 
 /**
- * moraine 集群模式的配置，取自 {@code cluster.*} 参数（配置文件或命令行 {@code --cluster.xxx=...}）。
- * {@code ducklake_meta=moraine:...} 且配置了 {@code cluster.name} 才启用集群模式；元数据不是 moraine 时
- * dbserver 忽略 {@code cluster.*}，每个节点都直接读写（见 dbserver 的 {@code MetadataMode}）。
+ * moraine 集群的配置。{@code data_dir=:ducklake:} 且 {@code ducklake_meta=moraine:...} 时，节点一律按集群运行，
+ * 一个节点也是（只有自己的集群）：moraine 只允许一个写者，必须由租约选出。其他元数据方式每个节点都直接读写
+ * （见 dbserver 的 {@code MetadataMode}）。集群只有一种运行方式：主节点以 DuckLake REST 服务提供 catalog，其他节点经 REST 挂载、
+ * 在本机执行 SQL（见 docs/RESTAPI-POC-PLAN.md）。
+ *
+ * <p>节点的身份与地址不再配置，取自 dbserver 的配置（见 {@link Local}）：</p>
+ * <ul>
+ *   <li>集群名：{@code data}（库名）。租约对象里记有集群名，误用其他库的租约对象时拒绝竞选。</li>
+ *   <li>节点地址与节点 ID：{@code <本机地址>:<port>}。本机地址按组播通告的规则选：{@code advertise_nic}，
+ *       否则 {@code bind}（具体地址时），否则自动选一块网卡。</li>
+ *   <li>REST 服务：{@code <本机地址>:<rest_port>}，端口取自 {@code ducklake_meta=moraine:s3://...?rest_port=<port>}，
+ *       必填；监听的主机为 {@code bind}。</li>
+ *   <li>S3 区域与地址：取自 {@code ducklake_path=<region>:<endpoint>/<bucket>/...}（见 {@code S3DataPath}）；
+ *       没有写时区域为 us-east-1、地址为 AWS。</li>
+ *   <li>moraine 扩展：{@code extension_dir} 下已有的 moraine（DuckDB 的目录结构
+ *       {@code <extension_dir>/<DuckDB 版本>/<平台>/moraine.duckdb_extension}）。程序不会安装，没有就启动报错。</li>
+ * </ul>
  *
  * <table>
- *   <caption>参数</caption>
- *   <tr><td>cluster.name</td><td>集群名，必填</td></tr>
- *   <tr><td>cluster.node_id</td><td>节点 ID，集群内唯一；默认 {@code address}</td></tr>
- *   <tr><td>cluster.address</td><td>其他节点与客户端访问本节点的 host:port，必填</td></tr>
- *   <tr><td>cluster.lease</td><td>租约对象，{@code s3://bucket/key}，必填</td></tr>
- *   <tr><td>cluster.s3_endpoint</td><td>S3 兼容存储地址（含协议）；为空时用 AWS</td></tr>
- *   <tr><td>cluster.s3_region</td><td>默认 us-east-1</td></tr>
- *   <tr><td>cluster.moraine_extension</td><td>moraine 扩展文件路径，必填</td></tr>
+ *   <caption>{@code cluster.*} 参数</caption>
+ *   <tr><td>cluster.lease</td><td>租约对象，{@code s3://bucket/key} 或本地路径；默认在 moraine catalog 旁边：
+ *       {@code moraine:s3://b/prod/lake} 为 {@code s3://b/prod/lake.lease.json}，{@code moraine:/data/lake} 为
+ *       {@code /data/lake.lease.json}</td></tr>
  *   <tr><td>cluster.attach_timeout_ms</td><td>挂载的基础上限，超时即结束进程；默认 4000。上一任没能完成挂载
  *       （超时被结束、挂载中崩溃）时，本任期的上限是上一任的两倍，直到 {@code attach_timeout_max_ms}；
  *       有一任完成挂载后回到基础值。计数存在租约对象里</td></tr>
@@ -40,13 +50,6 @@ import java.util.Map;
  *   <tr><td>cluster.lease_unreachable_halt_ms</td><td>租约存储这么久没有任何应答（读写都失败，或租约线程卡住）就结束进程，
  *       由服务管理器重启；默认 300000，0 关闭。在此之前每 30 秒重建一次租约存储的客户端。默认值长于 PoC 的
  *       {@code s3-outage-120s} 场景：S3 真的不可达时，重启也无济于事</td></tr>
- *   <tr><td>cluster.mode</td><td>{@code rest}（默认）：主节点以 DuckLake REST 服务提供 catalog，其他节点经 REST 挂载、
- *       在本机执行 SQL；{@code forward}：StandBy 把整条连接转发到主节点（将被移除）。
- *       见 docs/RESTAPI-POC-PLAN.md</td></tr>
- *   <tr><td>cluster.rest_address</td><td>{@code rest} 模式（默认）下本节点当主节点时 REST 服务的地址（host:port），
- *       其他节点经它挂载，必填。写进租约，其他节点从租约读取；监听的主机为 {@code bind}，端口取这里的端口</td></tr>
- *   <tr><td>cluster.rest_listen_port</td><td>REST 服务实际监听的端口；默认取 {@code rest_address} 的端口。
- *       两者不同只用于地址经过转换的部署（NAT、端口映射、测试用的网络故障代理）</td></tr>
  *   <tr><td>cluster.moraine_store_memory</td><td>moraine 的 {@code moraine_store_memory}：未写成 L0 的数据上限，
  *       一半即 L0 的大小；默认 8MB。新主挂载要回放上次写 L0 以来的全部 WAL，moraine 默认 1GB（64 MiB 才写一次 L0）时
  *       回放量随写入一直增长，换主时挂载会越来越慢。见 docs/CLUSTER-POC-WINDOWS-RESULTS.md 4.3 节</td></tr>
@@ -55,16 +58,16 @@ import java.util.Map;
  *       之后改不了</td></tr>
  * </table>
  *
- * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件。
+ * <p>S3 凭据只从环境变量 {@code AWS_ACCESS_KEY_ID} / {@code AWS_SECRET_ACCESS_KEY} 读取，不进配置文件；
+ * 没有设置时不签名访问（不需要认证的内网 S3），需要认证的存储会拒绝访问并报错。
  * REST 服务的 token 同样只从环境变量 {@code SLACKERDB_CLUSTER_REST_TOKEN} 读取，可不设。
- * {@code ducklake_meta} 必须是 {@code moraine:s3://...}：只有 moraine 的写者 fencing 能保证换主时不写错。</p>
+ * 只有 moraine 的写者 fencing 能保证换主时不写错，所以只有 moraine 元数据才这样运行。</p>
  */
 public record ClusterConfig(
         String name,
         String nodeId,
         String address,
-        String leaseBucket,
-        String leaseKey,
+        String lease,
         String s3Endpoint,
         String s3Region,
         String accessKey,
@@ -81,19 +84,21 @@ public record ClusterConfig(
         Duration leaseRequestTimeout,
         String moraineStoreMemory,
         String moraineCacheMemory,
-        Mode mode,
         String restAddress,
-        int restListenPort,
+        int restPort,
         String restToken) {
 
     public static final String PREFIX = "cluster";
 
-    /** 非主节点怎么服务客户端。 */
-    public enum Mode {
-        /** StandBy 把整条连接转发到主节点。 */
-        FORWARD,
-        /** 非主节点经 DuckLake REST 挂载主节点提供的 catalog，在本机执行 SQL。 */
-        REST
+    /**
+     * 取自 dbserver 配置的本节点信息。
+     *
+     * @param name             集群名：{@code data}
+     * @param host             其他节点与客户端访问本节点的地址（不含端口）
+     * @param port             PG 端口
+     * @param moraineExtension {@code extension_dir} 下 moraine 扩展文件的路径
+     */
+    public record Local(String name, String host, int port, String moraineExtension) {
     }
 
     /** 默认的 {@code moraine_store_memory}：L0 每 4 MiB 写一次，新主挂载最多回放约 4 MiB 的 WAL。 */
@@ -102,59 +107,101 @@ public record ClusterConfig(
     private static final java.util.regex.Pattern MEMORY_SIZE =
             java.util.regex.Pattern.compile("(?i)\\d+(\\.\\d+)?\\s*(B|KB|MB|GB|KIB|MIB|GIB)");
 
-    /**
-     * 是否配置了 {@code cluster.name}。
-     *
-     * @param p {@code cluster.*} 参数（不含前缀）
-     */
-    public static boolean isConfigured(Map<String, String> p) {
-        String name = p.get("name");
-        return name != null && !name.isBlank();
+    /** 租约在 S3 上（{@code s3://bucket/key}），否则是本地文件。 */
+    public boolean isS3Lease() {
+        return lease.regionMatches(true, 0, "s3://", 0, 5);
+    }
+
+    /** S3 租约的 bucket。 */
+    public String leaseBucket() {
+        return URI.create(lease).getHost();
+    }
+
+    /** S3 租约的 key。 */
+    public String leaseKey() {
+        return URI.create(lease).getPath().substring(1);
+    }
+
+    /** 默认的租约位置：moraine catalog 路径后加 {@code .lease.json}。 */
+    static String defaultLease(String ducklakeMeta) {
+        String path = Moraine.withoutQuery(ducklakeMeta).substring("moraine:".length()).trim();
+        while (path.length() > 1 && (path.endsWith("/") || path.endsWith("\\"))) {
+            path = path.substring(0, path.length() - 1);
+        }
+        return path + ".lease.json";
     }
 
     /**
      * @param p               {@code cluster.*} 参数（不含前缀）
+     * @param local           本节点的名字、地址与 moraine 扩展
      * @param ducklakeEnabled {@code data_dir} 是否为 {@code :ducklake:}
-     * @param ducklakeMeta    {@code ducklake_meta}
+     * @param ducklakeMeta    {@code ducklake_meta}，须带 {@code ?rest_port=<port>}
+     * @param ducklakePath    {@code ducklake_path}，可在前面写 S3 区域与地址
      * @param accessMode      {@code access_mode}
      * @param env             环境变量，取 S3 凭据
      */
-    public static ClusterConfig from(Map<String, String> p, boolean ducklakeEnabled, String ducklakeMeta,
-                                     String accessMode, Map<String, String> env) {
-        String name = require(p, "name");
-        String address = require(p, "address");
-        String nodeId = p.getOrDefault("node_id", address).trim();
-        URI lease = URI.create(require(p, "lease"));
-        if (!"s3".equalsIgnoreCase(lease.getScheme()) || lease.getHost() == null
-                || lease.getPath() == null || lease.getPath().length() <= 1) {
-            throw new ServerException("cluster.lease must look like s3://bucket/key, got " + lease);
+    public static ClusterConfig from(Map<String, String> p, Local local, boolean ducklakeEnabled, String ducklakeMeta,
+                                     String ducklakePath, String accessMode, Map<String, String> env) {
+        if (local.name() == null || local.name().isBlank()) {
+            throw new ServerException("cluster mode needs data (it names the cluster)");
         }
-        String accessKey = env.get("AWS_ACCESS_KEY_ID");
-        String secretKey = env.get("AWS_SECRET_ACCESS_KEY");
-        if (accessKey == null || accessKey.isEmpty() || secretKey == null || secretKey.isEmpty()) {
-            throw new ServerException("cluster mode needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment");
+        if (local.host() == null || local.host().isBlank()) {
+            throw new ServerException("cluster mode cannot tell this node's address");
+        }
+        if (local.port() <= 0) {
+            throw new ServerException("cluster mode needs a fixed port");
         }
         if (!ducklakeEnabled) {
             throw new ServerException("cluster mode needs data_dir=:ducklake:");
         }
         String meta = ducklakeMeta == null ? "" : ducklakeMeta.trim();
-        if (!Moraine.isMoraine(meta) || !Moraine.stripDucklakePrefix(meta).toLowerCase(Locale.ROOT).startsWith("moraine:s3://")) {
-            throw new ServerException("cluster mode needs ducklake_meta=moraine:s3://..., got " + meta);
+        if (!Moraine.isMoraine(meta) || Moraine.withoutQuery(meta).length() <= "moraine:".length()) {
+            throw new ServerException("cluster mode needs ducklake_meta=moraine:<path>, got " + Moraine.withoutQuery(meta));
+        }
+        String lease = p.getOrDefault("lease", "").trim();
+        if (lease.isEmpty()) {
+            lease = defaultLease(meta);
+        }
+        if (lease.regionMatches(true, 0, "s3://", 0, 5)) {
+            URI uri = URI.create(lease);
+            if (uri.getHost() == null || uri.getPath() == null || uri.getPath().length() <= 1) {
+                throw new ServerException("cluster.lease must look like s3://bucket/key, got " + lease);
+            }
+        } else if (lease.matches("(?i)[a-z][a-z0-9+.-]+://.*")) {
+            throw new ServerException("cluster.lease must be s3://bucket/key or a local path, got " + lease);
+        } else {
+            lease = java.nio.file.Path.of(lease).toAbsolutePath().toString();
+        }
+        String accessKey = env.getOrDefault("AWS_ACCESS_KEY_ID", "");
+        String secretKey = env.getOrDefault("AWS_SECRET_ACCESS_KEY", "");
+        int restPort = Moraine.restPort(meta);
+        if (restPort <= 0) {
+            throw new ServerException("cluster mode needs the REST port in ducklake_meta, as "
+                    + Moraine.withoutQuery(meta) + "?" + Moraine.REST_PORT_OPTION + "=<port>");
+        }
+        if (restPort == local.port()) {
+            throw new ServerException("the rest_port of ducklake_meta (" + restPort + ") must differ from port");
         }
         if (!"READ_WRITE".equalsIgnoreCase(accessMode)) {
             throw new ServerException("cluster mode needs access_mode=READ_WRITE");
         }
+        if (local.moraineExtension() == null || local.moraineExtension().isBlank()) {
+            throw new ServerException("cluster mode needs the moraine extension in extension_dir");
+        }
+        S3DataPath s3 = S3DataPath.parse(ducklakePath);
+        String host = local.host().trim();
+        String hostForPort = host.contains(":") && !host.startsWith("[") ? "[" + host + "]" : host;
+        String address = hostForPort + ":" + local.port();
         ClusterConfig c = new ClusterConfig(
-                name.trim(),
-                nodeId,
-                address.trim(),
-                lease.getHost(),
-                lease.getPath().substring(1),
-                p.getOrDefault("s3_endpoint", "").trim(),
-                p.getOrDefault("s3_region", "us-east-1").trim(),
+                local.name().trim(),
+                address,
+                address,
+                lease,
+                s3.endpoint(),
+                s3.regionOrDefault(),
                 accessKey,
                 secretKey,
-                require(p, "moraine_extension"),
+                local.moraineExtension(),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_ms", "4000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("attach_timeout_max_ms", "60000").trim())),
                 Duration.ofMillis(Long.parseLong(p.getOrDefault("demote_timeout_ms", "5000").trim())),
@@ -166,18 +213,9 @@ public record ClusterConfig(
                 millis(p, "lease_request_timeout_ms", DEFAULT_LEASE_REQUEST_TIMEOUT),
                 p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
                 p.getOrDefault("moraine_cache_memory", "").trim(),
-                parseMode(p.getOrDefault("mode", "rest")),
-                p.getOrDefault("rest_address", "").trim(),
-                Integer.parseInt(p.getOrDefault("rest_listen_port", String.valueOf(
-                        portOf(p.getOrDefault("rest_address", "").trim()))).trim()),
+                hostForPort + ":" + restPort,
+                restPort,
                 env.getOrDefault("SLACKERDB_CLUSTER_REST_TOKEN", ""));
-        if (c.mode() == Mode.REST && portOf(c.restAddress()) <= 0) {
-            throw new ServerException("cluster.mode=rest (the default) needs cluster.rest_address as host:port, got '"
-                    + c.restAddress() + "'; set it, or set cluster.mode=forward");
-        }
-        if (c.mode() == Mode.REST && (c.restListenPort() <= 0 || c.restListenPort() > 65535)) {
-            throw new ServerException("cluster.rest_listen_port must be a port, got " + c.restListenPort());
-        }
         if (!MEMORY_SIZE.matcher(c.moraineStoreMemory()).matches()) {
             throw new ServerException("cluster.moraine_store_memory must be a size such as 8MB, got "
                     + c.moraineStoreMemory());
@@ -244,14 +282,6 @@ public record ClusterConfig(
         }
     }
 
-    private static Mode parseMode(String value) {
-        return switch (value.trim().toLowerCase(Locale.ROOT)) {
-            case "forward" -> Mode.FORWARD;
-            case "rest" -> Mode.REST;
-            default -> throw new ServerException("cluster.mode must be forward or rest, got " + value);
-        };
-    }
-
     /** 主节点 REST 服务的主机：租约里主节点 {@code address}（host:port）的 host 部分。 */
     public static String hostOf(String address) {
         String a = address.trim();
@@ -281,8 +311,8 @@ public record ClusterConfig(
     public LeaseConfig leaseConfig() {
         return new LeaseConfig(name, nodeId, address, leaseTtl, leaseRenewInterval, leaseDemoteAfter)
                 .withAttachLimits(attachTimeout, attachTimeoutMax)
-                .withRestAddress(mode == Mode.REST ? restAddress : "")
-                .withBuild(mode == Mode.REST ? buildId() : "");
+                .withRestAddress(restAddress)
+                .withBuild(buildId());
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, String> BUILD_IDS =
@@ -292,7 +322,7 @@ public record ClusterConfig(
      * 本节点的构建标识：DuckDB JDBC 的版本，加 moraine 扩展文件的 SHA-256 前 16 位，如
      * {@code duckdb=2.0.1;moraine=3f9c0a1e5b7d2c48}。
      *
-     * <p>{@code cluster.mode=rest} 下主节点把它写进租约，成员与它不一致时不加入：REST 协议、元数据格式都随
+     * <p>主节点把它写进租约，成员与它不一致时不加入：REST 协议、元数据格式都随
      * DuckLake 与 moraine 的版本变化，版本不一致时应当明确拒绝，而不是在某个 REST 请求上出错。扩展文件的摘要
      * 同时覆盖 moraine、它打包的 DuckLake，以及它编译时所针对的 DuckDB。</p>
      */
@@ -344,10 +374,12 @@ public record ClusterConfig(
      * 含凭据，调用方不得记录到日志。
      */
     public java.util.List<String> preAttachSql() {
-        StringBuilder secret = new StringBuilder("CREATE OR REPLACE SECRET slackerdb_cluster_s3 (TYPE s3")
-                .append(", KEY_ID '").append(literal(accessKey)).append("'")
-                .append(", SECRET '").append(literal(secretKey)).append("'")
-                .append(", REGION '").append(literal(s3Region)).append("'");
+        StringBuilder secret = new StringBuilder("CREATE OR REPLACE SECRET slackerdb_cluster_s3 (TYPE s3");
+        if (!accessKey.isEmpty() && !secretKey.isEmpty()) {
+            secret.append(", KEY_ID '").append(literal(accessKey)).append("'")
+                    .append(", SECRET '").append(literal(secretKey)).append("'");
+        }
+        secret.append(", REGION '").append(literal(s3Region)).append("'");
         if (!s3Endpoint.isEmpty()) {
             URI endpoint = URI.create(s3Endpoint);
             String hostPort = endpoint.getAuthority();
@@ -367,14 +399,6 @@ public record ClusterConfig(
         return java.util.List.copyOf(sql);
     }
 
-    private static String require(Map<String, String> p, String key) {
-        String v = p.get(key);
-        if (v == null || v.isBlank()) {
-            throw new ServerException("cluster." + key + " must be specified in cluster mode");
-        }
-        return v.trim();
-    }
-
     private static String literal(String s) {
         return s.replace("'", "''");
     }
@@ -383,12 +407,14 @@ public record ClusterConfig(
     public String toString() {
         // 不输出凭据
         return "ClusterConfig[name=" + name + ", nodeId=" + nodeId + ", address=" + address
-                + ", lease=s3://" + leaseBucket + "/" + leaseKey + ", s3Endpoint=" + s3Endpoint
+                + ", lease=" + lease + ", s3Endpoint=" + s3Endpoint
+                + ", s3Region=" + s3Region
                 + ", attachTimeout=" + attachTimeout + ", attachTimeoutMax=" + attachTimeoutMax
                 + ", demoteTimeout=" + demoteTimeout + ", leaseUnreachableHalt=" + leaseUnreachableHalt
                 + ", leaseTtl=" + leaseTtl + ", leaseRenewInterval=" + leaseRenewInterval
                 + ", leaseDemoteAfter=" + leaseDemoteAfter + ", leaseRequestTimeout=" + leaseRequestTimeout
-                + ", mode=" + mode + (mode == Mode.REST ? ", restAddress=" + restAddress
-                + ", restToken=" + (restToken.isEmpty() ? "none" : "set") : "") + "]";
+                + ", restAddress=" + restAddress
+                + ", restToken=" + (restToken.isEmpty() ? "none" : "set")
+                + ", moraineExtension=" + moraineExtension + "]";
     }
 }
