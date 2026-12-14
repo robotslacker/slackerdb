@@ -30,6 +30,13 @@ class MetadataModeTest {
     }
 
     @Test
+    void a_read_only_moraine_node_attaches_directly_without_election() {
+        ServerConfiguration c = config("moraine:s3://b/c?rest_port=18432");
+        c.setAccess_mode("READ_ONLY");
+        assertEquals(MetadataMode.DIRECT, MetadataMode.of(c));
+    }
+
+    @Test
     void other_metadata_runs_directly_on_every_node() {
         for (String meta : new String[]{"postgres:dbname=lake host=pg", "quack:meta-host:4054?token=t",
                 "/data/meta.ducklake"}) {

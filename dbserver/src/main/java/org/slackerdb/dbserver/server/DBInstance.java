@@ -693,6 +693,14 @@ public class DBInstance {
                     catch (SQLException ignored) {}
                 }
             }
+            if (ducklakeMode && clusterPreAttachSql.isEmpty() && Moraine.isMoraine(serverConfiguration.getDucklakeMeta())) {
+                // 不进集群的 moraine 节点（access_mode=READ_ONLY，直接只读挂载）：同样先加载 moraine。
+                // moraine 自带 DuckLake；不先加载它，DuckDB 会自动加载官方的 ducklake 扩展，再加载 moraine 时冲突
+                clusterPreAttachSql = org.slackerdb.dbmoraine.cluster.ClusterConfig.readerPreAttachSql(
+                        serverConfiguration.getPluginProperties(org.slackerdb.dbmoraine.cluster.ClusterConfig.PREFIX),
+                        org.slackerdb.dbserver.cluster.MoraineCluster.moraineExtension(serverConfiguration.getExtension_dir()),
+                        serverConfiguration.getDucklakePath(), System.getenv());
+            }
             if (ducklakeMode && !clusterPreAttachSql.isEmpty()) {
                 // 集群模式：S3 secret 必须在 ATTACH 之前提交。DuckLake 在自己的内部连接上挂载元数据
                 // catalog，看不到本连接尚未提交的 secret；moraine 拿不到凭据就退回 AWS 默认凭据链，

@@ -374,6 +374,31 @@ public record ClusterConfig(
      * 含凭据，调用方不得记录到日志。
      */
     public java.util.List<String> preAttachSql() {
+        return preAttachSql(moraineExtension, moraineStoreMemory, moraineCacheMemory, s3Region, s3Endpoint,
+                accessKey, secretKey);
+    }
+
+    /**
+     * {@code access_mode=READ_ONLY} 的 moraine 节点不进集群、直接只读挂载，挂载前同样要执行这些语句：
+     * 必须先加载 moraine（它自带 DuckLake），否则 DuckDB 会自动加载官方的 ducklake 扩展，再加载 moraine 时冲突。
+     *
+     * @param p                {@code cluster.*} 参数（不含前缀），取 moraine 的内存设置
+     * @param moraineExtension {@code extension_dir} 下 moraine 扩展文件的路径
+     * @param ducklakePath     {@code ducklake_path}，取 S3 区域与地址
+     * @param env              环境变量，取 S3 凭据（可以没有）
+     */
+    public static java.util.List<String> readerPreAttachSql(Map<String, String> p, String moraineExtension,
+                                                            String ducklakePath, Map<String, String> env) {
+        S3DataPath s3 = S3DataPath.parse(ducklakePath);
+        return preAttachSql(moraineExtension,
+                p.getOrDefault("moraine_store_memory", DEFAULT_MORAINE_STORE_MEMORY).trim(),
+                p.getOrDefault("moraine_cache_memory", "").trim(), s3.regionOrDefault(), s3.endpoint(),
+                env.getOrDefault("AWS_ACCESS_KEY_ID", ""), env.getOrDefault("AWS_SECRET_ACCESS_KEY", ""));
+    }
+
+    private static java.util.List<String> preAttachSql(String moraineExtension, String moraineStoreMemory,
+                                                       String moraineCacheMemory, String s3Region, String s3Endpoint,
+                                                       String accessKey, String secretKey) {
         StringBuilder secret = new StringBuilder("CREATE OR REPLACE SECRET slackerdb_cluster_s3 (TYPE s3");
         if (!accessKey.isEmpty() && !secretKey.isEmpty()) {
             secret.append(", KEY_ID '").append(literal(accessKey)).append("'")

@@ -16,7 +16,7 @@
 | 每个节点直接启动、直接挂载，都可读写。程序不选主、不转发、不做任何切换。见 <<cluster-direct>>
 |===
 
-这样划分，是因为 moraine 只允许一个写者，选主和换主必须由 SlackerDB 来完成；PostgreSQL 等元数据服务本身支持多个写者，它的高可用由元数据服务自己负责（例如 PostgreSQL 的主备切换）。
+这样划分，是因为 moraine 的元数据只允许一个写者，选主和换主必须由 SlackerDB 来完成；PostgreSQL 等元数据服务本身支持多个写者，它的高可用由元数据服务自己负责（例如 PostgreSQL 的主备切换）。
 
 [[cluster-compare]]
 === 两种方式的区别
@@ -38,7 +38,7 @@
 | 没有自动维护。快照过期、合并小文件、清理旧文件要自己定期执行 DuckLake 的维护函数（如 `ducklake_expire_snapshots`、`ducklake_merge_adjacent_files`、`ducklake_cleanup_old_files`），否则元数据和小文件会一直增长
 
 | 写入
-| 单写者：所有提交都经主节点完成，写吞吐受一个节点限制；查询在各节点本机执行
+| 每个节点都可写入：数据文件由各节点直接写到存储，只有元数据的提交经主节点完成；查询在各节点本机执行
 | 多写者：每个节点都直接提交到元数据服务，冲突由 DuckLake 的事务机制处理（冲突的事务返回错误，由客户端重试）
 
 | 故障与切换
@@ -54,7 +54,7 @@
 | 元数据服务 + 所有节点都能访问的共享存储（S3 或 NFS）
 
 | 成熟度
-| moraine 是第三方扩展，仍依赖尚未合入上游的修改（使用 fork 构建），成员使用的 DuckLake REST 协议在 DuckLake 正式发布前还可能变化，不同构建之间不保证兼容。DuckLake 分支（branching）不支持
+| moraine 是第三方扩展，成员使用的 DuckLake REST 协议在 DuckLake 正式发布前还可能变化，不同构建之间不保证兼容。DuckLake 分支（branching）不支持
 | **DuckLake 官方支持的元数据方式**，经过更多使用验证，更稳健；PostgreSQL 等服务本身有成熟的高可用与备份方案
 
 | 部署与升级
@@ -65,7 +65,7 @@
 怎么选：
 
 * 需要稳定可靠、已有或愿意运维 PostgreSQL 等元数据服务、写入来自多个节点：选其他元数据方式。
-* 不想维护元数据服务、只有对象存储、希望节点能随意伸缩并自动维护湖：选 moraine 集群，并接受单写者和换主时的短暂停顿。
+* 不想维护元数据服务、只有对象存储、希望节点能随意伸缩并自动维护湖：选 moraine 集群，并接受换主时的短暂停顿。
 
 [[cluster-direct]]
 === 其他元数据方式：每个节点直接读写
@@ -154,13 +154,13 @@ cluster.lease_demote_after_ms=30000
 | 节点数
 | 一个节点也按集群运行。要在故障时自动换主，至少 2 个，建议 3 个以上
 | moraine 扩展
-| 所有节点使用同一个 `moraine.duckdb_extension` 文件，放在 `extension_dir` 下 DuckDB 的扩展目录里：`<extension_dir>/v2.0.1/<平台>/moraine.duckdb_extension`（`extension_dir` 为空时是 `~/.duckdb/extensions`，平台如 `linux_amd64`）。程序不会安装它，找不到时启动报错并写明要放的位置。其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展，放在同一个目录里。扩展需要包含上游 https://github.com/morainedb/moraine/pull/625[#625]、https://github.com/morainedb/moraine/pull/628[#628]、https://github.com/morainedb/moraine/pull/630[#630]；在 https://github.com/morainedb/moraine/pull/646[#646] 合并之前，使用 fork https://github.com/robotslacker/moraine[robotslacker/moraine] `poc-restapi` 分支的构建
+| 所有节点使用同一个 `moraine.duckdb_extension` 文件，放在 `extension_dir` 下 DuckDB 的扩展目录里：`<extension_dir>/v2.0.1/<平台>/moraine.duckdb_extension`（`extension_dir` 为空时是 `~/.duckdb/extensions`，平台如 `linux_amd64`）。程序不会安装它，找不到时启动报错并写明要放的位置。其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展，放在同一个目录里
 | S3 凭据
 | 只从环境变量 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 读取，不写进配置文件。没有设置时不签名访问（不需要认证的内网 S3）；存储需要认证时直接报访问错误
 | 服务管理器
 | 必须有 systemd、Windows 服务等，在进程退出（包括看门狗以退出码 3 结束进程）后自动重启
 | 端口
-| PG 端口必须固定（不能为 0），`access_mode` 必须为 `READ_WRITE`。REST 端口（`rest_port`）要对其他节点开放，只在内网开放，且不能与 PG 端口相同
+| PG 端口必须固定（不能为 0）。REST 端口（`rest_port`）要对其他节点开放，只在内网开放，且不能与 PG 端口相同
 | 版本
 | 所有节点运行同一版本的 SlackerDB 和同一个扩展文件，见 <<cluster-upgrade>>
 |===
@@ -171,7 +171,7 @@ cluster.lease_demote_after_ms=30000
 * **DuckDB 线程数**：`threads` 默认按内存计算（内存 GB × 0.8 ÷ 10），32 GB 的机器只有 2 个线程，全表扫描会很慢。集群节点建议把 `threads` 设为 CPU 核数（实测 8 核节点从 2 改成 8 后，全表聚合从 25 秒降到 5.8 秒，与直接读 Parquet 相同）。
 * **内存**：显式设置 `memory_limit`，见 <<cluster-memory>>。
 * **网络**：成员与主节点之间的往返延迟直接加在每条查询上（每条查询 3–4 次元数据请求）；各节点到 S3 的带宽决定扫描速度。
-* **节点数**：查询吞吐近似随节点数线性增长（实测 2 个节点 1.96 倍，6 个节点 5.3 倍）；写入都由主节点提交，写吞吐不随节点数增长。
+* **节点数**：查询吞吐近似随节点数线性增长（实测 2 个节点 1.96 倍，6 个节点 5.3 倍）。
 
 ==== 配置
 
@@ -193,7 +193,7 @@ cluster.moraine_cache_memory=1GB
 advertise_address=239.255.66.77:46677
 ....
 
-使用 moraine 元数据就按集群运行，没有单独的开关。节点的名字、地址和租约位置都不用配置，程序从上面的配置里得出：
+使用 moraine 元数据就按集群运行，没有单独的开关。`access_mode=READ_ONLY` 的节点例外：它从不写入，不需要选主，直接以只读方式挂载 moraine，不参加竞选、不对外提供 REST，也不依赖主节点（没有主节点时照样可读），读到的是已提交的最新数据，写入返回只读错误。它仍需要 `extension_dir` 下的 moraine 扩展，不需要 `rest_port`。节点的名字、地址和租约位置都不用配置，程序从上面的配置里得出：
 
 [cols="2,5",options="header"]
 |===
@@ -418,13 +418,10 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 
 ==== 限制
 
-* **单写者**：所有提交由主节点完成，写吞吐受一个节点限制；查询在各节点本机执行。
 * **换主时间**：单一故障约 6–10 秒。下面几种情况会超过 10 秒：
 ** 连续故障（新主挂载中又出故障），约 11–17 秒；
 ** 挂载上限加倍后的那一次换主；
 ** S3 本身中断（中断多久就停多久）。
 * **主节点的 REST 并发上限**：见「部署规划」，上游 https://github.com/duckdb/ducklake/issues/2026[duckdb/ducklake#2026]。
-* **快照过期后挂载变慢**：快照过期删得多了以后，新主挂载会逐渐变慢（打开存储时要先读过被删快照留下的墓碑），换主时间随之变长。修复是上游 https://github.com/morainedb/moraine/pull/646[moraine#646]，fork `poc-restapi` 分支的构建已包含。
 * **长事务与快照过期**：事务读到的快照被维护过期后，事务里再读会报 `72000`。默认保留 1 小时，即超过 1 小时的事务会这样失败；需要更长的事务时加长 `lake.moraine.option.MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN`（同时要配置整组维护选项，见 <<cluster-maintenance>>）。
-* **管理端口**：节点不通告管理端口，经 dbproxy 的管理请求不支持集群节点。
 * **DuckLake 分支**：DuckLake 的分支（branching）功能不支持，moraine 尚未实现。

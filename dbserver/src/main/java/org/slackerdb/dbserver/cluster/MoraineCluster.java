@@ -100,7 +100,7 @@ public final class MoraineCluster {
      * {@code extension_dir} 下已有的 moraine 扩展文件。只查找，不安装：DuckDB 按
      * {@code <extension_dir>/<DuckDB 版本>/<平台>/} 列出已安装的扩展；{@code extension_dir} 为空时是 DuckDB 的默认目录。
      */
-    static String moraineExtension(String extensionDir) {
+    public static String moraineExtension(String extensionDir) {
         try (Connection c = DriverManager.getConnection("jdbc:duckdb:");
              Statement st = c.createStatement()) {
             if (extensionDir != null && !extensionDir.isBlank()) {
@@ -134,8 +134,8 @@ public final class MoraineCluster {
     }
 
     /**
-     * 节点级组播通告。管理端口不通告（{@code portX = -1}）：StandBy 不提供管理服务，经 dbproxy 的管理请求
-     * 不在集群 PoC 范围内。通告失败只记日志：直连与多主机串不依赖它。
+     * 节点级组播通告，与单节点一样带上 PG 端口和管理端口（{@code port_x}）：主节点与成员都运行完整的实例，
+     * 管理端口都可用。通告失败只记日志：直连与多主机串不依赖它。
      */
     private static AutoCloseable advertise(ServerConfiguration configuration, Logger logger) {
         if (!configuration.isAdvertiseEnabled()) {
@@ -147,7 +147,7 @@ public final class MoraineCluster {
             configuration.setAdvertiseHost(candidate.getAddress().getHostAddress());
             MulticastAdvertiser advertiser = new MulticastAdvertiser(logger, new MulticastAdvertiser.Options(
                     configuration.getAdvertiseAddress(), candidate.getNic(), candidate.getAddress(),
-                    configuration.getInstanceName(), configuration.getPort(), -1)
+                    configuration.getInstanceName(), configuration.getPort(), configuration.getPortX())
                     .version(BuildInfo.version()));
             advertiser.start();
             return advertiser::close;
