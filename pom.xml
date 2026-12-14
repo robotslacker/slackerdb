@@ -9,7 +9,10 @@
         <mysql-connector.version>8.3.0</mysql-connector.version>
         <mysql-binlog-connector.version>0.30.1</mysql-binlog-connector.version>
         <snakeyaml.version>2.5</snakeyaml.version>
-        <!-- 外部工具（javatools 仓库）：dbInstall 依赖的安装程序框架 -->
+        <!--
+            外部工具（javatools 仓库）：dbInstall 依赖的安装程序框架 org.robotslacker.tools:installer-framework。
+            版本只在这里维护；升级时先在 javatools 中 mvn install 对应版本，再改这里。
+        -->
         <installer-framework.version>1.1.0</installer-framework.version>
         <spring-boot.version>4.1.1</spring-boot.version>
 

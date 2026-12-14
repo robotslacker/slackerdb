@@ -11,7 +11,8 @@
 
     # 下载源代码
     git clone ...
-    # dbInstall 依赖的 installer-framework 在独立仓库 javatools，先安装到本地仓库（只需一次）
+    # dbInstall 依赖的 installer-framework 1.1.0 在独立仓库 javatools，先安装到本地仓库
+    # （只需一次；版本由根 pom.xml 的 installer-framework.version 决定，升级后需重新安装）
     git clone https://gitee.com/RobotSlacker/javatools.git
     mvn -f javatools/pom.xml install -DskipTests -Dvaadin.skip=true
     # 编译

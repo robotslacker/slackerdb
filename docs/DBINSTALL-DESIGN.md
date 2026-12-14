@@ -3,7 +3,7 @@
 > 状态：设计稿，待评审。本文只描述设计，不含实现代码。
 > 目标读者：实现者，以及今后要基于本框架定制其他产品安装程序的开发人员。
 > 框架能力清单与开发手册见 `installer-framework/README.md`（框架已实现，以代码和该手册为准）。
-> 框架已移到独立仓库 https://gitee.com/RobotSlacker/javatools（坐标 `org.robotslacker.tools:installer-framework`），下文 `installer-framework/...` 路径均指该仓库内的路径。
+> 框架已移到独立仓库 https://gitee.com/RobotSlacker/javatools（坐标 `org.robotslacker.tools:installer-framework`，当前使用 1.1.0，版本由根 `pom.xml` 的 `installer-framework.version` 决定），下文 `installer-framework/...` 路径均指该仓库内的路径。
 > 术语：**终端**指命令行 / headless 方式（`install.sh -f`）；**控制台**专指 `dbdesk`。
 
 ---

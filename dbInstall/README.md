@@ -1,6 +1,6 @@
 # dbInstall —— SlackerDB 安装器
 
-基于 [installer-framework](https://gitee.com/RobotSlacker/javatools)（独立仓库，使用手册见其中 `installer-framework/docs/USER-GUIDE.md`）的 SlackerDB 安装与管理程序，设计见
+基于 [installer-framework](https://gitee.com/RobotSlacker/javatools) **1.1.0**（独立仓库，坐标 `org.robotslacker.tools:installer-framework`，版本由根 `pom.xml` 的 `installer-framework.version` 决定；使用手册见其中 `installer-framework/docs/USER-GUIDE.md`）的 SlackerDB 安装与管理程序，设计见
 [docs/DBINSTALL-DESIGN.md](../docs/DBINSTALL-DESIGN.md)。同一个程序完成全新安装和之后的全部管理操作，
 由响应文件的 `operation` 决定（D2：一个响应文件只做一件事）：
 
@@ -51,7 +51,7 @@ src/main/resources/
 ## 构建、测试与打包
 
 ```bash
-# installer-framework 在 javatools 仓库，先安装一次（<javatools> 为其检出目录）
+# installer-framework 在 javatools 仓库，先安装一次（<javatools> 为其检出目录，需要包含 1.1.0）
 mvn -f <javatools>/pom.xml install -Dvaadin.skip=true
 
 # 测试（离线；-Dvaadin.skip 跳过前端构建）
