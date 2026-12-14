@@ -60,6 +60,7 @@ public class PostgresServer {
     private Logger logger;
     // volatile：由 "Listener" 线程写、由 DBInstance.start() 的启动线程读（见 waitUntilReady）。
     private volatile boolean portReady = false;
+    private boolean portAuto = false;
     // 监听器启动失败的原因。非 null 表示 Listener 线程已经退出，DBInstance.start() 必须立刻失败，
     // 而不是傻等 portReady —— 历史上 bind 失败（端口被占用）会让启动线程死循环 1 秒一轮，永远不返回。
     private volatile Exception startupError = null;
@@ -85,6 +86,12 @@ public class PostgresServer {
     {
         this.bind = pBind;
         this.port = pPort;
+    }
+
+    /** 端口是否由配置自动挑选：是的话，绑定时被占用就改用系统分配的端口。 */
+    public void setPortAuto(boolean pPortAuto)
+    {
+        this.portAuto = pPortAuto;
     }
 
     public void setSocketPath(String pSocketPath)
@@ -701,7 +708,21 @@ public class PostgresServer {
                             }
                         });
                 try {
-                    var ignored = tcpBootstrap.bind(new InetSocketAddress(bind, port)).sync();
+                    io.netty.channel.Channel channel;
+                    try {
+                        channel = tcpBootstrap.bind(new InetSocketAddress(bind, port)).sync().channel();
+                    } catch (Exception taken) {
+                        if (!portAuto || port == 0 || Utils.findCause(taken, BindException.class) == null) {
+                            throw taken;
+                        }
+                        // 自动挑的端口在挑好之后被别人占走了：改用系统分配的端口，而不是启动失败
+                        logger.info("[SERVER][STARTUP    ] Port {} was taken after it was picked; binding a port assigned by the system.",
+                                port);
+                        port = 0;
+                        channel = tcpBootstrap.bind(new InetSocketAddress(bind, port)).sync().channel();
+                    }
+                    // 记下实际端口（配置为 0 或上面改用系统分配时与配置不同），由实例写回配置
+                    port = ((InetSocketAddress) channel.localAddress()).getPort();
                 } catch (Exception bindFailure) {
                     // 最常见的一类启动失败：端口已被占用（另一个 SlackerDB 实例、上一次没退干净的测试
                     // JVM）。SO_REUSEADDR 只能复用 TIME_WAIT，救不了"已有进程正在 LISTEN"。
@@ -789,6 +810,12 @@ public class PostgresServer {
             workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
             bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
         }
+    }
+
+    /** 监听的端口；配置为 0 时，就绪后是系统实际分配的端口。 */
+    public int getPort()
+    {
+        return port;
     }
 
     public boolean isPortReady()

@@ -24,7 +24,9 @@ public class DBInstances {
         // 检查端口是否会发生重复
         for (DBInstance dbInstance : dbInstanceMap.values())
         {
-            if (serverConfiguration.getPort() == dbInstance.serverConfiguration.getPort())
+            // 0（启动时由系统分配）和 -1（不监听）不会撞
+            if (serverConfiguration.getPort() > 0
+                    && serverConfiguration.getPort() == dbInstance.serverConfiguration.getPort())
             {
                 throw new ServerException(
                         "SLACKERDB-00010",

@@ -1774,6 +1774,7 @@ public class DBInstance {
             protocolServer = new PostgresServer();
             protocolServer.setLogger(logger);
             protocolServer.setBindHostAndPort(serverConfiguration.getBindHost(), serverConfiguration.getPort());
+            protocolServer.setPortAuto(serverConfiguration.isPortAuto());
             protocolServer.setSocketPath(socketPath);
             protocolServer.setServerTimeout(serverConfiguration.getClient_timeout(), serverConfiguration.getClient_timeout(), serverConfiguration.getClient_timeout());
             protocolServer.setNioEventThreads(serverConfiguration.getMax_Workers());
@@ -1799,6 +1800,10 @@ public class DBInstance {
                 }
                 throw new ServerException("Start listener error. " + listenerException.getMessage(), listenerException);
             }
+            if (serverConfiguration.getPort() != -1 && protocolServer.getPort() != serverConfiguration.getPort()) {
+                // 实际绑定的端口与配置不同（自动挑的端口被占用、改用了系统分配的）：写回，之后的通告、日志和客户端都用它
+                serverConfiguration.adoptPort(protocolServer.getPort());
+            }
             if (serverConfiguration.getPort() != -1) {
                 logger.info("[SERVER][STARTUP    ] Instance opened at {}:{} successful.",
                         serverConfiguration.getBindHost(), serverConfiguration.getPort());
@@ -1818,9 +1823,6 @@ public class DBInstance {
             dbInstanceMonitorThread = new DBInstanceMonitorThread();
             dbInstanceMonitorThread.start();
         }
-
-        // 启动组播通告：未配置 advertise_address 时完全跳过（不建 socket、不起线程）
-        startAdvertise();
 
         // 如果需要，启动管理端口
         if (serverConfiguration.getPortX() != -1) {
@@ -1855,6 +1857,20 @@ public class DBInstance {
         else
         {
             logger.info("[SERVER][STARTUP    ] Management server listener has been disabled.");
+        }
+
+        // 启动组播通告：未配置 advertise_address 时完全跳过（不建 socket、不起线程）。
+        // 放在两个监听器之后：端口为 0 时，到这里才知道系统实际分配的端口。
+        try {
+            startAdvertise();
+        } catch (ServerException advertiseException) {
+            logger.error("[SERVER][STARTUP    ] Service discovery failed, rolling back startup.", advertiseException);
+            try {
+                stop();
+            } catch (Exception stopException) {
+                logger.warn("[SERVER][STARTUP    ] Cleanup after failed discovery startup also failed.", stopException);
+            }
+            throw advertiseException;
         }
 
         // 加载数据库插件, 但是不要启动

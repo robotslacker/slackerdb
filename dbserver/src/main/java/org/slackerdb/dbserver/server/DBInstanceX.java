@@ -138,20 +138,7 @@ public class DBInstanceX {
         }
 
         // 启动Javalin应用
-        this.managementApp = Javalin
-                .create(config ->
-                        {
-                            // 不显示Javalin的启动提示信息
-                            config.startup.showJavalinBanner = false;
-                            // 支持跨域
-                            config.bundledPlugins.enableCors(
-                                    cors -> cors.addRule(CorsPluginConfig.CorsRule::anyHost));
-                        }
-                )
-                .start(
-                        serverConfiguration.getBindHost(),
-                        serverConfiguration.getPortX()
-                );
+        this.managementApp = startManagementApp(serverConfiguration);
 
         // 管理口只提供 JSON API，不再返回任何 HTML 页面。
         //
@@ -1127,5 +1114,43 @@ public class DBInstanceX {
     public Javalin getManagementApp()
     {
         return this.managementApp;
+    }
+
+    private static Javalin newManagementApp() {
+        return Javalin.create(config ->
+                {
+                    // 不显示Javalin的启动提示信息
+                    config.startup.showJavalinBanner = false;
+                    // 支持跨域
+                    config.bundledPlugins.enableCors(
+                            cors -> cors.addRule(CorsPluginConfig.CorsRule::anyHost));
+                }
+        );
+    }
+
+    /**
+     * 启动管理口。端口是配置自动挑的、却在挑好之后被别人占走时，改用系统分配的端口并写回配置，
+     * 而不是启动失败；手工指定的端口被占用仍然失败。
+     */
+    private Javalin startManagementApp(ServerConfiguration configuration) {
+        Javalin app = newManagementApp();
+        try {
+            app.start(configuration.getBindHost(), configuration.getPortX());
+            if (configuration.getPortX() == 0) {
+                // 配置里就是 0：由系统分配，写回实际端口
+                configuration.adoptPortX(app.port());
+            }
+            return app;
+        } catch (io.javalin.util.JavalinBindException taken) {
+            app.stop();
+            if (!configuration.isPortXAuto() || configuration.getPortX() == 0) {
+                throw taken;
+            }
+            this.dbInstance.logger.info("[SERVER][STARTUP    ] Management port {} was taken after it was picked; "
+                    + "binding a port assigned by the system.", configuration.getPortX());
+            Javalin fallback = newManagementApp().start(configuration.getBindHost(), 0);
+            configuration.adoptPortX(fallback.port());
+            return fallback;
+        }
     }
 }

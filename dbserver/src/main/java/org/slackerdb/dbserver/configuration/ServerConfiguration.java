@@ -176,6 +176,12 @@ public class ServerConfiguration {
     private Level    log_level;
     private int      port;
     private int      portX;
+    /**
+     * 端口是不是由本配置自动挑的（配置为 0）。挑好到真正绑定之间端口可能被别人占走；
+     * 这时监听器改用系统分配的端口并写回（见 {@link #adoptPort} / {@link #adoptPortX}），而不是启动失败。
+     */
+    private boolean  portAuto;
+    private boolean  portXAuto;
     private String   bind;
     private String   advertise_address;
     private String   advertise_nic;
@@ -274,6 +280,7 @@ public class ServerConfiguration {
         // 初始化默认一个系统的临时端口
         try (ServerSocket socket = new ServerSocket(0)) {
             port = socket.getLocalPort();
+            portAuto = true;
         } catch (IOException e) {
             throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
         }
@@ -1114,14 +1121,6 @@ public class ServerConfiguration {
                     Utils.getMessage("SLACKERDB-00005", "port", pPort)
             );
         }
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
-
         if (tempPort < -1)
         {
             throw new ServerException(
@@ -1143,14 +1142,6 @@ public class ServerConfiguration {
                     Utils.getMessage("SLACKERDB-00005", "port", pPort)
             );
         }
-        if (tempPort == 0) {
-            try (ServerSocket socket = new ServerSocket(0)) {
-                tempPort = socket.getLocalPort();
-            } catch (IOException e) {
-                throw new ServerException(Utils.getMessage("SLACKERDB-00007"));
-            }
-        }
-
         if (tempPort < -1)
         {
             throw new ServerException(
@@ -1177,6 +1168,19 @@ public class ServerConfiguration {
             );
         }
         port = tempPort;
+        portAuto = pPort == 0;
+    }
+
+    /** 端口是否由配置自动挑选（配置为 0）。 */
+    public boolean isPortAuto()
+    {
+        return portAuto;
+    }
+
+    /** 监听器实际绑定的端口（自动挑的端口被占用、改用系统分配时）；仍算自动挑选。 */
+    public void adoptPort(int boundPort)
+    {
+        port = boundPort;
     }
 
     public void setPortX(int pPort) throws ServerException
@@ -1196,6 +1200,19 @@ public class ServerConfiguration {
             );
         }
         portX = tempPort;
+        portXAuto = pPort == 0;
+    }
+
+    /** 管理端口是否由配置自动挑选（配置为 0）。 */
+    public boolean isPortXAuto()
+    {
+        return portXAuto;
+    }
+
+    /** 管理口实际绑定的端口（自动挑的端口被占用、改用系统分配时）；仍算自动挑选。 */
+    public void adoptPortX(int boundPort)
+    {
+        portX = boundPort;
     }
 
     public void setTemp_dir(String pTemp_dir)
