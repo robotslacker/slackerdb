@@ -131,13 +131,6 @@
                 <exclude>target/**</exclude>
             </excludes>
         </fileSet>
-        <fileSet>
-            <directory>${project.basedir}/../dbserver-scheduler</directory>
-            <outputDirectory>/dbserver-scheduler</outputDirectory>
-            <excludes>
-                <exclude>target/**</exclude>
-            </excludes>
-        </fileSet>
         <!-- dbsyncer：PG/MySQL CDC → DuckDB 内置模块。 -->
         <fileSet>
             <directory>${project.basedir}/../dbsyncer</directory>
@@ -182,6 +175,44 @@
                 <exclude>target/**</exclude>
                 <exclude>node_modules/**</exclude>
                 <exclude>src/main/frontend/generated/**</exclude>
+                <exclude>src/main/bundles/**</exclude>
+            </excludes>
+        </fileSet>
+        <!-- dbmoraine：集群（lease / standby）模块，dbserver 依赖它。 -->
+        <fileSet>
+            <directory>${project.basedir}/../dbmoraine</directory>
+            <outputDirectory>/dbmoraine</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+            </excludes>
+        </fileSet>
+        <!--
+            installer-framework（含 example 子模块）：安装程序框架，dbInstall 依赖它。
+            example 的 src/main/bundles/prod.bundle 和 dist/common/ 是提交进 git 的，保留；
+            frontend、logs、target 是构建或运行产物，排除。
+        -->
+        <fileSet>
+            <directory>${project.basedir}/../installer-framework</directory>
+            <outputDirectory>/installer-framework</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+                <exclude>logs/**</exclude>
+                <exclude>example/target/**</exclude>
+                <exclude>example/logs/**</exclude>
+                <exclude>example/node_modules/**</exclude>
+                <exclude>example/src/main/frontend/**</exclude>
+            </excludes>
+        </fileSet>
+        <!-- dbInstall：slackerdb 安装与数据库管理程序。resource/ 由发布者另备，不入库。 -->
+        <fileSet>
+            <directory>${project.basedir}/../dbInstall</directory>
+            <outputDirectory>/dbInstall</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+                <exclude>logs/**</exclude>
+                <exclude>node_modules/**</exclude>
+                <exclude>resource/**</exclude>
+                <exclude>src/main/frontend/**</exclude>
                 <exclude>src/main/bundles/**</exclude>
             </excludes>
         </fileSet>
