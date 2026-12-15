@@ -6,6 +6,8 @@ backup/
 /*/target/
 /*/*/target/
 dist
+# installer-framework 示例要打包的程序文件（pack.conf 的 COMMON_DIST），不是构建产物
+!installer-framework/example/dist/
 logs
 localtest/
 */*.iml

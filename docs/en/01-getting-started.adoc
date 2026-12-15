@@ -13,11 +13,6 @@ To deploy on servers (including clusters), use the offline installer dbInstall: 
 
     # Download source code
     git clone ...
-    # dbInstall depends on installer-framework 1.1.0, which lives in the separate javatools
-    # repository; install it into the local Maven repository once (the version is set by
-    # installer-framework.version in the root pom.xml; reinstall after it changes)
-    git clone https://gitee.com/RobotSlacker/javatools.git
-    mvn -f javatools/pom.xml install -DskipTests -Dvaadin.skip=true
     # compile it
     cd slackerdb
     mvn clean compile package -DskipTests

@@ -2,7 +2,6 @@
 
 > 状态：**已实现**。§9 的六个待定问题均按本文推荐方案落地。以下内容**以代码为准**：
 > `installer-framework/docs/USER-GUIDE.md`（使用手册）和 `installer-framework/docs/DEV-GUIDE.md`（维护手册）。
-> 框架已移到独立仓库 https://gitee.com/RobotSlacker/javatools（当前使用 1.1.0），上述路径均指该仓库内的路径。
 >
 > 实现与本文的差异：
 > - 公开 API 合并为**一个包** `org.slackerdb.installer`（另加 `.testing`），而不是本文的 5 个包，产品只需一条 import；

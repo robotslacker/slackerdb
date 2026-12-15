@@ -9,12 +9,7 @@
         <mysql-connector.version>8.3.0</mysql-connector.version>
         <mysql-binlog-connector.version>0.30.1</mysql-binlog-connector.version>
         <snakeyaml.version>2.5</snakeyaml.version>
-        <!--
-            外部工具（javatools 仓库）：dbInstall 依赖的安装程序框架 org.robotslacker.tools:installer-framework。
-            版本只在这里维护；升级时先在 javatools 中 mvn install 对应版本，再改这里。
-        -->
-        <installer-framework.version>1.1.0</installer-framework.version>
-        <!-- 外部工具（javatools 仓库）：生成离线包的 Maven 插件，版本同样只在这里维护 -->
+        <!-- 外部工具（javatools 仓库）：生成离线包的 Maven 插件，版本只在这里维护 -->
         <offline-package-maven-plugin.version>1.1.0</offline-package-maven-plugin.version>
         <spring-boot.version>4.1.1</spring-boot.version>
 
@@ -46,10 +41,9 @@
         <!-- PG/MySQL → DuckDB CDC 同步能力：dbserver 依赖它 -->
         <module>dbsyncer</module>
         <module>dbdesk</module>
-        <!--
-            slackerdb 安装与数据库管理，基于 installer-framework。
-            框架源码在独立仓库 https://gitee.com/RobotSlacker/javatools，构建前先在该仓库 mvn install。
-        -->
+        <module>installer-framework</module>
+        <module>installer-framework/example</module>
+        <!-- slackerdb 安装与数据库管理（基于 installer-framework） -->
         <module>dbInstall</module>
         <module>docs</module>
         <!-- 发行物装配：排在最后，各模块 target/ 就绪后才打 dist/src 包 -->

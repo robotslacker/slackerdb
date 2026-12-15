@@ -1,0 +1,15 @@
+#!/bin/sh
+# Hello Server：installer-framework 示例里被安装的虚构程序。
+# 读取配置文件（key=value），按 interval 秒把 greeting 追加写入 <data_dir>/hello.log。
+# 用法：hello-server <hello.conf>
+set -eu
+conf="${1:?usage: hello-server <hello.conf>}"
+value() { sed -n "s/^$1=//p" "$conf" | tail -n 1; }
+greeting="$(value greeting)"
+interval="$(value interval)"
+data_dir="$(value data_dir)"
+mkdir -p "$data_dir"
+while :; do
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$greeting" >> "$data_dir/hello.log"
+    sleep "${interval:-60}"
+done

@@ -1,7 +1,7 @@
 [[dbinstall-release-chapter]]
 == Building the dbInstall package (release builders)
 
-This chapter is for release builders: how to build the offline installer package used in <<dbinstall-chapter>> from the sources and third-party files. The package is built by `pack.sh` from installer-framework in the javatools repository, *not by Maven*; Maven only produces the program files that go into it.
+This chapter is for release builders: how to build the offline installer package used in <<dbinstall-chapter>> from the sources and third-party files. The package is built by installer-framework's packing script `installer-framework/pack/pack.sh` in the sources, *not by Maven*; Maven only produces the program files that go into it.
 
 === What is in the package
 
@@ -37,8 +37,7 @@ The product runs on the bundled JDK (`PRODUCT_JDK=1`): the `jdk/` in the platfor
 
 === Requirements for the build machine
 
-* JDK 21, Maven and Node as needed to build the sources (see "Build from source" in the Getting Started chapter), with installer-framework installed into the local repository (`mvn -f <javatools>/pom.xml install -DskipTests -Dvaadin.skip=true`, the version given by `installer-framework.version` in the root `pom.xml`).
-* A checkout of the javatools repository (`https://gitee.com/RobotSlacker/javatools`); `pack.sh` is in its `installer-framework/pack/`.
+* JDK 21, Maven and Node as needed to build the sources (see "Build from source" in the Getting Started chapter).
 * `bash`, `tar`, `unzip`, and `sha256sum` or `shasum`. Windows packages also need `zip` (on Windows without `zip`, the script uses the `tar.exe` that ships with Windows 10 / Server 2019 and later).
 * Linux packages can be built on Linux or macOS; Windows packages need bash (Linux, macOS, or Git Bash / WSL on Windows).
 * The resources can be downloaded on a machine with internet access and copied over; packing itself needs no network.
@@ -136,10 +135,10 @@ Services on Windows are hosted by WinSW. Download the 64-bit executable from the
 
 === Step 3: pack
 
-In the source root (`<javatools>` is the javatools checkout):
+In the source root:
 
 ----
-PACK=<javatools>/installer-framework/pack/pack.sh
+PACK=installer-framework/pack/pack.sh
 
 # Linux x86-64 package; add the linux-aarch64 payload when the cluster has aarch64 nodes
 $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
@@ -232,4 +231,3 @@ The pack scripts currently print Chinese messages; the key part of each is shown
 * *New SlackerDB version*: rerun step 1 (clean the old dist package out of `dist/` first); the platform resources can be reused.
 * *DuckDB upgrade* (the `duckdb_jdbc` version of dbserver changes): download all extensions again for the new version and delete the old version directory under `extensions/`. The pack check stops mismatched extensions.
 * *JDK update*: replace the contents of `resource/<platform>/jdk/`.
-* *installer-framework upgrade*: `mvn install` the new version from javatools first, and use `pack.sh` from a javatools checkout of the same version.

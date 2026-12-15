@@ -1,0 +1,15 @@
+components:
+  - id: server
+    name: 服务端
+    required: true
+    payload: ["bin/**", "lib/**"]
+  - id: extras
+    name: 附加组件
+    children:
+      - id: tools
+        name: 命令行工具
+        dependsOn: [server]
+        payload: ["tools/**"]
+      - id: docs
+        name: 文档
+        payload: ["docs/**"]

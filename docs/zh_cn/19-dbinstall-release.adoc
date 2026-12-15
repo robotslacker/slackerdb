@@ -1,7 +1,7 @@
 [[dbinstall-release-chapter]]
 == 制作 dbInstall 安装包（发布人员）
 
-本章面向发布人员：如何从源码和第三方文件制作 <<dbinstall-chapter>> 中使用的离线安装包。安装包由 javatools 仓库中 installer-framework 的打包脚本 `pack.sh` 制作，**不经过 Maven**；Maven 只负责产生其中的程序文件。
+本章面向发布人员：如何从源码和第三方文件制作 <<dbinstall-chapter>> 中使用的离线安装包。安装包由源码中 installer-framework 的打包脚本 `installer-framework/pack/pack.sh` 制作，**不经过 Maven**；Maven 只负责产生其中的程序文件。
 
 === 安装包里有什么
 
@@ -37,8 +37,7 @@ slackerdb-installer-0.2.3-linux-x64/
 
 === 打包机器的要求
 
-* 构建源码所需的 JDK 21、Maven、Node（见“快速开始”一章的“从源码构建”），并已在本地仓库中安装 installer-framework（`mvn -f <javatools>/pom.xml install -DskipTests -Dvaadin.skip=true`，版本与根 `pom.xml` 的 `installer-framework.version` 一致）。
-* 一份 javatools 仓库的检出（`https://gitee.com/RobotSlacker/javatools`），`pack.sh` 在其中的 `installer-framework/pack/` 下。
+* 构建源码所需的 JDK 21、Maven、Node（见“快速开始”一章的“从源码构建”）。
 * `bash`、`tar`、`unzip`、`sha256sum` 或 `shasum`；打 Windows 包时还需要 `zip`（Windows 上没有 `zip` 时，脚本使用 Windows 10 / Server 2019 及以上自带的 `tar.exe`）。
 * 打 Linux 包可以在 Linux 或 macOS 上进行；打 Windows 包需要 bash（Linux、macOS，或 Windows 的 Git Bash / WSL）。
 * 资源文件可以在联网机器上下载好，再拷到打包机器上；打包本身不需要联网。
@@ -136,10 +135,10 @@ Windows 上的服务由 WinSW 托管。从 WinSW 的发布页（`https://github.
 
 === 第三步：打包
 
-在源码根目录执行（`<javatools>` 为 javatools 的检出目录）：
+在源码根目录执行：
 
 ----
-PACK=<javatools>/installer-framework/pack/pack.sh
+PACK=installer-framework/pack/pack.sh
 
 # Linux x86-64 安装包；集群中有 aarch64 节点时同时带上 linux-aarch64 的 payload
 $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
@@ -230,4 +229,3 @@ sha256sum -c SHA256SUMS        # macOS：shasum -a 256 -c SHA256SUMS
 * **SlackerDB 新版本**：重新执行第一步（先清理 `dist/` 中的旧 dist 包），平台资源可以沿用。
 * **DuckDB 升级**（dbserver 的 `duckdb_jdbc` 版本变化）：按新版本重新下载全部扩展，并删除 `extensions/` 下的旧版本目录。打包校验会拦住版本不一致的扩展。
 * **JDK 更新**：替换 `resource/<平台>/jdk/` 的内容即可。
-* **installer-framework 升级**：先在 javatools 中 `mvn install` 新版本，并使用同一版本 javatools 检出中的 `pack.sh`。

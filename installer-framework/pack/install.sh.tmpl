@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# @PRODUCT_NAME@ @VERSION@ 安装程序（由 installer-framework/pack/pack.sh 生成）
+#
+#   ./install.sh                       启动 Web 向导（默认端口 8088）
+#   ./install.sh -f install.yaml       在终端执行（响应文件必须完整）
+#   ./install.sh -f install.yaml --dry-run
+#   ./install.sh --help
+#
+# 只使用安装包自带的 JDK，不查找 JAVA_HOME 或 PATH 中的 java。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# 启动脚本的提示语言与安装程序一致：--lang 参数优先，其次 LC_ALL / LANG（zh* 为中文，其他为英文）
+UI_LANG="${LC_ALL:-${LANG:-}}"
+prev=""
+for a in "$@"; do
+    case "$a" in --lang=*) UI_LANG="${a#--lang=}" ;; esac
+    [ "$prev" = "--lang" ] && UI_LANG="$a"
+    prev="$a"
+done
+case "$UI_LANG" in zh*|ZH*) UI_LANG=zh ;; *) UI_LANG=en ;; esac
+say() { if [ "$UI_LANG" = zh ]; then echo "$1"; else echo "$2"; fi; }
+
+detect_platform() {
+    if [ -n "${INSTALLER_PLATFORM:-}" ]; then
+        echo "$INSTALLER_PLATFORM"
+        return
+    fi
+    local os arch
+    os="$(uname -s)"
+    arch="$(uname -m)"
+    case "$os" in
+        Linux) ;;
+        *) say "不支持在 $os 上运行本安装程序（需要 Linux）" "This installer cannot run on $os (Linux is required)" >&2; exit 1 ;;
+    esac
+    case "$arch" in
+        x86_64|amd64) echo "linux-x64" ;;
+        aarch64|arm64) echo "linux-aarch64" ;;
+        *) say "不支持的 CPU 架构：$arch" "Unsupported CPU architecture: $arch" >&2; exit 1 ;;
+    esac
+}
+
+HOST="$(detect_platform)"
+PAYLOAD="$HERE/payload/$HOST.tar.gz"
+if [ ! -f "$PAYLOAD" ]; then
+    say "本安装包不能在 $HOST 上运行（缺少 payload/$HOST.tar.gz），请下载对应平台的安装包。" \
+        "This package cannot run on $HOST (payload/$HOST.tar.gz is missing); download the package for your platform." >&2
+    exit 1
+fi
+
+# 安装器运行时的 JDK 在 payload/runtime-<平台>.tar.gz（不装进产品目录）；老式安装包里它在平台 payload 中
+RT_PAYLOAD="$HERE/payload/runtime-$HOST.tar.gz"
+[ -f "$RT_PAYLOAD" ] || RT_PAYLOAD="$PAYLOAD"
+
+# 安装程序自己用的 JDK：解压到 .runtime/（只解压一次）；安装包目录只读时改用用户缓存目录
+RT="$HERE/.runtime/$HOST"
+if ! mkdir -p "$RT" 2>/dev/null || [ ! -w "$RT" ]; then
+    RT="${XDG_CACHE_HOME:-$HOME/.cache}/@PRODUCT_ID@-installer-@VERSION@/$HOST"
+    mkdir -p "$RT"
+fi
+if [ ! -x "$RT/jdk/bin/java" ]; then
+    say "正在准备安装程序运行环境…" "Preparing the installer runtime…"
+    rm -rf "$RT/jdk"
+    tar -xzf "$RT_PAYLOAD" -C "$RT" jdk
+fi
+
+exec "$RT/jdk/bin/java" @JAVA_OPTS@ \
+    -Dinstaller.home="$HERE" \
+    -Dinstaller.launcher=install.sh \
+    -jar "$HERE/installer/@JAR@" "$@"

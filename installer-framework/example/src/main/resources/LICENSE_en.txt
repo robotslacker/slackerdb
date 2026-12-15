@@ -1,0 +1,4 @@
+Hello Server Sample License
+
+This software is a sample for installer-framework and only demonstrates how to write an installer.
+You may use, copy and modify it freely. It is provided "as is", without warranty of any kind.
