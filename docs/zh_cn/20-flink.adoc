@@ -1,10 +1,23 @@
 [[flink-chapter]]
 == Flink 写入（dbflink-sinker）
 
-dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **exactly-once** 语义写入 SlackerDB 的表：没有主键时追加，声明了主键时按主键 upsert（插入、更新、删除）。单机 dbserver 和 DuckLake（包括 moraine 集群）用法相同。
+dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **exactly-once** 语义写入 SlackerDB 的表：
 
-它运行在 Flink 作业里，经 PG 协议连接 SlackerDB，dbserver 不需要任何配置。
+* 没有主键时追加；
+* 声明了主键时按主键 upsert，即插入、更新、删除。
 
+单机 dbserver 和 DuckLake（包括 moraine 集群）用法相同。它运行在 Flink 作业里，经 PG 协议连接 SlackerDB，dbserver 不需要任何配置。
+
+Flink SQL 和 DataStream API 都可以用。本章依次介绍：
+
+* 能力与边界、快速开始、工作方式；
+* 部署和作业配置、连接；
+* Flink SQL、DataStream API、upsert、`sink.id`、类型对应；
+* 常见场景；
+* 作业运维、监控、性能与调优；
+* 故障排查、限制。
+
+[[flink-capabilities]]
 === 能力与边界
 
 [cols="1,3",options="header"]
@@ -15,18 +28,106 @@ dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **ex
 | Flink 2.3（按 2.3.1 编译和测试），运行在 JDK 17 及以上。不支持 Flink 1.x。
 
 | 语义
-| 只有 exactly-once。故障恢复、作业从 checkpoint 或 savepoint 重启后，数据不重复、不丢失。
+| 只有 exactly-once。故障恢复、作业从 checkpoint 或 savepoint 重启后，数据不重复、不丢失。没有 at-least-once 模式。
 
 | 写入方式
-| 没有主键：追加（INSERT），Flink SQL 里产生更新或删除的查询（如 `GROUP BY` 聚合）在规划时就会被拒绝。声明主键：upsert，见 <<flink-upsert>>。目标表必须已经存在，连接器不建表。
+| 没有主键：追加（INSERT）。Flink SQL 里产生更新或删除的查询（如 `GROUP BY` 聚合）在规划时就会被拒绝。
+
+声明主键：upsert，见 <<flink-upsert>>。
+
+目标表必须已经存在，连接器不建表。
 
 | 可见性
-| 数据在包含它的 checkpoint 完成、提交之后才可见，延迟约等于 checkpoint 间隔。**必须开启 checkpoint**；不开启时，数据要到有界作业结束时才提交。
+| 数据在包含它的 checkpoint 完成、提交之后才可见，延迟约等于 checkpoint 间隔。**必须开启 checkpoint**，不开启时数据要到有界作业结束时才提交。
 
 | 目标
-| 单机文件库、DuckLake（含 moraine 集群）。连接地址可以写多个节点，按顺序尝试。
+| 单机文件库、DuckLake（含 moraine 集群）。连接地址可以写多个节点。
+
+| 接口
+| Flink SQL / Table API（`'connector' = 'slackerdb'`）和 DataStream API（`DbFlinkSink.builder()`）。只提供 sink，不提供 source。
 |===
 
+[[flink-quickstart]]
+=== 快速开始
+
+下面用 Flink SQL Client 把一份生成的数据写进单机 dbserver，十分钟内可以走完。这里假设：
+
+* dbserver 运行在 `127.0.0.1:3175`，库名 `db1`（配置 `data=db1`、`port=3175`）；
+* 用户 `main`，密码为空。
+
+. **准备 Flink。** 下载 Apache Flink 2.3.1（`flink-2.3.1-bin-scala_2.12.tgz`）并解压，机器上要有 JDK 17 或 21。把发行包里的 `jlib/slackerdb-dbflink-sinker-<版本>.jar` 复制到 Flink 的 `lib/` 目录，然后启动 Flink：
++
+....
+cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.3.jar flink-2.3.1/lib/
+cd flink-2.3.1
+bin/start-cluster.sh
+....
++
+浏览器打开 `http://127.0.0.1:8081` 可以看到 Flink 的 Web UI。
+
+. **在 SlackerDB 里建目标表。** 用 dbcli、psql 或任何 PG 客户端执行：
++
+[source,sql]
+----
+CREATE SCHEMA ods;
+CREATE TABLE ods.events (id BIGINT, name VARCHAR, amount DECIMAL(10,2), ts TIMESTAMP,
+                         loaded_at TIMESTAMP DEFAULT now());
+----
+
+. **在 Flink SQL Client 里写数据。** 启动 `bin/sql-client.sh`，依次执行：
++
+[source,sql]
+----
+SET 'execution.checkpointing.interval' = '10s';
+
+-- 数据源：10 万行，id 为 1..100000
+CREATE TABLE src (
+  id     BIGINT,
+  name   STRING,
+  amount DECIMAL(10, 2),
+  ts     TIMESTAMP(3)
+) WITH (
+  'connector'        = 'datagen',
+  'rows-per-second'  = '5000',
+  'fields.id.kind'   = 'sequence',
+  'fields.id.start'  = '1',
+  'fields.id.end'    = '100000',
+  'fields.name.length' = '8'
+);
+
+-- 目标：SlackerDB 的 ods.events
+CREATE TABLE ods_events (
+  id     BIGINT,
+  name   STRING,
+  amount DECIMAL(10, 2),
+  ts     TIMESTAMP(3)
+) WITH (
+  'connector'  = 'slackerdb',
+  'url'        = 'jdbc:slackerdb://127.0.0.1:3175/db1',
+  'username'   = 'main',
+  'password'   = '',
+  'table-name' = 'ods.events',
+  'sink.id'    = 'quickstart_events'
+);
+
+INSERT INTO ods_events SELECT * FROM src;
+----
++
+`INSERT` 提交后在后台运行，约 20 秒结束，Web UI 上能看到这个作业。
+
+. **查看结果。** 作业运行期间，每完成一个 checkpoint，`ods.events` 的行数就增加一批；结束后正好 100000 行，没有重复：
++
+[source,sql]
+----
+SELECT count(*), count(DISTINCT id), min(loaded_at), max(loaded_at) FROM ods.events;
+
+-- 每次提交的记录：哪个 checkpoint、哪个写入子任务、多少行
+SELECT * FROM "__dbflink"."ckpt_quickstart_events" ORDER BY committed_at;
+----
+
+在作业运行期间把 Flink 的 TaskManager 进程杀掉再启动（`bin/taskmanager.sh start`），作业会从最近的 checkpoint 恢复，结束后仍然是 100000 行。这就是 exactly-once。
+
+[[flink-how-it-works]]
 === 工作方式
 
 . 每个写入子任务把数据攒批，用 `COPY ... FROM STDIN (FORMAT binary)` 写进自己的暂存表 `__dbflink.stg_<sink.id>__c<n>__s<子任务>__<随机串>`。暂存表对查询目标表的用户不可见。
@@ -36,19 +137,110 @@ dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **ex
 
 目标表任何时候只有一个写入事务，这正是 DuckLake 需要的：DuckLake 上只要有一个并发事务修改或删除了某张表，其他写这张表的事务都会提交失败。
 
-=== 部署
+[[flink-deploy]]
+=== 部署与作业配置
 
-把发行包 `jlib/` 下的 `slackerdb-dbflink-sinker-<版本>.jar` 放进 Flink 的 `lib/` 目录，或者打进作业 jar。它已经包含 SlackerDB JDBC 驱动，不需要再放其他 jar；Flink 自身的依赖由 Flink 提供。
+==== 放置 jar
 
-目标表先在 SlackerDB 里建好：
+`jlib/slackerdb-dbflink-sinker-<版本>.jar` 是一个自包含的 jar：
 
-[source,sql]
+* 已经带有 SlackerDB JDBC 驱动，不需要再放其他 jar；
+* Flink 自身的类由 Flink 提供，不在 jar 里；
+* 不带日志实现，日志走 Flink 的配置。
+
+放置方式按作业的提交方式选，**同一个作业里只能有一份**，两份会出现类冲突：
+
+[cols="2,4",options="header"]
+|===
+| 提交方式 | 放置
+
+| SQL Client、SQL Gateway、所有作业共用
+| 放进每台 Flink 机器（JobManager 和 TaskManager）的 `lib/`，重启 Flink 生效
+
+| DataStream 作业 jar（`flink run`）
+| 二选一：放进 `lib/`，作业里按 `provided` 依赖；或者把它打进作业 jar（compile 依赖，用 shade 插件），`lib/` 里不放
+
+| Kubernetes、YARN 等
+| 做进镜像的 `lib/`（或 `usrlib/`），或随作业 jar 打包，与上面相同
+|===
+
+==== Maven 依赖
+
+DataStream 作业编译时需要它。它没有发布到公共 Maven 仓库，有两种方式装进本地仓库：
+
+* 用发行包里的 jar：
++
+....
+mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.3.jar \
+    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.3 \
+    -Dpackaging=jar -DgeneratePom=true
+....
+* 从源码安装：在源码目录执行 `mvn -pl dbflink-sinker -am install -DskipTests`。
+
+然后在作业里引用：
+
+[source,xml]
 ----
-CREATE SCHEMA ods;
-CREATE TABLE ods.events (id BIGINT, name VARCHAR, amount DECIMAL(10,2), ts TIMESTAMP,
-                         loaded_at TIMESTAMP DEFAULT now());
+<dependency>
+    <groupId>org.robotslacker</groupId>
+    <artifactId>slackerdb-dbflink-sinker</artifactId>
+    <version>0.2.3</version>
+    <scope>provided</scope>   <!-- jar 在 Flink 的 lib/ 里时；打进作业 jar 时去掉 -->
+</dependency>
 ----
 
+Flink 的依赖（`flink-streaming-java`、`flink-table-api-java-bridge` 等）照常按 `provided` 引用，版本 2.3.x。
+
+==== 作业配置
+
+[cols="2,4",options="header"]
+|===
+| 配置 | 要求
+
+| `execution.checkpointing.interval`
+| **必须设置**。决定可见延迟和提交频率，建议 10–60 秒，见 <<flink-tuning>>
+
+| `execution.checkpointing.mode`
+| 保持默认的 `EXACTLY_ONCE`。`AT_LEAST_ONCE` 模式下 barrier 不对齐，checkpoint 之后的数据可能已经进了这个 checkpoint 的暂存表，恢复后重放会重复
+
+| checkpoint 存储
+| 生产环境用持久化存储（`execution.checkpointing.dir`，如 HDFS、S3），否则 JobManager 换机器后无法恢复
+
+| 重启策略
+| 默认即可：开启 checkpoint 后默认是 exponential-delay，无限次重试。写入时连接断开会让任务失败并从 checkpoint 恢复，这是设计如此，见 <<flink-troubleshooting>>
+
+| 并行度
+| 写入子任务数默认等于作业并行度，可以用 `sink.parallelism`（SQL）或 `setParallelism`（DataStream）单独设置
+|===
+
+[[flink-connection]]
+=== 连接
+
+连接地址的格式为 `jdbc:slackerdb://host:port[,host:port...]/database[?参数]`，与 SlackerDB JDBC 驱动（<<jdbc-chapter>>）相同。
+
+* **多个节点**：按顺序尝试，第一个连得上的生效。
+* **连接参数**：写在地址的 `?` 后面，原样交给驱动。DataStream 也可以用 `property(key, value)` 设置。常用的有：
++
+[cols="2,4",options="header"]
+|===
+| 参数 | 说明
+
+| `loadBalanceHosts=true` | 从随机的节点开始尝试，让各写入子任务分散到不同节点。集群下建议开启
+| `connectTimeout=<秒>` | 建立连接的超时
+| `socketTimeout=<秒>` | 读写超时。节点被冻结（如虚拟机暂停）时，TCP 连接不会断开，只有这个超时能让任务失败并恢复。要比最长的一次提交更长，建议 300
+|===
+* **连接数**：
+** 每个写入子任务在运行期间占一个连接；
+** 提交者只有 0 号子任务连库，占一个连接，其余提交者子任务不连库；
+** 所以一个 sink 占 `写入子任务数 + 1` 个连接，规划 dbserver 的连接上限时算进去。
+
+集群的例子：
+
+....
+jdbc:slackerdb://n1:5432,n2:5432,n3:5432/lake?loadBalanceHosts=true&connectTimeout=5&socketTimeout=300
+....
+
+[[flink-sql]]
 === Flink SQL
 
 [source,sql]
@@ -62,7 +254,7 @@ CREATE TABLE ods_events (
   ts     TIMESTAMP(3)
 ) WITH (
   'connector'  = 'slackerdb',
-  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db',
+  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db?loadBalanceHosts=true',
   'username'   = 'main',
   'password'   = '',
   'table-name' = 'ods.events',
@@ -72,13 +264,17 @@ CREATE TABLE ods_events (
 INSERT INTO ods_events SELECT id, name, amount, ts FROM kafka_events;
 ----
 
-Flink 表的列按名字对应目标表的列；目标表里 Flink 没有声明的列（上例的 `loaded_at`）取默认值。
+列的对应规则：
+
+* Flink 表的列**按名字**对应目标表的列，顺序可以不同，名字不区分大小写；
+* Flink 表的每一列在目标表里都要存在；
+* 目标表里 Flink 没有声明的列（如快速开始里的 `loaded_at`）取默认值。
 
 [cols="2,1,4",options="header"]
 |===
 | 选项 | 默认 | 说明
 
-| `url` | 必填 | `jdbc:slackerdb://host:port[,host:port...]/database`
+| `url` | 必填 | `jdbc:slackerdb://host:port[,host:port...]/database[?参数]`，见 <<flink-connection>>
 | `table-name` | 必填 | 目标表：`<表>` 或 `<schema>.<表>`，必须已存在
 | `sink.id` | 必填 | 这个 sink 的固定标识，见 <<flink-sink-id>>
 | `username` / `password` | 无 | 连接用户与密码
@@ -90,28 +286,77 @@ Flink 表的列按名字对应目标表的列；目标表里 Flink 没有声明�
 | `sink.parallelism` | 作业并行度 | 写入子任务数
 |===
 
+Table API 里用法相同：用 `tableEnv.executeSql("CREATE TABLE ... WITH ('connector' = 'slackerdb', ...)")` 建表，再 `INSERT INTO`。
+
+[[flink-datastream]]
 === DataStream API
+
+一个完整的作业：
 
 [source,java]
 ----
-env.enableCheckpointing(30_000);
+import org.slackerdb.dbflink.sinker.DbFlinkSink;
 
-stream.sinkTo(DbFlinkSink.<Event>builder()
-        .url("jdbc:slackerdb://n1:5432,n2:5432/db")
-        .username("main").password("")
-        .table("ods.events")
-        .sinkId("ods_events")
-        .columns("id", "name", "amount", "ts")                       // 省略时为目标表的全部列
-        .converter(e -> new Object[]{e.id, e.name, e.amount, e.ts})  // 按 columns 的顺序
-        .build());
+public class EventsJob {
+    public record Event(long id, String name, java.math.BigDecimal amount, java.time.LocalDateTime ts) {}
+
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.enableCheckpointing(30_000);
+
+        DataStream<Event> events = ...;   // 例如 KafkaSource
+
+        events.sinkTo(DbFlinkSink.<Event>builder()
+                        .url("jdbc:slackerdb://n1:5432,n2:5432/db?loadBalanceHosts=true")
+                        .username("main").password("")
+                        .table("ods.events")
+                        .sinkId("ods_events")
+                        .columns("id", "name", "amount", "ts")            // 省略时为目标表的全部列
+                        .converter(e -> new Object[]{e.id(), e.name(), e.amount(), e.ts()})  // 按 columns 的顺序
+                        .build())
+                .name("slackerdb").uid("slackerdb-ods-events")
+                .setParallelism(4);
+
+        env.execute("events to slackerdb");
+    }
+}
 ----
 
-`RecordConverter.row()` 可以直接写 `org.apache.flink.types.Row`。
+* **converter** 把一条记录变成一个 `Object[]`，元素顺序与 `columns` 相同，Java 类型见 <<flink-types>>。
+* 写的是 `org.apache.flink.types.Row` 时，直接用 `RecordConverter.row()`。
+* **uid**：给 sink 设置固定的 `uid`，以后从 savepoint 升级时，Flink 才能把状态对应回来，见 <<flink-operations>>。
+
+builder 的方法：
+
+[cols="2,1,4",options="header"]
+|===
+| 方法 | 默认 | 说明
+
+| `url(String)` | 必填 | 连接地址，见 <<flink-connection>>
+| `username(String)` / `password(String)` | 无 | 连接用户与密码
+| `property(String, String)` | 无 | 额外的驱动参数
+| `table(String)` | 必填 | 目标表：`<表>` 或 `<schema>.<表>`
+| `sinkId(String)` | 必填 | 见 <<flink-sink-id>>
+| `converter(RecordConverter<IN>)` | 必填 | 记录 → `Object[]`；upsert 时还给出变更类型（`kind`）
+| `columns(String...)` | 目标表的全部列 | 要写的列，顺序就是 converter 输出的顺序。声明主键时必填
+| `primaryKey(String...)` | 无 | 声明后按主键 upsert，见 <<flink-upsert>>
+| `shuffleByPrimaryKey(boolean)` | `true` | upsert 时，写入前先按主键 `keyBy`。只有输入已经按主键分区时才关掉
+| `stagingSchema(String)` | `__dbflink` | 同 `sink.staging-schema`
+| `bufferFlushMaxRows(long)` | 500000 | 同 `sink.buffer-flush.max-rows`
+| `bufferFlushMaxBytes(long)` | 64 MB | 同 `sink.buffer-flush.max-bytes`，单位字节
+| `commitMaxRetries(int)` | 10 | 同 `sink.commit.max-retries`
+| `commitRetryBackoff(Duration, Duration)` | 1 秒，30 秒 | 提交重试的初始和最长退避
+| `stateRetention(Duration)` | 7 天 | 同 `sink.state.retention`
+|===
 
 [[flink-upsert]]
 === upsert（主键）
 
-在 Flink 表上声明主键，sink 就按主键应用变更流：`INSERT`、`UPDATE_AFTER` 写入整行，`DELETE` 删除这个键，`UPDATE_BEFORE` 忽略。
+在 Flink 表上声明主键，sink 就按主键应用变更流：
+
+* `INSERT`、`UPDATE_AFTER` 写入整行；
+* `DELETE` 删除这个键；
+* `UPDATE_BEFORE` 忽略。
 
 [source,sql]
 ----
@@ -134,7 +379,10 @@ CREATE TABLE user_stats (
 INSERT INTO user_stats SELECT user_id, count(*), sum(amount) FROM orders GROUP BY user_id;
 ----
 
-DataStream 里用 `primaryKey(...)`，并且必须写 `columns(...)`；变更类型由 converter 的 `kind(...)` 给出，`RecordConverter.row()` 取 `Row.getKind()`：
+DataStream 里的写法：
+
+* 用 `primaryKey(...)` 声明主键，并且必须写 `columns(...)`；
+* 变更类型由 converter 的 `kind(...)` 给出，`RecordConverter.row()` 取 `Row.getKind()`。
 
 [source,java]
 ----
@@ -147,12 +395,28 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
         .build());
 ----
 
+自己的记录类型要实现 `RecordConverter` 的两个方法：
+
+[source,java]
+----
+RecordConverter<Change> converter = new RecordConverter<>() {
+    @Override public Object[] toFields(Change c) { return new Object[]{c.userId, c.orders, c.amount}; }
+    @Override public RowKind kind(Change c) { return c.deleted ? RowKind.DELETE : RowKind.UPDATE_AFTER; }
+};
+----
+
 规则：
 
 * **整行替换**：更新时整行重写，目标表里 Flink 没有声明的列会重新取默认值，而不是保留旧值。
-* **主键一致**：单机目标表有主键时，必须与 sink 的主键完全一致，否则作业启动时报错。DuckLake 的表没有主键，键的唯一性只由这个 sink 自己的写入保证，其他程序插入的重复键它不会处理。
+* **主键一致**：
+** 单机目标表有主键时，必须与 sink 的主键完全一致，否则作业启动时报错；
+** DuckLake 的表没有主键，键的唯一性只由这个 sink 自己的写入保证，其他程序插入的重复键它不会处理。
 * **主键不能为 NULL**，否则任务失败。
-* **同一个键的顺序**：Flink SQL 由规划器按主键分区。DataStream 由 sink 自己在写入前按主键 `keyBy`；上游的顺序要由作业保证，例如同一个键的变更来自同一个 source 分区。
+* **同一个键的顺序**：
+** Flink SQL 由规划器按主键分区；
+** DataStream 由 sink 自己在写入前按主键 `keyBy`；
+** 上游的顺序要由作业保证，例如同一个键的变更来自同一个 source 分区。
+* **缓冲内合并**：同一个主键在一批里只写最后一次变更，热点主键的变更流（如聚合结果）写入量很小。
 * **更换主键**要同时更换 `sink.id`（换主键前留下的暂存表格式不同）。
 * **DuckLake 上的并发**：每次提交都包含删除，提交期间其他程序对这张表的任何写入（包括追加）都会与之冲突，冲突的一方提交失败。upsert 目标表最好只由这一个 sink 写入。
 
@@ -165,6 +429,9 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
 * 作业从 savepoint 升级时**保持不变**，否则重放的提交找不到原来的状态；
 * **两个同时运行的作业不能共用**。新作业启动时会清理同名 sink 的遗留暂存表，共用会删掉另一个作业正在写的数据。
 
+一个作业里有多个 slackerdb sink 时，每个用不同的 `sink.id`。建议按目标表命名，例如 `ods_events`。
+
+[[flink-types]]
 === 类型
 
 值按目标列的类型编码。
@@ -187,7 +454,138 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
 | `TIMESTAMPTZ` | `TIMESTAMP_LTZ` / `Instant`、`OffsetDateTime`
 |===
 
-`INTERVAL`、`BIT`、`TIMETZ`、`ENUM`、嵌套类型（`LIST`、`STRUCT`、`MAP` 等）不支持，作业启动时报错。
+`NULL` 写成 `NULL`；Java 值为 `null` 也一样。
+
+`INTERVAL`、`BIT`、`TIMETZ`、`ENUM`、嵌套类型（`LIST`、`STRUCT`、`MAP` 等）不支持，作业启动时报错。需要时在 Flink 里转成字符串，写进 `VARCHAR` 或 `JSON` 列。
+
+[[flink-scenarios]]
+=== 常见场景
+
+==== Kafka 明细入库（追加）
+
+[source,sql]
+----
+SET 'execution.checkpointing.interval' = '30s';
+
+CREATE TABLE kafka_events (
+  id BIGINT, name STRING, amount DECIMAL(10, 2), ts TIMESTAMP(3)
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'events',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'slackerdb-ods',
+  'scan.startup.mode' = 'group-offsets',
+  'properties.auto.offset.reset' = 'earliest',
+  'format' = 'json'
+);
+
+CREATE TABLE ods_events (id BIGINT, name STRING, amount DECIMAL(10, 2), ts TIMESTAMP(3)) WITH (
+  'connector' = 'slackerdb', 'url' = 'jdbc:slackerdb://n1:5432,n2:5432/db?loadBalanceHosts=true',
+  'username' = 'main', 'password' = '', 'table-name' = 'ods.events', 'sink.id' = 'ods_events');
+
+INSERT INTO ods_events SELECT * FROM kafka_events;
+----
+
+Kafka 连接器要另外放进 Flink 的 `lib/`，版本要支持 Flink 2.3。Kafka 的 offset 随 checkpoint 保存，与 sink 的提交一起构成端到端的 exactly-once。
+
+==== 实时聚合结果（upsert）
+
+`GROUP BY`、去重（`ROW_NUMBER() ... = 1`）、双流 join 等查询产生更新，把结果表声明主键即可，见 <<flink-upsert>>。热点主键在一个缓冲里只写最后一次，聚合结果的写入量远小于输入的变更数。
+
+==== 变更流同步（CDC）
+
+任何产生 changelog 的 source，都可以把一张源表的插入、更新、删除同步到 SlackerDB，例如：
+
+* Flink CDC 的 SQL 连接器，要用支持 Flink 2.3 的版本；
+* Kafka 上的 `debezium-json`、`canal-json` 等格式。
+
+在 Flink 表上声明与源表相同的主键：
+
+[source,sql]
+----
+CREATE TABLE ods_orders (
+  order_id BIGINT, user_id BIGINT, status STRING, amount DECIMAL(18, 2), updated_at TIMESTAMP(3),
+  PRIMARY KEY (order_id) NOT ENFORCED
+) WITH ('connector' = 'slackerdb', 'url' = '...', 'table-name' = 'ods.orders', 'sink.id' = 'ods_orders');
+
+INSERT INTO ods_orders SELECT * FROM orders_cdc;
+----
+
+注意两点：
+
+* 目标表要先建好，并装入初始数据（或者让 CDC 源先读一遍全量）；
+* 源表的结构变更（加列、改列）不会同步，见 <<flink-limits>>。
+
+==== 多个作业写同一张表
+
+* **追加**：多个作业（各自不同的 `sink.id`）可以同时向同一张表追加。DuckLake 上纯追加之间不冲突。
+* **upsert**：每张 upsert 目标表只由一个 sink 写入（见 <<flink-upsert>>）。
+
+[[flink-operations]]
+=== 作业运维
+
+==== 升级与重启
+
+* **停止并升级**：用 `flink stop --savepointPath <目录> <JobID>` 停止作业并做 savepoint，换上新版本的作业，再 `flink run -s <savepoint> ...` 启动。
+** `sink.id` 不能变；
+** DataStream 作业的 sink `uid` 不能变；
+** savepoint 之前写入的数据随 savepoint 一起提交，之后的数据由新作业继续写。
+* **改并行度**：从 savepoint 或 checkpoint 启动时可以改写入子任务数，扩容、缩容都可以。缩容后没人认领的遗留暂存表由 0 号子任务清理。
+* **故障恢复**：Flink 从最近的 checkpoint 自动恢复，不需要人工处理。失败那次运行留下的暂存表在恢复时删除，日志里有 `drops leftover staging table`。
+* **取消作业**：`flink cancel` 之后，最后一个 checkpoint 之后写进暂存表的数据不会提交。以后从 checkpoint 或 savepoint 恢复时自动清理；不再启动的，按下面手工清理。
+
+==== 修改目标表
+
+* **不影响作业的修改**：给目标表**增加** Flink 不写的列（要有默认值或允许 NULL）。
+* **要先停作业的修改**：删除、改名或改类型的列是 Flink 要写的列时，按下面的顺序做：
+.. 用 savepoint 停止作业；
+.. 修改目标表；
+.. 修改 Flink 表定义（或 `columns`）；
+.. 从 savepoint 启动。
+* **不要这样做**：作业运行中删除、重建目标表。
+
+==== 清理
+
+* **暂存表**：正常运行时只有当前 checkpoint 的暂存表。作业取消后不再启动的，用下面的语句生成清理语句（`ods_events` 换成 sink.id），确认没有使用这个 sink.id 的作业在运行后执行：
++
+[source,sql]
+----
+SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.tables
+ WHERE table_schema = '__dbflink' AND starts_with(table_name, 'stg_ods_events__');
+----
+* **状态表**：`__dbflink.ckpt_<sink.id>` 只保留 `sink.state.retention`（默认 7 天）内的记录，自动清理。这个 sink.id 不再使用时，可以手工删除它。
+
+[[flink-monitoring]]
+=== 监控
+
+* **提交日志**：在 TaskManager 日志里（sink 的提交者 0 号子任务所在的那个），每次提交写一行：
++
+....
+dbflink-sinker [ods_events] committed 4 staging table(s), 1999098 rows into ods.events in 320 ms
+....
++
+提交重试时写 `commit attempt N failed, retrying in … ms on a new connection: <原因>`。
+* **提交历史与延迟**：状态表每次提交一组行，可以直接查：
++
+[source,sql]
+----
+-- 最近的提交
+SELECT label AS checkpoint, count(*) AS tables, sum(row_count) AS rows, max(committed_at) AS at
+FROM "__dbflink"."ckpt_ods_events" GROUP BY label ORDER BY label DESC LIMIT 10;
+
+-- 距最近一次提交多久（持续写入时应接近 checkpoint 间隔）
+SELECT now() - max(committed_at) FROM "__dbflink"."ckpt_ods_events";
+----
+* **Flink Web UI**：
+** checkpoint 页显示每个 checkpoint 的耗时和状态，checkpoint 持续失败时数据不会提交；
+** sink 算子的 Records Received 是写入量；
+** Back Pressure 显示 sink 是否跟不上。
+* **暂存表的数量**：持续增长说明 checkpoint 一直没有完成，或者提交一直失败：
++
+[source,sql]
+----
+SELECT count(*) FROM information_schema.tables WHERE table_schema = '__dbflink' AND table_name LIKE 'stg%';
+----
 
 [[flink-tuning]]
 === 性能与调优
@@ -201,24 +599,84 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
 | 4 | 约 230–270 万行/秒 | 约 200–210 万行/秒
 |===
 
-单个写入子任务的速度与直接 `COPY` 相当，上限在服务端：每个连接的 binary COPY 约 100 万行/秒（8 列），增加 `sink.parallelism` 可以提高总吞吐，直到服务端 CPU 用满。
-
-* **`sink.buffer-flush.max-rows` / `max-bytes`**：每攒满一批就向暂存表 `COPY` 一次。DuckLake 上每次 `COPY` 都会生成一个 Parquet 文件和一个快照，批次太小吞吐会明显下降（2 万行一批只有 50 万行一批的一半），不要调低。行很宽时由 `max-bytes`（默认 64 MB）先触发。
-* **内存**：每个写入子任务最多缓冲 `max-bytes`。服务端把每次 `COPY` 的数据整个放在 Java 堆里再写入，所以 dbserver 的 `-Xmx` 至少要留出 `写入子任务数 × max-bytes`。
+* **吞吐的上限**：单个写入子任务的速度与直接 `COPY` 相当，上限在服务端，每个连接的 binary COPY 约 100 万行/秒（8 列）。增加 `sink.parallelism` 可以提高总吞吐，直到服务端 CPU 用满。
+* **`sink.buffer-flush.max-rows` / `max-bytes`**：每攒满一批就向暂存表 `COPY` 一次。
+** DuckLake 上每次 `COPY` 都会生成一个 Parquet 文件和一个快照，批次太小吞吐会明显下降：2 万行一批的吞吐只有 50 万行一批的一半。不要调低。
+** 行很宽时由 `max-bytes`（默认 64 MB）先触发。
+* **内存**：
+** 每个写入子任务最多缓冲 `max-bytes`；
+** 服务端把每次 `COPY` 的数据整个放在 Java 堆里再写入，所以 dbserver 的 `-Xmx` 至少要留出 `写入子任务数 × max-bytes`。
 * **checkpoint 间隔**：决定可见延迟和提交次数，不影响持续写入的吞吐。建议 10–60 秒；集群下间隔越短，小文件和元数据提交越多。
-* **upsert**：缓冲里同一个主键只保留最后一次变更，所以聚合这类热点主键的变更流很便宜（实测 200 万次变更、1000 个主键，只写入 2000 行，约 250 万变更/秒）。主键分散、很少重复的变更流，开销约等于追加加上一次按主键删除。
-* **DuckLake 的存储**：数据先写进暂存表，再并入目标表。暂存表 DROP 后，它的 Parquet 文件要等快照过期、旧文件清理后才删除；moraine 默认维护（每 10 分钟，过期 1 小时前的快照）下，大约多占最近 70 分钟写入量的存储。存储紧张时缩短快照过期时间，见 <<cluster-maintenance>>。
+* **upsert**：
+** 缓冲里同一个主键只保留最后一次变更，所以聚合这类热点主键的变更流很便宜：实测 200 万次变更、1000 个主键，只写入 2000 行，约 250 万变更/秒；
+** 主键分散、很少重复的变更流，开销约等于追加加上一次按主键删除。
+* **DuckLake 的存储**：
+** 数据先写进暂存表，再并入目标表，所以写两次；
+** 暂存表 DROP 后，它的 Parquet 文件要等快照过期、旧文件清理后才删除；
+** moraine 默认维护（每 10 分钟，过期 1 小时前的快照）下，大约多占最近 70 分钟写入量的存储；
+** 存储紧张时缩短快照过期时间，见 <<cluster-maintenance>>。
+* **集群**：
+** 每次提交经主节点完成；
+** checkpoint 间隔建议 10 秒以上，太短会产生大量小 Parquet 文件和元数据提交，小文件由 moraine 的自动维护合并（见 <<cluster-maintenance>>）；
+** 写入子任务用 `loadBalanceHosts=true` 分散到各节点。
 
-=== 运维
+[[flink-troubleshooting]]
+=== 故障排查
 
-* **暂存表**：正常运行时只有当前 checkpoint 的暂存表。作业失败后留下的暂存表，在作业从 checkpoint 恢复时由写入子任务删除。作业取消后不再启动的，用下面的语句手工清理（确认没有使用这个 sink.id 的作业在运行）：
-+
-[source,sql]
-----
-SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.tables
- WHERE table_schema = '__dbflink' AND table_name LIKE 'stg\_ods\_events\_\_%' ESCAPE '\';
-----
-* **提交失败**：连接断开、节点暂不可服务（`57P03`）、被新主 fence（`25006`）、集群无法确认提交是否生效（`40003`）、快照已过期（`72000`）、事务冲突，都会换新连接退避重试，提交是幂等的。重试用完后任务失败，Flink 从最近的 checkpoint 恢复，再次提交同一批数据，仍然不会重复。
-* **外部修改目标表**：在 DuckLake 上，其他程序对目标表做 `UPDATE` / `DELETE` 会与提交冲突，提交会重试；长时间持续修改会让提交一直失败。upsert 的提交本身包含删除，会反过来让同时写这张表的其他程序提交失败（见 <<flink-upsert>>）。
-* **暂存表丢失**：提交时发现暂存表既不存在、又没有提交记录（例如被手工删除），任务报错而不是悄悄丢数据。
-* **集群**：每次提交经主节点完成。checkpoint 间隔建议 10 秒以上，太短会产生大量小 Parquet 文件和元数据提交；小文件由 moraine 的自动维护合并（见 <<cluster-maintenance>>）。数据会写两次（暂存表一次、并入目标表一次）。
+**作业启动时报错**（配置或目标表的问题，改正后重新提交）：
+
+[cols="3,4",options="header"]
+|===
+| 消息 | 原因与处理
+
+| `sink.id [...] is invalid` | `sink.id` 格式不对，见 <<flink-sink-id>>
+| `url must start with jdbc:slackerdb:` | 地址要用 `jdbc:slackerdb://...`，不能用 `jdbc:postgresql://`
+| `Target table ... does not exist` | 目标表要先建好，连接器不建表；检查 `table-name` 的 schema
+| `Column [...] does not exist in ...` | Flink 表（或 `columns`）里的列在目标表里不存在，按名字对应
+| `Column [...] has type [...], which dbflink-sinker cannot write` | 目标列的类型不支持，见 <<flink-types>>
+| `dbflink-sinker cannot write Flink type ...` | Flink 列的类型不支持，在 Flink 里转换后再写
+| `The sink's primary key ... differs from the primary key ...` | 单机目标表的主键与 Flink 声明的不一致，改成一致（SQLSTATE `42P10`）
+| `columns are required with a primary key` | DataStream 声明主键时必须写 `columns(...)`
+| `names starting with __dbflink_ are reserved` | 列名不能以 `__dbflink_` 开头
+| 规划时报 sink 不支持更新（`doesn't support consuming update ... changes`） | 查询会产生更新，但 Flink 表没有声明主键，见 <<flink-upsert>>
+|===
+
+**运行中任务失败**（Flink 会从 checkpoint 自动恢复，数据不重复）：
+
+[cols="3,4",options="header"]
+|===
+| 消息 | 原因与处理
+
+| `subtask N failed to write staging table ...`，原因是连接断开（`08006` 等） | 写入时节点重启、换主或网络中断。写入端不重试，因为结果未知时重试可能写两次；任务失败后由 Flink 恢复。偶发属正常，频繁出现时检查 dbserver 和网络
+| `cannot encode record ...` | 某条记录的值写不进目标列，例如超出整数范围、`DECIMAL` 位数超出。这条记录会让作业反复失败，要在上游修正或过滤
+| `primary key column [...] is NULL` | upsert 的主键有 NULL 值，在上游过滤
+| `got a ... record but the sink has no primary key` | DataStream 的 converter 返回了更新、删除类型，但没有声明主键
+| `failed to commit ... after N attempt(s)` | 提交重试用完，后面跟着最后一次的原因。常见的是集群长时间不可用，或者 DuckLake 上其他程序持续修改这张表。恢复后 Flink 重新提交，仍然幂等
+| `Staging table ... is missing and was never committed` | 暂存表被手工删除，或者另一个运行中的作业用了相同的 `sink.id`。这些行已经丢失，作业不会自己恢复：查清原因，从更早的 savepoint 重放，或接受丢失后换一个新的 `sink.id` 重新启动
+| `COPY buffer exceeds 2 GB` | `sink.buffer-flush.max-bytes` 设得太大，调小
+|===
+
+**提交重试日志**：日志里的 `commit attempt N failed, retrying` 是正常的自动重试，可以重试的情况有：
+
+* 连接断开（`08xxx`）；
+* 节点暂不可服务（`57P03`）、被新主 fence（`25006`）；
+* 集群无法确认提交是否生效（`40003`）、快照已过期（`72000`）；
+* 事务冲突（`40001`、`Conflict on ...`、`Failed to commit DuckLake transaction`）。
+
+提交是幂等的，重试不会重复写入。
+
+**外部修改目标表**：在 DuckLake 上，其他程序对目标表做 `UPDATE` / `DELETE` 会与提交冲突，提交会重试；长时间持续修改会让提交一直失败。
+
+[[flink-limits]]
+=== 限制
+
+* 只支持 Flink 2.3，不支持 Flink 1.x；只有 sink，没有 source。
+* 只有 exactly-once，必须开启 checkpoint。数据可见的延迟约等于 checkpoint 间隔，不适合要求秒级以下可见的场景。
+* 目标表必须事先存在，不建表，也不同步源表的结构变更。
+* upsert 是整行替换，不支持只更新部分列。
+* DuckLake 的表没有主键约束，键的唯一性只由 sink 自己的写入保证。
+* 每个 checkpoint 的数据由一个提交者在一个事务里并入，提交是串行的。
+* 集群下数据写两次（暂存表、目标表），暂存文件要等维护清理。
+* 不支持的类型见 <<flink-types>>。
+
+模块设计和实现细节见源码中的 `docs/DBFLINK-SINKER-DESIGN.md`。在集群上验证正确性和吞吐的测试方案见 `docs/DBFLINK-SINKER-CLUSTER-TEST.md`。

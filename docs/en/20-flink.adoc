@@ -1,10 +1,23 @@
 [[flink-chapter]]
 == Writing from Flink (dbflink-sinker)
 
-dbflink-sinker is an Apache Flink 2.x sink that writes the data of a Flink job to a SlackerDB table with **exactly-once** semantics: without a primary key it appends, with a declared primary key it upserts (inserts, updates and deletes by key). It works the same way on a single dbserver and on DuckLake (including a moraine cluster).
+dbflink-sinker is an Apache Flink 2.x sink. It writes the data of a Flink job into SlackerDB tables with **exactly-once** semantics:
 
-It runs inside the Flink job and connects to SlackerDB over the PostgreSQL protocol; dbserver needs no configuration.
+* without a primary key it appends;
+* with a primary key it upserts by key: inserts, updates and deletes.
 
+It works the same on a single-node dbserver and on DuckLake, including a moraine cluster. It runs inside the Flink job and connects to SlackerDB over the PG protocol; dbserver needs no configuration.
+
+Both Flink SQL and the DataStream API are supported. This chapter covers:
+
+* capabilities and limits, a quick start, how it works;
+* deployment and job settings, connections;
+* Flink SQL, the DataStream API, upsert, `sink.id`, type mapping;
+* common scenarios;
+* operating jobs, monitoring, performance and tuning;
+* troubleshooting, limitations.
+
+[[flink-capabilities]]
 === Capabilities and limits
 
 [cols="1,3",options="header"]
@@ -12,36 +25,48 @@ It runs inside the Flink job and connects to SlackerDB over the PostgreSQL proto
 | Item | Description
 
 | Flink version
-| Flink 2.3 (built and tested against 2.3.1), on JDK 17 or later. Flink 1.x is not supported.
+| Flink 2.3 (built and tested with 2.3.1), on JDK 17 or later. Flink 1.x is not supported.
 
 | Semantics
-| Exactly-once only. After a failover, or when the job restarts from a checkpoint or savepoint, no row is duplicated or lost.
+| Exactly-once only. After failure recovery, or when a job restarts from a checkpoint or savepoint, nothing is duplicated or lost. There is no at-least-once mode.
 
-| Writes
-| Without a primary key: append (INSERT); Flink SQL queries that produce updates or deletes (such as a `GROUP BY` aggregation) are rejected at planning time. With a primary key: upsert, see <<flink-upsert>>. The target table must exist; the connector does not create tables.
+| Write modes
+| Without a primary key: append (INSERT). A Flink SQL query that produces updates or deletes (a `GROUP BY` aggregation, for example) is rejected at planning time.
+
+With a primary key: upsert, see <<flink-upsert>>.
+
+The target table must already exist; the connector does not create tables.
 
 | Visibility
-| Rows become visible once the checkpoint that contains them has completed and been committed, so the latency is about one checkpoint interval. **Checkpointing must be enabled**; without it, rows are committed only when a bounded job ends.
+| Data becomes visible once the checkpoint that contains it completes and is committed, so the latency is about one checkpoint interval. **Checkpointing must be enabled**; without it, data is committed only when a bounded job ends.
 
 | Targets
-| Single-node file databases and DuckLake (including moraine clusters). The URL may list several nodes, which are tried in order.
+| Single-node file databases and DuckLake (including moraine clusters). The URL can list several nodes.
+
+| Interfaces
+| Flink SQL / Table API (`'connector' = 'slackerdb'`) and the DataStream API (`DbFlinkSink.builder()`). There is a sink only, no source.
 |===
 
-=== How it works
+[[flink-quickstart]]
+=== Quick start
 
-. Each writer subtask buffers rows and writes them with `COPY ... FROM STDIN (FORMAT binary)` into its own staging table `__dbflink.stg_<sink.id>__c<n>__s<subtask>__<random>`. Users querying the target table do not see staging tables.
-. When a checkpoint completes, **one** committer moves the staging tables of all subtasks for that checkpoint into the target table in one transaction, records them in the state table `__dbflink.ckpt_<sink.id>`, and drops them.
-. Before committing, it checks the state table and skips staging tables that are already recorded. So a replay after a failover, or a COMMIT that took effect but whose reply was lost, never writes rows twice.
-. With a primary key, the same transaction first deletes every key the checkpoint touches, then inserts the last change of each key (unless that change is a delete). Checkpoints are committed one by one in order, so a later change always wins.
+This walk-through uses the Flink SQL Client to write generated data into a single-node dbserver and takes about ten minutes. It assumes:
 
-The target table has only one writing transaction at any time. That is what DuckLake needs: on DuckLake, as soon as one concurrent transaction updates or deletes rows of a table, the other transactions writing that table fail to commit.
+* dbserver listens on `127.0.0.1:3175` with database `db1` (settings `data=db1`, `port=3175`);
+* the user is `main` with an empty password.
 
-=== Deployment
+. **Prepare Flink.** Download Apache Flink 2.3.1 (`flink-2.3.1-bin-scala_2.12.tgz`) and unpack it; the machine needs JDK 17 or 21. Copy `jlib/slackerdb-dbflink-sinker-<version>.jar` from the SlackerDB distribution into Flink's `lib/` directory, then start Flink:
++
+....
+cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.3.jar flink-2.3.1/lib/
+cd flink-2.3.1
+bin/start-cluster.sh
+....
++
+The Flink web UI is at `http://127.0.0.1:8081`.
 
-Put `slackerdb-dbflink-sinker-<version>.jar` from the `jlib/` directory of the distribution into Flink's `lib/` directory, or bundle it into the job jar. It already contains the SlackerDB JDBC driver, so no other jar is needed; Flink's own dependencies are provided by Flink.
-
-Create the target table in SlackerDB first:
-
+. **Create the target table in SlackerDB**, with dbcli, psql or any PG client:
++
 [source,sql]
 ----
 CREATE SCHEMA ods;
@@ -49,6 +74,173 @@ CREATE TABLE ods.events (id BIGINT, name VARCHAR, amount DECIMAL(10,2), ts TIMES
                          loaded_at TIMESTAMP DEFAULT now());
 ----
 
+. **Write data from the Flink SQL Client.** Start `bin/sql-client.sh` and run:
++
+[source,sql]
+----
+SET 'execution.checkpointing.interval' = '10s';
+
+-- source: 100,000 rows, ids 1..100000
+CREATE TABLE src (
+  id     BIGINT,
+  name   STRING,
+  amount DECIMAL(10, 2),
+  ts     TIMESTAMP(3)
+) WITH (
+  'connector'        = 'datagen',
+  'rows-per-second'  = '5000',
+  'fields.id.kind'   = 'sequence',
+  'fields.id.start'  = '1',
+  'fields.id.end'    = '100000',
+  'fields.name.length' = '8'
+);
+
+-- target: ods.events in SlackerDB
+CREATE TABLE ods_events (
+  id     BIGINT,
+  name   STRING,
+  amount DECIMAL(10, 2),
+  ts     TIMESTAMP(3)
+) WITH (
+  'connector'  = 'slackerdb',
+  'url'        = 'jdbc:slackerdb://127.0.0.1:3175/db1',
+  'username'   = 'main',
+  'password'   = '',
+  'table-name' = 'ods.events',
+  'sink.id'    = 'quickstart_events'
+);
+
+INSERT INTO ods_events SELECT * FROM src;
+----
++
+The `INSERT` runs in the background and ends after about 20 seconds; the job shows up in the web UI.
+
+. **Check the result.** While the job runs, `ods.events` grows by one batch per completed checkpoint. When it ends it holds exactly 100,000 rows, without duplicates:
++
+[source,sql]
+----
+SELECT count(*), count(DISTINCT id), min(loaded_at), max(loaded_at) FROM ods.events;
+
+-- one record per commit: which checkpoint, which writer subtask, how many rows
+SELECT * FROM "__dbflink"."ckpt_quickstart_events" ORDER BY committed_at;
+----
+
+Kill the Flink TaskManager process while the job runs, then start it again (`bin/taskmanager.sh start`). The job recovers from the latest checkpoint and still ends with exactly 100,000 rows. That is exactly-once.
+
+[[flink-how-it-works]]
+=== How it works
+
+. Each writer subtask buffers rows and writes them with `COPY ... FROM STDIN (FORMAT binary)` into its own staging table `__dbflink.stg_<sink.id>__c<n>__s<subtask>__<random>`. Users querying the target table do not see staging tables.
+. When a checkpoint completes, **one** committer merges the staging tables of all subtasks for that checkpoint into the target table in a single transaction, records them in the state table `__dbflink.ckpt_<sink.id>`, and drops them.
+. Before committing, it checks the state table and skips staging tables that are already recorded. Replays after recovery, or a COMMIT that took effect but whose result was lost, therefore never write twice.
+. For upsert, the same transaction first deletes every key touched in the checkpoint, then inserts the last change of each key (unless that change is a delete). Checkpoints are committed one by one in order, so later changes always win.
+
+The target table never has more than one writing transaction, which is exactly what DuckLake needs: on DuckLake, once one concurrent transaction updates or deletes from a table, every other transaction writing that table fails to commit.
+
+[[flink-deploy]]
+=== Deployment and job settings
+
+==== Where the jar goes
+
+`jlib/slackerdb-dbflink-sinker-<version>.jar` is self-contained:
+
+* it includes the SlackerDB JDBC driver, so no other jar is needed;
+* Flink's own classes are not in it, Flink provides them;
+* it has no logging backend and logs through Flink's configuration.
+
+Choose the placement by how jobs are submitted. **A job must see exactly one copy**; two copies cause class conflicts:
+
+[cols="2,4",options="header"]
+|===
+| Submission | Placement
+
+| SQL Client, SQL Gateway, or shared by all jobs
+| Put it in `lib/` on every Flink machine (JobManager and TaskManagers) and restart Flink
+
+| DataStream job jar (`flink run`)
+| Either put it in `lib/` and depend on it as `provided`, or bundle it into the job jar (compile scope, with the shade plugin) and leave it out of `lib/`
+
+| Kubernetes, YARN and others
+| Bake it into the image's `lib/` (or `usrlib/`), or bundle it with the job jar, as above
+|===
+
+==== Maven dependency
+
+DataStream jobs need it to compile. It is not published to a public Maven repository; install it into the local repository in one of two ways:
+
+* From the distribution:
++
+....
+mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.3.jar \
+    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.3 \
+    -Dpackaging=jar -DgeneratePom=true
+....
+* From source: run `mvn -pl dbflink-sinker -am install -DskipTests` in the source tree.
+
+Then reference it from the job:
+
+[source,xml]
+----
+<dependency>
+    <groupId>org.robotslacker</groupId>
+    <artifactId>slackerdb-dbflink-sinker</artifactId>
+    <version>0.2.3</version>
+    <scope>provided</scope>   <!-- when the jar is in Flink's lib/; drop it to bundle the jar -->
+</dependency>
+----
+
+Depend on Flink itself (`flink-streaming-java`, `flink-table-api-java-bridge` and so on) as `provided`, version 2.3.x, as usual.
+
+==== Job settings
+
+[cols="2,4",options="header"]
+|===
+| Setting | Requirement
+
+| `execution.checkpointing.interval`
+| **Required.** It sets the visibility latency and how often commits happen; 10–60 seconds is recommended, see <<flink-tuning>>
+
+| `execution.checkpointing.mode`
+| Keep the default `EXACTLY_ONCE`. In `AT_LEAST_ONCE` mode barriers are not aligned, so data after a checkpoint can already be in that checkpoint's staging table, and replaying it after recovery would duplicate it
+
+| Checkpoint storage
+| Use durable storage in production (`execution.checkpointing.dir` on HDFS, S3 and so on); otherwise the job cannot recover when the JobManager moves
+
+| Restart strategy
+| The default is fine: with checkpointing on it is exponential-delay with unlimited attempts. A connection lost while writing fails the task, which then recovers from the checkpoint; this is by design, see <<flink-troubleshooting>>
+
+| Parallelism
+| The number of writer subtasks defaults to the job parallelism. Set it separately with `sink.parallelism` (SQL) or `setParallelism` (DataStream)
+|===
+
+[[flink-connection]]
+=== Connections
+
+The URL is `jdbc:slackerdb://host:port[,host:port...]/database[?parameters]`, the same as for the SlackerDB JDBC driver (<<jdbc-chapter>>).
+
+* **Several nodes**: tried in order; the first that accepts the connection is used.
+* **Connection parameters**: go after `?` in the URL and are passed to the driver unchanged. The DataStream API can also set them with `property(key, value)`. Common ones:
++
+[cols="2,4",options="header"]
+|===
+| Parameter | Description
+
+| `loadBalanceHosts=true` | Start from a random node, so that writer subtasks spread over the nodes. Recommended on a cluster
+| `connectTimeout=<seconds>` | Timeout for opening a connection
+| `socketTimeout=<seconds>` | Read/write timeout. When a node freezes (a paused VM, for example) the TCP connection stays open, and only this timeout fails the task so that it can recover. Make it longer than the longest commit; 300 is a good value
+|===
+* **Connections used**:
+** every writer subtask holds one connection while it runs;
+** only committer subtask 0 connects to the database, holding one connection; the other committer subtasks do not connect;
+** one sink therefore uses `writer subtasks + 1` connections. Count them when sizing dbserver's connection limit.
+
+A cluster example:
+
+....
+jdbc:slackerdb://n1:5432,n2:5432,n3:5432/lake?loadBalanceHosts=true&connectTimeout=5&socketTimeout=300
+....
+
+[[flink-sql]]
 === Flink SQL
 
 [source,sql]
@@ -62,7 +254,7 @@ CREATE TABLE ods_events (
   ts     TIMESTAMP(3)
 ) WITH (
   'connector'  = 'slackerdb',
-  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db',
+  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db?loadBalanceHosts=true',
   'username'   = 'main',
   'password'   = '',
   'table-name' = 'ods.events',
@@ -72,50 +264,104 @@ CREATE TABLE ods_events (
 INSERT INTO ods_events SELECT id, name, amount, ts FROM kafka_events;
 ----
 
-Flink columns map to target columns by name; target columns that the Flink table does not declare (`loaded_at` above) get their default value.
+How columns are matched:
+
+* the Flink table's columns map to the target table's columns **by name**, in any order and case-insensitively;
+* every column of the Flink table must exist in the target table;
+* target columns the Flink table does not declare (`loaded_at` in the quick start) take their default.
 
 [cols="2,1,4",options="header"]
 |===
 | Option | Default | Description
 
-| `url` | required | `jdbc:slackerdb://host:port[,host:port...]/database`
-| `table-name` | required | Target table: `<table>` or `<schema>.<table>`; it must exist
-| `sink.id` | required | Fixed identity of this sink, see <<flink-sink-id>>
+| `url` | required | `jdbc:slackerdb://host:port[,host:port...]/database[?parameters]`, see <<flink-connection>>
+| `table-name` | required | Target table, `<table>` or `<schema>.<table>`; it must exist
+| `sink.id` | required | Stable identity of this sink, see <<flink-sink-id>>
 | `username` / `password` | none | Connection user and password
 | `sink.staging-schema` | `__dbflink` | Schema of the staging and state tables
-| `sink.buffer-flush.max-rows` | `500000` | Write to the staging table after this many rows (with a primary key: this many distinct keys)
-| `sink.buffer-flush.max-bytes` | `64mb` | Write to the staging table after this many encoded bytes
-| `sink.commit.max-retries` | `10` | Retries of a failed commit on a new connection (backoff from 1 s, at most 30 s)
+| `sink.buffer-flush.max-rows` | `500000` | Write to the staging table after this many rows (distinct keys for upsert)
+| `sink.buffer-flush.max-bytes` | `64mb` | Write to the staging table after this much encoded data
+| `sink.commit.max-retries` | `10` | How many times a failed commit is retried on a new connection (backoff from 1 s up to 30 s)
 | `sink.state.retention` | `7d` | How long committed staging tables stay recorded in the state table
 | `sink.parallelism` | job parallelism | Number of writer subtasks
 |===
 
+The Table API works the same way: create the table with `tableEnv.executeSql("CREATE TABLE ... WITH ('connector' = 'slackerdb', ...)")`, then `INSERT INTO` it.
+
+[[flink-datastream]]
 === DataStream API
+
+A complete job:
 
 [source,java]
 ----
-env.enableCheckpointing(30_000);
+import org.slackerdb.dbflink.sinker.DbFlinkSink;
 
-stream.sinkTo(DbFlinkSink.<Event>builder()
-        .url("jdbc:slackerdb://n1:5432,n2:5432/db")
-        .username("main").password("")
-        .table("ods.events")
-        .sinkId("ods_events")
-        .columns("id", "name", "amount", "ts")                       // default: all columns of the table
-        .converter(e -> new Object[]{e.id, e.name, e.amount, e.ts})  // in the order of columns
-        .build());
+public class EventsJob {
+    public record Event(long id, String name, java.math.BigDecimal amount, java.time.LocalDateTime ts) {}
+
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.enableCheckpointing(30_000);
+
+        DataStream<Event> events = ...;   // a KafkaSource, for example
+
+        events.sinkTo(DbFlinkSink.<Event>builder()
+                        .url("jdbc:slackerdb://n1:5432,n2:5432/db?loadBalanceHosts=true")
+                        .username("main").password("")
+                        .table("ods.events")
+                        .sinkId("ods_events")
+                        .columns("id", "name", "amount", "ts")            // all target columns when omitted
+                        .converter(e -> new Object[]{e.id(), e.name(), e.amount(), e.ts()})  // in columns order
+                        .build())
+                .name("slackerdb").uid("slackerdb-ods-events")
+                .setParallelism(4);
+
+        env.execute("events to slackerdb");
+    }
+}
 ----
 
-`RecordConverter.row()` writes `org.apache.flink.types.Row` records directly.
+* **converter** turns a record into an `Object[]` in the order of `columns`; the Java types are in <<flink-types>>.
+* For `org.apache.flink.types.Row` records, use `RecordConverter.row()`.
+* **uid**: give the sink a fixed `uid`, so that Flink can map its state back when the job is upgraded from a savepoint, see <<flink-operations>>.
+
+Builder methods:
+
+[cols="2,1,4",options="header"]
+|===
+| Method | Default | Description
+
+| `url(String)` | required | Connection URL, see <<flink-connection>>
+| `username(String)` / `password(String)` | none | Connection user and password
+| `property(String, String)` | none | Extra driver parameter
+| `table(String)` | required | Target table, `<table>` or `<schema>.<table>`
+| `sinkId(String)` | required | See <<flink-sink-id>>
+| `converter(RecordConverter<IN>)` | required | Record → `Object[]`; for upsert it also gives the change kind (`kind`)
+| `columns(String...)` | all target columns | Columns to write, in the order the converter produces them. Required with a primary key
+| `primaryKey(String...)` | none | Upsert by this key, see <<flink-upsert>>
+| `shuffleByPrimaryKey(boolean)` | `true` | For upsert, `keyBy` the primary key before the writers. Turn it off only when the input is already partitioned by the key
+| `stagingSchema(String)` | `__dbflink` | Same as `sink.staging-schema`
+| `bufferFlushMaxRows(long)` | 500000 | Same as `sink.buffer-flush.max-rows`
+| `bufferFlushMaxBytes(long)` | 64 MB | Same as `sink.buffer-flush.max-bytes`, in bytes
+| `commitMaxRetries(int)` | 10 | Same as `sink.commit.max-retries`
+| `commitRetryBackoff(Duration, Duration)` | 1 s, 30 s | Initial and maximum backoff between commit retries
+| `stateRetention(Duration)` | 7 days | Same as `sink.state.retention`
+|===
 
 [[flink-upsert]]
 === Upsert (primary key)
 
-Declare a primary key on the Flink table and the sink applies the changelog by that key: `INSERT` and `UPDATE_AFTER` write the whole row, `DELETE` removes the key, `UPDATE_BEFORE` is ignored.
+Declare a primary key on the Flink table and the sink applies the changelog by key:
+
+* `INSERT` and `UPDATE_AFTER` write the whole row;
+* `DELETE` removes the key;
+* `UPDATE_BEFORE` is ignored.
 
 [source,sql]
 ----
--- SlackerDB (single node): the target may have a primary key, and it must match Flink's; DuckLake tables have none
+-- SlackerDB (single node): the target may have a primary key, and it must match the Flink one;
+-- DuckLake tables have no primary key
 CREATE TABLE ods.user_stats (user_id BIGINT PRIMARY KEY, orders BIGINT, amount DECIMAL(18,2));
 
 -- Flink
@@ -134,7 +380,10 @@ CREATE TABLE user_stats (
 INSERT INTO user_stats SELECT user_id, count(*), sum(amount) FROM orders GROUP BY user_id;
 ----
 
-In the DataStream API use `primaryKey(...)`, which needs `columns(...)`. The converter's `kind(...)` gives the change kind; `RecordConverter.row()` takes `Row.getKind()`:
+With the DataStream API:
+
+* declare the key with `primaryKey(...)`, and `columns(...)` is then required;
+* the converter's `kind(...)` gives the change kind; `RecordConverter.row()` uses `Row.getKind()`.
 
 [source,java]
 ----
@@ -147,34 +396,53 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
         .build());
 ----
 
+For your own record type, implement both methods of `RecordConverter`:
+
+[source,java]
+----
+RecordConverter<Change> converter = new RecordConverter<>() {
+    @Override public Object[] toFields(Change c) { return new Object[]{c.userId, c.orders, c.amount}; }
+    @Override public RowKind kind(Change c) { return c.deleted ? RowKind.DELETE : RowKind.UPDATE_AFTER; }
+};
+----
+
 Rules:
 
-* **Whole-row replacement**: an update rewrites the whole row. Target columns that Flink does not declare get their default value again instead of keeping the old one.
-* **Matching keys**: on a single node, a target table with a primary key must have exactly the sink's key; otherwise the job fails at start. DuckLake tables have no primary key: only this sink's own writes keep keys unique, and duplicate keys inserted by other programs are left alone.
-* **Key columns must not be NULL**; a NULL key fails the task.
-* **Order of one key's changes**: in Flink SQL the planner partitions by the key. In the DataStream API the sink itself keys its input by the primary key before the writers; the job must keep the order upstream, for example by reading all changes of a key from one source partition.
-* **Changing the key** needs a new `sink.id` (staging tables left from before have a different layout).
-* **Concurrency on DuckLake**: every commit deletes rows, so any other write to the table during a commit (appends included) conflicts with it, and one of them fails to commit. Best let this sink be the only writer of an upsert target.
+* **Whole-row replacement**: an update rewrites the whole row. Target columns the Flink table does not declare go back to their default rather than keeping the old value.
+* **Matching keys**:
+** on a single node, a target table with a primary key must have exactly the sink's key, or the job fails at start;
+** DuckLake tables have no primary key, so only this sink's own writes keep keys unique; it does not deal with duplicate keys inserted by other programs.
+* **Keys cannot be NULL**; a NULL key fails the task.
+* **Order per key**:
+** Flink SQL partitions by the key in the planner;
+** with the DataStream API the sink itself does a `keyBy` on the key before the writers;
+** the job must keep the order upstream, for example by reading all changes of a key from the same source partition.
+* **Folding in the buffer**: only the last change of a key in one batch is written, so changelogs with hot keys (aggregation results, say) write very little.
+* **Changing the key** requires a new `sink.id` too (staging tables left from before the change have a different layout).
+* **Concurrency on DuckLake**: every commit includes deletes, so any other write to the table during a commit (appends included) conflicts with it, and one side fails to commit. An upsert target table is best written only by this one sink.
 
 [[flink-sink-id]]
 === sink.id
 
-`sink.id` names the staging and state tables and is what keeps commits idempotent, so:
+`sink.id` names the staging and state tables and is what makes commits idempotent, so:
 
-* it is **required**: 1–40 characters, a lowercase letter first, then lowercase letters, digits or single underscores;
-* keep it **unchanged** when upgrading the job from a savepoint, otherwise replayed commits cannot find their state;
-* **two jobs running at the same time must not share it**. A starting job cleans up leftover staging tables of its sink.id, which would delete data that the other job is writing.
+* it is **required**, 1–40 characters: a lowercase letter, then lowercase letters, digits or single underscores;
+* keep it **unchanged** when upgrading a job from a savepoint, otherwise replayed commits cannot find their state;
+* **two jobs running at the same time must not share it**. A new job cleans up leftover staging tables of its sink.id at start, and with a shared id it would drop data the other job is writing.
 
+When one job has several slackerdb sinks, give each its own `sink.id`. Naming it after the target table works well, for example `ods_events`.
+
+[[flink-types]]
 === Types
 
-Values are encoded by the type of the target column.
+Values are encoded according to the target column type.
 
 [cols="2,3",options="header"]
 |===
 | Target column type | Flink type (SQL) / Java value (DataStream)
 
 | `BOOLEAN` | `BOOLEAN` / `Boolean`
-| `TINYINT` … `BIGINT`, `UTINYINT`, `USMALLINT`, `UINTEGER` | integer types / integer boxes (out-of-range values fail)
+| `TINYINT` … `BIGINT`, `UTINYINT`, `USMALLINT`, `UINTEGER` | integer types / integer wrappers (out-of-range values fail)
 | `UBIGINT`, `HUGEINT`, `UHUGEINT` | `DECIMAL(38,0)` / `BigInteger`
 | `FLOAT`, `DOUBLE` | `FLOAT`, `DOUBLE` / `Float`, `Double`
 | `DECIMAL(p,s)` | `DECIMAL` / `BigDecimal`
@@ -183,42 +451,233 @@ Values are encoded by the type of the target column.
 | `UUID` | `STRING` / `UUID` or `String`
 | `DATE` | `DATE` / `LocalDate`
 | `TIME` | `TIME` / `LocalTime`
-| `TIMESTAMP` (and `_S`, `_MS`, `_NS`; precision is cut to microseconds) | `TIMESTAMP` / `LocalDateTime`
+| `TIMESTAMP` (and `_S`, `_MS`, `_NS`; precision truncated to microseconds) | `TIMESTAMP` / `LocalDateTime`
 | `TIMESTAMPTZ` | `TIMESTAMP_LTZ` / `Instant`, `OffsetDateTime`
 |===
 
-`INTERVAL`, `BIT`, `TIMETZ`, `ENUM` and nested types (`LIST`, `STRUCT`, `MAP`, ...) are not supported; the job fails at startup.
+`NULL` is written as `NULL`, and so is a Java `null`.
 
-[[flink-tuning]]
-=== Performance and tuning
+`INTERVAL`, `BIT`, `TIMETZ`, `ENUM` and nested types (`LIST`, `STRUCT`, `MAP` and so on) are not supported and fail the job at start. If you need them, convert them to strings in Flink and write them to a `VARCHAR` or `JSON` column.
 
-Reference figures (12-core macOS, dbserver and Flink in one process, an 8-column table, appends):
+[[flink-scenarios]]
+=== Common scenarios
 
-[cols="1,1,1",options="header"]
-|===
-| Writer subtasks | Single node | DuckLake (local storage)
-| 1 | about 1.0 million rows/s | about 0.87 million rows/s
-| 4 | about 2.3–2.7 million rows/s | about 2.0–2.1 million rows/s
-|===
+==== Loading Kafka events (append)
 
-One writer subtask is as fast as a plain `COPY`; the limit is on the server, where one connection's binary COPY takes about 1 million rows/s (8 columns). Raising `sink.parallelism` raises total throughput until the server's CPUs are busy.
+[source,sql]
+----
+SET 'execution.checkpointing.interval' = '30s';
 
-* **`sink.buffer-flush.max-rows` / `max-bytes`**: each full buffer is `COPY`ed into the staging table. On DuckLake every `COPY` creates a Parquet file and a snapshot, so small buffers cost a lot (20,000-row batches reach only half the throughput of 500,000-row batches); do not lower them. For wide rows `max-bytes` (default 64 MB) triggers first.
-* **Memory**: each writer subtask buffers up to `max-bytes`. The server keeps the data of each `COPY` in its Java heap until it writes it, so give dbserver an `-Xmx` of at least `writer subtasks × max-bytes` on top of its usual needs.
-* **Checkpoint interval**: sets the visibility latency and the number of commits, not the sustained throughput. 10–60 s is a good range; on a cluster, shorter intervals create more small files and metadata commits.
-* **Upsert**: a buffer keeps only the latest change of each key, so changelogs with hot keys, such as aggregations, are cheap (measured: 2 million changes over 1,000 keys write only 2,000 rows, about 2.5 million changes/s). Changelogs whose keys rarely repeat cost about as much as appends plus one delete by key.
-* **Storage on DuckLake**: data is written into the staging table first and then into the target. The Parquet files of a dropped staging table are removed only when snapshots expire and old files are cleaned up; with moraine's default maintenance (every 10 minutes, expiring snapshots older than 1 hour) that is about the last 70 minutes of ingested data in extra storage. If storage is tight, expire snapshots sooner, see <<cluster-maintenance>>.
+CREATE TABLE kafka_events (
+  id BIGINT, name STRING, amount DECIMAL(10, 2), ts TIMESTAMP(3)
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'events',
+  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.group.id' = 'slackerdb-ods',
+  'scan.startup.mode' = 'group-offsets',
+  'properties.auto.offset.reset' = 'earliest',
+  'format' = 'json'
+);
 
-=== Operations
+CREATE TABLE ods_events (id BIGINT, name STRING, amount DECIMAL(10, 2), ts TIMESTAMP(3)) WITH (
+  'connector' = 'slackerdb', 'url' = 'jdbc:slackerdb://n1:5432,n2:5432/db?loadBalanceHosts=true',
+  'username' = 'main', 'password' = '', 'table-name' = 'ods.events', 'sink.id' = 'ods_events');
 
-* **Staging tables**: during normal operation only the staging tables of the current checkpoint exist. Staging tables left by a failed job are dropped by the writer subtasks when the job recovers from a checkpoint. For a job that was cancelled and will not run again, clean up by hand (make sure no running job uses this sink.id):
+INSERT INTO ods_events SELECT * FROM kafka_events;
+----
+
+The Kafka connector goes into Flink's `lib/` separately, in a version that supports Flink 2.3. Kafka offsets are saved with each checkpoint, so together with the sink's commits the pipeline is exactly-once end to end.
+
+==== Live aggregation results (upsert)
+
+`GROUP BY`, deduplication (`ROW_NUMBER() ... = 1`), stream joins and similar queries produce updates; declare a primary key on the result table, see <<flink-upsert>>. Hot keys are written only once per buffer, so the rows written are far fewer than the changes coming in.
+
+==== Replicating a changelog (CDC)
+
+Any source that produces a changelog can replicate the inserts, updates and deletes of a source table into SlackerDB, for example:
+
+* the Flink CDC SQL connectors, in a version that supports Flink 2.3;
+* Kafka with the `debezium-json`, `canal-json` or similar formats.
+
+Declare the same primary key as the source table on the Flink table:
+
+[source,sql]
+----
+CREATE TABLE ods_orders (
+  order_id BIGINT, user_id BIGINT, status STRING, amount DECIMAL(18, 2), updated_at TIMESTAMP(3),
+  PRIMARY KEY (order_id) NOT ENFORCED
+) WITH ('connector' = 'slackerdb', 'url' = '...', 'table-name' = 'ods.orders', 'sink.id' = 'ods_orders');
+
+INSERT INTO ods_orders SELECT * FROM orders_cdc;
+----
+
+Two things to note:
+
+* create the target table first and load the initial data (or let the CDC source read a snapshot first);
+* schema changes of the source table (added or changed columns) are not replicated, see <<flink-limits>>.
+
+==== Several jobs writing one table
+
+* **Append**: several jobs, each with its own `sink.id`, can append to the same table at the same time. On DuckLake, appends do not conflict with each other.
+* **Upsert**: only one sink writes each upsert target table (see <<flink-upsert>>).
+
+[[flink-operations]]
+=== Operating jobs
+
+==== Upgrades and restarts
+
+* **Stop and upgrade**: stop the job with a savepoint (`flink stop --savepointPath <dir> <JobID>`), deploy the new version, and start it with `flink run -s <savepoint> ...`.
+** keep the `sink.id`;
+** keep the sink's `uid` in DataStream jobs;
+** data written before the savepoint is committed with it, and the new job continues from there.
+* **Changing parallelism**: when starting from a savepoint or checkpoint you may change the number of writer subtasks, up or down. After scaling down, subtask 0 cleans up leftover staging tables nobody claims.
+* **Failure recovery**: Flink recovers from the latest checkpoint by itself; nothing needs to be done by hand. Staging tables left by the failed run are dropped during recovery, logged as `drops leftover staging table`.
+* **Cancelling a job**: after `flink cancel`, data written to staging tables after the last checkpoint is not committed. It is cleaned up when the job later restarts from a checkpoint or savepoint; if it will not be restarted, clean up by hand as below.
+
+==== Changing the target table
+
+* **Changes that do not affect the job**: **adding** a column the Flink job does not write (it needs a default or must allow NULL).
+* **Changes that need the job stopped first**: dropping, renaming or retyping a column the Flink job writes. Do it in this order:
+.. stop the job with a savepoint;
+.. change the target table;
+.. change the Flink table definition (or `columns`);
+.. start from the savepoint.
+* **Do not**: drop or recreate the target table while the job runs.
+
+==== Cleanup
+
+* **Staging tables**: during normal operation only the current checkpoint's staging tables exist. For a cancelled job that will not be restarted, generate the cleanup statements with the query below (replace `ods_events` with the sink.id). Run them only after making sure no job using this sink.id is running:
 +
 [source,sql]
 ----
 SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.tables
- WHERE table_schema = '__dbflink' AND table_name LIKE 'stg\_ods\_events\_\_%' ESCAPE '\';
+ WHERE table_schema = '__dbflink' AND starts_with(table_name, 'stg_ods_events__');
 ----
-* **Failed commits**: a lost connection, a node that cannot serve yet (`57P03`), a node fenced by a new primary (`25006`), a commit whose outcome the cluster cannot confirm (`40003`), an expired snapshot (`72000`) and transaction conflicts are retried on a new connection with backoff; commits are idempotent. When the retries are used up the task fails, Flink recovers from the latest checkpoint and commits the same data again, still without duplicates.
-* **Other writers of the target table**: on DuckLake, `UPDATE` / `DELETE` on the target table by other programs conflict with the commit, which then retries; sustained modifications keep commits failing. Upsert commits delete rows themselves, so they in turn make other programs writing the same table fail to commit (see <<flink-upsert>>).
-* **Lost staging tables**: if a staging table is missing at commit time and was never committed (for example dropped by hand), the task fails instead of silently losing the rows.
-* **Clusters**: every commit goes through the primary. Use a checkpoint interval of 10 s or more; shorter intervals create many small Parquet files and metadata commits. moraine's automatic maintenance merges small files (see <<cluster-maintenance>>). Data is written twice (once into the staging table, once into the target).
+* **State table**: `__dbflink.ckpt_<sink.id>` keeps records for `sink.state.retention` (7 days by default) and trims older ones by itself. When the sink.id is no longer used, you may drop it.
+
+[[flink-monitoring]]
+=== Monitoring
+
+* **Commit log**: the TaskManager log (of the TaskManager running committer subtask 0) has one line per commit:
++
+....
+dbflink-sinker [ods_events] committed 4 staging table(s), 1999098 rows into ods.events in 320 ms
+....
++
+A retried commit logs `commit attempt N failed, retrying in … ms on a new connection: <reason>`.
+* **Commit history and lag**: each commit adds a group of rows to the state table, which you can query:
++
+[source,sql]
+----
+-- recent commits
+SELECT label AS checkpoint, count(*) AS tables, sum(row_count) AS rows, max(committed_at) AS at
+FROM "__dbflink"."ckpt_ods_events" GROUP BY label ORDER BY label DESC LIMIT 10;
+
+-- time since the last commit (close to the checkpoint interval while data keeps coming)
+SELECT now() - max(committed_at) FROM "__dbflink"."ckpt_ods_events";
+----
+* **Flink web UI**:
+** the Checkpoints page shows the duration and status of each checkpoint; while checkpoints keep failing, nothing is committed;
+** the sink operator's Records Received is the volume written;
+** Back Pressure shows whether the sink keeps up.
+* **Number of staging tables**: if it keeps growing, checkpoints are not completing or commits keep failing:
++
+[source,sql]
+----
+SELECT count(*) FROM information_schema.tables WHERE table_schema = '__dbflink' AND table_name LIKE 'stg%';
+----
+
+[[flink-tuning]]
+=== Performance and tuning
+
+Reference numbers (12-core macOS, dbserver and Flink in one process, an 8-column table, append):
+
+[cols="1,1,1",options="header"]
+|===
+| Writer subtasks | Single node | DuckLake (local storage)
+| 1 | about 1.0 M rows/s | about 0.87 M rows/s
+| 4 | about 2.3–2.7 M rows/s | about 2.0–2.1 M rows/s
+|===
+
+* **Throughput ceiling**: one writer subtask is as fast as a plain `COPY`. The limit is on the server: binary COPY runs at about 1 M rows/s per connection (8 columns). Raise `sink.parallelism` for more total throughput, until the server's CPUs are busy.
+* **`sink.buffer-flush.max-rows` / `max-bytes`**: each full buffer is one `COPY` into the staging table.
+** On DuckLake every `COPY` creates a Parquet file and a snapshot, so small batches cost a lot: batches of 20,000 rows reach only half the throughput of 500,000-row batches. Do not lower these.
+** With very wide rows `max-bytes` (64 MB by default) triggers first.
+* **Memory**:
+** each writer subtask buffers at most `max-bytes`;
+** the server holds the whole payload of each `COPY` in its Java heap before writing it, so give dbserver an `-Xmx` of at least `writer subtasks × max-bytes` on top of its normal needs.
+* **Checkpoint interval**: sets visibility latency and the number of commits; it does not change sustained throughput. Use 10–60 seconds; on a cluster, shorter intervals mean more small files and metadata commits.
+* **Upsert**:
+** only the last change of a key is kept in the buffer, so changelogs with hot keys, such as aggregations, are cheap: 2 M changes over 1,000 keys wrote only 2,000 rows, at about 2.5 M changes/s;
+** changelogs with spread-out, rarely repeated keys cost about as much as an append plus a delete by key.
+* **DuckLake storage**:
+** data is written twice, first to a staging table and then into the target table;
+** a dropped staging table's Parquet files are deleted only after its snapshots expire and old files are cleaned up;
+** with moraine's default maintenance (every 10 minutes, expiring snapshots older than 1 hour) this keeps about the last 70 minutes of ingested data twice;
+** if storage is tight, shorten snapshot expiry, see <<cluster-maintenance>>.
+* **Cluster**:
+** every commit goes through the primary;
+** keep the checkpoint interval at 10 seconds or more, since shorter intervals create many small Parquet files and metadata commits; moraine's automatic maintenance merges small files (see <<cluster-maintenance>>);
+** use `loadBalanceHosts=true` to spread writer subtasks over the nodes.
+
+[[flink-troubleshooting]]
+=== Troubleshooting
+
+**Errors when the job starts** (configuration or target table problems; fix and resubmit):
+
+[cols="3,4",options="header"]
+|===
+| Message | Cause and fix
+
+| `sink.id [...] is invalid` | Wrong `sink.id` format, see <<flink-sink-id>>
+| `url must start with jdbc:slackerdb:` | Use `jdbc:slackerdb://...`, not `jdbc:postgresql://`
+| `Target table ... does not exist` | Create the target table first, the connector does not create it; check the schema in `table-name`
+| `Column [...] does not exist in ...` | A column of the Flink table (or `columns`) is missing from the target table; columns match by name
+| `Column [...] has type [...], which dbflink-sinker cannot write` | The target column type is not supported, see <<flink-types>>
+| `dbflink-sinker cannot write Flink type ...` | The Flink column type is not supported; convert it in Flink first
+| `The sink's primary key ... differs from the primary key ...` | The single-node target table's primary key differs from the Flink one; make them the same (SQLSTATE `42P10`)
+| `columns are required with a primary key` | The DataStream API needs `columns(...)` together with a primary key
+| `names starting with __dbflink_ are reserved` | Column names cannot start with `__dbflink_`
+| At planning, the sink does not support updates (`doesn't support consuming update ... changes`) | The query produces updates but the Flink table has no primary key, see <<flink-upsert>>
+|===
+
+**Tasks failing while running** (Flink recovers from the checkpoint by itself, without duplicates):
+
+[cols="3,4",options="header"]
+|===
+| Message | Cause and fix
+
+| `subtask N failed to write staging table ...` caused by a lost connection (`08006` and similar) | A node restarted, the primary changed, or the network broke while writing. The writer does not retry, because a retry after an unknown result could write twice; the task fails and Flink recovers. Occasional failures are normal; if they are frequent, check dbserver and the network
+| `cannot encode record ...` | A value does not fit the target column, for example an integer out of range or a `DECIMAL` with too many digits. Such a record keeps failing the job; fix or filter it upstream
+| `primary key column [...] is NULL` | An upsert key is NULL; filter it upstream
+| `got a ... record but the sink has no primary key` | A DataStream converter returned an update or delete kind, but no primary key was declared
+| `failed to commit ... after N attempt(s)` | Commit retries ran out; the last reason follows. Usually the cluster was unavailable for a long time, or another program on DuckLake kept modifying the table. Once it recovers Flink commits again, still idempotently
+| `Staging table ... is missing and was never committed` | The staging table was dropped by hand, or another running job uses the same `sink.id`. Those rows are lost, and the job will not recover by itself: find the cause, then replay from an earlier savepoint, or accept the loss and restart with a new `sink.id`
+| `COPY buffer exceeds 2 GB` | `sink.buffer-flush.max-bytes` is too large; lower it
+|===
+
+**Commit retry logs**: `commit attempt N failed, retrying` in the log is a normal automatic retry. Retried cases are:
+
+* lost connections (`08xxx`);
+* a node that cannot serve yet (`57P03`), or one fenced by a new primary (`25006`);
+* a commit whose outcome the cluster cannot confirm (`40003`), or an expired snapshot (`72000`);
+* transaction conflicts (`40001`, `Conflict on ...`, `Failed to commit DuckLake transaction`).
+
+Commits are idempotent, so retries never write twice.
+
+**Other programs modifying the target table**: on DuckLake, an `UPDATE` / `DELETE` on the target table by another program conflicts with the commit, which is then retried; continuous modifications can keep commits failing.
+
+[[flink-limits]]
+=== Limitations
+
+* Flink 2.3 only, no Flink 1.x; a sink only, no source.
+* Exactly-once only, and checkpointing is required. Data becomes visible about one checkpoint interval later, which does not suit cases that need sub-second visibility.
+* The target table must exist beforehand. Tables are not created, and source schema changes are not replicated.
+* Upsert replaces whole rows; partial-column updates are not supported.
+* DuckLake tables have no primary key constraint; only the sink's own writes keep keys unique.
+* Each checkpoint's data is merged by one committer in one transaction, so commits are serial.
+* On a cluster, data is written twice (staging table and target table), and staging files wait for maintenance to be cleaned up.
+* Unsupported types are listed in <<flink-types>>.
+
+The module design and implementation details are in `docs/DBFLINK-SINKER-DESIGN.md` in the source tree. The test plan for checking correctness and throughput on a cluster is in `docs/DBFLINK-SINKER-CLUSTER-TEST.md`.

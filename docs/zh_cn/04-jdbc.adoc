@@ -1,3 +1,4 @@
+[[jdbc-chapter]]
 == JDBC 与客户端
 
 === JDBC 支持
