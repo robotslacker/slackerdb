@@ -139,6 +139,21 @@
                 <exclude>target/**</exclude>
             </excludes>
         </fileSet>
+        <!--
+            tools/dbflink-sinker：dbflink-sinker 的验证与测试工具（P0 的 SQL 验证程序、
+            集群测试的 ClusterJob / ClusterCheck / chaos.sh），配合
+            docs/DBFLINK-SINKER-CLUSTER-TEST.md 使用。tools/ 下其他目录不进源码包。
+            测试机上编译出的 classes/ 与 jar 是产物，排除。
+        -->
+        <fileSet>
+            <directory>${project.basedir}/../tools/dbflink-sinker</directory>
+            <outputDirectory>/tools/dbflink-sinker</outputDirectory>
+            <excludes>
+                <exclude>**/classes/**</exclude>
+                <exclude>**/*.class</exclude>
+                <exclude>**/*.jar</exclude>
+            </excludes>
+        </fileSet>
         <!-- dbsyncer：PG/MySQL CDC → DuckDB 内置模块。 -->
         <fileSet>
             <directory>${project.basedir}/../dbsyncer</directory>
