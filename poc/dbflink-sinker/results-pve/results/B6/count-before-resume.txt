@@ -1,0 +1,3 @@
+> SELECT count(*) FROM ct.b6
+count_star()
+3861004

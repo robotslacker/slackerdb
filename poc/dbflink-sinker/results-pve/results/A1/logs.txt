@@ -1,0 +1,22 @@
+java.io.IOException: dbflink-sinker [a1] failed to commit [DbFlinkCommittable{stg_a1__c1__s0__fa7b4d91, rows=1812}, DbFlinkCommittable{stg_a1__c1__s1__b5074ca9, rows=1066}, DbFlinkCommittable{stg_a1__c1__s2__71db0b21, rows=14952}, DbFlinkCommittable{stg_a1__c1__s3__90358b10, rows=2384}] into ct.a1 after 1 attempt(s): ERROR: IO Error: Cannot open file "ducklake_inlined_data_19_24": 没有那个文件或目录
+2026-12-15 23:00:53,559 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 20214 rows into ct.a1 in 222 ms
+2026-12-15 23:01:12,157 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 4000000 rows into ct.a1 in 3690 ms
+2026-12-15 23:01:20,799 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2991 ms
+2026-12-15 23:01:30,322 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2681 ms
+2026-12-15 23:01:39,841 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 3229 ms
+2026-12-15 23:01:50,348 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2126918 rows into ct.a1 in 3042 ms
+2026-12-15 23:02:00,896 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2774 ms
+2026-12-15 23:02:13,154 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2907 ms
+2026-12-15 23:02:24,376 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 3000 ms
+2026-12-15 23:02:34,532 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 1852868 rows into ct.a1 in 2741 ms
+2026-12-15 23:31:59,499 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 211192 rows into ct.a1 in 770 ms
+2026-12-15 23:32:18,369 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 3597904 rows into ct.a1 in 3525 ms
+2026-12-15 23:32:27,524 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2735 ms
+2026-12-15 23:32:36,503 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2908 ms
+2026-12-15 23:32:45,219 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2833 ms
+2026-12-15 23:32:54,688 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 3204 ms
+2026-12-15 23:33:07,824 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2500000 rows into ct.a1 in 2966 ms
+2026-12-15 23:33:16,321 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2000000 rows into ct.a1 in 2722 ms
+2026-12-15 23:33:24,962 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 2186065 rows into ct.a1 in 2926 ms
+2026-12-15 23:33:30,621 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 4 staging table(s), 1375164 rows into ct.a1 in 2358 ms
+2026-12-15 23:33:31,514 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a1] committed 1 staging table(s), 129675 rows into ct.a1 in 681 ms

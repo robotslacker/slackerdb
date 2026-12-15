@@ -1,0 +1,3 @@
+192.168.6.11 is primary for term 35
+192.168.6.12 serves as a member of term 35
+192.168.6.13 serves as a member of term 34

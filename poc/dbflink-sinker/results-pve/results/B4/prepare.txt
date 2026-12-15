@@ -1,0 +1,12 @@
+Exception in thread "main" org.slackerdb.jdbc.util.PSQLException: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+IO Error: Failed to send DuckLake REST request "GET /v1/lake/snapshots/latest?include_catalog=false&include_stats=false&cached_metadata_version=756&cached_data_version=67762" to http://127.0.0.1:41547: Failed to read connection
+	at org.slackerdb.jdbc.core.v3.ConnectionFactoryImpl.doAuthentication(ConnectionFactoryImpl.java:706)
+	at org.slackerdb.jdbc.core.v3.ConnectionFactoryImpl.tryConnect(ConnectionFactoryImpl.java:215)
+	at org.slackerdb.jdbc.core.v3.ConnectionFactoryImpl.openConnectionImpl(ConnectionFactoryImpl.java:270)
+	at org.slackerdb.jdbc.core.ConnectionFactory.openConnection(ConnectionFactory.java:54)
+	at org.slackerdb.jdbc.jdbc.PgConnection.<init>(PgConnection.java:282)
+	at org.slackerdb.jdbc.Driver.makeConnection(Driver.java:475)
+	at org.slackerdb.jdbc.Driver.connect(Driver.java:327)
+	at java.sql/java.sql.DriverManager.getConnection(DriverManager.java:683)
+	at java.sql/java.sql.DriverManager.getConnection(DriverManager.java:230)
+	at ClusterCheck.main(ClusterCheck.java:54)

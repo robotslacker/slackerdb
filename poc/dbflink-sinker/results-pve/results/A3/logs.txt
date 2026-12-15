@@ -1,0 +1,29 @@
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Connection to 192.168.6.11:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 3 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 0 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 1 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+java.io.IOException: dbflink-sinker [a3] subtask 2 cannot initialize against ct.a3: Target table ct.a3 does not exist (create it before starting the job; dbflink-sinker does not create target tables).
+2026-12-15 23:38:30,807 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a3] committed 4 staging table(s), 1000 rows into ct.a3 in 1817 ms
+2026-12-15 23:38:43,049 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a3] committed 4 staging table(s), 1000 rows into ct.a3 in 1766 ms
+2026-12-15 23:38:47,870 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [a3] committed 4 staging table(s), 1000 rows into ct.a3 in 1783 ms

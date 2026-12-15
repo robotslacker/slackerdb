@@ -1,0 +1,98 @@
+# dbflink-sinker 集群测试结果（PVE，2026-12-16，部分完成）
+
+按 [DBFLINK-SINKER-CLUSTER-TEST.md](DBFLINK-SINKER-CLUSTER-TEST.md) 执行，**测试没有跑完**：A 组 3/3 通过、B 组前 3 个通过，
+B4 起失败，C 组和 D 组没有完成。原始结果见 [`poc/dbflink-sinker/results-pve/`](../poc/dbflink-sinker/results-pve/)。
+
+## 环境与版本
+
+| 项 | 值 |
+| --- | --- |
+| SlackerDB | `master` `78c3c74f`（含 `8105dc63 test: dbflink-sinker cluster test on the PVE environment`） |
+| moraine 扩展 | `a00c87ed6c8c78fe1daf7d0524592a233bbdc7d6007ce6a84a23a3ca2af02c63`（文档要求；三节点一致） |
+| 环境 | E24 的 8 台 PVE 虚拟机：n1–n3 集群（8 vCPU/32 GB）、n4 Flink 2.3.1（1 JM + 2 TM，16 slots）、silo、driver |
+| 数据前缀 | `f2`（新的 catalog；`f1` 是 12-14 的 p0 扩展用 store format 16 写的，`a00c87ed` 只认到 14） |
+
+环境上做了四处修正（都在测试机上）：
+
+1. `/root/e24/moraine.duckdb_extension` 被 12-14 的测试换成了 `7e7ba92e…`（store format 16），按文档换回 `a00c87ed…`；
+2. 因为 `f1` 已是不兼容的 format 16，按文档换用新前缀 **`f2`**（没有删除旧数据）；
+3. 文档只保留它的 `config.yaml`，会丢掉 Flink 默认的 `env.java.opts.all`；Java 21 下 `flink run` 报
+   `InaccessibleObjectException ... java.util`。已把默认的 add-opens 补回；
+4. 节点 systemd 服务补了 `Environment=HOME=/root`（否则 DuckDB 找不到 `~/.duckdb` 下的 moraine 扩展）。
+
+## 结果总表
+
+吞吐按 `N ÷ 作业 duration` 计算（B 组包含故障和重启时间）。提交耗时是 `logs` 里 `committed … in N ms` 的中位数/最大值。
+
+| 用例 | 行数 | 结果 | 耗时 (s) | 吞吐 (行/秒) | 提交 ms 中位/最大 | 重启 | verify |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A1 append | 2000 万 | PASS | 94.5 | 211,593 | 2907 / 3690 | 0 | PASS |
+| A2 sql-append | 2000 万 | PASS | 141.1 | 141,793 | 2862 / 7342 | 2 | PASS |
+| A3 upsert（keys=1000） | 2000 万 | PASS | 21.1 | 947,867 | 1783 / 1817 | 0 | PASS |
+| B1 杀 TaskManager | 3000 万 | PASS | 382.9 | 78,340 | 2632 / 5780 | 2 | PASS |
+| B2 杀主节点 ×3 | 3000 万 | PASS | 811.4 | 36,972 | 4833 / 8853 | 6 | PASS |
+| B3 杀成员节点 ×3 | 3000 万 | PASS | 835.3 | 35,915 | 5202 / 11235 | 4 | PASS |
+| B4 计划内停主 ×2 | 3000 万 | **FAIL**（TIMEOUT，2 小时未结束） | 7564 | — | — | 多次 | FAIL |
+| B5 随机杀节点（chaos） | 2 亿 | **无效**（没有注入故障，见下） | — | — | — | — | 未核对 |
+| B5b 提交中途杀节点 | 3 亿 | **无效**（同上） | — | — | — | — | 未核对 |
+| B6 savepoint 重启 | 3000 万 | 未完成（savepoint 已生成，未从它重启） | — | — | — | — | — |
+| B6b savepoint 重启（缩容） | 3000 万 | 未完成（同上） | — | — | — | — | — |
+| B7 upsert + chaos | 1 亿 | **无效**（没有注入故障） | — | — | — | — | 未核对 |
+| B8 同时杀 TM 和主节点 | 3000 万 | **FAIL**（TIMEOUT，2.2 小时） | 7991 | — | — | 多次 | FAIL（状态表 682,000 / 30,000,000） |
+| C1w1a | 5000 万 | **FAIL**（TIMEOUT，2 小时） | 7200 | — | — | 多次 | FAIL |
+| C1w1b | 5000 万 | 中途取消（测试机停机排查） | — | — | — | — | — |
+| C2–C6、D | — | 未运行 | — | — | — | — | — |
+
+## 失败原因
+
+**1. SILO 磁盘写满（02:29:56 起）**
+
+SILO 根盘 192 GB，测试开始时空闲只有 125 GB（文档要求至少 150 GB）。到 02:29:56 节点日志开始出现
+
+```
+cannot reach the lease store: S3Exception: Storage backend has reached its minimum free drive threshold
+(Service: S3, Status Code: 507)
+```
+
+现在 `df` 是 190 GB 已用 / 2.0 GB 空闲；`/data/silo` 下 `flink` 29 GB、`e24` 43 GB，其余是之前集群测试留下的数据。
+507 让**租约写也失败**，节点频繁 `leaves term …: renewal overdue`，三个节点的整夜统计是 111 / 102 / 94 次，
+term 涨到 362；作业因此反复重启、永远到不了 FINISHED。
+
+B5/B5b/B7 的 chaos 注入脚本有一个 bug（`_chaos_<时间>.log` 被建成了目录，打开日志时抛 `IsADirectoryError`），
+故障没注入、作业也没被清理，三个大作业（2 亿 + 3 亿 + 1 亿行）和 B8 一起在跑，这是把磁盘写满的直接原因。
+
+**2. B4 在磁盘满之前就失败（00:13–02:19，第一条 507 在 02:29:56）**
+
+B4 停主两次之后，Flink 作业每隔 1–3 分钟 `RESTARTING` 一次，持续 2 小时后 TIMEOUT；节点日志里只有
+`renewal overdue`（看不到 507）。所以除磁盘满外，**集群在写入负载下/计划内换主后还存在租约续约超时的问题**，
+需要研发定位（可能是 8 vCPU 节点上 `threads=8` 的 COPY 把租约线程挤住，也可能是 master 的租约续约路径问题）。
+文档说租约默认 1/3/5 秒、换主约 6–10 秒；`ClusterConfig` 的注释建议对象存储忙时把四项租约参数一起调大，
+可作为复测时的对照实验（例如 renew 2 s / demote 6 s / ttl 10 s / request 3 s）。
+
+**3. 测试脚本的其它 bug（本次的 runner 在 driver 上）**
+
+- `chaos_start` 把日志文件名当目录创建 → B5/B5b/B7 没有注入故障；
+- savepoint 输出是 `file:/data/flink/savepoints/...`（单斜杠），解析只认 `file://` → B6/B6b 没恢复；
+- 超时/异常的用例没有停掉 Flink 作业，留在 Flink 里反复重启，加速了磁盘写满和集群抖动。
+
+## 结论
+
+- **A 组（无故障正确性）3/3 PASS**：追加、Flink SQL 追加、upsert（keys=1000）三种写法核对全部通过。
+- **B 组**：B1（杀 TaskManager）、B2（杀主节点）、B3（杀成员节点）在故障下仍然 `RESULT PASS`，
+  作业重启和提交重试都在预期内（重启 2–6 次，提交最大 11.2 s）；B4 及以后没有通过/没有完成。
+- **C 组、D 组没有结果**，吞吐/存储结论不能给出。
+- 这次不能算通过：需要先解决磁盘空间和 B4 的租约续约问题，再补跑 B4–B8、C、D。
+
+## 下一步
+
+1. 给 SILO 腾出至少 150 GB（清理旧 bucket，例如 `e24` 43 GB，或扩容/加盘），保留 `flink/f2` 以便接着查；
+2. 研发排查 `renewal overdue`（B4，磁盘满之前就出现）；同时可在节点配置里调大四项租约参数做对照；
+3. 修 runner 的三处 bug（chaos 日志路径、savepoint 路径 `file:/`、失败时停作业）；
+4. 重跑 B4–B8、C2–C6、D；A1–A3、B1–B3 的结果可沿用。
+
+## 原始结果
+
+- `poc/dbflink-sinker/results-pve/results/<用例>/`：`verify.txt`、`logs.txt`、`submit.txt`、`dur.json`、
+  `role-before/after.txt`、`exceptions.json`、B6 的 `stop.txt`；`results.jsonl`、`run.log`、`suite.log`。
+- 完整 Flink 日志在 n4 的 `/opt/flink-2.3.1/log`，节点日志在 n1–n3 的 `/opt/slackerdb/logs/node.log`，
+  driver 的 `/root/flink-test` 还留着全部文件（含 `.tar.gz` 未提交的部分）。
