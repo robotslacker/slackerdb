@@ -5,6 +5,7 @@ import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
 import org.apache.flink.table.data.TimestampData;
 import org.apache.flink.table.types.logical.LogicalType;
+import org.apache.flink.types.RowKind;
 import org.slackerdb.dbflink.sinker.RecordConverter;
 
 import java.io.Serializable;
@@ -32,6 +33,11 @@ final class RowDataConverter implements RecordConverter<RowData> {
             out[i] = row.isNullAt(i) ? null : fields[i].get(row);
         }
         return out;
+    }
+
+    @Override
+    public RowKind kind(RowData row) {
+        return row.getRowKind();
     }
 
     /** Fails at planning time for types the sink cannot write. */

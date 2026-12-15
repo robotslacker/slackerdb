@@ -36,6 +36,13 @@ import java.util.Set;
  * A replayed committable (after a failover, or a COMMIT whose result was lost) whose table is
  * recorded there is skipped. A staging table that is neither present nor recorded is an error:
  * its rows would be lost silently otherwise.</p>
+ *
+ * <p>Upsert (a primary key is set): the transaction deletes every key the checkpoint touches from
+ * the target, then inserts the last change of each key unless that change is a delete. Flink
+ * commits checkpoints one by one in checkpoint order, also the ones restored after a failover
+ * (before any new checkpoint can complete), so a later change of a key always wins. Target
+ * columns the sink does not write get their default value on every update: a row is replaced as
+ * a whole.</p>
  */
 final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
 
@@ -121,10 +128,15 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                 StringBuilder record = new StringBuilder("INSERT INTO " + stateTable
                         + " (staging_table, label, subtask, row_count, committed_at) VALUES ");
                 try (Statement s = c.createStatement()) {
+                    if (options.upsert()) {
+                        upsert(s, target, todo);
+                    }
                     for (int i = 0; i < todo.size(); i++) {
                         DbFlinkCommittable t = todo.get(i);
                         String staging = Identifiers.qualified(options.stagingSchema, t.stagingTable());
-                        s.execute("INSERT INTO " + target + " BY NAME SELECT * FROM " + staging);
+                        if (!options.upsert()) {
+                            s.execute("INSERT INTO " + target + " BY NAME SELECT * FROM " + staging);
+                        }
                         record.append(i == 0 ? "" : ", ").append('(').append(Identifiers.literal(t.stagingTable()))
                                 .append(", ").append(t.label()).append(", ").append(t.subtask()).append(", ")
                                 .append(t.rows()).append(", now())");
@@ -158,6 +170,31 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                 }
             }
         }
+    }
+
+    /** Applies the changes of one checkpoint's staging tables: delete every touched key, insert the survivors. */
+    private void upsert(Statement s, String target, List<DbFlinkCommittable> todo) throws SQLException {
+        StringBuilder changes = new StringBuilder("(");
+        for (int i = 0; i < todo.size(); i++) {
+            changes.append(i == 0 ? "" : " UNION ALL ").append("SELECT * FROM ")
+                    .append(Identifiers.qualified(options.stagingSchema, todo.get(i).stagingTable()));
+        }
+        changes.append(")");
+        List<String> keys = new ArrayList<>();
+        options.primaryKey.forEach(k -> keys.add(Identifiers.quote(k)));
+        String keyList = String.join(", ", keys);
+        StringBuilder match = new StringBuilder();
+        for (String k : keys) {
+            match.append(match.length() == 0 ? "" : " AND ").append(Identifiers.quote(options.table)).append('.')
+                    .append(k).append(" = __dbflink_k.").append(k);
+        }
+        String seq = Identifiers.quote(DbFlinkSinkOptions.SEQ_COLUMN);
+        String del = Identifiers.quote(DbFlinkSinkOptions.DELETE_COLUMN);
+        s.execute("DELETE FROM " + target + " USING (SELECT DISTINCT " + keyList + " FROM " + changes
+                + " AS __dbflink_c) AS __dbflink_k WHERE " + match);
+        s.execute("INSERT INTO " + target + " BY NAME SELECT * EXCLUDE (" + seq + ", " + del + ") FROM " + changes
+                + " AS __dbflink_c QUALIFY row_number() OVER (PARTITION BY " + keyList + " ORDER BY " + seq
+                + " DESC) = 1 AND NOT " + del);
     }
 
     private Set<String> recorded(Connection c, List<String> tables) throws SQLException {

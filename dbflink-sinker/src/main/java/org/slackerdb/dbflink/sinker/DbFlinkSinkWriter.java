@@ -4,6 +4,7 @@ import org.apache.flink.api.connector.sink2.CommittingSinkWriter;
 import org.apache.flink.api.connector.sink2.StatefulSinkWriter;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.metrics.Counter;
+import org.apache.flink.types.RowKind;
 import org.slackerdb.dbflink.sinker.copy.ColumnEncoder;
 import org.slackerdb.dbflink.sinker.copy.ColumnEncoders;
 import org.slackerdb.dbflink.sinker.copy.CopyBuffer;
@@ -18,9 +19,13 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -31,6 +36,11 @@ import java.util.stream.Collectors;
  * table fails the task: Flink then restores from the last checkpoint, and the half-written
  * staging table is dropped as a leftover (see {@link StagingNames}). Retrying a COPY here instead
  * could write the same rows twice.</p>
+ *
+ * <p>With a primary key (upsert), each staging row also carries a sequence number in writer
+ * order and a delete flag; the committer keeps the last change per key. {@code UPDATE_BEFORE}
+ * records are dropped. All changes of one key must reach the same writer subtask: the sink keys
+ * its input by the primary key (DataStream), or the Flink SQL planner does.</p>
  */
 final class DbFlinkSinkWriter<IN>
         implements StatefulSinkWriter<IN, DbFlinkWriterState>, CommittingSinkWriter<IN, DbFlinkCommittable> {
@@ -48,6 +58,8 @@ final class DbFlinkSinkWriter<IN>
     private List<String> columnNames;
     private ColumnEncoder[] encoders;
     private final CopyBuffer buffer;
+    /** Upsert: sequence number of the next change, increasing in write order. */
+    private long seq;
 
     /** Id of the last checkpoint this writer took part in (or restored from). */
     private long lastCheckpointId;
@@ -81,11 +93,35 @@ final class DbFlinkSinkWriter<IN>
         List<SinkTables.Column> columns =
                 SinkTables.targetColumns(connection, targetSchema, options.table, options.columns);
         columnNames = columns.stream().map(SinkTables.Column::name).collect(Collectors.toList());
-        encoders = new ColumnEncoder[columns.size()];
-        for (int i = 0; i < encoders.length; i++) {
+        encoders = new ColumnEncoder[columns.size() + (options.upsert() ? 2 : 0)];
+        for (int i = 0; i < columns.size(); i++) {
             encoders[i] = ColumnEncoders.forType(columns.get(i).name(), columns.get(i).type());
         }
+        if (options.upsert()) {
+            encoders[columns.size()] = ColumnEncoders.forType(DbFlinkSinkOptions.SEQ_COLUMN, "BIGINT");
+            encoders[columns.size() + 1] = ColumnEncoders.forType(DbFlinkSinkOptions.DELETE_COLUMN, "BOOLEAN");
+            checkTargetKey();
+        }
         SinkTables.ensureSchema(connection, options.stagingSchema);
+    }
+
+    /**
+     * A target table with a primary key (single node) must have the sink's key: the committer
+     * deletes and re-inserts by the sink's key, which would break any other key at commit time.
+     */
+    private void checkTargetKey() throws SQLException {
+        List<String> targetKey = SinkTables.primaryKey(connection, targetSchema, options.table);
+        if (targetKey.isEmpty()) {
+            return;
+        }
+        Set<String> a = new HashSet<>();
+        targetKey.forEach(k -> a.add(k.toLowerCase(Locale.ROOT)));
+        Set<String> b = new HashSet<>();
+        options.primaryKey.forEach(k -> b.add(k.toLowerCase(Locale.ROOT)));
+        if (!a.equals(b)) {
+            throw new SQLException("The sink's primary key " + options.primaryKey + " differs from the primary key "
+                    + targetKey + " of " + options.table() + "; declare the same key in Flink", "42P10");
+        }
     }
 
     /**
@@ -114,7 +150,30 @@ final class DbFlinkSinkWriter<IN>
 
     @Override
     public void write(IN element, Context context) throws IOException {
+        RowKind kind = converter.kind(element);
+        if (kind != RowKind.INSERT && !options.upsert()) {
+            throw new IOException("dbflink-sinker [" + options.sinkId + "] got a " + kind + " record but the sink "
+                    + "has no primary key; declare one to write a changelog: " + element);
+        }
+        if (kind == RowKind.UPDATE_BEFORE) {
+            return;
+        }
         Object[] fields = converter.toFields(element);
+        if (options.upsert()) {
+            if (fields.length != columnNames.size()) {
+                throw new IOException("dbflink-sinker [" + options.sinkId + "] record " + element + " has "
+                        + fields.length + " fields, the sink's columns are " + columnNames);
+            }
+            for (int p : options.keyPositions) {
+                if (fields[p] == null) {
+                    throw new IOException("dbflink-sinker [" + options.sinkId + "] primary key column ["
+                            + columnNames.get(p) + "] is NULL in " + element);
+                }
+            }
+            fields = Arrays.copyOf(fields, fields.length + 2);
+            fields[fields.length - 2] = seq++;
+            fields[fields.length - 1] = kind == RowKind.DELETE;
+        }
         try {
             buffer.addRow(fields, encoders);
         } catch (RuntimeException e) {
@@ -141,7 +200,8 @@ final class DbFlinkSinkWriter<IN>
                 String name = StagingNames.newName(options.sinkId, stagingLabel, subtask);
                 try (Statement s = connection.createStatement()) {
                     s.execute("CREATE TABLE " + Identifiers.qualified(options.stagingSchema, name) + " AS SELECT "
-                            + quotedColumns() + " FROM " + Identifiers.qualified(targetSchema, options.table)
+                            + quotedColumns() + bookkeepingColumns() + " FROM "
+                            + Identifiers.qualified(targetSchema, options.table)
                             + " LIMIT 0");
                 }
                 staging = name;
@@ -173,6 +233,13 @@ final class DbFlinkSinkWriter<IN>
             throw new IOException("dbflink-sinker [" + options.sinkId + "] subtask " + subtask
                     + " failed to write staging table " + staging + ": " + e.getMessage(), e);
         }
+    }
+
+    private String bookkeepingColumns() {
+        return options.upsert()
+                ? ", 0::BIGINT AS " + Identifiers.quote(DbFlinkSinkOptions.SEQ_COLUMN) + ", false AS "
+                + Identifiers.quote(DbFlinkSinkOptions.DELETE_COLUMN)
+                : "";
     }
 
     private String quotedColumns() {

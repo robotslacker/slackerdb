@@ -1,7 +1,7 @@
 [[flink-chapter]]
 == Writing from Flink (dbflink-sinker)
 
-dbflink-sinker is an Apache Flink 2.x sink that appends the data of a Flink job to a SlackerDB table with **exactly-once** semantics. It works the same way on a single dbserver and on DuckLake (including a moraine cluster).
+dbflink-sinker is an Apache Flink 2.x sink that writes the data of a Flink job to a SlackerDB table with **exactly-once** semantics: without a primary key it appends, with a declared primary key it upserts (inserts, updates and deletes by key). It works the same way on a single dbserver and on DuckLake (including a moraine cluster).
 
 It runs inside the Flink job and connects to SlackerDB over the PostgreSQL protocol; dbserver needs no configuration.
 
@@ -18,7 +18,7 @@ It runs inside the Flink job and connects to SlackerDB over the PostgreSQL proto
 | Exactly-once only. After a failover, or when the job restarts from a checkpoint or savepoint, no row is duplicated or lost.
 
 | Writes
-| Append (INSERT). The target table must exist; the connector does not create tables. Flink SQL queries that produce updates or deletes (such as a `GROUP BY` aggregation) are rejected at planning time. Upsert / changelog support comes in a later release.
+| Without a primary key: append (INSERT); Flink SQL queries that produce updates or deletes (such as a `GROUP BY` aggregation) are rejected at planning time. With a primary key: upsert, see <<flink-upsert>>. The target table must exist; the connector does not create tables.
 
 | Visibility
 | Rows become visible once the checkpoint that contains them has completed and been committed, so the latency is about one checkpoint interval. **Checkpointing must be enabled**; without it, rows are committed only when a bounded job ends.
@@ -32,6 +32,7 @@ It runs inside the Flink job and connects to SlackerDB over the PostgreSQL proto
 . Each writer subtask buffers rows and writes them with `COPY ... FROM STDIN (FORMAT binary)` into its own staging table `__dbflink.stg_<sink.id>__c<n>__s<subtask>__<random>`. Users querying the target table do not see staging tables.
 . When a checkpoint completes, **one** committer moves the staging tables of all subtasks for that checkpoint into the target table in one transaction, records them in the state table `__dbflink.ckpt_<sink.id>`, and drops them.
 . Before committing, it checks the state table and skips staging tables that are already recorded. So a replay after a failover, or a COMMIT that took effect but whose reply was lost, never writes rows twice.
+. With a primary key, the same transaction first deletes every key the checkpoint touches, then inserts the last change of each key (unless that change is a delete). Checkpoints are committed one by one in order, so a later change always wins.
 
 The target table has only one writing transaction at any time. That is what DuckLake needs: on DuckLake, as soon as one concurrent transaction updates or deletes rows of a table, the other transactions writing that table fail to commit.
 
@@ -107,6 +108,54 @@ stream.sinkTo(DbFlinkSink.<Event>builder()
 
 `RecordConverter.row()` writes `org.apache.flink.types.Row` records directly.
 
+[[flink-upsert]]
+=== Upsert (primary key)
+
+Declare a primary key on the Flink table and the sink applies the changelog by that key: `INSERT` and `UPDATE_AFTER` write the whole row, `DELETE` removes the key, `UPDATE_BEFORE` is ignored.
+
+[source,sql]
+----
+-- SlackerDB (single node): the target may have a primary key, and it must match Flink's; DuckLake tables have none
+CREATE TABLE ods.user_stats (user_id BIGINT PRIMARY KEY, orders BIGINT, amount DECIMAL(18,2));
+
+-- Flink
+CREATE TABLE user_stats (
+  user_id BIGINT,
+  orders  BIGINT,
+  amount  DECIMAL(18, 2),
+  PRIMARY KEY (user_id) NOT ENFORCED
+) WITH (
+  'connector'  = 'slackerdb',
+  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432/db',
+  'table-name' = 'ods.user_stats',
+  'sink.id'    = 'user_stats'
+);
+
+INSERT INTO user_stats SELECT user_id, count(*), sum(amount) FROM orders GROUP BY user_id;
+----
+
+In the DataStream API use `primaryKey(...)`, which needs `columns(...)`. The converter's `kind(...)` gives the change kind; `RecordConverter.row()` takes `Row.getKind()`:
+
+[source,java]
+----
+changes.sinkTo(DbFlinkSink.<Row>builder()
+        .url("jdbc:slackerdb://n1:5432/db").username("main").password("")
+        .table("ods.user_stats").sinkId("user_stats")
+        .columns("user_id", "orders", "amount")
+        .primaryKey("user_id")
+        .converter(RecordConverter.row())
+        .build());
+----
+
+Rules:
+
+* **Whole-row replacement**: an update rewrites the whole row. Target columns that Flink does not declare get their default value again instead of keeping the old one.
+* **Matching keys**: on a single node, a target table with a primary key must have exactly the sink's key; otherwise the job fails at start. DuckLake tables have no primary key: only this sink's own writes keep keys unique, and duplicate keys inserted by other programs are left alone.
+* **Key columns must not be NULL**; a NULL key fails the task.
+* **Order of one key's changes**: in Flink SQL the planner partitions by the key. In the DataStream API the sink itself keys its input by the primary key before the writers; the job must keep the order upstream, for example by reading all changes of a key from one source partition.
+* **Changing the key** needs a new `sink.id` (staging tables left from before have a different layout).
+* **Concurrency on DuckLake**: every commit deletes rows, so any other write to the table during a commit (appends included) conflicts with it, and one of them fails to commit. Best let this sink be the only writer of an upsert target.
+
 [[flink-sink-id]]
 === sink.id
 
@@ -150,6 +199,6 @@ SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.
  WHERE table_schema = '__dbflink' AND table_name LIKE 'stg\_ods\_events\_\_%' ESCAPE '\';
 ----
 * **Failed commits**: a lost connection, a node that cannot serve yet (`57P03`), a node fenced by a new primary (`25006`) and transaction conflicts are retried on a new connection with backoff; commits are idempotent. When the retries are used up the task fails, Flink recovers from the latest checkpoint and commits the same data again, still without duplicates.
-* **Other writers of the target table**: on DuckLake, `UPDATE` / `DELETE` on the target table by other programs conflict with the commit, which then retries; sustained modifications keep commits failing.
+* **Other writers of the target table**: on DuckLake, `UPDATE` / `DELETE` on the target table by other programs conflict with the commit, which then retries; sustained modifications keep commits failing. Upsert commits delete rows themselves, so they in turn make other programs writing the same table fail to commit (see <<flink-upsert>>).
 * **Lost staging tables**: if a staging table is missing at commit time and was never committed (for example dropped by hand), the task fails instead of silently losing the rows.
 * **Clusters**: every commit goes through the primary. Use a checkpoint interval of 10 s or more; shorter intervals create many small Parquet files and metadata commits. moraine's automatic maintenance merges small files (see <<cluster-maintenance>>). Data is written twice (once into the staging table, once into the target).

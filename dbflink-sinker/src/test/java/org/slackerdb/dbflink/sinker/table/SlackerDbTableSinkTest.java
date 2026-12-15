@@ -42,8 +42,9 @@ class SlackerDbTableSinkTest {
         }
     }
 
-    @Test
-    void insertIntoWithSql() throws Exception {
+    private DBInstance instance;
+
+    private String startServer() throws Exception {
         ServerConfiguration cfg = new ServerConfiguration();
         cfg.setPort(0);
         cfg.setPortX(-1);
@@ -51,15 +52,50 @@ class SlackerDbTableSinkTest {
         cfg.setData_dir(dir.toString());
         cfg.setLog_level("WARN");
         cfg.setSqlHistory("OFF");
-        DBInstance instance = new DBInstance(cfg);
+        instance = new DBInstance(cfg);
         instance.start();
-        String url = "jdbc:slackerdb://127.0.0.1:" + cfg.getPort() + "/flink";
+        return "jdbc:slackerdb://127.0.0.1:" + cfg.getPort() + "/flink";
+    }
+
+    private static TableEnvironment tableEnv() {
+        TableEnvironment t = TableEnvironment.create(EnvironmentSettings.inStreamingMode());
+        t.getConfig().set("execution.checkpointing.interval", "100ms");
+        t.getConfig().set("parallelism.default", "2");
+        return t;
+    }
+
+    @Test
+    void upsertWithSql() throws Exception {
+        String url = startServer();
+        try {
+            exec(url, "CREATE TABLE stats (bucket BIGINT PRIMARY KEY, cnt BIGINT, total BIGINT)");
+            TableEnvironment t = tableEnv();
+            t.executeSql("CREATE TABLE src (id BIGINT) WITH ('connector' = 'datagen', 'number-of-rows' = '5000', "
+                    + "'rows-per-second' = '2000', 'fields.id.kind' = 'sequence', 'fields.id.start' = '1', "
+                    + "'fields.id.end' = '5000')");
+            t.executeSql("CREATE TABLE snk (bucket BIGINT, cnt BIGINT, total BIGINT, PRIMARY KEY (bucket) NOT ENFORCED) "
+                    + "WITH ('connector' = 'slackerdb', 'url' = '" + url + "', 'username' = 'main', 'password' = '', "
+                    + "'table-name' = 'stats', 'sink.id' = 'sql_stats', 'sink.buffer-flush.max-rows' = '100')");
+            // an updating query: every bucket is updated many times
+            t.executeSql("INSERT INTO snk SELECT id % 37, count(*), sum(id) FROM src GROUP BY id % 37").await();
+
+            assertEquals(37, scalar(url, "SELECT count(*) FROM stats"));
+            assertEquals(5000, scalar(url, "SELECT sum(cnt) FROM stats"));
+            assertEquals(5000L * 5001 / 2, scalar(url, "SELECT sum(total) FROM stats"));
+            assertTrue(scalar(url, "SELECT count(DISTINCT label) FROM \"__dbflink\".ckpt_sql_stats") >= 2,
+                    "several checkpoints were committed");
+        } finally {
+            instance.stop();
+        }
+    }
+
+    @Test
+    void insertIntoWithSql() throws Exception {
+        String url = startServer();
         try {
             exec(url, "CREATE TABLE events (id BIGINT, name VARCHAR, amount DECIMAL(10,2), ts TIMESTAMP, "
                     + "loaded_at TIMESTAMP DEFAULT now())");
-            TableEnvironment t = TableEnvironment.create(EnvironmentSettings.inStreamingMode());
-            t.getConfig().set("execution.checkpointing.interval", "100ms");
-            t.getConfig().set("parallelism.default", "2");
+            TableEnvironment t = tableEnv();
             t.executeSql("CREATE TABLE src (id BIGINT, name STRING, amount DECIMAL(10,2), ts TIMESTAMP(3)) WITH ("
                     + "'connector' = 'datagen', 'number-of-rows' = '5000', 'rows-per-second' = '5000', "
                     + "'fields.id.kind' = 'sequence', 'fields.id.start' = '1', 'fields.id.end' = '5000')");
@@ -72,7 +108,7 @@ class SlackerDbTableSinkTest {
             assertEquals(5000, scalar(url, "SELECT count(DISTINCT id) FROM events"));
             assertEquals(0, scalar(url, "SELECT count(*) FROM events WHERE loaded_at IS NULL"));
 
-            // the sink is append-only: an updating query is rejected at planning time
+            // without a primary key the sink is append-only: an updating query is rejected at planning time
             Exception e = assertThrows(Exception.class,
                     () -> t.executeSql("INSERT INTO snk SELECT id, max(name), sum(amount), max(ts) FROM src GROUP BY id"));
             assertTrue(String.valueOf(e.getMessage()).contains("doesn't support consuming update"), e.getMessage());

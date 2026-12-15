@@ -6,6 +6,7 @@ import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.catalog.UniqueConstraint;
 import org.apache.flink.table.connector.sink.DynamicTableSink;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.factories.DynamicTableSinkFactory;
@@ -31,7 +32,7 @@ import java.util.stream.Collectors;
  * }</pre>
  *
  * <p>Flink columns are matched to target columns by name; target columns not declared in Flink
- * get their default value.</p>
+ * get their default value. A {@code PRIMARY KEY ... NOT ENFORCED} makes it an upsert sink.</p>
  */
 public final class SlackerDbDynamicTableSinkFactory implements DynamicTableSinkFactory {
 
@@ -84,6 +85,7 @@ public final class SlackerDbDynamicTableSinkFactory implements DynamicTableSinkF
             RowDataConverter.checkSupported(col.getName(), col.getDataType().getLogicalType());
         }
         List<String> names = physical.stream().map(Column::getName).collect(Collectors.toList());
+        List<String> primaryKey = schema.getPrimaryKey().map(UniqueConstraint::getColumns).orElse(null);
 
         String url = c.get(URL);
         String username = c.getOptional(USERNAME).orElse(null);
@@ -97,24 +99,26 @@ public final class SlackerDbDynamicTableSinkFactory implements DynamicTableSinkF
         Duration retention = c.get(STATE_RETENTION);
         // fail at planning time on bad options rather than when the job starts
         DbFlinkSink<RowData> probe = build(url, username, password, table, sinkId, stagingSchema, names, maxRows,
-                maxBytes, retries, retention, RowDataConverterHolder.NONE);
+                maxBytes, retries, retention, primaryKey, RowDataConverterHolder.NONE);
         probe.options();
 
         return new SlackerDbDynamicTableSink(schema.toPhysicalRowDataType(),
                 converter -> build(url, username, password, table, sinkId, stagingSchema, names, maxRows, maxBytes,
-                        retries, retention, converter),
-                c.getOptional(FactoryUtil.SINK_PARALLELISM).orElse(null));
+                        retries, retention, primaryKey, converter),
+                c.getOptional(FactoryUtil.SINK_PARALLELISM).orElse(null), primaryKey != null);
     }
 
     private static DbFlinkSink<RowData> build(String url, String username, String password, String table,
                                               String sinkId, String stagingSchema, List<String> columns,
                                               long maxRows, long maxBytes, int retries, Duration retention,
+                                              List<String> primaryKey,
                                               org.slackerdb.dbflink.sinker.RecordConverter<RowData> converter) {
         return DbFlinkSink.<RowData>builder()
                 .url(url).username(username).password(password)
                 .table(table).sinkId(sinkId).stagingSchema(stagingSchema).columns(columns)
                 .bufferFlushMaxRows(maxRows).bufferFlushMaxBytes(maxBytes)
                 .commitMaxRetries(retries).stateRetention(retention)
+                .primaryKey(primaryKey).shuffleByPrimaryKey(false)
                 .converter(converter)
                 .build();
     }

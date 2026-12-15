@@ -1,7 +1,7 @@
 [[flink-chapter]]
 == Flink 写入（dbflink-sinker）
 
-dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **exactly-once** 语义追加写入 SlackerDB 的表。单机 dbserver 和 DuckLake（包括 moraine 集群）用法相同。
+dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **exactly-once** 语义写入 SlackerDB 的表：没有主键时追加，声明了主键时按主键 upsert（插入、更新、删除）。单机 dbserver 和 DuckLake（包括 moraine 集群）用法相同。
 
 它运行在 Flink 作业里，经 PG 协议连接 SlackerDB，dbserver 不需要任何配置。
 
@@ -18,7 +18,7 @@ dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **ex
 | 只有 exactly-once。故障恢复、作业从 checkpoint 或 savepoint 重启后，数据不重复、不丢失。
 
 | 写入方式
-| 追加（INSERT）。目标表必须已经存在，连接器不建表。Flink SQL 里产生更新或删除的查询（如 `GROUP BY` 聚合）在规划时就会被拒绝。upsert / changelog 在后续版本提供。
+| 没有主键：追加（INSERT），Flink SQL 里产生更新或删除的查询（如 `GROUP BY` 聚合）在规划时就会被拒绝。声明主键：upsert，见 <<flink-upsert>>。目标表必须已经存在，连接器不建表。
 
 | 可见性
 | 数据在包含它的 checkpoint 完成、提交之后才可见，延迟约等于 checkpoint 间隔。**必须开启 checkpoint**；不开启时，数据要到有界作业结束时才提交。
@@ -32,6 +32,7 @@ dbflink-sinker 是 Apache Flink 2.x 的 sink，把 Flink 作业的数据以 **ex
 . 每个写入子任务把数据攒批，用 `COPY ... FROM STDIN (FORMAT binary)` 写进自己的暂存表 `__dbflink.stg_<sink.id>__c<n>__s<子任务>__<随机串>`。暂存表对查询目标表的用户不可见。
 . checkpoint 完成后，**一个**提交者用一个事务把这个 checkpoint 所有子任务的暂存表并入目标表，在状态表 `__dbflink.ckpt_<sink.id>` 里记下这些暂存表，再删掉它们。
 . 提交前先查状态表：已经记录过的暂存表直接跳过。因此故障恢复后重放、或者 COMMIT 已执行但结果没返回，都不会重复写入。
+. upsert 时，同一个事务先按主键删除这个 checkpoint 涉及的所有键，再插入每个键的最后一次变更（最后一次是删除的不插入）。checkpoint 按顺序逐个提交，所以后来的变更总是覆盖先前的。
 
 目标表任何时候只有一个写入事务，这正是 DuckLake 需要的：DuckLake 上只要有一个并发事务修改或删除了某张表，其他写这张表的事务都会提交失败。
 
@@ -107,6 +108,54 @@ stream.sinkTo(DbFlinkSink.<Event>builder()
 
 `RecordConverter.row()` 可以直接写 `org.apache.flink.types.Row`。
 
+[[flink-upsert]]
+=== upsert（主键）
+
+在 Flink 表上声明主键，sink 就按主键应用变更流：`INSERT`、`UPDATE_AFTER` 写入整行，`DELETE` 删除这个键，`UPDATE_BEFORE` 忽略。
+
+[source,sql]
+----
+-- SlackerDB（单机）：目标表可以有主键，必须与 Flink 声明的一致；DuckLake 的表没有主键
+CREATE TABLE ods.user_stats (user_id BIGINT PRIMARY KEY, orders BIGINT, amount DECIMAL(18,2));
+
+-- Flink
+CREATE TABLE user_stats (
+  user_id BIGINT,
+  orders  BIGINT,
+  amount  DECIMAL(18, 2),
+  PRIMARY KEY (user_id) NOT ENFORCED
+) WITH (
+  'connector'  = 'slackerdb',
+  'url'        = 'jdbc:slackerdb://n1:5432,n2:5432/db',
+  'table-name' = 'ods.user_stats',
+  'sink.id'    = 'user_stats'
+);
+
+INSERT INTO user_stats SELECT user_id, count(*), sum(amount) FROM orders GROUP BY user_id;
+----
+
+DataStream 里用 `primaryKey(...)`，并且必须写 `columns(...)`；变更类型由 converter 的 `kind(...)` 给出，`RecordConverter.row()` 取 `Row.getKind()`：
+
+[source,java]
+----
+changes.sinkTo(DbFlinkSink.<Row>builder()
+        .url("jdbc:slackerdb://n1:5432/db").username("main").password("")
+        .table("ods.user_stats").sinkId("user_stats")
+        .columns("user_id", "orders", "amount")
+        .primaryKey("user_id")
+        .converter(RecordConverter.row())
+        .build());
+----
+
+规则：
+
+* **整行替换**：更新时整行重写，目标表里 Flink 没有声明的列会重新取默认值，而不是保留旧值。
+* **主键一致**：单机目标表有主键时，必须与 sink 的主键完全一致，否则作业启动时报错。DuckLake 的表没有主键，键的唯一性只由这个 sink 自己的写入保证，其他程序插入的重复键它不会处理。
+* **主键不能为 NULL**，否则任务失败。
+* **同一个键的顺序**：Flink SQL 由规划器按主键分区。DataStream 由 sink 自己在写入前按主键 `keyBy`；上游的顺序要由作业保证，例如同一个键的变更来自同一个 source 分区。
+* **更换主键**要同时更换 `sink.id`（换主键前留下的暂存表格式不同）。
+* **DuckLake 上的并发**：每次提交都包含删除，提交期间其他程序对这张表的任何写入（包括追加）都会与之冲突，冲突的一方提交失败。upsert 目标表最好只由这一个 sink 写入。
+
 [[flink-sink-id]]
 === sink.id
 
@@ -150,6 +199,6 @@ SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.
  WHERE table_schema = '__dbflink' AND table_name LIKE 'stg\_ods\_events\_\_%' ESCAPE '\';
 ----
 * **提交失败**：连接断开、节点暂不可服务（`57P03`）、被新主 fence（`25006`）、事务冲突，都会换新连接退避重试，提交是幂等的。重试用完后任务失败，Flink 从最近的 checkpoint 恢复，再次提交同一批数据，仍然不会重复。
-* **外部修改目标表**：在 DuckLake 上，其他程序对目标表做 `UPDATE` / `DELETE` 会与提交冲突，提交会重试；长时间持续修改会让提交一直失败。
+* **外部修改目标表**：在 DuckLake 上，其他程序对目标表做 `UPDATE` / `DELETE` 会与提交冲突，提交会重试；长时间持续修改会让提交一直失败。upsert 的提交本身包含删除，会反过来让同时写这张表的其他程序提交失败（见 <<flink-upsert>>）。
 * **暂存表丢失**：提交时发现暂存表既不存在、又没有提交记录（例如被手工删除），任务报错而不是悄悄丢数据。
 * **集群**：每次提交经主节点完成。checkpoint 间隔建议 10 秒以上，太短会产生大量小 Parquet 文件和元数据提交；小文件由 moraine 的自动维护合并（见 <<cluster-maintenance>>）。数据会写两次（暂存表一次、并入目标表一次）。

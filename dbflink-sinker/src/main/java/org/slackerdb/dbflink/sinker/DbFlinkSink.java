@@ -6,10 +6,12 @@ import org.apache.flink.api.connector.sink2.StatefulSinkWriter;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.SupportsCommitter;
 import org.apache.flink.api.connector.sink2.SupportsWriterState;
+import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.streaming.api.connector.sink2.CommittableMessage;
 import org.apache.flink.streaming.api.connector.sink2.SupportsPreCommitTopology;
+import org.apache.flink.streaming.api.connector.sink2.SupportsPreWriteTopology;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.slackerdb.dbflink.sinker.internal.ConnectionFactory;
 
@@ -22,7 +24,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Exactly-once Flink sink that appends to a SlackerDB table, on a single node or on DuckLake.
+ * Exactly-once Flink sink for a SlackerDB table, on a single node or on DuckLake: appends, or
+ * with a primary key applies a changelog (upsert).
  *
  * <pre>{@code
  * stream.sinkTo(DbFlinkSink.<Event>builder()
@@ -40,11 +43,17 @@ import java.util.Map;
  * tables of that checkpoint into the target table in one transaction. Rows become visible when
  * the checkpoint that contains them completes, so checkpointing must be enabled (without it,
  * rows are committed only when a bounded job ends).</p>
+ *
+ * <p>Upsert: set {@link Builder#primaryKey} (and {@link Builder#columns}); the converter's
+ * {@link RecordConverter#kind} gives the change kind, e.g. {@link RecordConverter#row()} for
+ * {@code Row}s. The sink keys its input by the primary key, so all changes of a key keep their
+ * order: keep that order upstream too (one source partition per key).</p>
  */
 public final class DbFlinkSink<IN> implements Sink<IN>,
         SupportsWriterState<IN, DbFlinkWriterState>,
         SupportsCommitter<DbFlinkCommittable>,
-        SupportsPreCommitTopology<DbFlinkCommittable, DbFlinkCommittable> {
+        SupportsPreCommitTopology<DbFlinkCommittable, DbFlinkCommittable>,
+        SupportsPreWriteTopology<IN> {
 
     private static final long serialVersionUID = 1L;
 
@@ -102,6 +111,15 @@ public final class DbFlinkSink<IN> implements Sink<IN>,
         return new DbFlinkCommittable.Serializer();
     }
 
+    /** Upsert: all changes of one key go to one writer subtask, in order. */
+    @Override
+    public DataStream<IN> addPreWriteTopology(DataStream<IN> input) {
+        if (!options.upsert() || !options.shuffleByPrimaryKey) {
+            return input;
+        }
+        return input.keyBy(new PrimaryKeySelector<>(converter, options.keyPositions), Types.STRING);
+    }
+
     /** Builder; {@code url}, {@code table}, {@code sinkId} and {@code converter} are required. */
     public static final class Builder<IN> {
         private String url;
@@ -118,6 +136,8 @@ public final class DbFlinkSink<IN> implements Sink<IN>,
         private long retryInitialBackoffMs = 1_000L;
         private long retryMaxBackoffMs = 30_000L;
         private Duration stateRetention = DbFlinkSinkOptions.DEFAULT_STATE_RETENTION;
+        private List<String> primaryKey;
+        private boolean shuffleByPrimaryKey = true;
         private RecordConverter<IN> converter;
 
         private Builder() {
@@ -208,6 +228,30 @@ public final class DbFlinkSink<IN> implements Sink<IN>,
             return this;
         }
 
+        /**
+         * Primary key columns, among {@link #columns}: turns the sink into an upsert sink that
+         * applies inserts, updates and deletes by this key. On a single node a target table with
+         * its own primary key must have exactly this key; DuckLake tables have none.
+         */
+        public Builder<IN> primaryKey(String... columns) {
+            this.primaryKey = Arrays.asList(columns);
+            return this;
+        }
+
+        public Builder<IN> primaryKey(List<String> columns) {
+            this.primaryKey = columns;
+            return this;
+        }
+
+        /**
+         * Upsert only: key the input by the primary key before the writers (default on). Turn it
+         * off only when the input is already partitioned by the key, as Flink SQL does.
+         */
+        public Builder<IN> shuffleByPrimaryKey(boolean shuffle) {
+            this.shuffleByPrimaryKey = shuffle;
+            return this;
+        }
+
         public Builder<IN> converter(RecordConverter<IN> converter) {
             this.converter = converter;
             return this;
@@ -224,7 +268,7 @@ public final class DbFlinkSink<IN> implements Sink<IN>,
             DbFlinkSinkOptions options = new DbFlinkSinkOptions(
                     new ConnectionFactory(url, username, password, properties), parts[0], parts[1], sinkId,
                     stagingSchema, columns, maxRows, maxBytes, commitRetries, retryInitialBackoffMs,
-                    retryMaxBackoffMs, stateRetention);
+                    retryMaxBackoffMs, stateRetention, primaryKey, shuffleByPrimaryKey);
             return new DbFlinkSink<>(options, converter);
         }
     }

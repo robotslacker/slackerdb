@@ -12,24 +12,31 @@ import org.slackerdb.dbflink.sinker.DbFlinkSink;
 import java.util.List;
 import java.util.function.Function;
 
-/** Append-only table sink; the planner rejects queries that produce updates or deletes. */
+/**
+ * Without a primary key an append-only sink (the planner rejects queries that produce updates or
+ * deletes); with one an upsert sink. The planner partitions the input by the key, so the sink
+ * does not shuffle again.
+ */
 final class SlackerDbDynamicTableSink implements DynamicTableSink {
 
     private final DataType physicalRowType;
     private final Function<RowDataConverter, DbFlinkSink<RowData>> sinkFactory;
     private final Integer parallelism;
+    private final boolean upsert;
 
     SlackerDbDynamicTableSink(DataType physicalRowType,
                               Function<RowDataConverter, DbFlinkSink<RowData>> sinkFactory,
-                              Integer parallelism) {
+                              Integer parallelism, boolean upsert) {
         this.physicalRowType = physicalRowType;
         this.sinkFactory = sinkFactory;
         this.parallelism = parallelism;
+        this.upsert = upsert;
     }
 
     @Override
     public ChangelogMode getChangelogMode(ChangelogMode requestedMode) {
-        return ChangelogMode.insertOnly();
+        // deletes need the key only
+        return upsert ? ChangelogMode.upsert(true) : ChangelogMode.insertOnly();
     }
 
     @Override
@@ -40,7 +47,7 @@ final class SlackerDbDynamicTableSink implements DynamicTableSink {
 
     @Override
     public DynamicTableSink copy() {
-        return new SlackerDbDynamicTableSink(physicalRowType, sinkFactory, parallelism);
+        return new SlackerDbDynamicTableSink(physicalRowType, sinkFactory, parallelism, upsert);
     }
 
     @Override

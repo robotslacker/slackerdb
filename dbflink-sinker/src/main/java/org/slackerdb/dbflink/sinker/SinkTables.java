@@ -81,6 +81,24 @@ final class SinkTables {
         return out;
     }
 
+    /** Primary key columns of the target, empty when it has none (always so on DuckLake). */
+    static List<String> primaryKey(Connection c, String schema, String table) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT unnest(constraint_column_names) FROM duckdb_constraints() "
+                        + "WHERE database_name = current_database() AND lower(schema_name) = lower(?) "
+                        + "AND lower(table_name) = lower(?) AND constraint_type = 'PRIMARY KEY'")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+        }
+        return out;
+    }
+
     /**
      * {@code CREATE SCHEMA IF NOT EXISTS}, retried: several writers may race to create it and in
      * DuckLake the losers get a commit conflict.

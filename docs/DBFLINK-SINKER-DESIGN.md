@@ -1,6 +1,6 @@
 # dbflink-sinker 模块设计（讨论稿）
 
-状态：第 2 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
+状态：第 3 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；**P2 已实现**：按主键 upsert（§5、§14）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
 
 已定（2026-12-14）：
 
@@ -116,24 +116,52 @@ COMMIT;
 
 数据在 **checkpoint 完成 + 一次提交** 之后才可见，端到端延迟 ≈ checkpoint 间隔。建议 10～60 秒；集群下每次提交要经主节点写 S3（单行约 12 ms），间隔过短会产生大量小 Parquet 文件和元数据提交。
 
-## 5. upsert / changelog
+## 5. upsert / changelog（P2 已实现）
 
-前提：Flink 表声明了 `PRIMARY KEY ... NOT ENFORCED`（DataStream 用 `keyColumns(...)`）。连接器在 sink 前自动 `keyBy(key)`，保证同一个 key 只进同一个子任务，子任务内用 `__seq` 记录到达顺序。
+前提：Flink 表声明了 `PRIMARY KEY ... NOT ENFORCED`，或 DataStream builder 调用 `primaryKey(...)`（必须同时给 `columns(...)`）。有主键即 upsert，没有即 P1 的追加，两者走同一套暂存表 + 0 号提交者。
 
-- writer 端：`-U` 丢弃（后面跟着 `+U`），`+I/+U` 记为 `__op='U'`，`-D` 记为 `__op='D'`；可选在缓冲内按 key 折叠，只留最后一条（`sink.upsert.pre-fold`，默认开）。
-- 提交事务（两种模式通用，不依赖主键与 MERGE 多分支）：
+**writer**
+
+- 暂存表在目标列之后多两列：`__dbflink_seq BIGINT`（本 writer 的写入顺序）、`__dbflink_del BOOLEAN`。CTAS 为 `SELECT <列>, 0::BIGINT AS __dbflink_seq, false AS __dbflink_del FROM <目标> LIMIT 0`。以 `__dbflink_` 开头的列名保留。
+- `RecordConverter.kind(record)` 给出变更类型（默认 `INSERT`；`RecordConverter.row()` 取 `Row.getKind()`，Flink SQL 取 `RowData.getRowKind()`）。`INSERT`/`UPDATE_AFTER` 写整行、`__dbflink_del=false`；`DELETE` 写 `true`；`UPDATE_BEFORE` 丢弃。没有主键时收到非 `INSERT` 记录让任务失败。
+- 主键列为 NULL 让任务失败。
+- 单机目标表有主键时（`duckdb_constraints()`），必须与 sink 主键集合相同，否则 writer 初始化失败（`42P10`）：按别的键删插会在提交时违反目标表主键，作业会反复失败。DuckLake 表没有约束，查询为空。
+- 未实现缓冲内按 key 折叠（原设想的 `sink.upsert.pre-fold`），留给 P3。
+
+**同一个 key 的顺序**
+
+- DataStream：`DbFlinkSink` 实现 `SupportsPreWriteTopology`，在 writer 前按主键 `keyBy`。key 是主键值的规范字符串（`PrimaryKeySelector`：`BigDecimal` 去掉尾零、`byte[]` 按内容），保证在所有任务里哈希一致。
+- Flink SQL：规划器按主键分区（`table.exec.sink.keyed-shuffle`，必要时加 `SinkUpsertMaterializer`），连接器关掉自己的 keyBy（`shuffleByPrimaryKey(false)`），避免再做一次 shuffle。`getChangelogMode` 返回 `ChangelogMode.upsert(true)`（删除只需要 key）。
+- 于是一个 checkpoint 里同一个 key 只出现在一个子任务的暂存表里，`__dbflink_seq` 只需要在子任务内可比较。
+
+**提交**（单机和 DuckLake 相同，不用 MERGE，也不依赖目标表主键）：
 
 ```sql
-CREATE TEMP TABLE __chg AS
-  SELECT * FROM (SELECT * FROM stg_a UNION ALL SELECT * FROM stg_b ...)
-  QUALIFY row_number() OVER (PARTITION BY k1, k2 ORDER BY __seq DESC) = 1;
-DELETE FROM <target> t USING __chg c WHERE t.k1 = c.k1 AND t.k2 = c.k2;
-INSERT INTO <target>(cols) SELECT cols FROM __chg WHERE __op = 'U';
+-- chg = (SELECT * FROM stg_a UNION ALL SELECT * FROM stg_b ...)，只含本次未记录的暂存表
+DELETE FROM <target> USING (SELECT DISTINCT k1, k2 FROM chg) AS __dbflink_k
+ WHERE <table>.k1 = __dbflink_k.k1 AND <table>.k2 = __dbflink_k.k2;
+INSERT INTO <target> BY NAME
+  SELECT * EXCLUDE (__dbflink_seq, __dbflink_del) FROM chg
+  QUALIFY row_number() OVER (PARTITION BY k1, k2 ORDER BY __dbflink_seq DESC) = 1 AND NOT __dbflink_del;
+-- 其后与 append 相同：记录状态表、DROP 暂存表、COMMIT
 ```
 
-  key 落在不同子任务里，不同子任务的 `__seq` 不可比较，但同一个 key 只来自一个子任务，所以 `PARTITION BY key ORDER BY __seq` 是正确的。
-- 单机且目标表有主键时可选 `INSERT OR REPLACE` + `DELETE` 代替 DELETE+INSERT（`sink.upsert.strategy=auto|delete-insert|replace`），先做基准再决定默认值。
-- **集群下的限制**（DuckLake 表级冲突）：同一张目标表上不能有其他会做 UPDATE/DELETE 的写者。外部作业改这张表，或两个 upsert sink 写同一张表，都会让提交反复冲突。文档里写明"一张 upsert 目标表只配一个 sink"；append 目标表没有这个限制，但外部的 DELETE/UPDATE 仍会让 append 提交冲突并重试。
+P2 前的 SQL 实测（`tools/dbflink-sinker/p0/Upsert.java`；单机有主键 / 单机无主键 / DuckLake，同一事务内对同一个 key 先 DELETE 后 INSERT）三者都正确，单机有主键时不会报主键冲突。
+
+**跨 checkpoint 的顺序**（§12 原第 3 问，已解决）：读 Flink 2.3.1 源码确认
+
+- `CommitterOperator.commitAndEmitCheckpoints` 遍历 `CommittableCollector.getCheckpointCommittablesUpTo`（`TreeMap.headMap`），**每个 checkpoint 调一次 `Committer.commit`，按 id 从小到大，前一个提交完才提交下一个**；
+- 恢复时 `initializeState` 里同步提交恢复出来的 committable；新 checkpoint 要等所有任务初始化完、对齐 barrier 才能完成，所以恢复出来的提交（无论落在哪个 committer 子任务上）一定先于任何新提交。
+
+因此后来的变更总是覆盖先前的，缩扩容恢复也一样。
+
+**语义上的取舍**（已写进用户手册）
+
+- 整行替换：更新时 Flink 没声明的目标列重新取默认值，不保留旧值。如果要"只改声明的列"，需要 UPDATE ... FROM + INSERT 两条语句，DuckLake 上多一次删除/改写，暂不做。
+- DuckLake 没有主键，键唯一只由这个 sink 自己保证。
+- 更换主键要同时更换 `sink.id`：旧暂存表没有两个记账列。
+- **集群下的限制**（DuckLake 表级冲突）：每次提交都有 DELETE，提交期间别的程序对这张表的任何写入（包括追加）都会冲突。手册写明"upsert 目标表只由这一个 sink 写入"。append 目标表没有这个限制，但外部的 DELETE/UPDATE 仍会让 append 提交冲突并重试。
+- 原设想的 `sink.upsert.strategy=replace`（单机 `INSERT OR REPLACE`）未做：DELETE+INSERT 两种模式通用，先在 P3 做基准再决定。
 
 ## 6. at-least-once 模式（不做）
 
@@ -201,7 +229,8 @@ dbflink-sinker/
     DbFlinkCommittable.java     + serializer（版本 1）
     DbFlinkWriterState.java     空状态（只为拿 checkpoint id）
     DbFlinkGlobalCommitter.java 幂等提交、退避重试
-    RecordConverter.java        记录 → 列值
+    RecordConverter.java        记录 → 列值与变更类型（RowKind）
+    PrimaryKeySelector.java     upsert：writer 前按主键 keyBy 的规范 key
     SinkTables.java             information_schema 查询与 DDL
     copy/                       PG binary COPY 编码（CopyBuffer、ColumnEncoders、PgNumeric）
     internal/                   连接、错误分类、标识符、暂存表命名
@@ -228,7 +257,7 @@ dbflink-sinker/
 |---|---|---|
 | P0 | SQL 能力验证（§8） | ✅ |
 | P1 | 模块；exactly-once append（单机 + DuckLake）；DataStream + SQL；错误分类与重试；进发行包 | ✅（§13）；moraine 多节点验证待做 |
-| P2 | upsert / changelog | 待做 |
+| P2 | upsert / changelog | ✅（§5、§14） |
 | P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | 待做 |
 | P4（可选） | 集群 append 零拷贝（`ducklake_add_data_files`）；Flink CDC Pipeline `DataSink` | 另行评审 |
 
@@ -236,7 +265,7 @@ dbflink-sinker/
 
 1. moraine 多节点集群（REST 模式）验证：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
 2. 集群下数据写两次（暂存表一次、并入一次）对吞吐的影响；是否值得做 P4 的零拷贝。
-3. P2 upsert 的提交顺序：committer 缩扩容恢复时，恢复的 committable 可能落到 0 号以外的子任务、与 0 号并发提交。append 不受影响（并发冲突会重试，顺序无关），upsert 需要严格按 checkpoint 顺序，要再设计。
+3. upsert 的写入量：每个 checkpoint 一次 DELETE + INSERT，DuckLake 上会留下删除文件；更新频繁的大表需要靠 moraine 维护合并，P3 度量。
 
 ## 13. P1 实现与测试（2026-12-14）
 
@@ -257,3 +286,17 @@ dbflink-sinker/
 - 服务端 COPY 的列清单不接受带引号的标识符（§4.1）；
 - 用 checkpoint id 判重对有界作业不成立，改用暂存表名（§4.2）；
 - 提交者侧按 label 清理遗留暂存表会误删，改为 writer 恢复时清理（§4.3）。
+
+## 14. P2 测试（2026-12-14）
+
+`mvn -pl dbflink-sinker test`：25 个测试全部通过，连跑 3 次结果一致。
+
+| 测试 | 单机 | DuckLake | 内容 |
+|---|---|---|---|
+| `UpsertJobTest.changelogIsAppliedExactlyOnceAcrossFailover` | ✅（目标表有主键） | ✅（无主键） | 1 个 source 分区产生 500 个 key 的 6000 次变更（插入、`-U/+U` 更新、最后一轮删除五分之一的 key），sink 按主键分到 3 个 writer，中途注入一次失败：最终 400 行，每个 key 是最后一次变更，被删的 key 不在，未声明列取默认值，无遗留暂存表，跨多个 checkpoint |
+| `targetPrimaryKeyMustMatch` | ✅ | — | 目标表主键与 sink 不一致，启动失败 |
+| `changelogNeedsPrimaryKey` | ✅ | — | 没有主键却收到 DELETE，任务失败，不写入 |
+| `nullKeyFailsTheJob` | ✅ | — | 主键为 NULL，任务失败 |
+| `builderChecksTheKey` | ✅ | | 缺 columns、主键不在列里、保留列名都在 build 时报错；大小写不敏感 |
+| `SlackerDbTableSinkTest.upsertWithSql` | ✅ | — | Flink SQL `GROUP BY` 聚合写主键表，并行度 2：37 个桶，计数与求和正确，跨多个 checkpoint |
+| `PrimaryKeySelectorTest` | ✅ | | 规范 key：小数尾零、字节数组、分隔、NULL 与空串 |
