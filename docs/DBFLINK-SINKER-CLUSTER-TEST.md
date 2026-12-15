@@ -1,6 +1,10 @@
-# dbflink-sinker 集群测试方案（moraine + S3）
+# dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 1 版（2026-12-15）。给执行测试的同事：照本文从头做到尾，把第 6 节要求的结果交回。设计见 `docs/DBFLINK-SINKER-DESIGN.md`，用户手册见 `docs/zh_cn/20-flink.adoc`（Flink）和 `docs/zh_cn/17-cluster.adoc`（集群）。
+状态：第 2 版（2026-12-15）。给执行测试的同事：照本文从头做到尾，把第 8 节要求的结果交回。
+
+- 环境就是之前跑 E24 的那套 PVE 虚拟机，机器的准备见 `tools/cluster-poc/e24/RUNBOOK-PVE.md`。
+- 设计见 `docs/DBFLINK-SINKER-DESIGN.md`。
+- 用户手册见 `docs/zh_cn/20-flink.adoc`（Flink）和 `docs/zh_cn/17-cluster.adoc`（集群）。
 
 ## 1. 要回答的问题
 
@@ -11,115 +15,334 @@
 3. **吞吐**：S3 上的吞吐，以及每次提交（把暂存表并入目标表）花多少时间。这决定要不要做 P4"集群零拷贝"（让暂存文件直接变成目标表的文件，省掉一次读写）。
 4. **存储**：数据写两次（暂存表一次、目标表一次）在 S3 上多占多少、多久清掉。
 
-## 2. 环境
+## 2. 机器
 
-### 2.1 版本
+沿用 E24 的 8 台 Rocky Linux 9.9 虚拟机，都用 root 操作。
 
-- SlackerDB：master 上包含本文档的提交或更新的版本。集群各节点和 Flink 用的 `slackerdb-dbflink-sinker-0.2.3.jar` 来自**同一次构建**。
-- 注意：比本文档早的构建缺少 `40003`、`72000` 两种错误的提交重试，B 组用例可能出现不该有的失败。
-- Flink：**2.3.1**（`flink-2.3.1-bin-scala_2.12.tgz`，从 Apache 镜像下载）。
-- JDK：17 或 21，Flink 机器和集群节点都要有。
+| IP | 名称 | 这次的角色 | 配置 |
+|---|---|---|---|
+| 192.168.6.11 | n1 | SlackerDB 集群节点，第一个启动，成为主节点 | 8 vCPU、32 GB |
+| 192.168.6.12 | n2 | SlackerDB 集群节点 | 8 vCPU、32 GB |
+| 192.168.6.13 | n3 | SlackerDB 集群节点 | 8 vCPU、32 GB |
+| 192.168.6.14 | n4 | **Flink**：JobManager 和 2 个 TaskManager；提交作业、核对结果都在这台上做 | 8 vCPU、32 GB |
+| 192.168.6.15、.16 | n5、n6 | 不用，确认上面没有 dbserver 在跑 | |
+| 192.168.6.17 | silo | S3（SILO，RUNBOOK-PVE 第 3 节已装好），这次用新的 bucket `flink` | 4 vCPU、16 GB |
+| 192.168.6.18 | driver | 编译、分发、故障注入（`chaos.sh`）、采集 CPU 和存储大小 | 4 vCPU、8 GB |
 
-构建（在能联网的开发机上，或者用离线包）：
+Flink 单独放在 n4，不和集群节点混用，否则 CPU 互相抢，吞吐数据没有意义。
 
+**下面每个命令块的开头都注明在哪台机器上执行**（driver 或 n4）。
+
+## 3. 准备环境
+
+### 3.1 前提（E24 时已做好，这里只检查）
+
+在 driver 上执行：
+
+```bash
+for ip in 11 12 13 14 17; do
+  ssh -o BatchMode=yes root@192.168.6.$ip 'echo "$(hostname): $(java -version 2>&1 | head -1)"'
+done
+for ip in 11 12 13; do
+  ssh root@192.168.6.$ip 'echo "$(hostname): $(ls ~/.duckdb/extensions/v2.0.1/linux_amd64/ | tr "\n" " ")"; sha256sum ~/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension | cut -c1-16'
+done
+ssh root@192.168.6.17 'systemctl is-active silo; df -h /data/silo | tail -1'
+mvn -v | head -1
 ```
-mvn -pl dbflink-sinker -am package -DskipTests
-# 产物：dbflink-sinker/target/slackerdb-dbflink-sinker-0.2.3.jar（已经带 JDBC 驱动）
+
+逐项核对：
+
+- **免密登录和 Java**：5 台都能免密登录，`java` 都是 21。不是的话按 RUNBOOK-PVE 第 1、2 节处理。
+- **扩展**：n1–n3 的扩展目录里都有 `httpfs.duckdb_extension` 和 `moraine.duckdb_extension`，并且三台 moraine 的 sha256 相同。
+  - 应为 E24 第三次上机用的 `a00c87ed…`。
+  - 如果负责人另外给了新的扩展，按 RUNBOOK-PVE 第 10 节的方法换上，三台必须一致，并记下 sha256。
+  - 缺 httpfs 时按 RUNBOOK-PVE 第 7 节处理。
+- **SILO 和磁盘**：silo 是 `active`，`/data/silo` 剩余空间至少 150 GB。这次所有用例加起来，在维护清理之前最多约占 100 GB。
+- **Maven**：driver 上是 3.9.16。
+
+**停掉 E24 留下的节点**，在 driver 上执行：
+
+```bash
+cd /root/slackerdb/tools/cluster-poc/e24 && ./e24.sh stop
+for ip in 11 12 13 14 15 16; do echo "192.168.6.$ip: $(ssh root@192.168.6.$ip 'pgrep -af "dbserver|E24" | grep -v pgrep' || echo none)"; done
 ```
 
-### 2.2 SlackerDB 集群
+每台都应显示 `none`。
 
-3 个节点，按用户手册第 17 章「moraine 集群」部署（S3、REST 端口、systemd `Restart=always`）。另外做到以下几点：
+### 3.2 编译
 
-| 项 | 设置 | 原因 |
+在 driver 上执行：
+
+```bash
+cd /root/slackerdb && git pull && git log -1 --oneline
+mvn -q -pl dbserver,dbflink-sinker -am package -DskipTests
+ls -l dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar dbflink-sinker/target/slackerdb-dbflink-sinker-0.2.3.jar
+```
+
+- 必须用 master 最新代码，`git log` 里要能看到 `test: dbflink-sinker cluster test on the PVE environment`。更早的代码缺少 `check sql`；再早的构建还缺少两种提交重试，B 组会出现不该有的失败。
+- 只编这两个模块，不需要 Node。
+- 记下 `git log -1 --oneline` 的输出，交回结果时要用。
+
+### 3.3 S3 凭据和 bucket
+
+在 driver 上执行。凭据就是 E24 时设的那一组，下面用 `<S3用户>`、`<S3密码>` 表示。凭据只放在 driver 的环境变量和节点上权限为 600 的 `/opt/slackerdb/s3.env` 里（3.4 节写入），**不要写进仓库里的任何文件**：
+
+```bash
+export AWS_ACCESS_KEY_ID='<S3用户>' AWS_SECRET_ACCESS_KEY='<S3密码>'
+curl -s -o /dev/null -w '%{http_code}\n' --aws-sigv4 "aws:amz:us-east-1:s3" \
+  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT http://192.168.6.17:9000/flink
+```
+
+返回 `200` 表示建好了；bucket 已经存在时返回 `409`，也可以。
+
+### 3.4 部署集群节点 n1–n3
+
+每台节点的部署内容：
+
+- **程序**：`/opt/slackerdb/jlib/` 下的 standalone jar；
+- **配置**：`/opt/slackerdb/node.conf`；
+- **服务**：systemd 服务 `slackerdb`，进程退出后自动重启。B 组靠 `kill -9` 注入故障，这一点是必须的；
+- **日志**：`/opt/slackerdb/logs/node.log`。
+
+在 driver 上执行（同一个终端里，`AWS_*` 已经 export）：
+
+```bash
+cd /root/slackerdb
+P=f1        # 本轮数据在 bucket 里的前缀；要从头重来（新的 catalog、新的数据）时换成 f2、f3…
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h 'systemctl stop slackerdb 2>/dev/null; mkdir -p /opt/slackerdb/jlib /opt/slackerdb/logs; rm -f /opt/slackerdb/logs/node.log'
+  scp -q dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar $h:/opt/slackerdb/jlib/
+  ssh $h "umask 077; printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' '$AWS_ACCESS_KEY_ID' '$AWS_SECRET_ACCESS_KEY' > /opt/slackerdb/s3.env"
+  ssh $h 'cat > /opt/slackerdb/node.conf' <<EOF
+data=lake
+data_dir=:ducklake:
+ducklake_meta=moraine:s3://flink/$P/lake?rest_port=18432
+ducklake_path=us-east-1:http://192.168.6.17:9000/flink/$P/data/
+bind=192.168.6.$ip
+port=5432
+threads=8
+memory_limit=16GB
+cluster.moraine_cache_memory=1GB
+log=CONSOLE,/opt/slackerdb/logs/node.log
+log_level=INFO
+EOF
+  ssh $h 'cat > /etc/systemd/system/slackerdb.service' <<'EOF'
+[Unit]
+Description=SlackerDB node (dbflink-sinker cluster test)
+After=network-online.target
+[Service]
+EnvironmentFile=/opt/slackerdb/s3.env
+WorkingDirectory=/opt/slackerdb
+ExecStart=/usr/bin/java -Xmx6g -jar /opt/slackerdb/jlib/slackerdb-dbserver-0.2.3-standalone.jar start --conf /opt/slackerdb/node.conf
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+EOF
+  ssh $h 'systemctl daemon-reload && echo "$(hostname) deployed"'
+done
+```
+
+说明：
+
+- 密码里不要有单引号，否则上面写 `s3.env` 那一行会出错。
+- 配置按用户手册第 17 章，几处取值的原因：
+
+| 项 | 取值 | 原因 |
 |---|---|---|
-| `threads` | 等于 CPU 核数 | 默认值按内存算，可能只有 2 个线程，提交时的 `INSERT ... SELECT` 会很慢 |
-| `-Xmx` | 至少 4g | 服务端把每次 COPY 的数据整个放在堆里：写入子任务数 × 64 MB，8 个写入子任务就是 512 MB |
-| `memory_limit`、`cluster.moraine_cache_memory` | 按第 17 章「内存规划」显式设置 | 避免内存一直涨 |
-| 租约参数 | 保持默认 | 换主约 6–10 秒；如果改过，记录在结果里 |
-| 自动维护 | 保持默认 | 每 10 分钟一次，过期 1 小时前的快照；D 组要观察它 |
+| `threads=8` | 等于 vCPU 数 | 默认值按内存算只有 2 个线程，提交时的 `INSERT ... SELECT` 会很慢（E24 诊断） |
+| `-Xmx6g` | | 服务端把每次 COPY 的数据整个放在堆里：写入子任务数 × 64 MB，8 个写入子任务就是 512 MB |
+| `memory_limit=16GB`、`moraine_cache_memory=1GB` | | 进程内存上限约 6 + 16 + 1 + 0.3 ≈ 23 GB，低于 32 GB 的 80% |
+| 租约参数 | 默认（1 / 3 / 5 秒） | 换主约 6–10 秒 |
+| 自动维护 | 默认（每 10 分钟，过期 1 小时前的快照） | D 组要观察它，所以**不要**像 E24 那样关掉 |
 
-记录每个节点的 CPU 核数、内存、网卡带宽，以及 S3 的类型和地址（SILO、MinIO 或 AWS）。
+**启动**：先启动 n1，等它成为主节点，再启动 n2、n3。在 driver 上执行：
 
-### 2.3 Flink
-
-**单独一台机器**（建议 8 核以上），JobManager 和 TaskManager 都放在这台机器上，**不要和集群节点混用**，否则 CPU 互相抢，吞吐数据没有意义。
-
-1. 解压 Flink 2.3.1，把 `slackerdb-dbflink-sinker-0.2.3.jar` 复制到 `$FLINK_HOME/lib/`。
-2. `conf/config.yaml` 里改这几项（其余保持默认）：
-
-   ```yaml
-   jobmanager.memory.process.size: 2g
-   taskmanager.memory.process.size: 8g
-   taskmanager.numberOfTaskSlots: 8
-   rest.bind-address: 0.0.0.0
-   execution.checkpointing.dir: file:///data/flink/checkpoints
-   execution.checkpointing.savepoint-dir: file:///data/flink/savepoints
-   ```
-
-   重启策略不用配：开启了 checkpoint 时默认是 exponential-delay，无限次重试，初始等 1 秒，最长 60 秒。
-
-3. 启动两个 TaskManager。B1 要杀掉其中一个，作业需要用另一个继续运行：
-
-   ```
-   bin/start-cluster.sh
-   bin/taskmanager.sh start
-   ```
-
-   打开 Web UI（`http://<flink 机器>:8081`），确认有 2 个 TaskManager、16 个 slot。
-
-### 2.4 测试工具
-
-测试工具在 `tools/dbflink-sinker/cluster/` 目录下：
-
-- `ClusterJob.java`：Flink 作业。数据源是 id 1..N 的序列（`fromSequence`，恢复时 exactly-once），每个 id 生成一行固定的值，所以写完后可以精确核对。
-- `ClusterCheck.java`：建表，并在作业结束后核对。
-- `chaos.sh`：按随机时间杀集群节点。
-
-在 Flink 机器上编译：
-
-```
-cd tools/dbflink-sinker/cluster
-mkdir -p classes
-javac -proc:none -d classes -cp "$FLINK_HOME/lib/*" *.java
-jar cf cluster-test.jar -C classes .
+```bash
+ssh root@192.168.6.11 'systemctl enable --now slackerdb'
+until ssh root@192.168.6.11 "grep -q 'is primary for term' /opt/slackerdb/logs/node.log"; do sleep 2; done; echo "n1 is primary"
+for ip in 12 13; do ssh root@192.168.6.$ip 'systemctl enable --now slackerdb'; done
+for ip in 12 13; do until ssh root@192.168.6.$ip "grep -q 'serves as a member of term' /opt/slackerdb/logs/node.log"; do sleep 2; done; echo "192.168.6.$ip joined"; done
 ```
 
-下面用到这几个变量：
+超过 2 分钟还没有输出时，看那台节点的日志：`ssh root@192.168.6.11 tail -50 /opt/slackerdb/logs/node.log`。常见原因有：
 
+- 凭据错；
+- bucket 不存在；
+- 连不上 silo；
+- 缺 httpfs。
+
+**谁是主节点**：用 3.7 节的 `role` 查。每台显示的是它最近一次的身份，例如：
+
+....
+192.168.6.11 is primary for term 1
+192.168.6.12 serves as a member of term 1
+192.168.6.13 serves as a member of term 1
+....
+
+显示 `leaves term N` 时，表示这台刚交出主节点，还没重新加入。
+
+### 3.5 部署 Flink（n4）
+
+**在 driver 上**，把 sinker jar 和测试工具发到 n4：
+
+```bash
+cd /root/slackerdb
+ssh root@192.168.6.14 'mkdir -p /opt/flink-test'
+scp -q dbflink-sinker/target/slackerdb-dbflink-sinker-0.2.3.jar root@192.168.6.14:/opt/flink-test/
+scp -q -r tools/dbflink-sinker/cluster/*.java root@192.168.6.14:/opt/flink-test/
 ```
+
+**在 n4 上**（`ssh root@192.168.6.14`），安装 Flink 2.3.1：
+
+```bash
+dnf install -y java-21-openjdk-devel        # 编译测试工具要用 javac
+cd /opt
+curl -fLO https://archive.apache.org/dist/flink/flink-2.3.1/flink-2.3.1-bin-scala_2.12.tgz
+curl -fLO https://archive.apache.org/dist/flink/flink-2.3.1/flink-2.3.1-bin-scala_2.12.tgz.sha512
+sha512sum -c flink-2.3.1-bin-scala_2.12.tgz.sha512     # OK
+tar -xzf flink-2.3.1-bin-scala_2.12.tgz
+cp /opt/flink-test/slackerdb-dbflink-sinker-0.2.3.jar /opt/flink-2.3.1/lib/
+mkdir -p /data/flink/checkpoints /data/flink/savepoints
+```
+
+`sha512sum -c` 报格式错误时，用 `sha512sum flink-2.3.1-bin-scala_2.12.tgz` 算出来，与 `.sha512` 文件里的值人工比对。
+
+先备份原来的 `conf/config.yaml`，再整个换成下面的内容：
+
+```bash
+cd /opt/flink-2.3.1
+cp conf/config.yaml conf/config.yaml.orig
+cat > conf/config.yaml <<'EOF'
+jobmanager.rpc.address: localhost
+jobmanager.rpc.port: 6123
+jobmanager.bind-host: localhost
+jobmanager.memory.process.size: 2g
+taskmanager.bind-host: localhost
+taskmanager.host: localhost
+taskmanager.numberOfTaskSlots: 8
+taskmanager.memory.process.size: 8g
+parallelism.default: 4
+rest.address: localhost
+rest.bind-address: 0.0.0.0
+execution.checkpointing.dir: file:///data/flink/checkpoints
+execution.checkpointing.savepoint-dir: file:///data/flink/savepoints
+EOF
+```
+
+- `rest.bind-address: 0.0.0.0`：让 driver 也能访问 Web UI 和 REST 接口（`http://192.168.6.14:8081`）。
+- 重启策略不用配：开启了 checkpoint 时默认是 exponential-delay，无限次重试，初始等 1 秒，最长 60 秒。
+- 内存：2 个 TaskManager 各 8 GB，加 JobManager 2 GB，共 18 GB。
+
+启动 JobManager 和**两个** TaskManager。B1 要杀掉其中一个，作业要能用另一个继续运行：
+
+```bash
+bin/start-cluster.sh
+bin/taskmanager.sh start
+sleep 10; curl -s http://localhost:8081/overview; echo
+```
+
+输出里应有 `"taskmanagers":2`、`"slots-total":16`。
+
+**编译测试工具**（在 n4 上）：
+
+```bash
+cd /opt/flink-test
+mkdir -p classes && javac -proc:none -d classes -cp "/opt/flink-2.3.1/lib/*" *.java && jar cf cluster-test.jar -C classes .
+```
+
+工具有三个：
+
+- `ClusterJob`：Flink 作业。数据源是 id 1..N 的序列（`fromSequence`，恢复时 exactly-once），每个 id 生成一行固定的值，所以写完后可以精确核对。
+- `ClusterCheck`：建表、作业结束后核对，也能执行任意 SQL。
+- `chaos.sh`：按随机时间杀集群节点，在 driver 上用（`/root/slackerdb/tools/dbflink-sinker/cluster/chaos.sh`）。
+
+**在 n4 上写一个环境文件**，以后每开一个终端都先 `cd /opt/flink-test && . ./env.sh`，n4 上的命令都在这个目录下执行：
+
+```bash
+cat > /opt/flink-test/env.sh <<'EOF'
 export FLINK_HOME=/opt/flink-2.3.1
-export SINKER=$FLINK_HOME/lib/slackerdb-dbflink-sinker-0.2.3.jar
-export CT=$PWD/cluster-test.jar
-export URL='jdbc:slackerdb://n1:5432,n2:5432,n3:5432/lake?loadBalanceHosts=true&connectTimeout=5&socketTimeout=300'
-alias check='java -Xmx4g -cp "$SINKER:$CT" ClusterCheck'
-alias job='$FLINK_HOME/bin/flink run -d -c ClusterJob $CT'
+export SINKER=/opt/flink-test/slackerdb-dbflink-sinker-0.2.3.jar
+export CT=/opt/flink-test/cluster-test.jar
+export URL='jdbc:slackerdb://192.168.6.11:5432,192.168.6.12:5432,192.168.6.13:5432/lake?loadBalanceHosts=true&connectTimeout=5&socketTimeout=300'
+check() { java -Xmx8g -cp "$SINKER:$CT" ClusterCheck "$@"; }
+job()   { "$FLINK_HOME/bin/flink" run -d -c ClusterJob "$CT" "$@"; }
+dur()   { curl -s "http://localhost:8081/jobs/$1" | grep -o '"duration":[0-9]*'; }
+logs()  { grep -h "dbflink-sinker \[$1\]" "$FLINK_HOME"/log/flink-*-taskexecutor-*.log; }
+EOF
+cd /opt/flink-test && . ./env.sh
 ```
 
-- `n1..n3` 换成节点地址，`lake` 换成集群配置里的 `data`。
-- `loadBalanceHosts=true` 让各个写入子任务分散连到不同节点。
+- `loadBalanceHosts=true` 让各个写入子任务分散连到 3 台节点。
 - `socketTimeout=300`：节点被冻结时，连接要靠这个超时才会断开；300 秒比任何一次提交都长。
-- 用户和密码默认是 `main` 和空密码；不一样时，`check` 和 `job` 都加 `--user`、`--password`。
 
-### 2.5 每个用例的固定步骤
+### 3.6 冒烟测试
+
+在 n4 上执行：
+
+```bash
+cd /opt/flink-test && . ./env.sh
+check sql --url "$URL" "SELECT 1 AS ok"
+check prepare --url "$URL" --mode append --table smoke --sink-id smoke
+job --url "$URL" --mode append --table smoke --sink-id smoke --rows 1000000
+# 等 Web UI（http://192.168.6.14:8081）上作业变成 FINISHED，约半分钟
+check verify --url "$URL" --mode append --table smoke --sink-id smoke --rows 1000000
+logs smoke
+```
+
+预期：
+
+- `verify` 最后一行是 `RESULT PASS`；
+- `logs` 显示若干行 `committed … rows into ct.smoke in N ms`。
+
+冒烟测试不过，先别做后面的用例，把输出交回。
+
+### 3.7 driver 上的工作目录和命令
+
+driver 上的输出都放在 `/root/flink-test`。在 driver 上写一个环境文件，以后每开一个终端都先 `. /root/flink-test/env.sh`：
+
+```bash
+mkdir -p /root/flink-test
+cat > /root/flink-test/env.sh <<'EOF'
+cd /root/flink-test
+P=f1     # 与 3.4 节部署时用的前缀相同
+CHAOS=/root/slackerdb/tools/dbflink-sinker/cluster/chaos.sh
+# 3 台节点各自最近一次的身份
+role() { for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "grep -hoE '(is primary for|serves as a member of|leaves) term [0-9]+' /opt/slackerdb/logs/node.log | tail -1")"; done; }
+# 当前主节点的 IP
+primary() { role | awk '/is primary/ {print $1}'; }
+# 每 5 秒记录 n1–n4 的 CPU，用法：cpu > cpu-c1w4a.log，用例结束后 Ctrl-C
+cpu() { while true; do for ip in 11 12 13 14; do echo "$(date +%T) 192.168.6.$ip $(ssh root@192.168.6.$ip "top -bn1 | grep '^%Cpu'")"; done; sleep 5; done; }
+# 本轮数据在 SILO 上占的空间（字节）
+size() { ssh root@192.168.6.17 "du -sb /data/silo/flink/$P" | cut -f1; }
+EOF
+. /root/flink-test/env.sh
+role
+```
+
+`role` 应显示 n1 是主节点、n2 和 n3 是成员。
+
+## 4. 每个用例的固定步骤
+
+以下都在 n4 的 `/opt/flink-test` 目录下执行，先 `cd /opt/flink-test && . ./env.sh`。
 
 1. **建表**：`check prepare --url "$URL" --mode <模式> --table <表> --sink-id <id>`
    - 在 schema `ct` 下重建目标表，并清掉这个 sink.id 以前的提交记录。
    - **每个用例都用新的表名和 sink.id**，表名和 sink.id 都只用小写字母、数字和下划线。
-2. **提交作业**：`job --url "$URL" --mode <模式> --table <表> --sink-id <id> --rows <N> [其他参数]`，记下返回的 JobID。
+2. **提交作业**：`job --url "$URL" --mode <模式> --table <表> --sink-id <id> --rows <N> [其他参数]`，记下输出的 JobID。
 3. **等作业结束**：Web UI 上作业状态变成 FINISHED。
 4. **核对**：`check verify --url "$URL" --mode <模式> --table <表> --sink-id <id> --rows <N> [--keys K]`
    - 最后一行必须是 `RESULT PASS`。
-   - 要核对的值包括：总行数、去重后的 id 数、各列的和、每行内容与 id 是否一致、有没有遗留暂存表、状态表里记录的行数。
-5. **取作业耗时**：`curl -s http://<flink 机器>:8081/jobs/<JobID> | grep -o '"duration":[0-9]*'`，单位毫秒。吞吐 = N ÷ 耗时。
-6. **取提交日志**：
-   ```
-   grep -h "dbflink-sinker \[<id>\]" $FLINK_HOME/log/flink-*-taskexecutor-*.log
-   ```
-   日志里有三种行：
+   - 核对的内容有：总行数、去重后的 id 数、各列的和、每行内容与 id 是否一致、有没有遗留暂存表、状态表里记录的行数。
+5. **取作业耗时**：`dur <JobID> | tee -a <用例>-dur.txt`，单位毫秒。吞吐 = N ÷ 耗时。
+6. **取提交日志**：`logs <sink.id>`。日志里有三种行：
    - `committed … rows … in N ms`：每个 checkpoint 一行，N 是提交耗时；
    - `commit attempt … failed, retrying`：提交失败后重试；
    - `drops leftover staging table`：恢复时清理遗留的暂存表。
+
+每个用例的输出都保存下来，例如 `check verify ... | tee a1-verify.txt`、`logs a1 > a1-logs.txt`。
 
 `job` 的参数：
 
@@ -136,7 +359,7 @@ alias job='$FLINK_HOME/bin/flink run -d -c ClusterJob $CT'
 
 `check verify` 的 `--rows`、`--keys` 必须与 `job` 用的相同。
 
-## 3. A 组：无故障的正确性
+## 5. A 组：无故障的正确性
 
 | 用例 | 表 / sink.id | 作业参数 | verify |
 |---|---|---|---|
@@ -146,151 +369,225 @@ alias job='$FLINK_HOME/bin/flink run -d -c ClusterJob $CT'
 
 例：
 
-```
+```bash
 check prepare --url "$URL" --mode append --table a1 --sink-id a1
 job --url "$URL" --mode append --table a1 --sink-id a1 --rows 20000000
-check verify --url "$URL" --mode append --table a1 --sink-id a1 --rows 20000000
+# FINISHED 之后
+check verify --url "$URL" --mode append --table a1 --sink-id a1 --rows 20000000 | tee a1-verify.txt
 ```
 
 预期：
 
 - 三个用例都是 `RESULT PASS`。
 - A3 的 `info` 行里 staged rows 远小于 2000 万。同一个主键在一个缓冲里只写最后一次，每个 checkpoint 约为 写入子任务数 × 1000。
-- 作业期间在任一节点执行下面的语句，应该只看到当前 checkpoint 的暂存表；作业结束后为 0：
+- 作业运行期间执行下面的语句，应该只看到当前 checkpoint 的暂存表；作业结束后，`stg_` 开头的表一张都没有：
 
-  ```sql
-  SELECT table_name FROM information_schema.tables WHERE table_schema = '__dbflink';
+  ```bash
+  check sql --url "$URL" "SELECT table_name FROM information_schema.tables WHERE table_schema = '__dbflink'"
   ```
 
-## 4. B 组：故障与 exactly-once
+## 6. B 组：故障与 exactly-once
 
 B 组的作业都要限速，让作业运行 5 分钟以上。故障注入完、集群恢复后，等作业自己跑到 FINISHED，再 verify。
 
+- 作业在 n4 上提交和核对；
+- 故障在 driver 上注入（B1 除外，B1 在 n4 上）；
+- 注入前后各在 driver 上执行一次 `role | tee -a <用例>-role.log`。
+
 **预期的正常现象**（不算失败，但要记录）：
 
-- 写入子任务连接的节点被杀，或者这个节点正在换主时，COPY 失败，**整个作业重启**，在 Web UI 的 Exceptions 页能看到。这是设计如此：COPY 结果未知时，在写入端重试可能把同一批数据写两次，所以改由 Flink 从最近的 checkpoint 恢复。
-- 提交失败时，日志里有 `commit attempt N failed, retrying in … ms`，常见的 SQLSTATE 是 `08006`、`57P03`、`25006`、`40003`、`40001`，或者消息里有 `Failed to commit`。
-- 作业恢复时，可能出现 `drops leftover staging table`。
+- **作业重启**：写入子任务连接的节点被杀，或者这个节点正在换主时，COPY 失败，**整个作业重启**，在 Web UI 的 Exceptions 页能看到。这是设计如此：COPY 结果未知时，在写入端重试可能把同一批数据写两次，所以改由 Flink 从最近的 checkpoint 恢复。
+- **提交重试**：日志里有 `commit attempt N failed, retrying in … ms`。常见的 SQLSTATE 是 `08006`、`57P03`、`25006`、`40003`、`40001`，或者消息里有 `Failed to commit`。
+- **清理暂存表**：作业恢复时，日志里可能出现 `drops leftover staging table`。
 
 **算失败的情况**：
 
 - verify 不是 `RESULT PASS`，例如重复、缺行，或者留下了暂存表；
-- 集群恢复后作业 10 分钟内仍然没有回到 RUNNING；
+- 集群恢复后，作业 10 分钟内仍然没有回到 RUNNING；
 - 日志里有 `Staging table … is missing and was never committed`；
 - 作业因 `failed to commit … after N attempt(s)` 失败后，恢复时仍然失败。
 
 | 用例 | 表 / sink.id | 作业参数 | 故障注入 |
 |---|---|---|---|
-| B1 杀 TaskManager | `b1` | `--mode append --rows 30000000 --rate 100000` | 运行约 1 分钟后：`jps` 找到一个 `TaskManagerRunner`，`kill -9 <pid>`；作业在另一个 TaskManager 上恢复后，`bin/taskmanager.sh start` 补回一个 |
-| B2 杀主节点 | `b2` | 同上 | 从节点日志或 S3 租约对象确认谁是主节点（第 17 章「运维与排查」），每隔约 1 分钟对**当前主节点** `kill -9`，共 3 次 |
-| B3 杀成员节点 | `b3` | 同上 | 对一个成员节点 `kill -9`，共 3 次，每次间隔约 1 分钟 |
-| B4 计划内停主 | `b4` | 同上 | 在主节点上 `systemctl stop <服务>`，30 秒后再 start，共 2 次 |
-| B5 随机杀节点 | `b5` | `--mode append --rows 200000000 --rate 100000 --checkpoint 30000`（约 35 分钟） | `NODES="n1 n2 n3" ROUNDS=15 MIN=60 MAX=150 ./chaos.sh \| tee b5-chaos.log` |
-| B5b 提交中途杀节点 | `b5b` | `--mode append --rows 300000000 --checkpoint 60000`（不限速） | 同 B5，`ROUNDS=10`。不限速、间隔 60 秒，每次提交要并入几千万行、持续数秒，随机注入的故障有很大概率落在提交过程中 |
+| B1 杀 TaskManager | `b1` | `--mode append --rows 30000000 --rate 100000` | 见下文 |
+| B2 杀主节点 | `b2` | 同上 | 见下文 |
+| B3 杀成员节点 | `b3` | 同上 | 见下文 |
+| B4 计划内停主 | `b4` | 同上 | 见下文 |
+| B5 随机杀节点 | `b5` | `--mode append --rows 200000000 --rate 100000 --checkpoint 30000`（约 35 分钟） | `chaos.sh`，`ROUNDS=15 MIN=60 MAX=150` |
+| B5b 提交中途杀节点 | `b5b` | `--mode append --rows 300000000 --checkpoint 60000`（不限速） | `chaos.sh`，`ROUNDS=10 MIN=60 MAX=150` |
 | B6 savepoint 重启 | `b6` | `--mode append --rows 30000000 --rate 100000` | 见下文 |
-| B7 upsert + 随机杀节点 | `b7` | `--mode upsert --rows 100000000 --rate 100000 --keys 100000` | `ROUNDS=10 MIN=60 MAX=120 ./chaos.sh`；verify 加 `--keys 100000` |
-| B8 杀 Flink 与杀节点同时 | `b8` | 同 B1 | 同一时刻 `kill -9` 一个 TaskManager 和主节点 |
+| B7 upsert + 随机杀节点 | `b7` | `--mode upsert --rows 100000000 --rate 100000 --keys 100000` | `chaos.sh`，`ROUNDS=10 MIN=60 MAX=120`；verify 加 `--keys 100000` |
+| B8 同时杀 Flink 和主节点 | `b8` | 同 B1 | 见下文 |
 
-`chaos.sh` 默认在节点上执行 `pkill -9 -f slackerdb-dbserver`，靠 systemd 重启进程。如果进程名不同，用 `KILL_CMD` 改成你们环境的命令。它的输出（每次杀了哪个节点、什么时间）要随结果一起交回。
+各用例的故障注入：
 
-**B6 的步骤**：
+- **B1**（在 n4 上）：作业运行约 1 分钟后，杀掉最新启动的那个 TaskManager。作业在另一个 TaskManager 上恢复后，再补回一个：
 
-```
+  ```bash
+  pkill -9 -n -f 'TaskManagerRunne[r]'
+  # 作业恢复 RUNNING 后
+  $FLINK_HOME/bin/taskmanager.sh start
+  ```
+
+- **B2**（在 driver 上）：杀**当前**主节点，每隔约 1 分钟一次，共 3 次。每次都要重新查主节点是谁，因为换主后是另一台：
+
+  ```bash
+  p=$(primary); echo "kill primary $p"; ssh root@$p "pkill -9 -f 'slackerdb-dbserve[r]'"
+  ```
+
+- **B3**（在 driver 上）：用 `role` 找一个成员节点（不是主节点的那台），`ssh root@<成员IP> "pkill -9 -f 'slackerdb-dbserve[r]'"`，每隔约 1 分钟一次，共 3 次。
+- **B4**（在 driver 上）：计划内停止主节点，30 秒后再启动，共 2 次：
+
+  ```bash
+  p=$(primary); ssh root@$p 'systemctl stop slackerdb'; sleep 30; ssh root@$p 'systemctl start slackerdb'
+  ```
+
+- **B5、B5b、B7**（在 driver 上）：
+
+  ```bash
+  NODES="root@192.168.6.11 root@192.168.6.12 root@192.168.6.13" ROUNDS=15 MIN=60 MAX=150 $CHAOS | tee b5-chaos.log
+  ```
+
+  - `ROUNDS`、`MIN`、`MAX` 按上表改。
+  - `chaos.sh` 每轮随机挑一台节点 `kill -9`，由 systemd 在 2 秒后重启进程。它的输出（每次杀了哪台、什么时间）要交回。
+  - B5b 不限速、checkpoint 间隔 60 秒，每次提交要并入几千万行、持续数秒，所以随机注入的故障有很大概率落在提交过程中。
+
+- **B8**（在 driver 上）：同一时刻杀一个 TaskManager 和主节点：
+
+  ```bash
+  p=$(primary); ssh root@192.168.6.14 "pkill -9 -n -f 'TaskManagerRunne[r]'" & ssh root@$p "pkill -9 -f 'slackerdb-dbserve[r]'"; wait
+  # 作业恢复后，在 n4 上补回 TaskManager：$FLINK_HOME/bin/taskmanager.sh start
+  ```
+
+**B6 的步骤**（在 n4 上）：
+
+```bash
 check prepare --url "$URL" --mode append --table b6 --sink-id b6
 job --url "$URL" --mode append --table b6 --sink-id b6 --rows 30000000 --rate 100000
-# 约 1 分钟后：停止作业并做 savepoint，输出里有 savepoint 路径
+# 约 1 分钟后：停止作业并做 savepoint，输出里有 savepoint 的路径
 $FLINK_HOME/bin/flink stop --savepointPath file:///data/flink/savepoints <JobID>
-# 先查一次目标表的行数并记下（应该小于 3000 万）
-# 从 savepoint 重启，参数必须与第一次完全相同
+check sql --url "$URL" "SELECT count(*) FROM ct.b6"        # 记下行数，应小于 3000 万
+# 从 savepoint 重启，参数必须与第一次相同
 $FLINK_HOME/bin/flink run -d -s <savepoint 路径> -c ClusterJob $CT --url "$URL" --mode append --table b6 --sink-id b6 --rows 30000000 --rate 100000
-# 结束后照常 verify
+# FINISHED 之后照常 verify
 ```
 
-再重复一次，第二次在 savepoint 之后改 `--writers 2` 重启（缩容）。verify 仍须 PASS。
+再用表和 sink.id `b6b` 完整做一遍。第二次从 savepoint 重启时加 `--writers 2`（缩容，其余参数不变），verify 仍须 PASS。
 
 **每个 B 用例要记录**：
 
-- 故障注入的时间点；
+- 故障注入的时间点，以及注入前后的 `role` 输出；
 - 作业重启次数（Web UI 的 Exceptions 页或 Overview 页）；
 - 每次从故障到作业恢复 RUNNING 用了多久；
 - verify 的完整输出；
-- 用 2.5 第 6 步的 grep 取出所有 `retrying`、`drops leftover` 行。
+- `logs <sink.id>` 的输出。
 
-## 5. C 组与 D 组：吞吐和存储
+## 7. C 组与 D 组：吞吐和存储
 
-C 组每个用例跑 2 遍取平均。跑之前记录 S3 bucket 里数据路径的大小（用 `mc du`、`aws s3 ls --summarize --recursive` 或存储自带的统计）。
+C 组每个用例跑 2 遍取平均。每个用例开始前，在 driver 上记一次 `size`，并开着 `cpu > cpu-<用例>.log`，用例结束后停掉。
 
 | 用例 | 作业参数 | 记录 |
 |---|---|---|
-| C1 写入子任务数 | `--mode append --rows 50000000 --parallelism 8 --writers 1`，再分别用 2、4、8 | 吞吐；各节点 CPU；提交耗时（`in N ms`）的最大值和中位数 |
-| C2 缓冲大小 | `--writers 4`，`--max-rows` 分别为 100000、500000（默认）、1000000 | 吞吐 |
-| C3 checkpoint 间隔 | `--writers 4`，`--checkpoint` 分别为 10000、30000、60000 | 吞吐；提交耗时；目标表的数据文件个数（见下） |
+| C1 写入子任务数 | `--mode append --rows 50000000 --parallelism 8 --writers 1`，再分别用 2、4、8 | 吞吐；各节点 CPU；提交耗时（`in N ms`）的中位数和最大值 |
+| C2 缓冲大小 | `--mode append --rows 50000000 --parallelism 8 --writers 4`，`--max-rows` 分别为 100000、500000（默认）、1000000 | 吞吐 |
+| C3 checkpoint 间隔 | `--mode append --rows 50000000 --parallelism 8 --writers 4`，`--checkpoint` 分别为 10000、30000、60000 | 吞吐；提交耗时；目标表的数据文件个数（见下） |
 | C4 upsert 热点主键 | `--mode upsert --rows 20000000 --keys 1000 --writers 4` | 每秒变更数 = rows ÷ 耗时 |
-| C5 upsert 分散主键 | `--mode upsert --rows 20000000 --keys 5000000 --writers 4`（verify 加 `--keys 5000000`；每个主键 4 次变更，大多不在同一个缓冲里） | 同上 |
-| C6 只连一个节点 | 同 C1 的 `--writers 4`，但 `URL` 只写一个成员节点、去掉 `loadBalanceHosts` | 吞吐；与 C1 对比 |
+| C5 upsert 分散主键 | `--mode upsert --rows 20000000 --keys 5000000 --writers 4`（verify 加 `--keys 5000000`） | 同上。每个主键 4 次变更，大多不在同一个缓冲里 |
+| C6 只连一个节点 | 同 C1 的 `--writers 4`，但用下面的 `URL1` | 吞吐；与 C1 对比 |
 
-C 组的作业都不限速，同样要 verify。
+- 表和 sink.id 用 `c1w1a`、`c1w1b`（C1、1 个写入子任务、第 1 遍和第 2 遍）这样的名字，每次都不一样。
+- C 组的作业都不限速，同样要 verify。
+- C6 用的 `URL1` 只连成员节点 n2，没有 `loadBalanceHosts`，在 n4 上定义：
 
-在 C1 和 C3 期间，用 `top` 或监控记录每个节点的 CPU，并标出哪个是主节点。
+  ```bash
+  URL1='jdbc:slackerdb://192.168.6.12:5432/lake?connectTimeout=5&socketTimeout=300'
+  ```
 
-数据文件个数和大小在主节点上查（`lake` 换成 `data` 配置的名字）：
+**数据文件的个数和大小**，连到主节点查（在 n4 上执行，`<主节点IP>` 用 driver 上 `primary` 的结果）：
 
-```sql
-SELECT table_name, file_count, file_size_bytes, delete_file_count, delete_file_size_bytes
-FROM ducklake_table_info('lake') WHERE table_name = '<表>';
+```bash
+check sql --url "jdbc:slackerdb://<主节点IP>:5432/lake" \
+  "SELECT table_name, file_count, file_size_bytes, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('lake') WHERE table_name = '<表>'"
 ```
 
-**D 组：存储随时间的变化**。C1 全部跑完后，**不再写入**：
+**D 组：存储随时间的变化**。C1 全部跑完后**不再写入**，持续观察 90 分钟：
 
-1. 每 10 分钟记录一次 bucket 数据路径的大小，持续 90 分钟。
-2. 同时在主节点上记录维护记录：
+1. 在 driver 上每 10 分钟记录一次 `size`：
 
-   ```sql
-   SELECT started_at, step, status, left(detail, 200)
-   FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20;
+   ```bash
+   for i in $(seq 0 9); do echo "$(date +%T) $(size)"; sleep 600; done | tee d-size.log
+   ```
+
+2. 同时每 10 分钟在 n4 上查一次主节点的维护记录：
+
+   ```bash
+   check sql --url "jdbc:slackerdb://<主节点IP>:5432/lake" \
+     "SELECT started_at, step, status, left(detail, 200) FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 20"
    ```
 
 3. 记录下面三个大小：
 
    | 时间点 | 记录的大小 |
    |---|---|
-   | 写入刚结束 | S1 |
-   | 写入结束 90 分钟后 | S2 |
-   | 目标表本身 | 上面查询的 `file_size_bytes`，逐表相加 |
+   | 写入刚结束 | S1：`d-size.log` 的第一行 |
+   | 写入结束 90 分钟后 | S2：`d-size.log` 的最后一行 |
+   | 目标表本身 | 上面 `ducklake_table_info` 查询的 `file_size_bytes`，C1 各表相加 |
 
-预期：S2 接近目标表的大小。S1 − S2 大约等于写入期间暂存表的数据量，按设计接近目标表的大小。
+预期：
 
-## 6. 交回的结果
+- S2 接近目标表本身的大小；
+- S1 − S2 大约等于写入期间暂存表的数据量，按设计接近目标表的大小。
 
-把下面几样打包交回。不需要整理成报告，原始输出就行：
+## 8. 交回的结果
 
-1. **环境**：各节点和 Flink 机器的 CPU、内存、网络；S3 的类型；SlackerDB 的提交号（`git log -1 --oneline`）；改过的配置项。
+在 n4 和 driver 上各打一个包交回，不提交到仓库：
+
+```bash
+# n4：/opt/flink-test 下的输出，加上 Flink 的日志
+cd /opt/flink-test && tar -czf /root/flink-test-n4-$(date +%Y%m%d).tgz --exclude=classes . /opt/flink-2.3.1/log
+# driver：/root/flink-test 下的输出，加上 3 台节点的日志
+cd /root/flink-test && for ip in 11 12 13; do scp -q root@192.168.6.$ip:/opt/slackerdb/logs/node.log node-$ip.log; done
+tar -czf /root/flink-test-driver-$(date +%Y%m%d).tgz -C /root flink-test
+```
+
+包里要有：
+
+1. **版本**：3.2 节记下的 `git log -1 --oneline`、moraine 扩展的 sha256，以及任何改过的配置项。
 2. **结果总表**，每个用例一行：
 
    | 用例 | 行数 | 写入子任务数 | 耗时 (s) | 吞吐 (行/秒) | 提交耗时 中位数/最大 (ms) | 重启次数 | verify |
    |---|---|---|---|---|---|---|---|
    | A1 | 2000 万 | 4 | | | | 0 | PASS |
 
-3. **每个用例的原始输出**：verify 的输出、TaskManager 日志里 `dbflink-sinker [<id>]` 的行，B 组还要 chaos.log 或手工注入的时间记录。
-4. **出问题时的完整日志**：某个用例 verify 失败，或者作业恢复不了时，交回这段时间的
-   - Flink JobManager 日志；
-   - 全部 TaskManager 日志；
-   - 3 个节点的 dbserver 日志（含 `[CLUSTER]`、`[LEASE]` 行）；
-   - 出问题后在任一节点执行下面两条语句的结果：
+3. **每个用例的原始输出**：
+   - verify 的输出；
+   - `logs <sink.id>` 的输出；
+   - B 组还要 chaos.log 或手工注入的时间记录，以及 `role` 的输出；
+   - C 组还要 CPU 日志。
+4. **出问题时的完整日志**：某个用例 verify 失败，或者作业恢复不了时，交回：
+   - n4 上 `$FLINK_HOME/log` 整个目录（JobManager 和 TaskManager 的日志）；
+   - 3 台节点的 `/opt/slackerdb/logs/node.log`，以及 `journalctl -u slackerdb --since "<开始时间>"` 的输出（含 `[LEASE]` 行）；
+   - 出问题后执行下面两条语句的结果：
 
-     ```sql
-     SELECT * FROM information_schema.tables WHERE table_schema = '__dbflink';
-     SELECT * FROM "__dbflink"."ckpt_<sink.id>" ORDER BY committed_at;
+     ```bash
+     check sql --url "$URL" "SELECT table_name FROM information_schema.tables WHERE table_schema = '__dbflink'" \
+                            "SELECT * FROM \"__dbflink\".\"ckpt_<sink.id>\" ORDER BY committed_at"
      ```
 
    **出问题后先别删表**，留着现场。
-5. **D 组**：bucket 大小的时间序列，以及维护记录。
+5. **D 组**：`d-size.log` 和每次的维护记录。
 
-## 7. 清理
+## 9. 收尾
 
-全部做完后：
+全部做完、结果交回之后，按下面的顺序收尾：
 
-```sql
-DROP SCHEMA ct CASCADE;
-DROP SCHEMA "__dbflink" CASCADE;   -- 确认集群上没有其他 dbflink-sinker 作业在跑
+```bash
+# n4：删测试表，停 Flink
+check sql --url "$URL" "DROP SCHEMA ct CASCADE" "DROP SCHEMA \"__dbflink\" CASCADE"
+$FLINK_HOME/bin/stop-cluster.sh; pkill -f TaskManagerRunner
+
+# driver：停掉并禁用集群节点的服务
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl disable --now slackerdb'; done
 ```
+
+bucket `flink` 里的数据先留着。要腾空间时找负责人，**不要直接删 silo 上 `/data/silo` 里的目录**。

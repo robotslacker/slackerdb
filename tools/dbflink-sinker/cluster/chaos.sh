@@ -13,7 +13,7 @@ read -r -a nodes <<< "${NODES:?set NODES, e.g. NODES=\"n1 n2 n3\"}"
 rounds=${ROUNDS:-10}
 min=${MIN:-30}
 max=${MAX:-90}
-kill_cmd=${KILL_CMD:-"pkill -9 -f slackerdb-dbserver"}
+kill_cmd=${KILL_CMD:-"pkill -9 -f 'slackerdb-dbserve[r]'"}   # [r]: does not match the remote shell running it
 
 for ((i = 1; i <= rounds; i++)); do
   wait_s=$((min + RANDOM % (max - min + 1)))

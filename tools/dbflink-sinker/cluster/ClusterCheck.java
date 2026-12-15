@@ -14,6 +14,7 @@ import java.util.Map;
  * <pre>
  * java -cp slackerdb-dbflink-sinker-&lt;ver&gt;.jar:cluster-test.jar ClusterCheck prepare --url ... --mode append --table t1 --sink-id t1
  * java -cp slackerdb-dbflink-sinker-&lt;ver&gt;.jar:cluster-test.jar ClusterCheck verify  --url ... --mode append --table t1 --sink-id t1 --rows 20000000
+ * java -cp slackerdb-dbflink-sinker-&lt;ver&gt;.jar:cluster-test.jar ClusterCheck sql     --url ... "SELECT 1"
  * </pre>
  *
  * Modes: {@code append} and {@code sql-append} write the rows {@link #row(long)} of ids 1..rows;
@@ -40,6 +41,10 @@ public class ClusterCheck {
         if (a.length == 0) {
             usage();
         }
+        if (a[0].equals("sql")) {
+            sql(a);
+            return;
+        }
         Map<String, String> o = options(a, 1);
         String url = need(o, "url");
         String mode = need(o, "mode");
@@ -63,6 +68,47 @@ public class ClusterCheck {
                     break;
                 default:
                     usage();
+            }
+        }
+    }
+
+    /** {@code sql --url U [--user u] [--password p] "SELECT ..." ...}: prints every row of each statement. */
+    static void sql(String[] a) throws Exception {
+        Map<String, String> o = new HashMap<>();
+        java.util.List<String> statements = new java.util.ArrayList<>();
+        for (int i = 1; i < a.length; i++) {
+            if (a[i].startsWith("--") && i + 1 < a.length) {
+                o.put(a[i].substring(2), a[++i]);
+            } else {
+                statements.add(a[i]);
+            }
+        }
+        Class.forName("org.slackerdb.jdbc.Driver");
+        try (Connection c = DriverManager.getConnection(need(o, "url"), o.getOrDefault("user", "main"),
+                o.getOrDefault("password", ""))) {
+            for (String q : statements) {
+                System.out.println("> " + q);
+                try (Statement s = c.createStatement()) {
+                    if (!s.execute(q)) {
+                        System.out.println("ok, " + s.getUpdateCount() + " row(s)");
+                        continue;
+                    }
+                    try (ResultSet r = s.getResultSet()) {
+                        int n = r.getMetaData().getColumnCount();
+                        StringBuilder h = new StringBuilder();
+                        for (int j = 1; j <= n; j++) {
+                            h.append(j > 1 ? " | " : "").append(r.getMetaData().getColumnLabel(j));
+                        }
+                        System.out.println(h);
+                        while (r.next()) {
+                            StringBuilder b = new StringBuilder();
+                            for (int j = 1; j <= n; j++) {
+                                b.append(j > 1 ? " | " : "").append(r.getString(j));
+                            }
+                            System.out.println(b);
+                        }
+                    }
+                }
             }
         }
     }
@@ -208,7 +254,8 @@ public class ClusterCheck {
 
     static void usage() {
         System.err.println("ClusterCheck prepare|verify --url <jdbc:slackerdb://...> --mode append|sql-append|upsert "
-                + "--table <name> --sink-id <id> [--rows N] [--keys K] [--user main] [--password '']");
+                + "--table <name> --sink-id <id> [--rows N] [--keys K] [--user main] [--password '']\n"
+                + "ClusterCheck sql --url <jdbc:slackerdb://...> \"<statement>\" ...");
         System.exit(2);
     }
 }
