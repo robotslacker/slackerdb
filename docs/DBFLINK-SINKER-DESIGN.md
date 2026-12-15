@@ -349,5 +349,5 @@ mvn -pl dbflink-sinker test -Dtest=SinkBenchmark -Dbench=true \
 **评估过、没有做的**
 
 - 编码与 COPY 流水并行（后台线程发上一批）：编码只占 COPY 耗时约 7%，收益不抵复杂度（异步错误处理、checkpoint 前等待）。
-- 服务端 COPY 优化（Appender 逐值 JNI、`validateBinaryColumnCounts` 先扫一遍载荷）：在 dbserver 核心路径上，影响所有客户端，需要单独立项；这是 sink 吞吐的真正上限。
+- 服务端 COPY 优化（Appender 逐值 JNI、`validateBinaryColumnCounts` 先扫一遍载荷）：这是 sink 吞吐的真正上限，但在 dbserver 核心路径上、影响所有客户端，且没有明显的优化空间。**决定（2026-12-15）：不做**；需要更高吞吐就加大写入并行度。
 - 单机 `INSERT OR REPLACE`：upsert 提交本身只占很小一部分时间（100 万变更约 0.2 秒），没有必要。
