@@ -1,6 +1,15 @@
 # dbflink-sinker 模块设计（讨论稿）
 
-状态：讨论稿第 1 版（2026-12-14）。P0 的 SQL 能力验证已做（§8），代码未开始。
+状态：第 2 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
+
+已定（2026-12-14）：
+
+| 问题 | 决定 |
+|---|---|
+| Flink 版本 | 2.x 最新稳定版，不向低兼容。当前 **2.3.1** |
+| 语义 | 只有 exactly-once，不提供 at-least-once 模式（统一语义，好维护） |
+| `sink.id` | 必填，不取算子 uid 作默认 |
+| 分发 | 进发行包（`jlib/`）、源码包和离线包 |
 
 ## 1. 目标与范围
 
@@ -8,9 +17,9 @@
 
 | 项目 | 要求 |
 |---|---|
-| Flink 版本 | 2.x（Sink V2 API；2.x 已移除旧的 `SinkFunction`） |
+| Flink 版本 | 2.3.1（Sink V2 API；2.x 已移除旧的 `SinkFunction`） |
 | 写入模式 | 以 **append** 为主；也支持 **upsert / changelog**（`+I/-U/+U/-D`） |
-| 语义 | **必须 exactly-once**；at-least-once 作为可选的低延迟模式 |
+| 语义 | **只有 exactly-once** |
 | 目标 | **单机 dbserver**（DuckDB 文件库，支持主键）与 **集群**（DuckLake / moraine，**不支持主键**）都要支持 |
 | 接口 | DataStream API（`DbFlinkSink.builder()`）和 Flink SQL（`'connector' = 'slackerdb'`） |
 
@@ -40,57 +49,72 @@
 ```
  Flink 作业                                              SlackerDB（单机或任一集群节点）
  ┌──────────────────────────────────────────┐
- │ SinkWriter #0..N-1                        │  COPY   ┌──────────────────────────────────┐
- │  缓冲 → COPY 到本 checkpoint 的暂存表 ─────┼────────▶│ __dbflink.stg_<sink>_<sub>_<ckpt>_<rnd> │
- │  prepareCommit：最后一次 COPY，            │         └──────────────────────────────────┘
- │  产出 committable(暂存表名, 行数, ckpt)    │
+ │ SinkWriter #0..N-1                        │  COPY   ┌───────────────────────────────────────────┐
+ │  缓冲 → COPY 到本 checkpoint 的暂存表 ─────┼────────▶│ __dbflink.stg_<sink>__c<label>__s<sub>__<rnd> │
+ │  prepareCommit：产出 committable           │         └───────────────────────────────────────────┘
  └───────────────┬──────────────────────────┘
-                 │ pre-commit topology：.global() 汇到 1 个提交者
+                 │ pre-commit topology：.global()，全部送到 committer 0 号子任务
  ┌───────────────▼──────────────────────────┐  一个事务 ┌──────────────────────────────────┐
- │ Committer（只有 subtask 0 实际工作）       │────────▶│ 目标表  +  __dbflink.ckpt_<sink>     │
- │  查状态表 → 已提交则跳过                  │         │ DROP 已并入的暂存表                │
- │  否则：并入目标表 + 写状态行 + DROP 暂存表 │         └──────────────────────────────────┘
- └──────────────────────────────────────────┘
+ │ Committer #0（其余子任务收不到数据、不连库）│────────▶│ 目标表  +  __dbflink.ckpt_<sink>     │
+ │  checkpoint 完成后，按 checkpoint 顺序     │         │ DROP 已并入的暂存表                │
+ └──────────────────────────────────────────┘         └──────────────────────────────────┘
 ```
 
-- `sinkId`：用户配置的稳定标识（必填，exactly-once 时用于状态表和暂存表命名；默认取 Flink 算子 uid）。
-- 暂存与状态都放在专用 schema `__dbflink`（可配置 `sink.staging-schema`）。集群模式下它们是 DuckLake 表，存放在共享存储上，换节点、换主后依然可见；**这是 exactly-once 的前提**：checkpoint 完成时数据必须已经持久化在服务端。
+- `sinkId`：必填，用于状态表和暂存表命名，也是提交幂等的依据。
+- 暂存与状态都放在专用 schema `__dbflink`（`sink.staging-schema`）。集群模式下它们是 DuckLake 表，存放在共享存储上，换节点、换主后依然可见；**这是 exactly-once 的前提**：checkpoint 完成时数据必须已经持久化在服务端。
 
 ## 4. exactly-once 协议
 
-基于 Flink 2.x Sink V2：`Sink` + `SupportsWriterState`（不需要）+ `SupportsCommitter<DbFlinkCommittable>` + `SupportsPreCommitTopology`（把 committable `.global()` 到一个提交者；社区讨论中的全局提交者做法，其余 N-1 个提交者实例不会收到数据）。
+Sink V2 接口：`Sink` + `SupportsWriterState`（不保存状态，只为拿到 `snapshotState(checkpointId)`）+ `SupportsCommitter<DbFlinkCommittable>` + `SupportsPreCommitTopology`（`.global()`）。
+
+**为什么不用 Flink 的全局提交者**（`SupportsPostCommitTopology` + `StandardSinkTopologies.addGlobalCommitter`）：P1 实测，它会丢掉有界流作业最后一个 checkpoint 的 committable。最后一个 checkpoint 的完成通知里，上游 committer 发出的数据到不了全局提交者，有界作业结尾一段数据从未提交（6000 行只写进 5739～5850 行；只有 2 行的作业一行都没写进去）。改为 pre-commit 拓扑把 committable 全部 `.global()` 到 committer 的 0 号子任务，由 committer 算子自己在 checkpoint 完成通知里提交（与所有普通 sink 同一条路径），问题消失。
 
 ### 4.1 Writer
 
-1. 第一次写入某个 checkpoint 周期时：`CREATE TABLE __dbflink.stg_<sink>_<subtask>_<ckpt>_<rnd8>`（列 = 目标列；upsert 模式另加 `__op CHAR(1)`、`__seq BIGINT`）。`rnd8` 保证同一 checkpoint id 在重试时也不会撞名。
-2. 缓冲满（`sink.buffer-flush.max-rows` / `max-bytes`）就 `COPY ... FROM STDIN (FORMAT binary)` 进暂存表，自动提交。这只是持久化，**对目标表的读者不可见**。
-3. `prepareCommit()`（checkpoint barrier 到达）：把剩余缓冲 COPY 进去，产出 `committable{sinkId, subtask, checkpointId, stagingTable, rows}`；空周期不建表、不产出。
-4. 有界流结束（batch 模式）时 Flink 以 `Long.MAX_VALUE` 作为最后一个 checkpoint，按同样路径处理。
+1. 第一次往某个 checkpoint 周期写入时建暂存表：`CREATE TABLE __dbflink.stg_<sink>__c<label>__s<subtask>__<rnd8> AS SELECT <列> FROM <目标表> LIMIT 0`。列类型与目标一致，不需要类型映射 DDL。`label` = 上一次 `snapshotState` 的 checkpoint id + 1（恢复后从恢复的 id 开始），`rnd8` 保证同一 label 在重试时不撞名。
+2. 缓冲满（`sink.buffer-flush.max-rows` / `max-bytes`）就 `COPY <暂存表> FROM STDIN (FORMAT binary)`，自动提交。不带列清单：服务端 COPY 的列清单不接受带引号的标识符，而暂存表的列与顺序正好就是要写的列。
+3. **写暂存表失败直接让任务失败，不在 writer 里重试**：COPY 结果未知时重试可能把同一批行写两次。Flink 从最近 checkpoint 恢复，写了一半的暂存表按 4.3 清理。
+4. `prepareCommit()`：产出 `committable{stagingTable, rows, subtask, label}`；空周期不建表、不产出。
+5. `close()`：还没交给提交者的暂存表永远不会被提交，顺手删掉。
 
-### 4.2 Committer（单一全局提交者）
+### 4.2 Committer
 
-对每个 checkpoint 的所有 committable，**按 checkpoint id 升序**逐个执行：
+committer 0 号子任务对每个 checkpoint 的全部 committable 执行一个事务：
 
 ```sql
 BEGIN;
--- 幂等：已提交过就只清理
-SELECT 1 FROM __dbflink.ckpt_<sink> WHERE checkpoint_id = :ckpt;      -- 有 → DROP TABLE IF EXISTS 各暂存表; COMMIT; 结束
--- 并入（append 模式）
-INSERT INTO <target>(cols) SELECT cols FROM stg_a UNION ALL SELECT cols FROM stg_b ...;
--- 并入（upsert 模式）见 §5
-INSERT INTO __dbflink.ckpt_<sink>(checkpoint_id, rows, committed_at) VALUES (:ckpt, :rows, now());
-DROP TABLE stg_a; DROP TABLE stg_b; ...
+SELECT staging_table FROM __dbflink.ckpt_<sink> WHERE staging_table IN (...);   -- 已记录的跳过
+-- 其余的：先确认暂存表存在（不存在又没记录 → 报错，不能悄悄丢数据）
+INSERT INTO <target> BY NAME SELECT * FROM stg_a;   -- 每个暂存表一句
+INSERT INTO __dbflink.ckpt_<sink> (staging_table, label, subtask, row_count, committed_at) VALUES (...);
+DROP TABLE stg_a; ...
+DELETE FROM __dbflink.ckpt_<sink> WHERE committed_at < now() - INTERVAL '<sink.state.retention>';  -- 至多每小时一次
 COMMIT;
 ```
 
-- **结果未知**（COMMIT 发出后连接断开、`08006`、换主）：重连后重新执行整个过程，状态表决定是否已生效，不会重复也不会丢。
-- **可重试错误**：`57P03`（节点暂不可服务，语句未执行）、`25006`（被 fence，未写入）、`08xxx`（连接断开）、DuckLake 提交冲突、单机 `Conflict on update!`。退避重试 `sink.commit.max-retries` 次（默认 10，指数退避上限 30 s），**必须新建连接**（集群文档：断开的连接不会自己恢复）。超过次数则抛错，作业从最近 checkpoint 恢复，committable 由 Flink 重放，仍然幂等。
-- **状态表**：每个 sink 一张 `__dbflink.ckpt_<sink>`，只有这个 sink 的全局提交者写，所以集群下也不会和别的 sink 冲突。每次提交顺带 `DELETE` 掉 `sink.state.retain` 个以前的记录（默认保留 100 条）。
-- **孤儿暂存表**：作业在 checkpoint 完成前失败，留下的暂存表不在任何 committable 里。提交者每次成功提交 ckpt C 后，清理本 sink 下 `ckpt ≤ C` 且不属于本次 committable 的暂存表；作业启动时也做一次同样的清理（以恢复的 checkpoint id 为界）。`stop-with-savepoint` 之后不再运行的 sink，提供 `CALL`/管理脚本手动清理（P2 交付）。
+- **幂等依据是暂存表名**，不是 checkpoint id：有界作业每次运行都以 `Long.MAX_VALUE` 作为最后一个 checkpoint，用 checkpoint id 判重会把第二次运行的数据当成已提交。暂存表名带随机串，每次运行都不同。
+- `INSERT ... BY NAME`：Flink 没声明的目标列取默认值。
+- **结果未知**（COMMIT 发出后连接断开、`08006`、换主）：换新连接重新执行整个过程，状态表决定是否已生效。
+- **可重试错误**：`08xxx`、`57P03`、`25006`、`40001`、`40P01`、`57P01`，以及 DuckLake `Failed to commit`、DuckDB `Conflict on ...`。在提交者内部退避重试 `sink.commit.max-retries` 次（默认 10，1 秒起、最长 30 秒）。Flink 自己的 `sink.committer.retries` 是立即重试、不退避，所以不依赖它。重试用完抛错，任务从最近 checkpoint 恢复，committable 由 Flink 重放，仍然幂等。
+- **状态表**：每个 sink 一张，只有它的提交者写，集群下也不会和别的 sink 冲突。
 
-### 4.3 可见性与延迟
+### 4.3 遗留暂存表的清理
 
-exactly-once 模式下，数据在 **checkpoint 完成 + 一次提交** 之后才可见，端到端延迟 ≈ checkpoint 间隔。建议 checkpoint 间隔 10 s～60 s；集群下每次提交要经主节点写 S3（单行约 12 ms），间隔过短会产生大量小 Parquet 文件和元数据提交。
+任务失败后，失败那次运行在最后一个完成的 checkpoint 之后建的暂存表不属于任何 committable，永远不会被提交。
+
+规则：一张暂存表总在它建立之后的第一个 checkpoint barrier 关闭，所以 `label > R` 的表一定建于 checkpoint R 之后，不属于 R 及之前的任何 checkpoint。writer 从 R 恢复（全新启动时 R = 0）时：
+
+- 删除本子任务编号、`label > R` 的暂存表；
+- 0 号子任务另外删除编号 ≥ 当前并行度、`label > R` 的暂存表（缩容后没人认领的）；
+- `label ≤ R` 的表可能还在等提交者（恢复的 committer 状态里），不动。
+
+最初设计的"提交者每次成功提交后清理 `label ≤ C` 的表"不成立：某个 checkpoint 在到达部分 writer 之前就被取消时，这些 writer 的下一张表 label 偏小，会被误删，造成丢数据。已放弃。
+
+不在清理范围内的情况：作业取消后不再启动，遗留的暂存表要手工清理（用户手册给了语句）；失败任务的旧线程在新任务清理之后才建表（极少见），留到下一次恢复。
+
+### 4.4 可见性与延迟
+
+数据在 **checkpoint 完成 + 一次提交** 之后才可见，端到端延迟 ≈ checkpoint 间隔。建议 10～60 秒；集群下每次提交要经主节点写 S3（单行约 12 ms），间隔过短会产生大量小 Parquet 文件和元数据提交。
 
 ## 5. upsert / changelog
 
@@ -111,36 +135,29 @@ INSERT INTO <target>(cols) SELECT cols FROM __chg WHERE __op = 'U';
 - 单机且目标表有主键时可选 `INSERT OR REPLACE` + `DELETE` 代替 DELETE+INSERT（`sink.upsert.strategy=auto|delete-insert|replace`），先做基准再决定默认值。
 - **集群下的限制**（DuckLake 表级冲突）：同一张目标表上不能有其他会做 UPDATE/DELETE 的写者。外部作业改这张表，或两个 upsert sink 写同一张表，都会让提交反复冲突。文档里写明"一张 upsert 目标表只配一个 sink"；append 目标表没有这个限制，但外部的 DELETE/UPDATE 仍会让 append 提交冲突并重试。
 
-## 6. at-least-once 模式（`sink.semantic=at-least-once`）
+## 6. at-least-once 模式（不做）
 
-不建暂存表，writer 直接写目标表：append 直接 `COPY` 进目标表；upsert 每次 flush 时把本批数据 COPY 进临时表，再在一个事务里执行 DELETE+INSERT。checkpoint 时 flush。
-
-- 单机：子任务之间 key 互不相交，可以并发写；
-- 集群：append 可以并发；**upsert 同一张表的并发 DELETE 会冲突**，所以集群 upsert 强制 writer 并行度为 1，或者自动退回到 exactly-once 路径（P1 决定，倾向于后者，只保留一条 upsert 写路径）。
+已定只提供 exactly-once。upsert 在单机和集群都走 §5 的暂存表 + 单一提交者路径。
 
 ## 7. 配置项（Flink SQL）
 
 ```sql
-CREATE TABLE ods_events (... ) WITH (
+CREATE TABLE ods_events (...) WITH (
   'connector' = 'slackerdb',
-  'url' = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db',   -- 多地址：轮询 + 故障转移
+  'url' = 'jdbc:slackerdb://n1:5432,n2:5432,n3:5432/db',   -- 多地址：驱动按顺序尝试（P1 已验证第一个不通时转到第二个）
   'username' = 'main', 'password' = '',
   'table-name' = 'ods.events',
-  'sink.id' = 'ods_events_v1',            -- exactly-once 必填，作业升级保持不变
-  'sink.semantic' = 'exactly-once',       -- | at-least-once
-  'sink.write-mode' = 'auto',             -- auto(有主键=upsert) | append | upsert
+  'sink.id' = 'ods_events_v1',            -- 必填，作业升级保持不变
+  'sink.staging-schema' = '__dbflink',
   'sink.buffer-flush.max-rows' = '100000',
   'sink.buffer-flush.max-bytes' = '64mb',
-  'sink.copy-format' = 'binary',          -- binary | csv
-  'sink.staging-schema' = '__dbflink',
   'sink.commit.max-retries' = '10',
+  'sink.state.retention' = '7d',
   'sink.parallelism' = '4'
 );
 ```
 
-`url` 的多地址：dbdriver 是否已支持多 host 需确认；不支持就由连接器自己轮询（P1）。
-
-类型映射：Flink `BOOLEAN/TINYINT…BIGINT/FLOAT/DOUBLE/DECIMAL/CHAR/VARCHAR/STRING/BYTES/DATE/TIME/TIMESTAMP/TIMESTAMP_LTZ` 对应 DuckDB 同名类型；`ARRAY/MAP/ROW` 走 csv 或拒绝（binary COPY 对嵌套类型的支持待测）；`INTERVAL` 等 COPY 不支持的类型在**作业启动**时校验报错，不等到运行期。
+类型按**目标列类型**编码（服务端 binary COPY 解码器按目标列类型读，见 dbserver `CopyDoneRequest`）：TINYINT/UTINYINT/SMALLINT 在线上是 int2，USMALLINT/INTEGER 是 int4，UINTEGER/BIGINT 是 int8，UBIGINT/HUGEINT/UHUGEINT/DECIMAL 是 PG numeric。完整对照表见用户手册。`INTERVAL`、`BIT`、`TIMETZ`、`ENUM`、嵌套类型启动时报错。
 
 ## 8. P0 验证结果（2026-12-14）
 
@@ -176,23 +193,25 @@ CREATE TABLE ods_events (... ) WITH (
 
 ```
 dbflink-sinker/
-  pom.xml                       artifactId slackerdb-dbflink-sinker，maven.compiler.release=17
+  pom.xml                       slackerdb-dbflink-sinker；main release 17，test release 21（内嵌 dbserver）
   src/main/java/org/slackerdb/dbflink/sinker/
-    DbFlinkSink.java            Sink + SupportsCommitter + SupportsPreCommitTopology，builder
-    DbFlinkSinkWriter.java      缓冲、COPY、暂存表生命周期
-    DbFlinkCommittable.java     + serializer（带版本号）
-    DbFlinkCommitter.java       幂等提交、重试、孤儿清理
-    ConnectionProvider.java     多地址、错误码分类、重连
-    copy/BinaryCopyEncoder.java RowData → PG binary COPY
-    sql/SqlGenerator.java       append / upsert 提交 SQL
-    table/SlackerDbDynamicTableSinkFactory.java   identifier = slackerdb
+    DbFlinkSink.java            Sink + SupportsWriterState + SupportsCommitter + SupportsPreCommitTopology，builder
+    DbFlinkSinkOptions.java
+    DbFlinkSinkWriter.java      缓冲、COPY、暂存表生命周期、遗留清理
+    DbFlinkCommittable.java     + serializer（版本 1）
+    DbFlinkWriterState.java     空状态（只为拿 checkpoint id）
+    DbFlinkGlobalCommitter.java 幂等提交、退避重试
+    RecordConverter.java        记录 → 列值
+    SinkTables.java             information_schema 查询与 DDL
+    copy/                       PG binary COPY 编码（CopyBuffer、ColumnEncoders、PgNumeric）
+    internal/                   连接、错误分类、标识符、暂存表命名
+    table/                      'connector' = 'slackerdb'
   src/main/resources/META-INF/services/org.apache.flink.table.factories.Factory
-  src/test/java/...             MiniCluster + 内嵌 dbserver 集成测试
 ```
 
-- Flink 依赖 `provided`；dbdriver shade 并重定位到 `org.slackerdb.dbflink.shaded.*`，避免和作业里的 PG 驱动冲突；
-- 根 POM 用 profile `-Pflink` 收录这个模块，默认构建不带（不拖慢主构建、不把 Flink 拉进离线包）。是否进离线包 `offline/` 另行决定；
-- 文档：本设计稿；用户手册新增 `docs/zh_cn/20-flink.adoc` 和英文版。
+- Flink 依赖 `provided`。产物是 shade 后的单个 jar（约 1.1 MB）：本模块 + dbdriver 的 `org.slackerdb.jdbc` + scram（重定位到 `org.slackerdb.dbflink.shaded.com.ongres`）。dbdriver 是 fat jar，里面的 logback、fastjson2、JNA 等不带，避免和 Flink 的日志绑定冲突；SSPI 类引用的 JNA 只在 Windows SSPI 认证时才加载，与 pgjdbc 一样是可选依赖。
+- 根 POM 的默认 reactor 收录本模块（排在 dbsyncer 之后），因此进离线包；`deployment.xml` 把 jar 放进 `jlib/`，`source.xml` 收录模块目录。根 POM 的 `pluginManagement` 新增 `maven-shade-plugin` 3.6.0。
+- 离线包 `offline/` 不入库，由 `mvn -Poffline-package validate` 重新生成时自动收集本模块的依赖（含 Flink 测试依赖）。
 
 ## 10. 测试计划
 
@@ -205,17 +224,36 @@ dbflink-sinker/
 
 ## 11. 阶段
 
-| 阶段 | 内容 | 出口 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 ✅ | SQL 能力验证（§8） | 本文 |
-| P1 | 模块骨架；exactly-once append（单机 + DuckLake）；DataStream + SQL 接口；错误分类与重试；moraine 集群待验证项 | 故障注入测试全过，append 在单机与集群可用 |
-| P2 | upsert / changelog；孤儿清理工具；at-least-once 模式 | upsert 故障注入测试全过 |
-| P3 | 性能：binary 编码优化、提交耗时、集群写放大的度量与参数建议；用户手册 | 基准报告 |
-| P4（可选） | 集群 append 零拷贝：暂存 Parquet 直接用 `ducklake_add_data_files` 登记到目标表，省掉第二次写；Flink CDC Pipeline `DataSink` | 另行评审 |
+| P0 | SQL 能力验证（§8） | ✅ |
+| P1 | 模块；exactly-once append（单机 + DuckLake）；DataStream + SQL；错误分类与重试；进发行包 | ✅（§13）；moraine 多节点验证待做 |
+| P2 | upsert / changelog | 待做 |
+| P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | 待做 |
+| P4（可选） | 集群 append 零拷贝（`ducklake_add_data_files`）；Flink CDC Pipeline `DataSink` | 另行评审 |
 
 ## 12. 未决问题
 
-1. 支持的 Flink 2.x 最低版本（建议跟当时最新的 2.x 小版本，只支持一条版本线）。
-2. 集群 at-least-once upsert：强制并行度 1，还是统一走 exactly-once 路径。
-3. `sink.id` 默认值：要求必填（安全），还是默认取算子 uid（方便，但用户改 uid 会丢失幂等状态）。
-4. 模块是否进发行包与离线包。
+1. moraine 多节点集群（REST 模式）验证：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
+2. 集群下数据写两次（暂存表一次、并入一次）对吞吐的影响；是否值得做 P4 的零拷贝。
+3. P2 upsert 的提交顺序：committer 缩扩容恢复时，恢复的 committable 可能落到 0 号以外的子任务、与 0 号并发提交。append 不受影响（并发冲突会重试，顺序无关），upsert 需要严格按 checkpoint 顺序，要再设计。
+
+## 13. P1 实现与测试（2026-12-14）
+
+`mvn -pl dbflink-sinker test`：16 个测试全部通过（本机 macOS，JDK 21，Flink 2.3.1 MiniCluster，内嵌 dbserver；DuckLake 用本地元数据文件，没装 ducklake 扩展的机器自动跳过）。
+
+| 测试 | 单机 | DuckLake | 内容 |
+|---|---|---|---|
+| `writesEverySupportedType` | ✅ | ✅ | 22 种目标类型逐值往返 + 全 NULL 行 + 未声明列取默认值 |
+| `exactlyOnceAcrossFailover` | ✅ | ✅ | 并行度 3，6000 行，处理到一半注入一次失败、自动恢复：最终 6000 行、无重复、无遗留暂存表、提交跨多个 checkpoint |
+| `serverRejectedCopyFailsTheJob` | ✅ | ✅ | 服务端在 COPY 中拒绝（UBIGINT 负数）：作业以失败结束、不挂起，目标表 0 行，暂存表已删 |
+| `GlobalCommitterTest` | ✅ | ✅ | 重放同一批 committable 不重复写；新提交者实例同样识别；暂存表丢失且无记录时报错 |
+| `SlackerDbTableSinkTest` | ✅ | — | Flink SQL `INSERT INTO`，datagen 5000 行，并行度 2；聚合查询在规划时被拒；缺必填项报错 |
+| 单元测试 | ✅ | | PG numeric 编码、暂存表命名、遗留判定、sink.id 校验、committable 序列化 |
+
+实现中的发现（已体现在上文）：
+
+- Flink 的 post-commit 全局提交者丢最后一个 checkpoint 的数据（§4）；
+- 服务端 COPY 的列清单不接受带引号的标识符（§4.1）；
+- 用 checkpoint id 判重对有界作业不成立，改用暂存表名（§4.2）；
+- 提交者侧按 label 清理遗留暂存表会误删，改为 writer 恢复时清理（§4.3）。

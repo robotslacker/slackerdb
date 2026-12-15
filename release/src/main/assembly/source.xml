@@ -131,6 +131,14 @@
                 <exclude>target/**</exclude>
             </excludes>
         </fileSet>
+        <!-- dbflink-sinker：Flink 2.x exactly-once sink。根 pom 把它列为 <module>。 -->
+        <fileSet>
+            <directory>${project.basedir}/../dbflink-sinker</directory>
+            <outputDirectory>/dbflink-sinker</outputDirectory>
+            <excludes>
+                <exclude>target/**</exclude>
+            </excludes>
+        </fileSet>
         <!-- dbsyncer：PG/MySQL CDC → DuckDB 内置模块。 -->
         <fileSet>
             <directory>${project.basedir}/../dbsyncer</directory>

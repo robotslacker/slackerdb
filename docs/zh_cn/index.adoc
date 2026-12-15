@@ -50,4 +50,6 @@ include::18-dbinstall.adoc[]
 
 include::19-dbinstall-release.adoc[]
 
+include::20-flink.adoc[]
+
 include::15-roadmap.adoc[]

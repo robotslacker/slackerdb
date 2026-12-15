@@ -40,6 +40,8 @@
         <module>scheduler</module>
         <!-- PG/MySQL → DuckDB CDC 同步能力：dbserver 依赖它 -->
         <module>dbsyncer</module>
+        <!-- Flink 2.x exactly-once sink：跑在 Flink 作业里，经 PG 协议写 SlackerDB（docs/DBFLINK-SINKER-DESIGN.md） -->
+        <module>dbflink-sinker</module>
         <module>dbdesk</module>
         <module>installer-framework</module>
         <module>installer-framework/example</module>
@@ -257,6 +259,11 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-assembly-plugin</artifactId>
                     <version>3.7.1</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-shade-plugin</artifactId>
+                    <version>3.6.0</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
