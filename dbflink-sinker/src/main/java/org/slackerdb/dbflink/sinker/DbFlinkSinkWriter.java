@@ -23,8 +23,10 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -41,11 +43,16 @@ import java.util.stream.Collectors;
  * order and a delete flag; the committer keeps the last change per key. {@code UPDATE_BEFORE}
  * records are dropped. All changes of one key must reach the same writer subtask: the sink keys
  * its input by the primary key (DataStream), or the Flink SQL planner does.</p>
+ *
+ * <p>Upsert buffers are folded: a buffer keeps only the latest change of each key, so a key
+ * updated many times between two flushes (an aggregation, say) costs one staging row.</p>
  */
 final class DbFlinkSinkWriter<IN>
         implements StatefulSinkWriter<IN, DbFlinkWriterState>, CommittingSinkWriter<IN, DbFlinkCommittable> {
 
     private static final Logger LOG = LoggerFactory.getLogger(DbFlinkSinkWriter.class);
+    /** Approximate heap per fold-map key beyond its characters: entry, String and array headers. */
+    private static final int FOLD_ENTRY_OVERHEAD = 96;
 
     private final DbFlinkSinkOptions options;
     private final RecordConverter<IN> converter;
@@ -60,6 +67,11 @@ final class DbFlinkSinkWriter<IN>
     private final CopyBuffer buffer;
     /** Upsert: sequence number of the next change, increasing in write order. */
     private long seq;
+    /** Upsert: the latest encoded change of each key since the last flush, in first-seen order. */
+    private final Map<String, byte[]> folded;
+    private long foldedBytes;
+    private final CopyBuffer scratch;
+    private long changesIn;
 
     /** Id of the last checkpoint this writer took part in (or restored from). */
     private long lastCheckpointId;
@@ -77,6 +89,8 @@ final class DbFlinkSinkWriter<IN>
         this.bytesOut = context.metricGroup().getNumBytesSendCounter();
         this.lastCheckpointId = context.getRestoredCheckpointId().orElse(0L);
         this.buffer = new CopyBuffer((int) Math.min(options.maxBytes, 1 << 20));
+        this.folded = options.upsert() ? new LinkedHashMap<>() : null;
+        this.scratch = options.upsert() ? new CopyBuffer(256) : null;
         try {
             open();
             dropLeftovers(context.getTaskInfo().getNumberOfParallelSubtasks());
@@ -173,6 +187,24 @@ final class DbFlinkSinkWriter<IN>
             fields = Arrays.copyOf(fields, fields.length + 2);
             fields[fields.length - 2] = seq++;
             fields[fields.length - 1] = kind == RowKind.DELETE;
+            byte[] tuple;
+            try {
+                scratch.reset();
+                scratch.addRow(fields, encoders);
+                tuple = scratch.copyOfContent();
+            } catch (RuntimeException e) {
+                throw new IOException("dbflink-sinker [" + options.sinkId + "] cannot encode record " + element
+                        + " for columns " + columnNames + ": " + e.getMessage(), e);
+            }
+            String key = PrimaryKeySelector.key(fields, options.keyPositions);
+            byte[] previous = folded.put(key, tuple);
+            // max-bytes bounds the heap the fold map takes: tuples plus, per key, the key string and the map entry
+            foldedBytes += tuple.length - (previous == null ? -(2L * key.length() + FOLD_ENTRY_OVERHEAD) : previous.length);
+            changesIn++;
+            if (folded.size() >= options.maxRows || foldedBytes >= options.maxBytes) {
+                flushToStaging();
+            }
+            return;
         }
         try {
             buffer.addRow(fields, encoders);
@@ -191,6 +223,19 @@ final class DbFlinkSinkWriter<IN>
     }
 
     private void flushToStaging() throws IOException {
+        if (folded != null && !folded.isEmpty()) {
+            buffer.reset();
+            for (byte[] tuple : folded.values()) {
+                buffer.addEncodedRow(tuple);
+            }
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("dbflink-sinker [{}] subtask {} folded {} changes into {} rows", options.sinkId, subtask,
+                        changesIn, folded.size());
+            }
+            folded.clear();
+            foldedBytes = 0;
+            changesIn = 0;
+        }
         if (buffer.rows() == 0) {
             return;
         }

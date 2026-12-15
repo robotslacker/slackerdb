@@ -22,7 +22,11 @@ final class PrimaryKeySelector<IN> implements KeySelector<IN, String> {
 
     @Override
     public String getKey(IN record) {
-        Object[] fields = converter.toFields(record);
+        return key(converter.toFields(record), positions);
+    }
+
+    /** Canonical string of the key fields at {@code positions}. */
+    static String key(Object[] fields, int[] positions) {
         StringBuilder key = new StringBuilder();
         for (int p : positions) {
             Object v = p < fields.length ? fields[p] : null;

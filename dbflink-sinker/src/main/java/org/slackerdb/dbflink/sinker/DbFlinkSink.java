@@ -198,7 +198,7 @@ public final class DbFlinkSink<IN> implements Sink<IN>,
             return this;
         }
 
-        /** Rows buffered before a COPY into the staging table, default 100000. */
+        /** Rows buffered before a COPY into the staging table, default 500000 (upsert: distinct keys). */
         public Builder<IN> bufferFlushMaxRows(long maxRows) {
             this.maxRows = maxRows;
             return this;

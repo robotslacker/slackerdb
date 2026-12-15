@@ -72,6 +72,17 @@ public final class CopyBuffer {
         rows++;
     }
 
+    /** Appends one tuple encoded earlier by {@link #addRow} (in another buffer). */
+    public void addEncodedRow(byte[] tuple) {
+        writeBytes(tuple);
+        rows++;
+    }
+
+    /** The tuples encoded so far, as one array. */
+    public byte[] copyOfContent() {
+        return Arrays.copyOf(data, size);
+    }
+
     void ensure(int extra) {
         int needed = size + extra;
         if (needed < 0) {

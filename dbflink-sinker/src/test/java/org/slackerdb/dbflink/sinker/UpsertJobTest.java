@@ -96,6 +96,50 @@ class UpsertJobTest {
         }
     }
 
+    /** Record i sets key i % 7 to i, or deletes it when i % 11 == 0. */
+    static final class HotKeys implements FlatMapFunction<Long, Row> {
+        @Override
+        public void flatMap(Long i, Collector<Row> out) {
+            out.collect(i % 11 == 0 ? Row.ofKind(RowKind.DELETE, i % 7, null, null)
+                    : Row.ofKind(RowKind.UPDATE_AFTER, i % 7, "v" + i, i));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {EmbeddedSlackerDb.SINGLE, EmbeddedSlackerDb.DUCKLAKE})
+    void foldingKeepsTheLastChangeOfEachKey(String mode) throws Exception {
+        long n = 20_000;
+        try (EmbeddedSlackerDb db = EmbeddedSlackerDb.start(mode, dir)) {
+            db.exec("CREATE TABLE kv (k BIGINT, v VARCHAR, n BIGINT)");
+            StreamExecutionEnvironment env = DbFlinkSinkJobTest.env(2, 0);
+            DataGeneratorSource<Long> source = new DataGeneratorSource<>(i -> i, n,
+                    RateLimiterStrategy.perSecond(10_000), Types.LONG);
+            env.fromSource(source, WatermarkStrategy.noWatermarks(), "ids").setParallelism(1)
+                    .flatMap(new HotKeys()).returns(ROW).setParallelism(1)
+                    .sinkTo(DbFlinkSink.<Row>builder().url(db.url()).username("main").password("")
+                            .table("kv").sinkId("hot").columns("k", "v", "n").primaryKey("k")
+                            .converter(RecordConverter.row())
+                            .build());
+            env.execute("hot keys");
+
+            StringBuilder expected = new StringBuilder();
+            for (long k = 0; k < 7; k++) {
+                long last = n - 1;
+                while (last % 7 != k) {
+                    last--;
+                }
+                if (last % 11 != 0) {
+                    expected.append(expected.length() == 0 ? "" : ",").append(k).append('=').append(last);
+                }
+            }
+            assertEquals(expected.toString(), db.rows("SELECT string_agg(k || '=' || n, ',' ORDER BY k) FROM kv")
+                    .get(0).get(0));
+            assertEquals(0, db.scalarLong("SELECT count(*) FROM kv WHERE v <> 'v' || n"));
+            long staged = db.scalarLong("SELECT sum(row_count) FROM \"__dbflink\".ckpt_hot");
+            assertTrue(staged < n / 10, "changes were folded before staging: " + staged + " rows staged");
+        }
+    }
+
     @Test
     void targetPrimaryKeyMustMatch() throws Exception {
         try (EmbeddedSlackerDb db = EmbeddedSlackerDb.start(EmbeddedSlackerDb.SINGLE, dir)) {

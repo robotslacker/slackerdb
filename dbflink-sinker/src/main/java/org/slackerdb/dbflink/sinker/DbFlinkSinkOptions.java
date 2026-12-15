@@ -13,7 +13,7 @@ public final class DbFlinkSinkOptions implements Serializable {
     private static final long serialVersionUID = 1L;
 
     public static final String DEFAULT_STAGING_SCHEMA = "__dbflink";
-    public static final long DEFAULT_MAX_ROWS = 100_000L;
+    public static final long DEFAULT_MAX_ROWS = 500_000L;
     public static final long DEFAULT_MAX_BYTES = 64L << 20;
     public static final int DEFAULT_COMMIT_RETRIES = 10;
     public static final Duration DEFAULT_STATE_RETENTION = Duration.ofDays(7);

@@ -3,7 +3,11 @@ package org.slackerdb.dbflink.sinker.copy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class PgNumericTest {
@@ -36,5 +40,40 @@ class PgNumericTest {
         // len=8, ndigits=0, weight=0, sign=0, dscale=2
         assertEquals(12, b.size());
         assertEquals(2, b.array()[11]);
+    }
+
+    private static byte[] bytes(BigDecimal v, boolean general) {
+        CopyBuffer b = new CopyBuffer(64);
+        if (general) {
+            PgNumeric.writeGeneral(v, b);
+        } else {
+            PgNumeric.write(v, b);
+        }
+        return Arrays.copyOf(b.array(), b.size());
+    }
+
+    /** The long fast path writes exactly the bytes of the general path. */
+    @Test
+    void fastPathMatchesGeneralPath() {
+        Random r = new Random(42);
+        long[] edges = {0, 1, -1, 9999, 10000, 10001, 99_999_999, 100_000_000, (1L << 53) - 1, -(1L << 53) + 1,
+                (1L << 53), Long.MAX_VALUE, Long.MIN_VALUE};
+        for (long u : edges) {
+            for (int scale = 0; scale <= 18; scale++) {
+                BigDecimal v = new BigDecimal(BigInteger.valueOf(u), scale);
+                assertArrayEquals(bytes(v, true), bytes(v, false), v.toPlainString());
+                assertEquals(v, roundTrip(v), v.toPlainString());
+            }
+        }
+        for (int i = 0; i < 200_000; i++) {
+            long u = switch (i % 4) {
+                case 0 -> r.nextInt(1_000_000) - 500_000;
+                case 1 -> r.nextLong() >> r.nextInt(64);
+                case 2 -> (r.nextInt(1000) - 500) * 10_000L;
+                default -> r.nextLong();
+            };
+            BigDecimal v = new BigDecimal(BigInteger.valueOf(u), r.nextInt(20));
+            assertArrayEquals(bytes(v, true), bytes(v, false), v.toPlainString());
+        }
     }
 }

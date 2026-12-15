@@ -16,7 +16,62 @@ final class PgNumeric {
     private PgNumeric() {
     }
 
+    /** Unscaled values below this fit in a long even after scaling the fraction up to whole base-10000 digits. */
+    private static final long FAST_LIMIT = 1L << 53;
+    private static final long[] POW10 = {1L, 10L, 100L, 1000L};
+
     static void write(BigDecimal value, CopyBuffer out) {
+        if (value.scale() >= 0 && value.scale() <= 1000 && value.unscaledValue().bitLength() < 54) {
+            long unscaled = value.unscaledValue().longValue();
+            if (unscaled > -FAST_LIMIT && unscaled < FAST_LIMIT) {
+                writeLong(unscaled, value.scale(), out);
+                return;
+            }
+        }
+        writeGeneral(value, out);
+    }
+
+    /**
+     * Fast path: the digits come from long arithmetic instead of a decimal string. Same bytes as
+     * {@link #writeGeneral}.
+     */
+    private static void writeLong(long unscaled, int dscale, CopyBuffer out) {
+        int sign = unscaled < 0 ? NUMERIC_NEG : NUMERIC_POS;
+        long u = Math.abs(unscaled);
+        int pad = (4 - dscale % 4) % 4;
+        int fracGroups = (dscale + pad) / 4;
+        u *= POW10[pad];
+        // base-10000 digits, least significant first; at most 6 for u < 2^53 * 1000
+        int[] g = new int[6];
+        int n = 0;
+        while (u != 0) {
+            g[n++] = (int) (u % 10_000);
+            u /= 10_000;
+        }
+        // drop trailing zero digits (least significant side)
+        int low = 0;
+        while (low < n && g[low] == 0) {
+            low++;
+        }
+        int ndigits = n - low;
+        int weight;
+        if (ndigits == 0) {
+            weight = 0;
+            sign = NUMERIC_POS;
+        } else {
+            weight = n - 1 - fracGroups;
+        }
+        out.writeInt(8 + 2 * ndigits);
+        out.writeShort(ndigits);
+        out.writeShort(weight);
+        out.writeShort(sign);
+        out.writeShort(dscale);
+        for (int i = n - 1; i >= low; i--) {
+            out.writeShort(g[i]);
+        }
+    }
+
+    static void writeGeneral(BigDecimal value, CopyBuffer out) {
         BigDecimal v = value.scale() < 0 ? value.setScale(0) : value;
         int dscale = v.scale();
         int sign = v.signum() < 0 ? NUMERIC_NEG : NUMERIC_POS;

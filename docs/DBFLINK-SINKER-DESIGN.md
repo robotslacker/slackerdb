@@ -1,6 +1,6 @@
 # dbflink-sinker 模块设计（讨论稿）
 
-状态：第 3 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；**P2 已实现**：按主键 upsert（§5、§14）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
+状态：第 4 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；**P2 已实现**：按主键 upsert（§5、§14）；**P3 已完成**：性能度量与优化（§15）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
 
 已定（2026-12-14）：
 
@@ -126,7 +126,7 @@ COMMIT;
 - `RecordConverter.kind(record)` 给出变更类型（默认 `INSERT`；`RecordConverter.row()` 取 `Row.getKind()`，Flink SQL 取 `RowData.getRowKind()`）。`INSERT`/`UPDATE_AFTER` 写整行、`__dbflink_del=false`；`DELETE` 写 `true`；`UPDATE_BEFORE` 丢弃。没有主键时收到非 `INSERT` 记录让任务失败。
 - 主键列为 NULL 让任务失败。
 - 单机目标表有主键时（`duckdb_constraints()`），必须与 sink 主键集合相同，否则 writer 初始化失败（`42P10`）：按别的键删插会在提交时违反目标表主键，作业会反复失败。DuckLake 表没有约束，查询为空。
-- 未实现缓冲内按 key 折叠（原设想的 `sink.upsert.pre-fold`），留给 P3。
+- 缓冲内按 key 折叠：P3 实现，始终开启，无配置项（§15）。
 
 **同一个 key 的顺序**
 
@@ -177,7 +177,7 @@ CREATE TABLE ods_events (...) WITH (
   'table-name' = 'ods.events',
   'sink.id' = 'ods_events_v1',            -- 必填，作业升级保持不变
   'sink.staging-schema' = '__dbflink',
-  'sink.buffer-flush.max-rows' = '100000',
+  'sink.buffer-flush.max-rows' = '500000',
   'sink.buffer-flush.max-bytes' = '64mb',
   'sink.commit.max-retries' = '10',
   'sink.state.retention' = '7d',
@@ -258,14 +258,14 @@ dbflink-sinker/
 | P0 | SQL 能力验证（§8） | ✅ |
 | P1 | 模块；exactly-once append（单机 + DuckLake）；DataStream + SQL；错误分类与重试；进发行包 | ✅（§13）；moraine 多节点验证待做 |
 | P2 | upsert / changelog | ✅（§5、§14） |
-| P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | 待做 |
+| P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | ✅（§15）；S3 上的集群度量待做 |
 | P4（可选） | 集群 append 零拷贝（`ducklake_add_data_files`）；Flink CDC Pipeline `DataSink` | 另行评审 |
 
 ## 12. 未决问题
 
 1. moraine 多节点集群（REST 模式）验证：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
-2. 集群下数据写两次（暂存表一次、并入一次）对吞吐的影响；是否值得做 P4 的零拷贝。
-3. upsert 的写入量：每个 checkpoint 一次 DELETE + INSERT，DuckLake 上会留下删除文件；更新频繁的大表需要靠 moraine 维护合并，P3 度量。
+2. 集群下数据写两次：本地 DuckLake 已度量（§15，写入吞吐不受影响，暂存文件要等维护清理）；S3 上的吞吐与成本待在 moraine 集群上度量，再决定是否做 P4 的零拷贝。
+3. upsert 的写入量：每个 checkpoint 一次 DELETE + INSERT，DuckLake 上会留下删除文件；更新频繁的大表靠 moraine 维护合并，待在集群上度量。
 
 ## 13. P1 实现与测试（2026-12-14）
 
@@ -300,3 +300,54 @@ dbflink-sinker/
 | `builderChecksTheKey` | ✅ | | 缺 columns、主键不在列里、保留列名都在 build 时报错；大小写不敏感 |
 | `SlackerDbTableSinkTest.upsertWithSql` | ✅ | — | Flink SQL `GROUP BY` 聚合写主键表，并行度 2：37 个桶，计数与求和正确，跨多个 checkpoint |
 | `PrimaryKeySelectorTest` | ✅ | | 规范 key：小数尾零、字节数组、分隔、NULL 与空串 |
+
+## 15. P3 性能（2026-12-14）
+
+基准：`dbflink-sinker/src/test/java/org/slackerdb/dbflink/sinker/SinkBenchmark.java`，只在 `-Dbench=true` 时运行：
+
+```
+mvn -pl dbflink-sinker test -Dtest=SinkBenchmark -Dbench=true \
+    [-Dbench.rows=10000000] [-Dbench.parallelism=1,4] [-Dbench.maxRows=500000] [-Dbench.checkpoint=1000] \
+    [-Dbench.keys=1000] [-Dbench.appendOnly=true]
+```
+
+环境：12 核 macOS、16 GB，JDK 21，dbserver 内嵌在同一个 JVM，DuckLake 元数据和数据都在本地文件。表 8 列（2 BIGINT、2 VARCHAR、DECIMAL(18,2)、INTEGER、TIMESTAMP、BOOLEAN）。
+
+**各步骤**（200 万行，一个连接）
+
+| 步骤 | 单机 | DuckLake |
+|---|---|---|
+| 客户端：生成 + 编码（优化前 → 后） | 870 万 → 1330 万行/秒 | 同 |
+| 直接 COPY 进目标表（上限参照） | 102 万行/秒 | 102 万行/秒 |
+| COPY 进暂存表 | 105 万行/秒 | 103 万行/秒 |
+| 提交：`INSERT ... SELECT` + DROP | 590 万行/秒 | 660 万行/秒 |
+| upsert 提交（100 万变更）：DELETE USING / INSERT QUALIFY | 0.01 s / 0.11 s | 0.03 s / 0.16 s |
+
+服务端多连接并发 COPY（总吞吐）：1/2/4/8 个连接，单机 100/174/264/334 万行/秒，DuckLake 101/130/190/281 万行/秒。
+
+结论：瓶颈在服务端 binary COPY（`CopyDoneRequest` 用 DuckDB Appender 逐值写入，每个值一次 JNI），单连接约 100 万行/秒。暂存表比直接写目标表多出的只有提交那一步，约为 COPY 耗时的 15%。
+
+**端到端作业**（1000 万行，checkpoint 1 秒，追加）
+
+| 并行度 | 单机 | DuckLake |
+|---|---|---|
+| 1 | 96–99 万行/秒（P1 为 89 万） | 86–88 万行/秒（P1 为 85 万） |
+| 4 | 230–270 万行/秒（P1 默认参数为 187 万） | 200–215 万行/秒（P1 为 166 万） |
+
+缓冲大小（并行度 4）：每批 2 万行时 DuckLake 只有 99 万行/秒（每次 COPY 一个 Parquet 文件 + 一个快照），10 万行 166 万，25 万～100 万行都在 200～215 万（波动约 10%），单机对批次不敏感。checkpoint 10 秒的作业显得更慢，是因为作业只跑 5 秒左右、全部数据在结束时一次提交；持续写入时间隔不影响吞吐。
+
+**upsert**（200 万变更，并行度 1 / 4）：主键分散（50 万个，每个 4 次，间隔很远）时 70 万 / 105 万变更每秒，暂存行数基本不减；热点主键（1000 个）时折叠后只写入 2000 行，249 万 / 365 万变更每秒（输入端成为上限）。
+
+**DuckLake 存储**：追加 200 万行后 lake_data 为 180 MB（直接表、暂存表、目标表各一份），`ducklake_expire_snapshots` + `ducklake_cleanup_old_files` 后为 118 MB。DROP 掉的暂存表文件要等快照过期、清理后才删除。
+
+**做了的优化**
+
+1. DECIMAL 编码快速路径：未缩放值 < 2^53 时用 long 运算拆 base-10000 数字，不再经过字符串（原来是客户端最热的函数）；输出与通用路径逐字节相同（随机 20 万个值 + 边界值的测试）。纯编码耗时约减半。
+2. upsert 缓冲内按 key 折叠：`LinkedHashMap<规范 key, 已编码行>`，同一个 key 只留最后一次变更；`max-rows` 计不同 key 数，`max-bytes` 计入每个 key 的估算开销（key 字符串 + 约 96 字节）。
+3. `sink.buffer-flush.max-rows` 默认值 10 万 → 50 万（内存仍由 `max-bytes` 64 MB 限制）。
+
+**评估过、没有做的**
+
+- 编码与 COPY 流水并行（后台线程发上一批）：编码只占 COPY 耗时约 7%，收益不抵复杂度（异步错误处理、checkpoint 前等待）。
+- 服务端 COPY 优化（Appender 逐值 JNI、`validateBinaryColumnCounts` 先扫一遍载荷）：在 dbserver 核心路径上，影响所有客户端，需要单独立项；这是 sink 吞吐的真正上限。
+- 单机 `INSERT OR REPLACE`：upsert 提交本身只占很小一部分时间（100 万变更约 0.2 秒），没有必要。

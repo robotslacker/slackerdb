@@ -83,7 +83,7 @@ Flink columns map to target columns by name; target columns that the Flink table
 | `sink.id` | required | Fixed identity of this sink, see <<flink-sink-id>>
 | `username` / `password` | none | Connection user and password
 | `sink.staging-schema` | `__dbflink` | Schema of the staging and state tables
-| `sink.buffer-flush.max-rows` | `100000` | Write to the staging table after this many rows
+| `sink.buffer-flush.max-rows` | `500000` | Write to the staging table after this many rows (with a primary key: this many distinct keys)
 | `sink.buffer-flush.max-bytes` | `64mb` | Write to the staging table after this many encoded bytes
 | `sink.commit.max-retries` | `10` | Retries of a failed commit on a new connection (backoff from 1 s, at most 30 s)
 | `sink.state.retention` | `7d` | How long committed staging tables stay recorded in the state table
@@ -188,6 +188,26 @@ Values are encoded by the type of the target column.
 |===
 
 `INTERVAL`, `BIT`, `TIMETZ`, `ENUM` and nested types (`LIST`, `STRUCT`, `MAP`, ...) are not supported; the job fails at startup.
+
+[[flink-tuning]]
+=== Performance and tuning
+
+Reference figures (12-core macOS, dbserver and Flink in one process, an 8-column table, appends):
+
+[cols="1,1,1",options="header"]
+|===
+| Writer subtasks | Single node | DuckLake (local storage)
+| 1 | about 1.0 million rows/s | about 0.87 million rows/s
+| 4 | about 2.3–2.7 million rows/s | about 2.0–2.1 million rows/s
+|===
+
+One writer subtask is as fast as a plain `COPY`; the limit is on the server, where one connection's binary COPY takes about 1 million rows/s (8 columns). Raising `sink.parallelism` raises total throughput until the server's CPUs are busy.
+
+* **`sink.buffer-flush.max-rows` / `max-bytes`**: each full buffer is `COPY`ed into the staging table. On DuckLake every `COPY` creates a Parquet file and a snapshot, so small buffers cost a lot (20,000-row batches reach only half the throughput of 500,000-row batches); do not lower them. For wide rows `max-bytes` (default 64 MB) triggers first.
+* **Memory**: each writer subtask buffers up to `max-bytes`. The server keeps the data of each `COPY` in its Java heap until it writes it, so give dbserver an `-Xmx` of at least `writer subtasks × max-bytes` on top of its usual needs.
+* **Checkpoint interval**: sets the visibility latency and the number of commits, not the sustained throughput. 10–60 s is a good range; on a cluster, shorter intervals create more small files and metadata commits.
+* **Upsert**: a buffer keeps only the latest change of each key, so changelogs with hot keys, such as aggregations, are cheap (measured: 2 million changes over 1,000 keys write only 2,000 rows, about 2.5 million changes/s). Changelogs whose keys rarely repeat cost about as much as appends plus one delete by key.
+* **Storage on DuckLake**: data is written into the staging table first and then into the target. The Parquet files of a dropped staging table are removed only when snapshots expire and old files are cleaned up; with moraine's default maintenance (every 10 minutes, expiring snapshots older than 1 hour) that is about the last 70 minutes of ingested data in extra storage. If storage is tight, expire snapshots sooner, see <<cluster-maintenance>>.
 
 === Operations
 

@@ -83,7 +83,7 @@ Flink 表的列按名字对应目标表的列；目标表里 Flink 没有声明�
 | `sink.id` | 必填 | 这个 sink 的固定标识，见 <<flink-sink-id>>
 | `username` / `password` | 无 | 连接用户与密码
 | `sink.staging-schema` | `__dbflink` | 暂存表与状态表所在的 schema
-| `sink.buffer-flush.max-rows` | `100000` | 攒够这么多行就写一次暂存表
+| `sink.buffer-flush.max-rows` | `500000` | 攒够这么多行就写一次暂存表（upsert 时是不同主键的个数）
 | `sink.buffer-flush.max-bytes` | `64mb` | 编码后的数据攒够这么多就写一次暂存表
 | `sink.commit.max-retries` | `10` | 提交失败后换新连接重试的次数（退避 1 秒起，最长 30 秒）
 | `sink.state.retention` | `7d` | 已提交的暂存表在状态表里保留多久
@@ -188,6 +188,26 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
 |===
 
 `INTERVAL`、`BIT`、`TIMETZ`、`ENUM`、嵌套类型（`LIST`、`STRUCT`、`MAP` 等）不支持，作业启动时报错。
+
+[[flink-tuning]]
+=== 性能与调优
+
+参考值（12 核 macOS，dbserver 与 Flink 在同一进程，8 列的宽表，追加）：
+
+[cols="1,1,1",options="header"]
+|===
+| 写入子任务数 | 单机 | DuckLake（本地存储）
+| 1 | 约 100 万行/秒 | 约 87 万行/秒
+| 4 | 约 230–270 万行/秒 | 约 200–210 万行/秒
+|===
+
+单个写入子任务的速度与直接 `COPY` 相当，上限在服务端：每个连接的 binary COPY 约 100 万行/秒（8 列），增加 `sink.parallelism` 可以提高总吞吐，直到服务端 CPU 用满。
+
+* **`sink.buffer-flush.max-rows` / `max-bytes`**：每攒满一批就向暂存表 `COPY` 一次。DuckLake 上每次 `COPY` 都会生成一个 Parquet 文件和一个快照，批次太小吞吐会明显下降（2 万行一批只有 50 万行一批的一半），不要调低。行很宽时由 `max-bytes`（默认 64 MB）先触发。
+* **内存**：每个写入子任务最多缓冲 `max-bytes`。服务端把每次 `COPY` 的数据整个放在 Java 堆里再写入，所以 dbserver 的 `-Xmx` 至少要留出 `写入子任务数 × max-bytes`。
+* **checkpoint 间隔**：决定可见延迟和提交次数，不影响持续写入的吞吐。建议 10–60 秒；集群下间隔越短，小文件和元数据提交越多。
+* **upsert**：缓冲里同一个主键只保留最后一次变更，所以聚合这类热点主键的变更流很便宜（实测 200 万次变更、1000 个主键，只写入 2000 行，约 250 万变更/秒）。主键分散、很少重复的变更流，开销约等于追加加上一次按主键删除。
+* **DuckLake 的存储**：数据先写进暂存表，再并入目标表。暂存表 DROP 后，它的 Parquet 文件要等快照过期、旧文件清理后才删除；moraine 默认维护（每 10 分钟，过期 1 小时前的快照）下，大约多占最近 70 分钟写入量的存储。存储紧张时缩短快照过期时间，见 <<cluster-maintenance>>。
 
 === 运维
 
