@@ -95,7 +95,7 @@ COMMIT;
 - **幂等依据是暂存表名**，不是 checkpoint id：有界作业每次运行都以 `Long.MAX_VALUE` 作为最后一个 checkpoint，用 checkpoint id 判重会把第二次运行的数据当成已提交。暂存表名带随机串，每次运行都不同。
 - `INSERT ... BY NAME`：Flink 没声明的目标列取默认值。
 - **结果未知**（COMMIT 发出后连接断开、`08006`、换主）：换新连接重新执行整个过程，状态表决定是否已生效。
-- **可重试错误**：`08xxx`、`57P03`、`25006`、`40001`、`40P01`、`57P01`，以及 DuckLake `Failed to commit`、DuckDB `Conflict on ...`。在提交者内部退避重试 `sink.commit.max-retries` 次（默认 10，1 秒起、最长 30 秒）。Flink 自己的 `sink.committer.retries` 是立即重试、不退避，所以不依赖它。重试用完抛错，任务从最近 checkpoint 恢复，committable 由 Flink 重放，仍然幂等。
+- **可重试错误**：`08xxx`、`57P03`、`25006`、`40001`、`40P01`、`57P01`、`40003`（集群无法确认提交是否生效，下一次尝试先查状态表）、`72000`（快照被维护过期），以及 DuckLake `Failed to commit`、DuckDB `Conflict on ...`。在提交者内部退避重试 `sink.commit.max-retries` 次（默认 10，1 秒起、最长 30 秒）。Flink 自己的 `sink.committer.retries` 是立即重试、不退避，所以不依赖它。重试用完抛错，任务从最近 checkpoint 恢复，committable 由 Flink 重放，仍然幂等。
 - **状态表**：每个 sink 一张，只有它的提交者写，集群下也不会和别的 sink 冲突。
 
 ### 4.3 遗留暂存表的清理
@@ -263,7 +263,7 @@ dbflink-sinker/
 
 ## 12. 未决问题
 
-1. moraine 多节点集群（REST 模式）验证：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
+1. moraine 多节点集群（REST 模式）验证（测试方案见 `docs/DBFLINK-SINKER-CLUSTER-TEST.md`）：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
 2. 集群下数据写两次：本地 DuckLake 已度量（§15，写入吞吐不受影响，暂存文件要等维护清理）；S3 上的吞吐与成本待在 moraine 集群上度量，再决定是否做 P4 的零拷贝。
 3. upsert 的写入量：每个 checkpoint 一次 DELETE + INSERT，DuckLake 上会留下删除文件；更新频繁的大表靠 moraine 维护合并，待在集群上度量。
 

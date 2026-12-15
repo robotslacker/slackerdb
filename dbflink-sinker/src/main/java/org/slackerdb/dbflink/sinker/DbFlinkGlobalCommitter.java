@@ -98,6 +98,7 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
 
     /** @return the staging tables that had already been committed */
     private Set<String> commitOnce(List<DbFlinkCommittable> committables) throws SQLException {
+        long started = System.nanoTime();
         Connection c = connection();
         List<String> tables = new ArrayList<>();
         for (DbFlinkCommittable committable : committables) {
@@ -152,8 +153,9 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
             done = true;
             if (!todo.isEmpty()) {
                 long rows = todo.stream().mapToLong(DbFlinkCommittable::rows).sum();
-                LOG.info("dbflink-sinker [{}] committed {} staging table(s), {} rows into {}",
-                        options.sinkId, todo.size(), rows, options.table());
+                LOG.info("dbflink-sinker [{}] committed {} staging table(s), {} rows into {} in {} ms",
+                        options.sinkId, todo.size(), rows, options.table(),
+                        (System.nanoTime() - started) / 1_000_000);
             }
             if (!already.isEmpty()) {
                 LOG.info("dbflink-sinker [{}] skipped {} staging table(s) committed before: {}",

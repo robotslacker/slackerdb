@@ -218,7 +218,7 @@ changes.sinkTo(DbFlinkSink.<Row>builder()
 SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.tables
  WHERE table_schema = '__dbflink' AND table_name LIKE 'stg\_ods\_events\_\_%' ESCAPE '\';
 ----
-* **提交失败**：连接断开、节点暂不可服务（`57P03`）、被新主 fence（`25006`）、事务冲突，都会换新连接退避重试，提交是幂等的。重试用完后任务失败，Flink 从最近的 checkpoint 恢复，再次提交同一批数据，仍然不会重复。
+* **提交失败**：连接断开、节点暂不可服务（`57P03`）、被新主 fence（`25006`）、集群无法确认提交是否生效（`40003`）、快照已过期（`72000`）、事务冲突，都会换新连接退避重试，提交是幂等的。重试用完后任务失败，Flink 从最近的 checkpoint 恢复，再次提交同一批数据，仍然不会重复。
 * **外部修改目标表**：在 DuckLake 上，其他程序对目标表做 `UPDATE` / `DELETE` 会与提交冲突，提交会重试；长时间持续修改会让提交一直失败。upsert 的提交本身包含删除，会反过来让同时写这张表的其他程序提交失败（见 <<flink-upsert>>）。
 * **暂存表丢失**：提交时发现暂存表既不存在、又没有提交记录（例如被手工删除），任务报错而不是悄悄丢数据。
 * **集群**：每次提交经主节点完成。checkpoint 间隔建议 10 秒以上，太短会产生大量小 Parquet 文件和元数据提交；小文件由 moraine 的自动维护合并（见 <<cluster-maintenance>>）。数据会写两次（暂存表一次、并入目标表一次）。

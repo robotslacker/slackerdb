@@ -21,9 +21,13 @@ public final class SqlErrors {
                 if (state != null) {
                     // 08xxx: connection failure; 57P03: node cannot serve yet (cluster joining,
                     // no primary), statement not run; 25006: node fenced by a new primary, nothing
-                    // written; 40001/40P01: serialization failure / deadlock; 57P01: admin shutdown
+                    // written; 40001/40P01: serialization failure / deadlock; 57P01: admin shutdown;
+                    // 40003: the cluster cannot tell whether the COMMIT took effect (the next attempt
+                    // reads the state table, so it is skipped if it did); 72000: snapshot expired by
+                    // maintenance, a new transaction reads a fresh one
                     if (state.startsWith("08") || state.equals("57P03") || state.equals("25006")
-                            || state.equals("40001") || state.equals("40P01") || state.equals("57P01")) {
+                            || state.equals("40001") || state.equals("40P01") || state.equals("57P01")
+                            || state.equals("40003") || state.equals("72000")) {
                         return true;
                     }
                 }
