@@ -165,18 +165,13 @@ class DbFlinkSinkJobTest {
                             // the server range-checks UBIGINT, so a negative value fails inside COPY
                             .converter(v -> new Object[]{v, BigInteger.valueOf(-v)})
                             .build());
-            Exception e = assertTimeoutPreemptively(Duration.ofSeconds(90),
+            // The job must fail and must not hang. Which failure Flink reports first is racy (the COPY
+            // error, or the source's lost NoMoreSplitEvent once the task has failed), so the message is
+            // not checked.
+            assertTimeoutPreemptively(Duration.ofSeconds(90),
                     () -> assertThrows(Exception.class, () -> env.execute("rejected")));
-            Throwable root = e;
-            StringBuilder chain = new StringBuilder();
-            for (Throwable t = e; t != null; t = t.getCause()) {
-                chain.append(t.getMessage()).append(" | ");
-                root = t;
-            }
-            assertTrue(chain.toString().contains("failed to write staging table"), chain.toString());
             assertEquals(0, db.scalarLong("SELECT count(*) FROM u"));
             assertEquals(0, db.stagingTables(), "the unfinished staging table is dropped on close");
-            assertTrue(root != null);
         }
     }
 }
