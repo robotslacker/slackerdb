@@ -2,6 +2,8 @@
 
 状态：第 3 版（2026-12-16）。给执行测试的同事：照本文从头做到尾，把第 8 节要求的结果交回。
 
+**第 3 轮**：与第 2 轮相同，只是租约参数从默认值改为 2 / 6 / 10 / 3 秒（3.4 节），报告里注明。第 2 轮的结果见结果文档。
+
 **第 2 轮（补跑）**：第 1 轮的结果见 [DBFLINK-SINKER-CLUSTER-RESULTS.md](DBFLINK-SINKER-CLUSTER-RESULTS.md)。
 A1–A3、B1–B3 已通过，结果沿用；这一轮**只跑 B4–B8、C 组、D 组**。按第 1 轮发现的问题，本文改了这些地方：
 
@@ -138,6 +140,10 @@ port=5432
 threads=8
 memory_limit=16GB
 cluster.moraine_cache_memory=1GB
+cluster.lease_renew_interval_ms=2000
+cluster.lease_demote_after_ms=6000
+cluster.lease_ttl_ms=10000
+cluster.lease_request_timeout_ms=3000
 log=CONSOLE,/opt/slackerdb/logs/node.log
 log_level=INFO
 EOF
@@ -171,7 +177,7 @@ done
 | `threads=8` | 等于 vCPU 数 | 默认值按内存算只有 2 个线程，提交时的 `INSERT ... SELECT` 会很慢（E24 诊断） |
 | `-Xmx6g` | | 服务端把每次 COPY 的数据整个放在堆里：写入子任务数 × 64 MB，8 个写入子任务就是 512 MB |
 | `memory_limit=16GB`、`moraine_cache_memory=1GB` | | 进程内存上限约 6 + 16 + 1 + 0.3 ≈ 23 GB，低于 32 GB 的 80% |
-| 租约参数 | 默认（1 / 3 / 5 秒） | 换主约 6–10 秒 |
+| 租约参数 | 续约 2 s / 降级 6 s / 租约 10 s / 单次请求 3 s（默认是 1 / 3 / 5 / 1 秒） | 第 2 轮用默认值时，写入负载下 SILO 的小对象请求超过 1 秒，主节点反复续约超时（用户手册 17 章"对象存储繁忙"一节）。这组值能容忍连续一两次慢请求，换主约 12–20 秒 |
 | 自动维护 | 默认（每 10 分钟，过期 1 小时前的快照） | D 组要观察它，所以**不要**像 E24 那样关掉 |
 
 **启动**：先启动 n1，等它成为主节点，再启动 n2、n3。在 driver 上执行：
