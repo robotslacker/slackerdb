@@ -145,3 +145,39 @@ B4 停主两次之后，Flink 作业每隔 1–3 分钟 `RESTARTING` 一次，�
 
 第 2 轮只补跑 B4–B8、C、D。其中"集群自身反复换主"（第 2、3 条）属于 moraine/dbserver，和 sinker 无关，要单独排查。
 如果第 2 轮在 SILO 空间充足的情况下仍然出现，就先停下测试，交回日志。
+
+## 第 2 轮（2026-12-16，08:13–08:29，按 v3 在 B4 停止）
+
+按第 3 版测试方案（`0efc4063`）补跑 B4–B8、C、D。环境：master `0efc4063`；数据前缀 **`f3`**；
+moraine 扩展 `a00c87ed…`；SILO 根盘扩到 492 GB，开始时 300 GB 空闲。集群按文档依次启动
+（n1 主、n2/n3 成员，term 1）。
+
+**B4 开始前的检查（v3 第 4 节第 0 步）全部通过**：两次 `role` 间隔 30 秒都是 term 1（n1 主、n2/n3 成员）；
+`flink list` 无运行作业；SILO 295 GB 空闲。`check prepare` 这次成功：
+`prepared ct.b4 (append), state of sink.id b4 cleared`（第 1 轮 B4 的 prepare 失败没有复现，新 `ClusterCheck` 的换主重试生效）。
+作业 `f4c23f361a8a8818b2ee0a9f059aef35` 提交后，按 B4 的步骤在 08:20:48、08:22:30 两次停主节点（n1、n2 各 30 秒）。
+
+**第二次停主之后集群没有恢复，进入自持换主**：每次选出的主节点在 35–100 秒后报
+
+```
+[LEASE] node … cannot reach the lease store: ApiCallTimeoutException: Client execution did
+not complete before the specified timeout configuration: 1000 millis
+[LEASE] node … lost term N: renewal overdue
+ERROR [CLUSTER] Halting the process: detaching term N took longer than 5000 ms
+```
+
+随后进程 halt、被 systemd 拉起、再选出下一任，6 分钟内 term 从 1 涨到 10；B4 作业反复重启。节点 journal 里
+`ApiCallTimeoutException` 的次数 n1/n2/n3 是 **9 / 10 / 9**，halt 是 **3 / 2 / 1** 次。当时 SILO 还有
+**295 GB 空闲**，不是磁盘问题。
+
+按第 3 版"空间充足时仍出现自换主就停下测试、交回日志"的要求，在第 2 轮 B4 处停止：杀掉 runner
+（`run_suite2.py`）、取消 B4 作业、停掉 n1–n3 的 `slackerdb` 冻结现场，收齐 node.log 和 journal（08:12 起）。
+
+**结论**：第 2 轮在 B4 就停了，B4–B8、C、D 没有新结果；A1–A3、B1–B3 沿用第 1 轮。阻塞点不在 sinker：
+是 moraine/dbserver 的租约续约在 SILO 上按 1 秒超时，一次超时就 `renewal overdue`，随后 detach 超过 5 秒又触发
+halt，形成换主风暴。需要研发定位/调整租约超时（`ClusterConfig` 注释建议对象存储忙时把 renew/demote/ttl/request
+四项一起调大；可用 2/6/10/3 秒做对照），之后从 B4 继续补跑。
+
+现场（driver 的 `/root/flink-test` 也在）：`poc/dbflink-sinker/results-pve-round2/` 下有
+`node-{11,12,13}.log`、`journal-{11,12,13}.log`、`round2-run.log`、`round2-start.txt`、`round2-stopped.txt`、
+`results/B4/`（prepare、role-before、submit）。

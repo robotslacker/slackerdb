@@ -1,0 +1,265 @@
+12月 16 08:12:25 n3 systemd[1]: Stopping SlackerDB node (dbflink-sinker cluster test)...
+12月 16 08:12:25 n3 java[396237]: 2026-12-16 08:12:25.460 INFO  lake - [CLUSTER] Stopping the member instance: shutdown
+12月 16 08:12:25 n3 java[396237]: 2026-12-16 08:12:25.460 INFO  lake - [SERVER] Received stop request.
+12月 16 08:12:25 n3 java[396237]: 2026-12-16 08:12:25.460 INFO  lake - [SERVER] Server will stop now.
+12月 16 08:12:25 n3 java[396237]: 2026-12-16 08:12:25.494 INFO  lake - [SERVER] Server stopped.
+12月 16 08:12:25 n3 java[396237]: 2026-12-16 08:12:25.505 INFO  lake - [CLUSTER] Node 192.168.6.13:5432 stopped.
+12月 16 08:12:25 n3 systemd[1]: slackerdb.service: Main process exited, code=exited, status=143/n/a
+12月 16 08:12:25 n3 systemd[1]: slackerdb.service: Failed with result 'exit-code'.
+12月 16 08:12:25 n3 systemd[1]: Stopped SlackerDB node (dbflink-sinker cluster test).
+12月 16 08:12:25 n3 systemd[1]: slackerdb.service: Consumed 19.236s CPU time, 284.0M memory peak.
+12月 16 08:12:31 n3 systemd[1]: Started SlackerDB node (dbflink-sinker cluster test).
+12月 16 08:12:32 n3 java[405303]: 2026-12-16 08:12:32.579 INFO  lake - [SERVER] SlackerDB server starting (PID:405303)...
+12月 16 08:12:32 n3 java[405303]: 2026-12-16 08:12:32.582 INFO  lake - [SERVER] VERSION: 0.2.3
+12月 16 08:12:32 n3 java[405303]: 2026-12-16 08:12:32.582 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+12月 16 08:12:33 n3 java[405303]: 2026-12-16 08:12:33.323 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.13:5432, address=192.168.6.13:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT5S, leaseRenewInterval=PT1S, leaseDemoteAfter=PT3S, leaseRequestTimeout=PT1S, restAddress=192.168.6.13:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+12月 16 08:12:34 n3 java[405303]: 2026-12-16 08:12:34.949 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.13:5432; forwarding to the primary.
+12月 16 08:12:34 n3 java[405303]: 2026-12-16 08:12:34.952 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:44963; forwarding to the primary.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.020 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.117 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:44963/lake'.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.121 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:44963/sys).
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.175 INFO  lake - [CLUSTER] Standby listener closed.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.387 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.13:5432
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.431 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.13:5432 successful.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.431 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.431 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.452 INFO  lake - [SERVER] Server is fully operational.
+12月 16 08:12:36 n3 java[405303]: 2026-12-16 08:12:36.453 INFO  lake - [CLUSTER] Node 192.168.6.13:5432 serves as a member of term 1 (primary 192.168.6.11:5432, join 497 ms).
+12月 16 08:24:11 n3 java[405303]: 08:24:11.118 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:24:16 n3 java[405303]: 08:24:16.125 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 5006 ms (3 failed requests)
+12月 16 08:24:21 n3 java[405303]: 2026-12-16 08:24:21.054 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 16 08:24:21 n3 java[405303]: java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44963: Failed to write connection
+12月 16 08:24:21 n3 java[405303]:         at org.duckdb.DuckDBNative.duckdb_jdbc_execute_pending(Native Method)
+12月 16 08:24:21 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.executeDirect(DuckDBPreparedStatement.java:209)
+12月 16 08:24:21 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:245)
+12月 16 08:24:21 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 16 08:24:21 n3 java[405303]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 16 08:24:21 n3 java[405303]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 16 08:24:21 n3 java[405303]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 16 08:24:21 n3 java[405303]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 16 08:24:21 n3 java[405303]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 16 08:24:21 n3 java[405303]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 16 08:24:21 n3 java[405303]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 16 08:24:21 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:25:30 n3 java[405303]: 08:25:30.746 [lease-192.168.6.13:5432] ERROR s.a.a.c.i.h.p.s.ApiCallAttemptTimeoutTrackingStage - Failed to close the response stream
+12月 16 08:25:30 n3 java[405303]: java.net.SocketException: Socket closed
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.nio.ch.NioSocketImpl.ensureOpenAndConnected(NioSocketImpl.java:163)
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.nio.ch.NioSocketImpl.available(NioSocketImpl.java:831)
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.nio.ch.NioSocketImpl$1.available(NioSocketImpl.java:800)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.net.Socket$SocketInputStream.available(Socket.java:1113)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.io.BufferedInputStream.implAvailable(BufferedInputStream.java:515)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.io.BufferedInputStream.available(BufferedInputStream.java:502)
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.net.www.MeteredStream.available(MeteredStream.java:174)
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.net.www.http.KeepAliveStream.close(KeepAliveStream.java:87)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.io.FilterInputStream.close(FilterInputStream.java:170)
+12月 16 08:25:30 n3 java[405303]:         at java.base/sun.net.www.protocol.http.HttpURLConnection$HttpInputStream.close(HttpURLConnection.java:3806)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.io.FilterInputStream.close(FilterInputStream.java:170)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.utils.FunctionalUtils.runAndLogError(FunctionalUtils.java:40)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptTimeoutTrackingStage.lambda$handleInterruptedException$0(ApiCallAttemptTimeoutTrackingStage.java:136)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.Optional.ifPresent(Optional.java:178)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptTimeoutTrackingStage.handleInterruptedException(ApiCallAttemptTimeoutTrackingStage.java:136)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptTimeoutTrackingStage.translatePipelineException(ApiCallAttemptTimeoutTrackingStage.java:107)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptTimeoutTrackingStage.execute(ApiCallAttemptTimeoutTrackingStage.java:91)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptTimeoutTrackingStage.execute(ApiCallAttemptTimeoutTrackingStage.java:43)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.TimeoutExceptionHandlingStage.execute(TimeoutExceptionHandlingStage.java:79)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.TimeoutExceptionHandlingStage.execute(TimeoutExceptionHandlingStage.java:41)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptMetricCollectionStage.execute(ApiCallAttemptMetricCollectionStage.java:58)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallAttemptMetricCollectionStage.execute(ApiCallAttemptMetricCollectionStage.java:41)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.RetryableStage.executeRequest(RetryableStage.java:105)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.RetryableStage.execute(RetryableStage.java:61)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.RetryableStage.execute(RetryableStage.java:38)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.RequestPipelineBuilder$ComposingRequestPipelineStage.execute(RequestPipelineBuilder.java:206)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.StreamManagingStage.execute(StreamManagingStage.java:53)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.StreamManagingStage.execute(StreamManagingStage.java:35)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallTimeoutTrackingStage.executeWithTimer(ApiCallTimeoutTrackingStage.java:82)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallTimeoutTrackingStage.execute(ApiCallTimeoutTrackingStage.java:62)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ApiCallTimeoutTrackingStage.execute(ApiCallTimeoutTrackingStage.java:43)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.RequestPipelineBuilder$ComposingRequestPipelineStage.execute(RequestPipelineBuilder.java:206)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.RequestPipelineBuilder$ComposingRequestPipelineStage.execute(RequestPipelineBuilder.java:206)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ExecutionFailureExceptionReportingStage.execute(ExecutionFailureExceptionReportingStage.java:37)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.pipeline.stages.ExecutionFailureExceptionReportingStage.execute(ExecutionFailureExceptionReportingStage.java:26)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.http.AmazonSyncHttpClient$RequestExecutionBuilderImpl.execute(AmazonSyncHttpClient.java:215)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.handler.BaseSyncClientHandler.invoke(BaseSyncClientHandler.java:105)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.handler.BaseSyncClientHandler.doExecute(BaseSyncClientHandler.java:176)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.handler.BaseSyncClientHandler.lambda$execute$0(BaseSyncClientHandler.java:68)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.handler.BaseSyncClientHandler.measureApiCall(BaseSyncClientHandler.java:200)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.internal.handler.BaseSyncClientHandler.execute(BaseSyncClientHandler.java:62)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.core.client.handler.SdkSyncClientHandler.execute(SdkSyncClientHandler.java:52)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.awscore.client.handler.AwsSyncClientHandler.execute(AwsSyncClientHandler.java:60)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.services.s3.DefaultS3Client.getObject(DefaultS3Client.java:7349)
+12月 16 08:25:30 n3 java[405303]:         at software.amazon.awssdk.services.s3.S3Client.getObjectAsBytes(S3Client.java:13240)
+12月 16 08:25:30 n3 java[405303]:         at org.slackerdb.dbmoraine.lease.S3LeaseStore.read(S3LeaseStore.java:107)
+12月 16 08:25:30 n3 java[405303]:         at org.slackerdb.dbmoraine.lease.LeaseManager.readStore(LeaseManager.java:469)
+12月 16 08:25:30 n3 java[405303]:         at org.slackerdb.dbmoraine.lease.LeaseManager.observe(LeaseManager.java:278)
+12月 16 08:25:30 n3 java[405303]:         at org.slackerdb.dbmoraine.lease.LeaseManager.tick(LeaseManager.java:175)
+12月 16 08:25:30 n3 java[405303]:         at org.slackerdb.dbmoraine.lease.LeaseManager.lambda$start$1(LeaseManager.java:108)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:572)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.concurrent.FutureTask.runAndReset(FutureTask.java:358)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:305)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+12月 16 08:25:30 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:25:30 n3 java[405303]: 08:25:30.748 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:25:31 n3 java[405303]: 08:25:31.752 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 1003 ms (1 failed requests)
+12月 16 08:25:34 n3 java[405303]: 08:25:34.847 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:25:38 n3 java[405303]: 08:25:38.862 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 4015 ms (3 failed requests)
+12月 16 08:25:41 n3 java[405303]: 2026-12-16 08:25:41.710 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 16 08:25:41 n3 java[405303]: java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44963: Failed to write connection
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBNative.duckdb_jdbc_execute_pending(Native Method)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.executeDirect(DuckDBPreparedStatement.java:209)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:245)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 16 08:25:41 n3 java[405303]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 16 08:25:41 n3 java[405303]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:25:41 n3 java[405303]: 2026-12-16 08:25:41.743 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 16 08:25:41 n3 java[405303]: java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44963: Failed to write connection
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBNative.duckdb_jdbc_execute_pending(Native Method)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.executeDirect(DuckDBPreparedStatement.java:209)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:245)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 16 08:25:41 n3 java[405303]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 16 08:25:41 n3 java[405303]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:25:41 n3 java[405303]: 2026-12-16 08:25:41.746 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 16 08:25:41 n3 java[405303]: java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44963: Failed to write connection
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBNative.duckdb_jdbc_execute_pending(Native Method)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.executeDirect(DuckDBPreparedStatement.java:209)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:245)
+12月 16 08:25:41 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 16 08:25:41 n3 java[405303]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 16 08:25:41 n3 java[405303]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 16 08:25:41 n3 java[405303]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 16 08:25:41 n3 java[405303]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 16 08:25:41 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:26:22 n3 java[405303]: 08:26:22.585 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:26:22 n3 java[405303]: 08:26:22.588 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 2 ms (1 failed requests)
+12月 16 08:26:24 n3 java[405303]: 2026-12-16 08:26:24.489 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 16 08:26:24 n3 java[405303]: java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44963: Failed to write connection
+12月 16 08:26:24 n3 java[405303]:         at org.duckdb.DuckDBNative.duckdb_jdbc_execute_pending(Native Method)
+12月 16 08:26:24 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.executeDirect(DuckDBPreparedStatement.java:209)
+12月 16 08:26:24 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:245)
+12月 16 08:26:24 n3 java[405303]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 16 08:26:24 n3 java[405303]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 16 08:26:24 n3 java[405303]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 16 08:26:24 n3 java[405303]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 16 08:26:24 n3 java[405303]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 16 08:26:24 n3 java[405303]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 16 08:26:24 n3 java[405303]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 16 08:26:24 n3 java[405303]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 16 08:26:24 n3 java[405303]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 16 08:27:01 n3 java[405303]: 08:27:01.129 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:27:02 n3 java[405303]: 08:27:02.133 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 1003 ms (1 failed requests)
+12月 16 08:27:03 n3 java[405303]: 08:27:03.135 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:27:03 n3 java[405303]: 08:27:03.138 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 3 ms (1 failed requests)
+12月 16 08:27:45 n3 java[405303]: 08:27:45.114 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:27:47 n3 java[405303]: 08:27:47.080 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 1966 ms (1 failed requests)
+12月 16 08:27:52 n3 java[405303]: 08:27:52.120 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 won term 10
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.120 INFO  lake - [CLUSTER] Stopping the member instance: term 10 was won
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.121 INFO  lake - [SERVER] Received stop request.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.121 INFO  lake - [SERVER] Server will stop now.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.157 INFO  lake - [SERVER] Server stopped.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.259 WARN  lake - [CLUSTER] The previous term never finished attaching; term 10 may attach for up to 8000 ms.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.294 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.343 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.483 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://flink/f3/lake?rest_port=18432' with data path 's3://flink/f3/data/'.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.549 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://flink/f3/lake_sys?rest_port=18432).
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.554 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://192.168.6.13:18432/lake.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.555 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://192.168.6.13:18432/sys.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.565 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.13:5432
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.612 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.13:5432 successful.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.613 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.613 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.613 INFO  lake - [SERVER] Server is fully operational.
+12月 16 08:27:52 n3 java[405303]: 08:27:52.616 [cluster-role] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 is primary for term 10
+12月 16 08:27:52 n3 java[405303]: 2026-12-16 08:27:52.616 INFO  lake - [CLUSTER] Node 192.168.6.13:5432 is primary for term 10 (attach 354 ms).
+12月 16 08:28:24 n3 java[405303]: 08:28:24.729 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:28:24 n3 java[405303]: 08:28:24.752 [lease-192.168.6.13:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 reaches the lease store again after 22 ms (1 failed requests)
+12月 16 08:28:25 n3 java[405303]: 08:28:25.752 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 lost term 10: renewal overdue
+12月 16 08:28:25 n3 java[405303]: 2026-12-16 08:28:25.754 WARN  lake - [CLUSTER] Node 192.168.6.13:5432 leaves term 10: renewal overdue
+12月 16 08:28:25 n3 java[405303]: 2026-12-16 08:28:25.755 INFO  lake - [SERVER] Received stop request.
+12月 16 08:28:25 n3 java[405303]: 2026-12-16 08:28:25.755 INFO  lake - [SERVER] Server will stop now.
+12月 16 08:28:25 n3 java[405303]: 2026-12-16 08:28:25.891 INFO  lake - [SERVER] Server stopped.
+12月 16 08:28:29 n3 java[405303]: 08:28:29.801 [lease-192.168.6.13:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.13:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 1000 millis
+12月 16 08:28:30 n3 java[405303]: 2026-12-16 08:28:30.758 ERROR lake - [CLUSTER] Halting the process: detaching term 10 took longer than 5000 ms
+12月 16 08:28:31 n3 systemd[1]: slackerdb.service: Main process exited, code=exited, status=3/NOTIMPLEMENTED
+12月 16 08:28:31 n3 systemd[1]: slackerdb.service: Failed with result 'exit-code'.
+12月 16 08:28:31 n3 systemd[1]: slackerdb.service: Consumed 2min 21.786s CPU time, 284.0M memory peak.
+12月 16 08:28:33 n3 systemd[1]: slackerdb.service: Scheduled restart job, restart counter is at 1.
+12月 16 08:28:33 n3 systemd[1]: Stopped SlackerDB node (dbflink-sinker cluster test).
+12月 16 08:28:33 n3 systemd[1]: slackerdb.service: Consumed 2min 21.786s CPU time, 284.0M memory peak.
+12月 16 08:28:33 n3 systemd[1]: Started SlackerDB node (dbflink-sinker cluster test).
+12月 16 08:28:34 n3 java[412267]: 2026-12-16 08:28:34.039 INFO  lake - [SERVER] SlackerDB server starting (PID:412267)...
+12月 16 08:28:34 n3 java[412267]: 2026-12-16 08:28:34.042 INFO  lake - [SERVER] VERSION: 0.2.3
+12月 16 08:28:34 n3 java[412267]: 2026-12-16 08:28:34.042 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+12月 16 08:28:34 n3 java[412267]: 2026-12-16 08:28:34.775 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.13:5432, address=192.168.6.13:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT5S, leaseRenewInterval=PT1S, leaseDemoteAfter=PT3S, leaseRequestTimeout=PT1S, restAddress=192.168.6.13:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+12月 16 08:28:36 n3 java[412267]: 2026-12-16 08:28:36.411 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.13:5432; forwarding to the primary.
+12月 16 08:28:36 n3 java[412267]: 2026-12-16 08:28:36.413 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:46575; forwarding to the primary.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.479 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.573 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:46575/lake'.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.577 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:46575/sys).
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.616 INFO  lake - [CLUSTER] Standby listener closed.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.818 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.13:5432
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.822 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.13:5432 successful.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.822 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.822 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.844 INFO  lake - [SERVER] Server is fully operational.
+12月 16 08:28:37 n3 java[412267]: 2026-12-16 08:28:37.844 INFO  lake - [CLUSTER] Node 192.168.6.13:5432 serves as a member of term 11 (primary 192.168.6.12:5432, join 427 ms).
+12月 16 08:28:45 n3 systemd[1]: Stopping SlackerDB node (dbflink-sinker cluster test)...
+12月 16 08:28:45 n3 java[412267]: 2026-12-16 08:28:45.444 INFO  lake - [CLUSTER] Stopping the member instance: shutdown
+12月 16 08:28:45 n3 java[412267]: 2026-12-16 08:28:45.445 INFO  lake - [SERVER] Received stop request.
+12月 16 08:28:45 n3 java[412267]: 2026-12-16 08:28:45.445 INFO  lake - [SERVER] Server will stop now.
+12月 16 08:28:45 n3 java[412267]: 2026-12-16 08:28:45.483 INFO  lake - [SERVER] Server stopped.
+12月 16 08:28:45 n3 java[412267]: 2026-12-16 08:28:45.494 INFO  lake - [CLUSTER] Node 192.168.6.13:5432 stopped.
+12月 16 08:28:45 n3 systemd[1]: slackerdb.service: Main process exited, code=exited, status=143/n/a
+12月 16 08:28:45 n3 systemd[1]: slackerdb.service: Failed with result 'exit-code'.
+12月 16 08:28:45 n3 systemd[1]: Stopped SlackerDB node (dbflink-sinker cluster test).
+12月 16 08:28:45 n3 systemd[1]: slackerdb.service: Consumed 8.918s CPU time, 284.0M memory peak.
