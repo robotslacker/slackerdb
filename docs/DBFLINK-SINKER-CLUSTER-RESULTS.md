@@ -96,3 +96,52 @@ B4 停主两次之后，Flink 作业每隔 1–3 分钟 `RESTARTING` 一次，�
   `role-before/after.txt`、`exceptions.json`、B6 的 `stop.txt`；`results.jsonl`、`run.log`、`suite.log`。
 - 完整 Flink 日志在 n4 的 `/opt/flink-2.3.1/log`，节点日志在 n1–n3 的 `/opt/slackerdb/logs/node.log`，
   driver 的 `/root/flink-test` 还留着全部文件（含 `.tar.gz` 未提交的部分）。
+
+## 研发复核（2026-12-16）
+
+按 `poc/dbflink-sinker/results-pve/` 的原始数据逐项核对，结论有三处要修正或补充。
+
+**1. exactly-once 在所有跑到终点的用例里都成立，没有发现 sinker 的缺陷。**
+
+- A1–A3、B1–B3 的 verify 全部通过：行数、去重 id 数、各列之和、逐行内容、遗留暂存表、状态表都对得上。
+- B8 虽然没跑完，但已提交的部分是一致的：目标表 682,000 行，去重 id 也是 682,000，与状态表记录的行数相同。
+  也就是说已提交的 checkpoint 没有重复、没有丢失，只是没跑完。
+- 所有重启都来自集群的瞬时错误：连接被拒、`metadata service … not reachable now`、`not the primary … retry shortly`、COPY 中途断连。
+  这些都是设计里"写入端失败交给 Flink 从 checkpoint 恢复、提交端原地重试"的预期路径（设计稿 §7）。
+
+**2. B4 的直接原因是建表失败，不是"写入负载下的租约续约超时"。**
+
+- `B4/prepare.txt` 是一条 `metadata service of database [lake] is not reachable now` 异常，`ct.b4` 根本没建出来。
+- `B4/role-before.txt` 显示 B4 开始时（B3 结束后约 11 秒）**没有主节点**：n1 `leaves term 35`，n2、n3 都是成员。
+- runner 没检查 prepare 的结果就提交了作业，作业此后约 170 次重启，报的都是
+  `Target table ct.b4 does not exist`，2 小时后超时。
+- 这 2 小时里作业**一行也没写**，term 却从 35 涨到 254。所以这次换主风暴**不是 COPY 负载造成的**。
+  "`threads=8` 的 COPY 挤住租约线程"这个推测不成立。
+- 风暴在 B4 之前就开始了：B3 只杀成员，按理 term 不该变，但 term 从 24 涨到了 35。
+- 它和 SILO 写满之间是什么关系还要看节点日志：要么是 SILO 在空间接近阈值前已经变慢，要么是另有原因。
+
+**3. A2 期间有节点在没有注入故障时退出过。**
+
+- 第一次跑 A2（23:11，后来重跑）重启了 4 次。
+- 采用的那次 A2（23:35）也重启了 2 次，原因是 `Connection to 192.168.6.13:5432 refused`。这说明 n3 的进程在没有人杀它的情况下退出、被 systemd 拉起过。
+- 要查原因，需要 n3 当时的 `journalctl -u slackerdb` 和 `node.log`。结果包里没有，还在测试机上的话请补交。
+
+**4. 提交耗时在故障之后变长。**
+
+- B1 的提交耗时中位数是 2.6 s。
+- B2、B3 在换主之后升到 4.8–5.2 s，最大 11.2 s，而且一直没有回落，数据量并没有变。
+- 第 2 轮请留意故障后的提交耗时是否回落。不回落的话，要看换主后新主节点的 catalog 缓存或 forward 路径。
+
+**改动**（第 2 轮用）：
+
+- `ClusterCheck prepare` / `verify` 遇到换主时自动等待重试，最多 5 分钟；
+- 测试方案升到第 3 版：
+  - 每个用例开始前检查集群稳定、只有一个作业在跑、SILO 有空间；
+  - prepare 不成功不提交作业；
+  - 超时必须 `flink cancel`；
+  - 保留 Flink 的 `env.java.opts.all`，systemd 服务加 `HOME`；
+  - 数据前缀用 `f3`；
+  - 不论通过与否都交回节点的 journal。
+
+第 2 轮只补跑 B4–B8、C、D。其中"集群自身反复换主"（第 2、3 条）属于 moraine/dbserver，和 sinker 无关，要单独排查。
+如果第 2 轮在 SILO 空间充足的情况下仍然出现，就先停下测试，交回日志。

@@ -50,24 +50,37 @@ public class ClusterCheck {
         String mode = need(o, "mode");
         String table = SCHEMA + "." + need(o, "table");
         String sinkId = need(o, "sink-id");
+        if (!a[0].equals("prepare") && !a[0].equals("verify")) {
+            usage();
+        }
         Class.forName("org.slackerdb.jdbc.Driver");
-        try (Connection c = DriverManager.getConnection(url, o.getOrDefault("user", "main"),
-                o.getOrDefault("password", ""))) {
-            switch (a[0]) {
-                case "prepare":
+        // prepare (drop + create) and verify (read only) can both be run again from the start, so a
+        // cluster that is failing over is waited out instead of failing the case: up to --wait seconds.
+        long deadline = System.nanoTime() + Long.parseLong(o.getOrDefault("wait", "300")) * 1_000_000_000L;
+        for (int attempt = 1; ; attempt++) {
+            try (Connection c = DriverManager.getConnection(url, o.getOrDefault("user", "main"),
+                    o.getOrDefault("password", ""))) {
+                if (a[0].equals("prepare")) {
                     prepare(c, mode, table, sinkId);
-                    break;
-                case "verify":
-                    long rows = Long.parseLong(need(o, "rows"));
-                    boolean ok = mode.equals("upsert")
-                            ? verifyUpsert(c, table, rows, Long.parseLong(need(o, "keys")))
-                            : verifyAppend(c, table, rows);
-                    ok &= verifySinkState(c, sinkId, mode.equals("upsert") ? -1 : rows);
-                    System.out.println(ok ? "RESULT PASS" : "RESULT FAIL");
-                    System.exit(ok ? 0 : 1);
-                    break;
-                default:
-                    usage();
+                    return;
+                }
+                long rows = Long.parseLong(need(o, "rows"));
+                boolean ok = mode.equals("upsert")
+                        ? verifyUpsert(c, table, rows, Long.parseLong(need(o, "keys")))
+                        : verifyAppend(c, table, rows);
+                ok &= verifySinkState(c, sinkId, mode.equals("upsert") ? -1 : rows);
+                System.out.println(ok ? "RESULT PASS" : "RESULT FAIL");
+                System.exit(ok ? 0 : 1);
+            } catch (SQLException e) {
+                if (!org.slackerdb.dbflink.sinker.internal.SqlErrors.isRetryable(e)
+                        && !String.valueOf(e.getMessage()).contains("not reachable now")
+                        && !String.valueOf(e.getMessage()).contains("retry shortly")
+                        || System.nanoTime() > deadline) {
+                    throw e;
+                }
+                System.out.println("  retry  attempt " + attempt + " failed (" + e.getSQLState() + "), retrying in 5 s: "
+                        + String.valueOf(e.getMessage()).split("\n")[0]);
+                Thread.sleep(5000);
             }
         }
     }
@@ -254,7 +267,7 @@ public class ClusterCheck {
 
     static void usage() {
         System.err.println("ClusterCheck prepare|verify --url <jdbc:slackerdb://...> --mode append|sql-append|upsert "
-                + "--table <name> --sink-id <id> [--rows N] [--keys K] [--user main] [--password '']\n"
+                + "--table <name> --sink-id <id> [--rows N] [--keys K] [--wait 300] [--user main] [--password '']\n"
                 + "ClusterCheck sql --url <jdbc:slackerdb://...> \"<statement>\" ...");
         System.exit(2);
     }
