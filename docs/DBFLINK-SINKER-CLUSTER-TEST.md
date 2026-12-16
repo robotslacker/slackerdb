@@ -341,7 +341,7 @@ role() { for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "gr
 # 当前主节点的 IP
 primary() { role | awk '/is primary/ {print $1}'; }
 # 每 5 秒记录 n1–n4 的 CPU，用法：cpu > cpu-c1w4a.log，用例结束后 Ctrl-C
-cpu() { while true; do for ip in 11 12 13 14; do echo "$(date +%T) 192.168.6.$ip $(ssh root@192.168.6.$ip "top -bn1 | grep '^%Cpu'")"; done; sleep 5; done; }
+cpu() { while true; do for ip in 11 12 13 14 17; do echo "$(date +%T) 192.168.6.$ip $(ssh root@192.168.6.$ip "top -bn1 | grep '^%Cpu'")"; done; sleep 5; done; }
 # 本轮数据在 SILO 上占的空间（字节）
 size() { ssh root@192.168.6.17 "du -sb /data/silo/flink/$P" | cut -f1; }
 EOF
@@ -500,7 +500,10 @@ B 组的作业都要限速，让作业运行 5 分钟以上。故障注入完、
 ```bash
 check prepare --url "$URL" --mode append --table b6 --sink-id b6
 job --url "$URL" --mode append --table b6 --sink-id b6 --rows 30000000 --rate 100000
-# 约 1 分钟后：停止作业并做 savepoint，输出里有 savepoint 的路径
+# 约 1 分钟后：停止作业并做 savepoint，输出里有 savepoint 的路径。
+# 先确认作业是 RUNNING，并且最近一次重启之后至少完成过一次 checkpoint（Web UI 的 Checkpoints 页）；
+# 作业正在重启时 Flink 会拒绝，报 "Could not stop with a savepoint ... is not being executed at the moment"（第 3 轮 B6）。
+# 遇到这个报错就等 30 秒再试，最多 3 次；这不算用例失败，记下次数即可
 $FLINK_HOME/bin/flink stop --savepointPath file:///data/flink/savepoints <JobID>
 # 输出的最后一行是 "Savepoint completed. Path: file:/data/flink/savepoints/savepoint-…"；
 # 路径可能只有一个斜杠（file:/…），原样复制给下面的 -s
