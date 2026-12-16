@@ -1,0 +1,2 @@
+  retry  attempt 1 failed (08001), retrying in 5 s: Connection to 192.168.6.11:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+prepared ct.b4 (append), state of sink.id b4 cleared

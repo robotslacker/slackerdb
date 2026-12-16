@@ -1,0 +1,16 @@
+  FAIL rows                                          expected 200000000, got 62617183
+  FAIL distinct ids (duplicates if lower than rows)  expected 200000000, got 62617183
+  ok   min id                                        expected 1, got 1
+  FAIL max id                                        expected 200000000, got 165829000
+  FAIL sum(user_id)                                  expected 9999900000000, got 3128284912526
+  FAIL sum(amount)                                   expected 999999000000.00, got 309435304125.26
+  FAIL sum(qty)                                      expected 99900000000, got 31277091526
+  FAIL flag = true                                   expected 100000000, got 31308591
+  FAIL sum(length(note))                             expected 8288888898, got 2587321770
+  ok   min ts                                        expected 2026-12-01T00:00:01, got 2026-12-01T00:00:01
+  FAIL max ts                                        expected 2033-04-02T19:33:20, got 2032-03-03T07:36:40
+  ok   rows whose columns do not match their id      expected 0, got 0
+  FAIL staging tables left                           expected 0, got 4
+  info: committed staging tables 144, checkpoints 36, staged rows 62617183
+  FAIL rows recorded in the state table              expected 200000000, got 62617183
+RESULT FAIL

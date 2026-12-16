@@ -1,0 +1,16 @@
+  ok   rows                                          expected 300000000, got 300000000
+  ok   distinct ids (duplicates if lower than rows)  expected 300000000, got 300000000
+  ok   min id                                        expected 1, got 1
+  ok   max id                                        expected 300000000, got 300000000
+  ok   sum(user_id)                                  expected 14999850000000, got 14999850000000
+  ok   sum(amount)                                   expected 1499998500000.00, got 1499998500000.00
+  ok   sum(qty)                                      expected 149850000000, got 149850000000
+  ok   flag = true                                   expected 150000000, got 150000000
+  ok   sum(length(note))                             expected 12488888898, got 12488888898
+  ok   min ts                                        expected 2026-12-01T00:00:01, got 2026-12-01T00:00:01
+  ok   max ts                                        expected 2036-06-03T05:20, got 2036-06-03T05:20
+  ok   rows whose columns do not match their id      expected 0, got 0
+  ok   staging tables left                           expected 0, got 0
+  info: committed staging tables 131, checkpoints 36, staged rows 300000000
+  ok   rows recorded in the state table              expected 300000000, got 300000000
+RESULT PASS

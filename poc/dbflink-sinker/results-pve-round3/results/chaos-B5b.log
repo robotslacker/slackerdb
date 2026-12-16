@@ -1,0 +1,11 @@
+2026-12-16 10:29:43 round 1/10: kill on root@192.168.6.11 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:31:19 round 2/10: kill on root@192.168.6.11 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:33:39 round 3/10: kill on root@192.168.6.13 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:34:44 round 4/10: kill on root@192.168.6.12 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:36:18 round 5/10: kill on root@192.168.6.12 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:37:51 round 6/10: kill on root@192.168.6.12 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:39:49 round 7/10: kill on root@192.168.6.13 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:41:45 round 8/10: kill on root@192.168.6.12 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:42:50 round 9/10: kill on root@192.168.6.11 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:44:57 round 10/10: kill on root@192.168.6.11 (pkill -9 -f 'slackerdb-dbserve[r]')
+2026-12-16 10:44:57 done

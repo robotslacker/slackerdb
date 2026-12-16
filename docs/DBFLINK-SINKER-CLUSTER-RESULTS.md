@@ -181,3 +181,30 @@ halt，形成换主风暴。需要研发定位/调整租约超时（`ClusterConf
 现场（driver 的 `/root/flink-test` 也在）：`poc/dbflink-sinker/results-pve-round2/` 下有
 `node-{11,12,13}.log`、`journal-{11,12,13}.log`、`round2-run.log`、`round2-start.txt`、`round2-stopped.txt`、
 `results/B4/`（prepare、role-before、submit）。
+
+## 第 3 轮（2026-12-16 08:35 开始，进行中：12:52 快照）
+
+按测试方案第 3 版和 `94718118`（`test: dbflink-sinker cluster test round 3 with longer lease timings`）执行。
+与第 2 轮相同（前缀 `f3`、扩展 `a00c87ed…`、SILO 295 GB 空闲），只把租约参数改为
+**renew 2 s / demote 6 s / ttl 10 s / request 3 s**。本节是测试进行中的快照，后续用例跑完再补。
+
+| 用例 | 结果 | 耗时 (s) | 重启 | 备注 |
+| --- | --- | --- | --- | --- |
+| B4 计划内停主 ×2 | **PASS** | 351.8 | 0 | 两次停主后恢复；63 次提交；verify PASS |
+| B5 2 亿行、checkpoint 30 s、chaos 15 轮 | **FAIL** | 6000 超时取消 | 61 | 只提交 62,617,183 / 200,000,000 行；遗留 4 张暂存表；verify FAIL |
+| B5b 3 亿行、checkpoint 60 s、chaos 10 轮 | **PASS** | 2464.8 | 11 | 43 次提交；verify PASS |
+| B6 savepoint 重启 | **FAIL** | — | — | `flink stop --savepointPath` 报 `Could not stop with a savepoint`，没有取到 savepoint 路径 |
+| B6b savepoint 重启（缩容） | **PASS** | 3414.7 | 0 | 219 次提交；verify PASS |
+| B7 upsert 1 亿行、chaos 10 轮 | 进行中 | — | — | 12:11 开始；12:27:41 起持续 RUNNING，到 12:52 仍在跑 |
+| B8、C（26 个运行）、D（90 分钟） | 未开始 | — | — | |
+
+**B5 失败的原因仍是租约续约超时**：n1 的 journal（自 08:35）里有 **51 次**
+`ApiCallTimeoutException ... 3000 millis`，node.log 里有 **30 次 `renewal overdue`** 和 **28 次
+`Halting the process: detaching term … > 5000 ms`**；B5 期间 term 从 21 涨到 111，61 次重启多数来自换主
+（chaos 只注入 15 次）。B5b 期间 11 次重启基本对应 chaos 的 10 次，之后 12:00 起再没有租约超时。
+所以 2/6/10/3 秒的调整明显缓解但**没有根除**：B5 这种 2 亿行 + 30 秒 checkpoint + 随机杀节点的负载下，
+SILO 的小对象请求仍会超过 3 秒，继而 `renewal overdue`、detach 超过 5 秒 halt、换主风暴。
+
+按你的要求测试**没有停止**，继续跑 B7 → B8 → C → D；本快照的原始数据在
+`poc/dbflink-sinker/results-pve-round3/`（`results/{B4,B5,B5b,B6,B6b,B7}`、`results.jsonl`、`round3-run.log`、
+`chaos-*.log`、`round3-node-*.log`、`round3-journal-*.log`）。
