@@ -1978,10 +1978,13 @@ public class DBInstance {
         }
 
         this.instanceState = "SHUTTING DOWN";
+        // 集群降级时 ClusterNode 只给 demote_timeout_ms（默认 5 秒），超时就 halt。逐步记下耗时，卡住时能看出是哪一步
+        StopTimer timer = new StopTimer(clusterDemoting);
 
         // 先停插件：插件的 onStop 可能还要用数据库连接/管理口。
         // 卸载只释放 PF4J 的类加载器，不删除 JAR。
         stopPlugins();
+        timer.step("plugins");
 
         // 停止管理服务
         if (this.dbInstanceX != null)
@@ -1999,25 +2002,33 @@ public class DBInstance {
         if (protocolServer != null) {
             protocolServer.stop();
         }
+        timer.step("admin service, session monitor, protocol server");
 
         // 关闭SQLHistory的后台进程。
         // 必须放在协议服务（以及上面的管理服务）停止**之后**：生产者都停了，队列不会再增长，
         // 消费线程才能把剩余记录写完再退出。改造前先中断消费线程，队列里尚未落库的记录随之丢失，
         // 而仍在运行的会话一旦把队列写满还会永久阻塞在 offer 上。
         stopSqlHistoryThread();
+        timer.step("sql history");
 
         // 停止组播通告（会连发 BYE，让代理立刻摘除本实例，而不是等租约超时）
         stopAdvertise();
 
-        // 关闭数据库连接池
+        timer.step("advertise");
+
+        // 关闭数据库连接池。使用中的连接正在执行查询（COPY、INSERT ... SELECT），关闭会先中断它，
+        // 但要等查询停下来；查询正在写 S3 时，要等那次请求返回
         if (this.dbDataSourcePool != null) {
+            int used = this.dbDataSourcePool.getUsedConnectionPoolSize();
             this.dbDataSourcePool.shutdown();
+            timer.step("connection pool (" + used + " in use)");
         }
 
         try {
             if (backendSysConnection != null && !backendSysConnection.isClosed() && !backendSysConnection.isReadOnly()) {
                 // 退出前回滚所有事务
                 try { backendSysConnection.rollback();} catch (SQLException ignored) {}
+                timer.step("rollback");
 
                 Statement stmt = backendSysConnection.createStatement();
 
@@ -2036,6 +2047,7 @@ public class DBInstance {
                         logger.warn("[CLUSTER] Stopping the REST service at {} failed: {}", clusterRestListen, e.getMessage());
                     }
                     clusterRestListen = null;
+                    timer.step("REST service");
                 }
                 // 数据库强制进行检查点操作。集群降级时跳过：本节点已不是写者，
                 // 检查点可能写 catalog（会被 fence），也可能在 S3 中断时挂住。
@@ -2049,6 +2061,7 @@ public class DBInstance {
             if (backendSysConnection != null && !backendSysConnection.isClosed()) {
                 backendSysConnection.close();
             }
+            timer.step("system connection");
         }
         catch (SQLException e) {
             logger.error("Force checkpoint failed.", e);
@@ -2076,6 +2089,40 @@ public class DBInstance {
 
         // 数据库标记为空闲
         this.instanceState = "IDLE";
+        timer.done();
+    }
+
+    /** 集群降级时逐步记下 {@link #stop()} 的耗时；普通停机不记。 */
+    private final class StopTimer {
+        private final boolean enabled;
+        private final long started = System.nanoTime();
+        private long last = started;
+        private final StringBuilder steps = new StringBuilder();
+
+        StopTimer(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        void step(String name) {
+            if (!enabled) {
+                return;
+            }
+            long now = System.nanoTime();
+            long ms = (now - last) / 1_000_000;
+            last = now;
+            steps.append(steps.length() == 0 ? "" : ", ").append(name).append(' ').append(ms).append(" ms");
+            // 慢的一步立刻记下：整个 stop 可能就卡在下一步，等不到 done()
+            if (ms >= 500 && logger != null) {
+                logger.warn("[CLUSTER] Stopping for demotion: {} took {} ms", name, ms);
+            }
+        }
+
+        void done() {
+            if (enabled && logger != null) {
+                logger.info("[CLUSTER] Stopped for demotion in {} ms: {}",
+                        (System.nanoTime() - started) / 1_000_000, steps);
+            }
+        }
     }
 
     public int getRegisteredConnectionsCount()

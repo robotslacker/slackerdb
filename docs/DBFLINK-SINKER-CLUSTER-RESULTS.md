@@ -256,3 +256,14 @@ SILO 的小对象请求仍会超过 3 秒，继而 `renewal overdue`、detach �
 - **研发待办（moraine/dbserver，不影响 sinker）**：
   - 卸任时实例关闭超过 `demote_timeout_ms`（5 s）就会 halt 整个进程。日志显示服务本身 0.4 s 内就停了，
     剩下的时间卡在哪里需要单独查。这一步把一次租约丢失放大成了一次进程重启，也是上面那个循环里的一环。
+  - **进展（2026-12-16）**：这个卡点光看代码定不下来，于是先加了诊断。
+    - **查过的部分**：日志里的 `Server stopped.` 只说明网络协议服务停了。之后 `DBInstance.stop()` 还有几步：
+      SQL 历史、组播通告、连接池（逐个关闭使用中的 DuckDB 连接）、回滚、停 REST 服务、关闭系统连接。
+      本地单机测试中，即使有会话在执行长查询，降级 stop 也只要 15 ms。
+      所以卡点应该在集群特有的步骤上：停 REST 服务、挂着 DuckLake 时回滚或关闭系统连接，或者在 S3 上等待。
+    - **新增的诊断**：
+      1. 降级时 stop 的每一步都记耗时，超过 500 ms 的一步立刻告警 `Stopping for demotion: <步骤> took N ms`；
+         全部完成后汇总一行 `Stopped for demotion in N ms: …`。
+      2. halt 前打印 `cluster-role` 线程，以及所有在 DuckDB 或连接池里的线程的栈（`Threads at halt …`）。
+    - **请测试人员配合**：当前用例跑完后，换上新编译的 dbserver jar（`git pull` 后按 3.2、3.4 节重新编译、部署）。
+      下次出现 `Halting the process: detaching term …` 时，把它前后的 node.log 交回，就能看出卡在哪一步。

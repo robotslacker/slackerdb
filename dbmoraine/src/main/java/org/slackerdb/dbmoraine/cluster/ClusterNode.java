@@ -439,7 +439,50 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
 
     private void halt(String reason) {
         logger.error("[CLUSTER] Halting the process: {}", reason);
+        try {
+            logger.error("[CLUSTER] Threads at halt (where the stop is stuck):\n{}", stuckThreads());
+        } catch (RuntimeException | Error ignored) {
+            // the dump is only a diagnosis; nothing may keep the process from halting
+        }
         Runtime.getRuntime().halt(HALT_EXIT_CODE);
+    }
+
+    /** 最多打印的线程数和每个线程的栈深，免得 halt 前的日志过大。 */
+    static final int DUMP_MAX_THREADS = 40;
+    static final int DUMP_MAX_FRAMES = 40;
+
+    /**
+     * halt 前的诊断：cluster-role 线程（它正在关闭实例）的栈，加上其他正在 DuckDB 或连接池里的线程的栈。
+     * 用来回答"关闭实例卡在哪一步、在等哪个查询"。
+     */
+    static String stuckThreads() {
+        StringBuilder out = new StringBuilder();
+        int printed = 0;
+        for (var e : Thread.getAllStackTraces().entrySet()) {
+            Thread t = e.getKey();
+            StackTraceElement[] frames = e.getValue();
+            boolean role = t.getName().equals("cluster-role");
+            boolean busy = false;
+            for (StackTraceElement f : frames) {
+                String c = f.getClassName();
+                if (c.startsWith("org.duckdb.") || c.contains("DBDataSourcePool") || c.contains("DBInstance")) {
+                    busy = true;
+                    break;
+                }
+            }
+            if (!role && !busy) {
+                continue;
+            }
+            if (printed++ == DUMP_MAX_THREADS) {
+                out.append("  ... more threads omitted\n");
+                break;
+            }
+            out.append("  \"").append(t.getName()).append("\" ").append(t.getState()).append('\n');
+            for (int i = 0; i < frames.length && i < DUMP_MAX_FRAMES; i++) {
+                out.append("      at ").append(frames[i]).append('\n');
+            }
+        }
+        return out.length() == 0 ? "  (no cluster-role or DuckDB thread found)" : out.toString();
     }
 
     private void runOnRoles(Runnable task) {
