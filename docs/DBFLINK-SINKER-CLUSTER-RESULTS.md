@@ -267,3 +267,87 @@ SILO 的小对象请求仍会超过 3 秒，继而 `renewal overdue`、detach �
       2. halt 前打印 `cluster-role` 线程，以及所有在 DuckDB 或连接池里的线程的栈（`Threads at halt …`）。
     - **请测试人员配合**：当前用例跑完后，换上新编译的 dbserver jar（`git pull` 后按 3.2、3.4 节重新编译、部署）。
       下次出现 `Halting the process: detaching term …` 时，把它前后的 node.log 交回，就能看出卡在哪一步。
+
+## 第 3 轮：主套件完成 + 补跑（截至 2026-12-17 09:17，补跑仍在进行）
+
+（上面 12:52 的快照只到 B7；本节补上主套件余下用例和 00:55 起的补跑。原始数据替换为最新快照，在
+`poc/dbflink-sinker/results-pve-round3/`。）
+
+### 主套件（2026-12-16 08:35 – 2026-12-17 00:31）
+
+| 用例 | 结果 | 耗时 (s) | 重启 | 备注 |
+| --- | --- | --- | --- | --- |
+| B4 | PASS | 351.8 | 0 | 63 次提交 |
+| B5 | FAIL | 6000 超时 | 61 | 62,617,183 / 200,000,000 行；verify：遗留 4 张暂存表 |
+| B5b | PASS | 2464.8 | 11 | 43 次提交 |
+| B6 | FAIL | — | — | `flink stop --savepointPath`：`Could not stop with a savepoint`（研发复核：触发了正在重启的作业） |
+| B6b | PASS | 3414.7 | 0 | 219 次提交 |
+| B7 | FAIL | 3603.8 超时 | 11 | 22.2M / 100M；n12 从 12:24 起卡住 |
+| B8 | PASS | 441.5 | 0 | 30 次提交 |
+| C1w1a | PASS | 1972 | 0 | 196 commits |
+| C1w1b | PASS | 670 | 0 | 67 commits |
+| C1w2a | PASS | 2988 | 1 | 210 commits |
+| C1w2b | PASS | 2603 | 0 | 217 commits |
+| C1w4a | PASS | 1600 | 1 | 104 commits |
+| C1w4b | PASS | 2217 | 1 | 103 commits |
+| C1w8a | PASS | 665 | 0 | |
+| C1w8b | PASS | 447 | 2 | 67 commits |
+| C2r100000a / b | PASS | 2584 / 2895 | 0 | |
+| C2r500000a | **FAIL** | 1536.6 | 1 | **49,999,997 行（少 3 行）**，见下 |
+| C2r500000b | PASS | 1827 | 0 | |
+| C2r1000000a / b | PASS | 2166 / 1634 | 0 | |
+| C3cp10000a | **FAIL** | 2600.1 | 1 | **49,999,996 行（少 4 行）**，见下 |
+| C3cp10000b | PASS | 984 | 1 | |
+| C3cp30000a / b | PASS | 558 / 731 | 1 / 1 | |
+| C3cp60000a / b | PASS | 469 / 526 | 0 | |
+| C4a / C4b | PASS | 67.4 / 286.8 | 0 / 1 | upsert keys=1000 |
+| C5a / C5b | **无效** | 1060.0 / 87.7 | 0 | **runner bug**：提交时漏了 `--keys 5000000`，按默认 1000 个 key 跑，verify 自然失败 |
+| C6a / C6b | **未提交** | — | — | **runner bug**：n4 的 `env.sh` 没有 `URL1`，作业没有提交成功（`job None`） |
+| D | PASS | 90 min | — | 见下 |
+
+C1 的 8 个 PASS 中，C1w1a–C1w4b 及 C1w8a 是 n12 卡住期间（12:24–17:00）的数据，C1w8b 也在 17:00 换 n12 时
+重启过 2 次；这些已清 `done` 标记重跑（见下）。
+
+**D 的观察**（22:59:53–00:31:08，每 10 分钟一次）：f3 前缀总大小 141,511,508,281 →
+（23:20 峰值 141,712,213,115）→ 141,427,730,148 字节，**净减约 83.8 MB**；C1 八张表
+`ducklake_table_info.file_size_bytes` 合计 10,961,817,631 字节（约 10.96 GB）。每 10 分钟的维护查询记录在
+`results/D/d-maint.log`；`target-size.txt` 因解析带 `|` 的表格写成了 0（正确值在 `c1-file-stats.txt` 里）。
+
+### 补跑（2026-12-17 00:55:50 起，进行中）
+
+补跑前：重启了 22:35 起卡住的 n13（重新加入 term 124）；n4 的 `env.sh` 补上
+`URL1='jdbc:slackerdb://192.168.6.12:5432/lake?connectTimeout=5&socketTimeout=300'`（已验证 `SELECT 1` 通过）；
+runner 的 C5 参数加上 `--keys 5000000`；C1 八个和重新失败的用例清 `done` 后按 `--only` 重跑。
+
+| 用例 | 结果 | 耗时 (s) | 备注 |
+| --- | --- | --- | --- |
+| B6（重试） | **PASS** | 00:55:50→01:04:01 | 按新步骤的旧做法（sleep 60 后 stop）这次成功 |
+| B7（重试） | **PASS** | 01:04:01→01:36:01 | 重启 6 次 |
+| C1w1a | PASS | 2858.7 | 480 commits |
+| C1w1b | **TIMEOUT** | 3602.9 | 394 commits，取消 |
+| C1w2a | **TIMEOUT** | 3602.9 | 412 commits，取消 |
+| C1w2b | **TIMEOUT** | 3603.0 | 401 commits，取消 |
+| C1w4a | PASS | 3086.4 | 216 commits |
+| C1w4b | PASS | 2963.0 | 211 commits |
+| C1w8a | PASS | 2074.3 | 116 commits |
+| C1w8b | PASS | 949.6 | 44 commits |
+| C2r500000a（重试） | **TIMEOUT** | 3602.9 | 214 commits；没有完成，无法确认 3 行缺口是否复现 |
+| C3cp10000a（重试） | 进行中 | — | 09:03:59 开始，09:05:07 起 RUNNING |
+| C5a/b（带 `--keys 5000000`）、C6a/b（带 URL1） | 未开始 | — | |
+
+### 本轮发现
+
+1. **两例 exactly-once 不成立**：`C2r500000a` 目标表 49,999,997 行、`C3cp10000a` 49,999,996 行，各少 3 / 4 行；
+   状态表记录 50,000,000、遗留暂存表 0、逐行内容与 id 一致（0 错）、min=1 / max=50000000。
+   两例都出现过 `failed to commit [stg_… rows=…]` 并重启 1 次，是作业 FINISHED 后 verify 查出来的。
+   两次重试（C2r500000a 已超时、C3cp10000a 在跑）暂未复现。证据：`results/C2r500000a/`、`C3cp10000a/`。
+2. **节点卡住**：n12 自 12:24:23（`serves as a member of term 119`）起 4 小时无日志、进程在（16.8 GB）、5432 在监听；
+   17:00 重启后恢复。n13 自 22:35:27（member term 123）起同样卡住，00:55 重启后恢复。两次都在 chaos 杀节点之后。
+3. **租约续约超时（2/6/10/3 s）仍会在 B5 期间出现**：n1 journal 51 次 `ApiCallTimeoutException … 3000 millis`，
+   node.log 30 次 `renewal overdue`、28 次 halt；B5 期间 term 21→111。12:00 之后到 09:17 为 0 次；
+   01:21 起集群稳定在 term 128（n13 主，n11/n12 成员）。
+4. **C 组提交慢、耗时长**：抽查 C1w1b 的 394 次提交，中位 5.77 s、最大 14.2 s，每次约 12 万行，
+   50M 行要 35–60+ 分钟，三次 C1 重跑和 C2r500000a 撞上 1 小时上限被判 TIMEOUT；
+   同一配置前后两次可从 670 s 到 3600 s 超时。C1w1b 日志累计提交行数 95.4M（应为 50M），有重启后重放重复提交记录。
+5. 研发在 `64793730` 加了降级 stop 的分步计时与 halt 前线程栈诊断，按复核要求**等当前补跑结束后**换新编译的 dbserver jar；
+   测试方案 `cpu` 函数已把 SILO（192.168.6.17）加进采样，这一轮的 CPU 日志还没有它，之后要补。此外按复核建议还要加 `iostat -x 5`。

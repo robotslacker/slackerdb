@@ -1,0 +1,3 @@
+2026-12-16 22:56:59,938 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c5b] committed 4 staging table(s), 1000 rows into ct.c5b in 33375 ms
+2026-12-16 22:57:20,498 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c5b] committed 4 staging table(s), 1000 rows into ct.c5b in 20552 ms
+2026-12-16 22:57:40,811 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c5b] committed 4 staging table(s), 1000 rows into ct.c5b in 20304 ms

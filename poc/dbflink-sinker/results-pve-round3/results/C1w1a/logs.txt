@@ -1,0 +1,608 @@
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__f0c37452: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__f0c37452/ducklake-01a27bc3-86f9-713e-b917-fe45c91fe46a.parquet' (HTTP 507 Insufficient Storage)
+2026-12-16 06:12:23,415 WARN  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] could not drop unfinished staging table stg_c1w1a__c1__s0__f0c37452: An I/O error occurred while sending to the backend.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__31c5e596: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__31c5e596/ducklake-01a27bc5-c892-7db4-84ff-ffdf723c95a5.parquet' (HTTP 507 Insufficient Storage)
+2026-12-16 06:14:51,265 WARN  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] could not drop unfinished staging table stg_c1w1a__c1__s0__31c5e596: An I/O error occurred while sending to the backend.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.12:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.12:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: 尝试连线已失败。
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__b38e96eb: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__b38e96eb/ducklake-01a27bd2-3bef-7f85-affb-1d12df7c3c43.parquet' (HTTP 507 Insufficient Storage)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__921f1e31: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__921f1e31/ducklake-01a27bd2-57bc-753c-9120-26f40dece3f1.parquet' (HTTP 507 Insufficient Storage)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.12:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__f838cd77: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__f838cd77/ducklake-01a27bd6-797f-7fdf-b7cc-a04a509dfed5.parquet' (HTTP 507 Insufficient Storage)
+2026-12-16 06:33:10,469 WARN  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] could not drop unfinished staging table stg_c1w1a__c1__s0__f838cd77: ERROR: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:40873: Failed to read connection
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+2026-12-16 07:03:18,214 INFO  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] drops leftover staging table stg_c1w1a__c1__s0__f838cd77 (label 1 > restored checkpoint 0)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__3687d1ea: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__3687d1ea/ducklake-01a27bf2-3cd5-766d-be1c-f015c5547b4d.parquet' (HTTP 507 Insufficient Storage)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__1737b870: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__1737b870/ducklake-01a27c01-583d-76de-8d7b-803f9d834e30.parquet' (HTTP 507 Insufficient Storage)
+2026-12-16 07:20:00,009 WARN  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] could not drop unfinished staging table stg_c1w1a__c1__s0__1737b870: ERROR: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:44259: Failed to read connection
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: Connection to 192.168.6.11:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: Connection to 192.168.6.12:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.12:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: Connection to 192.168.6.11:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+2026-12-16 06:44:54,670 INFO  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] drops leftover staging table stg_c1w1a__c1__s0__f838cd77 (label 1 > restored checkpoint 0)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:34925: Failed to read connection
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+2026-12-16 06:48:52,513 INFO  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] drops leftover staging table stg_c1w1a__c1__s0__f838cd77 (label 1 > restored checkpoint 0)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: TransactionContext Error: Failed to commit: Failed to send DuckLake REST request "POST /v1/lake/transactions/commit" to http://127.0.0.1:34925: Failed to read connection
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: the primary 192.168.6.12:5432 at 192.168.6.12:5432 is unreachable (拒绝连接 (connect failed)) although its lease was renewed 32 ms ago; connect to it directly; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__d7392ba3: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__d7392ba3/ducklake-01a27bf3-32ff-79ad-b715-bd5bcc7e2917.parquet' (HTTP 507 Insufficient Storage)
+2026-12-16 07:04:27,626 WARN  org.slackerdb.dbflink.sinker.DbFlinkSinkWriter               [] - dbflink-sinker [c1w1a] could not drop unfinished staging table stg_c1w1a__c1__s0__d7392ba3: An I/O error occurred while sending to the backend.
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 failed to write staging table stg_c1w1a__c1__s0__41d58ef8: ERROR: Copy failed: Failed to append: HTTP PUT error uploading to 's3://flink/f2/data/__dbflink/stg_c1w1a__c1__s0__41d58ef8/ducklake-01a27bf3-4e9e-73a1-9844-604e72924248.parquet' (HTTP 507 Insufficient Storage)
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.11:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: IO Error: Failed to send DuckLake REST request "GET /v1/lake/snapshots/latest?include_catalog=false&include_stats=false&cached_metadata_version=1541&cached_data_version=118484" to http://127.0.0.1:36291: Failed to read connection
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: FATAL: node 192.168.6.13:5432 is not the primary and cannot forward: this node is taking over as the primary; retry shortly
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+java.io.IOException: dbflink-sinker [c1w1a] subtask 0 cannot initialize against ct.c1w1a: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
+2026-12-16 13:21:24,965 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 112352 rows into ct.c1w1a in 10287 ms
+2026-12-16 13:21:33,165 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 3706 ms
+2026-12-16 13:21:46,068 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 3763 ms
+2026-12-16 13:21:51,556 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 3972 ms
+2026-12-16 13:22:06,947 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 3855 ms
+2026-12-16 13:22:12,157 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 3938 ms
+2026-12-16 13:22:28,377 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4836 ms
+2026-12-16 13:22:32,623 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124833 rows into ct.c1w1a in 4184 ms
+2026-12-16 13:22:49,605 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4659 ms
+2026-12-16 13:22:54,467 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4176 ms
+2026-12-16 13:23:06,147 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4337 ms
+2026-12-16 13:23:11,036 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 127954 rows into ct.c1w1a in 4179 ms
+2026-12-16 13:23:28,174 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5356 ms
+2026-12-16 13:23:32,801 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4619 ms
+2026-12-16 13:23:49,958 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4825 ms
+2026-12-16 13:23:54,723 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4583 ms
+2026-12-16 13:24:06,455 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4775 ms
+2026-12-16 13:24:11,038 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4574 ms
+2026-12-16 13:24:28,532 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5114 ms
+2026-12-16 13:24:33,012 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4471 ms
+2026-12-16 13:24:49,977 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5098 ms
+2026-12-16 13:24:54,915 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4930 ms
+2026-12-16 13:25:09,977 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 402584 rows into ct.c1w1a in 4947 ms
+2026-12-16 13:25:15,743 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4837 ms
+2026-12-16 13:25:28,563 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 127164 rows into ct.c1w1a in 4830 ms
+2026-12-16 13:25:33,269 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 4288 ms
+2026-12-16 13:25:51,057 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5226 ms
+2026-12-16 13:25:55,947 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4882 ms
+2026-12-16 13:26:08,216 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4860 ms
+2026-12-16 13:26:13,892 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5325 ms
+2026-12-16 13:26:31,364 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5416 ms
+2026-12-16 13:26:36,438 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5055 ms
+2026-12-16 13:26:48,300 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4798 ms
+2026-12-16 13:26:53,501 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4818 ms
+2026-12-16 13:27:10,520 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5471 ms
+2026-12-16 13:27:15,472 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 125488 rows into ct.c1w1a in 4826 ms
+2026-12-16 13:27:27,846 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4802 ms
+2026-12-16 13:27:33,030 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 4867 ms
+2026-12-16 13:27:50,410 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5493 ms
+2026-12-16 13:27:55,571 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5153 ms
+2026-12-16 13:28:08,872 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 230940 rows into ct.c1w1a in 4969 ms
+2026-12-16 13:28:14,012 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4993 ms
+2026-12-16 13:28:31,730 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5611 ms
+2026-12-16 13:28:36,985 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5247 ms
+2026-12-16 13:28:55,837 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4983 ms
+2026-12-16 13:29:01,195 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4870 ms
+2026-12-16 13:29:13,497 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4891 ms
+2026-12-16 13:29:18,500 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4995 ms
+2026-12-16 13:29:35,073 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5158 ms
+2026-12-16 13:29:40,264 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4931 ms
+2026-12-16 13:29:52,766 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4806 ms
+2026-12-16 13:29:57,701 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4299 ms
+2026-12-16 13:30:10,591 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5052 ms
+2026-12-16 13:30:15,958 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5045 ms
+2026-12-16 13:30:28,152 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4763 ms
+2026-12-16 13:30:33,463 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4779 ms
+2026-12-16 13:30:49,967 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5347 ms
+2026-12-16 13:30:55,003 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4952 ms
+2026-12-16 13:31:07,259 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4811 ms
+2026-12-16 13:31:12,543 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4895 ms
+2026-12-16 13:31:30,234 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5835 ms
+2026-12-16 13:31:34,986 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4744 ms
+2026-12-16 13:31:49,283 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4395 ms
+2026-12-16 13:31:53,794 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4055 ms
+2026-12-16 13:32:10,161 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4671 ms
+2026-12-16 13:32:14,459 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124899 rows into ct.c1w1a in 3788 ms
+2026-12-16 13:32:25,771 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4263 ms
+2026-12-16 13:32:30,349 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4071 ms
+2026-12-16 13:32:45,791 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4265 ms
+2026-12-16 13:32:50,207 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 3974 ms
+2026-12-16 13:33:06,975 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4538 ms
+2026-12-16 13:33:11,396 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4010 ms
+2026-12-16 13:33:27,681 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4396 ms
+2026-12-16 13:33:32,467 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123569 rows into ct.c1w1a in 4014 ms
+2026-12-16 13:33:49,805 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4942 ms
+2026-12-16 13:33:54,878 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4314 ms
+2026-12-16 13:34:06,335 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4262 ms
+2026-12-16 13:34:11,241 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122510 rows into ct.c1w1a in 4242 ms
+2026-12-16 13:34:28,430 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4833 ms
+2026-12-16 13:34:33,419 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4328 ms
+2026-12-16 13:34:50,842 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4866 ms
+2026-12-16 13:34:55,852 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 4284 ms
+2026-12-16 13:35:07,860 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120992 rows into ct.c1w1a in 4441 ms
+2026-12-16 13:35:12,524 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4546 ms
+2026-12-16 13:35:29,326 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4551 ms
+2026-12-16 13:35:33,744 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124865 rows into ct.c1w1a in 4298 ms
+2026-12-16 13:35:49,896 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4682 ms
+2026-12-16 13:35:54,388 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4486 ms
+2026-12-16 13:36:09,557 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4542 ms
+2026-12-16 13:36:13,985 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 126393 rows into ct.c1w1a in 4255 ms
+2026-12-16 13:36:30,414 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4901 ms
+2026-12-16 13:36:35,496 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4130 ms
+2026-12-16 13:36:47,919 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4795 ms
+2026-12-16 13:36:52,914 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4673 ms
+2026-12-16 13:37:09,439 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4875 ms
+2026-12-16 13:37:14,050 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4576 ms
+2026-12-16 13:37:30,947 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5046 ms
+2026-12-16 13:37:35,730 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4604 ms
+2026-12-16 13:37:47,755 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4557 ms
+2026-12-16 13:37:52,687 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4291 ms
+2026-12-16 13:38:09,701 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5166 ms
+2026-12-16 13:38:15,173 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4760 ms
+2026-12-16 13:38:27,276 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4592 ms
+2026-12-16 13:38:32,392 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4501 ms
+2026-12-16 13:38:50,362 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5055 ms
+2026-12-16 13:38:55,381 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122490 rows into ct.c1w1a in 5013 ms
+2026-12-16 13:39:12,649 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5437 ms
+2026-12-16 13:39:17,595 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4808 ms
+2026-12-16 13:39:30,286 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4845 ms
+2026-12-16 13:39:35,041 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123138 rows into ct.c1w1a in 4181 ms
+2026-12-16 13:39:47,533 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4703 ms
+2026-12-16 13:39:52,982 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 4770 ms
+2026-12-16 13:40:11,181 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5037 ms
+2026-12-16 13:40:16,674 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4883 ms
+2026-12-16 13:40:28,566 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4625 ms
+2026-12-16 13:40:34,460 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124240 rows into ct.c1w1a in 4803 ms
+2026-12-16 13:40:50,955 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4932 ms
+2026-12-16 13:40:55,634 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4621 ms
+2026-12-16 13:41:07,336 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123840 rows into ct.c1w1a in 4937 ms
+2026-12-16 13:41:12,276 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4934 ms
+2026-12-16 13:41:28,315 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5099 ms
+2026-12-16 13:41:33,119 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4798 ms
+2026-12-16 13:41:50,194 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5091 ms
+2026-12-16 13:41:55,291 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4828 ms
+2026-12-16 13:42:07,968 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5036 ms
+2026-12-16 13:42:13,173 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4844 ms
+2026-12-16 13:42:29,690 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4780 ms
+2026-12-16 13:42:34,564 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4688 ms
+2026-12-16 13:42:49,314 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 390099 rows into ct.c1w1a in 4605 ms
+2026-12-16 13:42:54,787 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4588 ms
+2026-12-16 13:43:06,879 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 4695 ms
+2026-12-16 13:43:11,893 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123955 rows into ct.c1w1a in 4690 ms
+2026-12-16 13:43:29,025 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5168 ms
+2026-12-16 13:43:33,922 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4725 ms
+2026-12-16 13:43:51,769 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 4912 ms
+2026-12-16 13:43:56,829 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 4550 ms
+2026-12-16 13:44:08,654 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4635 ms
+2026-12-16 13:44:13,958 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4653 ms
+2026-12-16 13:44:32,200 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5006 ms
+2026-12-16 13:44:37,458 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122943 rows into ct.c1w1a in 4692 ms
+2026-12-16 13:44:49,877 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4787 ms
+2026-12-16 13:44:54,910 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4788 ms
+2026-12-16 13:45:07,391 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4938 ms
+2026-12-16 13:45:12,989 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 4934 ms
+2026-12-16 13:45:32,073 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5385 ms
+2026-12-16 13:45:36,499 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4420 ms
+2026-12-16 13:45:50,196 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 193372 rows into ct.c1w1a in 4927 ms
+2026-12-16 13:45:55,143 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4746 ms
+2026-12-16 13:46:07,860 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124368 rows into ct.c1w1a in 4787 ms
+2026-12-16 13:46:13,206 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 4812 ms
+2026-12-16 13:46:30,840 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5376 ms
+2026-12-16 13:46:35,825 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4866 ms
+2026-12-16 13:46:48,249 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123314 rows into ct.c1w1a in 4814 ms
+2026-12-16 13:46:53,391 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123740 rows into ct.c1w1a in 4832 ms
+2026-12-16 13:47:11,073 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5392 ms
+2026-12-16 13:47:16,098 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5017 ms
+2026-12-16 13:47:29,673 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 210657 rows into ct.c1w1a in 4912 ms
+2026-12-16 13:47:34,791 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 4818 ms
+2026-12-16 13:47:48,108 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 171647 rows into ct.c1w1a in 5083 ms
+2026-12-16 13:47:53,263 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122963 rows into ct.c1w1a in 4447 ms
+2026-12-16 13:48:11,401 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5155 ms
+2026-12-16 13:48:17,000 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5445 ms
+2026-12-16 13:48:30,288 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122404 rows into ct.c1w1a in 5428 ms
+2026-12-16 13:48:35,491 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5197 ms
+2026-12-16 13:48:49,577 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 163841 rows into ct.c1w1a in 5229 ms
+2026-12-16 13:48:54,985 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5066 ms
+2026-12-16 13:49:10,284 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 291796 rows into ct.c1w1a in 5265 ms
+2026-12-16 13:49:16,147 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123496 rows into ct.c1w1a in 5180 ms
+2026-12-16 13:49:29,211 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122279 rows into ct.c1w1a in 5252 ms
+2026-12-16 13:49:35,087 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5213 ms
+2026-12-16 13:49:51,646 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 394781 rows into ct.c1w1a in 5350 ms
+2026-12-16 13:49:57,417 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5102 ms
+2026-12-16 13:50:10,741 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120154 rows into ct.c1w1a in 5266 ms
+2026-12-16 13:50:16,213 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5188 ms
+2026-12-16 13:50:29,397 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 5048 ms
+2026-12-16 13:50:34,892 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 124832 rows into ct.c1w1a in 5053 ms
+2026-12-16 13:50:51,632 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 469270 rows into ct.c1w1a in 5484 ms
+2026-12-16 13:50:56,221 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 4583 ms
+2026-12-16 13:51:12,419 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 394283 rows into ct.c1w1a in 5231 ms
+2026-12-16 13:51:17,931 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123410 rows into ct.c1w1a in 5242 ms
+2026-12-16 13:51:31,084 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 4965 ms
+2026-12-16 13:51:36,812 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5064 ms
+2026-12-16 13:51:50,162 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123273 rows into ct.c1w1a in 5246 ms
+2026-12-16 13:51:56,044 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 5495 ms
+2026-12-16 13:52:08,901 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122619 rows into ct.c1w1a in 5096 ms
+2026-12-16 13:52:14,300 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5281 ms
+2026-12-16 13:52:33,458 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 5780 ms
+2026-12-16 13:52:38,874 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 5409 ms
+2026-12-16 13:52:55,581 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 450148 rows into ct.c1w1a in 5497 ms
+2026-12-16 13:53:00,966 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 5119 ms
+2026-12-16 13:53:14,514 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 5317 ms
+2026-12-16 13:53:20,368 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 5374 ms
+2026-12-16 13:53:33,777 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5131 ms
+2026-12-16 13:53:39,284 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 5126 ms
+2026-12-16 13:53:52,588 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 108191 rows into ct.c1w1a in 5256 ms
+2026-12-16 13:53:58,595 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 154044 rows into ct.c1w1a in 5068 ms
+2026-12-17 01:36:56,343 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 112352 rows into ct.c1w1a in 601 ms
+2026-12-17 01:37:12,431 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 559 ms
+2026-12-17 01:37:20,714 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 677 ms
+2026-12-17 01:37:33,893 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1098 ms
+2026-12-17 01:37:42,187 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 700 ms
+2026-12-17 01:37:50,787 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121147 rows into ct.c1w1a in 726 ms
+2026-12-17 01:38:03,948 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 899 ms
+2026-12-17 01:38:12,188 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 729 ms
+2026-12-17 01:38:20,779 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120805 rows into ct.c1w1a in 639 ms
+2026-12-17 01:38:34,687 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1151 ms
+2026-12-17 01:38:43,002 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 720 ms
+2026-12-17 01:38:51,592 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 672 ms
+2026-12-17 01:38:59,993 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120859 rows into ct.c1w1a in 827 ms
+2026-12-17 01:39:13,720 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1058 ms
+2026-12-17 01:39:21,381 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120298 rows into ct.c1w1a in 704 ms
+2026-12-17 01:39:29,030 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 254 ms
+2026-12-17 01:39:43,839 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 603 ms
+2026-12-17 01:39:52,744 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 691 ms
+2026-12-17 01:40:01,291 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 699 ms
+2026-12-17 01:40:10,263 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121488 rows into ct.c1w1a in 658 ms
+2026-12-17 01:40:23,456 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1274 ms
+2026-12-17 01:40:32,092 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 635 ms
+2026-12-17 01:40:40,719 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 640 ms
+2026-12-17 01:40:54,294 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 941 ms
+2026-12-17 01:41:03,032 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 614 ms
+2026-12-17 01:41:11,277 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 610 ms
+2026-12-17 01:41:19,400 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 644 ms
+2026-12-17 01:41:33,953 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1113 ms
+2026-12-17 01:41:42,082 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120663 rows into ct.c1w1a in 649 ms
+2026-12-17 01:41:50,741 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 606 ms
+2026-12-17 01:42:04,624 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1575 ms
+2026-12-17 01:42:12,039 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 617 ms
+2026-12-17 01:42:20,147 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122615 rows into ct.c1w1a in 622 ms
+2026-12-17 01:42:34,186 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1173 ms
+2026-12-17 01:42:42,233 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 686 ms
+2026-12-17 01:42:50,441 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 585 ms
+2026-12-17 01:43:04,178 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1077 ms
+2026-12-17 01:43:12,019 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 612 ms
+2026-12-17 01:43:20,558 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121929 rows into ct.c1w1a in 632 ms
+2026-12-17 01:43:35,080 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1108 ms
+2026-12-17 01:43:43,617 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 617 ms
+2026-12-17 01:43:52,151 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 613 ms
+2026-12-17 01:44:01,030 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 633 ms
+2026-12-17 01:44:09,727 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122131 rows into ct.c1w1a in 669 ms
+2026-12-17 01:44:23,996 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1157 ms
+2026-12-17 01:44:32,518 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120515 rows into ct.c1w1a in 677 ms
+2026-12-17 01:44:41,733 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122981 rows into ct.c1w1a in 647 ms
+2026-12-17 01:44:50,408 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 643 ms
+2026-12-17 01:45:05,525 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1086 ms
+2026-12-17 01:45:13,906 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 813 ms
+2026-12-17 01:45:22,613 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 752 ms
+2026-12-17 01:45:31,712 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 699 ms
+2026-12-17 01:45:40,754 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 638 ms
+2026-12-17 01:45:54,832 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1129 ms
+2026-12-17 01:46:03,671 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 625 ms
+2026-12-17 01:46:11,948 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120872 rows into ct.c1w1a in 649 ms
+2026-12-17 01:46:21,224 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 730 ms
+2026-12-17 01:46:30,449 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120690 rows into ct.c1w1a in 688 ms
+2026-12-17 01:46:44,130 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1009 ms
+2026-12-17 01:46:52,505 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 660 ms
+2026-12-17 01:47:01,665 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120758 rows into ct.c1w1a in 684 ms
+2026-12-17 01:47:10,219 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121103 rows into ct.c1w1a in 726 ms
+2026-12-17 01:47:24,685 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1231 ms
+2026-12-17 01:47:33,677 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122484 rows into ct.c1w1a in 811 ms
+2026-12-17 01:47:42,946 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 743 ms
+2026-12-17 01:47:52,464 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 709 ms
+2026-12-17 01:48:01,728 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 129515 rows into ct.c1w1a in 778 ms
+2026-12-17 01:48:10,657 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 789 ms
+2026-12-17 01:48:25,721 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1311 ms
+2026-12-17 01:48:34,627 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 746 ms
+2026-12-17 01:48:43,883 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 763 ms
+2026-12-17 01:48:53,198 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 732 ms
+2026-12-17 01:49:02,641 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121533 rows into ct.c1w1a in 755 ms
+2026-12-17 01:49:11,736 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 823 ms
+2026-12-17 01:49:21,537 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 774 ms
+2026-12-17 01:49:31,415 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120568 rows into ct.c1w1a in 807 ms
+2026-12-17 01:49:40,620 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 119706 rows into ct.c1w1a in 679 ms
+2026-12-17 01:49:56,251 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1108 ms
+2026-12-17 01:50:05,089 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 770 ms
+2026-12-17 01:50:15,089 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 855 ms
+2026-12-17 01:50:24,894 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 842 ms
+2026-12-17 01:50:34,415 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120514 rows into ct.c1w1a in 741 ms
+2026-12-17 01:50:43,779 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118592 rows into ct.c1w1a in 801 ms
+2026-12-17 01:50:53,101 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120208 rows into ct.c1w1a in 773 ms
+2026-12-17 01:51:02,558 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120391 rows into ct.c1w1a in 834 ms
+2026-12-17 01:51:11,364 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 281 ms
+2026-12-17 01:51:21,555 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 799 ms
+2026-12-17 01:51:30,940 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 748 ms
+2026-12-17 01:51:44,963 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 557484 rows into ct.c1w1a in 1244 ms
+2026-12-17 01:51:54,242 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 837 ms
+2026-12-17 01:52:03,206 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 833 ms
+2026-12-17 01:52:11,901 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121896 rows into ct.c1w1a in 212 ms
+2026-12-17 01:52:22,470 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 925 ms
+2026-12-17 01:52:32,235 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 852 ms
+2026-12-17 01:52:41,979 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 992 ms
+2026-12-17 01:52:51,573 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 798 ms
+2026-12-17 01:53:01,351 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 817 ms
+2026-12-17 01:53:10,475 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121078 rows into ct.c1w1a in 824 ms
+2026-12-17 01:53:26,455 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1391 ms
+2026-12-17 01:53:36,051 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 888 ms
+2026-12-17 01:53:46,222 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 1396 ms
+2026-12-17 01:53:55,229 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 887 ms
+2026-12-17 01:54:04,414 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 935 ms
+2026-12-17 01:54:13,873 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121769 rows into ct.c1w1a in 268 ms
+2026-12-17 01:54:24,535 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 883 ms
+2026-12-17 01:54:34,441 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120277 rows into ct.c1w1a in 802 ms
+2026-12-17 01:54:44,110 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 867 ms
+2026-12-17 01:54:53,921 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 872 ms
+2026-12-17 01:55:03,754 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 119407 rows into ct.c1w1a in 903 ms
+2026-12-17 01:55:12,771 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118399 rows into ct.c1w1a in 248 ms
+2026-12-17 01:55:23,547 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 874 ms
+2026-12-17 01:55:33,777 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 920 ms
+2026-12-17 01:55:43,409 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 880 ms
+2026-12-17 01:55:52,925 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121828 rows into ct.c1w1a in 801 ms
+2026-12-17 01:56:02,569 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 800 ms
+2026-12-17 01:56:12,173 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 891 ms
+2026-12-17 01:56:22,137 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 915 ms
+2026-12-17 01:56:32,287 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 1026 ms
+2026-12-17 01:56:42,053 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 875 ms
+2026-12-17 01:56:51,788 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 874 ms
+2026-12-17 01:57:01,274 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 878 ms
+2026-12-17 01:57:11,088 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 966 ms
+2026-12-17 01:57:26,453 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1421 ms
+2026-12-17 01:57:36,213 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 901 ms
+2026-12-17 01:57:45,678 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 765 ms
+2026-12-17 01:57:55,340 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 815 ms
+2026-12-17 01:58:05,051 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120240 rows into ct.c1w1a in 782 ms
+2026-12-17 01:58:14,437 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120558 rows into ct.c1w1a in 813 ms
+2026-12-17 01:58:24,563 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 817 ms
+2026-12-17 01:58:34,391 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121587 rows into ct.c1w1a in 897 ms
+2026-12-17 01:58:43,926 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 778 ms
+2026-12-17 01:58:53,656 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121481 rows into ct.c1w1a in 780 ms
+2026-12-17 01:59:03,527 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 767 ms
+2026-12-17 01:59:13,214 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 893 ms
+2026-12-17 01:59:23,382 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 826 ms
+2026-12-17 01:59:33,515 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 829 ms
+2026-12-17 01:59:43,639 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 786 ms
+2026-12-17 01:59:54,107 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 785 ms
+2026-12-17 02:00:04,000 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 122625 rows into ct.c1w1a in 789 ms
+2026-12-17 02:00:13,713 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 832 ms
+2026-12-17 02:00:23,776 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 830 ms
+2026-12-17 02:00:33,983 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 814 ms
+2026-12-17 02:00:43,857 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 797 ms
+2026-12-17 02:00:53,682 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120305 rows into ct.c1w1a in 832 ms
+2026-12-17 02:01:03,411 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118593 rows into ct.c1w1a in 794 ms
+2026-12-17 02:01:13,185 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 948 ms
+2026-12-17 02:01:23,739 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 959 ms
+2026-12-17 02:01:34,161 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120161 rows into ct.c1w1a in 938 ms
+2026-12-17 02:01:44,272 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123023 rows into ct.c1w1a in 833 ms
+2026-12-17 02:01:54,583 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 874 ms
+2026-12-17 02:02:08,360 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 461154 rows into ct.c1w1a in 1591 ms
+2026-12-17 02:02:17,391 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 854 ms
+2026-12-17 02:02:27,650 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 879 ms
+2026-12-17 02:02:38,056 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 847 ms
+2026-12-17 02:02:47,744 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118593 rows into ct.c1w1a in 849 ms
+2026-12-17 02:02:57,524 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 872 ms
+2026-12-17 02:03:07,438 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 809 ms
+2026-12-17 02:03:17,460 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 909 ms
+2026-12-17 02:03:28,182 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 930 ms
+2026-12-17 02:03:38,554 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 903 ms
+2026-12-17 02:03:48,636 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 898 ms
+2026-12-17 02:03:58,893 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 933 ms
+2026-12-17 02:04:08,986 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 1023 ms
+2026-12-17 02:04:17,841 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 265 ms
+2026-12-17 02:04:28,662 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 950 ms
+2026-12-17 02:04:38,727 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 942 ms
+2026-12-17 02:04:48,778 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118592 rows into ct.c1w1a in 918 ms
+2026-12-17 02:04:58,560 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 909 ms
+2026-12-17 02:05:08,620 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 896 ms
+2026-12-17 02:05:18,160 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 985 ms
+2026-12-17 02:05:28,469 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121224 rows into ct.c1w1a in 1075 ms
+2026-12-17 02:05:38,560 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 119328 rows into ct.c1w1a in 897 ms
+2026-12-17 02:05:48,584 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120549 rows into ct.c1w1a in 1001 ms
+2026-12-17 02:05:58,451 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120126 rows into ct.c1w1a in 883 ms
+2026-12-17 02:06:08,292 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121148 rows into ct.c1w1a in 907 ms
+2026-12-17 02:06:17,845 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120664 rows into ct.c1w1a in 894 ms
+2026-12-17 02:06:28,227 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 1032 ms
+2026-12-17 02:06:38,147 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 915 ms
+2026-12-17 02:06:48,125 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 884 ms
+2026-12-17 02:06:57,840 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118735 rows into ct.c1w1a in 858 ms
+2026-12-17 02:07:07,692 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120611 rows into ct.c1w1a in 897 ms
+2026-12-17 02:07:17,447 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 979 ms
+2026-12-17 02:07:27,683 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 983 ms
+2026-12-17 02:07:37,904 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 885 ms
+2026-12-17 02:07:47,890 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 856 ms
+2026-12-17 02:07:57,767 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118745 rows into ct.c1w1a in 885 ms
+2026-12-17 02:08:07,784 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120453 rows into ct.c1w1a in 850 ms
+2026-12-17 02:08:17,374 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120156 rows into ct.c1w1a in 937 ms
+2026-12-17 02:08:27,835 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121416 rows into ct.c1w1a in 993 ms
+2026-12-17 02:08:38,359 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 791 ms
+2026-12-17 02:08:47,847 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 600 ms
+2026-12-17 02:08:57,813 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120272 rows into ct.c1w1a in 595 ms
+2026-12-17 02:09:07,264 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118944 rows into ct.c1w1a in 614 ms
+2026-12-17 02:09:16,556 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120752 rows into ct.c1w1a in 647 ms
+2026-12-17 02:09:26,280 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121518 rows into ct.c1w1a in 688 ms
+2026-12-17 02:09:35,888 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 614 ms
+2026-12-17 02:09:45,301 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118914 rows into ct.c1w1a in 613 ms
+2026-12-17 02:09:55,214 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 652 ms
+2026-12-17 02:10:04,964 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 983 ms
+2026-12-17 02:10:13,590 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 612 ms
+2026-12-17 02:10:23,061 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 657 ms
+2026-12-17 02:10:32,834 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121581 rows into ct.c1w1a in 575 ms
+2026-12-17 02:10:42,241 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 612 ms
+2026-12-17 02:10:51,693 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 759 ms
+2026-12-17 02:11:00,579 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121713 rows into ct.c1w1a in 547 ms
+2026-12-17 02:11:14,851 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1044 ms
+2026-12-17 02:11:24,033 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 688 ms
+2026-12-17 02:11:33,463 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 722 ms
+2026-12-17 02:11:42,887 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 119903 rows into ct.c1w1a in 658 ms
+2026-12-17 02:11:52,028 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 616 ms
+2026-12-17 02:12:01,866 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 635 ms
+2026-12-17 02:12:10,830 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 592 ms
+2026-12-17 02:12:23,934 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 443152 rows into ct.c1w1a in 1021 ms
+2026-12-17 02:12:33,291 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 635 ms
+2026-12-17 02:12:42,404 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 610 ms
+2026-12-17 02:12:51,422 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 578 ms
+2026-12-17 02:13:00,663 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 645 ms
+2026-12-17 02:13:15,474 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1167 ms
+2026-12-17 02:13:24,827 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 617 ms
+2026-12-17 02:13:34,164 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121412 rows into ct.c1w1a in 606 ms
+2026-12-17 02:13:43,309 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 613 ms
+2026-12-17 02:13:52,318 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120671 rows into ct.c1w1a in 607 ms
+2026-12-17 02:14:01,319 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 593 ms
+2026-12-17 02:14:10,424 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 604 ms
+2026-12-17 02:14:26,390 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 1032 ms
+2026-12-17 02:14:35,412 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 581 ms
+2026-12-17 02:14:44,663 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 613 ms
+2026-12-17 02:14:54,416 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 119866 rows into ct.c1w1a in 590 ms
+2026-12-17 02:15:03,264 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 604 ms
+2026-12-17 02:15:12,108 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 253 ms
+2026-12-17 02:15:21,938 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121399 rows into ct.c1w1a in 680 ms
+2026-12-17 02:15:31,374 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 638 ms
+2026-12-17 02:15:40,574 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120641 rows into ct.c1w1a in 571 ms
+2026-12-17 02:15:55,313 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 935 ms
+2026-12-17 02:16:03,968 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 589 ms
+2026-12-17 02:16:13,668 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 669 ms
+2026-12-17 02:16:23,130 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 643 ms
+2026-12-17 02:16:32,466 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 572 ms
+2026-12-17 02:16:42,327 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 1078 ms
+2026-12-17 02:16:51,117 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 553 ms
+2026-12-17 02:17:00,614 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 650 ms
+2026-12-17 02:17:14,858 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 611672 rows into ct.c1w1a in 640 ms
+2026-12-17 02:17:24,609 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 680 ms
+2026-12-17 02:17:34,307 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120410 rows into ct.c1w1a in 653 ms
+2026-12-17 02:17:43,792 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 713 ms
+2026-12-17 02:17:53,357 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 726 ms
+2026-12-17 02:18:02,740 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 721 ms
+2026-12-17 02:18:12,854 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123272 rows into ct.c1w1a in 751 ms
+2026-12-17 02:18:22,754 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120216 rows into ct.c1w1a in 637 ms
+2026-12-17 02:18:32,479 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 123080 rows into ct.c1w1a in 669 ms
+2026-12-17 02:18:42,031 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 656 ms
+2026-12-17 02:18:51,637 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 740 ms
+2026-12-17 02:19:00,941 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 667 ms
+2026-12-17 02:19:12,950 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 374026 rows into ct.c1w1a in 571 ms
+2026-12-17 02:19:23,016 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121817 rows into ct.c1w1a in 755 ms
+2026-12-17 02:19:32,755 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 700 ms
+2026-12-17 02:19:42,259 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 649 ms
+2026-12-17 02:19:52,486 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 661 ms
+2026-12-17 02:20:01,766 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 684 ms
+2026-12-17 02:20:11,806 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 720 ms
+2026-12-17 02:20:21,966 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 751 ms
+2026-12-17 02:20:31,841 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 672 ms
+2026-12-17 02:20:41,440 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 655 ms
+2026-12-17 02:20:51,382 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 698 ms
+2026-12-17 02:21:00,982 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120255 rows into ct.c1w1a in 779 ms
+2026-12-17 02:21:15,914 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 516491 rows into ct.c1w1a in 1164 ms
+2026-12-17 02:21:25,906 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 683 ms
+2026-12-17 02:21:36,127 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120792 rows into ct.c1w1a in 700 ms
+2026-12-17 02:21:46,576 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 1177 ms
+2026-12-17 02:21:56,045 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121163 rows into ct.c1w1a in 666 ms
+2026-12-17 02:22:05,656 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121256 rows into ct.c1w1a in 788 ms
+2026-12-17 02:22:16,075 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120689 rows into ct.c1w1a in 816 ms
+2026-12-17 02:22:26,369 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 118592 rows into ct.c1w1a in 713 ms
+2026-12-17 02:22:36,482 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120153 rows into ct.c1w1a in 726 ms
+2026-12-17 02:22:46,512 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 738 ms
+2026-12-17 02:22:57,056 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 726 ms
+2026-12-17 02:23:06,989 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 799 ms
+2026-12-17 02:23:17,402 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 759 ms
+2026-12-17 02:23:27,712 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120152 rows into ct.c1w1a in 759 ms
+2026-12-17 02:23:37,851 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 121712 rows into ct.c1w1a in 671 ms
+2026-12-17 02:23:48,301 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 120583 rows into ct.c1w1a in 755 ms
+2026-12-17 02:23:57,875 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 76455 rows into ct.c1w1a in 702 ms
+2026-12-17 02:24:12,255 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 542109 rows into ct.c1w1a in 1273 ms
+2026-12-17 02:24:25,589 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [c1w1a] committed 1 staging table(s), 409872 rows into ct.c1w1a in 1050 ms

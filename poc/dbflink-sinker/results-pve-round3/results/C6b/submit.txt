@@ -1,0 +1,23 @@
+
+------------------------------------------------------------
+ The program finished with the following exception:
+
+org.apache.flink.client.program.ProgramInvocationException: The main method caused an error: expected --name value, got append
+	at org.apache.flink.client.program.PackagedProgram.callMainMethod(PackagedProgram.java:376)
+	at org.apache.flink.client.program.PackagedProgram.invokeInteractiveModeForExecution(PackagedProgram.java:239)
+	at org.apache.flink.client.ClientUtils.executeProgram(ClientUtils.java:138)
+	at org.apache.flink.client.ClientUtils.executeProgram(ClientUtils.java:89)
+	at org.apache.flink.client.cli.CliFrontend.executeProgram(CliFrontend.java:1017)
+	at org.apache.flink.client.cli.CliFrontend.run(CliFrontend.java:230)
+	at org.apache.flink.client.cli.CliFrontend.parseAndRun(CliFrontend.java:1261)
+	at org.apache.flink.client.cli.CliFrontend.lambda$mainInternal$11(CliFrontend.java:1355)
+	at org.apache.flink.runtime.security.contexts.NoOpSecurityContext.runSecured(NoOpSecurityContext.java:28)
+	at org.apache.flink.client.cli.CliFrontend.mainInternal(CliFrontend.java:1355)
+	at org.apache.flink.client.cli.CliFrontend.main(CliFrontend.java:1323)
+Caused by: java.lang.IllegalArgumentException: expected --name value, got append
+	at ClusterCheck.options(ClusterCheck.java:253)
+	at ClusterJob.main(ClusterJob.java:26)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at org.apache.flink.client.program.PackagedProgram.callMainMethod(PackagedProgram.java:359)
+	... 10 more

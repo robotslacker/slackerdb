@@ -2132,3 +2132,137 @@ java.sql.SQLException: TransactionContext Error: Failed to commit: Failed to sen
 2026-12-16 12:27:27.362 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
 2026-12-16 12:27:27.391 INFO  lake - [SERVER] Server is fully operational.
 2026-12-16 12:27:27.391 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 120 (primary 192.168.6.13:5432, join 452 ms).
+2026-12-16 13:13:59.570 INFO  lake - [CLUSTER] Stopping the member instance: term 121 was won
+2026-12-16 13:13:59.571 INFO  lake - [SERVER] Received stop request.
+2026-12-16 13:13:59.571 INFO  lake - [SERVER] Server will stop now.
+2026-12-16 13:13:59.608 INFO  lake - [SERVER] Server stopped.
+2026-12-16 13:13:59.744 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-16 13:13:59.795 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-16 13:14:00.366 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://flink/f3/lake?rest_port=18432' with data path 's3://flink/f3/data/'.
+2026-12-16 13:14:00.439 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://flink/f3/lake_sys?rest_port=18432).
+2026-12-16 13:14:00.444 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://192.168.6.11:18432/lake.
+2026-12-16 13:14:00.445 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://192.168.6.11:18432/sys.
+2026-12-16 13:14:00.456 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-16 13:14:00.503 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-16 13:14:00.504 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-16 13:14:00.504 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-16 13:14:00.504 INFO  lake - [SERVER] Server is fully operational.
+2026-12-16 13:14:00.507 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 is primary for term 121 (attach 797 ms).
+2026-12-16 14:26:42.253 WARN  lake - [CLUSTER] Node 192.168.6.11:5432 leaves term 121: renewal overdue
+2026-12-16 14:26:42.254 INFO  lake - [SERVER] Received stop request.
+2026-12-16 14:26:42.254 INFO  lake - [SERVER] Server will stop now.
+2026-12-16 14:26:42.305 INFO  lake - [SERVER] Server stopped.
+2026-12-16 14:26:47.258 ERROR lake - [CLUSTER] Halting the process: detaching term 121 took longer than 5000 ms
+2026-12-16 14:26:50.520 INFO  lake - [SERVER] SlackerDB server starting (PID:632211)...
+2026-12-16 14:26:50.523 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-16 14:26:50.523 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+2026-12-16 14:26:51.303 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+2026-12-16 14:26:53.026 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+2026-12-16 14:26:53.028 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:41807; forwarding to the primary.
+2026-12-16 14:26:54.104 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-16 14:26:54.204 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:41807/lake'.
+2026-12-16 14:26:54.208 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:41807/sys).
+2026-12-16 14:26:54.265 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-16 14:26:54.480 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-16 14:26:54.528 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-16 14:26:54.528 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-16 14:26:54.529 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-16 14:26:54.561 INFO  lake - [SERVER] Server is fully operational.
+2026-12-16 14:26:54.561 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 122 (primary 192.168.6.13:5432, join 529 ms).
+2026-12-16 22:59:54.847 INFO  lake - [CLUSTER] Stopping the member instance: term 124 was won
+2026-12-16 22:59:54.847 INFO  lake - [SERVER] Received stop request.
+2026-12-16 22:59:54.848 INFO  lake - [SERVER] Server will stop now.
+2026-12-16 22:59:54.890 INFO  lake - [SERVER] Server stopped.
+2026-12-16 22:59:58.325 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-16 22:59:58.378 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-16 22:59:59.636 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://flink/f3/lake?rest_port=18432' with data path 's3://flink/f3/data/'.
+2026-12-16 23:00:00.111 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://flink/f3/lake_sys?rest_port=18432).
+2026-12-16 23:00:00.118 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://192.168.6.11:18432/lake.
+2026-12-16 23:00:00.119 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://192.168.6.11:18432/sys.
+2026-12-16 23:00:00.155 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-16 23:00:00.200 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-16 23:00:00.201 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-16 23:00:00.201 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-16 23:00:00.201 INFO  lake - [SERVER] Server is fully operational.
+2026-12-16 23:00:00.205 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 is primary for term 124 (attach 1962 ms).
+2026-12-17 01:06:45.279 INFO  lake - [SERVER] SlackerDB server starting (PID:998547)...
+2026-12-17 01:06:45.282 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-17 01:06:45.282 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+2026-12-17 01:06:46.049 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+2026-12-17 01:06:47.718 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+2026-12-17 01:06:47.720 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:46255; forwarding to the primary.
+2026-12-17 01:06:52.793 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-17 01:06:52.880 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:46255/lake'.
+2026-12-17 01:06:52.883 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:46255/sys).
+2026-12-17 01:06:52.922 INFO  lake - [CLUSTER] Standby listener stopped accepting; 1 forwarded connection(s) stay with the primary until they end.
+2026-12-17 01:06:53.123 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-17 01:06:53.127 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-17 01:06:53.127 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-17 01:06:53.127 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-17 01:06:53.149 INFO  lake - [SERVER] Server is fully operational.
+2026-12-17 01:06:53.149 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 125 (primary 192.168.6.13:5432, join 425 ms).
+2026-12-17 01:06:53.523 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-17 01:08:16.467 INFO  lake - [CLUSTER] Stopping the member instance: term 126 was won
+2026-12-17 01:08:16.468 INFO  lake - [SERVER] Received stop request.
+2026-12-17 01:08:16.468 INFO  lake - [SERVER] Server will stop now.
+2026-12-17 01:08:16.509 INFO  lake - [SERVER] Server stopped.
+2026-12-17 01:08:16.573 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-17 01:08:16.627 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+2026-12-17 01:08:16.885 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://flink/f3/lake?rest_port=18432' with data path 's3://flink/f3/data/'.
+2026-12-17 01:08:16.959 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://flink/f3/lake_sys?rest_port=18432).
+2026-12-17 01:08:16.964 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://192.168.6.11:18432/lake.
+2026-12-17 01:08:16.965 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://192.168.6.11:18432/sys.
+2026-12-17 01:08:16.977 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-17 01:08:17.025 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-17 01:08:17.025 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-17 01:08:17.025 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-17 01:08:17.025 INFO  lake - [SERVER] Server is fully operational.
+2026-12-17 01:08:17.029 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 is primary for term 126 (attach 488 ms).
+2026-12-17 01:11:17.992 INFO  lake - [SERVER] SlackerDB server starting (PID:1000530)...
+2026-12-17 01:11:17.994 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-17 01:11:17.995 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+2026-12-17 01:11:18.734 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+2026-12-17 01:11:20.301 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+2026-12-17 01:11:20.303 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:34597; forwarding to the primary.
+2026-12-17 01:11:27.375 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-17 01:11:27.471 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:34597/lake'.
+2026-12-17 01:11:27.476 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:34597/sys).
+2026-12-17 01:11:27.529 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-17 01:11:27.729 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-17 01:11:27.734 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-17 01:11:27.735 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-17 01:11:27.735 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-17 01:11:27.757 INFO  lake - [SERVER] Server is fully operational.
+2026-12-17 01:11:27.758 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 127 (primary 192.168.6.12:5432, join 449 ms).
+2026-12-17 01:12:29.112 INFO  lake - [SERVER] SlackerDB server starting (PID:1001067)...
+2026-12-17 01:12:29.115 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-17 01:12:29.115 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+2026-12-17 01:12:29.856 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+2026-12-17 01:12:31.426 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+2026-12-17 01:12:31.428 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:37313; forwarding to the primary.
+2026-12-17 01:12:32.497 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-17 01:12:32.599 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:37313/lake'.
+2026-12-17 01:12:32.603 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:37313/sys).
+2026-12-17 01:12:32.660 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-17 01:12:32.865 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-17 01:12:32.866 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-17 01:12:32.867 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-17 01:12:32.867 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-17 01:12:32.894 INFO  lake - [SERVER] Server is fully operational.
+2026-12-17 01:12:32.894 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 127 (primary 192.168.6.12:5432, join 462 ms).
+2026-12-17 01:21:03.310 INFO  lake - [SERVER] SlackerDB server starting (PID:1003911)...
+2026-12-17 01:21:03.313 INFO  lake - [SERVER] VERSION: 0.2.3
+2026-12-17 01:21:03.313 INFO  lake - [SERVER] Build Time: 2026-12-16 08:11:50 +08:00
+2026-12-17 01:21:04.112 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+2026-12-17 01:21:05.853 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+2026-12-17 01:21:05.855 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:43125; forwarding to the primary.
+2026-12-17 01:21:06.925 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+2026-12-17 01:21:07.021 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:43125/lake'.
+2026-12-17 01:21:07.024 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:43125/sys).
+2026-12-17 01:21:07.069 INFO  lake - [CLUSTER] Standby listener closed.
+2026-12-17 01:21:07.291 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+2026-12-17 01:21:07.334 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+2026-12-17 01:21:07.335 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+2026-12-17 01:21:07.335 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+2026-12-17 01:21:07.361 INFO  lake - [SERVER] Server is fully operational.
+2026-12-17 01:21:07.362 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 128 (primary 192.168.6.13:5432, join 502 ms).

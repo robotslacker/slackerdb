@@ -1,0 +1,1 @@
+prepared ct.c3cp60000a (append), state of sink.id c3cp60000a cleared

@@ -1,0 +1,5 @@
+  ok   rows (one per key)                            expected 1000, got 1000
+  ok   rows with a wrong value or a duplicate key    expected 0, got 0
+  ok   staging tables left                           expected 0, got 0
+  info: committed staging tables 36, checkpoints 9, staged rows 9000
+RESULT PASS

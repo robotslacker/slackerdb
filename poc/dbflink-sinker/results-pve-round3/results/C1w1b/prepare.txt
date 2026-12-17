@@ -1,0 +1,1 @@
+prepared ct.c1w1b (append), state of sink.id c1w1b cleared

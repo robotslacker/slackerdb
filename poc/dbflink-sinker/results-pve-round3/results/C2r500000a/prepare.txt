@@ -1,0 +1,1 @@
+prepared ct.c2r500000a (append), state of sink.id c2r500000a cleared
