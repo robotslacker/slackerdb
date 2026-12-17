@@ -11,6 +11,8 @@ public final class SourceTable {
     public final String dbType;
     public final List<SourceColumn> columns = new ArrayList<>();
     public final List<String> primaryKey = new ArrayList<>();
+    /** MySQL 表的默认字符集：binlog DDL 新增/修改的字符列没写字符集时继承它；PG 不用。 */
+    public String defaultCharset;
 
     public SourceTable(String schema, String table, String dbType) {
         this.schema = schema;

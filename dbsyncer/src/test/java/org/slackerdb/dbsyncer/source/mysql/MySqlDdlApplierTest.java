@@ -156,6 +156,45 @@ class MySqlDdlApplierTest {
         assertEquals(List.of("title", "id", "mid", "tail"), sourceColumns("orders"));
     }
 
+    /** DDL 路径的类型矩阵：新增/修改的列要带上字符集，无精度 DECIMAL 是 (10,0)。 */
+    @Test
+    void addedColumnsKeepTheirCharsetAndMySqlDecimalDefault() throws Exception {
+        TableMapping orders = mappings.get("db.orders");
+        orders.source().defaultCharset = "utf8mb4";
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN l1 VARCHAR(32) CHARACTER SET latin1 NULL,"
+                + " ADD COLUMN g1 VARCHAR(32) CHARSET gbk COLLATE gbk_chinese_ci,"
+                + " ADD COLUMN c1 VARCHAR(32) COLLATE latin1_swedish_ci,"
+                + " ADD COLUMN u1 TEXT, ADD COLUMN b1 VARBINARY(8), ADD COLUMN d1 DECIMAL NOT NULL DEFAULT 0");
+        assertEquals("latin1", orders.source().column("l1").characterSet);
+        assertEquals("gbk", orders.source().column("g1").characterSet);
+        assertEquals("latin1", orders.source().column("c1").characterSet);
+        assertEquals("utf8mb4", orders.source().column("u1").characterSet, "inherits the table default");
+        assertNull(orders.source().column("b1").characterSet, "binary columns have no charset");
+        assertEquals("DECIMAL(10,0)", orders.target().target("d1").duckType());
+
+        applier.apply("db", "ALTER TABLE db.orders MODIFY COLUMN u1 VARCHAR(16) CHARACTER SET gbk");
+        assertEquals("gbk", orders.source().column("u1").characterSet);
+    }
+
+    @Test
+    void tableCharsetClausesAreTracked() throws Exception {
+        TableMapping orders = mappings.get("db.orders");
+        orders.source().defaultCharset = "utf8mb4";
+        // 不带 DEFAULT 的写法以前会被当成无法翻译的子句而暂停作业。
+        applier.apply("db", "ALTER TABLE db.orders CHARSET=latin1");
+        assertEquals("latin1", orders.source().defaultCharset);
+        applier.apply("db", "ALTER TABLE db.orders DEFAULT COLLATE gbk_chinese_ci");
+        assertEquals("gbk", orders.source().defaultCharset);
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN later VARCHAR(8)");
+        assertEquals("gbk", orders.source().column("later").characterSet);
+
+        // CONVERT TO 改写所有字符列。
+        applier.apply("db", "ALTER TABLE db.orders CONVERT TO CHARACTER SET latin1 COLLATE latin1_swedish_ci");
+        assertEquals("latin1", orders.source().defaultCharset);
+        assertEquals("latin1", orders.source().column("later").characterSet);
+        assertEquals("latin1", orders.source().column("name").characterSet);
+    }
+
     @Test
     void unsupportedClauseOnMappedTableStillFails() {
         // 无关语句忽略，但"命中映射表 + 无法翻译的子句"仍必须报错（作业暂停而不是静默漂移）。

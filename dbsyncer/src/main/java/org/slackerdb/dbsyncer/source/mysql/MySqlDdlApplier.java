@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * MySQL DDL → 目标 DuckDB 的直接应用器。
@@ -276,13 +278,13 @@ public final class MySqlDdlApplier {
             String name = firstToken(body);
             String columnName = unquote(name);
             PositionClause position = splitPosition(body.substring(name.length()).trim());
-            String type = cleanType(position.definition());
             if (mapping.target().target(columnName) != null) {
-                alterType(mapping, columnName, type);
+                alterType(mapping, columnName, position.definition());
                 repositionSource(mapping, columnName, position);
                 return;
             }
-            SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, type);
+            SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, position.definition(),
+                    mapping.source());
             // 行事件是按「表的列顺序」按位置解码的，新增列必须落到它在源表里的真实下标，
             // 否则 AFTER/FIRST 之后的所有列都会错位（静默写错列）。
             mapping.source().columns.add(insertionIndex(mapping.source(), position), sourceColumn);
@@ -321,7 +323,7 @@ public final class MySqlDdlApplier {
             String token = firstToken(body);
             String name = unquote(token);
             PositionClause position = splitPosition(body.substring(token.length()).trim());
-            alterType(mapping, name, cleanType(position.definition()));
+            alterType(mapping, name, position.definition());
             repositionSource(mapping, name, position);
             return;
         }
@@ -341,7 +343,7 @@ public final class MySqlDdlApplier {
                 mapping.target().rename(oldName, newName);
                 renameSource(mapping, oldName, newName);
             }
-            alterType(mapping, newName, cleanType(position.definition()));
+            alterType(mapping, newName, position.definition());
             repositionSource(mapping, newName, position);
             return;
         }
@@ -363,6 +365,26 @@ public final class MySqlDdlApplier {
             return;
         }
         String lowerClause = lower;
+        // CONVERT TO 改写所有字符列的字符集（binlog 解码按列字符集进行，必须跟上）。
+        Matcher convert = CONVERT_CHARSET.matcher(clause);
+        if (convert.find()) {
+            String charset = convert.group(1).toLowerCase(Locale.ROOT);
+            mapping.source().defaultCharset = charset;
+            for (SourceTable.SourceColumn column : mapping.source().columns) {
+                if (isCharacterType(column)) {
+                    column.characterSet = charset;
+                }
+            }
+            logger.info("[DBSYNCER][{}] {}: character columns now decode as {}", mapping.jobName(), clause, charset);
+            return;
+        }
+        // 表的默认字符集只影响之后新增/修改的字符列。
+        String tableCharset = tableCharset(clause);
+        if (tableCharset != null) {
+            mapping.source().defaultCharset = tableCharset;
+            logger.info("[DBSYNCER][{}] table default charset is now {}: {}", mapping.jobName(), tableCharset, clause);
+            return;
+        }
         if (lowerClause.startsWith("engine") || lowerClause.startsWith("default charset")
                 || lowerClause.startsWith("character set") || lowerClause.startsWith("collate")
                 || lowerClause.startsWith("comment") || lowerClause.startsWith("auto_increment")
@@ -378,7 +400,8 @@ public final class MySqlDdlApplier {
         throw new UnsupportedOperationException("unsupported ALTER TABLE clause: " + clause);
     }
 
-    private void alterType(TableMapping mapping, String column, String type) throws Exception {
+    /** @param definition 列定义原文（类型 + 字符集/默认值等属性，不含 FIRST/AFTER） */
+    private void alterType(TableMapping mapping, String column, String definition) throws Exception {
         TargetTable.TargetColumn targetColumn = mapping.target().target(column);
         if (targetColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in target");
@@ -387,7 +410,7 @@ public final class MySqlDdlApplier {
         if (sourceColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in source metadata");
         }
-        SourceTable.SourceColumn updated = sourceColumn(column, type);
+        SourceTable.SourceColumn updated = sourceColumn(column, definition, mapping.source());
         replaceSource(mapping, updated);
         String duckType = TypeMapper.map("mysql", updated);
         boolean primaryKey = mapping.target().primaryKey.stream()
@@ -436,7 +459,13 @@ public final class MySqlDdlApplier {
         return mappings.get((schema + "." + parts[1]).toLowerCase(Locale.ROOT));
     }
 
-    private static SourceTable.SourceColumn sourceColumn(String name, String typeDefinition) {
+    /**
+     * DDL 里的列定义 → 源列元数据。
+     *
+     * @param definition 列定义原文（类型 + 属性），字符集从这里取；没写时字符列继承表的默认字符集
+     */
+    static SourceTable.SourceColumn sourceColumn(String name, String definition, SourceTable table) {
+        String typeDefinition = cleanType(definition);
         String base = typeDefinition;
         int paren = base.indexOf('(');
         if (paren > 0) {
@@ -459,10 +488,68 @@ public final class MySqlDdlApplier {
                 } catch (NumberFormatException ignored) {
                 }
             }
+        } else if (isDecimal(base)) {
+            // MySQL 的 DECIMAL 不写精度时就是 DECIMAL(10,0)，与快照路径读到的元数据一致。
+            size = 10;
         }
         SourceTable.SourceColumn column = new SourceTable.SourceColumn(name, base, Types.OTHER, size, scale);
         column.typeDefinition = typeDefinition;
+        if (isCharacterType(column)) {
+            String charset = columnCharset(definition);
+            column.characterSet = charset != null ? charset : table == null ? null : table.defaultCharset;
+        }
         return column;
+    }
+
+    private static final Pattern COLUMN_CHARSET = Pattern.compile(
+            "(?i)\\b(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern COLUMN_COLLATE = Pattern.compile("(?i)\\bcollate\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern CONVERT_CHARSET = Pattern.compile(
+            "(?i)^\\s*convert\\s+to\\s+(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern TABLE_CHARSET = Pattern.compile(
+            "(?i)^\\s*(?:default\\s+)?(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern TABLE_COLLATE = Pattern.compile(
+            "(?i)^\\s*(?:default\\s+)?collate\\s*=?\\s*[`'\"]?(\\w+)");
+
+    /** 列定义里显式的字符集；只写了排序规则时取排序规则的字符集前缀（{@code gbk_chinese_ci} → gbk）。 */
+    static String columnCharset(String definition) {
+        Matcher charset = COLUMN_CHARSET.matcher(definition);
+        if (charset.find()) {
+            return charset.group(1).toLowerCase(Locale.ROOT);
+        }
+        Matcher collate = COLUMN_COLLATE.matcher(definition);
+        return collate.find() ? charsetOfCollation(collate.group(1)) : null;
+    }
+
+    /** {@code [DEFAULT] CHARACTER SET|CHARSET [=] x} 或 {@code [DEFAULT] COLLATE [=] y}；不是这类子句返回 null。 */
+    static String tableCharset(String clause) {
+        Matcher charset = TABLE_CHARSET.matcher(clause);
+        if (charset.find()) {
+            return charset.group(1).toLowerCase(Locale.ROOT);
+        }
+        Matcher collate = TABLE_COLLATE.matcher(clause);
+        return collate.find() ? charsetOfCollation(collate.group(1)) : null;
+    }
+
+    /** MySQL 的排序规则名都以字符集名开头：{@code utf8mb4_0900_ai_ci}、{@code latin1_swedish_ci}、{@code binary}。 */
+    private static String charsetOfCollation(String collation) {
+        String lower = collation.toLowerCase(Locale.ROOT);
+        int underscore = lower.indexOf('_');
+        return underscore > 0 ? lower.substring(0, underscore) : lower;
+    }
+
+    private static boolean isDecimal(String base) {
+        return switch (base) {
+            case "decimal", "numeric", "dec", "fixed" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isCharacterType(SourceTable.SourceColumn column) {
+        return switch (TypeMapper.mysqlBaseType(column)) {
+            case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set" -> true;
+            default -> false;
+        };
     }
 
     private static String cleanType(String type) {
@@ -478,6 +565,7 @@ public final class MySqlDdlApplier {
         value = cut(value, " after ");
         value = cut(value, " collate ");
         value = cut(value, " character set ");
+        value = cut(value, " charset ");
         return value.trim();
     }
 

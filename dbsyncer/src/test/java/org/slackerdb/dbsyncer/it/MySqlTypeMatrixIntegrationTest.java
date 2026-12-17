@@ -36,11 +36,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 class MySqlTypeMatrixIntegrationTest {
 
     private static final String DATABASE = MySqlIt.DATABASE;
-    private static final String INSERT_TIME_ZONE = "+08:00";
-    private static final int GROUPS = 4;
+    static final String INSERT_TIME_ZONE = "+08:00";
+    static final int GROUPS = 4;
 
     /** 一列：MySQL 类型、三组非空字面值、三组预期文本；第 4 组恒为 NULL。 */
-    private record Column(String name, String mysqlType, String render, String[] literals, String[] expected) {
+    record Column(String name, String mysqlType, String render, String[] literals, String[] expected) {
     }
 
     private static Column col(String name, String mysqlType, String[] literals, String[] expected) {
@@ -60,7 +60,7 @@ class MySqlTypeMatrixIntegrationTest {
         return values;
     }
 
-    private static List<Column> columns() {
+    static List<Column> columns() {
         List<Column> c = new ArrayList<>();
         // ---- 整数
         c.add(col("c_tinyint", "TINYINT", v("1", "-128", "127"), v("1", "-128", "127")));
@@ -271,7 +271,7 @@ class MySqlTypeMatrixIntegrationTest {
         }
     }
 
-    private static void check(List<String> mismatches, Column column, int group, String path,
+    static void check(List<String> mismatches, Column column, int group, String path,
                               String expected, String actual) {
         boolean same = expected == null ? actual == null : expected.equals(actual);
         if (!same) {
@@ -280,42 +280,42 @@ class MySqlTypeMatrixIntegrationTest {
         }
     }
 
-    private static String cell(String value, String expected) {
+    static String cell(String value, String expected) {
         String text = value == null ? "NULL" : value.isEmpty() ? "''" : abbreviate(value);
         text = text.replace("|", "\\|");
         boolean same = expected == null ? value == null : expected.equals(value);
         return same ? text : "**" + text + "** ✗";
     }
 
-    private static String abbreviate(String value) {
+    static String abbreviate(String value) {
         return value.length() > 40 ? value.substring(0, 20) + "…(" + value.length() + ")" : value;
     }
 
-    private static String abbreviate(String value, int max) {
+    static String abbreviate(String value, int max) {
         return value.length() > max ? value.substring(0, max) + "…" : value;
     }
 
-    private static void insert(Connection mysql, String table, Column column, int id, int group)
+    static void insert(Connection mysql, String table, Column column, int id, int group)
             throws Exception {
         IntegrationSupport.execute(mysql, "INSERT INTO " + DATABASE + "." + table + " (id, v) VALUES ("
                 + id + ", " + literal(column, group) + ")");
     }
 
-    private static void update(Connection mysql, String table, Column column, int id, int group)
+    static void update(Connection mysql, String table, Column column, int id, int group)
             throws Exception {
         IntegrationSupport.execute(mysql, "UPDATE " + DATABASE + "." + table + " SET v = "
                 + literal(column, group) + " WHERE id = " + id);
     }
 
-    private static String literal(Column column, int group) {
+    static String literal(Column column, int group) {
         return group < GROUPS - 1 ? column.literals()[group] : "NULL";
     }
 
-    private static String target(String table) {
+    static String target(String table) {
         return "\"memory\".\"sync\".\"" + table + "\"";
     }
 
-    private static String render(Connection duck, String table, Column column, int id) throws Exception {
+    static String render(Connection duck, String table, Column column, int id) throws Exception {
         String expression = column.render().formatted("\"v\"");
         try (Statement statement = duck.createStatement();
              ResultSet rs = statement.executeQuery("SELECT " + expression + " FROM " + target(table)
@@ -327,7 +327,7 @@ class MySqlTypeMatrixIntegrationTest {
         }
     }
 
-    private static String duckType(Connection duck, String table) throws Exception {
+    static String duckType(Connection duck, String table) throws Exception {
         return IntegrationSupport.queryString(duck, "SELECT data_type FROM information_schema.columns"
                 + " WHERE table_schema = 'sync' AND table_name = '" + table + "' AND column_name = 'v'");
     }
