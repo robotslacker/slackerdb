@@ -16,6 +16,8 @@ public final class SourceTable {
     public final List<String> primaryKey = new ArrayList<>();
     /** MySQL 表的默认字符集：binlog DDL 新增/修改的字符列没写字符集时继承它；PG 不用。 */
     public String defaultCharset;
+    /** PostgreSQL 表的 OID（{@code pg_class.oid}）；改表名后不变，用来认出改名。0 表示未知。 */
+    public long pgRelid;
 
     public SourceTable(String schema, String table, String dbType) {
         this.schema = schema;
@@ -43,6 +45,7 @@ public final class SourceTable {
         json.put("table", table);
         json.put("dbType", dbType);
         json.put("defaultCharset", defaultCharset);
+        json.put("pgRelid", pgRelid);
         json.put("primaryKey", new JSONArray(primaryKey));
         JSONArray array = new JSONArray();
         for (SourceColumn column : columns) {
@@ -57,6 +60,8 @@ public final class SourceTable {
             c.put("characterSet", column.characterSet);
             c.put("pgTypeOid", column.pgTypeOid);
             c.put("pgBaseTypeOid", column.pgBaseTypeOid);
+            c.put("pgTypmod", column.pgTypmod);
+            c.put("pgAttnum", column.pgAttnum);
             array.add(c);
         }
         json.put("columns", array);
@@ -68,6 +73,7 @@ public final class SourceTable {
         SourceTable table = new SourceTable(json.getString("schema"), json.getString("table"),
                 json.getString("dbType"));
         table.defaultCharset = json.getString("defaultCharset");
+        table.pgRelid = json.getLongValue("pgRelid");
         JSONArray pk = json.getJSONArray("primaryKey");
         if (pk != null) {
             for (int i = 0; i < pk.size(); i++) {
@@ -84,10 +90,15 @@ public final class SourceTable {
             column.characterSet = c.getString("characterSet");
             column.pgTypeOid = c.getIntValue("pgTypeOid");
             column.pgBaseTypeOid = c.getIntValue("pgBaseTypeOid");
+            column.pgTypmod = c.containsKey("pgTypmod") ? c.getIntValue("pgTypmod") : UNKNOWN_TYPMOD;
+            column.pgAttnum = c.getIntValue("pgAttnum");
             table.columns.add(column);
         }
         return table;
     }
+
+    /** {@link SourceColumn#pgTypmod} 未知（不是 PostgreSQL 列，或旧版本保存的结构）。 */
+    public static final int UNKNOWN_TYPMOD = Integer.MIN_VALUE;
 
     public static final class SourceColumn {
         public final String name;
@@ -102,6 +113,10 @@ public final class SourceTable {
         public int pgTypeOid;
         /** PostgreSQL 列的基础类型 OID：域类型换成它最终的基础类型，其余与 {@link #pgTypeOid} 相同；值按它转换。 */
         public int pgBaseTypeOid;
+        /** PostgreSQL 列的类型修饰（{@code pg_attribute.atttypmod}，如 varchar 长度、numeric 精度）；与 Relation 消息比较。 */
+        public int pgTypmod = UNKNOWN_TYPMOD;
+        /** PostgreSQL 列号（{@code pg_attribute.attnum}）；删一列再加回同名同类型的列时只有它会变。0 表示未知。 */
+        public int pgAttnum;
 
         public SourceColumn(String name, String typeName, int jdbcType, int size, int decimalDigits) {
             this.name = name;

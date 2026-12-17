@@ -13,6 +13,7 @@ public final class ConfigMerge {
         result.publication = base.publication;
         result.slot = base.slot;
         result.statusIntervalMs = base.statusIntervalMs;
+        result.schemaCheckIntervalMs = base.schemaCheckIntervalMs;
         result.specified.addAll(base.specified);
 
         SyncConfig.ReplicationConfig override = job.replication;
@@ -24,6 +25,9 @@ public final class ConfigMerge {
         }
         if (override.specified.contains("statusIntervalMs")) {
             result.statusIntervalMs = override.statusIntervalMs;
+        }
+        if (override.specified.contains("schemaCheckIntervalMs")) {
+            result.schemaCheckIntervalMs = override.schemaCheckIntervalMs;
         }
         return result;
     }

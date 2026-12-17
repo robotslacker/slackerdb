@@ -16,6 +16,7 @@ import org.slackerdb.dbsyncer.source.SourceConnections;
 import org.slackerdb.dbsyncer.source.TableMappingRef;
 import org.slackerdb.dbsyncer.source.mysql.MySqlDdlApplier;
 import org.slackerdb.dbsyncer.source.mysql.MySqlSource;
+import org.slackerdb.dbsyncer.source.postgres.PgSchemaCheck;
 import org.slackerdb.dbsyncer.source.postgres.PostgresSource;
 import org.slackerdb.dbsyncer.state.SyncStateStore;
 import org.slackerdb.dbsyncer.target.DuckDbDdlGenerator;
@@ -370,6 +371,9 @@ public final class JobRuntime {
             mappings = liveMappings;
             active.addAll(mappings);
         } else {
+            if (connection.type == SyncConfig.SourceType.POSTGRES && job.mode.includesCdc()) {
+                checkPostgresCheckpointSchema(connection);
+            }
             for (TableMapping mapping : mappings) {
                 SchemaCheck check = target.call(() -> {
                     Connection targetConnection = target.connection();
@@ -385,6 +389,13 @@ public final class JobRuntime {
                             job.name, mapping.target().qualifiedName());
                     active.add(mapping);
                 } else if (!check.differences().isEmpty()) {
+                    if (connection.type == SyncConfig.SourceType.POSTGRES) {
+                        // 放弃这张表会让检查点越过它之后的变更（PG 的流里没有 DDL，事后补不回来）。
+                        throw new SyncPauseException("target " + mapping.target().qualifiedName()
+                                + " does not match the source table " + mapping.source().qualifiedName() + ": "
+                                + String.join("; ", check.differences()) + ". Changes for it cannot be applied"
+                                + " without losing data. Run resync for the job.");
+                    }
                     logger.warn("[DBSYNCER][{}] target schema mismatch for {}: {}; table abandoned for this run",
                             job.name, mapping.target().qualifiedName(),
                             String.join("; ", check.differences()));
@@ -452,6 +463,9 @@ public final class JobRuntime {
             return;
         }
 
+        // 记下这一刻的源表结构（resync 后为快照时的结构；续传时已与检查点时刻的结构比对过，二者一致）。
+        // 之后发现与它不同（Relation 消息、周期比对、下次启动比对）就暂停，见 PostgresSource.validateRelation。
+        writer.saveSourceLayouts(job.name, mappings, configHash);
         transition(JobState.STREAMING);
         long startLsn = checkpointPosition.lsn;
         if (startLsn <= 0) {
@@ -459,6 +473,12 @@ public final class JobRuntime {
         }
         currentByKey = byKey;
         startFlusher();
+        long schemaCheck = source.schemaCheckIntervalMs();
+        if (schemaCheck > 0) {
+            PostgresSource current = source;
+            flusher.scheduleWithFixedDelay(current::checkSourceSchema, schemaCheck, schemaCheck,
+                    TimeUnit.MILLISECONDS);
+        }
         source.startWal(startLsn, this::acceptBatch);
     }
 
@@ -837,6 +857,43 @@ public final class JobRuntime {
             }
         }
         return result;
+    }
+
+    /**
+     * PG 续传前：检查点时刻保存的源表结构必须与源库当前目录一致，否则暂停并要求 resync。
+     *
+     * <p>PG 的流里没有 DDL；停机期间（或上次暂停时）的结构变化，在从检查点重放的 WAL 里只会以 Relation 消息出现，
+     * 而且只出现在有 DML 的表上。{@code ADD COLUMN ... DEFAULT} 之类改掉已有行却没有行事件的 DDL，
+     * 照常续传就会让目标悄悄与源库不一致。作业配置改过、已经不在作业里的表不比。没有保存结构
+     * （旧版本留下的检查点）时无从比较，只记一条日志。</p>
+     */
+    private void checkPostgresCheckpointSchema(SyncConfig.ConnectionConfig connection) throws Exception {
+        SyncStateStore.SourceLayouts saved = stateStore.loadSourceLayouts(job.name);
+        if (saved.tables().isEmpty()) {
+            logger.info("[DBSYNCER][{}] no saved source layouts (checkpoint from an earlier version);"
+                    + " schema changes made before this start cannot be detected", job.name);
+            return;
+        }
+        boolean configUnchanged = configHash.equals(saved.configHash());
+        java.util.Set<String> active = new java.util.HashSet<>();
+        for (TableMapping mapping : mappings) {
+            active.add(mapping.sourceKey());
+        }
+        List<SourceTable> layouts = new ArrayList<>();
+        for (Map.Entry<String, SourceTable> entry : saved.tables().entrySet()) {
+            if (configUnchanged || active.contains(entry.getKey())) {
+                layouts.add(entry.getValue());
+            }
+        }
+        List<String> differences;
+        try (Connection sourceConnection = SourceConnections.open(connection)) {
+            differences = PostgresSource.checkpointSchemaDifferences(sourceConnection, layouts);
+        }
+        if (!differences.isEmpty()) {
+            throw new SyncPauseException(PgSchemaCheck.pauseMessage(String.join(", ",
+                    differences.stream().map(d -> d.substring(0, d.indexOf(':'))).toList()),
+                    List.of(String.join(" | ", differences)), "after the checkpoint"));
+        }
     }
 
     private boolean targetExists(TableMapping mapping) throws SQLException {

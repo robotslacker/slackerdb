@@ -105,6 +105,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 3：大事务溢出到磁盘（第 11 节） |
 | 2026-12-17 | 第 3 节问题 4：无主键表 UPDATE/DELETE 按前镜像执行（第 12 节） |
 | 2026-12-17 | 第 3 节问题 5：运行期 DDL 调查完成，确认当前会静默丢数据，列出方案待用户选择（第 13 节） |
+| 2026-12-17 | 用户决定先 A 后 B；方案 A 完成：结构变化一律暂停、不推进检查点，改表名/typmod/删列再加回/停机 DDL/无 DML 的 DDL 都能发现（13.4） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -277,7 +278,7 @@ MySQL 共用了 `acceptBatch`（逻辑原样搬过去，只多了停止时关闭
 全部 PG 集成测试（10 个）与单元测试（92 个）通过。代价与 MySQL 相同：每个事件扫一遍目标表，
 大表上大量 UPDATE/DELETE 会慢，文档建议加主键或配置 `primaryKey`。
 
-## 13. 运行期 DDL：调查结果与方案（第 3 节问题 5，2026-12-17，待决定）
+## 13. 运行期 DDL：调查结果与方案（第 3 节问题 5，2026-12-17；决定先 A 后 B）
 
 ### 13.1 pgoutput 实际发了什么
 
@@ -346,3 +347,25 @@ README 8.1/8.2 的"修好后重启即可恢复"要改掉（实际是丢数据）
 - 拿到 DDL 文本也解决不了易变默认值和 `USING` 表达式的值，仍然要回填；投入大、收益不比 B 多。
 
 无论选哪个，`DROP TABLE` 只能在下一次启动校验时发现（流里没有）；`CREATE TABLE` 不会自动纳入（publication 是表清单）。
+
+### 13.4 方案 A 的实现（2026-12-17 完成）
+
+用户决定：先做 A 止住丢数据，再在它上面做 B。
+
+- 基准：检查点时刻的源表结构，复用 MySQL 的 `v$dbsync_schema`；PG 进入 STREAMING 前保存。
+  `SourceTable` 新增 `pgRelid`（表 OID），列新增 `pgTypmod`、`pgAttnum`，由 `TableRouter.enrichPostgresColumns` 填入；
+- 比较：`PgSchemaCheck`。Relation 消息比表名、列名与顺序、类型 OID、typmod；目录再比列号、生成列、主键；表按 OID 找；
+- 三个入口：
+  - `PostgresSource.validateRelation`：消息不同就在当前事务之前暂停；消息相同再比一次目录（删列再加回同名同类型，消息一模一样）；
+  - `checkSourceSchema`：`replication.schemaCheckIntervalMs`（默认 60 秒，0 关闭）周期比对，抓没有 DML 的表；
+    pgjdbc 的 `read()` 没有消息时一直阻塞，所以发现后终止复制连接把读线程叫醒；
+  - `JobRuntime.checkPostgresCheckpointSchema`：续传前比对（停机期间的 DDL、上次暂停后没 resync 就重启）；
+- 启动时目标结构不一致：PG 不再"放弃该表"，直接暂停；
+- `abandonedTables` 删除；README 8.1/8.2 改正（"修好目标结构后重启即可恢复"会丢数据）；
+- 顺带修了删除作业时不清理派生 slot/publication 的条件：以前配置了 `statusIntervalMs` 也被当成"显式配置了名称"；
+- 测试：`PostgresRuntimeDdlIntegrationTest`（同一作业依次走 ADD COLUMN DEFAULT + 不 resync 重启、varchar 改长度、
+  删列再加回、无 DML 的 `ALTER TYPE USING`、停机期间加列、改表名，每次 resync 后比对源与目标），`PgSchemaCheckTest`。
+
+B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能自动跟随的（加列、删列、改类型、改列名）
+改成"在事务边界改目标表 + 回填 + 在 DDL 事务里保存新结构"，其余（无主键表、改表名、DuckDB 做不到的类型转换、
+主键列改类型、删表）保持暂停。

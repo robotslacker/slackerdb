@@ -22,7 +22,8 @@
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
 - DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表（MySQL、PostgreSQL）按前镜像定位一行执行；
   源表没有主键时可以用 `tables.include[].primaryKey` 指定业务主键，此时 UPDATE/DELETE 照常生效；
-- DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
+- DDL：MySQL 随 binlog 自动应用 DDL；PG 的流里没有 DDL，发现源表结构变化（运行期或停机期间）就暂停作业，
+  检查点停在变化之前，需要 resync（见 8.2）；
 - 断点续传：检查点与目标数据同事务提交；PG 的检查点取事务结束 LSN（重启不会重放刚提交的事务）；
 - resync：整作业粒度（清检查点、`DROP/CREATE` 全部目标表、全量快照）；不支持只重灌某张表（见 4.1）；
 - 可观测：状态、位点、lag、行数、最近错误、最后失败 DDL；
@@ -170,6 +171,7 @@ jobs:
 | `publication`       | 按作业名派生     | publication 名，`[a-z0-9_]{1,63}`    |
 | `slot`              | 按作业名派生     | 复制槽名，`[a-z0-9_]{1,63}`             |
 | `statusIntervalMs`  | `10000`    | LSN 反馈/状态刷新间隔                      |
+| `schemaCheckIntervalMs` | `60000` | 多久比对一次源表结构（见 8.2），`0` 关闭      |
 
 ### 3.4 `targets.<name>`
 
@@ -299,6 +301,7 @@ Base：`http://<host>:<port_x>/dbsyncer`
 - 作业新增/删除表（`reload` 后重启）；
 - 某张表快照未完成（进程崩溃、写入失败、`stop` 中断）；
 - 目标表被外部删除或结构不一致（含 MySQL 停机期间的 DDL）；
+- PostgreSQL 源表结构变了（作业因此暂停，见 8.2）；
 - 需要重建某张大表或换 `snapshot.mode`。
 
 失败与中断：resync 失败时检查点保持为空，下次 `start` 会自动重新 resync（先 DROP/CREATE，
@@ -489,14 +492,15 @@ snapshot-only: SNAPSHOT → COMPLETED
 |------------|--------------------------------------------------------------------------|
 | 源有、目标表不存在  | 记录 INFO；`snapshot+cdc`/`snapshot` 升级为整作业 `resync`（清检查点、重建全部表），`cdc` 只建空表 |
 | 源有、目标结构一致  | 继续按检查点增量同步                                                               |
-| 源有、目标结构不一致 | 记录 **WARN**，本次运行**放弃该表**，不写入、不应用后续变更                                     |
+| 源有、目标结构不一致 | MySQL：记录 **WARN**，本次运行**放弃该表**，不写入、不应用后续变更；PostgreSQL：作业 **PAUSED**，需要 resync |
 
 `mode: cdc` 从源端当前位点开始，不读快照、也不 `DROP` 目标表；第一次启动时目标表为空。
 
 结构比较覆盖列名、列类型**和主键**；目标多列、少列、类型不一致、主键不一致都算不一致。
 主键不一致必须重建（配置的 `primaryKey` 与目标表上的约束不一致时，upsert/delete 的定位假设不成立）。
-被放弃的表在下次作业重启时会重新检查；修好目标结构（或调整 `tables` 配置）后重启即可恢复。
-如果一个作业的所有表都被放弃，作业进入 `PAUSED`。
+MySQL 被放弃的表在下次作业重启时会重新检查；如果一个作业的所有表都被放弃，作业进入 `PAUSED`。
+注意放弃期间检查点照常前进，这张表在放弃期间的变更不会补回来：修好目标结构后应 resync，而不是直接重启。
+PostgreSQL 不放弃表，直接暂停（原因见 8.2）。
 
 **MySQL 续传按检查点时刻的源表结构**：每次 DDL 与检查点同一事务保存当时的源表结构
 （`sysaux.v$dbsync_schema`）。续传（不 resync）时用这份结构解码 binlog、与目标表比较，而不是源库当前结构——
@@ -509,8 +513,28 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 ### 8.2 PostgreSQL 运行期
 
-PostgreSQL 逻辑复制不传 DDL。运行期通过 `Relation` 消息发现源表结构变化：
-- 新增列、删除列、改类型：记录 **WARN**，该表本次运行内**放弃**，后续行事件全部忽略；
+PostgreSQL 逻辑复制（pgoutput）不传 DDL：表结构变化只在这张表下一次增删改之前，以一条 `Relation` 消息出现；
+而且 `ADD COLUMN ... DEFAULT`、易变默认值、`ALTER COLUMN TYPE ... USING` 会改掉已有行的值，却**不产生任何行变更**。
+所以发现源表结构变化后，这张表之后的变更不能再按旧结构应用，作业 **PAUSED**，`lastError` 说明哪张表、哪里变了，
+需要 **resync**。检查点不会越过任何没写进目标的变更：流里发现时停在这个事务之前（上一个已写入的事务）。
+
+发现结构变化的三个时机，都与"检查点时刻的源表结构"比较（保存在 `sysaux.v$dbsync_schema`，进入增量同步时写入）：
+
+| 时机 | 怎么发现 |
+|---|---|
+| 运行期，表上有增删改 | 流里的 `Relation` 消息与已知结构不同；消息相同时再查一次源库目录 |
+| 运行期，表上一直没有增删改 | 每 `replication.schemaCheckIntervalMs`（默认 60 秒）比对一次源库目录 |
+| 作业停止期间（或上次暂停后没 resync 就重启） | 启动续传前比对源库目录 |
+
+比较的内容：表 OID 与表名（改表名）、列名与顺序、列号（删一列再加回同名同类型的列）、类型、类型修饰
+（`varchar(20)` 改成 `varchar(50)`、numeric 精度）、生成列、主键。`SET DEFAULT`、`SET NOT NULL` 等不影响行值的变化不比较。
+
+- **不要手工修目标表再重启**：DDL 改掉的已有行（如新列的默认值）没有行变更，补不回来；
+- `DROP TABLE`：流里没有任何消息，表从 publication 中消失；周期比对或下次启动时发现，暂停；
+- `CREATE TABLE`：不会自动纳入（publication 是表清单）；修改作业配置后 resync；
+- 从旧版本升级后第一次启动还没有保存的结构，无从比较（记一条 INFO），进入增量同步时开始保存。
+
+自动跟随结构变化（给目标加列、改类型，再按主键从源库回填受影响的列）在计划中，见 `docs/DBSYNCER-PG-PLAN.md` 第 13 节。
 
 ### 8.3 MySQL 运行期
 

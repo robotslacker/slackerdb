@@ -30,7 +30,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -49,7 +48,8 @@ public final class PostgresSource {
     private final FlushHandler beforeReconnect;
     private final List<TableMapping> mappings;
     private final Logger logger;
-    private final Set<String> abandonedTables = new HashSet<>();
+    /** 运行期发现源表结构变化后要暂停的原因；读线程在下一次读消息前抛出（结构比对可能在别的线程里做）。 */
+    private volatile String pendingPause;
     private final java.util.concurrent.atomic.AtomicBoolean abortRequested =
             new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -105,6 +105,11 @@ public final class PostgresSource {
         return null;
     }
 
+    /** 周期比对源表结构的间隔（毫秒），0 关闭；见 {@link #checkSourceSchema()}。 */
+    public long schemaCheckIntervalMs() {
+        return replication.schemaCheckIntervalMs;
+    }
+
     /** 溢出到磁盘的事务数（{@code metrics.spilledTransactions}）。 */
     public long spilledTransactions() {
         return spilledTransactions;
@@ -153,7 +158,7 @@ public final class PostgresSource {
     public static void cleanupReplication(SyncConfig.JobConfig job, SyncConfig.ConnectionConfig connection,
                                           Logger logger) {
         if (connection == null || connection.type != SyncConfig.SourceType.POSTGRES
-                || !job.replication.specified.isEmpty() || !connection.replication.specified.isEmpty()) {
+                || job.replication.namesSpecified() || connection.replication.namesSpecified()) {
             return;
         }
         String publication = ReplicationNames.publication(job.name);
@@ -368,6 +373,11 @@ public final class PostgresSource {
                     readLoop(consumer);
                 }
             } catch (Exception e) {
+                String pause = pendingPause;
+                if (pause != null) {
+                    // checkSourceSchema 为了唤醒阻塞的 read() 终止了复制连接
+                    throw new SyncPauseException(pause);
+                }
                 if (stopped) {
                     return;
                 }
@@ -417,12 +427,18 @@ public final class PostgresSource {
     private void readMessages(PgOutputDecoder decoder, SpillableEventList[] transaction, BatchConsumer consumer)
             throws Exception {
         while (!stopped && !Thread.currentThread().isInterrupted()) {
+            String pause = pendingPause;
+            if (pause != null) {
+                // 停在事务之间或事务中间都可以：读到一半的事务丢弃，检查点仍是上一个已写入的事务。
+                throw new SyncPauseException(pause);
+            }
             SpillableEventList events = transaction[0];
             PGReplicationStream current = stream;
             if (current == null) {
                 return;
             }
-            // 阻塞读：有数据立即返回，到 statusInterval 仍无数据返回 null（驱动负责发心跳/反馈）。
+            // 阻塞读：有数据消息才返回（驱动在里面处理 keepalive、按 statusInterval 发反馈）；
+            // 要从别的线程叫醒它只能终止复制连接，见 abortReplication。
             ByteBuffer buffer = current.read();
             if (buffer == null) {
                 continue;
@@ -433,16 +449,13 @@ public final class PostgresSource {
             PgOutputDecoder.Callback callback = new PgOutputDecoder.Callback() {
                 @Override
                 public void onInsert(PgOutputDecoder.RelationInfo relation, Map<String, Object> after) {
-                    if (isAbandoned(relation)) {
-                        return;
-                    }
                     events.add(ChangeEvent.insert(relation.schema, relation.table, after, pendingCommitTime));
                 }
 
                 @Override
                 public void onUpdate(PgOutputDecoder.RelationInfo relation, Map<String, Object> before,
                                      Map<String, Object> after, Set<String> missing) {
-                    if (isAbandoned(relation) || requireBeforeImage(relation, "UPDATE")) {
+                    if (requireBeforeImage(relation, "UPDATE")) {
                         return;
                     }
                     events.add(ChangeEvent.update(relation.schema, relation.table, before, after, missing,
@@ -451,7 +464,7 @@ public final class PostgresSource {
 
                 @Override
                 public void onDelete(PgOutputDecoder.RelationInfo relation, Map<String, Object> before) {
-                    if (isAbandoned(relation) || requireBeforeImage(relation, "DELETE")) {
+                    if (requireBeforeImage(relation, "DELETE")) {
                         return;
                     }
                     events.add(ChangeEvent.delete(relation.schema, relation.table, before, pendingCommitTime));
@@ -465,9 +478,6 @@ public final class PostgresSource {
                 @Override
                 public void onTruncate(List<PgOutputDecoder.RelationInfo> relations, boolean cascade) {
                     for (PgOutputDecoder.RelationInfo relation : relations) {
-                        if (isAbandoned(relation)) {
-                            continue;
-                        }
                         events.add(ChangeEvent.truncate(relation.schema, relation.table, pendingCommitTime));
                     }
                 }
@@ -557,52 +567,88 @@ public final class PostgresSource {
         return null;
     }
 
-    private boolean isAbandoned(PgOutputDecoder.RelationInfo relation) {
-        return abandonedTables.contains((relation.schema + "." + relation.table).toLowerCase(Locale.ROOT));
-    }
-
     /**
-     * PG 运行期 DDL 不做 schema evolution：一旦 Relation 消息与启动时的表结构不一致，
-     * 该表本次运行内直接放弃，所有后续行事件都忽略；修复后需重启作业。
+     * 收到 Relation 消息（每个连接上每张表第一次 DML 之前，以及这张表结构变化后的下一次 DML 之前）。
+     *
+     * <p>与已知结构（检查点时刻保存的）不同就暂停，不放弃这张表：放弃会让检查点越过这张表之后的变更，
+     * 那些变更和 DDL 改掉的已有行（{@code ADD COLUMN ... DEFAULT} 等不产生行事件）都找不回来。
+     * 消息一致时再比一次源库目录：删一列再加回同名同类型的列，消息看不出来，只有列号变了。</p>
      */
     private void validateRelation(PgOutputDecoder.RelationInfo relation) {
-        String key = (relation.schema + "." + relation.table).toLowerCase(Locale.ROOT);
-        if (abandonedTables.contains(key)) {
-            return;
-        }
-        TableMapping mapping = mappingFor(key);
+        TableMapping mapping = mappingFor(relation);
         if (mapping == null) {
             return;
         }
-        List<String> differences = new ArrayList<>();
-        Set<String> relationNames = new HashSet<>();
-        for (PgOutputDecoder.ColumnInfo column : relation.columns) {
-            relationNames.add(column.name());
-            SourceTable.SourceColumn existing = mapping.source().column(column.name());
-            if (existing == null) {
-                differences.add("new column " + column.name());
-            } else if (existing.pgTypeOid == 0) {
-                existing.pgTypeOid = column.typeOid();
-            } else if (existing.pgTypeOid != column.typeOid()) {
-                differences.add("type changed " + column.name() + " (" + existing.pgTypeOid
-                        + " -> " + column.typeOid() + ")");
-            }
-        }
-        for (SourceTable.SourceColumn column : mapping.source().columns) {
-            if (!column.generated && !relationNames.contains(column.name)) {
-                differences.add("removed column " + column.name);
-            }
-        }
+        List<String> differences = PgSchemaCheck.relationDifferences(mapping.source(), relation);
         if (differences.isEmpty()) {
-            return;
+            try (Connection connection = openProbeJdbc()) {
+                differences = PgSchemaCheck.catalogDifferences(connection, mapping.source());
+            } catch (SQLException e) {
+                // 下一次周期比对（schemaCheckIntervalMs）会再查
+                logger.warn("[DBSYNCER][{}] cannot check the catalog of {}: {}", job.name,
+                        mapping.source().qualifiedName(), e.getMessage());
+                return;
+            }
         }
-        abandonedTables.add(key);
-        logger.warn("[DBSYNCER][{}] source schema changed for {}: {}; table abandoned for this run. "
-                        + "Fix target/job config and restart the job to resume.",
-                job.name, mapping.source().qualifiedName(), String.join("; ", differences));
+        if (!differences.isEmpty()) {
+            throw new SyncPauseException(PgSchemaCheck.pauseMessage(mapping.source().qualifiedName(),
+                    differences, "in the WAL stream"));
+        }
     }
 
-    /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
+    /** 按表 OID 找映射（改表名后 Relation 里是新名字、OID 不变），找不到再按表名。 */
+    private TableMapping mappingFor(PgOutputDecoder.RelationInfo relation) {
+        long relid = relation.relationId & 0xFFFFFFFFL;
+        for (TableMapping candidate : mappings) {
+            if (candidate.source().pgRelid == relid) {
+                return candidate;
+            }
+        }
+        return mappingFor((relation.schema + "." + relation.table).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 比对所有表的源库目录与已知结构（JobRuntime 按 {@code replication.schemaCheckIntervalMs} 周期调用）。
+     * 改了结构却一直没有 DML 的表，流里不会有 Relation 消息，只能这样发现；发现后读线程在下一次读消息前暂停。
+     */
+    public void checkSourceSchema() {
+        if (pendingPause != null || stopped) {
+            return;
+        }
+        try (Connection connection = openProbeJdbc()) {
+            for (TableMapping mapping : mappings) {
+                List<String> differences = PgSchemaCheck.catalogDifferences(connection, mapping.source());
+                if (!differences.isEmpty()) {
+                    pendingPause = PgSchemaCheck.pauseMessage(mapping.source().qualifiedName(), differences,
+                            "on the source");
+                    logger.warn("[DBSYNCER][{}] {}", job.name, pendingPause);
+                    // read() 在没有新消息时一直阻塞（keepalive 在驱动里消化掉），终止复制连接让读线程醒来暂停。
+                    abortReplication();
+                    return;
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("[DBSYNCER][{}] schema check failed: {}", job.name, e.getMessage());
+        }
+    }
+
+    /**
+     * 启动续传前比对检查点时刻保存的结构与源库当前目录，返回每张变了的表的暂停原因；空表示都一致。
+     * 停机期间（或上次暂停时）的 DDL 在这里发现：从检查点重放的 WAL 里，没有 DML 的表不会再有 Relation 消息。
+     */
+    public static List<String> checkpointSchemaDifferences(Connection connection,
+                                                           java.util.Collection<SourceTable> layouts)
+            throws SQLException {
+        List<String> result = new ArrayList<>();
+        for (SourceTable layout : layouts) {
+            List<String> differences = PgSchemaCheck.catalogDifferences(connection, layout);
+            if (!differences.isEmpty()) {
+                result.add(layout.qualifiedName() + ": " + String.join("; ", differences));
+            }
+        }
+        return result;
+    }
+
     /**
      * 全量快照，返回增量应从哪个 LSN 开始。
      *

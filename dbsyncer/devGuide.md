@@ -150,7 +150,13 @@ api ─→ engine ─→ source
 - 启动时自动创建/更新 publication、创建 slot（名字由 `util.ReplicationNames` 从作业名派生，配置校验阶段判重）；
 - 无主键表自动设置 `REPLICA IDENTITY FULL`；UPDATE/DELETE 按整行前镜像定位（与 MySQL 同一套写入代码），
   运行期 replica identity 被改掉时暂停作业，不跳过（`PostgresNoPrimaryKeyIntegrationTest`）；
-- 运行期 Relation 变化：WARN 并放弃该表，直到重启；
+- 源表结构变化一律**暂停**，不放弃表（放弃会让检查点越过这张表之后的变更；`ADD COLUMN ... DEFAULT`
+  这类 DDL 改掉已有行却没有行事件，事后补不回来）。基准是检查点时刻的源表结构（`v$dbsync_schema`，
+  `runPostgres` 进入 STREAMING 前保存），比较逻辑在 `PgSchemaCheck`，三个入口：
+  `validateRelation`（Relation 消息不同；相同时再比目录，抓"删列再加回"）、`checkSourceSchema`
+  （`schemaCheckIntervalMs` 周期比对，抓没有 DML 的表；`read()` 无消息时一直阻塞，发现后终止复制连接唤醒读线程）、
+  `JobRuntime.checkPostgresCheckpointSchema`（续传前）。表按 OID 认（改表名 OID 不变），列还要比 attnum 和 typmod。
+  `PostgresRuntimeDdlIntegrationTest` 覆盖六种情况；
 - 检查点存在但 slot 丢失：**直接失败**，不重建、不静默处理；用户显式 `resync`；
 - slot 位点领先检查点：直接失败，避免跳过 WAL；
 - WAL 用**阻塞** `stream.read()` + `withStatusInterval` 读取（不再 50ms 轮询）；
@@ -360,7 +366,7 @@ resync = snapshotMode && (requestedResync || 存在未完成快照的表)
 
 - 非 resync：
   - 表缺失：`snapshot+cdc`/`snapshot` 加入强制快照集合，`cdc` 只建空表；
-  - 结构不一致（列/类型/**主键**）：WARN，本次运行放弃该表；
+  - 结构不一致（列/类型/**主键**）：MySQL WARN，本次运行放弃该表；PG 直接 PAUSED（放弃会丢变更）；
   - 全部放弃：作业 PAUSED；
   - `DuckDbWriter.prepare()` 补建缺失的 schema/表。
 - resync（仅 `snapshot+cdc`/`snapshot`）：跳过结构比较，`DuckDbWriter.rebuild()` 在一个事务内 DROP/CREATE 所有目标表。

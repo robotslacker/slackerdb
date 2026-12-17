@@ -88,6 +88,13 @@ public final class SyncConfig {
         public String publication;
         public String slot;
         public long statusIntervalMs = 10_000;
+        /** 多久比对一次源表结构（PostgreSQL，毫秒）；0 关闭。没有 DML 的表改了结构，只有靠它才能及时发现。 */
+        public long schemaCheckIntervalMs = 60_000;
+
+        /** 显式配置了 publication 或 slot 名称（不是自动派生的）。 */
+        public boolean namesSpecified() {
+            return specified.contains("publication") || specified.contains("slot");
+        }
     }
 
     public static final class TablesConfig {

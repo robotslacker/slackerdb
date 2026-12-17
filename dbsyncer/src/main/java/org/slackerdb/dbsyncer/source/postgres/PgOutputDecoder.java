@@ -57,7 +57,7 @@ public final class PgOutputDecoder {
         }
     }
 
-    public record ColumnInfo(String name, boolean key, int typeOid) {
+    public record ColumnInfo(String name, boolean key, int typeOid, int typmod) {
     }
 
     private final Map<Long, RelationInfo> relations = new HashMap<>();
@@ -101,8 +101,8 @@ public final class PgOutputDecoder {
             boolean key = (buffer.get() & 0x01) != 0;
             String name = readCString(buffer);
             int typeOid = readInt32(buffer);
-            readInt32(buffer); // type modifier
-            relation.columns.add(new ColumnInfo(name, key, typeOid));
+            int typmod = readInt32(buffer);
+            relation.columns.add(new ColumnInfo(name, key, typeOid, typmod));
         }
         relations.put(relationId, relation);
         callback.onRelation(relation);

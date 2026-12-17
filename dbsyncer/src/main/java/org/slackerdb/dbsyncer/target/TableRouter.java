@@ -168,7 +168,7 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
      */
     private void enrichPostgresColumns(Connection connection, String schema, String table, SourceTable source)
             throws SQLException {
-        String sql = "SELECT a.attname, a.atttypid, a.atttypmod FROM pg_attribute a"
+        String sql = "SELECT a.attname, a.atttypid, a.atttypmod, a.attnum, c.oid FROM pg_attribute a"
                 + " JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
                 + " WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped";
         Map<String, int[]> types = new LinkedHashMap<>();
@@ -177,7 +177,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             statement.setString(2, table);
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
-                    types.put(rs.getString(1), new int[]{(int) rs.getLong(2), rs.getInt(3)});
+                    types.put(rs.getString(1), new int[]{(int) rs.getLong(2), rs.getInt(3), rs.getInt(4)});
+                    source.pgRelid = rs.getLong(5);
                 }
             }
         }
@@ -219,6 +220,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             }
             resolved.pgTypeOid = type[0];
             resolved.pgBaseTypeOid = oid;
+            resolved.pgTypmod = type[1];
+            resolved.pgAttnum = type[2];
         }
     }
 

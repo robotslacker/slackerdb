@@ -151,6 +151,21 @@ class SyncConfigLoaderTest {
     }
 
     @Test
+    void schemaCheckIntervalDefaultsAndCanBeDisabled() throws Exception {
+        SyncConfig config = SyncConfigLoader.loadText(baseYaml(), "test");
+        SyncConfig.JobConfig job = config.jobs.get(0);
+        assertEquals(60_000, ConfigMerge.replication(config.connections.get(job.source), job).schemaCheckIntervalMs);
+        String yaml = baseYaml().replace("      statusIntervalMs: 5000",
+                "      statusIntervalMs: 5000\n      schemaCheckIntervalMs: 0");
+        config = SyncConfigLoader.loadText(yaml, "test");
+        job = config.jobs.get(0);
+        SyncConfig.ReplicationConfig merged = ConfigMerge.replication(config.connections.get(job.source), job);
+        assertEquals(0, merged.schemaCheckIntervalMs);
+        // 只改间隔不算显式配置了名称：删除作业时仍清理自动派生的 slot/publication
+        assertTrue(!merged.namesSpecified());
+    }
+
+    @Test
     void allowsDistinctJobsOnPostgres() throws Exception {
         SyncConfig config = SyncConfigLoader.loadText(twoJobsYaml("job_one", "job_two", null), "test");
         assertEquals(2, config.jobs.size());
