@@ -1,11 +1,13 @@
 package org.slackerdb.dbsyncer.source.mysql;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
+import com.github.shyiko.mysql.binlog.GtidSet;
 import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.Event;
 import com.github.shyiko.mysql.binlog.event.EventHeader;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.FormatDescriptionEventData;
+import com.github.shyiko.mysql.binlog.event.GtidEventData;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
@@ -74,6 +76,14 @@ public final class MySqlSource {
     private volatile long currentPosition;
     private volatile RuntimeException failure;
     private volatile long connectedAt;
+    /** prepare() 时读到的源库身份与 GTID 模式。 */
+    private volatile String serverUuid;
+    private volatile boolean gtidEnabled;
+    /** GTID 续传时：已交给 consumer 的事务集合；null 表示按 file/position。只在事件线程上修改。 */
+    private GtidSet appliedGtids;
+    private String pendingGtid;
+    /** 处理过的事务数（含与本作业无关的事务），用于判断一次连接是否有进展。 */
+    private volatile long committedTransactions;
     private BatchConsumer consumer;
 
     private final Map<Long, TableMapping> tableMap = new HashMap<>();
@@ -103,11 +113,11 @@ public final class MySqlSource {
             return null;
         }
         try {
-            String[] current = probePosition();
-            if (!file.equals(current[0])) {
+            BinlogStatus current = probePosition();
+            if (!file.equals(current.file())) {
                 return null;
             }
-            return Math.max(0, Long.parseLong(current[1]) - position);
+            return Math.max(0, current.position() - position);
         } catch (Exception e) {
             logger.debug("[DBSYNCER][{}] lag query failed: {}", job.name, e.getMessage());
             return null;
@@ -118,7 +128,7 @@ public final class MySqlSource {
      * 状态接口用的短超时读取：源库半死时不能让 HTTP 线程挂住。
      * MySQL 驱动的 {@code connectTimeout}/{@code socketTimeout} 单位是毫秒。
      */
-    private String[] probePosition() throws SQLException {
+    private BinlogStatus probePosition() throws SQLException {
         try (Connection connection = SourceConnections.open(connectionConfig, Map.of(
                 "connectTimeout", "3000",
                 "socketTimeout", "5000"))) {
@@ -133,18 +143,108 @@ public final class MySqlSource {
             validate(connection);
             validateBinlogFilters(connection);
         }
-        String[] position = currentPosition();
         long serverId = deriveServerId();
+        BinlogStatus position;
         try (Connection connection = SourceConnections.open(connectionConfig)) {
             try (Statement statement = connection.createStatement();
-                 ResultSet rs = statement.executeQuery("SELECT @@server_id")) {
-                if (rs.next() && rs.getLong(1) == serverId) {
+                 ResultSet rs = statement.executeQuery("SELECT @@server_id, @@server_uuid, @@gtid_mode")) {
+                rs.next();
+                if (rs.getLong(1) == serverId) {
                     throw new SQLException("derived serverId [" + serverId
                             + "] equals the source @@server_id; choose a different job name");
                 }
+                this.serverUuid = rs.getString(2);
+                this.gtidEnabled = "ON".equalsIgnoreCase(rs.getString(3));
+            }
+            position = readPosition(connection);
+        }
+        logger.info("[DBSYNCER][{}] source server_uuid={}, gtid_mode={}", job.name, serverUuid,
+                gtidEnabled ? "ON" : "OFF");
+        return new Prepared(position(position));
+    }
+
+    /** 当前源库上的一个位点：开了 GTID 时带上 GTID 集合。 */
+    private TxPosition position(BinlogStatus status) {
+        return TxPosition.mysql(status.file(), status.position(),
+                gtidEnabled ? status.executedGtidSet() : null, serverUuid);
+    }
+
+    /**
+     * 检查检查点能否在当前源库上续传，返回实际续传用的位点。必须在 {@link #prepare()} 之后调用。
+     *
+     * <p>不能续传时直接失败并说明原因（需要 resync），而不是连上后报 1236、或者更糟——按 file/position
+     * 在另一台源库上"续传"到一个不相干的位置：</p>
+     * <ul>
+     *   <li>GTID：源库已清理（{@code gtid_purged}）作业还没应用的事务；或者检查点里有源库没有的事务
+     *       （切到了落后的实例）；</li>
+     *   <li>file/position：源库换了（{@code server_uuid} 不同）；或者检查点所在的 binlog 文件已被清理。</li>
+     * </ul>
+     */
+    public TxPosition resume(TxPosition checkpoint) throws SQLException {
+        try (Connection connection = SourceConnections.open(connectionConfig)) {
+            if (checkpoint.gtidSet != null) {
+                if (gtidEnabled) {
+                    GtidSet applied = gtidSet(checkpoint.gtidSet);
+                    GtidSet purged = gtidSet(stringVariable(connection, "SELECT @@GLOBAL.gtid_purged"));
+                    if (!purged.isContainedWithin(applied)) {
+                        throw new SQLException("the source has purged binlog transactions this job has not"
+                                + " applied yet (gtid_purged=" + purged + ", checkpoint=" + applied
+                                + "); restart the job with resync=true");
+                    }
+                    GtidSet executed = gtidSet(readPosition(connection).executedGtidSet());
+                    if (!applied.isContainedWithin(executed)) {
+                        throw new SQLException("the checkpoint contains transactions this source does not have"
+                                + " (checkpoint=" + applied + ", source gtid_executed=" + executed + ");"
+                                + " the source is behind or diverged; point the job at an up-to-date source"
+                                + " or restart it with resync=true");
+                    }
+                    logger.info("[DBSYNCER][{}] resuming by GTID set {}", job.name, applied);
+                    return TxPosition.mysql(checkpoint.binlogFile, checkpoint.binlogPosition, applied.toString(),
+                            serverUuid);
+                }
+                logger.warn("[DBSYNCER][{}] the checkpoint has a GTID set but the source has gtid_mode=OFF;"
+                        + " resuming by file/position", job.name);
+                checkpoint = checkpoint.withoutGtid();
+            }
+            if (checkpoint.serverUuid != null && serverUuid != null && !checkpoint.serverUuid.equals(serverUuid)) {
+                throw new SQLException("the source server changed (server_uuid " + checkpoint.serverUuid + " -> "
+                        + serverUuid + "); a binlog file/position checkpoint is only valid on the server that"
+                        + " wrote it. Restart the job with resync=true (enable GTID on the source to survive"
+                        + " failovers)");
+            }
+            if (!binlogFiles(connection).contains(checkpoint.binlogFile)) {
+                throw new SQLException("binlog file [" + checkpoint.binlogFile + "] of the checkpoint is no longer"
+                        + " on the source (purged); restart the job with resync=true");
+            }
+            if (gtidEnabled) {
+                logger.info("[DBSYNCER][{}] the source has GTID enabled but this checkpoint has no GTID set;"
+                        + " resuming by file/position (restart once with resync=true to switch to GTID)", job.name);
+            }
+            return TxPosition.mysql(checkpoint.binlogFile, checkpoint.binlogPosition, null, serverUuid);
+        }
+    }
+
+    private static List<String> binlogFiles(Connection connection) throws SQLException {
+        List<String> files = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SHOW BINARY LOGS")) {
+            while (rs.next()) {
+                files.add(rs.getString(1));
             }
         }
-        return new Prepared(position[0], Long.parseLong(position[1]));
+        return files;
+    }
+
+    private static String stringVariable(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    /** {@code @@gtid_executed} 等的文本里有换行：去掉空白后解析。 */
+    static GtidSet gtidSet(String text) {
+        return new GtidSet(text == null ? "" : WHITESPACE.matcher(text).replaceAll(""));
     }
 
     private void validate(Connection connection) throws SQLException {
@@ -256,14 +356,8 @@ public final class MySqlSource {
         return result;
     }
 
-    private String[] currentPosition() throws SQLException {
-        try (Connection connection = SourceConnections.open(connectionConfig)) {
-            return readPosition(connection);
-        }
-    }
-
     /** MySQL 8.4 起 {@code SHOW MASTER STATUS} 改名，按版本降级。 */
-    private String[] readPosition(Connection connection) throws SQLException {
+    private BinlogStatus readPosition(Connection connection) throws SQLException {
         try {
             return readPosition(connection, "SHOW BINARY LOG STATUS");
         } catch (SQLException first) {
@@ -276,37 +370,45 @@ public final class MySqlSource {
         }
     }
 
-    private String[] readPosition(Connection connection, String sql) throws SQLException {
+    private BinlogStatus readPosition(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet rs = statement.executeQuery(sql)) {
             if (!rs.next()) {
                 throw new SQLException("cannot read binlog position; is binary logging enabled?");
             }
-            return new String[]{rs.getString("File"), String.valueOf(rs.getLong("Position"))};
+            // 同一条语句给出 file/position 和 Executed_Gtid_Set：两者天然一致。
+            return new BinlogStatus(rs.getString("File"), rs.getLong("Position"),
+                    gtidSet(rs.getString("Executed_Gtid_Set")).toString());
         }
     }
 
     /** 阻塞读取 binlog；consumer 成功返回后才推进位点。 */
-    public void startWal(String file, long position, BatchConsumer batchConsumer) throws Exception {
+    public void startWal(TxPosition start, BatchConsumer batchConsumer) throws Exception {
         this.consumer = batchConsumer;
-        this.currentFile = file;
-        this.currentPosition = position;
+        this.currentFile = start.binlogFile;
+        this.currentPosition = start.binlogPosition;
+        // GTID 续传：自己维护"已应用"的集合，只在事务边界（交给 consumer 时）加入，重连时按它定位。
+        this.appliedGtids = start.gtidSet == null ? null : gtidSet(start.gtidSet);
         int failures = 0;
         while (!stopped && !Thread.currentThread().isInterrupted()) {
             failure = null;
             // 上次连接可能读到半个事务就断了：这些事件既没提交也不能保留，
             // 重连后从 currentPosition 重新读取，所以必须清空，否则同一批行会被应用两次。
             events.clear();
-            String startFile = currentFile;
-            long startPosition = currentPosition;
+            pendingGtid = null;
+            long committedAtStart = committedTransactions;
             connectedAt = 0;
             try {
                 BinaryLogClient current = new BinaryLogClient(endpoint.host(), endpoint.port(),
                         connectionConfig.username,
                         connectionConfig.password == null ? "" : connectionConfig.password);
                 current.setServerId(deriveServerId());
-                current.setBinlogFilename(currentFile);
-                current.setBinlogPosition(currentPosition);
+                if (appliedGtids != null) {
+                    current.setGtidSet(appliedGtids.toString());
+                } else {
+                    current.setBinlogFilename(currentFile);
+                    current.setBinlogPosition(currentPosition);
+                }
                 current.setEventDeserializer(MySqlRowsDeserializers.create());
                 current.registerEventListener(this::handleEvent);
                 current.registerLifecycleListener(new BinaryLogClient.LifecycleListener() {
@@ -330,8 +432,13 @@ public final class MySqlSource {
                     }
                 });
                 client = current;
-                logger.info("[DBSYNCER][{}] binlog replication started at {}:{} (serverId={})",
-                        job.name, currentFile, currentPosition, current.getServerId());
+                if (appliedGtids != null) {
+                    logger.info("[DBSYNCER][{}] binlog replication started after GTID set {} (serverId={})",
+                            job.name, appliedGtids, current.getServerId());
+                } else {
+                    logger.info("[DBSYNCER][{}] binlog replication started at {}:{} (serverId={})",
+                            job.name, currentFile, currentPosition, current.getServerId());
+                }
                 current.connect();
             } catch (Exception e) {
                 if (stopped) {
@@ -367,8 +474,8 @@ public final class MySqlSource {
             }
             // 连接确实恢复了才把重连计数清零：推进了位点，或者稳定连接超过 STABLE_CONNECTION_MS
             // （源库空闲时位点不动）。只连上、立刻又断（例如每次都卡在同一个坏事件上）不清零，避免无限重连。
-            boolean progressed = !java.util.Objects.equals(startFile, currentFile)
-                    || startPosition != currentPosition;
+            // 用"处理过的事务数"判断进展：GTID 模式下连接一开始的 ROTATE 就会改变 file/position。
+            boolean progressed = committedTransactions != committedAtStart;
             long connected = connectedAt;
             boolean stable = connected > 0 && System.currentTimeMillis() - connected >= STABLE_CONNECTION_MS;
             if (progressed || stable) {
@@ -406,6 +513,14 @@ public final class MySqlSource {
                 case TRANSACTION_PAYLOAD -> throw new SyncPauseException(
                         "compressed transaction (binlog_transaction_compression=ON) is not supported;"
                                 + " set binlog_transaction_compression=OFF and restart the job");
+                case GTID -> {
+                    // 新事务开始，说明上一个事务已经结束：没有 XID/COMMIT 的语句（GRANT、ANALYZE ...）
+                    // 也要算作已处理，否则 GTID 集合会出现空洞。
+                    commitPendingGtid();
+                    if (event.getData() instanceof GtidEventData data) {
+                        pendingGtid = data.getMySqlGtid() != null ? data.getMySqlGtid().toString() : data.getGtid();
+                    }
+                }
                 case XID -> {
                     flush(nextPosition);
                     logger.debug("[DBSYNCER][{}] commit xid event at {}", job.name, nextPosition);
@@ -553,8 +668,11 @@ public final class MySqlSource {
         }
         try {
             // DDL 期间独占目标写入：先提交 DDL 之前的行事件，再在同一事务里提交 DDL 与位点。
+            TxPosition ddlPosition = positionAfterTransaction(nextPosition);
             ddlExecutor.applyDdl(() -> ddlApplier.applyAtomically(data.getDatabase(), sql, job.name,
-                    TxPosition.mysql(currentFile, nextPosition)));
+                    ddlPosition));
+            commitPendingGtid();
+            committedTransactions++;
             currentPosition = nextPosition;
             logger.info("[DBSYNCER][{}] DDL applied and checkpoint advanced: {}", job.name, sql);
         } catch (InterruptedException e) {
@@ -595,13 +713,37 @@ public final class MySqlSource {
 
     private void flush(long nextPosition) throws Exception {
         if (events.isEmpty()) {
+            commitPendingGtid();
+            committedTransactions++;
             currentPosition = nextPosition;
             return;
         }
         List<ChangeEvent> batchEvents = new ArrayList<>(events);
         events.clear();
-        consumer.accept(new ChangeBatch(batchEvents, TxPosition.mysql(currentFile, nextPosition)));
+        consumer.accept(new ChangeBatch(batchEvents, positionAfterTransaction(nextPosition)));
+        commitPendingGtid();
+        committedTransactions++;
         currentPosition = nextPosition;
+    }
+
+    /** 当前事务结束后的位点：GTID 集合里包含当前事务（但不修改已应用集合，交给 consumer 成功后才提交）。 */
+    private TxPosition positionAfterTransaction(long nextPosition) {
+        String gtids = null;
+        if (appliedGtids != null) {
+            GtidSet next = gtidSet(appliedGtids.toString());
+            if (pendingGtid != null) {
+                next.add(pendingGtid);
+            }
+            gtids = next.toString();
+        }
+        return TxPosition.mysql(currentFile, nextPosition, gtids, serverUuid);
+    }
+
+    private void commitPendingGtid() {
+        if (appliedGtids != null && pendingGtid != null) {
+            appliedGtids.add(pendingGtid);
+        }
+        pendingGtid = null;
     }
 
     public void stop() {
@@ -624,7 +766,7 @@ public final class MySqlSource {
                 statement.execute("SET time_zone = '+00:00'");
             }
             lockForConsistentSnapshot(connection);
-            String[] snapshotPos;
+            BinlogStatus snapshotPos;
             try {
                 try (Statement statement = connection.createStatement()) {
                     statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
@@ -635,8 +777,7 @@ public final class MySqlSource {
                 unlockTables(connection);
             }
             try {
-                TxPosition snapshotPosition = TxPosition.mysql(snapshotPos[0],
-                        Long.parseLong(snapshotPos[1]));
+                TxPosition snapshotPosition = position(snapshotPos);
                 for (TableMapping mapping : mappings) {
                     TableMappingRef table = ref(mapping);
                     consumer.begin(table);
@@ -729,7 +870,11 @@ public final class MySqlSource {
     }
 
     /** 当前 binlog 位点。 */
-    public record Prepared(String file, long position) {
+    public record Prepared(TxPosition position) {
+    }
+
+    /** {@code SHOW BINARY LOG STATUS} 的一行。 */
+    private record BinlogStatus(String file, long position, String executedGtidSet) {
     }
 
     /** JDBC URL 里的 host/port；多主机取第一个，兼容 IPv6 与查询参数。 */

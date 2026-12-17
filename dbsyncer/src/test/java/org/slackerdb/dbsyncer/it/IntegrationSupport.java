@@ -60,6 +60,31 @@ final class IntegrationSupport implements AutoCloseable {
         return new IntegrationSupport(module, base, file);
     }
 
+    /** 换一份配置并热加载（作业须已停止，才会换成新定义）。 */
+    void reload(String yaml) throws Exception {
+        Files.writeString(configFile, yaml, StandardCharsets.UTF_8);
+        module.reload();
+    }
+
+    void stopJob(String name) {
+        module.jobManager().stop(name, true, 30_000);
+    }
+
+    /** 等作业进入 FAILED 或 PAUSED，返回 lastError；期间进入其他终态直接失败。 */
+    String awaitFailure(String jobName, String expected, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        String state = null;
+        while (System.currentTimeMillis() < deadline) {
+            state = module.jobManager().require(jobName).state().name();
+            if (expected.equals(state)) {
+                return module.jobManager().require(jobName).lastError();
+            }
+            sleep(100);
+        }
+        throw new AssertionError("job [" + jobName + "] did not reach " + expected + " within " + timeoutMs
+                + "ms, current state=" + state + ", lastError=" + module.jobManager().require(jobName).lastError());
+    }
+
     DbSyncerModule module() {
         return module;
     }

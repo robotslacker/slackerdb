@@ -64,10 +64,17 @@ public final class SyncStateStore {
                       lsn BIGINT,
                       binlog_file VARCHAR,
                       binlog_pos BIGINT,
+                      gtid_set VARCHAR,
+                      server_uuid VARCHAR,
                       rows_applied BIGINT,
                       updated_at TIMESTAMP
                     )
                     """.formatted(table("v$dbsync_checkpoint")));
+            // 0.2.3 的检查点表没有这两列：补列（幂等），已有检查点照常续传（按 file/position）。
+            statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
+                    + " ADD COLUMN IF NOT EXISTS gtid_set VARCHAR");
+            statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
+                    + " ADD COLUMN IF NOT EXISTS server_uuid VARCHAR");
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS %s (
                       job_name VARCHAR,
@@ -176,7 +183,7 @@ public final class SyncStateStore {
 
     public synchronized Checkpoint loadCheckpoint(String jobName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT source_type, lsn, binlog_file, binlog_pos"
+                "SELECT source_type, lsn, binlog_file, binlog_pos, gtid_set, server_uuid"
                         + " FROM " + table("v$dbsync_checkpoint") + " WHERE job_name=?")) {
             statement.setString(1, jobName);
             try (ResultSet rs = statement.executeQuery()) {
@@ -187,7 +194,9 @@ public final class SyncStateStore {
                         rs.getString(1),
                         rs.getLong(2),
                         rs.getString(3),
-                        rs.getLong(4)
+                        rs.getLong(4),
+                        rs.getString(5),
+                        rs.getString(6)
                 );
             }
         }
@@ -197,11 +206,13 @@ public final class SyncStateStore {
     public void saveCheckpoint(Connection tx, String jobName, TxPosition position, long rowsApplied)
             throws SQLException {
         String sql = "INSERT INTO " + table("v$dbsync_checkpoint")
-                + " (job_name, source_type, lsn, binlog_file, binlog_pos, rows_applied, updated_at)"
-                + " VALUES (?,?,?,?,?,?,?)"
+                + " (job_name, source_type, lsn, binlog_file, binlog_pos, gtid_set, server_uuid, rows_applied,"
+                + " updated_at)"
+                + " VALUES (?,?,?,?,?,?,?,?,?)"
                 + " ON CONFLICT (job_name) DO UPDATE SET"
                 + "  source_type=excluded.source_type, lsn=excluded.lsn, binlog_file=excluded.binlog_file,"
-                + "  binlog_pos=excluded.binlog_pos, rows_applied=excluded.rows_applied,"
+                + "  binlog_pos=excluded.binlog_pos, gtid_set=excluded.gtid_set,"
+                + "  server_uuid=excluded.server_uuid, rows_applied=excluded.rows_applied,"
                 + "  updated_at=excluded.updated_at";
         try (PreparedStatement statement = tx.prepareStatement(sql)) {
             statement.setString(1, jobName);
@@ -209,8 +220,10 @@ public final class SyncStateStore {
             statement.setLong(3, position.lsn);
             statement.setString(4, position.binlogFile);
             statement.setLong(5, position.binlogPosition);
-            statement.setLong(6, rowsApplied);
-            statement.setTimestamp(7, Timestamp.from(Instant.now()));
+            statement.setString(6, position.gtidSet);
+            statement.setString(7, position.serverUuid);
+            statement.setLong(8, rowsApplied);
+            statement.setTimestamp(9, Timestamp.from(Instant.now()));
             statement.executeUpdate();
         }
     }
@@ -392,19 +405,24 @@ public final class SyncStateStore {
         public final long lsn;
         public final String binlogFile;
         public final long binlogPosition;
+        public final String gtidSet;
+        public final String serverUuid;
 
-        Checkpoint(String sourceType, long lsn, String binlogFile, long binlogPosition) {
+        Checkpoint(String sourceType, long lsn, String binlogFile, long binlogPosition, String gtidSet,
+                   String serverUuid) {
             this.sourceType = sourceType;
             this.lsn = lsn;
             this.binlogFile = binlogFile;
             this.binlogPosition = binlogPosition;
+            this.gtidSet = gtidSet;
+            this.serverUuid = serverUuid;
         }
 
         public TxPosition toPosition() {
             if ("pg_lsn".equalsIgnoreCase(sourceType)) {
                 return TxPosition.pg(lsn);
             }
-            return TxPosition.mysql(binlogFile, binlogPosition);
+            return TxPosition.mysql(binlogFile, binlogPosition, gtidSet, serverUuid);
         }
     }
 

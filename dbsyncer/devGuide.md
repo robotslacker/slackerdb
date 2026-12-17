@@ -163,7 +163,13 @@ api ─→ engine ─→ source
 - **事件回调里的错误要在 `connect()` 返回后检查**：回调出错时记下 `failure` 并主动断开，而
   `BinaryLogClient.connect()` 断开后是正常返回的；只在 `catch` 里检查会把 DDL 失败/暂停当成断线重连，
   最终以"重连次数用尽"FAILED 并丢掉原因；
-- 重连计数只在"推进了位点或稳定连接超过 60 秒"后清零；
+- 重连计数只在"处理过事务或稳定连接超过 60 秒"后清零（GTID 模式下连接一开始的 ROTATE 就会改变
+  file/position，不能用位点变化判断进展）；
+- GTID：`appliedGtids` 是"已交给 consumer 的事务"，只在事务边界（`flush`/DDL 成功、或下一个 GTID 事件
+  到来时）加入当前事务的 GTID；批次位点里的集合包含当前事务，但在 consumer 成功前不修改 `appliedGtids`。
+  没有 XID/COMMIT 的事务（GRANT、ANALYZE 等）靠"下一个 GTID 事件"结算，否则集合会有空洞、重连时重放；
+- 续传前 `MySqlSource.resume()` 校验检查点（GTID：`gtid_purged ⊆ 已应用 ⊆ gtid_executed`；
+  file/position：`server_uuid` 相同且文件仍在 `SHOW BINARY LOGS` 里），不通过直接失败要求 resync；
 - binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现
   会按 JVM 时区偏移、1582 年前按儒略历、丢 TIME 的负号）；快照与增量的规范值见 `MySqlValueDecoder`；
 - binlog DDL 新增/修改的字符列要带上字符集（列定义或表默认字符集，`SourceTable.defaultCharset`），

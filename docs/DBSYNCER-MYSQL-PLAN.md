@@ -116,6 +116,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 全类型对比测试 `MySqlTypeMatrixIntegrationTest`（38 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
 | 2026-12-16 | 修复 T1–T10，矩阵 44 列三种时区全部通过（第 8.1 节） |
 | 2026-12-16 | DDL 路径类型矩阵，修复 D1–D4（第 8.2 节）；修复连接循环丢失错误与问题 1（第 8.3 节） |
+| 2026-12-16 | GTID 检查点（第 8.4 节）；本地搭 GTID 从库（3407）做切换/清理用例 |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -188,3 +189,25 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 修复：`connect()` 返回后同样检查记下的错误。同时修复问题 1（重连计数不清零）：
 本次连接推进了位点、或稳定连接超过 60 秒才清零（只连上不推进不清零，避免卡在坏事件上无限重连）。
 回归用例 `MySqlSyncIntegrationTest#untranslatableDdlPausesTheJobWithItsReason`（旧代码上 FAILED，修复后 PAUSED 并保留 `lastError`/`lastFailedDdl`）。
+
+### 8.4 GTID 检查点（2026-12-16）
+
+- 检查点新增 `gtid_set`（已应用的 GTID 集合）与 `server_uuid`；旧表启动时 `ADD COLUMN IF NOT EXISTS`，
+  旧检查点继续按 file/position 续传。
+- 源库开了 GTID 时按集合续传（`COM_BINLOG_DUMP_GTID`），主从切换后改 `url` 重启即可接上。
+- 启动前校验检查点能否续传，不能时 FAILED 并明确要求 resync（原来是连上后 1236 重连到次数用尽，
+  或者——换了源库时——按 file/position 静默接到不相干的位置）：
+  - GTID：`gtid_purged` 不在已应用集合内（已清理）；已应用集合不在 `gtid_executed` 内（新源库落后/分叉）；
+  - file/position：`server_uuid` 变了；检查点所在 binlog 文件已清理。
+- 用例 `MySqlGtidIntegrationTest`（需要 `-Ddbsyncer.it.mysql.replicaHost`）：
+  切到从库续传（含停机期间的 INSERT/UPDATE/DELETE，之后的写入经从库继续同步，行数与去重一致）；
+  从库清理 binlog 后启动报错、resync 后恢复；无 GTID 的检查点同库续传、换库报错。
+
+本地从库：`~/work/mysql84-test-replica`，端口 3407，`server_id=2`，`CHANGE REPLICATION SOURCE TO ... SOURCE_AUTO_POSITION=1`，
+复制账号 `repl@127.0.0.1`。
+
+新发现（未修）：
+- **G1 空闲时检查点不前进**：检查点只在有本作业的行事件时写入。源库很忙、但同步的表很久没变化时，
+  检查点停在最后一次相关事务；重启时要重放大量无关 binlog，且超过 binlog 保留期后会被判定为
+  "已清理"而要求 resync（file/position 与 GTID 都如此，原来就存在）。计划：无关事务累积到一定量或时间后，
+  写一次只含位点的检查点。

@@ -441,9 +441,10 @@ public final class JobRuntime {
                 this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
+        // 续传前先确认检查点在当前源库上仍然有效（binlog 未清理、没换源库、GTID 能接上）。
         TxPosition checkpointPosition = checkpoint == null
-                ? TxPosition.mysql(prepared.file(), prepared.position())
-                : checkpoint.toPosition();
+                ? prepared.position()
+                : mysqlSource.resume(checkpoint.toPosition());
         position = checkpointPosition;
 
         if (resync) {
@@ -465,7 +466,7 @@ public final class JobRuntime {
         TxPosition start = position == null ? checkpointPosition : position;
         currentByKey = byKey;
         startFlusher();
-        mysqlSource.startWal(start.binlogFile, start.binlogPosition, batch -> {
+        mysqlSource.startWal(start, batch -> {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
@@ -800,6 +801,10 @@ public final class JobRuntime {
         JSONObject checkpoint = new JSONObject();
         checkpoint.put("type", current.typeName());
         checkpoint.put("value", current.display());
+        if (!current.isPg()) {
+            checkpoint.put("gtidSet", current.gtidSet);
+            checkpoint.put("serverUuid", current.serverUuid);
+        }
         json.put("checkpoint", checkpoint);
         Long lag = null;
         try {

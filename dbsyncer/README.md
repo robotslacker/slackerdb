@@ -320,6 +320,24 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 任何需要快照的情形（显式 resync、无检查点、有表状态缺失、目标表被删）都走**整作业重建**；
   不做逐表补快照（会与重放重叠）。
 
+### 6.1 MySQL：GTID 与 file/position
+
+源库 `gtid_mode=ON` 时，检查点除了 `binlog_file`/`binlog_pos`，还记录**已应用的 GTID 集合**
+（`gtid_set`，与 `@@gtid_executed` 同格式）和源库的 `server_uuid`，续传按 GTID 集合定位：
+
+- **主从切换**：把作业的 `url` 改到新主库（或任一开了 GTID 的从库），停止后重新 `start`（不需要 resync）
+  即可从断点接上，不丢不重。新源库必须已经包含检查点里的全部事务，否则启动时报错
+  （"the checkpoint contains transactions this source does not have"）；
+- **binlog 已清理**：检查点之后的事务已不在源库（`gtid_purged` 不在已应用集合内）时，启动直接 FAILED，
+  提示 `resync=true`，不会连上后才报 1236，也不会跳过数据；
+- `GET /jobs/{name}` 的 `checkpoint` 里有 `gtidSet` 与 `serverUuid`。
+
+源库未开 GTID 时按 `binlog_file`/`binlog_pos` 续传，这个位点**只对写它的那台源库有效**：
+`server_uuid` 变了（换了实例、主从切换）或检查点所在的 binlog 文件已被清理时，启动直接 FAILED 并要求 resync。
+
+升级：0.2.3 写的检查点没有 GTID 集合，升级后继续按 file/position 续传（启动日志会提示）；
+想切到 GTID 续传，做一次 `resync=true`。源库从 GTID 改回 `OFF` 时自动退回 file/position。
+
 ---
 
 ## 7. 类型映射
@@ -481,8 +499,10 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
 
 ```sql
 -- my.cnf: binlog_format=ROW, binlog_row_image=FULL, log_bin=ON
+-- 建议：gtid_mode=ON, enforce_gtid_consistency=ON（主从切换后可续传，见 6.1）
 SHOW VARIABLES LIKE 'binlog_format';
 SHOW VARIABLES LIKE 'binlog_row_image';
+SHOW VARIABLES LIKE 'gtid_mode';
 
 GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
@@ -510,6 +530,10 @@ mvn -o -pl dbserver -am -DskipTests package
 | 属性                                              | 默认                                                                        |
 |-------------------------------------------------|---------------------------------------------------------------------------|
 | `dbsyncer.it.pg.url` / `.user` / `.password`    | `jdbc:postgresql://192.168.183.147:5432/postgres` / `postgres` / `123456` |
-| `dbsyncer.it.mysql.url` / `.user` / `.password` | `jdbc:mysql://192.168.183.147:3406/` / `root` / `123456`                  |
+| `dbsyncer.it.mysql.host`                        | `192.168.183.147:3406`（测试连接与作业 URL 都由它推导）                          |
+| `dbsyncer.it.mysql.user` / `.password` / `.db`  | `root` / `123456` / `jtls_sdc`                                            |
+| `dbsyncer.it.mysql.replicaHost`                 | 空：跳过 GTID 用例。主库的 GTID 复制从库（`SOURCE_AUTO_POSITION=1`），用例会在它上面 `PURGE BINARY LOGS` |
+
+MySQL 用例要求 8.4、`gtid_mode=ON`。
 
 例如：`mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Ddbsyncer.it.pg.url=jdbc:postgresql://127.0.0.1:5432/postgres`。
