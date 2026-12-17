@@ -1,5 +1,6 @@
 package org.slackerdb.dbsyncer.it;
 
+import com.github.shyiko.mysql.binlog.GtidSet;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -18,17 +19,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 默认用 {@code jtls_sdc}，测试只创建/删除带唯一前缀的表，不动库里的其它对象。</p>
  *
  * <p>默认不进回归（Surefire 按 {@code integration} tag 排除）。可用系统属性覆盖：
- * {@code dbsyncer.it.mysql.url / .user / .password / .db}。</p>
+ * 见 {@link MySqlIt}。</p>
  */
 @Tag("integration")
 class MySqlSyncIntegrationTest {
 
-    private static final String SERVER_URL = IntegrationSupport.property("dbsyncer.it.mysql.url",
-            "jdbc:mysql://192.168.183.147:3406/?connectTimeout=5000&socketTimeout=10000"
-                    + "&allowPublicKeyRetrieval=true&useSSL=false");
-    private static final String USER = IntegrationSupport.property("dbsyncer.it.mysql.user", "root");
-    private static final String PASSWORD = IntegrationSupport.property("dbsyncer.it.mysql.password", "123456");
-    private static final String DATABASE = IntegrationSupport.property("dbsyncer.it.mysql.db", "jtls_sdc");
+    private static final String SERVER_URL = MySqlIt.SERVER_URL;
+    private static final String USER = MySqlIt.USER;
+    private static final String PASSWORD = MySqlIt.PASSWORD;
+    private static final String DATABASE = MySqlIt.DATABASE;
 
     @Test
     void snapshotThenCdcAppliesDmlAndDdl() throws Exception {
@@ -158,11 +157,108 @@ class MySqlSyncIntegrationTest {
         }
     }
 
+    /**
+     * 无法应用的 DDL 必须让作业 PAUSED 并保留原因。
+     *
+     * <p>曾经的 bug：事件回调记下错误后断开连接，而 {@code BinaryLogClient.connect()} 断开后正常返回，
+     * 错误没有被检查；循环当成断线重连、重放同一条 DDL，直到重连次数用尽变成 FAILED，原因丢失。</p>
+     */
+    @Test
+    void untranslatableDdlPausesTheJobWithItsReason() throws Exception {
+        String suffix = IntegrationSupport.suffix();
+        String prefix = "it" + suffix + "_";
+        String jobName = "itmp" + suffix;
+        String orders = prefix + "orders";
+        Connection mysql = IntegrationSupport.connect(SERVER_URL, USER, PASSWORD);
+        IntegrationSupport fixture = null;
+        try {
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + orders
+                    + " (id INT PRIMARY KEY, name VARCHAR(64), note VARCHAR(255)) ENGINE=InnoDB");
+            fixture = IntegrationSupport.start(config(prefix, jobName, "sync"));
+            IntegrationSupport started = fixture;
+            started.startJob(jobName, true);
+            started.awaitState(jobName, "STREAMING", 90_000);
+
+            // DuckDB 不允许修改主键列的类型。
+            IntegrationSupport.execute(mysql, "ALTER TABLE " + DATABASE + "." + orders + " MODIFY id BIGINT");
+            long deadline = System.currentTimeMillis() + 30_000;
+            String state = null;
+            while (System.currentTimeMillis() < deadline) {
+                state = started.module().jobManager().require(jobName).state().name();
+                if ("PAUSED".equals(state) || "FAILED".equals(state)) {
+                    break;
+                }
+                IntegrationSupport.sleep(100);
+            }
+            var status = started.module().jobManager().require(jobName).status();
+            assertEquals("PAUSED", state, "lastError=" + status.getString("lastError"));
+            assertTrue(status.getString("lastError").contains("DDL apply failed"), status.getString("lastError"));
+            assertTrue(status.getString("lastFailedDdl").contains("MODIFY id BIGINT"),
+                    status.getString("lastFailedDdl"));
+        } finally {
+            if (fixture != null) {
+                fixture.close();
+            }
+            dropTables(mysql, orders);
+            mysql.close();
+        }
+    }
+
+    /**
+     * G1：源库只有与本作业无关的写入时，检查点也要前进；源库空闲后 lag 秒数为 0。
+     *
+     * <p>曾经的问题：检查点只在有本作业的行事件时写入，同步的表长期不变时停在最后一次相关事务，
+     * 重启要重放大量无关 binlog，超过保留期后只能 resync。</p>
+     */
+    @Test
+    void unrelatedTransactionsAdvanceTheCheckpoint() throws Exception {
+        String suffix = IntegrationSupport.suffix();
+        String prefix = "it" + suffix + "_";
+        String jobName = "itprog" + suffix;
+        String orders = prefix + "orders";
+        String other = "other" + suffix;
+        Connection mysql = IntegrationSupport.connect(SERVER_URL, USER, PASSWORD);
+        IntegrationSupport fixture = null;
+        try {
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + orders
+                    + " (id INT PRIMARY KEY, name VARCHAR(64), note VARCHAR(255)) ENGINE=InnoDB");
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + other
+                    + " (id INT PRIMARY KEY) ENGINE=InnoDB");
+            fixture = IntegrationSupport.start(config(prefix, jobName, "sync"));
+            IntegrationSupport it = fixture;
+            it.startJob(jobName, true);
+            it.awaitState(jobName, "STREAMING", 90_000);
+            insertOrder(mysql, orders, 1, "a", "n");
+            it.await("first row", 30_000, () -> IntegrationSupport.queryInt(it.duckDb(),
+                    "SELECT count(*) FROM sync." + orders) == 1);
+
+            for (int i = 1; i <= 20; i++) {
+                IntegrationSupport.execute(mysql, "INSERT INTO " + DATABASE + "." + other + " VALUES (" + i + ")");
+            }
+            String executed = IntegrationSupport.queryString(mysql, "SELECT @@GLOBAL.gtid_executed")
+                    .replaceAll("\\s", "");
+            String sql = "SELECT gtid_set FROM memory.sysaux.\"v$dbsync_checkpoint\" WHERE job_name='"
+                    + jobName + "'";
+            it.await("checkpoint reaches the source gtid_executed", 30_000, () -> {
+                String saved = IntegrationSupport.queryString(it.duckDb(), sql);
+                return saved != null && new GtidSet(executed).isContainedWithin(new GtidSet(saved));
+            });
+            it.await("lag.seconds is 0 once the source is idle", 30_000, () -> {
+                var lag = it.module().jobManager().require(jobName).status().getJSONObject("lag");
+                return lag != null && Long.valueOf(0).equals(lag.getLong("seconds"));
+            });
+            assertEquals(1, IntegrationSupport.queryInt(it.duckDb(), "SELECT count(*) FROM sync." + orders));
+        } finally {
+            if (fixture != null) {
+                fixture.close();
+            }
+            dropTables(mysql, orders, other);
+            mysql.close();
+        }
+    }
+
     private static String config(String prefix, String jobName, String targetSchema) {
-        String jdbcUrl = "jdbc:mysql://192.168.183.147:3406/" + DATABASE
-                + "?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8"
-                + "&serverTimezone=UTC&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false";
-        String url = IntegrationSupport.property("dbsyncer.it.mysql.jdbcUrl", jdbcUrl);
+        String url = MySqlIt.JOB_URL;
         return """
                 version: 1
                 defaults:

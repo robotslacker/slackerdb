@@ -3,10 +3,10 @@
 `slackerdb-dbsyncer` 是内置于 dbserver 的 CDC 数据同步模块：
 
 - **源**：PostgreSQL 逻辑复制（WAL / `pgoutput`）或 MySQL ROW binlog；
-- **目标**：当前实例的**内嵌 DuckDB 实例库**；
+- **目标**：当前实例的**实例库**：单机是内嵌 DuckDB，moraine 集群是 DuckLake（见第 10 节）；
 - **方式**：先做存量快照，再持续应用 `INSERT / UPDATE / DELETE`；
 - **配置**：一份 YAML 描述同步要求与逻辑；
-- **控制**：`/dbsyncer/*` HTTP API 启动、停止、查看状态、热加载、重同步。
+- **控制**：`/dbsyncer/*` HTTP API 启动、停止、查看状态、热加载、重同步；dbdesk 的"数据同步"页面提供同样的操作（见第 11 节）。
 
 完整示例见 [dbserver/conf/dbsyncer.example.yml](../dbserver/conf/dbsyncer.example.yml)。
 
@@ -17,15 +17,25 @@
 ### 支持
 
 - PostgreSQL 10+（建议 12+）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
-- MySQL 8.0 / 8.4：ROW binlog，快照 + binlog 增量，`(file, position)` 检查点；
+- MySQL 8.4 系列（只支持 8.4，在 8.4.13 上验证）：ROW binlog，快照 + binlog 增量；源库开了 GTID 时按 GTID 集合续传，
+  否则按 `(file, position)`（见 6.1）；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
-- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；
+- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；MySQL 无主键表按前镜像定位一行执行
+  （PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警）；
   源表没有主键时可以用 `tables.include[].primaryKey` 指定业务主键，此时 UPDATE/DELETE 照常生效；
 - DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
 - 断点续传：检查点与目标数据同事务提交；PG 的检查点取事务结束 LSN（重启不会重放刚提交的事务）；
 - resync：整作业粒度（清检查点、`DROP/CREATE` 全部目标表、全量快照）；不支持只重灌某张表（见 4.1）；
 - 可观测：状态、位点、lag、行数、最近错误、最后失败 DDL；
 - 热加载：`reload` 处理新增作业、更新当前未运行的作业；
+- moraine 集群：只在主节点运行，换主后新主节点从检查点续传；目标写入不依赖主键约束（见第 10 节）。
+
+### 不支持
+
+- MySQL 8.0 及更早版本、9.x；
+- 集群的直连模式（元数据服务允许多个写者，没有主节点）：dbsyncer 会在每个节点上运行，同一份 binlog 被重复消费；
+- 目标表的其他写入者：dbsyncer 必须是它的目标表的唯一写入者（外部改动会与增量冲突，DuckLake 上会让核对失败、作业暂停）；
+- PostgreSQL 无主键表的 UPDATE/DELETE（跳过并告警）。
 
 ## 2. 启用
 
@@ -114,13 +124,16 @@ jobs:
 | `batch.maxRows`           | int  | `2000`     | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                    |
 | `batch.flushIntervalMs`   | long | `10000`    | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                      |
 | `batch.maxBufferedEvents` | int  | `100000`   | 缓冲事件上限；达到上限立即 flush，避免高吞吐时内存无限增长                    |
-| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush                          |
+| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush。MySQL 单个源事务超过它时溢出到临时文件（`java.io.tmpdir`），整体仍在一个目标事务里提交，见第 6 节 |
 | `batch.maxAttempts`       | int  | `3`        | 单批写入失败后的最大尝试次数；用尽即暂停作业（不推进检查点）                      |
 | `batch.retryIntervalMs`   | long | `1000`     | 两次尝试之间的间隔                                           |
 | `reconnect.maxAttempts`   | int  | `10`       | 源库断线连续重连次数                                          |
 | `reconnect.intervalMs`    | long | `3000`     | 重连间隔                                                |
 | `snapshot.mode`           | enum | `replace`  | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过 |
 | `snapshot.fetchSize`      | int  | `10000`    | 快照 JDBC fetch size，同时也是每次提交的行数（越大提交次数越少、越占内存）       |
+| `snapshot.lockWaitTimeoutSeconds` | int | `10` | MySQL：`FLUSH TABLES WITH READ LOCK` 最多等多久（会话 `lock_wait_timeout`） |
+| `snapshot.longQueryGuardSeconds`  | int | `10` | MySQL：源库上有运行超过这么久的语句时先不加锁（`0` 不检查；需要 `PROCESS` 权限） |
+| `snapshot.lockAttempts`           | int | `5`  | MySQL：加锁尝试次数，间隔 5 秒；用尽后作业 FAILED 并给出原因 |
 
 ### 3.3 `connections.<name>`
 
@@ -136,6 +149,10 @@ jobs:
 * MySQL 要求 `binlog_row_image=FULL`。
 * `resync` 快照会执行 `FLUSH TABLES WITH READ LOCK` 来对齐"一致性快照点"和"binlog 位点"，
 因此同步账号**必须**有 `RELOAD` 权限（README 第 9 节的授权已包含）。
+锁只在"开一致性快照 + 读位点"期间持有（毫秒级），但**等锁**期间源库这些表的写入会被堵住，
+而且 FTWRL 要等正在执行的语句结束——即使它超时放弃，新写入也要等那条长语句结束。所以加锁前先检查源库上
+有没有运行超过 `snapshot.longQueryGuardSeconds` 的语句，有就推迟（日志与最终错误里列出这些语句）；
+加锁本身用 `snapshot.lockWaitTimeoutSeconds` 限时。检查需要 `PROCESS` 权限，没有时只告警、只靠超时。
 * `binlog_transaction_compression` 必须为 `OFF`、`binlog_row_value_options` 必须为空，否则作业会在启动时直接报错。
 * 源端配置了 `--binlog-do-db` / `--binlog-ignore-db` 时，被同步的库必须在允许范围内，否则启动直接报错
 （而不是"连上但永远收不到事件"）。
@@ -157,8 +174,13 @@ jobs:
 |--------------------|--------|-------|----------------|------------------------------------------------------------|
 | `schema`           | string | **是** | —              | 目标 schema                                                  |
 
-DML 固定：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；
-DELETE 按主键 `DELETE FROM`；无主键表跳过 UPDATE/DELETE 并告警。
+DML 固定（单机内嵌 DuckDB）：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用
+`INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`。目标是 DuckLake 时写法不同，见第 10 节。
+
+无主键表（MySQL）：UPDATE/DELETE 按前镜像（`binlog_row_image=FULL` 保证是整行）的全部列匹配，
+用 `rowid` 只改**一行**——与源库一致（两行完全相同时源库删一行，binlog 里也只有一个事件）。
+每个事件都要扫一遍目标表，大表上大量 UPDATE/DELETE 会慢，建议给表加主键或配置 `primaryKey`。
+找不到匹配行时 DELETE 告警、UPDATE 补插新行。PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警。
 
 写入失败语义：整批目标事务回滚后按 `batch.maxAttempts` 重试同一批（失败不提交，重试安全）；
 重试用尽则**不推进检查点**、清空内存缓冲并暂停作业（`PAUSED`）。修复后重新 `start` 会从上一个成功提交的
@@ -217,7 +239,7 @@ Base：`http://<host>:<port_x>/dbsyncer`
 
 | 方法   | 路径                   | 参数                                       | 说明                                                                 |
 |------|----------------------|------------------------------------------|--------------------------------------------------------------------|
-| GET  | `/status`            | 无                                        | 模块状态、配置路径/哈希、作业数                                                   |
+| GET  | `/status`            | 无                                        | 模块状态、配置路径/哈希、作业数；本节点没有运行 dbsyncer 时也应答，见下文 |
 | GET  | `/jobs`              | 无                                        | 作业列表                                                               |
 | GET  | `/jobs/{name}`       | 路径 `name`                                | 作业详情：状态、位点、lag、计数、表状态、lastError、lastFailedDdl                      |
 | GET  | `/jobs/{name}/runs`  | 路径 `name`；query 可选 `limit`（默认 20，1..200） | 最近运行历史（`v$dbsync_run`，新到旧）                                         |
@@ -239,11 +261,29 @@ Base：`http://<host>:<port_x>/dbsyncer`
 - `validate`：`content` 为 YAML 文本；为空时读取当前配置文件。
 - `reload`：不需要请求体。
 
+`/status` 是唯一在 dbsyncer 未启用时仍存在的接口（其余 `/dbsyncer/*` 返回 404）：
+
+```json
+{"retCode":0,"retMsg":"OK","data":{"enabled":false,"contractVersion":1,
+ "reason":"cluster member; dbsyncer runs on the primary node"}}
+```
+
+`reason` 的取值：`cluster member; dbsyncer runs on the primary node`（集群成员）、
+`read-only instance (access_mode=READ_ONLY)`、`plugin-dbsyncer.config is not configured`。
+管理口关闭（`port_x=-1`）时没有任何接口。启用时 `data.enabled` 为 `true`。
+
 作业详情中的 `lastError` 是最近一次失败原因，`lastFailedDdl` 是最近一次 DDL 应用失败的 SQL 文本。
 `startedAt` / `stoppedAt` 是本次运行的时间（未运行过为 `null`），`uptimeSeconds` 在运行结束后冻结、不再增长。
 
 `/jobs` 与 `/jobs/{name}` 会访问源库取样 lag，因此**串行执行**：同一时刻只处理一个状态查询，
 同时到达的请求最多等待 5 秒，仍排不上返回 `503`（避免轮询把源库连接数打满）。
+
+`lag`（运行中才有）：
+
+| 字段        | 说明 |
+|-----------|----|
+| `bytes`   | 检查点与源库当前位点的差。PG 为 WAL 字节；MySQL 只在同一个 binlog 文件内可算，跨文件时省略 |
+| `seconds` | 仅 MySQL、`STREAMING` 时：最早一个尚未写入目标的事务在源库提交至今的秒数；目标已包含读到的全部事务、且源库空闲（收到 binlog 心跳，周期 5 秒）时为 `0`。提交时间取自 binlog（GTID 事件的 original commit timestamp，经从库复制时也是最初写入的时间），与 dbserver 本机时钟相减，两边时钟不同步会有偏差。数值包含攒批等待（`batch.flushIntervalMs`） |
 
 ### 4.1 resync
 
@@ -315,10 +355,33 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 回滚后按 `batch.maxAttempts` 重试；重试用尽则暂停并且**检查点停在上一个成功批次**（不跳位点、不丢数据）；
 - 大事务按 `defaults.batch.maxRows` 拆成多个 SQL 块，仅用于控制单条语句大小，不会产生中间提交或半个事务；
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
+- 源库上与本作业无关的事务也会推进检查点（随定时 flush 写一次只含位点的检查点；PG 同时 ACK 复制槽）：
+  同步的表长期不变时，重启不需要重放大量无关日志，也不会因为检查点早于 binlog/WAL 保留期而被迫 resync；
+- MySQL 单个源事务的行事件超过 `batch.maxBufferedBytes` 时溢出到临时文件，写入目标时按 `batch.maxRows`
+  分块读回，仍在**一个**目标事务里与检查点一起提交；内存只与块大小有关。作业状态 `metrics.spilledTransactions`
+  是本次运行溢出过的事务数。临时文件在 `java.io.tmpdir`，大小约为事务行数据的数倍，注意磁盘空间；
 - 检查点是"已应用到的结束位置"：PG 用事务结束 LSN（不是 commit LSN），MySQL 用事件的
   `next position`。这样重启从检查点继续时**不会重放刚提交的事务**（INSERT 是 append，重放会撞主键）。
 - 任何需要快照的情形（显式 resync、无检查点、有表状态缺失、目标表被删）都走**整作业重建**；
   不做逐表补快照（会与重放重叠）。
+
+### 6.1 MySQL：GTID 与 file/position
+
+源库 `gtid_mode=ON` 时，检查点除了 `binlog_file`/`binlog_pos`，还记录**已应用的 GTID 集合**
+（`gtid_set`，与 `@@gtid_executed` 同格式）和源库的 `server_uuid`，续传按 GTID 集合定位：
+
+- **主从切换**：把作业的 `url` 改到新主库（或任一开了 GTID 的从库），停止后重新 `start`（不需要 resync）
+  即可从断点接上，不丢不重。新源库必须已经包含检查点里的全部事务，否则启动时报错
+  （"the checkpoint contains transactions this source does not have"）；
+- **binlog 已清理**：检查点之后的事务已不在源库（`gtid_purged` 不在已应用集合内）时，启动直接 FAILED，
+  提示 `resync=true`，不会连上后才报 1236，也不会跳过数据；
+- `GET /jobs/{name}` 的 `checkpoint` 里有 `gtidSet` 与 `serverUuid`。
+
+源库未开 GTID 时按 `binlog_file`/`binlog_pos` 续传，这个位点**只对写它的那台源库有效**：
+`server_uuid` 变了（换了实例、主从切换）或检查点所在的 binlog 文件已被清理时，启动直接 FAILED 并要求 resync。
+
+升级：0.2.3 写的检查点没有 GTID 集合，升级后继续按 file/position 续传（启动日志会提示）；
+想切到 GTID 续传，做一次 `resync=true`。源库从 GTID 改回 `OFF` 时自动退回 file/position。
 
 ---
 
@@ -361,7 +424,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 | MySQL 类型                                                 | DuckDB 类型       | 说明                                              |
 |----------------------------------------------------------|-----------------|-------------------------------------------------|
-| `tinyint` / `tinyint(1)`                                 | `TINYINT`       | 需要布尔语义时用 `types` 覆盖为 `BOOLEAN`                  |
+| `tinyint` / `tinyint(1)`                                 | `TINYINT`       | 按整数同步（不受驱动 `tinyInt1isBit` 影响）；需要布尔语义时用 `types` 覆盖为 `BOOLEAN` |
 | `tinyint unsigned`                                       | `SMALLINT`      | 0..255                                          |
 | `smallint`                                               | `SMALLINT`      |                                                 |
 | `smallint unsigned` / `mediumint` / `mediumint unsigned` | `INTEGER`       |                                                 |
@@ -369,26 +432,33 @@ snapshot-only: SNAPSHOT → COMPLETED
 | `int unsigned`                                           | `BIGINT`        | 0..2^32-1                                       |
 | `bigint`                                                 | `BIGINT`        |                                                 |
 | `bigint unsigned`                                        | `DECIMAL(20,0)` | 超出 BIGINT，保精度                                   |
-| `decimal(p,s)`                                           | `DECIMAL(p,s)`  | `p > 38` 截到 38                                  |
-| `numeric` / `decimal`（无精度）                               | `DECIMAL(38,9)` | 避免默认精度丢小数                                       |
+| `decimal(p,s)`，`p ≤ 38`                                  | `DECIMAL(p,s)`  | 不写精度即 MySQL 的 `decimal(10,0)`                     |
+| `decimal(p,s)`，`p > 38`（如 `decimal(65,30)`）               | `VARCHAR`       | 超出 DuckDB 上限，按精确文本保存（不带指数）；需要数值时用 `types` 覆盖为 `DOUBLE` 或 `DECIMAL(38,x)`（放不下的值会写失败，不会变 NULL） |
 | `float`                                                  | `FLOAT`         |                                                 |
 | `double`                                                 | `DOUBLE`        |                                                 |
 | `bit(1)`                                                 | `BOOLEAN`       |                                                 |
-| `bit(n)`                                                 | `VARCHAR`       | 位串文本                                            |
-| `date`                                                   | `DATE`          | 零日期需驱动参数 `zeroDateTimeBehavior=CONVERT_TO_NULL` |
-| `datetime` / `timestamp`                                 | `TIMESTAMP`     |                                                 |
-| `time`                                                   | `VARCHAR`       | MySQL TIME 可为负/超过 24h；需要时 `types` 覆盖            |
+| `bit(n)`                                                 | `VARCHAR`       | n 位 `0/1` 文本，高位在前、补足 n 位（`b'101'` → `0000000101`） |
+| `date`                                                   | `DATE`          | 零日期、含零的月/日、非法日期 → `NULL`                    |
+| `datetime`                                               | `TIMESTAMP`     | 墙钟时间，不做时区换算，保留微秒；零值 → `NULL`               |
+| `timestamp`                                              | `TIMESTAMP WITH TIME ZONE` | 绝对时刻（MySQL 按 UTC 存储）；与源库、dbserver 的时区设置无关；零值 → `NULL` |
+| `time`                                                   | `VARCHAR`       | MySQL 文本 `[-]HH:MM:SS[.f]`（可为负、可超过 24h，小数位数同列定义） |
 | `year`                                                   | `SMALLINT`      |                                                 |
 | `char` / `varchar` / `text` / `enum` / `set`             | `VARCHAR`       | enum/set 已解码为成员文本                               |
 | `binary` / `varbinary` / `*blob`                         | `BLOB`          |                                                 |
-| `json`                                                   | `JSON`          | 解码 JSON 后文本                                     |
+| `json`                                                   | `JSON`          | 紧凑 JSON 文本（去掉结构空白；快照与增量一致）                  |
 | `geometry` / `point` / `polygon` 等                       | `BLOB`          | WKB 原样                                          |
 | `vector`（MySQL 9+）                                       | `VARCHAR`       | 未识别类型按文本兜底                                      |
 
 ### 7.3 通用规则
 
-- 数值精度最多 38 位；`numeric/decimal` 精度超过 38 会截断，scale 不会大于 precision。
+- 数值精度最多 38 位（DuckDB 上限）：MySQL `decimal` 精度超过 38 时映射为 `VARCHAR` 精确文本；
+  PG `numeric` 精度超过 38 时截到 38，scale 不会大于 precision。值放不下目标类型时写入报错、作业暂停，
+  不会静默写成 NULL（DuckDB JDBC 绑定超过 38 位的数会变 NULL，写入端按文本绑定避免这一点）。
 - 无符号 MySQL 整数会向上选择能容纳范围的类型，避免溢出。
+- MySQL 的类型按列定义（`information_schema.columns.column_type`）判断，不依赖 JDBC 驱动报告的类型名；
+  快照与 binlog 增量对同一个值产出同一个目标值（`MySqlTypeMatrixIntegrationTest` 逐类型校验，
+  覆盖 Vancouver / Shanghai / UTC 三种 JVM 时区）。
+- 字符列按列字符集解码；MySQL 的 `latin1` 按 cp1252 处理（与 MySQL 一致）。
 - `time`、`timetz`、`interval`、`bit(n)`、数组等以 `VARCHAR` 保留文本，避免有损转换；需要类型化时用 `columns.types` 覆盖。
 - 未识别类型按 JDBC 类型兜底，最终通常是 `VARCHAR`；不会拼接源库原始类型。
 - `columns.types` 的 key 是**目标列名**（先按 `columns.rename` 转换），value 必须是合法 DuckDB 类型表达式。
@@ -416,6 +486,15 @@ snapshot-only: SNAPSHOT → COMPLETED
 被放弃的表在下次作业重启时会重新检查；修好目标结构（或调整 `tables` 配置）后重启即可恢复。
 如果一个作业的所有表都被放弃，作业进入 `PAUSED`。
 
+**MySQL 续传按检查点时刻的源表结构**：每次 DDL 与检查点同一事务保存当时的源表结构
+（`sysaux.v$dbsync_schema`）。续传（不 resync）时用这份结构解码 binlog、与目标表比较，而不是源库当前结构——
+作业停止期间源库执行的 DDL 还在 binlog 里，会按顺序重放，DDL 之前写入的行仍按旧结构解码：
+
+- 停机期间的 `ADD/DROP/MODIFY/CHANGE COLUMN`、`RENAME TABLE`、`DROP TABLE`、`CREATE TABLE` 都随 binlog 重放，不触发 resync、不放弃表；
+- 停机期间新建或改名而来的表（没有保存结构、目标表不存在、作业配置未变）先不纳入，由重放的 DDL 加入；
+  改了作业配置后新命中规则的表仍按上表处理（snapshot 模式整作业 resync）；
+- 从 0.2.3 升级后第一次启动还没有保存的结构，按源库当前结构比较（与以前相同），之后开始保存。
+
 ### 8.2 PostgreSQL 运行期
 
 PostgreSQL 逻辑复制不传 DDL。运行期通过 `Relation` 消息发现源表结构变化：
@@ -434,7 +513,10 @@ MySQL DDL 在 binlog 中，模块**自动应用**，不需要配置策略，也�
 - 索引/约束相关：`ADD/DROP INDEX|KEY|PRIMARY KEY|FOREIGN KEY|CONSTRAINT|CHECK` 忽略
 - 非表对象：`CREATE/DROP/ALTER INDEX|VIEW|DATABASE|TRIGGER|FUNCTION|PROCEDURE|EVENT`、`USER|ROLE|TABLESPACE|SERVER|RESOURCE GROUP|SPATIAL REFERENCE SYSTEM|DIRECTORY`、`ALTER INSTANCE` 等一律忽略
 - 列默认值/可空性：`ALTER COLUMN ... SET/DROP DEFAULT` 忽略
-- 常见表选项（ENGINE/CHARSET/COLLATE/COMMENT/PARTITION/ALGORITHM/LOCK）忽略
+- 字符集：列定义里的 `CHARACTER SET`/`CHARSET`/`COLLATE` 决定该列的解码字符集，没写时继承表的默认字符集；
+  `ALTER TABLE ... [DEFAULT] CHARACTER SET|CHARSET|COLLATE` 更新表默认字符集，
+  `CONVERT TO CHARACTER SET` 改写所有字符列（目标仍是 `VARCHAR`，只影响解码）
+- 常见表选项（ENGINE/COMMENT/PARTITION/ALGORITHM/LOCK 等）忽略
 
 **只有"命中被同步表、但子句无法翻译"的 DDL 才会抛错并暂停作业**；与本作业无关的对象级 DDL
 （例如同实例里别的业务执行 `CREATE USER`）只记日志，不会影响同步。
@@ -444,6 +526,10 @@ binlog 里服务端追加的 `/* generated by server */` 注释会被忽略。
 
 DuckDB 不允许修改**主键列**的类型：MySQL 对主键列做 `MODIFY`/`CHANGE` 会导致 DDL 失败并按上一条暂停，
 需要先调整配置或手工重建目标表。
+
+`CREATE TABLE` 按**语句里的列定义**建映射（列、类型、字符集、主键、生成列），不回源库读当前结构：
+binlog 落后于源库时（停机后续传，或迁移脚本里 `CREATE` 后紧跟 `ALTER`），当前结构可能已经包含后面的 `ALTER`。
+`CREATE TABLE ... LIKE` / `... AS SELECT` 没有列清单，回退为读源库当前结构并记 WARN。
 
 `CREATE TABLE` 只保证建表后的 binlog 行事件；表内已有行不会自动补快照。`RENAME TABLE`新名不再命中 `match` 时移除映射；冲突/重名不额外校验，由用户自行保证。
 
@@ -469,22 +555,110 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
 
 > PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
 
-### MySQL
+### MySQL 8.4
 
-```sql
--- my.cnf: binlog_format=ROW, binlog_row_image=FULL, log_bin=ON
-SHOW VARIABLES LIKE 'binlog_format';
-SHOW VARIABLES LIKE 'binlog_row_image';
+源库 `my.cnf`（8.4 的默认值大多已满足，逐项确认）：
 
-GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
-GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
+```ini
+server_id = 1                    # 建议小于 100000：作业的 binlog server-id 由连接串和作业名派生到 100000..900099999，
+                                 # 与源库相同时启动报错；同一源库的从库也避开这个范围
+log_bin = binlog                 # 8.4 默认开启
+binlog_format = ROW              # 8.4 默认
+binlog_row_image = FULL          # 默认；MINIMAL/NOBLOB 会被拒绝
+binlog_transaction_compression = OFF   # 默认；ON 会被拒绝
+binlog_row_value_options =       # 默认为空；PARTIAL_JSON 会被拒绝
+gtid_mode = ON                   # 建议：主从切换后可续传（6.1）
+enforce_gtid_consistency = ON
+binlog_expire_logs_seconds = 604800    # binlog 至少保留到"作业可能停多久"，否则检查点过期只能 resync
 ```
 
-**重要**：如果源端配置了 `binlog_do_db`，被同步的库必须在列表内，否则 binlog不会记录该库的 DML。
+检查：
+
+```sql
+SELECT @@version, @@server_id, @@log_bin, @@binlog_format, @@binlog_row_image,
+       @@binlog_transaction_compression, @@binlog_row_value_options,
+       @@gtid_mode, @@binlog_expire_logs_seconds;
+```
+
+同步账号（8.4 默认 `caching_sha2_password`）：
+
+```sql
+CREATE USER 'sync_user'@'%' IDENTIFIED BY '...';
+GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
+GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
+-- 建议：resync 加锁前检查源库长语句（snapshot.longQueryGuardSeconds）
+GRANT PROCESS ON *.* TO 'sync_user'@'%';
+```
+
+- `RELOAD` 是必需的：resync 的快照用 `FLUSH TABLES WITH READ LOCK` 对齐快照点与 binlog 位点（3.3）。
+- JDBC URL 建议：`useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8`；不开 SSL 时要加
+  `allowPublicKeyRetrieval=true`（否则 `caching_sha2_password` 首次认证失败）。
+- binlog 连接不使用 SSL，也不读 URL 里的 SSL 参数；`caching_sha2_password` 下认证缓存为空时（源库刚重启）
+  binlog 连接也能认证，已验证。源库与 dbserver 之间不可信时请走专线或隧道。
+- 源端配置了 `binlog_do_db` / `binlog_ignore_db` 时，被同步的库必须在允许范围内，否则启动直接报错。
+- 源库与 dbserver 的时钟要同步（NTP）：`lag.seconds` 用源库提交时间与本机时间相减。
 
 ---
 
-## 10. 构建与测试
+## 10. 集群模式（moraine）
+
+dbserver 以 moraine 集群运行时（见用户手册"多节点与集群"一章），dbsyncer 的配置写在**每个节点**的
+`dbserver.conf` 里（各节点同一份 YAML），但只在**主节点**上运行：
+
+- 成员节点不创建 dbsyncer：没有作业接口，`/dbsyncer/status` 返回 `enabled:false`、原因
+  `cluster member; dbsyncer runs on the primary node`，启动日志同样记录；
+- 主节点上的 dbsyncer 启动时，把湖里仍处于运行态（`STARTING`/`SNAPSHOT`/`STREAMING`）的作业接着跑，
+  从检查点续传，不受 `autoStart` 影响——这些是上一任主节点没来得及停的作业；
+  `STOPPED`/`PAUSED`/`FAILED` 的作业保持原样；
+- 节点降级（租约丢失、被 fence）时作业立即停下：最多等 2 秒，不 flush、不写任何状态，
+  内存里未提交的批次丢弃，作业在湖里保持运行态，由新主节点续传。降级期间的写入已被 fence，不会落进湖里；
+- 换主的时间约 5–10 秒；加上作业恢复连接，源库到目标的延迟在换主时会多出十几秒，之后很快追平。
+
+**目标写入（DuckLake）**
+
+DuckLake 没有主键约束，也没有 `INSERT OR REPLACE`，所以目标是 DuckLake 时：
+
+- 目标表与状态表不建主键约束，主键只记在作业的表映射里；启动结构校验不比较主键；
+- 有主键的表：一批里的事件按主键归并成净变化，flush 时每张表一条 `DELETE`（删掉涉及的所有主键）加一条
+  最终行的 `INSERT`；一张表的净变化超过 3 万个主键时先写一次。无主键表仍按前镜像逐条定位；
+- 带快照的作业（`snapshot`、`snapshot+cdc`）在写入时**核对**：`DELETE` 删到的行数必须等于这一批开始前应当
+  存在的主键数。少了（UPDATE/DELETE 找不到行）或多了（INSERT 的主键已存在）都让整批回滚、作业 `PAUSED`、
+  检查点不前进，`lastError` 列出缺的主键。只做 CDC 的作业（目标里本来可能没有旧行）只告警；
+- DuckLake 的小数据内联（inlined data）保持开启：这正是小 OLTP 事务需要的写法；
+- 检查点表在 DuckLake 上按"先 UPDATE、0 行再 INSERT"更新；同一作业出现多于一行检查点时报错（说明有第二个写者）。
+
+**提交失败的处理**（按 SQLSTATE）
+
+| SQLSTATE | 含义 | 处理 |
+|---|---|---|
+| `25006` | 本节点已不是写者（被 fence） | 停止作业、不写状态，等新主节点续传 |
+| `40003` | 提交结果未知 | 之后每次重试前先读检查点：已是这一批的位点就当作已提交，不重写（INSERT 是 append，重写会重复） |
+| `40001`、`08xxx`、`57P03` | 冲突、连接断开、正在启动 | 按 `batch.maxAttempts` 重试同一批 |
+| 核对失败（缺行/多行） | 目标与检查点不一致 | 立即暂停，不重试 |
+
+**限制**
+
+- 只支持 moraine 集群（有租约、有主节点）；直连模式不支持（第 1 节）；
+- 成员节点上不能管理作业；dbdesk 在成员上显示主节点的地址，需要连到主节点操作；
+- 降级的旧主节点在作业停下前 binlog 连接可能还连着；新主节点用同一个 binlog `server-id` 连接，MySQL 会断开旧的；
+- 目标表只能由 dbsyncer 写入。
+
+## 11. dbdesk
+
+dbdesk 连接实例（需要管理端口）后，菜单"数据同步"在实例启用了 dbsyncer、或实例属于集群时可用：
+
+- 顶部说明本节点的角色与同步在哪里运行：单机、集群主节点（任期）、集群成员（主节点的 id 与 PG 地址）、选主中；
+- 作业表：状态、模式、源库、落后秒数和字节数、读取/写入事件、检查点（有 GTID 时显示 GTID 集合）、
+  最近错误或失败的 DDL；每行有启动、停止、重新同步（二次确认）；
+- 点选作业显示详情：目标、启停时间、位点与 GTID 集合、变更计数、各表快照进度、最近 20 次运行；
+- 刷新、每 5 秒自动刷新（默认开）、校验配置、重新加载配置（二次确认）；
+- 页面每次刷新都重读 `/cluster` 与 `/dbsyncer/status`：在成员上打开的页面，等本节点接任主节点后会自动显示作业。
+
+dbdesk 用到的接口就是第 4 节的 `/dbsyncer/*`，加上 dbserver 的 `GET /cluster`（用户手册"多节点与集群"）。
+
+---
+
+## 12. 构建与测试
 
 ```bash
 # 模块单测（不连接外部库；端到端测试默认被排除）
@@ -502,6 +676,11 @@ mvn -o -pl dbserver -am -DskipTests package
 | 属性                                              | 默认                                                                        |
 |-------------------------------------------------|---------------------------------------------------------------------------|
 | `dbsyncer.it.pg.url` / `.user` / `.password`    | `jdbc:postgresql://192.168.183.147:5432/postgres` / `postgres` / `123456` |
-| `dbsyncer.it.mysql.url` / `.user` / `.password` | `jdbc:mysql://192.168.183.147:3406/` / `root` / `123456`                  |
+| `dbsyncer.it.mysql.host`                        | `192.168.183.147:3406`（测试连接与作业 URL 都由它推导）                          |
+| `dbsyncer.it.mysql.user` / `.password` / `.db`  | `root` / `123456` / `jtls_sdc`                                            |
+| `dbsyncer.it.mysql.allowRestart`                | `false`：跳过源库重启用例。为 `true` 时用例会对源库执行 `RESTART`（需要 mysqld_safe/systemd 守护），不要指向共享环境 |
+| `dbsyncer.it.mysql.replicaHost`                 | 空：跳过 GTID 用例。主库的 GTID 复制从库（`SOURCE_AUTO_POSITION=1`），用例会在它上面 `PURGE BINARY LOGS` |
+
+MySQL 用例要求 8.4、`gtid_mode=ON`。
 
 例如：`mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Ddbsyncer.it.pg.url=jdbc:postgresql://127.0.0.1:5432/postgres`。

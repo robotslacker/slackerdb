@@ -58,8 +58,31 @@ class SyncStateStoreTest {
         assertEquals(4321, mysql.binlogPosition);
         assertFalse(mysql.toPosition().isPg());
 
+        TxPosition gtid = TxPosition.mysql("binlog.000006", 99,
+                "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-77", "48732ee0-f9c0-11f1-a74f-69be7f41c724");
+        store.saveCheckpoint(connection, "job", gtid, 0);
+        assertEquals(gtid, store.loadCheckpoint("job").toPosition());
+
         store.clearCheckpoint(connection, "job");
         assertNull(store.loadCheckpoint("job"));
+    }
+
+    /** 0.2.3 建的检查点表没有 gtid_set/server_uuid：initialize() 补列，旧检查点照常读出（不带 GTID）。 */
+    @Test
+    void initializeAddsGtidColumnsToAnOldCheckpointTable() throws Exception {
+        try (var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE memory.sysaux.\"v$dbsync_checkpoint\"");
+            statement.execute("CREATE TABLE memory.sysaux.\"v$dbsync_checkpoint\" (job_name VARCHAR PRIMARY KEY,"
+                    + " source_type VARCHAR, lsn BIGINT, binlog_file VARCHAR, binlog_pos BIGINT,"
+                    + " rows_applied BIGINT, updated_at TIMESTAMP)");
+            statement.execute("INSERT INTO memory.sysaux.\"v$dbsync_checkpoint\" VALUES"
+                    + " ('old', 'mysql_binlog', 0, 'binlog.000001', 155, 0, now())");
+        }
+        store.initialize();
+        TxPosition old = store.loadCheckpoint("old").toPosition();
+        assertEquals("binlog.000001", old.binlogFile);
+        assertNull(old.gtidSet);
+        assertNull(old.serverUuid);
     }
 
     @Test
@@ -119,8 +142,15 @@ class SyncStateStoreTest {
         store.upsertJob("job", "hash", "STREAMING", "STREAMING", "postgres", "memory", "sync");
         store.insertRun("run-1", "job", "RUNNING");
 
-        store.recoverInterruptedJobs();
+        store.upsertJob("idle", "hash", "STOPPED", "STOPPED", "postgres", "memory", "sync");
 
+        assertEquals(java.util.List.of("job"), store.recoverInterruptedJobs("server restart"),
+                "只返回处于运行态的作业：集群换主后由新主节点续传它们");
+
+        assertEquals("server restart", queryString("SELECT last_error FROM \"memory\".sysaux.v$dbsync_job"
+                + " WHERE job_name='job'"));
+        assertEquals("STOPPED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_job"
+                + " WHERE job_name='idle'"));
         assertEquals("FAILED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_job"
                 + " WHERE job_name='job'"));
         assertEquals("FAILED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_run"

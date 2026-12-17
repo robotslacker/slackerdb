@@ -581,6 +581,10 @@ queried through the API; expired history rows and log files are cleaned up autom
 * Single-node scheduling only; multiple nodes are not supported
 * The scheduler has no built-in authentication — expose the management port only on trusted networks
 
+=== CDC data sync (dbsyncer)
+
+The built-in `slackerdb-dbsyncer` replicates changes from a MySQL 8.4 binlog or PostgreSQL logical replication into the instance database. It is enabled by `plugin-dbsyncer.config` and absent otherwise. Source preparation, a quick start, clusters and dbdesk are in <<dbsyncer-chapter>>; every YAML key and endpoint is in link:../../dbsyncer/README.md[dbsyncer/README.md].
+
 === Plugin Management API
 
 SlackerDB provides a set of HTTP endpoints for managing plugins at runtime. These endpoints allow you to load, unload, start, stop, and list plugins without restarting the server. All endpoints return JSON responses with a standard format: `{"retCode": 0/-1, "retMsg": "message"}`.

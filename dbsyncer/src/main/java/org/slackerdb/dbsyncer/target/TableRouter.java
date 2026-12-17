@@ -55,6 +55,22 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
     }
 
     /**
+     * 用给定的源表结构（例如检查点时刻保存的结构）按作业规则建映射；不再命中规则时返回 null。
+     */
+    public TableMapping mappingFor(SourceTable source) throws SQLException {
+        RuleSet rules = RuleSet.compile(job.tables);
+        String fullName = source.schema + "." + source.table;
+        if (rules.excluded(fullName)) {
+            return null;
+        }
+        RuleMatch rule = rules.ruleFor(fullName);
+        if (rule == null || source.columns.isEmpty()) {
+            return null;
+        }
+        return buildMapping(source, rule);
+    }
+
+    /**
      * 单表解析：DDL 动态建表/改表时使用。
      */
     public TableMapping resolveOne(Connection sourceConnection, String schema, String table)
@@ -145,6 +161,18 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
 
     private void enrichMySqlColumns(Connection connection, String schema, String table, SourceTable source)
             throws SQLException {
+        String tableSql = "SELECT c.character_set_name FROM information_schema.tables t"
+                + " JOIN information_schema.collations c ON c.collation_name = t.table_collation"
+                + " WHERE t.table_schema=? AND t.table_name=?";
+        try (var statement = connection.prepareStatement(tableSql)) {
+            statement.setString(1, schema);
+            statement.setString(2, table);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (rs.next()) {
+                    source.defaultCharset = rs.getString(1);
+                }
+            }
+        }
         String sql = "SELECT column_name, column_type, character_set_name FROM information_schema.columns"
                 + " WHERE table_schema=? AND table_name=?";
         try (var statement = connection.prepareStatement(sql)) {

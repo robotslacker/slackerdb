@@ -6,6 +6,8 @@ import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.DdlAction;
 import org.slackerdb.dbsyncer.model.SyncPauseException;
+import org.slackerdb.dbsyncer.model.SourceTable;
+import org.slackerdb.dbsyncer.model.SpillableEventList;
 import org.slackerdb.dbsyncer.model.TableMapping;
 import org.slackerdb.dbsyncer.model.TargetTable;
 import org.slackerdb.dbsyncer.model.TxPosition;
@@ -65,9 +67,13 @@ public final class JobRuntime {
     private volatile Map<String, TableMapping> currentByKey;
     private volatile ScheduledExecutorService flusher;
     private final BatchBuffer buffer = new BatchBuffer();
+    /** 正在写入的那一批里最早事务的源库提交时间；lag 秒数要把"已取出、未提交"的批次算进去。 */
+    private volatile long inFlightSourceTime;
     private volatile boolean flushFailed;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
+    /** 节点降级：停下来但不写任何状态，见 {@link #abandon(long)}。 */
+    private volatile boolean abandoned;
     private volatile TxPosition position;
     private volatile long startedAt;
     private volatile String runId;
@@ -187,7 +193,36 @@ public final class JobRuntime {
         }
     }
 
+    /**
+     * 节点失去集群写者身份时停下作业：不做最后一次 flush，不写作业状态、运行记录和停止标记。
+     *
+     * <p>本节点的写入已被 fence；湖里的作业保持运行态，新主节点从检查点续传。内存里的批次丢弃，
+     * 检查点没有推进，所以续传会重放它们。</p>
+     */
+    public JobState abandon(long timeoutMs) {
+        abandoned = true;
+        return stop(true, timeoutMs);
+    }
+
     public JobState stop(boolean wait, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(abandoned ? 100 : 1000, timeoutMs);
+        JobState result = stopAndWaitForState(wait, deadline);
+        // 状态在 run() 的 catch 里就变成 STOPPED，finally 里还要做最后一次 flush、写运行记录和停止状态；
+        // 等线程真正结束再返回，否则调用方（模块关闭）关掉目标连接后，这些写入会失败
+        // （"cannot mark stopped: Connection was closed"），重启后作业被当成中断而标成 FAILED。
+        // 必须在 stateLock 之外 join：finally 里的 transition() 也要拿这把锁。
+        Thread thread = runner;
+        if (wait && thread != null && thread != Thread.currentThread()) {
+            try {
+                thread.join(Math.max(1, deadline - System.currentTimeMillis()));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return wait ? state : result;
+    }
+
+    private JobState stopAndWaitForState(boolean wait, long deadline) {
         synchronized (stateLock) {
             if (state == JobState.STOPPED && runner == null) {
                 return state;
@@ -216,7 +251,6 @@ public final class JobRuntime {
             if (!wait) {
                 return state;
             }
-            long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
             while (state == JobState.STOPPING && System.currentTimeMillis() < deadline) {
                 try {
                     stateLock.wait(Math.max(50, deadline - System.currentTimeMillis()));
@@ -255,21 +289,23 @@ public final class JobRuntime {
                 currentMysql.stop();
             }
             stopFlusher();
-            if (!flushFailed) {
+            if (!flushFailed && !abandoned) {
                 flushBufferQuietly();
             }
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
             }
-            if (orphaned) {
+            if (orphaned && !abandoned) {
                 cleanupReplication();
             }
             completedAt = System.currentTimeMillis();
-            try {
-                stateStore.finishRun(runId, state.name(), lastError,
-                        metrics.eventsRead.get(), metrics.eventsApplied.get());
-            } catch (SQLException e) {
-                logger.warn("[DBSYNCER][{}] cannot finish run record: {}", job.name, e.getMessage());
+            if (!abandoned) {
+                try {
+                    stateStore.finishRun(runId, state.name(), lastError,
+                            metrics.eventsRead.get(), metrics.eventsApplied.get());
+                } catch (SQLException e) {
+                    logger.warn("[DBSYNCER][{}] cannot finish run record: {}", job.name, e.getMessage());
+                }
             }
             markStopped();
         }
@@ -293,9 +329,14 @@ public final class JobRuntime {
             // so the next start retries resync automatically.
             clearState();
         }
+        List<TableMapping> liveMappings;
         try (Connection sourceConnection = SourceConnections.open(connection)) {
             TableRouter router = new TableRouter(config, connection, targetConfig, job, target.catalog());
-            mappings = router.resolve(sourceConnection);
+            liveMappings = router.resolve(sourceConnection);
+            mappings = liveMappings;
+            if (connection.type == SyncConfig.SourceType.MYSQL && !requestedResync) {
+                mappings = withCheckpointLayouts(router, liveMappings);
+            }
         }
 
         Map<String, TableMapping> byKey = new ConcurrentHashMap<>();
@@ -325,6 +366,8 @@ public final class JobRuntime {
             clearState();
             logger.info("[DBSYNCER][{}] resync: clearing checkpoint and rebuilding all target tables",
                     job.name);
+            // resync 从当前时刻重新快照：用源库当前结构（检查点结构里可能有已被删除的表）。
+            mappings = liveMappings;
             active.addAll(mappings);
         } else {
             for (TableMapping mapping : mappings) {
@@ -432,18 +475,40 @@ public final class JobRuntime {
                           boolean resync) throws Exception {
         TableRouter dynamicRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
         MySqlDdlApplier ddlApplier = new MySqlDdlApplier(mappings, byKey, writer,
-                (schema, table) -> {
-                    try (Connection sourceConnection = SourceConnections.open(connection)) {
-                        return dynamicRouter.resolveOne(sourceConnection, schema, table);
+                new MySqlDdlApplier.MappingFactory() {
+                    @Override
+                    public TableMapping create(String schema, String table) throws Exception {
+                        try (Connection sourceConnection = SourceConnections.open(connection)) {
+                            return dynamicRouter.resolveOne(sourceConnection, schema, table);
+                        }
+                    }
+
+                    @Override
+                    public TableMapping create(SourceTable layout) throws Exception {
+                        return dynamicRouter.mappingFor(layout);
+                    }
+
+                    @Override
+                    public String databaseCharset(String schema) throws Exception {
+                        try (Connection sourceConnection = SourceConnections.open(connection);
+                             var statement = sourceConnection.prepareStatement("SELECT default_character_set_name"
+                                     + " FROM information_schema.schemata WHERE schema_name = ?")) {
+                            statement.setString(1, schema);
+                            try (var rs = statement.executeQuery()) {
+                                return rs.next() ? rs.getString(1) : null;
+                            }
+                        }
                     }
                 }, logger);
         mysqlSource = new MySqlSource(connection, job, mappings, config.defaults.reconnect,
-                this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl, logger);
+                this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl,
+                config.defaults.batch.maxBufferedBytes, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
+        // 续传前先确认检查点在当前源库上仍然有效（binlog 未清理、没换源库、GTID 能接上）。
         TxPosition checkpointPosition = checkpoint == null
-                ? TxPosition.mysql(prepared.file(), prepared.position())
-                : checkpoint.toPosition();
+                ? prepared.position()
+                : mysqlSource.resume(checkpoint.toPosition());
         position = checkpointPosition;
 
         if (resync) {
@@ -461,13 +526,22 @@ public final class JobRuntime {
             return;
         }
 
+        // 记下这一刻的源表结构（resync 后为快照时的结构；续传时就是检查点时刻的结构）。
+        writer.saveSourceLayouts(job.name, mappings, configHash);
         transition(JobState.STREAMING);
         TxPosition start = position == null ? checkpointPosition : position;
         currentByKey = byKey;
         startFlusher();
-        mysqlSource.startWal(start.binlogFile, start.binlogPosition, batch -> {
+        mysqlSource.startWal(start, batch -> {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
+            }
+            if (batch.events() instanceof SpillableEventList large && large.spilled()) {
+                // 大事务单独成批：先提交之前攒的，再把它（不复制）写进目标。
+                flushBuffer();
+                buffer.addLarge(batch);
+                flushBuffer();
+                return;
             }
             buffer.add(batch);
             if (buffer.size() >= config.defaults.batch.maxBufferedEvents
@@ -572,9 +646,27 @@ public final class JobRuntime {
             if (pending == null) {
                 return;
             }
+            if (pending.events().isEmpty()) {
+                // 只有与本作业无关的事务：写一次只含位点的检查点（G1），PG 同时 ACK，让源端可以回收日志。
+                saveCheckpoint(pending.position());
+                position = pending.position();
+                if (source != null && pending.position().isPg()) {
+                    source.acknowledge(pending.position().lsn);
+                }
+                return;
+            }
             ChangeBatch combined = new ChangeBatch(pending.events(), pending.position());
-            long applied = applyBatchWithRetry(combined);
-            metrics.recordBatch(combined, applied);
+            inFlightSourceTime = pending.oldestSourceTime();
+            long applied;
+            try {
+                applied = applyBatchWithRetry(combined);
+                metrics.recordBatch(combined, applied);
+            } finally {
+                inFlightSourceTime = 0;
+                if (pending.events() instanceof SpillableEventList spilled) {
+                    spilled.close();
+                }
+            }
             position = pending.position();
             if (source != null && pending.position().isPg()) {
                 source.acknowledge(pending.position().lsn);
@@ -584,35 +676,73 @@ public final class JobRuntime {
         }
     }
 
+    /**
+     * 写入一批，失败按 SQLSTATE 处理（内嵌 DuckDB 的异常没有 SQLSTATE，由宿主按消息映射，见 {@code DuckDbHost}）：
+     *
+     * <ul>
+     *   <li>{@code 25006}：另一个节点成了写者，本节点的写入被 fence、什么都没写，节点随即降级。重试没有意义：
+     *       作业停下，不写状态，新主节点从检查点续传（{@link #abandon(long)}）；</li>
+     *   <li>{@code 40003}：提交已经发出但结果未知，可能已经生效。不能直接重写——INSERT 是 append，重写会多出
+     *       一份。之后每次重试前先读检查点：已经是这一批的位点，说明提交生效了，直接成功；</li>
+     *   <li>{@link DuckDbWriter.MissingRowException}：目标缺行，重试结果相同，直接暂停；</li>
+     *   <li>其他（{@code 40001} 冲突、{@code 08xxx}/{@code 57P03} 连接与服务不可用等）：整批已回滚，
+     *       按 {@code batch.maxAttempts} 重试同一批。</li>
+     * </ul>
+     */
     private long applyBatchWithRetry(ChangeBatch batch) throws Exception {
         int maxAttempts = Math.max(1, config.defaults.batch.maxAttempts);
         long retryInterval = Math.max(0, config.defaults.batch.retryIntervalMs);
+        boolean outcomeUnknown = false;
         for (int attempt = 1; ; attempt++) {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
             try {
-                return writer.apply(job.name, batch, currentByKey, config.defaults.batch.maxRows);
+                if (outcomeUnknown && committed(batch.position())) {
+                    logger.info("[DBSYNCER][{}] the commit of the batch at {} whose outcome was unknown took effect;"
+                            + " not applying it again", job.name, batch.position());
+                    return batch.events().size();
+                }
+                return writer.apply(job.name, batch, currentByKey, config.defaults.batch.maxRows,
+                        job.mode.includesSnapshot());
             } catch (SQLException e) {
                 if (stopRequested) {
                     throw new InterruptedException("stopped");
                 }
+                String sqlState = target.sqlState(e);
+                if ("25006".equals(sqlState)) {
+                    logger.warn("[DBSYNCER][{}] this node is no longer the cluster writer ({}); stopping without"
+                            + " writing state, the new primary resumes from the checkpoint", job.name, e.getMessage());
+                    abandoned = true;
+                    stopRequested = true;
+                    buffer.clear();
+                    throw new InterruptedException("fenced: " + e.getMessage());
+                }
+                if ("40003".equals(sqlState)) {
+                    outcomeUnknown = true;
+                }
                 lastError = "batch apply failed (" + attempt + "/" + maxAttempts + "): " + e.getMessage();
-                if (attempt >= maxAttempts) {
+                if (attempt >= maxAttempts || e instanceof DuckDbWriter.MissingRowException) {
                     logger.error("[DBSYNCER][{}] batch apply failed at {} after {} attempt(s); "
                                     + "checkpoint NOT advanced, pausing job: {}",
-                            job.name, batch.position(), maxAttempts, e.getMessage(), e);
+                            job.name, batch.position(), attempt, e.getMessage(), e);
                     pauseAfterApplyFailure();
-                    throw new SyncPauseException("batch apply failed after " + maxAttempts
+                    throw new SyncPauseException("batch apply failed after " + attempt
                             + " attempt(s) at " + batch.position() + ": " + e.getMessage());
                 }
-                logger.warn("[DBSYNCER][{}] batch apply failed at {} ({}/{}): {}; retrying in {} ms",
-                        job.name, batch.position(), attempt, maxAttempts, e.getMessage(), retryInterval);
+                logger.warn("[DBSYNCER][{}] batch apply failed at {} ({}/{}, SQLSTATE {}): {}; retrying in {} ms",
+                        job.name, batch.position(), attempt, maxAttempts, sqlState, e.getMessage(), retryInterval);
                 if (!sleepRetry(retryInterval)) {
                     throw new InterruptedException("stopped");
                 }
             }
         }
+    }
+
+    /** 湖里的检查点是否已经是 {@code position}（结果未知的提交是否生效了）。读失败按异常处理，下一次重试再读。 */
+    private boolean committed(TxPosition position) throws SQLException {
+        SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
+        return checkpoint != null && position.equals(checkpoint.toPosition());
     }
 
     /**
@@ -655,6 +785,66 @@ public final class JobRuntime {
         return !stopRequested;
     }
 
+    /**
+     * MySQL 续传：表结构用检查点时刻保存的（{@code v$dbsync_schema}），而不是源库当前的。
+     *
+     * <p>作业停止期间源库执行的 DDL 还在 binlog 里，续传时会按顺序重放；在那之前的行事件是旧结构，
+     * 目标表也还是旧结构。按源库当前结构解码和校验，会把这些行解错，或者判定"目标结构不一致"放弃该表。</p>
+     *
+     * <ul>
+     *   <li>有保存结构的表：用保存的结构建映射；停机期间被删除/改名的表也保留，等重放的 DDL 处理；</li>
+     *   <li>没有保存结构、目标表也不存在、且作业配置没变的表：停机期间新建或改名而来，
+     *       先不纳入，由重放的 {@code CREATE TABLE}/{@code RENAME TABLE} 加入（否则 snapshot 模式会因
+     *       "目标表缺失"整作业 resync）；</li>
+     *   <li>其他没有保存结构的表（升级前的状态、新加入规则的表、被放弃过的表）：用源库当前结构，
+     *       之后的校验照旧。</li>
+     * </ul>
+     */
+    private List<TableMapping> withCheckpointLayouts(TableRouter router, List<TableMapping> live) throws Exception {
+        SyncStateStore.SourceLayouts saved = stateStore.loadSourceLayouts(job.name);
+        Map<String, SourceTable> layouts = saved.tables();
+        if (layouts.isEmpty()) {
+            return live;
+        }
+        boolean configUnchanged = configHash.equals(saved.configHash());
+        List<TableMapping> result = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (TableMapping mapping : live) {
+            SourceTable layout = layouts.get(mapping.sourceKey());
+            TableMapping chosen;
+            if (layout != null) {
+                chosen = router.mappingFor(layout);
+            } else if (configUnchanged && !targetExists(mapping)) {
+                logger.info("[DBSYNCER][{}] {} appeared after the checkpoint; the replayed binlog DDL adds it",
+                        job.name, mapping.source().qualifiedName());
+                chosen = null;
+            } else {
+                chosen = mapping;
+            }
+            if (chosen != null) {
+                result.add(chosen);
+                seen.add(chosen.sourceKey());
+            }
+        }
+        for (Map.Entry<String, SourceTable> entry : layouts.entrySet()) {
+            if (seen.contains(entry.getKey())) {
+                continue;
+            }
+            TableMapping gone = router.mappingFor(entry.getValue());
+            if (gone != null) {
+                logger.info("[DBSYNCER][{}] {} is no longer on the source; keeping its checkpoint layout until"
+                        + " the binlog DDL that removed it is replayed", job.name, entry.getValue().qualifiedName());
+                result.add(gone);
+            }
+        }
+        return result;
+    }
+
+    private boolean targetExists(TableMapping mapping) throws SQLException {
+        return target.call(() -> DuckDbDdlGenerator.tableExists(target.connection(), mapping.target().catalog,
+                mapping.target().schema, mapping.target().table));
+    }
+
     private boolean needsSnapshot(Map<String, SyncStateStore.TableState> states) {
         for (TableMapping mapping : mappings) {
             SyncStateStore.TableState tableState = states.get(mapping.sourceKey());
@@ -681,6 +871,7 @@ public final class JobRuntime {
             Connection connection = target.connection();
             stateStore.clearCheckpoint(connection, job.name);
             stateStore.clearTableStates(connection, job.name);
+            stateStore.clearSourceLayouts(connection, job.name);
             return null;
         });
     }
@@ -715,6 +906,9 @@ public final class JobRuntime {
     }
 
     private void persistJob() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.upsertJob(job.name, configHash, state.name(), state.name(), job.source,
                     target.catalog(), targetConfig.schema);
@@ -724,6 +918,9 @@ public final class JobRuntime {
     }
 
     private void persistState() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.updateJobState(job.name, state.name(), state.name(), lastError);
         } catch (SQLException e) {
@@ -732,6 +929,9 @@ public final class JobRuntime {
     }
 
     private void markStopped() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.markStopped(job.name, state.name());
         } catch (SQLException e) {
@@ -800,6 +1000,10 @@ public final class JobRuntime {
         JSONObject checkpoint = new JSONObject();
         checkpoint.put("type", current.typeName());
         checkpoint.put("value", current.display());
+        if (!current.isPg()) {
+            checkpoint.put("gtidSet", current.gtidSet);
+            checkpoint.put("serverUuid", current.serverUuid);
+        }
         json.put("checkpoint", checkpoint);
         Long lag = null;
         try {
@@ -811,18 +1015,75 @@ public final class JobRuntime {
         } catch (Exception e) {
             logger.debug("[DBSYNCER][{}] lag calculation failed: {}", job.name, e.getMessage());
         }
-        if (lag != null) {
+        Long lagSeconds = state == JobState.STREAMING ? lagSeconds() : null;
+        if (lag != null || lagSeconds != null) {
             JSONObject lagJson = new JSONObject();
-            lagJson.put("bytes", lag);
+            if (lag != null) {
+                lagJson.put("bytes", lag);
+            }
+            if (lagSeconds != null) {
+                lagJson.put("seconds", lagSeconds);
+            }
             lagJson.put("updatedAt", Instant.now().toString());
             json.put("lag", lagJson);
         }
+    }
+
+    /**
+     * 目标数据落后源库多少秒（MySQL）：最早一个尚未提交到目标的事务，在源库提交至今的时间。
+     *
+     * <ul>
+     *   <li>有未提交的事件（缓冲中或正在写入）：按其中最早事务的源库提交时间；</li>
+     *   <li>没有：目标已包含读到的全部事务。读取端已追平（收到心跳）记 0，否则按最近读到的事务计
+     *       （读取端还在追历史 binlog）；</li>
+     * </ul>
+     * 源库提交时间来自 binlog（GTID 事件的 original commit timestamp，没有时用事件头时间），
+     * 与本机时钟相减：两边时钟不同步时会有偏差，负值记 0。PG 暂不提供，返回 null。
+     */
+    private Long lagSeconds() {
+        MySqlSource current = mysqlSource;
+        if (current == null) {
+            return null;
+        }
+        return lagSeconds(System.currentTimeMillis(), inFlightSourceTime, buffer.oldestSourceTime(),
+                current.caughtUp(), current.lastReadSourceTime());
+    }
+
+    /** {@link #lagSeconds()} 的纯计算部分；时间均为 epoch 毫秒，0 表示没有。 */
+    static Long lagSeconds(long now, long inFlight, long oldestBuffered, boolean caughtUp, long lastRead) {
+        long pending = earliest(inFlight, oldestBuffered);
+        long reference;
+        if (pending > 0) {
+            reference = pending;
+        } else if (caughtUp) {
+            return 0L;
+        } else {
+            reference = lastRead;
+        }
+        if (reference <= 0) {
+            return null;
+        }
+        return Math.max(0, (now - reference) / 1000);
+    }
+
+    private static long earliest(long a, long b) {
+        if (a <= 0) {
+            return b;
+        }
+        if (b <= 0) {
+            return a;
+        }
+        return Math.min(a, b);
     }
 
     private JSONObject metricsStatus() {
         JSONObject json = new JSONObject();
         json.put("eventsRead", metrics.eventsRead.get());
         json.put("eventsApplied", metrics.eventsApplied.get());
+        MySqlSource currentMySql = mysqlSource;
+        if (currentMySql != null) {
+            json.put("spilledTransactions", currentMySql.spilledTransactions());
+        }
         json.put("inserts", metrics.inserts.get());
         json.put("updates", metrics.updates.get());
         json.put("deletes", metrics.deletes.get());

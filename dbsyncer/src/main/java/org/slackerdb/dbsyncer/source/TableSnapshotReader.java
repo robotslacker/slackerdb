@@ -20,6 +20,14 @@ public final class TableSnapshotReader {
     private TableSnapshotReader() {
     }
 
+    /** 按列转换快照值（列标签、驱动返回的值 → 写入目标的值）。 */
+    @FunctionalInterface
+    public interface ValueMapper {
+        ValueMapper IDENTITY = (label, value) -> value;
+
+        Object map(String label, Object value);
+    }
+
     @FunctionalInterface
     public interface RowConsumer {
         void accept(TableMappingRef table, List<Map<String, Object>> rows, long totalRows) throws Exception;
@@ -31,6 +39,16 @@ public final class TableSnapshotReader {
      */
     public static long read(java.sql.Connection connection, TableMappingRef table, String sql,
                             int fetchSize, RowConsumer consumer) throws Exception {
+        return read(connection, table, sql, fetchSize, ValueMapper.IDENTITY, consumer);
+    }
+
+    /**
+     * @param sql    已按源库方言引用好标识符的 {@code SELECT} 语句；表达式列必须带与源列同名的别名
+     * @param mapper 每个值写入目标前的转换
+     * @return 读取到的总行数
+     */
+    public static long read(java.sql.Connection connection, TableMappingRef table, String sql,
+                            int fetchSize, ValueMapper mapper, RowConsumer consumer) throws Exception {
         int chunkSize = Math.max(1, fetchSize);
         long total = 0;
         try (Statement statement = connection.createStatement()) {
@@ -38,7 +56,7 @@ public final class TableSnapshotReader {
             try (ResultSet rs = statement.executeQuery(sql)) {
                 List<Map<String, Object>> rows = new ArrayList<>(chunkSize);
                 while (rs.next()) {
-                    rows.add(readRow(rs));
+                    rows.add(readRow(rs, mapper));
                     total++;
                     if (rows.size() >= chunkSize) {
                         consumer.accept(table, rows, total);
@@ -55,6 +73,10 @@ public final class TableSnapshotReader {
 
     /** 一行 → 列名到值的映射；数组统一转文本，其余保持 JDBC 原生类型。 */
     public static Map<String, Object> readRow(ResultSet rs) throws SQLException {
+        return readRow(rs, ValueMapper.IDENTITY);
+    }
+
+    private static Map<String, Object> readRow(ResultSet rs, ValueMapper mapper) throws SQLException {
         var metadata = rs.getMetaData();
         Map<String, Object> row = new LinkedHashMap<>();
         for (int i = 1; i <= metadata.getColumnCount(); i++) {
@@ -62,7 +84,9 @@ public final class TableSnapshotReader {
             if (value instanceof java.sql.Array array) {
                 value = array.toString();
             }
-            row.put(metadata.getColumnName(i), value);
+            // 用列标签：表达式列（如 MySQL 的 CAST(... AS CHAR) AS `c`）只有标签等于源列名。
+            String label = metadata.getColumnLabel(i);
+            row.put(label, mapper.map(label, value));
         }
         return row;
     }

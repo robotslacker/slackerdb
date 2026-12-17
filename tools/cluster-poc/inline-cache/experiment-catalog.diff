@@ -1,0 +1,61 @@
+--- ducklake_catalog.cpp	2026-12-16 22:18:46
++++ target/patched-ducklake/source/src/storage/ducklake_catalog.cpp	2026-12-16 22:24:01
+@@ -564,10 +564,28 @@
+ 
+ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
+                                                                           TableIndex table_id, idx_t schema_version) {
+-	DuckLakeSnapshot snapshot(GetBeginSnapshotForSchemaVersion(table_id, schema_version, transaction), schema_version,
+-	                          0, 0);
++	auto begin_snapshot = GetBeginSnapshotForSchemaVersion(table_id, schema_version, transaction);
++	// EXPERIMENT: the catalog is cached by schema version, so load it at a snapshot that has that version
++	idx_t effective_version = schema_version;
++	if (getenv("DBG_FIX")) {
++		string q = "SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = " +
++		           to_string(begin_snapshot);
++		auto res = transaction.GetMetadataManager().Query(q);
++		for (auto &row : *res) {
++			auto version = row.GetValue<idx_t>(0);
++			if (version < effective_version) {
++				effective_version = version;
++			}
++		}
++	}
++	DuckLakeSnapshot snapshot(begin_snapshot, effective_version, 0, 0);
+ 	auto entry = GetEntryById(transaction, snapshot, table_id);
+ 	if (!entry) {
++		auto cache_entry = GetSchemaCacheEntry(transaction, snapshot);
++		fprintf(stderr, "DBG GetTableAtSchemaVersion miss: table %llu version %llu begin_snapshot %llu; cached catalog for key %llu loaded at snapshot %llu (version %llu), txn snapshot %llu/%llu\n",
++		        (unsigned long long)table_id.index, (unsigned long long)schema_version, (unsigned long long)snapshot.snapshot_id,
++		        (unsigned long long)schema_version, (unsigned long long)cache_entry->dbg_snapshot_id, (unsigned long long)cache_entry->dbg_schema_version,
++		        (unsigned long long)transaction.GetSnapshot().snapshot_id, (unsigned long long)transaction.GetSnapshot().schema_version);
+ 		// LCOV_EXCL_START
+ 		return nullptr;
+ 		// LCOV_EXCL_STOP
+@@ -592,6 +610,16 @@
+ 	lock_guard<mutex> guard(cache_entries_lock);
+ 	auto entry =
+ 	    cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), GetNewUncommittedCatalogVersion());
++	if (entry->dbg_snapshot_id == 0 && entry->dbg_schema_version == 0) {
++		entry->dbg_snapshot_id = snapshot.snapshot_id;
++		entry->dbg_schema_version = snapshot.schema_version;
++		if (getenv("DBG_SCHEMA_CACHE")) {
++			fprintf(stderr, "DBG schema cache load key %llu at snapshot %llu (txn snapshot %llu/%llu, changes %d)\n",
++			        (unsigned long long)snapshot.schema_version, (unsigned long long)snapshot.snapshot_id,
++			        (unsigned long long)transaction.GetSnapshot().snapshot_id,
++			        (unsigned long long)transaction.GetSnapshot().schema_version, (int)transaction.ChangesMade());
++		}
++	}
+ 	TrackCacheEntry(key, entry);
+ 	return transaction.PinSchemaCacheEntry(key, std::move(entry));
+ }
+--- ducklake_catalog.hpp	2026-12-16 22:18:49
++++ target/patched-ducklake/source/src/include/storage/ducklake_catalog.hpp	2026-12-16 22:18:53
+@@ -121,6 +121,8 @@
+ 	DuckLakeCatalogSet catalog_set;
+ 	//! Unique per load, so plans bound to an evicted and reloaded schema version are re-bound
+ 	const idx_t catalog_version;
++	idx_t dbg_snapshot_id = 0;
++	idx_t dbg_schema_version = 0;
+ 
+ 	static string ObjectType() {
+ 		return "ducklake_schema";

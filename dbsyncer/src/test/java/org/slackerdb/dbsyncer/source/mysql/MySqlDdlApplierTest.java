@@ -156,6 +156,45 @@ class MySqlDdlApplierTest {
         assertEquals(List.of("title", "id", "mid", "tail"), sourceColumns("orders"));
     }
 
+    /** DDL 路径的类型矩阵：新增/修改的列要带上字符集，无精度 DECIMAL 是 (10,0)。 */
+    @Test
+    void addedColumnsKeepTheirCharsetAndMySqlDecimalDefault() throws Exception {
+        TableMapping orders = mappings.get("db.orders");
+        orders.source().defaultCharset = "utf8mb4";
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN l1 VARCHAR(32) CHARACTER SET latin1 NULL,"
+                + " ADD COLUMN g1 VARCHAR(32) CHARSET gbk COLLATE gbk_chinese_ci,"
+                + " ADD COLUMN c1 VARCHAR(32) COLLATE latin1_swedish_ci,"
+                + " ADD COLUMN u1 TEXT, ADD COLUMN b1 VARBINARY(8), ADD COLUMN d1 DECIMAL NOT NULL DEFAULT 0");
+        assertEquals("latin1", orders.source().column("l1").characterSet);
+        assertEquals("gbk", orders.source().column("g1").characterSet);
+        assertEquals("latin1", orders.source().column("c1").characterSet);
+        assertEquals("utf8mb4", orders.source().column("u1").characterSet, "inherits the table default");
+        assertNull(orders.source().column("b1").characterSet, "binary columns have no charset");
+        assertEquals("DECIMAL(10,0)", orders.target().target("d1").duckType());
+
+        applier.apply("db", "ALTER TABLE db.orders MODIFY COLUMN u1 VARCHAR(16) CHARACTER SET gbk");
+        assertEquals("gbk", orders.source().column("u1").characterSet);
+    }
+
+    @Test
+    void tableCharsetClausesAreTracked() throws Exception {
+        TableMapping orders = mappings.get("db.orders");
+        orders.source().defaultCharset = "utf8mb4";
+        // 不带 DEFAULT 的写法以前会被当成无法翻译的子句而暂停作业。
+        applier.apply("db", "ALTER TABLE db.orders CHARSET=latin1");
+        assertEquals("latin1", orders.source().defaultCharset);
+        applier.apply("db", "ALTER TABLE db.orders DEFAULT COLLATE gbk_chinese_ci");
+        assertEquals("gbk", orders.source().defaultCharset);
+        applier.apply("db", "ALTER TABLE db.orders ADD COLUMN later VARCHAR(8)");
+        assertEquals("gbk", orders.source().column("later").characterSet);
+
+        // CONVERT TO 改写所有字符列。
+        applier.apply("db", "ALTER TABLE db.orders CONVERT TO CHARACTER SET latin1 COLLATE latin1_swedish_ci");
+        assertEquals("latin1", orders.source().defaultCharset);
+        assertEquals("latin1", orders.source().column("later").characterSet);
+        assertEquals("latin1", orders.source().column("name").characterSet);
+    }
+
     @Test
     void unsupportedClauseOnMappedTableStillFails() {
         // 无关语句忽略，但"命中映射表 + 无法翻译的子句"仍必须报错（作业暂停而不是静默漂移）。
@@ -228,5 +267,49 @@ class MySqlDdlApplierTest {
              ResultSet rs = statement.executeQuery(sql)) {
             return rs.next() ? rs.getInt(1) : 0;
         }
+    }
+
+    /** binlog 的 CREATE TABLE 按语句建结构，不回源库读（源库可能已经执行了后面的 ALTER）。 */
+    @Test
+    void createTableIsParsedFromTheStatement() {
+        SourceTable table = MySqlDdlApplier.parseCreate("db", "t", """
+                (
+                  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+                  `name` varchar(64) COLLATE gbk_chinese_ci DEFAULT 'a, (b)' COMMENT 'x primary key',
+                  amount DECIMAL NOT NULL,
+                  doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL,
+                  note text,
+                  PRIMARY KEY (`id`),
+                  UNIQUE KEY `uk_name` (`name`(10)),
+                  KEY idx_amount (amount),
+                  CONSTRAINT chk CHECK (amount > 0)
+                ) ENGINE=InnoDB DEFAULT CHARSET=latin1 COMMENT='select like'
+                """, "utf8mb4");
+        assertNotNull(table);
+        assertEquals(List.of("id", "name", "amount", "doubled", "note"),
+                table.columns.stream().map(c -> c.name).toList());
+        assertEquals(List.of("id"), table.primaryKey);
+        assertEquals("latin1", table.defaultCharset);
+        assertEquals("bigint unsigned", table.column("id").typeDefinition);
+        assertEquals("gbk", table.column("name").characterSet);
+        assertEquals("latin1", table.column("note").characterSet);
+        assertEquals(10, table.column("amount").size);
+        assertTrue(table.column("doubled").generated);
+        assertFalse(table.column("name").generated);
+        assertEquals("INT", table.column("doubled").typeDefinition);
+    }
+
+    @Test
+    void createTableVariants() {
+        SourceTable inline = MySqlDdlApplier.parseCreate("db", "t",
+                "(id INT PRIMARY KEY, v VARCHAR(8))", "gbk");
+        assertEquals(List.of("id"), inline.primaryKey);
+        assertEquals("gbk", inline.column("v").characterSet, "no table charset: the database default applies");
+        SourceTable composite = MySqlDdlApplier.parseCreate("db", "t",
+                "(a INT, b INT, CONSTRAINT pk PRIMARY KEY (a, b DESC))", null);
+        assertEquals(List.of("a", "b"), composite.primaryKey);
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "LIKE other", null));
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "(id INT) AS SELECT 1 AS id", null));
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "(id INT", null));
     }
 }

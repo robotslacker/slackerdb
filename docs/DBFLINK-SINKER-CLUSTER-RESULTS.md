@@ -364,6 +364,9 @@ runner 的 C5 参数加上 `--keys 5000000`；C1 八个和重新失败的用例�
 2. 重启后同一个 checkpoint 重放，"committed 4 staging table(s), 458455 rows"，这个行数是 committable 里记的，不是实际插入的。
 3. 状态表记了 50,000,000 行，目标表少 3、4 行，没有重复、没有错行。缺的行数约等于每张暂存表 1 行。
 
+根因后来已在本机复现并查明（2026-12-16）：DuckLake 进程内的结构版本目录缓存被污染，与刷写维护无关，见
+[DUCKLAKE-INLINE-CACHE-BUG.md](DUCKLAKE-INLINE-CACHE-BUG.md)。下面是当时的解释。
+
 解释：写入子任务分批 `COPY` 进暂存表；checkpoint 前最后一批很小时，DuckLake 把这几行"内联"在 catalog 里（`ducklake_inlined_data_*`），不写 Parquet。这部分在第一次提交时读不出来，重放时暂存表只剩 Parquet 里的行，提交照常成功。根因在 DuckLake / moraine 的内联数据（可能与每 10 分钟的 `FLUSH_INLINED_DATA` 维护同时发生）；`RESTAPI-POC-PLAN.md` §5.3 记录过内联数据的另一个问题。
 
 sinker 这边的两处修复：

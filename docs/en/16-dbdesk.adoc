@@ -136,6 +136,10 @@ image::../images/img/dbdesk-portal.png[A published portal]
 Portal pages live at `/p/<address>/<menu item>` and can be bookmarked; the side menu highlights the current page, and **Print / PDF** is in the top right corner.
 Before a dashboard is deleted, dbDesk lists the portals that use it.
 
+=== Data sync
+
+When the connection has a management port and the instance runs dbsyncer (or belongs to a cluster), the **Data Sync** menu item is enabled: it shows each sync job's state, lag, checkpoint and errors, starts, stops and resyncs jobs, and validates and reloads the configuration. On a cluster member it shows which primary runs the sync. See <<dbsyncer-dbdesk>>.
+
 === Where data is stored
 
 [cols="2,3",options="header"]

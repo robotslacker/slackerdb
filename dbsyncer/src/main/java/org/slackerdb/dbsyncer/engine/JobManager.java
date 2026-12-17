@@ -114,6 +114,20 @@ public final class JobManager {
         }
     }
 
+    /** 节点降级时停下全部作业，不写状态，见 {@link JobRuntime#abandon(long)}；所有作业共用一个截止时间。 */
+    public void abandonAll(long timeoutMs) {
+        List<JobRuntime> snapshot = jobs();
+        long deadline = System.currentTimeMillis() + Math.max(100, timeoutMs);
+        for (JobRuntime runtime : snapshot) {
+            long remaining = Math.max(100, deadline - System.currentTimeMillis());
+            try {
+                runtime.abandon(remaining);
+            } catch (Exception e) {
+                logger.warn("[DBSYNCER][{}] stop for demotion failed: {}", runtime.name(), e.getMessage());
+            }
+        }
+    }
+
     private long runningCount() {
         long count = 0;
         for (JobRuntime runtime : runtimes.values()) {

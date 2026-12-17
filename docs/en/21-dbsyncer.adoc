@@ -1,0 +1,211 @@
+[[dbsyncer-chapter]]
+== Data sync (dbsyncer)
+
+dbsyncer is built into dbserver. It keeps the instance database in step with a source database:
+
+* sources: MySQL 8.4 (ROW binlog) or PostgreSQL (logical replication);
+* method: one full snapshot, then a continuous stream of `INSERT`, `UPDATE` and `DELETE`; MySQL DDL in the binlog is applied too;
+* target: the embedded DuckDB on a single node, or DuckLake in a moraine cluster, where it runs on the primary only and resumes by itself after a primary change.
+
+What to sync is described in one YAML file. Jobs are started, stopped and watched through the `/dbsyncer/*` endpoints on the management port, or on the **Data Sync** page in dbdesk.
+
+This chapter covers MySQL 8.4: preparing the source, a quick start, clusters, dbdesk and troubleshooting. Every YAML key, the endpoint details, type mapping and DDL handling are in link:../../dbsyncer/README.md[dbsyncer/README.md] (Chinese).
+
+[[dbsyncer-capabilities]]
+=== Capabilities and limits
+
+[cols="1,3",options="header"]
+|===
+| Item | Description
+
+| MySQL version
+| The 8.4 series only (tested on 8.4.13). 8.0 and earlier, and 9.x, are not supported.
+
+| Consistency
+| The checkpoint commits in the same transaction as the target data: after a restart, a lost connection or a primary change, sync continues from the checkpoint with nothing lost and nothing applied twice. A failed write never moves the checkpoint; when the retries run out the job pauses until someone looks at it.
+
+| Checkpoint
+| With GTID on the source, the job resumes from the set of applied GTIDs, so after a source failover you point the job at the new source and start it again. Without GTID it resumes from a binlog file and position, which is valid only on the server that wrote it.
+
+| Types
+| Every MySQL type maps to a target type, and the snapshot and the change stream produce the same value (checked type by type). `DECIMAL` wider than 38 digits is stored as exact text.
+
+| DDL
+| `ALTER TABLE` adding, dropping, modifying (including `FIRST`/`AFTER`) and renaming columns, and `CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE`, are applied automatically. DDL run on the source while the job was stopped is replayed in order when it resumes.
+
+| Large transactions
+| A source transaction larger than `batch.maxBufferedBytes` spills to a temporary file and still commits as one target transaction.
+
+| Tables without a primary key
+| Supported: UPDATE and DELETE find one row by its full before-image. Many updates on a large table are slow; add a key, or set `primaryKey` in the configuration.
+
+| Clusters
+| moraine clusters only, with dbsyncer running on the primary. Direct mode (no primary) is not supported.
+
+| Writers
+| dbsyncer must be the only writer of its target tables.
+|===
+
+[[dbsyncer-mysql-prepare]]
+=== MySQL 8.4 checklist
+
+Source `my.cnf` (most of these are already the 8.4 defaults; check each one):
+
+[source,ini]
+----
+server_id = 1                     # keep it below 100000 (job binlog server ids are above that)
+log_bin = binlog                  # on by default in 8.4
+binlog_format = ROW               # default
+binlog_row_image = FULL           # default; MINIMAL/NOBLOB are rejected
+binlog_transaction_compression = OFF   # default; ON is rejected
+binlog_row_value_options =        # empty by default; PARTIAL_JSON is rejected
+gtid_mode = ON                    # recommended
+enforce_gtid_consistency = ON
+binlog_expire_logs_seconds = 604800    # keep binlogs at least as long as a job may stay stopped
+----
+
+Check:
+
+[source,sql]
+----
+SELECT @@version, @@server_id, @@log_bin, @@binlog_format, @@binlog_row_image,
+       @@binlog_transaction_compression, @@binlog_row_value_options,
+       @@gtid_mode, @@binlog_expire_logs_seconds;
+----
+
+Sync account:
+
+[source,sql]
+----
+CREATE USER 'sync_user'@'%' IDENTIFIED BY '...';
+GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
+GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
+GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- recommended: check for long statements before the snapshot lock
+----
+
+* `RELOAD` is required: the snapshot uses `FLUSH TABLES WITH READ LOCK` to line up the snapshot with the binlog position. The lock is held for milliseconds, but it waits for running statements to finish, so the job first postpones the lock while any statement has run longer than `snapshot.longQueryGuardSeconds` (10 s by default). Grant `PROCESS` so it can see them.
+* 8.4 uses `caching_sha2_password` by default. Without SSL, the JDBC URL needs `allowPublicKeyRetrieval=true`.
+* The binlog connection is not encrypted. Across an untrusted network, use a private link or a tunnel.
+* With `binlog_do_db`/`binlog_ignore_db` on the source, the synced databases must be allowed; otherwise the job fails at start.
+* Keep the source and dbserver clocks in sync (NTP): lag in seconds subtracts the source commit time from dbserver's clock.
+
+[[dbsyncer-quickstart]]
+=== Quick start
+
+. Write the sync configuration `conf/dbsyncer.yml`:
++
+[source,yaml]
+----
+version: 1
+connections:
+  shop:
+    type: mysql
+    url: jdbc:mysql://10.0.0.5:3306/shop?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&allowPublicKeyRetrieval=true&useSSL=false
+    username: sync_user
+    password: "..."
+targets:
+  lake:
+    schema: sync                  # target schema
+jobs:
+  - name: shop_orders
+    source: shop
+    target: lake
+    mode: snapshot+cdc            # snapshot, then changes
+    tables:
+      include:
+        - match: "shop.orders"
+        - match: "shop.order_item_*"   # glob; regular expressions work too
+----
+
+. Enable it in `dbserver.conf` (the management port must be on):
++
+[source,properties]
+----
+plugin-dbsyncer.config=conf/dbsyncer.yml
+----
+
+. Restart dbserver and start the job:
++
+[source,bash]
+----
+BASE=http://127.0.0.1:8080/dbsyncer          # 8080 is port_x
+curl -s -X POST $BASE/validate               # check the configuration
+curl -s -X POST $BASE/jobs/shop_orders/start # the first start takes a snapshot
+curl -s $BASE/jobs/shop_orders               # state, checkpoint, lag
+----
+
+. Query the result: `SELECT count(*) FROM sync.orders;`
+
+Step 3 can also be done on the dbdesk **Data Sync** page, see <<dbsyncer-dbdesk>>.
+
+A job goes through `STARTING`, `SNAPSHOT` and `STREAMING`. `PAUSED` means a write or a DDL failed and the job waits for someone; `FAILED` means it cannot continue (for example, the binlog it needs was purged). See `lastError`.
+
+[[dbsyncer-cluster]]
+=== Clusters
+
+Every node of a moraine cluster (<<cluster-chapter>>) uses the same `plugin-dbsyncer.config`. dbsyncer runs on the primary only:
+
+* members do not sync; their `/dbsyncer/status` returns `enabled:false` with the reason `cluster member; dbsyncer runs on the primary node`;
+* when the primary fails or loses its lease, its jobs stop without writing any state, and the new primary resumes them from their checkpoints, with no manual start;
+* in tests, writing resumed 5–9 seconds after a primary change, and the changes made in between caught up with nothing lost or duplicated;
+* the target is DuckLake, which has no primary key constraints: dbsyncer folds each batch into net changes per key and writes one `DELETE` and one `INSERT` per table. Jobs with a snapshot check the number of deleted rows and pause if the target no longer matches the checkpoint, rather than moving on silently;
+* DuckLake data inlining stays on, so small transactions are still written as inlined data.
+
+Manage jobs on the primary. To find it, read `GET /cluster` on any node's management port:
+
+[source,json]
+----
+{"mode":"moraine","node":"node-a","role":"MEMBER",
+ "primary":{"node":"node-b","address":"10.0.0.2:5432","term":4}}
+----
+
+`address` is the primary's PG address; there is no `primary` while an election is in progress. A single node returns `{"mode":"single"}`.
+
+[[dbsyncer-dbdesk]]
+=== Using dbdesk
+
+Connect dbdesk to the instance with its management port. The **Data Sync** menu item is enabled when the instance runs dbsyncer or belongs to a cluster.
+
+* The line at the top says where the sync runs: single node, cluster primary (with the term), cluster member (with the primary's id and address), or electing. A member shows no jobs; connect to the primary instead. If the page stays open on a member that later becomes the primary, the jobs appear by themselves.
+* The job table shows state, mode, source, lag in seconds and bytes, events read and written, the checkpoint (the GTID set when there is one), and the last error or failed DDL.
+* Each row has **Start**, **Stop** and **Resync**. Resync drops and recreates every target table of the job and takes a new full snapshot (briefly holding a global read lock on MySQL). It asks for confirmation and works on stopped jobs only.
+* Click a job for its details: target, start and stop times, binlog position and GTID set, insert/update/delete counts, snapshot progress per table, and the last 20 runs.
+* **Refresh**, **Refresh every 5 s** (on by default), **Validate config**, **Reload config**. After a reload, jobs removed from the configuration keep running until you stop them.
+
+[[dbsyncer-operations]]
+=== Monitoring and troubleshooting
+
+[cols="1,3",options="header"]
+|===
+| Symptom | What to do
+
+| `PAUSED`, `lastError` is a write error
+| The write retries ran out; the checkpoint stays at the last good batch. Fix the cause (target table changed, disk full, ...) and start the job again; it replays from the checkpoint.
+
+| `PAUSED` with a `lastFailedDdl`
+| That DDL cannot be applied to the target (for example, changing the type of a primary key column). Adjust the target table or the configuration and start again; resync if needed.
+
+| `FAILED`: binlog purged, or the checkpoint is ahead of the source
+| The binlog after the checkpoint is gone (or the job now points at a source without those transactions). Only a resync helps; raise `binlog_expire_logs_seconds`.
+
+| The snapshot does not start; the log mentions long statements
+| A statement on the source has run longer than `snapshot.longQueryGuardSeconds`, so the lock is postponed. Wait for it or change the setting; after the lock attempts run out the job fails and lists those statements.
+
+| In a cluster, the job pauses saying keys are missing from the target
+| The target no longer matches the checkpoint (something else wrote to the table). Stop the job and resync.
+
+| Lag keeps growing
+| Check that `eventsRead` and `eventsApplied` still grow. If writing is slow, raise `batch.flushIntervalMs` and `batch.maxRows`.
+|===
+
+dbsyncer log lines start with `[DBSYNCER]`, and lines about one job with `[DBSYNCER][job name]`.
+
+[[dbsyncer-limits]]
+=== Limits
+
+* MySQL sources: the 8.4 series only. For PostgreSQL sources see link:../../dbsyncer/README.md[dbsyncer/README.md].
+* Resync works on a whole job; one table cannot be reloaded on its own.
+* Clusters: moraine only (with a primary). Jobs cannot be managed on a member, and dbdesk shows the primary's address but cannot switch to it.
+* Only dbsyncer may write to its target tables.
+* The management port has no authentication; expose it on internal networks only.
+* For MySQL sync through Flink (Flink CDC plus dbflink-sinker) see <<flink-chapter>>.

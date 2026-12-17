@@ -1,5 +1,6 @@
 package org.slackerdb.dbmoraine.cluster;
 
+import org.slackerdb.dbmoraine.lease.LeaderInfo;
 import org.slackerdb.dbmoraine.lease.LeaseListener;
 import org.slackerdb.dbmoraine.lease.LeaseManager;
 import org.slackerdb.dbmoraine.lease.NodeRole;
@@ -9,6 +10,7 @@ import org.slackerdb.dbmoraine.lease.S3LeaseStore;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -155,6 +157,16 @@ public final class ClusterNode implements LeaseListener, AutoCloseable {
     /** 当前角色，供管理接口与测试使用。 */
     public NodeRole role() {
         return lease == null ? NodeRole.STANDBY : lease.role();
+    }
+
+    /** 本节点的 ID（租约里的 holder）。 */
+    public String nodeId() {
+        return config.nodeId();
+    }
+
+    /** 当前主节点（本节点是主节点时是自己）；选主期间为空。供管理接口显示。 */
+    public Optional<LeaderInfo> leader() {
+        return lease == null ? Optional.empty() : lease.leader();
     }
 
     @Override

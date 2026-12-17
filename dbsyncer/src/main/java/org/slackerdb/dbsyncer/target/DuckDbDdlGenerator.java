@@ -100,6 +100,10 @@ public final class DuckDbDdlGenerator {
      */
     public static List<String> primaryKeyMismatch(Connection connection, TargetTable table)
             throws SQLException {
+        if (DuckDbTarget.isLake(connection, table.catalog)) {
+            // DuckLake 没有主键约束：目标表上不建主键，主键只在 dbsyncer 的映射里（来自源表或配置）
+            return List.of();
+        }
         List<String> actual = primaryKeyColumns(connection, table);
         Set<String> expected = new LinkedHashSet<>();
         for (String column : table.primaryKey) {
@@ -153,7 +157,8 @@ public final class DuckDbDdlGenerator {
         for (TargetTable.TargetColumn column : table.columns) {
             definitions.add(SqlIdentifiers.quote(column.name()) + " " + column.duckType());
         }
-        if (!table.primaryKey.isEmpty()) {
+        // DuckLake 不支持主键约束（Not implemented）：主键只记在 dbsyncer 的映射里，写入按它定位
+        if (!table.primaryKey.isEmpty() && !DuckDbTarget.isLake(connection, table.catalog)) {
             List<String> pk = new ArrayList<>();
             for (String column : table.primaryKey) {
                 pk.add(SqlIdentifiers.quote(column));

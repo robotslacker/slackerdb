@@ -56,6 +56,8 @@ public final class DbSyncerModule {
     private volatile boolean started;
     private volatile boolean stopping;
     private volatile boolean closed;
+    /** 上一任主节点失去租约时仍在运行、由本节点续传的作业（单机实例为空）。 */
+    private final List<String> resumedJobs;
 
     public DbSyncerModule(Javalin app, Logger logger, DuckDbHost host, Map<String, String> properties)
             throws DbSyncerConfigException {
@@ -96,7 +98,9 @@ public final class DbSyncerModule {
         this.stateStore = new SyncStateStore(stateConnection, host.catalog());
         try {
             stateStore.initialize();
-            stateStore.recoverInterruptedJobs();
+            List<String> interrupted = stateStore.recoverInterruptedJobs(host.resumesInterruptedJobs()
+                    ? "interrupted by a primary change; resumed by the new primary" : "server restart");
+            this.resumedJobs = host.resumesInterruptedJobs() ? List.copyOf(interrupted) : List.of();
         } catch (SQLException e) {
             closeQuietly(stateConnection);
             throw new DbSyncerConfigException("plugin-dbsyncer.config",
@@ -127,6 +131,18 @@ public final class DbSyncerModule {
 
     public static String disabledReason(Map<String, String> properties, boolean readOnly,
                                         boolean managementEnabled) {
+        return disabledReason(properties, readOnly, managementEnabled, false);
+    }
+
+    /**
+     * @param clusterMember 本节点是 moraine 集群的成员：dbsyncer 只在主节点运行（同一份 binlog 只能有一个消费者），
+     *                      换主后由新主节点从湖里的检查点续传
+     */
+    public static String disabledReason(Map<String, String> properties, boolean readOnly,
+                                        boolean managementEnabled, boolean clusterMember) {
+        if (value(properties, "config") != null && clusterMember) {
+            return "cluster member; dbsyncer runs on the primary node";
+        }
         if (readOnly) {
             return "read-only instance (access_mode=READ_ONLY)";
         }
@@ -150,8 +166,27 @@ public final class DbSyncerModule {
         started = true;
         if (autoStart) {
             jobManager.startAutoStart();
-        } else {
+        } else if (resumedJobs.isEmpty()) {
             logger.info("[DBSYNCER] autoStart=false; all jobs stay STOPPED");
+        }
+        // 集群换主：上一任主节点上还在运行的作业由本节点从检查点续传，与 autoStart 无关——
+        // 它们是操作者启动的，换主不应让它们停下来。
+        for (String name : resumedJobs) {
+            JobRuntime runtime = jobManager.job(name);
+            if (runtime == null || runtime.orphaned()) {
+                logger.warn("[DBSYNCER][{}] was running on the previous primary but is no longer configured here;"
+                        + " not resumed", name);
+                continue;
+            }
+            if (runtime.state().isRunning()) {
+                continue;
+            }
+            try {
+                logger.info("[DBSYNCER][{}] resuming from its checkpoint after a primary change", name);
+                jobManager.start(name, false);
+            } catch (Exception e) {
+                logger.error("[DBSYNCER][{}] resume after a primary change failed: {}", name, e.getMessage(), e);
+            }
         }
         logger.info("[DBSYNCER] started: config={}, jobs={}, autoStart={}",
                 configPath, jobManager.jobs().size(), autoStart);
@@ -171,6 +206,29 @@ public final class DbSyncerModule {
         started = false;
         closed = true;
         logger.info("[DBSYNCER] stopped.");
+    }
+
+    /** 集群降级时停作业的上限：ClusterNode 只给实例 demote_timeout_ms（默认 5 秒）停下来，超时就结束进程。 */
+    static final long DEMOTION_STOP_TIMEOUT_MS = 2_000;
+
+    /**
+     * 本节点失去租约、正在降级：停掉作业，但不写任何状态。
+     *
+     * <p>本节点已不是写者，写入会被 fence；而且作业要保持湖里的运行态，新主节点才会从检查点续传它们。
+     * 内存里尚未提交的批次直接丢弃：检查点没有推进，新主节点从检查点重放。</p>
+     */
+    public void stopForDemotion() {
+        if (closed) {
+            return;
+        }
+        stopping = true;
+        logger.info("[DBSYNCER] demoting: stopping jobs without writing state; the new primary resumes them");
+        jobManager.abandonAll(Math.min(stopTimeoutMs, DEMOTION_STOP_TIMEOUT_MS));
+        target.close(1_000);
+        closeQuietly(stateConnection);
+        started = false;
+        closed = true;
+        logger.info("[DBSYNCER] stopped for demotion.");
     }
 
     public boolean isStarted() {

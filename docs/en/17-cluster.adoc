@@ -407,7 +407,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB: 
 
 ==== Operations and troubleshooting
 
-* **Which node is primary**: the latest `is primary for term` / `serves as a member of term` / `leaves term` line in each node's log, or the lease object on S3 (JSON with the holder, term, PG address, REST address and build).
+* **Which node is primary**: `GET /cluster` on any node's management port (this node's role and the current primary's id, PG address and term, see <<dbsyncer-cluster>>); or the latest `is primary for term` / `serves as a member of term` / `leaves term` line in each node's log, or the lease object on S3 (JSON with the holder, term, PG address, REST address and build).
 * **Lease log**: lines starting with `[LEASE]` go to the process's standard output for the service manager to collect (for example `journalctl`). A failed lease read or write logs `cannot reach the lease store: <reason>`, and recovery logs `reaches the lease store again`.
 * **A member does not join**: `Joining primary ... over REST failed (attempt N); retrying in M s: <reason>` gives the reason. The usual ones are an unreachable REST port (firewall, the host address picked from the wrong interface), a wrong token, or a different build (`Not joining primary`). Until it joins, the node keeps forwarding and its clients keep working.
 * **REST service restarts**: `The REST service at ... is not reachable; restart` means the primary found its REST service stopped and restarted it; `still not reachable; giving term N up` means the restart failed and it gave the term up.

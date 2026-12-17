@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * MySQL DDL → 目标 DuckDB 的直接应用器。
@@ -22,7 +24,18 @@ public final class MySqlDdlApplier {
 
     @FunctionalInterface
     public interface MappingFactory {
+        /** 按源库当前结构建映射；不命中规则时返回 null。 */
         TableMapping create(String schema, String table) throws Exception;
+
+        /** 按给定结构（从 CREATE TABLE 语句解析）建映射；不命中规则时返回 null。 */
+        default TableMapping create(SourceTable layout) throws Exception {
+            return create(layout.schema, layout.table);
+        }
+
+        /** 库的默认字符集（CREATE TABLE 没写表字符集时继承它）；未知时返回 null。 */
+        default String databaseCharset(String schema) throws Exception {
+            return null;
+        }
     }
 
     private final List<TableMapping> mappingList;
@@ -43,7 +56,11 @@ public final class MySqlDdlApplier {
     /** DDL 与检查点在同一 DuckDB 事务内提交，避免 DDL 已生效但位点未推进。 */
     public void applyAtomically(String defaultDatabase, String sql, String jobName, TxPosition position)
             throws Exception {
-        writer.applyDdlTransaction(jobName, position, () -> apply(defaultDatabase, sql));
+        writer.applyDdlTransaction(jobName, position, () -> {
+            apply(defaultDatabase, sql);
+            // 结构与检查点同一事务：续传时按检查点时刻的结构解码，见 SyncStateStore 的 v$dbsync_schema。
+            writer.saveSourceLayouts(jobName, mappingList);
+        });
     }
 
     public void apply(String defaultDatabase, String sql) throws Exception {
@@ -149,7 +166,19 @@ public final class MySqlDdlApplier {
                     existing.jobName(), schema, parts[1]);
             return;
         }
-        TableMapping mapping = mappingFactory.create(schema, parts[1]);
+        // 按语句里的列定义建映射，而不是回源库读当前结构：binlog 落后于源库时（停机后续传、
+        // 迁移脚本里 CREATE 后紧跟 ALTER），当前结构可能已经包含后面的 ALTER，
+        // 建表之后、ALTER 之前的行会被解错，重放 ALTER 时也会因为"列已存在"而失败。
+        String afterName = body.substring(firstTableTokenEnd(body)).trim();
+        SourceTable parsed = parseCreate(schema, parts[1], afterName, mappingFactory.databaseCharset(schema));
+        TableMapping mapping;
+        if (parsed != null) {
+            mapping = mappingFactory.create(parsed);
+        } else {
+            logger.warn("[DBSYNCER] CREATE TABLE {}.{} has no parsable column list (LIKE / AS SELECT ...);"
+                    + " using the current source structure", schema, parts[1]);
+            mapping = mappingFactory.create(schema, parts[1]);
+        }
         if (mapping == null) {
             logger.info("[DBSYNCER] CREATE TABLE ignored, table does not match include rules: {}.{}",
                     schema, parts[1]);
@@ -159,6 +188,158 @@ public final class MySqlDdlApplier {
         register(mapping);
         logger.info("[DBSYNCER][{}] applied CREATE TABLE {} -> {}",
                 mapping.jobName(), mapping.source().qualifiedName(), mapping.target().qualifiedName());
+    }
+
+    /** {@code CREATE TABLE} 之后表名的结束位置（表名可能紧跟 "("）。 */
+    private static int firstTableTokenEnd(String body) {
+        String token = firstToken(body);
+        int paren = token.indexOf('(');
+        return paren >= 0 ? body.indexOf(token) + paren : body.indexOf(token) + token.length();
+    }
+
+    private static final Pattern GENERATED = Pattern.compile("(?i)\\b(?:generated\\s+always\\s+)?as\\s*\\(");
+    private static final Pattern OPTION_CHARSET = Pattern.compile(
+            "(?i)\\b(?:default\\s+)?(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern OPTION_COLLATE = Pattern.compile("(?i)\\b(?:default\\s+)?collate\\s*=?\\s*[`'\"]?(\\w+)");
+
+    /**
+     * 解析 {@code CREATE TABLE} 表名之后的部分：{@code (列定义, 约束...) 表选项}。
+     * {@code LIKE}、{@code AS SELECT}、没有列清单或解析失败时返回 null（调用方回退到读源库当前结构）。
+     */
+    static SourceTable parseCreate(String schema, String table, String afterName, String databaseCharset) {
+        String text = afterName.trim();
+        if (!text.startsWith("(")) {
+            return null;
+        }
+        int close = matchingParen(text, 0);
+        if (close < 0) {
+            return null;
+        }
+        String inside = text.substring(1, close);
+        String options = text.substring(close + 1);
+        if (Pattern.compile("(?i)\\b(select|like)\\b").matcher(stripQuoted(options)).find()) {
+            return null;
+        }
+        SourceTable layout = new SourceTable(schema, table, "mysql");
+        Matcher charset = OPTION_CHARSET.matcher(options);
+        Matcher collate = OPTION_COLLATE.matcher(options);
+        layout.defaultCharset = charset.find() ? charset.group(1).toLowerCase(Locale.ROOT)
+                : collate.find() ? charsetOfCollation(collate.group(1))
+                : databaseCharset == null ? "utf8mb4" : databaseCharset.toLowerCase(Locale.ROOT);
+        List<String> inlinePk = new ArrayList<>();
+        List<String> tablePk = new ArrayList<>();
+        for (String raw : splitClauses(inside)) {
+            String element = raw.trim();
+            if (element.isEmpty()) {
+                continue;
+            }
+            String lower = element.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("constraint ")) {
+                int pk = lower.indexOf("primary key");
+                if (pk >= 0) {
+                    tablePk.addAll(keyColumns(element.substring(pk + "primary key".length())));
+                }
+                continue;
+            }
+            if (lower.startsWith("primary key")) {
+                tablePk.addAll(keyColumns(element.substring("primary key".length())));
+                continue;
+            }
+            if (lower.startsWith("key ") || lower.startsWith("key(") || lower.startsWith("index ")
+                    || lower.startsWith("index(") || lower.startsWith("unique ") || lower.startsWith("unique(")
+                    || lower.startsWith("fulltext ") || lower.startsWith("spatial ")
+                    || lower.startsWith("foreign key") || lower.startsWith("check ") || lower.startsWith("check(")) {
+                continue;
+            }
+            String nameToken = firstToken(element);
+            String definition = element.substring(nameToken.length()).trim();
+            if (definition.isEmpty()) {
+                return null;
+            }
+            SourceTable.SourceColumn column = sourceColumn(unquote(nameToken), definition, layout);
+            String plain = stripQuoted(definition);
+            column.generated = GENERATED.matcher(plain).find();
+            if (plain.toLowerCase(Locale.ROOT).contains("primary key")) {
+                inlinePk.add(column.name);
+            }
+            layout.columns.add(column);
+        }
+        if (layout.columns.isEmpty()) {
+            return null;
+        }
+        for (String pk : tablePk.isEmpty() ? inlinePk : tablePk) {
+            SourceTable.SourceColumn column = layout.column(pk);
+            if (column == null) {
+                return null;
+            }
+            layout.primaryKey.add(column.name);
+        }
+        return layout;
+    }
+
+    /** {@code (a, b(10) DESC)} → [a, b]。 */
+    private static List<String> keyColumns(String text) {
+        String value = text.trim();
+        int open = value.indexOf('(');
+        int close = open < 0 ? -1 : matchingParen(value, open);
+        List<String> result = new ArrayList<>();
+        if (close < 0) {
+            return result;
+        }
+        for (String part : splitClauses(value.substring(open + 1, close))) {
+            String token = firstToken(part.trim());
+            int paren = token.indexOf('(');
+            result.add(unquote(paren > 0 ? token.substring(0, paren) : token));
+        }
+        return result;
+    }
+
+    private static int matchingParen(String text, int open) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 去掉引号里的内容（默认值、注释里的关键字不算数）。 */
+    private static String stripQuoted(String text) {
+        StringBuilder result = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                result.append("''");
+                continue;
+            }
+            result.append(c);
+        }
+        return result.toString();
     }
 
     private void applyRename(String defaultDatabase, String rest) throws Exception {
@@ -276,13 +457,13 @@ public final class MySqlDdlApplier {
             String name = firstToken(body);
             String columnName = unquote(name);
             PositionClause position = splitPosition(body.substring(name.length()).trim());
-            String type = cleanType(position.definition());
             if (mapping.target().target(columnName) != null) {
-                alterType(mapping, columnName, type);
+                alterType(mapping, columnName, position.definition());
                 repositionSource(mapping, columnName, position);
                 return;
             }
-            SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, type);
+            SourceTable.SourceColumn sourceColumn = sourceColumn(columnName, position.definition(),
+                    mapping.source());
             // 行事件是按「表的列顺序」按位置解码的，新增列必须落到它在源表里的真实下标，
             // 否则 AFTER/FIRST 之后的所有列都会错位（静默写错列）。
             mapping.source().columns.add(insertionIndex(mapping.source(), position), sourceColumn);
@@ -321,7 +502,7 @@ public final class MySqlDdlApplier {
             String token = firstToken(body);
             String name = unquote(token);
             PositionClause position = splitPosition(body.substring(token.length()).trim());
-            alterType(mapping, name, cleanType(position.definition()));
+            alterType(mapping, name, position.definition());
             repositionSource(mapping, name, position);
             return;
         }
@@ -341,7 +522,7 @@ public final class MySqlDdlApplier {
                 mapping.target().rename(oldName, newName);
                 renameSource(mapping, oldName, newName);
             }
-            alterType(mapping, newName, cleanType(position.definition()));
+            alterType(mapping, newName, position.definition());
             repositionSource(mapping, newName, position);
             return;
         }
@@ -363,6 +544,26 @@ public final class MySqlDdlApplier {
             return;
         }
         String lowerClause = lower;
+        // CONVERT TO 改写所有字符列的字符集（binlog 解码按列字符集进行，必须跟上）。
+        Matcher convert = CONVERT_CHARSET.matcher(clause);
+        if (convert.find()) {
+            String charset = convert.group(1).toLowerCase(Locale.ROOT);
+            mapping.source().defaultCharset = charset;
+            for (SourceTable.SourceColumn column : mapping.source().columns) {
+                if (isCharacterType(column)) {
+                    column.characterSet = charset;
+                }
+            }
+            logger.info("[DBSYNCER][{}] {}: character columns now decode as {}", mapping.jobName(), clause, charset);
+            return;
+        }
+        // 表的默认字符集只影响之后新增/修改的字符列。
+        String tableCharset = tableCharset(clause);
+        if (tableCharset != null) {
+            mapping.source().defaultCharset = tableCharset;
+            logger.info("[DBSYNCER][{}] table default charset is now {}: {}", mapping.jobName(), tableCharset, clause);
+            return;
+        }
         if (lowerClause.startsWith("engine") || lowerClause.startsWith("default charset")
                 || lowerClause.startsWith("character set") || lowerClause.startsWith("collate")
                 || lowerClause.startsWith("comment") || lowerClause.startsWith("auto_increment")
@@ -378,7 +579,8 @@ public final class MySqlDdlApplier {
         throw new UnsupportedOperationException("unsupported ALTER TABLE clause: " + clause);
     }
 
-    private void alterType(TableMapping mapping, String column, String type) throws Exception {
+    /** @param definition 列定义原文（类型 + 字符集/默认值等属性，不含 FIRST/AFTER） */
+    private void alterType(TableMapping mapping, String column, String definition) throws Exception {
         TargetTable.TargetColumn targetColumn = mapping.target().target(column);
         if (targetColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in target");
@@ -387,7 +589,7 @@ public final class MySqlDdlApplier {
         if (sourceColumn == null) {
             throw new UnsupportedOperationException("column [" + column + "] does not exist in source metadata");
         }
-        SourceTable.SourceColumn updated = sourceColumn(column, type);
+        SourceTable.SourceColumn updated = sourceColumn(column, definition, mapping.source());
         replaceSource(mapping, updated);
         String duckType = TypeMapper.map("mysql", updated);
         boolean primaryKey = mapping.target().primaryKey.stream()
@@ -436,7 +638,13 @@ public final class MySqlDdlApplier {
         return mappings.get((schema + "." + parts[1]).toLowerCase(Locale.ROOT));
     }
 
-    private static SourceTable.SourceColumn sourceColumn(String name, String typeDefinition) {
+    /**
+     * DDL 里的列定义 → 源列元数据。
+     *
+     * @param definition 列定义原文（类型 + 属性），字符集从这里取；没写时字符列继承表的默认字符集
+     */
+    static SourceTable.SourceColumn sourceColumn(String name, String definition, SourceTable table) {
+        String typeDefinition = cleanType(definition);
         String base = typeDefinition;
         int paren = base.indexOf('(');
         if (paren > 0) {
@@ -459,10 +667,68 @@ public final class MySqlDdlApplier {
                 } catch (NumberFormatException ignored) {
                 }
             }
+        } else if (isDecimal(base)) {
+            // MySQL 的 DECIMAL 不写精度时就是 DECIMAL(10,0)，与快照路径读到的元数据一致。
+            size = 10;
         }
         SourceTable.SourceColumn column = new SourceTable.SourceColumn(name, base, Types.OTHER, size, scale);
         column.typeDefinition = typeDefinition;
+        if (isCharacterType(column)) {
+            String charset = columnCharset(definition);
+            column.characterSet = charset != null ? charset : table == null ? null : table.defaultCharset;
+        }
         return column;
+    }
+
+    private static final Pattern COLUMN_CHARSET = Pattern.compile(
+            "(?i)\\b(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern COLUMN_COLLATE = Pattern.compile("(?i)\\bcollate\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern CONVERT_CHARSET = Pattern.compile(
+            "(?i)^\\s*convert\\s+to\\s+(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern TABLE_CHARSET = Pattern.compile(
+            "(?i)^\\s*(?:default\\s+)?(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern TABLE_COLLATE = Pattern.compile(
+            "(?i)^\\s*(?:default\\s+)?collate\\s*=?\\s*[`'\"]?(\\w+)");
+
+    /** 列定义里显式的字符集；只写了排序规则时取排序规则的字符集前缀（{@code gbk_chinese_ci} → gbk）。 */
+    static String columnCharset(String definition) {
+        Matcher charset = COLUMN_CHARSET.matcher(definition);
+        if (charset.find()) {
+            return charset.group(1).toLowerCase(Locale.ROOT);
+        }
+        Matcher collate = COLUMN_COLLATE.matcher(definition);
+        return collate.find() ? charsetOfCollation(collate.group(1)) : null;
+    }
+
+    /** {@code [DEFAULT] CHARACTER SET|CHARSET [=] x} 或 {@code [DEFAULT] COLLATE [=] y}；不是这类子句返回 null。 */
+    static String tableCharset(String clause) {
+        Matcher charset = TABLE_CHARSET.matcher(clause);
+        if (charset.find()) {
+            return charset.group(1).toLowerCase(Locale.ROOT);
+        }
+        Matcher collate = TABLE_COLLATE.matcher(clause);
+        return collate.find() ? charsetOfCollation(collate.group(1)) : null;
+    }
+
+    /** MySQL 的排序规则名都以字符集名开头：{@code utf8mb4_0900_ai_ci}、{@code latin1_swedish_ci}、{@code binary}。 */
+    private static String charsetOfCollation(String collation) {
+        String lower = collation.toLowerCase(Locale.ROOT);
+        int underscore = lower.indexOf('_');
+        return underscore > 0 ? lower.substring(0, underscore) : lower;
+    }
+
+    private static boolean isDecimal(String base) {
+        return switch (base) {
+            case "decimal", "numeric", "dec", "fixed" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isCharacterType(SourceTable.SourceColumn column) {
+        return switch (TypeMapper.mysqlBaseType(column)) {
+            case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set" -> true;
+            default -> false;
+        };
     }
 
     private static String cleanType(String type) {
@@ -478,6 +744,16 @@ public final class MySqlDdlApplier {
         value = cut(value, " after ");
         value = cut(value, " collate ");
         value = cut(value, " character set ");
+        value = cut(value, " charset ");
+        value = cut(value, " generated ");
+        value = cut(value, " as (");
+        value = cut(value, " as(");
+        value = cut(value, " visible");
+        value = cut(value, " invisible");
+        value = cut(value, " srid ");
+        value = cut(value, " check ");
+        value = cut(value, " check(");
+        value = cut(value, " references ");
         return value.trim();
     }
 

@@ -29,4 +29,7 @@ public interface DdlWriter {
     void applyDdlTransaction(String jobName, TxPosition position, DdlAction action) throws SQLException;
 
     void prepare(List<TableMapping> mappings) throws SQLException;
+
+    /** 保存映射的源表结构；在 {@link #applyDdlTransaction} 内调用时与 DDL、检查点一起提交。 */
+    void saveSourceLayouts(String jobName, java.util.Collection<TableMapping> mappings) throws SQLException;
 }

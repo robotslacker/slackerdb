@@ -436,6 +436,9 @@ public class DBInstanceX {
         // 轻量存活检查：供启动器与客户端轮询，刻意不做 /status 那套重逻辑
         this.managementApp.unsafe.routes.get("/health", ctx -> ctx.json(getHealthJson()));
 
+        // 集群角色：本节点 ID、本实例是主节点还是成员、当前主节点。只读内存状态，可轮询。
+        this.managementApp.unsafe.routes.get("/cluster", ctx -> ctx.json(getClusterJson()));
+
         // 终止会话（HTTP 版）：UI/自动化使用；TCP 管理协议的 KILL 保留给 CLI/运维脚本。
         // 会话号接受十六进制短写（如 1a2b3c4d，可带 0x），也兼容十进制数字。
         this.managementApp.unsafe.routes.post("/sessions/{sessionId}/kill", ctx -> {
@@ -565,10 +568,12 @@ public class DBInstanceX {
         this.dbSyncerDisabledReason = DbSyncerModule.disabledReason(
                 serverConfiguration.getPluginProperties(),
                 serverConfiguration.getAccess_mode().equalsIgnoreCase("READ_ONLY"),
-                serverConfiguration.getPortX() >= 0);
+                serverConfiguration.getPortX() >= 0,
+                dbInstance.isClusterMember());
         if (this.dbSyncerDisabledReason != null) {
             this.logger.info("[SERVER][DBSYNCER   ] dbsyncer capability is not available: {}",
                     this.dbSyncerDisabledReason);
+            registerDbSyncerDisabledStatus();
             return;
         }
 
@@ -584,6 +589,16 @@ public class DBInstanceX {
                 public String catalog() {
                     return dbInstance.instanceName;
                 }
+
+                @Override
+                public String sqlState(java.sql.SQLException error) {
+                    return org.slackerdb.dbserver.sql.SqlStateMapper.fromException(error);
+                }
+
+                @Override
+                public boolean resumesInterruptedJobs() {
+                    return dbInstance.isClusterPrimary();
+                }
             };
             module = new DbSyncerModule(this.managementApp, this.logger, host,
                     serverConfiguration.getPluginProperties());
@@ -598,6 +613,54 @@ public class DBInstanceX {
             this.logger.error("[SERVER][DBSYNCER   ] dbsyncer startup failed.", e);
             throw new ServerException("dbsyncer startup failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 没有 dbsyncer 能力时 {@code /dbsyncer/status} 仍然应答，说明原因（例如集群成员：同步在主节点上运行），
+     * 其他 {@code /dbsyncer/*} 端点不存在（404）。
+     */
+    private void registerDbSyncerDisabledStatus() {
+        if (this.managementApp == null) {
+            return;
+        }
+        this.managementApp.unsafe.routes.get(DbSyncerModule.ROUTE_PREFIX + "/status", ctx -> {
+            JSONObject data = new JSONObject();
+            data.put("enabled", false);
+            data.put("contractVersion", DbSyncerModule.CONTRACT_VERSION);
+            data.put("reason", this.dbSyncerDisabledReason);
+            JSONObject envelope = new JSONObject();
+            envelope.put("retCode", 0);
+            envelope.put("retMsg", "OK");
+            envelope.put("data", data);
+            ctx.json(envelope);
+        });
+    }
+
+    /**
+     * 集群角色（{@code GET /cluster}）。单机：{@code {"mode":"single"}}；moraine 集群：本节点 ID、
+     * 本实例的角色（{@code PRIMARY} 或 {@code MEMBER}）与当前主节点（选主期间为 null）。
+     */
+    private JSONObject getClusterJson() {
+        JSONObject json = new JSONObject();
+        DBInstance.ClusterNodeView view = this.dbInstance.getClusterNodeView();
+        if (view == null) {
+            json.put("mode", "single");
+            return json;
+        }
+        json.put("mode", "moraine");
+        json.put("node", view.nodeId());
+        json.put("role", this.dbInstance.isClusterPrimary() ? "PRIMARY"
+                : this.dbInstance.isClusterMember() ? "MEMBER" : "UNKNOWN");
+        JSONObject primary = null;
+        java.util.Optional<org.slackerdb.dbmoraine.lease.LeaderInfo> leader = view.primary();
+        if (leader.isPresent()) {
+            primary = new JSONObject();
+            primary.put("node", leader.get().holder());
+            primary.put("address", leader.get().address());
+            primary.put("term", leader.get().term());
+        }
+        json.put("primary", primary);
+        return json;
     }
 
     private void abortDbSyncerStartup(DbSyncerModule module) {
@@ -665,6 +728,15 @@ public class DBInstanceX {
         capabilities.put("ports", ports);
 
         capabilities.put("accessMode", serverConfiguration.getAccess_mode());
+
+        // 集群模式（静态）：角色与主节点会变，见 /cluster。
+        DBInstance.ClusterNodeView clusterView = this.dbInstance.getClusterNodeView();
+        if (clusterView != null) {
+            JSONObject cluster = new JSONObject();
+            cluster.put("mode", "moraine");
+            cluster.put("node", clusterView.nodeId());
+            capabilities.put("cluster", cluster);
+        }
 
         JSONObject features = new JSONObject();
         features.put("dataService", true);
@@ -1054,7 +1126,12 @@ public class DBInstanceX {
         // 必须在管理口和连接池关闭之前收尾。
         if (this.dbSyncerModule != null)
         {
-            this.dbSyncerModule.stop();
+            // 集群降级：不 flush、不写状态，作业留给新主节点续传（见 DbSyncerModule.stopForDemotion）
+            if (dbInstance.isClusterDemoting()) {
+                this.dbSyncerModule.stopForDemotion();
+            } else {
+                this.dbSyncerModule.stop();
+            }
             this.dbSyncerModule = null;
         }
 

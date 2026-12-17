@@ -157,9 +157,39 @@ api ─→ engine ─→ source
   校验被同步的 schema，不匹配直接报错（否则作业会"STREAMING 但零事件"）；
 - JDBC URL 没有 `useCursorFetch=true` 时只告警：驱动会把整个结果集读进内存，大表快照可能 OOM；
 - server-id 由 `连接串 + 作业名` 派生到 `100_000..900_100_000`（仍会与源库 `@@server_id` 比较）；
-- 无主键表跳过 UPDATE/DELETE 并告警；
 - 事务边界：`XID` 事件与 `COMMIT` 语句（非事务表只有后者）都会 flush；`COMMIT` 识别会先去掉注释、折叠空白；
 - **重连前必须清空未提交的 `events`**：半个事务既不会提交、也不该保留，否则重放后同一批行会被应用两次；
+- **事件回调里的错误要在 `connect()` 返回后检查**：回调出错时记下 `failure` 并主动断开，而
+  `BinaryLogClient.connect()` 断开后是正常返回的；只在 `catch` 里检查会把 DDL 失败/暂停当成断线重连，
+  最终以"重连次数用尽"FAILED 并丢掉原因；
+- 重连计数只在"处理过事务或稳定连接超过 60 秒"后清零（GTID 模式下连接一开始的 ROTATE 就会改变
+  file/position，不能用位点变化判断进展）；
+- GTID：`appliedGtids` 是"已交给 consumer 的事务"，只在事务边界（`flush`/DDL 成功、或下一个 GTID 事件
+  到来时）加入当前事务的 GTID；批次位点里的集合包含当前事务，但在 consumer 成功前不修改 `appliedGtids`。
+  没有 XID/COMMIT 的事务（GRANT、ANALYZE 等）靠"下一个 GTID 事件"结算，否则集合会有空洞、重连时重放；
+- 无关事务也要推进检查点（G1）：`MySqlSource.flush()` 对没有事件的事务交出空批（限流每秒一次，
+  收到心跳时补交最后一次），`BatchBuffer.take()` 在只有新位点时也返回，`JobRuntime.flushBuffer()`
+  对空批只写位点检查点。PG 的空事务（pgoutput 对无关事务也发 BEGIN/COMMIT）走同一条路，并 ACK；
+- lag 秒数：`ChangeBatch.sourceTime` 是源库提交时间，`BatchBuffer` 记缓冲里最早事件的时间，
+  `JobRuntime.inFlightSourceTime` 记正在写入的那一批；都为空时看读取端是否追平（HEARTBEAT）；
+- MySQL 续传用检查点时刻的源表结构（`v$dbsync_schema`，DDL 事务里 `saveSourceLayouts`、开始流式前全量保存
+  并记作业配置指纹）：`JobRuntime.withCheckpointLayouts()`；决定 resync 后必须换回源库当前结构
+  （保存的结构里可能有已被删除的表，快照会失败）；
+- binlog `CREATE TABLE` 用 `MySqlDdlApplier.parseCreate()` 从语句建结构，`LIKE`/`AS SELECT` 才回源库；
+- `JobRuntime.stop(wait)` 要 join 作业线程（在 stateLock 之外）：状态在 catch 里就变成 STOPPED，
+  finally 里的最后一次 flush、运行记录、停止状态还没写；
+- 大事务：`MySqlSource.events` 是 `SpillableEventList`，整个交给 consumer（不要复制，会读回内存）；
+  `JobRuntime` 对已溢出的批次先 flush、`BatchBuffer.addLarge`、再 flush；`DuckDbWriter.apply` 对溢出列表
+  按块复制成 ArrayList 再处理（`applyEvents` 会前后来回看，直接在文件上随机读是 O(n²)）；
+  `ChangeEvent` 及其中的值必须可序列化；
+- 无主键表：`DuckDbWriter.locateOneRow()` 用 `rowid = (SELECT rowid ... LIMIT 1)` 只动一行；
+- 超过 38 位的 `BigDecimal` 必须按文本绑定（DuckDB JDBC 会静默变 NULL）；
+- 续传前 `MySqlSource.resume()` 校验检查点（GTID：`gtid_purged ⊆ 已应用 ⊆ gtid_executed`；
+  file/position：`server_uuid` 相同且文件仍在 `SHOW BINARY LOGS` 里），不通过直接失败要求 resync；
+- binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现
+  会按 JVM 时区偏移、1582 年前按儒略历、丢 TIME 的负号）；快照与增量的规范值见 `MySqlValueDecoder`；
+- binlog DDL 新增/修改的字符列要带上字符集（列定义或表默认字符集，`SourceTable.defaultCharset`），
+  否则非 UTF-8 列会被按 UTF-8 解码；
 - **`source().columns` 的顺序必须与 binlog `TABLE_MAP` 的列顺序一致**：行事件是按位置解码的，
   所以 `ADD/MODIFY/CHANGE ... FIRST|AFTER <col>` 必须把列插到真实下标（`MySqlDdlApplier.splitPosition`）；
 - `resync` 快照用 `FLUSH TABLES WITH READ LOCK` 把"快照点"和"位点"放进同一个临界区
@@ -176,11 +206,12 @@ api ─→ engine ─→ source
 |------------------|--------------------------------------|
 | `SyncStateStore` | `sysaux` 状态表的建表、迁移、作业/检查点/表状态/运行记录读写 |
 
-状态表：
+状态表（目标是 DuckLake 时都不建 PRIMARY KEY：写法是先 UPDATE、0 行再 INSERT，`v$dbsync_checkpoint` 更新到多于 1 行时报错）：
 
 - `v$dbsync_job`：作业状态、配置哈希、目标信息、最近错误、`started_at`/`stopped_at`
   （每次 `upsertJob` 都刷新 `started_at` 并清空 `stopped_at`；`markStopped` 让 `phase` 与 `state` 一致）；
-- `v$dbsync_checkpoint`：LSN 或 binlog file/pos、已应用行数；
+- `v$dbsync_checkpoint`：LSN 或 binlog file/pos、GTID 集合与 `server_uuid`、已应用行数；
+- `v$dbsync_schema`：MySQL 检查点时刻的源表结构（与 DDL/检查点同事务保存，续传按它解码）；
 - `v$dbsync_table`：每张表的快照完成状态、最近操作、最近事件时间；
 - `v$dbsync_run`：每次运行的历史记录；`/dbsyncer/jobs/{name}/runs` 读取，
   `recoverInterruptedJobs()` 会把服务重启时未结束的 run 闭合（`state=FAILED, error='server restart'`）。
@@ -199,8 +230,8 @@ api ─→ engine ─→ source
 
 | 文件                             | 职责                                                    |
 |--------------------------------|-------------------------------------------------------|
-| `DuckDbHost`                   | 宿主 DuckDB 入口：复制连接、catalog 名（DuckLake 实例不特殊处理） |
-| `DuckDbTarget`                 | 单线程写执行器；所有目标操作串行化到 `dbsync-writer`；连接上设 `max_execution_time`                    |
+| `DuckDbHost`                   | 宿主入口：复制连接、catalog 名；`sqlState()`（内嵌 DuckDB 异常没有 SQLSTATE，由 dbserver 的 `SqlStateMapper` 按消息映射）、`resumesInterruptedJobs()`（集群主节点为 true） |
+| `DuckDbTarget`                 | 单线程写执行器；所有目标操作串行化到 `dbsync-writer`；连接上设 `max_execution_time`；`isLake(catalog)` 判断目标是否 DuckLake |
 | `DuckDbWriter`                 | 数据批、快照、DDL、表重建、检查点写入；实现 `model.DdlWriter`；DDL 事务上下文按线程保存                  |
 | `DuckDbDdlGenerator`           | 建 schema/表、truncate、列操作、结构/主键比较                          |
 | `TableRouter`                  | 根据 `tables.include/exclude/columns` 生成 `TableMapping`（表名匹配用 `util.TablePattern`） |
@@ -249,6 +280,22 @@ dbserver
 3. 关闭状态连接。
 
 `plugin-dbsyncer.config` 缺失时模块完全不启用；配置存在但非法时宿主启动失败。
+不启用的原因由 `DbSyncerModule.disabledReason(...)` 给出，dbserver 用它注册一个只返回
+`enabled:false` 和原因的 `/dbsyncer/status`（`DBInstanceX.registerDbSyncerDisabledStatus`），dbdesk 据此区分"没配置"和"在主节点上"。
+
+### 3.1 集群（moraine）
+
+dbserver 每个任期新建一个 `DBInstance`：主节点上照常创建模块，成员上 `disabledReason(..., clusterMember=true)`
+返回 `cluster member; dbsyncer runs on the primary node`，不创建模块（同一份 binlog 只能有一个消费者）。
+
+- **续传**：主节点上的 `DuckDbHost.resumesInterruptedJobs()` 为 true。构造时 `recoverInterruptedJobs()` 返回仍处于运行态的
+  作业（上一任主节点没停完的），`start()` 不看 `autoStart`，逐个 `start(name, false)` 从检查点续传；
+  单机重启仍把它们置为 `FAILED`（`server restart`）。
+- **降级**：`DBInstance.stopForDemotion` → `DbSyncerModule.stopForDemotion()` → `JobManager.abandonAll()` →
+  `JobRuntime.abandon()`：作业最多等 2 秒、目标连接最多 1 秒；`abandoned` 为真时 finally 里**不 flush、不写运行记录、
+  不写停止状态**。写入已被 fence（`25006`），而作业必须在湖里保持运行态，新主节点才会续传。
+- dbserver 的 `GET /cluster` 与 `/capabilities` 的 `cluster` 块给出本节点角色和当前主节点（来自租约），dbdesk 用它们
+  显示同步在哪里运行；这部分在 dbserver（`DBInstance.ClusterNodeView`），不在本模块。
 
 ---
 
@@ -404,10 +451,20 @@ DDL 失败整体回滚并暂停作业，`lastFailedDdl` 保留 SQL。
 | UPDATE（事件缺列）      | 只 `UPDATE` 事件里出现的列，保留目标表已有值（PG 未变化 TOAST）     |
 | DELETE            | 按目标主键 `DELETE FROM`                           |
 | TRUNCATE          | 目标表 `TRUNCATE`                                |
-| 无主键 UPDATE/DELETE | 跳过并 WARN（表规则里的 `tables.include[].primaryKey` 覆盖会写进目标主键，因此不算无主键） |
+| 无主键 UPDATE/DELETE | MySQL：按前镜像全部列定位一行（`locateOneRow`，`rowid ... LIMIT 1`）；PG：跳过并 WARN（`tables.include[].primaryKey` 覆盖会写进目标主键，因此不算无主键） |
 | 主键变更 UPDATE       | 删除旧主键行 + 替换新主键行                               |
 
 所有 DML 都在一个目标事务内完成，检查点与数据同事务提交。
+
+**目标是 DuckLake 时**（`DuckDbWriter` 里 `target.isLake(catalog)` 为真、且表有主键）：上表的写法不可用
+（没有主键约束、没有 `INSERT OR REPLACE`），改为按主键归并净变化（`NetChanges`）：
+
+- 每个主键记"批前应否存在"和"批后的最终行"；flush 时每张表一条 `DELETE FROM t USING (VALUES ...) v WHERE t.pk = v.pk`（参数超过上限时才分多条，见第 11 节第 16 条），
+  再一条 `INSERT` 写最终行；净变化超过 `NET_FLUSH_KEYS`（3 万）个主键时先写一次；
+- 带快照的作业核对 DELETE 的行数 = 批前应存在的主键数，不等就抛暂停异常（整批回滚、检查点不动），
+  错误里列出缺的主键；只做 CDC 的作业只告警；
+- 这样做也规避了 moraine 的两个提交缺陷（morainedb/moraine#670、#671）：同一批不会删到本批插入的内联行，
+  每张表只有一条 DELETE。改写法时不要退回逐事件 DELETE/INSERT，见第 11 节第 16 条。
 INSERT 一律走 append 而不是 upsert：upsert 需要按主键做冲突检查，代价明显更高；正常 CDC 的重新投递
 从上一个成功检查点开始，本来就不会重复。PG 的检查点用事务结束 LSN（`PgOutputDecoder.onCommit(endLsn)`），
 所以重启不会重放刚提交的事务；MySQL 用事件的 `next position`。也正因为如此，不做逐表补快照
@@ -468,6 +525,10 @@ PG 重连/MySQL 重连
 | PG slot 位点领先检查点  | 直接 FAILED，避免跳 WAL                          |
 | 所有表因结构不匹配被放弃     | `PAUSED`                                   |
 | MySQL 事件线程捕获的致命错误 | 直接失败，不再当作可重连故障                            |
+| 提交 `25006`（被 fence） | 停作业、不写状态（`abandon`），新主节点续传 |
+| 提交 `40003`（结果未知） | 之后每次重试前先读检查点，已是这一批的位点就当作已提交，不重写 |
+| 提交 `40001`/`08xxx`/`57P03` | 按 `batch.maxAttempts` 重试同一批 |
+| DuckLake 核对失败（缺行/多行） | 直接 `PAUSED`，不重试 |
 
 ---
 
@@ -536,6 +597,12 @@ mvn -o -pl dbserver -am -DskipTests package
 - `MySqlSyncIntegrationTest`：快照 → DML → ALTER/CREATE/RENAME/DROP/TRUNCATE（DDL 自动应用）；
 - 源库地址用系统属性覆盖（`dbsyncer.it.pg.*` / `dbsyncer.it.mysql.*`），默认值见 README；
 - MySQL 测试库必须在源端 `--binlog-do-db` 列表内（默认 `jtls_sdc`），测试只建/删自己前缀的表。
+- MySQL 的其余用例：`MySqlTypeMatrixIntegrationTest`/`MySqlDdlTypeMatrixIntegrationTest`（逐类型快照值 = 增量值）、
+  `MySqlGtidIntegrationTest`（需要 `dbsyncer.it.mysql.replicaHost`）、`MySqlDowntimeIntegrationTest`（停机期间 DDL、
+  源库重启需要 `allowRestart`）、`MySqlRowsIntegrationTest`（大事务溢出、无主键表）、`MySqlSnapshotLockIntegrationTest`（FTWRL）、
+  `MySqlLakeIntegrationTest`（目标是本地 DuckLake，进程内换主；`-Ddbsyncer.it.lake.moraineExt=<moraine 扩展>` 时改用 moraine catalog）；
+- 集群下的真实验证：`tools/cluster-poc/dbsyncer-failover`（两节点 dbserver + moraine，轮流 kill -9 / SIGSTOP 主节点，最后逐行比对）；
+- dbdesk 页面：`dbdesk` 的 `DbSyncerViewTest`（Playwright，连真实 dbserver，参数见类注释）。
 
 外部 live 测试需要：
 
@@ -572,3 +639,9 @@ mvn -o -pl dbserver -am -DskipTests package
     否则 dbserver 启动会报"unknown dbsyncer property"；所有属性在动数据库之前解析。
 15. 目标表结构校验必须同时比较列、类型和主键（`DuckDbDdlGenerator.schemaMismatch` +
     `primaryKeyMismatch`）；不要只比列，否则 upsert/delete 的定位假设会和表上的约束脱节。
+    DuckLake 目标没有主键约束，只比列和类型。
+16. **DuckLake 写法**：一批里每张表只发一条 DELETE，且不删本批刚插入的行（净变化写法）；主键数超过
+    `32000 / 主键列数` 时 DELETE 会分多条，可能触发 #671（提交失败、重试后暂停，不会静默）。逐事件 DELETE/INSERT 会触发
+    moraine 的两个缺陷（#670 事务内 rowid、#671 两条 DELETE 删空数据文件），前者会静默删错行。上游修复合入后仍保留净变化写法。
+17. **降级不写状态**：`abandoned` 时任何 flush、运行记录、`markStopped` 都不能执行；作业在湖里的运行态是新主节点续传的依据。
+18. **数据内联保持开启**：不要为了规避问题关闭 DuckLake 的 data inlining（小 OLTP 事务依赖它），用核对和测试兜底。
