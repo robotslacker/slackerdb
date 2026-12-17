@@ -280,7 +280,7 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 | 核对 | 作业带快照（`snapshot`/`snapshot+cdc`）且目标是 DuckLake 时，DELETE 删到的行数必须等于"批前应存在"的主键数：少了（UPDATE/DELETE 找不到行）或多了（INSERT 的主键已存在）都让整批回滚、作业暂停、检查点不前进，错误里列出已提交数据里缺的主键。只做 CDC 的作业保持原来的告警 |
 | SQLSTATE | `25006`（本节点不再是写者）：停作业、不写状态，等新主节点续传；`40003`（提交结果未知）：之后每次重试前先读检查点，已是这一批的位点就当作已提交，不重写（避免 append 重复）；缺行/多行：直接暂停；其他（`40001`、`08xxx`、`57P03`）重试同一批。内嵌 DuckDB 的异常没有 SQLSTATE，由 dbserver 的 `SqlStateMapper` 按消息映射（`DuckDbHost.sqlState`） |
 
-**moraine 的两个缺陷（规避，未修复）**
+**moraine 的两个缺陷（dbsyncer 已规避；上游 issue 与修复 PR 已提交）**
 
 集群测试里作业在开始写入几秒内就暂停："UPDATE matched no row … absent from the committed table: [id=270]"。
 源库里 270 只有两次普通 UPDATE；湖里 270 在前一批的提交里被删、重新插入后又消失。`table_changes` 与元数据显示，
@@ -298,6 +298,10 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 
 两者在 moraine 本地 catalog 上稳定复现；同一个扩展里的 DuckLake 用 DuckDB catalog、以及 DuckLake v2.0.1/main 都不复现；
 与并发、REST、换主无关；`metadata_manager_commit.cpp` 与 moraine upstream/main 相同，不是 #668/#669 引入的。
+
+上游（2026-12-17）：缺陷 1 是 morainedb/moraine#670，修复 PR #672（事务内 rowid 的内联行改由提交分配表的 rowid）；
+缺陷 2 是 #671，修复 PR #673（提交时不再登记指向本次删除的数据文件的 delete file）。两个 PR 都基于 upstream/main，
+互相独立。上游合入后，净变化写法仍保留（它本身也更省）。
 上游 issue 尚未提交。
 
 dbsyncer 的规避：上面的净变化写法。同一批里不会删到本批插入的行（缺陷 1 的条件），每张表只有一条 DELETE（缺陷 2 的条件）；

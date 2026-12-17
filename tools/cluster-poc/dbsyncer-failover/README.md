@@ -45,13 +45,15 @@ D=$(mktemp -d)
 
 - `moraine-inline-rowid.sql`：一个事务里插入几行（内联）、删掉其中一行、再插入一批（数据文件）。剩下的内联行以事务内
   rowid（`1000000000000000001` 起）提交，表的 `next_row_id` 变成 `1000000000000000003`；DuckLake 自己的 catalog 是
-  343/344 与 345。之后新行的 rowid 都从这里往后排，不同提交的行 rowid 重叠（2^60 附近），按 rowid 定位的删除会删错行（静默丢行；
+  343/344 与 345。之后新行的 rowid 都从这里往后排，不同提交的行 rowid 重叠（10^18 起），按 rowid 定位的删除会删错行（静默丢行；
   dbsyncer 集群测试里丢的 id=270、id=257 就是这样）。
   原因：DuckLake 在事务删除自己的内联行时为内联数据生成 rowid（`MergeRowIds`，未分配的是事务内 rowid），
   提交时 `FormatInlinedDataInsert` 把事务内 rowid 换成表的新 rowid；moraine 的 `metadata_manager_commit.cpp`
   把 `inlined.row_ids` 原样作为保留的 rowid 传给 `moraine_commit_request_inline_insert`，没有换。
 - `moraine-two-deletes-empty-file.sql`：一个事务里两条 DELETE 合起来删空一个已提交的数据文件，提交失败
   `not found: data file 1 of table 1`（一条 DELETE 删空则正常）。
+
+上游：缺陷 1 是 morainedb/moraine#670（修复 PR #672），缺陷 2 是 #671（修复 PR #673）。
 
 dbsyncer 的规避见 `docs/DBSYNCER-MYSQL-PLAN.md` 第 8.8 节：DuckLake 上按主键归并一批的净变化，每张表一条 DELETE
 加最终行的 INSERT，不删本批插入的行。
