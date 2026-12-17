@@ -2,6 +2,80 @@
 
 状态：第 4 版（2026-12-17，12:51 快照后修订：集群稳定性检查改用 `alive`，见第 4 轮开头）。给执行测试的同事：第 4 轮**只做下面"第 4 轮"一节**，环境沿用第 3 轮（前缀 `f3`、租约 2 / 6 / 10 / 3 秒），其余各节是参考。
 
+## 第 5 轮：换上修复了内联缺陷的 moraine 扩展（第 4 轮全部做完之后再开始）
+
+**第 4 轮没跑完之前不要换扩展**，否则第 4 轮的结果无法判断是哪个版本的。
+
+第 3 轮缺行的根因已经查明，是 moraine 和 DuckLake 的两处缺陷（结果文档"第 3 轮缺行的根因"）。
+这一轮换上带两处修复的扩展，看它对 sinker 有没有副作用：
+
+- moraine#668：DuckLake 不再把错误的 catalog 缓存到某个 schema 版本下；
+- moraine#669：moraine 合并并发提交时，内联表登记在提交最终拿到的 schema 版本上。新行为：如果一个提交所基于的快照已被清理（snapshot expiry），moraine 会按提交冲突拒绝它，由客户端重试。
+
+sinker 的暂存 schema 已经关闭内联，所以这一轮**不是**在集群上验证修复本身（修复已在本地和 PR 的并发测试里验证过），
+而是回归：新扩展改动了提交路径，要确认正确性、换主和吞吐都没有变差。
+
+**扩展**：fork `poc-restapi` 分支（`0a853b2`，moraine v0.11.0 加上 #668、#669）的 Linux x86-64 CI 构建：
+
+| 项 | 值 |
+| --- | --- |
+| 下载 | [moraine-v2.0.1-extension-linux_amd64](https://github.com/robotslacker/moraine/actions/runs/49991498972/artifacts/17087079384)（run 49991498972，需登录 GitHub）；已下载到 driver 的 `/root/moraine_fix/` |
+| zip 的 sha256 | `076b37846f12eba42fa3d40e0aeef56aacab636e43eaa626514cba75fe67676e`（198,119,803 字节） |
+| 解压后 `moraine.duckdb_extension` 的 sha256 | `6766d3108d180e4128424cfd4302777562da4b922ec3bf39b47bc9243f401eaf`（242,210,646 字节） |
+
+zip 里另有 `test-support/`，不用。
+
+**0. 第 4 轮全部结束**：没有作业在跑（Web UI 上没有 RUNNING 的作业），runner 已停。
+
+**1. 换扩展**（driver 上）。3 台都要换，先全部停掉，再按 3.4 节的顺序启动（n1 先成为主节点）。前缀、node.conf、数据、jar 都不变：
+
+```bash
+cd /root/moraine_fix
+sha256sum moraine-v2.0.1-extension-linux_amd64.zip      # 076b3784…
+unzip -o moraine-v2.0.1-extension-linux_amd64.zip moraine.duckdb_extension
+sha256sum moraine.duckdb_extension                       # 6766d310…
+E=.duckdb/extensions/v2.0.1/linux_amd64
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h "cp -n ~/$E/moraine.duckdb_extension ~/$E/moraine.duckdb_extension.round4"   # 留着旧扩展，需要时换回
+  scp -q moraine.duckdb_extension $h:$E/moraine.duckdb_extension
+  ssh $h "echo \$(hostname) \$(sha256sum ~/$E/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 6766d3108d180e41
+done
+ssh root@192.168.6.11 'systemctl start slackerdb'
+until ssh root@192.168.6.11 "grep -q 'is primary for term' /opt/slackerdb/logs/node.log"; do sleep 2; done; echo "n1 is primary"
+for ip in 12 13; do ssh root@192.168.6.$ip 'systemctl start slackerdb'; sleep 30; done
+role       # 只有一台 is primary；再到 n4 上执行 alive，3 台都要返回快照号
+```
+
+Flink、sinker jar、测试工具都不用动。记下 3 台扩展的 sha256 和 `git log -1 --oneline`。
+
+**2. 跑的用例**，都按第 4 节的固定步骤；表名 / sink.id 前面加 `m`，与以前各轮区分：
+
+| 用例 | 参数 | 次数 | 表 / sink.id | 看什么 |
+|---|---|---|---|---|
+| R2 | 同第 4 轮 R2 | 2 | `mr2a`、`mr2b` | 第 3 轮出过缺行的写法 |
+| R3 | 同第 4 轮 R3 | 2 | `mr3a`、`mr3b` | 同上 |
+| B2 杀主节点 | 第 6 节 B2 | 1 | `mb2` | 换主时的提交冲突和重试 |
+| B5 随机杀节点 | 第 6 节 B5 | 1 | `mb5` | 同上，次数更多 |
+| B7 upsert + 随机杀节点 | 第 6 节 B7 | 1 | `mb7` | upsert 路径 |
+| C5 | 第 4 轮 C5 | 1 | `mc5` | 吞吐与第 4 轮对比 |
+
+- 超时上限同第 4 轮，2 小时。
+- 第一个作业跑起来后，照第 4 轮第 2 步查一次 `ducklake_options`，仍应有 `data_inlining_row_limit | 0 | SCHEMA | __dbflink`。
+
+**3. 判定**：与第 4 轮第 3 步相同，另外：
+
+- 每个用例结束后 `logs <表> | grep -c "ducklake_inlined_data"`，应当是 0；`logs <表> | grep -c "failed to find table entry"`，也应当是 0。
+- 提交重试的次数（`commit attempt N failed`）和第 4 轮同类用例对比。如果明显变多，或者出现第 6 节没列出的报错消息，把这些消息原样摘出来交回（#669 新增了"基于的快照已被清理就拒绝提交"，这类拒绝应当被重试并最终成功）。
+- C5 的吞吐比第 4 轮低 20% 以上，记下来报告；不算失败。
+
+**4. 出问题时换回旧扩展**：3 台都停掉，把 `moraine.duckdb_extension.round4` 拷回 `moraine.duckdb_extension`，按第 1 步的顺序启动，sha256 应为第 4 轮记下的值。
+
+**5. 交回**：按第 8 节，结果放在 `poc/dbflink-sinker/results-pve-round5/`；版本一项写明扩展 sha256 `6766d310…`。
+
+---
+
 ## 第 4 轮：验证缺行修复，补齐 C5、C6
 
 > **12:51 快照后的修订（请先看）**：第 3 轮、第 4 轮报的"节点卡住"（n12、n13、n11 停在旧 term、几小时不写日志）
