@@ -13,14 +13,10 @@ public final class TypeMapper {
     }
 
     public static String map(String dbType, SourceTable.SourceColumn column) {
-        String base = column.typeName == null ? "" : column.typeName.trim().toLowerCase(Locale.ROOT);
-        int paren = base.indexOf('(');
-        if (paren > 0) {
-            base = base.substring(0, paren).trim();
-        }
+        boolean mysql = "mysql".equalsIgnoreCase(dbType);
+        String base = mysql ? mysqlBaseType(column) : baseType(column.typeName);
         boolean unsigned = column.typeDefinition != null
                 && column.typeDefinition.toLowerCase(Locale.ROOT).contains("unsigned");
-        boolean mysql = "mysql".equalsIgnoreCase(dbType);
 
         if (unsigned) {
             return switch (base) {
@@ -49,11 +45,13 @@ public final class TypeMapper {
                  "time with time zone", "interval" -> "VARCHAR";
             case "date" -> "DATE";
             case "time" -> mysql ? "VARCHAR" : "TIME";
-            case "timestamp", "datetime" -> "TIMESTAMP";
+            // MySQL TIMESTAMP 是绝对时刻（按 UTC 存储），DATETIME 才是墙钟时间。
+            case "timestamp" -> mysql ? "TIMESTAMP WITH TIME ZONE" : "TIMESTAMP";
+            case "datetime" -> "TIMESTAMP";
             case "timestamptz", "timestamp with time zone" -> "TIMESTAMP WITH TIME ZONE";
             case "bytea", "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob", "geometry", "geography",
                  "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
-                 "geometrycollection" -> "BLOB";
+                 "geometrycollection", "geomcollection" -> "BLOB";
             case "json", "jsonb" -> "JSON";
             case "uuid", "uniqueidentifier" -> "UUID";
             default -> {
@@ -63,6 +61,30 @@ public final class TypeMapper {
                 yield fallback(column.jdbcType);
             }
         };
+    }
+
+    /**
+     * MySQL 列的基础类型（小写、不带长度和修饰）：取列定义 {@code information_schema.columns.column_type}
+     * （或 binlog DDL 里的类型文本）的第一个词。
+     *
+     * <p>不用 JDBC 的 {@code TYPE_NAME}：驱动会返回 {@code SMALLINT UNSIGNED} 这样带后缀的名字，
+     * 并且默认（{@code tinyInt1isBit=true}）把 {@code TINYINT(1)} 报成 {@code BIT}。</p>
+     */
+    public static String mysqlBaseType(SourceTable.SourceColumn column) {
+        String definition = column.typeDefinition;
+        if (definition == null || definition.isBlank()) {
+            return baseType(column.typeName);
+        }
+        return baseType(definition.trim().split("[\\s(]", 2)[0]);
+    }
+
+    private static String baseType(String typeName) {
+        String base = typeName == null ? "" : typeName.trim().toLowerCase(Locale.ROOT);
+        int paren = base.indexOf('(');
+        if (paren > 0) {
+            base = base.substring(0, paren).trim();
+        }
+        return base;
     }
 
     private static String decimal(SourceTable.SourceColumn column) {

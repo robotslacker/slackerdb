@@ -114,6 +114,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 |---|---|
 | 2026-12-16 | 建分支；现状梳理；本地 8.4.13 实例就绪；现有 MySQL 端到端用例在 8.4 + GTID 上通过（基线） |
 | 2026-12-16 | 全类型对比测试 `MySqlTypeMatrixIntegrationTest`（38 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
+| 2026-12-16 | 修复 T1–T10，矩阵 44 列三种时区全部通过（第 8.1 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -136,4 +137,29 @@ FLOAT、DOUBLE、`BIT(1)`、CHAR/VARCHAR（含 emoji、latin1、gbk）、TEXT/LO
 | T9 | `JSON` | 快照是 MySQL 规范文本（带空格），增量是紧凑文本 | 两条路径各自处理 |
 | T10 | `GEOMETRY` | 增量写入失败，作业 PAUSED | 解码器把几何字节当字符串 |
 
-未覆盖：零日期（`0000-00-00`）、`DECIMAL(65,30)` 截断，后续单独加用例。
+未覆盖：`DECIMAL(65,30)` 截断，后续单独加用例。
+
+### 8.1 修复后（2026-12-16）
+
+决定：MySQL `TIMESTAMP` → DuckDB `TIMESTAMP WITH TIME ZONE`（已有作业的目标表会被判定结构不一致，需要 resync 一次）。
+
+矩阵扩到 44 列（新增零日期 DATE/DATETIME/TIMESTAMP、带转义的 JSON、cp1252 的 `€`），
+America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
+
+| # | 修复 |
+|---|---|
+| T1/T2 | binlog 的 DATE、DATETIME2 按 MySQL 存储格式自行解码为 `LocalDate`/`LocalDateTime`（`MySqlRowsDeserializers`）；库自带的实现经 `java.util.Calendar`，会按 JVM 时区偏移，1582 年以前还按儒略历计算（公元 1000 年差 5 天） |
+| T3 | 目标类型改为 `TIMESTAMP WITH TIME ZONE`；快照会话 `time_zone=+00:00` 取文本，binlog 取 epoch 微秒；写入改为直接绑定 `OffsetDateTime`（原先转 `Timestamp` 再绑定，JVM 时区与 DuckDB 会话时区不一致时会错，PG 的 `timestamptz` 同样受影响） |
+| T4 | 快照用 `CAST(... AS CHAR)` 取 TIME 文本；binlog 的 TIME2 自行解码（库会丢符号位） |
+| T5/T7 | 快照用 `(c + 0)` 取 YEAR、TINYINT 的整数值 |
+| T6/T7 | `TypeMapper` 对 MySQL 以列定义的第一个词为基础类型 |
+| T8 | BIT(n) 两条路径都输出补足 n 位的 0/1 文本 |
+| T9 | JSON 两条路径都输出紧凑文本 |
+| T10 | 几何类型按二进制处理 |
+| 其它 | 零日期/非法日期两条路径都为 NULL；字符集名按 MySQL → Java 映射（`latin1` = cp1252） |
+
+单测从 60 增加到 71（`MySqlValueDecoderTest`：TIME2/DATETIME2/DATE 字节编解码按 MySQL 源码对照、
+快照表达式、BIT/JSON、字符集、反序列化器装配；`TypeMapperTest`；`DuckDbWriterTest` 的 JVM 时区无关性）。
+
+遗留：binlog DDL 新建/修改的列没有记录字符集（非 UTF-8 列会按 UTF-8 解码），
+DDL 里无精度的 `DECIMAL` 与快照路径的映射不一致（`DECIMAL(38,9)` 与 `DECIMAL(10,0)`）——下一步用 DDL 路径的类型矩阵覆盖。

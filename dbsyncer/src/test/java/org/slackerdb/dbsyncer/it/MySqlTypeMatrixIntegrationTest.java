@@ -47,6 +47,11 @@ class MySqlTypeMatrixIntegrationTest {
         return new Column(name, mysqlType, "CAST(%s AS VARCHAR)", literals, expected);
     }
 
+    /** TIMESTAMP WITH TIME ZONE：按 UTC 渲染存下的时刻，与 DuckDB 会话时区无关。 */
+    private static Column instant(String name, String mysqlType, String[] literals, String[] expectedUtc) {
+        return new Column(name, mysqlType, "CAST((%s AT TIME ZONE 'UTC') AS VARCHAR)", literals, expectedUtc);
+    }
+
     private static Column blob(String name, String mysqlType, String[] literals, String[] expectedHex) {
         return new Column(name, mysqlType, "hex(%s)", literals, expectedHex);
     }
@@ -95,12 +100,21 @@ class MySqlTypeMatrixIntegrationTest {
                         "'2024-12-31 23:59:59.999999'"),
                 v("2024-06-01 12:34:56.123456", "2024-01-01 00:00:00.000001", "2024-12-31 23:59:59.999999")));
         // 会话时区 +08:00：UTC 墙钟 = 字面值 - 8h
-        c.add(col("c_timestamp", "TIMESTAMP NULL", v("'2024-06-01 12:34:56'", "'1970-01-02 08:00:00'",
+        c.add(instant("c_timestamp", "TIMESTAMP NULL", v("'2024-06-01 12:34:56'", "'1970-01-02 08:00:00'",
                         "'2038-01-19 11:14:07'"),
                 v("2024-06-01 04:34:56", "1970-01-02 00:00:00", "2038-01-19 03:14:07")));
-        c.add(col("c_timestamp3", "TIMESTAMP(3) NULL", v("'2024-06-01 12:34:56.789'", "'2024-03-10 10:30:00.001'",
+        c.add(instant("c_timestamp3", "TIMESTAMP(3) NULL", v("'2024-06-01 12:34:56.789'", "'2024-03-10 10:30:00.001'",
                         "'2024-11-03 09:30:00.999'"),
                 v("2024-06-01 04:34:56.789", "2024-03-10 02:30:00.001", "2024-11-03 01:30:00.999")));
+        // 零日期 / 含零的月日：需要宽松 sql_mode 才能写入，统一同步成 NULL。
+        c.add(col("c_date_zero", "DATE", v("'0000-00-00'", "'2024-00-10'", "'2024-06-01'"),
+                v(null, null, "2024-06-01")));
+        c.add(col("c_datetime_zero", "DATETIME", v("'0000-00-00 00:00:00'", "'2024-06-00 12:00:00'",
+                        "'2024-06-01 12:00:00'"),
+                v(null, null, "2024-06-01 12:00:00")));
+        c.add(instant("c_timestamp_zero", "TIMESTAMP NULL", v("'0000-00-00 00:00:00'", "'2024-06-01 08:00:00'",
+                        "'2024-06-01 08:00:01'"),
+                v(null, "2024-06-01 00:00:00", "2024-06-01 00:00:01")));
         c.add(col("c_time", "TIME", v("'12:34:56'", "'-838:59:59'", "'838:59:59'"),
                 v("12:34:56", "-838:59:59", "838:59:59")));
         c.add(col("c_time3", "TIME(3)", v("'12:34:56.789'", "'-00:00:01.500'", "'100:00:00.001'"),
@@ -110,8 +124,8 @@ class MySqlTypeMatrixIntegrationTest {
         c.add(col("c_char", "CHAR(10)", v("'abc'", "''", "'0123456789'"), v("abc", "", "0123456789")));
         c.add(col("c_varchar", "VARCHAR(64)", v("'hello'", "'中文😀'", "'it''s \"quoted\"'"),
                 v("hello", "中文😀", "it's \"quoted\"")));
-        c.add(col("c_latin1", "VARCHAR(32) CHARACTER SET latin1", v("'café'", "'naïve'", "'x'"),
-                v("café", "naïve", "x")));
+        c.add(col("c_latin1", "VARCHAR(32) CHARACTER SET latin1", v("'café'", "'naïve'", "'€uro'"),
+                v("café", "naïve", "€uro")));
         c.add(col("c_gbk", "VARCHAR(32) CHARACTER SET gbk", v("'中文'", "'汉字'", "'x'"),
                 v("中文", "汉字", "x")));
         c.add(col("c_text", "TEXT", v("'text value'", "''", "REPEAT('x', 1000)"),
@@ -121,7 +135,9 @@ class MySqlTypeMatrixIntegrationTest {
                 v("red", "green", "it's")));
         c.add(col("c_set", "SET('a','b','c')", v("'a,c'", "''", "'a,b,c'"), v("a,c", "", "a,b,c")));
         c.add(col("c_json", "JSON", v("'{\"a\": 1, \"b\": [1, 2], \"s\": \"中\"}'", "'[]'", "'null'"),
-                v("{\"a\": 1, \"b\": [1, 2], \"s\": \"中\"}", "[]", "null")));
+                v("{\"a\":1,\"b\":[1,2],\"s\":\"中\"}", "[]", "null")));
+        c.add(col("c_json_text", "JSON", v("'{\"k\": \"a b\\\\n\\\\\"q\\\\\"\"}'", "'[1, {\"x\": [true, false]}]'", "'\"s\"'"),
+                v("{\"k\":\"a b\\n\\\"q\\\"\"}", "[1,{\"x\":[true,false]}]", "\"s\"")));
         // ---- 二进制
         c.add(blob("c_binary", "BINARY(4)", v("x'0102'", "x'00000000'", "x'FFFFFFFF'"),
                 v("01020000", "00000000", "FFFFFFFF")));
@@ -147,6 +163,8 @@ class MySqlTypeMatrixIntegrationTest {
         IntegrationSupport fixture = null;
         try {
             IntegrationSupport.execute(mysql, "SET time_zone = '" + INSERT_TIME_ZONE + "'");
+            // 允许零日期（保留严格模式，其它非法字面值仍然报错）。
+            IntegrationSupport.execute(mysql, "SET sql_mode = 'STRICT_TRANS_TABLES'");
             // 每列一张表、一个作业：某一列让作业失败时，不影响其它列的结论。
             for (Column column : columns) {
                 String table = prefix + column.name();

@@ -596,8 +596,8 @@ public final class DuckDbWriter implements DdlWriter {
             case java.time.LocalDateTime dateTime -> statement.setTimestamp(index, Timestamp.valueOf(dateTime));
             case java.time.LocalDate date -> statement.setDate(index, java.sql.Date.valueOf(date));
             case java.time.LocalTime time -> statement.setTime(index, java.sql.Time.valueOf(time));
-            case java.time.OffsetDateTime offsetDateTime ->
-                    statement.setTimestamp(index, Timestamp.from(offsetDateTime.toInstant()));
+            // 直接按带偏移的值绑定：先转 Timestamp 会按 JVM 时区取墙钟，再被 DuckDB 按会话时区解释。
+            case java.time.OffsetDateTime offsetDateTime -> statement.setObject(index, offsetDateTime);
             case java.util.Date date -> statement.setTimestamp(index, new Timestamp(date.getTime()));
             case byte[] bytes -> statement.setBytes(index, bytes);
             case BigInteger bigInteger -> statement.setBigDecimal(index, new BigDecimal(bigInteger));

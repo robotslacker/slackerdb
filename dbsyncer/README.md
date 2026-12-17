@@ -361,7 +361,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 | MySQL 类型                                                 | DuckDB 类型       | 说明                                              |
 |----------------------------------------------------------|-----------------|-------------------------------------------------|
-| `tinyint` / `tinyint(1)`                                 | `TINYINT`       | 需要布尔语义时用 `types` 覆盖为 `BOOLEAN`                  |
+| `tinyint` / `tinyint(1)`                                 | `TINYINT`       | 按整数同步（不受驱动 `tinyInt1isBit` 影响）；需要布尔语义时用 `types` 覆盖为 `BOOLEAN` |
 | `tinyint unsigned`                                       | `SMALLINT`      | 0..255                                          |
 | `smallint`                                               | `SMALLINT`      |                                                 |
 | `smallint unsigned` / `mediumint` / `mediumint unsigned` | `INTEGER`       |                                                 |
@@ -374,14 +374,15 @@ snapshot-only: SNAPSHOT → COMPLETED
 | `float`                                                  | `FLOAT`         |                                                 |
 | `double`                                                 | `DOUBLE`        |                                                 |
 | `bit(1)`                                                 | `BOOLEAN`       |                                                 |
-| `bit(n)`                                                 | `VARCHAR`       | 位串文本                                            |
-| `date`                                                   | `DATE`          | 零日期需驱动参数 `zeroDateTimeBehavior=CONVERT_TO_NULL` |
-| `datetime` / `timestamp`                                 | `TIMESTAMP`     |                                                 |
-| `time`                                                   | `VARCHAR`       | MySQL TIME 可为负/超过 24h；需要时 `types` 覆盖            |
+| `bit(n)`                                                 | `VARCHAR`       | n 位 `0/1` 文本，高位在前、补足 n 位（`b'101'` → `0000000101`） |
+| `date`                                                   | `DATE`          | 零日期、含零的月/日、非法日期 → `NULL`                    |
+| `datetime`                                               | `TIMESTAMP`     | 墙钟时间，不做时区换算，保留微秒；零值 → `NULL`               |
+| `timestamp`                                              | `TIMESTAMP WITH TIME ZONE` | 绝对时刻（MySQL 按 UTC 存储）；与源库、dbserver 的时区设置无关；零值 → `NULL` |
+| `time`                                                   | `VARCHAR`       | MySQL 文本 `[-]HH:MM:SS[.f]`（可为负、可超过 24h，小数位数同列定义） |
 | `year`                                                   | `SMALLINT`      |                                                 |
 | `char` / `varchar` / `text` / `enum` / `set`             | `VARCHAR`       | enum/set 已解码为成员文本                               |
 | `binary` / `varbinary` / `*blob`                         | `BLOB`          |                                                 |
-| `json`                                                   | `JSON`          | 解码 JSON 后文本                                     |
+| `json`                                                   | `JSON`          | 紧凑 JSON 文本（去掉结构空白；快照与增量一致）                  |
 | `geometry` / `point` / `polygon` 等                       | `BLOB`          | WKB 原样                                          |
 | `vector`（MySQL 9+）                                       | `VARCHAR`       | 未识别类型按文本兜底                                      |
 
@@ -389,6 +390,10 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 - 数值精度最多 38 位；`numeric/decimal` 精度超过 38 会截断，scale 不会大于 precision。
 - 无符号 MySQL 整数会向上选择能容纳范围的类型，避免溢出。
+- MySQL 的类型按列定义（`information_schema.columns.column_type`）判断，不依赖 JDBC 驱动报告的类型名；
+  快照与 binlog 增量对同一个值产出同一个目标值（`MySqlTypeMatrixIntegrationTest` 逐类型校验，
+  覆盖 Vancouver / Shanghai / UTC 三种 JVM 时区）。
+- 字符列按列字符集解码；MySQL 的 `latin1` 按 cp1252 处理（与 MySQL 一致）。
 - `time`、`timetz`、`interval`、`bit(n)`、数组等以 `VARCHAR` 保留文本，避免有损转换；需要类型化时用 `columns.types` 覆盖。
 - 未识别类型按 JDBC 类型兜底，最终通常是 `VARCHAR`；不会拼接源库原始类型。
 - `columns.types` 的 key 是**目标列名**（先按 `columns.rename` 转换），value 必须是合法 DuckDB 类型表达式。

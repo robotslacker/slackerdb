@@ -81,6 +81,54 @@ class DuckDbWriterTest {
         target.close();
     }
 
+    /**
+     * 时间值的绑定不能依赖 JVM 时区：OffsetDateTime 是绝对时刻，LocalDateTime/LocalDate 是墙钟值。
+     * 曾经 OffsetDateTime 先转 Timestamp 再绑定，结果随 JVM 时区漂移（MySQL 类型矩阵 T3）。
+     */
+    @Test
+    void temporalValuesDoNotDependOnTheJvmTimeZone() throws Exception {
+        java.util.TimeZone original = java.util.TimeZone.getDefault();
+        try {
+            for (String zone : List.of("America/Vancouver", "Asia/Shanghai", "UTC")) {
+                java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zone));
+                String table = "tz_" + zone.replace('/', '_').toLowerCase(java.util.Locale.ROOT);
+                SourceTable source = new SourceTable("public", table, "postgres");
+                source.columns.add(new SourceTable.SourceColumn("id", "int8", java.sql.Types.BIGINT, 0, 0));
+                source.primaryKey.add("id");
+                TargetTable targetTable = new TargetTable("memory", "sync", table);
+                targetTable.add(new TargetTable.TargetColumn("id", "BIGINT", "id", null));
+                targetTable.add(new TargetTable.TargetColumn("ts", "TIMESTAMP WITH TIME ZONE", "ts", null));
+                targetTable.add(new TargetTable.TargetColumn("dt", "TIMESTAMP", "dt", null));
+                targetTable.add(new TargetTable.TargetColumn("d", "DATE", "d", null));
+                targetTable.primaryKey.add("id");
+                TableMapping temporal = new TableMapping(source, targetTable, "job1");
+                writer.prepare(List.of(temporal));
+
+                Map<String, Object> values = new LinkedHashMap<>();
+                values.put("id", 1L);
+                values.put("ts", java.time.OffsetDateTime.parse("2024-06-01T04:34:56.123456Z"));
+                values.put("dt", java.time.LocalDateTime.parse("2024-06-01T12:34:56.123456"));
+                values.put("d", java.time.LocalDate.parse("1000-01-01"));
+                Map<String, TableMapping> byKey = new LinkedHashMap<>();
+                byKey.put(temporal.sourceKey(), temporal);
+                writer.apply("job1", new ChangeBatch(List.of(ChangeEvent.insert("public", table, values, 1)),
+                        TxPosition.pg(1)), byKey, Integer.MAX_VALUE);
+
+                try (Statement statement = connection.createStatement();
+                     ResultSet rs = statement.executeQuery("SELECT epoch_us(ts), CAST(dt AS VARCHAR),"
+                             + " CAST(d AS VARCHAR) FROM \"memory\".\"sync\".\"" + table + "\"")) {
+                    assertTrue(rs.next());
+                    assertEquals(java.time.Instant.parse("2024-06-01T04:34:56.123456Z").getEpochSecond() * 1_000_000L
+                            + 123_456L, rs.getLong(1), zone + " TIMESTAMPTZ");
+                    assertEquals("2024-06-01 12:34:56.123456", rs.getString(2), zone + " TIMESTAMP");
+                    assertEquals("1000-01-01", rs.getString(3), zone + " DATE");
+                }
+            }
+        } finally {
+            java.util.TimeZone.setDefault(original);
+        }
+    }
+
     @Test
     void snapshotResetsTableState() throws Exception {
         assertTrue(writer.beginSnapshot(mapping, SyncConfig.SnapshotMode.REPLACE));

@@ -11,7 +11,6 @@ import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
-import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.ChangeEvent;
@@ -302,10 +301,7 @@ public final class MySqlSource {
                 current.setServerId(deriveServerId());
                 current.setBinlogFilename(currentFile);
                 current.setBinlogPosition(currentPosition);
-                EventDeserializer deserializer = new EventDeserializer();
-                deserializer.setCompatibilityMode(
-                        EventDeserializer.CompatibilityMode.CHAR_AND_BINARY_AS_BYTE_ARRAY);
-                current.setEventDeserializer(deserializer);
+                current.setEventDeserializer(MySqlRowsDeserializers.create());
                 current.registerEventListener(this::handleEvent);
                 current.registerLifecycleListener(new BinaryLogClient.LifecycleListener() {
                     @Override
@@ -601,6 +597,10 @@ public final class MySqlSource {
             //   全局读锁 → 开一致性快照 → 读 binlog 位点 → 解锁。
             // 如果先开快照再读位点，两条语句之间提交的事务既不在快照里、又早于位点，
             // CDC 会永久跳过它们（静默漏数据）。
+            // TIMESTAMP 的文本按会话时区给出：固定为 UTC，见 MySqlValueDecoder。
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET time_zone = '+00:00'");
+            }
             lockForConsistentSnapshot(connection);
             String[] snapshotPos;
             try {
@@ -618,10 +618,11 @@ public final class MySqlSource {
                 for (TableMapping mapping : mappings) {
                     TableMappingRef table = ref(mapping);
                     consumer.begin(table);
-                    long total = TableSnapshotReader.read(connection, table,
-                            "SELECT * FROM " + quote(mapping.source().schema) + "."
-                                    + quote(mapping.source().table),
-                            snapshot.fetchSize, consumer::rows);
+                    long total = TableSnapshotReader.read(connection, table, snapshotSql(mapping),
+                            snapshot.fetchSize,
+                            (label, value) -> MySqlValueDecoder.fromSnapshot(
+                                    mapping.source().column(label), value),
+                            consumer::rows);
                     consumer.end(table, total);
                     logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
                             mapping.source().qualifiedName(), total);
@@ -657,6 +658,21 @@ public final class MySqlSource {
         } catch (SQLException e) {
             logger.warn("[DBSYNCER][{}] cannot release the snapshot read lock: {}", job.name, e.getMessage());
         }
+    }
+
+    /** 快照查询：日期时间、TIME、YEAR、TINYINT 让 MySQL 自己给出文本/整数，见 {@link MySqlValueDecoder}。 */
+    static String snapshotSql(TableMapping mapping) {
+        StringBuilder sql = new StringBuilder("SELECT ");
+        List<SourceTable.SourceColumn> columns = mapping.source().columns;
+        for (int i = 0; i < columns.size(); i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            SourceTable.SourceColumn column = columns.get(i);
+            sql.append(MySqlValueDecoder.snapshotExpression(column, quote(column.name)));
+        }
+        return sql.append(" FROM ").append(quote(mapping.source().schema)).append('.')
+                .append(quote(mapping.source().table)).toString();
     }
 
     private static TableMappingRef ref(TableMapping mapping) {
