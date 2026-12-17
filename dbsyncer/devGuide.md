@@ -196,8 +196,9 @@ api ─→ engine ─→ source
 - binlog `CREATE TABLE` 用 `MySqlDdlApplier.parseCreate()` 从语句建结构，`LIKE`/`AS SELECT` 才回源库；
 - `JobRuntime.stop(wait)` 要 join 作业线程（在 stateLock 之外）：状态在 catch 里就变成 STOPPED，
   finally 里的最后一次 flush、运行记录、停止状态还没写；
-- 大事务：`MySqlSource.events` 是 `SpillableEventList`，整个交给 consumer（不要复制，会读回内存）；
-  `JobRuntime` 对已溢出的批次先 flush、`BatchBuffer.addLarge`、再 flush；`DuckDbWriter.apply` 对溢出列表
+- 大事务：`MySqlSource.events` 与 `PostgresSource.readLoop` 的当前事务都是 `SpillableEventList`，整个交给 consumer
+  （不要复制，会读回内存；交出后不能再 `clear`）；`JobRuntime.acceptBatch`（两种源共用）对已溢出的批次先 flush、
+  `BatchBuffer.addLarge`、再 flush，停止时拒收的溢出批次在那里关闭；PG 读到一半断线的事务在 `readLoop` 的 finally 里关闭；`DuckDbWriter.apply` 对溢出列表
   按块复制成 ArrayList 再处理（`applyEvents` 会前后来回看，直接在文件上随机读是 O(n²)）；
   `ChangeEvent` 及其中的值必须可序列化；
 - 无主键表：`DuckDbWriter.locateOneRow()` 用 `rowid = (SELECT rowid ... LIMIT 1)` 只动一行；

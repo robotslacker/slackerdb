@@ -102,6 +102,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 修复 T1–T9：快照与增量统一解码（`PgValues`），44 列三种 JVM 时区全部一致（第 8.1 节） |
 | 2026-12-17 | 第 3 节问题 1（快照点与复制起点不原子）：复现确认会丢事务，改用临时槽导出的快照修复（第 9 节） |
 | 2026-12-17 | 第 3 节问题 2：`lag.seconds` 按源库提交时间计算，事件时间改用提交时间（第 10 节） |
+| 2026-12-17 | 第 3 节问题 3：大事务溢出到磁盘（第 11 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -225,3 +226,27 @@ walsender 按同一个 LSN 比较跳过起点之前的提交，所以不缺也�
 全部 PG 集成测试（6 个）与单元测试（92 个）通过。
 
 MySQL 的事件时间（`last_event_at`）仍是本机读到的时间，没有改：本机已删除 MySQL，无法回归；需要时再统一。
+
+## 11. 大事务溢出到磁盘（第 3 节问题 3，2026-12-17）
+
+**复现**：`PostgresLargeTransactionIntegrationTest`，`batch.maxBufferedBytes` 1 MiB，测试 JVM `-Xmx384m`，
+单事务 INSERT 100 万行：改动前作业线程 `OutOfMemoryError: Java heap space`。
+
+**修复**：与 MySQL 相同的机制。`PostgresSource` 的当前事务改为 `SpillableEventList`（超过 `batch.maxBufferedBytes`
+写临时文件），Commit 时整个交出、不复制；MySQL 与 PG 的批次入口合并为 `JobRuntime.acceptBatch`，已溢出的事务单独成批，
+写入端按 `batch.maxRows` 分块读回，仍在一个目标事务里与检查点一起提交。PG 作业的 `metrics.spilledTransactions` 也有值了。
+
+顺带修的泄漏（两种源共用）：作业停止时 consumer 直接抛出，已溢出、还没交给缓冲的事务的临时文件不会删除，
+要等进程退出；现在拒收时关闭。PG 读到一半断线的事务在 `readLoop` 的 finally 里关闭（重连后 walsender 从头重发）。
+
+**测试**（`-Xmx384m`）：
+
+| 用例 | 结果 |
+|---|---|
+| 有主键表单事务 INSERT 100 万行（8 种类型） | 溢出，约 45 秒写完，抽查行逐列一致，`sum(num)` 一致 |
+| 同一张表单事务 UPDATE 100 万行 | 溢出，约 48 秒写完 |
+| 无主键表单事务 INSERT 10 万行 | 溢出 |
+| 读到一半停作业，再启动 | 目标 0 行（不会有半个事务）、临时文件已删；重启后 100 万行全部到齐 |
+
+`spilledTransactions` = 3，测试结束后没有遗留临时文件。全部 PG 集成测试（8 个）与单元测试（92 个）通过。
+MySQL 共用了 `acceptBatch`（逻辑原样搬过去，只多了停止时关闭），本机没有 MySQL，未重跑 MySQL 集成测试。

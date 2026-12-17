@@ -8,6 +8,7 @@ import org.slackerdb.dbsyncer.config.ConfigMerge;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.SpillableEventList;
 import org.slackerdb.dbsyncer.model.SyncPauseException;
 import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
@@ -64,12 +65,17 @@ public final class PostgresSource {
     private volatile long lastReadSourceTime;
     /** 最近一条数据消息之后驱动记录的接收 LSN；之后它再前进，只能是 walsender 的 keepalive。 */
     private volatile long lastDataReceiveLsn;
+    /** 一个事务的变更超过这个字节数后溢出到临时文件（{@code batch.maxBufferedBytes}），见 {@link SpillableEventList}。 */
+    private final long transactionSpillBytes;
+    private volatile long spilledTransactions;
+
     /** 正在读的事务的源库提交时间（来自 Begin）；只在读线程里用。 */
     private long pendingCommitTime;
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                           List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
-                          FlushHandler beforeReconnect, Logger logger) {
+                          FlushHandler beforeReconnect, long transactionSpillBytes, Logger logger) {
+        this.transactionSpillBytes = transactionSpillBytes;
         this.connectionConfig = connectionConfig;
         this.job = job;
         this.mappings = mappings;
@@ -98,6 +104,11 @@ public final class PostgresSource {
             logger.debug("[DBSYNCER][{}] lag query failed: {}", job.name, e.getMessage());
         }
         return null;
+    }
+
+    /** 溢出到磁盘的事务数（{@code metrics.spilledTransactions}）。 */
+    public long spilledTransactions() {
+        return spilledTransactions;
     }
 
     /** 最近读完的事务在源库的提交时间（epoch 毫秒）；0 表示还没读到。 */
@@ -395,8 +406,19 @@ public final class PostgresSource {
 
     private void readLoop(BatchConsumer consumer) throws Exception {
         PgOutputDecoder decoder = new PgOutputDecoder(domainBaseTypes(), moneyScale);
-        List<ChangeEvent> events = new ArrayList<>();
+        // 当前事务的变更；大事务溢出到磁盘。读到一半断线时，这个事务会在重连后从头重发，临时文件在 finally 里删除。
+        SpillableEventList[] events = {new SpillableEventList(transactionSpillBytes)};
+        try {
+            readMessages(decoder, events, consumer);
+        } finally {
+            events[0].close();
+        }
+    }
+
+    private void readMessages(PgOutputDecoder decoder, SpillableEventList[] transaction, BatchConsumer consumer)
+            throws Exception {
         while (!stopped && !Thread.currentThread().isInterrupted()) {
+            SpillableEventList events = transaction[0];
             PGReplicationStream current = stream;
             if (current == null) {
                 return;
@@ -469,10 +491,15 @@ public final class PostgresSource {
                 if (sourceTime > 0) {
                     lastReadSourceTime = sourceTime;
                 }
-                ChangeBatch batch = new ChangeBatch(new ArrayList<>(events),
-                        TxPosition.pg(commitEndLsn[0]), sourceTime);
+                // 整个事务交出去，不复制：大事务已经溢出到磁盘，复制会把它读回内存。
+                transaction[0] = new SpillableEventList(transactionSpillBytes);
+                if (events.spilled()) {
+                    spilledTransactions++;
+                    logger.info("[DBSYNCER][{}] large transaction ({} change events) was spilled to disk",
+                            job.name, events.size());
+                }
+                ChangeBatch batch = new ChangeBatch(events, TxPosition.pg(commitEndLsn[0]), sourceTime);
                 consumer.accept(batch);
-                events.clear();
             }
         }
     }

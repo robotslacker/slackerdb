@@ -428,7 +428,7 @@ public final class JobRuntime {
                              boolean resync) throws Exception {
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         source = new PostgresSource(connection, job, mappings, config.defaults.reconnect,
-                this::flushBuffer, logger);
+                this::flushBuffer, config.defaults.batch.maxBufferedBytes, logger);
         PostgresSource.Prepared prepared = source.prepare(
                 checkpoint == null ? 0 : checkpoint.toPosition().lsn);
         TxPosition checkpointPosition = checkpoint == null
@@ -459,16 +459,7 @@ public final class JobRuntime {
         }
         currentByKey = byKey;
         startFlusher();
-        source.startWal(startLsn, batch -> {
-            if (stopRequested) {
-                throw new InterruptedException("stopped");
-            }
-            buffer.add(batch);
-            if (buffer.size() >= config.defaults.batch.maxBufferedEvents
-                    || buffer.sizeBytes() >= config.defaults.batch.maxBufferedBytes) {
-                flushBuffer();
-            }
-        });
+        source.startWal(startLsn, this::acceptBatch);
     }
 
     private void runMySql(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
@@ -532,23 +523,31 @@ public final class JobRuntime {
         TxPosition start = position == null ? checkpointPosition : position;
         currentByKey = byKey;
         startFlusher();
-        mysqlSource.startWal(start, batch -> {
-            if (stopRequested) {
-                throw new InterruptedException("stopped");
+        mysqlSource.startWal(start, this::acceptBatch);
+    }
+
+    /** 源端读完一个事务（MySQL 与 PostgreSQL 共用）。 */
+    private void acceptBatch(ChangeBatch batch) throws Exception {
+        boolean large = batch.events() instanceof SpillableEventList spillable && spillable.spilled();
+        if (stopRequested) {
+            if (large) {
+                // 还没交给缓冲：这里不删，临时文件就留到进程退出
+                ((SpillableEventList) batch.events()).close();
             }
-            if (batch.events() instanceof SpillableEventList large && large.spilled()) {
-                // 大事务单独成批：先提交之前攒的，再把它（不复制）写进目标。
-                flushBuffer();
-                buffer.addLarge(batch);
-                flushBuffer();
-                return;
-            }
-            buffer.add(batch);
-            if (buffer.size() >= config.defaults.batch.maxBufferedEvents
-                    || buffer.sizeBytes() >= config.defaults.batch.maxBufferedBytes) {
-                flushBuffer();
-            }
-        });
+            throw new InterruptedException("stopped");
+        }
+        if (large) {
+            // 大事务单独成批：先提交之前攒的，再把它（不复制）写进目标。
+            flushBuffer();
+            buffer.addLarge(batch);
+            flushBuffer();
+            return;
+        }
+        buffer.add(batch);
+        if (buffer.size() >= config.defaults.batch.maxBufferedEvents
+                || buffer.sizeBytes() >= config.defaults.batch.maxBufferedBytes) {
+            flushBuffer();
+        }
     }
 
     // ------------------------------------------------------------------ 快照
@@ -1090,8 +1089,11 @@ public final class JobRuntime {
         json.put("eventsRead", metrics.eventsRead.get());
         json.put("eventsApplied", metrics.eventsApplied.get());
         MySqlSource currentMySql = mysqlSource;
+        PostgresSource currentPg = source;
         if (currentMySql != null) {
             json.put("spilledTransactions", currentMySql.spilledTransactions());
+        } else if (currentPg != null) {
+            json.put("spilledTransactions", currentPg.spilledTransactions());
         }
         json.put("inserts", metrics.inserts.get());
         json.put("updates", metrics.updates.get());

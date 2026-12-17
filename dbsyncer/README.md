@@ -125,7 +125,7 @@ jobs:
 | `batch.maxRows`           | int  | `2000`     | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                    |
 | `batch.flushIntervalMs`   | long | `10000`    | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                      |
 | `batch.maxBufferedEvents` | int  | `100000`   | 缓冲事件上限；达到上限立即 flush，避免高吞吐时内存无限增长                    |
-| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush。MySQL 单个源事务超过它时溢出到临时文件（`java.io.tmpdir`），整体仍在一个目标事务里提交，见第 6 节 |
+| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush。单个源事务（MySQL、PostgreSQL）超过它时溢出到临时文件（`java.io.tmpdir`），整体仍在一个目标事务里提交，见第 6 节 |
 | `batch.maxAttempts`       | int  | `3`        | 单批写入失败后的最大尝试次数；用尽即暂停作业（不推进检查点）                      |
 | `batch.retryIntervalMs`   | long | `1000`     | 两次尝试之间的间隔                                           |
 | `reconnect.maxAttempts`   | int  | `10`       | 源库断线连续重连次数                                          |
@@ -362,9 +362,11 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
 - 源库上与本作业无关的事务也会推进检查点（随定时 flush 写一次只含位点的检查点；PG 同时 ACK 复制槽）：
   同步的表长期不变时，重启不需要重放大量无关日志，也不会因为检查点早于 binlog/WAL 保留期而被迫 resync；
-- MySQL 单个源事务的行事件超过 `batch.maxBufferedBytes` 时溢出到临时文件，写入目标时按 `batch.maxRows`
+- 单个源事务（MySQL、PostgreSQL）的变更超过 `batch.maxBufferedBytes` 时溢出到临时文件，写入目标时按 `batch.maxRows`
   分块读回，仍在**一个**目标事务里与检查点一起提交；内存只与块大小有关。作业状态 `metrics.spilledTransactions`
   是本次运行溢出过的事务数。临时文件在 `java.io.tmpdir`，大小约为事务行数据的数倍，注意磁盘空间；
+  停作业、断线重连时未写完的事务的临时文件会删除，重启后从检查点重放整个事务。
+  PostgreSQL 实测：单事务 100 万行 INSERT、100 万行 UPDATE，JVM 堆限制 384 MB 下正常同步（改动前同样条件 OutOfMemoryError）；
 - 检查点是"已应用到的结束位置"：PG 用事务结束 LSN（不是 commit LSN），MySQL 用事件的
   `next position`。这样重启从检查点继续时**不会重放刚提交的事务**（INSERT 是 append，重放会撞主键）。
 - 任何需要快照的情形（显式 resync、无检查点、有表状态缺失、目标表被删）都走**整作业重建**；
