@@ -154,6 +154,10 @@ jobs:
 而且 FTWRL 要等正在执行的语句结束——即使它超时放弃，新写入也要等那条长语句结束。所以加锁前先检查源库上
 有没有运行超过 `snapshot.longQueryGuardSeconds` 的语句，有就推迟（日志与最终错误里列出这些语句）；
 加锁本身用 `snapshot.lockWaitTimeoutSeconds` 限时。检查需要 `PROCESS` 权限，没有时只告警、只靠超时。
+* PostgreSQL 的 `resync` 快照用一个临时复制槽导出的快照读表，增量从这个槽的一致点开始，两者严格对齐。
+因此 resync 期间多占一个复制槽和一个 walsender（`max_replication_slots`、`max_wal_senders` 各要多留 1 个，
+临时槽名是作业槽名加 `_snap`，连接断开即自动删除）；建槽时要**等当时正在运行的事务结束**，
+源库上有长事务时快照会一直等到它提交或回滚（日志里有 `creating temporary slot ... waits for transactions`）。
 * `binlog_transaction_compression` 必须为 `OFF`、`binlog_row_value_options` 必须为空，否则作业会在启动时直接报错。
 * 源端配置了 `--binlog-do-db` / `--binlog-ignore-db` 时，被同步的库必须在允许范围内，否则启动直接报错
 （而不是"连上但永远收不到事件"）。
@@ -550,7 +554,7 @@ binlog 落后于源库时（停机后续传，或迁移脚本里 `CREATE` 后紧
 
 ```sql
 ALTER SYSTEM SET wal_level = 'logical';
--- 按需调整 max_replication_slots / max_wal_senders
+-- 按需调整 max_replication_slots / max_wal_senders：每个作业 1 个，resync 期间再多 1 个（临时槽）
 -- 修改后重启
 SHOW wal_level;
 

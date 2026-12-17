@@ -522,23 +522,50 @@ public final class PostgresSource {
     }
 
     /** resync：所有表在同一个 REPEATABLE READ 事务内读取，保证跨表一致性。 */
+    /**
+     * 全量快照，返回增量应从哪个 LSN 开始。
+     *
+     * <p>快照与复制起点必须严格对齐：建一个导出快照的临时 slot，在它导出的快照里读表
+     * （{@code SET TRANSACTION SNAPSHOT}），增量从它的 consistent point 开始。PostgreSQL 保证导出的快照恰好包含
+     * consistent point 之前提交的事务；walsender 按同一个 LSN 比较跳过起点之前提交的事务，
+     * 所以作业自己的 slot 从这个点开始流，既不缺也不重。</p>
+     *
+     * <p>不能用 {@code pg_current_wal_lsn()} 加普通 REPEATABLE READ 快照：提交记录已写进 WAL、
+     * 但还没对新快照可见的事务会两头落空（快照看不到，增量又从它之后开始）。
+     * 也不重建作业自己的 slot：先删后建，崩在中间就丢了 slot。</p>
+     *
+     * <p>临时 slot 随复制连接关闭而删除；建它时要等当时正在运行的事务结束（长事务会让快照迟迟开始）。</p>
+     */
     public long snapshotAll(SyncConfig.SnapshotConfig snapshot, SnapshotTableConsumer consumer)
             throws Exception {
-        try (Connection connection = openJdbc()) {
-            connection.setAutoCommit(false);
-            try {
-                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            } catch (SQLException ignored) {
+        // 临时 slot 名：作业 slot 名截到 58 位加 _snap（PG 标识符最长 63）
+        String base = replication.slot.length() > 58 ? replication.slot.substring(0, 58) : replication.slot;
+        String tempSlot = base + "_snap";
+        try (Connection replicationConn = openReplication(); Connection connection = openJdbc()) {
+            PGConnection pg = replicationConn.unwrap(PGConnection.class);
+            logger.info("[DBSYNCER][{}] creating temporary slot [{}] for the snapshot"
+                    + " (waits for transactions running now to finish)", job.name, tempSlot);
+            org.postgresql.replication.ReplicationSlotInfo slotInfo = pg.getReplicationAPI()
+                    .createReplicationSlot()
+                    .logical()
+                    .withSlotName(tempSlot)
+                    .withOutputPlugin("pgoutput")
+                    .withTemporaryOption()
+                    .make();
+            String snapshotName = slotInfo.getSnapshotName();
+            if (snapshotName == null || snapshotName.isBlank()) {
+                throw new SQLException("temporary slot [" + tempSlot + "] exported no snapshot");
             }
+            long snapshotLsn = slotInfo.getConsistentPoint().asLong();
+            connection.setAutoCommit(false);
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             try {
-                long snapshotLsn;
-                try (Statement statement = connection.createStatement();
-                     ResultSet rs = statement.executeQuery("SELECT pg_current_wal_lsn()")) {
-                    if (!rs.next()) {
-                        throw new SQLException("cannot read snapshot LSN");
-                    }
-                    snapshotLsn = LogSequenceNumber.valueOf(rs.getString(1)).asLong();
+                try (Statement statement = connection.createStatement()) {
+                    // 必须是事务里的第一条语句；导出快照只在建 slot 的复制连接不再执行命令时有效
+                    statement.execute("SET TRANSACTION SNAPSHOT '" + snapshotName.replace("'", "''") + "'");
                 }
+                logger.info("[DBSYNCER][{}] snapshot {} at {}", job.name, snapshotName,
+                        slotInfo.getConsistentPoint().asString());
                 for (TableMapping mapping : mappings) {
                     TableMappingRef table = ref(mapping);
                     consumer.begin(table);

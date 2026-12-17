@@ -140,6 +140,11 @@ api ─→ engine ─→ source
   也不要在 SQL 里 `::text`（类型转换不等于输出函数：`char(n)` 去尾部空格、`inet` 加 `/32`）。
   日期时间以文本交给 DuckDB 解析，公元前改写成 `(BC)` 形式（DuckDB 会把 `... 00:00:00 BC` 静默当成公元后）；
   新增类型先进 `PostgresTypeMatrixIntegrationTest`；
+- **快照与复制起点对齐**：`snapshotAll` 建一个导出快照的临时槽（作业槽名加 `_snap`），
+  在 `SET TRANSACTION SNAPSHOT` 的事务里读表，返回它的 consistent point 作为增量起点；作业自己的槽从这点开始流。
+  不要改回 `pg_current_wal_lsn()` + 普通快照（已写进 WAL 但尚未可见的提交会两头落空），也不要删掉重建作业槽
+  （崩在中间就丢槽）。`PostgresSnapshotConsistencyIntegrationTest` 用不存在的同步备库让一个提交"在 WAL 里但不可见"，
+  确定性地复现这个缺口；
 - 列类型取自 `pg_attribute`（`TableRouter.enrichPostgresColumns`）：`pgTypeOid` 是列自己的类型（与 Relation 消息比较），
   `pgBaseTypeOid` 是域展开后的基础类型（决定目标类型与解码）；
 - 启动时自动创建/更新 publication、创建 slot（名字由 `util.ReplicationNames` 从作业名派生，配置校验阶段判重）；

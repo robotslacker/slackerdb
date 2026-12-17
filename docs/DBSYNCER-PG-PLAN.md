@@ -16,6 +16,7 @@
 | 测试环境 | 本地 Homebrew `postgresql@18`（18.7）专用实例，见第 6 节；最终一轮在测试机上跑 |
 | 集群 | 与 MySQL 相同：只支持 moraine，dbsyncer 只在主节点运行（第二阶段的机制与源无关） |
 | 数据内联 | 保持开启 |
+| `numeric` 的 `NaN`/`Infinity` | 写入 DECIMAL 时报错、作业暂停，不映射成 NULL（用户决定，2026-12-17） |
 
 ## 3. 现状问题
 
@@ -99,6 +100,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 用户决定只支持 PG 18，文档改为必须 18；本地 18.7 实例就绪；现有 `PostgresSyncIntegrationTest`（2 个用例）在 18 上通过（基线） |
 | 2026-12-17 | 全类型对比测试 `PostgresTypeMatrixIntegrationTest`（44 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
 | 2026-12-17 | 修复 T1–T9：快照与增量统一解码（`PgValues`），44 列三种 JVM 时区全部一致（第 8.1 节） |
+| 2026-12-17 | 第 3 节问题 1（快照点与复制起点不原子）：复现确认会丢事务，改用临时槽导出的快照修复（第 9 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -151,5 +153,40 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 README 7.1 已更新（T10 及上述行为）。
 
 未覆盖：`numeric` 的 `NaN`/`Infinity` 目前保留文本、写入 DECIMAL 时报错暂停（不静默变 NULL）；
-要不要映射成别的值（如 NULL 加告警）待定。MySQL 侧共用的改动（写入端 `LocalTime`、快照读取器的文本模式、
+用户决定（2026-12-17）保持报错暂停，不改成 NULL。MySQL 侧共用的改动（写入端 `LocalTime`、快照读取器的文本模式、
 几何类型映射）只影响 PG 路径；本机 MySQL 已删除，MySQL 集成测试未重跑。
+
+## 9. 快照点与复制起点对齐（第 3 节问题 1，2026-12-17）
+
+**问题**：resync 原来在 `REPEATABLE READ` 事务里读 `pg_current_wal_lsn()` 当增量起点。提交记录已写进 WAL、
+但快照建立时还没对新快照可见的事务，既不在快照里，提交 LSN 又早于起点，walsender 会跳过它：**静默丢一个事务**。
+
+**复现**：并发写入下这个窗口只有微秒级。8 个写线程（每个约 500 次提交/秒）期间 resync 6 轮，旧代码 3 万多行一行没丢，
+随机压测证明不了什么。改为确定性复现：PG 在提交记录刷盘后、事务可见前等同步备库确认，
+把 `synchronous_standby_names` 指向不存在的备库，让一个会话用 `synchronous_commit=on` 提交，
+它就停在"在 WAL 里但不可见"；其余会话用 `local` 不受影响。在它停住时 resync，之后取消等待（事务在本地已提交，变得可见）：
+
+| 实现 | 目标里的 id（源是 1、2、3） |
+|---|---|
+| 旧：`pg_current_wal_lsn()` + 普通快照 | `[1, 3]`，第 2 行永久丢失 |
+| 新：临时槽导出的快照 | `[1, 2, 3]` |
+
+**修复**：`snapshotAll` 在复制连接上建一个临时逻辑槽（`CREATE_REPLICATION_SLOT ... TEMPORARY LOGICAL pgoutput`，
+默认导出快照），在普通连接的 `REPEATABLE READ` 事务里第一句 `SET TRANSACTION SNAPSHOT` 导入它读全部表，
+返回这个槽的 consistent point；作业自己的槽从这点开始流。PG 保证导出的快照恰好包含 consistent point 之前提交的事务，
+walsender 按同一个 LSN 比较跳过起点之前的提交，所以不缺也不重。建临时槽会等当时正在运行的事务结束，
+上面那个卡住的提交正是这样被包含进快照的。
+
+取舍：
+
+- 不删掉重建作业自己的槽（那样也能对齐）：先删后建，崩在中间就丢槽；临时槽不动作业槽，连接断开自动删除。
+- 代价：resync 期间多占 1 个复制槽和 1 个 walsender；源库有长事务时快照要等它结束。README 第 3 节、第 9 节已写明。
+
+**测试**：`PostgresSnapshotConsistencyIntegrationTest`
+
+- `snapshotWaitsForACommitThatIsInWalButNotYetVisible`：上面的确定性复现，旧代码失败、新代码通过。
+  会改 `ALTER SYSTEM`（结束时 RESET），共用测试库上可用 `-Ddbsyncer.it.pg.alterSystem=false` 跳过。
+- `resyncUnderConcurrentCommitsNeitherLosesNorRepeatsRows`：8 个写线程期间 resync 6 轮，逐 id 比较不缺、不多、不重
+  （31160 行，全部一致）。
+
+全部 PG 集成测试（5 个）和单元测试（91 个）通过。
