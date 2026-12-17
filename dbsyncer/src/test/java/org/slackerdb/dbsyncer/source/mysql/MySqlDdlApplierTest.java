@@ -268,4 +268,48 @@ class MySqlDdlApplierTest {
             return rs.next() ? rs.getInt(1) : 0;
         }
     }
+
+    /** binlog 的 CREATE TABLE 按语句建结构，不回源库读（源库可能已经执行了后面的 ALTER）。 */
+    @Test
+    void createTableIsParsedFromTheStatement() {
+        SourceTable table = MySqlDdlApplier.parseCreate("db", "t", """
+                (
+                  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+                  `name` varchar(64) COLLATE gbk_chinese_ci DEFAULT 'a, (b)' COMMENT 'x primary key',
+                  amount DECIMAL NOT NULL,
+                  doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL,
+                  note text,
+                  PRIMARY KEY (`id`),
+                  UNIQUE KEY `uk_name` (`name`(10)),
+                  KEY idx_amount (amount),
+                  CONSTRAINT chk CHECK (amount > 0)
+                ) ENGINE=InnoDB DEFAULT CHARSET=latin1 COMMENT='select like'
+                """, "utf8mb4");
+        assertNotNull(table);
+        assertEquals(List.of("id", "name", "amount", "doubled", "note"),
+                table.columns.stream().map(c -> c.name).toList());
+        assertEquals(List.of("id"), table.primaryKey);
+        assertEquals("latin1", table.defaultCharset);
+        assertEquals("bigint unsigned", table.column("id").typeDefinition);
+        assertEquals("gbk", table.column("name").characterSet);
+        assertEquals("latin1", table.column("note").characterSet);
+        assertEquals(10, table.column("amount").size);
+        assertTrue(table.column("doubled").generated);
+        assertFalse(table.column("name").generated);
+        assertEquals("INT", table.column("doubled").typeDefinition);
+    }
+
+    @Test
+    void createTableVariants() {
+        SourceTable inline = MySqlDdlApplier.parseCreate("db", "t",
+                "(id INT PRIMARY KEY, v VARCHAR(8))", "gbk");
+        assertEquals(List.of("id"), inline.primaryKey);
+        assertEquals("gbk", inline.column("v").characterSet, "no table charset: the database default applies");
+        SourceTable composite = MySqlDdlApplier.parseCreate("db", "t",
+                "(a INT, b INT, CONSTRAINT pk PRIMARY KEY (a, b DESC))", null);
+        assertEquals(List.of("a", "b"), composite.primaryKey);
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "LIKE other", null));
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "(id INT) AS SELECT 1 AS id", null));
+        assertNull(MySqlDdlApplier.parseCreate("db", "t", "(id INT", null));
+    }
 }

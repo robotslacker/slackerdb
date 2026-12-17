@@ -6,6 +6,7 @@ import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.DdlAction;
 import org.slackerdb.dbsyncer.model.SyncPauseException;
+import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.model.TableMapping;
 import org.slackerdb.dbsyncer.model.TargetTable;
 import org.slackerdb.dbsyncer.model.TxPosition;
@@ -190,6 +191,24 @@ public final class JobRuntime {
     }
 
     public JobState stop(boolean wait, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
+        JobState result = stopAndWaitForState(wait, deadline);
+        // 状态在 run() 的 catch 里就变成 STOPPED，finally 里还要做最后一次 flush、写运行记录和停止状态；
+        // 等线程真正结束再返回，否则调用方（模块关闭）关掉目标连接后，这些写入会失败
+        // （"cannot mark stopped: Connection was closed"），重启后作业被当成中断而标成 FAILED。
+        // 必须在 stateLock 之外 join：finally 里的 transition() 也要拿这把锁。
+        Thread thread = runner;
+        if (wait && thread != null && thread != Thread.currentThread()) {
+            try {
+                thread.join(Math.max(1, deadline - System.currentTimeMillis()));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return wait ? state : result;
+    }
+
+    private JobState stopAndWaitForState(boolean wait, long deadline) {
         synchronized (stateLock) {
             if (state == JobState.STOPPED && runner == null) {
                 return state;
@@ -218,7 +237,6 @@ public final class JobRuntime {
             if (!wait) {
                 return state;
             }
-            long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
             while (state == JobState.STOPPING && System.currentTimeMillis() < deadline) {
                 try {
                     stateLock.wait(Math.max(50, deadline - System.currentTimeMillis()));
@@ -295,9 +313,14 @@ public final class JobRuntime {
             // so the next start retries resync automatically.
             clearState();
         }
+        List<TableMapping> liveMappings;
         try (Connection sourceConnection = SourceConnections.open(connection)) {
             TableRouter router = new TableRouter(config, connection, targetConfig, job, target.catalog());
-            mappings = router.resolve(sourceConnection);
+            liveMappings = router.resolve(sourceConnection);
+            mappings = liveMappings;
+            if (connection.type == SyncConfig.SourceType.MYSQL && !requestedResync) {
+                mappings = withCheckpointLayouts(router, liveMappings);
+            }
         }
 
         Map<String, TableMapping> byKey = new ConcurrentHashMap<>();
@@ -327,6 +350,8 @@ public final class JobRuntime {
             clearState();
             logger.info("[DBSYNCER][{}] resync: clearing checkpoint and rebuilding all target tables",
                     job.name);
+            // resync 从当前时刻重新快照：用源库当前结构（检查点结构里可能有已被删除的表）。
+            mappings = liveMappings;
             active.addAll(mappings);
         } else {
             for (TableMapping mapping : mappings) {
@@ -434,9 +459,29 @@ public final class JobRuntime {
                           boolean resync) throws Exception {
         TableRouter dynamicRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
         MySqlDdlApplier ddlApplier = new MySqlDdlApplier(mappings, byKey, writer,
-                (schema, table) -> {
-                    try (Connection sourceConnection = SourceConnections.open(connection)) {
-                        return dynamicRouter.resolveOne(sourceConnection, schema, table);
+                new MySqlDdlApplier.MappingFactory() {
+                    @Override
+                    public TableMapping create(String schema, String table) throws Exception {
+                        try (Connection sourceConnection = SourceConnections.open(connection)) {
+                            return dynamicRouter.resolveOne(sourceConnection, schema, table);
+                        }
+                    }
+
+                    @Override
+                    public TableMapping create(SourceTable layout) throws Exception {
+                        return dynamicRouter.mappingFor(layout);
+                    }
+
+                    @Override
+                    public String databaseCharset(String schema) throws Exception {
+                        try (Connection sourceConnection = SourceConnections.open(connection);
+                             var statement = sourceConnection.prepareStatement("SELECT default_character_set_name"
+                                     + " FROM information_schema.schemata WHERE schema_name = ?")) {
+                            statement.setString(1, schema);
+                            try (var rs = statement.executeQuery()) {
+                                return rs.next() ? rs.getString(1) : null;
+                            }
+                        }
                     }
                 }, logger);
         mysqlSource = new MySqlSource(connection, job, mappings, config.defaults.reconnect,
@@ -464,6 +509,8 @@ public final class JobRuntime {
             return;
         }
 
+        // 记下这一刻的源表结构（resync 后为快照时的结构；续传时就是检查点时刻的结构）。
+        writer.saveSourceLayouts(job.name, mappings, configHash);
         transition(JobState.STREAMING);
         TxPosition start = position == null ? checkpointPosition : position;
         currentByKey = byKey;
@@ -673,6 +720,66 @@ public final class JobRuntime {
         return !stopRequested;
     }
 
+    /**
+     * MySQL 续传：表结构用检查点时刻保存的（{@code v$dbsync_schema}），而不是源库当前的。
+     *
+     * <p>作业停止期间源库执行的 DDL 还在 binlog 里，续传时会按顺序重放；在那之前的行事件是旧结构，
+     * 目标表也还是旧结构。按源库当前结构解码和校验，会把这些行解错，或者判定"目标结构不一致"放弃该表。</p>
+     *
+     * <ul>
+     *   <li>有保存结构的表：用保存的结构建映射；停机期间被删除/改名的表也保留，等重放的 DDL 处理；</li>
+     *   <li>没有保存结构、目标表也不存在、且作业配置没变的表：停机期间新建或改名而来，
+     *       先不纳入，由重放的 {@code CREATE TABLE}/{@code RENAME TABLE} 加入（否则 snapshot 模式会因
+     *       "目标表缺失"整作业 resync）；</li>
+     *   <li>其他没有保存结构的表（升级前的状态、新加入规则的表、被放弃过的表）：用源库当前结构，
+     *       之后的校验照旧。</li>
+     * </ul>
+     */
+    private List<TableMapping> withCheckpointLayouts(TableRouter router, List<TableMapping> live) throws Exception {
+        SyncStateStore.SourceLayouts saved = stateStore.loadSourceLayouts(job.name);
+        Map<String, SourceTable> layouts = saved.tables();
+        if (layouts.isEmpty()) {
+            return live;
+        }
+        boolean configUnchanged = configHash.equals(saved.configHash());
+        List<TableMapping> result = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (TableMapping mapping : live) {
+            SourceTable layout = layouts.get(mapping.sourceKey());
+            TableMapping chosen;
+            if (layout != null) {
+                chosen = router.mappingFor(layout);
+            } else if (configUnchanged && !targetExists(mapping)) {
+                logger.info("[DBSYNCER][{}] {} appeared after the checkpoint; the replayed binlog DDL adds it",
+                        job.name, mapping.source().qualifiedName());
+                chosen = null;
+            } else {
+                chosen = mapping;
+            }
+            if (chosen != null) {
+                result.add(chosen);
+                seen.add(chosen.sourceKey());
+            }
+        }
+        for (Map.Entry<String, SourceTable> entry : layouts.entrySet()) {
+            if (seen.contains(entry.getKey())) {
+                continue;
+            }
+            TableMapping gone = router.mappingFor(entry.getValue());
+            if (gone != null) {
+                logger.info("[DBSYNCER][{}] {} is no longer on the source; keeping its checkpoint layout until"
+                        + " the binlog DDL that removed it is replayed", job.name, entry.getValue().qualifiedName());
+                result.add(gone);
+            }
+        }
+        return result;
+    }
+
+    private boolean targetExists(TableMapping mapping) throws SQLException {
+        return target.call(() -> DuckDbDdlGenerator.tableExists(target.connection(), mapping.target().catalog,
+                mapping.target().schema, mapping.target().table));
+    }
+
     private boolean needsSnapshot(Map<String, SyncStateStore.TableState> states) {
         for (TableMapping mapping : mappings) {
             SyncStateStore.TableState tableState = states.get(mapping.sourceKey());
@@ -699,6 +806,7 @@ public final class JobRuntime {
             Connection connection = target.connection();
             stateStore.clearCheckpoint(connection, job.name);
             stateStore.clearTableStates(connection, job.name);
+            stateStore.clearSourceLayouts(connection, job.name);
             return null;
         });
     }

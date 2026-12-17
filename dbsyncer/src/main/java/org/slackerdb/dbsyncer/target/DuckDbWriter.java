@@ -143,6 +143,29 @@ public final class DuckDbWriter implements DdlWriter {
         });
     }
 
+    /**
+     * 保存作业当前全部映射的源表结构。在 {@link #applyDdlTransaction} 内调用时与 DDL、检查点同一事务提交。
+     */
+    @Override
+    public void saveSourceLayouts(String jobName, java.util.Collection<TableMapping> mappings) throws SQLException {
+        saveSourceLayouts(jobName, mappings, null);
+    }
+
+    /** @param configHash 作业配置指纹；null 沿用已保存的 */
+    public void saveSourceLayouts(String jobName, java.util.Collection<TableMapping> mappings, String configHash)
+            throws SQLException {
+        List<org.slackerdb.dbsyncer.model.SourceTable> tables = new ArrayList<>();
+        for (TableMapping mapping : mappings) {
+            tables.add(mapping.source());
+        }
+        Connection inTransaction = ddlTransaction.get();
+        if (inTransaction != null) {
+            stateStore.saveSourceLayouts(inTransaction, jobName, tables, configHash);
+            return;
+        }
+        target.run(() -> stateStore.saveSourceLayouts(target.connection(), jobName, tables, configHash));
+    }
+
     /** DDL 已在事务中就地执行；否则提交到 DuckDB 单写线程。 */
     private void runDdl(DuckDbTarget.SqlRunnable action) throws SQLException {
         if (ddlTransaction.get() != null) {

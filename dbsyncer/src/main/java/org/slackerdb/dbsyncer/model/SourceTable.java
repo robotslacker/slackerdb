@@ -1,5 +1,8 @@
 package org.slackerdb.dbsyncer.model;
 
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -31,6 +34,57 @@ public final class SourceTable {
 
     public String qualifiedName() {
         return schema + "." + table;
+    }
+
+    /** 持久化用（{@code sysaux.v$dbsync_schema}）：检查点时刻的源表结构。 */
+    public String toJson() {
+        JSONObject json = new JSONObject();
+        json.put("schema", schema);
+        json.put("table", table);
+        json.put("dbType", dbType);
+        json.put("defaultCharset", defaultCharset);
+        json.put("primaryKey", new JSONArray(primaryKey));
+        JSONArray array = new JSONArray();
+        for (SourceColumn column : columns) {
+            JSONObject c = new JSONObject();
+            c.put("name", column.name);
+            c.put("typeName", column.typeName);
+            c.put("jdbcType", column.jdbcType);
+            c.put("size", column.size);
+            c.put("decimalDigits", column.decimalDigits);
+            c.put("generated", column.generated);
+            c.put("typeDefinition", column.typeDefinition);
+            c.put("characterSet", column.characterSet);
+            c.put("pgTypeOid", column.pgTypeOid);
+            array.add(c);
+        }
+        json.put("columns", array);
+        return json.toJSONString();
+    }
+
+    public static SourceTable fromJson(String text) {
+        JSONObject json = JSONObject.parseObject(text);
+        SourceTable table = new SourceTable(json.getString("schema"), json.getString("table"),
+                json.getString("dbType"));
+        table.defaultCharset = json.getString("defaultCharset");
+        JSONArray pk = json.getJSONArray("primaryKey");
+        if (pk != null) {
+            for (int i = 0; i < pk.size(); i++) {
+                table.primaryKey.add(pk.getString(i));
+            }
+        }
+        JSONArray array = json.getJSONArray("columns");
+        for (int i = 0; i < array.size(); i++) {
+            JSONObject c = array.getJSONObject(i);
+            SourceColumn column = new SourceColumn(c.getString("name"), c.getString("typeName"),
+                    c.getIntValue("jdbcType"), c.getIntValue("size"), c.getIntValue("decimalDigits"));
+            column.generated = c.getBooleanValue("generated");
+            column.typeDefinition = c.getString("typeDefinition");
+            column.characterSet = c.getString("characterSet");
+            column.pgTypeOid = c.getIntValue("pgTypeOid");
+            table.columns.add(column);
+        }
+        return table;
     }
 
     public static final class SourceColumn {

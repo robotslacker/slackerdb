@@ -1,5 +1,6 @@
 package org.slackerdb.dbsyncer.state;
 
+import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.util.SqlIdentifiers;
 
@@ -10,6 +11,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -89,6 +91,19 @@ public final class SyncStateStore {
                       PRIMARY KEY (job_name, source_schema, source_table)
                     )
                     """.formatted(table("v$dbsync_table")));
+            // 检查点时刻的源表结构（MySQL）：续传时按它解码 binlog、校验目标表，
+            // 而不是按源库当前结构——作业停止期间源库可能已经执行了 DDL，这些 DDL 还在 binlog 里等着重放。
+            statement.execute("""
+                    CREATE TABLE IF NOT EXISTS %s (
+                      job_name VARCHAR,
+                      source_schema VARCHAR,
+                      source_table VARCHAR,
+                      layout VARCHAR,
+                      config_hash VARCHAR,
+                      updated_at TIMESTAMP,
+                      PRIMARY KEY (job_name, source_schema, source_table)
+                    )
+                    """.formatted(table("v$dbsync_schema")));
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS %s (
                       run_id VARCHAR PRIMARY KEY,
@@ -249,6 +264,69 @@ public final class SyncStateStore {
             statement.setString(1, jobName);
             statement.executeUpdate();
         }
+    }
+
+    /**
+     * 整体替换作业的源表结构；必须在目标写入连接上调用（DDL 事务内则与检查点一起提交）。
+     *
+     * @param configHash 保存这些结构时的作业配置指纹；null 表示沿用已保存的（DDL 重放时）
+     */
+    public void saveSourceLayouts(Connection tx, String jobName, Collection<SourceTable> tables, String configHash)
+            throws SQLException {
+        String hash = configHash;
+        if (hash == null) {
+            try (PreparedStatement statement = tx.prepareStatement("SELECT max(config_hash) FROM "
+                    + table("v$dbsync_schema") + " WHERE job_name=?")) {
+                statement.setString(1, jobName);
+                try (ResultSet rs = statement.executeQuery()) {
+                    hash = rs.next() ? rs.getString(1) : null;
+                }
+            }
+        }
+        clearSourceLayouts(tx, jobName);
+        try (PreparedStatement statement = tx.prepareStatement("INSERT INTO " + table("v$dbsync_schema")
+                + " (job_name, source_schema, source_table, layout, config_hash, updated_at) VALUES (?,?,?,?,?,?)")) {
+            Timestamp now = Timestamp.from(Instant.now());
+            for (SourceTable source : tables) {
+                statement.setString(1, jobName);
+                statement.setString(2, source.schema);
+                statement.setString(3, source.table);
+                statement.setString(4, source.toJson());
+                statement.setString(5, hash);
+                statement.setTimestamp(6, now);
+                statement.executeUpdate();
+            }
+        }
+    }
+
+    public void clearSourceLayouts(Connection tx, String jobName) throws SQLException {
+        try (PreparedStatement statement = tx.prepareStatement(
+                "DELETE FROM " + table("v$dbsync_schema") + " WHERE job_name=?")) {
+            statement.setString(1, jobName);
+            statement.executeUpdate();
+        }
+    }
+
+    /** 表的键为小写的 {@code schema.table}（与 {@code TableMapping.sourceKey()} 一致）。 */
+    public synchronized SourceLayouts loadSourceLayouts(String jobName) throws SQLException {
+        Map<String, SourceTable> result = new LinkedHashMap<>();
+        String hash = null;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT source_schema, source_table, layout, config_hash FROM " + table("v$dbsync_schema")
+                        + " WHERE job_name=? ORDER BY source_schema, source_table")) {
+            statement.setString(1, jobName);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.put(key(rs.getString(1), rs.getString(2)), SourceTable.fromJson(rs.getString(3)));
+                    hash = rs.getString(4);
+                }
+            }
+        }
+        return new SourceLayouts(hash, result);
+    }
+
+    /** 检查点时刻的源表结构，以及保存它们时的作业配置指纹。 */
+    public record SourceLayouts(String configHash, Map<String, SourceTable> tables) {
     }
 
     public synchronized Map<String, TableState> loadTableStates(String jobName) throws SQLException {

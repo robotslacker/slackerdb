@@ -173,6 +173,12 @@ api ─→ engine ─→ source
   对空批只写位点检查点。PG 的空事务（pgoutput 对无关事务也发 BEGIN/COMMIT）走同一条路，并 ACK；
 - lag 秒数：`ChangeBatch.sourceTime` 是源库提交时间，`BatchBuffer` 记缓冲里最早事件的时间，
   `JobRuntime.inFlightSourceTime` 记正在写入的那一批；都为空时看读取端是否追平（HEARTBEAT）；
+- MySQL 续传用检查点时刻的源表结构（`v$dbsync_schema`，DDL 事务里 `saveSourceLayouts`、开始流式前全量保存
+  并记作业配置指纹）：`JobRuntime.withCheckpointLayouts()`；决定 resync 后必须换回源库当前结构
+  （保存的结构里可能有已被删除的表，快照会失败）；
+- binlog `CREATE TABLE` 用 `MySqlDdlApplier.parseCreate()` 从语句建结构，`LIKE`/`AS SELECT` 才回源库；
+- `JobRuntime.stop(wait)` 要 join 作业线程（在 stateLock 之外）：状态在 catch 里就变成 STOPPED，
+  finally 里的最后一次 flush、运行记录、停止状态还没写；
 - 续传前 `MySqlSource.resume()` 校验检查点（GTID：`gtid_purged ⊆ 已应用 ⊆ gtid_executed`；
   file/position：`server_uuid` 相同且文件仍在 `SHOW BINARY LOGS` 里），不通过直接失败要求 resync；
 - binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现

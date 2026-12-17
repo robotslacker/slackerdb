@@ -118,6 +118,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | DDL 路径类型矩阵，修复 D1–D4（第 8.2 节）；修复连接循环丢失错误与问题 1（第 8.3 节） |
 | 2026-12-16 | GTID 检查点（第 8.4 节）；本地搭 GTID 从库（3407）做切换/清理用例 |
 | 2026-12-16 | 修复 G1，补 `lag.seconds`（第 8.5 节） |
+| 2026-12-16 | 源库重启、停机期间 DDL（第 8.6 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -221,3 +222,22 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 - 问题 2（没有落后秒数）：`lag.seconds` = 最早一个尚未写入目标的事务在源库提交至今的秒数；
   都已写入且收到 binlog 心跳（5 秒）时为 0。提交时间用 GTID 事件的 original commit timestamp
   （没有 GTID 时用事件头时间）。PG 暂不提供。计算逻辑有单元测试，端到端只验证空闲时为 0。
+
+### 8.6 源库重启与停机期间的 DDL（2026-12-16）
+
+`MySqlDowntimeIntegrationTest`：
+
+- **源库重启**（`RESTART`，`-Ddbsyncer.it.mysql.allowRestart=true`）：用专门的 caching_sha2_password 账号
+  （认证缓存为空）测试，binlog 连接重连一次即恢复，**无需修改**。
+- **停机期间改列**（DDL 前后都有写入）：修复前启动校验按源库当前结构比较目标表，判"不一致"放弃该表
+  （单表作业 PAUSED，多表作业静默少一张表）。
+- **停机期间改名/删表/建表**：修复前目标表缺失触发整作业 resync。
+- 修复：检查点同一事务保存源表结构（`v$dbsync_schema`），续传按它解码、校验，DDL 随 binlog 重放；
+  停机期间新出现的表（配置未变、目标不存在）交给重放的 DDL。
+- 顺带修复：binlog `CREATE TABLE` 原来回源库读当前结构，`CREATE` 后紧跟 `ALTER`（迁移脚本常见）且同步有延迟时，
+  建表后、ALTER 前的行解错，重放 ALTER 报"列已存在"暂停。现在从语句解析；DDL 类型矩阵的 CREATE 路径
+  （44 列）因此改走解析，全部与快照路径一致。
+- 顺带修复：`stop(wait)` 在作业线程写完最后一次 flush/运行记录前返回，模块关闭时
+  "cannot mark stopped: Connection was closed"，作业最终状态丢失、下次启动被当成中断。
+
+两条停机 DDL 用例在旧代码上分别 PAUSED / 发生 resync（标记行被清掉）。

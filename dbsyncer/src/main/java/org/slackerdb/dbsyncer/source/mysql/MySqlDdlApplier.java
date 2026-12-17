@@ -24,7 +24,18 @@ public final class MySqlDdlApplier {
 
     @FunctionalInterface
     public interface MappingFactory {
+        /** 按源库当前结构建映射；不命中规则时返回 null。 */
         TableMapping create(String schema, String table) throws Exception;
+
+        /** 按给定结构（从 CREATE TABLE 语句解析）建映射；不命中规则时返回 null。 */
+        default TableMapping create(SourceTable layout) throws Exception {
+            return create(layout.schema, layout.table);
+        }
+
+        /** 库的默认字符集（CREATE TABLE 没写表字符集时继承它）；未知时返回 null。 */
+        default String databaseCharset(String schema) throws Exception {
+            return null;
+        }
     }
 
     private final List<TableMapping> mappingList;
@@ -45,7 +56,11 @@ public final class MySqlDdlApplier {
     /** DDL 与检查点在同一 DuckDB 事务内提交，避免 DDL 已生效但位点未推进。 */
     public void applyAtomically(String defaultDatabase, String sql, String jobName, TxPosition position)
             throws Exception {
-        writer.applyDdlTransaction(jobName, position, () -> apply(defaultDatabase, sql));
+        writer.applyDdlTransaction(jobName, position, () -> {
+            apply(defaultDatabase, sql);
+            // 结构与检查点同一事务：续传时按检查点时刻的结构解码，见 SyncStateStore 的 v$dbsync_schema。
+            writer.saveSourceLayouts(jobName, mappingList);
+        });
     }
 
     public void apply(String defaultDatabase, String sql) throws Exception {
@@ -151,7 +166,19 @@ public final class MySqlDdlApplier {
                     existing.jobName(), schema, parts[1]);
             return;
         }
-        TableMapping mapping = mappingFactory.create(schema, parts[1]);
+        // 按语句里的列定义建映射，而不是回源库读当前结构：binlog 落后于源库时（停机后续传、
+        // 迁移脚本里 CREATE 后紧跟 ALTER），当前结构可能已经包含后面的 ALTER，
+        // 建表之后、ALTER 之前的行会被解错，重放 ALTER 时也会因为"列已存在"而失败。
+        String afterName = body.substring(firstTableTokenEnd(body)).trim();
+        SourceTable parsed = parseCreate(schema, parts[1], afterName, mappingFactory.databaseCharset(schema));
+        TableMapping mapping;
+        if (parsed != null) {
+            mapping = mappingFactory.create(parsed);
+        } else {
+            logger.warn("[DBSYNCER] CREATE TABLE {}.{} has no parsable column list (LIKE / AS SELECT ...);"
+                    + " using the current source structure", schema, parts[1]);
+            mapping = mappingFactory.create(schema, parts[1]);
+        }
         if (mapping == null) {
             logger.info("[DBSYNCER] CREATE TABLE ignored, table does not match include rules: {}.{}",
                     schema, parts[1]);
@@ -161,6 +188,158 @@ public final class MySqlDdlApplier {
         register(mapping);
         logger.info("[DBSYNCER][{}] applied CREATE TABLE {} -> {}",
                 mapping.jobName(), mapping.source().qualifiedName(), mapping.target().qualifiedName());
+    }
+
+    /** {@code CREATE TABLE} 之后表名的结束位置（表名可能紧跟 "("）。 */
+    private static int firstTableTokenEnd(String body) {
+        String token = firstToken(body);
+        int paren = token.indexOf('(');
+        return paren >= 0 ? body.indexOf(token) + paren : body.indexOf(token) + token.length();
+    }
+
+    private static final Pattern GENERATED = Pattern.compile("(?i)\\b(?:generated\\s+always\\s+)?as\\s*\\(");
+    private static final Pattern OPTION_CHARSET = Pattern.compile(
+            "(?i)\\b(?:default\\s+)?(?:character\\s+set|charset)\\s*=?\\s*[`'\"]?(\\w+)");
+    private static final Pattern OPTION_COLLATE = Pattern.compile("(?i)\\b(?:default\\s+)?collate\\s*=?\\s*[`'\"]?(\\w+)");
+
+    /**
+     * 解析 {@code CREATE TABLE} 表名之后的部分：{@code (列定义, 约束...) 表选项}。
+     * {@code LIKE}、{@code AS SELECT}、没有列清单或解析失败时返回 null（调用方回退到读源库当前结构）。
+     */
+    static SourceTable parseCreate(String schema, String table, String afterName, String databaseCharset) {
+        String text = afterName.trim();
+        if (!text.startsWith("(")) {
+            return null;
+        }
+        int close = matchingParen(text, 0);
+        if (close < 0) {
+            return null;
+        }
+        String inside = text.substring(1, close);
+        String options = text.substring(close + 1);
+        if (Pattern.compile("(?i)\\b(select|like)\\b").matcher(stripQuoted(options)).find()) {
+            return null;
+        }
+        SourceTable layout = new SourceTable(schema, table, "mysql");
+        Matcher charset = OPTION_CHARSET.matcher(options);
+        Matcher collate = OPTION_COLLATE.matcher(options);
+        layout.defaultCharset = charset.find() ? charset.group(1).toLowerCase(Locale.ROOT)
+                : collate.find() ? charsetOfCollation(collate.group(1))
+                : databaseCharset == null ? "utf8mb4" : databaseCharset.toLowerCase(Locale.ROOT);
+        List<String> inlinePk = new ArrayList<>();
+        List<String> tablePk = new ArrayList<>();
+        for (String raw : splitClauses(inside)) {
+            String element = raw.trim();
+            if (element.isEmpty()) {
+                continue;
+            }
+            String lower = element.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("constraint ")) {
+                int pk = lower.indexOf("primary key");
+                if (pk >= 0) {
+                    tablePk.addAll(keyColumns(element.substring(pk + "primary key".length())));
+                }
+                continue;
+            }
+            if (lower.startsWith("primary key")) {
+                tablePk.addAll(keyColumns(element.substring("primary key".length())));
+                continue;
+            }
+            if (lower.startsWith("key ") || lower.startsWith("key(") || lower.startsWith("index ")
+                    || lower.startsWith("index(") || lower.startsWith("unique ") || lower.startsWith("unique(")
+                    || lower.startsWith("fulltext ") || lower.startsWith("spatial ")
+                    || lower.startsWith("foreign key") || lower.startsWith("check ") || lower.startsWith("check(")) {
+                continue;
+            }
+            String nameToken = firstToken(element);
+            String definition = element.substring(nameToken.length()).trim();
+            if (definition.isEmpty()) {
+                return null;
+            }
+            SourceTable.SourceColumn column = sourceColumn(unquote(nameToken), definition, layout);
+            String plain = stripQuoted(definition);
+            column.generated = GENERATED.matcher(plain).find();
+            if (plain.toLowerCase(Locale.ROOT).contains("primary key")) {
+                inlinePk.add(column.name);
+            }
+            layout.columns.add(column);
+        }
+        if (layout.columns.isEmpty()) {
+            return null;
+        }
+        for (String pk : tablePk.isEmpty() ? inlinePk : tablePk) {
+            SourceTable.SourceColumn column = layout.column(pk);
+            if (column == null) {
+                return null;
+            }
+            layout.primaryKey.add(column.name);
+        }
+        return layout;
+    }
+
+    /** {@code (a, b(10) DESC)} → [a, b]。 */
+    private static List<String> keyColumns(String text) {
+        String value = text.trim();
+        int open = value.indexOf('(');
+        int close = open < 0 ? -1 : matchingParen(value, open);
+        List<String> result = new ArrayList<>();
+        if (close < 0) {
+            return result;
+        }
+        for (String part : splitClauses(value.substring(open + 1, close))) {
+            String token = firstToken(part.trim());
+            int paren = token.indexOf('(');
+            result.add(unquote(paren > 0 ? token.substring(0, paren) : token));
+        }
+        return result;
+    }
+
+    private static int matchingParen(String text, int open) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 去掉引号里的内容（默认值、注释里的关键字不算数）。 */
+    private static String stripQuoted(String text) {
+        StringBuilder result = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                result.append("''");
+                continue;
+            }
+            result.append(c);
+        }
+        return result.toString();
     }
 
     private void applyRename(String defaultDatabase, String rest) throws Exception {
@@ -566,6 +745,15 @@ public final class MySqlDdlApplier {
         value = cut(value, " collate ");
         value = cut(value, " character set ");
         value = cut(value, " charset ");
+        value = cut(value, " generated ");
+        value = cut(value, " as (");
+        value = cut(value, " as(");
+        value = cut(value, " visible");
+        value = cut(value, " invisible");
+        value = cut(value, " srid ");
+        value = cut(value, " check ");
+        value = cut(value, " check(");
+        value = cut(value, " references ");
         return value.trim();
     }
 

@@ -55,6 +55,22 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
     }
 
     /**
+     * 用给定的源表结构（例如检查点时刻保存的结构）按作业规则建映射；不再命中规则时返回 null。
+     */
+    public TableMapping mappingFor(SourceTable source) throws SQLException {
+        RuleSet rules = RuleSet.compile(job.tables);
+        String fullName = source.schema + "." + source.table;
+        if (rules.excluded(fullName)) {
+            return null;
+        }
+        RuleMatch rule = rules.ruleFor(fullName);
+        if (rule == null || source.columns.isEmpty()) {
+            return null;
+        }
+        return buildMapping(source, rule);
+    }
+
+    /**
      * 单表解析：DDL 动态建表/改表时使用。
      */
     public TableMapping resolveOne(Connection sourceConnection, String schema, String table)
