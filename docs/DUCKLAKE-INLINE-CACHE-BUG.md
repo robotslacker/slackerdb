@@ -105,14 +105,17 @@ DuckDB 元数据库与 moraine 结果相同，所以缺陷 1 在 DuckLake 本身
 | DuckLake issue | duckdb/ducklake#2055 | 缺陷 1，纯 SQL 复现（DuckDB v2.0.1 与 main 都复现） |
 | DuckLake PR | duckdb/ducklake#2056 | 取不大于 V 的最后一条版本行及其自身版本；建表退回分支用建表快照自己的版本；新增 `test/sql/data_inlining/data_inlining_table_at_unchanged_version.test` |
 | moraine issue | morainedb/moraine#667 | 缺陷 1 + 缺陷 2（rebase 后内联表登记版本不随提交版本变化）与并发压测数据 |
-| moraine PR | morainedb/moraine#668 | 补丁 0018 移植 #2056，覆盖实现改为 `GetSchemaVersionRowSnapshot`；新增 `test/sql/table_at_unchanged_schema_version.test`。只修缺陷 1 |
+| moraine PR | morainedb/moraine#668（Draft，等 #2056 合入） | 补丁 0018 移植 #2056，覆盖实现改为 `GetSchemaVersionRowSnapshot`；新增 `test/sql/table_at_unchanged_schema_version.test`。只修缺陷 1 |
+| moraine PR | morainedb/moraine#669（Draft） | 缺陷 2：请求被接到 schema 版本已变的 head 上时，把高于基线版本的内联表登记与内联行改到提交实际得到的版本；低于等于基线版本的已提交内联表不动；基线快照已不存在时按冲突拒绝 |
 
 正式补丁（不是上面的试验性修改）下的验证：moraine `cargo xtask e2e` 全部阶段通过，`test/sql` 12 个文件 1837 个断言通过；
 `InlineCacheLoad` 不刷写，提交者在成员、在主节点各 10 轮，均 0 丢行 0 失败。DuckLake main 上
 data_inlining、deletion_inlining、schema_evolution、alter、compaction、branches、rest、table_changes、rewrite_data_files 全部通过。
 
-缺陷 2 尚无修复：缺陷 1 修好后它不再导致丢行（查找会退回到表实际有的版本），但同一提交里有 `ALTER` 时，
-错位的版本可能指向与内联行不一致的列布局，仍需 moraine 修复。
+缺陷 2 的修复（#669）单独验证：不带补丁 0018，`cargo test -p moraine` 与 `cargo xtask e2e` 全部通过；`InlineCacheLoad`
+不刷写，提交者在成员、在主节点各 10 轮，均 0 丢行 0 失败。两个修复各自都能消除并发压测中的问题，合起来更稳妥：
+#668 修读取侧的缓存，#669 让登记的版本本身正确（同一提交里有 `ALTER` 时，错位版本可能指向与内联行不一致的列布局）。
+失败尝试留下的空内联表（`7_4`）是否随之消失，尚未单独核实。
 
 ## 修复建议（原始分析）
 
