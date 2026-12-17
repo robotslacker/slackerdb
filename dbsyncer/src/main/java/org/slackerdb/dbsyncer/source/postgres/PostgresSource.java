@@ -87,8 +87,12 @@ public final class PostgresSource {
      *                      事务，它和之后的事务改过的行都有行事件）；{@link #ALL_ROWS} 看全部行；0 表示不能省掉回填
      *                      （DDL 和之前的行事件在同一个事务里，那些行事件没有新列）
      */
+    /**
+     * @param truncateXid 流里在这个事务（xid）TRUNCATE 了这张分区表：分区都换了 relfilenode，这是流里有的、
+     *                    已经应用的变化，跟随时不当成"单独 TRUNCATE 了分区"。0 表示没有。
+     */
     public record SchemaChange(String tableKey, SourceTable stream, Set<String> changed, SourceTable expected,
-                               long rowsBeforeXid) {
+                               long rowsBeforeXid, long truncateXid) {
     }
 
     /** {@link SchemaChange#rowsBeforeXid}：按源库全部行判断。 */
@@ -101,6 +105,11 @@ public final class PostgresSource {
     private volatile Connection replicationConnection;
     private volatile int replicationBackendPid;
     private volatile boolean sentLsnHidden;
+    private volatile long closedFlushedLsn;
+    /** 读线程最后一次发出去的确认位置；每次连上时清零。 */
+    private long sentFeedbackLsn;
+    /** 空闲时两次非阻塞读之间睡多久。 */
+    private static final long IDLE_POLL_MS = 10;
     private volatile long appliedLsn;
     /** {@code money} 的小数位数（{@code lc_monetary}），快照与增量解码共用。 */
     private volatile int moneyScale = 2;
@@ -273,6 +282,9 @@ public final class PostgresSource {
         try (Connection connection = openJdbc()) {
             checkWalLevel(connection);
             moneyScale = queryMoneyScale(connection);
+            checkGeneratedReplicaIdentity(connection, publication);
+            checkKeyInReplicaIdentity(connection);
+            checkPartitionedTables();
             ensurePublication(connection, publication);
             applyReplicaIdentityFull(connection);
         }
@@ -311,6 +323,112 @@ public final class PostgresSource {
     }
 
     /**
+     * PG 18：表在 publication 里时，行标识（replica identity）里有没被发布的生成列，源库上这张表的 UPDATE/DELETE
+     * 会直接报错（"Replica identity must not contain unpublished generated columns"）——加进 publication 会让
+     * 应用的写入失败。VIRTUAL 生成列不能发布；STORED 生成列只有 publication 设了 {@code publish_generated_columns = stored}
+     * 才发布。无主键表的行标识是 FULL（{@code applyReplicaIdentityFull} 会设），包含全部生成列。
+     * 在改动源库之前检查，有问题就拒绝启动。
+     */
+    private void checkGeneratedReplicaIdentity(Connection connection, String publication) throws SQLException {
+        String publishedGenerated = "n";
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT pubgencols FROM pg_publication WHERE pubname = ?")) {
+            statement.setString(1, publication);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (rs.next() && rs.getString(1) != null) {
+                    publishedGenerated = rs.getString(1);
+                }
+            }
+        }
+        for (TableMapping mapping : mappings) {
+            SourceTable source = mapping.source();
+            String table = SqlIdentifiers.quote(source.schema) + "." + SqlIdentifiers.quote(source.table);
+            List<String> offending = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT a.attname, a.attgenerated,"
+                            + " c.relreplident = 'f' OR (? AND c.relreplident <> 'i')"
+                            + "  OR a.attnum = ANY (SELECT unnest(i.indkey) FROM pg_index i WHERE i.indrelid = c.oid"
+                            + "   AND CASE c.relreplident WHEN 'd' THEN i.indisprimary WHEN 'i' THEN i.indisreplident"
+                            + "   ELSE false END)"
+                            + " FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid"
+                            + " WHERE c.oid = ?::regclass AND a.attnum > 0 AND NOT a.attisdropped"
+                            + " AND a.attgenerated <> '' ORDER BY a.attnum")) {
+                statement.setBoolean(1, source.primaryKey.isEmpty());
+                statement.setString(2, table);
+                try (ResultSet rs = statement.executeQuery()) {
+                    while (rs.next()) {
+                        boolean inIdentity = rs.getBoolean(3);
+                        boolean published = "s".equals(rs.getString(2)) && "s".equals(publishedGenerated);
+                        if (inIdentity && !published) {
+                            offending.add(rs.getString(1) + ("v".equals(rs.getString(2)) ? " (virtual)" : " (stored)"));
+                        }
+                    }
+                }
+            }
+            if (!offending.isEmpty()) {
+                throw new SQLException("table " + source.qualifiedName() + " cannot be replicated: its replica"
+                        + " identity contains generated columns " + offending + " that the publication does not"
+                        + " publish, and PostgreSQL then rejects UPDATE and DELETE on the table while it is in a"
+                        + " publication. " + (source.primaryKey.isEmpty()
+                        ? "The table has no primary key, so its replica identity is FULL (every column). "
+                        : "")
+                        + "Add a primary key (or REPLICA IDENTITY USING INDEX) without generated columns, or"
+                        + " exclude the table from the job (STORED columns can also be published with a"
+                        + " publication created WITH (publish_generated_columns = stored)). Nothing was changed on"
+                        + " the source.");
+            }
+        }
+    }
+
+    /**
+     * 目标表按主键（作业级 {@code primaryKey} 覆盖时是覆盖的列）定位行。PG 的 DELETE 只带行标识列，
+     * 只改了非标识列的 UPDATE 不带旧行：覆盖的主键不在行标识里时，这些变更在目标上找不到行（DELETE 静默没删）。
+     * 在改动源库之前检查，有问题就拒绝启动。无主键表会被设成 FULL（全部列），不用查。
+     */
+    private void checkKeyInReplicaIdentity(Connection connection) throws SQLException {
+        for (TableMapping mapping : mappings) {
+            SourceTable source = mapping.source();
+            if (source.primaryKey.isEmpty() || !mapping.hasPrimaryKey()) {
+                continue;
+            }
+            List<String> key = new ArrayList<>();
+            for (String targetColumn : mapping.target().primaryKey) {
+                key.add(mapping.sourceColumnOf(targetColumn));
+            }
+            String table = SqlIdentifiers.quote(source.schema) + "." + SqlIdentifiers.quote(source.table);
+            String identity;
+            List<String> identityColumns = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT c.relreplident, a.attname FROM pg_class c"
+                            + " LEFT JOIN pg_index i ON i.indrelid = c.oid AND CASE c.relreplident"
+                            + "  WHEN 'd' THEN i.indisprimary WHEN 'i' THEN i.indisreplident ELSE false END"
+                            + " LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY (i.indkey)"
+                            + " WHERE c.oid = ?::regclass")) {
+                statement.setString(1, table);
+                try (ResultSet rs = statement.executeQuery()) {
+                    identity = "d";
+                    while (rs.next()) {
+                        identity = rs.getString(1);
+                        if (rs.getString(2) != null) {
+                            identityColumns.add(rs.getString(2));
+                        }
+                    }
+                }
+            }
+            if ("f".equals(identity) || identityColumns.containsAll(key)) {
+                continue;
+            }
+            String sql = "ALTER TABLE " + table + " REPLICA IDENTITY FULL";
+            throw new SQLException("table " + source.qualifiedName() + " cannot be replicated with primary key "
+                    + key + ": PostgreSQL sends only the replica identity columns " + identityColumns
+                    + " for DELETE (and no old row for an UPDATE that leaves them unchanged), so these changes"
+                    + " could not find their row in the target. Set a replica identity that contains " + key
+                    + " (" + sql + ", or REPLICA IDENTITY USING INDEX on a unique index over those columns),"
+                    + " or remove the primaryKey override. Nothing was changed on the source.");
+        }
+    }
+
+    /**
      * 让 publication 覆盖作业的所有表。已有的 publication 先比对：覆盖了就不改（同步账号不是 publication 和表的
      * 属主时也能用 DBA 预建的 publication），缺表才改。显式配置的 publication 可能和别的订阅共用：只加表、不删表；
      * 自动派生的按作业的表 {@code SET TABLE}。
@@ -328,12 +446,30 @@ public final class PostgresSource {
         }
         boolean explicit = replication.specified.contains("publication");
         String quoted = SqlIdentifiers.quote(publication);
+        boolean partitioned = mappings.stream().anyMatch(mapping -> mapping.source().pgPartitions != null);
         Boolean allTables = publicationAllTables(connection, publication);
         if (allTables == null) {
-            String sql = "CREATE PUBLICATION " + quoted + " FOR TABLE " + String.join(", ", tables.values());
+            String sql = "CREATE PUBLICATION " + quoted + " FOR TABLE " + String.join(", ", tables.values())
+                    + (partitioned ? " WITH (publish_via_partition_root = true)" : "");
             executePrivileged(connection, sql, "create publication [" + publication + "]", sql);
             logger.info("[DBSYNCER][{}] publication [{}] created: {}", job.name, publication, tables.keySet());
             return;
+        }
+        // 分区表按根表同步：分区的行事件要按根表发。不按根表发时，流里是各分区的名字，根表的目标收不到增量。
+        // 先于覆盖比对：不按根表发时 pg_publication_tables 列的是分区，根表看起来像没发布
+        if (partitioned && !publishesViaRoot(connection, publication)) {
+            String sql = "ALTER PUBLICATION " + quoted + " SET (publish_via_partition_root = true)";
+            if (explicit) {
+                // 显式配置的 publication 可能还有别的订阅在用，改它会改变它们收到的表名：不自动改
+                throw new SQLException("publication [" + publication + "] does not publish partitioned tables"
+                        + " through their root, so changes would arrive under the partition names and the job"
+                        + " (which syncs the partitioned table as one table) would miss them. Run " + sql
+                        + " (it changes what every subscriber of this publication receives), or use a"
+                        + " publication of its own.");
+            }
+            executePrivileged(connection, sql, "update publication [" + publication + "]", sql);
+            logger.info("[DBSYNCER][{}] publication [{}] now publishes partitioned tables through their root",
+                    job.name, publication);
         }
         Set<String> published = publishedTables(connection, publication);
         List<String> missing = new ArrayList<>();
@@ -355,6 +491,47 @@ public final class PostgresSource {
     }
 
     /** publication 不存在返回 null；存在时返回是否 {@code FOR ALL TABLES}。只发部分操作的直接报错。 */
+    private static boolean publishesViaRoot(Connection connection, String publication) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT pubviaroot FROM pg_publication WHERE pubname = ?")) {
+            statement.setString(1, publication);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }
+    }
+
+    /**
+     * 分区表：无主键的不支持——PG 按每个分区自己的行标识决定 UPDATE/DELETE 带不带旧行，每个新分区都得先设好
+     * {@code REPLICA IDENTITY FULL}，否则源库拒绝它的 UPDATE/DELETE。外部表分区的变更不在 WAL 里。
+     */
+    private void checkPartitionedTables() throws SQLException {
+        for (TableMapping mapping : mappings) {
+            SourceTable source = mapping.source();
+            if (source.pgPartitions == null) {
+                continue;
+            }
+            if (source.primaryKey.isEmpty()) {
+                throw new SQLException("partitioned table " + source.qualifiedName() + " has no primary key."
+                        + " PostgreSQL uses each partition's own replica identity, so every partition (including"
+                        + " ones created later) would need REPLICA IDENTITY FULL before its first UPDATE or DELETE,"
+                        + " or the source rejects them. Add a primary key, or exclude the table."
+                        + " Nothing was changed on the source.");
+            }
+            List<String> foreign = new ArrayList<>();
+            for (SourceTable.PgPartition partition : source.pgPartitions.values()) {
+                if (partition.foreign()) {
+                    foreign.add(partition.name());
+                }
+            }
+            if (!foreign.isEmpty()) {
+                throw new SQLException("partitioned table " + source.qualifiedName() + " has foreign-table"
+                        + " partitions " + foreign + "; their changes are not in the WAL. Exclude the table."
+                        + " Nothing was changed on the source.");
+            }
+        }
+    }
+
     private Boolean publicationAllTables(Connection connection, String publication) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT puballtables, pubinsert, pubupdate, pubdelete, pubtruncate FROM pg_publication"
@@ -488,10 +665,14 @@ public final class PostgresSource {
                             + LogSequenceNumber.valueOf(existing).asString()
                             + ", ahead of checkpoint LSN "
                             + LogSequenceNumber.valueOf(resumeLsn).asString()
-                            + "; refusing to skip WAL. Run resync.");
+                            + "; refusing to skip WAL. Run resync. (Usually the target was restored from an"
+                            + " older copy or another client consumed the slot. It can also follow a crash of"
+                            + " this process right after an idle period, when the JDBC driver had confirmed WAL"
+                            + " without job transactions before the checkpoint caught up.)");
                 }
                 logger.info("[DBSYNCER][{}] reusing replication slot [{}] at {}", job.name, slot,
                         LogSequenceNumber.valueOf(existing).asString());
+                alignFailover(connection, slot);
                 return existing;
             }
             if (resumeLsn > 0) {
@@ -509,11 +690,45 @@ public final class PostgresSource {
                         .withOutputPlugin("pgoutput")
                         .make()
                         .getConsistentPoint();
+                if (replication.failover) {
+                    setFailover(replicationConn, slot, true);
+                }
                 logger.info("[DBSYNCER][{}] replication slot [{}] created at {}", job.name, slot,
                         consistent.asString());
                 return consistent.asLong();
             }
         }
+    }
+
+    /** 已有的槽与 {@code replication.failover} 不一致时改过来（槽此时不活动）；改不了只告警。 */
+    private void alignFailover(Connection connection, String slot) {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT failover FROM pg_replication_slots WHERE slot_name=?")) {
+            statement.setString(1, slot);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next() || rs.getBoolean(1) == replication.failover) {
+                    return;
+                }
+            }
+            try (Connection replicationConn = openReplication()) {
+                setFailover(replicationConn, slot, replication.failover);
+            }
+        } catch (SQLException e) {
+            logger.warn("[DBSYNCER][{}] cannot set failover={} on replication slot [{}]: {}",
+                    job.name, replication.failover, slot, e.getMessage());
+        }
+    }
+
+    /**
+     * {@code ALTER_REPLICATION_SLOT ... (FAILOVER ...)}（PG 17+，复制协议命令）。failover 槽在备库开了
+     * {@code sync_replication_slots} 时同步到备库，切换后新主库上有这个槽，作业按检查点续传。
+     */
+    private void setFailover(Connection replicationConn, String slot, boolean failover) throws SQLException {
+        try (Statement statement = replicationConn.createStatement()) {
+            statement.execute("ALTER_REPLICATION_SLOT " + SqlIdentifiers.quote(slot) + " (FAILOVER "
+                    + failover + ")");
+        }
+        logger.info("[DBSYNCER][{}] replication slot [{}] failover={}", job.name, slot, failover);
     }
 
     /**
@@ -558,10 +773,20 @@ public final class PostgresSource {
                 + " (it drops and recreates the slot).";
     }
 
-    /** 读取时报槽不可用（运行中被失效：walsender 被终止，重连时 START_REPLICATION 报错）：换成带 resync 提示的错误。 */
+    /**
+     * 读取时报槽不可用：运行中被失效（walsender 被终止，重连时 START_REPLICATION 报错），或者槽不在了
+     * （切换到没有同步这个槽的备库）。换成带 resync 提示的错误，不再重连。
+     */
     private SQLException invalidatedSlotError(Throwable error) {
         for (Throwable current = error; current != null; current = current.getCause()) {
             String message = current.getMessage();
+            if (message != null && message.contains("replication slot \"") && message.contains("does not exist")) {
+                return new SQLException("replication slot [" + replication.slot + "] does not exist on the source"
+                        + " any more. After a failover the new primary has the slot only if it is a failover slot"
+                        + " (replication.failover, the default) synced by sync_replication_slots on the standby"
+                        + " before the promotion. The changes after the checkpoint can no longer be read;"
+                        + " restart the job with resync=true.", error);
+            }
             if (message != null && message.contains("can no longer access replication slot")) {
                 String reason = "unknown";
                 try (Connection connection = openProbeJdbc()) {
@@ -618,6 +843,7 @@ public final class PostgresSource {
                             .withStartPosition(LogSequenceNumber.valueOf(lsn))
                             .withStatusInterval(statusIntervalMillis(), TimeUnit.MILLISECONDS);
                     stream = builder.start();
+                    sentFeedbackLsn = 0;
                     lastDataReceiveLsn = stream.getLastReceiveLSN().asLong();
                     connectedAt = System.currentTimeMillis();
                     logger.info("[DBSYNCER][{}] logical replication started at {} (slot={}, publication={})",
@@ -699,10 +925,15 @@ public final class PostgresSource {
             if (current == null) {
                 return;
             }
-            // 阻塞读：有数据消息才返回（驱动在里面处理 keepalive、按 statusInterval 发反馈）；
-            // 要从别的线程叫醒它只能终止复制连接，见 abortReplication。
-            ByteBuffer buffer = current.read();
+            // 非阻塞读 + 空闲时短睡：驱动的 read() 阻塞时一直持有连接锁，别的线程发反馈（forceUpdateStatus）
+            // 要等到下一条消息到达才能拿到锁——空闲源库上可能是几十秒，期间 flusher 线程（周期比对、空闲推进）全被卡住。
+            // 所以反馈只在读线程上发（sendFeedback），readPending 里驱动也照常处理 keepalive、按 statusInterval 发状态。
+            sendFeedback(current);
+            ByteBuffer buffer = current.readPending();
             if (buffer == null) {
+                if (!sleep(IDLE_POLL_MS)) {
+                    return;
+                }
                 continue;
             }
             lastDataReceiveLsn = current.getLastReceiveLSN().asLong();
@@ -748,6 +979,7 @@ public final class PostgresSource {
                     for (PgOutputDecoder.RelationInfo relation : relations) {
                         transactionTables.add(tableKey(relation));
                         events.add(ChangeEvent.truncate(relation.schema, relation.table, pendingCommitTime));
+                        followPartitionedTruncate(relation);
                     }
                 }
 
@@ -812,17 +1044,53 @@ public final class PostgresSource {
         }
     }
 
-    /** 目标批提交/检查点完成后由 JobRuntime 调用，避免提前 ACK 未落盘事务。 */
+    /**
+     * 源库空闲时可以确认到的位置：keepalive 把接收位置推过了最后一条数据消息（walsender 已解码完这之前的全部 WAL，
+     * 之前提交的事务都已交给 JobRuntime），返回这个位置；否则 0。
+     *
+     * <p>只有作业之外的 WAL（别的库、checkpoint 记录、关机检查点）时没有任何事务可确认，槽的 confirmed_flush 就一直
+     * 停在最后一个事务：主库 {@code pg_ctl stop -m fast} 要等 walsender 确认关机检查点，会卡到 {@code wal_sender_timeout}。
+     * JobRuntime 先写一个只含位点的检查点、再 ACK。读线程恰好刚读到下一个事务的第一条消息时，这里拿到的是那条消息的
+     * 位置，不晚于那个事务的提交，确认它仍然安全。</p>
+     */
+    public long idleReceivedLsn() {
+        PGReplicationStream current = stream;
+        if (current == null || pendingPause != null) {
+            return 0;
+        }
+        long received = current.getLastReceiveLSN().asLong();
+        return received > lastDataReceiveLsn && received > appliedLsn ? received : 0;
+    }
+
+    /**
+     * 驱动自己推进过的 flush 位置。pgjdbc（42.7.2）处理 keepalive 时，客户端确认的位置不早于最后一条消息的起点，
+     * 就把 flush 推到服务器位置并随状态包发出去——槽于是越过检查点，重启时"槽在检查点之前"的校验会误报。
+     * 这个位置之前的消息都已确认过（没有作业的事务），JobRuntime 把检查点跟到这里；连接关闭后返回关闭时的值。
+     */
+    public long driverFlushedLsn() {
+        PGReplicationStream current = stream;
+        return current != null ? current.getLastFlushedLSN().asLong() : closedFlushedLsn;
+    }
+
+    /** 空闲确认的间隔：{@code statusIntervalMs}，至少 1 秒（每次都是一次目标写入）。 */
+    public long idleAdvanceIntervalMs() {
+        return Math.max(1000, replication.statusIntervalMs);
+    }
+
+    /**
+     * 目标批提交/检查点完成后由 JobRuntime 调用，避免提前 ACK 未落盘事务。只记下位置，由读线程发出去
+     * （{@link #sendFeedback}）：在别的线程上调驱动的 forceUpdateStatus 会等读线程手里的连接锁。
+     */
     public void acknowledge(long lsn) {
         if (lsn > appliedLsn) {
             appliedLsn = lsn;
-            feedback(lsn);
         }
     }
 
-    private synchronized void feedback(long lsn) {
-        PGReplicationStream current = stream;
-        if (current == null || lsn <= 0) {
+    /** 读线程上每读一次调用一次：确认位置变了才发（每个批次一次），忙的时候也照常推进槽。 */
+    private void sendFeedback(PGReplicationStream current) {
+        long lsn = appliedLsn;
+        if (lsn <= 0 || lsn <= sentFeedbackLsn) {
             return;
         }
         try {
@@ -830,15 +1098,12 @@ public final class PostgresSource {
             current.setAppliedLSN(number);
             current.setFlushedLSN(number);
             current.forceUpdateStatus();
+            sentFeedbackLsn = lsn;
         } catch (Exception e) {
             logger.debug("[DBSYNCER][{}] feedback failed: {}", job.name, e.getMessage());
         }
     }
 
-    /**
-     * 目标表没有主键时无法定位行，UPDATE/DELETE 只能跳过；作业级 {@code primaryKey} 覆盖
-     * 同样会写进目标主键，所以这里看目标主键而不是源库主键。
-     */
     /**
      * 目标表没有主键时，UPDATE/DELETE 靠前镜像（整行旧值）定位一行（{@code DuckDbWriter.locateOneRow}），
      * 所以源表必须是 {@code REPLICA IDENTITY FULL}（{@code prepare} 会设置）。运行期被改掉时，WAL 里的这些变更
@@ -890,13 +1155,18 @@ public final class PostgresSource {
             }
             changed.addAll(PgSchemaCheck.changedColumns(known, stream));
         }
-        // 消息里没有列号：同名同类型、列号变了的列（删了再加回，已有行的值被换掉）只能从目录看出来
+        // 消息里没有列号：同名同类型、列号变了的列（删了再加回，已有行的值被换掉）只能从目录看出来；生成列标记也是
         try (Connection connection = openProbeJdbc()) {
             SourceTable catalog = PgSchemaCheck.catalogShape(connection, known);
             if (catalog != null) {
                 for (SourceTable.SourceColumn column : stream.columns) {
                     SourceTable.SourceColumn now = catalog.column(column.name);
                     SourceTable.SourceColumn before = known.column(column.name);
+                    // 生成列变成普通列（DROP EXPRESSION，已有行保留算好的值）：消息里的生成列标记是从已知结构抄来的，看不出来
+                    if (now != null && before != null && before.generated && !now.generated) {
+                        changed.add(column.name);
+                        continue;
+                    }
                     if (now != null && before != null && now.name.equals(column.name)
                             && now.pgTypeOid == column.pgTypeOid && now.pgTypmod == column.pgTypmod
                             && before.pgAttnum != 0 && now.pgAttnum != before.pgAttnum) {
@@ -918,7 +1188,22 @@ public final class PostgresSource {
             return;
         }
         transactionChanges.put(mapping.sourceKey(),
-                new SchemaChange(mapping.sourceKey(), stream, changed, null, rowsBeforeXid));
+                new SchemaChange(mapping.sourceKey(), stream, changed, null, rowsBeforeXid,
+                        previous == null ? 0 : previous.truncateXid()));
+    }
+
+    /** TRUNCATE 分区表（根表）：分区换了 relfilenode；提交时跟随（保存新的），见 {@link SchemaChange#truncateXid}。 */
+    private void followPartitionedTruncate(PgOutputDecoder.RelationInfo relation) {
+        TableMapping mapping = mappingFor(relation);
+        if (mapping == null || mapping.source().pgPartitions == null) {
+            return;
+        }
+        SchemaChange previous = transactionChanges.get(mapping.sourceKey());
+        transactionChanges.put(mapping.sourceKey(), previous != null
+                ? new SchemaChange(previous.tableKey(), previous.stream(), previous.changed(), previous.expected(),
+                previous.rowsBeforeXid(), pendingXid)
+                : new SchemaChange(mapping.sourceKey(), mapping.source(), new java.util.LinkedHashSet<>(), null, 0,
+                pendingXid));
     }
 
     private String tableKey(PgOutputDecoder.RelationInfo relation) {
@@ -962,6 +1247,10 @@ public final class PostgresSource {
                     continue;
                 }
                 String reason = PgSchemaCheck.unfollowable(known, catalog);
+                if (reason == null) {
+                    List<String> issues = PgSchemaCheck.partitionIssues(connection, known, catalog, 0);
+                    reason = issues.isEmpty() ? null : String.join("; ", issues);
+                }
                 if (reason != null) {
                     pendingPause = PgSchemaCheck.pauseMessage(known.qualifiedName(), List.of(reason), "on the source");
                     logger.warn("[DBSYNCER][{}] {}", job.name, pendingPause);
@@ -969,7 +1258,7 @@ public final class PostgresSource {
                     return;
                 }
                 found.put(mapping.sourceKey(), new SchemaChange(mapping.sourceKey(), null,
-                        PgSchemaCheck.changedColumns(known, catalog), catalog, ALL_ROWS));
+                        PgSchemaCheck.changedColumns(known, catalog), catalog, ALL_ROWS, 0));
                 signature.append(mapping.sourceKey()).append(differences).append('\n');
             }
             String nonce;
@@ -1027,9 +1316,14 @@ public final class PostgresSource {
             throws SQLException {
         List<String> result = new ArrayList<>();
         for (SourceTable layout : layouts) {
-            String reason = PgSchemaCheck.unfollowable(layout, PgSchemaCheck.catalogShape(connection, layout));
+            SourceTable catalog = PgSchemaCheck.catalogShape(connection, layout);
+            String reason = PgSchemaCheck.unfollowable(layout, catalog);
             if (reason != null) {
                 result.add(layout.qualifiedName() + ": " + reason);
+                continue;
+            }
+            for (String issue : PgSchemaCheck.partitionIssues(connection, layout, catalog, 0)) {
+                result.add(layout.qualifiedName() + ": " + issue);
             }
         }
         return result;
@@ -1201,6 +1495,7 @@ public final class PostgresSource {
                 current.close();
             } catch (Exception ignored) {
             }
+            closedFlushedLsn = current.getLastFlushedLSN().asLong();
         }
         Connection connection = replicationConnection;
         replicationConnection = null;
@@ -1251,9 +1546,25 @@ public final class PostgresSource {
         return !stopped;
     }
 
-    private static boolean isConnectionFailure(Throwable error) {
+    /**
+     * 断线、源库重启等可以重连恢复的错误。先看 SQLSTATE：{@code 08xxx}（连接异常，驱动的 I/O 错误也是 08006）、
+     * {@code 57P01}/{@code 57P02}（管理员/崩溃关闭）、{@code 57P03}（"the database system is starting up /
+     * shutting down / in recovery mode"：重启窗口里重连会碰到）、{@code 53300}（连接数满）；再看是否由 I/O 异常引起；
+     * 最后才按消息文本（旧逻辑，兜底）。
+     */
+    static boolean isConnectionFailure(Throwable error) {
         Throwable current = error;
         while (current != null) {
+            if (current instanceof SQLException sql && sql.getSQLState() != null) {
+                String state = sql.getSQLState();
+                if (state.startsWith("08") || state.equals("57P01") || state.equals("57P02")
+                        || state.equals("57P03") || state.equals("53300")) {
+                    return true;
+                }
+            }
+            if (current instanceof java.io.IOException) {
+                return true;
+            }
             String message = current.getMessage();
             if (message != null) {
                 String lower = message.toLowerCase(Locale.ROOT);

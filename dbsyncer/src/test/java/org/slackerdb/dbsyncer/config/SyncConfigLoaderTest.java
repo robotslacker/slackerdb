@@ -161,8 +161,32 @@ class SyncConfigLoaderTest {
         job = config.jobs.get(0);
         SyncConfig.ReplicationConfig merged = ConfigMerge.replication(config.connections.get(job.source), job);
         assertEquals(0, merged.schemaCheckIntervalMs);
+        assertTrue(merged.failover);
         // 只改间隔不算显式配置了名称：删除作业时仍清理自动派生的 slot/publication
-        assertTrue(!merged.namesSpecified());
+        assertTrue(!config.connections.get(job.source).replication.namesSpecified());
+        // 作业级配置的名称合并后仍算显式
+        assertTrue(merged.namesSpecified());
+    }
+
+    @Test
+    void failoverCanBeTurnedOffPerJob() throws Exception {
+        String yaml = baseYaml().replace("      statusIntervalMs: 5000",
+                "      statusIntervalMs: 5000\n      failover: false");
+        SyncConfig config = SyncConfigLoader.loadText(yaml, "test");
+        SyncConfig.JobConfig job = config.jobs.get(0);
+        assertTrue(!ConfigMerge.replication(config.connections.get(job.source), job).failover);
+    }
+
+    /** 作业级配置的 publication 也算显式：只加表、不删表，删除作业时不删。 */
+    @Test
+    void jobLevelPublicationCountsAsSpecified() throws Exception {
+        SyncConfig config = SyncConfigLoader.loadText(baseYaml(), "test");
+        SyncConfig.JobConfig job = config.jobs.get(0);
+        job.replication.publication = "shared_pub";
+        job.replication.specified.add("publication");
+        SyncConfig.ReplicationConfig merged = ConfigMerge.replication(config.connections.get(job.source), job);
+        assertEquals("shared_pub", merged.publication);
+        assertTrue(merged.specified.contains("publication"));
     }
 
     @Test

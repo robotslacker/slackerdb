@@ -33,13 +33,26 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
     public List<TableMapping> resolve(Connection sourceConnection) throws SQLException {
         RuleSet rules = RuleSet.compile(job.tables);
         List<TableMapping> mappings = new ArrayList<>();
-        for (SourceRef ref : listTables(sourceConnection)) {
+        List<SourceRef> refs = listTables(sourceConnection);
+        // PG 分区表按分区根表同步（publish_via_partition_root）：上级也被规则选中的分区不单独同步，
+        // 否则行在目标里有两份，而且分区的行事件都按根表发，分区自己的目标表永远停在快照
+        java.util.Set<Long> matched = new java.util.HashSet<>();
+        for (SourceRef ref : refs) {
+            String fullName = ref.schema + "." + ref.table;
+            if (!rules.excluded(fullName) && rules.ruleFor(fullName) != null) {
+                matched.add(ref.oid);
+            }
+        }
+        for (SourceRef ref : refs) {
             String fullName = ref.schema + "." + ref.table;
             if (rules.excluded(fullName)) {
                 continue;
             }
             RuleMatch rule = rules.ruleFor(fullName);
             if (rule == null) {
+                continue;
+            }
+            if (ref.ancestors.stream().anyMatch(matched::contains)) {
                 continue;
             }
             SourceTable source = loadSourceTable(sourceConnection, ref.schema, ref.table);
@@ -100,16 +113,28 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
                     + " AND table_schema NOT IN ('mysql','information_schema','performance_schema','sys')"
                     + " ORDER BY table_schema, table_name";
         } else {
-            sql = "SELECT table_schema, table_name FROM information_schema.tables"
-                    + " WHERE table_type='BASE TABLE'"
-                    + " AND table_schema NOT IN ('pg_catalog','information_schema')"
-                    + " ORDER BY table_schema, table_name";
+            // 分区（relispartition）带上它的各层上级（不含自己）
+            sql = "SELECT t.table_schema, t.table_name, c.oid,"
+                    + " CASE WHEN c.relispartition THEN (SELECT string_agg(a.relid::oid::text, ',')"
+                    + "  FROM pg_partition_ancestors(c.oid) a WHERE a.relid <> c.oid) END"
+                    + " FROM information_schema.tables t"
+                    + " JOIN pg_namespace n ON n.nspname = t.table_schema"
+                    + " JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name"
+                    + " WHERE t.table_type='BASE TABLE'"
+                    + " AND t.table_schema NOT IN ('pg_catalog','information_schema')"
+                    + " ORDER BY t.table_schema, t.table_name";
         }
         List<SourceRef> result = new ArrayList<>();
         try (Statement statement = connection.createStatement();
              ResultSet rs = statement.executeQuery(sql)) {
             while (rs.next()) {
-                result.add(new SourceRef(rs.getString(1), rs.getString(2)));
+                List<Long> ancestors = new ArrayList<>();
+                if (!mysql && rs.getString(4) != null) {
+                    for (String oid : rs.getString(4).split(",")) {
+                        ancestors.add(Long.parseLong(oid));
+                    }
+                }
+                result.add(new SourceRef(rs.getString(1), rs.getString(2), mysql ? 0 : rs.getLong(3), ancestors));
             }
         }
         return result;
@@ -145,6 +170,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             enrichMySqlColumns(connection, schema, table, source);
         } else {
             enrichPostgresColumns(connection, schema, table, source);
+            source.pgPartitions = org.slackerdb.dbsyncer.source.postgres.PgSchemaCheck.loadPartitions(
+                    connection, source.pgRelid);
         }
 
         Map<Integer, String> primaryKeys = new LinkedHashMap<>();
@@ -320,6 +347,11 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
                         + source.qualifiedName());
             }
             String targetColumn = rename.getOrDefault(pk.toLowerCase(Locale.ROOT), pk);
+            if (target.target(targetColumn) == null && source.column(pk).generated) {
+                throw new SQLException("primary key column [" + pk + "] of " + source.qualifiedName()
+                        + " is a generated column; generated columns are not synced (PostgreSQL does not publish"
+                        + " them by default). Set tables[].primaryKey to other unique columns of the table.");
+            }
             if (target.target(targetColumn) == null) {
                 throw new SQLException("primary key column [" + pk + "] is excluded from target "
                         + target.qualifiedName());
@@ -414,7 +446,7 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         return "VARCHAR";
     }
 
-    private record SourceRef(String schema, String table) {
+    private record SourceRef(String schema, String table, long oid, List<Long> ancestors) {
     }
 
     private record RuleMatch(SyncConfig.TableRule rule, TablePattern pattern) {

@@ -77,6 +77,11 @@ final class PostgresSchemaPlan {
         if (reason != null) {
             throw pause(table, reason);
         }
+        List<String> partitionIssues = PgSchemaCheck.partitionIssues(source, known, followed,
+                change.truncateXid());
+        if (!partitionIssues.isEmpty()) {
+            throw pause(table, String.join("; ", partitionIssues));
+        }
         // 标记路径按现在的已知结构重算：发现之后 Relation 路径可能已经跟随过一部分。
         // Relation 路径用读线程攒下的（含目录里看出的"删了再加回"、同一事务里改过几次的列）。
         Set<String> changed = change.stream() == null
@@ -170,6 +175,7 @@ final class PostgresSchemaPlan {
     private static SourceTable streamView(String table, SourceTable stream, SourceTable catalog) {
         SourceTable view = new SourceTable(catalog.schema, catalog.table, catalog.dbType);
         view.pgRelid = catalog.pgRelid;
+        view.pgPartitions = catalog.pgPartitions;
         view.defaultCharset = catalog.defaultCharset;
         view.primaryKey.addAll(catalog.primaryKey);
         if (!stream.schema.equals(catalog.schema) || !stream.table.equals(catalog.table)) {

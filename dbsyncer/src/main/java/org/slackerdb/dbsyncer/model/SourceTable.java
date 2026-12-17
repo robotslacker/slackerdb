@@ -4,7 +4,9 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 源表结构（由 JDBC 元数据/系统表读取）。 */
 public final class SourceTable {
@@ -18,6 +20,15 @@ public final class SourceTable {
     public String defaultCharset;
     /** PostgreSQL 表的 OID（{@code pg_class.oid}）；改表名后不变，用来认出改名。0 表示未知。 */
     public long pgRelid;
+    /**
+     * PostgreSQL 分区表（按分区根表同步）的叶子分区：OID → 分区。不是分区表时为 null（旧版本保存的结构也是 null）。
+     * ATTACH/DETACH/删分区、TRUNCATE 单个分区在逻辑复制流里没有行事件，只能比对它看出来。
+     */
+    public Map<Long, PgPartition> pgPartitions;
+
+    /** 叶子分区：限定名、{@code relfilenode}（TRUNCATE 和整表重写会换新的）、是不是外部表（变更不在 WAL 里）。 */
+    public record PgPartition(String name, long relfilenode, boolean foreign) {
+    }
 
     public SourceTable(String schema, String table, String dbType) {
         this.schema = schema;
@@ -65,6 +76,18 @@ public final class SourceTable {
             array.add(c);
         }
         json.put("columns", array);
+        if (pgPartitions != null) {
+            JSONArray partitions = new JSONArray();
+            for (Map.Entry<Long, PgPartition> entry : pgPartitions.entrySet()) {
+                JSONObject p = new JSONObject();
+                p.put("oid", entry.getKey());
+                p.put("name", entry.getValue().name());
+                p.put("relfilenode", entry.getValue().relfilenode());
+                p.put("foreign", entry.getValue().foreign());
+                partitions.add(p);
+            }
+            json.put("pgPartitions", partitions);
+        }
         return json.toJSONString();
     }
 
@@ -93,6 +116,15 @@ public final class SourceTable {
             column.pgTypmod = c.containsKey("pgTypmod") ? c.getIntValue("pgTypmod") : UNKNOWN_TYPMOD;
             column.pgAttnum = c.getIntValue("pgAttnum");
             table.columns.add(column);
+        }
+        JSONArray partitions = json.getJSONArray("pgPartitions");
+        if (partitions != null) {
+            table.pgPartitions = new LinkedHashMap<>();
+            for (int i = 0; i < partitions.size(); i++) {
+                JSONObject p = partitions.getJSONObject(i);
+                table.pgPartitions.put(p.getLongValue("oid"), new PgPartition(p.getString("name"),
+                        p.getLongValue("relfilenode"), p.getBooleanValue("foreign")));
+            }
         }
         return table;
     }

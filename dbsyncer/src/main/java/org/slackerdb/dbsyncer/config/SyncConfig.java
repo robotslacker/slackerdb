@@ -90,6 +90,8 @@ public final class SyncConfig {
         public long statusIntervalMs = 10_000;
         /** 多久比对一次源表结构（PostgreSQL，毫秒）；0 关闭。没有 DML 的表改了结构，只有靠它才能及时发现。 */
         public long schemaCheckIntervalMs = 60_000;
+        /** PostgreSQL 复制槽设 {@code failover}：备库开了 {@code sync_replication_slots} 时同步到备库，切换后可续传。 */
+        public boolean failover = true;
 
         /** 显式配置了 publication 或 slot 名称（不是自动派生的）。 */
         public boolean namesSpecified() {

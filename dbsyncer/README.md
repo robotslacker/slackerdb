@@ -172,6 +172,7 @@ jobs:
 | `slot`              | 按作业名派生     | 复制槽名，`[a-z0-9_]{1,63}`             |
 | `statusIntervalMs`  | `10000`    | LSN 反馈/状态刷新间隔                      |
 | `schemaCheckIntervalMs` | `60000` | 多久比对一次源表结构，发现没有 DML 的表的结构变化（见 8.2），`0` 关闭 |
+| `failover`          | `true`     | 复制槽设 `failover`，备库开了 `sync_replication_slots` 时同步到备库，主备切换后可续传（见 6.2） |
 
 ### 3.4 `targets.<name>`
 
@@ -348,7 +349,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 - `start` 对运行中作业幂等；`STOPPING` 时返回 409；
 - 停止时先停读、停止攒批线程，再 flush 缓冲并关闭连接；
-- 源库断开按 `defaults.reconnect` 重连，状态保持 `STREAMING`；连续失败后 `FAILED`；
+- 源库断开按 `defaults.reconnect` 重连，状态保持 `STREAMING`；连续失败后 `FAILED`。PostgreSQL 按 SQLSTATE 判断能否重连（连接异常 `08xxx`、源库关闭/重启中 `57P01`/`57P02`/`57P03`、连接数满 `53300`），不依赖消息语言；槽不存在或已失效不重连，直接 `FAILED` 并提示 resync；
 - DML 批次失败：整批回滚 → 按 `batch.maxAttempts` 重试 → 仍失败则**不推进检查点**、清空缓冲、`PAUSED`；
 - 目标语句卡住：DuckDB `max_execution_time`（`plugin-dbsyncer.queryTimeoutMs`）会中断它，
   这次写入按失败处理（重试 / 暂停），不会把作业线程永久挂住。
@@ -392,6 +393,43 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 升级：0.2.3 写的检查点没有 GTID 集合，升级后继续按 file/position 续传（启动日志会提示）；
 想切到 GTID 续传，做一次 `resync=true`。源库从 GTID 改回 `OFF` 时自动退回 file/position。
+
+### 6.2 PostgreSQL：主备切换（failover 槽）
+
+逻辑复制槽只在主库上。PG 17 起槽可以设 `failover`，由物理备库的槽同步进程复制过去；提升这个备库后，新主库上有同一个槽，
+作业不需要 resync，按检查点续传。模块建槽时默认设 `failover`（`replication.failover: false` 关闭），已有的槽启动时按配置改过来。
+
+备库与主库需要的配置：
+
+```ini
+# 备库
+sync_replication_slots = on
+hot_standby_feedback = on
+primary_slot_name = 'standby1'          # 备库用物理槽连主库
+primary_conninfo = '... dbname=postgres' # 必须带 dbname
+
+# 主库（强烈建议）
+synchronized_standby_slots = 'standby1'
+```
+
+`synchronized_standby_slots` 让作业只收到备库已经收到的 WAL：不设时，作业可能已经把一个事务写进目标，而这个事务还没到备库，
+切换后新主库上没有它，目标比源库多。
+
+连接串写多个主机并要求主库，切换后重连自动落到新主库：
+
+```text
+jdbc:postgresql://pg1:5432,pg2:5432/app?targetServerType=primary
+```
+
+`reconnect.maxAttempts × reconnect.intervalMs` 要大于切换所需时间。检查备库上的槽是否已同步：
+`SELECT slot_name, synced, confirmed_flush_lsn FROM pg_replication_slots;`（备库上执行，`synced = t`）。
+
+- 备库上的槽落后于作业的检查点是正常的（同步有间隔）：续传从检查点开始，切换前已写进目标的事务不会重复；
+- 槽不是 failover 槽、或切换前还没同步到备库时，新主库上没有这个槽，作业 `FAILED`，错误说明原因并提示 `resync=true`；
+- 源库空闲时作业也会按 `statusIntervalMs`（至少 1 秒）确认 keepalive 推进的位置（写一个只含位点的检查点）。
+  否则主库 `pg_ctl stop -m fast` 要等 walsender 确认关机检查点，会卡到 `wal_sender_timeout`（默认 60 秒）。
+
+本机一主一备的切换由 `PostgresFailoverIntegrationTest` 覆盖（需要 `-Ddbsyncer.it.pg.bin=<PG 18 bin 目录>`，测试自己 initdb）。
 
 ---
 
@@ -525,7 +563,7 @@ PostgreSQL 逻辑复制（pgoutput）不传 DDL：表结构变化只在这张表
 | 表上一直没有增删改 | 每 `replication.schemaCheckIntervalMs`（默认 60 秒）比对一次源库目录 | 流读到标记消息时（见下） |
 | 作业停止期间 | 连上复制流时比对一次源库目录 | 同上；期间有增删改的表，流里重放到它的 Relation 消息时就跟随 |
 
-比较的内容：表 OID 与表名、列名与顺序、列号、类型、类型修饰（`varchar(20)`、numeric 精度）、生成列、主键。
+比较的内容：表 OID 与表名、列名与顺序、列号、类型、类型修饰（`varchar(20)`、numeric 精度）、生成列、主键、分区表的分区（见第 9 节"分区表"）。
 `SET DEFAULT`、`SET NOT NULL` 等不改变行值的变化不比较。
 
 **怎么跟随**：先写完之前的事务，再在**一个目标事务**里：改目标表（加列、删列、改类型）→ 写入带结构变化的那个源事务 →
@@ -637,6 +675,39 @@ publication 和无主键表的 `REPLICA IDENTITY FULL` 都要求**表的属主**
 - 权限不足时作业失败，错误里给出要请 DBA 执行的完整语句。
 
 不要在作业运行期间改掉 `REPLICA IDENTITY`（见第 3 节）。
+
+**分区表**：按**分区根表**同步成一张目标表。规则同时匹配根表和它的分区（比如 `match: "app.*"`）时，分区不再单独同步；
+只匹配某个分区（根表没被选中）时，这个分区按普通表同步。publication 要设 `publish_via_partition_root = true`
+（分区的行事件按根表发）：自动派生的 publication 由模块设好；显式配置的 publication 没设时拒绝启动并给出语句——
+改它会影响这个 publication 的所有订阅，由 DBA 决定。不支持的分区表（启动前拒绝，源库不做改动）：没有主键的
+（PG 按每个分区自己的行标识决定 UPDATE/DELETE 带不带旧行，每个新分区都得先设 FULL，否则源库拒绝它的 UPDATE/DELETE）、
+带外部表分区的（变更不在 WAL 里）。
+
+逻辑复制流里**没有**下面这些操作的行事件，模块比对源库目录里的分区（每 `replication.schemaCheckIntervalMs`、续传前）发现它们：
+
+| 源库操作 | 处理 |
+|---|---|
+| `CREATE TABLE ... PARTITION OF`（新分区）、`ATTACH` 空表、`DETACH` 空分区、`VACUUM FULL`/`CLUSTER` 分区 | 照常跟随 |
+| `TRUNCATE` 根表 | 流里有，照常同步 |
+| `ATTACH` 有数据的表 | 暂停：这些行从没进过流 |
+| `DETACH` 有数据的分区、删分区（`DROP TABLE` 分区） | 暂停：这些行目标里还在 |
+| `TRUNCATE` 单个分区 | 暂停：按根表发布时 PG 不发单个分区的 TRUNCATE |
+
+暂停后 resync。判断依据是行的 `xmin` 与分区 `pg_class` 行的 `xmin`，有几种误判或漏判：pg_repack 这类用新事务重写分区的工具会被当成
+TRUNCATE（暂停，resync 即可）；空分区被 TRUNCATE 也暂停；`ATTACH` 之前、在同一个事务里写进那张表的行看不出来；
+删掉的分区要是在上次比对后才有数据，也照样暂停（删分区一律暂停）。定期删旧分区的表，每次删都要 resync——
+这种表不适合直接同步，可以只同步需要的分区，或改用别的方式归档。
+
+**生成列**：STORED 和 VIRTUAL（PG 18 默认）生成列都不同步到目标表。PG 18 规定：表在 publication 里时，行标识
+（主键；无主键表是 FULL，即全部列）里不能有未发布的生成列，否则**源库上这张表的 UPDATE/DELETE 会直接报错**。所以下面的表启动前就被拒绝，
+源库不做任何改动：主键含生成列的表、带生成列的无主键表。改法：加一个不含生成列的主键（或 `REPLICA IDENTITY USING INDEX`），
+或把表排除出作业；只含 STORED 生成列时也可以由 DBA 建 `WITH (publish_generated_columns = stored)` 的 publication（VIRTUAL 列不能发布）。
+作业运行中给无主键表加生成列，源库会立刻拒绝它的 UPDATE/DELETE，这是 PG 的规则，模块拦不住。
+
+**作业级 `primaryKey` 要在行标识里**：PG 的 DELETE 只带行标识列（默认是主键），只改其它列的 UPDATE 不带旧行。
+用 `tables.include[].primaryKey` 把有主键的表覆盖成别的列时，这些列必须在行标识里，否则作业拒绝启动
+（不然 DELETE 在目标上找不到行）：由 DBA 执行 `ALTER TABLE ... REPLICA IDENTITY FULL`，或 `REPLICA IDENTITY USING INDEX`
+指向这些列上的唯一索引。无主键表不受影响（本来就设成 FULL）。
 
 **落后秒数**：源库空闲时，模块查本作业 walsender 在 `pg_stat_replication` 里的 `sent_lsn` 判断是否已追平。
 没有 `pg_read_all_stats` 的非超级用户连自己的 walsender 也看不到 `sent_lsn`（是 NULL），模块退而比较接收位置，

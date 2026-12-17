@@ -6,9 +6,12 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -50,6 +53,7 @@ public final class PgSchemaCheck {
     public static SourceTable relationShape(SourceTable known, PgOutputDecoder.RelationInfo relation) {
         SourceTable shape = new SourceTable(relation.schema, relation.table, "postgres");
         shape.pgRelid = known.pgRelid;
+        shape.pgPartitions = known.pgPartitions; // 流里看不出分区
         shape.primaryKey.addAll(known.primaryKey);
         for (PgOutputDecoder.ColumnInfo info : relation.columns) {
             SourceTable.SourceColumn column = new SourceTable.SourceColumn(info.name(), "", 0, 0, 0);
@@ -118,7 +122,167 @@ public final class PgSchemaCheck {
                 }
             }
         }
+        shape.pgPartitions = loadPartitions(connection, shape.pgRelid);
         return shape;
+    }
+
+    /** 分区表的叶子分区（按 OID 排序）；不是分区表返回 null。 */
+    public static Map<Long, SourceTable.PgPartition> loadPartitions(Connection connection, long relid)
+            throws SQLException {
+        if (relid == 0) {
+            return null;
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT relkind = 'p' FROM pg_class WHERE oid = ?")) {
+            statement.setLong(1, relid);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next() || !rs.getBoolean(1)) {
+                    return null;
+                }
+            }
+        }
+        Map<Long, SourceTable.PgPartition> result = new LinkedHashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT c.oid, n.nspname || '.' || c.relname, c.relfilenode, c.relkind = 'f'"
+                        + " FROM pg_partition_tree(?::oid) t JOIN pg_class c ON c.oid = t.relid"
+                        + " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE t.isleaf ORDER BY c.oid")) {
+            statement.setLong(1, relid);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.put(rs.getLong(1), new SourceTable.PgPartition(rs.getString(2), rs.getLong(3),
+                            rs.getBoolean(4)));
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 分区变化里会让目标和源库不一致的（在逻辑复制流里都没有行事件，按分区根表发布时 TRUNCATE 单个分区也不发）：
+     * <ul>
+     *   <li>新分区里有比它挂上来更早的行（ATTACH 了有数据的表）：这些行从没进过流；</li>
+     *   <li>分区没了：删了，或 DETACH 后还有数据——这些行目标里还在；</li>
+     *   <li>分区的 {@code relfilenode} 变了、里面没有比这次变化更早的行：TRUNCATE 了这个分区（或用新事务号重写了它，
+     *       如 pg_repack）。同时有列类型变化时（ALTER TABLE 重写整表）不算，那由结构跟随回填；</li>
+     *   <li>外部表分区：变更不在 WAL 里。</li>
+     * </ul>
+     * "更早"按行的 {@code xmin} 与分区（及中间层）{@code pg_class} 行的 {@code xmin} 比：ATTACH、CREATE ... PARTITION OF、
+     * TRUNCATE 都会写这一行。返回原因，空表示没有风险（新的空分区、VACUUM FULL 等照常跟随）。
+     * {@code known} 没有分区信息（不是分区表、旧版本保存的结构）时不比较。
+     * {@code streamedTruncateXid}：流里 TRUNCATE 了根表的事务，它换掉的 relfilenode（分区的 {@code pg_class} 行是这个
+     * 事务写的）不算；0 表示没有。
+     */
+    public static List<String> partitionIssues(Connection connection, SourceTable known, SourceTable now,
+                                               long streamedTruncateXid) throws SQLException {
+        List<String> issues = new ArrayList<>();
+        if (now == null || now.pgPartitions == null) {
+            return issues;
+        }
+        for (Map.Entry<Long, SourceTable.PgPartition> entry : now.pgPartitions.entrySet()) {
+            if (entry.getValue().foreign()) {
+                issues.add("partition " + entry.getValue().name() + " is a foreign table; its changes are not"
+                        + " in the WAL");
+            }
+        }
+        if (known == null || known.pgPartitions == null) {
+            return issues;
+        }
+        boolean rewritten = !changedColumns(known, now).isEmpty();
+        for (Map.Entry<Long, SourceTable.PgPartition> entry : now.pgPartitions.entrySet()) {
+            SourceTable.PgPartition before = known.pgPartitions.get(entry.getKey());
+            SourceTable.PgPartition partition = entry.getValue();
+            if (partition.foreign()) {
+                continue;
+            }
+            if (before == null) {
+                if (hasRowsOlderThanAttachment(connection, entry.getKey(), now.pgRelid)) {
+                    issues.add("partition " + partition.name() + " was attached with rows that were never in the"
+                            + " WAL stream");
+                }
+            } else if (before.relfilenode() != partition.relfilenode() && !rewritten
+                    && !truncatedBy(connection, entry.getKey(), streamedTruncateXid)
+                    && !hasRowsOlderThanAttachment(connection, entry.getKey(), 0)) {
+                issues.add("partition " + partition.name() + " was truncated (or rewritten); PostgreSQL does not"
+                        + " publish a TRUNCATE of a single partition");
+            }
+        }
+        for (Map.Entry<Long, SourceTable.PgPartition> entry : known.pgPartitions.entrySet()) {
+            if (now.pgPartitions.containsKey(entry.getKey())) {
+                continue;
+            }
+            String name = entry.getValue().name();
+            Boolean empty = isEmpty(connection, entry.getKey());
+            if (empty == null) {
+                issues.add("partition " + name + " was dropped; its rows remain in the target");
+            } else if (!empty) {
+                issues.add("partition " + name + " was detached; its rows remain in the target");
+            }
+        }
+        return issues;
+    }
+
+    /**
+     * 分区里有没有比它（以及根表之下的各层上级，{@code root} 为 0 时只看它自己）的 {@code pg_class} 行更早的行。
+     * 不在乎回卷：{@code age()} 比较的是离现在多远。
+     */
+    private static boolean hasRowsOlderThanAttachment(Connection connection, long partition, long root)
+            throws SQLException {
+        // pg_partition_ancestors 含分区自己；挂上的是中间层时，叶子自己的 pg_class 行没变，看中间层的
+        String sql = "SELECT EXISTS (SELECT 1 FROM %s WHERE age(xmin) > (SELECT min(age(c.xmin)) FROM pg_class c"
+                + " WHERE c.oid IN (SELECT relid FROM pg_partition_ancestors(?::oid) WHERE relid <> ?::oid"
+                + " AND (? OR relid = ?::oid))))";
+        String table;
+        try (PreparedStatement statement = connection.prepareStatement("SELECT ?::oid::regclass::text")) {
+            statement.setLong(1, partition);
+            try (ResultSet rs = statement.executeQuery()) {
+                rs.next();
+                table = rs.getString(1);
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement(String.format(sql, table))) {
+            statement.setLong(1, partition);
+            statement.setLong(2, root);
+            statement.setBoolean(3, root != 0);
+            statement.setLong(4, partition);
+            try (ResultSet rs = statement.executeQuery()) {
+                rs.next();
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    /** 分区的 {@code pg_class} 行是不是这个事务写的。 */
+    private static boolean truncatedBy(Connection connection, long partition, long xid) throws SQLException {
+        if (xid == 0) {
+            return false;
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT xmin::text::bigint FROM pg_class WHERE oid = ?")) {
+            statement.setLong(1, partition);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() && rs.getLong(1) == xid;
+            }
+        }
+    }
+
+    /** 表是否为空；表已不存在返回 null。 */
+    private static Boolean isEmpty(Connection connection, long oid) throws SQLException {
+        String table;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT oid::regclass::text FROM pg_class WHERE oid = ?")) {
+            statement.setLong(1, oid);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                table = rs.getString(1);
+            }
+        }
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT NOT EXISTS (SELECT 1 FROM " + table + ")")) {
+            rs.next();
+            return rs.getBoolean(1);
+        }
     }
 
     /** 源库目录与已知结构的差异；空表示一致。 */
@@ -170,6 +334,9 @@ public final class PgSchemaCheck {
         }
         if (!Objects.equals(known.primaryKey, now.primaryKey)) {
             differences.add("primary key " + known.primaryKey + " -> " + now.primaryKey);
+        }
+        if (now.pgPartitions != null && !Objects.equals(known.pgPartitions, now.pgPartitions)) {
+            differences.add("partitions changed");
         }
         return differences;
     }

@@ -251,7 +251,7 @@ final class ConfigBinder {
 
     private void bindReplication(Map<String, Object> map, String path, SyncConfig.ReplicationConfig target)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "publication", "slot", "statusIntervalMs", "schemaCheckIntervalMs");
+        checkKeys(map, path, "publication", "slot", "statusIntervalMs", "schemaCheckIntervalMs", "failover");
         if (map.containsKey("publication")) {
             target.publication = stringValue(map, "publication", path, null);
             target.specified.add("publication");
@@ -268,6 +268,10 @@ final class ConfigBinder {
             target.schemaCheckIntervalMs = longValue(map, "schemaCheckIntervalMs", path,
                     target.schemaCheckIntervalMs, 0, 86_400_000);
             target.specified.add("schemaCheckIntervalMs");
+        }
+        if (map.containsKey("failover")) {
+            target.failover = boolValue(map, "failover", path, target.failover);
+            target.specified.add("failover");
         }
     }
 

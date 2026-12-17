@@ -292,6 +292,10 @@ public final class JobRuntime {
             stopFlusher();
             if (!flushFailed && !abandoned) {
                 flushBufferQuietly();
+                if (current != null && (state == JobState.STREAMING || state == JobState.STOPPING)) {
+                    // 驱动在最后一个周期里自己确认出去的位置也写进检查点，正常停止后重启不会误报"槽在检查点之前"
+                    advanceIdlePosition(current);
+                }
             }
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
@@ -481,6 +485,9 @@ public final class JobRuntime {
             flusher.scheduleWithFixedDelay(current::checkSourceSchema, schemaCheck, schemaCheck,
                     TimeUnit.MILLISECONDS);
         }
+        PostgresSource reader = source;
+        flusher.scheduleWithFixedDelay(() -> advanceIdlePosition(reader), reader.idleAdvanceIntervalMs(),
+                reader.idleAdvanceIntervalMs(), TimeUnit.MILLISECONDS);
         TableRouter schemaRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
         source.startWal(startLsn, this::acceptBatch,
                 (transaction, changes, at) -> followPostgresSchema(connection, schemaRouter, transaction, changes, at));
@@ -638,6 +645,40 @@ public final class JobRuntime {
         flusher = null;
         if (current != null) {
             current.shutdownNow();
+        }
+    }
+
+    /**
+     * PG 源库空闲时把检查点和槽推进到 keepalive 的位置（见 {@link PostgresSource#idleReceivedLsn}），
+     * 并让检查点跟上驱动自己确认出去的位置（{@link PostgresSource#driverFlushedLsn}）。
+     * 先取位置、再写出缓冲：这个位置之前提交的事务都已在缓冲里，先写进目标，检查点不会越过没写入的事务。
+     */
+    private void advanceIdlePosition(PostgresSource reader) {
+        // keepalive 推进的接收位置（要我们确认），或驱动已经自己确认出去的位置（要检查点跟上），取大的
+        long lsn = Math.max(reader.idleReceivedLsn(), reader.driverFlushedLsn());
+        TxPosition known = position;
+        if (lsn <= 0 || (known != null && known.isPg() && lsn <= known.lsn)) {
+            return;
+        }
+        flushLock.lock();
+        try {
+            flushBuffer();
+            TxPosition current = position;
+            if (current != null && current.isPg() && lsn <= current.lsn) {
+                return;
+            }
+            TxPosition idle = TxPosition.pg(lsn);
+            saveCheckpoint(idle);
+            position = idle;
+            reader.acknowledge(lsn);
+        } catch (SyncPauseException e) {
+            logger.warn("[DBSYNCER][{}] flush paused: {}", job.name, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            logger.warn("[DBSYNCER][{}] cannot advance the idle position: {}", job.name, e.getMessage());
+        } finally {
+            flushLock.unlock();
         }
     }
 
@@ -911,7 +952,7 @@ public final class JobRuntime {
         }
         if (!unfollowable.isEmpty()) {
             throw new SyncPauseException(PgSchemaCheck.pauseMessage(String.join(", ",
-                    unfollowable.stream().map(d -> d.substring(0, d.indexOf(':'))).toList()),
+                    unfollowable.stream().map(d -> d.substring(0, d.indexOf(':'))).distinct().toList()),
                     unfollowable, "after the checkpoint"));
         }
     }

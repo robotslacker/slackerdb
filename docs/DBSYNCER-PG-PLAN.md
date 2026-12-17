@@ -42,7 +42,7 @@
 9. **连接失败判断靠消息文本**（`isConnectionFailure` 匹配 "connection"/"socket" 等），源库重启后能否重连待验证。
 10. **生成列**：PG 18 的生成列默认是 VIRTUAL（不能发布），STORED 生成列要 `publish_generated_columns` 才发布；
     快照 `SELECT *` 包含它们，增量里没有，待验证目标值。
-11. **分区表**：publication 加的是分区父表还是子表、`publish_via_partition_root`，待验证。
+11. **分区表**：publication 加的是分区父表还是子表、`publish_via_partition_root`。已做，见第 19 节。
 
 ## 4. 方案
 
@@ -109,6 +109,10 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 方案 B 完成：能跟随的结构变化自动改目标表并按主键回填；没有 DML 的表用标记消息对齐流的位置（13.5） |
 | 2026-12-17 | 第 3 节问题 6：确认 README 的授权不够；改为先比对再修改，支持 DBA 预建 publication + 只读账号（第 14 节） |
 | 2026-12-17 | 第 3 节问题 7：槽失效后旧代码只报原始错误、resync 也恢复不了；改为明确失败并提示 resync，resync 重建失效的槽（第 15 节） |
+| 2026-12-17 | 第 3 节问题 8：复制槽默认设 failover，本机一主一备切换后不 resync 续传；顺带修了空闲时不确认位置导致主库快速关机卡 60 秒、驱动自动 flush 让槽越过检查点（第 16 节） |
+| 2026-12-17 | 第 3 节问题 9：重连判断改为按 SQLSTATE；源库快速重启、崩溃重启期间持续写入，不丢不重（第 17 节） |
+| 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
+| 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -477,3 +481,169 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 1. `wal_removed`：停机写入 → 槽失效 → 不 resync 启动失败（错误含 `wal_removed`、`resync=true`）→ resync 后停机期间的行也在，新槽上增量正常；
 2. `idle_timeout`：停机超时失效，同上；
 3. 运行中：终止 walsender，重连间隙里超时失效，重连时失败并给出同样的错误，resync 后恢复。
+
+## 16. 主备切换：failover 槽（第 3 节问题 8，2026-12-17）
+
+### 16.1 改动
+
+- `replication.failover`（默认 `true`）：建槽后执行复制协议命令 `ALTER_REPLICATION_SLOT ... (FAILOVER true)`（PG 17+）；
+  已有的槽启动时按配置改过来，改不了只告警。临时快照槽不设（临时槽不能是 failover 槽）。
+- 读取中报 `replication slot "..." does not exist`（切换到没有同步这个槽的备库）：不再重连，`FAILED` 并说明 failover 槽的条件、提示 resync。
+- `ConfigMerge.replication` 没有合并作业级的 `specified`：作业级配置的 publication 被当作派生名（会 `SET TABLE` 删掉别的表）。
+  改为合并两级。
+- **空闲确认**：只有作业之外的 WAL 时（别的库、checkpoint 记录、关机检查点）没有事务可确认，槽的 `confirmed_flush` 停在最后一个
+  事务。主库快速关机（`pg_ctl stop -m fast`）时 walsender 要等客户端确认关机检查点（`WalSndDone` 要求 flush 位置等于已发送位置），
+  实测卡了 60 秒（`wal_sender_timeout`）才断开。改为 flusher 线程按 `statusIntervalMs`（至少 1 秒）检查：keepalive 把接收位置推过了
+  最后一条数据消息时，先写出缓冲、再写一个只含位点的检查点（与第 3 节"只有无关事务"的 G1 检查点相同）、再 ACK。改后快速关机 122 ms。
+  先取位置再写缓冲：这个位置之前提交的事务都已在缓冲里；读线程恰好读到下一个事务的第一条消息时取到的位置不晚于那个事务的提交，确认它也安全。
+- **驱动自动 flush（旧代码就有的隐患）**：加了空闲确认后 `PostgresLagIntegrationTest` 重启时报"槽在检查点之前"
+  （槽 3/FA73C800，作业确认过的最大位置 3/FA73C690）。原因在 pgjdbc 的 keepalive 处理：客户端确认的位置不早于最后一条消息的
+  起点时，驱动自己把 flush 推到服务器位置并随状态包发出去。槽于是越过检查点，重启时的安全校验误报，只能 resync。
+  旧代码确认的是事务结束 LSN，同样可能满足这个条件。
+  - 新版驱动（42.7.7）有 `withAutomaticFlush(false)`，试过能解决；但项目用的 42.7.2 没有这个开关，升级要改根 pom 的
+    `postgres.version`（dbserver 也用它），而 42.7.7 的 `getTables(catalog, ...)` 按库名过滤，对 slackerdb 返回空结果
+    （`Sanity02Test` 失败）。这是 dbserver 与新版 pgjdbc 的兼容问题，不在本项范围内，**没有升级**，记为待办。
+  - 改为在 42.7.2 上让检查点跟上驱动：空闲推进任务取 `max(keepalive 接收位置, 驱动已确认的位置)`；
+    作业停止时（流已关闭，用关闭时记下的值）再推进一次。驱动只在"收到的消息都已确认"时自动推进，这段 WAL 里没有作业的事务，
+    写成检查点是安全的。正常停止后不再误报（修改前连续 3 次失败，修改后连续 3 次通过）。
+  - **反馈改到读线程上发**（全量回归时发现）：一次全量回归里 `PostgresRuntimeDdlIntegrationTest` 的停止卡了 60 秒，
+  另一次 `PostgresFailoverIntegrationTest` 主库快速停机又花了 60 秒。pgjdbc 的 `read()` 阻塞等消息时一直持有连接锁
+  （`QueryExecutorImpl.readFromCopy` 里 `lock.obtain()`），flusher 线程上的 `forceUpdateStatus`（批提交后确认、空闲推进）
+  要等到下一条消息才拿得到锁；源库空闲时就是几十秒，这期间 flusher 线程上的周期比对、空闲推进全停，确认也发不出去，
+  主库快速停机要等 walsender 超时。现在读循环用 `readPending()`（非阻塞，驱动照常处理 keepalive）+ 空闲时睡 10 ms，
+  确认位置由别的线程记下、读线程每轮发一次（位置变了才发）。卡顿是偶发的（单测重复 5 次没复现），修改后 lag/failover/DDL
+  连续 3 轮通过、主库停机 118–128 ms，再跑全量回归确认。
+- 剩下的窗口：驱动自动确认后、下一次空闲推进（`statusIntervalMs`，默认 10 秒）之前进程被杀，重启仍会报"槽在检查点之前"，
+    需要 resync。不丢数据，只是多一次 resync；错误信息里说明了这种可能。
+
+### 16.2 用例
+
+`PostgresFailoverIntegrationTest`（`-Ddbsyncer.it.pg.bin=...`，测试自己 initdb 一主一备，端口 5420/5421，trust 认证，结束时删除）：
+
+- 备库 `sync_replication_slots=on`、`hot_standby_feedback=on`，主库 `synchronized_standby_slots='standby1'`，作业连接串
+  `127.0.0.1:5420,127.0.0.1:5421?targetServerType=primary`。
+- failover 槽：等备库上的槽 `synced` 且追到作业已确认的位置（实测约 25 秒，槽同步进程的间隔），再写一批（UPDATE + INSERT，
+  写进目标、备库上的槽多半还没跟上），快速关主库（断言 10 秒内）、提升备库；新主库上写入和删除，目标一致（290 行），作业全程 `STREAMING`。
+- 非 failover 槽：切换后 `FAILED`，错误含 `does not exist`、`failover`、`resync=true`；在新主库上 resync 后继续。
+
+### 16.3 未覆盖
+
+- 切换时没设 `synchronized_standby_slots`：目标可能比新主库多事务，模块发现不了（文档要求设置）。
+- 级联备库、逻辑备库（PG 16 起备库上也能做逻辑解码）没测。
+
+## 17. 断线判断与源库重启（第 3 节问题 9，2026-12-17）
+
+### 17.1 问题
+
+`isConnectionFailure` 只按英文关键字（connection、socket、terminating、broken pipe、i/o error）判断能不能重连，认不出来的直接 `FAILED`：
+
+- 重启窗口里重连碰到的 `FATAL: the database system is starting up / shutting down / in recovery mode`（SQLSTATE 57P03）没有这些词；
+- 源库 `lc_messages` 不是英文时，服务器发来的消息是本地化的；
+- 驱动自己的消息按 JVM 语言翻译：pgjdbc（项目用的 42.7.2，42.7.7 相同）在 `ja` 下 "Connection refused" 是「への接続が拒絶されました」，`ru` 下 I/O 错误是
+  「Ошибка ввода/вывода при отправке бэкенду」，都不含英文关键字。这样的 JVM 上源库一重启作业就 `FAILED`。
+
+### 17.2 修复
+
+先看 SQLSTATE：`08xxx`（连接异常；驱动的 I/O 错误也报 08006）、`57P01`/`57P02`（管理员/崩溃关闭）、`57P03`、`53300`（连接数满）；
+再看异常链里有没有 `IOException`；最后才用原来的关键字匹配兜底。槽不存在、槽已失效（42704、55000）不重连（第 15、16 节）。
+
+### 17.3 用例
+
+- `PostgresSourceConnectionFailureTest`：上面这些错误（含日语、俄语、中文消息）按断线处理；槽不存在、权限不足、槽失效不按断线处理。
+- `PostgresRestartIntegrationTest`（`-Ddbsyncer.it.pg.bin=...`，自己 initdb，端口 5422）：一个线程持续单行插入，源库依次
+  快速停止、immediate（崩溃）、快速停止，每次停 2.5 秒再启动；作业全程 `STREAMING`，结束后目标与源库行数、`sum(k)` 一致（378 行）。
+  重连间隔 500 ms、最多 30 次。57P03 窗口在本机太短没有碰到，由单元测试覆盖。
+
+## 18. 生成列（第 3 节问题 10，2026-12-17）
+
+### 18.1 实测（PG 18.7）
+
+- pgjdbc（42.7.2 与 42.7.7）的 `getColumns` 对 STORED 和 VIRTUAL（PG 18 默认）生成列都报 `IS_GENERATEDCOLUMN = YES`，
+  模块把两种都排除在目标表之外（与 MySQL 一致）；快照和增量都不带它们，结果一致。
+- publication 默认不发布生成列；`publish_generated_columns = stored` 时 STORED 列出现在 Relation 和行事件里，作业照常同步（目标仍不含）。
+- **行标识里有未发布的生成列时，PG 18 拒绝这张表的 UPDATE/DELETE**（`cannot update table "..."`，
+  DETAIL `Replica identity must not contain unpublished generated columns`），而且是在表进 publication 之后、对**应用**的写入报错：
+
+  | 表 | 默认 publication | `publish_generated_columns = stored` |
+  |---|---|---|
+  | 主键正常，其它列是生成列 | 可写 | 可写 |
+  | 主键是 STORED 生成列 | **UPDATE 失败** | 可写 |
+  | 无主键（FULL），有 STORED 生成列 | **UPDATE/DELETE 失败** | 可写 |
+  | 无主键（FULL），有 VIRTUAL 生成列 | **UPDATE 失败** | **UPDATE 失败**（VIRTUAL 不能发布） |
+
+  旧代码会对无主键表设 `REPLICA IDENTITY FULL` 并把它加进 publication：源库上这张表的业务写入从此失败。
+
+### 18.2 修复
+
+- `prepare` 在改动源库之前（建/改 publication、设 FULL 之前）检查每张表：行标识（主键 / `USING INDEX` 的索引 / FULL 或将被设成 FULL）
+  里有 VIRTUAL 生成列，或有 STORED 生成列而 publication 没设 `publish_generated_columns = stored`，就拒绝启动，说明原因和改法，源库不做任何改动。
+- 主键是生成列时，建映射的错误从"is excluded from target"改为说明它是生成列、建议用作业级 `primaryKey`。
+- **作业级 `primaryKey` 不在行标识里**（排查第 4 步时发现，和生成列无关，所有 PG 表都有）：PG 的 DELETE 只带行标识列，
+  只改非标识列的 UPDATE 不带旧行。表有主键 `id`、作业覆盖成 `primaryKey: [k]` 时，DELETE 在目标上按 `k` 找不到行，
+  **静默没删**（只有一条 "DELETE affected 0 rows" 警告）。MySQL 的 binlog 是整行镜像，没有这个问题。
+  现在启动前检查：覆盖的主键列不全在行标识里（且行标识不是 FULL）就拒绝，提示设 `REPLICA IDENTITY FULL` 或
+  `USING INDEX`；无主键表本来就设成 FULL，不受影响。运行中改行标识不在这个检查范围内。
+- `ALTER COLUMN ... DROP EXPRESSION`（生成列变成普通列，已有行保留算好的值）：Relation 消息里的生成列标记是从已知结构抄来的，
+  看不出变化；Relation 路径已有的目录比对加上生成列标记，变了就跟随（加列 + 按主键回填）。周期比对（标记消息路径）本来就能发现。
+
+### 18.3 用例
+
+`PostgresGeneratedColumnIntegrationTest`：
+
+1. 默认 publication：目标只有普通列；快照、INSERT/UPDATE/DELETE 一致；运行期加 STORED、VIRTUAL 生成列，目标不变、作业不暂停；
+   `DROP EXPRESSION` 后目标加列并回填（`schemaCheckIntervalMs: 0` 时也能跟随，只靠 Relation 路径）；
+2. 同上，publication 设 `publish_generated_columns = stored`；
+3. 行标识：主键是生成列 → 建映射失败；改用作业级主键 → 启动前拒绝，没有建 publication，源库 UPDATE 照常；无主键表带 VIRTUAL 生成列 →
+   拒绝且没有设 FULL；DBA 建 `publish_generated_columns = stored` 的 publication 后，作业级主键 `a` 仍不在行标识 `k` 里 → 拒绝；
+   DBA 设 `REPLICA IDENTITY USING INDEX`（a 上的唯一索引）后正常同步，DELETE、改 a 的 UPDATE 都对。
+
+`PostgresNoPrimaryKeyIntegrationTest.primaryKeyOverrideOutsideTheReplicaIdentity`：普通表（主键 id，作业覆盖成 k）→ 拒绝，
+源库行标识没被改；DBA 设 FULL 后 DELETE、只改 k 的 UPDATE 都同步。
+
+### 18.4 限制
+
+- 作业运行中给无主键表加生成列（或把主键换成含生成列的）：PG 立刻拒绝这张表的 UPDATE/DELETE，这是源库自己的规则，模块拦不住；文档提醒。
+
+## 19. 分区表（第 3 节问题 11，2026-12-17）
+
+### 19.1 原来的问题
+
+`information_schema.tables` 把分区根表和每个分区都列成 `BASE TABLE`，`match: "app.*"` 会把根表和各分区都当成表同步：
+根表的快照含全部分区的行，分区又各同步一份；publication 不按根表发布时流里是分区的名字，根表的目标收不到增量，
+永远停在快照（静默不一致）。
+
+### 19.2 PG 18 实测（pgoutput，`publish_via_partition_root = true`）
+
+- INSERT/UPDATE/DELETE 都按根表的 relid 发；跨分区的 UPDATE 发成根表上的 DELETE + INSERT；各分区也会发 Relation 消息（模块忽略）；
+- `TRUNCATE` 根表：发成根表的 Truncate；
+- **`TRUNCATE` 单个分区：什么都不发**（pgoutput 跳过 `publish_as_relid` 不是自己的分区），整个事务从流里消失；
+- `ATTACH`/`DETACH`/`DROP` 分区：DDL，流里本来就没有。
+
+### 19.3 做法
+
+- 建映射：规则选中的表里，上级（`pg_partition_ancestors`）也被选中的分区不单独同步；
+- publication：作业有分区表时，派生的 publication 建成/改成 `publish_via_partition_root = true`；显式配置的没设就拒绝
+  （改它会改变所有订阅收到的表名）。要在覆盖比对之前处理：不按根表发布时 `pg_publication_tables` 列的是分区；
+- 拒绝：无主键的分区表（每个分区自己的行标识，新分区默认没有 FULL，源库会拒绝它的 UPDATE/DELETE）、外部表分区；
+- 已知结构（`v$dbsync_schema`）里记下叶子分区（OID、名字、relfilenode），周期比对、续传前、跟随时与目录比：
+  - 新分区里有 `age(xmin)` 比分区（及根表之下各层上级）`pg_class` 行更老的行 → ATTACH 了有数据的表 → 暂停；
+  - 分区没了：不存在 → 删了 → 暂停；还在且非空 → DETACH 了有数据的 → 暂停；
+  - relfilenode 变了、没有比分区 `pg_class` 行更老的行、同时没有列类型变化 → TRUNCATE 了这个分区 → 暂停；
+  - 流里 TRUNCATE 了根表：提交时跟随（保存新的 relfilenode），该事务写的分区 `pg_class` 行（xmin = 它的 xid）不算；
+  - 其余（新的空分区、DETACH 空分区、VACUUM FULL）按"layout only"跟随，保存新的分区表。
+
+### 19.4 用例
+
+`PostgresPartitionIntegrationTest`：
+
+1. 两级分区（RANGE 下一层 HASH），`match: "schema.*"` → 目标只有根表；快照、跨分区 UPDATE、直接写分区一致；
+2. 新建分区 + VACUUM FULL → 跟随，不暂停；TRUNCATE 新分区 → 暂停 → resync；
+3. ATTACH 有数据的表 → 暂停；DETACH 有数据的分区 → 暂停；建空分区再 DETACH → 不暂停；删分区 → 暂停；每次 resync 后一致；
+4. TRUNCATE 根表 → 同步，不暂停（修之前停机后续传会误报"分区被 TRUNCATE"）；
+5. 停机期间 ATTACH 有数据的表 → 续传前暂停（"after the checkpoint"）；
+6. DBA 建的 publication 没设按根表发布 → 拒绝、不改它；无主键分区表 → 拒绝，没进 publication。
+
+### 19.5 限制
+
+见 README 第 9 节"分区表"：pg_repack 等用新事务重写分区会误判为 TRUNCATE；空分区被 TRUNCATE 也暂停；ATTACH 前同一事务里写进那张表的行看不出来；
+删分区一律暂停（定期删旧分区的表每次都要 resync）。

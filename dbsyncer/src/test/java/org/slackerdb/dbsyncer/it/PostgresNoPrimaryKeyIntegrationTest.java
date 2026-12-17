@@ -120,6 +120,53 @@ class PostgresNoPrimaryKeyIntegrationTest {
         }
     }
 
+    /**
+     * 作业级 primaryKey 不是源库的行标识：DELETE 只带行标识列，目标按覆盖的主键找不到行。启动前拒绝；
+     * DBA 设 REPLICA IDENTITY FULL 后正常同步（含只改覆盖主键列的 UPDATE）。
+     */
+    @Test
+    void primaryKeyOverrideOutsideTheReplicaIdentity() throws Exception {
+        String suffix = IntegrationSupport.suffix();
+        String schema = "it_pkov_" + suffix;
+        String jobName = "itpgpkov" + suffix;
+        String t = schema + ".t";
+        Connection pg = PgIt.connect();
+        IntegrationSupport fixture = null;
+        try {
+            IntegrationSupport.execute(pg, "CREATE SCHEMA " + schema);
+            IntegrationSupport.execute(pg, "CREATE TABLE " + t + " (id INT PRIMARY KEY, k INT NOT NULL UNIQUE, v TEXT)");
+            IntegrationSupport.execute(pg, "INSERT INTO " + t + " VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c')");
+            String config = config(schema, jobName).replace("- match: \"" + t + "\"",
+                    "- match: \"" + t + "\"\n          primaryKey: [k]");
+            assertTrue(config.contains("primaryKey: [k]"), config);
+            fixture = IntegrationSupport.start(config);
+            IntegrationSupport it = fixture;
+            it.startJob(jobName, true);
+            String error = it.awaitFailure(jobName, "FAILED", 60_000);
+            System.out.println("[IT] " + error);
+            assertTrue(error.contains("primary key [k]") && error.contains("replica identity columns [id]")
+                    && error.contains("Nothing was changed"), error);
+            assertEquals("d", IntegrationSupport.queryString(pg, "SELECT relreplident::text FROM pg_class"
+                    + " WHERE oid = '" + t + "'::regclass"));
+
+            IntegrationSupport.execute(pg, "ALTER TABLE " + t + " REPLICA IDENTITY FULL");
+            it.startJob(jobName, true);
+            it.awaitState(jobName, "STREAMING", 120_000);
+            IntegrationSupport.execute(pg, "DELETE FROM " + t + " WHERE id = 2");
+            IntegrationSupport.execute(pg, "UPDATE " + t + " SET k = 31 WHERE id = 3");
+            IntegrationSupport.execute(pg, "UPDATE " + t + " SET v = 'aa' WHERE id = 1");
+            it.await("override key synced", 60_000, () -> String.join(" ", rows(it.duckDb(),
+                    "SELECT k || '|' || v FROM \"memory\".\"sync\".\"t\" ORDER BY k")).equals("10|aa 31|c"));
+        } finally {
+            if (fixture != null) {
+                fixture.close();
+            }
+            PgIt.dropReplication(pg, jobName);
+            IntegrationSupport.execute(pg, "DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+            pg.close();
+        }
+    }
+
     /** 源与目标的全部行（多重集合，排好序）逐行比较；各列转成两边一致的文本。 */
     private static void assertSame(Connection pg, IntegrationSupport it, String t, String when) throws Exception {
         List<String> source = rows(pg, "SELECT concat_ws('|', k, coalesce(v, '∅'), coalesce(n::text, '∅'),"
