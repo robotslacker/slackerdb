@@ -400,17 +400,18 @@ snapshot-only: SNAPSHOT → COMPLETED
 | `int2` / `smallint`                             | `SMALLINT`                 |                       |
 | `int4` / `integer` / `serial`                   | `INTEGER`                  |                       |
 | `int8` / `bigint` / `bigserial`                 | `BIGINT`                   |                       |
-| `numeric(p,s)` / `decimal(p,s)`                 | `DECIMAL(p,s)`             | `p > 38` 截到 38        |
+| `numeric(p,s)` / `decimal(p,s)`，`p ≤ 38`        | `DECIMAL(p,s)`             |                       |
+| `numeric(p,s)`，`p > 38`                          | `VARCHAR`                  | 精确文本（与 MySQL 相同）；`NaN`/`Infinity` 放不进 DECIMAL，写入报错、作业暂停 |
 | `numeric` / `decimal`（无精度）                      | `DECIMAL(38,9)`            | 避免默认精度丢小数             |
 | `float4` / `real`                               | `FLOAT`                    |                       |
 | `float8` / `double precision`                   | `DOUBLE`                   |                       |
-| `money`                                         | `DECIMAL(19,2)`            | 需要更高精度时用 `types` 覆盖   |
+| `money`                                         | `DECIMAL(19,2)`            | 按数值同步，与 `lc_monetary` 的货币符号、分隔符无关 |
 | `char` / `varchar` / `text` / `bpchar` / `name` | `VARCHAR`                  | 不保留长度                 |
 | `bytea`                                         | `BLOB`                     |                       |
-| `date`                                          | `DATE`                     |                       |
-| `time`                                          | `TIME`                     |                       |
+| `date`                                          | `DATE`                     | `infinity`、`-infinity`、公元前原样保留 |
+| `time`                                          | `TIME`                     | 保留小数秒与 `24:00:00` |
 | `timetz`                                        | `VARCHAR`                  | 保留时区偏移文本              |
-| `timestamp`                                     | `TIMESTAMP`                | 源库墙钟时间                |
+| `timestamp`                                     | `TIMESTAMP`                | 源库墙钟时间；`infinity`、公元前原样保留 |
 | `timestamptz`                                   | `TIMESTAMP WITH TIME ZONE` | 按 UTC 瞬时值处理           |
 | `interval`                                      | `VARCHAR`                  | 避免 DuckDB 类型兼容问题      |
 | `uuid`                                          | `UUID`                     |                       |
@@ -419,7 +420,8 @@ snapshot-only: SNAPSHOT → COMPLETED
 | `bit(n)` / `varbit`                             | `VARCHAR`                  | 位串文本                  |
 | `inet` / `cidr` / `macaddr` / `xml`             | `VARCHAR`                  |                       |
 | 数组（`int4[]` 等）                                  | `VARCHAR`                  | v1 保留 PostgreSQL 文本形式 |
-| enum / 复合 / range / 几何                          | `VARCHAR`                  | 以文本落库                 |
+| enum / 复合 / range / 几何（`point` 等）              | `VARCHAR`                  | 以文本落库                 |
+| 域类型（`CREATE DOMAIN`）                           | 按基础类型                   | 例如 `DOMAIN ... AS integer` → `INTEGER` |
 
 ### 7.2 MySQL → DuckDB
 
@@ -456,6 +458,9 @@ snapshot-only: SNAPSHOT → COMPLETED
   PG `numeric` 精度超过 38 时截到 38，scale 不会大于 precision。值放不下目标类型时写入报错、作业暂停，
   不会静默写成 NULL（DuckDB JDBC 绑定超过 38 位的数会变 NULL，写入端按文本绑定避免这一点）。
 - 无符号 MySQL 整数会向上选择能容纳范围的类型，避免溢出。
+- PostgreSQL：快照按列取服务端的文本输出，与 pgoutput 增量的文本走同一个转换器，所以快照值与增量值相同
+  （`PostgresTypeMatrixIntegrationTest` 逐类型校验 44 种类型，覆盖 Vancouver / Shanghai / UTC 三种 JVM 时区）；
+  类型按 `pg_attribute`/`pg_type` 判断，域类型换成基础类型。
 - MySQL 的类型按列定义（`information_schema.columns.column_type`）判断，不依赖 JDBC 驱动报告的类型名；
   快照与 binlog 增量对同一个值产出同一个目标值（`MySqlTypeMatrixIntegrationTest` 逐类型校验，
   覆盖 Vancouver / Shanghai / UTC 三种 JVM 时区）。

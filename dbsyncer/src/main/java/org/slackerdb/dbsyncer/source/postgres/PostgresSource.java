@@ -58,6 +58,8 @@ public final class PostgresSource {
     private volatile Connection replicationConnection;
     private volatile int replicationBackendPid;
     private volatile long appliedLsn;
+    /** {@code money} 的小数位数（{@code lc_monetary}），快照与增量解码共用。 */
+    private volatile int moneyScale = 2;
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                           List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
@@ -135,6 +137,7 @@ public final class PostgresSource {
 
         try (Connection connection = openJdbc()) {
             checkWalLevel(connection);
+            moneyScale = queryMoneyScale(connection);
             ensurePublication(connection, publication);
             applyReplicaIdentityFull(connection);
         }
@@ -143,6 +146,26 @@ public final class PostgresSource {
         long startLsn = resumeLsn > 0 ? resumeLsn : slotLsn;
         appliedLsn = startLsn;
         return new Prepared(startLsn);
+    }
+
+    private static int queryMoneyScale(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(PgValues.moneyScaleQuery())) {
+            return rs.next() ? rs.getInt(1) : 2;
+        }
+    }
+
+    /** 域类型 OID → 基础类型 OID（来自建映射时读的 {@code pg_attribute}/{@code pg_type}）。 */
+    private Map<Integer, Integer> domainBaseTypes() {
+        Map<Integer, Integer> result = new java.util.HashMap<>();
+        for (TableMapping mapping : mappings) {
+            for (SourceTable.SourceColumn column : mapping.source().columns) {
+                if (column.pgBaseTypeOid != 0 && column.pgBaseTypeOid != column.pgTypeOid) {
+                    result.put(column.pgTypeOid, column.pgBaseTypeOid);
+                }
+            }
+        }
+        return result;
     }
 
     private void checkWalLevel(Connection connection) throws SQLException {
@@ -325,7 +348,7 @@ public final class PostgresSource {
     }
 
     private void readLoop(BatchConsumer consumer) throws Exception {
-        PgOutputDecoder decoder = new PgOutputDecoder();
+        PgOutputDecoder decoder = new PgOutputDecoder(domainBaseTypes(), moneyScale);
         List<ChangeEvent> events = new ArrayList<>();
         while (!stopped && !Thread.currentThread().isInterrupted()) {
             PGReplicationStream current = stream;
@@ -519,10 +542,8 @@ public final class PostgresSource {
                 for (TableMapping mapping : mappings) {
                     TableMappingRef table = ref(mapping);
                     consumer.begin(table);
-                    long total = TableSnapshotReader.read(connection, table,
-                            "SELECT * FROM " + SqlIdentifiers.quote(mapping.source().schema) + "."
-                                    + SqlIdentifiers.quote(mapping.source().table),
-                            snapshot.fetchSize, consumer::rows);
+                    long total = TableSnapshotReader.read(connection, table, snapshotSql(mapping),
+                            snapshot.fetchSize, true, snapshotValues(mapping), consumer::rows);
                     consumer.end(table, total);
                     logger.info("[DBSYNCER][{}] snapshot table {} completed, rows={}", job.name,
                             mapping.source().qualifiedName(), total);
@@ -537,6 +558,27 @@ public final class PostgresSource {
                 throw e;
             }
         }
+    }
+
+    /**
+     * 快照按列取 PG 的文本输出（{@code getString}，即类型输出函数的结果），与 pgoutput 的文本走同一个转换器
+     * （{@link PgValues}），快照值与增量值才一致。不用 JDBC 的类型化读取：{@code money} 会按 double 解析失败、
+     * {@code infinity} 溢出、{@code timetz}/{@code interval}/{@code xml}/{@code point} 变成对象或别的格式。
+     * 也不能在 SQL 里 {@code ::text}：那是类型转换，不是输出函数（{@code char(n)} 会去掉尾部空格，
+     * {@code inet} 会带上掩码 {@code /32}）。
+     */
+    private static String snapshotSql(TableMapping mapping) {
+        return "SELECT * FROM " + SqlIdentifiers.quote(mapping.source().schema)
+                + "." + SqlIdentifiers.quote(mapping.source().table);
+    }
+
+    private TableSnapshotReader.ValueMapper snapshotValues(TableMapping mapping) {
+        int scale = moneyScale;
+        return (label, value) -> {
+            SourceTable.SourceColumn column = mapping.source().column(label);
+            int oid = column == null ? 0 : column.pgBaseTypeOid != 0 ? column.pgBaseTypeOid : column.pgTypeOid;
+            return PgValues.convert(oid, (String) value, scale);
+        };
     }
 
     private static TableMappingRef ref(TableMapping mapping) {

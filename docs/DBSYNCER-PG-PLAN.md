@@ -98,6 +98,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 |---|---|
 | 2026-12-17 | 用户决定只支持 PG 18，文档改为必须 18；本地 18.7 实例就绪；现有 `PostgresSyncIntegrationTest`（2 个用例）在 18 上通过（基线） |
 | 2026-12-17 | 全类型对比测试 `PostgresTypeMatrixIntegrationTest`（44 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
+| 2026-12-17 | 修复 T1–T9：快照与增量统一解码（`PgValues`），44 列三种 JVM 时区全部一致（第 8.1 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -125,3 +126,30 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 （`PgOutputDecoder.convert`，改成两边共用），这样两条路径天然一致；转换器补上 infinity/公元前（DuckDB 支持）、
 `24:00:00`、`TIME` 小数秒、`MONEY`（按 `lc_monetary` 无关的方式取数值，例如快照里 `v::numeric`）。
 `POINT` 与域类型修正类型推导。
+
+### 8.1 修复后（2026-12-17）
+
+快照与增量统一解码：
+
+- 新增 `PgValues`：PG 值的文本形式 → 写入目标的值。pgoutput 的元组（`PgOutputDecoder`）和快照都走它；
+  快照不再用 JDBC 的类型化读取，`SELECT *` 后按列 `getString`，即类型输出函数的结果，与 pgoutput 发来的文本相同。
+  先试过在 SQL 里 `::text`，不行：那是类型转换而不是输出函数，`char(n)` 会去掉尾部空格、`inet` 会加上 `/32`。
+- 日期时间交给 DuckDB 解析文本，不经 `java.time`（`LocalTime` 表示不了 24:00、`java.sql.Time` 丢小数秒、
+  放不下 infinity 与公元前）。PG 的公元前写法改成 DuckDB 的：DuckDB 不认 `0044-03-15 BC`，
+  而 `1500-01-01 00:00:00 BC` 会被**静默当成公元后**，必须改写成 `1500-01-01 (BC) 00:00:00`。
+- `money` 按 `scale('1'::money::numeric)`（`lc_monetary` 的小数位数）从文本里的数字还原，与货币符号、分隔符无关。
+- 类型来自 `pg_attribute`/`pg_type`：域类型（可嵌套）换成基础类型（T9），`pgTypeOid` 仍是列自己的类型，
+  运行期与 Relation 消息比较不受影响；PG 几何类型映射为 VARCHAR（T8，原来与 MySQL 空间类型一起落到 BLOB）。
+- 写入端 `LocalTime` 改为按文本绑定（`java.sql.Time` 丢小数秒，T4 的直接原因；目前只有旧代码路径会产生它）。
+
+| 项 | 结果 |
+|---|---|
+| `PostgresTypeMatrixIntegrationTest`，JVM 时区 America/Vancouver、Asia/Shanghai、UTC | 44 列 × 3 条路径 × 4 组全部一致 |
+| `PostgresSyncIntegrationTest` | 2 个用例通过 |
+| 单元测试（新增 `PgValuesTest`：money 各种格式、公元前改写、bytea 十六进制与转义格式） | 91 个通过 |
+
+README 7.1 已更新（T10 及上述行为）。
+
+未覆盖：`numeric` 的 `NaN`/`Infinity` 目前保留文本、写入 DECIMAL 时报错暂停（不静默变 NULL）；
+要不要映射成别的值（如 NULL 加告警）待定。MySQL 侧共用的改动（写入端 `LocalTime`、快照读取器的文本模式、
+几何类型映射）只影响 PG 路径；本机 MySQL 已删除，MySQL 集成测试未重跑。

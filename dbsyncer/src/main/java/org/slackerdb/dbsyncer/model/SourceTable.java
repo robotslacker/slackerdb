@@ -56,6 +56,7 @@ public final class SourceTable {
             c.put("typeDefinition", column.typeDefinition);
             c.put("characterSet", column.characterSet);
             c.put("pgTypeOid", column.pgTypeOid);
+            c.put("pgBaseTypeOid", column.pgBaseTypeOid);
             array.add(c);
         }
         json.put("columns", array);
@@ -82,6 +83,7 @@ public final class SourceTable {
             column.typeDefinition = c.getString("typeDefinition");
             column.characterSet = c.getString("characterSet");
             column.pgTypeOid = c.getIntValue("pgTypeOid");
+            column.pgBaseTypeOid = c.getIntValue("pgBaseTypeOid");
             table.columns.add(column);
         }
         return table;
@@ -96,8 +98,10 @@ public final class SourceTable {
         public boolean generated;
         public String typeDefinition;
         public String characterSet;
-        /** PostgreSQL pg_type OID；运行期由 Relation 消息补齐。 */
+        /** PostgreSQL 列的类型 OID（{@code pg_attribute.atttypid}，域类型时是域本身）；与 Relation 消息比较。 */
         public int pgTypeOid;
+        /** PostgreSQL 列的基础类型 OID：域类型换成它最终的基础类型，其余与 {@link #pgTypeOid} 相同；值按它转换。 */
+        public int pgBaseTypeOid;
 
         public SourceColumn(String name, String typeName, int jdbcType, int size, int decimalDigits) {
             this.name = name;

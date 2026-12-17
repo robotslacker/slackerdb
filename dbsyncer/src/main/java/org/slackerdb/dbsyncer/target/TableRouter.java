@@ -143,6 +143,8 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
         }
         if (mysql) {
             enrichMySqlColumns(connection, schema, table, source);
+        } else {
+            enrichPostgresColumns(connection, schema, table, source);
         }
 
         Map<Integer, String> primaryKeys = new LinkedHashMap<>();
@@ -157,6 +159,89 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             source.primaryKey.add(primaryKeys.get(sequence));
         }
         return source;
+    }
+
+    /**
+     * PostgreSQL 列的类型 OID 取自 {@code pg_attribute}；域类型（可以层层嵌套）换成最终的基础类型：
+     * JDBC 把域报告成 {@code DISTINCT}/域名，按它推导会得到 VARCHAR，值也不会按基础类型转换。
+     * 域上的类型修饰（如 {@code DOMAIN d AS numeric(10,2)}）取离列最近的那一层。
+     */
+    private void enrichPostgresColumns(Connection connection, String schema, String table, SourceTable source)
+            throws SQLException {
+        String sql = "SELECT a.attname, a.atttypid, a.atttypmod FROM pg_attribute a"
+                + " JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped";
+        Map<String, int[]> types = new LinkedHashMap<>();
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setString(1, schema);
+            statement.setString(2, table);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    types.put(rs.getString(1), new int[]{(int) rs.getLong(2), rs.getInt(3)});
+                }
+            }
+        }
+        String typeSql = "SELECT typtype, typbasetype, typtypmod, typname FROM pg_type WHERE oid = ?";
+        for (int i = 0; i < source.columns.size(); i++) {
+            SourceTable.SourceColumn column = source.columns.get(i);
+            int[] type = types.get(column.name);
+            if (type == null) {
+                continue;
+            }
+            int oid = type[0];
+            int typmod = type[1];
+            String baseName = null;
+            try (var statement = connection.prepareStatement(typeSql)) {
+                for (int depth = 0; depth < 32; depth++) {
+                    statement.setLong(1, oid & 0xFFFFFFFFL);
+                    try (ResultSet rs = statement.executeQuery()) {
+                        if (!rs.next() || !"d".equals(rs.getString(1))) {
+                            break;
+                        }
+                        if (typmod < 0) {
+                            typmod = rs.getInt(3);
+                        }
+                        oid = (int) rs.getLong(2);
+                        baseName = null;
+                    }
+                    statement.setLong(1, oid & 0xFFFFFFFFL);
+                    try (ResultSet rs = statement.executeQuery()) {
+                        if (rs.next()) {
+                            baseName = rs.getString(4);
+                        }
+                    }
+                }
+            }
+            SourceTable.SourceColumn resolved = column;
+            if (baseName != null) {
+                resolved = domainColumn(column, baseName, typmod);
+                source.columns.set(i, resolved);
+            }
+            resolved.pgTypeOid = type[0];
+            resolved.pgBaseTypeOid = oid;
+        }
+    }
+
+    /** 域列按基础类型重建：类型名换成基础类型，numeric/bit 的精度从类型修饰还原。 */
+    private static SourceTable.SourceColumn domainColumn(SourceTable.SourceColumn column, String baseName, int typmod) {
+        int size = 0;
+        int digits = 0;
+        if (typmod >= 0) {
+            if ("numeric".equals(baseName)) {
+                size = ((typmod - 4) >> 16) & 0xFFFF;
+                digits = (typmod - 4) & 0xFFFF;
+            } else if ("bit".equals(baseName) || "varbit".equals(baseName)) {
+                size = typmod;
+            }
+        } else if ("bit".equals(baseName)) {
+            size = 1;
+        }
+        SourceTable.SourceColumn resolved = new SourceTable.SourceColumn(column.name, baseName, column.jdbcType,
+                size, digits);
+        resolved.generated = column.generated;
+        resolved.typeDefinition = column.typeDefinition;
+        resolved.characterSet = column.characterSet;
+        return resolved;
     }
 
     private void enrichMySqlColumns(Connection connection, String schema, String table, SourceTable source)

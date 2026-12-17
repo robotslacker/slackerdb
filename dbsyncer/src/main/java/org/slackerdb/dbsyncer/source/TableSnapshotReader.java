@@ -49,6 +49,16 @@ public final class TableSnapshotReader {
      */
     public static long read(java.sql.Connection connection, TableMappingRef table, String sql,
                             int fetchSize, ValueMapper mapper, RowConsumer consumer) throws Exception {
+        return read(connection, table, sql, fetchSize, false, mapper, consumer);
+    }
+
+    /**
+     * @param asText 按列取驱动收到的文本（{@code getString}）再交给 {@code mapper}，而不是类型化对象。
+     *               PostgreSQL 的普通 Statement 走文本格式，{@code getString} 就是类型输出函数的结果，
+     *               与 pgoutput 发来的文本相同。
+     */
+    public static long read(java.sql.Connection connection, TableMappingRef table, String sql,
+                            int fetchSize, boolean asText, ValueMapper mapper, RowConsumer consumer) throws Exception {
         int chunkSize = Math.max(1, fetchSize);
         long total = 0;
         try (Statement statement = connection.createStatement()) {
@@ -56,7 +66,7 @@ public final class TableSnapshotReader {
             try (ResultSet rs = statement.executeQuery(sql)) {
                 List<Map<String, Object>> rows = new ArrayList<>(chunkSize);
                 while (rs.next()) {
-                    rows.add(readRow(rs, mapper));
+                    rows.add(readRow(rs, asText, mapper));
                     total++;
                     if (rows.size() >= chunkSize) {
                         consumer.accept(table, rows, total);
@@ -73,14 +83,14 @@ public final class TableSnapshotReader {
 
     /** 一行 → 列名到值的映射；数组统一转文本，其余保持 JDBC 原生类型。 */
     public static Map<String, Object> readRow(ResultSet rs) throws SQLException {
-        return readRow(rs, ValueMapper.IDENTITY);
+        return readRow(rs, false, ValueMapper.IDENTITY);
     }
 
-    private static Map<String, Object> readRow(ResultSet rs, ValueMapper mapper) throws SQLException {
+    private static Map<String, Object> readRow(ResultSet rs, boolean asText, ValueMapper mapper) throws SQLException {
         var metadata = rs.getMetaData();
         Map<String, Object> row = new LinkedHashMap<>();
         for (int i = 1; i <= metadata.getColumnCount(); i++) {
-            Object value = rs.getObject(i);
+            Object value = asText ? rs.getString(i) : rs.getObject(i);
             if (value instanceof java.sql.Array array) {
                 value = array.toString();
             }

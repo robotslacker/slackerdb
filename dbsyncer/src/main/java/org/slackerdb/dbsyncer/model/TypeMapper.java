@@ -49,8 +49,11 @@ public final class TypeMapper {
             case "timestamp" -> mysql ? "TIMESTAMP WITH TIME ZONE" : "TIMESTAMP";
             case "datetime" -> "TIMESTAMP";
             case "timestamptz", "timestamp with time zone" -> "TIMESTAMP WITH TIME ZONE";
+            // PostgreSQL 的几何类型（point、polygon …）是文本；MySQL 的空间类型是 WKB 二进制
+            case "point", "polygon" -> mysql ? "BLOB" : "VARCHAR";
+            case "line", "lseg", "box", "path", "circle" -> "VARCHAR";
             case "bytea", "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob", "geometry", "geography",
-                 "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
+                 "linestring", "multipoint", "multilinestring", "multipolygon",
                  "geometrycollection", "geomcollection" -> "BLOB";
             case "json", "jsonb" -> "JSON";
             case "uuid", "uniqueidentifier" -> "UUID";

@@ -132,8 +132,16 @@ api ─→ engine ─→ source
 |-------------------|---------------------------------------------------------------------|
 | `PostgresSource`  | publication/slot 管理、快照、WAL 读取、LSN 反馈、无主键表 `REPLICA IDENTITY FULL`   |
 | `PgOutputDecoder` | 解析 `pgoutput` 的 Begin/Commit/Relation/Insert/Update/Delete/Truncate |
+| `PgValues`        | PG 值的文本形式 → 写入目标的值；快照与 pgoutput 共用                              |
 
 - 使用 `pgoutput`、协议版本 1；
+- **快照与增量只有一套解码**：快照 `SELECT *` 后按列 `getString`（类型输出函数的结果，与 pgoutput 的文本相同），
+  两边都交给 `PgValues.convert`。不要在快照里改回 `getObject`（money、infinity、timetz、interval、xml、point 都会错），
+  也不要在 SQL 里 `::text`（类型转换不等于输出函数：`char(n)` 去尾部空格、`inet` 加 `/32`）。
+  日期时间以文本交给 DuckDB 解析，公元前改写成 `(BC)` 形式（DuckDB 会把 `... 00:00:00 BC` 静默当成公元后）；
+  新增类型先进 `PostgresTypeMatrixIntegrationTest`；
+- 列类型取自 `pg_attribute`（`TableRouter.enrichPostgresColumns`）：`pgTypeOid` 是列自己的类型（与 Relation 消息比较），
+  `pgBaseTypeOid` 是域展开后的基础类型（决定目标类型与解码）；
 - 启动时自动创建/更新 publication、创建 slot（名字由 `util.ReplicationNames` 从作业名派生，配置校验阶段判重）；
 - 无主键表自动设置 `REPLICA IDENTITY FULL`；
 - 运行期 Relation 变化：WARN 并放弃该表，直到重启；

@@ -3,13 +3,8 @@ package org.slackerdb.dbsyncer.source.postgres;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -62,6 +57,18 @@ public final class PgOutputDecoder {
     }
 
     private final Map<Long, RelationInfo> relations = new HashMap<>();
+    /** 域类型 OID → 基础类型 OID：值按基础类型转换（与快照相同）。 */
+    private final Map<Integer, Integer> domainBaseTypes;
+    private final int moneyScale;
+
+    public PgOutputDecoder() {
+        this(Map.of(), 2);
+    }
+
+    public PgOutputDecoder(Map<Integer, Integer> domainBaseTypes, int moneyScale) {
+        this.domainBaseTypes = domainBaseTypes;
+        this.moneyScale = moneyScale;
+    }
 
     public void decode(char messageType, ByteBuffer buffer, Callback callback) {
         switch (messageType) {
@@ -205,54 +212,7 @@ public final class PgOutputDecoder {
     }
 
     private Object convert(int oid, String text) {
-        try {
-            return switch (oid) {
-                case 16 -> "t".equalsIgnoreCase(text) || "true".equalsIgnoreCase(text) || "1".equals(text);
-                case 17 -> decodeBytea(text);
-                case 20, 21, 23, 26 -> Long.parseLong(text.trim());
-                case 700 -> Float.parseFloat(text.trim());
-                case 701 -> Double.parseDouble(text.trim());
-                case 1700 -> new BigDecimal(text.trim());
-                case 1082 -> LocalDate.parse(text.trim());
-                case 1083 -> LocalTime.parse(text.trim());
-                case 1114 -> LocalDateTime.parse(text.trim().replace(' ', 'T'));
-                case 1184 -> OffsetDateTime.parse(normalizeOffset(text.trim().replace(' ', 'T')));
-                case 1266 -> text.trim();
-                case 2950 -> java.util.UUID.fromString(text.trim());
-                default -> text;
-            };
-        } catch (Exception e) {
-            return text;
-        }
-    }
-
-    private static byte[] decodeBytea(String text) {
-        String value = text.trim();
-        if (value.startsWith("\\x")) {
-            value = value.substring(2);
-        }
-        if (value.length() % 2 != 0) {
-            return value.getBytes(StandardCharsets.UTF_8);
-        }
-        byte[] result = new byte[value.length() / 2];
-        for (int i = 0; i < value.length(); i += 2) {
-            result[i / 2] = (byte) Integer.parseInt(value.substring(i, i + 2), 16);
-        }
-        return result;
-    }
-
-    private static String normalizeOffset(String value) {
-        int length = value.length();
-        if (length >= 5) {
-            char sign = value.charAt(length - 5);
-            if ((sign == '+' || sign == '-') && Character.isDigit(value.charAt(length - 4))
-                    && Character.isDigit(value.charAt(length - 3))
-                    && Character.isDigit(value.charAt(length - 2))
-                    && Character.isDigit(value.charAt(length - 1))) {
-                return value.substring(0, length - 2) + ":" + value.substring(length - 2);
-            }
-        }
-        return value;
+        return PgValues.convert(domainBaseTypes.getOrDefault(oid, oid), text, moneyScale);
     }
 
     private static int readInt16(ByteBuffer buffer) {
