@@ -448,3 +448,31 @@ jstack、node/journals）在 `poc/dbflink-sinker/results-pve-round4/`。
 
 - 旧 TaskManager 残留（`stop-cluster.sh` 没停掉）导致 R2a 前两次跑在旧 jar 上，测试人员的处理正确；测试方案第 1 步已加 `pkill` 和 `jps` 确认。
 - 续约超时（SILO 慢）在第 4 轮仍出现了 1 次（11:17）。
+
+## 第 3 轮缺行的根因（2026-12-17 查明）
+
+第 3 轮 `C2r500000a`、`C3cp10000a` 各少 3、4 行，起因是 `Cannot open file "ducklake_inlined_data_*"`。根因已查明，是 moraine 和 DuckLake 两处缺陷叠加，**不是 sinker 的问题**：
+
+1. **moraine：并发提交后，内联表登记的 schema 版本不对**（morainedb/moraine#667 的第 2 个原因）。moraine 把同时到达的提交合并成一批时，会给提交重新编 schema 版本号，但新表的内联数据表仍登记在事务开始时算出的版本上。几张同时创建的表因此登记在一个它们都没有变更过的版本上。
+2. **DuckLake：按"表没变更过的版本"读表时，缓存了错误的 catalog**（duckdb/ducklake#2055）。这份缓存里缺了之后新建的表，同一进程里此后按这个版本找表都找不到：
+   - 直接挂载（主节点）：把内联表当成文件打开，报 `Cannot open file`；
+   - 经 REST（成员）：扫描接口跳过这批内联行，**少行且不报错**；
+   - 刷新内联数据：报 `failed to find table entry for given schema version`。
+
+sinker 每次 checkpoint 时各写入子任务同时建暂存表，正好触发：第一次提交报错；作业重启后重放，暂存表尾部的内联行被跳过，状态表却按 committable 记了全数。数据其实已经写入，新进程能读到。
+
+**本地复现**（moraine v0.11.0 和本地开发版，本机目录作 catalog，不需要 S3）：
+
+- 4 个连接同时 `CREATE TABLE`，100 张新表里 42–46 张在建表的连接上读不了；2 个连接也会出现（120 张里 5 张）。同样的程序在 DuckLake 本地元数据文件上 0 张，暂存 schema 关闭内联后也是 0 张。
+- 坏表实际在 schema_version 4 提交，读时却找 `ducklake_inlined_data_4_1`（版本 1 是事务开始时的版本）。
+- 静默少行在 #667 里由"提交端在 REST 成员上"的场景复现（10 轮里 3 轮），本地未单独复现。
+
+**修复状态**（截至 2026-12-17）：
+
+| 问题 | 修复 | 状态 |
+|---|---|---|
+| DuckLake 缓存错误的 catalog | duckdb/ducklake#2056 | 未合并 |
+| 同上，移植进 moraine（补丁 `0018-fix-read-a-table-at-an-unchanged-schema-version`） | morainedb/moraine#668 | 未合并；PR 里的并发测试修复后 10 轮全过 |
+| moraine 内联表登记的版本 | 无 | #667 第 2 个原因，尚无修复 |
+
+**对本测试的结论**：sinker 的修复（`df75454e`：暂存 schema 关闭内联，提交时核对行数）完全避开了这个问题，第 4 轮 R2a、R2b 已验证；即使再出现读不全，行数核对也会让提交失败而不是静默缺行。sinker 不需要再改。其他依赖内联、会并发建表的写入方式（如 dbsyncer），要等上面的修复进入部署的 moraine。
