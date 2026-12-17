@@ -1,5 +1,6 @@
 package org.slackerdb.dbsyncer.it;
 
+import com.github.shyiko.mysql.binlog.GtidSet;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -199,6 +200,59 @@ class MySqlSyncIntegrationTest {
                 fixture.close();
             }
             dropTables(mysql, orders);
+            mysql.close();
+        }
+    }
+
+    /**
+     * G1：源库只有与本作业无关的写入时，检查点也要前进；源库空闲后 lag 秒数为 0。
+     *
+     * <p>曾经的问题：检查点只在有本作业的行事件时写入，同步的表长期不变时停在最后一次相关事务，
+     * 重启要重放大量无关 binlog，超过保留期后只能 resync。</p>
+     */
+    @Test
+    void unrelatedTransactionsAdvanceTheCheckpoint() throws Exception {
+        String suffix = IntegrationSupport.suffix();
+        String prefix = "it" + suffix + "_";
+        String jobName = "itprog" + suffix;
+        String orders = prefix + "orders";
+        String other = "other" + suffix;
+        Connection mysql = IntegrationSupport.connect(SERVER_URL, USER, PASSWORD);
+        IntegrationSupport fixture = null;
+        try {
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + orders
+                    + " (id INT PRIMARY KEY, name VARCHAR(64), note VARCHAR(255)) ENGINE=InnoDB");
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + other
+                    + " (id INT PRIMARY KEY) ENGINE=InnoDB");
+            fixture = IntegrationSupport.start(config(prefix, jobName, "sync"));
+            IntegrationSupport it = fixture;
+            it.startJob(jobName, true);
+            it.awaitState(jobName, "STREAMING", 90_000);
+            insertOrder(mysql, orders, 1, "a", "n");
+            it.await("first row", 30_000, () -> IntegrationSupport.queryInt(it.duckDb(),
+                    "SELECT count(*) FROM sync." + orders) == 1);
+
+            for (int i = 1; i <= 20; i++) {
+                IntegrationSupport.execute(mysql, "INSERT INTO " + DATABASE + "." + other + " VALUES (" + i + ")");
+            }
+            String executed = IntegrationSupport.queryString(mysql, "SELECT @@GLOBAL.gtid_executed")
+                    .replaceAll("\\s", "");
+            String sql = "SELECT gtid_set FROM memory.sysaux.\"v$dbsync_checkpoint\" WHERE job_name='"
+                    + jobName + "'";
+            it.await("checkpoint reaches the source gtid_executed", 30_000, () -> {
+                String saved = IntegrationSupport.queryString(it.duckDb(), sql);
+                return saved != null && new GtidSet(executed).isContainedWithin(new GtidSet(saved));
+            });
+            it.await("lag.seconds is 0 once the source is idle", 30_000, () -> {
+                var lag = it.module().jobManager().require(jobName).status().getJSONObject("lag");
+                return lag != null && Long.valueOf(0).equals(lag.getLong("seconds"));
+            });
+            assertEquals(1, IntegrationSupport.queryInt(it.duckDb(), "SELECT count(*) FROM sync." + orders));
+        } finally {
+            if (fixture != null) {
+                fixture.close();
+            }
+            dropTables(mysql, orders, other);
             mysql.close();
         }
     }

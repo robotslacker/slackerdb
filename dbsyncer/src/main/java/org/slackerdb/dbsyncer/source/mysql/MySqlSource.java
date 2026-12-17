@@ -82,6 +82,16 @@ public final class MySqlSource {
     /** GTID 续传时：已交给 consumer 的事务集合；null 表示按 file/position。只在事件线程上修改。 */
     private GtidSet appliedGtids;
     private String pendingGtid;
+    /** 当前事务的源库提交时间（毫秒，来自 GTID 事件）与最近事件头时间；只在事件线程上修改。 */
+    private long pendingCommitTime;
+    private long headerTime;
+    private long lastPositionOnlyAt;
+    /** 有无关事务的位点因限流还没交出去。 */
+    private boolean positionOnlyPending;
+    private volatile long lastReadSourceTime;
+    private volatile boolean caughtUp;
+    private static final long HEARTBEAT_INTERVAL_MS = 5_000;
+    private static final long POSITION_ONLY_INTERVAL_MS = 1_000;
     /** 处理过的事务数（含与本作业无关的事务），用于判断一次连接是否有进展。 */
     private volatile long committedTransactions;
     private BatchConsumer consumer;
@@ -396,6 +406,7 @@ public final class MySqlSource {
             // 重连后从 currentPosition 重新读取，所以必须清空，否则同一批行会被应用两次。
             events.clear();
             pendingGtid = null;
+            caughtUp = false;
             long committedAtStart = committedTransactions;
             connectedAt = 0;
             try {
@@ -403,6 +414,8 @@ public final class MySqlSource {
                         connectionConfig.username,
                         connectionConfig.password == null ? "" : connectionConfig.password);
                 current.setServerId(deriveServerId());
+                // 源库空闲时按这个周期发心跳：用来判断"已追平"（lag 秒数记 0），也让死连接尽早被发现。
+                current.setHeartbeatInterval(HEARTBEAT_INTERVAL_MS);
                 if (appliedGtids != null) {
                     current.setGtidSet(appliedGtids.toString());
                 } else {
@@ -503,6 +516,11 @@ public final class MySqlSource {
         long nextPosition = header instanceof com.github.shyiko.mysql.binlog.event.EventHeaderV4 v4
                 ? v4.getNextPosition()
                 : currentPosition;
+        // 没有 GTID 事件（gtid_mode=OFF）时，用事务里事件头的时间（语句开始时间，秒精度）。
+        if (type != EventType.HEARTBEAT && type != EventType.ROTATE && type != EventType.FORMAT_DESCRIPTION
+                && header.getTimestamp() > 0) {
+            headerTime = header.getTimestamp();
+        }
         try {
             switch (type) {
                 case TABLE_MAP -> handleTableMap(event.getData());
@@ -517,8 +535,21 @@ public final class MySqlSource {
                     // 新事务开始，说明上一个事务已经结束：没有 XID/COMMIT 的语句（GRANT、ANALYZE ...）
                     // 也要算作已处理，否则 GTID 集合会出现空洞。
                     commitPendingGtid();
+                    caughtUp = false;
+                    pendingCommitTime = 0;
                     if (event.getData() instanceof GtidEventData data) {
                         pendingGtid = data.getMySqlGtid() != null ? data.getMySqlGtid().toString() : data.getGtid();
+                        pendingCommitTime = commitTime(data);
+                    }
+                }
+                case HEARTBEAT -> {
+                    caughtUp = true;
+                    // 源库空闲了：把限流时没交出去的无关事务位点补交，空闲期间的检查点就是最新的。
+                    if (positionOnlyPending && events.isEmpty() && pendingGtid == null) {
+                        positionOnlyPending = false;
+                        lastPositionOnlyAt = System.currentTimeMillis();
+                        consumer.accept(new ChangeBatch(List.of(), positionAfterTransaction(currentPosition),
+                                lastReadSourceTime));
                     }
                 }
                 case XID -> {
@@ -671,6 +702,8 @@ public final class MySqlSource {
             TxPosition ddlPosition = positionAfterTransaction(nextPosition);
             ddlExecutor.applyDdl(() -> ddlApplier.applyAtomically(data.getDatabase(), sql, job.name,
                     ddlPosition));
+            transactionRead();
+            positionOnlyPending = false;
             commitPendingGtid();
             committedTransactions++;
             currentPosition = nextPosition;
@@ -712,7 +745,18 @@ public final class MySqlSource {
     }
 
     private void flush(long nextPosition) throws Exception {
+        long sourceTime = transactionRead();
         if (events.isEmpty()) {
+            // 与本作业无关的事务：也要让检查点前进（G1）。逐个事务交出去代价太高（每次都要复制 GTID 集合），
+            // 限流到每秒一次；漏掉的最后几个无关事务重启时重放，没有副作用。
+            long now = System.currentTimeMillis();
+            if (now - lastPositionOnlyAt >= POSITION_ONLY_INTERVAL_MS) {
+                lastPositionOnlyAt = now;
+                positionOnlyPending = false;
+                consumer.accept(new ChangeBatch(List.of(), positionAfterTransaction(nextPosition), sourceTime));
+            } else {
+                positionOnlyPending = true;
+            }
             commitPendingGtid();
             committedTransactions++;
             currentPosition = nextPosition;
@@ -720,10 +764,38 @@ public final class MySqlSource {
         }
         List<ChangeEvent> batchEvents = new ArrayList<>(events);
         events.clear();
-        consumer.accept(new ChangeBatch(batchEvents, positionAfterTransaction(nextPosition)));
+        positionOnlyPending = false;
+        consumer.accept(new ChangeBatch(batchEvents, positionAfterTransaction(nextPosition), sourceTime));
         commitPendingGtid();
         committedTransactions++;
         currentPosition = nextPosition;
+    }
+
+    /** 一个事务读完：记下它的源库提交时间（lag 秒数用），返回该时间。 */
+    private long transactionRead() {
+        long time = pendingCommitTime > 0 ? pendingCommitTime : headerTime;
+        pendingCommitTime = 0;
+        if (time > 0) {
+            lastReadSourceTime = time;
+        }
+        return time;
+    }
+
+    /** GTID 事件里的提交时间（微秒）：优先用最初那台源库的提交时间，经从库复制时也反映真实写入时间。 */
+    private static long commitTime(GtidEventData data) {
+        long micros = data.getOriginalCommitTimestamp() > 0 ? data.getOriginalCommitTimestamp()
+                : data.getImmediateCommitTimestamp();
+        return micros > 0 ? micros / 1000 : 0;
+    }
+
+    /** 最近读到的事务在源库的提交时间（epoch 毫秒）；0 表示还没读到。 */
+    public long lastReadSourceTime() {
+        return lastReadSourceTime;
+    }
+
+    /** 读取端是否已追平源库：最近收到的是心跳，之后没有新事务。 */
+    public boolean caughtUp() {
+        return caughtUp;
     }
 
     /** 当前事务结束后的位点：GTID 集合里包含当前事务（但不修改已应用集合，交给 consumer 成功后才提交）。 */

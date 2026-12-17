@@ -245,6 +245,13 @@ Base：`http://<host>:<port_x>/dbsyncer`
 `/jobs` 与 `/jobs/{name}` 会访问源库取样 lag，因此**串行执行**：同一时刻只处理一个状态查询，
 同时到达的请求最多等待 5 秒，仍排不上返回 `503`（避免轮询把源库连接数打满）。
 
+`lag`（运行中才有）：
+
+| 字段        | 说明 |
+|-----------|----|
+| `bytes`   | 检查点与源库当前位点的差。PG 为 WAL 字节；MySQL 只在同一个 binlog 文件内可算，跨文件时省略 |
+| `seconds` | 仅 MySQL、`STREAMING` 时：最早一个尚未写入目标的事务在源库提交至今的秒数；目标已包含读到的全部事务、且源库空闲（收到 binlog 心跳，周期 5 秒）时为 `0`。提交时间取自 binlog（GTID 事件的 original commit timestamp，经从库复制时也是最初写入的时间），与 dbserver 本机时钟相减，两边时钟不同步会有偏差。数值包含攒批等待（`batch.flushIntervalMs`） |
+
 ### 4.1 resync
 
 `resync` 提供整作业粒度：`POST /jobs/{name}/start {"resync":true}`，或首次启动、缺少检查点、
@@ -315,6 +322,8 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 回滚后按 `batch.maxAttempts` 重试；重试用尽则暂停并且**检查点停在上一个成功批次**（不跳位点、不丢数据）；
 - 大事务按 `defaults.batch.maxRows` 拆成多个 SQL 块，仅用于控制单条语句大小，不会产生中间提交或半个事务；
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
+- 源库上与本作业无关的事务也会推进检查点（随定时 flush 写一次只含位点的检查点；PG 同时 ACK 复制槽）：
+  同步的表长期不变时，重启不需要重放大量无关日志，也不会因为检查点早于 binlog/WAL 保留期而被迫 resync；
 - 检查点是"已应用到的结束位置"：PG 用事务结束 LSN（不是 commit LSN），MySQL 用事件的
   `next position`。这样重启从检查点继续时**不会重放刚提交的事务**（INSERT 是 append，重放会撞主键）。
 - 任何需要快照的情形（显式 resync、无检查点、有表状态缺失、目标表被删）都走**整作业重建**；

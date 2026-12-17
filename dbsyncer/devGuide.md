@@ -168,6 +168,11 @@ api ─→ engine ─→ source
 - GTID：`appliedGtids` 是"已交给 consumer 的事务"，只在事务边界（`flush`/DDL 成功、或下一个 GTID 事件
   到来时）加入当前事务的 GTID；批次位点里的集合包含当前事务，但在 consumer 成功前不修改 `appliedGtids`。
   没有 XID/COMMIT 的事务（GRANT、ANALYZE 等）靠"下一个 GTID 事件"结算，否则集合会有空洞、重连时重放；
+- 无关事务也要推进检查点（G1）：`MySqlSource.flush()` 对没有事件的事务交出空批（限流每秒一次，
+  收到心跳时补交最后一次），`BatchBuffer.take()` 在只有新位点时也返回，`JobRuntime.flushBuffer()`
+  对空批只写位点检查点。PG 的空事务（pgoutput 对无关事务也发 BEGIN/COMMIT）走同一条路，并 ACK；
+- lag 秒数：`ChangeBatch.sourceTime` 是源库提交时间，`BatchBuffer` 记缓冲里最早事件的时间，
+  `JobRuntime.inFlightSourceTime` 记正在写入的那一批；都为空时看读取端是否追平（HEARTBEAT）；
 - 续传前 `MySqlSource.resume()` 校验检查点（GTID：`gtid_purged ⊆ 已应用 ⊆ gtid_executed`；
   file/position：`server_uuid` 相同且文件仍在 `SHOW BINARY LOGS` 里），不通过直接失败要求 resync；
 - binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现

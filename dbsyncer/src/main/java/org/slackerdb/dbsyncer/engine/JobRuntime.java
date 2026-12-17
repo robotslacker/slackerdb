@@ -65,6 +65,8 @@ public final class JobRuntime {
     private volatile Map<String, TableMapping> currentByKey;
     private volatile ScheduledExecutorService flusher;
     private final BatchBuffer buffer = new BatchBuffer();
+    /** 正在写入的那一批里最早事务的源库提交时间；lag 秒数要把"已取出、未提交"的批次算进去。 */
+    private volatile long inFlightSourceTime;
     private volatile boolean flushFailed;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
@@ -573,8 +575,23 @@ public final class JobRuntime {
             if (pending == null) {
                 return;
             }
+            if (pending.events().isEmpty()) {
+                // 只有与本作业无关的事务：写一次只含位点的检查点（G1），PG 同时 ACK，让源端可以回收日志。
+                saveCheckpoint(pending.position());
+                position = pending.position();
+                if (source != null && pending.position().isPg()) {
+                    source.acknowledge(pending.position().lsn);
+                }
+                return;
+            }
             ChangeBatch combined = new ChangeBatch(pending.events(), pending.position());
-            long applied = applyBatchWithRetry(combined);
+            inFlightSourceTime = pending.oldestSourceTime();
+            long applied;
+            try {
+                applied = applyBatchWithRetry(combined);
+            } finally {
+                inFlightSourceTime = 0;
+            }
             metrics.recordBatch(combined, applied);
             position = pending.position();
             if (source != null && pending.position().isPg()) {
@@ -816,12 +833,65 @@ public final class JobRuntime {
         } catch (Exception e) {
             logger.debug("[DBSYNCER][{}] lag calculation failed: {}", job.name, e.getMessage());
         }
-        if (lag != null) {
+        Long lagSeconds = state == JobState.STREAMING ? lagSeconds() : null;
+        if (lag != null || lagSeconds != null) {
             JSONObject lagJson = new JSONObject();
-            lagJson.put("bytes", lag);
+            if (lag != null) {
+                lagJson.put("bytes", lag);
+            }
+            if (lagSeconds != null) {
+                lagJson.put("seconds", lagSeconds);
+            }
             lagJson.put("updatedAt", Instant.now().toString());
             json.put("lag", lagJson);
         }
+    }
+
+    /**
+     * 目标数据落后源库多少秒（MySQL）：最早一个尚未提交到目标的事务，在源库提交至今的时间。
+     *
+     * <ul>
+     *   <li>有未提交的事件（缓冲中或正在写入）：按其中最早事务的源库提交时间；</li>
+     *   <li>没有：目标已包含读到的全部事务。读取端已追平（收到心跳）记 0，否则按最近读到的事务计
+     *       （读取端还在追历史 binlog）；</li>
+     * </ul>
+     * 源库提交时间来自 binlog（GTID 事件的 original commit timestamp，没有时用事件头时间），
+     * 与本机时钟相减：两边时钟不同步时会有偏差，负值记 0。PG 暂不提供，返回 null。
+     */
+    private Long lagSeconds() {
+        MySqlSource current = mysqlSource;
+        if (current == null) {
+            return null;
+        }
+        return lagSeconds(System.currentTimeMillis(), inFlightSourceTime, buffer.oldestSourceTime(),
+                current.caughtUp(), current.lastReadSourceTime());
+    }
+
+    /** {@link #lagSeconds()} 的纯计算部分；时间均为 epoch 毫秒，0 表示没有。 */
+    static Long lagSeconds(long now, long inFlight, long oldestBuffered, boolean caughtUp, long lastRead) {
+        long pending = earliest(inFlight, oldestBuffered);
+        long reference;
+        if (pending > 0) {
+            reference = pending;
+        } else if (caughtUp) {
+            return 0L;
+        } else {
+            reference = lastRead;
+        }
+        if (reference <= 0) {
+            return null;
+        }
+        return Math.max(0, (now - reference) / 1000);
+    }
+
+    private static long earliest(long a, long b) {
+        if (a <= 0) {
+            return b;
+        }
+        if (b <= 0) {
+            return a;
+        }
+        return Math.min(a, b);
     }
 
     private JSONObject metricsStatus() {

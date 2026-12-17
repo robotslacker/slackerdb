@@ -23,7 +23,7 @@
 已确认（读代码）：
 
 1. **重连计数不清零**：`MySqlSource.startWal` 的 `failures` 只增不减；作业累计断线 `reconnect.maxAttempts` 次就会 FAILED，即使中间一直重连成功。（已修复，见 8.3）
-2. **事件时间取的是本机时间**：`ChangeEvent` 用 `System.currentTimeMillis()`，不是 binlog 事件头时间；没有"落后源库多少秒"这个指标，lag 只有同一 binlog 文件内的字节差，换文件后为 null。
+2. **事件时间取的是本机时间**：`ChangeEvent` 用 `System.currentTimeMillis()`，不是 binlog 事件头时间；没有"落后源库多少秒"这个指标，lag 只有同一 binlog 文件内的字节差，换文件后为 null。（已补 `lag.seconds`，见 8.5）
 3. **大事务没有内存上限**：单个源事务的行事件全部攒在 `events` 里，`batch.maxBufferedEvents` 管不到。
 4. **停机期间的 DDL 会让表被静默放弃**：启动时结构不一致只打 WARN、放弃该表，不提示 resync；行事件按位置解码，没有表结构历史。
 5. **binlog 被清理没有明确报错**：检查点对应的 binlog 被 purge 后按普通断线重试，最终 FAILED，看不出需要 resync。
@@ -117,6 +117,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 修复 T1–T10，矩阵 44 列三种时区全部通过（第 8.1 节） |
 | 2026-12-16 | DDL 路径类型矩阵，修复 D1–D4（第 8.2 节）；修复连接循环丢失错误与问题 1（第 8.3 节） |
 | 2026-12-16 | GTID 检查点（第 8.4 节）；本地搭 GTID 从库（3407）做切换/清理用例 |
+| 2026-12-16 | 修复 G1，补 `lag.seconds`（第 8.5 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -206,8 +207,17 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 本地从库：`~/work/mysql84-test-replica`，端口 3407，`server_id=2`，`CHANGE REPLICATION SOURCE TO ... SOURCE_AUTO_POSITION=1`，
 复制账号 `repl@127.0.0.1`。
 
-新发现（未修）：
+新发现：
 - **G1 空闲时检查点不前进**：检查点只在有本作业的行事件时写入。源库很忙、但同步的表很久没变化时，
   检查点停在最后一次相关事务；重启时要重放大量无关 binlog，且超过 binlog 保留期后会被判定为
-  "已清理"而要求 resync（file/position 与 GTID 都如此，原来就存在）。计划：无关事务累积到一定量或时间后，
-  写一次只含位点的检查点。
+  "已清理"而要求 resync（file/position 与 GTID 都如此，原来就存在）。已修复，见 8.5。
+
+### 8.5 G1 与落后秒数（2026-12-16）
+
+- G1：无关事务交出只带位点的空批（每秒最多一次，收到心跳时补交最后一次），定时 flush 写只含位点的检查点。
+  PG 的空事务走同一条路并 ACK 复制槽（顺带让 PG 源库能回收 WAL；**PG 端到端未在本机验证**）。
+  用例 `MySqlSyncIntegrationTest#unrelatedTransactionsAdvanceTheCheckpoint`：只写无关表，
+  持久化的 `gtid_set` 追上源库 `gtid_executed`（旧代码上 30 秒内不前进）。
+- 问题 2（没有落后秒数）：`lag.seconds` = 最早一个尚未写入目标的事务在源库提交至今的秒数；
+  都已写入且收到 binlog 心跳（5 秒）时为 0。提交时间用 GTID 事件的 original commit timestamp
+  （没有 GTID 时用事件头时间）。PG 暂不提供。计算逻辑有单元测试，端到端只验证空闲时为 0。
