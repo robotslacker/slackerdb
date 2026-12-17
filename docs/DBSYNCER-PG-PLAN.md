@@ -1,0 +1,127 @@
+# dbsyncer PostgreSQL 源改进计划
+
+在 master 上进行（2026-12-17 开始），做法与 [DBSYNCER-MYSQL-PLAN.md](DBSYNCER-MYSQL-PLAN.md) 相同。
+
+## 1. 目标
+
+1. PostgreSQL → slackerdb 的 CDC 同步完整可用：单机模式、集群模式（moraine 主节点）都要支持。
+2. dbdesk 的数据同步页对 PG 作业同样可用（检查点、落后、错误）。
+3. 补齐文档与测试记录。
+
+## 2. 范围与决定
+
+| 项 | 决定 |
+|---|---|
+| PG 版本 | **必须是 18**（用户决定，2026-12-17），不做版本矩阵；文档已改（`2a474ebe`） |
+| 测试环境 | 本地 Homebrew `postgresql@18`（18.7）专用实例，见第 6 节；最终一轮在测试机上跑 |
+| 集群 | 与 MySQL 相同：只支持 moraine，dbsyncer 只在主节点运行（第二阶段的机制与源无关） |
+| 数据内联 | 保持开启 |
+
+## 3. 现状问题
+
+读代码确认的：
+
+1. **快照点与复制起点不原子**：resync 在一个 `REPEATABLE READ` 事务里读 `pg_current_wal_lsn()` 当 CDC 起点，
+   与复制槽无关。提交记录已写入 WAL、但在快照建立时还没对外可见的事务，既不在快照里，结束 LSN 又早于起点，
+   会被跳过（丢事务）。正确做法是用复制槽导出的快照（`CREATE_REPLICATION_SLOT ... (SNAPSHOT 'use')` /
+   `EXPORT_SNAPSHOT` + `SET TRANSACTION SNAPSHOT`）。待用并发写入的用例确认。
+2. **事件时间取本机时间**：`ChangeEvent` 用 `System.currentTimeMillis()`；`lag.seconds` 只有 MySQL 有。
+   pgoutput 的 Begin 消息带提交时间，可以补上。
+3. **大事务没有内存上限**：`proto_version=1`，一个事务的行事件在 Commit 前全部攒在内存（MySQL 已改为溢出到临时文件）。
+4. **无主键表跳过 UPDATE/DELETE**：模块已经给无主键表设了 `REPLICA IDENTITY FULL`（前镜像是整行），
+   却仍然跳过；MySQL 已改为按前镜像定位一行。
+5. **运行期 DDL 静默放弃表**：Relation 消息与启动时结构不同就放弃该表，只打 WARN，作业仍显示 `STREAMING`，
+   这张表从此不再同步，接口与 dbdesk 上看不出来。
+6. **权限**：`CREATE PUBLICATION ... FOR TABLE`、`ALTER TABLE ... REPLICA IDENTITY FULL` 都要求表的属主，
+   README 只授了 `SELECT` + `REPLICATION`。待用非超级用户验证。
+7. **复制槽失效**：`max_slot_wal_keep_size`、PG 18 新增的 `idle_replication_slot_timeout` 会让槽失效，
+   报错是否明确、是否提示 resync，待验证。
+8. **主备切换**：PG 17 起逻辑复制槽可以同步到备库（`failover` 槽 + `sync_replication_slots`），这是 PG 上与
+   MySQL GTID 续传对应的机制；模块建槽时没有设 `failover`。
+9. **连接失败判断靠消息文本**（`isConnectionFailure` 匹配 "connection"/"socket" 等），源库重启后能否重连待验证。
+10. **生成列**：PG 18 的生成列默认是 VIRTUAL（不能发布），STORED 生成列要 `publish_generated_columns` 才发布；
+    快照 `SELECT *` 包含它们，增量里没有，待验证目标值。
+11. **分区表**：publication 加的是分区父表还是子表、`publish_via_partition_root`，待验证。
+
+## 4. 方案
+
+### 4.1 单机（第一阶段）
+
+- 全类型对比（第 8 节）：快照与增量走同一套解码（快照按 PG 文本读取，与 pgoutput 的文本同一个转换器），修到全部一致。
+- 修 1–5；验证 6–11，确认是问题就修。
+- 用例：类型矩阵（多个 JVM 时区）、快照与并发写入、大事务、无主键表、运行期 DDL、源库重启、槽失效、权限、
+  生成列、分区表、stop/start/resync。
+
+### 4.2 集群（第二阶段）
+
+机制与源无关（MySQL 第二阶段已做）。补 PG → 本地 DuckLake 的进程内换主用例（同 `MySqlLakeIntegrationTest`），
+`tools/cluster-poc/dbsyncer-failover` 支持 PG 源跑一轮真实两节点换主。
+
+### 4.3 dbdesk（第三阶段）
+
+检查点显示 LSN、落后秒数（补上 2 之后）、错误；浏览器用例跑一个 PG 作业。
+
+### 4.4 文档
+
+README / devGuide / 手册第 21 章的 PG 部分（PG 18 准备清单、权限、复制槽与 WAL 保留、主备切换）。
+
+## 5. 顺序
+
+单机修复与测试 → 集群 → dbdesk → 文档收尾。
+
+## 6. 本地 PostgreSQL 18 测试实例
+
+```bash
+brew install postgresql@18      # 18.7
+B=/opt/homebrew/opt/postgresql@18/bin
+D=$HOME/work/pg18-test          # 专用 datadir，不用 brew services
+$B/initdb -D $D/data -U postgres --auth=scram-sha-256 --pwfile=<(echo 123456) -E UTF8 --locale=en_US.UTF-8
+$B/pg_ctl -D $D/data -l $D/server.log start
+$B/pg_ctl -D $D/data stop
+```
+
+`postgresql.conf` 追加：`port = 5418`、`listen_addresses = '127.0.0.1'`、`wal_level = logical`、
+`max_replication_slots = 100`、`max_wal_senders = 50`、`max_slot_wal_keep_size = 4GB`。账号 `postgres/123456`。
+
+运行端到端测试：
+
+```bash
+mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*IntegrationTest' \
+  -Ddbsyncer.it.pg.host=127.0.0.1:5418
+```
+
+测试参数集中在 `PgIt`（`dbsyncer.it.pg.host/.user/.password/.db/.url`）；每个作业结束后删掉自己的复制槽与 publication。
+
+## 7. 进展
+
+| 日期 | 事项 |
+|---|---|
+| 2026-12-17 | 用户决定只支持 PG 18，文档改为必须 18；本地 18.7 实例就绪；现有 `PostgresSyncIntegrationTest`（2 个用例）在 18 上通过（基线） |
+| 2026-12-17 | 全类型对比测试 `PostgresTypeMatrixIntegrationTest`（44 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
+
+## 8. 全类型对比结果（修复前，2026-12-17）
+
+`PostgresTypeMatrixIntegrationTest`，PG 18.7，JVM 时区 America/Vancouver，插入会话时区 Asia/Shanghai。
+44 列中 35 列三条路径全部一致；4 列作业直接失败，5 列有值不一致（共 22 处）。
+
+| # | 列 | 现象 | 路径 | 原因（初判） |
+|---|---|---|---|---|
+| T1 | `MONEY` | 作业 FAILED：`Bad value for type double : 1,234.56` | 快照 | JDBC `getObject` 把带货币格式的文本当 double 解析 |
+| T2 | `DATE`/`TIMESTAMP`/`TIMESTAMPTZ` 的 `infinity`、`-infinity`、公元前 | 作业 FAILED：`long overflow` | 快照 | JDBC 把 infinity 映射成极值，再转 DuckDB 时溢出；DuckDB 本身支持 infinity 与公元前 |
+| T3 | `TIME` 值 `24:00:00` | 变成 `00:00:00` | 快照 | `LocalTime` 不能表示 24:00 |
+| T4 | `TIME(3)` | 丢小数秒：`12:34:56.789` → `12:34:56` | 增量 | 解码成 `LocalTime` 后绑定时截断 |
+| T5 | `TIMETZ` | 变成 `1969-12-31 20:34:56` 这种时间戳文本，偏移丢失 | 快照 | JDBC 返回 `java.sql.Time`，按 VARCHAR 写入时转成了时间戳 |
+| T6 | `INTERVAL` | `1 years 2 mons 3 days 4 hours 5 mins 6.789 secs`，与增量的 `1 year 2 mons 3 days 04:05:06.789` 不同 | 快照 | `PGInterval.toString()` 不是 PG 的输出格式 |
+| T7 | `XML` | `org.postgresql.jdbc.PgSQLXML@56d3bc2a` | 快照 | 对象 `toString()` |
+| T8 | `POINT` | 目标类型是 `BLOB`（README 是 VARCHAR），快照值 `(1.0,2.0)` 与增量 `(1,2)` 不同 | 快照、建表 | 类型推导落到 JDBC 兜底；`PGpoint.toString()` |
+| T9 | 域类型（`DOMAIN ... AS INTEGER`） | 目标类型 `VARCHAR`，值一致 | 建表 | 没有按域的基础类型映射 |
+| T10 | `NUMERIC(50,10)` | 目标是 `VARCHAR`（精确文本），README 7.1 仍写"截到 38" | 文档 | README 过时；与 MySQL 宽 DECIMAL 规则一致，按文本保留是对的 |
+
+一致的列：布尔、整数（含 `OID`）、`NUMERIC(p,s)` 与无精度 `NUMERIC`、`REAL`/`DOUBLE`（含 NaN/±Infinity）、
+`CHAR`/`VARCHAR`/`TEXT`/`NAME`/枚举、`BYTEA`、`BIT`/`VARBIT`、`DATE`、`TIMESTAMP`、`TIMESTAMPTZ`（时区换算正确）、
+`UUID`、`JSON`（原样）/`JSONB`（规范化文本）、`INET`/`CIDR`/`MACADDR`、数组、范围、复合类型、`TSVECTOR`。
+
+修复方向：快照不用 JDBC 的类型化对象，按列读 PG 文本（`getString`），与增量走同一个转换器
+（`PgOutputDecoder.convert`，改成两边共用），这样两条路径天然一致；转换器补上 infinity/公元前（DuckDB 支持）、
+`24:00:00`、`TIME` 小数秒、`MONEY`（按 `lc_monetary` 无关的方式取数值，例如快照里 `v::numeric`）。
+`POINT` 与域类型修正类型推导。
