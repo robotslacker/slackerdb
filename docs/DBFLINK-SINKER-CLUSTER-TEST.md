@@ -1,8 +1,31 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 4 版（2026-12-17）。给执行测试的同事：第 4 轮**只做下面"第 4 轮"一节**，环境沿用第 3 轮（前缀 `f3`、租约 2 / 6 / 10 / 3 秒），其余各节是参考。
+状态：第 4 版（2026-12-17，12:51 快照后修订：集群稳定性检查改用 `alive`，见第 4 轮开头）。给执行测试的同事：第 4 轮**只做下面"第 4 轮"一节**，环境沿用第 3 轮（前缀 `f3`、租约 2 / 6 / 10 / 3 秒），其余各节是参考。
 
 ## 第 4 轮：验证缺行修复，补齐 C5、C6
+
+> **12:51 快照后的修订（请先看）**：第 3 轮、第 4 轮报的"节点卡住"（n12、n13、n11 停在旧 term、几小时不写日志）
+> **不是卡住**。按设计，成员不会因为换主而重新加入：它经本机 REST 中转挂载主节点的 catalog，换主后中转自动连到新主，
+> 成员实例照常工作，所以 node.log 里最后一条仍是 `serves as a member of term <旧值>`，之后也没有新日志。
+> n13 的 3 份 jstack 证实了这一点：没有任何线程阻塞，租约线程在正常运行。
+> 因此 `role` 只能用来找主节点，不能用"3 台 term 相同"判断集群是否正常。改为：
+>
+> 1. 在 n4 的 env.sh 末尾加上 `alive`（只需加一次）：
+>
+>    ```bash
+>    cat >> /opt/flink-test/env.sh <<'EOF'
+>    # 3 台节点各自能否经自己读到 catalog：成员经 REST 到主节点，所以 3 台都返回快照号才算集群可用
+>    alive() { for ip in 11 12 13; do echo "192.168.6.$ip $(check sql --url "jdbc:slackerdb://192.168.6.$ip:5432/lake?connectTimeout=5&socketTimeout=30" "SELECT max(snapshot_id) FROM ducklake_snapshots('lake')" 2>&1 | tail -1)"; done; }
+>    EOF
+>    ```
+>
+> 2. **每个用例开始前的集群检查**（替换第 4 节第 0 步的第一条，runner 的 precheck 也照此改）：
+>    driver 上 `role` 恰好一台 `is primary for term N`，且 N 是 3 台里最大的；n4 上 `alive` 3 台都打印一个数字（快照号，彼此相近即可，不要求相同），
+>    间隔 30 秒做两次都满足。成员显示的 term 比主节点小是正常的。
+> 3. **卡住的定义**：某台节点 `alive` 连续 2 分钟报错（连不上、超时），而进程还在。只有这时才按下面第 4 步取 jstack 再重启。
+>    只是"不写日志"不算。
+> 4. 重启 Flink 时旧 TaskManager 可能还在（第 4 轮部署时遇到）：`stop-cluster.sh` 之后再 `pkill -f TaskManagerRunner; pkill -f StandaloneSessionClusterEntrypoint`，
+>    `jps` 确认都没了再 `start-cluster.sh`，Web UI 上 TaskManager 数应为 2。
 
 第 3 轮的主套件已经回答了大部分问题，C 组的吞吐数据也够了（结果文档"第 3 轮完整结果的研发复核"）。
 剩下的是 `C2r500000a`、`C3cp10000a` 两例各少 3、4 行。研发已在 sinker 里做了两处修复：
@@ -24,14 +47,15 @@ for ip in 11 12 13; do
   scp -q dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar root@192.168.6.$ip:/opt/slackerdb/jlib/
 done
 for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl restart slackerdb'; sleep 60; done
-role       # 3 台都要出现，且只有一个 primary
+role       # 只有一台 is primary（其余成员的 term 可以比它小）；再到 n4 上执行 alive，3 台都要返回快照号
 # Flink：换 sinker jar（lib 下和 /opt/flink-test 下各一份），重编测试工具，重启 Flink
 scp -q dbflink-sinker/target/slackerdb-dbflink-sinker-0.2.3.jar root@192.168.6.14:/opt/flink-test/
 scp -q tools/dbflink-sinker/cluster/*.java root@192.168.6.14:/opt/flink-test/
 ssh root@192.168.6.14 'cd /opt/flink-test && cp slackerdb-dbflink-sinker-0.2.3.jar /opt/flink-2.3.1/lib/ \
   && rm -rf classes && mkdir -p classes && javac -proc:none -d classes -cp "/opt/flink-2.3.1/lib/*" *.java \
   && jar cf cluster-test.jar -C classes . \
-  && /opt/flink-2.3.1/bin/stop-cluster.sh; /opt/flink-2.3.1/bin/start-cluster.sh'
+  && /opt/flink-2.3.1/bin/stop-cluster.sh; pkill -f TaskManagerRunner; pkill -f StandaloneSessionClusterEntrypoint; sleep 5; jps \
+  && /opt/flink-2.3.1/bin/start-cluster.sh'
 ```
 
 记下 `git log -1 --oneline` 的输出。
@@ -68,7 +92,7 @@ ssh root@192.168.6.14 'cd /opt/flink-test && cp slackerdb-dbflink-sinker-0.2.3.j
 - verify 少行而日志里没有 `Row count mismatch`：最严重，停下所有用例，按上一条收集后报告。
 - 每个用例结束后都 `logs <表> | grep -c "ducklake_inlined_data"` 记一下，应当是 0。
 
-**4. 节点卡住时先取线程栈**。第 3 轮 n12、n13 各有一次在 chaos 杀节点后整整几小时不写日志，进程和 5432 端口都还在。再遇到"node.log 超过 5 分钟没有新内容、进程还在"，**重启之前**在那台节点上：
+**4. 节点卡住时先取线程栈**。"卡住"按本节开头的定义：`alive` 对这台连续 2 分钟报错、进程还在（只是不写日志不算）。**重启之前**在那台节点上：
 
 ```bash
 pid=$(systemctl show -p MainPID --value slackerdb)
@@ -291,6 +315,8 @@ for ip in 12 13; do until ssh root@192.168.6.$ip "grep -q 'serves as a member of
 
 显示 `leaves term N` 时，表示这台刚交出主节点，还没重新加入。
 
+注意：每台显示的是**它自己最近一次**成为主节点或加入的 term。换主后成员不会重新加入（REST 中转自动连到新主），所以成员的 term 可以一直比主节点小，日志里也不会再有新的一行，这是正常的。集群是否可用用 3.7 节的 `alive` 查。
+
 ### 3.5 部署 Flink（n4）
 
 **在 driver 上**，把 sinker jar 和测试工具发到 n4：
@@ -421,7 +447,7 @@ cat > /root/flink-test/env.sh <<'EOF'
 cd /root/flink-test
 P=f3     # 与 3.4 节部署时用的前缀相同
 CHAOS=/root/slackerdb/tools/dbflink-sinker/cluster/chaos.sh
-# 3 台节点各自最近一次的身份
+# 3 台节点各自最近一次的身份（成员换主后不重新加入，term 可能比主节点小；可用性用 n4 上的 alive 查）
 role() { for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "grep -hoE '(is primary for|serves as a member of|leaves) term [0-9]+' /opt/slackerdb/logs/node.log | tail -1")"; done; }
 # 当前主节点的 IP
 primary() { role | awk '/is primary/ {print $1}'; }
@@ -441,7 +467,8 @@ role
 以下都在 n4 的 `/opt/flink-test` 目录下执行，先 `cd /opt/flink-test && . ./env.sh`。
 
 0. **开始前的检查**（第 1 轮因为没做这几步，一个用例的失败拖垮了后面所有用例）：
-   - 在 driver 上 `role`：恰好一台 `is primary`，另两台 `serves as a member`；连续执行两次、间隔 30 秒，term 不变。
+   - 在 driver 上 `role`：恰好一台 `is primary for term N`，N 是 3 台里最大的；在 n4 上 `alive`：3 台都返回快照号（定义见第 4 轮开头）。
+     连续执行两次、间隔 30 秒都满足。成员的 term 比主节点小是正常的，不要求相同。
      不满足就等，5 分钟还不满足就停下来，把 3 台节点的日志交回。
    - 在 n4 上 `$FLINK_HOME/bin/flink list -r`：没有正在运行的作业。有的话先 `flink cancel <JobID>`。
    - 在 driver 上 `ssh root@192.168.6.17 'df -h /data/silo | tail -1'`：空闲少于 50 GB 就停下来。

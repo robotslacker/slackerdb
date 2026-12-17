@@ -422,3 +422,23 @@ R2a、R2b 的 `verify` 全项通过（50,000,000 行、去重 id 相同、各列
 192.168.6.17）和 SILO 上 `iostat -x 5` 采样（已装 sysstat）；每例记录 `logs | grep -c ducklake_inlined_data`
 （应为 0）；出现 `Row count mismatch` 就 cancel、保留暂存表、收证据后停止。原始数据（含两次 abort 的日志、
 jstack、node/journals）在 `poc/dbflink-sinker/results-pve-round4/`。
+
+## 第 4 轮 12:51 快照的研发复核（2026-12-17）
+
+**缺行修复**：R2a、R2b 都通过，`ducklake_inlined_data` 计数 0，暂存 schema 的内联已由 sinker 自己关掉（先手工设 100 作标记，sinker 改回 0）。R2b 中途换主重启 1 次，verify 仍全部通过。第 3 轮的缺行发生在 C2r500000a、C3cp10000a 两例里，R2c、R3×3 跑完再下结论。
+
+**"节点卡住"不是卡住，是检查方法错了**（测试方案的 `role` 是研发写的，责任在研发）：
+
+- 按设计（`ClusterNode` 类说明、`RestRelay`），成员**不会因为换主而重新加入**。它经本机 REST 中转挂载主节点的 catalog，换主后中转自动连到新主，成员实例照常工作，不再写新日志。所以成员 node.log 的最后一条一直是 `serves as a member of term <旧值>`。
+- 时间线吻合：n11 09:38 加入 term 128，09:40 n12 赢得 term 129，n11 一直显示 128；n13 09:40 加入 term 129，11:17 n11 赢得 term 130，n13 一直显示 129。第 3 轮的 n12（term 119）、n13（term 123）也是同样的情形。
+- n13 的 3 份 jstack（12:47，那时已"卡住" 1.5 小时）：没有线程阻塞，`pg-biz` 工作线程空闲，租约线程照常运行（CPU 9.2 s）。R2b 在 11:17 换主之后继续写了 34 分钟，verify 通过（作业 URL 带 `loadBalanceHosts`，连接会分到三台）。
+- runner 的 precheck 要求 "3 台 term 相同"，所以 R2c 在 11:56 被误判 ABORT。
+
+测试方案已改：用 n4 上新的 `alive`（经每台节点各自查一次 `ducklake_snapshots`，3 台都返回快照号才算可用）代替"term 相同"；只有 `alive` 连续 2 分钟报错才算卡住、才取 jstack。runner 的 precheck 也请照此改。
+
+**降级超时的卡点找到了**：n12 11:17:25 `renewal overdue`，5 秒后 halt。halt 前打印的线程栈（`64793730` 的诊断）显示 `cluster-role` 停在 `DBInstance.stop` → `ducklake_rest_stop`，即**停主节点的 REST 服务**这一步超过 5 秒。同一时刻成员 n13 有一个 COPY 正经 REST 提交（`POST /v1/lake/transactions/commit`，随后报 `Failed to read connection`）；推测 REST 服务停止要等进行中的请求结束，而那个提交又在等 SILO（待在 moraine 扩展里确认）。halt 后 n12 4 秒内重启、7 秒内重新加入 term 130，作业重启 1 次后继续，没有丢数据，属于设计上的兜底；但每次续约超时都 halt 一次代价偏大，研发会看能否让降级时的 REST 停止不再等待进行中的请求（moraine 扩展里的改动），不阻塞本轮测试。
+
+**其他**：
+
+- 旧 TaskManager 残留（`stop-cluster.sh` 没停掉）导致 R2a 前两次跑在旧 jar 上，测试人员的处理正确；测试方案第 1 步已加 `pkill` 和 `jps` 确认。
+- 续约超时（SILO 慢）在第 4 轮仍出现了 1 次（11:17）。
