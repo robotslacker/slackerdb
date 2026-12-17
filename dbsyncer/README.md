@@ -648,6 +648,25 @@ publication 和无主键表的 `REPLICA IDENTITY FULL` 都要求**表的属主**
 （标记消息 `pg_logical_emit_message` 对所有用户开放）、重启续传、resync 和删除作业，由
 `PostgresPermissionIntegrationTest` 覆盖。
 
+**复制槽与 WAL 保留**：作业停着或落后时，复制槽让源库一直保留 WAL。两个参数会让槽失效：
+
+| 参数 | 失效原因 | 说明 |
+|---|---|---|
+| `max_slot_wal_keep_size` | `wal_removed` | 槽保留的 WAL 超过这个大小，下一次 checkpoint 时删掉 WAL、槽失效；默认 `-1` 不限（磁盘可能被占满） |
+| `idle_replication_slot_timeout`（PG 18 新增） | `idle_timeout` | 槽不活动（作业停着、暂停、重连间隙）超过这么久，下一次 checkpoint 时失效；默认 `0` 不限 |
+
+建议设 `max_slot_wal_keep_size` 防止磁盘被占满，值按"作业最长可能停多久 × WAL 产生速度"估。槽失效后，检查点之后的变更再也读不出来：
+
+- 启动（或运行中重连）时发现槽已失效，作业 `FAILED`，错误里给出失效原因并提示 `resync=true`；
+- `resync=true` 删掉失效的槽重建，从新快照开始；
+- 槽保留的 WAL 已超过 `max_slot_wal_keep_size`（`wal_status = 'unreserved'`，下一次 checkpoint 就会失效）时，启动记 WARN。
+
+```sql
+SELECT slot_name, active, wal_status, safe_wal_size, invalidation_reason,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained
+FROM pg_replication_slots;
+```
+
 > PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
 
 ### MySQL 8.4

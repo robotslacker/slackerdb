@@ -108,6 +108,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 用户决定先 A 后 B；方案 A 完成：结构变化一律暂停、不推进检查点，改表名/typmod/删列再加回/停机 DDL/无 DML 的 DDL 都能发现（13.4） |
 | 2026-12-17 | 方案 B 完成：能跟随的结构变化自动改目标表并按主键回填；没有 DML 的表用标记消息对齐流的位置（13.5） |
 | 2026-12-17 | 第 3 节问题 6：确认 README 的授权不够；改为先比对再修改，支持 DBA 预建 publication + 只读账号（第 14 节） |
+| 2026-12-17 | 第 3 节问题 7：槽失效后旧代码只报原始错误、resync 也恢复不了；改为明确失败并提示 resync，resync 重建失效的槽（第 15 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -445,3 +446,34 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 7. 删除作业：派生的槽删掉，DBA 的 publication 保留。
 
 第二个用例：publication 只发 `insert, update`、带 `WHERE`、带列清单，三种都启动失败；改正后正常启动。
+
+## 15. 复制槽失效（第 3 节问题 7，2026-12-17）
+
+### 15.1 实测
+
+- `max_slot_wal_keep_size='1MB'`，槽不活动时写约 80MB WAL、`CHECKPOINT`：`wal_status = lost`，`invalidation_reason = wal_removed`；
+- PG 18 `idle_replication_slot_timeout='1s'`，槽不活动 2 秒后 `CHECKPOINT`：`invalidation_reason = idle_timeout`；
+  运行中的作业在重连间隙（`reconnect.intervalMs`）槽也是不活动的，同样会被失效；
+- 失效的槽 `START_REPLICATION` 报 `can no longer access replication slot "..."`，DETAIL 是失效原因；
+  `confirmed_flush_lsn` 仍在。
+
+旧代码：
+
+- 启动时 `ensureSlot` 只看 `confirmed_flush_lsn`，复用失效的槽，作业 `FAILED`，错误只有 PostgreSQL 的原文，没有提示 resync；
+- **resync 也恢复不了**：resync 同样复用已有的槽，`START_REPLICATION` 再次失败，只能手工删槽。
+
+### 15.2 修复
+
+- `ensureSlot` 先查 `invalidation_reason`/`wal_status`：已失效时，续传直接失败（原因 + `resync=true` 提示）；
+  resync 删掉失效的槽重建。`wal_status = 'unreserved'` 时记 WARN。
+- 读取中报 `can no longer access replication slot`（运行中被失效：walsender 被终止、重连时失败）时不再重连，
+  查一次失效原因，换成同样的错误。
+- 与 MySQL 的 binlog 被清理一致：`FAILED` 而不是 `PAUSED`。
+
+### 15.3 用例
+
+`PostgresSlotInvalidationIntegrationTest`（临时改全局参数，结束时恢复）：
+
+1. `wal_removed`：停机写入 → 槽失效 → 不 resync 启动失败（错误含 `wal_removed`、`resync=true`）→ resync 后停机期间的行也在，新槽上增量正常；
+2. `idle_timeout`：停机超时失效，同上；
+3. 运行中：终止 walsender，重连间隙里超时失效，重连时失败并给出同样的错误，resync 后恢复。

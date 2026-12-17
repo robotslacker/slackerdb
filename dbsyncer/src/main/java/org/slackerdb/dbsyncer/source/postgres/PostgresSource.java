@@ -467,6 +467,20 @@ public final class PostgresSource {
 
     private long ensureSlot(String slot, long resumeLsn) throws SQLException {
         try (Connection connection = openJdbc()) {
+            String invalidated = slotInvalidation(connection, slot);
+            if (invalidated != null) {
+                if (resumeLsn > 0) {
+                    throw new SQLException(invalidatedMessage(slot, invalidated));
+                }
+                // resync：失效的槽再也读不出变更，删掉重建
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT pg_drop_replication_slot(?)")) {
+                    statement.setString(1, slot);
+                    statement.execute();
+                }
+                logger.warn("[DBSYNCER][{}] dropped invalidated replication slot [{}] ({}) for resync",
+                        job.name, slot, invalidated);
+            }
             Long existing = existingSlotLsn(connection, slot);
             if (existing != null) {
                 if (resumeLsn > 0 && existing > resumeLsn) {
@@ -500,6 +514,68 @@ public final class PostgresSource {
                 return consistent.asLong();
             }
         }
+    }
+
+    /**
+     * 复制槽失效原因（{@code pg_replication_slots.invalidation_reason}）：{@code wal_removed}
+     * （超过 {@code max_slot_wal_keep_size}）、{@code idle_timeout}（PG 18 {@code idle_replication_slot_timeout}）、
+     * {@code rows_removed}/{@code wal_level_insufficient}（备库上）。槽不存在或没失效返回 null。
+     * 快要失效（{@code wal_status = 'unreserved'}）时记 WARN。
+     */
+    private String slotInvalidation(Connection connection, String slot) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT invalidation_reason, wal_status, safe_wal_size FROM pg_replication_slots WHERE slot_name=?")) {
+            statement.setString(1, slot);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                if (rs.getString(1) != null) {
+                    return rs.getString(1);
+                }
+                if ("lost".equals(rs.getString(2))) {
+                    return "wal_removed";
+                }
+                if ("unreserved".equals(rs.getString(2))) {
+                    logger.warn("[DBSYNCER][{}] replication slot [{}] holds more WAL than max_slot_wal_keep_size"
+                            + " (wal_status=unreserved, safe_wal_size={}); it will be invalidated at the next"
+                            + " checkpoint unless the job catches up", job.name, slot, rs.getString(3));
+                }
+                return null;
+            }
+        }
+    }
+
+    private static String invalidatedMessage(String slot, String reason) {
+        String why = switch (reason) {
+            case "wal_removed" -> "the job fell more than max_slot_wal_keep_size behind and PostgreSQL removed"
+                    + " the WAL it still needed";
+            case "idle_timeout" -> "the slot stayed inactive longer than idle_replication_slot_timeout";
+            default -> "invalidation_reason=" + reason;
+        };
+        return "replication slot [" + slot + "] was invalidated by PostgreSQL (" + reason + "): " + why
+                + ". The changes after the checkpoint can no longer be read; restart the job with resync=true"
+                + " (it drops and recreates the slot).";
+    }
+
+    /** 读取时报槽不可用（运行中被失效：walsender 被终止，重连时 START_REPLICATION 报错）：换成带 resync 提示的错误。 */
+    private SQLException invalidatedSlotError(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message != null && message.contains("can no longer access replication slot")) {
+                String reason = "unknown";
+                try (Connection connection = openProbeJdbc()) {
+                    String found = slotInvalidation(connection, replication.slot);
+                    if (found != null) {
+                        reason = found;
+                    }
+                } catch (SQLException e) {
+                    logger.debug("[DBSYNCER][{}] cannot read the slot state: {}", job.name, e.getMessage());
+                }
+                return new SQLException(invalidatedMessage(replication.slot, reason), error);
+            }
+        }
+        return null;
     }
 
     private Long existingSlotLsn(Connection connection, String slot) throws SQLException {
@@ -565,6 +641,10 @@ public final class PostgresSource {
                 }
                 if (e instanceof SyncPauseException) {
                     throw e;
+                }
+                SQLException invalidated = invalidatedSlotError(e);
+                if (invalidated != null) {
+                    throw invalidated;
                 }
                 if (!isConnectionFailure(e)) {
                     throw e;
