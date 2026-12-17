@@ -156,6 +156,53 @@ class MySqlSyncIntegrationTest {
         }
     }
 
+    /**
+     * 无法应用的 DDL 必须让作业 PAUSED 并保留原因。
+     *
+     * <p>曾经的 bug：事件回调记下错误后断开连接，而 {@code BinaryLogClient.connect()} 断开后正常返回，
+     * 错误没有被检查；循环当成断线重连、重放同一条 DDL，直到重连次数用尽变成 FAILED，原因丢失。</p>
+     */
+    @Test
+    void untranslatableDdlPausesTheJobWithItsReason() throws Exception {
+        String suffix = IntegrationSupport.suffix();
+        String prefix = "it" + suffix + "_";
+        String jobName = "itmp" + suffix;
+        String orders = prefix + "orders";
+        Connection mysql = IntegrationSupport.connect(SERVER_URL, USER, PASSWORD);
+        IntegrationSupport fixture = null;
+        try {
+            IntegrationSupport.execute(mysql, "CREATE TABLE " + DATABASE + "." + orders
+                    + " (id INT PRIMARY KEY, name VARCHAR(64), note VARCHAR(255)) ENGINE=InnoDB");
+            fixture = IntegrationSupport.start(config(prefix, jobName, "sync"));
+            IntegrationSupport started = fixture;
+            started.startJob(jobName, true);
+            started.awaitState(jobName, "STREAMING", 90_000);
+
+            // DuckDB 不允许修改主键列的类型。
+            IntegrationSupport.execute(mysql, "ALTER TABLE " + DATABASE + "." + orders + " MODIFY id BIGINT");
+            long deadline = System.currentTimeMillis() + 30_000;
+            String state = null;
+            while (System.currentTimeMillis() < deadline) {
+                state = started.module().jobManager().require(jobName).state().name();
+                if ("PAUSED".equals(state) || "FAILED".equals(state)) {
+                    break;
+                }
+                IntegrationSupport.sleep(100);
+            }
+            var status = started.module().jobManager().require(jobName).status();
+            assertEquals("PAUSED", state, "lastError=" + status.getString("lastError"));
+            assertTrue(status.getString("lastError").contains("DDL apply failed"), status.getString("lastError"));
+            assertTrue(status.getString("lastFailedDdl").contains("MODIFY id BIGINT"),
+                    status.getString("lastFailedDdl"));
+        } finally {
+            if (fixture != null) {
+                fixture.close();
+            }
+            dropTables(mysql, orders);
+            mysql.close();
+        }
+    }
+
     private static String config(String prefix, String jobName, String targetSchema) {
         String url = MySqlIt.JOB_URL;
         return """

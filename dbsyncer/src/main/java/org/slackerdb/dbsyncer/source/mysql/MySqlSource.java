@@ -54,6 +54,8 @@ public final class MySqlSource {
 
     private static final Pattern BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    /** 连接保持这么久才算"恢复"，重连计数清零。 */
+    private static final long STABLE_CONNECTION_MS = 60_000;
 
     private final SyncConfig.ConnectionConfig connectionConfig;
     private final SyncConfig.JobConfig job;
@@ -71,6 +73,7 @@ public final class MySqlSource {
     private volatile String currentFile;
     private volatile long currentPosition;
     private volatile RuntimeException failure;
+    private volatile long connectedAt;
     private BatchConsumer consumer;
 
     private final Map<Long, TableMapping> tableMap = new HashMap<>();
@@ -294,6 +297,9 @@ public final class MySqlSource {
             // 上次连接可能读到半个事务就断了：这些事件既没提交也不能保留，
             // 重连后从 currentPosition 重新读取，所以必须清空，否则同一批行会被应用两次。
             events.clear();
+            String startFile = currentFile;
+            long startPosition = currentPosition;
+            connectedAt = 0;
             try {
                 BinaryLogClient current = new BinaryLogClient(endpoint.host(), endpoint.port(),
                         connectionConfig.username,
@@ -306,6 +312,7 @@ public final class MySqlSource {
                 current.registerLifecycleListener(new BinaryLogClient.LifecycleListener() {
                     @Override
                     public void onConnect(BinaryLogClient ignored) {
+                        connectedAt = System.currentTimeMillis();
                     }
 
                     @Override
@@ -351,6 +358,21 @@ public final class MySqlSource {
             }
             if (stopped) {
                 return;
+            }
+            // 事件回调里出错时（DDL 失败、需要暂停）会记下 failure 并主动断开；BinaryLogClient.connect()
+            // 在断开后是正常返回、不抛异常的，所以这里也要检查，否则错误会被当成断线反复重连、最终丢失原因。
+            RuntimeException captured = failure;
+            if (captured != null) {
+                throw captured;
+            }
+            // 连接确实恢复了才把重连计数清零：推进了位点，或者稳定连接超过 STABLE_CONNECTION_MS
+            // （源库空闲时位点不动）。只连上、立刻又断（例如每次都卡在同一个坏事件上）不清零，避免无限重连。
+            boolean progressed = !java.util.Objects.equals(startFile, currentFile)
+                    || startPosition != currentPosition;
+            long connected = connectedAt;
+            boolean stable = connected > 0 && System.currentTimeMillis() - connected >= STABLE_CONNECTION_MS;
+            if (progressed || stable) {
+                failures = 0;
             }
             failures++;
             if (failures > reconnect.maxAttempts) {

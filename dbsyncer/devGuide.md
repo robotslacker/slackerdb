@@ -160,6 +160,14 @@ api ─→ engine ─→ source
 - 无主键表跳过 UPDATE/DELETE 并告警；
 - 事务边界：`XID` 事件与 `COMMIT` 语句（非事务表只有后者）都会 flush；`COMMIT` 识别会先去掉注释、折叠空白；
 - **重连前必须清空未提交的 `events`**：半个事务既不会提交、也不该保留，否则重放后同一批行会被应用两次；
+- **事件回调里的错误要在 `connect()` 返回后检查**：回调出错时记下 `failure` 并主动断开，而
+  `BinaryLogClient.connect()` 断开后是正常返回的；只在 `catch` 里检查会把 DDL 失败/暂停当成断线重连，
+  最终以"重连次数用尽"FAILED 并丢掉原因；
+- 重连计数只在"推进了位点或稳定连接超过 60 秒"后清零；
+- binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现
+  会按 JVM 时区偏移、1582 年前按儒略历、丢 TIME 的负号）；快照与增量的规范值见 `MySqlValueDecoder`；
+- binlog DDL 新增/修改的字符列要带上字符集（列定义或表默认字符集，`SourceTable.defaultCharset`），
+  否则非 UTF-8 列会被按 UTF-8 解码；
 - **`source().columns` 的顺序必须与 binlog `TABLE_MAP` 的列顺序一致**：行事件是按位置解码的，
   所以 `ADD/MODIFY/CHANGE ... FIRST|AFTER <col>` 必须把列插到真实下标（`MySqlDdlApplier.splitPosition`）；
 - `resync` 快照用 `FLUSH TABLES WITH READ LOCK` 把"快照点"和"位点"放进同一个临界区

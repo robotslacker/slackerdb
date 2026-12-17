@@ -22,7 +22,7 @@
 
 已确认（读代码）：
 
-1. **重连计数不清零**：`MySqlSource.startWal` 的 `failures` 只增不减；作业累计断线 `reconnect.maxAttempts` 次就会 FAILED，即使中间一直重连成功。
+1. **重连计数不清零**：`MySqlSource.startWal` 的 `failures` 只增不减；作业累计断线 `reconnect.maxAttempts` 次就会 FAILED，即使中间一直重连成功。（已修复，见 8.3）
 2. **事件时间取的是本机时间**：`ChangeEvent` 用 `System.currentTimeMillis()`，不是 binlog 事件头时间；没有"落后源库多少秒"这个指标，lag 只有同一 binlog 文件内的字节差，换文件后为 null。
 3. **大事务没有内存上限**：单个源事务的行事件全部攒在 `events` 里，`batch.maxBufferedEvents` 管不到。
 4. **停机期间的 DDL 会让表被静默放弃**：启动时结构不一致只打 WARN、放弃该表，不提示 resync；行事件按位置解码，没有表结构历史。
@@ -115,6 +115,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 建分支；现状梳理；本地 8.4.13 实例就绪；现有 MySQL 端到端用例在 8.4 + GTID 上通过（基线） |
 | 2026-12-16 | 全类型对比测试 `MySqlTypeMatrixIntegrationTest`（38 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
 | 2026-12-16 | 修复 T1–T10，矩阵 44 列三种时区全部通过（第 8.1 节） |
+| 2026-12-16 | DDL 路径类型矩阵，修复 D1–D4（第 8.2 节）；修复连接循环丢失错误与问题 1（第 8.3 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -161,5 +162,29 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 单测从 60 增加到 71（`MySqlValueDecoderTest`：TIME2/DATETIME2/DATE 字节编解码按 MySQL 源码对照、
 快照表达式、BIT/JSON、字符集、反序列化器装配；`TypeMapperTest`；`DuckDbWriterTest` 的 JVM 时区无关性）。
 
-遗留：binlog DDL 新建/修改的列没有记录字符集（非 UTF-8 列会按 UTF-8 解码），
-DDL 里无精度的 `DECIMAL` 与快照路径的映射不一致（`DECIMAL(38,9)` 与 `DECIMAL(10,0)`）——下一步用 DDL 路径的类型矩阵覆盖。
+### 8.2 DDL 路径（2026-12-16）
+
+`MySqlDdlTypeMatrixIntegrationTest`：同一组列分别由快照（参照）、binlog `CREATE TABLE`、
+`ALTER TABLE ... ADD COLUMN` 建出目标列，比较目标类型和增量 INSERT/UPDATE 的值。
+
+修复前：CREATE TABLE 路径全部一致（它会回源读元数据）；ADD COLUMN 路径两类问题：
+
+| # | 现象 | 修复 |
+|---|---|---|
+| D1 | 无精度 `DECIMAL` → `DECIMAL(38,9)`（快照路径是 `DECIMAL(10,0)`），值多出 9 位小数 | DDL 解析按 MySQL 默认 `(10,0)` |
+| D2 | `CHARACTER SET latin1/gbk` 的列按 UTF-8 解码成乱码 | 列定义里的 `CHARACTER SET`/`CHARSET`/`COLLATE` 记为列字符集；没写时继承表默认字符集（启动时从 `information_schema` 读取） |
+| D3 | `ALTER TABLE ... CONVERT TO CHARACTER SET x` 被当成表选项忽略，之后的行按旧字符集解码 | 改写所有字符列的字符集 |
+| D4 | `ALTER TABLE t CHARSET=x`（不带 `DEFAULT`）被当成无法翻译的子句 | 识别 `[DEFAULT] CHARACTER SET/CHARSET/COLLATE`，更新表默认字符集 |
+
+修复后三种 JVM 时区全部通过；另加一条端到端用例覆盖 D3/D4（真实 binlog）。
+
+### 8.3 连接循环丢失错误（2026-12-16，D3/D4 的用例在旧代码上暴露）
+
+事件回调里出错（DDL 无法应用、需要暂停）时会记下错误并断开连接；但 `BinaryLogClient.connect()`
+在断开后正常返回、不抛异常，错误只在 `catch` 分支里检查，于是被丢掉：循环当成断线重连、
+重放同一条 DDL，直到重连次数用尽，作业以"replication failed after N attempts"FAILED，真实原因丢失。
+应当 PAUSED 的情形（DDL 无法应用、压缩事务）都受影响。
+
+修复：`connect()` 返回后同样检查记下的错误。同时修复问题 1（重连计数不清零）：
+本次连接推进了位点、或稳定连接超过 60 秒才清零（只连上不推进不清零，避免卡在坏事件上无限重连）。
+回归用例 `MySqlSyncIntegrationTest#untranslatableDdlPausesTheJobWithItsReason`（旧代码上 FAILED，修复后 PAUSED 并保留 `lastError`/`lastFailedDdl`）。
