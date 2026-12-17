@@ -98,7 +98,23 @@ DuckDB 元数据库与 moraine 结果相同，所以缺陷 1 在 DuckLake 本身
 | 并发压测，提交者在主节点，10 轮 | 6 轮报错 | 0 错 |
 | 并发压测，提交者在成员，10 轮 | 3 轮少行 | 0 错 |
 
-## 修复建议（上游，待决定是否提交）
+## 上游提交（2026-12-16）
+
+| 项目 | 链接 | 内容 |
+|---|---|---|
+| DuckLake issue | duckdb/ducklake#2055 | 缺陷 1，纯 SQL 复现（DuckDB v2.0.1 与 main 都复现） |
+| DuckLake PR | duckdb/ducklake#2056 | 取不大于 V 的最后一条版本行及其自身版本；建表退回分支用建表快照自己的版本；新增 `test/sql/data_inlining/data_inlining_table_at_unchanged_version.test` |
+| moraine issue | morainedb/moraine#667 | 缺陷 1 + 缺陷 2（rebase 后内联表登记版本不随提交版本变化）与并发压测数据 |
+| moraine PR | morainedb/moraine#668 | 补丁 0018 移植 #2056，覆盖实现改为 `GetSchemaVersionRowSnapshot`；新增 `test/sql/table_at_unchanged_schema_version.test`。只修缺陷 1 |
+
+正式补丁（不是上面的试验性修改）下的验证：moraine `cargo xtask e2e` 全部阶段通过，`test/sql` 12 个文件 1837 个断言通过；
+`InlineCacheLoad` 不刷写，提交者在成员、在主节点各 10 轮，均 0 丢行 0 失败。DuckLake main 上
+data_inlining、deletion_inlining、schema_evolution、alter、compaction、branches、rest、table_changes、rewrite_data_files 全部通过。
+
+缺陷 2 尚无修复：缺陷 1 修好后它不再导致丢行（查找会退回到表实际有的版本），但同一提交里有 `ALTER` 时，
+错位的版本可能指向与内联行不一致的列布局，仍需 moraine 修复。
+
+## 修复建议（原始分析）
 
 - **DuckLake**（`ducklake_catalog.cpp` 的 `GetTableAtSchemaVersion`，以及 `DuckLakeMetadataManager::GetBeginSnapshotForSchemaVersion`
   的退回分支）：按版本 V 取表时，应取这张表在 V 时生效的结构版本（不大于 V 的最后一次变更）及其开始快照，并以**那个**版本作缓存键；
