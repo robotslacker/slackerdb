@@ -8,6 +8,7 @@
 | `s3-conformance/` | S3 一致性探针：条件写、并发竞争、用户元数据、写后读、LIST 一致性。**换用任何 S3 兼容存储前先跑一遍**，用法见该目录的 README | 只依赖 AWS SDK，任何分支都能用 |
 | `moraine-probe/` | moraine 探针（DuckDB JDBC 2.0.1.0）：挂载与提交耗时、双写者 fencing、S3 中断时挂载和提交的行为（配合 Toxiproxy） | 只依赖 DuckDB JDBC 和 moraine 扩展 |
 | `chaos/` | 故障注入与逐事务对账：`ChaosRunner.java` 起三个节点、注入故障、持续写入、结束后对账；`run-rounds.sh` 按轮次无人值守地跑 | 本仓库的源码（`dbmoraine`、`dbserver`），`CLUSTER_MODE=rest` 跑 REST 模式，不设是转发模式 |
+| `inline-cache/` | DuckLake 内联数据缓存污染（`Cannot open file "ducklake_inlined_data_*"`、REST 静默少行）的确定性与并发复现，见 [`docs/DUCKLAKE-INLINE-CACHE-BUG.md`](../../docs/DUCKLAKE-INLINE-CACHE-BUG.md) | 只依赖 DuckDB JDBC 和 moraine 扩展 |
 | `e24/` | 多机负载分担测试（E24）：`e24.sh` 在控制机上编译、分发、写数据、按节点数逐级压测并出报告；`RUNBOOK-PVE.md` 是 PVE 环境的上机手册 | 本仓库的源码；一台控制机加若干节点机，能免密 SSH |
 
 ## 环境

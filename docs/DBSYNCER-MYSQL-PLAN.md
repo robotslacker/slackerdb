@@ -67,6 +67,8 @@ dbdesk（已确认）：完全没有接入；`Capabilities` 不解析 dbserver �
   - dbsyncer 的重试与 dbflink-sinker 不同：失败的批次从**内存**里的事件重写，不从暂存表读回，
     dbflink-sinker 那种"重放时读不到内联尾行"的丢行路径不存在；但 moraine/DuckLake 内联数据的根因
     （`Cannot open file "ducklake_inlined_data_*"`）尚未修复，需要专门的用例确认 dbsyncer 不受影响；
+  - 根因已查明（2026-12-16，[DUCKLAKE-INLINE-CACHE-BUG.md](DUCKLAKE-INLINE-CACHE-BUG.md)）：DuckLake 按结构版本缓存目录时
+    用错了快照，moraine 并发提交又让内联表登记版本错位；与刷写无关。经 REST 读会静默少行，所以集群模式提交后必须核对；
   - 第二阶段用例：内联阈值以下的小事务持续写入 + 主节点切换/提交失败注入，逐表比对源库与目标的行数和内容校验和；
     `sysaux` 状态表（检查点、表结构）同样在内联下验证；
   - 发现提交后数据与检查点不一致时作业必须失败（不能静默推进检查点）。
