@@ -94,7 +94,9 @@ public final class TypeMapper {
             return "DECIMAL(38,9)";
         }
         if (precision > 38) {
-            precision = 38;
+            // DuckDB 的 DECIMAL 最多 38 位：截成 DECIMAL(38,s) 会让放不下的值写失败或变成 NULL。
+            // 按精确文本保存；需要数值类型时用 columns.types 指定（DOUBLE 或 DECIMAL(38,x)）。
+            return "VARCHAR";
         }
         if (scale > precision) {
             scale = precision;

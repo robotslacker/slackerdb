@@ -268,6 +268,88 @@ class DuckDbWriterTest {
         assertEquals(7, stateStore.loadCheckpoint("job1").lsn);
     }
 
+    /** 无主键表：按前镜像定位一行；两行完全相同时只动一行（与源库一致），NULL 与浮点列也能匹配。 */
+    @Test
+    void tablesWithoutPrimaryKeyUpdateAndDeleteOneMatchingRow() throws Exception {
+        SourceTable source = new SourceTable("db", "nopk", "mysql");
+        TargetTable targetTable = new TargetTable("memory", "sync", "nopk");
+        for (String[] column : new String[][]{{"k", "INTEGER"}, {"v", "VARCHAR"}, {"f", "DOUBLE"}}) {
+            source.columns.add(new SourceTable.SourceColumn(column[0], column[1], java.sql.Types.OTHER, 0, 0));
+            targetTable.add(new TargetTable.TargetColumn(column[0], column[1], column[0], null));
+        }
+        TableMapping noPk = new TableMapping(source, targetTable, "job1");
+        writer.prepare(List.of(noPk));
+        Map<String, TableMapping> byKey = new LinkedHashMap<>();
+        byKey.put(noPk.sourceKey(), noPk);
+
+        List<ChangeEvent> events = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            events.add(ChangeEvent.insert("db", "nopk", nopkRow(1, "dup", 0.1), 1));
+        }
+        events.add(ChangeEvent.insert("db", "nopk", nopkRow(2, null, 2.5), 1));
+        events.add(ChangeEvent.insert("db", "nopk", nopkRow(3, "x", 3.0), 1));
+        writer.apply("job1", new ChangeBatch(events, TxPosition.mysql("binlog.000001", 10)), byKey, Integer.MAX_VALUE);
+
+        writer.apply("job1", new ChangeBatch(List.of(
+                ChangeEvent.delete("db", "nopk", nopkRow(1, "dup", 0.1), 2),
+                ChangeEvent.update("db", "nopk", nopkRow(2, null, 2.5), nopkRow(2, "filled", 2.5),
+                        java.util.Set.of(), 2),
+                ChangeEvent.delete("db", "nopk", nopkRow(9, "absent", 0.0), 2)),
+                TxPosition.mysql("binlog.000001", 20)), byKey, Integer.MAX_VALUE);
+
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT string_agg(concat_ws('|', k, coalesce(v, 'null'), f), ';'"
+                     + " ORDER BY k) FROM \"memory\".\"sync\".\"nopk\"")) {
+            assertTrue(rs.next());
+            assertEquals("1|dup|0.1;2|filled|2.5;3|x|3.0", rs.getString(1));
+        }
+    }
+
+    private static Map<String, Object> nopkRow(int k, String v, double f) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("k", k);
+        row.put("v", v);
+        row.put("f", f);
+        return row;
+    }
+
+    /** DuckDB JDBC 绑定超过 38 位的 BigDecimal 会静默变成 NULL：必须按文本绑定，放不下时报错而不是丢值。 */
+    @Test
+    void decimalsWiderThanDuckDbAreNeverSilentlyNulled() throws Exception {
+        SourceTable source = new SourceTable("db", "wide", "mysql");
+        TargetTable targetTable = new TargetTable("memory", "sync", "wide");
+        source.columns.add(new SourceTable.SourceColumn("id", "INTEGER", java.sql.Types.OTHER, 0, 0));
+        source.columns.add(new SourceTable.SourceColumn("text", "VARCHAR", java.sql.Types.OTHER, 0, 0));
+        source.columns.add(new SourceTable.SourceColumn("narrow", "DECIMAL", java.sql.Types.OTHER, 38, 0));
+        targetTable.add(new TargetTable.TargetColumn("id", "INTEGER", "id", null));
+        targetTable.add(new TargetTable.TargetColumn("text", "VARCHAR", "text", null));
+        targetTable.add(new TargetTable.TargetColumn("narrow", "DECIMAL(38,0)", "narrow", null));
+        TableMapping wide = new TableMapping(source, targetTable, "job1");
+        writer.prepare(List.of(wide));
+        Map<String, TableMapping> byKey = new LinkedHashMap<>();
+        byKey.put(wide.sourceKey(), wide);
+        java.math.BigDecimal big = new java.math.BigDecimal("12345678901234567890123456789012345678901.5");
+
+        Map<String, Object> fits = new LinkedHashMap<>();
+        fits.put("id", 1);
+        fits.put("text", big);
+        fits.put("narrow", java.math.BigDecimal.ONE);
+        writer.apply("job1", new ChangeBatch(List.of(ChangeEvent.insert("db", "wide", fits, 1)),
+                TxPosition.mysql("binlog.000001", 10)), byKey, Integer.MAX_VALUE);
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT text FROM \"memory\".\"sync\".\"wide\"")) {
+            assertTrue(rs.next());
+            assertEquals(big.toPlainString(), rs.getString(1));
+        }
+
+        Map<String, Object> overflow = new LinkedHashMap<>(fits);
+        overflow.put("id", 2);
+        overflow.put("narrow", big);
+        assertThrows(SQLException.class, () -> writer.apply("job1", new ChangeBatch(List.of(
+                ChangeEvent.insert("db", "wide", overflow, 2)), TxPosition.mysql("binlog.000001", 20)), byKey,
+                Integer.MAX_VALUE));
+    }
+
     private ChangeBatch batch(ChangeEvent event, long lsn) {
         return new ChangeBatch(List.of(event), TxPosition.pg(lsn));
     }

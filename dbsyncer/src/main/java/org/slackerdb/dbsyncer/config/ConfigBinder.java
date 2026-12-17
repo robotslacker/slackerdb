@@ -112,9 +112,14 @@ final class ConfigBinder {
 
     private void bindSnapshot(Map<String, Object> map, String path, SyncConfig.SnapshotConfig target)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "mode", "fetchSize");
+        checkKeys(map, path, "mode", "fetchSize", "lockWaitTimeoutSeconds", "longQueryGuardSeconds", "lockAttempts");
         target.mode = enumValue(map, "mode", path, SyncConfig.SnapshotMode::from, target.mode);
         target.fetchSize = intValue(map, "fetchSize", path, target.fetchSize, 1, 1_000_000);
+        target.lockWaitTimeoutSeconds = intValue(map, "lockWaitTimeoutSeconds", path, target.lockWaitTimeoutSeconds,
+                1, 3600);
+        target.longQueryGuardSeconds = intValue(map, "longQueryGuardSeconds", path, target.longQueryGuardSeconds,
+                0, 86_400);
+        target.lockAttempts = intValue(map, "lockAttempts", path, target.lockAttempts, 1, 1000);
     }
 
     // ------------------------------------------------------------------ connections / targets

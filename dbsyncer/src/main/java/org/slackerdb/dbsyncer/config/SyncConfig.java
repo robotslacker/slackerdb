@@ -50,11 +50,20 @@ public final class SyncConfig {
     public static final class SnapshotConfig {
         public SnapshotMode mode = SnapshotMode.REPLACE;
         public int fetchSize = 10_000;
+        /** MySQL：FLUSH TABLES WITH READ LOCK 最多等多久（会话级 lock_wait_timeout）。 */
+        public int lockWaitTimeoutSeconds = 10;
+        /** MySQL：源库上有运行超过这么久的语句时先不加锁；0 表示不检查。 */
+        public int longQueryGuardSeconds = 10;
+        /** MySQL：加锁尝试次数，两次之间间隔 5 秒。 */
+        public int lockAttempts = 5;
 
         public SnapshotConfig copy() {
             SnapshotConfig copy = new SnapshotConfig();
             copy.mode = mode;
             copy.fetchSize = fetchSize;
+            copy.lockWaitTimeoutSeconds = lockWaitTimeoutSeconds;
+            copy.longQueryGuardSeconds = longQueryGuardSeconds;
+            copy.lockAttempts = lockAttempts;
             return copy;
         }
     }

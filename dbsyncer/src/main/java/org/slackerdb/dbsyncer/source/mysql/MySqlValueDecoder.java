@@ -4,6 +4,7 @@ import com.github.shyiko.mysql.binlog.event.deserialization.json.JsonBinary;
 import org.slackerdb.dbsyncer.model.SourceTable;
 import org.slackerdb.dbsyncer.model.TypeMapper;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -123,6 +124,9 @@ public final class MySqlValueDecoder {
             return value;
         }
         String base = TypeMapper.mysqlBaseType(column);
+        if (isWideDecimal(base, column) && value instanceof BigDecimal decimal) {
+            return decimal.toPlainString();
+        }
         return switch (base) {
             case "date" -> parseDate(value.toString());
             case "datetime" -> parseDateTime(value.toString());
@@ -137,6 +141,12 @@ public final class MySqlValueDecoder {
         };
     }
 
+    /** 超过 DuckDB DECIMAL 上限（38 位）的定点列：目标是 VARCHAR，值用不带指数的精确文本（与 MySQL 显示一致）。 */
+    private static boolean isWideDecimal(String base, SourceTable.SourceColumn column) {
+        return ("decimal".equals(base) || "numeric".equals(base) || "dec".equals(base) || "fixed".equals(base))
+                && column.size > 38;
+    }
+
     // ------------------------------------------------------------------ binlog
 
     /** binlog 行事件里的值 → 规范值。 */
@@ -147,6 +157,9 @@ public final class MySqlValueDecoder {
         String definition = column.typeDefinition == null ? "" : column.typeDefinition.trim();
         String upper = definition.toUpperCase(Locale.ROOT);
         String base = TypeMapper.mysqlBaseType(column);
+        if (isWideDecimal(base, column) && value instanceof BigDecimal decimal) {
+            return decimal.toPlainString();
+        }
 
         switch (base) {
             case "date" -> {

@@ -204,6 +204,10 @@ final class IntegrationSupport implements AutoCloseable {
         return Long.toString(System.nanoTime() % 1_000_000L);
     }
 
+    static int intProperty(String name, int fallback) {
+        return Integer.parseInt(property(name, String.valueOf(fallback)));
+    }
+
     static String property(String name, String fallback) {
         String value = System.getProperty(name);
         return value == null || value.isBlank() ? fallback : value;

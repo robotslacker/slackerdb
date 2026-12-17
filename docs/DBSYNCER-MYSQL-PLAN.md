@@ -119,6 +119,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | GTID 检查点（第 8.4 节）；本地搭 GTID 从库（3407）做切换/清理用例 |
 | 2026-12-16 | 修复 G1，补 `lag.seconds`（第 8.5 节） |
 | 2026-12-16 | 源库重启、停机期间 DDL（第 8.6 节） |
+| 2026-12-16 | 大事务、FTWRL、无主键表、DECIMAL(65,30)（第 8.7 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -241,3 +242,14 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
   "cannot mark stopped: Connection was closed"，作业最终状态丢失、下次启动被当成中断。
 
 两条停机 DDL 用例在旧代码上分别 PAUSED / 发生 resync（标记行被清掉）。
+
+### 8.7 大事务、FTWRL、无主键表、DECIMAL(65,30)（2026-12-16）
+
+| 项 | 修复前 | 修复后 | 用例 |
+|---|---|---|---|
+| 大事务 | 一个事务的行事件全部在内存；20 万行 INSERT + 20 万行 UPDATE 在 `-Xmx256m` 下 OOM | 超过 `batch.maxBufferedBytes` 溢出到临时文件，按块写入，仍是一个目标事务 | `MySqlRowsIntegrationTest#largeTransactions...`（256MB 堆通过，旧代码 OOM） |
+| FTWRL | 不限时；实测：长查询在跑时发出 FTWRL，即使 3 秒后超时放弃，表上新写入仍等了 14 秒（等长查询结束） | 加锁前检查长语句（`longQueryGuardSeconds`，需 PROCESS），有就推迟；`lockWaitTimeoutSeconds` 限时；`lockAttempts` 次后 FAILED 并列出语句 | `MySqlSnapshotLockIntegrationTest`（推迟期间源库 INSERT < 1 秒） |
+| 无主键表 | UPDATE/DELETE 跳过，只告警一次，目标静默不一致 | 按前镜像定位一行（`rowid`），重复行只动一行 | `MySqlRowsIntegrationTest#tablesWithoutPrimaryKey...`、`DuckDbWriterTest` |
+| DECIMAL(65,30) | 映射为 `DECIMAL(38,30)`，放不下的值在快照/增量三条路径上**全部静默变 NULL**（DuckDB JDBC 绑定超过 38 位的数时如此） | 精度 > 38 映射为 `VARCHAR` 精确文本；写入端按文本绑定宽数字，放不下时报错而非 NULL | 类型矩阵新增 `DECIMAL(65,30)`、`DECIMAL(40,0)`（快照/CDC/DDL 路径） |
+
+未覆盖：PG 无主键表仍跳过 UPDATE/DELETE；PG `numeric` 超过 38 位时现在会写入报错暂停（原来静默 NULL），本机无 PG 未验证。

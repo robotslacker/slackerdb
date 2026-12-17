@@ -240,8 +240,10 @@ public final class DuckDbWriter implements DdlWriter {
                 int chunkSize = maxRows <= 0 ? Math.max(1, events.size()) : maxRows;
                 for (int offset = 0; offset < events.size(); offset += chunkSize) {
                     int end = Math.min(events.size(), offset + chunkSize);
-                    applied += applyEvents(connection, jobName, events.subList(offset, end),
-                            mappings, touched);
+                    // 溢出到磁盘的大事务只能顺序读：先把这一块读进内存（applyEvents 会前后来回看）。
+                    List<ChangeEvent> chunk = events instanceof org.slackerdb.dbsyncer.model.SpillableEventList
+                            ? new ArrayList<>(events.subList(offset, end)) : events.subList(offset, end);
+                    applied += applyEvents(connection, jobName, chunk, mappings, touched);
                 }
                 for (Map.Entry<TableMapping, ChangeEvent> entry : touched.entrySet()) {
                     TableMapping mapping = entry.getKey();
@@ -321,9 +323,11 @@ public final class DuckDbWriter implements DdlWriter {
     private long applyUpdate(Connection connection, TableMapping mapping, List<ChangeEvent> events)
             throws SQLException {
         if (!mapping.hasPrimaryKey()) {
-            logger.warn("[DBSYNCER][{}] skip UPDATE for {}: no primary key",
-                    mapping.jobName(), mapping.display());
-            return 0;
+            long applied = 0;
+            for (ChangeEvent event : events) {
+                applied += updateOneRowWithoutKey(connection, mapping, event);
+            }
+            return applied;
         }
         long applied = 0;
         List<Map<String, Object>> replaced = new ArrayList<>();
@@ -435,9 +439,11 @@ public final class DuckDbWriter implements DdlWriter {
     private long applyDelete(Connection connection, TableMapping mapping, List<ChangeEvent> events)
             throws SQLException {
         if (!mapping.hasPrimaryKey()) {
-            logger.warn("[DBSYNCER][{}] skip DELETE for {}: no primary key",
-                    mapping.jobName(), mapping.display());
-            return 0;
+            long applied = 0;
+            for (ChangeEvent event : events) {
+                applied += deleteOneRowWithoutKey(connection, mapping, event);
+            }
+            return applied;
         }
         long applied = 0;
         StringBuilder sql = new StringBuilder("DELETE FROM ").append(mapping.target().qualifiedName())
@@ -576,6 +582,105 @@ public final class DuckDbWriter implements DdlWriter {
         }
     }
 
+    // ------------------------------------------------------------------ 无主键表
+
+    /**
+     * 无主键表：按前镜像（MySQL 要求 binlog_row_image=FULL，前镜像是整行）找到**一行**，用 rowid 只改这一行。
+     *
+     * <p>与源库语义一致：两行完全相同时源库删一行，binlog 里就是一个事件；按值 {@code DELETE ... WHERE}
+     * 会把两行都删掉。每个事件都要扫一遍目标表（没有索引可用），大表上的大量 UPDATE/DELETE 会慢。</p>
+     *
+     * @return 定位子查询；values 按顺序收到要绑定的值。前镜像为空（无法定位）时返回 null
+     */
+    private String locateOneRow(TableMapping mapping, ChangeEvent event, List<Object> values) {
+        Map<String, Object> before = mapping.mapRow(event.before(), false);
+        if (before.isEmpty()) {
+            return null;
+        }
+        StringBuilder where = new StringBuilder();
+        for (Map.Entry<String, Object> entry : before.entrySet()) {
+            TargetTable.TargetColumn column = mapping.target().target(entry.getKey());
+            if (column == null) {
+                continue;
+            }
+            if (!where.isEmpty()) {
+                where.append(" AND ");
+            }
+            where.append(SqlIdentifiers.quote(column.name())).append(" IS NOT DISTINCT FROM CAST(? AS ")
+                    .append(column.duckType()).append(')');
+            values.add(entry.getValue());
+        }
+        if (where.isEmpty()) {
+            return null;
+        }
+        return "(SELECT rowid FROM " + mapping.target().qualifiedName() + " WHERE " + where + " LIMIT 1)";
+    }
+
+    private long deleteOneRowWithoutKey(Connection connection, TableMapping mapping, ChangeEvent event)
+            throws SQLException {
+        List<Object> values = new ArrayList<>();
+        String locate = locateOneRow(mapping, event, values);
+        if (locate == null) {
+            logger.warn("[DBSYNCER][{}] skip DELETE for {}: no primary key and no before image",
+                    mapping.jobName(), mapping.display());
+            return 0;
+        }
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM "
+                + mapping.target().qualifiedName() + " WHERE rowid = " + locate)) {
+            for (int i = 0; i < values.size(); i++) {
+                bind(statement, i + 1, values.get(i));
+            }
+            int deleted = statement.executeUpdate();
+            if (deleted == 0) {
+                logger.warn("[DBSYNCER][{}] DELETE found no matching row in {} (no primary key)",
+                        mapping.jobName(), mapping.display());
+            }
+            return deleted;
+        }
+    }
+
+    private long updateOneRowWithoutKey(Connection connection, TableMapping mapping, ChangeEvent event)
+            throws SQLException {
+        List<Object> locateValues = new ArrayList<>();
+        String locate = locateOneRow(mapping, event, locateValues);
+        if (locate == null) {
+            logger.warn("[DBSYNCER][{}] skip UPDATE for {}: no primary key and no before image",
+                    mapping.jobName(), mapping.display());
+            return 0;
+        }
+        Map<String, Object> after = mapping.mapRow(event.after(), false);
+        List<String> assignments = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        for (Map.Entry<String, Object> entry : after.entrySet()) {
+            TargetTable.TargetColumn column = mapping.target().target(entry.getKey());
+            if (column == null) {
+                continue;
+            }
+            assignments.add(SqlIdentifiers.quote(column.name()) + " = CAST(? AS " + column.duckType() + ")");
+            values.add(entry.getValue());
+        }
+        if (assignments.isEmpty()) {
+            return 0;
+        }
+        values.addAll(locateValues);
+        int updated;
+        try (PreparedStatement statement = connection.prepareStatement("UPDATE " + mapping.target().qualifiedName()
+                + " SET " + String.join(", ", assignments) + " WHERE rowid = " + locate)) {
+            for (int i = 0; i < values.size(); i++) {
+                bind(statement, i + 1, values.get(i));
+            }
+            updated = statement.executeUpdate();
+        }
+        if (updated == 0) {
+            // 与有主键时的 upsert 一致：目标里没有这一行（快照没覆盖等）时补插更新后的行。
+            logger.warn("[DBSYNCER][{}] UPDATE found no matching row in {} (no primary key); inserting the new row",
+                    mapping.jobName(), mapping.display());
+            insertRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)), "INSERT INTO ");
+            return 1;
+        }
+        return updated;
+    }
+
     private void appendPkWhere(StringBuilder sql, TableMapping mapping) {
         for (int i = 0; i < mapping.target().primaryKey.size(); i++) {
             if (i > 0) {
@@ -624,6 +729,9 @@ public final class DuckDbWriter implements DdlWriter {
             case java.util.Date date -> statement.setTimestamp(index, new Timestamp(date.getTime()));
             case byte[] bytes -> statement.setBytes(index, bytes);
             case BigInteger bigInteger -> statement.setBigDecimal(index, new BigDecimal(bigInteger));
+            // DuckDB JDBC 绑定超过 38 位的 BigDecimal 会静默变成 NULL：按文本绑定，
+            // 目标列放不下时由 CAST 报错（而不是丢值）。
+            case BigDecimal decimal when decimal.precision() > 38 -> statement.setString(index, decimal.toPlainString());
             case Temporal temporal -> statement.setObject(index, temporal);
             case Boolean bool -> statement.setBoolean(index, bool);
             case Number number -> statement.setObject(index, number);

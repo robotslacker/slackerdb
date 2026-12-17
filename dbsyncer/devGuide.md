@@ -179,6 +179,12 @@ api ─→ engine ─→ source
 - binlog `CREATE TABLE` 用 `MySqlDdlApplier.parseCreate()` 从语句建结构，`LIKE`/`AS SELECT` 才回源库；
 - `JobRuntime.stop(wait)` 要 join 作业线程（在 stateLock 之外）：状态在 catch 里就变成 STOPPED，
   finally 里的最后一次 flush、运行记录、停止状态还没写；
+- 大事务：`MySqlSource.events` 是 `SpillableEventList`，整个交给 consumer（不要复制，会读回内存）；
+  `JobRuntime` 对已溢出的批次先 flush、`BatchBuffer.addLarge`、再 flush；`DuckDbWriter.apply` 对溢出列表
+  按块复制成 ArrayList 再处理（`applyEvents` 会前后来回看，直接在文件上随机读是 O(n²)）；
+  `ChangeEvent` 及其中的值必须可序列化；
+- 无主键表：`DuckDbWriter.locateOneRow()` 用 `rowid = (SELECT rowid ... LIMIT 1)` 只动一行；
+- 超过 38 位的 `BigDecimal` 必须按文本绑定（DuckDB JDBC 会静默变 NULL）；
 - 续传前 `MySqlSource.resume()` 校验检查点（GTID：`gtid_purged ⊆ 已应用 ⊆ gtid_executed`；
   file/position：`server_uuid` 相同且文件仍在 `SHOW BINARY LOGS` 里），不通过直接失败要求 resync；
 - binlog 的 DATE/DATETIME2/TIME2 由 `MySqlRowsDeserializers` 按 MySQL 存储格式自行解码（库自带实现

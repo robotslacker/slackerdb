@@ -19,7 +19,8 @@
 - PostgreSQL 10+（建议 12+）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
 - MySQL 8.0 / 8.4：ROW binlog，快照 + binlog 增量，`(file, position)` 检查点；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
-- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表跳过 UPDATE/DELETE 并告警；
+- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；MySQL 无主键表按前镜像定位一行执行
+  （PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警）；
   源表没有主键时可以用 `tables.include[].primaryKey` 指定业务主键，此时 UPDATE/DELETE 照常生效；
 - DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
 - 断点续传：检查点与目标数据同事务提交；PG 的检查点取事务结束 LSN（重启不会重放刚提交的事务）；
@@ -114,13 +115,16 @@ jobs:
 | `batch.maxRows`           | int  | `2000`     | 单个 SQL 块最多行数；所有块仍在同一目标事务内，不会中间提交                    |
 | `batch.flushIntervalMs`   | long | `10000`    | 跨多个源事务攒批窗口；到点后统一提交并推进到最后一个事务位点                      |
 | `batch.maxBufferedEvents` | int  | `100000`   | 缓冲事件上限；达到上限立即 flush，避免高吞吐时内存无限增长                    |
-| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush                          |
+| `batch.maxBufferedBytes`  | long | `67108864` | 缓冲字节上限（按行值估算）；达到上限立即 flush。MySQL 单个源事务超过它时溢出到临时文件（`java.io.tmpdir`），整体仍在一个目标事务里提交，见第 6 节 |
 | `batch.maxAttempts`       | int  | `3`        | 单批写入失败后的最大尝试次数；用尽即暂停作业（不推进检查点）                      |
 | `batch.retryIntervalMs`   | long | `1000`     | 两次尝试之间的间隔                                           |
 | `reconnect.maxAttempts`   | int  | `10`       | 源库断线连续重连次数                                          |
 | `reconnect.intervalMs`    | long | `3000`     | 重连间隔                                                |
 | `snapshot.mode`           | enum | `replace`  | `replace` 清空重灌 / `append` 追加 / `skipIfExists` 非空则跳过 |
 | `snapshot.fetchSize`      | int  | `10000`    | 快照 JDBC fetch size，同时也是每次提交的行数（越大提交次数越少、越占内存）       |
+| `snapshot.lockWaitTimeoutSeconds` | int | `10` | MySQL：`FLUSH TABLES WITH READ LOCK` 最多等多久（会话 `lock_wait_timeout`） |
+| `snapshot.longQueryGuardSeconds`  | int | `10` | MySQL：源库上有运行超过这么久的语句时先不加锁（`0` 不检查；需要 `PROCESS` 权限） |
+| `snapshot.lockAttempts`           | int | `5`  | MySQL：加锁尝试次数，间隔 5 秒；用尽后作业 FAILED 并给出原因 |
 
 ### 3.3 `connections.<name>`
 
@@ -136,6 +140,10 @@ jobs:
 * MySQL 要求 `binlog_row_image=FULL`。
 * `resync` 快照会执行 `FLUSH TABLES WITH READ LOCK` 来对齐"一致性快照点"和"binlog 位点"，
 因此同步账号**必须**有 `RELOAD` 权限（README 第 9 节的授权已包含）。
+锁只在"开一致性快照 + 读位点"期间持有（毫秒级），但**等锁**期间源库这些表的写入会被堵住，
+而且 FTWRL 要等正在执行的语句结束——即使它超时放弃，新写入也要等那条长语句结束。所以加锁前先检查源库上
+有没有运行超过 `snapshot.longQueryGuardSeconds` 的语句，有就推迟（日志与最终错误里列出这些语句）；
+加锁本身用 `snapshot.lockWaitTimeoutSeconds` 限时。检查需要 `PROCESS` 权限，没有时只告警、只靠超时。
 * `binlog_transaction_compression` 必须为 `OFF`、`binlog_row_value_options` 必须为空，否则作业会在启动时直接报错。
 * 源端配置了 `--binlog-do-db` / `--binlog-ignore-db` 时，被同步的库必须在允许范围内，否则启动直接报错
 （而不是"连上但永远收不到事件"）。
@@ -158,7 +166,12 @@ jobs:
 | `schema`           | string | **是** | —              | 目标 schema                                                  |
 
 DML 固定：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；
-DELETE 按主键 `DELETE FROM`；无主键表跳过 UPDATE/DELETE 并告警。
+DELETE 按主键 `DELETE FROM`。
+
+无主键表（MySQL）：UPDATE/DELETE 按前镜像（`binlog_row_image=FULL` 保证是整行）的全部列匹配，
+用 `rowid` 只改**一行**——与源库一致（两行完全相同时源库删一行，binlog 里也只有一个事件）。
+每个事件都要扫一遍目标表，大表上大量 UPDATE/DELETE 会慢，建议给表加主键或配置 `primaryKey`。
+找不到匹配行时 DELETE 告警、UPDATE 补插新行。PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警。
 
 写入失败语义：整批目标事务回滚后按 `batch.maxAttempts` 重试同一批（失败不提交，重试安全）；
 重试用尽则**不推进检查点**、清空内存缓冲并暂停作业（`PAUSED`）。修复后重新 `start` 会从上一个成功提交的
@@ -324,6 +337,9 @@ snapshot-only: SNAPSHOT → COMPLETED
 - 快照失败只重做未完成的表；快照起点写进检查点，重启不会重新取当前位点。
 - 源库上与本作业无关的事务也会推进检查点（随定时 flush 写一次只含位点的检查点；PG 同时 ACK 复制槽）：
   同步的表长期不变时，重启不需要重放大量无关日志，也不会因为检查点早于 binlog/WAL 保留期而被迫 resync；
+- MySQL 单个源事务的行事件超过 `batch.maxBufferedBytes` 时溢出到临时文件，写入目标时按 `batch.maxRows`
+  分块读回，仍在**一个**目标事务里与检查点一起提交；内存只与块大小有关。作业状态 `metrics.spilledTransactions`
+  是本次运行溢出过的事务数。临时文件在 `java.io.tmpdir`，大小约为事务行数据的数倍，注意磁盘空间；
 - 检查点是"已应用到的结束位置"：PG 用事务结束 LSN（不是 commit LSN），MySQL 用事件的
   `next position`。这样重启从检查点继续时**不会重放刚提交的事务**（INSERT 是 append，重放会撞主键）。
 - 任何需要快照的情形（显式 resync、无检查点、有表状态缺失、目标表被删）都走**整作业重建**；
@@ -396,8 +412,8 @@ snapshot-only: SNAPSHOT → COMPLETED
 | `int unsigned`                                           | `BIGINT`        | 0..2^32-1                                       |
 | `bigint`                                                 | `BIGINT`        |                                                 |
 | `bigint unsigned`                                        | `DECIMAL(20,0)` | 超出 BIGINT，保精度                                   |
-| `decimal(p,s)`                                           | `DECIMAL(p,s)`  | `p > 38` 截到 38                                  |
-| `numeric` / `decimal`（无精度）                               | `DECIMAL(38,9)` | 避免默认精度丢小数                                       |
+| `decimal(p,s)`，`p ≤ 38`                                  | `DECIMAL(p,s)`  | 不写精度即 MySQL 的 `decimal(10,0)`                     |
+| `decimal(p,s)`，`p > 38`（如 `decimal(65,30)`）               | `VARCHAR`       | 超出 DuckDB 上限，按精确文本保存（不带指数）；需要数值时用 `types` 覆盖为 `DOUBLE` 或 `DECIMAL(38,x)`（放不下的值会写失败，不会变 NULL） |
 | `float`                                                  | `FLOAT`         |                                                 |
 | `double`                                                 | `DOUBLE`        |                                                 |
 | `bit(1)`                                                 | `BOOLEAN`       |                                                 |
@@ -415,7 +431,9 @@ snapshot-only: SNAPSHOT → COMPLETED
 
 ### 7.3 通用规则
 
-- 数值精度最多 38 位；`numeric/decimal` 精度超过 38 会截断，scale 不会大于 precision。
+- 数值精度最多 38 位（DuckDB 上限）：MySQL `decimal` 精度超过 38 时映射为 `VARCHAR` 精确文本；
+  PG `numeric` 精度超过 38 时截到 38，scale 不会大于 precision。值放不下目标类型时写入报错、作业暂停，
+  不会静默写成 NULL（DuckDB JDBC 绑定超过 38 位的数会变 NULL，写入端按文本绑定避免这一点）。
 - 无符号 MySQL 整数会向上选择能容纳范围的类型，避免溢出。
 - MySQL 的类型按列定义（`information_schema.columns.column_type`）判断，不依赖 JDBC 驱动报告的类型名；
   快照与 binlog 增量对同一个值产出同一个目标值（`MySqlTypeMatrixIntegrationTest` 逐类型校验，
@@ -528,6 +546,8 @@ SHOW VARIABLES LIKE 'gtid_mode';
 
 GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
+-- 建议：resync 加锁前检查源库长语句（snapshot.longQueryGuardSeconds）
+GRANT PROCESS ON *.* TO 'sync_user'@'%';
 ```
 
 **重要**：如果源端配置了 `binlog_do_db`，被同步的库必须在列表内，否则 binlog不会记录该库的 DML。

@@ -7,6 +7,7 @@ import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.DdlAction;
 import org.slackerdb.dbsyncer.model.SyncPauseException;
 import org.slackerdb.dbsyncer.model.SourceTable;
+import org.slackerdb.dbsyncer.model.SpillableEventList;
 import org.slackerdb.dbsyncer.model.TableMapping;
 import org.slackerdb.dbsyncer.model.TargetTable;
 import org.slackerdb.dbsyncer.model.TxPosition;
@@ -485,7 +486,8 @@ public final class JobRuntime {
                     }
                 }, logger);
         mysqlSource = new MySqlSource(connection, job, mappings, config.defaults.reconnect,
-                this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl, logger);
+                this::flushBuffer, this::applyDdl, ddlApplier, this::recordFailedDdl,
+                config.defaults.batch.maxBufferedBytes, logger);
         MySqlSource.Prepared prepared = mysqlSource.prepare();
         SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
         // 续传前先确认检查点在当前源库上仍然有效（binlog 未清理、没换源库、GTID 能接上）。
@@ -518,6 +520,13 @@ public final class JobRuntime {
         mysqlSource.startWal(start, batch -> {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
+            }
+            if (batch.events() instanceof SpillableEventList large && large.spilled()) {
+                // 大事务单独成批：先提交之前攒的，再把它（不复制）写进目标。
+                flushBuffer();
+                buffer.addLarge(batch);
+                flushBuffer();
+                return;
             }
             buffer.add(batch);
             if (buffer.size() >= config.defaults.batch.maxBufferedEvents
@@ -636,10 +645,13 @@ public final class JobRuntime {
             long applied;
             try {
                 applied = applyBatchWithRetry(combined);
+                metrics.recordBatch(combined, applied);
             } finally {
                 inFlightSourceTime = 0;
+                if (pending.events() instanceof SpillableEventList spilled) {
+                    spilled.close();
+                }
             }
-            metrics.recordBatch(combined, applied);
             position = pending.position();
             if (source != null && pending.position().isPg()) {
                 source.acknowledge(pending.position().lsn);
@@ -1006,6 +1018,10 @@ public final class JobRuntime {
         JSONObject json = new JSONObject();
         json.put("eventsRead", metrics.eventsRead.get());
         json.put("eventsApplied", metrics.eventsApplied.get());
+        MySqlSource currentMySql = mysqlSource;
+        if (currentMySql != null) {
+            json.put("spilledTransactions", currentMySql.spilledTransactions());
+        }
         json.put("inserts", metrics.inserts.get());
         json.put("updates", metrics.updates.get());
         json.put("deletes", metrics.deletes.get());

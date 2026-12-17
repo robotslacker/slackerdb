@@ -16,6 +16,7 @@ import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import org.slackerdb.dbsyncer.config.SyncConfig;
 import org.slackerdb.dbsyncer.model.ChangeBatch;
 import org.slackerdb.dbsyncer.model.ChangeEvent;
+import org.slackerdb.dbsyncer.model.SpillableEventList;
 import org.slackerdb.dbsyncer.model.SyncPauseException;
 import org.slackerdb.dbsyncer.model.TxPosition;
 import org.slackerdb.dbsyncer.source.BatchConsumer;
@@ -92,19 +93,30 @@ public final class MySqlSource {
     private volatile boolean caughtUp;
     private static final long HEARTBEAT_INTERVAL_MS = 5_000;
     private static final long POSITION_ONLY_INTERVAL_MS = 1_000;
+    private static final long LOCK_RETRY_INTERVAL_MS = 5_000;
+    private static final int ER_LOCK_WAIT_TIMEOUT = 1205;
     /** 处理过的事务数（含与本作业无关的事务），用于判断一次连接是否有进展。 */
     private volatile long committedTransactions;
     private BatchConsumer consumer;
 
     private final Map<Long, TableMapping> tableMap = new HashMap<>();
-    private final List<ChangeEvent> events = new ArrayList<>();
-    private final Set<String> noPkWarned = new HashSet<>();
+    /** 当前事务的行事件；超过 batch.maxBufferedBytes 后溢出到临时文件（大事务），见 SpillableEventList。 */
+    private SpillableEventList events;
+    private final long transactionSpillBytes;
+    private volatile long spilledTransactions;
+
+    /** 溢出到磁盘的大事务个数（本次运行）。 */
+    public long spilledTransactions() {
+        return spilledTransactions;
+    }
 
     public MySqlSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                        List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
                        FlushHandler beforeReconnect, DdlExecutor ddlExecutor,
                        MySqlDdlApplier ddlApplier, Consumer<String> ddlFailure,
-                       Logger logger) {
+                       long transactionSpillBytes, Logger logger) {
+        this.transactionSpillBytes = transactionSpillBytes;
+        this.events = new SpillableEventList(transactionSpillBytes);
         this.connectionConfig = connectionConfig;
         this.job = job;
         this.mappings = mappings;
@@ -613,17 +625,6 @@ public final class MySqlSource {
         return null;
     }
 
-    private boolean skipNoPk(TableMapping mapping, String operation) {
-        if (mapping.hasPrimaryKey()) {
-            return false;
-        }
-        if (noPkWarned.add(mapping.sourceKey())) {
-            logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
-                    job.name, mapping.source().qualifiedName(), operation);
-        }
-        return true;
-    }
-
     private void handleWriteRows(WriteRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
         if (mapping == null) {
@@ -637,7 +638,7 @@ public final class MySqlSource {
 
     private void handleUpdateRows(UpdateRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
-        if (mapping == null || skipNoPk(mapping, "UPDATE")) {
+        if (mapping == null) {
             return;
         }
         BitSet beforeColumns = data.getIncludedColumnsBeforeUpdate();
@@ -658,7 +659,7 @@ public final class MySqlSource {
 
     private void handleDeleteRows(DeleteRowsEventData data) {
         TableMapping mapping = tableMap.get(data.getTableId());
-        if (mapping == null || skipNoPk(mapping, "DELETE")) {
+        if (mapping == null) {
             return;
         }
         for (Object[] row : data.getRows()) {
@@ -762,8 +763,14 @@ public final class MySqlSource {
             currentPosition = nextPosition;
             return;
         }
-        List<ChangeEvent> batchEvents = new ArrayList<>(events);
-        events.clear();
+        // 整个事务交出去（不复制：大事务已经溢出到磁盘，复制会把它读回内存）。
+        SpillableEventList batchEvents = events;
+        events = new SpillableEventList(transactionSpillBytes);
+        if (batchEvents.spilled()) {
+            spilledTransactions++;
+            logger.info("[DBSYNCER][{}] large transaction ({} row events) was spilled to disk", job.name,
+                    batchEvents.size());
+        }
         positionOnlyPending = false;
         consumer.accept(new ChangeBatch(batchEvents, positionAfterTransaction(nextPosition), sourceTime));
         commitPendingGtid();
@@ -821,6 +828,10 @@ public final class MySqlSource {
     public void stop() {
         stopped = true;
         disconnectQuietly();
+        synchronized (this) {
+            // 读到一半的大事务：删掉它的临时文件。
+            events.clear();
+        }
     }
 
     /** resync：所有表在同一个 REPEATABLE READ + CONSISTENT SNAPSHOT 事务内读取。 */
@@ -837,7 +848,7 @@ public final class MySqlSource {
             try (Statement statement = connection.createStatement()) {
                 statement.execute("SET time_zone = '+00:00'");
             }
-            lockForConsistentSnapshot(connection);
+            lockForConsistentSnapshot(connection, snapshot);
             BinlogStatus snapshotPos;
             try {
                 try (Statement statement = connection.createStatement()) {
@@ -878,13 +889,81 @@ public final class MySqlSource {
      * 取全局读锁，保证"一致性快照点"和"binlog 位点"之间没有事务提交。
      * 需要 {@code RELOAD} 权限；没有权限时给出可操作的报错，而不是退回有漏数据风险的旧顺序。
      */
-    private void lockForConsistentSnapshot(Connection connection) throws SQLException {
+    private void lockForConsistentSnapshot(Connection connection, SyncConfig.SnapshotConfig snapshot)
+            throws SQLException, InterruptedException {
+        // FTWRL 要等正在执行的语句结束；等待期间（以及它超时放弃之后、长语句结束之前）源库上
+        // 这些表的新写入都会被堵住。所以：先看有没有长语句，有就不加锁；加锁本身用 lock_wait_timeout 限时。
         try (Statement statement = connection.createStatement()) {
-            statement.execute("FLUSH TABLES WITH READ LOCK");
-        } catch (SQLException e) {
-            throw new SQLException("cannot start a consistent snapshot: FLUSH TABLES WITH READ LOCK failed ("
-                    + e.getMessage() + "); the sync account needs the RELOAD privilege", e);
+            statement.execute("SET SESSION lock_wait_timeout = " + snapshot.lockWaitTimeoutSeconds);
         }
+        boolean guard = snapshot.longQueryGuardSeconds > 0 && canSeeAllThreads(connection);
+        String reason = null;
+        for (int attempt = 1; attempt <= snapshot.lockAttempts; attempt++) {
+            if (attempt > 1 && !sleep(LOCK_RETRY_INTERVAL_MS)) {
+                throw new InterruptedException("stopped");
+            }
+            if (guard) {
+                List<String> longQueries = longQueries(connection, snapshot.longQueryGuardSeconds);
+                if (!longQueries.isEmpty()) {
+                    reason = "statements running for " + snapshot.longQueryGuardSeconds + "s or longer on the"
+                            + " source would make FLUSH TABLES WITH READ LOCK block its writes: "
+                            + String.join("; ", longQueries);
+                    logger.warn("[DBSYNCER][{}] snapshot lock attempt {}/{} postponed: {}", job.name, attempt,
+                            snapshot.lockAttempts, reason);
+                    continue;
+                }
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("FLUSH TABLES WITH READ LOCK");
+                return;
+            } catch (SQLException e) {
+                if (e.getErrorCode() != ER_LOCK_WAIT_TIMEOUT) {
+                    throw new SQLException("cannot start a consistent snapshot: FLUSH TABLES WITH READ LOCK failed ("
+                            + e.getMessage() + "); the sync account needs the RELOAD privilege", e);
+                }
+                reason = "FLUSH TABLES WITH READ LOCK timed out after " + snapshot.lockWaitTimeoutSeconds
+                        + "s (snapshot.lockWaitTimeoutSeconds)";
+                logger.warn("[DBSYNCER][{}] snapshot lock attempt {}/{} failed: {}", job.name, attempt,
+                        snapshot.lockAttempts, reason);
+            }
+        }
+        throw new SQLException("cannot start a consistent snapshot after " + snapshot.lockAttempts
+                + " attempt(s): " + reason + "; retry when the source is quieter or tune snapshot.lockAttempts /"
+                + " longQueryGuardSeconds / lockWaitTimeoutSeconds");
+    }
+
+    /** 没有 PROCESS 权限时只能看到自己的线程，长语句检查无效：记一次 WARN，退回只靠 lock_wait_timeout。 */
+    private boolean canSeeAllThreads(Connection connection) {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT COUNT(*) FROM information_schema.user_privileges"
+                     + " WHERE privilege_type = 'PROCESS' AND grantee = CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),"
+                     + " '@', 1)), '@', QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)))")) {
+            if (rs.next() && rs.getInt(1) > 0) {
+                return true;
+            }
+        } catch (SQLException e) {
+            logger.debug("[DBSYNCER][{}] cannot check the PROCESS privilege: {}", job.name, e.getMessage());
+        }
+        logger.warn("[DBSYNCER][{}] the sync account has no PROCESS privilege: cannot check for long-running"
+                + " statements before FLUSH TABLES WITH READ LOCK (only lock_wait_timeout applies)", job.name);
+        return false;
+    }
+
+    private static List<String> longQueries(Connection connection, int seconds) throws SQLException {
+        List<String> result = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT id, user, time, LEFT(info, 80)"
+                + " FROM performance_schema.processlist WHERE command NOT IN ('Sleep', 'Daemon', 'Binlog Dump',"
+                + " 'Binlog Dump GTID', 'Connect') AND info IS NOT NULL AND time >= ? AND id <> CONNECTION_ID()"
+                + " ORDER BY time DESC LIMIT 5")) {
+            statement.setInt(1, seconds);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.add("id=" + rs.getLong(1) + " user=" + rs.getString(2) + " " + rs.getLong(3) + "s ["
+                            + rs.getString(4) + "]");
+                }
+            }
+        }
+        return result;
     }
 
     private void unlockTables(Connection connection) {

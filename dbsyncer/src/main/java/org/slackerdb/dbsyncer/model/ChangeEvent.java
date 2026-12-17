@@ -7,7 +7,8 @@ import java.util.Set;
  * 一条逻辑变更。before/after 使用源列名；目标列映射在写入阶段完成。
  */
 public record ChangeEvent(Op op, String sourceSchema, String sourceTable, Map<String, Object> before,
-                          Map<String, Object> after, Set<String> missingColumns, long timestamp) {
+                          Map<String, Object> after, Set<String> missingColumns, long timestamp)
+        implements java.io.Serializable {
 
     public enum Op {
         INSERT, UPDATE, DELETE, TRUNCATE
