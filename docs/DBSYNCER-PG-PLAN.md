@@ -104,6 +104,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 2：`lag.seconds` 按源库提交时间计算，事件时间改用提交时间（第 10 节） |
 | 2026-12-17 | 第 3 节问题 3：大事务溢出到磁盘（第 11 节） |
 | 2026-12-17 | 第 3 节问题 4：无主键表 UPDATE/DELETE 按前镜像执行（第 12 节） |
+| 2026-12-17 | 第 3 节问题 5：运行期 DDL 调查完成，确认当前会静默丢数据，列出方案待用户选择（第 13 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -275,3 +276,73 @@ MySQL 共用了 `acceptBatch`（逻辑原样搬过去，只多了停止时关闭
 
 全部 PG 集成测试（10 个）与单元测试（92 个）通过。代价与 MySQL 相同：每个事件扫一遍目标表，
 大表上大量 UPDATE/DELETE 会慢，文档建议加主键或配置 `primaryKey`。
+
+## 13. 运行期 DDL：调查结果与方案（第 3 节问题 5，2026-12-17，待决定）
+
+### 13.1 pgoutput 实际发了什么
+
+用 SQL 接口（`pg_logical_slot_get_binary_changes`，`proto_version 1`）逐条解码 PG 18.7 的 pgoutput 消息：
+
+| 源库操作 | 流里看到的 |
+|---|---|
+| 任何 DDL 本身 | **什么都没有**。表结构变化只在该表下一次 DML 之前，以一条 Relation 消息出现（之后一直不写这张表就一直不知道） |
+| `ADD COLUMN b int`（无默认值） | 下次 DML 前 Relation 多一列 |
+| `ADD COLUMN c int DEFAULT 7` | 同上；**已有行在源库上变成 7，但没有任何行事件** |
+| `ADD COLUMN d float8 DEFAULT random()`（易变默认值，整表重写） | 同上；重写**不产生行事件**，已有行的随机值目标拿不到 |
+| `ALTER COLUMN b TYPE numeric USING b*2`（整表重写） | Relation 里类型 OID 变了；**已有行的值变了（40→80.0），没有行事件** |
+| `ALTER COLUMN TYPE varchar(20)→varchar(50)`、`numeric(10,1)→(12,3)` | 类型 OID 不变，只有 typmod 变（当前代码不解析 typmod，发现不了） |
+| `DROP COLUMN` | Relation 少一列 |
+| `RENAME COLUMN a TO a2` | Relation 里列名变了；消息里没有 attnum，**与"删一列再加一列"无法区分** |
+| `RENAME TABLE t TO t2` | Relation 的 relation id 不变，表名变了 |
+| 同一事务里 INSERT、ADD COLUMN、INSERT | 事务中间插一条新的 Relation，前后两段列数不同 |
+| `SET DEFAULT` / `SET NOT NULL` | 不可见；不影响同步（行事件里就是实际值） |
+| `DROP TABLE` | 什么都没有；表从 publication 里自动消失 |
+| `CREATE TABLE` | 什么都没有；不在 `FOR TABLE` 清单里，之后的写入也不发 |
+
+### 13.2 当前代码的行为：静默丢数据
+
+用一个临时集成测试复现（`ADD COLUMN c INT DEFAULT 7`，随后 INSERT 一行、UPDATE 一行，再重启）：
+
+1. 收到 Relation 后 WARN 并"放弃该表"，作业仍是 STREAMING；这张表的后续变更被丢弃，**但检查点照常前进、slot 照常 ACK**；
+2. 重启后启动校验发现目标少一列，作业 PAUSED，提示"修好目标结构后重启即可恢复"；
+3. 照提示手工给目标加列再重启：从已经前进的检查点继续，被丢弃的 INSERT/UPDATE **永久丢失**，已有行的 `c` 是 NULL（源库是 7）。
+
+`RENAME TABLE` 更隐蔽：新表名不在映射里，事件在写入端按"未映射的表"以 DEBUG 级别跳过，作业一直 STREAMING。
+
+不论选哪个方案，下面这些都要先修：不再推进越过"无法应用的变更"的检查点；`RENAME TABLE`、typmod 变化要能发现；
+README 8.1/8.2 的"修好后重启即可恢复"要改掉（实际是丢数据）。
+
+### 13.3 方案
+
+**方案 A：暂停，整作业 resync（最小、最稳）**
+
+收到与已知结构不同的 Relation（含改名、typmod）就在这个事务之前暂停，检查点停在上一个事务，提示 resync。
+- 优点：实现小；不会有任何不一致；与 PG 只能"整作业重灌"的现状一致。
+- 缺点：源库每次改表结构都要整作业重灌（大库代价高）；迁移脚本频繁的库基本不可用。
+
+**方案 B：自动跟随 + 按主键回填（推荐）**
+
+收到 Relation 后在事务边界改目标表：加列、删列、改类型（DuckDB `ALTER COLUMN TYPE`），然后对受影响的列**回填**：
+按主键从源库重新读这一列的当前值，`UPDATE` 目标。改列名按"删列 + 加列 + 回填"处理（结果正确，代价是整列重读）。
+- 为什么回填能收敛：流里此后该表的每个行事件都带整行新值，会覆盖回填值；之后再没被改过的行，回填读到的就是它的最终值。
+  回填期间源库新删的行在目标里找不到，跳过即可，稍后流里的 DELETE 会删掉它。
+- 解决了 13.1 里三种"源库值变了但没有行事件"（常量默认值、易变默认值、`USING` 改类型）。
+- 仍然暂停的情况：无主键表（无法按行回填）、改表名（目标表名按模板生成，自动改名容易撞名）、
+  DuckDB 无法完成的类型转换、主键列改类型（DuckDB 不允许）。
+- 代价：回填要整列读源表、整列更新目标，大表一次 `ADD COLUMN DEFAULT` 就是一次全表读写（DuckLake 上会产生大量文件）；
+  实现量中等（DDL 生成、回填、与 flush 互斥、崩溃恢复：回填做到一半重启要能继续）。
+
+**方案 C：单表自动重建**
+
+结构变化时只对这一张表 DROP/CREATE + 重新快照，其他表照常。
+- 难点：单表快照（时刻 T）与流的位置（P < T）之间的事件要重放到新快照上，INSERT 是 append，会撞主键或重复；
+  需要在追平前改成 upsert 模式、无主键表无法去重。README 4.1 明确不支持单表 resync，等于先做单表 resync。
+- 代价比 B 高，只在"表小、改结构频繁"时更划算。
+
+**方案 D：事件触发器捕获 DDL 文本（不推荐）**
+
+在源库装 `ddl_command_end` 事件触发器，把 DDL 文本写进一张同步的表，流里就能按顺序拿到 DDL（类似 MySQL）。
+- 需要超级用户建事件触发器（侵入源库），PG DDL 要翻译成 DuckDB；
+- 拿到 DDL 文本也解决不了易变默认值和 `USING` 表达式的值，仍然要回填；投入大、收益不比 B 多。
+
+无论选哪个，`DROP TABLE` 只能在下一次启动校验时发现（流里没有）；`CREATE TABLE` 不会自动纳入（publication 是表清单）。
