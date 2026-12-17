@@ -1,0 +1,78 @@
+12月 17 09:43:11 n1 systemd[1]: Stopping SlackerDB node (dbflink-sinker cluster test)...
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.717 INFO  lake - [CLUSTER] Stopping the member instance: shutdown
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.718 INFO  lake - [SERVER] Received stop request.
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.718 INFO  lake - [SERVER] Server will stop now.
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.754 INFO  lake - [SERVER] Server stopped.
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.764 INFO  lake - [CLUSTER] Stopped for demotion in 46 ms: plugins 0 ms, admin service, session monitor, protocol server 36 ms, sql history 0 ms, advertise 0 ms, connection pool (0 in use) 0 ms, rollback 0 ms, system connection 8 ms
+12月 17 09:43:11 n1 java[1314062]: 2026-12-17 09:43:11.766 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 stopped.
+12月 17 09:43:12 n1 systemd[1]: slackerdb.service: Main process exited, code=exited, status=143/n/a
+12月 17 09:43:12 n1 systemd[1]: slackerdb.service: Failed with result 'exit-code'.
+12月 17 09:43:12 n1 systemd[1]: Stopped SlackerDB node (dbflink-sinker cluster test).
+12月 17 09:43:12 n1 systemd[1]: slackerdb.service: Consumed 11.169s CPU time, 354.0M memory peak.
+12月 17 09:43:12 n1 systemd[1]: Started SlackerDB node (dbflink-sinker cluster test).
+12月 17 09:43:12 n1 java[1317938]: 2026-12-17 09:43:12.797 INFO  lake - [SERVER] SlackerDB server starting (PID:1317938)...
+12月 17 09:43:12 n1 java[1317938]: 2026-12-17 09:43:12.800 INFO  lake - [SERVER] VERSION: 0.2.3
+12月 17 09:43:12 n1 java[1317938]: 2026-12-17 09:43:12.800 INFO  lake - [SERVER] Build Time: 2026-12-17 09:37:37 +08:00
+12月 17 09:43:13 n1 java[1317938]: 2026-12-17 09:43:13.538 INFO  lake - [CLUSTER] Node starting: ClusterConfig[name=lake, nodeId=192.168.6.11:5432, address=192.168.6.11:5432, lease=s3://flink/f3/lake.lease.json, s3Endpoint=http://192.168.6.17:9000, s3Region=us-east-1, attachTimeout=PT4S, attachTimeoutMax=PT1M, demoteTimeout=PT5S, leaseUnreachableHalt=PT5M, leaseTtl=PT10S, leaseRenewInterval=PT2S, leaseDemoteAfter=PT6S, leaseRequestTimeout=PT3S, restAddress=192.168.6.11:18432, restToken=none, moraineExtension=/root/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension]
+12月 17 09:43:15 n1 java[1317938]: 2026-12-17 09:43:15.140 INFO  lake - [CLUSTER] Standby listener opened at 192.168.6.11:5432; forwarding to the primary.
+12月 17 09:43:15 n1 java[1317938]: 2026-12-17 09:43:15.142 INFO  lake - [CLUSTER] REST relay opened at 127.0.0.1:32827; forwarding to the primary.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.213 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.307 INFO  lake - [SERVER][STARTUP    ] Instance mounted at 'ducklake:rest:http://127.0.0.1:32827/lake'.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.310 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:rest:http://127.0.0.1:32827/sys).
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.350 INFO  lake - [CLUSTER] Standby listener closed.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.558 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.605 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.606 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.606 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.628 INFO  lake - [SERVER] Server is fully operational.
+12月 17 09:43:16 n1 java[1317938]: 2026-12-17 09:43:16.628 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 serves as a member of term 129 (primary 192.168.6.12:5432, join 482 ms).
+12月 17 11:17:23 n1 java[1317938]: 11:17:23.234 [lease-192.168.6.11:5432] WARN  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.11:5432 cannot reach the lease store: LeaseStoreException: cannot read s3://flink/f3/lake.lease.json <- ApiCallTimeoutException: Client execution did not complete before the specified timeout configuration: 3000 millis
+12月 17 11:17:25 n1 java[1317938]: 11:17:25.237 [lease-192.168.6.11:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.11:5432 reaches the lease store again after 2003 ms (1 failed requests)
+12月 17 11:17:29 n1 java[1317938]: 11:17:29.441 [lease-192.168.6.11:5432] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.11:5432 won term 130
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.442 INFO  lake - [CLUSTER] Stopping the member instance: term 130 was won
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.443 INFO  lake - [SERVER] Received stop request.
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.443 INFO  lake - [SERVER] Server will stop now.
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.447 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:40358 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.449 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:40358 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.485 INFO  lake - [SERVER] Server stopped.
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.486 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:58106 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.486 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:58106 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.526 WARN  lake - [SERVER] Finish COPY transaction failed.
+12月 17 11:17:29 n1 java[1317938]: java.sql.SQLException: Statement was closed
+12月 17 11:17:29 n1 java[1317938]:         at org.duckdb.JdbcUtils.createSQLException(JdbcUtils.java:137)
+12月 17 11:17:29 n1 java[1317938]:         at org.duckdb.JdbcUtils.createSQLException(JdbcUtils.java:129)
+12月 17 11:17:29 n1 java[1317938]:         at org.duckdb.DuckDBPreparedStatement.checkOpen(DuckDBPreparedStatement.java:1498)
+12月 17 11:17:29 n1 java[1317938]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:232)
+12月 17 11:17:29 n1 java[1317938]:         at org.duckdb.DuckDBPreparedStatement.execute(DuckDBPreparedStatement.java:390)
+12月 17 11:17:29 n1 java[1317938]:         at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+12月 17 11:17:29 n1 java[1317938]:         at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+12月 17 11:17:29 n1 java[1317938]:         at org.slackerdb.dbserver.server.PooledConnection$StatementHandler.invoke(PooledConnection.java:325)
+12月 17 11:17:29 n1 java[1317938]:         at jdk.proxy2/jdk.proxy2.$Proxy24.execute(Unknown Source)
+12月 17 11:17:29 n1 java[1317938]:         at org.slackerdb.dbserver.message.request.CopyDoneRequest.process(CopyDoneRequest.java:1117)
+12月 17 11:17:29 n1 java[1317938]:         at org.slackerdb.dbserver.server.PostgresServerHandler.channelRead(PostgresServerHandler.java:163)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:444)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.channel.AbstractChannelHandlerContext.access$600(AbstractChannelHandlerContext.java:61)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.channel.AbstractChannelHandlerContext$7.run(AbstractChannelHandlerContext.java:425)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.util.concurrent.AbstractEventExecutor.runTask(AbstractEventExecutor.java:173)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.util.concurrent.DefaultEventExecutor.run(DefaultEventExecutor.java:66)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.util.concurrent.SingleThreadEventExecutor$4.run(SingleThreadEventExecutor.java:998)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+12月 17 11:17:29 n1 java[1317938]:         at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+12月 17 11:17:29 n1 java[1317938]:         at java.base/java.lang.Thread.run(Thread.java:1583)
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.529 WARN  lake - [SERVER][CONN POOL  ]: Pool [DATABASE] Rollback before reuse failed (Connection was closed). Connection will be retired.
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.530 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:58104 error: java.sql.SQLException: Connection was closed
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.530 WARN  lake - [SERVER][PG PROTOCOL]: Connection /192.168.6.14:58104 error: java.util.concurrent.RejectedExecutionException: event executor terminated
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.886 INFO  lake - [CLUSTER] Stopped for demotion in 443 ms: plugins 0 ms, admin service, session monitor, protocol server 42 ms, sql history 0 ms, advertise 0 ms, connection pool (1 in use) 38 ms, rollback 0 ms, system connection 361 ms
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.932 INFO  lake - [SERVER][STARTUP    ] Instance started successful.
+12月 17 11:17:29 n1 java[1317938]: 2026-12-17 11:17:29.985 INFO  lake - [SERVER][STARTUP    ] moraine attach options: [META_MAINTENANCE_INTERVAL INTERVAL '10 minutes', META_MAINTENANCE_KIND 'routine', META_MAINTENANCE_AFTER_SNAPSHOTS 20000, META_MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN INTERVAL '1 hour', META_MAINTENANCE_FLUSH_INLINED_DATA true, META_MAINTENANCE_MERGE_ADJACENT_FILES true, META_MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN INTERVAL '1 hour']
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.508 INFO  lake - [SERVER][STARTUP    ] Instance mounted at DuckLake 'ducklake:moraine:s3://flink/f3/lake?rest_port=18432' with data path 's3://flink/f3/data/'.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.634 INFO  lake - [SERVER][STARTUP    ] System database mounted as 'sys' (ducklake:moraine:s3://flink/f3/lake_sys?rest_port=18432).
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.639 INFO  lake - [SERVER][STARTUP    ] Catalog 'lake' served over REST at http://192.168.6.11:18432/lake.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.640 INFO  lake - [SERVER][STARTUP    ] Catalog 'sys' served over REST at http://192.168.6.11:18432/sys.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.654 INFO  lake - [SERVER][STARTUP    ] TCP listener started on 192.168.6.11:5432
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.701 INFO  lake - [SERVER][STARTUP    ] Instance opened at 192.168.6.11:5432 successful.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.702 INFO  lake - [SERVER][STARTUP    ] Management server listener has been disabled.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.702 INFO  lake - [SERVER][DISCOVERY  ] Service discovery is handled by the cluster node.
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.702 INFO  lake - [SERVER] Server is fully operational.
+12月 17 11:17:30 n1 java[1317938]: 11:17:30.705 [cluster-role] INFO  o.s.dbmoraine.lease.LeaseManager - [LEASE] node 192.168.6.11:5432 is primary for term 130
+12月 17 11:17:30 n1 java[1317938]: 2026-12-17 11:17:30.705 INFO  lake - [CLUSTER] Node 192.168.6.11:5432 is primary for term 130 (attach 815 ms).

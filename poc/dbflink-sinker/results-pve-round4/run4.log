@@ -1,0 +1,38 @@
+2026-12-17 09:44:17 ROUND4 START
+2026-12-17 09:44:17 == R2a: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 09:44:56 R2a: job b48b61cdc429ae63bec5e18dba444e5c
+2026-12-17 09:45:07 R2a: data_inlining_row_limit __dbflink=0 check: MISSING
+2026-12-17 09:45:07 cancel leftover job b48b61cdc429ae63bec5e18dba444e5c dbflink-cluster-test append r2a (CANCELLING)
+2026-12-17 09:45:07 ABORT set, stopping: R2a: data_inlining_row_limit __dbflink=0 not found
+2026-12-17 09:45:09 ROUND4 DONE
+2026-12-17 09:47:28 ROUND4 START
+2026-12-17 09:47:28 == R2a: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 09:48:07 R2a: job 550f28cbabcf47b3ff3e7dd1090881ec
+2026-12-17 09:51:24 R2a: data_inlining_row_limit __dbflink=0 check: MISSING
+2026-12-17 09:51:24 cancel leftover job 550f28cbabcf47b3ff3e7dd1090881ec dbflink-cluster-test append r2a (CANCELLING)
+2026-12-17 09:51:24 ABORT set, stopping: R2a: data_inlining_row_limit __dbflink=0 not found
+2026-12-17 09:51:26 ROUND4 DONE
+2026-12-17 09:52:50 ROUND4 START
+2026-12-17 09:52:50 == R2a: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 09:53:54 R2a: job 0b4dbc112acf91521555d2e0e8d960ab
+2026-12-17 09:54:05 R2a: data_inlining_row_limit __dbflink=0 check: OK
+2026-12-17 09:54:05 R2a: job state RUNNING
+2026-12-17 10:46:06 R2a: job state FINISHED
+2026-12-17 10:46:29 R2a: state=FINISHED verify=PASS dur=3130477ms commits=105 inlined=0
+2026-12-17 10:46:29 == R2b: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 10:47:25 R2b: job 3a3823be895a6d11eedc42e758fb4858
+2026-12-17 10:47:25 R2b: job state RUNNING
+2026-12-17 11:17:31 R2b: job state RESTARTING
+2026-12-17 11:17:34 R2b: job state RUNNING
+2026-12-17 11:51:23 R2b: job state FINISHED
+2026-12-17 11:51:49 R2b: state=FINISHED verify=PASS dur=3837978ms commits=100 inlined=0
+2026-12-17 11:51:49 == R2c: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 11:56:57 R2c: PRECHECK FAILED: cluster not stable: need exactly 1 primary + 2 members with the same term, twice 30s apart
+2026-12-17 11:56:57 ABORT set, stopping: R2c: cluster not stable: need exactly 1 primary + 2 members with the same term, twice 30s apart
+2026-12-17 11:56:58 ROUND4 DONE
+2026-12-17 12:48:21 ROUND4 START
+2026-12-17 12:48:21 skip R2a (done)
+2026-12-17 12:48:21 skip R2b (done)
+2026-12-17 12:48:21 == R2c: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-17 12:49:18 R2c: job 6f8278554f0c64ebdb07beb5e7410160
+2026-12-17 12:49:18 R2c: job state RUNNING

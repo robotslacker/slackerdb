@@ -380,3 +380,45 @@ sinker 这边的两处修复：
 - **节点卡住**（n12 12:24 起、n13 22:35 起，都在 chaos 杀节点后）：没有线程栈无法定位。第 4 轮遇到时先 `jstack` 再重启。
 - **C5、C6 无效**是 runner 问题（漏参数、`env.sh` 缺 `URL1`），第 4 轮补跑。
 - **D**：90 分钟内前缀总大小净减约 84 MB；`target-size.txt` 为 0 是解析问题，以 `c1-file-stats.txt` 为准。
+
+## 第 4 轮（2026-12-17 09:44 起，进行中；12:51 快照）
+
+按第 4 版测试方案执行（sinker 修复 `df75454e: never commit staged rows that cannot be read back`，带
+`64793730` 的降级诊断）。环境沿用第 3 轮：前缀 `f3`、租约 2/6/10/3。driver 编译 `df75454e`，
+dbserver jar 逐台换到 n11–n13 并重启；sinker jar 换到 n4 的 `/opt/flink-test` 和 `/opt/flink-2.3.1/lib`，
+重新编译 `cluster-test.jar`。之后上游只有一笔无关的 `46238185` bundle 清理。
+
+**部署时发现并解决的问题**：重启 Flink 后，一个 **12-15 22:57 启动的旧 TaskManager（PID 259600）** 还在
+（`stop-cluster.sh` 没停掉它），R2a 两次都跑在旧 sinker 上（没有 `disableInlining`）→ 轮询 3 分钟仍查不到
+`data_inlining_row_limit | 0 | SCHEMA | __dbflink`，按文档停止。手工 `CALL ducklake_set_option(...)` 能成功、
+也能查到该行，确认 SQL 没问题。随后杀掉所有 JM/TM 干净启动（**2 TM / 16 slots**），并先把该 option 设成
+**100** 作标记：重新启动后 sinker 自己把它改回 **0**，检查通过。
+
+### 结果（到 12:51）
+
+| 用例 | 结果 | 耗时 | commits | inlined 日志行 |
+| --- | --- | --- | --- | --- |
+| R2a（50M，`--max-rows 500000`） | **PASS** | 3130.5 s（52.2 min） | 105 | 0 |
+| R2b（同上） | **PASS** | 3838.0 s（64.0 min） | 100 | 0 |
+| R2c | 12:48:21 起运行中 | — | — | — |
+| R3a/b/c、C5a/b、C6a/b | 未开始 | — | — | — |
+
+R2a、R2b 的 `verify` 全项通过（50,000,000 行、去重 id 相同、各列和、逐行内容、0 出错行、无遗留暂存表、状态表
+50,000,000）；`logs` 里 `ducklake_inlined_data` 计数 **0**。R2b 期间 11:17:31 有一次 RESTARTING→RUNNING（n13 卡住）。
+
+### 节点又卡住（这次有 jstack）
+
+- **n11**：09:38 重启后停在 term 128（n12 已是 term 129 主），`node.log` 不再更新；09:42–09:43 先取了
+  3 份 jstack（`jstack-n11-*.txt`），重启后加入 term 129。
+- **n13**：11:17:30 最后一条日志是 `Finish COPY transaction failed ... Failed to send DuckLake REST request
+  "POST /v1/lake/transactions/commit" ... Failed to read connection`，之后 1.5 小时无日志。R2c 的 precheck 在
+  11:56:57 失败，runner ABORT 停止（R2c 已 prepare 的目录为空）。12:47 先取 3 份 jstack
+  （`jstack-n13-*.txt`，每份约 61 KB）再重启，加入 term 130（n11 主、n12/n13 成员）；12:48:21 续跑，
+  R2a/R2b 跳过，R2c 开始（suite PID 596352）。
+
+### 本轮 runner
+
+`run_suite4.py`：只跑 R2×3、R3×3、C5×2、C6×2，不开 chaos，超时 **2 小时**；每个用例用 `cpu`（含 SILO
+192.168.6.17）和 SILO 上 `iostat -x 5` 采样（已装 sysstat）；每例记录 `logs | grep -c ducklake_inlined_data`
+（应为 0）；出现 `Row count mismatch` 就 cancel、保留暂存表、收证据后停止。原始数据（含两次 abort 的日志、
+jstack、node/journals）在 `poc/dbflink-sinker/results-pve-round4/`。
