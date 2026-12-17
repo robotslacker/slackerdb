@@ -90,7 +90,7 @@ GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- recommended: check for long statem
 * 8.4 uses `caching_sha2_password` by default. Without SSL, the JDBC URL needs `allowPublicKeyRetrieval=true`.
 * The binlog connection is not encrypted. Across an untrusted network, use a private link or a tunnel.
 * With `binlog_do_db`/`binlog_ignore_db` on the source, the synced databases must be allowed; otherwise the job fails at start.
-* Keep the source and dbserver clocks in sync (NTP): lag in seconds subtracts the source commit time from dbserver's clock.
+* Keep the source and dbserver clocks in sync (NTP): lag in seconds subtracts the source commit time from dbserver's clock (PostgreSQL sources too).
 
 [[dbsyncer-quickstart]]
 === Quick start

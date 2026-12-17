@@ -101,6 +101,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 全类型对比测试 `PostgresTypeMatrixIntegrationTest`（44 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
 | 2026-12-17 | 修复 T1–T9：快照与增量统一解码（`PgValues`），44 列三种 JVM 时区全部一致（第 8.1 节） |
 | 2026-12-17 | 第 3 节问题 1（快照点与复制起点不原子）：复现确认会丢事务，改用临时槽导出的快照修复（第 9 节） |
+| 2026-12-17 | 第 3 节问题 2：`lag.seconds` 按源库提交时间计算，事件时间改用提交时间（第 10 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -190,3 +191,37 @@ walsender 按同一个 LSN 比较跳过起点之前的提交，所以不缺也�
   （31160 行，全部一致）。
 
 全部 PG 集成测试（5 个）和单元测试（91 个）通过。
+
+## 10. 落后秒数与事件时间（第 3 节问题 2，2026-12-17）
+
+**问题**：PG 作业没有 `lag.seconds`（只有 MySQL 有）；事件时间（表状态的 `last_event_at`）是读到它的本机时间。
+
+**做法**：
+
+- 提交时间取自 pgoutput 的 Begin 消息（2000-01-01 起的微秒），同一事务的事件时间都用它；
+  `ChangeBatch.sourceTime` 带上它，lag 的计算与 MySQL 共用 `JobRuntime.lagSeconds`
+  （有未写入事件：按最早一个的提交时间；没有：追平记 0，否则按最近读到的事务）。
+- 追平（PG 没有 binlog 心跳）：两个信号。
+  1. keepalive：walsender 解码完、等新 WAL 时，若客户端确认位置落后，会发 keepalive；驱动只把接收 LSN 推到它带的位置。
+     最后一条数据消息之后接收 LSN 又前进了，就说明追平过。
+  2. 探测：本作业 walsender 的 `pg_stat_replication.sent_lsn >= pg_current_wal_flush_lsn()`。
+
+  只靠 keepalive 不够：关掉探测实测，源库空闲时启动后 20 秒、一次写入并写进目标后 11 秒才回到 0
+  （客户端确认位置已等于 walsender 发送位置时，walsender 不发 keepalive）。只靠探测也不够：源库持续写作业之外的表时，
+  `sent_lsn` 几乎总比当前 WAL 落后一点。两者都开时各场景都在毫秒级回到 0。
+
+**测试**：`PostgresLagIntegrationTest`
+
+| 场景 | 结果 |
+|---|---|
+| 启动后源库空闲 | 0 |
+| 一行在缓冲里等攒批（`flushIntervalMs` 8 秒） | 每次采样都等于提交至今的秒数（±1） |
+| 写进目标后 | 回到 0 |
+| 表状态 `last_event_at` | 与提交时刻相差 0–1 ms |
+| 源库每 5 ms 写一次作业之外的表，连续 8 秒采样 | 全是 0 |
+| 重启后源库空闲 | 0 |
+| 作业停着时提交一行，6 秒后启动 | 6（按提交时间，不是读到它的时间），写进目标后回到 0 |
+
+全部 PG 集成测试（6 个）与单元测试（92 个）通过。
+
+MySQL 的事件时间（`last_event_at`）仍是本机读到的时间，没有改：本机已删除 MySQL，无法回归；需要时再统一。

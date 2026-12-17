@@ -91,7 +91,7 @@ GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- 建议：快照加锁前检查长�
 * 8.4 默认用 `caching_sha2_password`。JDBC URL 不开 SSL 时要加 `allowPublicKeyRetrieval=true`。
 * binlog 连接不加密。源库与 dbserver 之间的网络不可信时，走专线或隧道。
 * 源库配置了 `binlog_do_db`/`binlog_ignore_db` 时，被同步的库必须在允许范围内，否则作业启动时报错。
-* 源库和 dbserver 的时钟要同步（NTP）：落后秒数用源库提交时间和 dbserver 本机时间相减。
+* 源库和 dbserver 的时钟要同步（NTP）：落后秒数用源库提交时间和 dbserver 本机时间相减（PostgreSQL 源库同样如此）。
 
 [[dbsyncer-quickstart]]
 === 快速开始

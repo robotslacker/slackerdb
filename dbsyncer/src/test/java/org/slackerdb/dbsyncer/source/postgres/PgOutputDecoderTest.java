@@ -91,7 +91,7 @@ class PgOutputDecoderTest {
             }
 
             @Override
-            public void onBegin(long finalLsn) {
+            public void onBegin(long finalLsn, long commitTimeMillis) {
             }
 
             @Override
@@ -188,5 +188,17 @@ class PgOutputDecoderTest {
         buffer.put((byte) 't');
         buffer.putInt(bytes.length);
         buffer.put(bytes);
+    }
+
+    @Test
+    void beginCommitTimestampIsMicrosecondsSince2000() {
+        assertEquals(java.time.Instant.parse("2000-01-01T00:00:00Z").toEpochMilli(),
+                PgOutputDecoder.pgTimestampToEpochMillis(0));
+        long micros = java.time.Duration.between(java.time.Instant.parse("2000-01-01T00:00:00Z"),
+                java.time.Instant.parse("2026-12-17T08:30:15.123456Z")).toNanos() / 1000;
+        assertEquals(java.time.Instant.parse("2026-12-17T08:30:15.123Z").toEpochMilli(),
+                PgOutputDecoder.pgTimestampToEpochMillis(micros));
+        assertEquals(java.time.Instant.parse("1999-12-31T23:59:59.999Z").toEpochMilli(),
+                PgOutputDecoder.pgTimestampToEpochMillis(-1));
     }
 }

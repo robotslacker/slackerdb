@@ -32,7 +32,8 @@ public final class PgOutputDecoder {
 
         void onTruncate(List<RelationInfo> relations, boolean cascade);
 
-        void onBegin(long finalLsn);
+        /** @param commitTimeMillis 事务在源库的提交时间（epoch 毫秒，源库时钟） */
+        void onBegin(long finalLsn, long commitTimeMillis);
 
         void onCommit(long endLsn);
 
@@ -168,9 +169,9 @@ public final class PgOutputDecoder {
 
     private void decodeBegin(ByteBuffer buffer, Callback callback) {
         long finalLsn = readInt64(buffer);
-        readInt64(buffer); // commit timestamp
+        long commitTime = pgTimestampToEpochMillis(readInt64(buffer));
         readInt32(buffer); // xid
-        callback.onBegin(finalLsn);
+        callback.onBegin(finalLsn, commitTime);
     }
 
     private void decodeCommit(ByteBuffer buffer, Callback callback) {
@@ -182,6 +183,13 @@ public final class PgOutputDecoder {
         // （INSERT 是 append，重放会撞主键）。
         callback.onCommit(endLsn);
     }
+
+    /** PostgreSQL 的时间戳是 2000-01-01 UTC 起的微秒数。 */
+    static long pgTimestampToEpochMillis(long pgMicros) {
+        return Math.floorDiv(pgMicros, 1000L) + PG_EPOCH_OFFSET_MILLIS;
+    }
+
+    private static final long PG_EPOCH_OFFSET_MILLIS = 946_684_800_000L;
 
     private Tuple readTuple(ByteBuffer buffer, RelationInfo relation) {
         Map<String, Object> row = new LinkedHashMap<>();

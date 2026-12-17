@@ -288,7 +288,7 @@ Base：`http://<host>:<port_x>/dbsyncer`
 | 字段        | 说明 |
 |-----------|----|
 | `bytes`   | 检查点与源库当前位点的差。PG 为 WAL 字节；MySQL 只在同一个 binlog 文件内可算，跨文件时省略 |
-| `seconds` | 仅 MySQL、`STREAMING` 时：最早一个尚未写入目标的事务在源库提交至今的秒数；目标已包含读到的全部事务、且源库空闲（收到 binlog 心跳，周期 5 秒）时为 `0`。提交时间取自 binlog（GTID 事件的 original commit timestamp，经从库复制时也是最初写入的时间），与 dbserver 本机时钟相减，两边时钟不同步会有偏差。数值包含攒批等待（`batch.flushIntervalMs`） |
+| `seconds` | `STREAMING` 时：最早一个尚未写入目标的事务在源库提交至今的秒数；目标已包含读到的全部事务、且读取端已追平时为 `0`。提交时间：MySQL 取自 binlog（GTID 事件的 original commit timestamp，经从库复制时也是最初写入的时间）；PostgreSQL 取自 pgoutput 的 Begin 消息。追平：MySQL 看 binlog 心跳（周期 5 秒）；PostgreSQL 看 walsender 等新 WAL 时发的 keepalive，源库完全空闲时再查本作业 walsender 的 `pg_stat_replication.sent_lsn` 是否已到当前 WAL（同一账号能看到自己的 walsender；看不到时只靠 keepalive，空闲时可能要十几秒才回到 0）。与 dbserver 本机时钟相减，两边时钟不同步会有偏差。数值包含攒批等待（`batch.flushIntervalMs`） |
 
 ### 4.1 resync
 
@@ -608,7 +608,7 @@ GRANT PROCESS ON *.* TO 'sync_user'@'%';
 - binlog 连接不使用 SSL，也不读 URL 里的 SSL 参数；`caching_sha2_password` 下认证缓存为空时（源库刚重启）
   binlog 连接也能认证，已验证。源库与 dbserver 之间不可信时请走专线或隧道。
 - 源端配置了 `binlog_do_db` / `binlog_ignore_db` 时，被同步的库必须在允许范围内，否则启动直接报错。
-- 源库与 dbserver 的时钟要同步（NTP）：`lag.seconds` 用源库提交时间与本机时间相减。
+- 源库与 dbserver 的时钟要同步（NTP）：`lag.seconds` 用源库提交时间与本机时间相减（PostgreSQL 同样适用）。
 
 ---
 

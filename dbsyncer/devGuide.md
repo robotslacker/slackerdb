@@ -184,7 +184,12 @@ api ─→ engine ─→ source
   收到心跳时补交最后一次），`BatchBuffer.take()` 在只有新位点时也返回，`JobRuntime.flushBuffer()`
   对空批只写位点检查点。PG 的空事务（pgoutput 对无关事务也发 BEGIN/COMMIT）走同一条路，并 ACK；
 - lag 秒数：`ChangeBatch.sourceTime` 是源库提交时间，`BatchBuffer` 记缓冲里最早事件的时间，
-  `JobRuntime.inFlightSourceTime` 记正在写入的那一批；都为空时看读取端是否追平（HEARTBEAT）；
+  `JobRuntime.inFlightSourceTime` 记正在写入的那一批；都为空时看读取端是否追平（MySQL：HEARTBEAT；
+  PG：`PostgresSource.caughtUp()`）。PG 的提交时间来自 Begin 消息，事件时间（`last_event_at`）也用它。
+  PG 追平有两个信号，缺一不可：驱动在 `read()` 里消化 keepalive、只推进 `getLastReceiveLSN()`，
+  所以"最后一条数据消息之后接收 LSN 又前进"说明 walsender 等过新 WAL（源库持续写别的表时靠它）；
+  但源库空闲时 keepalive 不来或不推进 LSN（实测启动后 20 秒、一次写入后 11 秒才回到 0），所以再查
+  `pg_stat_replication.sent_lsn >= pg_current_wal_flush_lsn()`（`PostgresLagIntegrationTest` 两种情况都测）；
 - MySQL 续传用检查点时刻的源表结构（`v$dbsync_schema`，DDL 事务里 `saveSourceLayouts`、开始流式前全量保存
   并记作业配置指纹）：`JobRuntime.withCheckpointLayouts()`；决定 resync 后必须换回源库当前结构
   （保存的结构里可能有已被删除的表，快照会失败）；

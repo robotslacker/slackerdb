@@ -1030,23 +1030,32 @@ public final class JobRuntime {
     }
 
     /**
-     * 目标数据落后源库多少秒（MySQL）：最早一个尚未提交到目标的事务，在源库提交至今的时间。
+     * 目标数据落后源库多少秒：最早一个尚未提交到目标的事务，在源库提交至今的时间。
      *
      * <ul>
      *   <li>有未提交的事件（缓冲中或正在写入）：按其中最早事务的源库提交时间；</li>
      *   <li>没有：目标已包含读到的全部事务。读取端已追平（收到心跳）记 0，否则按最近读到的事务计
      *       （读取端还在追历史 binlog）；</li>
      * </ul>
-     * 源库提交时间来自 binlog（GTID 事件的 original commit timestamp，没有时用事件头时间），
-     * 与本机时钟相减：两边时钟不同步时会有偏差，负值记 0。PG 暂不提供，返回 null。
+     * 源库提交时间：MySQL 来自 binlog（GTID 事件的 original commit timestamp，没有时用事件头时间），
+     * PostgreSQL 来自 pgoutput 的 Begin 消息；与本机时钟相减，两边时钟不同步时会有偏差，负值记 0。
+     * "已追平"：MySQL 看 binlog 心跳，PostgreSQL 看 walsender 的 keepalive（见 {@link PostgresSource#caughtUp()}）。
      */
     private Long lagSeconds() {
-        MySqlSource current = mysqlSource;
-        if (current == null) {
-            return null;
+        long now = System.currentTimeMillis();
+        long inFlight = inFlightSourceTime;
+        long oldest = buffer.oldestSourceTime();
+        MySqlSource mysql = mysqlSource;
+        if (mysql != null) {
+            return lagSeconds(now, inFlight, oldest, mysql.caughtUp(), mysql.lastReadSourceTime());
         }
-        return lagSeconds(System.currentTimeMillis(), inFlightSourceTime, buffer.oldestSourceTime(),
-                current.caughtUp(), current.lastReadSourceTime());
+        PostgresSource pg = source;
+        if (pg != null) {
+            // 有未写入的事件时不需要判断追平（还要访问源库）
+            boolean caughtUp = earliest(inFlight, oldest) <= 0 && pg.caughtUp();
+            return lagSeconds(now, inFlight, oldest, caughtUp, pg.lastReadSourceTime());
+        }
+        return null;
     }
 
     /** {@link #lagSeconds()} 的纯计算部分；时间均为 epoch 毫秒，0 表示没有。 */

@@ -60,6 +60,12 @@ public final class PostgresSource {
     private volatile long appliedLsn;
     /** {@code money} 的小数位数（{@code lc_monetary}），快照与增量解码共用。 */
     private volatile int moneyScale = 2;
+    /** 最近读完的事务在源库的提交时间（epoch 毫秒）；0 表示还没读到。 */
+    private volatile long lastReadSourceTime;
+    /** 最近一条数据消息之后驱动记录的接收 LSN；之后它再前进，只能是 walsender 的 keepalive。 */
+    private volatile long lastDataReceiveLsn;
+    /** 正在读的事务的源库提交时间（来自 Begin）；只在读线程里用。 */
+    private long pendingCommitTime;
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                           List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
@@ -92,6 +98,45 @@ public final class PostgresSource {
             logger.debug("[DBSYNCER][{}] lag query failed: {}", job.name, e.getMessage());
         }
         return null;
+    }
+
+    /** 最近读完的事务在源库的提交时间（epoch 毫秒）；0 表示还没读到。 */
+    public long lastReadSourceTime() {
+        return lastReadSourceTime;
+    }
+
+    /**
+     * 读取端是否已追平源库（lag 秒数在没有未写入事件时据此记 0）。
+     *
+     * <p>walsender 解码完全部 WAL、开始等新 WAL 时，若客户端确认的位置落后于它已发送的位置，会发一个
+     * keepalive（PG {@code WalSndWaitForWal}）。驱动在 {@code read()} 里消化 keepalive，只把接收 LSN
+     * 推到它带的位置；所以"最后一条数据消息之后接收 LSN 又前进了"就说明 walsender 等过新 WAL。
+     * 源库完全没有新 WAL 时 keepalive 不会推进 LSN（比如刚重连），这时查一次本作业 walsender 的
+     * {@code sent_lsn} 是否已到 {@code pg_current_wal_flush_lsn()}。</p>
+     */
+    public boolean caughtUp() {
+        PGReplicationStream current = stream;
+        if (current == null) {
+            return false;
+        }
+        if (current.getLastReceiveLSN().asLong() > lastDataReceiveLsn) {
+            return true;
+        }
+        int pid = replicationBackendPid;
+        if (pid <= 0) {
+            return false;
+        }
+        try (Connection connection = openProbeJdbc();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT sent_lsn >= pg_current_wal_flush_lsn() FROM pg_stat_replication WHERE pid = ?")) {
+            statement.setInt(1, pid);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        } catch (SQLException e) {
+            logger.debug("[DBSYNCER][{}] caught-up probe failed: {}", job.name, e.getMessage());
+            return false;
+        }
     }
 
     /** 删除作业时清理自动派生的 slot/publication；显式配置的名称不自动删除。 */
@@ -305,6 +350,7 @@ public final class PostgresSource {
                             .withStartPosition(LogSequenceNumber.valueOf(lsn))
                             .withStatusInterval(statusIntervalMillis(), TimeUnit.MILLISECONDS);
                     stream = builder.start();
+                    lastDataReceiveLsn = stream.getLastReceiveLSN().asLong();
                     connectedAt = System.currentTimeMillis();
                     logger.info("[DBSYNCER][{}] logical replication started at {} (slot={}, publication={})",
                             job.name, LogSequenceNumber.valueOf(lsn).asString(), replication.slot,
@@ -360,6 +406,7 @@ public final class PostgresSource {
             if (buffer == null) {
                 continue;
             }
+            lastDataReceiveLsn = current.getLastReceiveLSN().asLong();
             char messageType = (char) (buffer.get() & 0xFF);
             long[] commitEndLsn = {0};
             PgOutputDecoder.Callback callback = new PgOutputDecoder.Callback() {
@@ -368,8 +415,7 @@ public final class PostgresSource {
                     if (isAbandoned(relation)) {
                         return;
                     }
-                    events.add(ChangeEvent.insert(relation.schema, relation.table, after,
-                            System.currentTimeMillis()));
+                    events.add(ChangeEvent.insert(relation.schema, relation.table, after, pendingCommitTime));
                 }
 
                 @Override
@@ -379,7 +425,7 @@ public final class PostgresSource {
                         return;
                     }
                     events.add(ChangeEvent.update(relation.schema, relation.table, before, after, missing,
-                            System.currentTimeMillis()));
+                            pendingCommitTime));
                 }
 
                 @Override
@@ -387,8 +433,7 @@ public final class PostgresSource {
                     if (isAbandoned(relation) || skipNoPk(relation, "DELETE")) {
                         return;
                     }
-                    events.add(ChangeEvent.delete(relation.schema, relation.table, before,
-                            System.currentTimeMillis()));
+                    events.add(ChangeEvent.delete(relation.schema, relation.table, before, pendingCommitTime));
                 }
 
                 @Override
@@ -402,14 +447,15 @@ public final class PostgresSource {
                         if (isAbandoned(relation)) {
                             continue;
                         }
-                        events.add(ChangeEvent.truncate(relation.schema, relation.table,
-                                System.currentTimeMillis()));
+                        events.add(ChangeEvent.truncate(relation.schema, relation.table, pendingCommitTime));
                     }
                 }
 
                 @Override
-                public void onBegin(long finalLsn) {
+                public void onBegin(long finalLsn, long commitTimeMillis) {
                     // 事务最终 LSN；检查点用 Commit 的 end LSN（与它一致）。
+                    // 提交时间在 Begin 里就有：事件时间（表状态的 last_event_at）与 lag 秒数都用它。
+                    pendingCommitTime = commitTimeMillis;
                 }
 
                 @Override
@@ -419,8 +465,12 @@ public final class PostgresSource {
             };
             decoder.decode(messageType, buffer, callback);
             if (commitEndLsn[0] != 0) {
+                long sourceTime = pendingCommitTime;
+                if (sourceTime > 0) {
+                    lastReadSourceTime = sourceTime;
+                }
                 ChangeBatch batch = new ChangeBatch(new ArrayList<>(events),
-                        TxPosition.pg(commitEndLsn[0]));
+                        TxPosition.pg(commitEndLsn[0]), sourceTime);
                 consumer.accept(batch);
                 events.clear();
             }
