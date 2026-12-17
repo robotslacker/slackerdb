@@ -78,6 +78,7 @@ public class MainLayout extends AppLayout {
         addItem("dashboards", "nav.dashboards", DashboardsView.class, VaadinIcon.GRID);
         addItem("portals", "nav.portals", PortalsView.class, VaadinIcon.SHARE);
         addItem("scheduler", "nav.scheduler", SchedulerView.class, VaadinIcon.CALENDAR);
+        addItem("dbsyncer", "nav.dbsyncer", DbSyncerView.class, VaadinIcon.EXCHANGE);
     }
 
     private void addItem(String key, String labelKey, Class<? extends com.vaadin.flow.component.Component> route,
@@ -114,6 +115,7 @@ public class MainLayout extends AppLayout {
         navItems.get("dashboards").setEnabled(instance);
         navItems.get("portals").setEnabled(instance);
         navItems.get("scheduler").setEnabled(instance && capabilities != null && capabilities.hasEtl());
+        navItems.get("dbsyncer").setEnabled(instance && capabilities != null && capabilities.hasDbSyncer());
     }
 
     private static boolean capability(Capabilities capabilities, String name) {

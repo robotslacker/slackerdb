@@ -6,6 +6,7 @@ import org.slackerdb.common.discovery.NetworkAddressUtil;
 import org.slackerdb.dbmoraine.cluster.ClusterConfig;
 import org.slackerdb.dbmoraine.cluster.ClusterNode;
 import org.slackerdb.dbmoraine.cluster.PrimaryInstance;
+import org.slackerdb.dbmoraine.lease.LeaderInfo;
 import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
 import org.slackerdb.dbserver.server.DBInstance;
@@ -18,6 +19,8 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 把 dbmoraine 的 {@link ClusterNode} 接到 dbserver：节点每个任期新建一个 {@link DBInstance}，
@@ -34,7 +37,20 @@ public final class MoraineCluster {
         ClusterConfig config = ClusterConfig.from(MetadataMode.clusterProperties(configuration), local,
                 configuration.isDucklakeEnabled(), configuration.getDucklakeMeta(),
                 configuration.getDucklakePath(), configuration.getAccess_mode(), System.getenv());
-        return new ClusterNode(config, configuration.getBindHost(), configuration.getPort(),
+        AtomicReference<ClusterNode> node = new AtomicReference<>();
+        DBInstance.ClusterNodeView view = new DBInstance.ClusterNodeView() {
+            @Override
+            public String nodeId() {
+                return config.nodeId();
+            }
+
+            @Override
+            public Optional<LeaderInfo> primary() {
+                ClusterNode current = node.get();
+                return current == null ? Optional.empty() : current.leader();
+            }
+        };
+        node.set(new ClusterNode(config, configuration.getBindHost(), configuration.getPort(),
                 (preAttachSql, writeGate) -> {
                     DBInstance instance = new DBInstance(configuration);
                     instance.setExclusiveMode(true);
@@ -43,6 +59,7 @@ public final class MoraineCluster {
                     instance.setClusterAdvertisedByNode(true);
                     instance.setClusterRestServe(new DBInstance.ClusterRest(
                             restServeHost(configuration), config.restPort(), config.restToken()));
+                    instance.setClusterNodeView(view);
                     return wrap(instance, logger);
                 },
                 (preAttachSql, restBaseUrl, restToken) -> {
@@ -52,9 +69,11 @@ public final class MoraineCluster {
                     instance.setClusterPreAttachSql(preAttachSql);
                     instance.setClusterAdvertisedByNode(true);
                     instance.setClusterRestMember(new DBInstance.ClusterRest(restBaseUrl, 0, restToken));
+                    instance.setClusterNodeView(view);
                     return wrap(instance, logger);
                 },
-                () -> advertise(configuration, logger), logger);
+                () -> advertise(configuration, logger), logger));
+        return node.get();
     }
 
     private static PrimaryInstance wrap(DBInstance instance, Logger logger) {

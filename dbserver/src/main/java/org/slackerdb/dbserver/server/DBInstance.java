@@ -77,6 +77,8 @@ public class DBInstance {
     private ClusterRest clusterRestServe;
     /** 正在运行的 REST 服务地址（不含 catalog 路径），停机时用来停止服务。 */
     private String clusterRestListen;
+    /** 集群节点视图，见 {@link ClusterNodeView}；单机为 null。 */
+    private ClusterNodeView clusterNodeView;
 
     /**
      * REST 挂载或服务的参数。
@@ -2247,6 +2249,27 @@ public class DBInstance {
     /** 正因失去租约而停止，见 {@link #stopForDemotion()}。 */
     public boolean isClusterDemoting() {
         return clusterDemoting;
+    }
+
+    /**
+     * 本实例所在的集群节点，供管理接口 {@code /cluster} 显示：节点 ID 与当前主节点。
+     * 主节点可能在成员实例的生命周期内变化，所以每次现查。
+     */
+    public interface ClusterNodeView {
+        /** 本节点的 ID（租约里的 holder）。 */
+        String nodeId();
+
+        /** 当前主节点；选主期间为空。 */
+        java.util.Optional<org.slackerdb.dbmoraine.lease.LeaderInfo> primary();
+    }
+
+    /** 集群节点视图；单机为 null。 */
+    public ClusterNodeView getClusterNodeView() {
+        return clusterNodeView;
+    }
+
+    public void setClusterNodeView(ClusterNodeView view) {
+        this.clusterNodeView = view;
     }
 
     /** 集群：成员实例经 REST 挂载。 */

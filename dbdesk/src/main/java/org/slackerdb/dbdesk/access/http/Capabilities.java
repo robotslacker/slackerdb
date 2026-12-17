@@ -24,6 +24,7 @@ import java.util.Map;
  * @param role                  代理身份声明；dbproxy 为 {@code proxy}，dbserver 为 {@code null}
  * @param provisioning          代理的实例管理能力；dbserver 为 {@code null}
  * @param managementForwarding  代理是否声明了 {@code /<alias>} 管理转发
+ * @param cluster               dbserver 是 moraine 集群的节点时的声明；单机与代理为 {@code null}
  */
 public record Capabilities(
         int apiVersion,
@@ -39,13 +40,23 @@ public record Capabilities(
         Map<String, String> contracts,
         String role,
         Provisioning provisioning,
-        boolean managementForwarding) {
+        boolean managementForwarding,
+        Cluster cluster) {
 
     /** 功能开关（S-1 的 {@code features}）。 */
     public record Features(boolean dataService, boolean mcp, boolean plugins, boolean sqlRepl,
                            boolean copyOut, boolean sqlHistory, boolean apiHistory,
                            boolean definitions, boolean aiChat, boolean backupTasks,
-                           boolean logTail, boolean etl) {
+                           boolean logTail, boolean etl, boolean dbsyncer) {
+    }
+
+    /**
+     * 集群节点声明（{@code /capabilities.cluster}）：只有静态部分，角色与当前主节点看 {@code /cluster}。
+     *
+     * @param mode 目前只有 {@code moraine}
+     * @param node 本节点 ID
+     */
+    public record Cluster(String mode, String node) {
     }
 
     /**
@@ -80,6 +91,14 @@ public record Capabilities(
     /** 本控制台是否支持该服务端的契约版本。 */
     public boolean supportedApi() {
         return apiVersion == 1;
+    }
+
+    /**
+     * 是否显示"数据同步"菜单：本实例有 dbsyncer 能力，或者是集群节点（成员上没有这个能力，
+     * 页面说明同步在哪个主节点上运行；节点之后可能成为主节点）。
+     */
+    public boolean hasDbSyncer() {
+        return features.dbsyncer() || cluster != null;
     }
 
     /**

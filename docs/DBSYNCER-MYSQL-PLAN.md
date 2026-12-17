@@ -131,6 +131,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 源库重启、停机期间 DDL（第 8.6 节） |
 | 2026-12-16 | 大事务、FTWRL、无主键表、DECIMAL(65,30)（第 8.7 节） |
 | 2026-12-16 | 第二阶段集群模式：DuckLake 目标写法、换主续传、降级、SQLSTATE 分类；真实两节点集群换主通过；发现并规避 moraine 两个缺陷（第 8.8 节） |
+| 2026-12-17 | moraine 两个缺陷向上游提 issue #670/#671 与修复 PR #672/#673；第三阶段 dbdesk 数据同步页，单机与两节点集群（含换主）浏览器验收通过（第 8.9 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -324,3 +325,48 @@ dbsyncer 的规避：上面的净变化写法。同一批里不会删到本批�
 - 降级期间旧主节点的 binlog 连接在作业停下前可能还连着；与新主节点用同一个 `serverId`，MySQL 会断开旧的。
 - 调度器（scheduler）在成员节点上也运行（第 3 节问题 10），不在本轮范围。
 
+### 8.9 dbdesk 数据同步页（第三阶段，2026-12-17）
+
+**dbserver 管理口**
+
+- 新增 `GET /cluster`：单机返回 `{"mode":"single"}`；集群返回本节点 id、角色（`PRIMARY`/`MEMBER`/`UNKNOWN`）
+  和当前主节点（节点 id、PG 地址、任期，选主期间没有 `primary`）。主节点信息取自租约
+  （`ClusterNode.leader()`），每次请求现读，换主后立刻反映。
+- `/capabilities` 在集群节点上多一个 `cluster` 块（模式、节点 id）。
+- dbsyncer 未启用时 `GET /dbsyncer/status` 也有应答：`enabled:false` 加原因（未配置 / 集群成员，同步在主节点运行），
+  其余 `/dbsyncer/*` 仍是 404。dbdesk 据此区分"没装"与"在别的节点上"。
+
+**dbdesk**
+
+- `access/dbsyncer/DbSyncerClient`：状态、集群角色、作业列表/详情、运行历史、启动/resync/停止、校验、热加载；
+  非 2xx 抛带 `retMsg` 的本地化异常；校验配置的 400 当成结果（带 errors）而不是错误；旧服务端没有 `/cluster` 时按单机处理。
+- `ui/DbSyncerView`（菜单"数据同步"，路由 `dbsyncer`）：
+  - 顶部一行说明本节点在集群里的角色与同步在哪个节点运行：单机 / 集群主节点（任期）/ 集群成员（主节点 id 与 PG 地址）/ 选主中；
+  - 作业表：状态、模式、源库、落后秒数与字节数、读取/写入事件、检查点（有 GTID 集合时显示 GTID）、最近错误或失败的 DDL；
+    每行启动、停止、重新同步（二次确认，说明会删表重建并重新快照，MySQL 短暂持有 FTWRL）；
+  - 点选作业显示详情：目标、时间、位点与 GTID 集合、变更计数、各表快照进度、最近 20 次运行；
+  - 刷新、每 5 秒自动刷新（默认开）、校验配置、重新加载配置（确认框说明被删除的作业继续运行到手动停止）；
+  - 每次刷新都重读 `/cluster` 与 `/dbsyncer/status`：成员节点上只显示主节点在哪里、隐藏作业表；
+    成员接任主节点后页面自动切到主节点视图。
+- 菜单在 `features.dbsyncer` 为真或节点属于集群时可用（成员以后可能成为主节点）。
+- 中英文资源各加一节；运行历史里的 `RUNNING` 也有译文。
+
+**测试**
+
+| 用例 | 结果 |
+|---|---|
+| `ClusterStatusApiTest`（dbserver）：单机 `/cluster`、未启用时的 `/dbsyncer/status`、集群节点报告主节点与选主中 | 通过 |
+| `DbSyncerClientTest`（dbdesk，假 HTTP 服务）：作业解析、成员/选主/旧服务端、请求体、409 带 retMsg、校验 400、热加载与运行历史 | 7 个通过 |
+| dbdesk 全部单元测试（含 i18n 键一致、无硬编码中文、架构规则） | 216 个，0 失败（100 个浏览器用例无环境时跳过） |
+| `DbSyncerViewTest`（Playwright，真实两节点 dbserver + moraine 集群，MySQL 8.4 源表 200 行）：主节点上停止→启动→详情（表、运行历史、检查点）→停止→resync 取消/确认→校验配置；成员节点上显示主节点、隐藏作业表 | 通过；kill -9 主节点、旧主作为成员拉起后角色互换再跑一次，仍通过 |
+| `DbSyncerViewTest#memberPageFollowsAPrimaryChange`：页面开在成员上时 kill -9 主节点 | 通过：约 12 秒内页面切到主节点视图，作业续传到增量同步中 |
+| 同一组用例对单机 dbserver（`/cluster` 为 single） | 通过（成员相关用例跳过） |
+| 两次换主后源库与目标逐表比对（行数、`sum(n)`、`sum(id)`，含改主键） | 一致 |
+
+运行方式见 `DbSyncerViewTest` 的类注释：`-Ddbdesk.dbsyncer.ui.url`、`-Ddbdesk.dbsyncer.nodes=host:pg:管理端口,...`、
+`-Ddbdesk.dbsyncer.job`、`-Ddbdesk.dbsyncer.database`，换主用例另需 `-Ddbdesk.dbsyncer.killPrimary`。
+
+**未做 / 已知限制**
+
+- 成员节点只能显示主节点的 id 和 PG 地址：租约里没有主节点的管理端口，页面不能直接跳过去，需要用户另建连接。
+- 经 dbproxy 的 `/<database>` 转发连接时，`/cluster` 反映的是被转发到的那个实例，没有单独验证。

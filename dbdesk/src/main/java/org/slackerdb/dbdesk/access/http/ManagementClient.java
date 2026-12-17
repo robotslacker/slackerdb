@@ -71,7 +71,8 @@ public final class ManagementClient implements AutoCloseable {
                 bool(features, "logTail"),
                 // 调度能力已内置：服务端按配置决定是否声明；老服务端没有这个字段（解析为 false），
                 // 此时仍靠下面 plugins[].contributes.etl 的兼容分支来识别"调度插件"。
-                bool(features, "etl"));
+                bool(features, "etl"),
+                bool(features, "dbsyncer"));
 
         List<Capabilities.Plugin> plugins = new ArrayList<>();
         JsonNode pluginArray = root.path("plugins");
@@ -115,7 +116,15 @@ public final class ManagementClient implements AutoCloseable {
                 Map.copyOf(contracts),
                 text(root, "role"),
                 provisioning,
-                root.path("managementForwarding").isObject());
+                root.path("managementForwarding").isObject(),
+                cluster(root.path("cluster")));
+    }
+
+    private static Capabilities.Cluster cluster(JsonNode node) {
+        if (!node.isObject()) {
+            return null;
+        }
+        return new Capabilities.Cluster(text(node, "mode"), text(node, "node"));
     }
 
     /**
