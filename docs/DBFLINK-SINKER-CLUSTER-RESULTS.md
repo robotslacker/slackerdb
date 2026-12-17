@@ -511,3 +511,22 @@ sinker 每次 checkpoint 时各写入子任务同时建暂存表，正好触发�
   `round4-node-*.log`、`round4-journal-*.log`、`jstack-n11-*.txt`、`jstack-n13-*.txt`）。
 - 备注：`journalctl -u slackerdb` 的条目到 11:17:30 为止（之后的条目 journald 没再保留），`node.log` 完整
   （每台约 230–275 KB）。第 4 轮总耗时约 14.2 小时（09:44–00:02，其中 R2a 的两次旧 TM 误跑与排查约 8 分钟）。
+
+## 第 5 轮：换修复扩展时被 store format 阻塞（2026-12-18 00:30）
+
+按第 5 版方案（`d1e616fd`）换用修复了内联缺陷的 moraine 扩展（`/root/moraine_fix`，zip sha256 `076b3784…`，
+解压后 `6766d3108d180e4128424cfd4302777562da4b922ec3bf39b47bc9243f401eaf`）。
+三台停掉、旧扩展备份为 `moraine.duckdb_extension.round4`、换新扩展（三台 sha 都是 `6766d310…`）后启动 n1，attach f3 失败：
+
+```
+Attaching term 147 failed; giving the term up.
+Caused by: java.sql.SQLException: IO Error: Failed to attach DuckLake MetaData "__ducklake_metadata_lake"
+at path + "moraine:s3://flink/f3/lake"migration required: store format 14 predates this binary's minimum (16);
+migrate it up with Catalog::migrate ... Its SQL surface is moraine_migrate:
+SELECT * FROM moraine_migrate('s3://flink/f3/lake')
+```
+
+f3 的 store 是第 4 轮的 `a00c87ed…` 写的 **format 14**，新扩展最低要 **16**；v5 文档没提需要迁移。
+按 v5 第 4 步“出问题时换回旧扩展”回退了：恢复 `.round4`（三台 `a00c87ed…`），n1 主、n2/n3 成员（term 151），
+`alive` 三台都是快照号 41677。**第 5 轮尚未跑任何用例**，等研发确认：用 `moraine_migrate` 迁 f3（迁后旧扩展读不了）、
+或第 5 轮用新前缀 f4、或给能读 format 14 的扩展。证据：`poc/dbflink-sinker/results-pve-round5/blocker.txt`。
