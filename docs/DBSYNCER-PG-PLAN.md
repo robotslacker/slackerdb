@@ -107,6 +107,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 5：运行期 DDL 调查完成，确认当前会静默丢数据，列出方案待用户选择（第 13 节） |
 | 2026-12-17 | 用户决定先 A 后 B；方案 A 完成：结构变化一律暂停、不推进检查点，改表名/typmod/删列再加回/停机 DDL/无 DML 的 DDL 都能发现（13.4） |
 | 2026-12-17 | 方案 B 完成：能跟随的结构变化自动改目标表并按主键回填；没有 DML 的表用标记消息对齐流的位置（13.5） |
+| 2026-12-17 | 第 3 节问题 6：确认 README 的授权不够；改为先比对再修改，支持 DBA 预建 publication + 只读账号（第 14 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -395,3 +396,52 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
   - 跟随：加带默认值的列（2500 行，超过一个回填块）、事务内 DDL、放宽 varchar、`USING` 改类型（DuckDB 自己转不了）、
     删列再加回、改列名、无 DML 的整表重写、停机期间三种 DDL，每步比较源与目标的全部行与列；
   - 暂停：改表名（含不 resync 重启）、无主键表加带默认值的列、主键列被改写，resync 后恢复。
+
+## 14. 非超级用户权限（第 3 节问题 6，2026-12-17）
+
+### 14.1 实测（PG 18.7，账号 `LOGIN REPLICATION` + `SELECT`，不是表属主）
+
+| 操作 | 结果 |
+|---|---|
+| `CREATE PUBLICATION ... FOR TABLE` | `permission denied for database`；授了库的 `CREATE` 之后仍是 `must be owner of table` |
+| `ALTER PUBLICATION`（DBA 建的） | `must be owner of publication`，表清单相同也不行 |
+| `ALTER TABLE ... REPLICA IDENTITY FULL` | `must be owner of table` |
+| 建/删逻辑槽、复制连接、临时槽导出快照 | 可以（`REPLICATION`） |
+| `pg_logical_emit_message` | 可以（默认对 PUBLIC 开放） |
+| `pg_current_wal_lsn()`、`pg_replication_slots`、`pg_publication_tables`、`pg_attribute` | 可以 |
+| `pg_stat_replication.sent_lsn`（自己的 walsender） | **NULL**，要 `pg_read_all_stats` |
+
+旧代码的问题：
+
+- 不论 publication 是否已覆盖，每次启动都 `ALTER PUBLICATION ... SET TABLE`，所以 DBA 预建 publication 也没用，
+  只能给同步账号表的属主权限；而且显式配置的 publication 若和别的订阅共用，会被 `SET TABLE` 删掉别的表。
+- 无主键表每次都 `ALTER TABLE ... REPLICA IDENTITY FULL`，已经是 `FULL` 也要属主。
+- DBA 的 publication 只发部分操作、带行过滤或列清单时不检查，目标悄悄少数据。
+- 没有 `pg_read_all_stats` 时追平探测永远是 false，空闲源库上 `lag.seconds` 要等 keepalive 才归 0。
+- 只配了 publication（槽是派生的）时，删除作业不删槽，槽一直占住 WAL。
+
+### 14.2 修复
+
+- `ensurePublication`：先查 `pg_publication`（四种操作都要发布）和 `pg_publication_tables`（覆盖哪些表；
+  作业的表不能有 `rowfilter`，`pg_publication_rel.prattrs` 不能有列清单。最初逐列比对 `attnames`，停机期间删了列时
+  会把检查点结构里的旧列误判为漏发，改成只要有列清单就拒绝：之后加的列本来也不会被发布）。已覆盖就不改；缺表时显式名称只 `ADD TABLE`，派生名称
+  `SET TABLE`；`FOR ALL TABLES` 不改。
+- `applyReplicaIdentityFull`：`relreplident` 已是 `f` 就跳过。
+- 权限不足（SQLSTATE 42501）时报出要 DBA 执行的完整语句（`CREATE PUBLICATION ...`、`ALTER PUBLICATION ... ADD TABLE ...`、
+  `ALTER TABLE ... REPLICA IDENTITY FULL`）。
+- `caughtUp`：`sent_lsn` 为 NULL 时比较接收位置与 `pg_current_wal_flush_lsn()`，记一次 WARN 建议授 `pg_read_all_stats`。
+- `cleanupReplication`：槽和 publication 分开判断是否派生。
+
+### 14.3 用例
+
+`PostgresPermissionIntegrationTest`：表属于另一个 NOLOGIN 角色，同步账号只有 `REPLICATION` + `SELECT`。
+
+1. 没有 publication：失败，错误里有 `CREATE PUBLICATION` 和 `replication.publication`；
+2. DBA 的 publication 缺一张表：失败，错误里有 `ADD TABLE`；
+3. 改成 `FOR TABLES IN SCHEMA`（多覆盖一张作业之外的表）：不再改 publication；无主键表不是 `FULL`，失败；
+4. DBA 设好 `FULL`：快照、`lag.seconds` 归 0（没有 `pg_read_all_stats`）、增量（含无主键表和作业之外的表）；
+5. 没有 DML 的 `ADD COLUMN ... DEFAULT`：标记消息 + 回填；
+6. 停机写入后续传；授 `pg_read_all_stats` 后 resync，`lag.seconds` 5 秒内归 0；
+7. 删除作业：派生的槽删掉，DBA 的 publication 保留。
+
+第二个用例：publication 只发 `insert, update`、带 `WHERE`、带列清单，三种都启动失败；改正后正常启动。

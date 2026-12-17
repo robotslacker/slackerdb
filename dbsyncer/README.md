@@ -16,7 +16,7 @@
 
 ### 支持
 
-- PostgreSQL 18（必须是 18，在 18.7 上验证）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
+- PostgreSQL 18（必须是 18，在 18.7 上验证）：publication / slot 自动维护（也可用 DBA 预建的 publication，同步账号只读），快照 + WAL 增量，LSN 检查点；
 - MySQL 8.4 系列（只支持 8.4，在 8.4.13 上验证）：ROW binlog，快照 + binlog 增量；源库开了 GTID 时按 GTID 集合续传，
   否则按 `(file, position)`（见 6.1）；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
@@ -608,12 +608,45 @@ ALTER SYSTEM SET wal_level = 'logical';
 -- 修改后重启
 SHOW wal_level;
 
-ALTER ROLE sync_user WITH REPLICATION;
+ALTER ROLE sync_user WITH REPLICATION;            -- 复制连接、建/删复制槽
 GRANT USAGE ON SCHEMA public TO sync_user;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
+GRANT pg_read_all_stats TO sync_user;             -- 推荐：见下文"落后秒数"
 ```
 
-账号需要能创建 publication/slot；模块始终自动管理。无主键表自动执行 `REPLICA IDENTITY FULL`（需要是表的属主），不要在作业运行期间改掉它（见第 3 节）。
+publication 和无主键表的 `REPLICA IDENTITY FULL` 都要求**表的属主**（建 publication 还要库的 `CREATE` 权限），
+`REPLICATION` 和 `SELECT` 不够。两种做法任选其一：
+
+1. **同步账号是表的属主**（或是属主角色的成员）：publication 由模块自动建、自动维护，无主键表自动设 `FULL`。
+2. **DBA 事先建好，同步账号只读**（推荐给生产库）：由表属主或超级用户执行
+
+   ```sql
+   CREATE PUBLICATION sync_pub FOR TABLE public.orders, public.items;   -- 或 FOR TABLES IN SCHEMA public
+   ALTER TABLE public.items REPLICA IDENTITY FULL;                       -- 只对没有主键的表
+   ```
+
+   再在连接或作业里配置 `replication.publication: sync_pub`。
+
+启动时模块先比对、不够才修改：
+
+- publication 已覆盖作业的全部表时不做任何修改（可以多覆盖别的表，作业之外的表的变更会被忽略）；
+  缺表时，显式配置的 publication 只 `ADD TABLE`（可能和别的订阅共用，从不删表），自动派生的按作业的表 `SET TABLE`。
+- publication 必须发布 `insert, update, delete, truncate` 四种操作，不能对作业的表带行过滤（`WHERE`）或列清单（之后加的列也不会被发布），
+  否则目标会悄悄少数据，启动直接失败。
+- 无主键表已是 `FULL` 时不再执行 `ALTER TABLE`。
+- 权限不足时作业失败，错误里给出要请 DBA 执行的完整语句。
+
+不要在作业运行期间改掉 `REPLICA IDENTITY`（见第 3 节）。
+
+**落后秒数**：源库空闲时，模块查本作业 walsender 在 `pg_stat_replication` 里的 `sent_lsn` 判断是否已追平。
+没有 `pg_read_all_stats` 的非超级用户连自己的 walsender 也看不到 `sent_lsn`（是 NULL），模块退而比较接收位置，
+记一次 WARN；源库上有别的库或作业之外的表在写时，`lag.seconds` 可能要等一个 walsender keepalive 周期才归 0。
+
+**删除作业**时删掉自动派生的复制槽和 publication；显式配置的名称不删（只配了 publication 时，派生的槽照样删）。
+
+非超级用户（不是表属主、没有库的 `CREATE` 权限，DBA 预建 publication）的快照、增量、无主键表、运行期 DDL 跟随
+（标记消息 `pg_logical_emit_message` 对所有用户开放）、重启续传、resync 和删除作业，由
+`PostgresPermissionIntegrationTest` 覆盖。
 
 > PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
 

@@ -30,6 +30,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -99,6 +100,7 @@ public final class PostgresSource {
     private volatile PGReplicationStream stream;
     private volatile Connection replicationConnection;
     private volatile int replicationBackendPid;
+    private volatile boolean sentLsnHidden;
     private volatile long appliedLsn;
     /** {@code money} 的小数位数（{@code lc_monetary}），快照与增量解码共用。 */
     private volatile int moneyScale = 2;
@@ -188,10 +190,26 @@ public final class PostgresSource {
         }
         try (Connection connection = openProbeJdbc();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT sent_lsn >= pg_current_wal_flush_lsn() FROM pg_stat_replication WHERE pid = ?")) {
+                     "SELECT (SELECT sent_lsn FROM pg_stat_replication WHERE pid = ?), pg_current_wal_flush_lsn()")) {
             statement.setInt(1, pid);
             try (ResultSet rs = statement.executeQuery()) {
-                return rs.next() && rs.getBoolean(1);
+                if (!rs.next()) {
+                    return false;
+                }
+                long flushed = LogSequenceNumber.valueOf(rs.getString(2)).asLong();
+                String sent = rs.getString(1);
+                if (sent != null) {
+                    return LogSequenceNumber.valueOf(sent).asLong() >= flushed;
+                }
+                // 没有 pg_read_all_stats 时看不到 sent_lsn（自己的 walsender 也看不到）：退而比较接收位置，
+                // 只在源库确实没有新 WAL 时成立，其余靠 keepalive
+                if (!sentLsnHidden) {
+                    sentLsnHidden = true;
+                    logger.warn("[DBSYNCER][{}] cannot read sent_lsn from pg_stat_replication; lag.seconds"
+                            + " may take up to the walsender keepalive interval to reach 0 on an idle source."
+                            + " GRANT pg_read_all_stats TO the sync user to fix it.", job.name);
+                }
+                return current.getLastReceiveLSN().asLong() >= flushed;
             }
         } catch (SQLException e) {
             logger.debug("[DBSYNCER][{}] caught-up probe failed: {}", job.name, e.getMessage());
@@ -199,26 +217,38 @@ public final class PostgresSource {
         }
     }
 
-    /** 删除作业时清理自动派生的 slot/publication；显式配置的名称不自动删除。 */
+    /**
+     * 删除作业时清理自动派生的 slot/publication；显式配置的名称不自动删除（只配了 publication 时，
+     * 派生的槽照样删：留着会一直占住 WAL）。
+     */
     public static void cleanupReplication(SyncConfig.JobConfig job, SyncConfig.ConnectionConfig connection,
                                           Logger logger) {
-        if (connection == null || connection.type != SyncConfig.SourceType.POSTGRES
-                || job.replication.namesSpecified() || connection.replication.namesSpecified()) {
+        if (connection == null || connection.type != SyncConfig.SourceType.POSTGRES) {
+            return;
+        }
+        SyncConfig.ReplicationConfig names = ConfigMerge.replication(connection, job);
+        boolean dropSlot = !names.specified.contains("slot");
+        boolean dropPublication = !names.specified.contains("publication");
+        if (!dropSlot && !dropPublication) {
             return;
         }
         String publication = ReplicationNames.publication(job.name);
         String slot = ReplicationNames.slot(job.name);
         try (Connection jdbc = SourceConnections.open(connection)) {
-            try (PreparedStatement statement = jdbc.prepareStatement(
-                    "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=?")) {
-                statement.setString(1, slot);
-                statement.execute();
+            if (dropSlot) {
+                try (PreparedStatement statement = jdbc.prepareStatement(
+                        "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=?")) {
+                    statement.setString(1, slot);
+                    statement.execute();
+                }
+                logger.info("[DBSYNCER][{}] dropped PostgreSQL slot [{}]", job.name, slot);
             }
-            try (Statement statement = jdbc.createStatement()) {
-                statement.execute("DROP PUBLICATION IF EXISTS " + SqlIdentifiers.quote(publication));
+            if (dropPublication) {
+                try (Statement statement = jdbc.createStatement()) {
+                    statement.execute("DROP PUBLICATION IF EXISTS " + SqlIdentifiers.quote(publication));
+                }
+                logger.info("[DBSYNCER][{}] dropped PostgreSQL publication [{}]", job.name, publication);
             }
-            logger.info("[DBSYNCER][{}] dropped PostgreSQL publication [{}] and slot [{}]",
-                    job.name, publication, slot);
         } catch (Exception e) {
             logger.warn("[DBSYNCER][{}] cannot clean PostgreSQL replication objects: {}",
                     job.name, e.getMessage());
@@ -280,44 +310,136 @@ public final class PostgresSource {
         }
     }
 
+    /**
+     * 让 publication 覆盖作业的所有表。已有的 publication 先比对：覆盖了就不改（同步账号不是 publication 和表的
+     * 属主时也能用 DBA 预建的 publication），缺表才改。显式配置的 publication 可能和别的订阅共用：只加表、不删表；
+     * 自动派生的按作业的表 {@code SET TABLE}。
+     *
+     * <p>publication 只发部分操作、带行过滤或列清单时，目标会悄悄少数据：拒绝启动。</p>
+     */
     private void ensurePublication(Connection connection, String publication) throws SQLException {
-        List<String> tables = new ArrayList<>();
+        Map<String, String> tables = new LinkedHashMap<>();
         for (TableMapping mapping : mappings) {
-            tables.add(SqlIdentifiers.quote(mapping.source().schema) + "."
-                    + SqlIdentifiers.quote(mapping.source().table));
+            tables.put(mapping.source().schema + "." + mapping.source().table,
+                    SqlIdentifiers.quote(mapping.source().schema) + "." + SqlIdentifiers.quote(mapping.source().table));
         }
         if (tables.isEmpty()) {
             throw new SQLException("no target tables for publication");
         }
-        String tableList = String.join(", ", tables);
-        if (publicationExists(connection, publication)) {
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("ALTER PUBLICATION " + SqlIdentifiers.quote(publication)
-                        + " SET TABLE " + tableList);
-            }
-            logger.info("[DBSYNCER][{}] publication [{}] updated: {}", job.name, publication, tables);
-        } else {
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("CREATE PUBLICATION " + SqlIdentifiers.quote(publication)
-                        + " FOR TABLE " + tableList);
-            }
-            logger.info("[DBSYNCER][{}] publication [{}] created: {}", job.name, publication, tables);
+        boolean explicit = replication.specified.contains("publication");
+        String quoted = SqlIdentifiers.quote(publication);
+        Boolean allTables = publicationAllTables(connection, publication);
+        if (allTables == null) {
+            String sql = "CREATE PUBLICATION " + quoted + " FOR TABLE " + String.join(", ", tables.values());
+            executePrivileged(connection, sql, "create publication [" + publication + "]", sql);
+            logger.info("[DBSYNCER][{}] publication [{}] created: {}", job.name, publication, tables.keySet());
+            return;
         }
+        Set<String> published = publishedTables(connection, publication);
+        List<String> missing = new ArrayList<>();
+        for (Map.Entry<String, String> table : tables.entrySet()) {
+            if (!published.contains(table.getKey())) {
+                missing.add(table.getValue());
+            }
+        }
+        boolean extra = published.stream().anyMatch(table -> !tables.containsKey(table));
+        if (missing.isEmpty() && (explicit || allTables || !extra)) {
+            logger.info("[DBSYNCER][{}] publication [{}] already covers {}", job.name, publication, tables.keySet());
+            return;
+        }
+        String sql = explicit || allTables
+                ? "ALTER PUBLICATION " + quoted + " ADD TABLE " + String.join(", ", missing)
+                : "ALTER PUBLICATION " + quoted + " SET TABLE " + String.join(", ", tables.values());
+        executePrivileged(connection, sql, "update publication [" + publication + "]", sql);
+        logger.info("[DBSYNCER][{}] publication [{}] updated: {}", job.name, publication, tables.keySet());
     }
 
-    private boolean publicationExists(Connection connection, String publication) throws SQLException {
+    /** publication 不存在返回 null；存在时返回是否 {@code FOR ALL TABLES}。只发部分操作的直接报错。 */
+    private Boolean publicationAllTables(Connection connection, String publication) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM pg_publication WHERE pubname=?")) {
+                "SELECT puballtables, pubinsert, pubupdate, pubdelete, pubtruncate FROM pg_publication"
+                        + " WHERE pubname=?")) {
             statement.setString(1, publication);
             try (ResultSet rs = statement.executeQuery()) {
-                return rs.next();
+                if (!rs.next()) {
+                    return null;
+                }
+                if (!rs.getBoolean(2) || !rs.getBoolean(3) || !rs.getBoolean(4) || !rs.getBoolean(5)) {
+                    throw new SQLException("publication [" + publication + "] does not publish all of insert,"
+                            + " update, delete and truncate; the target would silently miss changes."
+                            + " Run ALTER PUBLICATION " + SqlIdentifiers.quote(publication)
+                            + " SET (publish = 'insert, update, delete, truncate').");
+                }
+                return rs.getBoolean(1);
             }
         }
     }
 
     /**
+     * publication 覆盖的表（含 {@code FOR TABLES IN SCHEMA} / {@code FOR ALL TABLES} 展开的）。作业的表带行过滤或
+     * 列清单时直接报错：目标会悄悄少行少列，之后加的列也不会被发布。
+     */
+    private Set<String> publishedTables(Connection connection, String publication) throws SQLException {
+        Set<String> result = new java.util.LinkedHashSet<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT t.schemaname, t.tablename, t.rowfilter IS NOT NULL,"
+                        + " EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid"
+                        + "  WHERE p.pubname = t.pubname AND r.prrelid = format('%I.%I', t.schemaname, t.tablename)"
+                        + "::regclass AND r.prattrs IS NOT NULL)"
+                        + " FROM pg_publication_tables t WHERE t.pubname = ?")) {
+            statement.setString(1, publication);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String table = rs.getString(1) + "." + rs.getString(2);
+                    result.add(table);
+                    if (!jobTable(table)) {
+                        continue;
+                    }
+                    if (rs.getBoolean(3)) {
+                        throw new SQLException("publication [" + publication + "] has a row filter on " + table
+                                + "; the target would silently miss rows. Remove the WHERE clause from the"
+                                + " publication.");
+                    }
+                    if (rs.getBoolean(4)) {
+                        throw new SQLException("publication [" + publication + "] has a column list on " + table
+                                + "; the target would silently miss columns. Publish the table without a column"
+                                + " list.");
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private boolean jobTable(String table) {
+        for (TableMapping mapping : mappings) {
+            if ((mapping.source().schema + "." + mapping.source().table).equals(table)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 执行要求属主权限的语句；权限不足时报出要请 DBA 执行的语句。 */
+    private void executePrivileged(Connection connection, String sql, String what, String dbaSql)
+            throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        } catch (SQLException e) {
+            if (!"42501".equals(e.getSQLState())) {
+                throw e;
+            }
+            throw new SQLException("cannot " + what + ": " + e.getMessage() + ". The sync user must own the"
+                    + " tables (and the publication), or their owner must run: " + dbaSql
+                    + (replication.specified.contains("publication") || !what.contains("publication") ? ""
+                    : " (then set replication.publication to that name)"), e.getSQLState(), e);
+        }
+    }
+
+    /**
      * 无主键表没有稳定行标识，PG 不会为 UPDATE/DELETE 提供 before image；设为 FULL 让逻辑复制
-     * 至少能下发旧行。作业级 {@code primaryKey} 覆盖不影响这里：它不是 PG 的行标识。
+     * 至少能下发旧行。已经是 FULL 的不再改（同步账号不是表属主时，由 DBA 事先设好）。
+     * 作业级 {@code primaryKey} 覆盖不影响这里：它不是 PG 的行标识。
      */
     private void applyReplicaIdentityFull(Connection connection) throws SQLException {
         for (TableMapping mapping : mappings) {
@@ -326,9 +448,18 @@ public final class PostgresSource {
             }
             String table = SqlIdentifiers.quote(mapping.source().schema) + "."
                     + SqlIdentifiers.quote(mapping.source().table);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("ALTER TABLE " + table + " REPLICA IDENTITY FULL");
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT relreplident FROM pg_class WHERE oid = ?::regclass")) {
+                statement.setString(1, table);
+                try (ResultSet rs = statement.executeQuery()) {
+                    if (rs.next() && "f".equals(rs.getString(1))) {
+                        continue;
+                    }
+                }
             }
+            String sql = "ALTER TABLE " + table + " REPLICA IDENTITY FULL";
+            executePrivileged(connection, sql, "set REPLICA IDENTITY FULL on " + mapping.source().qualifiedName()
+                    + " (a table without a primary key)", sql);
             logger.info("[DBSYNCER][{}] set REPLICA IDENTITY FULL on {}",
                     job.name, mapping.source().qualifiedName());
         }
