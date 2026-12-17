@@ -1,6 +1,6 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 5 版（2026-12-17，加了第 5 轮）。给执行测试的同事：先把**"第 4 轮"一节**做完（12:51 快照后修订：集群稳定性检查改用 `alive`，见第 4 轮开头），交回结果之后再做**"第 5 轮"**（换 moraine 扩展）。环境沿用第 3 轮（前缀 `f3`、租约 2 / 6 / 10 / 3 秒），其余各节是参考。
+状态：第 6 版（2026-12-18，第 5 轮改用新前缀 `f4`）。给执行测试的同事：第 4 轮已完成；**"第 5 轮"**按本版重做（第 1 次在换扩展时因 store format 被拦下，已回退，见结果文档）：新扩展打不开 `f3`，改用新前缀 `f4`，`f3` 不迁移、不动。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒；第 4 轮及以前前缀 `f3`，第 5 轮 `f4`），其余各节是参考。
 
 ## 第 5 轮：换上修复了内联缺陷的 moraine 扩展（第 4 轮全部做完之后再开始）
 
@@ -15,7 +15,10 @@
 sinker 的暂存 schema 已经关闭内联，所以这一轮**不是**在集群上验证修复本身（修复已在本地和 PR 的并发测试里验证过），
 而是回归：新扩展改动了提交路径，要确认正确性、换主和吞吐都没有变差。
 
-**扩展**：fork `poc-restapi` 分支（`0a853b2`，moraine v0.11.0 加上 #668、#669）的 Linux x86-64 CI 构建：
+**扩展**：fork `poc-restapi` 分支（`0a853b2`，moraine v0.11.0 加上 #668、#669）的 Linux x86-64 CI 构建。
+第 4 轮的扩展 `a00c87ed…` 早于 v0.11.0，所以这一轮换的不只是两处修复，还有 v0.11.0 本身的改动（与第 4 轮的对比要按版本升级看）。
+v0.11.0 起 store format 最低是 16，而 `f3` 是第 4 轮扩展写的 format 14，新扩展会拒绝打开（`migration required: store format 14 predates this binary's minimum (16)`）。
+**不要**对 `f3` 执行 `moraine_migrate`：迁移后第 4 轮的扩展就打不开 `f3` 了，回退会失去退路。第 5 轮改用新前缀 `f4`（新的 catalog、新的数据），`f3` 原样保留。
 
 | 项 | 值 |
 | --- | --- |
@@ -27,7 +30,7 @@ zip 里另有 `test-support/`，不用。
 
 **0. 第 4 轮全部结束**：没有作业在跑（Web UI 上没有 RUNNING 的作业），runner 已停。
 
-**1. 换扩展**（driver 上）。3 台都要换，先全部停掉，再按 3.4 节的顺序启动（n1 先成为主节点）。前缀、node.conf、数据、jar 都不变：
+**1. 换扩展、换前缀**（driver 上）。3 台都要换，先全部停掉，再按 3.4 节的顺序启动（n1 先成为主节点）。jar 和其余配置不变，只改 `node.conf` 里的前缀 `f3` → `f4`：
 
 ```bash
 cd /root/moraine_fix
@@ -38,10 +41,12 @@ E=.duckdb/extensions/v2.0.1/linux_amd64
 for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
 for ip in 11 12 13; do
   h=root@192.168.6.$ip
-  ssh $h "cp -n ~/$E/moraine.duckdb_extension ~/$E/moraine.duckdb_extension.round4"   # 留着旧扩展，需要时换回
+  ssh $h "cp -n ~/$E/moraine.duckdb_extension ~/$E/moraine.duckdb_extension.round4"   # 留着旧扩展，需要时换回（上次已备份过，-n 不会覆盖）
   scp -q moraine.duckdb_extension $h:$E/moraine.duckdb_extension
   ssh $h "echo \$(hostname) \$(sha256sum ~/$E/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 6766d3108d180e41
+  ssh $h "cp -n /opt/slackerdb/node.conf /opt/slackerdb/node.conf.round4; sed -i 's#/flink/f3/#/flink/f4/#g' /opt/slackerdb/node.conf; grep -c '/flink/f4/' /opt/slackerdb/node.conf"   # 应为 2（ducklake_meta、ducklake_path）
 done
+sed -i 's/^P=f3 /P=f4 /' /root/flink-test/env.sh; . /root/flink-test/env.sh; echo $P   # f4
 ssh root@192.168.6.11 'systemctl start slackerdb'
 until ssh root@192.168.6.11 "grep -q 'is primary for term' /opt/slackerdb/logs/node.log"; do sleep 2; done; echo "n1 is primary"
 for ip in 12 13; do ssh root@192.168.6.$ip 'systemctl start slackerdb'; sleep 30; done
@@ -49,6 +54,8 @@ role       # 只有一台 is primary；再到 n4 上执行 alive，3 台都要�
 ```
 
 Flink、sinker jar、测试工具都不用动。记下 3 台扩展的 sha256 和 `git log -1 --oneline`。
+n1 的 `node.log` 里如果还出现 `migration required`，说明 node.conf 没改到，停下来检查，不要迁移。
+`f4` 是空的 catalog，各用例照常自己建表；`data_inlining_row_limit` 由 sinker 在第一个作业启动时设上（第 2 步检查）。
 
 **2. 跑的用例**，都按第 4 节的固定步骤；表名 / sink.id 前面加 `m`，与以前各轮区分：
 
@@ -70,9 +77,11 @@ Flink、sinker jar、测试工具都不用动。记下 3 台扩展的 sha256 和
 - 提交重试的次数（`commit attempt N failed`）和第 4 轮同类用例对比。如果明显变多，或者出现第 6 节没列出的报错消息，把这些消息原样摘出来交回（#669 新增了"基于的快照已被清理就拒绝提交"，这类拒绝应当被重试并最终成功）。
 - C5 的吞吐比第 4 轮低 20% 以上，记下来报告；不算失败。
 
-**4. 出问题时换回旧扩展**：3 台都停掉，把 `moraine.duckdb_extension.round4` 拷回 `moraine.duckdb_extension`，按第 1 步的顺序启动，sha256 应为第 4 轮记下的值。
+**4. 出问题时换回旧扩展**：3 台都停掉，把 `moraine.duckdb_extension.round4` 拷回 `moraine.duckdb_extension`，
+把 `node.conf.round4` 拷回 `node.conf`（前缀回到 `f3`），`env.sh` 里的 `P` 改回 `f3`，按第 1 步的顺序启动，sha256 应为第 4 轮记下的 `a00c87ed…`。
+旧扩展打不开 `f4`（format 16），所以回退时前缀一定要一起换回。
 
-**5. 交回**：按第 8 节，结果放在 `poc/dbflink-sinker/results-pve-round5/`；版本一项写明扩展 sha256 `6766d310…`。
+**5. 交回**：按第 8 节，结果放在 `poc/dbflink-sinker/results-pve-round5/`；版本一项写明扩展 sha256 `6766d310…` 和前缀 `f4`。
 
 ---
 
