@@ -1,0 +1,115 @@
+# dbsyncer MySQL CDC 改进计划
+
+分支：`improve-dbsyncer-mysql`（2026-12-16 开始）
+
+## 1. 目标
+
+1. MySQL → slackerdb 的 CDC 同步完整可用：单机模式、集群模式（moraine 主节点）都要支持。
+2. dbdesk 能监控 dbsyncer，并能启动、停止、resync 作业。
+3. Flink：MySQL → slackerdb 的 Flink 全流程，等 dbflink-sinker 合入后再做，本轮只在文档里预留位置。
+4. 补齐文档：模块 README/devGuide、用户手册章节、测试记录。
+
+## 2. 范围与决定
+
+| 项 | 决定 |
+|---|---|
+| MySQL 版本 | 只支持 8.4 系列，不做更大的版本矩阵 |
+| 测试环境 | 本地 Homebrew `mysql@8.4` 专用实例（见第 6 节）；最终一轮在测试机上跑 |
+| 集群 | 只支持 moraine 集群，dbsyncer 只在主节点运行，换主后新主节点从检查点续传；直连模式（DIRECT，没有主节点）不支持 |
+| 检查点 | 本轮加入 GTID 检查点 |
+
+## 3. 现状问题
+
+已确认（读代码）：
+
+1. **重连计数不清零**：`MySqlSource.startWal` 的 `failures` 只增不减；作业累计断线 `reconnect.maxAttempts` 次就会 FAILED，即使中间一直重连成功。
+2. **事件时间取的是本机时间**：`ChangeEvent` 用 `System.currentTimeMillis()`，不是 binlog 事件头时间；没有"落后源库多少秒"这个指标，lag 只有同一 binlog 文件内的字节差，换文件后为 null。
+3. **大事务没有内存上限**：单个源事务的行事件全部攒在 `events` 里，`batch.maxBufferedEvents` 管不到。
+4. **停机期间的 DDL 会让表被静默放弃**：启动时结构不一致只打 WARN、放弃该表，不提示 resync；行事件按位置解码，没有表结构历史。
+5. **binlog 被清理没有明确报错**：检查点对应的 binlog 被 purge 后按普通断线重试，最终 FAILED，看不出需要 resync。
+6. **测试**：MySQL 端到端只有 1 个用例；作业 JDBC URL 写死内网地址（要另配 `dbsyncer.it.mysql.jdbcUrl`）。
+
+待在 8.4 上验证：
+
+7. **时区与精度**：DATETIME/TIMESTAMP 增量路径经 `java.util.Date` → `Timestamp`，没有任何时区处理，可能与快照值差一个时区偏移，并丢微秒。TIME、零日期、JSON、BIT、unsigned、字符集也要逐类型比对"快照值 == 增量值"。
+8. **`caching_sha2_password`**：8.4 默认认证；JDBC 先认证时服务端缓存是热的，binlog 客户端能连上。源库重启后由 binlog 客户端先重连（缓存是冷的、未开 SSL）是否失败需实测；binlog 连接目前不读 JDBC URL 的 SSL 参数。
+9. **`FLUSH TABLES WITH READ LOCK`**：有长查询时会挡住整个源库的写，没有设 `lock_wait_timeout`。
+
+集群（已确认）：
+
+10. 集群模式下每个节点（主节点和成员）都会构建 `DBInstanceX` 并启动 dbsyncer，不判断角色，结果是多节点同时消费同一份 binlog（scheduler 也一样）。
+11. 目标端依赖 DuckLake 没有的能力：建表带 `PRIMARY KEY`、UPDATE 用 `INSERT OR REPLACE`、主键校验查 `duckdb_constraints()`、状态表带主键。
+12. DuckLake 冲突是表级的；小数据内联（inlined data）有丢行风险（dbflink-sinker 已踩过）；`40001`/`40003`/`08006`/`25006` 都没有处理。
+
+dbdesk（已确认）：完全没有接入；`Capabilities` 不解析 dbserver 已返回的 `features.dbsyncer`。
+
+## 4. 方案
+
+### 4.1 单机（第一阶段）
+
+- 修 1–5；在 8.4 上验证 7–9，确认是问题就修。
+- GTID 检查点：源库开了 GTID 时以 `Executed_Gtid_Set` 为检查点（保留 file/pos 作展示和回退）；续传按 GTID 集合连接，源库主从切换后能接上。
+- 端到端用例：
+  - 全类型矩阵（快照值必须等于增量值）
+  - 各种 DDL（含 `FIRST`/`AFTER`）、停机期间的 DDL
+  - binlog 被清理
+  - 源库重启后重连（冷认证缓存）
+  - 大事务、无主键表
+  - stop/start/resync、GTID 续传
+- 测试 URL 只配一处。
+
+### 4.2 集群（第二阶段）
+
+- dbsyncer 只在主节点启动；成员节点不启动。主节点降级时停止作业，新主节点从湖里的检查点续传。
+- 目标写入去掉对主键约束的依赖：主键记在 dbsyncer 自己的元数据里；UPDATE/DELETE 改为 DELETE + INSERT（参照 dbflink-sinker）；状态表不建 PRIMARY KEY。
+- 关掉 dbsyncer 目标 schema 与 `sysaux` 的数据内联，或在提交后做行数校验。
+- 处理 `40001`/`40003`/`08006`/`25006`：可重试的就重试同一批；结果未知的（`40003`）按检查点判定。
+- dbsyncer 必须是其目标表的唯一写入者（文档写明）。
+- 单机模式保持现有行为与性能（INSERT append、本地 DuckDB 仍可用主键）。
+
+### 4.3 dbdesk（第三阶段）
+
+- `access/dbsyncer/DbSyncerClient` + `ui/DbSyncerView`，模式参照 `SchedulerClient`/`SchedulerView` 和 `ClusterView`（轮询、异步操作）。
+- 作业列表（状态、位点/GTID、落后秒数和字节数、计数、最近错误、失败的 DDL）、详情与运行历史。
+- 启动、停止、resync（二次确认）、自动刷新、校验配置、热加载。
+- 按 `features.dbsyncer` 显示菜单；中英文；Playwright 测试。
+- 集群下显示同步当前在哪个节点上运行。
+
+### 4.4 文档（贯穿，最后收尾）
+
+- 更新 `dbsyncer/README.md`、`dbsyncer/devGuide.md`。
+- 用户手册新增 dbsyncer 章节（`docs/zh_cn`、`docs/en`）：MySQL 8.4 准备清单、集群说明、dbdesk 操作。
+- 测试结果记在本文件或 `docs/` 下的测试记录里。
+
+## 5. 顺序
+
+单机修复与测试 → 集群适配 → dbdesk → 文档收尾。
+
+## 6. 本地 MySQL 8.4 测试实例
+
+```bash
+brew install mysql@8.4          # 8.4.13
+D=$HOME/work/mysql84-test       # 专用 datadir，不用 brew services
+B=/opt/homebrew/opt/mysql@8.4/bin
+$B/mysqld --defaults-file=$D/my.cnf --initialize-insecure
+$B/mysqld_safe --defaults-file=$D/my.cnf &
+$B/mysqladmin -uroot -p123456 -h127.0.0.1 -P3406 shutdown   # 停止
+```
+
+`my.cnf` 要点：`port=3406`、`bind-address=127.0.0.1`、`server_id=1`、`log_bin`、`binlog_format=ROW`、
+`binlog_row_image=FULL`、`gtid_mode=ON`、`enforce_gtid_consistency=ON`。
+账号：`root/123456`、`sync_user/sync_pw`（仅 REPLICATION + SELECT/RELOAD/SHOW VIEW），均为 `caching_sha2_password`；库 `jtls_sdc`。
+
+运行端到端测试：
+
+```bash
+mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncIntegrationTest \
+  -Ddbsyncer.it.mysql.url='jdbc:mysql://127.0.0.1:3406/' \
+  -Ddbsyncer.it.mysql.jdbcUrl='jdbc:mysql://127.0.0.1:3406/jtls_sdc?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&serverTimezone=UTC&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false'
+```
+
+## 7. 进展
+
+| 日期 | 事项 |
+|---|---|
+| 2026-12-16 | 建分支；现状梳理；本地 8.4.13 实例就绪；现有 MySQL 端到端用例在 8.4 + GTID 上通过（基线） |
