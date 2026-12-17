@@ -479,3 +479,35 @@ sinker 每次 checkpoint 时各写入子任务同时建暂存表，正好触发�
 | moraine 内联表登记的版本（#667 第 2 个原因） | morainedb/moraine#669 | 未合并；与 #668 互相独立，PR 里单独用它跑同一并发测试也是 10 轮全过 |
 
 **对本测试的结论**：sinker 的修复（`df75454e`：暂存 schema 关闭内联，提交时核对行数）完全避开了这个问题，第 4 轮 R2a、R2b 已验证；即使再出现读不全，行数核对也会让提交失败而不是静默缺行。sinker 不需要再改。其他依赖内联、会并发建表的写入方式（如 dbsyncer），要等上面的修复进入部署的 moraine。
+
+## 第 4 轮完成（2026-12-18 00:02）——10/10 PASS
+
+主套件第 4 轮按第 4 版方案（含 `145aadd3` 的 `alive` 修订）全部跑完：**10 个用例全部 `RESULT PASS`**，
+`ducklake_inlined_data` 日志计数全部为 0，没有 `Row count mismatch`，没有 ABORT。
+
+| 用例 | 结果 | 耗时 (s) | commits | restarts | inlined 日志行 |
+| --- | --- | --- | --- | --- | --- |
+| R2a | PASS | 3130.5 | 105 | 0 | 0 |
+| R2b | PASS | 3838.0 | 100 | 1 | 0 |
+| R2c | PASS | 4381.7 | 110 | 0 | 0 |
+| R3a | PASS | 3862.5 | 112 | 0 | 0 |
+| R3b | PASS | 5206.3 | 112 | 0 | 0 |
+| R3c | PASS | 5483.6 | 111 | 0 | 0 |
+| C5a | PASS | 4527.9 | 112 | 0 | 0 |
+| C5b | PASS | 5019.8 | 111 | 0 | 0 |
+| C6a | PASS | 5609.1 | 111 | 0 | 0 |
+| C6b | PASS | 5617.9 | 110 | 0 | 0 |
+
+- R2 ×3（第 3 轮发生缺行的 `--max-rows 500000` 写法）与 R3 ×3（`--checkpoint 10000` 写法）全部通过：
+  6 × 5000 万 = 3 亿行，verify 全项（行数、去重 id、各列和、逐行内容、无遗留暂存表、状态表）通过。
+- C5 ×2（upsert 2000 万，`--keys 5000000`）通过：第 3 轮 C5 的失败只是 runner 漏参数；修正后有效结果在这里。
+- C6 ×2（50M，走只连 n12 的 `URL1`）通过。
+- `data_inlining_row_limit | 0 | SCHEMA | __dbflink` 由 sinker 自己设上（先设 100 当标记，新作业启动后变成 0）。
+- R2b 有 1 次重启（11:17 的续约超时→halt→重启，见研发复核）；其余 restart 0。
+- 14:02:47 watcher 在 R2c 完成后换上 `alive` 版 precheck 的 runner（PID 620542），R3a→C6b 全部用它跑完；
+  `alive` 每次三次查询都返回快照号，期间没有误判、没有 ABORT。
+- 数据：`poc/dbflink-sinker/results-pve-round4/`（`results4/` 10 个用例，含 `verify.txt / logs.txt / dur.json /
+  exceptions.json / inlined-count.txt / cpu.log / iostat.log`、`results4.jsonl`、`run4.log`、`watcher4.log`、
+  `round4-node-*.log`、`round4-journal-*.log`、`jstack-n11-*.txt`、`jstack-n13-*.txt`）。
+- 备注：`journalctl -u slackerdb` 的条目到 11:17:30 为止（之后的条目 journald 没再保留），`node.log` 完整
+  （每台约 230–275 KB）。第 4 轮总耗时约 14.2 小时（09:44–00:02，其中 R2a 的两次旧 TM 误跑与排查约 8 分钟）。

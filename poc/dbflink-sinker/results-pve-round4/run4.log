@@ -36,3 +36,46 @@
 2026-12-17 12:48:21 == R2c: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
 2026-12-17 12:49:18 R2c: job 6f8278554f0c64ebdb07beb5e7410160
 2026-12-17 12:49:18 R2c: job state RUNNING
+2026-12-17 14:02:19 R2c: job state FINISHED
+2026-12-17 14:02:44 R2c: state=FINISHED verify=PASS dur=4381742ms commits=110 inlined=0
+2026-12-17 14:02:44 == R3a: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-17 14:02:47 ROUND4 START
+2026-12-17 14:02:47 skip R2a (done)
+2026-12-17 14:02:47 skip R2b (done)
+2026-12-17 14:02:47 skip R2c (done)
+2026-12-17 14:02:47 == R3a: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-17 14:03:48 R3a: job 3ecc4b2be70512153f935e81df4a6cdb
+2026-12-17 14:03:48 R3a: job state RUNNING
+2026-12-17 15:08:13 R3a: job state FINISHED
+2026-12-17 15:08:25 R3a: state=FINISHED verify=PASS dur=3862528ms commits=112 inlined=0
+2026-12-17 15:08:25 == R3b: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-17 15:09:39 R3b: job 888fe97fb7f36c02d4944c7254190fce
+2026-12-17 15:09:39 R3b: job state RUNNING
+2026-12-17 16:36:27 R3b: job state FINISHED
+2026-12-17 16:36:39 R3b: state=FINISHED verify=PASS dur=5206294ms commits=112 inlined=0
+2026-12-17 16:36:39 == R3c: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-17 16:37:43 R3c: job a037031e9e67cd8fa33a48ba11473081
+2026-12-17 16:37:43 R3c: job state RUNNING
+2026-12-17 18:09:07 R3c: job state FINISHED
+2026-12-17 18:09:33 R3c: state=FINISHED verify=PASS dur=5483622ms commits=111 inlined=0
+2026-12-17 18:09:33 == C5a: mode=upsert rows=20000000 --keys 5000000 --writers 4
+2026-12-17 18:10:49 C5a: job 759783e34f5f8e86a3693d6407f65953
+2026-12-17 18:10:50 C5a: job state RUNNING
+2026-12-17 19:26:18 C5a: job state FINISHED
+2026-12-17 19:26:47 C5a: state=FINISHED verify=PASS dur=4527851ms commits=112 inlined=0
+2026-12-17 19:26:47 == C5b: mode=upsert rows=20000000 --keys 5000000 --writers 4
+2026-12-17 19:27:43 C5b: job cb19a3bf67db7f3e197489a0c6bbbfd9
+2026-12-17 19:27:43 C5b: job state RUNNING
+2026-12-17 20:51:25 C5b: job state FINISHED
+2026-12-17 20:51:41 C5b: state=FINISHED verify=PASS dur=5019796ms commits=111 inlined=0
+2026-12-17 20:51:41 == C6a: mode=append rows=50000000 --parallelism 8 --writers 4
+2026-12-17 20:52:44 C6a: job bd29923a2abf6bbd6c8cfc0aa9531ff7
+2026-12-17 20:52:44 C6a: job state RUNNING
+2026-12-17 22:26:15 C6a: job state FINISHED
+2026-12-17 22:26:40 C6a: state=FINISHED verify=PASS dur=5609150ms commits=111 inlined=0
+2026-12-17 22:26:40 == C6b: mode=append rows=50000000 --parallelism 8 --writers 4
+2026-12-17 22:27:59 C6b: job 880b84d9aca721bede97f1bc7119d441
+2026-12-17 22:27:59 C6b: job state RUNNING
+2026-12-18 00:01:38 C6b: job state FINISHED
+2026-12-18 00:02:05 C6b: state=FINISHED verify=PASS dur=5617898ms commits=110 inlined=0
+2026-12-18 00:02:06 ROUND4 DONE
