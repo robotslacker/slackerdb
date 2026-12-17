@@ -1,6 +1,91 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 3 版（2026-12-16）。给执行测试的同事：照本文从头做到尾，把第 8 节要求的结果交回。
+状态：第 4 版（2026-12-17）。给执行测试的同事：第 4 轮**只做下面"第 4 轮"一节**，环境沿用第 3 轮（前缀 `f3`、租约 2 / 6 / 10 / 3 秒），其余各节是参考。
+
+## 第 4 轮：验证缺行修复，补齐 C5、C6
+
+第 3 轮的主套件已经回答了大部分问题，C 组的吞吐数据也够了（结果文档"第 3 轮完整结果的研发复核"）。
+剩下的是 `C2r500000a`、`C3cp10000a` 两例各少 3、4 行。研发已在 sinker 里做了两处修复：
+
+- 暂存 schema `__dbflink` 关闭 DuckLake 数据内联，暂存表的数据全部写成 Parquet；
+- 提交时核对读回的行数，不一致就回滚、作业失败（日志 `Row count mismatch`），不再把缺行的 checkpoint 记成已提交。
+
+dbserver 也带上了降级耗时和 halt 前线程栈的诊断（`64793730`）。
+
+**0. 停掉第 3 轮的补跑**。C1、C2、C3 的吞吐重跑不再需要。正在跑的用例 `flink cancel` 掉，runner 停掉。
+
+**1. 编译、部署**（driver 上）：
+
+```bash
+cd /root/slackerdb && git pull && git log --oneline -3     # 要能看到 "dbflink-sinker: never commit staged rows that cannot be read back"
+mvn -q -pl dbserver,dbflink-sinker -am package -DskipTests
+# 集群节点：逐台换 jar 重启，前缀、node.conf、数据都不变
+for ip in 11 12 13; do
+  scp -q dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar root@192.168.6.$ip:/opt/slackerdb/jlib/
+done
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl restart slackerdb'; sleep 60; done
+role       # 3 台都要出现，且只有一个 primary
+# Flink：换 sinker jar（lib 下和 /opt/flink-test 下各一份），重编测试工具，重启 Flink
+scp -q dbflink-sinker/target/slackerdb-dbflink-sinker-0.2.3.jar root@192.168.6.14:/opt/flink-test/
+scp -q tools/dbflink-sinker/cluster/*.java root@192.168.6.14:/opt/flink-test/
+ssh root@192.168.6.14 'cd /opt/flink-test && cp slackerdb-dbflink-sinker-0.2.3.jar /opt/flink-2.3.1/lib/ \
+  && rm -rf classes && mkdir -p classes && javac -proc:none -d classes -cp "/opt/flink-2.3.1/lib/*" *.java \
+  && jar cf cluster-test.jar -C classes . \
+  && /opt/flink-2.3.1/bin/stop-cluster.sh; /opt/flink-2.3.1/bin/start-cluster.sh'
+```
+
+记下 `git log -1 --oneline` 的输出。
+
+**2. 跑的用例**，都按第 4 节的固定步骤（prepare、提交、FINISHED 后 verify），**不开 chaos**：
+
+| 用例 | 参数 | 次数 | 表 / sink.id |
+|---|---|---|---|
+| R2 | 同 C2，`--max-rows 500000` | 3 | `r2a`、`r2b`、`r2c` |
+| R3 | 同 C3，`--checkpoint 10000` | 3 | `r3a`、`r3b`、`r3c` |
+| C5 | 第 7 节 C5（提交和 verify 都带 `--keys 5000000`） | 2 | `c5a`、`c5b` |
+| C6 | 第 7 节 C6（用 `URL1`；先在 n4 上 `check sql --url "$URL1" "SELECT 1"` 确认能连） | 2 | `c6a`、`c6b` |
+
+- 超时上限放宽到 **2 小时**：这一轮看的是正确性，第 3 轮 50M 行有时要 60 分钟以上。
+- 第一个用例 prepare 之后，作业跑起来前先确认内联已对暂存 schema 关闭（在 n4 上，`<主节点IP>` 用 `primary` 的结果）：
+
+  ```bash
+  check sql --url "jdbc:slackerdb://<主节点IP>:5432/lake" \
+    "SELECT option_name, value, scope, scope_entry FROM ducklake_options('lake') WHERE option_name = 'data_inlining_row_limit'"
+  ```
+
+  第一个作业跑起来之后，应当有一行 `data_inlining_row_limit | 0 | SCHEMA | __dbflink`。没有这一行就停下来报告。
+
+**3. 判定**：
+
+- verify `RESULT PASS`：通过。
+- 作业反复失败、日志里有 `Row count mismatch`：**新加的检查拦住了缺行**，不算通过也不算丢数。马上 `flink cancel`，**不要删 `__dbflink` 下的暂存表**，交回该用例的 `logs.txt`、`exceptions.json`、3 台节点同一时段的 node.log，以及：
+
+  ```bash
+  check sql --url "jdbc:slackerdb://<主节点IP>:5432/lake" \
+    "SELECT table_name, file_count, file_size_bytes FROM ducklake_table_info('lake') WHERE table_name LIKE 'stg_<表>%'"
+  ```
+
+- verify 少行而日志里没有 `Row count mismatch`：最严重，停下所有用例，按上一条收集后报告。
+- 每个用例结束后都 `logs <表> | grep -c "ducklake_inlined_data"` 记一下，应当是 0。
+
+**4. 节点卡住时先取线程栈**。第 3 轮 n12、n13 各有一次在 chaos 杀节点后整整几小时不写日志，进程和 5432 端口都还在。再遇到"node.log 超过 5 分钟没有新内容、进程还在"，**重启之前**在那台节点上：
+
+```bash
+pid=$(systemctl show -p MainPID --value slackerdb)
+for i in 1 2 3; do jstack $pid > /root/jstack-$(hostname)-$(date +%H%M%S).txt; sleep 10; done
+# 没有 jstack 时：kill -3 $pid，栈会写进 journalctl -u slackerdb
+```
+
+把这 3 个文件一起交回。同样，node.log 里出现 `Halting the process: detaching term …` 时，交回它前后的 node.log（新 jar 会在这之前打印 `Stopping for demotion: … took N ms` 和 `Threads at halt …`）。
+
+**5. 采样**：`cpu` 已包含 SILO（192.168.6.17）。每个用例期间另在 SILO 上开 `iostat -x 5 > iostat-<用例>.log`，用例结束后停掉。
+
+**6. 交回**：按第 8 节，结果放在 `poc/dbflink-sinker/results-pve-round4/`。
+
+---
+
+以下是第 3 版（第 3 轮）的内容，第 4 轮需要时参考。
+
 
 **第 3 轮**：与第 2 轮相同，只是租约参数从默认值改为 2 / 6 / 10 / 3 秒（3.4 节），报告里注明。第 2 轮的结果见结果文档。
 

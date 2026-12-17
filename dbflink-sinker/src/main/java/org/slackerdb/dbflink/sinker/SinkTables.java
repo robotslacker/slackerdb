@@ -118,6 +118,54 @@ final class SinkTables {
         }
     }
 
+    /**
+     * DuckLake only: turns data inlining off for the staging schema, so every staging and state
+     * table row is written to Parquet.
+     *
+     * <p>DuckLake keeps the rows of a small insert ("inlined") in the catalog instead of a data
+     * file; a staging table therefore ends with a few inlined rows whenever the last flush before
+     * a checkpoint is small. In the cluster test those inlined rows became unreadable
+     * ({@code Cannot open file "ducklake_inlined_data_…"}) and a replayed commit then moved the
+     * staging table without them. Staging tables live for one checkpoint, so inlining gains
+     * nothing there. Set once per schema (a no-op when already set); other schemas keep their
+     * setting.</p>
+     *
+     * @return {@code true} when the schema has inlining off after the call, {@code false} when
+     *         the database is not DuckLake
+     */
+    static boolean disableInlining(Connection c, String schema) throws SQLException {
+        String catalog;
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(
+                "SELECT database_name FROM duckdb_databases() WHERE database_name = current_database() "
+                        + "AND type = 'ducklake'")) {
+            if (!rs.next()) {
+                return false;
+            }
+            catalog = rs.getString(1);
+        }
+        String lit = Identifiers.literal(catalog);
+        for (int attempt = 1; ; attempt++) {
+            try (Statement s = c.createStatement()) {
+                try (ResultSet rs = s.executeQuery("SELECT value FROM ducklake_options(" + lit + ") "
+                        + "WHERE option_name = 'data_inlining_row_limit' AND scope = 'SCHEMA' AND scope_entry = "
+                        + Identifiers.literal(schema))) {
+                    if (rs.next() && "0".equals(rs.getString(1))) {
+                        return true;
+                    }
+                }
+                s.execute("CALL ducklake_set_option(" + lit + ", 'data_inlining_row_limit', 0, schema => "
+                        + Identifiers.literal(schema) + ")");
+                return true;
+            } catch (SQLException e) {
+                // several writers may race to set it; the losers get a commit conflict
+                if (attempt >= 5 || !SqlErrors.isRetryable(e)) {
+                    throw e;
+                }
+                sleep(100L * attempt);
+            }
+        }
+    }
+
     static List<String> stagingTables(Connection c, String stagingSchema, String sinkId) throws SQLException {
         List<String> names = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(

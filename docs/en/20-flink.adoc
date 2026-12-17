@@ -133,6 +133,8 @@ Kill the Flink TaskManager process while the job runs, then start it again (`bin
 . Each writer subtask buffers rows and writes them with `COPY ... FROM STDIN (FORMAT binary)` into its own staging table `__dbflink.stg_<sink.id>__c<n>__s<subtask>__<random>`. Users querying the target table do not see staging tables.
 . When a checkpoint completes, **one** committer merges the staging tables of all subtasks for that checkpoint into the target table in a single transaction, records them in the state table `__dbflink.ckpt_<sink.id>`, and drops them.
 . Before committing, it checks the state table and skips staging tables that are already recorded. Replays after recovery, or a COMMIT that took effect but whose result was lost, therefore never write twice.
+. The commit checks row counts: the rows read back must equal the rows each writer subtask recorded (the update count of each `INSERT` for append, a count of the staging tables for upsert). On a mismatch it rolls back and fails the job, so a checkpoint with missing rows is never recorded as committed.
+. On DuckLake, the sink turns data inlining off for the staging schema when it first connects (`data_inlining_row_limit = 0`, for that schema only), so small batches are written as Parquet files too. Staging tables live for one checkpoint, so inlining gains nothing, and inlined staging rows once became unreadable in the cluster test (see <<flink-troubleshooting>>).
 . For upsert, the same transaction first deletes every key touched in the checkpoint, then inserts the last change of each key (unless that change is a delete). Checkpoints are committed one by one in order, so later changes always win.
 
 The target table never has more than one writing transaction, which is exactly what DuckLake needs: on DuckLake, once one concurrent transaction updates or deletes from a table, every other transaction writing that table fails to commit.
@@ -654,6 +656,7 @@ Reference numbers (12-core macOS, dbserver and Flink in one process, an 8-column
 | `got a ... record but the sink has no primary key` | A DataStream converter returned an update or delete kind, but no primary key was declared
 | `failed to commit ... after N attempt(s)` | Commit retries ran out; the last reason follows. Usually the cluster was unavailable for a long time, or another program on DuckLake kept modifying the table. Once it recovers Flink commits again, still idempotently
 | `Staging table ... is missing and was never committed` | The staging table was dropped by hand, or another running job uses the same `sink.id`. Those rows are lost, and the job will not recover by itself: find the cause, then replay from an earlier savepoint, or accept the loss and restart with a new `sink.id`
+| `Row count mismatch: ... should hold N row(s) as written, but M were read back` | The database read back fewer (or more) staged rows than were written. The commit was rolled back and the staging tables are kept. The job fails and replays from the checkpoint, and keeps failing while the data stays unreadable. Nothing was recorded as committed, but the database needs looking into: keep the staging tables and the dbserver logs, and look for read errors such as `Cannot open file "ducklake_inlined_data_..."` at the same time
 | `COPY buffer exceeds 2 GB` | `sink.buffer-flush.max-bytes` is too large; lower it
 |===
 

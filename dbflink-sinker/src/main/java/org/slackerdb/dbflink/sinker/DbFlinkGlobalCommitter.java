@@ -35,7 +35,10 @@ import java.util.Set;
  * <p>Idempotent: the transaction records each staging table in {@code ckpt_<sinkId>} and drops it.
  * A replayed committable (after a failover, or a COMMIT whose result was lost) whose table is
  * recorded there is skipped. A staging table that is neither present nor recorded is an error:
- * its rows would be lost silently otherwise.</p>
+ * its rows would be lost silently otherwise. For the same reason the transaction checks that it
+ * read back exactly the rows each writer copied in ({@link DbFlinkCommittable#rows()}): the
+ * update count of each INSERT (append), or a count of the staging tables (upsert). A mismatch
+ * rolls the commit back and fails the job instead of recording the checkpoint as committed.</p>
  *
  * <p>Upsert (a primary key is set): the transaction deletes every key the checkpoint touches from
  * the target, then inserts the last change of each key unless that change is a delete. Flink
@@ -130,13 +133,18 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                         + " (staging_table, label, subtask, row_count, committed_at) VALUES ");
                 try (Statement s = c.createStatement()) {
                     if (options.upsert()) {
+                        checkStagedRows(s, todo);
                         upsert(s, target, todo);
                     }
                     for (int i = 0; i < todo.size(); i++) {
                         DbFlinkCommittable t = todo.get(i);
                         String staging = Identifiers.qualified(options.stagingSchema, t.stagingTable());
                         if (!options.upsert()) {
-                            s.execute("INSERT INTO " + target + " BY NAME SELECT * FROM " + staging);
+                            long inserted = s.executeLargeUpdate("INSERT INTO " + target + " BY NAME SELECT * FROM "
+                                    + staging);
+                            if (inserted != t.rows()) {
+                                throw rowsMismatch(List.of(t), inserted);
+                            }
                         }
                         record.append(i == 0 ? "" : ", ").append('(').append(Identifiers.literal(t.stagingTable()))
                                 .append(", ").append(t.label()).append(", ").append(t.subtask()).append(", ")
@@ -172,6 +180,41 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                 }
             }
         }
+    }
+
+    /**
+     * Upsert: the staging tables must hold exactly the rows their writers copied in. (Append
+     * checks the update count of each INSERT instead; an upsert inserts fewer rows than it reads.)
+     */
+    private void checkStagedRows(Statement s, List<DbFlinkCommittable> todo) throws SQLException {
+        StringBuilder sql = new StringBuilder("SELECT count(*) FROM (");
+        for (int i = 0; i < todo.size(); i++) {
+            sql.append(i == 0 ? "" : " UNION ALL ").append("SELECT 1 FROM ")
+                    .append(Identifiers.qualified(options.stagingSchema, todo.get(i).stagingTable()));
+        }
+        sql.append(")");
+        long expected = todo.stream().mapToLong(DbFlinkCommittable::rows).sum();
+        try (ResultSet rs = s.executeQuery(sql.toString())) {
+            rs.next();
+            long found = rs.getLong(1);
+            if (found != expected) {
+                throw rowsMismatch(todo, found);
+            }
+        }
+    }
+
+    /**
+     * The staging data read back does not match what the writers copied in: committing would
+     * lose rows (or add some) silently. Not retryable in place: the job fails, restores the
+     * checkpoint and replays the commit, and keeps failing while the staging data stays wrong;
+     * the staging tables are kept for inspection.
+     */
+    private IllegalStateException rowsMismatch(List<DbFlinkCommittable> tables, long found) {
+        long expected = tables.stream().mapToLong(DbFlinkCommittable::rows).sum();
+        return new IllegalStateException("Row count mismatch: " + options.stagingSchema + "." + tables
+                + " should hold " + expected + " row(s) as written, but " + found + " were read back. The commit "
+                + "was rolled back so no rows are lost silently; the staging tables are kept. The database "
+                + "lost or could not read part of the staged data.");
     }
 
     /** Applies the changes of one checkpoint's staging tables: delete every touched key, insert the survivors. */
@@ -246,6 +289,7 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
             try {
                 targetSchema = SinkTables.targetSchema(c, options);
                 SinkTables.ensureSchema(c, options.stagingSchema);
+                SinkTables.disableInlining(c, options.stagingSchema);
                 try (Statement s = c.createStatement()) {
                     s.execute("CREATE TABLE IF NOT EXISTS " + stateTable + " (staging_table VARCHAR, label BIGINT, "
                             + "subtask INTEGER, row_count BIGINT, committed_at TIMESTAMP WITH TIME ZONE)");

@@ -94,6 +94,8 @@ COMMIT;
 
 - **幂等依据是暂存表名**，不是 checkpoint id：有界作业每次运行都以 `Long.MAX_VALUE` 作为最后一个 checkpoint，用 checkpoint id 判重会把第二次运行的数据当成已提交。暂存表名带随机串，每次运行都不同。
 - `INSERT ... BY NAME`：Flink 没声明的目标列取默认值。
+- **核对行数**：追加时每条 `INSERT` 的影响行数必须等于 committable 记下的行数，upsert 时先统计暂存表行数。不等就抛 `Row count mismatch`（不可重试），事务回滚、作业失败，状态表不会记下缺行的暂存表。来由：集群第 3 轮测试中，提交第一次因 `Cannot open file "ducklake_inlined_data_…"` 失败，重放后提交“成功”却少了 3–4 行，而状态表按 committable 记了全数。
+- **暂存 schema 关闭数据内联**（仅 DuckLake）：写入端和提交者首次连接时，若暂存 schema 的 `data_inlining_row_limit` 不是 0，执行 `CALL ducklake_set_option(<catalog>, 'data_inlining_row_limit', 0, schema => '__dbflink')`（并发设置冲突时重试）。checkpoint 前最后一批很小时，暂存表尾部原本会内联在 catalog 里；上面的缺行就出在这部分。
 - **结果未知**（COMMIT 发出后连接断开、`08006`、换主）：换新连接重新执行整个过程，状态表决定是否已生效。
 - **可重试错误**：`08xxx`、`57P03`、`25006`、`40001`、`40P01`、`57P01`、`40003`（集群无法确认提交是否生效，下一次尝试先查状态表）、`72000`（快照被维护过期），以及 DuckLake `Failed to commit`、DuckDB `Conflict on ...`。在提交者内部退避重试 `sink.commit.max-retries` 次（默认 10，1 秒起、最长 30 秒）。Flink 自己的 `sink.committer.retries` 是立即重试、不退避，所以不依赖它。重试用完抛错，任务从最近 checkpoint 恢复，committable 由 Flink 重放，仍然幂等。
 - **状态表**：每个 sink 一张，只有它的提交者写，集群下也不会和别的 sink 冲突。

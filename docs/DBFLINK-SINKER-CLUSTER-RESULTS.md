@@ -351,3 +351,32 @@ runner 的 C5 参数加上 `--keys 5000000`；C1 八个和重新失败的用例�
    同一配置前后两次可从 670 s 到 3600 s 超时。C1w1b 日志累计提交行数 95.4M（应为 50M），有重启后重放重复提交记录。
 5. 研发在 `64793730` 加了降级 stop 的分步计时与 halt 前线程栈诊断，按复核要求**等当前补跑结束后**换新编译的 dbserver jar；
    测试方案 `cpu` 函数已把 SILO（192.168.6.17）加进采样，这一轮的 CPU 日志还没有它，之后要补。此外按复核建议还要加 `iostat -x 5`。
+
+## 第 3 轮完整结果的研发复核（2026-12-17）
+
+**结论**：主套件回答了故障恢复和 exactly-once 的问题（B4、B5b、B6 重试、B6b、B7 重试、B8 都通过，B5、B7 首次失败是超时，已提交的数据一致），C 组吞吐数据也够了。剩下要处理的只有两例缺行，C5、C6 也还没有有效结果。第 4 轮只跑这些，见测试方案"第 4 轮"。
+
+### 两例缺行：原因与修复
+
+`C2r500000a` 少 3 行，`C3cp10000a` 少 4 行。证据（`results/C3cp10000a/`；`results/C2r500000a/` 里的 verify 已被重试覆盖，日志还在）：
+
+1. 两例都只在第 1 或第 2 个 checkpoint 提交失败过一次：`ERROR: IO Error: Cannot open file "ducklake_inlined_data_<表 id>_<版本>"`，作业重启 1 次。
+2. 重启后同一个 checkpoint 重放，"committed 4 staging table(s), 458455 rows"，这个行数是 committable 里记的，不是实际插入的。
+3. 状态表记了 50,000,000 行，目标表少 3、4 行，没有重复、没有错行。缺的行数约等于每张暂存表 1 行。
+
+解释：写入子任务分批 `COPY` 进暂存表；checkpoint 前最后一批很小时，DuckLake 把这几行"内联"在 catalog 里（`ducklake_inlined_data_*`），不写 Parquet。这部分在第一次提交时读不出来，重放时暂存表只剩 Parquet 里的行，提交照常成功。根因在 DuckLake / moraine 的内联数据（可能与每 10 分钟的 `FLUSH_INLINED_DATA` 维护同时发生）；`RESTAPI-POC-PLAN.md` §5.3 记录过内联数据的另一个问题。
+
+sinker 这边的两处修复：
+
+- **提交时核对行数**：追加时每条 `INSERT ... SELECT` 的影响行数必须等于 committable 的行数；upsert 先统计暂存表行数。不一致就抛 `Row count mismatch`，事务回滚，作业失败并从 checkpoint 重放，状态表不会记下缺行的暂存表。即使数据库再读丢数据，也不会悄悄少行。
+- **暂存 schema 关闭数据内联**：DuckLake 上写入端和提交者首次连接时执行 `ducklake_set_option(<catalog>, 'data_inlining_row_limit', 0, schema => '__dbflink')`（已经是 0 就不做）。暂存表和状态表的数据全部写成 Parquet，不再碰内联数据；目标表和其他 schema 不受影响。
+
+本地单机和 DuckLake 下的测试：行数不符时回滚、目标表和状态表都不变、暂存表保留；关闭内联后暂存 schema 里 1 行的插入也写成数据文件，目标表仍按默认内联；sinker 全部 36 个测试通过。
+
+### 其他
+
+- **C 组耗时**：每次提交中位 5.8 s、约 12 万行，50M 行要 35–60+ 分钟。这是吞吐数据，不是缺陷，不再重跑。P4 零拷贝要不要做，等第 4 轮结束后按这些数据决定。
+- **C1w1b 日志累计 95.4M 行**：`logs` 按 sink.id 从 taskexecutor 日志里取行，补跑沿用了主套件的表名和 sink.id，两次运行的提交记录都被算进来了。以 verify 为准；第 4 轮每次用新名字。
+- **节点卡住**（n12 12:24 起、n13 22:35 起，都在 chaos 杀节点后）：没有线程栈无法定位。第 4 轮遇到时先 `jstack` 再重启。
+- **C5、C6 无效**是 runner 问题（漏参数、`env.sh` 缺 `URL1`），第 4 轮补跑。
+- **D**：90 分钟内前缀总大小净减约 84 MB；`target-size.txt` 为 0 是解析问题，以 `c1-file-stats.txt` 为准。

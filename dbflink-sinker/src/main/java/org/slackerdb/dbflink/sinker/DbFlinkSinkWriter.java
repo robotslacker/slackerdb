@@ -117,6 +117,7 @@ final class DbFlinkSinkWriter<IN>
             checkTargetKey();
         }
         SinkTables.ensureSchema(connection, options.stagingSchema);
+        SinkTables.disableInlining(connection, options.stagingSchema);
     }
 
     /**

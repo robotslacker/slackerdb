@@ -133,6 +133,8 @@ SELECT * FROM "__dbflink"."ckpt_quickstart_events" ORDER BY committed_at;
 . 每个写入子任务把数据攒批，用 `COPY ... FROM STDIN (FORMAT binary)` 写进自己的暂存表 `__dbflink.stg_<sink.id>__c<n>__s<子任务>__<随机串>`。暂存表对查询目标表的用户不可见。
 . checkpoint 完成后，**一个**提交者用一个事务把这个 checkpoint 所有子任务的暂存表并入目标表，在状态表 `__dbflink.ckpt_<sink.id>` 里记下这些暂存表，再删掉它们。
 . 提交前先查状态表：已经记录过的暂存表直接跳过。因此故障恢复后重放、或者 COMMIT 已执行但结果没返回，都不会重复写入。
+. 并入时核对行数：读回的行数必须等于写入子任务记下的行数（追加看每条 `INSERT` 的影响行数，upsert 统计暂存表行数）。不一致就回滚并让作业失败，不会把缺行的 checkpoint 记成已提交。
+. DuckLake 上，sink 首次连接时把暂存 schema 的数据内联关掉（`data_inlining_row_limit = 0`，只作用于这个 schema），小批量也写成 Parquet 文件。暂存表只活一个 checkpoint，内联没有好处，还曾在集群测试中读不出来（见 <<flink-troubleshooting>>）。
 . upsert 时，同一个事务先按主键删除这个 checkpoint 涉及的所有键，再插入每个键的最后一次变更（最后一次是删除的不插入）。checkpoint 按顺序逐个提交，所以后来的变更总是覆盖先前的。
 
 目标表任何时候只有一个写入事务，这正是 DuckLake 需要的：DuckLake 上只要有一个并发事务修改或删除了某张表，其他写这张表的事务都会提交失败。
@@ -653,6 +655,7 @@ SELECT count(*) FROM information_schema.tables WHERE table_schema = '__dbflink' 
 | `got a ... record but the sink has no primary key` | DataStream 的 converter 返回了更新、删除类型，但没有声明主键
 | `failed to commit ... after N attempt(s)` | 提交重试用完，后面跟着最后一次的原因。常见的是集群长时间不可用，或者 DuckLake 上其他程序持续修改这张表。恢复后 Flink 重新提交，仍然幂等
 | `Staging table ... is missing and was never committed` | 暂存表被手工删除，或者另一个运行中的作业用了相同的 `sink.id`。这些行已经丢失，作业不会自己恢复：查清原因，从更早的 savepoint 重放，或接受丢失后换一个新的 `sink.id` 重新启动
+| `Row count mismatch: ... should hold N row(s) as written, but M were read back` | 数据库读回的暂存数据比写入时少（或多），提交已回滚，暂存表保留。作业会失败并从 checkpoint 重放，数据一直读不全时会反复失败。数据没有被记成已提交，但需要排查数据库：保留暂存表和 dbserver 日志，查看同一时间有没有 `Cannot open file "ducklake_inlined_data_..."` 之类的读错误
 | `COPY buffer exceeds 2 GB` | `sink.buffer-flush.max-bytes` 设得太大，调小
 |===
 
