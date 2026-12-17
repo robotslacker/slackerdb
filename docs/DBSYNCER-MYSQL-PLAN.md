@@ -113,3 +113,27 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 日期 | 事项 |
 |---|---|
 | 2026-12-16 | 建分支；现状梳理；本地 8.4.13 实例就绪；现有 MySQL 端到端用例在 8.4 + GTID 上通过（基线） |
+| 2026-12-16 | 全类型对比测试 `MySqlTypeMatrixIntegrationTest`（38 列 × 快照/增量 INSERT/增量 UPDATE）：结果见第 8 节 |
+
+## 8. 全类型对比结果（修复前，2026-12-16）
+
+每列一张表、一个作业；作业 URL 只带 README 推荐参数；插入会话时区 `+08:00`；MySQL 服务器时区为本机（America/Vancouver）。
+JVM 时区分别为 America/Vancouver、Asia/Shanghai、UTC。
+
+通过（三条路径都等于预期）：有符号整数、`TINYINT UNSIGNED`、`MEDIUMINT UNSIGNED`、DECIMAL（含无精度、38 位）、
+FLOAT、DOUBLE、`BIT(1)`、CHAR/VARCHAR（含 emoji、latin1、gbk）、TEXT/LONGTEXT、ENUM、SET、BINARY/VARBINARY/BLOB。
+
+| # | 列类型 | 现象 | 根因 |
+|---|---|---|---|
+| T1 | `DATETIME` / `DATETIME(6)` | 增量值按 JVM 时区偏移（Shanghai JVM 下 +8h，`9999-12-31 23:59:59` 变成 `10000-01-01`），且只保留毫秒；快照正确 | binlog 值经 `java.util.Date` 转换 |
+| T2 | `DATE` | JVM 时区为负偏移时增量值少一天；快照正确 | 同 T1 |
+| T3 | `TIMESTAMP` | 快照取 MySQL 服务器时区的墙钟，增量取 JVM 时区的墙钟；两者时区不同时不一致，且都不是 UTC | 快照与增量各自隐式换算时区 |
+| T4 | `TIME` | 负值或超过 24h 时**快照直接失败，整个作业 FAILED**；值还被时区换算过 | JDBC `getObject` 返回 `java.sql.Time` |
+| T5 | `YEAR` | **快照失败，作业 FAILED** | 驱动默认 `yearIsDateType=true`，返回日期 |
+| T6 | `SMALLINT/INT/BIGINT UNSIGNED` | **快照失败，作业 FAILED**（目标类型选小了，超出范围） | JDBC `TYPE_NAME` 带 ` UNSIGNED` 后缀，`TypeMapper` 匹配不上 |
+| T7 | `TINYINT(1)` | 目标是 BOOLEAN（README 写 TINYINT），值 5 变成 true（丢数据） | 驱动默认 `tinyInt1isBit=true` 把它报成 BIT |
+| T8 | `BIT(n>1)` | 快照写入原始字节，增量写入十进制数，两者都不是 README 说的位串文本 | 两条路径各自处理 |
+| T9 | `JSON` | 快照是 MySQL 规范文本（带空格），增量是紧凑文本 | 两条路径各自处理 |
+| T10 | `GEOMETRY` | 增量写入失败，作业 PAUSED | 解码器把几何字节当字符串 |
+
+未覆盖：零日期（`0000-00-00`）、`DECIMAL(65,30)` 截断，后续单独加用例。

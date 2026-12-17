@@ -18,17 +18,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 默认用 {@code jtls_sdc}，测试只创建/删除带唯一前缀的表，不动库里的其它对象。</p>
  *
  * <p>默认不进回归（Surefire 按 {@code integration} tag 排除）。可用系统属性覆盖：
- * {@code dbsyncer.it.mysql.url / .user / .password / .db}。</p>
+ * 见 {@link MySqlIt}。</p>
  */
 @Tag("integration")
 class MySqlSyncIntegrationTest {
 
-    private static final String SERVER_URL = IntegrationSupport.property("dbsyncer.it.mysql.url",
-            "jdbc:mysql://192.168.183.147:3406/?connectTimeout=5000&socketTimeout=10000"
-                    + "&allowPublicKeyRetrieval=true&useSSL=false");
-    private static final String USER = IntegrationSupport.property("dbsyncer.it.mysql.user", "root");
-    private static final String PASSWORD = IntegrationSupport.property("dbsyncer.it.mysql.password", "123456");
-    private static final String DATABASE = IntegrationSupport.property("dbsyncer.it.mysql.db", "jtls_sdc");
+    private static final String SERVER_URL = MySqlIt.SERVER_URL;
+    private static final String USER = MySqlIt.USER;
+    private static final String PASSWORD = MySqlIt.PASSWORD;
+    private static final String DATABASE = MySqlIt.DATABASE;
 
     @Test
     void snapshotThenCdcAppliesDmlAndDdl() throws Exception {
@@ -159,10 +157,7 @@ class MySqlSyncIntegrationTest {
     }
 
     private static String config(String prefix, String jobName, String targetSchema) {
-        String jdbcUrl = "jdbc:mysql://192.168.183.147:3406/" + DATABASE
-                + "?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8"
-                + "&serverTimezone=UTC&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false";
-        String url = IntegrationSupport.property("dbsyncer.it.mysql.jdbcUrl", jdbcUrl);
+        String url = MySqlIt.JOB_URL;
         return """
                 version: 1
                 defaults:
