@@ -473,6 +473,6 @@ sinker 每次 checkpoint 时各写入子任务同时建暂存表，正好触发�
 |---|---|---|
 | DuckLake 缓存错误的 catalog | duckdb/ducklake#2056 | 未合并 |
 | 同上，移植进 moraine（补丁 `0018-fix-read-a-table-at-an-unchanged-schema-version`） | morainedb/moraine#668 | 未合并；PR 里的并发测试修复后 10 轮全过 |
-| moraine 内联表登记的版本 | 无 | #667 第 2 个原因，尚无修复 |
+| moraine 内联表登记的版本（#667 第 2 个原因） | morainedb/moraine#669 | 未合并；与 #668 互相独立，PR 里单独用它跑同一并发测试也是 10 轮全过 |
 
 **对本测试的结论**：sinker 的修复（`df75454e`：暂存 schema 关闭内联，提交时核对行数）完全避开了这个问题，第 4 轮 R2a、R2b 已验证；即使再出现读不全，行数核对也会让提交失败而不是静默缺行。sinker 不需要再改。其他依赖内联、会并发建表的写入方式（如 dbsyncer），要等上面的修复进入部署的 moraine。
