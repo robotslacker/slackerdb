@@ -24,8 +24,9 @@ dbcli/gen/
 **/.vite/
 **/.vaadin/
 **/tsconfig.tsbuildinfo
-# Vaadin 生产 bundle 缓存
+# Vaadin 生产 bundle 缓存（forceProductionBuild 每次构建都重新生成）
 dbdesk/src/main/bundles/
+installer-framework/example/src/main/bundles/
 # Vaadin/Vite 在模块根目录生成的脚手架（每次构建都会重写，跟着 pom 里的 @NpmPackage 走）
 # package.json / package-lock.json **要入库**（锁版本），下面这些是纯生成物。
 dbdesk/vite.generated.ts

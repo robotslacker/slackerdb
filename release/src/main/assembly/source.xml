@@ -211,8 +211,8 @@
         </fileSet>
         <!--
             installer-framework（含 example 子模块）：安装程序框架，dbInstall 依赖它。
-            example 的 src/main/bundles/prod.bundle 和 dist/common/ 是提交进 git 的，保留；
-            frontend、logs、target 是构建或运行产物，排除。
+            example 的 dist/common/ 是提交进 git 的，保留；
+            frontend、bundles、logs、target 是构建或运行产物，排除。
         -->
         <fileSet>
             <directory>${project.basedir}/../installer-framework</directory>
@@ -224,6 +224,7 @@
                 <exclude>example/logs/**</exclude>
                 <exclude>example/node_modules/**</exclude>
                 <exclude>example/src/main/frontend/**</exclude>
+                <exclude>example/src/main/bundles/**</exclude>
             </excludes>
         </fileSet>
         <!-- dbInstall：slackerdb 安装与数据库管理程序。resource/ 由发布者另备，不入库。 -->
