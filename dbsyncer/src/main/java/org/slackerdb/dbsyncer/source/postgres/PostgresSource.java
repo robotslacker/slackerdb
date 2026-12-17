@@ -50,7 +50,6 @@ public final class PostgresSource {
     private final List<TableMapping> mappings;
     private final Logger logger;
     private final Set<String> abandonedTables = new HashSet<>();
-    private final Set<String> noPkWarned = new HashSet<>();
     private final java.util.concurrent.atomic.AtomicBoolean abortRequested =
             new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -443,7 +442,7 @@ public final class PostgresSource {
                 @Override
                 public void onUpdate(PgOutputDecoder.RelationInfo relation, Map<String, Object> before,
                                      Map<String, Object> after, Set<String> missing) {
-                    if (isAbandoned(relation) || skipNoPk(relation, "UPDATE")) {
+                    if (isAbandoned(relation) || requireBeforeImage(relation, "UPDATE")) {
                         return;
                     }
                     events.add(ChangeEvent.update(relation.schema, relation.table, before, after, missing,
@@ -452,7 +451,7 @@ public final class PostgresSource {
 
                 @Override
                 public void onDelete(PgOutputDecoder.RelationInfo relation, Map<String, Object> before) {
-                    if (isAbandoned(relation) || skipNoPk(relation, "DELETE")) {
+                    if (isAbandoned(relation) || requireBeforeImage(relation, "DELETE")) {
                         return;
                     }
                     events.add(ChangeEvent.delete(relation.schema, relation.table, before, pendingCommitTime));
@@ -531,17 +530,22 @@ public final class PostgresSource {
      * 目标表没有主键时无法定位行，UPDATE/DELETE 只能跳过；作业级 {@code primaryKey} 覆盖
      * 同样会写进目标主键，所以这里看目标主键而不是源库主键。
      */
-    private boolean skipNoPk(PgOutputDecoder.RelationInfo relation, String operation) {
+    /**
+     * 目标表没有主键时，UPDATE/DELETE 靠前镜像（整行旧值）定位一行（{@code DuckDbWriter.locateOneRow}），
+     * 所以源表必须是 {@code REPLICA IDENTITY FULL}（{@code prepare} 会设置）。运行期被改掉时，WAL 里的这些变更
+     * 已经没有完整旧行，跳过会让目标悄悄与源库不一致：暂停作业。始终返回 false（不跳过）。
+     */
+    private boolean requireBeforeImage(PgOutputDecoder.RelationInfo relation, String operation) {
         String key = (relation.schema + "." + relation.table).toLowerCase(Locale.ROOT);
         TableMapping mapping = mappingFor(key);
-        if (mapping == null || mapping.hasPrimaryKey()) {
+        if (mapping == null || mapping.hasPrimaryKey() || relation.replicaIdentity == 'f') {
             return false;
         }
-        if (noPkWarned.add(key)) {
-            logger.warn("[DBSYNCER][{}] source table {} has no primary key; skip {} events",
-                    job.name, mapping.source().qualifiedName(), operation);
-        }
-        return true;
+        throw new SyncPauseException("source table " + mapping.source().qualifiedName()
+                + " has no primary key and its REPLICA IDENTITY is '" + relation.replicaIdentity
+                + "', not FULL: its " + operation + " events carry no full before image, so the target row"
+                + " cannot be located. Run ALTER TABLE ... REPLICA IDENTITY FULL (or add a primary key)"
+                + " and resync the job.");
     }
 
     private TableMapping mappingFor(String key) {

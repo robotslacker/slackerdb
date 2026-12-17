@@ -45,12 +45,15 @@ public final class PgOutputDecoder {
         public final long relationId;
         public final String schema;
         public final String table;
+        /** {@code relreplident}：{@code d} 默认（主键）、{@code n} 无、{@code f} 整行、{@code i} 指定索引。 */
+        public final char replicaIdentity;
         public final List<ColumnInfo> columns = new ArrayList<>();
 
-        RelationInfo(long relationId, String schema, String table) {
+        RelationInfo(long relationId, String schema, String table, char replicaIdentity) {
             this.relationId = relationId;
             this.schema = schema;
             this.table = table;
+            this.replicaIdentity = replicaIdentity;
         }
     }
 
@@ -91,9 +94,9 @@ public final class PgOutputDecoder {
         long relationId = readInt32(buffer);
         String schema = readCString(buffer);
         String table = readCString(buffer);
-        buffer.get(); // replica identity
+        char replicaIdentity = (char) (buffer.get() & 0xFF);
         int columnCount = readInt16(buffer) & 0xFFFF;
-        RelationInfo relation = new RelationInfo(relationId, schema, table);
+        RelationInfo relation = new RelationInfo(relationId, schema, table, replicaIdentity);
         for (int i = 0; i < columnCount; i++) {
             boolean key = (buffer.get() & 0x01) != 0;
             String name = readCString(buffer);

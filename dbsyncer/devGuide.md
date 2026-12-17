@@ -148,7 +148,8 @@ api ─→ engine ─→ source
 - 列类型取自 `pg_attribute`（`TableRouter.enrichPostgresColumns`）：`pgTypeOid` 是列自己的类型（与 Relation 消息比较），
   `pgBaseTypeOid` 是域展开后的基础类型（决定目标类型与解码）；
 - 启动时自动创建/更新 publication、创建 slot（名字由 `util.ReplicationNames` 从作业名派生，配置校验阶段判重）；
-- 无主键表自动设置 `REPLICA IDENTITY FULL`；
+- 无主键表自动设置 `REPLICA IDENTITY FULL`；UPDATE/DELETE 按整行前镜像定位（与 MySQL 同一套写入代码），
+  运行期 replica identity 被改掉时暂停作业，不跳过（`PostgresNoPrimaryKeyIntegrationTest`）；
 - 运行期 Relation 变化：WARN 并放弃该表，直到重启；
 - 检查点存在但 slot 丢失：**直接失败**，不重建、不静默处理；用户显式 `resync`；
 - slot 位点领先检查点：直接失败，避免跳过 WAL；
@@ -470,7 +471,7 @@ DDL 失败整体回滚并暂停作业，`lastFailedDdl` 保留 SQL。
 | UPDATE（事件缺列）      | 只 `UPDATE` 事件里出现的列，保留目标表已有值（PG 未变化 TOAST）     |
 | DELETE            | 按目标主键 `DELETE FROM`                           |
 | TRUNCATE          | 目标表 `TRUNCATE`                                |
-| 无主键 UPDATE/DELETE | MySQL：按前镜像全部列定位一行（`locateOneRow`，`rowid ... LIMIT 1`）；PG：跳过并 WARN（`tables.include[].primaryKey` 覆盖会写进目标主键，因此不算无主键） |
+| 无主键 UPDATE/DELETE | 按前镜像全部列定位一行（`locateOneRow`，`rowid ... LIMIT 1`），MySQL 与 PG 相同；PG 靠 `REPLICA IDENTITY FULL`，Relation 消息的 replica identity 不是 `f` 时 `PostgresSource.requireBeforeImage` 暂停作业（`tables.include[].primaryKey` 覆盖会写进目标主键，因此不算无主键） |
 | 主键变更 UPDATE       | 删除旧主键行 + 替换新主键行                               |
 
 所有 DML 都在一个目标事务内完成，检查点与数据同事务提交。

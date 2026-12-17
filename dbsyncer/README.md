@@ -20,8 +20,7 @@
 - MySQL 8.4 系列（只支持 8.4，在 8.4.13 上验证）：ROW binlog，快照 + binlog 增量；源库开了 GTID 时按 GTID 集合续传，
   否则按 `(file, position)`（见 6.1）；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
-- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；MySQL 无主键表按前镜像定位一行执行
-  （PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警）；
+- DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；无主键表（MySQL、PostgreSQL）按前镜像定位一行执行；
   源表没有主键时可以用 `tables.include[].primaryKey` 指定业务主键，此时 UPDATE/DELETE 照常生效；
 - DDL：PG 启动校验目标结构，运行期不处理 DDL，结构变化即放弃该表直到重启；MySQL 随 binlog 自动应用 DDL；
 - 断点续传：检查点与目标数据同事务提交；PG 的检查点取事务结束 LSN（重启不会重放刚提交的事务）；
@@ -36,7 +35,6 @@
 - PostgreSQL 18 以外的版本（17 及更早、19）；
 - 集群的直连模式（元数据服务允许多个写者，没有主节点）：dbsyncer 会在每个节点上运行，同一份 binlog 被重复消费；
 - 目标表的其他写入者：dbsyncer 必须是它的目标表的唯一写入者（外部改动会与增量冲突，DuckLake 上会让核对失败、作业暂停）；
-- PostgreSQL 无主键表的 UPDATE/DELETE（跳过并告警）。
 
 ## 2. 启用
 
@@ -182,10 +180,12 @@ jobs:
 DML 固定（单机内嵌 DuckDB）：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用
 `INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`。目标是 DuckLake 时写法不同，见第 10 节。
 
-无主键表（MySQL）：UPDATE/DELETE 按前镜像（`binlog_row_image=FULL` 保证是整行）的全部列匹配，
+无主键表：UPDATE/DELETE 按前镜像的全部列匹配（MySQL 由 `binlog_row_image=FULL`、PostgreSQL 由 `REPLICA IDENTITY FULL` 保证前镜像是整行），
 用 `rowid` 只改**一行**——与源库一致（两行完全相同时源库删一行，binlog 里也只有一个事件）。
 每个事件都要扫一遍目标表，大表上大量 UPDATE/DELETE 会慢，建议给表加主键或配置 `primaryKey`。
-找不到匹配行时 DELETE 告警、UPDATE 补插新行。PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警。
+找不到匹配行时 DELETE 告警、UPDATE 补插新行。
+PostgreSQL：作业启动时给无主键表设 `REPLICA IDENTITY FULL`（TOAST 大字段也在前镜像里）；运行期被改成别的设置
+（如 `USING INDEX`）后，WAL 里的 UPDATE/DELETE 不再带整行旧值，作业**暂停**并提示改回 FULL 后 resync，不会跳过。
 
 写入失败语义：整批目标事务回滚后按 `batch.maxAttempts` 重试同一批（失败不提交，重试安全）；
 重试用尽则**不推进检查点**、清空内存缓冲并暂停作业（`PAUSED`）。修复后重新 `start` 会从上一个成功提交的
@@ -565,7 +565,7 @@ GRANT USAGE ON SCHEMA public TO sync_user;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
 ```
 
-账号需要能创建 publication/slot；模块始终自动管理。无主键表自动执行 `REPLICA IDENTITY FULL`。
+账号需要能创建 publication/slot；模块始终自动管理。无主键表自动执行 `REPLICA IDENTITY FULL`（需要是表的属主），不要在作业运行期间改掉它（见第 3 节）。
 
 > PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
 

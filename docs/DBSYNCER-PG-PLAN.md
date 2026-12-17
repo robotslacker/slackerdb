@@ -103,6 +103,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 1（快照点与复制起点不原子）：复现确认会丢事务，改用临时槽导出的快照修复（第 9 节） |
 | 2026-12-17 | 第 3 节问题 2：`lag.seconds` 按源库提交时间计算，事件时间改用提交时间（第 10 节） |
 | 2026-12-17 | 第 3 节问题 3：大事务溢出到磁盘（第 11 节） |
+| 2026-12-17 | 第 3 节问题 4：无主键表 UPDATE/DELETE 按前镜像执行（第 12 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
 
@@ -250,3 +251,27 @@ MySQL 的事件时间（`last_event_at`）仍是本机读到的时间，没有�
 
 `spilledTransactions` = 3，测试结束后没有遗留临时文件。全部 PG 集成测试（8 个）与单元测试（92 个）通过。
 MySQL 共用了 `acceptBatch`（逻辑原样搬过去，只多了停止时关闭），本机没有 MySQL，未重跑 MySQL 集成测试。
+
+## 12. 无主键表的 UPDATE/DELETE（第 3 节问题 4，2026-12-17）
+
+**问题**：作业已给无主键表设 `REPLICA IDENTITY FULL`（pgoutput 会带整行旧值），但 `PostgresSource.skipNoPk`
+仍然跳过 UPDATE/DELETE 并告警，目标与源库不一致。写入端早已支持按前镜像定位一行（MySQL 在用）。
+复现：`PostgresNoPrimaryKeyIntegrationTest` 在改动前源库 5 行、目标 7 行。
+
+**修复**：去掉跳过，PG 与 MySQL 走同一套写入代码（按前镜像全部列 `IS NOT DISTINCT FROM` 找到一行，用 `rowid` 只改这一行）。
+新增保护：Relation 消息里的 replica identity 不是 `f`（运行期被改成 `USING INDEX` 等）时，WAL 里的 UPDATE/DELETE
+已经没有整行旧值，作业暂停并提示改回 FULL 后 resync，而不是让写入端逐条告警跳过。
+
+**测试**（`PostgresNoPrimaryKeyIntegrationTest`，快照后与增量后都按多重集合比较全部行）：
+
+| 场景 | 结果 |
+|---|---|
+| 两行完全相同，源库按 ctid 只改一行、只删一行 | 目标也只动一行 |
+| 全 NULL 的行按 NULL 定位，改成含 `NaN` 的值 | 一致 |
+| TOAST 大字段不变、只改其他列（新行里没有它） | 大字段保持原值（md5 一致） |
+| TOAST 大字段改掉后按含大字段的前镜像删除 | 一致 |
+| numeric、double、jsonb、timestamptz（微秒）、bytea 作为定位条件 | 一致 |
+| 运行期 `REPLICA IDENTITY USING INDEX` 后 UPDATE | 作业 PAUSED，提示 FULL 与 resync；目标没有改到一半 |
+
+全部 PG 集成测试（10 个）与单元测试（92 个）通过。代价与 MySQL 相同：每个事件扫一遍目标表，
+大表上大量 UPDATE/DELETE 会慢，文档建议加主键或配置 `primaryKey`。
