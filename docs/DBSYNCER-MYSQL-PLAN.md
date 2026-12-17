@@ -39,7 +39,7 @@
 
 10. 集群模式下每个节点（主节点和成员）都会构建 `DBInstanceX` 并启动 dbsyncer，不判断角色，结果是多节点同时消费同一份 binlog（scheduler 也一样）。
 11. 目标端依赖 DuckLake 没有的能力：建表带 `PRIMARY KEY`、UPDATE 用 `INSERT OR REPLACE`、主键校验查 `duckdb_constraints()`、状态表带主键。
-12. DuckLake 冲突是表级的；小数据内联（inlined data）有丢行风险（dbflink-sinker 已踩过）；`40001`/`40003`/`08006`/`25006` 都没有处理。
+12. DuckLake 冲突是表级的；小数据内联（inlined data）有丢行风险（dbflink-sinker 已踩过；内联保留，见 4.2）；`40001`/`40003`/`08006`/`25006` 都没有处理。
 
 dbdesk（已确认）：完全没有接入；`Capabilities` 不解析 dbserver 已返回的 `features.dbsyncer`。
 
@@ -62,7 +62,14 @@ dbdesk（已确认）：完全没有接入；`Capabilities` 不解析 dbserver �
 
 - dbsyncer 只在主节点启动；成员节点不启动。主节点降级时停止作业，新主节点从湖里的检查点续传。
 - 目标写入去掉对主键约束的依赖：主键记在 dbsyncer 自己的元数据里；UPDATE/DELETE 改为 DELETE + INSERT（参照 dbflink-sinker）；状态表不建 PRIMARY KEY。
-- 关掉 dbsyncer 目标 schema 与 `sysaux` 的数据内联，或在提交后做行数校验。
+- **保留数据内联**（用户决定，2026-12-16）：MySQL 同步的典型负载是小 OLTP 事务，内联正是为这种小批量写入准备的，
+  不关闭。改为验证与防护：
+  - dbsyncer 的重试与 dbflink-sinker 不同：失败的批次从**内存**里的事件重写，不从暂存表读回，
+    dbflink-sinker 那种"重放时读不到内联尾行"的丢行路径不存在；但 moraine/DuckLake 内联数据的根因
+    （`Cannot open file "ducklake_inlined_data_*"`）尚未修复，需要专门的用例确认 dbsyncer 不受影响；
+  - 第二阶段用例：内联阈值以下的小事务持续写入 + 主节点切换/提交失败注入，逐表比对源库与目标的行数和内容校验和；
+    `sysaux` 状态表（检查点、表结构）同样在内联下验证；
+  - 发现提交后数据与检查点不一致时作业必须失败（不能静默推进检查点）。
 - 处理 `40001`/`40003`/`08006`/`25006`：可重试的就重试同一批；结果未知的（`40003`）按检查点判定。
 - dbsyncer 必须是其目标表的唯一写入者（文档写明）。
 - 单机模式保持现有行为与性能（INSERT append、本地 DuckDB 仍可用主键）。
