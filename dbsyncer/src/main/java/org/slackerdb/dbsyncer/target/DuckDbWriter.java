@@ -361,28 +361,9 @@ public final class DuckDbWriter implements DdlWriter {
             snapshottedBatch = snapshotted;
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            long applied = 0;
-            Map<TableMapping, ChangeEvent> touched = new LinkedHashMap<>();
             netChanges.clear();
             try {
-                List<ChangeEvent> events = batch.events();
-                int chunkSize = maxRows <= 0 ? Math.max(1, events.size()) : maxRows;
-                for (int offset = 0; offset < events.size(); offset += chunkSize) {
-                    int end = Math.min(events.size(), offset + chunkSize);
-                    // 溢出到磁盘的大事务只能顺序读：先把这一块读进内存（applyEvents 会前后来回看）。
-                    List<ChangeEvent> chunk = events instanceof org.slackerdb.dbsyncer.model.SpillableEventList
-                            ? new ArrayList<>(events.subList(offset, end)) : events.subList(offset, end);
-                    applied += applyEvents(connection, jobName, chunk, mappings, touched);
-                }
-                for (TableMapping mapping : new ArrayList<>(netChanges.keySet())) {
-                    flushNet(connection, mapping);
-                }
-                for (Map.Entry<TableMapping, ChangeEvent> entry : touched.entrySet()) {
-                    TableMapping mapping = entry.getKey();
-                    ChangeEvent event = entry.getValue();
-                    stateStore.touchTableState(connection, jobName, mapping.source().schema,
-                            mapping.source().table, event.op().name(), new Timestamp(event.timestamp()));
-                }
+                long applied = applyInTransaction(connection, jobName, batch, mappings, maxRows);
                 stateStore.saveCheckpoint(connection, jobName, batch.position(), applied);
                 connection.commit();
                 return applied;
@@ -401,6 +382,135 @@ public final class DuckDbWriter implements DdlWriter {
                 connection.setAutoCommit(previousAutoCommit);
             }
         });
+    }
+
+    /** 在调用方的事务里写一批事件（不提交、不写检查点）。 */
+    private long applyInTransaction(Connection connection, String jobName, ChangeBatch batch,
+                                    Map<String, TableMapping> mappings, int maxRows) throws SQLException {
+        long applied = 0;
+        Map<TableMapping, ChangeEvent> touched = new LinkedHashMap<>();
+        List<ChangeEvent> events = batch.events();
+        int chunkSize = maxRows <= 0 ? Math.max(1, events.size()) : maxRows;
+        for (int offset = 0; offset < events.size(); offset += chunkSize) {
+            int end = Math.min(events.size(), offset + chunkSize);
+            // 溢出到磁盘的大事务只能顺序读：先把这一块读进内存（applyEvents 会前后来回看）。
+            List<ChangeEvent> chunk = events instanceof org.slackerdb.dbsyncer.model.SpillableEventList
+                    ? new ArrayList<>(events.subList(offset, end)) : events.subList(offset, end);
+            applied += applyEvents(connection, jobName, chunk, mappings, touched);
+        }
+        for (TableMapping mapping : new ArrayList<>(netChanges.keySet())) {
+            flushNet(connection, mapping);
+        }
+        for (Map.Entry<TableMapping, ChangeEvent> entry : touched.entrySet()) {
+            TableMapping mapping = entry.getKey();
+            ChangeEvent event = entry.getValue();
+            stateStore.touchTableState(connection, jobName, mapping.source().schema,
+                    mapping.source().table, event.op().name(), new Timestamp(event.timestamp()));
+        }
+        return applied;
+    }
+
+    /**
+     * 跟随源表结构变化（PostgreSQL）：一个目标事务里依次执行 {@code before}（改目标表）、写入 {@code batch}
+     * （带结构变化的源事务，可为 null）、{@code after}（回填、保存新结构），最后写检查点 {@code position}。
+     * {@code before}/{@code after} 里调用的 DDL、{@link #backfill}、{@link #saveSourceLayouts} 都在这个事务里执行。
+     * 中途失败整体回滚，检查点不动，重启后从上一个检查点重新跟随。
+     *
+     * @return 写入的事件数
+     */
+    public long applySchemaChange(String jobName, ChangeBatch batch, Map<String, TableMapping> mappings,
+                                  TxPosition position, int maxRows, boolean snapshotted,
+                                  DdlAction before, DdlAction after) throws SQLException {
+        return target.call(() -> {
+            Connection connection = target.connection();
+            boolean previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            ddlTransaction.set(connection);
+            snapshottedBatch = snapshotted;
+            netChanges.clear();
+            try {
+                before.run();
+                long applied = batch == null ? 0 : applyInTransaction(connection, jobName, batch, mappings, maxRows);
+                after.run();
+                stateStore.saveCheckpoint(connection, jobName, position, applied);
+                connection.commit();
+                return applied;
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException ignored) {
+                }
+                if (e instanceof SQLException sqlException) {
+                    throw sqlException;
+                }
+                throw new SQLException("schema change failed: " + e.getMessage(), e);
+            } finally {
+                netChanges.clear();
+                snapshottedBatch = false;
+                ddlTransaction.remove();
+                connection.setAutoCommit(previousAutoCommit);
+            }
+        });
+    }
+
+    /**
+     * 回填：按主键把 {@code columns}（目标列名）改成 {@code rows} 里的值（目标行，至少含主键列和这些列）。
+     * 只能在 {@link #applySchemaChange} 的事务里调用。目标里没有的主键（源库之后新插入、稍后由流写入的行）跳过。
+     *
+     * @return 改到的行数
+     */
+    public long backfill(TableMapping mapping, List<String> columns, List<Map<String, Object>> rows)
+            throws SQLException {
+        Connection connection = ddlTransaction.get();
+        if (connection == null) {
+            throw new IllegalStateException("backfill must run inside applySchemaChange");
+        }
+        if (rows.isEmpty() || columns.isEmpty()) {
+            return 0;
+        }
+        List<TargetTable.TargetColumn> keys = new ArrayList<>();
+        for (String pk : mapping.target().primaryKey) {
+            keys.add(mapping.target().target(pk));
+        }
+        List<TargetTable.TargetColumn> values = new ArrayList<>();
+        for (String column : columns) {
+            values.add(mapping.target().target(column));
+        }
+        List<TargetTable.TargetColumn> all = new ArrayList<>(keys);
+        all.addAll(values);
+        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT, MAX_PARAMS_PER_STATEMENT / all.size()));
+        long updated = 0;
+        for (int offset = 0; offset < rows.size(); offset += chunkRows) {
+            int size = Math.min(chunkRows, rows.size() - offset);
+            StringBuilder sql = new StringBuilder("UPDATE ").append(mapping.target().qualifiedName())
+                    .append(" AS t SET ");
+            for (int i = 0; i < values.size(); i++) {
+                String name = SqlIdentifiers.quote(values.get(i).name());
+                sql.append(i > 0 ? ", " : "").append(name).append(" = CAST(v.").append(name).append(" AS ")
+                        .append(values.get(i).duckType()).append(')');
+            }
+            sql.append(" FROM (VALUES ");
+            appendValueRows(sql, size, all.size());
+            sql.append(") AS v(");
+            appendColumnList(sql, all);
+            sql.append(") WHERE ");
+            for (int i = 0; i < keys.size(); i++) {
+                String name = SqlIdentifiers.quote(keys.get(i).name());
+                sql.append(i > 0 ? " AND " : "").append("t.").append(name).append(" = CAST(v.").append(name)
+                        .append(" AS ").append(keys.get(i).duckType()).append(')');
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+                int index = 1;
+                for (int r = 0; r < size; r++) {
+                    Map<String, Object> row = rows.get(offset + r);
+                    for (TargetTable.TargetColumn column : all) {
+                        bind(statement, index++, row.get(column.name()));
+                    }
+                }
+                updated += statement.executeUpdate();
+            }
+        }
+        return updated;
     }
 
     private long applyEvents(Connection connection, String jobName, List<ChangeEvent> events,

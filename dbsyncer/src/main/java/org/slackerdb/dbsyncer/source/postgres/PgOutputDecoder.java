@@ -32,12 +32,23 @@ public final class PgOutputDecoder {
 
         void onTruncate(List<RelationInfo> relations, boolean cascade);
 
-        /** @param commitTimeMillis 事务在源库的提交时间（epoch 毫秒，源库时钟） */
-        void onBegin(long finalLsn, long commitTimeMillis);
+        /**
+         * @param commitTimeMillis 事务在源库的提交时间（epoch 毫秒，源库时钟）
+         * @param xid              事务号（无符号）
+         */
+        void onBegin(long finalLsn, long commitTimeMillis, long xid);
 
         void onCommit(long endLsn);
 
         default void onRelation(RelationInfo relation) {
+        }
+
+        /**
+         * 逻辑解码消息（{@code pg_logical_emit_message}，订阅时要带 {@code messages 'true'}）。
+         *
+         * @param lsn 消息记录的位置
+         */
+        default void onMessage(long lsn, boolean transactional, String prefix, byte[] content) {
         }
     }
 
@@ -83,6 +94,7 @@ public final class PgOutputDecoder {
             case 'T' -> decodeTruncate(buffer, callback);
             case 'B' -> decodeBegin(buffer, callback);
             case 'C' -> decodeCommit(buffer, callback);
+            case 'M' -> decodeMessage(buffer, callback);
             case 'Y', 'O' -> {
                 // Type / Origin: ignore
             }
@@ -173,8 +185,18 @@ public final class PgOutputDecoder {
     private void decodeBegin(ByteBuffer buffer, Callback callback) {
         long finalLsn = readInt64(buffer);
         long commitTime = pgTimestampToEpochMillis(readInt64(buffer));
-        readInt32(buffer); // xid
-        callback.onBegin(finalLsn, commitTime);
+        long xid = readInt32(buffer) & 0xFFFFFFFFL;
+        callback.onBegin(finalLsn, commitTime, xid);
+    }
+
+    private void decodeMessage(ByteBuffer buffer, Callback callback) {
+        boolean transactional = (buffer.get() & 0x01) != 0;
+        long lsn = readInt64(buffer);
+        String prefix = readCString(buffer);
+        int length = readInt32(buffer);
+        byte[] content = new byte[length];
+        buffer.get(content);
+        callback.onMessage(lsn, transactional, prefix, content);
     }
 
     private void decodeCommit(ByteBuffer buffer, Callback callback) {

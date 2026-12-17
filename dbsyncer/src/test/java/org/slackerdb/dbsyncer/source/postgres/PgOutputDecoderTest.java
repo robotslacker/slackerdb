@@ -91,7 +91,7 @@ class PgOutputDecoderTest {
             }
 
             @Override
-            public void onBegin(long finalLsn, long commitTimeMillis) {
+            public void onBegin(long finalLsn, long commitTimeMillis, long xid) {
             }
 
             @Override

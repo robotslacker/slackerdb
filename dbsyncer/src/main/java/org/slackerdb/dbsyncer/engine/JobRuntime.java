@@ -337,6 +337,8 @@ public final class JobRuntime {
             mappings = liveMappings;
             if (connection.type == SyncConfig.SourceType.MYSQL && !requestedResync) {
                 mappings = withCheckpointLayouts(router, liveMappings);
+            } else if (connection.type == SyncConfig.SourceType.POSTGRES && !requestedResync) {
+                mappings = withPostgresCheckpointLayouts(router, liveMappings);
             }
         }
 
@@ -479,7 +481,9 @@ public final class JobRuntime {
             flusher.scheduleWithFixedDelay(current::checkSourceSchema, schemaCheck, schemaCheck,
                     TimeUnit.MILLISECONDS);
         }
-        source.startWal(startLsn, this::acceptBatch);
+        TableRouter schemaRouter = new TableRouter(config, connection, targetConfig, job, target.catalog());
+        source.startWal(startLsn, this::acceptBatch,
+                (transaction, changes, at) -> followPostgresSchema(connection, schemaRouter, transaction, changes, at));
     }
 
     private void runMySql(SyncConfig.ConnectionConfig connection, Map<String, TableMapping> byKey,
@@ -860,18 +864,34 @@ public final class JobRuntime {
     }
 
     /**
-     * PG 续传前：检查点时刻保存的源表结构必须与源库当前目录一致，否则暂停并要求 resync。
-     *
-     * <p>PG 的流里没有 DDL；停机期间（或上次暂停时）的结构变化，在从检查点重放的 WAL 里只会以 Relation 消息出现，
-     * 而且只出现在有 DML 的表上。{@code ADD COLUMN ... DEFAULT} 之类改掉已有行却没有行事件的 DDL，
-     * 照常续传就会让目标悄悄与源库不一致。作业配置改过、已经不在作业里的表不比。没有保存结构
-     * （旧版本留下的检查点）时无从比较，只记一条日志。</p>
+     * PG 续传按检查点时刻的源表结构（{@code v$dbsync_schema}）：从检查点重放的 WAL 里，DDL 之前的行事件是旧结构，
+     * 目标表也还是旧结构。停机期间的结构变化由读线程连上后跟随（Relation 消息、或比对目录后写标记消息）。
+     * 没有保存结构的表（旧版本留下的检查点、新加入规则的表）用源库当前结构。
+     */
+    private List<TableMapping> withPostgresCheckpointLayouts(TableRouter router, List<TableMapping> live)
+            throws Exception {
+        Map<String, SourceTable> layouts = stateStore.loadSourceLayouts(job.name).tables();
+        if (layouts.isEmpty()) {
+            logger.info("[DBSYNCER][{}] no saved source layouts (checkpoint from an earlier version);"
+                    + " schema changes made before this start cannot be detected", job.name);
+            return live;
+        }
+        List<TableMapping> result = new ArrayList<>();
+        for (TableMapping mapping : live) {
+            SourceTable layout = layouts.get(mapping.sourceKey());
+            TableMapping chosen = layout == null ? null : router.mappingFor(layout);
+            result.add(chosen == null ? mapping : chosen);
+        }
+        return result;
+    }
+
+    /**
+     * PG 续传前：检查点之后有跟随不了的结构变化（删表、改表名、主键变化）就暂停，要求 resync。
+     * 作业配置改过、已经不在作业里的表不比。
      */
     private void checkPostgresCheckpointSchema(SyncConfig.ConnectionConfig connection) throws Exception {
         SyncStateStore.SourceLayouts saved = stateStore.loadSourceLayouts(job.name);
         if (saved.tables().isEmpty()) {
-            logger.info("[DBSYNCER][{}] no saved source layouts (checkpoint from an earlier version);"
-                    + " schema changes made before this start cannot be detected", job.name);
             return;
         }
         boolean configUnchanged = configHash.equals(saved.configHash());
@@ -885,14 +905,128 @@ public final class JobRuntime {
                 layouts.add(entry.getValue());
             }
         }
-        List<String> differences;
+        List<String> unfollowable;
         try (Connection sourceConnection = SourceConnections.open(connection)) {
-            differences = PostgresSource.checkpointSchemaDifferences(sourceConnection, layouts);
+            unfollowable = PostgresSource.unfollowableCheckpointChanges(sourceConnection, layouts);
         }
-        if (!differences.isEmpty()) {
+        if (!unfollowable.isEmpty()) {
             throw new SyncPauseException(PgSchemaCheck.pauseMessage(String.join(", ",
-                    differences.stream().map(d -> d.substring(0, d.indexOf(':'))).toList()),
-                    List.of(String.join(" | ", differences)), "after the checkpoint"));
+                    unfollowable.stream().map(d -> d.substring(0, d.indexOf(':'))).toList()),
+                    unfollowable, "after the checkpoint"));
+        }
+    }
+
+    /**
+     * 跟随 PG 源表结构变化（{@link PostgresSource.SchemaFollower}）：独占 flush，先写完之前的事务；
+     * 再在一个目标事务里改目标表、写入带变化的事务、按主键回填、保存新结构和检查点；成功后才换掉内存里的映射。
+     *
+     * <p>回填读的是源库当前值。为什么收敛：DDL 之后这张表的每个行事件都带整行新结构的值，会覆盖回填值；
+     * 之后没再被改过的行，回填读到的就是它的最终值。回填时源库已删的行目标里还在（稍后流里的 DELETE 删掉它），
+     * 源库新插入的行目标里还没有（UPDATE 改不到，稍后流里的 INSERT 写入整行）。</p>
+     */
+    private boolean followPostgresSchema(SyncConfig.ConnectionConfig connection, TableRouter router,
+                                         ChangeBatch transaction, List<PostgresSource.SchemaChange> changes,
+                                         TxPosition at) throws Exception {
+        try {
+            if (stopRequested) {
+                throw new InterruptedException("stopped");
+            }
+            flushLock.lock();
+            try {
+                flushBuffer();
+                Map<String, TableMapping> nextByKey = new ConcurrentHashMap<>(currentByKey);
+                List<PostgresSchemaPlan> plans = new ArrayList<>();
+                long applied;
+                long[] backfilled;
+                try (Connection sourceConnection = SourceConnections.open(connection)) {
+                    for (PostgresSource.SchemaChange change : changes) {
+                        TableMapping before = currentByKey.get(change.tableKey());
+                        if (before == null) {
+                            continue;
+                        }
+                        PostgresSchemaPlan plan = PostgresSchemaPlan.plan(router, sourceConnection, before, change);
+                        if (plan == PostgresSchemaPlan.RETRY) {
+                            return false;
+                        }
+                        if (plan != null) {
+                            plans.add(plan);
+                            nextByKey.put(change.tableKey(), plan.after);
+                        }
+                    }
+                    if (plans.isEmpty() && transaction == null) {
+                        return true;
+                    }
+                    List<TableMapping> nextMappings = new ArrayList<>();
+                    for (TableMapping mapping : mappings) {
+                        nextMappings.add(nextByKey.getOrDefault(mapping.sourceKey(), mapping));
+                    }
+                    backfilled = new long[plans.size()];
+                    applied = writer.applySchemaChange(job.name, transaction, nextByKey, at,
+                            config.defaults.batch.maxRows, job.mode.includesSnapshot(),
+                            () -> {
+                                for (PostgresSchemaPlan plan : plans) {
+                                    for (String column : plan.dropColumns) {
+                                        writer.dropColumn(plan.after, column);
+                                    }
+                                    for (TargetTable.TargetColumn column : plan.addColumns) {
+                                        writer.addColumn(plan.after, column);
+                                    }
+                                    for (TargetTable.TargetColumn column : plan.alterColumns) {
+                                        writer.alterColumnType(plan.after, column.name(), column.duckType());
+                                    }
+                                }
+                            },
+                            () -> {
+                                for (int i = 0; i < plans.size(); i++) {
+                                    PostgresSchemaPlan plan = plans.get(i);
+                                    if (plan.readColumns.isEmpty()) {
+                                        continue;
+                                    }
+                                    long[] updated = {0};
+                                    source.readColumns(sourceConnection, plan.after, plan.readColumns, job.snapshot,
+                                            (table, rows, total) -> {
+                                                List<Map<String, Object>> targetRows = new ArrayList<>(rows.size());
+                                                for (Map<String, Object> row : rows) {
+                                                    targetRows.add(plan.after.mapRow(row, false));
+                                                }
+                                                updated[0] += writer.backfill(plan.after, plan.backfillColumns,
+                                                        targetRows);
+                                            });
+                                    backfilled[i] = updated[0];
+                                }
+                                writer.saveSourceLayouts(job.name, nextMappings);
+                            });
+                }
+                for (PostgresSchemaPlan plan : plans) {
+                    currentByKey.put(plan.after.sourceKey(), plan.after);
+                    int index = mappings.indexOf(plan.before);
+                    if (index >= 0) {
+                        mappings.set(index, plan.after);
+                    }
+                }
+                source.refreshDomainTypes();
+                position = at;
+                source.acknowledge(at.lsn);
+                if (transaction != null) {
+                    metrics.recordBatch(transaction, applied);
+                }
+                for (int i = 0; i < plans.size(); i++) {
+                    PostgresSchemaPlan plan = plans.get(i);
+                    logger.info("[DBSYNCER][{}] followed the source schema of {} at {}: {}{}", job.name,
+                            plan.after.source().qualifiedName(), at, plan.describe(),
+                            plan.readColumns.isEmpty() ? "" : " (" + backfilled[i] + " rows backfilled)");
+                }
+                return true;
+            } finally {
+                flushLock.unlock();
+            }
+        } catch (SQLException e) {
+            throw new SyncPauseException("cannot follow the source schema change at " + at + ": " + e.getMessage()
+                    + ". The checkpoint was not advanced. Run resync for the job.");
+        } finally {
+            if (transaction != null && transaction.events() instanceof SpillableEventList spilled) {
+                spilled.close();
+            }
         }
     }
 

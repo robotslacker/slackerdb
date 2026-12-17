@@ -79,6 +79,37 @@ class PgSchemaCheckTest {
     }
 
     @Test
+    void wideningATypeModifierDoesNotRewriteValues() {
+        // varchar(20) -> varchar(50)、去掉长度：不变；改短：会截断
+        assertEquals(false, PgSchemaCheck.rewrites(1043, 24, 54));
+        assertEquals(false, PgSchemaCheck.rewrites(1043, 24, -1));
+        assertEquals(true, PgSchemaCheck.rewrites(1043, 54, 24));
+        // numeric(10,2) -> numeric(12,2) 不变；改 scale 会舍入；varchar -> varchar(20) 要检查长度
+        int n10s2 = ((10 << 16) | 2) + 4;
+        int n12s2 = ((12 << 16) | 2) + 4;
+        int n12s3 = ((12 << 16) | 3) + 4;
+        assertEquals(false, PgSchemaCheck.rewrites(1700, n10s2, n12s2));
+        assertEquals(true, PgSchemaCheck.rewrites(1700, n10s2, n12s3));
+        assertEquals(true, PgSchemaCheck.rewrites(1043, -1, 24));
+        // char(n) 改长度会补空格
+        assertEquals(true, PgSchemaCheck.rewrites(1042, 9, 14));
+    }
+
+    @Test
+    void changedColumnsAreThoseWhoseValuesMayHaveBeenRewritten() {
+        SourceTable now = known();
+        now.columns.get(0).pgAttnum = 5;          // k 删了再加回
+        now.columns.get(1).pgTypmod = 54;         // s 只放宽长度
+        now.columns.add(column("c", 23, -1, 6, false));
+        assertEquals(java.util.Set.of("k", "c"), PgSchemaCheck.changedColumns(known(), now));
+        assertEquals(null, PgSchemaCheck.unfollowable(known(), now));
+        SourceTable renamed = new SourceTable("public", "t2", "postgres");
+        renamed.primaryKey.add("k");
+        assertTrue(PgSchemaCheck.unfollowable(known(), renamed).contains("renamed"));
+        assertTrue(PgSchemaCheck.unfollowable(known(), null).contains("dropped"));
+    }
+
+    @Test
     void layoutRoundTripKeepsCatalogIdentity() {
         SourceTable copy = SourceTable.fromJson(known().toJson());
         assertEquals(4_000_000_000L, copy.pgRelid);

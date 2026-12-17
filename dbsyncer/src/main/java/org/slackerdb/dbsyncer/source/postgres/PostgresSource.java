@@ -50,6 +50,48 @@ public final class PostgresSource {
     private final Logger logger;
     /** 运行期发现源表结构变化后要暂停的原因；读线程在下一次读消息前抛出（结构比对可能在别的线程里做）。 */
     private volatile String pendingPause;
+    /** 域类型 OID → 基础类型 OID；解码器持有同一个 map，跟随结构变化后补上新列的域类型。 */
+    private final Map<Integer, Integer> domainBaseTypes = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 当前事务里 Relation 消息带来的结构变化（表键 → 变化），在提交时跟随；只在读线程里用。 */
+    private final Map<String, SchemaChange> transactionChanges = new java.util.LinkedHashMap<>();
+    /** 周期比对发现、等流读到标记消息再跟随的变化；{@link #markerNonce} 是那条标记。 */
+    private final Object markerLock = new Object();
+    private Map<String, SchemaChange> markerChanges = Map.of();
+    private String markerSignature;
+    private String markerNonce;
+    private SchemaFollower follower;
+
+    /** 标记消息的前缀（{@code pg_logical_emit_message}）；内容是 {@code 作业名:随机串}。 */
+    static final String MARKER_PREFIX = "slackerdb.dbsyncer.schema";
+
+    /**
+     * 跟随源表结构变化（JobRuntime 实现）：先写完之前的事务，再在一个目标事务里改目标表、写入 {@code transaction}、
+     * 回填、保存新结构和检查点 {@code position}。
+     */
+    public interface SchemaFollower {
+        /**
+         * @param transaction 带结构变化的事务（Relation 路径）；标记路径为 null
+         * @return false 表示源库目录在发现之后又变了，要重新比对
+         */
+        boolean follow(ChangeBatch transaction, List<SchemaChange> changes, TxPosition position) throws Exception;
+    }
+
+    /**
+     * 一张表的结构变化。
+     *
+     * @param stream   流在这个位置的结构（Relation 消息；列号未知）；null 表示按源库目录（标记路径）
+     * @param changed  要回填的源列（新增、类型变了、删了再加回的列）
+     * @param expected 发现时源库目录的结构（标记路径）；跟随前再读一次目录，不同就说明之后又改了
+     * @param rowsBeforeXid 判断"新列要不要回填"时只看哪些行：大于 0 时是比这个事务号老的行（DDL 之后第一个写这张表的
+     *                      事务，它和之后的事务改过的行都有行事件）；{@link #ALL_ROWS} 看全部行；0 表示不能省掉回填
+     *                      （DDL 和之前的行事件在同一个事务里，那些行事件没有新列）
+     */
+    public record SchemaChange(String tableKey, SourceTable stream, Set<String> changed, SourceTable expected,
+                               long rowsBeforeXid) {
+    }
+
+    /** {@link SchemaChange#rowsBeforeXid}：按源库全部行判断。 */
+    public static final long ALL_ROWS = -1;
     private final java.util.concurrent.atomic.AtomicBoolean abortRequested =
             new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -70,6 +112,9 @@ public final class PostgresSource {
 
     /** 正在读的事务的源库提交时间（来自 Begin）；只在读线程里用。 */
     private long pendingCommitTime;
+    /** 正在读的事务的事务号（来自 Begin），以及它已经写过的表；只在读线程里用。 */
+    private long pendingXid;
+    private final Set<String> transactionTables = new java.util.HashSet<>();
 
     public PostgresSource(SyncConfig.ConnectionConfig connectionConfig, SyncConfig.JobConfig job,
                           List<TableMapping> mappings, SyncConfig.ReconnectConfig reconnect,
@@ -215,17 +260,15 @@ public final class PostgresSource {
         }
     }
 
-    /** 域类型 OID → 基础类型 OID（来自建映射时读的 {@code pg_attribute}/{@code pg_type}）。 */
-    private Map<Integer, Integer> domainBaseTypes() {
-        Map<Integer, Integer> result = new java.util.HashMap<>();
+    /** 按当前映射刷新域类型 OID → 基础类型 OID（来自建映射时读的 {@code pg_attribute}/{@code pg_type}）。 */
+    public void refreshDomainTypes() {
         for (TableMapping mapping : mappings) {
             for (SourceTable.SourceColumn column : mapping.source().columns) {
                 if (column.pgBaseTypeOid != 0 && column.pgBaseTypeOid != column.pgTypeOid) {
-                    result.put(column.pgTypeOid, column.pgBaseTypeOid);
+                    domainBaseTypes.put(column.pgTypeOid, column.pgBaseTypeOid);
                 }
             }
         }
-        return result;
     }
 
     private void checkWalLevel(Connection connection) throws SQLException {
@@ -346,7 +389,9 @@ public final class PostgresSource {
     }
 
     /** 阻塞读取 WAL，按事务回调；连接中断按配置重连。 */
-    public void startWal(long startLsn, BatchConsumer consumer) throws Exception {
+    public void startWal(long startLsn, BatchConsumer consumer, SchemaFollower follower) throws Exception {
+        this.follower = follower;
+        refreshDomainTypes();
         long lsn = startLsn;
         int failures = 0;
         while (!stopped && !Thread.currentThread().isInterrupted()) {
@@ -362,6 +407,7 @@ public final class PostgresSource {
                             .withSlotName(replication.slot)
                             .withSlotOption("proto_version", 1)
                             .withSlotOption("publication_names", replication.publication)
+                            .withSlotOption("messages", true)
                             .withStartPosition(LogSequenceNumber.valueOf(lsn))
                             .withStatusInterval(statusIntervalMillis(), TimeUnit.MILLISECONDS);
                     stream = builder.start();
@@ -370,6 +416,11 @@ public final class PostgresSource {
                     logger.info("[DBSYNCER][{}] logical replication started at {} (slot={}, publication={})",
                             job.name, LogSequenceNumber.valueOf(lsn).asString(), replication.slot,
                             replication.publication);
+                    // 停机期间（或上次连接之后）没有 DML 的表的结构变化：比对一次目录，有变化就写标记消息
+                    synchronized (markerLock) {
+                        markerNonce = null;
+                    }
+                    checkSourceSchema();
                     readLoop(consumer);
                 }
             } catch (Exception e) {
@@ -414,7 +465,7 @@ public final class PostgresSource {
     }
 
     private void readLoop(BatchConsumer consumer) throws Exception {
-        PgOutputDecoder decoder = new PgOutputDecoder(domainBaseTypes(), moneyScale);
+        PgOutputDecoder decoder = new PgOutputDecoder(domainBaseTypes, moneyScale);
         // 当前事务的变更；大事务溢出到磁盘。读到一半断线时，这个事务会在重连后从头重发，临时文件在 finally 里删除。
         SpillableEventList[] events = {new SpillableEventList(transactionSpillBytes)};
         try {
@@ -446,9 +497,13 @@ public final class PostgresSource {
             lastDataReceiveLsn = current.getLastReceiveLSN().asLong();
             char messageType = (char) (buffer.get() & 0xFF);
             long[] commitEndLsn = {0};
+            long[] markerLsn = {0};
+            @SuppressWarnings("unchecked")
+            Map<String, SchemaChange>[] markerFollow = new Map[1];
             PgOutputDecoder.Callback callback = new PgOutputDecoder.Callback() {
                 @Override
                 public void onInsert(PgOutputDecoder.RelationInfo relation, Map<String, Object> after) {
+                    transactionTables.add(tableKey(relation));
                     events.add(ChangeEvent.insert(relation.schema, relation.table, after, pendingCommitTime));
                 }
 
@@ -458,6 +513,7 @@ public final class PostgresSource {
                     if (requireBeforeImage(relation, "UPDATE")) {
                         return;
                     }
+                    transactionTables.add(tableKey(relation));
                     events.add(ChangeEvent.update(relation.schema, relation.table, before, after, missing,
                             pendingCommitTime));
                 }
@@ -467,6 +523,7 @@ public final class PostgresSource {
                     if (requireBeforeImage(relation, "DELETE")) {
                         return;
                     }
+                    transactionTables.add(tableKey(relation));
                     events.add(ChangeEvent.delete(relation.schema, relation.table, before, pendingCommitTime));
                 }
 
@@ -478,15 +535,31 @@ public final class PostgresSource {
                 @Override
                 public void onTruncate(List<PgOutputDecoder.RelationInfo> relations, boolean cascade) {
                     for (PgOutputDecoder.RelationInfo relation : relations) {
+                        transactionTables.add(tableKey(relation));
                         events.add(ChangeEvent.truncate(relation.schema, relation.table, pendingCommitTime));
                     }
                 }
 
                 @Override
-                public void onBegin(long finalLsn, long commitTimeMillis) {
+                public void onBegin(long finalLsn, long commitTimeMillis, long xid) {
                     // 事务最终 LSN；检查点用 Commit 的 end LSN（与它一致）。
                     // 提交时间在 Begin 里就有：事件时间（表状态的 last_event_at）与 lag 秒数都用它。
                     pendingCommitTime = commitTimeMillis;
+                    pendingXid = xid;
+                    transactionChanges.clear();
+                    transactionTables.clear();
+                }
+
+                @Override
+                public void onMessage(long lsn, boolean transactional, String prefix, byte[] content) {
+                    if (!transactional && MARKER_PREFIX.equals(prefix)) {
+                        Map<String, SchemaChange> changes =
+                                takeMarker(new String(content, java.nio.charset.StandardCharsets.UTF_8));
+                        if (changes != null) {
+                            markerLsn[0] = lsn;
+                            markerFollow[0] = changes;
+                        }
+                    }
                 }
 
                 @Override
@@ -495,6 +568,15 @@ public final class PostgresSource {
                 }
             };
             decoder.decode(messageType, buffer, callback);
+            if (markerFollow[0] != null) {
+                // 非事务消息在事务之间解码：之前提交的事务都已交给 JobRuntime
+                if (!follower.follow(null, new ArrayList<>(markerFollow[0].values()), TxPosition.pg(markerLsn[0]))) {
+                    logger.info("[DBSYNCER][{}] source schema changed again after the marker; checking again",
+                            job.name);
+                    checkSourceSchema();
+                }
+                continue;
+            }
             if (commitEndLsn[0] != 0) {
                 long sourceTime = pendingCommitTime;
                 if (sourceTime > 0) {
@@ -508,7 +590,13 @@ public final class PostgresSource {
                             job.name, events.size());
                 }
                 ChangeBatch batch = new ChangeBatch(events, TxPosition.pg(commitEndLsn[0]), sourceTime);
-                consumer.accept(batch);
+                if (transactionChanges.isEmpty()) {
+                    consumer.accept(batch);
+                } else {
+                    List<SchemaChange> changes = new ArrayList<>(transactionChanges.values());
+                    transactionChanges.clear();
+                    follower.follow(batch, changes, batch.position());
+                }
             }
         }
     }
@@ -570,30 +658,61 @@ public final class PostgresSource {
     /**
      * 收到 Relation 消息（每个连接上每张表第一次 DML 之前，以及这张表结构变化后的下一次 DML 之前）。
      *
-     * <p>与已知结构（检查点时刻保存的）不同就暂停，不放弃这张表：放弃会让检查点越过这张表之后的变更，
-     * 那些变更和 DDL 改掉的已有行（{@code ADD COLUMN ... DEFAULT} 等不产生行事件）都找不回来。
-     * 消息一致时再比一次源库目录：删一列再加回同名同类型的列，消息看不出来，只有列号变了。</p>
+     * <p>与已知结构（检查点时刻保存的）不同时，记下这个变化，在事务提交时跟随（{@link SchemaFollower}）：
+     * 事务里这条消息之后的行事件已经是新结构。消息一致时再比一次源库目录：删一列再加回同名同类型的列，
+     * 消息看不出来，只有列号变了。改表名跟随不了，直接暂停。</p>
      */
     private void validateRelation(PgOutputDecoder.RelationInfo relation) {
         TableMapping mapping = mappingFor(relation);
         if (mapping == null) {
             return;
         }
-        List<String> differences = PgSchemaCheck.relationDifferences(mapping.source(), relation);
-        if (differences.isEmpty()) {
-            try (Connection connection = openProbeJdbc()) {
-                differences = PgSchemaCheck.catalogDifferences(connection, mapping.source());
-            } catch (SQLException e) {
-                // 下一次周期比对（schemaCheckIntervalMs）会再查
-                logger.warn("[DBSYNCER][{}] cannot check the catalog of {}: {}", job.name,
-                        mapping.source().qualifiedName(), e.getMessage());
-                return;
-            }
-        }
+        SourceTable known = mapping.source();
+        SourceTable stream = PgSchemaCheck.relationShape(known, relation);
+        List<String> differences = PgSchemaCheck.differences(known, stream);
+        Set<String> changed = new java.util.LinkedHashSet<>();
         if (!differences.isEmpty()) {
-            throw new SyncPauseException(PgSchemaCheck.pauseMessage(mapping.source().qualifiedName(),
-                    differences, "in the WAL stream"));
+            String reason = PgSchemaCheck.unfollowable(known, stream);
+            if (reason != null) {
+                throw new SyncPauseException(PgSchemaCheck.pauseMessage(known.qualifiedName(), List.of(reason),
+                        "in the WAL stream"));
+            }
+            changed.addAll(PgSchemaCheck.changedColumns(known, stream));
         }
+        // 消息里没有列号：同名同类型、列号变了的列（删了再加回，已有行的值被换掉）只能从目录看出来
+        try (Connection connection = openProbeJdbc()) {
+            SourceTable catalog = PgSchemaCheck.catalogShape(connection, known);
+            if (catalog != null) {
+                for (SourceTable.SourceColumn column : stream.columns) {
+                    SourceTable.SourceColumn now = catalog.column(column.name);
+                    SourceTable.SourceColumn before = known.column(column.name);
+                    if (now != null && before != null && now.name.equals(column.name)
+                            && now.pgTypeOid == column.pgTypeOid && now.pgTypmod == column.pgTypmod
+                            && before.pgAttnum != 0 && now.pgAttnum != before.pgAttnum) {
+                        changed.add(column.name);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            // 下一次周期比对（schemaCheckIntervalMs）会再查
+            logger.warn("[DBSYNCER][{}] cannot check the catalog of {}: {}", job.name, known.qualifiedName(),
+                    e.getMessage());
+        }
+        SchemaChange previous = transactionChanges.get(mapping.sourceKey());
+        long rowsBeforeXid = previous != null || transactionTables.contains(mapping.sourceKey()) ? 0 : pendingXid;
+        if (previous != null) {
+            // 一个事务里同一张表改了几次：回填每一次变过的列
+            changed.addAll(previous.changed());
+        } else if (changed.isEmpty() && differences.isEmpty()) {
+            return;
+        }
+        transactionChanges.put(mapping.sourceKey(),
+                new SchemaChange(mapping.sourceKey(), stream, changed, null, rowsBeforeXid));
+    }
+
+    private String tableKey(PgOutputDecoder.RelationInfo relation) {
+        TableMapping mapping = mappingFor(relation);
+        return mapping == null ? (relation.schema + "." + relation.table).toLowerCase(Locale.ROOT) : mapping.sourceKey();
     }
 
     /** 按表 OID 找映射（改表名后 Relation 里是新名字、OID 不变），找不到再按表名。 */
@@ -608,45 +727,125 @@ public final class PostgresSource {
     }
 
     /**
-     * 比对所有表的源库目录与已知结构（JobRuntime 按 {@code replication.schemaCheckIntervalMs} 周期调用）。
-     * 改了结构却一直没有 DML 的表，流里不会有 Relation 消息，只能这样发现；发现后读线程在下一次读消息前暂停。
+     * 比对所有表的源库目录与已知结构（读线程每次连上时一次，之后 JobRuntime 按
+     * {@code replication.schemaCheckIntervalMs} 周期调用）。改了结构却一直没有 DML 的表，流里不会有 Relation 消息，
+     * 只能这样发现。
+     *
+     * <p>不能马上跟随：流可能还没读到这个 DDL，之后还有按旧结构编码的行事件，先回填再应用它们会用旧值覆盖
+     * DDL 改写过的值。所以写一条标记消息（{@code pg_logical_emit_message}，在 DDL 之后进 WAL），流读到它时
+     * DDL 之前提交的事务都已经读完，再跟随（{@link #onMarker}）。跟随不了的变化（删表、改表名、主键变化）直接暂停；
+     * {@code read()} 在没有新消息时一直阻塞，所以终止复制连接把读线程叫醒。</p>
      */
     public void checkSourceSchema() {
         if (pendingPause != null || stopped) {
             return;
         }
+        Map<String, SchemaChange> found = new java.util.LinkedHashMap<>();
+        StringBuilder signature = new StringBuilder();
         try (Connection connection = openProbeJdbc()) {
             for (TableMapping mapping : mappings) {
-                List<String> differences = PgSchemaCheck.catalogDifferences(connection, mapping.source());
-                if (!differences.isEmpty()) {
-                    pendingPause = PgSchemaCheck.pauseMessage(mapping.source().qualifiedName(), differences,
-                            "on the source");
+                SourceTable known = mapping.source();
+                SourceTable catalog = PgSchemaCheck.catalogShape(connection, known);
+                List<String> differences = PgSchemaCheck.differences(known, catalog);
+                if (differences.isEmpty()) {
+                    continue;
+                }
+                String reason = PgSchemaCheck.unfollowable(known, catalog);
+                if (reason != null) {
+                    pendingPause = PgSchemaCheck.pauseMessage(known.qualifiedName(), List.of(reason), "on the source");
                     logger.warn("[DBSYNCER][{}] {}", job.name, pendingPause);
-                    // read() 在没有新消息时一直阻塞（keepalive 在驱动里消化掉），终止复制连接让读线程醒来暂停。
                     abortReplication();
                     return;
                 }
+                found.put(mapping.sourceKey(), new SchemaChange(mapping.sourceKey(), null,
+                        PgSchemaCheck.changedColumns(known, catalog), catalog, ALL_ROWS));
+                signature.append(mapping.sourceKey()).append(differences).append('\n');
             }
+            String nonce;
+            synchronized (markerLock) {
+                if (found.isEmpty()) {
+                    markerChanges = Map.of();
+                    markerSignature = null;
+                    markerNonce = null;
+                    return;
+                }
+                if (markerNonce != null && signature.toString().equals(markerSignature)) {
+                    return; // 已经在等这条标记
+                }
+                nonce = java.util.UUID.randomUUID().toString();
+                markerChanges = found;
+                markerSignature = signature.toString();
+                markerNonce = nonce;
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT pg_logical_emit_message(false, ?, ?, true)")) {
+                statement.setString(1, MARKER_PREFIX);
+                statement.setString(2, job.name + ":" + nonce);
+                statement.execute();
+            }
+            logger.info("[DBSYNCER][{}] source schema changed on the source: {}; following it when the WAL stream"
+                    + " reaches marker {}", job.name, signature.toString().trim().replace('\n', ' '), nonce);
         } catch (SQLException e) {
-            logger.debug("[DBSYNCER][{}] schema check failed: {}", job.name, e.getMessage());
+            logger.warn("[DBSYNCER][{}] schema check failed: {}", job.name, e.getMessage());
         }
     }
 
     /**
-     * 启动续传前比对检查点时刻保存的结构与源库当前目录，返回每张变了的表的暂停原因；空表示都一致。
-     * 停机期间（或上次暂停时）的 DDL 在这里发现：从检查点重放的 WAL 里，没有 DML 的表不会再有 Relation 消息。
+     * 流读到了标记消息：在它之前提交的事务都已读完（并已交给 JobRuntime），取出要跟随的变化。
+     * 返回 null 表示不是本作业当前等的标记（别的作业的，或者重连后重写了标记、这条已经过时）。
      */
-    public static List<String> checkpointSchemaDifferences(Connection connection,
-                                                           java.util.Collection<SourceTable> layouts)
+    private Map<String, SchemaChange> takeMarker(String content) {
+        synchronized (markerLock) {
+            if (markerNonce == null || !content.equals(job.name + ":" + markerNonce)) {
+                return null;
+            }
+            Map<String, SchemaChange> changes = markerChanges;
+            markerChanges = Map.of();
+            markerSignature = null;
+            markerNonce = null;
+            return changes;
+        }
+    }
+
+    /**
+     * 启动续传前比对检查点时刻保存的结构与源库当前目录，返回跟随不了的变化（删表、改表名、主键变化），空表示可以续传。
+     * 能跟随的变化不在这里处理：读线程连上后比对目录、写标记消息，流读到它时再跟随（见 {@link #checkSourceSchema}）。
+     */
+    public static List<String> unfollowableCheckpointChanges(Connection connection,
+                                                            java.util.Collection<SourceTable> layouts)
             throws SQLException {
         List<String> result = new ArrayList<>();
         for (SourceTable layout : layouts) {
-            List<String> differences = PgSchemaCheck.catalogDifferences(connection, layout);
-            if (!differences.isEmpty()) {
-                result.add(layout.qualifiedName() + ": " + String.join("; ", differences));
+            String reason = PgSchemaCheck.unfollowable(layout, PgSchemaCheck.catalogShape(connection, layout));
+            if (reason != null) {
+                result.add(layout.qualifiedName() + ": " + reason);
             }
         }
         return result;
+    }
+
+    /**
+     * 回填：从源库读当前的主键列和要回填的列（{@code columns}，源列名），按快照同样的方式转换值。
+     * 单条语句，读到的是语句开始时的一致状态。
+     */
+    public long readColumns(Connection connection, TableMapping mapping, List<String> columns,
+                            SyncConfig.SnapshotConfig snapshot, TableSnapshotReader.RowConsumer consumer)
+            throws Exception {
+        StringBuilder sql = new StringBuilder("SELECT ");
+        for (int i = 0; i < columns.size(); i++) {
+            sql.append(i > 0 ? ", " : "").append(SqlIdentifiers.quote(columns.get(i)));
+        }
+        sql.append(" FROM ").append(SqlIdentifiers.quote(mapping.source().schema)).append('.')
+                .append(SqlIdentifiers.quote(mapping.source().table));
+        boolean previous = connection.getAutoCommit();
+        connection.setAutoCommit(false); // 驱动只在事务里按 fetchSize 分批取
+        try {
+            return TableSnapshotReader.read(connection, ref(mapping), sql.toString(), snapshot.fetchSize, true,
+                    snapshotValues(mapping), consumer);
+        } finally {
+            connection.rollback();
+            connection.setAutoCommit(previous);
+        }
     }
 
     /**
