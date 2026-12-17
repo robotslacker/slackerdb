@@ -438,11 +438,11 @@ jstack、node/journals）在 `poc/dbflink-sinker/results-pve-round4/`。
 
 **降级超时的卡点找到了**：n12 11:17:25 `renewal overdue`，5 秒后 halt。halt 前打印的线程栈（`64793730` 的诊断）显示 `cluster-role` 停在 `DBInstance.stop` → `ducklake_rest_stop`，即**停主节点的 REST 服务**这一步超过 5 秒。同一时刻成员 n13 有一个 COPY 正经 REST 提交（`POST /v1/lake/transactions/commit`，随后报 `Failed to read connection`）。halt 后 n12 4 秒内重启、7 秒内重新加入 term 130，作业重启 1 次后继续，没有丢数据，属于设计上的兜底，不阻塞本轮测试。
 
-更正与确认（2026-12-17）：`ducklake_rest_stop` 和 REST 服务是 **DuckLake 自带的**（moraine 打包的 DuckLake 固定在 `32721f5b`），不是 moraine 扩展的代码，所以修复应当在 DuckLake 里做（上游 duckdb/ducklake），moraine 在上游合并前可在 `patches/ducklake/` 里带一个补丁；slackerdb 不用改。原因已在源码中确认并在本地复现：
+更正与确认（2026-12-17）：`ducklake_rest_stop` 和 REST 服务是 **DuckLake 自带的**（moraine 打包的 DuckLake 固定在 `32721f5b`），不是 moraine 扩展的代码。它等进行中的请求做完再返回，是有意的优雅停止（已接受的请求照常完成、不在提交中途打断），**不是缺陷**；缺的是限定等待时间的办法。原因已在源码中确认并在本地复现：
 
-- `DuckLakeRESTServer::Stop()` 先 `server->stop()` 关监听端口，再 join 监听线程；监听线程退出前 `task_queue->shutdown()` 要 join 所有 httplib 工作线程，工作线程会先做完**正在处理和已排队的请求**。所以只要有请求在处理（这次是成员经 REST 的提交，在等 SILO），停止就一直等到它返回。上游 main（`352896b`）相同，没有相关 issue。
+- `DuckLakeRESTServer::Stop()` 先 `server->stop()` 关监听端口，再 join 监听线程；监听线程退出前 `task_queue->shutdown()` 要 join 所有 httplib 工作线程，工作线程会先做完**正在处理和已排队的请求**。所以只要有请求在处理（这次是成员经 REST 的提交，在等 SILO），停止就一直等到它返回。上游 main（`352896b`）相同。
 - 本地复现（moraine 构建的 DuckDB + DuckLake，本机 DuckLake 目录）：一个提交请求在处理中时，`ducklake_rest_stop` 用了 **9.7 秒**，等那个请求做完才返回，而且那个请求在停止之后仍返回了 `200`；没有请求时 0.002 秒，只有空闲的 keep-alive 连接时 0.11 秒。
-- 修复方向（待提交上游）：REST 服务记下每个处理中请求的连接，停止时先中断（`Interrupt`）它们、拒绝已排队的请求，再 join。降级的主节点因此不会在停止后还完成提交，停止时间只取决于进行中的那次存储请求。
+- 处理：作为**需求**向上游 DuckLake 提：`ducklake_rest_stop` 增加可选的 `timeout` 参数，默认行为不变；超时后中断仍在处理的请求、拒绝排队的请求再返回。上游支持后，slackerdb 降级时以小于 `demote_timeout_ms` 的 timeout 调用。在此之前维持现状：超时由 halt 兜底，本轮 7 秒内恢复、未丢数据。
 
 **其他**：
 
