@@ -3,10 +3,10 @@
 `slackerdb-dbsyncer` 是内置于 dbserver 的 CDC 数据同步模块：
 
 - **源**：PostgreSQL 逻辑复制（WAL / `pgoutput`）或 MySQL ROW binlog；
-- **目标**：当前实例的**内嵌 DuckDB 实例库**；
+- **目标**：当前实例的**实例库**：单机是内嵌 DuckDB，moraine 集群是 DuckLake（见第 10 节）；
 - **方式**：先做存量快照，再持续应用 `INSERT / UPDATE / DELETE`；
 - **配置**：一份 YAML 描述同步要求与逻辑；
-- **控制**：`/dbsyncer/*` HTTP API 启动、停止、查看状态、热加载、重同步。
+- **控制**：`/dbsyncer/*` HTTP API 启动、停止、查看状态、热加载、重同步；dbdesk 的"数据同步"页面提供同样的操作（见第 11 节）。
 
 完整示例见 [dbserver/conf/dbsyncer.example.yml](../dbserver/conf/dbsyncer.example.yml)。
 
@@ -17,7 +17,8 @@
 ### 支持
 
 - PostgreSQL 10+（建议 12+）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
-- MySQL 8.0 / 8.4：ROW binlog，快照 + binlog 增量，`(file, position)` 检查点；
+- MySQL 8.4 系列（只支持 8.4，在 8.4.13 上验证）：ROW binlog，快照 + binlog 增量；源库开了 GTID 时按 GTID 集合续传，
+  否则按 `(file, position)`（见 6.1）；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
 - DML：INSERT 一律 append；有主键的 UPDATE/DELETE 按主键执行；MySQL 无主键表按前镜像定位一行执行
   （PostgreSQL 无主键表仍跳过 UPDATE/DELETE 并告警）；
@@ -27,6 +28,14 @@
 - resync：整作业粒度（清检查点、`DROP/CREATE` 全部目标表、全量快照）；不支持只重灌某张表（见 4.1）；
 - 可观测：状态、位点、lag、行数、最近错误、最后失败 DDL；
 - 热加载：`reload` 处理新增作业、更新当前未运行的作业；
+- moraine 集群：只在主节点运行，换主后新主节点从检查点续传；目标写入不依赖主键约束（见第 10 节）。
+
+### 不支持
+
+- MySQL 8.0 及更早版本、9.x；
+- 集群的直连模式（元数据服务允许多个写者，没有主节点）：dbsyncer 会在每个节点上运行，同一份 binlog 被重复消费；
+- 目标表的其他写入者：dbsyncer 必须是它的目标表的唯一写入者（外部改动会与增量冲突，DuckLake 上会让核对失败、作业暂停）；
+- PostgreSQL 无主键表的 UPDATE/DELETE（跳过并告警）。
 
 ## 2. 启用
 
@@ -165,8 +174,8 @@ jobs:
 |--------------------|--------|-------|----------------|------------------------------------------------------------|
 | `schema`           | string | **是** | —              | 目标 schema                                                  |
 
-DML 固定：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用 `INSERT OR REPLACE INTO`；
-DELETE 按主键 `DELETE FROM`。
+DML 固定（单机内嵌 DuckDB）：INSERT 一律 append（`INSERT INTO`，不做主键冲突检查）；有主键的 UPDATE 使用
+`INSERT OR REPLACE INTO`；DELETE 按主键 `DELETE FROM`。目标是 DuckLake 时写法不同，见第 10 节。
 
 无主键表（MySQL）：UPDATE/DELETE 按前镜像（`binlog_row_image=FULL` 保证是整行）的全部列匹配，
 用 `rowid` 只改**一行**——与源库一致（两行完全相同时源库删一行，binlog 里也只有一个事件）。
@@ -230,7 +239,7 @@ Base：`http://<host>:<port_x>/dbsyncer`
 
 | 方法   | 路径                   | 参数                                       | 说明                                                                 |
 |------|----------------------|------------------------------------------|--------------------------------------------------------------------|
-| GET  | `/status`            | 无                                        | 模块状态、配置路径/哈希、作业数                                                   |
+| GET  | `/status`            | 无                                        | 模块状态、配置路径/哈希、作业数；本节点没有运行 dbsyncer 时也应答，见下文 |
 | GET  | `/jobs`              | 无                                        | 作业列表                                                               |
 | GET  | `/jobs/{name}`       | 路径 `name`                                | 作业详情：状态、位点、lag、计数、表状态、lastError、lastFailedDdl                      |
 | GET  | `/jobs/{name}/runs`  | 路径 `name`；query 可选 `limit`（默认 20，1..200） | 最近运行历史（`v$dbsync_run`，新到旧）                                         |
@@ -251,6 +260,17 @@ Base：`http://<host>:<port_x>/dbsyncer`
 - `stop`：`body` 可省略。`wait` 默认 `true`；`timeoutMs` 默认 `10000`，最小 `1000`。
 - `validate`：`content` 为 YAML 文本；为空时读取当前配置文件。
 - `reload`：不需要请求体。
+
+`/status` 是唯一在 dbsyncer 未启用时仍存在的接口（其余 `/dbsyncer/*` 返回 404）：
+
+```json
+{"retCode":0,"retMsg":"OK","data":{"enabled":false,"contractVersion":1,
+ "reason":"cluster member; dbsyncer runs on the primary node"}}
+```
+
+`reason` 的取值：`cluster member; dbsyncer runs on the primary node`（集群成员）、
+`read-only instance (access_mode=READ_ONLY)`、`plugin-dbsyncer.config is not configured`。
+管理口关闭（`port_x=-1`）时没有任何接口。启用时 `data.enabled` 为 `true`。
 
 作业详情中的 `lastError` 是最近一次失败原因，`lastFailedDdl` 是最近一次 DDL 应用失败的 SQL 文本。
 `startedAt` / `stoppedAt` 是本次运行的时间（未运行过为 `null`），`uptimeSeconds` 在运行结束后冻结、不再增长。
@@ -535,26 +555,110 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO sync_user;
 
 > PostgreSQL 不支持把逻辑复制槽创建在历史 LSN，也不能把已有槽回退。若槽丢失且已有检查点，模块直接失败，不会新建槽或静默从新位点启动；用户必须显式 `start` 并传 `resync=true` 重建目标后继续。
 
-### MySQL
+### MySQL 8.4
+
+源库 `my.cnf`（8.4 的默认值大多已满足，逐项确认）：
+
+```ini
+server_id = 1                    # 建议小于 100000：作业的 binlog server-id 由连接串和作业名派生到 100000..900099999，
+                                 # 与源库相同时启动报错；同一源库的从库也避开这个范围
+log_bin = binlog                 # 8.4 默认开启
+binlog_format = ROW              # 8.4 默认
+binlog_row_image = FULL          # 默认；MINIMAL/NOBLOB 会被拒绝
+binlog_transaction_compression = OFF   # 默认；ON 会被拒绝
+binlog_row_value_options =       # 默认为空；PARTIAL_JSON 会被拒绝
+gtid_mode = ON                   # 建议：主从切换后可续传（6.1）
+enforce_gtid_consistency = ON
+binlog_expire_logs_seconds = 604800    # binlog 至少保留到"作业可能停多久"，否则检查点过期只能 resync
+```
+
+检查：
 
 ```sql
--- my.cnf: binlog_format=ROW, binlog_row_image=FULL, log_bin=ON
--- 建议：gtid_mode=ON, enforce_gtid_consistency=ON（主从切换后可续传，见 6.1）
-SHOW VARIABLES LIKE 'binlog_format';
-SHOW VARIABLES LIKE 'binlog_row_image';
-SHOW VARIABLES LIKE 'gtid_mode';
+SELECT @@version, @@server_id, @@log_bin, @@binlog_format, @@binlog_row_image,
+       @@binlog_transaction_compression, @@binlog_row_value_options,
+       @@gtid_mode, @@binlog_expire_logs_seconds;
+```
 
+同步账号（8.4 默认 `caching_sha2_password`）：
+
+```sql
+CREATE USER 'sync_user'@'%' IDENTIFIED BY '...';
 GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
 -- 建议：resync 加锁前检查源库长语句（snapshot.longQueryGuardSeconds）
 GRANT PROCESS ON *.* TO 'sync_user'@'%';
 ```
 
-**重要**：如果源端配置了 `binlog_do_db`，被同步的库必须在列表内，否则 binlog不会记录该库的 DML。
+- `RELOAD` 是必需的：resync 的快照用 `FLUSH TABLES WITH READ LOCK` 对齐快照点与 binlog 位点（3.3）。
+- JDBC URL 建议：`useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8`；不开 SSL 时要加
+  `allowPublicKeyRetrieval=true`（否则 `caching_sha2_password` 首次认证失败）。
+- binlog 连接不使用 SSL，也不读 URL 里的 SSL 参数；`caching_sha2_password` 下认证缓存为空时（源库刚重启）
+  binlog 连接也能认证，已验证。源库与 dbserver 之间不可信时请走专线或隧道。
+- 源端配置了 `binlog_do_db` / `binlog_ignore_db` 时，被同步的库必须在允许范围内，否则启动直接报错。
+- 源库与 dbserver 的时钟要同步（NTP）：`lag.seconds` 用源库提交时间与本机时间相减。
 
 ---
 
-## 10. 构建与测试
+## 10. 集群模式（moraine）
+
+dbserver 以 moraine 集群运行时（见用户手册"多节点与集群"一章），dbsyncer 的配置写在**每个节点**的
+`dbserver.conf` 里（各节点同一份 YAML），但只在**主节点**上运行：
+
+- 成员节点不创建 dbsyncer：没有作业接口，`/dbsyncer/status` 返回 `enabled:false`、原因
+  `cluster member; dbsyncer runs on the primary node`，启动日志同样记录；
+- 主节点上的 dbsyncer 启动时，把湖里仍处于运行态（`STARTING`/`SNAPSHOT`/`STREAMING`）的作业接着跑，
+  从检查点续传，不受 `autoStart` 影响——这些是上一任主节点没来得及停的作业；
+  `STOPPED`/`PAUSED`/`FAILED` 的作业保持原样；
+- 节点降级（租约丢失、被 fence）时作业立即停下：最多等 2 秒，不 flush、不写任何状态，
+  内存里未提交的批次丢弃，作业在湖里保持运行态，由新主节点续传。降级期间的写入已被 fence，不会落进湖里；
+- 换主的时间约 5–10 秒；加上作业恢复连接，源库到目标的延迟在换主时会多出十几秒，之后很快追平。
+
+**目标写入（DuckLake）**
+
+DuckLake 没有主键约束，也没有 `INSERT OR REPLACE`，所以目标是 DuckLake 时：
+
+- 目标表与状态表不建主键约束，主键只记在作业的表映射里；启动结构校验不比较主键；
+- 有主键的表：一批里的事件按主键归并成净变化，flush 时每张表一条 `DELETE`（删掉涉及的所有主键）加一条
+  最终行的 `INSERT`；一张表的净变化超过 3 万个主键时先写一次。无主键表仍按前镜像逐条定位；
+- 带快照的作业（`snapshot`、`snapshot+cdc`）在写入时**核对**：`DELETE` 删到的行数必须等于这一批开始前应当
+  存在的主键数。少了（UPDATE/DELETE 找不到行）或多了（INSERT 的主键已存在）都让整批回滚、作业 `PAUSED`、
+  检查点不前进，`lastError` 列出缺的主键。只做 CDC 的作业（目标里本来可能没有旧行）只告警；
+- DuckLake 的小数据内联（inlined data）保持开启：这正是小 OLTP 事务需要的写法；
+- 检查点表在 DuckLake 上按"先 UPDATE、0 行再 INSERT"更新；同一作业出现多于一行检查点时报错（说明有第二个写者）。
+
+**提交失败的处理**（按 SQLSTATE）
+
+| SQLSTATE | 含义 | 处理 |
+|---|---|---|
+| `25006` | 本节点已不是写者（被 fence） | 停止作业、不写状态，等新主节点续传 |
+| `40003` | 提交结果未知 | 之后每次重试前先读检查点：已是这一批的位点就当作已提交，不重写（INSERT 是 append，重写会重复） |
+| `40001`、`08xxx`、`57P03` | 冲突、连接断开、正在启动 | 按 `batch.maxAttempts` 重试同一批 |
+| 核对失败（缺行/多行） | 目标与检查点不一致 | 立即暂停，不重试 |
+
+**限制**
+
+- 只支持 moraine 集群（有租约、有主节点）；直连模式不支持（第 1 节）；
+- 成员节点上不能管理作业；dbdesk 在成员上显示主节点的地址，需要连到主节点操作；
+- 降级的旧主节点在作业停下前 binlog 连接可能还连着；新主节点用同一个 binlog `server-id` 连接，MySQL 会断开旧的；
+- 目标表只能由 dbsyncer 写入。
+
+## 11. dbdesk
+
+dbdesk 连接实例（需要管理端口）后，菜单"数据同步"在实例启用了 dbsyncer、或实例属于集群时可用：
+
+- 顶部说明本节点的角色与同步在哪里运行：单机、集群主节点（任期）、集群成员（主节点的 id 与 PG 地址）、选主中；
+- 作业表：状态、模式、源库、落后秒数和字节数、读取/写入事件、检查点（有 GTID 时显示 GTID 集合）、
+  最近错误或失败的 DDL；每行有启动、停止、重新同步（二次确认）；
+- 点选作业显示详情：目标、启停时间、位点与 GTID 集合、变更计数、各表快照进度、最近 20 次运行；
+- 刷新、每 5 秒自动刷新（默认开）、校验配置、重新加载配置（二次确认）；
+- 页面每次刷新都重读 `/cluster` 与 `/dbsyncer/status`：在成员上打开的页面，等本节点接任主节点后会自动显示作业。
+
+dbdesk 用到的接口就是第 4 节的 `/dbsyncer/*`，加上 dbserver 的 `GET /cluster`（用户手册"多节点与集群"）。
+
+---
+
+## 12. 构建与测试
 
 ```bash
 # 模块单测（不连接外部库；端到端测试默认被排除）

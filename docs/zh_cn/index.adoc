@@ -52,4 +52,6 @@ include::19-dbinstall-release.adoc[]
 
 include::20-flink.adoc[]
 
+include::21-dbsyncer.adoc[]
+
 include::15-roadmap.adoc[]

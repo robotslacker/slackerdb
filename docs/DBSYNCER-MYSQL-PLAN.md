@@ -132,6 +132,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 大事务、FTWRL、无主键表、DECIMAL(65,30)（第 8.7 节） |
 | 2026-12-16 | 第二阶段集群模式：DuckLake 目标写法、换主续传、降级、SQLSTATE 分类；真实两节点集群换主通过；发现并规避 moraine 两个缺陷（第 8.8 节） |
 | 2026-12-17 | moraine 两个缺陷向上游提 issue #670/#671 与修复 PR #672/#673；第三阶段 dbdesk 数据同步页，单机与两节点集群（含换主）浏览器验收通过（第 8.9 节） |
+| 2026-12-17 | 第四阶段文档：`dbsyncer/README.md`（只支持 8.4、8.4 准备清单、集群模式、dbdesk、`/status` 未启用应答）、`dbsyncer/devGuide.md`（集群续传与降级、DuckLake 净变化写法、SQLSTATE、测试清单、维护约定 16–18）；用户手册新增第 21 章"数据同步（dbsyncer）"（中英文），插件、dbdesk、集群三章加指引；PDF 构建通过 |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -303,7 +304,6 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 上游（2026-12-17）：缺陷 1 是 morainedb/moraine#670，修复 PR #672（事务内 rowid 的内联行改由提交分配表的 rowid）；
 缺陷 2 是 #671，修复 PR #673（提交时不再登记指向本次删除的数据文件的 delete file）。两个 PR 都基于 upstream/main，
 互相独立。上游合入后，净变化写法仍保留（它本身也更省）。
-上游 issue 尚未提交。
 
 dbsyncer 的规避：上面的净变化写法。同一批里不会删到本批插入的行（缺陷 1 的条件），每张表只有一条 DELETE（缺陷 2 的条件）；
 一张表的净变化超过 3 万个主键时先写下去（这时插入的是数据文件，不是内联行）。仍可能触发的情形：

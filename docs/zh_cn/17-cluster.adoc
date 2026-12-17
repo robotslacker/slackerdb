@@ -407,7 +407,7 @@ SELECT tag, memory_usage_bytes FROM duckdb_memory() ORDER BY 2 DESC; -- DuckDB�
 
 ==== 运维与排查
 
-* **谁是主节点**：看各节点日志里最近的 `is primary for term` / `serves as a member of term` / `leaves term`，或者读 S3 上的租约对象（JSON，含持有者、任期、PG 地址、REST 地址、构建标识）。
+* **谁是主节点**：读任一节点管理口的 `GET /cluster`（本节点角色与当前主节点的 id、PG 地址、任期，见 <<dbsyncer-cluster>>）；或看各节点日志里最近的 `is primary for term` / `serves as a member of term` / `leaves term`，或者读 S3 上的租约对象（JSON，含持有者、任期、PG 地址、REST 地址、构建标识）。
 * **租约日志**：`[LEASE]` 开头的行写在进程标准输出里，由服务管理器收集（如 `journalctl`）。租约存储读写失败时会记 `cannot reach the lease store: <原因>`，恢复时记 `reaches the lease store again`。
 * **成员加入不了**：日志里的 `Joining primary ... over REST failed (attempt N); retrying in M s: <原因>` 写明原因，常见的是 REST 端口不通（防火墙、本机地址选错了网卡）、令牌不对、构建不同（`Not joining primary`）；加入之前节点照常转发，客户端可用。
 * **REST 服务重启**：`The REST service at ... is not reachable; restart` 表示主节点发现自己的 REST 服务停了并重启；`still not reachable; giving term N up` 表示重启失败、让出任期。

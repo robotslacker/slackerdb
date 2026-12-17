@@ -1,0 +1,213 @@
+[[dbsyncer-chapter]]
+== 数据同步（dbsyncer）
+
+dbsyncer 内置在 dbserver 里，把源库的变更持续同步到当前实例的实例库：
+
+* 源库：MySQL 8.4（ROW binlog）或 PostgreSQL（逻辑复制）；
+* 方式：先做一次全量快照，再持续应用增量的 `INSERT`、`UPDATE`、`DELETE`；MySQL 的 DDL 也随 binlog 自动应用；
+* 目标：单机是内嵌 DuckDB；moraine 集群是 DuckLake，只在主节点运行，换主后自动续传。
+
+同步要求写在一份 YAML 里，用管理口的 `/dbsyncer/*` 接口或 dbdesk 的"数据同步"页启动、停止、查看。
+
+本章讲 MySQL 8.4 的使用：源库准备、快速开始、集群、dbdesk 操作、监控与排查。YAML 的全部字段、接口细节、
+类型映射和 DDL 行为见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
+
+[[dbsyncer-capabilities]]
+=== 能力与边界
+
+[cols="1,3",options="header"]
+|===
+| 项目 | 说明
+
+| MySQL 版本
+| 只支持 8.4 系列（在 8.4.13 上验证）。8.0 及更早、9.x 不支持。
+
+| 一致性
+| 检查点与目标数据在同一个事务里提交：重启、断线、换主后从检查点继续，不丢、不重。写入失败不推进检查点，重试用尽就暂停作业等人处理。
+
+| 检查点
+| 源库开了 GTID 时按已应用的 GTID 集合续传，源库主从切换后改连新主库即可接上；没开 GTID 时按 binlog 文件和位置续传，只对原来那台源库有效。
+
+| 类型
+| 所有 MySQL 类型都有对应的目标类型；快照读到的值与增量读到的值相同（逐类型验证）。精度超过 38 位的 `DECIMAL` 存为精确文本。
+
+| DDL
+| `ALTER TABLE` 的加列、删列、改列（含 `FIRST`/`AFTER`）、改名，`CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE` 自动应用；作业停止期间源库执行的 DDL 在续传时按顺序重放。
+
+| 大事务
+| 单个源事务超过 `batch.maxBufferedBytes` 时溢出到临时文件，仍在一个目标事务里提交。
+
+| 无主键表
+| 支持：UPDATE/DELETE 按整行前镜像定位一行。大表上大量更新会慢，建议加主键或在配置里指定 `primaryKey`。
+
+| 集群
+| 只支持 moraine 集群：dbsyncer 只在主节点运行。直连模式（没有主节点）不支持。
+
+| 写入者
+| dbsyncer 必须是目标表唯一的写入者。
+|===
+
+[[dbsyncer-mysql-prepare]]
+=== MySQL 8.4 准备清单
+
+源库 `my.cnf`（8.4 的默认值大多已满足，逐项确认）：
+
+[source,ini]
+----
+server_id = 1                     # 建议小于 100000（作业的 binlog server-id 在 100000 以上）
+log_bin = binlog                  # 8.4 默认开启
+binlog_format = ROW               # 默认
+binlog_row_image = FULL           # 默认；MINIMAL/NOBLOB 会被拒绝
+binlog_transaction_compression = OFF   # 默认；ON 会被拒绝
+binlog_row_value_options =        # 默认为空；PARTIAL_JSON 会被拒绝
+gtid_mode = ON                    # 建议
+enforce_gtid_consistency = ON
+binlog_expire_logs_seconds = 604800    # binlog 至少保留到作业可能停止的最长时间
+----
+
+确认：
+
+[source,sql]
+----
+SELECT @@version, @@server_id, @@log_bin, @@binlog_format, @@binlog_row_image,
+       @@binlog_transaction_compression, @@binlog_row_value_options,
+       @@gtid_mode, @@binlog_expire_logs_seconds;
+----
+
+同步账号：
+
+[source,sql]
+----
+CREATE USER 'sync_user'@'%' IDENTIFIED BY '...';
+GRANT SELECT, RELOAD, SHOW VIEW ON appdb.* TO 'sync_user'@'%';
+GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'sync_user'@'%';
+GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- 建议：快照加锁前检查长语句
+----
+
+* `RELOAD` 必需：快照用 `FLUSH TABLES WITH READ LOCK` 对齐快照点和 binlog 位点。锁只持有几毫秒，但要等正在执行的语句结束；有运行超过 `snapshot.longQueryGuardSeconds`（默认 10 秒）的语句时先推迟加锁，所以建议授予 `PROCESS`。
+* 8.4 默认用 `caching_sha2_password`。JDBC URL 不开 SSL 时要加 `allowPublicKeyRetrieval=true`。
+* binlog 连接不加密。源库与 dbserver 之间的网络不可信时，走专线或隧道。
+* 源库配置了 `binlog_do_db`/`binlog_ignore_db` 时，被同步的库必须在允许范围内，否则作业启动时报错。
+* 源库和 dbserver 的时钟要同步（NTP）：落后秒数用源库提交时间和 dbserver 本机时间相减。
+
+[[dbsyncer-quickstart]]
+=== 快速开始
+
+. 写同步配置 `conf/dbsyncer.yml`：
++
+[source,yaml]
+----
+version: 1
+connections:
+  shop:
+    type: mysql
+    url: jdbc:mysql://10.0.0.5:3306/shop?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&allowPublicKeyRetrieval=true&useSSL=false
+    username: sync_user
+    password: "..."
+targets:
+  lake:
+    schema: sync                  # 目标 schema
+jobs:
+  - name: shop_orders
+    source: shop
+    target: lake
+    mode: snapshot+cdc            # 先快照再增量
+    tables:
+      include:
+        - match: "shop.orders"
+        - match: "shop.order_item_*"   # glob；也支持正则
+----
+
+. 在 `dbserver.conf` 里启用（管理端口必须开启）：
++
+[source,properties]
+----
+plugin-dbsyncer.config=conf/dbsyncer.yml
+----
+
+. 重启 dbserver，启动作业：
++
+[source,bash]
+----
+BASE=http://127.0.0.1:8080/dbsyncer          # 8080 换成 port_x
+curl -s -X POST $BASE/validate               # 校验配置
+curl -s -X POST $BASE/jobs/shop_orders/start # 首次启动自动做快照
+curl -s $BASE/jobs/shop_orders               # 状态、检查点、落后秒数
+----
+
+. 查询同步结果：`SELECT count(*) FROM sync.orders;`
+
+也可以在 dbdesk 的"数据同步"页完成第 3 步，见 <<dbsyncer-dbdesk>>。
+
+作业状态依次是 `STARTING`、`SNAPSHOT`、`STREAMING`（增量同步中）。`PAUSED` 表示写入或 DDL 失败、等人处理；
+`FAILED` 表示无法继续（例如 binlog 已被清理），看 `lastError`。
+
+[[dbsyncer-cluster]]
+=== 集群
+
+moraine 集群（<<cluster-chapter>>）的每个节点用同一份 `plugin-dbsyncer.config`。dbsyncer 只在主节点运行：
+
+* 成员节点不运行同步，`/dbsyncer/status` 返回 `enabled:false` 和原因 `cluster member; dbsyncer runs on the primary node`；
+* 主节点故障或失去租约时，作业停下但不写状态；新主节点接任后从检查点续传这些作业，不需要人工启动；
+* 实测换主后 5–9 秒恢复写入，期间的源库变更在恢复后追上，不丢不重；
+* 目标是 DuckLake，没有主键约束：dbsyncer 把一批变更按主键归并后，每张表一条 `DELETE` 加一条 `INSERT`。带快照的作业会核对删掉的行数，发现目标与检查点不一致时暂停作业，不会静默推进；
+* DuckLake 的小数据内联保持开启，小事务照常写入内联数据。
+
+管理作业要连到主节点。不知道哪个节点是主节点时，读任一节点管理口的 `GET /cluster`：
+
+[source,json]
+----
+{"mode":"moraine","node":"node-a","role":"MEMBER",
+ "primary":{"node":"node-b","address":"10.0.0.2:5432","term":4}}
+----
+
+`address` 是主节点的 PG 地址；选主期间没有 `primary`。单机返回 `{"mode":"single"}`。
+
+[[dbsyncer-dbdesk]]
+=== 在 dbdesk 里操作
+
+dbdesk 连接实例时填上管理端口，左侧菜单出现 **数据同步**（实例启用了 dbsyncer 或属于集群时可用）。
+
+* 顶部一行说明同步在哪里运行：单机、集群主节点（任期）、集群成员（主节点的 id 和地址）或选主中。成员上不显示作业，换成连主节点操作；页面开在成员上、这个节点后来接任主节点时，页面会自动显示作业。
+* 作业表：状态、模式、源库、落后秒数和字节数、读取/写入的事件数、检查点（有 GTID 时显示 GTID 集合）、最近的错误或失败的 DDL。
+* 每行的操作：**启动**、**停止**、**重新同步**。重新同步会删除并重建作业的所有目标表、重新做全量快照（MySQL 上会短暂持有全局读锁），需要确认；只能对已停止的作业执行。
+* 点一个作业，下方显示详情：目标、启停时间、binlog 位点和 GTID 集合、插入/更新/删除计数、各表的快照进度、最近 20 次运行。
+* **刷新**、**每 5 秒刷新**（默认开）、**校验配置**、**重新加载配置**。重新加载后，配置里删掉的作业不会自动停，要手动停止。
+
+[[dbsyncer-operations]]
+=== 监控与排查
+
+[cols="1,3",options="header"]
+|===
+| 现象 | 处理
+
+| `PAUSED`，`lastError` 是写入错误
+| 写入重试用尽，检查点停在上一个成功批次。修好原因（目标表被改过、磁盘满等）后重新启动，从检查点重放。
+
+| `PAUSED`，有 `lastFailedDdl`
+| 这条 DDL 无法应用到目标（例如修改主键列的类型）。手工调整目标表或配置，再启动；必要时重新同步。
+
+| `FAILED`，提示 binlog 已清理或检查点比源库新
+| 检查点之后的 binlog 已不在源库（或换了一个不含这些事务的源库）。只能重新同步，并加长 `binlog_expire_logs_seconds`。
+
+| 快照迟迟不开始，日志说有长语句
+| 源库上有运行超过 `snapshot.longQueryGuardSeconds` 的语句，加锁被推迟。等它结束，或调整该参数；加锁尝试用尽后作业 `FAILED` 并列出这些语句。
+
+| 集群里作业 `PAUSED`，错误说目标里缺了某些主键
+| 目标与检查点不一致（有别的写入者改了目标表）。停下作业后重新同步。
+
+| 落后秒数持续增长
+| 看 `eventsRead` 与 `eventsApplied` 是否还在增长；写入慢时可以调大 `batch.flushIntervalMs`、`batch.maxRows`。
+|===
+
+日志里 dbsyncer 的行以 `[DBSYNCER]` 开头，单个作业的以 `[DBSYNCER][作业名]` 开头。
+
+[[dbsyncer-limits]]
+=== 限制
+
+* 只支持 MySQL 8.4 系列；PostgreSQL 源的用法见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
+* 重新同步只能整作业进行，不能只重灌一张表。
+* 集群只支持 moraine（有主节点）；成员节点上不能管理作业，dbdesk 只显示主节点的地址，不能直接跳转过去。
+* 目标表只能由 dbsyncer 写入。
+* 管理口没有鉴权，只应暴露在内网。
+* Flink 方式的 MySQL 同步（Flink CDC + dbflink-sinker）见 <<flink-chapter>>。
