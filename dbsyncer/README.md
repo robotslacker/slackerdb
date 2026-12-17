@@ -16,7 +16,7 @@
 
 ### 支持
 
-- PostgreSQL 10+（建议 12+）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
+- PostgreSQL 18（必须是 18，在 18.7 上验证）：publication / slot 自动维护，快照 + WAL 增量，LSN 检查点；
 - MySQL 8.4 系列（只支持 8.4，在 8.4.13 上验证）：ROW binlog，快照 + binlog 增量；源库开了 GTID 时按 GTID 集合续传，
   否则按 `(file, position)`（见 6.1）；
 - 表/列映射：include/exclude、目标表名、列裁剪、列改名、常量列、类型覆盖、主键覆盖；
@@ -33,6 +33,7 @@
 ### 不支持
 
 - MySQL 8.0 及更早版本、9.x；
+- PostgreSQL 18 以外的版本（17 及更早、19）；
 - 集群的直连模式（元数据服务允许多个写者，没有主节点）：dbsyncer 会在每个节点上运行，同一份 binlog 被重复消费；
 - 目标表的其他写入者：dbsyncer 必须是它的目标表的唯一写入者（外部改动会与增量冲突，DuckLake 上会让核对失败、作业暂停）；
 - PostgreSQL 无主键表的 UPDATE/DELETE（跳过并告警）。
@@ -538,7 +539,9 @@ binlog 落后于源库时（停机后续传，或迁移脚本里 `CREATE` 后紧
 
 ## 9. 源库准备
 
-### PostgreSQL
+### PostgreSQL 18
+
+源库必须是 PostgreSQL 18。
 
 ```sql
 ALTER SYSTEM SET wal_level = 'logical';

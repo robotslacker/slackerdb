@@ -3,7 +3,7 @@
 
 dbsyncer is built into dbserver. It keeps the instance database in step with a source database:
 
-* sources: MySQL 8.4 (ROW binlog) or PostgreSQL (logical replication);
+* sources: MySQL 8.4 (ROW binlog) or PostgreSQL 18 (logical replication);
 * method: one full snapshot, then a continuous stream of `INSERT`, `UPDATE` and `DELETE`; MySQL DDL in the binlog is applied too;
 * target: the embedded DuckDB on a single node, or DuckLake in a moraine cluster, where it runs on the primary only and resumes by itself after a primary change.
 
@@ -20,6 +20,9 @@ This chapter covers MySQL 8.4: preparing the source, a quick start, clusters, db
 
 | MySQL version
 | The 8.4 series only (tested on 8.4.13). 8.0 and earlier, and 9.x, are not supported.
+
+| PostgreSQL version
+| Must be 18 (tested on 18.7). 17 and earlier, and 19, are not supported.
 
 | Consistency
 | The checkpoint commits in the same transaction as the target data: after a restart, a lost connection or a primary change, sync continues from the checkpoint with nothing lost and nothing applied twice. A failed write never moves the checkpoint; when the retries run out the job pauses until someone looks at it.
@@ -203,7 +206,7 @@ dbsyncer log lines start with `[DBSYNCER]`, and lines about one job with `[DBSYN
 [[dbsyncer-limits]]
 === Limits
 
-* MySQL sources: the 8.4 series only. For PostgreSQL sources see link:../../dbsyncer/README.md[dbsyncer/README.md].
+* Source versions: MySQL must be the 8.4 series, PostgreSQL must be 18. For preparing and using PostgreSQL sources see link:../../dbsyncer/README.md[dbsyncer/README.md].
 * Resync works on a whole job; one table cannot be reloaded on its own.
 * Clusters: moraine only (with a primary). Jobs cannot be managed on a member, and dbdesk shows the primary's address but cannot switch to it.
 * Only dbsyncer may write to its target tables.

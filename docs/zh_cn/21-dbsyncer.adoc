@@ -3,7 +3,7 @@
 
 dbsyncer 内置在 dbserver 里，把源库的变更持续同步到当前实例的实例库：
 
-* 源库：MySQL 8.4（ROW binlog）或 PostgreSQL（逻辑复制）；
+* 源库：MySQL 8.4（ROW binlog）或 PostgreSQL 18（逻辑复制）；
 * 方式：先做一次全量快照，再持续应用增量的 `INSERT`、`UPDATE`、`DELETE`；MySQL 的 DDL 也随 binlog 自动应用；
 * 目标：单机是内嵌 DuckDB；moraine 集群是 DuckLake，只在主节点运行，换主后自动续传。
 
@@ -21,6 +21,9 @@ dbsyncer 内置在 dbserver 里，把源库的变更持续同步到当前实例�
 
 | MySQL 版本
 | 只支持 8.4 系列（在 8.4.13 上验证）。8.0 及更早、9.x 不支持。
+
+| PostgreSQL 版本
+| 必须是 18（在 18.7 上验证）。17 及更早、19 不支持。
 
 | 一致性
 | 检查点与目标数据在同一个事务里提交：重启、断线、换主后从检查点继续，不丢、不重。写入失败不推进检查点，重试用尽就暂停作业等人处理。
@@ -205,7 +208,7 @@ dbdesk 连接实例时填上管理端口，左侧菜单出现 **数据同步**�
 [[dbsyncer-limits]]
 === 限制
 
-* 只支持 MySQL 8.4 系列；PostgreSQL 源的用法见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
+* 源库版本：MySQL 只支持 8.4 系列，PostgreSQL 必须是 18；PostgreSQL 源的准备与用法见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
 * 重新同步只能整作业进行，不能只重灌一张表。
 * 集群只支持 moraine（有主节点）；成员节点上不能管理作业，dbdesk 只显示主节点的地址，不能直接跳转过去。
 * 目标表只能由 dbsyncer 写入。

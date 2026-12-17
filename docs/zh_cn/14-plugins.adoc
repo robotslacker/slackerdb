@@ -569,7 +569,7 @@ DB_PASSWORD=******
 
 === CDC 数据同步（dbsyncer）
 
-内置 `slackerdb-dbsyncer`，把 MySQL 8.4 binlog 或 PostgreSQL 逻辑复制的变更同步到当前实例库，
+内置 `slackerdb-dbsyncer`，把 MySQL 8.4 binlog 或 PostgreSQL 18 逻辑复制的变更同步到当前实例库，
 用 `plugin-dbsyncer.config` 启用（未配置时能力不存在）。源库准备、快速开始、集群与 dbdesk 操作见 <<dbsyncer-chapter>>；
 YAML 字段与接口细节见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
 

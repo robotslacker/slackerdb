@@ -583,7 +583,7 @@ queried through the API; expired history rows and log files are cleaned up autom
 
 === CDC data sync (dbsyncer)
 
-The built-in `slackerdb-dbsyncer` replicates changes from a MySQL 8.4 binlog or PostgreSQL logical replication into the instance database. It is enabled by `plugin-dbsyncer.config` and absent otherwise. Source preparation, a quick start, clusters and dbdesk are in <<dbsyncer-chapter>>; every YAML key and endpoint is in link:../../dbsyncer/README.md[dbsyncer/README.md].
+The built-in `slackerdb-dbsyncer` replicates changes from a MySQL 8.4 binlog or PostgreSQL 18 logical replication into the instance database. It is enabled by `plugin-dbsyncer.config` and absent otherwise. Source preparation, a quick start, clusters and dbdesk are in <<dbsyncer-chapter>>; every YAML key and endpoint is in link:../../dbsyncer/README.md[dbsyncer/README.md].
 
 === Plugin Management API
 
