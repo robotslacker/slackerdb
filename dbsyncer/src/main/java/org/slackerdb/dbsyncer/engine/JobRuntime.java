@@ -72,6 +72,8 @@ public final class JobRuntime {
     private volatile boolean flushFailed;
     private volatile boolean stopRequested;
     private volatile boolean orphaned;
+    /** 节点降级：停下来但不写任何状态，见 {@link #abandon(long)}。 */
+    private volatile boolean abandoned;
     private volatile TxPosition position;
     private volatile long startedAt;
     private volatile String runId;
@@ -191,8 +193,19 @@ public final class JobRuntime {
         }
     }
 
+    /**
+     * 节点失去集群写者身份时停下作业：不做最后一次 flush，不写作业状态、运行记录和停止标记。
+     *
+     * <p>本节点的写入已被 fence；湖里的作业保持运行态，新主节点从检查点续传。内存里的批次丢弃，
+     * 检查点没有推进，所以续传会重放它们。</p>
+     */
+    public JobState abandon(long timeoutMs) {
+        abandoned = true;
+        return stop(true, timeoutMs);
+    }
+
     public JobState stop(boolean wait, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
+        long deadline = System.currentTimeMillis() + Math.max(abandoned ? 100 : 1000, timeoutMs);
         JobState result = stopAndWaitForState(wait, deadline);
         // 状态在 run() 的 catch 里就变成 STOPPED，finally 里还要做最后一次 flush、写运行记录和停止状态；
         // 等线程真正结束再返回，否则调用方（模块关闭）关掉目标连接后，这些写入会失败
@@ -276,21 +289,23 @@ public final class JobRuntime {
                 currentMysql.stop();
             }
             stopFlusher();
-            if (!flushFailed) {
+            if (!flushFailed && !abandoned) {
                 flushBufferQuietly();
             }
             if (state != JobState.PAUSED && state != JobState.FAILED && state != JobState.COMPLETED) {
                 transition(JobState.STOPPED);
             }
-            if (orphaned) {
+            if (orphaned && !abandoned) {
                 cleanupReplication();
             }
             completedAt = System.currentTimeMillis();
-            try {
-                stateStore.finishRun(runId, state.name(), lastError,
-                        metrics.eventsRead.get(), metrics.eventsApplied.get());
-            } catch (SQLException e) {
-                logger.warn("[DBSYNCER][{}] cannot finish run record: {}", job.name, e.getMessage());
+            if (!abandoned) {
+                try {
+                    stateStore.finishRun(runId, state.name(), lastError,
+                            metrics.eventsRead.get(), metrics.eventsApplied.get());
+                } catch (SQLException e) {
+                    logger.warn("[DBSYNCER][{}] cannot finish run record: {}", job.name, e.getMessage());
+                }
             }
             markStopped();
         }
@@ -661,35 +676,73 @@ public final class JobRuntime {
         }
     }
 
+    /**
+     * 写入一批，失败按 SQLSTATE 处理（内嵌 DuckDB 的异常没有 SQLSTATE，由宿主按消息映射，见 {@code DuckDbHost}）：
+     *
+     * <ul>
+     *   <li>{@code 25006}：另一个节点成了写者，本节点的写入被 fence、什么都没写，节点随即降级。重试没有意义：
+     *       作业停下，不写状态，新主节点从检查点续传（{@link #abandon(long)}）；</li>
+     *   <li>{@code 40003}：提交已经发出但结果未知，可能已经生效。不能直接重写——INSERT 是 append，重写会多出
+     *       一份。之后每次重试前先读检查点：已经是这一批的位点，说明提交生效了，直接成功；</li>
+     *   <li>{@link DuckDbWriter.MissingRowException}：目标缺行，重试结果相同，直接暂停；</li>
+     *   <li>其他（{@code 40001} 冲突、{@code 08xxx}/{@code 57P03} 连接与服务不可用等）：整批已回滚，
+     *       按 {@code batch.maxAttempts} 重试同一批。</li>
+     * </ul>
+     */
     private long applyBatchWithRetry(ChangeBatch batch) throws Exception {
         int maxAttempts = Math.max(1, config.defaults.batch.maxAttempts);
         long retryInterval = Math.max(0, config.defaults.batch.retryIntervalMs);
+        boolean outcomeUnknown = false;
         for (int attempt = 1; ; attempt++) {
             if (stopRequested) {
                 throw new InterruptedException("stopped");
             }
             try {
-                return writer.apply(job.name, batch, currentByKey, config.defaults.batch.maxRows);
+                if (outcomeUnknown && committed(batch.position())) {
+                    logger.info("[DBSYNCER][{}] the commit of the batch at {} whose outcome was unknown took effect;"
+                            + " not applying it again", job.name, batch.position());
+                    return batch.events().size();
+                }
+                return writer.apply(job.name, batch, currentByKey, config.defaults.batch.maxRows,
+                        job.mode.includesSnapshot());
             } catch (SQLException e) {
                 if (stopRequested) {
                     throw new InterruptedException("stopped");
                 }
+                String sqlState = target.sqlState(e);
+                if ("25006".equals(sqlState)) {
+                    logger.warn("[DBSYNCER][{}] this node is no longer the cluster writer ({}); stopping without"
+                            + " writing state, the new primary resumes from the checkpoint", job.name, e.getMessage());
+                    abandoned = true;
+                    stopRequested = true;
+                    buffer.clear();
+                    throw new InterruptedException("fenced: " + e.getMessage());
+                }
+                if ("40003".equals(sqlState)) {
+                    outcomeUnknown = true;
+                }
                 lastError = "batch apply failed (" + attempt + "/" + maxAttempts + "): " + e.getMessage();
-                if (attempt >= maxAttempts) {
+                if (attempt >= maxAttempts || e instanceof DuckDbWriter.MissingRowException) {
                     logger.error("[DBSYNCER][{}] batch apply failed at {} after {} attempt(s); "
                                     + "checkpoint NOT advanced, pausing job: {}",
-                            job.name, batch.position(), maxAttempts, e.getMessage(), e);
+                            job.name, batch.position(), attempt, e.getMessage(), e);
                     pauseAfterApplyFailure();
-                    throw new SyncPauseException("batch apply failed after " + maxAttempts
+                    throw new SyncPauseException("batch apply failed after " + attempt
                             + " attempt(s) at " + batch.position() + ": " + e.getMessage());
                 }
-                logger.warn("[DBSYNCER][{}] batch apply failed at {} ({}/{}): {}; retrying in {} ms",
-                        job.name, batch.position(), attempt, maxAttempts, e.getMessage(), retryInterval);
+                logger.warn("[DBSYNCER][{}] batch apply failed at {} ({}/{}, SQLSTATE {}): {}; retrying in {} ms",
+                        job.name, batch.position(), attempt, maxAttempts, sqlState, e.getMessage(), retryInterval);
                 if (!sleepRetry(retryInterval)) {
                     throw new InterruptedException("stopped");
                 }
             }
         }
+    }
+
+    /** 湖里的检查点是否已经是 {@code position}（结果未知的提交是否生效了）。读失败按异常处理，下一次重试再读。 */
+    private boolean committed(TxPosition position) throws SQLException {
+        SyncStateStore.Checkpoint checkpoint = stateStore.loadCheckpoint(job.name);
+        return checkpoint != null && position.equals(checkpoint.toPosition());
     }
 
     /**
@@ -853,6 +906,9 @@ public final class JobRuntime {
     }
 
     private void persistJob() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.upsertJob(job.name, configHash, state.name(), state.name(), job.source,
                     target.catalog(), targetConfig.schema);
@@ -862,6 +918,9 @@ public final class JobRuntime {
     }
 
     private void persistState() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.updateJobState(job.name, state.name(), state.name(), lastError);
         } catch (SQLException e) {
@@ -870,6 +929,9 @@ public final class JobRuntime {
     }
 
     private void markStopped() {
+        if (abandoned) {
+            return;
+        }
         try {
             stateStore.markStopped(job.name, state.name());
         } catch (SQLException e) {

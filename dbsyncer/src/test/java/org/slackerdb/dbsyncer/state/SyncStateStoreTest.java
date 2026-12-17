@@ -142,8 +142,15 @@ class SyncStateStoreTest {
         store.upsertJob("job", "hash", "STREAMING", "STREAMING", "postgres", "memory", "sync");
         store.insertRun("run-1", "job", "RUNNING");
 
-        store.recoverInterruptedJobs();
+        store.upsertJob("idle", "hash", "STOPPED", "STOPPED", "postgres", "memory", "sync");
 
+        assertEquals(java.util.List.of("job"), store.recoverInterruptedJobs("server restart"),
+                "只返回处于运行态的作业：集群换主后由新主节点续传它们");
+
+        assertEquals("server restart", queryString("SELECT last_error FROM \"memory\".sysaux.v$dbsync_job"
+                + " WHERE job_name='job'"));
+        assertEquals("STOPPED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_job"
+                + " WHERE job_name='idle'"));
         assertEquals("FAILED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_job"
                 + " WHERE job_name='job'"));
         assertEquals("FAILED", queryString("SELECT state FROM \"memory\".sysaux.v$dbsync_run"

@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -31,6 +32,7 @@ import java.util.Objects;
 
 /**
  * DuckDB 写入器：集合式 INSERT（append）/ INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
+ * 目标是 DuckLake 时没有主键约束，整行替换写成按主键 DELETE + INSERT。
  *
  * <p>所有方法都必须经由 {@link DuckDbTarget} 的单写线程执行；DDL 事务上下文按线程保存，
  * 保证一个作业的 DDL 不会被另一个作业看到。</p>
@@ -45,6 +47,120 @@ public final class DuckDbWriter implements DdlWriter {
     private final Logger logger;
     /** 当前线程正在执行的 DDL 事务连接；非 DDL 场景为 null。 */
     private final ThreadLocal<Connection> ddlTransaction = new ThreadLocal<>();
+    /** 当前批次所属作业带快照，见 {@link #apply(String, ChangeBatch, Map, int, boolean)}；只在 writer 线程使用。 */
+    private boolean snapshottedBatch;
+
+    /** 源库改/删的行在目标里不存在，见 {@link #apply(String, ChangeBatch, Map, int, boolean)}。 */
+    public static final class MissingRowException extends SQLException {
+        MissingRowException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * DuckLake 上有主键的表：一批里的事件按主键归并成净变化，flush 时每张表只写一条 DELETE（删掉所有涉及的主键）
+     * 加上最终行的 INSERT。
+     *
+     * <p>这样写不只是省往返。moraine 有两个缺陷都由"一个事务里删自己刚写的行、或多条 DELETE"触发：
+     * 事务删掉自己刚插入的内联行后再写入，剩下的内联行带着事务内的 rowid（10^18 起）提交，表的 next_row_id
+     * 也被带偏，之后的 rowid 互相重叠、删除会删错行（静默丢行）；一个事务里两条 DELETE 合起来删空一个已提交的
+     * 数据文件时提交失败（"not found: data file"）。归并后同一批不会删到本批插入的行，每张表只有一条 DELETE。
+     * 见 docs/DBSYNCER-MYSQL-PLAN.md 第 8.8 节。</p>
+     */
+    private final Map<TableMapping, NetChanges> netChanges = new LinkedHashMap<>();
+
+    /** 一张表的净变化超过这么多主键就先写下去：这时插入的行远超内联上限，写成数据文件，不会触发上面的缺陷。 */
+    static final int NET_FLUSH_KEYS = 30_000;
+
+    private boolean netApplies(TableMapping mapping) throws SQLException {
+        return mapping.hasPrimaryKey() && target.isLake(mapping.target().catalog);
+    }
+
+    private NetChanges net(TableMapping mapping) {
+        return netChanges.computeIfAbsent(mapping, ignored -> new NetChanges());
+    }
+
+    /** 每个主键：本批之前目标里应当有没有这一行，以及本批之后的最终行（null 表示删除）。 */
+    private static final class NetChanges {
+        private final Map<String, Map<String, Object>> keys = new LinkedHashMap<>();
+        private final Map<String, Boolean> existedBefore = new LinkedHashMap<>();
+        private final Map<String, Map<String, Object>> finalRows = new LinkedHashMap<>();
+
+        void add(TableMapping mapping, ChangeEvent event) {
+            switch (event.op()) {
+                case INSERT -> put(mapping, mapping.mapRow(event.after(), true), false, true);
+                case DELETE -> put(mapping, mapping.mapRow(event.before(), true), true, false);
+                case UPDATE -> {
+                    Map<String, Object> after = mapping.mapRow(event.after(), true);
+                    Map<String, Object> before = mapping.mapRow(event.before(), true);
+                    if (!before.isEmpty() && !keyOf(mapping, before).equals(keyOf(mapping, after))) {
+                        put(mapping, before, true, false);
+                        put(mapping, after, false, true);
+                    } else {
+                        put(mapping, after, true, true);
+                    }
+                }
+                default -> throw new IllegalStateException("unexpected " + event.op());
+            }
+        }
+
+        private void put(TableMapping mapping, Map<String, Object> row, boolean existed, boolean present) {
+            String key = keyOf(mapping, row);
+            keys.putIfAbsent(key, row);
+            existedBefore.putIfAbsent(key, existed);
+            if (present) {
+                finalRows.put(key, row);
+            } else {
+                finalRows.remove(key);
+            }
+        }
+
+        int size() {
+            return keys.size();
+        }
+    }
+
+    /** 写下一张表的净变化：删掉涉及的所有主键（一条语句），插入最终行；核对删掉的行数。 */
+    private void flushNet(Connection connection, TableMapping mapping) throws SQLException {
+        NetChanges changes = netChanges.remove(mapping);
+        if (changes == null || changes.size() == 0) {
+            return;
+        }
+        List<Map<String, Object>> keys = new ArrayList<>(changes.keys.values());
+        long expected = changes.existedBefore.values().stream().filter(Boolean::booleanValue).count();
+        long deleted = deleteByPrimaryKey(connection, mapping, keys,
+                Math.max(1, MAX_PARAMS_PER_STATEMENT / mapping.target().primaryKey.size()));
+        if (deleted < expected) {
+            missingRow(mapping, "UPDATE/DELETE", (expected - deleted) + " of " + expected + " keys ("
+                    + absentKeys(mapping, keys) + ")");
+        } else if (deleted > expected) {
+            unexpectedRow(mapping, (deleted - expected) + " of " + (keys.size() - expected) + " inserted keys");
+        }
+        insertRows(connection, mapping, new ArrayList<>(changes.finalRows.values()), "INSERT INTO ");
+    }
+
+    /** INSERT 的主键在目标里已经有一行：要求命中时让整批失败（目标与快照不一致），否则只告警。 */
+    private void unexpectedRow(TableMapping mapping, String what) throws SQLException {
+        if (snapshottedBatch) {
+            throw new MissingRowException("INSERT found existing rows in " + mapping.target().qualifiedName()
+                    + " for " + what + ", although the snapshot and the checkpoint agree that the source had none."
+                    + " The batch was rolled back and the checkpoint was not advanced; a resync rebuilds the target");
+        }
+        logger.warn("[DBSYNCER][{}] INSERT replaced {} existing rows in {}", mapping.jobName(), what,
+                mapping.display());
+    }
+
+    /** 没有命中行：要求命中时让整批失败，否则只告警（旧行为）。 */
+    private void missingRow(TableMapping mapping, String operation, Object key) throws SQLException {
+        if (snapshottedBatch && target.isLake(mapping.target().catalog)) {
+            throw new MissingRowException(operation + " matched no row in " + mapping.target().qualifiedName()
+                    + " for " + key + ", although the snapshot and the checkpoint agree that the source had it."
+                    + " The batch was rolled back and the checkpoint was not advanced. On DuckLake this is how a"
+                    + " failed read of inlined rows shows; restarting the primary clears it, and a resync rebuilds"
+                    + " the target if the row is really missing");
+        }
+        logger.warn("[DBSYNCER][{}] {} affected 0 rows for {}", mapping.jobName(), operation, mapping.display());
+    }
 
     public DuckDbWriter(DuckDbTarget target, SyncStateStore stateStore, Logger logger) {
         this.target = target;
@@ -229,12 +345,25 @@ public final class DuckDbWriter implements DdlWriter {
      */
     public long apply(String jobName, ChangeBatch batch, Map<String, TableMapping> mappings, int maxRows)
             throws SQLException {
+        return apply(jobName, batch, mappings, maxRows, false);
+    }
+
+    /**
+     * @param snapshotted 作业带快照（快照与检查点一致）：目标里一定有源库要改、要删的每一行。
+     *                    目标是 DuckLake 时，没有命中行的 UPDATE/DELETE 让整批失败（{@link MissingRowException}），
+     *                    而不是告警后推进检查点：这正是 DuckLake 读不到内联行时的表现，
+     *                    见 docs/DUCKLAKE-INLINE-CACHE-BUG.md
+     */
+    public long apply(String jobName, ChangeBatch batch, Map<String, TableMapping> mappings, int maxRows,
+                      boolean snapshotted) throws SQLException {
         return target.call(() -> {
             Connection connection = target.connection();
+            snapshottedBatch = snapshotted;
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             long applied = 0;
             Map<TableMapping, ChangeEvent> touched = new LinkedHashMap<>();
+            netChanges.clear();
             try {
                 List<ChangeEvent> events = batch.events();
                 int chunkSize = maxRows <= 0 ? Math.max(1, events.size()) : maxRows;
@@ -244,6 +373,9 @@ public final class DuckDbWriter implements DdlWriter {
                     List<ChangeEvent> chunk = events instanceof org.slackerdb.dbsyncer.model.SpillableEventList
                             ? new ArrayList<>(events.subList(offset, end)) : events.subList(offset, end);
                     applied += applyEvents(connection, jobName, chunk, mappings, touched);
+                }
+                for (TableMapping mapping : new ArrayList<>(netChanges.keySet())) {
+                    flushNet(connection, mapping);
                 }
                 for (Map.Entry<TableMapping, ChangeEvent> entry : touched.entrySet()) {
                     TableMapping mapping = entry.getKey();
@@ -264,6 +396,8 @@ public final class DuckDbWriter implements DdlWriter {
                 }
                 throw new SQLException("failed to apply batch: " + e.getMessage(), e);
             } finally {
+                netChanges.clear();
+                snapshottedBatch = false;
                 connection.setAutoCommit(previousAutoCommit);
             }
         });
@@ -284,6 +418,24 @@ public final class DuckDbWriter implements DdlWriter {
                 continue;
             }
             touched.put(mapping, first);
+            if (netApplies(mapping)) {
+                if (first.op() == ChangeEvent.Op.TRUNCATE) {
+                    flushNet(connection, mapping);
+                    DuckDbDdlGenerator.truncate(connection, mapping.target());
+                } else if (first.op() == ChangeEvent.Op.UPDATE && !first.missingColumns().isEmpty()) {
+                    // 缺列的 UPDATE（PG 未变化的 TOAST）要和目标里的旧行合并，不能归并：先把归并的写下去
+                    flushNet(connection, mapping);
+                    applied += updatePartialRow(connection, mapping, first);
+                } else {
+                    net(mapping).add(mapping, first);
+                    applied++;
+                    if (net(mapping).size() >= NET_FLUSH_KEYS) {
+                        flushNet(connection, mapping);
+                    }
+                }
+                index++;
+                continue;
+            }
             int end = index + 1;
             while (end < events.size()
                     && events.get(end).op() == first.op()
@@ -334,9 +486,12 @@ public final class DuckDbWriter implements DdlWriter {
         for (ChangeEvent event : events) {
             if (primaryKeyChanged(mapping, event)) {
                 applied += flushReplaced(connection, mapping, replaced);
-                deleteByPrimaryKey(connection, mapping,
-                        List.of(mapping.mapRow(event.before(), true)));
-                replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)));
+                Map<String, Object> before = mapping.mapRow(event.before(), true);
+                if (deleteByPrimaryKey(connection, mapping, List.of(before)) == 0) {
+                    missingRow(mapping, "UPDATE", keyOf(mapping, before));
+                }
+                // 新主键在目标里本来就不该存在：只替换、不要求命中
+                replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)), false);
                 applied++;
             } else if (event.missingColumns().isEmpty()) {
                 replaced.add(mapping.mapRow(event.after(), true));
@@ -402,8 +557,9 @@ public final class DuckDbWriter implements DdlWriter {
             updated = statement.executeUpdate();
         }
         if (updated == 0) {
+            missingRow(mapping, "UPDATE", keyOf(mapping, row));
             // 目标行不存在（例如快照未覆盖该行）：按事件里的已知列补插，缺失列为 null。
-            replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)));
+            replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)), false);
             return 1;
         }
         return updated;
@@ -458,8 +614,7 @@ public final class DuckDbWriter implements DdlWriter {
                 }
                 int deleted = statement.executeUpdate();
                 if (deleted == 0) {
-                    logger.warn("[DBSYNCER][{}] DELETE affected 0 rows for {}",
-                            mapping.jobName(), mapping.display());
+                    missingRow(mapping, "DELETE", keyOf(mapping, before));
                 }
                 applied += deleted;
             }
@@ -467,14 +622,22 @@ public final class DuckDbWriter implements DdlWriter {
         return applied;
     }
 
-    private void deleteByPrimaryKey(Connection connection, TableMapping mapping,
+    /** @return 删掉的行数 */
+    private long deleteByPrimaryKey(Connection connection, TableMapping mapping,
                                     List<Map<String, Object>> rows) throws SQLException {
+        return deleteByPrimaryKey(connection, mapping, rows, MAX_ROWS_PER_STATEMENT);
+    }
+
+    /** @param maxRowsPerStatement 一条 DELETE 最多带多少个主键（还受参数个数上限约束） */
+    private long deleteByPrimaryKey(Connection connection, TableMapping mapping,
+                                    List<Map<String, Object>> rows, int maxRowsPerStatement) throws SQLException {
         List<Map<String, Object>> deduplicated = deduplicate(mapping, rows);
+        long deleted = 0;
         if (deduplicated.isEmpty()) {
-            return;
+            return deleted;
         }
         int columns = mapping.target().primaryKey.size();
-        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT,
+        int chunkRows = Math.max(1, Math.min(maxRowsPerStatement,
                 MAX_PARAMS_PER_STATEMENT / columns));
         for (int offset = 0; offset < deduplicated.size(); offset += chunkRows) {
             int size = Math.min(chunkRows, deduplicated.size() - offset);
@@ -506,16 +669,94 @@ public final class DuckDbWriter implements DdlWriter {
                         bind(statement, index++, row.get(pk));
                     }
                 }
-                statement.executeUpdate();
+                deleted += statement.executeUpdate();
             }
         }
+        return deleted;
     }
 
     // ------------------------------------------------------------------ SQL builders
 
+    /**
+     * 按主键整行替换。DuckLake 没有主键约束，{@code INSERT OR REPLACE} 不可用：先按主键删掉旧行再插入
+     * （同一批里同一主键只保留最后一行）。要求命中时，每个主键都必须删到一行，见 {@link #missingRow}。
+     */
     private void replaceRows(Connection connection, TableMapping mapping,
                              List<Map<String, Object>> rows) throws SQLException {
-        insertRows(connection, mapping, rows, "INSERT OR REPLACE INTO ");
+        replaceRows(connection, mapping, rows, true);
+    }
+
+    /** @param existing 这些主键在目标里应当已经存在（UPDATE 的整行替换），见 {@link #missingRow} */
+    private void replaceRows(Connection connection, TableMapping mapping,
+                             List<Map<String, Object>> rows, boolean existing) throws SQLException {
+        if (!target.isLake(mapping.target().catalog)) {
+            insertRows(connection, mapping, rows, "INSERT OR REPLACE INTO ");
+            return;
+        }
+        List<Map<String, Object>> deduplicated = deduplicate(mapping, rows);
+        long deleted = deleteByPrimaryKey(connection, mapping, deduplicated);
+        if (existing && deleted < deduplicated.size()) {
+            missingRow(mapping, "UPDATE", (deduplicated.size() - deleted) + " of " + deduplicated.size()
+                    + " keys (" + absentKeys(mapping, deduplicated) + ")");
+        }
+        insertRows(connection, mapping, deduplicated, "INSERT INTO ");
+    }
+
+    /**
+     * 诊断：这些主键里哪些不在目标表已提交的数据里。用独立连接查（写入事务里已经删掉了），
+     * 本批前面才插入的行也会列出来。查询失败时返回原因，不影响主错误。
+     */
+    private String absentKeys(TableMapping mapping, List<Map<String, Object>> rows) {
+        if (!snapshottedBatch) {
+            return "not checked";
+        }
+        Map<String, Map<String, Object>> wanted = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            wanted.put(keyOf(mapping, row), row);
+        }
+        StringBuilder sql = new StringBuilder("SELECT ");
+        List<String> pks = mapping.target().primaryKey;
+        for (int i = 0; i < pks.size(); i++) {
+            sql.append(i > 0 ? ", " : "").append(SqlIdentifiers.quote(pks.get(i)));
+        }
+        sql.append(" FROM ").append(mapping.target().qualifiedName()).append(" WHERE ");
+        int index = 0;
+        for (Map<String, Object> ignored : wanted.values()) {
+            sql.append(index++ > 0 ? " OR (" : "(");
+            appendPkWhere(sql, mapping);
+            sql.append(')');
+        }
+        try (Connection detached = target.detachedConnection();
+             PreparedStatement statement = detached.prepareStatement(sql.toString())) {
+            int parameter = 1;
+            for (Map<String, Object> row : wanted.values()) {
+                for (String pk : pks) {
+                    bind(statement, parameter++, row.get(pk));
+                }
+            }
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> found = new LinkedHashMap<>();
+                    for (int i = 0; i < pks.size(); i++) {
+                        found.put(pks.get(i), rs.getObject(i + 1));
+                    }
+                    wanted.remove(keyOf(mapping, found));
+                }
+            }
+            List<String> absent = new ArrayList<>(wanted.keySet());
+            return "absent from the committed table: " + (absent.size() > 20
+                    ? absent.subList(0, 20) + " and " + (absent.size() - 20) + " more" : absent);
+        } catch (SQLException e) {
+            return "cannot check which: " + e.getMessage();
+        }
+    }
+
+    private static String keyOf(TableMapping mapping, Map<String, Object> row) {
+        List<String> parts = new ArrayList<>();
+        for (String pk : mapping.target().primaryKey) {
+            parts.add(pk + "=" + stringValue(row.get(pk)));
+        }
+        return "key (" + String.join(", ", parts) + ")";
     }
 
     private void insertRows(Connection connection, TableMapping mapping, List<Map<String, Object>> rows,
@@ -632,8 +873,7 @@ public final class DuckDbWriter implements DdlWriter {
             }
             int deleted = statement.executeUpdate();
             if (deleted == 0) {
-                logger.warn("[DBSYNCER][{}] DELETE found no matching row in {} (no primary key)",
-                        mapping.jobName(), mapping.display());
+                missingRow(mapping, "DELETE", "its before image (no primary key)");
             }
             return deleted;
         }
@@ -672,6 +912,7 @@ public final class DuckDbWriter implements DdlWriter {
             updated = statement.executeUpdate();
         }
         if (updated == 0) {
+            missingRow(mapping, "UPDATE", "its before image (no primary key)");
             // 与有主键时的 upsert 一致：目标里没有这一行（快照没覆盖等）时补插更新后的行。
             logger.warn("[DBSYNCER][{}] UPDATE found no matching row in {} (no primary key); inserting the new row",
                     mapping.jobName(), mapping.display());

@@ -2234,6 +2234,21 @@ public class DBInstance {
         this.clusterGate = clusterGate;
     }
 
+    /** 集群成员实例：经 REST 挂载、提交交给主节点。 */
+    public boolean isClusterMember() {
+        return clusterRestMember != null;
+    }
+
+    /** 集群主节点实例：持有写者身份并提供 REST 服务。 */
+    public boolean isClusterPrimary() {
+        return clusterRestServe != null;
+    }
+
+    /** 正因失去租约而停止，见 {@link #stopForDemotion()}。 */
+    public boolean isClusterDemoting() {
+        return clusterDemoting;
+    }
+
     /** 集群：成员实例经 REST 挂载。 */
     public void setClusterRestMember(ClusterRest rest) {
         this.clusterRestMember = rest;

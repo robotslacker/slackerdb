@@ -1,0 +1,418 @@
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Duration;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * dbsyncer 在真实两节点 moraine 集群上换主：MySQL 一直在写，主节点轮流被 kill -9（崩溃）和 SIGSTOP（失去租约后降级），
+ * 每次换主后新主节点从湖里的检查点续传；最后目标表与源表逐行比对、查重。
+ *
+ * <pre>
+ * java -cp "$CP" DbsyncerFailover.java WORKDIR ROUNDS
+ * </pre>
+ *
+ * 环境变量：{@code CP}（dbserver 的运行 classpath，也用来启动节点）、{@code MORAINE_EXT}（moraine 扩展）、
+ * {@code MYSQL_URL}（默认 {@code jdbc:mysql://127.0.0.1:3406/}，root/123456，库 jtls_sdc）。
+ * 用法见同目录 README.md。
+ */
+public class DbsyncerFailover {
+
+    static final String MYSQL_URL = env("MYSQL_URL", "jdbc:mysql://127.0.0.1:3406/");
+    static final String MYSQL_JOB_URL = env("MYSQL_JOB_URL", "jdbc:mysql://127.0.0.1:3406/jtls_sdc"
+            + "?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&serverTimezone=UTC"
+            + "&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false");
+    static final String TABLE = "fo_" + (System.currentTimeMillis() % 1_000_000);
+    static final String JOB = "fojob";
+    static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+
+    static Path work;
+
+    public static void main(String[] args) throws Exception {
+        work = Path.of(args[0]).toAbsolutePath();
+        int rounds = Integer.parseInt(args[1]);
+        Files.createDirectories(work);
+        Path ext = prepareExtensions();
+        Files.writeString(work.resolve("sync.yml"), """
+                version: 1
+                defaults:
+                  batch:
+                    flushIntervalMs: 300
+                connections:
+                  mysql:
+                    type: mysql
+                    url: %s
+                    username: root
+                    password: "123456"
+                targets:
+                  lake:
+                    schema: sync
+                jobs:
+                  - name: %s
+                    source: mysql
+                    target: lake
+                    mode: snapshot+cdc
+                    tables:
+                      include:
+                        - match: "jtls_sdc.%s"
+                """.formatted(MYSQL_JOB_URL, JOB, TABLE));
+        List<Node> nodes = List.of(new Node("a", 15431, 15481, 18471, ext), new Node("b", 15432, 15482, 18472, ext));
+
+        try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
+            exec(mysql, "CREATE TABLE jtls_sdc." + TABLE + " (id INT PRIMARY KEY, v VARCHAR(32), n INT)");
+            exec(mysql, "INSERT INTO jtls_sdc." + TABLE + " WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL"
+                    + " SELECT i + 1 FROM s WHERE i < 300) SELECT i, CONCAT('s', i), 0 FROM s");
+            AtomicBoolean running = new AtomicBoolean(true);
+            AtomicLong statements = new AtomicLong();
+            AtomicReference<Throwable> workloadError = new AtomicReference<>();
+            Thread workload = new Thread(() -> workload(running, statements, workloadError), "workload");
+            boolean ok = false;
+            try {
+                nodes.get(0).start();
+                Node primary = awaitPrimary(nodes, 120_000);
+                nodes.get(1).start();
+                awaitMember(nodes.get(1), 120_000);
+                say("primary " + primary.id + ", member " + nodes.get(1).id);
+                post(primary, "/dbsyncer/jobs/" + JOB + "/start", "{\"resync\": true}");
+                awaitStreaming(primary, 120_000);
+                workload.start();
+                sleep(5_000);
+
+                for (int round = 1; round <= rounds; round++) {
+                    Node old = awaitPrimary(nodes, 60_000);
+                    Node other = nodes.get(0) == old ? nodes.get(1) : nodes.get(0);
+                    boolean crash = round % 2 == 1;
+                    long before = statements.get();
+                    if (crash) {
+                        say("round " + round + ": kill -9 primary " + old.id);
+                        old.kill();
+                    } else {
+                        say("round " + round + ": SIGSTOP primary " + old.id + " for 9 s (its lease expires)");
+                        old.signal("STOP");
+                        sleep(9_000);
+                        old.signal("CONT");
+                    }
+                    Node next = awaitPrimary(nodes, 120_000);
+                    if (next != other) {
+                        throw new IllegalStateException("expected " + other.id + " to take over, got " + next.id);
+                    }
+                    awaitStreaming(next, 120_000);
+                    say("round " + round + ": " + next.id + " resumed the job; " + (statements.get() - before)
+                            + " source statements during the change");
+                    if (crash) {
+                        old.start();
+                    }
+                    awaitMember(old, 120_000);
+                    sleep(5_000);
+                }
+
+                running.set(false);
+                workload.join(30_000);
+                if (workloadError.get() != null) {
+                    throw new IllegalStateException("workload failed", workloadError.get());
+                }
+                Node primary2 = awaitPrimary(nodes, 60_000);
+                exec(mysql, "SET SESSION group_concat_max_len = 16777216");
+                String expected = string(mysql, "SELECT GROUP_CONCAT(CONCAT_WS('|', id, v, n) ORDER BY id"
+                        + " SEPARATOR ';') FROM jtls_sdc." + TABLE);
+                String actual = null;
+                long deadline = System.currentTimeMillis() + 120_000;
+                try (Connection pg = primary2.pg()) {
+                    while (System.currentTimeMillis() < deadline) {
+                        actual = string(pg, "SELECT string_agg(concat_ws('|', id, v, n), ';' ORDER BY id) FROM sync."
+                                + TABLE);
+                        if (expected.equals(actual)) {
+                            break;
+                        }
+                        sleep(1_000);
+                    }
+                    long duplicates = Long.parseLong(string(pg, "SELECT count(*) - count(DISTINCT id) FROM sync."
+                            + TABLE));
+                    String checkpoints = string(pg, "SELECT count(*) FROM sysaux.v$dbsync_checkpoint");
+                    say("statements=" + statements.get() + " sourceRows=" + string(mysql, "SELECT count(*) FROM"
+                            + " jtls_sdc." + TABLE) + " duplicates=" + duplicates + " checkpointRows=" + checkpoints);
+                    ok = expected.equals(actual) && duplicates == 0 && "1".equals(checkpoints);
+                    if (!expected.equals(actual)) {
+                        say("MISMATCH " + diff(expected, actual));
+                    }
+                }
+                System.out.println(ok ? "RESULT PASS" : "RESULT FAIL");
+            } finally {
+                running.set(false);
+                workload.join(30_000);
+                for (Node node : nodes) {
+                    node.kill();
+                }
+                exec(mysql, "DROP TABLE IF EXISTS jtls_sdc." + TABLE);
+            }
+            System.exit(ok ? 0 : 1);
+        }
+    }
+
+    /** DuckDB 扩展目录：moraine 扩展复制到工作目录，不动 ~/.duckdb。 */
+    static Path prepareExtensions() throws Exception {
+        Path ext = work.resolve("extensions");
+        try (Connection duck = DriverManager.getConnection("jdbc:duckdb:");
+             Statement st = duck.createStatement();
+             ResultSet rs = st.executeQuery("SELECT version(), (SELECT platform FROM pragma_platform())")) {
+            rs.next();
+            Path dir = ext.resolve(rs.getString(1)).resolve(rs.getString(2));
+            Files.createDirectories(dir);
+            Files.copy(Path.of(env("MORAINE_EXT", System.getProperty("user.home")
+                    + "/work/moraine/build/release/extension/moraine/moraine.duckdb_extension")),
+                    dir.resolve("moraine.duckdb_extension"), StandardCopyOption.REPLACE_EXISTING);
+            Path installed = Path.of(System.getProperty("user.home"), ".duckdb", "extensions", rs.getString(1),
+                    rs.getString(2));
+            for (String name : List.of("ducklake", "httpfs")) {
+                Path file = installed.resolve(name + ".duckdb_extension");
+                if (Files.exists(file)) {
+                    Files.copy(file, dir.resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        return ext;
+    }
+
+    static void workload(AtomicBoolean running, AtomicLong statements, AtomicReference<Throwable> error) {
+        String t = "jtls_sdc." + TABLE;
+        try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            while (running.get()) {
+                int id = random.nextInt(1, 600);
+                String sql = switch (random.nextInt(5)) {
+                    case 0 -> "INSERT INTO " + t + " VALUES (" + id + ", 'i" + id + "', 1)"
+                            + " ON DUPLICATE KEY UPDATE n = n + 1";
+                    case 1 -> "UPDATE " + t + " SET n = n + 1, v = CONCAT('u', n) WHERE id = " + id;
+                    case 2 -> "DELETE FROM " + t + " WHERE id = " + id;
+                    case 3 -> "UPDATE " + t + " SET n = n + 1 WHERE id BETWEEN " + id + " AND " + (id + 20);
+                    default -> "UPDATE " + t + " SET id = id + 1000 WHERE id = " + id
+                            + " AND NOT EXISTS (SELECT 1 FROM (SELECT id FROM " + t + ") x WHERE x.id = "
+                            + (id + 1000) + ")";
+                };
+                exec(mysql, sql);
+                statements.incrementAndGet();
+                sleep(5);
+            }
+        } catch (Throwable e) {
+            error.set(e);
+        }
+    }
+
+    static final class Node {
+        final String id;
+        final int pgPort;
+        final int httpPort;
+        final Path conf;
+        final Path out;
+        Process process;
+
+        Node(String id, int pgPort, int httpPort, int restPort, Path ext) throws IOException {
+            this.id = id;
+            this.pgPort = pgPort;
+            this.httpPort = httpPort;
+            this.conf = work.resolve(id + ".conf");
+            this.out = work.resolve(id + ".out");
+            Files.createDirectories(work.resolve("data"));
+            Files.writeString(conf, String.join("\n",
+                    "data=lake",
+                    "data_dir=:ducklake:",
+                    "ducklake_meta=moraine:" + work.resolve("lake") + "?rest_port=" + restPort,
+                    "ducklake_path=" + work.resolve("data") + "/",
+                    "extension_dir=" + ext,
+                    "bind=127.0.0.1",
+                    "port=" + pgPort,
+                    "port_x=" + httpPort,
+                    "log=" + work.resolve(id + ".log"),
+                    "log_level=INFO",
+                    "pid=",
+                    "lake.moraine.maintenance=false",
+                    "plugin-dbsyncer.config=" + work.resolve("sync.yml"),
+                    ""));
+        }
+
+        void start() throws IOException {
+            Path home = work.resolve("home-" + id);
+            Files.createDirectories(home);
+            String java = ProcessHandle.current().info().command().orElse("java");
+            process = new ProcessBuilder(java, "-cp", env("CP", null), "org.slackerdb.dbserver.Main", "start",
+                    "--conf", conf.toString())
+                    .directory(home.toFile())
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(out.toFile()))
+                    .start();
+            say("node " + id + " started, pid " + process.pid());
+        }
+
+        void kill() throws InterruptedException {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor();
+            }
+        }
+
+        void signal(String name) throws Exception {
+            new ProcessBuilder("kill", "-" + name, Long.toString(process.pid())).inheritIO().start().waitFor();
+        }
+
+        /** 本节点的 dbsyncer 状态；节点不在、或正在换届时为 null。 */
+        String status() {
+            try {
+                HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                                + httpPort + "/dbsyncer/jobs/" + JOB)).timeout(Duration.ofSeconds(3)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                return response.statusCode() + " " + response.body();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        Connection pg() throws Exception {
+            return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + pgPort + "/lake", "main", "");
+        }
+
+        long logCount(String text) throws IOException {
+            Path log = work.resolve(id + ".log");
+            if (!Files.exists(log)) {
+                return 0;
+            }
+            try (var lines = Files.lines(log)) {
+                return lines.filter(line -> line.contains(text)).count();
+            }
+        }
+    }
+
+    /** 主节点：最近一条换届日志是 "is primary" 的存活节点。 */
+    static Node awaitPrimary(List<Node> nodes, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            for (Node node : nodes) {
+                if (node.process != null && node.process.isAlive() && role(node).equals("primary")) {
+                    return node;
+                }
+            }
+            sleep(200);
+        }
+        throw new IllegalStateException("no primary within " + timeoutMs + " ms");
+    }
+
+    static void awaitMember(Node node, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (node.process.isAlive() && role(node).equals("member")) {
+                return;
+            }
+            sleep(200);
+        }
+        throw new IllegalStateException("node " + node.id + " did not join as a member within " + timeoutMs + " ms");
+    }
+
+    static String role(Node node) throws IOException {
+        Path log = work.resolve(node.id + ".log");
+        if (!Files.exists(log)) {
+            return "";
+        }
+        String role = "";
+        try (var lines = Files.lines(log)) {
+            for (String line : (Iterable<String>) lines::iterator) {
+                if (line.contains("[CLUSTER] Node") && line.contains(" is primary for term ")) {
+                    role = "primary";
+                } else if (line.contains("[CLUSTER] Node") && line.contains(" serves as a member of term ")) {
+                    role = "member";
+                } else if (line.contains("[CLUSTER]") && (line.contains("demot") || line.contains("Stopping the"))) {
+                    role = "";
+                }
+            }
+        }
+        return role;
+    }
+
+    static void awaitStreaming(Node node, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        String last = null;
+        while (System.currentTimeMillis() < deadline) {
+            last = node.status();
+            if (last != null && last.startsWith("200") && last.contains("\"state\":\"STREAMING\"")) {
+                return;
+            }
+            if (last != null && (last.contains("\"state\":\"PAUSED\"") || last.contains("\"state\":\"FAILED\""))) {
+                throw new IllegalStateException("job on " + node.id + " stopped: " + last);
+            }
+            sleep(300);
+        }
+        throw new IllegalStateException("job on " + node.id + " not STREAMING within " + timeoutMs + " ms: " + last);
+    }
+
+    static void post(Node node, String path, String body) throws Exception {
+        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                        + node.httpPort + path)).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() / 100 != 2) {
+            throw new IllegalStateException(path + " -> " + response.statusCode() + " " + response.body());
+        }
+    }
+
+    static String diff(String expected, String actual) {
+        Set<String> source = new TreeSet<>(List.of(expected.split(";")));
+        Set<String> target = new TreeSet<>(actual == null ? List.of() : List.of(actual.split(";")));
+        Set<String> missing = new TreeSet<>(source);
+        missing.removeAll(target);
+        Set<String> extra = new TreeSet<>(target);
+        extra.removeAll(source);
+        return "only in the source " + missing + "; only in the target " + extra;
+    }
+
+    static void exec(Connection connection, String sql) throws Exception {
+        try (Statement st = connection.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    static String string(Connection connection, String sql) throws Exception {
+        try (Statement st = connection.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    static void say(String message) {
+        System.out.println(LocalTime.now() + " " + message);
+        System.out.flush();
+    }
+
+    static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String env(String name, String fallback) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank()) {
+            if (fallback == null) {
+                throw new IllegalStateException(name + " is not set");
+            }
+            return fallback;
+        }
+        return value;
+    }
+}

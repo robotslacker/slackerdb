@@ -565,7 +565,8 @@ public class DBInstanceX {
         this.dbSyncerDisabledReason = DbSyncerModule.disabledReason(
                 serverConfiguration.getPluginProperties(),
                 serverConfiguration.getAccess_mode().equalsIgnoreCase("READ_ONLY"),
-                serverConfiguration.getPortX() >= 0);
+                serverConfiguration.getPortX() >= 0,
+                dbInstance.isClusterMember());
         if (this.dbSyncerDisabledReason != null) {
             this.logger.info("[SERVER][DBSYNCER   ] dbsyncer capability is not available: {}",
                     this.dbSyncerDisabledReason);
@@ -583,6 +584,16 @@ public class DBInstanceX {
                 @Override
                 public String catalog() {
                     return dbInstance.instanceName;
+                }
+
+                @Override
+                public String sqlState(java.sql.SQLException error) {
+                    return org.slackerdb.dbserver.sql.SqlStateMapper.fromException(error);
+                }
+
+                @Override
+                public boolean resumesInterruptedJobs() {
+                    return dbInstance.isClusterPrimary();
                 }
             };
             module = new DbSyncerModule(this.managementApp, this.logger, host,
@@ -1054,7 +1065,12 @@ public class DBInstanceX {
         // 必须在管理口和连接池关闭之前收尾。
         if (this.dbSyncerModule != null)
         {
-            this.dbSyncerModule.stop();
+            // 集群降级：不 flush、不写状态，作业留给新主节点续传（见 DbSyncerModule.stopForDemotion）
+            if (dbInstance.isClusterDemoting()) {
+                this.dbSyncerModule.stopForDemotion();
+            } else {
+                this.dbSyncerModule.stop();
+            }
             this.dbSyncerModule = null;
         }
 

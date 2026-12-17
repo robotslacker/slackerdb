@@ -62,6 +62,7 @@ dbdesk（已确认）：完全没有接入；`Capabilities` 不解析 dbserver �
 
 - dbsyncer 只在主节点启动；成员节点不启动。主节点降级时停止作业，新主节点从湖里的检查点续传。
 - 目标写入去掉对主键约束的依赖：主键记在 dbsyncer 自己的元数据里；UPDATE/DELETE 改为 DELETE + INSERT（参照 dbflink-sinker）；状态表不建 PRIMARY KEY。
+  实际做法见第 8.8 节：DuckLake 上一批按主键归并成净变化，每张表一条 DELETE 加最终行的 INSERT（规避 moraine 的两个缺陷）。
 - **保留数据内联**（用户决定，2026-12-16）：MySQL 同步的典型负载是小 OLTP 事务，内联正是为这种小批量写入准备的，
   不关闭。改为验证与防护：
   - dbsyncer 的重试与 dbflink-sinker 不同：失败的批次从**内存**里的事件重写，不从暂存表读回，
@@ -129,6 +130,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest=MySqlSyncInteg
 | 2026-12-16 | 修复 G1，补 `lag.seconds`（第 8.5 节） |
 | 2026-12-16 | 源库重启、停机期间 DDL（第 8.6 节） |
 | 2026-12-16 | 大事务、FTWRL、无主键表、DECIMAL(65,30)（第 8.7 节） |
+| 2026-12-16 | 第二阶段集群模式：DuckLake 目标写法、换主续传、降级、SQLSTATE 分类；真实两节点集群换主通过；发现并规避 moraine 两个缺陷（第 8.8 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-16）
 
@@ -262,3 +264,59 @@ America/Vancouver、Asia/Shanghai、UTC 三种 JVM 时区下**全部通过**。
 | DECIMAL(65,30) | 映射为 `DECIMAL(38,30)`，放不下的值在快照/增量三条路径上**全部静默变 NULL**（DuckDB JDBC 绑定超过 38 位的数时如此） | 精度 > 38 映射为 `VARCHAR` 精确文本；写入端按文本绑定宽数字，放不下时报错而非 NULL | 类型矩阵新增 `DECIMAL(65,30)`、`DECIMAL(40,0)`（快照/CDC/DDL 路径） |
 
 未覆盖：PG 无主键表仍跳过 UPDATE/DELETE；PG `numeric` 超过 38 位时现在会写入报错暂停（原来静默 NULL），本机无 PG 未验证。
+
+### 8.8 集群模式（第二阶段，2026-12-16）
+
+**改动**
+
+| 项 | 做法 |
+|---|---|
+| 只在主节点运行 | 成员节点不创建 dbsyncer 模块（`disabledReason` 的 `clusterMember`）：成员上没有 `/dbsyncer/*` 接口（404），`/status` 里 dbsyncer 为 `DISABLED`，原因 `cluster member; dbsyncer runs on the primary node`，启动日志同样记录 |
+| 换主续传 | 主节点上的模块启动时，把湖里处于 STARTING/SNAPSHOT/STREAMING 的作业（上一个写者没停完的）接着跑，从检查点续传；`autoStart=false` 也续传。单机重启仍按原样置为 FAILED（`server restart`） |
+| 降级 | `DBInstance.stopForDemotion` → `DbSyncerModule.stopForDemotion`：作业最多等 2 秒、目标连接最多 1 秒，不 flush、不写任何状态（写入已被 fence，且作业要保持运行态让新主节点续传），内存里未提交的批次丢弃 |
+| 状态表 | DuckLake 上不建 PRIMARY KEY，upsert 改为 UPDATE、0 行时 INSERT；检查点更新到多于 1 行时报错（违反唯一写入者） |
+| 目标表 | DuckLake 上不建主键约束、不做主键约束核对；主键只在 dbsyncer 的映射里 |
+| 写入 | DuckLake 上有主键的表：一批里的事件按主键归并成净变化（每个主键：批前应否存在、批后的最终行），flush 时一条 DELETE 删掉涉及的所有主键，再 INSERT 最终行。单机 DuckDB 不变（append + `INSERT OR REPLACE`） |
+| 核对 | 作业带快照（`snapshot`/`snapshot+cdc`）且目标是 DuckLake 时，DELETE 删到的行数必须等于"批前应存在"的主键数：少了（UPDATE/DELETE 找不到行）或多了（INSERT 的主键已存在）都让整批回滚、作业暂停、检查点不前进，错误里列出已提交数据里缺的主键。只做 CDC 的作业保持原来的告警 |
+| SQLSTATE | `25006`（本节点不再是写者）：停作业、不写状态，等新主节点续传；`40003`（提交结果未知）：之后每次重试前先读检查点，已是这一批的位点就当作已提交，不重写（避免 append 重复）；缺行/多行：直接暂停；其他（`40001`、`08xxx`、`57P03`）重试同一批。内嵌 DuckDB 的异常没有 SQLSTATE，由 dbserver 的 `SqlStateMapper` 按消息映射（`DuckDbHost.sqlState`） |
+
+**moraine 的两个缺陷（规避，未修复）**
+
+集群测试里作业在开始写入几秒内就暂停："UPDATE matched no row … absent from the committed table: [id=270]"。
+源库里 270 只有两次普通 UPDATE；湖里 270 在前一批的提交里被删、重新插入后又消失。`table_changes` 与元数据显示，
+从某次提交起表的 `next_row_id` 变成了 `10^18 + n`（事务内 rowid），之后的内联行与数据文件 rowid 互相重叠，按 rowid 的删除删错了行。
+核对拦住了它：没有它就是静默丢行。
+
+缩小后的纯 SQL 复现在 `tools/cluster-poc/dbsyncer-failover/`（README 有用法与源码位置）：
+
+1. `moraine-inline-rowid.sql`：一个事务里插入几行（内联）、删掉其中一行、再插入一批（数据文件）。剩下的内联行以
+   事务内 rowid 提交，`next_row_id` 被带偏。DuckLake 在删除事务自己的内联行时生成 rowid，提交时
+   `FormatInlinedDataInsert` 把事务内 rowid 换成表的新 rowid；moraine 的 `metadata_manager_commit.cpp`
+   把它们原样当作保留的 rowid 提交。
+2. `moraine-two-deletes-empty-file.sql`：一个事务里两条 DELETE 合起来删空一个已提交的数据文件，提交失败
+   `not found: data file N of table M`。
+
+两者在 moraine 本地 catalog 上稳定复现；同一个扩展里的 DuckLake 用 DuckDB catalog、以及 DuckLake v2.0.1/main 都不复现；
+与并发、REST、换主无关；`metadata_manager_commit.cpp` 与 moraine upstream/main 相同，不是 #668/#669 引入的。
+上游 issue 尚未提交。
+
+dbsyncer 的规避：上面的净变化写法。同一批里不会删到本批插入的行（缺陷 1 的条件），每张表只有一条 DELETE（缺陷 2 的条件）；
+一张表的净变化超过 3 万个主键时先写下去（这时插入的是数据文件，不是内联行）。仍可能触发的情形：
+无主键表（按前镜像逐条定位，本批插入后又改/删同一行）、PG 缺列的 UPDATE、单表一批超过 32000/主键列数 个主键
+（DELETE 要分多条）。前两种在 DuckLake 上触发缺陷 1 时由核对拦住（作业暂停），第三种是提交失败后重试、最终暂停，都不会静默推进检查点。
+
+**测试**
+
+| 用例 | 结果 |
+|---|---|
+| `DuckDbWriterLakeTest`（本地 DuckLake，内联上限 1000）：无主键约束、检查点原地更新、批内多次改同一主键/改主键/删除、缺行时整批回滚 | 通过 |
+| `MySqlLakeIntegrationTest`（MySQL → 本地 DuckLake，进程内换主）：小事务混合写入期间旧主 `demote()`、新主续传，逐行一致无重复；目标缺行时作业暂停、检查点不动 | DuckLake catalog 通过；moraine 本地 catalog（`-Ddbsyncer.it.lake.moraineExt=…`）修复前稳定失败，归并后连续 3 次通过 |
+| `tools/cluster-poc/dbsyncer-failover`（真实两节点 dbserver + moraine，本地租约）：奇数轮 kill -9、偶数轮 SIGSTOP 9 秒 | 4 轮、8 轮各一次，均通过：8 轮共 16875 条源库语句、815 行（4 轮：8745 条、656 行），逐行一致、无重复主键、检查点 1 行；每次换主后 5–9 秒续传；降级在恢复后约 4 ms 完成 |
+| 单元测试 87 个、MySQL 集成测试（含 GTID 从库切换） | 通过 |
+
+**未做 / 已知限制**
+
+- 直连模式（DIRECT，元数据服务允许多个写者）没有主节点，dbsyncer 会在每个节点上运行，不支持（第 2 节）。
+- 降级期间旧主节点的 binlog 连接在作业停下前可能还连着；与新主节点用同一个 `serverId`，MySQL 会断开旧的。
+- 调度器（scheduler）在成员节点上也运行（第 3 节问题 10），不在本轮范围。
+

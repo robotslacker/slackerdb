@@ -40,9 +40,44 @@ final class IntegrationSupport implements AutoCloseable {
     }
 
     static IntegrationSupport start(String yaml) throws Exception {
+        return start(yaml, null, false);
+    }
+
+    /**
+     * 目标是本地 DuckLake（{@code lake} 库，元数据与数据都在 {@code lakeDir} 下，数据内联照常开启），
+     * 与集群模式下实例库的写法相同。
+     *
+     * @param resumesInterruptedJobs 模拟集群新主节点：把上一个写者没停完的作业接着跑，见 {@link DuckDbHost}
+     */
+    static IntegrationSupport startOnLake(String yaml, Path lakeDir, boolean resumesInterruptedJobs)
+            throws Exception {
+        return start(yaml, lakeDir, resumesInterruptedJobs);
+    }
+
+    private static IntegrationSupport start(String yaml, Path lakeDir, boolean resumesInterruptedJobs)
+            throws Exception {
         Path file = Files.createTempFile("dbsyncer-it-", ".yml");
         Files.writeString(file, yaml, StandardCharsets.UTF_8);
-        Connection base = DriverManager.getConnection("jdbc:duckdb:");
+        String moraine = property("dbsyncer.it.lake.moraineExt", "");
+        java.util.Properties options = new java.util.Properties();
+        if (lakeDir != null && !moraine.isBlank()) {
+            options.setProperty("allow_unsigned_extensions", "true");
+        }
+        Connection base = DriverManager.getConnection("jdbc:duckdb:", options);
+        String catalog = "memory";
+        if (lakeDir != null) {
+            catalog = "lake";
+            Files.createDirectories(lakeDir.resolve("data"));
+            // dbsyncer.it.lake.moraineExt：目标改用 moraine 本地 catalog（与集群主节点相同的元数据实现）
+            if (!moraine.isBlank()) {
+                execute(base, "LOAD '" + moraine + "'");
+            }
+            String meta = moraine.isBlank() ? lakeDir.resolve("meta.ducklake").toString()
+                    : "moraine:" + lakeDir.resolve("moraine");
+            execute(base, "ATTACH 'ducklake:" + meta + "' AS lake (DATA_PATH '" + lakeDir.resolve("data") + "/')");
+            execute(base, "USE lake");
+        }
+        String hostCatalog = catalog;
         DuckDbHost host = new DuckDbHost() {
             @Override
             public Connection duplicate() throws SQLException {
@@ -51,7 +86,12 @@ final class IntegrationSupport implements AutoCloseable {
 
             @Override
             public String catalog() {
-                return "memory";
+                return hostCatalog;
+            }
+
+            @Override
+            public boolean resumesInterruptedJobs() {
+                return resumesInterruptedJobs;
             }
         };
         DbSyncerModule module = new DbSyncerModule(Javalin.create(), LOGGER, host,
@@ -141,13 +181,21 @@ final class IntegrationSupport implements AutoCloseable {
         throw new AssertionError("condition not met within " + timeoutMs + "ms: " + description, last);
     }
 
+    /** 模拟本节点失去集群写者身份：作业不 flush、不写状态就停下，再关掉目标库（释放 DuckLake 文件）。 */
+    void demote() throws SQLException {
+        module.stopForDemotion();
+        duckDb.close();
+    }
+
     @Override
     public void close() {
         try {
             module.stop();
         } finally {
             try {
-                duckDb.close();
+                if (!duckDb.isClosed()) {
+                    duckDb.close();
+                }
             } catch (SQLException e) {
                 throw new IllegalStateException("cannot close verification connection", e);
             } finally {

@@ -52,6 +52,46 @@ public final class DuckDbTarget implements AutoCloseable {
         return host.catalog();
     }
 
+    /** 错误的 SQLSTATE，沿异常链取第一个有值的，见 {@link DuckDbHost#sqlState(SQLException)}。 */
+    public String sqlState(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sqlException) {
+                String state = host.sqlState(sqlException);
+                if (state != null && !state.isBlank()) {
+                    return state;
+                }
+            }
+        }
+        return null;
+    }
+
+    private final java.util.Map<String, Boolean> lakeCatalogs = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * catalog 是否为 DuckLake。DuckLake 没有主键/唯一约束：建表不带 PRIMARY KEY，
+     * 更新改为 DELETE + INSERT，状态表的 upsert 改为 UPDATE 后按需 INSERT。只在 writer 线程内调用。
+     */
+    public boolean isLake(String catalog) throws SQLException {
+        Boolean cached = lakeCatalogs.get(catalog);
+        if (cached != null) {
+            return cached;
+        }
+        boolean lake = isLake(connection(), catalog);
+        lakeCatalogs.put(catalog, lake);
+        return lake;
+    }
+
+    /** {@link #isLake(String)} 的实现，可在任意连接上调用。 */
+    public static boolean isLake(Connection connection, String catalog) throws SQLException {
+        try (java.sql.PreparedStatement statement = connection.prepareStatement(
+                "SELECT type FROM duckdb_databases() WHERE database_name = ?")) {
+            statement.setString(1, catalog);
+            try (java.sql.ResultSet rs = statement.executeQuery()) {
+                return rs.next() && "ducklake".equalsIgnoreCase(rs.getString(1));
+            }
+        }
+    }
+
     public <T> T call(Callable<T> action) throws SQLException {
         if (closed) {
             throw new SQLException("dbsync target is closed");
@@ -110,6 +150,11 @@ public final class DuckDbTarget implements AutoCloseable {
     }
 
     /** 只在 writer 线程内调用。 */
+    /** 一条独立于写入事务的新连接（只看已提交的数据），用于出错时的诊断；调用方负责关闭。 */
+    public Connection detachedConnection() throws SQLException {
+        return host.duplicate();
+    }
+
     public Connection connection() throws SQLException {
         ensureConnection();
         return connection;
@@ -117,6 +162,11 @@ public final class DuckDbTarget implements AutoCloseable {
 
     @Override
     public void close() {
+        close(10_000);
+    }
+
+    /** 关闭目标连接，最多等 writer 线程 {@code waitMs}（降级时要在 ClusterNode 的期限内停下来）。 */
+    public void close(long waitMs) {
         if (closed) {
             return;
         }
@@ -140,7 +190,7 @@ public final class DuckDbTarget implements AutoCloseable {
         });
         writer.shutdown();
         try {
-            if (!writer.awaitTermination(10, TimeUnit.SECONDS)) {
+            if (!writer.awaitTermination(Math.max(1, waitMs), TimeUnit.MILLISECONDS)) {
                 writer.shutdownNow();
             }
         } catch (InterruptedException e) {
