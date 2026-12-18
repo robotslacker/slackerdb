@@ -686,3 +686,21 @@ attach options 里确认有 `META_MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED
 现场在 `poc/dbflink-sinker/results-pve-round8/`：`results8/sr2a`、`results8.jsonl`、`run8.log`、`round8/`
 （`maintenance.conf`、`idle-sr2a-*`、`maint-sr2a*.txt`、`live-sr2a.txt`、`iostat-round8.log`、
 `journal-{11,12,13}.log` 自 13:14 起、`node-{11,12,13}.log`、`stopped.txt`）、`round8-start.txt`。
+
+**研发结论（第 8 轮）**：
+
+- **`MAX_COMPACTED_FILES` 限不住合并**：DuckLake 合并规划（`ducklake_compaction_functions.cpp`）里，`max_compacted_files` 数的是合并组也就是**产出**的文件，
+  每组一直并到接近 `target_file_size`（默认 512 MB）为止，所以 `=10` 最多可以重写约 5 GB。`sr2a`（约 130 个文件、1.55 GB）每次都整表重写成 3 个文件，
+  和不设这个参数一样。方案里"10 个文件约 130 MB"是研发看错了这个参数，不是测试的问题。已在 morainedb/moraine#686 上更正。
+- **换主的直接原因是 SILO 的 sda 写延迟**（`iostat-round8.log`，按每个 5 秒采样看，平均值会掩盖它）：
+
+  | 阶段 | 写入 MB/s 平均 / 最大 | `w_await` p90 / 最大 | `w_await` > 500 ms 的采样 |
+  | --- | --- | --- | --- |
+  | sr2a 写入 13:14–13:20 | 9.2 / 17.9 | 25 / 32 ms | 0 / 72 |
+  | 风暴 13:23–13:36 | 14.5 / 54.8 | 618 / 1292 ms | 34 / 156 |
+  | 风暴之后 13:38–13:46 | 0.1 / 1.1 | 4 / 19 ms | 0 / 96 |
+
+  合并以 40–55 MB/s 写，sda 的写延迟升到 0.6–1.3 秒、队列 40–60。续约是一次 PUT（MinIO 要落盘），单次超时 3 秒、6 秒没续上就降级：
+  13:22:58 第一次合并开始，13:23:05 丢租约。之后 18 届主节点都是上任约 30 秒后开始合并、几秒后丢租约；第 19 届（n3，13:35:58）的合并做完了，此后再没有 overdue。
+  维护记录里只有两次 `ran`，因为被 halt 打断的合并什么也不记录（#686）；`f5` 多出来的约 7 GB 就是这 18 次没提交的重写。
+- 结论：问题不只在维护，任何一次全速大写入都可能让主节点丢租约；第 9 轮放宽租约时序（3 / 20 / 30 / 10 秒），维护恢复默认。

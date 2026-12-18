@@ -1,6 +1,82 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 10 版（2026-12-18，第 8 轮开跑；可以删 `f4`）。给执行测试的同事：第 7 轮已确认换主风暴来自自动维护（结果文档"第 7 轮"），现在做**"第 8 轮"**一节：限制每次合并的文件数，在新前缀 `f5` 上换合并后的 moraine 构建，跑完剩下的用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5–7 轮 `f4`，第 8 轮 `f5`。其余各节是参考。
+状态：第 11 版（2026-12-18，加了第 9 轮）。给执行测试的同事：第 8 轮证实限制合并文件数没有用（结果文档"第 8 轮"的研发结论），现在做**"第 9 轮"**一节：放宽租约时序、维护恢复默认，在新前缀 `f6` 上跑完剩下的用例。前缀：第 4 轮及以前 `f3`，第 5–7 轮 `f4`，第 8 轮 `f5`，第 9 轮 `f6`；租约：第 3–8 轮 2 / 6 / 10 / 3 秒，第 9 轮 3 / 20 / 30 / 10 秒（续约间隔 / 降级时限 / TTL / 请求超时）。其余各节是参考。
+
+## 第 9 轮：放宽租约时序，维护恢复默认，在新前缀 `f6` 上跑完剩下的用例
+
+第 8 轮（结果文档"第 8 轮"）的结论：
+
+- `MAX_COMPACTED_FILES` 限制的是一次合并**产出**的文件数（每个最大约 512 MB），不是参与合并的文件数，所以 `=10` 什么也没限住：1.55 GB 的 `sr2a` 每次都被整表重写。
+- 换主的直接原因是 SILO 唯一的磁盘 sda：写入超过约 40 MB/s 时写延迟升到 0.6–1.3 秒（Flink 写入 10–18 MB/s 时不到 35 ms），合并正好以 40–55 MB/s 写。
+  续约的单次请求超时 3 秒、6 秒没续上就降级，于是合并开始约 7 秒后主节点丢租约。不只是合并，任何一次全速的大写入都可能这样。
+
+这一轮不再限制维护，而是放宽租约时序，让主节点扛得住几秒的存储延迟：
+
+| 配置项 | 第 3–8 轮 | 第 9 轮 |
+|---|---|---|
+| `cluster.lease_renew_interval_ms` | 2000 | 3000 |
+| `cluster.lease_demote_after_ms` | 6000 | 20000 |
+| `cluster.lease_ttl_ms` | 10000 | 30000 |
+| `cluster.lease_request_timeout_ms` | 3000 | 10000 |
+
+代价是故障切换变慢：主节点被 `kill -9` 后，要约 30 秒加挂载时间才有新主（以前约 10 秒）。sinker 默认提交重试 10 次、退避最长 30 秒，覆盖得住。
+维护用 slackerdb 的默认设置（`node.conf` 里不写 `lake.moraine.*`）。扩展不换，仍是 `5c99c6d7…`；退避修复 morainedb/moraine#687 仍未合并，不引入。
+
+**0. 开始前**（driver 上）：3 台应当都停着（第 8 轮最后停掉了）。`f4`、`f5` 都不再需要，先删掉；在 SILO 上开整轮的 iostat：
+
+```bash
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl is-active slackerdb'; done        # 都是 inactive（或 failed）
+ssh root@192.168.6.17 'rm -rf /data/silo/flink/f4 /data/silo/flink/f5; ls /data/silo/flink; df -h /data/silo | tail -1'   # 没有 f4、f5、f6
+ssh root@192.168.6.17 'nohup iostat -t -x 5 > /root/iostat-round9.log 2>&1 &'
+mkdir -p /root/flink-test/round9
+```
+
+**1. 前缀 `f6`、默认维护、新的租约时序**：
+
+```bash
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h "echo \$(hostname) \$(sha256sum ~/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 5c99c6d76a8ca0a9
+  ssh $h "cp -n /opt/slackerdb/node.conf /opt/slackerdb/node.conf.round8; sed -i '/^lake\.moraine\./d; /^cluster\.lease_\(renew_interval\|demote_after\|ttl\|request_timeout\)_ms=/d; s#/flink/f5/#/flink/f6/#g' /opt/slackerdb/node.conf"
+  ssh $h "printf 'cluster.lease_renew_interval_ms=3000\ncluster.lease_demote_after_ms=20000\ncluster.lease_ttl_ms=30000\ncluster.lease_request_timeout_ms=10000\n' >> /opt/slackerdb/node.conf"
+  ssh $h "grep -c '/flink/f6/' /opt/slackerdb/node.conf; grep -c '^lake\.moraine\.' /opt/slackerdb/node.conf; grep '^cluster\.lease_' /opt/slackerdb/node.conf"   # 2、0，再加上面 4 行
+done
+sed -i 's/^P=f5 /P=f6 /' /root/flink-test/env.sh; . /root/flink-test/env.sh; echo $P   # f6
+```
+
+按第 5 轮第 1 步的顺序启动（n1 先成为主节点，再 n2、n3），然后：
+
+```bash
+ssh root@192.168.6.11 "grep 'moraine attach options' /opt/slackerdb/logs/node.log | tail -1"
+# 应含 META_MAINTENANCE_MERGE_ADJACENT_FILES true，不含 MAX_COMPACTED_FILES；启动失败或日志里有 cluster.lease 相关的报错，就停下来报告
+role        # 只有一台 is primary；再到 n4 上 alive，3 台都返回快照号
+```
+
+记下 `git log -1 --oneline`。
+
+**2. 跑的用例**：与第 8 轮第 2 步相同（用例、参数、每个用例记的东西、两次 25 分钟空闲观察的命令都一样），只是：
+
+- 表名 / sink.id 前面加 `t`：`tr2a`、`tr3a`、`tr3b`、`tb2`、`tb5`、`tb7`、`tc5`；
+- 文件放在 `/root/flink-test/round9/`，空闲观察的 `N` 用 `tr2a`、`tr3a`；
+- 每次空闲观察结束时，另外记下 SILO 上这 25 分钟的写延迟（`iostat` 里 sda 的 `w_await` 那一列）超过 500 ms 的次数：
+
+  ```bash
+  ssh root@192.168.6.17 "awk '\$1==\"sda\" && \$12>500 {n++} END{print n+0}' /root/iostat-round9.log"   # 整轮累计；两次观察各记一次，差值就是这一次的
+  ```
+
+**3. 判定**：与第 8 轮第 3 步相同，另外：
+
+- 空闲观察里应当看到 `merge_adjacent_files | ran`，而且同时 `renewal overdue`、`Halting the process` 都是 0、主节点不变。这是这一轮要回答的问题：sda 写延迟升到约 1 秒时，主节点还能不能持有租约。
+- 合并期间 `w_await` 超过 500 ms 是预期的，记下来就行，不算失败。
+- `tb2`：每次杀主节点后到新主节点 `is primary` 的时间记下来（预期约 30–40 秒）；作业不应因此失败。
+
+**4. 停止条件**：与第 8 轮第 4 步相同（任一台 10 分钟内 `renewal overdue` 3 次以上，或空闲观察里 `f6` 连续两次各涨 1 GB 以上）。停的时候同样把 `lake.moraine.maintenance=false` 写进 3 台的 `node.conf`，租约时序保持第 9 轮的不动，不再启动。
+
+**5. 回退**到第 4 轮的环境：与第 8 轮第 5 步相同（`node.conf.round4` 里是第 3 轮的租约时序）。
+
+**6. 交回**：结果放在 `poc/dbflink-sinker/results-pve-round9/`，内容同第 8 轮第 6 步（`round8` 都换成 `round9`），另加两次空闲观察的 `w_await` 计数、`tb2` 的换主耗时，以及 3 台的 `node.conf`（不含 `s3.env`）。
+
+---
 
 ## 第 8 轮：限制每次合并的文件数，在新前缀 `f5` 上换合并后的构建跑完剩下的用例
 
