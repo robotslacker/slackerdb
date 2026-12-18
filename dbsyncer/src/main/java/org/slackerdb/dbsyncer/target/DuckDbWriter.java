@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.LinkedHashSet;
 
 /**
  * DuckDB 写入器：集合式 INSERT（append）/ INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
@@ -85,6 +87,8 @@ public final class DuckDbWriter implements DdlWriter {
         private final Map<String, Map<String, Object>> keys = new LinkedHashMap<>();
         private final Map<String, Boolean> existedBefore = new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> finalRows = new LinkedHashMap<>();
+        /** 最终行里还缺的列（PG 未变化的 TOAST）：flush 时在删除之前从目标里本批之前的那一行读出来。 */
+        private final Map<String, Fill> fills = new LinkedHashMap<>();
 
         void add(TableMapping mapping, ChangeEvent event) {
             switch (event.op()) {
@@ -96,21 +100,67 @@ public final class DuckDbWriter implements DdlWriter {
                     // 看上去像是改了主键
                     Map<String, Object> before = event.before().isEmpty() ? Map.of()
                             : mapping.mapRow(event.before(), true);
-                    if (!before.isEmpty() && !keyOf(mapping, before).equals(keyOf(mapping, after))) {
+                    boolean keyChanged = !before.isEmpty() && !keyOf(mapping, before).equals(keyOf(mapping, after));
+                    Fill fill = fillFor(mapping, event, keyChanged ? before : after, after);
+                    if (keyChanged) {
                         put(mapping, before, true, false);
                         put(mapping, after, false, true);
                     } else {
                         put(mapping, after, true, true);
+                    }
+                    if (fill != null) {
+                        fills.put(keyOf(mapping, after), fill);
                     }
                 }
                 default -> throw new IllegalStateException("unexpected " + event.op());
             }
         }
 
+        /**
+         * 缺列的 UPDATE：缺的列取这一行在本批里已知的值；本批还没碰过这一行时，记下从目标里的哪一行（{@code locate}
+         * 的主键，改主键时是旧主键）读哪些列。会改 {@code row}。
+         */
+        private Fill fillFor(TableMapping mapping, ChangeEvent event, Map<String, Object> locate,
+                             Map<String, Object> row) {
+            Set<String> missing = new LinkedHashSet<>();
+            for (TargetTable.TargetColumn column : mapping.target().columns) {
+                if (column.sourceName() != null && event.missingColumns().contains(column.sourceName())) {
+                    missing.add(column.name());
+                }
+            }
+            if (missing.isEmpty()) {
+                return null;
+            }
+            String from = keyOf(mapping, locate);
+            Map<String, Object> known = finalRows.get(from);
+            if (known != null) {
+                for (String column : missing) {
+                    row.put(column, known.get(column));
+                }
+                Fill earlier = fills.get(from);
+                if (earlier == null) {
+                    return null;
+                }
+                Set<String> still = new LinkedHashSet<>(earlier.columns());
+                still.retainAll(missing);
+                return still.isEmpty() ? null : new Fill(earlier.locate(), still);
+            }
+            if (keys.containsKey(from)) {
+                // 本批里已经删掉了这一行：没有地方可取（源库不会更新已删的行），按缺行处理
+                return new Fill(null, missing);
+            }
+            Map<String, Object> key = new LinkedHashMap<>();
+            for (String pk : mapping.target().primaryKey) {
+                key.put(pk, locate.get(pk));
+            }
+            return new Fill(key, missing);
+        }
+
         private void put(TableMapping mapping, Map<String, Object> row, boolean existed, boolean present) {
             String key = keyOf(mapping, row);
             keys.putIfAbsent(key, row);
             existedBefore.putIfAbsent(key, existed);
+            fills.remove(key);
             if (present) {
                 finalRows.put(key, row);
             } else {
@@ -123,6 +173,10 @@ public final class DuckDbWriter implements DdlWriter {
         }
     }
 
+    /** @param locate 目标里本批之前那一行的主键（null 表示无处可取）；@param columns 要读的目标列 */
+    private record Fill(Map<String, Object> locate, Set<String> columns) {
+    }
+
     /** 写下一张表的净变化：删掉涉及的所有主键（一条语句），插入最终行；核对删掉的行数。 */
     private void flushNet(Connection connection, TableMapping mapping) throws SQLException {
         NetChanges changes = netChanges.remove(mapping);
@@ -131,6 +185,8 @@ public final class DuckDbWriter implements DdlWriter {
         }
         List<Map<String, Object>> keys = new ArrayList<>(changes.keys.values());
         long expected = changes.existedBefore.values().stream().filter(Boolean::booleanValue).count();
+        // 缺的列要在删除之前读出来：之后旧行就没了
+        fillMissingColumns(connection, mapping, changes);
         long deleted = deleteByPrimaryKey(connection, mapping, keys,
                 Math.max(1, MAX_PARAMS_PER_STATEMENT / mapping.target().primaryKey.size()));
         if (deleted < expected) {
@@ -140,6 +196,99 @@ public final class DuckDbWriter implements DdlWriter {
             unexpectedRow(mapping, (deleted - expected) + " of " + (keys.size() - expected) + " inserted keys");
         }
         insertRows(connection, mapping, new ArrayList<>(changes.finalRows.values()), "INSERT INTO ");
+    }
+
+    /**
+     * 把最终行里缺的列（PG 未变化的 TOAST）从目标表里本批之前的行读出来，一批一条查询（按主键 JOIN）。
+     * 原来每个这样的事件单独 {@code UPDATE}，DuckLake 没有索引，每条都扫一遍整张表，写入跟不上源库。
+     * 值按文本读出（BLOB 按字节），插入时与其他行一样 {@code CAST} 回列类型。
+     */
+    private void fillMissingColumns(Connection connection, TableMapping mapping, NetChanges changes)
+            throws SQLException {
+        if (changes.fills.isEmpty()) {
+            return;
+        }
+        List<String> pks = mapping.target().primaryKey;
+        Set<String> columns = new LinkedHashSet<>();
+        Map<String, Map<String, Object>> locates = new LinkedHashMap<>();
+        for (Fill fill : changes.fills.values()) {
+            columns.addAll(fill.columns());
+            if (fill.locate() != null) {
+                locates.put(keyOf(mapping, fill.locate()), fill.locate());
+            }
+        }
+        Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+        List<Map<String, Object>> wanted = new ArrayList<>(locates.values());
+        int chunkRows = Math.max(1, Math.min(MAX_ROWS_PER_STATEMENT, MAX_PARAMS_PER_STATEMENT / pks.size()));
+        for (int offset = 0; offset < wanted.size(); offset += chunkRows) {
+            int size = Math.min(chunkRows, wanted.size() - offset);
+            StringBuilder sql = new StringBuilder("SELECT ");
+            for (int i = 0; i < pks.size(); i++) {
+                sql.append(i > 0 ? ", " : "").append("t.").append(SqlIdentifiers.quote(pks.get(i)));
+            }
+            for (String column : columns) {
+                boolean blob = "BLOB".equalsIgnoreCase(mapping.target().target(column).duckType());
+                sql.append(", ").append(blob ? "t." + SqlIdentifiers.quote(column)
+                        : "CAST(t." + SqlIdentifiers.quote(column) + " AS VARCHAR)");
+            }
+            sql.append(" FROM ").append(mapping.target().qualifiedName()).append(" AS t JOIN (VALUES ");
+            appendValueRows(sql, size, pks.size());
+            sql.append(") AS v(");
+            for (int i = 0; i < pks.size(); i++) {
+                sql.append(i > 0 ? "," : "").append(SqlIdentifiers.quote(pks.get(i)));
+            }
+            sql.append(") ON ");
+            for (int i = 0; i < pks.size(); i++) {
+                String pk = pks.get(i);
+                sql.append(i > 0 ? " AND " : "").append("t.").append(SqlIdentifiers.quote(pk)).append(" = CAST(v.")
+                        .append(SqlIdentifiers.quote(pk)).append(" AS ")
+                        .append(mapping.target().target(pk).duckType()).append(')');
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+                int index = 1;
+                for (int r = 0; r < size; r++) {
+                    for (String pk : pks) {
+                        bind(statement, index++, wanted.get(offset + r).get(pk));
+                    }
+                }
+                try (ResultSet rs = statement.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        int i = 1;
+                        for (String pk : pks) {
+                            row.put(pk, rs.getObject(i++));
+                        }
+                        Map<String, Object> values = new LinkedHashMap<>();
+                        for (String column : columns) {
+                            boolean blob = "BLOB".equalsIgnoreCase(mapping.target().target(column).duckType());
+                            values.put(column, blob ? rs.getBytes(i++) : rs.getString(i++));
+                        }
+                        found.put(keyOf(mapping, row), values);
+                    }
+                }
+            }
+        }
+        int absent = 0;
+        for (Map.Entry<String, Fill> entry : changes.fills.entrySet()) {
+            Map<String, Object> row = changes.finalRows.get(entry.getKey());
+            if (row == null) {
+                continue;
+            }
+            Fill fill = entry.getValue();
+            Map<String, Object> values = fill.locate() == null ? null : found.get(keyOf(mapping, fill.locate()));
+            if (values == null) {
+                absent++;
+            }
+            for (String column : fill.columns()) {
+                row.put(column, values == null ? null : values.get(column));
+            }
+        }
+        if (absent > 0) {
+            // 带快照的作业：删除的行数核对会让整批失败（这些行本应存在）；只做 CDC 的作业按旧行为补 NULL
+            logger.warn("[DBSYNCER][{}] {} UPDATE(s) on {} without their unchanged TOAST columns matched no row;"
+                    + " those columns are written as NULL", mapping.jobName(), absent, mapping.display());
+        }
+        changes.fills.clear();
     }
 
     /** INSERT 的主键在目标里已经有一行：要求命中时让整批失败（目标与快照不一致），否则只告警。 */
@@ -535,11 +684,8 @@ public final class DuckDbWriter implements DdlWriter {
                 if (first.op() == ChangeEvent.Op.TRUNCATE) {
                     flushNet(connection, mapping);
                     DuckDbDdlGenerator.truncate(connection, mapping.target());
-                } else if (first.op() == ChangeEvent.Op.UPDATE && !first.missingColumns().isEmpty()) {
-                    // 缺列的 UPDATE（PG 未变化的 TOAST）要和目标里的旧行合并，不能归并：先把归并的写下去
-                    flushNet(connection, mapping);
-                    applied += updatePartialRow(connection, mapping, first);
                 } else {
+                    // 缺列的 UPDATE（PG 未变化的 TOAST）也归并：缺的列在 flush 时从目标里的旧行读（fillMissingColumns）
                     net(mapping).add(mapping, first);
                     applied++;
                     if (net(mapping).size() >= NET_FLUSH_KEYS) {

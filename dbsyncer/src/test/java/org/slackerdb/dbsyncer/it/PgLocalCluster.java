@@ -18,6 +18,9 @@ import java.util.stream.Stream;
 final class PgLocalCluster implements AutoCloseable {
 
     private static final String BIN = IntegrationSupport.property("dbsyncer.it.pg.bin", "");
+    /** initdb 不能以 root 运行：root 下改用这个系统用户执行 PG 命令（PGDG 包会建 {@code postgres} 用户）。 */
+    private static final String OS_USER = "root".equals(System.getProperty("user.name"))
+            ? IntegrationSupport.property("dbsyncer.it.pg.osUser", "postgres") : "";
 
     private final Path base;
     private final Path[] data;
@@ -37,7 +40,11 @@ final class PgLocalCluster implements AutoCloseable {
 
     /** 一个端口只建主库；两个端口再建一个同步槽的物理备库。 */
     static PgLocalCluster create(String... ports) throws Exception {
-        PgLocalCluster rig = new PgLocalCluster(Files.createTempDirectory("dbsyncer-pg-local"), ports);
+        Path base = Files.createTempDirectory("dbsyncer-pg-local");
+        if (!OS_USER.isEmpty()) {
+            exec(List.of("chown", OS_USER, base.toString()));
+        }
+        PgLocalCluster rig = new PgLocalCluster(base, ports);
         try {
             rig.setUp();
         } catch (Exception e) {
@@ -61,6 +68,8 @@ final class PgLocalCluster implements AutoCloseable {
                 wal_level = logical
                 max_wal_senders = 20
                 max_replication_slots = 20
+                log_line_prefix = '%%m [%%p] %%b %%a '
+                log_replication_commands = on
                 """.formatted(ports[0], base), StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
         start(0);
         if (data.length == 1) {
@@ -111,6 +120,13 @@ final class PgLocalCluster implements AutoCloseable {
         List<String> line = new ArrayList<>();
         line.add(Path.of(BIN, command).toString());
         line.addAll(List.of(args));
+        if (!OS_USER.isEmpty()) {
+            line.addAll(0, List.of("runuser", "-u", OS_USER, "--"));
+        }
+        exec(line);
+    }
+
+    private static void exec(List<String> line) throws Exception {
         Process process = new ProcessBuilder(line).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!process.waitFor(120, TimeUnit.SECONDS) || process.exitValue() != 0) {
@@ -129,6 +145,17 @@ final class PgLocalCluster implements AutoCloseable {
                 }
             }
         }
+        // 删之前把 PG 的服务端日志留在 target/pg-local-logs/ 下：偶发的问题（关机卡住等）要靠它查
+        try (Stream<Path> logs = Files.list(base)) {
+            Path keep = Path.of("target", "pg-local-logs", base.getFileName().toString());
+            for (Path log : logs.filter(p -> p.getFileName().toString().endsWith(".log")).toList()) {
+                Files.createDirectories(keep);
+                Files.copy(log, keep.resolve(log.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            System.out.println("[IT] cannot keep the PostgreSQL logs: " + e.getMessage());
+        }
+        // root 下 postgresql.conf 是追加写入，文件仍归 OS_USER；删除由 root 做
         try (Stream<Path> paths = Files.walk(base)) {
             paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
         }

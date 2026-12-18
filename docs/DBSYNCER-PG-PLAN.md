@@ -113,6 +113,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 9：重连判断改为按 SQLSTATE；源库快速重启、崩溃重启期间持续写入，不丢不重（第 17 节） |
 | 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
 | 2026-12-17 | 集群（第二阶段）：PG → DuckLake 用例与两节点换主；修了 DuckLake 上 PG 的 UPDATE 被当成改主键、改主键丢 TOAST 值、旧主节点占着复制槽新主节点接不上（第 20 节） |
+| 2026-12-17 | 测试机步骤（`docs/DBSYNCER-PG-TEST.md`）：本机试跑时发现 DuckLake 上缺列的 UPDATE 逐条扫表、写入跟不上，改为归并后一次读出（20.1 第 4 条）；`PgLocalCluster` 在 root 下用 `postgres` 用户执行 initdb |
 | 2026-12-17 | dbdesk（第三阶段）：两节点集群上 PG 作业的浏览器验收通过；PG 作业不再显示 GTID、失败的 DDL，重新同步的确认说明按源库类型给出（第 21 节） |
 | 2026-12-17 | 文档（第四阶段）：用户手册第 21 章（中英文）补 PostgreSQL：能力与边界、PG 18 准备清单（参数、账号、属主/DBA 预建两种做法、生成列、行标识）、快速开始、表结构变化、复制槽与 WAL 保留、源库主备切换、集群里的槽接管、排查、限制；PDF 构建无警告 |
 | 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
@@ -675,6 +676,14 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
      遇到本作业的别的连接，多半是新主节点已经接手、自己还没发现降级，这时不抢，按 `reconnect` 等，避免两边来回终止；
    - 别的程序占着 → 不终止，按 `reconnect` 重试，用完后 `FAILED`，错误里有占用者的 PID、`application_name`、地址、连接时间。
 
+4. **DuckLake 上缺列的 UPDATE 逐条执行，写入跟不上源库**（写测试机步骤时本机试跑发现）：源库每秒 100 个事务、
+   约 1/11 是只改别的列的 TOAST 行更新，作业的落后一直涨（60 秒负载后落后 130 秒仍在涨）。jstack 看到写入线程一直在
+   `updatePartialRow`：每个这样的事件一条 `UPDATE ... WHERE 主键 = ?`，DuckLake 没有索引，每条都扫一遍 20 万行的表。
+   修复：这类 UPDATE 也归并成净变化；flush 时在 `DELETE` 之前，按主键一次 JOIN 读出缺的列（值按文本读、BLOB 按字节，
+   插入时与其他行一样 `CAST` 回列类型），补进最终行。同一批里链式更新、先改主键再缺列、本批刚插入的行都从批内已知的值补；
+   目标里没有旧行时按"应当存在"记账，带快照的作业照样核对失败、暂停。修复后同样的负载落后 0–1 秒，
+   一次改 20 万行（溢出到磁盘）15 秒写完。内嵌 DuckDB 目标不变（仍按列 `UPDATE`，有主键索引）。
+
 ### 20.2 用例
 
 - `PostgresLakeIntegrationTest`（目标是本地 DuckLake，数据内联开启；`-Ddbsyncer.it.lake.moraineExt=...` 时用 moraine 本地 catalog）：
@@ -707,6 +716,22 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 
 - 无主键表在 DuckLake 上仍按 `rowid` 定位一行；moraine 没有 #672 修复时 rowid 会重叠，可能改错行（与 MySQL 相同，见 MySQL 计划 8.8）；
 - 跨机器的网络分区（这里只有 SIGSTOP 和 kill -9）。
+
+### 20.3 未查清：源库快速关机偶尔等满 60 秒
+
+写测试机步骤时（2026-12-17）跑全量 PG 集成测试，`PostgresRestartIntegrationTest` 失败一次：第三次重启（`fast`，
+紧接在 `immediate` 重启、作业重连后 1.5 秒）时 `pg_ctl -m fast -w stop` 60 秒内没停下来。之后单独连跑 8 次、
+再和别的类一起跑 3 次都通过（合计 11 次失败 1 次）。
+
+- 这个用例的目标是内嵌 DuckDB，20.1 第 4 条的改动走不到；第 16 节的空闲确认（keepalive 推进接收位置后写一个只含位点的
+  检查点再确认）已经在；
+- 日志里作业在关机期间一直是 `STREAMING`，没有 `cannot advance the idle position`；20:10:58 的 `schema check failed:
+  shutting down` 只是作业启动 60 秒后的第一次结构比对；
+- 当时 PG 的服务端日志随临时目录删掉了。现在 `PgLocalCluster` 打开了 `log_replication_commands`、带进程类型和
+  `application_name` 的日志前缀，结束时把日志留在 `dbsyncer/target/pg-local-logs/`，再出现时能看到 walsender 在等什么。
+
+对用户的影响：作业连着时源库 `pg_ctl stop -m fast` 偶尔要等到 `wal_sender_timeout`（默认 60 秒）才停下，数据不受影响
+（检查点不越过已写入的事务）。测试机步骤 B4 会记下重启用时。
 
 ## 21. dbdesk 数据同步页（第三阶段，2026-12-17）
 

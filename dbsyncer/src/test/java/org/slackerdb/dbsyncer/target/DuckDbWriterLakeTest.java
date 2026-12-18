@@ -165,6 +165,47 @@ class DuckDbWriterLakeTest {
         assertEquals(TxPosition.pg(2), stateStore.loadCheckpoint("job1").toPosition());
     }
 
+    /** 一批里多个缺列的 UPDATE：缺的列在 flush 时一次从目标里读出，链式更新、改主键、本批插入的行都对。 */
+    @Test
+    void unchangedToastColumnsAreReadOncePerBatch() throws Exception {
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "big1"), 1),
+                ChangeEvent.insert("db", "t", row(2, "big2"), 1),
+                ChangeEvent.insert("db", "t", row(3, "big3"), 1),
+                ChangeEvent.insert("db", "t", row(4, "big4"), 1));
+        java.util.Set<String> name = java.util.Set.of("name");
+        apply(true, 2,
+                // 1：缺列更新两次
+                ChangeEvent.update("db", "t", Map.of(), key(1), name, 2),
+                ChangeEvent.update("db", "t", Map.of(), key(1), name, 2),
+                // 2 -> 20（缺列），再更新 20（缺列），再 20 -> 21（缺列）
+                ChangeEvent.update("db", "t", key(2), key(20), name, 2),
+                ChangeEvent.update("db", "t", Map.of(), key(20), name, 2),
+                ChangeEvent.update("db", "t", key(20), key(21), name, 2),
+                // 3：先整行更新，再缺列更新（取本批的值，不读目标）
+                ChangeEvent.update("db", "t", Map.of(), row(3, "new3"), java.util.Set.of(), 2),
+                ChangeEvent.update("db", "t", Map.of(), key(3), name, 2),
+                // 5：本批插入后缺列更新
+                ChangeEvent.insert("db", "t", row(5, "big5"), 2),
+                ChangeEvent.update("db", "t", Map.of(), key(5), name, 2),
+                // 4：缺列更新后删除
+                ChangeEvent.update("db", "t", Map.of(), key(4), name, 2),
+                ChangeEvent.delete("db", "t", key(4), 2));
+        assertEquals(List.of("1:big1", "3:new3", "5:big5", "21:big2"),
+                rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+        assertEquals(TxPosition.pg(2), stateStore.loadCheckpoint("job1").toPosition());
+        // 目标里没有的行：带快照的作业整批失败
+        assertThrows(DuckDbWriter.MissingRowException.class,
+                () -> apply(true, 3, ChangeEvent.update("db", "t", Map.of(), key(9), name, 3)));
+        assertEquals(List.of("1:big1", "3:new3", "5:big5", "21:big2"),
+                rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+    }
+
+    private static Map<String, Object> key(long id) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", id);
+        return row;
+    }
+
     @Test
     void aMissingRowFailsASnapshottedBatchAndLeavesTheCheckpoint() throws Exception {
         apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1));

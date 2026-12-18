@@ -133,8 +133,24 @@ final class IntegrationSupport implements AutoCloseable {
         return duckDb;
     }
 
+    /**
+     * 作业刚进入 FAILED/STOPPED 时上一轮的线程可能还在收尾，start 会拒绝（"retry later"，HTTP 接口也一样）：
+     * 最多重试 10 秒。
+     */
     void startJob(String name, boolean resync) {
-        module.jobManager().start(name, resync);
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (true) {
+            try {
+                module.jobManager().start(name, resync);
+                return;
+            } catch (IllegalStateException e) {
+                if (!String.valueOf(e.getMessage()).contains("retry later")
+                        || System.currentTimeMillis() > deadline) {
+                    throw e;
+                }
+                sleep(200);
+            }
+        }
     }
 
     /** 等作业进入指定状态；超时直接失败并带上最近的 lastError。 */
