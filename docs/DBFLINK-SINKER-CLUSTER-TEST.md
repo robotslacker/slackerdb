@@ -1,6 +1,129 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 8 版（2026-12-18，加了第 7 轮）。给执行测试的同事：第 6 轮在第 2 步按文档停下（结果文档"第 6 轮"），现在做**"第 7 轮"**一节：只观察，确认换主风暴是不是自动维护引起的，不跑用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5–7 轮 `f4`。其余各节是参考。
+状态：第 9 版（2026-12-18，加了第 8 轮）。给执行测试的同事：第 7 轮已确认换主风暴来自自动维护（结果文档"第 7 轮"），现在做**"第 8 轮"**一节：限制每次合并的文件数，在新前缀 `f5` 上换合并后的 moraine 构建，跑完剩下的用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5–7 轮 `f4`，第 8 轮 `f5`。其余各节是参考。
+
+## 第 8 轮：限制每次合并的文件数，在新前缀 `f5` 上换合并后的构建跑完剩下的用例
+
+第 7 轮（结果文档"第 7 轮"）确认了换主风暴来自自动维护：
+
+- `merge_adjacent_files` 一次把整张表的文件合并重写（mr3a 是 104 个文件、1.35 GB），写满了 SILO，主节点自己的续约超时、进程在合并中途 halt；
+- 失败或中断的维护在下一次检查（每 30 秒）就重来，没有退避；新主节点约 30 秒后开始同样的合并，约 40 秒后丢租约；
+- 每次中断都留下一份没提交的重写文件，后面的清理步骤因合并失败被跳过：`f4` 的 `data` 155.7 GB，登记着的只有 4.07 GB。
+
+已向 moraine 报告（morainedb/moraine#686）。这一轮把每张表每次合并的文件数限制为 10 个（约 130 MB），其余维护设置不变，
+看维护能不能在有数据的集群上正常完成、不再引起换主；同时换上合并后的构建（第 6 轮表格里的"新构建" `5c99c6d7…`），跑完第 6 轮没跑的用例。
+`f4` 不再使用（里面约 150 GB 是遗留文件），先不删，等研发确定清理方法。
+
+**0. 开始前**（driver 上）：3 台应当都停着（第 7 轮最后停掉了）。确认 `f5` 还不存在（第 6 轮第 3 步的对照没有做），在 SILO 上开整轮的 iostat：
+
+```bash
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl is-active slackerdb'; done        # 都是 inactive（或 failed）
+ssh root@192.168.6.17 'ls -d /data/silo/flink/f5 2>/dev/null || echo "f5 not found"; df -h /data/silo | tail -1'   # f5 not found；空闲至少 150 GB
+ssh root@192.168.6.17 'nohup iostat -t -x 5 > /root/iostat-round8.log 2>&1 &'
+mkdir -p /root/flink-test/round8
+```
+
+**1. 换新构建、前缀 `f5`、维护设置**：
+
+```bash
+cd /root/moraine_fix
+sha256sum moraine-v2.0.1-extension-linux_amd64.zip      # 6353abf2…
+unzip -o moraine-v2.0.1-extension-linux_amd64.zip moraine.duckdb_extension
+sha256sum moraine.duckdb_extension                       # 5c99c6d7…
+# 维护设置：与默认值相同，只多了 MAX_COMPACTED_FILES。配置了任意一个 option.MAINTENANCE_* 时默认值整组不用，所以要全部写上
+cat > /root/flink-test/round8/maintenance.conf <<'EOF'
+lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '10 minutes'
+lake.moraine.option.MAINTENANCE_KIND='routine'
+lake.moraine.option.MAINTENANCE_AFTER_SNAPSHOTS=20000
+lake.moraine.option.MAINTENANCE_EXPIRE_SNAPSHOTS_OLDER_THAN=INTERVAL '1 hour'
+lake.moraine.option.MAINTENANCE_FLUSH_INLINED_DATA=true
+lake.moraine.option.MAINTENANCE_MERGE_ADJACENT_FILES=true
+lake.moraine.option.MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES=10
+lake.moraine.option.MAINTENANCE_CLEANUP_OLD_FILES_OLDER_THAN=INTERVAL '1 hour'
+EOF
+E=.duckdb/extensions/v2.0.1/linux_amd64
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h "cp -n ~/$E/moraine.duckdb_extension ~/$E/moraine.duckdb_extension.round5"    # 第 6 轮第 3 步没做，这里补上备份
+  scp -q moraine.duckdb_extension $h:$E/moraine.duckdb_extension
+  ssh $h "echo \$(hostname) \$(sha256sum ~/$E/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 5c99c6d76a8ca0a9
+  ssh $h "cp -n /opt/slackerdb/node.conf /opt/slackerdb/node.conf.round7; sed -i '/^lake\.moraine\./d; s#/flink/f4/#/flink/f5/#g' /opt/slackerdb/node.conf"
+  ssh $h 'cat >> /opt/slackerdb/node.conf' < /root/flink-test/round8/maintenance.conf
+  ssh $h "grep -c '/flink/f5/' /opt/slackerdb/node.conf; grep -c '^lake\.moraine\.' /opt/slackerdb/node.conf"   # 应为 2 和 8
+done
+sed -i 's/^P=f4 /P=f5 /' /root/flink-test/env.sh; . /root/flink-test/env.sh; echo $P   # f5
+```
+
+按第 5 轮第 1 步的顺序启动（n1 先成为主节点，再 n2、n3），然后：
+
+```bash
+ssh root@192.168.6.11 "grep 'moraine attach options' /opt/slackerdb/logs/node.log | tail -1"
+# 应含 META_MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES 10；没有这一行、或启动日志里有 lake.moraine 相关的 WARN，就停下来报告
+role        # 只有一台 is primary；再到 n4 上 alive，3 台都返回快照号
+```
+
+记下 3 台扩展的 sha256 和 `git log -1 --oneline`。
+
+**2. 跑的用例**，都按第 4 节的固定步骤；表名 / sink.id 前面加 `s`（与第 6 轮计划相同）。前两个用例之后各做一次 **25 分钟的空闲观察**（覆盖两次以上的定期维护）：
+
+| 顺序 | 用例 | 参数 | 表 / sink.id | 之后 |
+|---|---|---|---|---|
+| 1 | R2 | 同第 4 轮 R2 | `sr2a` | 空闲观察 25 分钟 |
+| 2 | R3 | 同第 4 轮 R3 | `sr3a` | 空闲观察 25 分钟 |
+| 3 | R3 | 同第 4 轮 R3 | `sr3b` | |
+| 4 | B2 杀主节点 | 第 6 节 B2 | `sb2` | |
+| 5 | B5 随机杀节点 | 第 6 节 B5 | `sb5` | |
+| 6 | B7 upsert + 随机杀节点 | 第 6 节 B7 | `sb7` | |
+| 7 | C5 | 第 4 轮 C5 | `sc5` | |
+
+- 超时上限 2 小时。每个用例开始前除了第 4 节第 0 步的检查，再记一次 `size`（`f5` 的大小）。
+- 每个用例结束后记下：`logs <表> | grep -c "ducklake_inlined_data"`、`logs <表> | grep -c "failed to find table entry"`（都应当是 0），
+  `commit attempt N failed` 的次数，以及用例期间 3 台的 `renewal overdue` 次数（`journalctl -u slackerdb --since <用例开始时间> | grep -c 'renewal overdue'`）。
+- 第一个作业跑起来后照第 4 轮第 2 步查一次 `ducklake_options`，仍应有 `data_inlining_row_limit | 0 | SCHEMA | __dbflink`。
+
+空闲观察（sr2a、sr3a 之后各一次；`N` 设成 `sr2a` 或 `sr3a`）：
+
+```bash
+N=sr2a
+T0=$(date '+%F %T'); echo "$T0" > /root/flink-test/round8/idle-$N-start.txt
+for i in 1 2 3 4 5 6; do echo "$(date +%T) $(ssh root@192.168.6.17 "du -sb /data/silo/flink/$P" | cut -f1)"; [ $i -lt 6 ] && sleep 300; done | tee /root/flink-test/round8/idle-$N-size.txt
+for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'renewal overdue'") $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'Halting the process'")"; done | tee /root/flink-test/round8/idle-$N-lease.txt
+role | tee /root/flink-test/round8/idle-$N-role.txt
+```
+
+然后在 n4 上（`<主节点IP>` 用 driver 上 `primary` 的结果，`N` 同上）：
+
+```bash
+N=sr2a
+U="jdbc:slackerdb://<主节点IP>:5432/lake"
+check sql --url "$U" "SELECT started_at, step, status, left(detail, 300) FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 100" > maint-$N.txt
+check sql --url "$U" "SELECT step, status, count(*) FROM moraine_maintenance_status('lake') GROUP BY ALL ORDER BY ALL" | tee maint-$N-summary.txt
+check sql --url "$U" "SELECT table_name, file_count, file_size_bytes FROM ducklake_table_info('lake') ORDER BY file_size_bytes DESC" > live-$N.txt
+```
+
+**3. 判定**：正确性与第 4 轮第 3 步相同（verify `RESULT PASS`；有 `Row count mismatch` 或少行时按那里的步骤保留现场）。另外：
+
+- 空闲观察里 3 台的 `renewal overdue`、`Halting the process` 都应是 0，主节点不变；`maint-$N-summary.txt` 里 `merge_adjacent_files` 应有 `ran`、没有 `failed`。
+- `f5` 的大小在空闲观察里可以小幅变化（合并写新文件，1 小时后才清理旧文件），但不应持续上涨；sr3a 之后，`f5` 应不超过 `live-sr3a.txt` 合计的 2 倍再加 5 GB。
+- 没有 chaos 的 sr2a、sr3a、sr3b 期间，`renewal overdue` 应当是 0；有的话照常跑完这个用例，交回时标出来。
+- C5 吞吐与第 4 轮对比，低 20% 以上记下来报告，不算失败。
+
+**4. 出现第 5 轮那样的循环就马上停**：任一台 10 分钟内 `renewal overdue` 3 次以上，或空闲观察里 `f5` 连续两次各涨 1 GB 以上：
+
+1. 停 runner，`flink cancel` 正在跑的作业；
+2. 3 台都停掉，`node.conf` 里删掉 8 行 `lake.moraine.option.MAINTENANCE_*`，换成 `lake.moraine.maintenance=false`（`sed -i '/^lake\.moraine\./d' /opt/slackerdb/node.conf; echo 'lake.moraine.maintenance=false' >> /opt/slackerdb/node.conf`）；
+3. 不要再启动，交回已有的结果。
+
+**5. 回退**到第 4 轮的环境：3 台停掉，扩展换回 `.round4`，`node.conf.round4` 拷回 `node.conf`（前缀 `f3`、默认维护），`env.sh` 的 `P` 改回 `f3`。
+
+**6. 交回**：结果放在 `poc/dbflink-sinker/results-pve-round8/`：
+
+- 各用例的结果（按第 8 节），`round8/` 下的 `maintenance.conf` 和两次空闲观察的 `idle-*`；
+- n4 上的 `maint-*.txt`、`live-*.txt`；
+- SILO 的 `/root/iostat-round8.log`（整轮）；3 台整轮的 `journalctl -u slackerdb` 和 `node.log`；
+- 版本：扩展 sha256 `5c99c6d7…`、前缀 `f5`、`git log -1 --oneline`。
+
+---
 
 ## 第 7 轮：确认换主风暴是不是自动维护引起的（只观察，不跑用例）
 
