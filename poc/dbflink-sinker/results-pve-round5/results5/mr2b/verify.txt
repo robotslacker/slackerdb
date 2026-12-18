@@ -1,0 +1,19 @@
+  retry  attempt 1 failed (57P03), retrying in 5 s: ERROR: IO Error: Failed to send DuckLake REST request "GET /v1/lake/snapshots/latest?include_catalog=false&include_stats=false&cached_metadata_version=394&cached_data_version=53715" to http://127.0.0.1:37647: Failed to read connection
+  retry  attempt 2 failed (08001), retrying in 5 s: Connection to 192.168.6.13:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+  retry  attempt 3 failed (08001), retrying in 5 s: Connection to 192.168.6.13:5432 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+  ok   rows                                          expected 50000000, got 50000000
+  ok   distinct ids (duplicates if lower than rows)  expected 50000000, got 50000000
+  ok   min id                                        expected 1, got 1
+  ok   max id                                        expected 50000000, got 50000000
+  ok   sum(user_id)                                  expected 2499975000000, got 2499975000000
+  ok   sum(amount)                                   expected 249999750000.00, got 249999750000.00
+  ok   sum(qty)                                      expected 24975000000, got 24975000000
+  ok   flag = true                                   expected 25000000, got 25000000
+  ok   sum(length(note))                             expected 2038888897, got 2038888897
+  ok   min ts                                        expected 2026-12-01T00:00:01, got 2026-12-01T00:00:01
+  ok   max ts                                        expected 2028-07-01T16:53:20, got 2028-07-01T16:53:20
+  ok   rows whose columns do not match their id      expected 0, got 0
+  ok   staging tables left                           expected 0, got 0
+  info: committed staging tables 112, checkpoints 28, staged rows 50000000
+  ok   rows recorded in the state table              expected 50000000, got 50000000
+RESULT PASS

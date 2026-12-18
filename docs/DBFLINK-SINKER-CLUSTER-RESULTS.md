@@ -535,3 +535,38 @@ f3 的 store 是第 4 轮的 `a00c87ed…` 写的 **format 14**，新扩展最�
 原因是测试文档第 5 版漏写了一点：第 4 轮的扩展 `a00c87ed…` 早于 moraine v0.11.0，而修复扩展基于 v0.11.0，它要求 store format 至少是 16
 （与第 1 轮 `f1` → `f2` 是同一类问题）。所以第 5 轮与第 4 轮的对比也包含 v0.11.0 本身的改动。测试文档第 6 版的第 5 轮已改：
 换扩展时把 `node.conf` 与 `env.sh` 的前缀改成 `f4`，回退时连前缀一起换回 `f3`。
+
+## 第 5 轮（f4 + 修复扩展）进行中：mr2a/mr2b/mr3a 通过，随后租约超时换主风暴，mr3b 前中止（2026-12-18 02:03）
+
+按第 6 版方案（`c518686d`）执行：三台停机后换修复扩展 `6766d3108d180e4128424cfd4302777562da4b922ec3bf39b47bc9243f401eaf`，
+`node.conf` 的 `f3` → `f4`（ducklake_meta、ducklake_path 各一处；备份 `node.conf.round4`），`env.sh` 的 `P=f4`；
+**f3 未迁移、未动**；jar、Flink、租约参数不变。n1 主、n2/n3 成员（term 1），`alive` 三台都是快照号 0（新的 f4 catalog）。
+00:44:18 启动 runner，第一个作业后检查通过：`data_inlining_row_limit | 0 | SCHEMA | __dbflink`。
+
+| 用例 | 结果 | 耗时 (s) | commits | restarts | commit retries | failed to find entry |
+| --- | --- | --- | --- | --- | --- | --- |
+| mr2a | **PASS** | 257.7 | 26 | 0 | 0 | 0 |
+| mr2b | **PASS** | 1323.9 | 28 | **15** | **4** | 0 |
+| mr3a | **PASS** | 2482.3 | 26 | **25** | **17** | 0 |
+| mr3b | 未跑：02:03:23 precheck 失败 | — | — | — | — | — |
+| mb2、mb5、mb7、mc5 | 未跑 | — | — | — | — | — |
+
+三个用例的 verify 全项通过，`ducklake_inlined_data` 和 `failed to find table entry` 计数都是 0。
+
+**随后集群进入持续的租约超时换主循环**（00:44–09:36 的三台节点日志）：
+
+| 节点 | `renewal overdue` | `Halting the process` | journal `ApiCallTimeoutException` |
+| --- | --- | --- | --- |
+| n1 | 171 | 132 | 212 |
+| n2 | 159 | 122 | 193 |
+| n3 | 158 | 124 | 194 |
+
+- term 从 1 涨到 **401**（09:25）；09:25:46 n13 还 `leaves term 401`（`Server stopped`），**到 09:26 仍在换主**；
+  09:24–09:25 三台都有重启并重新加入的记录。09:26 时 `alive` 还能返回 1326 ×3，但集群不可用。
+- 与第 4 轮（旧扩展、f3）对比：第 4 轮 R2b 只重启 1 次、commit retry 1，R3 三个 0 重启/0 重试；这一轮 mr2b 15 次重启/4 次重试，
+  mr3a 25 次/17 次，**明显变多**。三个用例本身 verify 仍 PASS、没有缺行，但换主风暴使 mr3b 的 precheck 失败。
+- 02:03:23：mr3b 的 precheck 报 `cluster not available: need 1 primary (largest term) and alive()=3 snapshot numbers,
+  twice 30s apart`，runner 写 ABORT 停止（02:03:24 `ROUND5 DONE`）；之后到 09:26 没有进行任何用例，节点未被人为重启。
+
+现场在 `poc/dbflink-sinker/results-pve-round5/`：`results5/{mr2a,mr2b,mr3a,mr3b}`、`results5.jsonl`、`run5.log`、
+`round5-node-{11,12,13}.log`（到 09:36）、`round5-journal-{11,12,13}.log`（自 00:40）、`round5-start.txt`、`blocker.txt`。

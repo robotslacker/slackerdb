@@ -1,0 +1,2 @@
+commit_attempt_failed=4
+failed_to_find_table_entry=0
