@@ -1337,7 +1337,9 @@ public final class PostgresSource {
                 }
                 String reason = PgSchemaCheck.unfollowable(known, catalog);
                 if (reason == null) {
-                    List<String> issues = PgSchemaCheck.partitionIssues(connection, known, catalog, 0);
+                    // 分区换了 relfilenode 不在这里判断：流可能还没读到 TRUNCATE 根表的事务；随标记一起跟随时再判断
+                    List<String> issues = PgSchemaCheck.partitionIssues(connection, known, catalog,
+                            PgSchemaCheck.STREAM_NOT_READ);
                     reason = issues.isEmpty() ? null : String.join("; ", issues);
                 }
                 if (reason != null) {
@@ -1411,7 +1413,10 @@ public final class PostgresSource {
                 result.add(layout.qualifiedName() + ": " + reason);
                 continue;
             }
-            for (String issue : PgSchemaCheck.partitionIssues(connection, layout, catalog, 0)) {
+            // 停机期间 TRUNCATE 了根表时分区也换了 relfilenode，而那个 TRUNCATE 在检查点之后的流里：这里不判断，
+            // 读线程连上后比对目录、随标记消息判断（checkSourceSchema）
+            for (String issue : PgSchemaCheck.partitionIssues(connection, layout, catalog,
+                    PgSchemaCheck.STREAM_NOT_READ)) {
                 result.add(layout.qualifiedName() + ": " + issue);
             }
         }

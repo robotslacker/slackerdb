@@ -119,6 +119,19 @@ class PostgresPartitionIntegrationTest {
             awaitSame(it, pg, m, jobName, "truncate root");
             awaitQuiet(it, jobName); // 各分区换了 relfilenode，但这是流里有的 TRUNCATE：不暂停
 
+            // 停机期间 TRUNCATE 根表：续传前和连上时的目录比对都先于流读到这个 TRUNCATE，看到的是分区换了
+            // relfilenode。它在流里有，不能当成"TRUNCATE 了单个分区"暂停
+            it.module().jobManager().stop(jobName, true, 30_000);
+            IntegrationSupport.execute(pg, "TRUNCATE " + m);
+            IntegrationSupport.execute(pg, "INSERT INTO " + m + " VALUES (8, '2026-08-08', 'downtime truncate'),"
+                    + " (9, '2028-09-09', 'downtime truncate')");
+            start(it, jobName, false);
+            it.awaitState(jobName, "STREAMING", 120_000);
+            awaitSame(it, pg, m, jobName, "downtime truncate root");
+            awaitQuiet(it, jobName);
+            assertEquals("STREAMING", it.module().jobManager().require(jobName).state().name(),
+                    it.module().jobManager().require(jobName).lastError());
+
             // 停机期间 ATTACH 有数据的表：续传前比对检查点保存的分区 → 暂停
             it.module().jobManager().stop(jobName, true, 30_000);
             IntegrationSupport.execute(pg, "CREATE TABLE " + schema + ".m_2029 (k INT, d DATE, v TEXT, PRIMARY KEY (k, d))");

@@ -170,8 +170,13 @@ public final class PgSchemaCheck {
      * TRUNCATE 都会写这一行。返回原因，空表示没有风险（新的空分区、VACUUM FULL 等照常跟随）。
      * {@code known} 没有分区信息（不是分区表、旧版本保存的结构）时不比较。
      * {@code streamedTruncateXid}：流里 TRUNCATE 了根表的事务，它换掉的 relfilenode（分区的 {@code pg_class} 行是这个
-     * 事务写的）不算；0 表示没有。
+     * 事务写的）不算；0 表示没有；{@link #STREAM_NOT_READ} 表示比对的是流还没读到的目录状态（续传前、连上时、
+     * 周期比对），这时不判断 relfilenode 的变化：流里随后可能有一个 TRUNCATE 根表的事务，正是它换的。
+     * 这种变化走标记消息，流读到标记时（之前的 TRUNCATE 都已跟随、保存了新的 relfilenode）再判断。
      */
+    /** {@link #partitionIssues} 的 {@code streamedTruncateXid}：目录状态比流超前，不判断 relfilenode 的变化。 */
+    public static final long STREAM_NOT_READ = -1;
+
     public static List<String> partitionIssues(Connection connection, SourceTable known, SourceTable now,
                                                long streamedTruncateXid) throws SQLException {
         List<String> issues = new ArrayList<>();
@@ -199,7 +204,8 @@ public final class PgSchemaCheck {
                     issues.add("partition " + partition.name() + " was attached with rows that were never in the"
                             + " WAL stream");
                 }
-            } else if (before.relfilenode() != partition.relfilenode() && !rewritten
+            } else if (streamedTruncateXid != STREAM_NOT_READ
+                    && before.relfilenode() != partition.relfilenode() && !rewritten
                     && !truncatedBy(connection, entry.getKey(), streamedTruncateXid)
                     && !hasRowsOlderThanAttachment(connection, entry.getKey(), 0)) {
                 issues.add("partition " + partition.name() + " was truncated (or rewritten); PostgreSQL does not"

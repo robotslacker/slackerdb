@@ -14,6 +14,8 @@ import java.util.stream.Stream;
 /**
  * 测试自己 initdb 的本机 PostgreSQL（trust 认证，只监听 127.0.0.1，结束时删除），用于要停、重启、提升源库的用例。
  * 需要 PG 18 的命令目录 {@code dbsyncer.it.pg.bin}（initdb、pg_ctl、pg_basebackup）。
+ * {@code dbsyncer.it.pg.extraConf} 追加到主库的 postgresql.conf（排查时如 {@code log_min_messages = debug2}，
+ * walsender 会记下客户端每次回报的 write/flush 位置）；服务端日志留在 {@code target/pg-local-logs/}。
  */
 final class PgLocalCluster implements AutoCloseable {
 
@@ -70,7 +72,8 @@ final class PgLocalCluster implements AutoCloseable {
                 max_replication_slots = 20
                 log_line_prefix = '%%m [%%p] %%b %%a '
                 log_replication_commands = on
-                """.formatted(ports[0], base), StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
+                %s
+                """.formatted(ports[0], base, IntegrationSupport.property("dbsyncer.it.pg.extraConf", "")), StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
         start(0);
         if (data.length == 1) {
             return;

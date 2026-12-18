@@ -689,10 +689,10 @@ publication 和无主键表的 `REPLICA IDENTITY FULL` 都要求**表的属主**
 | 源库操作 | 处理 |
 |---|---|
 | `CREATE TABLE ... PARTITION OF`（新分区）、`ATTACH` 空表、`DETACH` 空分区、`VACUUM FULL`/`CLUSTER` 分区 | 照常跟随 |
-| `TRUNCATE` 根表 | 流里有，照常同步 |
+| `TRUNCATE` 根表（包括作业停着时） | 流里有，照常同步 |
 | `ATTACH` 有数据的表 | 暂停：这些行从没进过流 |
 | `DETACH` 有数据的分区、删分区（`DROP TABLE` 分区） | 暂停：这些行目标里还在 |
-| `TRUNCATE` 单个分区 | 暂停：按根表发布时 PG 不发单个分区的 TRUNCATE |
+| `TRUNCATE` 单个分区 | 暂停：按根表发布时 PG 不发单个分区的 TRUNCATE。分区换了 relfilenode 时先写标记消息，流读到标记（之前的根表 TRUNCATE 都已跟随）再判断，所以要等流追到那里才暂停 |
 
 暂停后 resync。判断依据是行的 `xmin` 与分区 `pg_class` 行的 `xmin`，有几种误判或漏判：pg_repack 这类用新事务重写分区的工具会被当成
 TRUNCATE（暂停，resync 即可）；空分区被 TRUNCATE 也暂停；`ATTACH` 之前、在同一个事务里写进那张表的行看不出来；

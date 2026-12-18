@@ -186,6 +186,8 @@ grep -E "Tests run:|<<< (FAIL|ERR)" /root/pgsync-test/a-lake-moraine.log | tail 
 **已知的偶发问题**：`PostgresRestartIntegrationTest` 在本机 11 次里失败过 1 次：`pg_ctl ... -m fast -w stop failed ... server does not shut down`。
 源库快速关机要等作业确认收到了关机检查点，那一次等满了 60 秒；原因还没查清（PG 计划 20.3）。遇到时单独重跑这个类，
 并把 `dbsyncer/target/pg-local-logs/` 整个目录交回（用例结束时留下的 PG 服务端日志，带 walsender 的记录）。
+单独重跑时在 mvn 命令里加上 `-Ddbsyncer.it.pg.extraConf='log_min_messages = debug2'`，日志里会有客户端每次回报的位置；
+卡住期间（`pg_ctl` 等待的那一分钟里）在 driver 上执行一次 `jstack $(pgrep -f surefire | head -1) > /root/pgsync-test/jstack.txt`。
 
 PG 集成测试结束后在 n5 上确认没有留下复制槽（个别用例中断时会留下）：
 

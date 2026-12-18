@@ -114,6 +114,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
 | 2026-12-17 | 集群（第二阶段）：PG → DuckLake 用例与两节点换主；修了 DuckLake 上 PG 的 UPDATE 被当成改主键、改主键丢 TOAST 值、旧主节点占着复制槽新主节点接不上（第 20 节） |
 | 2026-12-17 | 测试机步骤（`docs/DBSYNCER-PG-TEST.md`）：本机试跑时发现 DuckLake 上缺列的 UPDATE 逐条扫表、写入跟不上，改为归并后一次读出（20.1 第 4 条）；`PgLocalCluster` 在 root 下用 `postgres` 用户执行 initdb |
+| 2026-12-18 | 第 19.6 节：目录比流超前时误报"分区被 TRUNCATE"（停机期间 TRUNCATE 根表后续传必然误暂停），改为随标记消息判断 |
 | 2026-12-17 | dbdesk（第三阶段）：两节点集群上 PG 作业的浏览器验收通过；PG 作业不再显示 GTID、失败的 DDL，重新同步的确认说明按源库类型给出（第 21 节） |
 | 2026-12-17 | 文档（第四阶段）：用户手册第 21 章（中英文）补 PostgreSQL：能力与边界、PG 18 准备清单（参数、账号、属主/DBA 预建两种做法、生成列、行标识）、快速开始、表结构变化、复制槽与 WAL 保留、源库主备切换、集群里的槽接管、排查、限制；PDF 构建无警告 |
 | 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
@@ -647,6 +648,20 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 5. 停机期间 ATTACH 有数据的表 → 续传前暂停（"after the checkpoint"）；
 6. DBA 建的 publication 没设按根表发布 → 拒绝、不改它；无主键分区表 → 拒绝，没进 publication。
 
+### 19.6 目录比流超前时误报"分区被 TRUNCATE"（2026-12-18 修复）
+
+跑全量集成测试时 `PostgresPartitionIntegrationTest` 偶发失败一次：resync 完成、作业刚连上复制流，用例马上 `TRUNCATE` 了根表，
+作业报"m_2026_0、m_2026_1、m_2028 被 TRUNCATE"并暂停。原因：连上时（以及续传前、周期比对时）比对的是源库**当前**目录，
+那个 TRUNCATE 已经提交、各分区换了 relfilenode，但流还没读到它，按"流里没有 TRUNCATE 根表"判断就成了"单独 TRUNCATE 了分区"。
+
+同样的原因有一个必然出现的情况：**作业停着时 TRUNCATE 了根表，再启动作业，续传前的检查一定误报暂停**，
+而那个 TRUNCATE 在检查点之后的流里，本来可以照常同步。补了这个用例，修复前必然失败。
+
+修复：续传前、连上时、周期比对这三处（目录状态比流超前）不判断 relfilenode 的变化（`PgSchemaCheck.STREAM_NOT_READ`），
+这种变化和其他结构变化一样写标记消息，流读到标记时再判断：那时之前的根表 TRUNCATE 都已跟随、保存了新的 relfilenode，
+不会误报；单独 TRUNCATE 一个分区（流里没有）照样在标记处暂停（报错是 `changed in the WAL stream`）。
+ATTACH 有数据、删分区、DETACH 有数据与流读到哪里无关，仍然马上暂停。
+
 ### 19.5 限制
 
 见 README 第 9 节"分区表"：pg_repack 等用新事务重写分区会误判为 TRUNCATE；空分区被 TRUNCATE 也暂停；ATTACH 前同一事务里写进那张表的行看不出来；
@@ -732,6 +747,31 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 
 对用户的影响：作业连着时源库 `pg_ctl stop -m fast` 偶尔要等到 `wal_sender_timeout`（默认 60 秒）才停下，数据不受影响
 （检查点不越过已写入的事务）。测试机步骤 B4 会记下重启用时。
+
+**2026-12-18 继续排查，仍未复现**：
+
+| 方式 | 快速关机次数 | 卡住 |
+|---|---|---|
+| 单独连跑这个用例 10 次 | 20 | 0 |
+| 专门的复现用例：同一个实例上快速、崩溃重启交替 25 轮，持续写入，快速关机 20 秒没停下就打出作业内部状态 | 50 | 0 |
+| 同上，12 个核全部占满 | 50 | 0 |
+| 全量 PG 集成测试 6 轮，PG 日志 `debug2`，这个用例卡住就打出作业状态、保存日志 | 12 | 0 |
+
+对照源码（PG 18 `walsender.c`、pgjdbc 42.7.2 `V3PGReplicationStream`）确认的事实：
+
+- 逻辑 walsender 收到关机信号后，要等客户端回报的 flush **等于**它已发送的位置（`sentPtr == flush`，不是大于等于）才退出；
+  回复里的位置不做校验，直接记下；客户端一直在回复时 `wal_sender_timeout` 不会触发；
+- pgjdbc 只在"显式确认过的位置不早于最后一条数据消息的起点"时，才在 keepalive 里把 flush 推到服务器位置；否则靠作业的
+  空闲确认（第 16 节）推到 keepalive 的位置。逻辑复制的数据消息里，起点和 `walEnd` 都是同一个 LSN；
+- 那一次的日志：关机期间作业没有记过断线，20:11:14 收到停止后读线程 4 毫秒内退出；`close()` 再停 PG 时 PID 文件已经没了。
+
+两种解释都和现象吻合，代码里都没找到能走到那里的路径：(a) 客户端一直回报一个不等于 `sentPtr` 的位置；
+(b) 读线程在某处等了一分钟没读流，walsender 按 `wal_sender_timeout` 退出（恰好和 `pg_ctl` 的 60 秒同时）。
+`PgLocalCluster` 留下了排查手段：`-Ddbsyncer.it.pg.extraConf='log_min_messages = debug2'` 时日志里有客户端的每次回复，
+结束时日志留在 `target/pg-local-logs/`。再出现时看卡住期间有没有 `write ... flush ...` 回复行：有，是 (a)，比较回复的 flush
+和关机检查点的位置；没有，是 (b)，同时 `jstack` 作业进程看读线程停在哪里。
+
+排查过程中顺带发现并修了一个分区表的误报（19.6 节）。
 
 ## 21. dbdesk 数据同步页（第三阶段，2026-12-17）
 
