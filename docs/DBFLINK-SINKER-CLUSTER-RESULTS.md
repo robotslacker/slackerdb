@@ -747,3 +747,14 @@ leaseDemoteAfter=PT20S、leaseRequestTimeout=PT10S）；attach options 含 `META
 现场在 `poc/dbflink-sinker/results-pve-round9/`：`results9/{tr2a,tr3a,tr3b,tb2,tb5,tb7,tc5}`、`results9.jsonl`、`run9.log`、
 `round9/`（`idle-tr2a-*`、`idle-tr3a-*`（含 wawait）、`maint-tr2a*.txt`、`maint-tr3a*.txt`、`live-tr2a.txt`、`live-tr3a.txt`、
 `iostat-round9.log`、`journal-{11,12,13}.log`、`node-{11,12,13}.log`、`node.conf-{11,12,13}`）、`round9-start.txt`。
+
+**研发结论（第 9 轮）**：结论成立，研发另外核对了：
+
+- **租约**：`round9-node-*.log` 从 12 月 16 日起累积，只看 16:50 以后：三台 `renewal overdue`、`Halting the process` 都是 0。
+  日志停在 19:27–19:35，是 tb7 最后一次杀节点（`chaos-tb7.log` 19:35:04）之后集群稳定、不再打日志；tb7、tc5 期间 runner 的计数也是 0。
+- **压力确实出现了**：整轮 sda `w_await` > 500 ms 的采样 27 个，最大 854 ms，当时写入 23–59 MB/s（多数在 40 MB/s 以上），与第 8 轮丢租约时同一水平；租约扛住了。
+- **tc5 与第 4 轮 C5a 可比**：参数相同（upsert 2000 万行、500 万 key、4 个 writer）。staged rows 5,047,127 对 13,272,461，
+  是因为这次只有 10 个 checkpoint（第 4 轮 112 个），同一 key 在一个 checkpoint 内先合并；耗时 180.6 s 对 4527.9 s 是新扩展写得快。
+- **结论**：dbflink-sinker 在新扩展上的正确性、故障切换和 exactly-once 都通过，集群测试结束。维护保持 slackerdb 默认；
+  租约默认值不改（换主快），手册第 17 章"租约时序"写了单盘对象存储上实测可用的 3 / 20 / 30 / 10 秒，"自动维护"写明 `MAX_COMPACTED_FILES` 限不住合并量。
+  只剩一项：请在整轮结束 1 小时以后记一次 `f6` 的大小，确认 `cleanup_old_files` 回收了合并留下的旧文件（整轮结束时 13.06 GB）。

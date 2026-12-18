@@ -139,6 +139,15 @@ cluster.lease_renew_interval_ms=1000
 cluster.lease_demote_after_ms=30000
 ----
 
+Automatic maintenance can cause this too. A merge (`merge_adjacent_files`) is not throttled and rewrites files as fast as the store accepts them. On an object store with a single disk whose latency climbs under write load (a single-disk MinIO, for example), the primary can lose its lease a few seconds into a merge. The next primary picks up the same merge on schedule and loses its lease too, so every new primary demotes about 40 seconds after taking over. On a single-SSD MinIO (about 1 second of write latency at 40–55 MB/s) these values held, with failover in about 30 seconds:
+
+----
+cluster.lease_renew_interval_ms=3000
+cluster.lease_demote_after_ms=20000
+cluster.lease_ttl_ms=30000
+cluster.lease_request_timeout_ms=10000
+----
+
 The cost is a slower failover when the primary really fails: the old lease has to expire first, about 60 seconds with these values. Do not make `lease_ttl_ms` very large: after a whole-cluster restart new nodes also wait for the old lease to expire before campaigning; a planned stop hands the lease over and is not affected.
 
 Use the same values on every node. Different values during a rolling change are still safe: a StandBy waits for the longer of its own TTL and the holder's from the lease.
@@ -335,7 +344,7 @@ moraine lakes run maintenance automatically by default: every 10 minutes, expire
 | `lake.moraine.option.<NAME>` | Passed through as the attach option `META_<NAME> <value>`; the value is an SQL literal, e.g. `lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '30 minutes'`
 |===
 
-Setting any `option.MAINTENANCE_*` replaces the whole built-in default set. Set `MAINTENANCE_KIND` as well in that case, or the maintenance schedule restarts from zero at every failover. Orphaned files are not deleted by default: a short `DELETE_ORPHANED_FILES` age would delete files that another node has uploaded but not committed yet. Configure it yourself if needed, no shorter than `1 day`.
+Setting any `option.MAINTENANCE_*` replaces the whole built-in default set. Set `MAINTENANCE_KIND` as well in that case, or the maintenance schedule restarts from zero at every failover. `MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES` limits the number of files a merge *produces* (each up to about 512 MB), not the number it reads, so it does not bound how much one merge rewrites. If merges cause repeated failovers, raise the lease timing as in <<cluster-lease-timing>> instead of turning maintenance off. Orphaned files are not deleted by default: a short `DELETE_ORPHANED_FILES` age would delete files that another node has uploaded but not committed yet. Configure it yourself if needed, no shorter than `1 day`.
 
 Manual maintenance: `ducklake_expire_snapshots`, `ducklake_cleanup_old_files` and `ducklake_delete_orphaned_files` run only on the primary and return `0A000` on a member; `ducklake_merge_adjacent_files` and `ducklake_flush_inlined_data` are ordinary commits and run on any node.
 

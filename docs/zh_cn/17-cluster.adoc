@@ -139,6 +139,15 @@ cluster.lease_renew_interval_ms=1000
 cluster.lease_demote_after_ms=30000
 ----
 
+自动维护的合并（`merge_adjacent_files`）也会造成这种情况：它不限速，按存储能承受的最快速度重写文件。对象存储只有一块盘、写入一高延迟就上去（例如单盘 MinIO）时，主节点可能在合并开始几秒后就丢租约；新主节点按计划接着合并，又丢租约，表现为每个新主节点上任约 40 秒就降级、反复换主。在单 SSD 的 MinIO 上（写入 40–55 MB/s 时写延迟约 1 秒），下面这组值能扛住，换主约 30 秒：
+
+----
+cluster.lease_renew_interval_ms=3000
+cluster.lease_demote_after_ms=20000
+cluster.lease_ttl_ms=30000
+cluster.lease_request_timeout_ms=10000
+----
+
 代价是主节点真的故障时换主变慢：要等旧租约过期，上面这组约 60 秒。`lease_ttl_ms` 不宜调得过大，重启整个集群时新节点同样要等旧租约过期才竞选；计划内停机会交出租约，不受影响。
 
 各节点应使用同一组值。滚动修改期间配置不一致也是安全的：StandBy 按自己和租约里持有者两者中较长的 TTL 等待。
@@ -335,7 +344,7 @@ moraine 湖默认开启自动维护：每 10 分钟一次，过期 1 小时前�
 | `lake.moraine.option.<NAME>` | 原样透传为挂载选项 `META_<NAME> <值>`，值是 SQL 字面量，如 `lake.moraine.option.MAINTENANCE_INTERVAL=INTERVAL '30 minutes'`
 |===
 
-配置了任何一个 `option.MAINTENANCE_*` 时，内置的整组默认值都不再使用。这时请同时配置 `MAINTENANCE_KIND`，否则每次换主维护计时都会从头开始。默认不删除孤儿文件：`DELETE_ORPHANED_FILES` 的时长设短了会删掉其他节点已上传、还没提交的文件，需要时自行配置，建议不短于 `1 day`。
+配置了任何一个 `option.MAINTENANCE_*` 时，内置的整组默认值都不再使用。这时请同时配置 `MAINTENANCE_KIND`，否则每次换主维护计时都会从头开始。`MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES` 限制的是一次合并**产出**的文件数（每个最大约 512 MB），不是参与合并的文件数，限不住一次合并要重写多少数据。合并引起反复换主时，按 <<cluster-lease-timing>> 调大租约时序，不要关掉维护。默认不删除孤儿文件：`DELETE_ORPHANED_FILES` 的时长设短了会删掉其他节点已上传、还没提交的文件，需要时自行配置，建议不短于 `1 day`。
 
 手工维护：`ducklake_expire_snapshots`、`ducklake_cleanup_old_files`、`ducklake_delete_orphaned_files` 只能连到主节点执行，在成员上返回 `0A000`；`ducklake_merge_adjacent_files`、`ducklake_flush_inlined_data` 是普通提交，任何节点都可以执行。
 
