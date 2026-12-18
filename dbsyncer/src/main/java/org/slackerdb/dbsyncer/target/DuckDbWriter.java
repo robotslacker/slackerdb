@@ -92,7 +92,10 @@ public final class DuckDbWriter implements DdlWriter {
                 case DELETE -> put(mapping, mapping.mapRow(event.before(), true), true, false);
                 case UPDATE -> {
                     Map<String, Object> after = mapping.mapRow(event.after(), true);
-                    Map<String, Object> before = mapping.mapRow(event.before(), true);
+                    // PG 主键没变时 UPDATE 不带旧值（before 为空）：不能用 mapRow(.., true)，它会补成一行全 NULL，
+                    // 看上去像是改了主键
+                    Map<String, Object> before = event.before().isEmpty() ? Map.of()
+                            : mapping.mapRow(event.before(), true);
                     if (!before.isEmpty() && !keyOf(mapping, before).equals(keyOf(mapping, after))) {
                         put(mapping, before, true, false);
                         put(mapping, after, false, true);
@@ -594,7 +597,7 @@ public final class DuckDbWriter implements DdlWriter {
         long applied = 0;
         List<Map<String, Object>> replaced = new ArrayList<>();
         for (ChangeEvent event : events) {
-            if (primaryKeyChanged(mapping, event)) {
+            if (primaryKeyChanged(mapping, event) && event.missingColumns().isEmpty()) {
                 applied += flushReplaced(connection, mapping, replaced);
                 Map<String, Object> before = mapping.mapRow(event.before(), true);
                 if (deleteByPrimaryKey(connection, mapping, List.of(before)) == 0) {
@@ -606,7 +609,7 @@ public final class DuckDbWriter implements DdlWriter {
             } else if (event.missingColumns().isEmpty()) {
                 replaced.add(mapping.mapRow(event.after(), true));
             } else {
-                // 事件里缺少未变化的列（PG 未变化的 TOAST）：整行替换会把它们写成 null。
+                // 事件里缺少未变化的列（PG 未变化的 TOAST，改主键时也会缺）：整行替换会把它们写成 null。
                 applied += flushReplaced(connection, mapping, replaced);
                 applied += updatePartialRow(connection, mapping, event);
             }
@@ -628,6 +631,7 @@ public final class DuckDbWriter implements DdlWriter {
 
     /**
      * 只更新事件里真实出现的列，保留目标表里未随事件下发的值；目标行不存在时补插一行。
+     * 主键也变了时（PG 改主键、大字段没变）按旧主键找到行、连主键一起改，未下发的列从旧行带过来。
      */
     private long updatePartialRow(Connection connection, TableMapping mapping, ChangeEvent event)
             throws SQLException {
@@ -639,10 +643,12 @@ public final class DuckDbWriter implements DdlWriter {
                 return 0;
             }
         }
+        boolean keyChanged = primaryKeyChanged(mapping, event);
+        Map<String, Object> locate = keyChanged ? mapping.mapRow(event.before(), true) : row;
         List<String> assignments = new ArrayList<>();
         List<Object> values = new ArrayList<>();
         for (Map.Entry<String, Object> entry : row.entrySet()) {
-            if (isPrimaryKeyColumn(mapping, entry.getKey())) {
+            if (!keyChanged && isPrimaryKeyColumn(mapping, entry.getKey())) {
                 continue;
             }
             assignments.add(SqlIdentifiers.quote(entry.getKey()) + " = CAST(? AS "
@@ -662,12 +668,12 @@ public final class DuckDbWriter implements DdlWriter {
                 bind(statement, index++, value);
             }
             for (String pk : mapping.target().primaryKey) {
-                bind(statement, index++, row.get(pk));
+                bind(statement, index++, locate.get(pk));
             }
             updated = statement.executeUpdate();
         }
         if (updated == 0) {
-            missingRow(mapping, "UPDATE", keyOf(mapping, row));
+            missingRow(mapping, "UPDATE", keyOf(mapping, locate));
             // 目标行不存在（例如快照未覆盖该行）：按事件里的已知列补插，缺失列为 null。
             replaceRows(connection, mapping, List.of(mapping.mapRow(event.after(), true)), false);
             return 1;

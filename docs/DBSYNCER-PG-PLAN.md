@@ -112,6 +112,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 8：复制槽默认设 failover，本机一主一备切换后不 resync 续传；顺带修了空闲时不确认位置导致主库快速关机卡 60 秒、驱动自动 flush 让槽越过检查点（第 16 节） |
 | 2026-12-17 | 第 3 节问题 9：重连判断改为按 SQLSTATE；源库快速重启、崩溃重启期间持续写入，不丢不重（第 17 节） |
 | 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
+| 2026-12-17 | 集群（第二阶段）：PG → DuckLake 用例与两节点换主；修了 DuckLake 上 PG 的 UPDATE 被当成改主键、改主键丢 TOAST 值、旧主节点占着复制槽新主节点接不上（第 20 节） |
 | 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
@@ -396,7 +397,7 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
   （回填做到一半不保存进度，重来一遍）；
 - **仍然暂停**：改表名、删表、主键变化、主键列被改写或改类型、无主键表需要回填、流位置之后同一列又改过、DuckDB 执行失败；
 - **发现不了**：同类型同修饰的 `ALTER COLUMN TYPE ... USING`（目录和流都不变）；
-- **未验证**：目标是 DuckLake 时 DDL 与 `UPDATE ... FROM (VALUES ...)` 在同一事务里（本地测试用内存 DuckDB），集群联调时验证；
+- 目标是 DuckLake 时 DDL 与 `UPDATE ... FROM (VALUES ...)` 在同一事务里：已验证（DuckLake 与 moraine 本地 catalog，第 20 节）；
 - 测试：`PostgresRuntimeDdlIntegrationTest` 两个用例：
   - 跟随：加带默认值的列（2500 行，超过一个回填块）、事务内 DDL、放宽 varchar、`USING` 改类型（DuckDB 自己转不了）、
     删列再加回、改列名、无 DML 的整表重写、停机期间三种 DDL，每步比较源与目标的全部行与列；
@@ -647,3 +648,61 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 
 见 README 第 9 节"分区表"：pg_repack 等用新事务重写分区会误判为 TRUNCATE；空分区被 TRUNCATE 也暂停；ATTACH 前同一事务里写进那张表的行看不出来；
 删分区一律暂停（定期删旧分区的表每次都要 resync）。
+
+## 20. 集群与 DuckLake 目标（第二阶段，2026-12-17）
+
+### 20.1 发现并修复的问题
+
+1. **DuckLake 上 PG 的普通 UPDATE 让作业暂停**（`INSERT found existing rows ... for 43 of 52 inserted keys`）：
+   主键没变时 pgoutput 的 UPDATE 不带旧值，`before` 是空的；按主键归并净变化时 `mapRow(before, true)` 把它补成一行全 NULL，
+   看上去是"从 NULL 主键改成新主键"，于是按插入记账，删到的行比"应当存在的"多，核对失败。
+   MySQL 的 UPDATE 总有整行前镜像，所以 MySQL 第二阶段没碰到。带快照的作业几秒内必然暂停；只做 CDC 的作业只告警，结果是对的。
+   修复：`before` 为空就不比主键。
+2. **改主键的 UPDATE 丢 TOAST 大字段**：新行沿用旧的 TOAST 指针，pgoutput 把这一列标成"未变化"不下发。
+   - 内嵌 DuckDB：先按改主键处理（删旧行、整行插新行），大字段被写成 `NULL`，**静默丢数据**；
+   - DuckLake：按新主键做部分更新，找不到行，作业暂停。
+   修复：缺列的 UPDATE 先看主键变没变，变了就按旧主键 `UPDATE ... SET 主键 = 新值, 其他下发的列`，未下发的列留在行里。
+3. **旧主节点占着复制槽，新主节点接不上**（两节点实测，SIGSTOP 那一轮）：被冻住的旧主节点的 walsender 还在，
+   `START_REPLICATION` 报 `replication slot ... is active for PID n`（SQLSTATE 55006），作业直接 `FAILED`。
+   PostgreSQL 要等 `wal_sender_timeout`（默认 60 秒）收不到回应才断开它。kill -9 不会这样（进程死了 socket 立即关闭）。
+   MySQL 没有这个问题：同一个 `server-id` 的新连接会顶掉旧的。
+   修复：55006 时查 `pg_replication_slots.active_pid` 对应的 `pg_stat_activity`：
+   - `application_name` 是本作业的（`slackerdb-dbsyncer/<作业名>`）→ `pg_terminate_backend` 后马上重连。同一个账号就有权限，
+     旧主节点的写入在湖里已被 fence；
+   - 只在本次运行还没连上过（刚接手）、或者占用者是本次运行自己以前的后端（断线后服务端残留）时终止；连上过之后
+     遇到本作业的别的连接，多半是新主节点已经接手、自己还没发现降级，这时不抢，按 `reconnect` 等，避免两边来回终止；
+   - 别的程序占着 → 不终止，按 `reconnect` 重试，用完后 `FAILED`，错误里有占用者的 PID、`application_name`、地址、连接时间。
+
+### 20.2 用例
+
+- `PostgresLakeIntegrationTest`（目标是本地 DuckLake，数据内联开启；`-Ddbsyncer.it.lake.moraineExt=...` 时用 moraine 本地 catalog）：
+  1. 进程内换主：有主键表（含超过 TOAST 阈值的 `big` 列）和 `REPLICA IDENTITY FULL` 的无主键表（有重复行），
+     工作负载有多语句事务、`ON CONFLICT`、改主键、多行 UPDATE、只改别的列（`big` 不下发）、改 `big`、无主键表按 `ctid` 改一行；
+     旧主节点 `demote()`，新主节点续传；逐行比对（`big` 比 md5）、无重复主键、检查点一行；
+  2. 目标缺行：有主键表 UPDATE、无主键表 DELETE 都暂停，检查点不动；
+  3. 运行期 DDL 在 DuckLake 上跟随：加带默认值的列（2500 行回填）、事务里旧结构写入 + DDL + 新结构写入、`USING` 改类型、
+     没有 DML 的整表重写（标记消息）、改列名；换主期间再加一列，新主节点按湖里保存的结构跟随，再删一列。
+  DuckLake 与 moraine 各跑通；moraine 又连跑 3 轮，都通过（本地 moraine 构建含 #672/#673 的修复）。
+- `PostgresSlotTakeoverIntegrationTest`：用一个 `application_name` 与作业相同、开始复制后不再读的连接占住槽，作业 432 ms 接管、
+  同步占用期间的写入，占用连接已被终止；换成 `someone-else` 占着 → 不终止，重试 3 次后 `FAILED`，错误里有它的 PID。
+  旧代码立即 `FAILED`（`is active for PID`）。
+- 单元测试：`DuckDbWriterLakeTest.postgresEventsWithoutAFullBeforeImage`、`postgresUpdatesWithUnchangedToastColumns`，
+  `DuckDbWriterTest.keyChangeKeepsColumnsThatAreMissingFromTheEvent`，修复前都失败。
+- 两节点实测：`tools/cluster-poc/dbsyncer-failover`（`SOURCE=postgres`），结果见 20.3。
+
+### 20.3 两节点换主（moraine，本地租约）
+
+`SOURCE=postgres CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 6`：奇数轮 kill -9 主节点，偶数轮 SIGSTOP 9 秒。
+表与工作负载同 `PostgresLakeIntegrationTest` 用例 1。
+
+| 运行 | 结果 |
+|---|---|
+| 修复 3 之前，4 轮 | 第 1 轮 kill -9 后 b 5 秒续传；第 2 轮 SIGSTOP b：a 接手时 `replication slot "sdb_slot_fojob" is active for PID ...`，作业 `FAILED` |
+| 修复后，6 轮 | `RESULT PASS`：12244 个源事务，源 959 行（131 行有 TOAST 值）、无主键表 1449 行，逐行一致、无重复主键、检查点一行；kill -9 轮 5–6 秒续传，SIGSTOP 轮新主节点 300 ms 内终止旧主节点的复制连接后续传；恢复后的旧主节点降级时没有去抢槽 |
+| 修复后再跑 6 轮 | `RESULT PASS`：12347 个源事务，源 992 行（139 行有 TOAST 值）、无主键表 1416 行 |
+
+### 20.4 未覆盖
+
+- 无主键表在 DuckLake 上仍按 `rowid` 定位一行；moraine 没有 #672 修复时 rowid 会重叠，可能改错行（与 MySQL 相同，见 MySQL 计划 8.8）；
+- 跨机器的网络分区（这里只有 SIGSTOP 和 kill -9）。
+

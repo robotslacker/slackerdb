@@ -122,6 +122,49 @@ class DuckDbWriterLakeTest {
         assertEquals(List.of("1:a3", "20:b"), rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
     }
 
+    /** PostgreSQL 的事件：主键没变的 UPDATE 不带旧值，DELETE 与改主键的 UPDATE 只带主键列。 */
+    @Test
+    void postgresEventsWithoutAFullBeforeImage() throws Exception {
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1),
+                ChangeEvent.insert("db", "t", row(2, "b"), 1),
+                ChangeEvent.insert("db", "t", row(3, "c"), 1),
+                ChangeEvent.insert("db", "t", row(5, "e"), 1));
+        // 旧代码把没有旧值的 UPDATE 当成从 NULL 主键改过来：两个已有主键 → 删到的行比"应当存在的"多，整批失败
+        apply(true, 2, ChangeEvent.update("db", "t", Map.of(), row(1, "a2"), java.util.Set.of(), 2),
+                ChangeEvent.update("db", "t", Map.of(), row(1, "a3"), java.util.Set.of(), 2),
+                ChangeEvent.update("db", "t", Map.of(), row(5, "e2"), java.util.Set.of(), 2),
+                ChangeEvent.insert("db", "t", row(4, "d"), 2),
+                ChangeEvent.update("db", "t", Map.of(), row(4, "d2"), java.util.Set.of(), 2),
+                ChangeEvent.update("db", "t", row(2, null), row(20, "b"), java.util.Set.of(), 2),
+                ChangeEvent.delete("db", "t", row(3, null), 2));
+        assertEquals(List.of("1:a3", "4:d2", "5:e2", "20:b"),
+                rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+        assertEquals(TxPosition.pg(2), stateStore.loadCheckpoint("job1").toPosition());
+        // 目标里没有的主键：没有旧值的 UPDATE 照样发现缺行
+        assertThrows(DuckDbWriter.MissingRowException.class,
+                () -> apply(true, 3, ChangeEvent.update("db", "t", Map.of(), row(9, "y"), java.util.Set.of(), 3)));
+    }
+
+    /** 缺列的 UPDATE（PG 未变化的 TOAST）不归并；改主键时按旧主键找行，未下发的列保留。 */
+    @Test
+    void postgresUpdatesWithUnchangedToastColumns() throws Exception {
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "big1"), 1),
+                ChangeEvent.insert("db", "t", row(2, "big2"), 1));
+        Map<String, Object> onlyKey = new LinkedHashMap<>();
+        onlyKey.put("id", 1L);
+        Map<String, Object> moved = new LinkedHashMap<>();
+        moved.put("id", 10L);
+        Map<String, Object> same = new LinkedHashMap<>();
+        same.put("id", 2L);
+        // 同一批：插入、改主键（缺 name）、不改主键（缺 name）、改刚移过去的那一行
+        apply(true, 2, ChangeEvent.insert("db", "t", row(3, "c"), 2),
+                ChangeEvent.update("db", "t", onlyKey, moved, java.util.Set.of("name"), 2),
+                ChangeEvent.update("db", "t", Map.of(), same, java.util.Set.of("name"), 2),
+                ChangeEvent.update("db", "t", Map.of(), row(3, "c2"), java.util.Set.of(), 2));
+        assertEquals(List.of("2:big2", "3:c2", "10:big1"), rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+        assertEquals(TxPosition.pg(2), stateStore.loadCheckpoint("job1").toPosition());
+    }
+
     @Test
     void aMissingRowFailsASnapshottedBatchAndLeavesTheCheckpoint() throws Exception {
         apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1));

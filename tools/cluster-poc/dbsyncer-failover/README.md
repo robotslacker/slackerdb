@@ -1,7 +1,7 @@
 # dbsyncer 集群换主验证
 
 `DbsyncerFailover.java`：在本机起两个 dbserver 节点组成 moraine 集群（本地 catalog、本地租约文件、本地数据目录，
-不需要 S3），dbsyncer 作业把 MySQL 的一张表同步到集群实例库（DuckLake，数据内联照常开启）。源库一直有小事务
+不需要 S3），dbsyncer 作业把 MySQL 的一张表（`SOURCE=postgres` 时是 PostgreSQL 的两张表）同步到集群实例库（DuckLake，数据内联照常开启）。源库一直有小事务
 （INSERT/UPDATE/DELETE、改主键、多行 UPDATE）写入，期间主节点轮流：
 
 - 奇数轮 `kill -9`：主节点崩溃，作业在湖里仍是运行态；
@@ -13,7 +13,9 @@
 
 ## 运行
 
-前提：本地 MySQL 8.4（`docs/DBSYNCER-MYSQL-PLAN.md` 第 6 节，3406，root/123456，库 `jtls_sdc`）；
+前提：本地 MySQL 8.4（`docs/DBSYNCER-MYSQL-PLAN.md` 第 6 节，3406，root/123456，库 `jtls_sdc`），
+或 `SOURCE=postgres` 时本地 PostgreSQL 18（`docs/DBSYNCER-PG-PLAN.md` 第 6 节，5418，postgres/123456；`PG_URL` 可改）。
+PG 的源表是一个新建 schema 下的有主键表 `t`（含超过 TOAST 阈值的 `big` 列）与无主键表 `n`，结束后删掉 schema、复制槽与 publication；
 moraine 扩展已编译（默认 `~/work/moraine/build/release/extension/moraine/moraine.duckdb_extension`，
 可用 `MORAINE_EXT` 指定）。扩展复制到工作目录下的 `extensions/`，不改动 `~/.duckdb`。
 
@@ -26,6 +28,7 @@ CP=$(bash -c 'cp=$PWD/dbserver/target/classes; IFS=: read -r -a parts < /tmp/dbs
   if [ -n "$m" ] && [ -d "$PWD/$m/target/classes" ]; then cp=$cp:$PWD/$m/target/classes; else cp=$cp:$e; fi; done; echo "$cp"')
 cd tools/cluster-poc/dbsyncer-failover
 CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 4
+SOURCE=postgres CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 6
 ```
 
 节点日志在工作目录的 `a.log`/`b.log`（`[CLUSTER]`、`[DBSYNCER]` 行），进程输出在 `a.out`/`b.out`。

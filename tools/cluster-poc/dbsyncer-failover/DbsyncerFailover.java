@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * dbsyncer 在真实两节点 moraine 集群上换主：MySQL 一直在写，主节点轮流被 kill -9（崩溃）和 SIGSTOP（失去租约后降级），
+ * dbsyncer 在真实两节点 moraine 集群上换主：源库（MySQL 或 PostgreSQL）一直在写，主节点轮流被 kill -9（崩溃）和 SIGSTOP（失去租约后降级），
  * 每次换主后新主节点从湖里的检查点续传；最后目标表与源表逐行比对、查重。
  *
  * <pre>
@@ -31,7 +31,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * </pre>
  *
  * 环境变量：{@code CP}（dbserver 的运行 classpath，也用来启动节点）、{@code MORAINE_EXT}（moraine 扩展）、
- * {@code MYSQL_URL}（默认 {@code jdbc:mysql://127.0.0.1:3406/}，root/123456，库 jtls_sdc）。
+ * {@code SOURCE}（{@code mysql}，默认；或 {@code postgres}）、
+ * {@code MYSQL_URL}（默认 {@code jdbc:mysql://127.0.0.1:3406/}，root/123456，库 jtls_sdc）、
+ * {@code PG_URL}（默认 {@code jdbc:postgresql://127.0.0.1:5418/postgres}，postgres/123456，
+ * 每次建一个 schema {@code fo_*}）。
  * 用法见同目录 README.md。
  */
 public class DbsyncerFailover {
@@ -40,7 +43,15 @@ public class DbsyncerFailover {
     static final String MYSQL_JOB_URL = env("MYSQL_JOB_URL", "jdbc:mysql://127.0.0.1:3406/jtls_sdc"
             + "?useCursorFetch=true&useServerPrepStmts=true&characterEncoding=UTF-8&serverTimezone=UTC"
             + "&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false");
+    static final boolean PG = "postgres".equals(env("SOURCE", "mysql"));
+    static final String PG_URL = env("PG_URL", "jdbc:postgresql://127.0.0.1:5418/postgres");
     static final String TABLE = "fo_" + (System.currentTimeMillis() % 1_000_000);
+    /** 源表：MySQL 是 jtls_sdc.fo_*；PostgreSQL 是 fo_*.t（另有无主键表 fo_*.n）。 */
+    static final String SOURCE_TABLE = PG ? TABLE + ".t" : "jtls_sdc." + TABLE;
+    /** 目标表（sync schema 下）：PG 按源表名 t / n。 */
+    static final String TARGET_TABLE = PG ? "t" : TABLE;
+    /** 比对的列：PG 的 big 超过 TOAST 阈值，比较它的 md5。 */
+    static final String COLUMNS = PG ? "id, v, n, md5(big)" : "id, v, n";
     static final String JOB = "fojob";
     static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
@@ -51,7 +62,32 @@ public class DbsyncerFailover {
         int rounds = Integer.parseInt(args[1]);
         Files.createDirectories(work);
         Path ext = prepareExtensions();
-        Files.writeString(work.resolve("sync.yml"), """
+        Files.writeString(work.resolve("sync.yml"), PG ? """
+                version: 1
+                defaults:
+                  batch:
+                    flushIntervalMs: 300
+                connections:
+                  pg:
+                    type: postgres
+                    url: "%s"
+                    username: postgres
+                    password: "123456"
+                    replication:
+                      statusIntervalMs: 300
+                targets:
+                  lake:
+                    schema: sync
+                jobs:
+                  - name: %s
+                    source: pg
+                    target: lake
+                    mode: snapshot+cdc
+                    tables:
+                      include:
+                        - match: "%s.t"
+                        - match: "%s.n"
+                """.formatted(PG_URL, JOB, TABLE, TABLE) : """
                 version: 1
                 defaults:
                   batch:
@@ -76,10 +112,22 @@ public class DbsyncerFailover {
                 """.formatted(MYSQL_JOB_URL, JOB, TABLE));
         List<Node> nodes = List.of(new Node("a", 15431, 15481, 18471, ext), new Node("b", 15432, 15482, 18472, ext));
 
-        try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
-            exec(mysql, "CREATE TABLE jtls_sdc." + TABLE + " (id INT PRIMARY KEY, v VARCHAR(32), n INT)");
-            exec(mysql, "INSERT INTO jtls_sdc." + TABLE + " WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL"
-                    + " SELECT i + 1 FROM s WHERE i < 300) SELECT i, CONCAT('s', i), 0 FROM s");
+        try (Connection source = connectSource()) {
+            if (PG) {
+                dropReplication(source);
+                exec(source, "CREATE SCHEMA " + TABLE);
+                exec(source, "CREATE TABLE " + SOURCE_TABLE + " (id INT PRIMARY KEY, v TEXT, n INT, big TEXT)");
+                // big 超过 TOAST 阈值：只改别的列（包括改主键）时 pgoutput 不发它
+                exec(source, "INSERT INTO " + SOURCE_TABLE + " SELECT g, 's' || g, 0, CASE WHEN g % 3 = 0 THEN"
+                        + " (SELECT string_agg(md5(g::text || i::text), '') FROM generate_series(1, 300) i) END"
+                        + " FROM generate_series(1, 300) g");
+                exec(source, "CREATE TABLE " + TABLE + ".n (k INT, v TEXT)");
+                exec(source, "INSERT INTO " + TABLE + ".n SELECT g % 50, 'n' || (g % 7) FROM generate_series(1, 200) g");
+            } else {
+                exec(source, "CREATE TABLE jtls_sdc." + TABLE + " (id INT PRIMARY KEY, v VARCHAR(32), n INT)");
+                exec(source, "INSERT INTO jtls_sdc." + TABLE + " WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL"
+                        + " SELECT i + 1 FROM s WHERE i < 300) SELECT i, CONCAT('s', i), 0 FROM s");
+            }
             AtomicBoolean running = new AtomicBoolean(true);
             AtomicLong statements = new AtomicLong();
             AtomicReference<Throwable> workloadError = new AtomicReference<>();
@@ -130,28 +178,41 @@ public class DbsyncerFailover {
                     throw new IllegalStateException("workload failed", workloadError.get());
                 }
                 Node primary2 = awaitPrimary(nodes, 60_000);
-                exec(mysql, "SET SESSION group_concat_max_len = 16777216");
-                String expected = string(mysql, "SELECT GROUP_CONCAT(CONCAT_WS('|', id, v, n) ORDER BY id"
-                        + " SEPARATOR ';') FROM jtls_sdc." + TABLE);
+                String expected = PG ? string(source, "SELECT string_agg(concat_ws('|', " + COLUMNS + "), ';'"
+                        + " ORDER BY id) FROM " + SOURCE_TABLE) : mysqlRows(source);
+                String expectedN = PG ? string(source, "SELECT string_agg(concat_ws('|', k, v), ';' ORDER BY k, v)"
+                        + " FROM " + TABLE + ".n") : "";
                 String actual = null;
+                String actualN = "";
                 long deadline = System.currentTimeMillis() + 120_000;
                 try (Connection pg = primary2.pg()) {
                     while (System.currentTimeMillis() < deadline) {
-                        actual = string(pg, "SELECT string_agg(concat_ws('|', id, v, n), ';' ORDER BY id) FROM sync."
-                                + TABLE);
-                        if (expected.equals(actual)) {
+                        actual = string(pg, "SELECT string_agg(concat_ws('|', " + COLUMNS + "), ';' ORDER BY id)"
+                                + " FROM sync." + TARGET_TABLE);
+                        if (PG) {
+                            actualN = string(pg, "SELECT string_agg(concat_ws('|', k, v), ';' ORDER BY k, v)"
+                                    + " FROM sync.n");
+                        }
+                        if (expected.equals(actual) && expectedN.equals(actualN)) {
                             break;
                         }
                         sleep(1_000);
                     }
                     long duplicates = Long.parseLong(string(pg, "SELECT count(*) - count(DISTINCT id) FROM sync."
-                            + TABLE));
+                            + TARGET_TABLE));
                     String checkpoints = string(pg, "SELECT count(*) FROM sysaux.v$dbsync_checkpoint");
-                    say("statements=" + statements.get() + " sourceRows=" + string(mysql, "SELECT count(*) FROM"
-                            + " jtls_sdc." + TABLE) + " duplicates=" + duplicates + " checkpointRows=" + checkpoints);
-                    ok = expected.equals(actual) && duplicates == 0 && "1".equals(checkpoints);
+                    say("statements=" + statements.get() + " sourceRows=" + string(source, "SELECT count(*) FROM "
+                            + SOURCE_TABLE) + (PG ? " toasted=" + string(source, "SELECT count(*) FROM "
+                            + SOURCE_TABLE + " WHERE big IS NOT NULL") + " keylessRows=" + string(source,
+                            "SELECT count(*) FROM " + TABLE + ".n") : "") + " duplicates=" + duplicates
+                            + " checkpointRows=" + checkpoints);
+                    ok = expected.equals(actual) && expectedN.equals(actualN) && duplicates == 0
+                            && "1".equals(checkpoints);
                     if (!expected.equals(actual)) {
                         say("MISMATCH " + diff(expected, actual));
+                    }
+                    if (!expectedN.equals(actualN)) {
+                        say("MISMATCH (no primary key) " + diff(expectedN, actualN));
                     }
                 }
                 System.out.println(ok ? "RESULT PASS" : "RESULT FAIL");
@@ -161,10 +222,33 @@ public class DbsyncerFailover {
                 for (Node node : nodes) {
                     node.kill();
                 }
-                exec(mysql, "DROP TABLE IF EXISTS jtls_sdc." + TABLE);
+                if (PG) {
+                    dropReplication(source);
+                    exec(source, "DROP SCHEMA IF EXISTS " + TABLE + " CASCADE");
+                } else {
+                    exec(source, "DROP TABLE IF EXISTS jtls_sdc." + TABLE);
+                }
             }
             System.exit(ok ? 0 : 1);
         }
+    }
+
+    static Connection connectSource() throws Exception {
+        return PG ? DriverManager.getConnection(PG_URL, "postgres", "123456")
+                : DriverManager.getConnection(MYSQL_URL, "root", "123456");
+    }
+
+    static String mysqlRows(Connection mysql) throws Exception {
+        exec(mysql, "SET SESSION group_concat_max_len = 16777216");
+        return string(mysql, "SELECT GROUP_CONCAT(CONCAT_WS('|', id, v, n) ORDER BY id SEPARATOR ';') FROM "
+                + SOURCE_TABLE);
+    }
+
+    /** 作业的复制槽与 publication 在作业停止后仍保留（名字由作业名决定）：开始前和结束后都删掉。 */
+    static void dropReplication(Connection pg) throws Exception {
+        exec(pg, "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'sdb_slot_"
+                + JOB + "' AND NOT active");
+        exec(pg, "DROP PUBLICATION IF EXISTS sdb_pub_" + JOB);
     }
 
     /** DuckDB 扩展目录：moraine 扩展复制到工作目录，不动 ~/.duckdb。 */
@@ -192,6 +276,10 @@ public class DbsyncerFailover {
     }
 
     static void workload(AtomicBoolean running, AtomicLong statements, AtomicReference<Throwable> error) {
+        if (PG) {
+            pgWorkload(running, statements, error);
+            return;
+        }
         String t = "jtls_sdc." + TABLE;
         try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
             ThreadLocalRandom random = ThreadLocalRandom.current();
@@ -208,6 +296,43 @@ public class DbsyncerFailover {
                             + (id + 1000) + ")";
                 };
                 exec(mysql, sql);
+                statements.incrementAndGet();
+                sleep(5);
+            }
+        } catch (Throwable e) {
+            error.set(e);
+        }
+    }
+
+    /** 同 PostgresLakeIntegrationTest：多语句事务、改主键、多行 UPDATE、改大字段，无主键表按 ctid 改一行。 */
+    static void pgWorkload(AtomicBoolean running, AtomicLong statements, AtomicReference<Throwable> error) {
+        String t = SOURCE_TABLE;
+        String n = TABLE + ".n";
+        try (Connection pg = connectSource()) {
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            while (running.get()) {
+                int id = random.nextInt(1, 600);
+                int k = random.nextInt(0, 60);
+                String sql = switch (random.nextInt(10)) {
+                    case 0 -> "INSERT INTO " + t + " VALUES (" + id + ", 'i" + id + "', 1)"
+                            + " ON CONFLICT (id) DO UPDATE SET n = " + t + ".n + 1";
+                    case 1 -> "UPDATE " + t + " SET n = n + 1, v = 'u' || n WHERE id = " + id;
+                    case 2 -> "DELETE FROM " + t + " WHERE id = " + id;
+                    case 3 -> "UPDATE " + t + " SET id = id + 1000 WHERE id = " + id
+                            + " AND NOT EXISTS (SELECT 1 FROM " + t + " WHERE id = " + (id + 1000) + ")";
+                    case 4 -> "UPDATE " + t + " SET n = n + 1 WHERE id BETWEEN " + id + " AND " + (id + 20);
+                    case 5 -> "BEGIN; INSERT INTO " + t + " VALUES (" + (id + 5000) + ", 'x', 0) ON CONFLICT DO NOTHING;"
+                            + " UPDATE " + t + " SET v = 'y' WHERE id = " + (id + 5000) + "; DELETE FROM " + t
+                            + " WHERE id = " + id + "; INSERT INTO " + n + " VALUES (" + k + ", 'tx'); COMMIT";
+                    case 6 -> "INSERT INTO " + n + " VALUES (" + k + ", 'n" + (k % 7) + "')";
+                    case 7 -> "UPDATE " + n + " SET v = v || '+' WHERE ctid = (SELECT ctid FROM " + n
+                            + " WHERE k = " + k + " LIMIT 1)";
+                    case 8 -> "UPDATE " + t + " SET big = (SELECT string_agg(md5(random()::text), '')"
+                            + " FROM generate_series(1, 300)) WHERE id = " + id;
+                    default -> "DELETE FROM " + n + " WHERE ctid = (SELECT ctid FROM " + n + " WHERE k = " + k
+                            + " LIMIT 1)";
+                };
+                exec(pg, sql);
                 statements.incrementAndGet();
                 sleep(5);
             }

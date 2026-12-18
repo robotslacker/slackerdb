@@ -165,27 +165,34 @@ class PostgresRuntimeDdlIntegrationTest {
         }
     }
 
-    /** 源表与目标表：比较时取两边都有的列名（按源库列号顺序），每行拼成文本。 */
-    private record Table(String source, String target) {
+    /** 源表与目标表（{@code "catalog"."schema"."table"}）：比较时取源库的列（按列号顺序），每行拼成文本。 */
+    record Table(String source, String target) {
+        private String part(int index) {
+            return target.split("\\.")[index].replace("\"", "");
+        }
+    }
+
+    private static void awaitSame(IntegrationSupport it, Connection pg, Table table, String when) throws Exception {
+        awaitSame(it, currentJob, pg, table, when);
     }
 
     /** 等目标与源库完全一致（列名、列值、行数），期间作业不能暂停。 */
-    private static void awaitSame(IntegrationSupport it, Connection pg, Table table, String when) throws Exception {
+    static void awaitSame(IntegrationSupport it, String jobName, Connection pg, Table table, String when)
+            throws Exception {
         long deadline = System.currentTimeMillis() + 60_000;
         String source = null;
         String target = null;
         while (System.currentTimeMillis() < deadline) {
-            String state = it.module().jobManager().require(jobNameOf(it)).state().name();
+            String state = it.module().jobManager().require(jobName).state().name();
             if (!"STREAMING".equals(state)) {
                 throw new AssertionError(when + ": job is " + state + ": "
-                        + it.module().jobManager().require(jobNameOf(it)).lastError());
+                        + it.module().jobManager().require(jobName).lastError());
             }
             List<String> sourceColumns = rows(pg, "SELECT attname FROM pg_attribute WHERE attrelid = '"
                     + table.source() + "'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum");
             List<String> targetColumns = rows(it.duckDb(), "SELECT column_name FROM information_schema.columns"
-                    + " WHERE table_catalog = 'memory' AND table_schema = 'sync' AND table_name = '"
-                    + table.target().substring(table.target().lastIndexOf('.') + 2, table.target().length() - 1)
-                    + "' ORDER BY column_name");
+                    + " WHERE table_catalog = '" + table.part(0) + "' AND table_schema = '" + table.part(1)
+                    + "' AND table_name = '" + table.part(2) + "' ORDER BY column_name");
             List<String> sorted = new ArrayList<>(sourceColumns);
             sorted.sort(String::compareTo);
             if (sorted.equals(targetColumns)) {
@@ -215,12 +222,8 @@ class PostgresRuntimeDdlIntegrationTest {
 
     private static String currentJob;
 
-    private static String jobNameOf(IntegrationSupport it) {
-        return currentJob;
-    }
-
     /** 等作业暂停且原因里有 {@code expected}（重启时状态可能还停在上一次的 PAUSED）。 */
-    private static String awaitPause(IntegrationSupport it, String jobName, String expected) {
+    static String awaitPause(IntegrationSupport it, String jobName, String expected) {
         long deadline = System.currentTimeMillis() + 60_000;
         String state = null;
         String error = null;
@@ -246,7 +249,7 @@ class PostgresRuntimeDdlIntegrationTest {
     }
 
     /** 作业刚进入 PAUSED 时上一轮的线程可能还在收尾（"still finishing the previous run"），稍后重试。 */
-    private static void start(IntegrationSupport it, String jobName, boolean resync) {
+    static void start(IntegrationSupport it, String jobName, boolean resync) {
         long deadline = System.currentTimeMillis() + 30_000;
         while (true) {
             try {
@@ -261,7 +264,7 @@ class PostgresRuntimeDdlIntegrationTest {
         }
     }
 
-    private static List<String> rows(Connection connection, String sql) throws Exception {
+    static List<String> rows(Connection connection, String sql) throws Exception {
         List<String> result = new ArrayList<>();
         try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
             while (rs.next()) {

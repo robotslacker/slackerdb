@@ -196,6 +196,7 @@ PostgreSQL：作业启动时给无主键表设 `REPLICA IDENTITY FULL`（TOAST �
 
 UPDATE 里带有"未下发列"（PostgreSQL 未变化的 TOAST 值）时改为只更新事件里的列，
 不会把目标表里未随事件下发的列写成 `NULL`；目标行不存在时按可用列补插一行。
+改主键的 UPDATE 也会缺这些列（新行沿用旧的 TOAST 指针）：按旧主键找到行，连主键一起改，未下发的列从旧行带过来。
 
 ### 3.5 `jobs[]`
 
@@ -806,6 +807,8 @@ DuckLake 没有主键约束，也没有 `INSERT OR REPLACE`，所以目标是 Du
 - 目标表与状态表不建主键约束，主键只记在作业的表映射里；启动结构校验不比较主键；
 - 有主键的表：一批里的事件按主键归并成净变化，flush 时每张表一条 `DELETE`（删掉涉及的所有主键）加一条
   最终行的 `INSERT`；一张表的净变化超过 3 万个主键时先写一次。无主键表仍按前镜像逐条定位；
+  PostgreSQL 带"未下发列"（未变化的 TOAST）的 UPDATE 不归并：先写下已归并的，再单独按列 `UPDATE`；
+- PostgreSQL 源的运行期结构跟随（第 9 节）：改目标表、带变化的源事务、按主键回填、检查点在同一个 DuckLake 事务里提交；
 - 带快照的作业（`snapshot`、`snapshot+cdc`）在写入时**核对**：`DELETE` 删到的行数必须等于这一批开始前应当
   存在的主键数。少了（UPDATE/DELETE 找不到行）或多了（INSERT 的主键已存在）都让整批回滚、作业 `PAUSED`、
   检查点不前进，`lastError` 列出缺的主键。只做 CDC 的作业（目标里本来可能没有旧行）只告警；
@@ -826,6 +829,11 @@ DuckLake 没有主键约束，也没有 `INSERT OR REPLACE`，所以目标是 Du
 - 只支持 moraine 集群（有租约、有主节点）；直连模式不支持（第 1 节）；
 - 成员节点上不能管理作业；dbdesk 在成员上显示主节点的地址，需要连到主节点操作；
 - 降级的旧主节点在作业停下前 binlog 连接可能还连着；新主节点用同一个 binlog `server-id` 连接，MySQL 会断开旧的；
+- PostgreSQL 一个复制槽同时只能有一个读者。旧主节点被冻住（`SIGSTOP`、长 GC、网络分区）时它的复制连接还挂着，
+  PostgreSQL 要等 `wal_sender_timeout`（默认 60 秒）才断开。新主节点接手时，如果槽被本作业的连接占着
+  （`application_name` 是 `slackerdb-dbsyncer/<作业名>`），就用 `pg_terminate_backend` 终止它再连（同一个账号就有权限）；
+  被别的程序占着时不终止，按 `reconnect` 重试，用完后作业 `FAILED`，错误里有占用者的 PID、`application_name` 与地址。
+  已经连上过的一次运行只终止自己以前的连接，不抢新主节点的连接；
 - 目标表只能由 dbsyncer 写入。
 
 ## 11. dbdesk

@@ -826,6 +826,8 @@ public final class PostgresSource {
         refreshDomainTypes();
         long lsn = startLsn;
         int failures = 0;
+        ownBackendPids.clear();
+        connectedOnce = false;
         while (!stopped && !Thread.currentThread().isInterrupted()) {
             long connectedAt = 0;
             try {
@@ -833,6 +835,7 @@ public final class PostgresSource {
                     replicationConnection = replicationConn;
                     PGConnection pg = replicationConn.unwrap(PGConnection.class);
                     replicationBackendPid = pg.getBackendPID();
+                    ownBackendPids.add(replicationBackendPid);
                     ChainedLogicalStreamBuilder builder = pg.getReplicationAPI()
                             .replicationStream()
                             .logical()
@@ -843,6 +846,7 @@ public final class PostgresSource {
                             .withStartPosition(LogSequenceNumber.valueOf(lsn))
                             .withStatusInterval(statusIntervalMillis(), TimeUnit.MILLISECONDS);
                     stream = builder.start();
+                    connectedOnce = true;
                     sentFeedbackLsn = 0;
                     lastDataReceiveLsn = stream.getLastReceiveLSN().asLong();
                     connectedAt = System.currentTimeMillis();
@@ -872,7 +876,8 @@ public final class PostgresSource {
                 if (invalidated != null) {
                     throw invalidated;
                 }
-                if (!isConnectionFailure(e)) {
+                String holder = slotInUse(e) ? takeOverSlot() : null;
+                if (holder == null && !isConnectionFailure(e)) {
                     throw e;
                 }
                 long stable = connectedAt == 0 ? 0 : System.currentTimeMillis() - connectedAt;
@@ -881,7 +886,18 @@ public final class PostgresSource {
                 }
                 failures++;
                 if (failures > reconnect.maxAttempts) {
+                    if (holder != null && !holder.isEmpty()) {
+                        throw new SQLException("replication slot " + replication.slot + " is in use by " + holder
+                                + ". Only one process can read a slot; stop the other reader (or let PostgreSQL"
+                                + " drop its connection after wal_sender_timeout) and start the job again", e);
+                    }
                     throw new SQLException("PostgreSQL replication failed after " + failures + " attempts", e);
+                }
+                if ("".equals(holder)) {
+                    // 刚终止了本作业以前的连接：马上重连，不等重连间隔
+                    beforeReconnect.flush();
+                    lsn = appliedLsn > 0 ? appliedLsn : lsn;
+                    continue;
                 }
                 logger.warn("[DBSYNCER][{}] replication disconnected ({}), reconnect {}/{} in {} ms",
                         job.name, e.getMessage(), failures, reconnect.maxAttempts, reconnect.intervalMs);
@@ -893,6 +909,79 @@ public final class PostgresSource {
             } finally {
                 closeStream();
             }
+        }
+    }
+
+    /** 本次运行用过的复制后端：断线后服务端可能还留着，重连时占着槽。 */
+    private final Set<Integer> ownBackendPids = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 本次运行是否连上过：之后槽被本作业的别的连接占着，多半是接手的新主节点，不去抢。 */
+    private volatile boolean connectedOnce;
+
+    /** SQLSTATE 55006（object_in_use）："replication slot ... is active for PID n"：槽正被另一个连接读着。 */
+    static boolean slotInUse(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sql && "55006".equals(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 槽被占着时：占用者是本作业的复制连接（{@code application_name} 相同）就终止它。
+     * 那是本作业以前的一次运行，还没断开：被冻住（SIGSTOP、长 GC、网络分区）的旧主节点，或者进程没了、
+     * TCP 还挂着的连接。PostgreSQL 要等 {@code wal_sender_timeout}（默认 60 秒）收不到回应才断开它，
+     * 在那之前新主节点接不上。旧主节点的写入在湖里已被 fence，终止它的复制连接只是让它早点停下。
+     *
+     * <p>只在两种情况下终止：本次运行还没连上过（刚接手）；或者占用者是本次运行自己以前的连接（断线后服务端残留）。
+     * 连上过之后槽被本作业的另一个连接占着，多半是旧主节点恢复后、发现自己降级之前，新主节点已经接手：
+     * 这时不抢，按重连间隔等，免得两边来回终止对方。</p>
+     *
+     * @return 空串：终止了，可以马上重连；非空：占用者的描述（不是本作业，或终止不了），按重连间隔重试
+     */
+    private String takeOverSlot() {
+        try (Connection connection = openProbeJdbc();
+             PreparedStatement statement = connection.prepareStatement("SELECT s.active_pid, a.application_name,"
+                     + " a.client_addr::text, a.backend_start FROM pg_replication_slots s LEFT JOIN pg_stat_activity a"
+                     + " ON a.pid = s.active_pid WHERE s.slot_name = ?")) {
+            statement.setString(1, replication.slot);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next() || rs.getObject(1) == null) {
+                    return "";
+                }
+                int pid = rs.getInt(1);
+                String application = rs.getString(2);
+                String holder = "PID " + pid + " (application_name " + application + ", client "
+                        + rs.getString(3) + ", connected at " + rs.getString(4) + ")";
+                if (!("slackerdb-dbsyncer/" + job.name).equals(application)) {
+                    logger.warn("[DBSYNCER][{}] replication slot {} is in use by {}, which is not this job",
+                            job.name, replication.slot, holder);
+                    return holder;
+                }
+                if (connectedOnce && !ownBackendPids.contains(pid)) {
+                    logger.warn("[DBSYNCER][{}] replication slot {} is in use by another connection of this job, {};"
+                            + " not taking it over (another node may have taken over this job)",
+                            job.name, replication.slot, holder);
+                    return holder;
+                }
+                try (PreparedStatement terminate = connection.prepareStatement("SELECT pg_terminate_backend(?)")) {
+                    terminate.setInt(1, pid);
+                    try (ResultSet done = terminate.executeQuery()) {
+                        if (done.next() && done.getBoolean(1)) {
+                            logger.warn("[DBSYNCER][{}] replication slot {} was held by an earlier connection of this"
+                                    + " job, {}; terminated it (a former primary that has not disconnected yet)",
+                                    job.name, replication.slot, holder);
+                            sleep(200);
+                            return "";
+                        }
+                    }
+                }
+                return holder;
+            }
+        } catch (SQLException e) {
+            logger.warn("[DBSYNCER][{}] replication slot {} is in use and the holder cannot be terminated: {}",
+                    job.name, replication.slot, e.getMessage());
+            return "another connection (" + e.getMessage() + ")";
         }
     }
 

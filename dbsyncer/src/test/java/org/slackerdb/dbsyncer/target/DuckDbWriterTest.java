@@ -237,6 +237,24 @@ class DuckDbWriterTest {
         assertEquals(1, count());
     }
 
+    /** PG 改主键时新行沿用旧的 TOAST 指针：大字段同样不下发，要从旧行带到新主键上。 */
+    @Test
+    void keyChangeKeepsColumnsThatAreMissingFromTheEvent() throws Exception {
+        writer.apply("job1", batch(ChangeEvent.insert("public", "t", row(1, "keep-me"), 1), 1),
+                byKey(), Integer.MAX_VALUE);
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put("id", 1L);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("id", 2L);
+        after.put("note", "moved");
+        writer.apply("job1", batch(ChangeEvent.update("public", "t", before, after, java.util.Set.of("name"), 2), 2),
+                byKey(), Integer.MAX_VALUE);
+
+        assertEquals(1, count());
+        assertEquals("keep-me", value(2, "name"));
+        assertEquals("moved", value(2, "note"));
+    }
+
     @Test
     void updateWithMissingColumnsInsertsWhenTargetRowIsAbsent() throws Exception {
         Map<String, Object> after = new LinkedHashMap<>();
