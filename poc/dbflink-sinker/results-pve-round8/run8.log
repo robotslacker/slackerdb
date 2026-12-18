@@ -1,0 +1,12 @@
+2026-12-18 13:14:04 ROUND8 START
+2026-12-18 13:14:04 == sr2a: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-18 13:14:44 sr2a: job ba860149f75132c6c789543c9ca26eec
+2026-12-18 13:14:55 sr2a: data_inlining_row_limit __dbflink=0 check: OK
+2026-12-18 13:14:55 sr2a: job state RUNNING
+2026-12-18 13:20:14 sr2a: job state FINISHED
+2026-12-18 13:20:20 sr2a: renewal overdue since 2026-12-18 13:14:41: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 13:20:28 sr2a: state=FINISHED verify=PASS dur=327440ms commits=33 inlined=0
+2026-12-18 13:20:28 == idle observe after sr2a (25 min)
+2026-12-18 13:45:36 idle sr2a: sizes=[2934966693, 3544379386, 5365881651, 8325763542, 9879639163, 9879644902] overdue={11: 16, 12: 12, 13: 8} halting={11: 8, 12: 6, 13: 4} rising=3
+2026-12-18 13:45:36 ABORT set, stopping: idle sr2a: overdue={11: 16, 12: 12, 13: 8} halting={11: 8, 12: 6, 13: 4} rising=3
+2026-12-18 13:45:37 ROUND8 DONE

@@ -1,0 +1,4 @@
+> SELECT table_name, file_count, file_size_bytes FROM ducklake_table_info('lake') ORDER BY file_size_bytes DESC
+table_name | file_count | file_size_bytes
+sr2a | 3 | 1553630749
+ckpt_sr2a | 1 | 5333

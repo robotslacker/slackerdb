@@ -644,3 +644,45 @@ f3 194,164,890,481；**f4 152,153,387,410**（比第 5 轮 1.5 亿行的数据�
 现场在 `poc/dbflink-sinker/results-pve-round7/round7/`：`f4-breakdown.txt`、`idle-start.txt`、`idle-f4-size.txt`、
 `idle-lease.txt`、`idle-role.txt`、`maint-status.txt`、`live-files.txt`、`snapshots.txt`、`iostat-round7.log`、
 `journal-{11,12,13}.log`、`node-{11,12,13}.log`、`queries.txt`、`idle-obs.log`。
+
+## 第 8 轮：限合并量 10 文件 + 合并后的构建 5c99c6d7 仍失败 —— sr2a PASS，sr2a 后的空闲观察 25 分钟触发停止（2026-12-18 13:14–13:45）
+
+按第 10 版方案（`0de78936`）：换合并后的构建 `5c99c6d7…`（zip `6353abf2…`），前缀 **f5**（node.conf 两处；env `P=f5`），
+三台 node.conf 写 8 行 `lake.moraine.option.MAINTENANCE_*`（含 `MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES=10`，
+备份 `node.conf.round7`，旧扩展备份 `.round5`）。13:12:28 启动：n1 主 term 1、n2/n3 成员，`alive` 三台 0（新 f5）；
+attach options 里确认有 `META_MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED_FILES 10`；SILO 开了 `iostat-round8.log`。
+
+| 用例 | 结果 | 耗时 (s) | commits | restarts | commit retries | 期间 renewal overdue |
+| --- | --- | --- | --- | --- | --- | --- |
+| sr2a | **PASS** | 327.4 | 33 | 0 | 0 | 0（三台） |
+
+`sr2a` verify 全项通过，`ducklake_inlined_data` / `failed to find table entry` 都是 0；`size_before`=17,866 B。
+
+**sr2a 之后的 25 分钟空闲观察（13:20:28 起）不通过**：
+
+| 时间 | f5 字节（`idle-sr2a-size.txt`） |
+| --- | --- |
+| 13:20:28 | 2,934,966,693 |
+| 13:25:29 | 3,544,379,386 |
+| 13:30:31 | 5,365,881,651 |
+| 13:35:31 | 8,325,763,542 |
+| 13:40:31 | 9,879,639,163 |
+| 13:45:32 | 9,879,644,902 |
+
+- `idle-sr2a-lease.txt`：n11 **16 / 8**、n12 **12 / 6**、n13 **8 / 4**（`renewal overdue` / `Halting the process`）。
+  第一次 overdue：n1 13:23:05、n2 13:23:49、n3 13:26:01。
+- `idle-sr2a-role.txt`：n11 member term 19、n12 member 18、n13 primary term 19（开始时是 term 1）。
+- 维护记录 `maint-sr2a-summary.txt`：`merge_adjacent_files | ran | 2`（**没有 failed**）；明细里是
+  `CALL ducklake_merge_adjacent_files('lake', max_compacted_files => 10)`（05:12:58 / 05:36:28 UTC = 13:12:58 / 13:36:28 CST）。
+  即**限制到 10 个文件的合并确实执行了（ran）**，但空闲观察里换主风暴仍然发生。
+- `live-sr2a.txt`：sr2a 3 files / 1,553,630,749 B、ckpt_sr2a 1 file / 5,333 B（约 1.55 GB）；
+  f5 9.88 GB > 2×live + 5 GB（约 8.1 GB），也超过判定上限。
+- 13:45:36 runner 触发停止条件写 ABORT（`idle sr2a: overdue=… halting=… rising=3`），13:45:37 `ROUND8 DONE`。
+  runner 当时只停了自己；16:20 看进度时按第 4 步补做了：三台 `systemctl stop slackerdb`，node.conf 删掉 8 行
+  `lake.moraine.option.*`、改为 `lake.moraine.maintenance=false`，停掉 SILO 的 iostat，未再启动。
+- **sr3a、sr3b、sb2、sb5、sb7、sc5 都没跑**。结论：把每次合并限制为 10 个文件仍挡不住自动维护引起的换主风暴
+  （合并 ran、无 failed，但空闲时 f5 仍涨到 9.88 GB、三台共 36 次 overdue / 18 次 halt）；需研发再看。
+
+现场在 `poc/dbflink-sinker/results-pve-round8/`：`results8/sr2a`、`results8.jsonl`、`run8.log`、`round8/`
+（`maintenance.conf`、`idle-sr2a-*`、`maint-sr2a*.txt`、`live-sr2a.txt`、`iostat-round8.log`、
+`journal-{11,12,13}.log` 自 13:14 起、`node-{11,12,13}.log`、`stopped.txt`）、`round8-start.txt`。
