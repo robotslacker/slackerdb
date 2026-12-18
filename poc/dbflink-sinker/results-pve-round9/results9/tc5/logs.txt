@@ -1,0 +1,10 @@
+2026-12-18 20:24:40,496 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 44209 rows into ct.tc5 in 14881 ms
+2026-12-18 20:24:59,400 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 820098 rows into ct.tc5 in 11624 ms
+2026-12-18 20:25:18,197 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 51562 rows into ct.tc5 in 14283 ms
+2026-12-18 20:25:36,241 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 51885 rows into ct.tc5 in 18026 ms
+2026-12-18 20:25:53,729 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 684904 rows into ct.tc5 in 17469 ms
+2026-12-18 20:26:10,516 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 1023817 rows into ct.tc5 in 16734 ms
+2026-12-18 20:26:28,991 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 50153 rows into ct.tc5 in 18412 ms
+2026-12-18 20:26:46,958 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 675072 rows into ct.tc5 in 17957 ms
+2026-12-18 20:27:02,267 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 1053683 rows into ct.tc5 in 15289 ms
+2026-12-18 20:27:15,379 INFO  org.slackerdb.dbflink.sinker.DbFlinkGlobalCommitter          [] - dbflink-sinker [tc5] committed 4 staging table(s), 591744 rows into ct.tc5 in 13105 ms

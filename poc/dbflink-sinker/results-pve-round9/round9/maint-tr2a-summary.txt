@@ -1,0 +1,13 @@
+> SELECT step, status, count(*) FROM moraine_maintenance_status('lake') GROUP BY ALL ORDER BY ALL
+step | status | count_star()
+cleanup_old_files | ran | 4
+compact_store | skipped | 4
+delete_orphaned_files | skipped | 4
+expire_snapshots | ran | 4
+flush_inlined_data | ran | 4
+merge_adjacent_files | ran | 4
+rewrite_data_files | skipped | 4
+sweep_file_stats | ran | 4
+sweep_indexes | ran | 4
+sweep_inline_tables | ran | 4
+sweep_row_summaries | ran | 4

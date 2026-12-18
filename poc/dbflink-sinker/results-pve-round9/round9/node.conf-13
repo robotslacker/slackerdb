@@ -1,0 +1,15 @@
+data=lake
+data_dir=:ducklake:
+ducklake_meta=moraine:s3://flink/f6/lake?rest_port=18432
+ducklake_path=us-east-1:http://192.168.6.17:9000/flink/f6/data/
+bind=192.168.6.13
+port=5432
+threads=8
+memory_limit=16GB
+cluster.moraine_cache_memory=1GB
+log=CONSOLE,/opt/slackerdb/logs/node.log
+log_level=INFO
+cluster.lease_renew_interval_ms=3000
+cluster.lease_demote_after_ms=20000
+cluster.lease_ttl_ms=30000
+cluster.lease_request_timeout_ms=10000

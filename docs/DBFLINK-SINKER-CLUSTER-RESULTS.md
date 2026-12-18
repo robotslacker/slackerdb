@@ -704,3 +704,46 @@ attach options 里确认有 `META_MAINTENANCE_MERGE_ADJACENT_FILES_MAX_COMPACTED
   13:22:58 第一次合并开始，13:23:05 丢租约。之后 18 届主节点都是上任约 30 秒后开始合并、几秒后丢租约；第 19 届（n3，13:35:58）的合并做完了，此后再没有 overdue。
   维护记录里只有两次 `ran`，因为被 halt 打断的合并什么也不记录（#686）；`f5` 多出来的约 7 GB 就是这 18 次没提交的重写。
 - 结论：问题不只在维护，任何一次全速大写入都可能让主节点丢租约；第 9 轮放宽租约时序（3 / 20 / 30 / 10 秒），维护恢复默认。
+
+## 第 9 轮：放宽租约时序（3/20/30/10 s）+ 默认维护 + 新前缀 f6 —— 7/7 PASS，空闲观察通过（2026-12-18 16:55–20:27）
+
+按第 11 版方案（`11274fd3`）。删掉 f4、f5（`/data/silo/flink` 只剩 f1、f2、f3；SILO 437 GB 空闲）。扩展仍 `5c99c6d7…`；
+`node.conf` 删掉全部 `lake.moraine.*`（维护恢复默认），前缀 f5→f6（两处）；租约改为
+**renew 3000 / demote 20000 / ttl 30000 / request 10000 ms**（启动日志：leaseTtl=PT30S、leaseRenewInterval=PT3S、
+leaseDemoteAfter=PT20S、leaseRequestTimeout=PT10S）；attach options 含 `META_MAINTENANCE_MERGE_ADJACENT_FILES true`、
+无 `MAX_COMPACTED_FILES`。n1 主（term 1）、n2/n3 成员；`alive` 三台 0。
+
+| 用例 | 结果 | 耗时 (s) | commits | restarts | commit retries | renewal overdue |
+| --- | --- | --- | --- | --- | --- | --- |
+| tr2a | **PASS** | 246.2 | 25 | 0 | 0 | 0 |
+| tr3a | **PASS** | 318.3 | 32 | 0 | 0 | 0 |
+| tr3b | **PASS** | 1447.2 | 112 | 0 | 0 | 0 |
+| tb2 | **PASS** | 577.8 | 34 | 0 | 8 | 0 |
+| tb5 | **PASS** | 2767.5 | 77 | 10 | 6 | 0 |
+| tb7 | **PASS** | 3694.2 | 302 | 10 | 6 | 0 |
+| tc5 | **PASS** | 180.6 | 10 | 0 | 0 | 0 |
+
+- 7 个用例 verify 全项 PASS；`ducklake_inlined_data`、`failed to find table entry` 都是 0。
+- 无 chaos 的 tr2a、tr3a、tr3b 期间三台 `renewal overdue` 都是 0。
+- **tb2 换主耗时**（杀主 → 新主 `is primary`）：**32.4 / 32.5 / 29.8 秒**（预期 30–40）；期间提交重试 8 次，作业最终 PASS。
+- tc5（C5，upsert 20M，keys 5000000）180.6 s，比第 4 轮的 4527.9 s 快得多（没有变慢）。
+- 整轮结束（20:27:36）没有触发停止条件；集群保持运行（结束时 n1 主 term 8，chaos 杀主造成）。
+
+**两次 25 分钟空闲观察（默认维护开着）**
+
+| 观察 | f6（字节） | lease (overdue / halt) | 主节点 | w_await>500ms 累计 | merge |
+| --- | --- | --- | --- | --- | --- |
+| tr2a 后（17:00:41 起） | 2,906,513,810 → 4,445,051,473 → 4,445,051,473 → 4,410,129,707 → 4,410,129,707 → 4,371,490,098 | 三台 0 / 0 | n1 主 term 1，不变 | 3 | ran 4 |
+| tr3a 后（17:32:03 起） | 7,368,458,691 → 8,918,512,864 → 8,918,512,864 → 8,838,621,413 → 8,838,621,413 → 8,764,334,121 | 三台 0 / 0 | n1 主 term 1，不变 | 7（本次 +4） | ran 6 |
+
+- `maint-tr2a-summary.txt` / `maint-tr3a-summary.txt`：`merge_adjacent_files` 都是 **ran**，没有 failed；其他步骤正常。
+- w_await（`iostat` 里 sda `w_await >500 ms` 的采样数，整轮累计）：tr2a 观察结束 3、tr3a 观察结束 7（期间 +4），
+  21:47 读到 27。合并期间 >500 ms 的采样出现了，但 **lease 一直没有丢**。
+- f6 大小：tr3a 观察末 8.76 GB ≤ 2×live（tr3a 1.55 GB + tr2a 1.54 GB ≈ 3.09 GB）+ 5 GB = 11.2 GB ✓；整轮结束 13.06 GB。
+- **结论：3/20/30/10 s 的租约时序让主节点扛住了合并期间的 sda 写延迟（出现了 w_await>500 ms 的采样，
+  renewal overdue / halt 仍为 0），默认维护在有数据的湖上能完成；7 个用例全部 PASS，第 8 轮没跑成的
+  tr3a/tr3b/tb2/tb5/tb7/tc5 这一轮都跑完了。**
+
+现场在 `poc/dbflink-sinker/results-pve-round9/`：`results9/{tr2a,tr3a,tr3b,tb2,tb5,tb7,tc5}`、`results9.jsonl`、`run9.log`、
+`round9/`（`idle-tr2a-*`、`idle-tr3a-*`（含 wawait）、`maint-tr2a*.txt`、`maint-tr3a*.txt`、`live-tr2a.txt`、`live-tr3a.txt`、
+`iostat-round9.log`、`journal-{11,12,13}.log`、`node-{11,12,13}.log`、`node.conf-{11,12,13}`）、`round9-start.txt`。

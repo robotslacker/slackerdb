@@ -1,0 +1,46 @@
+> SELECT started_at, step, status, left(detail, 300) FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 100
+started_at | step | status | "left"(detail, 300)
+2026-12-18 09:25:07.578 | cleanup_old_files | ran | CALL ducklake_cleanup_old_files('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL)
+2026-12-18 09:25:07.578 | sweep_file_stats | ran | reclaimed 0 file column statistics
+2026-12-18 09:25:07.578 | compact_store | skipped | not configured at attach
+2026-12-18 09:25:07.578 | expire_snapshots | ran | CALL ducklake_expire_snapshots('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL); expired 0 snapshots
+2026-12-18 09:25:07.578 | flush_inlined_data | ran | completed 2 table batches
+2026-12-18 09:25:07.578 | rewrite_data_files | skipped | not configured at attach
+2026-12-18 09:25:07.578 | delete_orphaned_files | skipped | not configured at attach
+2026-12-18 09:25:07.578 | merge_adjacent_files | ran | CALL ducklake_merge_adjacent_files('lake')
+2026-12-18 09:25:07.578 | sweep_inline_tables | ran | reclaimed 0 inline records from 0 forgotten tables
+2026-12-18 09:25:07.578 | sweep_row_summaries | ran | reclaimed 0 of 1 published summary
+2026-12-18 09:25:07.578 | sweep_indexes | ran | reclaimed 0 entries from 0 dropped indexes
+2026-12-18 09:14:49.960 | expire_snapshots | ran | CALL ducklake_expire_snapshots('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL); expired 0 snapshots
+2026-12-18 09:14:49.960 | compact_store | skipped | not configured at attach
+2026-12-18 09:14:49.960 | sweep_inline_tables | ran | reclaimed 0 inline records from 0 forgotten tables
+2026-12-18 09:14:49.960 | rewrite_data_files | skipped | not configured at attach
+2026-12-18 09:14:49.960 | sweep_file_stats | ran | reclaimed 0 file column statistics
+2026-12-18 09:14:49.960 | flush_inlined_data | ran | completed 2 table batches
+2026-12-18 09:14:49.960 | delete_orphaned_files | skipped | not configured at attach
+2026-12-18 09:14:49.960 | cleanup_old_files | ran | CALL ducklake_cleanup_old_files('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL)
+2026-12-18 09:14:49.960 | merge_adjacent_files | ran | CALL ducklake_merge_adjacent_files('lake')
+2026-12-18 09:14:49.960 | sweep_indexes | ran | reclaimed 0 entries from 0 dropped indexes
+2026-12-18 09:14:49.960 | sweep_row_summaries | ran | reclaimed 0 of 1 published summary
+2026-12-18 09:04:02.913 | sweep_row_summaries | ran | reclaimed 0 of 1 published summary
+2026-12-18 09:04:02.913 | sweep_indexes | ran | reclaimed 0 entries from 0 dropped indexes
+2026-12-18 09:04:02.913 | expire_snapshots | ran | CALL ducklake_expire_snapshots('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL); expired 0 snapshots
+2026-12-18 09:04:02.913 | compact_store | skipped | not configured at attach
+2026-12-18 09:04:02.913 | sweep_inline_tables | ran | reclaimed 0 inline records from 0 forgotten tables
+2026-12-18 09:04:02.913 | sweep_file_stats | ran | reclaimed 0 file column statistics
+2026-12-18 09:04:02.913 | cleanup_old_files | ran | CALL ducklake_cleanup_old_files('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL)
+2026-12-18 09:04:02.913 | rewrite_data_files | skipped | not configured at attach
+2026-12-18 09:04:02.913 | flush_inlined_data | ran | completed 2 table batches
+2026-12-18 09:04:02.913 | merge_adjacent_files | ran | CALL ducklake_merge_adjacent_files('lake')
+2026-12-18 09:04:02.913 | delete_orphaned_files | skipped | not configured at attach
+2026-12-18 08:54:02.872 | delete_orphaned_files | skipped | not configured at attach
+2026-12-18 08:54:02.872 | sweep_file_stats | ran | reclaimed 0 file column statistics
+2026-12-18 08:54:02.872 | rewrite_data_files | skipped | not configured at attach
+2026-12-18 08:54:02.872 | cleanup_old_files | ran | CALL ducklake_cleanup_old_files('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL)
+2026-12-18 08:54:02.872 | sweep_indexes | ran | reclaimed 0 entries from 0 dropped indexes
+2026-12-18 08:54:02.872 | sweep_row_summaries | ran | reclaimed 0 of 0 published summaries
+2026-12-18 08:54:02.872 | compact_store | skipped | not configured at attach
+2026-12-18 08:54:02.872 | sweep_inline_tables | ran | reclaimed 0 inline records from 0 forgotten tables
+2026-12-18 08:54:02.872 | merge_adjacent_files | ran | CALL ducklake_merge_adjacent_files('lake')
+2026-12-18 08:54:02.872 | flush_inlined_data | ran | completed 0 table batches
+2026-12-18 08:54:02.872 | expire_snapshots | ran | CALL ducklake_expire_snapshots('lake', older_than => now()::TIMESTAMP - '01:00:00'::INTERVAL); expired 0 snapshots

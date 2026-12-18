@@ -1,0 +1,1 @@
+prepared ct.tr2a (append), state of sink.id tr2a cleared

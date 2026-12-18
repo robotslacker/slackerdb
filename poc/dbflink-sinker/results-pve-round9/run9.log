@@ -1,0 +1,95 @@
+2026-12-18 16:55:40 ROUND9 START
+2026-12-18 16:55:40 == tr2a: mode=append rows=50000000 --parallelism 8 --writers 4 --max-rows 500000
+2026-12-18 16:56:20 tr2a: job 5b33077cb1635013ac8f90a38e0acee7
+2026-12-18 16:56:31 tr2a: data_inlining_row_limit __dbflink=0 check: OK
+2026-12-18 16:56:31 tr2a: job state RUNNING
+2026-12-18 17:00:29 tr2a: job state FINISHED
+2026-12-18 17:00:34 tr2a: renewal overdue since 2026-12-18 16:56:17: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 17:00:41 tr2a: state=FINISHED verify=PASS dur=246154ms commits=25 inlined=0
+2026-12-18 17:00:41 == idle observe after tr2a (25 min)
+2026-12-18 17:25:48 idle tr2a: sizes=[2906513810, 4445051473, 4445051473, 4410129707, 4410129707, 4371490098] overdue={11: 0, 12: 0, 13: 0} halting={11: 0, 12: 0, 13: 0} rising=1 wawait_gt500_cum=3
+2026-12-18 17:25:48 == tr3a: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-18 17:26:31 tr3a: job ee10def9641202846a9480e5463b00ec
+2026-12-18 17:26:31 tr3a: job state RUNNING
+2026-12-18 17:31:50 tr3a: job state FINISHED
+2026-12-18 17:31:56 tr3a: renewal overdue since 2026-12-18 17:26:27: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 17:32:03 tr3a: state=FINISHED verify=PASS dur=318284ms commits=32 inlined=0
+2026-12-18 17:32:03 == idle observe after tr3a (25 min)
+2026-12-18 17:57:11 idle tr3a: sizes=[7368458691, 8918512864, 8918512864, 8838621413, 8838621413, 8764334121] overdue={11: 0, 12: 0, 13: 0} halting={11: 0, 12: 0, 13: 0} rising=1 wawait_gt500_cum=7
+2026-12-18 17:57:11 == tr3b: mode=append rows=50000000 --parallelism 8 --writers 4 --checkpoint 10000
+2026-12-18 17:57:57 tr3b: job 61382169fe09fede59038e1e916e47f3
+2026-12-18 17:57:57 tr3b: job state RUNNING
+2026-12-18 18:22:06 tr3b: job state FINISHED
+2026-12-18 18:22:11 tr3b: renewal overdue since 2026-12-18 17:57:52: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 18:22:19 tr3b: state=FINISHED verify=PASS dur=1447180ms commits=112 inlined=0
+2026-12-18 18:22:19 == tb2: mode=append rows=30000000 --rate 100000
+2026-12-18 18:23:11 tb2: job c8467bcabcf55e445fcc568502269967
+2026-12-18 18:24:11 tb2: kill primary 192.168.6.11
+2026-12-18 18:24:44 tb2: failover 1: 32.4s (192.168.6.11 -> 192.168.6.12)
+2026-12-18 18:25:52 tb2: kill primary 192.168.6.12
+2026-12-18 18:26:25 tb2: failover 2: 32.5s (192.168.6.12 -> 192.168.6.13)
+2026-12-18 18:27:34 tb2: kill primary 192.168.6.13
+2026-12-18 18:28:03 tb2: failover 3: 29.8s (192.168.6.13 -> 192.168.6.11)
+2026-12-18 18:28:08 tb2: job state RUNNING
+2026-12-18 18:32:51 tb2: job state FINISHED
+2026-12-18 18:32:56 tb2: renewal overdue since 2026-12-18 18:23:03: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 18:33:02 tb2: state=FINISHED verify=PASS dur=577756ms commits=34 inlined=0
+2026-12-18 18:33:02 == tb5: mode=append rows=200000000 --rate 100000 --checkpoint 30000
+2026-12-18 18:33:51 tb5: job 6861157959c016dcc9214fa7536b88a0
+2026-12-18 18:33:51 tb5: job state RUNNING
+2026-12-18 18:35:10 tb5: job state RESTARTING
+2026-12-18 18:35:25 tb5: job state RUNNING
+2026-12-18 18:41:55 tb5: job state RESTARTING
+2026-12-18 18:42:01 tb5: job state RUNNING
+2026-12-18 18:42:10 tb5: job state RESTARTING
+2026-12-18 18:42:16 tb5: job state RUNNING
+2026-12-18 18:42:25 tb5: job state RESTARTING
+2026-12-18 18:42:31 tb5: job state RUNNING
+2026-12-18 18:43:13 tb5: job state RESTARTING
+2026-12-18 18:43:25 tb5: job state RUNNING
+2026-12-18 18:46:41 tb5: job state RESTARTING
+2026-12-18 18:46:56 tb5: job state RUNNING
+2026-12-18 18:48:41 tb5: job state RESTARTING
+2026-12-18 18:49:05 tb5: job state RUNNING
+2026-12-18 18:54:00 tb5: job state RESTARTING
+2026-12-18 18:54:42 tb5: job state RUNNING
+2026-12-18 18:55:57 tb5: job state RESTARTING
+2026-12-18 18:56:57 tb5: job state RUNNING
+2026-12-18 18:57:27 tb5: job state RESTARTING
+2026-12-18 18:58:27 tb5: job state RUNNING
+2026-12-18 19:19:59 tb5: job state FINISHED
+2026-12-18 19:20:05 tb5: renewal overdue since 2026-12-18 18:33:47: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 19:20:39 tb5: state=FINISHED verify=PASS dur=2767537ms commits=77 inlined=0
+2026-12-18 19:20:39 == tb7: mode=upsert rows=100000000 --rate 100000 --keys 100000
+2026-12-18 19:21:32 tb7: job 2750b5b5ec69b7f3be186f9d7520c633
+2026-12-18 19:21:32 tb7: job state RUNNING
+2026-12-18 19:23:32 tb7: job state RESTARTING
+2026-12-18 19:23:50 tb7: job state RUNNING
+2026-12-18 19:25:09 tb7: job state RESTARTING
+2026-12-18 19:25:15 tb7: job state RUNNING
+2026-12-18 19:25:24 tb7: job state RESTARTING
+2026-12-18 19:25:30 tb7: job state RUNNING
+2026-12-18 19:26:12 tb7: job state RESTARTING
+2026-12-18 19:26:18 tb7: job state RUNNING
+2026-12-18 19:27:15 tb7: job state RESTARTING
+2026-12-18 19:27:27 tb7: job state RUNNING
+2026-12-18 19:27:36 tb7: job state RESTARTING
+2026-12-18 19:27:54 tb7: job state RUNNING
+2026-12-18 19:28:24 tb7: job state RESTARTING
+2026-12-18 19:28:48 tb7: job state RUNNING
+2026-12-18 19:30:54 tb7: job state RESTARTING
+2026-12-18 19:31:30 tb7: job state RUNNING
+2026-12-18 19:32:45 tb7: job state RESTARTING
+2026-12-18 19:33:39 tb7: job state RUNNING
+2026-12-18 19:34:00 tb7: job state RESTARTING
+2026-12-18 19:35:01 tb7: job state RUNNING
+2026-12-18 20:23:09 tb7: job state FINISHED
+2026-12-18 20:23:14 tb7: renewal overdue since 2026-12-18 19:21:22: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 20:23:22 tb7: state=FINISHED verify=PASS dur=3694248ms commits=302 inlined=0
+2026-12-18 20:23:22 == tc5: mode=upsert rows=20000000 --keys 5000000 --writers 4
+2026-12-18 20:24:14 tc5: job f999b7a648b8e900b9395faa3058e448
+2026-12-18 20:24:14 tc5: job state RUNNING
+2026-12-18 20:27:18 tc5: job state FINISHED
+2026-12-18 20:27:23 tc5: renewal overdue since 2026-12-18 20:24:03: {11: 0, 12: 0, 13: 0} halting: {11: 0, 12: 0, 13: 0}
+2026-12-18 20:27:35 tc5: state=FINISHED verify=PASS dur=180610ms commits=10 inlined=0
+2026-12-18 20:27:36 ROUND9 DONE
