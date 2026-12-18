@@ -170,9 +170,9 @@ Manage jobs on the primary. To find it, read `GET /cluster` on any node's manage
 Connect dbdesk to the instance with its management port. The **Data Sync** menu item is enabled when the instance runs dbsyncer or belongs to a cluster.
 
 * The line at the top says where the sync runs: single node, cluster primary (with the term), cluster member (with the primary's id and address), or electing. A member shows no jobs; connect to the primary instead. If the page stays open on a member that later becomes the primary, the jobs appear by themselves.
-* The job table shows state, mode, source, lag in seconds and bytes, events read and written, the checkpoint (the GTID set when there is one), and the last error or failed DDL.
-* Each row has **Start**, **Stop** and **Resync**. Resync drops and recreates every target table of the job and takes a new full snapshot (briefly holding a global read lock on MySQL). It asks for confirmation and works on stopped jobs only.
-* Click a job for its details: target, start and stop times, binlog position and GTID set, insert/update/delete counts, snapshot progress per table, and the last 20 runs.
+* The job table shows state, mode, source, lag in seconds and bytes, events read and written, the checkpoint (the GTID set when a MySQL source has one, the LSN for PostgreSQL), and the last error or failed DDL.
+* Each row has **Start**, **Stop** and **Resync**. Resync drops and recreates every target table of the job and takes a new full snapshot (briefly holding a global read lock on MySQL; on PostgreSQL an extra temporary replication slot exports the snapshot after the transactions running at that moment finish). It asks for confirmation and works on stopped jobs only.
+* Click a job for its details: target, start and stop times, the position (binlog position and GTID set on MySQL, the LSN on PostgreSQL), insert/update/delete counts, snapshot progress per table, and the last 20 runs.
 * **Refresh**, **Refresh every 5 s** (on by default), **Validate config**, **Reload config**. After a reload, jobs removed from the configuration keep running until you stop them.
 
 [[dbsyncer-operations]]

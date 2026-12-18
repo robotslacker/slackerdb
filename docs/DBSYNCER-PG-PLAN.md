@@ -113,6 +113,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 9：重连判断改为按 SQLSTATE；源库快速重启、崩溃重启期间持续写入，不丢不重（第 17 节） |
 | 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
 | 2026-12-17 | 集群（第二阶段）：PG → DuckLake 用例与两节点换主；修了 DuckLake 上 PG 的 UPDATE 被当成改主键、改主键丢 TOAST 值、旧主节点占着复制槽新主节点接不上（第 20 节） |
+| 2026-12-17 | dbdesk（第三阶段）：两节点集群上 PG 作业的浏览器验收通过；PG 作业不再显示 GTID、失败的 DDL，重新同步的确认说明按源库类型给出（第 21 节） |
 | 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）
@@ -705,4 +706,34 @@ B 在 A 上做：`validateRelation`/`checkSourceSchema` 发现的变化里，能
 
 - 无主键表在 DuckLake 上仍按 `rowid` 定位一行；moraine 没有 #672 修复时 rowid 会重叠，可能改错行（与 MySQL 相同，见 MySQL 计划 8.8）；
 - 跨机器的网络分区（这里只有 SIGSTOP 和 kill -9）。
+
+## 21. dbdesk 数据同步页（第三阶段，2026-12-17）
+
+### 21.1 改动
+
+页面本来就与源库无关（`/dbsyncer/*` 接口）。PG 作业上按 MySQL 写的文案改掉：
+
+- 作业表的列名"检查点（GTID / 位点）"改为"检查点"（PG 显示 LSN，如 `5/C4748E30`）；
+- 详情里"GTID 集合""失败的 DDL"只对 MySQL 作业显示（PG 的流里没有 DDL 语句，结构变化的原因在"最近错误"里）；
+- 重新同步的确认说明按源库类型补一句：MySQL 短暂持有 FTWRL；PostgreSQL 临时多建一个复制槽导出快照，
+  要等此刻正在运行的事务结束，快照期间多占一个复制槽和一个 walsender。
+
+### 21.2 浏览器验收
+
+环境：本机两节点 moraine 集群（同 `tools/cluster-poc/dbsyncer-failover` 的节点配置），作业 `pgdesk` 同步
+`desk_pg.*`：有主键表 `orders`（200 行，每 10 行有一个超过 TOAST 阈值的 `note`）和无主键表 `events`；源库每 0.3 秒一个小事务
+（INSERT、UPDATE、DELETE）。dbdesk 独立 jar 连各节点。
+
+| 用例 | 结果 |
+|---|---|
+| `DbSyncerViewTest#primaryRunsAndControlsTheJob`：主节点上停止→启动→详情（表、运行历史、LSN 检查点，没有 GTID/失败的 DDL 行）→停止→resync 取消/确认（说明是 PG 的）→校验配置 | 通过 |
+| `#memberShowsWhereTheSyncRuns`：成员上显示主节点、隐藏作业表 | 通过 |
+| `#pausedJobShowsItsReasonAndResyncs`（新增，`-Ddbdesk.dbsyncer.pauseCommand`）：源表 `events` 改名 → 表格"已暂停"，详情的最近错误写明改名与 resync；页面上重新同步后恢复增量同步 | 通过 |
+| `#memberPageFollowsAPrimaryChange`：页面开在成员上，kill -9 主节点 | 通过：页面切到主节点视图，作业续传到增量同步中 |
+| 旧主节点作为成员拉起、角色互换后再跑主节点与成员用例 | 通过 |
+| 两次换主、一次 resync 后源库与目标比对（行数、`sum(id)`、`sum(amount)`、整表 md5，含 `note` 的 md5） | 一致 |
+| dbdesk 全部单元测试（i18n 键一致、无硬编码中文等） | 217 个，0 失败（101 个浏览器用例无环境时跳过） |
+
+运行方式见 `DbSyncerViewTest` 类注释；本轮另加
+`-Ddbdesk.dbsyncer.pauseCommand="psql ... -c 'ALTER TABLE desk_pg.events RENAME TO events2'" -Ddbdesk.dbsyncer.pauseText=renamed`。
 

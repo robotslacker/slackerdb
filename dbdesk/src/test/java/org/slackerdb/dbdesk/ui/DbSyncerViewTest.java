@@ -127,6 +127,14 @@ class DbSyncerViewTest {
         waitText("#dbsyncer-runs", "运行中");
         String checkpoint = page.locator("#dbsyncer-detail-checkpoint").textContent();
         assertFalse(checkpoint.isBlank() || "—".equals(checkpoint), "a streaming job has a checkpoint");
+        boolean postgres = page.locator("#dbsyncer-grid").textContent().contains("(postgres)");
+        // GTID 只有 MySQL 有；PostgreSQL 的检查点是 LSN（形如 5/C4748E30）
+        assertTrue(postgres == (page.locator("#dbsyncer-detail-gtidSet").count() == 0), "GTID row only for MySQL");
+        assertTrue(postgres == (page.locator("#dbsyncer-detail-lastFailedDdl").count() == 0),
+                "failed DDL row only for MySQL");
+        if (postgres) {
+            assertTrue(checkpoint.matches("[0-9A-F]+/[0-9A-F]+"), "PostgreSQL checkpoint is an LSN: " + checkpoint);
+        }
 
         page.click("#dbsyncer-stop-" + JOB);
         waitText("#dbsyncer-message", "已停止");
@@ -135,6 +143,9 @@ class DbSyncerViewTest {
         // resync 要二次确认；取消不做任何事
         page.click("#dbsyncer-resync-" + JOB);
         page.waitForSelector("#dbsyncer-resync-dialog vaadin-button[slot='cancel-button']");
+        String dialog = page.locator("#dbsyncer-resync-dialog").textContent();
+        assertTrue(postgres ? dialog.contains("临时多建一个复制槽") && !dialog.contains("FLUSH TABLES")
+                : dialog.contains("FLUSH TABLES WITH READ LOCK"), "the resync note matches the source: " + dialog);
         page.click("#dbsyncer-resync-dialog vaadin-button[slot='cancel-button']");
         page.waitForSelector("#dbsyncer-resync-dialog", new Page.WaitForSelectorOptions()
                 .setState(com.microsoft.playwright.options.WaitForSelectorState.DETACHED));
@@ -170,6 +181,38 @@ class DbSyncerViewTest {
         assertFalse(page.locator("#dbsyncer-grid").isVisible(), "a member has no jobs to show");
         assertFalse(page.locator("#dbsyncer-validate").isVisible());
 
+        assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
+    }
+
+    /**
+     * 作业暂停时表格显示"已暂停"和原因，重新同步后恢复。只在给了 {@code dbdesk.dbsyncer.pauseCommand} 时运行：
+     * 一条让作业暂停的 shell 命令（例如 PostgreSQL 源表改名），{@code dbdesk.dbsyncer.pauseText} 是原因里应有的文字。
+     * 改名之类的变化 resync 之后按新的源表继续（规则仍要选得中它）。
+     */
+    @Test
+    void pausedJobShowsItsReasonAndResyncs() throws Exception {
+        String command = System.getProperty("dbdesk.dbsyncer.pauseCommand", "");
+        Assumptions.assumeTrue(!command.isBlank(), "dbdesk.dbsyncer.pauseCommand is not set");
+        String reason = System.getProperty("dbdesk.dbsyncer.pauseText", "");
+        Node primary = nodes().stream().filter(Node::primary).findFirst().orElseThrow();
+        connect(primary, "ui-sync-pause-" + System.nanoTime());
+        openSyncPage();
+        waitText("#dbsyncer-grid", "增量同步中");
+
+        Process process = new ProcessBuilder("sh", "-c", command).inheritIO().start();
+        assertTrue(process.waitFor() == 0, "the pause command failed: " + command);
+        waitText("#dbsyncer-grid", "已暂停");
+        page.locator("#dbsyncer-grid vaadin-grid-cell-content").filter(
+                new com.microsoft.playwright.Locator.FilterOptions().setHasText(JOB)).first().click();
+        waitText("#dbsyncer-detail-lastError", reason);
+        page.screenshot(new Page.ScreenshotOptions().setFullPage(true)
+                .setPath(java.nio.file.Paths.get("target", "dbsyncer-view-paused.png")));
+
+        waitEnabled("#dbsyncer-resync-" + JOB);
+        page.click("#dbsyncer-resync-" + JOB);
+        page.waitForSelector("#dbsyncer-resync-dialog vaadin-button[slot='confirm-button']");
+        page.click("#dbsyncer-resync-dialog vaadin-button[slot='confirm-button']");
+        waitText("#dbsyncer-grid", "增量同步中");
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 

@@ -363,11 +363,18 @@ public class DbSyncerView extends VerticalLayout {
         field("stoppedAt", "dbsyncer.detail.stoppedAt", job.stoppedAt());
         field("uptime", "dbsyncer.detail.uptime", String.valueOf(job.uptimeSeconds()));
         field("checkpoint", "dbsyncer.detail.checkpoint", job.checkpointValue());
-        field("gtidSet", "dbsyncer.detail.gtidSet", job.gtidSet());
+        boolean mysql = "mysql".equalsIgnoreCase(job.sourceType());
+        if (mysql) {
+            // GTID 只有 MySQL 有；PostgreSQL 的位点就是 LSN
+            field("gtidSet", "dbsyncer.detail.gtidSet", job.gtidSet());
+        }
         field("changes", "dbsyncer.detail.changes", I18n.t("dbsyncer.detail.changesValue", job.inserts(), job.updates(), job.deletes(),
                 job.batches()));
         field("lastCommitAt", "dbsyncer.detail.lastCommitAt", job.lastCommitAt());
-        field("lastFailedDdl", "dbsyncer.detail.lastFailedDdl", job.lastFailedDdl());
+        if (mysql) {
+            // 失败的 DDL 语句来自 binlog；PostgreSQL 的流里没有 DDL，结构变化的原因在最近错误里
+            field("lastFailedDdl", "dbsyncer.detail.lastFailedDdl", job.lastFailedDdl());
+        }
         field("lastError", "dbsyncer.detail.lastError", job.lastError());
         tables.setItems(job.tables());
         runs.setItems(history);
@@ -412,7 +419,13 @@ public class DbSyncerView extends VerticalLayout {
         ConfirmDialog dialog = new ConfirmDialog();
         dialog.setId("dbsyncer-resync-dialog");
         dialog.setHeader(I18n.t("dbsyncer.confirm.resync.title", job.name()));
-        dialog.setText(I18n.t("dbsyncer.confirm.resync.body"));
+        // 快照对源库的影响因源库而异：MySQL 短暂持有 FTWRL，PostgreSQL 多建一个临时复制槽、等进行中的事务结束
+        String sourceNote = switch (job.sourceType().toLowerCase(java.util.Locale.ROOT)) {
+            case "mysql" -> I18n.t("dbsyncer.confirm.resync.mysql");
+            case "postgres" -> I18n.t("dbsyncer.confirm.resync.postgres");
+            default -> "";
+        };
+        dialog.setText(I18n.t("dbsyncer.confirm.resync.body") + (sourceNote.isEmpty() ? "" : " " + sourceNote));
         dialog.setCancelable(true);
         dialog.setCancelText(I18n.t("common.cancel"));
         dialog.setConfirmText(I18n.t("dbsyncer.resync"));
