@@ -1,0 +1,3 @@
+> SELECT count(*), max(snapshot_id) FROM ducklake_snapshots('lake')
+count_star() | max(snapshot_id)
+1 | 1326

@@ -604,3 +604,43 @@ f3 194,164,890,481；**f4 152,153,387,410**（比第 5 轮 1.5 亿行的数据�
 现场在 `poc/dbflink-sinker/results-pve-round6/`：`silo-du-before.txt`、`silo-du-after.txt`、`idle-start.txt`、
 `idle-f4-size.txt`、`idle-lease.txt`、`iostat-round6.log`（10:17–10:34）、`round6-idle-journal-{11,12,13}.log`
 （since T0）、`round6-node-{11,12,13}.log`、`round6-start.txt`、`round6-stop.txt`、`idle-obs.log`。
+
+## 第 7 轮：关掉自动维护后空闲 30 分钟稳定 —— 确认换主风暴由自动维护引起（2026-12-18 10:48–11:18）
+
+按第 8 版方案（`ddf16949`）只做观察。环境：第 5 轮扩展 `6766d3108d180e41`、前缀 `f4`，三台停机状态起步。
+
+**第 1 步 f4 空间分布**（`round7/f4-breakdown.txt`）：`data` 155,687,653,962 B、`lake` 124,750,283 B、`lake_sys` 361,174 B、
+`lake.lease.json` 3,163 B；`objects: 92001`。data 下最大的是 `ct/mr3a` 121,285,331,790、`ct/mr2b` 25,234,305,824、
+`ct/mr2a` 1,967,801,216，另有大量 44–68 MB 的 `__dbflink/stg_mr*` 遗留暂存表文件。
+
+**第 2 步 关维护 + 空闲 30 分钟**：三台 node.conf 追加 `lake.moraine.maintenance=false`（备份 `node.conf.round6`）；
+按 n1 → n2/n3 启动（10:47，n1 主 term 442，三台 alive=1326）。10:47 的启动日志里**没有新的 `moraine attach options` 行**
+（此前 10:30/10:33 的行都带 META_MAINTENANCE；改配置后不再出现）。T0=10:48:19。
+
+| 时间 | f4 字节（`idle-f4-size.txt`） |
+| --- | --- |
+| 10:48:38 | 155,812,450,068 |
+| 10:53:39 | 155,812,450,069 |
+| 10:58:40 | 155,812,429,207 |
+| 11:03:41 ~ 11:18:44（4 次） | 155,812,429,207（不变） |
+
+- `idle-lease.txt`：三台 `renewal overdue` / `Halting the process` 都是 **0 / 0**。
+- `idle-role.txt`：30 分钟里一直是 n1 primary term 442（n2、n3 member 442），没有换主。
+- **判定：确认是自动维护引起的换主风暴**（关掉 routine maintenance 后空闲集群稳定、f4 不变）。
+
+**第 3 步 维护记录和活文件**（n4 查主 n11）：
+
+- `maint-status.txt`：最近 100 条（时间 02:10:00–02:16:24），**55 ran / 36 skipped / 9 failed**，失败的 9 条全是
+  `merge_adjacent_files`：`HTTP Error: HTTP PUT error uploading ... HTTP 507 Insufficient Storage`（磁盘满时）。
+  另有 `flush_inlined_data | ran | completed 6 table batches` 等记录。
+- `live-files.txt`（catalog 里登记）：mr2a 104 files / 1,359,074,479 B，mr2b 112 / 1,354,936,408，mr3a 104 / 1,353,000,355，
+  ckpt_mr2a/b、ckpt_mr3a 各 26–28 files（约 25 KB）；**合计约 4.07 GB**。
+- `snapshots.txt`：`count(*)=1`，`max(snapshot_id)=1326`。
+- 对比：`data` 155.69 GB − 活文件约 4.07 GB → **约 151.6 GB 是没人引用的遗留文件**（中断的维护写下的）。
+
+**第 4 步 收尾**：三台 `slackerdb` 已停；`lake.moraine.maintenance=false` **保留**在 node.conf；SILO 的 iostat 已停；
+未删任何 f4 文件、未做任何手工维护。本轮**没有跑用例**。
+
+现场在 `poc/dbflink-sinker/results-pve-round7/round7/`：`f4-breakdown.txt`、`idle-start.txt`、`idle-f4-size.txt`、
+`idle-lease.txt`、`idle-role.txt`、`maint-status.txt`、`live-files.txt`、`snapshots.txt`、`iostat-round7.log`、
+`journal-{11,12,13}.log`、`node-{11,12,13}.log`、`queries.txt`、`idle-obs.log`。

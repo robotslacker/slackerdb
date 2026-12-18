@@ -1,0 +1,8 @@
+> SELECT table_name, file_count, file_size_bytes FROM ducklake_table_info('lake') ORDER BY file_size_bytes DESC
+table_name | file_count | file_size_bytes
+mr2a | 104 | 1359074479
+mr2b | 112 | 1354936408
+mr3a | 104 | 1353000355
+ckpt_mr2b | 28 | 27481
+ckpt_mr2a | 26 | 25482
+ckpt_mr3a | 26 | 25465

@@ -1,0 +1,11 @@
+12月 18 11:19:50 n2 systemd[1]: Stopping SlackerDB node (dbflink-sinker cluster test)...
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.884 INFO  lake - [CLUSTER] Stopping the member instance: shutdown
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.886 INFO  lake - [SERVER] Received stop request.
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.886 INFO  lake - [SERVER] Server will stop now.
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.926 INFO  lake - [SERVER] Server stopped.
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.937 INFO  lake - [CLUSTER] Stopped for demotion in 51 ms: plugins 0 ms, admin service, session monitor, protocol server 40 ms, sql history 0 ms, advertise 0 ms, connection pool (0 in use) 0 ms, rollback 1 ms, system connection 8 ms
+12月 18 11:19:50 n2 java[2587184]: 2026-12-18 11:19:50.938 INFO  lake - [CLUSTER] Node 192.168.6.12:5432 stopped.
+12月 18 11:19:51 n2 systemd[1]: slackerdb.service: Main process exited, code=exited, status=143/n/a
+12月 18 11:19:51 n2 systemd[1]: slackerdb.service: Failed with result 'exit-code'.
+12月 18 11:19:51 n2 systemd[1]: Stopped SlackerDB node (dbflink-sinker cluster test).
+12月 18 11:19:51 n2 systemd[1]: slackerdb.service: Consumed 15.940s CPU time, 16.9G memory peak.
