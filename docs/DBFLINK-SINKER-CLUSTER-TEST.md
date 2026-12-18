@@ -1,6 +1,92 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 7 版（2026-12-18，加了第 6 轮）。给执行测试的同事：第 5 轮已停（结果文档"第 5 轮（f4 + 修复扩展）进行中"），现在做**"第 6 轮"**一节：腾空间、空闲观察、对照，再换上合并后的 moraine 构建跑完剩下的用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5、6 轮 `f4`，第 6 轮的对照 `f5`。其余各节是参考。
+状态：第 8 版（2026-12-18，加了第 7 轮）。给执行测试的同事：第 6 轮在第 2 步按文档停下（结果文档"第 6 轮"），现在做**"第 7 轮"**一节：只观察，确认换主风暴是不是自动维护引起的，不跑用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5–7 轮 `f4`。其余各节是参考。
+
+## 第 7 轮：确认换主风暴是不是自动维护引起的（只观察，不跑用例）
+
+第 6 轮第 2 步（结果文档"第 6 轮"）：腾出 304 GB 之后，空闲的集群仍在换主，`f4` 5 分钟涨了 3 GB。研发复核：
+
+- 每个新主节点都在**成为主节点后约 40 秒**丢掉租约（7 次依次是 41.7、41.2、40.7、38.8、39.0、40.8、40.0 秒），非常规律。
+- dbserver 默认的自动维护是 `routine` 类，moraine 对这一类**每 30 秒**检查一次是否该维护；从没成功过、或上次还有剩余工作时，马上就会执行一次：
+  刷写内联数据、合并小文件，对 1.5 亿行的湖是大量写入。推测的循环：成为主节点 → 约 30 秒后开始维护 → SILO 被写满负荷 → 约 10 秒后续约超时、
+  降级卡住、halt → 维护写了一半的文件没人引用、留在 SILO 上（`f4` 152 GB，实际数据约 10 GB）→ 维护没完成，下一个主节点又从头做。
+- 第 5 轮的时间也对得上：00:41:57 第一次成为主节点，10 分钟后的第一次定期维护约在 00:52:27，第一次续约超时在 00:52:38；在这之前 mr2a 完全正常。
+- 第 5 轮复盘里"磁盘满导致空闲风暴"不成立：磁盘满是这些遗留文件造成的结果。
+
+这一轮只做观察：看 `f4` 多出来的空间在哪里，关掉自动维护后集群是否稳定，以及维护记录。**不跑任何用例，不手工执行任何维护，不删 `f4` 里的任何文件。**
+扩展仍用第 5 轮扩展（`6766d3108d180e41`，第 6 轮第 2 步装着的），前缀 `f4`。
+
+**0. 开始前**（driver 上）：3 台应当都是停着的（第 6 轮最后停掉了），确认一下，再在 SILO 上开整轮的 iostat：
+
+```bash
+. /root/flink-test/env.sh; echo $P      # f4
+for ip in 11 12 13; do h=root@192.168.6.$ip; echo "$h $(ssh $h 'systemctl is-active slackerdb') $(ssh $h 'sha256sum ~/.duckdb/extensions/v2.0.1/linux_amd64/moraine.duckdb_extension' | cut -c1-16) $(ssh $h "grep -c '/flink/f4/' /opt/slackerdb/node.conf")"; done
+# 每台应为：inactive（或 failed） 6766d3108d180e41 2
+ssh root@192.168.6.17 'nohup iostat -t -x 5 > /root/iostat-round7.log 2>&1 &'
+mkdir -p /root/flink-test/round7
+```
+
+**1. `f4` 的空间分布**（集群停着时做）：
+
+```bash
+ssh root@192.168.6.17 'cd /data/silo/flink/f4 && df -h /data/silo | tail -1 && du -sb * && echo --- && du -sb data/*/* 2>/dev/null | sort -n | tail -30 && echo --- && echo "objects: $(find . -name xl.meta | wc -l)"' | tee /root/flink-test/round7/f4-breakdown.txt
+```
+
+第一段是 `lake`（moraine 的 catalog 存储）、`lake_sys`、`data`（表的数据文件）各占多少；第二段是 `data` 下最大的 30 个表目录。
+`objects` 那一行如果是 0（SILO 的磁盘格式不同），照样交回，不影响判断。
+
+**2. 关掉自动维护，空闲观察 30 分钟**：
+
+```bash
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h "cp -n /opt/slackerdb/node.conf /opt/slackerdb/node.conf.round6; grep -q '^lake.moraine.maintenance=' /opt/slackerdb/node.conf || echo 'lake.moraine.maintenance=false' >> /opt/slackerdb/node.conf; grep '^lake.moraine.maintenance=' /opt/slackerdb/node.conf"
+done
+# 每台应打印 lake.moraine.maintenance=false
+```
+
+按第 5 轮第 1 步的顺序启动（n1 先成为主节点，再 n2、n3），然后：
+
+```bash
+ssh root@192.168.6.11 "grep 'moraine attach options' /opt/slackerdb/logs/node.log | tail -1"
+# 应为 moraine attach options: []；还含 MAINTENANCE 就停下来报告
+T0=$(date '+%F %T'); echo "$T0" > /root/flink-test/round7/idle-start.txt
+role        # 只有一台 is primary；再到 n4 上 alive，3 台都返回快照号
+for i in 1 2 3 4 5 6 7; do echo "$(date +%T) $(ssh root@192.168.6.17 'du -sb /data/silo/flink/f4' | cut -f1)"; [ $i -lt 7 ] && sleep 300; done | tee /root/flink-test/round7/idle-f4-size.txt
+for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'renewal overdue'") $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'Halting the process'")"; done | tee /root/flink-test/round7/idle-lease.txt
+role | tee /root/flink-test/round7/idle-role.txt
+```
+
+判定：
+
+- 3 台的 `renewal overdue`、`Halting the process` 都是 0，30 分钟里一直是同一个主节点，`f4` 的大小基本不变：**确认是自动维护引起的**，做第 3 步。
+- 仍有 `renewal overdue` 或 `f4` 仍在变大：推测不成立。也做第 3 步（维护记录照样有用），然后停下交回。
+
+**3. 维护记录和实际的数据文件**（在 n4 上，`<主节点IP>` 用 driver 上 `primary` 的结果；第 2 步换主了就用最新的主节点）：
+
+```bash
+U="jdbc:slackerdb://<主节点IP>:5432/lake"
+check sql --url "$U" "SELECT started_at, step, status, left(detail, 300) FROM moraine_maintenance_status('lake') ORDER BY started_at DESC LIMIT 100" | tee maint-status.txt
+check sql --url "$U" "SELECT table_name, file_count, file_size_bytes FROM ducklake_table_info('lake') ORDER BY file_size_bytes DESC" | tee live-files.txt
+check sql --url "$U" "SELECT count(*), max(snapshot_id) FROM ducklake_snapshots('lake')" | tee snapshots.txt
+```
+
+`live-files.txt` 是 catalog 里还登记着的数据文件，和第 1 步 `data` 的大小对比，就知道遗留了多少没人引用的文件。
+
+**4. 收尾**：3 台停掉；`node.conf` 里的 `lake.moraine.maintenance=false` **保留**（打开维护再启动就会回到换主循环）；SILO 上的 iostat 停掉：
+
+```bash
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
+ssh root@192.168.6.17 'pkill -f "iostat -t -x 5"'
+```
+
+不要删 `f4` 里的文件，遗留文件怎么清理等研发看完结果再定。
+
+**5. 交回**：结果放在 `poc/dbflink-sinker/results-pve-round7/`：`round7/` 下的 `f4-breakdown.txt`、`idle-start.txt`、`idle-f4-size.txt`、
+`idle-lease.txt`、`idle-role.txt`；n4 上的 `maint-status.txt`、`live-files.txt`、`snapshots.txt`；SILO 的 `/root/iostat-round7.log`；
+3 台自 `T0` 起的 `journalctl -u slackerdb` 和 `node.log`。
+
+---
 
 ## 第 6 轮：先查清第 5 轮的换主风暴，再换上合并后的 moraine 构建
 
