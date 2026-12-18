@@ -1,1 +1,0 @@
-prepared ct.tc5 (upsert), state of sink.id tc5 cleared

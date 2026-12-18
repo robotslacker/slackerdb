@@ -622,6 +622,8 @@ Reference numbers (12-core macOS, dbserver and Flink in one process, an 8-column
 ** every commit goes through the primary;
 ** keep the checkpoint interval at 10 seconds or more, since shorter intervals create many small Parquet files and metadata commits; moraine's automatic maintenance merges small files (see <<cluster-maintenance>>);
 ** use `loadBalanceHosts=true` to spread writer subtasks over the nodes.
+** when the primary fails, the sink retries the commit with backoff (`sink.commit.max-retries`, 10 attempts by default, up to 30 seconds apart), so a job does not have to fail during a failover;
+** measured on a 3-node moraine cluster over S3: 4 writer subtasks appended about 200,000 rows/s, and after the primary was killed a new one took over in about 30 seconds with no row lost or duplicated. If the object store has a single disk, automatic merges can make the primary's lease renewal time out; see <<cluster-lease-timing>> for the lease timing.
 
 [[flink-troubleshooting]]
 === Troubleshooting

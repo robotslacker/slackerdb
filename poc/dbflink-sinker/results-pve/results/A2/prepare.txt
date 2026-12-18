@@ -1,1 +1,0 @@
-prepared ct.a2 (sql-append), state of sink.id a2 cleared

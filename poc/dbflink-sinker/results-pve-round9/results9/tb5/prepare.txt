@@ -1,1 +1,0 @@
-prepared ct.tb5 (append), state of sink.id tb5 cleared

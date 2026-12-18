@@ -1,1 +1,0 @@
-prepared ct.r2c (append), state of sink.id r2c cleared

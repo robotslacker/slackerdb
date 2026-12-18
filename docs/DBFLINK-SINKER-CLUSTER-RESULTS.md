@@ -1,9 +1,43 @@
-# dbflink-sinker 集群测试结果（PVE，2026-12-16，部分完成）
+# dbflink-sinker 集群测试结果（PVE，2026-12-16 – 12-18，已完成）
 
-按 [DBFLINK-SINKER-CLUSTER-TEST.md](DBFLINK-SINKER-CLUSTER-TEST.md) 执行，**测试没有跑完**：A 组 3/3 通过、B 组前 3 个通过，
-B4 起失败，C 组和 D 组没有完成。原始结果见 [`poc/dbflink-sinker/results-pve/`](../poc/dbflink-sinker/results-pve/)。
+按 [DBFLINK-SINKER-CLUSTER-TEST.md](DBFLINK-SINKER-CLUSTER-TEST.md) 执行，共 9 轮。下面先是总结，之后按时间顺序保留各轮的记录和研发复核。
 
-## 环境与版本
+## 总结（2026-12-18）
+
+**结论**：dbflink-sinker 在 3 节点 moraine 集群、S3（SILO）上通过了正确性、故障切换和 exactly-once 测试。
+最后一轮（第 9 轮，moraine 扩展 `5c99c6d7…`、租约 3 / 20 / 30 / 10 秒、默认自动维护）7 个用例全部 PASS，期间没有一次 `renewal overdue`。
+在旧扩展 `a00c87ed…` 上，第 4 轮也是 10/10 PASS。
+
+| 第 9 轮用例 | 内容 | 耗时 (s) | 结果 |
+| --- | --- | --- | --- |
+| tr2a | 追加 5000 万行，`--max-rows 500000` | 246.2 | PASS |
+| tr3a / tr3b | 追加 5000 万行，checkpoint 10 秒 | 318.3 / 1447.2 | PASS |
+| tb2 | 杀主节点 3 次（新主 29.8–32.5 秒上任） | 577.8 | PASS |
+| tb5 | 随机杀节点 15 次，2 亿行 | 2767.5 | PASS |
+| tb7 | upsert + 随机杀节点 10 次 | 3694.2 | PASS |
+| tc5 | upsert 2000 万行、500 万个 key | 180.6（第 4 轮 4527.9） | PASS |
+
+**测试中发现并处理的问题**：
+
+| 问题 | 处理 |
+| --- | --- |
+| 第 3 轮两例各少 3–4 行：暂存表的内联数据在集群上读不出来，提交却记成成功 | sinker：暂存 schema 关闭内联、提交时核对行数（`df75454e`）。根因在上游：DuckLake 的 schema 版本缓存（duckdb/ducklake#2055、PR #2056，未合并）和 moraine 的内联登记版本（morainedb/moraine#667，#668、#669 已合并） |
+| moraine 提交的另外两个缺陷 | morainedb/moraine#670、#671，#672、#673 已合并 |
+| REST 读不了超过 100 MiB 的内联行 | duckdb/ducklake#2054（未处理）；sinker 的暂存表不内联，不受影响 |
+| 空闲集群反复换主（第 5–8 轮）：自动合并写满 SILO 唯一的盘，写延迟到约 1 秒，主节点续约超时；失败的维护每 30 秒重来，中断的合并留下没提交的文件 | 租约时序改为 3 / 20 / 30 / 10 秒（第 9 轮验证）；手册第 17 章"租约时序""自动维护"已写明。上游 morainedb/moraine#686 |
+| 第 1 轮 SILO 写满（507） | 方案里要求开始前至少 150 GB 空闲 |
+
+**原始现场**：各轮交回的原始文件原来在 `poc/dbflink-sinker/results-pve*/`，测试结束后已从 master 删掉；
+下文提到的这些路径都在提交 `f645a4d6` 里，例如 `git show f645a4d6:poc/dbflink-sinker/results-pve-round9/run9.log`，
+或 `git checkout f645a4d6 -- poc/dbflink-sinker` 全部取回。
+
+---
+
+## 第 1 轮（2026-12-16，部分完成）
+
+按方案执行，**测试没有跑完**：A 组 3/3 通过、B 组前 3 个通过，B4 起失败，C 组和 D 组没有完成。原始结果在 `poc/dbflink-sinker/results-pve/`（见上面"原始现场"）。
+
+### 环境与版本
 
 | 项 | 值 |
 | --- | --- |
@@ -20,7 +54,7 @@ B4 起失败，C 组和 D 组没有完成。原始结果见 [`poc/dbflink-sinker
    `InaccessibleObjectException ... java.util`。已把默认的 add-opens 补回；
 4. 节点 systemd 服务补了 `Environment=HOME=/root`（否则 DuckDB 找不到 `~/.duckdb` 下的 moraine 扩展）。
 
-## 结果总表
+### 结果总表
 
 吞吐按 `N ÷ 作业 duration` 计算（B 组包含故障和重启时间）。提交耗时是 `logs` 里 `committed … in N ms` 的中位数/最大值。
 
@@ -43,7 +77,7 @@ B4 起失败，C 组和 D 组没有完成。原始结果见 [`poc/dbflink-sinker
 | C1w1b | 5000 万 | 中途取消（测试机停机排查） | — | — | — | — | — |
 | C2–C6、D | — | 未运行 | — | — | — | — | — |
 
-## 失败原因
+### 失败原因
 
 **1. SILO 磁盘写满（02:29:56 起）**
 
@@ -75,7 +109,7 @@ B4 停主两次之后，Flink 作业每隔 1–3 分钟 `RESTARTING` 一次，�
 - savepoint 输出是 `file:/data/flink/savepoints/...`（单斜杠），解析只认 `file://` → B6/B6b 没恢复；
 - 超时/异常的用例没有停掉 Flink 作业，留在 Flink 里反复重启，加速了磁盘写满和集群抖动。
 
-## 结论
+### 结论
 
 - **A 组（无故障正确性）3/3 PASS**：追加、Flink SQL 追加、upsert（keys=1000）三种写法核对全部通过。
 - **B 组**：B1（杀 TaskManager）、B2（杀主节点）、B3（杀成员节点）在故障下仍然 `RESULT PASS`，
@@ -83,14 +117,14 @@ B4 停主两次之后，Flink 作业每隔 1–3 分钟 `RESTARTING` 一次，�
 - **C 组、D 组没有结果**，吞吐/存储结论不能给出。
 - 这次不能算通过：需要先解决磁盘空间和 B4 的租约续约问题，再补跑 B4–B8、C、D。
 
-## 下一步
+### 下一步
 
 1. 给 SILO 腾出至少 150 GB（清理旧 bucket，例如 `e24` 43 GB，或扩容/加盘），保留 `flink/f2` 以便接着查；
 2. 研发排查 `renewal overdue`（B4，磁盘满之前就出现）；同时可在节点配置里调大四项租约参数做对照；
 3. 修 runner 的三处 bug（chaos 日志路径、savepoint 路径 `file:/`、失败时停作业）；
 4. 重跑 B4–B8、C2–C6、D；A1–A3、B1–B3 的结果可沿用。
 
-## 原始结果
+### 原始结果
 
 - `poc/dbflink-sinker/results-pve/results/<用例>/`：`verify.txt`、`logs.txt`、`submit.txt`、`dur.json`、
   `role-before/after.txt`、`exceptions.json`、B6 的 `stop.txt`；`results.jsonl`、`run.log`、`suite.log`。

@@ -1,3 +1,0 @@
-> SELECT count(*) FROM ct.b6b
-count_star()
-3607818

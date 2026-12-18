@@ -1,4 +1,0 @@
-Suspending job "0756146b03aec8472652e463a611730c" with a CANONICAL savepoint.
-Triggering stop-with-savepoint for job 0756146b03aec8472652e463a611730c.
-Waiting for response...
-Savepoint completed. Path: file:/data/flink/savepoints/savepoint-075614-ff63dd20b077

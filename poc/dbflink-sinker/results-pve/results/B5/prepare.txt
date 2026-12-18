@@ -1,1 +1,0 @@
-prepared ct.b5 (append), state of sink.id b5 cleared

@@ -1,1 +1,0 @@
-prepared ct.tr3b (append), state of sink.id tr3b cleared

@@ -621,6 +621,8 @@ SELECT count(*) FROM information_schema.tables WHERE table_schema = '__dbflink' 
 ** 每次提交经主节点完成；
 ** checkpoint 间隔建议 10 秒以上，太短会产生大量小 Parquet 文件和元数据提交，小文件由 moraine 的自动维护合并（见 <<cluster-maintenance>>）；
 ** 写入子任务用 `loadBalanceHosts=true` 分散到各节点。
+** 主节点故障时，提交在 sink 内退避重试（`sink.commit.max-retries`，默认 10 次、最长 30 秒），换主期间作业不必失败；
+** 3 节点 moraine 集群、S3 上的实测：4 个写入子任务追加约 20 万行/秒，杀主节点后 30 秒左右换主、数据一行不多一行不少。对象存储只有一块盘时，自动合并可能让主节点续约超时，租约时序见 <<cluster-lease-timing>>。
 
 [[flink-troubleshooting]]
 === 故障排查

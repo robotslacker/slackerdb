@@ -1,3 +1,0 @@
-> SELECT option_name, value, scope, scope_entry FROM ducklake_options('lake') WHERE option_name = 'data_inlining_row_limit'
-option_name | value | scope | scope_entry
-data_inlining_row_limit | 0 | SCHEMA | __dbflink

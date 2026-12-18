@@ -1,5 +1,0 @@
-/dev/mapper/rl_kjhost-root  492G  486G  5.1G   99% /
-4597100669	/data/silo/flink/f1
-25402387672	/data/silo/flink/f2
-194164890481	/data/silo/flink/f3
-152153387410	/data/silo/flink/f4

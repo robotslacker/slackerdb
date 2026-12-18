@@ -1,1 +1,0 @@
-prepared ct.a3 (upsert), state of sink.id a3 cleared

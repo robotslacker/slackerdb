@@ -1,1 +1,0 @@
-prepared ct.tb7 (upsert), state of sink.id tb7 cleared

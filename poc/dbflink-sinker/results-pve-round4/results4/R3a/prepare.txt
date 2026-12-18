@@ -1,1 +1,0 @@
-prepared ct.r3a (append), state of sink.id r3a cleared

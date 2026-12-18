@@ -1,6 +1,6 @@
-# dbflink-sinker 模块设计（讨论稿）
+# dbflink-sinker 模块设计
 
-状态：第 4 版（2026-12-14）。P0 验证完成（§8）；**P1 已实现**：exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；**P2 已实现**：按主键 upsert（§5、§14）；**P3 已完成**：性能度量与优化（§15）。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
+状态：第 5 版（2026-12-18）。P0–P3 全部完成，已在 master：P0 验证（§8）；P1 exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；P2 按主键 upsert（§5、§14）；P3 性能度量与优化（§15）；moraine 集群测试通过（§16）。P4 另行评审。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
 
 已定（2026-12-14）：
 
@@ -258,16 +258,16 @@ dbflink-sinker/
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | SQL 能力验证（§8） | ✅ |
-| P1 | 模块；exactly-once append（单机 + DuckLake）；DataStream + SQL；错误分类与重试；进发行包 | ✅（§13）；moraine 多节点验证待做 |
+| P1 | 模块；exactly-once append（单机 + DuckLake）；DataStream + SQL；错误分类与重试；进发行包 | ✅（§13）；moraine 集群验证通过（§16） |
 | P2 | upsert / changelog | ✅（§5、§14） |
-| P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | ✅（§15）；S3 上的集群度量待做 |
+| P3 | 性能：编码优化、提交耗时、集群写放大的度量与参数建议 | ✅（§15）；S3 上的集群吞吐见 §16 |
 | P4（可选） | 集群 append 零拷贝（`ducklake_add_data_files`）；Flink CDC Pipeline `DataSink` | 另行评审 |
 
 ## 12. 未决问题
 
-1. moraine 多节点集群（REST 模式）验证（测试方案见 `docs/DBFLINK-SINKER-CLUSTER-TEST.md`）：writer 连成员节点、提交者连另一个节点；提交中途换主；`25006` / `57P03` 的重试路径。
-2. 集群下数据写两次：本地 DuckLake 已度量（§15，写入吞吐不受影响，暂存文件要等维护清理）；S3 上的吞吐与成本待在 moraine 集群上度量，再决定是否做 P4 的零拷贝。
-3. upsert 的写入量：每个 checkpoint 一次 DELETE + INSERT，DuckLake 上会留下删除文件；更新频繁的大表靠 moraine 维护合并，待在集群上度量。
+1. ~~moraine 多节点集群（REST 模式）验证~~：已完成（§16）。writer 连成员、提交中途换主、`25006` / `57P03` 等重试路径都覆盖到了，结果一行不多、一行不少。
+2. 集群下数据写两次：S3 上的吞吐见 §16（追加约 20 万行/秒，4 个写入子任务）；暂存文件由默认维护在 1 小时后清理。是否做 P4 的零拷贝仍待评审。
+3. upsert 的写入量：集群上 upsert 2000 万变更 181 秒、upsert + 随机杀节点 1 小时都通过（§16），删除文件由默认维护合并。
 
 ## 13. P1 实现与测试（2026-12-14）
 
@@ -353,3 +353,14 @@ mvn -pl dbflink-sinker test -Dtest=SinkBenchmark -Dbench=true \
 - 编码与 COPY 流水并行（后台线程发上一批）：编码只占 COPY 耗时约 7%，收益不抵复杂度（异步错误处理、checkpoint 前等待）。
 - 服务端 COPY 优化（Appender 逐值 JNI、`validateBinaryColumnCounts` 先扫一遍载荷）：这是 sink 吞吐的真正上限，但在 dbserver 核心路径上、影响所有客户端，且没有明显的优化空间。**决定（2026-12-15）：不做**；需要更高吞吐就加大写入并行度。
 - 单机 `INSERT OR REPLACE`：upsert 提交本身只占很小一部分时间（100 万变更约 0.2 秒），没有必要。
+
+## 16. moraine 集群测试（2026-12-16 – 12-18）
+
+方案：`docs/DBFLINK-SINKER-CLUSTER-TEST.md`；结果：`docs/DBFLINK-SINKER-CLUSTER-RESULTS.md`。3 节点 moraine 集群（8 vCPU / 32 GB）、Flink 2.3.1 单独一台、S3 是单盘 MinIO（SILO），共 9 轮。
+
+- **结果**：最后一轮 7 个用例全部 PASS（追加、upsert、杀主 3 次、随机杀节点 15 次和 10 次），期间没有一次续约超时；主节点被杀后 30–33 秒换主，作业不失败。
+- **吞吐**（4 个写入子任务，不限速）：追加 5000 万行 246 秒（约 20 万行/秒，`max-rows` 50 万），checkpoint 10 秒时 318 秒；upsert 2000 万变更、500 万个 key 181 秒。
+- **改动**：第 3 轮两例各少 3–4 行，原因是暂存表的内联数据在集群上读不出来、提交却记成成功。sinker 因此对暂存 schema 关闭内联，并在提交时核对行数（§4.2，`df75454e`）；
+  根因在上游 DuckLake 和 moraine，已报告并修复或在修复中（结果文档"总结"）。
+- **运维**：对象存储只有一块盘时，自动合并会把写延迟推到约 1 秒，默认的租约时序（1 / 3 / 5 / 1 秒）会反复换主；测试环境用 3 / 20 / 30 / 10 秒。
+  这是集群配置，与 sinker 无关，写在手册第 17 章"租约时序"。

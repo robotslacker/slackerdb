@@ -1,2 +1,0 @@
-  retry  attempt 1 failed (57P03), retrying in 5 s: ERROR: The metadata service of database [lake] is not reachable now (the cluster may be failing over); retry or use another node. 
-prepared ct.mr3a (append), state of sink.id mr3a cleared

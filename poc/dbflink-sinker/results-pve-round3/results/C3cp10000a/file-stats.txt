@@ -1,3 +1,0 @@
-> SELECT table_name, file_count, file_size_bytes, delete_file_count, delete_file_size_bytes FROM ducklake_table_info('lake') WHERE table_name = 'c3cp10000a'
-table_name | file_count | file_size_bytes | delete_file_count | delete_file_size_bytes
-c3cp10000a | 441 | 1363177585 | 0 | 0
