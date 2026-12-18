@@ -570,3 +570,37 @@ f3 的 store 是第 4 轮的 `a00c87ed…` 写的 **format 14**，新扩展最�
 
 现场在 `poc/dbflink-sinker/results-pve-round5/`：`results5/{mr2a,mr2b,mr3a,mr3b}`、`results5.jsonl`、`run5.log`、
 `round5-node-{11,12,13}.log`（到 09:36）、`round5-journal-{11,12,13}.log`（自 00:40）、`round5-start.txt`、`blocker.txt`。
+
+## 第 6 轮：腾出 304 GB 后空闲观察 5 分钟仍失败，按文档停下（2026-12-18 10:28–10:34）
+
+按第 7 版方案（`6d435123`）做了第 0–2 步，第 2 步判定不满足，按文档停止；**第 3–5 步没有做**
+（对照 x2a、新构建 5c99c6d7…、sr2a/sr3a/sr3b/sb2/sb5/sb7/sc5 都没开始）。
+
+**第 0 步**：确认无作业（`jobs: []`）、runner 已停；n1–n3 `systemctl stop slackerdb`（systemd 状态 failed，进程已退）。
+SILO 上启动整轮 iostat `nohup iostat -t -x 5 > /root/iostat-round6.log`（10:17:21 起）。
+`silo-du-before.txt`：`df` 492G 总 / 486G 已用 / **5.1G 空闲（99%）**；f1 4,597,100,669；f2 25,402,387,672；
+f3 194,164,890,481；**f4 152,153,387,410**（比第 5 轮 1.5 亿行的数据量大得多，说明空闲时有东西在不停写）。
+
+**第 1 步（负责人腾空间）**：处理后 `df` 792G 总 / 488G 已用 / **304G 空闲（62%）**，f1–f4 都在、未迁移未删
+（`silo-du-after.txt`）；≥150 GB 要求满足。
+
+**第 2 步（第 5 轮扩展 6766d310… + f4，无作业）**：10:28:03 T0；node.conf 两处 f4、env P=f4、三台扩展 6766d310…；
+先起 n1（term 433 主），再 n2/n3；`alive` 三台都是 1326。
+
+| 时间 | f4 字节（`idle-f4-size.txt`） |
+| --- | --- |
+| 10:28:10 | 152,762,678,577 |
+| 10:33:11 | **155,812,739,818**（5 分钟 +3.05 GB） |
+
+- `idle-lease.txt`（journal since T0）：n11 **4 overdue / 2 halts**，n12 **6 / 3**，n13 **6 / 3**。
+- `role`：T0 时 n13 主 term 433（n11 433、n12 432）→ 10:34 变成 n13 主 term 441（n11 441、n12 440）：5 分钟 8 个 term。
+- SILO iostat（10:28–10:34，dm-0）平均 %util 25–46%，**每分钟最高约 100%**；w/s 18–36、wkB/s 7–23 MB/s —— 没有作业时
+  SILO 一直很忙。
+- **判定不满足**（有 `renewal overdue`、f4 持续变大）→ 按文档在第 2 步停下并把三台停掉（10:34），没有重启去“救”；
+  未做第 3 步对照 x2a，也未换新构建、未跑第 5 步用例。
+- 这说明空闲换主风暴**不是磁盘满造成的**（腾到 304 GB 空闲后 5 分钟仍然换主、写大 f4），第 5 轮复盘的“磁盘满导致”
+  不成立/不完整，需要研发进一步看。
+
+现场在 `poc/dbflink-sinker/results-pve-round6/`：`silo-du-before.txt`、`silo-du-after.txt`、`idle-start.txt`、
+`idle-f4-size.txt`、`idle-lease.txt`、`iostat-round6.log`（10:17–10:34）、`round6-idle-journal-{11,12,13}.log`
+（since T0）、`round6-node-{11,12,13}.log`、`round6-start.txt`、`round6-stop.txt`、`idle-obs.log`。
