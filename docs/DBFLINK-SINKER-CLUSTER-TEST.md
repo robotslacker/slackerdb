@@ -1,6 +1,163 @@
 # dbflink-sinker 集群测试方案（PVE 测试环境，moraine + SILO）
 
-状态：第 6 版（2026-12-18，第 5 轮改用新前缀 `f4`）。给执行测试的同事：第 4 轮已完成；**"第 5 轮"**按本版重做（第 1 次在换扩展时因 store format 被拦下，已回退，见结果文档）：新扩展打不开 `f3`，改用新前缀 `f4`，`f3` 不迁移、不动。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒；第 4 轮及以前前缀 `f3`，第 5 轮 `f4`），其余各节是参考。
+状态：第 7 版（2026-12-18，加了第 6 轮）。给执行测试的同事：第 5 轮已停（结果文档"第 5 轮（f4 + 修复扩展）进行中"），现在做**"第 6 轮"**一节：腾空间、空闲观察、对照，再换上合并后的 moraine 构建跑完剩下的用例。环境沿用第 3 轮（租约 2 / 6 / 10 / 3 秒）；前缀：第 4 轮及以前 `f3`，第 5、6 轮 `f4`，第 6 轮的对照 `f5`。其余各节是参考。
+
+## 第 6 轮：先查清第 5 轮的换主风暴，再换上合并后的 moraine 构建
+
+第 5 轮（结果文档"第 5 轮（f4 + 修复扩展）进行中"）：mr2a、mr2b、mr3a 的正确性全部通过，`ducklake_inlined_data`、`failed to find table entry` 都是 0；
+但集群随后陷入持续的租约超时换主（term 涨到 401），mr3b 的 precheck 失败。研发复核的结论：
+
+- **新扩展写得快得多**：mr2a 258 秒，第 4 轮同样的 R2a 3130 秒。SILO 的写入从约 3 MB/s 涨到 12–17 MB/s，
+  磁盘忙（20% 的采样 %util > 90%，mr3a 的 iowait 90 分位 95%，第 4 轮 3%）。
+- **租约和数据在同一个 SILO 上**：SILO 慢时续约超过 3 秒，主节点降级；降级时关 DuckDB 连接超过 5 秒，进程 halt、重启，再抢任期，如此循环。
+- **没有负载时还在继续**：02:03 之后没有作业，每台每小时仍有约 40 次超时；04:36 起 SILO 报 `minimum free drive threshold`（磁盘满了）。
+  空闲时是谁在写、为什么会写满，现有数据回答不了（空闲时段没有 SILO 的 iostat）。
+- 两个变量没有分开：第 4 轮 → 第 5 轮既换了扩展（早于 v0.11.0 → v0.11.0 + 修复），也从有 4 万多个快照的 `f3` 换到了空的 `f4`。
+
+这一轮按顺序做 4 件事：腾空间、空闲观察、对照、换合并后的构建跑完剩下的用例。**每一步的判定不满足就停下来交回，不要往下做。**
+
+**新构建**：fork 的 `slackerdb` 分支（`e13365a9`，moraine v0.11.0 之后 36 个提交，含已合并的 #668、#669、#672、#673）的 Linux x86-64 CI 构建，
+store format 仍是 16，可以直接打开 `f4`，不需要迁移。
+
+| 项 | 值 |
+| --- | --- |
+| 下载 | [moraine-v2.0.1-extension-linux_amd64](https://github.com/robotslacker/moraine/actions/runs/50203122362/artifacts/17186925321)（run 50203122362，需登录 GitHub）；负责人会放到 driver 的 `/root/moraine_fix/` |
+| zip 的 sha256 | `6353abf221c901a0e3968322567ac46a6243f1658874063d9d44b03ddc727d49`（198,148,892 字节） |
+| 解压后 `moraine.duckdb_extension` 的 sha256 | `5c99c6d76a8ca0a940f617d5e90d250121bd71aeeb1380fa9aea55a4203485cf`（242,294,790 字节） |
+
+新 zip 与第 5 轮的同名，放到 `/root/moraine_fix/` 后会覆盖第 5 轮的 zip；第 5 轮的扩展 3 台节点上都装着，第 3 步换下来时会备份成 `.round5`。
+
+各扩展的简称（下面都用这些名字）：
+
+| 简称 | sha256 前 16 位 | 是什么 | 节点上的文件 |
+| --- | --- | --- | --- |
+| 第 4 轮扩展 | `a00c87ed6c8c78fe` | 早于 v0.11.0，store format 14 | `moraine.duckdb_extension.round4` |
+| 第 5 轮扩展 | `6766d3108d180e41` | v0.11.0 + #668、#669 | 现在装着的；第 3 步备份为 `.round5` |
+| 新构建 | `5c99c6d76a8ca0a9` | 合并后的 `e13365a9` | 第 4 步装上 |
+
+**0. 停下来**：确认没有作业在跑（n4 上 `flink list -r`），runner 已停；然后先把 3 台都停掉，止住换主循环：
+
+```bash
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
+```
+
+在 SILO 上开一个贯穿整轮的 iostat（带时间戳），整轮结束再停：
+
+```bash
+ssh root@192.168.6.17 'nohup iostat -t -x 5 > /root/iostat-round6.log 2>&1 &'
+```
+
+**1. 腾空间**（负责人做）。先记下各前缀占的空间：
+
+```bash
+ssh root@192.168.6.17 'df -h /data/silo | tail -1; du -sb /data/silo/flink/* | sort -k2' | tee /root/flink-test/silo-du-before.txt
+```
+
+`f1`、`f2` 只是留着排查用的，可以删；`f3`（第 4 轮的回退）和 `f4`（第 5 轮）先留着。
+删的方法由负责人定，**不要直接删 `/data/silo` 下的目录**（见第 9 节）。删完再记一次：
+
+```bash
+ssh root@192.168.6.17 'df -h /data/silo | tail -1; du -sb /data/silo/flink/* | sort -k2' | tee /root/flink-test/silo-du-after.txt
+```
+
+判定：剩余空间至少 150 GB（3.1 节），否则不要往下做。`silo-du-before.txt` 里 `f4` 的大小一起交回：第 5 轮 3 个用例只写了 1.5 亿行，
+如果 `f4` 大得多，说明空闲时有东西在不停地写。
+
+**2. 空闲观察 30 分钟**（第 5 轮扩展，`f4`，不跑作业）。按第 5 轮第 1 步的顺序启动（n1 先，再 n2、n3），然后：
+
+```bash
+T0=$(date '+%F %T'); echo "$T0" > /root/flink-test/idle-start.txt
+role        # 只有一台 is primary；再到 n4 上 alive，3 台都返回快照号
+for i in 1 2 3 4 5 6; do echo "$(date +%T) $(ssh root@192.168.6.17 'du -sb /data/silo/flink/f4' | cut -f1)"; sleep 300; done | tee /root/flink-test/idle-f4-size.txt
+for ip in 11 12 13; do echo "192.168.6.$ip $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'renewal overdue'") $(ssh root@192.168.6.$ip "journalctl -u slackerdb --since '$T0' | grep -c 'Halting the process'")"; done | tee /root/flink-test/idle-lease.txt
+```
+
+判定：
+
+- 3 台的 `renewal overdue`、`Halting the process` 都是 0，`f4` 的大小基本不变：空闲风暴是磁盘满引起的，做第 3 步。
+- 有 `renewal overdue`，或 `f4` 在空闲时持续变大：**停下来**，3 台都停掉，交回 `idle-*.txt`、`/root/iostat-round6.log` 和 3 台
+  `journalctl -u slackerdb --since "$T0"`。
+
+**3. 对照：第 4 轮扩展 + 新前缀 `f5`**，跑一次与 mr2a 相同的用例，看"快 10 倍"和 SILO 打满是扩展带来的，还是空 catalog 带来的：
+
+```bash
+E=.duckdb/extensions/v2.0.1/linux_amd64
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  ssh $h "cp -n ~/$E/moraine.duckdb_extension ~/$E/moraine.duckdb_extension.round5; cp ~/$E/moraine.duckdb_extension.round4 ~/$E/moraine.duckdb_extension"
+  ssh $h "echo \$(hostname) \$(sha256sum ~/$E/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 a00c87ed6c8c78fe
+  ssh $h "sed -i 's#/flink/f4/#/flink/f5/#g' /opt/slackerdb/node.conf; grep -c '/flink/f5/' /opt/slackerdb/node.conf"   # 应为 2
+done
+sed -i 's/^P=f4 /P=f5 /' /root/flink-test/env.sh; . /root/flink-test/env.sh; echo $P   # f5
+```
+
+按第 5 轮第 1 步的顺序启动，`role` / `alive` 正常后，按第 4 节的固定步骤跑一个用例：
+
+| 用例 | 参数 | 表 / sink.id |
+|---|---|---|
+| X2 | 同第 4 轮 R2（`--parallelism 8 --writers 4 --max-rows 500000`，5000 万行） | `x2a` |
+
+记下耗时，以及用例期间 3 台的 `renewal overdue` 次数（`journalctl -u slackerdb --since <用例开始时间> | grep -c 'renewal overdue'`）。
+判定不分通过与否，结果用来对比：
+
+- 耗时接近 mr2a（258 秒）、SILO 同样打满：快和打满都是空 catalog 带来的，与扩展无关；
+- 耗时接近第 4 轮 R2a（3130 秒）、SILO 不忙：是 v0.11.0 以后的扩展写得更快、更重。
+
+做完把 3 台停掉。
+
+**4. 换上新构建，回到 `f4`**：
+
+```bash
+cd /root/moraine_fix
+sha256sum moraine-v2.0.1-extension-linux_amd64.zip      # 6353abf2…
+unzip -o moraine-v2.0.1-extension-linux_amd64.zip moraine.duckdb_extension
+sha256sum moraine.duckdb_extension                       # 5c99c6d7…
+E=.duckdb/extensions/v2.0.1/linux_amd64
+for ip in 11 12 13; do ssh root@192.168.6.$ip 'systemctl stop slackerdb'; done
+for ip in 11 12 13; do
+  h=root@192.168.6.$ip
+  scp -q moraine.duckdb_extension $h:$E/moraine.duckdb_extension
+  ssh $h "echo \$(hostname) \$(sha256sum ~/$E/moraine.duckdb_extension | cut -c1-16)"   # 3 台都应为 5c99c6d76a8ca0a9
+  ssh $h "sed -i 's#/flink/f5/#/flink/f4/#g' /opt/slackerdb/node.conf; grep -c '/flink/f4/' /opt/slackerdb/node.conf"   # 应为 2
+done
+sed -i 's/^P=f5 /P=f4 /' /root/flink-test/env.sh; . /root/flink-test/env.sh; echo $P   # f4
+```
+
+按第 5 轮第 1 步的顺序启动，`role` / `alive` 正常。n1 的 `node.log` 里出现 `migration required` 就停下来报告，不要迁移。
+
+**5. 跑的用例**，都按第 4 节的固定步骤；表名 / sink.id 前面加 `s`，与第 5 轮区分：
+
+| 用例 | 参数 | 次数 | 表 / sink.id | 看什么 |
+|---|---|---|---|---|
+| R2 | 同第 4 轮 R2 | 1 | `sr2a` | 与 mr2a、x2a 对比耗时和 SILO 负载 |
+| R3 | 同第 4 轮 R3 | 2 | `sr3a`、`sr3b` | 第 5 轮 mr3a 时开始出现风暴 |
+| B2 杀主节点 | 第 6 节 B2 | 1 | `sb2` | 换主时的提交冲突和重试 |
+| B5 随机杀节点 | 第 6 节 B5 | 1 | `sb5` | 同上，次数更多 |
+| B7 upsert + 随机杀节点 | 第 6 节 B7 | 1 | `sb7` | upsert 路径 |
+| C5 | 第 4 轮 C5 | 1 | `sc5` | 吞吐 |
+
+- 超时上限 2 小时。每个用例开始前除了第 4 节第 0 步的检查，再记一次 `size`（`f4` 的大小）。
+- 每个用例结束后记下：`logs <表> | grep -c "ducklake_inlined_data"`、`logs <表> | grep -c "failed to find table entry"`（都应当是 0），
+  `commit attempt N failed` 的次数，以及用例期间 3 台的 `renewal overdue` 次数。
+
+**6. 判定**：正确性与第 4 轮第 3 步相同（verify `RESULT PASS`；有 `Row count mismatch` 或少行时按那里的步骤保留现场）。另外：
+
+- 没有 chaos 的 R2、R3 期间，`renewal overdue` 应当是 0。有的话照常跑完这个用例，但交回时标出来，并附 SILO 同一时段的 iostat。
+- precheck 失败（集群不可用）就停下来，不要重启节点去"救"，3 台停掉后交回。
+- C5 吞吐与第 4 轮对比，低 20% 以上记下来报告，不算失败。
+
+**7. 回退**：3 台停掉，扩展换回 `.round4`、`node.conf` 的前缀改回 `f3`（`sed -i 's#/flink/f4/#/flink/f3/#g'`）、`env.sh` 的 `P` 改回 `f3`。
+第 4 轮扩展打不开 `f4`，所以前缀一定要一起换回。
+
+**8. 交回**：结果放在 `poc/dbflink-sinker/results-pve-round6/`：
+
+- `silo-du-before.txt`、`silo-du-after.txt`、`idle-start.txt`、`idle-f4-size.txt`、`idle-lease.txt`；
+- `x2a` 和第 5 步各用例的结果（按第 8 节）；
+- SILO 的 `/root/iostat-round6.log`（整轮），3 台整轮的 `journalctl -u slackerdb` 和 `node.log`；
+- 版本：3 步各自用的扩展 sha256 和前缀。
+
+---
 
 ## 第 5 轮：换上修复了内联缺陷的 moraine 扩展（第 4 轮全部做完之后再开始）
 
