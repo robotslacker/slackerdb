@@ -114,6 +114,7 @@ mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*Inte
 | 2026-12-17 | 第 3 节问题 11：分区表按根表同步，publication 按根表发布；ATTACH/DETACH/删分区/TRUNCATE 单个分区流里没有，比对目录暂停（第 19 节） |
 | 2026-12-17 | 集群（第二阶段）：PG → DuckLake 用例与两节点换主；修了 DuckLake 上 PG 的 UPDATE 被当成改主键、改主键丢 TOAST 值、旧主节点占着复制槽新主节点接不上（第 20 节） |
 | 2026-12-17 | dbdesk（第三阶段）：两节点集群上 PG 作业的浏览器验收通过；PG 作业不再显示 GTID、失败的 DDL，重新同步的确认说明按源库类型给出（第 21 节） |
+| 2026-12-17 | 文档（第四阶段）：用户手册第 21 章（中英文）补 PostgreSQL：能力与边界、PG 18 准备清单（参数、账号、属主/DBA 预建两种做法、生成列、行标识）、快速开始、表结构变化、复制槽与 WAL 保留、源库主备切换、集群里的槽接管、排查、限制；PDF 构建无警告 |
 | 2026-12-17 | 第 3 节问题 10：生成列不进目标；发现无主键表/主键是生成列的表加进 publication 后，PG 18 会拒绝源库上的 UPDATE/DELETE，改为启动前拒绝；DROP EXPRESSION 能跟随（第 18 节） |
 
 ## 8. 全类型对比结果（修复前，2026-12-17）

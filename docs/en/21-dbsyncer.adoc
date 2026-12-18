@@ -4,12 +4,12 @@
 dbsyncer is built into dbserver. It keeps the instance database in step with a source database:
 
 * sources: MySQL 8.4 (ROW binlog) or PostgreSQL 18 (logical replication);
-* method: one full snapshot, then a continuous stream of `INSERT`, `UPDATE` and `DELETE`; MySQL DDL in the binlog is applied too;
+* method: one full snapshot, then a continuous stream of `INSERT`, `UPDATE` and `DELETE`; MySQL DDL in the binlog is applied too, and PostgreSQL table changes are followed with the affected columns read back from the source;
 * target: the embedded DuckDB on a single node, or DuckLake in a moraine cluster, where it runs on the primary only and resumes by itself after a primary change.
 
 What to sync is described in one YAML file. Jobs are started, stopped and watched through the `/dbsyncer/*` endpoints on the management port, or on the **Data Sync** page in dbdesk.
 
-This chapter covers MySQL 8.4: preparing the source, a quick start, clusters, dbdesk and troubleshooting. Every YAML key, the endpoint details, type mapping and DDL handling are in link:../../dbsyncer/README.md[dbsyncer/README.md] (Chinese).
+This chapter covers MySQL 8.4 and PostgreSQL 18 sources: preparing the source, a quick start, PostgreSQL schema changes and replication slots, clusters, dbdesk and troubleshooting. Every YAML key, the endpoint details, type mapping and the finer points of DDL handling are in link:../../dbsyncer/README.md[dbsyncer/README.md] (Chinese).
 
 [[dbsyncer-capabilities]]
 === Capabilities and limits
@@ -28,19 +28,24 @@ This chapter covers MySQL 8.4: preparing the source, a quick start, clusters, db
 | The checkpoint commits in the same transaction as the target data: after a restart, a lost connection or a primary change, sync continues from the checkpoint with nothing lost and nothing applied twice. A failed write never moves the checkpoint; when the retries run out the job pauses until someone looks at it.
 
 | Checkpoint
-| With GTID on the source, the job resumes from the set of applied GTIDs, so after a source failover you point the job at the new source and start it again. Without GTID it resumes from a binlog file and position, which is valid only on the server that wrote it.
+| MySQL: with GTID on the source, the job resumes from the set of applied GTIDs, so after a source failover you point the job at the new source and start it again. Without GTID it resumes from a binlog file and position, which is valid only on the server that wrote it.
+PostgreSQL: the job resumes from an LSN, and its replication slot keeps the WAL after the checkpoint on the source. The slot is a `failover` slot by default, so once it is synchronized to a physical standby the job also survives a source failover (<<dbsyncer-pg-slots>>).
 
 | Types
-| Every MySQL type maps to a target type, and the snapshot and the change stream produce the same value (checked type by type). `DECIMAL` wider than 38 digits is stored as exact text.
+| Every MySQL type and every PostgreSQL built-in type (including arrays, `jsonb`, ranges, domains and enums) maps to a target type, and the snapshot and the change stream produce the same value (checked type by type). `DECIMAL`/`numeric` wider than 38 digits is stored as exact text. A PostgreSQL `numeric` `NaN` or `Infinity` does not fit a DuckDB DECIMAL; the job pauses when it meets one.
 
 | DDL
-| `ALTER TABLE` adding, dropping, modifying (including `FIRST`/`AFTER`) and renaming columns, and `CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE`, are applied automatically. DDL run on the source while the job was stopped is replayed in order when it resumes.
+| MySQL: `ALTER TABLE` adding, dropping, modifying (including `FIRST`/`AFTER`) and renaming columns, and `CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE`, are applied automatically. DDL run on the source while the job was stopped is replayed in order when it resumes.
+PostgreSQL: logical replication carries no DDL. Added, dropped, retyped and renamed columns are followed automatically, and columns whose values may have been rewritten are read back from the source by primary key. Changes that cannot be followed, such as a renamed or dropped table or a changed primary key, pause the job (<<dbsyncer-pg-ddl>>).
 
 | Large transactions
 | A source transaction larger than `batch.maxBufferedBytes` spills to a temporary file and still commits as one target transaction.
 
 | Tables without a primary key
-| Supported: UPDATE and DELETE find one row by its full before-image. Many updates on a large table are slow; add a key, or set `primaryKey` in the configuration.
+| Supported: UPDATE and DELETE find one row by its full before-image (on PostgreSQL the job sets `REPLICA IDENTITY FULL` on these tables). Many updates on a large table are slow; add a key, or set `primaryKey` in the configuration.
+
+| PostgreSQL partitioned tables
+| Synced through the partition root as one target table. New partitions and `TRUNCATE` of the root sync as usual. Attaching, detaching or dropping a partition that holds rows, and `TRUNCATE` of a single partition, never appear in the replication stream; the job finds them by comparing the source catalog, pauses, and needs a resync.
 
 | Clusters
 | moraine clusters only, with dbsyncer running on the primary. Direct mode (no primary) is not supported.
@@ -92,6 +97,67 @@ GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- recommended: check for long statem
 * With `binlog_do_db`/`binlog_ignore_db` on the source, the synced databases must be allowed; otherwise the job fails at start.
 * Keep the source and dbserver clocks in sync (NTP): lag in seconds subtracts the source commit time from dbserver's clock (PostgreSQL sources too).
 
+[[dbsyncer-pg-prepare]]
+=== PostgreSQL 18 checklist
+
+Source `postgresql.conf` (changing `wal_level` needs a restart):
+
+[source,ini]
+----
+wal_level = logical
+max_replication_slots = 10        # one per job, plus one more while a resync runs (temporary slot)
+max_wal_senders = 10              # the same, plus whatever physical standbys use
+max_slot_wal_keep_size = 50GB     # recommended: caps the WAL a slot keeps while a job is stopped (<<dbsyncer-pg-slots>>)
+----
+
+In `pg_hba.conf` the sync user only needs to reach the application database: logical replication connections are matched by database name, not by the `replication` keyword.
+
+Check:
+
+[source,sql]
+----
+SELECT version();
+SHOW wal_level;
+SHOW max_replication_slots;
+SHOW max_wal_senders;
+----
+
+Sync user:
+
+[source,sql]
+----
+CREATE ROLE sync_user LOGIN REPLICATION PASSWORD '...';
+GRANT USAGE ON SCHEMA app TO sync_user;
+GRANT SELECT ON ALL TABLES IN SCHEMA app TO sync_user;
+GRANT pg_read_all_stats TO sync_user;      -- recommended: tells whether an idle source is caught up
+----
+
+A job needs a publication (it decides which tables' changes enter the replication stream), and tables without a primary key need `REPLICA IDENTITY FULL`. Both require the **table owner**; `REPLICATION` and `SELECT` are not enough. Pick one of:
+
+. **The sync user owns the tables** (or is a member of the owner role, and has `CREATE` on the database): the job creates and maintains the publication for its tables and sets `FULL` on tables without a key.
+. **A DBA prepares them and the sync user stays read-only** (recommended for production): the table owner or a superuser runs
++
+[source,sql]
+----
+-- or FOR TABLES IN SCHEMA app; with partitioned tables add
+-- WITH (publish_via_partition_root = true)
+CREATE PUBLICATION sync_pub FOR TABLE app.orders, app.order_items;
+-- tables without a primary key only
+ALTER TABLE app.audit_log REPLICA IDENTITY FULL;
+----
++
+and the connection sets `replication.publication: sync_pub`.
+
+At start the job compares first and changes nothing when the setup is already sufficient. When it is not and the user lacks the privileges, the job fails and the error contains the exact statements for the DBA. A DBA's publication may include other tables; the job only ever adds tables to it, never removes any (another subscriber may share it). The publication must publish `insert, update, delete, truncate`, with no row filter and no column list.
+
+Also:
+
+* The source must be PostgreSQL 18.
+* Generated columns are not synced. A table whose primary key contains a generated column, or a table without a primary key that has generated columns, is refused: under PostgreSQL 18, once such a table is in a publication, the source rejects its UPDATE and DELETE. Add a primary key without generated columns, or leave the table out of the job.
+* When `primaryKey` in the configuration makes a keyed table use other columns, those columns must be in the table's replica identity (`REPLICA IDENTITY FULL`, or `USING INDEX` on a unique index over them); otherwise the job refuses to start, because PostgreSQL sends only the replica identity columns with a DELETE.
+* Do not change a table's `REPLICA IDENTITY` while the job runs.
+* Keep the source and dbserver clocks in sync (NTP).
+
 [[dbsyncer-quickstart]]
 === Quick start
 
@@ -141,7 +207,108 @@ curl -s $BASE/jobs/shop_orders               # state, checkpoint, lag
 
 Step 3 can also be done on the dbdesk **Data Sync** page, see <<dbsyncer-dbdesk>>.
 
+A PostgreSQL source is configured the same way, with `type: postgres`; tables are matched as `schema.table`:
+
+[source,yaml]
+----
+connections:
+  app:
+    type: postgres
+    url: jdbc:postgresql://10.0.0.6:5432/appdb
+    username: sync_user
+    password: "..."
+    replication:
+      publication: sync_pub       # set it when a DBA created it; otherwise one is derived from the job name and maintained
+jobs:
+  - name: app_orders
+    source: app
+    target: lake
+    mode: snapshot+cdc
+    tables:
+      include:
+        - match: "app.orders"
+        - match: "app.order_items"
+----
+
+On its first start the job creates a replication slot on the source (named after the job, `sdb_slot_<job name>`). The snapshot reads the tables through a snapshot exported by a temporary replication slot, and the stream starts at that slot's position, so the two line up exactly. Creating the temporary slot waits for the transactions running at that moment to finish: with a long transaction on the source, the snapshot waits until it commits or rolls back.
+
 A job goes through `STARTING`, `SNAPSHOT` and `STREAMING`. `PAUSED` means a write or a DDL failed and the job waits for someone; `FAILED` means it cannot continue (for example, the binlog it needs was purged). See `lastError`.
+
+[[dbsyncer-pg-ddl]]
+=== PostgreSQL schema changes
+
+PostgreSQL logical replication carries no DDL, and `ADD COLUMN ... DEFAULT` or `ALTER COLUMN TYPE ... USING` rewrite existing rows without producing any row change. The job therefore compares the table definition at the checkpoint with the source's current one. When they differ it runs, in **one target transaction**: the target table change, the source transaction that carried the change, a **backfill** by primary key of every column whose values may have been rewritten (read from the source), and the new definition with the checkpoint. A failure rolls all of it back and the next start does it again.
+
+[cols="1,2",options="header"]
+|===
+| Change on the source | Handling
+
+| Adding (including with a default), dropping, retyping (including `USING`) or renaming a column, dropping and re-adding a column
+| Followed; columns whose values may have changed are backfilled. Only widening a type modifier (a longer `varchar` and so on) skips the backfill
+
+| A change on a table that has no inserts, updates or deletes
+| The source catalog is compared every `replication.schemaCheckIntervalMs` (60 s by default). On a difference the job writes a logical decoding message on the source (`pg_logical_emit_message`, not stored in any table) and follows the change when the stream reaches it
+
+| A change made while the job was stopped
+| Compared once before resuming, as above
+
+| A renamed or dropped table, a changed primary key, a rewritten or retyped key column, a table without a primary key that needs a backfill
+| The job pauses (`PAUSED`); `lastError` names the table and the reason, and the checkpoint stays before the change. Resync to continue
+
+| A new table
+| Not picked up automatically: change the job configuration, then resync
+|===
+
+* A backfill reads the whole column from the source and writes it to the target: one `ADD COLUMN ... DEFAULT` on a large table is a full read and write, and the job's writes wait for it.
+* After a pause, do not fix the target table by hand and start again: the rows the DDL rewrote have no row changes, so they cannot be recovered that way. Resync.
+* `ALTER COLUMN TYPE ... USING` to the same type and modifier (for example `int` to `int USING a * 2`) looks the same in the catalog and in the stream, and goes unnoticed.
+
+[[dbsyncer-pg-slots]]
+=== PostgreSQL replication slots and failover
+
+**Slots keep WAL**: while a job is stopped, paused or behind, its replication slot keeps the WAL after the checkpoint on the source. Two settings invalidate a slot:
+
+[cols="1,1,3",options="header"]
+|===
+| Setting | Reason | Description
+
+| `max_slot_wal_keep_size`
+| `wal_removed`
+| Once a slot keeps more WAL than this, the next checkpoint removes the WAL and the slot is invalidated. The default `-1` means no limit, and the disk may fill up. Set a limit from the longest time a job may be stopped times the WAL rate
+
+| `idle_replication_slot_timeout` (new in PostgreSQL 18)
+| `idle_timeout`
+| A slot that has been inactive longer than this is invalidated at the next checkpoint. The default `0` means never
+|===
+
+An invalidated slot can no longer deliver the changes after the checkpoint: the job fails at start or on reconnect, with the reason and a hint to resync. A resync drops the invalidated slot and creates a new one. When a slot already keeps more WAL than the limit (the next checkpoint will invalidate it), the job logs a WARN at start. To see the slots:
+
+[source,sql]
+----
+SELECT slot_name, active, wal_status, safe_wal_size, invalidation_reason,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained
+FROM pg_replication_slots;
+----
+
+Remove a job you no longer need from the configuration and reload it: a stopped job's derived replication slot and publication are dropped right away, a running one's when you stop it (a publication or slot named in the configuration is never dropped). A job that is only stopped keeps its slot, and the slot keeps WAL.
+
+**Source failover**: logical replication slots exist only on the primary. The job creates its slot with `failover` (`replication.failover: false` turns it off). With slot synchronization on the physical standby, the promoted standby has the same slot, and the job resumes from its checkpoint without a resync:
+
+[source,ini]
+----
+# standby
+sync_replication_slots = on
+hot_standby_feedback = on
+primary_slot_name = 'standby1'             # the standby's physical slot on the primary
+primary_conninfo = '... dbname=postgres'   # must include dbname
+
+# primary (strongly recommended)
+synchronized_standby_slots = 'standby1'
+----
+
+* `synchronized_standby_slots` makes the job receive only WAL the standby already has. Without it, the job may write a transaction to the target that never reached the standby, and after the failover the target has rows the source lacks.
+* List several hosts and require the primary in the URL, so the reconnect lands on the new primary: `jdbc:postgresql://pg1:5432,pg2:5432/appdb?targetServerType=primary`. Make `reconnect.maxAttempts × reconnect.intervalMs` longer than a failover takes.
+* Check on the standby that the slot is synchronized: `SELECT slot_name, synced FROM pg_replication_slots;` (`synced = t`). If the failover happens before the slot reaches the standby, the new primary has no such slot and the job fails with a hint to resync.
 
 [[dbsyncer-cluster]]
 === Clusters
@@ -153,6 +320,7 @@ Every node of a moraine cluster (<<cluster-chapter>>) uses the same `plugin-dbsy
 * in tests, writing resumed 5–9 seconds after a primary change, and the changes made in between caught up with nothing lost or duplicated;
 * the target is DuckLake, which has no primary key constraints: dbsyncer folds each batch into net changes per key and writes one `DELETE` and one `INSERT` per table. Jobs with a snapshot check the number of deleted rows and pause if the target no longer matches the checkpoint, rather than moving on silently;
 * DuckLake data inlining stays on, so small transactions are still written as inlined data.
+* PostgreSQL sources: only one connection can read a replication slot. When the old primary is frozen (a suspended process, a long GC pause, a network partition), its replication connection stays open until the source's `wal_sender_timeout` (60 s by default). The new primary terminates a connection of the same job that holds the slot and connects at once (the same user has the right to). A slot held by another program is left alone; after the retries the job fails, and the error names the holder's PID and address.
 
 Manage jobs on the primary. To find it, read `GET /cluster` on any node's management port:
 
@@ -194,6 +362,27 @@ Connect dbdesk to the instance with its management port. The **Data Sync** menu 
 | The snapshot does not start; the log mentions long statements
 | A statement on the source has run longer than `snapshot.longQueryGuardSeconds`, so the lock is postponed. Wait for it or change the setting; after the lock attempts run out the job fails and lists those statements.
 
+| A PostgreSQL snapshot does not start; the log says `creating temporary slot ... waits for transactions`
+| A long transaction is running on the source, and the temporary slot waits for it. Find it in `pg_stat_activity` (the earliest `xact_start`) and wait for it or end it.
+
+| A PostgreSQL job pauses saying the source table definition changed
+| A change that cannot be followed (renamed or dropped table, changed primary key, ...), see <<dbsyncer-pg-ddl>>. Resync.
+
+| A PostgreSQL job pauses saying a partition was attached, detached or truncated
+| Those rows are not in the replication stream; see "PostgreSQL partitioned tables" under capabilities. Resync.
+
+| A PostgreSQL job fails saying the replication slot was invalidated (`wal_removed`, `idle_timeout`) or does not exist
+| The WAL after the checkpoint can no longer be read, see <<dbsyncer-pg-slots>>. Resync, and raise `max_slot_wal_keep_size` or keep jobs from staying stopped that long.
+
+| A PostgreSQL job fails saying the replication slot is in use
+| Another program reads the job's slot (the error gives its PID and `application_name`). Stop it and start the job.
+
+| A PostgreSQL job fails with `CREATE PUBLICATION`/`ALTER TABLE` statements in the error
+| The sync user lacks privileges. Ask the DBA to run the statements in the error, see <<dbsyncer-pg-prepare>>.
+
+| WAL fills the PostgreSQL source's disk
+| The slot of a stopped job still keeps WAL (see `retained` from the query in <<dbsyncer-pg-slots>>). Start that job, or remove it from the configuration and reload; set `max_slot_wal_keep_size` from now on.
+
 | In a cluster, the job pauses saying keys are missing from the target
 | The target no longer matches the checkpoint (something else wrote to the table). Stop the job and resync.
 
@@ -206,7 +395,8 @@ dbsyncer log lines start with `[DBSYNCER]`, and lines about one job with `[DBSYN
 [[dbsyncer-limits]]
 === Limits
 
-* Source versions: MySQL must be the 8.4 series, PostgreSQL must be 18. For preparing and using PostgreSQL sources see link:../../dbsyncer/README.md[dbsyncer/README.md].
+* Source versions: MySQL must be the 8.4 series, PostgreSQL must be 18.
+* PostgreSQL: new tables are not picked up automatically; `ALTER COLUMN TYPE ... USING` to the same type and modifier goes unnoticed; a partitioned table whose old partitions are dropped regularly needs a resync after every drop.
 * Resync works on a whole job; one table cannot be reloaded on its own.
 * Clusters: moraine only (with a primary). Jobs cannot be managed on a member, and dbdesk shows the primary's address but cannot switch to it.
 * Only dbsyncer may write to its target tables.

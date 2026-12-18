@@ -4,13 +4,13 @@
 dbsyncer 内置在 dbserver 里，把源库的变更持续同步到当前实例的实例库：
 
 * 源库：MySQL 8.4（ROW binlog）或 PostgreSQL 18（逻辑复制）；
-* 方式：先做一次全量快照，再持续应用增量的 `INSERT`、`UPDATE`、`DELETE`；MySQL 的 DDL 也随 binlog 自动应用；
+* 方式：先做一次全量快照，再持续应用增量的 `INSERT`、`UPDATE`、`DELETE`；MySQL 的 DDL 随 binlog 自动应用，PostgreSQL 的表结构变化自动跟随并从源库回填；
 * 目标：单机是内嵌 DuckDB；moraine 集群是 DuckLake，只在主节点运行，换主后自动续传。
 
 同步要求写在一份 YAML 里，用管理口的 `/dbsyncer/*` 接口或 dbdesk 的"数据同步"页启动、停止、查看。
 
-本章讲 MySQL 8.4 的使用：源库准备、快速开始、集群、dbdesk 操作、监控与排查。YAML 的全部字段、接口细节、
-类型映射和 DDL 行为见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
+本章讲 MySQL 8.4 与 PostgreSQL 18 源库的使用：源库准备、快速开始、PostgreSQL 的结构变化与复制槽、集群、dbdesk 操作、监控与排查。
+YAML 的全部字段、接口细节、类型映射和 DDL 行为的细节见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
 
 [[dbsyncer-capabilities]]
 === 能力与边界
@@ -29,19 +29,24 @@ dbsyncer 内置在 dbserver 里，把源库的变更持续同步到当前实例�
 | 检查点与目标数据在同一个事务里提交：重启、断线、换主后从检查点继续，不丢、不重。写入失败不推进检查点，重试用尽就暂停作业等人处理。
 
 | 检查点
-| 源库开了 GTID 时按已应用的 GTID 集合续传，源库主从切换后改连新主库即可接上；没开 GTID 时按 binlog 文件和位置续传，只对原来那台源库有效。
+| MySQL：源库开了 GTID 时按已应用的 GTID 集合续传，源库主从切换后改连新主库即可接上；没开 GTID 时按 binlog 文件和位置续传，只对原来那台源库有效。
+PostgreSQL：按 LSN 续传，复制槽在源库上保留检查点之后的 WAL；槽默认设 `failover`，同步到物理备库后，源库主备切换也能续传（<<dbsyncer-pg-slots>>）。
 
 | 类型
-| 所有 MySQL 类型都有对应的目标类型；快照读到的值与增量读到的值相同（逐类型验证）。精度超过 38 位的 `DECIMAL` 存为精确文本。
+| 所有 MySQL 类型、PostgreSQL 的内置类型（含数组、`jsonb`、范围、域、枚举）都有对应的目标类型；快照读到的值与增量读到的值相同（逐类型验证）。精度超过 38 位的 `DECIMAL`/`numeric` 存为精确文本；PostgreSQL 的 `numeric` 值 `NaN`/`Infinity` 放不进 DuckDB 的 DECIMAL，遇到时作业暂停。
 
 | DDL
-| `ALTER TABLE` 的加列、删列、改列（含 `FIRST`/`AFTER`）、改名，`CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE` 自动应用；作业停止期间源库执行的 DDL 在续传时按顺序重放。
+| MySQL：`ALTER TABLE` 的加列、删列、改列（含 `FIRST`/`AFTER`）、改名，`CREATE`/`RENAME`/`DROP`/`TRUNCATE TABLE` 自动应用；作业停止期间源库执行的 DDL 在续传时按顺序重放。
+PostgreSQL：逻辑复制不传 DDL。加列、删列、改类型、改列名自动跟随，值可能被改写的列按主键从源库回填；改表名、删表、主键变化等跟随不了的暂停作业（<<dbsyncer-pg-ddl>>）。
 
 | 大事务
 | 单个源事务超过 `batch.maxBufferedBytes` 时溢出到临时文件，仍在一个目标事务里提交。
 
 | 无主键表
-| 支持：UPDATE/DELETE 按整行前镜像定位一行。大表上大量更新会慢，建议加主键或在配置里指定 `primaryKey`。
+| 支持：UPDATE/DELETE 按整行前镜像定位一行（PostgreSQL 上模块给这些表设 `REPLICA IDENTITY FULL`）。大表上大量更新会慢，建议加主键或在配置里指定 `primaryKey`。
+
+| PostgreSQL 分区表
+| 按分区根表同步成一张目标表。新建分区、`TRUNCATE` 根表照常同步；`ATTACH`/`DETACH`/删除有数据的分区、`TRUNCATE` 单个分区在复制流里没有，模块比对源库目录发现后暂停作业，需要重新同步。
 
 | 集群
 | 只支持 moraine 集群：dbsyncer 只在主节点运行。直连模式（没有主节点）不支持。
@@ -93,6 +98,68 @@ GRANT PROCESS ON *.* TO 'sync_user'@'%';   -- 建议：快照加锁前检查长�
 * 源库配置了 `binlog_do_db`/`binlog_ignore_db` 时，被同步的库必须在允许范围内，否则作业启动时报错。
 * 源库和 dbserver 的时钟要同步（NTP）：落后秒数用源库提交时间和 dbserver 本机时间相减（PostgreSQL 源库同样如此）。
 
+[[dbsyncer-pg-prepare]]
+=== PostgreSQL 18 准备清单
+
+源库 `postgresql.conf`（改 `wal_level` 要重启）：
+
+[source,ini]
+----
+wal_level = logical
+max_replication_slots = 10        # 每个作业 1 个，重新同步期间再多 1 个（临时槽）
+max_wal_senders = 10              # 同上，另加物理备库用的
+max_slot_wal_keep_size = 50GB     # 建议：作业停着时复制槽保留的 WAL 上限，防止磁盘被占满（<<dbsyncer-pg-slots>>）
+----
+
+`pg_hba.conf` 里同步账号能连业务库即可：逻辑复制连接按库名匹配，不需要 `replication` 那一行。
+
+确认：
+
+[source,sql]
+----
+SELECT version();
+SHOW wal_level;
+SHOW max_replication_slots;
+SHOW max_wal_senders;
+----
+
+同步账号：
+
+[source,sql]
+----
+CREATE ROLE sync_user LOGIN REPLICATION PASSWORD '...';
+GRANT USAGE ON SCHEMA app TO sync_user;
+GRANT SELECT ON ALL TABLES IN SCHEMA app TO sync_user;
+GRANT pg_read_all_stats TO sync_user;      -- 建议：源库空闲时判断是否已追平
+----
+
+作业要一个 publication（决定哪些表的变更进入复制流），没有主键的表还要 `REPLICA IDENTITY FULL`。这两件事都要求**表的属主**，
+`REPLICATION` 和 `SELECT` 不够。两种做法任选其一：
+
+. **同步账号是表的属主**（或属主角色的成员，并有库的 `CREATE` 权限）：publication 由模块按作业的表自动建、自动维护，无主键表自动设 `FULL`。
+. **DBA 事先建好，同步账号只读**（推荐给生产库）：由表属主或超级用户执行
++
+[source,sql]
+----
+-- 或 FOR TABLES IN SCHEMA app；有分区表时加 WITH (publish_via_partition_root = true)
+CREATE PUBLICATION sync_pub FOR TABLE app.orders, app.order_items;
+-- 只对没有主键的表
+ALTER TABLE app.audit_log REPLICA IDENTITY FULL;
+----
++
+再在连接里配置 `replication.publication: sync_pub`。
+
+启动时模块先比对，够用就不做任何修改；不够又没有权限时，作业 `FAILED`，错误里给出要请 DBA 执行的完整语句。DBA 建的 publication 可以多包含别的表；
+模块只往里加表、从不删表（它可能和别的订阅共用）。publication 必须发布 `insert, update, delete, truncate`，不能带行过滤或列清单。
+
+其他要求：
+
+* 源库必须是 PostgreSQL 18。
+* 有生成列时：生成列不同步。主键含生成列的表、带生成列的无主键表会被拒绝（PG 18 规定表进了 publication 后，行标识里有未发布的生成列时源库会拒绝这张表的 UPDATE/DELETE）；改法是加一个不含生成列的主键，或把表排除出作业。
+* 在配置里用 `primaryKey` 把有主键的表改成按别的列定位时，这些列必须在表的行标识里（`REPLICA IDENTITY FULL`，或 `USING INDEX` 指向这些列上的唯一索引），否则拒绝启动：PG 的 DELETE 只带行标识列。
+* 作业运行期间不要改动表的 `REPLICA IDENTITY`。
+* 源库和 dbserver 的时钟要同步（NTP）。
+
 [[dbsyncer-quickstart]]
 === 快速开始
 
@@ -142,8 +209,115 @@ curl -s $BASE/jobs/shop_orders               # 状态、检查点、落后秒数
 
 也可以在 dbdesk 的"数据同步"页完成第 3 步，见 <<dbsyncer-dbdesk>>。
 
+PostgreSQL 源库的连接写法相同，`type: postgres`，表名按 `schema.table` 匹配：
+
+[source,yaml]
+----
+connections:
+  app:
+    type: postgres
+    url: jdbc:postgresql://10.0.0.6:5432/appdb
+    username: sync_user
+    password: "..."
+    replication:
+      publication: sync_pub       # DBA 预建时填；不填时按作业名自动派生并自动维护
+jobs:
+  - name: app_orders
+    source: app
+    target: lake
+    mode: snapshot+cdc
+    tables:
+      include:
+        - match: "app.orders"
+        - match: "app.order_items"
+----
+
+作业首次启动时在源库建复制槽（名字按作业名派生，`sdb_slot_<作业名>`），快照从一个临时复制槽导出的快照读表，增量从同一个位置开始，两者严格对齐。
+建临时槽要等此刻正在运行的事务结束：源库上有长事务时，快照会一直等到它提交或回滚。
+
 作业状态依次是 `STARTING`、`SNAPSHOT`、`STREAMING`（增量同步中）。`PAUSED` 表示写入或 DDL 失败、等人处理；
 `FAILED` 表示无法继续（例如 binlog 已被清理），看 `lastError`。
+
+[[dbsyncer-pg-ddl]]
+=== PostgreSQL 的表结构变化
+
+PostgreSQL 的逻辑复制不传 DDL，而且 `ADD COLUMN ... DEFAULT`、`ALTER COLUMN TYPE ... USING` 会改掉已有行的值，却不产生行变更。
+所以模块比对"检查点时刻的源表结构"与源库现在的结构，发现变化后在**一个目标事务**里改目标表、写入带变化的源事务、
+按主键从源库**回填**值可能被改写的列、保存新结构和检查点。中途失败整体回滚，重启后重来一次。
+
+[cols="1,2",options="header"]
+|===
+| 源库上的变化 | 处理
+
+| 加列（含带默认值的）、删列、改类型（含 `USING`）、改列名、删一列再加回
+| 自动跟随；值可能被改写的列回填。只放宽类型修饰（`varchar` 加长等）不回填
+
+| 表上一直没有增删改时的结构变化
+| 每 `replication.schemaCheckIntervalMs`（默认 60 秒）比对一次源库目录，发现后在源库写一条逻辑解码消息（`pg_logical_emit_message`，不进任何表），复制流读到它时跟随
+
+| 作业停止期间的结构变化
+| 续传前比对一次，同上
+
+| 改表名、删表、主键变化、主键列被改写或改类型、无主键表上需要回填
+| 暂停（`PAUSED`），`lastError` 说明哪张表、为什么，检查点停在变化之前；重新同步后恢复
+
+| 新建表
+| 不会自动纳入：修改作业配置后重新同步
+|===
+
+* 回填要整列读源表、整列写目标表：大表上一次 `ADD COLUMN ... DEFAULT` 就是一次全表读写，期间这个作业的写入停顿。
+* 暂停后不要手工修目标表再启动：DDL 改掉的已有行没有行变更，补不回来，要重新同步。
+* 同类型、同修饰的 `ALTER COLUMN TYPE ... USING`（例如 `int` 改成 `int USING a * 2`）在目录和流里都看不出来，发现不了。
+
+[[dbsyncer-pg-slots]]
+=== PostgreSQL 的复制槽与主备切换
+
+**复制槽保留 WAL**：作业停着、暂停或落后时，复制槽让源库一直保留检查点之后的 WAL。两个参数会让槽失效：
+
+[cols="1,1,3",options="header"]
+|===
+| 参数 | 失效原因 | 说明
+
+| `max_slot_wal_keep_size`
+| `wal_removed`
+| 槽保留的 WAL 超过这个大小，下一次 checkpoint 时删掉 WAL、槽失效。默认 `-1` 不限，磁盘可能被占满。建议按"作业最长可能停多久 × WAL 产生速度"设一个上限
+
+| `idle_replication_slot_timeout`（PG 18 新增）
+| `idle_timeout`
+| 槽不活动超过这么久，下一次 checkpoint 时失效。默认 `0` 不限
+|===
+
+槽失效后，检查点之后的变更再也读不出来：作业启动或重连时 `FAILED`，错误里给出失效原因并提示重新同步；
+重新同步会删掉失效的槽重建。槽保留的 WAL 已超过上限（下一次 checkpoint 就会失效）时，启动会记一条 WARN。查看各个槽：
+
+[source,sql]
+----
+SELECT slot_name, active, wal_status, safe_wal_size, invalidation_reason,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained
+FROM pg_replication_slots;
+----
+
+不再使用的作业要从配置里删掉并重新加载配置：停着的作业这时就删掉自动派生的复制槽和 publication，还在运行的在手动停止时删掉
+（显式配置的 publication 和复制槽不删）。作业只停不删，它的槽会一直保留 WAL。
+
+**源库主备切换**：逻辑复制槽只在主库上。模块建槽时设 `failover`（`replication.failover: false` 关闭），物理备库开了槽同步后，
+提升的新主库上有同一个槽，作业不需要重新同步，按检查点续传：
+
+[source,ini]
+----
+# 备库
+sync_replication_slots = on
+hot_standby_feedback = on
+primary_slot_name = 'standby1'             # 备库用物理槽连主库
+primary_conninfo = '... dbname=postgres'   # 必须带 dbname
+
+# 主库（强烈建议）
+synchronized_standby_slots = 'standby1'
+----
+
+* `synchronized_standby_slots` 让作业只收到备库已经收到的 WAL。不设时，作业可能已经把一个事务写进目标，而这个事务还没到备库，切换后目标比源库多。
+* 连接串写多个主机并要求主库，切换后重连自动落到新主库：`jdbc:postgresql://pg1:5432,pg2:5432/appdb?targetServerType=primary`。`reconnect.maxAttempts × reconnect.intervalMs` 要大于切换所需的时间。
+* 在备库上确认槽已同步：`SELECT slot_name, synced FROM pg_replication_slots;`（`synced = t`）。槽没同步过去就切换了，新主库上没有这个槽，作业 `FAILED` 并提示重新同步。
 
 [[dbsyncer-cluster]]
 === 集群
@@ -155,6 +329,7 @@ moraine 集群（<<cluster-chapter>>）的每个节点用同一份 `plugin-dbsyn
 * 实测换主后 5–9 秒恢复写入，期间的源库变更在恢复后追上，不丢不重；
 * 目标是 DuckLake，没有主键约束：dbsyncer 把一批变更按主键归并后，每张表一条 `DELETE` 加一条 `INSERT`。带快照的作业会核对删掉的行数，发现目标与检查点不一致时暂停作业，不会静默推进；
 * DuckLake 的小数据内联保持开启，小事务照常写入内联数据。
+* PostgreSQL 源库：一个复制槽同时只能有一个连接在读。旧主节点被冻住（进程挂起、长时间 GC、网络分区）时它的复制连接还挂着，源库要等 `wal_sender_timeout`（默认 60 秒）才断开；新主节点接手时，如果槽被本作业的连接占着，就终止它再连（同一个账号就有权限），不用等。槽被别的程序占着时不终止，重试用完后作业 `FAILED`，错误里有占用者的 PID 和地址。
 
 管理作业要连到主节点。不知道哪个节点是主节点时，读任一节点管理口的 `GET /cluster`：
 
@@ -196,6 +371,27 @@ dbdesk 连接实例时填上管理端口，左侧菜单出现 **数据同步**�
 | 快照迟迟不开始，日志说有长语句
 | 源库上有运行超过 `snapshot.longQueryGuardSeconds` 的语句，加锁被推迟。等它结束，或调整该参数；加锁尝试用尽后作业 `FAILED` 并列出这些语句。
 
+| PostgreSQL 快照迟迟不开始，日志有 `creating temporary slot ... waits for transactions`
+| 源库上有长事务，临时复制槽要等它结束。用 `pg_stat_activity` 找到它（`xact_start` 最早的），等它提交或结束它。
+
+| PostgreSQL 作业 `PAUSED`，错误说源表结构变了
+| 跟随不了的结构变化（改表名、删表、主键变化等），见 <<dbsyncer-pg-ddl>>。重新同步。
+
+| PostgreSQL 作业 `PAUSED`，错误说分区被 attach/detach/truncate
+| 这些操作的行不在复制流里，见能力与边界里的"PostgreSQL 分区表"。重新同步。
+
+| PostgreSQL 作业 `FAILED`，错误说复制槽已失效（`wal_removed`、`idle_timeout`）或不存在
+| 检查点之后的 WAL 读不到了，见 <<dbsyncer-pg-slots>>。重新同步；以后加大 `max_slot_wal_keep_size`，或别让作业停太久。
+
+| PostgreSQL 作业 `FAILED`，错误说复制槽被别的连接占用
+| 有别的程序在读这个作业的槽（错误里有它的 PID 和 `application_name`）。停掉它再启动作业。
+
+| PostgreSQL 作业 `FAILED`，错误给出了 `CREATE PUBLICATION`/`ALTER TABLE` 语句
+| 同步账号权限不够，请 DBA 执行错误里的语句，见 <<dbsyncer-pg-prepare>>。
+
+| PostgreSQL 源库磁盘被 WAL 占满
+| 停着的作业的复制槽还在保留 WAL（用 <<dbsyncer-pg-slots>> 里的查询看 `retained`）。启动这个作业，或从配置里删掉它并重新加载；以后设 `max_slot_wal_keep_size`。
+
 | 集群里作业 `PAUSED`，错误说目标里缺了某些主键
 | 目标与检查点不一致（有别的写入者改了目标表）。停下作业后重新同步。
 
@@ -208,7 +404,8 @@ dbdesk 连接实例时填上管理端口，左侧菜单出现 **数据同步**�
 [[dbsyncer-limits]]
 === 限制
 
-* 源库版本：MySQL 只支持 8.4 系列，PostgreSQL 必须是 18；PostgreSQL 源的准备与用法见 link:../../dbsyncer/README.md[dbsyncer/README.md]。
+* 源库版本：MySQL 只支持 8.4 系列，PostgreSQL 必须是 18。
+* PostgreSQL：新建的表不会自动纳入；同类型同修饰的 `ALTER COLUMN TYPE ... USING` 发现不了；定期删旧分区的分区表每次删分区都要重新同步。
 * 重新同步只能整作业进行，不能只重灌一张表。
 * 集群只支持 moraine（有主节点）；成员节点上不能管理作业，dbdesk 只显示主节点的地址，不能直接跳转过去。
 * 目标表只能由 dbsyncer 写入。
