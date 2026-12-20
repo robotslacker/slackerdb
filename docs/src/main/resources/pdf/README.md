@@ -1,6 +1,6 @@
 # 中文 PDF 的字体与主题
 
-本目录的东西只服务于 `docs/pom.xml` 里的中文 PDF 构建（`docs/zh_cn/index.adoc` → `slackerdb-zh_cn.pdf`）。
+本目录的东西只服务于 `docs/pom.xml` 里的中文 PDF 构建（`docs/zh_cn/index_cn.adoc` → `slackerdb-zh_cn.pdf`）。
 
 | 文件 | 用途 |
 |---|---|

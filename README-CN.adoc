@@ -10,11 +10,11 @@ SlackerDB 是基于 Java 的服务层，把 DuckDB 放到网络上。它实现 P
 
 == 文档
 
-手册位于 `docs/` 下，由 `docs/{en,zh_cn}/index.adoc` 作为唯一入口生成；每个
+手册位于 `docs/` 下，由 `docs/en/index.adoc` 与 `docs/zh_cn/index_cn.adoc` 作为唯一入口生成；每个
 索引包含目录，并通过 `include::` 引入各章节。
 
 * 英文手册：link:docs/en/index.adoc[docs/en/index.adoc]
-* 中文手册：link:docs/zh_cn/index.adoc[docs/zh_cn/index.adoc]
+* 中文手册：link:docs/zh_cn/index_cn.adoc[docs/zh_cn/index_cn.adoc]
 * dbcli 用户手册：link:dbcli/README.adoc[英文] / link:dbcli/README-CN.adoc[中文]
 
 PDF 只在 `pdf` profile 下生成：

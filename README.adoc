@@ -11,11 +11,11 @@ proxy for multi-instance deployments.
 
 == Documentation
 
-The manuals live under `docs/` and are built from `docs/{en,zh_cn}/index.adoc`.
+The manuals live under `docs/` and are built from `docs/en/index.adoc` and `docs/zh_cn/index_cn.adoc`.
 Each index has a table of contents and includes the chapter files.
 
 * English manual: link:docs/en/index.adoc[docs/en/index.adoc]
-* Chinese manual: link:docs/zh_cn/index.adoc[docs/zh_cn/index.adoc]
+* Chinese manual: link:docs/zh_cn/index_cn.adoc[docs/zh_cn/index_cn.adoc]
 * dbcli user manual: link:dbcli/README.adoc[English] / link:dbcli/README-CN.adoc[Chinese]
 * macOS verification plan: link:docs/MACOS-VERIFICATION.md[docs/MACOS-VERIFICATION.md]
 

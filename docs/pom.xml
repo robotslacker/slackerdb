@@ -14,11 +14,11 @@
     </parent>
 
     <!--
-        文档模块：把 docs/{en,zh_cn}/index.adoc 与 dbcli 用户手册渲染成 PDF，
+        文档模块：把 docs/en/index.adoc、docs/zh_cn/index_cn.adoc 与 dbcli 用户手册渲染成 PDF，
         再打成一个文档包 dist/slackerdb-docs_<version>.zip。发行包（dist/src）不在
         这里，在 release 模块。
 
-        - docs/{en,zh_cn}/index.adoc 是主手册的唯一入口：TOC + include:: 各章；
+        - docs/en/index.adoc 与 docs/zh_cn/index_cn.adoc 是主手册的唯一入口：TOC + include:: 各章；
         - 主手册 PDF 固定输出为 slackerdb-en.pdf / slackerdb-zh_cn.pdf；
         - 默认不生成 PDF，也不产出文档包；-Ppdf 才打开 asciidoctor 并打文档包；
         - 因为装配不在本模块，`mvn -Ppdf -pl docs package` 只重生成文档，
@@ -70,7 +70,7 @@
                 <configuration>
                     <skip>${asciidoctor.skip}</skip>
                     <!--
-                        主手册以 docs/ 为源目录：index.adoc 与各章 .adoc 同在一个
+                        主手册以 docs/ 为源目录：入口文件与各章 .adoc 同在一个
                         语言目录下，include:: 相对于源目录解析。
                         dbcli 手册在仓库根的 dbcli/ 下，由下面两个 execution 单独
                         覆盖 sourceDirectory。
@@ -99,8 +99,8 @@
                         英文主手册：docs/en/index.adoc -> slackerdb-en.pdf
                         sourceDirectory 指到具体语言目录，这样 index.adoc 里的
                         include::00-introduction.adoc[] 与 image::../images/...
-                        都按 docs/en 解析；两个语言入口都叫 index.adoc，默认输出名
-                        都是 index.pdf，因此 outputFile 必须显式给出。
+                        都按 docs/en 解析；两个语言入口的默认输出名是 index.pdf 和
+                        index_cn.pdf，因此 outputFile 必须显式给出。
                     -->
                     <execution>
                         <id>generate-pdf-documentation-en</id>
@@ -118,7 +118,7 @@
                         </configuration>
                     </execution>
                     <!--
-                        中文主手册：docs/zh_cn/index.adoc -> slackerdb-zh_cn.pdf
+                        中文主手册：docs/zh_cn/index_cn.adoc -> slackerdb-zh_cn.pdf
                         中文必须换用带 CJK 回退字体的主题，否则简体字会整片缺字——
                         原因与字体来源见 src/main/resources/pdf/README-CN-theme.yml 的注释。
                     -->
@@ -130,7 +130,7 @@
                         </goals>
                         <configuration>
                             <sourceDirectory>${project.basedir}/zh_cn</sourceDirectory>
-                            <sourceDocumentName>index.adoc</sourceDocumentName>
+                            <sourceDocumentName>index_cn.adoc</sourceDocumentName>
                             <outputFile>${project.build.directory}/generated-docs/slackerdb-zh_cn.pdf</outputFile>
                             <attributes>
                                 <icons>font</icons>
