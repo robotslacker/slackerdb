@@ -20,7 +20,7 @@ mkdir -p classes && javac -proc:none -d classes -cp "$FLINK_HOME/lib/*" *.java &
 `ClusterJob` 在 Flink 本地环境（另一个 JVM，并行度 4，checkpoint 5 秒）里限速写入，期间主节点轮流：
 奇数轮 `kill -9`（之后重启为成员），偶数轮 `SIGSTOP` 9 秒（租约过期后被另一个节点接替）。
 作业的 URL 列出两个节点（`loadBalanceHosts=true`），作业结束后 `ClusterCheck verify` 核对 exactly-once，打印 `RESULT PASS` 或 `RESULT FAIL`。
-只用于追加模式（`append`、`sql-append`）。
+模式是 `append`、`sql-append` 或 `upsert`（`GROUP BY id % keys` 写进有主键的表）；upsert 时“已提交行数”是键的个数。
 
 ```bash
 cd ~/work/slackerdb
@@ -32,7 +32,8 @@ cd tools/dbflink-sinker/cluster
 mkdir -p /tmp/ct-classes && javac -proc:none -d /tmp/ct-classes -cp "$FLINK_CP" ClusterJob.java ClusterCheck.java
 NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) append 6 6000000 25000
 NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) sql-append 6 6000000 25000
+NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) upsert 6 6000000 25000 100000
 ```
 
-参数：工作目录、模式、轮数、行数（默认 3000000）、每秒行数（默认 20000）。工作目录里有 `a.log`/`b.log`（节点日志）、
+参数：工作目录、模式、轮数、行数（默认 3000000）、每秒行数（默认 20000）、upsert 的键数（默认 1000）。工作目录里有 `a.log`/`b.log`（节点日志）、
 `job.out`（Flink 作业）、`prepare.out`、`verify.out`。端口同 dbsyncer-failover：PG 15431/15432，管理 15481/15482，moraine REST 18471/18472，两个测试不能同时跑。

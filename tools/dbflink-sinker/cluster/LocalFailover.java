@@ -17,10 +17,11 @@ import java.util.List;
  * 作业结束后用 ClusterCheck verify 核对 exactly-once（行数、各列的和、逐行内容、遗留暂存表、状态表）。
  *
  * <pre>
- * java -cp "$FLINK_CP:classes" LocalFailover.java WORKDIR MODE ROUNDS [ROWS] [RATE]
+ * java -cp "$FLINK_CP:classes" LocalFailover.java WORKDIR MODE ROUNDS [ROWS] [RATE] [KEYS]
  * </pre>
  *
- * MODE 是 {@code append} 或 {@code sql-append}；ROWS 默认 3000000，RATE（每秒行数）默认 20000。
+ * MODE 是 {@code append}、{@code sql-append} 或 {@code upsert}；ROWS 默认 3000000，RATE（每秒行数）默认 20000，
+ * KEYS（upsert 的键数，{@code GROUP BY id % KEYS}）默认 1000。
  * 环境变量：{@code NODE_CP}（dbserver 的运行 classpath）、{@code FLINK_CP}（dbflink-sinker 的测试 classpath，
  * 含 Flink 本地运行所需的包）、{@code CLASSES}（编译好的 ClusterJob / ClusterCheck）、{@code MORAINE_EXT}。
  * 用法见同目录 README.md。
@@ -35,6 +36,7 @@ public class LocalFailover {
         int rounds = Integer.parseInt(args[2]);
         long rows = args.length > 3 ? Long.parseLong(args[3]) : 3_000_000;
         long rate = args.length > 4 ? Long.parseLong(args[4]) : 20_000;
+        String keys = args.length > 5 ? args[5] : "1000";
         Files.createDirectories(work);
         Path ext = prepareExtensions();
         List<Node> nodes = List.of(new Node("a", 15431, 15481, 18471, ext), new Node("b", 15432, 15482, 18472, ext));
@@ -55,7 +57,7 @@ public class LocalFailover {
             }
             job = tool("job", "ClusterJob", "--url", url, "--mode", mode, "--table", table, "--sink-id", table,
                     "--rows", Long.toString(rows), "--rate", Long.toString(rate), "--parallelism", "4",
-                    "--checkpoint", "5000");
+                    "--checkpoint", "5000", "--keys", keys);
             say("job " + mode + " " + table + ": " + rows + " rows at " + rate + "/s, pid " + job.pid());
             sleep(15_000);
 
@@ -94,7 +96,7 @@ public class LocalFailover {
                     + count(work.resolve("job.out"), "commit attempt"));
             if (job.exitValue() == 0) {
                 Process verify = tool("verify", "ClusterCheck", "verify", "--url", url, "--mode", mode, "--table",
-                        table, "--sink-id", table, "--rows", Long.toString(rows));
+                        table, "--sink-id", table, "--rows", Long.toString(rows), "--keys", keys);
                 ok = verify.waitFor() == 0;
                 for (String line : Files.readAllLines(work.resolve("verify.out"))) {
                     if (!line.startsWith("SLF4J")) {
