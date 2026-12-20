@@ -88,6 +88,20 @@ class DataServiceClientTest {
     }
 
     @Test
+    void registerSendsParameterTypeAndDescriptionButNoNulls() throws Exception {
+        client.register(new DataServiceDefinition(
+                "typed", "1.0", null, "GET", "select ${n}", null, null, null, null, null,
+                List.of(new DataServiceDefinition.Parameter("n", null, "integer", "How many"),
+                        new DataServiceDefinition.Parameter("plain", "x"))));
+
+        String body = REGISTER_BODY.get();
+        assertTrue(body.contains("\\\"type\\\":\\\"integer\\\"") || body.contains("\"type\":\"integer\""), body);
+        assertTrue(body.contains("How many"), body);
+        String parameters = body.substring(body.indexOf("\"parameters\""));
+        assertFalse(parameters.contains("null"), "unset parameter fields are left out: " + parameters);
+    }
+
+    @Test
     void registerOmitsBlankFilter() throws Exception {
         client.register(definition("   "));
 

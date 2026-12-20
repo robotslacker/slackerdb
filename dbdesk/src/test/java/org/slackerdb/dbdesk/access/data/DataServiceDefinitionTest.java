@@ -40,6 +40,30 @@ class DataServiceDefinitionTest {
     }
 
     @Test
+    void prefersTheFullArrayWhenBothFormsArePresent() throws Exception {
+        JsonNode node = json.readTree("""
+                {
+                  "serviceName": "typed",
+                  "serviceVersion": "1",
+                  "serviceType": "GET",
+                  "parameter": {"day": "2026-01-01"},
+                  "parameters": [
+                    {"name": "n", "type": "integer", "description": "How many"},
+                    {"name": "day", "type": "date", "defaultValue": "2026-01-01"}
+                  ]
+                }
+                """);
+
+        DataServiceDefinition definition = DataServiceDefinition.fromJson(node);
+
+        assertEquals(2, definition.parameters().size(), "no duplicates from the default-only map");
+        assertEquals("integer", definition.parameters().get(0).type());
+        assertEquals("How many", definition.parameters().get(0).description());
+        assertNull(definition.parameters().get(0).defaultValue());
+        assertEquals("date", definition.parameters().get(1).type());
+    }
+
+    @Test
     void parsesArrayFormParameters() throws Exception {
         JsonNode node = json.readTree("""
                 {

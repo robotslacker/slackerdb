@@ -61,6 +61,7 @@ public class McpServiceToolsConfigTest {
         configuration.setDataServiceHistory("OFF");
         configuration.setMcpConfig(config.toString());
         configuration.setMcpServiceTools("none");
+        configuration.setMcpMaxRows("5");
         instance = new DBInstance(configuration);
         instance.start();
         baseUrl = "http://127.0.0.1:" + configuration.getPortX();
@@ -123,6 +124,20 @@ public class McpServiceToolsConfigTest {
     void invalid_setting_is_rejected() throws Exception {
         ServerConfiguration configuration = new ServerConfiguration();
         assertThrows(RuntimeException.class, () -> configuration.setMcpServiceTools("some"));
+        assertThrows(RuntimeException.class, () -> configuration.setMcpMaxRows("-1"));
+        assertThrows(RuntimeException.class, () -> configuration.setMcpMaxRows("many"));
+        assertEquals(1000, configuration.getMcpMaxRows(), "default");
+    }
+
+    @Test
+    void configured_row_limit_applies_to_run_sql() throws Exception {
+        JSONObject result = callTool("run_sql", Map.of("sql", "SELECT * FROM range(10)"))
+                .getJSONObject("structuredContent");
+        assertEquals(5, result.getIntValue("row_count"));
+        assertTrue(result.getBooleanValue("truncated"));
+        JSONObject wider = callTool("run_sql", Map.of("sql", "SELECT * FROM range(10)", "max_rows", 8))
+                .getJSONObject("structuredContent");
+        assertEquals(8, wider.getIntValue("row_count"));
     }
 
     private static JSONObject post(String path, String body) throws Exception {

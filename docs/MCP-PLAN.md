@@ -12,7 +12,8 @@
 | 项 | 决定 |
 |---|---|
 | 安全能力 | **完全不考虑**（用户决定，2026-12-19）：不做认证、`Origin` 校验、只读开关、工具注解（`readOnlyHint` 等）。管理端口无认证、`run_sql` 可读写、可读服务器文件，均维持现状 |
-| `run_sql` 默认返回全部行 | 维持现状（手册里是明确写出的设计）。见第 6 节待定项 |
+| `run_sql` 行数 | 默认上限 1000 行（用户决定，2026-12-19）：配置 `mcp_max_rows`（0 = 不限），调用方 `max_rows` 可改，`0` 取全部 |
+| 服务参数类型与说明 | 加（用户决定，2026-12-19）：参数声明可带 `type`、`description` |
 | 数据服务怎么调用 | **进程内调用**，与 `/api/<版本>/<名字>` 走同一条执行路径（参数替换、缓存、filter、并发闸门、超时），不经 HTTP 回环 |
 | 测试客户端 | 端到端测试用官方 MCP Java SDK 作为 test 依赖；本机没有 Node，Python 是 3.9（官方 Python SDK 要 3.10+） |
 
@@ -112,12 +113,15 @@
 2. 第 09 章按"接上客户端 → agent 能做什么 → 怎么扩展"重排，管理接口参考放到最后。
 3. 资源：考虑让资源绑定到服务（读资源＝调用服务），替代静态文本。
 
-## 6. 待定
+## 6. 已定（原待定项）
 
-- **`run_sql` 默认返回全部行**：实测 200 万行时在服务端组装结果后报 `Maximum array size exceeded`（内部错误）；
-  几千行会整段进入模型上下文。是否改成默认上限（比如 1000 行，`max_rows` 可放开到更大），等用户决定。
-- 服务参数目前只有名字和默认值，没有类型和说明；工具 schema 里参数一律是 `string`。
-  如果要更好的 schema，需要在服务定义里加可选的参数说明与类型（涉及注册校验、保存格式、dbDesk 编辑表单）。
+- **`run_sql` 默认上限**：不带 `max_rows` 时最多 `mcp_max_rows` 行（默认 1000，`0` = 不限），超出时 `truncated=true`；
+  `max_rows` 为 `0` 或负数取全部。工具描述与 instructions 里写明当前上限。
+- **服务参数类型与说明**：参数声明 `{"name","type","description","defaultValue"}`。`type` 为
+  `string`/`integer`/`number`/`boolean`/`date`；每次调用（HTTP 与 MCP）都按类型检查传入值，不符返回
+  `retCode=-1`（MCP 为 `isError`）；默认值不符或类型不认识时注册拒绝、文件加载告警。没有默认值的参数也写回保存文件。
+  MCP `inputSchema` 用声明的类型（`date` → `string` + `format: date`）与说明；`list_services` 带 `type`、`description`。
+  dbDesk 数据服务页读写这两个字段。
 
 ## 7. 进度
 
@@ -132,4 +136,5 @@
 | 4.6 dbDesk MCP 页 | 完成：来源/实现两列、实现方式选择、客户端配置片段、内置工具不能注销的提示；操作后的状态不再被条数盖掉 |
 | 4.7 测试 | 完成：`McpServiceToolsTest`(14)、`McpServiceToolsConfigTest`(3)、`McpSdkClientTest`(2，官方 Java SDK 2.2.1，旧握手与 2026-07-28 各一)、dbDesk `McpViewTest` |
 | 4.8 文档 | 完成：ch.09（协议面、`call_service`、数据服务工具、`service:` 绑定、registerMCPTool）、ch.16 MCP 小节与 3 张截图、ch.02 `mcp_service_tools` |
+| 6 节两项 | 完成：`mcp_max_rows`；参数 `type`/`description`（APIService、MCP schema、dbDesk、ch.02/08/09） |
 | 第二步 | 未开始 |

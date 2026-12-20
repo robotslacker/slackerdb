@@ -82,6 +82,7 @@ public class Main {
         System.out.println("  --data_service_schema       Specify predefined data service schema. Default: none.");
         System.out.println("  --data_service_history      Enable/disable API history feature (ON|OFF). Default: OFF.");
         System.out.println("  --mcp-config                Specify MCP configuration file path. Default: empty.");
+        System.out.println("  --mcp_max_rows              Rows MCP run_sql returns when the caller gives no max_rows (0 = all). Default: 1000.");
         System.out.println("  --mcp_service_tools         Expose each data service as an MCP tool (ALL|NONE). Default: ALL.");
         System.out.println("  --mcp-llm-server            Specify MCP LLM server configuration. Format: <service>:<ip>:<port>:<model>. Default: empty.");
         System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections (Linux only). Default: empty (TCP mode).");
@@ -335,6 +336,10 @@ public class Main {
             if (appOptions.containsKey("mcp-config"))
             {
                 serverConfiguration.setMcpConfig(appOptions.get("mcp-config"));
+            }
+            if (appOptions.containsKey("mcp_max_rows"))
+            {
+                serverConfiguration.setMcpMaxRows(appOptions.get("mcp_max_rows"));
             }
             if (appOptions.containsKey("mcp_service_tools"))
             {

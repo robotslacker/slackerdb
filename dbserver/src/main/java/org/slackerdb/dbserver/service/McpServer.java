@@ -129,7 +129,8 @@ public class McpServer {
         this.toolkit = new McpToolkit(sessionStore, new McpToolkit.Config(
                 MAX_ROWS_CEILING,
                 mcpDefaultSchema,
-                dbInstance.serverConfiguration.getMax_execution_time()), logger);
+                dbInstance.serverConfiguration.getMax_execution_time(),
+                dbInstance.serverConfiguration.getMcpMaxRows()), logger);
         sessionReaper.scheduleWithFixedDelay(() -> {
             try {
                 sessionStore.reapIdle();
@@ -715,7 +716,7 @@ public class McpServer {
                 + "If no service matches, inspect the schema with list_tables, then use describe_table or "
                 + "sample_rows before writing SQL. "
                 + "run_sql executes both read and write statements; permissions follow the server's access_mode. "
-                + "By default all rows are returned; pass max_rows to cap the result. "
+                + toolkit.rowLimitSentence() + " "
                 + "(The same service list is also available as the resource slackerdb://services, for clients "
                 + "that consume resources.)";
     }

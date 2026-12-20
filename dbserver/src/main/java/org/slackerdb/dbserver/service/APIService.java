@@ -60,6 +60,11 @@ public class APIService {
          */
         public Long maxExecutionTime = null;
         public Map<String, String> parameter = new ConcurrentHashMap<>();
+        /**
+         * 声明过的参数（按声明顺序），带可选的类型与说明；没有默认值的参数也在这里。
+         * {@link #parameter} 只放默认值，执行时用。注册时建好、之后只读。
+         */
+        public Map<String, ParameterSpec> parameterSpecs = new LinkedHashMap<>();
         /** description as a JSON literal (quotes included), built once at registration. */
         public String descriptionJson = "\"\"";
         /** True when the SQL template contains ${...} placeholders; skips a full regex scan per request otherwise. */
@@ -435,6 +440,21 @@ public class APIService {
                         )
                 );
                 return;
+            }
+            // 声明了类型的参数先按类型检查：值按文本代入 SQL，类型不对的值不能进去
+            for (ParameterSpec spec : dbServiceDefinition.parameterSpecs.values()) {
+                String value = sqlParameters.get(spec.name());
+                String problem = spec.type() == null || value == null ? null : typeProblem(spec.type(), value);
+                if (problem != null) {
+                    ctx.attribute("cached", false);
+                    ctx.attribute("affectedRows", -1);
+                    ctx.json(Map.of(
+                            "retCode", -1,
+                            "retMsg", "Invalid parameter " + spec.name() + ": " + problem,
+                            "description", dbServiceDefinition.description,
+                            "cached", false));
+                    return;
+                }
             }
             // 重新匹配进行替换
             matcher.reset();
@@ -870,12 +890,29 @@ public class APIService {
                     throw new IllegalArgumentException(
                             "parameters must be a JSON array like [{\"name\":\"id\",\"defaultValue\":\"1\"}].");
                 }
-                if (serviceParameter.containsKey("name")) {
-                    String defaultValue = serviceParameter.getString("defaultValue");
-                    // ConcurrentHashMap 不接受 null 值：没有默认值的参数等于没声明
-                    if (defaultValue != null) {
-                        dbService.parameter.put(serviceParameter.getString("name"), defaultValue);
+                String parameterName = serviceParameter.getString("name");
+                if (parameterName == null || parameterName.isBlank()) {
+                    continue;
+                }
+                String defaultValue = serviceParameter.getString("defaultValue");
+                String type = parameterType(serviceParameter.getString("type"), parameterName, strict, label, source);
+                if (defaultValue != null && type != null) {
+                    String problem = typeProblem(type, defaultValue);
+                    if (problem != null) {
+                        String message = "default value of parameter " + parameterName + " " + problem;
+                        if (strict) {
+                            throw new IllegalArgumentException(message);
+                        }
+                        logger.warn("[SERVER][LOAD       ] {} ({} from {})", message, label, source);
                     }
+                }
+                String parameterDescription = serviceParameter.getString("description");
+                dbService.parameterSpecs.put(parameterName, new ParameterSpec(parameterName, type,
+                        parameterDescription == null || parameterDescription.isBlank() ? null : parameterDescription.trim(),
+                        defaultValue));
+                // ConcurrentHashMap 不接受 null 值：没有默认值的参数只记在 parameterSpecs 里
+                if (defaultValue != null) {
+                    dbService.parameter.put(parameterName, defaultValue);
                 }
             }
         }
@@ -1087,6 +1124,8 @@ public class APIService {
                             item.put("maxExecutionTime", dbServiceDefinition.maxExecutionTime);
                         }
                         item.put("parameter", dbServiceDefinition.parameter);
+                        // 完整的参数声明（含类型、说明、没有默认值的参数）；parameter 只有默认值，留着兼容旧客户端
+                        item.put("parameters", parametersArray(dbServiceDefinition));
                         ret.add(item);
                     }
                     ctx.json(ret);
@@ -1264,6 +1303,95 @@ public class APIService {
      *
      * @return 每个服务的名字、版本、方法、描述、参数与分类
      */
+    /** 一个声明过的服务参数。{@code type} 为 {@code null} 表示没声明（按字符串）。 */
+    public record ParameterSpec(String name, String type, String description, String defaultValue) {
+    }
+
+    /** 参数可声明的类型：值仍按文本代入 SQL，类型用于调用时检查与 MCP 的 inputSchema。 */
+    public static final List<String> PARAMETER_TYPES = List.of("string", "integer", "number", "boolean", "date");
+
+    private static final Pattern INTEGER_TEXT = Pattern.compile("[+-]?\\d+");
+    private static final Pattern NUMBER_TEXT = Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
+
+    /** 规范化声明的类型；不认识的类型注册时拒绝，文件加载时告警并按字符串处理。 */
+    private String parameterType(String declared, String parameterName, boolean strict, String label, String source) {
+        if (declared == null || declared.isBlank()) {
+            return null;
+        }
+        String type = declared.trim().toLowerCase(Locale.ROOT);
+        if (PARAMETER_TYPES.contains(type)) {
+            return type;
+        }
+        String message = "type of parameter " + parameterName + " must be one of " + PARAMETER_TYPES + ", got '"
+                + declared + "'.";
+        if (strict) {
+            throw new IllegalArgumentException(message);
+        }
+        logger.warn("[SERVER][LOAD       ] {} Treated as string. ({} from {})", message, label, source);
+        return null;
+    }
+
+    /** 值不符合类型时返回原因，符合返回 {@code null}。 */
+    static String typeProblem(String type, String value) {
+        String text = value.trim();
+        boolean ok = switch (type) {
+            case "integer" -> INTEGER_TEXT.matcher(text).matches();
+            case "number" -> NUMBER_TEXT.matcher(text).matches();
+            case "boolean" -> text.equalsIgnoreCase("true") || text.equalsIgnoreCase("false");
+            case "date" -> {
+                try {
+                    java.time.LocalDate.parse(text);
+                    yield true;
+                } catch (java.time.format.DateTimeParseException e) {
+                    yield false;
+                }
+            }
+            default -> true;
+        };
+        if (ok) {
+            return null;
+        }
+        String expected = switch (type) {
+            case "integer" -> "an integer";
+            case "number" -> "a number";
+            case "boolean" -> "true or false";
+            case "date" -> "a date like 2026-12-31";
+            default -> type;
+        };
+        return "must be " + expected + ", got '" + value + "'.";
+    }
+
+    /** 参数声明写回 JSON（保存、导出、列表共用）：声明顺序，类型和说明只在声明过时写。 */
+    private static JSONArray parametersArray(DBServiceDefinition service) {
+        JSONArray array = new JSONArray();
+        Set<String> written = new HashSet<>();
+        for (ParameterSpec spec : service.parameterSpecs.values()) {
+            JSONObject item = new JSONObject();
+            item.put("name", spec.name());
+            if (spec.defaultValue() != null) {
+                item.put("defaultValue", spec.defaultValue());
+            }
+            if (spec.type() != null) {
+                item.put("type", spec.type());
+            }
+            if (spec.description() != null) {
+                item.put("description", spec.description());
+            }
+            array.add(item);
+            written.add(spec.name());
+        }
+        // 旧路径构造的定义可能只有默认值
+        service.parameter.forEach((name, defaultValue) -> {
+            if (!written.contains(name)) {
+                JSONObject item = new JSONObject();
+                item.put("name", name);
+                item.put("defaultValue", defaultValue);
+                array.add(item);
+            }
+        });
+        return array;
+    }
+
     /** 进程内调用一个服务的结果：服务定义（找不到时为 {@code null}）、HTTP 等价状态码、响应正文。 */
     public record ServiceCallResult(String name, String version, String method, int status, JSONObject body) {
         public boolean found() {
@@ -1404,6 +1532,7 @@ public class APIService {
             // 先列 SQL 里的占位符，再补上声明了默认值、SQL 里却没用到的参数。
             List<Map<String, Object>> params = new ArrayList<>();
             LinkedHashSet<String> names = new LinkedHashSet<>(placeholders(service.sql));
+            names.addAll(service.parameterSpecs.keySet());
             if (service.parameter != null) {
                 names.addAll(service.parameter.keySet());
             }
@@ -1411,9 +1540,14 @@ public class APIService {
                 Map<String, Object> entry = new java.util.LinkedHashMap<>();
                 entry.put("name", parameter);
                 String defaultValue = service.parameter == null ? null : service.parameter.get(parameter);
+                ParameterSpec spec = service.parameterSpecs.get(parameter);
+                entry.put("type", spec == null || spec.type() == null ? "string" : spec.type());
                 entry.put("required", defaultValue == null);
                 if (defaultValue != null) {
                     entry.put("default", defaultValue);
+                }
+                if (spec != null && spec.description() != null) {
+                    entry.put("description", spec.description());
                 }
                 params.add(entry);
             }
@@ -1456,19 +1590,7 @@ public class APIService {
             if (dbService.maxExecutionTime != null) {
                 serviceObj.put("maxExecutionTime", dbService.maxExecutionTime);
             }
-            // 转换parameters Map为JSON数组
-            JSONArray paramArray = new JSONArray();
-            for (Map.Entry<String, String> entry : dbService.parameter.entrySet()) {
-                JSONObject paramObj = new JSONObject();
-                paramObj.put("name", entry.getKey());
-                paramObj.put("defaultValue", entry.getValue());
-                paramArray.add(paramObj);
-            }
-            if (!paramArray.isEmpty()) {
-                serviceObj.put("parameters", paramArray);
-            } else {
-                serviceObj.put("parameters", new JSONArray());
-            }
+            serviceObj.put("parameters", parametersArray(dbService));
             serviceArray.add(serviceObj);
         }
         return serviceArray;
@@ -1520,18 +1642,7 @@ public class APIService {
                 if (dbService.maxExecutionTime != null) {
                     serviceObj.put("maxExecutionTime", dbService.maxExecutionTime);
                 }
-                JSONArray paramArray = new JSONArray();
-                for (Map.Entry<String, String> paramEntry : dbService.parameter.entrySet()) {
-                    JSONObject paramObj = new JSONObject();
-                    paramObj.put("name", paramEntry.getKey());
-                    paramObj.put("defaultValue", paramEntry.getValue());
-                    paramArray.add(paramObj);
-                }
-                if (!paramArray.isEmpty()) {
-                    serviceObj.put("parameters", paramArray);
-                } else {
-                    serviceObj.put("parameters", new JSONArray());
-                }
+                serviceObj.put("parameters", parametersArray(dbService));
                 serviceArray.add(serviceObj);
             }
             result.put(entry.getKey(), serviceArray);

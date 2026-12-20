@@ -49,7 +49,8 @@ correct itself. Only a malformed request (unknown tool, wrong argument type) is 
 `run_sql` to keep temporary tables, transactions and session settings across calls. Sessions expire when
 idle and are closed by `close_session`.
 |`close_session` |Closes a session and releases its connection immediately.
-|`run_sql` |Executes SQL (all rows by default) and can cap the result with `max_rows`. The optional
+|`run_sql` |Executes SQL and returns at most 1000 rows by default (`mcp_max_rows`); `max_rows` changes that, `0`
+returns all rows. The optional
 `maxExecutionTime` (milliseconds, 0 = no limit) overrides the server timeout for this call only. The result
 also carries `read_only`, `statement_type` (`query`/`update`) and `elapsed_ms`.
 |`list_tables` |Lists tables and views as a `tables` array of `{schema, name, type}`, optionally filtered by
@@ -79,9 +80,12 @@ instead of writing SQL or going through the HTTP API:
   a name already taken by a built-in or registered tool also gives way.
 * **Description**: the service's `description`, followed by its name and version and a note that the result
   may come from the cache.
-* **Arguments**: the `inputSchema` is built from the `${...}` placeholders in the service SQL, all strings.
-  A parameter with a default gets it as `default`; one without a default is `required`. `bypass_cache`
-  (`true` to query now instead of using a cached result) is always there.
+* **Arguments**: the `inputSchema` is built from the `${...}` placeholders in the service SQL and its
+  `parameters` declarations. Each argument takes the declared `type` (`date` becomes a string with
+  `format: date`; undeclared ones are strings) and `description`. A parameter with a default gets it as
+  `default`; one without a default is `required`. A value of the wrong type is rejected by the server and the
+  model gets an `isError` result. `bypass_cache` (`true` to query now instead of using a cached result) is
+  always there.
 * **Result**: `structuredContent` is `{service, version, columns, rows, row_count, cached, timestamp}`, where
   `rows` is an array of rows and each row an array of column values. A service that is not a query gives
   `affected_rows`.
@@ -105,9 +109,10 @@ names "a database transaction" as the motivating case).
   restriction; `run_sql` can execute read and write statements, and the final permissions come
   from the server's `access_mode`. `open_session(read_only)` is kept only for compatibility with
   older clients and no longer has any effect.
-* **Returned rows.** `run_sql` returns all rows by default; `max_rows` can cap the result,
-  and `0` or a negative value means unlimited. `truncated` is `true` only when a positive cap
-  was set and rows were actually cut off.
+* **Returned rows.** Without `max_rows`, `run_sql` returns at most `mcp_max_rows` rows (default 1000), so a
+  query without a `LIMIT` cannot hand millions of rows to the model. When rows are cut off `truncated` is
+  `true`, and the model can ask again with a larger `max_rows`; `0` or a negative `max_rows` means unlimited.
+  With `mcp_max_rows=0` there is no default limit.
 * **Statement timeout.** Queries follow the server's `max_execution_time` (GLOBAL) by default;
   `run_sql` accepts an optional `maxExecutionTime` (milliseconds, `0` = no limit) that overrides it for
   this call only and restores the session value afterwards.

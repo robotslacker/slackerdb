@@ -59,10 +59,20 @@ class DataServicesViewTest {
             unregister(NAME, version);
         }
         unregister("loaded_from_file", "1.0");
+        // 另放一个无关的服务：查找那一步要看到"匹配数 / 总数"，不能依赖服务端恰好已有别的服务
+        unregister("unrelated_demo", "1.0");
+        HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(MANAGEMENT + "/api/registerService"))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"serviceName\":\"unrelated_demo\","
+                                + "\"serviceVersion\":\"1.0\",\"serviceType\":\"GET\",\"sql\":\"SELECT 1\"}",
+                                StandardCharsets.UTF_8))
+                        .build(),
+                HttpResponse.BodyHandlers.discarding());
     }
 
     @AfterAll
-    void close() {
+    void close() throws Exception {
+        unregister("unrelated_demo", "1.0");
         if (browser != null) {
             browser.close();
         }
@@ -86,7 +96,9 @@ class DataServicesViewTest {
         connect(page);
         page.navigate(BASE + "/data-services");
         page.waitForSelector("#data-service-grid");
-        waitStatus(page, "共");
+        // 列表加载完：服务端可能已有服务（"共 N 个"），也可能一个都没有
+        page.waitForFunction("() => { const e = document.querySelector('#data-service-status');"
+                + " return e && (e.textContent.includes('共') || e.textContent.includes('没有已注册')); }");
         assertTrue(page.locator("#data-service-edit").isDisabled(), "未选中时修改按钮应置灰");
 
         // 1. 注册：先填一个服务端会静默当成 0 的缓存时长，表单要当场拦下

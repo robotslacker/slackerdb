@@ -195,7 +195,11 @@
 |maxExecutionTime |单条查询的最长执行时间（可选，单位毫秒）。不填 = 继承服务器 `max_execution_time`；
 0 = 该服务显式不限制；负数/非整数会被拒绝
 
-|parameters |参数默认值列表（可选）：JSON 数组，写成字符串或直接写数组都可以，元素形如 `{"name":"var1","defaultValue":"..."}`；当查询 API 未提供该参数时使用这里的默认值。没有 `defaultValue` 的元素等于没有声明
+|parameters |参数声明（可选）：JSON 数组，写成字符串或直接写数组都可以，元素形如
+`{"name":"var1","type":"integer","description":"...","defaultValue":"..."}`。除 `name` 外都可省略：
+`defaultValue` 在调用方没带该参数时使用；`type` 取 `string`（默认）、`integer`、`number`、`boolean`、`date`
+（`YYYY-MM-DD`），每次调用都按它检查传入的值，默认值不符合类型时注册被拒绝；`description` 写给调用方看，
+MCP 客户端会在工具参数里看到它（见 <<mcp-service-tools>>）。不认识的 `type` 注册时被拒绝，从文件加载时告警并按字符串处理
 |===
 
 snapshotLimit 格式：一段或多段"数字 + 单位"，单位为 `second(s)`、`minute(s)`、`hour(s)`，例如 `45 seconds`、`30 minutes`、`1 hour 30 minutes`；空或 `0` 表示不缓存。
@@ -465,6 +469,10 @@ POST 请求示例：
 里没有默认值、也没有对应的令牌上下文变量），请求会以 `retCode = -1`、
 `retMsg = "Missing required parameters: <名称列表>"` 被拒绝——SQL 绝不会带着字面量
 `${var}` 被执行。
+
+声明了 `type` 的参数，传入的值不符合类型时同样被拒绝：`retCode = -1`，
+`retMsg = "Invalid parameter <名称>: must be an integer, got '...'"`。值仍按文本代入 SQL，类型检查让
+`integer`、`number`、`boolean`、`date` 参数里只能出现对应格式的值。
 
 缓存到期时不会"所有请求一起打库"：同一份内容（同一服务 + 同一参数）过期后，
 并发请求中**有且仅有一个**会去数据库刷新，其余请求等待刷新结束，再拿刷新结果返回

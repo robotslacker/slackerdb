@@ -146,6 +146,8 @@ public class ServerConfiguration {
     private final String default_mcp_llm_key = "";
     // 数据服务是否各自作为 MCP 工具出现：ALL 或 NONE（NONE 时只能用 call_service 调用）
     private final String default_mcp_service_tools = "ALL";
+    // MCP run_sql 不带 max_rows 时最多返回的行数；0 表示不限
+    private final int default_mcp_max_rows = 1000;
 
     // 默认的Unix Domain Socket文件路径（空表示不启用UDS）
     private final String default_socket = "";
@@ -222,6 +224,7 @@ public class ServerConfiguration {
     private String mcp_llm_server;
     private String mcp_llm_key;
     private String mcp_service_tools;
+    private int mcp_max_rows;
     private String socket;
     private String quack_addr;
     private String quack_token;
@@ -275,6 +278,7 @@ public class ServerConfiguration {
         mcp_llm_server = default_mcp_llm_server;
         mcp_llm_key = default_mcp_llm_key;
         mcp_service_tools = default_mcp_service_tools;
+        mcp_max_rows = default_mcp_max_rows;
         data_encrypt = default_data_encrypt;
         plugins_dir = default_plugins_dir;
         socket = default_socket;
@@ -615,6 +619,13 @@ public class ServerConfiguration {
                         mcp_llm_server = this.default_mcp_llm_server;
                     } else {
                         setMcpLlmServer(entry.getValue().toString().trim());
+                    }
+                }
+                case "MCP_MAX_ROWS" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        mcp_max_rows = this.default_mcp_max_rows;
+                    } else {
+                        setMcpMaxRows(entry.getValue().toString().trim());
                     }
                 }
                 case "MCP_SERVICE_TOOLS" -> {
@@ -1623,6 +1634,25 @@ public class ServerConfiguration {
     public String getPlugins_dir()
     {
         return this.plugins_dir;
+    }
+
+    /** MCP {@code run_sql} 不带 {@code max_rows} 时最多返回的行数；{@code 0} 表示不限。 */
+    public void setMcpMaxRows(String val)
+    {
+        try {
+            int rows = Integer.parseInt(val.trim());
+            if (rows < 0) {
+                throw new NumberFormatException();
+            }
+            this.mcp_max_rows = rows;
+        } catch (RuntimeException e) {
+            throw new ServerException("Invalid mcp_max_rows [" + val + "]: expected 0 (no limit) or a positive integer.");
+        }
+    }
+
+    public int getMcpMaxRows()
+    {
+        return this.mcp_max_rows;
     }
 
     /** {@code ALL}：每个数据服务都是一个 MCP 工具；{@code NONE}：只能用 {@code call_service} 调用。 */

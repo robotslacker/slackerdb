@@ -46,7 +46,9 @@ final class McpToolkit {
             int maxRowsCeiling,
             String defaultSchema,
             /** 服务器 GLOBAL max_execution_time（毫秒），用于把单次调用覆盖恢复到"跟随 GLOBAL"。 */
-            long maxExecutionTime
+            long maxExecutionTime,
+            /** run_sql 不带 max_rows 时最多返回的行数（配置 mcp_max_rows）；0 表示不限。 */
+            int runSqlDefaultMaxRows
     ) {
     }
 
@@ -119,14 +121,28 @@ final class McpToolkit {
                 input, output);
     }
 
+    /** run_sql 行数上限的说明：给工具描述和 instructions 共用。 */
+    String rowLimitSentence() {
+        int limit = config.runSqlDefaultMaxRows();
+        return limit > 0
+                ? "At most " + limit + " rows are returned by default (truncated=true when more existed); "
+                        + "pass max_rows for a different limit, or max_rows=0 for all rows."
+                : "By default all rows are returned; pass max_rows to cap the result.";
+    }
+
+    private String maxRowsHelp() {
+        int limit = config.runSqlDefaultMaxRows();
+        return (limit > 0 ? "Maximum rows to return. Default " + limit + "." : "Maximum rows to return. Default: all.")
+                + " 0 or a negative value returns all rows.";
+    }
+
     private ToolSpec runSqlSpec() {
         JSONObject input = schema(Map.of(
                 "sql", prop("string", "A single SQL statement, or several separated by ';'. "
                         + "Read and write statements are both allowed."),
                 "handle", prop("string", "Optional session handle from open_session. "
                         + "Without it the statement runs on a short-lived pooled connection."),
-                "max_rows", prop("integer", "Maximum rows to return. Default -1 = unlimited; "
-                        + "0 or any negative value also means unlimited."),
+                "max_rows", prop("integer", maxRowsHelp()),
                 "maxExecutionTime", prop("integer", "Maximum execution time for this call in milliseconds "
                         + "(0 = no limit). Omit to use the server-wide max_execution_time setting.")
         ), List.of("sql"));
@@ -137,15 +153,16 @@ final class McpToolkit {
                 "columns", arrayOf(prop("string", "Column name")),
                 "rows", Map.of("type", "array", "description", "Result rows, each an array of column values."),
                 "row_count", prop("integer", "Rows returned."),
-                "truncated", prop("boolean", "True if more rows existed than max_rows allowed."),
+                "truncated", prop("boolean", "True if more rows existed than the row limit allowed; "
+                        + "pass a larger max_rows (or 0 for all rows) to get them."),
                 "read_only", prop("boolean", "Always false; MCP does not enforce read-only."),
                 "statement_type", enumProp(List.of("query", "update"),
                         "'query' for a statement that produced a result set, 'update' otherwise."),
                 "elapsed_ms", prop("integer", "Server-side execution time in milliseconds.")
         ), List.of("columns", "rows", "row_count", "truncated", "read_only", "statement_type", "elapsed_ms"));
         return new ToolSpec("run_sql",
-                "Run SQL against this DuckDB instance and return the result. By default all rows are "
-                        + "returned; pass max_rows to cap the result. Read and write statements are both "
+                "Run SQL against this DuckDB instance and return the result. " + rowLimitSentence()
+                        + " Read and write statements are both "
                         + "allowed. Prefer the registered data services (see the slackerdb://services "
                         + "resource) over ad-hoc SQL when one matches.",
                 input, output);
@@ -300,8 +317,8 @@ final class McpToolkit {
 
     private JSONObject runSql(JSONObject args) throws Exception {
         String sql = McpProtocol.requireString(args, "sql");
-        // max_rows <= 0 表示不限制；默认 -1 即返回全部行。
-        int maxRows = McpProtocol.optionalInt(args, "max_rows", -1,
+        // 不带 max_rows 时用服务器默认上限（mcp_max_rows）；max_rows <= 0 表示不限制。
+        int maxRows = McpProtocol.optionalInt(args, "max_rows", config.runSqlDefaultMaxRows(),
                 Integer.MIN_VALUE, Integer.MAX_VALUE);
         String handle = McpProtocol.optionalString(args, "handle");
         Long maxExecutionTime = optionalMaxExecutionTime(args);
@@ -742,22 +759,50 @@ final class McpToolkit {
             for (Object item : list) {
                 Map<String, Object> parameter = (Map<String, Object>) item;
                 String name = String.valueOf(parameter.get("name"));
+                String type = parameter.get("type") == null ? "string" : String.valueOf(parameter.get("type"));
                 Map<String, Object> property = new LinkedHashMap<>();
-                property.put("type", "string");
+                if ("date".equals(type)) {
+                    property.put("type", "string");
+                    property.put("format", "date");
+                } else {
+                    property.put("type", type);
+                }
+                Object described = parameter.get("description");
+                String text = described == null ? "" : String.valueOf(described).trim();
                 Object defaultValue = parameter.get("default");
                 if (defaultValue != null) {
-                    property.put("default", String.valueOf(defaultValue));
-                    property.put("description", "Optional. Default: " + defaultValue);
+                    Object typed = typedDefault(type, String.valueOf(defaultValue));
+                    if (typed != null) {
+                        property.put("default", typed);
+                    }
+                    text = (text.isEmpty() ? "Optional." : text + (text.endsWith(".") ? "" : ".") + " Optional.")
+                            + " Default: " + defaultValue;
                 } else {
-                    property.put("description", "Required.");
+                    text = text.isEmpty() ? "Required." : text;
                     required.add(name);
                 }
+                property.put("description", text);
                 properties.put(name, property);
             }
         }
         properties.put("bypass_cache", prop("boolean", "Run the query now instead of returning a cached "
                 + "result. Default false."));
         return schema(properties, required);
+    }
+
+    /** 默认值按声明的类型写进 schema；写不成该类型的（如空串）不写 default，只留在说明里。 */
+    private static Object typedDefault(String type, String value) {
+        try {
+            return switch (type) {
+                case "integer" -> Long.parseLong(value.trim());
+                case "number" -> Double.parseDouble(value.trim());
+                case "boolean" -> value.trim().equalsIgnoreCase("true") ? Boolean.TRUE
+                        : value.trim().equalsIgnoreCase("false") ? Boolean.FALSE : null;
+                default -> value;
+            };
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /** 服务工具的调用：参数里除 {@code bypass_cache} 外都是服务参数。 */

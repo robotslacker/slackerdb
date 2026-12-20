@@ -47,7 +47,7 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 `run_sql`，即可让临时表、事务与会话设置在多次调用之间存活。会话空闲后过期，也可由
 `close_session` 关闭。
 |`close_session` |关闭会话并立即释放其连接。
-|`run_sql` |执行 SQL（默认返回全部行），可通过 `max_rows` 限制返回行数；可选 `maxExecutionTime`
+|`run_sql` |执行 SQL，默认最多返回 1000 行（`mcp_max_rows`），`max_rows` 可改，`0` 表示全部；可选 `maxExecutionTime`
 （毫秒，0 = 不限制）按本次调用覆盖服务器超时。结果里还带
 `read_only`、`statement_type`（`query`/`update`）与 `elapsed_ms`。
 |`list_tables` |以 `tables` 数组返回表与视图，每项为 `{schema, name, type}`，可按 schema 过滤。
@@ -71,8 +71,9 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 * **名字**：`svc_<服务名>_<版本>`，例如 `svc_sales_by_region_1.0`。规范只允许 `A-Z a-z 0-9 _ - .`，其他字符换成 `_`，
   超过 128 个字符截断。清洗后撞名的服务只出现一次，其余的用 `call_service` 调用；名字被内置工具或注册的工具占用时同样让位。
 * **描述**：服务的 `description`，后面注明服务名、版本，以及结果可能来自缓存。
-* **参数**：`inputSchema` 由服务 SQL 里的 `${...}` 占位符生成，一律是字符串；有默认值的写进 `default`，
-  没有默认值的列入 `required`。另有 `bypass_cache`：`true` 时不用缓存结果、立即查询。
+* **参数**：`inputSchema` 由服务 SQL 里的 `${...}` 占位符和 `parameters` 声明生成。类型取声明的 `type`
+  （`date` 写成带 `format: date` 的字符串，没声明的是字符串），说明取声明的 `description`；有默认值的写进 `default`，
+  没有默认值的列入 `required`。类型不符的值由服务端拒绝，模型收到 `isError` 结果。另有 `bypass_cache`：`true` 时不用缓存结果、立即查询。
 * **结果**：`structuredContent` 为 `{service, version, columns, rows, row_count, cached, timestamp}`，
   `rows` 是行数组，每行是列值数组；不是查询的服务给 `affected_rows`。
 * **执行**：在进程内调用，与 `GET/POST /api/<版本>/<服务名>` 是同一段执行逻辑——参数替换、结果缓存
@@ -91,8 +92,9 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 * **权限跟随服务器。** MCP 是内部工具，不再额外施加只读限制；`run_sql` 可以执行读写语句，
   最终权限由服务器自身的 `access_mode` 决定。`open_session(read_only)` 仅为兼容旧客户端保留，
   已不再生效。
-* **返回行数。** `run_sql` 默认返回全部行；可用 `max_rows` 限制返回行数，`0` 或负数表示不限制。
-  `truncated` 仅在显式设置正数上限并确实被截断时为 `true`。
+* **返回行数。** `run_sql` 不带 `max_rows` 时最多返回 `mcp_max_rows` 行（默认 1000），以免一条没加 `LIMIT`
+  的查询把几百万行塞给模型。多出的行被截掉时 `truncated` 为 `true`，模型可以用更大的 `max_rows` 重新取；
+  `max_rows` 为 `0` 或负数表示不限制。`mcp_max_rows=0` 时默认不限。
 * **语句超时。** 默认跟随服务器 `max_execution_time`（GLOBAL）；`run_sql` 可选
   `maxExecutionTime`（毫秒，`0` = 不限制）按本次调用覆盖，执行结束后恢复会话原值。
 * **与其它入口同一条执行路径。** 工具调用从 dbserver 的普通连接池取连接，

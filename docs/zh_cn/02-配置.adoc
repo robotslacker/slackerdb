@@ -237,6 +237,11 @@ data_service_schema=
 # 默认：空（不加载 MCP 定义；内置工具始终可用）
 mcp_config=
 
+# MCP run_sql 不带 max_rows 时最多返回的行数（超出时结果带 truncated=true）
+# 0 表示不限
+# 默认：1000
+mcp_max_rows=1000
+
 # 每个数据服务是否各自作为一个 MCP 工具（svc_<服务名>_<版本>）
 # - ALL：都作为工具出现
 # - NONE：不出现，只能用内置工具 call_service 按名字调用（服务很多时用）

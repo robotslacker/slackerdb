@@ -27,7 +27,15 @@ public record DataServiceDefinition(
         String maxExecutionTime,
         List<Parameter> parameters) {
 
-    public record Parameter(String name, String defaultValue) {
+    /**
+     * 一个参数声明。{@code type}（string/integer/number/boolean/date）与 {@code description} 可选；
+     * 为 {@code null} 时不写出，服务端按字符串、无说明处理。
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public record Parameter(String name, String defaultValue, String type, String description) {
+        public Parameter(String name, String defaultValue) {
+            this(name, defaultValue, null, null);
+        }
     }
 
     public DataServiceDefinition {
@@ -43,11 +51,13 @@ public record DataServiceDefinition(
         JsonNode array = node.path("parameters");
         if (array.isArray()) {
             for (JsonNode item : array) {
-                parameters.add(new Parameter(text(item, "name"), text(item, "defaultValue")));
+                parameters.add(new Parameter(text(item, "name"), text(item, "defaultValue"),
+                        text(item, "type"), text(item, "description")));
             }
         }
+        // 新服务端两种都给：数组是完整声明，对象只有默认值，只在没有数组时用
         JsonNode object = node.path("parameter");
-        if (object.isObject()) {
+        if (!array.isArray() && object.isObject()) {
             object.properties().forEach(entry ->
                     parameters.add(new Parameter(entry.getKey(), entry.getValue().asText())));
         }

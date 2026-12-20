@@ -80,6 +80,15 @@ public class McpServiceToolsTest {
                 "serviceType", "GET",
                 "sql", "SELECT 'v1.9' AS version, '${customer}' AS customer"));
         registerService(Map.of(
+                "serviceName", "typed",
+                "serviceVersion", "1",
+                "serviceType", "GET",
+                "sql", "SELECT CAST('${n}' AS INTEGER) * 2 AS doubled, DATE '${day}' AS day, ${flag} AS flag",
+                "parameters", List.of(
+                        Map.of("name", "n", "type", "integer", "description", "How many units."),
+                        Map.of("name", "day", "type", "date", "defaultValue", "2026-01-01"),
+                        Map.of("name", "flag", "type", "boolean", "defaultValue", "true"))));
+        registerService(Map.of(
                 "serviceName", "broken",
                 "serviceVersion", "1",
                 "serviceType", "POST",
@@ -281,6 +290,100 @@ public class McpServiceToolsTest {
             assertTrue(System.currentTimeMillis() < deadline, "no mcp row in API_HISTORY: " + result.toJSONString());
             Thread.sleep(200);
         }
+    }
+
+    // ---------------------------------------------------------------- 参数类型与说明
+
+    @Test
+    void typed_parameters_shape_the_schema() throws Exception {
+        JSONObject tool = findTool(listTools(), "svc_typed_1");
+        assertNotNull(tool);
+        JSONObject properties = tool.getJSONObject("inputSchema").getJSONObject("properties");
+        assertEquals("integer", properties.getJSONObject("n").getString("type"));
+        assertEquals("How many units.", properties.getJSONObject("n").getString("description"));
+        assertEquals("string", properties.getJSONObject("day").getString("type"));
+        assertEquals("date", properties.getJSONObject("day").getString("format"));
+        assertEquals("2026-01-01", properties.getJSONObject("day").getString("default"));
+        assertEquals("boolean", properties.getJSONObject("flag").getString("type"));
+        assertEquals(Boolean.TRUE, properties.getJSONObject("flag").get("default"));
+        assertEquals(List.of("n"), tool.getJSONObject("inputSchema").getJSONArray("required").toJavaList(String.class));
+    }
+
+    @Test
+    void typed_arguments_are_checked_on_every_path() throws Exception {
+        JSONObject ok = callTool("svc_typed_1", Map.of("n", 21));
+        assertFalse(ok.getBooleanValue("isError"), ok.toJSONString());
+        assertEquals(42, ok.getJSONObject("structuredContent").getJSONArray("rows").getJSONArray(0).getIntValue(0));
+
+        JSONObject bad = callTool("svc_typed_1", Map.of("n", "21; DROP TABLE x"));
+        assertTrue(bad.getBooleanValue("isError"), bad.toJSONString());
+        assertTrue(text(bad).contains("Invalid parameter n"), text(bad));
+
+        JSONObject badDate = callTool("svc_typed_1", Map.of("n", 1, "day", "yesterday"));
+        assertTrue(text(badDate).contains("Invalid parameter day"), text(badDate));
+
+        // HTTP 调用同样检查
+        HttpResponse<String> http = client.send(HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/api/1/typed?n=abc")).GET().build(), HttpResponse.BodyHandlers.ofString());
+        JSONObject body = JSON.parseObject(http.body());
+        assertEquals(-1, body.getIntValue("retCode"), http.body());
+        assertTrue(body.getString("retMsg").contains("must be an integer"), http.body());
+    }
+
+    @Test
+    void bad_type_declarations_are_rejected_at_registration() throws Exception {
+        JSONObject unknownType = post("/api/registerService", JSON.toJSONString(Map.of(
+                "serviceName", "badtype", "serviceVersion", "1", "serviceType", "GET",
+                "sql", "SELECT '${a}'",
+                "parameters", List.of(Map.of("name", "a", "type", "int")))));
+        assertEquals(-1, unknownType.getIntValue("retCode"), unknownType.toJSONString());
+        assertTrue(unknownType.getString("retMsg").contains("type of parameter a"), unknownType.toJSONString());
+
+        JSONObject badDefault = post("/api/registerService", JSON.toJSONString(Map.of(
+                "serviceName", "baddefault", "serviceVersion", "1", "serviceType", "GET",
+                "sql", "SELECT '${a}'",
+                "parameters", List.of(Map.of("name", "a", "type", "integer", "defaultValue", "")))));
+        assertEquals(-1, badDefault.getIntValue("retCode"), badDefault.toJSONString());
+    }
+
+    @Test
+    void declarations_survive_the_service_list_and_dump() throws Exception {
+        String list = client.send(HttpRequest.newBuilder().uri(URI.create(baseUrl + "/api/listRegisteredService"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString()).body();
+        String dump = send("/api/dumpRegisteredService", null).body();
+        for (String text : List.of(list, dump)) {
+            assertTrue(text.contains("\"How many units.\""), text);
+            assertTrue(text.contains("\"type\":\"integer\""), text);
+        }
+        JSONObject services = callTool("list_services", Map.of()).getJSONObject("structuredContent");
+        for (Object item : services.getJSONArray("services")) {
+            JSONObject service = (JSONObject) item;
+            if ("typed".equals(service.getString("name"))) {
+                JSONObject n = service.getJSONArray("parameters").getJSONObject(0);
+                assertEquals("integer", n.getString("type"));
+                assertEquals("How many units.", n.getString("description"));
+                return;
+            }
+        }
+        throw new AssertionError("typed service missing from list_services");
+    }
+
+    // ---------------------------------------------------------------- run_sql 行数上限
+
+    @Test
+    void run_sql_returns_1000_rows_by_default() throws Exception {
+        JSONObject capped = callTool("run_sql", Map.of("sql", "SELECT * FROM range(1500)"))
+                .getJSONObject("structuredContent");
+        assertEquals(1000, capped.getIntValue("row_count"));
+        assertTrue(capped.getBooleanValue("truncated"));
+
+        JSONObject all = callTool("run_sql", Map.of("sql", "SELECT * FROM range(1500)", "max_rows", 0))
+                .getJSONObject("structuredContent");
+        assertEquals(1500, all.getIntValue("row_count"));
+        assertFalse(all.getBooleanValue("truncated"));
+
+        JSONObject tool = findTool(listTools(), "run_sql");
+        assertTrue(tool.getString("description").contains("At most 1000 rows"), tool.getString("description"));
     }
 
     // ---------------------------------------------------------------- 工具函数

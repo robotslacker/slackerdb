@@ -202,9 +202,13 @@ Invalid expressions are rejected at registration
 Unset = inherit the server `max_execution_time`; 0 = explicitly unlimited; negative or
 non-integer values are rejected
 
-|parameters |Optional. Default values used when a call does not supply a parameter: a JSON array, written as a
-string or as an array, of objects like `{"name":"var1","defaultValue":"..."}`. An item without
-`defaultValue` declares nothing
+|parameters |Optional. Parameter declarations: a JSON array, written as a string or as an array, of objects
+like `{"name":"var1","type":"integer","description":"...","defaultValue":"..."}`. Everything but `name` is
+optional. `defaultValue` is used when a call does not supply the parameter. `type` is `string` (the default),
+`integer`, `number`, `boolean` or `date` (`YYYY-MM-DD`); every call checks the value it passes, and a default
+that does not fit the type is rejected at registration. `description` is for callers; MCP clients see it in the
+tool's arguments (see <<mcp-service-tools>>). An unknown `type` is rejected at registration and, in a file
+being loaded, logged and treated as a string
 |===
 
 snapshotLimit format: one or more "number + unit" parts, the unit being `second(s)`, `minute(s)` or `hour(s)`,
@@ -470,6 +474,10 @@ Requesting a service that is not registered answers **HTTP 404** with
 the request is rejected with `retCode = -1` and
 `retMsg = "Missing required parameters: <names>"` - the SQL is never executed with a
 literal `${var}` left inside it.
+
+A value that does not fit a parameter's declared `type` is rejected the same way, with `retCode = -1` and
+`retMsg = "Invalid parameter <name>: must be an integer, got '...'"`. Values are still substituted into the SQL
+as text; the check keeps `integer`, `number`, `boolean` and `date` parameters to values of that form.
 
 When a cached entry expires, concurrent requests do not all hit the database: for the
 same content (same service and parameters) **exactly one** request refreshes the result

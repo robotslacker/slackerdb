@@ -296,7 +296,7 @@ public class DataServicesView extends VerticalLayout {
         parameters.setId("data-service-parameters");
         parameters.setWidthFull();
         parameters.setMinHeight("100px");
-        parameters.setPlaceholder("[{\"name\":\"userId\",\"defaultValue\":\"1\"}]");
+        parameters.setPlaceholder("[{\"name\":\"userId\",\"type\":\"integer\",\"description\":\"User id\",\"defaultValue\":\"1\"}]");
         parameters.setHelperText(I18n.t("dataService.help.parameters"));
         parameters.getStyle().set("font-family", "var(--lumo-font-family-monospace, monospace)");
         Button detect = new Button(I18n.t("dataService.button.detectParameters"));
@@ -664,7 +664,9 @@ public class DataServicesView extends VerticalLayout {
                 }
                 result.add(new DataServiceDefinition.Parameter(
                         item.path("name").asText(null),
-                        item.path("defaultValue").isNull() ? null : item.path("defaultValue").asText(null)));
+                        item.path("defaultValue").isNull() ? null : item.path("defaultValue").asText(null),
+                        optionalText(item, "type"),
+                        optionalText(item, "description")));
             }
             return result;
         } catch (IllegalArgumentException e) {
@@ -675,6 +677,15 @@ public class DataServicesView extends VerticalLayout {
         }
     }
 
+    private static String optionalText(JsonNode item, String field) {
+        JsonNode value = item.path(field);
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        String text = value.asText("");
+        return text.isBlank() ? null : text.trim();
+    }
+
     private String parametersJson(List<DataServiceDefinition.Parameter> parameters) {
         if (parameters == null || parameters.isEmpty()) {
             return "";
@@ -683,7 +694,15 @@ public class DataServicesView extends VerticalLayout {
         for (DataServiceDefinition.Parameter parameter : parameters) {
             Map<String, String> item = new LinkedHashMap<>();
             item.put("name", parameter.name());
-            item.put("defaultValue", parameter.defaultValue());
+            if (parameter.defaultValue() != null) {
+                item.put("defaultValue", parameter.defaultValue());
+            }
+            if (parameter.type() != null) {
+                item.put("type", parameter.type());
+            }
+            if (parameter.description() != null) {
+                item.put("description", parameter.description());
+            }
             items.add(item);
         }
         return json.writerWithDefaultPrettyPrinter().writeValueAsString(items);
@@ -695,7 +714,8 @@ public class DataServicesView extends VerticalLayout {
         }
         List<String> parts = new ArrayList<>();
         for (DataServiceDefinition.Parameter parameter : parameters) {
-            parts.add(parameter.name() + "=" + (parameter.defaultValue() == null ? "" : parameter.defaultValue()));
+            parts.add(parameter.name() + (parameter.type() == null ? "" : ":" + parameter.type())
+                    + (parameter.defaultValue() == null ? "" : "=" + parameter.defaultValue()));
         }
         return String.join(", ", parts);
     }
