@@ -81,8 +81,37 @@ public final class DataServiceClient implements AutoCloseable {
         requireOk(postJson("/api/unRegisterService", body), "error.dataService.unregister");
     }
 
-    public void load(String rawJson) throws DataServiceException {
-        requireOk(postRaw("/api/loadRegisterService", rawJson), "error.dataService.load");
+    /**
+     * 加载一批定义。服务端会跳过重复和非法的条目：新版本的服务端在返回里给出注册了几条、
+     * 跳过了哪些；旧版本只回 {@code Successful}，这时 {@code loaded} 为 {@code null}。
+     */
+    public LoadResult load(String rawJson) throws DataServiceException {
+        JsonNode root = postRaw("/api/loadRegisterService", rawJson);
+        requireOk(root, "error.dataService.load");
+        Integer loaded = root.path("loaded").isNumber() ? root.path("loaded").asInt() : null;
+        List<String> skipped = new ArrayList<>();
+        root.path("skipped").forEach(item -> skipped.add(item.asText()));
+        return new LoadResult(loaded, List.copyOf(skipped));
+    }
+
+    /**
+     * 修改一条已注册的服务：服务端没有更新接口，只能先注销再注册。新定义注册失败时把旧定义注册回去，
+     * 不让服务凭空消失。
+     *
+     * @throws DataServiceException 新定义被拒绝（旧定义已恢复）；恢复也失败时消息里会说明
+     */
+    public void replace(DataServiceDefinition previous, DataServiceDefinition updated) throws DataServiceException {
+        unregister(previous.serviceName(), previous.serviceVersion(), previous.serviceType());
+        try {
+            register(updated);
+        } catch (DataServiceException rejected) {
+            try {
+                register(previous);
+            } catch (DataServiceException restoreFailed) {
+                throw new DataServiceException(rejected, "error.dataService.replaceLost", previous.serviceName());
+            }
+            throw rejected;
+        }
     }
 
     public SaveResult save() throws DataServiceException {
@@ -226,6 +255,10 @@ public final class DataServiceClient implements AutoCloseable {
     @Override
     public void close() {
         http.close();
+    }
+
+    /** 加载结果：{@code loaded} 为 null 表示服务端没有报告数量（旧版本）。 */
+    public record LoadResult(Integer loaded, List<String> skipped) {
     }
 
     /** 保存结果：服务端返回的落盘路径。 */

@@ -29,14 +29,29 @@ class DataServiceClientTest {
     private static HttpServer server;
     private static DataServiceClient client;
     private static final AtomicReference<String> REGISTER_BODY = new AtomicReference<>();
+    private static final List<String> CALLS = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     @BeforeAll
     static void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/registerService", exchange -> {
-            REGISTER_BODY.set(new String(exchange.getRequestBody().readAllBytes(),
-                    StandardCharsets.UTF_8));
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            REGISTER_BODY.set(body);
+            CALLS.add("register:" + (body.contains("\"sql\":\"bad\"") ? "bad" : "ok"));
+            respond(exchange, 200, body.contains("\"sql\":\"bad\"")
+                    ? "{\"retCode\":-1,\"retMsg\":\"Rejected. bad sql\"}"
+                    : "{\"retCode\":0,\"retMsg\":\"successful.\"}");
+        });
+        server.createContext("/api/unRegisterService", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            CALLS.add("unregister");
             respond(exchange, 200, "{\"retCode\":0,\"retMsg\":\"successful.\"}");
+        });
+        server.createContext("/api/loadRegisterService", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            respond(exchange, 200, body.contains("legacy")
+                    ? "{\"retCode\":0,\"retMsg\":\"Successful\"}"
+                    : "{\"retCode\":0,\"retMsg\":\"Successful\",\"loaded\":1,\"skipped\":[\"GET a@1: already registered\"]}");
         });
         server.createContext("/api/listRegisteredService", exchange -> respond(exchange, 200, """
                 [
@@ -93,6 +108,35 @@ class DataServiceClientTest {
         assertEquals(2, services.size());
         assertEquals("id = 1", services.get(0).filter());
         assertNull(services.get(1).filter(), "未配置 filter 的服务回读为 null");
+    }
+
+    /** 修改 = 注销 + 注册；新定义被拒绝时必须把旧定义注册回去。 */
+    @Test
+    void replaceRestoresPreviousDefinitionWhenRejected() throws Exception {
+        CALLS.clear();
+        DataServiceDefinition previous = definition(null);
+        DataServiceDefinition broken = new DataServiceDefinition(
+                "filterDemo", "1.0", "orders", "GET", "bad", "demo", null, null, null, null, List.of());
+        DataServiceClient.DataServiceException rejected = org.junit.jupiter.api.Assertions.assertThrows(
+                DataServiceClient.DataServiceException.class, () -> client.replace(previous, broken));
+        assertEquals("error.dataService.register", rejected.getMessage());
+        assertEquals(List.of("unregister", "register:bad", "register:ok"), CALLS);
+        assertTrue(REGISTER_BODY.get().contains("\"sql\":\"select 1\""), REGISTER_BODY.get());
+
+        CALLS.clear();
+        client.replace(previous, definition("id = 2"));
+        assertEquals(List.of("unregister", "register:ok"), CALLS);
+    }
+
+    @Test
+    void loadReportsCountsAndToleratesOlderServers() throws Exception {
+        DataServiceClient.LoadResult result = client.load("[]");
+        assertEquals(1, result.loaded());
+        assertEquals(List.of("GET a@1: already registered"), result.skipped());
+
+        DataServiceClient.LoadResult legacy = client.load("[\"legacy\"]");
+        assertNull(legacy.loaded(), "旧服务端不报告数量");
+        assertTrue(legacy.skipped().isEmpty());
     }
 
     private static DataServiceDefinition definition(String filter) {

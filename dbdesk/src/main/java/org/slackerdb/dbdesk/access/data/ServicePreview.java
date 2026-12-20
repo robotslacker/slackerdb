@@ -23,13 +23,13 @@ public final class ServicePreview {
 
     /** 预览结果；{@code error} 非空表示失败（其余字段为空）。 */
     public record Result(List<String> columns, List<String> types, List<List<Object>> rows, int totalRows,
-                         long millis, String error) {
+                         long millis, String error, boolean cached) {
         public boolean ok() {
             return error == null;
         }
 
         static Result failure(String message, long millis) {
-            return new Result(List.of(), List.of(), List.of(), 0, millis, message);
+            return new Result(List.of(), List.of(), List.of(), 0, millis, message, false);
         }
     }
 
@@ -47,6 +47,12 @@ public final class ServicePreview {
 
     public Result fetch(String endpoint, String method, String version, String name, Map<String, ?> params,
                         int maxRows) {
+        return fetch(endpoint, method, version, name, params, Map.of(), maxRows);
+    }
+
+    /** 带请求头的取数（如 {@code snapshotLimit: 0} 绕过缓存、{@code maxExecutionTime}）。 */
+    public Result fetch(String endpoint, String method, String version, String name, Map<String, ?> params,
+                        Map<String, String> headers, int maxRows) {
         long started = System.nanoTime();
         try {
             boolean post = "POST".equalsIgnoreCase(method);
@@ -63,7 +69,7 @@ public final class ServicePreview {
                     .collect(Collectors.joining("&"));
             byte[] body = post ? JSON.writeValueAsBytes(values) : null;
             ApiForwarder.Response response = forwarder.forward(endpoint, post ? "POST" : "GET", version, name,
-                    query == null || query.isEmpty() ? null : query, body);
+                    query == null || query.isEmpty() ? null : query, body, headers);
             return parse(response.status(), response.body(), maxRows, millisSince(started));
         } catch (IOException | IllegalArgumentException e) {
             return Result.failure(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), millisSince(started));
@@ -98,7 +104,8 @@ public final class ServicePreview {
                     : cell.isNumber() ? cell.numberValue() : cell.isBoolean() ? cell.asBoolean() : cell.isString() ? cell.asString() : cell.toString()));
             rows.add(row);
         }
-        return new Result(List.copyOf(columns), List.copyOf(types), rows, dataset.size(), millis, null);
+        return new Result(List.copyOf(columns), List.copyOf(types), rows, dataset.size(), millis, null,
+                root.path("cached").asBoolean(false));
     }
 
     private static String encode(String text) {
