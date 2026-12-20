@@ -45,8 +45,7 @@ class D7SqlAssistTest {
         page = browser.newContext(new Browser.NewContextOptions().setViewportSize(1500, 950)).newPage();
         page.setDefaultTimeout(60_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().startsWith("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

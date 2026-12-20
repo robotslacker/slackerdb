@@ -65,8 +65,7 @@ class SchedulerViewTest {
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
             String text = message.text();
-            if ("error".equalsIgnoreCase(message.type())
-                    && !text.startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(text);
             }
         });

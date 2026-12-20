@@ -178,6 +178,9 @@ public class InstancesView extends VerticalLayout {
     private Button killButton(SessionInfo session) {
         Button kill = new Button(I18n.t("instance.session.kill"));
         kill.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
+        // 每行的按钮文字都一样，可访问名称里带上会话 id 和来源，读屏与自动化测试才能分清是哪一行
+        kill.getElement().setAttribute("aria-label", I18n.t("instance.session.kill.label",
+                session.displayId(), nullToDash(session.applicationName())));
         kill.addClickListener(event -> confirmKill(session));
         return kill;
     }

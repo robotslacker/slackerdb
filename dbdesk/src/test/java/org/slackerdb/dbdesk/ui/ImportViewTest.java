@@ -81,7 +81,7 @@ class ImportViewTest {
                 .setViewportSize(1500, 1000)).newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

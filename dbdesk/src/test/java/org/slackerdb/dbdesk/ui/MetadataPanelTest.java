@@ -35,7 +35,8 @@ class MetadataPanelTest {
     private final CopyOnWriteArrayList<String> consoleErrors = new CopyOnWriteArrayList<>();
 
     @BeforeAll
-    void launchBrowser() {
+    void launchBrowser() throws Exception {
+        UiTestSupport.ensureSampleTables();
         playwright = UiTestSupport.createPlaywright();
         browser = UiTestSupport.launchBrowser(playwright);
     }
@@ -57,11 +58,13 @@ class MetadataPanelTest {
                 .setViewportSize(1600, 950)).newPage();
         page.setDefaultTimeout(60_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
         UiTestSupport.useChinese(page);
+        // dbDesk 不自动连接：先连上，SQL 控制台的元数据树才有表
+        UiTestSupport.connect(page, "ui-metadata-test");
         page.navigate(URL);
     }
 

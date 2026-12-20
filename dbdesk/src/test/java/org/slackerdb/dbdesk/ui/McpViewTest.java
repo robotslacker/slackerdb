@@ -78,8 +78,7 @@ class McpViewTest {
         Page page = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 900)).newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().contains("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
@@ -117,7 +116,9 @@ class McpViewTest {
         page.click("#mcp-tool-submit");
         waitText(page, "#mcp-tool-dialog-status", "请选择数据服务");
         // 不带版本的一项（调用时取最高版本）排在各版本前面
+        // 列表只渲染可见的那几项：服务多时（例如注册了 dbdesk-samples）目标排在下面根本不在 DOM 里，先输入名字筛出来
         page.click("#mcp-tool-target input");
+        page.locator("#mcp-tool-target input").pressSequentially(SERVICE + "@1.0");
         page.locator("vaadin-combo-box-item").filter(new com.microsoft.playwright.Locator.FilterOptions()
                 .setHasText(SERVICE + "@1.0")).first().click();
         page.waitForFunction("() => document.querySelector('#mcp-tool-target input').value === '" + SERVICE + "@1.0'");

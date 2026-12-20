@@ -1,0 +1,12 @@
+/*
+ * dbDesk 自己的全局样式，加在 Aura 之后（见 AppShell）。
+ *
+ * 确认对话框的按钮不换行、不被压缩：对话框按正文定宽，正文短时按钮区很窄，
+ * 中文按钮文字可以在任意两个字之间断行，"终止"会被挤成上下两行。
+ */
+vaadin-button[slot="confirm-button"],
+vaadin-button[slot="cancel-button"],
+vaadin-button[slot="reject-button"] {
+    white-space: nowrap;
+    flex-shrink: 0;
+}

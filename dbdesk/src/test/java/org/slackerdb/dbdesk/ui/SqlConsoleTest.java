@@ -56,8 +56,7 @@ class SqlConsoleTest {
         // 断言是中文文案；语言要在第一次打开页面（建会话）之前定下
         UiTestSupport.useChinese(page);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().startsWith("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

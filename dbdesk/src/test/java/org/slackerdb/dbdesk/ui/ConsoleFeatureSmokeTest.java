@@ -51,15 +51,17 @@ class ConsoleFeatureSmokeTest {
         page = browser.newContext().newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
+        // 断言都是中文文案。语言在会话第一次请求时定下，要在 connect() 打开页面之前设；
+        // 不设就跟随 profile 里存的语言（LanguageSwitchTest 跑完会留下英文）
+        UiTestSupport.useChinese(page);
     }
 
     @Test
     void instancesBackupAndLogsRender() {
-        UiTestSupport.useChinese(page); // 语言在会话第一次请求时定下：要在 connect() 打开页面之前设
         connect();
         page.navigate(BASE + "/instances");
         page.waitForSelector("#session-grid");
@@ -107,18 +109,6 @@ class ConsoleFeatureSmokeTest {
         assertTrue(page.locator("#metadata-panel").isVisible(), "SQL 控制台应使用当前连接加载元数据");
     }
     private void connect() {
-        page.navigate(BASE + "/main");
-        page.waitForSelector("#connect-server");
-        page.click("#connect-server");
-        page.waitForSelector("#connect-alias");
-        page.fill("#connect-alias input", "ui-feature-test");
-        page.fill("#connect-host input", "127.0.0.1");
-        page.fill("#connect-db-port input", "4409");
-        page.fill("#connect-mgmt-port input", "8409");
-        page.fill("#connect-database input", "m0");
-        page.click("#connect-submit");
-        page.waitForFunction("() => document.querySelector('#connection-status')"
-                        + " && document.querySelector('#connection-status').textContent.includes('ui-feature-test')",
-                null, new Page.WaitForFunctionOptions().setTimeout(30_000));
+        UiTestSupport.connect(page, "ui-feature-test");
     }
 }

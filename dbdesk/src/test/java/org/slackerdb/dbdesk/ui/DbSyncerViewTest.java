@@ -84,9 +84,7 @@ class DbSyncerViewTest {
         page.setDefaultTimeout(60_000);
         page.onConsoleMessage(message -> {
             // 与 D4/D5 相同：浏览器对 unload 的权限策略告警不算页面错误
-            if ("error".equalsIgnoreCase(message.type())
-                    && !message.text().startsWith("Failed to load resource")
-                    && !message.text().contains("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

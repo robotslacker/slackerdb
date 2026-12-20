@@ -126,8 +126,7 @@ class AiChatViewTest {
         Page page = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 900)).newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().contains("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

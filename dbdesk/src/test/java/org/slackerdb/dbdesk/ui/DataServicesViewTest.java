@@ -87,8 +87,7 @@ class DataServicesViewTest {
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
             // 与 D4/D5 相同：Chrome 对 Vaadin 的 unload 监听报的策略提示，与本页无关
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().contains("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

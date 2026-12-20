@@ -24,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * D1 端到端：导航里没有数据集/图表；仪表板/门户走真实模型；按仪表板代理取数；发布 → 访问 → 撤销 → 重新发布。
  *
- * <p>前提同 S0：dbDesk 以 {@code --dbdesk.data.endpoint} 指向注册了 {@code sales}（版本 1.0）的 dbserver。
+ * <p>dbDesk 以 {@code --dbdesk.data.endpoint} 指向被测 dbserver（与 {@code -Ddbdesk.management.url} 相同）；
+ * 代理取数要用的数据服务 {@code sales}（版本 1.0）由本测试在开始时注册、结束时注销。
  * 只在 {@code -Ddbdesk.ui.url} 时运行；{@code portalRecoversAfterRestart} 另需
  * {@code -Ddbdesk.d1.restart=true}，测试开始后 3 分钟内手工重启 dbDesk。</p>
  */
@@ -38,14 +39,21 @@ class D1PortalTest {
     private Playwright playwright;
     private Browser browser;
 
+    private static final String SALES = "{\"serviceName\":\"sales\",\"serviceVersion\":\"1.0\",\"serviceType\":\"GET\"";
+
     @BeforeAll
-    void launch() {
+    void launch() throws Exception {
+        managementPost("/api/unRegisterService", SALES + "}");
+        String registered = managementPost("/api/registerService", SALES
+                + ",\"sql\":\"SELECT * FROM (VALUES ('East', 160), ('West', 60)) t(region, amount)\"}");
+        assertTrue(registered.contains("\"retCode\":0"), registered);
         playwright = UiTestSupport.createPlaywright();
         browser = UiTestSupport.launchBrowser(playwright);
     }
 
     @AfterAll
-    void close() {
+    void close() throws Exception {
+        managementPost("/api/unRegisterService", SALES + "}");
         if (browser != null) {
             browser.close();
         }
@@ -180,5 +188,12 @@ class D1PortalTest {
             }
         });
         assertNotEquals(first, page.evaluate("() => performance.timeOrigin"));
+    }
+
+    private static String managementPost(String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(UiTestSupport.managementUrl() + path))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString()).body();
     }
 }

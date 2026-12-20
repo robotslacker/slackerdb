@@ -4,6 +4,7 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Playwright;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -50,6 +51,65 @@ final class UiTestSupport {
         }
         page.context().addCookies(List.of(
                 new com.microsoft.playwright.options.Cookie("dbdesk.lang", lang).setUrl(base)));
+    }
+
+    /**
+     * 浏览器控制台里的这条 error 算不算页面错误。
+     *
+     * <p>两类是浏览器自己的噪音，不算：资源 404（例如没有 favicon），以及 Chrome 对 Vaadin 的 {@code unload}
+     * 监听报的权限策略告警（"Permissions policy violation: unload is not allowed in this document."）。
+     * 以前每个用例各写一份过滤，有的漏了后者，于是只要 Chrome 报这条就整类失败。</p>
+     */
+    static boolean isPageError(com.microsoft.playwright.ConsoleMessage message) {
+        return "error".equalsIgnoreCase(message.type()) && !isBrowserNoise(message.text());
+    }
+
+    static boolean isBrowserNoise(String text) {
+        return text.startsWith("Failed to load resource") || text.contains("Permissions policy violation: unload");
+    }
+
+    /** 被测数据库的 JDBC 地址（{@code -Ddbdesk.it.url}），默认本机 4409 端口上的 {@code m0}。 */
+    static String jdbcUrl() {
+        return System.getProperty("dbdesk.it.url", "jdbc:postgresql://127.0.0.1:4409/m0");
+    }
+
+    /** 被测 dbserver 的管理口（{@code -Ddbdesk.management.url}），默认 {@code http://127.0.0.1:8409}。 */
+    static String managementUrl() {
+        return System.getProperty("dbdesk.management.url", "http://127.0.0.1:8409").replaceAll("/+$", "");
+    }
+
+    /**
+     * 用 Connect 对话框连上被测服务器（地址取自 {@link #jdbcUrl()} 与 {@link #managementUrl()}），
+     * 等顶栏显示出别名再返回。dbDesk 不会自动连接，要用 SQL 控制台、元数据树的用例都得先连。
+     */
+    static void connect(com.microsoft.playwright.Page page, String alias) {
+        URI jdbc = URI.create(jdbcUrl().substring("jdbc:".length()));
+        String database = jdbc.getPath() == null ? "" : jdbc.getPath().replaceFirst("^/", "");
+        int managementPort = URI.create(managementUrl()).getPort();
+        page.navigate(System.getProperty("dbdesk.ui.url").replaceAll("/+$", "") + "/main");
+        page.click("#connect-server");
+        page.fill("#connect-alias input", alias);
+        page.fill("#connect-host input", jdbc.getHost());
+        page.fill("#connect-db-port input", String.valueOf(jdbc.getPort() < 0 ? 5432 : jdbc.getPort()));
+        page.fill("#connect-mgmt-port input", String.valueOf(managementPort));
+        page.fill("#connect-database input", database);
+        page.click("#connect-submit");
+        page.waitForFunction("a => document.querySelector('#connection-status')"
+                + " && document.querySelector('#connection-status').textContent.includes(a)", alias);
+    }
+
+    /**
+     * 元数据树与导出用例要用的两张表，没有就建：
+     * {@code m0_probe} 100 万行（导出要好几秒，来得及取消；{@code id} 为 BIGINT），{@code m0_big} 1 行（导出快、断言稳定）。
+     */
+    static void ensureSampleTables() throws java.sql.SQLException {
+        try (java.sql.Connection connection = java.sql.DriverManager.getConnection(jdbcUrl());
+             java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE IF NOT EXISTS m0_probe AS SELECT range AS id,"
+                    + " md5(range::VARCHAR) AS a, md5((range + 1)::VARCHAR) AS b, repeat('x', 64) AS c"
+                    + " FROM range(1000000)");
+            statement.execute("CREATE TABLE IF NOT EXISTS m0_big AS SELECT 1::BIGINT AS id, 'big' AS name");
+        }
     }
 
     /** 既有用例的断言都是中文文案；显式指定中文，避免依赖开发机上的语言设置。 */

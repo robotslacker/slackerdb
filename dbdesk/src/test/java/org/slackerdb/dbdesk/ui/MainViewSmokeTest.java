@@ -91,7 +91,7 @@ class MainViewSmokeTest {
                 // 没有 favicon 时浏览器会报 404 资源错误，那是噪音，不算客户端故障
                 if (message.text().startsWith("Failed to load resource")) {
                     resourceErrors.add(message.text() + " @ " + message.location());
-                } else {
+                } else if (!UiTestSupport.isBrowserNoise(message.text())) {
                     consoleErrors.add(message.text());
                 }
             }

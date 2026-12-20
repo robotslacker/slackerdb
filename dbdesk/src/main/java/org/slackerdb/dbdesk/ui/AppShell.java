@@ -19,10 +19,14 @@ import com.vaadin.flow.theme.aura.Aura;
  * 而 CodeMirror 也用构造式样式表注入基础样式，两者互相覆盖 → 编辑器失去全部布局。
  * 解决办法在 {@code sql-editor.ts}：把编辑器装进它自己的 shadow root，样式只作用在 shadow root 里。</p>
  *
+ * <p>{@code styles/dbdesk.css}（{@code META-INF/resources} 下）是 dbDesk 自己的少量全局样式，放在 Aura 之后，
+ * 例如确认对话框的按钮不换行。</p>
+ *
  * <p>注意：{@code @Push} 这类 app-shell 注解只能放在 {@link AppShellConfigurator} 实现类上；
  * 放到 {@code @Route} 视图上会启动失败（{@code InvalidApplicationConfigurationException}）。</p>
  */
 @Push
 @StyleSheet(Aura.STYLESHEET)
+@StyleSheet("styles/dbdesk.css")
 public class AppShell implements AppShellConfigurator {
 }

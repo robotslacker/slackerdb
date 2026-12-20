@@ -72,7 +72,7 @@ class InstancesViewTest {
                 .setViewportSize(1400, 900)).newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
@@ -145,28 +145,21 @@ class InstancesViewTest {
                             + " && document.querySelector('#session-grid').textContent.includes('dbdesk-kill-test')",
                     null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 
-            // 只点**目标那一行**的"终止"：按文本取第一个按钮会误杀同表里的其它会话
-            //（之前误杀了 @BeforeAll 里那条 dbdesk-ui-test，导致整类用例互相踩）
-            // Grid 的行在 shadow root 里、单元格内容通过 slot 投到 light DOM，
-            // 所以从"包含目标文本的单元格"往后找同一行里的按钮。
-            Object clicked = page.evaluate("""
-                    () => {
-                      const cells = Array.from(document.querySelectorAll('#session-grid vaadin-grid-cell-content'));
-                      const index = cells.findIndex(c => c.textContent.includes('dbdesk-kill-test'));
-                      if (index < 0) return 'no-cell';
-                      for (let i = index; i < Math.min(index + 8, cells.length); i++) {
-                        const button = cells[i].querySelector('vaadin-button');
-                        if (button) { button.click(); return 'clicked'; }
-                      }
-                      return 'no-button';
-                    }
-                    """);
-            assertTrue("clicked".equals(clicked), "应在目标行的单元格里点到终止按钮，实际：" + clicked);
-            // 对话框宿主本身没有尺寸（内容在 overlay 里），只能等"attached"
-            page.waitForSelector("vaadin-confirm-dialog",
-                    new Page.WaitForSelectorOptions().setState(com.microsoft.playwright.options.WaitForSelectorState.ATTACHED)
-                            .setTimeout(30_000));
-            page.click("vaadin-confirm-dialog vaadin-button[slot='confirm-button']");
+            // 只点**目标那一行**的"终止"：按文本取第一个按钮会误杀同表里的其它会话。
+            // 每个按钮的可访问名称带着会话 id 和来源（"终止会话 <id>（dbdesk-kill-test）"），按它点；
+            // 不能按单元格的 DOM 顺序找"同一行"，Grid 的单元格顺序不跟可见的行走
+            page.locator("#session-grid vaadin-button[aria-label*='dbdesk-kill-test']").first().click();
+            // 确认按钮可能挂在对话框宿主下，也可能在 overlay 里（随 Vaadin 版本），两种都认
+            String confirm = "vaadin-confirm-dialog-overlay vaadin-button[slot='confirm-button'], "
+                    + "vaadin-confirm-dialog vaadin-button[slot='confirm-button']";
+            String cancel = confirm.replace("confirm-button", "cancel-button");
+            page.locator(confirm).first().waitFor();
+            // "终止"不能被挤成上下两行：和"取消"一样高
+            double confirmHeight = page.locator(confirm).first().boundingBox().height;
+            double cancelHeight = page.locator(cancel).first().boundingBox().height;
+            assertTrue(Math.abs(confirmHeight - cancelHeight) < 2,
+                    "终止按钮不应换行：高 " + confirmHeight + "，取消按钮高 " + cancelHeight);
+            page.locator(confirm).first().click();
 
             page.waitForFunction("() => document.querySelector('#error-text')"
                             + " && document.querySelector('#error-text').textContent.includes('已终止会话')",

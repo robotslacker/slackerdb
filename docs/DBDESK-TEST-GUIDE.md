@@ -178,6 +178,32 @@ SELECT ...
 
 **截图**：`dbdesk/target/d2` … `d7` 下有截图，抽看门户页（`d2/d2-all-widgets.png`）、联动（`d4/linkage.png`）、打印页（`d5/print.png`）、补全候选框（`d7/alias-columns.png`、`d7/popup-bottom.png`），图表、文字没有错位或缺字。Linux 上中文如果显示为方块，是系统缺中文字体，记录下来（不算 dbDesk 的问题）。
 
+### 6.4 全部浏览器用例（可选）
+
+6.3 只列了跨平台验收用的 10 个类。`org.slackerdb.dbdesk.ui` 下的其余用例（实例、插件、元数据树与导出、MCP、AI 助手等）
+用同一套进程，加两样东西：
+
+- dbserver 启动命令加 `--mcp-llm-server ollama:127.0.0.1:11499:fake`：`AiChatViewTest` 在 11499 端口自己起一个
+  OpenAI 兼容的假模型（`-Ddbdesk.ui.llm.port` 可改），不需要真模型；
+- `PluginAdminViewTest` 要 `plugin-example/target/slackerdb-plugin-example-<版本>.jar`（`mvn -o -pl plugin-example package`），
+  其他位置用 `-Ddbdesk.plugin.jar=<路径>`。
+
+用例需要的数据自己准备：`D1PortalTest` 注册并注销数据服务 `sales`，元数据树与导出用例（`MetadataPanelTest`、`TableExportTest`、
+`ExportCancelTest`）在库里没有 `m0_probe`（100 万行）、`m0_big` 时建出来。所有用例都先通过 Connect 对话框连接，dbDesk 不自动连接。
+
+```bash
+mvn -o -pl dbdesk test -Dvaadin.skip=true \
+  -Ddbdesk.ui.url=http://127.0.0.1:18090 \
+  -Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:4409/memory \
+  -Ddbdesk.it.database=memory \
+  -Ddbdesk.management.url=http://127.0.0.1:8409 \
+  '-Dtest=org.slackerdb.dbdesk.ui.**' -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+期望 0 失败；`SchedulerViewTest` 与 `DbSyncerViewTest` 跳过，它们各要自己的环境（`-Ddbdesk.scheduler.ui.url`、
+`-Ddbdesk.dbsyncer.ui.url`，见类注释）。浏览器控制台里 Chrome 的 "Permissions policy violation: unload" 告警与资源 404
+由 `UiTestSupport.isPageError` 统一忽略，不算页面错误。
+
 ## 7. D：运行期离线（四个平台）
 
 1. 按 6.1 启动三个进程后**断网**（拔网线/关闭网卡；只用 127.0.0.1）。

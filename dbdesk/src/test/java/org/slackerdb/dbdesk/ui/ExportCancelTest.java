@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +39,8 @@ class ExportCancelTest {
     private final CopyOnWriteArrayList<String> consoleErrors = new CopyOnWriteArrayList<>();
 
     @BeforeAll
-    void launchBrowser() {
+    void launchBrowser() throws Exception {
+        UiTestSupport.ensureSampleTables();
         playwright = UiTestSupport.createPlaywright();
         browser = UiTestSupport.launchBrowser(playwright);
     }
@@ -58,11 +62,13 @@ class ExportCancelTest {
                 .setViewportSize(1600, 950)).newPage();
         page.setDefaultTimeout(60_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
         UiTestSupport.useChinese(page);
+        // dbDesk 不自动连接：先连上，SQL 控制台的元数据树才有表
+        UiTestSupport.connect(page, "ui-cancel-test");
         page.navigate(URL);
     }
 
@@ -79,7 +85,13 @@ class ExportCancelTest {
                         + " && !document.querySelector('#metadata-export-table').disabled",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 
+        // 导出整表先在对话框里填服务端的文件路径；取消后文件里只有部分行，用完删掉
+        Path target = Paths.get("target", "m3", "m0_probe-cancel-" + System.currentTimeMillis() + ".csv").toAbsolutePath();
+        Files.createDirectories(target.getParent());
         page.click("#metadata-export-table");
+        page.waitForSelector("#save-path");
+        page.fill("#save-path input", target.toString());
+        page.click("#save-path-confirm");
         page.waitForFunction("() => document.querySelector('#export-cancel-button').disabled === false",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
 
@@ -89,12 +101,11 @@ class ExportCancelTest {
                 null, new Page.WaitForFunctionOptions().setTimeout(60_000));
 
         String status = page.locator("#export-status").textContent();
-        Object links = page.evaluate("() => document.querySelectorAll('#export-links a').length");
-        System.out.printf("[M3] cancel status='%s' | download links=%s%n", status, links);
+        System.out.printf("[M3] cancel status='%s'%n", status);
+        Files.deleteIfExists(target);
 
         assertTrue(status.contains("已取消"), "取消后状态应明确说明已取消，实际：" + status);
-        assertTrue(((Number) links).intValue() == 0 || status.contains("已取消"),
-                "取消后不应给出'导出成功'的下载链接");
+        assertTrue(!status.startsWith("已导出"), "取消后不应报告导出成功，实际：" + status);
         assertTrue(consoleErrors.isEmpty(), "浏览器控制台出现 error：" + consoleErrors);
     }
 }

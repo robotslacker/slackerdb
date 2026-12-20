@@ -66,8 +66,7 @@ class D6PortalDesignerTest {
         page.setDefaultTimeout(30_000);
         UiTestSupport.useEnglish(page);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type()) && !message.text().startsWith("Failed to load resource")
-                    && !message.text().contains("Permissions policy violation: unload")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });

@@ -76,8 +76,7 @@ class PluginAdminViewTest {
                 .setViewportSize(1600, 1000)).newPage();
         page.setDefaultTimeout(30_000);
         page.onConsoleMessage(message -> {
-            if ("error".equalsIgnoreCase(message.type())
-                    && !message.text().startsWith("Failed to load resource")) {
+            if (UiTestSupport.isPageError(message)) {
                 consoleErrors.add(message.text());
             }
         });
@@ -90,7 +89,8 @@ class PluginAdminViewTest {
 
     @Test
     void loadStartStopAndUnloadPlugin() {
-        page.fill("#plugin-file input", PLUGIN_JAR.toAbsolutePath().toString());
+        // 规范化：dbserver 拒绝带 ".." 的文件名（"Filename contains illegal characters"），默认路径正是 ../plugin-example/...
+        page.fill("#plugin-file input", PLUGIN_JAR.toAbsolutePath().normalize().toString());
         page.click("#plugin-load");
 
         page.waitForFunction("() => document.querySelector('#plugin-status')"
