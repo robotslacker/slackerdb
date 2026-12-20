@@ -34,7 +34,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code SOURCE}（{@code mysql}，默认；或 {@code postgres}）、
  * {@code MYSQL_URL}（默认 {@code jdbc:mysql://127.0.0.1:3406/}，root/123456，库 jtls_sdc）、
  * {@code PG_URL}（默认 {@code jdbc:postgresql://127.0.0.1:5418/postgres}，postgres/123456，
- * 每次建一个 schema {@code fo_*}）。
+ * 每次建一个 schema {@code fo_*}）、
+ * {@code APPEND_ONLY=true}（只用于 MySQL：作业设 {@code appendOnly}，源库只有 INSERT；结束时再发一条 UPDATE，
+ * 作业应暂停、目标不变）。
  * 用法见同目录 README.md。
  */
 public class DbsyncerFailover {
@@ -45,13 +47,16 @@ public class DbsyncerFailover {
             + "&tinyInt1isBit=false&allowPublicKeyRetrieval=true&useSSL=false");
     static final boolean PG = "postgres".equals(env("SOURCE", "mysql"));
     static final String PG_URL = env("PG_URL", "jdbc:postgresql://127.0.0.1:5418/postgres");
+    /** 只追加的作业：源表自增主键，只有 INSERT（单行、多行、多语句事务），没有主键核对时换主不能重复写。 */
+    static final boolean APPEND = !PG && "true".equals(env("APPEND_ONLY", "false"));
     static final String TABLE = "fo_" + (System.currentTimeMillis() % 1_000_000);
     /** 源表：MySQL 是 jtls_sdc.fo_*；PostgreSQL 是 fo_*.t（另有无主键表 fo_*.n）。 */
     static final String SOURCE_TABLE = PG ? TABLE + ".t" : "jtls_sdc." + TABLE;
     /** 目标表（sync schema 下）：PG 按源表名 t / n。 */
     static final String TARGET_TABLE = PG ? "t" : TABLE;
     /** 比对的列：PG 的 big 超过 TOAST 阈值，比较它的 md5。 */
-    static final String COLUMNS = PG ? "id, v, n, md5(big)" : "id, v, n";
+    static final String COLUMNS = PG ? "id, v, n, md5(big)"
+            : APPEND ? "id, v, n, amt, strftime(dt, '%Y-%m-%d %H:%M:%S.%f')" : "id, v, n";
     static final String JOB = "fojob";
     static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
@@ -106,10 +111,11 @@ public class DbsyncerFailover {
                     source: mysql
                     target: lake
                     mode: snapshot+cdc
+                    appendOnly: %s
                     tables:
                       include:
                         - match: "jtls_sdc.%s"
-                """.formatted(MYSQL_JOB_URL, JOB, TABLE));
+                """.formatted(MYSQL_JOB_URL, JOB, APPEND, TABLE));
         List<Node> nodes = List.of(new Node("a", 15431, 15481, 18471, ext), new Node("b", 15432, 15482, 18472, ext));
 
         try (Connection source = connectSource()) {
@@ -123,6 +129,12 @@ public class DbsyncerFailover {
                         + " FROM generate_series(1, 300) g");
                 exec(source, "CREATE TABLE " + TABLE + ".n (k INT, v TEXT)");
                 exec(source, "INSERT INTO " + TABLE + ".n SELECT g % 50, 'n' || (g % 7) FROM generate_series(1, 200) g");
+            } else if (APPEND) {
+                exec(source, "CREATE TABLE " + SOURCE_TABLE + " (id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                        + " v VARCHAR(32), n INT, amt DECIMAL(12,2), dt DATETIME(6))");
+                exec(source, "INSERT INTO " + SOURCE_TABLE + " (v, n, amt, dt) WITH RECURSIVE s(i) AS (SELECT 1"
+                        + " UNION ALL SELECT i + 1 FROM s WHERE i < 300) SELECT CONCAT('s', i), i, i / 4,"
+                        + " TIMESTAMP('2024-01-01 00:00:00') + INTERVAL i * 1000003 MICROSECOND FROM s");
             } else {
                 exec(source, "CREATE TABLE jtls_sdc." + TABLE + " (id INT PRIMARY KEY, v VARCHAR(32), n INT)");
                 exec(source, "INSERT INTO jtls_sdc." + TABLE + " WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL"
@@ -208,6 +220,9 @@ public class DbsyncerFailover {
                             + " checkpointRows=" + checkpoints);
                     ok = expected.equals(actual) && expectedN.equals(actualN) && duplicates == 0
                             && "1".equals(checkpoints);
+                    if (ok && APPEND) {
+                        ok = updateIsRejected(source, primary2, pg, actual);
+                    }
                     if (!expected.equals(actual)) {
                         say("MISMATCH " + diff(expected, actual));
                     }
@@ -239,9 +254,32 @@ public class DbsyncerFailover {
     }
 
     static String mysqlRows(Connection mysql) throws Exception {
-        exec(mysql, "SET SESSION group_concat_max_len = 16777216");
-        return string(mysql, "SELECT GROUP_CONCAT(CONCAT_WS('|', id, v, n) ORDER BY id SEPARATOR ';') FROM "
+        exec(mysql, "SET SESSION group_concat_max_len = 1073741824");
+        return string(mysql, "SELECT GROUP_CONCAT(CONCAT_WS('|', id, v, n" + (APPEND
+                ? ", amt, DATE_FORMAT(dt, '%Y-%m-%d %H:%i:%s.%f')" : "") + ") ORDER BY id SEPARATOR ';') FROM "
                 + SOURCE_TABLE);
+    }
+
+    /** 只追加的作业收到 UPDATE：作业暂停、错误说明 appendOnly，目标不变。 */
+    static boolean updateIsRejected(Connection source, Node primary, Connection target, String before)
+            throws Exception {
+        exec(source, "UPDATE " + SOURCE_TABLE + " SET n = n + 1 WHERE id = 1");
+        long deadline = System.currentTimeMillis() + 60_000;
+        String status = null;
+        while (System.currentTimeMillis() < deadline) {
+            status = primary.status();
+            if (status != null && status.contains("\"state\":\"PAUSED\"")) {
+                break;
+            }
+            sleep(500);
+        }
+        boolean paused = status != null && status.contains("\"state\":\"PAUSED\"")
+                && status.contains("is appendOnly, but the source sent UPDATE");
+        String after = string(target, "SELECT string_agg(concat_ws('|', " + COLUMNS + "), ';' ORDER BY id)"
+                + " FROM sync." + TARGET_TABLE);
+        say("UPDATE on an appendOnly job: paused=" + paused + " targetUnchanged=" + before.equals(after)
+                + " status=" + (status == null ? null : status.substring(0, Math.min(600, status.length()))));
+        return paused && before.equals(after);
     }
 
     /** 作业的复制槽与 publication 在作业停止后仍保留（名字由作业名决定）：开始前和结束后都删掉。 */
@@ -281,6 +319,10 @@ public class DbsyncerFailover {
             return;
         }
         String t = "jtls_sdc." + TABLE;
+        if (APPEND) {
+            appendWorkload(t, running, statements, error);
+            return;
+        }
         try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
             ThreadLocalRandom random = ThreadLocalRandom.current();
             while (running.get()) {
@@ -296,6 +338,35 @@ public class DbsyncerFailover {
                             + (id + 1000) + ")";
                 };
                 exec(mysql, sql);
+                statements.incrementAndGet();
+                sleep(5);
+            }
+        } catch (Throwable e) {
+            error.set(e);
+        }
+    }
+
+    /** 只有 INSERT：单行、多行、一个事务里两条。 */
+    static void appendWorkload(String t, AtomicBoolean running, AtomicLong statements,
+                               AtomicReference<Throwable> error) {
+        try (Connection mysql = DriverManager.getConnection(MYSQL_URL, "root", "123456")) {
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            while (running.get()) {
+                int k = random.nextInt(1, 1_000_000);
+                // dt 的微秒不为 0：两边都按 6 位小数格式化比对
+                String row = "('a" + k + "', " + k + ", " + (k % 100_000) + "." + (k % 100) + ", NOW(6) + INTERVAL "
+                        + (k % 999_999 + 1) + " MICROSECOND)";
+                int kind = random.nextInt(3);
+                if (kind == 2) {
+                    mysql.setAutoCommit(false);
+                    exec(mysql, "INSERT INTO " + t + " (v, n, amt, dt) VALUES " + row);
+                    exec(mysql, "INSERT INTO " + t + " (v, n, amt, dt) VALUES " + row + ", " + row);
+                    mysql.commit();
+                    mysql.setAutoCommit(true);
+                } else {
+                    exec(mysql, "INSERT INTO " + t + " (v, n, amt, dt) VALUES " + row
+                            + (kind == 1 ? (", " + row).repeat(4) : ""));
+                }
                 statements.incrementAndGet();
                 sleep(5);
             }
