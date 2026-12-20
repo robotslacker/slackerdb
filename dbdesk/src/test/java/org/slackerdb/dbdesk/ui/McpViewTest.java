@@ -89,6 +89,10 @@ class McpViewTest {
         page.waitForSelector("#mcp-tools-grid");
         waitText(page, "#mcp-tools-status", "共");
 
+        // 0. 只有"工具"和"资源"两个标签页：旧的"服务"页（MCP 服务注册表）已去掉
+        List<String> tabs = page.locator("#mcp-tabs vaadin-tab").allTextContents().stream().map(String::trim).toList();
+        assertEquals(List.of("工具", "资源"), tabs);
+
         // 1. 每个数据服务一个工具，来源与实现都列出来
         String svcTool = "svc_" + SERVICE + "_1.0";
         waitText(page, "#mcp-tools-grid", svcTool);
