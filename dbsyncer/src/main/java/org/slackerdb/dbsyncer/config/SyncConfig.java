@@ -127,6 +127,11 @@ public final class SyncConfig {
         public String target;
         public JobMode mode = JobMode.SNAPSHOT_CDC;
         public boolean autoStart = false;
+        /**
+         * 声明源库这些表只有 INSERT（日志、流水一类）。INSERT 直接追加，DuckLake 上不再按主键归并、先 DELETE 核对；
+         * 来了 UPDATE/DELETE 时整批失败、作业暂停。快照总是追加，与它无关。
+         */
+        public boolean appendOnly = false;
         public ReplicationConfig replication = new ReplicationConfig();
         public TablesConfig tables = new TablesConfig();
         /** null = 继承 defaults。 */

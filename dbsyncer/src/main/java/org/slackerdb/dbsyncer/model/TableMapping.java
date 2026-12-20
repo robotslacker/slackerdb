@@ -7,8 +7,15 @@ import java.util.Map;
 
 /**
  * 源表 → 目标表的映射（列/Rename/常量/主键/冲突策略）。
+ *
+ * @param appendOnly 作业声明源库只有 INSERT（{@code jobs[].appendOnly}）：INSERT 直接追加，不按主键核对；
+ *                   来了 UPDATE/DELETE 时整批失败
  */
-public record TableMapping(SourceTable source, TargetTable target, String jobName) {
+public record TableMapping(SourceTable source, TargetTable target, String jobName, boolean appendOnly) {
+
+    public TableMapping(SourceTable source, TargetTable target, String jobName) {
+        this(source, target, jobName, false);
+    }
 
     public String sourceKey() {
         return (source.schema + "." + source.table).toLowerCase(Locale.ROOT);

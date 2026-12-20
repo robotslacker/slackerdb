@@ -1183,6 +1183,7 @@ public final class JobRuntime {
         json.put("state", state.name());
         json.put("phase", state == JobState.STREAMING ? "CDC" : state.name());
         json.put("mode", job.mode.yaml);
+        json.put("appendOnly", job.appendOnly);
         json.put("configHash", configHash);
         json.put("orphaned", orphaned);
         json.put("startedAt", startedAt <= 0 ? null : Instant.ofEpochMilli(startedAt).toString());

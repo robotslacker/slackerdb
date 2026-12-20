@@ -483,7 +483,7 @@ DDL 失败整体回滚并暂停作业，`lastFailedDdl` 保留 SQL。
 
 | 源操作               | 目标操作                                          |
 |-------------------|-----------------------------------------------|
-| INSERT            | `INSERT INTO`，append（不做主键冲突检查，比 upsert 快得多） |
+| INSERT            | 追加（Appender，不做主键冲突检查，比 upsert 快得多）           |
 | UPDATE            | `INSERT OR REPLACE INTO`，按目标主键整行替换            |
 | UPDATE（事件缺列）      | 只 `UPDATE` 事件里出现的列，保留目标表已有值（PG 未变化 TOAST）     |
 | DELETE            | 按目标主键 `DELETE FROM`                           |
@@ -506,6 +506,26 @@ INSERT 一律走 append 而不是 upsert：upsert 需要按主键做冲突检查
 从上一个成功检查点开始，本来就不会重复。PG 的检查点用事务结束 LSN（`PgOutputDecoder.onCommit(endLsn)`），
 所以重启不会重放刚提交的事务；MySQL 用事件的 `next position`。也正因为如此，不做逐表补快照
 （否则快照会与重放重叠，append 的 INSERT 会撞主键）。
+
+**行怎么写进去**（`TargetAppender`）：上面所有"写行"的地方（快照、INSERT、DuckLake 的最终行、整行替换）
+都经 DuckDB 的 Appender，不再拼 `INSERT ... VALUES (?, ...)`。Appender 不做类型转换，按一块行里的 Java 值选路：
+
+- **直接追加**（只用于 `INSERT INTO`）：目标表的列（`duckdb_columns()`，按表里的顺序）与映射的列一一对应，
+  且每个值不经换算就是列的类型（`Long`→BIGINT/INTEGER…（范围内）、`LocalDateTime`→TIMESTAMP、
+  `OffsetDateTime`→TIMESTAMPTZ、标度不超过列标度的 `BigDecimal`→DECIMAL、`String`→VARCHAR……）。
+  时间按 epoch 微秒写，不经过 JVM 时区；
+- **暂存后插入**：先追加到临时表 `temp.main.__dbsyncer_stage`，列类型就是原来 `bind` 绑定参数时的类型
+  （文本 VARCHAR、整数 BIGINT、`BigDecimal` 为 DECIMAL(38, 标度)……），再
+  `INSERT [OR REPLACE] INTO 目标 SELECT CAST(列 AS 目标类型) FROM 临时表`，用完删表。转换仍由 DuckDB 的
+  CAST 做，结果与原来逐个绑定参数相同；PG 快照的文本、JSON、INTERVAL 列（Appender 建不起来）都走这条；
+- **退回 `VALUES` 语句**：一列里混着暂存表表示不了的 Java 类型、超过微秒的时间、不认识的类型。
+
+表结构在每个写事务开始时和每次 DDL 之后重新读。临时表属于 `temp` 库，与 DuckLake 的写入在同一个事务里提交
+（DuckDB 一个事务只能写一个库，`temp` 不算）。
+
+**`jobs[].appendOnly`**：用户声明源表只有 INSERT。`TableMapping.appendOnly()` 为真时，DuckLake 上的 INSERT
+不进 `NetChanges`（没有 DELETE 核对，同一主键再来就是两行），走普通的追加；来了 UPDATE/DELETE 抛
+`AppendOnlyViolationException`，整批回滚、检查点不动。快照与它无关，总是追加。
 
 ---
 

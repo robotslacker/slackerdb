@@ -208,6 +208,7 @@ UPDATE 里带有"未下发列"（PostgreSQL 未变化的 TOAST 值）时改为�
 | `target`      | string | 是    | —              | 引用 `targets` 的 key；一个作业只能一个                            |
 | `mode`        | enum   | 否    | `snapshot+cdc` | `snapshot+cdc` / `snapshot` / `cdc`；`cdc` 不做快照、也不重建目标表 |
 | `autoStart`   | bool   | 否    | `false`        | 模块启动时自动拉起；仍受 `plugin-dbsyncer.autoStart` 总开关约束         |
+| `appendOnly`  | bool   | 否    | `false`        | 声明源表只有 INSERT：DuckLake 上增量 INSERT 直接追加，不按主键归并、不先 DELETE；来了 UPDATE/DELETE 时整批回滚、作业暂停 |
 | `replication` | object | PG 否 | 继承连接           | 覆盖 `publication`/`slot`/`statusIntervalMs`             |
 | `tables`      | object | 是    | —              | 表匹配、目标映射、列规则                                           |
 | `snapshot`    | object | 否    | 继承 defaults    | 快照参数覆盖                                                 |

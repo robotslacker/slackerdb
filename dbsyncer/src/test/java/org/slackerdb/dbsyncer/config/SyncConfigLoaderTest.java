@@ -25,6 +25,13 @@ class SyncConfigLoaderTest {
     }
 
     @Test
+    void appendOnlyIsOffUnlessTheJobSaysSo() throws Exception {
+        assertEquals(false, SyncConfigLoader.loadText(baseYaml(), "test").jobs.get(0).appendOnly);
+        String yaml = baseYaml().replace("    mode: snapshot+cdc\n", "    mode: snapshot+cdc\n    appendOnly: true\n");
+        assertTrue(SyncConfigLoader.loadText(yaml, "test").jobs.get(0).appendOnly);
+    }
+
+    @Test
     void rejectsUnknownKey() {
         String yaml = baseYaml().replace("    schema: sync", "    schema: sync\n    unknownKey: 1");
         DbSyncerConfigException error = assertThrows(DbSyncerConfigException.class,

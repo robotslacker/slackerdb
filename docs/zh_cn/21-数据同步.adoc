@@ -42,6 +42,10 @@ PostgreSQL：逻辑复制不传 DDL。加列、删列、改类型、改列名自
 | 大事务
 | 单个源事务超过 `batch.maxBufferedBytes` 时溢出到临时文件，仍在一个目标事务里提交。
 
+| 写入方式
+| 全量快照和增量的 `INSERT` 都经 DuckDB 的 Appender 追加。值的类型与目标列一致时直接追加到目标表；需要转换的（例如 PostgreSQL 快照读到的日期时间文本）先追加到临时表，再一条 `INSERT ... SELECT` 写入，转换结果与逐行 `INSERT` 相同。
+源库这些表只有 `INSERT`（日志、流水一类）时，在作业上设 `appendOnly: true`：目标是 DuckLake 时增量 `INSERT` 不再按主键归并、先 `DELETE` 核对，直接追加。设了以后源库来了 `UPDATE`/`DELETE`，那一批回滚、作业暂停，去掉 `appendOnly` 重启即可从检查点继续。
+
 | 无主键表
 | 支持：UPDATE/DELETE 按整行前镜像定位一行（PostgreSQL 上模块给这些表设 `REPLICA IDENTITY FULL`）。大表上大量更新会慢，建议加主键或在配置里指定 `primaryKey`。
 
@@ -327,7 +331,7 @@ moraine 集群（<<cluster-chapter>>）的每个节点用同一份 `plugin-dbsyn
 * 成员节点不运行同步，`/dbsyncer/status` 返回 `enabled:false` 和原因 `cluster member; dbsyncer runs on the primary node`；
 * 主节点故障或失去租约时，作业停下但不写状态；新主节点接任后从检查点续传这些作业，不需要人工启动；
 * 实测换主后 5–9 秒恢复写入，期间的源库变更在恢复后追上，不丢不重；
-* 目标是 DuckLake，没有主键约束：dbsyncer 把一批变更按主键归并后，每张表一条 `DELETE` 加一条 `INSERT`。带快照的作业会核对删掉的行数，发现目标与检查点不一致时暂停作业，不会静默推进；
+* 目标是 DuckLake，没有主键约束：dbsyncer 把一批变更按主键归并后，每张表一条 `DELETE` 加一次追加（设了 `appendOnly` 的作业只追加）。带快照的作业会核对删掉的行数，发现目标与检查点不一致时暂停作业，不会静默推进；
 * DuckLake 的小数据内联保持开启，小事务照常写入内联数据。
 * PostgreSQL 源库：一个复制槽同时只能有一个连接在读。旧主节点被冻住（进程挂起、长时间 GC、网络分区）时它的复制连接还挂着，源库要等 `wal_sender_timeout`（默认 60 秒）才断开；新主节点接手时，如果槽被本作业的连接占着，就终止它再连（同一个账号就有权限），不用等。槽被别的程序占着时不终止，重试用完后作业 `FAILED`，错误里有占用者的 PID 和地址。
 

@@ -33,8 +33,8 @@ import java.util.Set;
 import java.util.LinkedHashSet;
 
 /**
- * DuckDB 写入器：集合式 INSERT（append）/ INSERT OR REPLACE / DELETE，全作业共用一个事务连接。
- * 目标是 DuckLake 时没有主键约束，整行替换写成按主键 DELETE + INSERT。
+ * DuckDB 写入器：行经 DuckDB Appender 写入（{@link TargetAppender}），整行替换用 INSERT OR REPLACE / DELETE，
+ * 全作业共用一个事务连接。目标是 DuckLake 时没有主键约束，整行替换写成按主键 DELETE + 追加。
  *
  * <p>所有方法都必须经由 {@link DuckDbTarget} 的单写线程执行；DDL 事务上下文按线程保存，
  * 保证一个作业的 DDL 不会被另一个作业看到。</p>
@@ -47,10 +47,22 @@ public final class DuckDbWriter implements DdlWriter {
     private final DuckDbTarget target;
     private final SyncStateStore stateStore;
     private final Logger logger;
+    /** 写行：直接追加或经临时表追加，见 {@link TargetAppender}；只在 writer 线程使用。 */
+    private final TargetAppender appender = new TargetAppender();
     /** 当前线程正在执行的 DDL 事务连接；非 DDL 场景为 null。 */
     private final ThreadLocal<Connection> ddlTransaction = new ThreadLocal<>();
     /** 当前批次所属作业带快照，见 {@link #apply(String, ChangeBatch, Map, int, boolean)}；只在 writer 线程使用。 */
     private boolean snapshottedBatch;
+
+    /** 作业声明了 {@code appendOnly}，源库却来了 UPDATE/DELETE：整批回滚，检查点不动。 */
+    public static final class AppendOnlyViolationException extends SQLException {
+        AppendOnlyViolationException(TableMapping mapping, ChangeEvent event) {
+            super("job [" + mapping.jobName() + "] is appendOnly, but the source sent " + event.op() + " on "
+                    + mapping.source().qualifiedName() + ". The batch was rolled back and the checkpoint was not"
+                    + " advanced. Remove appendOnly from the job and restart it: the rows written so far stay"
+                    + " valid, and the change is applied from the checkpoint");
+        }
+    }
 
     /** 源库改/删的行在目标里不存在，见 {@link #apply(String, ChangeBatch, Map, int, boolean)}。 */
     public static final class MissingRowException extends SQLException {
@@ -314,6 +326,11 @@ public final class DuckDbWriter implements DdlWriter {
         logger.warn("[DBSYNCER][{}] {} affected 0 rows for {}", mapping.jobName(), operation, mapping.display());
     }
 
+    /** 测试用：写行走了哪条路。 */
+    TargetAppender appender() {
+        return appender;
+    }
+
     public DuckDbWriter(DuckDbTarget target, SyncStateStore stateStore, Logger logger) {
         this.target = target;
         this.stateStore = stateStore;
@@ -436,10 +453,15 @@ public final class DuckDbWriter implements DdlWriter {
 
     /** DDL 已在事务中就地执行；否则提交到 DuckDB 单写线程。 */
     private void runDdl(DuckDbTarget.SqlRunnable action) throws SQLException {
-        if (ddlTransaction.get() != null) {
+        // 表结构变了：Appender 下次重新读目标表的列
+        DuckDbTarget.SqlRunnable ddl = () -> {
+            appender.forgetLayouts();
             action.run();
+        };
+        if (ddlTransaction.get() != null) {
+            ddl.run();
         } else {
-            target.run(action);
+            target.run(ddl);
         }
     }
 
@@ -463,6 +485,7 @@ public final class DuckDbWriter implements DdlWriter {
         }
         target.run(() -> {
             Connection connection = target.connection();
+            appender.forgetLayouts();
             boolean previous = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
@@ -511,6 +534,7 @@ public final class DuckDbWriter implements DdlWriter {
         return target.call(() -> {
             Connection connection = target.connection();
             snapshottedBatch = snapshotted;
+            appender.forgetLayouts();
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             netChanges.clear();
@@ -579,6 +603,7 @@ public final class DuckDbWriter implements DdlWriter {
             connection.setAutoCommit(false);
             ddlTransaction.set(connection);
             snapshottedBatch = snapshotted;
+            appender.forgetLayouts();
             netChanges.clear();
             try {
                 before.run();
@@ -680,7 +705,11 @@ public final class DuckDbWriter implements DdlWriter {
                 continue;
             }
             touched.put(mapping, first);
-            if (netApplies(mapping)) {
+            if (mapping.appendOnly() && (first.op() == ChangeEvent.Op.UPDATE || first.op() == ChangeEvent.Op.DELETE)) {
+                throw new AppendOnlyViolationException(mapping, first);
+            }
+            // 只追加的作业：INSERT 直接追加，不按主键归并、不先 DELETE
+            if (!mapping.appendOnly() && netApplies(mapping)) {
                 if (first.op() == ChangeEvent.Op.TRUNCATE) {
                     flushNet(connection, mapping);
                     DuckDbDdlGenerator.truncate(connection, mapping.target());
@@ -726,7 +755,7 @@ public final class DuckDbWriter implements DdlWriter {
         for (ChangeEvent event : events) {
             rows.add(mapping.mapRow(event.after(), true));
         }
-        // 一律 append：不做主键冲突检查（比 upsert 快得多）；源端主键保证同一段不会重复。
+        // 一律追加：不做主键冲突检查（比 upsert 快得多）；源端主键保证同一段不会重复。
         insertRows(connection, mapping, rows, "INSERT INTO ");
         return rows.size();
     }
@@ -1021,9 +1050,17 @@ public final class DuckDbWriter implements DdlWriter {
         return "key (" + String.join(", ", parts) + ")";
     }
 
+    /**
+     * 写行：先经 Appender（{@link TargetAppender}），值表示不了时退回 {@code VALUES} 语句。
+     *
+     * @param prefix {@code "INSERT INTO "} 或 {@code "INSERT OR REPLACE INTO "}
+     */
     private void insertRows(Connection connection, TableMapping mapping, List<Map<String, Object>> rows,
                             String prefix) throws SQLException {
         if (rows.isEmpty()) {
+            return;
+        }
+        if (appender.write(connection, mapping.target(), rows, prefix) != TargetAppender.Path.STATEMENT) {
             return;
         }
         List<TargetTable.TargetColumn> columns = mapping.target().columns;
@@ -1298,6 +1335,7 @@ public final class DuckDbWriter implements DdlWriter {
         }
         target.run(() -> {
             Connection connection = target.connection();
+            appender.forgetLayouts();
             boolean previous = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {

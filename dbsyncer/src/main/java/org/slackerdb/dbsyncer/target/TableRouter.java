@@ -359,7 +359,7 @@ public record TableRouter(SyncConfig config, SyncConfig.ConnectionConfig connect
             target.primaryKey.add(target.target(targetColumn).name());
         }
 
-        return new TableMapping(source, target, job.name);
+        return new TableMapping(source, target, job.name, job.appendOnly);
     }
 
     private static void requireUniqueColumn(Set<String> seen, String targetColumn, SourceTable source)

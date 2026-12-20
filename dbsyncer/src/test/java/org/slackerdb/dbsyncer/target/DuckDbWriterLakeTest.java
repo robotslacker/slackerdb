@@ -230,6 +230,61 @@ class DuckDbWriterLakeTest {
         assertEquals(TxPosition.pg(3), stateStore.loadCheckpoint("job1").toPosition());
     }
 
+    /** Appender 直接追加到 DuckLake 表（内联开着）。 */
+    @Test
+    void insertsAreAppendedToTheLake() throws Exception {
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1), ChangeEvent.insert("db", "t", row(2, "b"), 1));
+        assertTrue(writer.appender().count(TargetAppender.Path.DIRECT) > 0);
+        assertEquals(0, writer.appender().count(TargetAppender.Path.STATEMENT));
+        assertEquals(List.of("1:a", "2:b"), rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+    }
+
+    /** 文本主键要 CAST：经临时表追加，与同一事务里对 DuckLake 的 DELETE 一起提交。 */
+    @Test
+    void stagedRowsCommitWithTheLakeDelete() throws Exception {
+        apply(true, 1, ChangeEvent.insert("db", "t", textRow("1", "a"), 1));
+        apply(true, 2, ChangeEvent.update("db", "t", textRow("1", "a"), textRow("1", "b"), java.util.Set.of(), 2),
+                ChangeEvent.insert("db", "t", textRow("2", "c"), 2));
+        assertEquals(0, writer.appender().count(TargetAppender.Path.DIRECT));
+        assertEquals(2, writer.appender().count(TargetAppender.Path.STAGED));
+        assertEquals(List.of("1:b", "2:c"), rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+        assertEquals(TxPosition.pg(2), stateStore.loadCheckpoint("job1").toPosition());
+    }
+
+    /** 只追加的作业：INSERT 不按主键归并、不先 DELETE（同一个主键再来一次就是两行），直接追加。 */
+    @Test
+    void appendOnlyJobsAppendWithoutTheKeyCheck() throws Exception {
+        mapping = new TableMapping(mapping.source(), mapping.target(), "job1", true);
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1), ChangeEvent.insert("db", "t", row(2, "b"), 1));
+        apply(true, 2, ChangeEvent.insert("db", "t", row(1, "again"), 2));
+        assertEquals(2, writer.appender().count(TargetAppender.Path.DIRECT));
+        assertEquals(List.of("1:a", "1:again", "2:b"),
+                rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id, name"));
+    }
+
+    /** 只追加的作业来了 UPDATE/DELETE：整批回滚，检查点不动。 */
+    @Test
+    void appendOnlyJobsRejectUpdatesAndDeletes() throws Exception {
+        mapping = new TableMapping(mapping.source(), mapping.target(), "job1", true);
+        apply(true, 1, ChangeEvent.insert("db", "t", row(1, "a"), 1));
+        DuckDbWriter.AppendOnlyViolationException update = assertThrows(
+                DuckDbWriter.AppendOnlyViolationException.class,
+                () -> apply(true, 2, ChangeEvent.insert("db", "t", row(2, "b"), 2),
+                        ChangeEvent.update("db", "t", row(1, "a"), row(1, "a2"), java.util.Set.of(), 2)));
+        assertTrue(update.getMessage().contains("UPDATE on db.t"), update.getMessage());
+        assertThrows(DuckDbWriter.AppendOnlyViolationException.class,
+                () -> apply(true, 2, ChangeEvent.delete("db", "t", row(1, "a"), 2)));
+        assertEquals(List.of("1:a"), rows("SELECT id || ':' || name FROM lake.sync.t ORDER BY id"));
+        assertEquals(TxPosition.pg(1), stateStore.loadCheckpoint("job1").toPosition());
+    }
+
+    private static Map<String, Object> textRow(String id, String name) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", id);
+        row.put("name", name);
+        return row;
+    }
+
     private void apply(boolean snapshotted, long position, ChangeEvent... events) throws SQLException {
         Map<String, TableMapping> byKey = new LinkedHashMap<>();
         byKey.put(mapping.sourceKey(), mapping);

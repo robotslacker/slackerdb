@@ -166,7 +166,7 @@ final class ConfigBinder {
     private SyncConfig.JobConfig bindJob(Map<String, Object> map, String path,
                                          SyncConfig.SnapshotConfig inheritedSnapshot)
             throws DbSyncerConfigException {
-        checkKeys(map, path, "name", "description", "source", "target", "mode", "autoStart",
+        checkKeys(map, path, "name", "description", "source", "target", "mode", "autoStart", "appendOnly",
                 "replication", "tables", "snapshot");
         SyncConfig.JobConfig job = new SyncConfig.JobConfig();
         job.name = requiredString(map, "name", path);
@@ -175,6 +175,7 @@ final class ConfigBinder {
         job.target = requiredString(map, "target", path);
         job.mode = enumValue(map, "mode", path, SyncConfig.JobMode::from, job.mode);
         job.autoStart = boolValue(map, "autoStart", path, job.autoStart);
+        job.appendOnly = boolValue(map, "appendOnly", path, job.appendOnly);
         Object replication = map.get("replication");
         if (replication != null) {
             bindReplication(asMap(replication, path + ".replication"), path + ".replication", job.replication);

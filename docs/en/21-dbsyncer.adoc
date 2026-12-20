@@ -41,6 +41,10 @@ PostgreSQL: logical replication carries no DDL. Added, dropped, retyped and rena
 | Large transactions
 | A source transaction larger than `batch.maxBufferedBytes` spills to a temporary file and still commits as one target transaction.
 
+| Writing
+| Snapshots and incremental `INSERT`s are written through DuckDB's Appender. When the values already have the target columns' types they are appended to the target table directly; values that need converting (such as the date and time text a PostgreSQL snapshot reads) are appended to a temporary table and written with one `INSERT ... SELECT`, with the same results as row-by-row `INSERT`s.
+When the source tables only ever get `INSERT`s (logs, ledgers), set `appendOnly: true` on the job: on a DuckLake target, incremental `INSERT`s are then appended directly instead of being folded by primary key and checked with a `DELETE` first. If the source then sends an `UPDATE` or `DELETE`, that batch is rolled back and the job pauses; remove `appendOnly` and restart the job to continue from the checkpoint.
+
 | Tables without a primary key
 | Supported: UPDATE and DELETE find one row by its full before-image (on PostgreSQL the job sets `REPLICA IDENTITY FULL` on these tables). Many updates on a large table are slow; add a key, or set `primaryKey` in the configuration.
 
@@ -318,7 +322,7 @@ Every node of a moraine cluster (<<cluster-chapter>>) uses the same `plugin-dbsy
 * members do not sync; their `/dbsyncer/status` returns `enabled:false` with the reason `cluster member; dbsyncer runs on the primary node`;
 * when the primary fails or loses its lease, its jobs stop without writing any state, and the new primary resumes them from their checkpoints, with no manual start;
 * in tests, writing resumed 5–9 seconds after a primary change, and the changes made in between caught up with nothing lost or duplicated;
-* the target is DuckLake, which has no primary key constraints: dbsyncer folds each batch into net changes per key and writes one `DELETE` and one `INSERT` per table. Jobs with a snapshot check the number of deleted rows and pause if the target no longer matches the checkpoint, rather than moving on silently;
+* the target is DuckLake, which has no primary key constraints: dbsyncer folds each batch into net changes per key and writes one `DELETE` and one append per table (jobs with `appendOnly` only append). Jobs with a snapshot check the number of deleted rows and pause if the target no longer matches the checkpoint, rather than moving on silently;
 * DuckLake data inlining stays on, so small transactions are still written as inlined data.
 * PostgreSQL sources: only one connection can read a replication slot. When the old primary is frozen (a suspended process, a long GC pause, a network partition), its replication connection stays open until the source's `wal_sender_timeout` (60 s by default). The new primary terminates a connection of the same job that holds the slot and connects at once (the same user has the right to). A slot held by another program is left alone; after the retries the job fails, and the error names the holder's PID and address.
 
