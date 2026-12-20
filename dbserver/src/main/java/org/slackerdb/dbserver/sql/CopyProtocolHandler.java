@@ -184,7 +184,9 @@ public final class CopyProtocolHandler {
         JSONArray columnsJson = parseObject.getJSONArray("columns");
         if (columnsJson != null) {
             for (int i = 0; i < columnsJson.size(); i++) {
-                targetColumnMap.put(columnsJson.get(i).toString().trim().toUpperCase(), i);
+                // 列名可能带引号（duckdb-slackerdb 发的是 COPY "main"."t" ("a", "b") FROM STDIN），
+                // 与表名一样先去引号再比较。
+                targetColumnMap.put(unquoteIdentifier(columnsJson.get(i).toString()).toUpperCase(), i);
             }
         }
 
@@ -257,7 +259,7 @@ public final class CopyProtocolHandler {
             String columnErrorMessage = null;
             String columnErrorState = null;
             for (Object o : columnsJson) {
-                String copyColumnName = o.toString().trim();
+                String copyColumnName = unquoteIdentifier(o.toString());
                 if (!tableColumnNames.contains(copyColumnName.toUpperCase())) {
                     columnErrorMessage = "column \"" + copyColumnName + "\" of relation \""
                             + targetTableName + "\" does not exist";

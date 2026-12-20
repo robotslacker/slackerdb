@@ -955,7 +955,7 @@ public class CopyDoneRequest extends PostgresRequest {
                     // CSVRecord/String[]、不再为数值字段生成中间 String。
                     // 注意 CopyCsvReader(byte[],int,dialect) 是"接管"语义（会就地展开转义），
                     // 而 toByteArray() 返回的是新数组，因此这里安全。
-                    byte[] payload = session.copyLastRemained.toByteArray();
+                    byte[] payload = stripEndOfDataMarker(session.copyLastRemained.toByteArray());
                     session.copyLastRemained.reset();
 
                     DuckDBAppender duckDBAppender = session.copyTableAppender;
@@ -1177,5 +1177,27 @@ public class CopyDoneRequest extends PostgresRequest {
             // 会话没有可用时区信息：退回到与旧行为一致的 JVM 默认
         }
         return ZoneId.systemDefault();
+    }
+
+    /**
+     * 去掉文本类 COPY 数据末尾单独占一行的结束标记 {@code \.}。
+     *
+     * <p>PG 的 text/csv COPY 允许客户端在数据最后发一行 {@code \.}（end-of-data），服务端忽略它；
+     * duckdb-slackerdb 扩展做 UPDATE 写临时表时就会发。不去掉的话这一行会被当成只有一列的数据行，
+     * 报列数不符。</p>
+     */
+    static byte[] stripEndOfDataMarker(byte[] payload) {
+        int end = payload.length;
+        if (end >= 1 && payload[end - 1] == '\n') {
+            end--;
+            if (end >= 1 && payload[end - 1] == '\r') {
+                end--;
+            }
+        }
+        if (end >= 2 && payload[end - 2] == '\\' && payload[end - 1] == '.'
+                && (end == 2 || payload[end - 3] == '\n')) {
+            return java.util.Arrays.copyOf(payload, end - 2);
+        }
+        return payload;
     }
 }

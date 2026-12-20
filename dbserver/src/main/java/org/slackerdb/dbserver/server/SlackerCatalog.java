@@ -428,32 +428,20 @@ public final class SlackerCatalog {
                 as
                 select * replace (
                     case atttypid
-                        when 10 then 16    -- BOOLEAN    -> bool
-                        when 11 then 21    -- TINYINT    -> int2
-                        when 12 then 21    -- SMALLINT   -> int2
-                        when 13 then 23    -- INTEGER    -> int4
-                        when 14 then 20    -- BIGINT     -> int8
-                        when 15 then 1082  -- DATE       -> date
-                        when 16 then 1083  -- TIME       -> time
-                        when 17 then 1114  -- TIMESTAMP_S
-                        when 18 then 1114  -- TIMESTAMP_MS
-                        when 19 then 1114  -- TIMESTAMP
-                        when 20 then 1114  -- TIMESTAMP_NS
-                        when 21 then 1700  -- DECIMAL    -> numeric
-                        when 22 then 700   -- FLOAT      -> float4
-                        when 23 then 701   -- DOUBLE     -> float8
-                        when 24 then 1042  -- CHAR       -> bpchar
-                        when 25 then 1043  -- VARCHAR    -> varchar
-                        when 26 then 17    -- BLOB       -> bytea
-                        when 27 then 1186  -- INTERVAL   -> interval
-                        when 28 then 1700  -- HUGEINT    -> numeric
-                        when 29 then 2950  -- UUID       -> uuid
+                        -- DuckDB 2.0 起 pg_attribute.atttypid 已经是 PG 的 oid（INTEGER=23、BIGINT=20、
+                        -- BOOLEAN=16、DOUBLE=701、DECIMAL=1700 ……），不能再按 1.x 的内部序号翻译一遍，
+                        -- 否则 23 会被当成 1.x 的 DOUBLE 变成 float8、20 变成 timestamp、16 变成 time。
+                        -- 这里只把 DuckDB 自有、PG 没有的 oid 映射到最接近的 PG 类型。
+                        when 16395 then 21    -- TINYINT -> int2
+                        when 16434 then 1700  -- HUGEINT -> numeric
                         else atttypid
                     end as atttypid,
                     case
-                        when atttypid in (21, 28) and atttypmod >= 0
+                        -- DECIMAL 的 typmod：DuckDB 是 precision*1000+scale（10,2 -> 10002），
+                        -- PG 是 ((precision << 16) | scale) + 4（655366）。
+                        when atttypid = 1700 and atttypmod >= 0
                         then (((atttypmod / 1000)::BIGINT << 16) | (atttypmod % 1000))::INTEGER + 4
-                        when atttypid in (24, 25) then 65535
+                        when atttypid in (1042, 1043) then 65535
                         else atttypmod
                     end as atttypmod
                 )
