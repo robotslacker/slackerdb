@@ -227,7 +227,7 @@ image::../images/img/dbdesk-mcp-register.png[Registering a tool bound to a data 
 
 The tool shows up in the list and in clients' `tools/list` right away. **Save to server** writes registered tools, with their implementation, back to `mcp_config`, so they survive a restart; **Download JSON** / **Load JSON** move them between servers. Selecting a built-in or data service tool and clicking **Unregister** shows in the status line that it cannot be unregistered.
 
-The **Resources** and **Services** tabs manage static resources and the service descriptions used by `/aichat`; their endpoints are described in <<mcp-chapter>>.
+The **Resources** tab manages static resources; its endpoints are described in <<mcp-admin-api>>. Data services are not registered here: services registered on the **Data Services** page show up in the tool list directly, and the **AI Assistant** page (`/aichat`) picks from them as well (see <<data-service-aichat>>).
 
 === Dashboards
 

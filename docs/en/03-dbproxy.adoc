@@ -1,3 +1,4 @@
+[[dbproxy-chapter]]
 == Database Proxy
 
 === Multi-instance Management

@@ -29,12 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 端到端测试：客户表、API服务、MCP服务和大模型调用
+ * 端到端测试：客户表、数据服务和大模型调用（/aichat）
  * 一个测试完成所有事情：
  * 1. 构建客户表，里头存放客户的性别、姓名、年龄
  * 2. 定制一个api服务，根据姓名查找其性别和年龄
- * 3. 定制一个mcp服务，根据这个api来回应相关信息
- * 4. 调用大模型，提供名称，要求其回应性别年龄信息
+ * 3. 调用大模型（/aichat），提供名称，要求其回应性别年龄信息：/aichat 直接从已注册的数据服务里选服务
+ *    （以前要另外注册一份"MCP 服务"，已去掉）
  */
 public class CustomerEndToEndTest {
     private static final HttpClient client = HttpClient.newHttpClient();
@@ -320,51 +320,10 @@ public class CustomerEndToEndTest {
         System.out.println("    性别: " + gender);
         System.out.println("    年龄: " + age);
 
-        // 3. 定制一个mcp服务，根据这个api来回应相关信息
-        System.out.println("步骤4: 注册MCP服务");
-        
-        Map<String, Object> mcpServiceDef = Map.of(
-                "name", "get_customer_info",
-                "apiName", "get_customer_info",
-                "version", "1.0",
-                "method", "GET",
-                "description", "查询客户信息，根据姓名返回性别和年龄",
-                "category", "customer",
-                "capabilities", List.of("customer_query", "data_retrieval"),
-                "use_cases", List.of("客户信息查询", "数据分析"),
-                "parameters", List.of(
-                        Map.of("name", "name", "type", "string", "required", true,
-                        "description", "客户姓名")
-                ),
-                "examples", List.of(
-                        Map.of("user_query", "查询张三的性别和年龄",
-                        "parameters", Map.of("name", "张三"))
-            )
-        );
-
-        String mcpRequestBody = JSON.toJSONString(mcpServiceDef);
-        HttpRequest mcpRequest = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mcpRequestBody))
-                .build();
-
-        HttpResponse<String> mcpResponse = client.send(mcpRequest, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, mcpResponse.statusCode(), "MCP服务注册应该返回200");
-
-        JSONObject mcpResp = JSON.parseObject(mcpResponse.body());
-        int mcpRetCode = mcpResp.getInteger("retCode");
-        if (mcpRetCode == 0) {
-            System.out.println("  MCP服务注册成功");
-        } else {
-            System.out.println("  MCP服务注册返回: " + mcpResp.getString("retMsg"));
-            // 即使返回-1，我们也可以继续测试
-        }
-
         // 验证已注册的数据服务能被 agent 看到。
         // MCP 2026-07-28 去掉了自定义的 services/list 方法：服务清单改为通过
         // 资源 slackerdb://services 读取（可读上下文属于 resources）。
-        System.out.println("步骤5: 验证服务清单资源");
+        System.out.println("步骤4: 验证服务清单资源");
         String listRequestBody = JSON.toJSONString(Map.of(
                 "jsonrpc", "2.0",
                 "id", 1,
@@ -396,17 +355,17 @@ public class CustomerEndToEndTest {
             JSONObject service = services.getJSONObject(i);
             if ("query_customer".equals(service.getString("name"))) {
                 foundCustomerService = true;
-                System.out.println("  在MCP服务列表中找到query_customer服务");
+                System.out.println("  在服务清单中找到query_customer服务");
                 break;
             }
         }
         
         if (!foundCustomerService) {
-            System.out.println("  警告: 在MCP服务列表中未找到query_customer服务");
+            System.out.println("  警告: 在服务清单中未找到query_customer服务");
         }
 
         // 4. 调用大模型，提供名称，要求其回应性别年龄信息
-        System.out.println("步骤6: 通过/aichat WebSocket端点调用大模型服务");
+        System.out.println("步骤5: 通过/aichat WebSocket端点调用大模型服务");
         System.out.println("  大模型服务: ollama:127.0.0.1:11434:qwen2.5:1.5b");
         
         // 通过/aichat WebSocket端点调用大模型
@@ -484,7 +443,6 @@ public class CustomerEndToEndTest {
         System.out.println("总结:");
         System.out.println("  1. 成功创建客户表并插入测试数据");
         System.out.println("  2. 成功注册和测试API服务");
-        System.out.println("  3. 成功注册MCP服务");
         System.out.println("  4. 成功通过/aichat WebSocket端点调用大模型");
         System.out.println("所有步骤验证通过！");
     }
@@ -541,7 +499,7 @@ public class CustomerEndToEndTest {
                               "大模型响应不应为空");
                     
                     // 检查是否包含天气相关词汇（中文）
-                    // 我们只记录警告，不使测试失败，因为实际响应取决于MCP服务
+                    // 我们只记录警告，不使测试失败，因为实际响应取决于大模型
                     if (llmResponse.contains("需要补充")) {
                         System.out.println("测试成功。收到需要补充的提示");
                     }
@@ -560,13 +518,13 @@ public class CustomerEndToEndTest {
                 wsClient.close();
             } catch (Exception e) {
                 wsClient.close();
-                // 由于MCP服务可能不完善，我们只记录异常而不使测试失败
-                System.out.println("  WebSocket调用异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
+                // 由于本地大模型可能不可用，我们只记录异常而不使测试失败
+                System.out.println("  WebSocket调用异常（预期内，因为本地大模型可能不可用）: " + e.getMessage());
                 e.printStackTrace();
             }
             
         } catch (Exception e) {
-            System.out.println("  连接异常（预期内，因为MCP服务可能不完善）: " + e.getMessage());
+            System.out.println("  连接异常（预期内，因为本地大模型可能不可用）: " + e.getMessage());
             // 不使测试失败，只记录
             e.printStackTrace();
         }
@@ -703,51 +661,8 @@ public class CustomerEndToEndTest {
         System.out.println("  API返回码: " + apiRetCode);
         System.out.println("  API返回消息: " + apiRetMsg);
 
-        // 4. 注册MCP服务（可选，仿效testCompleteEndToEnd）
-        System.out.println("步骤4: 注册MCP服务");
-        
-        Map<String, Object> mcpServiceDef = Map.of(
-                "name", "query_customer_by_name_and_age",
-                "apiName", "get_customer_by_name_and_age",
-                "version", "1.0",
-                "method", "GET",
-                "description", "根据姓名和年龄查询客户信息",
-                "category", "customer",
-                "capabilities", List.of("customer_query", "data_retrieval"),
-                "use_cases", List.of("客户信息查询", "数据分析"),
-                "parameters", List.of(
-                        Map.of("name", "name", "type", "string", "required", true,
-                        "description", "客户姓名"),
-                        Map.of("name", "age", "type", "integer", "required", true,
-                        "description", "客户年龄")
-                ),
-                "examples", List.of(
-                        Map.of("user_query", "查询张三的25岁客户信息",
-                        "parameters", Map.of("name", "张三", "age", 25))
-                )
-        );
-
-        String mcpRequestBody = JSON.toJSONString(mcpServiceDef);
-        HttpRequest mcpRequest = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/mcp/registerMCPService"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mcpRequestBody))
-                .build();
-
-        HttpResponse<String> mcpResponse = client.send(mcpRequest, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, mcpResponse.statusCode(), "MCP服务注册应该返回200");
-
-        JSONObject mcpResp = JSON.parseObject(mcpResponse.body());
-        int mcpRetCode = mcpResp.getInteger("retCode");
-        if (mcpRetCode == 0) {
-            System.out.println("  MCP服务注册成功");
-        } else {
-            System.out.println("  MCP服务注册返回: " + mcpResp.getString("retMsg"));
-            // 即使返回-1，我们也可以继续测试
-        }
-
         // 5. 通过大模型测试不完整查询（可选）
-        System.out.println("步骤5: 通过/aichat WebSocket端点测试不完整查询");
+        System.out.println("步骤4: 通过/aichat WebSocket端点测试不完整查询");
         
         // 发送一个不完整的查询，只提供姓名，缺少年龄
         String prompt = "帮我查一下张三的信息";
@@ -832,7 +747,6 @@ public class CustomerEndToEndTest {
         System.out.println("  1. 成功确保客户表存在");
         System.out.println("  2. 成功注册需要两个参数的API服务");
         System.out.println("  3. 成功测试只提供一个参数的API调用");
-        System.out.println("  4. 成功注册MCP服务");
         System.out.println("  5. 成功测试大模型不完整查询");
         System.out.println("测试编译通过！");
     }

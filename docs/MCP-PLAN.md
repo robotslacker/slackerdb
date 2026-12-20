@@ -113,6 +113,18 @@
 2. 第 09 章按"接上客户端 → agent 能做什么 → 怎么扩展"重排，管理接口参考放到最后。
 3. 资源：考虑让资源绑定到服务（读资源＝调用服务），替代静态文本。
 
+决定（2026-12-19）：
+
+- **`/aichat` 改用数据服务。** 交给模型的服务清单就是 `APIService.describeRegisteredServices`（名字、版本、说明、参数的
+  类型/说明/默认值/是否必填），选中后进程内 `APIService.callService` 调用，与 `/api` 同一段执行逻辑。代码从 `McpServer`
+  移到 `AiChatService`。"MCP 服务"注册表（`registerMCPService`、`unregisterMCPService`、`loadMCPService`、`saveMCPService`、
+  `dumpMCPService`）、`mcp_config` 里的 `services` 部分、dbDesk MCP 页的"服务"标签页全部删除。
+- **大模型后端只留 OpenAI 兼容接口**：`openai`（https，DeepSeek 等也走它，必须有 `mcp_llm_key`）与 `ollama`（http）。
+  `mcp_llm_server` 写错时启动失败。
+- **文档**：`/aichat` 移到第 08 章数据服务（`[[data-service-aichat]]`）；第 09 章按"接上客户端 → agent 能做什么 → 扩展 →
+  协议细节 → 管理接口参考"重排。
+- **资源绑定服务：不做。** 资源保持静态；需要参数的查询就是数据服务，已经是工具。
+
 ## 6. 已定（原待定项）
 
 - **`run_sql` 默认上限**：不带 `max_rows` 时最多 `mcp_max_rows` 行（默认 1000，`0` = 不限），超出时 `truncated=true`；
@@ -137,4 +149,6 @@
 | 4.7 测试 | 完成：`McpServiceToolsTest`(14)、`McpServiceToolsConfigTest`(3)、`McpSdkClientTest`(2，官方 Java SDK 2.2.1，旧握手与 2026-07-28 各一)、dbDesk `McpViewTest` |
 | 4.8 文档 | 完成：ch.09（协议面、`call_service`、数据服务工具、`service:` 绑定、registerMCPTool）、ch.16 MCP 小节与 3 张截图、ch.02 `mcp_service_tools` |
 | 6 节两项 | 完成：`mcp_max_rows`；参数 `type`/`description`（APIService、MCP schema、dbDesk、ch.02/08/09） |
-| 第二步 | 未开始 |
+| 第二步 1：`/aichat` 改用数据服务 | 完成：`AiChatService`；删除 MCP 服务注册表与 5 个接口、dbDesk"服务"标签页；`AiChatServiceTest`(6，本地假 OpenAI 兼容服务) |
+| 第二步 2：第 09 章重排 | 完成：ch.09 重排，`/aichat` 移到 ch.08，ch.02/conf 写明后端与启动校验，ch.16 改写 |
+| 第二步 3：资源绑定服务 | 不做 |

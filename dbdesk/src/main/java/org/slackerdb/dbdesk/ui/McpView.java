@@ -11,7 +11,6 @@ import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
-import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.textfield.TextField;
@@ -59,10 +58,8 @@ public class McpView extends VerticalLayout {
 
         McpToolsPanel tools = new McpToolsPanel();
         McpResourcesPanel resources = new McpResourcesPanel();
-        McpServicesPanel services = new McpServicesPanel();
         tabs.add(I18n.t("mcp.tab.tools"), tools);
         tabs.add(I18n.t("mcp.tab.resources"), resources);
-        tabs.add(I18n.t("mcp.tab.services"), services);
         tabs.setSelectedIndex(0);
 
         add(title, endpoint, clientSetup(ConnectionManager.current().managementUrl()), tabs);
@@ -70,7 +67,6 @@ public class McpView extends VerticalLayout {
 
         tools.init();
         resources.init();
-        services.init();
     }
 
     /** 本实例的 MCP 地址，以及在常见客户端里怎么配置（可复制）。 */
@@ -589,155 +585,6 @@ public class McpView extends VerticalLayout {
             return result.savedPath() == null
                     ? I18n.t("mcp.saved")
                     : I18n.t("mcp.saved.path", result.savedPath());
-        }
-    }
-
-    private static final class McpServicesPanel extends McpPanel<McpService> {
-
-        private final ObjectMapper json = new ObjectMapper();
-
-        McpServicesPanel() {
-            super("mcp-services");
-        }
-
-        @Override
-        protected void configureGrid() {
-            grid.addColumn(McpService::name).setHeader(I18n.t("mcp.column.name")).setAutoWidth(true);
-            grid.addColumn(McpService::apiName).setHeader(I18n.t("mcp.column.apiName")).setAutoWidth(true);
-            grid.addColumn(McpService::version).setHeader(I18n.t("mcp.column.version")).setAutoWidth(true);
-            grid.addColumn(McpService::method).setHeader(I18n.t("mcp.column.method")).setAutoWidth(true);
-            grid.addColumn(McpService::category).setHeader(I18n.t("mcp.column.category")).setAutoWidth(true);
-            grid.addColumn(McpService::description).setHeader(I18n.t("mcp.column.description")).setAutoWidth(true);
-            grid.addColumn(service -> String.join(",", service.capabilities()))
-                    .setHeader(I18n.t("mcp.column.capabilities")).setAutoWidth(true);
-            grid.addColumn(service -> String.join(",", service.useCases()))
-                    .setHeader(I18n.t("mcp.column.useCases")).setAutoWidth(true);
-        }
-
-        @Override
-        protected List<McpService> loadItems() throws Exception {
-            return client.services();
-        }
-
-        @Override
-        protected String itemLabel(McpService item) {
-            return item.name();
-        }
-
-        @Override
-        protected void openRegisterDialog() {
-            Dialog dialog = new Dialog();
-            dialog.setHeaderTitle(I18n.t("mcp.register.service.title"));
-            dialog.setWidth("860px");
-            TextField name = new TextField(I18n.t("mcp.field.name"));
-            name.setId("mcp-service-name");
-            TextField apiName = new TextField(I18n.t("mcp.field.apiName"));
-            apiName.setId("mcp-service-api");
-            TextField version = new TextField(I18n.t("mcp.field.version"));
-            version.setId("mcp-service-version");
-            ComboBox<String> method = new ComboBox<>(I18n.t("mcp.field.method"));
-            method.setId("mcp-service-method");
-            method.setItems("GET", "POST");
-            method.setValue("GET");
-            TextField category = new TextField(I18n.t("mcp.field.category"));
-            category.setId("mcp-service-category");
-            TextArea description = new TextArea(I18n.t("mcp.field.description"));
-            description.setId("mcp-service-description");
-            description.setWidthFull();
-            TextArea capabilities = new TextArea(I18n.t("mcp.field.capabilities"));
-            capabilities.setId("mcp-service-capabilities");
-            capabilities.setWidthFull();
-            capabilities.setHeight("80px");
-            capabilities.setValue("[\"query\"]");
-            TextArea useCases = new TextArea(I18n.t("mcp.field.useCases"));
-            useCases.setId("mcp-service-usecases");
-            useCases.setWidthFull();
-            useCases.setHeight("80px");
-            useCases.setValue("[\"Data query service\"]");
-            TextArea parameters = new TextArea(I18n.t("mcp.field.parameters"));
-            parameters.setId("mcp-service-parameters");
-            parameters.setWidthFull();
-            parameters.setHeight("80px");
-            TextArea examples = new TextArea(I18n.t("mcp.field.examples"));
-            examples.setId("mcp-service-examples");
-            examples.setWidthFull();
-            examples.setHeight("80px");
-            Span dialogStatus = new Span();
-            dialogStatus.setId("mcp-service-dialog-status");
-
-            Button submit = new Button(I18n.t("mcp.register"), event -> {
-                try {
-                    client.registerService(new McpService(
-                            name.getValue(), apiName.getValue(), version.getValue(), method.getValue(),
-                            description.getValue(), category.getValue(),
-                            stringList(capabilities.getValue()), stringList(useCases.getValue()),
-                            jsonValue(parameters.getValue()), jsonValue(examples.getValue())));
-                    dialog.close();
-                    refresh(I18n.t("mcp.registered", name.getValue()));
-                } catch (Exception e) {
-                    dialogStatus.setText(I18n.t("mcp.error.registerFailed", I18n.message(e)));
-                }
-            });
-            submit.setId("mcp-service-submit");
-            submit.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-            Button cancel = new Button(I18n.t("common.cancel"), event -> dialog.close());
-            dialog.add(new VerticalLayout(
-                    new HorizontalLayout(name, apiName, version, method),
-                    new HorizontalLayout(category),
-                    description, capabilities, useCases, parameters, examples, dialogStatus,
-                    new HorizontalLayout(submit, cancel)));
-            dialog.open();
-        }
-
-        @Override
-        protected void unregister(McpService item) throws Exception {
-            client.unregisterService(item.name());
-        }
-
-        @Override
-        protected void loadJson(String rawJson) throws Exception {
-            client.loadServices(rawJson);
-        }
-
-        @Override
-        protected byte[] dump() throws Exception {
-            return client.dumpServices();
-        }
-
-        @Override
-        protected String dumpFilename() {
-            return "mcp_services.json";
-        }
-
-        @Override
-        protected String save() throws Exception {
-            McpAdminClient.SaveResult result = client.saveServices();
-            return result.savedPath() == null
-                    ? I18n.t("mcp.saved")
-                    : I18n.t("mcp.saved.path", result.savedPath());
-        }
-
-        private List<String> stringList(String text) {
-            if (text == null || text.isBlank()) {
-                return List.of();
-            }
-            JsonNode root = json.readTree(text);
-            if (!root.isArray()) {
-                throw new IllegalArgumentException(I18n.t("mcp.error.jsonStringArray"));
-            }
-            List<String> values = new ArrayList<>();
-            for (JsonNode item : root) {
-                values.add(item.asText());
-            }
-            return values;
-        }
-
-        private Object jsonValue(String text) {
-            if (text == null || text.isBlank()) {
-                return List.of();
-            }
-            JsonNode root = json.readTree(text);
-            return json.convertValue(root, Object.class);
         }
     }
 }

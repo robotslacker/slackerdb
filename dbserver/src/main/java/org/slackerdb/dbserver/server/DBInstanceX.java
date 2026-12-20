@@ -16,6 +16,7 @@ import org.slackerdb.common.utils.BoundedQueue;
 import org.slackerdb.common.utils.SessionId;
 import org.slackerdb.dbserver.BuildInfo;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
+import org.slackerdb.dbserver.service.AiChatService;
 import org.slackerdb.dbserver.service.APIService;
 import org.slackerdb.dbserver.service.BackupService;
 import org.slackerdb.dbserver.service.PluginService;
@@ -58,6 +59,8 @@ public class DBInstanceX {
     private org.slackerdb.dbserver.service.DefinitionService definitionService;
     private final PluginService pluginService;
     private final McpServer mcpServer;
+    /** {@code /aichat}：配置了 {@code mcp_llm_server} 才有。 */
+    private AiChatService aiChatService;
     private SqlReplServer sqlReplServer;
     /**
      * 内置调度能力（ETL）。{@code null} 表示本实例没有这个能力：
@@ -276,6 +279,13 @@ public class DBInstanceX {
             this.mcpServer.setServiceToolsEnabled(!"NONE".equals(serverConfiguration.getMcpServiceTools()));
 
             mcpServer.run();
+            // /aichat：用自然语言调用数据服务；mcp_llm_server 写错时这里就抛错，启动失败
+            String llmServer = serverConfiguration.getMcpLlmServer();
+            if (llmServer != null && !llmServer.isBlank()) {
+                this.aiChatService = new AiChatService(this.apiService, llmServer,
+                        serverConfiguration.getMcpLlmKey(), this.logger);
+                this.aiChatService.register(this.managementApp);
+            }
             this.sqlReplServer.run();
         } catch (Exception e) {
             this.logger.error("[SERVER][STARTUP    ] Management server failed. Can't init ws service. ", e);
@@ -1191,6 +1201,9 @@ public class DBInstanceX {
         // 关闭MCP服务器
         if (this.mcpServer != null) {
             this.mcpServer.shutdown();
+        }
+        if (this.aiChatService != null) {
+            this.aiChatService.shutdown();
         }
 
         // 关闭构造时 duplicate 出来的系统连接。改造前从不关闭：DuckDB 库因此在本进程内一直不释放，

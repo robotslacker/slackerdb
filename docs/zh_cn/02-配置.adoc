@@ -248,13 +248,17 @@ mcp_max_rows=1000
 # 默认：ALL
 mcp_service_tools=ALL
 
-# MCP LLM 服务器配置
-# 格式：<service>:<ip>:<port>:<model>
-# 示例：openai:api.openai.com:443:gpt-4
-# 默认：空（无 LLM 服务器配置）
+# /aichat（用自然语言调用数据服务）使用的大模型，设置后才启用 /aichat
+# 格式：<后端>:<主机>:<端口>:<模型>，模型名可以带冒号
+# 后端只认 OpenAI 兼容接口（/v1/chat/completions）：
+# - openai：https，DeepSeek 等 OpenAI 兼容服务也用它，需要 mcp_llm_key
+# - ollama：http
+# 写错（后端不认识、缺字段、端口不是数字、openai 没配密钥）时启动失败
+# 示例：openai:api.deepseek.com:443:deepseek-chat、ollama:127.0.0.1:11434:qwen3:8b
+# 默认：空（不启用 /aichat）
 mcp_llm_server=
 
-# 用于需要身份验证的服务的 MCP LLM API 密钥
+# 大模型的 API 密钥，以 Bearer 方式发送；openai 必填，ollama 可选
 # 示例：sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # 默认：空（无 API 密钥）
 mcp_llm_key=

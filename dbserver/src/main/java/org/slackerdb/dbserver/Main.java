@@ -84,7 +84,7 @@ public class Main {
         System.out.println("  --mcp-config                Specify MCP configuration file path. Default: empty.");
         System.out.println("  --mcp_max_rows              Rows MCP run_sql returns when the caller gives no max_rows (0 = all). Default: 1000.");
         System.out.println("  --mcp_service_tools         Expose each data service as an MCP tool (ALL|NONE). Default: ALL.");
-        System.out.println("  --mcp-llm-server            Specify MCP LLM server configuration. Format: <service>:<ip>:<port>:<model>. Default: empty.");
+        System.out.println("  --mcp-llm-server            Model for /aichat: <backend>:<host>:<port>:<model>, backend openai (any OpenAI-compatible API) or ollama. Default: empty.");
         System.out.println("  --socket                    Specify Unix Domain Socket file path for UDS connections (Linux only). Default: empty (TCP mode).");
         System.out.println("  --quack_addr                Specify Quack remote server address. Format: IP:PORT. Default: none.");
         System.out.println("  --quack_token               Specify Quack authentication token (at least 4 characters)."

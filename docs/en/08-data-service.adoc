@@ -572,3 +572,55 @@ so a client never needs driver-specific knowledge:
 
 A result set is materialised into a single response: the data service API has no
 cursor/streaming variant, so very large results are bounded by memory.
+
+[[data-service-aichat]]
+=== Natural-language calls (/aichat)
+
+When `mcp_llm_server` is set, the management port has a WebSocket endpoint `/aichat`. The user asks a question in plain words; the
+server asks a model to pick one registered data service and fill its parameters, calls the service in-process, and has the model turn
+the result into a short answer. The model writes no SQL and can only call registered services. The **AI Assistant** page of dbDesk
+and `/<alias>/aichat` of dbproxy (see <<dbproxy-chapter>>) both use it. MCP clients do not need it: they bring their own model and call
+the data service tools directly (see <<mcp-service-tools>>).
+
+**Model.** Only OpenAI-compatible `/v1/chat/completions` APIs are supported:
+
+[source,properties]
+----
+# DeepSeek, OpenAI and other OpenAI-compatible services: https, key required
+mcp_llm_server=openai:api.deepseek.com:443:deepseek-chat
+mcp_llm_key=sk-xxxxxxxx
+# Local Ollama: http, key optional; the model name may contain colons
+mcp_llm_server=ollama:127.0.0.1:11434:qwen3:8b
+----
+
+A wrong value (a backend other than `openai` or `ollama`, a missing field, a non-numeric port, `openai` without `mcp_llm_key`)
+stops the server at startup instead of failing on the first question.
+
+**How a service is chosen.** The model gets the services that `listRegisteredService` returns: name, version, `description`, and for
+each parameter its `type`, `description`, default and whether it is required (a placeholder without a default is required). Clear
+service descriptions and parameter descriptions are what make the model pick the right service and fill the parameters correctly; no
+separate service description has to be registered.
+
+**One turn.**
+
+. The client sends `{"type": "chat", "content": "How old is Ann?"}`.
+. The model picks a service and extracts parameters. If no service fits, the answer says so and lists the registered services.
+. If a required parameter is missing, the answer shows the chosen service, the known parameters and the missing ones; the user sends
+  another `chat`, and the confirmed parameters are kept.
+. With all parameters present the service is called through the same code as `GET/POST /api/<version>/<service>`: type checks,
+  caching, `filter` and timeouts are identical, and with `data_service_history=ON` a row goes to `API_HISTORY` (`ClientIP` is `mcp`).
+  A service error is returned as the answer.
+. By default the model then summarizes the result; when the user asks for raw data, the answer is the service's `data`
+  (`columnNames`, `columnTypes`, `dataset`).
+
+**Messages.**
+
+[cols="1,3",options="header",]
+|===
+|Direction |Message
+
+|client → server |`{"type": "chat", "content": "..."}`: a question; `{"type": "clear_history"}`: forget the confirmed service and
+parameters; the text `ping`: the server answers `pong`
+|server → client |`{"type": "connected", ...}`: on connect; `{"type": "response", "content": "...", "timestamp": ...}`: an answer;
+`{"type": "info", ...}`: history cleared; `{"type": "error", "message": "..."}`: a malformed message or a failed model call
+|===

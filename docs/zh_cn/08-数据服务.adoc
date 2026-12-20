@@ -560,3 +560,47 @@ HTTP 数据服务与 SQL REPL 使用同一套 JSON 表示，客户端不需要�
 |===
 
 结果集会一次性物化到单个响应里：数据服务 API 没有游标/流式变体，超大结果受内存限制。
+
+[[data-service-aichat]]
+=== 用自然语言调用（/aichat）
+
+配置了 `mcp_llm_server` 时，管理端口上多一个 WebSocket 端点 `/aichat`：用户用一句话提问，服务器让大模型在已注册的数据服务里选一个、
+填好参数，然后在进程内调用它，再把结果整理成一段话。模型不写 SQL，只能调用已注册的服务。dbDesk 的 **AI 助手** 页面和 dbproxy 的
+`/<别名>/aichat`（见 <<dbproxy-chapter>>）用的都是它。MCP 客户端不需要它：MCP 客户端自己带模型，直接调用数据服务工具（见 <<mcp-service-tools>>）。
+
+**大模型。** 只支持 OpenAI 兼容的 `/v1/chat/completions` 接口：
+
+[source,properties]
+----
+# DeepSeek、OpenAI 等 OpenAI 兼容服务：https，需要密钥
+mcp_llm_server=openai:api.deepseek.com:443:deepseek-chat
+mcp_llm_key=sk-xxxxxxxx
+# 本机 Ollama：http，密钥可选；模型名可以带冒号
+mcp_llm_server=ollama:127.0.0.1:11434:qwen3:8b
+----
+
+写错时（后端不是 `openai` 或 `ollama`、少字段、端口不是数字、`openai` 没配 `mcp_llm_key`）服务器启动失败，而不是等到第一次提问才报错。
+
+**服务怎么被选中。** 交给模型的服务清单就是 `listRegisteredService` 里的服务：名字、版本、`description`，以及每个参数的
+`type`、`description`、默认值和是否必填（没有默认值的占位符为必填）。所以服务的 `description` 与参数说明写清楚，模型才选得准、
+参数才填得对；不需要再另外登记一份服务描述。
+
+**一轮对话。**
+
+. 客户端发 `{"type": "chat", "content": "张三多大了？"}`。
+. 模型选出服务并抽取参数。没有合适的服务时回复"没有找到能回答这个问题的数据服务"，并列出已注册的服务。
+. 必填参数不齐时，回复已经确认的服务、参数和还缺的参数；用户补充后再发一条 `chat`，已确认的参数会保留。
+. 参数齐了就调用服务，与 `GET/POST /api/<版本>/<服务名>` 同一段执行逻辑：类型检查、缓存、`filter`、超时都相同，
+  `data_service_history=ON` 时同样记 `API_HISTORY`（`ClientIP` 为 `mcp`）。服务报错时回复错误信息。
+. 默认再让模型把结果整理成一段话；用户要原始数据时，回复服务返回的 `data`（`columnNames`、`columnTypes`、`dataset`）。
+
+**消息格式。**
+
+[cols="1,3",options="header",]
+|===
+|方向 |消息
+
+|客户端 → 服务器 |`{"type": "chat", "content": "..."}`：提问；`{"type": "clear_history"}`：清掉已确认的服务和参数；文本 `ping`：服务器回 `pong`
+|服务器 → 客户端 |`{"type": "connected", ...}`：连上时；`{"type": "response", "content": "...", "timestamp": ...}`：回答；
+`{"type": "info", ...}`：清除完成；`{"type": "error", "message": "..."}`：消息格式不对或调用模型失败
+|===

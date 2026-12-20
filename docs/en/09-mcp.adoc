@@ -1,43 +1,100 @@
 [[mcp-chapter]]
 == MCP
 
-=== MCP Server
-
 SlackerDB runs a Model Context Protocol (MCP) server on the management port, so AI assistants and other
 MCP clients can inspect and query the database.
 
 The implementation targets the **`2026-07-28`** revision of the specification and also accepts earlier
 revisions (dual-era support), because installed clients lag the spec.
 
-==== Protocol surface
+This chapter covers, in order: connecting an MCP client, what an agent can do once connected, extending the tools and
+resources, then protocol details and the administration API reference. Natural-language queries in which the server calls a
+model for the user, without MCP (`/aichat`), belong to data services; see <<data-service-aichat>>.
 
-[cols="1,3",options="header",]
-|===
-|Item |Behaviour
+[[mcp-connect]]
+=== Connecting a client
 
-|Transport |Streamable HTTP: every message is a `POST` to `/mcp` (`/jsonrpc` is kept as a compatibility alias).
-|Sessions |**None at the protocol level.** The `initialize` handshake and `Mcp-Session-Id` were removed in
-`2026-07-28`. Every request carries its protocol version and client capabilities in
-`params._meta` (`io.modelcontextprotocol/protocolVersion`, `.../clientCapabilities`). A version mismatch
-returns `UnsupportedProtocolVersionError` (`-32020`).
-|`server/discover` |Implemented, as the specification requires. Advertises supported protocol versions,
-capabilities, server identity and usage instructions. Sent as a normal `POST`.
-|GET requests |Answer `405 Method Not Allowed` (with `Allow: POST`). The specification removed the GET
-endpoint, and installed clients probe it to decide whether an SSE stream is offered — 405 is the documented
-"none available" answer, so this keeps older SDK clients connecting cleanly.
-|Result envelope |Every result carries `resultType` (`complete` or `input_required`).
-|Caching |`tools/list`, `prompts/list`, `resources/list`, `resources/read` and `resources/templates/list`
-carry `ttlMs` and `cacheScope`.
-|`tools/list` |Deterministic (sorted by name) so client-side caches and LLM prompt caches stay effective.
-|Removed methods |`ping` and `logging/setLevel` sent under `2026-07-28` answer with an explicit "removed in
-2026-07-28" error rather than being silently accepted; use `server/discover` for liveness. A client on an older
-revision (one that uses the `initialize` handshake) still gets `{}` for `ping`. The `GET /sse` endpoint is gone;
-log level is per-request via `_meta`.
-|Notifications |A message without an `id` (such as `notifications/initialized`) gets `202 Accepted` and no body.
-|Tool errors |A tool that fails while running (an SQL error, a data service missing a parameter, an unknown
-service) returns a tool result with `isError: true` and the message in `content`, so the model can read it and
-correct itself. Only a malformed request (unknown tool, wrong argument type) is a JSON-RPC error, `-32602`.
-|===
+The MCP endpoint is `http://<host>:<port_x>/mcp` on the **management** port, over Streamable HTTP. Nothing else has to be
+configured: the built-in tools work out of the box. The MCP page of dbDesk shows the address of the instance and the snippets
+below, ready to copy (see <<dbdesk-mcp>>).
+
+Claude Code:
+
+[source,shell]
+----
+claude mcp add --transport http slackerdb http://127.0.0.1:18080/mcp
+----
+
+Clients that use `mcpServers` JSON (Cursor, Claude Desktop and others):
+
+[source,json]
+----
+{
+  "mcpServers": {
+    "slackerdb": { "type": "http", "url": "http://127.0.0.1:18080/mcp" }
+  }
+}
+----
+
+==== Example: DeepSeek Harness
+
+The endpoint lives on the **management** port, so the management interface must be enabled (`port_x` /
+`--portx`; the default `-1` disables it) and the port has to be explicit — leaving it empty assigns a random
+port that a client configuration cannot address.
+
+**1. Start the server with MCP enabled.**
+
+[source,shell]
+----
+java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
+  --port 15432 --portx 18080 start
+----
+
+`--mcp-config` is deliberately left out here: it is optional, the built-in tools exist without it, and it only
+declares your own extra tools and resources (see <<mcp-config>>).
+
+**2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. For the DeepSeek
+Harness, add one row to the profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
+
+[source,yaml]
+----
+- insert:
+    - id: mcp-slacker
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: slacker
+        transport: streamable-http
+        url: 'http://127.0.0.1:18080/mcp'
+----
+
+Use a unique `serverName` per server; the namespace is local configuration and never taken from the
+server's advertised name.
+
+**3. Verify by asking a question in the client.** Server tools reach the model as
+`+mcp__<serverName>__<tool>+`, and naming the tool is the most reliable form:
+
+[source,text]
+----
+Run SELECT 42 AS answer with mcp__slacker__run_sql and tell me the result.
+----
+
+// The two constructs below are deliberate, not typos; they keep strict parsers quiet and the
+// HTML/PDF output correct:
+// 1) `+...+` is a single-plus inline passthrough. Inside inline code, double underscores still
+//    trigger quote substitution (rendered as mcp*slacker*run_sql, underscores dropped), whereas
+//    the passthrough applies only special-character substitution, so they survive and < > are escaped.
+// 2) Two adjacent square brackets read as a block-ID delimiter, and `42` is not a valid ID (IDs
+//    cannot start with a digit) -- strict parsers report "Block ID pattern invalid". Writing the
+//    leading bracket as a character reference avoids that and renders identically.
+The model calls `+mcp__slacker__run_sql+` and gets back `rows = &#91;[42]]`. Naming no tool also works
+("query SELECT 42 AS answer with SlackerDB's MCP tools"), but naming it makes the hit certain.
+
+[[mcp-capabilities]]
+=== What an agent can do
+
+Once connected, an agent gets three kinds of capability: built-in tools to inspect and query the database, one tool per data
+service, and resources that describe the schema and the services. The intended flow is to call `list_services` first, answer
+with a data service where one fits, and fall back to `run_sql` otherwise.
 
 ==== Built-in tools
 
@@ -103,6 +160,19 @@ Because protocol-level sessions no longer exist, cross-call state is expressed t
 prescribes: as an explicit handle passed as an ordinary tool argument (the specification's own guidance
 names "a database transaction" as the motivating case).
 
+==== Resources and prompts
+
+[cols="1,2",options="header",]
+|===
+|URI / name |Content
+
+|`slackerdb://schema/tables` |Every table and view with schema and type.
+|`slackerdb://schema/table/{table}` |Column definitions for one table (resource template).
+|`slackerdb://services` |The registered data services (see *Data Service*), so an agent prefers curated,
+cached, versioned services over ad-hoc SQL. Service SQL text is deliberately not exposed.
+|`answer_with_services` (prompt) |A service-first answering policy that can be handed to the model.
+|===
+
 ==== Execution policy
 
 * **Permissions follow the server.** MCP is an internal tool and no longer adds a read-only
@@ -119,20 +189,13 @@ names "a database transaction" as the motivating case).
 * **Same execution path as everything else.** Tool calls take connections from the ordinary dbserver pool,
   so the connection cap and session handling apply to agents exactly as they do to other clients.
 
-==== Resources and prompts
+[[mcp-config]]
+=== Extending: your own tools and resources
 
-[cols="1,2",options="header",]
-|===
-|URI / name |Content
-
-|`slackerdb://schema/tables` |Every table and view with schema and type.
-|`slackerdb://schema/table/{table}` |Column definitions for one table (resource template).
-|`slackerdb://services` |The registered data services (see *Data Service*), so an agent prefers curated,
-cached, versioned services over ad-hoc SQL. Service SQL text is deliberately not exposed.
-|`answer_with_services` (prompt) |A service-first answering policy that can be handed to the model.
-|===
-
-==== Configuration
+Built-in tools and data service tools need no declaration. To give the model an entry point with a better name, or a fixed piece
+of reference material, declare your own tools and resources: put them in `mcp_config` to load them at startup, or register them at
+runtime through the administration API (see <<mcp-admin-api>>) or the MCP page of dbDesk. Resources are static content; anything
+that needs parameters belongs in a data service.
 
 Definitions can be loaded at startup from `mcp_config` (a single JSON file, or a directory of `*.mcp` /
 `*.service` files):
@@ -153,7 +216,7 @@ mcp_config=s3://lake/conf/mcp/
 mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 ----
 
-`saveMCPTool`, `saveMCPSource` and `saveMCPService` write back to S3 by the same rules as a local path: a single
+`saveMCPTool` and `saveMCPSource` write back to S3 by the same rules as a local path: a single
 object has only its section replaced, a prefix gets one `<category>.service` per category, and a missing object is
 created. When several nodes share the definitions, the last save wins.
 
@@ -203,70 +266,45 @@ round trip: `saveMCPTool` / `dumpMCPTool` write
 the `handler` (`builtin:<name>` or `service:<service>[@<version>]`) back into the file, so saving and
 restarting keeps a tool bound to its real implementation instead of degrading it to an echo stub.
 
-The optional `mcp_llm_server` / `mcp_llm_key` settings enable the private `/aichat` WebSocket endpoint,
-which routes natural-language questions to registered data services (`<service>:<ip>:<port>:<model>`;
-`ollama` and `openai` are supported). It is independent of the MCP protocol surface.
+=== Protocol details
 
-==== Connecting an MCP client (DeepSeek Harness example)
+[cols="1,3",options="header",]
+|===
+|Item |Behaviour
 
-The endpoint lives on the **management** port, so the management interface must be enabled (`port_x` /
-`--portx`; the default `-1` disables it) and the port has to be explicit — leaving it empty assigns a random
-port that a client configuration cannot address.
+|Transport |Streamable HTTP: every message is a `POST` to `/mcp` (`/jsonrpc` is kept as a compatibility alias).
+|Sessions |**None at the protocol level.** The `initialize` handshake and `Mcp-Session-Id` were removed in
+`2026-07-28`. Every request carries its protocol version and client capabilities in
+`params._meta` (`io.modelcontextprotocol/protocolVersion`, `.../clientCapabilities`). A version mismatch
+returns `UnsupportedProtocolVersionError` (`-32020`).
+|`server/discover` |Implemented, as the specification requires. Advertises supported protocol versions,
+capabilities, server identity and usage instructions. Sent as a normal `POST`.
+|GET requests |Answer `405 Method Not Allowed` (with `Allow: POST`). The specification removed the GET
+endpoint, and installed clients probe it to decide whether an SSE stream is offered — 405 is the documented
+"none available" answer, so this keeps older SDK clients connecting cleanly.
+|Result envelope |Every result carries `resultType` (`complete` or `input_required`).
+|Caching |`tools/list`, `prompts/list`, `resources/list`, `resources/read` and `resources/templates/list`
+carry `ttlMs` and `cacheScope`.
+|`tools/list` |Deterministic (sorted by name) so client-side caches and LLM prompt caches stay effective.
+|Removed methods |`ping` and `logging/setLevel` sent under `2026-07-28` answer with an explicit "removed in
+2026-07-28" error rather than being silently accepted; use `server/discover` for liveness. A client on an older
+revision (one that uses the `initialize` handshake) still gets `{}` for `ping`. The `GET /sse` endpoint is gone;
+log level is per-request via `_meta`.
+|Notifications |A message without an `id` (such as `notifications/initialized`) gets `202 Accepted` and no body.
+|Tool errors |A tool that fails while running (an SQL error, a data service missing a parameter, an unknown
+service) returns a tool result with `isError: true` and the message in `content`, so the model can read it and
+correct itself. Only a malformed request (unknown tool, wrong argument type) is a JSON-RPC error, `-32602`.
+|===
 
-**1. Start the server with MCP enabled.**
+[[mcp-admin-api]]
+=== Administration API reference
 
-[source,shell]
-----
-java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
-  --port 15432 --portx 18080 start
-----
-
-`--mcp-config` is deliberately left out here: it is optional, the built-in tools exist without it, and it only
-declares your own extra tools and resources (see the `mcp_config` setting above).
-
-**2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. For the DeepSeek
-Harness, add one row to the profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
-
-[source,yaml]
-----
-- insert:
-    - id: mcp-slacker
-      name: '@deepseek-ai/dsh-mcp-client'
-      config:
-        serverName: slacker
-        transport: streamable-http
-        url: 'http://127.0.0.1:18080/mcp'
-----
-
-Use a unique `serverName` per server; the namespace is local configuration and never taken from the
-server's advertised name.
-
-**3. Verify by asking a question in the client.** Server tools reach the model as
-`+mcp__<serverName>__<tool>+`, and naming the tool is the most reliable form:
-
-[source,text]
-----
-Run SELECT 42 AS answer with mcp__slacker__run_sql and tell me the result.
-----
-
-// The two constructs below are deliberate, not typos; they keep strict parsers quiet and the
-// HTML/PDF output correct:
-// 1) `+...+` is a single-plus inline passthrough. Inside inline code, double underscores still
-//    trigger quote substitution (rendered as mcp*slacker*run_sql, underscores dropped), whereas
-//    the passthrough applies only special-character substitution, so they survive and < > are escaped.
-// 2) Two adjacent square brackets read as a block-ID delimiter, and `42` is not a valid ID (IDs
-//    cannot start with a digit) -- strict parsers report "Block ID pattern invalid". Writing the
-//    leading bracket as a character reference avoids that and renders identically.
-The model calls `+mcp__slacker__run_sql+` and gets back `rows = &#91;[42]]`. Naming no tool also works
-("query SELECT 42 AS answer with SlackerDB's MCP tools"), but naming it makes the hit certain.
-
-=== MCP Tool administration
+==== Tools
 
 The endpoints in this section register and manage MCP tool definitions at runtime. They are
-administration operations used by scripts and administrative clients, and are not part of the MCP protocol
-surface described under *MCP Server*.
+administration operations used by scripts and administrative clients, and are not part of the MCP protocol itself.
 
-==== registerMCPTool
+===== registerMCPTool
 Register an MCP tool.
 
 [cols=",",options="header",]
@@ -324,7 +362,7 @@ Success response (200)
   }
 ....
 
-==== unregisterMCPTool
+===== unregisterMCPTool
 
 Unregister an MCP tool.
 
@@ -363,7 +401,7 @@ Success response (200)
   }
 ....
 
-==== loadMCPTool
+===== loadMCPTool
 
 Load MCP tool definitions from JSON.
 
@@ -390,7 +428,7 @@ Success response (200)
   }
 ....
 
-==== saveMCPTool
+===== saveMCPTool
 
 Save MCP tool definitions to configuration file.
 
@@ -417,7 +455,7 @@ Success response (200)
   }
 ....
 
-==== dumpMCPTool
+===== dumpMCPTool
 
 Dump MCP tool definitions as JSON for download.
 
@@ -431,11 +469,11 @@ Dump MCP tool definitions as JSON for download.
 
 Response: JSON file download with Content-Disposition header.
 
-=== MCP Resource
+==== Resources
 
 MCP (Model Context Protocol) Resource provides a way to register, manage, and access resources through the MCP protocol. These resources can be used by AI assistants and other clients that support MCP to access data, files, or other resources.
 
-==== registerMCPResource
+===== registerMCPResource
 
 Register an MCP resource.
 
@@ -492,7 +530,7 @@ Success response (200)
   }
 ....
 
-==== unregisterMCPResource
+===== unregisterMCPResource
 
 Unregister an MCP resource.
 
@@ -531,7 +569,7 @@ Success response (200)
   }
 ....
 
-==== loadMCPResource
+===== loadMCPResource
 
 Load MCP resource definitions from JSON.
 
@@ -556,7 +594,7 @@ Success response (200)
   }
 ....
 
-==== saveMCPResource
+===== saveMCPResource
 
 Save MCP resource definitions to configuration file.
 
@@ -580,7 +618,7 @@ Success response (200)
   }
 ....
 
-==== dumpMCPResource
+===== dumpMCPResource
 
 Dump MCP resource definitions as JSON for download.
 
@@ -590,190 +628,6 @@ Dump MCP resource definitions as JSON for download.
 |Protocol |HTTP
 |Method |POST
 |Path |`+/mcp/dumpMCPSource+`
-|===
-
-Response: JSON file download with Content-Disposition header.
-
-=== MCP Service
-
-MCP (Model Context Protocol) Service provides a way to register, manage, and invoke services through the MCP protocol. These services can be used by AI assistants and other clients that support MCP.
-
-==== registerMCPService
-
-Register an MCP service.
-
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/mcp/registerMCPService+`
-|===
-
-request body:
-
-[width="100%",cols="20%,80%",options="header",]
-|===
-|Attribute |Value
-|name |service name (required)
-
-|apiName |API name (required)
-
-|version |service version (required)
-
-|method |service method, GET/POST (required)
-
-|description |service description (required)
-
-|category |service category (optional)
-
-|capabilities |list of capabilities (optional array)
-
-|use_cases |list of use cases (optional array)
-
-|parameters |list of parameters (optional array of objects with name, type, required, description)
-
-|examples |list of examples (optional array of objects with user_query, parameters)
-|===
-
-Request example:
-
-....
-  {
-    "name": "queryCustomer",
-    "apiName": "queryCustomer",
-    "version": "1.0",
-    "method": "GET",
-    "description": "Query customer information",
-    "category": "database",
-    "capabilities": ["query", "filter"],
-    "use_cases": ["customer lookup", "data analysis"],
-    "parameters": [
-      {
-        "name": "customer_id",
-        "type": "integer",
-        "required": true,
-        "description": "Customer ID to query"
-      }
-    ],
-    "examples": [
-      {
-        "user_query": "Get customer with ID 123",
-        "parameters": {"customer_id": 123}
-      }
-    ]
-  }
-....
-
-Response example:
-
-....
-Success response (200)
-
-  {
-    "retCode": 0,
-    "retMsg": "Service registered successfully"
-  }
-....
-
-==== unregisterMCPService
-
-Unregister an MCP service.
-
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/mcp/unregisterMCPService+`
-|===
-
-request body:
-
-[width="100%",cols="20%,80%",options="header",]
-|===
-|Attribute |Value
-|name |service name (required)
-|===
-
-Request example:
-
-....
-  {
-    "name": "queryCustomer"
-  }
-....
-
-Response example:
-
-....
-Success response (200)
-
-  {
-    "retCode": 0,
-    "retMsg": "Service unregistered successfully"
-  }
-....
-
-==== loadMCPService
-
-Load MCP service definitions from JSON.
-
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/mcp/loadMCPService+`
-|===
-
-request body: JSON array of service definitions or a single service definition object.
-
-Response example:
-
-....
-Success response (200)
-
-  {
-    "retCode": 0,
-    "retMsg": "Services loaded successfully"
-  }
-....
-
-==== saveMCPService
-
-Save MCP service definitions to configuration file.
-
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/mcp/saveMCPService+`
-|===
-
-Response example:
-
-....
-Success response (200)
-
-  {
-    "retCode": 0,
-    "retMsg": "Services saved successfully",
-    "savedPath": "/path/to/config/file"
-  }
-....
-
-==== dumpMCPService
-
-Dump MCP service definitions as JSON for download.
-
-[cols=",",options="header",]
-|===
-|Attribute |Value
-|Protocol |HTTP
-|Method |POST
-|Path |`+/mcp/dumpMCPService+`
 |===
 
 Response: JSON file download with Content-Disposition header.

@@ -81,8 +81,7 @@ public final class McpAdminClient implements AutoCloseable {
     }
 
     /**
-     * MCP 服务清单：规范里没有自定义 {@code services/list}，服务通过资源
-     * {@code slackerdb://services} 暴露。
+     * 数据服务清单：MCP 里通过资源 {@code slackerdb://services} 暴露（规范里没有 {@code services/list}）。
      */
     public List<McpService> services() throws McpException {
         JsonNode result = jsonRpc("resources/read", Map.of("uri", "slackerdb://services"));
@@ -102,15 +101,11 @@ public final class McpAdminClient implements AutoCloseable {
                     for (JsonNode item : array) {
                         services.add(new McpService(
                                 text(item, "name"),
-                                text(item, "apiName"),
                                 text(item, "version"),
                                 text(item, "method"),
                                 text(item, "description"),
                                 text(item, "category"),
-                                stringList(item.path("capabilities")),
-                                stringList(item.path("use_cases")),
-                                object(item.path("parameters")),
-                                object(item.path("examples"))));
+                                text(item, "tool")));
                     }
                 }
             }
@@ -153,35 +148,12 @@ public final class McpAdminClient implements AutoCloseable {
         requireOk(postJson("/mcp/unregisterMCPResource", Map.of("uri", uri)), "error.mcp.unregisterResource");
     }
 
-    public void registerService(McpService service) throws McpException {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("name", service.name());
-        body.put("apiName", service.apiName());
-        body.put("version", service.version());
-        body.put("method", service.method());
-        body.put("description", service.description());
-        body.put("category", service.category());
-        body.put("capabilities", service.capabilities());
-        body.put("use_cases", service.useCases());
-        body.put("parameters", service.parameters());
-        body.put("examples", service.examples());
-        requireOk(postJson("/mcp/registerMCPService", body), "error.mcp.registerService");
-    }
-
-    public void unregisterService(String name) throws McpException {
-        requireOk(postJson("/mcp/unregisterMCPService", Map.of("name", name)), "error.mcp.unregisterService");
-    }
-
     public void loadTools(String rawJson) throws McpException {
         requireOk(postRaw("/mcp/loadMCPTool", rawJson), "error.mcp.loadTools");
     }
 
     public void loadResources(String rawJson) throws McpException {
         requireOk(postRaw("/mcp/loadMCPResource", rawJson), "error.mcp.loadResources");
-    }
-
-    public void loadServices(String rawJson) throws McpException {
-        requireOk(postRaw("/mcp/loadMCPService", rawJson), "error.mcp.loadServices");
     }
 
     public SaveResult saveTools() throws McpException {
@@ -192,20 +164,12 @@ public final class McpAdminClient implements AutoCloseable {
         return save("/mcp/saveMCPSource", "error.mcp.saveResources");
     }
 
-    public SaveResult saveServices() throws McpException {
-        return save("/mcp/saveMCPService", "error.mcp.saveServices");
-    }
-
     public byte[] dumpTools() throws McpException {
         return dump("/mcp/dumpMCPTool");
     }
 
     public byte[] dumpResources() throws McpException {
         return dump("/mcp/dumpMCPSource");
-    }
-
-    public byte[] dumpServices() throws McpException {
-        return dump("/mcp/dumpMCPService");
     }
 
     // ---------------------------------------------------------------- 传输
