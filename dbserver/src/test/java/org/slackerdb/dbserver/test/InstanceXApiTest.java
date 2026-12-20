@@ -412,6 +412,71 @@ public class InstanceXApiTest {
         assertTrue(after.contains("[[1]]"), "重复注册不得覆盖已有定义，实际：" + after);
     }
 
+    /** 注册时的校验：写错的 snapshotLimit、坏的 parameters、含路径字符的名字都要拒绝，而不是静默接受或 500。 */
+    @Test
+    void testRegisterValidatesDefinition() throws Exception {
+        // dbDesk 旧提示写的是 "5m"：服务端过去静默当成 0（不缓存）
+        JSONObject badSnapshot = JSONObject.parseObject(post("/api/registerService",
+                "{\"serviceName\":\"regBadSnap\",\"serviceVersion\":\"1.0\",\"serviceType\":\"GET\",\"sql\":\"SELECT 1\",\"snapshotLimit\":\"5m\"}").body());
+        assertEquals(-1, badSnapshot.getIntValue("retCode"), badSnapshot.toString());
+        assertTrue(badSnapshot.getString("retMsg").contains("snapshotLimit"), badSnapshot.toString());
+
+        // 过去是 HTTP 500
+        for (String parameters : List.of("[{", "[1]", "{}")) {
+            HttpResponse<String> response = post("/api/registerService",
+                    "{\"serviceName\":\"regBadParams\",\"serviceVersion\":\"1.0\",\"serviceType\":\"GET\",\"sql\":\"SELECT 1\",\"parameters\":"
+                            + JSON.toJSONString(parameters) + "}");
+            assertEquals(200, response.statusCode(), parameters + " -> " + response.body());
+            JSONObject json = JSONObject.parseObject(response.body());
+            assertEquals(-1, json.getIntValue("retCode"), parameters + " -> " + response.body());
+            assertTrue(json.getString("retMsg").contains("parameters"), response.body());
+        }
+
+        // 名字含 / 时调用路径 /api/<版本>/<名字> 永远访问不到
+        JSONObject slash = JSONObject.parseObject(post("/api/registerService",
+                "{\"serviceName\":\"a/b\",\"serviceVersion\":\"1.0\",\"serviceType\":\"GET\",\"sql\":\"SELECT 1\"}").body());
+        assertEquals(-1, slash.getIntValue("retCode"), slash.toString());
+
+        // 合法写法：多段时长、类型小写也接受（统一存成大写），没有默认值的参数不报错
+        JSONObject ok = JSONObject.parseObject(post("/api/registerService",
+                "{\"serviceName\":\"regGoodSnap\",\"serviceVersion\":\"1.0\",\"serviceType\":\"get\",\"sql\":\"SELECT 1 AS v\","
+                        + "\"snapshotLimit\":\"1 hour 30 minutes\",\"parameters\":\"[{\\\"name\\\":\\\"x\\\"}]\"}").body());
+        assertEquals(0, ok.getIntValue("retCode"), ok.toString());
+        JSONArray listed = JSONArray.parseArray(get("/api/listRegisteredService").body());
+        JSONObject good = null;
+        for (int i = 0; i < listed.size(); i++) {
+            if ("regGoodSnap".equals(listed.getJSONObject(i).getString("serviceName"))) {
+                good = listed.getJSONObject(i);
+            }
+        }
+        assertNotNull(good, listed.toString());
+        assertEquals("GET", good.getString("serviceType"));
+        assertEquals("1 hour 30 minutes", good.getString("snapshotLimit"));
+    }
+
+    /** 加载 JSON：返回注册了几条、跳过了哪些，而不是一律 "Successful"。 */
+    @Test
+    void testLoadReportsLoadedAndSkipped() throws Exception {
+        post("/api/registerService", serviceJson("regLoadDup", "GET", "SELECT 1", null, null));
+        HttpResponse<String> response = post("/api/loadRegisterService", """
+                [
+                  {"serviceName":"regLoadDup","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 2"},
+                  {"serviceName":"regLoadNew","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 3 AS v"},
+                  {"serviceName":"regLoadBadFilter","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 3","filter":"x ==="},
+                  {"serviceName":"regLoadNoSql","serviceVersion":"1.0","serviceType":"GET"},
+                  {"serviceName":"regLoadOldSnap","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 4","snapshotLimit":"5m"}
+                ]""");
+        JSONObject json = JSONObject.parseObject(response.body());
+        assertEquals(0, json.getIntValue("retCode"), response.body());
+        // 文件里的旧写法 snapshotLimit 只告警、照常加载（兼容历史 .service 文件）
+        assertEquals(2, json.getIntValue("loaded"), response.body());
+        JSONArray skipped = json.getJSONArray("skipped");
+        assertEquals(3, skipped.size(), response.body());
+        assertTrue(skipped.toString().contains("already registered"), response.body());
+        assertTrue(skipped.toString().contains("Invalid filter"), response.body());
+        assertTrue(get("/api/1.0/regLoadNew", "snapshotLimit", "0").body().contains("[[3]]"));
+    }
+
     /** 服务未声明 parameters 时，${var} 缺参同样必须报错（历史实现会返回占位符文本）。 */
     @Test
     void testMissingPlaceholderParameterRejected() throws Exception {

@@ -740,8 +740,12 @@ public class APIService {
         registerServiceDefinitionFromJsonString(serviceContents, "file:" + serviceDefinitionFile);
     }
 
+    /** 一次加载（启动时读文件、或 {@code /api/loadRegisterService}）的结果：注册了几条，跳过了哪些、为什么。 */
+    record LoadOutcome(int loaded, List<String> skipped) {
+    }
+
     // 从JSON字符串加载服务定义
-    private void registerServiceDefinitionFromJsonString(String serviceContents, String source) throws JSONException
+    private LoadOutcome registerServiceDefinitionFromJsonString(String serviceContents, String source) throws JSONException
     {
         JSONArray serviceDefinitionList = new JSONArray();
         try {
@@ -753,75 +757,154 @@ public class APIService {
             JSONArray serviceDefinitionSubList = JSONArray.parseArray(serviceContents);
             serviceDefinitionList.addAll(serviceDefinitionSubList);
         }
+        int loaded = 0;
+        List<String> skipped = new ArrayList<>();
         for (Object serviceDefinition : serviceDefinitionList) {
-            JSONObject serviceDefinitionJsonObj = (JSONObject)serviceDefinition;
-            DBServiceDefinition dbService = new DBServiceDefinition();
-            dbService.serviceName = serviceDefinitionJsonObj.getString("serviceName");
-            dbService.serviceVersion = serviceDefinitionJsonObj.getString("serviceVersion");
-            dbService.category = serviceDefinitionJsonObj.getString("category");
-            dbService.serviceType = serviceDefinitionJsonObj.getString("serviceType");
-            dbService.sql = serviceDefinitionJsonObj.getString("sql");
-            dbService.description = serviceDefinitionJsonObj.getString("description");
-            if (dbService.description == null) {
-                dbService.description = "NO DESCRIPTION.";
-            }
-            dbService.descriptionJson = JSON.toJSONString(dbService.description);
-            dbService.hasParameters = dbService.sql != null && dbService.sql.contains("${");
-            dbService.searchPath = serviceDefinitionJsonObj.getString("searchPath");
-            String filterText = serviceDefinitionJsonObj.getString("filter");
-            if (filterText != null && !filterText.isBlank()) {
-                try {
-                    dbService.filter = filterText;
-                    dbService.filterProgram = DataFilter.parse(filterText);
-                } catch (FilterException invalidFilter) {
-                    logger.warn("[SERVER][LOAD       ] Invalid filter ignored: {} (serviceName={}, serviceVersion={}) from {}",
-                            invalidFilter.getMessage(), dbService.serviceName, dbService.serviceVersion, source);
-                    // 与非法 category/maxExecutionTime 一致：跳过这一条定义
-                    continue;
-                }
-            }
-            if (serviceDefinitionJsonObj.containsKey("snapshotLimit")) {
-                dbService.snapshotLimit =
-                        Utils.convertDurationStrToSeconds(serviceDefinitionJsonObj.getString("snapshotLimit")) * 1000;
-            }
-            try {
-                dbService.maxExecutionTime = parseMaxExecutionTime(serviceDefinitionJsonObj);
-            } catch (IllegalArgumentException invalidMaxExecutionTime) {
-                logger.warn("[SERVER][LOAD       ] Invalid maxExecutionTime ignored: {} (serviceName={}, serviceVersion={}) from {}",
-                        invalidMaxExecutionTime.getMessage(), dbService.serviceName, dbService.serviceVersion, source);
-                // 与非法 category 一致：跳过这一条定义，不影响同文件里的其它服务
+            if (!(serviceDefinition instanceof JSONObject serviceDefinitionJsonObj)) {
+                skipped.add("(not a JSON object): " + serviceDefinition);
+                logger.warn("[SERVER][LOAD       ] Service definition ignored: not a JSON object ({}) from {}",
+                        serviceDefinition, source);
                 continue;
             }
-            String serviceParametersStr = serviceDefinitionJsonObj.getString("parameters");
-            JSONArray serviceParameters;
-            if (serviceParametersStr != null && !serviceParametersStr.trim().isEmpty()) {
-                serviceParameters = JSONArray.parseArray(serviceParametersStr);
-                for (Object obj : serviceParameters) {
-                    JSONObject serviceParameter = (JSONObject) obj;
-                    if (serviceParameter.containsKey("name")) {
-                        dbService.parameter.put(
-                                serviceParameter.getString("name"),
-                                serviceParameter.getString("defaultValue"));
-                    }
-                }
-            }
-            // 验证category
-            if (hasIllegalCategoryChars(dbService.category)) {
-                logger.warn("[SERVER][LOAD       ] Invalid category ignored: {} (serviceName={}, serviceVersion={}, category={}) from {}",
-                        dbService.serviceType.toUpperCase() + "#" + dbService.serviceName + "#" + dbService.serviceVersion,
-                        dbService.serviceName, dbService.serviceVersion, dbService.category, source);
-                // 忽略，不注册
+            String label = serviceDefinitionJsonObj.getString("serviceType") + " "
+                    + serviceDefinitionJsonObj.getString("serviceName") + "@"
+                    + serviceDefinitionJsonObj.getString("serviceVersion");
+            DBServiceDefinition dbService;
+            try {
+                // 文件里的定义宽松处理：历史文件可能带有旧格式的 snapshotLimit，只告警、按不缓存处理
+                dbService = buildServiceDefinition(serviceDefinitionJsonObj, false, label, source);
+            } catch (IllegalArgumentException invalid) {
+                skipped.add(label + ": " + invalid.getMessage());
+                logger.warn("[SERVER][LOAD       ] Service definition ignored: {} ({}) from {}",
+                        invalid.getMessage(), label, source);
                 continue;
             }
             String key = serviceKey(dbService.serviceType, dbService.serviceName, dbService.serviceVersion);
-            if (registeredDBService.containsKey(key)) {
+            if (registeredDBService.putIfAbsent(key, dbService) != null) {
+                skipped.add(label + ": already registered");
                 logger.warn("[SERVER][LOAD       ] Duplicate service definition ignored: {} (serviceName={}, serviceVersion={}, serviceType={}) from {}",
                         key, dbService.serviceName, dbService.serviceVersion, dbService.serviceType, source);
-                // 忽略，不注册
                 continue;
             }
-            registeredDBService.put(key, dbService);
+            loaded++;
         }
+        return new LoadOutcome(loaded, List.copyOf(skipped));
+    }
+
+    /** 服务名和版本出现在调用路径 {@code /api/<版本>/<服务名>} 里，这些字符会让路径无法访问。 */
+    private static final Pattern ILLEGAL_PATH_CHARS = Pattern.compile("[/\\\\?#\\p{Cntrl}]");
+
+    /** snapshotLimit 的完整写法：一个或多个"数字 + 单位"，单位为 second(s)/minute(s)/hour(s)。 */
+    private static final Pattern SNAPSHOT_LIMIT_PATTERN = Pattern.compile(
+            "(?i)\\s*(\\d+\\s*(seconds?|minutes?|hours?)\\s*)+");
+
+    /**
+     * 解析 snapshotLimit（毫秒）。空或 {@code 0} 表示不缓存。
+     *
+     * @throws IllegalArgumentException 写法不是"数字 + second(s)/minute(s)/hour(s)"
+     */
+    static long parseSnapshotLimit(String text) {
+        if (text == null || text.isBlank() || text.strip().equals("0")) {
+            return 0L;
+        }
+        if (!SNAPSHOT_LIMIT_PATTERN.matcher(text).matches()) {
+            throw new IllegalArgumentException("snapshotLimit must look like '45 seconds', '30 minutes' or '1 hour 30 minutes', got '"
+                    + text + "'.");
+        }
+        return Utils.convertDurationStrToSeconds(text) * 1000;
+    }
+
+    /**
+     * 从 JSON 构造一条服务定义，注册接口与文件加载共用同一套校验。
+     *
+     * @param strict 注册接口为 {@code true}：snapshotLimit 写错、名称含路径字符都拒绝；
+     *               文件加载为 {@code false}：这两项只告警（历史文件里可能有，过去也能加载）
+     * @throws IllegalArgumentException 定义不完整或非法；消息不带 "Rejected." 前缀
+     */
+    private DBServiceDefinition buildServiceDefinition(JSONObject body, boolean strict, String label, String source) {
+        String serviceName = body.getString("serviceName");
+        String serviceVersion = body.getString("serviceVersion");
+        if (serviceName == null || serviceVersion == null || serviceName.trim().isEmpty() || serviceVersion.trim().isEmpty()) {
+            throw new IllegalArgumentException("serviceName or serviceVersion is missed.");
+        }
+        if (ILLEGAL_PATH_CHARS.matcher(serviceName).find() || ILLEGAL_PATH_CHARS.matcher(serviceVersion).find()) {
+            String message = "serviceName and serviceVersion must not contain / \\ ? # or control characters, "
+                    + "because they form the call path /api/<serviceVersion>/<serviceName>.";
+            if (strict) {
+                throw new IllegalArgumentException(message);
+            }
+            logger.warn("[SERVER][LOAD       ] {} ({} from {})", message, label, source);
+        }
+        String serviceType = body.getString("serviceType");
+        if (serviceType == null || !(serviceType.equalsIgnoreCase("GET") || serviceType.equalsIgnoreCase("POST"))) {
+            throw new IllegalArgumentException("serviceType missed. GET/POST is only two supported serviceType at this time.");
+        }
+        String serviceSql = body.getString("sql");
+        if (serviceSql == null || serviceSql.trim().isEmpty()) {
+            throw new IllegalArgumentException("serviceType or sql is missed. SQL is only supported serviceType at this time.");
+        }
+        DBServiceDefinition dbService = new DBServiceDefinition();
+        dbService.serviceName = serviceName;
+        dbService.serviceVersion = serviceVersion;
+        dbService.category = body.getString("category");
+        // 类型统一存成大写：列表、导出与注销用的都是这个值
+        dbService.serviceType = serviceType.toUpperCase();
+        dbService.sql = serviceSql;
+        dbService.description = body.getString("description");
+        if (dbService.description == null) {
+            dbService.description = "NO DESCRIPTION.";
+        }
+        dbService.descriptionJson = JSON.toJSONString(dbService.description);
+        dbService.hasParameters = dbService.sql.contains("${");
+        dbService.searchPath = body.getString("searchPath");
+        String filterText = body.getString("filter");
+        if (filterText != null && !filterText.isBlank()) {
+            try {
+                dbService.filter = filterText;
+                dbService.filterProgram = DataFilter.parse(filterText);
+            } catch (FilterException invalidFilter) {
+                throw new IllegalArgumentException("Invalid filter: " + invalidFilter.getMessage());
+            }
+        }
+        try {
+            dbService.snapshotLimit = parseSnapshotLimit(body.getString("snapshotLimit"));
+        } catch (IllegalArgumentException invalidSnapshotLimit) {
+            if (strict) {
+                throw invalidSnapshotLimit;
+            }
+            logger.warn("[SERVER][LOAD       ] {} Treated as no caching. ({} from {})",
+                    invalidSnapshotLimit.getMessage(), label, source);
+            dbService.snapshotLimit = Utils.convertDurationStrToSeconds(body.getString("snapshotLimit")) * 1000;
+        }
+        dbService.maxExecutionTime = parseMaxExecutionTime(body);
+        String serviceParametersStr = body.getString("parameters");
+        if (serviceParametersStr != null && !serviceParametersStr.trim().isEmpty()) {
+            JSONArray serviceParameters;
+            try {
+                serviceParameters = JSONArray.parseArray(serviceParametersStr);
+            } catch (JSONException | ClassCastException invalidParameters) {
+                throw new IllegalArgumentException(
+                        "parameters must be a JSON array like [{\"name\":\"id\",\"defaultValue\":\"1\"}].");
+            }
+            for (Object obj : serviceParameters == null ? List.of() : serviceParameters) {
+                if (!(obj instanceof JSONObject serviceParameter)) {
+                    throw new IllegalArgumentException(
+                            "parameters must be a JSON array like [{\"name\":\"id\",\"defaultValue\":\"1\"}].");
+                }
+                if (serviceParameter.containsKey("name")) {
+                    String defaultValue = serviceParameter.getString("defaultValue");
+                    // ConcurrentHashMap 不接受 null 值：没有默认值的参数等于没声明
+                    if (defaultValue != null) {
+                        dbService.parameter.put(serviceParameter.getString("name"), defaultValue);
+                    }
+                }
+            }
+        }
+        // 验证category（允许为空：文档中 category 是可选字段，仅作为落盘分组名）
+        if (hasIllegalCategoryChars(dbService.category)) {
+            throw new IllegalArgumentException("category contains illegal characters (\\ / : * ? \" < > |).");
+        }
+        return dbService;
     }
 
     public APIService(
@@ -951,94 +1034,27 @@ public class APIService {
             try {
                 bodyObject = JSONObject.parseObject(ctx.body());
             } catch (JSONException ignored) {
+                bodyObject = null;
+            }
+            if (bodyObject == null) {
                 ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. Incomplete or format error in serviceInfo."));
                 return;
             }
-            String serviceName = bodyObject.getString("serviceName");
-            String serviceVersion = bodyObject.getString("serviceVersion");
-            if (serviceName == null || serviceVersion == null || serviceName.trim().isEmpty() || serviceVersion.trim().isEmpty())
-            {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. serviceName or serviceVersion is missed."));
+            DBServiceDefinition dbService;
+            try {
+                dbService = buildServiceDefinition(bodyObject, true, null, "registerService");
+            } catch (IllegalArgumentException invalid) {
+                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. " + invalid.getMessage()));
                 return;
             }
-            String serviceType = bodyObject.getString("serviceType");
-            if (serviceType == null || !(serviceType.equalsIgnoreCase("GET") || serviceType.equalsIgnoreCase("POST")))
-            {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. serviceType missed. GET/POST is only two supported serviceType at this time."));
-                return;
-            }
-            String serviceSql = bodyObject.getString("sql");
-            if (serviceSql == null || serviceSql.trim().isEmpty())
-            {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. serviceType or sql is missed. SQL is only supported serviceType at this time."));
-                return;
-            }
-            String registryKey = serviceKey(serviceType, serviceName, serviceVersion);
-            if (registeredDBService.containsKey(registryKey))
+            String registryKey = serviceKey(dbService.serviceType, dbService.serviceName, dbService.serviceVersion);
+            if (registeredDBService.putIfAbsent(registryKey, dbService) != null)
             {
                 // 如果已经注册，则不再容许重复注册（要变更定义请先 unRegisterService）
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. [" + serviceName + "#" + serviceVersion + "] is already registered."));
+                ctx.json(Map.of("retCode", -1, "retMsg",
+                        "Rejected. [" + dbService.serviceName + "#" + dbService.serviceVersion + "] is already registered."));
                 return;
             }
-
-            DBServiceDefinition dbService = new DBServiceDefinition();
-            dbService.serviceName = serviceName;
-            dbService.serviceVersion = serviceVersion;
-            dbService.category = bodyObject.getString("category");
-            dbService.serviceType = serviceType;
-            dbService.sql = serviceSql;
-            dbService.description = bodyObject.getString("description");
-            if (dbService.description == null)
-            {
-                dbService.description = "NO DESCRIPTION.";
-            }
-            dbService.descriptionJson = JSON.toJSONString(dbService.description);
-            dbService.hasParameters = dbService.sql != null && dbService.sql.contains("${");
-            dbService.searchPath = bodyObject.getString("searchPath");
-            String filterText = bodyObject.getString("filter");
-            if (filterText != null && !filterText.isBlank()) {
-                try {
-                    dbService.filter = filterText;
-                    dbService.filterProgram = DataFilter.parse(filterText);
-                } catch (FilterException invalidFilter) {
-                    ctx.json(Map.of("retCode", -1,
-                            "retMsg", "Rejected. Invalid filter: " + invalidFilter.getMessage()));
-                    return;
-                }
-            }
-            if (bodyObject.containsKey("snapshotLimit")) {
-                dbService.snapshotLimit =
-                        Utils.convertDurationStrToSeconds(bodyObject.getString("snapshotLimit")) * 1000;
-            }
-            try {
-                dbService.maxExecutionTime = parseMaxExecutionTime(bodyObject);
-            } catch (IllegalArgumentException invalidMaxExecutionTime) {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. " + invalidMaxExecutionTime.getMessage()));
-                return;
-            }
-            String serviceParametersStr = bodyObject.getString("parameters");
-            JSONArray serviceParameters;
-            if (serviceParametersStr != null && !serviceParametersStr.trim().isEmpty())
-            {
-                serviceParameters = JSONArray.parseArray(serviceParametersStr);
-                for (Object obj : serviceParameters)
-                {
-                    JSONObject serviceParameter = (JSONObject)obj;
-                    if (serviceParameter.containsKey("name"))
-                    {
-                        dbService.parameter.put(
-                                serviceParameter.getString("name"),
-                                serviceParameter.getString("defaultValue"));
-                    }
-                }
-            }
-            // 验证category（允许为空：文档中 category 是可选字段，仅作为落盘分组名）
-            if (hasIllegalCategoryChars(dbService.category)) {
-                ctx.json(Map.of("retCode", -1, "retMsg", "Rejected. category contains illegal characters (\\ / : * ? \" < > |)."));
-                return;
-            }
-            registeredDBService.put(registryKey, dbService);
-
             ctx.json(Map.of("retCode", 0, "retMsg", "successful."));
         });
 
@@ -1182,9 +1198,11 @@ public class APIService {
                 return;
             }
             try {
-                registerServiceDefinitionFromJsonString(serviceContents, "upload");
-                logger.info("[SERVER-API] Loaded service definitions from upload");
-                ctx.json(Map.of("retCode", 0, "retMsg", "Successful"));
+                LoadOutcome outcome = registerServiceDefinitionFromJsonString(serviceContents, "upload");
+                logger.info("[SERVER-API] Loaded {} service definitions from upload, {} skipped",
+                        outcome.loaded(), outcome.skipped().size());
+                ctx.json(Map.of("retCode", 0, "retMsg", "Successful",
+                        "loaded", outcome.loaded(), "skipped", outcome.skipped()));
             } catch (JSONException e) {
                 logger.error("[SERVER-API] Failed to parse service definition JSON: {}", e.getMessage());
                 ctx.json(Map.of("retCode", -1, "retMsg", "Failed to parse JSON: " + e.getMessage()));
