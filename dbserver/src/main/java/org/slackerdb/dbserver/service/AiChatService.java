@@ -122,7 +122,7 @@ public final class AiChatService {
                 connections.put(ctx, System.currentTimeMillis());
                 startHeartbeat();
                 send(ctx, Map.of("type", "connected",
-                        "message", "AI Chat WebSocket connected. Send your messages in JSON format."));
+                        "message", "AI chat connected."));
             });
             ws.onMessage(ctx -> {
                 String message = ctx.message();

@@ -141,6 +141,10 @@ class AiChatViewTest {
         // 1. 连上 /aichat
         page.click("#ai-chat-connect");
         waitText(page, "#ai-chat-status", "已连接");
+        // 连上时的提示跟随界面语言，不再显示服务端的英文原文
+        waitText(page, "#ai-chat-messages", "已连接，可以开始提问。");
+        assertTrue(!page.locator("#ai-chat-messages").textContent().contains("AI chat connected"),
+                "connect message is localized");
 
         // 2. 参数齐全：调用数据服务，模型整理后的回答里带着服务结果（East = 120 + 40）
         ask(page, "East 区域的销售额是多少？");
@@ -159,7 +163,11 @@ class AiChatViewTest {
 
         // 5. 清空：本地消息清掉，服务端已确认的参数也清掉
         page.click("#ai-chat-clear");
-        waitText(page, "#ai-chat-messages", "已清空本地消息");
+        waitText(page, "#ai-chat-messages", "已清空对话，之前确认的服务和参数也已清除。");
+        assertTrue(!page.locator("#ai-chat-messages").textContent().contains("Conversation history cleaned"),
+                "clear message is localized");
+        assertTrue(!page.locator("#ai-chat-messages").textContent().contains("已清空本地消息"),
+                "connected: one clear message, not a local one plus the server's");
         assertTrue(!page.locator("#ai-chat-messages").textContent().contains("160"), "messages are cleared");
 
         // 6. 断开

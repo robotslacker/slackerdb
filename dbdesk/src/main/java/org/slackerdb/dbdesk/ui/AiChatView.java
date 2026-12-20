@@ -117,7 +117,7 @@ public class AiChatView extends VerticalLayout {
             @Override
             public void onMessage(AiChatMessage message) {
                 if (ui != null) {
-                    ui.access(() -> addMessage(message.type(), message.content()));
+                    ui.access(() -> addMessage(message.type(), localized(message)));
                 }
             }
 
@@ -174,11 +174,25 @@ public class AiChatView extends VerticalLayout {
     }
 
     private void clear() {
-        if (chat != null) {
-            chat.clearHistory();
-        }
         messages.removeAll();
-        addMessage("system", I18n.t("ai.status.cleared"));
+        if (chat != null && chat.connected()) {
+            // 服务端清掉已确认的服务和参数后回一条 info，提示在那时显示（见 localized）
+            chat.clearHistory();
+        } else {
+            addMessage("system", I18n.t("ai.status.cleared"));
+        }
+    }
+
+    /**
+     * 服务端的状态消息（连上、清空完成）是写给任意客户端的英文，界面上换成跟随语言的文案；
+     * 回答与错误原样显示。服务端只在清空对话后发 {@code info}。
+     */
+    private static String localized(AiChatMessage message) {
+        return switch (message.type()) {
+            case "connected" -> I18n.t("ai.connected.message");
+            case "info" -> I18n.t("ai.history.cleared");
+            default -> message.content();
+        };
     }
 
     private void addMessage(String role, String content) {
