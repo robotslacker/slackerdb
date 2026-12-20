@@ -27,7 +27,7 @@ Then open `http://<host>:<port>/` in a browser. dbDesk does not open a browser f
 | Option | Meaning
 
 | `--port <n>` | console port, default 8090
-| `--datadir <dir>` | local data directory, default `~/.slackerdb/dbdesk-data`. Upload staging lives here, and so do `definitions/*.json` when dashboard and portal definitions are stored locally
+| `--datadir <dir>` | local data directory, default `~/.slackerdb/dbdesk-data`. Upload staging lives here, and so do `definitions/dashboards.json` and `portals.json` when dashboard and portal definitions are stored locally; to back those up, copy `definitions/`
 | `--dbdesk.data.endpoint=<URL>` | the default dbserver management address that dashboards fetch data from (see <<dbdesk-dashboard-data>>), default `http://127.0.0.1:8080`
 | `-Ddbdesk.management.url=<URL>` | when set, dashboard and portal definitions are stored on this dbserver (one shared copy for everybody); if the server does not support it or cannot be reached, dbDesk falls back to local files
 | `-Ddbdesk.definitions.backend=auto\|file\|server` | where definitions are stored, default `auto` (decided as in the row above); force `file` when troubleshooting
@@ -52,14 +52,14 @@ Click **Connect** in the top right corner and fill in:
 | Database | required when a database port is given
 |===
 
-A connection lives only in the current browser session. Viewing dashboards and portals does **not** need a connection: they fetch data from each dashboard's data address.
+A connection lives only in the current browser session. Servers saved in the dialog (connection profiles) are kept in `~/.slackerdb/profiles.json`, or `node/dbdesk-profiles.json` on a node deployed by the installer. Viewing dashboards and portals does **not** need a connection: they fetch data from each dashboard's data address.
 
 === SQL console
 
 image::../images/img/dbdesk-sql-complete.png[Completion in the SQL console]
 
 * Run: Ctrl+Enter (⌘+Enter on macOS) runs the selected statements, **Run** runs everything; statements are split at top-level `;` and the grid shows the result of the last query;
-* several query tabs, run history, save and load scripts, CSV export (all rows, not limited by what the grid shows);
+* several query tabs, run history (kept in the current browser session only, never written to disk), save and load scripts, CSV export (all rows, not limited by what the grid shows);
 * on an error the cursor jumps to the failing line and column; when the connection drops you are offered **Reconnect**.
 
 **Completion** pops up as you type; Ctrl+Space opens it by hand.
@@ -394,16 +394,3 @@ After editing the configuration file, click **Validate config**, then **Reload c
   but cannot be started or resynced; the next reload removes it.
 
 The result line lists the jobs added, updated and removed, and any warnings.
-
-=== Where data is stored
-
-[cols="2,3",options="header"]
-|===
-| Data | Location
-
-| Dashboard and portal definitions | on the dbserver given by `-Ddbdesk.management.url` when it supports it; otherwise `<datadir>/definitions/dashboards.json` and `portals.json`
-| Connection profiles (servers saved in the Connect dialog) | `~/.slackerdb/profiles.json`; `node/dbdesk-profiles.json` on a node deployed by the installer
-| SQL run history | the current browser session only, never written to disk
-|===
-
-When definitions are stored in local files, back up the files above.
