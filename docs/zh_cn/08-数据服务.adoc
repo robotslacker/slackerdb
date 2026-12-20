@@ -213,7 +213,7 @@ maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
 * `category` 含有 `\ / : * ? " < > |`；
 * 同类型、同名、同版本的服务已经注册。没有"更新"接口：先注销再注册。
 
-从文件加载（启动时读 `data_service_schema`，或调用 `/api/loadRegisterService`）用同一套校验，不合格的条目跳过并记录告警。为了兼容旧文件，有两项只告警、照常加载：服务名或版本含路径字符；`snapshotLimit` 格式不对（这时按旧规则解析，认不出的单位按 0 秒计，也就是不缓存）。
+从文件加载（启动时读 `data_service_schema`，本地文件、目录或 S3 上的对象、前缀都一样；或调用 `/api/loadRegisterService`）用同一套校验，不合格的条目跳过并记录告警，同一个文件或对象里的其他服务照常加载。为了兼容旧文件，有两项只告警、照常加载：服务名或版本含路径字符；`snapshotLimit` 格式不对（这时按旧规则解析，认不出的单位按 0 秒计，也就是不缓存）。
 
 请求示例：
 
@@ -353,7 +353,7 @@ maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
 
 === 保存、加载与下载定义
 
-注册和注销只改服务器内存里的注册表，**重启后丢失**。要持久保存，用下面的接口写回 `data_service_schema`；服务器启动时会自动加载它。
+注册和注销只改服务器内存里的注册表，**重启后丢失**。要持久保存，用下面的接口写回 `data_service_schema`（本地文件、目录，或 S3 上的对象、前缀）；服务器启动时会自动加载它。多个节点共用 S3 上的同一个前缀时，一个节点保存后，其他节点要重启才会读到新定义。
 
 [cols="2,1,5",options="header"]
 |===
@@ -361,7 +361,7 @@ maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
 
 | `/api/saveRegisterService`
 | POST
-| 把当前全部定义写回 `data_service_schema`：它是文件时全部写进这一个文件；是目录时按分类写成 `<分类>.service`，没有分类的写进 `uncategorized.service`；在 S3 上同样按对象或前缀处理。没有配置 `data_service_schema`、或路径不存在时返回 `retCode = -1`。成功时返回 `savedPath`（目录时另有 `categories`、`services` 两个数量）
+| 把当前全部定义写回 `data_service_schema`：它是文件时全部写进这一个文件；是目录时按分类写成 `<分类>.service`，没有分类的写进 `uncategorized.service`。在 S3 上，已存在的对象按文件写；以 `/` 结尾的键、或下面已有对象的前缀按目录写（前缀还空着也可以）；不以 `/` 结尾又什么都不存在的键返回 `retCode = -1`，不猜它是对象还是前缀。没有配置 `data_service_schema`、本地路径不存在、或写 S3 失败时返回 `retCode = -1`。成功时返回 `savedPath`（S3 上是 `s3://` 地址；目录时另有 `categories`、`services` 两个数量）。`data_service_schema` 的 S3 写法与凭据见 <<configuration-chapter>> 一章
 
 | `/api/loadRegisterService`
 | POST

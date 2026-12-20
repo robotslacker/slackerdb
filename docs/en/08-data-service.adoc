@@ -226,8 +226,9 @@ maxExecutionTime format: integer milliseconds (for example 30000 = 30 seconds)
 * a service with the same type, name and version is already registered. There is no update: unregister, then
   register again.
 
-Loading from files (`data_service_schema` at startup, or `/api/loadRegisterService`) applies the same checks and
-skips failing entries with a warning. To keep old files loading, two checks only warn: path characters in the name
+Loading from files (`data_service_schema` at startup, whether a local file or directory or an S3 object or prefix,
+or `/api/loadRegisterService`) applies the same checks and skips failing entries with a warning; the other services
+in the same file or object still load. To keep old files loading, two checks only warn: path characters in the name
 or version, and a malformed `snapshotLimit` (parsed the old way, where an unknown unit counts as 0 seconds, that is,
 no caching).
 
@@ -367,8 +368,11 @@ Related management endpoints (all POST, empty body):
 * `/api/dumpRegisteredService` - same array, returned as a JSON attachment;
 * `/api/downloadRegisteredService` - same payload (for download clients);
 * `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
-  (a single file, or one `<category>.service` file per category when it is a directory; on S3, an object or a
-  prefix);
+  (a single file, or one `<category>.service` file per category when it is a directory). On S3, an existing object
+  is written as a file; a key ending in `/`, or a prefix that already has objects under it, as a directory (an
+  empty prefix is fine); a key without a trailing `/` under which nothing exists is rejected rather than guessed.
+  The response's `savedPath` is the `s3://` address there. The S3 syntax and credentials of `data_service_schema`
+  are in <<configuration-chapter>>;
 * `/api/loadRegisterService` - loads definitions from the request body (a single object or an array). Entries that
   are already registered or invalid are skipped; the response reports how many were registered (`loaded`) and which
   were skipped and why (`skipped`):
@@ -383,7 +387,8 @@ Related management endpoints (all POST, empty body):
 ....
 
 Registering and unregistering change only the in-memory registry, which is **lost on restart**. Use
-`/api/saveRegisterService` to keep the definitions; the server loads `data_service_schema` at startup.
+`/api/saveRegisterService` to keep the definitions; the server loads `data_service_schema` only at startup. When
+several nodes share one S3 prefix, the others see definitions saved by one node only after they restart.
 The **Data services** page of dbDesk offers all of these operations, see <<dbdesk-data-services>>.
 
 === /api/\{apiVersion}/\{apiName}

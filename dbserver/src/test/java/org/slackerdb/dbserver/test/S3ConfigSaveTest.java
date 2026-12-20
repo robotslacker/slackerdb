@@ -165,6 +165,76 @@ class S3ConfigSaveTest {
         }
     }
 
+    /**
+     * .service 文件来自 S3 前缀时，注册校验与本地文件相同：旧写法（snapshotLimit "5m"、小写类型、
+     * parameters 写成数组）照常加载；坏条目只跳过自己，不连累同一个对象里的其他服务；
+     * 写回 S3 后重启还能原样读回。
+     */
+    @Test
+    void service_files_on_s3_load_with_the_same_checks_and_round_trip() throws Exception {
+        s3.objects.put("checks/svc/a.service", """
+                [
+                  {"serviceName":"s3Old","serviceVersion":"1.0","serviceType":"get","sql":"SELECT 1 AS v",
+                   "category":"legacy","snapshotLimit":"5m",
+                   "parameters":[{"name":"x","defaultValue":"1"},{"name":"noDefault"}]},
+                  {"serviceName":"s3BadParams","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 1",
+                   "parameters":"[{"},
+                  {"serviceName":"s3BadFilter","serviceVersion":"1.0","serviceType":"GET","sql":"SELECT 1",
+                   "filter":"x ==="},
+                  {"serviceName":"s3Good","serviceVersion":"2","serviceType":"POST","sql":"SELECT '${who}' AS who",
+                   "category":"legacy","snapshotLimit":"1 hour 30 minutes"}
+                ]""");
+        // 第二个对象里与第一个重复的定义：先加载的（按对象名排序）保留
+        s3.objects.put("checks/svc/b.service", """
+                {"serviceName":"s3Good","serviceVersion":"2","serviceType":"POST","sql":"SELECT 'dup' AS who"}""");
+
+        Running first = start(s3.at("checks/svc/"), "");
+        try {
+            JSONArray listed = list(first);
+            assertTrue(hasName(listed, "serviceName", "s3Old"), listed.toString());
+            assertTrue(hasName(listed, "serviceName", "s3Good"), listed.toString());
+            assertTrue(!hasName(listed, "serviceName", "s3BadParams"), listed.toString());
+            assertTrue(!hasName(listed, "serviceName", "s3BadFilter"), listed.toString());
+            JSONObject old = find(listed, "s3Old");
+            assertEquals("GET", old.getString("serviceType"));
+            assertEquals("0 seconds", old.getString("snapshotLimit"), "旧写法按旧规则解析：认不出的单位按 0 秒");
+            assertEquals("1", old.getJSONObject("parameter").getString("x"));
+            assertEquals("1 hour 30 minutes", find(listed, "s3Good").getString("snapshotLimit"));
+            assertTrue(find(listed, "s3Good").getString("sql").contains("${who}"), "重复定义不得覆盖先加载的");
+
+            JSONObject saved = post(first, "/api/saveRegisterService");
+            assertEquals(0, saved.getIntValue("retCode"), saved.toString());
+            assertTrue(hasName(array("checks/svc/legacy.service", null), "serviceName", "s3Good"));
+        } finally {
+            first.instance().stop();
+        }
+
+        // 重启：只留写回的对象
+        s3.objects.remove("checks/svc/a.service");
+        s3.objects.remove("checks/svc/b.service");
+        Running second = start(s3.at("checks/svc/"), "");
+        try {
+            JSONArray listed = list(second);
+            assertTrue(hasName(listed, "serviceName", "s3Old"), listed.toString());
+            assertEquals("1 hour 30 minutes", find(listed, "s3Good").getString("snapshotLimit"));
+            assertEquals("POST", find(listed, "s3Good").getString("serviceType"));
+        } finally {
+            second.instance().stop();
+        }
+    }
+
+    private static JSONArray list(Running running) throws Exception {
+        HttpResponse<String> response = CLIENT.send(
+                HttpRequest.newBuilder(URI.create(running.baseUrl() + "/api/listRegisteredService")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return JSON.parseArray(response.body());
+    }
+
+    private static JSONObject find(JSONArray entries, String serviceName) {
+        return entries.stream().map(o -> (JSONObject) o)
+                .filter(o -> serviceName.equals(o.getString("serviceName"))).findFirst().orElseThrow();
+    }
+
     @Test
     void an_s3_error_while_saving_is_reported() throws Exception {
         Running running = start(s3.at("secret/svc.service"), s3.at("secret/one.mcp"));

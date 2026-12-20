@@ -117,10 +117,13 @@ Edit, Copy as new, Test call and Unregister need a selected row; they are greyed
 [IMPORTANT]
 ====
 Register, edit and unregister change only the server's in-memory registry, which is **gone after dbserver
-restarts**. To keep the definitions, click **Save to server**: it writes to the file or directory named by the
-dbserver setting `data_service_schema` (for a directory, one `<category>.service` per category, and
-`uncategorized.service` for services without one), which the server loads at startup. Without
-`data_service_schema`, saving fails with a message saying so.
+restarts**. To keep the definitions, click **Save to server**: it writes to wherever the dbserver setting
+`data_service_schema` points, a local file or directory or an S3 object or prefix (for a directory or prefix, one
+`<category>.service` per category, and `uncategorized.service` for services without one); the status line shows
+where it wrote, an `s3://` address on S3. The server reads it only at startup, so when several nodes share one S3
+prefix, the others see newly saved definitions after they restart. Without `data_service_schema`, with a path that
+does not exist, or when writing to S3 fails, saving fails with the reason; details under the save endpoints in
+<<data-service>>.
 ====
 
 ==== Registering and editing
@@ -173,7 +176,8 @@ service that works here also works in a dashboard.
 ==== Loading from a file
 
 **Load JSON** accepts one definition or an array of them, in the same format as **Download JSON** and the server's
-`.service` files, which makes it a way to move services between servers. Entries already registered (same type,
+`.service` files (local or on S3), which makes it a way to move services between servers. It uploads a file from the
+browser's machine; definitions on S3 are read by the server itself at startup and do not go through this page. Entries already registered (same type,
 name and version) and invalid entries are skipped; the status line says "Loaded N services, skipped M" and lists
 each skipped entry with the reason. To overwrite existing services from a file, unregister them first.
 
