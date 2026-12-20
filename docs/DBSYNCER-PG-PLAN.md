@@ -88,8 +88,11 @@ $B/pg_ctl -D $D/data stop
 
 ```bash
 mvn -o -pl dbsyncer test -Ddbsyncer.it.excludedGroups=none -Dtest='Postgres*IntegrationTest' \
-  -Ddbsyncer.it.pg.host=127.0.0.1:5418
+  -Ddbsyncer.it.pg.host=127.0.0.1:5418 -Ddbsyncer.it.pg.url=jdbc:postgresql://127.0.0.1:5418/postgres \
+  -Ddbsyncer.it.pg.bin=/opt/homebrew/opt/postgresql@18/bin
 ```
+
+`PostgresSyncIntegrationTest` 只读 `dbsyncer.it.pg.url`（不给就连默认的远程地址）；自带 PG 集群的换主、重启测试要 `dbsyncer.it.pg.bin`。
 
 测试参数集中在 `PgIt`（`dbsyncer.it.pg.host/.user/.password/.db/.url`）；每个作业结束后删掉自己的复制槽与 publication。
 

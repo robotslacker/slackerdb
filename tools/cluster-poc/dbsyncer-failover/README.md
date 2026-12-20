@@ -30,12 +30,15 @@ cd tools/cluster-poc/dbsyncer-failover
 CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 4
 SOURCE=postgres CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 6
 APPEND_ONLY=true CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 6
+SOURCE=postgres APPEND_ONLY=true CP=$CP java -cp "$CP" DbsyncerFailover.java $(mktemp -d) 6
 ```
 
-`APPEND_ONLY=true`（只用于 MySQL）：作业设 `appendOnly: true`，源表是自增主键加 `DECIMAL(12,2)`、`DATETIME(6)` 列，
+`APPEND_ONLY=true`：作业设 `appendOnly: true`。MySQL 的源表是自增主键加 `DECIMAL(12,2)`、`DATETIME(6)` 列；
+PG 的 `t` 是 identity 主键加 `NUMERIC(12,2)`、`TIMESTAMP(6)`、`TIMESTAMPTZ(6)` 和偶尔超过 TOAST 阈值的 `big`，`n` 无主键。
 源库只有 INSERT（单行、5 行、一个事务里两条）。没有主键核对后，换主时重放会直接变成重复行，所以结束时除了逐行比对、
 没有重复主键，还在源库发一条 UPDATE，要求作业暂停（错误说明 appendOnly）、目标不变。
 2026-12-20 在 MySQL 8.4.13 上 6 轮通过：12660 条语句、38310 行，0 重复。
+同日在 PostgreSQL 18.7 上 6 轮通过：11791 条语句，`t` 26838 行（3818 行带 TOAST 的 big）、`n` 6063 行，0 重复。
 
 节点日志在工作目录的 `a.log`/`b.log`（`[CLUSTER]`、`[DBSYNCER]` 行），进程输出在 `a.out`/`b.out`。
 端口：PG 15431/15432，管理 15481/15482，moraine REST 18471/18472。

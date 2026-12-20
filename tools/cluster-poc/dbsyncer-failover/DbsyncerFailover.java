@@ -35,8 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code MYSQL_URL}（默认 {@code jdbc:mysql://127.0.0.1:3406/}，root/123456，库 jtls_sdc）、
  * {@code PG_URL}（默认 {@code jdbc:postgresql://127.0.0.1:5418/postgres}，postgres/123456，
  * 每次建一个 schema {@code fo_*}）、
- * {@code APPEND_ONLY=true}（只用于 MySQL：作业设 {@code appendOnly}，源库只有 INSERT；结束时再发一条 UPDATE，
- * 作业应暂停、目标不变）。
+ * {@code APPEND_ONLY=true}（MySQL 与 PostgreSQL 都可以：作业设 {@code appendOnly}，源库只有 INSERT；
+ * 结束时再发一条 UPDATE，作业应暂停、目标不变）。
  * 用法见同目录 README.md。
  */
 public class DbsyncerFailover {
@@ -48,15 +48,19 @@ public class DbsyncerFailover {
     static final boolean PG = "postgres".equals(env("SOURCE", "mysql"));
     static final String PG_URL = env("PG_URL", "jdbc:postgresql://127.0.0.1:5418/postgres");
     /** 只追加的作业：源表自增主键，只有 INSERT（单行、多行、多语句事务），没有主键核对时换主不能重复写。 */
-    static final boolean APPEND = !PG && "true".equals(env("APPEND_ONLY", "false"));
+    static final boolean APPEND = "true".equals(env("APPEND_ONLY", "false"));
     static final String TABLE = "fo_" + (System.currentTimeMillis() % 1_000_000);
     /** 源表：MySQL 是 jtls_sdc.fo_*；PostgreSQL 是 fo_*.t（另有无主键表 fo_*.n）。 */
     static final String SOURCE_TABLE = PG ? TABLE + ".t" : "jtls_sdc." + TABLE;
     /** 目标表（sync schema 下）：PG 按源表名 t / n。 */
     static final String TARGET_TABLE = PG ? "t" : TABLE;
     /** 比对的列：PG 的 big 超过 TOAST 阈值，比较它的 md5。 */
-    static final String COLUMNS = PG ? "id, v, n, md5(big)"
+    static final String COLUMNS = PG && APPEND ? "id, v, n, amt, epoch_us(dt), epoch_us(tz), md5(big)"
+            : PG ? "id, v, n, md5(big)"
             : APPEND ? "id, v, n, amt, strftime(dt, '%Y-%m-%d %H:%M:%S.%f')" : "id, v, n";
+    /** 源库那边同样的列（PG）：时间都比较 Unix 微秒，不受时区和显示格式影响。 */
+    static final String SOURCE_COLUMNS = PG && APPEND ? "id, v, n, amt, (extract(epoch FROM dt) * 1000000)::bigint,"
+            + " (extract(epoch FROM tz) * 1000000)::bigint, md5(big)" : COLUMNS;
     static final String JOB = "fojob";
     static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
@@ -88,11 +92,12 @@ public class DbsyncerFailover {
                     source: pg
                     target: lake
                     mode: snapshot+cdc
+                    appendOnly: %s
                     tables:
                       include:
                         - match: "%s.t"
                         - match: "%s.n"
-                """.formatted(PG_URL, JOB, TABLE, TABLE) : """
+                """.formatted(PG_URL, JOB, APPEND, TABLE, TABLE) : """
                 version: 1
                 defaults:
                   batch:
@@ -119,7 +124,19 @@ public class DbsyncerFailover {
         List<Node> nodes = List.of(new Node("a", 15431, 15481, 18471, ext), new Node("b", 15432, 15482, 18472, ext));
 
         try (Connection source = connectSource()) {
-            if (PG) {
+            if (PG && APPEND) {
+                dropReplication(source);
+                exec(source, "CREATE SCHEMA " + TABLE);
+                exec(source, "CREATE TABLE " + SOURCE_TABLE + " (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+                        + " v TEXT, n INT, amt NUMERIC(12,2), dt TIMESTAMP(6), tz TIMESTAMPTZ(6), big TEXT)");
+                exec(source, "INSERT INTO " + SOURCE_TABLE + " (v, n, amt, dt, tz, big) SELECT 's' || g, g, g / 4.0,"
+                        + " TIMESTAMP '2024-01-01' + g * INTERVAL '1000003 microseconds',"
+                        + " TIMESTAMPTZ '2024-01-01 08:00:00+08' + g * INTERVAL '777 microseconds',"
+                        + " CASE WHEN g % 3 = 0 THEN (SELECT string_agg(md5(g::text || i::text), '')"
+                        + " FROM generate_series(1, 300) i) END FROM generate_series(1, 300) g");
+                exec(source, "CREATE TABLE " + TABLE + ".n (k INT, v TEXT)");
+                exec(source, "INSERT INTO " + TABLE + ".n SELECT g % 50, 'n' || (g % 7) FROM generate_series(1, 200) g");
+            } else if (PG) {
                 dropReplication(source);
                 exec(source, "CREATE SCHEMA " + TABLE);
                 exec(source, "CREATE TABLE " + SOURCE_TABLE + " (id INT PRIMARY KEY, v TEXT, n INT, big TEXT)");
@@ -190,7 +207,7 @@ public class DbsyncerFailover {
                     throw new IllegalStateException("workload failed", workloadError.get());
                 }
                 Node primary2 = awaitPrimary(nodes, 60_000);
-                String expected = PG ? string(source, "SELECT string_agg(concat_ws('|', " + COLUMNS + "), ';'"
+                String expected = PG ? string(source, "SELECT string_agg(concat_ws('|', " + SOURCE_COLUMNS + "), ';'"
                         + " ORDER BY id) FROM " + SOURCE_TABLE) : mysqlRows(source);
                 String expectedN = PG ? string(source, "SELECT string_agg(concat_ws('|', k, v), ';' ORDER BY k, v)"
                         + " FROM " + TABLE + ".n") : "";
@@ -314,6 +331,10 @@ public class DbsyncerFailover {
     }
 
     static void workload(AtomicBoolean running, AtomicLong statements, AtomicReference<Throwable> error) {
+        if (PG && APPEND) {
+            pgAppendWorkload(running, statements, error);
+            return;
+        }
         if (PG) {
             pgWorkload(running, statements, error);
             return;
@@ -367,6 +388,38 @@ public class DbsyncerFailover {
                     exec(mysql, "INSERT INTO " + t + " (v, n, amt, dt) VALUES " + row
                             + (kind == 1 ? (", " + row).repeat(4) : ""));
                 }
+                statements.incrementAndGet();
+                sleep(5);
+            }
+        } catch (Throwable e) {
+            error.set(e);
+        }
+    }
+
+    /** PG 只有 INSERT：单行、5 行、多语句事务（两张表），偶尔带超过 TOAST 阈值的 big。 */
+    static void pgAppendWorkload(AtomicBoolean running, AtomicLong statements, AtomicReference<Throwable> error) {
+        String t = SOURCE_TABLE;
+        String n = TABLE + ".n";
+        String cols = " (v, n, amt, dt, tz, big) ";
+        try (Connection pg = connectSource()) {
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            while (running.get()) {
+                int k = random.nextInt(1, 1_000_000);
+                // dt、tz 的微秒不为 0；每 7 行有一行 big 走 TOAST
+                String big = k % 7 == 0 ? "(SELECT string_agg(md5(random()::text), '') FROM generate_series(1, 300))"
+                        : "NULL";
+                String row = "('a" + k + "', " + k + ", " + (k % 100_000) + "." + (k % 100)
+                        + ", localtimestamp + INTERVAL '" + (k % 999_999 + 1) + " microseconds', clock_timestamp(), "
+                        + big + ")";
+                String sql = switch (random.nextInt(4)) {
+                    case 0 -> "INSERT INTO " + t + cols + "VALUES " + row;
+                    case 1 -> "INSERT INTO " + t + cols + "VALUES " + row + (", " + row).repeat(4);
+                    case 2 -> "BEGIN; INSERT INTO " + t + cols + "VALUES " + row + "; INSERT INTO " + t + cols
+                            + "VALUES " + row + ", " + row + "; INSERT INTO " + n + " VALUES (" + (k % 60)
+                            + ", 'tx'); COMMIT";
+                    default -> "INSERT INTO " + n + " VALUES (" + (k % 60) + ", 'n" + (k % 7) + "')";
+                };
+                exec(pg, sql);
                 statements.incrementAndGet();
                 sleep(5);
             }
