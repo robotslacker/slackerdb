@@ -22,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * 代理连接生命周期与背压回归（代码审计 Top-10 中的 #2、#3、#4）。
@@ -114,17 +113,22 @@ public class ProxyConnectionRobustnessTest {
         waitForSessionCount(baseline, 10_000);
     }
 
+    /** 长查询的时长：代理 client_timeout 的 3 倍，确保代理的空闲检测在查询执行期间至少触发过一次。 */
+    private static final long LONG_QUERY_MILLIS = PROXY_CLIENT_TIMEOUT_SECONDS * 3 * 1000L;
+
     @Test
     void proxyIdleTimeoutDoesNotCutLongQuery() throws Exception {
         try (RawPgClient client = new RawPgClient(proxyPort, DATABASE)) {
-            client.setReadTimeoutMillis(120_000);
+            client.setReadTimeoutMillis((int) (LONG_QUERY_MILLIS + 30_000));
             long start = System.currentTimeMillis();
-            char first = client.query(
-                    "select count(*) from (select sum(a.i * b.i) from range(700000) a(i), range(700000) b(i)) t");
+            // 以前用 range(700000) × range(700000) 的笛卡尔积制造长查询，时长取决于机器：
+            // 快机器上不到 client_timeout 就结束（用例被 assume 跳过），慢机器上超过 120 秒读超时（用例失败）。
+            // DuckDB 自带的 sleep_ms 给出与机器无关的确定时长，执行期间连接上同样没有任何流量。
+            char first = client.query("select sleep_ms(" + LONG_QUERY_MILLIS + ") as s");
             long elapsed = System.currentTimeMillis() - start;
             assertEquals('T', first, "long query through the proxy should return rows");
-            assumeTrue(elapsed > PROXY_CLIENT_TIMEOUT_SECONDS * 1000L,
-                    "query finished in " + elapsed + " ms, not longer than the proxy client_timeout");
+            assertTrue(elapsed >= LONG_QUERY_MILLIS,
+                    "query finished in " + elapsed + " ms, before sleeping " + LONG_QUERY_MILLIS + " ms");
             assertEquals('T', client.query("select 1"));
         }
     }
