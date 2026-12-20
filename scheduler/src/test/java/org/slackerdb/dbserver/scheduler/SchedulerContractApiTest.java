@@ -703,13 +703,15 @@ class SchedulerContractApiTest {
     @Test
     @DisplayName("contract fixture: /scheduler/capabilities fields only grow, never shrink")
     void capabilitiesMatchFixture() throws Exception {
-        java.nio.file.Path fixture = java.nio.file.Paths.get(
-                "..", "dbdesk-docs", "contract", "scheduler-capabilities.v1.json");
-        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isRegularFile(fixture),
-                "no contract fixture (module only checkout?), skipping");
-
-        JSONObject expected = JSONObject.parseObject(
-                java.nio.file.Files.readString(fixture, java.nio.charset.StandardCharsets.UTF_8));
+        // 冻结的契约样例随模块放在 src/test/resources/contract/。以前从仓库根的 dbdesk-docs/contract/ 读、
+        // 读不到就跳过；那个目录在 839d9085 里删掉之后这条用例一直被静默跳过（AUDIT-TOP10 #20）。
+        // 现在缺文件直接失败。
+        JSONObject expected;
+        try (java.io.InputStream in = SchedulerContractApiTest.class
+                .getResourceAsStream("/contract/scheduler-capabilities.v1.json")) {
+            assertNotNull(in, "contract fixture /contract/scheduler-capabilities.v1.json is missing from the test resources");
+            expected = JSONObject.parseObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
         JSONObject actual = JSONObject.parseObject(get("/scheduler/capabilities").body());
 
         List<String> missing = new java.util.ArrayList<>();

@@ -223,7 +223,7 @@
 | 17 | `_HOST` 输出用 `Charset.defaultCharset()` 解码（JDK 18+ 恒为 UTF-8），中文 Windows 乱码 | dbcli | 低 | ✅ 修复 |
 | 18 | 随包 JDBC 驱动（6.4 万行）自身 0 个测试，服务端测试大多走官方 pgjdbc | dbdriver | 高 | ❌ **【前置】** 重构协议前先补 |
 | 19 | 协议层在 dbserver / dbproxy 各有一份（9 个消息类 + 帧编解码），已经出现分叉 | dbserver / dbproxy | 中 | ❌ **【前置】** |
-| 20 | 契约测试依赖仓库里不存在的 `dbdesk-docs/contract/`，在任何平台上都不会执行 | 测试 | 中 | ◐ dbserver 已修复，scheduler 未修 **【前置】** |
+| 20 | 契约测试依赖仓库里不存在的 `dbdesk-docs/contract/`，在任何平台上都不会执行 | 测试 | 中 | ✅ 已修复 **【前置】** |
 | 21 | dbcli 把整个结果集读进内存；退出码约定的文档与实现矛盾 | dbcli | 中 | ❌ 需要决策 **【前置】** |
 | 22 | 管理服务停止时不关闭自己复制出来的系统连接，同一进程内无法重启同一个磁盘实例 | dbserver | 中 | ✅ 已复现 + 修复 |
 | 23 | 只读实例只要开着管理端口就启动失败（`sysaux.definitions` 无条件建表） | dbserver | 高 | ✅ 已复现 + 修复 |
@@ -319,7 +319,7 @@
 * **影响面**：对外接口（dbdesk 依赖的 `/capabilities` 等）的契约实际上没有被验证，重构时容易在无意中破坏。
 * **修法（建议）**：把 fixture 放进仓库（例如 `dbserver/src/test/resources/contract/`），或者确认已经废弃后删掉这两条用例。
 * **本轮修不修**：不修。fixture 的内容需要接口负责人提供或确认。
-* **后续（2026-12-20）**：`CapabilitiesApiTest` 已修复。`capabilities.v1.json` 和 `health.v1.json` 按 839d9085 删除前的原样恢复到 `dbserver/src/test/resources/contract/`，改为从 classpath 读；缺文件直接失败，不再跳过。`SchedulerContractApiTest`（`scheduler-capabilities.v1.json`）还没改。
+* **后续（2026-12-20）**：`CapabilitiesApiTest` 已修复。`capabilities.v1.json` 和 `health.v1.json` 按 839d9085 删除前的原样恢复到 `dbserver/src/test/resources/contract/`，改为从 classpath 读；缺文件直接失败，不再跳过。`SchedulerContractApiTest` 也用同样的方法修复：`scheduler-capabilities.v1.json` 原样恢复到 `scheduler/src/test/resources/contract/`。
 
 ### 21. dbcli 的两处设计问题 **【前置】**
 
