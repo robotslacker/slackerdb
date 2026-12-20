@@ -342,71 +342,140 @@ public class McpServer {
      * @return 是否注册成功（重复或字段缺失返回 false）
      */
     private boolean registerExternalTool(JSONObject def, String source) {
+        String rejected = registerToolDefinition(def, source, false);
+        if (rejected != null) {
+            logger.warn("[SERVER][MCP    ] skipping tool in {}: {}", source, rejected);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 注册一个工具声明。配置文件、{@code /mcp/registerMCPTool}、{@code /mcp/loadMCPTool} 都走这里。
+     *
+     * <p>{@code handler} 决定工具做什么：</p>
+     * <ul>
+     *   <li>{@code builtin:<内置工具>}：挂到内置实现上，schema 用内置实现的；</li>
+     *   <li>{@code service:<服务名>} 或 {@code service:<服务名>@<版本>}：调用数据服务（不写版本＝调用时取最高版本）；
+     *       没写 {@code inputSchema} 时按服务当前的参数生成；</li>
+     *   <li>不写：回显桩，只把入参原样返回（兼容旧配置，描述里自注）。</li>
+     * </ul>
+     *
+     * @param strict 管理接口注册时为 {@code true}：绑定的服务必须已经存在。配置加载时为 {@code false}：
+     *               服务可能之后才注册，先保留工具，调用时再报错
+     * @return {@code null} 表示成功，否则是拒绝原因
+     */
+    private String registerToolDefinition(JSONObject def, String source, boolean strict) {
         String name = def == null ? null : def.getString("name");
         if (name == null || name.isBlank()) {
-            logger.warn("[SERVER][MCP    ] skipping tool without name in {}", source);
-            return false;
+            return "name is missed.";
         }
         String description = def.getString("description");
         if (description == null || description.isBlank()) {
-            logger.warn("[SERVER][MCP    ] skipping tool [{}] in {}: description is required", name, source);
-            return false;
+            return "description is missed.";
         }
         if (isBuiltinTool(name)) {
-            logger.warn("[SERVER][MCP    ] skipping tool [{}] in {}: the name is reserved by a built-in tool",
-                    name, source);
-            return false;
+            return "[" + name + "] is reserved by a built-in tool; choose another name.";
         }
         if (tools.containsKey(name)) {
-            logger.warn("[SERVER][MCP    ] duplicate tool [{}] in {}; skipped", name, source);
-            return false;
+            return "[" + name + "] is already registered.";
         }
         String handler = def.getString("handler");
+        handler = handler == null || handler.isBlank() ? null : handler.trim();
         JSONObject inputSchema = def.getJSONObject("inputSchema");
+        String category = def.getString("category");
 
         if (handler != null && handler.startsWith("builtin:")) {
             String target = handler.substring("builtin:".length()).trim();
-            String mapped = mapLegacyBuiltin(target);
-            McpToolkit.ToolSpec spec = findBuiltinSpec(mapped);
+            McpToolkit.ToolSpec spec = findBuiltinSpec(mapLegacyBuiltin(target));
             if (spec == null) {
-                logger.warn("[SERVER][MCP    ] tool [{}] in {} requests unknown builtin handler [{}]; skipped",
-                        name, source, handler);
-                return false;
+                return "unknown builtin handler [" + handler + "].";
             }
             // 内置工具带自己的 schema（含 outputSchema），不采用配置里的手写 schema，
-            // 保证"声明"与"实际实现"始终一致；spec.name() 一并记下，保存时写回 handler
-            boolean added = addTool(name, description, spec.inputSchema(), spec.outputSchema(), arguments -> {
+            // 保证"声明"与"实际实现"始终一致；保存时写回 handler
+            addTool(name, description, spec.inputSchema(), spec.outputSchema(), arguments -> {
                 try {
                     return toolkit.call(spec.name(), JSONObject.from(arguments));
+                } catch (RuntimeException e) {
+                    throw e;
                 } catch (Exception e) {
                     throw new RuntimeException(e.getMessage(), e);
                 }
-            }, def.getString("category"), spec.name(), false);
-            if (added) {
-                logger.info("[SERVER][MCP    ] tool [{}] from {} bound to builtin handler [{}]",
-                        name, source, spec.name());
-            }
-            return added;
+            }, category, "builtin:" + spec.name(), false);
+            logger.info("[SERVER][MCP    ] tool [{}] from {} bound to builtin handler [{}]", name, source, spec.name());
+            return null;
         }
 
+        if (handler != null && handler.startsWith("service:")) {
+            String target = handler.substring("service:".length()).trim();
+            int at = target.lastIndexOf('@');
+            String serviceName = (at < 0 ? target : target.substring(0, at)).trim();
+            String serviceVersion = at < 0 ? null : target.substring(at + 1).trim();
+            if (serviceName.isEmpty() || (serviceVersion != null && serviceVersion.isEmpty())) {
+                return "invalid handler [" + handler + "]: expected service:<name> or service:<name>@<version>.";
+            }
+            if (findService(serviceName, serviceVersion) == null) {
+                String missing = "data service [" + serviceName + (serviceVersion == null ? "" : "@" + serviceVersion)
+                        + "] is not registered.";
+                if (strict) {
+                    return missing;
+                }
+                logger.warn("[SERVER][MCP    ] tool [{}] from {}: {} Calls fail until it is.", name, source, missing);
+            }
+            String spec = "service:" + serviceName + (serviceVersion == null ? "" : "@" + serviceVersion);
+            addTool(name, description, inputSchema, McpToolkit.serviceOutputSchema(),
+                    arguments -> toolkit.callServiceTool(serviceName, serviceVersion, JSONObject.from(arguments)),
+                    category, spec, false);
+            logger.info("[SERVER][MCP    ] tool [{}] from {} bound to [{}]", name, source, spec);
+            return null;
+        }
+
+        if (handler != null) {
+            return "unknown handler [" + handler + "]: expected builtin:<tool> or service:<name>[@<version>].";
+        }
         if (inputSchema == null) {
-            logger.warn("[SERVER][MCP    ] skipping tool [{}] in {}: inputSchema is required "
-                    + "when no builtin handler is given", name, source);
-            return false;
+            return "inputSchema is missed.";
         }
         // 无 handler：保留旧语义（回显入参）以便兼容既有配置。提示语不写进 description，
         // 而是在 tools/list 展示时拼接，这样 save→load 反复往返也不会把描述越滚越长。
-        boolean added = addTool(name,
-                description,
-                inputSchema,
-                null,
+        addTool(name, description, inputSchema, null,
                 arguments -> Map.of("status", "registered", "tool", name, "arguments", arguments),
-                def.getString("category"), null, true);
-        if (added) {
-            logger.warn("[SERVER][MCP    ] tool [{}] from {} has no 'handler'; it will only echo arguments",
-                    name, source);
+                category, null, true);
+        logger.warn("[SERVER][MCP    ] tool [{}] from {} has no 'handler'; it will only echo arguments",
+                name, source);
+        return null;
+    }
+
+    /** 当前注册的数据服务里按名字（和版本）找一个；不给版本时只要名字存在即可。 */
+    private Map<String, Object> findService(String name, String version) {
+        for (Map<String, Object> service : servicesSupplier.get()) {
+            if (name.equals(service.get("name"))
+                    && (version == null || version.equals(String.valueOf(service.get("version"))))) {
+                return service;
+            }
         }
-        return added;
+        return null;
+    }
+
+    /** 不给版本时取版本号最高的服务（与调用时的选择一致），用于生成 schema。 */
+    private Map<String, Object> highestService(String name, String version) {
+        Map<String, Object> best = null;
+        for (Map<String, Object> service : servicesSupplier.get()) {
+            if (!name.equals(service.get("name"))) {
+                continue;
+            }
+            String candidate = String.valueOf(service.get("version"));
+            if (version != null) {
+                if (version.equals(candidate)) {
+                    return service;
+                }
+                continue;
+            }
+            if (best == null || APIService.compareVersions(candidate, String.valueOf(best.get("version"))) > 0) {
+                best = service;
+            }
+        }
+        return best;
     }
 
     /** 旧的示例配置里用过 {@code query} 这个名字，映射到现在的 {@code run_sql}。 */
@@ -514,6 +583,13 @@ public class McpServer {
         Object id = request.get("id");
         JSONObject params = request.getJSONObject("params");
 
+        // 没有 id 的是通知（例如 notifications/initialized）：规范要求回 202、无正文。
+        // 以前回 200 和一个没有 id 的"响应"，严格的客户端会把它当成无法匹配的响应报错。
+        if (!request.containsKey("id")) {
+            ctx.status(202).result("");
+            return;
+        }
+
         // 规范要求在 Streamable HTTP POST 上带 Mcp-Method / Mcp-Name。
         // 缺失时容忍（已安装客户端尚在过渡），仅在调试级别记录。
         String headerMethod = ctx.header("Mcp-Method");
@@ -558,9 +634,16 @@ public class McpServer {
             // 旧代握手：规范已移除，但已安装客户端仍在用，必须保留
             case "initialize" -> wrap(McpProtocol.complete(legacyInitializePayload(params)));
             case "notifications/initialized" -> wrap(McpProtocol.complete(new JSONObject()));
-            // 规范已移除 ping / logging/setLevel：明确回复不支持，而不是静默吞掉
-            case "ping" -> throw new UnsupportedOperationException(
-                    "Method 'ping' was removed in MCP 2026-07-28; use server/discover for liveness.");
+            // 2026-07-28 移除了 ping；但协商旧版本（不带 _meta.protocolVersion）的客户端里 ping 是必须应答的，
+            // 有的客户端用它保活，回"方法不存在"会被当成服务端坏了
+            case "ping" -> {
+                if (meta.modernEra()) {
+                    throw new UnsupportedOperationException(
+                            "Method 'ping' was removed in MCP 2026-07-28; use server/discover for liveness.");
+                }
+                yield wrap(McpProtocol.complete(new JSONObject()));
+            }
+            // 规范已移除 logging/setLevel：明确回复不支持，而不是静默吞掉
             case "logging/setLevel" -> throw new UnsupportedOperationException(
                     "Method 'logging/setLevel' was removed in MCP 2026-07-28; pass "
                             + McpProtocol.META_LOG_LEVEL + " in _meta per request instead.");
@@ -625,15 +708,27 @@ public class McpServer {
     /** 给模型的服务器级说明：把"优先用已注册服务"这条策略写在握手阶段。 */
     private String instructions() {
         return "SlackerDB exposes a DuckDB database. "
-                + "Start by calling list_services: the registered data services are parameterized SQL exposed "
-                + "as named, cached, versioned endpoints, and they are the curated queries for this database — "
-                + "prefer a matching service over writing ad-hoc SQL. "
+                + "Start by calling list_services: the registered data services are parameterized SQL published "
+                + "as named, cached, versioned queries, and they are the curated queries for this database — "
+                + "prefer a matching service over writing ad-hoc SQL. Call a service with its own tool "
+                + "(named svc_<service>_<version>) or with call_service. "
                 + "If no service matches, inspect the schema with list_tables, then use describe_table or "
                 + "sample_rows before writing SQL. "
                 + "run_sql executes both read and write statements; permissions follow the server's access_mode. "
                 + "By default all rows are returned; pass max_rows to cap the result. "
                 + "(The same service list is also available as the resource slackerdb://services, for clients "
                 + "that consume resources.)";
+    }
+
+    /**
+     * 工具的 {@code _meta}：它从哪来（{@code builtin} / {@code custom} / {@code service}）、做什么
+     * （{@code builtin:<名字>}、{@code service:<服务>@<版本>}、{@code echo}）。给 dbDesk 这类管理端看，模型用不到。
+     */
+    private static Map<String, Object> toolMeta(String kind, String handler) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("org.slackerdb/kind", kind);
+        meta.put("org.slackerdb/handler", handler);
+        return meta;
     }
 
     private JSONObject toolsListPayload() {
@@ -644,6 +739,7 @@ public class McpServer {
             tool.put("description", spec.description());
             tool.put("inputSchema", spec.inputSchema());
             tool.put("outputSchema", spec.outputSchema());
+            tool.put("_meta", toolMeta("builtin", "builtin:" + spec.name()));
             toolList.add(tool);
         }
         // 外部通过 /mcp/registerMCPTool 注册的工具（管理员自定义），同样按名排序
@@ -651,13 +747,29 @@ public class McpServer {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("name", tool.name);
             item.put("description", tool.presentedDescription());
-            item.put("inputSchema", tool.inputSchema);
+            item.put("inputSchema", effectiveInputSchema(tool));
             if (tool.outputSchema != null) {
                 item.put("outputSchema", tool.outputSchema);
             }
             if (tool.category != null) {
                 item.put("category", tool.category);
             }
+            item.put("_meta", toolMeta("custom", tool.handler == null ? "echo" : tool.handler));
+            toolList.add(item);
+        }
+        // 每个数据服务一个工具（mcp_service_tools=NONE 时没有）；名字被内置或自定义工具占用时让位
+        for (Map.Entry<String, Map<String, Object>> entry : toolkit.serviceTools().entrySet()) {
+            if (isBuiltinTool(entry.getKey()) || tools.containsKey(entry.getKey())) {
+                continue;
+            }
+            McpToolkit.ToolSpec spec = McpToolkit.serviceToolSpec(entry.getKey(), entry.getValue());
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", spec.name());
+            item.put("description", spec.description());
+            item.put("inputSchema", spec.inputSchema());
+            item.put("outputSchema", spec.outputSchema());
+            item.put("_meta", toolMeta("service",
+                    "service:" + entry.getValue().get("name") + "@" + entry.getValue().get("version")));
             toolList.add(item);
         }
         // 确定性顺序：规范 SHOULD 要求，用于客户端缓存与提示词缓存命中
@@ -677,22 +789,39 @@ public class McpServer {
         String toolName = McpProtocol.requireString(params, "name");
         JSONObject arguments = params.getJSONObject("arguments");
 
+        boolean builtin = isBuiltinTool(toolName);
+        Tool external = builtin ? null : tools.get(toolName);
+        Map<String, Object> service = builtin || external != null ? null : toolkit.serviceTools().get(toolName);
+        if (!builtin && external == null && service == null) {
+            throw new McpProtocol.McpParamException("Unknown tool: " + toolName);
+        }
+
         JSONObject structured;
-        if (isBuiltinTool(toolName)) {
-            structured = toolkit.call(toolName, arguments);
-        } else {
-            Tool external = tools.get(toolName);
-            if (external == null) {
-                throw new McpProtocol.McpParamException("Unknown tool: " + toolName);
+        try {
+            if (builtin) {
+                structured = toolkit.call(toolName, arguments);
+            } else if (service != null) {
+                structured = toolkit.callServiceTool(String.valueOf(service.get("name")),
+                        String.valueOf(service.get("version")), arguments);
+            } else {
+                Map<String, Object> argsMap = arguments == null
+                        ? Map.of()
+                        : JSON.parseObject(arguments.toJSONString(), new TypeReference<Map<String, Object>>() {
+                });
+                Object handlerResult = external.function.apply(argsMap);
+                structured = handlerResult instanceof JSONObject obj
+                        ? obj
+                        : JSONObject.from(handlerResult == null ? Map.of() : handlerResult);
             }
-            Map<String, Object> argsMap = arguments == null
-                    ? Map.of()
-                    : JSON.parseObject(arguments.toJSONString(), new TypeReference<Map<String, Object>>() {
-            });
-            Object handlerResult = external.handler.apply(argsMap);
-            structured = handlerResult instanceof JSONObject obj
-                    ? obj
-                    : JSONObject.from(handlerResult == null ? Map.of() : handlerResult);
+        } catch (McpProtocol.McpParamException e) {
+            // 请求本身不对（缺参数、类型不对）：仍是协议错误 -32602
+            throw e;
+        } catch (Exception e) {
+            // 执行期错误（SQL 出错、服务失败）放进结果：规范要求这样，模型才能看到原因、改了再试。
+            // 以前抛成 JSON-RPC -32603 并按 ERROR 打堆栈。
+            String message = rootMessage(e);
+            logger.warn("[SERVER][MCP    ] tool [{}] failed: {}", toolName, message);
+            return toolError(message);
         }
 
         JSONObject payload = new JSONObject();
@@ -700,6 +829,55 @@ public class McpServer {
         payload.put("structuredContent", structured);
         payload.put("isError", false);
         return wrap(McpProtocol.complete(payload));
+    }
+
+    /** 工具执行失败的结果：{@code isError: true}，文字说明给模型看，{@code structuredContent.error} 给程序用。 */
+    static JSONObject toolError(String message) {
+        JSONObject structured = new JSONObject();
+        structured.put("error", message);
+        JSONObject text = new JSONObject();
+        text.put("type", "text");
+        text.put("text", message);
+        JSONObject payload = new JSONObject();
+        payload.put("content", List.of(text));
+        payload.put("structuredContent", structured);
+        payload.put("isError", true);
+        return wrap(McpProtocol.complete(payload));
+    }
+
+    /** 包装异常（RuntimeException 套 SQLException 等）里最有用的那条消息。 */
+    static String rootMessage(Throwable error) {
+        Throwable current = error;
+        String message = null;
+        while (current != null) {
+            if (current.getMessage() != null && !current.getMessage().isBlank()) {
+                message = current.getMessage();
+            }
+            if (current.getCause() == null || current.getCause() == current) {
+                break;
+            }
+            current = current.getCause();
+        }
+        return message == null ? error.getClass().getSimpleName() : message;
+    }
+
+    /** 绑定服务、又没写 {@code inputSchema} 的工具：按服务当前的参数生成，服务改了参数也跟着变。 */
+    private JSONObject effectiveInputSchema(Tool tool) {
+        if (tool.inputSchema != null) {
+            return tool.inputSchema;
+        }
+        if (tool.handler != null && tool.handler.startsWith("service:")) {
+            String target = tool.handler.substring("service:".length());
+            int at = target.lastIndexOf('@');
+            Map<String, Object> service = highestService(at < 0 ? target : target.substring(0, at),
+                    at < 0 ? null : target.substring(at + 1));
+            if (service != null) {
+                return McpToolkit.serviceInputSchema(service);
+            }
+        }
+        JSONObject empty = new JSONObject();
+        empty.put("type", "object");
+        return empty;
     }
 
     private boolean isBuiltinTool(String name) {
@@ -819,58 +997,10 @@ public class McpServer {
         // Register MCP Tool endpoint
         this.managementApp.unsafe.routes.post("/mcp/registerMCPTool", ctx -> {
             try {
-                JSONObject body = JSON.parseObject(ctx.body());
-                String name = body.getString("name");
-                String description = body.getString("description");
-                JSONObject inputSchema = body.getJSONObject("inputSchema");
-                String category = body.containsKey("category") ? body.getString("category") : null;
-                if (name == null || name.trim().isEmpty()) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. name is missed."
-                    )));
-                    return;
-                }
-                if (description == null || description.trim().isEmpty()) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. description is missed."
-                    )));
-                    return;
-                }
-                if (inputSchema == null) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. inputSchema is missed."
-                    )));
-                    return;
-                }
-                // 内置工具名是保留的：撞名会让 tools/list 出现两条同名工具，且调用会被内置实现截走
-                if (isBuiltinTool(name)) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. [" + name + "] is reserved by a built-in tool; choose another name."
-                    )));
-                    return;
-                }
-                if (tools.containsKey(name)) {
-                    ctx.result(JSON.toJSONString(Map.of(
-                        "retCode", -1,
-                        "retMsg", "Rejected. [" + name + "] is already registered."
-                    )));
-                    return;
-                }
-                // For simplicity, we create a dummy handler that returns the input arguments
-                Function<Map<String, Object>, Object> handler = arguments -> Map.of(
-                    "status", "registered",
-                    "tool", name,
-                    "arguments", arguments
-                );
-                addTool(name, description, inputSchema, handler, category);
-                ctx.result(JSON.toJSONString(Map.of(
-                    "retCode", 0,
-                    "retMsg", "Tool registered successfully"
-                )));
+                String rejected = registerToolDefinition(JSON.parseObject(ctx.body()), "registerMCPTool", true);
+                ctx.result(JSON.toJSONString(rejected == null
+                        ? Map.of("retCode", 0, "retMsg", "Tool registered successfully")
+                        : Map.of("retCode", -1, "retMsg", "Rejected. " + rejected)));
             } catch (Exception e) {
                 logger.error("[MCP] Failed to register tool", e);
                 ctx.result(JSON.toJSONString(Map.of(
@@ -1017,65 +1147,19 @@ public class McpServer {
             try {
                 Object parsed = JSON.parse(ctx.body());
                 if (parsed instanceof JSONArray bodyArray) {
+                    // 数组：逐条注册，不合格的跳过并告警
                     for (int i = 0; i < bodyArray.size(); i++) {
-                        JSONObject toolDef = bodyArray.getJSONObject(i);
-                        String name = toolDef.getString("name");
-                        String description = toolDef.getString("description");
-                        JSONObject inputSchema = toolDef.getJSONObject("inputSchema");
-                        String category = toolDef.containsKey("category") ? toolDef.getString("category") : null;
-                        if (name == null || name.trim().isEmpty() || description == null || description.trim().isEmpty() || inputSchema == null) {
-                            logger.warn("[MCP] Skipping invalid tool definition: missing required fields");
-                            continue;
+                        String rejected = registerToolDefinition(bodyArray.getJSONObject(i), "loadMCPTool", true);
+                        if (rejected != null) {
+                            logger.warn("[MCP] Skipping tool definition: {}", rejected);
                         }
-                        if (isBuiltinTool(name)) {
-                            logger.warn("[MCP] Skipping tool [{}]: the name is reserved by a built-in tool", name);
-                            continue;
-                        }
-                        if (tools.containsKey(name)) {
-                            logger.warn("[MCP] Tool already exists, skipping: {}", name);
-                            continue;
-                        }
-                        // Use dummy handler as in registerMCPTool
-                        Function<Map<String, Object>, Object> handler = arguments -> Map.of(
-                            "status", "loaded",
-                            "tool", name,
-                            "arguments", arguments
-                        );
-                        addTool(name, description, inputSchema, handler, category);
                     }
                 } else if (parsed instanceof JSONObject body) {
-                    // Single object
-                    String name = body.getString("name");
-                    String description = body.getString("description");
-                    JSONObject inputSchema = body.getJSONObject("inputSchema");
-                    String category = body.containsKey("category") ? body.getString("category") : null;
-                    if (name == null || name.trim().isEmpty() || description == null || description.trim().isEmpty() || inputSchema == null) {
-                        ctx.result(JSON.toJSONString(Map.of(
-                            "retCode", -1,
-                            "retMsg", "Rejected. Missing required fields."
-                        )));
+                    String rejected = registerToolDefinition(body, "loadMCPTool", true);
+                    if (rejected != null) {
+                        ctx.result(JSON.toJSONString(Map.of("retCode", -1, "retMsg", "Rejected. " + rejected)));
                         return;
                     }
-                    if (isBuiltinTool(name)) {
-                        ctx.result(JSON.toJSONString(Map.of(
-                            "retCode", -1,
-                            "retMsg", "Rejected. [" + name + "] is reserved by a built-in tool; choose another name."
-                        )));
-                        return;
-                    }
-                    if (tools.containsKey(name)) {
-                        ctx.result(JSON.toJSONString(Map.of(
-                            "retCode", -1,
-                            "retMsg", "Rejected. [" + name + "] is already registered."
-                        )));
-                        return;
-                    }
-                    Function<Map<String, Object>, Object> handler = arguments -> Map.of(
-                        "status", "loaded",
-                        "tool", name,
-                        "arguments", arguments
-                    );
-                    addTool(name, description, inputSchema, handler, category);
                 } else {
                     ctx.result(JSON.toJSONString(Map.of(
                         "retCode", -1,
@@ -1631,9 +1715,12 @@ public class McpServer {
         JSONObject toolObj = new JSONObject();
         toolObj.put("name", tool.name);
         toolObj.put("description", tool.description);
-        toolObj.put("inputSchema", tool.inputSchema);
-        if (tool.builtinHandler != null) {
-            toolObj.put("handler", "builtin:" + tool.builtinHandler);
+        if (tool.inputSchema != null) {
+            // 绑定服务且没写 inputSchema 的工具不写出 schema：重载后照样按服务当前的参数生成
+            toolObj.put("inputSchema", tool.inputSchema);
+        }
+        if (tool.handler != null) {
+            toolObj.put("handler", tool.handler);
         }
         if (tool.category != null) {
             toolObj.put("category", tool.category);
@@ -1929,15 +2016,14 @@ public class McpServer {
     /**
      * 注册工具的完整入口。
      *
-     * @param builtinHandler 绑定的内置实现名（如 {@code run_sql}），无绑定传 {@code null}；
-     *                       保存/导出时据此写回 {@code "handler": "builtin:<name>"}，
-     *                       使配置文件的保存-重载闭环不丢语义。
+     * @param handler        绑定（{@code builtin:<名字>} 或 {@code service:<服务>[@<版本>]}），回显桩传 {@code null}；
+     *                       保存/导出时原样写回 {@code handler}，使配置文件的保存-重载闭环不丢语义。
      * @param echoStub       是否为"声明时未指定 handler"的回显桩，用于在展示时补提示语。
      * @return 是否注册成功；名字已被内置工具占用时拒绝（内置名是保留的）
      */
     private boolean addTool(String name, String description, JSONObject inputSchema, JSONObject outputSchema,
-                            Function<Map<String,Object>, Object> handler, String category,
-                            String builtinHandler, boolean echoStub) {
+                            Function<Map<String,Object>, Object> function, String category,
+                            String handler, boolean echoStub) {
         // 兜底：tools/list 是"内置工具 + 外部工具"两段拼接，外部工具撞上内置名会出现两条同名
         // 工具（调用还会被内置实现截走）。各入口已显式拒绝，这里再挡一次，防止新增调用点漏检。
         if (isBuiltinTool(name)) {
@@ -1945,8 +2031,8 @@ public class McpServer {
                     name);
             return false;
         }
-        tools.put(name, new Tool(name, description, inputSchema, outputSchema, handler, category,
-                builtinHandler, echoStub));
+        tools.put(name, new Tool(name, description, inputSchema, outputSchema, function, category,
+                handler, echoStub));
         return true;
     }
 
@@ -2485,7 +2571,21 @@ Output format (JSON):
      * MCP 只是它的另一个视图。这正是"给 agent 开门，不新增第二条执行路径"的落地。</p>
      */
     public void setServiceSupplier(java.util.function.Supplier<List<Map<String, Object>>> supplier) {
+        this.servicesSupplier = supplier;
         toolkit.setServicesSupplier(supplier);
+    }
+
+    /** 进程内调用数据服务的入口（来自 {@link APIService#callService}），服务工具与 {@code call_service} 用它。 */
+    public void setServiceCaller(APIService apiService) {
+        toolkit.setServiceCaller((name, version, arguments, bypassCache) ->
+                apiService.callService(name, version, arguments, bypassCache, null));
+    }
+
+    private java.util.function.Supplier<List<Map<String, Object>>> servicesSupplier = List::of;
+
+    /** {@code mcp_service_tools}：每个数据服务是否各自作为一个工具出现。 */
+    public void setServiceToolsEnabled(boolean enabled) {
+        toolkit.setServiceToolsEnabled(enabled);
     }
 
     /**
@@ -2643,7 +2743,7 @@ Output format (JSON):
     /**
      * 一个已注册的工具。
      *
-     * <p>{@code builtinHandler} 记录"这个工具挂在哪个内置实现上"（如 {@code run_sql}），
+     * <p>{@code handler} 记录"这个工具挂在哪里"（如 {@code builtin:run_sql}、{@code service:sales@1.0}），
      * 而不是只持有一个 lambda：saveMCPTool / dumpMCPTool 要把绑定关系原样写回配置文件，
      * 否则保存一次再重启，内置绑定就退化成回显桩了——lambda 本身无法序列化。</p>
      *
@@ -2652,8 +2752,8 @@ Output format (JSON):
      * 因此反复 save/load 不会让描述越滚越长。</p>
      */
     private record Tool(String name, String description, JSONObject inputSchema, JSONObject outputSchema,
-                        Function<Map<String, Object>, Object> handler, String category,
-                        String builtinHandler, boolean echoStub) {
+                        Function<Map<String, Object>, Object> function, String category,
+                        String handler, boolean echoStub) {
 
         /** 面向客户端的描述：没挂 handler 的工具必须自曝其短。 */
         String presentedDescription() {

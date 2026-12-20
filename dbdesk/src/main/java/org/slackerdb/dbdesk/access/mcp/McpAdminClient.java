@@ -49,11 +49,14 @@ public final class McpAdminClient implements AutoCloseable {
         JsonNode array = result.path("tools");
         if (array.isArray()) {
             for (JsonNode item : array) {
+                JsonNode meta = item.path("_meta");
                 tools.add(new McpTool(
                         text(item, "name"),
                         text(item, "description"),
                         object(item.path("inputSchema")),
-                        text(item, "category")));
+                        text(item, "category"),
+                        text(meta, "org.slackerdb/kind"),
+                        text(meta, "org.slackerdb/handler")));
             }
         }
         return List.copyOf(tools);
@@ -121,8 +124,13 @@ public final class McpAdminClient implements AutoCloseable {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", tool.name());
         body.put("description", tool.description());
-        body.put("inputSchema", tool.inputSchema());
+        if (tool.inputSchema() != null) {
+            body.put("inputSchema", tool.inputSchema());
+        }
         body.put("category", tool.category());
+        if (tool.handler() != null && !tool.handler().isBlank()) {
+            body.put("handler", tool.handler());
+        }
         requireOk(postJson("/mcp/registerMCPTool", body), "error.mcp.registerTool");
     }
 

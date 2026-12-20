@@ -157,6 +157,48 @@ image::../images/img/dbdesk-data-service-test.png[试调用]
 参数值按文本原样替换进 SQL，服务端不做转义。数据服务和 dbDesk 一样只应在受信任的内网中使用，不要把管理端口暴露给不受信任的调用方。
 ====
 
+[[dbdesk-mcp]]
+=== MCP
+
+dbserver 在管理端口上提供 MCP 服务器，AI 助手（Claude Code、Cursor 等 MCP 客户端）连上后可以查看表结构、执行 SQL、调用数据服务（协议与工具详见 <<mcp-chapter>> 一章）。菜单 **MCP** 是它的管理界面。和数据服务页一样，这个页面需要连接时填了管理端口。
+
+==== 连接 MCP 客户端
+
+页面顶部的 **连接 MCP 客户端** 展开后给出本实例的 MCP 地址（`http://<管理口>/mcp`，Streamable HTTP），以及可以直接复制的配置：Claude Code 的 `claude mcp add` 命令，和多数客户端通用的 `mcpServers` JSON。
+
+image::../images/img/dbdesk-mcp-client.png[连接 MCP 客户端]
+
+==== 工具
+
+**工具** 标签页列出客户端在 `tools/list` 里看到的全部工具：
+
+[cols="1,4",options="header"]
+|===
+| 来源 | 说明
+
+| 内置 | `run_sql`、`list_tables`、`describe_table`、`sample_rows`、`list_services`、`call_service`、`open_session`、`close_session`，始终存在，不能注销
+| 数据服务 | 每个已注册的数据服务自动对应一个工具，名字是 `svc_<服务名>_<版本>`，参数按服务 SQL 的占位符生成（见 <<mcp-service-tools>>）。在 **数据服务** 页注册、注销服务后，这里随之变化；不能在这里注销。服务端设置 `mcp_service_tools=NONE` 时这类工具不出现
+| 注册 | 在这里注册、或由 `mcp_config` 加载的工具，可以注销
+|===
+
+**实现** 列说明工具做什么：`builtin:<内置工具>`、`service:<服务名>@<版本>`，或"只回显入参"（注册时没有指定实现的工具，只用于联调）。
+
+image::../images/img/dbdesk-mcp-tools.png[MCP 工具列表]
+
+==== 注册工具
+
+数据服务已经自动成为工具，注册工具主要用来给某个服务起一个更贴切的名字、写一段给模型看的描述。点 **注册**，**实现方式** 有三种：
+
+* **调用数据服务**（默认）：在 **数据服务** 里选一个服务。选 `<服务名>@<版本>` 固定版本；只选 `<服务名>` 则每次调用取当时最高的版本。Input Schema 可以留空，按服务参数生成。
+* **内置工具**：把一个内置工具挂到新名字下，schema 用内置工具自己的。
+* **回显入参**：只把入参原样返回，必须填 Input Schema，仅用于测试客户端连通。
+
+image::../images/img/dbdesk-mcp-register.png[注册绑定数据服务的工具]
+
+注册后立刻出现在列表和客户端的 `tools/list` 里。**保存到服务端** 把注册的工具连同实现一起写回 `mcp_config`，重启后保持不变；**下载 JSON** / **加载 JSON** 用于在服务器之间迁移。选中内置或数据服务工具点 **注销** 时，状态行会提示它不能注销。
+
+**资源** 与 **服务** 两个标签页分别管理静态资源和 `/aichat` 使用的服务描述，接口见 <<mcp-chapter>> 一章。
+
 === 仪表板
 
 仪表板由多个**组件**组成，每个组件从一个**数据服务**取数（数据服务在上一节的 **数据服务** 页面注册和试调用，接口见 <<data-service>> 一章）。仪表板不直接执行 SQL。

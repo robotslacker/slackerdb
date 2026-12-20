@@ -1,3 +1,4 @@
+[[mcp-chapter]]
 == MCP
 
 === MCP 服务器
@@ -28,8 +29,12 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 |缓存 |`tools/list`、`prompts/list`、`resources/list`、`resources/read` 与
 `resources/templates/list` 都带 `ttlMs` 与 `cacheScope`。
 |`tools/list` |确定性顺序（按名字排序），以保证客户端缓存与 LLM 提示词缓存持续生效。
-|已移除的方法 |`ping` 与 `logging/setLevel` 会明确返回"已在 2026-07-28 移除"的错误，
-而不是被静默接受。`GET /sse` 端点已删除；日志级别改为按请求通过 `_meta` 指定。
+|已移除的方法 |按 `2026-07-28` 发来的 `ping` 与 `logging/setLevel` 会明确返回"已在 2026-07-28 移除"的错误，
+而不是被静默接受；存活检查改用 `server/discover`。旧修订版（走 `initialize` 握手）的客户端发 `ping` 照常回 `{}`。
+`GET /sse` 端点已删除；日志级别改为按请求通过 `_meta` 指定。
+|通知 |不带 `id` 的消息（如 `notifications/initialized`）回 `202 Accepted`，没有正文。
+|工具出错 |工具执行出错（SQL 报错、数据服务缺参数、服务不存在等）作为工具结果返回：`isError: true`，
+`content` 里是错误信息，模型能读到并自行修正。请求本身有问题（工具不存在、参数类型不对）才返回 JSON-RPC 错误 `-32602`。
 |===
 
 ==== 内置工具
@@ -50,9 +55,33 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 并带上解析后的 `schema`/`table`。
 |`sample_rows` |从表中取少量真实数据样本。
 |`list_services` |已注册的数据服务（见 *数据服务*），用于让 agent 优先使用受治理、可缓存、
-带版本的服务，而不是随手写 ad-hoc SQL。每条都会给出调用端点与其参数；服务的 SQL 文本刻意不下发。
+带版本的服务，而不是随手写 ad-hoc SQL。每条给出参数（SQL 里的全部 `${...}` 占位符，没有默认值的标 `required: true`）
+和调用它的工具名 `tool`；服务的 SQL 文本刻意不下发。
 同一份清单也可以作为资源 `slackerdb://services` 读取，因为并非所有 MCP 客户端都会消费资源。
+|`call_service` |按名字调用一个数据服务：`name`（必填）、`version`（不写取最高版本）、`parameters`（对象）、
+`bypass_cache`（`true` 时不用缓存结果）。结果与数据服务工具相同，见下节。
 |===
+
+[[mcp-service-tools]]
+==== 数据服务工具
+
+每个已注册的数据服务（见 <<data-service>>）自动成为一个 MCP 工具，模型可以直接调用，不必再写 SQL，
+也不必另外走 HTTP 接口：
+
+* **名字**：`svc_<服务名>_<版本>`，例如 `svc_sales_by_region_1.0`。规范只允许 `A-Z a-z 0-9 _ - .`，其他字符换成 `_`，
+  超过 128 个字符截断。清洗后撞名的服务只出现一次，其余的用 `call_service` 调用；名字被内置工具或注册的工具占用时同样让位。
+* **描述**：服务的 `description`，后面注明服务名、版本，以及结果可能来自缓存。
+* **参数**：`inputSchema` 由服务 SQL 里的 `${...}` 占位符生成，一律是字符串；有默认值的写进 `default`，
+  没有默认值的列入 `required`。另有 `bypass_cache`：`true` 时不用缓存结果、立即查询。
+* **结果**：`structuredContent` 为 `{service, version, columns, rows, row_count, cached, timestamp}`，
+  `rows` 是行数组，每行是列值数组；不是查询的服务给 `affected_rows`。
+* **执行**：在进程内调用，与 `GET/POST /api/<版本>/<服务名>` 是同一段执行逻辑——参数替换、结果缓存
+  （`snapshotLimit`）、`filter`、并发闸门、超时完全相同。`data_service_history=ON` 时 `API_HISTORY` 里
+  另记一行，`ClientIP` 为 `mcp`，`Path` 为 `/api/<版本>/<服务名>`。
+* **跟随注册表**：服务注册、注销、修改后，下一次 `tools/list` 就反映出来。
+
+服务很多、不想让每个都出现在工具列表里时，设置 `mcp_service_tools=NONE`（命令行 `--mcp_service_tools`）：
+只保留 `call_service`，`list_services` 的提示也改为用它调用。默认 `ALL`。
 
 由于协议级会话已不存在，跨调用状态按规范规定的方式表达：作为普通工具参数传递的**显式 handle**
 （规范自己的指导里举的动机案例就是"一个数据库事务"）。
@@ -103,7 +132,7 @@ mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 
 `saveMCPTool`、`saveMCPSource`、`saveMCPService` 同样写回 S3，规则与本地相同：单个对象只替换对应的部分，前缀下按 category 写 `<category>.service`，对象不存在时新建。多个节点共用一份定义时，后保存的会覆盖先保存的。
 
-工具条目可以绑定到内置实现，而不是挂一个回显桩：
+工具条目可以绑定到内置实现或数据服务，而不是挂一个回显桩：
 
 [source,json]
 ----
@@ -113,6 +142,21 @@ mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
   "handler": "builtin:run_sql"
 }
 ----
+
+要给数据服务起一个更贴切的工具名、写给模型看的描述，用 `service:` 绑定：
+
+[source,json]
+----
+{
+  "name": "sales_for_region",
+  "description": "Sales total of one region; pass region, e.g. East.",
+  "handler": "service:sales_by_region@1.0"
+}
+----
+
+`service:<服务名>@<版本>` 固定版本；只写 `service:<服务名>` 则每次调用取当时最高的版本。不写 `inputSchema` 时按服务当前的参数生成，
+服务改了参数也跟着变；写了就用写的。配置文件加载早于服务注册，绑定的服务暂时不存在时只告警、工具照常保留，服务注册后即可调用；
+`/mcp/registerMCPTool` 与 `/mcp/loadMCPTool` 则要求服务已经存在。
 
 可识别的 `builtin:` handler 有 `run_sql`、`list_tables`、`describe_table`、`sample_rows`、
 `open_session`、`close_session` 与 `list_services`；旧别名 `query`、`sql`、`runquery`、`tables`、
@@ -126,7 +170,7 @@ schema（含 `outputSchema`），声明因此不会与实现漂移。
 命名与保存另有两条规则。**内置工具已用的名字是保留的**：配置里这样的声明会在加载时被跳过，
 `/mcp/registerMCPTool` 与 `/mcp/loadMCPTool` 的单对象形式会以 `retCode = -1` 拒绝，数组形式则跳过该条
 ——否则 `tools/list` 会同时列出两条同名工具，而调用永远落到内置实现上。绑定关系也能安全往返：`saveMCPTool` / `dumpMCPTool` 会把
-`"handler": "builtin:<名字>"` 写回文件，因此保存后重启，工具仍然挂在真实实现上，不会退化成回显桩。
+`handler`（`builtin:<名字>` 或 `service:<服务>[@<版本>]`）写回文件，因此保存后重启，工具仍然挂在真实实现上，不会退化成回显桩。
 
 可选的 `mcp_llm_server` / `mcp_llm_key` 用于启用私有的 `/aichat` WebSocket 端点，
 它把自然语言问题路由到已注册的数据服务（`<service>:<ip>:<port>:<model>`；
@@ -206,12 +250,16 @@ java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
 
 |description |工具描述（必填）
 
-|inputSchema |入参的 JSON Schema（此处必填；从 `mcp_config` 加载的条目在声明了 `handler` 时可省略）
+|handler |工具的实现（可选）：`builtin:<内置工具>` 或 `service:<服务名>[@<版本>]`，含义同 `mcp_config`。
+绑定的服务必须已经注册；其他写法以 `retCode = -1` 拒绝。
+
+|inputSchema |入参的 JSON Schema。不写 `handler` 时必填；`builtin:` 绑定忽略它（用内置实现的 schema）；
+`service:` 绑定不写则按服务参数生成
 
 |category |工具分类（可选）；保存到目录时用作文件名
 |===
 
-由此注册的工具是回显桩：没有 `handler`，调用时只会把入参回显回来。绑定真实实现的工具来自 `mcp_config`。
+不写 `handler` 的工具是回显桩，调用时只会把入参回显回来，`tools/list` 的描述里会注明这一点。
 
 请求示例：
 
@@ -308,7 +356,7 @@ java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
 
 将 MCP 工具定义保存到配置文件。
 
-绑定到内置实现的工具会带着 `"handler": "builtin:<名字>"` 一起写回，因此加载保存后的文件仍保持绑定，
+绑定了实现的工具会带着 `handler`（`builtin:<名字>` 或 `service:<服务>[@<版本>]`）一起写回，因此加载保存后的文件仍保持绑定，
 不会退化成回显桩。
 
 [cols=",",options="header",]

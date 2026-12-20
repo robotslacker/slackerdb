@@ -144,6 +144,8 @@ public class ServerConfiguration {
     private final String default_mcp_llm_server = "";
     // MCP LLM密钥配置
     private final String default_mcp_llm_key = "";
+    // 数据服务是否各自作为 MCP 工具出现：ALL 或 NONE（NONE 时只能用 call_service 调用）
+    private final String default_mcp_service_tools = "ALL";
 
     // 默认的Unix Domain Socket文件路径（空表示不启用UDS）
     private final String default_socket = "";
@@ -219,6 +221,7 @@ public class ServerConfiguration {
     private String mcp_config;
     private String mcp_llm_server;
     private String mcp_llm_key;
+    private String mcp_service_tools;
     private String socket;
     private String quack_addr;
     private String quack_token;
@@ -271,6 +274,7 @@ public class ServerConfiguration {
         mcp_config = default_mcp_config;
         mcp_llm_server = default_mcp_llm_server;
         mcp_llm_key = default_mcp_llm_key;
+        mcp_service_tools = default_mcp_service_tools;
         data_encrypt = default_data_encrypt;
         plugins_dir = default_plugins_dir;
         socket = default_socket;
@@ -611,6 +615,13 @@ public class ServerConfiguration {
                         mcp_llm_server = this.default_mcp_llm_server;
                     } else {
                         setMcpLlmServer(entry.getValue().toString().trim());
+                    }
+                }
+                case "MCP_SERVICE_TOOLS" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        mcp_service_tools = this.default_mcp_service_tools;
+                    } else {
+                        setMcpServiceTools(entry.getValue().toString().trim());
                     }
                 }
                 case "MCP_LLM_KEY" -> {
@@ -1612,6 +1623,21 @@ public class ServerConfiguration {
     public String getPlugins_dir()
     {
         return this.plugins_dir;
+    }
+
+    /** {@code ALL}：每个数据服务都是一个 MCP 工具；{@code NONE}：只能用 {@code call_service} 调用。 */
+    public void setMcpServiceTools(String val)
+    {
+        String normalized = val == null ? "" : val.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!normalized.equals("ALL") && !normalized.equals("NONE")) {
+            throw new ServerException("Invalid mcp_service_tools [" + val + "]: expected ALL or NONE.");
+        }
+        this.mcp_service_tools = normalized;
+    }
+
+    public String getMcpServiceTools()
+    {
+        return this.mcp_service_tools;
     }
 
     public void setMcpConfig(String val)

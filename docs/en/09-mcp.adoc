@@ -1,3 +1,4 @@
+[[mcp-chapter]]
 == MCP
 
 === MCP Server
@@ -28,8 +29,14 @@ endpoint, and installed clients probe it to decide whether an SSE stream is offe
 |Caching |`tools/list`, `prompts/list`, `resources/list`, `resources/read` and `resources/templates/list`
 carry `ttlMs` and `cacheScope`.
 |`tools/list` |Deterministic (sorted by name) so client-side caches and LLM prompt caches stay effective.
-|Removed methods |`ping` and `logging/setLevel` answer with an explicit "removed in 2026-07-28" error rather
-than being silently accepted. The `GET /sse` endpoint is gone; log level is per-request via `_meta`.
+|Removed methods |`ping` and `logging/setLevel` sent under `2026-07-28` answer with an explicit "removed in
+2026-07-28" error rather than being silently accepted; use `server/discover` for liveness. A client on an older
+revision (one that uses the `initialize` handshake) still gets `{}` for `ping`. The `GET /sse` endpoint is gone;
+log level is per-request via `_meta`.
+|Notifications |A message without an `id` (such as `notifications/initialized`) gets `202 Accepted` and no body.
+|Tool errors |A tool that fails while running (an SQL error, a data service missing a parameter, an unknown
+service) returns a tool result with `isError: true` and the message in `content`, so the model can read it and
+correct itself. Only a malformed request (unknown tool, wrong argument type) is a JSON-RPC error, `-32602`.
 |===
 
 ==== Built-in tools
@@ -51,10 +58,42 @@ schema.
 result grid plus the resolved `schema`/`table`.
 |`sample_rows` |A small sample of real values from a table.
 |`list_services` |The registered data services (see *Data Service*), so an agent prefers curated, cached,
-versioned services over ad-hoc SQL. Each entry carries the endpoint and its parameters; service SQL text is
-deliberately not exposed. The same list is also available as the resource `slackerdb://services`, because not
-every MCP client consumes resources.
+versioned services over ad-hoc SQL. Each entry lists its parameters (every `${...}` placeholder in the
+SQL; those without a default are marked `required: true`) and `tool`, the name of the tool that calls it.
+Service SQL text is deliberately not exposed. The same list is also available as the resource
+`slackerdb://services`, because not every MCP client consumes resources.
+|`call_service` |Calls a data service by name: `name` (required), `version` (omit for the highest version),
+`parameters` (an object) and `bypass_cache` (`true` to skip the cached result). The result is the same as a
+data service tool's; see the next section.
 |===
+
+[[mcp-service-tools]]
+==== Data service tools
+
+Every registered data service (see <<data-service>>) is also an MCP tool, so a model calls it directly
+instead of writing SQL or going through the HTTP API:
+
+* **Name**: `svc_<service>_<version>`, for example `svc_sales_by_region_1.0`. The specification allows only
+  `A-Z a-z 0-9 _ - .`; other characters become `_`, and names longer than 128 characters are cut. When two
+  services clean up to the same name only the first is listed, and the other is reached through `call_service`;
+  a name already taken by a built-in or registered tool also gives way.
+* **Description**: the service's `description`, followed by its name and version and a note that the result
+  may come from the cache.
+* **Arguments**: the `inputSchema` is built from the `${...}` placeholders in the service SQL, all strings.
+  A parameter with a default gets it as `default`; one without a default is `required`. `bypass_cache`
+  (`true` to query now instead of using a cached result) is always there.
+* **Result**: `structuredContent` is `{service, version, columns, rows, row_count, cached, timestamp}`, where
+  `rows` is an array of rows and each row an array of column values. A service that is not a query gives
+  `affected_rows`.
+* **Execution**: in-process, through the same code as `GET/POST /api/<version>/<service>`: parameter
+  substitution, result cache (`snapshotLimit`), `filter`, the concurrency gate and timeouts all behave the same.
+  With `data_service_history=ON` the call gets its own `API_HISTORY` row with `ClientIP` `mcp` and `Path`
+  `/api/<version>/<service>`.
+* **Follows the registry**: registering, unregistering or changing a service shows in the next `tools/list`.
+
+When there are many services and you would rather not list each as a tool, set `mcp_service_tools=NONE`
+(`--mcp_service_tools` on the command line): only `call_service` remains, and the `list_services` hint points
+to it. The default is `ALL`.
 
 Because protocol-level sessions no longer exist, cross-call state is expressed the way the specification
 prescribes: as an explicit handle passed as an ordinary tool argument (the specification's own guidance
@@ -113,7 +152,7 @@ mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 object has only its section replaced, a prefix gets one `<category>.service` per category, and a missing object is
 created. When several nodes share the definitions, the last save wins.
 
-A tool entry may bind to a built-in implementation instead of being an echo stub:
+A tool entry may bind to a built-in implementation or a data service instead of being an echo stub:
 
 [source,json]
 ----
@@ -123,6 +162,23 @@ A tool entry may bind to a built-in implementation instead of being an echo stub
   "handler": "builtin:run_sql"
 }
 ----
+
+To give a data service a better tool name or a description written for the model, bind it with `service:`:
+
+[source,json]
+----
+{
+  "name": "sales_for_region",
+  "description": "Sales total of one region; pass region, e.g. East.",
+  "handler": "service:sales_by_region@1.0"
+}
+----
+
+`service:<name>@<version>` pins the version; `service:<name>` calls whatever version is highest at the time.
+Without an `inputSchema` the schema is built from the service's current parameters and follows their changes;
+with one, yours is used. The configuration is loaded before services are registered, so a binding to a service
+that does not exist yet only logs a warning and the tool stays; it works once the service is registered.
+`/mcp/registerMCPTool` and `/mcp/loadMCPTool` require the service to exist.
 
 Recognised `builtin:` handlers are `run_sql`, `list_tables`, `describe_table`, `sample_rows`,
 `list_services`, `open_session` and `close_session`; the legacy aliases `query`, `sql`, `runquery`,
@@ -139,8 +195,8 @@ skipped while loading, `/mcp/registerMCPTool` and the single-object form of `/mc
 `retCode = -1`, and the array form of `/mcp/loadMCPTool` skips that entry (`tools/list` would otherwise
 advertise two tools with the same name, and calls would always reach the built-in). And the binding survives a
 round trip: `saveMCPTool` / `dumpMCPTool` write
-`"handler": "builtin:<name>"` back into the file, so saving and restarting keeps a tool bound to its real
-implementation instead of degrading it to an echo stub.
+the `handler` (`builtin:<name>` or `service:<service>[@<version>]`) back into the file, so saving and
+restarting keeps a tool bound to its real implementation instead of degrading it to an echo stub.
 
 The optional `mcp_llm_server` / `mcp_llm_key` settings enable the private `/aichat` WebSocket endpoint,
 which routes natural-language questions to registered data services (`<service>:<ip>:<port>:<model>`;
@@ -225,13 +281,17 @@ request body:
 
 |description |tool description (required)
 
-|inputSchema |JSON Schema of the arguments (required here; a definition loaded from `mcp_config` may omit it when it declares a `handler`)
+|handler |what the tool does (optional): `builtin:<built-in tool>` or `service:<service>[@<version>]`, as in
+`mcp_config`. A bound service must already be registered; anything else is rejected with `retCode = -1`.
+
+|inputSchema |JSON Schema of the arguments. Required without a `handler`; ignored for `builtin:` (the built-in's
+schema is used); built from the service's parameters for `service:` when left out
 
 |category |tool category (optional); used as the file name when definitions are saved into a directory
 |===
 
-A tool registered here is an echo stub: it carries no `handler`, so calling it returns its arguments. Tools
-bound to real implementations come from `mcp_config`.
+A tool without a `handler` is an echo stub: calling it returns its arguments, and its description in
+`tools/list` says so.
 
 Request example:
 
@@ -329,8 +389,8 @@ Success response (200)
 
 Save MCP tool definitions to configuration file.
 
-Tools bound to a built-in implementation are written back with their `"handler": "builtin:<name>"`, so loading
-the saved file restores the binding instead of turning the tool into an echo stub.
+Bound tools are written back with their `handler` (`builtin:<name>` or `service:<service>[@<version>]`), so
+loading the saved file restores the binding instead of turning the tool into an echo stub.
 
 [cols=",",options="header",]
 |===

@@ -187,6 +187,48 @@ Parameter values are substituted into the SQL as text; the server does not escap
 services belong on a trusted internal network. Do not expose the management port to untrusted callers.
 ====
 
+[[dbdesk-mcp]]
+=== MCP
+
+dbserver runs an MCP server on the management port. An AI assistant (an MCP client such as Claude Code or Cursor) connected to it can look at tables, run SQL and call data services (see <<mcp-chapter>> for the protocol and tools). The **MCP** menu is its management page. Like the data services page, it needs a connection with a management port.
+
+==== Connecting an MCP client
+
+**Connect an MCP client** at the top of the page expands to show this instance's MCP endpoint (`http://<management port>/mcp`, Streamable HTTP) and configuration to copy: the `claude mcp add` command for Claude Code, and the `mcpServers` JSON most other clients use.
+
+image::../images/img/dbdesk-mcp-client.png[Connecting an MCP client]
+
+==== Tools
+
+The **Tools** tab lists every tool a client sees in `tools/list`:
+
+[cols="1,4",options="header"]
+|===
+| Source | Meaning
+
+| Built-in | `run_sql`, `list_tables`, `describe_table`, `sample_rows`, `list_services`, `call_service`, `open_session` and `close_session`. Always present; cannot be unregistered
+| Data service | Each registered data service is a tool named `svc_<service>_<version>`, with arguments built from the placeholders in its SQL (see <<mcp-service-tools>>). Registering or unregistering a service on the **Data services** page changes this list; these cannot be unregistered here. With `mcp_service_tools=NONE` on the server they are not listed
+| Registered | Tools registered here or loaded from `mcp_config`; these can be unregistered
+|===
+
+The **Does** column shows what a tool does: `builtin:<built-in tool>`, `service:<service>@<version>`, or "Echo only" for a tool registered without an implementation (useful only for testing a client).
+
+image::../images/img/dbdesk-mcp-tools.png[MCP tool list]
+
+==== Registering a tool
+
+Data services are tools already; registering one is mostly for giving a service a better name and a description written for the model. Click **Register** and choose the **Implementation**:
+
+* **Call a data service** (default): pick a service under **Data service**. `<service>@<version>` pins the version; `<service>` alone calls whatever version is highest at the time. Input Schema can stay empty; it is built from the service's parameters.
+* **Built-in tool**: puts a built-in tool under a new name, with the built-in's own schema.
+* **Echo arguments**: returns its arguments unchanged. Input Schema is required. Only for testing a client connection.
+
+image::../images/img/dbdesk-mcp-register.png[Registering a tool bound to a data service]
+
+The tool shows up in the list and in clients' `tools/list` right away. **Save to server** writes registered tools, with their implementation, back to `mcp_config`, so they survive a restart; **Download JSON** / **Load JSON** move them between servers. Selecting a built-in or data service tool and clicking **Unregister** shows in the status line that it cannot be unregistered.
+
+The **Resources** and **Services** tabs manage static resources and the service descriptions used by `/aichat`; their endpoints are described in <<mcp-chapter>>.
+
 === Dashboards
 
 A dashboard is made of **widgets**, and each widget fetches from a **data service** (registered and test-called on the **Data services** page above; API in <<data-service>>). Dashboards never run SQL directly.

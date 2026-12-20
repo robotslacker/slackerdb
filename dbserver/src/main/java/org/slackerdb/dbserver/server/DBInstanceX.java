@@ -257,6 +257,23 @@ public class DBInstanceX {
             this.sqlReplServer = new SqlReplServer(dbInstance, this.managementApp, dbInstance.logger);
             this.mcpServer = new McpServer(dbInstance, this.managementApp, dbInstance.logger);
             this.mcpServer.setServiceSupplier(this.apiService::describeRegisteredServices);
+            this.mcpServer.setServiceCaller(this.apiService);
+            // MCP 在进程内调用数据服务，不经过上面的路由钩子；数据服务历史打开时单独记一行，客户端记为 mcp
+            this.apiService.setServiceCallListener((method, path, body, headers, startedAt, result, cached, rows) -> {
+                if (!serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
+                    return;
+                }
+                long historyId = this.backendApiHistoryId.incrementAndGet();
+                LocalDateTime startTime = LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(startedAt), java.time.ZoneId.systemDefault());
+                this.apiHistoryList.offer(new APIHistoryRecord("INSERT", historyId, ProcessHandle.current().pid(),
+                        "mcp", startTime, null, method, path, headers, body, 0, false, 0, null));
+                String error = result.body() == null || result.body().getIntValue("retCode", -1) == 0
+                        ? null : result.body().getString("retMsg");
+                this.apiHistoryList.offer(new APIHistoryRecord("UPDATE", historyId, 0, null, null,
+                        LocalDateTime.now(), null, null, null, null, rows, cached, result.status(), error));
+            });
+            this.mcpServer.setServiceToolsEnabled(!"NONE".equals(serverConfiguration.getMcpServiceTools()));
 
             mcpServer.run();
             this.sqlReplServer.run();

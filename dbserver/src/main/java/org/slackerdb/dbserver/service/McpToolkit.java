@@ -85,6 +85,7 @@ final class McpToolkit {
         specs.add(describeTableSpec());
         specs.add(sampleRowsSpec());
         specs.add(listServicesSpec());
+        specs.add(callServiceSpec());
         specs.sort((a, b) -> a.name().compareTo(b.name()));
         return specs;
     }
@@ -221,11 +222,40 @@ final class McpToolkit {
                 "hint", prop("string", "How to call a matching service (advisory, optional).")
         ), List.of("services", "row_count"));
         return new ToolSpec("list_services",
-                "List the registered data services: parameterized SQL exposed as named, cached, versioned "
-                        + "HTTP endpoints. Prefer a matching service over writing ad-hoc SQL — these are the "
-                        + "curated, governed queries for this database. Each entry carries the endpoint to call "
-                        + "and the parameters it accepts.",
+                "List the registered data services: parameterized SQL published as named, cached, versioned "
+                        + "queries. Prefer a matching service over writing ad-hoc SQL — these are the curated "
+                        + "queries for this database. Each entry gives the tool that calls it (or use "
+                        + "call_service) and its parameters, with the required ones marked.",
                 input, output);
+    }
+
+    /** {@code call_service}：按名字调用任意数据服务，给服务很多或客户端不刷新工具列表的情况用。 */
+    private ToolSpec callServiceSpec() {
+        JSONObject input = schema(Map.of(
+                "name", prop("string", "Service name, as list_services gives it."),
+                "version", prop("string", "Service version. Omit to call the highest version."),
+                "parameters", Map.of("type", "object", "description",
+                        "Service parameters by name. Values are substituted into the service's SQL as text."),
+                "bypass_cache", prop("boolean", "Run the query now instead of returning a cached result. "
+                        + "Default false.")
+        ), List.of("name"));
+        return new ToolSpec("call_service",
+                "Call a registered data service by name and return its result. Use list_services to find "
+                        + "services and their parameters. Results may come from the service's cache.",
+                input, serviceOutputSchema());
+    }
+
+    static JSONObject serviceOutputSchema() {
+        return schema(Map.of(
+                "service", prop("string", "Service name."),
+                "version", prop("string", "Service version that ran."),
+                "columns", arrayOf(prop("string", "Column name")),
+                "rows", Map.of("type", "array", "description", "Result rows, each an array of column values."),
+                "row_count", prop("integer", "Number of rows returned."),
+                "affected_rows", prop("integer", "Rows changed, for a service that is not a query."),
+                "cached", prop("boolean", "True when the result came from the service's cache."),
+                "timestamp", prop("string", "When the result was queried.")
+        ), List.of("service", "version"));
     }
 
     // ------------------------------------------------------------ 工具执行
@@ -245,6 +275,7 @@ final class McpToolkit {
             case "describe_table" -> describeTable(args);
             case "sample_rows" -> sampleRows(args);
             case "list_services" -> listServices(args);
+            case "call_service" -> callServiceTool(args);
             default -> throw new McpProtocol.McpParamException("Unknown tool: " + name);
         };
     }
@@ -645,6 +676,153 @@ final class McpToolkit {
         throw new McpProtocol.McpParamException("Unknown resource URI: " + uri);
     }
 
+    /** 进程内调用数据服务；由 {@link McpServer} 注入（来自 {@link APIService#callService}）。 */
+    interface ServiceCaller {
+        APIService.ServiceCallResult call(String name, String version, Map<String, ?> arguments, boolean bypassCache);
+    }
+
+    private ServiceCaller serviceCaller = (name, version, arguments, bypassCache) ->
+            new APIService.ServiceCallResult(null, null, null, 404, null);
+    private boolean serviceToolsEnabled = true;
+
+    void setServiceCaller(ServiceCaller caller) {
+        this.serviceCaller = caller;
+    }
+
+    void setServiceToolsEnabled(boolean enabled) {
+        this.serviceToolsEnabled = enabled;
+    }
+
+    static final String SERVICE_TOOL_PREFIX = "svc_";
+    private static final int MAX_TOOL_NAME_LENGTH = 128;
+
+    /** 服务工具名：{@code svc_<名字>_<版本>}，规范只允许 {@code [A-Za-z0-9_.-]}，其余字符换成 {@code _}。 */
+    static String serviceToolName(String name, String version) {
+        String sanitized = (SERVICE_TOOL_PREFIX + name + "_" + version).replaceAll("[^A-Za-z0-9_.-]", "_");
+        return sanitized.length() > MAX_TOOL_NAME_LENGTH ? sanitized.substring(0, MAX_TOOL_NAME_LENGTH) : sanitized;
+    }
+
+    /**
+     * 作为工具出现的数据服务：工具名 → 服务描述（按服务名排序）。
+     * 两个服务清洗后同名时先到者留下；{@code mcp_service_tools=NONE} 时为空。
+     */
+    Map<String, Map<String, Object>> serviceTools() {
+        Map<String, Map<String, Object>> tools = new LinkedHashMap<>();
+        if (!serviceToolsEnabled) {
+            return tools;
+        }
+        for (Map<String, Object> service : servicesSupplier.get()) {
+            String toolName = serviceToolName(String.valueOf(service.get("name")), String.valueOf(service.get("version")));
+            if (tools.putIfAbsent(toolName, service) != null) {
+                logger.debug("[SERVER][MCP    ] service {}@{} maps to tool name [{}] already taken; "
+                        + "reachable through call_service", service.get("name"), service.get("version"), toolName);
+            }
+        }
+        return tools;
+    }
+
+    /** 一个数据服务对应的工具定义。 */
+    static ToolSpec serviceToolSpec(String toolName, Map<String, Object> service) {
+        Object description = service.get("description");
+        String text = (description == null || String.valueOf(description).isBlank()
+                || "NO DESCRIPTION.".equals(String.valueOf(description))
+                ? "" : String.valueOf(description).trim() + " ")
+                + "(Data service " + service.get("name") + ", version " + service.get("version")
+                + ". The result may come from the service's cache; pass bypass_cache=true for fresh data.)";
+        return new ToolSpec(toolName, text, serviceInputSchema(service), serviceOutputSchema());
+    }
+
+    /** 由服务的参数生成 {@code inputSchema}：一律是字符串；没有默认值的必填。 */
+    @SuppressWarnings("unchecked")
+    static JSONObject serviceInputSchema(Map<String, Object> service) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        List<String> required = new ArrayList<>();
+        Object parameters = service.get("parameters");
+        if (parameters instanceof List<?> list) {
+            for (Object item : list) {
+                Map<String, Object> parameter = (Map<String, Object>) item;
+                String name = String.valueOf(parameter.get("name"));
+                Map<String, Object> property = new LinkedHashMap<>();
+                property.put("type", "string");
+                Object defaultValue = parameter.get("default");
+                if (defaultValue != null) {
+                    property.put("default", String.valueOf(defaultValue));
+                    property.put("description", "Optional. Default: " + defaultValue);
+                } else {
+                    property.put("description", "Required.");
+                    required.add(name);
+                }
+                properties.put(name, property);
+            }
+        }
+        properties.put("bypass_cache", prop("boolean", "Run the query now instead of returning a cached "
+                + "result. Default false."));
+        return schema(properties, required);
+    }
+
+    /** 服务工具的调用：参数里除 {@code bypass_cache} 外都是服务参数。 */
+    JSONObject callServiceTool(String serviceName, String version, JSONObject arguments) {
+        JSONObject args = arguments == null ? new JSONObject() : new JSONObject(arguments);
+        Object bypass = args.remove("bypass_cache");
+        boolean bypassCache = bypass != null && Boolean.parseBoolean(String.valueOf(bypass));
+        return callService(serviceName, version, args, bypassCache);
+    }
+
+    private JSONObject callServiceTool(JSONObject args) {
+        String name = McpProtocol.requireString(args, "name");
+        String version = McpProtocol.optionalString(args, "version");
+        Object parameters = args.get("parameters");
+        if (parameters != null && !(parameters instanceof Map)) {
+            throw new McpProtocol.McpParamException("parameters must be an object");
+        }
+        JSONObject values = parameters == null ? new JSONObject() : JSONObject.from(parameters);
+        Object bypass = args.get("bypass_cache");
+        return callService(name, version, values, bypass != null && Boolean.parseBoolean(String.valueOf(bypass)));
+    }
+
+    /**
+     * 调用服务并整理成工具结果。服务不存在、缺参数、SQL 出错都抛 {@link ServiceCallException}，
+     * 由协议层变成 {@code isError} 结果。
+     */
+    JSONObject callService(String name, String version, Map<String, ?> parameters, boolean bypassCache) {
+        APIService.ServiceCallResult call = serviceCaller.call(name, version, parameters, bypassCache);
+        if (!call.found()) {
+            throw new ServiceCallException("Unknown data service: " + name
+                    + (version == null || version.isBlank() ? "" : " version " + version)
+                    + ". Use list_services to see the registered services.");
+        }
+        JSONObject body = call.body() == null ? new JSONObject() : call.body();
+        if (call.status() != 200 || body.getIntValue("retCode", -1) != 0) {
+            String message = body.getString("retMsg");
+            throw new ServiceCallException("Data service " + call.name() + " version " + call.version() + " failed: "
+                    + (message == null || message.isBlank() ? "HTTP status " + call.status() : message));
+        }
+        JSONObject result = new JSONObject();
+        result.put("service", call.name());
+        result.put("version", call.version());
+        JSONObject data = body.getJSONObject("data");
+        if (data != null) {
+            JSONArray rows = data.getJSONArray("dataset");
+            result.put("columns", data.getJSONArray("columnNames"));
+            result.put("rows", rows == null ? new JSONArray() : rows);
+            result.put("row_count", rows == null ? 0 : rows.size());
+        } else if (body.containsKey("affectedRows")) {
+            result.put("affected_rows", body.get("affectedRows"));
+        }
+        result.put("cached", body.getBooleanValue("cached"));
+        if (body.getString("timestamp") != null) {
+            result.put("timestamp", body.getString("timestamp"));
+        }
+        return result;
+    }
+
+    /** 服务调用失败：属于工具执行错误，不是请求格式错误。 */
+    static final class ServiceCallException extends RuntimeException {
+        ServiceCallException(String message) {
+            super(message);
+        }
+    }
+
     /** 由 {@link McpServer} 注入已注册服务列表（来自 APIService），避免两条注册表。 */
     private java.util.function.Supplier<List<Map<String, Object>>> servicesSupplier = List::of;
 
@@ -661,6 +839,7 @@ final class McpToolkit {
     private JSONObject listServices(JSONObject args) throws Exception {
         String category = McpProtocol.optionalString(args, "category");
         JSONArray services = new JSONArray();
+        Map<String, Map<String, Object>> tools = serviceTools();
         for (Map<String, Object> service : servicesSupplier.get()) {
             if (category != null) {
                 Object serviceCategory = service.get("category");
@@ -668,24 +847,43 @@ final class McpToolkit {
                     continue;
                 }
             }
-            services.add(service);
+            services.add(withTool(service, tools));
         }
         JSONObject result = new JSONObject();
         result.put("services", services);
         result.put("row_count", services.size());
-        result.put("hint", "Call a matching service through the Data Service HTTP API "
-                + "(GET/POST <endpoint> with the listed parameters) instead of writing ad-hoc SQL.");
+        result.put("hint", callHint());
         return result;
+    }
+
+    /** 给服务描述补上调用它的工具名（服务工具关闭或撞名时只能用 call_service）。 */
+    private static Map<String, Object> withTool(Map<String, Object> service, Map<String, Map<String, Object>> tools) {
+        Map<String, Object> item = new LinkedHashMap<>(service);
+        String toolName = serviceToolName(String.valueOf(service.get("name")), String.valueOf(service.get("version")));
+        Map<String, Object> owner = tools.get(toolName);
+        if (owner == service || (owner != null && owner.equals(service))) {
+            item.put("tool", toolName);
+        }
+        return item;
+    }
+
+    private String callHint() {
+        return serviceToolsEnabled
+                ? "Call a matching service with its tool (the 'tool' field), or with call_service "
+                        + "(name, version, parameters), instead of writing ad-hoc SQL."
+                : "Call a matching service with call_service (name, version, parameters) instead of writing "
+                        + "ad-hoc SQL.";
     }
 
     JSONObject servicesAsJson() {
         JSONArray services = new JSONArray();
+        Map<String, Map<String, Object>> tools = serviceTools();
         for (Map<String, Object> service : servicesSupplier.get()) {
-            services.add(service);
+            services.add(withTool(service, tools));
         }
         JSONObject result = new JSONObject();
         result.put("services", services);
-        result.put("hint", "Call these through the Data Service HTTP API; they are cached and versioned.");
+        result.put("hint", callHint());
         return result;
     }
 

@@ -4,6 +4,7 @@ import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.confirmdialog.ConfirmDialog;
+import com.vaadin.flow.component.details.Details;
 import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.html.H2;
@@ -64,12 +65,32 @@ public class McpView extends VerticalLayout {
         tabs.add(I18n.t("mcp.tab.services"), services);
         tabs.setSelectedIndex(0);
 
-        add(title, endpoint, tabs);
+        add(title, endpoint, clientSetup(ConnectionManager.current().managementUrl()), tabs);
         setFlexGrow(1, tabs);
 
         tools.init();
         resources.init();
         services.init();
+    }
+
+    /** 本实例的 MCP 地址，以及在常见客户端里怎么配置（可复制）。 */
+    static Details clientSetup(String managementUrl) {
+        String base = managementUrl == null ? "" : managementUrl.replaceAll("/+$", "");
+        String url = base + "/mcp";
+        TextArea snippet = new TextArea();
+        snippet.setId("mcp-client-config");
+        snippet.setReadOnly(true);
+        snippet.setWidthFull();
+        snippet.setValue(I18n.t("mcp.client.claudeCode") + "\n"
+                + "claude mcp add --transport http slackerdb " + url + "\n\n"
+                + I18n.t("mcp.client.json") + "\n"
+                + "{\n  \"mcpServers\": {\n    \"slackerdb\": { \"type\": \"http\", \"url\": \"" + url + "\" }\n  }\n}");
+        Span hint = new Span(I18n.t("mcp.client.hint", url));
+        hint.setId("mcp-client-url");
+        Details details = new Details(I18n.t("mcp.client.title"), new VerticalLayout(hint, snippet));
+        details.setId("mcp-client");
+        details.setWidthFull();
+        return details;
     }
 
     /** 三个面板共用的工具栏、加载/保存/下载/注销逻辑。 */
@@ -149,14 +170,26 @@ public class McpView extends VerticalLayout {
 
         protected abstract String save() throws Exception;
 
+        /** 不能注销时返回原因（直接显示），能注销返回 {@code null}。 */
+        protected String unregisterBlocked(T item) {
+            return null;
+        }
+
         protected final void refresh() {
+            refresh(null);
+        }
+
+        /**
+         * 重新加载列表。{@code message} 是刚完成的操作（已注册、已注销……）：刷新成功时显示它和条数，
+         * 而不是被条数盖掉。
+         */
+        protected final void refresh(String message) {
             status.setText(I18n.t("common.loading"));
             try {
                 List<T> items = loadItems();
                 grid.setItems(items);
-                status.setText(items.isEmpty()
-                        ? I18n.t("common.empty")
-                        : I18n.t("mcp.count", items.size()));
+                String count = items.isEmpty() ? I18n.t("common.empty") : I18n.t("mcp.count", items.size());
+                status.setText(message == null ? count : message + " · " + count);
             } catch (Exception e) {
                 grid.setItems(List.of());
                 status.setText(I18n.t("mcp.error.loadFailed", I18n.message(e)));
@@ -174,8 +207,7 @@ public class McpView extends VerticalLayout {
                     String raw = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
                     loadJson(raw);
                     dialog.close();
-                    status.setText(I18n.t("mcp.loaded"));
-                    refresh();
+                    refresh(I18n.t("mcp.loaded"));
                 } catch (IOException e) {
                     dialogStatus.setText(I18n.t("mcp.error.readFileFailed", I18n.message(e)));
                 } catch (Exception e) {
@@ -218,6 +250,11 @@ public class McpView extends VerticalLayout {
                 status.setText(I18n.t("mcp.unregister.required"));
                 return;
             }
+            String blocked = unregisterBlocked(selected);
+            if (blocked != null) {
+                status.setText(blocked);
+                return;
+            }
             ConfirmDialog dialog = new ConfirmDialog();
             dialog.setHeader(I18n.t("mcp.unregister.title"));
             dialog.setText(itemLabel(selected));
@@ -228,8 +265,7 @@ public class McpView extends VerticalLayout {
             dialog.addConfirmListener(event -> {
                 try {
                     unregister(selected);
-                    status.setText(I18n.t("mcp.unregistered", itemLabel(selected)));
-                    refresh();
+                    refresh(I18n.t("mcp.unregistered", itemLabel(selected)));
                 } catch (Exception e) {
                     status.setText(I18n.t("mcp.error.unregisterFailed", I18n.message(e)));
                 }
@@ -246,7 +282,12 @@ public class McpView extends VerticalLayout {
 
     private static final class McpToolsPanel extends McpPanel<McpTool> {
 
+        private static final String IMPL_SERVICE = "service";
+        private static final String IMPL_BUILTIN = "builtin";
+        private static final String IMPL_ECHO = "echo";
+
         private final ObjectMapper json = new ObjectMapper();
+        private List<McpTool> current = List.of();
 
         McpToolsPanel() {
             super("mcp-tools");
@@ -255,20 +296,48 @@ public class McpView extends VerticalLayout {
         @Override
         protected void configureGrid() {
             grid.addColumn(McpTool::name).setHeader(I18n.t("mcp.column.name")).setAutoWidth(true);
-            grid.addColumn(McpTool::description).setHeader(I18n.t("mcp.column.description")).setAutoWidth(true);
+            grid.addColumn(McpToolsPanel::kindLabel).setHeader(I18n.t("mcp.column.kind")).setAutoWidth(true);
+            grid.addColumn(McpToolsPanel::handlerLabel).setHeader(I18n.t("mcp.column.handler")).setAutoWidth(true);
+            grid.addColumn(McpTool::description).setHeader(I18n.t("mcp.column.description"))
+                    .setWidth("360px").setFlexGrow(1);
             grid.addColumn(McpTool::category).setHeader(I18n.t("mcp.column.category")).setAutoWidth(true);
             grid.addColumn(tool -> tool.inputSchema() == null ? "" : String.valueOf(tool.inputSchema()))
-                    .setHeader(I18n.t("mcp.column.inputSchema")).setAutoWidth(true);
+                    .setHeader(I18n.t("mcp.column.inputSchema")).setWidth("240px");
+        }
+
+        private static String kindLabel(McpTool tool) {
+            if (tool.kind() == null) {
+                return "";
+            }
+            return switch (tool.kind()) {
+                case McpTool.KIND_BUILTIN -> I18n.t("mcp.kind.builtin");
+                case McpTool.KIND_SERVICE -> I18n.t("mcp.kind.service");
+                case McpTool.KIND_CUSTOM -> I18n.t("mcp.kind.custom");
+                default -> tool.kind();
+            };
+        }
+
+        private static String handlerLabel(McpTool tool) {
+            if (tool.handler() == null) {
+                return "";
+            }
+            return IMPL_ECHO.equals(tool.handler()) ? I18n.t("mcp.handler.echo") : tool.handler();
         }
 
         @Override
         protected List<McpTool> loadItems() throws Exception {
-            return client.tools();
+            current = client.tools();
+            return current;
         }
 
         @Override
         protected String itemLabel(McpTool item) {
             return item.name();
+        }
+
+        @Override
+        protected String unregisterBlocked(McpTool item) {
+            return item.removable() ? null : I18n.t("mcp.unregister.notCustom", item.name());
         }
 
         @Override
@@ -283,6 +352,20 @@ public class McpView extends VerticalLayout {
             TextArea description = new TextArea(I18n.t("mcp.field.description"));
             description.setId("mcp-tool-description");
             description.setWidthFull();
+
+            ComboBox<String> implementation = new ComboBox<>(I18n.t("mcp.field.implementation"));
+            implementation.setId("mcp-tool-impl");
+            implementation.setItems(IMPL_SERVICE, IMPL_BUILTIN, IMPL_ECHO);
+            implementation.setItemLabelGenerator(value -> switch (value) {
+                case IMPL_SERVICE -> I18n.t("mcp.impl.service");
+                case IMPL_BUILTIN -> I18n.t("mcp.impl.builtin");
+                default -> I18n.t("mcp.impl.echo");
+            });
+            implementation.setWidth("220px");
+            ComboBox<String> target = new ComboBox<>();
+            target.setId("mcp-tool-target");
+            target.setWidth("320px");
+
             TextArea inputSchema = new TextArea(I18n.t("mcp.field.inputSchema"));
             inputSchema.setId("mcp-tool-schema");
             inputSchema.setWidthFull();
@@ -290,18 +373,61 @@ public class McpView extends VerticalLayout {
             Span dialogStatus = new Span();
             dialogStatus.setId("mcp-tool-dialog-status");
 
+            List<String> builtins = current.stream()
+                    .filter(tool -> McpTool.KIND_BUILTIN.equals(tool.kind()))
+                    .map(McpTool::name).sorted().toList();
+            implementation.addValueChangeListener(event -> {
+                String value = event.getValue();
+                target.clear();
+                dialogStatus.setText("");
+                if (IMPL_SERVICE.equals(value)) {
+                    target.setLabel(I18n.t("mcp.field.service"));
+                    target.setItems(serviceTargets(dialogStatus));
+                    target.setVisible(true);
+                    inputSchema.setVisible(true);
+                    inputSchema.setLabel(I18n.t("mcp.field.inputSchema.optional"));
+                } else if (IMPL_BUILTIN.equals(value)) {
+                    target.setLabel(I18n.t("mcp.field.builtin"));
+                    target.setItems(builtins);
+                    target.setVisible(true);
+                    inputSchema.setVisible(false);
+                } else {
+                    target.setVisible(false);
+                    inputSchema.setVisible(true);
+                    inputSchema.setLabel(I18n.t("mcp.field.inputSchema"));
+                }
+            });
+            implementation.setValue(IMPL_SERVICE);
+            target.addValueChangeListener(event -> dialogStatus.setText(""));
+
             Button submit = new Button(I18n.t("mcp.register"), event -> {
                 try {
-                    JsonNode schema = json.readTree(inputSchema.getValue());
-                    if (!schema.isObject()) {
-                        throw new IllegalArgumentException(I18n.t("mcp.error.schemaNotObject"));
+                    String impl = implementation.getValue();
+                    String handler = null;
+                    Object schema = null;
+                    if (IMPL_SERVICE.equals(impl) || IMPL_BUILTIN.equals(impl)) {
+                        if (target.getValue() == null || target.getValue().isBlank()) {
+                            throw new IllegalArgumentException(I18n.t(IMPL_SERVICE.equals(impl)
+                                    ? "mcp.error.serviceRequired" : "mcp.error.builtinRequired"));
+                        }
+                        handler = impl + ":" + target.getValue();
                     }
-                    client.registerTool(new McpTool(
-                            name.getValue(), description.getValue(),
-                            json.convertValue(schema, Object.class), category.getValue()));
+                    if (!IMPL_BUILTIN.equals(impl)) {
+                        String text = inputSchema.getValue();
+                        if (text != null && !text.isBlank()) {
+                            JsonNode parsed = json.readTree(text);
+                            if (!parsed.isObject()) {
+                                throw new IllegalArgumentException(I18n.t("mcp.error.schemaNotObject"));
+                            }
+                            schema = json.convertValue(parsed, Object.class);
+                        } else if (IMPL_ECHO.equals(impl)) {
+                            throw new IllegalArgumentException(I18n.t("mcp.error.schemaRequired"));
+                        }
+                    }
+                    client.registerTool(new McpTool(name.getValue(), description.getValue(), schema,
+                            category.getValue(), McpTool.KIND_CUSTOM, handler));
                     dialog.close();
-                    status.setText(I18n.t("mcp.registered", name.getValue()));
-                    refresh();
+                    refresh(I18n.t("mcp.registered", name.getValue()));
                 } catch (Exception e) {
                     dialogStatus.setText(I18n.t("mcp.error.registerFailed", I18n.message(e)));
                 }
@@ -309,9 +435,33 @@ public class McpView extends VerticalLayout {
             submit.setId("mcp-tool-submit");
             submit.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
             Button cancel = new Button(I18n.t("common.cancel"), event -> dialog.close());
+            HorizontalLayout binding = new HorizontalLayout(implementation, target);
+            binding.setAlignItems(Alignment.BASELINE);
             dialog.add(new VerticalLayout(new HorizontalLayout(name, category), description,
-                    inputSchema, dialogStatus, new HorizontalLayout(submit, cancel)));
+                    binding, inputSchema, dialogStatus, new HorizontalLayout(submit, cancel)));
             dialog.open();
+        }
+
+        /** 可绑定的数据服务：每个名字先给"不带版本"（调用时取最高版本），再给各个版本。 */
+        private List<String> serviceTargets(Span dialogStatus) {
+            try {
+                java.util.TreeMap<String, java.util.List<String>> byName = new java.util.TreeMap<>();
+                for (McpService service : client.services()) {
+                    byName.computeIfAbsent(service.name(), key -> new ArrayList<>()).add(service.version());
+                }
+                List<String> targets = new ArrayList<>();
+                byName.forEach((serviceName, versions) -> {
+                    targets.add(serviceName);
+                    versions.stream().sorted().forEach(version -> targets.add(serviceName + "@" + version));
+                });
+                if (targets.isEmpty()) {
+                    dialogStatus.setText(I18n.t("mcp.error.noServices"));
+                }
+                return targets;
+            } catch (Exception e) {
+                dialogStatus.setText(I18n.t("mcp.error.loadFailed", I18n.message(e)));
+                return List.of();
+            }
         }
 
         @Override
@@ -400,8 +550,7 @@ public class McpView extends VerticalLayout {
                             uri.getValue(), name.getValue(), description.getValue(), mimeType.getValue(),
                             json.convertValue(parsed, Object.class), category.getValue()));
                     dialog.close();
-                    status.setText(I18n.t("mcp.registered", uri.getValue()));
-                    refresh();
+                    refresh(I18n.t("mcp.registered", uri.getValue()));
                 } catch (Exception e) {
                     dialogStatus.setText(I18n.t("mcp.error.registerFailed", I18n.message(e)));
                 }
@@ -524,8 +673,7 @@ public class McpView extends VerticalLayout {
                             stringList(capabilities.getValue()), stringList(useCases.getValue()),
                             jsonValue(parameters.getValue()), jsonValue(examples.getValue())));
                     dialog.close();
-                    status.setText(I18n.t("mcp.registered", name.getValue()));
-                    refresh();
+                    refresh(I18n.t("mcp.registered", name.getValue()));
                 } catch (Exception e) {
                     dialogStatus.setText(I18n.t("mcp.error.registerFailed", I18n.message(e)));
                 }

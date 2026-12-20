@@ -199,7 +199,9 @@ public class MCPTest {
             JSONObject tool = tools.getJSONObject(i);
             if ("echo".equals(tool.getString("name"))) {
                 foundEcho = true;
-                assertEquals("Echo back the input text", tool.getString("description"));
+                // 没写 handler 的工具只会回显入参，tools/list 的描述里要说明这一点
+                assertTrue(tool.getString("description").startsWith("Echo back the input text"));
+                assertTrue(tool.getString("description").contains("only echoes its arguments"));
                 assertTrue(tool.containsKey("inputSchema"));
                 break;
             }

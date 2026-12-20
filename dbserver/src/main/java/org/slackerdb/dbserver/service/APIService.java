@@ -169,7 +169,7 @@ public class APIService {
     }
 
     /** 有结果集时的统一响应（缓存命中与刚刷新完走同一条路）。 */
-    private static void respondWithDataset(Context ctx, DBServiceDefinition service,
+    private static void respondWithDataset(ServiceExchange ctx, DBServiceDefinition service,
                                            Map<String, Object> data, boolean cached) {
         ctx.attribute("cached", cached);
         ctx.attribute("affectedRows", data.get("affectedRows"));
@@ -190,7 +190,7 @@ public class APIService {
      * copied straight into the body instead of being re-serialized by Jackson on every
      * request. The envelope around it only contains constant/cheap fields.
      */
-    private static void respondWithCachedEntry(Context ctx, DBServiceDefinition service,
+    private static void respondWithCachedEntry(ServiceExchange ctx, DBServiceDefinition service,
                                                CachedEntry entry, boolean cached) {
         ctx.attribute("cached", cached);
         ctx.attribute("affectedRows", entry.data().get("affectedRows"));
@@ -237,7 +237,7 @@ public class APIService {
         return Math.min(CACHE_REFRESH_WAIT_TIMEOUT_MS, remaining);
     }
 
-    private static void respondFailure(Context ctx, DBServiceDefinition service, String message) {
+    private static void respondFailure(ServiceExchange ctx, DBServiceDefinition service, String message) {
         ctx.attribute("cached", false);
         ctx.attribute("affectedRows", -1);
         ctx.json(
@@ -336,7 +336,7 @@ public class APIService {
     }
 
     private static void handleSqlQuery(
-            Context ctx,
+            ServiceExchange ctx,
             DBServiceDefinition dbServiceDefinition,
             DBDataSourcePool dbDataSourcePool,
             QueryConcurrencyGate apiQueryGate,
@@ -357,28 +357,7 @@ public class APIService {
         {
             sqlParameters = new HashMap<>();
         }
-        if (dbServiceDefinition.serviceType.equalsIgnoreCase("GET"))
-        {
-            for (String key : ctx.queryParamMap().keySet())
-            {
-                sqlParameters.put(key, ctx.queryParam(key));
-            }
-        }
-        else if (dbServiceDefinition.serviceType.equalsIgnoreCase("POST"))
-        {
-            String bodyText = ctx.body();
-            if (bodyText != null && !bodyText.isBlank())
-            {
-                JSONObject rawPostParameters = JSONObject.parseObject(bodyText);
-                if (rawPostParameters != null)
-                {
-                    for (String key : rawPostParameters.keySet())
-                    {
-                        sqlParameters.put(key, rawPostParameters.getString(key));
-                    }
-                }
-            }
-        }
+        sqlParameters.putAll(ctx.requestParameters(dbServiceDefinition.serviceType));
         long snapshotLimit;
 
         String snapshotLimitStr = ctx.header("snapshotLimit");
@@ -603,7 +582,7 @@ public class APIService {
      * <p>缓存里保存的永远是不带 filter 的原始数据；filter 只影响本次响应，
      * 既不会污染缓存，也不会阻止"只有 filter 不同"的多个服务共享同一份缓存快照。</p>
      */
-    private static void respondWithFilteredDataset(Context ctx, DBServiceDefinition service,
+    private static void respondWithFilteredDataset(ServiceExchange ctx, DBServiceDefinition service,
                                                    Map<String, Object> data, boolean cached) {
         Map<String, Object> responseData = data;
         if (service.filterProgram != null) {
@@ -1229,7 +1208,7 @@ public class APIService {
             }
             else {
                 handleSqlQuery(
-                        ctx,
+                        ServiceExchange.http(ctx),
                         dbServiceDefinition,
                         this.dbInstance.dbDataSourcePool,
                         this.dbInstance.getApiQueryGate(),
@@ -1255,7 +1234,7 @@ public class APIService {
             }
             else {
                 handleSqlQuery(
-                        ctx,
+                        ServiceExchange.http(ctx),
                         dbServiceDefinition,
                         this.dbInstance.dbDataSourcePool,
                         this.dbInstance.getApiQueryGate(),
@@ -1285,6 +1264,124 @@ public class APIService {
      *
      * @return 每个服务的名字、版本、方法、描述、参数与分类
      */
+    /** 进程内调用一个服务的结果：服务定义（找不到时为 {@code null}）、HTTP 等价状态码、响应正文。 */
+    public record ServiceCallResult(String name, String version, String method, int status, JSONObject body) {
+        public boolean found() {
+            return name != null;
+        }
+    }
+
+    /**
+     * 进程内调用一个数据服务，与 {@code /api/<版本>/<名字>} 走同一段执行逻辑：
+     * 参数替换、结果缓存、filter、并发闸门、超时都一样。供 MCP 使用。
+     *
+     * @param version            {@code null} 或空白时取该名字下版本号最高的一个
+     * @param arguments          参数；值按字符串代入，{@code null} 视为没传
+     * @param bypassCache        相当于请求头 {@code snapshotLimit: 0}
+     * @param maxExecutionTimeMs 相当于请求头 {@code maxExecutionTime}；{@code null} 表示不覆盖
+     */
+    public ServiceCallResult callService(String name, String version, Map<String, ?> arguments,
+                                         boolean bypassCache, Long maxExecutionTimeMs) {
+        DBServiceDefinition service = findService(name, version);
+        if (service == null) {
+            return new ServiceCallResult(null, null, null, 404, null);
+        }
+        long startedAt = System.currentTimeMillis();
+        Map<String, String> parameters = new HashMap<>();
+        if (arguments != null) {
+            arguments.forEach((key, value) -> {
+                if (value != null) {
+                    parameters.put(key, String.valueOf(value));
+                }
+            });
+        }
+        Map<String, String> headers = new HashMap<>();
+        if (bypassCache) {
+            headers.put("snapshotLimit", "0");
+        }
+        if (maxExecutionTimeMs != null) {
+            headers.put("maxExecutionTime", String.valueOf(maxExecutionTimeMs));
+        }
+        ServiceExchange.CapturedExchange exchange = new ServiceExchange.CapturedExchange(parameters, headers);
+        handleSqlQuery(exchange, service, this.dbInstance.dbDataSourcePool, this.dbInstance.getApiQueryGate(),
+                this.dbInstance.instanceName, queryResultCache, sessionContextMap, this.logger);
+        ServiceCallResult result = new ServiceCallResult(service.serviceName, service.serviceVersion,
+                service.serviceType, exchange.status(), exchange.body());
+        Object cached = exchange.attribute("cached");
+        Object affectedRows = exchange.attribute("affectedRows");
+        try {
+            callListener.onCall(service.serviceType, "/api/" + service.serviceVersion + "/" + service.serviceName,
+                    JSON.toJSONString(parameters), headers.toString(), startedAt, result,
+                    Boolean.TRUE.equals(cached), affectedRows instanceof Number n ? n.longValue() : 0);
+        } catch (RuntimeException e) {
+            logger.warn("[SERVER][API        ] recording an in-process service call failed", e);
+        }
+        return result;
+    }
+
+    /** 进程内调用结束时的回调：HTTP 调用由路由钩子记录历史，进程内调用（MCP）没有这些钩子，靠它补上。 */
+    public interface ServiceCallListener {
+        void onCall(String method, String path, String requestBody, String requestHeaders, long startedAt,
+                    ServiceCallResult result, boolean cached, long affectedRows);
+    }
+
+    private volatile ServiceCallListener callListener = (method, path, body, headers, startedAt, result, cached, rows) -> {
+    };
+
+    public void setServiceCallListener(ServiceCallListener listener) {
+        this.callListener = listener;
+    }
+
+    /** 按名字找服务；不给版本时取版本号最高的（GET、POST 同名同版本只会有一个）。 */
+    private DBServiceDefinition findService(String name, String version) {
+        DBServiceDefinition best = null;
+        for (DBServiceDefinition service : registeredDBService.values()) {
+            if (!service.serviceName.equals(name)) {
+                continue;
+            }
+            if (version != null && !version.isBlank()) {
+                if (service.serviceVersion.equals(version)) {
+                    return service;
+                }
+                continue;
+            }
+            if (best == null || compareVersions(service.serviceVersion, best.serviceVersion) > 0) {
+                best = service;
+            }
+        }
+        return best;
+    }
+
+    /** 版本号逐段比较：数字段按数值，其余按字符串；{@code 1.10 > 1.9}。 */
+    static int compareVersions(String left, String right) {
+        String[] a = left.split("[.\\-_]");
+        String[] b = right.split("[.\\-_]");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            String x = i < a.length ? a[i] : "";
+            String y = i < b.length ? b[i] : "";
+            int result;
+            if (x.matches("\\d+") && y.matches("\\d+")) {
+                result = new java.math.BigInteger(x).compareTo(new java.math.BigInteger(y));
+            } else {
+                result = x.compareTo(y);
+            }
+            if (result != 0) {
+                return result;
+            }
+        }
+        return 0;
+    }
+
+    /** SQL 模板里的全部占位符，按首次出现的顺序。 */
+    static List<String> placeholders(String sql) {
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        Matcher matcher = SQL_PARAMETER_PATTERN.matcher(sql == null ? "" : sql);
+        while (matcher.find()) {
+            names.add(matcher.group(1));
+        }
+        return new ArrayList<>(names);
+    }
+
     public List<Map<String, Object>> describeRegisteredServices() {
         List<Map<String, Object>> result = new ArrayList<>();
         for (DBServiceDefinition service : registeredDBService.values()) {
@@ -1303,13 +1400,24 @@ public class APIService {
             if (service.maxExecutionTime != null) {
                 item.put("max_execution_time", service.maxExecutionTime);
             }
-            if (service.parameter != null && !service.parameter.isEmpty()) {
-                List<Map<String, Object>> params = new ArrayList<>();
-                for (Map.Entry<String, String> entry : service.parameter.entrySet()) {
-                    params.add(Map.of(
-                            "name", entry.getKey(),
-                            "default", entry.getValue() == null ? "" : entry.getValue()));
+            // 参数：SQL 里的全部占位符。以前只列有默认值的参数，没有默认值的（也就是必须传的）反而不出现。
+            // 先列 SQL 里的占位符，再补上声明了默认值、SQL 里却没用到的参数。
+            List<Map<String, Object>> params = new ArrayList<>();
+            LinkedHashSet<String> names = new LinkedHashSet<>(placeholders(service.sql));
+            if (service.parameter != null) {
+                names.addAll(service.parameter.keySet());
+            }
+            for (String parameter : names) {
+                Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                entry.put("name", parameter);
+                String defaultValue = service.parameter == null ? null : service.parameter.get(parameter);
+                entry.put("required", defaultValue == null);
+                if (defaultValue != null) {
+                    entry.put("default", defaultValue);
                 }
+                params.add(entry);
+            }
+            if (!params.isEmpty()) {
                 item.put("parameters", params);
             }
             // 调用方式：让模型知道该发哪个 HTTP 请求，而不是猜

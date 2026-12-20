@@ -276,13 +276,15 @@ public class MaxExecutionTimeTest {
 
     @Test
     void mcpRunSqlSupportsPerCallMaxExecutionTime() throws Exception {
-        // 1. 20ms 覆盖 → 慢查询被中断，MCP 返回错误
+        // 1. 20ms 覆盖 → 慢查询被中断；执行出错是工具结果 isError，不是 JSON-RPC 错误
         JSONObject timeout = mcpCallTool("run_sql", args(
                 "sql", SLOW_SQL,
                 "maxExecutionTime", 20));
-        assertNotNull(timeout.getJSONObject("error"), "20ms 覆盖应中断慢查询：" + timeout);
-        assertTrue(timeout.getJSONObject("error").getString("message").contains("maximum execution time"),
-                timeout.toJSONString());
+        JSONObject timeoutResult = timeout.getJSONObject("result");
+        assertNotNull(timeoutResult, "20ms 覆盖应中断慢查询：" + timeout);
+        assertTrue(timeoutResult.getBooleanValue("isError"), timeout.toJSONString());
+        assertTrue(timeoutResult.getJSONObject("structuredContent").getString("error")
+                .contains("maximum execution time"), timeout.toJSONString());
 
         // 2. 0 = 本次不限制 → 成功
         JSONObject unlimited = mcpCallTool("run_sql", args(
@@ -301,7 +303,7 @@ public class MaxExecutionTimeTest {
                     "sql", SLOW_SQL,
                     "maxExecutionTime", 20,
                     "handle", handle));
-            assertNotNull(tiny.getJSONObject("error"), tiny.toJSONString());
+            assertTrue(tiny.getJSONObject("result").getBooleanValue("isError"), tiny.toJSONString());
 
             JSONObject probe = mcpCallTool("run_sql", args(
                     "sql", "SELECT current_setting('max_execution_time') AS v",

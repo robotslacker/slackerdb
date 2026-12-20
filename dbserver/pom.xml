@@ -190,6 +190,13 @@
             <version>6.9.2</version>
         </dependency>
 
+        <!-- 官方 MCP Java SDK：端到端测试用真实客户端连 /mcp（旧握手与 2026-07-28 两种） -->
+        <dependency>
+            <groupId>io.modelcontextprotocol.sdk</groupId>
+            <artifactId>mcp</artifactId>
+            <version>2.2.1</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Spring Boot Test (test scope, no embedded web server) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
