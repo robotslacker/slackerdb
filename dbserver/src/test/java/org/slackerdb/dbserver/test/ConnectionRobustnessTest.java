@@ -3,7 +3,6 @@ package org.slackerdb.dbserver.test;
 import io.netty.buffer.PooledByteBufAllocator;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.slackerdb.common.utils.Sleeper;
 import org.slackerdb.common.utils.Utils;
@@ -23,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * 连接层健壮性回归（代码审计 Top-10 中的 #1、#4、#6）。
@@ -86,19 +84,22 @@ public class ConnectionRobustnessTest {
         waitForSessionCount(0);
     }
 
-    @Disabled("Timing-dependent: the heavy query can exceed the 120s read timeout on slow machines (fails on Windows)")
+    /** 长查询的时长：client_timeout 的 3 倍，确保空闲检测在查询执行期间至少触发过一次。 */
+    private static final long LONG_QUERY_MILLIS = CLIENT_TIMEOUT_SECONDS * 3 * 1000L;
+
     @Test
     void queryLongerThanClientTimeoutKeepsConnection() throws Exception {
         try (RawPgClient client = new RawPgClient(dbPort, DATABASE)) {
-            client.setReadTimeoutMillis(120_000);
+            client.setReadTimeoutMillis((int) (LONG_QUERY_MILLIS + 30_000));
             long start = System.currentTimeMillis();
-            char first = client.query(
-                    "select count(*) from (select sum(a.i * b.i) from range(700000) a(i), range(700000) b(i)) t");
+            // 以前用 range(700000) × range(700000) 的笛卡尔积制造长查询，时长取决于机器：
+            // 快机器上不到 client_timeout 就结束（用例被 assume 跳过），慢机器上超过 120 秒读超时（用例失败），
+            // 所以被 @Disabled 了。DuckDB 自带的 sleep_ms 给出与机器无关的确定时长，执行期间连接上同样没有任何流量。
+            char first = client.query("select sleep_ms(" + LONG_QUERY_MILLIS + ") as s");
             long elapsed = System.currentTimeMillis() - start;
             assertEquals('T', first, "long query should return rows");
-            // 机器太快、查询没跑过超时，则用例没有意义
-            assumeTrue(elapsed > CLIENT_TIMEOUT_SECONDS * 1000L,
-                    "query finished in " + elapsed + " ms, not longer than client_timeout");
+            assertTrue(elapsed >= LONG_QUERY_MILLIS,
+                    "query finished in " + elapsed + " ms, before sleeping " + LONG_QUERY_MILLIS + " ms");
 
             // 修复前：排在长查询后面的空闲事件在这里把连接断开（并回滚会话）
             assertEquals('T', client.query("select 1"), "connection must survive a long query");
