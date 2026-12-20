@@ -86,7 +86,7 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                 return;
             } catch (SQLException | RuntimeException e) {
                 closeQuietly();
-                if (!SqlErrors.isRetryable(e) || attempt >= options.commitRetries) {
+                if (!SqlErrors.isRetryable(e) && !stateTableMissing(e) || attempt >= options.commitRetries) {
                     throw new IOException("dbflink-sinker [" + options.sinkId + "] failed to commit "
                             + committables + " into " + options.table() + " after " + (attempt + 1)
                             + " attempt(s): " + e.getMessage(), e);
@@ -97,6 +97,26 @@ final class DbFlinkGlobalCommitter implements Committer<DbFlinkCommittable> {
                 backoff = Math.min(backoff * 2, options.retryMaxBackoffMs);
             }
         }
+    }
+
+    /**
+     * The commit's connection could not see the state table it had just created with
+     * {@code CREATE TABLE IF NOT EXISTS} ("Catalog Error: Table with name ckpt_… does not exist!",
+     * seen once on DuckLake in UpsertJobTest on Windows, not reproduced). A new connection creates
+     * it again if it is really gone, so the commit is retried there like a connection failure.
+     * Safe for the same reason as every other retry: a committed staging table is dropped in the
+     * commit's transaction, so with an empty state table a replay fails as "missing" instead of
+     * writing its rows twice.
+     */
+    private boolean stateTableMissing(Throwable error) {
+        String name = StagingNames.stateTable(options.sinkId).toLowerCase(java.util.Locale.ROOT);
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            String m = t.getMessage() == null ? "" : t.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (m.contains("catalog error") && m.contains("table with name " + name + " does not exist")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return the staging tables that had already been committed */

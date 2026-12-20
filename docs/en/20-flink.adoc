@@ -667,7 +667,8 @@ Reference numbers (12-core macOS, dbserver and Flink in one process, an 8-column
 * lost connections (`08xxx`);
 * a node that cannot serve yet (`57P03`), or one fenced by a new primary (`25006`);
 * a commit whose outcome the cluster cannot confirm (`40003`), or an expired snapshot (`72000`);
-* transaction conflicts (`40001`, `Conflict on ...`, `Failed to commit DuckLake transaction`).
+* transaction conflicts (`40001`, `Conflict on ...`, `Failed to commit DuckLake transaction`);
+* the commit's connection cannot see this sink's state table (`Table with name ckpt_<sink.id> does not exist`): the retry runs on a new connection, which creates the table again.
 
 Commits are idempotent, so retries never write twice.
 

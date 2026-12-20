@@ -113,6 +113,43 @@ class GlobalCommitterTest {
         }
     }
 
+    /**
+     * The commit's connection does not see the state table (dropped here by hand; seen once on
+     * Windows/DuckLake right after the committer created it): the commit is retried on a new
+     * connection, which creates the table again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {EmbeddedSlackerDb.SINGLE, EmbeddedSlackerDb.DUCKLAKE})
+    void missingStateTableIsRetriedOnANewConnection(String mode) throws Exception {
+        try (EmbeddedSlackerDb db = EmbeddedSlackerDb.start(mode, dir)) {
+            String a = "stg_t__c1__s0__0000000a";
+            String b = "stg_t__c2__s0__0000000b";
+            db.exec("CREATE TABLE t (id BIGINT, v VARCHAR)",
+                    "CREATE SCHEMA \"__dbflink\"",
+                    "CREATE TABLE \"__dbflink\"." + a + " AS SELECT * FROM t LIMIT 0",
+                    "CREATE TABLE \"__dbflink\"." + b + " AS SELECT * FROM t LIMIT 0",
+                    "INSERT INTO \"__dbflink\"." + a + " VALUES (1, 'a'), (2, 'a')",
+                    "INSERT INTO \"__dbflink\"." + b + " VALUES (3, 'b')");
+            DbFlinkSinkOptions options = DbFlinkSink.<Object[]>builder().url(db.url()).username("main").password("")
+                    .table("t").sinkId("t").commitMaxRetries(1)
+                    .commitRetryBackoff(Duration.ofMillis(10), Duration.ofMillis(10))
+                    .converter(RecordConverter.objectArray()).build().options();
+
+            try (DbFlinkGlobalCommitter committer = new DbFlinkGlobalCommitter(options)) {
+                committer.commit(List.of(new Request(new DbFlinkCommittable(a, 2, 0, 1))));
+                db.exec("DROP TABLE \"__dbflink\".ckpt_t");
+
+                Request rb = new Request(new DbFlinkCommittable(b, 1, 0, 2));
+                committer.commit(List.of(rb));
+                assertFalse(rb.alreadyCommitted);
+                assertEquals(3, db.scalarLong("SELECT count(*) FROM t"));
+                assertEquals(0, db.stagingTables());
+                assertEquals(1, db.scalarLong("SELECT count(*) FROM \"__dbflink\".ckpt_t"),
+                        "the new state table records the second checkpoint");
+            }
+        }
+    }
+
     /** A staging table holding fewer rows than its writer copied in is never committed. */
     @ParameterizedTest
     @ValueSource(strings = {EmbeddedSlackerDb.SINGLE, EmbeddedSlackerDb.DUCKLAKE})
