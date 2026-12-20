@@ -1,4 +1,13 @@
 import org.apache.flink.api.common.functions.MapFunction;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.api.java.functions.KeySelector;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.types.Row;
+import org.apache.flink.types.RowKind;
+import org.apache.flink.util.Collector;
+import org.slackerdb.dbflink.sinker.RecordConverter;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -18,7 +27,9 @@ import java.util.Map;
  * </pre>
  *
  * Modes: {@code append} (DataStream API), {@code sql-append} (Flink SQL, connector 'slackerdb'),
- * {@code upsert} (Flink SQL {@code GROUP BY id % keys} into a table with a primary key).
+ * {@code upsert} (Flink SQL {@code GROUP BY id % keys} into a table with a primary key),
+ * {@code ds-upsert} (DataStream API: a changelog with {@link RowKind}s from keyed state, see
+ * {@link Changelog}).
  */
 public class ClusterJob {
 
@@ -64,6 +75,25 @@ public class ClusterJob {
             return;
         }
 
+        if (mode.equals("ds-upsert")) {
+            DataStream<Row> changes = ids.keyBy(new ById(keys)).process(new Changelog()).returns(Changelog.ROW)
+                    .name("changelog").uid("changelog");
+            DbFlinkSink.Builder<Row> b = DbFlinkSink.<Row>builder()
+                    .url(url).username(user).password(password)
+                    .table(table).sinkId(sinkId)
+                    .columns("k", "cnt", "total").primaryKey("k")
+                    .converter(RecordConverter.row());
+            if (maxRows != null) {
+                b.bufferFlushMaxRows(Long.parseLong(maxRows));
+            }
+            if (maxBytes != null) {
+                b.bufferFlushMaxBytes(Long.parseLong(maxBytes));
+            }
+            changes.sinkTo(b.build()).name("slackerdb").uid("slackerdb").setParallelism(writers);
+            env.execute(name);
+            return;
+        }
+
         StreamTableEnvironment t = StreamTableEnvironment.create(env);
         t.getConfig().set("pipeline.name", name);
         t.createTemporaryView("ids", ids);   // one column, f0
@@ -85,7 +115,60 @@ public class ClusterJob {
             t.executeSql("CREATE TABLE snk (k BIGINT, cnt BIGINT, total BIGINT, PRIMARY KEY (k) NOT ENFORCED)" + with);
             t.executeSql("INSERT INTO snk SELECT f0 % " + keys + ", count(*), sum(f0) FROM ids GROUP BY f0 % " + keys);
         } else {
-            throw new IllegalArgumentException("--mode must be append, sql-append or upsert");
+            throw new IllegalArgumentException("--mode must be append, sql-append, upsert or ds-upsert");
+        }
+    }
+
+    /** Key k = id % keys. */
+    static final class ById implements KeySelector<Long, Long> {
+        private static final long serialVersionUID = 1L;
+        private final long keys;
+
+        ById(long keys) {
+            this.keys = keys;
+        }
+
+        @Override
+        public Long getKey(Long id) {
+            return id % keys;
+        }
+    }
+
+    /**
+     * Per key k the count and the sum of its ids so far, kept in keyed state (exactly-once on
+     * restore), emitted as a changelog: INSERT for a new or deleted key, else UPDATE_BEFORE then
+     * UPDATE_AFTER; when the count is a multiple of 7 the key is deleted instead. The final row
+     * of k therefore depends only on its final count and sum, whatever order its ids arrived in:
+     * ClusterCheck verifies it with {@code deletes}.
+     */
+    static final class Changelog extends KeyedProcessFunction<Long, Long, Row> {
+        private static final long serialVersionUID = 1L;
+        static final TypeInformation<Row> ROW = Types.ROW_NAMED(new String[]{"k", "cnt", "total"}, Types.LONG,
+                Types.LONG, Types.LONG);
+        private transient ValueState<long[]> state;
+
+        @Override
+        public void open(org.apache.flink.api.common.functions.OpenContext context) {
+            state = getRuntimeContext().getState(new ValueStateDescriptor<>("cnt-total",
+                    org.apache.flink.api.common.typeinfo.PrimitiveArrayTypeInfo.LONG_PRIMITIVE_ARRAY_TYPE_INFO));
+        }
+
+        @Override
+        public void processElement(Long id, Context ctx, Collector<Row> out) throws Exception {
+            long k = ctx.getCurrentKey();
+            long[] s = state.value();
+            boolean present = s != null && s[0] % 7 != 0;
+            long cnt = (s == null ? 0 : s[0]) + 1;
+            long total = (s == null ? 0 : s[1]) + id;
+            if (cnt % 7 == 0) {
+                out.collect(Row.ofKind(RowKind.DELETE, k, null, null));
+            } else if (present) {
+                out.collect(Row.ofKind(RowKind.UPDATE_BEFORE, k, s[0], s[1]));
+                out.collect(Row.ofKind(RowKind.UPDATE_AFTER, k, cnt, total));
+            } else {
+                out.collect(Row.ofKind(RowKind.INSERT, k, cnt, total));
+            }
+            state.update(new long[]{cnt, total});
         }
     }
 

@@ -20,8 +20,8 @@ import java.util.List;
  * java -cp "$FLINK_CP:classes" LocalFailover.java WORKDIR MODE ROUNDS [ROWS] [RATE] [KEYS]
  * </pre>
  *
- * MODE 是 {@code append}、{@code sql-append} 或 {@code upsert}；ROWS 默认 3000000，RATE（每秒行数）默认 20000，
- * KEYS（upsert 的键数，{@code GROUP BY id % KEYS}）默认 1000。
+ * MODE 是 {@code append}、{@code sql-append}、{@code upsert} 或 {@code ds-upsert}；ROWS 默认 3000000，
+ * RATE（每秒行数）默认 20000，KEYS（upsert 的键数，键是 {@code id % KEYS}）默认 1000。
  * 环境变量：{@code NODE_CP}（dbserver 的运行 classpath）、{@code FLINK_CP}（dbflink-sinker 的测试 classpath，
  * 含 Flink 本地运行所需的包）、{@code CLASSES}（编译好的 ClusterJob / ClusterCheck）、{@code MORAINE_EXT}。
  * 用法见同目录 README.md。

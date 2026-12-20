@@ -4,7 +4,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `ClusterJob.java` | Flink 作业：id 1..N 的序列（可限速）写进 SlackerDB，模式 `append`（DataStream）、`sql-append`（Flink SQL）、`upsert`（`GROUP BY id % keys`） |
+| `ClusterJob.java` | Flink 作业：id 1..N 的序列（可限速）写进 SlackerDB，模式 `append`（DataStream）、`sql-append`（Flink SQL）、`upsert`（Flink SQL `GROUP BY id % keys`）、`ds-upsert`（DataStream：按键的状态生成带 RowKind 的变更流，计数为 7 的倍数时删除该键） |
 | `ClusterCheck.java` | `prepare` 建目标表并清掉这个 sink.id 的提交记录；`verify` 在作业结束后精确核对行数、各列的和、逐行内容、遗留暂存表和状态表；`sql` 执行任意 SQL 并打印结果 |
 | `chaos.sh` | 经 ssh 按随机时间 `kill -9` 集群节点 |
 
@@ -20,7 +20,8 @@ mkdir -p classes && javac -proc:none -d classes -cp "$FLINK_HOME/lib/*" *.java &
 `ClusterJob` 在 Flink 本地环境（另一个 JVM，并行度 4，checkpoint 5 秒）里限速写入，期间主节点轮流：
 奇数轮 `kill -9`（之后重启为成员），偶数轮 `SIGSTOP` 9 秒（租约过期后被另一个节点接替）。
 作业的 URL 列出两个节点（`loadBalanceHosts=true`），作业结束后 `ClusterCheck verify` 核对 exactly-once，打印 `RESULT PASS` 或 `RESULT FAIL`。
-模式是 `append`、`sql-append` 或 `upsert`（`GROUP BY id % keys` 写进有主键的表）；upsert 时“已提交行数”是键的个数。
+模式是 `append`、`sql-append`、`upsert`（Flink SQL `GROUP BY id % keys` 写进有主键的表）或 `ds-upsert`（DataStream API，INSERT / UPDATE_BEFORE / UPDATE_AFTER / DELETE；每个键在计数为 7 的倍数时被删除，之后再插入，verify 要求最终计数是 7 的倍数的键不存在）；upsert 时“已提交行数”是键的个数。
+`ds-upsert` 的行数要让一部分键最终被删掉：键的最终计数是行数 / 键数的上下取整，例如 6350000 行、100000 个键时一半是 63（删除）、一半是 64。
 
 ```bash
 cd ~/work/slackerdb
@@ -33,6 +34,7 @@ mkdir -p /tmp/ct-classes && javac -proc:none -d /tmp/ct-classes -cp "$FLINK_CP" 
 NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) append 6 6000000 25000
 NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) sql-append 6 6000000 25000
 NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) upsert 6 6000000 25000 100000
+NODE_CP=$NODE_CP FLINK_CP=$FLINK_CP CLASSES=/tmp/ct-classes java -cp "$FLINK_CP" LocalFailover.java $(mktemp -d) ds-upsert 6 6350000 25000 100000
 ```
 
 参数：工作目录、模式、轮数、行数（默认 3000000）、每秒行数（默认 20000）、upsert 的键数（默认 1000）。工作目录里有 `a.log`/`b.log`（节点日志）、

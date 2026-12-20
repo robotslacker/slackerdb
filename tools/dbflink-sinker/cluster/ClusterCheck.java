@@ -18,7 +18,8 @@ import java.util.Map;
  * </pre>
  *
  * Modes: {@code append} and {@code sql-append} write the rows {@link #row(long)} of ids 1..rows;
- * {@code upsert} writes, per key k = id % keys, the count and the sum of the ids. Exit code 0 when
+ * {@code upsert} writes, per key k = id % keys, the count and the sum of the ids; {@code ds-upsert}
+ * the same, except that keys whose count is a multiple of 7 are deleted. Exit code 0 when
  * every check passes, 1 otherwise.
  */
 public class ClusterCheck {
@@ -65,10 +66,11 @@ public class ClusterCheck {
                     return;
                 }
                 long rows = Long.parseLong(need(o, "rows"));
-                boolean ok = mode.equals("upsert")
-                        ? verifyUpsert(c, table, rows, Long.parseLong(need(o, "keys")))
+                boolean upsert = mode.endsWith("upsert");
+                boolean ok = upsert
+                        ? verifyUpsert(c, table, rows, Long.parseLong(need(o, "keys")), mode.equals("ds-upsert"))
                         : verifyAppend(c, table, rows);
-                ok &= verifySinkState(c, sinkId, mode.equals("upsert") ? -1 : rows);
+                ok &= verifySinkState(c, sinkId, upsert ? -1 : rows);
                 System.out.println(ok ? "RESULT PASS" : "RESULT FAIL");
                 System.exit(ok ? 0 : 1);
             } catch (SQLException e) {
@@ -129,7 +131,7 @@ public class ClusterCheck {
     static void prepare(Connection c, String mode, String table, String sinkId) throws SQLException {
         exec(c, "CREATE SCHEMA IF NOT EXISTS " + SCHEMA);
         exec(c, "DROP TABLE IF EXISTS " + table);
-        exec(c, "CREATE TABLE " + table + " " + (mode.equals("upsert") ? UPSERT_DDL : APPEND_DDL));
+        exec(c, "CREATE TABLE " + table + " " + (mode.endsWith("upsert") ? UPSERT_DDL : APPEND_DDL));
         // a fresh run must not see the commit records of an earlier run with the same sink.id
         exec(c, "DROP TABLE IF EXISTS \"__dbflink\".\"ckpt_" + sinkId + "\"");
         System.out.println("prepared " + table + " (" + mode + "), state of sink.id " + sinkId + " cleared");
@@ -169,7 +171,8 @@ public class ClusterCheck {
         }
     }
 
-    static boolean verifyUpsert(Connection c, String table, long n, long keys) throws SQLException {
+    /** @param deletes ds-upsert: a key whose count is a multiple of 7 must be gone */
+    static boolean verifyUpsert(Connection c, String table, long n, long keys, boolean deletes) throws SQLException {
         int k = Math.toIntExact(keys);
         long[] cnt = new long[k];
         long[] total = new long[k];
@@ -180,7 +183,7 @@ public class ClusterCheck {
         }
         long expectedRows = 0;
         for (long x : cnt) {
-            expectedRows += x > 0 ? 1 : 0;
+            expectedRows += x > 0 && !(deletes && x % 7 == 0) ? 1 : 0;
         }
         long rows = 0, bad = 0;
         try (Statement s = c.createStatement(); ResultSet r = s.executeQuery(
@@ -189,7 +192,8 @@ public class ClusterCheck {
                 rows++;
                 long key = r.getLong(1);
                 boolean good = key >= 0 && key < keys && r.getLong(2) == 1
-                        && r.getLong(3) == cnt[(int) key] && r.getLong(4) == total[(int) key];
+                        && r.getLong(3) == cnt[(int) key] && r.getLong(4) == total[(int) key]
+                        && !(deletes && cnt[(int) key] % 7 == 0);
                 if (!good && bad++ < 5) {
                     System.out.println("  bad row: k=" + key + " copies=" + r.getLong(2) + " cnt=" + r.getLong(3)
                             + " total=" + r.getLong(4) + (key >= 0 && key < keys
@@ -197,7 +201,8 @@ public class ClusterCheck {
                 }
             }
         }
-        boolean ok = check("rows (one per key)", expectedRows, rows);
+        boolean ok = check(deletes ? "rows (one per key that is not deleted)" : "rows (one per key)", expectedRows,
+                rows);
         ok &= check("rows with a wrong value or a duplicate key", 0, bad);
         return ok;
     }
@@ -266,7 +271,7 @@ public class ClusterCheck {
     }
 
     static void usage() {
-        System.err.println("ClusterCheck prepare|verify --url <jdbc:slackerdb://...> --mode append|sql-append|upsert "
+        System.err.println("ClusterCheck prepare|verify --url <jdbc:slackerdb://...> --mode append|sql-append|upsert|ds-upsert "
                 + "--table <name> --sink-id <id> [--rows N] [--keys K] [--wait 300] [--user main] [--password '']\n"
                 + "ClusterCheck sql --url <jdbc:slackerdb://...> \"<statement>\" ...");
         System.exit(2);
