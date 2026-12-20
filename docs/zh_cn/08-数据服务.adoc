@@ -462,6 +462,8 @@ POST 请求示例：
   }
 ....
 
+`affectedRows`：查询语句为返回的行数（用了 `filter` 时为过滤后的行数），更新语句为影响的行数。
+
 请求未注册的服务时返回 **HTTP 404**，响应体为
 `{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`。
 

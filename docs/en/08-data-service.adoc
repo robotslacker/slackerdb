@@ -453,18 +453,23 @@ Success response (200)
 
   {
     "retCode": 0,
-    "retMsg": "Successful.",
+    "retMsg": "Successful",
     "description": "test 1",
     "cached": false,
-    "timestamp": 17777700,
+    "timestamp": "2025-12-04 15:20:00",
     "data":
       {
         "columnNames":["col1","col2","col3"],
         "columnTypes":["INTEGER","INTEGER","VARCHAR"],
-        "dataset":[[1,2,"中国"]]
+        "dataset":[[1,2,"中国"]],
+        "timestamp": 1777770000000,
+        "affectedRows": 1
       }
   }
 ....
+
+`affectedRows` is the number of rows returned for a query (after `filter`, when the service has one) and the
+number of rows changed for an update statement.
 
 Requesting a service that is not registered answers **HTTP 404** with
 `{"retCode": 404, "retMsg": "GET /api/1.0/xxx is not registered."}`.
