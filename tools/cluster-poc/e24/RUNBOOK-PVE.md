@@ -270,7 +270,7 @@ tar -czf /root/e24-diag-$(date +%Y%m%d).tgz results/diag diag.log
 
 ## 10. 补丁 0017 复测（第三次上机）
 
-第二次诊断查出：成员每条查询除了真正带过滤的 scan 请求，还会多发一次不带过滤的 scan，主节点为它返回整张表的文件列表（见 poc-restapi 分支的 `poc/e24/results-pve/diag/ANALYSIS.md`）。补丁 0017 去掉了这次请求（上游 duckdb/ducklake#2029，moraine PR #630）。这一节换上带 0017 的扩展，只重跑第 9 节的 A 部分，与上次的 `threads-8` 结果对比。
+第二次诊断查出：成员每条查询除了真正带过滤的 scan 请求，还会多发一次不带过滤的 scan，主节点为它返回整张表的文件列表（见提交 `4d8b7758` 的 `poc/e24/results-pve/diag/ANALYSIS.md`，读取方法见 `tools/cluster-poc/README.md` 的「原始结果」）。补丁 0017 去掉了这次请求（上游 duckdb/ducklake#2029，moraine PR #630）。这一节换上带 0017 的扩展，只重跑第 9 节的 A 部分，与上次的 `threads-8` 结果对比。
 
 数据、`hosts`、`e24.env` 都沿用，不用重新 `load`。只用 n1、n2。
 

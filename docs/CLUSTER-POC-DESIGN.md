@@ -4,7 +4,7 @@
 
 **本模式的代码不合入 master，也没有发布。** 它证明了「只依赖 S3 的无状态集群可以做到零写错、单一故障 10 秒内恢复」，
 但只解决高可用：连到 StandBy 的连接被整条转发给主节点，计算和数据读写都落在一个节点上。后续工作改为 REST 模式
-（gitee `poc-restapi` 分支，方案见该分支的 `docs/RESTAPI-POC-PLAN.md`）：主节点仍按本文的租约选主、仍是唯一的元数据写者，
+（原 gitee `poc-restapi` 分支，2026-12-11 合入 master 后删除；方案见 [RESTAPI-POC-PLAN.md](RESTAPI-POC-PLAN.md)）：主节点仍按本文的租约选主、仍是唯一的元数据写者，
 但用 DuckLake 的 REST 服务对外提供元数据，其他节点在本机执行 SQL、直接读写 Parquet，实现负载分担。
 本文的租约、写入安全、看门狗、错误码和 moraine 上的经验在 REST 模式里沿用。
 
@@ -370,7 +370,7 @@ Mac 上每类 30 次（A）：
 | SlateDB 写者重试上限 | 不设（无限重试），靠 SlackerDB 的超时、租约和看门狗兜底 |
 | StandBy 预热 | 不做：首次当主节点约 1.8 秒冷启动，换来的余量不值得增加的复杂度 |
 | dbserver 默认线程数 | 不改（内存 GB × 0.8 ÷ 10），由用户调 |
-| 本模式的去向 | 不合入 master、不发布；由 REST 模式（`poc-restapi`）取代 |
+| 本模式的去向 | 不合入 master、不发布；由 REST 模式取代（已合入 master） |
 
 ## 7. moraine 的构建与维护
 

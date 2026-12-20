@@ -1,6 +1,6 @@
 # REST API 集群 PoC：方案与验证清单
 
-分支：`poc-restapi`，从 `poc/cluster`（c6f44d55）拉出。2026-12-11 合入 master，之后在 master 上继续跟踪；`rest` 是默认集群模式，主备转发模式保留到移除为止（设计存档见 [CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)）。测试工具在 `tools/cluster-poc/`；各轮原始结果（Windows/Linux 混沌日志、E24 的 `results-pve/`）不进 master，留在 `poc-restapi` 分支的 `poc/` 目录。
+分支：`poc-restapi`（已删除），从 `poc/cluster`（c6f44d55）拉出。2026-12-11 合入 master，之后在 master 上继续跟踪；`rest` 是默认集群模式，主备转发模式保留到移除为止（设计存档见 [CLUSTER-POC-DESIGN.md](CLUSTER-POC-DESIGN.md)）。测试工具在 `tools/cluster-poc/`；各轮原始结果（Windows/Linux 混沌日志、E24 的 `results-pve/`）不在 master 的文件树里，只留在历史中：分支最后一次提交 `4d8b7758`（合并提交 `caf045e6` 的第二个父提交）的 `poc/` 目录，用 `git show 4d8b7758:poc/<路径>` 读取，或 `git archive 4d8b7758 poc | tar -x -C <目录>` 整体取出。分支已于 2026-12-19 删除。
 
 ## 1. 目标
 
@@ -159,7 +159,7 @@
 | F26 并发与大响应 | 大响应：200 行 × 200 KB 内联数据（40 MB）在成员上读回，正确，67 毫秒。并发：两个成员共 8、16、48 个连接各跑 40 秒，零错误，吞吐 2410 / 2962 / 2885 次/秒；48 个连接时出现 3 次约 5 秒的停顿（p99 256 毫秒）。原因见 5.3 |
 | A6 服务端不支持的操作 | 主节点 `/v1/config` 列出 9 个接口（config、snapshots、metadata、scan、changes、compactions、commit 等）。成员上逐个执行 `ducklake_*` 函数与 DDL：建表、插入、`ducklake_add_data_files`、`set_option`、`flush_inlined_data`、`merge_adjacent_files`、`rewrite_data_files`、`table_info`、`list_files`、`table_changes`、`snapshots`、时间旅行、`COMMENT ON`、`SET/RESET PARTITIONED BY` 都正常；只有 `expire_snapshots`、`cleanup_old_files`、`delete_orphaned_files` 被拒，`0A000`，消息写明"run the maintenance functions on the DuckLake that the server serves"。错误清楚，SQLSTATE 合理，不需要改 |
 | A7 数据路径与凭据 | 成员挂载时不带 `DATA_PATH`，数据路径取自服务端（catalog 元数据里的路径），成员自己的 `ducklake_path` 不起作用，不存在映射不一致的问题。凭据：每个节点用自己的 S3 凭据读写数据文件和租约；把 n3 的密钥改错后重启，n3 读不到租约，日志每 30 秒写明 "signature … does not match" 并重建客户端，一直留在 StandBy；连到 n3 的客户端收到 `57P03`，原因原先只写 "no primary is known"，已改为同时写明本节点读不到租约、失败了多久和最近一次的错误（poc/cluster cc13ada9，本分支 a58bbc12），客户端或运维据此换节点或修本节点。按节点分配不同权限（如只读用户）未测：本机 `mc admin` 在这版 macOS 上崩溃，建不了第二个用户 |
-| E24 负载分担 | **多机通过**（PVE 8 台虚拟机，6 个 8 vCPU 节点，6 亿行，每节点 4 并发，0 错误）：REST 模式 1→6 节点总吞吐 1.6→8.4 qps（5.33 倍），全表聚合吞吐 5.56 倍；各节点 CPU 均匀（62–67%）；主节点 REST 连接峰值 24，未触发 #2026。转发模式 6 节点只有 1.14 倍，主节点 98%、其余 0%。成员上的短查询比主节点慢约 30 ms（点查 p50 30→约 70 ms）。结果见 [poc/e24/results-pve](../poc/e24/results-pve/README.md)；单 Mac 上的早期结果：三个节点 CPU 134/129/129 秒对转发 388/0/0 秒 。诊断（[ANALYSIS](../poc/e24/results-pve/diag/ANALYSIS.md)）：成员多出的时间全是 REST 元数据请求，且自动提交下 prepare 与 execute 各做一遍（快照 ×2、扫描 ×2），放进同一事务可减半；全表聚合慢是 dbserver 默认 threads=2（内存 GB×0.8÷10），threads=8 时 5.8 s，与直接读 Parquet 相同 |
+| E24 负载分担 | **多机通过**（PVE 8 台虚拟机，6 个 8 vCPU 节点，6 亿行，每节点 4 并发，0 错误）：REST 模式 1→6 节点总吞吐 1.6→8.4 qps（5.33 倍），全表聚合吞吐 5.56 倍；各节点 CPU 均匀（62–67%）；主节点 REST 连接峰值 24，未触发 #2026。转发模式 6 节点只有 1.14 倍，主节点 98%、其余 0%。成员上的短查询比主节点慢约 30 ms（点查 p50 30→约 70 ms）。结果见 提交 `4d8b7758` 的 `poc/e24/results-pve/README.md`；单 Mac 上的早期结果：三个节点 CPU 134/129/129 秒对转发 388/0/0 秒 。诊断（提交 `4d8b7758` 的 `poc/e24/results-pve/diag/ANALYSIS.md`）：成员多出的时间全是 REST 元数据请求，且自动提交下 prepare 与 execute 各做一遍（快照 ×2、扫描 ×2），放进同一事务可减半；全表聚合慢是 dbserver 默认 threads=2（内存 GB×0.8÷10），threads=8 时 5.8 s，与直接读 Parquet 相同 |
 
 ### 5.3 发现的问题
 

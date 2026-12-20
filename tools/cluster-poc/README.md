@@ -100,4 +100,4 @@ java --enable-preview --source 21 -cp "$CP" ChaosRunner.java chaos 120
 
 ## 原始结果
 
-各轮测试的原始结果（Windows/Linux 混沌日志、E24 的 PVE 结果与诊断）不在 master，留在 gitee 的 `poc-restapi` 分支（`poc/m4/results*`、`poc/e24/results-pve/`）。以后的测试只把结论写进 `docs/RESTAPI-POC-PLAN.md`，原始结果打包交回，不提交。
+各轮测试的原始结果（Windows/Linux 混沌日志、E24 的 PVE 结果与诊断）不在 master 的文件树里，只留在历史中：提交 `4d8b7758`（原 gitee `poc-restapi` 分支的最后一次提交，合并提交 `caf045e6` 的第二个父提交；分支已于 2026-12-19 删除）的 `poc/m4/results*`、`poc/e24/results-pve/`。读取：`git show 4d8b7758:poc/<路径>`；整体取出：`git archive 4d8b7758 poc | tar -x -C <目录>`。以后的测试只把结论写进 `docs/RESTAPI-POC-PLAN.md`，原始结果打包交回，不提交。
