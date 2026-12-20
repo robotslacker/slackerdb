@@ -12,46 +12,46 @@ image::../images/robotslacker.jpg[RobotSlacker,220]
 
 本手册由 ``docs/zh_cn`` 下的章节文件组成，PDF 由 ``mvn -Ppdf -pl docs package`` 从本索引生成。
 
-include::00-introduction.adoc[]
+include::00-简介.adoc[]
 
-include::01-getting-started.adoc[]
+include::01-快速开始.adoc[]
 
-include::02-configuration.adoc[]
+include::02-配置.adoc[]
 
-include::03-dbproxy.adoc[]
+include::03-数据库代理.adoc[]
 
-include::04-jdbc.adoc[]
+include::04-JDBC与客户端.adoc[]
 
-include::05-operations.adoc[]
+include::05-运维与管理.adoc[]
 
-include::06-plsql.adoc[]
+include::06-PLSQL支持.adoc[]
 
-include::07-connection-pool.adoc[]
+include::07-连接池.adoc[]
 
-include::08-data-service.adoc[]
+include::08-数据服务.adoc[]
 
-include::09-mcp.adoc[]
+include::09-MCP.adoc[]
 
-include::10-sql-repl.adoc[]
+include::10-SQL-REPL服务器.adoc[]
 
-include::11-embedding-and-security.adoc[]
+include::11-嵌入与安全.adoc[]
 
-include::12-dbcli.adoc[]
+include::12-dbcli命令行客户端.adoc[]
 
-include::13-known-issues.adoc[]
+include::13-已知问题.adoc[]
 
-include::14-plugins.adoc[]
+include::14-插件系统.adoc[]
 
-include::16-dbdesk.adoc[]
+include::16-dbDesk控制台.adoc[]
 
-include::17-cluster.adoc[]
+include::17-多节点与集群.adoc[]
 
-include::18-dbinstall.adoc[]
+include::18-dbInstall安装与管理.adoc[]
 
-include::19-dbinstall-release.adoc[]
+include::19-制作dbInstall安装包.adoc[]
 
-include::20-flink.adoc[]
+include::20-Flink写入.adoc[]
 
-include::21-dbsyncer.adoc[]
+include::21-数据同步.adoc[]
 
-include::15-roadmap.adoc[]
+include::15-路线图.adoc[]

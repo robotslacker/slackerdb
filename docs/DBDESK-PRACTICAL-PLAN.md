@@ -437,7 +437,7 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
   - npm 侧：用离线缓存为三个目标平台各执行一次 `npm ci --offline`（`--os/--cpu`，Linux 加 `--libc=glibc`），都成功，并装上了各自的 `@rolldown/binding-*`。
   - 三个平台的真实断网构建要在测试机上做。
 - **运行期离线**：新增 `D8OfflineTest`。浏览器上下文拦截发往 dbDesk 以外主机的所有请求，走完连接、SQL 执行与补全、13 个样例组件的仪表板、门户发布与浏览、打印分页，断言零外部请求、控制台无错误。用例末尾主动发一个外部请求，确认拦截确实生效。macOS 上通过。
-- **用户手册**：新增 `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（放在路线图之前），内容包括：
+- **用户手册**：新增 `docs/zh_cn/16-dbDesk控制台.adoc`、`docs/en/16-dbdesk.adoc`（放在路线图之前），内容包括：
   - 启动参数、安装器部署时改 JVM 参数的位置、连接；
   - SQL 控制台的补全与格式化；
   - 仪表板的取数地址、设计、联动、刷新、导出与打印；
@@ -478,5 +478,5 @@ D0 完成前不动 D1 之后的代码；D7 只依赖 D0，可与 D2–D6 并行�
 - `docs/DBDESK-PRACTICAL-PLAN.md`（本文）
 - `docs/DBDESK-SPIKE-RESULTS.md`（D0）
 - `docs/DBDESK-WIDGET-DATA-GUIDE.md`（D2：各组件数据填充约定与样例）✅，样例在 `docs/dbdesk-samples/`
-- `docs/zh_cn/16-dbdesk.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）✅
+- `docs/zh_cn/16-dbDesk控制台.adoc`、`docs/en/16-dbdesk.adoc`（D8：用户手册）✅
 - `docs/DBDESK-TEST-GUIDE.md`（D8：三平台验证步骤）✅

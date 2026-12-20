@@ -25,7 +25,7 @@
   依赖 Netty epoll（`Epoll.isAvailable()`），macOS 上会打印
   `UDS is not supported on this platform (epoll not available)` 并忽略 `--socket`。
   **决定（2026-12-05）：UDS 仅支持 Linux**，macOS 支持日后再议。主手册的 UDS 章节
-  （`docs/en/04-jdbc.adoc` / `docs/zh_cn/04-jdbc.adoc`）、配置说明和 `--socket` 帮助文本已改为 "Linux only"。
+  （`docs/en/04-jdbc.adoc` / `docs/zh_cn/04-JDBC与客户端.adoc`）、配置说明和 `--socket` 帮助文本已改为 "Linux only"。
 
   另外 `UdsTest` 在 epoll 不可用的平台（包括 macOS）上会跳过，不要把它计入 macOS 的
   通过项；日后实现 macOS UDS 时再放开跳过条件，并纳入阶段 D 的回归。
@@ -353,7 +353,7 @@ cd "$HOME/sdb-mac-script-test"   # 或另一个干净解压目录
 ```
 
 通过标准：proxy 启停正常；stop 同样不依赖 timeout；日志无原生库错误。
-若验证"托管实例"，按主手册的 dbproxy HTTP API 章节（`docs/zh_cn/03-dbproxy.adoc`）：
+若验证"托管实例"，按主手册的 dbproxy HTTP API 章节（`docs/zh_cn/03-数据库代理.adoc`）：
 创建 → 启动 → 连接 → 停止 → 销毁，并确认在 Apple Silicon 上实例能加载 DuckDB。
 
 ---

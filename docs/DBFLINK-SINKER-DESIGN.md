@@ -1,6 +1,6 @@
 # dbflink-sinker 模块设计
 
-状态：第 5 版（2026-12-18）。P0–P3 全部完成，已在 master：P0 验证（§8）；P1 exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；P2 按主键 upsert（§5、§14）；P3 性能度量与优化（§15）；moraine 集群测试通过（§16）。P4 另行评审。用户手册：`docs/zh_cn/20-flink.adoc`、`docs/en/20-flink.adoc`。
+状态：第 5 版（2026-12-18）。P0–P3 全部完成，已在 master：P0 验证（§8）；P1 exactly-once 追加写入，单机与 DuckLake，DataStream 与 Flink SQL（§13）；P2 按主键 upsert（§5、§14）；P3 性能度量与优化（§15）；moraine 集群测试通过（§16）。P4 另行评审。用户手册：`docs/zh_cn/20-Flink写入.adoc`、`docs/en/20-flink.adoc`。
 
 已定（2026-12-14）：
 
@@ -40,7 +40,7 @@
    - `MERGE INTO` 只允许**一个** UPDATE/DELETE 分支，"更新+删除+插入"不能用一条 MERGE 完成；
    - 冲突粒度是**表**：同一张表上，只要有一个事务做了 UPDATE/DELETE，其他任何并发写事务（包括纯 append）都会提交失败（`Failed to commit DuckLake transaction.`）；**只有纯 append 之间可以并发**。
 3. 两种模式下都可以：`COPY`（csv、binary）进普通表；一个事务里 `INSERT ... SELECT` + 写状态行 + `DROP` 暂存表，且回滚能完全撤销；writer 并发 `CREATE TABLE` + `COPY` 各自的暂存表，同时另一个事务在做全局提交。
-4. `COPY FROM STDIN` 不支持 `BIGNUM/BIT/INTERVAL/TIME_NS/VARIANT`（`docs/zh_cn/13-known-issues.adoc`）。
+4. `COPY FROM STDIN` 不支持 `BIGNUM/BIT/INTERVAL/TIME_NS/VARIANT`（`docs/zh_cn/13-已知问题.adoc`）。
 
 由此得出核心设计：**每个子任务只写自己的暂存表，每个 checkpoint 只由一个全局提交者用一个事务并入目标表**。这样目标表在任一时刻只有一个写事务，单机和集群走同一条路径。
 

@@ -5,7 +5,7 @@
 
 - 环境就是之前跑 E24 的那套 PVE 虚拟机，机器的准备见 `tools/cluster-poc/e24/RUNBOOK-PVE.md`。
 - 设计见 `docs/DBFLINK-SINKER-DESIGN.md`。
-- 用户手册见 `docs/zh_cn/20-flink.adoc`（Flink）和 `docs/zh_cn/17-cluster.adoc`（集群）。
+- 用户手册见 `docs/zh_cn/20-Flink写入.adoc`（Flink）和 `docs/zh_cn/17-多节点与集群.adoc`（集群）。
 
 ## 0. 回归时先看：前 9 轮积累下来的要点
 

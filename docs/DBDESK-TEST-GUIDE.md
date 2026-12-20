@@ -1,7 +1,7 @@
 # dbDesk 测试指南（Windows x64 / Linux x64 / Linux AArch64 / macOS）
 
 本文写给在测试机上验证 dbDesk（D1–D7）的人，按本文就能独立完成，不需要访问在线文档。
-设计与各阶段记录见 [DBDESK-PRACTICAL-PLAN.md](DBDESK-PRACTICAL-PLAN.md)，用户手册见 `docs/zh_cn/16-dbdesk.adoc`（英文 `docs/en/16-dbdesk.adoc`）。
+设计与各阶段记录见 [DBDESK-PRACTICAL-PLAN.md](DBDESK-PRACTICAL-PLAN.md)，用户手册见 `docs/zh_cn/16-dbDesk控制台.adoc`（英文 `docs/en/16-dbdesk.adoc`）。
 
 ## 1. 要证明什么
 

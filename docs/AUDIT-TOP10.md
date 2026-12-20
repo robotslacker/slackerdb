@@ -160,7 +160,7 @@
 * **证据**：在 macOS 上 `Epoll.isAvailable()` 为 false，`--socket` 被忽略，只打印一条告警，但手册写的是"Linux and macOS"。
   `UdsTest` 在 `@BeforeAll` 里用 assumption 跳过，surefire 报告记为 "Tests run: 0"，不计入 Skipped。
   Intel Mac 加载 DuckDB 时直接失败（详见 `docs/MACOS-VERIFICATION.md` §0.1）。
-* **处理**：按决定修改文档：`docs/en|zh_cn/04-jdbc.adoc`、`02-configuration.adoc`、`--socket` 帮助文本，以及
+* **处理**：按决定修改文档：`docs/en/04-jdbc.adoc`、`docs/zh_cn/04-JDBC与客户端.adoc`、`02-configuration.adoc`、`--socket` 帮助文本，以及
   `docs/MACOS-VERIFICATION.md` 都改为"UDS 仅支持 Linux；macOS/Windows 忽略并告警"。代码行为不变。
 * **遗留**：Intel Mac 原生库问题仍需在发布说明中写明。
 
