@@ -1,6 +1,7 @@
 package org.slackerdb.dbdesk.ui;
 
 import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import org.junit.jupiter.api.AfterAll;
@@ -19,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>语言通过 cookie {@code dbdesk.lang} 固定，避免受开发机 profile 影响；
  * 断言同时检查 {@code <html lang>} 与菜单文案。</p>
  *
+ * <p>切换语言会写进被测 dbDesk 的 profile（默认 {@code ~/.slackerdb/profiles.json}，是使用者真实的设置）。
+ * 用例开始前记下 profile 里的语言，结束时（失败也一样）切回去，不改变它。</p>
+ *
  * <pre>
  *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.ui.url=http://127.0.0.1:8090/" "-Dtest=LanguageSwitchTest"
  * </pre>
@@ -32,15 +36,21 @@ class LanguageSwitchTest {
     private Playwright playwright;
     private Browser browser;
     private Page page;
+    /** 用例开始前 profile 里的语言（{@code <html lang>}：en / zh-CN），结束时恢复。 */
+    private String profileLanguage;
 
     @BeforeAll
     void launchBrowser() {
         playwright = UiTestSupport.createPlaywright();
         browser = UiTestSupport.launchBrowser(playwright);
+        profileLanguage = profileLanguage();
     }
 
     @AfterAll
     void closeBrowser() {
+        if (browser != null && profileLanguage != null) {
+            restoreProfileLanguage();
+        }
         if (browser != null) {
             browser.close();
         }
@@ -91,12 +101,37 @@ class LanguageSwitchTest {
                 "新会话应从 profile 继承中文，实际：" + fresh.locator("#main-nav").textContent());
         fresh.close();
 
-        // 切回英文，别把开发机/后续用例留在中文
+        // 切回英文（profile 里原来的语言在 @AfterAll 还原）
         page.click("#language-switch");
         page.waitForFunction("() => document.querySelector('#main-nav')"
                         + " && document.querySelector('#main-nav').textContent.includes('SQL Console')",
                 null, new Page.WaitForFunctionOptions().setTimeout(30_000));
         assertEquals("en", htmlLang());
+    }
+
+    /** 没有 cookie 的新会话显示的就是 profile 里的语言。 */
+    private String profileLanguage() {
+        try (BrowserContext context = browser.newContext()) {
+            Page fresh = context.newPage();
+            fresh.navigate(BASE + "/main");
+            fresh.waitForSelector("#main-nav", new Page.WaitForSelectorOptions().setTimeout(30_000));
+            return String.valueOf(fresh.evaluate("() => document.documentElement.lang"));
+        }
+    }
+
+    /** 不是原来的语言就点一次切换（切换会写 profile），把 profile 还原。 */
+    private void restoreProfileLanguage() {
+        try (BrowserContext context = browser.newContext()) {
+            Page fresh = context.newPage();
+            fresh.setDefaultTimeout(30_000);
+            fresh.navigate(BASE + "/main");
+            fresh.waitForSelector("#main-nav");
+            if (!profileLanguage.equals(fresh.evaluate("() => document.documentElement.lang"))) {
+                fresh.click("#language-switch");
+                fresh.waitForFunction("lang => document.documentElement.lang === lang", profileLanguage);
+            }
+        }
+        assertEquals(profileLanguage, profileLanguage(), "用例结束后 profile 里的语言应还原");
     }
 
     private String navText() {

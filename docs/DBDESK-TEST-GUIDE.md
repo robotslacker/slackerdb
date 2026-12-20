@@ -120,9 +120,12 @@ java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --port 4
 # 注册样例数据服务（仪表板用例用；Windows 用 register-samples.ps1）
 docs/dbdesk-samples/register-samples.sh http://127.0.0.1:8409
 
-# dbDesk：控制台端口 18090，独立的数据目录
-java -jar dbdesk/target/slackerdb-dbdesk-0.2.3-standalone.jar --port 18090 --datadir <空目录> --dbdesk.data.endpoint=http://127.0.0.1:8409
+# dbDesk：控制台端口 18090，独立的数据目录和连接档案
+java -Ddbdesk.profiles.file=<空目录>/profiles.json -jar dbdesk/target/slackerdb-dbdesk-0.2.3-standalone.jar --port 18090 --datadir <空目录> --dbdesk.data.endpoint=http://127.0.0.1:8409
 ```
+
+`-Ddbdesk.profiles.file` 让测试用的 dbDesk 不碰本机真实的 `~/.slackerdb/profiles.json`：每个用例连接时都会存一条连接档案，
+语言切换用例会写界面语言。
 
 确认扩展能加载（任何 pgwire 客户端或 dbDesk 的 SQL 控制台）：`select duckdb_format_sql('select 1')` 返回 `SELECT 1`。
 
@@ -197,8 +200,12 @@ mvn -o -pl dbdesk test -Dvaadin.skip=true \
   -Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:4409/memory \
   -Ddbdesk.it.database=memory \
   -Ddbdesk.management.url=http://127.0.0.1:8409 \
+  -Ddbdesk.profiles.file=<启动 dbDesk 时的同一个 profiles.json> \
   '-Dtest=org.slackerdb.dbdesk.ui.**' -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+`-Ddbdesk.profiles.file` 给 `MainLayoutTest`：它检查连接失败时连接档案没有被写入，要读 dbDesk 用的那个文件。
+`LanguageSwitchTest` 会切换并持久化界面语言，结束时把 profile 里的语言还原成用例开始前的值。
 
 期望 0 失败；`SchedulerViewTest` 与 `DbSyncerViewTest` 跳过，它们各要自己的环境（`-Ddbdesk.scheduler.ui.url`、
 `-Ddbdesk.dbsyncer.ui.url`，见类注释）。浏览器控制台里 Chrome 的 "Permissions policy violation: unload" 告警与资源 404
