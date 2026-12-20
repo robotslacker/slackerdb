@@ -104,8 +104,7 @@ dbserver 694 个（+4，即 `AuditHistoryPlacementTest`：磁盘重启、纯内�
 | dbcli | `SshClientIntegrationTest` | 6 | 需要 `-Ddbcli.ssh.host` | 能：开启"远程登录"后指向本机 |
 | dbcli | `IrErrorTextTest`、`SqlIrContractTest` | 2 | ANTLR 运行时 4.13.2 与冻结文案采集时用的 4.11.1 不一致 | 与平台无关，需要重新采集文案 |
 | scheduler | `SchedulerEngineTest`（Hop 端到端） | 1 | 本机没有安装 Apache Hop | 能：安装 Hop |
-| scheduler | `SchedulerContractApiTest` | 1 | 缺少契约 fixture `../dbdesk-docs/contract/` | **仓库里没有这个目录**，任何平台上都会跳过 |
-| dbserver | `CapabilitiesApiTest#endpointsMatchFixtures` | 1 | 同上，缺少 `dbdesk-docs/contract/` | 同上 |
+| scheduler | `SchedulerContractApiTest` | 1 | 缺少契约 fixture `../dbdesk-docs/contract/` | **仓库里没有这个目录**，任何平台上都会跳过。dbserver 的 `CapabilitiesApiTest` 已在 2026-12-20 修复（fixture 移到 `dbserver/src/test/resources/contract/`），不再跳过 |
 | dbproxy | `InstanceScannerTest`（大小写冲突的真实目录） | 1 | APFS 默认不区分大小写 | 平台固有限制；逻辑已由 `markCaseCollisions` 的单测覆盖 |
 | dbdesk | UI / 集成用例（27 个类） | 88 | 需要 `dbdesk.ui.url` / `dbdesk.it.url` / `dbdesk.management.url` / `dbdesk.scheduler.ui.url` | 能：启动 dbdesk 与后端后传入 URL |
 

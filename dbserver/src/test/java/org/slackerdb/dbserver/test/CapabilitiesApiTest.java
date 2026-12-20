@@ -215,12 +215,17 @@ public class CapabilitiesApiTest {
         }
     }
 
+    /**
+     * 冻结的契约样例，随模块放在 {@code src/test/resources/contract/}。
+     *
+     * <p>以前从仓库根的 {@code dbdesk-docs/contract/} 读、读不到就跳过；那个目录在 839d9085 里删掉之后，
+     * 这条用例在任何平台上都被静默跳过（AUDIT-TOP10 #20）。现在缺文件直接失败，不再跳过。</p>
+     */
     private static JSONObject fixture(String name) throws Exception {
-        java.nio.file.Path path = java.nio.file.Paths.get("..", "dbdesk-docs", "contract", name);
-        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isRegularFile(path),
-                "no contract fixture (module only checkout?), skipping");
-        return JSONObject.parseObject(
-                java.nio.file.Files.readString(path, java.nio.charset.StandardCharsets.UTF_8));
+        try (java.io.InputStream in = CapabilitiesApiTest.class.getResourceAsStream("/contract/" + name)) {
+            assertNotNull(in, "contract fixture /contract/" + name + " is missing from the test resources");
+            return JSONObject.parseObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
     }
 
     @Test
