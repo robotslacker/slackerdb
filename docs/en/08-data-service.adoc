@@ -202,12 +202,34 @@ Invalid expressions are rejected at registration
 Unset = inherit the server `max_execution_time`; 0 = explicitly unlimited; negative or
 non-integer values are rejected
 
-|parameter |parameter default value when query api not provide parameter
-value
+|parameters |Optional. Default values used when a call does not supply a parameter: a JSON array, written as a
+string or as an array, of objects like `{"name":"var1","defaultValue":"..."}`. An item without
+`defaultValue` declares nothing
 |===
 
-snapshotLimit format: 3 hours / 30 minutes / 45 seconds
+snapshotLimit format: one or more "number + unit" parts, the unit being `second(s)`, `minute(s)` or `hour(s)`,
+for example `45 seconds`, `30 minutes`, `1 hour 30 minutes`; empty or `0` means no caching.
 maxExecutionTime format: integer milliseconds (for example 30000 = 30 seconds)
+
+**Validation at registration.** In these cases the response is `retCode = -1` with a `retMsg` starting with
+`Rejected.`, and nothing is registered:
+
+* `serviceName` or `serviceVersion` is empty or contains `/ \ ? #` or a control character (together they form the
+  call path `/api/<version>/<name>`, which such characters make unreachable; spaces are fine and are sent as `%20`);
+* `serviceType` is not GET/POST (case-insensitive; stored in upper case);
+* `sql` is empty;
+* `snapshotLimit` does not follow the format above (for example `5m`, `30`, `1 day`);
+* `maxExecutionTime` is not a non-negative integer;
+* `parameters` is not a JSON array of objects;
+* `filter` has a syntax error (see <<data-service-filter>>);
+* `category` contains `\ / : * ? " < > |`;
+* a service with the same type, name and version is already registered. There is no update: unregister, then
+  register again.
+
+Loading from files (`data_service_schema` at startup, or `/api/loadRegisterService`) applies the same checks and
+skips failing entries with a warning. To keep old files loading, two checks only warn: path characters in the name
+or version, and a malformed `snapshotLimit` (parsed the old way, where an unknown unit counts as 0 seconds, that is,
+no caching).
 
 Request example:
 
@@ -347,7 +369,22 @@ Related management endpoints (all POST, empty body):
 * `/api/saveRegisterService` - writes the current definitions back to `data_service_schema`
   (a single file, or one `<category>.service` file per category when it is a directory; on S3, an object or a
   prefix);
-* `/api/loadRegisterService` - loads definitions from the request body (a single object or an array).
+* `/api/loadRegisterService` - loads definitions from the request body (a single object or an array). Entries that
+  are already registered or invalid are skipped; the response reports how many were registered (`loaded`) and which
+  were skipped and why (`skipped`):
++
+....
+  {
+    "retCode": 0,
+    "retMsg": "Successful",
+    "loaded": 1,
+    "skipped": ["GET sales_by_region@1.0: already registered"]
+  }
+....
+
+Registering and unregistering change only the in-memory registry, which is **lost on restart**. Use
+`/api/saveRegisterService` to keep the definitions; the server loads `data_service_schema` at startup.
+The **Data services** page of dbDesk offers all of these operations, see <<dbdesk-data-services>>.
 
 === /api/\{apiVersion}/\{apiName}
 
@@ -436,6 +473,7 @@ stays `true`). So an expiring `snapshotLimit` never turns into a burst of backen
 queries. A waiter that has waited longer than 30 seconds falls back to querying directly
 so a request is never blocked indefinitely.
 
+[[data-service-filter]]
 === filter (service-level result-set filtering)
 
 `filter` is part of the **service definition**: set it in `/api/registerService` (or in a

@@ -115,7 +115,7 @@ mvn -q clean package -DskipTests        # 可以接第 4 节的离线参数
 
 ```bash
 # dbserver：pgwire 端口 4409，管理端口 8409，带扩展目录
-java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --port 4409 --portX 8409 --bind 127.0.0.1 --extension_dir <EXT>
+java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --port 4409 --portX 8409 --bind 127.0.0.1 --extension_dir <EXT> --data_service_schema <空目录>
 
 # 注册样例数据服务（仪表板用例用；Windows 用 register-samples.ps1）
 docs/dbdesk-samples/register-samples.sh http://127.0.0.1:8409
@@ -141,7 +141,7 @@ mvn -o -pl dbdesk test -Dvaadin.skip=true \
   -Ddbdesk.ui.url=http://127.0.0.1:18090 \
   -Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:4409/memory \
   -Ddbdesk.management.url=http://127.0.0.1:8409 \
-  -Dtest='SqlConsoleTest,D1PortalTest,D2WidgetsTest,D3DesignerTest,D4LinkageTest,D5ExportTest,D6PortalDesignerTest,D7SqlAssistTest,D8OfflineTest' \
+  -Dtest='SqlConsoleTest,D1PortalTest,D2WidgetsTest,D3DesignerTest,D4LinkageTest,D5ExportTest,D6PortalDesignerTest,D7SqlAssistTest,D8OfflineTest,DataServicesViewTest' \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
@@ -162,6 +162,7 @@ mvn -o -pl dbdesk test -Dvaadin.skip=true \
 | `D6PortalDesignerTest` | 1 | |
 | `D7SqlAssistTest` | 6 | **必须走"有扩展"分支**，见下文 |
 | `D8OfflineTest` | 1 | |
+| `DataServicesViewTest` | 1 | 数据服务页全流程：注册（含表单校验、识别参数）、试调用、修改、复制为新版本、查找、注销、保存到服务端、加载 JSON。需要 dbserver 带 `--data_service_schema <空目录>`，否则"保存到服务端"一步失败；截图在 `dbdesk/target/data-services/` |
 
 **D7 的检查**：在 Maven 输出里找这两行：
 

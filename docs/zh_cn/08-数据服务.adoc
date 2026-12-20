@@ -195,11 +195,25 @@
 |maxExecutionTime |单条查询的最长执行时间（可选，单位毫秒）。不填 = 继承服务器 `max_execution_time`；
 0 = 该服务显式不限制；负数/非整数会被拒绝
 
-|parameters |参数默认值列表（可选）：JSON **字符串**形式的数组，元素形如 `{"name":"var1","defaultValue":"..."}`；当查询 API 未提供该参数时使用这里的默认值。
+|parameters |参数默认值列表（可选）：JSON 数组，写成字符串或直接写数组都可以，元素形如 `{"name":"var1","defaultValue":"..."}`；当查询 API 未提供该参数时使用这里的默认值。没有 `defaultValue` 的元素等于没有声明
 |===
 
-snapshotLimit 格式：3 hours / 30 minutes / 45 seconds
+snapshotLimit 格式：一段或多段"数字 + 单位"，单位为 `second(s)`、`minute(s)`、`hour(s)`，例如 `45 seconds`、`30 minutes`、`1 hour 30 minutes`；空或 `0` 表示不缓存。
 maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
+
+**注册时的校验**：下面这些情况返回 `retCode = -1`、`retMsg` 以 `Rejected.` 开头，服务不会注册：
+
+* `serviceName`、`serviceVersion` 为空，或含有 `/ \ ? #` 及控制字符（两者组成调用路径 `/api/<版本>/<服务名>`，这些字符会让路径无法访问；空格可以，调用时编码成 `%20`）；
+* `serviceType` 不是 GET/POST（不区分大小写，保存为大写）；
+* `sql` 为空；
+* `snapshotLimit` 不符合上面的格式（例如 `5m`、`30`、`1 day`）；
+* `maxExecutionTime` 不是非负整数；
+* `parameters` 不是由对象组成的 JSON 数组；
+* `filter` 语法错误（见 <<data-service-filter>>）；
+* `category` 含有 `\ / : * ? " < > |`；
+* 同类型、同名、同版本的服务已经注册。没有"更新"接口：先注销再注册。
+
+从文件加载（启动时读 `data_service_schema`，或调用 `/api/loadRegisterService`）用同一套校验，不合格的条目跳过并记录告警。为了兼容旧文件，有两项只告警、照常加载：服务名或版本含路径字符；`snapshotLimit` 格式不对（这时按旧规则解析，认不出的单位按 0 秒计，也就是不缓存）。
 
 请求示例：
 
@@ -335,7 +349,41 @@ maxExecutionTime 格式：整数毫秒（例如 30000 表示 30 秒）
   ]
 ....
 
-带 `filter` 的服务在列表/导出结果中会额外包含 `filter` 字段。
+带 `filter` 的服务在列表/导出结果中会额外包含 `filter` 字段；设置了 `maxExecutionTime` 的服务会包含 `maxExecutionTime` 字段。
+
+=== 保存、加载与下载定义
+
+注册和注销只改服务器内存里的注册表，**重启后丢失**。要持久保存，用下面的接口写回 `data_service_schema`；服务器启动时会自动加载它。
+
+[cols="2,1,5",options="header"]
+|===
+| 路径 | 方法 | 说明
+
+| `/api/saveRegisterService`
+| POST
+| 把当前全部定义写回 `data_service_schema`：它是文件时全部写进这一个文件；是目录时按分类写成 `<分类>.service`，没有分类的写进 `uncategorized.service`；在 S3 上同样按对象或前缀处理。没有配置 `data_service_schema`、或路径不存在时返回 `retCode = -1`。成功时返回 `savedPath`（目录时另有 `categories`、`services` 两个数量）
+
+| `/api/loadRegisterService`
+| POST
+| 请求体是一个定义对象或定义数组（格式与 `.service` 文件相同），逐条注册。已注册的、不合格的条目跳过，返回里给出注册了几条（`loaded`）和跳过了哪些、为什么（`skipped`）
+
+| `/api/downloadRegisteredService`
+| POST
+| 以附件 `services.json` 返回全部定义，格式与 `.service` 文件相同，可以再用 `loadRegisterService` 加载
+|===
+
+加载的响应示例：
+
+....
+  {
+    "retCode": 0,
+    "retMsg": "Successful",
+    "loaded": 1,
+    "skipped": ["GET sales_by_region@1.0: already registered"]
+  }
+....
+
+dbDesk 的 **数据服务** 页面提供了这些操作的图形界面，见 <<dbdesk-data-services>>。
 
 === /api/\{apiVersion}/\{apiName}
 
@@ -423,6 +471,7 @@ POST 请求示例：
 （`cached` 仍为 `true`）。因此 `snapshotLimit` 到期瞬间不会对后端数据库形成突发压力。
 等待刷新超过 30 秒时，等待者会降级为自己直接查询，避免请求被无限期挂住。
 
+[[data-service-filter]]
 === filter（服务级结果集过滤）
 
 `filter` 是**服务定义的一部分**：在 `/api/registerService` 或 `.service` 文件的

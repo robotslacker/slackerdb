@@ -1,7 +1,7 @@
 [[dbdesk-chapter]]
 == dbDesk (web console)
 
-dbDesk is the SlackerDB web console: a SQL console, instance and backup management, logs, data services, and the **dashboards** and **portals** you build on data services.
+dbDesk is the SlackerDB web console: a SQL console, instance and backup management, logs, <<dbdesk-data-services,data services>>, and the **dashboards** and **portals** you build on data services.
 It is `jlib/slackerdb-dbdesk-<version>-standalone.jar` in the distribution and is started with `bin/dbdesk.sh` / `bin/dbdesk.bat`.
 
 [WARNING]
@@ -77,9 +77,115 @@ Most completion candidates, and formatting, come from DuckDB's `autocomplete` ex
 After `CREATE`, `DROP` and similar statements, completion uses the new schema the next time you type.
 ====
 
+[[dbdesk-data-services]]
+=== Data services
+
+A data service is a SQL statement registered on dbserver and called over HTTP as `/api/<version>/<name>`, returning
+JSON (see <<data-service>> for the API). Dashboard widgets read their data only from data services. The
+**Data services** menu manages them: register, edit, test-call, unregister, and save definitions to the server or
+load them from a file.
+
+The page needs a connection with a **management port**; without one it shows a single notice. Every action applies
+to the dbserver behind that management port.
+
+image::../images/img/dbdesk-data-services.png[Data service list]
+
+==== List and toolbar
+
+The list is sorted by category, name and version, and shows each service's type (GET/POST), name, version, category,
+description, cache duration, timeout, parameter defaults, result filter, SQL and call path. Hover over a long cell
+to see all of it. The search box at the top right filters by name, category, description and SQL (case-insensitive);
+the status line shows "matches of total".
+
+[cols="1,4",options="header"]
+|===
+| Button | What it does
+
+| Refresh | Reads the list from the server again
+| Register | Opens an empty registration form
+| Edit | Edits the selected service (name, version and type cannot change)
+| Copy as new | Registers a new service using the selected one as a template, with the version bumped (`1.0` -> `1.1`); the usual way to publish a new version
+| Test call | Calls the selected service once with parameters and shows the result. Double-clicking a row opens it too
+| Unregister | After confirmation, removes the selected service from the server; calls then return 404
+| Load JSON | Uploads a `.service` or `.json` file (up to 20 MB) and registers the definitions in it
+| Save to server | Writes all current definitions to the server's `data_service_schema`
+| Download JSON | Creates a `services.json` download link with all current definitions
+|===
+
+Edit, Copy as new, Test call and Unregister need a selected row; they are greyed out until you select one.
+
+[IMPORTANT]
+====
+Register, edit and unregister change only the server's in-memory registry, which is **gone after dbserver
+restarts**. To keep the definitions, click **Save to server**: it writes to the file or directory named by the
+dbserver setting `data_service_schema` (for a directory, one `<category>.service` per category, and
+`uncategorized.service` for services without one), which the server loads at startup. Without
+`data_service_schema`, saving fails with a message saying so.
+====
+
+==== Registering and editing
+
+image::../images/img/dbdesk-data-service-register.png[Registering a data service]
+
+[cols="1,4",options="header"]
+|===
+| Field | Meaning
+
+| Service name, Version | Required. They form the call path `/api/<version>/<name>` and cannot contain `/ \ ? #`. Only one service per type, name and version
+| Type | GET takes parameters from the query string, POST from a JSON body
+| Category | Optional, for grouping only: decides which `<category>.service` the service is saved to. Cannot contain `\ / : * ? " < > \|`
+| Search path | Optional. Schema for table names written without one
+| Cache for | Optional; empty means no caching. A number with `second(s)`, `minute(s)` or `hour(s)`, possibly several parts, e.g. `45 seconds`, `30 minutes`, `1 hour 30 minutes`. While cached, calls with the same parameters return the previous result
+| Max execution time (ms) | Optional; empty uses the server's `max_execution_time`, `0` means no limit
+| SQL | Required. Reference parameters as `${name}`; with several statements, the last SELECT's result is returned
+| Parameters | Optional. A JSON array of `{"name": "...", "defaultValue": "..."}` used when a caller omits a parameter. **Detect parameters from SQL** adds every `${...}` in the SQL, keeping existing defaults; new ones get an empty default for you to fill in
+| Result filter | Optional. Filters every result before it is returned: a SQL-like `WHERE` condition, `ORDER BY`, `LIMIT/OFFSET`; syntax in <<data-service-filter>>
+| Description | Optional; returned with every call
+|===
+
+Before **Register** (or **Save changes** when editing) submits, the form checks required fields, name characters
+and the cache and timeout formats, and shows the problem at the bottom of the dialog instead of submitting. The SQL
+is not run at registration, so mistakes in it surface only when the service is called: test-call it right after
+registering.
+
+The server has no update endpoint. dbDesk edits by unregistering the old definition and registering the new one; if
+the server rejects the new one (for example a bad filter), the old one is registered again, so the service is not
+lost. For a very short moment during the edit the service does not exist, and a call in flight may get 404.
+
+==== Test call
+
+image::../images/img/dbdesk-data-service-test.png[Test call]
+
+The test call dialog shows how the service is called and one input per parameter: every `${parameter}` in the SQL and
+every declared parameter. A default value is shown as the input's placeholder and is used when you leave it empty;
+a parameter without a default must be filled in, or the server answers `Missing required parameters`.
+
+* **Bypass the result cache** is on by default: the call carries the header `snapshotLimit: 0`, so you see the
+  database's current result. Turn it off to check that caching works; a cached result is marked "from cache".
+* **Equivalent request** is a curl command that follows the inputs as you type, ready to copy into a script.
+* **Call** shows the row count, column count and time, and up to 200 rows, with column types in the headers. On
+  failure it shows the server's error, such as a SQL syntax error, missing parameters, a timeout
+  (`Query exceeded maximum execution time`) or a filter that names a missing column.
+
+The request goes from the dbDesk server to the connection's management port, the same path dashboards use, so a
+service that works here also works in a dashboard.
+
+==== Loading from a file
+
+**Load JSON** accepts one definition or an array of them, in the same format as **Download JSON** and the server's
+`.service` files, which makes it a way to move services between servers. Entries already registered (same type,
+name and version) and invalid entries are skipped; the status line says "Loaded N services, skipped M" and lists
+each skipped entry with the reason. To overwrite existing services from a file, unregister them first.
+
+[WARNING]
+====
+Parameter values are substituted into the SQL as text; the server does not escape them. Like dbDesk itself, data
+services belong on a trusted internal network. Do not expose the management port to untrusted callers.
+====
+
 === Dashboards
 
-A dashboard is made of **widgets**, and each widget fetches from a **data service** (see <<data-service>>: registered on dbserver with SQL and called as `/api/<version>/<name>`). Dashboards never run SQL directly.
+A dashboard is made of **widgets**, and each widget fetches from a **data service** (registered and test-called on the **Data services** page above; API in <<data-service>>). Dashboards never run SQL directly.
 
 image::../images/img/dbdesk-designer.png[Dashboard designer with linkage]
 
