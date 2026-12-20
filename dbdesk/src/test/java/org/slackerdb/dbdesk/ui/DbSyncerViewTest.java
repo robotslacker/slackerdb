@@ -136,8 +136,22 @@ class DbSyncerViewTest {
             assertTrue(checkpoint.matches("[0-9A-F]+/[0-9A-F]+"), "PostgreSQL checkpoint is an LSN: " + checkpoint);
         }
 
+        // 点选一行会触发刷新、重建行内按钮。紧接着点"停止"：以前点击指向的是服务端已经换掉的旧按钮，被静默丢弃。
+        // 把浏览器发往服务端的请求各延迟 1.5 秒，让"停止"的点击一定晚于刷新到达服务端，问题就必然出现。
+        java.util.function.Predicate<String> uidl = url -> url.contains("v-r=uidl");
+        page.route(uidl, route -> {
+            try {
+                Thread.sleep(1_500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            route.resume();
+        });
+        page.locator("#dbsyncer-grid vaadin-grid-cell-content").filter(
+                new com.microsoft.playwright.Locator.FilterOptions().setHasText(JOB)).first().click();
         page.click("#dbsyncer-stop-" + JOB);
         waitText("#dbsyncer-message", "已停止");
+        page.unroute(uidl);
         waitEnabled("#dbsyncer-resync-" + JOB);
 
         // resync 要二次确认；取消不做任何事

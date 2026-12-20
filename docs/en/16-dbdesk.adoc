@@ -246,9 +246,112 @@ image::../images/img/dbdesk-portal.png[A published portal]
 Portal pages live at `/p/<address>/<menu item>` and can be bookmarked; the side menu highlights the current page, and **Print / PDF** is in the top right corner.
 Before a dashboard is deleted, dbDesk lists the portals that use it.
 
+[[dbdesk-dbsyncer]]
 === Data sync
 
-When the connection has a management port and the instance runs dbsyncer (or belongs to a cluster), the **Data Sync** menu item is enabled: it shows each sync job's state, lag, checkpoint and errors, starts, stops and resyncs jobs, and validates and reloads the configuration. On a cluster member it shows which primary runs the sync. See <<dbsyncer-dbdesk>>.
+The **Data Sync** page manages the dbsyncer jobs on a dbserver, which copy MySQL and PostgreSQL data into the lakehouse
+(<<dbsyncer-chapter>>). It shows their state, lag and errors; starts, stops and resyncs jobs; and validates and reloads
+the configuration. The jobs themselves are defined in the dbserver's `plugin-dbsyncer.config` file, which this page does
+not edit.
+
+Connect with the management port. The menu item is enabled when the instance runs dbsyncer or belongs to a cluster.
+The screenshots below show the Chinese interface.
+
+image::../images/img/dbdesk-dbsyncer-jobs.png[The Data Sync page: job list and job details]
+
+==== Top of the page
+
+* Toolbar: **Refresh**; **Refresh every 5 s** (on by default); **Validate config**, which checks the configuration
+  file as it is now and reports whether it is valid and what is wrong, without applying it; **Reload config**, which
+  applies the file's changes after a confirmation (see <<dbdesk-dbsyncer-reload>>).
+* Where the sync runs:
+** single node: on this instance;
+** cluster primary: on this node, with the term;
+** cluster member: not here. The page shows the primary's id and address and no jobs; connect to the primary. If the
+   page stays open on a member that later becomes the primary, the jobs appear by themselves;
+** electing: the sync is paused, and the new primary resumes it from the checkpoint.
+* The number of jobs and running jobs, and the configuration path as written in `plugin-dbsyncer.config`. When the
+  instance does not run dbsyncer, this line gives the reason.
+* The result of the last action.
+
+==== Job list
+
+[cols="1,3",options="header"]
+|===
+| Column | Content
+
+| State
+| Stopped, Starting, Snapshot, Streaming, Stopping, Paused, Failed, Completed. Paused means a write or a schema change
+failed and needs attention; Failed means the job cannot go on. See <<dbsyncer-operations>>.
+
+| Mode, Source
+| The job's `mode`; the source connection's name and type (`mysql`, `postgres`).
+
+| Behind source
+| How many seconds the newest change written to the target is behind the source, by the source's commit time. "—"
+when the job is not streaming.
+
+| Behind (bytes)
+| PostgreSQL: bytes between the source's current WAL position and the position written. MySQL: the byte difference
+within one binlog file; "—" when the positions are in different files.
+
+| Events read / applied
+| Change events read from the source and written to the target in this run. Read growing while applied stays flat
+means writing cannot keep up or is stuck.
+
+| Checkpoint
+| The position written to the target: the LSN on PostgreSQL (such as `0/E7A8B50`); on MySQL the GTID set when there
+is one, otherwise the binlog file and position.
+
+| Last error
+| Shortened; hover for the full text, which is also in the job's details.
+
+| Actions
+| **Start**: when the job is not running. It resumes from the checkpoint, or without one starts as its mode says
+(`snapshot+cdc` takes a snapshot first). **Stop**: when the job is running. **Resync**: when the job is not running
+(stopped, paused, failed or completed); see below.
+|===
+
+While an action runs, all buttons are disabled; the result appears at the top.
+
+==== Job details
+
+Click a job to see its details below the list: target, start and stop times, uptime, position (plus the GTID set and
+the failed DDL on MySQL), inserted/updated/deleted rows and batches, last commit time, and the full last error.
+**Tables** lists each source table's target table, whether its snapshot finished and with how many rows, and the type
+of its last change; **Recent runs** lists the last 20 runs with state, start and end times, and rows read and written.
+
+Below, one job is paused: the source renamed the table `app.audit_log`, a schema change that cannot be followed
+automatically, so the job stopped before it. The error explains why and what to do (resync). The other job keeps
+streaming.
+
+image::../images/img/dbdesk-dbsyncer-paused.png[A paused job and its error]
+
+==== Resync
+
+Resync clears the checkpoint, drops and recreates every target table of the job, and copies the source again from a
+new snapshot. **Resync** first asks for confirmation and says what it does to the source: on MySQL the snapshot briefly
+holds `FLUSH TABLES WITH READ LOCK`; on PostgreSQL an extra temporary replication slot exports the snapshot, which
+waits for the transactions running at that moment to finish.
+
+image::../images/img/dbdesk-dbsyncer-resync.png[Confirming a resync]
+
+After the confirmation the job goes through Starting and Snapshot back to Streaming, and the snapshot row counts under
+**Tables** update.
+
+[[dbdesk-dbsyncer-reload]]
+==== Reloading the configuration
+
+After editing the configuration file, click **Validate config**, then **Reload config**:
+
+* new jobs are added, stopped;
+* stopped jobs take the new definition, used at their next start;
+* a running job is not updated, and stopping and starting it again still uses the old definition (the result lists it
+  under "still running the old definition"). To give it the new one, stop it and reload again;
+* a job removed from the configuration while it runs keeps running until you stop it. After that it stays in the list
+  but cannot be started or resynced; the next reload removes it.
+
+The result line lists the jobs added, updated and removed, and any warnings.
 
 === Where data is stored
 

@@ -58,6 +58,8 @@ public class DbSyncerView extends VerticalLayout {
     private boolean busy;
     private boolean detached;
     private boolean pollRegistered;
+    /** 最近一次刷新得到的作业，行内按钮按作业名在这里找当前状态。 */
+    private List<DbSyncerClient.Job> jobs = List.of();
 
     /** 一次刷新拿到的全部内容。 */
     private record Snapshot(DbSyncerClient.ClusterRole cluster, DbSyncerClient.Status status,
@@ -120,8 +122,9 @@ public class DbSyncerView extends VerticalLayout {
         grid.setWidthFull();
         grid.setHeight("320px");
         grid.addColumn(DbSyncerClient.Job::name).setHeader(I18n.t("dbsyncer.column.name")).setAutoWidth(true);
+        // 不用自动宽度：它只按首次显示的内容算，dbserver 重启后作业都是"已停止"，之后的"增量同步中"会被截断
         grid.addComponentColumn(job -> stateBadge(job.state()))
-                .setHeader(I18n.t("dbsyncer.column.state")).setAutoWidth(true);
+                .setHeader(I18n.t("dbsyncer.column.state")).setWidth("7em").setFlexGrow(0);
         grid.addColumn(DbSyncerClient.Job::mode).setHeader(I18n.t("dbsyncer.column.mode")).setAutoWidth(true);
         grid.addColumn(job -> job.sourceName() + (job.sourceType().isBlank() ? "" : " (" + job.sourceType() + ")"))
                 .setHeader(I18n.t("dbsyncer.column.source")).setAutoWidth(true);
@@ -132,11 +135,17 @@ public class DbSyncerView extends VerticalLayout {
         grid.addColumn(job -> job.eventsRead() + " / " + job.eventsApplied())
                 .setHeader(I18n.t("dbsyncer.column.events")).setAutoWidth(true);
         grid.addColumn(job -> shorten(job.checkpointText(), 48))
-                .setHeader(I18n.t("dbsyncer.column.checkpoint")).setWidth("260px").setFlexGrow(0);
+                .setHeader(I18n.t("dbsyncer.column.checkpoint")).setWidth("200px").setFlexGrow(0);
+        // 错误全文在详情和悬停提示里；这一列只给基础宽度、有空余再放宽，让 1440 宽的屏幕不用横向滚动就能看到操作列
         grid.addComponentColumn(this::errorCell).setHeader(I18n.t("dbsyncer.column.lastError"))
-                .setWidth("260px").setFlexGrow(1);
+                .setWidth("120px").setFlexGrow(1);
         grid.addComponentColumn(this::actions).setHeader(I18n.t("dbsyncer.column.actions"))
-                .setWidth("280px").setFlexGrow(0);
+                .setWidth("220px").setFlexGrow(0);
+        grid.getElement().addEventListener(ACTION_EVENT, event -> onAction(
+                        text(event.getEventData().get("event.detail.job")),
+                        text(event.getEventData().get("event.detail.action"))))
+                .addEventData("event.detail.job")
+                .addEventData("event.detail.action");
         grid.addSelectionListener(event -> {
             // 刷新后重新选中是程序触发的，只有用户点选才换作业并拉它的运行历史
             if (!event.isFromClient()) {
@@ -185,19 +194,54 @@ public class DbSyncerView extends VerticalLayout {
                 new H3(I18n.t("dbsyncer.detail.runs")), runs);
     }
 
+    /**
+     * 行内按钮不挂服务端点击监听：每次刷新 {@code grid.setItems} 都会重建这些按钮，浏览器里还显示着的旧按钮
+     * 在服务端已经不存在，点它的事件会被丢掉（点选一行后马上点"停止"、或恰好赶上每 5 秒的刷新时就会这样）。
+     * 改为由按钮在浏览器里发出一个带作业名的事件，冒泡到表格上，由表格的监听器按作业名处理。
+     */
+    private static final String ACTION_EVENT = "dbsyncer-action";
+
+    private static Button actionButton(String text, DbSyncerClient.Job job, String action) {
+        Button button = new Button(text);
+        button.setId("dbsyncer-" + action + "-" + job.name());
+        button.getElement().setAttribute("data-job", job.name());
+        button.getElement().setAttribute("data-action", action);
+        button.getElement().setAttribute("onclick", "this.dispatchEvent(new CustomEvent('" + ACTION_EVENT
+                + "', {bubbles: true, composed: true,"
+                + " detail: {job: this.dataset.job, action: this.dataset.action}}))");
+        return button;
+    }
+
+    private static String text(tools.jackson.databind.JsonNode node) {
+        return node == null || node.isNull() ? null : node.asString();
+    }
+
+    private void onAction(String jobName, String action) {
+        if (busy || jobName == null) {
+            return;
+        }
+        DbSyncerClient.Job job = jobs.stream().filter(item -> item.name().equals(jobName)).findFirst().orElse(null);
+        if (job == null) {
+            return;
+        }
+        switch (action == null ? "" : action) {
+            case "start" -> start(job, false);
+            case "stop" -> stop(job);
+            case "resync" -> confirmResync(job);
+            default -> { }
+        }
+    }
+
     private HorizontalLayout actions(DbSyncerClient.Job job) {
-        Button start = new Button(I18n.t("dbsyncer.start"), event -> start(job, false));
-        start.setId("dbsyncer-start-" + job.name());
+        Button start = actionButton(I18n.t("dbsyncer.start"), job, "start");
         start.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_PRIMARY);
         start.setEnabled(!job.running() && !job.orphaned() && !busy);
 
-        Button stop = new Button(I18n.t("dbsyncer.stop"), event -> stop(job));
-        stop.setId("dbsyncer-stop-" + job.name());
+        Button stop = actionButton(I18n.t("dbsyncer.stop"), job, "stop");
         stop.addThemeVariants(ButtonVariant.LUMO_SMALL);
         stop.setEnabled(job.running() && !"STOPPING".equals(job.state()) && !busy);
 
-        Button resync = new Button(I18n.t("dbsyncer.resync"), event -> confirmResync(job));
-        resync.setId("dbsyncer-resync-" + job.name());
+        Button resync = actionButton(I18n.t("dbsyncer.resync"), job, "resync");
         resync.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_ERROR);
         resync.setEnabled(!job.running() && !job.orphaned() && !busy);
 
@@ -319,7 +363,8 @@ public class DbSyncerView extends VerticalLayout {
         capability.setText(I18n.t("dbsyncer.capability.enabled", status.jobCount(), status.runningJobs(),
                 status.configPath()));
         showCapability(true);
-        grid.setItems(snapshot.jobs());
+        jobs = snapshot.jobs();
+        grid.setItems(jobs);
         DbSyncerClient.Job selected = snapshot.jobs().stream()
                 .filter(job -> job.name().equals(selectedJob)).findFirst().orElse(null);
         if (selected == null) {
@@ -428,12 +473,7 @@ public class DbSyncerView extends VerticalLayout {
         dialog.setText(I18n.t("dbsyncer.confirm.resync.body") + (sourceNote.isEmpty() ? "" : " " + sourceNote));
         dialog.setCancelable(true);
         dialog.setCancelText(I18n.t("common.cancel"));
-        dialog.setConfirmText(I18n.t("dbsyncer.resync"));
-        dialog.setConfirmButtonTheme("error primary");
-        dialog.addConfirmListener(event -> {
-            dialog.close();
-            start(job, true);
-        });
+        dialog.setConfirmButton(confirmButton(dialog, I18n.t("dbsyncer.resync"), true, () -> start(job, true)));
         dialog.open();
     }
 
@@ -444,15 +484,30 @@ public class DbSyncerView extends VerticalLayout {
         dialog.setText(I18n.t("dbsyncer.confirm.reload.body"));
         dialog.setCancelable(true);
         dialog.setCancelText(I18n.t("common.cancel"));
-        dialog.setConfirmText(I18n.t("dbsyncer.reload"));
-        dialog.addConfirmListener(event -> {
-            dialog.close();
+        dialog.setConfirmButton(confirmButton(dialog, I18n.t("dbsyncer.reload"), false, () -> {
             DbSyncerClient api = client();
             run(api::reload, result -> I18n.t("dbsyncer.reloaded",
                     list(result.added()), list(result.updated()), list(result.removed()),
                     list(result.staleRunning()), list(result.warnings())));
-        });
+        }));
         dialog.open();
+    }
+
+    /**
+     * 确认对话框的确认按钮。默认按钮的文字会换行：正文较长时对话框把它挤成两行（"重新/同步"），
+     * 而对话框的宽度设置在 Aura 主题下不起作用；自建按钮并禁止换行。
+     */
+    private static Button confirmButton(ConfirmDialog dialog, String text, boolean danger, Runnable action) {
+        Button button = new Button(text, event -> {
+            dialog.close();
+            action.run();
+        });
+        button.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        if (danger) {
+            button.addThemeVariants(ButtonVariant.LUMO_ERROR);
+        }
+        button.getStyle().set("white-space", "nowrap");
+        return button;
     }
 
     private void validateConfig() {
