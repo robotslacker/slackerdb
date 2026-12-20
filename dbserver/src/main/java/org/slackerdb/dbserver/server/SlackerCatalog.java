@@ -354,28 +354,13 @@ public final class SlackerCatalog {
 
         typeDdl.add("create or replace table duck_catalog.pg_type_raw as (select * from pg_catalog.pg_type)");
 
-        // 为什么要补这几行：DuckDB 的 pg_attribute.atttypid 存的**不是 PG 的 oid，而是它自己的内部类型序号**。
-        // 客户端要按 atttypid 反查类型名（DatabaseMetaData.getColumns 的 TYPE_NAME），于是会出现两种结果
-        // （1.5.6 实测，左=列类型，右=当前能解析出的名字）：
-        //   序号在 DuckDB 的 pg_type 里不存在 → 名字是 null：
-        //     int=13、bigint=14、varchar=25、timestamp=19、date=15、boolean=10、interval=27
-        //   序号与 PG 的某个 oid 撞车 → 解析成**错误的**类型名：
-        //     double=23→int4、time=16→bool、decimal=21→int2
-        // 下面只补最常用的 4 个（int/bigint/timestamp/varchar），让它们至少能显示出名字。
-        // 名字按 PG 语义取：25=text 与 PG 一致；13/14 在 PG 里并不存在，取 'int'/'bigint' 只为客户端显示得出名字。
+        // 补 text(25)：DuckDB 的 pg_type 没有这一行，而服务端会把 TEXT 声明成 25（PostgresTypeOids），
+        // 声明出去的 OID 必须能被客户端按 oid 反查到类型名。
         //
-        // 已知边界（本文件不解决，别把这里当成"类型名一定准"）：
-        // double/time/decimal 这类撞车行是 DuckDB 真实 pg_type 里的行，补不了；
-        // date/boolean/interval 等没补的仍然是 null。要彻底修得改 pg_attribute 侧的 atttypid 映射。
-        // typnamespace 取实时值 —— 不要写死：旧版 DuckDB 的 main 是 548，1.5.6 是别的值。
-        typeDdl.add("insert into duck_catalog.pg_type_raw by name select 13 as oid, 'int' as typname,"
-                + " (select min(typnamespace) from pg_catalog.pg_type) as typnamespace, 4 as typlen");
-        typeDdl.add("insert into duck_catalog.pg_type_raw by name select 14 as oid, 'bigint' as typname,"
-                + " (select min(typnamespace) from pg_catalog.pg_type) as typnamespace, 8 as typlen");
-        // oid 19 在部分 DuckDB 版本里已有行，先删再补，保证结果确定（不依赖版本差异）。
-        typeDdl.add("delete from duck_catalog.pg_type_raw where oid = 19");
-        typeDdl.add("insert into duck_catalog.pg_type_raw by name select 19 as oid, 'timestamp' as typname,"
-                + " (select min(typnamespace) from pg_catalog.pg_type) as typnamespace, 8 as typlen");
+        // 1.x 时代这里还补过 oid 13/14/19（'int'/'bigint'/'timestamp'），因为当时 pg_attribute.atttypid
+        // 是 DuckDB 的内部类型序号。DuckDB 2.0 起 atttypid 已经是 PG oid（见下面的 pg_attribute），
+        // 这几行不再被任何列引用，已删除：13/14 在 PG 里不存在，19 在 PG 里是 name，不是 timestamp。
+        // typnamespace 取实时值，不要写死。
         typeDdl.add("insert into duck_catalog.pg_type_raw by name select 25 as oid, 'text' as typname,"
                 + " (select min(typnamespace) from pg_catalog.pg_type) as typnamespace, 65535 as typlen");
 
