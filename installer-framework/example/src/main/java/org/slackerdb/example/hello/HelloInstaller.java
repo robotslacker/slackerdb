@@ -1,8 +1,10 @@
 package org.slackerdb.example.hello;
 
+import org.slackerdb.installer.DeploymentModePage;
 import org.slackerdb.installer.FinishPage;
 import org.slackerdb.installer.InstallerApp;
 import org.slackerdb.installer.LicensePage;
+import org.slackerdb.installer.NodesPage;
 import org.slackerdb.installer.SummaryPage;
 
 /**
@@ -31,6 +33,8 @@ public class HelloInstaller extends InstallerApp {
 
         addWelcomePage(HelloWelcomePage.class);                  // 继承 WelcomePage：改欢迎语
         addLicensePage(HelloLicensePage.class);                  // 继承 LicensePage：指定协议文件
+        addDeploymentModePage(DeploymentModePage.class);         // 本机或集群（节点可以是 Linux / Windows 10+）
+        addNodesPage(NodesPage.class);                           // 集群模式才显示：节点与登录凭据
         addSelectSoftwareTargetPage(HelloTargetPage.class);      // 继承 SelectSoftwareTargetPage：默认目录与检查
         addPage(HelloSettingsPage.class);                        // 自定义页：继承 FormPage
         addSystemCheckPage(HelloCheckPage.class);                // 继承 SystemCheckPage：要检查什么

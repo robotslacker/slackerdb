@@ -75,6 +75,17 @@ public class LocalTarget extends AbstractTarget {
     }
 
     @Override
+    public String osVersion() {
+        // 测试替身可能冒充别的操作系统：那时本机的版本号没有意义
+        return platform.os().equals(Platform.local().os()) ? System.getProperty("os.version", "") : "";
+    }
+
+    @Override
+    public String sha256(String path) {
+        return org.slackerdb.installer.internal.payload.PayloadStore.sha256(p(path));
+    }
+
+    @Override
     public ExecResult exec(List<String> command, Duration timeout) {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectInput(ProcessBuilder.Redirect.from(nullDevice()));

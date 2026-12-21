@@ -48,6 +48,11 @@ public final class HostImpl implements Host {
     }
 
     @Override
+    public String osVersion() {
+        return target.osVersion();
+    }
+
+    @Override
     public boolean isRoot() {
         Privilege p = target.privilege();
         return p == Privilege.ROOT || p == Privilege.WINDOWS_ADMIN;

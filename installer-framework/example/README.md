@@ -26,14 +26,19 @@ example/
 ├── src/test/java/.../HelloInstallerTest.java   测试：在临时目录里真实执行安装
 ├── dist/common/                    被安装的程序文件（打包时成为 payload/common.tar.gz）
 ├── samples/hello.yaml              响应文件示例（打包时复制到安装包的 samples/）
+├── samples/hello-windows-cluster.yaml  集群安装到 Windows 节点的示例
 └── pack/pack.conf                  打包配置
 ```
 
 ## 2. 向导流程
 
 ```
-欢迎 → 许可协议 → 程序目录 → Hello 设置 → 系统检查 → 摘要 → 安装 → 完成
+欢迎 → 许可协议 → 部署方式 →（集群：节点）→ 程序目录 → Hello 设置 → 系统检查 → 摘要 → 安装 → 完成
 ```
+
+部署方式页和节点页直接用框架的默认类：选“集群”后，安装程序通过 SSH（密码或密钥）把安装包分发到每个节点并在节点上安装，
+节点可以是 Linux 或 Windows 10+。`samples/hello-windows-cluster.yaml` 是装到 Windows 节点的响应文件示例，
+实机验证步骤见 `../docs/WINDOWS-CLUSTER-TEST.md`。
 
 `HelloInstaller.configure()` 中 `addXxxPage(...)` 的调用顺序就是页面顺序。摘要页和完成页直接用框架的默认类；其他页面继承默认类，只重载要改的方法。
 

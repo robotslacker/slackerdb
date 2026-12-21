@@ -4,6 +4,7 @@ import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.internal.config.Sizes;
 import org.slackerdb.installer.internal.engine.InstallMarker;
 import org.slackerdb.installer.internal.engine.PlanContext;
+import org.slackerdb.installer.internal.target.Platforms;
 import org.slackerdb.installer.internal.target.Target;
 import org.slackerdb.installer.internal.target.TargetPaths;
 import org.slackerdb.installer.internal.target.WindowsPaths;
@@ -103,10 +104,13 @@ public final class Checks {
 
     // ------------------------------------------------------------------
 
-    /** F-CHK-10：节点平台等于 deployment.platform，且安装包中有该平台的 payload。引擎自动加入。 */
+    /** F-CHK-10：Windows 是 10 / Server 2016 或更高；节点平台等于 deployment.platform，且安装包中有该平台的 payload。引擎自动加入。 */
     public static BuiltinCheck platform() {
         return pre("os.platform", I18n.t("check.platform.title"), Severity.ERROR, always(), ctx -> {
             String actual = ctx.platform().id();
+            if (ctx.platform().isWindows() && !Platforms.isSupportedWindows(ctx.target().osVersion())) {
+                return CheckResult.fail(actual + " " + ctx.target().osVersion(), I18n.t("check.platform.oldWindows"));
+            }
             String expected = ctx.deployment().getPlatform();
             if (expected != null && !expected.equals(actual)) {
                 return CheckResult.fail(actual, I18n.t("check.platform.mismatch", expected));

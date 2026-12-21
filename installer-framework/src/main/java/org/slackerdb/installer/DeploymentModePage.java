@@ -2,9 +2,10 @@ package org.slackerdb.installer;
 
 import org.slackerdb.installer.internal.i18n.I18n;
 /**
- * 部署方式页：本机，或通过 SSH 安装到多台 Linux 节点（集群）。变量：{@code install.mode}（local / cluster）。
+ * 部署方式页：本机，或通过 SSH 安装到多台节点（集群；节点可以是 Linux 或 Windows 10+）。
+ * 变量：{@code install.mode}（local / cluster）。
  *
- * <p>Windows 上不显示（集群只支持 Linux，固定为本机）。不加这一页时就是本机安装。</p>
+ * <p>不加这一页、或 {@code setAllowCluster(false)} 时就是本机安装。</p>
  */
 public class DeploymentModePage extends InstallerPage {
 
@@ -38,6 +39,6 @@ public class DeploymentModePage extends InstallerPage {
 
     @Override
     public boolean isVisible() {
-        return allowCluster && !flow().localPlatform().isWindows();
+        return allowCluster;
     }
 }

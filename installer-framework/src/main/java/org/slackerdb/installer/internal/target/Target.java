@@ -27,6 +27,11 @@ public interface Target extends AutoCloseable {
     /** 登录用户名（服务默认以它运行）。 */
     String user();
 
+    /** 操作系统版本：Linux 为内核版本（{@code uname -r}），Windows 为 {@code 10.0.19045} 形式；未知为空串。 */
+    default String osVersion() {
+        return "";
+    }
+
     ExecResult exec(List<String> command, Duration timeout);
 
     default ExecResult exec(String... command) {
@@ -73,6 +78,18 @@ public interface Target extends AutoCloseable {
 
     /** 删除文件或空目录；不存在时忽略。 */
     void delete(String path);
+
+    /** 批量删除文件（不删目录）；不存在的忽略。远程目标会合并成少量命令。 */
+    default void deleteFiles(List<String> paths) {
+        for (String p : paths) {
+            if (!isDirectory(p)) {
+                delete(p);
+            }
+        }
+    }
+
+    /** 文件的 SHA-256（小写十六进制），用于校验上传结果。 */
+    String sha256(String path);
 
     /** 递归删除；拒绝删除根目录。数据红线由调用方（Journal）把关。 */
     void deleteRecursive(String path);

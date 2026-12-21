@@ -101,4 +101,5 @@ postgres_scanner / autocomplete 时打包失败（可以用 `DUCKDB_VERSION=x.y.
   WinSW 服务本身还没有在真实 Windows 服务管理器里注册/启动过；Windows 上敏感文件仍依赖目录 ACL，
   `writePrivate` 没有像 POSIX 那样显式设置 600。
 - Windows 的 dbdesk/数据库服务路径、WinSW XML 由 `DbInstallTest.windowsInstallAndCreate` 覆盖；
-  真实 Windows 的共享存储探针不属于支持范围（集群只支持 Linux 节点）。
+  真实 Windows 的共享存储探针不属于支持范围（SlackerDB 集群只支持 Linux 节点：installer-framework 允许 Windows 节点，
+  限制在 `DbNodesPage.checkNode`）。

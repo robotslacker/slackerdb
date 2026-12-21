@@ -1,0 +1,20 @@
+# Hello Server 集群安装示例：从任意平台的安装程序装到一组 Windows 10+ 节点（OpenSSH Server）。
+#   安装包需要带 windows-x64 payload：pack.sh --conf pack.conf --host linux-x64 --targets windows-x64
+#   密码从环境变量读取：export NODE_PW=...；./install.sh -f samples/hello-windows-cluster.yaml
+product: hello
+version: 1.0.0
+license:
+  accepted: true
+install:
+  mode: cluster
+  nodes: [win1, win2]
+  ssh:
+    user: Administrator
+    port: 22
+    password: ${env:NODE_PW}
+    # 也可以用密钥：keyFile: ~/.ssh/id_ed25519（带口令时加 keyPassphrase: ${env:KEY_PW}）
+  dir: C:\hello
+hello:
+  greeting: Hello, world
+  interval: 60
+  dataDir: C:\hello-data

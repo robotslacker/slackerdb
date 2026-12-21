@@ -59,6 +59,8 @@ public final class PageFlow {
     public static final String SSH_USER = "install.ssh.user";
     public static final String SSH_PORT = "install.ssh.port";
     public static final String SSH_KEY = "install.ssh.keyFile";
+    public static final String SSH_PASSWORD = "install.ssh.password";
+    public static final String SSH_PASSPHRASE = "install.ssh.keyPassphrase";
     public static final String ROLES = "install.roles.";
     public static final String OVERRIDE = "checks.override.";
 
@@ -535,6 +537,15 @@ public final class PageFlow {
     // ================================================================== 目标机
 
     /** 目标机（按当前的部署设置连接，设置变化时重连）。 */
+    /** 本机模式：本机是 Windows；集群模式：已连接的节点全部是 Windows（还没连接时为 false，不会触发连接）。 */
+    public boolean targetsAreWindows() {
+        if (!isCluster()) {
+            return runtime.localPlatform().isWindows();
+        }
+        List<Host> connected = hostPool.peek();
+        return !connected.isEmpty() && connected.stream().allMatch(Host::isWindows);
+    }
+
     public List<Host> hosts() {
         return hostPool.get(this);
     }
@@ -621,6 +632,8 @@ public final class PageFlow {
             Integer port = vars.getInt(SSH_PORT);
             ssh.setPort(port == null ? 22 : port);
             ssh.setPrivateKey(vars.getString(SSH_KEY));
+            ssh.setPassword(vars.getString(SSH_PASSWORD));
+            ssh.setPassphrase(vars.getString(SSH_PASSPHRASE));
             d.setSsh(ssh);
             d.setNodes(targetNodes());
             Map<String, List<String>> roles = new LinkedHashMap<>();
@@ -952,6 +965,8 @@ public final class PageFlow {
             String sig = flow.isCluster()
                     ? "cluster|" + flow.vars.getList(NODES) + "|" + flow.vars.getString(SSH_USER) + "|"
                     + flow.vars.getString(SSH_PORT) + "|" + flow.vars.getString(SSH_KEY)
+                    + "|" + java.util.Objects.hashCode(flow.vars.getString(SSH_PASSWORD))
+                    + "|" + java.util.Objects.hashCode(flow.vars.getString(SSH_PASSPHRASE))
                     : "local";
             if (sig.equals(signature) && !hosts.isEmpty()) {
                 return hosts;
@@ -966,6 +981,8 @@ public final class PageFlow {
                 Integer port = flow.vars.getInt(SSH_PORT);
                 ssh.setPort(port == null ? 22 : port);
                 ssh.setPrivateKey(flow.vars.getString(SSH_KEY));
+                ssh.setPassword(flow.vars.getString(SSH_PASSWORD));
+                ssh.setPassphrase(flow.vars.getString(SSH_PASSPHRASE));
                 d.setSsh(ssh);
                 nodes = flow.vars.getList(NODES);
                 if (nodes.isEmpty()) {
@@ -1005,6 +1022,10 @@ public final class PageFlow {
             hosts = List.copyOf(ok);
             signature = sig;
             platform = hosts.getFirst().platform();
+            return hosts;
+        }
+
+        synchronized List<Host> peek() {
             return hosts;
         }
 

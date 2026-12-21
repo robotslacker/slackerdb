@@ -14,10 +14,10 @@
 | D1 | 框架层与产品层拆为两个模块：`installer-framework`（通用）与 `dbInstall`（slackerdb 应用）。 |
 | D2 | 安装程序内置完整 JDK，不依赖外部 JDK；JDK、WinSW、DuckDB 扩展由**发布者**放入 `resource/` 目录，不进 Maven、不自动下载。 |
 | D3 | 多平台发布包由独立脚本根据 `resource/` 目录打包，不使用 Maven profile。`offline-package-maven-plugin` 与本功能无关。 |
-| D4 | 集群只支持 Linux，且所有节点 os/arch 必须相同；目标平台不必与安装机平台相同。Windows 只支持本机单机安装（因此 Windows 不涉及 SSH）。 |
+| D4 | SlackerDB 的集群只支持 Linux，且所有节点 os/arch 必须相同；目标平台不必与安装机平台相同。Windows 只支持本机单机安装。（2026-12-20 起这是 dbInstall 自己的限制，`DbNodesPage.checkNode`；installer-framework 本身允许 Linux 与 Windows 10+ 节点，见 `installer-framework/docs/USER-GUIDE.md` 第 8 节。） |
 | D5 | 只有一种节点：计算节点，且**无状态**。不存在存储节点和控制节点。共享存储（S3 或共享文件系统）和 DuckLake 元数据库（外部 PostgreSQL 或 quack 地址）由客户自行提供，安装器只填写参数并检查连通性。 |
 | D6 | **不使用 Inventory**。响应文件就是唯一的状态来源：扩缩容和数据库管理必须提供当前的响应文件，否则不处理。 |
-| D7 | SSH 只用密钥认证，不支持口令；不校验主机指纹，连不上就报错。不保存任何 SSH 口令。 |
+| D7 | SSH 用密钥（可带口令）或密码认证（2026-12-20 起支持密码）；不校验主机指纹，连不上就报错。密码与私钥口令是敏感值，不写进保存的响应文件。 |
 | D8 | 不强制 root。没有 root 或免密 sudo 权限时，安装器不处理服务注册，最后列出需要 root 执行的脚本和命令，由用户手工执行。 |
 | D9 | 不支持终端交互问答。CLI 模式只接受完整的响应文件；Web 可以加载不完整的响应文件，继续填写（见 3.6）。 |
 | D10 | Web 端不做认证和 token（安装是短时作业）。 |
@@ -126,7 +126,7 @@ public interface Target extends AutoCloseable {
 ```
 
 - `LocalTarget`：Windows 与 Linux 本机安装用，不走 SSH。
-- `SshTarget`：基于 JSch（`com.github.mwiede:jsch`，与 dbcli 同一依赖，含 SFTP）。只用密钥认证；主机指纹不校验（`StrictHostKeyChecking=no`）；连接失败直接报错（D7）。
+- `SshTarget`：基于 JSch（`com.github.mwiede:jsch`，与 dbcli 同一依赖，含 SFTP）。密钥（可带口令）或密码认证；主机指纹不校验（`StrictHostKeyChecking=no`）；连接失败直接报错（D7）。远程 Windows 10+ 节点（OpenSSH Server）的命令走 PowerShell，见 `installer-framework/docs/DEV-GUIDE.md` 第 7 节。
 - 权限探测：Linux 先看 `id -u`，再试 `sudo -n true`；Windows 本机检查是否为管理员。
 
 ### 3.2 Action / Plan / Step
@@ -320,7 +320,7 @@ slackerdb-installer-<ver>-<host>/
 
 - `<host>` 表示**运行安装器的平台**。安装器本身用 `payload/<host>` 里的 JDK 运行，用时临时解压到 `.runtime/`，不在包里重复存放一份 JDK。
 - Linux 包用 `tar.gz`（保留执行权限），Windows 包用 `zip`。
-- Windows 包只包含 `windows-x64` payload（D4）。Linux 包可以包含一个或多个 Linux 平台的 payload。
+- 包里可以包含任意平台组合的 payload（`--targets`；host 平台总会加入）。dbInstall 的集群只用 Linux（D4），所以实际上 Linux 包带一个或多个 Linux 平台，Windows 包只带 `windows-x64`。
 
 ### 4.3 节点上的安装目录
 

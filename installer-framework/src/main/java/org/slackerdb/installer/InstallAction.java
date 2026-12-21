@@ -106,8 +106,11 @@ public abstract class InstallAction {
         return flow.isCluster();
     }
 
-    /** 目标平台是 Windows（集群只支持 Linux，所以只可能是本机模式）。 */
+    /**
+     * 目标机是 Windows：本机模式看本机；集群模式要求已连接的节点全部是 Windows（节点还没连接时为 false）。
+     * 安装动作里要按节点判断时用 {@link ActionContext#isWindows()}。
+     */
     protected final boolean isWindows() {
-        return !flow.isCluster() && flow.runtime().localPlatform().isWindows();
+        return flow.targetsAreWindows();
     }
 }

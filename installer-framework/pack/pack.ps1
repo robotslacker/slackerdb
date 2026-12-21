@@ -3,8 +3,12 @@
   installer-framework 的 Windows 原生打包脚本（不需要 Git Bash / WSL）：把安装程序、发行物和平台资源打成离线安装包 zip。
 
 .DESCRIPTION
-  与 pack.sh 读取同一份 pack.conf，产物相同（windows-x64 的 zip 包）。只支持 --host windows-x64；
-  Linux 安装包请在 Linux/WSL 上用 pack.sh 打。
+  与 pack.sh 读取同一份 pack.conf，产物相同（windows-x64 的 zip 包）。只支持 --host windows-x64，
+  且包里只含 windows-x64 payload：在 NTFS 上打包会丢掉 Linux JDK 的可执行位。需要包含 Linux 平台
+  （例如 Windows 上的安装程序安装 Linux 集群）或打 Linux 安装包时，请在 Linux/macOS/WSL 上用 pack.sh。
+
+  标配（内置，不需要也不能配置）：payload 带 jdk/ 和 winsw/，必须有 jdk/bin/java.exe 和 winsw/WinSW-x64.exe；
+  README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh。
 
   pack.conf 里只读取单行的 KEY=value / KEY="value"（可以引用前面定义过的 $VAR 或 ${VAR}），其他 bash 语法一律忽略。
   VERSION 不能写命令替换（$(...)），请改成字面值或用 -Version 传入。路径可以写 C:/x/y、C:\x\y，也可以含空格；
@@ -84,15 +88,22 @@ $Ver = if ($Version) { $Version } else { Conf 'VERSION' }
 $InstallerJar = Conf 'INSTALLER_JAR'
 $CommonDist = Conf 'COMMON_DIST'
 $ResourceDir = Conf 'RESOURCE_DIR'
-$PlatformDirs = (Conf 'PLATFORM_DIRS' 'jdk') -split '\s+' | Where-Object { $_ }
-$PlatformDirsWin = (Conf 'PLATFORM_DIRS_WINDOWS' (Conf 'PLATFORM_DIRS' 'jdk')) -split '\s+' | Where-Object { $_ }
-$RequiredWin = (Conf 'REQUIRED_WINDOWS' 'jdk/bin/java.exe') -split '\s+' | Where-Object { $_ }
+# 标配目录在前，pack.conf 的附加目录去重后追加
+$PlatformDirsWin = @('jdk', 'winsw')
+foreach ($d in ((Conf 'PLATFORM_DIRS_WINDOWS' (Conf 'PLATFORM_DIRS')) -split '\s+' | Where-Object { $_ })) {
+    if ($PlatformDirsWin -notcontains $d) { $PlatformDirsWin += $d }
+}
+$RequiredWin = @('jdk/bin/java.exe', 'winsw/WinSW-x64.exe')
+foreach ($old in @('PRODUCT_JDK', 'REQUIRED_POSIX', 'REQUIRED_WINDOWS')) {
+    if ($C.ContainsKey($old)) { Info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）" }
+}
 $SamplesDir = Conf 'SAMPLES_DIR'
 $Readme = Conf 'README'
+if (-not $Readme -and (Test-Path -LiteralPath (Join-Path $ConfDir 'README.txt') -PathType Leaf)) { $Readme = 'README.txt' }
 $JavaOpts = Conf 'JAVA_OPTS'
 $Hook = Conf 'HOOK'
+if (-not $Hook -and (Test-Path -LiteralPath (Join-Path $ConfDir 'pack-hook.sh') -PathType Leaf)) { $Hook = 'pack-hook.sh' }
 $OutputDir = if ($Out) { $Out } else { Conf 'OUTPUT_DIR' 'dist' }
-$ProductJdk = (Conf 'PRODUCT_JDK' '0') -eq '1'
 
 if (-not $ProductId) { Die 'pack.conf 缺少 PRODUCT_ID' }
 if (-not $Ver) { Die 'pack.conf 缺少 VERSION（或使用 -Version）' }
@@ -125,7 +136,6 @@ foreach ($d in $PlatformDirsWin) {
 foreach ($f in $RequiredWin) {
     if (-not (Test-Path -LiteralPath (Join-Path $ResPlat $f) -PathType Leaf)) { Die "缺少 $(Join-Path $ResPlat $f)" }
 }
-if (-not (Test-Path -LiteralPath (Join-Path $ResPlat 'jdk\bin\java.exe'))) { Die "缺少 $(Join-Path $ResPlat 'jdk\bin\java.exe')（安装器运行时需要）" }
 
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ("pack." + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Work | Out-Null
@@ -182,25 +192,9 @@ try {
             Info 'payload/common.tar.gz'
         }
     }
-    # 产品不需要 JDK 时去掉 jdk：它只进安装器自己的运行时包
-    $dirs = @($PlatformDirsWin | Where-Object { $ProductJdk -or $_ -ne 'jdk' })
     $platTar = Join-Path $PayloadDir "$HostPlatform.tar.gz"
-    if ($dirs.Count -gt 0) {
-        Invoke-Tar (@('-czf', $platTar, '-C', $ResPlat) + $dirs)
-    } else {
-        # 没有平台文件：写一个空的 tar（10240 字节零），安装器仍要求平台 payload 存在
-        $fs = [System.IO.File]::Create($platTar)
-        try {
-            $gz = New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionMode]::Compress)
-            $gz.Write((New-Object byte[] 10240), 0, 10240)
-            $gz.Dispose()
-        } finally { $fs.Dispose() }
-    }
-    Info "payload/$HostPlatform.tar.gz（$(if ($dirs.Count -gt 0) { $dirs -join ' ' } else { '空' })）"
-    if (-not $ProductJdk) {
-        Invoke-Tar @('-czf', (Join-Path $PayloadDir "runtime-$HostPlatform.tar.gz"), '-C', $ResPlat, 'jdk')
-        Info "payload/runtime-$HostPlatform.tar.gz（安装器运行时，不安装到目标机）"
-    }
+    Invoke-Tar (@('-czf', $platTar, '-C', $ResPlat) + $PlatformDirsWin)
+    Info "payload/$HostPlatform.tar.gz（$($PlatformDirsWin -join ' ')）"
 
     # ------------------------------------------------------------ 安装程序与脚本
     $JarName = Split-Path -Leaf $Jar

@@ -16,7 +16,7 @@
 | R1 | **数据红线**：失败时只撤销本次**新建**的内容（已知限制：覆盖已有文件不回滚，见 USER-GUIDE 2.4）；数据目录，以及包含数据目录的目录，永远不删 | `journal/Journal`（框架写死，产品层无法关闭） |
 | R2 | 修改目标机之前，先完成全部节点的连接和检查；任何 ERROR 都阻止安装，不改动任何东西 | `engine/Engine` 的阶段顺序 |
 | R3 | 同一套页面同时支撑 Web 和终端；终端模式也执行页面回调，从不等待输入 | `flow/PageFlow`、`flow/HeadlessRunner` |
-| R4 | SSH 只用密钥：不支持密码，不检查主机指纹；集群只支持 Linux | `target/SshTarget`、`NodesPage` |
+| R4 | SSH 认证用密钥（可带口令）或密码，不检查主机指纹；节点可以是 Linux 或 Windows 10+（OpenSSH Server），框架不限制平台，产品在 `checkNode` 里限制 | `target/SshTarget`、`target/PowerShell`、`NodesPage` |
 | R5 | 不要求 root：需要 root 的命令在没有权限时写进 root 脚本 | `engine/PrivilegedScript`、`ActionContext.execPrivileged` |
 | R6 | 明文敏感值不落盘：不写日志，不保存进响应文件 | `engine/Redactor`、`flow/ResponseFiles` |
 | R7 | Web 没有认证；服务进程在前台运行，由 systemd / WinSW 托管 | `ui/web`、`service/*` |
@@ -237,7 +237,7 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 
 - 简单的检查：在公开的 `Checks` 中加一个工厂方法，用 `of(id, 说明, Host → Result)` 实现。参数允许写变量 key 或字面值（参考 `diskSpace` 的 `dirOrKey` 处理）。
 - 需要读系统信息时：
-  - 在 `target/SystemProbe` 加方法，分别实现 `PosixProbe` 和 `WindowsProbe`；
+  - 在 `target/SystemProbe` 加方法，分别实现 `PosixProbe`、`WindowsProbe`（本机 Windows）和 `RemoteWindowsProbe`（SSH 上的 Windows 节点）；
   - 在 `testing/FakeProbe` 中提供可以设置的值；
   - 再通过 `Host` 暴露出去（`flow/HostImpl` 负责实现）。
 - **检查 id 是公开契约**：用户会在 `checks.override` 中引用它，所以发布后不能改名。
@@ -257,7 +257,8 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 | `internal/BuildingBlocksTest` | 组件清单、Glob、容量、KvConf、模板、Redactor、Windows 路径比较、只读文件删除等基础构件 |
 | `internal/i18n/I18nTest` | 消息资源：中英文 key 一致、代码中的 key 都有定义、占位符一致、没有硬编码中文、语言解析 |
 | `internal/flow/PageFlowTest` | Web 背后的流程（不启动浏览器）：逐页翻页、警告确认、条件页、加载部分响应文件后快进、保存再加载、后台安装 |
-| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 37 个场景（其中 1 个只在 Windows 上执行） |
+| `fulldemo/FullDemoTest` | 用到全部 16 个页面的终端安装，共 46 个场景（其中 1 个只在 Windows 上执行），含 Windows 节点的集群检查、SSH 密码不落盘、文件分发与回滚 |
+| `internal/target/PowerShellTest` | 远程 Windows 的命令行构造：参数转义、EncodedCommand、SFTP 路径、CLIXML、Windows 版本门槛 |
 | `internal/PlatformRobustnessTest` | 编码回退、进程树终止、符号链接/联接点删除、Windows 路径限制、空 payload |
 | `windows/WindowsLocalInstallTest` | **只在 Windows 上执行**：真实 `LocalTarget` + `WindowsProbe`，盘符/中文路径、Windows tar 解压、安装标记、失败回滚 |
 | `example/.../HelloInstallerTest` | 示例产品，同时验证公开 API 对外部模块够用 |
@@ -335,6 +336,17 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 - **UNC 与盘符根**：`TargetPaths.normalize` 保留 `//server/share`，`parent` 不会越过共享根；`isRoot` 拒绝删除共享根。
 - **文本编码**：`TextCodec` 先严格 UTF-8，失败回退 `native.encoding`；改写已有文件沿用原编码/BOM。
 - **超时杀进程树**：`LocalTarget.exec` 先杀后代快照，Windows 再用 `taskkill /T /F` 兜底。
+- **远程 Windows 节点（`SshTarget` 的 Windows 分支）**：
+  - 连接时先跑 `uname`，失败（或是 Git Bash / Cygwin 的 `MINGW*`/`CYGWIN*`）再用 PowerShell 探测 Windows：架构、版本、用户、是否管理员、临时目录。
+  - 每条命令包成 `powershell.exe -EncodedCommand <base64>`（`PowerShell.encodedCommand`）：base64 不需要任何转义，sshd 的默认 shell
+    是 cmd 还是 PowerShell 都一样。超过 cmd 命令行上限（约 7600 字符）的脚本先 SFTP 上传成带 BOM 的 `.ps1` 再执行。
+  - `exec(List)` 不走 PowerShell 的参数传递（5.1 会丢参数里的双引号），而是用 `ProcessStartInfo`，参数行按
+    `CommandLineToArgvW` 规则由 `PowerShell.quoteArg` 拼好；`execShell` 是 `cmd.exe /d /s /c "..."`，与本机一致。
+  - 脚本统一 `$ErrorActionPreference='Stop'` 加 try/catch，错误写 stderr、退出码 1；残留的 CLIXML 由 `PowerShell.cleanStderr` 去掉。
+    5.1 在 Stop 模式下会把外部程序的 stderr 当异常，脚本里调用外部程序要包 try/catch。
+  - 文件操作用 .NET API；`deleteRecursive` 不进入重解析点；SFTP 路径写成 `/C:/x`（`PowerShell.sftpPath`）；
+    上传校验用 `Target.sha256`（Windows 为 `Get-FileHash`）。
+  - 远程 Windows 只要求 Windows 10 / Server 2016+ 自带的东西：PowerShell 5.1、`tar.exe`、OpenSSH Server。
 - **打包/换行**：`pack.sh` 会去掉 `pack.conf` 和模板里的 CR（兼容 Windows 工作区）；`.gitattributes`
   把 `*.conf`/`*.tmpl` 固定为 LF，`*.bat`/`*.cmd`/`*.ps1` 为 CRLF；`pack.ps1` 使用 UTF-8 BOM，
   Windows PowerShell 5.1 也能解析。
@@ -343,13 +355,13 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 
 | 项 | 说明 |
 |---|---|
-| 实机验证 | systemd 单机安装/卸载已在 Rocky Linux 9.5 aarch64 实测；SSH 集群、WinSW 真正注册服务还没有在真实环境跑过 |
+| 实机验证 | systemd 单机安装/卸载已在 Rocky Linux 9.5 aarch64 实测；SSH 集群（Linux 与 Windows 节点）、WinSW 真正注册服务还没有在真实环境跑过，步骤见 `WINDOWS-CLUSTER-TEST.md` |
 | 浏览器自动化测试 | 见 5.1 |
 | `RunReport` 暴露在公开 API 中 | 应该提供公开的只读视图 |
 | 卸载 / 升级 | 卸载已实现（停止/注销服务、删除程序目录、可选 `--remove-data`）；升级/迁移仍缺 |
 | 更多语言 | 目前只有中文和英文。增加语言需要：`Language` 加一个常量（带文件后缀），加一份消息文件，`install.sh` 加提示 |
 | Web 多会话 | 设计上就是单一全局会话（安装程序一次只服务一个安装者） |
-| 文件编码 | 本机目标已按 UTF-8 → 本地编码回退，修改已有文件沿用原编码与 BOM；远程 SSH 目标仍按 UTF-8 |
+| 文件编码 | 本机目标与远程 Windows 节点按 UTF-8 → 本地编码回退，修改已有文件沿用原编码与 BOM；远程 Linux 节点按 UTF-8 |
 | Windows 原生打包 | `pack.ps1` 已提供；`pack.sh` 仍需要 bash。两者共用 `pack.conf` |
 | 安装包完整性 | `install.sh` / `install.bat` 解压 JDK 时不校验 `SHA256SUMS`；Java 侧只校验 payload。产品决定暂不处理 |
 | tar 路径穿越 | 解压前没有拒绝 payload 中的 `..` / 绝对路径条目，恶意安装包可写出安装目录。产品决定暂不处理 |

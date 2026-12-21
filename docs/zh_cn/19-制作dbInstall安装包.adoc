@@ -33,7 +33,7 @@ slackerdb-installer-0.2.3-linux-x64/
 
 `dbInstall/pack/pack.conf` 把这些位置告诉 `pack.sh`，一般不需要修改。安装包的版本号取自 `dist/` 中 dist 文件名里的版本（`slackerdb-dist_<版本>.zip`），也可以用 `--version` 指定。
 
-产品运行时使用包里的 JDK（`PRODUCT_JDK=1`）：平台 payload 中的 `jdk/` 既用来运行安装器，也会装到目标机的 `<安装目录>/jdk/`，`bin/` 下的脚本优先使用它。
+产品运行时使用包里的 JDK：平台 payload 中的 `jdk/` 既用来运行安装器，也会装到目标机的 `<安装目录>/jdk/`，`bin/` 下的脚本优先使用它。`jdk/`、Windows 的 `winsw/` 以及 `jdk/bin/java`（`java.exe`）、`winsw/WinSW-x64.exe` 是 `pack.sh` 内置的标配，`pack.conf` 里只写附加目录 `extensions`。
 
 === 打包机器的要求
 
@@ -146,7 +146,7 @@ $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux
 # 在 aarch64 机器上运行的安装包
 $PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
 
-# Windows 安装包（只能包含 windows-x64：集群不支持 Windows）
+# Windows 安装包（SlackerDB 的集群只支持 Linux，所以只带 windows-x64）
 $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 ----
 
@@ -157,7 +157,7 @@ $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 | 参数 | 说明
 
 | `--host` | 运行安装器的平台：`linux-x64`、`linux-aarch64` 或 `windows-x64`。安装器使用该平台 payload 里的 JDK 运行
-| `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。Linux 包不能包含 Windows，Windows 包只能包含 `windows-x64`
+| `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。平台组合不受限制；SlackerDB 的集群只支持 Linux 节点
 | `--version` | 覆盖版本号（缺省取 dist 文件名中的版本）
 | `--out` | 输出目录（缺省是源码根目录下的 `dist/`）
 |===

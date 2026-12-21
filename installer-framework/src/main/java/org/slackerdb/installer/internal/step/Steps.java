@@ -204,10 +204,13 @@ public final class Steps {
         }
 
         private static void verifyRemote(Target t, String remote, String expected) {
-            ExecResult r = t.execShell("(sha256sum " + remote + " 2>/dev/null || shasum -a 256 " + remote + ")"
-                    + " | awk '{print $1}'", Duration.ofMinutes(10));
-            String actual = r.firstLine();
-            if (!r.ok() || !actual.equalsIgnoreCase(expected)) {
+            String actual;
+            try {
+                actual = t.sha256(remote);
+            } catch (RuntimeException e) {
+                actual = e.getMessage();
+            }
+            if (!actual.equalsIgnoreCase(expected)) {
                 throw new StepException(I18n.t("step.deploy.uploadMismatch", TargetPaths.fileName(remote), expected, actual));
             }
         }
@@ -239,16 +242,10 @@ public final class Steps {
             Target t = ctx.target();
             String dir = ctx.installDir();
             List<String> abs = prune.stream().map(p -> TargetPaths.join(dir, p)).toList();
-            if (t instanceof LocalTarget) {
-                for (String p : abs) {
-                    t.delete(p);
-                }
-            } else {
-                for (int i = 0; i < abs.size(); i += 200) {
-                    List<String> cmd = new ArrayList<>(List.of("rm", "-f", "--"));
-                    cmd.addAll(abs.subList(i, Math.min(abs.size(), i + 200)));
-                    t.exec(cmd, Duration.ofMinutes(5)).orThrow(I18n.t("step.deploy.trim"));
-                }
+            try {
+                t.deleteFiles(abs);
+            } catch (RuntimeException e) {
+                throw new StepException(I18n.t("step.deploy.trim") + ": " + e.getMessage(), e);
             }
             // 删除因裁剪变空的目录（只删 payload 中出现过、且其中文件全部被裁剪的目录）
             Set<String> kept = new HashSet<>(files);

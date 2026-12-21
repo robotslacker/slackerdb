@@ -18,7 +18,7 @@ public class DataDirectoryPage extends InstallerPage {
     public DataDirectoryPage() {
         setMessage(I18n.t("page.dataDir.message"));
         dir = addDirectoryField(DIR, I18n.t("page.dataDir.field")).dataDirectory()
-                .defaultValue(isWindows() ? "C:\\" + getProductId() + "-data" : "/var/lib/" + getProductId());
+                .defaultValueFrom(() -> isWindows() ? "C:\\" + getProductId() + "-data" : "/var/lib/" + getProductId());
     }
 
     @Override

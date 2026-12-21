@@ -5,7 +5,8 @@
 #   pack.sh --conf <产品的 pack.conf> --host <平台> [--targets <平台,平台>] [--version <版本>] [--out <目录>]
 #
 #   --host     运行安装程序的平台（安装程序使用该平台 payload 里的 JDK）：linux-x64 | linux-aarch64 | windows-x64
-#   --targets  安装包里包含哪些平台的 payload（逗号分隔，默认只含 host）。Windows 包只能包含 windows-x64。
+#   --targets  安装包里包含哪些平台的 payload（逗号分隔，默认只含 host；host 总会加入）。平台可以任意组合，
+#              例如 Linux 上的安装程序安装 Windows 集群：--host linux-x64 --targets windows-x64
 #
 # pack.conf 是一个 bash 片段（会被 source），其中的相对路径相对于 pack.conf 所在目录，绝对路径可以写 /x/y 或 C:/x/y：
 #
@@ -15,18 +16,18 @@
 #   INSTALLER_JAR=../target/demo-installer.jar   # 安装程序（Spring Boot 可执行 jar）
 #   COMMON_DIST=../../release/target/demo-*-dist.zip   # 与平台无关的程序文件：zip / tar.gz / 目录（glob 取第一个；路径可含空格）
 #   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<平台>/...
-#   PLATFORM_DIRS="jdk"                     # 从 <RESOURCE_DIR>/<平台>/ 打进平台 payload 的目录
-#   PRODUCT_JDK=0                           # 产品自己是否需要 JDK：0（缺省）= 安装器用的 JDK 单独打成
-#                                           # payload/runtime-<host>.tar.gz，不装进产品目录；1 = jdk 留在平台 payload 里，
-#                                           # 同时也供安装器使用（产品目录里会有一份完整 JDK）
-#   PLATFORM_DIRS_WINDOWS="jdk winsw"       # Windows 平台用的目录（缺省同 PLATFORM_DIRS）
-#   REQUIRED_POSIX="jdk/bin/java"           # Linux 平台必须存在的文件（相对 <RESOURCE_DIR>/<平台>/）
-#   REQUIRED_WINDOWS="jdk/bin/java.exe winsw/WinSW-x64.exe"
+#   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<平台>/ 打进平台 payload 的目录
+#   PLATFORM_DIRS_WINDOWS="extensions"      # 可选：Windows 平台的附加目录（缺省同 PLATFORM_DIRS）
 #   SAMPLES_DIR=../src/main/resources/samples   # 可选：复制到包里的 samples/
-#   README=../pack/README.txt               # 可选：包里的 README.txt
+#   README=README.txt                       # 可选：包里的 README.txt（缺省用 pack.conf 旁边的 README.txt，没有就自动生成）
 #   JAVA_OPTS="-Xmx512m"                    # 可选：安装程序自身的 JVM 参数
-#   HOOK=pack-hook.sh                       # 可选：产品专有校验，非 0 退出即失败
-#   OUTPUT_DIR=../../dist                   # 输出目录
+#   HOOK=pack-hook.sh                       # 可选：产品专有校验，非 0 退出即失败（缺省用 pack.conf 旁边的 pack-hook.sh）
+#   OUTPUT_DIR=../../dist                   # 可选：输出目录（缺省 pack.conf 旁边的 dist/；--out 优先）
+#
+# 标配（内置，不需要也不能在 pack.conf 里配置）：
+#   - 每个平台 payload 都带 jdk/：既用来运行安装程序，也安装到 <安装目录>/jdk 供产品运行；
+#   - Windows 平台 payload 还带 winsw/（注册 Windows 服务）；
+#   - 必须存在：<RESOURCE_DIR>/<平台>/jdk/bin/java（Windows 为 jdk/bin/java.exe 和 winsw/WinSW-x64.exe）。
 #
 # hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）。
 #
@@ -57,7 +58,7 @@ while [ $# -gt 0 ]; do
         --targets) TARGETS="$2"; shift 2 ;;
         --version) VERSION_ARG="$2"; shift 2 ;;
         --out) OUT_ARG="$2"; shift 2 ;;
-        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR>1 && /^set -euo/{exit} NR>1' "$0"; exit 0 ;;
         *) die "未知参数：$1" ;;
     esac
 done
@@ -68,13 +69,20 @@ done
 
 CONF_DIR="$(cd "$(dirname "$CONF")" && pwd)"
 PRODUCT_ID="" PRODUCT_NAME="" VERSION="" INSTALLER_JAR="" COMMON_DIST="" RESOURCE_DIR=""
-PLATFORM_DIRS="jdk" PLATFORM_DIRS_WINDOWS="" REQUIRED_POSIX="jdk/bin/java" REQUIRED_WINDOWS="jdk/bin/java.exe"
-SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK="" OUTPUT_DIR="dist" PRODUCT_JDK=0
+PLATFORM_DIRS="" PLATFORM_DIRS_WINDOWS=""
+SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK="" OUTPUT_DIR=""
+# 已内置的旧配置项：读到时提示并忽略
+PRODUCT_JDK="" REQUIRED_POSIX="" REQUIRED_WINDOWS=""
 cd "$CONF_DIR"
 # shellcheck disable=SC1090
 # 兼容 core.autocrlf=true 的 Windows 工作区：pack.conf 可能是 CRLF，变量末尾的 \r 会让路径找不到
 CONF_FILE="$CONF_DIR/$(basename "$CONF")"
-source <(sed 's/\r$//' "$CONF_FILE")
+# 先写到临时文件再 source：macOS 自带的 bash 3.2 从 source <(...) 读不到内容
+CONF_CLEAN="$(mktemp "${TMPDIR:-/tmp}/pack-conf.XXXXXX")"
+sed 's/\r$//' "$CONF_FILE" > "$CONF_CLEAN"
+# shellcheck disable=SC1090
+source "$CONF_CLEAN"
+rm -f "$CONF_CLEAN"
 
 [ -n "$VERSION_ARG" ] && VERSION="$VERSION_ARG"
 [ -n "$PRODUCT_ID" ] || die "pack.conf 缺少 PRODUCT_ID"
@@ -83,7 +91,34 @@ source <(sed 's/\r$//' "$CONF_FILE")
 [ -n "$INSTALLER_JAR" ] || die "pack.conf 缺少 INSTALLER_JAR"
 [ -n "$RESOURCE_DIR" ] || die "pack.conf 缺少 RESOURCE_DIR"
 [ -n "$PLATFORM_DIRS_WINDOWS" ] || PLATFORM_DIRS_WINDOWS="$PLATFORM_DIRS"
+for old in PRODUCT_JDK REQUIRED_POSIX REQUIRED_WINDOWS; do
+    [ -z "${!old}" ] || info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）"
+done
+[ -n "$README" ] || { [ -f "$CONF_DIR/README.txt" ] && README=README.txt; } || true
+[ -n "$HOOK" ] || { [ -f "$CONF_DIR/pack-hook.sh" ] && HOOK=pack-hook.sh; } || true
+[ -n "$OUTPUT_DIR" ] || OUTPUT_DIR=dist
 [ -n "$OUT_ARG" ] && OUTPUT_DIR="$OUT_ARG"
+
+# 标配目录与必需文件
+BUILTIN_DIRS_POSIX="jdk"
+BUILTIN_DIRS_WINDOWS="jdk winsw"
+BUILTIN_REQUIRED_POSIX="jdk/bin/java"
+BUILTIN_REQUIRED_WINDOWS="jdk/bin/java.exe winsw/WinSW-x64.exe"
+
+# 平台 payload 的目录：标配在前，附加目录去重后追加
+payload_dirs() {
+    local builtin extra d out
+    if is_windows "$1"; then builtin="$BUILTIN_DIRS_WINDOWS"; extra="$PLATFORM_DIRS_WINDOWS"; else builtin="$BUILTIN_DIRS_POSIX"; extra="$PLATFORM_DIRS"; fi
+    out="$builtin"
+    for d in $extra; do
+        case " $out " in *" $d "*) ;; *) out="$out $d" ;; esac
+    done
+    echo "$out"
+}
+
+required_files() {
+    if is_windows "$1"; then echo "$BUILTIN_REQUIRED_WINDOWS"; else echo "$BUILTIN_REQUIRED_POSIX"; fi
+}
 
 abs() {
     local p="${1//\\//}"
@@ -103,18 +138,6 @@ first_glob() {
             return
         fi
     done < <(compgen -G "$pattern" || true)
-}
-
-# 平台 payload 里实际打包的目录：产品不需要 JDK 时去掉 jdk（它只进安装器自己的运行时包）
-product_dirs() {
-    local d out=""
-    for d in $1; do
-        if [ "$PRODUCT_JDK" != "1" ] && [ "$d" = "jdk" ]; then
-            continue
-        fi
-        out="$out $d"
-    done
-    echo "${out# }"
 }
 
 sha256() {
@@ -153,32 +176,17 @@ if [ $has_host -eq 0 ]; then
     info "加入 host 平台 $HOST 的 payload"
     TARGET_LIST+=("$HOST")
 fi
-if is_windows "$HOST"; then
-    for t in "${TARGET_LIST[@]}"; do
-        [ "$t" = "windows-x64" ] || die "Windows 安装包只能包含 windows-x64（集群不支持 Windows）"
-    done
-else
-    for t in "${TARGET_LIST[@]}"; do
-        is_windows "$t" && die "Linux 安装包不能包含 Windows 平台"
-    done
-fi
-
 # ---------------------------------------------------------------- 输入校验
 JAR="$(abs "$INSTALLER_JAR")"
 [ -f "$JAR" ] || die "找不到安装程序 jar：${JAR}（请先 mvn package）"
 RES="$(abs "$RESOURCE_DIR")"
 for t in "${TARGET_LIST[@]}"; do
     [ -d "$RES/$t" ] || die "缺少平台资源目录 $RES/$t"
-    if is_windows "$t"; then dirs="$PLATFORM_DIRS_WINDOWS"; req="$REQUIRED_WINDOWS"; else dirs="$PLATFORM_DIRS"; req="$REQUIRED_POSIX"; fi
-    for d in $dirs; do
+    for d in $(payload_dirs "$t"); do
         [ -d "$RES/$t/$d" ] || die "缺少 $RES/$t/$d"
         [ -n "$(ls -A "$RES/$t/$d")" ] || die "$RES/$t/$d 是空目录"
     done
-    for f in $req; do
-        # 产品不带 JDK 时，非 host 平台的 jdk 不会被打包，不必存在
-        if [ "$PRODUCT_JDK" != "1" ] && [ "$t" != "$HOST" ]; then
-            case "$f" in jdk/*) continue ;; esac
-        fi
+    for f in $(required_files "$t"); do
         [ -f "$RES/$t/$f" ] || die "缺少 $RES/$t/$f"
     done
 done
@@ -232,21 +240,11 @@ if [ -n "$COMMON_DIR" ]; then
     info "payload/common.tar.gz"
 fi
 for t in "${TARGET_LIST[@]}"; do
-    if is_windows "$t"; then dirs="$PLATFORM_DIRS_WINDOWS"; else dirs="$PLATFORM_DIRS"; fi
-    dirs="$(product_dirs "$dirs")"
-    if [ -n "$dirs" ]; then
-        # shellcheck disable=SC2086
-        tar -czf "$STAGE/payload/$t.tar.gz" -C "$RES/$t" $dirs
-    else
-        tar -czf "$STAGE/payload/$t.tar.gz" -T /dev/null   # 没有平台文件：空包，安装器仍要求平台 payload 存在
-    fi
-    info "payload/$t.tar.gz（${dirs:-空}）"
+    dirs="$(payload_dirs "$t")"
+    # shellcheck disable=SC2086
+    tar -czf "$STAGE/payload/$t.tar.gz" -C "$RES/$t" $dirs
+    info "payload/${t}.tar.gz（${dirs}）"
 done
-if [ "$PRODUCT_JDK" != "1" ]; then
-    # 安装器自己的 JDK：只给 install.sh/bat 解压，不会装进产品目录（避免产品多出一份完整 JDK）
-    tar -czf "$STAGE/payload/runtime-$HOST.tar.gz" -C "$RES/$HOST" jdk
-    info "payload/runtime-$HOST.tar.gz（安装器运行时，不安装到目标机）"
-fi
 
 # ---------------------------------------------------------------- 安装程序与脚本
 JAR_NAME="$(basename "$JAR")"

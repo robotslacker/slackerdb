@@ -3,7 +3,7 @@ package org.slackerdb.installer;
 import java.util.List;
 
 /**
- * 一台目标机。本机模式下是运行安装程序的机器；集群模式下是一个节点（框架通过 SSH 访问，产品代码不需要关心）。
+ * 一台目标机。本机模式下是运行安装程序的机器；集群模式下是一个节点（Linux 或 Windows 10+，框架通过 SSH 访问，产品代码不需要关心）。
  *
  * <p>页面的检查回调（如 {@code checkAccess(Host, dir)}）会在每台目标机上各调一次。只读操作，不要修改目标机。</p>
  */
@@ -20,6 +20,9 @@ public interface Host {
     boolean isWindows();
 
     boolean isLinux();
+
+    /** 操作系统版本：Linux 为内核版本，Windows 为 {@code 10.0.19045} 形式（本机 Windows 只有 {@code 10.0}）；未知为空串。 */
+    String osVersion();
 
     /** 以 root（Linux）或管理员（Windows）运行。 */
     boolean isRoot();

@@ -362,6 +362,16 @@ class DbInstallTest {
     }
 
     @Test
+    void clusterRejectsWindowsNodes() {
+        // 框架允许 Windows 节点；SlackerDB 自己只支持 Linux 集群（DbNodesPage.checkNode）
+        tester.nodePlatform("n1", "windows-x64").nodePlatform("n2", "windows-x64");
+        TestRun run = tester.run(CLUSTER);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("SlackerDB 集群只支持 Linux"), run.output());
+        assertFalse(run.exists("slackerdb"), run.output());
+    }
+
+    @Test
     void failedProbeRollsBackTheNode() throws Exception {
         Files.createDirectories(tester.root().resolve("shared"));
         Files.writeString(tester.root().resolve("shared/FAIL"), "");

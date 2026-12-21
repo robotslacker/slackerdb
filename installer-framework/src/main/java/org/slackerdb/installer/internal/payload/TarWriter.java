@@ -9,7 +9,8 @@ import java.nio.file.Path;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * 生成 tar.gz（ustar，超长路径用 GNU 'L' 扩展）。供测试构造 payload；正式打包由 {@code pack.sh} 调用系统 tar。
+ * 生成 tar.gz（ustar，超长路径用 GNU 'L' 扩展）。供测试构造 payload、以及分发目录（{@code ActionContext.distribute}）时打包；
+ * 正式安装包由 {@code pack.sh} 调用系统 tar。
  */
 public final class TarWriter implements Closeable {
 
@@ -33,7 +34,27 @@ public final class TarWriter implements Closeable {
         return this;
     }
 
+    /** 从文件流式写入（不整个读进内存）。 */
+    public TarWriter file(String path, Path source, int mode) throws IOException {
+        long size = Files.size(source);
+        header(path, size, mode, '0');
+        try (var in = Files.newInputStream(source)) {
+            long n = in.transferTo(out);
+            if (n != size) {
+                throw new IOException("file changed while packing: " + source);
+            }
+        }
+        pad(size);
+        return this;
+    }
+
     private void entry(String path, byte[] content, int mode, char type) throws IOException {
+        header(path, content.length, mode, type);
+        out.write(content);
+        pad(content.length);
+    }
+
+    private void header(String path, long size, int mode, char type) throws IOException {
         byte[] name = path.getBytes(StandardCharsets.UTF_8);
         if (name.length > 100) {
             byte[] longName = new byte[name.length + 1];
@@ -43,9 +64,7 @@ public final class TarWriter implements Closeable {
             pad(longName.length);
             name = java.util.Arrays.copyOf(name, 100);
         }
-        writeHeader(name, content.length, mode, type);
-        out.write(content);
-        pad(content.length);
+        writeHeader(name, size, mode, type);
     }
 
     private void writeHeader(byte[] name, long size, int mode, char type) throws IOException {

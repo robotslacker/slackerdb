@@ -443,6 +443,7 @@ public class InitDataAction extends InstallAction {
 |---|---|
 | `writeText` / `writeTextIfAbsent` / `copy` / `move` / `delete` / `mkdirs` | 文件操作；新建的对象可回滚，覆盖已有文件**不会**恢复旧内容 |
 | `createDataDirectory(path)` | 创建数据目录：失败时**不会**删除 |
+| `distribute(源, 目标)` | 把控制机上的文件或目录分发到当前节点（集群时每个节点各一次）。源的相对路径相对安装包目录，目标的相对路径相对安装目录。目录先打成 tar.gz，上传、校验 SHA-256、在节点上解压；本机安装直接复制。新建的目标目录和新出现的顶层文件/目录可回滚 |
 | `renderTemplate(resource)` | 渲染 classpath 模板，返回文本 |
 | `exec(...)` / `tryExec(...)` | 执行命令：`exec` 非 0 退出时抛异常；`tryExec` 返回结果 |
 | `execPrivileged(说明, 命令...)` | 需要 root 的命令：有 root 就执行，没有就写进 root 脚本，安装结束时提示用户执行 |
@@ -452,7 +453,7 @@ public class InitDataAction extends InstallAction {
 | `removeInstallation()` | 删除本节点上的整个安装：注销登记的全部服务，删除安装目录（数据目录保留）。没有权限时返回 false（目录等用户执行 root 脚本后再删）。放在最后一个动作 |
 | `onRollback(说明, Runnable)` | 登记一个自定义撤销操作（例如 exec 创建的东西） |
 | `log` / `warn` | 写节点日志，同时显示在 Web 进度中 |
-| `node()` / `installDir()` / `isWindows()` / `canElevate()` / `components()` / `isAborted()` | 运行信息 |
+| `node()` / `installDir()` / `isWindows()` / `canElevate()` / `components()` / `isAborted()` | 运行信息（`isWindows()` 是当前节点的平台；混合平台的集群里各节点不同） |
 
 其他要点：
 
@@ -504,8 +505,46 @@ checks:
 
 添加 `DeploymentModePage` 和 `NodesPage` 就支持集群安装，产品代码通常不需要改。
 
-- 集群只支持 Linux 节点。
-- 节点平台是否必须一致由产品决定。缺省要求一致；允许混合平台（例如同时有 `linux-x64` 和 `linux-aarch64`）时，
+**流程**：安装程序所在的机器（控制机）持有安装包；对每个节点并行地：SSH 登录 → 上传 payload（SFTP）→
+校验 SHA-256 → 在节点上解压 → 在节点上逐个执行安装动作（服务注册等）。控制机统一显示进度、汇总结果，
+某个节点失败只回滚该节点。控制机本身可以是 Linux 或 Windows，节点也可以是 Linux 或 Windows。
+
+- **节点平台**：框架不限制。Linux，以及开启了 OpenSSH Server 的 **Windows 10 / Server 2016 及以上**都可以作为节点
+  （Windows 节点还需要系统自带的 `tar.exe`，Windows 10 1803 起都有）。节点页会拒绝更老的 Windows。
+  产品只支持某些平台时，在 `NodesPage.checkNode(Host)` 里拒绝其余的：
+
+  ```java
+  public class MyNodesPage extends NodesPage {
+      @Override public Result checkNode(Host h) {
+          return h.isLinux() ? Result.ok() : Result.error(h.name() + "：本产品的集群只支持 Linux");
+      }
+  }
+  ```
+- **认证**：用户在节点页填写用户名和密码，或私钥文件（可带口令），两者都填时先试密钥。密码和私钥口令是敏感值：
+  不写进保存的响应文件，日志里打码；无人值守时写成 `${env:NAME}`：
+
+  ```yaml
+  install:
+    mode: cluster
+    nodes: [w1, w2]
+    ssh: { user: Administrator, password: ${env:NODE_PW} }   # 或 keyFile: ~/.ssh/id_ed25519, keyPassphrase: ${env:KEY_PW}
+  ```
+
+  不检查主机指纹，请在可信网络中使用。
+- **验证**：节点页点“下一步”（终端模式下是同一步检查）时，框架逐个节点验证：能否登录、平台、Windows 版本与
+  `tar.exe`、是否同平台（见下），并对不能提权（root / 免密 sudo / 管理员）的节点给出警告——这些节点上需要特权的操作会写入
+  脚本，由用户在节点上手工执行。任何一项失败都按节点列出原因，不会开始安装。
+- **Windows 节点的准备**（每个节点执行一次，管理员 PowerShell）：
+
+  ```powershell
+  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+  Start-Service sshd; Set-Service sshd -StartupType Automatic
+  ```
+
+  请用管理员账户登录（注册 Windows 服务需要）。用密钥登录管理员账户时，公钥放在
+  `C:\ProgramData\ssh\administrators_authorized_keys`。为什么用 SSH 而不是 WinRM：安装包要分发几百 MB
+  （JDK、WinSW），WinRM 只能通过 PowerShell 分块 base64 传文件，太慢；SSH 的 SFTP 快，且 Linux 与 Windows 共用一条通道。
+- 节点平台是否必须一致由产品决定。缺省要求一致；允许混合平台（例如同时有 `linux-x64` 和 `linux-aarch64`，或 Linux 与 Windows 混合）时，
   在节点页的 `init()` 里调用 `setRequireSamePlatform(false)`：
 
   ```java
@@ -516,7 +555,7 @@ checks:
 
   混合平台时每个节点按自己的平台做检查、取平台 payload、过滤只适用于某些平台的组件；安装包里要有所有节点平台的
   payload（`pack.sh --targets linux-x64,linux-aarch64`）。摘要页的安装大小此时不显示（没有统一的平台）。
-- 只用 SSH 密钥认证：不支持密码，也不检查主机指纹。用户需要自己准备可信环境。
+- **分发其他文件**：payload 之外的文件或目录用 `ActionContext.distribute(源, 目标)` 分发到每个节点（见 6.2）。
 - 动作在每个节点上执行。某个节点失败时，只回滚该节点，退出码为 3。
 - 想在不同节点上做不同的事：在 `onEnter` / `validate` 里读 `install.nodes`，或在动作里用 `ctx.node()`、`ctx.roles()`。
   - 角色写在响应文件的 `install.roles.<节点>: [角色...]` 下。
@@ -599,6 +638,10 @@ hello-installer-1.0.0-linux-x64/
 
 1. 在产品模块的 `pom.xml` 中配置 `vaadin-maven-plugin`（`forceProductionBuild`）和 `spring-boot-maven-plugin`（`mainClass`、`repackage`）。照抄 `example/pom.xml` 即可。
 2. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
+   **标配不用配置**：每个平台 payload 都带 `jdk/`（既运行安装程序，也安装到 `<安装目录>/jdk` 供产品使用），
+   Windows payload 还带 `winsw/`；打包时检查 `jdk/bin/java`（Windows 为 `jdk/bin/java.exe`、`winsw/WinSW-x64.exe`）必须存在。
+   `PLATFORM_DIRS` 只写产品附加的目录（如 `extensions`）。`pack.conf` 旁边的 `README.txt`、`pack-hook.sh` 会被自动使用。
+   旧的 `PRODUCT_JDK`、`REQUIRED_POSIX`、`REQUIRED_WINDOWS` 写了也会被忽略（打包时提示）。
 3. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
 
 Windows 包：
@@ -608,6 +651,11 @@ Windows 包：
 pack/pack.sh --conf pack.conf --host windows-x64
 # 产物：hello-installer-1.0.0-windows-x64.zip
 ```
+
+平台可以任意组合：`--host` 是运行安装程序的平台，`--targets` 是要安装到的节点平台（host 总会加入）。例如
+Linux 控制机安装 Windows 集群：`pack.sh --conf pack.conf --host linux-x64 --targets windows-x64`；
+Windows 控制机安装 Linux 集群：`pack.sh --conf pack.conf --host windows-x64 --targets linux-x64`
+（要在 Linux / macOS / WSL 上打：Linux JDK 的可执行位在 NTFS 上会丢失）。
 
 - 打 Windows 包不需要额外安装 `zip`：没有 `zip` 时脚本用 Windows 10 / Server 2019+ 自带的 `tar.exe -a` 生成 zip。
 - `install.bat` 只需要包内的 JDK；包目录只读（CD、Program Files、只读共享）时，运行时会解压到
@@ -619,23 +667,21 @@ pack/pack.sh --conf pack.conf --host windows-x64
 pack\pack.ps1 -Conf pack.conf          # 产物：hello-installer-1.0.0-windows-x64.zip
 ```
 
+平台可以任意组合：`--host` 是运行安装程序的平台，`--targets` 是要安装到的节点平台（host 总会加入）。例如
+Linux 控制机安装 Windows 集群：`pack.sh --conf pack.conf --host linux-x64 --targets windows-x64`；
+Windows 控制机安装 Linux 集群：`pack.sh --conf pack.conf --host windows-x64 --targets linux-x64`
+（要在 Linux / macOS / WSL 上打：Linux JDK 的可执行位在 NTFS 上会丢失）。
+
 - `pack.ps1` 读同一份 `pack.conf`，但只解析单行的 `KEY=value` / `KEY="value"`（可引用前面的 `$VAR`），
-  不支持命令替换：`VERSION` 要写字面值或用 `-Version` 传入。只能打 `windows-x64` 包。
+  不支持命令替换：`VERSION` 要写字面值或用 `-Version` 传入。只能打只含 `windows-x64` 的包（含 Linux 平台的包用 `pack.sh`）。
 - `HOOK` 是 bash 脚本：机器上没有 `bash` 时 `pack.ps1` 直接报错，不会跳过校验。
 - 依赖 Windows 10 / Server 2019+ 自带的 `tar.exe`；zip 也由它生成（`Compress-Archive` 在 PowerShell 5.1 下会写出反斜杠路径）。
 
 **`pack.conf` 的路径**：相对路径相对于 `pack.conf` 所在目录；绝对路径可以写 `/x/y`，也可以写 `C:/x/y` 或 `C:\x\y`。
 `COMMON_DIST` 等路径含空格也可以（`pack.sh` 用 `compgen -G` 展开 glob）。
 
-**JDK 与产品目录**：安装器自己需要 JDK 来运行；产品不一定需要。
-
-| `PRODUCT_JDK` | 打包结果 |
-|---|---|
-| `0`（缺省） | `jdk` 单独打进 `payload/runtime-<host>.tar.gz`，只给 `install.sh/bat` 用；平台 payload 里**不含** jdk，产品目录里不会多出一份 JDK |
-| `1` | `jdk` 留在平台 payload 里：既供安装器使用，也会装进产品目录（产品运行时要用这份 JDK 时选这个） |
-
-缺省时 `PLATFORM_DIRS` 里的 `jdk` 会被忽略；平台 payload 没有任何目录时生成空包（安装器仍要求平台 payload 存在）。
-旧安装包（没有 `runtime-*.tar.gz`）的启动脚本会回退到从平台 payload 里解压 jdk，行为不变。
+**JDK**：平台 payload 里的 `jdk/` 既供 `install.sh/bat` 运行安装程序，也会装进产品目录。
+旧安装包里单独的 `payload/runtime-<host>.tar.gz` 不再生成。
 
 ### Windows 注意事项
 
@@ -645,7 +691,7 @@ pack\pack.ps1 -Conf pack.conf          # 产物：hello-installer-1.0.0-windows-
 - **编码**：命令输出先按严格 UTF-8 解码，不是合法 UTF-8 时按系统本地编码（中文 Windows 为 GBK）解码。
   修改**已有**文件（`EditConfigAction`、模板覆盖）时沿用文件原来的编码（GBK、带 BOM 的 UTF-8 都会保留）；
   新文件一律是无 BOM 的 UTF-8。新内容在原编码里无法表示时（例如往 GBK 文件里写 emoji）改用 UTF-8，不会丢字符。
-  只有本机目标做这类转换；SSH 目标一律 UTF-8。
+  本机目标和远程 Windows 节点都做这类转换；远程 Linux 节点一律 UTF-8。
 - **超时**：命令超时会结束整个进程树（`cmd /c` 启动的孙进程也会被终止），而不只是直接子进程。
 - **链接与联接点**：递归删除遇到符号链接 / 联接点只删除链接本身，不进入、不删除目标内容；只读文件会先去掉只读属性再删。
 

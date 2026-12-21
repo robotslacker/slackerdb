@@ -25,7 +25,8 @@ public interface TargetConnector {
                 throw new TargetException(I18n.t("target.clusterNeedsSsh"));
             }
             int port = ssh.getPort() == null ? 22 : ssh.getPort();
-            return SshTarget.connect(node, port, ssh.getUser(), ssh.getPrivateKey());
+            return SshTarget.connect(node, port, new SshTarget.Credentials(ssh.getUser(), ssh.getPassword(),
+                    ssh.getPrivateKey(), ssh.getPassphrase()));
         };
     }
 }

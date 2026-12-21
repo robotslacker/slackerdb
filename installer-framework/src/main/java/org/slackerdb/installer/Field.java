@@ -59,6 +59,14 @@ public final class Field {
         return this;
     }
 
+    /**
+     * 按需计算的默认值：每次取默认值时调用（例如按目标机是不是 Windows 给出不同的目录）。
+     */
+    public Field defaultValueFrom(java.util.function.Supplier<?> supplier) {
+        this.defaultValue = supplier;
+        return this;
+    }
+
     /** 必填（值字段的默认设置）。 */
     public Field required() {
         this.required = true;
@@ -141,6 +149,9 @@ public final class Field {
     }
 
     public Object getDefaultValue() {
+        if (defaultValue instanceof java.util.function.Supplier<?> s) {
+            return s.get();
+        }
         return defaultValue;
     }
 

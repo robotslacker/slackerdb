@@ -33,6 +33,25 @@ public final class Platforms {
         return lookup(id).orElseGet(() -> Platform.of(id));
     }
 
+    /** 支持的最低 Windows 主版本号：Windows 10 / Server 2016 起都是 10.x（Windows 11 仍报告 10.0）。 */
+    public static final int MIN_WINDOWS_MAJOR = 10;
+
+    /**
+     * Windows 版本是否满足要求（{@link #MIN_WINDOWS_MAJOR}）。版本未知（空串、无法解析）时按满足处理，
+     * 由后续操作报出真实错误。
+     */
+    public static boolean isSupportedWindows(String osVersion) {
+        if (osVersion == null || osVersion.isBlank()) {
+            return true;
+        }
+        String major = osVersion.strip().split("\\.")[0];
+        try {
+            return Integer.parseInt(major) >= MIN_WINDOWS_MAJOR;
+        } catch (NumberFormatException e) {
+            return true;
+        }
+    }
+
     public static List<Platform> all() {
         List<Platform> list = new ArrayList<>(KNOWN.values());
         list.sort((a, b) -> a.id().compareTo(b.id()));

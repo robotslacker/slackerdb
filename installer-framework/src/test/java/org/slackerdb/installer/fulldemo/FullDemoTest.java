@@ -399,12 +399,108 @@ class FullDemoTest {
     }
 
     @Test
-    void windowsHasNoModePage() {
+    void windowsControlNodeCanChooseCluster() {
         t.platform("windows-x64");
-        List<String> p = t.validate(LOCAL.replace("  mode: local\n", "").replace("${root}/demo", "C:\\\\demo")
-                .replace("${root}/data", "C:\\\\data"));
-        assertTrue(p.stream().noneMatch(x -> x.contains("部署方式")), p.toString());
-        assertNull(null);
+        List<String> p = t.validate(CLUSTER);
+        assertTrue(p.stream().noneMatch(x -> x.contains("部署方式") || x.contains("install.mode")), p.toString());
+    }
+
+    // ------------------------------------------------------------------ Windows 节点
+
+    private InstallerTester windowsCluster(String name) throws Exception {
+        Path home = TestPayloads.builder(Files.createDirectories(tmp.resolve("pkg-" + name)))
+                .common("lib/demo.jar", "jar")
+                .common("docs/readme.txt", "docs")
+                .common("tools/demo-cli", "#!/bin/sh\n")
+                .platform("windows-x64", "bin/demo.bat", "@echo demo\r\n")
+                .build();
+        return InstallerTester.of(FullDemoInstaller.class, Files.createDirectories(tmp.resolve("root-" + name)))
+                .packageHome(home)
+                .platform("linux-x64")
+                .nodePlatform("n1", "windows-x64")
+                .nodePlatform("n2", "windows-x64");
+    }
+
+    @Test
+    void linuxControlNodeInstallsWindowsCluster() throws Exception {
+        InstallerTester w = windowsCluster("win");
+        // 预演：节点页（版本、tar.exe、同平台）、每个节点的平台 / payload 检查都要通过
+        TestRun run = w.dryRun(CLUSTER);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("windows-x64"), run.output());
+    }
+
+    @Test
+    void windowsNodeOlderThan10IsRejected() throws Exception {
+        InstallerTester w = windowsCluster("old");
+        w.target("n2").osVersion("6.3.9600");
+        TestRun run = w.dryRun(CLUSTER);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("n2") && run.output().contains("Windows 10"), run.output());
+    }
+
+    @Test
+    void windowsNodeWithoutTarIsRejected() throws Exception {
+        InstallerTester w = windowsCluster("notar");
+        w.target("n1").fakeProbe().missingCommands.add("tar.exe");
+        TestRun run = w.dryRun(CLUSTER);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("tar.exe"), run.output());
+    }
+
+    @Test
+    void linuxAndWindowsNodesNeedProductConsent() throws Exception {
+        InstallerTester w = windowsCluster("mixed").nodePlatform("n1", "linux-x64");
+        TestRun run = w.dryRun(CLUSTER);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("windows-x64"), run.output());
+    }
+
+    @Test
+    void sshPasswordIsNeverSavedInPlainText() {
+        String yaml = CLUSTER.replace("user: deploy", "user: deploy\n    password: s3cret-pw\n    keyPassphrase: k3y-pw");
+        String saved = t.saved(yaml);
+        assertFalse(saved.contains("s3cret-pw"), saved);
+        assertFalse(saved.contains("k3y-pw"), saved);
+        t.env("NODE_PW", "fromenv");
+        TestRun run = t.run(yaml.replace("s3cret-pw", "${env:NODE_PW}"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.output().contains("fromenv"), run.output());
+    }
+
+    // ------------------------------------------------------------------ 文件分发
+
+    private InstallerTester distributeTester(String name) throws Exception {
+        Path pkg = Files.createDirectories(tmp.resolve("pkg-" + name));
+        Path home = TestPayloads.builder(pkg)
+                .common("lib/demo.jar", "jar")
+                .platform("linux-x64", "bin/demo", "#!/bin/sh\n")
+                .build();
+        Files.createDirectories(home.resolve("extra/drivers"));
+        Files.writeString(home.resolve("extra/drivers/a.jar"), "A");
+        Files.writeString(home.resolve("extra/readme.txt"), "R");
+        Files.writeString(home.resolve("extra-note.txt"), "note");
+        return InstallerTester.of(DistributeDemoInstaller.class, Files.createDirectories(tmp.resolve("root-" + name)))
+                .packageHome(home);
+    }
+
+    @Test
+    void distributeFilesAndDirectories() throws Exception {
+        InstallerTester d = distributeTester("dist");
+        TestRun run = d.run(LOCAL);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertEquals("A", run.read("demo/plugins/drivers/a.jar"));
+        assertEquals("R", run.read("demo/plugins/readme.txt"));
+        assertEquals("note", run.read("demo/conf/note-local.txt"));
+    }
+
+    @Test
+    void distributedFilesAreRolledBack() throws Exception {
+        InstallerTester d = distributeTester("distrb");
+        TestRun run = d.runFailingAt(LOCAL, "DemoConfig");
+        assertTrue(run.exitCode() != 0, run::toString);
+        assertFalse(run.exists("demo/plugins"), run.output());
+        assertFalse(run.exists("demo/conf/note-local.txt"), run.output());
     }
 
     // ------------------------------------------------------------------ 卸载

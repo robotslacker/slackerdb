@@ -288,7 +288,7 @@ public class InitDatabaseAction extends InstallAction {
 |---|---|---|---|
 | `WelcomePage` | – | `setAllowLoadResponseFile(bool)`、`setImage(...)` | 上一步隐藏；可加载响应文件（部分填写也可以），然后跳到第一个缺值的页面 |
 | `LicensePage` | `license.accepted` | `setLicenseResource("LICENSE.txt")` | 不勾选“接受”时下一步不可用 |
-| `DeploymentModePage` | `install.mode` | `setDefaultMode(LOCAL/CLUSTER)`、`setAllowCluster(bool)` | Windows 上隐藏，固定为 local（D：集群只支持 Linux） |
+| `DeploymentModePage` | `install.mode` | `setDefaultMode(LOCAL/CLUSTER)`、`setAllowCluster(bool)` | 所有平台都显示（2026-12-20 起集群节点可以是 Linux 或 Windows 10+；产品在 `NodesPage.checkNode` 里自行限制） |
 | `NodesPage` | `install.nodes`、`install.ssh.user`、`install.ssh.keyFile`、`install.ssh.port`、`install.roles` | `setRoles(...)`、`checkNode(Host)` | 只在集群模式可见；下一步前连通所有节点，确认同平台，任一节点不可达即报错 |
 | `SelectSoftwareTargetPage` | `install.dir` | `setDefaultTargetDirectory(String)`、`checkUid(Host)`、`checkAccess(Host, dir)` | `checkAccess` 默认检查：可写；不是别人的非空目录；不与数据目录重叠。在每个目标机上各执行一次 |
 | `ComponentsPage` | `install.components` | `setDefaultSelected(...)`、`setRequired(...)` | 组件清单来自 `components.yaml`；显示组件大小；处理依赖 |

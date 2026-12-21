@@ -3,6 +3,7 @@ package org.slackerdb.installer;
 import org.slackerdb.installer.internal.config.Templates;
 import org.slackerdb.installer.internal.engine.Engine;
 import org.slackerdb.installer.internal.i18n.I18n;
+import org.slackerdb.installer.internal.step.Distribution;
 import org.slackerdb.installer.internal.step.Steps;
 import org.slackerdb.installer.internal.flow.PageFlow;
 import org.slackerdb.installer.internal.journal.WritePolicy;
@@ -164,6 +165,24 @@ public final class ActionContext {
     /** 删除文件；拒绝删除数据目录及其下的内容。 */
     public void delete(String path) {
         ctx.files().delete(abs(path));
+    }
+
+    /**
+     * 把安装程序所在机器上的文件或目录分发到当前节点（集群模式下每个节点各执行一次）。
+     *
+     * <ul>
+     *   <li>源是文件：上传为 {@code dest}；{@code dest} 是已存在的目录时放进该目录。</li>
+     *   <li>源是目录：在本机打成 tar.gz，上传、校验 SHA-256 后在节点上解压到 {@code dest}（目录内容合并进去，
+     *       同名文件覆盖），再删除压缩包。</li>
+     * </ul>
+     *
+     * <p>本机安装时不经过网络，直接复制/解压。新建的目标目录和新出现的顶层文件、目录在失败时撤销。</p>
+     *
+     * @param source 本机路径；相对路径相对安装包目录（{@code install.sh} 所在目录）
+     * @param dest   节点上的路径；相对路径相对安装目录，可以用 {@code ${变量}}
+     */
+    public void distribute(String source, String dest) {
+        Distribution.distribute(ctx, java.nio.file.Path.of(expand(source)), abs(dest));
     }
 
     /** 渲染 classpath 上的模板（{@code ${变量}} 占位）。 */

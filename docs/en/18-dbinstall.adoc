@@ -43,7 +43,7 @@ NOTE: Clusters deployed by the installer use the "every node reads and writes di
 * *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows x86-64 (local deployment only).
 * *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root.
 * *Cluster deployments*:
-** The machine running the installer can log in to every node with an SSH *key*. Password login is not supported and host fingerprints are not checked, so use it on a trusted network.
+** The machine running the installer can log in to every node over SSH with a password or a key (optionally with a passphrase). Host fingerprints are not checked, so use it on a trusted network. In a response file, give the password as `${env:NAME}` (`install.ssh.password`, `install.ssh.keyPassphrase`); saved response files never contain it in plain text.
 ** All nodes have the same platform (all x86-64 or all aarch64).
 ** You provide the shared storage (S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node) and the DuckLake metadata database (PostgreSQL or quack). The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
 ** Multicast is allowed between nodes: dbproxy discovers its backends by multicast.

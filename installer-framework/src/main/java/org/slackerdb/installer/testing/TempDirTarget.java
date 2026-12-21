@@ -23,6 +23,7 @@ public class TempDirTarget extends LocalTarget {
 
     private final FakeProbe probe = new FakeProbe();
     private final List<String> privileged = Collections.synchronizedList(new ArrayList<>());
+    private volatile String osVersion;
 
     public TempDirTarget(String name, Platform platform, Privilege privilege) {
         super(name, platform, privilege);
@@ -65,6 +66,18 @@ public class TempDirTarget extends LocalTarget {
     /** 设定探测结果。 */
     public FakeProbe fakeProbe() {
         return probe;
+    }
+
+    /** 设定操作系统版本（如 {@code 6.3.9600} 模拟 Windows 8.1）；不设时与 {@link LocalTarget} 相同。 */
+    public TempDirTarget osVersion(String version) {
+        this.osVersion = version;
+        return this;
+    }
+
+    @Override
+    public String osVersion() {
+        String v = osVersion;
+        return v != null ? v : super.osVersion();
     }
 
     @Override

@@ -33,7 +33,7 @@ Where each part comes from:
 
 `dbInstall/pack/pack.conf` tells `pack.sh` where these are and normally needs no change. The package version comes from the dist file name in `dist/` (`slackerdb-dist_<version>.zip`), or from `--version`.
 
-The product runs on the bundled JDK (`PRODUCT_JDK=1`): the `jdk/` in the platform payload runs the installer and is also installed to `<installation directory>/jdk/` on the target, where the `bin/` scripts use it first.
+The product runs on the bundled JDK: the `jdk/` in the platform payload runs the installer and is also installed to `<installation directory>/jdk/` on the target, where the `bin/` scripts use it first. `jdk/`, `winsw/` on Windows, and the required `jdk/bin/java` (`java.exe`) and `winsw/WinSW-x64.exe` are built into `pack.sh`; `pack.conf` lists only the extra `extensions` directory.
 
 === Requirements for the build machine
 
@@ -146,7 +146,7 @@ $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux
 # A package that runs on aarch64 machines
 $PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
 
-# Windows package (windows-x64 only: clusters do not support Windows)
+# Windows package (SlackerDB clusters are Linux-only, so windows-x64 only)
 $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 ----
 
@@ -157,7 +157,7 @@ Options:
 | Option | Description
 
 | `--host` | Platform the installer runs on: `linux-x64`, `linux-aarch64` or `windows-x64`. The installer runs on the JDK in that platform's payload
-| `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Linux packages cannot contain Windows; Windows packages contain only `windows-x64`
+| `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Any combination is allowed; SlackerDB clusters support Linux nodes only
 | `--version` | Overrides the version (default: the version in the dist file name)
 | `--out` | Output directory (default: `dist/` in the source root)
 |===

@@ -54,8 +54,13 @@ public class FullDemoInstaller extends InstallerApp {
         addServiceOptionsPage(ServiceOptionsPage.class);
         addSystemCheckPage(DemoCheckPage.class);
         addSummaryPage(SummaryPage.class);
-        addInstallPage(DemoInstallPage.class);
+        addInstallPage(installPage());
         addFinishPage(DemoFinishPage.class);
+    }
+
+    /** 安装页的类；{@link DistributeDemoInstaller} 换成多一个分发动作的版本。 */
+    protected Class<? extends InstallPage> installPage() {
+        return DemoInstallPage.class;
     }
 
     /** 节点页的类；{@link MixedPlatformDemoInstaller} 换成允许混合平台的版本。 */

@@ -41,7 +41,7 @@ public class SelectSoftwareTargetPage extends InstallerPage {
 
     public SelectSoftwareTargetPage() {
         setMessage(I18n.t("page.target.message"));
-        dir = addDirectoryField(DIR, I18n.t("page.target.dir")).defaultValue(isWindows() ? "C:\\" + getProductId() : "/opt/" + getProductId());
+        dir = addDirectoryField(DIR, I18n.t("page.target.dir")).defaultValueFrom(() -> isWindows() ? "C:\\" + getProductId() : "/opt/" + getProductId());
     }
 
     @Override
