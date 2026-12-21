@@ -364,11 +364,16 @@ Creates an instance directory and, by default, starts it immediately.
 | `name` | no | Database name, defaults to `alias`, pattern `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | no | Whether to start right after creation, default `true`
 | `javavm_options` | no | JVM options for the new instance (space or comma separated). Replaces `instance_jvm_options` and the inherited proxy flags as a whole; an empty string means no JVM options. Written to `<instance>/jvm.options`, never to `instance.conf`
-| `conf` | no | dbserver settings written into `instance.conf`; every key can be overridden (ports, log, data path, pid, bind, `advertise_address`, `access_mode`, plugin parameters, ...)
+| `conf` | no | dbserver settings written into `instance.conf`; every key can be overridden (ports, log, data path, pid, bind, `advertise_address`, `access_mode`, plugin parameters, ...); alternatively an absolute path string to a configuration file (see below)
 |===
 
 `conf` key rules: standard keys match `[a-z][a-z0-9_]*`; plugin parameters use `<pluginId>.<paramName>` (case is
 preserved). Values must be single-line. The proxy does not validate the values; a bad setting fails at dbserver startup.
+
+`conf` may instead be the absolute path of an existing configuration file. In that case the proxy uses that file as
+the instance's complete configuration: `<instance>/instance.conf` is a symbolic link to it (or a same-content copy
+on filesystems without symbolic links), and final values such as the allocated ports are written back to that file.
+No separate instance configuration is generated. A missing or unreadable file returns 400.
 
 `port` / `port_x` set to `0` (or omitted) makes the proxy allocate a free port; the real port is written into
 `instance.conf` and returned by the response and by later queries. `port_x=-1` disables that instance's management port.

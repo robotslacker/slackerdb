@@ -18,6 +18,8 @@ import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -337,9 +339,42 @@ public class ProxyInstanceX {
             }
 
             Map<String, String> overrides = new LinkedHashMap<>();
-            JSONObject conf = request.getJSONObject("conf");
-            if (conf != null) {
-                conf.forEach((key, value) -> overrides.put(key, value == null ? "" : String.valueOf(value)));
+            Path confFile = null;
+            Object rawConf = request.get("conf");
+            if (rawConf instanceof String confText) {
+                String value = confText.trim();
+                if (!value.isEmpty()) {
+                    if (value.startsWith("{")) {
+                        // 兼容把 conf 作为 JSON 文本传入的旧调用方。
+                        JSONObject conf;
+                        try {
+                            conf = JSONObject.parseObject(value);
+                        } catch (RuntimeException parseError) {
+                            throw new InstanceException(InstanceException.BAD_REQUEST,
+                                    "Invalid conf JSON: " + parseError.getMessage());
+                        }
+                        if (conf != null) {
+                            conf.forEach((key, item) ->
+                                    overrides.put(key, item == null ? "" : String.valueOf(item)));
+                        }
+                    } else {
+                        // 非 JSON 对象文本按“完整配置文件路径”解释；代理会直接使用该文件
+                        // 作为实例配置（端口等最终取值写回该文件），不再另建 instance.conf。
+                        try {
+                            confFile = Path.of(value).toAbsolutePath().normalize();
+                        } catch (InvalidPathException invalidPath) {
+                            throw new InstanceException(InstanceException.BAD_REQUEST,
+                                    "Invalid conf path [" + value + "]: " + invalidPath.getMessage());
+                        }
+                    }
+                }
+            } else if (rawConf instanceof Map<?, ?> conf) {
+                conf.forEach((key, value) ->
+                        overrides.put(String.valueOf(key), value == null ? "" : String.valueOf(value)));
+            } else if (rawConf != null) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "conf must be a JSON object of dbserver settings or an absolute path "
+                                + "to a configuration file.");
             }
             boolean start = !request.containsKey("start") || Boolean.TRUE.equals(request.getBoolean("start"));
             // JVM 参数是启动器配置，不属于 dbserver 的 instance.conf：
@@ -351,7 +386,8 @@ public class ProxyInstanceX {
                     request.getString("name"),
                     start,
                     overrides,
-                    javavmOptions));
+                    javavmOptions,
+                    confFile));
 
             // 内部实例优先：同名外部注册必须立刻让位
             proxyInstance.pruneShadowedExternal(created.alias());

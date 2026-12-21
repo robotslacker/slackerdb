@@ -126,7 +126,22 @@ public final class InstanceController {
         }
 
         // 配置项与 JVM 参数都在建目录之前完成校验：非法配置不能留下任何残留。
-        Map<String, String> overrides = normalizeOverrides(spec.overrides());
+        // confFile 不为空时，外部完整配置文件是配置的基准，请求里额外的 overrides 再覆盖它。
+        Map<String, String> overrides = new LinkedHashMap<>();
+        Path externalConfFile = spec.confFile();
+        if (externalConfFile != null) {
+            if (!Files.isRegularFile(externalConfFile)) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "Configuration file does not exist or is not a regular file: " + externalConfFile);
+            }
+            try {
+                overrides.putAll(normalizeOverrides(InstanceConf.load(externalConfFile).asLowercaseMap()));
+            } catch (IOException ioe) {
+                throw new InstanceException(InstanceException.BAD_REQUEST,
+                        "Cannot read configuration file [" + externalConfFile + "]: " + ioe.getMessage(), ioe);
+            }
+        }
+        overrides.putAll(normalizeOverrides(spec.overrides()));
         // 这个键不能留在 instance.conf 里：dbserver 会把它当成未知配置项并拒绝启动。
         // 兼容直接走 overrides 的调用方（以及从 HTTP conf 传进来的写法）；显式字段优先。
         String fromOverrides = overrides.remove(JvmOptions.OPTION_KEY);
@@ -160,7 +175,15 @@ public final class InstanceController {
             Files.createDirectories(tempPaths.logsDir());
 
             Map<String, String> confValues = buildConf(spec, overrides);
-            Files.writeString(tempPaths.conf(), InstanceConf.render(confValues), StandardCharsets.UTF_8);
+            if (externalConfFile != null) {
+                // 调度器生成的参数文件就是实例运行时使用的唯一配置：把代理分配好的实际端口等
+                // 最终取值写回原文件，实例目录的 instance.conf 只是指向它的链接（不支持符号
+                // 链接时退化为同内容拷贝），不再另外生成一份独立的实例配置。
+                Files.writeString(externalConfFile, InstanceConf.render(confValues), StandardCharsets.UTF_8);
+                linkInstanceConf(externalConfFile, tempPaths.conf());
+            } else {
+                Files.writeString(tempPaths.conf(), InstanceConf.render(confValues), StandardCharsets.UTF_8);
+            }
             if (instanceJvmOptions != null) {
                 // 显式指定就落盘；文件存在即"整体替换"，空文件表示显式不传任何 JVM 参数。
                 Files.writeString(tempPaths.jvmOptions(), JvmOptions.render(instanceJvmOptions),
@@ -256,6 +279,22 @@ public final class InstanceController {
 
         values.putAll(overrides);
         return values;
+    }
+
+    /**
+     * 让实例目录的 {@code instance.conf} 指向外部完整配置文件，避免代理再维护一份独立配置。
+     *
+     * <p>Linux 上创建符号链接；不支持符号链接的文件系统上退化为内容相同的拷贝。</p>
+     */
+    private void linkInstanceConf(Path sourceFile, Path link) throws IOException {
+        try {
+            Files.createSymbolicLink(link, sourceFile);
+            return;
+        } catch (UnsupportedOperationException | IOException | SecurityException linkUnsupported) {
+            logger.debug("[PROXY][INSTANCE   ] Cannot create symbolic link {} -> {}; copying the file instead.",
+                    link, sourceFile);
+        }
+        Files.copy(sourceFile, link, StandardCopyOption.REPLACE_EXISTING);
     }
 
     /**

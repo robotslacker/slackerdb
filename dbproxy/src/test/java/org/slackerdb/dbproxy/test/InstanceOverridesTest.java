@@ -480,4 +480,45 @@ class InstanceOverridesTest {
 
         controller.destroy("jvmbin");
     }
+
+    @Test
+    @DisplayName("conf file: the external file is used directly and receives the allocated ports")
+    void externalConfFileIsUsedDirectly() throws Exception {
+        Path instanceDir = externalRoot.resolve("external-exconf");
+        Path externalConf = instanceDir.resolve("zettatimes_server.conf");
+        Files.createDirectories(externalConf.getParent());
+        Files.writeString(externalConf, String.join("\n",
+                "data = exconfdb",
+                "data_dir = " + unix(instanceDir.resolve("data")),
+                "pid = " + unix(instanceDir.resolve("pids").resolve("exconf.pid")),
+                "log = " + unix(instanceDir.resolve("logs").resolve("exconf.log")),
+                "port = 0",
+                "port_x = 0",
+                "memory_limit = 3G"), StandardCharsets.UTF_8);
+
+        ObservedInstance created = controller.create(
+                new InstanceSpec("exconf", "exconfdb", false, Map.of(), null, externalConf));
+
+        assertEquals(InstanceState.STOPPED, created.state());
+        Path instanceConf = root.resolve("exconf").resolve("instance.conf");
+        if (Files.isSymbolicLink(instanceConf)) {
+            assertEquals(externalConf.toAbsolutePath().normalize(), Files.readSymbolicLink(instanceConf),
+                    "instance.conf must point at the scheduler-provided configuration file");
+        }
+        InstanceConf loaded = InstanceConf.load(instanceConf);
+        assertEquals("exconfdb", loaded.get("data"));
+        assertEquals("3G", loaded.get("memory_limit"));
+        assertTrue(loaded.port() > 0, "port=0 in the external file must be replaced with a concrete port");
+        assertTrue(loaded.portX() > 0, "port_x=0 in the external file must be replaced with a concrete port");
+        InstanceConf updatedExternal = InstanceConf.load(externalConf);
+        assertEquals(loaded.port(), updatedExternal.port());
+        assertEquals(loaded.portX(), updatedExternal.portX());
+        assertEquals(created.mgmtPort(), updatedExternal.portX());
+
+        controller.destroy("exconf");
+    }
+
+    private static String unix(Path path) {
+        return path.toAbsolutePath().normalize().toString().replace('\\', '/');
+    }
 }

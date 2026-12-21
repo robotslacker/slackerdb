@@ -363,11 +363,15 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 | `name` | 否 | 数据库名，默认等于 `alias`，规则 `[A-Za-z][A-Za-z0-9_-]{0,62}`
 | `start` | 否 | 创建后是否立即启动，默认 `true`
 | `javavm_options` | 否 | 新实例的 JVM 参数（空格或逗号分隔）。整体替换 `instance_jvm_options` 与代理继承值；空串表示显式不传任何 JVM 参数。写入实例目录的 `jvm.options`，不写入 `instance.conf`
-| `conf` | 否 | 写入 `instance.conf` 的 dbserver 配置项，可覆盖任意键（端口、日志、数据路径、pid、bind、`advertise_address`、`access_mode`、插件参数等）
+| `conf` | 否 | 写入 `instance.conf` 的 dbserver 配置项，可覆盖任意键（端口、日志、数据路径、pid、bind、`advertise_address`、`access_mode`、插件参数等）；也可以是一个配置文件的绝对路径字符串（见下）
 |===
 
 `conf` 的键名规则：标准配置项为 `[a-z][a-z0-9_]*`；插件参数写成 `<pluginId>.<paramName>`（大小写保留）。
 取值不能含换行。代理不校验取值是否合理，写错了由 dbserver 在启动时报错。
+
+`conf` 也可以直接传一个已存在的参数文件绝对路径（字符串）。此时代理把该文件作为这个实例的完整配置
+（实例目录下的 `instance.conf` 是指向它的符号链接，不支持符号链接的文件系统上退化为同内容拷贝），
+并把自动分配的端口等最终取值写回该文件；不会再另外生成一份独立的实例配置。文件不存在或不可读返回 400。
 
 `port` / `port_x` 传 `0`（或不传）时由代理分配空闲端口，实际端口写入 `instance.conf`，并出现在响应与后续查询里。
 `port_x=-1` 表示不启用该实例的管理口。
