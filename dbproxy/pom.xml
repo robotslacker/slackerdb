@@ -57,6 +57,17 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- 管理口的 OpenAPI 文档（openapi=ON）：common 里的 org.slackerdb.common.openapi 用到，依赖在那边是 optional -->
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-openapi-plugin</artifactId>
+            <version>7.2.3</version>
+        </dependency>
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-swagger-plugin</artifactId>
+            <version>7.2.3</version>
+        </dependency>
         <!-- oshi-core for system information -->
         <dependency>
             <groupId>com.github.oshi</groupId>

@@ -81,6 +81,7 @@ public class Main {
         System.out.println("  --query_result_cache_size   Set maximum API query result cache size (bytes).");
         System.out.println("  --data_service_schema       Specify predefined data service schema. Default: none.");
         System.out.println("  --data_service_history      Enable/disable API history feature (ON|OFF). Default: OFF.");
+        System.out.println("  --openapi                   Serve OpenAPI documentation of the management port at /openapi and /swagger (ON|OFF). Default: OFF.");
         System.out.println("  --mcp-config                Specify MCP configuration file path. Default: empty.");
         System.out.println("  --mcp_max_rows              Rows MCP run_sql returns when the caller gives no max_rows (0 = all). Default: 1000.");
         System.out.println("  --mcp_service_tools         Expose each data service as an MCP tool (ALL|NONE). Default: ALL.");
@@ -288,6 +289,10 @@ public class Main {
             if (appOptions.containsKey("sql_history"))
             {
                 serverConfiguration.setSqlHistory(appOptions.get("sql_history"));
+            }
+            if (appOptions.containsKey("openapi"))
+            {
+                serverConfiguration.setOpenapi(appOptions.get("openapi"));
             }
             if (appOptions.containsKey("sql_history_stats"))
             {

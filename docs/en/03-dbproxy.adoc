@@ -113,7 +113,8 @@ Behavior:
 
 The proxy management port (config `port_x`, CLI `--portX`) serves three kinds of requests: the proxy's own status, lifecycle management for managed instances, and transparent forwarding of `/<alias>/**` to that instance's management port.
 `port_x=0` (the default) assigns a random port; the actual value is in the startup log. `port_x=-1` disables the management port, and every endpoint in this section becomes unavailable.
-The management port is **API-only**: the proxy serves no HTML/Web UI of its own (dbdesk is the UI).
+With `openapi=ON` the port also serves its own OpenAPI document at `/openapi` and Swagger UI at `/swagger`; see <<openapi-docs>>.
+The management port is **API-only**: the proxy serves no HTML/Web UI of its own (dbdesk is the UI), apart from Swagger UI when `openapi=ON`.
 
 [cols="1,3,3",options="header"]
 |===

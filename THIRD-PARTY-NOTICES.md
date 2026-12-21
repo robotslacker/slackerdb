@@ -20,7 +20,7 @@ attribution summary, not a replacement for those licenses.
 
 | License | Main components |
 | --- | --- |
-| Apache License 2.0 | Netty 4.1.132, Spring Boot 4.1.1 / Spring Framework 7.0.9, Jetty 12.1.12 (also EPL-2.0), Javalin 7.2.3, Apache Tomcat 11.0.24, Vaadin 25.3.x, Jackson 2.21.5 / 3.1.5, Hibernate Validator 9.1.3, PF4J 3.13.0, Quartz 2.5.2, Caffeine 3.2.0, SnakeYAML 2.5, fastjson2 2.0.61, MySQL binlog connector 0.30.1, Atmosphere 3.0.5, Kotlin stdlib/reflect 2.3.21, micrometer / reactor, log4j-api / log4j-to-slf4j 2.25.5, commons-io 2.18.0, commons-logging 1.3.6, sqlite-jdbc 3.51.1.0, and other Apache-2.0 transitive libraries |
+| Apache License 2.0 | Netty 4.1.132, Spring Boot 4.1.1 / Spring Framework 7.0.9, Jetty 12.1.12 (also EPL-2.0), Javalin 7.2.3 (with the Javalin OpenAPI / Swagger plugins 7.2.3), Swagger UI 5.31.2, Apache Tomcat 11.0.24, Vaadin 25.3.x, Jackson 2.21.5 / 3.1.5, Hibernate Validator 9.1.3, PF4J 3.13.0, Quartz 2.5.2, Caffeine 3.2.0, SnakeYAML 2.5, fastjson2 2.0.61, MySQL binlog connector 0.30.1, Atmosphere 3.0.5, Kotlin stdlib/reflect 2.3.21, micrometer / reactor, log4j-api / log4j-to-slf4j 2.25.5, commons-io 2.18.0, commons-logging 1.3.6, sqlite-jdbc 3.51.1.0, and other Apache-2.0 transitive libraries |
 | MIT | DuckDB JDBC 2.0.1.0, OSHI 6.9.2, SLF4J 2.0.18 (including `jcl-over-slf4j`, `jul-to-slf4j`), Waffle 1.9.1 / 3.5.1, Java-WebSocket 1.6.0, jsoup 1.23.2, java-semver 0.10.2, checker-qual 3.42.0 |
 | BSD 2-Clause | PostgreSQL JDBC 42.7.2, Ongres SCRAM 3.1 (`scram-client`, `scram-common`), Ongres stringprep 2.2 (`saslprep`, `stringprep`) |
 | BSD 3-Clause | ANTLR4 runtime 4.13.2, JLine 3.26.3, JSch 0.2.18, ASM 9.10.1, protobuf-java 4.35.1, zstd-jni 1.5.0-2 |

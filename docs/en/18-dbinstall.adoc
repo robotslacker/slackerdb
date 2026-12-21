@@ -288,7 +288,7 @@ For a cluster, use the `install` section of the cluster installation, include th
 
 Parameters allowed in `params` (see <<configuration-chapter>> for their meaning):
 
-`threads`, `max_connections`, `max_workers`, `business_threads`, `max_api_concurrent_queries`, `max_repl_concurrent_queries`, `repl_max_connections`, `max_execution_time`, `client_timeout`, `query_result_cache_size`, `log_level`, `access_mode`, `temp_dir`, `locale`, `sql_history`, `sql_history_stats`, `data_service_history`.
+`threads`, `max_connections`, `max_workers`, `business_threads`, `max_api_concurrent_queries`, `max_repl_concurrent_queries`, `repl_max_connections`, `max_execution_time`, `client_timeout`, `query_result_cache_size`, `log_level`, `access_mode`, `temp_dir`, `locale`, `sql_history`, `sql_history_stats`, `data_service_history`, `openapi`.
 
 These `dbserver.conf` keys are managed by the installer and cannot go in `params`: `data`, `data_dir`, `ducklake_meta`, `ducklake_path`, `extension_dir`, `daemon`, `log`, `port`, `port_x`, `bind`, `advertise_address`, `memory_limit`.
 

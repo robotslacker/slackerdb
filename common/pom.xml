@@ -23,6 +23,29 @@
             <groupId>org.springframework</groupId>
             <artifactId>spring-core</artifactId>
         </dependency>
+        <!--
+          org.slackerdb.common.openapi（dbserver 与 dbproxy 管理口的 OpenAPI 文档）只在这两个模块里用。
+          依赖标为 optional：不传递给 common 的其它使用者（dbcli、dbdesk……），
+          dbserver/dbproxy 自己声明 javalin 与 OpenAPI 插件。
+        -->
+        <dependency>
+            <groupId>io.javalin</groupId>
+            <artifactId>javalin</artifactId>
+            <version>7.2.3</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-openapi-plugin</artifactId>
+            <version>7.2.3</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-swagger-plugin</artifactId>
+            <version>7.2.3</version>
+            <optional>true</optional>
+        </dependency>
     </dependencies>
 
     <build>

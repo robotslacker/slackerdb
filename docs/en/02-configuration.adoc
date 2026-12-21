@@ -98,6 +98,12 @@ data_encrypt=false
 # -1 = disable interface (default)
 port_x=
 
+# OpenAPI documentation of the management port
+# ON  = OpenAPI 3 document at /openapi, Swagger UI at /swagger
+# OFF = disabled (default)
+# The management port has no authentication; enable only on a trusted network.
+openapi=OFF
+
 # Network binding address
 bind=0.0.0.0
 
@@ -337,6 +343,12 @@ port=0
 # 0 = random port assignment (default)
 # -1 = disable interface
 port_x=0
+
+# OpenAPI documentation of the management port
+# ON  = OpenAPI 3 document at /openapi, Swagger UI at /swagger
+# OFF = disabled (default)
+# The management port has no authentication; enable only on a trusted network.
+openapi=OFF
 
 # Network binding address
 bind=0.0.0.0

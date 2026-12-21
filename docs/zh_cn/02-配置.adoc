@@ -92,6 +92,12 @@ data_encrypt=false
 # -1 = 禁用接口（默认）
 port_x=
 
+# 管理口的 OpenAPI 文档
+# ON  = /openapi 提供 OpenAPI 3 文档，/swagger 提供 Swagger UI
+# OFF = 关闭（默认）
+# 管理口没有认证，只在可信网络里打开。
+openapi=OFF
+
 # 网络绑定地址
 bind=0.0.0.0
 
@@ -313,6 +319,12 @@ port=0
 #  0 = 随机分配端口（默认）
 # -1 = 禁用接口
 port_x=
+
+# 管理口的 OpenAPI 文档
+# ON  = /openapi 提供 OpenAPI 3 文档，/swagger 提供 Swagger UI
+# OFF = 关闭（默认）
+# 管理口没有认证，只在可信网络里打开。
+openapi=OFF
 
 # 网络绑定地址
 bind=0.0.0.0

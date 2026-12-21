@@ -61,6 +61,8 @@ public class Main {
         System.out.println("  --instance_jvm_options  Default JVM options for managed instances (comma or space"
                 + " separated). Empty = inherit the proxy's own JVM flags. A per-instance"
                 + " --javavm_options overrides this completely.");
+        System.out.println("  --openapi           Serve OpenAPI documentation of the management port at /openapi and"
+                + " /swagger (ON|OFF). Default: OFF.");
         System.out.println("  --alias             Alias (directory name) for create/resume/shutdown/restart/destroy.");
         System.out.println("  --name              Database name for create. Default: same as --alias.");
         System.out.println("  --javavm_options    With 'create': JVM options for the new instance, comma-separated"
@@ -218,6 +220,10 @@ public class Main {
                 if (appOptions.containsKey("data_dir"))
                 {
                     serverConfiguration.setData_Dir(appOptions.get("data_dir"));
+                }
+                if (appOptions.containsKey("openapi"))
+                {
+                    serverConfiguration.setOpenapi(appOptions.get("openapi"));
                 }
                 if (appOptions.containsKey("instance_jvm_options"))
                 {

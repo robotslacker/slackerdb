@@ -159,6 +159,21 @@
             </exclusions>
         </dependency>
         <!--
+          管理口的 OpenAPI 文档（openapi=ON 时才注册）：Javalin 官方 OpenAPI 插件 + Swagger UI，
+          版本与 javalin-bundle 对齐。注册与合并在 common 的 org.slackerdb.common.openapi
+          （那里的依赖是 optional，这里要自己声明）；接口说明在 org.slackerdb.dbserver.openapi。
+        -->
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-openapi-plugin</artifactId>
+            <version>7.2.3</version>
+        </dependency>
+        <dependency>
+            <groupId>io.javalin.community.openapi</groupId>
+            <artifactId>javalin-swagger-plugin</artifactId>
+            <version>7.2.3</version>
+        </dependency>
+        <!--
           Jetty 版本由父 POM 的 jetty-bom 统一为 12.1.12（与 Javalin 7.2.3 一致）。
           这里只声明代码直接使用的 API，不写版本，避免 12.0/12.1 混用。
         -->

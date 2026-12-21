@@ -1223,16 +1223,30 @@ public class DBInstanceX {
         return this.managementApp;
     }
 
-    private static Javalin newManagementApp() {
-        return Javalin.create(config ->
+    private static Javalin newManagementApp(ServerConfiguration configuration) {
+        java.util.concurrent.atomic.AtomicReference<Javalin> created = new java.util.concurrent.atomic.AtomicReference<>();
+        Javalin app = Javalin.create(config ->
                 {
                     // 不显示Javalin的启动提示信息
                     config.startup.showJavalinBanner = false;
                     // 支持跨域
                     config.bundledPlugins.enableCors(
                             cors -> cors.addRule(CorsPluginConfig.CorsRule::anyHost));
+                    // openapi=ON：/openapi（OpenAPI 文档）与 /swagger（Swagger UI）。文档在第一次请求时生成，
+                    // 只列出那时已注册的路由（调度、同步等可选能力没启用就不出现）。
+                    if (configuration.isOpenapiEnabled()) {
+                        org.slackerdb.common.openapi.ManagementOpenApi.register(config,
+                                new org.slackerdb.common.openapi.ManagementOpenApi.Info(
+                                        "SlackerDB Server Management API",
+                                        org.slackerdb.dbserver.BuildInfo.version(),
+                                        org.slackerdb.dbserver.openapi.DbServerApiDocs.DESCRIPTION),
+                                created::get,
+                                org.slackerdb.dbserver.openapi.DbServerApiDocs::describe);
+                    }
                 }
         );
+        created.set(app);
+        return app;
     }
 
     /**
@@ -1240,7 +1254,7 @@ public class DBInstanceX {
      * 而不是启动失败；手工指定的端口被占用仍然失败。
      */
     private Javalin startManagementApp(ServerConfiguration configuration) {
-        Javalin app = newManagementApp();
+        Javalin app = newManagementApp(configuration);
         try {
             app.start(configuration.getBindHost(), configuration.getPortX());
             if (configuration.getPortX() == 0) {
@@ -1255,7 +1269,7 @@ public class DBInstanceX {
             }
             this.dbInstance.logger.info("[SERVER][STARTUP    ] Management port {} was taken after it was picked; "
                     + "binding a port assigned by the system.", configuration.getPortX());
-            Javalin fallback = newManagementApp().start(configuration.getBindHost(), 0);
+            Javalin fallback = newManagementApp(configuration).start(configuration.getBindHost(), 0);
             configuration.adoptPortX(fallback.port());
             return fallback;
         }

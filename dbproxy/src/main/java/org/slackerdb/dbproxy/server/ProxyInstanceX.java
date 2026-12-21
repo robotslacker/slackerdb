@@ -16,6 +16,7 @@ import org.slackerdb.dbproxy.instance.InstanceException;
 import org.slackerdb.dbproxy.instance.InstanceSpec;
 import org.slackerdb.dbproxy.instance.JvmOptions;
 import org.slackerdb.dbproxy.instance.ObservedInstance;
+import org.slackerdb.common.openapi.ManagementOpenApi;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.InvalidPathException;
@@ -40,6 +41,11 @@ public class ProxyInstanceX {
     private final Logger logger;
     private final ProxyInstance proxyInstance;
     private Javalin managementApp = null;
+
+    /** 管理口的 Javalin 实例（未启动时为 null）。 */
+    public Javalin getManagementApp() {
+        return this.managementApp;
+    }
 
     /** 进程启动时间，供 {@code /status} 计算运行时长。 */
     private final long startedAt = System.currentTimeMillis();
@@ -457,10 +463,20 @@ public class ProxyInstanceX {
             javalinLogger.setLevel(Level.OFF);
             jettyLogger.setLevel(Level.OFF);
         }
-        this.managementApp = Javalin
-                .create(config -> config.bundledPlugins.enableCors(
-                        cors -> cors.addRule(corsConfig -> corsConfig.anyHost())))
-                .start(serverConfiguration.getBindHost(), serverConfiguration.getPortX());
+        java.util.concurrent.atomic.AtomicReference<Javalin> created = new java.util.concurrent.atomic.AtomicReference<>();
+        Javalin app = Javalin.create(config -> {
+            config.bundledPlugins.enableCors(cors -> cors.addRule(corsConfig -> corsConfig.anyHost()));
+            // openapi=ON：/openapi（OpenAPI 文档）与 /swagger（Swagger UI）。插件的路由在下面的
+            // 通配转发之前注册，不会被 /{alias}/** 吞掉。
+            if (serverConfiguration.isOpenapiEnabled()) {
+                ManagementOpenApi.register(config,
+                        new ManagementOpenApi.Info("SlackerDB Proxy Management API",
+                                BuildInfo.version(), ProxyApiDocs.DESCRIPTION),
+                        created::get, ProxyApiDocs::describe);
+            }
+        });
+        created.set(app);
+        this.managementApp = app.start(serverConfiguration.getBindHost(), serverConfiguration.getPortX());
 
         // port_x 为 0 时回写实际端口
         try {

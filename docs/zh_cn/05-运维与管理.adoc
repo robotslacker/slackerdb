@@ -7,6 +7,26 @@
 * 以下 HTTP 端点提供基础的管理功能，例如备份、文件上传/下载、日志查看和状态监控。当管理端口（port_x）启用时，这些端点可用。
   这些端点属于 dbserver 的管理口；通过代理访问时，在路径前加 `/<别名>`（例如 `GET /sales/status`），转发规则见 <<proxy-http-api>>。
 
+[[openapi-docs]]
+==== OpenAPI 文档
+
+dbserver 和 dbproxy 的管理口可以用 OpenAPI 3 描述自己（说明为英文）。默认关闭，在配置文件里设 `openapi=ON`（或命令行 `--openapi ON`）打开：
+
+[cols="1,3"]
+|===
+|路径 |内容
+
+|`GET /openapi` |OpenAPI 3.0 文档（JSON），可交给客户端代码生成器、Postman 或 API 网关。
+|`GET /swagger` |Swagger UI：浏览接口并直接试调（"Try it out" 调的是本服务器）。
+|===
+
+* dbserver 的文档包括数据服务（`/api`）、MCP（`/mcp`、`/mcp/*`）、备份、文件与日志、定义、插件，以及启用时的调度（`/scheduler`）和数据同步（`/dbsyncer`）。dbproxy 的文档包括 `/status`、`/capabilities`、`/admin/databases` 与 `/<别名>/...` 转发。
+* 只列出这台服务器上实际存在的路由：没启用的能力不出现。运行时加上、却没有说明的路由（例如第三方插件加的）列在 "Undocumented" 分组里。文档在第一次请求时生成，之后才注册的路由不在里面。
+* WebSocket（`/sql/ws`、`/aichat`）不在文档里。
+* 文档由服务器自己生成；Swagger UI 的文件也由服务器提供，不需要访问外网，也不会调用外部的校验服务。
+* 管理口没有认证：能访问它的人本来就能调用所有接口。`openapi=ON` 不增加任何操作，但让接口更容易被发现，只在可信网络里打开。
+* 通过代理访问时，某个数据库的文档在 `/<别名>/openapi`；代理打开 `openapi=ON` 后，名为 `openapi`、`swagger`、`webjars` 的数据库别名会被代理自己的文档遮住。
+
 ==== /backup (POST)
 
 执行同步数据库备份。备份文件保存在服务器工作目录的 `backup/` 子目录中，文件名为 `<backupTag>.db`。`backupTag` 不能为空，也不能包含路径符号或点号（`<>:"|?*\/.`）。

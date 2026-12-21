@@ -113,6 +113,8 @@ public class ServerConfiguration {
     private final String default_sqlHistoryStats = "OFF";
     // 默认不记录API执行历史信息
     private final String default_data_service_history = "OFF";
+    // 默认不提供管理口的 OpenAPI 文档（/openapi、/swagger）
+    private final String default_openapi = "OFF";
     // 默认设置系统默认的语言集
     private final Locale default_locale = Locale.getDefault();
     // 系统的PID文件
@@ -206,6 +208,7 @@ public class ServerConfiguration {
     private String   sqlHistory;
     private String   sqlHistoryStats;
     private String   data_service_history;
+    private String   openapi;
     private Locale   locale;
     private String   pid;
     private int      max_connections;
@@ -260,6 +263,7 @@ public class ServerConfiguration {
         startup_script = default_startup_script;
         sqlHistory = default_sqlHistory;
         sqlHistoryStats = default_sqlHistoryStats;
+        openapi = default_openapi;
         locale = default_locale;
         pid = default_pid;
         max_connections = default_max_connections;
@@ -535,6 +539,13 @@ public class ServerConfiguration {
                         sqlHistory = this.default_sqlHistory;
                     } else {
                         setSqlHistory(entry.getValue().toString().trim());
+                    }
+                }
+                case "OPENAPI" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        openapi = this.default_openapi;
+                    } else {
+                        setOpenapi(entry.getValue().toString().trim());
                     }
                 }
                 case "SQL_HISTORY_STATS" -> {
@@ -1481,6 +1492,28 @@ public class ServerConfiguration {
     public void setTemplate(String pTemplate)
     {
         this.template = pTemplate;
+    }
+
+    /** 管理口是否提供 OpenAPI 文档（{@code openapi=ON}）：GET /openapi 与 /swagger。 */
+    public boolean isOpenapiEnabled()
+    {
+        return "ON".equals(openapi);
+    }
+
+    public String getOpenapi()
+    {
+        return openapi;
+    }
+
+    public void setOpenapi(String pOpenapi)
+    {
+        if (pOpenapi.trim().equalsIgnoreCase("ON") || pOpenapi.trim().equalsIgnoreCase("OFF")) {
+            openapi = pOpenapi.trim().toUpperCase();
+        }
+        else
+        {
+            throw new ServerException("[SERVER] Invalid config of openapi [" + pOpenapi + "]. ON or OFF only.");
+        }
     }
 
     public void setSqlHistory(String pSQLHistory)

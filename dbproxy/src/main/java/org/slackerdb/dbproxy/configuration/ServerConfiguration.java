@@ -50,6 +50,8 @@ public class ServerConfiguration extends Throwable {
     private final String default_dbserver_jar = "";
     // 托管实例的默认 JVM 参数。留空 = 继承代理进程自身的 JVM 参数。
     private final String default_instance_jvm_options = "";
+    // 默认不提供管理口的 OpenAPI 文档（/openapi、/swagger）
+    private final String default_openapi = "OFF";
 
     private String   log;
     private Level    log_level;
@@ -65,6 +67,7 @@ public class ServerConfiguration extends Throwable {
     private String   data_dir;
     private String   dbserver_jar;
     private String   instance_jvm_options;
+    private String   openapi;
 
     public ServerConfiguration() throws ServerException
     {
@@ -82,6 +85,7 @@ public class ServerConfiguration extends Throwable {
         data_dir = default_data_dir;
         dbserver_jar = default_dbserver_jar;
         instance_jvm_options = default_instance_jvm_options;
+        openapi = default_openapi;
     }
 
     // 读取参数配置文件
@@ -200,6 +204,13 @@ public class ServerConfiguration extends Throwable {
                         instance_jvm_options = this.default_instance_jvm_options;
                     } else {
                         setInstance_Jvm_Options(entry.getValue().toString().trim());
+                    }
+                }
+                case "OPENAPI" -> {
+                    if (entry.getValue().toString().isEmpty()) {
+                        openapi = this.default_openapi;
+                    } else {
+                        setOpenapi(entry.getValue().toString().trim());
                     }
                 }
                 default ->
@@ -339,6 +350,21 @@ public class ServerConfiguration extends Throwable {
      * <p>在配置加载期就用与实例创建相同的规则校验，避免代理起来之后才发现写错，
      * 导致每个新实例都起不来。空值表示恢复"继承代理参数"。</p>
      */
+    /** 管理口是否提供 OpenAPI 文档（{@code openapi=ON}）：GET /openapi 与 /swagger。 */
+    public boolean isOpenapiEnabled()
+    {
+        return "ON".equals(openapi);
+    }
+
+    public void setOpenapi(String pOpenapi) throws ServerException
+    {
+        if (pOpenapi.trim().equalsIgnoreCase("ON") || pOpenapi.trim().equalsIgnoreCase("OFF")) {
+            openapi = pOpenapi.trim().toUpperCase();
+        } else {
+            throw new ServerException("[PROXY] Invalid config of openapi [" + pOpenapi + "]. ON or OFF only.");
+        }
+    }
+
     public void setInstance_Jvm_Options(String pInstanceJvmOptions) throws ServerException
     {
         if (pInstanceJvmOptions == null || pInstanceJvmOptions.trim().isEmpty()) {

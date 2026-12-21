@@ -106,3 +106,8 @@ parameters:
     type: choice
     choices: ["ON", "OFF"]
     advanced: true
+  - key: openapi
+    mutability: restart
+    type: choice
+    choices: ["ON", "OFF"]
+    advanced: true

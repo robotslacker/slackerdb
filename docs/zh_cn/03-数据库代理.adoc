@@ -113,7 +113,8 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 
 代理的管理口（配置项 `port_x`，命令行 `--portX`）承载三类请求：代理自身状态、托管实例的生命周期管理，以及把 `/<别名>/**` 原样转发到该实例的管理口。
 `port_x=0`（默认）表示随机分配端口，实际值见启动日志；`port_x=-1` 关闭管理口，本节所有端点都不可用。
-管理口**只提供 API**：代理自身不再提供任何 HTML/Web 页面，界面统一由 dbdesk 负责。
+设 `openapi=ON` 后，管理口还在 `/openapi` 提供自身的 OpenAPI 文档、在 `/swagger` 提供 Swagger UI，见 <<openapi-docs>>。
+管理口**只提供 API**：代理自身不再提供任何 HTML/Web 页面（`openapi=ON` 时的 Swagger UI 除外），界面统一由 dbdesk 负责。
 
 [cols="1,3,3",options="header"]
 |===

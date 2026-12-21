@@ -288,7 +288,7 @@ database:
 
 `params` 中可以设置的参数（含义见 <<configuration-chapter>>）：
 
-`threads`、`max_connections`、`max_workers`、`business_threads`、`max_api_concurrent_queries`、`max_repl_concurrent_queries`、`repl_max_connections`、`max_execution_time`、`client_timeout`、`query_result_cache_size`、`log_level`、`access_mode`、`temp_dir`、`locale`、`sql_history`、`sql_history_stats`、`data_service_history`。
+`threads`、`max_connections`、`max_workers`、`business_threads`、`max_api_concurrent_queries`、`max_repl_concurrent_queries`、`repl_max_connections`、`max_execution_time`、`client_timeout`、`query_result_cache_size`、`log_level`、`access_mode`、`temp_dir`、`locale`、`sql_history`、`sql_history_stats`、`data_service_history`、`openapi`。
 
 以下 `dbserver.conf` 的键由安装器管理，不能写在 `params` 中：`data`、`data_dir`、`ducklake_meta`、`ducklake_path`、`extension_dir`、`daemon`、`log`、`port`、`port_x`、`bind`、`advertise_address`、`memory_limit`。
 
