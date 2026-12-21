@@ -159,7 +159,7 @@ Options:
 | `--host` | Platform the installer runs on: `linux-x64`, `linux-aarch64` or `windows-x64`. The installer runs on the JDK in that platform's payload
 | `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Any combination is allowed; SlackerDB clusters support Linux nodes only
 | `--version` | Overrides the version (default: the version in the dist file name)
-| `--out` | Output directory (default: `dist/` in the source root)
+| `--out` | Output directory (default: `dist/` in the source root; built in, not set in pack.conf)
 |===
 
 During packing, `dbInstall/pack/pack-hook.sh` runs the SlackerDB-specific checks: it detects the DuckDB version from the dbserver jar and checks the extension directory and the four required extensions for every target platform. If the version cannot be detected, set it: `DUCKDB_VERSION=2.0.1 $PACK ...`.

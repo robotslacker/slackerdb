@@ -91,7 +91,7 @@ mvn -pl installer-framework,installer-framework/example package -DskipTests
 # 3. 打包
 cd installer-framework/example/pack
 ../../pack/pack.sh --conf pack.conf --host linux-x64
-# 产物：example/target/dist/hello-installer-1.0.0-linux-x64.tar.gz
+# 产物：<仓库根目录>/dist/hello-installer-1.0.0-linux-x64.tar.gz
 ```
 
 ## 6. 下一步

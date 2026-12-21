@@ -8,7 +8,8 @@
   （例如 Windows 上的安装程序安装 Linux 集群）或打 Linux 安装包时，请在 Linux/macOS/WSL 上用 pack.sh。
 
   标配（内置，不需要也不能配置）：payload 带 jdk/ 和 winsw/，必须有 jdk/bin/java.exe 和 winsw/WinSW-x64.exe；
-  README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh。
+  README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh；
+  安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework\pack 往上两级），-Out 可以另指。
 
   pack.conf 里只读取单行的 KEY=value / KEY="value"（可以引用前面定义过的 $VAR 或 ${VAR}），其他 bash 语法一律忽略。
   VERSION 不能写命令替换（$(...)），请改成字面值或用 -Version 传入。路径可以写 C:/x/y、C:\x\y，也可以含空格；
@@ -94,7 +95,7 @@ foreach ($d in ((Conf 'PLATFORM_DIRS_WINDOWS' (Conf 'PLATFORM_DIRS')) -split '\s
     if ($PlatformDirsWin -notcontains $d) { $PlatformDirsWin += $d }
 }
 $RequiredWin = @('jdk/bin/java.exe', 'winsw/WinSW-x64.exe')
-foreach ($old in @('PRODUCT_JDK', 'REQUIRED_POSIX', 'REQUIRED_WINDOWS')) {
+foreach ($old in @('PRODUCT_JDK', 'REQUIRED_POSIX', 'REQUIRED_WINDOWS', 'OUTPUT_DIR')) {
     if ($C.ContainsKey($old)) { Info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）" }
 }
 $SamplesDir = Conf 'SAMPLES_DIR'
@@ -103,7 +104,7 @@ if (-not $Readme -and (Test-Path -LiteralPath (Join-Path $ConfDir 'README.txt') 
 $JavaOpts = Conf 'JAVA_OPTS'
 $Hook = Conf 'HOOK'
 if (-not $Hook -and (Test-Path -LiteralPath (Join-Path $ConfDir 'pack-hook.sh') -PathType Leaf)) { $Hook = 'pack-hook.sh' }
-$OutputDir = if ($Out) { $Out } else { Conf 'OUTPUT_DIR' 'dist' }
+$OutputDir = if ($Out) { $Out } else { Join-Path ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))) 'dist' }
 
 if (-not $ProductId) { Die 'pack.conf 缺少 PRODUCT_ID' }
 if (-not $Ver) { Die 'pack.conf 缺少 VERSION（或使用 -Version）' }

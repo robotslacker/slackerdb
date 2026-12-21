@@ -641,7 +641,8 @@ hello-installer-1.0.0-linux-x64/
    **标配不用配置**：每个平台 payload 都带 `jdk/`（既运行安装程序，也安装到 `<安装目录>/jdk` 供产品使用），
    Windows payload 还带 `winsw/`；打包时检查 `jdk/bin/java`（Windows 为 `jdk/bin/java.exe`、`winsw/WinSW-x64.exe`）必须存在。
    `PLATFORM_DIRS` 只写产品附加的目录（如 `extensions`）。`pack.conf` 旁边的 `README.txt`、`pack-hook.sh` 会被自动使用。
-   旧的 `PRODUCT_JDK`、`REQUIRED_POSIX`、`REQUIRED_WINDOWS` 写了也会被忽略（打包时提示）。
+   安装包固定输出到仓库根目录的 `dist/`（需要别处时用 `--out`）。
+   旧的 `PRODUCT_JDK`、`REQUIRED_POSIX`、`REQUIRED_WINDOWS`、`OUTPUT_DIR` 写了也会被忽略（打包时提示）。
 3. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
 
 Windows 包：

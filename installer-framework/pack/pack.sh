@@ -4,6 +4,8 @@
 # 用法：
 #   pack.sh --conf <产品的 pack.conf> --host <平台> [--targets <平台,平台>] [--version <版本>] [--out <目录>]
 #
+#   --out      输出目录（缺省仓库根目录的 dist/）
+#
 #   --host     运行安装程序的平台（安装程序使用该平台 payload 里的 JDK）：linux-x64 | linux-aarch64 | windows-x64
 #   --targets  安装包里包含哪些平台的 payload（逗号分隔，默认只含 host；host 总会加入）。平台可以任意组合，
 #              例如 Linux 上的安装程序安装 Windows 集群：--host linux-x64 --targets windows-x64
@@ -22,12 +24,12 @@
 #   README=README.txt                       # 可选：包里的 README.txt（缺省用 pack.conf 旁边的 README.txt，没有就自动生成）
 #   JAVA_OPTS="-Xmx512m"                    # 可选：安装程序自身的 JVM 参数
 #   HOOK=pack-hook.sh                       # 可选：产品专有校验，非 0 退出即失败（缺省用 pack.conf 旁边的 pack-hook.sh）
-#   OUTPUT_DIR=../../dist                   # 可选：输出目录（缺省 pack.conf 旁边的 dist/；--out 优先）
 #
 # 标配（内置，不需要也不能在 pack.conf 里配置）：
 #   - 每个平台 payload 都带 jdk/：既用来运行安装程序，也安装到 <安装目录>/jdk 供产品运行；
 #   - Windows 平台 payload 还带 winsw/（注册 Windows 服务）；
-#   - 必须存在：<RESOURCE_DIR>/<平台>/jdk/bin/java（Windows 为 jdk/bin/java.exe 和 winsw/WinSW-x64.exe）。
+#   - 必须存在：<RESOURCE_DIR>/<平台>/jdk/bin/java（Windows 为 jdk/bin/java.exe 和 winsw/WinSW-x64.exe）；
+#   - 安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework/pack 往上两级），--out 可以另指。
 #
 # hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）。
 #
@@ -70,9 +72,9 @@ done
 CONF_DIR="$(cd "$(dirname "$CONF")" && pwd)"
 PRODUCT_ID="" PRODUCT_NAME="" VERSION="" INSTALLER_JAR="" COMMON_DIST="" RESOURCE_DIR=""
 PLATFORM_DIRS="" PLATFORM_DIRS_WINDOWS=""
-SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK="" OUTPUT_DIR=""
+SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK=""
 # 已内置的旧配置项：读到时提示并忽略
-PRODUCT_JDK="" REQUIRED_POSIX="" REQUIRED_WINDOWS=""
+PRODUCT_JDK="" REQUIRED_POSIX="" REQUIRED_WINDOWS="" OUTPUT_DIR=""
 cd "$CONF_DIR"
 # shellcheck disable=SC1090
 # 兼容 core.autocrlf=true 的 Windows 工作区：pack.conf 可能是 CRLF，变量末尾的 \r 会让路径找不到
@@ -91,12 +93,13 @@ rm -f "$CONF_CLEAN"
 [ -n "$INSTALLER_JAR" ] || die "pack.conf 缺少 INSTALLER_JAR"
 [ -n "$RESOURCE_DIR" ] || die "pack.conf 缺少 RESOURCE_DIR"
 [ -n "$PLATFORM_DIRS_WINDOWS" ] || PLATFORM_DIRS_WINDOWS="$PLATFORM_DIRS"
-for old in PRODUCT_JDK REQUIRED_POSIX REQUIRED_WINDOWS; do
+for old in PRODUCT_JDK REQUIRED_POSIX REQUIRED_WINDOWS OUTPUT_DIR; do
     [ -z "${!old}" ] || info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）"
 done
 [ -n "$README" ] || { [ -f "$CONF_DIR/README.txt" ] && README=README.txt; } || true
 [ -n "$HOOK" ] || { [ -f "$CONF_DIR/pack-hook.sh" ] && HOOK=pack-hook.sh; } || true
-[ -n "$OUTPUT_DIR" ] || OUTPUT_DIR=dist
+# 输出目录是标配：仓库根目录的 dist/；--out 优先（相对路径相对于 pack.conf 所在目录）
+OUTPUT_DIR="$(cd "$FRAMEWORK_PACK_DIR/../.." && pwd)/dist"
 [ -n "$OUT_ARG" ] && OUTPUT_DIR="$OUT_ARG"
 
 # 标配目录与必需文件

@@ -41,7 +41,7 @@ mvn -q -pl installer-framework/example -am package -DskipTests
 #   installer-framework/example/resource/windows-x64/winsw/WinSW-x64.exe
 cd installer-framework/example/pack
 ../../pack/pack.sh --conf pack.conf --host linux-x64 --targets windows-x64
-# 产物：../target/dist/hello-installer-1.0.0-linux-x64.tar.gz，payload/ 里同时有 linux-x64 和 windows-x64
+# 产物：仓库根目录的 dist/hello-installer-1.0.0-linux-x64.tar.gz，payload/ 里同时有 linux-x64 和 windows-x64
 ```
 
 ## 3. 用例

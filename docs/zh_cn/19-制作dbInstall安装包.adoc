@@ -159,7 +159,7 @@ $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 | `--host` | 运行安装器的平台：`linux-x64`、`linux-aarch64` 或 `windows-x64`。安装器使用该平台 payload 里的 JDK 运行
 | `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。平台组合不受限制；SlackerDB 的集群只支持 Linux 节点
 | `--version` | 覆盖版本号（缺省取 dist 文件名中的版本）
-| `--out` | 输出目录（缺省是源码根目录下的 `dist/`）
+| `--out` | 输出目录（缺省是源码根目录下的 `dist/`，内置，不在 pack.conf 里配置）
 |===
 
 打包过程中会执行 `dbInstall/pack/pack-hook.sh` 做 SlackerDB 专有的校验：从 dbserver 的 jar 中识别 DuckDB 版本，检查每个目标平台的扩展目录和四个必须的扩展。识别不了版本时，可以用环境变量指定：`DUCKDB_VERSION=2.0.1 $PACK ...`。
