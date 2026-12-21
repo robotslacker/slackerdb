@@ -505,8 +505,9 @@ DB_PASSWORD=******
 ----
 
 变量值可以引用其它变量，例如 `TEST_CODE=${RUN_ID}`（引用 `RUN_ID`、`PROJECT_TYPE`、`TASK_NAME` 等内置变量）。
-内置变量包括 `PROJECT_HOME`、`RUN_HOME`、`RUN_ID`、`PROJECT_TYPE`、`TASK_NAME`、`LOG_DIR`、`AUDIT_DIR`。
-`GET /scheduler/run/{runId}/variables` 可查看当前生效的变量（口令类自动打码）。
+内置变量包括 `PROJECT_HOME`、`RUN_HOME`、`RUN_ID`、`PROJECT_TYPE`、`TASK_NAME`、`LOG_DIR`、`AUDIT_DIR`、`TASK_BEGIN_TIME`。
+`GET /scheduler/run/{runId}/variables` 可查看当前生效的变量。返回的是原值，口令也不打码（管理口没有认证），
+请把管理口放在可信网络里。
 
 ==== 实例与任务的生命周期
 
@@ -533,17 +534,26 @@ DB_PASSWORD=******
 |===
 | 端点 | 说明
 
+| `POST /scheduler/start` | 启动调度器（已在运行时不做任何事）
 | `GET /scheduler/status` | 调度器状态
+| `GET /scheduler/capabilities` | 契约版本、功能开关、Quartz 状态、目录，以及 HOP 是否就绪
+| `GET /scheduler/state/lost` | 已启用、却没有注册到 Quartz 的任务（例如重启之后）
 | `GET /scheduler/project/list`、`GET /scheduler/project/{projectType}` | 模板列表 / 模板详情（含解析后的任务清单与告警）
+| `GET /scheduler/project/{projectType}/file?path=` | 读取模板文件（默认 `conf/defaultSchedulerTask.json`）
+| `POST /scheduler/project/{projectType}/upload` | 写入模板文件（`{path, content}`）并重新加载任务清单
+| `POST /scheduler/project/{projectType}/delete?path=` | 删除模板文件
+| `POST /scheduler/project/{projectType}/import` | 导入模板文件的 zip 包（`{contentBase64}`，最多 50 MB / 500 个条目）
 | `POST /scheduler/run/create` | 创建实例
 | `GET /scheduler/run/list`、`GET /scheduler/run/{runId}` | 实例列表 / 详情
 | `POST /scheduler/run/{runId}/start\|stop\|abort\|drop` | 启动 / 停止 / 中止 / 删除实例
 | `POST /scheduler/run/{runId}/task/schedule` | 编排单个任务
 | `POST /scheduler/run/{runId}/task/start\|stop\|abort` | 启动 / 暂停 / 中止单个任务
+| `POST /scheduler/run/{runId}/task/create\|update\|delete` | 新增任务定义 / 修改部分字段 / 删除（只改元数据：之后再编排或启动；update 与 delete 不改 Quartz 里的注册）
 | `GET /scheduler/run/{runId}/task/list` | 任务列表：状态、下次触发时间、上次结果、是否运行中
 | `GET /scheduler/run/{runId}/task/history` | 执行历史
 | `GET /scheduler/run/{runId}/log?taskName=&tail=200` | 查看任务日志；不传 `taskName` 返回日志文件清单
-| `GET /scheduler/run/{runId}/variables?taskName=` | 查看变量（口令已打码）
+| `GET /scheduler/run/{runId}/variables?taskName=` | 查看生效的变量（不打码）
+| `GET /scheduler/history?hours=24&runId=&taskName=&limit=200` | 跨实例的执行历史，附成功/失败汇总
 | `GET /scheduler/describeCrontabExpr?expr=` | 校验 cron 表达式并给出未来 5 次触发时间
 |===
 

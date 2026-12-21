@@ -249,7 +249,7 @@ that does not exist yet only logs a warning and the tool stays; it works once th
 `/mcp/registerMCPTool` and `/mcp/loadMCPTool` require the service to exist.
 
 Recognised `builtin:` handlers are `run_sql`, `list_tables`, `describe_table`, `sample_rows`,
-`list_services`, `open_session` and `close_session`; the legacy aliases `query`, `sql`, `runquery`,
+`list_services`, `call_service`, `open_session` and `close_session`; the legacy aliases `query`, `sql`, `runquery`,
 `tables`, `show_tables`, `describe` and `sample` are mapped onto them.
 
 `conf/mcp_config_example.service` in the distribution is a working sample of that shape: an echo stub, two
@@ -303,6 +303,9 @@ correct itself. Only a malformed request (unknown tool, wrong argument type) is 
 
 The endpoints in this section register and manage MCP tool definitions at runtime. They are
 administration operations used by scripts and administrative clients, and are not part of the MCP protocol itself.
+
+All administration endpoints (tools and resources) answer HTTP 200, also on failure: a rejected or failed call
+has `retCode = -1` and the reason in `retMsg` (`Rejected. ...` or `Failed to ...`).
 
 ===== registerMCPTool
 Register an MCP tool.
@@ -413,9 +416,10 @@ Load MCP tool definitions from JSON.
 |Path |`+/mcp/loadMCPTool+`
 |===
 
-request body: JSON array of tool definitions or a single tool definition object. A definition whose name a
-built-in tool already uses is skipped in the array form, and rejected with `retCode = -1` in the single-object
-form.
+request body: JSON array of tool definitions or a single tool definition object. In the array form an invalid
+definition (for example a name a built-in tool already uses, or a binding to a service that does not exist) is
+skipped and logged, and the call still answers `retCode = 0`; check the server log or `tools/list` afterwards. In the
+single-object form it is rejected with `retCode = -1`.
 
 Response example:
 
@@ -455,6 +459,10 @@ Success response (200)
   }
 ....
 
+When `mcp_config` is a directory, one `<category>.service` file is written per category and the response also
+carries `categories` (number of files) and `tools` (number of tools). Without `mcp_config` the call answers
+`retCode = -1`.
+
 ===== dumpMCPTool
 
 Dump MCP tool definitions as JSON for download.
@@ -490,32 +498,31 @@ request body:
 [width="100%",cols="20%,80%",options="header",]
 |===
 |Attribute |Value
-|name |resource name (required)
+|uri |resource URI (required); identifies the resource and must be unique
 
-|type |resource type (required, e.g., "file", "database", "api")
+|name |resource name (required)
 
 |description |resource description (required)
 
-|uri |resource URI or path (required)
+|mimeType |MIME type of the contents (required), for example `text/plain` or `application/json`
 
-|metadata |additional metadata (optional object)
+|contents |the resource contents (required); any JSON value
 
-|access_method |access method (optional, e.g., "read", "write", "both")
+|category |resource category (optional); used as the file name when definitions are saved into a directory
 |===
+
+`resources/read` returns the contents as the JSON text `{"value": <contents>}` with the registered `mimeType`.
 
 Request example:
 
 ....
   {
-    "name": "customerData",
-    "type": "database",
-    "description": "Customer database table",
-    "uri": "duckdb://localhost/customers",
-    "metadata": {
-      "schema": "public",
-      "table": "customers"
-    },
-    "access_method": "read"
+    "uri": "docs://glossary",
+    "name": "glossary",
+    "description": "Business terms used in the sales data",
+    "mimeType": "text/plain",
+    "contents": "ARR: annual recurring revenue",
+    "category": "sales"
   }
 ....
 
@@ -547,14 +554,14 @@ request body:
 [width="100%",cols="20%,80%",options="header",]
 |===
 |Attribute |Value
-|name |resource name (required)
+|uri |resource URI (required)
 |===
 
 Request example:
 
 ....
   {
-    "name": "customerData"
+    "uri": "docs://glossary"
   }
 ....
 
@@ -581,7 +588,9 @@ Load MCP resource definitions from JSON.
 |Path |`+/mcp/loadMCPResource+`
 |===
 
-request body: JSON array of resource definitions or a single resource definition object.
+request body: JSON array of resource definitions or a single resource definition object, with the fields of
+`registerMCPResource`. In the array form an invalid or already registered definition is skipped and the call still
+answers `retCode = 0`; in the single-object form it is rejected with `retCode = -1`.
 
 Response example:
 
@@ -594,9 +603,10 @@ Success response (200)
   }
 ....
 
-===== saveMCPResource
+===== saveMCPSource
 
-Save MCP resource definitions to configuration file.
+Save MCP resource definitions to configuration file. As with `saveMCPTool`, a directory gets one
+`<category>.service` file per category, and the response then also carries `categories` and `resources`.
 
 [cols=",",options="header",]
 |===
@@ -618,7 +628,7 @@ Success response (200)
   }
 ....
 
-===== dumpMCPResource
+===== dumpMCPSource
 
 Dump MCP resource definitions as JSON for download.
 

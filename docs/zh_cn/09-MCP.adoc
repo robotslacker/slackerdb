@@ -217,7 +217,7 @@ mcp_config=us-east-1:http://minio:9000/lake/conf/mcp/
 `/mcp/registerMCPTool` 与 `/mcp/loadMCPTool` 则要求服务已经存在。
 
 可识别的 `builtin:` handler 有 `run_sql`、`list_tables`、`describe_table`、`sample_rows`、
-`open_session`、`close_session` 与 `list_services`；旧别名 `query`、`sql`、`runquery`、`tables`、
+`open_session`、`close_session`、`list_services` 与 `call_service`；旧别名 `query`、`sql`、`runquery`、`tables`、
 `show_tables`、`describe` 与 `sample` 会映射到对应实现。
 
 发行包里的 `conf/mcp_config_example.service` 就是这样一份可用样例：一个回显桩、两个把内置工具挂到自定义
@@ -265,6 +265,9 @@ schema（含 `outputSchema`），声明因此不会与实现漂移。
 
 本节中的端点用于在运行时注册和管理 MCP 工具定义。它们是供脚本与管理客户端使用的管理操作，
 不属于 MCP 协议本身。
+
+所有管理接口（工具和资源）都返回 HTTP 200，失败时也一样：被拒绝或执行失败的调用 `retCode = -1`，
+原因在 `retMsg` 里（`Rejected. ...` 或 `Failed to ...`）。
 
 ===== registerMCPTool
 
@@ -375,8 +378,9 @@ schema（含 `outputSchema`），声明因此不会与实现漂移。
 |路径 |`+/mcp/loadMCPTool+`
 |===
 
-请求体：工具定义的 JSON 数组或单个工具定义对象。名字已被内置工具占用的定义，在数组形式下会被跳过，
-在单对象形式下以 `retCode = -1` 拒绝。
+请求体：工具定义的 JSON 数组或单个工具定义对象。数组形式下，无效的定义（例如名字已被内置工具占用、
+绑定的服务不存在）会被跳过并记日志，调用仍返回 `retCode = 0`，事后请看服务器日志或 `tools/list`；
+单对象形式下以 `retCode = -1` 拒绝。
 
 响应示例：
 
@@ -416,6 +420,9 @@ schema（含 `outputSchema`），声明因此不会与实现漂移。
   }
 ....
 
+`mcp_config` 是目录时，按类别各写一个 `<类别>.service` 文件，响应里另有 `categories`（文件数）和
+`tools`（工具数）。没有配置 `mcp_config` 时返回 `retCode = -1`。
+
 ===== dumpMCPTool
 
 将 MCP 工具定义导出为 JSON 以供下载。
@@ -451,32 +458,31 @@ MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP
 [width="100%",cols="20%,80%",options="header",]
 |===
 |属性 |值
-|name |资源名称（必填）
+|uri |资源 URI（必填），资源的标识，不能重复
 
-|type |资源类型（必填，例如 "file"、"database"、"api"）
+|name |资源名称（必填）
 
 |description |资源描述（必填）
 
-|uri |资源 URI 或路径（必填）
+|mimeType |内容的 MIME 类型（必填），例如 `text/plain`、`application/json`
 
-|metadata |附加元数据（可选对象）
+|contents |资源内容（必填），任意 JSON 值
 
-|access_method |访问方式（可选，例如 "read"、"write"、"both"）
+|category |资源类别（可选）；保存到目录时用作文件名
 |===
+
+`resources/read` 以 JSON 文本 `{"value": <contents>}` 返回内容，MIME 类型为注册时的 `mimeType`。
 
 请求示例：
 
 ....
   {
-    "name": "customerData",
-    "type": "database",
-    "description": "Customer database table",
-    "uri": "duckdb://localhost/customers",
-    "metadata": {
-      "schema": "public",
-      "table": "customers"
-    },
-    "access_method": "read"
+    "uri": "docs://glossary",
+    "name": "glossary",
+    "description": "Business terms used in the sales data",
+    "mimeType": "text/plain",
+    "contents": "ARR: annual recurring revenue",
+    "category": "sales"
   }
 ....
 
@@ -508,14 +514,14 @@ MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP
 [width="100%",cols="20%,80%",options="header",]
 |===
 |属性 |值
-|name |资源名称（必填）
+|uri |资源 URI（必填）
 |===
 
 请求示例：
 
 ....
   {
-    "name": "customerData"
+    "uri": "docs://glossary"
   }
 ....
 
@@ -542,7 +548,8 @@ MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP
 |路径 |`+/mcp/loadMCPResource+`
 |===
 
-请求体：资源定义的 JSON 数组或单个资源定义对象。
+请求体：资源定义的 JSON 数组或单个资源定义对象，字段同 `registerMCPResource`。数组形式下，无效或已注册的定义
+会被跳过，调用仍返回 `retCode = 0`；单对象形式下以 `retCode = -1` 拒绝。
 
 响应示例：
 
@@ -555,9 +562,10 @@ MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP
   }
 ....
 
-===== saveMCPResource
+===== saveMCPSource
 
-将 MCP 资源定义保存到配置文件。
+将 MCP 资源定义保存到配置文件。与 `saveMCPTool` 一样，目录会按类别各写一个 `<类别>.service` 文件，
+此时响应里另有 `categories` 和 `resources`。
 
 [cols=",",options="header",]
 |===
@@ -579,7 +587,7 @@ MCP（Model Context Protocol，模型上下文协议）资源提供了通过 MCP
   }
 ....
 
-===== dumpMCPResource
+===== dumpMCPSource
 
 将 MCP 资源定义导出为 JSON 以供下载。
 

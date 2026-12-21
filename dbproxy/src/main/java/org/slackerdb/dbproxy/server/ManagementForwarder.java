@@ -27,7 +27,7 @@ import java.util.Set;
  *   <li>请求体/响应体全部流式，不再把整个备份文件读进堆内存；</li>
  *   <li>全方法透传（含 HEAD/OPTIONS），不再每个方法复制一段；</li>
  *   <li>不再自动跟随 302（跟随会重发一次性请求体）；</li>
- *   <li>错误按 404/502/503/504 区分，并回 JSON 信封。</li>
+ *   <li>错误按 404/502/503 区分，并回 JSON 信封（不设响应超时，所以没有 504）。</li>
  * </ul>
  */
 public final class ManagementForwarder {

@@ -516,8 +516,9 @@ DB_PASSWORD=******
 
 A variable value may reference other variables, for example `TEST_CODE=${RUN_ID}` (built-in variables such as
 `RUN_ID`, `PROJECT_TYPE` and `TASK_NAME` are available). The built-in variables are `PROJECT_HOME`, `RUN_HOME`,
-`RUN_ID`, `PROJECT_TYPE`, `TASK_NAME`, `LOG_DIR` and `AUDIT_DIR`.
-`GET /scheduler/run/{runId}/variables` shows the currently effective values (secrets are masked).
+`RUN_ID`, `PROJECT_TYPE`, `TASK_NAME`, `LOG_DIR`, `AUDIT_DIR` and `TASK_BEGIN_TIME`.
+`GET /scheduler/run/{runId}/variables` shows the currently effective values. Values are returned as they are,
+passwords included (the management port has no authentication), so keep the management port on a trusted network.
 
 ==== Instance and Task Lifecycle
 
@@ -544,17 +545,26 @@ queried through the API; expired history rows and log files are cleaned up autom
 |===
 | Endpoint | Description
 
+| `POST /scheduler/start` | Start the scheduler (no effect when it is already running)
 | `GET /scheduler/status` | Scheduler status
+| `GET /scheduler/capabilities` | Contract version, features, Quartz state, directories and whether HOP is ready
+| `GET /scheduler/state/lost` | Enabled tasks that are not registered in Quartz (for example after a restart)
 | `GET /scheduler/project/list`, `GET /scheduler/project/{projectType}` | Template list / template details (including the parsed task list and warnings)
+| `GET /scheduler/project/{projectType}/file?path=` | Read a template file (default `conf/defaultSchedulerTask.json`)
+| `POST /scheduler/project/{projectType}/upload` | Write a template file (`{path, content}`) and reload the task list
+| `POST /scheduler/project/{projectType}/delete?path=` | Delete a template file
+| `POST /scheduler/project/{projectType}/import` | Import a zip of template files (`{contentBase64}`, at most 50 MB / 500 entries)
 | `POST /scheduler/run/create` | Create an instance
 | `GET /scheduler/run/list`, `GET /scheduler/run/{runId}` | Instance list / details
 | `POST /scheduler/run/{runId}/start\|stop\|abort\|drop` | Start / stop / abort / drop an instance
 | `POST /scheduler/run/{runId}/task/schedule` | Schedule a single task
 | `POST /scheduler/run/{runId}/task/start\|stop\|abort` | Start / pause / abort a single task
+| `POST /scheduler/run/{runId}/task/create\|update\|delete` | Add a task definition / change some of its fields / delete it (metadata only: schedule or start it afterwards; update and delete do not change the Quartz registration)
 | `GET /scheduler/run/{runId}/task/list` | Task list: state, next fire time, last result, whether it is running
 | `GET /scheduler/run/{runId}/task/history` | Execution history
 | `GET /scheduler/run/{runId}/log?taskName=&tail=200` | Read task logs; without `taskName` it lists the log files
-| `GET /scheduler/run/{runId}/variables?taskName=` | Show variables (secrets masked)
+| `GET /scheduler/run/{runId}/variables?taskName=` | Show the effective variables (values are not masked)
+| `GET /scheduler/history?hours=24&runId=&taskName=&limit=200` | Execution history across instances, with a success/failure summary
 | `GET /scheduler/describeCrontabExpr?expr=` | Validate a cron expression and return the next 5 fire times
 |===
 

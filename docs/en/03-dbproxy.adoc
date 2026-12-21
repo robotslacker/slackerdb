@@ -291,19 +291,20 @@ Backend object:
 | `pid` | number/null | Instance process id verified through its command line; `null` for external backends and stopped instances
 | `pgPort` | number | Data port
 | `mgmtPort` | number | Management port; `-1` when the instance has no management port
-| `health` | string | `UP`, `DOWN`, `TIMEOUT` or `UNKNOWN`
+| `health` | string | `UP`, `DOWN`, `TIMEOUT` or `UNKNOWN`; `-` when no health has been recorded
 | `uptimeSeconds` | number/null | Process uptime; `null` when it cannot be determined
 | `error` | string/null | Why the backend cannot be routed or its state cannot be determined
 | `dir` | string/null | Managed instance directory; `null` for external backends
 | `target` | string/null | `host:port` of the representative external endpoint (first in sorted order); `null` for managed instances
-| `targets` | array | All external endpoints (each with `host`/`port`/`portX`/`database`/`leaseRemainingMs`); empty for managed instances
+| `targets` | array | All external endpoints (each with `host`/`port`/`portX`/`database`/`leaseRemainingMs`; `leaseRemainingMs` is `-1` without a lease). Only present for external backends; managed instances have no `targets` key
+| `endpointCount` | number | Number of entries in `targets`; only present together with `targets`
 |===
 
 When `instanceManagementEnabled=false`, `storage.dataDir` is `null` and `databases` contains only external backends. A failure to scan the instance directory returns a 500 envelope.
 
 ===== GET /admin/databases/<alias>
 
-Returns one backend. Managed instances additionally carry `conf` (the lowercase key/value view of `instance.conf`) and `jvmOptions` / `jvmSource` (the JVM options the next start will use and their origin); external backends only have address information. Managed instances are returned from the latest scan snapshot without a forced re-probe; use the list endpoint when the freshest state matters.
+Returns one backend. Managed instances additionally carry `conf` (the lowercase key/value view of `instance.conf`) and `jvmOptions` / `jvmSource` (the JVM options the next start will use and their origin; when `jvm.options` cannot be read, `jvmError` carries the reason instead); external backends only have address information. Managed instances are returned from the latest scan snapshot without a forced re-probe; use the list endpoint when the freshest state matters.
 
 [source,json]
 ----
@@ -368,8 +369,9 @@ Creates an instance directory and, by default, starts it immediately.
 | `conf` | no | dbserver settings written into `instance.conf`; every key can be overridden (ports, log, data path, pid, bind, `advertise_address`, `access_mode`, plugin parameters, ...); alternatively an absolute path string to a configuration file (see below)
 |===
 
-`conf` key rules: standard keys match `[a-z][a-z0-9_]*`; plugin parameters use `<pluginId>.<paramName>` (case is
-preserved). Values must be single-line. The proxy does not validate the values; a bad setting fails at dbserver startup.
+`conf` key rules: keys without a dot are standard keys and are lower-cased (`portx` is accepted as `port_x`,
+`logfile` as `log`; an explicit `log` wins over `logfile`); plugin parameters use `<pluginId>.<paramName>` (case is
+preserved). After that a key must match `[A-Za-z][A-Za-z0-9_.-]*`. Values must be single-line. The proxy does not validate the values; a bad setting fails at dbserver startup.
 
 `conf` may instead be the absolute path of an existing configuration file. In that case the proxy uses that file as
 the instance's complete configuration: `<instance>/instance.conf` is a symbolic link to it (or a same-content copy
@@ -425,7 +427,8 @@ Every request outside `/status`, `/capabilities` and `/admin/**` is resolved by 
 * The path after the first segment and the query string are preserved verbatim: `/sales/logfile?lines=50` is forwarded to `http://127.0.0.1:42002/logfile?lines=50`.
 * Request headers are forwarded as-is except hop-by-hop headers (`Connection`, `Keep-Alive`, `Upgrade`, `Transfer-Encoding`, ...) and `Host`, `Content-Length`, `Expect`; request and response bodies are streamed, so large uploads and downloads work.
 * Redirects are not followed: a 302 from the instance is returned to the caller unchanged.
-* The overall timeout is 15 seconds. Requests whose path contains `/download`, `/upload`, `/logfile`, `/viewlog` or `/backup` have no overall timeout, only the 5-second connect timeout.
+* Only connecting is bounded (5 seconds). There is no response timeout: a long query, backup or download takes as long as the instance needs; limit query time on the instance (`max_execution_time`) or in the client.
+* A request without a body to an external alias with several backends tries the next backend when the connection fails; a request with a body is not retried.
 * The instance's status code, headers and body are passed through unchanged; HEAD, 204 and 304 have no body.
 
 On failure the proxy returns a JSON envelope:
@@ -435,8 +438,7 @@ On failure the proxy returns a JSON envelope:
 | Status | Situation | Body
 | 404 | Unknown alias | `{"retCode":404,"retMsg":"Database [x] does not exist."}`
 | 503 | The instance exists but cannot be forwarded to (e.g. `STOPPED`) | `{"retCode":503,"retMsg":"...","alias":"x","state":"STOPPED"}`
-| 504 | The instance management port timed out | `{"retCode":504,"retMsg":"..."}`
-| 502 | Connection failure or interrupted request | `{"retCode":502,"retMsg":"..."}`
+| 502 | Connection failure (also after the 5-second connect timeout) or interrupted request | `{"retCode":502,"retMsg":"..."}`
 |===
 
 .Example:
@@ -465,7 +467,7 @@ const ws = new WebSocket('ws://127.0.0.1:18080/sales/aichat');
 * Messages that arrive before the upstream connection is ready are queued and flushed in order once it connects.
 * Close codes are normalized: reserved codes such as `1005`, `1006` and `1015` are never sent to the peer as-is (they become `1000`).
 
-Other WebSocket endpoints (for example `/sql/ws` of the SQL REPL) are not proxied yet; connect to the instance management port directly.
+Other WebSocket paths are not proxied; dbserver has no other WebSocket endpoints.
 
 ==== Misc
 
