@@ -846,6 +846,57 @@ public final class PageFlow {
         return install;
     }
 
+    private volatile InstallRun uninstall;
+
+    /** 最近一次（Web 卸载页发起的）卸载；没有时为 null。 */
+    public InstallRun uninstallRun() {
+        return uninstall;
+    }
+
+    /**
+     * 开始卸载（Web 卸载页）：与安装共用进度与日志的展示方式。Web 模式在后台线程执行并立即返回；终端模式同步执行。
+     * 安装或另一次卸载正在执行时不启动，返回正在执行的那一次。
+     */
+    public synchronized InstallRun startUninstall(org.slackerdb.installer.internal.engine.UninstallSpec spec,
+                                                  boolean dryRun) {
+        if (install != null && !install.finished) {
+            return install;
+        }
+        if (uninstall != null && !uninstall.finished) {
+            return uninstall;
+        }
+        InstallRun run = new InstallRun();
+        uninstall = run;
+        Runnable body = () -> {
+            try {
+                RunOptions options = RunOptions.builder().dryRun(dryRun).abort(run.abort)
+                        .listener(new LogCollector(run, this::changed)).build();
+                run.report = runtime.engine().run(new org.slackerdb.installer.internal.engine.UninstallAction(),
+                        spec, options);
+            } catch (RuntimeException e) {
+                run.append(I18n.t("flow.execError", rootMessage(e)));
+            } finally {
+                run.finished = true;
+                changed();
+            }
+        };
+        if (headless) {
+            body.run();
+        } else {
+            Thread t = new Thread(body, "installer-uninstall");
+            t.setDaemon(true);
+            t.start();
+        }
+        return run;
+    }
+
+    /** 清掉最近一次卸载的结果（回到安装向导时）。正在执行时不清。 */
+    public synchronized void clearUninstall() {
+        if (uninstall != null && uninstall.finished) {
+            uninstall = null;
+        }
+    }
+
     /**
      * 开始安装。Web 模式在后台线程执行并立即返回；终端模式同步执行。
      *

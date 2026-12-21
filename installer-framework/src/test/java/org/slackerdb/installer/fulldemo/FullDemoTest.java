@@ -605,6 +605,60 @@ class FullDemoTest {
         assertFalse(run.output().contains("pw-in-env-77"), run.output());
     }
 
+    // Web 向导的卸载页（UninstallForm + PageFlow.startUninstall，界面只是把它们接到表单上）
+
+    @Test
+    void wizardUninstallUsesTheLoadedResponseFile() {
+        assertEquals(0, t.run(CLUSTER).exitCode());
+        TestRun dry = t.uninstallFromWizard(CLUSTER, null, true);
+        assertEquals(0, dry.exitCode(), dry::toString);
+        assertTrue(dry.report().dryRun());
+        assertTrue(dry.exists("demo/.installed"), "预演不改动");
+        TestRun run = t.uninstallFromWizard(CLUSTER, null, false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.nodeSucceeded("n1") && run.nodeSucceeded("n2"), run.output());
+        assertFalse(run.exists("demo"), run.output());
+        assertTrue(run.exists("data"), "数据默认保留");
+    }
+
+    @Test
+    void wizardUninstallFormCanBeFilledByHand() {
+        assertEquals(0, t.run(LOCAL).exitCode());
+        String dir = t.root().resolve("demo").toString();
+        TestRun run = t.uninstallFromWizard(null, f -> f.cluster(false).dir(dir).removeData(true), false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.exists("demo"));
+        assertFalse(run.exists("data"));
+    }
+
+    @Test
+    void wizardUninstallReportsMissingValues() {
+        TestRun noDir = t.uninstallFromWizard(null, f -> f.dir(""), false);
+        assertEquals(1, noDir.exitCode());
+        assertTrue(noDir.output().contains("安装目录"), noDir.output());
+        TestRun noNodes = t.uninstallFromWizard(CLUSTER, f -> f.nodes(List.of()), false);
+        assertEquals(1, noNodes.exitCode());
+        assertTrue(noNodes.output().contains("install.nodes"), noNodes.output());
+    }
+
+    @Test
+    void wizardUninstallKeepsEnvReferencesUntilRun() {
+        String yaml = CLUSTER.replace("user: deploy", "user: deploy\n    password: ${env:NODE_PW}");
+        t.env("NODE_PW", "pw-in-env-88");
+        assertEquals(0, t.run(yaml).exitCode());
+        String[] shown = new String[1];
+        TestRun run = t.uninstallFromWizard(yaml, f -> shown[0] = f.password(), false);
+        assertEquals("${env:NODE_PW}", shown[0], "表单上显示引用，不显示展开后的口令");
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.output().contains("pw-in-env-88"), run.output());
+    }
+
+    @Test
+    void uninstallRejectsBrokenResponseFile() {
+        TestRun run = t.uninstall("install: [", false, false);
+        assertEquals(1, run.exitCode(), run::toString);
+    }
+
     @Test
     void uninstallAcceptsResponseFile() {
         org.slackerdb.installer.internal.cli.CliArgs a =

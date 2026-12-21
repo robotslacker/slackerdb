@@ -13,6 +13,8 @@ import org.slackerdb.installer.internal.flow.HeadlessRunner;
 import org.slackerdb.installer.internal.flow.HostImpl;
 import org.slackerdb.installer.internal.flow.PageFlow;
 import org.slackerdb.installer.internal.flow.ResponseFiles;
+import org.slackerdb.installer.internal.flow.UninstallForm;
+import org.slackerdb.installer.internal.engine.RunReport;
 import org.slackerdb.installer.internal.response.ValidationErrors;
 import org.slackerdb.installer.internal.target.Platform;
 import org.slackerdb.installer.internal.target.Privilege;
@@ -241,7 +243,7 @@ public final class InstallerTester {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(buf, true, StandardCharsets.UTF_8);
         InstallerRuntime rt = runtime();
-        var spec = Launcher.uninstallSpec(app(), rt, expand(yaml), out);
+        var spec = Launcher.uninstallSpec(app(), rt, expand(yaml), null, out);
         int code;
         if (spec == null) {
             code = 1;
@@ -250,6 +252,29 @@ public final class InstallerTester {
             code = Launcher.runUninstall(rt, spec, dryRun, true, out);
         }
         return new TestRun(this, code, buf.toString(StandardCharsets.UTF_8), null, null);
+    }
+
+    /**
+     * 像 Web 向导的卸载页一样卸载：先把 {@code yaml} 加载进向导（可以为 null），卸载页的初值取自向导，
+     * 再用 {@code edit} 修改（相当于在页面上填写），最后预演或执行。
+     */
+    public TestRun uninstallFromWizard(String yaml, java.util.function.Consumer<UninstallForm> edit, boolean dryRun) {
+        PageFlow flow = startFlow(yaml);
+        try {
+            UninstallForm form = UninstallForm.from(flow);
+            if (edit != null) {
+                edit.accept(form);
+            }
+            List<String> problems = form.problems();
+            if (!problems.isEmpty()) {
+                return new TestRun(this, 1, String.join("\n", problems), null, null);
+            }
+            PageFlow.InstallRun run = flow.startUninstall(form.toSpec(flow.runtime()), dryRun);
+            RunReport r = run.report();
+            return new TestRun(this, r == null ? 2 : r.exitCode(), String.join("\n", run.log()), r, null);
+        } finally {
+            flow.close();
+        }
     }
 
     /** 只检查响应文件（不连接执行）：返回所有问题；为空表示可以在终端直接执行。 */

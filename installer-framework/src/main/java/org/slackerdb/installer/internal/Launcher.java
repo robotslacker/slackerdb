@@ -16,6 +16,7 @@ import org.slackerdb.installer.internal.flow.ResponseFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * main 的实现：按参数选择 Web 向导、终端安装、输出样例、帮助或版本。
@@ -96,12 +97,9 @@ public final class Launcher {
                 out.println(I18n.t("headless.cannotRead", cli.responseFile(), e.getMessage()));
                 return RunReport.NOT_STARTED;
             }
-            spec = uninstallSpec(app, runtime, text, out);
+            spec = uninstallSpec(app, runtime, text, cli.installDir(), out);
             if (spec == null) {
                 return RunReport.NOT_STARTED;
-            }
-            if (cli.installDir() != null) {
-                spec.getDeployment().setInstallDir(cli.installDir());
             }
         } else {
             spec = new UninstallSpec();
@@ -118,49 +116,33 @@ public final class Launcher {
     /**
      * 由安装用的响应文件得到卸载参数：只取部署模式、程序目录、节点和 SSH 登录（{@code ${env:变量名}} 照常展开），
      * 不检查其他页面（卸载不需要它们完整）。响应文件有格式错误时打印并返回 null。
+     *
+     * @param dirOverride 不为 null 时改用这个程序目录（{@code --install-dir}）
      */
     public static UninstallSpec uninstallSpec(InstallerApp app, InstallerRuntime runtime, String text,
-                                              java.io.PrintStream out) {
-        PageFlow flow = new PageFlow(app, runtime, HeadlessRunner.interaction(true, out), true);
+                                              String dirOverride, java.io.PrintStream out) {
+        List<String> errors = new java.util.ArrayList<>();
+        org.slackerdb.installer.internal.flow.UninstallForm form =
+                org.slackerdb.installer.internal.flow.UninstallForm.load(app, runtime, text, errors);
+        if (form == null) {
+            errors.forEach(e -> out.print(e.endsWith("\n") ? e : e + "\n"));
+            return null;
+        }
+        if (dirOverride != null) {
+            form.dir(dirOverride);
+        }
+        List<String> problems = form.problems();
+        if (!problems.isEmpty()) {
+            out.println(I18n.t("headless.cannotRun"));
+            problems.forEach(p -> out.println("  " + p));
+            return null;
+        }
         try {
-            flow.start();
-            var errors = ResponseFiles.load(text, flow.vars(), runtime.product());
-            if (!errors.isEmpty()) {
-                out.println(I18n.t("headless.invalidResponse"));
-                out.print(errors.render("  "));
-                return null;
-            }
-            var vars = flow.vars();
-            UninstallSpec spec = new UninstallSpec();
-            spec.setAction("uninstall");
-            spec.setApiVersion(runtime.product().apiVersion());
-            DeploymentSpec d = spec.getDeployment();
-            d.setInstallDir(vars.getString(PageFlow.DIR));
-            d.getOptions().setParallelism(runtime.parallelism());
-            if (flow.isCluster()) {
-                d.setMode(Mode.CLUSTER);
-                org.slackerdb.installer.internal.response.SshSpec ssh = new org.slackerdb.installer.internal.response.SshSpec();
-                ssh.setUser(vars.getString(PageFlow.SSH_USER));
-                Integer port = vars.getInt(PageFlow.SSH_PORT);
-                ssh.setPort(port == null ? 22 : port);
-                ssh.setPrivateKey(vars.getString(PageFlow.SSH_KEY));
-                ssh.setPassword(vars.getString(PageFlow.SSH_PASSWORD));
-                ssh.setPassphrase(vars.getString(PageFlow.SSH_PASSPHRASE));
-                d.setSsh(ssh);
-                d.setNodes(new java.util.ArrayList<>(vars.getList(PageFlow.NODES)));
-                if (d.getNodes().isEmpty()) {
-                    out.println(I18n.t("headless.cannotRun"));
-                    out.println("  " + I18n.t("uninstall.noNodes"));
-                    return null;
-                }
-                // 不设统一平台：每个节点按连接时识别的平台卸载
-            } else {
-                d.setMode(Mode.LOCAL);
-                d.setPlatform(runtime.localPlatform().id());
-            }
-            return spec;
-        } finally {
-            flow.close();
+            return form.toSpec(runtime);
+        } catch (RuntimeException e) {
+            out.println(I18n.t("headless.cannotRun"));
+            out.println("  " + PageFlow.rootMessage(e));
+            return null;
         }
     }
 

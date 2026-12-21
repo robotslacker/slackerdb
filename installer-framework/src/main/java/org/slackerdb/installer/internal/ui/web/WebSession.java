@@ -38,6 +38,7 @@ public final class WebSession {
     private static volatile boolean exited;
     private static volatile boolean dirty;
     private static volatile long version;
+    private static volatile org.slackerdb.installer.internal.flow.UninstallForm uninstallForm;
     private static final List<Runnable> listeners = new CopyOnWriteArrayList<>();
     private static final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "installer-page");
@@ -80,6 +81,7 @@ public final class WebSession {
         if (old != null) {
             old.close();
         }
+        uninstallForm = null;
         PageFlow f = new PageFlow(app, runtime, new WebInteraction(), false);
         f.addListener(WebSession::changed);
         flow = f;
@@ -93,6 +95,38 @@ public final class WebSession {
 
     public static InstallerRuntime runtime() {
         return runtime;
+    }
+
+    public static InstallerApp app() {
+        return app;
+    }
+
+    /** 卸载页的内容；null 表示当前显示的是安装向导。 */
+    public static org.slackerdb.installer.internal.flow.UninstallForm uninstallForm() {
+        return uninstallForm;
+    }
+
+    /** 打开卸载页：初值取自向导里已经填写（或加载）的内容。 */
+    static synchronized void openUninstall() {
+        uninstallForm = org.slackerdb.installer.internal.flow.UninstallForm.from(flow);
+        changed();
+    }
+
+    /** 换一份卸载内容（从响应文件填入）。 */
+    static void uninstallForm(org.slackerdb.installer.internal.flow.UninstallForm form) {
+        uninstallForm = form;
+        changed();
+    }
+
+    /** 回到安装向导；正在卸载时不允许。 */
+    static synchronized void closeUninstall() {
+        PageFlow.InstallRun run = flow.uninstallRun();
+        if (run != null && !run.finished()) {
+            return;
+        }
+        flow.clearUninstall();
+        uninstallForm = null;
+        changed();
     }
 
     public static boolean busy() {

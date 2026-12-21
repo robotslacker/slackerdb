@@ -60,6 +60,7 @@ cd installer-framework/example/pack
 | W8 | 非管理员账户登录（可选） | 节点页给出“不是管理员”的警告；安装完成后提示在节点上以管理员执行生成的 `.bat`；执行后服务可用 |
 | W9 | Windows 8.1 / 2012 R2 节点（可选） | 节点页报“需要 Windows 10 / Windows Server 2016 或更高版本” |
 | W10 | 集群卸载：`./install.sh --uninstall -f samples/hello-windows-cluster.yaml --dry-run`，再换成 `--yes`；最后再执行一次 `--yes` | 预演不改动；`--yes` 退出码 0，两个节点上 `hello-server` 服务已注销（`Get-Service hello-server` 找不到）、`C:\hello` 已删除、`C:\hello-data` 保留；第二次执行也是退出码 0（目录不在，跳过） |
+| W10b | 重新安装（W2）后，用 Web 向导卸载：`./install.sh --no-browser`，欢迎页点“卸载…”，“从响应文件填入”选 `samples/hello-windows-cluster.yaml`（密码框里是 `${env:NODE_PW}`，启动前已 export），先“预演”再“卸载” | 预演列出两个节点的计划且不改动；卸载结果与 W10 相同 |
 | W11 | 中文路径：`dir: C:\你好\hello`、`dataDir: C:\你好\data` | 与 W2 相同；`hello.conf` 里的路径正确 |
 | W12 | 从 Windows 控制机安装 Linux 节点（可选）：在 Linux 上打 `pack.sh --host windows-x64 --targets linux-x64`，在 Windows 上运行 `install.bat -f` | 退出码 0；Linux 节点上 `jdk/bin/java` 可执行，systemd 服务运行 |
 

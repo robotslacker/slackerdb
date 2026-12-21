@@ -273,7 +273,7 @@ VALIDATE → PLAN → CONNECT（全部节点）→ PRECHECK（全部节点）→
 - 从环境变量读密码、保存时不写密码、样例输出；
 - 单独测试页面钩子、安装目录放在数据目录内被拒绝；
 - 覆盖已有配置后失败能恢复、空/损坏的 `.installed` 被拒绝；
-- 卸载：保留数据、`--remove-data`、外部目录拒绝、未加 `--yes` 只打印计划；集群卸载（`--uninstall -f`）：每个节点执行、可重复、节点连不上时整体不执行、SSH 口令不进日志；
+- 卸载：保留数据、`--remove-data`、外部目录拒绝、未加 `--yes` 只打印计划；集群卸载（`--uninstall -f`）：每个节点执行、可重复、节点连不上时整体不执行、SSH 口令不进日志；Web 卸载页（`InstallerTester.uninstallFromWizard`）：取向导里的值、手填、缺项、`${env:}` 引用保持到执行时；
 - Windows 保留名/长路径被拒绝。
 
 运行全部测试：
@@ -358,7 +358,7 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 | 实机验证 | systemd 单机安装/卸载已在 Rocky Linux 9.5 aarch64 实测；SSH 集群（Linux 与 Windows 节点）、WinSW 真正注册服务还没有在真实环境跑过，步骤见 `WINDOWS-CLUSTER-TEST.md` |
 | 浏览器自动化测试 | 见 5.1 |
 | `RunReport` 暴露在公开 API 中 | 应该提供公开的只读视图 |
-| 卸载 / 升级 | 卸载已实现（停止/注销服务、删除程序目录、可选 `--remove-data`；本机用 `--install-dir`，集群用安装的响应文件 `-f`）；Web 向导没有卸载页；升级/迁移仍缺 |
+| 卸载 / 升级 | 卸载已实现（停止/注销服务、删除程序目录、可选 `--remove-data`；本机用 `--install-dir`，集群用安装的响应文件 `-f`；Web 向导欢迎页的“卸载…”入口，`UninstallForm` + `PageFlow.startUninstall`）；升级/迁移仍缺 |
 | 更多语言 | 目前只有中文和英文。增加语言需要：`Language` 加一个常量（带文件后缀），加一份消息文件，`install.sh` 加提示 |
 | Web 多会话 | 设计上就是单一全局会话（安装程序一次只服务一个安装者） |
 | 文件编码 | 本机目标与远程 Windows 节点按 UTF-8 → 本地编码回退，修改已有文件沿用原编码与 BOM；远程 Linux 节点按 UTF-8 |

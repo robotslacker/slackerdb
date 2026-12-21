@@ -423,6 +423,8 @@ Uninstalling stops and unregisters every service registered by the installer (in
 
 To uninstall a cluster, pass the install response file (or a saved one): the installer takes the nodes, SSH login and installation directory from it, connects to every node and uninstalls on each. If any node cannot be reached, nothing is done. Database services are unregistered too; data on the shared storage and in the DuckLake metadata database is left alone, so clean it up yourself if needed. To take away only some nodes, use `removeNodes`.
 
+You can also uninstall from the web wizard: click Uninstall… at the bottom of the welcome page, fill in the installation directory, nodes and SSH login from a response file (or by hand), then run a dry run before Uninstall. With "Also delete data directories" ticked, you must type the installation directory to confirm.
+
 [[dbinstall-checks]]
 === Waiving warnings
 

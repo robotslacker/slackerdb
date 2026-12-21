@@ -35,4 +35,15 @@ public class WelcomePage extends InstallerPage {
     public final boolean isAllowLoadResponseFile() {
         return allowLoadResponseFile;
     }
+
+    private boolean allowUninstall = true;
+
+    /** Web 向导的欢迎页是否提供“卸载已有的安装”入口（默认提供；终端卸载用 {@code --uninstall}，不受影响）。 */
+    protected final void setAllowUninstall(boolean allow) {
+        this.allowUninstall = allow;
+    }
+
+    public final boolean isAllowUninstall() {
+        return allowUninstall;
+    }
 }

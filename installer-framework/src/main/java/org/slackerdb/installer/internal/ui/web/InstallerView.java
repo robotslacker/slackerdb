@@ -54,6 +54,7 @@ import org.slackerdb.installer.internal.engine.RunReport;
 import org.slackerdb.installer.internal.flow.PageFlow;
 import org.slackerdb.installer.internal.flow.PageStatus;
 import org.slackerdb.installer.internal.flow.ResponseFiles;
+import org.slackerdb.installer.internal.flow.UninstallForm;
 import org.slackerdb.installer.internal.response.FieldError;
 import org.slackerdb.installer.internal.response.ValidationErrors;
 import org.slackerdb.installer.internal.ui.Dialogs;
@@ -126,6 +127,13 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
     }
 
     private String renderKey() {
+        UninstallForm uf = WebSession.uninstallForm();
+        if (uf != null) {
+            PageFlow.InstallRun run = flow().uninstallRun();
+            return "U|" + I18n.language() + "|" + WebSession.busy() + "|" + WebSession.exited() + "|"
+                    + System.identityHashCode(uf) + "|" + uf.isCluster() + "|"
+                    + (run == null ? "-" : System.identityHashCode(run) + "|" + WebSession.version());
+        }
         PageFlow f = flow();
         InstallerPage p = f.currentPage();
         StringBuilder sb = new StringBuilder();
@@ -170,6 +178,10 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
             return;
         }
         PageFlow f = flow();
+        if (WebSession.uninstallForm() != null) {
+            renderUninstall(f, WebSession.uninstallForm());
+            return;
+        }
         InstallerPage page = f.currentPage();
         List<InstallerPage> visible = f.visiblePages();
 
@@ -363,8 +375,13 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
     private Component pageBody(PageFlow f, InstallerPage page) {
         VerticalLayout root = new VerticalLayout();
         root.setPadding(false);
-        if (page instanceof WelcomePage w && w.isAllowLoadResponseFile()) {
-            root.add(welcome(f));
+        if (page instanceof WelcomePage w) {
+            if (w.isAllowLoadResponseFile()) {
+                root.add(welcome(f));
+            }
+            if (w.isAllowUninstall()) {
+                root.add(uninstallEntry());
+            }
         } else if (page instanceof LicensePage lp) {
             root.add(textBox(lp.getLicenseText(), "50vh"));
         } else if (page instanceof ReadmePage rp) {
@@ -626,6 +643,226 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         return v;
     }
 
+    // ------------------------------------------------------------------ 卸载
+
+    /** 欢迎页上的入口。 */
+    private Component uninstallEntry() {
+        VerticalLayout v = new VerticalLayout();
+        v.setPadding(false);
+        v.add(new H4(I18n.t("web.uninstall.entryTitle")));
+        v.add(new Paragraph(I18n.t("web.uninstall.entryMessage")));
+        Button open = new Button(I18n.t("web.uninstall.open"), e -> WebSession.openUninstall());
+        open.setEnabled(!WebSession.busy());
+        v.add(open);
+        return v;
+    }
+
+    /** 卸载页：填写（或从响应文件填入）要卸载的安装，预演或执行；执行时显示进度。 */
+    private void renderUninstall(PageFlow f, UninstallForm form) {
+        Span title = new Span(I18n.t("web.header", f.product().displayName(), f.product().version()));
+        title.getStyle().set("font-weight", "600").set("font-size", "1.15em");
+        HorizontalLayout header = new HorizontalLayout(title, languageSwitch(f));
+        header.setWidthFull();
+        header.expand(title);
+        header.setAlignItems(FlexComponent.Alignment.CENTER);
+        header.getStyle().set("border-bottom", "1px solid var(--vaadin-border-color, #ddd)").set("padding-bottom", "0.5em");
+
+        VerticalLayout content = new VerticalLayout();
+        content.setPadding(false);
+        content.setMaxWidth("64em");
+        content.add(new H2(I18n.t("web.uninstall.title")));
+        PageFlow.InstallRun run = f.uninstallRun();
+        boolean running = run != null && !run.finished();
+
+        Button back = new Button(I18n.t("web.uninstall.back"), e -> WebSession.closeUninstall());
+        back.addThemeVariants(ButtonVariant.TERTIARY);
+        back.setEnabled(!running);
+        HorizontalLayout left = new HorizontalLayout(back);
+        HorizontalLayout right = new HorizontalLayout();
+
+        if (run != null) {
+            RunReport planned = run.report();
+            if (planned != null && !planned.plan().isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                planned.plan().forEach((node, steps) -> {
+                    sb.append(I18n.t("headless.planNode", node).strip()).append('\n');
+                    for (int i = 0; i < steps.size(); i++) {
+                        sb.append("    ").append(i + 1).append(". ").append(steps.get(i)).append('\n');
+                    }
+                });
+                content.add(new H4(I18n.t("web.plan.title")), Dialogs.monospace(sb.toString().stripTrailing()));
+            }
+            content.add(runView(run, I18n.t("web.uninstall.abort"), I18n.t("web.uninstall.abortConfirm")));
+            if (run.finished()) {
+                RunReport r = run.report();
+                if (r != null && r.dryRun() && r.exitCode() == RunReport.OK) {
+                    content.add(problem(Result.info(I18n.t("web.uninstall.dryRunOk"))));
+                }
+                Button again = new Button(I18n.t("web.uninstall.edit"), e -> {
+                    f.clearUninstall();
+                    WebSession.changed();
+                });
+                right.add(again);
+            }
+        } else {
+            Div msg = new Div(I18n.t("web.uninstall.message"));
+            msg.getStyle().set("white-space", "pre-wrap");
+            content.add(msg);
+            content.add(uninstallLoad());
+            content.add(uninstallFields(form));
+            Button dry = new Button(I18n.t("web.uninstall.dryRun"), e -> startUninstall(f, form, true));
+            Button go = new Button(I18n.t("web.uninstall.run"), e -> confirmUninstall(f, form));
+            go.addThemeVariants(ButtonVariant.PRIMARY, ButtonVariant.ERROR);
+            right.add(dry, go);
+        }
+        Div spacer = new Div();
+        HorizontalLayout footer = new HorizontalLayout(left, spacer, right);
+        footer.setWidthFull();
+        footer.expand(spacer);
+        footer.getStyle().set("border-top", "1px solid var(--vaadin-border-color, #ddd)").set("padding-top", "0.5em")
+                .set("margin-top", "1em");
+        content.add(footer);
+        body.add(header, content);
+    }
+
+    /** 从安装用的（或保存的）响应文件填入。 */
+    private Component uninstallLoad() {
+        Upload upload = new Upload(event -> {
+            String text;
+            try (var in = event.getInputStream()) {
+                text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            List<String> errors = new ArrayList<>();
+            UninstallForm loaded = UninstallForm.load(WebSession.app(), WebSession.runtime(), text, errors);
+            getUI().ifPresent(ui -> ui.access(() -> {
+                if (loaded == null) {
+                    Dialogs.error(I18n.t("web.uninstall.loadFailed"), String.join("\n", errors));
+                } else {
+                    WebSession.uninstallForm(loaded);
+                    Dialogs.notifyOk(I18n.t("web.load.loaded", event.getFileName()));
+                }
+            }));
+        });
+        upload.setI18n(new UploadI18N()
+                .setAddFiles(new UploadI18N.AddFiles().setOne(I18n.t("web.uninstall.load")).setMany(I18n.t("web.uninstall.load")))
+                .setDropFiles(new UploadI18N.DropFiles().setOne(I18n.t("web.upload.drop")).setMany(I18n.t("web.upload.drop"))));
+        upload.setAcceptedFileTypes(".yaml", ".yml", "application/x-yaml", "text/yaml");
+        upload.setMaxFiles(1);
+        return upload;
+    }
+
+    private Component uninstallFields(UninstallForm form) {
+        VerticalLayout v = new VerticalLayout();
+        v.setPadding(false);
+        if (form.isClusterAllowed()) {
+            RadioButtonGroup<String> mode = new RadioButtonGroup<>(I18n.t("page.mode.field"));
+            mode.setItems("local", "cluster");
+            mode.setItemLabelGenerator(m -> I18n.t("web.uninstall.mode." + m));
+            mode.setValue(form.isCluster() ? "cluster" : "local");
+            mode.addValueChangeListener(e -> {
+                form.cluster("cluster".equals(e.getValue()));
+                WebSession.changed();
+            });
+            v.add(mode);
+        }
+        TextField dir = new TextField(I18n.t("page.target.dir"));
+        dir.setValue(form.dir());
+        dir.setWidth("32em");
+        dir.setRequiredIndicatorVisible(true);
+        dir.setHelperText(I18n.t("web.uninstall.dirHelp"));
+        dir.setValueChangeMode(ValueChangeMode.EAGER);
+        dir.addValueChangeListener(e -> form.dir(e.getValue()));
+        v.add(dir);
+        if (form.isCluster()) {
+            TextArea nodes = new TextArea(I18n.t("page.nodes.nodes"));
+            nodes.setValue(String.join("\n", form.nodes()));
+            nodes.setWidth("32em");
+            nodes.setValueChangeMode(ValueChangeMode.EAGER);
+            nodes.addValueChangeListener(e -> form.nodes(UninstallForm.parseNodes(e.getValue())));
+            TextField user = new TextField(I18n.t("page.nodes.sshUser"));
+            user.setWidth("23em");
+            user.setValue(form.user());
+            user.setValueChangeMode(ValueChangeMode.EAGER);
+            user.addValueChangeListener(e -> form.user(e.getValue()));
+            TextField port = new TextField(I18n.t("page.nodes.sshPort"));
+            port.setValue(String.valueOf(form.port()));
+            port.setWidth("8em");
+            port.setValueChangeMode(ValueChangeMode.EAGER);
+            port.addValueChangeListener(e -> {
+                try {
+                    form.port(Integer.parseInt(e.getValue().trim()));
+                    port.setInvalid(false);
+                } catch (NumberFormatException ex) {
+                    port.setInvalid(true);
+                }
+            });
+            TextField key = new TextField(I18n.t("page.nodes.keyFile"));
+            key.setValue(form.keyFile());
+            key.setWidth("32em");
+            key.setHelperText(I18n.t("page.nodes.keyFileHelp"));
+            key.setValueChangeMode(ValueChangeMode.EAGER);
+            key.addValueChangeListener(e -> form.keyFile(e.getValue()));
+            PasswordField pw = new PasswordField(I18n.t("page.nodes.password"));
+            pw.setWidth("15.5em");
+            pw.setValue(form.password());
+            pw.setHelperText(I18n.t("web.uninstall.passwordHelp"));
+            pw.setValueChangeMode(ValueChangeMode.EAGER);
+            pw.addValueChangeListener(e -> form.password(e.getValue()));
+            PasswordField pp = new PasswordField(I18n.t("page.nodes.passphrase"));
+            pp.setWidth("15.5em");
+            pp.setValue(form.passphrase());
+            pp.setHelperText(I18n.t("page.nodes.passphraseHelp"));
+            pp.setValueChangeMode(ValueChangeMode.EAGER);
+            pp.addValueChangeListener(e -> form.passphrase(e.getValue()));
+            v.add(nodes, new HorizontalLayout(user, port), key, new HorizontalLayout(pw, pp));
+        }
+        Checkbox data = new Checkbox(I18n.t("web.uninstall.removeData"), form.removeData());
+        data.addValueChangeListener(e -> form.removeData(e.getValue()));
+        Div dataHelp = new Div(I18n.t("web.uninstall.removeDataHelp"));
+        dataHelp.getStyle().set("color", "var(--lumo-secondary-text-color, #555)").set("font-size", "var(--lumo-font-size-s, 0.875rem)");
+        v.add(data, dataHelp);
+        return v;
+    }
+
+    /** 执行前确认：删除数据时要输入程序目录才能继续。 */
+    private void confirmUninstall(PageFlow f, UninstallForm form) {
+        if (!canStart(form)) {
+            return;
+        }
+        String where = form.isCluster()
+                ? I18n.t("web.uninstall.whereCluster", form.dir(), String.join(", ", form.nodes()))
+                : I18n.t("web.uninstall.whereLocal", form.dir());
+        if (form.removeData()) {
+            Dialogs.confirmByTyping(I18n.t("web.uninstall.title"), where + "\n\n" + I18n.t("web.uninstall.confirmData"),
+                    form.dir().trim(), I18n.t("web.uninstall.run"), () -> startUninstall(f, form, false));
+        } else {
+            Dialogs.confirm(I18n.t("web.uninstall.title"), where + "\n\n" + I18n.t("web.uninstall.confirm"),
+                    I18n.t("web.uninstall.run"), () -> startUninstall(f, form, false));
+        }
+    }
+
+    private boolean canStart(UninstallForm form) {
+        List<String> problems = form.problems();
+        if (!problems.isEmpty()) {
+            Dialogs.error(I18n.t("web.uninstall.title"), String.join("\n", problems));
+            return false;
+        }
+        return true;
+    }
+
+    private void startUninstall(PageFlow f, UninstallForm form, boolean dryRun) {
+        if (!canStart(form)) {
+            return;
+        }
+        try {
+            f.startUninstall(form.toSpec(WebSession.runtime()), dryRun);
+        } catch (RuntimeException e) {
+            Dialogs.error(I18n.t("web.uninstall.title"), PageFlow.rootMessage(e));
+            return;
+        }
+        WebSession.changed();
+    }
+
     // ------------------------------------------------------------------ 组件页
 
     private Component components(PageFlow f) {
@@ -810,6 +1047,17 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
             root.add(new Paragraph(I18n.t("web.install.preparing")));
             return root;
         }
+        root.add(runView(run, I18n.t("web.install.abort"), I18n.t("web.install.abortConfirm")));
+        if (run.finished()) {
+            root.add(new Paragraph(I18n.t("web.install.clickNext")));
+        }
+        return root;
+    }
+
+    /** 一次执行（安装或卸载）的进度：各节点的步骤、日志和中止按钮。 */
+    private Component runView(PageFlow.InstallRun run, String abortLabel, String abortConfirm) {
+        VerticalLayout root = new VerticalLayout();
+        root.setPadding(false);
         RunReport r = run.report();
         if (r != null) {
             root.add(strong(run.finished() ? I18n.t("web.install.ended", r.exitLabel()) : I18n.t("web.install.running", r.phase().label())));
@@ -830,13 +1078,11 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         pre.getStyle().set("max-height", "45vh");
         root.add(new H4(I18n.t("web.install.log")), pre);
         if (!run.finished()) {
-            Button abort = new Button(run.abortRequested() ? I18n.t("web.install.aborting") : I18n.t("web.install.abort"), e -> Dialogs.confirm(I18n.t("web.install.abort"),
-                    I18n.t("web.install.abortConfirm"), I18n.t("web.install.abortButton"), run::abort));
+            Button abort = new Button(run.abortRequested() ? I18n.t("web.install.aborting") : abortLabel, e -> Dialogs.confirm(abortLabel,
+                    abortConfirm, I18n.t("web.install.abortButton"), run::abort));
             abort.setEnabled(!run.abortRequested());
             abort.addThemeVariants(ButtonVariant.ERROR);
             root.add(abort);
-        } else {
-            root.add(new Paragraph(I18n.t("web.install.clickNext")));
         }
         return root;
     }
