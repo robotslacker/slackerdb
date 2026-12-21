@@ -30,7 +30,7 @@ public class DbServerPage extends FormPage {
         addPortField(Keys.SERVER_PORT, msg("page.server.port")).defaultValue(4309);
         addPortField(Keys.SERVER_PORTX, msg("page.server.portX")).defaultValue(4310).help(msg("page.server.portX.help"));
         addDirectoryField(Keys.SERVER_DATADIR, msg("page.server.dataDir"))
-                .defaultValue(isWindows() ? "C:\\slackerdb-data" : "/var/lib/slackerdb")
+                .defaultValueFrom(() -> isWindows() ? "C:\\slackerdb-data" : "/var/lib/slackerdb")
                 .dataDirectory().help(msg("page.server.dataDir.help"))
                 .visibleWhen(v -> DatabasePage.op(v) == Operation.CREATE_DATABASE && type(v).isSingleNode());
         addTextField(Keys.SERVER_MEMORY, msg("page.server.memory")).optional().placeholder("60%")

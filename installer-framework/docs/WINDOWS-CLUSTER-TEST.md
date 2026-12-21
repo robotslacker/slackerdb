@@ -2,7 +2,7 @@
 
 框架的单元测试（`PowerShellTest`、`FullDemoTest` 的 Windows 节点场景）只覆盖命令行构造和页面检查，
 **没有连过真实的 Windows sshd**。本文是在测试机上做实机验证的步骤，用 `example/` 的 Hello Server 作为被安装的产品
-（dbInstall 的集群只支持 Linux 节点，不能用来测这条路径）。
+。框架通过之后，再用 dbInstall 验证 SlackerDB 的 Windows 集群（第 4 节）。
 
 ## 1. 环境
 
@@ -63,7 +63,33 @@ cd installer-framework/example/pack
 | W11 | 中文路径：`dir: C:\你好\hello`、`dataDir: C:\你好\data` | 与 W2 相同；`hello.conf` 里的路径正确 |
 | W12 | 从 Windows 控制机安装 Linux 节点（可选）：在 Linux 上打 `pack.sh --host windows-x64 --targets linux-x64`，在 Windows 上运行 `install.bat -f` | 退出码 0；Linux 节点上 `jdk/bin/java` 可执行，systemd 服务运行 |
 
-## 4. 需要记录的结果
+## 4. SlackerDB 的 Windows 集群（dbInstall）
+
+第 3 节通过后再做。节点同第 1 节；另外准备 S3（或 MinIO）和 DuckLake 元数据库（PostgreSQL），
+或者一个 SMB 共享（共享权限和 NTFS 权限都允许两台节点的计算机账户 `域\节点名$` 读写）。
+Windows 防火墙先为 dbserver / dbproxy / dbdesk 的端口和组播放行，否则 D4 的跨节点访问会失败。
+
+打包（在仓库根目录，Linux 控制机）：
+
+```bash
+mvn -q clean package -DskipTests
+# dbInstall/resource/linux-x64/jdk、dbInstall/resource/windows-x64/{jdk,winsw,extensions}（不入库）
+installer-framework/pack/pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets windows-x64
+# 产物：dist/slackerdb-installer-<版本>-linux-x64.tar.gz
+```
+
+响应文件用 `samples/install-cluster-windows.yaml`，改好节点地址和存储。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| D1 | `export NODE_PASSWORD=... S3_ACCESS_KEY=... S3_SECRET_KEY=... LAKE_META_PASSWORD=...; ./install.sh -f samples/install-cluster-windows.yaml --dry-run` | 退出码 0；两台节点都是 `windows-x64` |
+| D2 | 去掉 `--dry-run` | 退出码 0；日志里每个节点都有“共享存储 …… 和元数据库可以访问”；`C:\slackerdb\.install\probe\` 下没有残留的 `probe.cmd`；`Get-Service slackerdb-desk` 为 Running |
+| D3 | 用 `samples/create-database.yaml` 改成 `type: cluster-lake`、集群节点，建库 | 两台节点的 `slackerdb-<库名>-server`、`-proxy` 服务 Running；从控制机能连两台节点的 dbproxy 端口并查询 |
+| D4 | 在节点 1 上写入数据，从节点 2 查询 | 能读到（共享存储与元数据库生效；组播发现正常） |
+| D5 | 存储改成 SMB：`type: fs`，`path: \\fs01\lake\slackerdb`，重做 D2–D4 | 完成页没有“看不到探针文件”的提示；服务（LocalSystem）能读写共享。再试一次 `path: S:\lake`（映射盘符）：节点页之后给出“不是 UNC 路径”的警告 |
+| D6 | 清理：两台节点上执行 `C:\slackerdb\service\*.exe uninstall`，删除 `C:\slackerdb` | 服务注销 |
+
+## 5. 需要记录的结果
 
 每个用例记录退出码、`logs/` 下的本机日志和各节点日志（失败时）。特别留意：
 

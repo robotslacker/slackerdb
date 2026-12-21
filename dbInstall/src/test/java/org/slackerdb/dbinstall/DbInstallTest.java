@@ -362,13 +362,23 @@ class DbInstallTest {
     }
 
     @Test
-    void clusterRejectsWindowsNodes() {
-        // 框架允许 Windows 节点；SlackerDB 自己只支持 Linux 集群（DbNodesPage.checkNode）
+    void clusterAcceptsWindowsNodes() {
+        // 预演：Windows 节点通过节点页和各项检查；共享文件系统写 UNC 路径时没有提示
         tester.nodePlatform("n1", "windows-x64").nodePlatform("n2", "windows-x64");
-        TestRun run = tester.run(CLUSTER);
-        assertEquals(1, run.exitCode(), run::toString);
-        assertTrue(run.output().contains("SlackerDB 集群只支持 Linux"), run.output());
-        assertFalse(run.exists("slackerdb"), run.output());
+        TestRun run = tester.dryRun(CLUSTER.replace("path: ${root}/shared", "path: \\\\fs01\\lake"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("windows-x64"), run.output());
+        assertFalse(run.output().contains("UNC"), run.output());
+        assertFalse(run.exists("slackerdb"), "预演不写文件");
+    }
+
+    @Test
+    void windowsClusterWarnsAboutDriveLetterSharedPath() {
+        // Windows 服务以 LocalSystem 运行，看不到映射的盘符：提示改用 UNC，但不阻止
+        tester.nodePlatform("n1", "windows-x64").nodePlatform("n2", "windows-x64");
+        TestRun run = tester.dryRun(CLUSTER.replace("path: ${root}/shared", "path: S:\\lake"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("不是 UNC 路径"), run.output());
     }
 
     @Test
@@ -625,8 +635,11 @@ class DbInstallTest {
         for (String f : List.of("install-cluster.yaml", "add-nodes.yaml", "remove-nodes.yaml")) {
             assertEquals(List.of(), tester.validate(sample.apply(f)), f);
         }
+        tester.env("NODE_PASSWORD", "d").nodePlatform("10.0.0.21", "windows-x64").nodePlatform("10.0.0.22", "windows-x64");
+        assertEquals(List.of(), tester.validate(sample.apply("install-cluster-windows.yaml")
+                .replace("C:\\slackerdb", "${root}/slackerdb-win")), "install-cluster-windows.yaml");
         try (Stream<Path> files = Files.list(Path.of("samples"))) {
-            assertEquals(7, files.count(), "新增示例时把它加进本测试");
+            assertEquals(8, files.count(), "新增示例时把它加进本测试");
         }
     }
 

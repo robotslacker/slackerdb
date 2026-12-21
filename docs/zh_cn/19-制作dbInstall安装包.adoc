@@ -146,7 +146,7 @@ $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux
 # 在 aarch64 机器上运行的安装包
 $PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
 
-# Windows 安装包（SlackerDB 的集群只支持 Linux，所以只带 windows-x64）
+# Windows 安装包（本机安装或 Windows 集群）
 $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 ----
 
@@ -157,7 +157,7 @@ $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 | 参数 | 说明
 
 | `--host` | 运行安装器的平台：`linux-x64`、`linux-aarch64` 或 `windows-x64`。安装器使用该平台 payload 里的 JDK 运行
-| `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。平台组合不受限制；SlackerDB 的集群只支持 Linux 节点
+| `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。平台组合不受限制，例如 Linux 上的安装器安装 Windows 集群：`--host linux-x64 --targets windows-x64`；同一个集群的节点平台必须相同
 | `--version` | 覆盖版本号（缺省取 dist 文件名中的版本）
 | `--out` | 输出目录（缺省是源码根目录下的 `dist/`，内置，不在 pack.conf 里配置）
 |===

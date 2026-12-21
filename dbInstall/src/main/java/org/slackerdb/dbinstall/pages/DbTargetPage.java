@@ -14,10 +14,7 @@ public class DbTargetPage extends SelectSoftwareTargetPage {
 
     public static final String MARKER = ".installed";
 
-    @Override
-    public void init() {
-        setDefaultTargetDirectory(isWindows() ? "C:\\slackerdb" : "/opt/slackerdb");
-    }
+    // 缺省目录用框架的：C:\slackerdb / /opt/slackerdb（按节点平台，连上节点后才决定）
 
     @Override
     public Result checkAccess(Host host, String dir) {

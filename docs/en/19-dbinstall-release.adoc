@@ -146,7 +146,7 @@ $PACK --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux
 # A package that runs on aarch64 machines
 $PACK --conf dbInstall/pack/pack.conf --host linux-aarch64 --targets linux-aarch64
 
-# Windows package (SlackerDB clusters are Linux-only, so windows-x64 only)
+# Windows package (local install or a Windows cluster)
 $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 ----
 
@@ -157,7 +157,7 @@ Options:
 | Option | Description
 
 | `--host` | Platform the installer runs on: `linux-x64`, `linux-aarch64` or `windows-x64`. The installer runs on the JDK in that platform's payload
-| `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Any combination is allowed; SlackerDB clusters support Linux nodes only
+| `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Any combination is allowed, e.g. an installer on Linux that installs a Windows cluster: `--host linux-x64 --targets windows-x64`; all nodes of one cluster must have the same platform
 | `--version` | Overrides the version (default: the version in the dist file name)
 | `--out` | Output directory (default: `dist/` in the source root; built in, not set in pack.conf)
 |===

@@ -51,6 +51,7 @@ public class SharedStoragePage extends FormPage {
 
     @Override
     public Result validate() {
+        Result warning = Result.ok();
         String path = getString(Keys.STORAGE_PATH).trim();
         if ("s3".equals(getString(Keys.STORAGE_TYPE))) {
             if (!path.startsWith("s3://") || path.length() <= "s3://".length()) {
@@ -65,8 +66,11 @@ public class SharedStoragePage extends FormPage {
             if (notBlank(ep) && !ep.trim().matches("(https?://)?[A-Za-z0-9.\\-]+(:\\d{1,5})?/?")) {
                 return Result.error(Keys.STORAGE_ENDPOINT, msg("page.shared.endpoint.bad"));
             }
-        } else if (!(path.startsWith("/") || path.matches("[A-Za-z]:\\\\.*"))) {
+        } else if (!(path.startsWith("/") || path.matches("[A-Za-z]:\\\\.*") || path.matches("\\\\\\\\[^\\\\]+\\\\.+"))) {
             return Result.error(Keys.STORAGE_PATH, msg("page.shared.path.fs"));
+        } else if (isWindows() && !path.startsWith("\\\\")) {
+            // Windows 服务以 LocalSystem 运行，看不到登录用户映射的盘符：共享文件系统应写 UNC 路径
+            warning = Result.warn(Keys.STORAGE_PATH, msg("page.shared.path.windowsUnc", path));
         }
         String meta = getString(Keys.META_URL).trim();
         if (!meta.startsWith("postgres:") && !meta.matches("quack:[^:?]+:\\d{1,5}(\\?.*)?")) {
@@ -75,7 +79,7 @@ public class SharedStoragePage extends FormPage {
         if (meta.matches(".*[?&](password|token)=.*")) {
             return Result.error(Keys.META_URL, msg("page.shared.metaUrl.noSecret"));
         }
-        return Result.ok();
+        return warning;
     }
 
     private static boolean notBlank(String s) {

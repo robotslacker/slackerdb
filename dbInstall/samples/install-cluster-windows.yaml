@@ -1,0 +1,27 @@
+# Windows 集群安装：节点是 Windows 10+ / Server 2019+，启用了 OpenSSH Server，用管理员账户登录。
+# Cluster installation on Windows nodes (Windows 10+ / Server 2019+ with OpenSSH Server, administrator login).
+# 安装包要带 windows-x64 payload（pack.sh --targets windows-x64）。The package must carry the windows-x64 payload.
+# 敏感值写成 ${env:变量名}，执行前设置。Secrets as ${env:NAME}; set them before running.
+operation: install
+install:
+  mode: cluster
+  nodes: [10.0.0.21, 10.0.0.22]
+  ssh:
+    user: Administrator
+    port: 22
+    password: ${env:NODE_PASSWORD}
+  dir: C:\slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+shared:
+  storage:
+    type: s3                       # s3 | fs（fs 写 UNC 路径：\\fs01\lake\slackerdb，并允许各节点的计算机账户读写）
+    path: s3://lake-bucket/slackerdb/
+    endpoint: http://10.0.0.50:9000
+    region: us-east-1
+    accessKey: ${env:S3_ACCESS_KEY}
+    secretKey: ${env:S3_SECRET_KEY}
+  metadata:
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+console:
+  port: 8080

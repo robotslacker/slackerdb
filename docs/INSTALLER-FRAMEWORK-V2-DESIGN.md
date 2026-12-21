@@ -33,7 +33,6 @@ dbInstall/src/main/java/org/slackerdb/dbinstall/
 │   ├── DbWelcomePage.java       extends WelcomePage
 │   ├── DbLicensePage.java       extends LicensePage
 │   ├── DbModePage.java          extends DeploymentModePage
-│   ├── DbNodesPage.java         extends NodesPage
 │   ├── DbTargetPage.java        extends SelectSoftwareTargetPage
 │   ├── DbComponentsPage.java    extends ComponentsPage
 │   ├── DbDatabasePage.java      extends FormPage          (自定义业务页)
@@ -66,7 +65,7 @@ public class DbInstallApp extends InstallerApp {
         addWelcomePage(DbWelcomePage.class);
         addLicensePage(DbLicensePage.class);
         addDeploymentModePage(DbModePage.class);
-        addNodesPage(DbNodesPage.class);                         // 只在集群模式出现（默认 isVisible 已处理）
+        addNodesPage(NodesPage.class);                           // 只在集群模式出现（默认 isVisible 已处理）
         addSelectSoftwareTargetPage(DbTargetPage.class);
         addComponentsPage(DbComponentsPage.class);
         addPage(DbDatabasePage.class);                           // 自定义页

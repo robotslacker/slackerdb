@@ -17,7 +17,7 @@ The installer checks the environment first and changes the system only after eve
 | Installs on the machine running the installer. Linux and Windows.
 
 | Cluster (`cluster`)
-| Installs on several Linux nodes over SSH. Every node gets the same components in the same directory.
+| Installs on several Linux or Windows 10+ nodes over SSH. Every node gets the same components in the same directory.
 |===
 
 Each node can host several *database instances*. Each instance has its own dbserver service and an optional dbproxy service, with their own ports. There are three instance types:
@@ -40,11 +40,12 @@ NOTE: Clusters deployed by the installer use the "every node reads and writes di
 
 === Prerequisites
 
-* *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows x86-64 (local deployment only).
+* *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows 10 / 11 / Server 2019 or later, x86-64.
 * *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root.
 * *Cluster deployments*:
 ** The machine running the installer can log in to every node over SSH with a password or a key (optionally with a passphrase). Host fingerprints are not checked, so use it on a trusted network. In a response file, give the password as `${env:NAME}` (`install.ssh.password`, `install.ssh.keyPassphrase`); saved response files never contain it in plain text.
-** All nodes have the same platform (all x86-64 or all aarch64).
+** All nodes have the same platform (all Linux x86-64, all Linux aarch64 or all Windows x86-64), and the package carries that platform's payload (see `--targets` in <<dbinstall-release>>).
+** Windows nodes: enable OpenSSH Server (the `sshd` service) and log in with an administrator account; `tar.exe` ships with the system. Windows Firewall blocks inbound connections by default, so open the dbserver, dbproxy and dbdesk ports and multicast. Give a shared file system as a UNC path (`\\server\share\dir`): the services run as LocalSystem and cannot see mapped drive letters, so grant every node's computer account (`DOMAIN\NODE$`) read/write access to the share.
 ** You provide the shared storage (S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node) and the DuckLake metadata database (PostgreSQL or quack). The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
 ** Multicast is allowed between nodes: dbproxy discovers its backends by multicast.
 
@@ -213,7 +214,7 @@ The `shared` section:
 | Field | Description
 
 | `storage.type` | `s3` (S3 or S3-compatible object storage) or `fs` (shared file system mounted at the same path on every node)
-| `storage.path` | `s3://bucket/prefix/` for S3, an absolute path for a shared file system. Each cluster-lake database keeps its data in `<name>/` below it
+| `storage.path` | `s3://bucket/prefix/` for S3, an absolute path for a shared file system (a UNC path `\\server\share\dir` on Windows nodes). Each cluster-lake database keeps its data in `<name>/` below it
 | `storage.endpoint` | Leave empty for AWS S3; for MinIO and the like, `http(s)://host:port`
 | `storage.region` | S3 region
 | `storage.accessKey` / `storage.secretKey` | S3 keys; give both
@@ -433,7 +434,8 @@ checks:
 
 === Known limitations
 
-* Clusters support Linux nodes only, all with the same platform; Windows supports local deployment only. Registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
+* All cluster nodes have the same platform; Linux and Windows cannot be mixed. Cluster installs on Windows nodes have not yet been verified on real machines, and registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
+* On Windows nodes the shared storage probe runs as the SSH user while the services run as LocalSystem, so a passing probe does not guarantee the services can reach a shared file system. Check that the share grants access to every node's computer account.
 * moraine clusters cannot be deployed; see the note at the start of this chapter.
 * S3 supports only the settings DuckDB reads from environment variables (`AWS_*`, `DUCKDB_S3_ENDPOINT`, `DUCKDB_S3_USE_SSL`); other options such as `url_style` cannot be set.
 * dbproxy discovers backends by multicast, so multicast must be allowed between nodes.

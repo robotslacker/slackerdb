@@ -1,7 +1,6 @@
 package org.slackerdb.dbinstall;
 
 import org.slackerdb.dbinstall.pages.AddNodesPage;
-import org.slackerdb.dbinstall.pages.DbNodesPage;
 import org.slackerdb.dbinstall.pages.ConsolePage;
 import org.slackerdb.dbinstall.pages.DatabasePage;
 import org.slackerdb.dbinstall.pages.DbCheckPage;
@@ -18,6 +17,7 @@ import org.slackerdb.dbinstall.pages.RemoveNodesPage;
 import org.slackerdb.dbinstall.pages.SharedStoragePage;
 import org.slackerdb.installer.DeploymentModePage;
 import org.slackerdb.installer.InstallerApp;
+import org.slackerdb.installer.NodesPage;
 import org.slackerdb.installer.SummaryPage;
 
 import java.io.IOException;
@@ -52,7 +52,7 @@ public class DbInstallApp extends InstallerApp {
         addWelcomePage(DbWelcomePage.class);
         addPage(OperationPage.class);
         addDeploymentModePage(DeploymentModePage.class);
-        addNodesPage(DbNodesPage.class);
+        addNodesPage(NodesPage.class);
         addSelectSoftwareTargetPage(DbTargetPage.class);
         addComponentsPage(DbComponentsPage.class);
         addPage(SharedStoragePage.class);

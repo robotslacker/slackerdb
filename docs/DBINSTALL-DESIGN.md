@@ -14,7 +14,7 @@
 | D1 | 框架层与产品层拆为两个模块：`installer-framework`（通用）与 `dbInstall`（slackerdb 应用）。 |
 | D2 | 安装程序内置完整 JDK，不依赖外部 JDK；JDK、WinSW、DuckDB 扩展由**发布者**放入 `resource/` 目录，不进 Maven、不自动下载。 |
 | D3 | 多平台发布包由独立脚本根据 `resource/` 目录打包，不使用 Maven profile。`offline-package-maven-plugin` 与本功能无关。 |
-| D4 | SlackerDB 的集群只支持 Linux，且所有节点 os/arch 必须相同；目标平台不必与安装机平台相同。Windows 只支持本机单机安装。（2026-12-20 起这是 dbInstall 自己的限制，`DbNodesPage.checkNode`；installer-framework 本身允许 Linux 与 Windows 10+ 节点，见 `installer-framework/docs/USER-GUIDE.md` 第 8 节。） |
+| D4 | 集群节点可以是 Linux 或 Windows 10+（2026-12-20 起），但所有节点 os/arch 必须相同；目标平台不必与安装机平台相同。Windows 节点通过 OpenSSH 安装，见 `installer-framework/docs/USER-GUIDE.md` 第 8 节；Windows 上的共享文件系统写 UNC 路径（服务以 LocalSystem 运行，看不到映射的盘符）。 |
 | D5 | 只有一种节点：计算节点，且**无状态**。不存在存储节点和控制节点。共享存储（S3 或共享文件系统）和 DuckLake 元数据库（外部 PostgreSQL 或 quack 地址）由客户自行提供，安装器只填写参数并检查连通性。 |
 | D6 | **不使用 Inventory**。响应文件就是唯一的状态来源：扩缩容和数据库管理必须提供当前的响应文件，否则不处理。 |
 | D7 | SSH 用密钥（可带口令）或密码认证（2026-12-20 起支持密码）；不校验主机指纹，连不上就报错。密码与私钥口令是敏感值，不写进保存的响应文件。 |
@@ -320,7 +320,7 @@ slackerdb-installer-<ver>-<host>/
 
 - `<host>` 表示**运行安装器的平台**。安装器本身用 `payload/<host>` 里的 JDK 运行，用时临时解压到 `.runtime/`，不在包里重复存放一份 JDK。
 - Linux 包用 `tar.gz`（保留执行权限），Windows 包用 `zip`。
-- 包里可以包含任意平台组合的 payload（`--targets`；host 平台总会加入）。dbInstall 的集群只用 Linux（D4），所以实际上 Linux 包带一个或多个 Linux 平台，Windows 包只带 `windows-x64`。
+- 包里可以包含任意平台组合的 payload（`--targets`；host 平台总会加入）。同一集群的节点平台相同（D4），所以一个包通常带 host 平台再加上集群节点的平台，例如 `--host linux-x64 --targets windows-x64`。
 
 ### 4.3 节点上的安装目录
 
@@ -358,7 +358,7 @@ apiVersion: dbinstall/v1
 action: install                 # install | addNodes | removeNodes | createDatabase | dropDatabase | alterDatabase
 
 deployment:
-  mode: cluster                 # local | cluster（Windows 只能是 local）
+  mode: cluster                 # local | cluster
   platform: linux-x64           # 集群所有节点必须是这个平台，连接后核对
   installDir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
@@ -616,7 +616,7 @@ dbdesk 只连接本节点的数据库实例。它现有的连接列表机制（`
 
 #### 9.1.2 全新安装
 
-**① 部署模式**：Windows 上“Linux 集群”不可选。目标平台下拉框只列出安装包里实际带有 payload 的平台。
+**① 部署模式**：Windows 上也可以选集群。目标平台下拉框只列出安装包里实际带有 payload 的平台。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
@@ -624,8 +624,8 @@ dbdesk 只连接本节点的数据库实例。它现有的连接列表机制（`
 ├────────────────┬─────────────────────────────────────────────────────────────────────────┤
 │ 全新安装       │ 部署模式                                                                │
 │  ● 1 部署模式  │                                                                         │
-│  ○ 2 节点      │ (*) 本机单机     在当前机器上安装（Windows 只支持此模式）               │
-│  ○ 3 组件      │ ( ) Linux 集群   通过 SSH 安装到一组平台相同的 Linux 节点               │
+│  ○ 2 节点      │ (*) 本机单机     在当前机器上安装                                       │
+│  ○ 3 组件      │ ( ) 集群         通过 SSH 安装到一组平台相同的节点（Linux 或 Windows）  │
 │  ○ 4 目录      │                                                                         │
 │  ○ 5 共享存储  │ 目标平台   [ linux-x64          v ]                                     │
 │  ○ 6 控制台    │            本安装包包含：linux-x64, linux-aarch64                       │
