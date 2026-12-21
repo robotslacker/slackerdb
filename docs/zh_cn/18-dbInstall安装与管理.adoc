@@ -416,9 +416,12 @@ cluster:
 ./install.sh --uninstall --install-dir /opt/slackerdb --yes                 # 卸载，保留数据目录
 ./install.sh --uninstall --install-dir /opt/slackerdb --remove-data --yes   # 同时删除数据目录
 ./install.sh --uninstall --install-dir /opt/slackerdb                       # 不加 --yes：只列出计划，不做改动
+./install.sh --uninstall -f install-cluster.yaml --yes                      # 集群：用安装时的响应文件，在每个节点上卸载
 ----
 
-卸载依次停止并注销安装时登记的全部服务（含各数据库的服务）、处理数据目录、删除安装目录。只处理带安装标记的目录。数据目录默认保留，只有明确加 `--remove-data` 才删除。卸载只处理本机；集群请先用 `removeNodes` 移除节点，或在每个节点上执行。
+卸载依次停止并注销安装时登记的全部服务（含各数据库的服务）、处理数据目录、删除安装目录。只处理带安装标记的目录。数据目录默认保留，只有明确加 `--remove-data` 才删除。
+
+集群卸载用安装时的响应文件（或保存的响应文件）：安装器从中取节点、SSH 登录和程序目录，连上全部节点后在每个节点上卸载；有节点连不上时整体不执行。数据库服务一并注销；共享存储和 DuckLake 元数据库里的数据不动，需要时自行清理。只想去掉部分节点时用 `removeNodes`。
 
 [[dbinstall-checks]]
 === 豁免警告

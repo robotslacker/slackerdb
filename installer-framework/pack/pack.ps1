@@ -224,7 +224,8 @@ $ProductName $Ver 离线安装包（$HostPlatform）
   install.bat                     启动 Web 安装向导
   install.bat -f <响应文件>       在终端安装（响应文件必须完整）
   install.bat --print-sample      输出响应文件模板
-  install.bat --uninstall --install-dir <目录> --yes   卸载（数据目录默认保留，加 --remove-data 才删除）
+  install.bat --uninstall --install-dir <目录> --yes   卸载本机（数据目录默认保留，加 --remove-data 才删除）
+  install.bat --uninstall -f <响应文件> --yes         按安装用的响应文件卸载（集群：每个节点）
   install.bat --help              查看全部参数
 
 包含的平台：$HostPlatform

@@ -59,7 +59,7 @@ cd installer-framework/example/pack
 | W7 | 节点 2 上先建一个 `C:\hello` 的同名**文件**（不是目录）再安装 | 节点 2 失败并回滚，节点 1 成功；退出码 3 |
 | W8 | 非管理员账户登录（可选） | 节点页给出“不是管理员”的警告；安装完成后提示在节点上以管理员执行生成的 `.bat`；执行后服务可用 |
 | W9 | Windows 8.1 / 2012 R2 节点（可选） | 节点页报“需要 Windows 10 / Windows Server 2016 或更高版本” |
-| W10 | 清理（`--uninstall` 目前只处理本机，没有集群卸载）：在节点上 `C:\hello\service\hello-server.exe uninstall`，再删除 `C:\hello` | 服务注销；`C:\hello-data` 不受影响 |
+| W10 | 集群卸载：`./install.sh --uninstall -f samples/hello-windows-cluster.yaml --dry-run`，再换成 `--yes`；最后再执行一次 `--yes` | 预演不改动；`--yes` 退出码 0，两个节点上 `hello-server` 服务已注销（`Get-Service hello-server` 找不到）、`C:\hello` 已删除、`C:\hello-data` 保留；第二次执行也是退出码 0（目录不在，跳过） |
 | W11 | 中文路径：`dir: C:\你好\hello`、`dataDir: C:\你好\data` | 与 W2 相同；`hello.conf` 里的路径正确 |
 | W12 | 从 Windows 控制机安装 Linux 节点（可选）：在 Linux 上打 `pack.sh --host windows-x64 --targets linux-x64`，在 Windows 上运行 `install.bat -f` | 退出码 0；Linux 节点上 `jdk/bin/java` 可执行，systemd 服务运行 |
 
@@ -87,7 +87,7 @@ installer-framework/pack/pack.sh --conf dbInstall/pack/pack.conf --host linux-x6
 | D3 | 用 `samples/create-database.yaml` 改成 `type: cluster-lake`、集群节点，建库 | 两台节点的 `slackerdb-<库名>-server`、`-proxy` 服务 Running；从控制机能连两台节点的 dbproxy 端口并查询 |
 | D4 | 在节点 1 上写入数据，从节点 2 查询 | 能读到（共享存储与元数据库生效；组播发现正常） |
 | D5 | 存储改成 SMB：`type: fs`，`path: \\fs01\lake\slackerdb`，重做 D2–D4 | 完成页没有“看不到探针文件”的提示；服务（LocalSystem）能读写共享。再试一次 `path: S:\lake`（映射盘符）：节点页之后给出“不是 UNC 路径”的警告 |
-| D6 | 清理：两台节点上执行 `C:\slackerdb\service\*.exe uninstall`，删除 `C:\slackerdb` | 服务注销 |
+| D6 | 集群卸载：`./install.sh --uninstall -f samples/install-cluster-windows.yaml --yes` | 两台节点的 `slackerdb-*` 服务全部注销、`C:\slackerdb` 已删除；共享存储和元数据库不动 |
 
 ## 5. 需要记录的结果
 

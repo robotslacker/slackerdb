@@ -18,7 +18,9 @@ import java.util.List;
  * install.sh --print-sample       输出响应文件样例
  * install.sh -f x.yaml --yes       终端执行，页面上的确认问题一律回答“是”
  * install.sh --uninstall --install-dir DIR [--remove-data] --yes
- *                                  卸载：注销服务、删除程序目录；加 --remove-data 才删除数据目录
+ *                                  卸载本机：注销服务、删除程序目录；加 --remove-data 才删除数据目录
+ * install.sh --uninstall -f install.yaml [--remove-data] --yes
+ *                                  按安装用的响应文件卸载（集群：每个节点）
  * </pre>
  */
 public record CliArgs(Path responseFile, boolean dryRun, Integer port, String bind, Path packageHome,
@@ -100,11 +102,8 @@ public record CliArgs(Path responseFile, boolean dryRun, Integer port, String bi
             errors.add(I18n.t("cli.dryRunNeedsF"));
         }
         if (uninstall) {
-            if (installDir == null && !errors.stream().anyMatch(e -> e.contains("--install-dir"))) {
+            if (installDir == null && file == null && !errors.stream().anyMatch(e -> e.contains("--install-dir"))) {
                 errors.add(I18n.t("cli.uninstallNeedsDir"));
-            }
-            if (file != null) {
-                errors.add(I18n.t("cli.uninstallNoF"));
             }
         } else if (installDir != null || removeData) {
             errors.add(I18n.t("cli.needsUninstall"));

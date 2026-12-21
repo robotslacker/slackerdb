@@ -246,7 +246,8 @@ return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
 | `install.sh -f x.yaml --dry-run` | 预演：只校验和检查，不修改任何东西 |
 | `install.sh -f x.yaml --yes` | 页面上的 `confirm()` 问题一律回答"是" |
 | `install.sh --print-sample` | 输出带注释的完整响应文件样例 |
-| `install.sh --uninstall --install-dir <目录> --yes` | 卸载（见下） |
+| `install.sh --uninstall --install-dir <目录> --yes` | 卸载本机（见下） |
+| `install.sh --uninstall -f x.yaml --yes` | 按安装用的响应文件卸载，集群时在每个节点上执行（见下） |
 
 **退出码**：
 
@@ -263,7 +264,19 @@ return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
 install.sh --uninstall --install-dir /opt/hello --yes                 # 卸载，保留数据目录
 install.sh --uninstall --install-dir /opt/hello --remove-data --yes   # 同时删除数据目录
 install.sh --uninstall --install-dir /opt/hello                       # 不加 --yes：只列出计划，不改动（退出码 1）
+
+install.sh --uninstall -f install.yaml --yes                          # 按安装用的响应文件卸载（本机或集群）
+install.sh --uninstall -f install.yaml --dry-run                      # 预演：连接每个节点、列出计划，不改动
 ```
+
+**集群卸载**用安装时的响应文件（或 Web 向导保存的那份）：从中取部署模式、`install.nodes`、`install.ssh.*` 和
+`install.dir`，其他页面的内容不检查。密码照常可以写成 `${env:变量名}`，日志里不出现明文。
+
+- 先连接全部节点，有任何节点连不上就整体不执行（退出码 1），不会只卸载一部分；
+- 连上后各节点独立执行，某个节点失败不影响其他节点（退出码 3）。修好后可以再执行一次：已经卸载的节点
+  目录已不在，会直接跳过；
+- `--install-dir` 可以改用另一个程序目录；`--remove-data` 在每个节点上删除各自登记的数据目录；
+- Windows 节点同样适用（服务按 `service/*.exe` 注销）。
 
 卸载按顺序做三件事：**停止并注销服务 → 处理数据目录 → 删除程序目录**。
 
@@ -274,7 +287,7 @@ install.sh --uninstall --install-dir /opt/hello                       # 不加 -
 - 符号链接 / Windows 联接点只删除链接本身，**不会**删除它指向的内容。
 - 没有 root/管理员权限时，注销服务的命令写入脚本，**程序目录和数据暂不删除**（服务的可执行文件还在里面）；
   以管理员执行脚本后，再手工删除安装目录。
-- 卸载需要保留安装包（`install.sh` 在包里）；目前只有命令行入口，Web 向导没有卸载页面。
+- 卸载需要保留安装包（`install.sh` 在包里）；只有命令行入口，Web 向导没有卸载页面。
 - 在安装前版本留下的目录里没有 `.install/services`：Linux 上的服务需要手工注销，Windows 会按 `service/*.exe` 扫描。
 
 Web 向导可以在首页加载响应文件，**允许不完整**：加载后直接跳到第一个缺值的页面。在任何页面都可以"保存响应文件"，之后用它做终端安装。

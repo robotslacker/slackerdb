@@ -362,6 +362,27 @@ class DbInstallTest {
     }
 
     @Test
+    void clusterUninstallWithInstallResponseFile() throws Exception {
+        ok(CLUSTER);
+        TestRun create = ok(CLUSTER.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: sales
+                  type: cluster-lake
+                  server:
+                    port: 14309
+                    portX: 14310
+                """);
+        assertTrue(create.exists("slackerdb/service/slackerdb-sales-server.service"), create.output());
+        TestRun run = tester.uninstall(CLUSTER, false, false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.exists("slackerdb"), run.output());
+        // 数据库服务（建库时登记）也一并注销；共享存储上的内容不动
+        assertTrue(tester.target("n1").privilegedCommands().stream().anyMatch(c -> c.contains("slackerdb-sales-server")),
+                tester.target("n1").privilegedCommands().toString());
+        assertTrue(run.exists("shared/_install_probe/n1.parquet"));
+    }
+
+    @Test
     void clusterAcceptsWindowsNodes() {
         // 预演：Windows 节点通过节点页和各项检查；共享文件系统写 UNC 路径时没有提示
         tester.nodePlatform("n1", "windows-x64").nodePlatform("n2", "windows-x64");

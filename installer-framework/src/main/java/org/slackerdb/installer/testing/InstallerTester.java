@@ -230,6 +230,28 @@ public final class InstallerTester {
                 f == null || f.install() == null ? null : f.install().report(), runner.updatedResponse());
     }
 
+    /**
+     * 像 {@code install.sh --uninstall -f <响应文件> --yes} 一样卸载（集群时连到各节点的测试目标机）。
+     *
+     * @param yaml       安装用的响应文件
+     * @param removeData 同 {@code --remove-data}
+     * @param dryRun     同 {@code --dry-run}
+     */
+    public TestRun uninstall(String yaml, boolean removeData, boolean dryRun) {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        PrintStream out = new PrintStream(buf, true, StandardCharsets.UTF_8);
+        InstallerRuntime rt = runtime();
+        var spec = Launcher.uninstallSpec(app(), rt, expand(yaml), out);
+        int code;
+        if (spec == null) {
+            code = 1;
+        } else {
+            spec.setRemoveData(removeData);
+            code = Launcher.runUninstall(rt, spec, dryRun, true, out);
+        }
+        return new TestRun(this, code, buf.toString(StandardCharsets.UTF_8), null, null);
+    }
+
     /** 只检查响应文件（不连接执行）：返回所有问题；为空表示可以在终端直接执行。 */
     public List<String> validate(String yaml) {
         PageFlow flow = startFlow(yaml);

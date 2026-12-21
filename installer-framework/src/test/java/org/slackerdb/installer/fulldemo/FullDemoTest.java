@@ -550,6 +550,69 @@ class FullDemoTest {
         assertTrue(Files.exists(t.root().resolve("demo/mine.txt")));
     }
 
+    // ------------------------------------------------------------------ 集群卸载
+
+    @Test
+    void clusterUninstallRunsOnEveryNode() throws Exception {
+        assertEquals(0, t.run(CLUSTER).exitCode());
+        Files.writeString(t.root().resolve("data/keep.db"), "x");
+        TestRun run = t.uninstall(CLUSTER, false, false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("n1") && run.output().contains("n2"), run.output());
+        // 测试里的节点共用本机文件系统：n1 注销服务并删除目录，n2 看到目录已不在而跳过
+        assertTrue(t.target("n1").privilegedCommands().stream().anyMatch(c -> c.contains("demo-server")),
+                t.target("n1").privilegedCommands().toString());
+        assertFalse(run.exists("demo"), run.output());
+        assertTrue(run.exists("data/keep.db"), "数据默认保留");
+        // 重复执行：目录都已不在，照样成功
+        assertEquals(0, t.uninstall(CLUSTER, false, false).exitCode());
+    }
+
+    @Test
+    void clusterUninstallRemovesDataOnlyWhenAsked() throws Exception {
+        assertEquals(0, t.run(CLUSTER).exitCode());
+        TestRun run = t.uninstall(CLUSTER, true, false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.exists("demo"));
+        assertFalse(run.exists("data"));
+    }
+
+    @Test
+    void clusterUninstallDryRunChangesNothing() {
+        assertEquals(0, t.run(CLUSTER).exitCode());
+        TestRun run = t.uninstall(CLUSTER, false, true);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.exists("demo/.installed"));
+    }
+
+    @Test
+    void clusterUninstallStopsWhenANodeIsUnreachable() {
+        assertEquals(0, t.run(CLUSTER).exitCode());
+        t.unreachable("n2");
+        TestRun run = t.uninstall(CLUSTER, false, false);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("n2"), run.output());
+        assertTrue(run.exists("demo/.installed"), "有节点连不上时任何节点都不改动");
+    }
+
+    @Test
+    void clusterUninstallHidesSshPassword() {
+        String yaml = CLUSTER.replace("user: deploy", "user: deploy\n    password: ${env:NODE_PW}");
+        t.env("NODE_PW", "pw-in-env-77");
+        assertEquals(0, t.run(yaml).exitCode());
+        TestRun run = t.uninstall(yaml, false, false);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertFalse(run.output().contains("pw-in-env-77"), run.output());
+    }
+
+    @Test
+    void uninstallAcceptsResponseFile() {
+        org.slackerdb.installer.internal.cli.CliArgs a =
+                org.slackerdb.installer.internal.cli.CliArgs.parse("--uninstall", "-f", "x.yaml", "--yes");
+        assertTrue(a.errors().isEmpty(), a.errors().toString());
+        assertFalse(org.slackerdb.installer.internal.cli.CliArgs.parse("--uninstall", "--yes").errors().isEmpty());
+    }
+
     @Test
     void installRecordsRegisteredServices() {
         assertEquals(0, t.run(LOCAL).exitCode());
