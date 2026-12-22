@@ -88,7 +88,8 @@ public class DBeaverCatalogQueryTest {
         Map<String, Query> result = new LinkedHashMap<>();
         try (InputStream in = DBeaverCatalogQueryTest.class.getResourceAsStream("/dbeaver-catalog-queries.sql")) {
             assertTrue(in != null, "缺少 dbeaver-catalog-queries.sql");
-            String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            // Windows 上 git 可能把文件检出成 CRLF
+            String text = new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
             // 第一段是文件说明
             String[] blocks = text.split("\n\n");
             for (int i = 1; i < blocks.length; i++) {
@@ -100,6 +101,8 @@ public class DBeaverCatalogQueryTest {
                 assertTrue(result.put(query.name(), query) == null, "查询重名：" + query.name());
             }
         }
+        // 解析不出查询时 everyQueryRuns 会空跑通过，所以在这里就要失败
+        assertTrue(result.size() > 50, "只解析出 " + result.size() + " 条查询");
         return result;
     }
 
