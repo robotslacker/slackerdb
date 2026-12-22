@@ -27,6 +27,19 @@ Connection conn = DriverManager.getConnection(url, "main", "");
 conn.setAutoCommit(false);
 ....
 
+*`DatabaseMetaData` support* +
+With the standard PostgreSQL driver, `getTables`, `getColumns`, `getPrimaryKeys`, `getImportedKeys`,
+`getIndexInfo`, `getFunctions` and the related methods all work. The following differences from a real
+PostgreSQL server come from DuckDB or from the driver itself:
+
+* DuckLake has no primary keys, foreign keys or indexes, so those methods return empty results.
+* DuckDB does not keep the length of `VARCHAR(n)`; `COLUMN_SIZE` is always 2147483647.
+* `STRUCT`, `MAP`, `ENUM`, multi-dimensional and fixed-size array columns are reported as `varchar`, the same type query results declare.
+* Macros have no declared types: `getFunctionColumns` gives parameter names with type `unknown`.
+* The default schema is `main`, not `public`.
+* There is no privilege management; `getTablePrivileges` always shows the owner `system` holding every privilege.
+* The `ctid` returned by `getVersionColumns` is hard-coded in the driver; SlackerDB has no such column.
+
 *Tool Integration*
 
 You can connect to SlackerDB from the DBeaver IDE database tool. +

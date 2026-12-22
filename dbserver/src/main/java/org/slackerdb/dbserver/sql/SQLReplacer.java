@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -78,6 +79,68 @@ public class SQLReplacer {
             return sql;
         }
         return matcher.replaceAll(REGCLASS_CAST_REPLACEMENT);
+    }
+
+    /** PG 系统表的固定 oid；{@code 'pg_class'::regclass} 在客户端 SQL 里只用来和 classoid 比较。 */
+    private static final Map<String, Integer> SYSTEM_RELATION_OIDS = Map.of(
+            "pg_type", 1247, "pg_attribute", 1249, "pg_proc", 1255, "pg_class", 1259,
+            "pg_database", 1262, "pg_attrdef", 2604, "pg_constraint", 2606,
+            "pg_index", 2610, "pg_namespace", 2615);
+
+    /**
+     * 指到 fake catalog 的对象（建在 {@code PgCatalogViews}）。
+     *
+     * <p>不放进 {@code SQLReplaceItems}，因为那里的字面量替换没有词边界
+     * （{@code pg_index} 会改坏 {@code pg_indexes}），也会改动字符串字面量里的内容。
+     * 这里把字面量和带引号的标识符作为单独的分支整段跳过。</p>
+     *
+     * <p>不带 schema 的函数名也要认：pgjdbc 的 {@code getFunctions()} 就是这么写的，
+     * 而执行 {@code USE} 之后 fake catalog 不在 search_path 上。
+     * {@code format_type(nullif(t.typbasetype...} 留给已有的专门规则。</p>
+     *
+     * <p>组：1 = 系统表名（regclass）；2 = pg_catalog 限定的对象；3 = 不带限定的函数。</p>
+     */
+    private static final Pattern CATALOG_REFERENCE_PATTERN = Pattern.compile(
+            "'(?:pg_catalog\\.)?(" + String.join("|", SYSTEM_RELATION_OIDS.keySet()) + ")'"
+                    + "\\s*::\\s*(?:pg_catalog\\s*\\.\\s*)?regclass\\b"
+                    + "|'[^']*+'|\"[^\"]*+\""
+                    + "|(?<![\\w.$])pg_catalog\\.(pg_class|pg_attribute|pg_index|pg_constraint|pg_description"
+                    + "|pg_settings|pg_get_expr|pg_get_indexdef|pg_get_keywords|pg_get_functiondef"
+                    + "|pg_get_function_result|pg_get_function_arguments|pg_get_function_identity_arguments"
+                    + "|format_type(?!\\(nullif\\(t\\.typbasetype)|generate_series)\\b"
+                    + "|(?<![\\w.$])((?:information_schema\\.)?_pg_expandarray|pg_get_function_result"
+                    + "|pg_get_function_arguments|format_type(?!\\(nullif\\(t\\.typbasetype))(?=\\s*\\()",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewriteCatalogReferences(String catalogName, String sql) {
+        // 能命中的写法都含 pg_；绝大多数业务语句在这里就返回了。
+        if (!containsIgnoreCase(sql, "pg_")) {
+            return sql;
+        }
+        Matcher matcher = CATALOG_REFERENCE_PATTERN.matcher(sql);
+        StringBuilder out = null;
+        int last = 0;
+        while (matcher.find()) {
+            String replacement;
+            if (matcher.group(1) != null) {
+                replacement = String.valueOf(SYSTEM_RELATION_OIDS.get(matcher.group(1).toLowerCase(Locale.ROOT)));
+            } else if (matcher.group(2) != null) {
+                String name = matcher.group(2).toLowerCase(Locale.ROOT);
+                // DuckDB 自带 generate_series，只是不在 pg_catalog 下
+                replacement = name.equals("generate_series") ? name : catalogName + ".duck_catalog." + name;
+            } else if (matcher.group(3) != null) {
+                String name = matcher.group(3).toLowerCase(Locale.ROOT);
+                replacement = catalogName + ".duck_catalog." + name.substring(name.indexOf('.') + 1);
+            } else {
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(sql.length() + 64);
+            }
+            out.append(sql, last, matcher.start()).append(replacement);
+            last = matcher.end();
+        }
+        return out == null ? sql : out.append(sql, last, sql.length()).toString();
     }
 
     /**
@@ -537,19 +600,28 @@ public class SQLReplacer {
                         false,true
                 )
         );
+        // pgjdbc getSQLKeywords()：word <> ALL ('{a,b,...}') 用的是 PG 数组字面量，DuckDB 不认。
+        // （pg_get_keywords 已由 rewriteCatalogReferences 指到 fake catalog。）
         SQLReplaceItems.add(
                 new QueryReplacerItem(
-                        ".*pg_catalog.pg_get_keywords.*", "",true,false
+                        "(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)"
+                                + "word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)",
+                        "$1not list_contains(string_split('$2', ','), word)", true, false
+                )
+        );
+        // pgjdbc 的 getMaxTableNameLength() 等：查 pg_catalog 下 name 类型的长度。
+        // fake catalog 里类型都挂在当前库的 main 下（原因见 SlackerCatalog 的 pg_type），
+        // 按 nspname='pg_catalog' 永远查不到，直接给出 PG 的固定值 64（NAMEDATALEN）。
+        SQLReplaceItems.add(
+                new QueryReplacerItem(
+                        "select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'"
+                                + "\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog'",
+                        "select 64 as typlen", true, false
                 )
         );
         SQLReplaceItems.add(
                 new QueryReplacerItem(
                         "(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)", "$1null$2",true,false
-                )
-        );
-        SQLReplaceItems.add(
-                new QueryReplacerItem(
-                        "(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)","$1null$2",true,false
                 )
         );
         SQLReplaceItems.add(
@@ -720,6 +792,11 @@ public class SQLReplacer {
         // 读取一次不可变快照：迭代期间即使发生 load() 也不会被修改
         List<ReplacerRule> rules = compiledRules;
 
+        String catalogName = pDbInstance.catalogName;
+        if (catalogName == null || catalogName.isBlank()) {
+            catalogName = "memory";
+        }
+
         // 按照分号分割，但不要处理带有转义字符的内容
         // 注意：splitSQLWithSemicolon 内部已经剥离过注释，这里不再逐条重复剥离
         List<String> sqlItems = splitSQLWithSemicolon(sql.trim());
@@ -734,7 +811,8 @@ public class SQLReplacer {
                     rewritePgCatalogCastType(
                             rewritePgCatalogOperatorAndCollate(
                                     rewriteByteaHexLiteral(
-                                            rewriteRegclassCast(oldSql)))));
+                                            rewriteRegclassCast(
+                                                    rewriteCatalogReferences(catalogName, oldSql))))));
             // PG的查询路径需要特殊处理，以去掉中间的空格和双引号。DUCK不支持空格和双引号
             if (newSql.startsWith("set search_path ="))
             {

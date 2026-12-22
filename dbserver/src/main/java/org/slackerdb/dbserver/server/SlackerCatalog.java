@@ -28,7 +28,7 @@ import java.util.List;
  *       —— 这就是下面把 DDL 分成 base / type 两批的原因，不要合并回一个列表。</li>
  * </ol>
  *
- * <p><b>这里的关系是"够用"的近似，不追求与 PG 全等</b>：{@code pg_proc} 刻意留空、
+ * <p><b>这里的关系是"够用"的近似，不追求与 PG 全等</b>：{@code pg_proc} 只含用户宏、
  * {@code pg_database} 的 collate/encoding 是常量。每个对象上面都注明了它补的是哪个缺口。</p>
  */
 public final class SlackerCatalog {
@@ -91,7 +91,8 @@ public final class SlackerCatalog {
         // ------------------------------------------------------------------
 
         // DuckDB 没有 pg_roles（实测 pg_catalog.pg_roles 不存在），而 DBeaver 启动就会查它。
-        // 只建结构不填数据：客户端看到"没有角色"也不会报错。
+        // 只有一行，与 pg_get_userbyid 的返回值一致，oid 对应 pg_class.relowner 恒为 0：
+        // 客户端按 relowner JOIN 角色取表权限，没有这一行就永远是空结果。
         baseDdl.add("""
                 create or replace table duck_catalog.pg_roles
                 (
@@ -110,6 +111,9 @@ public final class SlackerCatalog {
                     "oid"          oid
                 )
                 """);
+        baseDdl.add("insert into duck_catalog.pg_roles by name select 'system' as rolname, true as rolsuper,"
+                + " true as rolinherit, true as rolcreaterole, true as rolcreatedb, true as rolcanlogin,"
+                + " false as rolreplication, -1 as rolconnlimit, false as rolbypassrls, 0 as oid");
 
         // 客户端的"共享描述"查询会碰这张表，DuckDB 没有对应关系：建空结构即可。
         baseDdl.add("""
@@ -123,13 +127,15 @@ public final class SlackerCatalog {
 
         // pg_database 的真实目录 DuckDB 有，但它暴露的库名是内部的 'memory'，
         // 这里换成配置里的 data 名，让客户端显示的库名与连接串一致。
+        // 实例库已挂载时它自己就在列表里，再列出 memory 会让同名库出现两次；
+        // 只有实例库还没挂载（加密库等密钥）时才用 memory 顶替。内部的系统库不对外列出。
         // 其余列（collate/encoding/connlimit…）是给客户端看的常量。
         baseDdl.add("""
                 create or replace view duck_catalog.pg_database
                 as
                 select oid,
                        oid as datlastsysoid,
-                       case when datname = 'memory' then '%s' else datname end as datname,
+                       case when datname = 'memory' then '%1$s' else datname end as datname,
                        0 as dattablespace,
                        null as datacl,
                        false as datistemplate,
@@ -139,50 +145,15 @@ public final class SlackerCatalog {
                        -1 as datconnlimit,
                        6 as encoding
                 from   pg_catalog.pg_database
-                where  datname not in ('system', 'temp')
-                """.formatted(dbInstance.instanceName.toLowerCase()));
+                where  datname not in ('system', 'temp', '%2$s')
+                and    (datname <> 'memory' or not exists (
+                            select 1 from duckdb_databases()
+                            where lower(database_name) = '%1$s' and database_name <> 'memory'))
+                """.formatted(dbInstance.instanceName.toLowerCase(), DBInstance.SYSTEM_CATALOG));
 
         // ------------------------------------------------------------------
         // 2. 函数 / 扩展 / 继承
         // ------------------------------------------------------------------
-
-        // 刻意留空：只满足"关系存在 + 列齐全"，不承诺函数列表准确。
-        // （DuckDB 真实的 pg_catalog.pg_proc 有 2900+ 行，但列形状与 PG 不一致。）
-        baseDdl.add("""
-                create or replace table duck_catalog.pg_proc
-                (
-                 oid             int          ,
-                 proname         text         ,
-                 pronamespace    int          ,
-                 proowner        int          ,
-                 prolang         int          ,
-                 procost         real         ,
-                 prorows         real         ,
-                 provariadic     int          ,
-                 prosupport      text         ,
-                 prokind         char         ,
-                 prosecdef       boolean      ,
-                 proleakproof    boolean      ,
-                 proisstrict     boolean      ,
-                 proretset       boolean      ,
-                 provolatile     char         ,
-                 proparallel     char         ,
-                 pronargs        smallint     ,
-                 pronargdefaults smallint     ,
-                 prorettype      int          ,
-                 proargtypes     text         ,
-                 proallargtypes  int          ,
-                 proargmodes     text         ,
-                 proargnames     text         ,
-                 proargdefaults  text         ,
-                 protrftypes     int          ,
-                 prosrc          text         ,
-                 probin          text         ,
-                 prosqlbody      text         ,
-                 proconfig       text         ,
-                 proacl          text
-                )
-                """);
 
         baseDdl.add("""
                 create or replace table duck_catalog.pg_extension
@@ -211,7 +182,7 @@ public final class SlackerCatalog {
         //   pg_proc p JOIN pg_aggregate a ON a.aggfnoid = p.oid
         // 取聚合标记；DuckDB 没有这张关系，整条查询直接报
         //   Catalog Error: Table with name pg_aggregate does not exist
-        // 本地 pg_proc 本来就是空表（见上面），所以这里也只建**空表**：
+        // 本地 pg_proc 只有用户建的宏（见 PgCatalogViews），没有聚合函数，所以这里只建**空表**：
         // 客户端会得到"没有聚合函数"的空结果，而不是一条报错。
         baseDdl.add("""
                 create or replace table duck_catalog.pg_aggregate
@@ -352,17 +323,7 @@ public final class SlackerCatalog {
         // 4. 类型目录（pg_type 是 view，底层是 pg_type_raw）
         // ------------------------------------------------------------------
 
-        typeDdl.add("create or replace table duck_catalog.pg_type_raw as (select * from pg_catalog.pg_type)");
-
-        // 补 text(25)：DuckDB 的 pg_type 没有这一行，而服务端会把 TEXT 声明成 25（PostgresTypeOids），
-        // 声明出去的 OID 必须能被客户端按 oid 反查到类型名。
-        //
-        // 1.x 时代这里还补过 oid 13/14/19（'int'/'bigint'/'timestamp'），因为当时 pg_attribute.atttypid
-        // 是 DuckDB 的内部类型序号。DuckDB 2.0 起 atttypid 已经是 PG oid（见下面的 pg_attribute），
-        // 这几行不再被任何列引用，已删除：13/14 在 PG 里不存在，19 在 PG 里是 name，不是 timestamp。
-        // typnamespace 取实时值，不要写死。
-        typeDdl.add("insert into duck_catalog.pg_type_raw by name select 25 as oid, 'text' as typname,"
-                + " (select min(typnamespace) from pg_catalog.pg_type) as typnamespace, 65535 as typlen");
+        typeDdl.addAll(PgCatalogViews.typeRows());
 
         // pg_type 必须做成 view：原生 pg_type.typnamespace 指向内存库 main（实测 20736），
         // 而用户表在当前实例库的 main（实测 22996）。把 typnamespace 统一改到当前库 main，
@@ -397,41 +358,10 @@ public final class SlackerCatalog {
                                            'pg_catalog', 'information_schema')
                 """);
 
-        // pg_attribute：把 DuckDB 的内部类型序号翻译成 PG 的 type oid。
-        //
-        // DuckDB 的 pg_attribute.atttypid 不是 PG oid：INTEGER=13、VARCHAR=25、
-        // DECIMAL=21、TIMESTAMP=19。PG 的 pg_type 里对应的是 int4=23、varchar=1043、
-        // numeric=1700、timestamp=1114。二者直接 JOIN 会一行都对不上，客户端（包括
-        // DuckDB postgres 扩展）看到的表就没有列。
-        //
-        // DECIMAL 的 atttypmod 也要翻译：DuckDB 是 precision*1000+scale（10,2 -> 10002），
-        // PG 是 ((precision << 16) | scale) + 4（655366）。不翻译会让 DuckDB 把
-        // DECIMAL(10,2) 读成 DECIMAL(?,14)，二进制 COPY 的数值整体缩小 10^12。
-        // VARCHAR/CHAR 在 DuckDB 里没有长度概念，统一报 65535（PG 的 typmod 上限）。
-        typeDdl.add("""
-                create or replace view duck_catalog.pg_attribute
-                as
-                select * replace (
-                    case atttypid
-                        -- DuckDB 2.0 起 pg_attribute.atttypid 已经是 PG 的 oid（INTEGER=23、BIGINT=20、
-                        -- BOOLEAN=16、DOUBLE=701、DECIMAL=1700 ……），不能再按 1.x 的内部序号翻译一遍，
-                        -- 否则 23 会被当成 1.x 的 DOUBLE 变成 float8、20 变成 timestamp、16 变成 time。
-                        -- 这里只把 DuckDB 自有、PG 没有的 oid 映射到最接近的 PG 类型。
-                        when 16395 then 21    -- TINYINT -> int2
-                        when 16434 then 1700  -- HUGEINT -> numeric
-                        else atttypid
-                    end as atttypid,
-                    case
-                        -- DECIMAL 的 typmod：DuckDB 是 precision*1000+scale（10,2 -> 10002），
-                        -- PG 是 ((precision << 16) | scale) + 4（655366）。
-                        when atttypid = 1700 and atttypmod >= 0
-                        then (((atttypmod / 1000)::BIGINT << 16) | (atttypmod % 1000))::INTEGER + 4
-                        when atttypid in (1042, 1043) then 65535
-                        else atttypmod
-                    end as atttypmod
-                )
-                from pg_catalog.pg_attribute
-                """);
+        // ------------------------------------------------------------------
+        // 5. 表/列/索引/约束/注释/函数：pgjdbc 的 DatabaseMetaData 依赖的关系
+        // ------------------------------------------------------------------
+        typeDdl.addAll(PgCatalogViews.relations());
 
         apply(conn, baseDdl);
         apply(conn, typeDdl);

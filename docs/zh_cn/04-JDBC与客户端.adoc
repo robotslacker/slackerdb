@@ -27,6 +27,18 @@ Connection conn = DriverManager.getConnection(url, "main", "");
 conn.setAutoCommit(false);
 ....
 
+*`DatabaseMetaData` 支持情况* +
+用标准 PostgreSQL 驱动连接时，`getTables`、`getColumns`、`getPrimaryKeys`、`getImportedKeys`、`getIndexInfo`、
+`getFunctions` 等方法都可用。以下几点来自 DuckDB 或驱动本身，与真实的 PostgreSQL 不同：
+
+* DuckLake 没有主键、外键和索引，相应方法返回空结果。
+* `VARCHAR(n)` 的长度不被 DuckDB 保存，`COLUMN_SIZE` 总是 2147483647。
+* `STRUCT`、`MAP`、`ENUM`、多维数组和定长数组列报告为 `varchar`，与查询结果的类型一致。
+* 宏没有声明类型，`getFunctionColumns` 只给出参数名，类型为 `unknown`。
+* 默认 schema 是 `main`，不是 `public`。
+* 没有权限管理，`getTablePrivileges` 总是显示所有者 `system` 拥有全部权限。
+* `getVersionColumns` 返回的 `ctid` 由驱动写死，SlackerDB 没有这一列。
+
 *工具集成*
 
 你可以从IDE数据库工具 DBeaver 连接到 SlackerDB。 +

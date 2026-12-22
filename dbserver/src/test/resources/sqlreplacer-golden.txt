@@ -19,7 +19,7 @@ UPDATE orders SET name = 'b' WHERE id = 1	UPDATE orders SET name = 'b' WHERE id 
 SELECT array_upper(a, 1) FROM t	SELECT array_length(a, 1) FROM t
 SELECT * FROM pg_catalog.pg_type	SELECT * FROM memory.duck_catalog.pg_type
 SELECT typinput='pg_catalog.array_in' FROM pg_catalog.pg_type	SELECT false FROM memory.duck_catalog.pg_type
-SELECT pg_catalog.pg_get_expr(x) FROM t	SELECT null FROM t
+SELECT pg_catalog.pg_get_expr(x) FROM t	SELECT memory.duck_catalog.pg_get_expr(x) FROM t
 SELECT count(*) FROM pg_catalog.pg_event_trigger	
 SELECT * FROM pg_catalog.pg_roles	SELECT * FROM memory.duck_catalog.pg_roles
 SELECT * FROM pg_catalog.pg_shdescription	SELECT * FROM memory.duck_catalog.pg_shdescription
@@ -33,8 +33,8 @@ SELECT pg_catalog.pg_relation_size('t')	SELECT memory.duck_catalog.pg_relation_s
 SELECT format_type(nullif(t.typbasetype, 0), t.typtypmod) FROM t	SELECT t.typname FROM t
 SELECT * FROM pg_stat_activity	SELECT * FROM pg_stat_activity
 SELECT * FROM information_schema.tables WHERE table_name = 'x'	SELECT * FROM information_schema.tables WHERE table_name = 'x'
-SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'	SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN memory.duck_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'
-SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0	SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0
+SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'	SELECT n.nspname, c.relname FROM memory.duck_catalog.pg_class c JOIN memory.duck_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'
+SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0	SELECT a.attname, memory.duck_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0
 SELECT * FROM pg_catalog.pg_type WHERE typname = 'int4' ORDER BY oid	SELECT * FROM memory.duck_catalog.pg_type WHERE typname = 'int4' ORDER BY oid
 EXPLAIN SELECT 1	EXPLAIN SELECT 1
 SELECT 1; 	SELECT 1
@@ -157,15 +157,15 @@ SELECT * FROM tbl_x WHERE col_y LIKE 'SHOW datestyle%' ORDER BY 1	SELECT * FROM 
 SHOW timezone	SELECT current_setting('TimeZone') as "TimeZone"
 SELECT * FROM tbl_x WHERE col_y = 'SHOW timezone'	SELECT * FROM tbl_x WHERE col_y = 'SELECT current_setting('TimeZone') as "TimeZone"'
 SELECT * FROM tbl_x WHERE col_y LIKE 'SHOW timezone%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE 'SELECT current_setting('TimeZone') as "TimeZone"%' ORDER BY 1
-.*pg_catalog.pg_get_keywords.*	
-SELECT * FROM tbl_x WHERE col_y = '.*pg_catalog.pg_get_keywords.*'	
-SELECT * FROM tbl_x WHERE col_y LIKE '.*pg_catalog.pg_get_keywords.*%' ORDER BY 1	
+(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)	(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)
+SELECT * FROM tbl_x WHERE col_y = '(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)'	SELECT * FROM tbl_x WHERE col_y = '(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)'
+SELECT * FROM tbl_x WHERE col_y LIKE '(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE '(select\\s+string_agg\\(word,\\s*','\\)\\s+from\\s+\\S*pg_get_keywords\\(\\)\\s+where\\s+)word\\s*<>\\s*ALL\\s*\\(\\s*'\\{([^']*)\\}'(?:::text\\[\\])?\\s*\\)%' ORDER BY 1
+select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog'	select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog'
+SELECT * FROM tbl_x WHERE col_y = 'select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog''	SELECT * FROM tbl_x WHERE col_y = 'select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog''
+SELECT * FROM tbl_x WHERE col_y LIKE 'select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog'%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE 'select\\s+t\\.typlen\\s+from\\s.*\\bt\\.typname\\s*=\\s*'name'\\s+and\\s+n\\.nspname\\s*=\\s*'pg_catalog'%' ORDER BY 1
 (.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)	(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)
 SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)'	SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)'
 SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)%' ORDER BY 1
-(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)	(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)
-SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)'	SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)'
-SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_expr\\(.*?\\)(.*)%' ORDER BY 1
 .*pg_catalog.pg_event_trigger.*	
 SELECT * FROM tbl_x WHERE col_y = '.*pg_catalog.pg_event_trigger.*'	
 SELECT * FROM tbl_x WHERE col_y LIKE '.*pg_catalog.pg_event_trigger.*%' ORDER BY 1	

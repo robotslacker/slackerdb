@@ -211,6 +211,21 @@ public class PostgresTypeOids {
     }
 
     /**
+     * DuckDB 标量类型名 → PG 类型 oid（DECIMAL 不带精度）。
+     * fake catalog 用它生成 {@code pg_attribute.atttypid}，与 RowDescription 声明的类型保持一致。
+     */
+    public static Map<String, Integer> scalarOidsByTypeName()
+    {
+        return Map.copyOf(postgresTypeAndOid);
+    }
+
+    /** 元素类型 oid → 对应的 PG 数组类型 oid。 */
+    public static Map<Integer, Integer> arrayOidsByElementOid()
+    {
+        return Map.copyOf(postgresArrayOidOfElement);
+    }
+
+    /**
      * 标量类型名 → PG 类型 OID；不认识返回 {@code null}。
      *
      * <p>语义与改造前一致：带精度声明的 {@code DECIMAL(p,s)} 一律归到 DECIMAL，

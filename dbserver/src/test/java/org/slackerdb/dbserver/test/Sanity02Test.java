@@ -132,7 +132,8 @@ public class Sanity02Test {
         }
         rs.close();
         Collections.sort(catalogsInfo);
-        assert catalogsInfo.toString().equals("[TABLE_CAT: mem, TABLE_CAT: mem, TABLE_CAT: newdb1, TABLE_CAT: newdb2, TABLE_CAT: sys]")
+        // 实例库只出现一次（不再把内部的 memory 也显示成实例名），内部系统库 sys 不对外列出
+        assert catalogsInfo.toString().equals("[TABLE_CAT: mem, TABLE_CAT: newdb1, TABLE_CAT: newdb2]")
                 : "unexpected catalogs: " + catalogsInfo;
 
         // getSchemas
