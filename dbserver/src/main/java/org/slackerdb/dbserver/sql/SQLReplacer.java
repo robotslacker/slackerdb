@@ -3,6 +3,7 @@ package org.slackerdb.dbserver.sql;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.server.PgEmptyRelations;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -94,27 +95,47 @@ public class SQLReplacer {
      * （{@code pg_index} 会改坏 {@code pg_indexes}），也会改动字符串字面量里的内容。
      * 这里把字面量和带引号的标识符作为单独的分支整段跳过。</p>
      *
-     * <p>不带 schema 的函数名也要认：pgjdbc 的 {@code getFunctions()} 就是这么写的，
-     * 而执行 {@code USE} 之后 fake catalog 不在 search_path 上。
+     * <p>不带 schema 的写法也要认：pgjdbc 和 DBeaver 都会这么写，而执行 {@code USE} 之后
+     * fake catalog 不在 search_path 上。不带限定的<b>表名</b>只在 FROM/JOIN 之后改写，
+     * 且只限 DuckDB 自己没有、或缺少客户端所需内容的关系（pg_proc 没有源码、pg_settings 缺列）。
      * {@code format_type(nullif(t.typbasetype...} 留给已有的专门规则。</p>
      *
-     * <p>组：1 = 系统表名（regclass）；2 = pg_catalog 限定的对象；3 = 不带限定的函数。</p>
+     * <p>组：1 = 系统表名（regclass）；2 = pg_catalog 限定的对象；3 = 不带限定的函数；
+     * 4 = information_schema 的关系；5 = FROM/JOIN 之后不带限定的关系；
+     * 6 = 转成 {@code name} 类型（DuckDB 没有，等价于 varchar）。</p>
      */
-    private static final Pattern CATALOG_REFERENCE_PATTERN = Pattern.compile(
-            "'(?:pg_catalog\\.)?(" + String.join("|", SYSTEM_RELATION_OIDS.keySet()) + ")'"
-                    + "\\s*::\\s*(?:pg_catalog\\s*\\.\\s*)?regclass\\b"
-                    + "|'[^']*+'|\"[^\"]*+\""
-                    + "|(?<![\\w.$])pg_catalog\\.(pg_class|pg_attribute|pg_index|pg_constraint|pg_description"
-                    + "|pg_settings|pg_get_expr|pg_get_indexdef|pg_get_keywords|pg_get_functiondef"
-                    + "|pg_get_function_result|pg_get_function_arguments|pg_get_function_identity_arguments"
-                    + "|format_type(?!\\(nullif\\(t\\.typbasetype)|generate_series)\\b"
-                    + "|(?<![\\w.$])((?:information_schema\\.)?_pg_expandarray|pg_get_function_result"
-                    + "|pg_get_function_arguments|format_type(?!\\(nullif\\(t\\.typbasetype))(?=\\s*\\()",
-            Pattern.CASE_INSENSITIVE);
+    private static final Pattern CATALOG_REFERENCE_PATTERN = catalogReferencePattern();
+
+    private static Pattern catalogReferencePattern() {
+        String emptyRelations = String.join("|", PgEmptyRelations.PG_CATALOG.keySet());
+        String formatType = "format_type(?!\\(nullif\\(t\\.typbasetype)";
+        // 带不带 pg_catalog 前缀都指到 fake catalog 的函数
+        String functions = "pg_get_function_result|pg_get_function_arguments|pg_get_function_identity_arguments"
+                + "|pg_get_expr|pg_get_functiondef|pg_get_viewdef|pg_get_indexdef|pg_get_triggerdef|pg_get_ruledef"
+                + "|pg_get_userbyid|pg_encoding_to_char|pg_tablespace_location|pg_database_size"
+                + "|pg_total_relation_size|pg_relation_size|pg_table_size"
+                + "|quote_ident|nameconcatoid|aclexplode|acldefault|" + formatType;
+        return Pattern.compile(
+                "'(?:pg_catalog\\.)?(" + String.join("|", SYSTEM_RELATION_OIDS.keySet()) + ")'"
+                        + "\\s*::\\s*(?:pg_catalog\\s*\\.\\s*)?regclass\\b"
+                        + "|'[^']*+'"
+                        + "|(?<![\\w.$])(?:pg_catalog|\"pg_catalog\")\\.(pg_class|pg_attribute|pg_index|pg_constraint"
+                        + "|pg_description|pg_settings|pg_language|pg_authid|pg_get_keywords"
+                        + "|generate_series|" + functions + "|" + emptyRelations + ")\\b"
+                        + "|\"[^\"]*+\""
+                        + "|(?<![\\w.$])((?:information_schema\\.)?_pg_expandarray|" + functions + ")(?=\\s*\\()"
+                        + "|(?<![\\w.$])information_schema\\.("
+                        + String.join("|", PgEmptyRelations.INFORMATION_SCHEMA.keySet()) + ")\\b"
+                        + "|(?<![\\w.$])(?<=\\b(?:from|join)\\s{1,20})(pg_proc|pg_settings|pg_language|pg_authid|pg_roles|pg_shdescription"
+                        + "|pg_extension|pg_inherits|pg_aggregate|pg_stat_activity|" + emptyRelations + ")\\b(?!\\s*[.(])"
+                        + "|(::\\s*(?:pg_catalog\\.)?name)\\b(?!\\s*[.(])",
+                Pattern.CASE_INSENSITIVE);
+    }
 
     private static String rewriteCatalogReferences(String catalogName, String sql) {
-        // 能命中的写法都含 pg_；绝大多数业务语句在这里就返回了。
-        if (!containsIgnoreCase(sql, "pg_")) {
+        // 绝大多数业务语句在这里就返回了。
+        if (!containsIgnoreCase(sql, "pg_") && !containsIgnoreCase(sql, "_privileges")
+                && !containsIgnoreCase(sql, "quote_ident")) {
             return sql;
         }
         Matcher matcher = CATALOG_REFERENCE_PATTERN.matcher(sql);
@@ -131,6 +152,11 @@ public class SQLReplacer {
             } else if (matcher.group(3) != null) {
                 String name = matcher.group(3).toLowerCase(Locale.ROOT);
                 replacement = catalogName + ".duck_catalog." + name.substring(name.indexOf('.') + 1);
+            } else if (matcher.group(4) != null || matcher.group(5) != null) {
+                String name = matcher.group(4) != null ? matcher.group(4) : matcher.group(5);
+                replacement = catalogName + ".duck_catalog." + name.toLowerCase(Locale.ROOT);
+            } else if (matcher.group(6) != null) {
+                replacement = "::varchar";
             } else {
                 continue;
             }
@@ -622,11 +648,6 @@ public class SQLReplacer {
         SQLReplaceItems.add(
                 new QueryReplacerItem(
                         "(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)", "$1null$2",true,false
-                )
-        );
-        SQLReplaceItems.add(
-                new QueryReplacerItem(
-                        ".*pg_catalog.pg_event_trigger.*", "",true,false
                 )
         );
 

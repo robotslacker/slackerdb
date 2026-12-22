@@ -20,7 +20,7 @@ SELECT array_upper(a, 1) FROM t	SELECT array_length(a, 1) FROM t
 SELECT * FROM pg_catalog.pg_type	SELECT * FROM memory.duck_catalog.pg_type
 SELECT typinput='pg_catalog.array_in' FROM pg_catalog.pg_type	SELECT false FROM memory.duck_catalog.pg_type
 SELECT pg_catalog.pg_get_expr(x) FROM t	SELECT memory.duck_catalog.pg_get_expr(x) FROM t
-SELECT count(*) FROM pg_catalog.pg_event_trigger	
+SELECT count(*) FROM pg_catalog.pg_event_trigger	SELECT count(*) FROM memory.duck_catalog.pg_event_trigger
 SELECT * FROM pg_catalog.pg_roles	SELECT * FROM memory.duck_catalog.pg_roles
 SELECT * FROM pg_catalog.pg_shdescription	SELECT * FROM memory.duck_catalog.pg_shdescription
 SELECT * FROM pg_catalog.pg_namespace	SELECT * FROM memory.duck_catalog.pg_namespace
@@ -31,7 +31,7 @@ SELECT * FROM pg_catalog.pg_inherits	SELECT * FROM memory.duck_catalog.pg_inheri
 SELECT pg_catalog.pg_total_relation_size('t')	SELECT memory.duck_catalog.pg_total_relation_size('t')
 SELECT pg_catalog.pg_relation_size('t')	SELECT memory.duck_catalog.pg_relation_size('t')
 SELECT format_type(nullif(t.typbasetype, 0), t.typtypmod) FROM t	SELECT t.typname FROM t
-SELECT * FROM pg_stat_activity	SELECT * FROM pg_stat_activity
+SELECT * FROM pg_stat_activity	SELECT * FROM memory.duck_catalog.pg_stat_activity
 SELECT * FROM information_schema.tables WHERE table_name = 'x'	SELECT * FROM information_schema.tables WHERE table_name = 'x'
 SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'	SELECT n.nspname, c.relname FROM memory.duck_catalog.pg_class c JOIN memory.duck_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r'
 SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0	SELECT a.attname, memory.duck_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attnum > 0
@@ -166,9 +166,6 @@ SELECT * FROM tbl_x WHERE col_y LIKE 'select\\s+t\\.typlen\\s+from\\s.*\\bt\\.ty
 (.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)	(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)
 SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)'	SELECT * FROM tbl_x WHERE col_y = '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)'
 SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE '(.*)pg_catalog.pg_get_partkeydef\\(c\\.oid\\)(.*)%' ORDER BY 1
-.*pg_catalog.pg_event_trigger.*	
-SELECT * FROM tbl_x WHERE col_y = '.*pg_catalog.pg_event_trigger.*'	
-SELECT * FROM tbl_x WHERE col_y LIKE '.*pg_catalog.pg_event_trigger.*%' ORDER BY 1	
 pg_catalog.version()	'PostgreSQL 15.0 (SlackerDB)'
 SELECT * FROM tbl_x WHERE col_y = 'pg_catalog.version()'	SELECT * FROM tbl_x WHERE col_y = ''PostgreSQL 15.0 (SlackerDB)''
 SELECT * FROM tbl_x WHERE col_y LIKE 'pg_catalog.version()%' ORDER BY 1	SELECT * FROM tbl_x WHERE col_y LIKE ''PostgreSQL 15.0 (SlackerDB)'%' ORDER BY 1

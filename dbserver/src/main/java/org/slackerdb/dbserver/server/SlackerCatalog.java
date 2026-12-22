@@ -164,8 +164,8 @@ public final class SlackerCatalog {
                  extnamespace      int,
                  extrelocatable    bool,
                  extversion        text,
-                 extconfig         int,
-                 extcondition      text
+                 extconfig         oid[],
+                 extcondition      text[]
                 )
                 """);
 
@@ -250,6 +250,17 @@ public final class SlackerCatalog {
                 )
                 """);
 
+        baseDdl.addAll(PgEmptyRelations.ddl());
+
+        // pg_proc.prolang 恒为 14（PG 里 sql 语言的固定 oid），客户端会按它反查语言。
+        baseDdl.add("""
+                create or replace table duck_catalog.pg_language as
+                select 14::oid as oid, 'sql' as lanname, 0::oid as lanowner, false as lanispl,
+                       true as lanpltrusted, 0::oid as lanplcallfoid, 0::oid as laninline,
+                       0::oid as lanvalidator, null::text[] as lanacl
+                """);
+        baseDdl.add("create or replace view duck_catalog.pg_authid as select * from memory.duck_catalog.pg_roles");
+
         // ------------------------------------------------------------------
         // 3. 客户端会调、DuckDB 没有的函数
         // ------------------------------------------------------------------
@@ -282,6 +293,44 @@ public final class SlackerCatalog {
         baseDdl.add("create or replace macro duck_catalog.pg_get_userbyid(a) as (select 'system')");
         baseDdl.add("create or replace macro duck_catalog.pg_encoding_to_char(a) as (select 'UTF8')");
         baseDdl.add("create or replace macro duck_catalog.pg_tablespace_location(a) as (select '')");
+        // 库大小：参数可以是 oid 或库名。未挂载成文件的库（内存库）为 0。
+        baseDdl.add("""
+                create or replace macro duck_catalog.pg_database_size(a) as
+                (
+                    select max(s.block_size * s.total_blocks)::bigint
+                    from   pragma_database_size() s
+                    join   duckdb_databases() d on d.database_name = s.database_name
+                    where  d.database_oid = try_cast(a as bigint)
+                    or     d.database_name = try_cast(a as varchar)
+                )
+                """);
+        // 触发器和规则都不存在，但客户端的查询里写了这些函数，缺了会整条报错。
+        baseDdl.add("create or replace macro duck_catalog.pg_get_triggerdef"
+                + " (a) as cast(null as varchar), (a, pretty) as cast(null as varchar)");
+        baseDdl.add("create or replace macro duck_catalog.pg_get_ruledef"
+                + " (a) as cast(null as varchar), (a, pretty) as cast(null as varchar)");
+        // 权限列（relacl/nspacl/proacl…）恒为 NULL，展开后没有行。
+        // PG 里它既能写在 FROM 里，也能写在 SELECT 列表里取字段，两种各要一个宏。
+        baseDdl.add("create or replace macro duck_catalog.acldefault(kind, owner) as cast(null as varchar[])");
+        baseDdl.add("""
+                create or replace macro duck_catalog.aclexplode(acl) as table
+                    select 0::bigint as grantor, 0::bigint as grantee,
+                           ''::varchar as privilege_type, false as is_grantable
+                    where false
+                """);
+        baseDdl.add("""
+                create or replace macro duck_catalog.aclexplode(acl) as
+                    cast(null as struct(grantor bigint, grantee bigint, privilege_type varchar, is_grantable boolean))
+                """);
+        baseDdl.add("create or replace macro duck_catalog.nameconcatoid(name, id) as (name || '_' || id)");
+        baseDdl.add("""
+                create or replace macro duck_catalog.quote_ident(name) as (
+                    case when regexp_full_match(name, '[a-z_][a-z0-9_$]*')
+                              and name not in (select keyword_name from duckdb_keywords()
+                                               where keyword_category <> 'unreserved')
+                         then name
+                         else '"' || replace(name, '"', '""') || '"' end)
+                """);
         // pg_table_size：psql 的 `\dt+`/`\di+` 用它算 Size 列。
         // DuckDB 没有等价函数，复用 pg_relation_size 的估算语义即可（客户端只是显示大小）。
         baseDdl.add("""
@@ -350,8 +399,7 @@ public final class SlackerCatalog {
                 select oid,
                        schema_name as nspname,
                        0 as nspowner,
-                       null as nspacl,
-                       null as description
+                       null::varchar[] as nspacl
                 from   duckdb_schemas()
                 where  database_name = current_database()
                 and    schema_name not in ('duck_catalog', 'SCHEMA_NAME_UPPER_FOR_EXT',

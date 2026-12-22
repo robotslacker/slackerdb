@@ -42,7 +42,8 @@ PostgreSQL server come from DuckDB or from the driver itself:
 
 *Tool Integration*
 
-You can connect to SlackerDB from the DBeaver IDE database tool. +
+You can connect to SlackerDB from the DBeaver IDE database tool, using its built-in PostgreSQL driver.
+Objects SlackerDB does not have (triggers, rules, publications, foreign servers, locks, sessions, grants) are shown as empty. +
 You can connect to SlackerDB from the PostgreSQL `psql` command line. +
 We cannot exhaustively verify other tools.
 

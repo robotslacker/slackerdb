@@ -221,13 +221,20 @@ final class PgCatalogViews {
 
                 // 隔离级别与 "SHOW transaction isolation level" 的回答一致；
                 // max_index_keys 是 PG 的编译期默认值，pgjdbc 用它限定外键列数。
+                // DuckDB 不记录参数的默认值，boot_val / reset_val 用当前值。
                 """
                 create or replace view duck_catalog.pg_settings as
-                select * from pg_catalog.pg_settings
-                union all by name
-                select * from (values
-                    ('max_index_keys', '32', 'integer'),
-                    ('default_transaction_isolation', 'read committed', 'string')) s(name, setting, vartype)
+                select *, null::varchar as unit, null::varchar as category, null::varchar as extra_desc,
+                       'user' as context, 'default' as source, null::varchar as min_val,
+                       null::varchar as max_val, null::varchar[] as enumvals,
+                       setting as boot_val, setting as reset_val,
+                       null::varchar as sourcefile, null::integer as sourceline, false as pending_restart
+                from (
+                    select * from pg_catalog.pg_settings
+                    union all by name
+                    select * from (values
+                        ('max_index_keys', '32', 'integer'),
+                        ('default_transaction_isolation', 'read committed', 'string')) s(name, setting, vartype))
                 """,
 
                 // 当前库里用户自己建的宏。DuckDB 宏没有参数/返回类型，声明成 unknown(705)，表宏返回 record(2249)。
@@ -294,6 +301,17 @@ final class PgCatalogViews {
                     (index_id, position, pretty) as memory.duck_catalog.slackerdb_indexdef(index_id, position)
                 """,
                 formatTypeMacro(),
+                viewBodyMacro(),
+                """
+                create or replace macro duck_catalog.slackerdb_viewdef(view_id) as (
+                    select memory.duck_catalog.slackerdb_view_body(v.sql)
+                    from duckdb_views() v where v.view_oid = try_cast(view_id as bigint))
+                """,
+                """
+                create or replace macro duck_catalog.pg_get_viewdef
+                    (view_id) as memory.duck_catalog.slackerdb_viewdef(view_id),
+                    (view_id, pretty) as memory.duck_catalog.slackerdb_viewdef(view_id)
+                """,
                 """
                 create or replace macro duck_catalog.pg_get_function_result(function_id) as (
                     select case when bool_or(p.proretset) then 'TABLE' else 'unknown' end
@@ -355,6 +373,26 @@ final class PgCatalogViews {
                                                   else type_name end as b)))
                 )
                 """.formatted(array, scalar);
+    }
+
+    /**
+     * PG 的 {@code pg_get_viewdef} 只返回查询体，DuckDB 给的是整条 {@code CREATE VIEW}。
+     * 客户端会自己拼上 {@code CREATE OR REPLACE VIEW x AS}，不去掉前缀就拼出非法的 DDL。
+     *
+     * <p>视图带列名列表（{@code v(a, b)}）时，把列名挂到外层子查询上，否则列名会丢。</p>
+     */
+    private static String viewBodyMacro() {
+        String identifier = "(?:\"(?:[^\"]|\"\")*\"|[^\\s.\"(]+)";
+        String header = "^CREATE (?:OR REPLACE )?(?:TEMP |TEMPORARY )?VIEW (?:IF NOT EXISTS )?"
+                + identifier + "(?:\\." + identifier + ")*";
+        String columns = " ?(\\((?:\"(?:[^\"]|\"\")*\"|[^\")])*\\))";
+        return """
+                create or replace macro duck_catalog.slackerdb_view_body(ddl) as (
+                    case when regexp_matches(ddl, '%1$s%2$s AS ', 's')
+                         then 'SELECT * FROM (' || rtrim(regexp_replace(ddl, '%1$s%2$s AS ', '', 's'), ';')
+                              || ') AS v' || regexp_extract(ddl, '%1$s%2$s AS ', 1, 's') || ';'
+                         else regexp_replace(ddl, '%1$s AS ', '', 's') end)
+                """.formatted(header, columns);
     }
 
     /**

@@ -41,7 +41,8 @@ conn.setAutoCommit(false);
 
 *工具集成*
 
-你可以从IDE数据库工具 DBeaver 连接到 SlackerDB。 +
+你可以从IDE数据库工具 DBeaver 连接到 SlackerDB（使用它自带的 PostgreSQL 驱动即可）。
+触发器、规则、发布订阅、外部服务器、锁、会话、授权等 SlackerDB 没有的对象显示为空。 +
 你可以从Postgres的psql命令行连接到 SlackerDB。 +
 其他工具我们不能穷举验证。
 
