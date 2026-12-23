@@ -102,7 +102,7 @@ Four extensions are required:
 |===
 | Extension | Used for
 
-| `httpfs` | S3 access (cluster-lake databases, the shared storage probe)
+| `httpfs` | S3 access (cluster-lake databases, the shared storage probe), writing encrypted databases (`data_encrypt=true`)
 | `ducklake` | DuckLake (standalone-lake, cluster-lake)
 | `postgres_scanner` | PostgreSQL metadata databases
 | `autocomplete` | Completion and formatting in the dbDesk SQL console (without it completion is reduced and the Format button is disabled)

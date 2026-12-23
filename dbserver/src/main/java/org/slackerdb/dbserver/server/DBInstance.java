@@ -546,6 +546,7 @@ public class DBInstance {
         // 如果指定了Data，则需要Attach到指定的数据库上
         Statement stmt = null;
         ResultSet rs = null;
+        String httpfsError = null;
         try {
             // 虚构一些PG的数据字典，以满足后续各种工具对数据字典的查找
             SlackerCatalog.createFakeCatalog(this, backendSysConnection);
@@ -679,14 +680,15 @@ public class DBInstance {
             stmt = backendSysConnection.createStatement();
             if (serverConfiguration.getDataEncrypt())
             {
-                // 自动加载HttpFS组件，来提交加密的效率
+                // DuckDB 自带的加密模块只能读；写加密库必须先加载 httpfs
                 try {
                     stmt.execute("load httpfs");
                     backendSysConnection.commit();
                 }
-                catch (SQLException ignored) {
-                    // HttpFS组件加载错误，也不会进行任何干预
-                    logger.warn("[SERVER] Load httpfs extension failed. This will have low performance in data encrypt.");
+                catch (SQLException httpfsException) {
+                    // 只读挂载不需要 httpfs，因此这里不中断；挂载失败时再把原因带进报错
+                    httpfsError = httpfsException.getMessage();
+                    logger.warn("[SERVER] Load httpfs extension failed. Encrypted databases can only be opened read-only without it. {}", httpfsError);
                     try
                     {
                         this.backendSysConnection.rollback();
@@ -857,7 +859,9 @@ public class DBInstance {
         }
         catch (SQLException | IOException exception)
         {
-            throw new ServerException("Init backend connection error. Attach failed.", exception);
+            throw new ServerException("Init backend connection error. Attach failed."
+                    + (httpfsError == null ? "" : " Writing an encrypted database requires the DuckDB httpfs extension, "
+                    + "which could not be loaded: " + httpfsError), exception);
         } finally {
             if (rs != null) {
                 try {

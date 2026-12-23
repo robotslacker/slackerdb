@@ -3,6 +3,7 @@ package org.slackerdb.dbserver.server;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.dbserver.configuration.ServerConfiguration;
+import org.slackerdb.dbserver.test.EncryptKeyTest;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -14,6 +15,7 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** 系统库懒加载：没有写入就没有文件；第一次保存定义时创建；重启后直接挂载。 */
 class SystemDatabaseLazyTest {
@@ -82,6 +84,7 @@ class SystemDatabaseLazyTest {
 
     @Test
     void encrypted() throws Exception {
+        assumeTrue(EncryptKeyTest.httpfsInstalled(), "the httpfs extension is not installed in DuckDB's extension directory");
         System.setProperty(KEY_PROPERTY, "k'ey");
         try {
             createdByFirstWriteOnly(true);

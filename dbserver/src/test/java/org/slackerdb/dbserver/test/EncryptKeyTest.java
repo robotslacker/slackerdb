@@ -17,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** 加密密钥含特殊字符：语句方式与系统属性方式得到的必须是同一把密钥。 */
-class EncryptKeyTest {
+public class EncryptKeyTest {
 
     private static final String PROPERTY = "SLACKERDB_ENCKEYDB_KEY";
 
@@ -43,6 +44,16 @@ class EncryptKeyTest {
                 "jdbc:postgresql://127.0.0.1:" + instance.serverConfiguration.getPort() + "/enckeydb", "", "");
     }
 
+    /** DuckDB 写加密库必须有 httpfs 扩展。 */
+    public static boolean httpfsInstalled() throws SQLException {
+        try (Connection connection = DriverManager.getConnection("jdbc:duckdb:");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT installed FROM duckdb_extensions() WHERE extension_name = 'httpfs'")) {
+            return rs.next() && rs.getBoolean(1);
+        }
+    }
+
     @Test
     void parse() {
         assertEquals("abc_1", EncryptKeySql.parse("alter database mem set encrypt key abc_1").key());
@@ -54,8 +65,30 @@ class EncryptKeyTest {
         }
     }
 
+    /** 没有 httpfs 时报错必须说明缺的是它，而不是只有 "Attach failed"。 */
+    @Test
+    void missingHttpfsIsNamedInTheError() {
+        ServerConfiguration cfg = new ServerConfiguration();
+        cfg.setPort(0);
+        cfg.setData("enckeydb");
+        cfg.setData_dir(dir.toString());
+        cfg.setExtension_dir(dir.resolve("no_extensions").toString());
+        cfg.setDataEncrypt(true);
+        cfg.setLog_level("ERROR");
+        System.setProperty(PROPERTY, "k");
+        DBInstance instance = new DBInstance(cfg);
+        try {
+            Exception error = assertThrows(Exception.class, instance::start);
+            assertTrue(error.getMessage().contains("requires the DuckDB httpfs extension"), error.getMessage());
+        } finally {
+            System.clearProperty(PROPERTY);
+            instance.stop();
+        }
+    }
+
     @Test
     void quotedKeyFromStatementMatchesProperty() throws Exception {
+        assumeTrue(httpfsInstalled(), "the httpfs extension is not installed in DuckDB's extension directory");
         DBInstance instance = start();
         try {
             try (Connection connection = connect(instance); Statement statement = connection.createStatement()) {
