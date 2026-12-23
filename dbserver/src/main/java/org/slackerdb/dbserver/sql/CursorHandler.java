@@ -110,28 +110,31 @@ public final class CursorHandler {
         // 内层查询与普通查询走同一套改写（pg_catalog 重定向、search_path 处理等）
         String rewritten = SQLReplacer.replaceSQL(dbInstance, declare.query());
         PreparedStatement prepared = session.dbConnection.prepareStatement(rewritten);
-        ResultSet resultSet;
+        // 真正的计算就发生在这里（聚合、排序在 executeQuery 里跑完），必须能被 CancelRequest 中断
+        long runningHandleId = session.registerRunningStatement(prepared);
         try {
             if (portal != null) {
                 BindRequest.bindParameters(dbInstance, prepared, rewritten, portal.parameterDataTypeIds,
                         portal.bindParameters, portal.bindFormatCodes);
             }
-            resultSet = prepared.executeQuery();
+            ResultSet resultSet = prepared.executeQuery();
+            ResultSetMetaData metaData = resultSet.getMetaData();
+
+            if (declare.withHold()) {
+                // WITH HOLD 要跨 COMMIT 存活：JDBC 结果集做不到，声明时就物化（文本编码）
+                List<byte[][]> rows = materialize(dbInstance, resultSet, metaData, session.timeZone);
+                resultSet.close();
+                prepared.close();
+                session.addCursor(new ServerCursor(declare.name(), true, rewritten, metaData, null, null, rows));
+            } else {
+                session.addCursor(new ServerCursor(declare.name(), false, rewritten, metaData,
+                        prepared, resultSet, null));
+            }
         } catch (SQLException | RuntimeException e) {
             prepared.close();
             throw e;
-        }
-        ResultSetMetaData metaData = resultSet.getMetaData();
-
-        if (declare.withHold()) {
-            // WITH HOLD 要跨 COMMIT 存活：JDBC 结果集做不到，声明时就物化（文本编码）
-            List<byte[][]> rows = materialize(dbInstance, resultSet, metaData, session.timeZone);
-            resultSet.close();
-            prepared.close();
-            session.addCursor(new ServerCursor(declare.name(), true, rewritten, metaData, null, null, rows));
-        } else {
-            session.addCursor(new ServerCursor(declare.name(), false, rewritten, metaData,
-                    prepared, resultSet, null));
+        } finally {
+            session.unregisterRunningStatement(runningHandleId);
         }
         return new CursorResult("DECLARE CURSOR", 0, null, null);
     }
@@ -196,12 +199,18 @@ public final class CursorHandler {
             }
         } else {
             int limit = step.count() < 0 ? Integer.MAX_VALUE : step.count();
-            while (sent < limit && cursor.resultSet.next()) {
-                dataRow.setColumns(encoder.encode(cursor.resultSet));
-                dataRow.process(ctx, request, out);
-                dataRow.setColumns(null);
-                PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, dbInstance.logger);
-                sent++;
+            // 结果集是流式的，取行时仍在计算，同样要能取消
+            long runningHandleId = session.registerRunningStatement(cursor.statement);
+            try {
+                while (sent < limit && cursor.resultSet.next()) {
+                    dataRow.setColumns(encoder.encode(cursor.resultSet));
+                    dataRow.process(ctx, request, out);
+                    dataRow.setColumns(null);
+                    PostgresMessage.write(ctx, DataRow.class.getSimpleName(), out, dbInstance.logger);
+                    sent++;
+                }
+            } finally {
+                session.unregisterRunningStatement(runningHandleId);
             }
         }
 
@@ -234,8 +243,13 @@ public final class CursorHandler {
             }
         } else {
             int limit = step.count() < 0 ? Integer.MAX_VALUE : step.count();
-            while (moved < limit && cursor.resultSet.next()) {
-                moved++;
+            long runningHandleId = session.registerRunningStatement(cursor.statement);
+            try {
+                while (moved < limit && cursor.resultSet.next()) {
+                    moved++;
+                }
+            } finally {
+                session.unregisterRunningStatement(runningHandleId);
             }
         }
         return new CursorResult("MOVE " + moved, moved, null, null);

@@ -456,6 +456,59 @@ public class CancelRequestTest {
     }
 
     /**
+     * 游标路径：{@code postgres_fdw} 的所有读取都走 DECLARE / FETCH。修复前这里没有登记执行句柄，
+     * 取消请求找不到目标，查询一直跑到底。
+     */
+    @Test
+    void cancelInterruptsCursorStatements() throws Exception {
+        // 过滤条件要扫完 3600 亿个组合才知道没有结果，而且不需要先物化：时间花在 FETCH / MOVE 上
+        String streaming = "SELECT a.i FROM range(600000) a(i), range(600000) b(i) WHERE a.i * b.i = -1";
+        String[][] scenes = {
+                {null, "DECLARE c1 CURSOR FOR " + longQuery()},
+                {null, "DECLARE c1 CURSOR WITH HOLD FOR " + longQuery()},
+                {"DECLARE c1 CURSOR FOR " + streaming, "FETCH 100 FROM c1"},
+                {"DECLARE c1 CURSOR FOR " + streaming, "MOVE 100 FROM c1"},
+        };
+        for (String[] scene : scenes) {
+            for (String mode : new String[]{"simple", "extended"}) {
+                String name = mode + " " + scene[1];
+                try (Connection target = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + dbPort
+                        + "/cancelproto?preferQueryMode=" + mode, "", "");
+                     Statement stmt = target.createStatement()) {
+                    target.setAutoCommit(false);
+                    AtomicReference<Throwable> failure = new AtomicReference<>();
+                    Thread queryThread = new Thread(() -> {
+                        try {
+                            // DuckDB 可能在 DECLARE 时就开始找第一行，所以两步都放在被取消的线程里
+                            if (scene[0] != null) {
+                                stmt.execute(scene[0]);
+                            }
+                            stmt.execute(scene[1]);
+                        }
+                        catch (Throwable t) {
+                            failure.set(t);
+                        }
+                    }, "cancel-cursor");
+                    queryThread.start();
+                    Thread.sleep(700);
+                    assert queryThread.isAlive() : name + "：结束太快，用例无效";
+
+                    stmt.cancel();
+                    queryThread.join(CANCEL_BUDGET_MS);
+                    assert !queryThread.isAlive() : name + "：取消无效，仍在执行";
+                    assert failure.get() instanceof SQLException e && isCancelError(e)
+                            : name + "：异常不是[语句被取消]：" + failure.get();
+
+                    target.rollback();
+                    try (ResultSet rs = stmt.executeQuery("SELECT 1")) {
+                        assert rs.next() : name + "：取消之后连接不可用";
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * 边界：对空闲会话（存在但没有正在执行的语句）发取消，必须无害 ——
      * 不报错、目标连接继续可用、服务端无残留。
      */
