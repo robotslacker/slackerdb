@@ -133,9 +133,132 @@ Database -> Driver Manager -> New
    URL template:  jdbc:slackerdb://{host}:{port}/[{database}]
 ....
 
-=== ODBC and Python
+=== ODBC
 
-SlackerDB also supports ODBC and Python connections via the same PostgreSQL wire protocol. Refer to the respective client documentation for setup details.
+SlackerDB speaks the PostgreSQL wire protocol, so the PostgreSQL ODBC driver can connect to it. See the driver's own documentation for setup.
+
+[[python-clients]]
+=== Python (psycopg2 / psycopg3)
+
+Use the PostgreSQL drivers for Python as they are; nothing else is needed. Connecting to dbserver directly and going through dbproxy work the same way and give the same results.
+
+Everything below was tested with psycopg2 2.9.12 and psycopg 3.2.13 on Python 3.9.
+
+[source,bash]
+----
+pip install psycopg2-binary                  # psycopg2
+pip install "psycopg[binary]" psycopg-pool   # psycopg3
+----
+
+==== Basic use
+
+[source,python]
+----
+import psycopg2
+
+conn = psycopg2.connect(host="127.0.0.1", port=5432, dbname="mydb", user="main", password="main")
+with conn, conn.cursor() as cur:            # commits on success, rolls back on error
+    cur.execute("CREATE TABLE IF NOT EXISTS demo (id INTEGER, name VARCHAR, price DECIMAL(10,2))")
+    cur.execute("INSERT INTO demo VALUES (%s, %s, %s)", (1, "apple", "3.50"))
+    cur.execute("SELECT id, name, price FROM demo WHERE id = %s", (1,))
+    print(cur.fetchall())                   # [(1, 'apple', Decimal('3.50'))]
+conn.close()
+----
+
+For psycopg3, replace `import psycopg2` with `import psycopg` and `psycopg2.connect` with `psycopg.connect`; the rest of this code stays the same. The difference is that `with conn` closes the connection in psycopg3.
+
+==== Bulk writes, COPY and large results
+
+psycopg2:
+
+[source,python]
+----
+import io
+import psycopg2
+from psycopg2.extras import execute_values
+
+conn = psycopg2.connect(host="127.0.0.1", port=5432, dbname="mydb", user="main", password="main")
+with conn, conn.cursor() as cur:
+    cur.execute("CREATE TABLE IF NOT EXISTS bulk2 (id INTEGER, name VARCHAR)")
+    # multi-row INSERT
+    execute_values(cur, "INSERT INTO bulk2 VALUES %s", [(1, "a"), (2, "b")])
+    # COPY, fastest for large volumes
+    cur.copy_expert("COPY bulk2 FROM STDIN (FORMAT csv)", io.StringIO("3,c\n4,d\n"))
+    cur.copy_from(io.StringIO("5|e\n"), "bulk2", sep="|")
+    out = io.StringIO()
+    cur.copy_expert("COPY (SELECT * FROM bulk2 ORDER BY id) TO STDOUT (FORMAT csv, HEADER)", out)
+
+with conn, conn.cursor("big") as cur:       # server-side cursor, fetched in batches
+    cur.itersize = 10000
+    cur.execute("SELECT id, name FROM bulk2")
+    for row in cur:
+        print(row)
+conn.close()
+----
+
+psycopg3:
+
+[source,python]
+----
+import psycopg
+
+with psycopg.connect("host=127.0.0.1 port=5432 dbname=mydb user=main password=main") as conn:
+    conn.execute("CREATE TABLE IF NOT EXISTS bulk3 (id INTEGER, name VARCHAR)")
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO bulk3 VALUES (%s, %s)", [(1, "a"), (2, "b")])
+        with cur.copy("COPY bulk3 FROM STDIN") as copy:       # import row by row
+            for row in [(3, "c"), (4, None)]:
+                copy.write_row(row)
+        with cur.copy("COPY bulk3 TO STDOUT") as copy:        # export row by row, all values are strings
+            for row in copy.rows():
+                print(row)                                    # ('1', 'a') ...
+    # use = ANY(%s) for lists; psycopg3 has no IN %s
+    print(conn.execute("SELECT name FROM bulk3 WHERE id = ANY(%s)", ([1, 3],)).fetchall())
+    with conn.cursor(name="big") as cur:                      # server-side cursor, fetched in batches
+        for row in cur.execute("SELECT id, name FROM bulk3"):
+            print(row)
+----
+
+==== pandas and SQLAlchemy
+
+[source,python]
+----
+import pandas as pd
+from sqlalchemy import create_engine
+
+engine = create_engine("postgresql+psycopg://main:main@127.0.0.1:5432/mydb", use_native_hstore=False)
+print(pd.read_sql("SELECT 1 AS a", engine))
+----
+
+* With the psycopg3 driver, `use_native_hstore=False` is required; without it connecting fails with a `SAVEPOINT` error. psycopg2 (`postgresql+psycopg2://`) does not need it.
+* Running SQL and `read_sql` work. Reading table definitions (`inspect`, `autoload_with`) does not, because the function `pg_get_serial_sequence` is missing. `to_sql` works for a new table and with `if_exists="append"`; replacing an existing table with `if_exists="replace"` fails for the same reason, so run `DROP TABLE` yourself first.
+* Tested with SQLAlchemy 2.0.59 and pandas 2.3.3.
+
+==== What works
+
+[cols="1,3"]
+|===
+| Area | Verified
+
+| Transactions | Commit, rollback, autocommit, isolation level settings, read-only transactions; after an error, roll back and keep using the connection
+| Queries | Parameter binding, `RETURNING`, `ON CONFLICT DO UPDATE`, `executemany`, prepared statements, server-side cursors (including `WITH HOLD`), cancelling a running statement
+| COPY | Import and export as text, CSV and binary; `copy_from`, `copy_to`, `copy_expert` in psycopg2; `write_row`, `rows` in psycopg3
+| Types | Integers, floats, `DECIMAL`, booleans, text, `BLOB`, dates and times (microseconds), `INTERVAL`, `UUID`, JSON, one-dimensional arrays
+| psycopg2 | `execute_values`, `execute_batch`, `RealDictCursor`, `NamedTupleCursor`, connection pools, the `sql` module, asynchronous connections
+| psycopg3 | Pipeline mode, asynchronous connections, binary results, `ClientCursor`, row factories, `stream`, `psycopg_pool`
+|===
+
+==== Limits
+
+* No savepoints. In psycopg3, `conn.transaction()` cannot be nested; calling it after a transaction has already started also counts as nesting.
+* No two-phase commit (`tpc_*`) and no `LISTEN` / `NOTIFY`.
+* Server-side cursors only move forward; `scroll` is not available.
+* COPY rejects the `FORCE` options such as `FORCE_QUOTE` and `FORCE_NULL`. A COPY that uses standard input or output must be sent on its own, not in the same string as other statements.
+* Multi-dimensional arrays, `STRUCT` and `MAP` are returned as strings.
+* psycopg3 cannot send arrays as binary parameters: do not use `%b` for lists, use the default `%s`.
+* In psycopg2 an empty list needs an explicit type, for example `%s::INTEGER[]`.
+* `infinity` timestamps raise an error when read in psycopg3; psycopg2 returns the largest or smallest datetime. Python itself has no BC dates.
+* Division by zero: `/` returns `inf` or `nan` instead of raising an error; `//` and `%` raise one (22012).
 
 [[postgres-fdw]]
 === PostgreSQL foreign tables (postgres_fdw)
@@ -187,7 +310,7 @@ Numbers, text, booleans, dates and times (to the microsecond, including `infinit
 Pushed-down conditions and expressions are evaluated by DuckDB, under DuckDB's rules. In two cases the result **differs from PostgreSQL without an error**:
 
 * Integer division: `/` always yields a fraction in DuckDB, while PostgreSQL truncates when both sides are integers. For example, `WHERE id/3 = 1` matches 3, 4 and 5 in PostgreSQL but only 3 when pushed down. To truncate, write `trunc(id/3.0)`, which gives the same result on both sides.
-* Division by zero: DuckDB returns `NULL`, PostgreSQL raises an error.
+* Division by zero: `/` in DuckDB returns `inf` or `nan`, PostgreSQL raises an error.
 
 When an integer division is in the select list, as in `sum(id)/count(*)`, PostgreSQL receives a fraction and reports `invalid input syntax for type bigint`. Use `trunc(…/…::numeric)` there as well. Also, `avg`, `stddev` and similar functions return double precision, so they show a different number of decimals than PostgreSQL.
 

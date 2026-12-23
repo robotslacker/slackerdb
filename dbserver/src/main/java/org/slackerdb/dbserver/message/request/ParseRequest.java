@@ -2,6 +2,7 @@ package org.slackerdb.dbserver.message.request;
 
 import io.netty.channel.ChannelHandlerContext;
 import org.slackerdb.dbserver.entity.ParsedStatement;
+import org.slackerdb.dbserver.sql.ParameterTyping;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.CursorSql;
 import org.slackerdb.dbserver.sql.DeallocateSql;
@@ -386,14 +387,15 @@ public class ParseRequest extends PostgresRequest {
 
         try {
             Connection conn = this.dbInstance.getSession(getCurrentSessionId(ctx)).dbConnection;
-            PreparedStatement preparedStatement = conn.prepareStatement(executeSQL);
+            ParameterTyping.Prepared prepared = ParameterTyping.prepare(conn, executeSQL, parameterDataTypeIds);
+            PreparedStatement preparedStatement = prepared.statement();
 
             ParseComplete parseComplete = new ParseComplete(this.dbInstance);
             parseComplete.process(ctx, request, out);
 
             // 记录PreparedStatement,以及对应的参数类型
             ParsedStatement parsedPrepareStatement = new ParsedStatement();
-            parsedPrepareStatement.sql = executeSQL.trim();
+            parsedPrepareStatement.sql = prepared.sql().trim();
             parsedPrepareStatement.originalSql = parseRequest.sql;
             parsedPrepareStatement.preparedStatement = preparedStatement;
             parsedPrepareStatement.parameterDataTypeIds = parameterDataTypeIds;

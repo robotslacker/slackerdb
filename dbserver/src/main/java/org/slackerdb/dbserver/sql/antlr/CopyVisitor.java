@@ -6,6 +6,7 @@ import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
+import org.slackerdb.dbserver.sql.CopySyntax;
 
 import java.util.Locale;
 
@@ -188,6 +189,17 @@ public class CopyVisitor extends CopyStatementBaseVisitor<Void> {
 
     public static JSONObject parseCopyStatement(String copySql)
     {
+        try {
+            // 旧式选项（WITH DELIMITER AS '|' CSV ...）先改写成带括号的写法
+            copySql = CopySyntax.normalize(copySql);
+        }
+        catch (IllegalArgumentException e)
+        {
+            JSONObject error = new JSONObject();
+            error.put("errorCode", -1);
+            error.put("errorMsg", e.getMessage());
+            return error;
+        }
         CharStream input = CharStreams.fromString(copySql);
 
         // 创建词法分析器, 语法解析器

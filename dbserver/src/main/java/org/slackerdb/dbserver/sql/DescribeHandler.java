@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.sql.ParameterMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 
@@ -96,13 +97,34 @@ public final class DescribeHandler {
         out.close();
     }
 
+    /** 按门户描述一个已声明的游标（格式固定为文本：FETCH 时才由客户端指定结果格式）。 */
+    public static void describeCursor(DBInstance dbInstance, ChannelHandlerContext ctx, ServerCursor cursor)
+            throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        List<Field> fields;
+        try {
+            fields = CursorHandler.describeCursor(dbInstance, cursor, RowEncoder.ALL_TEXT);
+        } catch (SQLException e) {
+            dbInstance.logger.debug("[SERVER][DESCRIBE   ] Unable to describe cursor {}: {}",
+                    cursor.name, e.getMessage());
+            fields = null;
+        }
+        writeFieldsOrNoData(dbInstance, ctx, out, fields);
+        out.close();
+    }
+
     /** 写 RowDescription（有结果集列）或 NoData（无结果集 / 取不到元数据）。 */
     private static void writeRowDescriptionOrNoData(DBInstance dbInstance, ChannelHandlerContext ctx,
                                                     ByteArrayOutputStream out, DBSession session,
                                                     ParsedStatement parsedStatement,
                                                     short[] resultFormats)
             throws IOException {
-        List<Field> fields = describeColumns(parsedStatement, resultFormats, dbInstance, session);
+        writeFieldsOrNoData(dbInstance, ctx, out,
+                describeColumns(parsedStatement, resultFormats, dbInstance, session));
+    }
+
+    private static void writeFieldsOrNoData(DBInstance dbInstance, ChannelHandlerContext ctx,
+                                            ByteArrayOutputStream out, List<Field> fields) throws IOException {
         if (fields == null || fields.isEmpty()) {
             NoData noData = new NoData(dbInstance);
             noData.process(ctx, null, out);

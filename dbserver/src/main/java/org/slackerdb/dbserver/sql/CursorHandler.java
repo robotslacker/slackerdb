@@ -109,7 +109,10 @@ public final class CursorHandler {
 
         // 内层查询与普通查询走同一套改写（pg_catalog 重定向、search_path 处理等）
         String rewritten = SQLReplacer.replaceSQL(dbInstance, declare.query());
-        PreparedStatement prepared = session.dbConnection.prepareStatement(rewritten);
+        ParameterTyping.Prepared typed = ParameterTyping.prepare(session.dbConnection, rewritten,
+                portal == null ? null : portal.parameterDataTypeIds);
+        rewritten = typed.sql();
+        PreparedStatement prepared = typed.statement();
         // 真正的计算就发生在这里（聚合、排序在 executeQuery 里跑完），必须能被 CancelRequest 中断
         long runningHandleId = session.registerRunningStatement(prepared);
         try {

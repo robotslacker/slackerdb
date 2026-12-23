@@ -283,13 +283,12 @@ public class CopyOutTest {
     }
 
     /**
-     * chunk 路径必须把多行合并进少量 CopyData 帧。
+     * 一行一个 CopyData 报文（PG 的分帧，psycopg3 的 copy.rows() 依赖它）。
      *
-     * <p>这是导出吞吐的关键：一行一帧时 100 万行就是 100 万次报文/系统调用，
-     * chunk 读取再快也会被帧开销吃掉。这里用 500 行（远小于 64KB）钉住"合帧"行为。</p>
+     * <p>吞吐靠合批<b>写网络</b>保证，而不是把多行塞进一个报文。</p>
      */
     @Test
-    void chunkedPathBatchesRowsIntoFewCopyDataFrames() throws Exception {
+    void chunkedPathSendsOneRowPerCopyDataFrame() throws Exception {
         try (PgWireClient client = connect()) {
             query(client, "drop table if exists co_batch;");
             query(client, "create table co_batch as "
@@ -297,8 +296,7 @@ public class CopyOutTest {
 
             List<PgWireClient.Frame> frames = query(client, "copy co_batch to stdout with (format csv);");
             List<PgWireClient.Frame> dataFrames = PgWireClient.ofType(frames, 'd');
-            assertTrue(dataFrames.size() < 100,
-                    "500 行应合并成少量 CopyData 帧，实际帧数=" + dataFrames.size());
+            assertEquals(500, dataFrames.size());
             assertEquals(500, copyLines(frames).size());
         }
     }

@@ -318,6 +318,18 @@ public class PostgresTypeOids {
         return postgresOidAndTypeSize.getOrDefault(columnTypeOid, (short) -1);
     }
 
+    /** 类型 OID → DuckDB 的类型名（数组写成 {@code 元素类型[]}）；不认识返回 {@code null}，不打日志。 */
+    public static String duckDbTypeNameOf(int typeOid)
+    {
+        for (Map.Entry<Integer, Integer> entry : postgresArrayOidOfElement.entrySet()) {
+            if (entry.getValue() == typeOid) {
+                return postgresOidAndType.get(entry.getKey()) + "[]";
+            }
+        }
+        String name = postgresOidAndType.get(typeOid);
+        return "UNKNOWN".equals(name) || "ARRAY".equals(name) ? null : name;
+    }
+
     public static String getTypeNameFromTypeOid(DBInstance dbInstance, int columnTypeOid)
     {
         if (postgresOidAndType.containsKey(columnTypeOid)) {

@@ -7,6 +7,7 @@ import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
+import org.slackerdb.dbserver.server.ServerCursor;
 import org.slackerdb.dbserver.sql.DescribeHandler;
 
 import java.io.ByteArrayOutputStream;
@@ -90,6 +91,12 @@ public class DescribeRequest extends PostgresRequest {
         else {
             // 门户名与 BindRequest 的存储键保持一致
             ParsedStatement parsedStatement = session.getParsedStatement("Portal" + "-" + portalName);
+            // PG 里游标就是门户：psycopg3 的命名游标 DECLARE 之后用 Describe('P', 游标名) 取列信息
+            ServerCursor cursor = parsedStatement == null ? session.getCursor(portalName) : null;
+            if (cursor != null) {
+                DescribeHandler.describeCursor(this.dbInstance, ctx, cursor);
+                return;
+            }
             if (parsedStatement == null) {
                 // PG 语义：Describe 一个不存在的门户 → 34000 invalid_cursor_name
                 writeMissingObjectError(ctx, request, session, "34000",

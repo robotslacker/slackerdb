@@ -129,9 +129,132 @@ Database -> Driver Manager -> New
    URL template:  jdbc:slackerdb://{host}:{port}/[{database}]
 ....
 
-=== ODBC 与 Python
+=== ODBC
 
-SlackerDB 还通过相同的 PostgreSQL 线路协议支持 ODBC 和 Python 连接。设置细节请参考相应客户端的文档。
+SlackerDB 使用 PostgreSQL 线路协议，可以用 PostgreSQL 的 ODBC 驱动连接，设置方法见驱动自己的文档。
+
+[[python-clients]]
+=== Python（psycopg2 / psycopg3）
+
+直接使用 PostgreSQL 的 Python 驱动，不需要额外组件。连接 dbserver 和经 dbproxy 转发，用法与结果相同。
+
+以下结论用 psycopg2 2.9.12、psycopg 3.2.13（Python 3.9）实测得出。
+
+[source,bash]
+----
+pip install psycopg2-binary                  # psycopg2
+pip install "psycopg[binary]" psycopg-pool   # psycopg3
+----
+
+==== 基本用法
+
+[source,python]
+----
+import psycopg2
+
+conn = psycopg2.connect(host="127.0.0.1", port=5432, dbname="mydb", user="main", password="main")
+with conn, conn.cursor() as cur:            # 正常结束提交，出异常回滚
+    cur.execute("CREATE TABLE IF NOT EXISTS demo (id INTEGER, name VARCHAR, price DECIMAL(10,2))")
+    cur.execute("INSERT INTO demo VALUES (%s, %s, %s)", (1, "apple", "3.50"))
+    cur.execute("SELECT id, name, price FROM demo WHERE id = %s", (1,))
+    print(cur.fetchall())                   # [(1, 'apple', Decimal('3.50'))]
+conn.close()
+----
+
+psycopg3 把 `import psycopg2` 换成 `import psycopg`、`psycopg2.connect` 换成 `psycopg.connect`，这段代码的其余部分不变。区别是 psycopg3 的 `with conn` 结束时会关闭连接。
+
+==== 批量写入、COPY 与大结果集
+
+psycopg2：
+
+[source,python]
+----
+import io
+import psycopg2
+from psycopg2.extras import execute_values
+
+conn = psycopg2.connect(host="127.0.0.1", port=5432, dbname="mydb", user="main", password="main")
+with conn, conn.cursor() as cur:
+    cur.execute("CREATE TABLE IF NOT EXISTS bulk2 (id INTEGER, name VARCHAR)")
+    # 多行 INSERT
+    execute_values(cur, "INSERT INTO bulk2 VALUES %s", [(1, "a"), (2, "b")])
+    # COPY，数据量大时最快
+    cur.copy_expert("COPY bulk2 FROM STDIN (FORMAT csv)", io.StringIO("3,c\n4,d\n"))
+    cur.copy_from(io.StringIO("5|e\n"), "bulk2", sep="|")
+    out = io.StringIO()
+    cur.copy_expert("COPY (SELECT * FROM bulk2 ORDER BY id) TO STDOUT (FORMAT csv, HEADER)", out)
+
+with conn, conn.cursor("big") as cur:       # 服务端游标，分批取数
+    cur.itersize = 10000
+    cur.execute("SELECT id, name FROM bulk2")
+    for row in cur:
+        print(row)
+conn.close()
+----
+
+psycopg3：
+
+[source,python]
+----
+import psycopg
+
+with psycopg.connect("host=127.0.0.1 port=5432 dbname=mydb user=main password=main") as conn:
+    conn.execute("CREATE TABLE IF NOT EXISTS bulk3 (id INTEGER, name VARCHAR)")
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO bulk3 VALUES (%s, %s)", [(1, "a"), (2, "b")])
+        with cur.copy("COPY bulk3 FROM STDIN") as copy:       # 逐行导入
+            for row in [(3, "c"), (4, None)]:
+                copy.write_row(row)
+        with cur.copy("COPY bulk3 TO STDOUT") as copy:        # 逐行导出，值都是字符串
+            for row in copy.rows():
+                print(row)                                    # ('1', 'a') ...
+    # 列表参数用 = ANY(%s)，psycopg3 不支持 IN %s
+    print(conn.execute("SELECT name FROM bulk3 WHERE id = ANY(%s)", ([1, 3],)).fetchall())
+    with conn.cursor(name="big") as cur:                      # 服务端游标，分批取数
+        for row in cur.execute("SELECT id, name FROM bulk3"):
+            print(row)
+----
+
+==== pandas 与 SQLAlchemy
+
+[source,python]
+----
+import pandas as pd
+from sqlalchemy import create_engine
+
+engine = create_engine("postgresql+psycopg://main:main@127.0.0.1:5432/mydb", use_native_hstore=False)
+print(pd.read_sql("SELECT 1 AS a", engine))
+----
+
+* 用 psycopg3 驱动时必须加 `use_native_hstore=False`，否则连接时就会因 `SAVEPOINT` 报错。psycopg2（`postgresql+psycopg2://`）不需要。
+* 执行 SQL 和 `read_sql` 可用。读取表结构（`inspect`、`autoload_with`）不可用，因为缺少 `pg_get_serial_sequence` 函数；`to_sql` 新建表和 `if_exists="append"` 可用，用 `if_exists="replace"` 覆盖已存在的表会因此失败，请先自行 `DROP TABLE`。
+* 实测版本为 SQLAlchemy 2.0.59、pandas 2.3.3。
+
+==== 支持情况
+
+[cols="1,3"]
+|===
+| 类别 | 已验证
+
+| 事务 | 提交、回滚、自动提交、隔离级别设置、只读事务；出错后回滚即可继续使用连接
+| 查询 | 参数绑定、`RETURNING`、`ON CONFLICT DO UPDATE`、`executemany`、预备语句、服务端游标（含 `WITH HOLD`）、取消执行中的语句
+| COPY | 文本、CSV、二进制的导入和导出；psycopg2 的 `copy_from`、`copy_to`、`copy_expert`；psycopg3 的 `write_row`、`rows`
+| 类型 | 整数、浮点、`DECIMAL`、布尔、文本、`BLOB`、日期时间（微秒）、`INTERVAL`、`UUID`、JSON、一维数组
+| psycopg2 | `execute_values`、`execute_batch`、`RealDictCursor`、`NamedTupleCursor`、连接池、`sql` 模块、异步连接
+| psycopg3 | 管道模式、异步连接、二进制结果、`ClientCursor`、行工厂、`stream`、`psycopg_pool`
+|===
+
+==== 限制
+
+* 不支持保存点。psycopg3 不能嵌套 `conn.transaction()`；事务已经开始后再调用它也算嵌套。
+* 不支持两阶段提交（`tpc_*`）和 `LISTEN` / `NOTIFY`。
+* 服务端游标只能向前读，不能 `scroll`。
+* COPY 不支持 `FORCE_QUOTE`、`FORCE_NULL` 等 `FORCE` 选项，会报错。COPY 与标准输入输出相连时必须单独发送，不能和其他语句放在同一个字符串里。
+* 多维数组、`STRUCT`、`MAP` 返回字符串。
+* psycopg3 不支持二进制数组参数，不要对列表使用 `%b`，用默认的 `%s`。
+* psycopg2 的空列表需要写明类型，例如 `%s::INTEGER[]`。
+* `infinity` 时间：psycopg3 读取时报错，psycopg2 返回最大或最小时间。Python 本身不支持公元前日期。
+* 除以零：`/` 不报错，返回 `inf` 或 `nan`；`//` 和 `%` 报错（22012）。
 
 [[postgres-fdw]]
 === PostgreSQL 外部表（postgres_fdw）
@@ -183,7 +306,7 @@ CREATE FOREIGN TABLE orders (id integer, amount numeric(18,4))
 条件和表达式下推后由 DuckDB 计算，遵循 DuckDB 的规则。下面两种情况**不报错，但结果与 PostgreSQL 不同**：
 
 * 整数除法：DuckDB 的 `/` 总是得到小数，PostgreSQL 的整数相除会取整。例如 `WHERE id/3 = 1`，PostgreSQL 匹配 3、4、5，下推后只匹配 3。需要取整时写成 `trunc(id/3.0)`，两边结果一致。
-* 除以零：DuckDB 返回 `NULL`，PostgreSQL 报错。
+* 除以零：DuckDB 的 `/` 返回 `inf` 或 `nan`，PostgreSQL 报错。
 
 整数除法放在查询列里时，例如 `sum(id)/count(*)`，PostgreSQL 会因为收到小数而报 `invalid input syntax for type bigint`，同样可以改用 `trunc(…/…::numeric)`。此外，`avg`、`stddev` 等的结果是双精度，显示的小数位数与 PostgreSQL 不同。
 

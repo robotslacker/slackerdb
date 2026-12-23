@@ -89,25 +89,11 @@ public final class CopyProtocolHandler {
     /**
      * 判断语句是否为 {@code COPY ... FROM STDIN}（用于 Parse 阶段决定"不要交给 JDBC prepare"）。
      *
-     * <p>只看方向与数据源：语法不正确、方向是 TO、或数据源是文件路径时都返回 false，
-     * 由后续流程给出各自的错误。</p>
+     * <p>只看方向与数据源。选项写错的语句也返回 true：错误由 {@link #beginCopyIn} 报给客户端，
+     * 绝不能因为"没看懂"而交给 DuckDB（见 {@link CopySyntax}）。</p>
      */
     public static boolean isCopyFromStdin(String sql) {
-        if (sql == null || sql.isEmpty()) {
-            return false;
-        }
-        try {
-            JSONObject parsed = CopyVisitor.parseCopyStatement(sql);
-            if (parsed.getInteger("errorCode") != 0) {
-                return false;
-            }
-            return "FROM".equalsIgnoreCase(parsed.getString("copyDirection"))
-                    && "STDIN".equalsIgnoreCase(parsed.getString("copyFilePath"));
-        }
-        catch (Exception e) {
-            // 解析失败按"不是 COPY"处理，交给原有流程报语法错误
-            return false;
-        }
+        return CopySyntax.isClientStream(sql) && CopySyntax.isImport(sql);
     }
 
     /**
@@ -125,37 +111,21 @@ public final class CopyProtocolHandler {
             return Result.NOT_COPY;
         }
 
-        JSONObject parseObject = CopyVisitor.parseCopyStatement(sql);
-        if (parseObject.getInteger("errorCode") != 0) {
-            // 语法上不是 COPY：交给调用方走普通执行路径
+        // 不是 COPY、读写服务端文件的 COPY（交给 DuckDB）、以及 COPY ... TO STDOUT（由 beginCopyOut 处理）
+        if (!isCopyFromStdin(sql)) {
             return Result.NOT_COPY;
         }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
-        // COPY ... TO STDOUT 是**导出**方向，不属于本方法：直接让位给 beginCopyOut。
-        // 没有这一句的话，下面的方向校验会把它当成"不受支持的 COPY"回 0A000，
-        // 调用方随即结束本回合，beginCopyOut 根本轮不到执行。
-        if (isCopyToStdout(sql)) {
-            return Result.NOT_COPY;
+        JSONObject parseObject = CopyVisitor.parseCopyStatement(sql);
+        if (parseObject.getInteger("errorCode") != 0) {
+            sendErrorAndReady(request, ctx, out, "42601", parseObject.getString("errorMsg"));
+            return Result.REJECTED;
         }
 
         // 只支持 COPY <table> FROM STDIN。
-        //
-        // 两个例外：
-        //  1) 文件路径形态（`COPY t TO '/f.csv'` / `FROM '/f.csv'`）直接让位。
-        //     这类"服务端读写文件"交给 DuckDB 自己执行 —— 它的导出（parquet/分区/压缩）比 PG 的 COPY 强，
-        //     我们没理由拦，也不该引入"客户端可写服务端任意路径"的安全面。
-        //     注意：历史上这里被 TO 方向的校验一并拦掉，所以文件导出一直是 0A000。
-        //  2) 其余情况（例如 `COPY t TO STDOUT` 已由上面提前让位；走到这里的 TO STDOUT 一定是
-        //     FROM/TO 之外的方向）按不支持处理。
         String copyFilePathText = parseObject.getString("copyFilePath");
-        if (copyFilePathText != null
-                && !"STDIN".equalsIgnoreCase(copyFilePathText)
-                && !"STDOUT".equalsIgnoreCase(copyFilePathText)) {
-            return Result.NOT_COPY;
-        }
-
         // 比较一律用 equalsIgnoreCase：PG 的关键字不分大小写，`copy t from stdin` 必须与
         // `COPY t FROM STDIN` 等价（否则用户拿到的是"Only support COPY .. FROM STDIN"这种
         // 自己打自己脸的报错）。
@@ -333,6 +303,7 @@ public final class CopyProtocolHandler {
 
         CopyInResponse copyInResponse = new CopyInResponse(dbInstance);
         copyInResponse.copyColumnCount = (short) session.copyColumnCount;
+        copyInResponse.binary = copyDialect.binary;
         copyInResponse.process(ctx, null, out);
         PostgresMessage.writeAndFlush(ctx, CopyInResponse.class.getSimpleName(), out, dbInstance.logger);
 
@@ -361,21 +332,7 @@ public final class CopyProtocolHandler {
      * {@code IO Error: Cannot open file "/dev/stdout"}。</p>
      */
     public static boolean isCopyToStdout(String sql) {
-        if (sql == null || sql.isEmpty()) {
-            return false;
-        }
-        try {
-            JSONObject parsed = CopyVisitor.parseCopyStatement(sql);
-            if (parsed.getInteger("errorCode") != 0) {
-                return false;
-            }
-            return "TO".equalsIgnoreCase(parsed.getString("copyDirection"))
-                    && "STDOUT".equalsIgnoreCase(parsed.getString("copyFilePath"));
-        }
-        catch (Exception e) {
-            // 解析失败按"不是 COPY TO STDOUT"处理，交给原有流程报语法错误
-            return false;
-        }
+        return CopySyntax.isClientStream(sql) && !CopySyntax.isImport(sql);
     }
 
     /**
@@ -388,7 +345,7 @@ public final class CopyProtocolHandler {
      * <p>报文序列：{@code CopyOutResponse('H')} → {@code CopyData('d')} × N →
      * {@code CopyDone('c')} → {@code CommandComplete("COPY n")}。</p>
      *
-     * <p><b>内存</b>：逐行编码、累计到 {@link PostgresMessage#FLUSH_THRESHOLD_BYTES} 就 flush，
+     * <p><b>内存</b>：逐行编码（一行一个报文）、累计到 {@link PostgresMessage#FLUSH_THRESHOLD_BYTES} 就 flush，
      * 绝不整表缓冲 —— 大表导出不能靠内存兜。</p>
      *
      * @return {@link Result#COPY_STARTED}：本回合已完整结束（含 CommandComplete），
@@ -409,6 +366,10 @@ public final class CopyProtocolHandler {
         }
 
         JSONObject parseObject = CopyVisitor.parseCopyStatement(sql);
+        if (parseObject.getInteger("errorCode") != 0) {
+            sendErrorAndReady(request, ctx, out, "42601", parseObject.getString("errorMsg"));
+            return Result.REJECTED;
+        }
         String copyType = parseObject.getString("copyType");
 
         // 选项解析与 COPY IN 共用同一份实现，两个方向的语义不会分叉
@@ -532,32 +493,35 @@ public final class CopyProtocolHandler {
 
         DBInstance dbInstance = request.getDbInstance();
         long exportedRows = 0;
-        int pendingBytes = 0;
 
         try (ResultSet rs = ps.executeQuery()) {
             CopyOutBinaryEncoder encoder = new CopyOutBinaryEncoder(rs.getMetaData());
             sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), true);
 
-            encoder.writeHeader(out);
+            // PG 的分帧：文件头与第一行同帧，此后一行一帧，结束标志单独一帧
+            CopyDataFrames frames = new CopyDataFrames();
+            frames.begin();
+            encoder.writeHeader(frames);
+            boolean firstRow = true;
             while (rs.next()) {
-                encoder.encodeRow(rs, out);
-                exportedRows++;
-                // 与 chunk 路径同一套合帧策略：按字节阈值发 CopyData，不按行发。
-                if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                    pendingBytes += writeCopyData(ctx, out, dbInstance);
-                    if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                        PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
-                        pendingBytes = 0;
-                    }
+                if (!firstRow) {
+                    frames.begin();
                 }
+                firstRow = false;
+                encoder.encodeRow(rs, frames);
+                frames.end();
+                exportedRows++;
+                sendIfLarge(ctx, frames, dbInstance);
             }
 
             // 结束标志必须发，哪怕一行都没有：客户端靠它确认数据流完整。
-            encoder.writeTrailer(out);
-            pendingBytes += writeCopyData(ctx, out, dbInstance);
-            if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
+            if (!firstRow) {
+                frames.begin();
             }
+            encoder.writeTrailer(frames);
+            frames.end();
+            // 不足一个阈值的数据由 CopyDone 的 writeAndFlush 一起刷出
+            PostgresMessage.write(ctx, "CopyData", frames, dbInstance.logger);
         }
 
         return exportedRows;
@@ -580,7 +544,6 @@ public final class CopyProtocolHandler {
 
         DBInstance dbInstance = request.getDbInstance();
         long exportedRows = 0;
-        int pendingBytes = 0;
 
         try (CopyOutChunkReader reader =
                      new CopyOutChunkReader(ps.query(), metaData.getColumnCount())) {
@@ -589,38 +552,29 @@ public final class CopyProtocolHandler {
             CopyOutEncoder encoder = new CopyOutEncoder(metaData, copyDialect);
             sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), false);
 
+            CopyDataFrames frames = new CopyDataFrames();
             // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
             if (copyDialect.csv && copyDialect.header) {
-                encoder.encodeHeader(out);
-                pendingBytes += writeCopyData(ctx, out, dbInstance);
+                frames.begin();
+                encoder.encodeHeader(frames);
+                frames.end();
             }
 
             while (hasChunk) {
                 long chunkRows = reader.rowCount();
                 for (long row = 0; row < chunkRows; row++) {
-                    encoder.encodeChunkRow(reader, row, out);
+                    frames.begin();
+                    encoder.encodeChunkRow(reader, row, frames);
+                    frames.end();
                     exportedRows++;
-                    // chunk 路径按"填满一个 CopyData 帧"发送，而不是一行一帧：
-                    // 2048 行的块通常正好落在 64KB 左右，帧数从"每行一个"降到"每块几个"。
-                    // 用 out.size() 而不是固定行数，宽行不会把内存顶爆。
-                    if (out.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                        pendingBytes += writeCopyData(ctx, out, dbInstance);
-                        if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                            PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
-                            pendingBytes = 0;
-                        }
-                    }
+                    sendIfLarge(ctx, frames, dbInstance);
                 }
                 hasChunk = reader.nextChunk();
             }
 
-            // 最后不足一个阈值的数据也要发出去；CopyDone 的 writeAndFlush 会把它刷出。
-            if (out.size() > 0) {
-                pendingBytes += writeCopyData(ctx, out, dbInstance);
-                if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                    PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
-                    pendingBytes = 0;
-                }
+            // 不足一个阈值的数据由 CopyDone 的 writeAndFlush 一起刷出
+            if (frames.size() > 0) {
+                PostgresMessage.write(ctx, "CopyData", frames, dbInstance.logger);
             }
         }
         catch (RuntimeException runtimeException) {
@@ -643,7 +597,6 @@ public final class CopyProtocolHandler {
 
         DBInstance dbInstance = request.getDbInstance();
         long exportedRows = 0;
-        int pendingBytes = 0;
 
         try (ResultSet rs = ps.executeQuery()) {
             // 列数必须先于 CopyOutResponse 拿到（报文里就要带），
@@ -651,20 +604,23 @@ public final class CopyProtocolHandler {
             CopyOutEncoder encoder = new CopyOutEncoder(rs.getMetaData(), copyDialect);
             sendCopyOutResponse(request, ctx, out, encoder.getColumnCount(), false);
 
+            CopyDataFrames frames = new CopyDataFrames();
             // 只有 CSV 支持 HEADER（PG 语义，CopyDialect 已把关）
             if (copyDialect.csv && copyDialect.header) {
-                encoder.encodeHeader(out);
-                pendingBytes += writeCopyData(ctx, out, dbInstance);
+                frames.begin();
+                encoder.encodeHeader(frames);
+                frames.end();
             }
 
             while (rs.next()) {
-                encoder.encodeRow(rs, out);
-                pendingBytes += writeCopyData(ctx, out, dbInstance);
+                frames.begin();
+                encoder.encodeRow(rs, frames);
+                frames.end();
                 exportedRows++;
-                if (pendingBytes >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
-                    PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
-                    pendingBytes = 0;
-                }
+                sendIfLarge(ctx, frames, dbInstance);
+            }
+            if (frames.size() > 0) {
+                PostgresMessage.write(ctx, "CopyData", frames, dbInstance.logger);
             }
         }
 
@@ -720,18 +676,43 @@ public final class CopyProtocolHandler {
     }
 
     /**
-     * 把 {@code out} 里已编码好的一行包装成 {@code CopyData('d')} 报文发出。
+     * 连续存放的多个 {@code CopyData('d')} 报文，<b>一行一个</b>。
      *
-     * @return 本次写出的字节数（供调用方累计 flush 阈值）
+     * <p>psycopg3 的 {@code copy.rows()} 等客户端按"一个报文 = 一行"解析（PG 就是这样发的），
+     * 多行合成一个报文会让它们只看到第一行。报文头每行多 5 字节；写网络仍按阈值合批。</p>
      */
-    private static long writeCopyData(ChannelHandlerContext ctx, ByteArrayOutputStream out, DBInstance dbInstance)
+    private static final class CopyDataFrames extends ByteArrayOutputStream {
+        private int frameStart;
+
+        private CopyDataFrames() {
+            super(PostgresMessage.FLUSH_THRESHOLD_BYTES + 8192);
+        }
+
+        private void begin() {
+            frameStart = size();
+            write('d');
+            write(0);
+            write(0);
+            write(0);
+            write(0);
+        }
+
+        /** 回填长度（不含类型字节，含长度自身）。 */
+        private void end() {
+            int length = count - frameStart - 1;
+            buf[frameStart + 1] = (byte) (length >>> 24);
+            buf[frameStart + 2] = (byte) (length >>> 16);
+            buf[frameStart + 3] = (byte) (length >>> 8);
+            buf[frameStart + 4] = (byte) length;
+        }
+    }
+
+    private static void sendIfLarge(ChannelHandlerContext ctx, CopyDataFrames frames, DBInstance dbInstance)
             throws IOException {
-        byte[] payload = out.toByteArray();
-        out.reset();
-        out.write((byte)'d');
-        out.write(org.slackerdb.common.utils.Utils.int32ToBytes(4 + payload.length));
-        out.writeBytes(payload);
-        return PostgresMessage.write(ctx, "CopyData", out, dbInstance.logger);
+        if (frames.size() >= PostgresMessage.FLUSH_THRESHOLD_BYTES) {
+            PostgresMessage.write(ctx, "CopyData", frames, dbInstance.logger);
+            PostgresMessage.flushWithBackpressure(ctx, dbInstance.clientWriteStallMillis());
+        }
     }
 
     /** 去掉子查询文本最外层的一对圆括号（{@code (SELECT ...)} → {@code SELECT ...}）。 */
