@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * 与业务实例库分开，业务库里不再出现任何审计表。
  *
  * <ul>
- *   <li>磁盘实例：写进 {@code <data>.sys.db}，重启后仍在，ID 接着编号；</li>
+ *   <li>磁盘实例：写进 {@code <data>.sysaux.db}，重启后仍在，ID 接着编号；</li>
  *   <li>纯内存实例：写进内存系统库；</li>
  *   <li>只读实例：业务库只读，系统库可写，审计照常启用；</li>
  *   <li>DuckLake：写进独立的系统 lake（DuckLake 不支持主键和生成列）。</li>
@@ -104,7 +104,7 @@ public class AuditHistoryPlacementTest {
         }
 
         // 实例停了之后直接打开系统库文件核对
-        String file = tempDir.resolve("auditdisk.sys.db").toString();
+        String file = tempDir.resolve("auditdisk.sysaux.db").toString();
         try (Connection connection = DriverManager.getConnection("jdbc:duckdb:" + file)) {
             assertTrue(queryLong(connection,
                     "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE SQL LIKE '%first_run%'") >= 1,
@@ -167,7 +167,7 @@ public class AuditHistoryPlacementTest {
             instance.stop();
         }
 
-        String file = tempDir.resolve("auditro.sys.db").toString();
+        String file = tempDir.resolve("auditro.sysaux.db").toString();
         try (Connection connection = DriverManager.getConnection("jdbc:duckdb:" + file)) {
             assertTrue(queryLong(connection,
                     "SELECT COUNT(*) FROM main.SQL_HISTORY WHERE SQL LIKE '%ro_probe%'") >= 1);

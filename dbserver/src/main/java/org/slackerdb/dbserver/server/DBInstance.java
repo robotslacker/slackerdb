@@ -137,7 +137,15 @@ public class DBInstance {
     }
 
     /** 系统库是否已经挂载；等待密钥时 {@link #attachDatabase} 会被调用两次，系统库只挂一次。 */
-    private boolean systemDatabaseAttached = false;
+    private volatile boolean systemDatabaseAttached = false;
+
+    /** 系统库文件还不存在，推迟到第一次写入时才创建并挂载，见 {@link #ensureSystemDatabase()}。 */
+    private boolean systemDatabaseDeferred = false;
+
+    /** 推迟挂载期间保留的实例库密钥（系统库用同一把），挂载后清空。 */
+    private String systemDatabaseEncryptKey;
+
+    private final Object systemDatabaseLock = new Object();
 
     /** DuckDB 内存主 catalog 的名字，也是 fake catalog 的唯一归属地。 */
     private static final String MEMORY_CATALOG = ServerConfiguration.MEMORY_DATABASE;
@@ -893,12 +901,60 @@ public class DBInstance {
      * DuckLake 模式下元数据是一个独立的 lake，不与业务表混在一起。存放位置见
      * {@link #buildSystemAttachSql}。</p>
      *
+     * <p>懒加载：系统库是本地文件且文件还不存在时，这里只做登记，等到真的要写入时才由
+     * {@link #ensureSystemDatabase()} 创建。文件已存在则立即挂载，历史数据启动后就能查询。
+     * 内存库、网络元数据服务和 moraine（含集群，主节点要对外提供该 catalog）总是立即挂载。</p>
+     *
      * @param encryptKey 实例库的加密密钥；本地文件模式且开启加密时，系统库用同一把密钥
      */
     void attachSystemDatabase(String encryptKey) throws SQLException {
+        synchronized (systemDatabaseLock) {
+            if (systemDatabaseAttached) {
+                return;
+            }
+            File file = clusterRestMember != null || clusterRestServe != null
+                    ? null : systemLocalFile(serverConfiguration);
+            if (file != null && !file.exists()) {
+                systemDatabaseEncryptKey = encryptKey;
+                systemDatabaseDeferred = true;
+                return;
+            }
+            mountSystemDatabase(backendSysConnection, encryptKey);
+        }
+    }
+
+    /** 系统库是否已经挂载。没有挂载说明还没有写过任何元数据，读取方应当按"空"处理。 */
+    public boolean isSystemDatabaseAttached() {
+        return systemDatabaseAttached;
+    }
+
+    /**
+     * 写系统库之前调用：系统库被推迟挂载时，在这里创建并挂载；已经挂载则什么都不做。
+     *
+     * @throws SQLException 挂载失败，或实例库本身还没有挂载（加密实例在等待密钥）
+     */
+    public void ensureSystemDatabase() throws SQLException {
         if (systemDatabaseAttached) {
             return;
         }
+        synchronized (systemDatabaseLock) {
+            if (systemDatabaseAttached) {
+                return;
+            }
+            if (!systemDatabaseDeferred) {
+                throw new SQLException("System database is not available: the instance database is not mounted yet.");
+            }
+            // 用独立的自动提交连接：调用方可能在任意线程，不能动 backendSysConnection 上的事务
+            try (Connection connection = ((DuckDBConnection) backendSysConnection).duplicate()) {
+                connection.setAutoCommit(true);
+                mountSystemDatabase(connection, systemDatabaseEncryptKey);
+            }
+            systemDatabaseDeferred = false;
+            systemDatabaseEncryptKey = null;
+        }
+    }
+
+    private void mountSystemDatabase(Connection connection, String encryptKey) throws SQLException {
         String attachSql = clusterRestMember != null && serverConfiguration.isDucklakeEnabled()
                 ? buildRestAttachSql(clusterRestMember, SYSTEM_CATALOG)
                 : buildSystemAttachSql(serverConfiguration, encryptKey);
@@ -907,7 +963,7 @@ public class DBInstance {
                     + "System database falls back to memory; history and definitions will not survive a restart.",
                     serverConfiguration.getData_Dir());
         }
-        try (Statement statement = backendSysConnection.createStatement()) {
+        try (Statement statement = connection.createStatement()) {
             statement.execute(attachSql);
         }
         systemDatabaseAttached = true;
@@ -997,9 +1053,25 @@ public class DBInstance {
                 || configuration.getData_Dir().trim().equalsIgnoreCase(":memory:");
     }
 
-    /** 本地文件模式下系统库的文件：与实例库同目录，{@code <实例名>.sys.db}。 */
+    /** 本地文件模式下系统库的文件：与实例库同目录，{@code <实例名>.sysaux.db}。 */
     static File systemDatabaseFile(ServerConfiguration configuration) {
-        return new File(configuration.getData_Dir(), configuration.getData() + ".sys.db");
+        return new File(configuration.getData_Dir(), configuration.getData() + ".sysaux.db");
+    }
+
+    /**
+     * 系统库对应的本地文件（DuckLake 为本地元数据文件），据此判断系统库是否已经创建过。
+     * 内存库、网络元数据服务、moraine 以及带前缀的元数据地址（如 {@code sqlite:}）返回 null。
+     */
+    static File systemLocalFile(ServerConfiguration configuration) {
+        if (isMemoryInstance(configuration)) {
+            return null;
+        }
+        if (!configuration.isDucklakeEnabled()) {
+            return systemDatabaseFile(configuration);
+        }
+        String meta = systemDucklakeMeta(configuration.getDucklakeMeta());
+        // 至少两个字符的前缀才算协议，单个字母是 Windows 盘符
+        return meta.matches("(?s)[A-Za-z][A-Za-z0-9+.-]+:.*") ? null : new File(meta);
     }
 
     /**
@@ -1008,7 +1080,7 @@ public class DBInstance {
      * <ul>
      *   <li>没有 {@code data}，或 {@code data_dir=:memory:}：内存库，随实例消失；</li>
      *   <li>DuckLake：独立的 lake，见 {@link #systemDucklakeMeta} 与 {@link #systemDucklakePath}；</li>
-     *   <li>本地文件：{@code <data_dir>/<实例名>.sys.db}；目录不可写且文件不存在时退回内存库。</li>
+     *   <li>本地文件：{@code <data_dir>/<实例名>.sysaux.db}；目录不可写且文件不存在时退回内存库。</li>
      * </ul>
      */
     static String buildSystemAttachSql(ServerConfiguration configuration, String encryptKey) {
@@ -1741,6 +1813,7 @@ public class DBInstance {
             // 初始化SQLHistory：表建在系统库（见 attachSystemDatabase）里，与业务库分开；
             // 业务库只读时同样可用。详见 AuditHistoryWriter。
             if (serverConfiguration.getSqlHistory().equalsIgnoreCase("ON")) {
+                ensureSystemDatabase();
                 long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, systemSchema(),
                         AuditHistoryWriter.sqlHistoryDdl(systemSchema(), serverConfiguration.isDucklakeEnabled()),
                         "SQL_HISTORY");

@@ -7,12 +7,13 @@
 # 数据库名称。留空表示使用内置的内存库（名字固定为 memory，不落盘）。
 # 服务端自己的元数据（SQL_HISTORY、API_HISTORY、仪表板等定义）不放在业务库里，
 # 而是放在单独的系统库（catalog 名 sys）中：
-#   - 本地实例：<data_dir>/<data>.sys.db
+#   - 本地实例：<data_dir>/<data>.sysaux.db
 #   - 纯内存实例或未指定 data：内存系统库，随实例消失
 #   - DuckLake：独立的系统 lake。本地元数据文件 x.ducklake 对应 x_sys.ducklake，
 #     网络元数据服务使用同一服务的 slackerdb_sys 元数据 schema（设置了 ducklake_metadata_schema=X 时为
 #     slackerdb_sys_X）；数据放在 ducklake_path/_sys/
 # 系统库总是可写，业务库只读（access_mode=READ_ONLY）时同样可用。
+# 系统库是本地文件时按需创建：开启 sql_history / data_service_history，或第一次保存定义时才生成文件。
 data=
 
 # 数据文件保存路径

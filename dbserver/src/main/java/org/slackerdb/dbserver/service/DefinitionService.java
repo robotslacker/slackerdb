@@ -44,16 +44,37 @@ public class DefinitionService {
      * {@link DBInstance#systemSchema()}）。连接池里的连接默认 catalog 是 memory，必须全限定。
      */
     private final String qualifiedTable;
+    /** definitions 表是否已经确认存在。 */
+    private volatile boolean tableReady = false;
 
     public DefinitionService(DBInstance dbInstance, Javalin managementApp, Logger logger) {
         this.dbInstance = dbInstance;
         this.logger = logger;
         this.qualifiedTable = dbInstance.systemSchema() + ".definitions";
-        ensureTable();
+        try {
+            isReadable();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to prepare system definitions table: " + e.getMessage(), e);
+        }
         registerRoutes(managementApp);
     }
 
-    private void ensureTable() {
+    /**
+     * 读之前调用：系统库还没有创建（见 {@link DBInstance#ensureSystemDatabase()}）时返回 false，
+     * 表示一条定义都没有 —— 读取不应当触发系统库的创建。
+     */
+    private boolean isReadable() throws SQLException {
+        if (!dbInstance.isSystemDatabaseAttached()) {
+            return false;
+        }
+        ensureTable();
+        return true;
+    }
+
+    private synchronized void ensureTable() throws SQLException {
+        if (tableReady) {
+            return;
+        }
         // 系统库总是以读写方式挂载，业务库只读时同样可以建表、保存定义。
         //
         // 不能加 PRIMARY KEY/UNIQUE：DuckLake 模式下系统库是一个 lake，DuckLake 不支持
@@ -67,9 +88,8 @@ public class DefinitionService {
                     + "name varchar not null, "
                     + "payload varchar not null, "
                     + "updated_at varchar not null)");
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to prepare system definitions table: " + e.getMessage(), e);
         }
+        tableReady = true;
     }
 
     private void registerRoutes(Javalin managementApp) {
@@ -80,6 +100,15 @@ public class DefinitionService {
                 return;
             }
             JSONArray items = new JSONArray();
+            try {
+                if (!isReadable()) {
+                    ctx.json(Map.of("items", items));
+                    return;
+                }
+            } catch (SQLException e) {
+                serverError(ctx, e);
+                return;
+            }
             try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
                  PreparedStatement statement = connection.prepareStatement(
                          "select payload from " + qualifiedTable + " where kind = ? order by lower(name)")) {
@@ -169,6 +198,10 @@ public class DefinitionService {
                 badRequest(ctx, "Unknown definition kind or invalid id");
                 return;
             }
+            if (read(kind, id) == null) {
+                notFound(ctx, "Definition [" + kind + "/" + id + "] not found");
+                return;
+            }
             try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
                  PreparedStatement statement = connection.prepareStatement(
                          "delete from " + qualifiedTable + " where kind = ? and id = ?")) {
@@ -200,6 +233,14 @@ public class DefinitionService {
         payload.put("name", name);
         payload.put("updatedAt", updatedAt);
 
+        try {
+            // 第一次保存定义时才创建系统库
+            dbInstance.ensureSystemDatabase();
+            ensureTable();
+        } catch (SQLException e) {
+            serverError(ctx, e);
+            return;
+        }
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection()) {
             if (nameTaken(connection, kind, name, id)) {
                 conflict(ctx, "Definition name [" + name + "] already exists in " + kind);
@@ -250,6 +291,13 @@ public class DefinitionService {
     }
 
     private JSONObject read(String kind, String id) {
+        try {
+            if (!isReadable()) {
+                return null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read definition: " + e.getMessage(), e);
+        }
         try (Connection connection = dbInstance.dbDataSourcePool.getConnection();
              PreparedStatement statement = connection.prepareStatement(
                      "select payload from " + qualifiedTable + " where kind = ? and id = ?")) {

@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
  * <p>两张表都建在<b>系统库</b>里（{@link DBInstance#systemSchema()}，挂载见
  * {@link DBInstance#attachSystemDatabase}），与业务实例库分开：</p>
  * <ul>
- *   <li>磁盘实例：写进 {@code <data_dir>/<data>.sys.db}，重启后仍在；</li>
+ *   <li>磁盘实例：写进 {@code <data_dir>/<data>.sysaux.db}，重启后仍在；</li>
  *   <li>纯内存实例：写进内存系统库，随实例消失；</li>
  *   <li>DuckLake：写进独立的系统 lake；</li>
  *   <li>只读实例：系统库以读写方式挂载，审计照常启用。</li>

@@ -21,7 +21,7 @@
 
 | 实例模式 | 系统库 |
 | --- | --- |
-| 本地文件实例 | `<data_dir>/<data>.sys.db`；如加密，使用与实例库相同的密钥 |
+| 本地文件实例 | `<data_dir>/<data>.sysaux.db`；如加密，使用与实例库相同的密钥 |
 | 纯内存实例，或未指定 `data` | `ATTACH ':memory:'`，随实例消失 |
 | DuckLake，本地元数据文件 | 元数据：同目录、扩展名前加 `_sys`（`meta.ducklake` → `meta_sys.ducklake`）；数据：`<ducklake_path>/_sys/` |
 | DuckLake，网络元数据服务（quack / postgres / mysql） | 同一个服务，`METADATA_SCHEMA 'slackerdb_sys'`；数据：`<ducklake_path>/_sys/` |
@@ -34,6 +34,7 @@
 ## 挂载时机
 
 - 系统库在 `DBInstance.attachDatabase` 中挂载：实例库挂载成功后紧接着挂系统库；没有 `data` 时直接挂内存系统库。
+- 懒加载：系统库是本地文件（含 DuckLake 本地元数据文件）且文件还不存在时，启动时不创建，等到需要写入时才创建并挂载（`DBInstance.ensureSystemDatabase`）：开启 `sql_history` / `data_service_history` 时在启动阶段创建，否则在第一次保存定义时创建。创建之前 `sys` catalog 不存在，读取定义返回空。文件已存在则启动时直接挂载。内存、网络元数据服务、moraine 和集群模式仍在启动时挂载。
 - 加密实例在等待密钥期间不挂系统库，拿到密钥、挂载实例库之后再一起挂上。
 - 挂载逻辑在 `DBInstance.buildSystemAttachSql`，单元测试见 `SystemDatabaseAttachTest`。
 

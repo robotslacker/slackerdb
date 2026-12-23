@@ -10,6 +10,7 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,11 +35,11 @@ class SystemDatabaseAttachTest {
     }
 
     @Test
-    @DisplayName("Local instance → <data_dir>/<data>.sys.db, read-write even when the instance is read-only")
+    @DisplayName("Local instance → <data_dir>/<data>.sysaux.db, read-write even when the instance is read-only")
     void localFile(@TempDir Path dir) throws Exception {
         ServerConfiguration configuration = config("demo", dir.toString());
         configuration.setAccess_mode("READ_ONLY");
-        String expectedFile = new File(dir.toFile(), "demo.sys.db").getAbsolutePath();
+        String expectedFile = new File(dir.toFile(), "demo.sysaux.db").getAbsolutePath();
         String sql = DBInstance.buildSystemAttachSql(configuration, null);
         assertEquals("ATTACH '" + expectedFile + "' AS \"sys\"", sql);
         assertFalse(sql.contains("READ_ONLY"));
@@ -75,6 +76,22 @@ class SystemDatabaseAttachTest {
         assertTrue(sql.contains("DATA_PATH 's3://bucket/lake/_sys/'"), sql);
         assertTrue(sql.contains("METADATA_SCHEMA 'slackerdb_sys'"), sql);
         assertFalse(sql.contains("READ_ONLY"), sql);
+    }
+
+    @Test
+    @DisplayName("Only local files can be deferred: memory, network and prefixed metadata have no file to check")
+    void systemLocalFile() throws Exception {
+        assertNull(DBInstance.systemLocalFile(config("demo", ":memory:")));
+        assertEquals(new File("/d", "demo.sysaux.db"), DBInstance.systemLocalFile(config("demo", "/d")));
+        ServerConfiguration lake = config("lake", ":ducklake:");
+        lake.setDucklakeMeta("/data/meta.ducklake");
+        assertEquals(new File("/data/meta_sys.ducklake"), DBInstance.systemLocalFile(lake));
+        lake.setDucklakeMeta("C:/data/meta.ducklake");
+        assertEquals(new File("C:/data/meta_sys.ducklake"), DBInstance.systemLocalFile(lake));
+        for (String meta : new String[]{"quack:h:4054", "postgres:dbname=x", "sqlite:/a/meta.db", "moraine:s3://b/c"}) {
+            lake.setDucklakeMeta(meta);
+            assertNull(DBInstance.systemLocalFile(lake), meta);
+        }
     }
 
     @Test

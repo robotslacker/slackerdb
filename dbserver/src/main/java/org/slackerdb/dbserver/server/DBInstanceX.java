@@ -117,6 +117,7 @@ public class DBInstanceX {
         if (serverConfiguration.getDataServiceHistory().equalsIgnoreCase("ON")) {
             String systemSchema = this.dbInstance.systemSchema();
             try {
+                this.dbInstance.ensureSystemDatabase();
                 long maxId = AuditHistoryWriter.prepareTable(backendSysConnection, systemSchema,
                         AuditHistoryWriter.apiHistoryDdl(systemSchema, serverConfiguration.isDucklakeEnabled()),
                         "API_HISTORY");
@@ -521,11 +522,31 @@ public class DBInstanceX {
     }
 
     /**
+     * 插件目录（{@code plugins_dir}）下是否有文件名包含 {@code name} 的文件（不分大小写）。
+     * 没有放过相关文件的用户并不关心这项能力，"能力不可用"的提示对他们只是噪音。
+     */
+    static boolean pluginFileExists(String pluginsDir, String name) {
+        if (pluginsDir == null || pluginsDir.isBlank()) {
+            return false;
+        }
+        String[] files = new File(pluginsDir.trim()).list();
+        if (files == null) {
+            return false;
+        }
+        for (String file : files) {
+            if (file.toLowerCase(java.util.Locale.ROOT).contains(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 按配置装配内置调度能力。
      *
      * <ul>
      *   <li>没有配置 {@code plugin-scheduler.home} / {@code projectHome}：能力不存在，
-     *       只记一条 INFO（带上原因，便于运维判断"为什么没有"）；</li>
+     *       原因见 {@code /status}，只有插件目录下放了 scheduler 的文件才记一条 INFO；</li>
      *   <li>只读实例：同上，且**不校验**配置（只读优先于校验，建表本来就做不了）；</li>
      *   <li>配置有值但不可用：抛 {@link ServerException}，让启动失败（拒绝启动）；</li>
      *   <li>装配/启动过程失败（建表、Quartz、路由）：同样拒绝启动。</li>
@@ -536,8 +557,10 @@ public class DBInstanceX {
                 serverConfiguration.getPluginProperties(),
                 serverConfiguration.getAccess_mode().equalsIgnoreCase("READ_ONLY"));
         if (this.schedulerDisabledReason != null) {
-            this.logger.info("[SERVER][SCHEDULER  ] Scheduler capability is not available: {}",
-                    this.schedulerDisabledReason);
+            if (pluginFileExists(serverConfiguration.getPlugins_dir(), "scheduler")) {
+                this.logger.info("[SERVER][SCHEDULER  ] Scheduler capability is not available: {}",
+                        this.schedulerDisabledReason);
+            }
             return;
         }
 
@@ -598,8 +621,10 @@ public class DBInstanceX {
                 serverConfiguration.getPortX() >= 0,
                 dbInstance.isClusterMember());
         if (this.dbSyncerDisabledReason != null) {
-            this.logger.info("[SERVER][DBSYNCER   ] dbsyncer capability is not available: {}",
-                    this.dbSyncerDisabledReason);
+            if (pluginFileExists(serverConfiguration.getPlugins_dir(), "dbsyncer")) {
+                this.logger.info("[SERVER][DBSYNCER   ] dbsyncer capability is not available: {}",
+                        this.dbSyncerDisabledReason);
+            }
             registerDbSyncerDisabledStatus();
             return;
         }

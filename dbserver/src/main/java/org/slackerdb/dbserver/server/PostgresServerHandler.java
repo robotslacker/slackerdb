@@ -14,6 +14,7 @@ import org.slackerdb.dbserver.message.request.TerminateRequest;
 import org.slackerdb.dbserver.message.response.ErrorResponse;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.time.LocalDateTime;
@@ -242,10 +243,15 @@ public class PostgresServerHandler extends ChannelInboundHandlerAdapter {
         }
 
         // 获取远端的地址信息
-        // 这里从 trace 提到 warn：连接级异常意味着客户端即将看到"连接没了"，
-        // 而 INFO 级日志里什么都看不到，线上排查时无法区分"服务端关了"和"网络断了"。
-        logger.warn("[SERVER][PG PROTOCOL]: Connection {} error: {}",
-                getRemoteAddressString(ctx), cause.toString());
+        // 网络 I/O 异常（Connection reset 等）只是客户端没有正常告别就断开了，属于常态，记 trace；
+        // 其余异常是服务端处理出错，客户端即将看到"连接没了"，必须在默认日志级别下可见。
+        if (cause instanceof IOException) {
+            logger.trace("[SERVER][PG PROTOCOL]: Connection {} error: {}",
+                    getRemoteAddressString(ctx), cause.toString());
+        } else {
+            logger.warn("[SERVER][PG PROTOCOL]: Connection {} error: {}",
+                    getRemoteAddressString(ctx), cause.toString());
+        }
 
         // **关闭之前先尽力回一个错误**。
         //
