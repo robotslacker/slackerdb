@@ -142,7 +142,7 @@ SlackerDB also supports ODBC and Python connections via the same PostgreSQL wire
 
 PostgreSQL can attach SlackerDB as a foreign server through its bundled `postgres_fdw` extension, and then query and write SlackerDB tables like local ones.
 
-Everything below was tested with PostgreSQL 18.7 connected directly to dbserver. On DuckLake storage only import, batch insert, queries, pushed-down updates and deletes, rollback, `ANALYZE` and `TRUNCATE` were checked. Other PostgreSQL versions and connections through dbproxy have not been tested.
+Everything below was tested with PostgreSQL 18.7. On DuckLake storage only import, batch insert, queries, pushed-down updates and deletes, rollback, `ANALYZE` and `TRUNCATE` were checked. Other PostgreSQL versions have not been tested.
 
 ==== Example
 
@@ -163,7 +163,7 @@ CREATE FOREIGN TABLE orders (id integer, amount numeric(18,4))
   SERVER sdb OPTIONS (schema_name 'main', table_name 'orders');
 ----
 
-* `dbname` is the SlackerDB instance name (`--data fdwdb`), not a PostgreSQL-style database name.
+* `dbname` is the SlackerDB instance name (`--data fdwdb`), not a PostgreSQL-style database name. Through dbproxy, use the alias defined in the proxy.
 * `fetch_size` (default 100) and `batch_size` (default 1) set the number of rows per round trip. Raise them for large reads and writes.
 * Leave `use_remote_estimate` off, which is the default. DuckDB's `EXPLAIN` output is not in PostgreSQL's format, so queries fail when it is on.
 

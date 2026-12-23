@@ -193,8 +193,12 @@ public class PostgresProxyServer {
             // 其他消息一律不回
             while (in.readableBytes() > 0) {
                 // 处理"前导报文"（没有消息类型字节，位于连接最开头）：
-                //   SSLRequest / CancelRequest / StartupMessage
-                if (lastRequestCommand == null || lastRequestCommand.isEmpty()) {
+                //   SSLRequest / GSSENCRequest / CancelRequest / StartupMessage
+                //
+                // 加密协商（SSLRequest / GSSENCRequest）被拒绝后，下一个报文仍是前导报文，不一定是启动包：
+                // libpq 17+ 的取消连接会先协商再发 CancelRequest，也可能 GSS、SSL 各协商一次。
+                if (lastRequestCommand == null || lastRequestCommand.isEmpty()
+                        || lastRequestCommand.equals(SSLRequest.class.getSimpleName())) {
                     // 等待网络请求发送完毕，SSLRequest
                     if (in.readableBytes() < 8) {
                         return;
@@ -205,7 +209,8 @@ public class PostgresProxyServer {
                     in.readBytes(data);
 
                     // 处理消息
-                    if (Arrays.equals(data, SSLRequest.SSLRequestHeader))
+                    if (Arrays.equals(data, SSLRequest.SSLRequestHeader)
+                            || Arrays.equals(data, SSLRequest.GSSENCRequestHeader))
                     {
                         SSLRequest sslRequest = new SSLRequest(null);
                         sslRequest.decode(data);
@@ -214,6 +219,7 @@ public class PostgresProxyServer {
                         // 标记当前步骤
                         lastRequestCommand = SSLRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
+                        continue;
                     }
                     else if (Arrays.equals(data, CancelRequest.CancelRequestHeader))
                     {

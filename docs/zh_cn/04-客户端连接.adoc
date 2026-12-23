@@ -138,7 +138,7 @@ SlackerDB 还通过相同的 PostgreSQL 线路协议支持 ODBC 和 Python 连�
 
 PostgreSQL 可以用自带的 `postgres_fdw` 扩展把 SlackerDB 挂成外部服务器，像本地表一样查询和写入。
 
-以下结论用 PostgreSQL 18.7 直连 dbserver 实测得出。DuckLake 存储只验证了导入、批量写入、查询、可下推的更新和删除、回滚、`ANALYZE` 与 `TRUNCATE`。其他 PostgreSQL 版本以及经 dbproxy 转发未测试。
+以下结论用 PostgreSQL 18.7 实测得出。DuckLake 存储只验证了导入、批量写入、查询、可下推的更新和删除、回滚、`ANALYZE` 与 `TRUNCATE`。其他 PostgreSQL 版本未测试。
 
 ==== 配置示例
 
@@ -159,7 +159,7 @@ CREATE FOREIGN TABLE orders (id integer, amount numeric(18,4))
   SERVER sdb OPTIONS (schema_name 'main', table_name 'orders');
 ----
 
-* `dbname` 是 SlackerDB 的实例名（`--data fdwdb`），不是 PostgreSQL 意义上的库名。
+* `dbname` 是 SlackerDB 的实例名（`--data fdwdb`），不是 PostgreSQL 意义上的库名；经 dbproxy 连接时填代理里的别名。
 * `fetch_size`（默认 100）和 `batch_size`（默认 1）决定每次往返的行数，大量读写时应当调大。
 * `use_remote_estimate` 保持默认的关闭：DuckDB 的 `EXPLAIN` 输出不是 PostgreSQL 的格式，打开后查询会报错。
 

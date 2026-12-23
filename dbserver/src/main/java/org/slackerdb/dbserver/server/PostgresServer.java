@@ -303,7 +303,11 @@ public class PostgresServer {
             while (in.readableBytes() > 0) {
                 // 处理"前导报文"（没有消息类型字节，位于连接最开头）：
                 //   SSLRequest / CancelRequest / AdminClient 握手 / StartupMessage
-                if (lastRequestCommand == null || lastRequestCommand.isEmpty()) {
+                //
+                // 加密协商（SSLRequest / GSSENCRequest）被拒绝后，下一个报文仍是前导报文，不一定是启动包：
+                // libpq 17+ 的取消连接会先协商再发 CancelRequest，也可能 GSS、SSL 各协商一次。
+                if (lastRequestCommand == null || lastRequestCommand.isEmpty()
+                        || lastRequestCommand.equals(SSLRequest.class.getSimpleName())) {
                     // 等待网络请求发送完毕，SSLRequest
                     if (in.readableBytes() < 8) {
                         return;
@@ -323,6 +327,7 @@ public class PostgresServer {
                         // 标记当前步骤
                         lastRequestCommand = SSLRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
+                        continue;
                     }
                     else if (Arrays.equals(data, GSSENC_REQUEST_HEADER))
                     {
@@ -335,9 +340,10 @@ public class PostgresServer {
                         SSLRequest gssEncReject = new SSLRequest(dbInstance);
                         pushMsgObject(out, gssEncReject);
 
-                        // 与 SSLRequest 同一状态：下一个报文仍按 StartupMessage 解析
+                        // 与 SSLRequest 同一状态：下一个仍是前导报文
                         lastRequestCommand = SSLRequest.class.getSimpleName();
                         ctx.channel().attr(AttributeKey.valueOf("SessionLastRequestCommand")).set(lastRequestCommand);
+                        continue;
                     }
                     else if (Arrays.equals(data, AdminClientRequest.AdminClientRequestHeader))
                     {

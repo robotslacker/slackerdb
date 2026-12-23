@@ -232,6 +232,82 @@ public class CancelTest {
                 : "会话关闭后取消路由未摘除，残留 " + proxyInstance.cancelRouter.size() + " 条";
     }
 
+    /** 加密协商请求：Int32(8) | Int32(code)；服务端必须回单个字节 'N'。 */
+    private static void negotiate(Socket socket, int code) throws Exception {
+        byte[] frame = new byte[8];
+        System.arraycopy(Utils.int32ToBytes(8), 0, frame, 0, 4);
+        System.arraycopy(Utils.int32ToBytes(code), 0, frame, 4, 4);
+        socket.getOutputStream().write(frame);
+        socket.getOutputStream().flush();
+        int answer = socket.getInputStream().read();
+        assert answer == 'N' : "协商请求 " + code + " 应回 'N'，实际=" + answer;
+    }
+
+    /**
+     * libpq 17+（psql、postgres_fdw）取消前会先做加密协商，再在同一条连接上发取消报文。
+     * 修复前取消报文被当成启动包拒绝，目标查询一直跑到底。
+     */
+    @Test
+    void cancelAfterEncryptionNegotiationInterruptsQuery() throws Exception {
+        final int ssl = 80877103;
+        final int gss = 80877104;
+        for (int[] codes : new int[][]{{ssl}, {gss}, {gss, ssl}}) {
+            String scene = java.util.Arrays.toString(codes);
+            try (Connection target = connect("mem1");
+                 Statement targetStmt = target.createStatement()) {
+                int targetPid = target.unwrap(org.postgresql.PGConnection.class).getBackendPID();
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                Thread queryThread = new Thread(() -> {
+                    try (ResultSet rs = targetStmt.executeQuery(longQuery())) {
+                        rs.next();
+                    }
+                    catch (Throwable t) {
+                        failure.set(t);
+                    }
+                }, "negotiated-cancel-target");
+                queryThread.start();
+                Thread.sleep(1_000);
+                assert queryThread.isAlive() : "目标查询结束太快，用例无效";
+
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("127.0.0.1", proxyPort), 5_000);
+                    socket.setSoTimeout(10_000);
+                    for (int code : codes) {
+                        negotiate(socket, code);
+                    }
+                    socket.getOutputStream().write(cancelFrame(targetPid, 5678));
+                    socket.getOutputStream().flush();
+                    assert socket.getInputStream().read() == -1 : scene + "：取消不应收到任何响应字节";
+                }
+
+                queryThread.join(CANCEL_BUDGET_MS);
+                assert !queryThread.isAlive() : scene + "：协商之后的取消无效，查询仍在执行";
+                assert failure.get() instanceof SQLException e && isCancelError(e)
+                        : scene + "：异常不是[语句被取消]：" + failure.get();
+            }
+        }
+    }
+
+    /** 协商被拒之后，普通启动包仍然能连上（GSS 协商在修复前会收到"别名不存在"）。 */
+    @Test
+    void startupAfterEncryptionNegotiation() throws Exception {
+        for (int[] codes : new int[][]{{80877103}, {80877104}, {80877104, 80877103}}) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", proxyPort), 5_000);
+                socket.setSoTimeout(5_000);
+                for (int code : codes) {
+                    negotiate(socket, code);
+                }
+                socket.getOutputStream().write(startupPacket("test", "mem1"));
+                socket.getOutputStream().flush();
+                byte[] frame = readFrame(socket.getInputStream());
+                assert frame != null && frame[0] == 'R'
+                        : java.util.Arrays.toString(codes) + "：期望认证报文 'R'，实际="
+                                + (frame == null ? "EOF" : (char) frame[0]);
+            }
+        }
+    }
+
     /**
      * {@code setQueryTimeout} 在代理后必须生效（底层等价于定时取消）。
      * 这条用例直接验收"代理后超时完全失效"的原始问题。
