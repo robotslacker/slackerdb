@@ -11,6 +11,7 @@ import org.slackerdb.dbserver.server.DBInstance;
 import org.slackerdb.dbserver.server.DBSession;
 import org.slackerdb.dbserver.server.ServerCursor;
 
+import java.util.Arrays;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.sql.ParameterMetaData;
@@ -352,28 +353,34 @@ public final class DescribeHandler {
     private static int[] resolveParameterTypeOids(ParsedStatement parsedStatement,
                                                   int[] declaredParameterTypeOids,
                                                   DBInstance dbInstance) {
-        if (declaredParameterTypeOids != null && declaredParameterTypeOids.length > 0) {
-            // 客户端声明了类型：原样回填（0 表示该参数由服务端推断，驱动可接受）
-            return declaredParameterTypeOids.clone();
-        }
+        int[] declared = declaredParameterTypeOids == null ? new int[0] : declaredParameterTypeOids;
         if (parsedStatement == null || parsedStatement.preparedStatement == null) {
-            return new int[0];
+            return declared.clone();
         }
         try {
             ParameterMetaData parameterMetaData = parsedStatement.preparedStatement.getParameterMetaData();
-            if (parameterMetaData == null) {
-                return new int[0];
-            }
-            int count = parameterMetaData.getParameterCount();
-            int[] oids = new int[count];
+            int count = parameterMetaData == null ? 0 : parameterMetaData.getParameterCount();
+            int[] oids = Arrays.copyOf(declared, Math.max(declared.length, count));
             for (int i = 0; i < count; i++) {
-                oids[i] = PgTypeOids.fromJdbcType(parameterMetaData.getParameterType(i + 1));
+                if (oids[i] == 0) {
+                    oids[i] = PgTypeOids.fromJdbcType(parameterMetaData.getParameterType(i + 1));
+                }
             }
             return oids;
         }
         catch (Exception e) {
             dbInstance.logger.debug("[SERVER][DESCRIBE   ] Unable to read parameter metadata: {}", e.getMessage());
-            return new int[0];
+            return declared.clone();
+        }
+    }
+
+    /** DuckDB 推断的参数类型；推断不出来返回 0。 */
+    public static int inferredParameterTypeOid(PreparedStatement preparedStatement, int parameterIndex) {
+        try {
+            return PgTypeOids.fromJdbcType(preparedStatement.getParameterMetaData().getParameterType(parameterIndex));
+        }
+        catch (SQLException | RuntimeException e) {
+            return 0;
         }
     }
 }

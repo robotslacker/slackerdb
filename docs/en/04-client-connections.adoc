@@ -133,9 +133,114 @@ Database -> Driver Manager -> New
    URL template:  jdbc:slackerdb://{host}:{port}/[{database}]
 ....
 
-=== ODBC
+[[odbc-clients]]
+=== ODBC (unixODBC + psqlODBC)
 
-SlackerDB speaks the PostgreSQL wire protocol, so the PostgreSQL ODBC driver can connect to it. See the driver's own documentation for setup.
+Use psqlODBC, the PostgreSQL ODBC driver, as it is. Connecting to dbserver directly and going through dbproxy work the same way and give the same results.
+
+Everything below was tested on macOS with unixODBC 2.3.14, psqlODBC 18.00.0009 (the Unicode build, `psqlodbcw.so`) and pyodbc 5.3.0. The Windows driver manager has not been tested.
+
+[source,bash]
+----
+apt install unixodbc odbc-postgresql     # Debian / Ubuntu
+brew install psqlodbc                    # macOS, also installs unixODBC
+odbcinst -j                              # shows where the configuration files are
+----
+
+==== Configuration
+
+`odbcinst.ini` registers the driver. Set `Driver` to the actual path of `psqlodbcw.so` (`/opt/homebrew/lib/psqlodbcw.so` on macOS):
+
+[source,ini]
+----
+[PostgreSQL]
+Description = psqlODBC
+Driver      = /usr/lib/x86_64-linux-gnu/odbc/psqlodbcw.so
+----
+
+`odbc.ini` registers the data source:
+
+[source,ini]
+----
+[slackerdb]
+Driver      = PostgreSQL
+Servername  = 127.0.0.1
+Port        = 5432
+Database    = mydb
+Username    = main
+Password    = main
+Protocol    = 7.4-0
+BoolsAsChar = 0
+----
+
+* `Protocol = 7.4-0` is **required**. By default the driver creates a savepoint before every statement, which SlackerDB does not support, so in manual-commit mode the very first statement fails. Do not use `7.4-1`: after an error the driver rolls back by itself, the following statements run in a new transaction and commit normally, and only the second half of your work is saved.
+* `BoolsAsChar = 0` returns boolean columns as booleans instead of the strings `1` / `0`.
+
+Without a data source, put the same options in the connection string, where the server, user and password use their short names:
+
+....
+DRIVER=PostgreSQL;SERVER=127.0.0.1;PORT=5432;DATABASE=mydb;UID=main;PWD=main;Protocol=7.4-0;BoolsAsChar=0
+....
+
+==== Examples
+
+Check the connection with `isql`:
+
+[source,bash]
+----
+echo "select 1" | isql -v slackerdb
+----
+
+Python (`pip install pyodbc`):
+
+[source,python]
+----
+import pyodbc
+
+conn = pyodbc.connect("DSN=slackerdb")      # manual commit by default
+cur = conn.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS odbc_demo (id INTEGER, name VARCHAR, data BLOB)")
+cur.execute("INSERT INTO odbc_demo VALUES (?, ?, ?)", 1, "apple", b"\x00\xff")
+cur.fast_executemany = True                 # send parameters in bulk
+cur.executemany("INSERT INTO odbc_demo (id, name) VALUES (?, ?)", [(2, "pear"), (3, None)])
+conn.commit()
+
+for row in cur.execute("SELECT id, name FROM odbc_demo WHERE id >= ? ORDER BY id", 2):
+    print(row.id, row.name)
+print([c.column_name for c in cur.columns(table="odbc_demo")])
+conn.close()
+----
+
+==== Large results
+
+By default the driver reads the whole result into client memory. For large results add `UseDeclareFetch=1;Fetch=10000`, which fetches only `Fetch` rows at a time. Note that:
+
+* Rows can only be read forward; scrollable cursors do not work.
+* `WHERE blob_column = ?` finds no rows when comparing binary content.
+* In autocommit mode the result is first held in server memory; manual-commit mode does not have this cost.
+
+==== What works
+
+[cols="1,3"]
+|===
+| Area | Verified
+
+| Transactions | Commit, rollback, autocommit, isolation level settings; after an error, roll back and keep using the connection
+| Queries | Parameter binding, `SQLDescribeParam`, `RETURNING`, `ON CONFLICT DO UPDATE`, multiple statements and result sets, ODBC escape syntax (`{fn ...}`, `{d ...}`, `{ts ...}`, `{oj ...}`, `{? = call ...}`), `SQLCancel`
+| Bulk | Parameter arrays, row arrays, writing and reading large values in pieces
+| Cursors | Scrolling with static and keyset cursors (default settings); the driver uses a keyset cursor when a dynamic one is requested
+| Types | Integers, floats, `DECIMAL`, booleans, text, `BLOB`, dates and times (microseconds), `UUID`; `INTERVAL`, JSON, arrays and `BIT` are returned as strings
+| Catalog functions | `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, `SQLProcedures`, `SQLProcedureColumns`, `SQLGetTypeInfo`
+|===
+
+==== Limits
+
+* No savepoints.
+* The query timeout (`SQL_ATTR_QUERY_TIMEOUT`) has no effect, because `statement_timeout` is accepted but not enforced. Use `SQLCancel` to interrupt a statement.
+* Data cannot be changed through a cursor: `SQLSetPos`, `SQLBulkOperations` and `WHERE CURRENT OF` do not work. Use ordinary `UPDATE` / `DELETE` / `INSERT` statements.
+* Do not set `UseServerSidePrepare=0` when writing `BLOB` values: the stored content is wrong and no error is raised.
+* Expressions whose parameter type cannot be inferred, such as `SELECT ? + 1`, fail; write the type, for example `SELECT ?::INTEGER + 1`.
+* `SQLSpecialColumns` reports an `xmin` column that SlackerDB does not have, so it cannot be used to detect changed rows.
 
 [[python-clients]]
 === Python (psycopg2 / psycopg3)

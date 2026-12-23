@@ -70,6 +70,12 @@ public final class RowEncoder {
      * 值却走未识别分支"的组合，并且每次查询都刷一条 WARN 把真问题淹掉。</p>
      */
     public static final int T_VARCHAR = 4;
+
+    /**
+     * 按 {@code int2vector}（oid 22，文本为空格分隔的数字）声明的列。DuckDB 没有这个类型，
+     * 由 {@code SQLReplacer} 改写 psqlODBC 的 SQLStatistics 查询时用列名标出：驱动只认这个 oid。
+     */
+    static final String INT2VECTOR_COLUMN = "slackerdb_int2vector";
     /** DATE：二进制 4 字节（距 2000-01-01 的天数）/ 文本 ISO yyyy-MM-dd */
     public static final int T_DATE = 5;
     /** BOOLEAN：二进制 1 字节 / 文本 't' | 'f' */
@@ -190,7 +196,8 @@ public final class RowEncoder {
             // 因此按协议允许的方式留 0（PG 对表达式列同样发 0）。
             field.objectIdOfTable = 0;
             field.attributeNumberOfColumn = 0;
-            field.dataTypeId = PostgresTypeOids.getTypeOidFromTypeName(columnTypeName);
+            field.dataTypeId = INT2VECTOR_COLUMN.equals(field.name)
+                    ? 22 : PostgresTypeOids.getTypeOidFromTypeName(columnTypeName);
             // typeSize 是 pg_type.typlen（定长类型的内部宽度），变长类型一律 -1。
             // 改造前这里写的是 (short) 2147483647（线上即 0xFFFF/-1）：变长类型碰巧对了，
             // 但 bool/int2/int4/int8/float/date/time/uuid… 这些定长类型也全被报成 -1。

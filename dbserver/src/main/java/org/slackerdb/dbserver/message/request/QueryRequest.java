@@ -702,6 +702,29 @@ public class QueryRequest  extends PostgresRequest {
                 continue;
             }
 
+            // 游标语句同样不能交给 DuckDB。psqlODBC 的 UseDeclareFetch 把
+            // BEGIN; DECLARE ... CURSOR ...; FETCH ... 放在一条消息里发。
+            if (session.getTransactionState() != DBSession.TransactionState.FAILED
+                    && CursorSql.isCursorStatement(statement.sql())) {
+                session.executingSQL = statement.sql();
+                CursorHandler.CursorResult cursorResult = CursorHandler.handle(
+                        this.dbInstance, ctx, request, out, session, statement.sql(), RowEncoder.ALL_TEXT, true);
+                if (cursorResult.isError()) {
+                    session.markTransactionFailed();
+                    ErrorResponse cursorError = new ErrorResponse(this.dbInstance);
+                    cursorError.setErrorFile("QueryRequest");
+                    cursorError.setErrorResponse(cursorResult.sqlState(), cursorResult.errorMessage());
+                    cursorError.process(ctx, request, out);
+                    PostgresMessage.writeAndFlush(ctx, ErrorResponse.class.getSimpleName(), out,
+                            this.dbInstance.logger);
+                    // 出错后丢弃本条消息的其余语句（PG 语义）。接着执行 FETCH 只会再报一次 25P02，
+                    // 而 psqlODBC 取最后一个错误，真正的原因就看不到了。
+                    break;
+                }
+                totalRows += cursorResult.rows();
+                continue;
+            }
+
             String statementSql = SQLReplacer.replaceSQL(this.dbInstance, statement.sql());
             // catalog introspection 的未限定名（pg_namespace/pg_attribute）需要额外指到
             // fake catalog；SQLReplacer 的 REGEX 规则是整串匹配，做不到语句中间的裸表名替换。

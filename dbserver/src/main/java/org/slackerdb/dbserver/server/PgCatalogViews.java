@@ -84,31 +84,6 @@ final class PgCatalogViews {
         return List.of(
                 typeOidMacro(),
 
-                // DuckDB 的数组/STRUCT/TINYINT 等列在原生 pg_attribute 里是 PG 没有的 oid，
-                // JOIN pg_type 时整列消失；DECIMAL 的 typmod 也要换成 PG 编码
-                // ((precision << 16) | scale) + 4，否则客户端会算出 (0, 9998) 这种精度。
-                // VARCHAR 不带长度（DuckDB 不保存），typmod 为 -1。
-                """
-                create or replace view duck_catalog.pg_attribute as
-                select a.* replace (
-                    case when c.data_type is null then a.atttypid
-                         else memory.duck_catalog.slackerdb_type_oid(c.data_type) end as atttypid,
-                    case when c.data_type like 'DECIMAL(%)'
-                         then ((c.numeric_precision::integer << 16) | c.numeric_scale::integer) + 4
-                         else -1 end as atttypmod,
-                    case when c.data_type like '%[]'
-                              and memory.duck_catalog.slackerdb_type_oid(c.data_type) <> 1043
-                         then 1 else 0 end as attndims,
-                    case when g.is_generated = 'ALWAYS' then 's' else '' end as attgenerated
-                )
-                from pg_catalog.pg_attribute a
-                left join duckdb_columns() c
-                       on c.table_oid = a.attrelid and c.column_index = a.attnum
-                left join information_schema.columns g
-                       on g.table_catalog = c.database_name and g.table_schema = c.schema_name
-                      and g.table_name = c.table_name and g.column_name = c.column_name
-                """,
-
                 // 主键/唯一约束在 PG 里有同名索引，DuckDB 不把它列进 pg_class。
                 """
                 create or replace view duck_catalog.pg_class as
@@ -157,6 +132,43 @@ final class PgCatalogViews {
                        list_transform(indkey, lambda x: 0)::integer[] as indoption,
                        null::varchar as indexprs, null::varchar as indpred
                 from keys
+                """,
+
+                // DuckDB 的数组/STRUCT/TINYINT 等列在原生 pg_attribute 里是 PG 没有的 oid，
+                // JOIN pg_type 时整列消失；DECIMAL 的 typmod 也要换成 PG 编码
+                // ((precision << 16) | scale) + 4，否则客户端会算出 (0, 9998) 这种精度。
+                // VARCHAR 不带长度（DuckDB 不保存），typmod 为 -1。
+                // 索引在 PG 里也有自己的列（attrelid = 索引 oid），psqlODBC 的 SQLPrimaryKeys 靠它取键的顺序。
+                """
+                create or replace view duck_catalog.pg_attribute as
+                select a.* replace (
+                    case when c.data_type is null then a.atttypid
+                         else memory.duck_catalog.slackerdb_type_oid(c.data_type) end as atttypid,
+                    case when c.data_type like 'DECIMAL(%)'
+                         then ((c.numeric_precision::integer << 16) | c.numeric_scale::integer) + 4
+                         else -1 end as atttypmod,
+                    case when c.data_type like '%[]'
+                              and memory.duck_catalog.slackerdb_type_oid(c.data_type) <> 1043
+                         then 1 else 0 end as attndims,
+                    case when g.is_generated = 'ALWAYS' then 's' else '' end as attgenerated
+                )
+                from pg_catalog.pg_attribute a
+                left join duckdb_columns() c
+                       on c.table_oid = a.attrelid and c.column_index = a.attnum
+                left join information_schema.columns g
+                       on g.table_catalog = c.database_name and g.table_schema = c.schema_name
+                      and g.table_name = c.table_name and g.column_name = c.column_name
+                union all by name
+                select x.indexrelid as attrelid, coalesce(c.column_name, 'expr') as attname,
+                       case when c.data_type is null then 25
+                            else memory.duck_catalog.slackerdb_type_oid(c.data_type) end as atttypid,
+                       -1 as attlen, x.position::integer as attnum, -1 as atttypmod, 0 as attndims,
+                       false as attnotnull, false as atthasdef, '' as attidentity, '' as attgenerated,
+                       false as attisdropped, true as attislocal, 0 as attinhcount
+                from (select indexrelid, indrelid, unnest(indkey) as key,
+                             generate_subscripts(indkey, 1) as position
+                      from memory.duck_catalog.pg_index) x
+                left join duckdb_columns() c on c.table_oid = x.indrelid and c.column_index = x.key
                 """,
 
                 // DuckDB 不允许跨 schema 的外键，被引用表按"同库同 schema + 表名"解析即可。
@@ -267,6 +279,10 @@ final class PgCatalogViews {
                 """
                 create or replace macro duck_catalog._pg_expandarray(a) as
                     unnest(list_transform(a, lambda x, i: {'x': x, 'n': i}))
+                """,
+                """
+                create or replace macro duck_catalog.array_lower(a, dimension) as
+                    case when dimension = 1 and len(a) > 0 then 1 end
                 """,
                 // adbin / indpred 在这里本来就是文本。psql、DBeaver 用三参形式。
                 """

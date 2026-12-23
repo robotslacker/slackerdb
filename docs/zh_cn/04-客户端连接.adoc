@@ -129,9 +129,114 @@ Database -> Driver Manager -> New
    URL template:  jdbc:slackerdb://{host}:{port}/[{database}]
 ....
 
-=== ODBC
+[[odbc-clients]]
+=== ODBC（unixODBC + psqlODBC）
 
-SlackerDB 使用 PostgreSQL 线路协议，可以用 PostgreSQL 的 ODBC 驱动连接，设置方法见驱动自己的文档。
+直接使用 PostgreSQL 的 ODBC 驱动 psqlODBC。连接 dbserver 和经 dbproxy 转发，用法与结果相同。
+
+以下结论用 unixODBC 2.3.14、psqlODBC 18.00.0009（Unicode 版 `psqlodbcw.so`）、pyodbc 5.3.0 在 macOS 上实测得出。Windows 的驱动管理器未测试。
+
+[source,bash]
+----
+apt install unixodbc odbc-postgresql     # Debian / Ubuntu
+brew install psqlodbc                    # macOS，会同时安装 unixODBC
+odbcinst -j                              # 查看配置文件的位置
+----
+
+==== 配置
+
+`odbcinst.ini`，登记驱动。`Driver` 写 `psqlodbcw.so` 的实际路径（macOS 上是 `/opt/homebrew/lib/psqlodbcw.so`）：
+
+[source,ini]
+----
+[PostgreSQL]
+Description = psqlODBC
+Driver      = /usr/lib/x86_64-linux-gnu/odbc/psqlodbcw.so
+----
+
+`odbc.ini`，登记数据源：
+
+[source,ini]
+----
+[slackerdb]
+Driver      = PostgreSQL
+Servername  = 127.0.0.1
+Port        = 5432
+Database    = mydb
+Username    = main
+Password    = main
+Protocol    = 7.4-0
+BoolsAsChar = 0
+----
+
+* `Protocol = 7.4-0` **必须设置**。驱动默认在每条语句前建保存点，SlackerDB 不支持，手动提交模式下第一条语句就会报错。不要用 `7.4-1`：语句出错后驱动会自动回滚，后面的语句进入新事务并照常提交，结果只写入了后半部分。
+* `BoolsAsChar = 0` 让布尔列按布尔类型返回，否则返回字符串 `1` / `0`。
+
+不用数据源时，把这些选项写进连接串，此时服务器、用户和密码用短名字：
+
+....
+DRIVER=PostgreSQL;SERVER=127.0.0.1;PORT=5432;DATABASE=mydb;UID=main;PWD=main;Protocol=7.4-0;BoolsAsChar=0
+....
+
+==== 示例
+
+用 `isql` 检查连接：
+
+[source,bash]
+----
+echo "select 1" | isql -v slackerdb
+----
+
+Python（`pip install pyodbc`）：
+
+[source,python]
+----
+import pyodbc
+
+conn = pyodbc.connect("DSN=slackerdb")      # 默认手动提交
+cur = conn.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS odbc_demo (id INTEGER, name VARCHAR, data BLOB)")
+cur.execute("INSERT INTO odbc_demo VALUES (?, ?, ?)", 1, "apple", b"\x00\xff")
+cur.fast_executemany = True                 # 批量发送参数
+cur.executemany("INSERT INTO odbc_demo (id, name) VALUES (?, ?)", [(2, "pear"), (3, None)])
+conn.commit()
+
+for row in cur.execute("SELECT id, name FROM odbc_demo WHERE id >= ? ORDER BY id", 2):
+    print(row.id, row.name)
+print([c.column_name for c in cur.columns(table="odbc_demo")])
+conn.close()
+----
+
+==== 大结果集
+
+驱动默认把整个结果读进客户端内存。结果很大时加上 `UseDeclareFetch=1;Fetch=10000`，每次只取 `Fetch` 行。使用时注意：
+
+* 只能向前读，不能用滚动游标。
+* 用 `WHERE blob列 = ?` 按二进制内容查询时匹配不到。
+* 自动提交模式下，结果会先保存在服务器内存里；手动提交模式没有这个开销。
+
+==== 支持情况
+
+[cols="1,3"]
+|===
+| 类别 | 已验证
+
+| 事务 | 提交、回滚、自动提交、隔离级别设置；出错后回滚即可继续使用连接
+| 查询 | 参数绑定、`SQLDescribeParam`、`RETURNING`、`ON CONFLICT DO UPDATE`、多条语句与多结果集、ODBC 转义语法（`{fn ...}`、`{d ...}`、`{ts ...}`、`{oj ...}`、`{? = call ...}`）、`SQLCancel`
+| 批量 | 参数数组、行数组、大字段分段写入和读取
+| 游标 | 静态、键集游标的滚动读取（默认设置下）；申请动态游标时，驱动改用键集游标
+| 类型 | 整数、浮点、`DECIMAL`、布尔、文本、`BLOB`、日期时间（微秒）、`UUID`；`INTERVAL`、JSON、数组、`BIT` 返回字符串
+| 目录函数 | `SQLTables`、`SQLColumns`、`SQLPrimaryKeys`、`SQLForeignKeys`、`SQLStatistics`、`SQLProcedures`、`SQLProcedureColumns`、`SQLGetTypeInfo`
+|===
+
+==== 限制
+
+* 不支持保存点。
+* 查询超时（`SQL_ATTR_QUERY_TIMEOUT`）不生效，因为 `statement_timeout` 目前只接受、不执行。需要中断时用 `SQLCancel`。
+* 不能通过游标修改数据：`SQLSetPos`、`SQLBulkOperations` 和 `WHERE CURRENT OF` 都不可用，请用普通的 `UPDATE` / `DELETE` / `INSERT`。
+* 写入 `BLOB` 时不要设置 `UseServerSidePrepare=0`，否则写入的内容是错的，而且不报错。
+* `SELECT ? + 1` 这类推断不出参数类型的表达式会报错，需要写明类型，例如 `SELECT ?::INTEGER + 1`。
+* `SQLSpecialColumns` 会报告 `xmin` 列，但 SlackerDB 没有这个列，不能用它判断行是否被改过。
 
 [[python-clients]]
 === Python（psycopg2 / psycopg3）

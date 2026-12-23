@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.BindComplete;
 import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.DescribeHandler;
 import org.slackerdb.dbserver.sql.PgLiterals;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
@@ -399,6 +400,14 @@ public class BindRequest extends PostgresRequest {
                 }
                 bindTextParameter(preparedStatement, i + 1, text, effectiveTypeName, sql);
             } else {
+                if (declaredTypeOid == 0) {
+                    // PG 语义：没声明的参数按服务端推断的类型解码（psqlODBC 写 BLOB 就是这样发的），
+                    // 与 ParameterDescription 回给客户端的类型同源。推断不出来才当文本。
+                    declaredTypeOid = DescribeHandler.inferredParameterTypeOid(preparedStatement, i + 1);
+                    if (declaredTypeOid != 0) {
+                        columnTypeName = declaredTypeName(dbInstance, declaredTypeOid);
+                    }
+                }
                 // Binary mode：按 PG 的二进制格式解码。
                 // 这里再兜一层 RuntimeException：畸形载荷可能触发下标越界/数值溢出/
                 // 时间域越界（DateTimeException）等未检查异常，让它们逃逸到 Netty 会

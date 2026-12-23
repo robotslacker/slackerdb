@@ -62,6 +62,19 @@ class PlSqlDetectorTest {
         assertEquals("SQL", kind(PlSqlDetector.analyze("BEGIN READ ONLY;")));
     }
 
+    /** SQL 的 DECLARE CURSOR 与无包装块的声明段写法相同，靠后面有没有 BEGIN 块区分。 */
+    @Test
+    void declareCursorIsSqlUnlessABlockFollows() {
+        PlSqlScript script = PlSqlDetector.analyze(
+                "BEGIN;declare \"C1\" cursor with hold for select 1 ;fetch 100 in \"C1\"");
+        assertEquals(3, script.statements().size());
+        script.statements().forEach(statement -> assertEquals(PlSqlStatement.Kind.SQL, statement.kind()));
+        PlSqlDetector.analyze("declare c no scroll cursor for select 1; fetch all from c; commit").statements()
+                .forEach(statement -> assertEquals(PlSqlStatement.Kind.SQL, statement.kind()));
+        assertEquals("BLOCK", kind(PlSqlDetector.analyze(
+                "declare c cursor for select 1; x integer; begin open c; close c; end;")));
+    }
+
     @Test
     void beginWithStatementsIsBlock() {
         assertEquals("BLOCK", kind(PlSqlDetector.analyze("begin insert into t values(1); end;")));

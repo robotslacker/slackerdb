@@ -114,7 +114,7 @@ public class SQLReplacer {
                 + "|pg_get_expr|pg_get_functiondef|pg_get_viewdef|pg_get_indexdef|pg_get_triggerdef|pg_get_ruledef"
                 + "|pg_get_userbyid|pg_encoding_to_char|pg_tablespace_location|pg_database_size"
                 + "|pg_total_relation_size|pg_relation_size|pg_table_size"
-                + "|quote_ident|nameconcatoid|aclexplode|acldefault|" + formatType;
+                + "|quote_ident|array_lower|nameconcatoid|aclexplode|acldefault|" + formatType;
         return Pattern.compile(
                 "'(?:pg_catalog\\.)?(" + String.join("|", SYSTEM_RELATION_OIDS.keySet()) + ")'"
                         + "\\s*::\\s*(?:pg_catalog\\s*\\.\\s*)?regclass\\b"
@@ -135,7 +135,7 @@ public class SQLReplacer {
     private static String rewriteCatalogReferences(String catalogName, String sql) {
         // 绝大多数业务语句在这里就返回了。
         if (!containsIgnoreCase(sql, "pg_") && !containsIgnoreCase(sql, "_privileges")
-                && !containsIgnoreCase(sql, "quote_ident")) {
+                && !containsIgnoreCase(sql, "quote_ident") && !containsIgnoreCase(sql, "array_lower")) {
             return sql;
         }
         Matcher matcher = CATALOG_REFERENCE_PATTERN.matcher(sql);
@@ -167,6 +167,63 @@ public class SQLReplacer {
             last = matcher.end();
         }
         return out == null ? sql : out.append(sql, last, sql.length()).toString();
+    }
+
+    /**
+     * 目录查询里 DuckDB 不认、或含义不同的表达式（psqlODBC 的 SQLTables / SQLPrimaryKeys / SQLForeignKeys 等）。
+     *
+     * <ul>
+     *   <li>运算符：{@code a OPERATOR(pg_catalog.=) b} → {@code a = b}。正则运算符 {@code ~} 留给
+     *       {@link #rewriteInfixRegexMatch}：DuckDB 的 {@code ~} 不是正则匹配；</li>
+     *   <li>LIKE：{@code a OPERATOR(pg_catalog.~~) 'my\_t'}。PG 默认用反斜杠转义通配符，DuckDB 要写明；</li>
+     *   <li>SELECT 列表里的 {@code generate_series(array_lower(k, 1), array_upper(k, 1))}。
+     *       PG 展开成多行，DuckDB 返回一个列表，要加 {@code unnest}；</li>
+     *   <li>psqlODBC 的 SQLStatistics 按 {@code int2vector} 解析这两列，见
+     *       {@link RowEncoder#INT2VECTOR_COLUMN}。同一查询里的索引 oid 按 32 位接收，约束索引的 oid 放不下，
+     *       给 0：驱动只用它取表达式索引的定义，约束索引没有表达式；</li>
+     *   <li>{@code indkey[i]}。PG 的 int2vector 从 0 开始，这里的 {@code indkey} 是从 1 开始的列表。</li>
+     * </ul>
+     *
+     * <p>字符串与带引号的标识符整段跳过。</p>
+     */
+    private static final Pattern CATALOG_EXPRESSION_PATTERN = Pattern.compile(
+            "'[^']*+'|\"[^\"]*+\""
+                    + "|\\boperator\\s*\\(\\s*(?:pg_catalog\\s*\\.\\s*)?(!?~~\\*?)\\s*\\)\\s*('(?:[^']|'')*+')"
+                    + "|\\bi\\.(indkey(?=, i\\.indisunique, i\\.indisclustered,)|indoption(?= from pg_catalog\\.pg_index i,))"
+                    + "|\\bc\\.(oid)(?=, 0, i\\.indoption from pg_catalog\\.pg_index i,)"
+                    + "|\\boperator\\s*\\(\\s*(?:pg_catalog\\s*\\.\\s*)?([-+*/<>=~!@#%^&|]+)\\s*\\)"
+                    + "|(?<!\\b(?:from|join|lateral|,)\\s{0,20})(?:\\bpg_catalog\\.)?\\bgenerate_series\\s*\\(\\s*"
+                    + "(?:pg_catalog\\.)?array_lower\\(\\s*([\\w.]+)\\s*,\\s*1\\s*\\)\\s*,\\s*"
+                    + "(?:pg_catalog\\.)?array_upper\\(\\s*\\6\\s*,\\s*1\\s*\\)\\s*\\)"
+                    + "|\\bindkey\\s*\\[([^\\[\\]:]+)\\]",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewriteCatalogExpressions(String sql) {
+        if (!containsIgnoreCase(sql, "operator") && !containsIgnoreCase(sql, "indkey")
+                && !containsIgnoreCase(sql, "array_lower")) {
+            return sql;
+        }
+        return CATALOG_EXPRESSION_PATTERN.matcher(sql).replaceAll(match -> {
+            String replacement = match.group();
+            if (match.group(1) != null) {
+                replacement = (match.group(1).startsWith("!") ? " NOT" : " ")
+                        + (match.group(1).endsWith("*") ? " ILIKE " : " LIKE ") + match.group(2) + " ESCAPE '\\'";
+            } else if (match.group(3) != null) {
+                replacement = "array_to_string(i." + match.group(3) + ", ' ') as " + RowEncoder.INT2VECTOR_COLUMN;
+            } else if (match.group(4) != null) {
+                replacement = "case when c.oid > 2147483647 then 0 else c.oid end";
+            } else if (match.group(5) != null) {
+                String operator = match.group(5);
+                boolean regex = operator.startsWith("~") && !operator.startsWith("~~")
+                        || operator.startsWith("!~") && !operator.startsWith("!~~");
+                replacement = regex ? replacement : " " + operator + " ";
+            } else if (match.group(6) != null) {
+                replacement = "unnest(generate_series(1, len(" + match.group(6) + ")))";
+            } else if (match.group(7) != null) {
+                replacement = "indkey[(" + match.group(7) + ") + 1]";
+            }
+            return Matcher.quoteReplacement(replacement);
+        });
     }
 
     /**
@@ -846,7 +903,7 @@ public class SQLReplacer {
                                     PgLiterals.rewrite(
                                             rewriteRegclassCast(
                                                     rewriteCatalogReferences(catalogName,
-                                                            rewriteTruncate(rewriteSampling(oldSql))))))));
+                                                            rewriteCatalogExpressions(rewriteTruncate(rewriteSampling(oldSql)))))))));
             // PG的查询路径需要特殊处理，以去掉中间的空格和双引号。DUCK不支持空格和双引号
             if (newSql.startsWith("set search_path ="))
             {

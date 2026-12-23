@@ -2,6 +2,8 @@ package org.slackerdb.plsql.detect;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.slackerdb.plsql.detect.SqlStatementSplitter.DollarString;
 import static org.slackerdb.plsql.detect.SqlStatementSplitter.Segment;
@@ -148,7 +150,7 @@ public final class PlSqlDetector {
             }
 
             String keyword = segment.firstKeyword(text);
-            boolean blockStart = keyword.equals("DECLARE")
+            boolean blockStart = (keyword.equals("DECLARE") && !isSqlCursor(text, segments, i))
                     || (keyword.equals("BEGIN") && !isTransactionBegin(text, segment.start));
             if (!blockStart) {
                 statements.add(new PlSqlStatement(PlSqlStatement.Kind.SQL, segment.text, null,
@@ -180,6 +182,37 @@ public final class PlSqlDetector {
             i = j;
         }
         return statements;
+    }
+
+    /** SQL 的 {@code DECLARE c CURSOR [WITH HOLD] FOR ...}；组 1 = HOLD 子句。 */
+    private static final Pattern SQL_CURSOR = Pattern.compile(
+            "DECLARE\\s+(?:\"(?:[^\"]|\"\")+\"|[A-Za-z_][\\w$]*)\\s+"
+                    + "(?:(?:BINARY|INSENSITIVE|ASENSITIVE|SCROLL|NO\\s+SCROLL)\\s+)*"
+                    + "CURSOR\\s+((?:WITH|WITHOUT)\\s+HOLD\\s+)?FOR\\b", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 第 {@code index} 段是 SQL 游标声明，而不是匿名块的声明段。
+     *
+     * <p>无包装的块 {@code DECLARE c CURSOR FOR SELECT ...; BEGIN ... END;} 的第一段与 SQL 语句写法相同，
+     * 靠后面有没有块的 {@code BEGIN} 区分；带 {@code HOLD} 的只能是 SQL。</p>
+     */
+    private static boolean isSqlCursor(String text, List<Segment> segments, int index) {
+        Segment segment = segments.get(index);
+        int start = SqlStatementSplitter.skipNoise(text, segment.start);
+        Matcher matcher = SQL_CURSOR.matcher(text).region(start, Math.max(start, segment.end));
+        if (!matcher.lookingAt()) {
+            return false;
+        }
+        if (matcher.group(1) != null) {
+            return true;
+        }
+        for (Segment later : segments.subList(index + 1, segments.size())) {
+            if (later.firstKeyword(text).equals("BEGIN")
+                    && !isTransactionBegin(text, SqlStatementSplitter.skipNoise(text, later.start))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int countBeginWords(String text, Segment segment) {
