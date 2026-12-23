@@ -45,3 +45,5 @@ To use this feature, you need to:
      . Environment variable: SLACKERDB_<dbName>_KEY (where <dbName> is replaced with the name of your database instance).
      . Java property: Specify it when starting the program as -DSLACKERDB_<dbName>_KEY=....
      . After startup, specify it via the statement:  ALTER DATABASE <dbName> SET Encrypt Key <key>.
+       Put the key in single quotes if it contains anything other than letters, digits and underscores,
+       and double any single quote inside it, for example 'my-k''ey'.

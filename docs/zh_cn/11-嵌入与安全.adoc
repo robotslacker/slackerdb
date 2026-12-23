@@ -45,3 +45,4 @@
      . 环境变量：SLACKERDB_<dbName>_KEY（其中 <dbName> 替换为你的数据库实例名称）。
      . Java 属性：启动程序时以 -DSLACKERDB_<dbName>_KEY=... 指定。
      . 启动后通过语句指定：ALTER DATABASE <dbName> SET Encrypt Key <key>。
+       密钥含字母、数字、下划线以外的字符时用单引号括起来，其中的单引号写成两个，例如 'my-k''ey'。

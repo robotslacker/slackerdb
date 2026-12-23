@@ -660,7 +660,7 @@ public class DBInstance {
                 }
                 if (serverConfiguration.getDataEncrypt())
                 {
-                    attachOptionItems.add("ENCRYPTION_KEY '" + databaseEncryptKey + "'");
+                    attachOptionItems.add("ENCRYPTION_KEY '" + escapeSqlLiteral(databaseEncryptKey) + "'");
                 }
                 if (!attachOptionItems.isEmpty())
                 {

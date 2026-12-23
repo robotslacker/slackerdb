@@ -5,6 +5,7 @@ import org.slackerdb.dbserver.entity.*;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.*;
+import org.slackerdb.dbserver.sql.EncryptKeySql;
 import org.slackerdb.dbserver.sql.CommandTag;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.CursorHandler;
@@ -31,8 +32,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 
 public class ExecuteRequest extends PostgresRequest {
@@ -106,14 +105,11 @@ public class ExecuteRequest extends PostgresRequest {
             {
                 // 处理数据库加密的特殊语句
                 // 这是一个非常特殊的语句, 用来设置数据库密钥
-                String patternString = "(?i)alter\\s+database\\s+(\\w+)\\s+set\\s+encrypt\\s+key\\s+(\\w+);?";
-                Pattern pattern = Pattern.compile(patternString);
-                Matcher matcher = pattern.matcher(parsedStatement.sql);
-                if (matcher.find())
+                EncryptKeySql encryptKeySql = EncryptKeySql.parse(parsedStatement.sql);
+                if (encryptKeySql != null)
                 {
                     // 数据库加密挂载
-                    String databaseEncryptKey = matcher.group(2).trim();
-                    this.dbInstance.attachDatabase(databaseEncryptKey);
+                    this.dbInstance.attachDatabase(encryptKeySql.key());
                     this.dbInstance.instanceSuspendForSecretKey = false;
 
                     // 返回任务完成的消息

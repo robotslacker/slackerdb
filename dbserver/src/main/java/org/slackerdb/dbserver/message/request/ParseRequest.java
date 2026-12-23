@@ -5,6 +5,7 @@ import org.slackerdb.dbserver.entity.ParsedStatement;
 import org.slackerdb.dbserver.sql.CopyProtocolHandler;
 import org.slackerdb.dbserver.sql.CursorSql;
 import org.slackerdb.dbserver.sql.DeallocateSql;
+import org.slackerdb.dbserver.sql.EncryptKeySql;
 import org.slackerdb.dbserver.sql.SessionSettingSql;
 import org.slackerdb.dbserver.sql.TransactionSql;
 import org.slackerdb.dbserver.entity.SQLHistoryRecord;
@@ -26,8 +27,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.LocalDateTime;
 import java.util.Arrays;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class ParseRequest extends PostgresRequest {
     private String      preparedStmtName = "";
@@ -140,12 +139,10 @@ public class ParseRequest extends PostgresRequest {
         if (this.dbInstance.instanceSuspendForSecretKey)
         {
             // 这是一个非常特殊的语句, 用来设置数据库密钥
-            String patternString = "(?i)alter\\s+database\\s+(\\w+)\\s+set\\s+encrypt\\s+key\\s+(\\w+);?";
-            Pattern pattern = Pattern.compile(patternString);
-            Matcher matcher = pattern.matcher(sql);
-            if (matcher.find())
+            EncryptKeySql encryptKeySql = EncryptKeySql.parse(sql);
+            if (encryptKeySql != null)
             {
-                String alterDatabaseName = matcher.group(1).trim();
+                String alterDatabaseName = encryptKeySql.database();
                 if (!this.dbInstance.instanceName.equalsIgnoreCase(alterDatabaseName))
                 {
                     // 生成一个错误消息
