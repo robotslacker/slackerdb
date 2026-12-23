@@ -13,13 +13,14 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.sql.Time;
 import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -77,11 +78,11 @@ public final class RowEncoder {
     public static final int T_FLOAT = 7;
     /** DOUBLE：二进制 8 字节 / 文本（Double.toString） */
     public static final int T_DOUBLE = 8;
-    /** TIMESTAMP，文本 "yyyy-MM-dd HH:mm:ss.SSS" */
+    /** TIMESTAMP，文本 "yyyy-MM-dd HH:mm:ss.SSS[SSS]" */
     public static final int T_TIMESTAMP = 9;
     /** TIME，文本 "HH:mm:ss[.fff...]" */
     public static final int T_TIME = 10;
-    /** TIMESTAMP WITH TIME ZONE，文本 "yyyy-MM-dd HH:mm:ss.SSSx" */
+    /** TIMESTAMP WITH TIME ZONE，文本 "yyyy-MM-dd HH:mm:ss.SSS[SSS]+HH[:mm[:ss]]" */
     public static final int T_TIMESTAMP_TZ = 11;
     /** BIT，文本位串 */
     public static final int T_BIT = 12;
@@ -102,10 +103,21 @@ public final class RowEncoder {
     public static final int T_PG_ARRAY = 16;
 
     // 线程安全且可复用的格式化器（DateTimeFormatter 是不可变对象）
-    private static final DateTimeFormatter TIMESTAMP_FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
-    private static final DateTimeFormatter TIMESTAMP_TZ_FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSx");
+    // 小数秒至少 3 位（沿用原有输出），有微秒时给出全部 6 位；年份与公元前由 pgDate 处理
+    private static final DateTimeFormatter TIME_OF_TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
+            .appendPattern("HH:mm:ss").appendFraction(ChronoField.NANO_OF_SECOND, 3, 9, true)
+            .toFormatter(Locale.ROOT);
+    // 偏移必须带上分、秒（+05:30、-08:12:28），与 PG 的写法一致
+    private static final DateTimeFormatter OFFSET_FORMATTER = new DateTimeFormatterBuilder()
+            .appendOffset("+HH:mm:ss", "+00").toFormatter(Locale.ROOT);
+
+    // DuckDB 的 infinity 是取值范围两端的特殊值，JDBC 原样换算成日期，必须识别出来
+    private static final LocalDateTime TIMESTAMP_INFINITY =
+            LocalDateTime.of(1970, 1, 1, 0, 0).plus(Long.MAX_VALUE, ChronoUnit.MICROS);
+    private static final LocalDateTime TIMESTAMP_NEGATIVE_INFINITY =
+            LocalDateTime.of(1970, 1, 1, 0, 0).plus(-Long.MAX_VALUE, ChronoUnit.MICROS);
+    private static final LocalDate DATE_INFINITY = LocalDate.ofEpochDay(Integer.MAX_VALUE);
+    private static final LocalDate DATE_NEGATIVE_INFINITY = LocalDate.ofEpochDay(-Integer.MAX_VALUE);
     private static final LocalDate PG_EPOCH_DATE = LocalDate.of(2000, 1, 1);
 
     private final Logger logger;
@@ -302,15 +314,21 @@ public final class RowEncoder {
                 }
             }
             case T_DATE -> {
-                Date value = rs.getDate(columnIndex);
-                if (value == null) {
+                // 不能用 getDate()：java.sql.Date 走儒略历换算，公元前和 infinity 会变成别的日期
+                Object raw = rs.getObject(columnIndex);
+                if (raw == null) {
                     setNull(column);
-                } else if (isBinary(columnIndex - 1)) {
-                    long days = ChronoUnit.DAYS.between(PG_EPOCH_DATE, value.toLocalDate());
-                    setValue(column, Utils.int32ToBytes((int) days));
                 } else {
-                    // PG 的 date 文本形式是 ISO 的 yyyy-MM-dd
-                    setValue(column, text(value.toLocalDate().toString()));
+                    LocalDate value = raw instanceof LocalDate date ? date : ((Date) raw).toLocalDate();
+                    if (!isBinary(columnIndex - 1)) {
+                        setValue(column, text(dateText(value)));
+                    } else if (value.equals(DATE_INFINITY)) {
+                        setValue(column, Utils.int32ToBytes(Integer.MAX_VALUE));
+                    } else if (value.equals(DATE_NEGATIVE_INFINITY)) {
+                        setValue(column, Utils.int32ToBytes(Integer.MIN_VALUE));
+                    } else {
+                        setValue(column, Utils.int32ToBytes((int) ChronoUnit.DAYS.between(PG_EPOCH_DATE, value)));
+                    }
                 }
             }
             case T_TIMESTAMP -> {
@@ -318,17 +336,16 @@ public final class RowEncoder {
                 if (value == null) {
                     setNull(column);
                 } else {
-                    setValue(column, TIMESTAMP_FORMATTER
-                            .format(value)
-                            .getBytes(StandardCharsets.UTF_8));
+                    setValue(column, text(timestampText(value)));
                 }
             }
             case T_TIME -> {
-                Time value = rs.getTime(columnIndex);
+                // 不能用 getTime()：java.sql.Time 只到秒，小数部分会丢
+                Object value = rs.getObject(columnIndex);
                 if (value == null) {
                     setNull(column);
                 } else {
-                    String text = value.toLocalTime().toString();
+                    String text = value.toString();
                     // LocalTime.toString() 在"秒与纳秒都为 0"时输出 "HH:mm"。
                     // 它既不是合法的 PG time 文本（客户端会解析失败），
                     // 也会与下面按实际字节数计算的长度不一致（旧实现固定声明 8 字节，
@@ -352,9 +369,7 @@ public final class RowEncoder {
                     // 会话时区，文本偏移才会和 SHOW timezone / CAST(... AS VARCHAR) 一致。
                     OffsetDateTime sessionValue = value.atZoneSameInstant(sessionZone)
                             .toOffsetDateTime();
-                    setValue(column, TIMESTAMP_TZ_FORMATTER
-                            .format(sessionValue)
-                            .getBytes(StandardCharsets.US_ASCII));
+                    setValue(column, text(timestampTzText(value, sessionValue)));
                 }
             }
             case T_BIT -> {
@@ -440,6 +455,49 @@ public final class RowEncoder {
         }
     }
 
+    /** PG 的 date 文本：{@code yyyy-MM-dd}，公元前加 {@code BC} 后缀，两端为 {@code infinity}。 */
+    private static String dateText(LocalDate value) {
+        if (value.equals(DATE_INFINITY)) {
+            return "infinity";
+        }
+        if (value.equals(DATE_NEGATIVE_INFINITY)) {
+            return "-infinity";
+        }
+        return ymd(value) + era(value);
+    }
+
+    private static String timestampText(LocalDateTime value) {
+        if (value.equals(TIMESTAMP_INFINITY)) {
+            return "infinity";
+        }
+        if (value.equals(TIMESTAMP_NEGATIVE_INFINITY)) {
+            return "-infinity";
+        }
+        return ymd(value.toLocalDate()) + ' ' + TIME_OF_TIMESTAMP_FORMATTER.format(value) + era(value.toLocalDate());
+    }
+
+    private static String timestampTzText(OffsetDateTime value, OffsetDateTime sessionValue) {
+        LocalDateTime utc = LocalDateTime.ofInstant(value.toInstant(), java.time.ZoneOffset.UTC);
+        if (utc.equals(TIMESTAMP_INFINITY) || utc.equals(TIMESTAMP_NEGATIVE_INFINITY)) {
+            return timestampText(utc);
+        }
+        LocalDate date = sessionValue.toLocalDate();
+        return ymd(date) + ' ' + TIME_OF_TIMESTAMP_FORMATTER.format(sessionValue)
+                + OFFSET_FORMATTER.format(sessionValue) + era(date);
+    }
+
+    private static String ymd(LocalDate value) {
+        int year = value.getYear() > 0 ? value.getYear() : 1 - value.getYear();
+        String month = value.getMonthValue() < 10 ? "-0" : "-";
+        String day = value.getDayOfMonth() < 10 ? "-0" : "-";
+        String yearText = year >= 1000 ? Integer.toString(year) : String.format("%04d", year);
+        return yearText + month + value.getMonthValue() + day + value.getDayOfMonth();
+    }
+
+    private static String era(LocalDate value) {
+        return value.getYear() > 0 ? "" : " BC";
+    }
+
     private static void setNull(Column column) {
         column.columnLength = -1;
         column.columnValue = null;
@@ -466,7 +524,7 @@ public final class RowEncoder {
      * {@code [1, 2, 3]}，既不是 PG 数组语法，转义规则也不一致（实测同一行里
      * {@code ['has,comma', 'has"quote', has\backslash, '']} 有的加引号有的不加）。</p>
      */
-    private static byte[] encodePgArrayText(Object[] elements) {
+    private static byte[] encodePgArrayText(Object[] elements) throws SQLException {
         StringBuilder out = new StringBuilder(elements.length * 8 + 2);
         out.append('{');
         for (int i = 0; i < elements.length; i++) {
@@ -491,7 +549,16 @@ public final class RowEncoder {
     }
 
     /** 单个数组元素的文本形式（各类型的 PG 输入语法）。 */
-    private static String elementText(Object element) {
+    private static String elementText(Object element) throws SQLException {
+        if (element instanceof java.sql.Timestamp timestamp) {
+            return timestampText(timestamp.toLocalDateTime());
+        }
+        if (element instanceof LocalDate date) {
+            return dateText(date);
+        }
+        if (element instanceof java.sql.Blob blob) {
+            return elementText(blob.getBytes(1, (int) blob.length()));
+        }
         if (element instanceof Boolean bool) {
             // PG 的 bool 文本形式是 t / f（不是 true/false）
             return bool ? "t" : "f";

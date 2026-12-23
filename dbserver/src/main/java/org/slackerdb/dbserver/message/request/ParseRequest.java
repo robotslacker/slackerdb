@@ -270,6 +270,7 @@ public class ParseRequest extends PostgresRequest {
             ParsedStatement parsedCursorStatement = new ParsedStatement();
             parsedCursorStatement.sql = "";
             parsedCursorStatement.originalSql = parseRequest.sql;
+            parsedCursorStatement.parameterDataTypeIds = parameterDataTypeIds;
             this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
                     "PreparedStatement" + "-" + preparedStmtName, parsedCursorStatement);
             return;

@@ -20,7 +20,7 @@ include::02-配置.adoc[]
 
 include::03-数据库代理.adoc[]
 
-include::04-JDBC与客户端.adoc[]
+include::04-客户端连接.adoc[]
 
 include::05-运维与管理.adoc[]
 

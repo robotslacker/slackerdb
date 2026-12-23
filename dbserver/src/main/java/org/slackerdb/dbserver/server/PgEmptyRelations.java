@@ -21,6 +21,10 @@ public final class PgEmptyRelations {
                     + " inherit_option bool, set_option bool"),
             Map.entry("pg_available_extensions", "name text, default_version text, installed_version text,"
                     + " comment text"),
+            // DuckDB 自带同名视图，但缺列（IMPORT FOREIGN SCHEMA 会用到 collnamespace）
+            Map.entry("pg_collation", "oid oid, collname text, collnamespace oid, collowner oid, collprovider text,"
+                    + " collisdeterministic bool, collencoding integer, collcollate text, collctype text,"
+                    + " colllocale text, collicurules text, collversion text"),
             Map.entry("pg_conversion", "oid oid, conname text, connamespace oid, conowner oid,"
                     + " conforencoding integer, contoencoding integer, conproc text, condefault bool"),
             Map.entry("pg_db_role_setting", "setdatabase oid, setrole oid, setconfig text[]"),

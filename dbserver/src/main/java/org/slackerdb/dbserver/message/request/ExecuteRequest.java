@@ -282,7 +282,7 @@ public class ExecuteRequest extends PostgresRequest {
                     long cursorHistoryId = openAuditForRewrittenStatement(ctx, parsedStatement);
                     CursorHandler.CursorResult cursorResult = CursorHandler.handle(
                             this.dbInstance, ctx, request, out, cursorSession,
-                            parsedStatement.originalSql, parsedStatement.resultFormats, false);
+                            parsedStatement.originalSql, parsedStatement.resultFormats, false, parsedStatement);
                     if (cursorResult != null) {
                         updateSqlHistory(cursorHistoryId, cursorResult.isError() ? -1 : 0, cursorResult.rows(),
                                 cursorResult.isError()

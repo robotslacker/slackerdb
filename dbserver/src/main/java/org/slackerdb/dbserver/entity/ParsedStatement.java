@@ -27,6 +27,12 @@ public class ParsedStatement {
     public ResultSet resultSet;
     public int[] parameterDataTypeIds;
     /**
+     * Bind 收到的参数值与格式码。只有"执行阶段才能 prepare"的语句（{@code DECLARE ... CURSOR FOR}）
+     * 用到：其它语句在 Bind 阶段就已经绑定好了。
+     */
+    public byte[][] bindParameters;
+    public short[] bindFormatCodes;
+    /**
      * Bind 中客户端请求的<b>结果列</b>格式码（PG 语义：结果格式属于 portal，不属于语句）。
      *
      * <p>协议规则：长度为 0 → 所有列用文本(0)；长度为 1 → 该值广播到所有列；

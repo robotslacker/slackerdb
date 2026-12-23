@@ -1,0 +1,258 @@
+[[jdbc-chapter]]
+== Client Connections
+
+SlackerDB speaks the PostgreSQL wire protocol, so any client compatible with it can connect. JDBC is one of them; others include database tools such as psql and DBeaver, ODBC, Python and PostgreSQL's `postgres_fdw`.
+
+=== JDBC
+
+SlackerDB provides full PostgreSQL wire protocol compatibility, allowing you to connect using standard JDBC drivers. This enables you to use any PostgreSQL‑compatible JDBC client.
+
+*PostgreSQL JDBC Driver*
+You can use the standard PostgreSQL JDBC driver (`org.postgresql.Driver`) with the connection URL format `jdbc:postgresql://host:port/database`. This is useful when you want to reuse existing PostgreSQL tooling.
+
+*SlackerDB JDBC Driver*
+For better integration and additional features, use the native SlackerDB JDBC driver (`org.slackerdb.jdbc.Driver`). The connection URL format is `jdbc:slackerdb://host:port/database`. This driver is included in the distribution.
+
+The `slackerdb-dbdriver` driver stays on **Java 17 bytecode**, so JDK 17 applications can load it directly; the server, proxy and dbcli artifacts require Java 21.
+
+*Connection Examples*
+
+....
+// PostgreSQL JDBC driver
+String url = "jdbc:postgresql://127.0.0.1:3175/db1";
+Connection conn = DriverManager.getConnection(url, "main", "");
+conn.setAutoCommit(false);
+
+// SlackerDB JDBC driver
+String url = "jdbc:slackerdb://127.0.0.1:3175/db1";
+Connection conn = DriverManager.getConnection(url, "main", "");
+conn.setAutoCommit(false);
+....
+
+*`DatabaseMetaData` support* +
+With the standard PostgreSQL driver, `getTables`, `getColumns`, `getPrimaryKeys`, `getImportedKeys`,
+`getIndexInfo`, `getFunctions` and the related methods all work. The following differences from a real
+PostgreSQL server come from DuckDB or from the driver itself:
+
+* DuckLake has no primary keys, foreign keys or indexes, so those methods return empty results.
+* DuckDB does not keep the length of `VARCHAR(n)`; `COLUMN_SIZE` is always 2147483647.
+* `STRUCT`, `MAP`, `ENUM`, multi-dimensional and fixed-size array columns are reported as `varchar`, the same type query results declare.
+* Macros have no declared types: `getFunctionColumns` gives parameter names with type `unknown`.
+* The default schema is `main`, not `public`.
+* There is no privilege management; `getTablePrivileges` always shows the owner `system` holding every privilege.
+* The `ctid` returned by `getVersionColumns` is hard-coded in the driver; SlackerDB has no such column.
+
+==== JDBC examples
+
+The examples below use the SlackerDB JDBC driver bundled with the distribution
+(`org.slackerdb.jdbc.Driver`). With the standard PostgreSQL JDBC driver, change the URL to
+`jdbc:postgresql://...` and replace the `org.slackerdb.jdbc.*` `CopyManager` / `BaseConnection`
+packages with `org.postgresql.*`.
+
+===== Connect, create a table, insert, and query
+
+[source,java]
+----
+import java.sql.*;
+
+public class JdbcDemo {
+    public static void main(String[] args) throws Exception {
+        Class.forName("org.slackerdb.jdbc.Driver");
+        String url = "jdbc:slackerdb://127.0.0.1:3175/db1";
+
+        try (Connection conn = DriverManager.getConnection(url, "main", "");
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS demo(id INTEGER, name VARCHAR)");
+            stmt.executeUpdate("INSERT INTO demo VALUES (1, 'Alice'), (2, 'Bob')");
+
+            try (ResultSet rs = stmt.executeQuery(
+                    "SELECT id, name FROM demo ORDER BY id")) {
+                while (rs.next()) {
+                    System.out.println(rs.getInt("id") + "\t" + rs.getString("name"));
+                }
+            }
+        }
+    }
+}
+----
+
+===== Import and export with CopyManager
+
+[source,java]
+----
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import org.slackerdb.jdbc.copy.CopyManager;
+import org.slackerdb.jdbc.core.BaseConnection;
+
+public class CopyDemo {
+    public static void main(String[] args) throws Exception {
+        Class.forName("org.slackerdb.jdbc.Driver");
+        String url = "jdbc:slackerdb://127.0.0.1:3175/db1";
+
+        try (Connection conn = DriverManager.getConnection(url, "main", "")) {
+            CopyManager copy = new CopyManager((BaseConnection) conn);
+
+            long imported = copy.copyIn(
+                    "COPY demo (id, name) FROM STDIN WITH (FORMAT csv)",
+                    new StringReader("3,Carol\n4,Dave\n"));
+
+            StringWriter out = new StringWriter();
+            long exported = copy.copyOut(
+                    "COPY demo TO STDOUT WITH (FORMAT csv)", out);
+
+            System.out.println("imported=" + imported + ", exported=" + exported);
+            System.out.println(out);
+        }
+    }
+}
+----
+
+=== Database Tools
+
+You can connect to SlackerDB from the DBeaver IDE database tool, using its built-in PostgreSQL driver.
+Objects SlackerDB does not have (triggers, rules, publications, foreign servers, locks, sessions, grants) are shown as empty. +
+You can connect to SlackerDB from the PostgreSQL `psql` command line. +
+We cannot exhaustively verify other tools.
+
+*Use PostgreSQL driver* +
+Download postgresql server and connect database like a pg.
+
+*Use custom driver* +
+Since native Postgres clients often use some data dictionary information
+that duckdb doesn’t have, +
+You can create a generic JDBC driver with the following settings: +
+
+....
+Dbeaver:
+Database -> Driver Manager -> New
+   Database type: generic database.
+   Class name:    org.slackerdb.jdbc.Driver
+   URL template:  jdbc:slackerdb://{host}:{port}/[{database}]
+....
+
+=== ODBC and Python
+
+SlackerDB also supports ODBC and Python connections via the same PostgreSQL wire protocol. Refer to the respective client documentation for setup details.
+
+[[postgres-fdw]]
+=== PostgreSQL foreign tables (postgres_fdw)
+
+PostgreSQL can attach SlackerDB as a foreign server through its bundled `postgres_fdw` extension, and then query and write SlackerDB tables like local ones.
+
+Everything below was tested with PostgreSQL 18.7 connected directly to dbserver. On DuckLake storage only import, batch insert, queries, pushed-down updates and deletes, rollback, `ANALYZE` and `TRUNCATE` were checked. Other PostgreSQL versions and connections through dbproxy have not been tested.
+
+==== Example
+
+[source,sql]
+----
+CREATE EXTENSION postgres_fdw;
+CREATE SERVER sdb FOREIGN DATA WRAPPER postgres_fdw
+  OPTIONS (host '127.0.0.1', port '15499', dbname 'fdwdb',
+           fetch_size '10000', batch_size '1000');
+CREATE USER MAPPING FOR CURRENT_USER SERVER sdb OPTIONS (user 'main', password 'main');
+
+-- Import every remote table
+CREATE SCHEMA remote;
+IMPORT FOREIGN SCHEMA main FROM SERVER sdb INTO remote;
+
+-- Or declare a single table
+CREATE FOREIGN TABLE orders (id integer, amount numeric(18,4))
+  SERVER sdb OPTIONS (schema_name 'main', table_name 'orders');
+----
+
+* `dbname` is the SlackerDB instance name (`--data fdwdb`), not a PostgreSQL-style database name.
+* `fetch_size` (default 100) and `batch_size` (default 1) set the number of rows per round trip. Raise them for large reads and writes.
+* Leave `use_remote_estimate` off, which is the default. DuckDB's `EXPLAIN` output is not in PostgreSQL's format, so queries fail when it is on.
+
+==== What works
+
+[cols="1,3",options="header"]
+|===
+| Feature | Details
+| Queries | Conditions, `IN` lists, joins, aggregates, sorting and `LIMIT` are pushed down. Correlated subqueries, prepared statements and parameterised queries in PL/pgSQL functions work
+| Inserts | `INSERT` (including batches), `COPY FROM`, `RETURNING`, `ON CONFLICT DO NOTHING` without a conflict target, `TRUNCATE` (one table at a time)
+| Updates and deletes | Work when the whole statement can be pushed down, including joins between foreign tables on the same server. Otherwise they fail, see below
+| Transactions | Commit and roll back with the local transaction. Several cursors can be open in one transaction
+| Metadata | `IMPORT FOREIGN SCHEMA`, `ANALYZE`
+| Other | Foreign tables as partitions, `async_capable`, `parallel_commit`, `parallel_abort`
+|===
+
+Numbers, text, booleans, dates and times (to the microsecond, including `infinity`), `uuid`, `json`, `interval`, `bytea` and arrays of these types can be read and written. On import, `HUGEINT` becomes `numeric`, `TINYINT` becomes `smallint`, and `STRUCT`, `MAP` and `TIMESTAMP_NS` become `varchar`.
+
+==== Different results
+
+Pushed-down conditions and expressions are evaluated by DuckDB, under DuckDB's rules. In two cases the result **differs from PostgreSQL without an error**:
+
+* Integer division: `/` always yields a fraction in DuckDB, while PostgreSQL truncates when both sides are integers. For example, `WHERE id/3 = 1` matches 3, 4 and 5 in PostgreSQL but only 3 when pushed down. To truncate, write `trunc(id/3.0)`, which gives the same result on both sides.
+* Division by zero: DuckDB returns `NULL`, PostgreSQL raises an error.
+
+When an integer division is in the select list, as in `sum(id)/count(*)`, PostgreSQL receives a fraction and reports `invalid input syntax for type bigint`. Use `trunc(…/…::numeric)` there as well. Also, `avg`, `stddev` and similar functions return double precision, so they show a different number of decimals than PostgreSQL.
+
+==== Limits
+
+* Foreign tables cannot be used in a subtransaction, which includes `SAVEPOINT` and PL/pgSQL `EXCEPTION` blocks, because DuckDB has no subtransactions. After the error the connection to that server is unusable for the rest of the transaction, so roll back the whole transaction.
+* An `UPDATE` or `DELETE` that cannot be pushed down fails, for example one that joins a local table or uses a volatile function such as `random()`. `postgres_fdw` then relies on `ctid` and `FOR UPDATE`, and DuckDB has neither.
+* `SELECT ... FOR UPDATE`, `FOR SHARE` and selecting the `ctid` column are not supported.
+* Some pushed-down functions and operators do not exist in DuckDB and raise an error. Known cases: `octet_length` on text, `trim` (PostgreSQL pushes it down as `btrim`), bitwise XOR `#`, and subtracting a constant from a date or timestamp column (`d - date '2026-01-01'`).
+* `TRUNCATE` cannot empty several tables at once and does not support `RESTART IDENTITY`.
+* Columns omitted from an `INSERT` are written as `NULL`; the remote default is not used, and `IMPORT FOREIGN SCHEMA` does not import defaults. Declare a `DEFAULT` on the foreign table if you need one.
+* `ON CONFLICT (column)`, `ON CONFLICT DO UPDATE`, `MERGE` and `PREPARE TRANSACTION` are unavailable. These are limits of `postgres_fdw` itself.
+
+If a pushed-down function fails, fetch the rows with an `OFFSET 0` subquery and evaluate it locally:
+
+[source,sql]
+----
+SELECT * FROM (SELECT * FROM orders OFFSET 0) o WHERE btrim(note) = 'x';
+----
+
+=== Unix Domain Socket (UDS) Support
+
+SlackerDB supports Unix Domain Socket (UDS) connections for local inter-process communication. UDS provides lower latency and higher throughput compared to TCP loopback connections, making it ideal for local client-server communication on the same machine.
+
+NOTE: UDS is supported on Linux only (it relies on Netty's epoll transport). On macOS and Windows the `socket` parameter is ignored and a warning is logged; clients must connect over TCP.
+
+==== Server Configuration
+
+You can enable UDS by setting the `socket` parameter in the server configuration file:
+
+....
+# dbserver/conf/dbserver.conf
+socket=/tmp/.s.slackerdb.4309
+....
+
+Alternatively, use the `--socket` command-line parameter:
+
+....
+java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --socket /tmp/.s.slackerdb.4309
+....
+
+When `socket` is configured, the server listens on both the TCP port and the UDS socket simultaneously. Clients can connect via either method.
+
+==== JDBC Connection via UDS
+
+To connect to SlackerDB via UDS using the SlackerDB JDBC driver, use the `jdbc:slackerdb://` protocol with the `socketFactory` and `socketFactoryArg` connection parameters:
+
+....
+// SlackerDB JDBC driver with UDS
+String url = "jdbc:slackerdb:///mem";
+Properties props = new Properties();
+props.setProperty("user", "");
+props.setProperty("password", "");
+props.setProperty("socketFactory",
+        "org.slackerdb.jdbc.UnixDomainSocketFactory");
+props.setProperty("socketFactoryArg", "/tmp/.s.slackerdb.4309");
+
+Connection conn = DriverManager.getConnection(url, props);
+conn.setAutoCommit(false);
+....
+
+The `UnixDomainSocketFactory` class is included in the SlackerDB JDBC driver and uses Java's built-in `UnixDomainSocketAddress` API to establish UDS connections.
+
+Key points:
+* The `socketFactory` parameter must be set to `org.slackerdb.jdbc.UnixDomainSocketFactory`
+* The `socketFactoryArg` parameter specifies the UDS socket file path
+* The `jdbc:slackerdb://` protocol is used (not `jdbc:postgresql://`)
+* The host portion of the URL is ignored when using UDS; use `///database` format

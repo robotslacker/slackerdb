@@ -9,6 +9,7 @@ import org.slackerdb.dbserver.message.PostgresRequest;
 import org.slackerdb.dbserver.message.response.BindComplete;
 import org.slackerdb.dbserver.message.response.ErrorResponse;
 import org.slackerdb.dbserver.server.DBInstance;
+import org.slackerdb.dbserver.sql.PgLiterals;
 import org.slackerdb.common.utils.Utils;
 import org.slackerdb.dbserver.sql.PostgresSQLUtil;
 import org.slackerdb.dbserver.sql.SqlStateMapper;
@@ -25,6 +26,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -106,7 +109,7 @@ public class BindRequest extends PostgresRequest {
      * 载荷长度与声明类型不符 → {@code 22P03}。两者都会被 {@code process()} 的
      * {@code catch (SQLException)} 转成 ErrorResponse 回给客户端。</p>
      */
-    private void bindBinaryParameter(PreparedStatement preparedStatement, int parameterIndex,
+    private static void bindBinaryParameter(PreparedStatement preparedStatement, int parameterIndex,
                                      String columnTypeName, int declaredTypeOid, byte[] payload)
             throws SQLException {
         switch (columnTypeName) {
@@ -321,7 +324,7 @@ public class BindRequest extends PostgresRequest {
      * 保证即使前面的一致性校验被绕过也绝不越界 —— 越界异常会逃逸到 Netty，
      * 结果是<b>不产生任何应答</b>、客户端挂到空闲超时（默认 600s）。</p>
      */
-    private short parameterFormatAt(int parameterIndex) {
+    private static short parameterFormatAt(short[] formatCodes, int parameterIndex) {
         if (formatCodes == null || formatCodes.length == 0) {
             return 0;
         }
@@ -329,6 +332,132 @@ public class BindRequest extends PostgresRequest {
             return formatCodes[0];
         }
         return parameterIndex < formatCodes.length ? formatCodes[parameterIndex] : 0;
+    }
+
+    /**
+     * 把 Bind 报文里的参数绑定到已经 prepare 好的语句。
+     *
+     * <p>普通语句在 Bind 阶段调用；带参数的 {@code DECLARE ... CURSOR FOR} 在 Execute 阶段才 prepare，
+     * 由 {@code CursorHandler} 调用。</p>
+     *
+     * @param sql 改写后的语句，用来在 DuckDB 推不出参数类型时查看 {@code $n::类型}
+     */
+    public static void bindParameters(DBInstance dbInstance, PreparedStatement preparedStatement, String sql,
+                                      int[] parameterDataTypeIds, byte[][] bindParameters, short[] formatCodes)
+            throws SQLException {
+        if (bindParameters == null) {
+            return;
+        }
+        // 参数类型在 Parse 阶段可能一个都没声明（OID=0）。文本模式下
+        // 需要知道"这一列其实是 DATE"，才能修正 pgjdbc 的日期文本格式；
+        // DuckDB 的 ParameterMetaData 能从 INSERT 目标列/CAST 推出类型。
+        // 只在遇到未声明类型时才取一次，全声明的常见路径不多一次 JNI。
+        ParameterMetaData bindParameterMetaData = null;
+        boolean bindParameterMetaDataLoaded = false;
+        // 协议规定参数格式码个数只能是 0 / 1 / 参数个数。
+        // 个数不匹配时旧实现会在 formatCodes[i] 处抛 AIOOBE，
+        // 异常逃逸到 Netty 后**不产生任何应答**，客户端一直挂到空闲超时（默认 600s）。
+        if (formatCodes != null && formatCodes.length > 1
+                && formatCodes.length != bindParameters.length) {
+            throw new SQLException("bind message has " + formatCodes.length
+                    + " parameter formats but " + bindParameters.length + " parameters",
+                    "08P01");
+        }
+        for (int i = 0; i < bindParameters.length; i++) {
+            // 客户端可以在 Parse 里少声明几个（甚至一个都不声明）参数类型，
+            // 缺的按"未指定"处理（0），不能再直接下标越界。
+            int declaredTypeOid = (parameterDataTypeIds != null
+                    && i < parameterDataTypeIds.length) ? parameterDataTypeIds[i] : 0;
+            String columnTypeName = declaredTypeOid == 0
+                    ? "VARCHAR" : declaredTypeName(dbInstance, declaredTypeOid);
+            if (bindParameters[i] == null) {
+                preparedStatement.setNull(i + 1, Types.NULL);
+                continue;
+            }
+            if (parameterFormatAt(formatCodes, i) == 0) {
+                // Text mode：所有类型都走字符串，由 DuckDB 自己做隐式转换。
+                // 例外：pgjdbc 的 DATE 文本带时区后缀（"1990-01-01 +00"），
+                // DuckDB 2.0 不再接受，先归一化再交给它。
+                String text = new String(bindParameters[i], StandardCharsets.UTF_8);
+                String effectiveTypeName = columnTypeName;
+                if (declaredTypeOid == 0) {
+                    if (!bindParameterMetaDataLoaded) {
+                        bindParameterMetaDataLoaded = true;
+                        try {
+                            bindParameterMetaData = preparedStatement.getParameterMetaData();
+                        } catch (SQLException | RuntimeException ignored) {
+                            // 推导不出类型时退回 Parse 声明；日期修正只对 DATE 生效，宁可少做
+                        }
+                    }
+                    if (bindParameterMetaData != null) {
+                        try {
+                            effectiveTypeName = bindParameterMetaData.getParameterTypeName(i + 1);
+                        } catch (SQLException ignored) {
+                            // 类型推导失败：按 Parse 声明（未声明即 VARCHAR）处理
+                        }
+                    }
+                }
+                bindTextParameter(preparedStatement, i + 1, text, effectiveTypeName, sql);
+            } else {
+                // Binary mode：按 PG 的二进制格式解码。
+                // 这里再兜一层 RuntimeException：畸形载荷可能触发下标越界/数值溢出/
+                // 时间域越界（DateTimeException）等未检查异常，让它们逃逸到 Netty 会
+                // **静默断开连接**（客户端连错误都收不到），必须转成协议错误。
+                try {
+                    bindBinaryParameter(preparedStatement, i + 1, columnTypeName,
+                            declaredTypeOid, bindParameters[i]);
+                } catch (RuntimeException runtimeException) {
+                    // 记一条 WARN：如果是服务端自身的编码缺陷，日志里要留下痕迹，
+                    // 不能让"转换成了协议错误"把问题掩盖掉
+                    dbInstance.logger.warn(
+                            "[SERVER][BIND       ] Decode binary parameter {} of type [{}] failed",
+                            i + 1, columnTypeName, runtimeException);
+                    throw new SQLException("Invalid binary representation for parameter "
+                            + (i + 1) + " of type [" + columnTypeName + "]: "
+                            + runtimeException.getMessage(), "22P03");
+                }
+            }
+        }
+    }
+
+    /** 数组类型 oid → 元素类型 oid。每个参数都要查，所以只建一次。 */
+    private static final Map<Integer, Integer> ELEMENT_OID_BY_ARRAY_OID =
+            PostgresTypeOids.arrayOidsByElementOid().entrySet().stream()
+                    .collect(Collectors.toUnmodifiableMap(Map.Entry::getValue, Map.Entry::getKey));
+
+    /** 声明的参数类型名；数组统一写成 {@code 元素类型[]}。 */
+    private static String declaredTypeName(DBInstance dbInstance, int typeOid) {
+        Integer elementOid = ELEMENT_OID_BY_ARRAY_OID.get(typeOid);
+        return elementOid == null ? PostgresTypeOids.getTypeNameFromTypeOid(dbInstance, typeOid)
+                : PostgresTypeOids.getTypeNameFromTypeOid(dbInstance, elementOid) + "[]";
+    }
+
+    /**
+     * 绑定文本格式的参数。绝大多数类型原样交给 DuckDB 隐式转换；PG 与 DuckDB 文本写法不同的
+     * 三种类型在这里转换：DATE（pgjdbc 带时区后缀）、数组（{@code {1,2}}）、bytea（{@code \\x00ff}）。
+     */
+    private static void bindTextParameter(PreparedStatement preparedStatement, int parameterIndex, String text,
+                                          String typeName, String sql) throws SQLException {
+        String type = typeName == null ? "" : typeName.trim().toUpperCase(java.util.Locale.ROOT);
+        if ((text.startsWith("{") || text.startsWith("\\"))
+                && (type.isEmpty() || type.equals("INVALID") || type.equals("UNKNOWN"))) {
+            String cast = PgLiterals.castTypeOfParameter(sql, parameterIndex);
+            type = cast == null ? type : cast.toUpperCase(java.util.Locale.ROOT);
+        }
+        if (type.endsWith("[]")) {
+            String list = PgLiterals.arrayParameterToDuckDb(text,
+                    type.startsWith("BLOB") || type.startsWith("BYTEA"));
+            preparedStatement.setString(parameterIndex, list == null ? text : list);
+            return;
+        }
+        if (type.equals("BLOB") || type.equals("BYTEA")) {
+            byte[] bytes = PgLiterals.byteaParameter(text);
+            if (bytes != null) {
+                preparedStatement.setBytes(parameterIndex, bytes);
+                return;
+            }
+        }
+        preparedStatement.setString(parameterIndex, isDateTypeName(type) ? stripDateZone(text) : text);
     }
 
     public BindRequest(DBInstance pDbInstance) {
@@ -492,6 +621,10 @@ public class BindRequest extends PostgresRequest {
                     // 透传客户端原文：审计靠它，否则历史里只剩一条空语句
                     emptyPortal.originalSql = parsedStatement.originalSql;
                     emptyPortal.preparedStatement = null;
+                    // 带参数的 DECLARE CURSOR 要到 Execute 阶段才能绑定，参数跟着门户走
+                    emptyPortal.parameterDataTypeIds = parsedStatement.parameterDataTypeIds;
+                    emptyPortal.bindParameters = this.bindParameters;
+                    emptyPortal.bindFormatCodes = this.formatCodes;
                     // 结果格式属于门户：即使这条语句不返回行，也保持门户状态完整
                     emptyPortal.resultFormats = this.resultFormats;
                     this.dbInstance.getSession(getCurrentSessionId(ctx)).saveParsedStatement(
@@ -520,84 +653,8 @@ public class BindRequest extends PostgresRequest {
                     if (preparedStatement != null &&
                             !preparedStatement.isClosed() &&
                             preparedStatement.getParameterMetaData().getParameterCount() != 0) {
-                        // 获取参数的类型
-                        int[] parameterDataTypeIds = parsedStatement.parameterDataTypeIds;
-                        if (bindParameters != null) {
-                            // 参数类型在 Parse 阶段可能一个都没声明（OID=0）。文本模式下
-                            // 需要知道"这一列其实是 DATE"，才能修正 pgjdbc 的日期文本格式；
-                            // DuckDB 的 ParameterMetaData 能从 INSERT 目标列/CAST 推出类型。
-                            // 只在遇到未声明类型时才取一次，全声明的常见路径不多一次 JNI。
-                            ParameterMetaData bindParameterMetaData = null;
-                            boolean bindParameterMetaDataLoaded = false;
-                            // 协议规定参数格式码个数只能是 0 / 1 / 参数个数。
-                            // 个数不匹配时旧实现会在 formatCodes[i] 处抛 AIOOBE，
-                            // 异常逃逸到 Netty 后**不产生任何应答**，客户端一直挂到空闲超时（默认 600s）。
-                            if (formatCodes != null && formatCodes.length > 1
-                                    && formatCodes.length != bindParameters.length) {
-                                throw new SQLException("bind message has " + formatCodes.length
-                                        + " parameter formats but " + bindParameters.length + " parameters",
-                                        "08P01");
-                            }
-                            for (int i = 0; i < bindParameters.length; i++) {
-                                // 客户端可以在 Parse 里少声明几个（甚至一个都不声明）参数类型，
-                                // 缺的按"未指定"处理（0），不能再直接下标越界。
-                                int declaredTypeOid = (parameterDataTypeIds != null
-                                        && i < parameterDataTypeIds.length) ? parameterDataTypeIds[i] : 0;
-                                String columnTypeName = (declaredTypeOid == 0)
-                                        ? "VARCHAR"
-                                        : PostgresTypeOids.getTypeNameFromTypeOid(dbInstance, declaredTypeOid);
-                                if (bindParameters[i] == null) {
-                                    preparedStatement.setNull(i + 1, Types.NULL);
-                                    continue;
-                                }
-                                if (parameterFormatAt(i) == 0) {
-                                    // Text mode：所有类型都走字符串，由 DuckDB 自己做隐式转换。
-                                    // 例外：pgjdbc 的 DATE 文本带时区后缀（"1990-01-01 +00"），
-                                    // DuckDB 2.0 不再接受，先归一化再交给它。
-                                    String text = new String(bindParameters[i], StandardCharsets.UTF_8);
-                                    String effectiveTypeName = columnTypeName;
-                                    if (declaredTypeOid == 0) {
-                                        if (!bindParameterMetaDataLoaded) {
-                                            bindParameterMetaDataLoaded = true;
-                                            try {
-                                                bindParameterMetaData = preparedStatement.getParameterMetaData();
-                                            } catch (SQLException | RuntimeException ignored) {
-                                                // 推导不出类型时退回 Parse 声明；日期修正只对 DATE 生效，宁可少做
-                                            }
-                                        }
-                                        if (bindParameterMetaData != null) {
-                                            try {
-                                                effectiveTypeName = bindParameterMetaData.getParameterTypeName(i + 1);
-                                            } catch (SQLException ignored) {
-                                                // 类型推导失败：按 Parse 声明（未声明即 VARCHAR）处理
-                                            }
-                                        }
-                                    }
-                                    if (isDateTypeName(effectiveTypeName)) {
-                                        text = stripDateZone(text);
-                                    }
-                                    preparedStatement.setString(i + 1, text);
-                                } else {
-                                    // Binary mode：按 PG 的二进制格式解码。
-                                    // 这里再兜一层 RuntimeException：畸形载荷可能触发下标越界/数值溢出/
-                                    // 时间域越界（DateTimeException）等未检查异常，让它们逃逸到 Netty 会
-                                    // **静默断开连接**（客户端连错误都收不到），必须转成协议错误。
-                                    try {
-                                        bindBinaryParameter(preparedStatement, i + 1, columnTypeName,
-                                                declaredTypeOid, bindParameters[i]);
-                                    } catch (RuntimeException runtimeException) {
-                                        // 记一条 WARN：如果是服务端自身的编码缺陷，日志里要留下痕迹，
-                                        // 不能让"转换成了协议错误"把问题掩盖掉
-                                        this.dbInstance.logger.warn(
-                                                "[SERVER][BIND       ] Decode binary parameter {} of type [{}] failed",
-                                                i + 1, columnTypeName, runtimeException);
-                                        throw new SQLException("Invalid binary representation for parameter "
-                                                + (i + 1) + " of type [" + columnTypeName + "]: "
-                                                + runtimeException.getMessage(), "22P03");
-                                    }
-                                }
-                            }
-                        }
+                        bindParameters(this.dbInstance, preparedStatement, executeSQL,
+                                parsedStatement.parameterDataTypeIds, bindParameters, formatCodes);
                     }
 
                     // 记录Bind后的PreparedStatement

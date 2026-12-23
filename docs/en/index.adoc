@@ -20,7 +20,7 @@ include::02-configuration.adoc[]
 
 include::03-dbproxy.adoc[]
 
-include::04-jdbc.adoc[]
+include::04-client-connections.adoc[]
 
 include::05-operations.adoc[]
 

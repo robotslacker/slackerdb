@@ -1,6 +1,8 @@
 package org.slackerdb.dbserver.sql;
 
 import io.netty.channel.ChannelHandlerContext;
+import org.slackerdb.dbserver.message.request.BindRequest;
+import org.slackerdb.dbserver.entity.ParsedStatement;
 import org.slackerdb.dbserver.entity.Column;
 import org.slackerdb.dbserver.message.PostgresMessage;
 import org.slackerdb.dbserver.message.response.CommandComplete;
@@ -63,13 +65,21 @@ public final class CursorHandler {
     public static CursorResult handle(DBInstance dbInstance, ChannelHandlerContext ctx, Object request,
                                       ByteArrayOutputStream out, DBSession session, String sql,
                                       short[] resultFormats, boolean withRowDescription) throws IOException {
+        return handle(dbInstance, ctx, request, out, session, sql, resultFormats, withRowDescription, null);
+    }
+
+    /** @param portal 扩展协议的门户，{@code DECLARE} 的参数从这里取；简单查询路径为 null */
+    public static CursorResult handle(DBInstance dbInstance, ChannelHandlerContext ctx, Object request,
+                                      ByteArrayOutputStream out, DBSession session, String sql,
+                                      short[] resultFormats, boolean withRowDescription,
+                                      ParsedStatement portal) throws IOException {
         CursorSql.CursorStatement statement = CursorSql.parse(sql);
         if (statement == null) {
             return null;
         }
         try {
             CursorResult result = switch (statement.kind()) {
-                case DECLARE -> declare(dbInstance, session, statement.declare());
+                case DECLARE -> declare(dbInstance, session, statement.declare(), portal);
                 case FETCH -> fetch(dbInstance, ctx, request, out, session, statement.step(), resultFormats,
                         withRowDescription);
                 case MOVE -> move(session, statement.step());
@@ -90,8 +100,8 @@ public final class CursorHandler {
 
     // ------------------------------------------------------------------ DECLARE
 
-    private static CursorResult declare(DBInstance dbInstance, DBSession session, CursorSql.Declare declare)
-            throws SQLException {
+    private static CursorResult declare(DBInstance dbInstance, DBSession session, CursorSql.Declare declare,
+                                        ParsedStatement portal) throws SQLException {
         if (session.getCursor(declare.name()) != null) {
             return new CursorResult(null, 0, "42P03",
                     "cursor \"" + declare.name() + "\" already exists");
@@ -100,7 +110,17 @@ public final class CursorHandler {
         // 内层查询与普通查询走同一套改写（pg_catalog 重定向、search_path 处理等）
         String rewritten = SQLReplacer.replaceSQL(dbInstance, declare.query());
         PreparedStatement prepared = session.dbConnection.prepareStatement(rewritten);
-        ResultSet resultSet = prepared.executeQuery();
+        ResultSet resultSet;
+        try {
+            if (portal != null) {
+                BindRequest.bindParameters(dbInstance, prepared, rewritten, portal.parameterDataTypeIds,
+                        portal.bindParameters, portal.bindFormatCodes);
+            }
+            resultSet = prepared.executeQuery();
+        } catch (SQLException | RuntimeException e) {
+            prepared.close();
+            throw e;
+        }
         ResultSetMetaData metaData = resultSet.getMetaData();
 
         if (declare.withHold()) {

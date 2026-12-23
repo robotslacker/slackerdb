@@ -15,18 +15,12 @@
 * `COPY ... FROM STDIN` 写入 `BIT`、`INTERVAL`、`TIME_NS`、`VARIANT`：同样缺少 appender 类型，只能拒绝。
 * `COPY ... TO STDOUT (FORMAT binary)` 导出 `INTERVAL`、`BIT`、`TIME_NS`、`BIGNUM`、`VARIANT`，以及嵌套的 `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`：这些类型在编码器里没有 PostgreSQL 的二进制表示，会在发出任何数据之前以 `0A000` 拒绝；这类查询请改用 CSV 或 text 格式。
 
-=== 3. postgresql-fdw
+=== 3. PostgreSQL 协议的支持范围
 
-SlackerDB 支持 PostgreSQL 线协议，因此可以用 `postgres_fdw` 把 SlackDB 实例挂成外部服务器。
-协议层已经能承接 fdw 的会话与语句流量，**包括它读取数据所依赖的游标通道**。
-
-PostgreSQL 17 的 `postgres_fdw` 实际会发的语句，以及当前状态：
+通过 `postgres_fdw` 使用 SlackerDB 的支持情况、结果差异和限制，见 <<postgres-fdw>>。
 
 *已支持*
 
-* 连接初始化：`SET search_path`、`SET timezone`、`SET datestyle`、
-  `SET intervalstyle`、`SET extra_float_digits`；startup 包里的 `application_name` 与
-  `client_encoding`；`GSSENCRequest` 回 `N`。
 * 扩展协议：Parse / Bind / Describe / Execute / Close / Sync / Flush —— 命名与匿名语句/门户、
   **逐列的结果格式协商**（Bind 里的 `Int16[R]` 被真正遵守，文本或二进制）、
   `PortalSuspended` 分批、`RETURNING`、`DEALLOCATE ALL` / `DEALLOCATE <name>`、
@@ -43,52 +37,12 @@ PostgreSQL 17 的 `postgres_fdw` 实际会发的语句，以及当前状态：
   `SET TRANSACTION ...` 在事务块内接受（带 NOTICE），在事务块外回 `25P01`。
 * `SET <PostgreSQL 特有参数>`（例如 `statement_timeout`、`lock_timeout`、`server_version_num`）：
   接受、按会话记录，并回一条 `NOTICE` 说明不会生效；DuckDB 自己的参数照常透传。
-* `ANALYZE <外部表>` 可用：PostgreSQL 为它发的两条语句
-  （`SELECT pg_catalog.pg_relation_size('schema.table'::pg_catalog.regclass) / 8192` 与
-  `SELECT reltuples, relkind FROM pg_catalog.pg_class WHERE oid = …`）都能回答 ——
-  `regclass` 转换被翻译成**真正的 oid 查询**；行采样走游标。
-  `relpages` 取自 DuckDB 自己的 `estimated_size`，因此小表会是 0；
-  * 错误语义符合协议：扩展协议出错后会丢弃报文直到 `Sync`；`Describe`/`Close` 不存在的
+* 错误语义符合协议：扩展协议出错后会丢弃报文直到 `Sync`；`Describe`/`Close` 不存在的语句或门户
+  分别回 `26000`/`34000`；畸形的 Bind 报文回 `08P01`。
 
-*尚未实现*
+*不支持*
 
-* `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT`：DuckDB 没有子事务，
-  因此它们是**可预期的报错**。
-  特别是 `ROLLBACK TO SAVEPOINT` **不会**把整个事务回滚掉。
-  对 fdw 的后果：只要远端语句处于本地子事务里，`postgres_fdw` 就会发 `SAVEPOINT sN`，
-  因此**子事务里不能用外部表**（显式 `SAVEPOINT`，或 PL/pgSQL 的 `EXCEPTION` 块），
-  而且这次失败还会让该 server 的连接在本事务内**彻底不可用**
-  （`connection to server "sdb" cannot be used due to abort cleanup failure`）。
-* `SELECT ... FOR UPDATE` / `FOR SHARE`：`postgres_fdw` 会把锁子句下推，而 DuckDB 直接拒绝
-  （`Parser Error: SELECT locking clause is not supported!`），所以这类查询不可用。
-  `ctid` 只有在外部表显式声明 `OPTIONS (rowid 'ctid')` 时才有意义；普通 `UPDATE`/`DELETE`
-  **不需要远端主键**就能工作 —— （fdw不需要事务编号 `ctid`）。
-* `SELECT ... FOR UPDATE` / `FOR SHARE`（DuckDB 没有行锁）以及
-  `UPDATE`/`DELETE ... WHERE ctid = $1`（DuckDB 没有 `ctid`）。
-* `IMPORT FOREIGN SCHEMA` 只有在 `import_collate 'false'` 时可用
-  （`pg_collation.collnamespace` 未暴露）；列默认值导不过来（没有 `pg_get_expr`）。
-
-*示例*
-
-[source,sql]
-----
-CREATE EXTENSION postgres_fdw;
-CREATE SERVER sdb FOREIGN DATA WRAPPER postgres_fdw
-  OPTIONS (host '127.0.0.1', port '15499', dbname 'fdwdb',
-           use_remote_estimate 'false');
-CREATE USER MAPPING FOR CURRENT_USER SERVER sdb OPTIONS (user 'main', password 'main');
-CREATE FOREIGN TABLE orders (id integer, amount numeric(38,4))
-  SERVER sdb OPTIONS (schema_name 'main', table_name 'orders');
-
--- 也可以直接把表导进来（需要 import_collate 'false'）
-IMPORT FOREIGN SCHEMA "main" FROM SERVER sdb INTO public
-  OPTIONS (import_collate 'false');
-----
-
-其他限制：
-
-* `dbname` 是服务端启动时的**实例名**（`--data fdwdb`），不是 PostgreSQL 意义上的库名。
-* `import_collate` 是 `IMPORT FOREIGN SCHEMA` 的选项，**不能**写在 `CREATE SERVER` 里
-  （PostgreSQL 会直接拒绝：`invalid option "import_collate"`）。
-* `use_remote_estimate` 保持关闭：打开后 `postgres_fdw` 会去解析 PostgreSQL 的
-  `EXPLAIN (cost=... rows=... width=...)` 文本，而 DuckDB 不产出这种格式。
+* `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT`：DuckDB 没有子事务，因此明确报错。
+  `ROLLBACK TO SAVEPOINT` **不会**把整个事务回滚掉。
+* `SELECT ... FOR UPDATE` / `FOR SHARE` 与 `ctid`：DuckDB 没有行锁，也没有 `ctid`。
+* 二进制格式的数组参数（例如 pgjdbc 的 `setArray` 传整数数组）：明确报错，请改用文本形式 `'{1,2}'`。

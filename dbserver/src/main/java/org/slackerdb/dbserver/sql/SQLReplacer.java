@@ -170,30 +170,42 @@ public class SQLReplacer {
     }
 
     /**
-     * PG 的 {@code bytea} 十六进制字面量 → DuckDB 的 {@code from_hex()}。
-     *
-     * <p>PG 把 {@code '\x414243'::bytea} 定义为"把 \x 后面的十六进制串解码成字节"，
-     * 也就是 3 个字节 {@code 41 42 43}。DuckDB 收到同一个字面量时是按<b>文本</b>处理：
-     * 把字符 {@code \ x 4 1 4 2 4 3} 本身编码成 UTF-8 字节，于是得到 5 个字节
-     * {@code 4134323433} —— 即 {@code '\x414243'::bytea} 实测 {@code octet_length} 为 5
-     * 而不是 3，二进制数据被静默损坏。</p>
-     *
-     * <p>改写目标 {@code from_hex('414243')} 实测返回恰好 3 个字节的 BLOB
-     * （{@code hex()} = {@code 414243}），是 DuckDB 原生函数，不依赖 fake catalog。
-     * 只改写"显式写了 {@code \x} 前缀且内容全是十六进制"的字面量：其它写法
-     * （{@code 'abc'::bytea}、{@code '\xZZ'::bytea}）保持原样，由 DuckDB 自己报错，
-     * 避免把本来合法的写法改坏。</p>
+     * {@code TABLESAMPLE BERNOULLI(n)}：PG 的参数是百分比，DuckDB 要求写明 {@code PERCENT}，否则报错。
+     * PG 16 起 {@code postgres_fdw} 的 {@code ANALYZE} 默认这样抽样；
+     * {@code analyze_sampling 'random'} 则用 {@code pg_catalog.random()}，要去掉限定名。字符串与带引号的标识符整段跳过。
      */
-    private static final Pattern BYTEA_HEX_LITERAL_PATTERN = Pattern.compile(
-            "'\\\\x([0-9A-Fa-f]*)'\\s*(::\\s*(?:pg_catalog\\s*\\.\\s*)?bytea)",
+    private static final Pattern SAMPLING_PATTERN = Pattern.compile(
+            "'[^']*+'|\"[^\"]*+\"|(\\btablesample\\s+bernoulli\\s*\\(\\s*[0-9.]+)\\s*\\)"
+                    + "|\\bpg_catalog\\s*\\.\\s*(random\\s*\\(\\s*\\))",
             Pattern.CASE_INSENSITIVE);
 
-    private static String rewriteByteaHexLiteral(String sql) {
-        Matcher matcher = BYTEA_HEX_LITERAL_PATTERN.matcher(sql);
-        if (!matcher.find()) {
+    private static String rewriteSampling(String sql) {
+        if (!containsIgnoreCase(sql, "bernoulli") && !containsIgnoreCase(sql, "random")) {
             return sql;
         }
-        return matcher.replaceAll("from_hex('$1')");
+        return SAMPLING_PATTERN.matcher(sql).replaceAll(match -> Matcher.quoteReplacement(
+                match.group(1) != null ? match.group(1) + " PERCENT)"
+                        : match.group(2) != null ? match.group(2) : match.group()));
+    }
+
+    /**
+     * 单表 {@code TRUNCATE t [CONTINUE IDENTITY] [RESTRICT | CASCADE]}：去掉 DuckDB 不认的后缀。
+     *
+     * <p>{@code CONTINUE IDENTITY} 与 {@code RESTRICT} 本来就是 DuckDB 的行为；{@code CASCADE} 时
+     * 若真有外键引用，DuckDB 自己会报错，不会只清一半。{@code RESTART IDENTITY} 和一次清多张表
+     * DuckDB 做不到（后者拆成多条就不是原子的），保持原样由 DuckDB 报错。</p>
+     */
+    private static final Pattern TRUNCATE_PATTERN = Pattern.compile(
+            "\\s*(truncate\\s+(?:table\\s+)?(?:\"[^\"]+\"|[\\w$]+)(?:\\s*\\.\\s*(?:\"[^\"]+\"|[\\w$]+)){0,2})"
+                    + "(?:\\s+continue\\s+identity)?(?:\\s+(?:restrict|cascade))?\\s*(;?)\\s*",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String rewriteTruncate(String sql) {
+        if (!sql.regionMatches(true, 0, "truncate", 0, 8)) {
+            return sql;
+        }
+        Matcher matcher = TRUNCATE_PATTERN.matcher(sql);
+        return matcher.matches() ? matcher.group(1) + matcher.group(2) : sql;
     }
 
     /**
@@ -831,9 +843,10 @@ public class SQLReplacer {
             String newSql = applyRules(rules,
                     rewritePgCatalogCastType(
                             rewritePgCatalogOperatorAndCollate(
-                                    rewriteByteaHexLiteral(
+                                    PgLiterals.rewrite(
                                             rewriteRegclassCast(
-                                                    rewriteCatalogReferences(catalogName, oldSql))))));
+                                                    rewriteCatalogReferences(catalogName,
+                                                            rewriteTruncate(rewriteSampling(oldSql))))))));
             // PG的查询路径需要特殊处理，以去掉中间的空格和双引号。DUCK不支持空格和双引号
             if (newSql.startsWith("set search_path ="))
             {
