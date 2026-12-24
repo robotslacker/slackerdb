@@ -64,6 +64,7 @@
                 <include>pom.xml</include>
                 <include>README.adoc</include>
                 <include>README-CN.adoc</include>
+                <include>ChangeLog.md</include>
                 <include>LICENSE</include>
                 <include>NOTICE</include>
                 <include>THIRD-PARTY-NOTICES.md</include>
