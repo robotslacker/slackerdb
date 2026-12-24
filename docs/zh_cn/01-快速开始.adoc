@@ -36,6 +36,7 @@
     #    mvn -Ppdf -pl docs package
 ....
 
+[[offline-build]]
 === 如何在离线环境上进行开发
 
 离线包插件（offline-package-maven-plugin 1.1.0，版本由根 `pom.xml` 的 `offline-package-maven-plugin.version` 决定）

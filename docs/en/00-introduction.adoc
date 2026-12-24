@@ -27,3 +27,28 @@ It runs either as a standalone server (`dbserver`, `dbproxy`) or **embedded dire
 * *Analytical Application Backends* – Serve as the data engine for BI tools, dashboards, and reporting applications that support PostgreSQL connections.
 * *Shared Internal Datasets* – Want DuckDB's analytical performance and strong SQL capabilities, but need network access and do not want the analysis process to be a black box. Load an existing `.duckdb` file once and let several teams and tools query it concurrently without moving or re‑platforming the data.
 * *Embedded Service in Java* – Provide a networked analytical store inside a Java application and expose a data access point.
+
+[[component-sources]]
+=== Source code of related components
+
+SlackerDB also uses the components below, which are maintained separately. They are not part of this repository; their source is on both Gitee and GitHub:
+
+[cols="2,5,5",options="header"]
+|===
+| Component | Purpose | Source
+
+| moraine
+| DuckDB extension that keeps DuckLake metadata on object storage; the <<cluster-moraine,moraine cluster>> is built on it. This is a fork of the https://github.com/morainedb/moraine[upstream project]
+| https://gitee.com/RobotSlacker/moraine +
+https://github.com/robotslacker/moraine
+
+| duckdb-slackerdb
+| DuckDB extension that attaches SlackerDB inside DuckDB with `ATTACH ... (TYPE slackerdb)` and reads and writes its tables directly. Derived from https://github.com/duckdb/duckdb-postgres[duckdb-postgres]; SlackerDB does not need it at run time
+| https://gitee.com/RobotSlacker/duckdb-slackerdb +
+https://github.com/robotslacker/duckdb-slackerdb
+
+| javatools
+| Build tools. Its Maven plugin `offline-package-maven-plugin` creates the offline build package, see <<offline-build>>. Used only at build time
+| https://gitee.com/RobotSlacker/javatools +
+https://github.com/robotslacker/javatools
+|===

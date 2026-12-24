@@ -51,6 +51,14 @@ bin/dbcli.sh --logon 127.0.0.1:5432/postgres
 See the Getting Started chapter in the manual for configuration templates,
 daemon mode, dbproxy, and offline builds.
 
+== Related Components
+
+Maintained separately, not part of this repository:
+
+* moraine (DuckLake metadata extension, used by clusters): https://gitee.com/RobotSlacker/moraine[Gitee] / https://github.com/robotslacker/moraine[GitHub]
+* duckdb-slackerdb (DuckDB extension that attaches SlackerDB): https://gitee.com/RobotSlacker/duckdb-slackerdb[Gitee] / https://github.com/robotslacker/duckdb-slackerdb[GitHub]
+* javatools (offline build plugin): https://gitee.com/RobotSlacker/javatools[Gitee] / https://github.com/robotslacker/javatools[GitHub]
+
 == License
 
 SlackerDB is released into the public domain under the Unlicense; see

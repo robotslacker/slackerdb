@@ -40,6 +40,7 @@ To deploy on servers (including clusters), use the offline installer dbInstall: 
     #    mvn -Ppdf -pl docs package
 ....
 
+[[offline-build]]
 === How to develop in an offline environment
 
 The offline-package plugin (offline-package-maven-plugin 1.1.0; the version is set by

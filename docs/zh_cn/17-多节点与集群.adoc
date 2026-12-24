@@ -163,7 +163,7 @@ cluster.lease_request_timeout_ms=10000
 | 节点数
 | 一个节点也按集群运行。要在故障时自动换主，至少 2 个，建议 3 个以上
 | moraine 扩展
-| 所有节点使用同一个 `moraine.duckdb_extension` 文件，放在 `extension_dir` 下 DuckDB 的扩展目录里：`<extension_dir>/v2.0.1/<平台>/moraine.duckdb_extension`（`extension_dir` 为空时是 `~/.duckdb/extensions`，平台如 `linux_amd64`）。程序不会安装它，找不到时启动报错并写明要放的位置。其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。另外需要 `httpfs` 扩展，放在同一个目录里
+| 所有节点使用同一个 `moraine.duckdb_extension` 文件，放在 `extension_dir` 下 DuckDB 的扩展目录里：`<extension_dir>/v2.0.1/<平台>/moraine.duckdb_extension`（`extension_dir` 为空时是 `~/.duckdb/extensions`，平台如 `linux_amd64`）。程序不会安装它，找不到时启动报错并写明要放的位置。其 DuckDB 版本必须与 SlackerDB 的 `duckdb_jdbc` 一致（当前为 2.0.1）。扩展的源码见 <<component-sources>>。另外需要 `httpfs` 扩展，放在同一个目录里
 | S3 凭据
 | 只从环境变量 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 读取，不写进配置文件。没有设置时不签名访问（不需要认证的内网 S3）；存储需要认证时直接报访问错误
 | 服务管理器

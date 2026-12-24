@@ -28,3 +28,28 @@ SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
 * *分析型应用后端* —— 作为支持 PostgreSQL 连接的 BI 工具、仪表盘和报表应用的数据引擎。
 * *共享内部数据集* —— 想要 DuckDB 的分析性能和强大SQL能力，但需要它能通过网络访问、不想让分析的过程成为黑箱。把已有的 `.duckdb` 文件装载一次，让多个团队与工具并发查询，无需搬迁或更换平台。
 * *Java 内嵌服务* —— 在 Java 应用内部提供一个可联网的分析型存储，并对外提供数据访问点。
+
+[[component-sources]]
+=== 相关组件的源码
+
+SlackerDB 还用到下面几个独立维护的组件。它们不在本仓库里，源码在 Gitee 和 GitHub 上各有一份：
+
+[cols="2,5,5",options="header"]
+|===
+| 组件 | 用途 | 源码
+
+| moraine
+| DuckDB 扩展，把 DuckLake 元数据存放在对象存储上，是 <<cluster-moraine,moraine 集群>>的基础。这里是 https://github.com/morainedb/moraine[上游项目]的 fork
+| https://gitee.com/RobotSlacker/moraine +
+https://github.com/robotslacker/moraine
+
+| duckdb-slackerdb
+| DuckDB 扩展，在 DuckDB 里用 `ATTACH ... (TYPE slackerdb)` 挂载 SlackerDB，直接读写其中的表。由 https://github.com/duckdb/duckdb-postgres[duckdb-postgres] 修改而来，SlackerDB 运行时不需要它
+| https://gitee.com/RobotSlacker/duckdb-slackerdb +
+https://github.com/robotslacker/duckdb-slackerdb
+
+| javatools
+| 构建工具，其中的 Maven 插件 `offline-package-maven-plugin` 用来生成离线构建包，见 <<offline-build>>。只在构建时使用
+| https://gitee.com/RobotSlacker/javatools +
+https://github.com/robotslacker/javatools
+|===

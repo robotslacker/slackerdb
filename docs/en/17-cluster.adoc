@@ -163,7 +163,7 @@ Use the same values on every node. Different values during a rolling change are 
 | Nodes
 | A single node runs as a cluster too. For automatic failover, at least 2; 3 or more recommended
 | moraine extension
-| Every node loads the same `moraine.duckdb_extension` file from DuckDB's extension directory under `extension_dir`: `<extension_dir>/v2.0.1/<platform>/moraine.duckdb_extension` (`~/.duckdb/extensions` when `extension_dir` is empty; the platform is for example `linux_amd64`). SlackerDB does not install it: when it is missing, startup fails and names the place to put it. It must be built for the DuckDB version of SlackerDB's `duckdb_jdbc` (currently 2.0.1). The `httpfs` extension is needed too, in the same directory
+| Every node loads the same `moraine.duckdb_extension` file from DuckDB's extension directory under `extension_dir`: `<extension_dir>/v2.0.1/<platform>/moraine.duckdb_extension` (`~/.duckdb/extensions` when `extension_dir` is empty; the platform is for example `linux_amd64`). SlackerDB does not install it: when it is missing, startup fails and names the place to put it. It must be built for the DuckDB version of SlackerDB's `duckdb_jdbc` (currently 2.0.1). For its source see <<component-sources>>. The `httpfs` extension is needed too, in the same directory
 | S3 credentials
 | Read only from the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never from the configuration file. Without them S3 is accessed unsigned (internal S3 without authentication); storage that needs authentication then fails with an access error
 | Service manager

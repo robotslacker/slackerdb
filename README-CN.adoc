@@ -48,6 +48,14 @@ bin/dbcli.sh --logon 127.0.0.1:5432/postgres
 
 配置模板、daemon 模式、dbproxy 与离线构建见手册的“快速开始”章节。
 
+== 相关组件
+
+独立维护的组件，不在本仓库里：
+
+* moraine（DuckLake 元数据扩展，用于集群）：https://gitee.com/RobotSlacker/moraine[Gitee] / https://github.com/robotslacker/moraine[GitHub]
+* duckdb-slackerdb（在 DuckDB 里挂载 SlackerDB 的扩展）：https://gitee.com/RobotSlacker/duckdb-slackerdb[Gitee] / https://github.com/robotslacker/duckdb-slackerdb[GitHub]
+* javatools（离线构建插件）：https://gitee.com/RobotSlacker/javatools[Gitee] / https://github.com/robotslacker/javatools[GitHub]
+
 == 许可
 
 SlackerDB 以 Unlicense 释放到公有领域，见 link:LICENSE[LICENSE]。第三方组件及
