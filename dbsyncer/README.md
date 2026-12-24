@@ -393,7 +393,7 @@ snapshot-only: SNAPSHOT → COMPLETED
 源库未开 GTID 时按 `binlog_file`/`binlog_pos` 续传，这个位点**只对写它的那台源库有效**：
 `server_uuid` 变了（换了实例、主从切换）或检查点所在的 binlog 文件已被清理时，启动直接 FAILED 并要求 resync。
 
-升级：0.2.3 写的检查点没有 GTID 集合，升级后继续按 file/position 续传（启动日志会提示）；
+升级：0.2.2 及更早版本写的检查点没有 GTID 集合，升级后继续按 file/position 续传（启动日志会提示）；
 想切到 GTID 续传，做一次 `resync=true`。源库从 GTID 改回 `OFF` 时自动退回 file/position。
 
 ### 6.2 PostgreSQL：主备切换（failover 槽）
@@ -549,7 +549,7 @@ PostgreSQL 不放弃表，直接暂停（原因见 8.2）。
 - 停机期间的 `ADD/DROP/MODIFY/CHANGE COLUMN`、`RENAME TABLE`、`DROP TABLE`、`CREATE TABLE` 都随 binlog 重放，不触发 resync、不放弃表；
 - 停机期间新建或改名而来的表（没有保存结构、目标表不存在、作业配置未变）先不纳入，由重放的 DDL 加入；
   改了作业配置后新命中规则的表仍按上表处理（snapshot 模式整作业 resync）；
-- 从 0.2.3 升级后第一次启动还没有保存的结构，按源库当前结构比较（与以前相同），之后开始保存。
+- 从 0.2.2 及更早版本升级后第一次启动还没有保存的结构，按源库当前结构比较（与以前相同），之后开始保存。
 
 ### 8.2 PostgreSQL 运行期
 
