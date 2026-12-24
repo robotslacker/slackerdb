@@ -17,6 +17,7 @@
 *.command text eol=lf
 *.conf    text eol=lf
 *.tmpl    text eol=lf
+*.placeholder text eol=lf
 
 # 许可与说明文件统一 LF：发行包里不希望出现 CRLF 的许可证文本
 *.adoc       text eol=lf

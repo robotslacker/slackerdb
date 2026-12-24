@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
 # installer-framework 通用打包脚本：把产品安装程序、发行物和发布者准备的平台资源打成离线安装包。
 #
-# 用法：
-#   pack.sh --conf <产品的 pack.conf> --host <平台> [--targets <平台,平台>] [--version <版本>] [--out <目录>]
-#
-#   --out      输出目录（缺省仓库根目录的 dist/）
-#
-#   --host     运行安装程序的平台（安装程序使用该平台 payload 里的 JDK）：linux-x64 | linux-aarch64 | windows-x64
-#   --targets  安装包里包含哪些平台的 payload（逗号分隔，默认只含 host；host 总会加入）。平台可以任意组合，
-#              例如 Linux 上的安装程序安装 Windows 集群：--host linux-x64 --targets windows-x64
+# 用法见 usage()，或执行 pack.sh --help。提示信息按系统 locale（LC_ALL、LC_MESSAGES、LANG）用中文或英文。
+# 退出码：0 成功；1 缺少文件或校验失败；2 参数不对。
 #
 # pack.conf 是一个 bash 片段（会被 source），其中的相对路径相对于 pack.conf 所在目录，绝对路径可以写 /x/y 或 C:/x/y：
 #
@@ -31,7 +25,10 @@
 #   - 必须存在：<RESOURCE_DIR>/<平台>/jdk/bin/java（Windows 为 jdk/bin/java.exe 和 winsw/WinSW-x64.exe）；
 #   - 安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework/pack 往上两级），--out 可以另指。
 #
-# hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）。
+# 占位文件：<RESOURCE_DIR> 下可以放 <实际文件名>.placeholder，写明这个位置要放什么。它们不算实际文件，也不会打进安装包；
+# 缺少实际文件时，报错信息会指向它。
+#
+# hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）、PACK_LANG（zh 或 en）。
 #
 # 依赖：bash、tar、unzip、sha256sum 或 shasum；打 Windows 包时需要 zip，
 # 没有 zip 时用 Windows 10 / Server 2019+ 自带的 tar.exe 生成 zip。
@@ -39,13 +36,85 @@ set -euo pipefail
 
 FRAMEWORK_PACK_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# 语言：按 locale 的优先级取第一个非空的值，zh 开头用中文，其他（包括没有设置）用英文
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    zh*|ZH*) PACK_LANG=zh ;;
+    *) PACK_LANG=en ;;
+esac
+export PACK_LANG
+
+# t <中文> <英文>
+t() {
+    if [ "$PACK_LANG" = zh ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
+}
+
 die() {
-    echo "pack: $*" >&2
+    echo "pack: $(t "$1" "$2")" >&2
     exit 1
 }
 
 info() {
-    echo "pack: $*"
+    echo "pack: $(t "$1" "$2")"
+}
+
+usage() {
+    if [ "$PACK_LANG" = zh ]; then
+        cat <<'TXT'
+用法：
+  pack.sh --conf <pack.conf> --host <平台> [--targets <平台,平台>] [--version <版本>] [--out <目录>]
+
+把产品安装程序、发行物和平台资源（JDK 等）打成离线安装包。
+
+必需参数：
+  --conf <文件>       产品的 pack.conf
+  --host <平台>       运行安装程序的平台：linux-x64 | linux-aarch64 | windows-x64
+
+可选参数：
+  --targets <平台,…>  安装包里包含哪些平台的程序，逗号分隔；缺省只含 host，host 总会加入
+  --version <版本>    版本号；缺省取 pack.conf 里的 VERSION
+  --out <目录>        输出目录；缺省是仓库根目录的 dist/，相对路径相对于 pack.conf 所在目录
+  -h, --help          显示本说明
+
+示例：
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets windows-x64
+TXT
+    else
+        cat <<'TXT'
+Usage:
+  pack.sh --conf <pack.conf> --host <platform> [--targets <platform,platform>] [--version <version>] [--out <directory>]
+
+Packs the installer, the distribution and the platform resources (JDK etc.) into an offline installer package.
+
+Required:
+  --conf <file>          pack.conf of the product
+  --host <platform>      platform the installer runs on: linux-x64 | linux-aarch64 | windows-x64
+
+Optional:
+  --targets <platform,…> platforms to include in the package, comma-separated; only the host by default,
+                         the host is always added
+  --version <version>    version; VERSION in pack.conf by default
+  --out <directory>      output directory; dist/ in the repository root by default, a relative path is
+                         relative to the directory of pack.conf
+  -h, --help             show this help
+
+Examples:
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
+  pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets windows-x64
+TXT
+    fi
+}
+
+# 参数不对：先说哪里不对，再给用法
+bad_usage() {
+    {
+        echo "pack: $(t "$1" "$2")"
+        echo
+        usage
+    } >&2
+    exit 2
 }
 
 CONF=""
@@ -53,21 +122,30 @@ HOST=""
 TARGETS=""
 VERSION_ARG=""
 OUT_ARG=""
+[ $# -gt 0 ] || bad_usage "缺少参数 --conf 和 --host" "missing options --conf and --host"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --conf) CONF="$2"; shift 2 ;;
-        --host) HOST="$2"; shift 2 ;;
-        --targets) TARGETS="$2"; shift 2 ;;
-        --version) VERSION_ARG="$2"; shift 2 ;;
-        --out) OUT_ARG="$2"; shift 2 ;;
-        -h|--help) awk 'NR>1 && /^set -euo/{exit} NR>1' "$0"; exit 0 ;;
-        *) die "未知参数：$1" ;;
+        -h|--help) usage; exit 0 ;;
+        --conf|--host|--targets|--version|--out)
+            # 后面没有值，或紧跟着另一个参数，都是漏写了值
+            case "${2:-}" in
+                ""|--*) bad_usage "参数 $1 缺少值" "option $1 needs a value" ;;
+            esac
+            case "$1" in
+                --conf) CONF="$2" ;;
+                --host) HOST="$2" ;;
+                --targets) TARGETS="$2" ;;
+                --version) VERSION_ARG="$2" ;;
+                --out) OUT_ARG="$2" ;;
+            esac
+            shift 2 ;;
+        *) bad_usage "未知参数：$1" "unknown option: $1" ;;
     esac
 done
 
-[ -n "$CONF" ] || die "缺少 --conf"
-[ -f "$CONF" ] || die "找不到 $CONF"
-[ -n "$HOST" ] || die "缺少 --host"
+[ -n "$CONF" ] || bad_usage "缺少参数 --conf" "missing option --conf"
+[ -n "$HOST" ] || bad_usage "缺少参数 --host" "missing option --host"
+[ -f "$CONF" ] || die "找不到 --conf 指定的文件：$CONF" "the file given with --conf does not exist: $CONF"
 
 CONF_DIR="$(cd "$(dirname "$CONF")" && pwd)"
 PRODUCT_ID="" PRODUCT_NAME="" VERSION="" INSTALLER_JAR="" COMMON_DIST="" RESOURCE_DIR=""
@@ -82,19 +160,21 @@ CONF_FILE="$CONF_DIR/$(basename "$CONF")"
 # 先写到临时文件再 source：macOS 自带的 bash 3.2 从 source <(...) 读不到内容
 CONF_CLEAN="$(mktemp "${TMPDIR:-/tmp}/pack-conf.XXXXXX")"
 sed 's/\r$//' "$CONF_FILE" > "$CONF_CLEAN"
+# pack.conf 里的命令替换可能失败（例如发行物还没构建，取不到版本）：不能让 set -e 在这里悄悄退出，缺什么由后面统一报告
+set +eo pipefail
 # shellcheck disable=SC1090
 source "$CONF_CLEAN"
+set -eo pipefail
 rm -f "$CONF_CLEAN"
 
 [ -n "$VERSION_ARG" ] && VERSION="$VERSION_ARG"
-[ -n "$PRODUCT_ID" ] || die "pack.conf 缺少 PRODUCT_ID"
+[ -n "$PRODUCT_ID" ] || die "pack.conf 缺少 PRODUCT_ID" "PRODUCT_ID is not set in pack.conf"
 [ -n "$PRODUCT_NAME" ] || PRODUCT_NAME="$PRODUCT_ID"
-[ -n "$VERSION" ] || die "pack.conf 缺少 VERSION（或使用 --version）"
-[ -n "$INSTALLER_JAR" ] || die "pack.conf 缺少 INSTALLER_JAR"
-[ -n "$RESOURCE_DIR" ] || die "pack.conf 缺少 RESOURCE_DIR"
+[ -n "$INSTALLER_JAR" ] || die "pack.conf 缺少 INSTALLER_JAR" "INSTALLER_JAR is not set in pack.conf"
+[ -n "$RESOURCE_DIR" ] || die "pack.conf 缺少 RESOURCE_DIR" "RESOURCE_DIR is not set in pack.conf"
 [ -n "$PLATFORM_DIRS_WINDOWS" ] || PLATFORM_DIRS_WINDOWS="$PLATFORM_DIRS"
 for old in PRODUCT_JDK REQUIRED_POSIX REQUIRED_WINDOWS OUTPUT_DIR; do
-    [ -z "${!old}" ] || info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）"
+    [ -z "${!old}" ] || info "pack.conf 的 $old 已是内置标配，忽略（可以删掉这一行）" "$old in pack.conf is built in now and ignored (the line can be removed)"
 done
 [ -n "$README" ] || { [ -f "$CONF_DIR/README.txt" ] && README=README.txt; } || true
 [ -n "$HOOK" ] || { [ -f "$CONF_DIR/pack-hook.sh" ] && HOOK=pack-hook.sh; } || true
@@ -126,9 +206,11 @@ required_files() {
 abs() {
     local p="${1//\\//}"
     case "$p" in
-        /*|[A-Za-z]:/*) echo "$p" ;;   # POSIX 绝对路径，或 Windows 盘符路径（C:/x、C:\x）
-        *) echo "$CONF_DIR/$p" ;;
+        /*|[A-Za-z]:/*) ;;   # POSIX 绝对路径，或 Windows 盘符路径（C:/x、C:\x）
+        *) p="$CONF_DIR/$p" ;;
     esac
+    # 去掉 "目录/../"，提示里的路径才好认；目录可能还不存在，所以不用 cd
+    echo "$p" | sed -e ':a' -e 's|/[^/][^/]*/\.\./|/|' -e 'ta'
 }
 
 # 展开 glob，取第一个存在的匹配。用 compgen -G 而不是让 shell 对未加引号的变量分词，路径里的空格才不会出错。
@@ -160,47 +242,113 @@ valid_platform() {
 }
 
 # ---------------------------------------------------------------- 参数与平台
-valid_platform "$HOST" || die "不支持的 --host：$HOST"
+valid_platform "$HOST" || bad_usage "--host 不支持 $HOST" "--host does not support $HOST"
 [ -n "$TARGETS" ] || TARGETS="$HOST"
 TARGET_LIST=()
 IFS=',' read -r -a RAW_TARGETS <<< "$TARGETS"
-for t in "${RAW_TARGETS[@]}"; do
-    t="$(echo "$t" | tr -d ' ')"
-    [ -n "$t" ] || continue
-    valid_platform "$t" || die "不支持的平台：$t"
-    TARGET_LIST+=("$t")
+for p in "${RAW_TARGETS[@]}"; do
+    p="$(echo "$p" | tr -d ' ')"
+    [ -n "$p" ] || continue
+    valid_platform "$p" || bad_usage "--targets 不支持 $p" "--targets does not support $p"
+    TARGET_LIST+=("$p")
 done
+[ ${#TARGET_LIST[@]} -gt 0 ] || bad_usage "--targets 里没有平台：$TARGETS" "no platform in --targets: $TARGETS"
 # host 平台的 payload 必须在包里（安装程序要用其中的 JDK）
 has_host=0
-for t in "${TARGET_LIST[@]}"; do
-    [ "$t" = "$HOST" ] && has_host=1
+for p in "${TARGET_LIST[@]}"; do
+    [ "$p" = "$HOST" ] && has_host=1
 done
 if [ $has_host -eq 0 ]; then
-    info "加入 host 平台 $HOST 的 payload"
+    info "加入 host 平台 $HOST 的 payload" "adding the payload of the host platform $HOST"
     TARGET_LIST+=("$HOST")
 fi
 # ---------------------------------------------------------------- 输入校验
+# 缺少的文件全部找出来再一起报告，每一项写明：放到哪里（含文件名）、是什么、怎么准备
+MISSING=0
+missing() {   # <完整路径> <是什么：中文> <英文> <怎么准备：中文> <英文>
+    MISSING=$((MISSING + 1))
+    {
+        [ $MISSING -gt 1 ] || echo "pack: $(t "缺少以下文件：" "the following files are missing:")"
+        echo
+        echo "  $MISSING. $1"
+        echo "     $(t "内容：$2" "What: $3")"
+        echo "     $(t "准备：$4" "How:  $5")"
+        [ ! -f "$1.placeholder" ] || echo "     $(t "说明：$1.placeholder" "See:  $1.placeholder")"
+    } >&2
+}
+
+# 目录里有没有实际文件（占位文件不算）
+has_files() {
+    [ -d "$1" ] && [ -n "$(find "$1" ! -type d ! -name '*.placeholder' ! -name .DS_Store | head -n 1 || true)" ]
+}
+
+[ -z "$HOOK" ] || [ -f "$(abs "$HOOK")" ] || die "找不到 pack.conf 里 HOOK 指定的文件：$(abs "$HOOK")" "the HOOK of pack.conf does not exist: $(abs "$HOOK")"
+
 JAR="$(abs "$INSTALLER_JAR")"
-[ -f "$JAR" ] || die "找不到安装程序 jar：${JAR}（请先 mvn package）"
+[ -f "$JAR" ] || missing "$JAR" "安装程序 jar" "the installer jar" \
+    "在源码根目录执行 mvn clean package -DskipTests" "run mvn clean package -DskipTests in the source root"
+SRC=""
+if [ -n "$COMMON_DIST" ]; then
+    SRC="$(first_glob "$COMMON_DIST")"
+    [ -n "$SRC" ] || missing "$(abs "$COMMON_DIST")" "产品的发行物（与平台无关的程序文件）" "the product distribution (platform-independent program files)" \
+        "在源码根目录执行 mvn clean package -DskipTests" "run mvn clean package -DskipTests in the source root"
+fi
 RES="$(abs "$RESOURCE_DIR")"
-for t in "${TARGET_LIST[@]}"; do
-    [ -d "$RES/$t" ] || die "缺少平台资源目录 $RES/$t"
-    for d in $(payload_dirs "$t"); do
-        [ -d "$RES/$t/$d" ] || die "缺少 $RES/$t/$d"
-        [ -n "$(ls -A "$RES/$t/$d")" ] || die "$RES/$t/$d 是空目录"
+for p in "${TARGET_LIST[@]}"; do
+    for f in $(required_files "$p"); do
+        [ ! -f "$RES/$p/$f" ] || continue
+        case "$f" in
+            jdk/*)
+                nested="$(compgen -G "$RES/$p/jdk/*/$(echo "$f" | cut -d/ -f2-)" | head -n 1 || true)"
+                if [ -n "$nested" ]; then
+                    missing "$RES/$p/$f" "$p 平台的 JDK" "the JDK for $p" \
+                        "JDK 多套了一层目录（找到 ${nested}），把里面的内容移到 $RES/$p/jdk/ 下" \
+                        "the JDK is one directory too deep (found $nested); move its contents to $RES/$p/jdk/"
+                else
+                    missing "$RES/$p/$f" "$p 平台的 JDK（完整内容，不只是这一个文件）" "the JDK for $p (all of it, not just this file)" \
+                        "把该平台的 JDK 解压，内容放到 $RES/$p/jdk/ 下" "unpack the JDK for this platform and put its contents into $RES/$p/jdk/"
+                fi ;;
+            winsw/*)
+                missing "$RES/$p/$f" "WinSW 64 位可执行文件，用来注册 Windows 服务" "the 64-bit WinSW executable, which hosts the Windows services" \
+                    "从 https://github.com/winsw/winsw/releases 下载，按这个文件名保存" "download it from https://github.com/winsw/winsw/releases and save it under this name" ;;
+        esac
     done
-    for f in $(required_files "$t"); do
-        [ -f "$RES/$t/$f" ] || die "缺少 $RES/$t/$f"
-    done
+    # 产品附加的目录：有 hook 时由它检查（下面执行）；hook 需要发行物，发行物也缺时先按占位文件列出
+    if [ -z "$HOOK" ] || { [ -n "$COMMON_DIST" ] && [ -z "$SRC" ]; }; then
+        for d in $(payload_dirs "$p"); do
+            case "$d" in jdk|winsw) continue ;; esac
+            ! has_files "$RES/$p/$d" || continue
+            listed=0
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                listed=1
+                missing "${f%.placeholder}" "$p 平台的 $d 文件" "a file of $d for $p" "见说明文件" "see the file below"
+            done < <(find "$RES/$p/$d" -name '*.placeholder' 2>/dev/null | sort)
+            [ $listed -eq 1 ] || missing "$RES/$p/$d/" "$p 平台的 $d 目录（pack.conf 的 PLATFORM_DIRS）" "the $d directory for $p (PLATFORM_DIRS in pack.conf)" \
+                "建立这个目录并放入产品需要的文件" "create the directory and put the files the product needs into it"
+        done
+    fi
 done
+# 发行物缺失时上面已经报告，版本号多半也是因此取不到，不重复报
+if [ -z "$VERSION" ] && { [ -z "$COMMON_DIST" ] || [ -n "$SRC" ]; }; then
+    die "没有版本号：请在 pack.conf 里设置 VERSION，或使用 --version" "no version: set VERSION in pack.conf or use --version"
+fi
+stop_if_missing() {
+    [ $MISSING -gt 0 ] || return 0
+    {
+        echo
+        echo "pack: $(t "没有生成安装包：请按上面的说明补齐文件，再重新执行" "no package was built: provide the files listed above and run again")"
+    } >&2
+    exit 1
+}
+# 没有发行物就无法解压和执行产品校验，到此为止；只缺平台资源时继续执行产品校验，一次报全
+{ [ -z "$COMMON_DIST" ] || [ -n "$SRC" ]; } || stop_if_missing
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pack.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 COMMON_DIR=""
 if [ -n "$COMMON_DIST" ]; then
-    SRC="$(first_glob "$COMMON_DIST")"
-    [ -n "$SRC" ] || die "找不到通用程序文件：${COMMON_DIST}（请先构建发行物）"
     COMMON_DIR="$WORK/common"
     mkdir -p "$COMMON_DIR"
     if [ -d "$SRC" ]; then
@@ -209,7 +357,7 @@ if [ -n "$COMMON_DIST" ]; then
         case "$SRC" in
             *.zip) unzip -q "$SRC" -d "$COMMON_DIR" ;;
             *.tar.gz|*.tgz) tar -xzf "$SRC" -C "$COMMON_DIR" ;;
-            *) die "不认识的发行物格式：$SRC" ;;
+            *) die "不认识的发行物格式（支持 zip、tar.gz、目录）：$SRC" "unknown distribution format (zip, tar.gz or a directory is supported): $SRC" ;;
         esac
         # 去掉压缩包里唯一的顶层目录
         if [ "$(ls -A "$COMMON_DIR" | wc -l | tr -d ' ')" = "1" ] && [ -d "$COMMON_DIR/$(ls -A "$COMMON_DIR")" ]; then
@@ -220,7 +368,7 @@ if [ -n "$COMMON_DIST" ]; then
             mv "$WORK/common.top" "$COMMON_DIR"
         fi
     fi
-    info "通用程序文件：$SRC"
+    info "通用程序文件：$SRC" "program files: $SRC"
 fi
 
 PKG="$PRODUCT_ID-installer-$VERSION-$HOST"
@@ -229,24 +377,24 @@ mkdir -p "$STAGE/installer" "$STAGE/payload"
 
 if [ -n "$HOOK" ]; then
     HOOK_PATH="$(abs "$HOOK")"
-    [ -f "$HOOK_PATH" ] || die "找不到 hook：$HOOK_PATH"
-    info "执行产品校验 $HOOK"
+    info "执行产品校验 $HOOK" "running the product check $HOOK"
     HOST="$HOST" TARGETS="${TARGET_LIST[*]}" RESOURCE_DIR="$RES" COMMON_DIR="$COMMON_DIR" STAGE="$STAGE" \
-        bash "$HOOK_PATH" || die "产品校验未通过（${HOOK}）"
+        bash "$HOOK_PATH" || { stop_if_missing; die "产品校验未通过（${HOOK}），没有生成安装包" "the product check failed (${HOOK}), no package was built"; }
 fi
+stop_if_missing
 
 # ---------------------------------------------------------------- payload
 export COPYFILE_DISABLE=1   # macOS tar 不要打入 ._ 文件
 if [ -n "$COMMON_DIR" ]; then
     # 不打入 "./" 条目：解压时它会改动安装目录本身的权限
     (cd "$COMMON_DIR" && ls -A | tr '\n' '\0' | xargs -0 tar -czf "$STAGE/payload/common.tar.gz")
-    info "payload/common.tar.gz"
+    info "payload/common.tar.gz" "payload/common.tar.gz"
 fi
-for t in "${TARGET_LIST[@]}"; do
-    dirs="$(payload_dirs "$t")"
+for p in "${TARGET_LIST[@]}"; do
+    dirs="$(payload_dirs "$p")"
     # shellcheck disable=SC2086
-    tar -czf "$STAGE/payload/$t.tar.gz" -C "$RES/$t" $dirs
-    info "payload/${t}.tar.gz（${dirs}）"
+    tar -czf "$STAGE/payload/$p.tar.gz" --exclude='*.placeholder' -C "$RES/$p" $dirs
+    info "payload/${p}.tar.gz（${dirs}）" "payload/${p}.tar.gz (${dirs})"
 done
 
 # ---------------------------------------------------------------- 安装程序与脚本
@@ -301,11 +449,11 @@ if is_windows "$HOST"; then
     else
         # Windows 自带的 bsdtar（Windows 10 / Server 2019+）可以直接写 zip，不要求另外安装 zip
         WIN_TAR="${WINDIR:-C:\\Windows}\\system32\\tar.exe"
-        [ -x "$WIN_TAR" ] || die "打 Windows 包需要 zip 命令（或 Windows 自带的 tar.exe）"
+        [ -x "$WIN_TAR" ] || die "打 Windows 包需要 zip 命令（或 Windows 自带的 tar.exe）" "a Windows package needs the zip command (or the tar.exe that ships with Windows)"
         "$WIN_TAR" -a -c -f "$OUT/$PKG.zip" -C "$WORK" "$PKG"
     fi
-    info "完成：$OUT/$PKG.zip"
+    info "完成：$OUT/$PKG.zip" "done: $OUT/$PKG.zip"
 else
     tar -czf "$OUT/$PKG.tar.gz" -C "$WORK" "$PKG"
-    info "完成：$OUT/$PKG.tar.gz"
+    info "完成：$OUT/$PKG.tar.gz" "done: $OUT/$PKG.tar.gz"
 fi

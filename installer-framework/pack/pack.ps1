@@ -11,6 +11,8 @@
   README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh；
   安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework\pack 往上两级），-Out 可以另指。
 
+  资源目录里的 <实际文件名>.placeholder 是占位说明，不算实际文件，也不会打进安装包。
+
   pack.conf 里只读取单行的 KEY=value / KEY="value"（可以引用前面定义过的 $VAR 或 ${VAR}），其他 bash 语法一律忽略。
   VERSION 不能写命令替换（$(...)），请改成字面值或用 -Version 传入。路径可以写 C:/x/y、C:\x\y，也可以含空格；
   相对路径相对于 pack.conf 所在目录。HOOK 是 bash 脚本，只有机器上有 bash 时才会执行。
@@ -128,15 +130,25 @@ $Jar = Get-AbsPath $InstallerJar
 if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { Die "找不到安装程序 jar：$Jar（请先 mvn package）" }
 $Res = Get-AbsPath $ResourceDir
 $ResPlat = Join-Path $Res $HostPlatform
-if (-not (Test-Path -LiteralPath $ResPlat -PathType Container)) { Die "缺少平台资源目录 $ResPlat" }
-foreach ($d in $PlatformDirsWin) {
-    $dir = Join-Path $ResPlat $d
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Die "缺少 $dir" }
-    if (-not (Get-ChildItem -LiteralPath $dir -Force | Select-Object -First 1)) { Die "$dir 是空目录" }
-}
+# 缺少的一次列全；旁边有占位文件（<文件名>.placeholder）时指出来，里面写明要放什么、从哪里取
+$missing = @()
 foreach ($f in $RequiredWin) {
-    if (-not (Test-Path -LiteralPath (Join-Path $ResPlat $f) -PathType Leaf)) { Die "缺少 $(Join-Path $ResPlat $f)" }
+    $path = Join-Path $ResPlat ($f -replace '/', '\')
+    if (Test-Path -LiteralPath $path -PathType Leaf) { continue }
+    $line = "  $path"
+    if (Test-Path -LiteralPath "$path.placeholder" -PathType Leaf) { $line += "`n     说明：$path.placeholder" }
+    $missing += $line
 }
+foreach ($d in $PlatformDirsWin) {
+    if (@('jdk', 'winsw') -contains $d) { continue }
+    $dir = Join-Path $ResPlat $d
+    $real = $null
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+        $real = Get-ChildItem -LiteralPath $dir -Recurse -Force | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.placeholder' } | Select-Object -First 1
+    }
+    if (-not $real) { $missing += "  $dir（pack.conf 的 PLATFORM_DIRS，里面没有实际文件）" }
+}
+if ($missing.Count -gt 0) { Die ("缺少以下文件：`n" + ($missing -join "`n")) }
 
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ("pack." + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Work | Out-Null
@@ -194,7 +206,7 @@ try {
         }
     }
     $platTar = Join-Path $PayloadDir "$HostPlatform.tar.gz"
-    Invoke-Tar (@('-czf', $platTar, '-C', $ResPlat) + $PlatformDirsWin)
+    Invoke-Tar (@('-czf', $platTar, '--exclude=*.placeholder', '-C', $ResPlat) + $PlatformDirsWin)
     Info "payload/$HostPlatform.tar.gz（$($PlatformDirsWin -join ' ')）"
 
     # ------------------------------------------------------------ 安装程序与脚本

@@ -60,7 +60,8 @@ TIP: Keep only one `slackerdb-dist_*.zip` in `dist/`: `pack.conf` takes the firs
 [[dbinstall-release-resource]]
 === Step 2: prepare the platform resources
 
-Under `dbInstall/resource/`, create one directory per platform to pack (the directory is in `.gitignore`; do not commit it):
+Put the third-party files under `dbInstall/resource/<platform>/`. The directories are in the repository, and every place that needs a file has a placeholder
+of the same name, `<file name>.placeholder`, which says what belongs there, where to download it and how to put it in place. The real file goes into the same directory, without the `.placeholder` suffix; keep the placeholder, it is never packed. The real files are in `.gitignore` and are not committed:
 
 ----
 dbInstall/resource/
@@ -76,12 +77,12 @@ dbInstall/resource/
     └── extensions/v<DuckDB version>/windows_amd64/
 ----
 
-Prepare only the platforms you actually pack.
+Prepare only the platforms you actually pack. If you are not sure what is missing, just run step 3: `pack.sh` lists every missing file with its full path and how to get it.
 
 ==== JDK
 
 * Version: JDK 21 (matching `maven.compiler.release`), the x64 or aarch64 build for the platform. A full JDK from a common distribution such as Eclipse Temurin is recommended.
-* Put the *contents* of the unpacked JDK under `jdk/` so that `jdk/bin/java` (Windows: `jdk/bin/java.exe`) exists. Do not add an extra level: `jdk/jdk-21.0.x/bin/java` is wrong.
+* Put the *contents* of the unpacked JDK under `jdk/` so that `jdk/bin/java` (Windows: `jdk/bin/java.exe`) exists. Do not add an extra level: `jdk/jdk-21.0.x/bin/java` is wrong. A Linux JDK can be unpacked with `tar -xzf <JDK package>.tar.gz --strip-components=1 -C dbInstall/resource/linux-x64/jdk`.
 * Linux JDKs must be glibc builds (not musl / Alpine). When unpacking on macOS, avoid bringing in `._*` files.
 
 ==== DuckDB offline extensions
@@ -94,7 +95,7 @@ unzip -l /tmp/sdb/jlib/slackerdb-dbserver-*-standalone.jar | grep -o 'duckdb_jdb
 # e.g. duckdb_jdbc-2.0.1.0.jar: the DuckDB version is the first three parts, v2.0.1
 ----
 
-The pack check script also prints the version it detects (`pack-hook: dbserver 使用 DuckDB v2.0.1`), so a trial pack run confirms it as well.
+The pack check script also prints the version it detects (`pack-hook: dbserver uses DuckDB v2.0.1`), so a trial pack run confirms it as well.
 
 Four extensions are required:
 
@@ -160,7 +161,12 @@ Options:
 | `--targets` | Platforms whose payloads go into the package, comma-separated; only the host by default. The package must contain every platform the installer will install to. Any combination is allowed, e.g. an installer on Linux that installs a Windows cluster: `--host linux-x64 --targets windows-x64`; all nodes of one cluster must have the same platform
 | `--version` | Overrides the version (default: the version in the dist file name)
 | `--out` | Output directory (default: `dist/` in the source root; built in, not set in pack.conf)
+| `-h`, `--help` | Shows the usage
 |===
+
+When an option is wrong, the script names it, shows the usage and exits with code 2; missing files and failed checks exit with code 1. Messages follow the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`): Chinese if it starts with `zh`, English otherwise.
+
+If the sources did not come from git (copied from Windows, for example), the script may lack the execute permission; run it as `bash installer-framework/pack/pack.sh ...`.
 
 During packing, `dbInstall/pack/pack-hook.sh` runs the SlackerDB-specific checks: it detects the DuckDB version from the dbserver jar and checks the extension directory and the four required extensions for every target platform. If the version cannot be detected, set it: `DUCKDB_VERSION=2.0.1 $PACK ...`.
 
@@ -169,7 +175,7 @@ On Windows you can also use the PowerShell `pack.ps1`: `pack\pack.ps1 -Conf dbIn
 On success the last line shows where the package is, for example:
 
 ----
-pack: 完成：/path/to/slackerdb/dist/slackerdb-installer-0.2.3-linux-x64.tar.gz
+pack: done: /path/to/slackerdb/dist/slackerdb-installer-0.2.3-linux-x64.tar.gz
 ----
 
 === Step 4: verify the package
@@ -195,39 +201,34 @@ sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
 
 === Common packing errors
 
-The pack scripts currently print Chinese messages; the key part of each is shown here.
-
 [cols="3,3",options="header"]
 |===
 | Error message | Fix
 
-| `找不到安装程序 jar：...dbinstall.jar` (installer jar not found)
+| `option --conf needs a value`, `unknown option: ...`
+| Correct the command as shown in the usage.
+
+| `the following files are missing:` with `dbinstall.jar` or `slackerdb-dist_*.zip`
 | Run step 1.
 
-| `找不到通用程序文件：...slackerdb-dist_*.zip` (dist not found)
-| Run step 1; check that `dist/` has the dist package.
+| `the following files are missing:` with `jdk/bin/java`, `WinSW-x64.exe` etc.
+| Provide each file as described under "How", see <<dbinstall-release-resource>>. If the JDK is one directory too deep, move its contents up one level.
 
-| `缺少平台资源目录 .../resource/<platform>`, `缺少 .../jdk`, `缺少 .../jdk/bin/java` (missing)
-| Prepare the platform as in <<dbinstall-release-resource>>; check the JDK for an extra directory level.
+| `missing .../extensions/v<version>/<platform>/<name>.duckdb_extension`
+| Run the download command shown in the message; the version is that of the DuckDB built into dbserver.
 
-| `<platform>：扩展目录应为 extensions/v<version>/<platform>/` (wrong extension directory)
-| The extension version or platform directory is wrong; download again for dbserver's DuckDB version.
+| `....duckdb_extension.gz is still compressed`
+| Run the `gunzip` command shown in the message.
 
-| `<platform>：缺少扩展 <name>` (missing extension)
-| Add the extension; the file name is `<name>.duckdb_extension`.
+| `.../extensions/v<old version> does not match the DuckDB version of dbserver`
+| Delete the old version directory.
 
-| `<platform>：extensions/ 下有其他版本的目录` (other version directories)
-| Delete the old version directories.
-
-| `无法从 ... 识别 DuckDB 版本；请设置 DUCKDB_VERSION` (cannot detect the DuckDB version)
+| `cannot tell the DuckDB version from ...; set DUCKDB_VERSION`
 | Set `DUCKDB_VERSION=x.y.z`.
-
-| `Windows 安装包只能包含 windows-x64`, `Linux 安装包不能包含 Windows 平台` (platform mix)
-| Build the Linux and Windows packages separately.
 |===
 
 === When versions change
 
 * *New SlackerDB version*: rerun step 1 (clean the old dist package out of `dist/` first); the platform resources can be reused.
-* *DuckDB upgrade* (the `duckdb_jdbc` version of dbserver changes): download all extensions again for the new version and delete the old version directory under `extensions/`. The pack check stops mismatched extensions.
+* *DuckDB upgrade* (the `duckdb_jdbc` version of dbserver changes): download all extensions again for the new version and delete the old version directory under `extensions/`; the version directory and the text of the placeholders in the repository change to the new version as well. The pack check stops mismatched extensions.
 * *JDK update*: replace the contents of `resource/<platform>/jdk/`.

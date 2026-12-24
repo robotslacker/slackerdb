@@ -60,7 +60,8 @@ TIP: `dist/` 中只能有一个 `slackerdb-dist_*.zip`：`pack.conf` 取找到�
 [[dbinstall-release-resource]]
 === 第二步：准备平台资源
 
-在 `dbInstall/resource/` 下为每个要打包的平台建一个目录（该目录已被 `.gitignore` 忽略，不要提交）：
+把第三方文件放到 `dbInstall/resource/<平台>/` 下。目录已经在仓库里，每个需要文件的位置都有一个同名的占位文件 `<文件名>.placeholder`，
+写明这里要放什么、从哪里下载、怎么放。实际文件与占位文件放在同一目录，去掉 `.placeholder` 后缀；占位文件不用删除，它不会打进安装包。实际文件已被 `.gitignore` 忽略，不会被提交：
 
 ----
 dbInstall/resource/
@@ -76,12 +77,12 @@ dbInstall/resource/
     └── extensions/v<DuckDB版本>/windows_amd64/
 ----
 
-只需要准备实际要打包的平台。
+只需要准备实际要打包的平台。不确定缺什么时，直接执行第三步：`pack.sh` 会一次列出缺少的每个文件、应放的完整路径和准备方法。
 
 ==== JDK
 
 * 版本：JDK 21（与构建使用的 `maven.compiler.release` 一致），对应平台的 x64 或 aarch64 版本。建议使用 Eclipse Temurin 等常见发行版的完整 JDK。
-* 把 JDK 解压后的**内容**放到 `jdk/` 下，使 `jdk/bin/java`（Windows：`jdk/bin/java.exe`）存在。不要多套一层目录：`jdk/jdk-21.0.x/bin/java` 是错的。
+* 把 JDK 解压后的**内容**放到 `jdk/` 下，使 `jdk/bin/java`（Windows：`jdk/bin/java.exe`）存在。不要多套一层目录：`jdk/jdk-21.0.x/bin/java` 是错的。Linux 的 JDK 可以这样解压：`tar -xzf <JDK 包>.tar.gz --strip-components=1 -C dbInstall/resource/linux-x64/jdk`。
 * Linux 的 JDK 需要 glibc 版本（不是 musl / Alpine 版本）。macOS 上解压时注意不要带入 `._*` 文件。
 
 ==== DuckDB 离线扩展
@@ -160,7 +161,12 @@ $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 | `--targets` | 包里包含哪些平台的 payload，逗号分隔，缺省只含 host。安装器向哪些平台的节点安装，包里就要有哪些平台。平台组合不受限制，例如 Linux 上的安装器安装 Windows 集群：`--host linux-x64 --targets windows-x64`；同一个集群的节点平台必须相同
 | `--version` | 覆盖版本号（缺省取 dist 文件名中的版本）
 | `--out` | 输出目录（缺省是源码根目录下的 `dist/`，内置，不在 pack.conf 里配置）
+| `-h`、`--help` | 显示用法
 |===
+
+参数不对时，脚本指出是哪个参数，并显示用法，退出码为 2；缺少文件或校验失败时退出码为 1。提示信息按系统 locale（`LC_ALL`、`LC_MESSAGES`、`LANG`）显示：`zh` 开头用中文，其他用英文。
+
+如果源码不是用 git 取得的（例如从 Windows 拷过来），脚本可能没有执行权限，用 `bash installer-framework/pack/pack.sh ...` 执行即可。
 
 打包过程中会执行 `dbInstall/pack/pack-hook.sh` 做 SlackerDB 专有的校验：从 dbserver 的 jar 中识别 DuckDB 版本，检查每个目标平台的扩展目录和四个必须的扩展。识别不了版本时，可以用环境变量指定：`DUCKDB_VERSION=2.0.1 $PACK ...`。
 
@@ -199,33 +205,30 @@ sha256sum -c SHA256SUMS        # macOS：shasum -a 256 -c SHA256SUMS
 |===
 | 错误信息 | 处理
 
-| `找不到安装程序 jar：...dbinstall.jar（请先 mvn package）`
+| `参数 --conf 缺少值`、`未知参数：...`
+| 按显示的用法修改命令。
+
+| `缺少以下文件：` 列出 `dbinstall.jar` 或 `slackerdb-dist_*.zip`
 | 执行第一步。
 
-| `找不到通用程序文件：...slackerdb-dist_*.zip（请先构建发行物）`
-| 执行第一步；确认 `dist/` 里有 dist 包。
+| `缺少以下文件：` 列出 `jdk/bin/java`、`WinSW-x64.exe` 等
+| 按每一项的“准备”放好文件，详见 <<dbinstall-release-resource>>。提示 JDK 多套了一层目录时，把里面的内容上移一层。
 
-| `缺少平台资源目录 .../resource/<平台>`、`缺少 .../jdk`、`缺少 .../jdk/bin/java`
-| 按 <<dbinstall-release-resource>> 准备该平台；检查 JDK 是否多套了一层目录。
+| `缺少 .../extensions/v<版本>/<平台>/<名称>.duckdb_extension`
+| 执行提示里给出的下载命令；版本以 dbserver 内置的 DuckDB 为准。
 
-| `<平台>：扩展目录应为 extensions/v<版本>/<平台>/（DuckDB 版本 v<版本>）`
-| 扩展的版本或平台目录名不对，按 dbserver 的 DuckDB 版本重新下载。
+| `....duckdb_extension.gz 还没有解压`
+| 执行提示里的 `gunzip` 命令。
 
-| `<平台>：缺少扩展 <名称>`
-| 补上这个扩展，注意文件名是 `<名称>.duckdb_extension`。
-
-| `<平台>：extensions/ 下有其他版本的目录`
+| `.../extensions/v<旧版本> 与 dbserver 的 DuckDB 版本不符`
 | 删除旧版本目录。
 
 | `无法从 ... 识别 DuckDB 版本；请设置 DUCKDB_VERSION`
 | 用 `DUCKDB_VERSION=x.y.z` 指定。
-
-| `Windows 安装包只能包含 windows-x64`、`Linux 安装包不能包含 Windows 平台`
-| 分别打 Linux 包和 Windows 包。
 |===
 
 === 升级版本时
 
 * **SlackerDB 新版本**：重新执行第一步（先清理 `dist/` 中的旧 dist 包），平台资源可以沿用。
-* **DuckDB 升级**（dbserver 的 `duckdb_jdbc` 版本变化）：按新版本重新下载全部扩展，并删除 `extensions/` 下的旧版本目录。打包校验会拦住版本不一致的扩展。
+* **DuckDB 升级**（dbserver 的 `duckdb_jdbc` 版本变化）：按新版本重新下载全部扩展，并删除 `extensions/` 下的旧版本目录；仓库里占位文件所在的版本目录和内容也要改成新版本。打包校验会拦住版本不一致的扩展。
 * **JDK 更新**：替换 `resource/<平台>/jdk/` 的内容即可。

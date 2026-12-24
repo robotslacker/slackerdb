@@ -1,4 +1,7 @@
-# 发布者准备的平台资源（JDK、WinSW、DuckDB 扩展），不入库，见 README.md
-/resource/
+# 发布者准备的平台资源（JDK、WinSW、DuckDB 扩展），不入库，见 README.md；
+# 只有说明用的占位文件（*.placeholder）入库
+/resource/**
+!/resource/**/
+!/resource/**/*.placeholder
 # Vaadin 生产 bundle 缓存
 /src/main/bundles/

@@ -66,7 +66,8 @@ mvn -pl dbInstall -am package -DskipTests
 ../installer-framework/pack/pack.sh --conf pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
 ```
 
-`resource/`（不入库）由发布者准备：
+`resource/` 由发布者准备。仓库里只有同名的占位文件（`<文件名>.placeholder`，写明要放什么、从哪里取，不会打进安装包），
+实际文件不入库；缺什么、放哪里，`pack.sh` 会一次列全：
 
 ```
 dbInstall/resource/

@@ -38,6 +38,23 @@
     <baseDirectory>slackerdb-${project.version}</baseDirectory>
 
     <fileSets>
+        <!--
+            脚本：显式给执行权限。在 Windows 上构建时文件系统没有执行位，不写就会丢。
+            必须放在最前面：同一个文件以先加入的为准，后面各模块的 fileSet 会再次匹配到它们。
+        -->
+        <fileSet>
+            <directory>${project.basedir}/..</directory>
+            <outputDirectory>/</outputDirectory>
+            <includes>
+                <include>*/bin/*.sh</include>
+                <include>dbInstall/pack/*.sh</include>
+                <include>installer-framework/pack/*.sh</include>
+                <include>installer-framework/example/dist/common/bin/hello-server</include>
+                <include>docs/dbdesk-samples/*.sh</include>
+                <include>tools/dbflink-sinker/**/*.sh</include>
+            </includes>
+            <fileMode>0755</fileMode>
+        </fileSet>
         <!-- 仓库根：构建入口、授权、文档与文档用图片 -->
         <fileSet>
             <directory>${project.basedir}/..</directory>
@@ -227,7 +244,7 @@
                 <exclude>example/src/main/bundles/**</exclude>
             </excludes>
         </fileSet>
-        <!-- dbInstall：slackerdb 安装与数据库管理程序。resource/ 由发布者另备，不入库。 -->
+        <!-- dbInstall：slackerdb 安装与数据库管理程序。resource/ 由发布者另备，不入库，只带说明用的占位文件。 -->
         <fileSet>
             <directory>${project.basedir}/../dbInstall</directory>
             <outputDirectory>/dbInstall</outputDirectory>
@@ -239,6 +256,13 @@
                 <exclude>src/main/frontend/**</exclude>
                 <exclude>src/main/bundles/**</exclude>
             </excludes>
+        </fileSet>
+        <fileSet>
+            <directory>${project.basedir}/../dbInstall/resource</directory>
+            <outputDirectory>/dbInstall/resource</outputDirectory>
+            <includes>
+                <include>**/*.placeholder</include>
+            </includes>
         </fileSet>
     </fileSets>
 </assembly>
