@@ -7,8 +7,8 @@ import java.util.Objects;
 /**
  * 目标平台：操作系统 + CPU 架构，标识形如 {@code linux-x64}。
  *
- * <p>标识同时也是安装包里 payload 的文件名（{@code payload/<id>.tar.gz}）和
- * 发布者资源目录名（{@code resource/<id>/}）。内置平台见 {@link Platforms}，产品可以注册新平台。</p>
+ * <p>标识同时也是安装包里 payload 的文件名（{@code payload/<id>.tar.gz}）。
+ * 发布者资源目录用另一套平台名（{@code resource/linux_amd64/} 等，见 pack.sh）。内置平台见 {@link Platforms}，产品可以注册新平台。</p>
  *
  * @param id   平台标识，例如 {@code linux-x64}
  * @param os   操作系统：{@code linux} / {@code windows} / {@code macos}

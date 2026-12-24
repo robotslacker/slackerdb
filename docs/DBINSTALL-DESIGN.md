@@ -200,7 +200,7 @@ public record ServiceSpec(String name, String description, String user,
 ```
 
 - `SystemdServiceManager`：生成 `/etc/systemd/system/<name>.service`，`Type=simple`，前台运行，`Restart=on-failure`。
-- `WinswServiceManager`：使用 `resource/winsw/windows_amd64/` 下的 WinSW 可执行文件，生成 `<name>.xml`。
+- `WinswServiceManager`：使用 `resource/windows_amd64/winsw/` 下的 WinSW 可执行文件，生成 `<name>.xml`。
 - 以后要支持 launchd、OpenRC 等，只需新增实现并注册，Action 代码不用改。
 
 ### 3.5 Journal —— 失败清理
@@ -289,9 +289,11 @@ components:
 
 ```
 dbInstall/resource/
-├── jdk/<平台>/                    # 完整 JDK，必须有 bin/java（bin/java.exe）
-├── extensions/<平台>/             # *.duckdb_extension
-└── winsw/windows_amd64/WinSW-x64.exe
+└── <平台>/
+    ├── jdk/                       # 完整 JDK，必须有 bin/java（bin/java.exe）
+    ├── extensions/                # *.duckdb_extension
+    ├── silo/                      # 可选：silo 发行包的内容
+    └── winsw/WinSW-x64.exe        # 只有 windows_amd64 需要
 ```
 
 `<平台>` 是 `linux_amd64`、`linux_arm64`、`windows_amd64`。`pack.sh` 打包前会校验：必需的文件齐全；扩展文件里记录的版本和平台与 dbserver 打包的 DuckDB、所在目录一致。打包时整理成 `extensions/v<版本>/<平台>/`。详见 `dbInstall/docs/PACKAGING.md`。

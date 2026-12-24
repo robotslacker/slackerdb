@@ -35,7 +35,7 @@ mvn -q clean package -DskipTests
 
 ## 第二步：准备资源目录
 
-第三方文件（JDK、DuckDB 离线扩展、silo、WinSW）放在 `dbInstall/resource/` 下，先按种类、再按平台分目录。平台名用 DuckDB 的写法：
+第三方文件（JDK、DuckDB 离线扩展、silo、WinSW）放在 `dbInstall/resource/` 下，按 `<平台>/<组件>/` 分目录。平台名用 DuckDB 的写法：
 
 | 目录名 | 平台 | `pack.sh` 的 `--host` / `--targets` |
 |---|---|---|
@@ -47,18 +47,13 @@ mvn -q clean package -DskipTests
 
 ```
 dbInstall/resource/
-├── jdk/                                   JDK 21，解压后的内容，不要多套一层目录
-│   ├── linux_amd64/
+├── linux_amd64/
+│   ├── jdk/                               JDK 21，解压后的内容，不要多套一层目录
 │   │   ├── bin/java                       必须存在
 │   │   ├── lib/
 │   │   ├── conf/
 │   │   └── ...
-│   ├── linux_arm64/
-│   │   └── bin/java ...
-│   └── windows_amd64/
-│       └── bin/java.exe ...
-├── extensions/                            DuckDB 离线扩展，版本与 dbserver 内置的 DuckDB 一致
-│   ├── linux_amd64/
+│   ├── extensions/                        DuckDB 离线扩展，版本与 dbserver 内置的 DuckDB 一致
 │   │   ├── httpfs.duckdb_extension
 │   │   ├── ducklake.duckdb_extension
 │   │   ├── moraine.duckdb_extension
@@ -66,17 +61,17 @@ dbInstall/resource/
 │   │   ├── sqlite_scanner.duckdb_extension
 │   │   ├── quack.duckdb_extension
 │   │   └── autocomplete.duckdb_extension
-│   ├── linux_arm64/                       同上
-│   └── windows_amd64/                     同上，moraine 可以没有
-├── silo/                                  silo（S3 对象存储），可选
-│   ├── linux_amd64/
-│   │   ├── silo                           可执行文件
-│   │   └── LICENSE、NOTICE、README.md
-│   ├── linux_arm64/                       同上
-│   └── windows_amd64/
-│       └── silo.exe ...
-└── winsw/
-    └── windows_amd64/
+│   └── silo/                              silo（S3 对象存储），可选
+│       ├── silo                           可执行文件
+│       └── LICENSE、NOTICE、README.md
+├── linux_arm64/                           同 linux_amd64
+└── windows_amd64/
+    ├── jdk/
+    │   └── bin/java.exe ...
+    ├── extensions/                        同上，moraine 可以没有
+    ├── silo/
+    │   └── silo.exe ...
+    └── winsw/
         └── WinSW-x64.exe                  只有 Windows 需要
 ```
 
@@ -88,10 +83,10 @@ dbInstall/resource/
 ### JDK
 
 - JDK 21，对应平台的完整 JDK，例如 [Eclipse Temurin](https://adoptium.net/temurin/releases/?version=21)。它既用来运行安装器，也会装到目标机的 `<安装目录>/jdk/`。
-- 把 JDK 的**内容**放到 `jdk/<平台>/` 下，使 `bin/java`（Windows：`bin/java.exe`）存在；`jdk/linux_amd64/jdk-21.0.x/bin/java` 是错的：
+- 把 JDK 的**内容**放到 `<平台>/jdk/` 下，使 `bin/java`（Windows：`bin/java.exe`）存在；`linux_amd64/jdk/jdk-21.0.x/bin/java` 是错的：
 
   ```bash
-  tar -xzf <JDK 包>.tar.gz --strip-components=1 -C dbInstall/resource/jdk/linux_amd64
+  tar -xzf <JDK 包>.tar.gz --strip-components=1 -C dbInstall/resource/linux_amd64/jdk
   ```
 - Linux 的 JDK 要用 glibc 版本（不是 musl / Alpine 版本）。
 
@@ -119,7 +114,7 @@ VER=v2.0.1
 PLAT=linux_amd64
 for ext in httpfs ducklake postgres_scanner sqlite_scanner quack autocomplete; do
     curl -fsSL "https://extensions.duckdb.org/$VER/$PLAT/$ext.duckdb_extension.gz" \
-        | gunzip > "dbInstall/resource/extensions/$PLAT/$ext.duckdb_extension"
+        | gunzip > "dbInstall/resource/$PLAT/extensions/$ext.duckdb_extension"
 done
 ```
 
@@ -134,12 +129,12 @@ done
 [silo](https://github.com/pgsty/silo) 是兼容 S3 的对象存储。安装包里有它，安装集群时才能选择由安装器部署 silo；没有也能打包，这时只能使用已有的 S3 或共享文件系统。
 打包时会提示哪些平台没有 silo。
 
-从 <https://github.com/pgsty/silo/releases> 下载对应平台的发行包（验证过的版本：`RELEASE.2026-12-16T00-00-00Z`），核对校验和，解压到 `silo/<平台>/`：
+从 <https://github.com/pgsty/silo/releases> 下载对应平台的发行包（验证过的版本：`RELEASE.2026-12-16T00-00-00Z`），核对校验和，解压到 `<平台>/silo/`：
 
 ```bash
-tar -xzf silo_<版本>_linux_amd64.tar.gz -C dbInstall/resource/silo/linux_amd64
-tar -xzf silo_<版本>_linux_arm64.tar.gz -C dbInstall/resource/silo/linux_arm64
-unzip silo_<版本>_windows_amd64.zip -d dbInstall/resource/silo/windows_amd64
+tar -xzf silo_<版本>_linux_amd64.tar.gz -C dbInstall/resource/linux_amd64/silo
+tar -xzf silo_<版本>_linux_arm64.tar.gz -C dbInstall/resource/linux_arm64/silo
+unzip silo_<版本>_windows_amd64.zip -d dbInstall/resource/windows_amd64/silo
 ```
 
 silo 使用 AGPL-3.0 许可证：请保留发行包里的 `LICENSE` 和 `NOTICE`，它们随安装包分发。每个平台约使安装包增大 38 MB。
@@ -147,19 +142,22 @@ silo 使用 AGPL-3.0 许可证：请保留发行包里的 `LICENSE` 和 `NOTICE`
 ### WinSW
 
 Windows 上的服务由 WinSW 托管。从 <https://github.com/winsw/winsw/releases> 下载 64 位可执行文件，保存为
-`dbInstall/resource/winsw/windows_amd64/WinSW-x64.exe`（文件名必须是这个）。
+`dbInstall/resource/windows_amd64/winsw/WinSW-x64.exe`（文件名必须是这个）。
 
 ### 从旧的目录结构移过来
 
-以前的结构是 `resource/<linux-x64 等>/{jdk,extensions/v<版本>/<平台>,winsw}`。已经准备好的文件可以直接移动，例如 Linux x86-64：
+以前的结构是 `resource/<组件>/<平台>/`。已经准备好的文件可以直接移动：
 
 ```bash
 cd dbInstall/resource
-cp -a linux-x64/jdk/. jdk/linux_amd64/ && rm -r linux-x64/jdk
-mv linux-x64/extensions/v*/linux_amd64/*.duckdb_extension extensions/linux_amd64/
+for p in linux_amd64 linux_arm64 windows_amd64; do
+    for d in jdk extensions silo winsw; do
+        if [ -d $d/$p ]; then mkdir -p $p/$d && cp -a $d/$p/. $p/$d/ && rm -r $d/$p; fi
+    done
+done
 ```
 
-`pack.sh` 发现旧目录里还有文件时，也会给出相应的命令。
+`pack.sh` 发现旧目录里还有文件时，也会给出相应的命令。更早的 `resource/<linux-x64 等>/{jdk,extensions,winsw}` 同样会提示。
 
 ## 第三步：打包
 
@@ -242,5 +240,5 @@ slackerdb-installer-0.2.3-linux-x64/
 
 - **SlackerDB 新版本**：先清理 `dist/` 中的旧发行包，再从第一步开始；资源可以沿用。
 - **DuckDB 升级**：按新版本重新准备全部扩展（包括 moraine），覆盖旧文件；仓库里占位文件中写的版本也要改。
-- **silo 更新**：清空 `resource/silo/<平台>/` 后重新解压，保留占位文件。
-- **JDK 更新**：清空并重新解压 `resource/jdk/<平台>/`，保留占位文件。
+- **silo 更新**：清空 `resource/<平台>/silo/` 后重新解压，保留占位文件。
+- **JDK 更新**：清空并重新解压 `resource/<平台>/jdk/`，保留占位文件。

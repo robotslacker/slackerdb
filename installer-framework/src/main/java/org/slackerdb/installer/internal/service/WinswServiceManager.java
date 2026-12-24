@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
  * WinSW（F-SVC-03）：从安装目录里的 WinSW 可执行文件复制出 {@code service/<name>.exe}，
  * 旁边生成同名 xml，再以管理员执行 {@code <name>.exe install}。服务以 LocalSystem 运行。
  *
- * <p>WinSW 可执行文件由发布者放在 {@code resource/windows-x64/} 下，随平台 payload 解压到安装目录，
+ * <p>WinSW 可执行文件由发布者放在 {@code resource/windows_amd64/winsw/} 下，随平台 payload 解压到安装目录，
  * 默认位置为 {@code winsw/WinSW-x64.exe}。</p>
  */
 public class WinswServiceManager implements ServiceManager {

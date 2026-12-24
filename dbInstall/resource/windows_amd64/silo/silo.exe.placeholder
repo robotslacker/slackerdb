@@ -1,0 +1,21 @@
+占位文件：这里需要放实际的 silo.exe（与本文件同目录，去掉 .placeholder 后缀）。
+本文件只是说明，不会打进安装包；放好实际文件后不用删除它。
+
+内容：silo（兼容 S3 的对象存储，MinIO 的分支）的可执行文件（windows_amd64）。
+      可选：没有它也能打包，只是安装这个平台的节点时不能选择部署 silo，只能使用已有的 S3。
+来源：https://github.com/pgsty/silo/releases （验证过的版本：RELEASE.2026-12-16T00-00-00Z）
+放法：下载 silo_<版本>_windows_amd64.zip，核对校验和，把里面的全部文件解压到本目录：
+  unzip -o silo_<版本>_windows_amd64.zip -d dbInstall/resource/windows_amd64/silo
+  LICENSE 和 NOTICE 请一起保留：silo 使用 AGPL-3.0 许可证，它们会随安装包分发。
+
+----------------------------------------------------------------------
+Placeholder: the real silo.exe belongs here (same directory, without the .placeholder suffix).
+This file is only a description and is never packed; keep it when the real file is in place.
+
+What:  the executable of silo (S3-compatible object storage, a MinIO fork) for windows_amd64.
+       Optional: the package can be built without it, silo can then not be deployed on nodes of this platform,
+       which have to use existing S3 storage.
+Where: https://github.com/pgsty/silo/releases (tested version: RELEASE.2026-12-16T00-00-00Z)
+How:   download silo_<version>_windows_amd64.zip, verify the checksum and unpack all of its files into this directory:
+  unzip -o silo_<version>_windows_amd64.zip -d dbInstall/resource/windows_amd64/silo
+  Keep LICENSE and NOTICE: silo is licensed under AGPL-3.0 and they are distributed with the installer package.

@@ -700,13 +700,14 @@ hello-installer-1.0.0-linux-x64/
 打包步骤：
 
 1. 在产品模块的 `pom.xml` 中配置 `vaadin-maven-plugin`（`forceProductionBuild`）和 `spring-boot-maven-plugin`（`mainClass`、`repackage`）。照抄 `example/pom.xml` 即可。
-2. 准备 `RESOURCE_DIR` 下的平台文件，先按种类、再按平台分目录：
+2. 准备 `RESOURCE_DIR` 下的平台文件，先按平台、再按种类分目录：
 
    ```
    resource/
-   ├── jdk/<linux_amd64|linux_arm64|windows_amd64>/      JDK 的内容，bin/java（bin/java.exe）必须存在
-   ├── winsw/windows_amd64/WinSW-x64.exe                 只有 Windows 需要
-   └── <PLATFORM_DIRS 或 OPTIONAL_DIRS 里的目录>/<平台>/   产品附加的文件
+   └── <linux_amd64|linux_arm64|windows_amd64>/
+       ├── jdk/                                       JDK 的内容，bin/java（bin/java.exe）必须存在
+       ├── winsw/WinSW-x64.exe                        只有 windows_amd64 需要
+       └── <PLATFORM_DIRS 或 OPTIONAL_DIRS 里的目录>/   产品附加的文件
    ```
 
    目录里的 `*.placeholder` 不会打进安装包，可以用来说明要放什么。`pack-hook.sh` 可以检查和调整即将打包的副本

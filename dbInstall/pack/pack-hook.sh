@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SlackerDB 的打包校验（pack.sh 调用）：离线 DuckDB 扩展必须齐全，且与 dbserver 打包的 DuckDB 版本、目标平台一致，否则直接失败。
 # 版本和平台从扩展文件末尾的元数据读取，发布者不用按版本建目录：
-#   <RESOURCE_DIR>/extensions/<linux_amd64|linux_arm64|windows_amd64>/*.duckdb_extension
+#   <RESOURCE_DIR>/<linux_amd64|linux_arm64|windows_amd64>/extensions/*.duckdb_extension
 # 打进包里时整理成 DuckDB 的 extension_directory 结构：extensions/v<版本>/<平台>/*.duckdb_extension
 #
 # pack.sh 提供的环境变量：HOST、TARGETS（空格分隔）、RESOURCE_DIR、COMMON_DIR（解开的 dist）、STAGE、
@@ -77,12 +77,16 @@ check_extension() {   # <文件> <平台>
 
 # silo（可选）：有的话必须是这个平台的可执行文件。从文件头读出处理器类型
 check_silo() {   # <平台> <资源平台>
-    local dir="$RESOURCE_DIR/silo/$2" name=silo want kind machine
+    local dir="$RESOURCE_DIR/$2/silo" old="$RESOURCE_DIR/silo/$2" name=silo want kind machine
     [ "$1" != windows-x64 ] || name=silo.exe
     if [ ! -f "$dir/$name" ]; then
         if [ -n "$(find "$dir" -type f ! -name '*.placeholder' ! -name .DS_Store 2>/dev/null | head -n 1)" ]; then
             problem "$dir 里有文件，但没有 ${name}：把 silo 的发行包解压到这个目录，不要多套一层目录、不要改名" \
                     "$dir has files but no ${name}: unpack the silo release into this directory, without another directory level and without renaming"
+        elif [ -f "$old/$name" ]; then
+            problem "缺少 $dir/$name" "missing $dir/$name"
+            t "     准备：文件还在旧的目录里，移过来：mkdir -p \"$dir\" && cp -a \"$old/.\" \"$dir/\" && rm -r \"$old\"" \
+              "     How:  the files are still in the old directory, move them: mkdir -p \"$dir\" && cp -a \"$old/.\" \"$dir/\" && rm -r \"$old\"" >&2
         else
             echo "pack-hook: $(t "提示：没有 ${dir}/${name}，$1 节点不能部署 silo（只能使用已有的 S3）" "note: no ${dir}/${name}, silo cannot be deployed on $1 nodes (only existing S3 storage)")"
         fi
@@ -109,11 +113,13 @@ check_silo() {   # <平台> <资源平台>
 for p in $TARGETS; do
     check_silo "$p" "$(duckdb_platform "$p")"
     plat="$(duckdb_platform "$p")"
-    dir="$RESOURCE_DIR/extensions/$plat"
+    dir="$RESOURCE_DIR/$plat/extensions"
     before=$problems
     lacking=""
-    # 旧的资源目录里还有文件：提示移动命令，不重复给出下载方法
-    old="$RESOURCE_DIR/$p/extensions/v$version/$plat"
+    # 以前用过的资源目录里还有文件：提示移动命令，不重复给出下载方法
+    old="$RESOURCE_DIR/extensions/$plat"
+    [ -n "$(compgen -G "$old/*.duckdb_extension" || true)" ] || old="$RESOURCE_DIR/$p/extensions/v$version/$plat"
+    in_old=0
     # Windows 上没有 moraine 也能用其他类型的元数据库，只提示
     for ext in $REQUIRED moraine; do
         file="$dir/$ext.duckdb_extension"
@@ -124,8 +130,7 @@ for p in $TARGETS; do
         fi
         if [ -f "$old/$ext.duckdb_extension" ]; then
             problem "缺少 $file" "missing $file"
-            t "     准备：文件还在旧的目录里，移过来：mv \"$old/$ext.duckdb_extension\" \"$dir/\"" \
-              "     How:  the file is still in the old directory, move it: mv \"$old/$ext.duckdb_extension\" \"$dir/\"" >&2
+            in_old=1
             continue
         fi
         if [ "$ext" = moraine ] && [ "$p" = windows-x64 ]; then
@@ -142,6 +147,10 @@ for p in $TARGETS; do
             lacking="$lacking $ext"
         fi
     done
+    if [ $in_old -eq 1 ]; then
+        t "     准备：扩展还在旧的目录里，移过来：mkdir -p \"$dir\" && mv \"$old\"/*.duckdb_extension \"$dir/\"" \
+          "     How:  extensions are still in the old directory, move them: mkdir -p \"$dir\" && mv \"$old\"/*.duckdb_extension \"$dir/\"" >&2
+    fi
     if [ -n "$lacking" ]; then
         {
             t "     准备${lacking}：在能联网的机器上下载并解压，可以直接执行：" "     How to get$lacking: download and decompress them on a machine with internet access:"

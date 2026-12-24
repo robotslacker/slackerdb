@@ -8,7 +8,7 @@
   （例如 Windows 上的安装程序安装 Linux 集群）或打 Linux 安装包时，请在 Linux/macOS/WSL 上用 pack.sh。
 
   标配（内置，不需要也不能配置）：payload 带 jdk/ 和 winsw/，资源目录里必须有
-  jdk\windows_amd64\bin\java.exe 和 winsw\windows_amd64\WinSW-x64.exe（附加目录同样是 <目录>\windows_amd64\...）；
+  windows_amd64\jdk\bin\java.exe 和 windows_amd64\winsw\WinSW-x64.exe（附加目录同样是 windows_amd64\<目录>\...）；
   README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh；
   安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework\pack 往上两级），-Out 可以另指。
 
@@ -105,7 +105,7 @@ foreach ($d in ((Conf 'PLATFORM_DIRS_WINDOWS' (Conf 'PLATFORM_DIRS')) -split '\s
 }
 foreach ($d in ((Conf 'OPTIONAL_DIRS') -split '\s+' | Where-Object { $_ })) {
     # 可有可无的目录：有实际文件才打进包里
-    $optDir = Join-Path (Join-Path (Get-AbsPath $ResourceDir) $d) 'windows_amd64'
+    $optDir = Join-Path (Join-Path (Get-AbsPath $ResourceDir) 'windows_amd64') $d
     if (($PlatformDirsWin -contains $d) -or -not (Test-Path -LiteralPath $optDir -PathType Container)) { continue }
     if (Get-ChildItem -LiteralPath $optDir -Recurse -Force | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.placeholder' }) { $PlatformDirsWin += $d }
 }
@@ -136,9 +136,9 @@ function Get-FirstMatch([string]$pattern) {
 $Jar = Get-AbsPath $InstallerJar
 if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { Die "找不到安装程序 jar：$Jar（请先 mvn package）" }
 $Res = Get-AbsPath $ResourceDir
-# 资源目录：<RESOURCE_DIR>\<目录>\windows_amd64\...，打进 payload 时去掉平台这一层
+# 资源目录：<RESOURCE_DIR>\windows_amd64\<目录>\...，打进 payload 时去掉平台这一层
 $ResPlatform = 'windows_amd64'
-function Get-ResDir([string]$d) { return (Join-Path (Join-Path $Res $d) $ResPlatform) }
+function Get-ResDir([string]$d) { return (Join-Path (Join-Path $Res $ResPlatform) $d) }
 # 缺少的一次列全；旁边有占位文件（<文件名>.placeholder）时指出来，里面写明要放什么、从哪里取
 $missing = @()
 foreach ($f in $RequiredWin) {
@@ -146,8 +146,13 @@ foreach ($f in $RequiredWin) {
     $path = Join-Path (Get-ResDir $top) ($rest -replace '/', '\')
     if (Test-Path -LiteralPath $path -PathType Leaf) { continue }
     $line = "  $path"
-    $old = Join-Path (Join-Path $Res $HostPlatform) $top
-    if (Test-Path -LiteralPath (Join-Path $old ($rest -replace '/', '\')) -PathType Leaf) { $line += "`n     文件还在旧的目录里，把 $old 下的内容移到 $(Get-ResDir $top)" }
+    # 以前用过的资源目录：<目录>\windows_amd64、windows-x64\<目录>
+    foreach ($old in @((Join-Path (Join-Path $Res $top) $ResPlatform), (Join-Path (Join-Path $Res $HostPlatform) $top))) {
+        if (Test-Path -LiteralPath (Join-Path $old ($rest -replace '/', '\')) -PathType Leaf) {
+            $line += "`n     文件还在旧的目录里，把 $old 下的内容移到 $(Get-ResDir $top)"
+            break
+        }
+    }
     if (Test-Path -LiteralPath "$path.placeholder" -PathType Leaf) { $line += "`n     说明：$path.placeholder" }
     $missing += $line
 }

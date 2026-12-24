@@ -11,26 +11,26 @@
 #   VERSION=1.0.0                           # 可以写成命令替换；--version 优先
 #   INSTALLER_JAR=../target/demo-installer.jar   # 安装程序（Spring Boot 可执行 jar）
 #   COMMON_DIST=../../release/target/demo-*-dist.zip   # 与平台无关的程序文件：zip / tar.gz / 目录（glob 取第一个；路径可含空格）
-#   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<目录>/<资源平台>/...，见下
-#   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<目录>/<资源平台>/ 打进平台 payload 的目录
+#   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<资源平台>/<目录>/...，见下
+#   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<资源平台>/<目录>/ 打进平台 payload 的目录
 #   PLATFORM_DIRS_WINDOWS="extensions"      # 可选：Windows 平台的附加目录（缺省同 PLATFORM_DIRS）
-#   OPTIONAL_DIRS="silo"                    # 可选：可有可无的附加目录：<RESOURCE_DIR>/<目录>/<资源平台>/ 里有文件才打进包里
+#   OPTIONAL_DIRS="silo"                    # 可选：可有可无的附加目录：<RESOURCE_DIR>/<资源平台>/<目录>/ 里有文件才打进包里
 #   SAMPLES_DIR=../src/main/resources/samples   # 可选：复制到包里的 samples/
 #   README=README.txt                       # 可选：包里的 README.txt（缺省用 pack.conf 旁边的 README.txt，没有就自动生成）
 #   JAVA_OPTS="-Xmx512m"                    # 可选：安装程序自身的 JVM 参数
 #   HOOK=pack-hook.sh                       # 可选：产品专有校验，非 0 退出即失败（缺省用 pack.conf 旁边的 pack-hook.sh）
 #
-# 资源目录按内容分，再按平台分，平台名用 DuckDB 的写法（与 --host / --targets 的对应关系）：
+# 资源目录先按平台分，再按内容分，平台名用 DuckDB 的写法（与 --host / --targets 的对应关系）：
 #   linux_amd64 = linux-x64，linux_arm64 = linux-aarch64，windows_amd64 = windows-x64
-#   <RESOURCE_DIR>/jdk/linux_amd64/bin/java ...
-#   <RESOURCE_DIR>/winsw/windows_amd64/WinSW-x64.exe
-#   <RESOURCE_DIR>/<附加目录>/linux_amd64/...
+#   <RESOURCE_DIR>/linux_amd64/jdk/bin/java ...
+#   <RESOURCE_DIR>/windows_amd64/winsw/WinSW-x64.exe
+#   <RESOURCE_DIR>/linux_amd64/<附加目录>/...
 # 打进平台 payload 时去掉平台这一层：jdk/bin/java、winsw/WinSW-x64.exe、<附加目录>/...
 #
 # 标配（内置，不需要也不能在 pack.conf 里配置）：
 #   - 每个平台 payload 都带 jdk/：既用来运行安装程序，也安装到 <安装目录>/jdk 供产品运行；
 #   - Windows 平台 payload 还带 winsw/（注册 Windows 服务）；
-#   - 必须存在：jdk/<资源平台>/bin/java（Windows 为 jdk/windows_amd64/bin/java.exe 和 winsw/windows_amd64/WinSW-x64.exe）；
+#   - 必须存在：<资源平台>/jdk/bin/java（Windows 为 windows_amd64/jdk/bin/java.exe 和 windows_amd64/winsw/WinSW-x64.exe）；
 #   - 安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework/pack 往上两级），--out 可以另指。
 #
 # 占位文件：<RESOURCE_DIR> 下可以放 <实际文件名>.placeholder，写明这个位置要放什么。它们不算实际文件，也不会打进安装包；
@@ -207,7 +207,7 @@ payload_dirs() {
     done
     for d in $OPTIONAL_DIRS; do
         case " $out " in *" $d "*) continue ;; esac
-        ! has_files "$RES/$d/$(res_platform "$1")" || out="$out $d"
+        ! has_files "$(res_dir "$1" "$d")" || out="$out $d"
     done
     echo "$out"
 }
@@ -259,9 +259,15 @@ res_platform() {
     esac
 }
 
-# 必需文件在资源目录里的位置：jdk/bin/java -> <RESOURCE_DIR>/jdk/<资源平台>/bin/java
-res_file() {   # <平台> <payload 里的路径>
-    echo "$RES/${2%%/*}/$(res_platform "$1")/${2#*/}"
+# 资源目录：<RESOURCE_DIR>/<资源平台>/<目录>
+res_dir() {   # <平台> <目录>
+    echo "$RES/$(res_platform "$1")/$2"
+}
+
+# 以前用过的资源目录，文件还在那里时提示移动：<目录>/<资源平台>、<平台>/<目录>
+old_res_dirs() {   # <平台> <目录>
+    echo "$RES/$2/$(res_platform "$1")"
+    echo "$RES/$1/$2"
 }
 
 valid_platform() {
@@ -323,14 +329,18 @@ fi
 RES="$(abs "$RESOURCE_DIR")"
 for p in "${TARGET_LIST[@]}"; do
     for f in $(required_files "$p"); do
-        path="$(res_file "$p" "$f")"
-        [ ! -f "$path" ] || continue
         d="${f%%/*}"
-        dir="$RES/$d/$(res_platform "$p")"
-        if [ -f "$RES/$p/$f" ]; then
+        dir="$(res_dir "$p" "$d")"
+        path="$dir/${f#*/}"
+        [ ! -f "$path" ] || continue
+        old=""
+        while IFS= read -r o; do
+            [ -n "$old" ] || [ ! -f "$o/${f#*/}" ] || old="$o"
+        done < <(old_res_dirs "$p" "$d")
+        if [ -n "$old" ]; then
             missing "$path" "$p 平台的 $d" "the $d for $p" \
-                "文件还在旧的目录里，移过来：cp -a \"$RES/$p/$d/.\" \"$dir/\" && rm -r \"$RES/$p/$d\"" \
-                "the files are still in the old directory, move them: cp -a \"$RES/$p/$d/.\" \"$dir/\" && rm -r \"$RES/$p/$d\""
+                "文件还在旧的目录里，移过来：mkdir -p \"$dir\" && cp -a \"$old/.\" \"$dir/\" && rm -r \"$old\"" \
+                "the files are still in the old directory, move them: mkdir -p \"$dir\" && cp -a \"$old/.\" \"$dir/\" && rm -r \"$old\""
             continue
         fi
         case "$f" in
@@ -353,7 +363,7 @@ for p in "${TARGET_LIST[@]}"; do
     if [ -z "$HOOK" ] || { [ -n "$COMMON_DIST" ] && [ -z "$SRC" ]; }; then
         for d in $(payload_dirs "$p"); do
             case "$d" in jdk|winsw) continue ;; esac
-            dir="$RES/$d/$(res_platform "$p")"
+            dir="$(res_dir "$p" "$d")"
             ! has_files "$dir" || continue
             listed=0
             while IFS= read -r f; do
@@ -415,8 +425,10 @@ mkdir -p "$STAGE/installer" "$STAGE/payload"
 # 平台 payload 先摆成安装后的样子（<目录>/...），产品的 hook 可以调整附加目录；标配目录校验通过后再复制
 PAYLOAD_DIR="$WORK/payload"
 copy_resource() {   # <平台> <目录>
+    local dir
+    dir="$(res_dir "$1" "$2")"
     mkdir -p "$PAYLOAD_DIR/$1/$2"
-    ! has_files "$RES/$2/$(res_platform "$1")" || cp -Rp "$RES/$2/$(res_platform "$1")/." "$PAYLOAD_DIR/$1/$2/"
+    ! has_files "$dir" || cp -Rp "$dir/." "$PAYLOAD_DIR/$1/$2/"
 }
 for p in "${TARGET_LIST[@]}"; do
     for d in $(payload_dirs "$p"); do

@@ -36,9 +36,9 @@ icacls C:\ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant "
 ```bash
 mvn -q -pl installer-framework/example -am package -DskipTests
 # 发布者资源（不入库）：
-#   installer-framework/example/resource/jdk/linux_amd64/bin/java             Linux JDK 21（控制机运行安装程序用）
-#   installer-framework/example/resource/jdk/windows_amd64/bin/java.exe       Windows JDK 21
-#   installer-framework/example/resource/winsw/windows_amd64/WinSW-x64.exe
+#   installer-framework/example/resource/linux_amd64/jdk/bin/java             Linux JDK 21（控制机运行安装程序用）
+#   installer-framework/example/resource/windows_amd64/jdk/bin/java.exe       Windows JDK 21
+#   installer-framework/example/resource/windows_amd64/winsw/WinSW-x64.exe
 cd installer-framework/example/pack
 ../../pack/pack.sh --conf pack.conf --host linux-x64 --targets windows-x64
 # 产物：仓库根目录的 dist/hello-installer-1.0.0-linux-x64.tar.gz，payload/ 里同时有 linux-x64 和 windows-x64
@@ -74,7 +74,7 @@ Windows 防火墙先为 dbserver / dbproxy / dbdesk 的端口和组播放行，�
 
 ```bash
 mvn -q clean package -DskipTests
-# dbInstall/resource/{jdk/linux_amd64,jdk/windows_amd64,winsw/windows_amd64,extensions/linux_amd64,extensions/windows_amd64}（不入库），
+# dbInstall/resource/{linux_amd64/jdk,windows_amd64/jdk,windows_amd64/winsw,linux_amd64/extensions,windows_amd64/extensions}（不入库），
 # 见 dbInstall/docs/PACKAGING.md
 installer-framework/pack/pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets windows-x64
 # 产物：dist/slackerdb-installer-<版本>-linux-x64.tar.gz
