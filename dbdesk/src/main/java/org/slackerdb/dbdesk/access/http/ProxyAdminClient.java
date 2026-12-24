@@ -89,7 +89,7 @@ public final class ProxyAdminClient implements AutoCloseable {
         JsonNode confNode = node.path("conf");
         if (confNode.isObject()) {
             confNode.properties().forEach(entry -> conf.put(entry.getKey(),
-                    entry.getValue().isNull() ? "" : entry.getValue().asText()));
+                    entry.getValue().isNull() ? "" : entry.getValue().asString()));
         }
         return new ClusterInstance(
                 text(node, "alias"),
@@ -114,7 +114,7 @@ public final class ProxyAdminClient implements AutoCloseable {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 
     private static int integer(JsonNode node, String field, int fallback) {

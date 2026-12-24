@@ -579,7 +579,7 @@ public class DataServicesView extends VerticalLayout {
         upload.setId("data-service-upload");
         UploadTexts.apply(upload);
         upload.setMaxFiles(1);
-        upload.setAcceptedFileTypes(".service", ".json");
+        upload.setAcceptedFileExtensions(".service", ".json");
         upload.setMaxFileSize(20 * 1024 * 1024);
 
         Button close = new Button(I18n.t("common.close"), event -> dialog.close());
@@ -659,12 +659,12 @@ public class DataServicesView extends VerticalLayout {
             }
             List<DataServiceDefinition.Parameter> result = new ArrayList<>();
             for (JsonNode item : root) {
-                if (!item.isObject() || item.path("name").asText("").isBlank()) {
+                if (!item.isObject() || item.path("name").asString("").isBlank()) {
                     throw new IllegalArgumentException(I18n.t("dataService.error.parametersNotArray"));
                 }
                 result.add(new DataServiceDefinition.Parameter(
-                        item.path("name").asText(null),
-                        item.path("defaultValue").isNull() ? null : item.path("defaultValue").asText(null),
+                        item.path("name").asString(null),
+                        item.path("defaultValue").isNull() ? null : item.path("defaultValue").asString(null),
                         optionalText(item, "type"),
                         optionalText(item, "description")));
             }
@@ -682,7 +682,7 @@ public class DataServicesView extends VerticalLayout {
         if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        String text = value.asText("");
+        String text = value.asString("");
         return text.isBlank() ? null : text.trim();
     }
 

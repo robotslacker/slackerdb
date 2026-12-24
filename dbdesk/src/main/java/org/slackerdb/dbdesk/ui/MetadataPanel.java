@@ -8,9 +8,14 @@ import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.treegrid.TreeGrid;
+import com.vaadin.flow.data.provider.hierarchy.HierarchicalDataProvider.HierarchyFormat;
+import com.vaadin.flow.data.provider.hierarchy.TreeData;
+import com.vaadin.flow.data.provider.hierarchy.TreeDataProvider;
+import com.vaadin.flow.function.ValueProvider;
 import org.slackerdb.dbdesk.access.sql.MetadataReader;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,16 +111,21 @@ public class MetadataPanel extends VerticalLayout {
             List<Node> roots = new ArrayList<>();
             bySchema.forEach((schema, children) -> roots.add(new Node(schema, schema, null)));
 
-            tree.setItems(roots, node -> node.isTable() ? List.of()
+            setTreeItems(roots, node -> node.isTable() ? List.of()
                     : bySchema.getOrDefault(node.schema(), List.of()));
             // M1 的表不多，默认展开一眼看到底；表多了再改成懒展开
             tree.expand(roots);
             status.setText(I18n.t("metadata.status.loaded", tables.size()));
         } catch (Exception e) {
-            tree.setItems(List.of(), node -> List.of());
+            setTreeItems(List.of(), node -> List.of());
             columns.setItems(List.of());
             status.setText(I18n.t("metadata.status.loadFailed", I18n.message(e)));
         }
+    }
+
+    private void setTreeItems(List<Node> roots, ValueProvider<Node, Collection<Node>> children) {
+        tree.setDataProvider(new TreeDataProvider<>(new TreeData<Node>().addItems(roots, children),
+                HierarchyFormat.NESTED));
     }
 
     private void select(Node node) {

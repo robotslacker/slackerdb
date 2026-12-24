@@ -148,14 +148,14 @@ public final class AiChatClient implements AutoCloseable {
         String content = raw;
         try {
             JsonNode root = json.readTree(raw);
-            type = root.path("type").asText("info");
+            type = root.path("type").asString("info");
             if ("connected".equals(type) || "info".equals(type)) {
-                content = root.path("message").asText("");
+                content = root.path("message").asString("");
             } else if ("response".equals(type)) {
-                content = root.path("content").asText("");
+                content = root.path("content").asString("");
             } else if ("error".equals(type)) {
                 // 消息正文是 String（AiChatMessage.content 契约），只能给英文兜底
-                content = root.path("message").asText("Unknown error");
+                content = root.path("message").asString("Unknown error");
             } else if ("pong".equals(type)) {
                 return;
             }

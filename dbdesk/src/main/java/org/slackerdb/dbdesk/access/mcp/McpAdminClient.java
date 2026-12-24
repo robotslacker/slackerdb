@@ -314,7 +314,7 @@ public final class McpAdminClient implements AutoCloseable {
         }
         List<String> values = new ArrayList<>(node.size());
         for (JsonNode item : node) {
-            values.add(item.asText());
+            values.add(item.asString());
         }
         return List.copyOf(values);
     }
@@ -333,7 +333,7 @@ public final class McpAdminClient implements AutoCloseable {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 
     private static String abbreviate(String body) {

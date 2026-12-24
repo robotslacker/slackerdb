@@ -219,7 +219,7 @@ public class McpView extends VerticalLayout {
             upload.setId(idPrefix + "-upload");
             UploadTexts.apply(upload);
             upload.setMaxFiles(1);
-            upload.setAcceptedFileTypes(".json", ".tool", ".resource", ".service");
+            upload.setAcceptedFileExtensions(".json", ".tool", ".resource", ".service");
             upload.setMaxFileSize(20 * 1024 * 1024);
 
             dialog.add(new VerticalLayout(dialogStatus, upload,

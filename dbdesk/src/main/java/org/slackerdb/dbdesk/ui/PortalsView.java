@@ -18,6 +18,7 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.component.treegrid.TreeGrid;
+import com.vaadin.flow.data.provider.hierarchy.HierarchicalDataProvider.HierarchyFormat;
 import com.vaadin.flow.data.provider.hierarchy.TreeData;
 import com.vaadin.flow.data.provider.hierarchy.TreeDataProvider;
 import com.vaadin.flow.data.value.ValueChangeMode;
@@ -448,7 +449,7 @@ public class PortalsView extends HorizontalLayout implements BeforeLeaveObserver
     private void refreshTree() {
         TreeData<MenuItem> data = new TreeData<>();
         addTreeItems(data, null, menu);
-        tree.setDataProvider(new TreeDataProvider<>(data));
+        tree.setDataProvider(new TreeDataProvider<>(data, HierarchyFormat.NESTED));
         tree.expandRecursively(menu, Integer.MAX_VALUE);
         if (selectedId != null) {
             MenuEdits.find(menu, selectedId).ifPresentOrElse(tree::select, () -> selectedId = null);

@@ -1,5 +1,6 @@
 package org.slackerdb.dbdesk.access.definitions;
 
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,6 +30,8 @@ import java.util.Optional;
 public final class ServerDefinitionBackend implements DefinitionBackend {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> DEFINITION = new TypeReference<>() {
+    };
 
     /** 并发冲突（If-Match 不匹配 / 重名）。 */
     public static class ConflictException extends RuntimeException {
@@ -60,7 +63,7 @@ public final class ServerDefinitionBackend implements DefinitionBackend {
         List<Map<String, Object>> items = new ArrayList<>();
         JsonNode root = JSON.readTree(response.body());
         for (JsonNode node : root.path("items")) {
-            items.add(JSON.convertValue(node, Map.class));
+            items.add(JSON.convertValue(node, DEFINITION));
         }
         return items;
     }
@@ -72,7 +75,7 @@ public final class ServerDefinitionBackend implements DefinitionBackend {
             return Optional.empty();
         }
         requireOk(response, "find " + kind + "/" + id);
-        return Optional.of(JSON.convertValue(JSON.readTree(response.body()), Map.class));
+        return Optional.of(JSON.convertValue(JSON.readTree(response.body()), DEFINITION));
     }
 
     @Override
@@ -94,7 +97,7 @@ public final class ServerDefinitionBackend implements DefinitionBackend {
             throw new ConflictException(messageOf(response));
         }
         requireOk(response, (create ? "create " : "update ") + kind);
-        return JSON.convertValue(JSON.readTree(response.body()), Map.class);
+        return JSON.convertValue(JSON.readTree(response.body()), DEFINITION);
     }
 
     @Override

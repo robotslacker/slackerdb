@@ -90,7 +90,7 @@ public final class DataServiceClient implements AutoCloseable {
         requireOk(root, "error.dataService.load");
         Integer loaded = root.path("loaded").isNumber() ? root.path("loaded").asInt() : null;
         List<String> skipped = new ArrayList<>();
-        root.path("skipped").forEach(item -> skipped.add(item.asText()));
+        root.path("skipped").forEach(item -> skipped.add(item.asString()));
         return new LoadResult(loaded, List.copyOf(skipped));
     }
 
@@ -244,7 +244,7 @@ public final class DataServiceClient implements AutoCloseable {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 
     private static String abbreviate(String body) {

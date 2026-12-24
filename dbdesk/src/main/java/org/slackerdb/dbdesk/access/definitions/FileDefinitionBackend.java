@@ -1,5 +1,6 @@
 package org.slackerdb.dbdesk.access.definitions;
 
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -28,6 +29,8 @@ import java.util.UUID;
 public final class FileDefinitionBackend implements DefinitionBackend {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> DEFINITION = new TypeReference<>() {
+    };
 
     private final Path baseDir;
 
@@ -48,7 +51,7 @@ public final class FileDefinitionBackend implements DefinitionBackend {
     public List<Map<String, Object>> list(String kind) {
         List<Map<String, Object>> items = new ArrayList<>();
         for (JsonNode node : readArray(kind)) {
-            items.add(JSON.convertValue(node, Map.class));
+            items.add(JSON.convertValue(node, DEFINITION));
         }
         return items;
     }
@@ -57,7 +60,7 @@ public final class FileDefinitionBackend implements DefinitionBackend {
     public Optional<Map<String, Object>> find(String kind, String id) {
         for (JsonNode node : readArray(kind)) {
             if (id.equals(node.path("id").asString(""))) {
-                return Optional.of(JSON.convertValue(node, Map.class));
+                return Optional.of(JSON.convertValue(node, DEFINITION));
             }
         }
         return Optional.empty();

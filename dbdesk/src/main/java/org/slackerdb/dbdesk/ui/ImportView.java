@@ -207,7 +207,7 @@ public class ImportView extends VerticalLayout {
         upload.setId("import-upload");
         UploadTexts.apply(upload);
         upload.setMaxFiles(1);
-        upload.setAcceptedFileTypes(".csv", ".txt");
+        upload.setAcceptedFileExtensions(".csv", ".txt");
         upload.setMaxFileSize(100 * 1024 * 1024);
 
         delimiter.setId("import-delimiter");

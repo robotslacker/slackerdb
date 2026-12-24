@@ -672,7 +672,7 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         upload.setI18n(new UploadI18N()
                 .setAddFiles(new UploadI18N.AddFiles().setOne(I18n.t("web.upload.button")).setMany(I18n.t("web.upload.button")))
                 .setDropFiles(new UploadI18N.DropFiles().setOne(I18n.t("web.upload.drop")).setMany(I18n.t("web.upload.drop"))));
-        upload.setAcceptedFileTypes(".yaml", ".yml", "application/x-yaml", "text/yaml");
+        upload.setAcceptedFileExtensions(".yaml", ".yml");
         upload.setMaxFiles(1);
         v.add(upload);
         return v;
@@ -781,7 +781,7 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         upload.setI18n(new UploadI18N()
                 .setAddFiles(new UploadI18N.AddFiles().setOne(I18n.t("web.uninstall.load")).setMany(I18n.t("web.uninstall.load")))
                 .setDropFiles(new UploadI18N.DropFiles().setOne(I18n.t("web.upload.drop")).setMany(I18n.t("web.upload.drop"))));
-        upload.setAcceptedFileTypes(".yaml", ".yml", "application/x-yaml", "text/yaml");
+        upload.setAcceptedFileExtensions(".yaml", ".yml");
         upload.setMaxFiles(1);
         return upload;
     }

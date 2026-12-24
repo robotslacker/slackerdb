@@ -88,7 +88,7 @@ public final class ManagementClient implements AutoCloseable {
         JsonNode contractNode = root.path("contracts");
         if (contractNode.isObject()) {
             contractNode.properties().forEach(entry ->
-                    contracts.put(entry.getKey(), entry.getValue().asText()));
+                    contracts.put(entry.getKey(), entry.getValue().asString()));
         }
 
         JsonNode provisioningNode = root.path("provisioning");
@@ -480,14 +480,14 @@ public final class ManagementClient implements AutoCloseable {
         }
         List<String> values = new ArrayList<>(node.size());
         for (JsonNode item : node) {
-            values.add(item.asText());
+            values.add(item.asString());
         }
         return List.copyOf(values);
     }
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 
     private static int integer(JsonNode node, String field, int fallback) {

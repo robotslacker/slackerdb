@@ -93,11 +93,11 @@ class AiChatViewTest {
         llm = HttpServer.create(new InetSocketAddress("127.0.0.1", LLM_PORT), 0);
         llm.createContext("/v1/chat/completions", exchange -> {
             JsonNode request = json.readTree(exchange.getRequestBody().readAllBytes());
-            String system = request.path("messages").path(0).path("content").asText();
-            String user = request.path("messages").path(1).path("content").asText();
+            String system = request.path("messages").path(0).path("content").asString();
+            String user = request.path("messages").path(1).path("content").asString();
             String answer;
             if (system.startsWith("You select")) {
-                String query = json.readTree(user).path("userQuery").asText();
+                String query = json.readTree(user).path("userQuery").asString();
                 if (query.contains("天气")) {
                     answer = "{\"service_name\":\"\",\"parameters\":{},\"summary\":true,\"userLanguage\":\"Chinese\"}";
                 } else if (query.contains("East")) {

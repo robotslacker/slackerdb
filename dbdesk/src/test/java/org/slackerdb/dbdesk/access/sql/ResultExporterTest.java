@@ -72,7 +72,7 @@ class ResultExporterTest {
         assertTrue(root.isArray());
         assertEquals(1, root.size());
         assertEquals(1, root.get(0).path("a").asInt());
-        assertEquals("x", root.get(0).path("b").asText());
+        assertEquals("x", root.get(0).path("b").asString());
         assertTrue(root.get(0).path("c").isNull(), "SQL NULL 应写成 JSON null");
     }
 

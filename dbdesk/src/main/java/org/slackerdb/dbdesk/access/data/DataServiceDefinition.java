@@ -59,7 +59,7 @@ public record DataServiceDefinition(
         JsonNode object = node.path("parameter");
         if (!array.isArray() && object.isObject()) {
             object.properties().forEach(entry ->
-                    parameters.add(new Parameter(entry.getKey(), entry.getValue().asText())));
+                    parameters.add(new Parameter(entry.getKey(), entry.getValue().asString())));
         }
         return new DataServiceDefinition(
                 text(node, "serviceName"),
@@ -77,6 +77,6 @@ public record DataServiceDefinition(
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 }

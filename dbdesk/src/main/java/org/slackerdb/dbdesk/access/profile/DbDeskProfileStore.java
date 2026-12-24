@@ -149,7 +149,7 @@ public final class DbDeskProfileStore {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 
     /** 一次读取的结果。 */

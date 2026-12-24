@@ -178,7 +178,7 @@ public class QueryPanel extends VerticalLayout {
         });
         loadScript.setId("load-script" + idSuffix);
         loadScript.setMaxFiles(1);
-        loadScript.setAcceptedFileTypes(".sql", ".txt");
+        loadScript.setAcceptedFileExtensions(".sql", ".txt");
         Button loadScriptButton = new Button(I18n.t("sql.loadScript"));
         loadScriptButton.setId("load-script-button" + idSuffix);
         loadScriptButton.addThemeVariants(ButtonVariant.LUMO_TERTIARY);

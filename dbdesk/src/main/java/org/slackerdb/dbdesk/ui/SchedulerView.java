@@ -467,7 +467,7 @@ public class SchedulerView extends VerticalLayout {
         zipUpload.setId("tpl-import-zip");
         UploadTexts.apply(zipUpload);
         zipUpload.setMaxFiles(1);
-        zipUpload.setAcceptedFileTypes(".zip");
+        zipUpload.setAcceptedFileExtensions(".zip");
         zipUpload.setMaxFileSize(50 * 1024 * 1024);
         Button close = new Button(I18n.t("scheduler.template.hide"), event -> templatePanel.setVisible(false));
         close.setId("tpl-close");
