@@ -39,6 +39,8 @@
     </dependencies>
 
     <build>
+        <!-- pack/pack.conf 的 INSTALLER_JAR 按这个名字找 jar -->
+        <finalName>hello-installer</finalName>
         <plugins>
             <!-- 打可执行 jar（给 pack.sh 用）：Vaadin 生产模式构建前端，Spring Boot 重新打包，入口是 HelloInstaller -->
             <plugin>
@@ -61,7 +63,6 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <mainClass>org.slackerdb.example.hello.HelloInstaller</mainClass>
-                    <finalName>hello-installer</finalName>
                 </configuration>
                 <executions>
                     <execution>

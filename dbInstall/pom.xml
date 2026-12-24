@@ -39,6 +39,8 @@
     </dependencies>
 
     <build>
+        <!-- pack/pack.conf 的 INSTALLER_JAR 按这个名字找 jar -->
+        <finalName>dbinstall</finalName>
         <resources>
             <!-- dbinstall.properties 带版本号，需要过滤；其余资源原样复制（模板里的 ${...} 不能被 Maven 替换） -->
             <resource>
@@ -77,7 +79,6 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <mainClass>org.slackerdb.dbinstall.DbInstallApp</mainClass>
-                    <finalName>dbinstall</finalName>
                 </configuration>
                 <executions>
                     <execution>
