@@ -138,12 +138,15 @@ final class PgLocalCluster implements AutoCloseable {
     }
 
     @Override
-    public void close() throws Exception {
+    public void close() throws IOException {
         for (int node = 0; node < data.length; node++) {
             if (Files.exists(data[node].resolve("postmaster.pid"))) {
                 try {
                     run("pg_ctl", "-D", data[node].toString(), "-m", "immediate", "-w", "stop");
                 } catch (Exception e) {
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
                     System.out.println("[IT] cannot stop node " + node + ": " + e.getMessage());
                 }
             }

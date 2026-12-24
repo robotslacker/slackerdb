@@ -120,7 +120,7 @@
                 <configuration>
                     <encoding>UTF-8</encoding>
                     <compilerArgs>
-                        <arg>-Xlint:all</arg>
+                        <arg>-Xlint:all,-processing</arg>
                     </compilerArgs>
                     <showWarnings>true</showWarnings>
                     <annotationProcessorPaths>

@@ -56,6 +56,8 @@ public final class DuckDbWriter implements DdlWriter {
 
     /** 作业声明了 {@code appendOnly}，源库却来了 UPDATE/DELETE：整批回滚，检查点不动。 */
     public static final class AppendOnlyViolationException extends SQLException {
+        private static final long serialVersionUID = 1L;
+
         AppendOnlyViolationException(TableMapping mapping, ChangeEvent event) {
             super("job [" + mapping.jobName() + "] is appendOnly, but the source sent " + event.op() + " on "
                     + mapping.source().qualifiedName() + ". The batch was rolled back and the checkpoint was not"
@@ -66,6 +68,8 @@ public final class DuckDbWriter implements DdlWriter {
 
     /** 源库改/删的行在目标里不存在，见 {@link #apply(String, ChangeBatch, Map, int, boolean)}。 */
     public static final class MissingRowException extends SQLException {
+        private static final long serialVersionUID = 1L;
+
         MissingRowException(String message) {
             super(message);
         }

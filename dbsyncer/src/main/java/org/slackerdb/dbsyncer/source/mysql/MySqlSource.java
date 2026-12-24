@@ -550,7 +550,7 @@ public final class MySqlSource {
                     caughtUp = false;
                     pendingCommitTime = 0;
                     if (event.getData() instanceof GtidEventData data) {
-                        pendingGtid = data.getMySqlGtid() != null ? data.getMySqlGtid().toString() : data.getGtid();
+                        pendingGtid = data.getMySqlGtid().toString();
                         pendingCommitTime = commitTime(data);
                     }
                 }

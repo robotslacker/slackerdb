@@ -33,6 +33,7 @@ class PostgresFailoverIntegrationTest {
 
     /** failover 槽：切换后在新主库上续传，切换前已写进目标、但备库上的槽还没跟上的事务不重复。 */
     @Test
+    @SuppressWarnings("try") // 停主库之前要先关掉 primary
     void failoverSlotResumesOnThePromotedStandby() throws Exception {
         try (PgLocalCluster rig = PgLocalCluster.create(PORTS[0], PORTS[1])) {
             String jobName = "itpgfo" + IntegrationSupport.suffix();
@@ -81,6 +82,7 @@ class PostgresFailoverIntegrationTest {
 
     /** 没设 failover 的槽：新主库上没有它，作业失败并提示 resync；resync 后在新主库上建槽继续。 */
     @Test
+    @SuppressWarnings("try") // 停主库之前要先关掉 primary
     void nonFailoverSlotFailsClearlyAfterPromotion() throws Exception {
         try (PgLocalCluster rig = PgLocalCluster.create(PORTS[0], PORTS[1])) {
             String jobName = "itpgnofo" + IntegrationSupport.suffix();

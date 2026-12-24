@@ -1030,7 +1030,7 @@ public final class PostgresSource {
             long[] commitEndLsn = {0};
             long[] markerLsn = {0};
             @SuppressWarnings("unchecked")
-            Map<String, SchemaChange>[] markerFollow = new Map[1];
+            Map<String, SchemaChange>[] markerFollow = (Map<String, SchemaChange>[]) new Map<?, ?>[1];
             PgOutputDecoder.Callback callback = new PgOutputDecoder.Callback() {
                 @Override
                 public void onInsert(PgOutputDecoder.RelationInfo relation, Map<String, Object> after) {

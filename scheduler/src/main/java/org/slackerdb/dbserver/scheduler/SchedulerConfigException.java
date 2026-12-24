@@ -10,6 +10,8 @@ import lombok.Getter;
 @Getter
 public class SchedulerConfigException extends Exception {
 
+    private static final long serialVersionUID = 1L;
+
     /**
      * -- GETTER --
      * 出错的配置键（含

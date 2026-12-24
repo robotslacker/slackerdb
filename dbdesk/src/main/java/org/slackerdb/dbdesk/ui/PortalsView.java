@@ -86,8 +86,8 @@ public class PortalsView extends HorizontalLayout implements BeforeLeaveObserver
     private final Button save = new Button(I18n.t("common.save"));
     private final Button remove = new Button(I18n.t("common.delete"));
     private final Button editJson = new Button(I18n.t("portal.menu.json"));
-    private final Button addPage = new Button(I18n.t("portal.menu.addPage"), VaadinIcon.FILE_O.create());
-    private final Button addGroup = new Button(I18n.t("portal.menu.addGroup"), VaadinIcon.FOLDER_O.create());
+    private final Button addPage = new Button(I18n.t("portal.menu.addPage"), VaadinIcon.FILE.create());
+    private final Button addGroup = new Button(I18n.t("portal.menu.addGroup"), VaadinIcon.FOLDER.create());
     private final Button up = new Button(VaadinIcon.ARROW_UP.create());
     private final Button down = new Button(VaadinIcon.ARROW_DOWN.create());
     private final Button outdent = new Button(VaadinIcon.OUTDENT.create());
@@ -95,7 +95,7 @@ public class PortalsView extends HorizontalLayout implements BeforeLeaveObserver
     private final Button deleteNode = new Button(VaadinIcon.TRASH.create());
     private final Button publish = new Button(I18n.t("portal.publish"));
     private final Button unpublish = new Button(I18n.t("portal.unpublish"));
-    private final Button copy = new Button(I18n.t("portal.copyLink"), VaadinIcon.COPY_O.create());
+    private final Button copy = new Button(I18n.t("portal.copyLink"), VaadinIcon.COPY.create());
 
     private Portal current;
     private List<MenuItem> menu = List.of();
@@ -272,7 +272,7 @@ public class PortalsView extends HorizontalLayout implements BeforeLeaveObserver
         tree.setHeight("320px");
         tree.addThemeVariants(GridVariant.LUMO_COMPACT, GridVariant.LUMO_ROW_STRIPES);
         tree.addComponentHierarchyColumn(item -> {
-            Span icon = new Span((item.group() ? VaadinIcon.FOLDER_O : VaadinIcon.FILE_O).create());
+            Span icon = new Span((item.group() ? VaadinIcon.FOLDER : VaadinIcon.FILE).create());
             Span label = new Span(item.label());
             HorizontalLayout cell = new HorizontalLayout(icon, label);
             cell.setSpacing(false);
