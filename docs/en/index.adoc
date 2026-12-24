@@ -6,45 +6,45 @@
 :sectnums:
 :icons: font
 
-// The chapter files are in docs/en. Build the PDF with mvn -Ppdf -pl docs package; the layout is in docs/src/main/resources/pdf.
+// The chapter files are in docs/en. File numbers equal chapter numbers; renumber the files when chapters are added, removed or moved. Build the PDF with mvn -Ppdf -pl docs package; the layout is in docs/src/main/resources/pdf.
 
-include::00-introduction.adoc[]
+include::01-introduction.adoc[]
 
-include::01-getting-started.adoc[]
+include::02-getting-started.adoc[]
 
-include::02-configuration.adoc[]
+include::03-configuration.adoc[]
 
-include::03-dbproxy.adoc[]
+include::04-dbproxy.adoc[]
 
-include::04-client-connections.adoc[]
+include::05-client-connections.adoc[]
 
-include::05-operations.adoc[]
+include::06-operations.adoc[]
 
-include::06-plsql.adoc[]
+include::07-plsql.adoc[]
 
-include::07-connection-pool.adoc[]
+include::08-connection-pool.adoc[]
 
-include::08-data-service.adoc[]
+include::09-data-service.adoc[]
 
-include::09-mcp.adoc[]
+include::10-mcp.adoc[]
 
-include::10-sql-repl.adoc[]
+include::11-sql-repl.adoc[]
 
-include::11-embedding.adoc[]
+include::12-embedding.adoc[]
 
-include::15-data-security.adoc[]
+include::13-data-security.adoc[]
 
-include::12-dbcli.adoc[]
+include::14-dbcli.adoc[]
 
-include::13-known-issues.adoc[]
+include::15-known-issues.adoc[]
 
-include::14-plugins.adoc[]
+include::16-plugins.adoc[]
 
-include::16-dbdesk.adoc[]
+include::17-dbdesk.adoc[]
 
-include::17-cluster.adoc[]
+include::18-cluster.adoc[]
 
-include::18-dbinstall.adoc[]
+include::19-dbinstall.adoc[]
 
 include::20-flink.adoc[]
 

@@ -1,5 +1,5 @@
 [[dbcli-chapter]]
-// This chapter mirrors docs/zh_cn/12-dbcli*.adoc section by section: keep both in sync.
+// This chapter mirrors docs/zh_cn/14-dbcli*.adoc section by section: keep both in sync.
 == dbcli (command line client)
 
 The distribution also ships a command line client, `dbcli` (Java 21+): connect interactively to write SQL, or

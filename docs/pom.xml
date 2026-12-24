@@ -121,7 +121,7 @@
                     <!--
                         英文主手册：docs/en/index.adoc -> slackerdb-en.pdf
                         sourceDirectory 指到具体语言目录，这样 index.adoc 里的
-                        include::00-introduction.adoc[] 与 image::../images/...
+                        include::01-introduction.adoc[] 与 image::../images/...
                         都按 docs/en 解析；两个语言入口的默认输出名是 index.pdf 和
                         index_cn.pdf，因此 outputFile 必须显式给出。
                     -->

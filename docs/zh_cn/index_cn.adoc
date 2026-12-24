@@ -6,45 +6,45 @@
 :sectnums:
 :icons: font
 
-// 章节文件都在 docs/zh_cn 下；PDF 用 mvn -Ppdf -pl docs package 生成，版式见 docs/src/main/resources/pdf。
+// 章节文件都在 docs/zh_cn 下；文件序号与章号一致，增删或调整章节时一并重编号；PDF 用 mvn -Ppdf -pl docs package 生成，版式见 docs/src/main/resources/pdf。
 
-include::00-简介.adoc[]
+include::01-简介.adoc[]
 
-include::01-快速开始.adoc[]
+include::02-快速开始.adoc[]
 
-include::02-配置.adoc[]
+include::03-配置.adoc[]
 
-include::03-数据库代理.adoc[]
+include::04-数据库代理.adoc[]
 
-include::04-客户端连接.adoc[]
+include::05-客户端连接.adoc[]
 
-include::05-运维与管理.adoc[]
+include::06-运维与管理.adoc[]
 
-include::06-PLSQL支持.adoc[]
+include::07-PLSQL支持.adoc[]
 
-include::07-连接池.adoc[]
+include::08-连接池.adoc[]
 
-include::08-数据服务.adoc[]
+include::09-数据服务.adoc[]
 
-include::09-MCP.adoc[]
+include::10-MCP.adoc[]
 
-include::10-SQL-REPL服务器.adoc[]
+include::11-SQL-REPL服务器.adoc[]
 
-include::11-嵌入到应用程序.adoc[]
+include::12-嵌入到应用程序.adoc[]
 
-include::15-数据安全.adoc[]
+include::13-数据安全.adoc[]
 
-include::12-dbcli命令行客户端.adoc[]
+include::14-dbcli命令行客户端.adoc[]
 
-include::13-已知问题.adoc[]
+include::15-已知问题.adoc[]
 
-include::14-插件系统.adoc[]
+include::16-插件系统.adoc[]
 
-include::16-dbDesk控制台.adoc[]
+include::17-dbDesk控制台.adoc[]
 
-include::17-多节点与集群.adoc[]
+include::18-多节点与集群.adoc[]
 
-include::18-dbInstall安装与管理.adoc[]
+include::19-dbInstall安装与管理.adoc[]
 
 include::20-Flink写入.adoc[]
 

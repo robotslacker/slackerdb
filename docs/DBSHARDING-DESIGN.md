@@ -72,7 +72,7 @@ P0 期间顺带做、已独立合入 master 的改进（与 sharding 无关，�
 
 ### 1.1 现状
 
-当前 moraine 集群（`cluster.mode=rest`，见手册第 17 章）：
+当前 moraine 集群（`cluster.mode=rest`，见手册“多节点与集群”一章）：
 
 * 主节点以读写方式挂载 moraine，用 `ducklake_rest_serve` 对外提供 catalog；其他节点经 REST 挂载同一个 catalog。
 * 一条 SQL **完全在客户端连上的那个节点**执行：规划、扫描、Join、聚合、排序都在本机 DuckDB 里完成，只有取快照、取文件列表、提交经过主节点。
@@ -788,7 +788,7 @@ worker 数取 1、2、4、6，每种重复 3 次，结果与单机执行逐行�
 * 启动时检查 `renew_interval < demote_after < ttl`，以及 `request_timeout < demote_after`（否则一次卡住的请求就会导致降级）；
 * StandBy 改为按本节点与持有者写在租约里两者中较长的 TTL 等待：`demote_after < ttl` 是跨节点的条件，各节点配置不同（滚动修改期间）时，原来可能在持有者仍可写入时就竞选；
 * `e24.sh` 从 `e24.env` 的 `LEASE_REQUEST_TIMEOUT_MS`、`LEASE_TTL_MS`、`LEASE_RENEW_INTERVAL_MS`、`LEASE_DEMOTE_AFTER_MS` 读取这四项，`log_level` 从 `LOG_LEVEL` 读取。**以后在 PVE 上复测不用再改代码**，在 `e24.env` 里设上表右列的值即可；
-* 用法和代价写在集群手册的"租约时序"一节（`docs/zh_cn/17-多节点与集群.adoc`）：主节点真故障时，换主要等旧租约过期，上表的值约 60 秒。
+* 用法和代价写在集群手册的"租约时序"一节（`docs/zh_cn/18-多节点与集群.adoc`）：主节点真故障时，换主要等旧租约过期，上表的值约 60 秒。
 
 
 #### 15.6.3 复测后的分析（2026-12-14）

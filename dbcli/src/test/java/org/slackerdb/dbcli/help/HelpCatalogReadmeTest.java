@@ -114,9 +114,9 @@ class HelpCatalogReadmeTest {
     private static Path locate(String language) throws IOException {
         for (Path docs : List.of(Path.of("..", "docs", language), Path.of("docs", language))) {
             if (Files.isDirectory(docs)) {
-                try (DirectoryStream<Path> files = Files.newDirectoryStream(docs, "12-dbcli*.adoc")) {
+                try (DirectoryStream<Path> files = Files.newDirectoryStream(docs, "*-dbcli*.adoc")) {
                     Iterator<Path> found = files.iterator();
-                    assertTrue(found.hasNext(), docs + " 下没有 12-dbcli*.adoc");
+                    assertTrue(found.hasNext(), docs + " 下没有 *-dbcli*.adoc");
                     return found.next();
                 }
             }
