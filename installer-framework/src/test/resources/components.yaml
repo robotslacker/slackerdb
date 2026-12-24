@@ -13,3 +13,7 @@ components:
       - id: docs
         name: 文档
         payload: ["docs/**"]
+  - id: agent
+    name: Agent
+    internal: true
+    payload: ["agent/**"]

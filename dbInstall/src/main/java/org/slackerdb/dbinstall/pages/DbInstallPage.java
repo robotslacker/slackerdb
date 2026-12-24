@@ -11,6 +11,8 @@ import org.slackerdb.dbinstall.actions.ProgramFilesAction;
 import org.slackerdb.dbinstall.actions.RemoveNodeAction;
 import org.slackerdb.dbinstall.actions.ReplicateDatabasesAction;
 import org.slackerdb.dbinstall.actions.SharedProbeAction;
+import org.slackerdb.dbinstall.actions.SiloAction;
+import org.slackerdb.dbinstall.actions.SiloReadyAction;
 import org.slackerdb.installer.InstallPage;
 
 import java.util.List;
@@ -25,6 +27,8 @@ public class DbInstallPage extends InstallPage {
     public void init() {
         addAction(ProgramFilesAction.class);
         addAction(PrepareNodeAction.class);
+        addAction(SiloAction.class);
+        addAction(SiloReadyAction.class);
         addAction(SharedProbeAction.class);
         addAction(ConsoleAction.class);
         addAction(ReplicateDatabasesAction.class);

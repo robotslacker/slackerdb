@@ -23,7 +23,7 @@ public class CreateDatabaseAction extends DbAction {
     @Override
     public void execute(ActionContext ctx) {
         Instance want = Instance.fromVars(this::getString, catalog());
-        InstanceOps.create(ctx, want, shared());
+        InstanceOps.create(ctx, want, shared(ctx));
         InstanceOps.syncDesk(ctx, List.of());
     }
 }

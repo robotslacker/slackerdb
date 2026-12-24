@@ -37,7 +37,7 @@ public class ReplicateDatabasesAction extends DbAction {
             return;
         }
         for (Instance i : refs) {
-            InstanceOps.create(ctx, i, shared());
+            InstanceOps.create(ctx, i, shared(ctx));
         }
         InstanceOps.syncDesk(ctx, List.of());
     }

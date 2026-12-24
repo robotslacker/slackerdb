@@ -98,7 +98,7 @@ final class NodeEditor {
         return row;
     }
 
-    private static Span small(String text, String color) {
+    static Span small(String text, String color) {
         Span s = new Span(text);
         s.getStyle().set("font-size", "var(--lumo-font-size-s)").set("color", color);
         return s;

@@ -3,8 +3,13 @@ package org.slackerdb.dbinstall.pages;
 import org.slackerdb.dbinstall.Keys;
 import org.slackerdb.dbinstall.MetaType;
 import org.slackerdb.dbinstall.Operation;
+import org.slackerdb.dbinstall.model.NodeLayout;
 import org.slackerdb.dbinstall.model.SharedSettings;
+import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.FormPage;
+import org.slackerdb.installer.Host;
+import org.slackerdb.installer.NodeDirs;
+import org.slackerdb.installer.NodesPage;
 import org.slackerdb.installer.Result;
 import org.slackerdb.installer.Variables;
 
@@ -25,15 +30,24 @@ public class SharedStoragePage extends FormPage {
         setMessage(msg("page.shared.message"));
         addSection(msg("page.shared.storage"));
         addChoice(Keys.STORAGE_TYPE, msg("page.shared.type"))
+                .choice(SiloSettings.TYPE, msg("page.shared.type.silo"))
                 .choice("s3", msg("page.shared.type.s3"))
                 .choice("fs", msg("page.shared.type.fs"))
+                .unavailableWhen(SiloSettings.TYPE, this::siloUnavailable)
                 .defaultValue("s3");
+        addNodeDirsField(Keys.SILO_NODES, msg("page.shared.silo.nodes")).help(msg("page.shared.silo.nodes.help"))
+                .visibleWhen(SharedStoragePage::silo);
+        addPortField(Keys.SILO_PORT, msg("page.shared.silo.port")).defaultValue(SiloSettings.DEFAULT_PORT)
+                .visibleWhen(SharedStoragePage::silo);
+        addPortField(Keys.SILO_CONSOLE_PORT, msg("page.shared.silo.consolePort")).defaultValue(SiloSettings.DEFAULT_CONSOLE_PORT)
+                .visibleWhen(SharedStoragePage::silo);
         addTextField(Keys.STORAGE_PATH, msg("page.shared.path")).required()
+                .defaultValueFrom(() -> silo(vars()) ? "s3://slackerdb/" : null)
                 .placeholder("s3://bucket/slackerdb/").help(msg("page.shared.path.help"));
         addTextField(Keys.STORAGE_ENDPOINT, msg("page.shared.endpoint")).optional()
-                .placeholder("http://minio.local:9000").help(msg("page.shared.endpoint.help")).visibleWhen(SharedStoragePage::s3);
+                .placeholder("http://minio.local:9000").help(msg("page.shared.endpoint.help")).visibleWhen(SharedStoragePage::externalS3);
         addTextField(Keys.STORAGE_REGION, msg("page.shared.region")).optional()
-                .placeholder("us-east-1").visibleWhen(SharedStoragePage::s3);
+                .placeholder("us-east-1").visibleWhen(SharedStoragePage::externalS3);
         addPasswordField(Keys.STORAGE_ACCESS_KEY, msg("page.shared.accessKey")).optional()
                 .help(msg("page.shared.secret.help")).visibleWhen(SharedStoragePage::s3);
         addPasswordField(Keys.STORAGE_SECRET_KEY, msg("page.shared.secretKey")).optional()
@@ -66,8 +80,95 @@ public class SharedStoragePage extends FormPage {
         return MetaType.of(v.getString(Keys.META_TYPE)).orElse(MetaType.MORAINE);
     }
 
-    private static boolean s3(Variables v) {
+    private static boolean externalS3(Variables v) {
         return "s3".equals(v.getString(Keys.STORAGE_TYPE));
+    }
+
+    /** 由安装程序部署 silo。 */
+    private static boolean silo(Variables v) {
+        return SiloSettings.TYPE.equals(v.getString(Keys.STORAGE_TYPE));
+    }
+
+    private static boolean s3(Variables v) {
+        return externalS3(v) || silo(v);
+    }
+
+    /** 安装包里没有 silo 时不能选择部署它；已经部署的集群做其他操作时不需要安装包里有。 */
+    private String siloUnavailable() {
+        if (OperationPage.op(this::getString) != Operation.INSTALL
+                || hosts().stream().map(Host::platform).distinct().anyMatch(this::packageHasSilo)) {
+            return null;
+        }
+        return msg("page.shared.silo.notInPackage");
+    }
+
+    private boolean packageHasSilo(String platform) {
+        return packageFiles(platform).stream().anyMatch(f -> f.equals("silo/silo") || f.equals("silo/silo.exe"));
+    }
+
+    /** silo 的节点、目录和密钥。 */
+    private Result checkSilo() {
+        // “local”对其他节点没有意义：换成本机的地址，并写进响应文件，以后的操作沿用
+        List<NodeDirs> nodes = getNodeDirs(Keys.SILO_NODES);
+        if (nodes.stream().anyMatch(n -> NodesPage.LOCAL.equals(n.addressOrHost()))) {
+            set(Keys.SILO_NODES, nodes.stream()
+                    .map(n -> NodesPage.LOCAL.equals(n.addressOrHost()) ? n.withAddress(localAddress()) : n).toList());
+        }
+        SiloSettings silo = SiloSettings.fromVars(this::getString, this::getNodeDirs);
+        if (silo.port() == silo.consolePort()) {
+            return Result.error(Keys.SILO_CONSOLE_PORT, msg("page.shared.silo.samePort"));
+        }
+        String user = blank(getString(Keys.STORAGE_ACCESS_KEY));
+        if (user.length() < 3) {
+            return Result.error(Keys.STORAGE_ACCESS_KEY, msg("page.shared.silo.accessKey"));
+        }
+        if (blank(getString(Keys.STORAGE_SECRET_KEY)).length() < 8) {
+            return Result.error(Keys.STORAGE_SECRET_KEY, msg("page.shared.silo.secretKey"));
+        }
+        for (String b : SharedSettings.fromVars(this::getString).buckets()) {
+            if (!b.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]") || b.contains("..") || b.matches("[\\d.]+")) {
+                return Result.error(Keys.STORAGE_PATH, msg("page.shared.silo.bucket", b));
+            }
+        }
+        Operation op = OperationPage.op(this::getString);
+        if (op != Operation.INSTALL) {
+            for (Host h : hosts()) {
+                if (silo.runsOn(h.name()) && !h.exists(new NodeLayout(h.installDir(), h.isWindows()).siloLayout())) {
+                    return Result.error(Keys.SILO_NODES, msg("page.shared.silo.notInstalled", h.name()));
+                }
+            }
+            return Result.ok();
+        }
+        Set<String> addresses = new LinkedHashSet<>();
+        for (NodeDirs n : silo.nodes()) {
+            if (!addresses.add(n.addressOrHost())) {
+                return Result.error(Keys.SILO_NODES, msg("page.shared.silo.sameAddress", n.addressOrHost()));
+            }
+            for (String d : n.dirs()) {
+                if (!d.matches("[^\\s{}?#%]+")) {
+                    return Result.error(Keys.SILO_NODES, msg("page.shared.silo.badDir", n.host(), d));
+                }
+            }
+        }
+        // 各节点的可执行文件必须完全相同，所以平台要一致
+        Set<String> platforms = new LinkedHashSet<>();
+        hosts().stream().filter(h -> silo.runsOn(h.name())).forEach(h -> platforms.add(h.platform()));
+        if (platforms.size() > 1) {
+            return Result.error(Keys.SILO_NODES, msg("page.shared.silo.mixedPlatform", String.join(", ", platforms)));
+        }
+        for (String p : platforms) {
+            if (!packageHasSilo(p)) {
+                return Result.error(Keys.SILO_NODES, msg("page.shared.silo.noPlatform", p));
+            }
+        }
+        if (!silo.validDirCount()) {
+            return Result.error(Keys.SILO_NODES, msg("page.shared.silo.dirCount", silo.dirCount()));
+        }
+        List<String> critical = silo.criticalNodes();
+        if (getNodes().size() > 1 && !critical.isEmpty()) {
+            return Result.warn(Keys.SILO_NODES, msg("page.shared.silo.critical", String.join(", ", critical)));
+        }
+        return Result.ok();
     }
 
     @Override
@@ -81,7 +182,7 @@ public class SharedStoragePage extends FormPage {
     public Result validate() {
         Result warning = Result.ok();
         String path = getString(Keys.STORAGE_PATH).trim();
-        if ("s3".equals(getString(Keys.STORAGE_TYPE))) {
+        if (s3(vars())) {
             if (!path.startsWith("s3://") || path.length() <= "s3://".length()) {
                 return Result.error(Keys.STORAGE_PATH, msg("page.shared.path.s3"));
             }
@@ -91,8 +192,15 @@ public class SharedStoragePage extends FormPage {
                 return Result.error(ak ? Keys.STORAGE_SECRET_KEY : Keys.STORAGE_ACCESS_KEY, msg("page.shared.keyPair"));
             }
             String ep = getString(Keys.STORAGE_ENDPOINT);
-            if (notBlank(ep) && !ep.trim().matches("(https?://)?[A-Za-z0-9.\\-]+(:\\d{1,5})?/?")) {
+            if (externalS3(vars()) && notBlank(ep) && !ep.trim().matches("(https?://)?[A-Za-z0-9.\\-]+(:\\d{1,5})?/?")) {
                 return Result.error(Keys.STORAGE_ENDPOINT, msg("page.shared.endpoint.bad"));
+            }
+            if (silo(vars())) {
+                Result silo = checkSilo();
+                if (silo.isError()) {
+                    return silo;
+                }
+                warning = silo;
             }
         } else if (!isAbsolute(path)) {
             return Result.error(Keys.STORAGE_PATH, msg("page.shared.path.fs"));

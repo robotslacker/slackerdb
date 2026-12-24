@@ -452,6 +452,10 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
                 return NodeEditor.create(field.getLabel(), field.getHelp(), error, f.vars().getNodeList(key), f,
                         list -> f.vars().set(key, list));
             }
+            case NODE_DIRS -> {
+                return NodeDirsEditor.create(field.getLabel(), field.getHelp(), error, f.vars().getNodeDirs(key), f,
+                        list -> f.vars().set(key, list));
+            }
             case BOOLEAN -> {
                 Checkbox cb = new Checkbox(field.getLabel(), f.vars().getBool(key));
                 cb.setReadOnly(field.isReadOnly());
@@ -474,7 +478,16 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
                 RadioButtonGroup<String> g = new RadioButtonGroup<>(field.getLabel());
                 Map<String, String> choices = field.getChoices();
                 g.setItems(new ArrayList<>(choices.keySet()));
-                g.setItemLabelGenerator(v -> choices.getOrDefault(v, v));
+                Map<String, String> unavailable = new java.util.HashMap<>();
+                choices.keySet().forEach(v -> {
+                    String why = f.call(() -> field.unavailableReason(v));
+                    if (why != null) {
+                        unavailable.put(v, why);
+                    }
+                });
+                g.setItemLabelGenerator(v -> choices.getOrDefault(v, v)
+                        + (unavailable.containsKey(v) ? I18n.t("common.paren", unavailable.get(v)) : ""));
+                g.setItemEnabledProvider(v -> !unavailable.containsKey(v));
                 g.setValue(choices.containsKey(text) ? text : null);
                 g.setReadOnly(field.isReadOnly());
                 g.addThemeName("vertical");
@@ -859,6 +872,9 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         String platform = f.localOnly() ? f.localPlatform().id() : null;
         Map<String, Long> sizes = platform == null ? Map.of() : f.runtime().payload().fileSizes(platform);
         for (ComponentDef c : m.roots()) {
+            if (c.isInternal()) {
+                continue;
+            }
             addComponent(root, f, m, c, platform, sizes, 0);
         }
         long total = m.sizeOf(f.vars().getList(ComponentsPage.COMPONENTS), sizes);

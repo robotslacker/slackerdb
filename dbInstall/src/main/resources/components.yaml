@@ -1,11 +1,16 @@
 # SlackerDB 的组件清单（installer-framework 读取）。
 # 显示名在 i18n/messages*.properties 中：component.<id>.name（随界面语言切换）。不属于任何组件的文件（LICENSE 等）总会安装。
-# payload 是相对安装目录的路径模式：common 来自 release 的 dist，jdk/extensions/winsw 来自发布者准备的 resource/{jdk,extensions,winsw}/<平台>/。
+# payload 是相对安装目录的路径模式：common 来自 release 的 dist，jdk/extensions/silo/winsw 来自发布者准备的 resource/{jdk,extensions,silo,winsw}/<平台>/。
 components:
   - id: runtime
     name: Java 运行时
     required: true
     payload: ["jdk/**", "winsw/**"]
+  # silo（S3 对象存储）：由“共享存储”的设置决定装到哪些节点，不在组件页上显示
+  - id: silo
+    name: silo
+    internal: true
+    payload: ["silo/**"]
   - id: dbserver
     name: 数据库服务
     required: true

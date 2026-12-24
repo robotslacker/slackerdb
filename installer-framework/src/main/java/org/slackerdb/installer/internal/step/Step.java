@@ -25,6 +25,11 @@ public abstract class Step {
 
     public abstract void execute(StepContext ctx);
 
+    /** 全部节点都完成前面的步骤后才开始；有节点失败时其余节点也不再继续。 */
+    public boolean waitsForAllNodes() {
+        return false;
+    }
+
     @Override
     public String toString() {
         return id();

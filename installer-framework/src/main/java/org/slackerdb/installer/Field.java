@@ -24,6 +24,8 @@ public final class Field {
         TEXT, TEXTAREA, INTEGER, PORT, BOOLEAN, CHOICE, DIRECTORY, FILE, SIZE, PASSWORD, LIST,
         /** 节点列表，每一项是 {@link Node}（主机、操作系统、登录、程序目录）。 */
         NODES,
+        /** 选中的节点和每个节点上的目录，每一项是 {@link NodeDirs}。 */
+        NODE_DIRS,
         /** 一段说明文字，不是变量。 */
         LABEL,
         /** 小标题，不是变量。 */
@@ -47,6 +49,7 @@ public final class Field {
     private Predicate<Variables> visibleWhen;
     private final Map<String, String> choices = new LinkedHashMap<>();
     private final Map<String, String> aliases = new LinkedHashMap<>();
+    private final Map<String, Supplier<String>> unavailable = new LinkedHashMap<>();
     private Supplier<Result> handler;
 
     Field(String key, String label, Type type) {
@@ -147,6 +150,21 @@ public final class Field {
     public Field alias(String old, String value) {
         aliases.put(old, value);
         return this;
+    }
+
+    /**
+     * 某个选项有时不能选（例如安装包里没有带它需要的文件）：{@code reason} 返回原因，可以选时返回 null。
+     * 界面上不能选中它并显示原因；响应文件选了它时报告原因。
+     */
+    public Field unavailableWhen(String value, Supplier<String> reason) {
+        unavailable.put(value, reason);
+        return this;
+    }
+
+    /** 选项不能选的原因；可以选时为 null。 */
+    public String unavailableReason(String value) {
+        Supplier<String> r = unavailable.get(value);
+        return r == null ? null : r.get();
     }
 
     /** 选项的现行写法；不是旧写法时原样返回。 */

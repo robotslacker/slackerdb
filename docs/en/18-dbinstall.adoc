@@ -49,7 +49,7 @@ NOTE: The default metadata database is moraine: it needs no separate database se
 ** The package must carry the programs for the platform of every node (`--targets` when it was built). Nodes may have different platforms, for example Linux and Windows together.
 ** Windows nodes: enable OpenSSH Server (the `sshd` service) and log in with an administrator account; `tar.exe` ships with the system. Windows Firewall blocks inbound connections by default, so open the dbserver, dbproxy and dbdesk ports and multicast. Give a shared file system as a UNC path (`\\server\share\dir`): the services run as LocalSystem and cannot see mapped drive letters, so grant every node's computer account (`DOMAIN\NODE$`) read/write access to the share.
 * *Cluster deployments*:
-** You provide the shared storage: S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node (a mix of Linux and Windows nodes needs S3). A PostgreSQL or Quack metadata database must exist beforehand as well. The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
+** Shared storage: the installer deploys silo on the nodes (see <<dbinstall-silo>>), or you provide S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node (not possible for a mix of Linux and Windows nodes). A PostgreSQL or Quack metadata database must exist beforehand as well. During installation the installer really reads and writes them once on every node to verify them.
 ** Multicast is allowed between nodes: dbproxy discovers its backends by multicast.
 
 These checks run before anything is changed (errors must be fixed; warnings let you continue, see <<dbinstall-checks>>):
@@ -64,6 +64,7 @@ These checks run before anything is changed (errors must be fixed; warnings let 
 | Open files (`ulimit -n`) | Warning | Warns below 65535
 | SELinux | Warning | Warns when enforcing
 | `/tmp` allows exec | Error | With `/tmp` mounted noexec, DuckDB cannot load its native library. Add `-Djava.io.tmpdir=<an exec-enabled directory>` to the JVM options and set `temp_dir` in the advanced parameters
+| silo | Error | On nodes that get silo: the ports are free, the directories are writable and empty, and services can be registered with root or passwordless sudo; if silo is already deployed, its nodes, directories and ports are unchanged
 | Console port | Error | The dbdesk port is free
 | Database ports | Error | The new database's ports are free and not used by another database
 |===
@@ -257,7 +258,7 @@ install:
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
-    type: s3                       # s3 | fs
+    type: s3                       # silo | s3 | fs
     path: s3://lake-bucket/slackerdb/
     endpoint: http://10.0.0.50:9000
     region: us-east-1
@@ -275,17 +276,67 @@ The `shared` section:
 |===
 | Field | Description
 
-| `storage.type` | `s3` (S3 or S3-compatible object storage) or `fs` (shared file system mounted at the same path on every node)
+| `storage.type` | `silo` (deployed by the installer, see <<dbinstall-silo>>), `s3` (existing S3 or S3-compatible object storage) or `fs` (shared file system mounted at the same path on every node)
 | `storage.path` | `s3://bucket/prefix/` for S3, an absolute path for a shared file system (a UNC path `\\server\share\dir` on Windows nodes). Each cluster-lake database keeps its data in `<name>/` below it
 | `storage.endpoint` | Leave empty for AWS S3; for MinIO and the like, `http(s)://host:port`
 | `storage.region` | S3 region
 | `storage.accessKey` / `storage.secretKey` | S3 keys; give both
+| `storage.silo.*` | Nodes, directories and ports of a deployed silo, see <<dbinstall-silo>>
 | `metadata.*` | The DuckLake metadata database, see <<dbinstall-metadata>>
 |===
 
 During installation, every node runs a probe with the installed JDK, DuckDB and offline extensions: it attaches the metadata database and writes and reads back a probe file on the shared storage. A node that fails is rolled back, with DuckDB's error message. Probe files stay in `<storage.path>/_install_probe/`; you can delete them by hand.
 
 With a shared file system, the finish page also checks that every node can see the probe files the others wrote. If not, it only warns (nothing is rolled back). That usually means the nodes did not mount the same file system; fix it before creating cluster-lake databases.
+
+[[dbinstall-silo]]
+==== Deploying silo
+
+Without an existing S3 storage, the installer can deploy https://github.com/pgsty/silo[silo] on the cluster nodes: an S3-compatible object storage, a fork of MinIO under the AGPL-3.0 license. The installer package must contain silo; otherwise this storage type cannot be selected, and `type: silo` in a response file is an error.
+
+[source,yaml]
+----
+shared:
+  storage:
+    type: silo
+    path: s3://slackerdb/             # optional; the bucket is created
+    accessKey: ${env:S3_ACCESS_KEY}   # silo's administrator name, at least 3 characters
+    secretKey: ${env:S3_SECRET_KEY}   # silo's administrator password, at least 8 characters
+    silo:
+      port: 9000
+      consolePort: 9001
+      nodes:                          # all or some of the nodes
+        - host: 10.0.0.11
+          dirs: [/disk1/silo, /disk2/silo]
+        - host: 10.0.0.12
+          address: 192.168.0.12       # optional
+          dirs: [/data1/silo, /data2/silo]
+        - host: 10.0.0.13
+          dirs: [/disk1/silo, /disk2/silo]
+----
+
+[cols="2,4",options="header"]
+|===
+| Field | Description
+
+| `storage.silo.nodes` | The nodes that run silo. `host` is a host name from `install.nodes`; `dirs` is one or more directories on that node, which may differ between nodes. `address` is the IP or host name the other nodes use to reach it, `host` by default (for `local`, this machine's IP is found automatically)
+| `storage.silo.port` | S3 port, 9000 by default, the same on every node
+| `storage.silo.consolePort` | Port of silo's own console, 9001 by default
+| `storage.path` | `s3://slackerdb/` by default
+|===
+
+The selected nodes form one silo cluster, registered as the service `slackerdb-silo`. On nodes with silo, databases use the local one; every other node always uses the same one of them.
+
+When planning nodes and directories:
+
+* Directories must be empty (or not exist yet) and their paths must not contain spaces. For performance and reliability, put each directory on its own disk; sharing the system disk works too.
+* silo divides the directories of all nodes evenly into sets of 2 to 16 and keeps redundancy within each set. The total must be divisible that way, so 17, for example, does not work; a total of 1 has no redundancy.
+* With at least 3 nodes and the same number of directories on each, reads and writes continue while one node is down. With 2 nodes, only reads work while one is down. The installer warns about such nodes.
+* All silo nodes must have the same platform and synchronized clocks, and the silo port must be open between them and from the other nodes.
+* Registering the service needs root or passwordless sudo.
+* silo is deployed with plain HTTP. Use it on a trusted network only.
+
+IMPORTANT: The nodes, directories and ports of silo cannot be changed after the installation. Added nodes use the existing silo, and nodes that run silo cannot be removed with `removeNodes`. Uninstalling keeps silo's directories, but `--remove-data` deletes them, and with them the data of every cluster-lake database.
 
 [[dbinstall-metadata]]
 ==== DuckLake metadata database
@@ -520,6 +571,7 @@ The installer refuses when:
 
 * no node would be left;
 * a removed node has a `standalone` or `standalone-lake` database (its data lives only on that machine; drop it first);
+* a removed node runs silo;
 * a `cluster-lake` database runs only on removed nodes (create it on another node first, or drop it).
 
 Removing asks for confirmation; in the terminal add `--yes`. On success it writes `<name>.new.yaml`, with the removed nodes taken out of `install.nodes`.
@@ -537,7 +589,7 @@ Without root, the commands that unregister the services go to the root script an
 
 Uninstalling stops and unregisters every service registered by the installer (including each database's services), handles the data directories, and deletes the installation directory. Only directories with the installation marker are touched. Data directories are kept unless `--remove-data` is given. 
 
-To uninstall nodes other than this machine, pass the install response file (or a saved one): the installer takes the login and installation directory of each node from it, connects to every node and uninstalls on each. If any node cannot be reached, nothing is done. Database services are unregistered too; data on the shared storage and in the DuckLake metadata database is left alone, so clean it up yourself if needed. To take away only some nodes, use `removeNodes`.
+To uninstall nodes other than this machine, pass the install response file (or a saved one): the installer takes the login and installation directory of each node from it, connects to every node and uninstalls on each. If any node cannot be reached, nothing is done. Database services are unregistered too; data on the shared storage and in the DuckLake metadata database is left alone, so clean it up yourself if needed (except for a silo deployed by the installer: its directories are data directories and `--remove-data` deletes them). To take away only some nodes, use `removeNodes`.
 
 You can also uninstall from the web wizard: click Uninstall… at the bottom of the welcome page, fill in the installation directory and nodes from a response file (or by hand), then run a dry run before Uninstall. With "Also delete data directories" ticked, you must type the installation directory to confirm.
 
@@ -557,6 +609,7 @@ checks:
 
 * Cluster installs on Windows nodes, and on a mix of Linux and Windows nodes, have not yet been verified on real machines, and registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
 * On Windows nodes the shared storage probe runs as the SSH user while the services run as LocalSystem, so a passing probe does not guarantee the services can reach a shared file system. Check that the share grants access to every node's computer account.
+* silo on several nodes has not yet been verified on several real machines, and silo on Windows nodes has not been verified at all.
 * S3 supports only the settings DuckDB reads from environment variables (`AWS_*`, `DUCKDB_S3_ENDPOINT`, `DUCKDB_S3_USE_SSL`); other options such as `url_style` cannot be set.
 * dbproxy discovers backends by multicast, so multicast must be allowed between nodes.
 * The memory and disk checks use fixed thresholds (8 GB memory, warning only; 2 GB disk) rather than the databases' memory settings.

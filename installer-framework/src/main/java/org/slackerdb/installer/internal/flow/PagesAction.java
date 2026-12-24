@@ -171,6 +171,11 @@ public final class PagesAction implements Action<VarSpec> {
         }
 
         @Override
+        public boolean waitsForAllNodes() {
+            return action.isWaitForAllNodes();
+        }
+
+        @Override
         public void execute(StepContext ctx) {
             ActionContext ac = new ActionContext(flow, ctx);
             if (overridesRollback(action)) {

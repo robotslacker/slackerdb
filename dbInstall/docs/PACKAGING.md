@@ -35,7 +35,7 @@ mvn -q clean package -DskipTests
 
 ## 第二步：准备资源目录
 
-第三方文件（JDK、DuckDB 离线扩展、WinSW）放在 `dbInstall/resource/` 下，先按种类、再按平台分目录。平台名用 DuckDB 的写法：
+第三方文件（JDK、DuckDB 离线扩展、silo、WinSW）放在 `dbInstall/resource/` 下，先按种类、再按平台分目录。平台名用 DuckDB 的写法：
 
 | 目录名 | 平台 | `pack.sh` 的 `--host` / `--targets` |
 |---|---|---|
@@ -68,6 +68,13 @@ dbInstall/resource/
 │   │   └── autocomplete.duckdb_extension
 │   ├── linux_arm64/                       同上
 │   └── windows_amd64/                     同上，moraine 可以没有
+├── silo/                                  silo（S3 对象存储），可选
+│   ├── linux_amd64/
+│   │   ├── silo                           可执行文件
+│   │   └── LICENSE、NOTICE、README.md
+│   ├── linux_arm64/                       同上
+│   └── windows_amd64/
+│       └── silo.exe ...
 └── winsw/
     └── windows_amd64/
         └── WinSW-x64.exe                  只有 Windows 需要
@@ -122,6 +129,21 @@ done
 
 需要离线使用其他扩展时，一并放进同一目录即可，它们会装到目标机的 `<安装目录>/extensions/`。
 
+### silo（可选）
+
+[silo](https://github.com/pgsty/silo) 是兼容 S3 的对象存储。安装包里有它，安装集群时才能选择由安装器部署 silo；没有也能打包，这时只能使用已有的 S3 或共享文件系统。
+打包时会提示哪些平台没有 silo。
+
+从 <https://github.com/pgsty/silo/releases> 下载对应平台的发行包（验证过的版本：`RELEASE.2026-12-16T00-00-00Z`），核对校验和，解压到 `silo/<平台>/`：
+
+```bash
+tar -xzf silo_<版本>_linux_amd64.tar.gz -C dbInstall/resource/silo/linux_amd64
+tar -xzf silo_<版本>_linux_arm64.tar.gz -C dbInstall/resource/silo/linux_arm64
+unzip silo_<版本>_windows_amd64.zip -d dbInstall/resource/silo/windows_amd64
+```
+
+silo 使用 AGPL-3.0 许可证：请保留发行包里的 `LICENSE` 和 `NOTICE`，它们随安装包分发。每个平台约使安装包增大 38 MB。
+
 ### WinSW
 
 Windows 上的服务由 WinSW 托管。从 <https://github.com/winsw/winsw/releases> 下载 64 位可执行文件，保存为
@@ -175,7 +197,7 @@ slackerdb-installer-0.2.3-linux-x64/
 ├── install.sh / install.bat         启动脚本：用包内的 JDK 运行安装器
 ├── installer/dbinstall.jar          安装器（来自 dbInstall/target/）
 ├── payload/common.tar.gz            与平台无关的程序文件（来自 dist/slackerdb-dist_<版本>.zip）
-├── payload/linux-x64.tar.gz         平台文件：jdk/、extensions/，Windows 另有 winsw/（来自 dbInstall/resource/）
+├── payload/linux-x64.tar.gz         平台文件：jdk/、extensions/、silo/（准备了时），Windows 另有 winsw/（来自 dbInstall/resource/）
 ├── payload/linux-aarch64.tar.gz     用 --targets 加入的其他平台
 ├── samples/                         示例响应文件（来自 dbInstall/samples/）
 ├── README.txt                       来自 dbInstall/pack/README.txt
@@ -199,7 +221,7 @@ slackerdb-installer-0.2.3-linux-x64/
    ./install.sh -f samples/install-standalone.yaml
    ./install.sh -f samples/create-database.yaml
    ```
-5. 要发布集群安装包时，再在测试集群上执行一次 `samples/install-cluster.yaml`，确认每个节点的共享存储探针都通过。
+5. 要发布集群安装包时，再在测试集群上执行一次 `samples/install-cluster.yaml`，确认每个节点的共享存储探针都通过；带有 silo 时再执行一次 `samples/install-cluster-silo.yaml`。
 
 ## 常见错误
 
@@ -212,10 +234,13 @@ slackerdb-installer-0.2.3-linux-x64/
 | `....duckdb_extension.gz 还没有解压` | 执行提示里的 `gunzip` 命令 |
 | `... 不是 DuckDB 扩展` | 文件下载不完整或没有解压，重新下载 |
 | `... 是 ... 平台的扩展`、`... 是 DuckDB v... 的扩展` | 换成提示里要求的平台和版本 |
+| `... 不是 ... 平台的可执行文件，请换成 ... 的 silo` | 按目录的平台重新下载 silo |
+| `... 里有文件，但没有 silo` | 发行包多套了一层目录或改了名，按上文重新解压 |
 | `无法从 ... 识别 DuckDB 版本` | 用 `DUCKDB_VERSION=x.y.z` 指定 |
 
 ## 升级版本时
 
 - **SlackerDB 新版本**：先清理 `dist/` 中的旧发行包，再从第一步开始；资源可以沿用。
 - **DuckDB 升级**：按新版本重新准备全部扩展（包括 moraine），覆盖旧文件；仓库里占位文件中写的版本也要改。
+- **silo 更新**：清空 `resource/silo/<平台>/` 后重新解压，保留占位文件。
 - **JDK 更新**：清空并重新解压 `resource/jdk/<平台>/`，保留占位文件。

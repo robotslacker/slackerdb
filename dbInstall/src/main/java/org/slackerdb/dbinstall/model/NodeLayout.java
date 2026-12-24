@@ -7,6 +7,7 @@ package org.slackerdb.dbinstall.model;
  * &lt;installDir&gt;/
  * ├── jdk/  jlib/  bin/  extensions/  conf/
  * ├── node/dbdesk.env, node/dbdesk-profiles.json      节点级服务（dbdesk）
+ * ├── silo/silo, node/silo.conf                       部署 silo 的节点
  * ├── databases/&lt;db&gt;/                                每个数据库实例一个目录
  * │       instance.yaml  dbserver.conf  dbproxy.conf
  * ├── databases/.dropped/&lt;db&gt;-&lt;时间戳&gt;/               删除的实例（配置保留）
@@ -92,6 +93,20 @@ public record NodeLayout(String installDir, boolean windows) {
 
     public String java() {
         return path(windows ? "jdk/bin/java.exe" : "jdk/bin/java");
+    }
+
+    /** silo 的可执行文件（只在部署 silo 的节点上）。 */
+    public String silo() {
+        return path(windows ? "silo/silo.exe" : "silo/silo");
+    }
+
+    /** silo 的端口和目录布局；存在就表示这个节点上部署了 silo。 */
+    public String siloLayout() {
+        return path("node/silo.conf");
+    }
+
+    public String siloCerts() {
+        return path("node/silo-certs");
     }
 
     public String jlib() {

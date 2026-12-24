@@ -13,6 +13,8 @@ public class ComponentDef {
     private String name;
     private String description;
     private Boolean required = false;
+    /** 内部组件：不显示、不能选择，由安装动作决定装到哪些节点（{@code InstallFilesAction.extraComponents}）。 */
+    private boolean internal;
     private List<String> dependsOn = new ArrayList<>();
     /** 适用平台；为空表示所有平台。 */
     private List<String> platforms = new ArrayList<>();
@@ -68,6 +70,14 @@ public class ComponentDef {
 
     public void setRequired(Boolean required) {
         this.required = required;
+    }
+
+    public boolean isInternal() {
+        return internal;
+    }
+
+    public void setInternal(boolean internal) {
+        this.internal = internal;
     }
 
     public List<String> getDependsOn() {

@@ -3,6 +3,7 @@ package org.slackerdb.installer.internal.flow;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.Field;
 import org.slackerdb.installer.Node;
+import org.slackerdb.installer.NodeDirs;
 import org.slackerdb.installer.internal.ProductInfo;
 import org.slackerdb.installer.internal.engine.Redactor;
 import org.slackerdb.installer.internal.response.EnvRefs;
@@ -87,6 +88,9 @@ public final class ResponseFiles {
             if (f.getType() == Field.Type.NODES && v instanceof java.util.Collection<?> c) {
                 v = c.stream().map(Node::parse).map(n -> nodeValue(n, mode)).toList();
             }
+            if (f.getType() == Field.Type.NODE_DIRS && v instanceof java.util.Collection<?> c) {
+                v = c.stream().map(NodeDirs::parse).map(ResponseFiles::nodeDirsValue).toList();
+            }
             if (mode == Mode.SAMPLE) {
                 comment = sampleComment(f);
             } else if (v == null && comment == null) {
@@ -138,6 +142,14 @@ public final class ResponseFiles {
         putIfSet(m, "keyFile", n.keyFile());
         putIfSet(m, "keyPassphrase", secret(n.keyPassphrase(), mode));
         putIfSet(m, "dir", n.dir());
+        return m;
+    }
+
+    private static Object nodeDirsValue(NodeDirs n) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("host", n.host());
+        putIfSet(m, "address", n.address());
+        m.put("dirs", n.dirs());
         return m;
     }
 

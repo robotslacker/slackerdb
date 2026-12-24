@@ -62,7 +62,7 @@ final class InstanceOps {
             ctx.writeText(l.proxyConf(want.name()), ConfFiles.proxyConf(want, l));
         }
         Map<String, String> env = env(want, shared);
-        new InstanceServices.Server(want, l, serverJar, env, true).execute(ctx);
+        new InstanceServices.Server(want, l, serverJar, env, usesLocalSilo(ctx, l, want), true).execute(ctx);
         protectServiceEnv(ctx, l, want.serverService());
         if (want.proxyEnabled()) {
             new InstanceServices.Proxy(want, l, proxyJar, true).execute(ctx);
@@ -137,7 +137,7 @@ final class InstanceOps {
         }
         ctx.writeText(l.instanceFile(have.name()), next.createdAt(have.createdAt()).render());
         // 服务定义最后更新（环境变量里的 JVM 参数、代理的启停），不启动也不重启：修改在重启后生效
-        new InstanceServices.Server(next, l, serverJar, env(next, shared), false).execute(ctx);
+        new InstanceServices.Server(next, l, serverJar, env(next, shared), usesLocalSilo(ctx, l, next), false).execute(ctx);
         protectServiceEnv(ctx, l, next.serverService());
         if (next.proxyEnabled()) {
             new InstanceServices.Proxy(next, l, Jars.proxy(ctx, l), false).execute(ctx);
@@ -145,6 +145,10 @@ final class InstanceOps {
             ctx.unregisterService(have.proxyService());
         }
         return true;
+    }
+
+    private static boolean usesLocalSilo(ActionContext ctx, NodeLayout l, Instance i) {
+        return i.type() == org.slackerdb.dbinstall.DbType.CLUSTER_LAKE && ctx.exists(l.siloLayout());
     }
 
     /** dbserver 服务的环境变量：cluster-lake 时带上 S3 凭据和 moraine 的 token。 */

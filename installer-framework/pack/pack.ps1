@@ -92,10 +92,22 @@ $Ver = if ($Version) { $Version } else { Conf 'VERSION' }
 $InstallerJar = Conf 'INSTALLER_JAR'
 $CommonDist = Conf 'COMMON_DIST'
 $ResourceDir = Conf 'RESOURCE_DIR'
+function Get-AbsPath([string]$p) {
+    $n = $p -replace '/', '\'
+    if ([System.IO.Path]::IsPathRooted($n)) { return $n }
+    return [System.IO.Path]::GetFullPath((Join-Path $ConfDir $n))
+}
+
 # 标配目录在前，pack.conf 的附加目录去重后追加
 $PlatformDirsWin = @('jdk', 'winsw')
 foreach ($d in ((Conf 'PLATFORM_DIRS_WINDOWS' (Conf 'PLATFORM_DIRS')) -split '\s+' | Where-Object { $_ })) {
     if ($PlatformDirsWin -notcontains $d) { $PlatformDirsWin += $d }
+}
+foreach ($d in ((Conf 'OPTIONAL_DIRS') -split '\s+' | Where-Object { $_ })) {
+    # 可有可无的目录：有实际文件才打进包里
+    $optDir = Join-Path (Join-Path (Get-AbsPath $ResourceDir) $d) 'windows_amd64'
+    if (($PlatformDirsWin -contains $d) -or -not (Test-Path -LiteralPath $optDir -PathType Container)) { continue }
+    if (Get-ChildItem -LiteralPath $optDir -Recurse -Force | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.placeholder' }) { $PlatformDirsWin += $d }
 }
 $RequiredWin = @('jdk/bin/java.exe', 'winsw/WinSW-x64.exe')
 foreach ($old in @('PRODUCT_JDK', 'REQUIRED_POSIX', 'REQUIRED_WINDOWS', 'OUTPUT_DIR')) {
@@ -113,12 +125,6 @@ if (-not $ProductId) { Die 'pack.conf 缺少 PRODUCT_ID' }
 if (-not $Ver) { Die 'pack.conf 缺少 VERSION（或使用 -Version）' }
 if (-not $InstallerJar) { Die 'pack.conf 缺少 INSTALLER_JAR' }
 if (-not $ResourceDir) { Die 'pack.conf 缺少 RESOURCE_DIR' }
-
-function Get-AbsPath([string]$p) {
-    $n = $p -replace '/', '\'
-    if ([System.IO.Path]::IsPathRooted($n)) { return $n }
-    return [System.IO.Path]::GetFullPath((Join-Path $ConfDir $n))
-}
 
 function Get-FirstMatch([string]$pattern) {
     $items = @(Get-Item -Path (Get-AbsPath $pattern) -Force -ErrorAction SilentlyContinue)

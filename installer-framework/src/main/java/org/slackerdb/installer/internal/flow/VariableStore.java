@@ -3,6 +3,7 @@ package org.slackerdb.installer.internal.flow;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.Field;
 import org.slackerdb.installer.Node;
+import org.slackerdb.installer.NodeDirs;
 import org.slackerdb.installer.Variables;
 import org.slackerdb.installer.internal.config.Sizes;
 import org.slackerdb.installer.internal.response.EnvRefs;
@@ -132,6 +133,15 @@ public final class VariableStore implements Variables {
     @Override
     public List<Node> getNodeList(String key) {
         return raw(key) instanceof Collection<?> c ? nodes(c) : List.of();
+    }
+
+    @Override
+    public List<NodeDirs> getNodeDirs(String key) {
+        return raw(key) instanceof Collection<?> c ? nodeDirs(c) : List.of();
+    }
+
+    private static List<NodeDirs> nodeDirs(Collection<?> c) {
+        return c.stream().map(NodeDirs::parse).filter(java.util.Objects::nonNull).toList();
     }
 
     private static List<Node> nodes(Collection<?> c) {
@@ -279,6 +289,12 @@ public final class VariableStore implements Variables {
                         : value instanceof Map<?, ?> ? List.of(value) : splitList(String.valueOf(value)));
                 return l.isEmpty() ? null : l;
             }
+            case NODE_DIRS -> {
+                List<NodeDirs> l = nodeDirs(value instanceof Collection<?> c ? c
+                        : value instanceof Map<?, ?> ? List.of(value) : splitList(String.valueOf(value)));
+                // 空列表要保留：缺省是全部节点，用户可能全部取消了
+                return l;
+            }
             case CHOICE -> {
                 return f.canonical(String.valueOf(value));
             }
@@ -334,6 +350,11 @@ public final class VariableStore implements Variables {
                 if (!f.getChoices().isEmpty() && !f.getChoices().containsKey(String.valueOf(v))) {
                     return new FieldError(key, I18n.t("vars.notChoice", f.getLabel(), String.join(" / ", f.getChoices().keySet()), v), FieldError.Kind.FORMAT);
                 }
+                String why = f.unavailableReason(String.valueOf(v));
+                if (why != null) {
+                    return new FieldError(key, I18n.t("common.kv", f.getChoices().getOrDefault(String.valueOf(v), String.valueOf(v)), why),
+                            FieldError.Kind.FORMAT);
+                }
             }
             case DIRECTORY -> {
                 if (!TargetPaths.isAbsolute(String.valueOf(v))) {
@@ -364,11 +385,42 @@ public final class VariableStore implements Variables {
                     }
                 }
             }
+            case NODE_DIRS -> {
+                return validateNodeDirs(f, getNodeDirs(key));
+            }
             default -> {
                 // 文本类不检查格式
             }
         }
         return null;
+    }
+
+    private static FieldError validateNodeDirs(Field f, List<NodeDirs> list) {
+        if (list.isEmpty()) {
+            return f.isRequired() ? new FieldError(f.getKey(), I18n.t("nodeDirs.none", f.getLabel()), FieldError.Kind.MISSING) : null;
+        }
+        Set<String> hosts = new LinkedHashSet<>();
+        List<String> empty = new ArrayList<>();
+        for (NodeDirs n : list) {
+            if (!hosts.add(n.host())) {
+                return new FieldError(f.getKey(), I18n.t("web.node.duplicate", n.host()), FieldError.Kind.FORMAT);
+            }
+            if (n.dirs().isEmpty()) {
+                empty.add(n.host());
+            }
+            Set<String> seen = new LinkedHashSet<>();
+            for (String d : n.dirs()) {
+                if (!TargetPaths.isAbsolute(d)) {
+                    return new FieldError(f.getKey(), n.host() + ": " + I18n.t("vars.notAbsolute", I18n.t("nodeDirs.dirs"), d),
+                            FieldError.Kind.FORMAT);
+                }
+                if (!seen.add(TargetPaths.normalize(d))) {
+                    return new FieldError(f.getKey(), I18n.t("nodeDirs.duplicateDir", n.host(), d), FieldError.Kind.FORMAT);
+                }
+            }
+        }
+        return empty.isEmpty() ? null
+                : new FieldError(f.getKey(), I18n.t("nodeDirs.noDirs", String.join(", ", empty)), FieldError.Kind.MISSING);
     }
 
     // ------------------------------------------------------------------ 响应文件
@@ -395,6 +447,11 @@ public final class VariableStore implements Variables {
                         errors.add(k + "[" + i + "]", problem, FieldError.Kind.FORMAT);
                     }
                     i++;
+                }
+            }
+            if (f != null && f.getType() == Field.Type.NODE_DIRS && e.getValue() instanceof Collection<?> items) {
+                for (Object item : items) {
+                    NodeDirs.problems(item).forEach(p -> errors.add(k, p, FieldError.Kind.FORMAT));
                 }
             }
             set(k, e.getValue());

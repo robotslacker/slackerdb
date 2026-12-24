@@ -1,0 +1,34 @@
+# 集群安装，并由安装程序部署 silo（兼容 S3 的对象存储，https://github.com/pgsty/silo）。
+# Cluster installation that also deploys silo, an S3-compatible object storage.
+# 安装包里要有 silo。The installer package must contain silo.
+operation: install
+install:
+  mode: cluster
+  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13, 10.0.0.14]
+  ssh:
+    user: slacker
+    keyFile: ~/.ssh/id_ed25519
+  dir: /opt/slackerdb
+shared:
+  storage:
+    type: silo
+    path: s3://slackerdb/          # 存储桶自动建立 / the bucket is created
+    accessKey: ${env:S3_ACCESS_KEY}   # silo 的管理员用户名，至少 3 个字符 / administrator name, at least 3 characters
+    secretKey: ${env:S3_SECRET_KEY}   # silo 的管理员口令，至少 8 个字符 / administrator password, at least 8 characters
+    silo:
+      port: 9000
+      consolePort: 9001
+      # 全部或一部分节点，每个节点一个或多个目录。安装后不能改变。
+      # All or some of the nodes, one or more directories each. Cannot be changed after the installation.
+      nodes:
+        - host: 10.0.0.11
+          dirs: [/disk1/silo, /disk2/silo]
+        - host: 10.0.0.12
+          # address: 192.168.0.12   # 其他节点访问它的地址，缺省用 host / address the other nodes use, default: host
+          dirs: [/disk1/silo, /disk2/silo]
+        - host: 10.0.0.13
+          dirs: [/data1/silo, /data2/silo]
+  metadata:
+    type: moraine
+console:
+  port: 8080

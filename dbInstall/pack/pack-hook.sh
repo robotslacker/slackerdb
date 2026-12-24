@@ -75,7 +75,39 @@ check_extension() {   # <文件> <平台>
         problem "$file 是 DuckDB $v 的扩展，dbserver 使用 v${version}，请换成同版本的文件" "$file is built for DuckDB $v but dbserver uses v$version, replace it with one of that version"
 }
 
+# silo（可选）：有的话必须是这个平台的可执行文件。从文件头读出处理器类型
+check_silo() {   # <平台> <资源平台>
+    local dir="$RESOURCE_DIR/silo/$2" name=silo want kind machine
+    [ "$1" != windows-x64 ] || name=silo.exe
+    if [ ! -f "$dir/$name" ]; then
+        if [ -n "$(find "$dir" -type f ! -name '*.placeholder' ! -name .DS_Store 2>/dev/null | head -n 1)" ]; then
+            problem "$dir 里有文件，但没有 ${name}：把 silo 的发行包解压到这个目录，不要多套一层目录、不要改名" \
+                    "$dir has files but no ${name}: unpack the silo release into this directory, without another directory level and without renaming"
+        else
+            echo "pack-hook: $(t "提示：没有 ${dir}/${name}，$1 节点不能部署 silo（只能使用已有的 S3）" "note: no ${dir}/${name}, silo cannot be deployed on $1 nodes (only existing S3 storage)")"
+        fi
+        return 0
+    fi
+    hex() { od -An -tx1 -j "$1" -N "$2" "$dir/$name" | tr -d ' \n'; }
+    case "$1" in linux-x64) want=3e00 ;; linux-aarch64) want=b700 ;; *) want=6486 ;; esac
+    machine=""
+    if [ "$1" = windows-x64 ]; then
+        if [ "$(hex 0 2)" = 4d5a ]; then
+            kind="$(hex 60 4)"   # PE 头的位置，小端
+            machine="$(hex $((16#${kind:6:2}${kind:4:2}${kind:2:2}${kind:0:2} + 4)) 2)"
+        fi
+    elif [ "$(hex 0 4)" = 7f454c46 ]; then
+        machine="$(hex 18 2)"
+    fi
+    if [ "$machine" = "$want" ]; then
+        echo "pack-hook: $1 silo OK"
+    else
+        problem "$dir/$name 不是 $1 平台的可执行文件，请换成 $2 的 silo" "$dir/$name is not an executable for $1, replace it with silo for $2"
+    fi
+}
+
 for p in $TARGETS; do
+    check_silo "$p" "$(duckdb_platform "$p")"
     plat="$(duckdb_platform "$p")"
     dir="$RESOURCE_DIR/extensions/$plat"
     before=$problems

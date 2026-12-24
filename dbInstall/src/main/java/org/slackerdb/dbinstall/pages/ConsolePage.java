@@ -1,6 +1,7 @@
 package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.FormPage;
 import org.slackerdb.installer.Result;
 
@@ -23,6 +24,11 @@ public class ConsolePage extends FormPage {
 
     @Override
     public Result validate() {
+        SiloSettings silo = isCluster() ? SiloSettings.fromVars(this::getString, this::getNodeDirs) : null;
+        Integer port = getInt(Keys.CONSOLE_PORT);
+        if (silo != null && port != null && (port == silo.port() || port == silo.consolePort())) {
+            return Result.error(Keys.CONSOLE_PORT, msg("page.console.siloPort", port));
+        }
         return DbServerPage.checkJvm(this, Keys.CONSOLE_JVM, getString(Keys.CONSOLE_JVM));
     }
 }

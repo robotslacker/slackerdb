@@ -153,7 +153,14 @@ public final class ComponentManifest {
                         if (v instanceof Boolean b) {
                             d.setRequired(b);
                         } else {
-                            problems.add(I18n.t("component.expectBool", p));
+                            problems.add(I18n.t("component.expectBool", p, k));
+                        }
+                    }
+                    case "internal" -> {
+                        if (v instanceof Boolean b) {
+                            d.setInternal(b);
+                        } else {
+                            problems.add(I18n.t("component.expectBool", p, k));
                         }
                     }
                     case "dependsOn" -> d.setDependsOn(strings(v, p + ".dependsOn", problems));
@@ -203,13 +210,13 @@ public final class ComponentManifest {
         return roots;
     }
 
-    /** 所有可选择的组件（叶子），按清单顺序。 */
+    /** 所有可选择的组件（叶子，不含内部组件），按清单顺序。 */
     public List<ComponentDef> components() {
-        return List.copyOf(leaves.values());
+        return leaves.values().stream().filter(c -> !c.isInternal()).toList();
     }
 
     public Optional<ComponentDef> find(String id) {
-        return Optional.ofNullable(leaves.get(id));
+        return Optional.ofNullable(leaves.get(id)).filter(c -> !c.isInternal());
     }
 
     public List<String> requiredIds(String platformId) {

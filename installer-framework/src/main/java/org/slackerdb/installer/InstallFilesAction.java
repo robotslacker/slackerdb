@@ -19,6 +19,14 @@ public class InstallFilesAction extends InstallAction {
 
     @Override
     public void execute(ActionContext ctx) {
-        Steps.deployPayload().execute(ctx.step());
+        Steps.deployPayload(extraComponents(ctx)).execute(ctx.step());
+    }
+
+    /**
+     * 除用户选择的组件外，这个节点还要安装的<b>内部组件</b>（{@code components.yaml} 里 {@code internal: true}，
+     * 组件页上不显示）。用于由其他设置决定、只装到部分节点的程序。默认没有。
+     */
+    protected java.util.List<String> extraComponents(ActionContext ctx) {
+        return java.util.List.of();
     }
 }

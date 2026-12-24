@@ -140,10 +140,21 @@ public final class Steps {
 
     /** F-STP-03：上传并解压 common 与平台 payload，按所选组件裁剪。 */
     public static Step deployPayload() {
-        return new DeployPayload();
+        return deployPayload(List.of());
+    }
+
+    /** @param extra 除 {@code ctx.components()} 外，这个节点还要安装的（内部）组件 */
+    public static Step deployPayload(List<String> extra) {
+        return new DeployPayload(extra);
     }
 
     static final class DeployPayload extends Step {
+
+        private final List<String> extra;
+
+        DeployPayload(List<String> extra) {
+            this.extra = List.copyOf(extra);
+        }
 
         @Override
         public String id() {
@@ -215,7 +226,7 @@ public final class Steps {
             }
         }
 
-        private static void prune(StepContext ctx, List<Path> archives) {
+        private void prune(StepContext ctx, List<Path> archives) {
             if (ctx.componentManifest().isEmpty()) {
                 return;
             }
@@ -235,7 +246,8 @@ public final class Steps {
                 ctx.log().warn(I18n.t("step.deploy.overlap"),
                         overlaps.size(), overlaps.entrySet().iterator().next());
             }
-            List<String> prune = ctx.componentManifest().filesToPrune(files, ctx.components());
+            List<String> prune = ctx.componentManifest().filesToPrune(files,
+                    java.util.stream.Stream.concat(ctx.components().stream(), extra.stream()).toList());
             if (prune.isEmpty()) {
                 return;
             }
@@ -553,7 +565,8 @@ public final class Steps {
                 if (t.exists(dir) && InstallMarker.read(t, dir).isEmpty()) {
                     throw new StepException(I18n.t("step.removeInstall.refuse", dir, InstallMarker.FILE));
                 }
-                Set<Engine.ServiceRef> refs = new LinkedHashSet<>(Engine.readServices(t, dir));
+                // 后注册的先停：后面的服务可能依赖前面的（例如数据库依赖存储服务）
+                Set<Engine.ServiceRef> refs = new LinkedHashSet<>(Engine.readServices(t, dir).reversed());
                 if (ctx.platform().isWindows() && t.isDirectory(ctx.installPath("service"))) {
                     for (String f : t.list(ctx.installPath("service"))) {
                         if (f.endsWith(".exe")) {

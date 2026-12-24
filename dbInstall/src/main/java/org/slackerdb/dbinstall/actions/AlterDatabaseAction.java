@@ -31,7 +31,7 @@ public class AlterDatabaseAction extends DbAction {
             return;
         }
         Instance want = Instance.fromVars(this::getString, catalog(), have.type());
-        if (InstanceOps.alter(ctx, have, want, shared())) {
+        if (InstanceOps.alter(ctx, have, want, shared(ctx))) {
             ctx.warn(msg("action.alter.restart", name));
         }
         InstanceOps.syncDesk(ctx, List.of());

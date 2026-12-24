@@ -147,7 +147,7 @@ class DbInstallTest {
     }
 
     /** 只有文件系统支持 POSIX 权限时才检查 600；Windows 的 ACL 在 TempDirTarget 上不模拟。 */
-    private static void assertPrivate(Path p) throws Exception {
+    static void assertPrivate(Path p) throws Exception {
         if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(p)), p.toString());
         }
@@ -875,7 +875,7 @@ class DbInstallTest {
         assertEquals(List.of(), tester.validate(sample.apply("install-cluster-windows.yaml")
                 .replace("C:\\slackerdb", "${root}/slackerdb-win")), "install-cluster-windows.yaml");
         try (Stream<Path> files = Files.list(Path.of("samples"))) {
-            assertEquals(8, files.count(), "新增示例时把它加进本测试");
+            assertEquals(9, files.count(), "新增示例时把它加进本测试（silo 的在 SiloTest）");
         }
     }
 

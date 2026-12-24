@@ -49,7 +49,7 @@ NOTE: 元数据库缺省是 moraine，不需要另外的数据库服务，由选
 ** 安装包里要带每个节点平台的程序（打包时的 `--targets`）。节点可以是不同的平台，例如同时有 Linux 和 Windows。
 ** Windows 节点：启用 OpenSSH Server（`sshd` 服务），用管理员账户登录；系统自带 `tar.exe`。Windows 防火墙缺省拒绝入站连接，请为 dbserver、dbproxy、dbdesk 的端口和组播放行。共享文件系统写 UNC 路径（`\\服务器\共享\目录`）：服务以 LocalSystem 运行，看不到映射的盘符，要允许各节点的计算机账户（`域\节点名$`）读写这个共享。
 * **集群部署**：
-** 自行准备共享存储：S3 或兼容 S3 的对象存储，或各节点挂载在相同路径上的共享文件系统（Linux 与 Windows 节点混合时只能用 S3）。元数据库用 PostgreSQL 或 Quack 时，也要先准备好。安装器只写配置，安装时会在每个节点上实际读写一次进行验证。
+** 共享存储：由安装器在节点上部署 silo（见 <<dbinstall-silo>>），或自行准备 S3 或兼容 S3 的对象存储，或各节点挂载在相同路径上的共享文件系统（Linux 与 Windows 节点混合时不能用共享文件系统）。元数据库用 PostgreSQL 或 Quack 时，也要先准备好。安装时会在每个节点上实际读写一次进行验证。
 ** 节点之间允许组播：dbproxy 通过组播发现后端。
 
 安装前会自动执行以下检查（错误必须解决；警告可以继续，见 <<dbinstall-checks>>）：
@@ -64,6 +64,7 @@ NOTE: 元数据库缺省是 moraine，不需要另外的数据库服务，由选
 | 文件句柄数（`ulimit -n`） | 警告 | 少于 65535 时警告
 | SELinux | 警告 | 处于 enforcing 时警告
 | `/tmp` 可执行 | 错误 | `/tmp` 以 noexec 挂载时，DuckDB 的本地库无法加载。可以在 JVM 参数中加 `-Djava.io.tmpdir=<可执行的目录>`，并在高级参数中设置 `temp_dir`
+| silo | 错误 | 部署 silo 的节点：端口没有被占用，目录可写并且是空的，能以 root 或免密 sudo 注册服务；已经部署过时，节点、目录和端口没有改变
 | 控制台端口 | 错误 | dbdesk 的端口没有被占用
 | 数据库端口 | 错误 | 新库的端口没有被占用，也没有被其他库使用
 |===
@@ -257,7 +258,7 @@ install:
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
-    type: s3                       # s3 | fs
+    type: s3                       # silo | s3 | fs
     path: s3://lake-bucket/slackerdb/
     endpoint: http://10.0.0.50:9000
     region: us-east-1
@@ -275,17 +276,67 @@ console:
 |===
 | 字段 | 说明
 
-| `storage.type` | `s3`（S3 或兼容 S3 的对象存储）或 `fs`（共享文件系统，各节点挂载在相同路径）
+| `storage.type` | `silo`（由安装器部署，见 <<dbinstall-silo>>）、`s3`（已有的 S3 或兼容 S3 的对象存储）或 `fs`（共享文件系统，各节点挂载在相同路径）
 | `storage.path` | S3 写 `s3://存储桶/前缀/`；共享文件系统写绝对路径（Windows 节点写 UNC 路径 `\\服务器\共享\目录`）。每个 cluster-lake 库的数据放在其下的 `<库名>/` 中
 | `storage.endpoint` | 使用 AWS S3 时不填；MinIO 等写 `http(s)://主机:端口`
 | `storage.region` | S3 区域
 | `storage.accessKey` / `storage.secretKey` | S3 密钥，需要同时填写
+| `storage.silo.*` | 部署 silo 的节点、目录和端口，见 <<dbinstall-silo>>
 | `metadata.*` | DuckLake 元数据库，见 <<dbinstall-metadata>>
 |===
 
 安装时，安装器在每个节点上用装好的 JDK、DuckDB 和离线扩展执行一次探针：挂载元数据库，向共享存储写入并读回一个探针文件。任何节点失败，该节点的安装回滚，并给出 DuckDB 的错误信息。探针文件保留在 `<storage.path>/_install_probe/` 下，可以手工删除。
 
 共享文件系统时，安装器还会在完成页核对各节点能否看到彼此写入的探针文件。看不到时只提示（不回滚），这通常说明各节点挂载的不是同一个文件系统，请检查后再创建 cluster-lake 库。
+
+[[dbinstall-silo]]
+==== 部署 silo
+
+没有现成的 S3 时，可以让安装器在集群节点上部署 https://github.com/pgsty/silo[silo]（兼容 S3 的对象存储，MinIO 的分支，AGPL-3.0 许可证）。安装包里要带有 silo，否则“存储类型”中的这一项不能选，响应文件写了 `type: silo` 时报错。
+
+[source,yaml]
+----
+shared:
+  storage:
+    type: silo
+    path: s3://slackerdb/             # 可以不写；存储桶自动建立
+    accessKey: ${env:S3_ACCESS_KEY}   # silo 的管理员用户名，至少 3 个字符
+    secretKey: ${env:S3_SECRET_KEY}   # silo 的管理员口令，至少 8 个字符
+    silo:
+      port: 9000
+      consolePort: 9001
+      nodes:                          # 全部或一部分节点
+        - host: 10.0.0.11
+          dirs: [/disk1/silo, /disk2/silo]
+        - host: 10.0.0.12
+          address: 192.168.0.12       # 可以不写
+          dirs: [/data1/silo, /data2/silo]
+        - host: 10.0.0.13
+          dirs: [/disk1/silo, /disk2/silo]
+----
+
+[cols="2,4",options="header"]
+|===
+| 字段 | 说明
+
+| `storage.silo.nodes` | 安装 silo 的节点，每一项的 `host` 是 `install.nodes` 中的主机名，`dirs` 是这个节点上的一个或多个目录，各节点可以不同。`address` 是其他节点访问它用的 IP 或主机名，缺省用 `host`（`local` 自动取本机的 IP）
+| `storage.silo.port` | S3 端口，缺省 9000，各节点相同
+| `storage.silo.consolePort` | silo 自带的控制台端口，缺省 9001
+| `storage.path` | 缺省 `s3://slackerdb/`
+|===
+
+选中的节点组成一个 silo 集群，注册为服务 `slackerdb-silo`。装有 silo 的节点上，数据库访问本机的 silo；其他节点各自固定访问其中一个。
+
+规划节点和目录时请注意：
+
+* 目录要是空的（或不存在），路径中不能有空格。为了性能和可靠性，建议每个目录在单独的磁盘上；与系统盘在同一个磁盘也可以。
+* silo 把全部节点的目录平均分成若干组，每组 2 到 16 个，在组内做冗余。目录总数要能这样平分，例如 17 个不行；总数是 1 时没有冗余。
+* 至少 3 个节点、并且各节点的目录数相同时，一个节点停机后仍能读写。只有 2 个节点时，停掉一个后只能读，不能写。安装器发现有这样的节点时给出警告。
+* 全部 silo 节点必须是同一平台，时间要同步，相互之间以及其他节点到它们的 silo 端口要放行。
+* 注册服务需要 root 或免密 sudo。
+* 使用 HTTP，不加密。请只在可信的网络中使用。
+
+IMPORTANT: 安装后不能再改变 silo 的节点、目录和端口；添加的节点使用已有的 silo，装有 silo 的节点不能用 `removeNodes` 移除。卸载时保留 silo 的目录，但 `--remove-data` 会删除它们，也就删除了全部 cluster-lake 库的数据。
 
 [[dbinstall-metadata]]
 ==== DuckLake 元数据库
@@ -520,6 +571,7 @@ cluster:
 
 * 移除后一个节点都不剩；
 * 被移除的节点上有 `standalone` 或 `standalone-lake` 库（数据只在那台机器上，请先删除该库）；
+* 被移除的节点上部署了 silo；
 * 某个 `cluster-lake` 库只在被移除的节点上运行（请先在其他节点上创建它，或删除该库）。
 
 移除前需要确认，终端执行时要加 `--yes`。成功后写出 `<原名>.new.yaml`，其中 `install.nodes` 已去掉被移除的节点。
@@ -537,7 +589,7 @@ cluster:
 
 卸载依次停止并注销安装时登记的全部服务（含各数据库的服务）、处理数据目录、删除安装目录。只处理带安装标记的目录。数据目录默认保留，只有明确加 `--remove-data` 才删除。
 
-有本机以外的节点时，用安装时的响应文件（或保存的响应文件）卸载：安装器从中取每个节点的登录和程序目录，连上全部节点后在每个节点上卸载；有节点连不上时整体不执行。数据库服务一并注销；共享存储和 DuckLake 元数据库里的数据不动，需要时自行清理。只想去掉部分节点时用 `removeNodes`。
+有本机以外的节点时，用安装时的响应文件（或保存的响应文件）卸载：安装器从中取每个节点的登录和程序目录，连上全部节点后在每个节点上卸载；有节点连不上时整体不执行。数据库服务一并注销；共享存储和 DuckLake 元数据库里的数据不动，需要时自行清理（安装器部署的 silo 例外：它的目录是数据目录，加 `--remove-data` 时删除）。只想去掉部分节点时用 `removeNodes`。
 
 Web 向导里也可以卸载：欢迎页下方点“卸载…”，从响应文件填入（或手工填写）程序目录和节点后，先“预演”再“卸载”。勾选“同时删除数据目录”时，要输入程序目录才能确认。
 
@@ -557,6 +609,7 @@ checks:
 
 * Windows 节点的集群安装，以及 Linux 与 Windows 节点混合的集群，还没有在真实机器上验证过；WinSW 服务也还没有在真实的 Windows 服务管理器中完整验证过注册和启动。
 * Windows 节点上的共享存储探针以 SSH 登录用户运行，而服务以 LocalSystem 运行：探针通过不代表服务一定能访问共享文件系统，请确认共享已允许各节点的计算机账户。
+* silo 的多节点部署还没有在多台真实机器上验证过；在 Windows 节点上部署 silo 没有验证过。
 * S3 只支持 DuckDB 能从环境变量读取的设置（`AWS_*`、`DUCKDB_S3_ENDPOINT`、`DUCKDB_S3_USE_SSL`），`url_style` 等其他选项不能配置。
 * dbproxy 通过组播发现后端，节点之间必须允许组播。
 * 内存和磁盘检查用的是固定阈值（内存 8 GB 只警告，磁盘 2 GB），不按数据库的内存设置计算。

@@ -5,6 +5,7 @@ import org.slackerdb.dbinstall.Operation;
 import org.slackerdb.dbinstall.model.NodeLayout;
 import org.slackerdb.dbinstall.model.Parameters;
 import org.slackerdb.dbinstall.model.SharedSettings;
+import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.ActionContext;
 import org.slackerdb.installer.InstallAction;
 
@@ -19,8 +20,14 @@ public abstract class DbAction extends InstallAction {
         return new NodeLayout(ctx.installDir(), ctx.isWindows());
     }
 
-    protected final SharedSettings shared() {
-        return SharedSettings.fromVars(this::getString);
+    /** 当前节点使用的共享存储设置：部署 silo 时，endpoint 是这个节点要用的那个 silo 节点。 */
+    protected final SharedSettings shared(ActionContext ctx) {
+        return SharedSettings.fromVars(this::getString).on(silo(), ctx.node());
+    }
+
+    /** 没有选择部署 silo 时为 null。 */
+    protected final SiloSettings silo() {
+        return SiloSettings.fromVars(this::getString, this::getNodeDirs);
     }
 
     protected final Parameters catalog() {

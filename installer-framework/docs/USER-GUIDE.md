@@ -124,6 +124,7 @@ public class HelloInstallPage extends InstallPage {
 | `addPasswordField` | 敏感值 | 不写日志，保存响应文件时不写明文 |
 | `addListField` | 字符串列表 | Web 上每行一个，YAML 中是列表 |
 | `addNodesField` | 节点列表 | 每一项是 `Node`：主机、操作系统、SSH 登录、程序目录，Web 上逐个添加和编辑，见第 8 节；用 `getNodeList(key)` 读取，`getList(key)` 只返回主机名 |
+| `addNodeDirsField` | 节点和目录列表 | 从 `install.nodes` 中选择全部或部分节点，并为每个选中的节点填写一个或多个目录，用于只装在部分节点上的服务。用 `getNodeDirs(key)` 读取（每一项是 `NodeDirs`：`host`、`address`、`dirs`），`getList(key)` 只返回主机名。缺省选中全部节点；页面要放在节点页之后 |
 | `addButton(label, 动作)` | 不是变量 | 点击后执行，返回的 `Result` 显示在按钮下方，例如“测试连接”；终端模式不执行 |
 | `addLabel` / `addSection` | 只显示 | 不是变量 |
 
@@ -143,6 +144,7 @@ addDirectoryField("hello.dataDir", "数据目录")
 addTextField("hello.note", "备注").optional();   // 有值字段默认必填，.optional() 改为可选
 ```
 
+- `.unavailableWhen(选项值, () -> 原因)`：单选的某个选项有时不能选，例如安装包里没有它需要的文件。返回 null 表示可以选；否则界面上禁用它并显示原因，响应文件选了它时报错。
 - `.readOnly()`：只显示，不能修改。
 - `.notSaved()`：不写入保存的响应文件，例如"确认密码"。
 - `.placeholder(...)`：输入框里的提示文字。
@@ -374,6 +376,17 @@ components:
 
 `InstallFilesAction` 只复制选中组件的文件。在动作里可以用 `isComponentSelected("tools")` 判断是否选中了某个组件。
 
+**内部组件**：写了 `internal: true` 的组件不在组件页上显示，也不能在响应文件里选择，由安装程序决定装到哪些节点。
+重载 `InstallFilesAction` 的 `extraComponents`，返回当前节点还要安装的内部组件：
+
+```java
+public class ProgramFiles extends InstallFilesAction {
+    @Override protected List<String> extraComponents(ActionContext ctx) {
+        return getList("hello.storage.nodes").contains(ctx.node()) ? List.of("storage") : List.of();
+    }
+}
+```
+
 ---
 
 ## 5. 自定义页面
@@ -483,6 +496,7 @@ public class InitDataAction extends InstallAction {
 
 - 服务的个数在安装时才知道（例如每个数据库实例一个服务）时，可以在 `execute` 里创建 `ServiceAction` 的子类实例并直接调用它的 `execute(ctx)`。
 - 动作的 id 默认是类的简单名。可以用 `setId` 修改，测试里的 `runFailingAt(yaml, id)` 就用这个 id。
+- 动作依赖其他节点上前面的动作时（例如集群服务要全部节点都启动后才可用），在 `init()` 里调用 `setWaitForAllNodes(true)`：全部节点都完成前面的动作后才开始；在此之前有节点失败时，其余节点也不再继续，并撤销各自本次的修改。
 - 需要整体撤销逻辑时，重载 `rollback(ActionContext)`。
 - **永远不要在动作里删除数据目录里的内容。** 框架不会替你删，也不要自己删。
 
@@ -692,7 +706,7 @@ hello-installer-1.0.0-linux-x64/
    resource/
    ├── jdk/<linux_amd64|linux_arm64|windows_amd64>/      JDK 的内容，bin/java（bin/java.exe）必须存在
    ├── winsw/windows_amd64/WinSW-x64.exe                 只有 Windows 需要
-   └── <PLATFORM_DIRS 里的目录>/<平台>/                   产品附加的文件
+   └── <PLATFORM_DIRS 或 OPTIONAL_DIRS 里的目录>/<平台>/   产品附加的文件
    ```
 
    目录里的 `*.placeholder` 不会打进安装包，可以用来说明要放什么。`pack-hook.sh` 可以检查和调整即将打包的副本
@@ -700,7 +714,7 @@ hello-installer-1.0.0-linux-x64/
 3. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
    **标配不用配置**：每个平台 payload 都带 `jdk/`（既运行安装程序，也安装到 `<安装目录>/jdk` 供产品使用），
    Windows payload 还带 `winsw/`；打包时检查 `jdk/bin/java`（Windows 为 `jdk/bin/java.exe`、`winsw/WinSW-x64.exe`）必须存在。
-   `PLATFORM_DIRS` 只写产品附加的目录（如 `extensions`）。`pack.conf` 旁边的 `README.txt`、`pack-hook.sh` 会被自动使用。
+   `PLATFORM_DIRS` 只写产品附加的目录（如 `extensions`），缺少时不能打包；`OPTIONAL_DIRS` 写可有可无的目录，有实际文件才打进包里。`pack.conf` 旁边的 `README.txt`、`pack-hook.sh` 会被自动使用。
    安装包固定输出到仓库根目录的 `dist/`（需要别处时用 `--out`）。
    旧的 `PRODUCT_JDK`、`REQUIRED_POSIX`、`REQUIRED_WINDOWS`、`OUTPUT_DIR` 写了也会被忽略（打包时提示）。
 4. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。

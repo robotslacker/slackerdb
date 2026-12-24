@@ -29,6 +29,7 @@ public abstract class InstallAction {
     private final PageFlow flow;
     private String id;
     private String displayName;
+    private boolean waitForAllNodes;
 
     protected InstallAction() {
         this.flow = PageFlow.current();
@@ -67,6 +68,18 @@ public abstract class InstallAction {
         this.displayName = name;
     }
 
+    /**
+     * 本动作依赖其他节点上前面的动作（例如集群服务要全部节点都启动后才可用）：全部节点都完成前面的动作后才开始。
+     * 有节点在此之前失败时，其余节点也不再继续，撤销各自本次的修改。
+     */
+    protected final void setWaitForAllNodes(boolean wait) {
+        this.waitForAllNodes = wait;
+    }
+
+    public final boolean isWaitForAllNodes() {
+        return waitForAllNodes;
+    }
+
     /** 动作 id（日志与测试中的故障注入用），默认是类名。 */
     protected final void setId(String id) {
         this.id = id;
@@ -90,6 +103,11 @@ public abstract class InstallAction {
 
     protected final List<String> getList(String key) {
         return flow.vars().getList(key);
+    }
+
+    /** “节点目录”字段的值（见 {@link NodeDirs}）。 */
+    protected final List<NodeDirs> getNodeDirs(String key) {
+        return flow.vars().getNodeDirs(key);
     }
 
     /** 是否选择了某个组件（组件 id 见 components.yaml）。 */

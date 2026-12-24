@@ -4,6 +4,7 @@ import org.slackerdb.dbinstall.Keys;
 import org.slackerdb.dbinstall.Operation;
 import org.slackerdb.dbinstall.model.Instance;
 import org.slackerdb.dbinstall.model.Inventory;
+import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.FormPage;
 import org.slackerdb.installer.Result;
 
@@ -41,6 +42,12 @@ public class RemoveNodesPage extends FormPage {
         List<String> keep = nodes.stream().filter(n -> !remove.contains(n)).toList();
         if (keep.isEmpty()) {
             return Result.error(Keys.REMOVE_NODES, msg("page.removeNodes.keepOne"));
+        }
+        SiloSettings silo = isCluster() ? SiloSettings.fromVars(this::getString, this::getNodeDirs) : null;
+        for (String n : remove) {
+            if (silo != null && silo.runsOn(n)) {
+                return Result.error(Keys.REMOVE_NODES, msg("page.removeNodes.silo", n));
+            }
         }
         Map<String, Inventory> inv;
         try {

@@ -35,7 +35,7 @@ Keep only one `slackerdb-dist_*.zip` in `dist/`: `pack.conf` takes the first one
 
 ## Step 2: prepare the resource directory
 
-Third-party files (JDK, DuckDB offline extensions, WinSW) go under `dbInstall/resource/`, by kind and then by platform. Platforms use DuckDB's names:
+Third-party files (JDK, DuckDB offline extensions, silo, WinSW) go under `dbInstall/resource/`, by kind and then by platform. Platforms use DuckDB's names:
 
 | Directory | Platform | `--host` / `--targets` of `pack.sh` |
 |---|---|---|
@@ -68,6 +68,13 @@ dbInstall/resource/
 │   │   └── autocomplete.duckdb_extension
 │   ├── linux_arm64/                       same files
 │   └── windows_amd64/                     same files, moraine is optional
+├── silo/                                  silo (S3 object storage), optional
+│   ├── linux_amd64/
+│   │   ├── silo                           the executable
+│   │   └── LICENSE, NOTICE, README.md
+│   ├── linux_arm64/                       same files
+│   └── windows_amd64/
+│       └── silo.exe ...
 └── winsw/
     └── windows_amd64/
         └── WinSW-x64.exe                  Windows only
@@ -117,6 +124,20 @@ done
 **moraine**: do not use the file from DuckDB's community extension repository; it lacks fixes SlackerDB needs. Use a build of SlackerDB's branch (<https://github.com/robotslacker/moraine> or <https://gitee.com/RobotSlacker/moraine>, branch `slackerdb`); see `moraine.duckdb_extension.placeholder`.
 
 Other extensions you need offline can go into the same directory; they are installed into `<installation directory>/extensions/` on the target.
+
+### silo (optional)
+
+[silo](https://github.com/pgsty/silo) is an S3-compatible object storage. With silo in the package, a cluster installation can deploy it; the package also builds without it, and then only existing S3 storage or a shared file system can be used. Packing prints a note for every platform without silo.
+
+Download the release for each platform from <https://github.com/pgsty/silo/releases> (tested version: `RELEASE.2026-12-16T00-00-00Z`), verify the checksum and unpack it into `silo/<platform>/`:
+
+```bash
+tar -xzf silo_<version>_linux_amd64.tar.gz -C dbInstall/resource/silo/linux_amd64
+tar -xzf silo_<version>_linux_arm64.tar.gz -C dbInstall/resource/silo/linux_arm64
+unzip silo_<version>_windows_amd64.zip -d dbInstall/resource/silo/windows_amd64
+```
+
+silo is licensed under AGPL-3.0: keep `LICENSE` and `NOTICE` from the release, they are distributed with the package. Each platform adds about 38 MB.
 
 ### WinSW
 
@@ -170,7 +191,7 @@ slackerdb-installer-0.2.3-linux-x64/
 ├── install.sh / install.bat         launcher: runs the installer with the bundled JDK
 ├── installer/dbinstall.jar          the installer (from dbInstall/target/)
 ├── payload/common.tar.gz            platform-independent program files (from dist/slackerdb-dist_<version>.zip)
-├── payload/linux-x64.tar.gz         platform files: jdk/, extensions/, plus winsw/ on Windows (from dbInstall/resource/)
+├── payload/linux-x64.tar.gz         platform files: jdk/, extensions/, silo/ if provided, plus winsw/ on Windows (from dbInstall/resource/)
 ├── payload/linux-aarch64.tar.gz     other platforms added with --targets
 ├── samples/                         sample response files (from dbInstall/samples/)
 ├── README.txt                       from dbInstall/pack/README.txt
@@ -194,7 +215,7 @@ slackerdb-installer-0.2.3-linux-x64/
    ./install.sh -f samples/install-standalone.yaml
    ./install.sh -f samples/create-database.yaml
    ```
-5. For a cluster package, also run `samples/install-cluster.yaml` on a test cluster and check that the shared storage probe passes on every node.
+5. For a cluster package, also run `samples/install-cluster.yaml` on a test cluster and check that the shared storage probe passes on every node; with silo in the package, also run `samples/install-cluster-silo.yaml`.
 
 ## Common errors
 
@@ -207,10 +228,13 @@ slackerdb-installer-0.2.3-linux-x64/
 | `....duckdb_extension.gz is still compressed` | Run the `gunzip` command in the message |
 | `... is not a DuckDB extension` | Incomplete download or not decompressed; download it again |
 | `... is built for ...` | Use the platform and version the message asks for |
+| `... is not an executable for ..., replace it with silo for ...` | Download silo again for the platform of the directory |
+| `... has files but no silo` | The release was unpacked one directory too deep or renamed; unpack it again as described above |
 | `cannot tell the DuckDB version from ...` | Set `DUCKDB_VERSION=x.y.z` |
 
 ## When versions change
 
 - **New SlackerDB version**: clean the old distribution out of `dist/`, then start from step 1; the resources can be reused.
 - **DuckDB upgrade**: get all extensions again for the new version (including moraine) and overwrite the old files; the version in the placeholders in the repository changes as well.
+- **silo update**: empty `resource/silo/<platform>/` and unpack the new release, keeping the placeholder.
 - **JDK update**: empty `resource/jdk/<platform>/` and unpack the new JDK, keeping the placeholder.

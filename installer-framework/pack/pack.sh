@@ -14,6 +14,7 @@
 #   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<目录>/<资源平台>/...，见下
 #   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<目录>/<资源平台>/ 打进平台 payload 的目录
 #   PLATFORM_DIRS_WINDOWS="extensions"      # 可选：Windows 平台的附加目录（缺省同 PLATFORM_DIRS）
+#   OPTIONAL_DIRS="silo"                    # 可选：可有可无的附加目录：<RESOURCE_DIR>/<目录>/<资源平台>/ 里有文件才打进包里
 #   SAMPLES_DIR=../src/main/resources/samples   # 可选：复制到包里的 samples/
 #   README=README.txt                       # 可选：包里的 README.txt（缺省用 pack.conf 旁边的 README.txt，没有就自动生成）
 #   JAVA_OPTS="-Xmx512m"                    # 可选：安装程序自身的 JVM 参数
@@ -157,7 +158,7 @@ done
 
 CONF_DIR="$(cd "$(dirname "$CONF")" && pwd)"
 PRODUCT_ID="" PRODUCT_NAME="" VERSION="" INSTALLER_JAR="" COMMON_DIST="" RESOURCE_DIR=""
-PLATFORM_DIRS="" PLATFORM_DIRS_WINDOWS=""
+PLATFORM_DIRS="" PLATFORM_DIRS_WINDOWS="" OPTIONAL_DIRS=""
 SAMPLES_DIR="" README="" JAVA_OPTS="" HOOK=""
 # 已内置的旧配置项：读到时提示并忽略
 PRODUCT_JDK="" REQUIRED_POSIX="" REQUIRED_WINDOWS="" OUTPUT_DIR=""
@@ -203,6 +204,10 @@ payload_dirs() {
     out="$builtin"
     for d in $extra; do
         case " $out " in *" $d "*) ;; *) out="$out $d" ;; esac
+    done
+    for d in $OPTIONAL_DIRS; do
+        case " $out " in *" $d "*) continue ;; esac
+        ! has_files "$RES/$d/$(res_platform "$1")" || out="$out $d"
     done
     echo "$out"
 }

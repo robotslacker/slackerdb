@@ -33,6 +33,10 @@ public final class Keys {
     // 共享存储与元数据库（集群）
     public static final String STORAGE_TYPE = "shared.storage.type";
     public static final String STORAGE_PATH = "shared.storage.path";
+    /** 部署 silo 的节点和每个节点上的目录（{@code shared.storage.type: silo}）。 */
+    public static final String SILO_NODES = "shared.storage.silo.nodes";
+    public static final String SILO_PORT = "shared.storage.silo.port";
+    public static final String SILO_CONSOLE_PORT = "shared.storage.silo.consolePort";
     public static final String STORAGE_ENDPOINT = "shared.storage.endpoint";
     public static final String STORAGE_REGION = "shared.storage.region";
     public static final String STORAGE_ACCESS_KEY = "shared.storage.accessKey";

@@ -23,7 +23,7 @@ final class InstanceServices {
     }
 
     static final class Server extends ServiceAction {
-        Server(Instance i, NodeLayout l, String jar, Map<String, String> env, boolean start) {
+        Server(Instance i, NodeLayout l, String jar, Map<String, String> env, boolean silo, boolean start) {
             setId("ServerService");
             setServiceName(i.serverService());
             setDescription(msg("service.server.description", i.name()));
@@ -31,6 +31,10 @@ final class InstanceServices {
                     "--conf", l.serverConf(i.name()), "start");
             setEnv("SLACKERDB_JAVA_OPTS", i.jvmOpts() == null ? "" : i.jvmOpts());
             env.forEach(this::setEnv);
+            if (silo) {
+                // 重启机器时先启动本节点的 silo
+                setAfter(org.slackerdb.dbinstall.model.SiloSettings.SERVICE);
+            }
             setStartAfterInstall(start);
             setWaitForPort(i.port(), START_TIMEOUT);
         }

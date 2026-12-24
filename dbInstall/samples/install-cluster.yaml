@@ -27,7 +27,7 @@ install:
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
-    type: s3                       # s3 | fs
+    type: s3                       # silo | s3 | fs（silo 见 install-cluster-silo.yaml / see install-cluster-silo.yaml）
     path: s3://lake-bucket/slackerdb/
     endpoint: http://10.0.0.50:9000
     region: us-east-1

@@ -512,6 +512,11 @@ public final class PageFlow {
                 FieldError e = vars.validate(f);
                 if (e != null) {
                     out.add(Result.error(f.getKey(), e.message()));
+                } else if (f.getType() == Field.Type.NODE_DIRS) {
+                    List<String> unknown = vars.getList(f.getKey()).stream().filter(h -> !nodes().contains(h)).toList();
+                    if (!unknown.isEmpty()) {
+                        out.add(Result.error(f.getKey(), I18n.t("nodeDirs.unknownNode", String.join(", ", unknown), String.join(", ", nodes()))));
+                    }
                 }
             }
         }

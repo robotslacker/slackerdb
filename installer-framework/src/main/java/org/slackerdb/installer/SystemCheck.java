@@ -90,6 +90,16 @@ public abstract class SystemCheck {
         return flow.vars().getBool(key);
     }
 
+    /** “节点目录”字段的值（见 {@link NodeDirs}）。 */
+    protected final java.util.List<NodeDirs> getNodeDirs(String key) {
+        return flow.vars().getNodeDirs(key);
+    }
+
+    /** 集群部署（{@code install.mode: cluster}）。 */
+    protected final boolean isCluster() {
+        return "cluster".equals(flow.vars().getString(DeploymentModePage.MODE));
+    }
+
     /** 返回自己，便于链式调用：{@code addCheck(Checks.memory("8GB").warnOnly())}。 */
     public final SystemCheck warnOnly() {
         this.warnOnly = true;

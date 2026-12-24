@@ -195,15 +195,8 @@ public final class Engine {
 
             // 4. 执行（含安装后检查）
             enter(report, listener, RunPhase.EXECUTE);
-            Map<String, Future<?>> runs = new LinkedHashMap<>();
-            for (String n : nodes) {
-                Target t = targets.get(n);
-                runs.put(n, pool.submit(() -> runNode(plan, pctx, spec, t, report.node(n), listener, redactor,
-                        options, stamp)));
-            }
-            for (Future<?> f : runs.values()) {
-                get(f);
-            }
+            runNodes(nodes.stream().map(n -> new NodeRun(plan, pctx, spec, targets.get(n), report.node(n), listener,
+                    redactor, options, stamp)).toList(), pool);
             List<String> okNodes = report.nodes().stream().filter(r -> r.status() == NodeStatus.SUCCEEDED)
                     .map(NodeReport::node).toList();
             if (!okNodes.isEmpty() && !plan.clusterChecks().stream().filter(c -> c.phase() == Phase.POST).toList().isEmpty()) {
@@ -322,30 +315,111 @@ public final class Engine {
 
     // ------------------------------------------------------------------ 执行
 
-    private void runNode(Plan plan, PlanContext pctx, ActionSpec spec, Target target, NodeReport nr,
-                         ExecutionListener listener, Redactor redactor, RunOptions options, String stamp) {
-        long start = System.nanoTime();
-        String node = target.name();
-        NodeLogger log = new NodeLogger(node, listener, nr, redactor);
-        Journal journal = new Journal();
-        PrivilegedScript script = new PrivilegedScript();
-        Map<String, Object> vars = new ConcurrentHashMap<>();
-        StepContext ctx = new StepContext(runtime, spec, target, log, journal, script, vars,
-                () -> options.abort().requested());
-        String installDir = TargetPaths.normalize(spec.getDeployment().installDirOf(node));
-        journal.protectAll(readDataPaths(target, installDir));
+    /**
+     * 各节点并行执行。遇到需要等待全部节点的步骤（{@link Step#waitsForAllNodes()}）时分段：全部节点完成前一段后再开始下一段；
+     * 有节点失败时其余节点也不再继续。分段提交，所以并行度小于节点数时也不会互相等死。
+     */
+    private void runNodes(List<NodeRun> runs, ExecutorService pool) {
+        List<NodeRun> active = new ArrayList<>(runs);
+        while (!active.isEmpty()) {
+            Map<NodeRun, Future<Boolean>> segment = new LinkedHashMap<>();
+            for (NodeRun r : active) {
+                segment.put(r, pool.submit(r::runSegment));
+            }
+            active.clear();
+            for (Map.Entry<NodeRun, Future<Boolean>> e : segment.entrySet()) {
+                if (get(e.getValue())) {
+                    active.add(e.getKey());
+                }
+            }
+            List<String> failed = runs.stream().filter(r -> r.failure != null).map(r -> r.node).toList();
+            if (!failed.isEmpty() && !active.isEmpty()) {
+                List<Future<?>> stops = new ArrayList<>();
+                for (NodeRun r : active) {
+                    stops.add(pool.submit(() -> r.stop(I18n.t("engine.otherNodeFailed", String.join(", ", failed)))));
+                }
+                stops.forEach(Engine::get);
+                return;
+            }
+        }
+    }
 
-        List<Step> steps = plan.stepsFor(node);
-        nr.status(NodeStatus.RUNNING);
-        String failure = null;
-        boolean aborted = false;
-        for (int i = 0; i < steps.size(); i++) {
-            Step s = steps.get(i);
+    /** 一个节点的执行过程；可以在等待其他节点时暂停。 */
+    private final class NodeRun {
+        private final Plan plan;
+        private final PlanContext pctx;
+        private final ActionSpec spec;
+        private final Target target;
+        private final NodeReport nr;
+        private final ExecutionListener listener;
+        private final Redactor redactor;
+        private final RunOptions options;
+        private final String stamp;
+        private final long start = System.nanoTime();
+        private final String node;
+        private final NodeLogger log;
+        private final Journal journal = new Journal();
+        private final PrivilegedScript script = new PrivilegedScript();
+        private final StepContext ctx;
+        private final String installDir;
+        private final List<Step> steps;
+        private int next;
+        private boolean waited;
+        private boolean aborted;
+        private volatile String failure;
+
+        NodeRun(Plan plan, PlanContext pctx, ActionSpec spec, Target target, NodeReport nr, ExecutionListener listener,
+                Redactor redactor, RunOptions options, String stamp) {
+            this.plan = plan;
+            this.pctx = pctx;
+            this.spec = spec;
+            this.target = target;
+            this.nr = nr;
+            this.listener = listener;
+            this.redactor = redactor;
+            this.options = options;
+            this.stamp = stamp;
+            this.node = target.name();
+            this.log = new NodeLogger(node, listener, nr, redactor);
+            this.ctx = new StepContext(runtime, spec, target, log, journal, script, new ConcurrentHashMap<>(),
+                    () -> options.abort().requested());
+            this.installDir = TargetPaths.normalize(spec.getDeployment().installDirOf(node));
+            this.steps = plan.stepsFor(node);
+        }
+
+        /** 执行到下一个等待点或结束。返回 true：停在等待点，还没有结束。 */
+        boolean runSegment() {
+            if (next == 0 && !waited) {
+                journal.protectAll(readDataPaths(target, installDir));
+                nr.status(NodeStatus.RUNNING);
+            }
+            while (next < steps.size() && failure == null) {
+                Step s = steps.get(next);
+                if (s.waitsForAllNodes() && !waited) {
+                    waited = true;
+                    log.info(I18n.t("engine.waitNodes"));
+                    return true;
+                }
+                waited = false;
+                runStep(s, next);
+                next++;
+            }
+            finish();
+            return false;
+        }
+
+        /** 其他节点失败，本节点不再继续。 */
+        void stop(String reason) {
+            failure = reason;
+            finish();
+        }
+
+        private void runStep(Step s, int i) {
             String desc = describe(s, pctx.forNode(node));
             if (options.abort().requested()) {
                 aborted = true;
                 failure = I18n.t("common.aborted");
-                break;
+                return;
             }
             nr.steps(i, steps.size(), desc);
             listener.stepStarted(node, i + 1, steps.size(), desc);
@@ -360,45 +434,47 @@ public final class Engine {
                 listener.stepFinished(node, i + 1, steps.size(), desc, true, Duration.ofNanos(System.nanoTime() - t0));
             } catch (RuntimeException e) {
                 listener.stepFinished(node, i + 1, steps.size(), desc, false, Duration.ofNanos(System.nanoTime() - t0));
-                failure = I18n.t("engine.stepFailed", desc, redactor.apply(rootMessage(e)));
                 aborted = options.abort().requested() && e instanceof StepException;
-                break;
+                failure = I18n.t("engine.stepFailed", desc, redactor.apply(rootMessage(e)));
             }
         }
-        nr.steps(failure == null ? steps.size() : nr.stepsDone(), steps.size(), null);
 
-        NodeStatus status = NodeStatus.SUCCEEDED;
-        if (failure == null) {
-            List<Check> post = plan.checks(Phase.POST);
-            if (!post.isEmpty()) {
-                listener.phase(RunPhase.POSTCHECK);
-                if (!runChecks(post, spec, target, log, Phase.POST, spec.getChecks(), nr, listener)) {
-                    failure = I18n.t("engine.postcheckFailed");
-                    status = NodeStatus.POSTCHECK_FAILED;
+        private void finish() {
+            nr.steps(failure == null ? steps.size() : nr.stepsDone(), steps.size(), null);
+
+            NodeStatus status = NodeStatus.SUCCEEDED;
+            if (failure == null) {
+                List<Check> post = plan.checks(Phase.POST);
+                if (!post.isEmpty()) {
+                    listener.phase(RunPhase.POSTCHECK);
+                    if (!runChecks(post, spec, target, log, Phase.POST, spec.getChecks(), nr, listener)) {
+                        failure = I18n.t("engine.postcheckFailed");
+                        status = NodeStatus.POSTCHECK_FAILED;
+                    }
                 }
+            } else {
+                status = aborted ? NodeStatus.ABORTED : NodeStatus.FAILED;
             }
-        } else {
-            status = aborted ? NodeStatus.ABORTED : NodeStatus.FAILED;
-        }
 
-        if (failure != null) {
-            log.error(failure);
-            nr.error(failure);
-            log.warn(I18n.t("engine.rollbackStart"));
-            int left = journal.rollback(target, (name, managerId) -> undoService(spec, target, log, name, managerId),
-                    line -> log.info(line));
-            if (left > 0) {
-                log.warn(I18n.t("engine.rollbackIncomplete"), left);
+            if (failure != null) {
+                log.error(failure);
+                nr.error(failure);
+                log.warn(I18n.t("engine.rollbackStart"));
+                int left = journal.rollback(target, (name, managerId) -> undoService(spec, target, log, name, managerId),
+                        line -> log.info(line));
+                if (left > 0) {
+                    log.warn(I18n.t("engine.rollbackIncomplete"), left);
+                }
+            } else {
+                writePrivilegedScript(target, installDir, script, nr, log, stamp);
+                writeDataPaths(target, installDir, journal, log);
+                writeServices(target, installDir, journal, log);
             }
-        } else {
-            writePrivilegedScript(target, installDir, script, nr, log, stamp);
-            writeDataPaths(target, installDir, journal, log);
-            writeServices(target, installDir, journal, log);
+            nr.status(status);
+            writeRemoteLogs(target, installDir, journal, log, nr, stamp);
+            nr.elapsed(Duration.ofNanos(System.nanoTime() - start));
+            listener.nodeFinished(nr);
         }
-        nr.status(status);
-        writeRemoteLogs(target, installDir, journal, log, nr, stamp);
-        nr.elapsed(Duration.ofNanos(System.nanoTime() - start));
-        listener.nodeFinished(nr);
     }
 
     private void undoService(ActionSpec spec, Target target, NodeLog log, String name, String managerId) {

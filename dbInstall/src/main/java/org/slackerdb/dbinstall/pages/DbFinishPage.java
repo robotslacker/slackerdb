@@ -4,6 +4,7 @@ import org.slackerdb.dbinstall.Keys;
 import org.slackerdb.dbinstall.Operation;
 import org.slackerdb.dbinstall.actions.SharedProbeAction;
 import org.slackerdb.dbinstall.model.SharedSettings;
+import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.FinishPage;
 import org.slackerdb.installer.Host;
 
@@ -39,6 +40,12 @@ public class DbFinishPage extends FinishPage {
                 setResponseFileChanged();
             }
             case ALTER_DATABASE -> info(msg("finish.alter.restart", restartCommand(db)));
+            case INSTALL -> {
+                SiloSettings silo = isCluster() ? SiloSettings.fromVars(this::getString, this::getNodeDirs) : null;
+                if (silo != null) {
+                    info(msg("finish.silo", String.join(", ", silo.hosts()), silo.consoleUrl()));
+                }
+            }
             default -> {
             }
         }

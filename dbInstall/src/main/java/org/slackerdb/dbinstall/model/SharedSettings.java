@@ -28,8 +28,30 @@ public record SharedSettings(String storageType, String storagePath, String endp
                 v.apply(Keys.META_PATH), v.apply(Keys.META_REST_TOKEN));
     }
 
+    /** 安装程序部署的 silo 也是 S3。 */
     public boolean isS3() {
-        return "s3".equals(storageType);
+        return "s3".equals(storageType) || SiloSettings.TYPE.equals(storageType);
+    }
+
+    /** 某个节点上的设置：部署 silo 时填上这个节点访问它的地址；{@code silo} 为 null 时原样返回。 */
+    public SharedSettings on(SiloSettings silo, String node) {
+        return silo == null ? this : new SharedSettings(storageType, storagePath, silo.endpoint(node), region, accessKey,
+                secretKey, metaType, metaUrl, metaPassword, metaPath, restToken);
+    }
+
+    /** 数据和 moraine 元数据用到的存储桶。 */
+    public java.util.Set<String> buckets() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        out.add(bucket(storagePath));
+        if (metaType == MetaType.MORAINE && metaPath != null && !metaPath.isBlank()) {
+            out.add(bucket(metaPath));
+        }
+        return out;
+    }
+
+    /** {@code s3://<存储桶>/...} 的存储桶。 */
+    public static String bucket(String path) {
+        return path.trim().replaceFirst("^s3://", "").replaceFirst("/.*", "");
     }
 
     /** 共享存储根路径，保证以 / 结尾。 */

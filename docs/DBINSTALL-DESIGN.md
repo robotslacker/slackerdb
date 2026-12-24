@@ -15,7 +15,7 @@
 | D2 | 安装程序内置完整 JDK，不依赖外部 JDK；JDK、WinSW、DuckDB 扩展由**发布者**放入 `resource/` 目录，不进 Maven、不自动下载。 |
 | D3 | 多平台发布包由独立脚本根据 `resource/` 目录打包，不使用 Maven profile。`offline-package-maven-plugin` 与本功能无关。 |
 | D4 | 集群节点可以是 Linux 或 Windows 10+（2026-12-20 起），平台可以不同（2026-12-23 起，安装包里要有每个平台的程序）。单机部署也可以有多个节点；每个节点有自己的操作系统、登录方式和程序目录，逐个添加。Linux 与 Windows 混合的集群只能用 S3。Windows 节点通过 OpenSSH 安装，见 `installer-framework/docs/USER-GUIDE.md` 第 8 节；Windows 上的共享文件系统写 UNC 路径（服务以 LocalSystem 运行，看不到映射的盘符）。 |
-| D5 | 只有一种节点：计算节点，且**无状态**。不存在存储节点和控制节点。共享存储（S3 或共享文件系统）由客户自行提供。DuckLake 元数据库可以选 moraine（缺省，放在共享存储上，不需要数据库服务）、PostgreSQL、Quack（外部服务，由客户提供），或 SQLite、DuckDB（节点上的文件，只能一个节点）；安装器只填写参数并检查连通性（2026-12-23 起）。 |
+| D5 | 只有一种节点：计算节点，且**无状态**。不存在存储节点和控制节点。共享存储（S3 或共享文件系统）由客户自行提供，或者由安装器在选中的计算节点上部署 silo（2026-12-24 起，见 D5a）。DuckLake 元数据库可以选 moraine（缺省，放在共享存储上，不需要数据库服务）、PostgreSQL、Quack（外部服务，由客户提供），或 SQLite、DuckDB（节点上的文件，只能一个节点）；安装器只填写参数并检查连通性（2026-12-23 起）。 |
 | D6 | **不使用 Inventory**。响应文件就是唯一的状态来源：扩缩容和数据库管理必须提供当前的响应文件，否则不处理。 |
 | D7 | SSH 用密钥（可带口令）或密码认证（2026-12-20 起支持密码）；不校验主机指纹，连不上就报错。密码与私钥口令是敏感值，不写进保存的响应文件。 |
 | D8 | 不强制 root。没有 root 或免密 sudo 权限时，安装器不处理服务注册，最后列出需要 root 执行的脚本和命令，由用户手工执行。 |
@@ -23,6 +23,7 @@
 | D10 | Web 端不做认证和 token（安装是短时作业）。 |
 | D11 | 绿色安装、可重复执行；卸载放到后期。删除数据库默认保留数据。 |
 | D12 | 分期：P1 框架核心 + 本机单机 + CLI → P2 Vaadin 向导 → P3 SSH 多节点与集群 → P4 扩缩容与数据库管理。 |
+| D5a | silo（pgsty/silo，MinIO 分支）由安装器部署为服务 `slackerdb-silo`：可以装在全部或部分节点，每个节点一个或多个目录；安装包里没有 silo 时不能选。布局记录在 `node/silo.conf`，安装后不能改变，装有 silo 的节点不能移除。各节点都启动后才等待集群可用并建存储桶（框架的 `setWaitForAllNodes`）。silo 多目录时缺省拒绝与系统盘同一文件系统的目录，安装器用 `MINIO_ROOTDRIVE_THRESHOLD_SIZE=1` 关闭这个限制。不支持 TLS。 |
 | D13 | 明文敏感值（S3 密钥、元数据库口令等）**不写入**保存的响应文件；加载时必须由用户补上（填明文或 `${env:X}`）。 |
 | D14 | `dbdesk` 是节点级服务，每个节点一个，在 install 时配置和注册；不跟随数据库实例。**每个节点的 dbdesk 只连接本节点的数据库实例**，连接信息由安装器维护（见 6.1）。 |
 | D15 | dbserver、dbproxy、dbdesk 都支持前台运行，统一以前台方式交给 systemd / WinSW 托管。 |
@@ -363,7 +364,7 @@ deployment:
     - 10.0.0.12
   shared:                       # 只在 cluster 模式下使用，且必填
     storage:
-      type: s3                  # s3 | fs
+      type: s3                  # silo | s3 | fs
       path: s3://lake-bucket/slackerdb/
       endpoint: http://10.0.0.50:9000
       region: us-east-1

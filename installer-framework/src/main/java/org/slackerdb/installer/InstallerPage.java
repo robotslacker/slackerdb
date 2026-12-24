@@ -301,6 +301,14 @@ public abstract class InstallerPage {
     }
 
     /**
+     * 选择全部或部分节点，并为每个选中的节点填写一个或多个目录，见 {@link NodeDirs}。用于只装在部分节点上的服务。
+     * 缺省选中全部节点。可选节点是 {@code install.nodes}，所以页面要放在节点页之后。
+     */
+    protected final Field addNodeDirsField(String key, String label) {
+        return add(key, label, Field.Type.NODE_DIRS).defaultValueFrom(() -> getNodes().stream().map(NodeDirs::of).toList());
+    }
+
+    /**
      * 按钮，如“测试连接”：点击后在后台执行 {@code handler}，返回的消息显示在本页（{@link Result#info} 为普通提示）。
      * 只读操作，不要修改目标机。终端模式没有按钮，必须做的检查请放在 {@link #validate()} 或系统检查里。
      */
@@ -390,6 +398,19 @@ public abstract class InstallerPage {
     /** 节点列表字段的值（每一项是节点自己写的设置）。 */
     protected final List<Node> getNodeList(String key) {
         return vars().getNodeList(key);
+    }
+
+    /** “节点目录”字段的值。 */
+    protected final List<NodeDirs> getNodeDirs(String key) {
+        return vars().getNodeDirs(key);
+    }
+
+    /**
+     * 运行安装程序的这台机器的地址，供其他节点访问（节点名 {@code local} 对它们没有意义）：
+     * 有其他节点时是连接它们所用的地址，否则是缺省路由所用的地址；没有网络时是 {@code 127.0.0.1}。
+     */
+    protected final String localAddress() {
+        return org.slackerdb.installer.internal.flow.LocalAddress.towards(getNodes());
     }
 
     /** 某个节点是 Windows：已连接的看实际平台，否则看节点上选择的操作系统。不会触发连接。 */
