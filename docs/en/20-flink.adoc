@@ -58,7 +58,7 @@ This walk-through uses the Flink SQL Client to write generated data into a singl
 . **Prepare Flink.** Download Apache Flink 2.3.1 (`flink-2.3.1-bin-scala_2.12.tgz`) and unpack it; the machine needs JDK 17 or 21. Copy `jlib/slackerdb-dbflink-sinker-<version>.jar` from the SlackerDB distribution into Flink's `lib/` directory, then start Flink:
 +
 ....
-cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.3.jar flink-2.3.1/lib/
+cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.4.jar flink-2.3.1/lib/
 cd flink-2.3.1
 bin/start-cluster.sh
 ....
@@ -173,8 +173,8 @@ DataStream jobs need it to compile. It is not published to a public Maven reposi
 * From the distribution:
 +
 ....
-mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.3.jar \
-    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.3 \
+mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.4.jar \
+    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.4 \
     -Dpackaging=jar -DgeneratePom=true
 ....
 * From source: run `mvn -pl dbflink-sinker -am install -DskipTests` in the source tree.
@@ -186,7 +186,7 @@ Then reference it from the job:
 <dependency>
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-dbflink-sinker</artifactId>
-    <version>0.2.3</version>
+    <version>0.2.4</version>
     <scope>provided</scope>   <!-- when the jar is in Flink's lib/; drop it to bundle the jar -->
 </dependency>
 ----

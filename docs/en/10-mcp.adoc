@@ -28,7 +28,7 @@ port that a client configuration cannot address.
 
 [source,shell]
 ----
-java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
+java -jar slackerdb-dbserver-0.2.4-standalone.jar --conf conf/dbserver.conf \
   --port 15432 --portx 18080 start
 ----
 

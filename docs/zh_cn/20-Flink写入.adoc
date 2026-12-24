@@ -58,7 +58,7 @@ Flink SQL 和 DataStream API 都可以用。本章依次介绍：
 . **准备 Flink。** 下载 Apache Flink 2.3.1（`flink-2.3.1-bin-scala_2.12.tgz`）并解压，机器上要有 JDK 17 或 21。把发行包里的 `jlib/slackerdb-dbflink-sinker-<版本>.jar` 复制到 Flink 的 `lib/` 目录，然后启动 Flink：
 +
 ....
-cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.3.jar flink-2.3.1/lib/
+cp slackerdb/jlib/slackerdb-dbflink-sinker-0.2.4.jar flink-2.3.1/lib/
 cd flink-2.3.1
 bin/start-cluster.sh
 ....
@@ -173,8 +173,8 @@ DataStream 作业编译时需要它。它没有发布到公共 Maven 仓库，�
 * 用发行包里的 jar：
 +
 ....
-mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.3.jar \
-    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.3 \
+mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.4.jar \
+    -DgroupId=org.robotslacker -DartifactId=slackerdb-dbflink-sinker -Dversion=0.2.4 \
     -Dpackaging=jar -DgeneratePom=true
 ....
 * 从源码安装：在源码目录执行 `mvn -pl dbflink-sinker -am install -DskipTests`。
@@ -186,7 +186,7 @@ mvn install:install-file -Dfile=jlib/slackerdb-dbflink-sinker-0.2.3.jar \
 <dependency>
     <groupId>org.robotslacker</groupId>
     <artifactId>slackerdb-dbflink-sinker</artifactId>
-    <version>0.2.3</version>
+    <version>0.2.4</version>
     <scope>provided</scope>   <!-- jar 在 Flink 的 lib/ 里时；打进作业 jar 时去掉 -->
 </dependency>
 ----

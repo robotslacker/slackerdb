@@ -555,7 +555,7 @@ socket=/tmp/.s.slackerdb.4309
 或者使用 `--socket` 命令行参数：
 
 ....
-java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --socket /tmp/.s.slackerdb.4309
+java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar start --socket /tmp/.s.slackerdb.4309
 ....
 
 配置了 `socket` 后，服务器会同时监听 TCP 端口和 UDS 套接字。客户端可以通过任一方式连接。

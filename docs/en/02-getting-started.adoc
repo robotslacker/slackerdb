@@ -18,23 +18,23 @@ To deploy on servers (including clusters), use the offline installer dbInstall: 
     mvn clean compile package -DskipTests
 
     # All compiled results will be placed in the dist directory:
-    #    slackerdb-dist_0.2.3.zip
+    #    slackerdb-dist_0.2.4.zip
     #        distribution package - standalone jar packages,
     #        default configuration files and start/stop scripts.
-    #    slackerdb-src_0.2.3.zip
+    #    slackerdb-src_0.2.4.zip
     #        source package - the complete multi-module Maven project, the same
     #        content a shallow clone would give you (no git history, no build
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
-    #    slackerdb-docs_0.2.3.zip   (only when built with -Ppdf)
+    #    slackerdb-docs_0.2.4.zip   (only when built with -Ppdf)
     #        PDF documentation - slackerdb-en.pdf and slackerdb-zh_cn.pdf.
 
     # PDF documentation is not built by default, and it is not packed into the
-    # distribution package either: the PDFs ship in slackerdb-docs_0.2.3.zip.
+    # distribution package either: the PDFs ship in slackerdb-docs_0.2.4.zip.
     # To generate them, add -Ppdf:
     #    mvn -Ppdf clean compile package -DskipTests
     # To rebuild only the documentation, build the docs module on its own:
-    # that writes dist/slackerdb-docs_0.2.3.zip and leaves the release
+    # that writes dist/slackerdb-docs_0.2.4.zip and leaves the release
     # packages untouched.
     #    mvn -Ppdf -pl docs package
 ....
@@ -102,35 +102,35 @@ Run the following commands to complete the build:
 === Start db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start
+    java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar start
 ....
 
 === Stop db server
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar stop
+    java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar stop
 ....
 
 === Check db status
 
 ....
-    java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar status
+    java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar status
 ....
 
 === Start db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar start
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.4-standalone.jar start
 ....
 
 === Stop db proxy
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar stop
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.4-standalone.jar stop
 ....
 
 === Check proxy status
 
 ....
-    java -jar dbproxy/target/slackerdb-dbproxy-0.2.3-standalone.jar status
+    java -jar dbproxy/target/slackerdb-dbproxy-0.2.4-standalone.jar status
 ....

@@ -18,7 +18,7 @@ if not "%SLACKERDB_JAVA_HOME%"=="" (
 
 REM # Settings
 set APP_NAME=SLACKERDB-SERVER
-set JAR_FILE=jlib\slackerdb-dbserver-0.2.3-standalone.jar
+set JAR_FILE=jlib\slackerdb-dbserver-0.2.4-standalone.jar
 set PID_FILE=pid\slackerdb-dbserver.pid
 set CONF_FILE=conf\dbserver.conf
 

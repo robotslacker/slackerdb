@@ -98,7 +98,7 @@ class SystemDatabaseLazyTest {
         assertFalse(DBInstanceX.pluginFileExists("", "scheduler"));
         assertFalse(DBInstanceX.pluginFileExists(dir.resolve("missing").toString(), "scheduler"));
         assertFalse(DBInstanceX.pluginFileExists(dir.toString(), "scheduler"));
-        Files.createFile(dir.resolve("SlackerDB-Plugin-Scheduler-0.2.3.jar"));
+        Files.createFile(dir.resolve("SlackerDB-Plugin-Scheduler-0.2.4.jar"));
         assertTrue(DBInstanceX.pluginFileExists(dir.toString(), "scheduler"));
         assertFalse(DBInstanceX.pluginFileExists(dir.toString(), "dbsyncer"));
     }

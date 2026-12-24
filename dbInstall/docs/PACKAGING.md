@@ -191,7 +191,7 @@ $PACK --conf dbInstall/pack/pack.conf --host windows-x64
 成功时最后一行输出安装包的位置。安装包 `slackerdb-installer-<版本>-<host>.tar.gz`（Windows 为 `.zip`）的内容：
 
 ```
-slackerdb-installer-0.2.3-linux-x64/
+slackerdb-installer-0.2.4-linux-x64/
 ├── install.sh / install.bat         启动脚本：用包内的 JDK 运行安装器
 ├── installer/dbinstall.jar          安装器（来自 dbInstall/target/）
 ├── payload/common.tar.gz            与平台无关的程序文件（来自 dist/slackerdb-dist_<版本>.zip）
@@ -207,8 +207,8 @@ slackerdb-installer-0.2.3-linux-x64/
 1. 解压并核对校验和：
 
    ```bash
-   tar -xzf dist/slackerdb-installer-0.2.3-linux-x64.tar.gz -C /tmp
-   cd /tmp/slackerdb-installer-0.2.3-linux-x64
+   tar -xzf dist/slackerdb-installer-0.2.4-linux-x64.tar.gz -C /tmp
+   cd /tmp/slackerdb-installer-0.2.4-linux-x64
    sha256sum -c SHA256SUMS        # macOS：shasum -a 256 -c SHA256SUMS
    ```
 2. `./install.sh --version` 输出正确的版本号，`./install.sh --print-sample` 输出完整样例。

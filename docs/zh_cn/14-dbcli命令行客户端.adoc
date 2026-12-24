@@ -74,7 +74,7 @@ end;
 [source,bash]
 ----
 $ dbcli --version
-[CLIENT] VERSION: 0.2.3
+[CLIENT] VERSION: 0.2.4
 [CLIENT] Build Time: 2026-10-17 01:17:02 +08:00
 
 $ dbcli

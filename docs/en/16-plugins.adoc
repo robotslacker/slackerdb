@@ -40,7 +40,7 @@ The plugin project needs to depend on the `slackerdb‑plugin` module. Add the f
 <dependency>
     <groupId>org.slackerdb</groupId>
     <artifactId>slackerdb-plugin</artifactId>
-    <version>0.2.3</version>
+    <version>0.2.4</version>
     <scope>provided</scope>
 </dependency>
 ----
@@ -235,7 +235,7 @@ cd plugin-example
 mvn clean package
 ----
 +
-The resulting JAR file (`plugin‑example‑0.2.3.jar`) will be placed in the `target` directory.
+The resulting JAR file (`plugin‑example‑0.2.4.jar`) will be placed in the `target` directory.
 
 2. *Deploy to a SlackerDB server*:
    - Copy the JAR file to the server's plugin directory (configured via `plugins_dir` parameter).
@@ -270,7 +270,7 @@ The `src/main/resources/plugin.properties` file contains the plugin metadata:
 ----
 plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.2.3
+plugin.version=0.2.4
 plugin.requires=*
 ----
 

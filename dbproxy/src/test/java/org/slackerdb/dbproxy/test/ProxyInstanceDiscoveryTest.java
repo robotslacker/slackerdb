@@ -43,7 +43,7 @@ class ProxyInstanceDiscoveryTest {
     }
 
     private static Announcement hello(String name, String host, int port, int portX) {
-        return Announcement.hello(name, name, host, port, portX, "0.2.3", 1);
+        return Announcement.hello(name, name, host, port, portX, "0.2.4", 1);
     }
 
     private static PostgresProxyTarget endpoint(ProxyInstance proxyInstance, String alias,

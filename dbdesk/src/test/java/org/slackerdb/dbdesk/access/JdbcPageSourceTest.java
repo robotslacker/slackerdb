@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>开关式运行（对称 dbcli 的 {@code -Ddbcli.it.url}，默认跳过）：</p>
  * <pre>
- *   java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --port 4409 --portX 8409 --data m0 --data_dir dbdesk/target/m0db
+ *   java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar start --port 4409 --portX 8409 --data m0 --data_dir dbdesk/target/m0db
  *   java -cp &lt;pgjdbc&gt; dbdesk/m0/FetchProbe.java 127.0.0.1 4409 m0      # 造 m0_probe / m0_big
  *   mvn -Pdbdesk -pl dbdesk test "-Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:4409/m0" "-Dtest=JdbcPageSourceTest"
  * </pre>

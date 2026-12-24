@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *     "-Ddbdesk.ui.url=http://127.0.0.1:8090/" \
  *     "-Ddbdesk.management.url=http://127.0.0.1:18409" \
  *     "-Ddbdesk.it.url=jdbc:postgresql://127.0.0.1:15432/mem" \
- *     "-Ddbdesk.plugin.jar=.../plugin-example/target/slackerdb-plugin-example-0.2.3.jar" \
+ *     "-Ddbdesk.plugin.jar=.../plugin-example/target/slackerdb-plugin-example-0.2.4.jar" \
  *     "-Dtest=PluginAdminViewTest"
  * </pre>
  */
@@ -44,7 +44,7 @@ class PluginAdminViewTest {
     private static final String MANAGEMENT_URL = System.getProperty("dbdesk.management.url",
             "http://127.0.0.1:18409");
     private static final Path PLUGIN_JAR = Paths.get(System.getProperty("dbdesk.plugin.jar",
-            "../plugin-example/target/slackerdb-plugin-example-0.2.3.jar"));
+            "../plugin-example/target/slackerdb-plugin-example-0.2.4.jar"));
 
     private Playwright playwright;
     private Browser browser;

@@ -16,4 +16,4 @@ else
 fi
 
 # DbDesk is an independent management UI; it does not start or manage dbserver.
-exec "$_SLACKERDB_JAVA" -jar "jlib/slackerdb-dbdesk-0.2.3-standalone.jar" "$@"
+exec "$_SLACKERDB_JAVA" -jar "jlib/slackerdb-dbdesk-0.2.4-standalone.jar" "$@"

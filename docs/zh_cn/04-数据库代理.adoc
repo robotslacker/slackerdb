@@ -145,7 +145,7 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 ----
 {
   "role": "proxy",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "pid": 12345,
   "uptimeSeconds": 3600,
   "managementPort": 18080,
@@ -213,7 +213,7 @@ dbproxy create --alias sales2 --conf dbproxy.conf \
 ----
 {
   "apiVersion": 1,
-  "proxy": { "version": "0.2.3", "pid": 12345 },
+  "proxy": { "version": "0.2.4", "pid": 12345 },
   "ports": { "pg": 15432, "management": 18080, "managementEnabled": true },
   "managementForwarding": { "enabled": true, "prefixMode": "alias" },
   "provisioning": {

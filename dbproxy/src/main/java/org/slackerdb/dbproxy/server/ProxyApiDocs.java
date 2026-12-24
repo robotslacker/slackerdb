@@ -52,13 +52,13 @@ public final class ProxyApiDocs {
     private static void proxy(ApiDoc doc) {
         doc.get("/status", PROXY, "Proxy status and its databases")
                 .json(200, "Status (no envelope).", """
-                        {"role":"proxy","version":"0.2.3","pid":12345,"uptimeSeconds":7200,"managementPort":8080,
+                        {"role":"proxy","version":"0.2.4","pid":12345,"uptimeSeconds":7200,"managementPort":8080,
                          "pgPort":5432,"instanceManagementEnabled":true,
                          "backends":[{"alias":"reports","target":"http://10.0.0.2:8081","targets":["http://10.0.0.2:8081"],"state":"UNKNOWN"}],
                          "backendCount":1,"endpointCount":1,"databases":[%s]}""".formatted(BACKEND));
         doc.get("/capabilities", PROXY, "Proxy capabilities")
                 .json(200, "Capabilities (no envelope).", """
-                        {"apiVersion":1,"proxy":{"version":"0.2.3","pid":12345},
+                        {"apiVersion":1,"proxy":{"version":"0.2.4","pid":12345},
                          "ports":{"pg":5432,"management":8080,"managementEnabled":true},
                          "managementForwarding":{"enabled":true,"prefixMode":"alias"},
                          "provisioning":{"enabled":true,"mode":"process","adminBase":"/admin",

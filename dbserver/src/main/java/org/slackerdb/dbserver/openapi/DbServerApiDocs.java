@@ -87,7 +87,7 @@ public final class DbServerApiDocs {
                         + "and scans sessions. If the database query fails the object still comes back "
                         + "(possibly partial) with an `error` field.")
                 .json(200, "Status object (no envelope).", """
-                        {"server":{"status":"RUNNING","version":"0.2.3","build":"2026-12-20 10:00:00",
+                        {"server":{"status":"RUNNING","version":"0.2.4","build":"2026-12-20 10:00:00",
                                    "pid":12345,"now":"2026-12-21 09:00:00"},
                          "database":{"version":"v1.4.0","size":"12.5 MiB","memoryUsage":"64.0 MiB","walSize":"0 bytes"},
                          "parameters":{"port":5432,"portX":8080,"accessMode":"READ_WRITE"},
@@ -104,7 +104,7 @@ public final class DbServerApiDocs {
                         + "which features to show instead of probing endpoints.")
                 .json(200, "Capabilities (no envelope).", """
                         {"apiVersion":1,
-                         "server":{"name":"memory","version":"0.2.3","pid":12345},
+                         "server":{"name":"memory","version":"0.2.4","pid":12345},
                          "ports":{"pg":5432,"management":8080,"managementEnabled":true},
                          "accessMode":"READ_WRITE",
                          "features":{"dataService":true,"mcp":true,"plugins":true,"sqlRepl":true,"etl":false,

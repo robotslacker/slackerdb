@@ -559,7 +559,7 @@ socket=/tmp/.s.slackerdb.4309
 Alternatively, use the `--socket` command-line parameter:
 
 ....
-java -jar dbserver/target/slackerdb-dbserver-0.2.3-standalone.jar start --socket /tmp/.s.slackerdb.4309
+java -jar dbserver/target/slackerdb-dbserver-0.2.4-standalone.jar start --socket /tmp/.s.slackerdb.4309
 ....
 
 When `socket` is configured, the server listens on both the TCP port and the UDS socket simultaneously. Clients can connect via either method.

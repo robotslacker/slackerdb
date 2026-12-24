@@ -4,7 +4,7 @@
     目标 —— 解开后等同于一次浅克隆（只取一层历史的 clone）后的工作区：
     只有代码、构建脚本与文档，没有编译产物、IDE 配置和 .git 历史。解压后可以立即：
 
-        cd slackerdb-0.2.3
+        cd slackerdb-0.2.4
         mvn clean package -Dmaven.test.skip=true
 
     编译产物会落在解压目录自己的 dist/ 下（含 slackerdb-dist、slackerdb-docs）。

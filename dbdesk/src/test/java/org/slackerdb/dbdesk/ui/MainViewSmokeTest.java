@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *
  * <p><b>运行方式</b>（先起应用，再指过去；默认不跑，对称 dbcli 的 {@code -Ddbcli.it.url}）：</p>
  * <pre>
- *   java -jar dbdesk/target/slackerdb-dbdesk-0.2.3-standalone.jar --port 8090
+ *   java -jar dbdesk/target/slackerdb-dbdesk-0.2.4-standalone.jar --port 8090
  *   mvn -pl dbdesk -am test -Ddbdesk.ui.url=http://127.0.0.1:8090/
  * </pre>
  *

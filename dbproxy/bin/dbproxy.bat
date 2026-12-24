@@ -18,7 +18,7 @@ if not "%SLACKERDB_JAVA_HOME%"=="" (
 
 REM # Settings
 set APP_NAME=SLACKERDB-proxy
-set JAR_FILE=jlib\slackerdb-dbproxy-0.2.3-standalone.jar
+set JAR_FILE=jlib\slackerdb-dbproxy-0.2.4-standalone.jar
 set PID_FILE=pid\slackerdb-dbproxy.pid
 REM JVM options for the proxy itself. Managed database instances inherit these by default;
 REM override them with instance_jvm_options in the config file or per instance with

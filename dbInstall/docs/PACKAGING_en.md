@@ -185,7 +185,7 @@ Wrong options exit with code 2 and show the usage; missing files and failed chec
 On success the last line shows where the package is. Contents of `slackerdb-installer-<version>-<host>.tar.gz` (`.zip` for Windows):
 
 ```
-slackerdb-installer-0.2.3-linux-x64/
+slackerdb-installer-0.2.4-linux-x64/
 ├── install.sh / install.bat         launcher: runs the installer with the bundled JDK
 ├── installer/dbinstall.jar          the installer (from dbInstall/target/)
 ├── payload/common.tar.gz            platform-independent program files (from dist/slackerdb-dist_<version>.zip)
@@ -201,8 +201,8 @@ slackerdb-installer-0.2.3-linux-x64/
 1. Unpack and verify the checksums:
 
    ```bash
-   tar -xzf dist/slackerdb-installer-0.2.3-linux-x64.tar.gz -C /tmp
-   cd /tmp/slackerdb-installer-0.2.3-linux-x64
+   tar -xzf dist/slackerdb-installer-0.2.4-linux-x64.tar.gz -C /tmp
+   cd /tmp/slackerdb-installer-0.2.4-linux-x64
    sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
    ```
 2. `./install.sh --version` prints the right version and `./install.sh --print-sample` a complete sample.

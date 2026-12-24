@@ -40,7 +40,7 @@ SlackerDB 提供基于 PF4J 的插件框架，允许开发者扩展数据库服�
 <dependency>
     <groupId>org.slackerdb</groupId>
     <artifactId>slackerdb-plugin</artifactId>
-    <version>0.2.3</version>
+    <version>0.2.4</version>
     <scope>provided</scope>
 </dependency>
 ----
@@ -235,7 +235,7 @@ cd plugin-example
 mvn clean package
 ----
 +
-生成的 JAR 文件（`plugin‑example‑0.2.3.jar`）会放在 `target` 目录中。
+生成的 JAR 文件（`plugin‑example‑0.2.4.jar`）会放在 `target` 目录中。
 
 2. *部署到 SlackerDB 服务器*：
    - 将 JAR 文件复制到服务器的插件目录（通过 `plugins_dir` 参数配置）。
@@ -270,7 +270,7 @@ mvn compile exec:java -Dexec.mainClass="org.slackerdb.pluginExample.SimplePlugin
 ----
 plugin.id=plugin-example
 plugin.class=org.slackerdb.pluginExample.PluginExample
-plugin.version=0.2.3
+plugin.version=0.2.4
 plugin.requires=*
 ----
 

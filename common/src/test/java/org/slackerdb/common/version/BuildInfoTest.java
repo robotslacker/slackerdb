@@ -117,7 +117,7 @@ class BuildInfoTest {
                 "build.artifact=slackerdb-dbcli",
                 "build.name=slackerdb-dbcli",
                 "build.product=dbcli (SlackerDB command line client)",
-                "build.version=0.2.3",
+                "build.version=0.2.4",
                 "build.time=" + BUILD_TIME), StandardCharsets.UTF_8);
 
         try (URLClassLoader classLoader = loader(mine)) {

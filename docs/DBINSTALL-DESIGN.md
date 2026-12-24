@@ -701,7 +701,7 @@ dbdesk 只连接本节点的数据库实例。它现有的连接列表机制（`
 │  ✓ 2 节点      │ 安装目录  [ /opt/slackerdb                    ]  [检查]                 │
 │  ✓ 3 组件      │                                                                         │
 │  ● 4 目录      │   ✓ 10.0.0.11   目录不存在，将新建                                      │
-│  ○ 5 共享存储  │   ✓ 10.0.0.12   已有本程序安装（0.2.3），将覆盖程序文件                 │
+│  ○ 5 共享存储  │   ✓ 10.0.0.12   已有本程序安装（0.2.4），将覆盖程序文件                 │
 │  ○ 6 控制台    │                                                                         │
 │  ○ 7 环境检查  │   其他可能的结果：                                                      │
 │  ○ 8 摘要      │   ✗ 目录非空，且不是本程序的安装目录（无 .installed）                   │
@@ -1159,7 +1159,7 @@ CLI 模式与 Web 执行页使用同一套 `ExecutionListener` 事件，内容�
 
 ```text
 $ ./install.sh -f cluster.yaml
-SlackerDB Installer 0.2.3   action=install  mode=cluster  platform=linux-x64
+SlackerDB Installer 0.2.4   action=install  mode=cluster  platform=linux-x64
 [1/5] 连接节点 ............................ 2/2 OK
 [2/5] 安装前检查 .......................... 0 ERROR, 1 WARN
       WARN  10.0.0.12  ulimit.nofile   当前 1024，建议 >= 65536
@@ -1178,7 +1178,7 @@ Web 模式启动：
 
 ```text
 $ ./install.sh
-SlackerDB Installer 0.2.3 (Web)
+SlackerDB Installer 0.2.4 (Web)
 请在浏览器中打开：
   http://192.168.1.20:8088
   http://127.0.0.1:8088

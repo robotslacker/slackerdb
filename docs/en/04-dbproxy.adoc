@@ -145,7 +145,7 @@ The proxy's own status plus every currently registered backend. It uses the late
 ----
 {
   "role": "proxy",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "pid": 12345,
   "uptimeSeconds": 3600,
   "managementPort": 18080,
@@ -214,7 +214,7 @@ Declares the management API contract version and the proxy's capabilities so cli
 ----
 {
   "apiVersion": 1,
-  "proxy": { "version": "0.2.3", "pid": 12345 },
+  "proxy": { "version": "0.2.4", "pid": 12345 },
   "ports": { "pg": 15432, "management": 18080, "managementEnabled": true },
   "managementForwarding": { "enabled": true, "prefixMode": "alias" },
   "provisioning": {

@@ -59,7 +59,7 @@ public class DbInstallApp extends InstallerApp {
     protected void configure() {
         setProductId("slackerdb");
         setProductName("SlackerDB");
-        setVersion("0.2.3");
+        setVersion("0.2.4");
 
         // 页面顺序 = 调用顺序
         addWelcomePage(DbWelcomePage.class);
@@ -240,7 +240,7 @@ public class InitDatabaseAction extends InstallAction {
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ [Logo] SlackerDB 0.2.3 安装                     步骤 3 / 9  │  ← framework（产品名/版本/进度）
+│ [Logo] SlackerDB 0.2.4 安装                     步骤 3 / 9  │  ← framework（产品名/版本/进度）
 ├──────────────┬───────────────────────────────────────────────┤
 │ ✓ 欢迎       │  程序目录                                     │  ← setTitle()
 │ ✓ 许可协议   │  选择程序安装目录。数据目录在后面单独指定。   │  ← setMessage()
@@ -304,7 +304,7 @@ public class InitDatabaseAction extends InstallAction {
 ```yaml
 # slackerdb-response.yaml（由 SummaryPage 保存，或由 --print-sample 生成样例）
 product: slackerdb
-version: 0.2.3
+version: 0.2.4
 license:
   accepted: true
 install:

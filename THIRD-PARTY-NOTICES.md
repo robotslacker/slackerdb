@@ -10,7 +10,7 @@ attribution summary, not a replacement for those licenses.
 * Applies to the binary distribution `slackerdb-dist_<version>.zip`
   (`jlib/*.jar`, `bin/*`, `conf/*`).
 * Version numbers and license names below are the resolved runtime values for
-  the **0.2.3** build.
+  the **0.2.4** build.
 * Full license texts that ship inside a dependency are retained in the bundled
   JARs under `META-INF/` (Spring Boot "fat" JARs keep them in
   `BOOT-INF/lib/*.jar`).
@@ -66,7 +66,7 @@ org.eclipse.store:integrations-spring-boot3
 ```
 
 EclipseStore is licensed under the **Eclipse Public License 2.0 (EPL-2.0)**.
-It is **not** part of the 0.2.3 distribution.  Before bundling it:
+It is **not** part of the 0.2.4 distribution.  Before bundling it:
 
 1. Add the exact coordinates and version to the summary table above.
 2. Keep `LICENSES/EPL-2.0.txt` in the distribution.
