@@ -7,6 +7,7 @@ import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.Host;
 import org.slackerdb.installer.InstallerApp;
 import org.slackerdb.installer.InstallerPage;
+import org.slackerdb.installer.SummaryPage;
 import org.slackerdb.installer.internal.InstallerRuntime;
 import org.slackerdb.installer.internal.Launcher;
 import org.slackerdb.installer.internal.flow.HeadlessRunner;
@@ -280,6 +281,37 @@ public final class InstallerTester {
             PageFlow.InstallRun run = flow.startUninstall(form.toSpec(flow.runtime()), dryRun);
             RunReport r = run.report();
             return new TestRun(this, r == null ? 2 : r.exitCode(), String.join("\n", run.log()), r, null);
+        } finally {
+            flow.close();
+        }
+    }
+
+    /**
+     * 像 Web 向导一样安装：在欢迎页加载 {@code yaml}，快进到摘要页，点“开始安装”并等待完成，进入完成页。
+     * 没有快进到摘要页时抛出 AssertionError，说明停在哪一页、为什么。
+     */
+    public TestRun runFromWizard(String yaml) {
+        InstallerRuntime rt = runtime();
+        PageFlow flow = new PageFlow(app(), rt,
+                HeadlessRunner.interaction(yes, new PrintStream(new ByteArrayOutputStream())), false);
+        try {
+            flow.start();
+            ValidationErrors e = flow.load(expand(yaml));
+            InstallerPage at = flow.currentPage();
+            if (!e.isEmpty() || !(at instanceof SummaryPage)) {
+                throw new AssertionError(e.render("  ") + at.getTitle() + ": " + flow.status(at).fieldErrors() + flow.status(at).messages());
+            }
+            flow.next();
+            while (!flow.install().finished()) {
+                Thread.sleep(20);
+            }
+            flow.next();
+            RunReport r = flow.install().report();
+            return new TestRun(this, r == null ? 2 : r.exitCode(), String.join("\n", flow.install().log()), r,
+                    flow.isResponseChanged() ? flow.responseFile(ResponseFiles.Mode.SAVE) : null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
         } finally {
             flow.close();
         }

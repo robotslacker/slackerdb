@@ -60,6 +60,12 @@ class StartOptionTest {
         public String confirmation() {
             return "weak".equals(getString("mini.level")) ? "really weak?" : null;
         }
+
+        @Override
+        public boolean onNext() {
+            set("_derived", getString("mini.level"));
+            return !"stop".equals(getString("mini.level"));
+        }
     }
 
     public static class Summary extends SummaryPage {
@@ -163,6 +169,14 @@ class StartOptionTest {
             answer[0] = true;
             assertTrue(flow.next());
             assertInstanceOf(SummaryPage.class, flow.currentPage());
+
+            assertTrue(flow.back(0));
+            flow.load("mini:\n  level: ok\n");
+            assertInstanceOf(SummaryPage.class, flow.currentPage());
+            assertEquals("ok", flow.vars().getString("_derived"), "快进也调用 onNext");
+            assertTrue(flow.back(0));
+            flow.load("mini:\n  level: stop\n");
+            assertInstanceOf(Ask.class, flow.currentPage(), "onNext 返回 false 时停住");
         } finally {
             flow.close();
         }

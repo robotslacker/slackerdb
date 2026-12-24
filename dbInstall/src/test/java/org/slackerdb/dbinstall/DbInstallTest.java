@@ -836,6 +836,20 @@ class DbInstallTest {
         assertFalse(updated.contains("pg-secret-1"), updated);
     }
 
+    /** Web 向导里加载完整的响应文件会直接快进到摘要页，结果要与终端执行相同。 */
+    @Test
+    void addNodesFromWizardRecreatesDatabases() {
+        String one = CLUSTER.replace("nodes: [n1, n2]", "nodes:\n    - host: n1\n      dir: ${root}/n1/sdb");
+        ok(one);
+        ok(one.replace("operation: install", "operation: createDatabase") + "database:\n  name: sales\n  type: cluster-lake\n");
+        TestRun run = tester.runFromWizard(one.replace("operation: install", "operation: addNodes")
+                + "cluster:\n  addNodes:\n    - host: n2\n      dir: ${root}/n2/sdb\n");
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.exists("n2/sdb/databases/sales/instance.yaml"), run.output());
+        assertTrue(anyPrivileged(run, "n2", "systemctl restart slackerdb-sales-server"), run.output());
+        assertTrue(run.updatedResponse().contains("host: n2"), run.updatedResponse());
+    }
+
     /** 每个节点有自己的登录和目录：安装、建库、添加节点、移除节点都按各自的目录进行。 */
     @Test
     void everyNodeHasItsOwnDirectory() {

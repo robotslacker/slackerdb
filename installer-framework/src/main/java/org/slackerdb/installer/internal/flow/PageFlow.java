@@ -462,8 +462,8 @@ public final class PageFlow {
     /**
      * 一页的校验流水线。
      *
-     * @param interactive 是否调用 onNext 并对警告询问；加载响应文件后的“快进”不调用 onNext，
-     *                    警告只留在页面上、不阻断；有 confirmation() 时停在那一页
+     * @param interactive 是否对警告询问；加载响应文件后的“快进”中，警告只留在页面上、不阻断，
+     *                    有 confirmation() 时停在那一页。两种情况都调用 onNext，结果与逐页点“下一步”相同
      */
     public boolean passes(InstallerPage page, boolean interactive) {
         PageStatus st = status(page);
@@ -506,9 +506,6 @@ public final class PageFlow {
             if (!interaction.confirm(question)) {
                 return false;
             }
-        }
-        if (!interactive) {
-            return true;
         }
         return call(() -> {
             try {

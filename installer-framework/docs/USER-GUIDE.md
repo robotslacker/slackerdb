@@ -84,7 +84,7 @@ public class HelloInstallPage extends InstallPage {
 | `onEnter()` | 每次进入页面时 | 根据前面页面的值调整显示 |
 | `validate()` | 点"下一步"时，在字段校验之后 | 跨字段的业务规则 |
 | `confirmation()` | 校验全部通过之后 | 返回要用户确认的问题；回答“否”则留在本页。不需要确认时返回 null |
-| `onNext()` | 确认之后 | 保存派生值；返回 false 则留在本页 |
+| `onNext()` | 确认之后（加载响应文件后快进经过时也调用） | 保存派生值；返回 false 则留在本页 |
 | `onPrev()` | 点"上一步"时 | 返回 false 则不允许后退 |
 | `onCancel()` | 点"取消"时 | 返回 false 则不允许取消 |
 

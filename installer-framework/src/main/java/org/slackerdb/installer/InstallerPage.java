@@ -93,7 +93,10 @@ public abstract class InstallerPage {
         return null;
     }
 
-    /** 校验都通过后调用；返回 false 停在本页（可以先调用 {@link #error(String)} 说明原因）。 */
+    /**
+     * 校验都通过后调用，加载响应文件后快进经过本页时也调用；返回 false 停在本页（可以先调用 {@link #error(String)} 说明原因）。
+     * 要用户确认的问题请放在 {@link #confirmation()}。
+     */
     public boolean onNext() {
         return true;
     }
